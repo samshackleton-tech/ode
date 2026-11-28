@@ -75,7 +75,7 @@ def classify_row(row_name, target):
     if row_name == "ret": return "ret"
     if row_name == "vzeroupper": return "nop"
     if row_name in ("mov64_rm", "mov32_rm", "movzx8_rm", "pop"): return "load"
-    if row_name in ("mov64_mr", "mov8_m_al", "mov8_mi", "push"): return "store"
+    if row_name in ("mov64_mr", "mov32_mr", "mov8_mr", "mov8_m_al", "mov8_mi", "push"): return "store"
     if row_name.endswith("_rm"): return "alu_mem"
     if row_name in ("loadu128", "const128"): return "vec_load"
     if row_name in ("storeu128", "store128nt"): return "vec_store"

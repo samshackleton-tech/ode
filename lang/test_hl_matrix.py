@@ -683,7 +683,7 @@ fn mono(a: u64, b: u64, c: u64) -> u64
                     if "|" in l and not l.lstrip().startswith("#")]
         arm_rows = [l for l in Path(ROOT, "arm64/arm64.tab").read_text(encoding="utf-8").splitlines()
                     if "|" in l and not l.lstrip().startswith("#")]
-        self.assertLessEqual(len(x86_rows), 114, f"core/x86.tab grew silently ({len(x86_rows)} > 114 rows)")
+        self.assertLessEqual(len(x86_rows), 115, f"core/x86.tab grew silently ({len(x86_rows)} > 115 rows)")
         self.assertLessEqual(len(arm_rows), 71, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 71 rows)")
 
     def test_10_hl_v2_forensic_bug_regressions(self):
@@ -2118,7 +2118,7 @@ fn f_framew_scalar(out: 16 bytes, src: 16 bytes)
         for arch in ("x86_64", "arm64"):
             _pack_and_dual_verify(src_framew_scalar, "f_framew_scalar", arch, check_v2=True)
 
-        # 4. 4-byte scalar stores (`buf.u32` & `out.u32`) on `arm64` via `symStore4`
+        # 4. 4-byte scalar stores (`buf.u32` & `out.u32`) on BOTH `x86_64` (`mov32_mr`) & `arm64` (`str w`) via `symStore4`
         src_store4 = """\
 def rev4(ws) { [ws[3], ws[2], ws[1], ws[0]] }
 
@@ -2138,7 +2138,8 @@ fn f_store4(out: 16 bytes, src: 16 bytes)
     out.u32(12) := tmp.u32(12)
 }
 """
-        _pack_and_dual_verify(src_store4, "f_store4", "arm64", check_v2=True)
+        for arch in ("x86_64", "arm64"):
+            _pack_and_dual_verify(src_store4, "f_store4", arch, check_v2=True)
 
         # 5. Pure write-only `out` buffer (`arg out out N`) STILL refused on `.u32`/`.u64` read
         src_wo_read = """\

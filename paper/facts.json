@@ -14,8 +14,8 @@
     "arm64_rows": 71,
     "arm64_rows_proved_agree": 71,
     "arm64_rows_run_on_a_processor": 62,
-    "x86_rows": 114,
-    "x86_rows_run_on_a_processor": 111
+    "x86_rows": 115,
+    "x86_rows_run_on_a_processor": 112
   },
   "verify2": {
     "lines": 5660

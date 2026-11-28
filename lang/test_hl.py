@@ -1262,9 +1262,9 @@ fn stack_u64_and_join(x: u64, y: u64) -> u64
                                                   fn_name="stack_u64_and_join", target=arch)
                     self.assertEqual(res["verdict"], "shown", f"stack_u64_and_join on {arch}: {res}")
 
-            # 2b. `buf.u32(off) := ...` succeeds on `arm64` (`str32_sp`) and gives crisp compile-time error on `x86_64`
-            src_bad_u32 = """\
-fn bad_u32(x: u64) -> u64
+            # 2b. `buf.u32(off) := ...` succeeds on BOTH `x86_64` (`mov32_mr`) and `arm64` (`str32_sp`)
+            src_u32 = """\
+fn ok_u32(x: u64) -> u64
     requires x <= 10
     returns x
     trace depends on x
@@ -1274,11 +1274,9 @@ fn bad_u32(x: u64) -> u64
     return x
 }
 """
-            p_bad = ode_unified.parse_unified(src_bad_u32, src="bad.ode")
-            err_x = p_bad["fns"][0]["impls"]["x86_64"].get("hl_err", "")
-            self.assertIn("32-bit scalar store", err_x)
-            self.assertIn(".u32x4(off)", err_x)
-            self.assertEqual(p_bad["fns"][0]["impls"]["arm64"].get("hl_err", ""), "")
+            p_u32 = ode_unified.parse_unified(src_u32, src="ok_u32.ode")
+            self.assertEqual(p_u32["fns"][0]["impls"]["x86_64"].get("hl_err", ""), "")
+            self.assertEqual(p_u32["fns"][0]["impls"]["arm64"].get("hl_err", ""), "")
         finally:
             for k, v in old_env.items():
                 if v is None:

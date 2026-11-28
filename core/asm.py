@@ -289,8 +289,9 @@ def write(line, mn, ops):
         _, b, idx, disp = parse_mem(ops[0])
         if idx is not None: raise ValueError(f"indexed store not in x86.tab: {line}")
         if ops[1] in G8: return ("fixed", pick("mov8_mr", {"B": b, "N": disp, "S": G8.index(ops[1])}))
+        if ops[1] in G32: return ("fixed", pick("mov32_mr", {"B": b, "N": disp, "S": G32.index(ops[1])}))
         if ops[1] in G64: return ("fixed", pick("mov64_mr", {"B": b, "N": disp, "S": G64.index(ops[1])}))
-        if operand(ops[1])[0] != "number": raise ValueError(f"x86.tab has a store of an 8-bit register, of a 64-bit register, and of an 8-bit number: not of {ops[1]}")
+        if operand(ops[1])[0] != "number": raise ValueError(f"x86.tab has a store of an 8-, 32-, or 64-bit register, and of an 8-bit number: not of {ops[1]}")
         if operand(ops[0])[1] != "byte": raise ValueError("x86.tab has a store of a number for one byte only, written `mov byte ptr [...], N`")
         return ("fixed", pick("mov8_mi", {"B": b, "N": disp, "I": imm(ops[1], 8)}))
     if mn in ("movq", "vmovq"):

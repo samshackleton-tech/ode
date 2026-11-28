@@ -317,7 +317,7 @@ class Refused(unittest.TestCase):
                 ("  movzx rax, byte ptr [rdi + 0]\n", 2, "`movzx rax, byte ptr [rdi + 0]`: `rax` where x86.tab's `movzx D32, byte ptr [B64 + N]` has a register of 32 bits"),
                 ("  nop\n  @a:\n  imul rax, rdi\n  jmp @a\n", 4, "`imul rax, rdi`: instruction not in x86.tab"),
                 ("  mov qword ptr [rsp + 0], 5\n", 2, "`mov qword ptr [rsp + 0], 5`: x86.tab has a store of a number for one byte only"),
-                ("  mov dword ptr [rdi + 0], eax\n", 2, "`mov dword ptr [rdi + 0], eax`: x86.tab has a store of an 8-bit register, of a 64-bit register, and of an 8-bit number: not of eax"),
+                ("  mov word ptr [rdi + 0], ax\n", 2, "`mov word ptr [rdi + 0], ax`: x86.tab has a store of an 8-, 32-, or 64-bit register, and of an 8-bit number: not of ax"),
                 ("  mov al, byte ptr [rdi + 0]\n", 2, "`mov al, byte ptr [rdi + 0]`: x86.tab has `mov al, I` alone into al"),
                 ("  mov byte ptr [rdi + 0], 256\n", 2, "`mov byte ptr [rdi + 0], 256`: immediate outside 8 bits: 256"),
                 ("  mov rax, 0x100000000000\n", 2, "`mov rax, 0x100000000000`: no way in x86.tab writes mov64_ri"),
@@ -339,6 +339,7 @@ class Refused(unittest.TestCase):
     def test_what_is_taken_is_built(self):
         self.assertIsNone(self.said(
             "  mov rax, qword ptr [rdi + 0]\n"
+            "  mov dword ptr [rdi + 0], eax\n"
             "  mov byte ptr [rdi + 0], al\n"
             "  mov byte ptr [rdi + 1], dl\n"
             "  mov byte ptr [rdi + 2], sil\n"

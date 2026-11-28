@@ -137,6 +137,8 @@ mov32_ri     | mov D32, I              | .mov 32 (.reg .D) (.imm I)    | D = low
              = B8+r id ; r=D imm=I
 mov32_rm     | mov D32, [B64 + N]      | .mov 32 (.reg .D) (.mem .B N) | D = low32(mem32(B, N))
              = 8B /r ; reg=D mem=B+N
+mov32_mr     | mov [B64 + N], S32      | .mov 32 (.mem .B N) (.reg .S) | mem32(B, N) = low32(S)
+             = 89 /r ; reg=S mem=B+N
 or32_rr      | or D32, S32             | .or 32 (.reg .D) (.reg .S)    | D = or64(low32(D), low32(S)); zf = unknown; cf = unknown
              = 09 /r ; rm=D reg=S
 and32_ri     | and D32, I              | .and 32 (.reg .D) (.imm I)    | D = and64(low32(D), low32(I)); zf = unknown; cf = unknown
