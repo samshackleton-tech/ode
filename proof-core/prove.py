@@ -1010,9 +1010,8 @@ class Prover:
                                 for hk in reversed(hks):
                                     ht = p_try + [f"t held {hk}"]
                                     ha = self.ask(ht)
-                                    if ha.startswith("refused: the value held is of another use"):
-                                        continue
-                                    if ha.startswith("need same\n"):
+                                    ok_held = True
+                                    while ha.startswith("need same\n"):
                                         hl = ha.split("\n")
                                         hf_raw = [l[2:].strip() for l in hl if l.startswith("f ")]
                                         hg_raw = [l[2:].strip() for l in hl if l.startswith("g ")]
@@ -1020,11 +1019,14 @@ class Prover:
                                         hg = [lin([int(x) for x in s.split()]) for s in hg_raw]
                                         rp = refutation(hf + [negation(hg[0])], quick=True)
                                         if rp is None:
-                                            continue
+                                            ok_held = False
+                                            break
                                         gn = [int(x) for x in hg_raw[0].split()]
                                         nr = " ".join([str(-1 - gn[0])] + [str(-x) for x in gn[1:]])
-                                        picked = ht + proof_text(rp, [negation(hg[0])] + hf, [nr] + hf_raw)
-                                        break
+                                        ht = ht + proof_text(rp, [negation(hg[0])] + hf, [nr] + hf_raw)
+                                        ha = self.ask(ht)
+                                    if not ok_held or ha.startswith("refused:"):
+                                        continue
                                     picked = ht
                                     break
                                 p_try = picked if picked is not None else (p_try + ["t open"])
@@ -1149,9 +1151,8 @@ class Prover:
                         return None
                     trial = proof + [f"t held {k}"]
                     ans = self.ask(trial)
-                    if ans.startswith("refused: the value held is of another use"):
-                        continue
-                    if ans.startswith("need same\n"):
+                    ok_held = True
+                    while ans.startswith("need same\n"):
                         hl = ans.split("\n")
                         hf_raw = [l[2:].strip() for l in hl if l.startswith("f ")]
                         hg_raw = [l[2:].strip() for l in hl if l.startswith("g ")]
@@ -1159,10 +1160,14 @@ class Prover:
                         hg = [lin([int(x) for x in s.split()]) for s in hg_raw]
                         rp = refutation(hf + [negation(hg[0])], quick=True)
                         if rp is None:
-                            continue
+                            ok_held = False
+                            break
                         gn = [int(x) for x in hg_raw[0].split()]
                         nr = " ".join([str(-1 - gn[0])] + [str(-x) for x in gn[1:]])
                         trial = trial + proof_text(rp, [negation(hg[0])] + hf, [nr] + hf_raw)
+                        ans = self.ask(trial)
+                    if not ok_held or ans.startswith("refused:"):
+                        continue
                     matched_any = True
                     done = self.solve(trial, allow_split=allow_split, in_spec=in_spec)
                     if done is not None: return done

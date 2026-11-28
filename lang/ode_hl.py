@@ -2192,17 +2192,100 @@ def _extract_conjuncts(c):
     return []
 
 
+def _written_bufs(stmts):
+    """Collect buffer names mutated directly by stores or streaming stores in `stmts`."""
+    out = set()
+    for st in stmts:
+        if isinstance(st, StoreStmt):
+            out.add(st.buf)
+        elif isinstance(st, ExprStmt) and isinstance(st.expr, Call):
+            if st.expr.name in ("store_u32x4", "store_u32x16", "stream_u32x4", "stream_u32x16", "stream_u64x2", "stream_u32x4x2"):
+                if st.expr.args and isinstance(st.expr.args[0], Var):
+                    out.add(st.expr.args[0].name)
+        elif isinstance(st, IfStmt):
+            out |= _written_bufs(st.then_body) | _written_bufs(st.else_body)
+        elif isinstance(st, (WhileStmt, ForStmt)):
+            out |= _written_bufs(st.body)
+    return out
+
+
+def _first_self_call_line(stmts, self_name):
+    """Return the first source line where `stmts` calls `self_name`, or None."""
+    def walk_expr(e):
+        if e is None:
+            return None
+        if isinstance(e, Call):
+            if e.name == self_name:
+                return e.line
+            for a in e.args:
+                ln = walk_expr(a)
+                if ln is not None:
+                    return ln
+            return None
+        if isinstance(e, IndexLoad):
+            return walk_expr(e.idx)
+        if isinstance(e, (BinOp, Cmp, BoolOp)):
+            return walk_expr(e.left) or walk_expr(e.right)
+        if isinstance(e, NotOp):
+            return walk_expr(e.expr)
+        if isinstance(e, Select):
+            return walk_expr(e.cond) or walk_expr(e.then_e) or walk_expr(e.else_e)
+        return None
+
+    for st in stmts:
+        if isinstance(st, (LetStmt, AssignStmt, ReturnStmt, ExprStmt)):
+            ln = walk_expr(st.expr)
+            if ln is not None:
+                return ln
+        elif isinstance(st, StoreStmt):
+            ln = walk_expr(st.idx) or walk_expr(st.expr)
+            if ln is not None:
+                return ln
+        elif isinstance(st, IfStmt):
+            ln = walk_expr(st.cond) or _first_self_call_line(st.then_body, self_name) or _first_self_call_line(st.else_body, self_name)
+            if ln is not None:
+                return ln
+        elif isinstance(st, WhileStmt):
+            ln = walk_expr(st.cond) or _first_self_call_line(st.body, self_name)
+            if ln is not None:
+                return ln
+        elif isinstance(st, ForStmt):
+            ln = walk_expr(st.lo) or walk_expr(st.hi) or _first_self_call_line(st.body, self_name)
+            if ln is not None:
+                return ln
+    return None
+
+
 def _pure_to_spec(e, bytes_params=()):
-    """Convert a pure scalar expression (linear ops, power-of-two bitops, read-only `buf[idx]`) to `(spec_str, vars_used)`, or None."""
+    """Convert a pure scalar expression (linear ops, power-of-two bitops, read-only `buf[idx]`/`.u32`/`.u64`) to `(spec_str, vars_used)`, or None."""
     if isinstance(e, Num):
         return str(e.val), set()
     if isinstance(e, Var):
         return e.name, {e.name}
-    if isinstance(e, IndexLoad) and e.width == "u8" and e.buf in bytes_params:
-        sub = _pure_to_spec(e.idx, bytes_params)
-        if sub is not None:
-            return f"{e.buf}[{sub[0]}]", ({e.buf} | sub[1])
-        return None
+    if isinstance(e, IndexLoad) and e.buf in bytes_params:
+        if e.width == "u8":
+            sub = _pure_to_spec(e.idx, bytes_params)
+            if sub is not None:
+                return f"{e.buf}[{sub[0]}]", ({e.buf} | sub[1])
+            return None
+        if e.width in ("u32", "u64"):
+            nbytes = 4 if e.width == "u32" else 8
+            if isinstance(e.idx, Num):
+                k = e.idx.val
+                terms = [
+                    f"{e.buf}[{k}]" if j == 0 else f"{1 << (8 * j)} * {e.buf}[{k + j}]"
+                    for j in range(nbytes)
+                ]
+                return "(" + " + ".join(terms) + ")", {e.buf}
+            sub = _pure_to_spec(e.idx, bytes_params)
+            if sub is not None:
+                base_s, base_v = sub
+                terms = [
+                    f"{e.buf}[{base_s}]" if j == 0 else f"{1 << (8 * j)} * {e.buf}[({base_s}) + {j}]"
+                    for j in range(nbytes)
+                ]
+                return "(" + " + ".join(terms) + ")", ({e.buf} | base_v)
+            return None
     if isinstance(e, BinOp):
         if e.op in ("+", "-", "*"):
             l = _pure_to_spec(e.left, bytes_params)
@@ -2407,7 +2490,7 @@ def _clobber_sensitive_vars(e):
 # ---------------------------------------------------------------------------
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=()):
         self.fn_name = fn_name
         self.params = params          # [(name, kind_str)]
         self.param_names = [p[0] for p in params]
@@ -2432,16 +2515,24 @@ class HLLower:
          self.has_calls, self.live_across_call, self.var_crossed_calls) = _analyze_calls_and_vars(
             self.stmts, self.param_names, self.fn_names, self_name=fn_name, arch=self.arch
         )
-        # Param types (`u8` vs `u64` / `bytes`)
+        # Param types (`u8` vs `u64` / `bytes`) and read-only variable-length `bytes` params
+        # (fixed-size `N bytes` buffers are word-modeled in `Core.lean` and cannot be indexed as `buf[i]` in `place`).
+        written_bufs = _written_bufs(self.stmts) | set(writable_bufs)
         self.param_types = {}
+        self.ro_dyn_bytes = set()
         for pname, pty in params:
             t = pty.strip()
             if "bytes" in t:
                 self.param_types[pname] = "bytes"
+                m_len = re.match(r"^([A-Za-z0-9_]+)\s+bytes$", t)
+                is_fixed = bool(m_len and m_len.group(1).isdigit())
+                if not is_fixed and pname not in written_bufs:
+                    self.ro_dyn_bytes.add(pname)
             elif t == "u8":
                 self.param_types[pname] = "u8"
             else:
                 self.param_types[pname] = "u64"
+        self.self_call_line = _first_self_call_line(self.stmts, self.fn_name)
 
         self.var_loc = {}        # name -> ("reg", reg) | ("spill", sp_offset) | ("buf", sp_offset)
         self.var_ty = {}         # name -> "u64" | "u8" | "u32x4" | "u32x16" | "bytes" | "buf"
@@ -4345,6 +4436,36 @@ class HLLower:
                     i += 1
             return False
 
+        def _has_top_level_single_eq(s):
+            depth = 0
+            if_depth = 0
+            i, n = 0, len(s)
+            while i < n:
+                ch = s[i]
+                if ch == "(":
+                    depth += 1; i += 1
+                elif ch == ")":
+                    depth = max(0, depth - 1); i += 1
+                elif ch == "=" and depth == 0 and if_depth == 0:
+                    prev = s[i - 1] if i > 0 else ""
+                    nxt = s[i + 1] if i + 1 < n else ""
+                    if prev not in ("=", "!", "<", ">") and nxt != "=":
+                        return True
+                    i += 2 if nxt == "=" else 1
+                elif ch.isalpha() or ch == "_":
+                    j = i
+                    while j < n and (s[j].isalnum() or s[j] == "_"):
+                        j += 1
+                    w = s[i:j]
+                    if w == "if":
+                        if_depth += 1
+                    elif w == "then" and if_depth > 0:
+                        if_depth -= 1
+                    i = j
+                else:
+                    i += 1
+            return False
+
         for mf in maintains:
             if _has_top_level_op(mf, "||"):
                 raise HLErr(
@@ -4358,6 +4479,11 @@ class HLLower:
                     raise HLErr(
                         f"{self.src}: line {line}: `maintains` cannot state `!=` (`{part}`); "
                         f"note that `join` and loops already inherit `!=` facts automatically from earlier `if x == c {{ return ... }}` guards, so you do not need to repeat `!=` in `maintains`"
+                    )
+                if _has_top_level_single_eq(part):
+                    raise HLErr(
+                        f"{self.src}: line {line}: `maintains` uses `==` for equality, not single `=` (`{part}`); "
+                        f"single `=` is only for `ensures` and `writes`"
                     )
                 add_fact(self._subst_spec_vars(part, line=line))
 
@@ -4430,8 +4556,7 @@ class HLLower:
                         self._eval_scalar(st.expr, tr)
                         self._store_var(st.line, st.name, tr)
                 if not st.mutable:
-                    bparams = {p for p, t in self.param_types.items() if t == "bytes"}
-                    pure = _pure_to_spec(st.expr, bparams)
+                    pure = _pure_to_spec(st.expr, self.ro_dyn_bytes)
                     if pure is not None:
                         self.active_facts.append((f"{st.name} == {pure[0]}", {st.name} | pure[1]))
                         if not (pure[1] & self.fn_mutated_vars):
@@ -4618,9 +4743,8 @@ class HLLower:
         if isinstance(st, IfStmt):
             else_lbl = self.fresh_label("else")
             end_lbl = self.fresh_label("endif")
-            bparams = {p for p, pt in self.param_types.items() if pt == "bytes"}
-            then_facts = [f for cc in _extract_conjuncts(st.cond) if (f := _cmp_to_fact(cc, bparams)) is not None]
-            else_facts = [f for cc in _extract_conjuncts(_negate_cond(st.cond)) if (f := _cmp_to_fact(cc, bparams)) is not None]
+            then_facts = [f for cc in _extract_conjuncts(st.cond) if (f := _cmp_to_fact(cc, self.ro_dyn_bytes)) is not None]
+            else_facts = [f for cc in _extract_conjuncts(_negate_cond(st.cond)) if (f := _cmp_to_fact(cc, self.ro_dyn_bytes)) is not None]
             if not st.else_body:
                 self._emit_branch(st.cond, end_lbl, jump_if_true=False)
                 saved_facts = list(self.active_facts)
@@ -4686,7 +4810,7 @@ class HLLower:
             saved_facts = list(self.active_facts)
             saved_owner = dict(self.reg_owner)
             self.active_facts.extend(
-                f for cc in _extract_conjuncts(st.cond) if (f := _cmp_to_fact(cc)) is not None
+                f for cc in _extract_conjuncts(st.cond) if (f := _cmp_to_fact(cc, self.ro_dyn_bytes)) is not None
             )
             self.lower_stmts(st.body)
             self.reg_owner = {r: v for r, v in saved_owner.items() if self.reg_owner.get(r) == v}
@@ -4800,6 +4924,8 @@ class HLLower:
             "clobbered": clobbered,
             "auto_calling": auto_calling,
             "arch": self.arch,
+            "self_call_line": self.self_call_line,
+            "local_stack": self.total_stack,
         }
 
 
@@ -4920,12 +5046,12 @@ def normalize_contract_params(params_text):
     return ", ".join(parts), extra_req
 
 
-def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None):
+def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=()):
     """Parse and deterministically lower a High-Level Ode function body to `odec` assembly lines + metadata."""
     parser = HLParser(lines, first_line, src)
     stmts = parser.parse_block_stmts(until_brace=False)
     params = parse_param_list(params_text)
-    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines)
+    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs)
     res = lowerer.lower()
     # Group lowered asm lines by original High-Level Ode source line for `ode advise --asm`
     src_by_no = {first_line + i: raw.rstrip() for i, raw in enumerate(lines)}

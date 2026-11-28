@@ -900,12 +900,38 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                             )
                         m_ct = re.search(r"(contract\s+\S+[\s\S]*?\})", show_txt)
                         if m_ct:
+                            diff_block = ""
+                            ref_rel = task.get("reference_ode")
+                            if ref_rel:
+                                try:
+                                    import difflib, ode_canon
+                                    ref_path = ROOT / ref_rel
+                                    if ref_path.exists():
+                                        exp_ocl = ode_canon.canonicalize_file(
+                                            str(ref_path),
+                                            contract_name=task["entry_fn"],
+                                            target=target,
+                                            stores=(str(TASKS_DIR), str(ROOT / "std")),
+                                        )["canonical"]
+                                        m_exp = re.search(r"(contract\s+\S+[\s\S]*?\})", exp_ocl)
+                                        if m_exp:
+                                            dlines = list(difflib.unified_diff(
+                                                m_exp.group(1).splitlines(),
+                                                m_ct.group(1).splitlines(),
+                                                fromfile="required_contract",
+                                                tofile="your_binary_contract",
+                                                lineterm="",
+                                            ))
+                                            if dlines:
+                                                diff_block = "\nExact contract clause diff:\n" + "\n".join(dlines[:30]) + "\n"
+                                except Exception:
+                                    pass
                             hint_blk = task.get("impl_hints", {}).get(target, "")
                             fb = (
                                 fb + "\n\nYour binary passed verification, but its canonical `.ocl` contract "
                                 "clauses differed from the task's required contract (check `needs`, `stack`, "
                                 "`trace depends on`, `requires`, `ensures`/`returns`):\n"
-                                + m_ct.group(1)
+                                + (diff_block if diff_block else m_ct.group(1))
                                 + (f"\nTarget header hint for `{target}`: {hint_blk}" if hint_blk else "")
                             )
                     cat = classify_failure("audit", fb, rc_a)

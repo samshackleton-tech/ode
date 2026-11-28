@@ -2655,6 +2655,168 @@ fn scan_cells(buf: n bytes, n: number, cnt: number) -> u64
                     )
                     self.assertEqual(res["verdict"], "shown", f"{label}/{arch}: {res}")
 
+    def test_23_u32_pure_alias_and_contract_diagnostics(self):
+        """Causal regression witnesses for `.u32`/`.u64` loop `place` inheritance,
+        compile-time contract/syntax checks, and `ode check` HL source-map diagnostics."""
+        # 1. Read-only dynamic `.u32` load survives loop `place` inheritance and dead-register
+        #    expansion (`a_idx` killed by `ab := a_idx * 16`) without repeating bounds in `maintains`.
+        src_u32_alias = """\
+def u32_at(b, off) {
+    b[off] + 256 * b[off + 1] + 65536 * b[off + 2] + 16777216 * b[off + 3]
+}
+def row_zero_from(rows, base, k) {
+    if k >= 4 then 1
+    else if u32_at(rows, base + k * 4) != 0 then 0
+    else row_zero_from(rows, base, k + 1)
+}
+def check_row(rows, step, cur) {
+    if u32_at(step, 0) >= cur then 0
+    else row_zero_from(rows, u32_at(step, 0) * 16, 0)
+}
+fn check_row_fn(rows: rn bytes, rn: number, step: sn bytes, sn: number, cur: number) -> u64
+    requires rn <= 4096, 4 <= sn, (cur + 1) * 16 <= rn
+    returns check_row(rows, step, cur)
+    trace depends on rows, rn, step, sn, cur
+    stack 64
+{
+    let a_idx: u64 := step.u32(0)
+    if a_idx >= cur { return 0 }
+    let ab: u64 := a_idx * 16
+    for k in 0..4
+        maintains row_zero_from(rows, ab, 0) == row_zero_from(rows, ab, k)
+    {
+        if rows.u32(ab + k * 4) != 0 { return 0 }
+    }
+    return 1
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory(prefix=f"ode_t23_u32_{arch}_") as td:
+                sp = Path(td) / "u32_alias.ode"
+                sp.write_text(src_u32_alias, encoding="utf-8")
+                oo, op = str(Path(td) / "u32_alias.o"), str(Path(td) / "u32_alias.proof")
+                res = ode_audit.pack_verified(
+                    str(sp), None, oo, op, fn_name="check_row_fn", target=arch,
+                    c_abi=True, verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"u32_alias/{arch}: {res}")
+
+        # 2. Single `=` in `maintains` / `join maintains` gives crisp compile-time diagnostic.
+        src_single_eq = """\
+fn f_eq(x: number) -> u64
+    requires x <= 10
+    returns x
+    stack 0
+{
+    var y: u64 := x
+    join maintains y = x
+    return y
+}
+"""
+        p_eq = ode_unified.parse_unified(src_single_eq, src="<eq>")
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_eq:
+            ode_unified._select_impl(p_eq["fns"][0], "x86_64", "<eq>")
+        self.assertIn("uses `==` for equality, not single `=`", str(cm_eq.exception))
+
+        # 3. Missing postcondition (`returns`/`ensures`/`writes`) names file, line, and fn.
+        src_no_post = """\
+fn helper_no_post(x: number) -> u64
+    requires x <= 10
+    trace depends on x
+{
+    return x
+}
+"""
+        p_np = ode_unified.parse_unified(src_no_post, src="<nopost>")
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_np:
+            ode_unified.extract_spec(p_np, target_key="x86_64", src="<nopost>")
+        self.assertIn("helper_no_post", str(cm_np.exception))
+        self.assertIn("postcondition", str(cm_np.exception))
+
+        # 4. Undeclared buffer length param (`rows: n bytes` without `n: number`).
+        src_no_len = """\
+fn bad_len(rows: n bytes) -> u64
+    requires 4 <= n
+    returns rows[0]
+    trace depends on rows
+{
+    return rows[0]
+}
+"""
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_nl:
+            ode_unified.parse_unified(src_no_len, src="<nolen>")
+        self.assertIn("bad_len", str(cm_nl.exception))
+        self.assertIn("buffer length `n`", str(cm_nl.exception))
+
+        # 5. Self-recursive `fn` without `decreases` caught at compile time.
+        src_rec_nodec = """\
+def countdown(k) {
+    if k == 0 then 0 else countdown(k - 1)
+}
+fn rec_nodec(k: number) -> u64
+    requires k <= 10
+    returns countdown(k)
+    trace depends on k
+    stack 64 + 64 * k
+{
+    if k == 0 { return 0 }
+    return rec_nodec(k - 1)
+}
+"""
+        p_rec = ode_unified.parse_unified(src_rec_nodec, src="<rec_nodec>")
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_rec:
+            ode_unified._select_impl(p_rec["fns"][0], "x86_64", "<rec_nodec>")
+        self.assertIn("calls itself without a `decreases <param>`", str(cm_rec.exception))
+
+        # 6. Symbolic `stack 16 + 16 * k` whose base constant is smaller than lowered prologue.
+        src_sym_stk = """\
+def countdown2(k) {
+    if k == 0 then 0 else countdown2(k - 1)
+}
+fn rec_small_base(k: number) -> u64
+    requires k <= 10
+    returns countdown2(k)
+    decreases k
+    trace depends on k
+    stack 8 + 64 * k
+{
+    stack let a: u64 := k + 1
+    stack let b: u64 := a + 1
+    if k == 0 { return b - 2 }
+    return rec_small_base(k - 1)
+}
+"""
+        p_ss = ode_unified.parse_unified(src_sym_stk, src="<sym_stk>")
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_ss:
+            ode_unified._select_impl(p_ss["fns"][0], "arm64", "<sym_stk>")
+        self.assertIn("exceeding base 8", str(cm_ss.exception))
+
+        # 7. `ode_tool.run_check` attaches `hl_meta` (HL source lines, `vars:`, honest `+%` hint,
+        #    and never emits the stale `ensures` range hint).
+        import ode_tool
+        src_add_ovf = """\
+def add_mod32(a, b) { (a + b) % 4294967296 }
+fn f_add_ovf(a: number, b: number) -> u64
+    returns add_mod32(a, b)
+    trace depends on a, b
+    stack 0
+{
+    let s: u64 := (a + b) & 4294967295
+    return s
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_t23_diag_") as td:
+            sp = Path(td) / "add_ovf.ode"
+            sp.write_text(src_add_ovf, encoding="utf-8")
+            chk = ode_tool.run_check(str(sp), target="x86_64")
+            self.assertNotEqual(chk["verdict"], "shown")
+            diag = chk.get("diagnostic", "")
+            self.assertIn("lowered:", diag)
+            self.assertIn("vars:", diag)
+            self.assertIn("+%", diag)
+            self.assertNotIn("ensures range", diag)
+            self.assertNotIn("`ensures` range", diag)
+
 
 if __name__ == "__main__":
     unittest.main()

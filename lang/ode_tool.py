@@ -39,16 +39,37 @@ CALLEE_SAVED_ARM = {f"x{i}" for i in range(19, 31)}
 M64 = 1 << 64
 
 
-def compile_source(src_path, fn_names=None, target=None, stores=()):
+def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None):
     """Compile selected (or all) functions of an Ode source file via odec.compile_info."""
+    import ode_unified
     text = odec.read_source(src_path)
-    arch, _, _, fns = odec.source(text, src_path, target=target, stores=stores)
+    src_lines_raw = text.splitlines()
+    if parsed is None and ode_unified.is_unified(text):
+        parsed = ode_unified.parse_unified(text, src_path, stores=stores)
+    arch, _, _, fns = odec.source(text, src_path, target=target, stores=stores, parsed=parsed)
     want = fn_names if fn_names else [name for name, _, _, _ in fns]
     if not want:
         raise ValueError(f"{src_path}: source contains no `fn` definitions")
+    use_target = target or arch
     compiled = []
     for name in want:
-        compiled.append(odec.compile_info(src_path, name, target=target, stores=stores))
+        inf = odec.compile_info(src_path, name, target=use_target, stores=stores, parsed=parsed)
+        if parsed is not None:
+            rec_n = parsed["fns_by_name"].get(name)
+            impl_n = ode_unified._select_impl(rec_n, use_target, src_path) if rec_n else None
+            if impl_n and impl_n.get("hl_meta"):
+                hm = impl_n["hl_meta"]
+                inf["hl_meta"] = hm
+                lnos = hm.get("line_nos") or ()
+                first_l = impl_n.get("first_line", 1)
+                for row in inf.get("line_map") or ():
+                    aidx = row["line"] - first_l
+                    if 0 <= aidx < len(lnos):
+                        hl_lno = lnos[aidx]
+                        row["line"] = hl_lno
+                        if 1 <= hl_lno <= len(src_lines_raw):
+                            row["hl_src"] = src_lines_raw[hl_lno - 1].rstrip()
+        compiled.append(inf)
     return arch, compiled
 
 
@@ -381,7 +402,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None):
             f"raise `stack N` in the contract or tail-call a `stack 0` helper with `jmp`/`b`"
         )
     if "need entail" in reason:
-        if row and re.match(r"^\s*sub\b", row.get("asm", "")):
+        asm_s = (row.get("asm", "") if row else "").strip()
+        if re.match(r"^sub\s+(?:sp|rsp)\b", asm_s):
+            return (
+                f"hint: function prologue `{asm_s}` exceeds the contract's `stack` budget; "
+                f"raise `stack` (including base constant of symbolic `stack A + B * depth`) or reduce live registers/`stack var`s"
+            )
+        if row and re.match(r"^\s*sub\b", asm_s):
             if is_hl:
                 return (
                     "hint: exact `-` requires operand >= subtrahend (no underflow); guard before subtracting, "
@@ -391,14 +418,27 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None):
                 "hint: unsigned `sub` requires operand >= subtrahend (no underflow); guard before subtracting or, "
                 "in branchless `cmov*`/`csel` code, shift intermediate values up by a positive constant +K and subtract K at the end"
             )
+        if is_hl and re.match(r"^add\b", asm_s):
+            return (
+                "hint: exact `+` requires sum <= 2^64 - 1; for modular/masked arithmetic (e.g. `(a + b) & 4294967295`) "
+                "use wrapping `+%`, or guard/bound operands explicitly (helper `fn` contracts state exact `returns <spec_expr>`, not range `ensures`)"
+            )
+        if is_hl and re.match(r"^lea\b", asm_s):
+            return (
+                "hint: pointer address could pass buffer end or 2^64 - 1; for a W-byte load (`.u32` = 4 B, `.u64` = 8 B) "
+                "at `off + stride * k`, maintain `off + max_idx + W <= len` (e.g. `ab + 64 <= rn` for 16 `u32` lanes, not `ab + 60 <= rn`)"
+            )
         if is_hl:
-            return "hint: how do I know this bound holds here? Check off-by-one guards, add the bound to the loop's `maintains` clause, or check a helper `fn`'s `ensures` range"
+            return (
+                "hint: how do I know this bound holds here? Check off-by-one guards, add the bound to the loop's `maintains` clause, "
+                "or inline a small helper (`inline fn`) if callers need its internal bounds"
+            )
         return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `place { ... }` invariant"
     if "need below" in reason:
         if is_hl:
             return (
-                "hint: the prover cannot tell which branch of the spec's `if` holds here; add an explicit branch or `select(...)`, "
-                "state the distinguishing bound in `maintains` / `join maintains ...`, or give a helper `fn` an `ensures` range"
+                "hint: the prover cannot tell which branch of the spec's `if` holds here; add an explicit `if` guard or `select(...)`, "
+                "or state the distinguishing bound in `maintains` / `join maintains ...`"
             )
         return (
             "hint: if a specification `if` condition tests this inequality, test it with a branch or conditional select "
@@ -433,7 +473,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None):
         if is_hl:
             return (
                 "hint: how does this expression connect to the specification? Check that loop `maintains` links your accumulator "
-                "to the spec `def`, that helper `fn` contracts state both `returns` and needed range `ensures`, or insert `join maintains ...`"
+                "to the spec `def`, that helper `fn` `returns` matches the exact spec call, or insert `join maintains ...`"
             )
         return "hint: the prover could not match symbolic register/memory values to the specification formula here; check the loop `place { ... }` invariant, guard bounds, or split multi-way dispatch into small `calling` helper functions"
     if "is not one expression" in reason and "wrote" in reason:
@@ -687,12 +727,12 @@ def run_check(src_path, spec_path=None, fn_names=None, out_dir=None, arch=None,
     t0 = time.time()
     src_text = odec.read_source(src_path)
     unified = ode_unified.is_unified(src_text)
-    resolved_target, compiled = compile_source(src_path, fn_names, target=target, stores=stores)
+    parsed = ode_unified.parse_unified(src_text, src_path, stores=stores) if unified else None
+    resolved_target, compiled = compile_source(src_path, fn_names, target=target, stores=stores, parsed=parsed)
     t_compile = time.time() - t0
     by_sym = {info["symbol"]: info for info in compiled}
 
     if unified and spec_path is None:
-        parsed = ode_unified.parse_unified(src_text, src_path, stores=stores)
         spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True, src=src_path)
     elif spec_path is None:
         raise SystemExit(

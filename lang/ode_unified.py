@@ -348,14 +348,20 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
     callee_needs = {a: {} for a in TARGETS}
     for fn_rec in fns:
         has_fn_stack = bool(re.search(r"(?m)^\s*stack\b", fn_rec["clauses_text"]))
+        has_fn_decreases = bool(re.search(r"(?m)^\s*decreases\b", fn_rec["clauses_text"]))
         raw_params = fn_rec.get("raw_params_text", fn_rec["params_text"])
         fn_param_names = [nm for nm, _ in ode_hl.parse_param_list(raw_params)]
+        fn_writable_bufs = set(re.findall(r"(?m)^\s*(?:ensures|writes)\s+([A-Za-z_]\w*)\b", fn_rec["clauses_text"]))
         for key, im in fn_rec["impls"].items():
             if not im.get("hl"):
                 continue
             arch = im["arch"]
             has_impl_stack = any(re.match(r"^\s*stack\b", ec) for ec in im["extra_clauses"])
+            has_impl_decreases = any(re.match(r"^\s*decreases\b", ec) for ec in im["extra_clauses"])
             explicit_stack = has_fn_stack or has_impl_stack
+            impl_writable = set(fn_writable_bufs)
+            for ec in im["extra_clauses"]:
+                impl_writable.update(re.findall(r"^\s*(?:ensures|writes)\s+([A-Za-z_]\w*)\b", ec))
             impl_needs = set(re.findall(r"(?m)^\s*needs\s+([A-Za-z0-9_]+)", fn_rec["clauses_text"]))
             for ec in im["extra_clauses"]:
                 impl_needs.update(re.findall(r"(?m)^\s*needs\s+([A-Za-z0-9_]+)", ec))
@@ -367,12 +373,22 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                     callee_clobbers=callee_clobbers.get(arch),
                     needs=impl_needs,
                     hl_inlines=_hl_inlines_for(arch, im.get("variant"), impl_needs),
+                    writable_bufs=impl_writable,
                 )
             except ode_hl.HLErr as exc:
                 if im.get("portable"):
                     im["hl_err"] = str(exc)
                     continue
                 raise UnifiedErr(str(exc)) from exc
+            if res.get("self_call_line") is not None and not (has_fn_decreases or has_impl_decreases):
+                err_msg = (
+                    f"{src}: line {res['self_call_line']}: recursive fn `{fn_rec['name']}` calls itself without a "
+                    f"`decreases <param>` clause in its contract (add `decreases <numeric_param>` or rewrite as a `while` loop)"
+                )
+                if im.get("portable"):
+                    im["hl_err"] = err_msg
+                    continue
+                raise UnifiedErr(err_msg)
             im["hl_lines"] = list(im["lines"])
             im["lines"] = res["lines"]
             im["hl_meta"] = res
@@ -439,11 +455,34 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                             ids_left = set(re.findall(r"\b[A-Za-z_]\w*\b", sub_e))
                             if ids_left <= set(fn_param_names):
                                 inferred_sym_stks.append(sub_e)
+            local_stk = res.get("local_stack", res["total_stack"])
             eff_stack = max(res["total_stack"] + max_call_callee_stk, max_tail_callee_stk)
             res["total_stack"] = eff_stack
             if sym_stk_expr is not None:
                 callee_sym_stack[arch][fn_rec["name"]] = (fn_param_names, sym_stk_expr)
                 callee_sym_stack[arch][fn_rec["symbol"]] = (fn_param_names, sym_stk_expr)
+                # Verify that the unconditional prologue/frame (`local_stk`) fits the base constant
+                # of a non-negative linear symbolic stack formula (e.g. `stack 64 + 64 * depth` at `depth == 0`)
+                # unless a `requires` clause gives a positive lower bound on one of its variables.
+                if re.fullmatch(r"[A-Za-z0-9_+\s*]+", sym_stk_expr):
+                    sym_vars = set(re.findall(r"\b[A-Za-z_]\w*\b", sym_stk_expr))
+                    all_reqs = fn_rec["clauses_text"] + "\n" + "\n".join(im["extra_clauses"])
+                    has_pos_lb = any(
+                        re.search(rf"\b{re.escape(v)}\s*(?:>=|>)\s*[1-9]|\b[1-9]\d*\s*(?:<=|<)\s*{re.escape(v)}\b", all_reqs)
+                        for v in sym_vars
+                    )
+                    if not has_pos_lb:
+                        base_const = 0
+                        for term in sym_stk_expr.split("+"):
+                            t = term.strip()
+                            if re.fullmatch(r"\d+", t):
+                                base_const += int(t)
+                        if local_stk > base_const:
+                            im["hl_err"] = (
+                                f"{src}: fn `{fn_rec['name']}` ({arch}): lowered prologue/frame stack usage is {local_stk} bytes, "
+                                f"exceeding base {base_const} of explicit `stack {sym_stk_expr}` when recursive measure is 0; "
+                                f"raise the base constant (e.g. `stack {local_stk} + ...`) or reduce live registers/stack vars"
+                            )
             elif inferred_sym_stks and not explicit_stack:
                 base_sym = inferred_sym_stks[0]
                 full_sym = f"{res['total_stack']} + {base_sym}" if res["total_stack"] > 0 else base_sym
@@ -955,7 +994,17 @@ def _parse_single_unified(text, src="<ode>"):
             # Crisp compile-time diagnostic for unsupported boolean `ensures` clauses
             # (which otherwise become `conditions` and fail late with `statement: ... has conditions`).
             has_returns = bool(re.search(r"(?m)^\s*returns\b", clauses_text))
-            pnames_set = {nm for nm, _ in ode_hl.parse_param_list(raw_params_text)}
+            parsed_fn_params = ode_hl.parse_param_list(raw_params_text)
+            pnames_set = {nm for nm, _ in parsed_fn_params}
+            # Validate that every named buffer length `buf: n bytes` also declares `n` as a numeric parameter.
+            for pname_i, pty_i in parsed_fn_params:
+                m_blen = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s+bytes$", pty_i.strip())
+                if m_blen and m_blen.group(1) not in pnames_set:
+                    len_id = m_blen.group(1)
+                    raise UnifiedErr(
+                        f"{src}: line {line_no}: `fn {fname}`: buffer length `{len_id}` in `{pname_i}: {len_id} bytes` "
+                        f"must also be declared as a numeric parameter (e.g. `{pname_i}: {len_id} bytes, {len_id}: number`)"
+                    )
             for cl_line in clauses_text.splitlines():
                 cs = _strip_line_comment(cl_line).strip()
                 m_dec = re.match(r"^decreases\s+(.+)$", cs)
@@ -1608,7 +1657,7 @@ def _select_impl(fn_rec, target_key, src="<ode>"):
     return picked
 
 
-def _contract_text_for(fn_rec, impl, include_calling=False):
+def _contract_text_for(fn_rec, impl, include_calling=False, src="<ode>"):
     """Build a `contract SYM(params) { ... }` block for `fn_rec` and optional `impl`."""
     parts = []
     if fn_rec["clauses_text"]:
@@ -1618,6 +1667,12 @@ def _contract_text_for(fn_rec, impl, include_calling=False):
             parts.append(cl)
         if include_calling and impl["calling_text"] is not None:
             parts.append(impl["calling_text"])
+    joined_clauses = "\n".join(parts)
+    if not re.search(r"(?m)^\s*(?:returns|ensures|writes)\b", joined_clauses):
+        raise UnifiedErr(
+            f"{src}: line {fn_rec['line']}: `fn {fn_rec['name']}` contract must include a postcondition "
+            f"(`returns <expr>`, `ensures <buf> = <expr>`, or `writes <buf>`)"
+        )
     body = "\n    ".join(parts)
     return f"contract {fn_rec['symbol']}({fn_rec['params_text']}) {{\n    {body}\n}}"
 
@@ -1646,7 +1701,7 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
                 f"{src}: `fn {fn_rec['name']}` has no implementation for target `{target_key}` "
                 f"(have: {', '.join(fn_rec['impls'])})"
             )
-        ctext = _contract_text_for(fn_rec, impl, include_calling=include_calling)
+        ctext = _contract_text_for(fn_rec, impl, include_calling=include_calling, src=src)
         blocks.append(ctext)
         full = "\n\n".join(blocks) + "\n"
         # Validate via kcheck/ode.py immediately so contract errors report cleanly
@@ -1660,7 +1715,7 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
         impl = _select_impl(fn_rec, target_key, src)
         if target_key is not None and fn_rec["impls"] and impl is None:
             continue
-        blocks.append(_contract_text_for(fn_rec, impl, include_calling=include_calling))
+        blocks.append(_contract_text_for(fn_rec, impl, include_calling=include_calling, src=src))
     full = "\n\n".join(blocks) + "\n"
     ode.Spec(full)
     return full, None
