@@ -72,7 +72,7 @@ cond      := expr ("==" | "!=" | "<" | "<=" | ">" | ">=") expr
            | cond "&&" cond | cond "||" cond | "!" cond | "(" cond ")"
 ```
 
-- **Portable vs. target-specialized functions:** A function with a plain `{ ... }` body compiles identically to both `x86_64` and `arm64`. A function that uses target-specific SIMD or crypto intrinsics (`sha256rnds2`, `sha256h`, `shufi32x4`, `u32x16`) writes `for x86_64 { ... }` and `for arm64 { ... }` using the **exact same structured syntax**.
+- **Portable vs. target-specialized functions:** A function with a plain `{ ... }` body compiles identically to both `x86_64` and `arm64`. A function that uses target-specific SIMD/crypto intrinsics (`sha256rnds2`, `sha256h`, `shufi32x4`, `u32x16`) or target-specific hardware cache-line/page preconditions (`requires aligned(..., 64), disjoint(..., 64)` on `x86_64` vs. `128` on `arm64`) writes `for x86_64 [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] [needs ...] [stack ...] [requires ...] { ... }` using the **exact same structured syntax**.
 - **Deleted ceremonies:** No `@label:`, no `jmp`/`b`, no manual `reg` aliases, no `place` blocks, no `keep`, no manual `calling { preserves ... }`, and no manual `push`/`pop` stack juggling.
 
 ---

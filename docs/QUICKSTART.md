@@ -178,7 +178,7 @@ fn rec_all_zero(a: n bytes, n: u64, d: u64) -> u64
 
 ## 6. Target Blocks and Typed SIMD (`u32x4`, `u32x16`)
 
-Portable functions use a single `{ ... }` body. When you want architecture-specific vector widths, CPU feature gates (`needs avx`, `needs avx512`), or manual instruction tuning, write target blocks `for x86_64 [needs ...] { ... }` and `for arm64 { ... }`:
+Portable functions use a single `{ ... }` body. When you want architecture-specific vector widths, CPU feature gates (`needs avx`, `needs avx512`), or hardware-specific cache-line/page preconditions (`requires aligned(rows, 64), disjoint(rows, steps, 64)` on `x86_64` vs. `requires aligned(rows, 128), disjoint(rows, steps, 128)` on `arm64`), write target blocks `for x86_64 [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] [needs ...] [stack ...] [requires ...] { ... }`:
 
 | SIMD Operation | Syntax (`u32x4` on both arches; `u32x16` on `x86_64 needs avx needs avx512`) | Lowering (`x86_64` / `arm64`) |
 |---|---|---|

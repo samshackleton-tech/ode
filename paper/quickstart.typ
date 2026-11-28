@@ -259,7 +259,7 @@ Because `(a[i] + 256 - b[i]) & 255` and `(diff + 255) >> 8` never branch on `a[i
 
 = Typed SIMD (`u32x4`, `u32x16`), `inline fn`, and `std/`
 
-Portable functions use a single `{ ... }` body. When a cryptographic or media kernel benefits from explicit vector widths or CPU feature gates (`needs avx`, `needs avx512`), write target blocks `for x86_64 [needs ...] { ... }` and `for arm64 { ... }` using typed `u32x4` (128-bit SSE/AVX/NEON) and `u32x16` (512-bit AVX-512) variables.
+Portable functions use a single `{ ... }` body. When a kernel benefits from explicit vector widths, CPU feature gates (`needs avx`, `needs avx512`), or hardware-specific cache-line and page preconditions (`requires aligned(rows, 64), disjoint(rows, steps, 64)` on `x86_64` vs. `requires aligned(rows, 128), disjoint(rows, steps, 128)` on `arm64`), write target blocks `for x86_64 [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] [needs ...] [stack ...] [requires ...] { ... }` using typed `u32x4` (128-bit SSE/AVX/NEON) and `u32x16` (512-bit AVX-512) variables.
 
 To factor repeated straight-line sequences (round functions, transposes, target-specialized rotates) with zero call overhead and without losing surrounding path facts, write a hygienic `inline fn` with by-value, `var` (pass-by-alias), or compile-time `const` parameters. Ordinary, auditable helper modules live in `std/` with zero special compiler privilege; import them by content hash (`use vec = "..."`) with `--store std`.
 

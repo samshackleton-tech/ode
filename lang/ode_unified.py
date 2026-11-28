@@ -529,7 +529,7 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
         cur = _skip_ws_and_comments(body_text, pos + m.end())
 
         # Scan optional clauses before the implementation body `{`:
-        # `needs ...`, `stack ...`, `calling { ... }`
+        # `needs ...`, `stack ...`, `requires ...`, `calling { ... }`
         calling_text = None
         extra_clauses = []
         while cur < n:
@@ -549,9 +549,9 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
                 calling_text = body_text[cur:bclose + 1]
                 cur = bclose + 1
                 continue
-            km = re.match(r"(needs|stack)\b", body_text[cur:])
+            km = re.match(r"(needs|stack|requires)\b", body_text[cur:])
             if km:
-                # Consume clause up to next `needs`, `stack`, `calling`, or `{` at paren-depth 0.
+                # Consume clause up to next `needs`, `stack`, `requires`, `calling`, or `{` at paren-depth 0.
                 cstart = cur
                 i = cur + km.end()
                 pdepth = 0
@@ -568,15 +568,28 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
                     elif pdepth == 0:
                         if ch == "{":
                             break
-                        if i > cstart and body_text[i - 1].isspace() and re.match(r"(?:needs|stack|calling)\b", body_text[i:]):
+                        if i > cstart and body_text[i - 1].isspace() and re.match(r"(?:needs|stack|requires|calling)\b", body_text[i:]):
                             break
                     i += 1
-                extra_clauses.append(body_text[cstart:i].strip())
+                raw_cl = body_text[cstart:i].strip()
+                if km.group(1) == "requires":
+                    # Flatten line-wrapped `requires` clauses (stripping `//` comments) before comma splitting.
+                    flat_cl = " ".join(
+                        _strip_line_comment(ln).strip()
+                        for ln in raw_cl.splitlines()
+                        if _strip_line_comment(ln).strip()
+                    )
+                    for ln in _expand_comma_requires(flat_cl).splitlines():
+                        ln_s = ln.strip()
+                        if ln_s:
+                            extra_clauses.append(ln_s)
+                else:
+                    extra_clauses.append(raw_cl)
                 cur = i
                 continue
             snippet = body_text[cur:cur + 35].splitlines()[0]
             raise UnifiedErr(
-                f"{src}: line {line_no}: in `for {key}` header, expected `needs`, `stack`, `calling` or `{{`, got {snippet!r}"
+                f"{src}: line {line_no}: in `for {key}` header, expected `needs`, `stack`, `requires`, `calling` or `{{`, got {snippet!r}"
             )
 
         bclose = _find_matching_brace(body_text, cur, src)
