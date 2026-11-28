@@ -353,7 +353,7 @@ A machine address carries no length and no owner. Without explicit bounds, a cal
 #listing(label: "Internal helper contract with two pieces of memory (BLAKE3 padding)")[#raw(pad_contract, block: true)]
 
 #with_note([
-  Adjacent pieces whose byte intervals touch at an endpoint (such as `[0, 32)` and `[32, 96)`) have no byte in common and satisfy `no_overlap`.
+  Adjacent pieces whose byte intervals touch at an endpoint (such as `[0, 32)` and `[32, 96)`) have no byte in common and satisfy `disjoint(a, b, 1)`. Larger power-of-two granules (`64`, `128`, `4096`) enforce cache-line or VM-page separation; `aligned(x, A)` states power-of-two alignment for pointers or numeric offsets.
 ])[
   A function may read any piece passed to it, and may write only pieces named in `ensures` (which states the final value) or `writes` (which grants write permission without fixing a single final formula). `requires disjoint(block, src, 1)` obliges the caller to pass disjoint memory intervals.
 ]
@@ -388,7 +388,7 @@ Consider comparing two `n`-byte buffers for equality. An early-exit loop stops a
 
 Omitting `trace depends on` (or writing `trace depends on nothing`) is strictest by default: no input scalar or buffer byte may influence any branch or memory address. A contract may also name a computed expression: a tag-checking caller that branches once to accept or reject writes `trace depends on n, same_ct(want, tag)`, allowing its trace to depend on the single boolean match outcome and nothing else about the tag bytes. When a function returns an abstract result (`returns r` constrained by `ensures`), a `result depends on` clause may declare which inputs can affect `r`.
 
-Inside a function, the verifier enforces one rule: every branch condition and every computed memory address must depend only on entry buffer addresses and values listed in that function's `trace depends on` clause.
+Inside a function, the verifier enforces one rule: every branch condition and every computed memory address (including software prefetch hints modeled via `touch(...)`) must depend only on entry buffer addresses and values listed in that function's `trace depends on` clause.
 
 // ============================================================================
 // 4. Writing code

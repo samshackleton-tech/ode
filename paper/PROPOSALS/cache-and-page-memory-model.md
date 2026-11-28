@@ -1,4 +1,6 @@
-# Proposal: Cache-Line- and Page-Oriented Memory Model (Phases 1–3)
+# Cache-Line- and Page-Oriented Memory Model (Phases 1–3 — Shipped)
+
+**Status:** Complete and shipped across Phases 1, 2, and 3 on both x86-64 and AArch64, with full Lean 4 soundness proofs (`proof-core/test_sound.py`, 11/11 theorems, standard axioms only), independent `verify2.py` parity, and 71/71 (100%) Lean ISA agreement in `arm64/agree/`.
 
 ## 1. Motivation: Hardware Memory Reality vs. Arbitrary Width Traps
 
@@ -89,27 +91,29 @@ Today `Core.lean` bridges `Row → Tab` (`wAtom`: turns any linear `Row` into `N
 
 ---
 
-### Phase 2 — Cache-Line & Page Alignment, Coherence Disjointness, and Streaming Ops (Next)
+### Phase 2 — Cache-Line & Page Alignment, Granule-Generic Disjointness, and Streaming Ops (Shipped)
 
-1. **First-class region alignment (`align A`, `A ∈ {16, 64, 128, 4096, 16384}`):**
-   - Allowed on buffer parameters in contracts (`buf: n bytes align 64`) and local stack arrays (`buf scratch[64] align 64`).
-   - Represented in `Core.lean` as a single modular entry fact `base % A == 0` (checked by callers on call boundaries, preserved under `base + k * A` offsets).
-   - Enables machine-checked aligned SIMD loads/stores, proves zero cache-line splits for aligned accesses, and justifies page-bounded SIMD over-reads (reads staying strictly inside `[base & ~(P-1), (base & ~(P-1)) + P)` without crossing a page boundary into a guard page).
-2. **Cache-line disjointness (`line_disjoint`):**
-   - Optional contract separation strengthening byte-disjointness to cache-line-disjointness (`floor(a / L) ≠ floor(b / L)` for `L = 64` or `128`), guaranteeing zero false sharing between concurrently accessed exclusive regions.
-3. **Explicit 1-to-1 hardware cache & streaming instructions (`.tab` rows):**
-   - Software prefetch (`prefetcht0` / `prefetchnta` on x86-64, `prfm pldl1keep` / `prfm pldl1strm` on AArch64): functional effect `nothing`, checked strictly by `Trace.lean` so prefetch addresses never depend on values kept out of the trace.
-   - Non-temporal streaming stores (`movntdq` / `vmovntdq` on x86-64, `stnp` on AArch64): reuse `symStoreWords` on aligned `write` regions, letting the coder bypass cache allocation explicitly on large streaming outputs.
+1. **General power-of-two alignment (`requires aligned(x, A)`, any power-of-two `A >= 2`):**
+   - Applies to both buffer pointers (`requires aligned(buf, 64)`, `requires aligned(page, 4096)`) and numeric parameters such as runtime split offsets (`requires aligned(split, 4096)`).
+   - Represented in `Core.lean` (`isAligned`) and `verify2.py` (`_is_aligned`) as an entry modular fact `x % A == 0` checked by callers on call boundaries, simplifying `x & (A - 1) == 0` and `x & ~(A - 1) == x`, and preserved across linear combinations of `A`-aligned terms.
+   - Enables machine-checked aligned SIMD/streaming stores (`mem128a` at 16 B, `mem512a` at 64 B), proves zero cache-line splits for aligned accesses, and justifies page-bounded SIMD over-reads.
+2. **Unified granule-generic disjointness (`requires disjoint(a, b[, ...], G)`, explicit power-of-two `G >= 1`):**
+   - Replaces legacy `no_overlap` and `line_disjoint` sugar with one canonical relation (`G = 1` for byte disjointness, `G = 64` or `128` for cache-line disjointness, `G = 4096` or `16384` for VM-page disjointness — no silent default).
+   - Enforces `floor(x / G) ≠ floor(y / G)` across every pair of bytes in `a` and `b`, preventing false sharing between concurrent regions and propagating across aligned arena sub-slices (`arena`, `arena + 64`).
+3. **Explicit 1-to-1 hardware cache & streaming instructions (`.tab` rows & HL built-ins):**
+   - Software prefetch (`prefetcht0`, `prefetcht0i`, `prefetchnta` on x86-64; `prfm_l1` / `pldl1keep`, `prfm_strm` / `pldl1strm` on AArch64; HL `prefetch_l1`, `prefetch_nta`): uses explicit `touch(...)` effects so both `Machine.lean` (`observed`, `quietStmt`) and `verify2.py` enforce that prefetch addresses never depend on values kept out of the trace.
+   - Non-temporal streaming stores (`store128nt` / `mem128a` 16 B and `store512nt` / `mem512a` 64 B `vmovntdq` on x86-64; `stnp64` 16 B scalar pair and `stnp128` 32 B NEON pair on AArch64; HL `stream_u32x4`, `stream_u32x16`, `stream_u64x2`, `stream_u32x4x2`): 1-to-1 lowering with verified hardware alignment and bounds checks. All 4 new AArch64 rows are formally proved in `arm64/agree/Agree.lean` (71/71 = 100%).
 4. **Locality metrics in `ode advise`:**
-   - Report per-loop active memory stream count, stride classification (unit/cache-line/strided/indirect), cache-line alignment & split warnings, and estimated cache-line (L1D/L2) and VM-page (TLB) working-set footprints.
+   - Reports per-loop active memory stream count, stride classification (unit/cache-line/strided/indirect), cache-line alignment & split warnings, store-to-load forwarding width hazards (`stlf-width`), prefetch and streaming store classification (`advice/estimate.py`, `advice/arch.json`, `advice/uica_sim.py`), and estimated cache-line (L1D/L2) and VM-page (TLB) working-set footprints.
 
 ---
 
-### Phase 3 — Verified Sub-Region Partitioning & Arena / Page Management (Future)
+### Phase 3 — Verified Sub-Region Partitioning & Arena / Page Management (Shipped)
 
-1. **Disjoint sub-region splitting & borrowing:**
-   - Partition a page- or cache-line-aligned arena (`arena: n bytes align 4096`) into disjoint aligned sub-regions (`[0 .. k)`, `[k .. n)`) whose non-overlap and alignment follow by linear/modular arithmetic.
-2. **Target applications:**
+1. **Runtime & constant disjoint sub-region slicing (`SVal.slice`, `findRunSlice`, `SExpr.slice`):**
+   - Partition a read-only, write-only, or in-out arena (`arena: n bytes`, `requires aligned(arena, 4096)`, `requires aligned(split, 4096)`) into verified sub-slices (`(arena, split)` and `(arena + split, n - split)`, or cache-line-disjoint workers at `arena + 0`, `arena + 64`, ...) whose bounds, alignment, and granule-`G` disjointness follow directly from linear and modular facts across calls.
+   - Supports pure write-only `out` sub-region calls (`callRunWrite` / `callWby`), disjoint already-written `inout` sub-region calls (`writtenOutRun`), and trace-safe dynamic slice lengths (`runClean`), with full Lean 4 soundness proofs (`SoundCall.lean`, `SoundCallW.lean`, `SoundSpec.lean`, `SoundTrace.lean`) and `verify2.py` parity (`proof-core/test_arena_slices.py`).
+2. **Enabled applications:**
    - Multi-threaded BLAKE3 subtree arenas (per-worker cache-line-disjoint scratch + output lines, zero false sharing),
    - Brotli / zstd / LZ4 sliding windows and ring buffers with explicit L1D/L2 cache-line budgeting,
    - Verified slab, bump, and page-pool memory managers where every allocation carries machine-checked bounds, alignment, and coherence isolation.

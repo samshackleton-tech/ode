@@ -94,7 +94,8 @@ High-Level Ode lowers statements in exact written order with lexical block scopi
 | Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k` | Exact bitmask (`& (2^w - 1)`), contiguous bitfields, power-of-two shifts (`<< k` / `>> k`). |
 | Branchless select | `select(cond, then_expr, else_expr)` | Lowers directly to `cmov*` (x86-64) / `csel` (AArch64); safe on data kept out of the trace (`trace depends on ...`). |
 | Scalar memory loads/stores | `a[i]`, `a.u16(i)`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v` (`arm64`), `out.u64(i) := v`, `buf.u32(i) := v` (`arm64`), `buf.u64(i) := v` | 1-, 2-, 4-, or 8-byte little-endian loads uniformly across read-only, in-out (before and after partial writes), and stack buffers (`frameW`); pure write-only `out` buffers stay unreadable before write. |
-| Cache-line & page contracts | `requires aligned(buf, 64)`, `requires aligned(page, 4096)`, `requires disjoint(a, b[, ...][, 64\|128])` | `aligned(buf, A)` (`A` in `8, 16, 32, 64, 128, 4096, 16384`) simplifies `buf & (A-1) == 0` and `buf & ~(A-1) == buf` directly; `line_disjoint` strengthens `no_overlap` to prevent false sharing and propagates across aligned arena sub-slices (`arena`, `arena + 64`). |
+| Cache-line & page contracts | `requires aligned(x, A)`, `requires disjoint(a, b[, ...], G)` | `aligned(x, A)` (any power-of-two `A >= 2`, on pointers or numeric parameters) simplifies `x & (A-1) == 0` and `x & ~(A-1) == x`; `disjoint(..., G)` (explicit power-of-two granule `G >= 1`: `1` byte, `64`/`128` cache line, `4096`/`16384` VM page) prevents false sharing and propagates across runtime and constant arena sub-slices (`(arena, split)` and `(arena + split, n - split)`). |
+| Prefetch & streaming stores | `prefetch_l1(p, off)`, `prefetch_nta(p, off)`, `stream_u32x4` / `stream_u32x16` (`x86_64`), `stream_u64x2` / `stream_u32x4x2` (`arm64`) | Explicit 1-to-1 lowering (`prefetcht0`/`prefetchnta`/`prfm`, `vmovntdq`/`stnp`); prefetch addresses are trace-checked (`touch(...)`) and x86-64 streaming stores enforce verified 16 B / 64 B alignment. |
 | Branches | `if cond { ... } else if cond2 { ... } else { ... }` | Exact comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) and short-circuit `&&`, `\|\|`, `!`. |
 | Counted loop | `for i in lo..hi [step k] [maintains ...] [writes ...] { ... }` | Auto-tracks `lo <= i <= hi`, step alignment, `decreases hi - i`, and inherits all invariant dominating outer `if`-guards and `let` equalities automatically. |
 | Compile-time unroll | `for i in 0..N [step k] unroll { ... }` | Expands straight-line at compile time with constant folding on `i` (zero loop overhead). |
@@ -235,6 +236,6 @@ Common optimization levers visible in `ode advise --asm`:
 
 ## 8. Release and Audit Checklist
 
-1. **Contract:** Every `def` terminates; `requires` states every buffer bound and `no_overlap`; `trace depends on` names only inputs permitted in branches and addresses.
+1. **Contract:** Every `def` terminates; `requires` states every buffer bound, `aligned(x, A)`, and `disjoint(a, b, ..., G)` precondition; `trace depends on` names only inputs permitted in branches and addresses.
 2. **Verify and pack:** `ode pack FILE.ode --c-abi --target TARGET --out FILE.o --proof FILE.proof` prints `VERDICT: shown`.
 3. **Independent audit:** `ode audit FILE.o --proof FILE.proof --expect-contract EXPECTED_ID` prints `shown` with 100% coverage of `.text`, where `EXPECTED_ID` comes from the independently audited specification.

@@ -184,7 +184,7 @@ Run all commands from the repository root (`python3 lang/ode_tool.py ...`, abbre
 
 = Structured Language and Memory Model
 
-High-Level Ode lowers statements deterministically in written order with lexical block scoping and explicit register/stack control. Memory contracts separate region roles and cache-line/page geometry (`aligned`, `line_disjoint`, read-only vs. in-out vs. write-only) from scalar and vector transfer widths (`1`, `2`, `4`, `8`, `16`, or `64` bytes).
+High-Level Ode lowers statements deterministically in written order with lexical block scoping and explicit register/stack control. Memory contracts separate region roles and cache-line/page geometry (`aligned(x, A)`, granule-generic `disjoint(..., G)`, arena sub-region slicing, read-only vs. in-out vs. write-only) from scalar and vector transfer widths (`1`, `2`, `4`, `8`, `16`, or `64` bytes).
 
 #fullwidth[
   #block(below: 0.36em)[The table below summarizes each core High-Level Ode construct, its concrete syntax, and its deterministic lowering and proof rule.]
@@ -203,7 +203,8 @@ High-Level Ode lowers statements deterministically in written order with lexical
     [Bitwise & shifts], [`a & b`, `a | b`, `a ^ b`, `a << k`, `a >> k`], [Exact bitmasks (`& (2^w - 1)`), contiguous bitfields, and constant power-of-two shifts.],
     [Branchless select], [`select(cond, a, b)`], [Lowers directly to `cmov*` (`x86_64`) / `csel` (`arm64`); safe on values kept out of the trace.],
     [Scalar memory], [`a[i]`, `a.u16(i)`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u64(i) := v`], [1/2/4/8-byte little-endian loads uniformly across read-only, in-out (before and after partial writes), and stack slots; pure write-only `out` stays unreadable before write.],
-    [Cache-line & page contracts], [`requires aligned(buf, 64)`, `requires aligned(pg, 4096)`, `requires disjoint(a, b, 64)`], [`aligned(buf, A)` (`A` in `8..16384`) proves `buf & (A-1) == 0`; `line_disjoint` prevents false sharing across 64 B or 128 B cache lines and propagates across aligned arena sub-slices.],
+    [Cache-line & page contracts], [`requires aligned(x, A)`, `requires disjoint(a, b, G)`], [`aligned(x, A)` (power-of-two `A >= 2` on pointers or scalars) proves `x & (A-1) == 0`; `disjoint(..., G)` (`G >= 1`: byte, cache line, or VM page) prevents false sharing and propagates across runtime and constant arena sub-slices.],
+    [Prefetch & streaming stores], [`prefetch_l1`/`prefetch_nta`, `stream_u32x4`/`u32x16`, `stream_u64x2`/`u32x4x2`], [Explicit 1-to-1 `prefetcht0`/`prefetchnta`/`prfm` (trace-checked via `touch(...)`) and non-temporal `vmovntdq` (verified 16 B / 64 B aligned) / `stnp` pairs.],
     [Counted loop], [`for i in lo..hi [step k] [maintains ...] [writes ...] { ... }`], [Auto-tracks `lo <= i <= hi`, step alignment, `decreases hi - i`, and invariant outer `if`-guards and `let` equalities.],
     [Compile-time unroll], [`for i in 0..N [step k] unroll { ... }`], [Expands straight-line at compile time with constant folding on `i` and zero loop overhead.],
     [General loop & join], [`while cond [maintains ...] decreases E`, `join maintains f1, f2`], [`while` proves termination via `decreases E`; `join` merges sequential `if/else` diamonds linearly (`2k` instead of `2^k` paths).],
@@ -335,7 +336,7 @@ Without executing the binary, `ode advise --asm --all-archs` prints the variable
 
 #block(width: 6.80in)[
   #set par(justify: false, leading: 0.56em, spacing: 0.55em)
-  1. *Review the contract:* Every `def` terminates; `requires` states every buffer bound, `no_overlap`, and `aligned`/`line_disjoint` precondition; `trace depends on` names only inputs permitted to influence branches and memory addresses.
+  1. *Review the contract:* Every `def` terminates; `requires` states every buffer bound, `aligned(x, A)`, and `disjoint(a, b, ..., G)` precondition; `trace depends on` names only inputs permitted to influence branches and memory addresses.
   2. *Verify and pack with both verifiers:* Run `ode pack FILE.ode --c-abi --target TARGET --verifier both --out FILE.o --proof FILE.proof` and confirm `VERIFIERS: odeverify (shown), verify2 (shown)` and `VERDICT: shown`.
   3. *Audit independently from the binary:* Run `ode audit FILE.o --proof FILE.proof --verifier both --expect-contract EXPECTED_ID`, where `EXPECTED_ID` comes from the independently reviewed specification rather than the binary under audit.
   4. *Zero-Lean option:* Any auditor without Lean installed can verify the exact same `.o` and order-independent (`r ...`) `.proof` file using `--verifier verify2` alone.

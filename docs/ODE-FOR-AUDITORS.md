@@ -134,7 +134,7 @@ and what to check while reading it.
 |---|---|---|
 | `a0: a1 bytes` / `64 bytes` / `cv` | Memory buffer passed by pointer (`cv` = 32 B, `block` = 64 B); read-only unless written by `ensures`. | Buffer size and layout match what callers pass. |
 | `a1: number` | 64-bit unsigned integer argument. | Range and sentinel values match what callers expect. |
-| `requires COND` | Assumed true at entry (for example, `no_overlap(a0, a1)`, `aligned(a0, 64)`, `line_disjoint(a0, a1)`, `a1 <= 64`). | Callers actually satisfy alignment, disjointness, and bounds, and the preconditions are not contradictory. |
+| `requires COND` | Assumed true at entry (for example, `disjoint(a0, a1, 1)`, `disjoint(a0, a1, 64)`, `aligned(a0, 64)`, `a1 <= 64`). | Callers actually satisfy alignment, granule disjointness, and bounds, and the preconditions are not contradictory. |
 | `returns EXPR` | Binary returns `EXPR` on every valid input. | Edge cases (empty, maximum-length, malformed inputs) match the intended behavior. |
 | `ensures a0 = EXPR` | Binary writes `EXPR` into `a0` on every valid input. | Every byte of `a0` matches the intended behavior. |
 | `stack N` (or formula) | Binary uses at most `N` bytes of stack (including callees). | Fits inside the caller's stack budget. |
@@ -236,7 +236,7 @@ size, and how it is checked.
 |---|---|---|
 | **Lean 4 verifier (`proof-core/*.lean`)** | 8,881 lines across 7 files (`Core.lean`: 6,179 lines) | Formally proved sound in Lean 4 (zero `sorry`, standard axioms only). |
 | **Independent Python verifier (`proof-core/verify2.py`)** | 5,417 lines of standalone Python | Shares zero verification code with Lean or the prover; checks the exact same `.statement` and order-independent (`r ...`) `.proof` files across scalar, loop, word-memory, alignment/disjointness, record, value-array, logarithmic stack-budget, 128-bit NEON/SSE4.1, and 512-bit AVX-512 bundles—including all four full multi-function BLAKE3-Servil hashers (x86-64 14-fn & 19-fn, AArch64 7-fn & 8-fn) via `ode audit --verifier verify2` or `--verifier both`. |
-| **Instruction tables (`core/x86.tab`, `arm64/arm64.tab`)** | 109 x86-64 rows; 67 AArch64 rows | Cross-checked against real x86-64 and AArch64 hardware (`0` diffs); all 67 of the 67 AArch64 rows are formally proved against Google DeepMind's `arm64-semantics` (`arm64/agree/`). |
+| **Instruction tables (`core/x86.tab`, `arm64/arm64.tab`)** | 114 x86-64 rows; 71 AArch64 rows | Cross-checked against real x86-64 and AArch64 hardware (`0` diffs); all 71 of the 71 AArch64 rows are formally proved against Google DeepMind's `arm64-semantics` (`arm64/agree/`). |
 | **Statement builder (`proof-core/statement.py`)** | 938 lines of Python | Tested and audited, not yet formally proved. Translates ELF `.o` + canonical `.ocl` into `.statement`. |
 | **Auditor front-end (`lang/ode_canon.py`, `lang/ode_audit.py`)** | 2,864 lines of Python | Tested with positive and adversarial controls (`lang/test_ode_canon.py`, `proof-core/test_ode_audit.py`, `proof-core/test_verify2.py`); checks ELF structure, `.ode.ocl`, hashes, and invokes `odeverify`, `verify2.py`, or both. |
 | **Lean 4 kernel / runtime** | External | Standard Lean 4 toolchain; optional when auditing with `--verifier verify2`, and independently cross-checked when auditing with `--verifier both`. |

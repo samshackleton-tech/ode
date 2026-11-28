@@ -27,7 +27,7 @@ The table below lists every value type in High-Level Ode; each row gives the typ
 
 ## 3. Complete Grammar (EBNF)
 
-Specifications (`def`), content-addressed imports (`use alias = "<52-char-blake3-256>"`), and function contracts (`requires`, `aligned(buf, A)`, `line_disjoint(a, b[, ...][, L])`, `ensures`, `returns`, `trace depends on`, `stack`) keep Ode's contract syntax, including linear stack bounds `stack C + D * param`.
+Specifications (`def`), content-addressed imports (`use alias = "<52-char-blake3-256>"`), and function contracts (`requires`, `aligned(x, A)`, `disjoint(a, b[, ...], G)`, `ensures`, `returns`, `trace depends on`, `stack`) keep Ode's contract syntax, including linear stack bounds `stack C + D * param`, verified runtime and constant arena sub-region slicing, trace-checked hardware prefetch (`prefetch_l1`, `prefetch_nta`), and 1-to-1 non-temporal streaming stores (`stream_u32x4`, `stream_u32x16`, `stream_u64x2`, `stream_u32x4x2`).
 
 ```ebnf
 file      := (use_decl | def_decl | fn_decl)*

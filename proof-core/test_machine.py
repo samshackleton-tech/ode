@@ -42,7 +42,7 @@ NEEDED = ["mov64_rr", "mov64_ri", "mov64_rm", "mov64_mr", "add64_rr", "add64_ri"
 # the 128-bit rows the two one-block kernels are made of
 VECTOR = ["loadu128", "storeu128", "const128", "mov128", "movq128", "paddd128", "pxor128", "prord128", "pslld128", "psrld128",
           "por128", "pshufb128", "pshufd128", "shufps128", "unpckldq", "unpckhdq", "unpcklqdq", "pblendd128", "pblendw128"]
-WIDE = ["broadcast_r", "broadcast_i", "broadcast_m", "mov512", "load512a", "load512", "load512i", "store512a", "store512",
+WIDE = ["broadcast_r", "broadcast_i", "broadcast_m", "mov512", "load512a", "load512", "load512i", "store512a", "store512", "store512nt",
         "paddd512", "paddd512m", "pxord512_same", "pxord512", "prord512", "unpckldq512", "unpckhdq512", "unpcklqdq512", "unpckhqdq512", "shufi32x4",
         "paddd512c", "pcmpud512", "paddd512k"]            # (the last three: a constant of the file added; a compare into a mask register; an add under one)
 
@@ -162,7 +162,7 @@ class Machine(unittest.TestCase):
 
     def test_aligned_vector_memory_operands_require_alignment(self):
         rows = {r.name: r for r in self.rows}
-        for aligned, unaligned in (("load512a", "load512"), ("store512a", "store512")):
+        for aligned, unaligned in (("load512a", "load512"), ("store512a", "store512"), ("store512nt", "store512"), ("store128nt", "storeu128")):
             row, bind, g, zf, cf, mem, u, nxt, x, k = cases([rows[aligned]], 1, random.Random(4))[0]
             args = (bind, g, zf, cf, mem, u, nxt, x, k)
             g2 = {**g, bind["B"]: g[bind["B"]] + 1}
@@ -286,7 +286,7 @@ class MachineArm64(unittest.TestCase):
         self.assertEqual(differs, {})
         left = [r.name for r in self.rows if r.name not in same]
         self.assertEqual(left, ["bl", "ret"])                    # (a return: the next test; a call is said in Machine.lean itself)
-        self.assertEqual(len(same), 65)
+        self.assertEqual(len(same), 69)
         self.assertGreater(faults, self.n // 4)                  # the rows at the stack pointer, where it is no multiple of 16
         print(f"\nmachine, AArch64: {len(same)} rows, {sum(same.values())} instances: Machine.lean leaves what conc.py leaves "
               f"({faults} of them faults in both); not compared: {' '.join(left)}", file=sys.stderr)

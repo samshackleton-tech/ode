@@ -29,7 +29,7 @@ SOURCES = [
     # (this one stops before the call: the verifier lets nothing be written below the stack pointer, so no call can write over what is held)
     ("the count is put below the stack pointer, where the call writes the address to come back to", "  mov rbx, rdx\n  call ode_common\n",
      "  mov [rsp - 8], rdx\n  call ode_common\n  mov rbx, [rsp - 8]\n", "a write that is not eight bytes of the frame in use"),
-    ("the count handed over is 0", "  call ode_common\n", "  mov rdx, 0\n  call ode_common\n", NOT_WHOLE),
+    ("the count handed over is 0", "  call ode_common\n", "  mov rdx, 0\n  call ode_common\n", "a use of a definition opened where a number is needed"),
     ("the count is handed over as a run", "  call ode_common\n", "  mov rdi, rdx\n  call ode_common\n", NOT_WHOLE),
     ("the first run is handed over twice", "  call ode_common\n", "  mov rsi, rdi\n  call ode_common\n", "a use of a definition opened where a number is needed"),
     ("the stack pointer is moved down before the call", "  call ode_common\n", "  sub rsp, 16\n  call ode_common\n  add rsp, 16\n",

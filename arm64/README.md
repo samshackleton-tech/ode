@@ -10,14 +10,14 @@ The table below lists each file in this folder and what it does.
 
 | File | What it does |
 |---|---|
-| `arm64.tab` | The table: 67 instruction forms, one row per form (general arithmetic, bitwise OR/AND, conditional select `csel`, and immediate shifts, 64/32/8-bit loads and stores, stack-pointer scalar and 128-bit vector loads and stores with 16-byte alignment checks, 64-bit comparisons, unconditional and conditional branches, calls and returns, scalar-to-vector moves, 128-bit NEON vector loads, stores, arithmetic, shifts, permutes, and extracts, and SHA-256 hardware instructions). The top of the file explains the format. |
+| `arm64.tab` | The table: 71 instruction forms, one row per form (general arithmetic, bitwise OR/AND, conditional select `csel`, and immediate shifts, 64/32/8-bit loads and stores, non-temporal pair stores `stnp` (64-bit scalar and 128-bit NEON pairs), hardware prefetch `prfm` (`pldl1keep`, `pldl1strm`), stack-pointer scalar and 128-bit vector loads and stores with 16-byte alignment checks, 64-bit comparisons, unconditional and conditional branches, calls and returns, scalar-to-vector moves, 128-bit NEON vector loads, stores, arithmetic, shifts, permutes, and extracts, and SHA-256 hardware instructions). The top of the file explains the format. |
 | `word.py` | Writes an instance of a row as its 32-bit instruction word, and reads four bytes back as an instance (including signed PC-relative branch offsets). A word is read only if the table writes that exact word for the instance, so nothing is read that is not written. |
 | `asm.py` | Table-driven AArch64 assembler that writes an ELF object file directly from Ode instructions, checking every emitted word back through `word.decode`. |
 | `obj.py` | Reads a function's instructions from an AArch64 ELF object file using the table alone, resolving PC-relative branch targets and `bl` call targets from ELF relocations. Refuses any word that is not an instance of a row. |
 | `cross.py` | Runs each runnable row on the processor of the machine it is started on, from random states, and compares what the processor leaves (registers, flags, vector lanes, memory, and faults) with what the row says. |
 | `test_arm64.py` | The tests: on any machine, the instruction words and decoding; on an AArch64 machine with clang, comparison against the processor. |
 | `results/` | What `cross.py --out` wrote on each processor tested (`apple-m6.json`, `ampereone.json`). |
-| `agree/` | A standalone Lean 4 package proving that **all 67 of the 67 rows** of `arm64.tab` (71 top-level agreement theorems — every row plus stack-pointer alignment fault theorems for `ldr64_sp`, `str64_sp`, `ldr128_sp`, and `str128_sp` — and 2,180 concrete 32-bit instruction words cross-checked against `word.py`) agree with Google DeepMind's `arm64-semantics`. |
+| `agree/` | A standalone Lean 4 package proving that **all 71 of the 71 rows** of `arm64.tab` (75 top-level agreement theorems — every row plus stack-pointer alignment fault theorems for `ldr64_sp`, `str64_sp`, `ldr128_sp`, and `str128_sp` — and 2,270 concrete 32-bit instruction words cross-checked against `word.py`) agree with Google DeepMind's `arm64-semantics`. |
 
 The effect language and its interpreter on numbers are shared with the x86-64 table: `../core/table.py`
 and `../core/conc.py`. Three small additions were made to those two files for AArch64:
@@ -99,10 +99,10 @@ Nothing in `arm64/` or `arm64/agree/` depends on Ode's verifier, contracts, comp
 To reuse this AArch64 table, encoder/decoder, hardware comparison script, or Lean 4 agreement proofs in
 another project, copy only:
 
-- **Table, encoder/decoder, assembler, and hardware comparison script (1,488 lines total):** `arm64/` plus
+- **Table, encoder/decoder, assembler, and hardware comparison script (1,737 lines total):** `arm64/` plus
   the two shared parser/evaluator modules `core/table.py` and `core/conc.py` (Python 3 standard library
   only; no external packages).
-- **Lean 4 agreement proofs against Google DeepMind's `arm64-semantics` (9,445 lines total):**
+- **Lean 4 agreement proofs against Google DeepMind's `arm64-semantics` (10,306 lines total):**
   `arm64/agree/` plus `proof-core/Table.lean` and `proof-core/Machine.lean` (built with Lean 4.34.0 via
   `cd arm64/agree && lake build`).
 
