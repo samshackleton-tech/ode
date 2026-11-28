@@ -490,6 +490,66 @@ for arm64 {{
             for arch in ("x86_64", "arm64"):
                 _pack_both(src_stream, f"fuzz_stream_{seed}", arch, prefix=f"f8st_s{seed}")
 
+    def test_09_nested_calls_and_writes_loop_dual_verify_fuzz(self):
+        """Exercises nested `BinOp(Call, Call)` with wrapping `+%` + `& 0xffffffff` returning
+        `(f(a, wa) + f(b, wb)) % 2^32` (asymmetric explicit-row `returns` parity between `odeverify`
+        and `verify2.py`) plus `for` loops with `writes out[.. i]` and loop-local `stack var`s."""
+        for seed in range(N_SEEDS):
+            rng = random.Random(9000 + seed)
+            k_hi = rng.choice([2, 3])
+            c_add = rng.randint(1, 15)
+            # 1. Nested `BinOp(Call, Call)` returning `(f0 + f0) % 2^32`
+            src_calls = f"""\
+def sc_{seed}(v, w) {{
+    if w == 1 then (v + {c_add}) % 4294967296
+    else (v + v + {c_add}) % 4294967296
+}}
+fn h_sc_{seed}(v: u64, w: u64) -> u64
+    requires 1 <= w, w <= 2, v <= 1000000
+    returns sc_{seed}(v, w)
+    trace depends on v, w
+{{
+    if w == 1 {{ return (v + {c_add}) & 4294967295 }}
+    else {{ return (v + v + {c_add}) & 4294967295 }}
+}}
+fn fuzz_ncall_{seed}(a: u64, wa: u64, b: u64, wb: u64) -> u64
+    requires 1 <= wa, wa <= 2, 1 <= wb, wb <= 2
+    requires a <= 1000000, b <= 1000000
+    returns (sc_{seed}(a, wa) + sc_{seed}(b, wb)) % 4294967296
+    trace depends on a, wa, b, wb
+{{
+    let s := (h_sc_{seed}(a, wa) +% h_sc_{seed}(b, wb)) & 4294967295
+    return s
+}}
+"""
+            for arch in ("x86_64", "arm64"):
+                _pack_both(src_calls, f"fuzz_ncall_{seed}", arch, prefix=f"f9c_s{seed}")
+
+            # 2. `for` loop with `writes out[.. i]` + loop-local `stack var` (exercises `st.writes` tuple guard!)
+            k_xor = rng.randint(1, 7)
+            src_wloop = f"""\
+def add_bytes_{seed}(src) {{
+    [(src[j] + {k_xor}) % 256 for j in 0..32]
+}}
+fn fuzz_wloop_{seed}(out: 32 bytes, src: n bytes, n: number) -> u64
+    requires disjoint(out, src, 1), 32 <= n, n <= 32
+    ensures out = add_bytes_{seed}(src)
+    returns 1
+    trace depends on n
+    stack 64
+{{
+    for i in 0..32
+        writes out[.. i] = add_bytes_{seed}(src)
+    {{
+        stack var b: u64 := (src[i] + {k_xor}) & 255
+        out[i] := b
+    }}
+    return 1
+}}
+"""
+            for arch in ("x86_64", "arm64"):
+                _pack_both(src_wloop, f"fuzz_wloop_{seed}", arch, prefix=f"f9w_s{seed}")
+
 
 if __name__ == "__main__":
     unittest.main()

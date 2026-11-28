@@ -488,7 +488,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None):
             "hint: fixed-size input word buffers support 4-byte (`buf.u32(off)`), 8-byte (`buf.u64(off)`), "
             "and 16/64-byte vector (`buf.u32x4(off)` / `buf.u32x16(off)`) loads at 4-byte-aligned constant offsets within bounds"
         )
-    if "a read of the frame where nothing was written" in reason or "bytes of the frame that are not known words" in reason:
+    if "bytes of the frame that are not known words" in reason:
+        return (
+            "hint: reading a `u32x4` vector from a stack `buf` requires 32-bit word writes at that offset — "
+            "scalar `buf.u64(off) := x` on a plain `u64` parameter and vector `buf.u32x4(off)` are tracked separately "
+            "(use `vec.pack_u64x2(lo, hi)` from `std/vec.ode` to build a `u32x4` from scalars, or write `buf.u32x4(off)` directly)"
+        )
+    if "a read of the frame where nothing was written" in reason:
         return (
             "hint: stack slots must be written before reading (with matching offset within bounds of the frame)"
         )

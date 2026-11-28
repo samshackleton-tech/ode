@@ -11,6 +11,7 @@ Prevents stringly-typed drift:
 import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -18,7 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "proof-core"), str(ROOT / "lang")]
 
 import prove  # noqa: E402
+import ode_hl  # noqa: E402
 import ode_tool  # noqa: E402
+import ode_unified  # noqa: E402
 
 
 class TestProveProtocolAndHints(unittest.TestCase):
@@ -94,6 +97,159 @@ class TestProveProtocolAndHints(unittest.TestCase):
                 if reason == "need entail" and asm in ("sub sp, sp, 80", "sub rsp, 64"):
                     self.assertIn("stack", h.lower())
                     self.assertNotIn("subtrahend", h.lower())
+
+    def test_executable_hints_before_and_after(self):
+        """Every major refusal hint is executable: `before` triggers the exact hint, and
+        applying the hint's advice verbatim (`after`) verifies `shown`."""
+        pairs = [
+            (
+                "wrapping_plus_percent",
+                "x86_64",
+                "+%",
+                """\
+def add_mod32(a, b) { (a + b) % 4294967296 }
+fn f_wrap(a: number, b: number) -> u64
+    returns add_mod32(a, b)
+    trace depends on a, b
+    stack 0
+{
+    return (a + b) & 4294967295
+}
+""",
+                """\
+def add_mod32(a, b) { (a + b) % 4294967296 }
+fn f_wrap(a: number, b: number) -> u64
+    returns add_mod32(a, b)
+    trace depends on a, b
+    stack 0
+{
+    return (a +% b) & 4294967295
+}
+""",
+            ),
+            (
+                "buf_scalar_to_vec_punning",
+                "x86_64",
+                "vec.pack_u64x2",
+                """\
+def lo_words(x, y) { [lo(x), hi(x), lo(y), hi(y)] }
+fn f_pun(out: 16 bytes, x: counter, y: counter)
+    ensures out = bytes_of(lo_words(x, y))
+    trace depends on nothing
+    stack 64
+{
+    buf tmp[16] align 16
+    tmp.u64(0) := x
+    tmp.u64(8) := y
+    let v: u32x4 := tmp.u32x4(0)
+    out.u32x4(0) := v
+}
+""",
+                """\
+use vec = "7zpczpzr6tshzr6ew4fnhluakp3vs4q3xu4pndhflmztv6rdpqra"
+def lo_words(x, y) { [lo(x), hi(x), lo(y), hi(y)] }
+fn f_pun(out: 16 bytes, x: counter, y: counter)
+    ensures out = bytes_of(lo_words(x, y))
+    trace depends on nothing
+    stack 64
+{
+    let v: u32x4 := vec.pack_u64x2(x, y)
+    out.u32x4(0) := v
+}
+""",
+            ),
+            (
+                "stack_budget_bump",
+                "x86_64",
+                "stack",
+                """\
+fn f_stk(x: number) -> u64
+    requires x <= 100
+    returns x + 1
+    trace depends on x
+    stack 0
+{
+    stack let t: u64 := x + 1
+    return t
+}
+""",
+                """\
+fn f_stk(x: number) -> u64
+    requires x <= 100
+    returns x + 1
+    trace depends on x
+    stack 32
+{
+    stack let t: u64 := x + 1
+    return t
+}
+""",
+            ),
+            (
+                "loop_local_stack_var",
+                "x86_64",
+                "inside the",
+                """\
+fn f_loop_sv(n: u64) -> u64
+    requires n <= 10
+    returns n
+    trace depends on n
+    stack 64
+{
+    stack var tmp: u64 := 0
+    var i: u64 := 0
+    while i < n
+        maintains 0 <= i, i <= n
+        decreases n - i
+    {
+        tmp := i + 1
+        i += 1
+    }
+    return i
+}
+""",
+                """\
+fn f_loop_sv(n: u64) -> u64
+    requires n <= 10
+    returns n
+    trace depends on n
+    stack 64
+{
+    var i: u64 := 0
+    while i < n
+        maintains 0 <= i, i <= n
+        decreases n - i
+    {
+        stack var tmp: u64 := i + 1
+        i := tmp
+    }
+    return i
+}
+""",
+            ),
+        ]
+        with tempfile.TemporaryDirectory(prefix="ode_hint_exec_") as td:
+            std_stores = (str(ROOT / "std"),)
+            for name, tgt, expect_substr, before_src, after_src in pairs:
+                bp = Path(td) / f"{name}_before.ode"
+                ap = Path(td) / f"{name}_after.ode"
+                bp.write_text(before_src, encoding="utf-8")
+                ap.write_text(after_src, encoding="utf-8")
+                try:
+                    r_before = ode_tool.run_check(str(bp), target=tgt, stores=std_stores)
+                    self.assertNotEqual(r_before["verdict"], "shown", f"{name} before unexpectedly passed")
+                    diag = (r_before.get("diagnostic") or "") + " " + (r_before.get("error") or "")
+                except (ode_unified.UnifiedErr, ode_hl.HLErr) as exc:
+                    diag = str(exc)
+                self.assertIn(
+                    expect_substr.lower(), diag.lower(),
+                    f"{name} before diagnostic missing {expect_substr!r}:\n{diag}",
+                )
+                r_after = ode_tool.run_check(str(ap), target=tgt, stores=std_stores)
+                self.assertEqual(
+                    r_after["verdict"], "shown",
+                    f"{name} after (following hint verbatim!) failed: {r_after}",
+                )
 
 
 if __name__ == "__main__":

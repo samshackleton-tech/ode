@@ -657,6 +657,11 @@ class HLParser:
                 f"{self.src}: line {t.line}: `select(...)` is an expression, not a statement "
                 f"(bind it with `let x := select(...)`, `x := select(...)`, or `return select(...)`)"
             )
+        if t.val == "(":
+            raise HLErr(
+                f"{self.src}: line {t.line}: unexpected token '(' at start of statement "
+                f"(bind expressions with `let x := (...)` or `return (...)`, and omit outer parentheses around `if`/`while` conditions)"
+            )
         raise HLErr(f"{self.src}: line {t.line}: unexpected token {t.val!r} at start of statement")
 
     # -- Boolean conditions --

@@ -2820,6 +2820,172 @@ fn f_add_ovf(a: number, b: number) -> u64
             self.assertNotIn("ensures range", diag)
             self.assertNotIn("`ensures` range", diag)
 
+    def test_24_nested_calls_and_tier1_compile_guards(self):
+        """Causal RED->GREEN witness for Tier 1 forensic compiler & diagnostic fixes:
+        1. `scale_lane(av, wa) + scale_lane(bv, wb)` lowers without clobbering caller-saved
+           registers and dual-verifies `shown` on BOTH `x86_64` & `arm64`.
+        2. Pre-loop `stack var` overwritten inside a `while`/`for` loop without `unroll` caught at compile time.
+        3. `for` loop without `unroll` inside a `counter`-param function caught at compile time.
+        4. Runtime scalar `&` caught at compile time (while `255 & x` constant-LHS works cleanly).
+        5. Real `fn` call inside `select(...)` / short-circuit `&&` rejected cleanly at compile time.
+        6. Raw `for x86_64` / `for arm64` assembly missing trailing `ret` or tail jump caught at compile time.
+        """
+        # 1. Dual-verified `BinOp(Call, Call)` on both arches!
+        src_nested = """\
+def scale_u32(v, w) {
+    if w == 1 then v
+    else if w == 2 then (v + v) % 4294967296
+    else (v + v + v) % 4294967296
+}
+
+fn scale_lane(v: u64, w: u64) -> u64
+    requires 1 <= w, w <= 3, v <= 1000000
+    returns scale_u32(v, w)
+    trace depends on v, w
+{
+    if w == 1 { return v }
+    else if w == 2 { return (v + v) & 4294967295 }
+    else { return (v + v + v) & 4294967295 }
+}
+
+fn combine_lanes(av: u64, wa: u64, bv: u64, wb: u64) -> u64
+    requires 1 <= wa, wa <= 3, 1 <= wb, wb <= 3
+    requires av <= 1000000, bv <= 1000000
+    returns (scale_u32(av, wa) + scale_u32(bv, wb)) % 4294967296
+    trace depends on av, wa, bv, wb
+{
+    let a0 := av
+    let b0 := bv
+    // Two calls in one expression (formerly clobbered `x1` with `wb` on arm64!)
+    let s := (scale_lane(a0, wa) +% scale_lane(b0, wb)) & 4294967295
+    return s
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory() as td:
+                sp = Path(td) / "nested_calls.ode"
+                sp.write_text(src_nested, encoding="utf-8")
+                oo, op = str(Path(td) / "nested.o"), str(Path(td) / "nested.proof")
+                res = ode_audit.pack_verified(
+                    str(sp), None, oo, op, fn_name="combine_lanes", target=arch,
+                    c_abi=True, verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"nested_calls/{arch}: {res}")
+
+        # 2. Pre-loop `stack var` overwritten inside a `while` loop caught at compile time.
+        src_sv_loop = """\
+fn bad_sv_loop(n: u64) -> u64
+    requires n <= 10
+    returns n
+    trace depends on n
+    stack 64
+{
+    stack var tmp: u64 := 0
+    var i: u64 := 0
+    while i < n
+        maintains 0 <= i, i <= n
+        decreases n - i
+    {
+        tmp := i + 1
+        i += 1
+    }
+    return i
+}
+"""
+        p_sv = ode_unified.parse_unified(src_sv_loop, src="<sv_loop>")
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_sv:
+            ode_unified._select_impl(p_sv["fns"][0], "x86_64", "<sv_loop>")
+        self.assertIn("stack var `tmp`", str(cm_sv.exception))
+        self.assertIn("inside the", str(cm_sv.exception))
+
+        # 3. `for` loop without `unroll` inside a `counter`-param function caught at compile time.
+        src_ctr_for = """\
+fn bad_ctr_for(t: counter) -> u64
+    returns 7
+    trace depends on
+{
+    var acc: u64 := 0
+    for r in 0..7
+        maintains acc == r
+    {
+        acc += 1
+    }
+    return acc
+}
+"""
+        p_cf = ode_unified.parse_unified(src_ctr_for, src="<ctr_for>")
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_cf:
+            ode_unified._select_impl(p_cf["fns"][0], "arm64", "<ctr_for>")
+        self.assertIn("counter", str(cm_cf.exception))
+        self.assertIn("unroll", str(cm_cf.exception))
+
+        # 4. Runtime scalar `&` caught at compile time; constant-LHS `255 & x` verifies cleanly.
+        src_rt_and = """\
+fn bad_rt_and(a: u64, b: u64) -> u64
+    returns a
+    trace depends on a, b
+{
+    return a & b
+}
+"""
+        p_ra = ode_unified.parse_unified(src_rt_and, src="<rt_and>")
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_ra:
+            ode_unified._select_impl(p_ra["fns"][0], "x86_64", "<rt_and>")
+        self.assertIn("constant bitmask", str(cm_ra.exception))
+
+        src_lhs_and = """\
+fn ok_lhs_and(a: u64) -> u64
+    requires a <= 1000
+    returns a % 256
+    trace depends on a
+{
+    return 255 & a
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory() as td:
+                sp = Path(td) / "lhs_and.ode"
+                sp.write_text(src_lhs_and, encoding="utf-8")
+                res = ode_audit.pack_verified(
+                    str(sp), None, str(Path(td) / "o.o"), str(Path(td) / "o.proof"),
+                    fn_name="ok_lhs_and", target=arch, c_abi=True, verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"lhs_and/{arch}: {res}")
+
+        # 5. Real `fn` call inside `select(...)` rejected cleanly at compile time.
+        src_sel_call = """\
+fn id1(x: u64) -> u64
+    returns x
+    trace depends on x
+{
+    return x
+}
+fn bad_sel_call(c: u64, x: u64) -> u64
+    returns x
+    trace depends on c, x
+{
+    return select(c == 0, id1(x), x)
+}
+"""
+        p_sc = ode_unified.parse_unified(src_sel_call, src="<sel_call>")
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_sc:
+            ode_unified._select_impl(p_sc["fns"][1], "x86_64", "<sel_call>")
+        self.assertIn("id1", str(cm_sc.exception))
+        self.assertIn("select", str(cm_sc.exception))
+
+        # 6. Raw assembly block missing `ret` / tail jump caught at compile time.
+        src_no_ret = """\
+fn bad_raw_asm(x: u64) -> u64
+    returns x
+    trace depends on x
+for x86_64 {
+    mov rax, rdi
+}
+"""
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_nr:
+            ode_unified.parse_unified(src_no_ret, src="<no_ret>")
+        self.assertIn("ret", str(cm_nr.exception).lower())
+
 
 if __name__ == "__main__":
     unittest.main()

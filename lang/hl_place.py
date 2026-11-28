@@ -284,3 +284,17 @@ def verify_lowered_invariants(lowerer, asm_lines, line_nos=()):
                         raise HLInvariantError(
                             f"{fn_tag}: missing arm64 epilogue `{exp_add}` before `{ins}` (got {real_insns[max(0, idx-2):idx]})"
                         )
+
+    # 7. Every lowered function must terminate cleanly (`ret` or tail jump, never running off `.text`)
+    if not real_insns:
+        raise HLInvariantError(f"{fn_tag}: lowered function body is empty (missing `ret`)")
+    tail_ins = real_insns[-1]
+    is_term = (
+        tail_ins == "ret"
+        or (lowerer.arch == "x86_64" and tail_ins.startswith("jmp "))
+        or (lowerer.arch == "arm64" and tail_ins.startswith("b "))
+    )
+    if not is_term:
+        raise HLInvariantError(
+            f"{fn_tag}: lowered function ends with `{tail_ins}` instead of `ret` or tail jump"
+        )

@@ -1583,7 +1583,7 @@ def main(argv=None) -> int:
     args.max_rounds = args.max_rounds if args.max_rounds is not None else int(preset.get("max_rounds", 8))
     args.opt_rounds = args.opt_rounds if args.opt_rounds is not None else int(preset.get("opt_rounds", 3))
     args.max_truncations = args.max_truncations if args.max_truncations is not None else int(preset.get("max_truncations", 2))
-    args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 16384))
+    args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 32768))
     args.max_usd = args.max_usd if args.max_usd is not None else float(preset.get("max_usd", 60.0))
     if args.prover_slots is None:
         args.prover_slots = max(6, (os.cpu_count() or 8) * 3 // 4)

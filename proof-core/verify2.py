@@ -5576,7 +5576,7 @@ class Verifier:
                                     raise Refuse(f"unsupported non-range ensures in verify2: {val_e}")
                             if fn["returns"] is not None:
                                 want = self.eval_sexpr(fn["returns"], env, st_r, stream)
-                                self.expand_eq(st_r["regs"][ret_reg], want, env, st_r, stream)
+                                self.expand_eq(want, st_r["regs"][ret_reg], env, st_r, stream)
 
                         def _check_ret_split(st_r, fuel=8):
                             if (fuel > 0 and stream.pos < len(stream.items)

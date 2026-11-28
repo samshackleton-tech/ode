@@ -24,7 +24,7 @@ from hl_ast import (
     _stmts_always_exit, _expr_brief, _clobber_sensitive_vars,
 )
 from hl_inline import *  # noqa: F401,F403
-from hl_inline import _expand_hl_inlines
+from hl_inline import _expand_hl_inlines, _hoist_nested_calls
 from hl_place import *  # noqa: F401,F403
 from hl_place import (
     _negate_cond, _extract_conjuncts, _pure_to_spec, _linear_to_spec, _cmp_to_fact,
@@ -58,8 +58,10 @@ class HLLower:
         expanded = expand_unrolls(stmts, src)
         expanded = _expand_hl_inlines(expanded, self.hl_inlines, src)
         expanded = expand_unrolls(expanded, src)
+        expanded = _hoist_nested_calls(expanded, self.fn_names, src)
         self.stmts = _alpha_rename_blocks(expanded, self.param_names)
         self.stmts, self.const_vals = _fold_const_lets(self.stmts, arch=self.arch)
+        self._check_loop_guards()
         self._live_temps = {}  # reg -> description of held temporary value
         self._vec_scratch_held = set()  # live vector scratch registers (never silently clobbered)
         (self.locals_order, self.local_types, self.stack_vars, self.bufs,
@@ -107,6 +109,51 @@ class HLLower:
         self.pure_aliases = {}   # immutable `let` var -> (spec_expr_str, vars_used)
         self.defined_vars = set(self.param_names)
         self.reg_owner = {self.var_loc[p][1]: p for p in self.param_names if self.var_loc[p][0] == "reg"}
+
+    def _check_loop_guards(self):
+        """Catch loop constructs that `Core.lean` always refuses at compile time with clear guidance:
+        1. Pre-loop `stack var` overwritten inside a `while`/`for` loop without `unroll` (violates `first.frame`).
+        2. `for`/`while` loop without `unroll` in a function with a `counter` parameter."""
+        has_counter = any(pty.strip() == "counter" for _, pty in self.params)
+
+        def walk(sts, pre_stack_vars):
+            cur_stack = set(pre_stack_vars)
+            for st in sts:
+                if isinstance(st, LetStmt):
+                    if _is_on_stack(st.on_stack, self.arch):
+                        cur_stack.add(st.name)
+                elif isinstance(st, (WhileStmt, ForStmt)):
+                    if has_counter:
+                        kind = "for" if isinstance(st, ForStmt) else "while"
+                        raise HLErr(
+                            f"{self.src}: line {st.line}: `{kind}` loop without `unroll` in function `{self.fn_name}` "
+                            f"with a `counter` parameter is not supported (add `unroll` on fixed-bound `for` loops, "
+                            f"e.g. `for i in 0..N unroll`)"
+                        )
+                    body_written = _written_vars(st.body)
+                    # Let `_emit_loop_place` emit the more specific error when a `stack var` is named in `maintains`/`writes`/`decreases`.
+                    clause_parts = list(st.maintains) + ([st.decreases] if st.decreases else [])
+                    for w in st.writes:
+                        clause_parts.extend(str(x) for x in w) if isinstance(w, (tuple, list)) else clause_parts.append(str(w))
+                    clause_ids = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", " ".join(clause_parts)))
+                    bad = sorted((cur_stack & body_written) - clause_ids)
+                    if bad:
+                        v = bad[0]
+                        kind = "for" if isinstance(st, ForStmt) else "while"
+                        extra = " (or add `unroll` on a fixed-bound `for`)" if isinstance(st, ForStmt) else ""
+                        raise HLErr(
+                            f"{self.src}: line {st.line}: stack var `{v}` is declared before this `{kind}` loop "
+                            f"and overwritten inside it, which violates loop frame preservation; move `stack var {v} := ...` "
+                            f"inside the `{kind}` body or keep loop-carried state in a register `var`{extra}"
+                        )
+                    walk(st.body, cur_stack)
+                elif isinstance(st, IfStmt):
+                    walk(st.then_body, cur_stack)
+                    walk(st.else_body, cur_stack)
+                elif isinstance(st, BlockStmt):
+                    walk(st.body, cur_stack)
+
+        walk(self.stmts, set())
 
     def emit(self, line, text):
         s = text.strip()
@@ -773,6 +820,14 @@ class HLLower:
                 return
             if e.op in ("&", "|"):
                 lhs_e, rhs_e = e.left, e.right
+                if e.op == "&":
+                    if isinstance(lhs_e, Num) and not isinstance(rhs_e, Num):
+                        lhs_e, rhs_e = rhs_e, lhs_e
+                    if not isinstance(rhs_e, Num):
+                        raise HLErr(
+                            f"{self.src}: line {e.line}: scalar `&` requires a compile-time constant bitmask "
+                            f"(for 0/1 flags use `select(b == 0, 0, a)`; for bitwise `&` on two runtime values use `u32x4`)"
+                        )
 
                 def emit_bitop(lreg):
                     with self._protect(lreg, why=f"left side `{_expr_brief(lhs_e)}` of `{e.op}`"):

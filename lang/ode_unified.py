@@ -646,6 +646,41 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
         indent = min((len(ln) - len(ln.lstrip(" ")) for ln in non_empty), default=0)
         dedented = [ln[indent:] if len(ln) >= indent else ln.lstrip(" ") for ln in raw_lines]
 
+        is_hl = True if force_hl else ode_hl.is_hl_body(dedented)
+        if not is_hl:
+            # Guard raw assembly blocks against missing `ret` / empty bodies before reaching `kdecode`.
+            asm_insns = []
+            in_blk = False
+            for raw_ln in dedented:
+                s = re.sub(r"//.*|;.*|#.*", "", raw_ln).strip()
+                if not s:
+                    continue
+                if in_blk:
+                    if s == "}":
+                        in_blk = False
+                    continue
+                if s.startswith(("place ", "place{", "check ", "check{")) and "{" in s:
+                    if "}" not in s:
+                        in_blk = True
+                    continue
+                if s.endswith(":") or s == "wrap":
+                    continue
+                asm_insns.append(s)
+            if not asm_insns:
+                raise UnifiedErr(
+                    f"{src}: line {asm_start_line}: `{fn_name}` (`for {key}`) has an empty assembly body (missing `ret`?)"
+                )
+            last_ins = asm_insns[-1]
+            if (
+                "(" not in last_ins
+                and last_ins != "ret"
+                and not last_ins.startswith(("jmp ", "b "))
+            ):
+                raise UnifiedErr(
+                    f"{src}: line {asm_start_line}: `{fn_name}` (`for {key}`) assembly body ends with `{last_ins}` "
+                    f"instead of `ret` or a tail jump (code would run off the section)"
+                )
+
         impls[key] = {
             "arch": arch,
             "variant": variant,
@@ -654,7 +689,7 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
             "calling_text": calling_text,
             "lines": dedented,
             "first_line": asm_start_line,
-            "hl": True if force_hl else ode_hl.is_hl_body(dedented),
+            "hl": is_hl,
         }
         pos = _skip_ws_and_comments(body_text, bclose + 1)
     return impls

@@ -1840,6 +1840,48 @@ fn run_tail(pkt: n bytes, n: number) -> u64
             for fn in fns:
                 v.verify_fn(fn, prfs[fn["name"]])
 
+    def test_22_asymmetric_explicit_row_returns_order(self):
+        """`verify2.py` checks `want - ret >= 0` then `ret - want >= 0` in the exact order
+        `Core.lean` emits asymmetric explicit-row `r ...` Farkas proofs (regression for
+        `(h(a, wa) +% h(b, wb)) & 0xffffffff` returning `(f(a, wa) + f(b, wb)) % 2^32`)."""
+        odeverify = os.path.join(HERE, ".lake", "build", "bin", "odeverify")
+        if not os.path.exists(odeverify):
+            self.skipTest("odeverify binary not built here")
+        sys.path.insert(0, os.path.join(ROOT, "lang"))
+        import ode_audit
+        src = """\
+def sc(v, w) {
+    if w == 1 then v
+    else (v + v) % 4294967296
+}
+fn h_sc(v: u64, w: u64) -> u64
+    requires 1 <= w, w <= 2, v <= 1000000
+    returns sc(v, w)
+    trace depends on v, w
+{
+    if w == 1 { return v }
+    else { return (v + v) & 4294967295 }
+}
+fn sum_sc(a: u64, wa: u64, b: u64, wb: u64) -> u64
+    requires 1 <= wa, wa <= 2, 1 <= wb, wb <= 2
+    requires a <= 1000000, b <= 1000000
+    returns (sc(a, wa) + sc(b, wb)) % 4294967296
+    trace depends on a, wa, b, wb
+{
+    return (h_sc(a, wa) +% h_sc(b, wb)) & 4294967295
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory(prefix="ode_v2_retord_") as td:
+                sp = os.path.join(td, "retord.ode")
+                with open(sp, "w", encoding="utf-8") as f:
+                    f.write(src)
+                res = ode_audit.pack_verified(
+                    sp, None, os.path.join(td, "retord.o"), os.path.join(td, "retord.proof"),
+                    fn_name="sum_sc", target=arch, c_abi=True, verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"retord/{arch}: {res}")
+
 
 def _run_one_test(test_name):
     import io, time

@@ -95,6 +95,14 @@ def eval_expr(node, env, mem):
     if kind == "select":
         _, c, t, e = node
         return eval_expr(t, env, mem) if eval_expr(c, env, mem) else eval_expr(e, env, mem)
+    if kind == "call":
+        _, fn_nm, args = node
+        vals = [eval_expr(a, env, mem) for a in args]
+        if fn_nm == "h_mix2":
+            return ((vals[0] * 3 + vals[1] * 5 + 7) & 65535)
+        if fn_nm == "h_mix3":
+            return ((vals[0] + vals[1] * 2 + vals[2] * 3 + 11) & 65535)
+        raise AssertionError(f"unknown helper {fn_nm}")
     raise AssertionError(f"unknown node {node}")
 
 
@@ -116,7 +124,28 @@ def fmt_expr(node):
         return f"(!{fmt_expr(node[1])})"
     if kind == "select":
         return f"select({fmt_expr(node[1])}, {fmt_expr(node[2])}, {fmt_expr(node[3])})"
+    if kind == "call":
+        return f"{node[1]}({', '.join(fmt_expr(a) for a in node[2])})"
     raise AssertionError(node)
+
+
+def gen_expr_with_calls(rng, vars_list, depth):
+    """Grammar-recursive expression generator composing real `fn` calls inside `BinOp` and nested calls."""
+    if depth <= 0:
+        return rng.choice([("var", rng.choice(vars_list)), ("num", rng.choice([1, 2, 3, 5, 7, 13, 29]))])
+    r = rng.random()
+    if r < 0.42:
+        fn_nm = rng.choice(["h_mix2", "h_mix3"])
+        arity = 2 if fn_nm == "h_mix2" else 3
+        args = [gen_expr_with_calls(rng, vars_list, depth - 1) for _ in range(arity)]
+        return ("call", fn_nm, args)
+    op = rng.choice(["+", "+%", "-%", "|"])
+    lhs = gen_expr_with_calls(rng, vars_list, depth - 1)
+    rhs = gen_expr_with_calls(rng, vars_list, depth - 1)
+    if op == "+":
+        lhs = ("bin", "&", lhs, ("num", 65535))
+        rhs = ("bin", "&", rhs, ("num", 65535))
+    return ("bin", op, lhs, rhs)
 
 
 def gen_expr(rng, vars_list, depth, buf_name=None, buf_len=16, allow_select=True):
@@ -161,6 +190,8 @@ def gen_expr(rng, vars_list, depth, buf_name=None, buf_len=16, allow_select=True
         if op in ("<<", ">>"):
             lhs = ("bin", "&", lhs, ("num", 65535))
             return ("bin", op, lhs, ("num", rng.choice([1, 2, 3, 4, 8])))
+        if op == "&":
+            return ("bin", "&", lhs, ("num", rng.choice([1, 3, 7, 15, 63, 255, 65535])))
         rhs = gen_expr(rng, vars_list, depth - 1, buf_name, buf_len, allow_select=False)
         return ("bin", op, lhs, rhs)
     # Add/sub (wrapping `+%`/`-%` so arbitrary inputs never rely on non-underflow)
@@ -488,21 +519,22 @@ class TestHighLevelOdeFuzz(unittest.TestCase):
                     "    returns 0\n"
                     "    trace depends on buf, n, p2, p3, p4, p5\n"
                     "{\n"
-                    f"    stack var acc: u64 := (p2 +% p3 +% p4 +% p5 +% {k2}) & 65535\n"
+                    f"    stack let init_acc: u64 := (p2 +% p3 +% p4 +% p5 +% {k2}) & 65535\n"
                     f"    let dead_sum: u64 := (p2 * 3 +% p3 * 5) & 1023\n"
                     f"    let s0: u64 := leaf_rd(buf, n, dead_sum)\n"
+                    f"    var acc: u64 := init_acc\n"
                     f"    var i: u64 := 0\n"
                     f"    var cur: u64 := (s0 +% {k3}) & 65535\n"
                     f"    while i < {n_loops}\n"
                     f"        maintains 0 <= i, i <= {n_loops}\n"
                     f"        decreases {n_loops} - i\n"
                     "    {\n"
-                    "        let v: u64 := leaf_rd(buf, n, i +% cur)\n"
-                    "        acc := (acc +% v +% cur) & 65535\n"
-                    "        cur := (cur +% v +% 1) & 65535\n"
-                    "        i += 1\n"
+                    f"        stack var step_tmp: u64 := (leaf_rd(buf, n, i +% cur) +% cur) & 65535\n"
+                    f"        acc := (acc +% step_tmp) & 65535\n"
+                    f"        cur := (cur +% step_tmp +% 1) & 65535\n"
+                    f"        i += 1\n"
                     "    }\n"
-                    "    return (acc +% cur +% buf[0] +% n) & 65535\n"
+                    "    return (acc +% cur +% init_acc +% buf[0] +% n) & 65535\n"
                     "}\n"
                 )
                 for tgt in ("x86_64", "arm64"):
@@ -511,15 +543,17 @@ class TestHighLevelOdeFuzz(unittest.TestCase):
                         buf = [(trial * 37 + j * 13 + case_i) & 255 for j in range(16)]
                         n = rng.randint(1, 200)
                         p2, p3, p4, p5 = [rng.randint(0, 500) for _ in range(4)]
-                        acc = (p2 + p3 + p4 + p5 + k2) & 65535
+                        init_acc = (p2 + p3 + p4 + p5 + k2) & 65535
+                        acc = init_acc
                         dead_sum = (p2 * 3 + p3 * 5) & 1023
                         s0 = (buf[dead_sum & 15] + n + k1) & 65535
                         cur = (s0 + k3) & 65535
                         for i in range(n_loops):
-                            v = (buf[(i + cur) & 15] + n + k1) & 65535
-                            acc = (acc + v + cur) & 65535
-                            cur = (cur + v + 1) & 65535
-                        want = (acc + cur + buf[0] + n) & 65535
+                            step_tmp = ((buf[(i + cur) & 15] + n + k1) & 65535)
+                            step_tmp = (step_tmp + cur) & 65535
+                            acc = (acc + step_tmp) & 65535
+                            cur = (cur + step_tmp + 1) & 65535
+                        want = (acc + cur + init_acc + buf[0] + n) & 65535
                         got, _ = exec_progs(
                             progs, src, "top", tgt,
                             [("buf", buf), ("n", n), ("p2", p2), ("p3", p3), ("p4", p4), ("p5", p5)],
@@ -603,6 +637,65 @@ class TestHighLevelOdeFuzz(unittest.TestCase):
                     bufs={"out", "inp"},
                 )
                 self.assertEqual(out_b["out"], want_bytes, f"vec_fuzz case {case_i} ({tgt}) mismatch!\n{src}")
+
+    def test_07_recursive_nested_calls_and_compound_exprs_both_arches(self):
+        """30 randomized multi-function programs with `f(a,b) + g(c,d)`, nested calls `f(g(x), h(y))`,
+        and call expressions inside compound assignments/stores match AST on x86_64 & arm64.
+        Direct RED->GREEN witness for Bug #1 (silent arg-register clobbering on `BinOp(Call, Call)`)."""
+        rng = random.Random(2026112807)
+        helpers = (
+            "fn h_mix2(a: u64, b: u64) -> u64\n"
+            "    returns 0\n"
+            "    trace depends on a, b\n"
+            "{\n"
+            "    return (a * 3 +% b * 5 +% 7) & 65535\n"
+            "}\n\n"
+            "fn h_mix3(a: u64, b: u64, c: u64) -> u64\n"
+            "    returns 0\n"
+            "    trace depends on a, b, c\n"
+            "{\n"
+            "    return (a +% b * 2 +% c * 3 +% 11) & 65535\n"
+            "}\n\n"
+        )
+        for case_i in range(30):
+            # Force at least one direct `BinOp(Call, Call)` on every seed alongside random nested expressions!
+            if case_i == 0:
+                e1 = ("bin", "+", ("call", "h_mix2", [("var", "a"), ("var", "b")]),
+                      ("call", "h_mix2", [("var", "c"), ("var", "d")]))
+                e2 = ("call", "h_mix3", [
+                    ("call", "h_mix2", [("var", "a"), ("var", "c")]),
+                    ("var", "t0"),
+                    ("call", "h_mix2", [("var", "b"), ("var", "d")]),
+                ])
+            else:
+                e1 = ("bin", rng.choice(["+", "+%", "-%"]),
+                      gen_expr_with_calls(rng, ["a", "b", "c", "d"], 2),
+                      gen_expr_with_calls(rng, ["a", "b", "c", "d"], 2))
+                e2 = gen_expr_with_calls(rng, ["a", "b", "c", "d", "t0"], 2)
+            src = (
+                helpers
+                + "fn caller_top(a: u64, b: u64, c: u64, d: u64) -> u64\n"
+                + "    returns 0\n"
+                + "    trace depends on a, b, c, d\n"
+                + "{\n"
+                + f"    let t0 := {fmt_expr(e1)} & 65535\n"
+                + f"    let t1 := ({fmt_expr(e2)} +% t0) & 65535\n"
+                + "    return t1\n"
+                + "}\n"
+            )
+            for tgt in ("x86_64", "arm64"):
+                progs = compile_progs(src, "caller_top", tgt, helper_names=("h_mix2", "h_mix3"))
+                for _ in range(3):
+                    av, bv, cv, dv = [rng.randint(0, 500) for _ in range(4)]
+                    env = {"a": av, "b": bv, "c": cv, "d": dv}
+                    t0 = eval_expr(e1, env, {}) & 65535
+                    env["t0"] = t0
+                    want = (eval_expr(e2, env, {}) + t0) & 65535
+                    got, _ = exec_progs(progs, src, "caller_top", tgt, [("a", av), ("b", bv), ("c", cv), ("d", dv)])
+                    self.assertEqual(
+                        got, want,
+                        f"nested-call case {case_i} ({tgt}) mismatch: got {got}, want {want}\n--- SRC ---\n{src}",
+                    )
 
 
 if __name__ == "__main__":

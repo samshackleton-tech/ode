@@ -6,7 +6,7 @@ from hl_ast import (
     HLErr, HLParser, RawReg, Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, Select, Call,
     LetStmt, BufStmt, AssignStmt, StoreStmt, IfStmt, WhileStmt, ForStmt,
     ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, BlockStmt,
-    _const_eval_expr, _const_eval_binop, _const_eval_cond, _is_on_stack, _mutated_vars,
+    _INTRINSICS, _const_eval_expr, _const_eval_binop, _const_eval_cond, _is_on_stack, _mutated_vars,
     _used_vars_expr, expand_unrolls, is_hl_body,
 )
 
@@ -749,5 +749,190 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         else:
             out.append(st)
     return out
+
+
+def _hoist_nested_calls(stmts, fn_names, src, seq=None):
+    """Hoist real `fn` calls nested inside compound expressions into explicit pre-allocation
+    `let __call_N := f(...)` bindings in exact left-to-right order.
+
+    Running before `hl_alloc` ensures the register allocator sees the exact live range of
+    earlier call results across later calls (zero silent arg-register clobbering, zero hidden
+    spills). Calls inside `select(...)` arms or short-circuit `&&`/`||` RHS are rejected cleanly
+    because a machine `call`/`bl` cannot execute branchlessly or safely hoist past short-circuiting.
+    """
+    if seq is None:
+        seq = [0]
+
+    def _is_real_call(e):
+        return (
+            isinstance(e, Call)
+            and e.name not in _INTRINSICS
+            and (fn_names is None or e.name in fn_names)
+        )
+
+    def _has_real_call(e):
+        if _is_real_call(e):
+            return True
+        if isinstance(e, Call):
+            return any(_has_real_call(a) for a in e.args)
+        if isinstance(e, BinOp):
+            return _has_real_call(e.left) or _has_real_call(e.right)
+        if isinstance(e, IndexLoad):
+            return _has_real_call(e.idx)
+        if isinstance(e, Select):
+            return _has_real_call(e.cond) or _has_real_call(e.then_e) or _has_real_call(e.else_e)
+        if isinstance(e, Cmp):
+            return _has_real_call(e.left) or _has_real_call(e.right)
+        if isinstance(e, BoolOp):
+            return _has_real_call(e.left) or _has_real_call(e.right)
+        if isinstance(e, NotOp):
+            return _has_real_call(e.expr)
+        return False
+
+    def _hoist_expr(e, in_cond=False, cond_ctx="select"):
+        if isinstance(e, Call):
+            pre = []
+            new_args = []
+            for a in e.args:
+                ap, na = _hoist_expr(a, in_cond=in_cond, cond_ctx=cond_ctx)
+                pre.extend(ap)
+                new_args.append(na)
+            new_call = Call(e.name, new_args, e.line)
+            if _is_real_call(e):
+                if in_cond:
+                    raise HLErr(
+                        f"{src}: line {e.line}: cannot call function `{e.name}` inside `{cond_ctx}` "
+                        f"(bind `let t := {e.name}(...)` in a statement before the expression)"
+                    )
+                tmp = f"__call_{seq[0]}"
+                seq[0] += 1
+                pre.append(LetStmt(tmp, "u64", new_call, False, e.line))
+                return pre, Var(tmp, e.line)
+            return pre, new_call
+        if isinstance(e, BinOp):
+            lp, nl = _hoist_expr(e.left, in_cond=in_cond, cond_ctx=cond_ctx)
+            rp, nr = _hoist_expr(e.right, in_cond=in_cond, cond_ctx=cond_ctx)
+            return lp + rp, BinOp(e.op, nl, nr, e.line)
+        if isinstance(e, IndexLoad):
+            ip, ni = _hoist_expr(e.idx, in_cond=in_cond, cond_ctx=cond_ctx)
+            return ip, IndexLoad(e.buf, ni, e.width, e.line)
+        if isinstance(e, Select):
+            cp, nc = _hoist_expr(e.cond, in_cond=in_cond, cond_ctx=cond_ctx)
+            tp, nt = _hoist_expr(e.then_e, in_cond=True, cond_ctx="select")
+            ep, ne = _hoist_expr(e.else_e, in_cond=True, cond_ctx="select")
+            return cp + tp + ep, Select(nc, nt, ne, e.line)
+        if isinstance(e, Cmp):
+            lp, nl = _hoist_expr(e.left, in_cond=in_cond, cond_ctx=cond_ctx)
+            rp, nr = _hoist_expr(e.right, in_cond=in_cond, cond_ctx=cond_ctx)
+            return lp + rp, Cmp(e.op, nl, nr, e.line)
+        if isinstance(e, BoolOp):
+            lp, nl = _hoist_expr(e.left, in_cond=in_cond, cond_ctx=cond_ctx)
+            rp, nr = _hoist_expr(e.right, in_cond=True, cond_ctx=f"short-circuit `{e.op}`")
+            return lp + rp, BoolOp(e.op, nl, nr, e.line)
+        if isinstance(e, NotOp):
+            ip, ni = _hoist_expr(e.expr, in_cond=in_cond, cond_ctx=cond_ctx)
+            return ip, NotOp(ni, e.line)
+        return [], e
+
+    def _hoist_call_args(call):
+        pre = []
+        new_args = []
+        for a in call.args:
+            ap, na = _hoist_expr(a)
+            pre.extend(ap)
+            new_args.append(na)
+        return pre, Call(call.name, new_args, call.line)
+
+    out = []
+    for st in stmts:
+        if isinstance(st, LetStmt) and st.expr is not None:
+            if _is_real_call(st.expr):
+                pre, nc = _hoist_call_args(st.expr)
+                out.extend(pre)
+                out.append(LetStmt(st.name, st.ty, nc, st.mutable, st.line, on_stack=st.on_stack))
+            elif _has_real_call(st.expr):
+                pre, ne = _hoist_expr(st.expr)
+                out.extend(pre)
+                out.append(LetStmt(st.name, st.ty, ne, st.mutable, st.line, on_stack=st.on_stack))
+            else:
+                out.append(st)
+        elif isinstance(st, AssignStmt):
+            if st.op == ":=" and _is_real_call(st.expr):
+                pre, nc = _hoist_call_args(st.expr)
+                out.extend(pre)
+                out.append(AssignStmt(st.target, st.op, nc, st.line))
+            elif _has_real_call(st.expr):
+                pre, ne = _hoist_expr(st.expr)
+                out.extend(pre)
+                out.append(AssignStmt(st.target, st.op, ne, st.line))
+            else:
+                out.append(st)
+        elif isinstance(st, ExprStmt):
+            if _is_real_call(st.expr):
+                pre, nc = _hoist_call_args(st.expr)
+                out.extend(pre)
+                out.append(ExprStmt(nc, st.line))
+            elif _has_real_call(st.expr):
+                pre, ne = _hoist_expr(st.expr)
+                out.extend(pre)
+                out.append(ExprStmt(ne, st.line))
+            else:
+                out.append(st)
+        elif isinstance(st, StoreStmt):
+            if _has_real_call(st.idx) or _has_real_call(st.expr):
+                ip, ni = _hoist_expr(st.idx)
+                ep, ne = _hoist_expr(st.expr)
+                out.extend(ip)
+                out.extend(ep)
+                out.append(StoreStmt(st.buf, ni, st.width, ne, st.line))
+            else:
+                out.append(st)
+        elif isinstance(st, ReturnStmt):
+            if st.expr is not None and _is_real_call(st.expr):
+                pre, nc = _hoist_call_args(st.expr)
+                out.extend(pre)
+                out.append(ReturnStmt(nc, st.line))
+            elif st.expr is not None and _has_real_call(st.expr):
+                pre, ne = _hoist_expr(st.expr)
+                out.extend(pre)
+                out.append(ReturnStmt(ne, st.line))
+            else:
+                out.append(st)
+        elif isinstance(st, IfStmt):
+            cp, nc = _hoist_expr(st.cond) if _has_real_call(st.cond) else ([], st.cond)
+            out.extend(cp)
+            out.append(IfStmt(
+                nc,
+                _hoist_nested_calls(st.then_body, fn_names, src, seq),
+                _hoist_nested_calls(st.else_body, fn_names, src, seq),
+                st.line,
+            ))
+        elif isinstance(st, WhileStmt):
+            if _has_real_call(st.cond):
+                raise HLErr(
+                    f"{src}: line {st.line}: cannot call a function directly in a `while` condition "
+                    f"(evaluate it into a `var` before and at the end of the loop)"
+                )
+            out.append(WhileStmt(
+                st.cond, st.maintains, st.writes, st.decreases,
+                _hoist_nested_calls(st.body, fn_names, src, seq),
+                st.line,
+            ))
+        elif isinstance(st, ForStmt):
+            lp, nl = _hoist_expr(st.lo) if _has_real_call(st.lo) else ([], st.lo)
+            hp, nh = _hoist_expr(st.hi) if _has_real_call(st.hi) else ([], st.hi)
+            out.extend(lp)
+            out.extend(hp)
+            out.append(ForStmt(
+                st.var, nl, nh, st.step, st.unroll, st.maintains, st.writes, st.decreases,
+                _hoist_nested_calls(st.body, fn_names, src, seq),
+                st.line,
+            ))
+        elif isinstance(st, BlockStmt):
+            out.append(BlockStmt(_hoist_nested_calls(st.body, fn_names, src, seq), st.line))
+        else:
+            out.append(st)
+    return out
+
 
 
