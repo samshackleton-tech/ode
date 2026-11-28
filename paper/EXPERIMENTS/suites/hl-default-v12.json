@@ -1,0 +1,31 @@
+{
+  "id": "hl-default-v12",
+  "description": "Iteration 12 cold-room benchmark (4 models x 9 tasks x 2 targets = 72 cells) after shipping the complete cache-line- and page-oriented memory model (unified `disjoint(..., G)`, general `aligned(x, A)`, Phase 3 runtime arena slicing, Phase 2.3 hardware prefetch & streaming stores, per-target `for <arch>[:variant] requires ...`), plus compiler/prover fixes (`_emit_call` reg_owner invalidation, `while`+`join` default fast-fail), and adding Task 9 (`verifier_farkas_arena`): a Stage-5 Verifier-in-Ode cache-line-partitioned Farkas certificate verifier with 64 B (`x86_64`) / 128 B (`arm64`) per-target contracts.",
+  "models": [
+    "moonshotai/kimi-k3.1-pro",
+    "meta/muse-spark-open",
+    "z-ai/glm-5.3-prime",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "tasks": [
+    "ct_base64_decode",
+    "der_valid",
+    "ipv4_valid",
+    "ebpf",
+    "chacha20_4way",
+    "sha256_4way",
+    "blake3_compress1",
+    "blake3_compress_4way",
+    "verifier_farkas_arena"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 7,
+  "opt_rounds": 0,
+  "max_truncations": 2,
+  "max_tokens": 16384,
+  "max_usd": 35
+}

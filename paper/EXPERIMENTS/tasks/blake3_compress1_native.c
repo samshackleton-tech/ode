@@ -1,7 +1,7 @@
 /* Real-silicon correctness harness for `blake3_compress1`.
  * Contract IDs:
- *   x86_64 (`needs avx needs avx512`): 3mwrna2mvj7xwwguz2quumvjbhrxve5aq6r576ucii67s6l3yh2q
- *   arm64:                             hkxqh23yct3ndyut6iehnh6p7jtyy4qprhin7lqtbwgxqzt65u4q
+ *   x86_64 (`needs avx needs avx512`): 35upsbabw4p5yke7rdxjdzeovkhjsqptc7qzip7rwyt3f3fifhaa
+ *   arm64:                             hrkwcvntlvmkxwxqewdgzcy6hm45yeaqk7lacxryukx5ok4jtv4a
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -49,11 +49,11 @@ static b3_c1_fn load_jit(const char *path, size_t entry_off) {
 }
 #else
 #if defined(__aarch64__)
-extern void ode_hkxqh23yct3ndyut6iehnh6p7jtyy4qprhin7lqtbwgxqzt65u4q(uint32_t *h, const uint32_t *m, uint32_t length, uint64_t t, uint32_t flags);
-#define NATIVE_SYM ode_hkxqh23yct3ndyut6iehnh6p7jtyy4qprhin7lqtbwgxqzt65u4q
+extern void ode_hrkwcvntlvmkxwxqewdgzcy6hm45yeaqk7lacxryukx5ok4jtv4a(uint32_t *h, const uint32_t *m, uint32_t length, uint64_t t, uint32_t flags);
+#define NATIVE_SYM ode_hrkwcvntlvmkxwxqewdgzcy6hm45yeaqk7lacxryukx5ok4jtv4a
 #else
-extern void ode_3mwrna2mvj7xwwguz2quumvjbhrxve5aq6r576ucii67s6l3yh2q(uint32_t *h, const uint32_t *m, uint32_t length, uint64_t t, uint32_t flags);
-#define NATIVE_SYM ode_3mwrna2mvj7xwwguz2quumvjbhrxve5aq6r576ucii67s6l3yh2q
+extern void ode_35upsbabw4p5yke7rdxjdzeovkhjsqptc7qzip7rwyt3f3fifhaa(uint32_t *h, const uint32_t *m, uint32_t length, uint64_t t, uint32_t flags);
+#define NATIVE_SYM ode_35upsbabw4p5yke7rdxjdzeovkhjsqptc7qzip7rwyt3f3fifhaa
 #endif
 #endif
 

@@ -4,10 +4,10 @@
   "spec_file": "paper/EXPERIMENTS/tasks/chacha20_4way_spec.ode",
   "spec_basename": "chacha20_4way_spec.ode",
   "entry_fn": "chacha20_4way",
-  "expected_contract_id": "53a2xllgc33xg5rjaplh2yk5rojhwijvtmd55idtb2jx5mzvwqda",
+  "expected_contract_id": "o3rdhdtbpefcat7vhah5ueexnjrgj4zq6t3ezenmd3e4ql3df76a",
   "expected_contract_ids": {
-    "x86_64": "i4ms6vhpzvftnenj5opj7thi6ltpvqquxwsasrtyfda67m3l7k2a",
-    "arm64": "53a2xllgc33xg5rjaplh2yk5rojhwijvtmd55idtb2jx5mzvwqda"
+    "x86_64": "7n55vsi2oyuw2mmi77ei4konru6y5lv676dai52ho4l5ttxbnfbq",
+    "arm64": "o3rdhdtbpefcat7vhah5ueexnjrgj4zq6t3ezenmd3e4ql3df76a"
   },
   "target_block_header": {
     "x86_64": "for x86_64 needs avx needs avx512 { ... }",

@@ -1,0 +1,239 @@
+use spec = "7aiqyfsx7zz2ekvlymn57zbvpgxmjb3amkhhr7tyvgmucg6lg4za"  // verifier_farkas_arena_spec.ode
+
+fn scale_u32_fn(v: number, w: number) -> u64
+    requires v < 4294967296, 1 <= w, w <= 8
+    returns spec.scale_u32(v, w)
+    trace depends on v, w
+{
+    if w == 1 { return v }
+    if w == 2 { return (v << 1) & 4294967295 }
+    if w == 3 { return ((v << 1) + v) & 4294967295 }
+    if w == 4 { return (v << 2) & 4294967295 }
+    if w == 5 { return ((v << 2) + v) & 4294967295 }
+    if w == 6 { return ((v << 2) + (v << 1)) & 4294967295 }
+    if w == 7 { return ((v << 3) - v) & 4294967295 }
+    return (v << 3) & 4294967295
+}
+
+fn combine_lane(av: number, wa: number, bv: number, wb: number) -> u64
+    requires av < 4294967296, bv < 4294967296
+    requires 1 <= wa, wa <= 8, 1 <= wb, wb <= 8
+    returns spec.comb_lane(av, wa, bv, wb)
+    trace depends on av, wa, bv, wb
+{
+    let sa: u64 := scale_u32_fn(av, wa)
+    let sb: u64 := scale_u32_fn(bv, wb)
+    return (sa +% sb) & 4294967295
+}
+
+fn check_row_step(
+    sub_rows: rn bytes, rn: number,
+    stp: sn bytes, sn: number,
+    cur: number
+) -> u64
+    requires aligned(sub_rows, 64)
+    requires disjoint(sub_rows, stp, 64)
+    requires rn <= 65536, sn == 16
+    requires cur * 64 + 64 <= rn
+    returns spec.check_one_step(sub_rows, stp, cur)
+    trace depends on sub_rows, rn, stp, sn, cur
+{
+    let a_idx: u64 := stp.u32(0)
+    let wa0: u64 := stp.u32(4)
+    let b_idx: u64 := stp.u32(8)
+    let wb0: u64 := stp.u32(12)
+    if a_idx >= cur { return 0 }
+    if b_idx >= cur { return 0 }
+    if wa0 < 1 { return 0 }
+    if wa0 > 8 { return 0 }
+    if wb0 < 1 { return 0 }
+    if wb0 > 8 { return 0 }
+    let db: u64 := cur << 6
+    let ab: u64 := a_idx << 6
+    let bb: u64 := b_idx << 6
+    var k: u64 := 0
+    while k < 16
+        maintains k <= 16
+        maintains db + 64 <= rn, ab + 64 <= rn, bb + 64 <= rn
+        maintains spec.row_comb_match_from(
+                      sub_rows, db, ab,
+                      stp[4] + 256 * stp[5] + 65536 * stp[6] + 16777216 * stp[7],
+                      bb,
+                      stp[12] + 256 * stp[13] + 65536 * stp[14] + 16777216 * stp[15],
+                      k) ==
+                  spec.check_one_step(sub_rows, stp, cur)
+        maintains 1 <= stp[4] + 256 * stp[5] + 65536 * stp[6] + 16777216 * stp[7],
+                  stp[4] + 256 * stp[5] + 65536 * stp[6] + 16777216 * stp[7] <= 8
+        maintains 1 <= stp[12] + 256 * stp[13] + 65536 * stp[14] + 16777216 * stp[15],
+                  stp[12] + 256 * stp[13] + 65536 * stp[14] + 16777216 * stp[15] <= 8
+        decreases 16 - k
+    {
+        let off: u64 := k << 2
+        let av: u64 := sub_rows.u32(ab + off)
+        let bv: u64 := sub_rows.u32(bb + off)
+        let wa: u64 := stp.u32(4)
+        let wb: u64 := stp.u32(12)
+        let want: u64 := combine_lane(av, wa, bv, wb)
+        let dv: u64 := sub_rows.u32(db + (k << 2))
+        if dv != want { return 0 }
+        k += 1
+    }
+    return 1
+}
+
+fn check_row_contradicts(rows: rn bytes, rn: number, row_idx: number) -> u64
+    requires aligned(rows, 64)
+    requires rn <= 65536
+    requires row_idx * 64 + 64 <= rn
+    returns spec.row_contradicts(rows, row_idx)
+    trace depends on rows, rn, row_idx
+{
+    let one: u64 := 1
+    let sign32: u64 := one << 31
+    let base: u64 := row_idx << 6
+    let c0: u64 := rows.u32(base)
+    if c0 < sign32 { return 0 }
+    var k: u64 := 1
+    while k < 16
+        maintains 1 <= k, k <= 16
+        maintains spec.row_vars_zero_from(rows, base, k) == spec.row_vars_zero_from(rows, base, 1)
+        decreases 16 - k
+    {
+        if rows.u32(base + (k << 2)) != 0 { return 0 }
+        k += 1
+    }
+    return 1
+}
+
+fn verify_one_block_64(
+    sub_rows: rn bytes, rn: number,
+    sub_steps: sm bytes, sm: number,
+    n_init: number, n_steps: number
+) -> u64
+    requires aligned(sub_rows, 64)
+    requires disjoint(sub_rows, sub_steps, 64)
+    requires rn <= 65536, sm <= 16384
+    requires n_init >= 1, n_steps <= 256
+    requires (n_init + n_steps) * 64 <= rn
+    requires n_steps * 16 <= sm
+    returns spec.verify_block_from(sub_rows, sub_steps, n_init, n_steps, 0)
+    trace depends on sub_rows, rn, sub_steps, sm, n_init, n_steps
+{
+    prefetch_l1(sub_rows, 0)
+    var t: u64 := 0
+    while t < n_steps
+        maintains t <= n_steps
+        maintains spec.verify_block_from(sub_rows, sub_steps, n_init, n_steps, t) ==
+                  spec.verify_block_from(sub_rows, sub_steps, n_init, n_steps, 0)
+        decreases n_steps - t
+    {
+        join maintains 0 <= t * 16, t * 16 + 16 <= sm, t < n_steps,
+                       spec.verify_block_from(sub_rows, sub_steps, n_init, n_steps, t) ==
+                       spec.verify_block_from(sub_rows, sub_steps, n_init, n_steps, 0)
+        let ok: u64 := check_row_step(sub_rows, rn, sub_steps + (t << 4), 16, n_init + t)
+        if ok == 0 { return 0 }
+        t += 1
+    }
+    return check_row_contradicts(sub_rows, rn, (n_init + n_steps) - 1)
+}
+
+fn verify_one_block(
+    sub_rows: rn bytes, rn: number,
+    sub_steps: sm bytes, sm: number,
+    n_init: number, n_steps: number
+) -> u64
+    requires rn <= 65536, sm <= 16384
+    requires n_init >= 1, n_steps <= 256
+    requires (n_init + n_steps) * 64 <= rn
+    requires n_steps * 16 <= sm
+    returns spec.verify_block_from(sub_rows, sub_steps, n_init, n_steps, 0)
+    trace depends on sub_rows, rn, sub_steps, sm, n_init, n_steps
+{
+    for x86_64
+        requires aligned(sub_rows, 64), disjoint(sub_rows, sub_steps, 64)
+    {
+        return verify_one_block_64(sub_rows, rn, sub_steps, sm, n_init, n_steps)
+    }
+    for arm64
+        requires aligned(sub_rows, 128), disjoint(sub_rows, sub_steps, 128)
+    {
+        return verify_one_block_64(sub_rows, rn, sub_steps, sm, n_init, n_steps)
+    }
+}
+
+inline fn dispatch_arena(
+    rows: u64, n: u64,
+    steps: u64, m: u64,
+    split_b: u64
+) -> u64
+{
+    if m < 32 { return 0 }
+    if steps.u32(0) != 1329874257 { return 0 }
+    if steps.u32(4) != 0 { return 0 }
+
+    let n1_chk: u64 := steps.u32(8)
+    let s1_chk: u64 := steps.u32(12)
+    let o1_chk: u64 := steps.u32(16)
+    if n1_chk < 1 { return 0 }
+    if s1_chk < 1 { return 0 }
+    if s1_chk > 256 { return 0 }
+    if n1_chk + s1_chk > 1024 { return 0 }
+    if ((n1_chk + s1_chk) << 6) > split_b { return 0 }
+    if o1_chk < 32 { return 0 }
+    if o1_chk + (s1_chk << 4) > m { return 0 }
+
+    let n2_chk: u64 := steps.u32(20)
+    let s2_chk: u64 := steps.u32(24)
+    let o2_chk: u64 := steps.u32(28)
+    if n2_chk < 1 { return 0 }
+    if s2_chk < 1 { return 0 }
+    if s2_chk > 256 { return 0 }
+    if n2_chk + s2_chk > 1024 { return 0 }
+    let rem_chk: u64 := n - split_b
+    if ((n2_chk + s2_chk) << 6) > rem_chk { return 0 }
+    if o2_chk < 32 { return 0 }
+    if o2_chk + (s2_chk << 4) > m { return 0 }
+
+    let n1: u64 := steps.u32(8)
+    let s1: u64 := steps.u32(12)
+    let o1: u64 := steps.u32(16)
+    let sb1: u64 := s1 << 4
+    if sb1 < 16 { return 0 }
+    if o1 < 32 { return 0 }
+    if o1 + sb1 > m { return 0 }
+    let ok1: u64 := verify_one_block(rows, split_b, steps + o1, sb1, n1, s1)
+    if ok1 == 0 { return 0 }
+
+    let n2: u64 := steps.u32(20)
+    let s2: u64 := steps.u32(24)
+    let o2: u64 := steps.u32(28)
+    let sb2: u64 := s2 << 4
+    if sb2 < 16 { return 0 }
+    if o2 < 32 { return 0 }
+    if o2 + sb2 > m { return 0 }
+    return verify_one_block(rows + split_b, n - split_b, steps + o2, sb2, n2, s2)
+}
+
+fn verifier_farkas_arena(
+    rows: n bytes, n: number,
+    steps: m bytes, m: number,
+    split_b: number
+) -> u64
+    requires n <= 65536, m <= 16384
+    returns spec.verify_farkas_arena(rows, steps, split_b)
+    trace depends on rows, n, steps, m, split_b
+    stack 512
+{
+    for x86_64
+        requires aligned(rows, 64), aligned(steps, 64), aligned(split_b, 64)
+        requires disjoint(rows, steps, 64), 64 <= split_b, split_b + 64 <= n
+    {
+        return dispatch_arena(rows, n, steps, m, split_b)
+    }
+    for arm64
+        requires aligned(rows, 128), aligned(steps, 128), aligned(split_b, 128)
+        requires disjoint(rows, steps, 128), 128 <= split_b, split_b + 128 <= n
+    {
+        return dispatch_arena(rows, n, steps, m, split_b)
+    }
+}

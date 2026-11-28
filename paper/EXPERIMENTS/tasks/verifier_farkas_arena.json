@@ -1,0 +1,20 @@
+{
+  "id": "verifier_farkas_arena",
+  "title": "Stage-5 Verifier-in-Ode: Cache-Line-Partitioned Farkas Certificate Verifier",
+  "entry_fn": "verifier_farkas_arena",
+  "spec_file": "paper/EXPERIMENTS/tasks/verifier_farkas_arena_spec.ode",
+  "spec_basename": "verifier_farkas_arena_spec.ode",
+  "reference_solution": "paper/EXPERIMENTS/tasks/verifier_farkas_arena_reference.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/verifier_farkas_arena_native.c",
+  "expected_contract_id": "uc5n73ihlnf5sn3rerxvhxdpnt5jvmk36mb25rfhalyohgu64leq",
+  "expected_contract_ids": {
+    "x86_64": "uc5n73ihlnf5sn3rerxvhxdpnt5jvmk36mb25rfhalyohgu64leq",
+    "arm64": "rb2lbzmonnhz2kudeqrospnt4rqchknxg437fuxbblgx7x6qfmta"
+  },
+  "target_block_header": {
+    "x86_64": "for x86_64 requires aligned(rows, 64), aligned(steps, 64), aligned(split_b, 64), disjoint(rows, steps, 64), 64 <= split_b, split_b + 64 <= n { ... }",
+    "arm64": "for arm64 requires aligned(rows, 128), aligned(steps, 128), aligned(split_b, 128), disjoint(rows, steps, 128), 128 <= split_b, split_b + 128 <= n { ... }"
+  },
+  "contract_header": "use spec = \"7aiqyfsx7zz2ekvlymn57zbvpgxmjb3amkhhr7tyvgmucg6lg4za\"  // verifier_farkas_arena_spec.ode\n\nfn verifier_farkas_arena(\n    rows: n bytes, n: number,\n    steps: m bytes, m: number,\n    split_b: number\n) -> u64\n    requires n <= 65536, m <= 16384\n    returns spec.verify_farkas_arena(rows, steps, split_b)\n    trace depends on rows, n, steps, m, split_b\n    stack 512\n",
+  "task_summary": "Implement and verify `verifier_farkas_arena(rows, n, steps, m, split_b)`, a Stage-5 Ode-in-Ode linear-arithmetic proof-certificate verifier over two runtime-partitioned cache-line-aligned row sub-arenas (`rows[0 .. split_b)` and `rows[split_b .. n)`, with 64-byte cache-line preconditions on `x86_64` and 128-byte Apple Silicon cache-line preconditions on `arm64`, declared via per-target `for <arch> requires ...` blocks). Validate the 32-byte header in `steps` (`magic == 0x4F444551`, `flags == 0`, block row/step counts and offsets in bounds), verify every weighted Farkas derivation step `(a_idx, wa, b_idx, wb)` (`a_idx < cur`, `b_idx < cur`, `1 <= wa, wb <= 8`, 16 little-endian `u32` lanes per 64-byte row mod 2^32), and check that each sub-arena's final row is a `q` contradiction (`c0 >= 2^31`, `c1..c15 == 0`). Use helper functions with explicit Ode-to-Ode contracts and runtime sub-arena slicing (`rows + split_b`, `steps + off`, `sub_steps + (t << 4)`)."
+}

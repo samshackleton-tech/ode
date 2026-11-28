@@ -1,6 +1,6 @@
 /* Real-silicon correctness + optional throughput harness for `ct_base64_decode`.
  * Contract ID (identical on x86_64 and arm64):
- *   5ibuszg65c23xbxdcscfcsjfpw3w3xju3hi672yvtmecj7y7e2dq
+ *   thupylmwuknjzngkl6hn3eqqztocln3kmmrtor7m6e6gdx2sxeja
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -47,9 +47,9 @@ static ct_b64_fn load_jit(const char *path, size_t entry_off) {
     return (ct_b64_fn)((uint8_t *)mem + entry_off);
 }
 #else
-extern uint64_t ode_5ibuszg65c23xbxdcscfcsjfpw3w3xju3hi672yvtmecj7y7e2dq(
+extern uint64_t ode_thupylmwuknjzngkl6hn3eqqztocln3kmmrtor7m6e6gdx2sxeja(
     uint8_t out[192], const uint8_t src[256], uint64_t n);
-#define ODE_ENTRY ode_5ibuszg65c23xbxdcscfcsjfpw3w3xju3hi672yvtmecj7y7e2dq
+#define ODE_ENTRY ode_thupylmwuknjzngkl6hn3eqqztocln3kmmrtor7m6e6gdx2sxeja
 #endif
 
 static const char B64_ALPHABET[65] =

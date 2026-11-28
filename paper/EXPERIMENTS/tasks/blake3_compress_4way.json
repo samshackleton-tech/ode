@@ -7,10 +7,10 @@
   "reference_solution": "paper/EXPERIMENTS/tasks/blake3_compress_4way_reference.ode",
   "native_harness": "paper/EXPERIMENTS/tasks/blake3_compress_4way_native.c",
   "input_bytes_per_call": 256,
-  "expected_contract_id": "btdd6bqgvacwoyoysfjzlmt7dcxlhoanqtslor6sp47cdsfp36zq",
+  "expected_contract_id": "w3bjtxybspszjgk5m3ceajpxhu3gsmd6kwvnrvjw5sajxqblatsa",
   "expected_contract_ids": {
-    "x86_64": "ausphi6smcurx6io6ykmpcplt2skqnzhgcd6vqtqfy2br67oxgha",
-    "arm64": "btdd6bqgvacwoyoysfjzlmt7dcxlhoanqtslor6sp47cdsfp36zq"
+    "x86_64": "b2bvxkznk5wxvtyzsqqgp56pduul7u5vkhqtow2fuwyt4a36rz6q",
+    "arm64": "w3bjtxybspszjgk5m3ceajpxhu3gsmd6kwvnrvjw5sajxqblatsa"
   },
   "target_block_header": {
     "x86_64": "for x86_64 needs avx needs avx512 { ... }",

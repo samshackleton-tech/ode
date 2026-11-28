@@ -6,10 +6,10 @@
   "spec_basename": "sha256_4way_spec.ode",
   "native_harness": "paper/EXPERIMENTS/tasks/sha256_4way_native.c",
   "reference_solution": "paper/EXPERIMENTS/tasks/sha256_4way_reference.ode",
-  "expected_contract_id": "o3hgxtczokkzp7r2eaybjvdgc4cyrny6vawtweqxrzmxu32hrswa",
+  "expected_contract_id": "mwxbzkf3dvhzdg4isy7cttshoaflbayezdns776ahnzwa4om6f2a",
   "expected_contract_ids": {
-    "arm64": "o3hgxtczokkzp7r2eaybjvdgc4cyrny6vawtweqxrzmxu32hrswa",
-    "x86_64": "2wohv4skh4liyco6pegmuwcvelhqew4xgp7gbki4hrg44azweuda"
+    "arm64": "mwxbzkf3dvhzdg4isy7cttshoaflbayezdns776ahnzwa4om6f2a",
+    "x86_64": "g63dhgh3uypygtqovqbgzn7w23vt5vx7dtq32h366yebpjj54nhq"
   },
   "target_block_header": {
     "arm64": "for arm64 { ... }",
