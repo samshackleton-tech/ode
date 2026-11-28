@@ -1,0 +1,31 @@
+{
+  "id": "hl-default-v14",
+  "description": "Iteration 14 cold-room benchmark (4 models x 9 tasks x 2 targets = 72 cells) running on the modularized High-Level Ode compiler (`hl_ast`, `hl_inline`, `hl_place`, `hl_alloc`, `ode_hl`), post-lowering internal invariant verifier (`verify_lowered_invariants`), and structured `odeprove` Reply parser (`prove.py`), validating zero regressions against `hl-default-v13` (31/72) and stress-testing internal compiler invariants on live LLM-generated code.",
+  "models": [
+    "moonshotai/kimi-k3.1-pro",
+    "meta/muse-spark-open",
+    "z-ai/glm-5.3-prime",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "tasks": [
+    "ct_base64_decode",
+    "der_valid",
+    "ipv4_valid",
+    "ebpf",
+    "chacha20_4way",
+    "sha256_4way",
+    "blake3_compress1",
+    "blake3_compress_4way",
+    "verifier_farkas_arena"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 7,
+  "opt_rounds": 0,
+  "max_truncations": 2,
+  "max_tokens": 16384,
+  "max_usd": 35
+}
