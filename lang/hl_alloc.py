@@ -1,0 +1,710 @@
+#!/usr/bin/env python3
+"""High-Level Ode Phase 4: Liveness, Interference, Deterministic Reg/Stack Allocation & Calling Conv."""
+import re
+from hl_ast import (
+    HLErr, Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, Select, Call,
+    LetStmt, BufStmt, AssignStmt, StoreStmt, IfStmt, WhileStmt, ForStmt,
+    ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, BlockStmt,
+    X86_ARGS, X86_SCRATCH, X86_CALLER_POOL, X86_CALLEE_SAVED, X86_REG32, X86_REG8,
+    ARM_ARGS, ARM_SCRATCH, ARM_CALLER_POOL, ARM_CALLEE_SAVED,
+    _VEC4_INTRINSICS, _VEC16_INTRINSICS,
+    _is_on_stack, _used_vars_expr, _has_real_call_expr, _collect_real_calls_expr,
+    _expr_is_tail_call, _stmts_always_exit, _clobber_sensitive_vars,
+)
+
+
+def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=None):
+    """Collect declared locals, inferred types, explicit stack vars, buffers, and exact per-variable crossed non-tail calls."""
+    locals_order = []   # [(name, ty, mutable, line)]
+    local_types = {}
+    stack_vars = set()  # names declared with explicit `stack var` / `stack let`
+    bufs = []           # [(name, size, align, line)]
+    has_non_tail_call = [False]
+    live_across_call = set()
+    var_crossed_calls = {}  # var_name -> list[Call]
+
+    def record_crossed(vset, calls):
+        if not calls:
+            return
+        live_across_call.update(vset)
+        for v in vset:
+            lst = var_crossed_calls.setdefault(v, [])
+            for c in calls:
+                if c not in lst:
+                    lst.append(c)
+
+    def infer_ty(e):
+        if isinstance(e, IndexLoad):
+            if e.width in ("u32x4", "u32x16"):
+                return e.width
+            return "u8" if e.width == "u8" else "u64"
+        if isinstance(e, Var):
+            return local_types.get(e.name, "u64")
+        if isinstance(e, Call):
+            if e.name in _VEC4_INTRINSICS:
+                return "u32x4"
+            if e.name in _VEC16_INTRINSICS:
+                return "u32x16"
+            if e.name in ("vprord", "shl32", "shr32", "unpacklo32", "unpackhi32", "unpacklo64", "unpackhi64") and e.args:
+                return infer_ty(e.args[0])
+            return "u64"
+        if isinstance(e, BinOp):
+            lt = infer_ty(e.left)
+            if lt in ("u32x4", "u32x16"):
+                return lt
+            rt = infer_ty(e.right)
+            if rt in ("u32x4", "u32x16"):
+                return rt
+            return "u64"
+        return "u64"
+
+    def walk(body):
+        for idx, st in enumerate(body):
+            if isinstance(st, LetStmt):
+                ty = st.ty or (infer_ty(st.expr) if st.expr is not None else "u64")
+                if st.name not in local_types:
+                    local_types[st.name] = ty
+                    locals_order.append((st.name, ty, st.mutable, st.line))
+                if _is_on_stack(st.on_stack, arch):
+                    stack_vars.add(st.name)
+                if st.expr is not None and _has_real_call_expr(st.expr, fn_names):
+                    has_non_tail_call[0] = True
+            elif isinstance(st, BufStmt):
+                bufs.append((st.name, st.size, st.align, st.line))
+                local_types[st.name] = "buf"
+            elif isinstance(st, AssignStmt):
+                if _has_real_call_expr(st.expr, fn_names):
+                    has_non_tail_call[0] = True
+            elif isinstance(st, StoreStmt):
+                if _has_real_call_expr(st.idx, fn_names) or _has_real_call_expr(st.expr, fn_names):
+                    has_non_tail_call[0] = True
+            elif isinstance(st, IfStmt):
+                if _has_real_call_expr(st.cond, fn_names):
+                    has_non_tail_call[0] = True
+                walk(st.then_body)
+                walk(st.else_body)
+            elif isinstance(st, WhileStmt):
+                if _has_real_call_expr(st.cond, fn_names):
+                    has_non_tail_call[0] = True
+                walk(st.body)
+            elif isinstance(st, ForStmt):
+                if st.var not in local_types:
+                    local_types[st.var] = "u64"
+                    locals_order.append((st.var, "u64", True, st.line))
+                if _has_real_call_expr(st.lo, fn_names) or _has_real_call_expr(st.hi, fn_names):
+                    has_non_tail_call[0] = True
+                walk(st.body)
+            elif isinstance(st, ReturnStmt):
+                if st.expr is not None and _has_real_call_expr(st.expr, fn_names):
+                    if not _expr_is_tail_call(st.expr, fn_names, self_name):
+                        has_non_tail_call[0] = True
+            elif isinstance(st, ExprStmt):
+                if _has_real_call_expr(st.expr, fn_names):
+                    has_non_tail_call[0] = True
+
+    walk(stmts)
+    # Exact backward liveness across non-tail calls (fixed point):
+    # tracks the exact set of Call nodes each variable is live across!
+    if has_non_tail_call[0]:
+        def backward(body, live_out, brk_live=frozenset(), cont_live=frozenset()):
+            live = set(live_out)
+            for st in reversed(body):
+                if isinstance(st, ReturnStmt):
+                    if st.expr is None:
+                        live = set()
+                    elif _expr_is_tail_call(st.expr, fn_names, self_name):
+                        live = _used_vars_expr(st.expr)
+                    else:
+                        cs = _collect_real_calls_expr(st.expr, fn_names)
+                        if cs and not isinstance(st.expr, Call):
+                            record_crossed(_used_vars_expr(st.expr), cs)
+                        live = _used_vars_expr(st.expr)
+                elif isinstance(st, BreakStmt):
+                    live = set(brk_live)
+                elif isinstance(st, ContinueStmt):
+                    live = set(cont_live)
+                elif isinstance(st, (BufStmt, JoinStmt, CheckStmt)):
+                    pass
+                elif isinstance(st, LetStmt):
+                    after = live - {st.name}
+                    if st.expr is not None:
+                        cs = _collect_real_calls_expr(st.expr, fn_names)
+                        if cs:
+                            extra = _used_vars_expr(st.expr) if not isinstance(st.expr, Call) else set()
+                            record_crossed(after | extra, cs)
+                        live = after | _used_vars_expr(st.expr)
+                    else:
+                        live = after
+                elif isinstance(st, AssignStmt):
+                    after = (live - {st.target}) if st.op == ":=" else (live | {st.target})
+                    cs = _collect_real_calls_expr(st.expr, fn_names)
+                    if cs:
+                        extra = _used_vars_expr(st.expr) if not isinstance(st.expr, Call) else set()
+                        record_crossed(after | extra, cs)
+                    live = after | _used_vars_expr(st.expr)
+                elif isinstance(st, StoreStmt):
+                    cs = _collect_real_calls_expr(st.idx, fn_names) + _collect_real_calls_expr(st.expr, fn_names)
+                    if cs:
+                        record_crossed(live | {st.buf} | _used_vars_expr(st.idx) | _used_vars_expr(st.expr), cs)
+                    live = live | {st.buf} | _used_vars_expr(st.idx) | _used_vars_expr(st.expr)
+                elif isinstance(st, ExprStmt):
+                    cs = _collect_real_calls_expr(st.expr, fn_names)
+                    if cs:
+                        extra = _used_vars_expr(st.expr) if not isinstance(st.expr, Call) else set()
+                        record_crossed(live | extra, cs)
+                    live = live | _used_vars_expr(st.expr)
+                elif isinstance(st, IfStmt):
+                    lt = backward(st.then_body, live, brk_live, cont_live)
+                    le = backward(st.else_body, live, brk_live, cont_live)
+                    cs = _collect_real_calls_expr(st.cond, fn_names)
+                    if cs:
+                        record_crossed(lt | le | _used_vars_expr(st.cond), cs)
+                    live = lt | le | _used_vars_expr(st.cond)
+                elif isinstance(st, WhileStmt):
+                    cur_in = set(live) | _used_vars_expr(st.cond)
+                    while True:
+                        prev_in = set(cur_in)
+                        b_in = backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
+                        cs = _collect_real_calls_expr(st.cond, fn_names)
+                        if cs:
+                            record_crossed(b_in | cur_in | _used_vars_expr(st.cond), cs)
+                        cur_in = cur_in | b_in | _used_vars_expr(st.cond)
+                        if cur_in == prev_in:
+                            break
+                    backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
+                    live = cur_in
+                elif isinstance(st, ForStmt):
+                    cur_in = set(live) | _used_vars_expr(st.hi) | {st.var}
+                    while True:
+                        prev_in = set(cur_in)
+                        b_in = backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
+                        cur_in = cur_in | b_in | _used_vars_expr(st.hi) | {st.var}
+                        if cur_in == prev_in:
+                            break
+                    backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
+                    after_lo = cur_in - {st.var}
+                    cs = _collect_real_calls_expr(st.lo, fn_names) + _collect_real_calls_expr(st.hi, fn_names)
+                    if cs:
+                        record_crossed(after_lo | _used_vars_expr(st.lo) | _used_vars_expr(st.hi), cs)
+                    live = after_lo | _used_vars_expr(st.lo) | _used_vars_expr(st.hi)
+            return live
+
+        backward(stmts, set())
+    return locals_order, local_types, stack_vars, bufs, has_non_tail_call[0], live_across_call, var_crossed_calls
+
+
+
+
+def compute_interference(self):
+    """Compute exact AST backward liveness and interference graph `interf[v]` for all locals and parameters.
+    Two variables interfere iff one is live at a point where the other is defined/written,
+    so disjoint `if/else` or early-return branches AND dead parameters freely release their registers!"""
+    interf = {nm: set() for nm, _, _, _ in self.locals_order}
+    for pn in self.param_names:
+        interf.setdefault(pn, set())
+    tracked_set = set(interf.keys())
+
+    def add_interf(v, live_set):
+        if v not in tracked_set:
+            return
+        for u in live_set:
+            if u in tracked_set and u != v:
+                interf[v].add(u)
+                interf[u].add(v)
+
+    def spec_vars(s):
+        if not s:
+            return set()
+        # Unmodified contract parameters are bound to their entry symbols in `place` by Core.lean
+        # and never need their entry machine register kept live across a loop!
+        return {
+            tok for tok in re.findall(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", s)
+            if tok in tracked_set and not (tok in self.param_set and tok not in self.fn_written_vars)
+        }
+
+    def back(body, live_out, brk_live=frozenset(), cont_live=frozenset()):
+        live = set(live_out)
+        for st in reversed(body):
+            if isinstance(st, ReturnStmt):
+                live = (_used_vars_expr(st.expr) & tracked_set) if st.expr is not None else set()
+            elif isinstance(st, BreakStmt):
+                live = set(brk_live)
+            elif isinstance(st, ContinueStmt):
+                live = set(cont_live)
+            elif isinstance(st, BufStmt):
+                pass
+            elif isinstance(st, JoinStmt):
+                for f in st.facts:
+                    live |= spec_vars(f)
+            elif isinstance(st, CheckStmt):
+                for f in st.facts:
+                    live |= spec_vars(f)
+            elif isinstance(st, LetStmt):
+                rhs_v = (_used_vars_expr(st.expr) & tracked_set) if st.expr is not None else set()
+                clob_v = (_clobber_sensitive_vars(st.expr) & tracked_set) if st.expr is not None else set()
+                add_interf(st.name, live | clob_v)
+                live = (live - {st.name}) | rhs_v
+            elif isinstance(st, AssignStmt):
+                rhs_v = _used_vars_expr(st.expr) & tracked_set
+                if st.op == ":=":
+                    add_interf(st.target, live | (_clobber_sensitive_vars(st.expr) & tracked_set))
+                    live = (live - {st.target}) | rhs_v
+                else:
+                    add_interf(st.target, live | rhs_v)
+                    live = live | ({st.target} & tracked_set) | rhs_v
+            elif isinstance(st, StoreStmt):
+                live |= (({st.buf} | _used_vars_expr(st.idx) | _used_vars_expr(st.expr)) & tracked_set)
+            elif isinstance(st, ExprStmt):
+                live |= (_used_vars_expr(st.expr) & tracked_set)
+            elif isinstance(st, IfStmt):
+                lt = back(st.then_body, live, brk_live, cont_live)
+                le = back(st.else_body, live, brk_live, cont_live) if st.else_body else set(live)
+                live = lt | le | (_used_vars_expr(st.cond) & tracked_set)
+            elif isinstance(st, WhileStmt):
+                clause_v = set()
+                for m in st.maintains: clause_v |= spec_vars(m)
+                for _, _, is_, rs_ in st.writes: clause_v |= spec_vars(is_) | spec_vars(rs_)
+                clause_v |= spec_vars(st.decreases)
+                head_in = set(live) | clause_v | (_used_vars_expr(st.cond) & tracked_set)
+                while True:
+                    prev = set(head_in)
+                    b_in = back(st.body, head_in, brk_live=live, cont_live=head_in)
+                    head_in = head_in | b_in | clause_v | (_used_vars_expr(st.cond) & tracked_set)
+                    if head_in == prev:
+                        break
+                back(st.body, head_in, brk_live=live, cont_live=head_in)
+                live = head_in
+            elif isinstance(st, ForStmt):
+                clause_v = set()
+                for m in st.maintains: clause_v |= spec_vars(m)
+                for _, _, is_, rs_ in st.writes: clause_v |= spec_vars(is_) | spec_vars(rs_)
+                clause_v |= spec_vars(st.decreases)
+                hi_v = _used_vars_expr(st.hi) & tracked_set
+                head_in = set(live) | clause_v | hi_v | ({st.var} & tracked_set)
+                while True:
+                    prev = set(head_in)
+                    step_in = head_in | ({st.var} & tracked_set)
+                    add_interf(st.var, head_in)
+                    b_in = back(st.body, step_in, brk_live=live, cont_live=step_in)
+                    head_in = head_in | b_in | clause_v | hi_v | ({st.var} & tracked_set)
+                    if head_in == prev:
+                        break
+                step_in = head_in | ({st.var} & tracked_set)
+                add_interf(st.var, head_in)
+                back(st.body, step_in, brk_live=live, cont_live=step_in)
+                live = (head_in - {st.var}) | (_used_vars_expr(st.lo) & tracked_set) | hi_v
+        return live
+
+    back(self.stmts, set())
+    return interf
+
+
+
+def allocate_vars(self):
+    arg_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
+    if len(self.params) > len(arg_regs):
+        raise HLErr(f"{self.src}: fn `{self.fn_name}` has {len(self.params)} parameters (max {len(arg_regs)} in ABI registers)")
+
+    interf = compute_interference(self)
+    self._interf = interf
+    default_clob = (set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL) if self.arch == "arm64"
+                    else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL))
+
+    def _call_clob_for_param(pname, idx):
+        """True iff parameter `pname` in `arg_regs[idx]` is clobbered by any non-tail call it crosses."""
+        areg = arg_regs[idx]
+        crossed = self.var_crossed_calls.get(pname, ())
+        if not crossed:
+            return False
+        for c in crossed:
+            c_clob = self.callee_clobbers.get(c.name, default_clob)
+            if areg in c_clob:
+                return True
+            # Overwritten by call argument marshaling ONLY when arg `idx` is NOT pass-through `Var(pname)`!
+            if idx < len(c.args):
+                ae = c.args[idx]
+                if not (isinstance(ae, Var) and ae.name == pname):
+                    return True
+        return False
+
+    used_regs = set()
+    callee_pool_all = list(ARM_CALLEE_SAVED if self.arch == "arm64" else X86_CALLEE_SAVED)
+    caller_pool_all = list(ARM_CALLER_POOL if self.arch == "arm64" else X86_CALLER_POOL)
+    # On AArch64, v8..v15 are callee-saved (`vecIntact` in Core.lean) and remain untouched;
+    # v0..v7 and v16..v29 (22 regs) are caller-saved vector registers (v30, v31 are scratch).
+    vec4_pool_all = ([f"v{k}" for k in range(0, 8)] + [f"v{k}" for k in range(16, 30)]
+                     if self.arch == "arm64"
+                     else [f"xmm{k}" for k in range(1, 15)])
+    # Exclude `zmm15` so `u32x4` scratch (`xmm15`) can never clobber a live `u32x16` register.
+    vec16_pool_all = [f"zmm{k}" for k in range(16, 31)] + [f"zmm{k}" for k in range(1, 15)]
+
+    # 1. Assign parameters: pass-through params preserved by their crossed callees stay in-place (zero copy/push!)
+    param_regs = set()
+    kept_in_place = {}  # pname -> areg (unchanged across crossed calls)
+    param_needs_copy = {pname: _call_clob_for_param(pname, idx) for idx, (pname, _) in enumerate(self.params)}
+    untouched_param_regs = {
+        arg_regs[idx] for idx, (pname, _) in enumerate(self.params)
+        if not param_needs_copy[pname]
+    }
+    # Union of callee clobbers across all calls for picking a safe caller-saved target for copied params
+    def _clob_for_crossed(crossed, include_pass_through=True):
+        if not crossed:
+            return set()
+        clob = set()
+        for c in crossed:
+            clob |= self.callee_clobbers.get(c.name, default_clob)
+            for k in range(min(len(c.args), len(arg_regs))):
+                ae = c.args[k]
+                if include_pass_through and isinstance(ae, Var) and kept_in_place.get(ae.name) == arg_regs[k]:
+                    continue
+                clob.add(arg_regs[k])
+        return clob
+
+    # First record pass-through / non-copied params so copied params and locals know `kept_in_place`
+    for idx, (pname, _) in enumerate(self.params):
+        if not param_needs_copy[pname]:
+            kept_in_place[pname] = arg_regs[idx]
+
+    copied_caller_taken = set()
+    for idx, (pname, _) in enumerate(self.params):
+        areg = arg_regs[idx]
+        pty = self.param_types[pname]
+        self.var_ty[pname] = pty
+        if param_needs_copy[pname]:
+            p_clob = _clob_for_crossed(self.var_crossed_calls.get(pname, ()))
+            safe_caller = [r for r in caller_pool_all if r not in p_clob and r not in untouched_param_regs and r not in copied_caller_taken]
+            if safe_caller:
+                cs = safe_caller[0]
+                copied_caller_taken.add(cs)
+            elif callee_pool_all:
+                cs = callee_pool_all.pop(0)
+                self.callee_saved.append(cs)
+            else:
+                cs = areg
+            if cs != areg:
+                used_regs.add(cs)
+                param_regs.add(cs)
+                self.copied_params.append((pname, areg, cs))
+                self.var_loc[pname] = ("reg", cs)
+                self.var_map.append((pname, f"param ({pty})", cs, f"copied from {areg}"))
+                continue
+        used_regs.add(areg)
+        param_regs.add(areg)
+        self.var_loc[pname] = ("reg", areg)
+        self.var_map.append((pname, f"param ({pty})", areg, ""))
+
+    # Parameter registers stay in `caller_pool_avail` guarded strictly by `interf` so once a parameter dies,
+    # its entry register is deterministically reclaimed by later locals.
+    caller_pool_avail = list(caller_pool_all)
+    self._free_named_scalar_count = 0
+
+    # 2. Local `buf` stack arrays (aligned)
+    off = 0
+    for bname, bsz, balign, _ in self.bufs:
+        if balign > 1:
+            off = (off + balign - 1) // balign * balign
+        self.var_loc[bname] = ("buf", off)
+        self.var_ty[bname] = "buf"
+        self.var_map.append((bname, f"buf[{bsz}]", f"[sp+{off}]", f"align {balign}"))
+        off += bsz
+
+    # 3. Deterministic greedy graph coloring in declaration order (zero silent spills; use `stack var` explicitly!)
+    callee_used_set = set(self.callee_saved)
+
+    def _pretty_var(v):
+        base = re.sub(r"^__inl_\d+_", "", v)
+        base = re.sub(r"\$\d+$", "", base)
+        return base
+
+    def _refuse_spill(nm, ty, role, line, eligible_pool, live_pairs, across_call=False):
+        disp = _pretty_var(nm)
+        disp_tag = " (from inline fn)" if nm.startswith("__inl_") else ""
+        lines = [
+            f"{self.src}: line {line}: `{role} {disp}: {ty}`{disp_tag} has no free register in fn `{self.fn_name}` on {self.arch} "
+            f"(all {len(eligible_pool)} eligible registers are occupied; silent stack spilling is disabled)"
+        ]
+        if across_call:
+            lines.append(f"  note: `{disp}` is live across a function call, so only call-preserved registers ({', '.join(eligible_pool)}) are eligible")
+        if live_pairs:
+            lines.append("  simultaneously live variables:")
+            for vnm, vreg in live_pairs:
+                tag = " [across call]" if vnm in self.live_across_call else ""
+                vdisp = _pretty_var(vnm) + (" (inlined)" if vnm.startswith("__inl_") else "")
+                lines.append(f"    {vdisp} = {vreg}{tag}")
+        lines.append("  how to fix:")
+        lines.append("    - narrow an earlier `let` lifetime (move it closer to use or inside the branch that uses it)")
+        lines.append("    - reuse an existing `var` instead of keeping another variable live")
+        outer_vars = [_pretty_var(vnm) for vnm, _ in live_pairs if not vnm.startswith("__inl_")]
+        if nm.startswith("__inl_") and outer_vars:
+            eg = outer_vars[-1]
+            lines.append(
+                f"    - or place a cold outer variable on the stack for `{self.arch}` "
+                f"(e.g. `stack({self.arch}) var {eg}: {ty} := ...` or `stack var {eg}: {ty} := ...`)"
+            )
+        else:
+            lines.append(
+                f"    - or declare a cold variable explicitly on the stack: "
+                f"`stack({self.arch}) var {disp}: {ty} := ...` (or `stack var {disp}: {ty} := ...`)"
+            )
+        if self.arch == "x86_64":
+            lines.append(
+                "    - note: `x86_64` has fewer registers (12 GP, 14 `xmm`) than `arm64` (24 GP, 22 NEON); "
+                "marking 1-4 cold variables `stack(x86_64) var` frees registers on x86-64 with zero cost on arm64"
+            )
+        raise HLErr("\n".join(lines))
+
+    # Stack-slot interference guard for `Core.lean`'s `first.frame` loop invariant:
+    # any `stack var` written before a `while`/`for` loop must never share its stack slot
+    # with a `stack var` written inside that loop (so loop-header `first.frame` cells stay intact).
+    stack_interf = {nm: set() for nm in self.stack_vars}
+    self._stack_interf = stack_interf
+    if self.stack_vars:
+        def _collect_stack_writes(body):
+            out = set()
+            for st in body:
+                if isinstance(st, LetStmt) and st.name in self.stack_vars:
+                    out.add(st.name)
+                elif isinstance(st, AssignStmt) and st.target in self.stack_vars:
+                    out.add(st.target)
+                elif isinstance(st, IfStmt):
+                    out |= _collect_stack_writes(st.then_body)
+                    out |= _collect_stack_writes(st.else_body)
+                elif isinstance(st, (WhileStmt, ForStmt, BlockStmt)):
+                    out |= _collect_stack_writes(st.body)
+            return out
+
+        def _walk_stack_order(body, prior):
+            cur = set(prior)
+            for st in body:
+                if isinstance(st, LetStmt) and st.name in self.stack_vars:
+                    cur.add(st.name)
+                elif isinstance(st, AssignStmt) and st.target in self.stack_vars:
+                    cur.add(st.target)
+                elif isinstance(st, IfStmt):
+                    t_out = _walk_stack_order(st.then_body, cur)
+                    e_out = _walk_stack_order(st.else_body, cur)
+                    cur = t_out | e_out
+                elif isinstance(st, (WhileStmt, ForStmt)):
+                    in_loop = _collect_stack_writes(st.body)
+                    for pre_v in cur:
+                        for lp_v in in_loop:
+                            if pre_v != lp_v:
+                                stack_interf[pre_v].add(lp_v)
+                                stack_interf[lp_v].add(pre_v)
+                    _walk_stack_order(st.body, cur)
+                    cur |= in_loop
+                elif isinstance(st, BlockStmt):
+                    cur = _walk_stack_order(st.body, cur)
+            return cur
+
+        _walk_stack_order(self.stmts, set())
+
+    stack_slots = []  # [(slot_off, slot_sz, [var_names])]
+
+    for nm, ty, mutable, line in self.locals_order:
+        self.var_ty[nm] = ty
+        role = "var" if mutable else "let"
+        if nm in self.stack_vars:
+            if ty == "u32x16":
+                if self.arch != "x86_64":
+                    raise HLErr(f"{self.src}: `u32x16` is only available on `x86_64` (AVX-512)")
+                self.uses_zmm = True
+                sz = 64
+            elif ty == "u32x4":
+                sz = 16
+            else:
+                sz = 8
+            forb_stk = interf.get(nm, set()) | stack_interf.get(nm, set())
+            reused_off = None
+            for s_off, s_sz, members in stack_slots:
+                if s_sz == sz and all(m not in forb_stk for m in members):
+                    members.append(nm)
+                    reused_off = s_off
+                    break
+            if reused_off is not None:
+                self.var_loc[nm] = ("spill", reused_off)
+                self.var_map.append((nm, f"stack {role} {ty}", f"[sp+{reused_off}]", "stack var"))
+            else:
+                off = (off + sz - 1) // sz * sz
+                stack_slots.append((off, sz, [nm]))
+                self.var_loc[nm] = ("spill", off)
+                self.var_map.append((nm, f"stack {role} {ty}", f"[sp+{off}]", "stack var"))
+                off += sz
+            continue
+
+        forbidden = set()
+        for nb in interf.get(nm, ()):
+            if nb in self.var_loc and self.var_loc[nb][0] == "reg":
+                r = self.var_loc[nb][1]
+                forbidden.add(r)
+                # On x86-64, `xmmK` and `zmmK` alias the same physical vector register
+                # (a 128-bit VEX write to `xmmK` zeroes bits 128..511 of `zmmK`).
+                if r.startswith("xmm") and r[3:].isdigit():
+                    forbidden.add("zmm" + r[3:])
+                elif r.startswith("zmm") and r[3:].isdigit():
+                    forbidden.add("xmm" + r[3:])
+
+        if ty in ("u64", "u8"):
+            # Exact per-variable call clobbers: use call-safe caller-saved regs FIRST (0 pushes!), then callee-saved!
+            crossed = self.var_crossed_calls.get(nm, ())
+            across_call = bool(crossed)
+            if across_call:
+                nm_clob = _clob_for_crossed(crossed)
+                safe_caller = [r for r in caller_pool_avail if r not in nm_clob]
+                order = safe_caller + callee_pool_all
+            else:
+                order = caller_pool_avail + callee_pool_all
+            reg = next((r for r in order if r not in forbidden), None)
+            if reg is not None:
+                if reg in callee_pool_all and reg not in callee_used_set:
+                    callee_used_set.add(reg)
+                    self.callee_saved.append(reg)
+                used_regs.add(reg)
+                self.var_loc[nm] = ("reg", reg)
+                self.var_map.append((nm, f"{role} {ty}", reg, ""))
+            else:
+                live_pairs = [
+                    (nb, self.var_loc[nb][1])
+                    for nb in sorted(interf.get(nm, ()))
+                    if nb in self.var_loc and self.var_loc[nb][0] == "reg" and self.var_loc[nb][1] in order
+                ]
+                _refuse_spill(nm, ty, role, line, order, live_pairs, across_call=across_call)
+        elif ty == "u32x4":
+            vreg = next((r for r in vec4_pool_all if r not in forbidden), None)
+            if vreg is not None:
+                self.var_loc[nm] = ("reg", vreg)
+                self.var_map.append((nm, f"{role} u32x4", vreg, ""))
+            else:
+                live_pairs = [
+                    (nb, self.var_loc[nb][1])
+                    for nb in sorted(interf.get(nm, ()))
+                    if nb in self.var_loc and self.var_loc[nb][0] == "reg" and self.var_loc[nb][1] in vec4_pool_all
+                ]
+                _refuse_spill(nm, ty, role, line, vec4_pool_all, live_pairs)
+        elif ty == "u32x16":
+            if self.arch != "x86_64":
+                raise HLErr(f"{self.src}: `u32x16` is only available on `x86_64` (AVX-512)")
+            self.uses_zmm = True
+            vreg = next((r for r in vec16_pool_all if r not in forbidden), None)
+            if vreg is not None:
+                self.var_loc[nm] = ("reg", vreg)
+                self.var_map.append((nm, f"{role} u32x16", vreg, ""))
+            else:
+                live_pairs = [
+                    (nb, self.var_loc[nb][1])
+                    for nb in sorted(interf.get(nm, ()))
+                    if nb in self.var_loc and self.var_loc[nb][0] == "reg" and self.var_loc[nb][1] in vec16_pool_all
+                ]
+                _refuse_spill(nm, ty, role, line, vec16_pool_all, live_pairs)
+
+    self.spills = 0
+    all_named_scalar = set(caller_pool_all) | set(callee_pool_all)
+    self._free_named_scalar_count = len(all_named_scalar - used_regs)
+
+    # 4. Exact stack frame layout & alignment
+    if self.arch == "x86_64":
+        push_bytes = 8 * len(self.callee_saved)
+        need_align16 = self.uses_zmm or any(b[2] >= 16 for b in self.bufs)
+        raw_frame = (off + 15) // 16 * 16 if (off > 0 and need_align16) else ((off + 7) // 8 * 8 if off > 0 else 0)
+        # System V entry pushes an 8-byte return address (`rsp % 16 == 8`): pad `raw_frame`
+        # by 8 bytes whenever 16-byte stack alignment is needed (both calls and leaf SIMD/bufs)
+        # so `rsp % 16 == 0` and 16B/64B stack accesses never straddle a 64B cache line.
+        if raw_frame > 0 and need_align16 and ((push_bytes + raw_frame + 8) % 16 != 0):
+            raw_frame += 8
+        elif self.has_calls and need_align16 and ((push_bytes + raw_frame + 8) % 16 != 0):
+            raw_frame += 8
+        self.frame_bytes = raw_frame
+        self.total_stack = push_bytes + raw_frame + (8 if self.has_calls else 0)
+    else:
+        # AArch64: save x30 (if has_calls) + callee_saved scalars + local frame.
+        save_slots = (1 if self.has_calls else 0) + len(self.callee_saved)
+        save_bytes = save_slots * 8
+        save_pad = (save_bytes + 15) // 16 * 16 if (save_bytes > 0 and off > 0) else save_bytes
+        if save_pad > 0 and off > 0:
+            # shift buf/spill offsets by save_pad
+            for nm, (kind, o) in list(self.var_loc.items()):
+                if kind in ("buf", "spill"):
+                    self.var_loc[nm] = (kind, o + save_pad)
+            self.var_map = [
+                (nm, role, f"[sp+{self.var_loc[nm][1]}]" if self.var_loc[nm][0] in ("buf", "spill") else loc, note)
+                for nm, role, loc, note in self.var_map
+            ]
+        tot = save_pad + off
+        if tot > 0:
+            tot = (tot + 15) // 16 * 16
+        self.frame_bytes = tot
+        self.total_stack = tot
+
+
+
+def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers):
+    """Return exact set of GPRs modified (and not restored) by `asm_lines`."""
+    ret_reg = "x0" if arch == "arm64" else "rax"
+    clob = {ret_reg}
+    saved = set(callee_saved)
+    reg_set = (set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL + ARM_CALLEE_SAVED)
+               if arch == "arm64"
+               else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL + X86_CALLEE_SAVED))
+    r32_to_64 = {v: k for k, v in X86_REG32.items()}
+    r8_to_64 = {v: k for k, v in X86_REG8.items()}
+    in_place = False
+    for raw in asm_lines:
+        s = raw.strip()
+        if s in ("place {", "check {"):
+            in_place = True; continue
+        if in_place:
+            if s == "}": in_place = False
+            continue
+        if not s or s.startswith("@") or s in ("wrap", "ret", "vzeroupper"):
+            continue
+        m_call = re.match(r"^(?:call|bl|jmp|b)\s+([A-Za-z_]\w*)$", s)
+        if m_call:
+            cn = m_call.group(1)
+            if cn in callee_clobbers:
+                clob |= (callee_clobbers[cn] - saved)
+            else:
+                clob |= ((set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL) if arch == "arm64"
+                          else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL)) - saved)
+            continue
+        if s.startswith(("cmp ", "j", "b.", "push ", "pop ", "str ", "strb ", "st1 ", "stnp ", "prfm ", "prefetcht0 ", "prefetchnta ", "vmovdqu [", "vmovdqu32 [", "vmovntdq [", "mov byte ptr", "mov dword ptr", "mov qword ptr")):
+            continue
+        # First operand of `op dst, ...` or `dst := ...`
+        m_as = re.match(r"^([a-z0-9]+)\s*:=", s)
+        if m_as:
+            tok = m_as.group(1)
+        else:
+            m_op = re.match(r"^[a-z0-9.]+\s+([a-z0-9]+)\b", s)
+            tok = m_op.group(1) if m_op else ""
+        if arch == "arm64" and tok.startswith("w") and tok[1:].isdigit():
+            tok = "x" + tok[1:]
+        elif arch == "x86_64":
+            tok = r32_to_64.get(tok, r8_to_64.get(tok, tok))
+        if tok in reg_set and tok not in saved:
+            clob.add(tok)
+    return clob
+
+
+def _build_auto_calling(params, arch, clobbered, has_return=True):
+    """Build a C-ABI-compatible `calling { in ... [out = ...] preserves ... }` block advertising every untouched GPR."""
+    arg_regs = ARM_ARGS if arch == "arm64" else X86_ARGS
+    ret_reg = "x0" if arch == "arm64" else "rax"
+    all_pres = (
+        ["x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29",
+         "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15"]
+        if arch == "arm64"
+        else ["rbx", "rbp", "r12", "r13", "r14", "r15", "rax", "rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11"]
+    )
+    pres = [r for r in all_pres if r not in clobbered and (not has_return or r != ret_reg)]
+    if not pres:
+        return None
+    in_parts = ", ".join(f"{p[0]} = {arg_regs[i]}" for i, p in enumerate(params))
+    lines = ["calling {"]
+    if in_parts:
+        lines.append(f"    in {in_parts}")
+    if has_return:
+        lines.append(f"    out = {ret_reg}")
+    lines.append(f"    preserves {', '.join(pres)}")
+    lines.append("}")
+    return "\n".join(lines)
+
+

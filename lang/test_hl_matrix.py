@@ -507,11 +507,14 @@ fn sum4_unroll_join(pkt: n bytes, n: number) -> u64
                                   extra_files={"ipv4_valid_spec.ode": spec_txt}, check_v2=True)
 
     def test_07_error_hints_never_recommend_nonexistent_intrinsics(self):
-        """Any `u32x4.*` or `u32x16.*` intrinsic mentioned in `ode_hl.py` error messages must exist."""
-        hl_txt = (Path(HERE) / "ode_hl.py").read_text(encoding="utf-8")
+        """Any `u32x4.*` or `u32x16.*` intrinsic mentioned in HL compiler error messages must exist."""
+        hl_txt = "\n".join(
+            (Path(HERE) / fn).read_text(encoding="utf-8")
+            for fn in ("hl_ast.py", "hl_inline.py", "hl_place.py", "hl_alloc.py", "ode_hl.py")
+        )
         mentioned = set(re.findall(r"`(u32x(?:4|16)\.[a-z_]+)`", hl_txt))
         missing = mentioned - set(ode_hl._INTRINSICS)
-        self.assertEqual(missing, set(), f"ode_hl.py error hints mention nonexistent intrinsics: {sorted(missing)}")
+        self.assertEqual(missing, set(), f"HL compiler error hints mention nonexistent intrinsics: {sorted(missing)}")
 
     def test_08_run_suite_fence_extractor_and_contract_mismatch_classification(self):
         """`extract_ode_source` must never leave ```ode inside extracted source even with

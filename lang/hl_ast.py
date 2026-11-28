@@ -1,0 +1,1481 @@
+#!/usr/bin/env python3
+"""High-Level Ode Phase 1: Lexer, AST, Parser, Unrolling, Constant Folding & Target Tables."""
+import re
+from dataclasses import dataclass, field
+
+
+class HLErr(ValueError):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Detection: distinguish High-Level Ode blocks from raw-assembly blocks
+# ---------------------------------------------------------------------------
+
+_RAW_ASM_RE = re.compile(
+    r"^(?:"
+    r"@[A-Za-z_]\w*:|"
+    r"reg\s+\w+\s*=|"
+    r"frame\s*\{|"
+    r"place\s*(?:\"[^\"]*\"\s*)?\{|"
+    r"ret\b|"
+    r"(?:mov|movzx|lea|cmp|cmov[a-z]+|push|pop|call|jmp|je|jne|jb|jbe|ja|jae|jl|jle|jg|jge|"
+    r"ldrb|ldrh|ldr|strb|strh|str|csel|bl|b(?:\.[a-z]+)?|ld1|st1|eor|orr|ushr|rev32|ext|"
+    r"vmov[a-z0-9]*|vp[a-z0-9]+|pshuf[a-z]+|pblend[a-z]+|padd[a-z]+|pxor|pand|por|psll[a-z]+|psrl[a-z]+|"
+    r"vzeroupper|add|sub|and|or|xor|shl|shr|lsl|lsr|mul|imul)\s+"
+    r")"
+)
+
+_HL_START_RE = re.compile(
+    r"^(?:let\s+|var\s+|stack(?:\s*\([^)]*\))?\s+(?:var|let)\s+|buf\s+|while\s+|return(?:\s|$)|for\s+[A-Za-z_]\w*\s+in\s+|join(?:\s|$))"
+)
+
+_RAW_IF_CONDS = frozenset({
+    "eq", "ne", "lt", "le", "gt", "ge", "lo", "ls", "hi", "hs",
+    "ult", "ule", "ugt", "uge", "z", "nz", "b", "be", "a", "ae",
+})
+
+
+def is_hl_body(lines):
+    """Return True if `lines` is a High-Level Ode block rather than raw assembly."""
+    saw_hl = False
+    for raw in lines:
+        s = raw.split("//", 1)[0].strip()
+        if not s or s in ("{", "}", "break", "continue"):
+            continue
+        if _HL_START_RE.match(s):
+            saw_hl = True
+            continue
+        if s.startswith("if "):
+            m = re.fullmatch(r"if\s+([A-Za-z_]\w*)\s*\{", s)
+            if m and m.group(1) in _RAW_IF_CONDS:
+                return False
+            saw_hl = True
+            continue
+        if any(op in s for op in (":=", "+=", "-=", "+%=", "-%=", "&=", "|=", "^=", "<<=", ">>=", "select(", ".u16(", ".u32(", ".u64(", ".u32x4(", ".u32x16(")):
+            saw_hl = True
+            continue
+        if re.match(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?\s*\(", s):
+            saw_hl = True
+            continue
+        if saw_hl and re.match(r"^place\s*\{", s):
+            continue
+        if _RAW_ASM_RE.match(s):
+            return False
+    return saw_hl
+
+
+# ---------------------------------------------------------------------------
+# Tokenizer
+# ---------------------------------------------------------------------------
+
+_KEYWORDS = frozenset({
+    "let", "var", "if", "else", "while", "for",
+    "break", "continue", "return", "select",
+})
+
+_TWO_THREE_OPS = (
+    "+%=", "-%=", "<<=", ">>=", "+=", "-=", "&=", "|=", "^=", ":=",
+    "+%", "-%", "*%", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "..",
+)
+
+
+@dataclass
+class Tok:
+    kind: str    # "id", "num", "op", "kw", "eof"
+    val: str
+    line: int
+
+
+def tokenize_hl(lines, first_line, src):
+    """Tokenize High-Level Ode lines while preserving exact 1-based source line numbers."""
+    toks = []
+    for idx, raw in enumerate(lines):
+        lno = first_line + idx
+        s = raw.split("//", 1)[0]
+        i = 0
+        n = len(s)
+        while i < n:
+            ch = s[i]
+            if ch.isspace():
+                i += 1
+                continue
+            if ch == "\n":
+                i += 1
+                continue
+            if ch.isdigit():
+                j = i
+                if s[i:i + 2] in ("0x", "0X"):
+                    j += 2
+                    while j < n and (s[j] in "0123456789abcdefABCDEF_"):
+                        j += 1
+                else:
+                    while j < n and (s[j].isdigit() or s[j] == "_"):
+                        j += 1
+                toks.append(Tok("num", s[i:j].replace("_", ""), lno))
+                i = j
+                continue
+            if ch.isalpha() or ch == "_":
+                j = i + 1
+                while j < n and (s[j].isalnum() or s[j] == "_"):
+                    j += 1
+                word = s[i:j]
+                toks.append(Tok("kw" if word in _KEYWORDS else "id", word, lno))
+                i = j
+                continue
+            matched = None
+            for op in _TWO_THREE_OPS:
+                if s.startswith(op, i):
+                    matched = op
+                    break
+            if matched is not None:
+                toks.append(Tok("op", matched, lno))
+                i += len(matched)
+                continue
+            if ch in "+-*/%&|^!<>()[]{}:;=,.":
+                toks.append(Tok("op", ch, lno))
+                i += 1
+                continue
+            raise HLErr(f"{src}: line {lno}: unexpected character {ch!r}")
+    toks.append(Tok("eof", "", first_line + len(lines)))
+    return toks
+
+
+# ---------------------------------------------------------------------------
+# AST Nodes
+# ---------------------------------------------------------------------------
+
+@dataclass
+class RawReg:
+    reg: str
+    line: int
+
+
+def _replace_reg_var_expr(e, var_loc, old_reg, new_reg):
+    if isinstance(e, Var) and var_loc.get(e.name) == ("reg", old_reg):
+        return RawReg(new_reg, e.line)
+    if isinstance(e, IndexLoad):
+        return IndexLoad(e.buf, _replace_reg_var_expr(e.idx, var_loc, old_reg, new_reg), e.width, e.line)
+    if isinstance(e, BinOp):
+        return BinOp(e.op, _replace_reg_var_expr(e.left, var_loc, old_reg, new_reg), _replace_reg_var_expr(e.right, var_loc, old_reg, new_reg), e.line)
+    if isinstance(e, Select):
+        return Select(e.cond, _replace_reg_var_expr(e.then_e, var_loc, old_reg, new_reg), _replace_reg_var_expr(e.else_e, var_loc, old_reg, new_reg), e.line)
+    return e
+
+
+@dataclass
+class Num:
+    val: int
+    line: int
+
+@dataclass
+class Var:
+    name: str
+    line: int
+
+@dataclass
+class IndexLoad:
+    buf: str
+    idx: object
+    width: str   # "u8", "u16", "u32", "u64", "u32x4", "u32x16"
+    line: int
+
+@dataclass
+class BinOp:
+    op: str      # +, -, *, +%, -%, *%, &, |, ^, <<, >>
+    left: object
+    right: object
+    line: int
+
+@dataclass
+class Cmp:
+    op: str      # ==, !=, <, <=, >, >=
+    left: object
+    right: object
+    line: int
+
+@dataclass
+class BoolOp:
+    op: str      # &&, ||
+    left: object
+    right: object
+    line: int
+
+@dataclass
+class NotOp:
+    expr: object
+    line: int
+
+@dataclass
+class Select:
+    cond: object
+    then_e: object
+    else_e: object
+    line: int
+
+@dataclass
+class Call:
+    name: str
+    args: list
+    line: int
+
+@dataclass
+class LetStmt:
+    name: str
+    ty: str      # "u64", "u8", "u32x4", "u32x16", or None
+    expr: object
+    mutable: bool
+    line: int
+    on_stack: bool = False
+
+@dataclass
+class BufStmt:
+    name: str
+    size: int
+    align: int
+    line: int
+
+@dataclass
+class AssignStmt:
+    target: str
+    op: str      # :=, +=, -=, +%=, -%=, &=, |=, ^=, <<=, >>=
+    expr: object
+    line: int
+
+@dataclass
+class StoreStmt:
+    buf: str
+    idx: object
+    width: str   # "u8", "u32", "u64", "u32x4", "u32x16"
+    expr: object
+    line: int
+
+@dataclass
+class IfStmt:
+    cond: object
+    then_body: list
+    else_body: list
+    line: int
+
+@dataclass
+class WhileStmt:
+    cond: object
+    maintains: list   # list of raw spec strings
+    writes: list      # list of (buf, mode, idx_str, rhs_str)
+    decreases: str    # raw spec string or None
+    body: list
+    line: int
+
+@dataclass
+class ForStmt:
+    var: str
+    lo: object
+    hi: object
+    step: int
+    unroll: bool
+    maintains: list
+    writes: list
+    decreases: str
+    body: list
+    line: int
+
+@dataclass
+class ReturnStmt:
+    expr: object      # may be None
+    line: int
+
+@dataclass
+class BreakStmt:
+    line: int
+
+@dataclass
+class ContinueStmt:
+    line: int
+
+@dataclass
+class JoinStmt:
+    facts: list
+    line: int
+
+@dataclass
+class CheckStmt:
+    facts: list
+    line: int
+
+@dataclass
+class ExprStmt:
+    expr: object      # e.g. store_u32x4(out, off, v) or helper(...)
+    line: int
+
+@dataclass
+class BlockStmt:
+    body: list        # lexical `{ ... }` block scope (flattened in `_alpha_rename_blocks`)
+    line: int
+
+
+# ---------------------------------------------------------------------------
+# Recursive-Descent Parser
+# ---------------------------------------------------------------------------
+
+class HLParser:
+    def __init__(self, lines, first_line, src):
+        self.lines = lines
+        self.first_line = first_line
+        self.src = src
+        self.toks = tokenize_hl(lines, first_line, src)
+        self.i = 0
+
+    def cur(self):
+        return self.toks[self.i]
+
+    def peek(self, val=None, kind=None):
+        t = self.toks[self.i]
+        if kind is not None and t.kind != kind:
+            return False
+        if val is not None and t.val != val:
+            return False
+        return True
+
+    def take(self, val=None, kind=None):
+        t = self.toks[self.i]
+        if (kind is not None and t.kind != kind) or (val is not None and t.val != val):
+            want = val or kind
+            raise HLErr(f"{self.src}: line {t.line}: expected {want!r}, got {t.val or t.kind!r}")
+        self.i += 1
+        return t
+
+    def maybe(self, val):
+        if self.toks[self.i].val == val:
+            self.i += 1
+            return True
+        return False
+
+    def _raw_spec_until(self, stop_words, stop_on_stmt=False):
+        """Capture a raw Ode specification expression up to a clause/brace/comma/semicolon or next statement."""
+        parts = []
+        pdepth = 0
+        bdepth = 0
+        start_line = self.cur().line
+        prev_line = start_line
+        stmt_kws = {"let", "var", "buf", "if", "while", "for", "return", "break", "continue", "join", "}"}
+        cont_ops = {"==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%", "&&", "||", "="}
+        while not self.peek(kind="eof"):
+            t = self.cur()
+            if pdepth == 0 and bdepth == 0:
+                if t.val in ("{", "}"):
+                    break
+                if t.val in stop_words and parts:
+                    break
+                if t.val == "," and "COMMA" in stop_words:
+                    break
+                if t.val == ";" and "SEMI" in stop_words:
+                    break
+                if (
+                    stop_on_stmt
+                    and parts
+                    and t.line > prev_line
+                    and parts[-1] not in cont_ops
+                    and (t.val in stmt_kws or t.kind == "id")
+                ):
+                    break
+            if t.val == "(":
+                pdepth += 1
+            elif t.val == ")":
+                pdepth = max(0, pdepth - 1)
+            elif t.val == "[":
+                bdepth += 1
+            elif t.val == "]":
+                bdepth = max(0, bdepth - 1)
+            parts.append(t.val)
+            prev_line = t.line
+            self.i += 1
+        if not parts:
+            raise HLErr(f"{self.src}: line {start_line}: expected specification expression")
+        return _join_spec_tokens(parts)
+
+    def parse_block_stmts(self, until_brace=False):
+        stmts = []
+        while not self.peek(kind="eof"):
+            if until_brace and self.peek("}"):
+                break
+            if self.maybe(";"):
+                continue
+            stmts.append(self.parse_stmt())
+            self.maybe(";")
+        return stmts
+
+    def parse_block(self):
+        self.take("{")
+        stmts = self.parse_block_stmts(until_brace=True)
+        self.take("}")
+        return stmts
+
+    def parse_loop_clauses(self):
+        maintains = []
+        writes = []
+        decreases = None
+        stop = {"maintains", "writes", "decreases"}
+        while self.cur().val in stop:
+            kw = self.take().val
+            if kw == "maintains":
+                while True:
+                    expr = self._raw_spec_until(stop | {"COMMA"})
+                    maintains.append(expr)
+                    if not self.maybe(","):
+                        break
+            elif kw == "decreases":
+                decreases = self._raw_spec_until(stop)
+            elif kw == "writes":
+                buf_nm = self.take(kind="id").val
+                self.take("[")
+                if self.maybe(".."):
+                    idx_s = self._raw_spec_until({"BRANCH_END", "]"})
+                    self.take("]")
+                    self.take("=")
+                    rhs_s = self._raw_spec_until(stop)
+                    writes.append((buf_nm, "prefix", idx_s, rhs_s))
+                else:
+                    idx_s = self._raw_spec_until({".."})
+                    self.take("..")
+                    self.take("]")
+                    self.take("=")
+                    rhs_s = self._raw_spec_until(stop)
+                    writes.append((buf_nm, "suffix", idx_s, rhs_s))
+        return maintains, writes, decreases
+
+    def parse_stmt(self):
+        t = self.cur()
+        if t.val in ("let", "var") or (
+            t.val == "stack"
+            and (
+                (self.i + 1 < len(self.toks) and self.toks[self.i + 1].val in ("let", "var"))
+                or (self.i + 1 < len(self.toks) and self.toks[self.i + 1].val == "(")
+            )
+        ):
+            on_stack = False
+            if t.val == "stack":
+                self.i += 1
+                if self.maybe("("):
+                    arches = []
+                    while True:
+                        a = self.take(kind="id").val
+                        if a not in ("x86_64", "arm64"):
+                            raise HLErr(
+                                f"{self.src}: line {t.line}: unknown architecture `{a}` in `stack(...)` "
+                                f"(expected `x86_64` or `arm64`)"
+                            )
+                        arches.append(a)
+                        if not self.maybe(","):
+                            break
+                    self.take(")")
+                    on_stack = frozenset(arches)
+                else:
+                    on_stack = True
+                t = self.cur()
+                if t.val not in ("let", "var"):
+                    raise HLErr(f"{self.src}: line {t.line}: expected `var` or `let` after `stack(...)`, got {t.val or t.kind!r}")
+            mutable = (t.val == "var")
+            self.i += 1
+            nm = self.take(kind="id").val
+            ty = None
+            if self.maybe(":"):
+                ty = self.take().val
+                if ty not in ("u64", "u8", "u32x4", "u32x16"):
+                    raise HLErr(f"{self.src}: line {t.line}: unknown type `{ty}` (expected u64, u8, u32x4, u32x16)")
+            if mutable:
+                self.take(":=")
+            else:
+                if not (self.maybe(":=") or self.maybe("=")):
+                    raise HLErr(f"{self.src}: line {self.cur().line}: expected `:=` or `=` after `let {nm}`")
+            expr = self.parse_expr()
+            if self.cur().val in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+                raise HLErr(
+                    f"{self.src}: line {self.cur().line}: comparison `{self.cur().val}` cannot be used as a standalone "
+                    f"value expression; write `select(<cond>, 1, 0)` (or put `<cond>` directly inside `if` / `select`)"
+                )
+            return LetStmt(nm, ty, expr, mutable, t.line, on_stack=on_stack)
+
+        if t.val == "buf" and self.toks[self.i + 1].kind == "id" and self.toks[self.i + 2].val == "[":
+            self.i += 1
+            nm = self.take(kind="id").val
+            self.take("[")
+            sz = int(self.take(kind="num").val, 0)
+            self.take("]")
+            align = 16
+            if self.maybe("align"):
+                align = int(self.take(kind="num").val, 0)
+            return BufStmt(nm, sz, align, t.line)
+
+        if t.val == "{":
+            self.i += 1
+            body = self.parse_block_stmts(until_brace=True)
+            self.take("}")
+            return BlockStmt(body, t.line)
+
+        if t.val == "if":
+            self.i += 1
+            cond = self.parse_cond()
+            then_b = self.parse_block()
+            else_b = []
+            if self.maybe("else"):
+                if self.peek("if"):
+                    else_b = [self.parse_stmt()]
+                else:
+                    else_b = self.parse_block()
+            return IfStmt(cond, then_b, else_b, t.line)
+
+        if t.val == "while":
+            self.i += 1
+            cond = self.parse_cond()
+            maintains, writes, decreases = self.parse_loop_clauses()
+            body = self.parse_block()
+            return WhileStmt(cond, maintains, writes, decreases, body, t.line)
+
+        if t.val == "for":
+            self.i += 1
+            vname = self.take(kind="id").val
+            self.take("in")
+            lo = self.parse_expr()
+            self.take("..")
+            hi = self.parse_expr()
+            step = 1
+            unroll = False
+            if self.maybe("step"):
+                step = int(self.take(kind="num").val, 0)
+                if step <= 0:
+                    raise HLErr(f"{self.src}: line {t.line}: `step` must be positive")
+            if self.maybe("unroll"):
+                unroll = True
+            maintains, writes, decreases = self.parse_loop_clauses()
+            body = self.parse_block()
+            return ForStmt(vname, lo, hi, step, unroll, maintains, writes, decreases, body, t.line)
+
+        if t.val == "return":
+            self.i += 1
+            if self.peek("}") or self.peek(";") or self.peek(kind="eof"):
+                return ReturnStmt(None, t.line)
+            ret_e = self.parse_expr()
+            if self.cur().val in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+                raise HLErr(
+                    f"{self.src}: line {self.cur().line}: comparison `{self.cur().val}` cannot be used as a standalone "
+                    f"value expression; write `select(<cond>, 1, 0)` (or put `<cond>` directly inside `if` / `select`)"
+                )
+            return ReturnStmt(ret_e, t.line)
+
+        if t.val == "break":
+            self.i += 1
+            return BreakStmt(t.line)
+
+        if t.val == "continue":
+            self.i += 1
+            return ContinueStmt(t.line)
+
+        if t.val == "join":
+            self.i += 1
+            facts = []
+            while self.peek("maintains"):
+                self.i += 1
+                while True:
+                    facts.append(self._raw_spec_until({"maintains", "COMMA", "SEMI"}, stop_on_stmt=True))
+                    if not self.maybe(","):
+                        break
+            return JoinStmt(facts, t.line)
+
+        if t.val == "place" and self.i + 1 < len(self.toks) and self.toks[self.i + 1].val == "{":
+            self.i += 2
+            facts = []
+            while not self.peek("}") and not self.peek(kind="eof"):
+                if self.maybe(";"):
+                    continue
+                if self.maybe("fact") or self.maybe("maintains"):
+                    facts.append(self._raw_spec_until({"fact", "maintains", "}", "SEMI"}, stop_on_stmt=False))
+                else:
+                    fl = self.toks[self.i].line
+                    parts = []
+                    depth = 0
+                    while not self.peek(kind="eof"):
+                        cur = self.toks[self.i]
+                        if depth == 0 and (cur.val in ("}", ";") or (parts and cur.line != fl)):
+                            break
+                        if cur.val in ("(", "["):
+                            depth += 1
+                        elif cur.val in (")", "]"):
+                            depth = max(0, depth - 1)
+                        parts.append(cur.val)
+                        self.i += 1
+                    txt = _join_spec_tokens(parts).strip()
+                    if txt:
+                        facts.append(txt)
+                self.maybe(";")
+            self.take("}")
+            return JoinStmt(facts, t.line)
+
+        # Assignment, store, or call statement
+        if t.kind == "id":
+            nxt = self.toks[self.i + 1]
+            # 1. `out[idx] := expr`
+            if nxt.val == "[":
+                nm = self.take(kind="id").val
+                self.take("[")
+                idx_e = self.parse_expr()
+                self.take("]")
+                self.take(":=")
+                val_e = self.parse_expr()
+                return StoreStmt(nm, idx_e, "u8", val_e, t.line)
+            # 2. `out.u32x4(idx) := expr` / `out.u32x16(idx) := expr` / `out.u32(idx) := expr` / `out.u64(idx) := expr`
+            if nxt.val == "." and self.i + 2 < len(self.toks) and self.toks[self.i + 2].val in ("u32", "u64", "u32x4", "u32x16"):
+                save = self.i
+                nm = self.take(kind="id").val
+                self.take(".")
+                w = self.take().val
+                self.take("(")
+                idx_e = self.parse_expr()
+                self.take(")")
+                if self.maybe(":="):
+                    val_e = self.parse_expr()
+                    return StoreStmt(nm, idx_e, w, val_e, t.line)
+                self.i = save
+            # 3. `x op= expr`
+            if nxt.val in (":=", "+=", "-=", "+%=", "-%=", "&=", "|=", "^=", "<<=", ">>="):
+                nm = self.take(kind="id").val
+                op = self.take().val
+                val_e = self.parse_expr()
+                if self.cur().val in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+                    raise HLErr(
+                        f"{self.src}: line {self.cur().line}: comparison `{self.cur().val}` cannot be used as a standalone "
+                        f"value expression; write `select(<cond>, 1, 0)` (or put `<cond>` directly inside `if` / `select`)"
+                    )
+                return AssignStmt(nm, op, val_e, t.line)
+            # 4. Bare function/intrinsic call statement
+            expr = self.parse_expr()
+            if isinstance(expr, Call):
+                return ExprStmt(expr, t.line)
+            raise HLErr(f"{self.src}: line {t.line}: expected assignment or call statement")
+
+        if t.val == "select":
+            raise HLErr(
+                f"{self.src}: line {t.line}: `select(...)` is an expression, not a statement "
+                f"(bind it with `let x := select(...)`, `x := select(...)`, or `return select(...)`)"
+            )
+        raise HLErr(f"{self.src}: line {t.line}: unexpected token {t.val!r} at start of statement")
+
+    # -- Boolean conditions --
+    def parse_cond(self):
+        return self._parse_or_cond()
+
+    def _parse_or_cond(self):
+        left = self._parse_and_cond()
+        while self.maybe("||"):
+            ln = self.toks[self.i - 1].line
+            left = BoolOp("||", left, self._parse_and_cond(), ln)
+        return left
+
+    def _parse_and_cond(self):
+        left = self._parse_atom_cond()
+        while self.maybe("&&"):
+            ln = self.toks[self.i - 1].line
+            left = BoolOp("&&", left, self._parse_atom_cond(), ln)
+        return left
+
+    def _parse_atom_cond(self):
+        t = self.cur()
+        if self.maybe("!"):
+            return NotOp(self._parse_atom_cond(), t.line)
+        if self.peek("("):
+            # Disambiguate `(cond)` vs `(expr) < expr` by speculative parse
+            save = self.i
+            self.i += 1
+            try:
+                c = self.parse_cond()
+                self.take(")")
+                if self.cur().val not in ("+", "-", "*", "+%", "-%", "*%", "&", "|", "^", "<<", ">>", "==", "!=", "<", "<=", ">", ">="):
+                    return c
+            except HLErr:
+                pass
+            self.i = save
+        left = self.parse_expr()
+        op_t = self.cur()
+        if op_t.val not in ("==", "!=", "<", "<=", ">", ">="):
+            raise HLErr(f"{self.src}: line {op_t.line}: expected comparison operator (==, !=, <, <=, >, >=), got {op_t.val!r}")
+        self.i += 1
+        right = self.parse_expr()
+        return Cmp(op_t.val, left, right, op_t.line)
+
+    # -- Expressions --
+    def parse_expr(self):
+        return self._parse_bitor()
+
+    def _parse_bitor(self):
+        e = self._parse_bitxor()
+        while self.maybe("|"):
+            e = BinOp("|", e, self._parse_bitxor(), self.toks[self.i - 1].line)
+        return e
+
+    def _parse_bitxor(self):
+        e = self._parse_bitand()
+        while self.maybe("^"):
+            e = BinOp("^", e, self._parse_bitand(), self.toks[self.i - 1].line)
+        return e
+
+    def _parse_bitand(self):
+        e = self._parse_shift()
+        while self.maybe("&"):
+            e = BinOp("&", e, self._parse_shift(), self.toks[self.i - 1].line)
+        return e
+
+    def _parse_shift(self):
+        e = self._parse_add()
+        while self.cur().val in ("<<", ">>"):
+            op = self.take()
+            e = BinOp(op.val, e, self._parse_add(), op.line)
+        return e
+
+    def _parse_add(self):
+        e = self._parse_mul()
+        while self.cur().val in ("+", "-", "+%", "-%"):
+            op = self.take()
+            e = BinOp(op.val, e, self._parse_mul(), op.line)
+        return e
+
+    def _parse_mul(self):
+        e = self._parse_atom()
+        while self.cur().val in ("*", "*%", "/", "%"):
+            op = self.take()
+            e = BinOp(op.val, e, self._parse_atom(), op.line)
+        return e
+
+    def _parse_atom(self):
+        t = self.cur()
+        if t.kind == "num":
+            self.i += 1
+            return Num(int(t.val, 0), t.line)
+        if t.val == "-":
+            self.i += 1
+            nt = self.take(kind="num")
+            return Num(-int(nt.val, 0), t.line)
+        if t.val == "(":
+            self.i += 1
+            e = self.parse_expr()
+            self.take(")")
+            return e
+        if t.val == "select":
+            self.i += 1
+            self.take("(")
+            cond = self.parse_cond()
+            self.take(",")
+            te = self.parse_expr()
+            self.take(",")
+            fe = self.parse_expr()
+            self.take(")")
+            return Select(cond, te, fe, t.line)
+        if t.kind == "id":
+            self.i += 1
+            nm = t.val
+            # Qualified call `alias.fn(...)` or typed load `buf.u32(i)`
+            if self.maybe("."):
+                mem = self.take().val
+                if mem in ("u16", "u32", "u64", "u32x4", "u32x16") and self.peek("("):
+                    self.take("(")
+                    idx_e = self.parse_expr()
+                    self.take(")")
+                    return IndexLoad(nm, idx_e, mem, t.line)
+                nm = f"{nm}.{mem}"
+            if self.maybe("["):
+                idx_e = self.parse_expr()
+                self.take("]")
+                return IndexLoad(nm, idx_e, "u8", t.line)
+            if self.maybe("("):
+                args = []
+                if not self.peek(")"):
+                    while True:
+                        args.append(self.parse_expr())
+                        if not self.maybe(",") or self.peek(")"):
+                            break
+                self.take(")")
+                return Call(nm, args, t.line)
+            return Var(nm, t.line)
+        raise HLErr(f"{self.src}: line {t.line}: unexpected token {t.val or t.kind!r} in expression")
+
+
+def _join_spec_tokens(parts):
+    """Reconstruct readable Ode specification text from raw tokens."""
+    out = []
+    no_space_before = {")", "]", ",", "."}
+    no_space_after = {"(", "[", "."}
+    for tok in parts:
+        if not out:
+            out.append(tok)
+            continue
+        prev = out[-1].strip()
+        last_ch = prev[-1] if prev else ""
+        if tok in no_space_before or last_ch in no_space_after:
+            out.append(tok)
+        elif tok == "(" and (last_ch.isalnum() or last_ch == "_"):
+            out.append(tok)
+        elif tok == "[" and (last_ch.isalnum() or last_ch == "_" or last_ch == ")"):
+            out.append(tok)
+        else:
+            out.append(" " + tok)
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# AST Helpers: Compile-time Unrolling, Variable/Call/Write-Set Analysis
+# ---------------------------------------------------------------------------
+
+def _subst_expr(e, vname, kval):
+    if isinstance(e, Var) and e.name == vname:
+        return Num(kval, e.line)
+    if isinstance(e, IndexLoad):
+        return IndexLoad(e.buf, _subst_expr(e.idx, vname, kval), e.width, e.line)
+    if isinstance(e, BinOp):
+        l = _subst_expr(e.left, vname, kval)
+        r = _subst_expr(e.right, vname, kval)
+        if isinstance(l, Num) and isinstance(r, Num):
+            val = _const_eval_binop(e.op, l.val, r.val)
+            if val is not None:
+                return Num(val, e.line)
+        return BinOp(e.op, l, r, e.line)
+    if isinstance(e, Cmp):
+        return Cmp(e.op, _subst_expr(e.left, vname, kval), _subst_expr(e.right, vname, kval), e.line)
+    if isinstance(e, BoolOp):
+        return BoolOp(e.op, _subst_expr(e.left, vname, kval), _subst_expr(e.right, vname, kval), e.line)
+    if isinstance(e, NotOp):
+        return NotOp(_subst_expr(e.expr, vname, kval), e.line)
+    if isinstance(e, Select):
+        c = _subst_expr(e.cond, vname, kval)
+        cv = _const_eval_cond(c)
+        if cv is True:
+            return _subst_expr(e.then_e, vname, kval)
+        if cv is False:
+            return _subst_expr(e.else_e, vname, kval)
+        return Select(c, _subst_expr(e.then_e, vname, kval), _subst_expr(e.else_e, vname, kval), e.line)
+    if isinstance(e, Call):
+        return Call(e.name, [_subst_expr(a, vname, kval) for a in e.args], e.line)
+    return e
+
+
+def _const_eval_cond(c):
+    if isinstance(c, Cmp) and isinstance(c.left, Num) and isinstance(c.right, Num):
+        a, b = c.left.val, c.right.val
+        if c.op == "==": return a == b
+        if c.op == "!=": return a != b
+        if c.op == "<": return a < b
+        if c.op == "<=": return a <= b
+        if c.op == ">": return a > b
+        if c.op == ">=": return a >= b
+    if isinstance(c, BoolOp):
+        lv = _const_eval_cond(c.left)
+        rv = _const_eval_cond(c.right)
+        if c.op == "&&":
+            if lv is False or rv is False: return False
+            if lv is True and rv is True: return True
+        if c.op == "||":
+            if lv is True or rv is True: return True
+            if lv is False and rv is False: return False
+    if isinstance(c, NotOp):
+        v = _const_eval_cond(c.expr)
+        if v is not None: return not v
+    return None
+
+
+def _const_eval_binop(op, a, b):
+    M64 = (1 << 64) - 1
+    if op == "+": return a + b
+    if op == "-": return a - b
+    if op == "*": return a * b
+    if op == "/" and b > 0: return a // b
+    if op == "%" and b > 0: return a % b
+    if op == "+%": return (a + b) & M64
+    if op == "-%": return (a - b) & M64
+    if op == "*%": return (a * b) & M64
+    if op == "&": return a & b
+    if op == "|": return a | b
+    if op == "^": return a ^ b
+    if op == "<<" and 0 <= b < 64: return a << b
+    if op == ">>" and 0 <= b < 64: return a >> b
+    return None
+
+
+def _is_on_stack(on_stack, arch):
+    if on_stack is True:
+        return True
+    if isinstance(on_stack, (set, frozenset, tuple, list)):
+        return arch in on_stack
+    return False
+
+
+def _subst_stmts(stmts, vname, kval):
+    out = []
+    for st in stmts:
+        if isinstance(st, LetStmt):
+            out.append(LetStmt(st.name, st.ty, _subst_expr(st.expr, vname, kval) if st.expr is not None else None, st.mutable, st.line, on_stack=st.on_stack))
+        elif isinstance(st, AssignStmt):
+            out.append(AssignStmt(st.target, st.op, _subst_expr(st.expr, vname, kval), st.line))
+        elif isinstance(st, StoreStmt):
+            out.append(StoreStmt(st.buf, _subst_expr(st.idx, vname, kval), st.width, _subst_expr(st.expr, vname, kval), st.line))
+        elif isinstance(st, IfStmt):
+            c = _subst_expr(st.cond, vname, kval)
+            cv = _const_eval_cond(c)
+            if cv is True:
+                out.extend(_subst_stmts(st.then_body, vname, kval))
+            elif cv is False:
+                out.extend(_subst_stmts(st.else_body, vname, kval))
+            else:
+                out.append(IfStmt(c, _subst_stmts(st.then_body, vname, kval), _subst_stmts(st.else_body, vname, kval), st.line))
+        elif isinstance(st, WhileStmt):
+            out.append(WhileStmt(_subst_expr(st.cond, vname, kval), st.maintains, st.writes, st.decreases, _subst_stmts(st.body, vname, kval), st.line))
+        elif isinstance(st, ForStmt):
+            out.append(ForStmt(st.var, _subst_expr(st.lo, vname, kval), _subst_expr(st.hi, vname, kval), st.step, st.unroll, st.maintains, st.writes, st.decreases, _subst_stmts(st.body, vname, kval), st.line))
+        elif isinstance(st, ReturnStmt):
+            out.append(ReturnStmt(_subst_expr(st.expr, vname, kval) if st.expr is not None else None, st.line))
+        elif isinstance(st, ExprStmt):
+            out.append(ExprStmt(_subst_expr(st.expr, vname, kval), st.line))
+        elif isinstance(st, BlockStmt):
+            out.append(BlockStmt(_subst_stmts(st.body, vname, kval), st.line))
+        else:
+            out.append(st)
+    return out
+
+
+def _alpha_rename_blocks(stmts, param_names):
+    """Give block-local `let`/`var` declarations that shadow or reuse a name in disjoint blocks
+    distinct internal names (`name$k`) so linear-scan live ranges never bleed across disjoint scopes."""
+    seen = set(param_names)
+    seq = [0]
+
+    def ren_expr(e, env):
+        if isinstance(e, Var):
+            return Var(env.get(e.name, e.name), e.line)
+        if isinstance(e, IndexLoad):
+            return IndexLoad(env.get(e.buf, e.buf), ren_expr(e.idx, env), e.width, e.line)
+        if isinstance(e, BinOp):
+            return BinOp(e.op, ren_expr(e.left, env), ren_expr(e.right, env), e.line)
+        if isinstance(e, Cmp):
+            return Cmp(e.op, ren_expr(e.left, env), ren_expr(e.right, env), e.line)
+        if isinstance(e, BoolOp):
+            return BoolOp(e.op, ren_expr(e.left, env), ren_expr(e.right, env), e.line)
+        if isinstance(e, NotOp):
+            return NotOp(ren_expr(e.expr, env), e.line)
+        if isinstance(e, Select):
+            return Select(ren_expr(e.cond, env), ren_expr(e.then_e, env), ren_expr(e.else_e, env), e.line)
+        if isinstance(e, Call):
+            return Call(e.name, [ren_expr(a, env) for a in e.args], e.line)
+        return e
+
+    def ren_spec(s, env):
+        if not s:
+            return s
+        return re.sub(r"\b[A-Za-z_]\w*\b", lambda m: env.get(m.group(0), m.group(0)), s)
+
+    def fresh(nm):
+        if nm not in seen:
+            seen.add(nm)
+            return nm
+        seq[0] += 1
+        out = f"{nm}${seq[0]}"
+        seen.add(out)
+        return out
+
+    def ren_block(body, outer_env):
+        env = dict(outer_env)
+        out = []
+        for st in body:
+            if isinstance(st, LetStmt):
+                e2 = ren_expr(st.expr, env) if st.expr is not None else None
+                nm2 = fresh(st.name)
+                env[st.name] = nm2
+                out.append(LetStmt(nm2, st.ty, e2, st.mutable, st.line, on_stack=st.on_stack))
+            elif isinstance(st, BufStmt):
+                nm2 = fresh(st.name)
+                env[st.name] = nm2
+                out.append(BufStmt(nm2, st.size, st.align, st.line))
+            elif isinstance(st, AssignStmt):
+                out.append(AssignStmt(env.get(st.target, st.target), st.op, ren_expr(st.expr, env), st.line))
+            elif isinstance(st, StoreStmt):
+                out.append(StoreStmt(env.get(st.buf, st.buf), ren_expr(st.idx, env), st.width, ren_expr(st.expr, env), st.line))
+            elif isinstance(st, IfStmt):
+                out.append(IfStmt(ren_expr(st.cond, env), ren_block(st.then_body, env), ren_block(st.else_body, env), st.line))
+            elif isinstance(st, WhileStmt):
+                out.append(WhileStmt(
+                    ren_expr(st.cond, env),
+                    [ren_spec(m, env) for m in st.maintains],
+                    [(env.get(b, b), md, ren_spec(ix, env), ren_spec(rh, env)) for b, md, ix, rh in st.writes],
+                    ren_spec(st.decreases, env),
+                    ren_block(st.body, env),
+                    st.line,
+                ))
+            elif isinstance(st, ForStmt):
+                lo2 = ren_expr(st.lo, env)
+                hi2 = ren_expr(st.hi, env)
+                fenv = dict(env)
+                v2 = fresh(st.var)
+                fenv[st.var] = v2
+                out.append(ForStmt(
+                    v2, lo2, hi2, st.step, st.unroll,
+                    [ren_spec(m, fenv) for m in st.maintains],
+                    [(fenv.get(b, b), md, ren_spec(ix, fenv), ren_spec(rh, fenv)) for b, md, ix, rh in st.writes],
+                    ren_spec(st.decreases, fenv),
+                    ren_block(st.body, fenv),
+                    st.line,
+                ))
+            elif isinstance(st, ReturnStmt):
+                out.append(ReturnStmt(ren_expr(st.expr, env) if st.expr is not None else None, st.line))
+            elif isinstance(st, JoinStmt):
+                out.append(JoinStmt([ren_spec(f, env) for f in st.facts], st.line))
+            elif isinstance(st, CheckStmt):
+                out.append(CheckStmt([ren_spec(f, env) for f in st.facts], st.line))
+            elif isinstance(st, ExprStmt):
+                out.append(ExprStmt(ren_expr(st.expr, env), st.line))
+            elif isinstance(st, BlockStmt):
+                # Flatten lexical `{ ... }` scope with its own alpha-renamed child env so locals stay disjoint!
+                out.extend(ren_block(st.body, env))
+            else:
+                out.append(st)
+        return out
+
+    return ren_block(stmts, {p: p for p in param_names})
+
+
+def expand_unrolls(stmts, src):
+    """Expand `for i in lo..hi unroll { ... }` and fold compile-time constant `if`s."""
+    out = []
+    for st in stmts:
+        if isinstance(st, ForStmt) and st.unroll:
+            if not (isinstance(st.lo, Num) and isinstance(st.hi, Num)):
+                raise HLErr(f"{src}: line {st.line}: `unroll` requires constant bounds")
+            for k in range(st.lo.val, st.hi.val, st.step):
+                out.extend(expand_unrolls(_subst_stmts(st.body, st.var, k), src))
+        elif isinstance(st, IfStmt):
+            cv = _const_eval_cond(st.cond)
+            if cv is True:
+                out.extend(expand_unrolls(st.then_body, src))
+            elif cv is False:
+                out.extend(expand_unrolls(st.else_body, src))
+            else:
+                out.append(IfStmt(st.cond, expand_unrolls(st.then_body, src), expand_unrolls(st.else_body, src), st.line))
+        elif isinstance(st, WhileStmt):
+            out.append(WhileStmt(st.cond, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src), st.line))
+        elif isinstance(st, ForStmt):
+            out.append(ForStmt(st.var, st.lo, st.hi, st.step, False, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src), st.line))
+        elif isinstance(st, BlockStmt):
+            out.append(BlockStmt(expand_unrolls(st.body, src), st.line))
+        else:
+            out.append(st)
+    return out
+
+
+_INTRINSICS = frozenset({
+    "load_u32x4", "store_u32x4", "load_u32x16", "store_u32x16", "broadcast_u32x16",
+    "const_u32x4", "zeros_u32x16", "shl32", "shr32",
+    "vprord", "rev32_16", "u64_to_vec",
+    "shuf32", "shufps", "shufi32x4",
+    "unpacklo32", "unpackhi32", "unpacklo64", "unpackhi64",
+    "uzp1_32", "uzp2_32",
+    "blend32", "ext4", "ext8", "ext12",
+    "add_u32x16_data",
+    "prefetch_l1", "prefetch_nta",
+    "stream_u32x4", "stream_u32x16",
+    "stream_u64x2", "stream_u32x4x2",
+})
+
+_VEC4_INTRINSICS = frozenset({
+    "load_u32x4", "const_u32x4", "rev32_16", "u64_to_vec", "shuf32", "shufps", "blend32",
+    "uzp1_32", "uzp2_32",
+    "ext4", "ext8", "ext12",
+})
+
+_VEC16_INTRINSICS = frozenset({
+    "load_u32x16", "broadcast_u32x16", "zeros_u32x16", "shufi32x4", "add_u32x16_data",
+})
+
+
+
+def _mutated_vars(stmts):
+    """Return set of variable names that are mutable (`var`, `:=`, `+=`, `for` counter) anywhere in `stmts`."""
+    w = set()
+    for st in stmts:
+        if isinstance(st, LetStmt) and st.mutable:
+            w.add(st.name)
+        elif isinstance(st, AssignStmt):
+            w.add(st.target)
+        elif isinstance(st, ForStmt):
+            w.add(st.var)
+            w |= _mutated_vars(st.body)
+        elif isinstance(st, IfStmt):
+            w |= _mutated_vars(st.then_body) | _mutated_vars(st.else_body)
+        elif isinstance(st, WhileStmt):
+            w |= _mutated_vars(st.body)
+    return w
+
+
+def _written_vars(stmts):
+    w = set()
+    for st in stmts:
+        if isinstance(st, LetStmt):
+            w.add(st.name)
+        elif isinstance(st, AssignStmt):
+            w.add(st.target)
+        elif isinstance(st, IfStmt):
+            w |= _written_vars(st.then_body) | _written_vars(st.else_body)
+        elif isinstance(st, WhileStmt):
+            w |= _written_vars(st.body)
+        elif isinstance(st, ForStmt):
+            w.add(st.var)
+            w |= _written_vars(st.body)
+    return w
+
+
+def _used_vars_expr(e):
+    if isinstance(e, Var):
+        return {e.name}
+    if isinstance(e, IndexLoad):
+        return {e.buf} | _used_vars_expr(e.idx)
+    if isinstance(e, (BinOp, Cmp, BoolOp)):
+        return _used_vars_expr(e.left) | _used_vars_expr(e.right)
+    if isinstance(e, NotOp):
+        return _used_vars_expr(e.expr)
+    if isinstance(e, Select):
+        return _used_vars_expr(e.cond) | _used_vars_expr(e.then_e) | _used_vars_expr(e.else_e)
+    if isinstance(e, Call):
+        u = set()
+        for a in e.args:
+            u |= _used_vars_expr(a)
+        return u
+    return set()
+
+
+def _has_real_call_expr(e, fn_names):
+    if isinstance(e, Call):
+        if e.name not in _INTRINSICS and (fn_names is None or e.name in fn_names):
+            return True
+        return any(_has_real_call_expr(a, fn_names) for a in e.args)
+    if isinstance(e, (BinOp, Cmp, BoolOp)):
+        return _has_real_call_expr(e.left, fn_names) or _has_real_call_expr(e.right, fn_names)
+    if isinstance(e, NotOp):
+        return _has_real_call_expr(e.expr, fn_names)
+    if isinstance(e, Select):
+        return _has_real_call_expr(e.cond, fn_names) or _has_real_call_expr(e.then_e, fn_names) or _has_real_call_expr(e.else_e, fn_names)
+    if isinstance(e, IndexLoad):
+        return _has_real_call_expr(e.idx, fn_names)
+    return False
+
+
+def _expr_is_tail_call(e, fn_names, self_name=None):
+    return (isinstance(e, Call) and e.name not in _INTRINSICS
+            and (self_name is None or e.name != self_name)
+            and (fn_names is None or e.name in fn_names)
+            and not any(_has_real_call_expr(a, fn_names) for a in e.args))
+
+
+def _collect_real_calls_expr(e, fn_names):
+    out = []
+    if isinstance(e, Call):
+        for a in e.args:
+            out.extend(_collect_real_calls_expr(a, fn_names))
+        if e.name not in _INTRINSICS and (fn_names is None or e.name in fn_names):
+            out.append(e)
+    elif isinstance(e, (BinOp, Cmp, BoolOp)):
+        out.extend(_collect_real_calls_expr(e.left, fn_names))
+        out.extend(_collect_real_calls_expr(e.right, fn_names))
+    elif isinstance(e, NotOp):
+        out.extend(_collect_real_calls_expr(e.expr, fn_names))
+    elif isinstance(e, Select):
+        out.extend(_collect_real_calls_expr(e.cond, fn_names))
+        out.extend(_collect_real_calls_expr(e.then_e, fn_names))
+        out.extend(_collect_real_calls_expr(e.else_e, fn_names))
+    elif isinstance(e, IndexLoad):
+        out.extend(_collect_real_calls_expr(e.idx, fn_names))
+    return out
+
+
+
+def _stmts_always_exit(stmts):
+    if not stmts:
+        return False
+    last = stmts[-1]
+    if isinstance(last, (ReturnStmt, BreakStmt, ContinueStmt)):
+        return True
+    if isinstance(last, IfStmt) and last.else_body:
+        return _stmts_always_exit(last.then_body) and _stmts_always_exit(last.else_body)
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Register Naming Tables
+# ---------------------------------------------------------------------------
+
+X86_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+X86_SCRATCH = ["r10", "r11", "rax"]          # reserved scratch (rax also return reg)
+X86_CALLER_POOL = ["r9", "r8", "rcx", "rdx", "rsi", "rdi"]
+X86_CALLEE_SAVED = ["rbx", "rbp", "r12", "r13", "r14", "r15"]
+
+X86_REG32 = {
+    "rax": "eax", "rcx": "ecx", "rdx": "edx", "rbx": "ebx",
+    "rsp": "esp", "rbp": "ebp", "rsi": "esi", "rdi": "edi",
+    "r8": "r8d", "r9": "r9d", "r10": "r10d", "r11": "r11d",
+    "r12": "r12d", "r13": "r13d", "r14": "r14d", "r15": "r15d",
+}
+X86_REG8 = {
+    "rax": "al", "rcx": "cl", "rdx": "dl", "rbx": "bl",
+    "rsp": "spl", "rbp": "bpl", "rsi": "sil", "rdi": "dil",
+    "r8": "r8b", "r9": "r9b", "r10": "r10b", "r11": "r11b",
+    "r12": "r12b", "r13": "r13b", "r14": "r14b", "r15": "r15b",
+}
+
+ARM_ARGS = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+ARM_SCRATCH = ["x12", "x13", "x14", "x15"]    # 4 dedicated scratch regs
+ARM_CALLER_POOL = ["x8", "x9", "x10", "x11", "x7", "x6", "x5", "x4", "x3", "x2", "x1"]
+ARM_CALLEE_SAVED = ["x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28"]
+
+
+def _arm_w(reg):
+    assert reg.startswith("x")
+    return "w" + reg[1:]
+
+
+
+def _written_bufs(stmts):
+    """Collect buffer names mutated directly by stores or streaming stores in `stmts`."""
+    out = set()
+    for st in stmts:
+        if isinstance(st, StoreStmt):
+            out.add(st.buf)
+        elif isinstance(st, ExprStmt) and isinstance(st.expr, Call):
+            if st.expr.name in ("store_u32x4", "store_u32x16", "stream_u32x4", "stream_u32x16", "stream_u64x2", "stream_u32x4x2"):
+                if st.expr.args and isinstance(st.expr.args[0], Var):
+                    out.add(st.expr.args[0].name)
+        elif isinstance(st, IfStmt):
+            out |= _written_bufs(st.then_body) | _written_bufs(st.else_body)
+        elif isinstance(st, (WhileStmt, ForStmt)):
+            out |= _written_bufs(st.body)
+    return out
+
+
+def _first_self_call_line(stmts, self_name):
+    """Return the first source line where `stmts` calls `self_name`, or None."""
+    def walk_expr(e):
+        if e is None:
+            return None
+        if isinstance(e, Call):
+            if e.name == self_name:
+                return e.line
+            for a in e.args:
+                ln = walk_expr(a)
+                if ln is not None:
+                    return ln
+            return None
+        if isinstance(e, IndexLoad):
+            return walk_expr(e.idx)
+        if isinstance(e, (BinOp, Cmp, BoolOp)):
+            return walk_expr(e.left) or walk_expr(e.right)
+        if isinstance(e, NotOp):
+            return walk_expr(e.expr)
+        if isinstance(e, Select):
+            return walk_expr(e.cond) or walk_expr(e.then_e) or walk_expr(e.else_e)
+        return None
+
+    for st in stmts:
+        if isinstance(st, (LetStmt, AssignStmt, ReturnStmt, ExprStmt)):
+            ln = walk_expr(st.expr)
+            if ln is not None:
+                return ln
+        elif isinstance(st, StoreStmt):
+            ln = walk_expr(st.idx) or walk_expr(st.expr)
+            if ln is not None:
+                return ln
+        elif isinstance(st, IfStmt):
+            ln = walk_expr(st.cond) or _first_self_call_line(st.then_body, self_name) or _first_self_call_line(st.else_body, self_name)
+            if ln is not None:
+                return ln
+        elif isinstance(st, WhileStmt):
+            ln = walk_expr(st.cond) or _first_self_call_line(st.body, self_name)
+            if ln is not None:
+                return ln
+        elif isinstance(st, ForStmt):
+            ln = walk_expr(st.lo) or walk_expr(st.hi) or _first_self_call_line(st.body, self_name)
+            if ln is not None:
+                return ln
+    return None
+
+
+
+# ---------------------------------------------------------------------------
+# Constant `let` Folding & Liveness Helpers
+# ---------------------------------------------------------------------------
+
+def _const_eval_expr(e, env):
+    if isinstance(e, Num):
+        return e.val
+    if isinstance(e, Var) and e.name in env:
+        return env[e.name]
+    if isinstance(e, BinOp):
+        lv = _const_eval_expr(e.left, env)
+        rv = _const_eval_expr(e.right, env)
+        if lv is not None and rv is not None:
+            v = _const_eval_binop(e.op, lv, rv)
+            if v is not None and 0 <= v < (1 << 64):
+                return v
+    return None
+
+
+def _subst_consts_expr(e, env):
+    if not env:
+        return e
+    if isinstance(e, Var) and e.name in env:
+        return Num(env[e.name], e.line)
+    if isinstance(e, IndexLoad):
+        return IndexLoad(e.buf, _subst_consts_expr(e.idx, env), e.width, e.line)
+    if isinstance(e, BinOp):
+        l = _subst_consts_expr(e.left, env)
+        r = _subst_consts_expr(e.right, env)
+        if isinstance(l, Num) and isinstance(r, Num):
+            v = _const_eval_binop(e.op, l.val, r.val)
+            if v is not None and 0 <= v < (1 << 64):
+                return Num(v, e.line)
+        return BinOp(e.op, l, r, e.line)
+    if isinstance(e, Cmp):
+        return Cmp(e.op, _subst_consts_expr(e.left, env), _subst_consts_expr(e.right, env), e.line)
+    if isinstance(e, BoolOp):
+        return BoolOp(e.op, _subst_consts_expr(e.left, env), _subst_consts_expr(e.right, env), e.line)
+    if isinstance(e, NotOp):
+        return NotOp(_subst_consts_expr(e.expr, env), e.line)
+    if isinstance(e, Select):
+        return Select(_subst_consts_expr(e.cond, env), _subst_consts_expr(e.then_e, env), _subst_consts_expr(e.else_e, env), e.line)
+    if isinstance(e, Call):
+        return Call(e.name, [_subst_consts_expr(a, env) for a in e.args], e.line)
+    return e
+
+
+def _fold_const_lets(stmts, arch=None):
+    """Fold pure immutable scalar constant `let m := <const>` bindings directly into `Num(k)` so
+    constant masks/shifts (`c & m`, `x >> sh`) use immediate operands and zero physical registers."""
+    mutated = _mutated_vars(stmts)
+    const_vals = {}
+
+    def walk(body, env):
+        out = []
+        cur = dict(env)
+        for st in body:
+            if isinstance(st, LetStmt):
+                if st.expr is None:
+                    out.append(st)
+                    continue
+                ex = _subst_consts_expr(st.expr, cur)
+                if (not st.mutable) and (not _is_on_stack(st.on_stack, arch)) and st.name not in mutated and st.ty in (None, "u64", "u8"):
+                    kv = _const_eval_expr(ex, cur)
+                    if kv is not None:
+                        cur[st.name] = kv
+                        const_vals[st.name] = kv
+                        continue
+                out.append(LetStmt(st.name, st.ty, ex, st.mutable, st.line, on_stack=st.on_stack))
+            elif isinstance(st, AssignStmt):
+                out.append(AssignStmt(st.target, st.op, _subst_consts_expr(st.expr, cur), st.line))
+            elif isinstance(st, StoreStmt):
+                out.append(StoreStmt(st.buf, _subst_consts_expr(st.idx, cur), st.width, _subst_consts_expr(st.expr, cur), st.line))
+            elif isinstance(st, IfStmt):
+                out.append(IfStmt(_subst_consts_expr(st.cond, cur), walk(st.then_body, cur), walk(st.else_body, cur), st.line))
+            elif isinstance(st, WhileStmt):
+                out.append(WhileStmt(_subst_consts_expr(st.cond, cur), st.maintains, st.writes, st.decreases, walk(st.body, cur), st.line))
+            elif isinstance(st, ForStmt):
+                out.append(ForStmt(st.var, _subst_consts_expr(st.lo, cur), _subst_consts_expr(st.hi, cur), st.step, st.unroll, st.maintains, st.writes, st.decreases, walk(st.body, cur), st.line))
+            elif isinstance(st, ReturnStmt):
+                out.append(ReturnStmt(_subst_consts_expr(st.expr, cur) if st.expr is not None else None, st.line))
+            elif isinstance(st, ExprStmt):
+                out.append(ExprStmt(_subst_consts_expr(st.expr, cur), st.line))
+            else:
+                out.append(st)
+        return out
+
+    return walk(stmts, {}), const_vals
+
+
+def _expr_brief(e):
+    """Short human-readable source preview of an expression for interactive register diagnostics."""
+    if isinstance(e, Num):
+        return str(e.val)
+    if isinstance(e, Var):
+        return e.name
+    if isinstance(e, RawReg):
+        return e.reg
+    if isinstance(e, IndexLoad):
+        return f"{e.buf}[{_expr_brief(e.idx)}]"
+    if isinstance(e, BinOp):
+        return f"({_expr_brief(e.left)} {e.op} {_expr_brief(e.right)})"
+    if isinstance(e, (Cmp, BoolOp)):
+        return f"({_expr_brief(e.left)} {e.op} {_expr_brief(e.right)})"
+    if isinstance(e, NotOp):
+        return f"!{_expr_brief(e.expr)}"
+    if isinstance(e, Select):
+        return f"select({_expr_brief(e.cond)}, ...)"
+    if isinstance(e, Call):
+        return f"{e.name}(...)"
+    return "expr"
+
+
+def _clobber_sensitive_vars(e):
+    """Variables read inside `e` that must NOT share a register with `dst` because `e` may write `dst`
+    before finishing reading them. Simple unary/single-var ops (`x`, `x & K`, `x << K`, `buf[x]`) can
+    safely overwrite dead `x` in place, saving both registers and `mov` instructions."""
+    if isinstance(e, (Num, Var, RawReg)):
+        return set()
+    if isinstance(e, IndexLoad) and e.width in ("u8", "u32", "u64"):
+        if isinstance(e.idx, (Num, Var)):
+            return set()
+    if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "*", "/", "%", "<<", ">>", "&", "|"):
+        if isinstance(e.left, Var) and isinstance(e.right, Num):
+            return set()
+        if e.op in ("+", "+%", "*") and isinstance(e.left, Num) and isinstance(e.right, Var):
+            return set()
+        if e.op in ("+", "-", "+%", "-%", "*", "&", "|") and isinstance(e.left, Var) and isinstance(e.right, Var):
+            return {e.right.name} if e.right.name != e.left.name else set()
+    return _used_vars_expr(e)
+
+
+
+# ---------------------------------------------------------------------------
+# Public Entry Points
+# ---------------------------------------------------------------------------
+
+def parse_param_list(params_text):
+    """Parse `a: n bytes, n: u64, c: u8` -> `[("a", "n bytes"), ("n", "u64"), ("c", "u8")]`."""
+    out = []
+    if not params_text.strip():
+        return out
+    for part in params_text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" not in part:
+            continue
+        nm, ty = part.split(":", 1)
+        out.append((nm.strip(), ty.strip()))
+    return out
+
+
+def normalize_contract_params(params_text):
+    """Normalize High-Level Ode types (`u64`, `u8`) in parameter lists to Ode spec `number`,
+    returning `(normalized_params_text, extra_requires_lines)`."""
+    if not params_text.strip():
+        return params_text, []
+    parts = []
+    extra_req = []
+    for raw in params_text.split(","):
+        s = raw.strip()
+        if not s:
+            continue
+        if ":" in s:
+            nm, ty = [x.strip() for x in s.split(":", 1)]
+            if ty == "u64":
+                parts.append(f"{nm}: number")
+            elif ty == "u8":
+                parts.append(f"{nm}: number")
+                extra_req.append(f"requires 0 <= {nm}")
+                extra_req.append(f"requires {nm} <= 255")
+            else:
+                parts.append(s)
+        else:
+            parts.append(s)
+    return ", ".join(parts), extra_req
+
+
