@@ -121,6 +121,12 @@ class TestHighLevelMatrix(unittest.TestCase):
             "ext8": ("u32x4", "ext8(a, b)", ("x86_64", "arm64"), ""),
             "ext12": ("u32x4", "ext12(a, b)", ("x86_64", "arm64"), ""),
             "add_u32x16_data": ("skip_data", "", (), ""),
+            "prefetch_l1": ("stmt", "prefetch_l1(src, 0)", ("x86_64", "arm64"), ""),
+            "prefetch_nta": ("stmt", "prefetch_nta(src, 64)", ("x86_64", "arm64"), ""),
+            "stream_u32x4": ("stmt", "stream_u32x4(out, 0, a)", ("x86_64",), ""),
+            "stream_u32x16": ("stmt16", "stream_u32x16(out, 0, z0)", ("x86_64",), "needs avx512"),
+            "stream_u64x2": ("stmt_s2", "stream_u64x2(out, 0, k, k)", ("arm64",), ""),
+            "stream_u32x4x2": ("stmt_v2", "stream_u32x4x2(out, 0, a, b)", ("arm64",), ""),
         }
         missing = set(ode_hl._INTRINSICS) - set(matrix.keys())
         self.assertEqual(missing, set(), f"Untested intrinsics in ode_hl._INTRINSICS: {sorted(missing)}")
@@ -134,6 +140,12 @@ class TestHighLevelMatrix(unittest.TestCase):
                     sz = 64
                 elif kind == "stmt":
                     body = f"let a: u32x4 := src.u32x4(0)\n    {expr}"
+                    sz = 64
+                elif kind == "stmt_s2":
+                    body = f"{expr}"
+                    sz = 64
+                elif kind == "stmt_v2":
+                    body = f"let a: u32x4 := src.u32x4(0)\n    let b: u32x4 := src.u32x4(16)\n    {expr}"
                     sz = 64
                 elif kind == "u32x16":
                     body = f"let z0: u32x16 := src.u32x16(0)\n    let r: u32x16 := {expr}\n    out.u32x16(0) := r"
@@ -668,8 +680,8 @@ fn mono(a: u64, b: u64, c: u64) -> u64
                     if "|" in l and not l.lstrip().startswith("#")]
         arm_rows = [l for l in Path(ROOT, "arm64/arm64.tab").read_text(encoding="utf-8").splitlines()
                     if "|" in l and not l.lstrip().startswith("#")]
-        self.assertLessEqual(len(x86_rows), 109, f"core/x86.tab grew silently ({len(x86_rows)} > 109 rows)")
-        self.assertLessEqual(len(arm_rows), 67, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 67 rows)")
+        self.assertLessEqual(len(x86_rows), 114, f"core/x86.tab grew silently ({len(x86_rows)} > 114 rows)")
+        self.assertLessEqual(len(arm_rows), 71, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 71 rows)")
 
     def test_10_hl_v2_forensic_bug_regressions(self):
         """Targeted TDD regressions for every compiler/verifier/diagnostic bug found in hl-default-v2."""

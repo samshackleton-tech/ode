@@ -183,7 +183,7 @@ def instruction(line):
         if "not in list" in str(e) or "invalid literal" in str(e): raise ValueError("instruction not in x86.tab") from None      # (Python's words for an operand of no class the form has)
         raise
     row = ROWS[PICKED[0]][0] if PICKED[0] is not None else None
-    if row is not None and row.asm != "-" and mn != "prefetcht0": same(mn, ops, row)             # (a prefetch is laid down by the row of `nop`)
+    if row is not None and row.asm != "-": same(mn, ops, row)
     return item
 
 
@@ -193,11 +193,12 @@ def write(line, mn, ops):
     if mn == "nop": return ("fixed", b"\x90")
     if mn == "endbr64": return ("fixed", b"\xf3\x0f\x1e\xfa")
     if mn in ("ret", "vzeroupper"): return ("fixed", pick(mn, {}))
-    if mn == "prefetcht0":
+    if mn in ("prefetcht0", "prefetchnta"):
         if len(ops) != 1 or operand(ops[0])[1] not in (None, "byte"): raise ValueError("a prefetch names one address, with `byte ptr` before it or no size word")
         _, base, idx, disp = parse_mem(ops[0])
-        if idx is None: return ("fixed", pick("nop", {"b": base, "n": disp}, lambda w: w.fields.get("base") == ("b",) and "index" not in w.fields))
-        return ("fixed", pick("nop", {"b": base, "s": idx, "n": disp}, lambda w: "index" in w.fields))
+        if idx is None: return ("fixed", pick(mn, {"B": base, "N": disp}))
+        if mn == "prefetchnta": raise ValueError(f"indexed prefetchnta not in x86.tab: {line}")
+        return ("fixed", pick("prefetcht0i", {"B": base, "S": idx, "N": disp}))
     if mn in JUMPS:
         if len(ops) != 1: raise ValueError("a jump names one label")
         if mn == "jmp":
@@ -329,6 +330,16 @@ def write(line, mn, ops):
         _, base, idx, disp = parse_mem(ops[0])
         if idx is not None: raise ValueError(f"indexed 512-bit store: {line}")
         return ("fixed", pick("store512a" if aligned else "store512", {"X": int(ops[1][3:]), "B": base, "N": disp}))
+    if mn in ("movntdq", "vmovntdq"):
+        if len(ops) != 2: raise ValueError(f"{mn} takes two operands: {line}")
+        _, base, idx, disp = parse_mem(ops[0])
+        if idx is not None: raise ValueError(f"indexed non-temporal store not in x86.tab: {line}")
+        if re.fullmatch(r"zmm\d+", ops[1]):
+            if mn != "vmovntdq": raise ValueError(f"512-bit non-temporal store must be vmovntdq: {line}")
+            return ("fixed", pick("store512nt", {"X": int(ops[1][3:]), "B": base, "N": disp}))
+        if not re.fullmatch(r"xmm\d+", ops[1]): raise ValueError(f"{mn} source must be xmm or zmm: {line}")
+        k = "V" if mn == "vmovntdq" else "L"
+        return ("fixed", pick("store128nt", {"X": int(ops[1][3:]), "B": base, "N": disp}, lambda w: w.kind == k))
     if mn in ("pslld", "psrld"):
         x = int(ops[0][3:])
         return ("fixed", pick(f"{mn}128", {"X": x, "Y": x, "I": num(ops[1])}, lambda w: w.kind == "L"))

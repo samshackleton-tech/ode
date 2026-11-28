@@ -85,6 +85,12 @@ ldrb         | ldrb D32, [B64, N]           | .ldrb .D .B N        | D = mem8(B,
              = 00 111 0 01 01 NNNNNNNNNNNN BBBBB DDDDD
 strb         | strb S32, [B64, N]           | .strb .S .B N        | mem8(B, N) = low8(S)
              = 00 111 0 01 00 NNNNNNNNNNNN BBBBB SSSSS
+prfm_l1      | prfm pldl1keep, [B64, N]     | .prfm_l1 .B N        | touch(B, N)
+             = 11 111 0 01 10 nnnnnnnnnnnn BBBBB 00000 ; N=n*8
+prfm_strm    | prfm pldl1strm, [B64, N]     | .prfm_strm .B N      | touch(B, N)
+             = 11 111 0 01 10 nnnnnnnnnnnn BBBBB 00001 ; N=n*8
+stnp64       | stnp S64, P64, [B64, N]      | .stnp64 .S .P .B N   | mem64(B, N) = S; mem64(B, N, 8) = P
+             = 10 101 0 000 0 0nnnnnn PPPPP BBBBB SSSSS ; N=n*8
 
 # -- memory at the stack pointer, which must be a multiple of 16
 ldr64_sp     | ldr D64, [sp, N]             | .ldr64_sp .D N       | D = mem64(on16(sp), N)
@@ -139,6 +145,8 @@ ldr128       | ldr qX, [B64, N]             | .ldr128 X .B N       | X = mem128(
              = 00 111 1 01 11 nnnnnnnnnnnn BBBBB XXXXX ; N=n*16
 str128       | str qX, [B64, N]             | .str128 X .B N       | mem128(B, N) = X
              = 00 111 1 01 10 nnnnnnnnnnnn BBBBB XXXXX ; N=n*16
+stnp128      | stnp qX, qY, [B64, N]        | .stnp128 X Y .B N    | mem128(B, N) = X; mem128(B, N, 16) = Y
+             = 10 101 1 000 0 0nnnnnn YYYYY BBBBB XXXXX ; N=n*16
 ldr128_sp    | ldr qX, [sp, N]              | .ldr128_sp X N       | X = mem128(on16(sp), N)
              = 00 111 1 01 11 nnnnnnnnnnnn 11111 XXXXX ; N=n*16
 str128_sp    | str qX, [sp, N]              | .str128_sp X N       | mem128(on16(sp), N) = X

@@ -45,9 +45,9 @@ def main (args : List String) : IO Unit := do
     | .ok t => pure t
     | .error e => throw (IO.userError s!"readTable failed: {e}")
 
-  -- 1. Check that ALL 67 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
-  if table.size != 67 then
-    throw (IO.userError s!"expected 67 rows in arm64.tab, found {table.size}")
+  -- 1. Check that ALL 71 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
+  if table.size != 71 then
+    throw (IO.userError s!"expected 71 rows in arm64.tab, found {table.size}")
   checkRow table "add_rrr" ArmAgree.effectAddRrr
   checkRow table "ldr64_sp" ArmAgree.effectLdr64Sp
   checkRow table "eor_v" ArmAgree.effectEorV
@@ -88,6 +88,10 @@ def main (args : List String) : IO Unit := do
   checkRow table "st1_4s" ArmAgree.effectSt1_4s
   checkRow table "ldr128" ArmAgree.effectLdr128
   checkRow table "str128" ArmAgree.effectStr128
+  checkRow table "prfm_l1" ArmAgree.effectPrfm
+  checkRow table "prfm_strm" ArmAgree.effectPrfm
+  checkRow table "stnp64" ArmAgree.effectStnp64
+  checkRow table "stnp128" ArmAgree.effectStnp128
   checkRow table "ldr128_sp" ArmAgree.effectLdr128Sp
   checkRow table "str128_sp" ArmAgree.effectStr128Sp
   checkRow table "lsl_ri" ArmAgree.effectLslRi
@@ -617,5 +621,46 @@ def main (args : List String) : IO Unit := do
         IO.println s!"sha256h {hex32 (ArmAgree.encodeSha256h xx yy zz)} {insH}"
         IO.println s!"sha256h2 {hex32 (ArmAgree.encodeSha256h2 xx yy zz)} {insH2}"
 
+  for b in [0, 1, 7, 19, 30] do
+    for n in [0, 1, 8, 63, 4095] do
+      let off : Nat := n * 8
+      let insL1 := s!"(.prfm_l1 .x{b} {off})"
+      let insStrm := s!"(.prfm_strm .x{b} {off})"
+      let chkPrfm := fun bd => Ode.regOf bd "B" == some (ArmAgree.armSlot b) && (bd.lookup "N").bind Ode.readInt == some (Int.ofNat off)
+      checkInstance table "prfm_l1" insL1 chkPrfm
+      checkInstance table "prfm_strm" insStrm chkPrfm
+      if hb : b < 31 then
+        if hn : n < 4096 then
+          if wordsOnly then
+            IO.println s!"prfm_l1 {hex32 (ArmAgree.encodePrfmL1 ⟨b, hb⟩ ⟨n, hn⟩)} {insL1}"
+            IO.println s!"prfm_strm {hex32 (ArmAgree.encodePrfmStrm ⟨b, hb⟩ ⟨n, hn⟩)} {insStrm}"
+
+  for i in [0, 3, 14, 29] do
+    let s := i
+    let p := (i + 5) % 31
+    let b := (i + 11) % 31
+    for imm7 in ([0#7, 1#7, 2#7, 31#7, 63#7] : List (BitVec 7)) do
+      let off64 : Int := imm7.toInt * (8 : Int)
+      let off128 : Int := imm7.toInt * (16 : Int)
+      let ins64 := s!"(.stnp64 .x{s} .x{p} .x{b} {off64})"
+      let ins128 := s!"(.stnp128 {i} {(i + 5) % 32} .x{b} {off128})"
+      checkInstance table "stnp64" ins64 (fun bd =>
+        Ode.regOf bd "S" == some (ArmAgree.armSlot s) &&
+        Ode.regOf bd "P" == some (ArmAgree.armSlot p) &&
+        Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+        (bd.lookup "N").bind Ode.readInt == some off64)
+      checkInstance table "stnp128" ins128 (fun bd =>
+        Ode.vecOf bd "X" == some i &&
+        Ode.vecOf bd "Y" == some ((i + 5) % 32) &&
+        Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+        (bd.lookup "N").bind Ode.readInt == some off128)
+      if hs : s < 31 then
+        if hp : p < 31 then
+          if hb : b < 31 then
+            if hx : i < 32 then
+              if wordsOnly then
+                IO.println s!"stnp64 {hex32 (ArmAgree.encodeStnp64 ⟨s, hs⟩ ⟨p, hp⟩ ⟨b, hb⟩ imm7)} {ins64}"
+                IO.println s!"stnp128 {hex32 (ArmAgree.encodeStnp128 ⟨i, hx⟩ ⟨(i + 5) % 32, Nat.mod_lt _ (by decide)⟩ ⟨b, hb⟩ imm7)} {ins128}"
+
   if !wordsOnly then
-    IO.println "agree-check: all 67 rows match arm64.tab"
+    IO.println "agree-check: all 71 rows match arm64.tab"

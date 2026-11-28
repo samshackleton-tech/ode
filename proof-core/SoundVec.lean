@@ -3486,6 +3486,49 @@ theorem forgetHigh_lookup {vec : List (Nat × List Nat)} {x : Nat} {ids : List N
       have bn : (x == r) = false := by simpa using ne
       exact ⟨old, by simpa only [List.lookup, bn] using ho, eq⟩
 
+theorem wordAddress_align {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {bind : Bind} {b n : Expr} {x : Row} {k : Int} {al : Nat}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : symReg ctx bind s b = some x) (hk : symNumber bind n = some k)
+    (hal : isAligned ctx.contract (Lin.add (signed x) (signed (Lin.const k))) al = true) (hdvd : al = 16 ∨ al = 64) :
+    ∃ xb, values (ctx.contract.perm ctx.pieces s0) bind st [b, n] = some [xb, k.toNat] ∧
+      ((xb + k.toNat) % M64) % al = 0 ∧
+      ∀ A : Nat, (A : Int) = ev ρ (Lin.add (signed x) (signed (Lin.const k))) → A < M64 → (xb + k.toNat) % M64 = A := by
+  obtain ⟨xb, vb, xb_lt, xb_ev, _⟩ := symReg_sound E H wf hx
+  obtain ⟨k0, k_lt, vn, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hk
+  have ⟨_, hal_ev⟩ := isAligned_sound E H hal
+  have sgx := signed_ev ρ x
+  have sgk := signed_ev ρ (Lin.const k)
+  rw [ev_const] at sgk
+  rw [ev_add] at hal_ev
+  refine ⟨xb, values_two vb vn, ?_, ?_⟩
+  · rcases hdvd with rfl | rfl <;> (unfold M64 at xb_lt ⊢; omega)
+  · intro A hA hlt
+    rw [ev_add] at hA
+    unfold M64 at xb_lt hlt ⊢
+    omega
+
+theorem wordAddress3_align {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {bind : Bind} {b n : Expr} {x : Row} {k : Int} {d : Nat}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : symReg ctx bind s b = some x) (hk : symNumber bind n = some k) :
+    ∃ xb, values (ctx.contract.perm ctx.pieces s0) bind st [b, n, .number d] = some [xb, k.toNat, d] ∧
+      (isAligned ctx.contract (Lin.add (Lin.add (signed x) (signed (Lin.const k))) (Lin.const d)) 16 = true →
+        ((xb + k.toNat + d) % M64) % 16 = 0) ∧
+      ∀ A : Nat, (A : Int) = ev ρ (Lin.add (Lin.add (signed x) (signed (Lin.const k))) (Lin.const d)) → A < M64 →
+        (xb + k.toNat + d) % M64 = A := by
+  obtain ⟨xb, vb, xb_lt, xb_ev, _⟩ := symReg_sound E H wf hx
+  obtain ⟨k0, k_lt, vn, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hk
+  have sgx := signed_ev ρ x
+  have sgk := signed_ev ρ (Lin.const k)
+  rw [ev_const] at sgk
+  refine ⟨xb, by simp [values, vb, vn, value], ?_, ?_⟩
+  · intro hal
+    have ⟨_, hal_ev⟩ := isAligned_sound E H hal
+    rw [ev_add, ev_add, ev_const] at hal_ev
+    unfold M64 at xb_lt ⊢
+    omega
+  · intro A hA hlt
+    rw [ev_add, ev_add, ev_const] at hA
+    unfold M64 at xb_lt hlt ⊢
+    omega
+
 theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (bind : Bind) {s s' : Sym} {place v : Expr}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symStmt ctx bind s (.vset place v) items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (base u : Nat) :
@@ -3572,23 +3615,102 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           · simp [execStmt, hn, hr, hl]
         next => exact (refuse_ok h).elim
   | call f args =>
-    rcases args with _ | ⟨b, _ | ⟨n, _ | ⟨c', more⟩⟩⟩
-    · exact (refuse_ok h).elim
-    · exact (refuse_ok h).elim
-    · dsimp only at h
-      split at h
+    have hnone : ∀ {p : Prop},
+        (if (f == "mem128") = true then
+          match symVec bind s v, (none : Option Row) with
+          | some l, some addr => symStoreWords ctx s addr l 4
+          | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
+        else if (f == "mem128a") = true then
+          match symVec bind s v, (none : Option Row) with
+          | some l, some addr =>
+            if isAligned ctx.contract addr 16 = true then symStoreWords ctx s addr l 4
+            else refuse "the aligned 16-byte store's address is not known to be 16-byte aligned"
+          | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
+        else refuse "a store of a vector register of a form that is not read") items = .ok (s', rest) → p := by
+      intro p hh
+      split at hh
+      · cases hv : symVec bind s v <;> simp only [hv] at hh <;> exact (refuse_ok hh).elim
+      · split at hh
+        · cases hv : symVec bind s v <;> simp only [hv] at hh <;> exact (refuse_ok hh).elim
+        · exact (refuse_ok hh).elim
+    have hrun : ∀ {args : List Expr} {addr : Row} {vs : List Nat} {a_nat : Nat},
+        values (ctx.contract.perm ctx.pieces s0) bind st args = some vs →
+        sumList vs % M64 = a_nat →
+        (isAligned ctx.contract addr 16 = true → a_nat % 16 = 0) →
+        (∀ A : Nat, (A : Int) = ev ρ addr → A < M64 → a_nat = A) →
+        (if (f == "mem128") = true then
+          match symVec bind s v, (some addr : Option Row) with
+          | some l, some addr => symStoreWords ctx s addr l 4
+          | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
+        else if (f == "mem128a") = true then
+          match symVec bind s v, (some addr : Option Row) with
+          | some l, some addr =>
+            if isAligned ctx.contract addr 16 = true then symStoreWords ctx s addr l 4
+            else refuse "the aligned 16-byte store's address is not known to be 16-byte aligned"
+          | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
+        else refuse "a store of a vector register of a form that is not read") items = .ok (s', rest) →
+        ∃ ρ' st', Carried ctx s0 ρ s ρ' s' st' ∧
+          execStmt (ctx.contract.perm ctx.pieces s0) bind base u st (.vset (.call f args) v) = some st' ∧ st'.rip = st.rip := by
+      intro args addr vs a_nat hvs hsum halign ha hh
+      split at hh
       next hf =>
-        cases hl : symVec bind s v <;> cases hx : symReg ctx bind s b <;> cases hk : symNumber bind n <;> simp only [hl, hx, hk] at h
-        all_goals try exact (refuse_ok h).elim
-        rename_i l x k
+        simp only [beq_iff_eq] at hf; subst f
+        cases hl : symVec bind s v <;> simp only [hl] at hh
+        · exact (refuse_ok hh).elim
+        rename_i l
         obtain ⟨rv, _, lt, hv, hd⟩ := symVec_sound H wf hl
-        obtain ⟨xb, vs, ha⟩ := wordAddress_sound E H wf hx hk
         let lanes := [st.vec rv 0, st.vec rv 1, st.vec rv 2, st.vec rv 3]
-        obtain ⟨al, c⟩ := symStoreWords_sound (lanes := lanes) E H wf (by decide) h ha rfl lt (fun j hj => by
+        obtain ⟨al, c⟩ := symStoreWords_sound (lanes := lanes) E H wf (by decide) hh ha rfl lt (fun j hj => by
           simp only [lanes, vec4_getD hj, hd j hj])
         refine ⟨ρ, _, c, ?_, rfl⟩
-        simp [execStmt, vs, hv, sumList, al, storeWords, lanes, Nat.add_assoc]
-      next => exact (refuse_ok h).elim
-    · exact (refuse_ok h).elim
+        simp [execStmt, hvs, hv, hsum, al, storeWords, lanes]
+      next =>
+        split at hh
+        next hf =>
+          simp only [beq_iff_eq] at hf; subst f
+          cases hl : symVec bind s v <;> simp only [hl] at hh
+          · exact (refuse_ok hh).elim
+          rename_i l
+          split at hh
+          next hal =>
+            obtain ⟨rv, _, lt, hv, hd⟩ := symVec_sound H wf hl
+            let lanes := [st.vec rv 0, st.vec rv 1, st.vec rv 2, st.vec rv 3]
+            obtain ⟨al, c⟩ := symStoreWords_sound (lanes := lanes) E H wf (by decide) hh ha rfl lt (fun j hj => by
+              simp only [lanes, vec4_getD hj, hd j hj])
+            have ha16 : a_nat % 16 = 0 := halign hal
+            refine ⟨ρ, _, c, ?_, rfl⟩
+            simp [execStmt, hvs, hv, hsum, ha16, al, storeWords, lanes]
+          next => exact (refuse_ok hh).elim
+        next => exact (refuse_ok hh).elim
+    rcases args with _ | ⟨b, _ | ⟨n, _ | ⟨c', more⟩⟩⟩
+    · dsimp only at h; exact hnone h
+    · dsimp only at h; exact hnone h
+    · dsimp only at h
+      cases hx : symReg ctx bind s b <;> cases hk : symNumber bind n <;> simp only [hx, hk, Option.bind, Option.map] at h
+      · exact hnone h
+      · exact hnone h
+      · exact hnone h
+      · rename_i x k
+        obtain ⟨xb, vs, ha⟩ := wordAddress_sound E H wf hx hk
+        exact hrun vs (by simp [sumList])
+          (fun hal => by
+            obtain ⟨xb', vs', h16, _⟩ := wordAddress_align E H wf hx hk hal (Or.inl rfl)
+            have : xb' = xb := (List.cons.inj (Option.some.inj (vs'.symm.trans vs))).1
+            subst this; exact h16)
+          ha h
+    · cases more with
+      | cons _ _ => simp only at h; exact hnone h
+      | nil =>
+        cases c' with
+        | name _ | lane _ _ | call _ _ => simp only at h; exact hnone h
+        | number d =>
+          dsimp only at h
+          cases hx : symReg ctx bind s b <;> cases hk : symNumber bind n <;> simp only [hx, hk, Option.bind, Option.map] at h
+          · exact hnone h
+          · exact hnone h
+          · exact hnone h
+          · rename_i x k
+            obtain ⟨xb, vs, h16, ha⟩ := wordAddress3_align (d := d) E H wf hx hk
+            exact hrun vs (by simp [sumList, Nat.add_assoc]) h16 ha h
 
 end Ode

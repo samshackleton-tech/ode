@@ -407,6 +407,9 @@ _NO_DEST_OPS = frozenset({
     ".jmp", ".je", ".jne", ".jb", ".jae", ".ja", ".jbe",
     ".b", ".beq", ".bne", ".bhs", ".blo", ".bhi", ".bls",
     ".ret", ".nop", ".vzeroupper", ".prefetch",
+    ".prefetcht0", ".prefetcht0i", ".prefetchnta",
+    ".prfm_l1", ".prfm_strm",
+    ".xstorent", ".zstorent", ".stnp64", ".stnp128",
 })
 _UNCOND_EXIT_OPS = frozenset({".ret", ".jmp", ".b"})
 

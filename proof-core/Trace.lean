@@ -361,6 +361,10 @@ theorem notes_alike {bind : Bind} {a b : State} (A : Alike a b) {st : Stmt} (hq 
     | _ => trivial
   cases st with
   | nothing => exact ⟨by simp only [marksAfter, stmtParts, A.marks], rfl⟩
+  | touch args =>
+    simp only [quietStmt, Bool.and_eq_true, Bool.not_eq_true'] at hq
+    obtain ⟨_, t2, _, v2⟩ := exprs_alike A args hq.1
+    exact ⟨by simp only [marksAfter, stmtParts, A.marks], by simp only [observed, addrOf, v2 hq.2, t2]⟩
   | ret => exact ⟨by simp only [marksAfter, stmtParts, A.marks], rfl⟩
   | call _ => exact ⟨by simp only [marksAfter, stmtParts, A.marks], rfl⟩
   | retLink _ => exact ⟨by simp only [marksAfter, stmtParts, A.marks], rfl⟩
@@ -544,6 +548,7 @@ theorem execStmt_jump (perm : Perm) (bind : Bind) (base u : Nat) (s : State) (ta
 theorem execStmt_data {perm : Perm} {bind : Bind} {base u : Nat} {s s' : State} :
     ∀ (st : Stmt), execStmt perm bind base u s st = some s' → s'.data = s.data
   | .nothing, h => by simp only [execStmt] at h; injection h with h; subst h; rfl
+  | .touch _, h => by simp only [execStmt] at h; injection h with h; subst h; rfl
   | .ret, h => by simp only [execStmt] at h; cases h
   | .call _, h => by simp only [execStmt] at h; cases h
   | .vset512 _ _, h => (vset512_kept h).2.2.2.2.1
@@ -634,7 +639,7 @@ theorem stmt_low {bind : Bind} {base : Nat} {a b a' b' : State} (A : Alike a b) 
     (h1 : execStmt p1 bind base u1 a st = some a') (h2 : execStmt p2 bind base u2 b st = some b') :
     ∀ r, (marksAfter bind a st).low r = false → a'.reg r % 256 = b'.reg r % 256 := by
   cases st with
-  | nothing =>
+  | nothing | touch _ =>
     simp only [execStmt] at h1 h2
     injection h1 with h1; injection h2 with h2; subst h1; subst h2
     exact A.low
@@ -753,7 +758,7 @@ theorem stmt_alike {bind : Bind} {base : Nat} {a b a' b' : State} (A : Alike a b
     ⟨mk, h.1, hd, by simp only [noted, A.trace, ob], h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2,
       fun r hr => stmt_low (a' := a') (b' := b') A hq h1 h2 r hr⟩
   cases st with
-  | nothing =>
+  | nothing | touch _ =>
     simp only [execStmt] at h1 h2
     injection h1 with h1; injection h2 with h2; subst h1; subst h2
     exact ⟨A.rip, A.reg, A.zf, A.cf, A.mem⟩
@@ -966,7 +971,7 @@ theorem all_alike {bind : Bind} {base : Nat} {p1 p2 : Perm} {u1 u2 : Nat → Nat
         next => split at h1 <;> split at h2 <;> first | cases h1 | cases h2 | exact go hq ‹_› ‹_› h1 h2
         next => cases h2
       next => cases h1
-    | nothing =>
+    | nothing | touch _ =>
       simp only [execAllQ] at h1 h2
       split at h1
       next hq =>
@@ -1237,7 +1242,7 @@ theorem execAllQ_execAll {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → N
       split at h
       next => split at h <;> first | cases h | (next s' e => simp only [execAll, e]; exact go e h)
       next => cases h
-    | nothing =>
+    | nothing | touch _ =>
       simp only [execAllQ] at h
       split at h
       next => split at h <;> first | cases h | (next s' e => simp only [execAll, e]; exact go e h)
@@ -1314,7 +1319,7 @@ theorem execAllQ_data {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat}
       split at h
       next => split at h <;> first | cases h | (next s' e => exact go e h)
       next => cases h
-    | nothing =>
+    | nothing | touch _ =>
       simp only [execAllQ] at h
       split at h
       next => split at h <;> first | cases h | (next s' e => exact go e h)

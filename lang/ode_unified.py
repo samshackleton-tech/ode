@@ -381,7 +381,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                 asm_joined = "\n".join(res["lines"])
                 uses_avx512 = bool(re.search(r"\b(?:zmm\d+|vprord|vpxord|vmovdqu32|vshufi32x4)\b", asm_joined))
                 uses_avx = uses_avx512 or bool(re.search(
-                    r"\b(?:vmovdqu|vmovaps|vmovq|vpaddd|vpxor|vpand|vpor|vpslld|vpsrld|vpshufd|vshufps|vpblendd|vpalignr|vpunpck[a-z]+|vpbroadcastd)\b",
+                    r"\b(?:vmovdqu|vmovntdq|vmovaps|vmovq|vpaddd|vpxor|vpand|vpor|vpslld|vpsrld|vpshufd|vshufps|vpblendd|vpalignr|vpunpck[a-z]+|vpbroadcastd)\b",
                     asm_joined,
                 ))
                 extra_needs = []

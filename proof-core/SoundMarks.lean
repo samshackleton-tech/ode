@@ -434,6 +434,7 @@ theorem store_allowed {perm : Perm} {bind : Bind} {base u : Nat} {st st1 : State
     ∃ w ad, placeWidth stmt = some w ∧ addrOf bind st args = some ad ∧ allowed perm.write ad w = true := by
   cases stmt with
   | nothing => cases hp
+  | touch _ => cases hp
   | ret => cases hp
   | retLink _ => cases hp
   | call _ => cases hp
@@ -468,7 +469,9 @@ theorem store_allowed {perm : Perm} {bind : Bind} {base u : Nat} {st st1 : State
     split at h
     next vs l hvs _ =>
       split at h
-      next ha => exact ⟨16, sumList vs % M64, rfl, by simp only [addrOf, values_all args hvs, Option.map], ha⟩
+      next ha =>
+        simp only [Bool.and_eq_true] at ha
+        exact ⟨16, sumList vs % M64, rfl, by simp only [addrOf, values_all args hvs, Option.map], ha.2⟩
       next => cases h
     next => cases h
   | vset512 place v' =>
@@ -531,6 +534,7 @@ theorem marksAfter_stable {ctx : Ctx} {s0 : State} {bind : Bind} {base u : Nat} 
       | vset _ _ => rfl
       | vset512 _ _ => rfl
       | nothing => cases hp
+      | touch _ => cases hp
       | ret => cases hp
       | retLink _ => cases hp
       | call _ => cases hp
@@ -548,6 +552,7 @@ theorem marksAfter_same {bind : Bind} {st : State} {stmt : Stmt} {place v : Expr
     (marksAfter bind st stmt).cf = st.marks.cf ∧ (marksAfter bind st stmt).low = st.marks.low := by
   cases stmt with
   | nothing => cases hp
+  | touch _ => cases hp
   | ret => cases hp
   | retLink _ => cases hp
   | call _ => cases hp
@@ -824,6 +829,14 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     simp only [stmtMarks] at hm
     injection hm with hm; subst hm
     exact ⟨rfl, M.reg, M.zf, M.cf, stable, M.frame, M.low⟩
+  | touch args =>
+    simp only [stmtMarks] at hm
+    split at hm
+    next hc =>
+      injection hm with hm; subst hm
+      obtain ⟨c1, c2⟩ := cleanAll_sound M.reg args hc
+      exact ⟨by simp only [quietStmt, c1, c2, Bool.not_false, Bool.and_true], M.reg, M.zf, M.cf, stable, M.frame, M.low⟩
+    next => cases hm
   | ret => simp [stmtMarks] at hm
   | retLink _ => simp [stmtMarks] at hm
   | call _ => simp [stmtMarks] at hm

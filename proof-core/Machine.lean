@@ -327,11 +327,13 @@ def sha256H2 (x y wk : List Nat) : List Nat :=
 def lanesOf (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List Nat)
   | .name n => vecArg bind s (.name n)
   | .call f args =>
-    if f == "mem128" then
+    if f == "mem128" || f == "mem128a" then
       match values perm bind s args with
       | some vs =>
         let a := sumList vs % M64
-        if allowed perm.read a 16 then some ((List.range 4).map fun k => load s.mem (a + 4 * k) 4) else none
+        if (f == "mem128" || a % 16 == 0) && allowed perm.read a 16 then
+          some ((List.range 4).map fun k => load s.mem (a + 4 * k) 4)
+        else none
       | none => none
     else if f == "words" then
       match values perm bind s args with
@@ -509,7 +511,7 @@ it, what was observed, and whether it used anything marked in a way that shows. 
 /-- How many bytes a memory operand is, by its name in an EFFECT. -/
 def memWidth (f : String) : Option Nat :=
   if f == "mem8" then some 1 else if f == "mem32" then some 4 else if f == "mem64" then some 8
-  else if f == "mem128" then some 16 else if f == "mem512" || f == "mem512a" then some 64 else none
+  else if f == "mem128" || f == "mem128a" then some 16 else if f == "mem512" || f == "mem512a" then some 64 else none
 
 /-- Is any of the `n` bytes at `a` marked? -/
 def anyMarked (m : Nat → Bool) (a : Nat) : Nat → Bool
@@ -616,6 +618,7 @@ def condMark (m : Marks) (flag : String) : Bool :=
 marked; a jump is to a target not marked, and, where it is on a flag, on a flag not marked. -/
 def quietStmt (bind : Bind) (s : State) (st : Stmt) : Bool :=
   match st with
+  | .touch args => addrsQuietAll bind s args && !exprMarks bind s args
   | .jump target cond =>
     addrsQuiet bind s target && !exprMark bind s target &&
       match cond with
@@ -663,17 +666,24 @@ def marksAfter (bind : Bind) (s : State) (st : Stmt) : Marks :=
 
 /-- What a statement lets be observed: the memory it touches. -/
 def observed (bind : Bind) (s : State) (st : Stmt) : List (Nat × Nat) :=
-  match stmtParts st with
-  | none => []
-  | some (place, v) =>
-    touched bind s v ++
-      match place with
-      | .call _ args =>
-        touchedAll bind s args ++
-          match placeWidth st, addrOf bind s args with
-          | some w, some a => [(a, w)]
-          | _, _ => []
-      | _ => []
+  match st with
+  | .touch args =>
+    touchedAll bind s args ++
+      match addrOf bind s args with
+      | some a => [(a, 1)]
+      | none => []
+  | _ =>
+    match stmtParts st with
+    | none => []
+    | some (place, v) =>
+      touched bind s v ++
+        match place with
+        | .call _ args =>
+          touchedAll bind s args ++
+            match placeWidth st, addrOf bind s args with
+            | some w, some a => [(a, w)]
+            | _, _ => []
+        | _ => []
 
 /-- The state `s'` a statement gave from `s`, with the marks and the trace brought up to date. -/
 def noted (bind : Bind) (s : State) (st : Stmt) (s' : State) : State :=
@@ -682,6 +692,7 @@ def noted (bind : Bind) (s : State) (st : Stmt) (s' : State) : State :=
 /-- One statement of an effect. `u` is what an `unknown` turns out to be this time. -/
 def execStmt (perm : Perm) (bind : Bind) (base u : Nat) (s : State) : Stmt → Option State
   | .nothing => some s
+  | .touch _ => some s
   | .ret => none
   | .call _ => none
   | .retLink _ => none
@@ -697,11 +708,11 @@ def execStmt (perm : Perm) (bind : Bind) (base u : Nat) (s : State) : Stmt → O
         match vecOf bind n, lanesOf perm bind s v with
         | some r, some l => some (setVec s r l u)
         | _, _ => none
-    | .call _ args =>                                             -- (`mem128`: sixteen bytes, lane 0 lowest)
+    | .call f args =>                                             -- (`mem128`/`mem128a`: sixteen bytes, lane 0 lowest)
       match values perm bind s args, vecArg bind s v with
       | some vs, some l =>
         let a := sumList vs % M64
-        if allowed perm.write a 16 then
+        if (f == "mem128" || (f == "mem128a" && a % 16 == 0)) && allowed perm.write a 16 then
           some { s with mem := store (store (store (store s.mem a (l.getD 0 0) 4) (a + 4) (l.getD 1 0) 4) (a + 8) (l.getD 2 0) 4) (a + 12) (l.getD 3 0) 4 }
         else none
       | _, _ => none

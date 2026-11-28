@@ -47,7 +47,7 @@ theorem execAll_data {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat} 
       cases hr : regIndex r with
       | none => rw [hr] at h; cases h
       | some idx => rw [hr] at h; injection h with h; subst h; rfl
-    | nothing | set _ _ | vset _ _ | vset512 _ _ | jump _ _ | call _ | callLink _ _ =>
+    | nothing | touch _ | set _ _ | vset _ _ | vset512 _ _ | jump _ _ | call _ | callLink _ _ =>
       simp only [execAll] at h
       cases hx : execStmt perm bind base (u k) s _ with
       | none => rw [hx] at h; cases h

@@ -1090,6 +1090,9 @@ _INTRINSICS = frozenset({
     "uzp1_32", "uzp2_32",
     "blend32", "ext4", "ext8", "ext12",
     "add_u32x16_data",
+    "prefetch_l1", "prefetch_nta",
+    "stream_u32x4", "stream_u32x16",
+    "stream_u64x2", "stream_u32x4x2",
 })
 
 _VEC4_INTRINSICS = frozenset({
@@ -4495,6 +4498,109 @@ class HLLower:
                 w = "u32x4" if c.name == "store_u32x4" else "u32x16"
                 self._lower_stmt(StoreStmt(c.args[0].name, c.args[1], w, c.args[2], st.line))
                 return
+            if isinstance(c, Call) and c.name in ("prefetch_l1", "prefetch_nta"):
+                if len(c.args) != 2:
+                    raise HLErr(f"{self.src}: line {st.line}: `{c.name}(base, offset)` takes 2 arguments")
+                def _const_off(ex):
+                    if isinstance(ex, Num):
+                        return ex.val
+                    if isinstance(ex, BinOp):
+                        l, r = _const_off(ex.left), _const_off(ex.right)
+                        if l is not None and r is not None:
+                            return _const_eval_binop(ex.op, l, r)
+                    return None
+                off_v = _const_off(c.args[1])
+                if off_v is None:
+                    raise HLErr(
+                        f"{self.src}: line {st.line}: `{c.name}(base, offset)` requires a constant immediate offset "
+                        f"(compute dynamic pointer `let p: u64 := base +% idx` explicitly before `{c.name}(p, 0)`)"
+                    )
+                base_e = c.args[0]
+                if isinstance(base_e, Var) and base_e.name in self.var_loc and self.var_loc[base_e.name][0] == "buf":
+                    base_r = "sp" if self.arch == "arm64" else "rsp"
+                    disp = self.var_loc[base_e.name][1] + off_v
+                    if self.arch == "x86_64":
+                        if not (-(1 << 31) <= disp < (1 << 31)):
+                            raise HLErr(f"{self.src}: line {st.line}: `{c.name}` offset {disp} out of signed 32-bit range")
+                        mn = "prefetcht0" if c.name == "prefetch_l1" else "prefetchnta"
+                        d_str = f" + {disp}" if disp > 0 else (f" - {-disp}" if disp < 0 else "")
+                        self.emit(st.line, f"{mn} [{base_r}{d_str}]")
+                    else:
+                        if not (0 <= disp <= 32760 and disp % 8 == 0):
+                            raise HLErr(
+                                f"{self.src}: line {st.line}: AArch64 `{c.name}` (`prfm`) immediate offset {disp} "
+                                f"must be in 0..32760 and a multiple of 8"
+                            )
+                        hint = "pldl1keep" if c.name == "prefetch_l1" else "pldl1strm"
+                        self.emit(st.line, f"prfm {hint}, [{base_r}, {disp}]")
+                else:
+                    with self._hold_expr(base_e, why=f"address for `{c.name}`") as base_r:
+                        disp = off_v
+                        if self.arch == "x86_64":
+                            if not (-(1 << 31) <= disp < (1 << 31)):
+                                raise HLErr(f"{self.src}: line {st.line}: `{c.name}` offset {disp} out of signed 32-bit range")
+                            mn = "prefetcht0" if c.name == "prefetch_l1" else "prefetchnta"
+                            d_str = f" + {disp}" if disp > 0 else (f" - {-disp}" if disp < 0 else "")
+                            self.emit(st.line, f"{mn} [{base_r}{d_str}]")
+                        else:
+                            if not (0 <= disp <= 32760 and disp % 8 == 0):
+                                raise HLErr(
+                                    f"{self.src}: line {st.line}: AArch64 `{c.name}` (`prfm`) immediate offset {disp} "
+                                    f"must be in 0..32760 and a multiple of 8"
+                                )
+                            hint = "pldl1keep" if c.name == "prefetch_l1" else "pldl1strm"
+                            self.emit(st.line, f"prfm {hint}, [{base_r}, {disp}]")
+                return
+            if isinstance(c, Call) and c.name in ("stream_u32x4", "stream_u32x16"):
+                if len(c.args) != 3 or not isinstance(c.args[0], Var):
+                    raise HLErr(f"{self.src}: line {st.line}: `{c.name}(dst, off, vec)` expects (buffer, offset, vector)")
+                if self.arch != "x86_64":
+                    raise HLErr(
+                        f"{self.src}: line {st.line}: `{c.name}` (`vmovntdq`) is x86-64 only; "
+                        f"on `arm64` use `stream_u32x4x2(dst, off, v0, v1)` or `stream_u64x2(dst, off, w0, w1)`"
+                    )
+                w = "u32x4" if c.name == "stream_u32x4" else "u32x16"
+                with self._hold_vec_expr(c.args[2], w, st.line) as vr:
+                    with self._emit_addr_held(st.line, c.args[0].name, c.args[1], align_req=1) as (base, disp):
+                        d_str = f" + {disp}" if disp > 0 else (f" - {-disp}" if disp < 0 else "")
+                        self.emit(st.line, f"vmovntdq [{base}{d_str}], {vr}")
+                return
+            if isinstance(c, Call) and c.name == "stream_u64x2":
+                if len(c.args) != 4 or not isinstance(c.args[0], Var):
+                    raise HLErr(f"{self.src}: line {st.line}: `stream_u64x2(dst, off, w0, w1)` expects 4 arguments")
+                if self.arch != "arm64":
+                    raise HLErr(
+                        f"{self.src}: line {st.line}: `stream_u64x2` (`stnp`) is AArch64 only; "
+                        f"on `x86_64` use `stream_u32x4` or `stream_u32x16`"
+                    )
+                with self._hold_expr(c.args[2], why="first u64 operand of `stream_u64x2`") as r0:
+                    with self._hold_expr(c.args[3], avoid=(r0,), why="second u64 operand of `stream_u64x2`") as r1:
+                        with self._emit_addr_held(st.line, c.args[0].name, c.args[1], avoid=(r0, r1), align_req=8) as (base, disp):
+                            if not (0 <= disp <= 504 and disp % 8 == 0):
+                                raise HLErr(
+                                    f"{self.src}: line {st.line}: AArch64 `stream_u64x2` (`stnp`) offset {disp} "
+                                    f"must be in 0..504 and a multiple of 8"
+                                )
+                            self.emit(st.line, f"stnp {r0}, {r1}, [{base}, {disp}]")
+                return
+            if isinstance(c, Call) and c.name == "stream_u32x4x2":
+                if len(c.args) != 4 or not isinstance(c.args[0], Var):
+                    raise HLErr(f"{self.src}: line {st.line}: `stream_u32x4x2(dst, off, v0, v1)` expects 4 arguments")
+                if self.arch != "arm64":
+                    raise HLErr(
+                        f"{self.src}: line {st.line}: `stream_u32x4x2` (`stnp q`) is AArch64 only; "
+                        f"on `x86_64` use `stream_u32x4` or `stream_u32x16`"
+                    )
+                with self._hold_vec_expr(c.args[2], "u32x4", st.line) as vr0:
+                    with self._hold_vec_expr(c.args[3], "u32x4", st.line, avoid=(vr0,)) as vr1:
+                        with self._emit_addr_held(st.line, c.args[0].name, c.args[1], align_req=16) as (base, disp):
+                            if not (0 <= disp <= 1008 and disp % 16 == 0):
+                                raise HLErr(
+                                    f"{self.src}: line {st.line}: AArch64 `stream_u32x4x2` (`stnp q`) offset {disp} "
+                                    f"must be in 0..1008 and a multiple of 16"
+                                )
+                            self.emit(st.line, f"stnp q{vr0[1:]}, q{vr1[1:]}, [{base}, {disp}]")
+                return
             self._emit_call(c, dst=None)
             return
 
@@ -4715,7 +4821,7 @@ def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers):
                 clob |= ((set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL) if arch == "arm64"
                           else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL)) - saved)
             continue
-        if s.startswith(("cmp ", "j", "b.", "push ", "pop ", "str ", "strb ", "st1 ", "vmovdqu [", "vmovdqu32 [", "mov byte ptr", "mov dword ptr", "mov qword ptr")):
+        if s.startswith(("cmp ", "j", "b.", "push ", "pop ", "str ", "strb ", "st1 ", "stnp ", "prfm ", "prefetcht0 ", "prefetchnta ", "vmovdqu [", "vmovdqu32 [", "vmovntdq [", "mov byte ptr", "mov dword ptr", "mov qword ptr")):
             continue
         # First operand of `op dst, ...` or `dst := ...`
         m_as = re.match(r"^([a-z0-9]+)\s*:=", s)

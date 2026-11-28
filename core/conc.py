@@ -148,6 +148,8 @@ def run(row, bind, s, trace=None):
         name, args = e[1], [value(a) for a in e[2]]
         if name in SIZES:
             at, size = sum(args) & M64, SIZES[name]
+            if name == "mem128a" and (at & 15): raise Fault("unaligned 128-bit memory access")
+            if name == "mem512a" and (at & 63): raise Fault("unaligned 512-bit memory access")
             if trace is not None: trace.append(("R", at, size))
             raw = int.from_bytes(bytes(s.mem[at + k] for k in range(size)), "little")
             return tuple((raw >> (32 * k)) & M32 for k in range(size // 4)) if size >= 16 else raw
@@ -166,10 +168,15 @@ def run(row, bind, s, trace=None):
             if len(st) == 2: s.to = s.g[st[1]]
             continue
         if st[0] == "nothing": continue
+        if st[0] == "touch":
+            if trace is not None: trace.append(("P", sum(value(a) for a in st[1]) & M64, 1))
+            continue
         _, lhs, rhs = st
         v = value(rhs)
         if lhs[0] == "call":
             at, size = sum(value(a) for a in lhs[2]) & M64, SIZES[lhs[1]]
+            if lhs[1] == "mem128a" and (at & 15): raise Fault("unaligned 128-bit memory access")
+            if lhs[1] == "mem512a" and (at & 63): raise Fault("unaligned 512-bit memory access")
             if trace is not None: trace.append(("W", at, size))
             raw = sum(w << (32 * k) for k, w in enumerate(v)) if size >= 16 else v
             for k in range(size): s.mem[at + k] = (raw >> (8 * k)) & 0xFF

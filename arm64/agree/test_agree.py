@@ -81,6 +81,10 @@ THEOREMS = [
     "ArmAgree.agree_sha256su1",
     "ArmAgree.agree_sha256h",
     "ArmAgree.agree_sha256h2",
+    "ArmAgree.agree_prfm_l1",
+    "ArmAgree.agree_prfm_strm",
+    "ArmAgree.agree_stnp64",
+    "ArmAgree.agree_stnp128",
 ]
 ALLOWED_AXIOMS = "[propext, Classical.choice, Quot.sound]"
 CHECK_BIN = os.path.join(HERE, ".lake", "build", "bin", "agree-check")
@@ -132,7 +136,7 @@ class BuiltChecks(unittest.TestCase):
             text=True,
             check=True,
         )
-        self.assertEqual(r.stdout.strip(), "agree-check: all 67 rows match arm64.tab")
+        self.assertEqual(r.stdout.strip(), "agree-check: all 71 rows match arm64.tab")
 
     def test_encodings_match_word_py(self):
         r = subprocess.run(

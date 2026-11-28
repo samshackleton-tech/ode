@@ -61,6 +61,7 @@ inductive Stmt where
   | call (target : Expr)                  -- a call that puts the address to come back to below the stack pointer
   | ret                                   -- a return to the address at the stack pointer
   | nothing
+  | touch (args : List Expr)                    -- a cache prefetch hint: no architectural effect or fault, address observed in trace
   | callLink (target : Expr) (link : String)    -- a call that puts the address to come back to in a register
   | retLink (link : String)                     -- a return to the address a register holds
   deriving Repr, Inhabited
@@ -114,7 +115,7 @@ def splitAt (sign : String) : List String → Option (List String × List String
 128 (`above128`), or sixteen bytes of memory (`mem128`). -/
 def isVectorPlace : Expr → Bool
   | .name n => n == "X" || n == "Y" || n == "Z" || n == "above128"
-  | .call f _ => f == "mem128"
+  | .call f _ => f == "mem128" || f == "mem128a"
   | _ => false
 
 def isWidePlace : Expr → Bool
@@ -134,6 +135,10 @@ def parseStmt (text : String) : Option Stmt :=
     | ["return"] => some .ret
     | ["return", r] => some (.retLink r)
     | ["nothing"] => some .nothing
+    | "touch" :: _ =>
+      match wholeExpr t with
+      | some (.call "touch" args) => some (.touch args)
+      | _ => none
     | "call" :: target =>
       match splitAt "link" target with
       | none => (wholeExpr target).map .call

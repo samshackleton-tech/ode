@@ -309,10 +309,10 @@ def _uop_spec_for_row(row_name, cls, pipe):
             return groups, lat, is_fp, False, fe_uops
 
         # AMD Zen integer / load / store rows (uops.info gives uops, tp, lat; map to Zen ALU/AGU ports)
-        if cls in ("load", "vec_load", "wide_load", "wide_bcast"):
+        if cls in ("load", "vec_load", "wide_load", "wide_bcast", "prefetch"):
             lports = pipe["load_ports"]
             occ = max(1.0, (tp * len(lports)) if (tp and pipe["use_measured_tp_occ"]) else 1.0)
-            return [(lports, occ)], lat, is_vec_cls, False, fe_uops
+            return [(lports, occ)], (0.0 if cls == "prefetch" else lat), is_vec_cls, False, fe_uops
         if cls in ("store", "vec_store", "wide_store"):
             sports = pipe["store_ports"]
             occ = max(1.0, (tp * len(sports)) if (tp and pipe["use_measured_tp_occ"]) else 1.0)
@@ -330,8 +330,8 @@ def _uop_spec_for_row(row_name, cls, pipe):
     # Fallback / AArch64 (`apple_m`, `ampere1`)
     # Note: on AArch64, `ldr qN` and `str qN` execute on the load/store queue (`is_fp = False`),
     # NOT the NEON ALU dispatch queue (verified on Apple M6: ld_q_12=3.99 cyc, rand_09_neon_mem=2.99 cyc).
-    if cls in ("load", "vec_load"):
-        return [(pipe["load_ports"], 1.0)], (5.0 if cls == "vec_load" else 4.0), False, False, 1
+    if cls in ("load", "vec_load", "prefetch"):
+        return [(pipe["load_ports"], 1.0)], (0.0 if cls == "prefetch" else (5.0 if cls == "vec_load" else 4.0)), False, False, 1
     if cls in ("store", "vec_store"):
         return [(pipe["store_ports"], 1.0)], 1.0, False, False, 1
     if cls in ("vec_alu", "vec_shift", "vec_shuf"):
@@ -449,7 +449,7 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
             "groups": groups,
             "lat": lat,
             "is_fp": is_fp,
-            "is_mem": it["class"] in ("load", "store", "vec_load", "vec_store", "wide_load", "wide_store", "wide_bcast"),
+            "is_mem": it["class"] in ("load", "store", "vec_load", "vec_store", "wide_load", "wide_store", "wide_bcast", "prefetch"),
             "is_elim": is_elim,
             "fe_uops": fe_uops,
             "is_branch": it["class"] == "branch",

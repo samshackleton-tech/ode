@@ -21,7 +21,7 @@ theorem symStmt_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   cases stmt with
   | vset _ _ => exact symVset_sound E bind h H wf base u
   | vset512 _ _ => exact symVset512_sound E bind h H wf base u
-  | nothing | ret | retLink _ | call _ | callLink _ _ | jump _ _ | set _ _ =>
+  | nothing | touch _ | ret | retLink _ | call _ | callLink _ _ | jump _ _ | set _ _ =>
     exact symStmt_scalar E (symLoadWordScalar_sound E) (symStore4_sound E) bind h H wf base u (fun _ _ e => by cases e) (fun _ _ e => by cases e)
       (fun a x h8 H8 wf8 hw8 ha8 sx8 => symStore8_sound E a x h8 H8 wf8 hw8 ha8 sx8)
 
@@ -97,6 +97,7 @@ theorem stmts_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
       | retLink _ => simp only [symStmt] at e1; exact (refuse_ok e1).elim
       | callLink _ _ => simp only [symStmt] at e1; exact (refuse_ok e1).elim
       | nothing => simp only [execAllQ, quiet, if_true, x1]; exact x2
+      | touch _ => simp only [execAllQ, quiet, if_true, x1]; exact x2
       | set _ _ => simp only [execAllQ, quiet, if_true, x1]; exact x2
       | vset _ _ => simp only [execAllQ, quiet, if_true, x1]; exact x2
       | vset512 _ _ => simp only [execAllQ, quiet, if_true, x1]; exact x2
@@ -2192,7 +2193,7 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
     (hnz : ∀ v, stmt ≠ .set (.name "zf") v) (hnc : ∀ v, stmt ≠ .set (.name "cf") v) :
     s1.zf = s.zf ∧ s1.cf = s.cf := by
   cases stmt with
-  | nothing => simp only [symStmt] at h; have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl⟩
+  | nothing | touch _ => simp only [symStmt] at h; have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl⟩
   | ret | retLink _ | call _ | callLink _ _ | jump _ _ => simp only [symStmt] at h; exact (refuse_ok h).elim
   | vset place v =>
     simp only [symStmt] at h
@@ -2216,16 +2217,25 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
         · have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl⟩
         · exact (refuse_ok h).elim
     | call f args =>
-      rcases args with _ | ⟨b, _ | ⟨n, _ | _⟩⟩
-      · exact (refuse_ok h).elim
-      · exact (refuse_ok h).elim
-      · dsimp only at h
-        cases h128 : (f == "mem128")
-        · simp only [h128, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
-        · simp only [h128, ↓reduceIte] at h
-          cases hv : symVec bind s v <;> cases hx : symReg ctx bind s b <;> cases hk : symNumber bind n <;> simp only [hv, hx, hk] at h
-          all_goals first | exact (refuse_ok h).elim | exact symStoreWords_flags h
-      · exact (refuse_ok h).elim
+      dsimp only at h
+      cases h128 : (f == "mem128")
+      · simp only [h128, Bool.false_eq_true, ↓reduceIte] at h
+        cases h128a : (f == "mem128a")
+        · simp only [h128a, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
+        · simp only [h128a, ↓reduceIte] at h
+          cases hv : symVec bind s v <;> simp only [hv] at h
+          · exact (refuse_ok h).elim
+          · split at h
+            · split at h
+              · exact symStoreWords_flags h
+              · exact (refuse_ok h).elim
+            · exact (refuse_ok h).elim
+      · simp only [h128, ↓reduceIte] at h
+        cases hv : symVec bind s v <;> simp only [hv] at h
+        · exact (refuse_ok h).elim
+        · split at h
+          · exact symStoreWords_flags h
+          · exact (refuse_ok h).elim
   | vset512 place v =>
     simp only [symStmt] at h
     cases place with
@@ -2251,9 +2261,13 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
           cases h512a : (f == "mem512a")
           · simp only [h512a, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
           · simp only [h512a, ↓reduceIte] at h
-            cases hv : symVec512 bind s v <;> simp only [hv] at h
-            · exact (refuse_ok h).elim
+            cases hv : symVec512 bind s v <;> cases hx : symReg ctx bind s b <;> cases hk : symNumber bind n <;> simp only [hv, hx, hk] at h
+            all_goals try exact (refuse_ok h).elim
+            split at h
             · exact symSpillStore_flags h
+            · split at h
+              · exact symStoreWords_flags h
+              · exact (refuse_ok h).elim
         · simp only [h512, ↓reduceIte] at h
           cases hv : symVec512 bind s v <;> cases hx : symReg ctx bind s b <;> cases hk : symNumber bind n <;> simp only [hv, hx, hk] at h
           all_goals first | exact (refuse_ok h).elim | exact symStoreWords_flags h
@@ -2275,7 +2289,51 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
           | exact (refuse_ok h).elim
           | (have := V.pure_ok h; injection this with h _; subst h; exact hf1)
       | call f args =>
-        rcases args with _ | ⟨a, _ | ⟨b, _ | _⟩⟩
+        have hmst : ∀ {s2a : Sym} {addr lx : Row} {its : Items},
+            symMemStore ctx s2a f addr lx its = .ok (s1, rest) →
+            s2a.zf = s.zf ∧ s2a.cf = s.cf → s1.zf = s.zf ∧ s1.cf = s.cf := by
+          intro s2a addr lx its hm f123
+          unfold symMemStore at hm
+          cases hloc : locate ctx addr with
+          | some loc =>
+            simp only [hloc] at hm
+            cases loc with
+            | frame c =>
+              dsimp only at hm
+              split at hm
+              · have := V.pure_ok hm; injection this with h _; subst h; exact f123
+              · split at hm
+                · have f4 := symStore4_flags hm
+                  exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
+                · exact (refuse_ok hm).elim
+            | out w o =>
+              dsimp only at hm
+              cases hg : ctx.contract.outs[w]? <;> simp only [hg] at hm
+              · exact (refuse_ok hm).elim
+              · split at hm
+                · obtain ⟨_, _, _, hm⟩ := V.bind_ok hm; obtain ⟨_, _, _, hm⟩ := V.bind_ok hm
+                  obtain ⟨_, _, _, hm⟩ := V.bind_ok hm; obtain ⟨_, _, _, hm⟩ := V.bind_ok hm
+                  split at hm
+                  · exact (refuse_ok hm).elim
+                  · cases hrm : keepWrote w o s2a.wrote <;> simp only [hrm] at hm
+                    · exact (refuse_ok hm).elim
+                    · obtain ⟨_, _, _, hm⟩ := V.bind_ok hm
+                      have := V.pure_ok hm; injection this with h _; subst h; exact f123
+                · split at hm
+                  · have f4 := symStore8_flags hm
+                    exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
+                  · split at hm
+                    · have f4 := symStore4_flags hm
+                      exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
+                    · exact (refuse_ok hm).elim
+            | region _ _ | data _ => exact (refuse_ok hm).elim
+          | none =>
+            simp only [hloc] at hm
+            split at hm
+            · have f4 := symTouchFrame_flags hm
+              exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
+            · exact (refuse_ok hm).elim
+        rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c_e, more⟩⟩⟩
         · exact (refuse_ok h).elim
         · exact (refuse_ok h).elim
         · dsimp only at h
@@ -2293,48 +2351,29 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
             | lin la =>
               cases vb with
               | equal _ _ | below _ _ => dsimp only at h; exact (refuse_ok h).elim
-              | lin lb =>
-                dsimp only at h
-                cases hloc : locate ctx (Lin.add (signed la) (signed lb)) with
-                | some loc =>
-                  simp only [hloc] at h
-                  cases loc with
-                  | frame c =>
-                    dsimp only at h
-                    split at h
-                    · have := V.pure_ok h; injection this with h _; subst h; exact f123
-                    · split at h
-                      · have f4 := symStore4_flags h
-                        exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
-                      · exact (refuse_ok h).elim
-                  | out w o =>
-                    dsimp only at h
-                    cases hg : ctx.contract.outs[w]? <;> simp only [hg] at h
-                    · exact (refuse_ok h).elim
-                    · split at h
-                      · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-                        obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-                        split at h
-                        · exact (refuse_ok h).elim
-                        · cases hrm : keepWrote w o s2a.wrote <;> simp only [hrm] at h
-                          · exact (refuse_ok h).elim
-                          · obtain ⟨_, _, _, h⟩ := V.bind_ok h
-                            have := V.pure_ok h; injection this with h _; subst h; exact f123
-                      · split at h
-                        · have f4 := symStore8_flags h
-                          exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
-                        · split at h
-                          · have f4 := symStore4_flags h
-                            exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
-                          · exact (refuse_ok h).elim
-                  | region _ _ | data _ => exact (refuse_ok h).elim
-                | none =>
-                  simp only [hloc] at h
-                  split at h
-                  · have f4 := symTouchFrame_flags h
-                    exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
-                  · exact (refuse_ok h).elim
-        · exact (refuse_ok h).elim
+              | lin lb => exact hmst h f123
+        · cases more with
+          | cons _ _ => simp only at h; exact (refuse_ok h).elim
+          | nil =>
+            cases c_e with
+            | name _ | lane _ _ | call _ _ => simp only at h; exact (refuse_ok h).elim
+            | number d =>
+              dsimp only at h
+              obtain ⟨⟨va, s1a⟩, _, h1, h⟩ := V.bind_ok h
+              obtain ⟨⟨vb, s2a⟩, _, h2, h⟩ := V.bind_ok h
+              have f1 := symValue_flags bind a h1
+              have f2 := symValue_flags bind b h2
+              have f123 : s2a.zf = s.zf ∧ s2a.cf = s.cf :=
+                ⟨f2.1.trans (f1.1.trans hf1.1), f2.2.trans (f1.2.trans hf1.2)⟩
+              cases ev with
+              | equal _ _ | below _ _ => dsimp only at h; exact (refuse_ok h).elim
+              | lin lx =>
+                cases va with
+                | equal _ _ | below _ _ => dsimp only at h; exact (refuse_ok h).elim
+                | lin la =>
+                  cases vb with
+                  | equal _ _ | below _ _ => dsimp only at h; exact (refuse_ok h).elim
+                  | lin lb => exact hmst h f123
     · simp only [hu, ↓reduceIte] at h
       cases place with
       | name n =>
@@ -2350,6 +2389,11 @@ theorem stmtMarks_nonflag_q {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stmt}
     q'.zq = s.q.zq ∧ q'.cq = s.q.cq := by
   cases stmt with
   | nothing => simp only [stmtMarks, Option.some.injEq] at hm; subst hm; exact ⟨rfl, rfl⟩
+  | touch _ =>
+    simp only [stmtMarks] at hm
+    split at hm
+    · injection hm with h; subst h; exact ⟨rfl, rfl⟩
+    · cases hm
   | ret | retLink _ | call _ | callLink _ _ | jump _ _ => simp [stmtMarks] at hm
   | vset place v =>
     simp only [stmtMarks] at hm
@@ -2681,7 +2725,7 @@ theorem stmts_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting 
       | ret => exact (hnotr.1 rfl).elim
       | retLink r => exact (hnotr.2.1 r rfl).elim
       | callLink x0 r => exact (hnotr.2.2 x0 r rfl).elim
-      | nothing | set _ _ | vset _ _ | vset512 _ _ | jump _ _ | call _ =>
+      | nothing | touch _ | set _ _ | vset _ _ | vset512 _ _ | jump _ _ | call _ =>
         simp only [execAllQ, q, ↓reduceIte, x]; exact xo
     exact ⟨ρa2, ρb2, sta2, stb2, ca1.then ca2, cb1.then cb2,
       mk _ ua sta sta1 qa xa xa2, mk _ ub stb stb1 qb xb xb2,

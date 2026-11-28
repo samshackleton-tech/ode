@@ -80,6 +80,12 @@
         "rtp": 0.33,
         "unit": "load"
       },
+      "prefetch": {
+        "uops": 1.0,
+        "lat": 0.0,
+        "rtp": 0.33,
+        "unit": "load"
+      },
       "alu_mem": {
         "uops": 1.0,
         "lat": 5.0,
@@ -261,6 +267,12 @@
       "load": {
         "uops": 1.0,
         "lat": 4.0,
+        "rtp": 0.33,
+        "unit": "load"
+      },
+      "prefetch": {
+        "uops": 1.0,
+        "lat": 0.0,
         "rtp": 0.33,
         "unit": "load"
       },
@@ -448,6 +460,12 @@
         "rtp": 0.5,
         "unit": "load"
       },
+      "prefetch": {
+        "uops": 1.0,
+        "lat": 0.0,
+        "rtp": 0.5,
+        "unit": "load"
+      },
       "alu_mem": {
         "uops": 2.0,
         "lat": 6.0,
@@ -620,6 +638,12 @@
         "rtp": 0.33,
         "unit": "load"
       },
+      "prefetch": {
+        "uops": 1.0,
+        "lat": 0.0,
+        "rtp": 0.33,
+        "unit": "load"
+      },
       "store": {
         "uops": 1.0,
         "lat": 1.0,
@@ -729,6 +753,12 @@
       "load": {
         "uops": 1.0,
         "lat": 4.0,
+        "rtp": 0.5,
+        "unit": "load"
+      },
+      "prefetch": {
+        "uops": 1.0,
+        "lat": 0.0,
         "rtp": 0.5,
         "unit": "load"
       },
@@ -853,6 +883,12 @@
       "load": {
         "uops": 1.0,
         "lat": 4.0,
+        "rtp": 0.33,
+        "unit": "load"
+      },
+      "prefetch": {
+        "uops": 1.0,
+        "lat": 0.0,
         "rtp": 0.33,
         "unit": "load"
       },

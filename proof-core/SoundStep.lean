@@ -3356,6 +3356,12 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     injection this with h1 _
     subst h1
     exact ⟨ρ, st, Carried.here H wf, rfl, rfl⟩
+  | touch _ =>
+    simp only [symStmt] at h
+    have := V.pure_ok h
+    injection this with h1 _
+    subst h1
+    exact ⟨ρ, st, Carried.here H wf, rfl, rfl⟩
   | ret => simp only [symStmt] at h; exact (refuse_ok h).elim
   | call t => simp only [symStmt] at h; exact (refuse_ok h).elim
   | retLink r => simp only [symStmt] at h; exact (refuse_ok h).elim
@@ -3445,6 +3451,135 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                 exact ⟨ρ1, setReg st r x, ⟨c1.agree, c1.mono, c1.holds.put r x xr sx.1 sx.2.1, c1.wf.put r xr sx.2.2⟩,
                   by simp [execStmt, hu, hz, hc, vx, hr], rfl⟩
       | call f args =>
+        have hmem_store : ∀ {args : List Expr} {s3 : Sym} {ρ3 : Nat → Int} {addr xr : Row} {a_nat : Nat} {vs : List Nat} {items3 : Items},
+            Carried ctx s0 ρ s ρ3 s3 st →
+            values (ctx.contract.perm ctx.pieces s0) bind st args = some vs →
+            sumList vs % M64 = a_nat →
+            (a_nat : Int) % (2 ^ 64 : Int) = Ode.ev ρ3 addr % (2 ^ 64 : Int) →
+            bounded s3.nvars addr →
+            EV.sem ρ3 s3.nvars x (.lin xr) →
+            symMemStore ctx s3 f addr xr items3 = .ok (s', rest) →
+            ∃ ρ' st', Carried ctx s0 ρ s ρ' s' st' ∧
+              execStmt (ctx.contract.perm ctx.pieces s0) bind base u st (.set (.call f args) v) = some st' ∧ st'.rip = st.rip := by
+          intro args s3 ρ3 addr xr a_nat vs items3 c13 hvs hsum hmod hba sx3 hmst
+          have ha_lt : a_nat < M64 := hsum ▸ Nat.mod_lt _ (by decide)
+          unfold symMemStore at hmst
+          cases hl : locate ctx addr with
+          | none =>
+            simp only [hl] at hmst
+            split at hmst
+            next hs =>
+              obtain ⟨perm, c4⟩ := symTouchFrame_sound E c13.holds c13.wf hmst a_nat x (by
+                intro A ea lt
+                unfold M64 at ha_lt lt
+                omega)
+              refine ⟨ρ3, _, c13.then c4, ?_, rfl⟩
+              simp [execStmt, hu, vx, hs.1, hvs, hsum, perm]
+            next => exact (refuse_ok hmst).elim
+          | some w =>
+            cases w with
+            | region _ _ => simp only [hl] at hmst; exact (refuse_ok hmst).elim
+            | data _ => simp only [hl] at hmst; exact (refuse_ok hmst).elim
+            | out w o =>
+              simp only [hl] at hmst
+              obtain ⟨name, base0, n, hw0, ho⟩ := locate_out hl
+              simp only [hw0] at hmst
+              split at hmst
+              next hsize =>
+                obtain ⟨_, r4, g1, hmst⟩ := V.bind_ok hmst
+                obtain ⟨_, r5, g2, hmst⟩ := V.bind_ok hmst
+                obtain ⟨_, r6, g3, hmst⟩ := V.bind_ok hmst
+                obtain ⟨_, r7, g4, hmst⟩ := V.bind_ok hmst
+                have hnw : (s3.wroteW.any fun e => e.1 == w) = false := by
+                  cases hnw : (s3.wroteW.any fun e => e.1 == w) with
+                  | false => rfl
+                  | true => simp only [hnw, ↓reduceIte] at hmst; exact (refuse_ok hmst).elim
+                simp only [hnw, Bool.false_eq_true, ↓reduceIte] at hmst
+                cases hkw : keepWrote w o s3.wrote with
+                | none => simp only [hkw] at hmst; exact (refuse_ok hmst).elim
+                | some restW =>
+                  simp only [hkw] at hmst
+                  obtain ⟨_, r8, gb, hmst⟩ := V.bind_ok hmst
+                  have below := belowRange_sound gb c13.holds.facts
+                  have := V.pure_ok hmst
+                  injection this with h1 _
+                  subst h1
+                  have g1 := entail_sound g1 ρ3 c13.holds.facts
+                  have g2 := entail_sound g2 ρ3 c13.holds.facts
+                  have g3 := entail_sound g3 ρ3 c13.holds.facts
+                  have g4 := entail_sound g4 ρ3 c13.holds.facts
+                  simp only [ev_sub, ev_const] at g2 g4
+                  have hm := List.mem_of_getElem? hw0
+                  have hbase : ρ3 base0 = s0.reg base0 := c13.holds.entry base0 (outs_lt hm)
+                  have hfit := (E.out hm).1
+                  have eo : Ode.ev ρ3 o = Ode.ev ρ3 addr - s0.reg base0 := by
+                    rw [ho, ev_sub, ev_var, hbase]
+                  unfold M64 at ha_lt hfit
+                  have hadr : a_nat = s0.reg base0 + (Ode.ev ρ3 o).toNat := by omega
+                  have hx8 : x < 256 := by have := sx3.2.1; omega
+                  have hw1 : allowed (ctx.contract.perm ctx.pieces s0).write a_nat 1 = true := by
+                    apply allowed_of
+                    intro y hy1' hy2'
+                    simp only [Contract.perm, Bool.or_eq_true]
+                    right
+                    unfold Contract.inOut
+                    exact List.any_eq_true.mpr ⟨(name, base0, n), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+                  have hbo : bounded s3.nvars o := by
+                    rw [ho]
+                    exact bounded_sub hba (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) c13.wf.regs))
+                  refine ⟨ρ3, { st with mem := store st.mem a_nat x 1 },
+                    ⟨c13.agree, c13.mono,
+                     c13.holds.writeOut E hw0 o xr g1 (by omega) x hx8 sx3.2.1 hkw hnw _ hadr below,
+                     c13.wf.writeOut hbo sx3.2.2 hkw⟩, ?_, rfl⟩
+                  simp [execStmt, hu, vx, hsize, hvs, hsum, hw1]
+              next =>
+                split at hmst
+                next hsize8 =>
+                  have hm := List.mem_of_getElem? hw0
+                  have hbase : ρ3 base0 = s0.reg base0 := c13.holds.entry base0 (outs_lt hm)
+                  have hfit := (E.out hm).1
+                  have eo : Ode.ev ρ3 o = Ode.ev ρ3 addr - s0.reg base0 := by
+                    rw [ho, ev_sub, ev_var, hbase]
+                  unfold M64 at ha_lt hfit
+                  obtain ⟨perm, ρ4, c4⟩ := h8 a_nat x hmst c13.holds c13.wf hw0
+                    (fun c ec c0 cn => by omega) sx3
+                  refine ⟨ρ4, _, c13.then c4, ?_, rfl⟩
+                  simp [execStmt, hu, vx, hsize8, hvs, hsum, perm]
+                next =>
+                  split at hmst
+                  next hsize4 =>
+                    obtain ⟨perm, ρ4, c4⟩ := h4 a_nat x hmst c13.holds c13.wf ha_lt hmod sx3
+                    refine ⟨ρ4, _, c13.then c4, ?_, rfl⟩
+                    simp [execStmt, hu, vx, hsize4, hvs, hsum, perm]
+                  next => exact (refuse_ok hmst).elim
+            | frame c =>
+              simp only [hl] at hmst
+              split at hmst
+              next hc =>
+                obtain ⟨hsize, hin⟩ := hc
+                have := V.pure_ok hmst
+                injection this with h1 _
+                subst h1
+                obtain ⟨sp, _, _, h8', hst⟩ := inFrame_spec hin
+                have hstack := E.stack
+                have habove := E.above
+                have hrsp : ρ3 RSP = s0.reg RSP := c13.holds.entry RSP ctx.rsp_lt
+                have e := ev_isConst (ρ := ρ3) (locate_frame hl)
+                simp only [ev_sub, ev_var, hrsp] at e
+                unfold M64 at ha_lt habove
+                have hadr : (a_nat : Int) = (s0.reg RSP : Int) + c := by omega
+                obtain ⟨_, hw', _⟩ := frame_address E hst h8' _ hadr
+                refine ⟨ρ3, { st with mem := store st.mem a_nat x 8 },
+                  ⟨c13.agree, c13.mono,
+                   c13.holds.write E c hst h8' _ hadr x xr sx3.1 sx3.2.1, c13.wf.write c xr sx3.2.2⟩, ?_, rfl⟩
+                simp [execStmt, hu, vx, hsize, hvs, hsum, hw']
+              next =>
+                split at hmst
+                next hsize4 =>
+                  obtain ⟨perm, ρ4, c4⟩ := h4 a_nat x hmst c13.holds c13.wf ha_lt hmod sx3
+                  refine ⟨ρ4, _, c13.then c4, ?_, rfl⟩
+                  simp [execStmt, hu, vx, hsize4, hvs, hsum, perm]
+                next => exact (refuse_ok hmst).elim
         cases args with
         | nil => exact (refuse_ok h).elim
         | cons a more =>
@@ -3452,7 +3587,6 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
           | nil => exact (refuse_ok h).elim
           | cons b more2 =>
             cases more2 with
-            | cons _ _ => exact (refuse_ok h).elim
             | nil =>
               simp only at h
               obtain ⟨⟨ea, s2⟩, r2, e2, h⟩ := V.bind_ok h
@@ -3462,174 +3596,52 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
               have sx3 := EV.sem_agree (EV.sem_agree sx c2.agree c2.mono) c3.agree c3.mono
               have sa3 := EV.sem_agree sa c3.agree c3.mono
               cases ev with
-              | equal _ _ => exact (refuse_ok h).elim
-              | below _ _ => exact (refuse_ok h).elim
+              | equal _ _ | below _ _ => exact (refuse_ok h).elim
               | lin xr =>
                 cases ea with
-                | equal _ _ => exact (refuse_ok h).elim
-                | below _ _ => exact (refuse_ok h).elim
+                | equal _ _ | below _ _ => exact (refuse_ok h).elim
                 | lin ar =>
                   cases eb with
-                  | equal _ _ => exact (refuse_ok h).elim
-                  | below _ _ => exact (refuse_ok h).elim
+                  | equal _ _ | below _ _ => exact (refuse_ok h).elim
                   | lin br =>
                     simp only at h
-                    cases hl : locate ctx (Lin.add (signed ar) (signed br)) with
-                    | none =>
-                      simp only [hl] at h
-                      split at h
-                      next hs =>
-                        have sgx := signed_ev ρ3 ar
-                        have sgy := signed_ev ρ3 br
-                        have hx := sa3.1
-                        have hy := sb.1
-                        have ex := sa3.2.1
-                        have ey := sb.2.1
-                        obtain ⟨perm, c4⟩ := symTouchFrame_sound E c3.holds c3.wf h ((xa + xb) % M64) x (by
-                          intro A ea lt
-                          rw [ev_add] at ea
-                          unfold M64 at hx hy lt ⊢
-                          omega)
-                        refine ⟨ρ3, _, c1.then (c2.then (c3.then c4)), ?_, rfl⟩
-                        simp [execStmt, hu, vx, hs.1, values_two va vb, sumList, perm]
-                      next => exact (refuse_ok h).elim
-                    | some w =>
-                      cases w with
-                      | region _ _ => simp only [hl] at h; exact (refuse_ok h).elim
-                      | data _ => simp only [hl] at h; exact (refuse_ok h).elim      -- (the file's data is not written)
-                      | out w o =>
-                        simp only [hl] at h
-                        obtain ⟨name, base, n, hw, ho⟩ := locate_out hl
-                        simp only [hw] at h
-                        split at h
-                        next hsize =>
-                          obtain ⟨_, r4, g1, h⟩ := V.bind_ok h
-                          obtain ⟨_, r5, g2, h⟩ := V.bind_ok h
-                          obtain ⟨_, r6, g3, h⟩ := V.bind_ok h
-                          obtain ⟨_, r7, g4, h⟩ := V.bind_ok h
-                          have hnw : (s3.wroteW.any fun e => e.1 == w) = false := by
-                            cases hnw : (s3.wroteW.any fun e => e.1 == w) with
-                            | false => rfl
-                            | true => simp only [hnw, ↓reduceIte] at h; exact (refuse_ok h).elim
-                          simp only [hnw, Bool.false_eq_true, ↓reduceIte] at h
-                          cases hkw : keepWrote w o s3.wrote with
-                          | none => simp only [hkw] at h; exact (refuse_ok h).elim
-                          | some rest =>
-                            simp only [hkw] at h
-                            obtain ⟨_, r8, gb, h⟩ := V.bind_ok h
-                            have below := belowRange_sound gb c3.holds.facts
-                            have := V.pure_ok h
-                            injection this with h1 _
-                            subst h1
-                            have g1 := entail_sound g1 ρ3 c3.holds.facts
-                            have g2 := entail_sound g2 ρ3 c3.holds.facts
-                            have g3 := entail_sound g3 ρ3 c3.holds.facts
-                            have g4 := entail_sound g4 ρ3 c3.holds.facts
-                            simp only [ev_sub, ev_const] at g2 g4
-                            have hm := List.mem_of_getElem? hw
-                            have hbase : ρ3 base = s0.reg base := c3.holds.entry base (outs_lt hm)
-                            have hfit := (E.out hm).1
-                            have eo : ev ρ3 o = ev ρ3 (signed ar) + ev ρ3 (signed br) - s0.reg base := by
-                              rw [ho, ev_sub, ev_add, ev_var, hbase]
-                            have sgx := signed_ev ρ3 ar
-                            have sgy := signed_ev ρ3 br
-                            have hx1 := sa3.1
-                            have hy1 := sb.1
-                            have hx2 := sa3.2.1
-                            have hy2 := sb.2.1
-                            unfold M64 at hx1 hy1 hfit
-                            have hadr : (xa + xb) % M64 = s0.reg base + (ev ρ3 o).toNat := by unfold M64; omega
-                            have hx8 : x < 256 := by have := sx3.2.1; omega
-                            have hw1 : allowed (ctx.contract.perm ctx.pieces s0).write ((xa + xb) % M64) 1 = true := by
-                              apply allowed_of
-                              intro y hy1' hy2'
-                              simp only [Contract.perm, Bool.or_eq_true]
-                              right
-                              unfold Contract.inOut
-                              exact List.any_eq_true.mpr ⟨(name, base, n), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-                            have hbo : bounded s3.nvars o := by
-                              rw [ho]
-                              exact bounded_sub (bounded_add (bounded_signed sa3.2.2) (bounded_signed sb.2.2)) (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) c3.wf.regs))
-                            refine ⟨ρ3, { st with mem := store st.mem ((xa + xb) % M64) x 1 },
-                              ⟨Agree.trans c1.mono c1.agree (Agree.trans c2.mono c2.agree c3.agree),
-                               Nat.le_trans c1.mono (Nat.le_trans c2.mono c3.mono),
-                               c3.holds.writeOut E hw o xr g1 (by omega) x hx8 sx3.2.1 hkw hnw _ hadr below,
-                               c3.wf.writeOut hbo sx3.2.2 hkw⟩, ?_, rfl⟩
-                            simp [execStmt, hu, vx, hsize, values_two va vb, sumList, hw1]
-                        next =>
-                          split at h
-                          next hsize8 =>
-                            have hm := List.mem_of_getElem? hw
-                            have hbase : ρ3 base = s0.reg base := c3.holds.entry base (outs_lt hm)
-                            have hfit := (E.out hm).1
-                            have eo : ev ρ3 o = ev ρ3 (signed ar) + ev ρ3 (signed br) - s0.reg base := by
-                              rw [ho, ev_sub, ev_add, ev_var, hbase]
-                            have sgx := signed_ev ρ3 ar
-                            have sgy := signed_ev ρ3 br
-                            have hx1 := sa3.1
-                            have hy1 := sb.1
-                            have hx2 := sa3.2.1
-                            have hy2 := sb.2.1
-                            unfold M64 at hx1 hy1 hfit
-                            obtain ⟨perm, ρ4, c4⟩ := h8 ((xa + xb) % M64) x h c3.holds c3.wf hw
-                              (fun c ec c0 cn => by unfold M64; omega) sx3
-                            refine ⟨ρ4, _, c1.then (c2.then (c3.then c4)), ?_, rfl⟩
-                            simp [execStmt, hu, vx, hsize8, values_two va vb, sumList, perm]
-                          next =>
-                            split at h
-                            next hsize4 =>
-                              have sgx := signed_ev ρ3 ar
-                              have sgy := signed_ev ρ3 br
-                              have hx1 := sa3.1
-                              have hy1 := sb.1
-                              unfold M64 at hx1 hy1
-                              have hmod : (((xa + xb) % M64 : Nat) : Int) % 2 ^ 64 = ev ρ3 (Lin.add (signed ar) (signed br)) % 2 ^ 64 := by
-                                rw [ev_add]; unfold M64; have := sa3.2.1; have := sb.2.1; omega
-                              obtain ⟨perm, ρ4, c4⟩ := h4 ((xa + xb) % M64) x h c3.holds c3.wf (Nat.mod_lt _ (by decide)) hmod sx3
-                              refine ⟨ρ4, _, c1.then (c2.then (c3.then c4)), ?_, rfl⟩
-                              simp [execStmt, hu, vx, hsize4, values_two va vb, sumList, perm]
-                            next => exact (refuse_ok h).elim
-                      | frame c =>
-                        simp only [hl] at h
-                        split at h
-                        next hc =>
-                          obtain ⟨hsize, hin⟩ := hc
-                          have := V.pure_ok h
-                          injection this with h1 _
-                          subst h1
-                          obtain ⟨sp, _, _, h8, hst⟩ := inFrame_spec hin
-                          have hstack := E.stack
-                          have habove := E.above
-                          have hrsp : ρ3 RSP = s0.reg RSP := c3.holds.entry RSP ctx.rsp_lt
-                          have e := ev_isConst (ρ := ρ3) (locate_frame hl)
-                          simp only [ev_sub, ev_add, ev_var, hrsp] at e
-                          have sgx := signed_ev ρ3 ar
-                          have sgy := signed_ev ρ3 br
-                          have hx1 := sa3.1
-                          have hy1 := sb.1
-                          have hx2 := sa3.2.1
-                          have hy2 := sb.2.1
-                          unfold M64 at hx1 hy1 habove
-                          have hadr : (((xa + xb) % M64 : Nat) : Int) = (s0.reg RSP : Int) + c := by unfold M64; omega
-                          obtain ⟨_, hw, _⟩ := frame_address E hst h8 _ hadr
-                          refine ⟨ρ3, { st with mem := store st.mem ((xa + xb) % M64) x 8 },
-                            ⟨Agree.trans c1.mono c1.agree (Agree.trans c2.mono c2.agree c3.agree),
-                             Nat.le_trans c1.mono (Nat.le_trans c2.mono c3.mono),
-                             c3.holds.write E c hst h8 _ hadr x xr sx3.1 sx3.2.1, c3.wf.write c xr sx3.2.2⟩, ?_, rfl⟩
-                          simp [execStmt, hu, vx, hsize, values_two va vb, sumList, hw]
-                        next =>
-                          split at h
-                          next hsize4 =>
-                            have sgx := signed_ev ρ3 ar
-                            have sgy := signed_ev ρ3 br
-                            have hx1 := sa3.1
-                            have hy1 := sb.1
-                            unfold M64 at hx1 hy1
-                            have hmod : (((xa + xb) % M64 : Nat) : Int) % 2 ^ 64 = ev ρ3 (Lin.add (signed ar) (signed br)) % 2 ^ 64 := by
-                              rw [ev_add]; unfold M64; have := sa3.2.1; have := sb.2.1; omega
-                            obtain ⟨perm, ρ4, c4⟩ := h4 ((xa + xb) % M64) x h c3.holds c3.wf (Nat.mod_lt _ (by decide)) hmod sx3
-                            refine ⟨ρ4, _, c1.then (c2.then (c3.then c4)), ?_, rfl⟩
-                            simp [execStmt, hu, vx, hsize4, values_two va vb, sumList, perm]
-                          next => exact (refuse_ok h).elim
+                    have sgx := signed_ev ρ3 ar; have sgy := signed_ev ρ3 br
+                    have hx1 := sa3.1; have hy1 := sb.1; have hx2 := sa3.2.1; have hy2 := sb.2.1
+                    unfold M64 at hx1 hy1
+                    exact hmem_store (c1.then (c2.then c3)) (values_two va vb) rfl
+                      (by rw [ev_add]; simp only [sumList, Nat.add_zero]; unfold M64; omega)
+                      (bounded_add (bounded_signed sa3.2.2) (bounded_signed sb.2.2)) sx3 h
+            | cons c_e more3 =>
+              cases more3 with
+              | cons _ _ => simp only at h; exact (refuse_ok h).elim
+              | nil =>
+                cases c_e with
+                | name _ | lane _ _ | call _ _ => simp only at h; exact (refuse_ok h).elim
+                | number d =>
+                  simp only at h
+                  obtain ⟨⟨ea, s2⟩, r2, e2, h⟩ := V.bind_ok h
+                  obtain ⟨⟨eb, s3⟩, r3, e3, h⟩ := V.bind_ok h
+                  obtain ⟨ρ2, xa, c2, va, sa⟩ := symValue_sound E hlw bind a e2 c1.holds c1.wf
+                  obtain ⟨ρ3, xb, c3, vb, sb⟩ := symValue_sound E hlw bind b e3 c2.holds c2.wf
+                  have sx3 := EV.sem_agree (EV.sem_agree sx c2.agree c2.mono) c3.agree c3.mono
+                  have sa3 := EV.sem_agree sa c3.agree c3.mono
+                  cases ev with
+                  | equal _ _ | below _ _ => exact (refuse_ok h).elim
+                  | lin xr =>
+                    cases ea with
+                    | equal _ _ | below _ _ => exact (refuse_ok h).elim
+                    | lin ar =>
+                      cases eb with
+                      | equal _ _ | below _ _ => exact (refuse_ok h).elim
+                      | lin br =>
+                        simp only at h
+                        have sgx := signed_ev ρ3 ar; have sgy := signed_ev ρ3 br
+                        have hx1 := sa3.1; have hy1 := sb.1; have hx2 := sa3.2.1; have hy2 := sb.2.1
+                        unfold M64 at hx1 hy1
+                        have hvs3 : values (ctx.contract.perm ctx.pieces s0) bind st [a, b, .number d] = some [xa, xb, d] := by
+                          simp [values, va, vb, value]
+                        exact hmem_store (c1.then (c2.then c3)) hvs3 rfl
+                          (by rw [ev_add, ev_add, ev_const]; simp only [sumList, Nat.add_zero]; unfold M64; omega)
+                          (bounded_add (bounded_add (bounded_signed sa3.2.2) (bounded_signed sb.2.2)) (bounded_const _ _)) sx3 h
 
 end Ode

@@ -7233,7 +7233,7 @@ private theorem lanesOf_sha256msg1 (perm : Ode.Perm) (bind : Ode.Bind) (s : Ode.
     Ode.lanesOf perm bind s (.call "sha256msg1" [.name "X", .name "Y"]) =
       some (Ode.sha256Msg1 [s.vec x 0, s.vec x 1, s.vec x 2, s.vec x 3]
                            [s.vec y 0, s.vec y 1, s.vec y 2, s.vec y 3]) := by
-  have h0 : ("sha256msg1" == "mem128") = false := by decide
+  have h0 : ("sha256msg1" == "mem128" || "sha256msg1" == "mem128a") = false := by decide
   have h0w : ("sha256msg1" == "words") = false := by decide
   have h1 : ("sha256msg1" == "lanes_of64") = false := by decide
   have h2 : ("sha256msg1" == "lanes") = false := by decide
@@ -7625,5 +7625,616 @@ theorem agree_sha256h2 (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (
   | ⟨1, _⟩ => rfl
   | ⟨2, _⟩ => rfl
   | ⟨3, _⟩ => rfl
+
+/-! ## Rows 68–71: `prfm_l1`, `prfm_strm`, `stnp64`, `stnp128` -/
+
+def encodePrfmL1 (b : Fin 31) (n : Fin 4096) : BitVec 32 :=
+  0xf9800000#32 ||| (BitVec.ofNat 32 n.val <<< 10) ||| (BitVec.ofNat 32 b.val <<< 5)
+
+def encodePrfmStrm (b : Fin 31) (n : Fin 4096) : BitVec 32 :=
+  0xf9800001#32 ||| (BitVec.ofNat 32 n.val <<< 10) ||| (BitVec.ofNat 32 b.val <<< 5)
+
+def effectPrfm : List Ode.Stmt := [.touch [.name "B", .name "N"]]
+
+def encodeStnp64 (s p b : Fin 31) (imm7 : BitVec 7) : BitVec 32 :=
+  0xa8000000#32 ||| (BitVec.ofNat 32 imm7.toNat <<< 15) |||
+    (BitVec.ofNat 32 p.val <<< 10) ||| (BitVec.ofNat 32 b.val <<< 5) ||| BitVec.ofNat 32 s.val
+
+def effectStnp64 : List Ode.Stmt :=
+  [.set (.call "mem64" [.name "B", .name "N"]) (.name "S"),
+   .set (.call "mem64" [.name "B", .name "N", .number 8]) (.name "P")]
+
+def encodeStnp128 (x y : Fin 32) (b : Fin 31) (imm7 : BitVec 7) : BitVec 32 :=
+  0xac000000#32 ||| (BitVec.ofNat 32 imm7.toNat <<< 15) |||
+    (BitVec.ofNat 32 y.val <<< 10) ||| (BitVec.ofNat 32 b.val <<< 5) ||| BitVec.ofNat 32 x.val
+
+def effectStnp128 : List Ode.Stmt :=
+  [.vset (.call "mem128" [.name "B", .name "N"]) (.name "X"),
+   .vset (.call "mem128" [.name "B", .name "N", .number 16]) (.name "Y")]
+
+def guardsBeforeStnp : List (BitVec 32 × BitVec 32) :=
+  guardsBeforeSimdThreeSame.take 26
+
+def guardsBeforePrfm : List (BitVec 32 × BitVec 32) :=
+  guardsBeforeSimdThreeSame.take 28
+
+def guardsBeforeStnpSimd : List (BitVec 32 × BitVec 32) :=
+  guardsBeforeSimdThreeSame.take 46
+
+private theorem decode_at_prfm {w base fixed : BitVec 32}
+    (hw : w &&& fixed = base &&& fixed)
+    (hnop : ((base &&& fixed) == (0xd503201f#32 &&& fixed)) = false)
+    (hskip : skipsAll base fixed guardsBeforePrfm = true)
+    (hmatch : (0xffc00000#32 &&& fixed = 0xffc00000#32) ∧ (base &&& 0xffc00000#32 = 0xf9800000#32)) :
+    Arm64.decode w =
+      some (.prfm (w.extractLsb' 0 5)
+        (.Offset (Arm64.Reg.fromSPBits (w.extractLsb' 5 5)) (((w.extractLsb' 10 12).zeroExtend 64) <<< 3))) := by
+  have sk : ∀ m c, (m, c) ∈ guardsBeforePrfm → ((w &&& m) == c) = false :=
+    fun m c hm => skipsAll_mem hw hskip hm
+  have hhit : w &&& 0xffc00000#32 = 0xf9800000#32 := by rw [mask_of_fixed hw hmatch.1, hmatch.2]
+  unfold Arm64.decode
+  simp only [word_ne_of_fixed hw hnop,
+             sk 0xffe0001f#32 0xd4000001#32 (by decide), sk 0xffe0001f#32 0xd4200000#32 (by decide),
+             sk 0xfffff01f#32 0xd503201f#32 (by decide), sk 0xffff0000#32 0x00000000#32 (by decide),
+             sk 0xffffffe0#32 0xd50b7420#32 (by decide), sk 0x1f000000#32 0x10000000#32 (by decide),
+             sk 0x1f800000#32 0x11000000#32 (by decide), sk 0x1f800000#32 0x12000000#32 (by decide),
+             sk 0x1f800000#32 0x12800000#32 (by decide), sk 0x1f800000#32 0x13000000#32 (by decide),
+             sk 0x7f800000#32 0x13800000#32 (by decide), sk 0x7c000000#32 0x14000000#32 (by decide),
+             sk 0x7e000000#32 0x34000000#32 (by decide), sk 0x7e000000#32 0x36000000#32 (by decide),
+             sk 0xff000010#32 0x54000000#32 (by decide), sk 0xff9ffc1f#32 0xd61f0000#32 (by decide),
+             sk 0x1f000000#32 0x0a000000#32 (by decide), sk 0x1f200000#32 0x0b000000#32 (by decide),
+             sk 0x1fe00000#32 0x0b200000#32 (by decide), sk 0x1fe0fc00#32 0x1a000000#32 (by decide),
+             sk 0x3fe00410#32 0x3a400000#32 (by decide), sk 0x3fe00800#32 0x1a800000#32 (by decide),
+             sk 0x7fff0000#32 0x5ac00000#32 (by decide), sk 0x7fe0e000#32 0x1ac04000#32 (by decide),
+             sk 0x7fe00000#32 0x1ac00000#32 (by decide), sk 0x7f000000#32 0x1b000000#32 (by decide),
+             sk 0x7f800000#32 0x28000000#32 (by decide), sk 0x3e000000#32 0x28000000#32 (by decide),
+             Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  rw [hhit]
+  simp only [beq_self_eq_true, ↓reduceIte]
+
+private theorem decode_at_stnp {w base fixed : BitVec 32}
+    (hw : w &&& fixed = base &&& fixed)
+    (hnop : ((base &&& fixed) == (0xd503201f#32 &&& fixed)) = false)
+    (hskip : skipsAll base fixed guardsBeforeStnp = true)
+    (hmatch : (0x7f800000#32 &&& fixed = 0x7f800000#32) ∧ (base &&& 0x7f800000#32 = 0x28000000#32)) :
+    Arm64.decode w =
+      let is64 := w.getLsbD 31
+      let scale : Nat := if is64 then 3 else 2
+      let sz : Arm64.MemWidth := if is64 then .X64 else .W32
+      let offset : BitVec 64 := ((w.extractLsb' 15 7).signExtend 64) <<< scale
+      let rn := Arm64.Reg.fromSPBits (w.extractLsb' 5 5)
+      let rt := Arm64.Reg.fromZRBits (w.extractLsb' 0 5)
+      let rt2 := Arm64.Reg.fromZRBits (w.extractLsb' 10 5)
+      if w.getLsbD 22 then
+        if w.extractLsb' 0 5 == w.extractLsb' 10 5 then none else some (.ldnp sz rn rt rt2 offset)
+      else some (.stnp sz rn rt rt2 offset) := by
+  have sk : ∀ m c, (m, c) ∈ guardsBeforeStnp → ((w &&& m) == c) = false :=
+    fun m c hm => skipsAll_mem hw hskip hm
+  have hhit : w &&& 0x7f800000#32 = 0x28000000#32 := by rw [mask_of_fixed hw hmatch.1, hmatch.2]
+  unfold Arm64.decode
+  simp only [word_ne_of_fixed hw hnop,
+             sk 0xffe0001f#32 0xd4000001#32 (by decide), sk 0xffe0001f#32 0xd4200000#32 (by decide),
+             sk 0xfffff01f#32 0xd503201f#32 (by decide), sk 0xffff0000#32 0x00000000#32 (by decide),
+             sk 0xffffffe0#32 0xd50b7420#32 (by decide), sk 0x1f000000#32 0x10000000#32 (by decide),
+             sk 0x1f800000#32 0x11000000#32 (by decide), sk 0x1f800000#32 0x12000000#32 (by decide),
+             sk 0x1f800000#32 0x12800000#32 (by decide), sk 0x1f800000#32 0x13000000#32 (by decide),
+             sk 0x7f800000#32 0x13800000#32 (by decide), sk 0x7c000000#32 0x14000000#32 (by decide),
+             sk 0x7e000000#32 0x34000000#32 (by decide), sk 0x7e000000#32 0x36000000#32 (by decide),
+             sk 0xff000010#32 0x54000000#32 (by decide), sk 0xff9ffc1f#32 0xd61f0000#32 (by decide),
+             sk 0x1f000000#32 0x0a000000#32 (by decide), sk 0x1f200000#32 0x0b000000#32 (by decide),
+             sk 0x1fe00000#32 0x0b200000#32 (by decide), sk 0x1fe0fc00#32 0x1a000000#32 (by decide),
+             sk 0x3fe00410#32 0x3a400000#32 (by decide), sk 0x3fe00800#32 0x1a800000#32 (by decide),
+             sk 0x7fff0000#32 0x5ac00000#32 (by decide), sk 0x7fe0e000#32 0x1ac04000#32 (by decide),
+             sk 0x7fe00000#32 0x1ac00000#32 (by decide), sk 0x7f000000#32 0x1b000000#32 (by decide),
+             Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  rw [hhit]
+  simp only [beq_self_eq_true, ↓reduceIte]
+
+private theorem decode_at_stnpSimd {w base fixed : BitVec 32}
+    (hw : w &&& fixed = base &&& fixed)
+    (hnop : ((base &&& fixed) == (0xd503201f#32 &&& fixed)) = false)
+    (hskip : skipsAll base fixed guardsBeforeStnpSimd = true)
+    (hmatch : (0x3f800000#32 &&& fixed = 0x3f800000#32) ∧ (base &&& 0x3f800000#32 = 0x2c000000#32)) :
+    Arm64.decode w =
+      let sz? : Option (Arm64.SimdMemSize × Nat) :=
+        match (w.extractLsb' 30 2).toNat with
+        | 0 => some (.S32, 2)
+        | 1 => some (.D64, 3)
+        | 2 => some (.Q128, 4)
+        | _ => none
+      match sz? with
+      | none => none
+      | some (sz, scale) =>
+        let offset : BitVec 64 := ((w.extractLsb' 15 7).signExtend 64) <<< scale
+        let vt2 := w.extractLsb' 10 5
+        let rn := Arm64.Reg.fromSPBits (w.extractLsb' 5 5)
+        let vt1 := w.extractLsb' 0 5
+        if w.getLsbD 22 then
+          if vt1 == vt2 then none else some (.ldnpSimd sz vt1 vt2 rn offset)
+        else some (.stnpSimd sz vt1 vt2 rn offset) := by
+  have sk : ∀ m c, (m, c) ∈ guardsBeforeStnpSimd → ((w &&& m) == c) = false :=
+    fun m c hm => skipsAll_mem hw hskip hm
+  have hhit : w &&& 0x3f800000#32 = 0x2c000000#32 := by rw [mask_of_fixed hw hmatch.1, hmatch.2]
+  unfold Arm64.decode
+  simp only [word_ne_of_fixed hw hnop,
+             sk 0xffe0001f#32 0xd4000001#32 (by decide), sk 0xffe0001f#32 0xd4200000#32 (by decide),
+             sk 0xfffff01f#32 0xd503201f#32 (by decide), sk 0xffff0000#32 0x00000000#32 (by decide),
+             sk 0xffffffe0#32 0xd50b7420#32 (by decide), sk 0x1f000000#32 0x10000000#32 (by decide),
+             sk 0x1f800000#32 0x11000000#32 (by decide), sk 0x1f800000#32 0x12000000#32 (by decide),
+             sk 0x1f800000#32 0x12800000#32 (by decide), sk 0x1f800000#32 0x13000000#32 (by decide),
+             sk 0x7f800000#32 0x13800000#32 (by decide), sk 0x7c000000#32 0x14000000#32 (by decide),
+             sk 0x7e000000#32 0x34000000#32 (by decide), sk 0x7e000000#32 0x36000000#32 (by decide),
+             sk 0xff000010#32 0x54000000#32 (by decide), sk 0xff9ffc1f#32 0xd61f0000#32 (by decide),
+             sk 0x1f000000#32 0x0a000000#32 (by decide), sk 0x1f200000#32 0x0b000000#32 (by decide),
+             sk 0x1fe00000#32 0x0b200000#32 (by decide), sk 0x1fe0fc00#32 0x1a000000#32 (by decide),
+             sk 0x3fe00410#32 0x3a400000#32 (by decide), sk 0x3fe00800#32 0x1a800000#32 (by decide),
+             sk 0x7fff0000#32 0x5ac00000#32 (by decide), sk 0x7fe0e000#32 0x1ac04000#32 (by decide),
+             sk 0x7fe00000#32 0x1ac00000#32 (by decide), sk 0x7f000000#32 0x1b000000#32 (by decide),
+             sk 0x7f800000#32 0x28000000#32 (by decide), sk 0x3e000000#32 0x28000000#32 (by decide),
+             sk 0xffc00000#32 0xf9800000#32 (by decide), sk 0xffe00c00#32 0xf8800000#32 (by decide),
+             sk 0xffe00c00#32 0xf8a00800#32 (by decide), sk 0x3f200c00#32 0x38200000#32 (by decide),
+             sk 0x3f200c00#32 0x19000000#32 (by decide), sk 0x3f000000#32 0x39000000#32 (by decide),
+             sk 0x3f000000#32 0x38000000#32 (by decide), sk 0x3f000000#32 0x18000000#32 (by decide),
+             sk 0x3f000000#32 0x1c000000#32 (by decide), sk 0x3fbffc00#32 0x089ffc00#32 (by decide),
+             sk 0x3fff7c00#32 0x085f7c00#32 (by decide), sk 0x3fe07c00#32 0x08007c00#32 (by decide),
+             sk 0xbfff0000#32 0x887f0000#32 (by decide), sk 0xbfe00000#32 0x88200000#32 (by decide),
+             sk 0x3fa07c00#32 0x08a07c00#32 (by decide), sk 0xbfa07c00#32 0x08207c00#32 (by decide),
+             sk 0xffd00000#32 0xd5100000#32 (by decide), sk 0xfffff01f#32 0xd503301f#32 (by decide),
+             Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  rw [hhit]
+  simp only [beq_self_eq_true, ↓reduceIte]
+  rfl
+
+theorem decode_prfm_l1 (b : Fin 31) (n : Fin 4096) :
+    Arm64.decode (encodePrfmL1 b n) =
+      some (.prfm 0#5 (.Offset (.gpr (BitVec.ofNat 5 b.val)) (BitVec.ofNat 64 (n.val * 8)))) := by
+  have hb : b.val < 2 ^ 5 := by omega
+  have hn : n.val < 2 ^ 12 := n.isLt
+  have hf : encodePrfmL1 b n &&& 0xffc0001f#32 = 0xf9800000#32 &&& 0xffc0001f#32 := by
+    have h1 : (BitVec.ofNat 32 n.val <<< 10) &&& 0xffc0001f#32 = 0#32 := field_and_eq_zero hn (by decide)
+    have h2 : (BitVec.ofNat 32 b.val <<< 5) &&& 0xffc0001f#32 = 0#32 := field_and_eq_zero hb (by decide)
+    unfold encodePrfmL1; simp only [BitVec.and_or_distrib_right, h1, h2, BitVec.or_zero]
+  rw [decode_at_prfm hf (by decide) (by decide) ⟨by decide, by decide⟩]
+  have ex_rt : (encodePrfmL1 b n).extractLsb' 0 5 = 0#5 := by rw [extract_of_fixed hf (by decide)]; decide
+  have ex_b : (encodePrfmL1 b n).extractLsb' 5 5 = BitVec.ofNat 5 b.val := by
+    unfold encodePrfmL1; simp only [extract_or]
+    have h0 : (0xf9800000#32).extractLsb' 5 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 n.val <<< 10).extractLsb' 5 5 = 0#5 := extract_field_miss hn (by omega)
+    have h2 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 5 5 = BitVec.ofNat 5 b.val := extract_field_hit (by omega)
+    rw [h0, h1, h2]; simp
+  have ex_n : (encodePrfmL1 b n).extractLsb' 10 12 = BitVec.ofNat 12 n.val := by
+    unfold encodePrfmL1; simp only [extract_or]
+    have h0 : (0xf9800000#32).extractLsb' 10 12 = 0#12 := by decide
+    have h1 : (BitVec.ofNat 32 n.val <<< 10).extractLsb' 10 12 = BitVec.ofNat 12 n.val := extract_field_hit (by omega)
+    have h2 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 10 12 = 0#12 := extract_field_miss hb (by omega)
+    rw [h0, h1, h2]; simp
+  have hshift : (BitVec.ofNat 12 n.val).zeroExtend 64 <<< 3 = BitVec.ofNat 64 (n.val * 8) := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_shiftLeft, BitVec.toNat_setWidth, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
+    have := n.isLt; omega
+  rw [ex_rt, ex_b, ex_n, fromSPBits_fin31, hshift]
+
+theorem decode_prfm_strm (b : Fin 31) (n : Fin 4096) :
+    Arm64.decode (encodePrfmStrm b n) =
+      some (.prfm 1#5 (.Offset (.gpr (BitVec.ofNat 5 b.val)) (BitVec.ofNat 64 (n.val * 8)))) := by
+  have hb : b.val < 2 ^ 5 := by omega
+  have hn : n.val < 2 ^ 12 := n.isLt
+  have hf : encodePrfmStrm b n &&& 0xffc0001f#32 = 0xf9800001#32 &&& 0xffc0001f#32 := by
+    have h1 : (BitVec.ofNat 32 n.val <<< 10) &&& 0xffc0001f#32 = 0#32 := field_and_eq_zero hn (by decide)
+    have h2 : (BitVec.ofNat 32 b.val <<< 5) &&& 0xffc0001f#32 = 0#32 := field_and_eq_zero hb (by decide)
+    unfold encodePrfmStrm; simp only [BitVec.and_or_distrib_right, h1, h2, BitVec.or_zero]
+  rw [decode_at_prfm hf (by decide) (by decide) ⟨by decide, by decide⟩]
+  have ex_rt : (encodePrfmStrm b n).extractLsb' 0 5 = 1#5 := by rw [extract_of_fixed hf (by decide)]; decide
+  have ex_b : (encodePrfmStrm b n).extractLsb' 5 5 = BitVec.ofNat 5 b.val := by
+    unfold encodePrfmStrm; simp only [extract_or]
+    have h0 : (0xf9800001#32).extractLsb' 5 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 n.val <<< 10).extractLsb' 5 5 = 0#5 := extract_field_miss hn (by omega)
+    have h2 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 5 5 = BitVec.ofNat 5 b.val := extract_field_hit (by omega)
+    rw [h0, h1, h2]; simp
+  have ex_n : (encodePrfmStrm b n).extractLsb' 10 12 = BitVec.ofNat 12 n.val := by
+    unfold encodePrfmStrm; simp only [extract_or]
+    have h0 : (0xf9800001#32).extractLsb' 10 12 = 0#12 := by decide
+    have h1 : (BitVec.ofNat 32 n.val <<< 10).extractLsb' 10 12 = BitVec.ofNat 12 n.val := extract_field_hit (by omega)
+    have h2 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 10 12 = 0#12 := extract_field_miss hb (by omega)
+    rw [h0, h1, h2]; simp
+  have hshift : (BitVec.ofNat 12 n.val).zeroExtend 64 <<< 3 = BitVec.ofNat 64 (n.val * 8) := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_shiftLeft, BitVec.toNat_setWidth, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
+    have := n.isLt; omega
+  rw [ex_rt, ex_b, ex_n, fromSPBits_fin31, hshift]
+
+theorem agree_prfm_l1 (b : Fin 31) (n : Fin 4096) (bind : Ode.Bind)
+    (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
+    (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
+    ∃ ginst st',
+      Arm64.decode (encodePrfmL1 b n) = some ginst ∧
+      Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next⟩ u st = some (.next st') ∧
+      AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
+      (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
+  let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
+  let st' : Ode.State := Ode.noted bind st0 (.touch [.name "B", .name "N"]) st0
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next⟩ u st = some (.next st') := by
+    simp [Ode.exec, Ode.execAll, effectPrfm, Ode.execStmt, st', st0]
+  refine ⟨_, st', decode_prfm_l1 b n, hexec, ?_, rfl⟩
+  refine ⟨hA.running, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro k; simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Arm64.State.readReg64, Ode.noted] using hA.gpr k
+  · simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Ode.noted] using hA.sp
+  · intro v j; simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Arm64.State.readVReg128, Ode.noted] using hA.vec v j
+  · intro a ha; simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Ode.noted] using hA.mem a ha
+  · simp only [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Ode.noted, BitVec.toNat_add, BitVec.toNat_ofNat, hA.pc, hnext]
+    have : 4 % 2 ^ 64 = 4 := by decide
+    unfold Ode.M64 at hpc; rw [this, Nat.mod_eq_of_lt hpc]
+  · simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Ode.noted] using hA.zf
+  · simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Ode.noted] using hA.cf
+
+theorem agree_prfm_strm (b : Fin 31) (n : Fin 4096) (bind : Ode.Bind)
+    (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
+    (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
+    ∃ ginst st',
+      Arm64.decode (encodePrfmStrm b n) = some ginst ∧
+      Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next⟩ u st = some (.next st') ∧
+      AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
+      (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
+  let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
+  let st' : Ode.State := Ode.noted bind st0 (.touch [.name "B", .name "N"]) st0
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next⟩ u st = some (.next st') := by
+    simp [Ode.exec, Ode.execAll, effectPrfm, Ode.execStmt, st', st0]
+  refine ⟨_, st', decode_prfm_strm b n, hexec, ?_, rfl⟩
+  refine ⟨hA.running, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro k; simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Arm64.State.readReg64, Ode.noted] using hA.gpr k
+  · simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Ode.noted] using hA.sp
+  · intro v j; simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Arm64.State.readVReg128, Ode.noted] using hA.vec v j
+  · intro a ha; simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Ode.noted] using hA.mem a ha
+  · simp only [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Ode.noted, BitVec.toNat_add, BitVec.toNat_ofNat, hA.pc, hnext]
+    have : 4 % 2 ^ 64 = 4 := by decide
+    unfold Ode.M64 at hpc; rw [this, Nat.mod_eq_of_lt hpc]
+  · simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Ode.noted] using hA.zf
+  · simpa [st', st0, Arm64.execInstWithSvc, Arm64.State.advancePC, Ode.noted] using hA.cf
+
+private theorem imm7_toInt_bounds (imm7 : BitVec 7) : -64 ≤ imm7.toInt ∧ imm7.toInt < 64 := by
+  rw [BitVec.toInt_eq_toNat_cond]
+  have := imm7.isLt
+  split <;> omega
+
+private theorem signExtend7_shift_toNat (imm7 : BitVec 7) (scale : Nat) (hs : scale = 3 ∨ scale = 4) :
+    (((imm7.signExtend 64) <<< scale).toNat : Int) = (imm7.toInt * (2 ^ scale : Int)) % (Ode.M64 : Int) := by
+  have hb := imm7_toInt_bounds imm7
+  have hse : (imm7.signExtend 64).toInt = imm7.toInt := by
+    rw [BitVec.toInt_signExtend]; simp only [show min 64 7 = 7 by decide]
+    exact Int.bmod_eq_of_le (by omega) (by omega)
+  have hnat : ((imm7.signExtend 64).toNat : Int) = imm7.toInt % (2 ^ 64 : Int) := by
+    have hlt := (imm7.signExtend 64).isLt
+    rw [BitVec.toInt_eq_toNat_cond] at hse
+    split at hse <;> omega
+  simp only [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  rcases hs with rfl | rfl <;> (unfold Ode.M64; omega)
+
+private theorem bv64_add_signed_imm7 (r : BitVec 64) (imm7 : BitVec 7) (scale : Nat) (hs : scale = 3 ∨ scale = 4)
+    (hlo : 0 ≤ (r.toNat : Int) + imm7.toInt * (2 ^ scale : Int))
+    (hhi : (r.toNat : Int) + imm7.toInt * (2 ^ scale : Int) < Ode.M64) :
+    r + ((imm7.signExtend 64) <<< scale) = BitVec.ofNat 64 ((r.toNat : Int) + imm7.toInt * (2 ^ scale : Int)).toNat := by
+  have hsh := signExtend7_shift_toNat imm7 scale hs
+  apply BitVec.eq_of_toNat_eq
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+  have hr : r.toNat < 2 ^ 64 := r.isLt
+  have hb := imm7_toInt_bounds imm7
+  rcases hs with rfl | rfl <;> (unfold Ode.M64 at hhi hsh; omega)
+
+theorem decode_stnp64 (s p b : Fin 31) (imm7 : BitVec 7) :
+    Arm64.decode (encodeStnp64 s p b imm7) =
+      some (.stnp .X64 (.gpr (BitVec.ofNat 5 b.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val))
+        ((imm7.signExtend 64) <<< 3)) := by
+  have hs : s.val < 2 ^ 5 := by omega
+  have hp : p.val < 2 ^ 5 := by omega
+  have hb : b.val < 2 ^ 5 := by omega
+  have hi : imm7.toNat < 2 ^ 7 := imm7.isLt
+  have hf : encodeStnp64 s p b imm7 &&& 0xffc00000#32 = 0xa8000000#32 &&& 0xffc00000#32 := by
+    have h1 : (BitVec.ofNat 32 imm7.toNat <<< 15) &&& 0xffc00000#32 = 0#32 := field_and_eq_zero hi (by decide)
+    have h2 : (BitVec.ofNat 32 p.val <<< 10) &&& 0xffc00000#32 = 0#32 := field_and_eq_zero hp (by decide)
+    have h3 : (BitVec.ofNat 32 b.val <<< 5) &&& 0xffc00000#32 = 0#32 := field_and_eq_zero hb (by decide)
+    have h4 : (BitVec.ofNat 32 s.val <<< 0) &&& 0xffc00000#32 = 0#32 := field_and_eq_zero hs (by decide)
+    simp only [BitVec.shiftLeft_zero] at h4
+    unfold encodeStnp64; simp only [BitVec.and_or_distrib_right, h1, h2, h3, h4, BitVec.or_zero]
+  rw [decode_at_stnp hf (by decide) (by decide) ⟨by decide, by decide⟩]
+  have h31 : (encodeStnp64 s p b imm7).getLsbD 31 = true := by
+    have hbit : (encodeStnp64 s p b imm7).extractLsb' 31 1 = 1#1 := by rw [extract_of_fixed hf (by decide)]; decide
+    have := congrArg (fun x => x.getLsbD 0) hbit
+    simpa [BitVec.getLsbD_extractLsb'] using this
+  have h22 : (encodeStnp64 s p b imm7).getLsbD 22 = false := by
+    have hbit : (encodeStnp64 s p b imm7).extractLsb' 22 1 = 0#1 := by rw [extract_of_fixed hf (by decide)]; decide
+    have := congrArg (fun x => x.getLsbD 0) hbit
+    simpa [BitVec.getLsbD_extractLsb'] using this
+  have ex_s : (encodeStnp64 s p b imm7).extractLsb' 0 5 = BitVec.ofNat 5 s.val := by
+    unfold encodeStnp64; simp only [extract_or]
+    have h0 : (0xa8000000#32).extractLsb' 0 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 imm7.toNat <<< 15).extractLsb' 0 5 = 0#5 := extract_field_miss hi (by omega)
+    have h2 : (BitVec.ofNat 32 p.val <<< 10).extractLsb' 0 5 = 0#5 := extract_field_miss hp (by omega)
+    have h3 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 0 5 = 0#5 := extract_field_miss hb (by omega)
+    have h4 : (BitVec.ofNat 32 s.val <<< 0).extractLsb' 0 5 = BitVec.ofNat 5 s.val := extract_field_hit (by omega)
+    simp only [BitVec.shiftLeft_zero] at h4; rw [h0, h1, h2, h3, h4]; simp
+  have ex_b : (encodeStnp64 s p b imm7).extractLsb' 5 5 = BitVec.ofNat 5 b.val := by
+    unfold encodeStnp64; simp only [extract_or]
+    have h0 : (0xa8000000#32).extractLsb' 5 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 imm7.toNat <<< 15).extractLsb' 5 5 = 0#5 := extract_field_miss hi (by omega)
+    have h2 : (BitVec.ofNat 32 p.val <<< 10).extractLsb' 5 5 = 0#5 := extract_field_miss hp (by omega)
+    have h3 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 5 5 = BitVec.ofNat 5 b.val := extract_field_hit (by omega)
+    have h4 : (BitVec.ofNat 32 s.val <<< 0).extractLsb' 5 5 = 0#5 := extract_field_miss hs (by omega)
+    simp only [BitVec.shiftLeft_zero] at h4; rw [h0, h1, h2, h3, h4]; simp
+  have ex_p : (encodeStnp64 s p b imm7).extractLsb' 10 5 = BitVec.ofNat 5 p.val := by
+    unfold encodeStnp64; simp only [extract_or]
+    have h0 : (0xa8000000#32).extractLsb' 10 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 imm7.toNat <<< 15).extractLsb' 10 5 = 0#5 := extract_field_miss hi (by omega)
+    have h2 : (BitVec.ofNat 32 p.val <<< 10).extractLsb' 10 5 = BitVec.ofNat 5 p.val := extract_field_hit (by omega)
+    have h3 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 10 5 = 0#5 := extract_field_miss hb (by omega)
+    have h4 : (BitVec.ofNat 32 s.val <<< 0).extractLsb' 10 5 = 0#5 := extract_field_miss hs (by omega)
+    simp only [BitVec.shiftLeft_zero] at h4; rw [h0, h1, h2, h3, h4]; simp
+  have ex_i : (encodeStnp64 s p b imm7).extractLsb' 15 7 = imm7 := by
+    unfold encodeStnp64; simp only [extract_or]
+    have h0 : (0xa8000000#32).extractLsb' 15 7 = 0#7 := by decide
+    have h1 : (BitVec.ofNat 32 imm7.toNat <<< 15).extractLsb' 15 7 = BitVec.ofNat 7 imm7.toNat := extract_field_hit (by omega)
+    have h2 : (BitVec.ofNat 32 p.val <<< 10).extractLsb' 15 7 = 0#7 := extract_field_miss hp (by omega)
+    have h3 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 15 7 = 0#7 := extract_field_miss hb (by omega)
+    have h4 : (BitVec.ofNat 32 s.val <<< 0).extractLsb' 15 7 = 0#7 := extract_field_miss hs (by omega)
+    simp only [BitVec.shiftLeft_zero] at h4; rw [h0, h1, h2, h3, h4]; simp [BitVec.ofNat_toNat]
+  simp only [h31, h22, ex_s, ex_b, ex_p, ex_i, fromSPBits_fin31, fromZRBits_fin31, ↓reduceIte, Bool.false_eq_true]
+
+theorem agree_stnp64 (s p b : Fin 31) (imm7 : BitVec 7) (bind : Ode.Bind)
+    (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
+    (hA : AgreeState st gs)
+    (hbs : Ode.regOf bind "S" = some (armSlot s.val))
+    (hbp : Ode.regOf bind "P" = some (armSlot p.val))
+    (hbb : Ode.regOf bind "B" = some (armSlot b.val))
+    (hbn : (bind.lookup "N").bind Ode.readInt = some (imm7.toInt * 8))
+    (hfit_lo : 0 ≤ (st.reg (armSlot b.val) : Int) + imm7.toInt * 8)
+    (hfit_hi : (st.reg (armSlot b.val) : Int) + imm7.toInt * 8 + 16 ≤ Ode.M64)
+    (hwrite1 : gs.mem.canWrite (gs.readReg64 (.gpr (BitVec.ofNat 5 b.val)) + ((imm7.signExtend 64) <<< 3)) 8 = true)
+    (hwrite2 : gs.mem.canWrite (gs.readReg64 (.gpr (BitVec.ofNat 5 b.val)) + ((imm7.signExtend 64) <<< 3) + 8#64) 8 = true)
+    (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
+    ∃ ginst st',
+      Arm64.decode (encodeStnp64 s p b imm7) = some ginst ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStnp64, bind, next⟩ u st = some (.next st') ∧
+      AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
+      (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
+  let a : Nat := ((st.reg (armSlot b.val) : Int) + imm7.toInt * 8).toNat
+  have ha_hi : a + 16 ≤ Ode.M64 := by omega
+  have hvalN : Ode.value Ode.Perm.all bind st (.name "N") = some ((imm7.toInt * 8 % (Ode.M64 : Int)).toNat) := by
+    simp [Ode.value, Ode.isNumberLetter, hbn]
+  have hb_lt : st.reg (armSlot b.val) < Ode.M64 := by
+    have := (gs.readReg64 (.gpr (BitVec.ofNat 5 b.val))).isLt; rw [hA.gpr b] at this; exact this
+  have hi_b := imm7_toInt_bounds imm7
+  have ha_mod1 : (st.reg (armSlot b.val) + ((imm7.toInt * 8 % (Ode.M64 : Int)).toNat)) % Ode.M64 = a := by
+    unfold Ode.M64 at hfit_hi hb_lt ⊢; omega
+  have ha_mod2 : (st.reg (armSlot b.val) + ((imm7.toInt * 8 % (Ode.M64 : Int)).toNat) + 8) % Ode.M64 = a + 8 := by
+    unfold Ode.M64 at hfit_hi hb_lt ⊢; omega
+  have hea_bv : gs.readReg64 (.gpr (BitVec.ofNat 5 b.val)) + ((imm7.signExtend 64) <<< 3) = BitVec.ofNat 64 a := by
+    have := bv64_add_signed_imm7 (gs.readReg64 (.gpr (BitVec.ofNat 5 b.val))) imm7 3 (Or.inl rfl)
+      (by rw [hA.gpr b]; simpa using hfit_lo) (by rw [hA.gpr b]; simpa using (by omega : (st.reg (armSlot b.val) : Int) + imm7.toInt * 8 < Ode.M64))
+    simpa [a, hA.gpr b] using this
+  have hea8_bv : BitVec.ofNat 64 a + 8#64 = BitVec.ofNat 64 (a + 8) := by
+    apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+    unfold Ode.M64 at ha_hi
+    rw [Nat.mod_eq_of_lt (by omega), show 8 % 2 ^ 64 = 8 by decide, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  let mem1 := Ode.store st.mem a (st.reg (armSlot s.val)) 8
+  let mem2 := Ode.store mem1 (a + 8) (st.reg (armSlot p.val)) 8
+  let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
+  let st1 : Ode.State := { st0 with mem := mem1 }
+  let st1n : Ode.State := Ode.noted bind st0 (.set (.call "mem64" [.name "B", .name "N"]) (.name "S")) st1
+  let st2 : Ode.State := { st1n with mem := mem2 }
+  let st' : Ode.State := Ode.noted bind st1n (.set (.call "mem64" [.name "B", .name "N", .number 8]) (.name "P")) st2
+  have hstep1 : Ode.execStmt Ode.Perm.all bind prog.base (u 0) st0
+      (.set (.call "mem64" [.name "B", .name "N"]) (.name "S")) = some st1 := by
+    have hall1 : Ode.allowed Ode.Perm.all.write a 8 = true := by simp [Ode.allowed, Ode.Perm.all]
+    have hvs : Ode.values Ode.Perm.all bind st0 [.name "B", .name "N"] =
+        some [st.reg (armSlot b.val), (imm7.toInt * 8 % (Ode.M64 : Int)).toNat] := by
+      simp [Ode.values, Ode.value, Ode.isNumberLetter, hbb, hbn, st0]
+    have hvalS : Ode.value Ode.Perm.all bind st0 (.name "S") = some (st.reg (armSlot s.val)) := by
+      simp [Ode.value, Ode.isNumberLetter, hbs, st0]
+    have hms : Ode.memSize "mem64" = some 8 := rfl
+    have hunk : ("S" == "unknown") = false := by decide
+    simp only [Ode.execStmt, Ode.isUnknown, hunk, Bool.false_eq_true, ↓reduceIte, hvalS, hms,
+               hvs, Ode.sumList, Nat.add_zero, ha_mod1, hall1]
+    rfl
+  have hstep2 : Ode.execStmt Ode.Perm.all bind prog.base (u 1) st1n
+      (.set (.call "mem64" [.name "B", .name "N", .number 8]) (.name "P")) = some st2 := by
+    have hall2 : Ode.allowed Ode.Perm.all.write (a + 8) 8 = true := by simp [Ode.allowed, Ode.Perm.all]
+    have hvs : Ode.values Ode.Perm.all bind st1n [.name "B", .name "N", .number 8] =
+        some [st.reg (armSlot b.val), (imm7.toInt * 8 % (Ode.M64 : Int)).toNat, 8] := by
+      simp [Ode.values, Ode.value, Ode.isNumberLetter, hbb, hbn, st1n, Ode.noted, st1, st0]
+    have hvalP : Ode.value Ode.Perm.all bind st1n (.name "P") = some (st.reg (armSlot p.val)) := by
+      simp [Ode.value, Ode.isNumberLetter, hbp, st1n, Ode.noted, st1, st0]
+    have hsum : Ode.sumList [st.reg (armSlot b.val), (imm7.toInt * 8 % (Ode.M64 : Int)).toNat, 8] % Ode.M64 = a + 8 := by
+      simpa only [Ode.sumList, Nat.add_zero, Nat.add_assoc] using ha_mod2
+    have hms : Ode.memSize "mem64" = some 8 := rfl
+    have hunk : ("P" == "unknown") = false := by decide
+    simp only [Ode.execStmt, Ode.isUnknown, hunk, Bool.false_eq_true, ↓reduceIte, hvalP, hms,
+               hvs, hsum, hall2]
+    rfl
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStnp64, bind, next⟩ u st = some (.next st') := by
+    change Ode.execAll Ode.Perm.all bind prog.base u 0 st0 effectStnp64 = some (.next st')
+    simp only [effectStnp64, Ode.execAll, hstep1, hstep2, st1n, st']
+  have hw1' : gs.mem.canWrite (BitVec.ofNat 64 a) 8 = true := by rw [hea_bv] at hwrite1; exact hwrite1
+  have hw2' : gs.mem.canWrite (BitVec.ofNat 64 (a + 8)) 8 = true := by rw [hea_bv, hea8_bv] at hwrite2; exact hwrite2
+  let vs := gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))
+  let vp := gs.readReg64 (.gpr (BitVec.ofNat 5 p.val))
+  let m1 := gs.mem.write64 (BitVec.ofNat 64 a) vs
+  let m2 := m1.write64 (BitVec.ofNat 64 (a + 8)) vp
+  have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
+      (.stnp .X64 (.gpr (BitVec.ofNat 5 b.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val))
+        ((imm7.signExtend 64) <<< 3)) gs = (gs.setMem m2).advancePC := by
+    simp [Arm64.execInstWithSvc, Arm64.execStp, Arm64.checkAddrSPAligned, Arm64.AddrMode.baseReg,
+          Arm64.checkRegSPAligned, Arm64.evalAddrMode, Arm64.MemWidth.bytes, Arm64.Memory.writeSized,
+          hea_bv, hea8_bv, hw1', hw2', vs, vp, m1, m2]
+  refine ⟨_, st', decode_stnp64 s p b imm7, hexec, ?_, by rw [hgs]; rfl⟩
+  rw [hgs]
+  have hA1 : AgreeState { st with mem := mem1 } (gs.setMem m1) :=
+    ⟨hA.running, hA.gpr, hA.sp, hA.vec,
+     fun addr haddr => write64_eq_store hA (by omega) vs _ (hA.gpr s) haddr,
+     hA.pc, hA.zf, hA.cf⟩
+  refine ⟨hA.running, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro k; simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Arm64.State.readReg64, Ode.noted] using hA.gpr k
+  · simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Ode.noted] using hA.sp
+  · intro v j; simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Arm64.State.readVReg128, Ode.noted] using hA.vec v j
+  · intro addr haddr
+    have h2 := write64_eq_store hA1 (a := a + 8) (by omega) vp _ (hA.gpr p) haddr
+    exact h2
+  · simp only [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Ode.noted, BitVec.toNat_add, BitVec.toNat_ofNat, hA.pc, hnext]
+    have : 4 % 2 ^ 64 = 4 := by decide
+    unfold Ode.M64 at hpc; rw [this, Nat.mod_eq_of_lt hpc]
+  · simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Ode.noted] using hA.zf
+  · simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Ode.noted] using hA.cf
+
+theorem decode_stnp128 (x y : Fin 32) (b : Fin 31) (imm7 : BitVec 7) :
+    Arm64.decode (encodeStnp128 x y b imm7) =
+      some (.stnpSimd .Q128 (BitVec.ofNat 5 x.val) (BitVec.ofNat 5 y.val) (.gpr (BitVec.ofNat 5 b.val))
+        ((imm7.signExtend 64) <<< 4)) := by
+  have hx : x.val < 2 ^ 5 := x.isLt
+  have hy : y.val < 2 ^ 5 := y.isLt
+  have hb : b.val < 2 ^ 5 := by omega
+  have hi : imm7.toNat < 2 ^ 7 := imm7.isLt
+  have hf : encodeStnp128 x y b imm7 &&& 0xffc00000#32 = 0xac000000#32 &&& 0xffc00000#32 := by
+    have h1 : (BitVec.ofNat 32 imm7.toNat <<< 15) &&& 0xffc00000#32 = 0#32 := field_and_eq_zero hi (by decide)
+    have h2 : (BitVec.ofNat 32 y.val <<< 10) &&& 0xffc00000#32 = 0#32 := field_and_eq_zero hy (by decide)
+    have h3 : (BitVec.ofNat 32 b.val <<< 5) &&& 0xffc00000#32 = 0#32 := field_and_eq_zero hb (by decide)
+    have h4 : (BitVec.ofNat 32 x.val <<< 0) &&& 0xffc00000#32 = 0#32 := field_and_eq_zero hx (by decide)
+    simp only [BitVec.shiftLeft_zero] at h4
+    unfold encodeStnp128; simp only [BitVec.and_or_distrib_right, h1, h2, h3, h4, BitVec.or_zero]
+  rw [decode_at_stnpSimd hf (by decide) (by decide) ⟨by decide, by decide⟩]
+  have ex_sz : (encodeStnp128 x y b imm7).extractLsb' 30 2 = 2#2 := by rw [extract_of_fixed hf (by decide)]; decide
+  have h22 : (encodeStnp128 x y b imm7).getLsbD 22 = false := by
+    have hbit : (encodeStnp128 x y b imm7).extractLsb' 22 1 = 0#1 := by rw [extract_of_fixed hf (by decide)]; decide
+    have := congrArg (fun z => z.getLsbD 0) hbit
+    simpa [BitVec.getLsbD_extractLsb'] using this
+  have ex_x : (encodeStnp128 x y b imm7).extractLsb' 0 5 = BitVec.ofNat 5 x.val := by
+    unfold encodeStnp128; simp only [extract_or]
+    have h0 : (0xac000000#32).extractLsb' 0 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 imm7.toNat <<< 15).extractLsb' 0 5 = 0#5 := extract_field_miss hi (by omega)
+    have h2 : (BitVec.ofNat 32 y.val <<< 10).extractLsb' 0 5 = 0#5 := extract_field_miss hy (by omega)
+    have h3 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 0 5 = 0#5 := extract_field_miss hb (by omega)
+    have h4 : (BitVec.ofNat 32 x.val <<< 0).extractLsb' 0 5 = BitVec.ofNat 5 x.val := extract_field_hit (by omega)
+    simp only [BitVec.shiftLeft_zero] at h4; rw [h0, h1, h2, h3, h4]; simp
+  have ex_b : (encodeStnp128 x y b imm7).extractLsb' 5 5 = BitVec.ofNat 5 b.val := by
+    unfold encodeStnp128; simp only [extract_or]
+    have h0 : (0xac000000#32).extractLsb' 5 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 imm7.toNat <<< 15).extractLsb' 5 5 = 0#5 := extract_field_miss hi (by omega)
+    have h2 : (BitVec.ofNat 32 y.val <<< 10).extractLsb' 5 5 = 0#5 := extract_field_miss hy (by omega)
+    have h3 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 5 5 = BitVec.ofNat 5 b.val := extract_field_hit (by omega)
+    have h4 : (BitVec.ofNat 32 x.val <<< 0).extractLsb' 5 5 = 0#5 := extract_field_miss hx (by omega)
+    simp only [BitVec.shiftLeft_zero] at h4; rw [h0, h1, h2, h3, h4]; simp
+  have ex_y : (encodeStnp128 x y b imm7).extractLsb' 10 5 = BitVec.ofNat 5 y.val := by
+    unfold encodeStnp128; simp only [extract_or]
+    have h0 : (0xac000000#32).extractLsb' 10 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 imm7.toNat <<< 15).extractLsb' 10 5 = 0#5 := extract_field_miss hi (by omega)
+    have h2 : (BitVec.ofNat 32 y.val <<< 10).extractLsb' 10 5 = BitVec.ofNat 5 y.val := extract_field_hit (by omega)
+    have h3 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 10 5 = 0#5 := extract_field_miss hb (by omega)
+    have h4 : (BitVec.ofNat 32 x.val <<< 0).extractLsb' 10 5 = 0#5 := extract_field_miss hx (by omega)
+    simp only [BitVec.shiftLeft_zero] at h4; rw [h0, h1, h2, h3, h4]; simp
+  have ex_i : (encodeStnp128 x y b imm7).extractLsb' 15 7 = imm7 := by
+    unfold encodeStnp128; simp only [extract_or]
+    have h0 : (0xac000000#32).extractLsb' 15 7 = 0#7 := by decide
+    have h1 : (BitVec.ofNat 32 imm7.toNat <<< 15).extractLsb' 15 7 = BitVec.ofNat 7 imm7.toNat := extract_field_hit (by omega)
+    have h2 : (BitVec.ofNat 32 y.val <<< 10).extractLsb' 15 7 = 0#7 := extract_field_miss hy (by omega)
+    have h3 : (BitVec.ofNat 32 b.val <<< 5).extractLsb' 15 7 = 0#7 := extract_field_miss hb (by omega)
+    have h4 : (BitVec.ofNat 32 x.val <<< 0).extractLsb' 15 7 = 0#7 := extract_field_miss hx (by omega)
+    simp only [BitVec.shiftLeft_zero] at h4; rw [h0, h1, h2, h3, h4]; simp [BitVec.ofNat_toNat]
+  simp only [ex_sz, h22, ex_x, ex_b, ex_y, ex_i, fromSPBits_fin31, BitVec.toNat_ofNat, ↓reduceIte, Bool.false_eq_true]
+
+theorem agree_stnp128 (x y : Fin 32) (b : Fin 31) (imm7 : BitVec 7) (bind : Ode.Bind)
+    (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
+    (hA : AgreeState st gs)
+    (hbx : Ode.vecOf bind "X" = some x.val)
+    (hby : Ode.vecOf bind "Y" = some y.val)
+    (hbb : Ode.regOf bind "B" = some (armSlot b.val))
+    (hbn : (bind.lookup "N").bind Ode.readInt = some (imm7.toInt * 16))
+    (hfit_lo : 0 ≤ (st.reg (armSlot b.val) : Int) + imm7.toInt * 16)
+    (hfit_hi : (st.reg (armSlot b.val) : Int) + imm7.toInt * 16 + 32 ≤ Ode.M64)
+    (hwrite1 : gs.mem.canWrite (gs.readReg64 (.gpr (BitVec.ofNat 5 b.val)) + ((imm7.signExtend 64) <<< 4)) 16 = true)
+    (hwrite2 : gs.mem.canWrite (gs.readReg64 (.gpr (BitVec.ofNat 5 b.val)) + ((imm7.signExtend 64) <<< 4) + 16#64) 16 = true)
+    (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
+    ∃ ginst st',
+      Arm64.decode (encodeStnp128 x y b imm7) = some ginst ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStnp128, bind, next⟩ u st = some (.next st') ∧
+      AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
+      (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
+  let a : Nat := ((st.reg (armSlot b.val) : Int) + imm7.toInt * 16).toNat
+  have ha_hi : a + 32 ≤ Ode.M64 := by omega
+  have hb_lt : st.reg (armSlot b.val) < Ode.M64 := by
+    have := (gs.readReg64 (.gpr (BitVec.ofNat 5 b.val))).isLt; rw [hA.gpr b] at this; exact this
+  have hi_b := imm7_toInt_bounds imm7
+  have ha_mod1 : (st.reg (armSlot b.val) + ((imm7.toInt * 16 % (Ode.M64 : Int)).toNat)) % Ode.M64 = a := by
+    unfold Ode.M64 at hfit_hi hb_lt ⊢; omega
+  have ha_mod2 : (st.reg (armSlot b.val) + ((imm7.toInt * 16 % (Ode.M64 : Int)).toNat) + 16) % Ode.M64 = a + 16 := by
+    unfold Ode.M64 at hfit_hi hb_lt ⊢; omega
+  have hea_bv : gs.readReg64 (.gpr (BitVec.ofNat 5 b.val)) + ((imm7.signExtend 64) <<< 4) = BitVec.ofNat 64 a := by
+    have := bv64_add_signed_imm7 (gs.readReg64 (.gpr (BitVec.ofNat 5 b.val))) imm7 4 (Or.inr rfl)
+      (by rw [hA.gpr b]; simpa using hfit_lo) (by rw [hA.gpr b]; simpa using (by omega : (st.reg (armSlot b.val) : Int) + imm7.toInt * 16 < Ode.M64))
+    simpa [a, hA.gpr b] using this
+  have hea16_bv : BitVec.ofNat 64 a + 16#64 = BitVec.ofNat 64 (a + 16) := by
+    apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+    unfold Ode.M64 at ha_hi
+    rw [Nat.mod_eq_of_lt (by omega), show 16 % 2 ^ 64 = 16 by decide, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  let mem1 := Ode.store (Ode.store (Ode.store (Ode.store st.mem a (st.vec x.val 0) 4)
+                (a + 4) (st.vec x.val 1) 4) (a + 8) (st.vec x.val 2) 4) (a + 12) (st.vec x.val 3) 4
+  let mem2 := Ode.store (Ode.store (Ode.store (Ode.store mem1 (a + 16) (st.vec y.val 0) 4)
+                (a + 16 + 4) (st.vec y.val 1) 4) (a + 16 + 8) (st.vec y.val 2) 4) (a + 16 + 12) (st.vec y.val 3) 4
+  let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
+  let st1 : Ode.State := { st0 with mem := mem1 }
+  let st1n : Ode.State := Ode.noted bind st0 (.vset (.call "mem128" [.name "B", .name "N"]) (.name "X")) st1
+  let st2 : Ode.State := { st1n with mem := mem2 }
+  let st' : Ode.State := Ode.noted bind st1n (.vset (.call "mem128" [.name "B", .name "N", .number 16]) (.name "Y")) st2
+  have hstep1 : Ode.execStmt Ode.Perm.all bind prog.base (u 0) st0
+      (.vset (.call "mem128" [.name "B", .name "N"]) (.name "X")) = some st1 := by
+    have hall1 : Ode.allowed Ode.Perm.all.write a 16 = true := by simp [Ode.allowed, Ode.Perm.all]
+    have hvs : Ode.values Ode.Perm.all bind st0 [.name "B", .name "N"] =
+        some [st.reg (armSlot b.val), (imm7.toInt * 16 % (Ode.M64 : Int)).toNat] := by
+      simp [Ode.values, Ode.value, Ode.isNumberLetter, hbb, hbn, st0]
+    have hvec : Ode.vecArg bind st0 (.name "X") = some [st.vec x.val 0, st.vec x.val 1, st.vec x.val 2, st.vec x.val 3] := by
+      simp [Ode.vecArg, hbx, List.range, List.range.loop, st0]
+    simp only [Ode.execStmt, hvs, hvec, Ode.sumList, Nat.add_zero, ha_mod1, hall1,
+               show ("mem128" == "mem128a") = false by decide, st1, mem1, st0]
+    rfl
+  have hstep2 : Ode.execStmt Ode.Perm.all bind prog.base (u 1) st1n
+      (.vset (.call "mem128" [.name "B", .name "N", .number 16]) (.name "Y")) = some st2 := by
+    have hall2 : Ode.allowed Ode.Perm.all.write (a + 16) 16 = true := by simp [Ode.allowed, Ode.Perm.all]
+    have hvs : Ode.values Ode.Perm.all bind st1n [.name "B", .name "N", .number 16] =
+        some [st.reg (armSlot b.val), (imm7.toInt * 16 % (Ode.M64 : Int)).toNat, 16] := by
+      simp [Ode.values, Ode.value, Ode.isNumberLetter, hbb, hbn, st1n, Ode.noted, st1, st0]
+    have hvec : Ode.vecArg bind st1n (.name "Y") = some [st.vec y.val 0, st.vec y.val 1, st.vec y.val 2, st.vec y.val 3] := by
+      simp [Ode.vecArg, hby, List.range, List.range.loop, st1n, Ode.noted, st1, st0]
+    have hsum : Ode.sumList [st.reg (armSlot b.val), (imm7.toInt * 16 % (Ode.M64 : Int)).toNat, 16] % Ode.M64 = a + 16 := by
+      simpa only [Ode.sumList, Nat.add_zero, Nat.add_assoc] using ha_mod2
+    simp only [Ode.execStmt, hvs, hvec, hsum, hall2, show ("mem128" == "mem128a") = false by decide]
+    rfl
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStnp128, bind, next⟩ u st = some (.next st') := by
+    change Ode.execAll Ode.Perm.all bind prog.base u 0 st0 effectStnp128 = some (.next st')
+    simp only [effectStnp128, Ode.execAll, hstep1, hstep2, st1n, st']
+  have hw1' : gs.mem.canWrite (BitVec.ofNat 64 a) 16 = true := by rw [hea_bv] at hwrite1; exact hwrite1
+  have hw2' : gs.mem.canWrite (BitVec.ofNat 64 (a + 16)) 16 = true := by rw [hea_bv, hea16_bv] at hwrite2; exact hwrite2
+  let vx := gs.readVReg128 (BitVec.ofNat 5 x.val)
+  let vy := gs.readVReg128 (BitVec.ofNat 5 y.val)
+  let m1 := gs.mem.write128 (BitVec.ofNat 64 a) vx
+  let m2 := m1.write128 (BitVec.ofNat 64 (a + 16)) vy
+  have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
+      (.stnpSimd .Q128 (BitVec.ofNat 5 x.val) (BitVec.ofNat 5 y.val) (.gpr (BitVec.ofNat 5 b.val))
+        ((imm7.signExtend 64) <<< 4)) gs = (gs.setMem m2).advancePC := by
+    simp [Arm64.execInstWithSvc, Arm64.checkRegSPAligned, Arm64.SimdMemSize.bytes,
+          Arm64.Memory.writeSimdSized, hea_bv, hea16_bv, hw1', hw2', vx, vy, m1, m2]
+  refine ⟨_, st', decode_stnp128 x y b imm7, hexec, ?_, by rw [hgs]; rfl⟩
+  rw [hgs]
+  have hA1 : AgreeState { st with mem := mem1 } (gs.setMem m1) :=
+    ⟨hA.running, hA.gpr, hA.sp, hA.vec,
+     fun addr haddr => write128_eq_store16 hA x (by omega) haddr,
+     hA.pc, hA.zf, hA.cf⟩
+  refine ⟨hA.running, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro k; simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Arm64.State.readReg64, Ode.noted] using hA.gpr k
+  · simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Ode.noted] using hA.sp
+  · intro v j; simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Arm64.State.readVReg128, Ode.noted] using hA.vec v j
+  · intro addr haddr
+    have h2 := write128_eq_store16 hA1 y (a := a + 16) (by omega) haddr
+    exact h2
+  · simp only [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Ode.noted, BitVec.toNat_add, BitVec.toNat_ofNat, hA.pc, hnext]
+    have : 4 % 2 ^ 64 = 4 := by decide
+    unfold Ode.M64 at hpc; rw [this, Nat.mod_eq_of_lt hpc]
+  · simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Ode.noted] using hA.zf
+  · simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Ode.noted] using hA.cf
 
 end ArmAgree

@@ -89,7 +89,7 @@ theorem execVec512_plain (perm : Perm) (bind : Bind) (s : State) (place v : Expr
 theorem execStmt_plain (perm : Perm) (bind : Bind) (base u : Nat) (s : State) (st : Stmt) :
     execStmt perm bind base u s.plain st = (execStmt perm bind base u s st).map State.plain := by
   cases st with
-  | nothing => rfl
+  | nothing | touch _ => rfl
   | ret => rfl
   | call _ => rfl
   | retLink _ => rfl
@@ -274,7 +274,7 @@ theorem execAll_plain {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat}
       simp only [execAllP, execAll]
       cases regIndex r <;> rfl
     | callLink _ _ => exact go (by intro x; cases x) (by intro r x; cases x)
-    | nothing => exact go (by intro x; cases x) (by intro r x; cases x)
+    | nothing | touch _ => exact go (by intro x; cases x) (by intro r x; cases x)
     | call _ => exact go (by intro x; cases x) (by intro r x; cases x)
     | jump _ _ => exact go (by intro x; cases x) (by intro r x; cases x)
     | set _ _ => exact go (by intro x; cases x) (by intro r x; cases x)
@@ -343,7 +343,7 @@ theorem lanesOf_all {perm : Perm} {bind : Bind} {s : State} : ∀ (e : Expr) {l 
   | .lane _ _, _, h => h
   | .call f args, l, h => by
     simp only [lanesOf] at h ⊢
-    by_cases h1 : (f == "mem128") = true
+    by_cases h1 : (f == "mem128" || f == "mem128a") = true
     · rw [if_pos h1] at h ⊢
       cases hv : values perm bind s args with
       | none => rw [hv] at h; cases h
@@ -351,8 +351,10 @@ theorem lanesOf_all {perm : Perm} {bind : Bind} {s : State} : ∀ (e : Expr) {l 
         rw [hv] at h; rw [values_all args hv]
         simp only at h ⊢
         split at h
-        · rw [if_pos (allowed_all _ _).1]; exact h
-        · cases h
+        next hcond =>
+          simp only [Bool.and_eq_true] at hcond
+          rw [if_pos (by simp [hcond.1, (allowed_all _ _).1])]; exact h
+        next => cases h
     · rw [if_neg h1] at h ⊢
       by_cases h2 : (f == "words") = true
       · rw [if_pos h2] at h ⊢
@@ -513,6 +515,7 @@ theorem execVec512_all {perm : Perm} {bind : Bind} {s s' : State} {place v : Exp
 theorem execStmt_all {perm : Perm} {bind : Bind} {base u : Nat} {s : State} : ∀ (st : Stmt) {s' : State},
     execStmt perm bind base u s st = some s' → execStmt Perm.all bind base u s st = some s'
   | .nothing, _, h => h
+  | .touch _, _, h => h
   | .ret, _, h => h
   | .call _, _, h => h
   | .retLink _, _, h => h
@@ -594,8 +597,10 @@ theorem execStmt_all {perm : Perm} {bind : Bind} {base u : Nat} {s : State} : �
           rw [hl] at h
           simp only at h ⊢
           split at h
-          · rw [if_pos (allowed_all _ _).2]; exact h
-          · cases h
+          next hcond =>
+            simp only [Bool.and_eq_true] at hcond
+            rw [if_pos (by simp [hcond.1, (allowed_all _ _).2])]; exact h
+          next => cases h
 
 theorem execAll_all {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat} :
     ∀ (stmts : List Stmt) (k : Nat) (s : State) {o : Outcome},
@@ -625,7 +630,7 @@ theorem execAll_all {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat} :
       simp only [execAll] at h ⊢
       exact h
     | callLink _ _ => exact go (by intro x; cases x) (by intro r x; cases x)
-    | nothing => exact go (by intro x; cases x) (by intro r x; cases x)
+    | nothing | touch _ => exact go (by intro x; cases x) (by intro r x; cases x)
     | call _ => exact go (by intro x; cases x) (by intro r x; cases x)
     | jump _ _ => exact go (by intro x; cases x) (by intro r x; cases x)
     | set _ _ => exact go (by intro x; cases x) (by intro r x; cases x)

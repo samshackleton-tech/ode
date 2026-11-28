@@ -7,7 +7,7 @@ via `core/table.py`), a `.statement` file, and a `.proof` file, and prints `show
 
 Covers both x86-64 and AArch64:
   - Table-driven symbolic execution of integer, load/store (`mem8`/`mem16`/`mem32`/`mem64`/`mem128`/
-    `mem512`/`mem512a`), compare, branch, select, call, tail-call, and return instructions.
+    `mem128a`/`mem512`/`mem512a`), prefetch (`touch`), compare, branch, select, call, tail-call, and return instructions.
   - 32-bit word term table (`WordTab`), 128-bit and 512-bit SIMD lanes, hardware SHA-256 ops
     (x86 SHA-NI and AArch64 SHA2), uniform word-backed scalar/vector memory, aligned 64-byte stack
     spills, lane pointer tables, `ensuresw`, and vector loop `lane`/`cell` invariants.
@@ -2351,10 +2351,16 @@ class Verifier:
             if len(args) == 3:
                 rv = _sym_reg_val(bind, st, args[0])
                 k = _sym_number(bind, args[1])
+                if rv is None or k is None:
+                    raise Refuse("indexed word address needs base, displacement, and index/offset")
+                if rv[1]:
+                    raise Refuse("word memory address depends on values kept out of the trace")
+                if args[2][0] == "number":
+                    return r_add(r_add(r_signed(rv[0]), r_signed(r_const(k))), r_const(args[2][1]))
                 iv = _sym_reg_val(bind, st, args[2])
-                if rv is None or k is None or iv is None:
+                if iv is None:
                     raise Refuse("indexed word address needs base, displacement, and index")
-                if rv[1] or iv[1]:
+                if iv[1]:
                     raise Refuse("word memory address depends on values kept out of the trace")
                 return r_add(r_add(r_signed(rv[0]), r_signed(r_const(k))), r_signed(iv[0]))
             raise Refuse("word address needs 2 or 3 operands")
@@ -5097,6 +5103,12 @@ class Verifier:
                     kind = stmt[0]
                     if kind == "nothing":
                         continue
+                    if kind == "touch":
+                        for arg in stmt[1]:
+                            _, ma = eval_table_expr(arg, bind, st)
+                            if ma:
+                                raise Refuse("prefetch address depends on values kept out of the trace")
+                        continue
                     if kind == "set":
                         lhs, rhs = stmt[1], stmt[2]
                         if (len(row.effect) == 1 and lhs[0] == "name"
@@ -5221,6 +5233,15 @@ class Verifier:
                             addr = _sym_word_addr(bind, st, lhs[2])
                             _sym_store_words(st, addr, lanes, 4)
                             continue
+                        if lhs[0] == "call" and lhs[1] == "mem128a":
+                            lanes = _sym_vec4(bind, st, rhs)
+                            if lanes is None:
+                                raise Refuse("aligned 128-bit store from unknown vector register")
+                            addr = _sym_word_addr(bind, st, lhs[2])
+                            if not _is_aligned(addr, 16):
+                                raise Refuse("the aligned 16-byte store's address is not known to be 16-byte aligned")
+                            _sym_store_words(st, addr, lanes, 4)
+                            continue
                         if lhs[0] == "call" and lhs[1] == "mem512":
                             lanes = _sym_vec16(bind, st, rhs)
                             if lanes is None:
@@ -5232,7 +5253,13 @@ class Verifier:
                             lanes = _sym_vec16(bind, st, rhs)
                             if lanes is None:
                                 raise Refuse("aligned 512-bit store from unknown vector register")
-                            _sym_spill_store(bind, st, lhs[2], lanes)
+                            addr = _sym_word_addr(bind, st, lhs[2])
+                            if _aligned64(addr):
+                                _sym_spill_store(bind, st, lhs[2], lanes)
+                            elif _is_aligned(addr, 64):
+                                _sym_store_words(st, addr, lanes, 16)
+                            else:
+                                raise Refuse("the aligned 64-byte store's address is not known to be 64-byte aligned")
                             continue
                         low_is_clean = False
                         if rhs[0] == "call" and rhs[1] == "setlow8" and len(rhs[2]) == 2:
@@ -5264,6 +5291,10 @@ class Verifier:
                             if mb or md:
                                 raise Refuse("mem64 store address depends on values kept out of the trace")
                             addr = r_add(r_signed(base), r_signed(disp))
+                            if len(lhs[2]) == 3:
+                                if lhs[2][2][0] != "number":
+                                    raise Refuse("mem64 3-arg store expects constant offset")
+                                addr = r_add(addr, r_const(lhs[2][2][1]))
                             off_row = r_sub(addr, entry_regs[sp_reg])
                             if not off_row[1]:
                                 o = off_row[0]

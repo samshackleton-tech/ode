@@ -214,8 +214,14 @@ nop          | nop                     | .nop                          | nothing
              = 66 66 66 66 66 2E 0F 1F 84 00 00 00 00 00
              = 66 66 66 66 66 66 2E 0F 1F 84 00 00 00 00 00
              = F3 0F 1E FA
-             = 0F 18 /1 ; mem=b+n
-             = 0F 18 /1 ; mem=b+s+n
+
+# -- cache prefetch hints (no architectural effect or fault; address is observed in the trace)
+prefetcht0   | prefetcht0 byte ptr [B64 + N] | .prefetcht0 .B N        | touch(B, N)
+             = 0F 18 /1 ; mem=B+N
+prefetcht0i  | prefetcht0 byte ptr [B64 + S64 + N] | .prefetcht0i .B .S N | touch(B, N, S)
+             = 0F 18 /1 ; mem=B+S+N
+prefetchnta  | prefetchnta byte ptr [B64 + N] | .prefetchnta .B N      | touch(B, N)
+             = 0F 18 /0 ; mem=B+N
 
 # -- 128-bit vectors of four 32-bit lanes (the four written without a `v` are the older encodings, the only ones of them the decoder reads)
 loadu128     | vmovdqu xmmX, [B64 + N] | .xloadu X .B N                | X = mem128(B, N)
@@ -226,6 +232,9 @@ storeu128    | vmovdqu [B64 + N], xmmX | .xstoreu .B N X               | mem128(
              = 0F 11 /r ; reg=X mem=B+N
              = VEX.128.0F.W0 11 /r ; reg=X mem=B+N
              = VEX.128.F3.0F.W0 7F /r ; reg=X mem=B+N
+store128nt   | vmovntdq [B64 + N], xmmX | .xstorent .B N X             | mem128a(B, N) = X
+             = 66 0F E7 /r ; reg=X mem=B+N
+             = VEX.128.66.0F.W0 E7 /r ; reg=X mem=B+N
 const128     | vmovaps xmmX, xmmword ptr [rip + DATA4] | .xconst X I J K L | X = words(I, J, K, L)
              = 0F 28 /r ; reg=X data4=I,J,K,L
              = VEX.128.0F.W0 28 /r ; reg=X data4=I,J,K,L
@@ -315,6 +324,8 @@ store512a    | vmovdqa32 [B64 + N], zmmX | .zstore true .B N X         | mem512a
              = EVEX.512.66.0F.W0 7F /r d8*64 ; reg=X mem=B+N
 store512     | vmovdqu32 [B64 + N], zmmX | .zstore false .B N X        | mem512(B, N) = X512
              = EVEX.512.F3.0F.W0 7F /r d8*64 ; reg=X mem=B+N
+store512nt   | vmovntdq [B64 + N], zmmX | .zstorent .B N X             | mem512a(B, N) = X512
+             = EVEX.512.66.0F.W0 E7 /r d8*64 ; reg=X mem=B+N
 paddd512m    | vpaddd zmmX, zmmY, [B64 + S64 + N] | .zpadddm X Y .B .S N | X512 = each32(add32, Y512, mem512(B, N, S))
              = EVEX.512.66.0F.W0 FE /r d8*64 ; reg=X vvvv=Y mem=B+S+N
 paddd512c    | vpaddd zmmX, zmmY, zmmword ptr [rip + DATA16] | .zpadddc X Y K | X512 = each32(add32, Y512, words16(K))

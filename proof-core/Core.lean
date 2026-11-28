@@ -2148,8 +2148,42 @@ def symStore8 (ctx : Ctx) (s : Sym) (w n : Nat) (o x : Row) : V Sym :=
     else refuse "eight bytes that are not two words of the run, or of a run that single bytes were written to"
   | none => refuse "eight bytes at a place of a run that is no number"
 
+def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) : V Sym :=
+  match locate ctx addr with
+  | some (.frame c) =>
+    if memSize f = some 8 ∧ inFrame ctx s c = true then
+      pure { s with spill := [],
+                    frame := (c, x) :: s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 8 ≤ o),
+                    frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o) }
+    else if memSize f = some 4 then symStore4 ctx s addr x
+    else refuse "a write that is not eight bytes of the frame in use"
+  | some (.out w o) =>
+    match ctx.contract.outs[w]? with
+    | some (_, _, n) =>
+      if memSize f = some 1 then do
+        entail s.facts o
+        entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) o)
+        entail s.facts x
+        entail s.facts (Lin.sub (Lin.const 255) x)
+        if s.wroteW.any (fun e => e.1 == w) then refuse "a byte written to a run that words were written to: not here yet"
+        else
+        match keepWrote w o s.wrote with
+        | some rest => do
+          belowRange s w o
+          pure { s with wrote := (w, o, x) :: rest, intact := s.intact.filter (· != w), spill := [] }
+        | none => refuse "a write at a place not known apart from one written before: not here yet"
+      else if memSize f = some 8 then symStore8 ctx s w n o x
+      else if memSize f = some 4 then symStore4 ctx s addr x
+      else refuse "a write of two bytes to a run given to write: not here yet"
+    | none => refuse "no such run of bytes"
+  | none =>
+    if memSize f = some 1 ∧ addr = s.reg RSP then symTouchFrame ctx s addr
+    else refuse "a write to a run given only to read, or to no run given"
+  | _ => refuse "a write to a run given only to read, or to no run given"
+
 def symStmt (ctx : Ctx) (bind : Bind) (s : Sym) : Stmt → V Sym
   | .nothing => pure s
+  | .touch _ => pure s
   | .vset512 place v =>
     match place with
     | .name n =>
@@ -2164,9 +2198,13 @@ def symStmt (ctx : Ctx) (bind : Bind) (s : Sym) : Stmt → V Sym
         | some l, some x, some k => symStoreWords ctx s (Lin.add (signed x) (signed (Lin.const k))) l 16
         | _, _, _ => refuse "a 512-bit store needs a known register, a base register and a displacement"
       else if f == "mem512a" then
-        match symVec512 bind s v with
-        | some l => symSpillStore ctx bind s [b, n] l
-        | none => refuse "the spilled vector register needs all sixteen lanes"
+        match symVec512 bind s v, symReg ctx bind s b, symNumber bind n with
+        | some l, some x, some k =>
+          let addr := Lin.add (signed x) (signed (Lin.const k))
+          if aligned64 addr then symSpillStore ctx bind s [b, n] l
+          else if isAligned ctx.contract addr 64 then symStoreWords ctx s addr l 16
+          else refuse "the aligned 64-byte store's address is not known to be 64-byte aligned"
+        | _, _, _ => refuse "a 512-bit aligned store needs a known register, a base register and a displacement"
       else refuse "no proof rule for this 512-bit destination"
     | _ => refuse "no proof rule for this 512-bit destination"
   | .vset place v =>
@@ -2180,13 +2218,22 @@ def symStmt (ctx : Ctx) (bind : Bind) (s : Sym) : Stmt → V Sym
           let (l, s) ← symLanes ctx bind s v
           if l.length == 4 then pure { s with vec := (r, l) :: s.vec, vecIntact := s.vecIntact.filter (· != r) } else refuse "four words are not four"
         | none => refuse "a row that sets what is no vector register"
-    | .call f [b, n] =>
-      -- sixteen bytes of a run given to write, at a place that is a number divisible by four: four words
-      -- of it now hold the register's four words
+    | .call f args =>
+      let addrOpt := match args with
+        | [b, n] => (symReg ctx bind s b).bind fun x => (symNumber bind n).map fun k => Lin.add (signed x) (signed (Lin.const k))
+        | [b, n, .number d] => (symReg ctx bind s b).bind fun x => (symNumber bind n).map fun k =>
+            Lin.add (Lin.add (signed x) (signed (Lin.const k))) (Lin.const d)
+        | _ => none
       if f == "mem128" then
-        match symVec bind s v, symReg ctx bind s b, symNumber bind n with
-        | some l, some x, some k => symStoreWords ctx s (Lin.add (signed x) (signed (Lin.const k))) l 4
-        | _, _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
+        match symVec bind s v, addrOpt with
+        | some l, some addr => symStoreWords ctx s addr l 4
+        | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
+      else if f == "mem128a" then
+        match symVec bind s v, addrOpt with
+        | some l, some addr =>
+          if isAligned ctx.contract addr 16 then symStoreWords ctx s addr l 4
+          else refuse "the aligned 16-byte store's address is not known to be 16-byte aligned"
+        | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
       else refuse "a store of a vector register of a form that is not read"
     | _ => refuse "a store of a vector register of a form that is not read"
   | .set place v =>
@@ -2219,40 +2266,13 @@ def symStmt (ctx : Ctx) (bind : Bind) (s : Sym) : Stmt → V Sym
         let (ea, s) ← symValue ctx bind s a
         let (eb, s) ← symValue ctx bind s b
         match ev, ea, eb with
-        | .lin x, .lin a, .lin b =>
-          match locate ctx (Lin.add (signed a) (signed b)) with
-          | some (.frame c) =>
-            if memSize f = some 8 ∧ inFrame ctx s c = true then
-              pure { s with spill := [],
-                            frame := (c, x) :: s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 8 ≤ o),
-                            frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o) }
-            else if memSize f = some 4 then symStore4 ctx s (Lin.add (signed a) (signed b)) x
-            else refuse "a write that is not eight bytes of the frame in use"
-          | some (.out w o) =>
-            -- one byte, at a place shown to be within the run, the byte shown to be one (0 to 255)
-            match ctx.contract.outs[w]? with
-            | some (_, _, n) =>
-              if memSize f = some 1 then do
-                entail s.facts o
-                entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) o)
-                entail s.facts x
-                entail s.facts (Lin.sub (Lin.const 255) x)
-                if s.wroteW.any (fun e => e.1 == w) then refuse "a byte written to a run that words were written to: not here yet"
-                else
-                match keepWrote w o s.wrote with
-                | some rest => do
-                  belowRange s w o
-                  pure { s with wrote := (w, o, x) :: rest, intact := s.intact.filter (· != w), spill := [] }
-                | none => refuse "a write at a place not known apart from one written before: not here yet"
-              else if memSize f = some 8 then symStore8 ctx s w n o x        -- (eight bytes: a number, as two words)
-              else if memSize f = some 4 then symStore4 ctx s (Lin.add (signed a) (signed b)) x
-              else refuse "a write of two bytes to a run given to write: not here yet"
-            | none => refuse "no such run of bytes"
-          | none =>
-            let addr := Lin.add (signed a) (signed b)
-            if memSize f = some 1 ∧ addr = s.reg RSP then symTouchFrame ctx s addr
-            else refuse "a write to a run given only to read, or to no run given"
-          | _ => refuse "a write to a run given only to read, or to no run given"
+        | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (signed a) (signed b)) x
+        | _, _, _ => refuse "a flag's value where a number is expected"
+      | .call f [a, b, .number d] => do
+        let (ea, s) ← symValue ctx bind s a
+        let (eb, s) ← symValue ctx bind s b
+        match ev, ea, eb with
+        | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (Lin.add (signed a) (signed b)) (Lin.const d)) x
         | _, _, _ => refuse "a flag's value where a number is expected"
       | _ => refuse "a row that sets what is no place"
   | _ => refuse "a jump, a call or a return among other statements"
@@ -3888,6 +3908,7 @@ def lowClean (ctx : Ctx) (bind : Bind) (s s1 : Sym) : Expr → Bool
 after. No answer: the statement could use something marked in an address. -/
 def stmtMarks (ctx : Ctx) (bind : Bind) (s s1 : Sym) : Stmt → Option SMarks
   | .nothing => some s.q
+  | .touch args => if cleanAll bind s.q.regq args then some s.q else none
   | .set place v =>
     match markOf ctx bind s s1 v with
     | none => none

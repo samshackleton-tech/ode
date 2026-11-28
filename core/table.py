@@ -36,8 +36,8 @@ MOVES = {
     # quarters picked: two of the first register, then two of the second
     "quarters": lambda a, b, i: a[4 * (i % 4):][:4] + a[4 * (i // 4 % 4):][:4] + b[4 * (i // 16 % 4):][:4] + b[4 * (i // 64 % 4):][:4],
 }
-# bytes of memory at base + displacement (+ index). mem512a: sixty-four bytes on a 64-byte boundary (the instruction faults elsewhere)
-SIZES = {"mem8": 1, "mem32": 4, "mem64": 8, "mem128": 16, "mem512": 64, "mem512a": 64}
+# bytes of memory at base + displacement (+ index). mem128a/mem512a: 16/64 bytes on a 16/64-byte boundary (fault elsewhere)
+SIZES = {"mem8": 1, "mem32": 4, "mem64": 8, "mem128": 16, "mem128a": 16, "mem512": 64, "mem512a": 64}
 
 
 def parse_row(text):
@@ -103,6 +103,9 @@ def statement(text):
         return ("call", expression(t[1:at]), t[at + 1])
     if t in (["return"], ["nothing"]): return (t[0],)
     if t[0] == "return" and len(t) == 2: return ("return", t[1])
+    if t[0] == "touch":
+        e = expression(t)
+        if e[0] == "call" and e[1] == "touch": return ("touch", e[2])
     raise ValueError(f"cannot read {text}")
 
 

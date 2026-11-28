@@ -50,14 +50,15 @@ def classify_row(row_name, target):
     """Map an instruction row name from x86.tab or arm64.tab to its microarchitecture cost class."""
     if target == "arm64":
         if row_name == "nop": return "nop"
+        if row_name in ("prfm_l1", "prfm_strm"): return "prefetch"
         if row_name == "mov_rr": return "mov_rr"
         if row_name == "bl": return "call"
         if row_name == "ret": return "ret"
         if row_name in ("b", "b_eq", "b_ne", "b_hs", "b_lo", "b_hi", "b_ls"): return "branch"
         if row_name in ("ld1_4s", "ldr128", "ldr128_sp"): return "vec_load"
-        if row_name in ("st1_4s", "str128", "str128_sp"): return "vec_store"
+        if row_name in ("st1_4s", "str128", "str128_sp", "stnp128"): return "vec_store"
         if row_name.startswith("ldr"): return "load"
-        if row_name.startswith("str"): return "store"
+        if row_name.startswith("str") or row_name == "stnp64": return "store"
         if row_name in ("eor_v", "orr_v", "and_v", "add_4s"): return "vec_alu"
         if row_name in ("ushr_4s", "shl_4s"): return "vec_shift"
         if row_name in ("rev32_8h", "uzp1_4s", "uzp2_4s", "zip1_4s", "zip2_4s", "zip1_2d", "zip2_2d", "ext_4", "ext_8", "ext_12"): return "vec_shuf"
@@ -65,6 +66,7 @@ def classify_row(row_name, target):
         return "alu"
     # x86_64
     if row_name == "nop": return "nop"
+    if row_name in ("prefetcht0", "prefetcht0i", "prefetchnta"): return "prefetch"
     if row_name in ("xor64_same", "xor32_same", "pxord512_same"): return "zero"
     if row_name in ("mov64_rr", "mov32_rr", "movzx8_rr"): return "mov_rr"
     if row_name in ("lea", "lea_data"): return "lea"
@@ -76,14 +78,14 @@ def classify_row(row_name, target):
     if row_name in ("mov64_mr", "mov8_m_al", "mov8_mi", "push"): return "store"
     if row_name.endswith("_rm"): return "alu_mem"
     if row_name in ("loadu128", "const128"): return "vec_load"
-    if row_name == "storeu128": return "vec_store"
+    if row_name in ("storeu128", "store128nt"): return "vec_store"
     if row_name in ("mov128", "movq128", "paddd128", "pxor128", "pand128", "por128"): return "vec_alu"
     if row_name in ("prord128", "pslld128", "psrld128"): return "vec_shift"
     if row_name in ("pshufb128", "pshufd128", "shufps128", "unpckldq", "unpckhdq", "unpcklqdq", "pblendd128", "pblendw128", "palignr4", "palignr8", "palignr12"): return "vec_shuf"
     if row_name in ("sha256rnds2", "sha256msg1", "sha256msg2"): return "vec_crypto"
     if row_name == "mov512": return "wide_mov"
     if row_name in ("load512a", "load512", "load512i"): return "wide_load"
-    if row_name in ("store512a", "store512"): return "wide_store"
+    if row_name in ("store512a", "store512", "store512nt"): return "wide_store"
     if row_name.startswith("broadcast"): return "wide_bcast"
     if row_name in ("pxord512",): return "wide_xor"
     if row_name in ("paddd512", "paddd512m", "paddd512c", "paddd512k", "pcmpud512"): return "wide_alu"
@@ -168,6 +170,10 @@ def row_rw(row, bind, target):
     jump_target, is_call = None, False
     for st in row.effect:
         if st[0] == "nothing":
+            continue
+        if st[0] == "touch":
+            for arg in st[1]:
+                _expr_reads(arg, bind, reads)
             continue
         if st[0] == "jump":
             if st[2] is not None:
@@ -572,6 +578,10 @@ def _insn_store_bytes(it):
         return 4
     if "qword ptr" in t and t.startswith("mov qword ptr"):
         return 8
+    if it.get("row") == "stnp64":
+        return 16
+    if it.get("row") == "stnp128":
+        return 32
     if it["class"] in ("store", "vec_store", "wide_store"):
         return 64 if it["class"] == "wide_store" else (16 if it["class"] == "vec_store" else 8)
     return 0

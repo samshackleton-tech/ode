@@ -1000,13 +1000,27 @@ theorem symVset512_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         split at h
         next hf =>
           simp only [beq_iff_eq] at hf; subst f
-          cases hv : symVec512 bind s v <;> simp only [hv] at h
-          · exact (refuse_ok h).elim
+          cases hv : symVec512 bind s v <;> cases hx : symReg ctx bind s b <;> cases hk : symNumber bind n <;> simp only [hv, hx, hk] at h
+          all_goals try exact (refuse_ok h).elim
+          rename_i l x k
           obtain ⟨len, lt, src⟩ := symVec512_sound H wf hv
-          obtain ⟨a, va, al, c⟩ := symSpillStore_sound E H wf h len lt
           have load := lanesOf512_of_vecArg (perm := ctx.contract.perm ctx.pieces s0) src
-          refine ⟨ρ, _, c, ?_, rfl⟩
-          simp [execStmt, execVec512, load, len, va, al]
+          split at h
+          · obtain ⟨a, va, al, c⟩ := symSpillStore_sound E H wf h len lt
+            refine ⟨ρ, _, c, ?_, rfl⟩
+            simp [execStmt, execVec512, load, len, va, al]
+          · split at h
+            next hal =>
+              let d := den (inpOf ctx s0) ρ s.terms
+              let lanes := l.map d
+              have hl : lanes.length = 16 := by simp [lanes, len]
+              obtain ⟨xb, vs, h64, ha⟩ := wordAddress_align E H wf hx hk hal (Or.inr rfl)
+              have va : addr512 (ctx.contract.perm ctx.pieces s0) bind st "mem512a" [b, n] = some ((xb + k.toNat) % M64) := by
+                simp [addr512, vs, sumList, h64]
+              obtain ⟨al, c⟩ := symStoreWords_sound E H wf (by decide) h ha hl lt (fun j hj => getD_map_index (by omega) d)
+              refine ⟨ρ, _, c, ?_, rfl⟩
+              simp [execStmt, execVec512, load, len, va, al, lanes, d]
+            next => exact (refuse_ok h).elim
         next => exact (refuse_ok h).elim
     · simp only [symStmt] at h; exact (refuse_ok h).elim
   | name n =>
