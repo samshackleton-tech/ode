@@ -22,6 +22,7 @@ until that function's part lacks nothing. How each kind of line is found:
     a kept register refused the register is left out of the place's `keep`
 
 What comes out is a proof the verifier accepts by itself: `odeverify ../core/x86.tab OUT.statement OUT.proof`."""
+from dataclasses import dataclass
 import os, re, subprocess, sys, time
 from math import gcd
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -515,6 +516,131 @@ def join_written_regs(raw_ins, at, stop_pcs, reg_list):
     return [r for r in reg_list if r not in written]
 
 
+# Closed verifier protocol vocabulary (`Core.lean` / `odeprove`).
+# Every `odeprove` reply is parsed ONCE at the boundary by `parse_reply()`.
+NEED_KINDS = frozenset({
+    "entail", "branch", "branch_neq", "compare", "below", "shift",
+    "samebyte", "same", "know", "spec", "held",
+})
+
+# Subset of SPEC_LOCAL_REFUSALS that specifically mean a `t held k` candidate did not match
+# (never a real failure of `t open` itself, unlike `a use of a definition opened where a number is needed`).
+HELD_MISMATCH_REFUSALS = (
+    "refused: the value held is of another use",
+    "refused: two uses of a definition with other things",
+)
+
+# Exact `Core.lean` refusal prefixes that are speculative / branch-local inside `need spec` / `need held`
+# backtracking (never fatal to outer search). Audited directly against `Core.lean` in tests.
+SPEC_LOCAL_REFUSALS = HELD_MISMATCH_REFUSALS + (
+    "refused: a use of a definition opened where a number is needed",
+    "refused: no such value is held",
+    "refused: no such use of a definition",
+    "refused: a condition that is not true or false",
+)
+
+
+@dataclass(frozen=True)
+class Reply:
+    """Structured representation of one `odeprove` / `odeverify` reply."""
+    raw: str
+    kind: str            # "shown" | "need" | "refused" | "other"
+    need_kind: str = ""  # element of NEED_KINDS when kind == "need"
+    is_spec_local: bool = False
+    is_held_mismatch: bool = False
+    lines: tuple = ()
+    raw_facts: tuple = ()
+    raw_goals: tuple = ()
+    at_pc: int = -1
+    count: int = 0
+    opened: int = 0
+    held: int = 0
+    carry_ks: tuple = ()
+    same_pairs: tuple = ()
+    held_matches: tuple = ()
+    spec_meta: tuple = ()
+    meta_tail: str = ""
+
+    @property
+    def is_shown(self):
+        return self.kind == "shown"
+
+    @property
+    def is_refused(self):
+        return self.kind == "refused"
+
+    def is_need(self, what=None):
+        return self.kind == "need" and (what is None or self.need_kind == what)
+
+
+def parse_reply(said):
+    """Parse raw `odeprove` / `odeverify` stdout into a typed `Reply`."""
+    if not said:
+        return Reply(raw="", kind="other")
+    if said.startswith("shown"):
+        return Reply(raw=said, kind="shown", lines=tuple(said.split("\n")))
+    if said.startswith("refused:"):
+        is_local = any(said.startswith(p) for p in SPEC_LOCAL_REFUSALS)
+        is_hm = any(said.startswith(p) for p in HELD_MISMATCH_REFUSALS)
+        return Reply(raw=said, kind="refused", is_spec_local=is_local, is_held_mismatch=is_hm, lines=tuple(said.split("\n")))
+    if not said.startswith("need "):
+        return Reply(raw=said, kind="other", lines=tuple(said.split("\n")))
+    lines = tuple(said.split("\n"))
+    what = lines[0][5:].strip()
+    if what not in NEED_KINDS:
+        raise SystemExit(f"prove: unknown verifier request `need {what}`:\n{said[:400]}")
+    raw_facts = tuple(l[2:].strip() for l in lines if l.startswith("f "))
+    raw_goals = tuple(l[2:].strip() for l in lines if l.startswith("g "))
+    at_pc = -1
+    count = 0
+    opened = 0
+    held = 0
+    carry_ks = ()
+    same_pairs = ()
+    held_matches = ()
+    meta_tail = ""
+    spec_meta = ()
+    for l in lines[1:]:
+        if l.startswith("at "):
+            try:
+                at_pc = int(l.split()[1])
+            except (IndexError, ValueError):
+                pass
+        elif l.startswith("c "):
+            count = int(l.split()[1])
+        elif l.startswith("o "):
+            opened = int(l.split()[1])
+        elif l.startswith("h "):
+            held = int(l.split()[1])
+        elif what == "spec" and l.startswith("y"):
+            carry_ks = tuple(int(x) for x in l[1:].split())
+        elif what == "spec" and l.startswith("p "):
+            nums = [int(x) for x in l[2:].split()]
+            same_pairs = tuple((nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2))
+        elif what == "held" and l.startswith("m"):
+            held_matches = tuple(int(x) for x in l[1:].split())
+    if what == "spec":
+        spec_meta = tuple(_parse_spec_meta(lines))
+        meta_tail = "\n".join(l for l in lines if l.startswith(("m ", "d ")))
+    return Reply(
+        raw=said,
+        kind="need",
+        need_kind=what,
+        lines=lines,
+        raw_facts=raw_facts,
+        raw_goals=raw_goals,
+        at_pc=at_pc,
+        count=count,
+        opened=opened,
+        held=held,
+        carry_ks=carry_ks,
+        same_pairs=same_pairs,
+        held_matches=held_matches,
+        spec_meta=spec_meta,
+        meta_tail=meta_tail,
+    )
+
+
 def _parse_spec_meta(lines):
     """Parse `d <idx> <fn> <in_goal> <has_val> <deg> <is_rec>` rows from `odeprove` `need spec` output."""
     meta = []
@@ -681,13 +807,42 @@ class Prover:
                     cands.append((pc_i, r, expr))
         return cands
 
+    def _drain_need_same(self, trial, rep, quick=False):
+        """Discharge any chain of `need same` equality obligations on `trial`.
+        Returns `(updated_trial, next_reply)` on success, or `None` on refusal/failure."""
+        cur_p = trial
+        cur_r = rep
+        while cur_r.is_need("same"):
+            sf = [lin([int(x) for x in s.split()]) for s in cur_r.raw_facts]
+            sg = [lin([int(x) for x in s.split()]) for s in cur_r.raw_goals]
+            rp = refutation(sf + [negation(sg[0])], quick=quick)
+            if rp is None:
+                return None
+            gn = [int(x) for x in cur_r.raw_goals[0].split()]
+            nr = " ".join([str(-1 - gn[0])] + [str(-x) for x in gn[1:]])
+            cur_p = cur_p + proof_text(rp, [negation(sg[0])] + sf, [nr] + list(cur_r.raw_facts))
+            cur_r = parse_reply(self.ask(cur_p))
+        if cur_r.is_refused:
+            return None
+        return cur_p, cur_r
+
+    def _iter_held_matches(self, prefix, held_ks):
+        """Yield `(matched_proof, next_reply)` for each non-refused `t held k` candidate."""
+        for k in reversed(held_ks):
+            trial = prefix + [f"t held {k}"]
+            rep = parse_reply(self.ask(trial))
+            res = self._drain_need_same(trial, rep, quick=True)
+            if res is not None:
+                yield res
+
     def solve(self, proof, allow_split=False, split_depth=0, in_spec=False):
         """The proof extended until the verifier says shown; None if this way does not get there."""
         last_entail_pc = None
         last_entail_pos = None
         while True:
             said = self.ask(proof)
-            if self.finished(said): return proof
+            rep = parse_reply(said)
+            if rep.is_shown or self.finished(said): return proof
             m = re.search(r"at the (?:join )?place (\d+) register (\d+) (?:does not hold|depends on a value not in scope)", said)
             if m: raise Unkept(int(m.group(1)), int(m.group(2)))
             m = re.search(r"for `result depends on`:.*at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
@@ -697,7 +852,7 @@ class Prover:
             if "a path returns to it" in said:
                 self.last = said; self.last_proof = proof
                 raise NoPlace(self.last)
-            if not said.startswith("need "):
+            if not rep.is_need():
                 if "kept out of the trace" in said and self.trace_exprs and "trace-clear" not in said:
                     with open(self.out, "w") as f: f.write("\n".join(self.lines + proof) + "\n")
                     fail_pc, _, _ = locate(self.statement, self.out)
@@ -716,37 +871,25 @@ class Prover:
                         self.best_last_in_spec = before_best_in_spec
                         self.furthest_root = before_root
                         return None
-                is_spec_local = any(said.startswith(p) for p in (
-                    "refused: the value held is of another use",
-                    "refused: two uses of a definition with other things",
-                    "refused: a use of a definition opened where a number is needed",
-                    "refused: no such value is held",
-                    "refused: no such use of a definition",
-                    "refused: a condition that is not true or false",
-                ))
-                if not is_spec_local:
+                if not rep.is_spec_local:
                     self.hard_refusal = True
                     self.fail(proof, said, force=True, in_spec=False)
                 else:
                     self.last = said; self.last_proof = proof; self.note(proof, said)
                 return None
-            lines = said.split("\n")
-            what = lines[0][5:]
+            lines = rep.lines
+            what = rep.need_kind
             if what in ("branch", "branch_neq", "shift", "know"):
                 in_spec = False
             if what != "entail":
                 last_entail_pc = None
                 last_entail_pos = None
-            raw_facts = [l[2:].strip() for l in lines if l.startswith("f ")]
-            raw_goals = [l[2:].strip() for l in lines if l.startswith("g ")]
+            raw_facts = list(rep.raw_facts)
+            raw_goals = list(rep.raw_goals)
             facts = [lin([int(x) for x in s.split()]) for s in raw_facts]
             goals = [lin([int(x) for x in s.split()]) for s in raw_goals]
             if what in ("entail", "same"):                  # (same: are two uses of a definition of the same things)
-                fail_pc = None
-                if what == "entail" and self.wrap_pcs:
-                    at_lines = [l for l in lines if l.startswith("at ")]
-                    if at_lines:
-                        fail_pc = int(at_lines[0].split()[1])
+                fail_pc = rep.at_pc if (what == "entail" and self.wrap_pcs and rep.at_pc >= 0) else None
                 p = refutation(facts + [negation(goals[0])], quick=what == "same")
                 if p is None:
                     if what == "entail" and self.wrap_pcs:
@@ -754,8 +897,8 @@ class Prover:
                             with open(self.out, "w") as f: f.write("\n".join(self.lines + proof) + "\n")
                             fail_pc, _, _ = locate(self.statement, self.out)
                         if fail_pc is not None and fail_pc in self.wrap_pcs:
-                            nxt_said = self.ask(proof + ["t wrap"])
-                            if nxt_said != said and not nxt_said.startswith("refused:"):
+                            nxt_r = parse_reply(self.ask(proof + ["t wrap"]))
+                            if nxt_r.raw != said and not nxt_r.is_refused:
                                 proof = proof + ["t wrap"]
                                 last_entail_pc = None
                                 last_entail_pos = None
@@ -764,8 +907,8 @@ class Prover:
                             # block at this same `fail_pc`, unwind it so `takeWrapIf` sees `t wrap`!
                             if last_entail_pc == fail_pc and last_entail_pos is not None:
                                 base = proof[:last_entail_pos]
-                                nxt_said2 = self.ask(base + ["t wrap"])
-                                if nxt_said2 != said and not nxt_said2.startswith("refused:"):
+                                nxt_r2 = parse_reply(self.ask(base + ["t wrap"]))
+                                if nxt_r2.raw != said and not nxt_r2.is_refused:
                                     proof = base + ["t wrap"]
                                     last_entail_pc = None
                                     last_entail_pos = None
@@ -886,9 +1029,7 @@ class Prover:
                 elif refutation(facts + [-d]): proof = proof + ["t gt"]
                 else: self.fail(proof, said, in_spec=in_spec); return None
             elif what == "spec":
-                count = int([l for l in lines if l.startswith("c ")][0].split()[1])
-                opened = int([l for l in lines if l.startswith("o ")][0].split()[1])
-                held = int(([l for l in lines if l.startswith("h ")] or ["h 0"])[0].split()[1])
+                count, opened, held = rep.count, rep.opened, rep.held
                 start_len = len(proof)
                 if opened == 0:
                     in_spec = False
@@ -896,24 +1037,16 @@ class Prover:
                         self.furthest_root = start_len
                     self.spec_fuel_hit = False
                 before, before_proof = self.last, self.last_proof
-                spec_meta = _parse_spec_meta(lines)
+                spec_meta = list(rep.spec_meta)
                 deg_by_idx = {idx: deg for idx, _fn, _ig, _hv, deg, _ir in spec_meta}
                 # First try exact congruence (`t same (i * 256 + j)`) on same-function call pairs
-                # reported by `p ...` whose arguments are provably equal (e.g. `words == 2 * ihl`
-                # or after multi-step unrolling `sum16_check(0..4)` -> `sum16_check(4..10)` / `fold2_ok`).
-                # At `opened == 0` check all pairs; at `opened >= 1` check only pairs involving the
-                # newly produced active frontier tip (`newest_tip`) so old failed pairs are never re-probed.
-                plines = [l[2:].strip() for l in lines if l.startswith("p ")]
-                if plines and plines[0]:
-                    nums = [int(x) for x in plines[0].split()]
-                    pairs = [(nums[pi], nums[pi + 1]) for pi in range(0, len(nums) - 1, 2)]
+                # reported by `p ...` whose arguments are provably equal.
+                if rep.same_pairs:
+                    pairs = list(rep.same_pairs)
                     hv_by_idx = {idx: hv for idx, _fn, _ig, hv, _deg, _ir in spec_meta}
                     if hv_by_idx:
-                        # Never waste O(N^2) `t same` queries comparing two already-resolved calls (e.g. `u16be` values).
                         pairs = [(a, b) for a, b in pairs if hv_by_idx.get(a, 0) == 0 or hv_by_idx.get(b, 0) == 0]
                     if opened >= 1:
-                        # Check newly created unresolved tips against ALL same-function partners,
-                        # including `deg >= 2` anchor calls (e.g. shared `join` + `for` invariant LHS)!
                         tips = [idx for idx, _fn, _ig, hv, deg, _ir in spec_meta if hv == 0 and deg == 1]
                         unres = [idx for idx, _fn, _ig, hv, _deg, _ir in spec_meta if hv == 0]
                         hot = set()
@@ -928,51 +1061,30 @@ class Prover:
                     p_same = None
                     for ci_k, cj_k in pairs:
                         p_try_s = proof + [f"t same {ci_k * 256 + cj_k}"]
-                        sa = self.ask(p_try_s)
-                        ok_same = True
-                        while sa.startswith("need same\n"):
-                            sl = sa.split("\n")
-                            sf_raw = [l[2:].strip() for l in sl if l.startswith("f ")]
-                            sg_raw = [l[2:].strip() for l in sl if l.startswith("g ")]
-                            sf = [lin([int(x) for x in s.split()]) for s in sf_raw]
-                            sg = [lin([int(x) for x in s.split()]) for s in sg_raw]
-                            rp = refutation(sf + [negation(sg[0])])
-                            if rp is None:
-                                ok_same = False
-                                break
-                            gn = [int(x) for x in sg_raw[0].split()]
-                            nr = " ".join([str(-1 - gn[0])] + [str(-x) for x in gn[1:]])
-                            p_try_s = p_try_s + proof_text(rp, [negation(sg[0])] + sf, [nr] + sf_raw)
-                            sa = self.ask(p_try_s)
-                        if ok_same and not sa.startswith("refused:"):
-                            p_same = p_try_s
+                        same_res = self._drain_need_same(p_try_s, parse_reply(self.ask(p_try_s)), quick=False)
+                        if same_res is not None:
+                            p_same = same_res[0]
                             proof = p_same
                             break
                     if p_same is not None and proof is p_same:
-                        # If `t same` succeeded at the start of a fresh `need spec` goal (`opened == 0`),
-                        # the verifier bumps `o` from 0 -> 1. Do NOT let an earlier goal's `bud = 1`
-                        # cap choke this brand-new goal before it even runs its `budgets` loop!
                         if opened == 0 and self.spec_max_open < self.spec_budgets[-1]:
                             self.spec_max_open = self.spec_budgets[-1]
                         continue
-                ylines = [l for l in lines if l.startswith("y")]
-                if ylines:
-                    carry_ks = [int(x) for x in ylines[0][1:].split()]
-                else:
-                    carry_ks = list(range(held))
+                has_y = any(l.startswith("y") for l in lines)
+                carry_ks = list(rep.carry_ks) if has_y else list(range(held))
                 for k in reversed(carry_ks):                   # a value held, carried over to the fact asked for
                     if self.hard_refusal or self.furthest_root > start_len: return None
                     trial = proof + [f"t carry {k}"]
-                    ans_c = self.ask(trial)
-                    if ans_c.startswith("refused: no such value is held"):
-                        break
-                    if ans_c.startswith("refused:"):
+                    rep_c = parse_reply(self.ask(trial))
+                    if rep_c.is_refused:
+                        if rep_c.raw.startswith("refused: no such value is held"):
+                            break
                         continue
                     done = self.solve(trial, allow_split=allow_split, in_spec=True)
                     if done is not None: return done
                     if self.hard_refusal or self.furthest_root > start_len: return None
                 self.last, self.last_proof = (before, before_proof) if before else (said, proof)    # (a value that does not carry over is not why no proof is found)
-                meta_tail = "\n".join(l for l in lines if l.startswith(("m ", "d ")))
+                meta_tail = rep.meta_tail
                 if opened >= self.spec_max_open or (opened >= 16 and count >= 34):
                     self.spec_fuel_hit = True
                     self.spec_fuel_proof = proof
@@ -980,11 +1092,6 @@ class Prover:
                     self.last_proof = proof
                     return None
                 if opened >= 1:
-                    # Structural frontier search (powered by `odeprove` call-graph metadata):
-                    # open frontier calls (`deg <= 1`, `has_val == 0`) in the goal's connected component
-                    # first, continuing active chains (`deg == 1`) before untouched calls (`deg == 0`),
-                    # non-recursive definitions before recursive ones, falling back only if empty.
-                    # Also skips no-op re-opens (`nc <= count and nh <= held`) at EVERY `opened >= 1`!
                     frontier = _spec_open_order(spec_meta, count, include_interior=False, prefer_chain=True)
                     if not frontier:
                         frontier = _spec_open_order(spec_meta, count, include_interior=True, prefer_chain=True)
@@ -996,53 +1103,30 @@ class Prover:
                         p_try = proof + [f"t open {k}"]
                         # Step through deterministic inner checks of `openCall` (`below`/`entail`/`same`/`compare`/`held`)
                         # until we either close the `spec` goal, hit the next `need spec`, or fail.
-                        ok_step, nxt = True, self.ask(p_try)
+                        ok_step, nxt_rep = True, parse_reply(self.ask(p_try))
                         for _ in range(24):
-                            if not nxt.startswith("need "): break
-                            nl = nxt.split("\n")
-                            nw = nl[0][5:]
+                            if not nxt_rep.is_need(): break
+                            nw = nxt_rep.need_kind
                             if nw == "spec": break
                             if nw == "held":
-                                hc = int([l for l in nl if l.startswith("c ")][0].split()[1])
-                                mls = [l for l in nl if l.startswith("m")]
-                                hks = [int(x) for x in mls[0][1:].split()] if mls else list(range(hc))
-                                picked = None
-                                for hk in reversed(hks):
-                                    ht = p_try + [f"t held {hk}"]
-                                    ha = self.ask(ht)
-                                    ok_held = True
-                                    while ha.startswith("need same\n"):
-                                        hl = ha.split("\n")
-                                        hf_raw = [l[2:].strip() for l in hl if l.startswith("f ")]
-                                        hg_raw = [l[2:].strip() for l in hl if l.startswith("g ")]
-                                        hf = [lin([int(x) for x in s.split()]) for s in hf_raw]
-                                        hg = [lin([int(x) for x in s.split()]) for s in hg_raw]
-                                        rp = refutation(hf + [negation(hg[0])], quick=True)
-                                        if rp is None:
-                                            ok_held = False
-                                            break
-                                        gn = [int(x) for x in hg_raw[0].split()]
-                                        nr = " ".join([str(-1 - gn[0])] + [str(-x) for x in gn[1:]])
-                                        ht = ht + proof_text(rp, [negation(hg[0])] + hf, [nr] + hf_raw)
-                                        ha = self.ask(ht)
-                                    if not ok_held or ha.startswith("refused:"):
-                                        continue
-                                    picked = ht
-                                    break
-                                p_try = picked if picked is not None else (p_try + ["t open"])
-                                nxt = self.ask(p_try)
+                                has_m = any(l.startswith("m") for l in nxt_rep.lines)
+                                hks = list(nxt_rep.held_matches) if has_m else list(range(nxt_rep.count))
+                                first_match = next(self._iter_held_matches(p_try, hks), None)
+                                if first_match is not None:
+                                    p_try, nxt_rep = first_match
+                                else:
+                                    p_try = p_try + ["t open"]
+                                    nxt_rep = parse_reply(self.ask(p_try))
                                 continue
                             if nw not in ("below", "entail", "same", "compare"):
                                 break
-                            nf_raw = [l[2:].strip() for l in nl if l.startswith("f ")]
-                            ng_raw = [l[2:].strip() for l in nl if l.startswith("g ")]
+                            nf_raw = list(nxt_rep.raw_facts)
+                            ng_raw = list(nxt_rep.raw_goals)
                             nf = [lin([int(x) for x in s.split()]) for s in nf_raw]
                             ng = [lin([int(x) for x in s.split()]) for s in ng_raw]
                             if nw in ("entail", "same"):
                                 rp = refutation(nf + [negation(ng[0])], quick=nw == "same")
                                 if rp is None:
-                                    # Hand off failed `entail` to `solve()` (which checks `wrap_pcs` and records
-                                    # downstream failures accurately instead of silently discarding them!).
                                     if nw == "entail":
                                         break
                                     ok_step = False; break
@@ -1058,22 +1142,18 @@ class Prover:
                                 elif refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
                                 elif refutation(nf + [-ng[0]]): p_try = p_try + ["t gt"]
                                 else: ok_step = False; break
-                            nxt = self.ask(p_try)
+                            nxt_rep = parse_reply(self.ask(p_try))
                         if not ok_step:
                             continue
-                        if nxt.startswith("need spec\n"):
-                            nl2 = nxt.split("\n")
-                            nc = int([l for l in nl2 if l.startswith("c ")][0].split()[1])
-                            no = int([l for l in nl2 if l.startswith("o ")][0].split()[1])
-                            nh = int(([l for l in nl2 if l.startswith("h ")] or ["h 0"])[0].split()[1])
-                            if no > 0:
-                                if nc <= count and nh <= held:
+                        if nxt_rep.is_need("spec"):
+                            if nxt_rep.opened > 0:
+                                if nxt_rep.count <= count and nxt_rep.held <= held:
                                     continue                       # already-opened call with no new held value; skip without branching
                                 deferred.append(p_try)
                                 continue
                         # Spec goal closed (or moved past `spec` to next instruction)!
                         self.spec_fuel_hit = False
-                        closed_spec = not nxt.startswith(("need spec\n", "need held\n", "need samebyte\n"))
+                        closed_spec = not (nxt_rep.is_need("spec") or nxt_rep.is_need("held") or nxt_rep.is_need("samebyte"))
                         done = self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=(not closed_spec))
                         if done is not None: return done
                         if self.spec_fuel_hit:
@@ -1140,34 +1220,14 @@ class Prover:
                         self.last_proof = self.spec_fuel_proof
                 return None
             elif what == "held":                               # which value held is of a use with the same things
-                count = int([l for l in lines if l.startswith("c ")][0].split()[1])
-                mls = [l for l in lines if l.startswith("m")]
-                held_ks = [int(x) for x in mls[0][1:].split()] if mls else list(range(count))
+                has_m = any(l.startswith("m") for l in lines)
+                held_ks = list(rep.held_matches) if has_m else list(range(rep.count))
                 start_len = len(proof)
                 before, before_proof = self.last, self.last_proof
                 matched_any = False
-                for k in reversed(held_ks):
+                for trial, _ in self._iter_held_matches(proof, held_ks):
                     if self.hard_refusal or self.furthest_root > start_len:
                         return None
-                    trial = proof + [f"t held {k}"]
-                    ans = self.ask(trial)
-                    ok_held = True
-                    while ans.startswith("need same\n"):
-                        hl = ans.split("\n")
-                        hf_raw = [l[2:].strip() for l in hl if l.startswith("f ")]
-                        hg_raw = [l[2:].strip() for l in hl if l.startswith("g ")]
-                        hf = [lin([int(x) for x in s.split()]) for s in hf_raw]
-                        hg = [lin([int(x) for x in s.split()]) for s in hg_raw]
-                        rp = refutation(hf + [negation(hg[0])], quick=True)
-                        if rp is None:
-                            ok_held = False
-                            break
-                        gn = [int(x) for x in hg_raw[0].split()]
-                        nr = " ".join([str(-1 - gn[0])] + [str(-x) for x in gn[1:]])
-                        trial = trial + proof_text(rp, [negation(hg[0])] + hf, [nr] + hf_raw)
-                        ans = self.ask(trial)
-                    if not ok_held or ans.startswith("refused:"):
-                        continue
                     matched_any = True
                     done = self.solve(trial, allow_split=allow_split, in_spec=in_spec)
                     if done is not None: return done
@@ -1179,7 +1239,7 @@ class Prover:
                 done = self.solve(proof + ["t open"], allow_split=allow_split, in_spec=in_spec) # no value held fits: the use is opened where it is met
                 if done is not None: return done
                 if self.hard_refusal: return None
-                if not self.last or self.last.startswith("refused: the value held is of another use"):
+                if not self.last or (self.last.startswith("refused:") and parse_reply(self.last).is_held_mismatch):
                     self.last = said; self.last_proof = proof
                 self.note(proof, said + ' (no value held fits, and opening the use does not do)')
                 return None
