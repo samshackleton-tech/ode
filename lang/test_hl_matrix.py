@@ -2557,6 +2557,104 @@ fn scan_u8(src: n bytes, n: u64) -> u64
         rep_4k = est.static_analyze(dec_4k, "x86_64", "zen5")
         self.assertIn("stride-4k-alias", [h["kind"] for h in rep_4k["loops"][0]["lints"]])
 
+    def test_22_call_reg_owner_and_while_join_spec_backtracking(self):
+        """Causal regressions for two compiler/prover fixes:
+        1. `_emit_call` clears `reg_owner` for clobbered caller-saved regs before a later `join`.
+        2. `prove.py` default fast-fail closes `while` + `join` loops with a shared `deg == 2` spec node.
+        """
+        # 1. Caller-saved locals checked before a 6-arg call that clobbers all 6 caller-saved arg
+        #    regs must NOT leak into a later `join`'s auto-propagated `place`.
+        src_reg_owner = """\
+def id6(x0, x1, x2, x3, x4, x5) { x0 + x1 + x2 + x3 + x4 + x5 }
+fn bump6(x0: number, x1: number, x2: number, x3: number, x4: number, x5: number) -> u64
+    requires x0 <= 255, x1 <= 255, x2 <= 255, x3 <= 255, x4 <= 255, x5 <= 255
+    returns id6(x0, x1, x2, x3, x4, x5)
+    trace depends on x0, x1, x2, x3, x4, x5
+{ return x0 + x1 + x2 + x3 + x4 + x5 }
+
+fn caller_join(a: n bytes, n: number, cap: number) -> u64
+    requires n >= 16, n <= 4096, cap <= 1000
+    returns if (a[0] + 256 * a[1] + 65536 * a[2] + 16777216 * a[3]) >= cap
+            || (a[4] + 256 * a[5] + 65536 * a[6] + 16777216 * a[7]) >= cap
+            then 0 else id6(a[8], a[9], a[10], a[11], a[12], a[13])
+    trace depends on a, n, cap
+    stack 128
+{
+    let g1: u64 := a.u32(0)
+    let g2: u64 := a.u32(4)
+    if g1 >= cap { return 0 }
+    if g2 >= cap { return 0 }
+    let r: u64 := bump6(a[8], a[9], a[10], a[11], a[12], a[13])
+    join maintains r == id6(a[8], a[9], a[10], a[11], a[12], a[13]),
+                   (a[0] + 256 * a[1] + 65536 * a[2] + 16777216 * a[3]) < cap,
+                   (a[4] + 256 * a[5] + 65536 * a[6] + 16777216 * a[7]) < cap
+    return r
+}
+"""
+        # 2 & 3. `while` + `join` loop calling a helper on a runtime slice `buf + (t << 2)` in
+        #        default effort, with a wrapper `all_ok_wrap` whose non-tail helper `cell_ok`
+        #        delegates to `cell_ok_inner` (exploring `all_ok(..., 0)` first triggers
+        #        `a use of a definition opened where a number is needed`, which must backtrack
+        #        cleanly to `all_ok(..., t)` at `deg == 2`).
+        src_while_join_wrap = """\
+def cell_rec(cell, k) {
+    if k >= 2 then 1
+    else if cell[k] != 1 then 0
+    else cell_rec(cell, k + 1)
+}
+def cell_ok(cell) { cell_rec(cell, 0) }
+def all_ok(buf, cnt, t) {
+    if t >= cnt then 1
+    else if cell_ok(buf[t * 4 .. t * 4 + 4]) == 0 then 0
+    else all_ok(buf, cnt, t + 1)
+}
+def all_ok_wrap(buf, cnt) { all_ok(buf, cnt, 0) }
+fn check_cell(c: cn bytes, cn: number) -> u64
+    requires cn == 4
+    returns cell_ok(c)
+    trace depends on c, cn
+{
+    if c[0] != 1 { return 0 }
+    if c[1] != 1 { return 0 }
+    return 1
+}
+fn scan_cells(buf: n bytes, n: number, cnt: number) -> u64
+    requires n <= 4096, 1 <= cnt, cnt <= 64, cnt * 4 <= n
+    returns all_ok_wrap(buf, cnt)
+    trace depends on buf, n, cnt
+    stack 256
+{
+    var t: u64 := 0
+    while t < cnt
+        maintains t <= cnt
+        maintains all_ok(buf, cnt, t) == all_ok_wrap(buf, cnt)
+        decreases cnt - t
+    {
+        join maintains 0 <= t * 4, t * 4 + 4 <= n, t < cnt,
+                       all_ok(buf, cnt, t) == all_ok_wrap(buf, cnt)
+        let ok: u64 := check_cell(buf + (t << 2), 4)
+        if ok == 0 { return 0 }
+        t += 1
+    }
+    return 1
+}
+"""
+        cases = [
+            ("reg_owner", src_reg_owner, "caller_join"),
+            ("while_join_wrap", src_while_join_wrap, "scan_cells"),
+        ]
+        for label, src, fn_name in cases:
+            for arch in ("x86_64", "arm64"):
+                with tempfile.TemporaryDirectory(prefix=f"ode_t22_{label}_") as td:
+                    sp = Path(td) / f"{label}.ode"
+                    sp.write_text(src, encoding="utf-8")
+                    oo, op = str(Path(td) / f"{label}.o"), str(Path(td) / f"{label}.proof")
+                    res = ode_audit.pack_verified(
+                        str(sp), None, oo, op, fn_name=fn_name, target=arch,
+                        c_abi=True, verifier="both",
+                    )
+                    self.assertEqual(res["verdict"], "shown", f"{label}/{arch}: {res}")
+
 
 if __name__ == "__main__":
     unittest.main()

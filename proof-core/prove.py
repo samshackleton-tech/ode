@@ -1094,8 +1094,14 @@ class Prover:
                         return None
                 any_fuel_hit = False
                 prev_max = self.spec_max_open
-                open_order = _spec_open_order(spec_meta, count, include_interior=(not self.fast_fail), prefer_chain=(opened >= 1))
-                if self.fast_fail and spec_meta and any(
+                # In fast-fail mode, still try at most 2 goal-component interior calls at the top
+                # of a fresh `need spec` (`opened == 0`, after frontier calls fail) so a `while` + `join`
+                # loop whose shared invariant call has `deg == 2` closes in 1 open instead of stalling.
+                inc_int = (not self.fast_fail) or (
+                    opened == 0 and sum(1 for r in spec_meta if r[3] == 0 and r[2] == 1 and r[4] >= 2) <= 2
+                )
+                open_order = _spec_open_order(spec_meta, count, include_interior=inc_int, prefer_chain=(opened >= 1))
+                if not inc_int and spec_meta and any(
                     r[3] == 0 and r[4] >= 2 for r in spec_meta
                 ):
                     self.fast_limit_reasons.add("shallow spec frontier (interior defs skipped)")

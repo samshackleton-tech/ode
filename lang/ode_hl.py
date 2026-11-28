@@ -3832,6 +3832,17 @@ class HLLower:
             self.emit(call.line, f"{'b' if self.arch == 'arm64' else 'jmp'} {call.name}")
             return
         self.emit(call.line, f"{'bl' if self.arch == 'arm64' else 'call'} {call.name}")
+        default_clob = (
+            set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL) if self.arch == "arm64"
+            else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL)
+        )
+        clob = set(self.callee_clobbers.get(call.name, default_clob))
+        for idx, ae in enumerate(call.args):
+            areg = arg_regs[idx]
+            if not (isinstance(ae, Var) and self.var_loc.get(ae.name) == ("reg", areg)):
+                clob.add(areg)
+        for r in clob:
+            self.reg_owner.pop(r, None)
         ret_reg = "x0" if self.arch == "arm64" else "rax"
         if dst is not None and dst != ret_reg:
             self.emit(call.line, f"mov {dst}, {ret_reg}")
