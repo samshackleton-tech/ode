@@ -155,8 +155,7 @@ theorem slist_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
       | list _ => exact (refuse_ok h).elim
       | val v =>
         cases v with
-        | lin _ => exact (refuse_ok h).elim
-        | region _ => exact (refuse_ok h).elim
+        | lin _ | region _ | slice _ _ _ => exact (refuse_ok h).elim
         | bool t =>
           simp only [SRes.sem, semv] at sem
           cases t with
@@ -380,8 +379,7 @@ theorem filled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
       | tail _ => exact (refuse_ok h).elim
       | val v =>
         cases v with
-        | region _ => exact (refuse_ok h).elim
-        | bool _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
         | lin v =>
           simp only at h
           obtain ⟨_, r2, g1, h⟩ := V.bind_ok h

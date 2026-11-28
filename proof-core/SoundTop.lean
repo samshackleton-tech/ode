@@ -454,8 +454,7 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
     | list _ => exact (refuse_ok h).elim
     | val v =>
       cases v with
-      | region _ => exact (refuse_ok h).elim
-      | bool _ => exact (refuse_ok h).elim
+      | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
       | lin v =>
         simp only at h
         obtain ⟨_, r2, g1, h⟩ := V.bind_ok h
@@ -1212,7 +1211,7 @@ theorem symRevealReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       | list _ => exact (refuse_ok h).elim
       | val v =>
         cases v with
-        | region _ | bool _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
         | lin v =>
           simp only at h
           obtain ⟨_, r2, g1, h⟩ := V.bind_ok h

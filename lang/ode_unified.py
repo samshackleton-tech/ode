@@ -345,6 +345,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
     callee_clobbers = {a: {} for a in TARGETS}
     callee_stack = {a: {} for a in TARGETS}
     callee_sym_stack = {a: {} for a in TARGETS}
+    callee_needs = {a: {} for a in TARGETS}
     for fn_rec in fns:
         has_fn_stack = bool(re.search(r"(?m)^\s*stack\b", fn_rec["clauses_text"]))
         raw_params = fn_rec.get("raw_params_text", fn_rec["params_text"])
@@ -390,8 +391,18 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                 if uses_avx512 and "avx512" not in impl_needs:
                     extra_needs.append("needs avx512")
                     impl_needs.add("avx512")
+                # Also propagate transitive processor `needs` from called functions in this `.ode` graph
+                for ln in res["lines"]:
+                    mc = re.match(r"^\s*(call|bl|jmp|b)\s+([A-Za-z_]\w*)$", ln)
+                    if mc and mc.group(2) in callee_needs[arch]:
+                        for req_n in sorted(callee_needs[arch][mc.group(2)]):
+                            if req_n not in impl_needs:
+                                extra_needs.append(f"needs {req_n}")
+                                impl_needs.add(req_n)
                 if extra_needs:
                     im["extra_clauses"] = list(im["extra_clauses"]) + extra_needs
+                callee_needs[arch][fn_rec["name"]] = set(impl_needs)
+                callee_needs[arch][fn_rec["symbol"]] = set(impl_needs)
             # Record symbolic `stack` formula if declared explicitly (e.g. `stack 64 + 64 * rem`)
             raw_stk_exprs = [m.group(1).strip() for ec in im["extra_clauses"] for m in [re.match(r"^\s*stack\s+(.+)$", ec)] if m]
             if not raw_stk_exprs:
@@ -461,13 +472,17 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                     )
             # Attach Ode's fast calling convention (`preserves ...`) to every called/imported `fn`
             # (never on the explicit `--c-abi` FFI entry function).
+            has_ret = bool(re.search(r"(?m)^\s*returns\b", fn_rec["clauses_text"]))
+            auto_call = ode_hl._build_auto_calling(
+                ode_hl.parse_param_list(raw_params), arch, res["clobbered"], has_return=has_ret
+            )
             if (
                 fn_rec["name"] != c_abi_fn
                 and fn_rec["name"] in called_by_other
                 and im["calling_text"] is None
-                and res.get("auto_calling")
+                and auto_call
             ):
-                im["calling_text"] = res["auto_calling"]
+                im["calling_text"] = auto_call
                 callee_clobbers[arch][fn_rec["name"]] = res["clobbered"]
                 callee_clobbers[arch][fn_rec["symbol"]] = res["clobbered"]
 

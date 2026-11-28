@@ -75,6 +75,7 @@ def Flag.bounded (n : Nat) : Flag → Prop
 
 def SVal.bounded (n : Nat) : SVal → Prop
   | .lin r => Ode.bounded n r
+  | .slice _ off len => Ode.bounded n off ∧ Ode.bounded n len
   | _ => True
 
 def SCall.bounded (n : Nat) (c : SCall) : Prop := ∀ v ∈ c.args, v.bounded n
@@ -337,12 +338,20 @@ def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Kn
 /-- The bytes of a run given, as memory held them at entry. -/
 def runBytes (s0 : State) (base len : Nat) : List Nat := (List.range (s0.reg len)).map fun k => s0.mem (s0.reg base + k)
 
+/-- A contiguous sub-slice of bytes from memory starting at `base + off`, of length `len`. -/
+def sliceBytes (mem : Nat → Byte) (base off len : Nat) : List Nat :=
+  (List.range len).map fun k => mem (base + off + k)
+
 /-- A value of the specification on symbols, as a value. -/
 def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Val
   | .lin r => .int (ev ρ r)
   | .region k =>
     match ctx.contract.regions[k]? with
     | some (base, len) => .bytes (runBytes s0 base len)
+    | none => .bytes []
+  | .slice k off len =>
+    match ctx.contract.regions[k]? with
+    | some (base, _) => .bytes (sliceBytes s0.mem (s0.reg base) (ev ρ off).toNat (ev ρ len).toNat)
     | none => .bytes []
   | .bool b => .bool b
 
@@ -437,6 +446,7 @@ theorem semv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {v 
   cases v with
   | lin r => simp only [semv]; rw [ev_agree hb a]
   | region k => rfl
+  | slice k off len => simp only [semv]; rw [ev_agree hb.1 a, ev_agree hb.2 a]
   | bool b => rfl
 
 theorem CallValue_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {c : SCall} (hb : c.bounded n) (a : Agree n ρ ρ') (x : Val) :
@@ -679,6 +689,7 @@ theorem SVal.bounded_mono {n m : Nat} {v : SVal} (h : n ≤ m) (hb : v.bounded n
   cases v with
   | lin r => exact Ode.bounded_mono h hb
   | region k => trivial
+  | slice k off len => exact ⟨Ode.bounded_mono h hb.1, Ode.bounded_mono h hb.2⟩
   | bool b => trivial
 
 theorem SCall.bounded_mono {n m : Nat} {c : SCall} (h : n ≤ m) (hb : c.bounded n) : c.bounded m :=

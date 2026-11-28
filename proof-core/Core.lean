@@ -243,6 +243,7 @@ inductive Flag where
 inductive SVal where
   | lin (r : Row)
   | region (k : Nat)
+  | slice (k : Nat) (off len : Row)
   | bool (b : Bool)
   deriving DecidableEq, Repr, Inhabited
 
@@ -2408,25 +2409,55 @@ def heldValues : List SFact → List (SCall × Row)
 
 /-- The things two uses of a definition are used with are the same: the same run of bytes, the same truth,
 or numbers shown equal. -/
-def sameArgs (facts : List Row) : List SVal → List SVal → V Unit
+def sameArgs (ctx : Ctx) (facts : List Row) : List SVal → List SVal → V Unit
   | [], [] => pure ()
   | .lin a :: as, .lin b :: bs => do
     entailAs "same" facts (Lin.sub a b)
     entailAs "same" facts (Lin.sub b a)
-    sameArgs facts as bs
-  | a :: as, b :: bs => if a = b then sameArgs facts as bs else refuse "two uses of a definition with other things"
+    sameArgs ctx facts as bs
+  | .slice k1 o1 l1 :: as, .slice k2 o2 l2 :: bs =>
+    if k1 == k2 then do
+      entailAs "same" facts (Lin.sub o1 o2)
+      entailAs "same" facts (Lin.sub o2 o1)
+      entailAs "same" facts (Lin.sub l1 l2)
+      entailAs "same" facts (Lin.sub l2 l1)
+      sameArgs ctx facts as bs
+    else refuse "two uses of a definition with other things"
+  | .region k1 :: as, .slice k2 o2 l2 :: bs =>
+    if k1 == k2 then
+      match ctx.contract.regions[k1]? with
+      | some (_, lenR) => do
+        entailAs "same" facts o2
+        entailAs "same" facts (Lin.sub (Lin.const 0) o2)
+        entailAs "same" facts (Lin.sub l2 (Lin.var lenR))
+        entailAs "same" facts (Lin.sub (Lin.var lenR) l2)
+        sameArgs ctx facts as bs
+      | none => refuse "two uses of a definition with other things"
+    else refuse "two uses of a definition with other things"
+  | .slice k1 o1 l1 :: as, .region k2 :: bs =>
+    if k1 == k2 then
+      match ctx.contract.regions[k2]? with
+      | some (_, lenR) => do
+        entailAs "same" facts o1
+        entailAs "same" facts (Lin.sub (Lin.const 0) o1)
+        entailAs "same" facts (Lin.sub l1 (Lin.var lenR))
+        entailAs "same" facts (Lin.sub (Lin.var lenR) l1)
+        sameArgs ctx facts as bs
+      | none => refuse "two uses of a definition with other things"
+    else refuse "two uses of a definition with other things"
+  | a :: as, b :: bs => if a = b then sameArgs ctx facts as bs else refuse "two uses of a definition with other things"
   | _, _ => refuse "two uses of a definition with other things"
 
 /-- Two uses have the same value: the facts held say so, or they are of one definition with the same things. -/
-def sameUse (s : Sym) (c c' : SCall) : V Unit :=
+def sameUse (ctx : Ctx) (s : Sym) (c c' : SCall) : V Unit :=
   if (reach s.spec (s.spec.length + 1) [c]).contains c' then pure ()
-  else if c'.f == c.f then sameArgs s.facts c.args c'.args
+  else if c'.f == c.f then sameArgs ctx s.facts c.args c'.args
   else refuse "the value held is of another use"
 
 /-- The value of a use of a definition, where a number is needed: the one held for it; or, where the proof
 says which (`held K`), the K-th value held, shown to be of a use with the same value; or, where the proof
 says to open it (`open`), the value its definition then gives it (`deeper` opens it). -/
-def heldFor (deeper : Sym → SCall → V Sym) (s : Sym) (c : SCall) : V (Row × Sym) :=
+def heldFor (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) (c : SCall) : V (Row × Sym) :=
   match knownValue s.spec c with
   | some v => pure (v, s)
   | none => do
@@ -2435,7 +2466,7 @@ def heldFor (deeper : Sym → SCall → V Sym) (s : Sym) (c : SCall) : V (Row ×
       if name == "held" then
         match (heldValues s.spec)[k]? with
         | some (c', v) => do
-          sameUse s c c'
+          sameUse ctx s c c'
           pure (v, s)
         | none => refuse "no such value is held"
       else if name == "open" then do
@@ -2451,16 +2482,16 @@ def heldFor (deeper : Sym → SCall → V Sym) (s : Sym) (c : SCall) : V (Row ×
       fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n"
 
 /-- A result where a number is needed: a number, or a use of a definition whose value is held or found. -/
-def numberV (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (Row × Sym)
+def numberV (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (Row × Sym)
   | .val (.lin x) => pure (x, s)
-  | .tail c => heldFor deeper s c
+  | .tail c => heldFor ctx deeper s c
   | _ => refuse "a number is expected (or a use of a definition whose value is held)"
 
 /-- A result as one of the things a definition is used with: a value, or a use whose value is held or found. -/
-def argumentV (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (SVal × Sym)
+def argumentV (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (SVal × Sym)
   | .val v => pure (v, s)
   | .tail c => do
-    let (v, s) ← heldFor deeper s c
+    let (v, s) ← heldFor ctx deeper s c
     pure (.lin v, s)
   | .list _ => refuse "a use of a definition inside another, whose value is not held"
 
@@ -2476,6 +2507,12 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
     | [.region r] =>
       match ctx.contract.regions[r]? with
       | some (_, len) => pure (.val (.lin (Lin.var len)), s)
+      | none => refuse "no such run of bytes"
+    | [.slice r _ slen] =>
+      match ctx.contract.regions[r]? with
+      | some _ => do
+        entail s.facts slen
+        pure (.val (.lin slen), s)
       | none => refuse "no such run of bytes"
     | _ => refuse "the length of what is no run of bytes"
   else if own.contains f then refuse s!"{f}, of the language's own: not here yet"
@@ -2497,8 +2534,8 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
   | s, .bin op a b => do
     let (x, s) ← sevalWith ctx deeper env s a
     let (y, s) ← sevalWith ctx deeper env s b
-    let (x, s) ← numberV deeper s x
-    let (y, s) ← numberV deeper s y
+    let (x, s) ← numberV ctx deeper s x
+    let (y, s) ← numberV ctx deeper s y
     if op == "%" then smod s x y else if op == "/" then sdiv s x y else sbin op s x y
   | s, .ifx c a b => do
     let (c, s) ← sevalWith ctx deeper env s c
@@ -2512,11 +2549,18 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
   | s, .index a i => do
     let (a, s) ← sevalWith ctx deeper env s a
     let (i, s) ← sevalWith ctx deeper env s i
-    match a, i with
-    | .val (.region r), .val (.lin o) => do
+    let (o, s) ← numberV ctx deeper s i
+    match a with
+    | .val (.region r) => do
       let (v, s) ← readByte ctx s r o
       pure (.val (.lin v), s)
-    | _, _ => refuse "a byte of what is no run of bytes"
+    | .val (.slice r off slen) => do
+      entail s.facts off
+      entail s.facts o
+      entail s.facts (Lin.sub (Lin.sub slen (Lin.const 1)) o)
+      let (v, s) ← readByte ctx s r (Lin.add off o)
+      pure (.val (.lin v), s)
+    | _ => refuse "a byte of what is no run of bytes"
   | s, .call f args => do
     let (vs, s) ← sevalWith ctx deeper env s args
     match vs with
@@ -2527,13 +2571,37 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
   | s, .cons a rest => do
     let (v, s) ← sevalWith ctx deeper env s a
     let (vs, s) ← sevalWith ctx deeper env s rest
-    let (v, s) ← argumentV deeper s v
+    let (v, s) ← argumentV ctx deeper s v
     match vs with
     | .list vs => pure (.list (v :: vs), s)
     | _ => refuse "what a definition is used with is no list of things"
   | _, .letx _ _ _ => refuse "a `let`: not here yet"
   | _, .each _ _ _ _ => refuse "a list made thing by thing: not here yet"
-  | _, .slice _ _ _ => refuse "a part of a list: not here yet"
+  | s, .slice a lo hi => do
+    let (a, s) ← sevalWith ctx deeper env s a
+    let (lo, s) ← sevalWith ctx deeper env s lo
+    let (hi, s) ← sevalWith ctx deeper env s hi
+    let (lo, s) ← numberV ctx deeper s lo
+    let (hi, s) ← numberV ctx deeper s hi
+    match a with
+    | .val (.region r) =>
+      match ctx.contract.regions[r]? with
+      | some (_, lenR) => do
+        entail s.facts lo
+        entail s.facts (Lin.sub hi lo)
+        entail s.facts (Lin.sub (Lin.var lenR) hi)
+        pure (.val (.slice r lo (Lin.sub hi lo)), s)
+      | none => refuse "no such run of bytes"
+    | .val (.slice r off slen) =>
+      match ctx.contract.regions[r]? with
+      | some _ => do
+        entail s.facts off
+        entail s.facts lo
+        entail s.facts (Lin.sub hi lo)
+        entail s.facts (Lin.sub slen hi)
+        pure (.val (.slice r (Lin.add off lo) (Lin.sub hi lo)), s)
+      | none => refuse "no such run of bytes"
+    | _ => refuse "a part of a list: not here yet"
   | _, .withx _ _ => refuse "a list with places replaced: not here yet"
   | _, .record _ _ => refuse "a record: not here yet"
   | _, .field _ _ => refuse "a field of a record: not here yet"
@@ -2580,10 +2648,10 @@ def callsOf (facts : List SFact) (goal : SFact) : List SCall :=
 
 /-- A fact of a value, from the K-th value held: that one is of a use with the same value, and the two
 values are shown equal. -/
-def carry (s : Sym) (goal : SFact) (k : Nat) : V Unit :=
+def carry (ctx : Ctx) (s : Sym) (goal : SFact) (k : Nat) : V Unit :=
   match goal, (heldValues s.spec)[k]? with
   | .value c v, some (c', v') => do
-    sameUse s c c'
+    sameUse ctx s c c'
     entail s.facts (Lin.sub v v')
     entail s.facts (Lin.sub v' v)
   | _, _ => refuse "no such value is held, or the fact is not of a value"
@@ -2613,13 +2681,13 @@ def specGoal (ctx : Ctx) : Nat → Sym → SFact → V Sym
             specGoal ctx fuel s goal
           | none => refuse "no such use of a definition to open"
         else if name == "carry" then do
-          carry s goal n
+          carry ctx s goal n
           pure s
         else if name == "same" then
           let calls := callsOf s.spec goal
           match calls[n / 256]?, calls[n % 256]? with
           | some ci, some cj => do
-            sameUse s ci cj
+            sameUse ctx s ci cj
             specGoal ctx fuel { s with spec := .same ci cj :: s.spec } goal
           | _, _ => refuse "no such pair of uses of a definition"
         else refuse "open, carry, or same is expected"
@@ -2782,9 +2850,9 @@ def symEnsureRange (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensu
       | none => refuse "an `ensures`: no list made thing by thing"
       | some (_, _, _, hi) => do
         let (lo, s) ← seval ctx env s e.lo
-        let (lo, s) ← numberV (opener ctx DEEP) s lo
+        let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
         let (top, s) ← seval ctx env s e.hi
-        let (top, s) ← numberV (opener ctx DEEP) s top
+        let (top, s) ← numberV ctx (opener ctx DEEP) s top
         entail s.facts lo
         entail s.facts (Lin.scale (-1) lo)
         entail s.facts (Lin.sub top (Lin.const hi))
@@ -2814,9 +2882,9 @@ def symEnsure (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) :
     | none => do
     let (rows, s) ← slist ctx LIST env s e.value
     let (lo, s) ← seval ctx env s e.lo
-    let (lo, s) ← numberV (opener ctx DEEP) s lo
+    let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
     let (hi, s) ← seval ctx env s e.hi
-    let (hi, s) ← numberV (opener ctx DEEP) s hi
+    let (hi, s) ← numberV ctx (opener ctx DEEP) s hi
     entail s.facts lo
     entail s.facts (Lin.sub (Lin.sub hi lo) (Lin.const (rows.length : Int)))
     entail s.facts (Lin.sub (Lin.add lo (Lin.const (rows.length : Int))) hi)
@@ -4048,8 +4116,22 @@ def findRun (s : Sym) (b l : Nat) : List (Nat × Nat) → Nat → Option Nat
   | [], _ => none
   | (b0, l0) :: more, k => if s.reg b == Lin.var b0 && s.reg l == Lin.var l0 then some k else findRun s b l more (k + 1)
 
+/-- Locate `(b, l)` as a sub-slice `[off, off + l)` of some caller read-only region `k` (`(b0, l0)`),
+when `s.facts` immediately shows `0 ≤ off`, `0 ≤ l`, and `off + l ≤ l0`. -/
+def findRunSlice (ctx : Ctx) (s : Sym) (b l : Nat) : Option (Nat × Row × Row) :=
+  match findRegion (s.reg b) ctx.contract.regions 0 with
+  | some (.region k off) =>
+    match ctx.contract.regions[k]? with
+    | some (_, l0) =>
+      if plain s.facts off && plain s.facts (s.reg l) &&
+         plain s.facts (Lin.sub (Lin.var l0) (Lin.add off (s.reg l))) then
+        some (k, off, s.reg l)
+      else none
+    | none => none
+  | _ => none
+
 /-- What a called function's names are, on symbols: a number is what its register holds at the call; a run
-of bytes must be one of the runs this function was itself given, whole. -/
+of bytes is one of the runs this function was itself given (whole, or a proved in-bounds sub-slice). -/
 def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → List Nat → Option (List (String × SVal))
   | (n, .number) :: args, r :: regs => (calleeEnv ctx c s args regs).map fun env => (n, SVal.lin (s.reg r)) :: env
   | (n, .bytes len) :: args, r :: regs =>
@@ -4057,6 +4139,10 @@ def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → L
     | some l =>
       match findRun s r l ctx.contract.regions 0, calleeEnv ctx c s args regs with
       | some j, some env => some ((n, SVal.region j) :: env)
+      | none, some env =>
+        match findRunSlice ctx s r l with
+        | some (j, off, slen) => some ((n, SVal.slice j off slen) :: env)
+        | none => none
       | _, _ => none
     | none => calleeEnv ctx c s args regs
   | (_, .out _) :: _, _ :: _ => none            -- (a called function that writes for its caller: not here yet)
@@ -4409,6 +4495,36 @@ def callRun (ctx : Ctx) (s : Sym) (r n : Nat) : Option (Nat × Nat × List Nat) 
     | _, _ => none
   | _ => none
 
+/-- A 4-byte-aligned sub-span of a caller `out` run (read-write OR pure write-only) handed to a pure
+write-only callee (`c.inouts = []`): no prior writes to that span are required. -/
+def callRunWrite (ctx : Ctx) (s : Sym) (r n : Nat) : Option (Nat × Nat × List Nat) :=
+  match findOut (s.reg r) ctx.contract.outs 0 with
+  | some (.out w off) =>
+    match Lin.isConst off, ctx.contract.outs[w]? with
+    | some c, some (_, _, n0) =>
+      if 0 ≤ c ∧ c % 4 = 0 ∧ c + n ≤ n0 ∧ n % 4 = 0 ∧ s.wrote.all (fun e => e.1 != w) = true then
+        some (w, c.toNat / 4, [])
+      else none
+    | _, _ => none
+  | _ => none
+
+/-- A disjoint, already-written sub-span of a caller `inout` run handed as a read-only `.fixed n` argument
+to a callee (disjoint from the callee's own output slice `outSpan`, if any). -/
+def writtenOutRun (ctx : Ctx) (s : Sym) (outSpan : Option (Nat × Nat × Nat)) (r n : Nat) : Option (List Nat) :=
+  match findOut (s.reg r) ctx.contract.outs 0 with
+  | some (.out w off) =>
+    match Lin.isConst off, ctx.contract.outs[w]? with
+    | some c, some (x, b, n0) =>
+      let apart := match outSpan with
+        | none => true
+        | some (w0, first0, nw0) =>
+          w != w0 || c + (n : Int) ≤ (first0 * 4 : Int) || ((first0 + nw0) * 4 : Int) ≤ c
+      if 0 ≤ c ∧ c % 4 = 0 ∧ c + n ≤ n0 ∧ n % 4 = 0 ∧ ctx.contract.inouts.contains (x, b, n0) = true ∧
+          apart = true ∧ s.wrote.all (fun e => e.1 != w) = true then
+        writtenIds s.wroteW w (n / 4) (c.toNat / 4)
+      else none
+    | _, _ => none
+  | _ => none
 /-- The part of a run this function was given to read that a called function is given to read, as a run of
 a fixed count: the register `r` holds an address so far from where the run begins, and `n` bytes from there
 lie in the run. (The run by its number among the runs of words, the register its address was in at entry,
@@ -4491,25 +4607,29 @@ def regionPart (ctx : Ctx) (s : Sym) (r l : Nat) : Option (Nat × Row × Row) :=
   | _ => none
 
 /-- A called function's names on words, where its arguments are numbers, parts of runs of a fixed count
-this function was given, parts of runs of bytes with a length, and the run it reads and writes (the bytes
-of the words of `ids`). -/
-def calleeW (ctx : Ctx) (c : Contract) (s : Sym) (ids : List Nat) : List (String × Kind) → List Nat → Option (List (String × WVal))
-  | (x, .number) :: args, r :: regs => (calleeW ctx c s ids args regs).map fun env => (x, WVal.num (s.reg r)) :: env
+this function was given (or frame runs, or disjoint already-written `inout` slices), parts of runs of
+bytes with a length, and the run it reads and writes (`ids`, or skipped when write-only `.out`). -/
+def calleeW (ctx : Ctx) (c : Contract) (s : Sym) (ids : List Nat) (outSpan : Option (Nat × Nat × Nat)) :
+    List (String × Kind) → List Nat → Option (List (String × WVal))
+  | (x, .number) :: args, r :: regs => (calleeW ctx c s ids outSpan args regs).map fun env => (x, WVal.num (s.reg r)) :: env
   | (x, .fixed n) :: args, r :: regs =>
-    match fixedPart ctx s r n, calleeW ctx c s ids args regs with
+    match fixedPart ctx s r n, calleeW ctx c s ids outSpan args regs with
     | some (_, b, c0), some env => some ((x, WVal.part b c0 n) :: env)
-    | none, some env => (frameRun s r n).map fun (_, fids) => (x, WVal.wbytes fids) :: env     -- (or a part of the frame)
+    | none, some env =>
+      match frameRun s r n with
+      | some (_, fids) => some ((x, WVal.wbytes fids) :: env)                               -- (or a part of the frame)
+      | none => (writtenOutRun ctx s outSpan r n).map fun oids => (x, WVal.wbytes oids) :: env -- (or a disjoint written `inout` slice)
     | _, _ => none
   | (x, .bytes len) :: args, r :: regs =>
     match c.regOf len with
     | some l =>
-      match regionPart ctx s r l, calleeW ctx c s ids args regs with
+      match regionPart ctx s r l, calleeW ctx c s ids outSpan args regs with
       | some (b, off, rlen), some env => some ((x, WVal.span b off rlen) :: env)
       | _, _ => none
     | none => none
-  | (x, .inout _) :: args, _ :: regs => (calleeW ctx c s ids args regs).map fun env => (x, WVal.wbytes ids) :: env
-  | (_, .valArray _ _ _) :: args, _ :: regs => calleeW ctx c s ids args regs
-  | (_, .out _) :: _, _ :: _ => none
+  | (x, .inout _) :: args, _ :: regs => (calleeW ctx c s ids outSpan args regs).map fun env => (x, WVal.wbytes ids) :: env
+  | (_, .valArray _ _ _) :: args, _ :: regs => calleeW ctx c s ids outSpan args regs
+  | (_, .out _) :: args, _ :: regs => calleeW ctx c s ids outSpan args regs
   | _, _ => some []
 
 /-- The words of the parts of runs handed to a called function to read, as terms to be in the table (so
@@ -4590,17 +4710,19 @@ structure CallW where
 abbrev CallW.terms (p : CallW) : List Node := p.tab.list
 
 /-- That, where the call can be taken so; else why not. (No proof is read here.) -/
-def callWby (find : Nat → Nat → Option (Nat × Nat × List Nat)) (ctx : Ctx) (s : Sym) (c : Contract) : Except String CallW :=
-  match c.outs, c.inouts, c.ensuresW with
-  | [(run, r, n)], [(run', r', n')], [e] =>
-    if !(run == run' && r == r' && n == n' && e.run == run && e.part.isNone) then
-      .error "a called function that writes for its caller, but not one run of words it also reads: not here yet"
+def callWby (find : Bool → Nat → Nat → Option (Nat × Nat × List Nat)) (inFrame : Bool) (ctx : Ctx) (s : Sym) (c : Contract) : Except String CallW :=
+  match c.outs, c.ensuresW with
+  | [(run, r, n)], [e] =>
+    let isInout := c.inouts == [(run, r, n)]
+    if !((isInout || c.inouts.isEmpty) && e.run == run && e.part.isNone) then
+      .error "a called function that writes for its caller, but not one run of words: not here yet"
     else
       let T := (termsOf intern (partNodes ctx s c.args c.argRegs) s.tab).2
-      match find r n with
+      match find isInout r n with
       | none => .error "a called function is given to write what is not whole words of a run this function may read and write, each of them known"
       | some (w, o, ids) =>
-        match calleeW ctx c s ids c.args c.argRegs with
+        let outSpan := if inFrame then none else some (w, o, n / 4)
+        match calleeW ctx c s ids outSpan c.args c.argRegs with
         | none => .error "a called function is given a run that is no part of a run this function was given to read"
         | some env =>
           -- its promise: the run is the bytes of the words a definition gives of its arguments, or a serialized record
@@ -4634,7 +4756,7 @@ def callWby (find : Nat → Nat → Option (Nat × Nat × List Nat)) (ctx : Ctx)
               | _, _, _ => .error "what a called function's contract says of its arguments is not followed"
             else .error "a called function's `ensures` that is not the bytes of the words a definition gives: not here yet"
           | _ => .error "a called function's `ensures` that is not the bytes of the words a definition gives: not here yet"
-  | _, _, _ => .error "a called function that writes for its caller, but not one run of words it also reads: not here yet"
+  | _, _ => .error "a called function that writes for its caller, but not one run of words: not here yet"
 
 mutual
 /-- Structural + symbolic equivalence of two `valArray` entry expressions (for slicing a caller's `valArray`
@@ -4744,8 +4866,9 @@ def callValArraysOk (ctx : Ctx) (s : Sym) (sp : Int) (cw : Option (Int × Nat)) 
             else
               entail s.facts (Lin.sub (Lin.const ((((count + 1) : Int) * (ch : Int)) - 1)) (s.reg l))) c.valArrays
 
-/-- The run it writes is looked for among the runs of words this function may read and write (`callRun`). -/
-def callW (ctx : Ctx) (s : Sym) (c : Contract) : Except String CallW := callWby (callRun ctx s) ctx s c
+/-- The run it writes is looked for among the runs this function may write (`callRun` for `inout`, `callRunWrite` for write-only). -/
+def callW (ctx : Ctx) (s : Sym) (c : Contract) : Except String CallW :=
+  callWby (fun isInout r n => if isInout then callRun ctx s r n else callRunWrite ctx s r n) false ctx s c
 
 def symCallW' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   match s.sp with
@@ -4791,7 +4914,7 @@ def symCallF' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
             refuse "a called function is given a part of the frame to read that the part it writes overlaps"
           else
             let (outIds, s0) := frameFill s cw (n / 4) 0
-            match callWby (fun r' n' => if r' == r && n' == n then some (0, 0, outIds) else none) ctx s0 c with
+            match callWby (fun _ r' n' => if r' == r && n' == n then some (0, 0, outIds) else none) true ctx s0 c with
             | .error what => refuse what
             | .ok plan => do
               each (fun (xb : String × Nat) =>
@@ -5442,6 +5565,22 @@ def needsOf (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
   if c.needs.all covers && c.needsIf.all ifOk then pure ()
   else refuse "a called function needs of the processor what this function's contract does not say it needs"
 
+/-- Is `(r, l)` a clean whole region or clean sub-slice of a clean caller read-only region? -/
+def runClean (ctx : Ctx) (s : Sym) (r l : Nat) : Bool :=
+  s.q.regq.contains r && s.q.regq.contains l &&
+  match findRun s r l ctx.contract.regions 0 with
+  | some j =>
+    match ctx.contract.regions[j]? with
+    | some (base, _) => !ctx.contract.hiddenAt base
+    | none => false
+  | none =>
+    match findRunSlice ctx s r l with
+    | some (j, _, _) =>
+      match ctx.contract.regions[j]? with
+      | some (base, _) => !ctx.contract.hiddenAt base
+      | none => false
+    | none => false
+
 /-- Is `x` a callee argument whose value at the call is already unmarked in `s`? -/
 def callArgClean (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Bool :=
   let rec go : List (String × Kind) → List Nat → Bool
@@ -5449,14 +5588,7 @@ def callArgClean (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Bool :=
     | (n, .bytes len) :: args, r :: regs =>
       if n == x then
         match c.regOf len with
-        | some l =>
-          s.q.regq.contains l &&
-          match findRun s r l ctx.contract.regions 0 with
-          | some j =>
-            match ctx.contract.regions[j]? with
-            | some (base, _) => !ctx.contract.hiddenAt base
-            | none => false
-          | none => false
+        | some l => runClean ctx s r l
         | none => false
       else go args regs
     | _ :: args, _ :: regs => go args regs
@@ -5580,15 +5712,7 @@ def callQuiet (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
      (match frameAt s r with
       | some o => s.q.fq.all fun cell => decide (cell + 8 ≤ o) || decide (o + (n : Int) ≤ cell)
       | none => false))) &&
-  c.regions.all (fun (r, l) =>
-    c.hiddenAt r ||
-      (s.q.regq.contains l &&
-        match findRun s r l ctx.contract.regions 0 with
-        | some j =>
-          match ctx.contract.regions[j]? with
-          | some (base, _) => !ctx.contract.hiddenAt base
-          | none => false
-        | none => false)) &&
+  c.regions.all (fun (r, l) => c.hiddenAt r || runClean ctx s r l) &&
   c.traceExprs.all (callExprClean ctx s c)
 
 /-- Is the returned number (register 0) known to depend only on what this caller's `trace depends on` line
@@ -5888,7 +6012,7 @@ def rangeShown (ctx : Ctx) (p : Place) (s : Sym) : V (Option RangeF × Sym) :=
     | some (w, n) => do
       let env := placeEnv ctx p s.reg
       let (lo, s) ← seval ctx env s lo
-      let (lo, s) ← numberV (opener ctx DEEP) s lo
+      let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
       let (vs, s) ← seval ctx env s args
       match vs with
       | .list vs =>
@@ -5921,7 +6045,7 @@ def supposeRange (ctx : Ctx) (p : Place) (g : Sym) : V Sym :=
     | some (w, _) => do
       let env := placeEnv ctx p g.reg
       let (lo, g) ← seval ctx env g lo
-      let (lo, g) ← numberV (opener ctx DEEP) g lo
+      let (lo, g) ← numberV ctx (opener ctx DEEP) g lo
       let (vs, g) ← seval ctx env g args
       match vs with
       | .list vs => pure { g with range := some ⟨w, lo, f, vs, fromStart⟩ }

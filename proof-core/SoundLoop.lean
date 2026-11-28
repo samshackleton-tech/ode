@@ -1071,8 +1071,7 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     | tail _ => exact (refuse_ok h).elim
     | val v =>
       cases v with
-      | region _ => exact (refuse_ok h).elim
-      | bool _ => exact (refuse_ok h).elim
+      | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
       | lin d' =>
         simp only at h
         obtain ⟨_, r4, e4, h⟩ := V.bind_ok h
@@ -1189,8 +1188,7 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
       | tail _ => exact (refuse_ok h).elim
       | val v =>
         cases v with
-        | region _ => exact (refuse_ok h).elim
-        | bool _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
         | lin d' =>
           simp only at h
           have g := entail_sound h ρ2 c2.holds.facts

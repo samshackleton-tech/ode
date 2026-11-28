@@ -108,8 +108,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     | list _ => cases y <;> exact (refuse_ok h).elim
     | val vx =>
       cases vx with
-      | region _ => cases y <;> exact (refuse_ok h).elim
-      | bool _ => cases y <;> exact (refuse_ok h).elim
+      | region _ | slice _ _ _ | bool _ => cases y <;> exact (refuse_ok h).elim
       | lin x =>
         cases y with
         | list _ => exact (refuse_ok h).elim
@@ -130,8 +129,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           next => exact (refuse_ok h).elim
         | val vy =>
           cases vy with
-          | region _ => exact (refuse_ok h).elim
-          | bool _ => exact (refuse_ok h).elim
+          | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
           | lin y =>
             simp only at h
             simp only [SRes.sem, semv] at sa2 sb
@@ -271,8 +269,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         next => exact (refuse_ok h).elim
       | val vy =>
         cases vy with
-        | region _ => exact (refuse_ok h).elim
-        | bool _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
         | lin y =>
           simp only at h
           split at h

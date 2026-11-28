@@ -71,6 +71,9 @@ def is_hl_body(lines):
         if any(op in s for op in (":=", "+=", "-=", "+%=", "-%=", "&=", "|=", "^=", "<<=", ">>=", "select(", ".u16(", ".u32(", ".u64(", ".u32x4(", ".u32x16(")):
             saw_hl = True
             continue
+        if re.match(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?\s*\(", s):
+            saw_hl = True
+            continue
         if saw_hl and re.match(r"^place\s*\{", s):
             continue
         if _RAW_ASM_RE.match(s):
@@ -4730,24 +4733,25 @@ def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers):
     return clob
 
 
-def _build_auto_calling(params, arch, clobbered):
-    """Build a C-ABI-compatible `calling { in ... out = ... preserves ... }` block advertising every untouched GPR."""
+def _build_auto_calling(params, arch, clobbered, has_return=True):
+    """Build a C-ABI-compatible `calling { in ... [out = ...] preserves ... }` block advertising every untouched GPR."""
     arg_regs = ARM_ARGS if arch == "arm64" else X86_ARGS
     ret_reg = "x0" if arch == "arm64" else "rax"
     all_pres = (
         ["x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29",
-         "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15"]
+         "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15"]
         if arch == "arm64"
-        else ["rbx", "rbp", "r12", "r13", "r14", "r15", "rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11"]
+        else ["rbx", "rbp", "r12", "r13", "r14", "r15", "rax", "rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11"]
     )
-    pres = [r for r in all_pres if r not in clobbered and r != ret_reg]
+    pres = [r for r in all_pres if r not in clobbered and (not has_return or r != ret_reg)]
     if not pres:
         return None
     in_parts = ", ".join(f"{p[0]} = {arg_regs[i]}" for i, p in enumerate(params))
     lines = ["calling {"]
     if in_parts:
         lines.append(f"    in {in_parts}")
-    lines.append(f"    out = {ret_reg}")
+    if has_return:
+        lines.append(f"    out = {ret_reg}")
     lines.append(f"    preserves {', '.join(pres)}")
     lines.append("}")
     return "\n".join(lines)

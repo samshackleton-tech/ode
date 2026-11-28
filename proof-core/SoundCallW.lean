@@ -77,6 +77,87 @@ theorem callRun_spec {ctx : Ctx} {s : Sym} {r n w o : Nat} {ids : List Nat}
           exact ⟨name, base, n', hl, by simpa using ci, n4, by omega, hreg, hnow, hwi⟩
       next => simp at h
 
+theorem callRunWrite_spec {ctx : Ctx} {s : Sym} {r n w o : Nat} {ids : List Nat}
+    (h : callRunWrite ctx s r n = some (w, o, ids)) :
+    ∃ x b n0, ctx.contract.outs[w]? = some (x, b, n0) ∧ n % 4 = 0 ∧ 4 * o + n ≤ n0 ∧
+      (∀ ρ : Nat → Int, ev ρ (s.reg r) = ρ b + ((4 * o : Nat) : Int)) ∧ (∀ e ∈ s.wrote, e.1 ≠ w) := by
+  unfold callRunWrite at h
+  cases hf : findOut (s.reg r) ctx.contract.outs 0 with
+  | none => simp [hf] at h
+  | some wh =>
+    obtain ⟨w', off, name, base, n', rfl, _, hl, ho⟩ := findOut_spec hf
+    simp only [Nat.sub_zero] at hl
+    cases hc : Lin.isConst off with
+    | none => simp [hf, hc] at h
+    | some c =>
+      simp only [hf, hl, hc] at h
+      split at h
+      next hcond =>
+        obtain ⟨c0, c4, cn, n4, cw⟩ := hcond
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        have hreg : ∀ ρ : Nat → Int, ev ρ (s.reg r) = ρ base + ((4 * (c.toNat / 4) : Nat) : Int) := fun ρ => by
+          have := ev_isConst (ρ := ρ) hc
+          rw [ho, ev_sub, ev_var] at this
+          omega
+        have hnow : ∀ e ∈ s.wrote, e.1 ≠ w' := fun e me => by
+          have := List.all_eq_true.mp cw e me
+          simpa using this
+        exact ⟨name, base, n', hl, n4, by omega, hreg, hnow⟩
+      next => simp at h
+
+theorem writtenOutRun_spec {ctx : Ctx} {s : Sym} {outSpan : Option (Nat × Nat × Nat)} {r n : Nat} {oids : List Nat}
+    (h : writtenOutRun ctx s outSpan r n = some oids) :
+    ∃ (w : Nat) (c : Int) (x : String) (b n0 : Nat), ctx.contract.outs[w]? = some (x, b, n0) ∧ (x, b, n0) ∈ ctx.contract.inouts ∧
+      0 ≤ c ∧ c % 4 = 0 ∧ c + n ≤ n0 ∧ n % 4 = 0 ∧
+      (∀ ρ : Nat → Int, ev ρ (s.reg r) = ρ b + c) ∧ (∀ e ∈ s.wrote, e.1 ≠ w) ∧
+      writtenIds s.wroteW w (n / 4) (c.toNat / 4) = some oids ∧
+      (∀ w0 first0 nw0, outSpan = some (w0, first0, nw0) →
+        w ≠ w0 ∨ c + n ≤ (first0 * 4 : Int) ∨ ((first0 + nw0) * 4 : Int) ≤ c) := by
+  unfold writtenOutRun at h
+  cases hf : findOut (s.reg r) ctx.contract.outs 0 with
+  | none => simp [hf] at h
+  | some wh =>
+    obtain ⟨w', off, name, base, n', rfl, _, hl, ho⟩ := findOut_spec hf
+    simp only [Nat.sub_zero] at hl
+    cases hc : Lin.isConst off with
+    | none => simp [hf, hc] at h
+    | some c =>
+      simp only [hf, hl, hc] at h
+      have hreg : ∀ ρ : Nat → Int, ev ρ (s.reg r) = ρ base + c := fun ρ => by
+        have := ev_isConst (ρ := ρ) hc
+        rw [ho, ev_sub, ev_var] at this
+        omega
+      cases houtSp : outSpan with
+      | none =>
+        simp only [houtSp] at h
+        split at h
+        next hcond =>
+          obtain ⟨c0, c4, cn, n4, ci, _, cw⟩ := hcond
+          have hnow : ∀ e ∈ s.wrote, e.1 ≠ w' := fun e me => by
+            have := List.all_eq_true.mp cw e me; simpa using this
+          exact ⟨w', c, name, base, n', hl, by simpa using ci, c0, c4, cn, n4, hreg, hnow, h, fun _ _ _ ho' => by cases ho'⟩
+        next => simp at h
+      | some spn =>
+        obtain ⟨w0, first0, nw0⟩ := spn
+        simp only [houtSp] at h
+        split at h
+        next hcond =>
+          obtain ⟨c0, c4, cn, n4, ci, hap, cw⟩ := hcond
+          have hnow : ∀ e ∈ s.wrote, e.1 ≠ w' := fun e me => by
+            have := List.all_eq_true.mp cw e me; simpa using this
+          have hapart : ∀ w1 first1 nw1, some (w0, first0, nw0) = some (w1, first1, nw1) →
+              w' ≠ w1 ∨ c + n ≤ (first1 * 4 : Int) ∨ ((first1 + nw1) * 4 : Int) ≤ c := by
+            intro w1 first1 nw1 ho'
+            injection ho' with ho'; injection ho' with e1 ho'; injection ho' with e2 e3; subst e1 e2 e3
+            simp only [Bool.or_eq_true, bne_iff_ne, decide_eq_true_eq] at hap
+            rcases hap with (h1 | h2) | h3
+            · exact Or.inl h1
+            · exact Or.inr (Or.inl h2)
+            · exact Or.inr (Or.inr h3)
+          exact ⟨w', c, name, base, n', hl, by simpa using ci, c0, c4, cn, n4, hreg, hnow, h, hapart⟩
+        next => simp at h
+
 /-- The part of a run a called function is given to read, as a run of a fixed count: it lies in one of
 this function's runs of a fixed count, or in one of its runs of bytes with a length, at the address the
 register holds. So it lies in memory, apart from this function's frame, from the address to return to and
@@ -251,24 +332,25 @@ theorem regionPart_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     next => simp at h
 
 /-- Each run of bytes a called function is given by this rule is a part of one of this function's. -/
-theorem calleeW_regions {ctx : Ctx} {s : Sym} {ids : List Nat} (c : Contract) : ∀ (args : List (String × Kind)) (regs : List Nat)
-    {env : List (String × WVal)}, calleeW ctx c s ids args regs = some env →
+theorem calleeW_regions {ctx : Ctx} {s : Sym} {ids : List Nat} {outSpan : Option (Nat × Nat × Nat)} (c : Contract) :
+    ∀ (args : List (String × Kind)) (regs : List Nat)
+    {env : List (String × WVal)}, calleeW ctx c s ids outSpan args regs = some env →
     ∀ r l, (r, l) ∈ regionsIn c args regs → ∃ b off n, regionPart ctx s r l = some (b, off, n)
   | [], _, _, _, r, l, m => by simp [regionsIn] at m
   | _ :: _, [], _, _, r, l, m => by simp [regionsIn] at m
   | (x, .number) :: args, r' :: regs, env, h, r, l, m => by
     simp only [calleeW] at h
-    cases hrec : calleeW ctx c s ids args regs with
+    cases hrec : calleeW ctx c s ids outSpan args regs with
     | none => simp [hrec] at h
     | some env' => simp only [regionsIn] at m; exact calleeW_regions c args regs hrec r l m
   | (x, .fixed n) :: args, r' :: regs, env, h, r, l, m => by
     simp only [calleeW] at h
-    cases hrec : calleeW ctx c s ids args regs with
+    cases hrec : calleeW ctx c s ids outSpan args regs with
     | none => cases hf : fixedPart ctx s r' n <;> simp [hf, hrec] at h
     | some env' => simp only [regionsIn] at m; exact calleeW_regions c args regs hrec r l m
   | (x, .inout n) :: args, r' :: regs, env, h, r, l, m => by
     simp only [calleeW] at h
-    cases hrec : calleeW ctx c s ids args regs with
+    cases hrec : calleeW ctx c s ids outSpan args regs with
     | none => simp [hrec] at h
     | some env' => simp only [regionsIn] at m; exact calleeW_regions c args regs hrec r l m
   | (x, .bytes len) :: args, r' :: regs, env, h, r, l, m => by
@@ -281,7 +363,7 @@ theorem calleeW_regions {ctx : Ctx} {s : Sym} {ids : List Nat} (c : Contract) : 
       | none => simp [hp] at h
       | some pp =>
         obtain ⟨b, off, n⟩ := pp
-        cases hrec : calleeW ctx c s ids args regs with
+        cases hrec : calleeW ctx c s ids outSpan args regs with
         | none => simp [hp, hrec] at h
         | some env' =>
           simp only [regionsIn, hl, List.mem_cons] at m
@@ -292,23 +374,29 @@ theorem calleeW_regions {ctx : Ctx} {s : Sym} {ids : List Nat} (c : Contract) : 
     simp only [calleeW] at h
     simp only [regionsIn] at m
     exact calleeW_regions c args regs h r l m
-  | (x, .out n) :: args, r' :: regs, env, h, _, _, _ => by simp [calleeW] at h
+  | (x, .out _) :: args, r' :: regs, env, h, r, l, m => by
+    simp only [calleeW] at h
+    simp only [regionsIn] at m
+    exact calleeW_regions c args regs h r l m
 
 /-- Each run of a fixed count it is given is a part of one of this function's. -/
-theorem calleeW_fixeds {ctx : Ctx} {c : Contract} {s : Sym} {ids : List Nat} : ∀ (args : List (String × Kind)) (regs : List Nat)
-    {env : List (String × WVal)}, calleeW ctx c s ids args regs = some env →
+theorem calleeW_fixeds {ctx : Ctx} {c : Contract} {s : Sym} {ids : List Nat} {outSpan : Option (Nat × Nat × Nat)} :
+    ∀ (args : List (String × Kind)) (regs : List Nat)
+    {env : List (String × WVal)}, calleeW ctx c s ids outSpan args regs = some env →
     ∀ x r n, (x, r, n) ∈ fixedsIn args regs →
-      (∃ j b cst, fixedPart ctx s r n = some (j, b, cst)) ∨ ∃ cf fids, frameRun s r n = some (cf, fids)
+      (∃ j b cst, fixedPart ctx s r n = some (j, b, cst)) ∨
+      (∃ cf fids, frameRun s r n = some (cf, fids)) ∨
+      (∃ oids, writtenOutRun ctx s outSpan r n = some oids)
   | [], _, _, _, x, r, n, m => by simp [fixedsIn] at m
   | _ :: _, [], _, _, x, r, n, m => by simp [fixedsIn] at m
   | (y, .number) :: args, r' :: regs, env, h, x, r, n, m => by
     simp only [calleeW] at h
-    cases hrec : calleeW ctx c s ids args regs with
+    cases hrec : calleeW ctx c s ids outSpan args regs with
     | none => simp [hrec] at h
     | some env' => simp only [fixedsIn] at m; exact calleeW_fixeds args regs hrec x r n m
   | (y, .fixed n') :: args, r' :: regs, env, h, x, r, n, m => by
     simp only [calleeW] at h
-    cases hrec : calleeW ctx c s ids args regs with
+    cases hrec : calleeW ctx c s ids outSpan args regs with
     | none => cases hf : fixedPart ctx s r' n' <;> simp [hf, hrec] at h
     | some env' =>
       simp only [fixedsIn, List.mem_cons] at m
@@ -320,12 +408,15 @@ theorem calleeW_fixeds {ctx : Ctx} {c : Contract} {s : Sym} {ids : List Nat} : �
         | some pp => obtain ⟨j, b, cst⟩ := pp; exact Or.inl ⟨j, b, cst, rfl⟩
         | none =>
           cases hfr : frameRun s r n with
-          | none => simp [hf, hrec, hfr] at h
-          | some pr => obtain ⟨cf, fids⟩ := pr; exact Or.inr ⟨cf, fids, rfl⟩
+          | some pr => obtain ⟨cf, fids⟩ := pr; exact Or.inr (Or.inl ⟨cf, fids, rfl⟩)
+          | none =>
+            cases hwo : writtenOutRun ctx s outSpan r n with
+            | none => simp [hf, hrec, hfr, hwo] at h
+            | some oids => exact Or.inr (Or.inr ⟨oids, rfl⟩)
       · exact calleeW_fixeds args regs hrec x r n m
   | (y, .inout n') :: args, r' :: regs, env, h, x, r, n, m => by
     simp only [calleeW] at h
-    cases hrec : calleeW ctx c s ids args regs with
+    cases hrec : calleeW ctx c s ids outSpan args regs with
     | none => simp [hrec] at h
     | some env' => simp only [fixedsIn] at m; exact calleeW_fixeds args regs hrec x r n m
   | (y, .bytes len) :: args, r' :: regs, env, h, x, r, n, m => by
@@ -337,44 +428,49 @@ theorem calleeW_fixeds {ctx : Ctx} {c : Contract} {s : Sym} {ids : List Nat} : �
       cases hp : regionPart ctx s r' l' with
       | none => simp [hp] at h
       | some pp =>
-        cases hrec : calleeW ctx c s ids args regs with
+        cases hrec : calleeW ctx c s ids outSpan args regs with
         | none => simp [hp, hrec] at h
         | some env' => simp only [fixedsIn] at m; exact calleeW_fixeds args regs hrec x r n m
   | (y, .valArray _ _ _) :: args, r' :: regs, env, h, x, r, n, m => by
     simp only [calleeW] at h
     simp only [fixedsIn] at m
     exact calleeW_fixeds args regs h x r n m
-  | (y, .out n') :: args, r' :: regs, env, h, _, _, _, _ => by simp [calleeW] at h
+  | (y, .out _) :: args, r' :: regs, env, h, x, r, n, m => by
+    simp only [calleeW] at h
+    simp only [fixedsIn] at m
+    exact calleeW_fixeds args regs h x r n m
 
 /-- The called function's names on words stand for its names as the account has them in the state it
 starts in (`s1`): a number is its register; a part of a run of a fixed count is the bytes there, as at
 entry; a part of a run of bytes with a length is the bytes there; the run it reads and writes is the bytes
 of the words known written. -/
 theorem calleeW_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {T : List Node}
-    (c : Contract) (hm : c.regs = ctx.nreg) {s1 : State} {ids : List Nat}
+    (c : Contract) (hm : c.regs = ctx.nreg) {s1 : State} {ids : List Nat} {outSpan : Option (Nat × Nat × Nat)}
     (hreg : ∀ r ∈ c.argRegs, s1.reg r = st.reg r)
     (hfix : ∀ r n j b cst, r ∈ c.argRegs → fixedPart ctx s r n = some (j, b, cst) →
       ∀ k, k < n → s1.mem (st.reg r + k) = s0.mem (s0.reg b + cst + k) ∧ (s0.mem (s0.reg b + cst + k)).val < 256)
     (hfr : ∀ r n cf fids, r ∈ c.argRegs → frameRun s r n = some (cf, fids) →
       (List.range n).map (fun k => Val.int (s1.mem (s1.reg r + k))) = wordBytes (fids.map (den (inpOf ctx s0) ρ T)))
+    (hwo : ∀ r n oids, r ∈ c.argRegs → writtenOutRun ctx s outSpan r n = some oids →
+      (List.range n).map (fun k => Val.int (s1.mem (s1.reg r + k))) = wordBytes (oids.map (den (inpOf ctx s0) ρ T)))
     (hspan : ∀ r l b off n, r ∈ c.argRegs → l ∈ c.argRegs → regionPart ctx s r l = some (b, off, n) →
       0 ≤ ev ρ off ∧ (ev ρ n).toNat = s1.reg l ∧ 0 ≤ ev ρ n ∧
       ∀ k, k < s1.reg l → s1.mem (s1.reg r + k) = s0.mem (s0.reg b + (ev ρ off).toNat + k)) :
     ∀ (args : List (String × Kind)) (regs : List Nat) {env : List (String × WVal)}, (∀ r ∈ regs, r ∈ c.argRegs) →
       (∀ x r n, (x, r, n) ∈ inoutsIn args regs →
         (List.range n).map (fun k => Val.int (s1.mem (s1.reg r + k))) = wordBytes (ids.map (den (inpOf ctx s0) ρ T))) →
-      calleeW ctx c s ids args regs = some env → EnvDen ctx s0 ρ T env (envWIn c s1 args regs)
+      calleeW ctx c s ids outSpan args regs = some env → EnvDen ctx s0 ρ T env (envWIn c s1 args regs)
   | [], _, env, _, _, h => by
     simp only [calleeW, Option.some.injEq] at h; subst h; simp [envWIn, EnvDen]
   | _ :: _, [], env, _, _, h => by
     simp only [calleeW, Option.some.injEq] at h; subst h; simp [envWIn, EnvDen]
   | (x, .number) :: args, r :: regs, env, hr, hio, h => by
     simp only [calleeW] at h
-    cases hrec : calleeW ctx c s ids args regs with
+    cases hrec : calleeW ctx c s ids outSpan args regs with
     | none => simp [hrec] at h
     | some env' =>
       simp only [hrec, Option.map_some, Option.some.injEq] at h; subst h
-      have ih := calleeW_sound H c hm hreg hfix hfr hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
+      have ih := calleeW_sound H c hm hreg hfix hfr hwo hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
         (fun x' r' n' m => hio x' r' n' (inoutsIn_tail (x, .number) r m)) hrec
       simp only [envWIn]
       refine ⟨rfl, ?_, ih⟩
@@ -386,15 +482,14 @@ theorem calleeW_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
     simp only [calleeW] at h
     cases hf : fixedPart ctx s r n with
     | none =>
-      cases hrec : calleeW ctx c s ids args regs with
+      cases hrec : calleeW ctx c s ids outSpan args regs with
       | none => simp [hf, hrec] at h
       | some env' =>
         cases hfrun : frameRun s r n with
-        | none => simp [hf, hrec, hfrun] at h
         | some pr =>
           obtain ⟨cf, fids⟩ := pr
           simp only [hf, hrec, hfrun, Option.map_some, Option.some.injEq] at h; subst h
-          have ih := calleeW_sound H c hm hreg hfix hfr hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
+          have ih := calleeW_sound H c hm hreg hfix hfr hwo hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
             (fun x' r' n' m => hio x' r' n' (inoutsIn_tail (x, .fixed n) r m)) hrec
           simp only [envWIn]
           refine ⟨rfl, ?_, ih⟩
@@ -403,13 +498,27 @@ theorem calleeW_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
           show WDen ctx s0 ρ T (.wbytes fids) (.list ((List.range n).map fun k => Val.int (s1.mem (s1.reg r + k))))
           rw [e]
           exact WDen.wbytes fids
+        | none =>
+          cases hwor : writtenOutRun ctx s outSpan r n with
+          | none => simp [hf, hrec, hfrun, hwor] at h
+          | some oids =>
+            simp only [hf, hrec, hfrun, hwor, Option.map_some, Option.some.injEq] at h; subst h
+            have ih := calleeW_sound H c hm hreg hfix hfr hwo hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
+              (fun x' r' n' m => hio x' r' n' (inoutsIn_tail (x, .fixed n) r m)) hrec
+            simp only [envWIn]
+            refine ⟨rfl, ?_, ih⟩
+            have e := hwo r n oids (hr r (List.mem_cons_self ..)) hwor
+            simp only [Val.bytes, List.map_map]
+            show WDen ctx s0 ρ T (.wbytes oids) (.list ((List.range n).map fun k => Val.int (s1.mem (s1.reg r + k))))
+            rw [e]
+            exact WDen.wbytes oids
     | some pp =>
       obtain ⟨j, b, cst⟩ := pp
-      cases hrec : calleeW ctx c s ids args regs with
+      cases hrec : calleeW ctx c s ids outSpan args regs with
       | none => simp [hf, hrec] at h
       | some env' =>
         simp only [hf, hrec, Option.some.injEq] at h; subst h
-        have ih := calleeW_sound H c hm hreg hfix hfr hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
+        have ih := calleeW_sound H c hm hreg hfix hfr hwo hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
           (fun x' r' n' m => hio x' r' n' (inoutsIn_tail (x, .fixed n) r m)) hrec
         simp only [envWIn]
         refine ⟨rfl, ?_, ih⟩
@@ -425,11 +534,11 @@ theorem calleeW_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
         exact WDen.part b cst n hb
   | (x, .inout n) :: args, r :: regs, env, hr, hio, h => by
     simp only [calleeW] at h
-    cases hrec : calleeW ctx c s ids args regs with
+    cases hrec : calleeW ctx c s ids outSpan args regs with
     | none => simp [hrec] at h
     | some env' =>
       simp only [hrec, Option.map_some, Option.some.injEq] at h; subst h
-      have ih := calleeW_sound H c hm hreg hfix hfr hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
+      have ih := calleeW_sound H c hm hreg hfix hfr hwo hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
         (fun x' r' n' m => hio x' r' n' (inoutsIn_tail (x, .inout n) r m)) hrec
       simp only [envWIn]
       refine ⟨rfl, ?_, ih⟩
@@ -448,11 +557,11 @@ theorem calleeW_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
       | none => simp [hp] at h
       | some pp =>
         obtain ⟨b, off, n⟩ := pp
-        cases hrec : calleeW ctx c s ids args regs with
+        cases hrec : calleeW ctx c s ids outSpan args regs with
         | none => simp [hp, hrec] at h
         | some env' =>
           simp only [hp, hrec, Option.some.injEq] at h; subst h
-          have ih := calleeW_sound H c hm hreg hfix hfr hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
+          have ih := calleeW_sound H c hm hreg hfix hfr hwo hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
             (fun x' r' n' m => hio x' r' n' (inoutsIn_tail (x, .bytes len) r m)) hrec
           simp only [envWIn, hl]
           refine ⟨rfl, ?_, ih⟩
@@ -469,9 +578,13 @@ theorem calleeW_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
   | (x, .valArray len ch el) :: args, r :: regs, env, hr, hio, h => by
     simp only [calleeW] at h
     simp only [envWIn]
-    exact calleeW_sound H c hm hreg hfix hfr hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
+    exact calleeW_sound H c hm hreg hfix hfr hwo hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
       (fun x' r' n' m => hio x' r' n' (inoutsIn_tail (x, .valArray len ch el) r m)) h
-  | (x, .out n) :: args, r :: regs, env, _, _, h => by simp [calleeW] at h
+  | (x, .out n) :: args, r :: regs, env, hr, hio, h => by
+    simp only [calleeW] at h
+    simp only [envWIn]
+    exact calleeW_sound H c hm hreg hfix hfr hwo hspan args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m))
+      (fun x' r' n' m => hio x' r' n' (inoutsIn_tail (x, .out n) r m)) h
 
 /-- The terms put into the table for the parts handed over are words of runs. -/
 theorem partNodes_inputs {ctx : Ctx} {s : Sym} : ∀ (args : List (String × Kind)) (regs : List Nat) (nd : Node),
@@ -1765,11 +1878,14 @@ theorem bytes_of_let_call {defs : List Def} {env : List (String × Val)} {x g : 
 
 /-- What `callW` has looked up, where it says how the call is taken (either a direct `bytes_of(g(args))`
 or a serialized record `bytes_of(let x = g(args) in body)`). -/
-theorem callWby_spec {find : Nat → Nat → Option (Nat × Nat × List Nat)} {ctx : Ctx} {s : Sym} {c : Contract} {plan : CallW}
-    (h : callWby find ctx s c = .ok plan) :
+theorem callWby_spec {find : Bool → Nat → Nat → Option (Nat × Nat × List Nat)} {inFrame : Bool}
+    {ctx : Ctx} {s : Sym} {c : Contract} {plan : CallW}
+    (h : callWby find inFrame ctx s c = .ok plan) :
     ∃ (run : String) (r n : Nat) (e : EnsureW) (ids : List Nat) (env : List (String × WVal)) (args : SExpr) (vs : List WVal) (d : Def),
-      c.outs = [(run, r, n)] ∧ c.inouts = [(run, r, n)] ∧ c.ensuresW = [e] ∧ e.run = run ∧ e.part = none ∧
-      find r n = some (plan.w, plan.first, ids) ∧ calleeW ctx c s ids c.args c.argRegs = some env ∧
+      c.outs = [(run, r, n)] ∧ (c.inouts = [(run, r, n)] ∨ c.inouts = []) ∧
+      c.ensuresW = [e] ∧ e.run = run ∧ e.part = none ∧
+      find (c.inouts == [(run, r, n)]) r n = some (plan.w, plan.first, ids) ∧
+      calleeW ctx c s ids (if inFrame then none else some (plan.w, plan.first, n / 4)) c.args c.argRegs = some env ∧
       plan.env = env ∧
       own.contains plan.g = false ∧ plan.g ≠ "len" ∧
       plan.tab = (termsOf intern (partNodes ctx s c.args c.argRegs) s.tab).2 ∧
@@ -1785,95 +1901,96 @@ theorem callWby_spec {find : Nat → Nat → Option (Nat × Nat × List Nat)} {c
   unfold callWby at h
   rcases houts : c.outs with _ | ⟨⟨run, r, n⟩, _ | ⟨o2, omore⟩⟩
   · simp only [houts] at h; cases h
-  · rcases hinouts : c.inouts with _ | ⟨⟨run', r', n'⟩, _ | ⟨i2, imore⟩⟩
-    · simp only [houts, hinouts] at h; cases h
-    · rcases hens : c.ensuresW with _ | ⟨e, _ | ⟨e2, emore⟩⟩
-      · simp only [houts, hinouts, hens] at h; cases h
-      · simp only [houts, hinouts, hens] at h
-        split at h
-        next => cases h
-        next hsame =>
-          have hs : (((run = run' ∧ r = r') ∧ n = n') ∧ e.run = run) ∧ e.part = none := by simpa using hsame
-          obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, erun⟩, epart⟩ := hs
-          cases hcr : find r n with
-          | none => simp only [hcr] at h; cases h
-          | some wi =>
-            obtain ⟨w, o, ids⟩ := wi
-            simp only [hcr] at h
-            cases hce : calleeW ctx c s ids c.args c.argRegs with
-            | none => simp only [hce] at h; cases h
-            | some env =>
-              simp only [hce] at h
-              cases hv : e.value with
-              | call f a =>
-                cases a with
-                | cons a1 a2 =>
-                  cases a2 with
-                  | nil =>
-                    cases a1 with
+  · rcases hens : c.ensuresW with _ | ⟨e, _ | ⟨e2, emore⟩⟩
+    · simp only [houts, hens] at h; cases h
+    · simp only [houts, hens] at h
+      split at h
+      next => cases h
+      next hsame =>
+        have htrue : (((c.inouts == [(run, r, n)]) || c.inouts.isEmpty) && (e.run == run) && e.part.isNone) = true := by
+          cases hflag : (((c.inouts == [(run, r, n)]) || c.inouts.isEmpty) && (e.run == run) && e.part.isNone)
+          · exfalso; exact hsame (by simp [hflag])
+          · rfl
+        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.isEmpty_iff, Option.isNone_iff_eq_none] at htrue
+        obtain ⟨⟨hinouts, erun⟩, epart⟩ := htrue
+        cases hcr : find (c.inouts == [(run, r, n)]) r n with
+        | none => simp only [hcr] at h; cases h
+        | some wi =>
+          obtain ⟨w, o, ids⟩ := wi
+          simp only [hcr] at h
+          cases hce : calleeW ctx c s ids (if inFrame then none else some (w, o, n / 4)) c.args c.argRegs with
+          | none => simp only [hce] at h; cases h
+          | some env =>
+            simp only [hce] at h
+            cases hv : e.value with
+            | call f a =>
+              cases a with
+              | cons a1 a2 =>
+                cases a2 with
+                | nil =>
+                  cases a1 with
+                  | call g args =>
+                    simp only [hv] at h
+                    split at h
+                    next hfg =>
+                      have hfg' : (f = "bytes_of" ∧ own.contains g = false) ∧ g ≠ "len" := by simpa using hfg
+                      obtain ⟨⟨rfl, hown⟩, hlen⟩ := hfg'
+                      split at h
+                      next vs d hwl hfd =>
+                        split at h
+                        next keys hfk =>
+                          split at h
+                          next => cases h
+                          next hok =>
+                            split at h
+                            next hdl =>
+                              injection h with h; subst h
+                              have hok' : (keys.all (Key.ok s.nvars (termsOf intern (partNodes ctx s c.args c.argRegs) s.tab).2.list.length)) = true := by
+                                rw [← Tab.size_eq_length]; simpa using hok
+                              exact ⟨run, r, n, e, ids, env, args, vs, d, rfl, hinouts, rfl, erun, epart, hcr, hce, rfl, hown, hlen, rfl, hwl, hfd, hfk,
+                                (fun k mk => Key.ok_wf (List.all_eq_true.mp hok' k mk)), by simpa using hdl, rfl, Or.inl ⟨rfl, hv⟩⟩
+                            next => cases h
+                        next => cases h
+                      next => cases h
+                    next => cases h
+                  | letx x a1' body =>
+                    cases a1' with
                     | call g args =>
                       simp only [hv] at h
                       split at h
                       next hfg =>
-                        have hfg' : (f = "bytes_of" ∧ own.contains g = false) ∧ g ≠ "len" := by simpa using hfg
-                        obtain ⟨⟨rfl, hown⟩, hlen⟩ := hfg'
+                        have hfg' : ((f = "bytes_of" ∧ own.contains g = false) ∧ g ≠ "len") ∧ c.valArrays = [] := by simpa using hfg
+                        obtain ⟨⟨⟨rfl, hown⟩, hlen⟩, hcva⟩ := hfg'
                         split at h
-                        next vs d hwl hfd =>
+                        next fields vs d hpb hwl hfd =>
                           split at h
-                          next keys hfk =>
+                          next hrec =>
+                            simp only [Bool.and_eq_true, beq_iff_eq] at hrec
+                            obtain ⟨⟨⟨hsum, hdist⟩, hrr⟩, hne⟩ := hrec
                             split at h
-                            next => cases h
-                            next hok =>
+                            next keys hfk =>
                               split at h
-                              next hdl =>
-                                injection h with h; subst h
-                                have hok' : (keys.all (Key.ok s.nvars (termsOf intern (partNodes ctx s c.args c.argRegs) s.tab).2.list.length)) = true := by
-                                  rw [← Tab.size_eq_length]; simpa using hok
-                                exact ⟨run, r, n, e, ids, env, args, vs, d, rfl, rfl, rfl, erun, epart, hcr, hce, rfl, hown, hlen, rfl, hwl, hfd, hfk,
-                                  (fun k mk => Key.ok_wf (List.all_eq_true.mp hok' k mk)), by simpa using hdl, rfl, Or.inl ⟨rfl, hv⟩⟩
                               next => cases h
+                              next hok =>
+                                split at h
+                                next hdl =>
+                                  injection h with h; subst h
+                                  have hok' : (keys.all (Key.ok s.nvars (termsOf intern (partNodes ctx s c.args c.argRegs) s.tab).2.list.length)) = true := by
+                                    rw [← Tab.size_eq_length]; simpa using hok
+                                  exact ⟨run, r, n, e, ids, env, args, vs, d, rfl, hinouts, rfl, erun, epart, hcr, hce, rfl, hown, hlen, rfl, hwl, hfd, hfk,
+                                    (fun k mk => Key.ok_wf (List.all_eq_true.mp hok' k mk)), by simpa using hdl, rfl,
+                                    Or.inr ⟨x, body, hne, hcva, hv, hpb, hsum, hdist, hrr⟩⟩
+                                next => cases h
+                            next => cases h
                           next => cases h
                         next => cases h
                       next => cases h
-                    | letx x a1' body =>
-                      cases a1' with
-                      | call g args =>
-                        simp only [hv] at h
-                        split at h
-                        next hfg =>
-                          have hfg' : ((f = "bytes_of" ∧ own.contains g = false) ∧ g ≠ "len") ∧ c.valArrays = [] := by simpa using hfg
-                          obtain ⟨⟨⟨rfl, hown⟩, hlen⟩, hcva⟩ := hfg'
-                          split at h
-                          next fields vs d hpb hwl hfd =>
-                            split at h
-                            next hrec =>
-                              simp only [Bool.and_eq_true, beq_iff_eq] at hrec
-                              obtain ⟨⟨⟨hsum, hdist⟩, hrr⟩, hne⟩ := hrec
-                              split at h
-                              next keys hfk =>
-                                split at h
-                                next => cases h
-                                next hok =>
-                                  split at h
-                                  next hdl =>
-                                    injection h with h; subst h
-                                    have hok' : (keys.all (Key.ok s.nvars (termsOf intern (partNodes ctx s c.args c.argRegs) s.tab).2.list.length)) = true := by
-                                      rw [← Tab.size_eq_length]; simpa using hok
-                                    exact ⟨run, r, n, e, ids, env, args, vs, d, rfl, rfl, rfl, erun, epart, hcr, hce, rfl, hown, hlen, rfl, hwl, hfd, hfk,
-                                      (fun k mk => Key.ok_wf (List.all_eq_true.mp hok' k mk)), by simpa using hdl, rfl,
-                                      Or.inr ⟨x, body, hne, hcva, hv, hpb, hsum, hdist, hrr⟩⟩
-                                  next => cases h
-                              next => cases h
-                            next => cases h
-                          next => cases h
-                        next => cases h
-                      | _ => simp only [hv] at h; cases h
                     | _ => simp only [hv] at h; cases h
                   | _ => simp only [hv] at h; cases h
                 | _ => simp only [hv] at h; cases h
               | _ => simp only [hv] at h; cases h
-      · simp only [houts, hinouts, hens] at h; cases h
-    · simp only [houts, hinouts] at h; cases h
+            | _ => simp only [hv] at h; cases h
+    · simp only [houts, hens] at h; cases h
   · simp only [houts] at h; cases h
 
 /-- An address in a run of a fixed count given to read is in no run given to write. -/
@@ -2020,15 +2137,16 @@ private theorem WDen_agree_callee {ctx : Ctx} {s0 : State} {ρ1 ρ2 : Nat → In
     rwa [em] at this
   | _ => simp [WVal.calleeBd] at hb
 
-private theorem calleeW_bounded {ctx : Ctx} {c : Contract} {s : Sym} {ids : List Nat} (wf : WF ctx s) (hm : c.regs = ctx.nreg) :
+private theorem calleeW_bounded {ctx : Ctx} {c : Contract} {s : Sym} {ids : List Nat} {outSpan : Option (Nat × Nat × Nat)}
+    (wf : WF ctx s) (hm : c.regs = ctx.nreg) :
     ∀ (args : List (String × Kind)) (regs : List Nat) {env : List (String × WVal)},
-      (∀ r ∈ regs, r ∈ c.argRegs) → calleeW ctx c s ids args regs = some env →
+      (∀ r ∈ regs, r ∈ c.argRegs) → calleeW ctx c s ids outSpan args regs = some env →
       ∀ p ∈ env, p.2.calleeBd s.nvars
   | [], _, env, _, h => by simp only [calleeW, Option.some.injEq] at h; subst h; intro _ m; cases m
   | _ :: _, [], env, _, h => by simp only [calleeW, Option.some.injEq] at h; subst h; intro _ m; cases m
   | (_, .number) :: args, r :: regs, env, hr, h => by
     simp only [calleeW] at h
-    cases hrec : calleeW ctx c s ids args regs with
+    cases hrec : calleeW ctx c s ids outSpan args regs with
     | none => simp [hrec] at h
     | some env' =>
       simp only [hrec, Option.map_some, Option.some.injEq] at h; subst h
@@ -2040,19 +2158,27 @@ private theorem calleeW_bounded {ctx : Ctx} {c : Contract} {s : Sym} {ids : List
     simp only [calleeW] at h
     cases hf : fixedPart ctx s r n with
     | none =>
-      cases hrec : calleeW ctx c s ids args regs with
+      cases hrec : calleeW ctx c s ids outSpan args regs with
       | none => simp [hf, hrec] at h
       | some env' =>
         cases hfr : frameRun s r n with
-        | none => simp [hf, hrec, hfr] at h
         | some pr =>
           simp only [hf, hrec, hfr, Option.map_some, Option.some.injEq] at h; subst h
           intro p mp
           rcases List.mem_cons.mp mp with rfl | mp
           · trivial
           · exact calleeW_bounded wf hm args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m)) hrec p mp
+        | none =>
+          cases hwo : writtenOutRun ctx s outSpan r n with
+          | none => simp [hf, hrec, hfr, hwo] at h
+          | some oids =>
+            simp only [hf, hrec, hfr, hwo, Option.map_some, Option.some.injEq] at h; subst h
+            intro p mp
+            rcases List.mem_cons.mp mp with rfl | mp
+            · trivial
+            · exact calleeW_bounded wf hm args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m)) hrec p mp
     | some pp =>
-      cases hrec : calleeW ctx c s ids args regs with
+      cases hrec : calleeW ctx c s ids outSpan args regs with
       | none => simp [hf, hrec] at h
       | some env' =>
         simp only [hf, hrec, Option.some.injEq] at h; subst h
@@ -2062,7 +2188,7 @@ private theorem calleeW_bounded {ctx : Ctx} {c : Contract} {s : Sym} {ids : List
         · exact calleeW_bounded wf hm args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m)) hrec p mp
   | (_, .inout _) :: args, _ :: regs, env, hr, h => by
     simp only [calleeW] at h
-    cases hrec : calleeW ctx c s ids args regs with
+    cases hrec : calleeW ctx c s ids outSpan args regs with
     | none => simp [hrec] at h
     | some env' =>
       simp only [hrec, Option.map_some, Option.some.injEq] at h; subst h
@@ -2080,7 +2206,7 @@ private theorem calleeW_bounded {ctx : Ctx} {c : Contract} {s : Sym} {ids : List
       | none => simp [hp] at h
       | some pp =>
         obtain ⟨b, off, n⟩ := pp
-        cases hrec : calleeW ctx c s ids args regs with
+        cases hrec : calleeW ctx c s ids outSpan args regs with
         | none => simp [hp, hrec] at h
         | some env' =>
           simp only [hp, hrec, Option.some.injEq] at h; subst h
@@ -2106,7 +2232,9 @@ private theorem calleeW_bounded {ctx : Ctx} {c : Contract} {s : Sym} {ids : List
   | (_, .valArray _ _ _) :: args, _ :: regs, env, hr, h => by
     simp only [calleeW] at h
     exact calleeW_bounded wf hm args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m)) h
-  | (_, .out _) :: _, _ :: _, _, _, h => by simp [calleeW] at h
+  | (_, .out _) :: args, _ :: regs, env, hr, h => by
+    simp only [calleeW] at h
+    exact calleeW_bounded wf hm args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m)) h
 
 private theorem envDen_agree_callee {ctx : Ctx} {s0 : State} {ρ1 ρ2 : Nat → Int} {T : List Node} {nv : Nat}
     (hw : WFT T) (ha : ∀ (j : Nat) (r : Row), T[j]? = some (Node.atom r) → bounded nv r) (ag : Agree nv ρ1 ρ2) :
@@ -2836,8 +2964,18 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         injection hfin with hs' _
         subst hs'
         obtain ⟨run, r, n, e, ids, env, args, vs, d, houts, hinouts, hens, erun, epart, hcr, hce, hpenv, hown, hglen, hT, hwl, hfd, hfk,
-          hkeys, hdl, hwords, hshape⟩ := callWby_spec (find := callRun ctx s) hplan
-        obtain ⟨xw, b, n0, how, hio, n4, hfit, hreg_r, hnow, hwi⟩ := callRun_spec hcr
+          hkeys, hdl, hwords, hshape⟩ := callWby_spec (find := fun isInout r n => if isInout then callRun ctx s r n else callRunWrite ctx s r n) (inFrame := false) hplan
+        have hrun : ∃ xw b n0, ctx.contract.outs[plan.w]? = some (xw, b, n0) ∧ n % 4 = 0 ∧ 4 * plan.first + n ≤ n0 ∧
+            (∀ ρ : Nat → Int, ev ρ (s.reg r) = ρ b + ((4 * plan.first : Nat) : Int)) ∧ (∀ e ∈ s.wrote, e.1 ≠ plan.w) ∧
+            (c.inouts = [(run, r, n)] → (xw, b, n0) ∈ ctx.contract.inouts ∧ writtenIds s.wroteW plan.w (n / 4) plan.first = some ids) := by
+          rcases hinouts with hin | hin
+          · simp only [hin, beq_self_eq_true, ↓reduceIte] at hcr
+            obtain ⟨xw, b, n0, how, hio, n4, hfit, hreg_r, hnow, hwi⟩ := callRun_spec hcr
+            exact ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow, fun _ => ⟨hio, hwi⟩⟩
+          · simp only [hin, show (([] : List (String × Nat × Nat)) == [(run, r, n)]) = false from rfl, Bool.false_eq_true, ↓reduceIte] at hcr
+            obtain ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow⟩ := callRunWrite_spec hcr
+            exact ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow, fun h => by rw [hin] at h; cases h⟩
+        obtain ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow, hioSpec⟩ := hrun
         -- the machine at the call
         have esp := ev_isConst (ρ := ρ) hsp
         simp only [ev_sub, ev_var] at esp
@@ -2899,7 +3037,9 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         have wfT := CT.wf
         -- each part handed over to be read lies in one of this function's runs given to read
         have hpart : ∀ x' r' n', (x', r', n') ∈ c.fixeds → r' ∈ c.argRegs ∧
-            ((∃ j b' cst, fixedPart ctx s r' n' = some (j, b', cst)) ∨ ∃ cf fids, frameRun s r' n' = some (cf, fids)) := by
+            ((∃ j b' cst, fixedPart ctx s r' n' = some (j, b', cst)) ∨
+             (∃ cf fids, frameRun s r' n' = some (cf, fids)) ∨
+             (∃ oids, writtenOutRun ctx s (some (plan.w, plan.first, n / 4)) r' n' = some oids)) := by
           intro x' r' n' m
           exact ⟨fixedsIn_mem c.args c.argRegs x' r' n' m, calleeW_fixeds c.args c.argRegs hce x' r' n' m⟩
         have hfixmem : ∀ r' n' j b' cst, r' ∈ c.argRegs → fixedPart ctx s r' n' = some (j, b', cst) →
@@ -2916,18 +3056,62 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               have := f4 x'' r'' n'' hm
               simp only [Bool.and_eq_true, decide_eq_true_eq]
               omega)
-        -- the bytes of the part handed over are the bytes of the words known written
-        have hidsb : ids.length = n / 4 ∧ ∀ j, j < n / 4 → ∀ bb, bb < 4 →
-            (afterCall p q i st).mem (s0.reg b + 4 * (plan.first + j) + bb) = den (inpOf ctx s0) ρ plan.terms (ids.getD j 0) / 256 ^ bb % 256 := by
-          obtain ⟨idlen, hwritten⟩ := writtenIds_spec (n / 4) plan.first hwi
-          refine ⟨idlen, fun j hj bb hbb => ?_⟩
-          have m := hwritten j hj
-          obtain ⟨g1, g2⟩ := HT.words.wrote plan.w (plan.first + j) (ids.getD j 0) m xw b n0 how
-          rw [s1mem _ (by omega)]
-          exact g2 bb hbb
-        obtain ⟨idlen, hbytes⟩ := hidsb
-        have hiobytes : (List.range n).map (fun k => Val.int ((afterCall p q i st).mem ((afterCall p q i st).reg r + k))) =
+        -- a disjoint already-written slice of a caller `inout` run handed over as a read-only `.fixed` arg
+        have hwout : ∀ r' n' oids, r' ∈ c.argRegs → writtenOutRun ctx s (some (plan.w, plan.first, n / 4)) r' n' = some oids →
+            ∃ (w' : Nat) (c' : Int) (x' : String) (b' n0' : Nat), ctx.contract.outs[w']? = some (x', b', n0') ∧ (x', b', n0') ∈ ctx.contract.inouts ∧
+              (afterCall p q i st).reg r' = s0.reg b' + c'.toNat ∧ 0 ≤ c' ∧ c'.toNat + n' ≤ n0' ∧
+              ((afterCall p q i st).reg r' + n' ≤ (afterCall p q i st).reg r ∨ (afterCall p q i st).reg r + n ≤ (afterCall p q i st).reg r') ∧
+              (List.range n').map (fun k => Val.int ((afterCall p q i st).mem ((afterCall p q i st).reg r' + k))) =
+                wordBytes (oids.map (den (inpOf ctx s0) ρ plan.terms)) := by
+          intro r' n' oids ra hwo'
+          obtain ⟨w', c', x', b', n0', how', hio', hc0, hc4, hcn, hn4', hregr', _, hwi', hapart⟩ := writtenOutRun_spec hwo'
+          have hwm' := List.mem_of_getElem? how'
+          have hout' := E.outAt hwm'
+          have b'16 := outs_lt hwm'
+          have hr' : (afterCall p q i st).reg r' = s0.reg b' + c'.toNat := by
+            rw [s1reg r' (F.arg ra).2]
+            have := H.reg r' (F.arg ra).1
+            rw [hregr' ρ, H.entry b' b'16] at this; omega
+          have hdisj : (afterCall p q i st).reg r' + n' ≤ (afterCall p q i st).reg r ∨ (afterCall p q i st).reg r + n ≤ (afterCall p q i st).reg r' := by
+            rcases hapart plan.w plan.first (n / 4) rfl with hne | hle | hge
+            · have := E.outOut how' how hne
+              rw [hr', s1r]; omega
+            · rw [hr', s1r]
+              by_cases hweq : w' = plan.w
+              · subst hweq
+                rw [how] at how'; injection how' with how'; injection how' with _ how'; injection how' with e1 e2; subst e1 e2
+                omega
+              · have := E.outOut how' how hweq; omega
+            · rw [hr', s1r]
+              by_cases hweq : w' = plan.w
+              · subst hweq
+                rw [how] at how'; injection how' with how'; injection how' with _ how'; injection how' with e1 e2; subst e1 e2
+                omega
+              · have := E.outOut how' how hweq; omega
+          obtain ⟨olen, owritten⟩ := writtenIds_spec (n' / 4) (c'.toNat / 4) hwi'
+          refine ⟨w', c', x', b', n0', how', hio', hr', hc0, by omega, hdisj, ?_⟩
+          have := wordBytes_range (afterCall p q i st).mem (oids.map (den (inpOf ctx s0) ρ plan.terms)) ((afterCall p q i st).reg r')
+            (fun j hj bb hbb => by
+              have hj' : j < oids.length := by simpa using hj
+              have m := owritten j (by omega)
+              obtain ⟨_, g2⟩ := HT.words.wrote w' (c'.toNat / 4 + j) (oids.getD j 0) m x' b' n0' how'
+              rw [hr', show s0.reg b' + c'.toNat + 4 * j + bb = s0.reg b' + 4 * (c'.toNat / 4 + j) + bb by omega,
+                s1mem _ (by omega), g2 bb hbb, getD_of_lt _ _ hj, getD_of_lt _ _ hj', List.getElem_map])
+          rw [List.length_map, olen, show 4 * (n' / 4) = n' by omega] at this
+          exact this
+        -- the bytes of the part handed over are the bytes of the words known written (when inout)
+        have hiobytes : c.inouts = [(run, r, n)] →
+            (List.range n).map (fun k => Val.int ((afterCall p q i st).mem ((afterCall p q i st).reg r + k))) =
             wordBytes (ids.map (den (inpOf ctx s0) ρ plan.terms)) := by
+          intro hcin
+          obtain ⟨_, hwi⟩ := hioSpec hcin
+          obtain ⟨idlen, hwritten⟩ := writtenIds_spec (n / 4) plan.first hwi
+          have hbytes : ∀ j, j < n / 4 → ∀ bb, bb < 4 →
+              (afterCall p q i st).mem (s0.reg b + 4 * (plan.first + j) + bb) = den (inpOf ctx s0) ρ plan.terms (ids.getD j 0) / 256 ^ bb % 256 := by
+            intro j hj bb hbb
+            obtain ⟨_, g2⟩ := HT.words.wrote plan.w (plan.first + j) (ids.getD j 0) (hwritten j hj) xw b n0 how
+            rw [s1mem _ (by omega)]
+            exact g2 bb hbb
           have := wordBytes_range (afterCall p q i st).mem (ids.map (den (inpOf ctx s0) ρ plan.terms)) ((afterCall p q i st).reg r)
             (fun j hj bb hbb => by
               have hj' : j < ids.length := by simpa using hj
@@ -2961,14 +3145,20 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         have henv : EnvDen ctx s0 ρ plan.terms env (c.envW (afterCall p q i st)) := by
           rw [envW_plain hl]
           exact calleeW_sound H c F.regs (fun r' m => s1reg r' (F.arg m).2) hfixmem
-            (fun r' n' cf fids ra hfr => (hframe r' n' cf fids ra hfr).2.2.2) hspan c.args c.argRegs (fun _ m => m)
+            (fun r' n' cf fids ra hfr => (hframe r' n' cf fids ra hfr).2.2.2)
+            (fun r' n' oids ra hwo' => by
+              obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hmap⟩ := hwout r' n' oids ra hwo'
+              exact hmap)
+            hspan c.args c.argRegs (fun _ m => m)
             (fun x' r' n' m => by
               have m' : (x', r', n') ∈ c.inouts := m
-              rw [hinouts] at m'
-              simp only [List.mem_cons, List.mem_nil_iff, or_false, Prod.mk.injEq] at m'
-              obtain ⟨_, e1, e2⟩ := m'
-              subst r' n'
-              exact hiobytes) hce
+              rcases hinouts with hin | hin
+              · rw [hin] at m'
+                simp only [List.mem_cons, List.mem_nil_iff, or_false, Prod.mk.injEq] at m'
+                obtain ⟨_, e1, e2⟩ := m'
+                subst r' n'
+                exact hiobytes hin
+              · rw [hin] at m'; cases m') hce
         have henv_bd := calleeW_bounded wf F.regs c.args c.argRegs (fun _ m => m) hce
         obtain ⟨hva_pre, hva_read, hva_vals⟩ := callValArraysOk_sound E (hpenv ▸ hvaOk) HT wfT F henv henv_bd hrsp hg
           (fun x0 r0 l0 ch0 el0 mva0 x' r' n' mo => by
@@ -3003,7 +3193,7 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [s1r, s1reg r'' (F.arg ra).2, s1reg l'' (F.arg la).2]; omega
           · rw [houts]; exact List.pairwise_singleton _ _
           · intro x' r' n' m
-            obtain ⟨ra, hf | hf⟩ := hpart x' r' n' m
+            obtain ⟨ra, hf | hf | hf⟩ := hpart x' r' n' m
             · obtain ⟨j, b', cst, hf⟩ := hf
               obtain ⟨g3, -, f1, f2, f3, f4, -⟩ := fixedPart_sound E H (F.arg ra).1 hf
               have rne' := (F.arg ra).2
@@ -3026,6 +3216,16 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               subst r'' n''
               rw [hA, s1r]
               omega
+            · obtain ⟨oids, hwo'⟩ := hf
+              obtain ⟨w', c', x'', b', n0', how', _, hr', _, hfit', hdisj, _⟩ := hwout r' n' oids ra hwo'
+              have hout' := E.outAt (List.mem_of_getElem? how')
+              refine ⟨by rw [hr']; omega, by rw [hr', s1rsp]; omega, ?_⟩
+              intro x''' r''' n''' m''
+              rw [houts] at m''
+              simp only [List.mem_cons, List.mem_nil_iff, or_false, Prod.mk.injEq] at m''
+              obtain ⟨_, e1, e2⟩ := m''
+              subst r''' n'''
+              exact hdisj
           · intro x' bd m r' hr'
             obtain ⟨items', res, he⟩ := each_mem hbounds (x', bd) m
             simp only [hr'] at he
@@ -3054,7 +3254,7 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             · simp only [Contract.inFixed, Bool.or_eq_true] at ha ⊢
               rcases ha with ha | ha
               · obtain ⟨⟨x', r', n'⟩, m, hin⟩ := List.any_eq_true.mp ha
-                obtain ⟨ra, hf | hf⟩ := hpart x' r' n' m
+                obtain ⟨ra, hf | hf | hf⟩ := hpart x' r' n' m
                 · obtain ⟨j, b', cst, hf⟩ := hf
                   obtain ⟨g3, -, -, -, -, -, fw⟩ := fixedPart_sound E H (F.arg ra).1 hf
                   simp only [Bool.and_eq_true, decide_eq_true_eq, s1reg r' (F.arg ra).2, g3] at hin
@@ -3068,10 +3268,17 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                   simp only [Bool.and_eq_true, decide_eq_true_eq, hA] at hin
                   left; left; left
                   omega
-              · right; right
-                rw [hinouts] at ha
-                simp only [List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq, s1r] at ha
-                exact List.any_eq_true.mpr ⟨(xw, b, n0), hio, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+                · obtain ⟨oids, hwo'⟩ := hf
+                  obtain ⟨w', c', x'', b', n0', _, hio', hr', _, hfit', _, _⟩ := hwout r' n' oids ra hwo'
+                  simp only [Bool.and_eq_true, decide_eq_true_eq, hr'] at hin
+                  right; right
+                  exact List.any_eq_true.mpr ⟨(x'', b', n0'), hio', by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+              · rcases hinouts with hin | hin
+                · right; right
+                  rw [hin] at ha
+                  simp only [List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq, s1r] at ha
+                  exact List.any_eq_true.mpr ⟨(xw, b, n0), (hioSpec hin).1, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+                · rw [hin] at ha; simp at ha
           · exact hva_read a ha
         have hwrite : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
           intro a ha
@@ -3218,8 +3425,8 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         have H1 := Cfill.holds
         have wf1 := Cfill.wf
         have hsp1 : sFill.sp = some sp := by simp only [Sym.sp, hregF]; exact hsp
-        obtain ⟨plan, hplan⟩ : ∃ plan, callWby (fun r' n' => if r' == r && n' == n then some (0, 0, outIds) else none) ctx sFill c = .ok plan := by
-          cases hx : callWby (fun r' n' => if r' == r && n' == n then some (0, 0, outIds) else none) ctx sFill c with
+        obtain ⟨plan, hplan⟩ : ∃ plan, callWby (fun _ r' n' => if r' == r && n' == n then some (0, 0, outIds) else none) true ctx sFill c = .ok plan := by
+          cases hx : callWby (fun _ r' n' => if r' == r && n' == n then some (0, 0, outIds) else none) true ctx sFill c with
           | error what => simp only [hx] at h; exact (refuse_ok h).elim
           | ok plan => exact ⟨plan, rfl⟩
         simp only [hplan] at h
@@ -3298,7 +3505,9 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         have HT := CT.holds
         have wfT := CT.wf
         have hpart : ∀ x' r' n', (x', r', n') ∈ c.fixeds → r' ∈ c.argRegs ∧
-            ((∃ j b' cst, fixedPart ctx sFill r' n' = some (j, b', cst)) ∨ ∃ cf fids, frameRun sFill r' n' = some (cf, fids)) := by
+            ((∃ j b' cst, fixedPart ctx sFill r' n' = some (j, b', cst)) ∨
+             (∃ cf fids, frameRun sFill r' n' = some (cf, fids)) ∨
+             (∃ oids, writtenOutRun ctx sFill none r' n' = some oids)) := by
           intro x' r' n' m
           exact ⟨fixedsIn_mem c.args c.argRegs x' r' n' m, calleeW_fixeds c.args c.argRegs hce x' r' n' m⟩
         have hfixmem : ∀ r' n' j b' cst, r' ∈ c.argRegs → fixedPart ctx sFill r' n' = some (j, b', cst) →
@@ -3353,17 +3562,48 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               rw [s1r, s1mem _ (by omega), hb, getD_of_lt _ _ hj, getD_of_lt _ _ hj', List.getElem_map])
           rw [List.length_map, hidlen, show 4 * (n / 4) = n by omega] at this
           exact this
+        have hwout : ∀ r' n' oids, r' ∈ c.argRegs → writtenOutRun ctx sFill none r' n' = some oids →
+            ∃ (w' : Nat) (c' : Int) (x' : String) (b' n0' : Nat), ctx.contract.outs[w']? = some (x', b', n0') ∧ (x', b', n0') ∈ ctx.contract.inouts ∧
+              (afterCall p q i st).reg r' = s0.reg b' + c'.toNat ∧ 0 ≤ c' ∧ c'.toNat + n' ≤ n0' ∧
+              (List.range n').map (fun k => Val.int ((afterCall p q i st).mem ((afterCall p q i st).reg r' + k))) =
+                wordBytes (oids.map (den (inpOf ctx s0) ρ1 plan.terms)) := by
+          intro r' n' oids ra hwo'
+          obtain ⟨w', c', x', b', n0', how', hio', hc0, hc4, hcn, hn4', hregr', _, hwi', _⟩ := writtenOutRun_spec hwo'
+          have hwm' := List.mem_of_getElem? how'
+          have hout' := E.outAt hwm'
+          have b'16 := outs_lt hwm'
+          have hr' : (afterCall p q i st).reg r' = s0.reg b' + c'.toNat := by
+            rw [s1reg r' (F.arg ra).2]
+            have := H1.reg r' (F.arg ra).1
+            rw [hregr' ρ1, H1.entry b' b'16] at this; omega
+          obtain ⟨olen, owritten⟩ := writtenIds_spec (n' / 4) (c'.toNat / 4) hwi'
+          refine ⟨w', c', x', b', n0', how', hio', hr', hc0, by omega, ?_⟩
+          have := wordBytes_range (afterCall p q i st).mem (oids.map (den (inpOf ctx s0) ρ1 plan.terms)) ((afterCall p q i st).reg r')
+            (fun j hj bb hbb => by
+              have hj' : j < oids.length := by simpa using hj
+              have m := owritten j (by omega)
+              obtain ⟨_, g2⟩ := HT.words.wrote w' (c'.toNat / 4 + j) (oids.getD j 0) m x' b' n0' how'
+              rw [hr', show s0.reg b' + c'.toNat + 4 * j + bb = s0.reg b' + 4 * (c'.toNat / 4 + j) + bb by omega,
+                s1mem _ (by omega), g2 bb hbb, getD_of_lt _ _ hj, getD_of_lt _ _ hj', List.getElem_map])
+          rw [List.length_map, olen, show 4 * (n' / 4) = n' by omega] at this
+          exact this
         have henv : EnvDen ctx s0 ρ1 plan.terms env (c.envW (afterCall p q i st)) := by
           rw [envW_plain hl]
           exact calleeW_sound H1 c F.regs (fun r' m => s1reg r' (F.arg m).2) hfixmem
-            (fun r' n' cf fids ra hfr => (hframe r' n' cf fids ra hfr).2.2.2) hspan c.args c.argRegs (fun _ m => m)
+            (fun r' n' cf fids ra hfr => (hframe r' n' cf fids ra hfr).2.2.2)
+            (fun r' n' oids ra hwo' => by
+              obtain ⟨_, _, _, _, _, _, _, _, _, _, hmap⟩ := hwout r' n' oids ra hwo'
+              exact hmap)
+            hspan c.args c.argRegs (fun _ m => m)
             (fun x' r' n' m => by
               have m' : (x', r', n') ∈ c.inouts := m
-              rw [hinouts] at m'
-              simp only [List.mem_cons, List.mem_nil_iff, or_false, Prod.mk.injEq] at m'
-              obtain ⟨_, e1, e2⟩ := m'
-              subst r' n'
-              exact hiobytes) hce
+              rcases hinouts with hin | hin
+              · rw [hin] at m'
+                simp only [List.mem_cons, List.mem_nil_iff, or_false, Prod.mk.injEq] at m'
+                obtain ⟨_, e1, e2⟩ := m'
+                subst r' n'
+                exact hiobytes
+              · rw [hin] at m'; cases m') hce
         have henv_bd := calleeW_bounded wf1 F.regs c.args c.argRegs (fun _ m => m) hce
         obtain ⟨hva_pre, hva_read, hva_vals⟩ := callValArraysOk_sound E (hpenv ▸ hvaOk) HT wfT F henv henv_bd hrsp hg
           (fun x0 r0 l0 ch0 el0 mva0 x' r' n' mo => by
@@ -3399,7 +3639,7 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [s1r, s1reg r'' (F.arg ra).2, s1reg l'' (F.arg la).2]; omega
           · rw [houts]; exact List.pairwise_singleton _ _
           · intro x' r' n' m
-            obtain ⟨ra, hf | hf⟩ := hpart x' r' n' m
+            obtain ⟨ra, hf | hf | hf⟩ := hpart x' r' n' m
             · obtain ⟨j, b', cst, hf⟩ := hf
               obtain ⟨g3, -, f1, f2, f3, f4, -⟩ := fixedPart_sound E H1 (F.arg ra).1 hf
               have rne' := (F.arg ra).2
@@ -3425,6 +3665,16 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               simp only [hfa', Bool.or_eq_true, decide_eq_true_eq] at hdis
               rw [hA, s1r]
               omega
+            · obtain ⟨oids, hwo'⟩ := hf
+              obtain ⟨w', c', x'', b', n0', how', _, hr', _, hfit', _⟩ := hwout r' n' oids ra hwo'
+              have hout' := E.outAt (List.mem_of_getElem? how')
+              refine ⟨by rw [hr']; omega, by rw [hr', s1rsp]; omega, ?_⟩
+              intro x''' r''' n''' m''
+              rw [houts] at m''
+              simp only [List.mem_cons, List.mem_nil_iff, or_false, Prod.mk.injEq] at m''
+              obtain ⟨_, e1, e2⟩ := m''
+              subst r''' n'''
+              rw [hr', s1r]; omega
           · intro x' bd m r' hr'
             obtain ⟨items', res, he⟩ := each_mem hbounds (x', bd) m
             simp only [hr'] at he
@@ -3453,7 +3703,7 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             · simp only [Contract.inFixed, Bool.or_eq_true] at ha ⊢
               rcases ha with ha | ha
               · obtain ⟨⟨x', r', n'⟩, m, hin⟩ := List.any_eq_true.mp ha
-                obtain ⟨ra, hf | hf⟩ := hpart x' r' n' m
+                obtain ⟨ra, hf | hf | hf⟩ := hpart x' r' n' m
                 · obtain ⟨j, b', cst, hf⟩ := hf
                   obtain ⟨g3, -, -, -, -, -, fw⟩ := fixedPart_sound E H1 (F.arg ra).1 hf
                   simp only [Bool.and_eq_true, decide_eq_true_eq, s1reg r' (F.arg ra).2, g3] at hin
@@ -3467,10 +3717,17 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                   simp only [Bool.and_eq_true, decide_eq_true_eq, hA] at hin
                   left; left; left
                   omega
-              · rw [hinouts] at ha
-                simp only [List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq, s1r] at ha
-                left; left; left
-                omega
+                · obtain ⟨oids, hwo'⟩ := hf
+                  obtain ⟨w', c', x'', b', n0', _, hio', hr', _, hfit', _⟩ := hwout r' n' oids ra hwo'
+                  simp only [Bool.and_eq_true, decide_eq_true_eq, hr'] at hin
+                  right; right
+                  exact List.any_eq_true.mpr ⟨(x'', b', n0'), hio', by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+              · rcases hinouts with hin | hin
+                · rw [hin] at ha
+                  simp only [List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq, s1r] at ha
+                  left; left; left
+                  omega
+                · rw [hin] at ha; simp at ha
           · exact hva_read a ha
         have hwrite : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
           intro a ha

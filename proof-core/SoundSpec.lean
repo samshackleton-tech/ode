@@ -267,6 +267,20 @@ theorem Value.bin {op : String} {a b : SExpr} {x y z : Val} (ha : Value defs env
   rw [evalSpec_mono defs f hf _ (Nat.le_max_left _ _), evalSpec_mono defs f' hf' _ (Nat.le_max_right _ _)]
   exact hz
 
+theorem Value.slice {a lo hi : SExpr} {l : List Nat} {i j : Int}
+    (ha : Value defs env a (.bytes l)) (hlo : Value defs env lo (.int i)) (hhi : Value defs env hi (.int j))
+    (h1 : 0 ≤ i) (h2 : i ≤ j) (h3 : j ≤ l.length) :
+    Value defs env (.slice a lo hi) (.bytes ((l.drop i.toNat).take (j - i).toNat)) := by
+  obtain ⟨f1, h1'⟩ := ha
+  obtain ⟨f2, h2'⟩ := hlo
+  obtain ⟨f3, h3'⟩ := hhi
+  refine ⟨max f1 (max f2 f3) + 1, ?_⟩
+  simp only [evalSpec]
+  rw [evalSpec_mono defs f1 h1' _ (Nat.le_max_left ..),
+      evalSpec_mono defs f2 h2' _ (Nat.le_trans (Nat.le_max_left ..) (Nat.le_max_right ..)),
+      evalSpec_mono defs f3 h3' _ (Nat.le_trans (Nat.le_max_right ..) (Nat.le_max_right ..))]
+  simp [Val.bytes, h1, h2, h3, List.map_take, List.map_drop]
+
 theorem Value.index {a i : SExpr} {l : List Nat} {k : Int} {b : Nat} (ha : Value defs env a (.bytes l)) (hi : Value defs env i (.int k))
     (h0 : 0 ≤ k) (hb : l[k.toNat]? = some b) : Value defs env (.index a i) (.int b) := by
   obtain ⟨f, hf⟩ := ha
@@ -557,6 +571,39 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
 theorem runBytes_get (s0 : State) (base len k : Nat) (h : k < s0.reg len) : (runBytes s0 base len)[k]? = some (s0.mem (s0.reg base + k)).val := by
   simp [runBytes, h]
 
+theorem sliceBytes_get (mem : Nat → Byte) (base off len k : Nat) (h : k < len) :
+    (sliceBytes mem base off len)[k]? = some (mem (base + off + k)).val := by
+  simp [sliceBytes, h]
+
+theorem range_map_drop_take {α : Type} (f : Nat → α) (n i d : Nat) (h : i + d ≤ n) :
+    (((List.range n).map f).drop i).take d = (List.range d).map (fun k => f (i + k)) := by
+  apply List.ext_getElem?
+  intro k
+  by_cases hk : k < d
+  · simp [List.getElem?_take_of_lt hk, List.getElem?_drop, List.getElem?_map,
+      List.getElem?_range hk, List.getElem?_range (show i + k < n by omega)]
+  · rw [List.getElem?_eq_none (by simp; omega), List.getElem?_eq_none (by simp; omega)]
+
+theorem runBytes_slice (s0 : State) (base len i d : Nat) (h : i + d ≤ s0.reg len) :
+    ((runBytes s0 base len).drop i).take d = sliceBytes s0.mem (s0.reg base) i d := by
+  unfold runBytes sliceBytes
+  rw [range_map_drop_take _ _ _ _ h]
+  apply List.map_congr_left
+  intro k _; simp only [Nat.add_assoc]
+
+theorem sliceBytes_slice (mem : Nat → Byte) (base off len i d : Nat) (h : i + d ≤ len) :
+    ((sliceBytes mem base off len).drop i).take d = sliceBytes mem base (off + i) d := by
+  unfold sliceBytes
+  rw [range_map_drop_take _ _ _ _ h]
+  apply List.map_congr_left
+  intro k _; simp only [Nat.add_assoc]
+
+theorem runBytes_eq_sliceBytes (s0 : State) (base len : Nat) :
+    runBytes s0 base len = sliceBytes s0.mem (s0.reg base) 0 (s0.reg len) := by
+  unfold runBytes sliceBytes
+  apply List.map_congr_left
+  intro k _; simp only [Nat.add_zero]
+
 theorem constDefNum_spec {d : Def} {vs : List SVal} {n : Int} (h : constDefNum d vs = some n) :
     d.params = [] ∧ vs = [] ∧ d.body = .num n ∧ 0 ≤ n := by
   cases d with
@@ -614,6 +661,25 @@ theorem scall_sound {ctx : Ctx} {s0 : State} {f : String} {vs : List SVal} {s s'
             have := Value.len ha
             simp only [SRes.sem, semv, ev_var, H.entry len hlt]
             simpa [runBytes] using this
+        | slice r off slen =>
+          simp only at h
+          cases hreg : ctx.contract.regions[r]? with
+          | none => simp only [hreg] at h; exact (refuse_ok h).elim
+          | some bl =>
+            obtain ⟨base, _⟩ := bl
+            simp only [hreg] at h
+            obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+            have := V.pure_ok h
+            injection this with hp _
+            injection hp with e2 e3
+            have hge := entail_sound e1 ρ H.facts
+            have hbd : bounded s.nvars slen := (hb (.slice r off slen) (List.mem_cons_self ..)).2
+            subst e2 e3
+            refine ⟨rfl, ?_, hbd⟩
+            simp only [List.map, semv, hreg] at ha
+            have hlenV := Value.len ha
+            simp only [SRes.sem, semv, sliceBytes, List.length_map, List.length_range, Int.toNat_of_nonneg hge] at hlenV ⊢
+            exact hlenV
   next hlen =>
     split at h
     next ho => exact (refuse_ok h).elim
@@ -790,8 +856,9 @@ theorem heldValues_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, (c, v) 
     · exact List.mem_cons_of_mem _ (heldValues_mem h)
 
 /-- The things two uses are used with, shown the same, mean the same. -/
-theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat → Int} (hf : ∀ g ∈ facts, g.holds ρ) :
-    ∀ (as bs : List SVal) {items rest : Items}, sameArgs facts as bs items = .ok ((), rest) →
+theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat → Int}
+    (hf : ∀ g ∈ facts, g.holds ρ) (hentry : ∀ r, r < ctx.nreg → ρ r = s0.reg r) :
+    ∀ (as bs : List SVal) {items rest : Items}, sameArgs ctx facts as bs items = .ok ((), rest) →
     as.map (semv ctx s0 ρ) = bs.map (semv ctx s0 ρ)
   | [], [], _, _, _ => rfl
   | [], _ :: _, _, _, h => by simp only [sameArgs] at h; exact (refuse_ok h).elim
@@ -808,31 +875,118 @@ theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat →
         have g2 := entailAs_sound e2 ρ hf
         rw [ev_sub] at g1 g2
         have e : ev ρ x = ev ρ y := by omega
-        simp only [List.map_cons, semv, e, sameArgs_sound ctx s0 hf as bs h]
-      | region r =>
+        simp only [List.map_cons, semv, e, sameArgs_sound ctx s0 hf hentry as bs h]
+      | region _ | slice _ _ _ | bool _ =>
         simp only [sameArgs] at h
         split at h
         next hc => cases hc
         next => exact (refuse_ok h).elim
-      | bool t =>
+    | slice k1 o1 l1 =>
+      cases b with
+      | slice k2 o2 l2 =>
+        simp only [sameArgs] at h
+        split at h
+        next hk =>
+          have hkeq : k1 = k2 := by simpa using hk
+          subst hkeq
+          obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+          obtain ⟨_, _, e2, h⟩ := V.bind_ok h
+          obtain ⟨_, _, e3, h⟩ := V.bind_ok h
+          obtain ⟨_, _, e4, h⟩ := V.bind_ok h
+          have g1 := entailAs_sound e1 ρ hf; have g2 := entailAs_sound e2 ρ hf
+          have g3 := entailAs_sound e3 ρ hf; have g4 := entailAs_sound e4 ρ hf
+          rw [ev_sub] at g1 g2 g3 g4
+          have eo : ev ρ o1 = ev ρ o2 := by omega
+          have el : ev ρ l1 = ev ρ l2 := by omega
+          simp only [List.map_cons, semv, eo, el, sameArgs_sound ctx s0 hf hentry as bs h]
+        next => exact (refuse_ok h).elim
+      | region k2 =>
+        simp only [sameArgs] at h
+        split at h
+        next hk =>
+          have hkeq : k1 = k2 := by simpa using hk
+          subst hkeq
+          cases hreg : ctx.contract.regions[k1]? with
+          | none => simp only [hreg] at h; exact (refuse_ok h).elim
+          | some bl =>
+            obtain ⟨base, lenR⟩ := bl
+            simp only [hreg] at h
+            obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+            obtain ⟨_, _, e2, h⟩ := V.bind_ok h
+            obtain ⟨_, _, e3, h⟩ := V.bind_ok h
+            obtain ⟨_, _, e4, h⟩ := V.bind_ok h
+            have g1 := entailAs_sound e1 ρ hf; have g2 := entailAs_sound e2 ρ hf
+            have g3 := entailAs_sound e3 ρ hf; have g4 := entailAs_sound e4 ρ hf
+            simp only [ev_sub, ev_const, ev_var] at g2 g3 g4
+            have hlt := (regions_lt (List.mem_of_getElem? hreg)).2
+            have hl := hentry lenR hlt
+            have eo : (ev ρ o1).toNat = 0 := by omega
+            have el : (ev ρ l1).toNat = s0.reg lenR := by omega
+            simp only [List.map_cons, semv, hreg, eo, el, ← runBytes_eq_sliceBytes,
+              sameArgs_sound ctx s0 hf hentry as bs h]
+        next => exact (refuse_ok h).elim
+      | lin _ | bool _ =>
         simp only [sameArgs] at h
         split at h
         next hc => cases hc
         next => exact (refuse_ok h).elim
-    | region r =>
-      simp only [sameArgs] at h
-      split at h
-      next hc => subst hc; simp only [List.map_cons, sameArgs_sound ctx s0 hf as bs h]
-      next => exact (refuse_ok h).elim
+    | region k1 =>
+      cases b with
+      | slice k2 o2 l2 =>
+        simp only [sameArgs] at h
+        split at h
+        next hk =>
+          have hkeq : k1 = k2 := by simpa using hk
+          subst hkeq
+          cases hreg : ctx.contract.regions[k1]? with
+          | none => simp only [hreg] at h; exact (refuse_ok h).elim
+          | some bl =>
+            obtain ⟨base, lenR⟩ := bl
+            simp only [hreg] at h
+            obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+            obtain ⟨_, _, e2, h⟩ := V.bind_ok h
+            obtain ⟨_, _, e3, h⟩ := V.bind_ok h
+            obtain ⟨_, _, e4, h⟩ := V.bind_ok h
+            have g1 := entailAs_sound e1 ρ hf; have g2 := entailAs_sound e2 ρ hf
+            have g3 := entailAs_sound e3 ρ hf; have g4 := entailAs_sound e4 ρ hf
+            simp only [ev_sub, ev_const, ev_var] at g2 g3 g4
+            have hlt := (regions_lt (List.mem_of_getElem? hreg)).2
+            have hl := hentry lenR hlt
+            have eo : (ev ρ o2).toNat = 0 := by omega
+            have el : (ev ρ l2).toNat = s0.reg lenR := by omega
+            simp only [List.map_cons, semv, hreg, eo, el, ← runBytes_eq_sliceBytes,
+              sameArgs_sound ctx s0 hf hentry as bs h]
+        next => exact (refuse_ok h).elim
+      | lin _ =>
+        simp only [sameArgs] at h
+        split at h
+        next hc => cases hc
+        next => exact (refuse_ok h).elim
+      | region k2 =>
+        simp only [sameArgs] at h
+        split at h
+        next hc =>
+          have hk : k1 = k2 := by simpa using hc
+          subst hk
+          simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
+        next => exact (refuse_ok h).elim
+      | bool _ =>
+        simp only [sameArgs] at h
+        split at h
+        next hc => cases hc
+        next => exact (refuse_ok h).elim
     | bool t =>
       simp only [sameArgs] at h
       split at h
-      next hc => subst hc; simp only [List.map_cons, sameArgs_sound ctx s0 hf as bs h]
+      next hc =>
+        have htb : SVal.bool t = b := by simpa using hc
+        rw [← htb]
+        simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
       next => exact (refuse_ok h).elim
 
 /-- Two uses the verifier takes to have the same value have the same value. -/
 theorem sameUse_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
-    {c c' : SCall} {items rest : Items} (h : sameUse s c c' items = .ok ((), rest)) : Eqv ctx s0 ρ c c' := by
+    {c c' : SCall} {items rest : Items} (h : sameUse ctx s c c' items = .ok ((), rest)) : Eqv ctx s0 ρ c c' := by
   unfold sameUse at h
   split at h
   next hm =>
@@ -842,7 +996,7 @@ theorem sameUse_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
     split at h
     next hf =>
       have ef : c'.f = c.f := by simpa using hf
-      have ea := sameArgs_sound ctx s0 H.facts c.args c'.args h
+      have ea := sameArgs_sound ctx s0 H.facts H.entry c.args c'.args h
       intro x
       simp only [CallValue, ef, ea]
     next => exact (refuse_ok h).elim
@@ -856,7 +1010,7 @@ def DeeperSound (ctx : Ctx) (s0 : State) (deeper : Sym → SCall → V Sym) : Pr
 theorem heldFor_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
     {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {c : SCall} (hc : c.bounded s.nvars) {x : Row} {s' : Sym} {items rest : Items}
-    (h : heldFor deeper s c items = .ok ((x, s'), rest)) :
+    (h : heldFor ctx deeper s c items = .ok ((x, s'), rest)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' x)) ∧ bounded s'.nvars x := by
   unfold heldFor at h
   cases hk : knownValue s.spec c with
@@ -917,14 +1071,13 @@ theorem heldFor_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym
 theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
     {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {env : List (String × Val)} {e : SExpr} {res : SRes} {x : Row} {s' : Sym} {items rest : Items}
-    (h : numberV deeper s res items = .ok ((x, s'), rest)) (sem : res.sem ctx s0 ρ env e) (bd : res.bounded s.nvars) :
+    (h : numberV ctx deeper s res items = .ok ((x, s'), rest)) (sem : res.sem ctx s0 ρ env e) (bd : res.bounded s.nvars) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Value ctx.defs env e (.int (ev ρ' x)) ∧ bounded s'.nvars x := by
   cases res with
   | list _ => simp only [numberV] at h; exact (refuse_ok h).elim
   | val v =>
     cases v with
-    | region _ => simp only [numberV] at h; exact (refuse_ok h).elim
-    | bool _ => simp only [numberV] at h; exact (refuse_ok h).elim
+    | region _ | slice _ _ _ | bool _ => simp only [numberV] at h; exact (refuse_ok h).elim
     | lin y =>
       simp only [numberV] at h
       have := V.pure_ok h
@@ -941,7 +1094,7 @@ theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym
 theorem argumentV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
     {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {env : List (String × Val)} {e : SExpr} {res : SRes} {v : SVal} {s' : Sym} {items rest : Items}
-    (h : argumentV deeper s res items = .ok ((v, s'), rest)) (sem : res.sem ctx s0 ρ env e) (bd : res.bounded s.nvars) :
+    (h : argumentV ctx deeper s res items = .ok ((v, s'), rest)) (sem : res.sem ctx s0 ρ env e) (bd : res.bounded s.nvars) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Value ctx.defs env e (semv ctx s0 ρ' v) ∧ v.bounded s'.nvars := by
   cases res with
   | list _ => simp only [argumentV] at h; exact (refuse_ok h).elim
@@ -976,7 +1129,98 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     exact (refuse_ok h).elim
   | letx _ _ _ _ _ => intro s s' res items rest ρ st h H wf hb; simp only [sevalWith] at h; exact (refuse_ok h).elim
   | each _ _ _ _ _ _ _ => intro s s' res items rest ρ st h H wf hb; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | slice _ _ _ _ _ _ => intro s s' res items rest ρ st h H wf hb; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | slice a lo hi iha ihlo ihhi =>
+    intro s s' res items rest ρ st h H wf hb
+    simp only [sevalWith] at h
+    obtain ⟨⟨va, s1⟩, _, e1, h⟩ := V.bind_ok h
+    obtain ⟨⟨vlo, s2⟩, _, e2, h⟩ := V.bind_ok h
+    obtain ⟨⟨vhi, s3⟩, _, e3, h⟩ := V.bind_ok h
+    obtain ⟨⟨loR, s4⟩, _, e4, h⟩ := V.bind_ok h
+    obtain ⟨⟨hiR, s5⟩, _, e5, h⟩ := V.bind_ok h
+    obtain ⟨ρ1, c1, sa, ba⟩ := iha e1 H wf hb
+    have hb1 := hb.mono c1.mono
+    obtain ⟨ρ2, c2, slo, blo⟩ := ihlo e2 c1.holds c1.wf hb1
+    have hb2 := hb1.mono c2.mono
+    obtain ⟨ρ3, c3, shi, bhi⟩ := ihhi e3 c2.holds c2.wf hb2
+    have hb3 := hb2.mono c3.mono
+    have sa2 := SRes.sem_agree sa ba hb1 c2.agree
+    have sa3 := SRes.sem_agree sa2 (SRes.bounded_mono c2.mono ba) hb2 c3.agree
+    have slo3 := SRes.sem_agree slo blo hb2 c3.agree
+    obtain ⟨ρ4, c4, v_lo, blo4⟩ := numberV_sound D c3.holds c3.wf e4 slo3 (SRes.bounded_mono c3.mono blo)
+    have hb4 := hb3.mono c4.mono
+    have sa4 := SRes.sem_agree sa3 (SRes.bounded_mono (Nat.le_trans c2.mono c3.mono) ba) hb3 c4.agree
+    have shi4 := SRes.sem_agree shi bhi hb3 c4.agree
+    obtain ⟨ρ5, c5, v_hi, bhi5⟩ := numberV_sound D c4.holds c4.wf e5 shi4 (SRes.bounded_mono c4.mono bhi)
+    have hb5 := hb4.mono c5.mono
+    have sa5 := SRes.sem_agree sa4 (SRes.bounded_mono (Nat.le_trans (Nat.le_trans c2.mono c3.mono) c4.mono) ba) hb4 c5.agree
+    have v_lo5 : Value ctx.defs (semEnv ctx s0 ρ5 env) lo (.int (ev ρ5 loR)) := by
+      rw [← semEnv_agree hb4 c5.agree, ← semEnv_agree hb3 c4.agree, ← ev_agree blo4 c5.agree]
+      exact v_lo
+    have v_hi5 : Value ctx.defs (semEnv ctx s0 ρ5 env) hi (.int (ev ρ5 hiR)) := by
+      rw [← semEnv_agree hb4 c5.agree]
+      exact v_hi
+    have blo5 := bounded_mono c5.mono blo4
+    have c15 := (((c1.then c2).then c3).then c4).then c5
+    cases va with
+    | tail _ | list _ => exact (refuse_ok h).elim
+    | val va =>
+      cases va with
+      | lin _ | bool _ => exact (refuse_ok h).elim
+      | region r =>
+        simp only at h
+        cases hreg : ctx.contract.regions[r]? with
+        | none => simp only [hreg] at h; exact (refuse_ok h).elim
+        | some bl =>
+          obtain ⟨base, lenR⟩ := bl
+          simp only [hreg] at h
+          obtain ⟨_, _, g1, h⟩ := V.bind_ok h
+          obtain ⟨_, _, g2, h⟩ := V.bind_ok h
+          obtain ⟨_, _, g3, h⟩ := V.bind_ok h
+          have hp := V.pure_ok h
+          injection hp with hp _
+          injection hp with e_res e_s
+          subst e_res e_s
+          have p1 := entail_sound g1 ρ5 c5.holds.facts
+          have p2 := entail_sound g2 ρ5 c5.holds.facts
+          have p3 := entail_sound g3 ρ5 c5.holds.facts
+          simp only [Row.holds, ev_sub, ev_var] at p1 p2 p3
+          have hlt := (regions_lt (List.mem_of_getElem? hreg)).2
+          have hl := c5.holds.entry lenR hlt
+          simp only [SRes.sem, semv, hreg] at sa5 ⊢
+          have hval := Value.slice sa5 v_lo5 v_hi5 p1 (by omega) (by simp only [runBytes, List.length_map, List.length_range]; omega)
+          rw [runBytes_slice s0 base lenR (ev ρ5 loR).toNat (ev ρ5 hiR - ev ρ5 loR).toNat (by omega)] at hval
+          simp only [ev_sub] at hval ⊢
+          exact ⟨ρ5, c15, hval, ⟨blo5, bounded_sub bhi5 blo5⟩⟩
+      | slice r off slen =>
+        simp only at h
+        cases hreg : ctx.contract.regions[r]? with
+        | none => simp only [hreg] at h; exact (refuse_ok h).elim
+        | some bl =>
+          obtain ⟨base, _⟩ := bl
+          simp only [hreg] at h
+          obtain ⟨_, _, g0, h⟩ := V.bind_ok h
+          obtain ⟨_, _, g1, h⟩ := V.bind_ok h
+          obtain ⟨_, _, g2, h⟩ := V.bind_ok h
+          obtain ⟨_, _, g3, h⟩ := V.bind_ok h
+          have hp := V.pure_ok h
+          injection hp with hp _
+          injection hp with e_res e_s
+          have ba5 : SVal.bounded s5.nvars (.slice r off slen) :=
+            SVal.bounded_mono (Nat.le_trans c2.mono (Nat.le_trans c3.mono (Nat.le_trans c4.mono c5.mono))) ba
+          subst e_res e_s
+          have p0 := entail_sound g0 ρ5 c5.holds.facts
+          have p1 := entail_sound g1 ρ5 c5.holds.facts
+          have p2 := entail_sound g2 ρ5 c5.holds.facts
+          have p3 := entail_sound g3 ρ5 c5.holds.facts
+          simp only [Row.holds, ev_sub] at p0 p1 p2 p3
+          simp only [SRes.sem, semv, hreg] at sa5 ⊢
+          have hval := Value.slice sa5 v_lo5 v_hi5 p1 (by omega) (by simp only [sliceBytes, List.length_map, List.length_range]; omega)
+          rw [sliceBytes_slice s0.mem (s0.reg base) (ev ρ5 off).toNat (ev ρ5 slen).toNat
+              (ev ρ5 loR).toNat (ev ρ5 hiR - ev ρ5 loR).toNat (by omega)] at hval
+          have haddNat : (ev ρ5 off).toNat + (ev ρ5 loR).toNat = (ev ρ5 (Lin.add off loR)).toNat := by
+            rw [ev_add]; omega
+          rw [haddNat, ← ev_sub] at hval
+          exact ⟨ρ5, c15, hval, ⟨bounded_add ba5.1 blo5, bounded_sub bhi5 blo5⟩⟩
   | withx _ _ _ _ => intro s s' res items rest ρ st h H wf hb; simp only [sevalWith] at h; exact (refuse_ok h).elim
   | record _ _ _ => intro s s' res items rest ρ st h H wf hb; simp only [sevalWith] at h; exact (refuse_ok h).elim
   | field _ _ _ => intro s s' res items rest ρ st h H wf hb; simp only [sevalWith] at h; exact (refuse_ok h).elim
@@ -1091,40 +1335,65 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     simp only [sevalWith] at h
     obtain ⟨⟨x, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨y, s2⟩, r2, e2, h⟩ := V.bind_ok h
+    obtain ⟨⟨o, s2b⟩, r2b, e2b, h⟩ := V.bind_ok h
     obtain ⟨ρ1, c1, sa, ba⟩ := iha e1 H wf hb
     have hb1 := hb.mono c1.mono
     obtain ⟨ρ2, c2, sb, bb⟩ := ihi e2 c1.holds c1.wf hb1
     have hb2 := hb1.mono c2.mono
     have sa2 := SRes.sem_agree sa ba hb1 c2.agree
+    obtain ⟨ρ2b, c2b, v_o, bo⟩ := numberV_sound D c2.holds c2.wf e2b sb bb
+    have hb2b := hb2.mono c2b.mono
+    have sa2b := SRes.sem_agree sa2 (SRes.bounded_mono c2.mono ba) hb2 c2b.agree
+    have ba2b := SRes.bounded_mono (Nat.le_trans c2.mono c2b.mono) ba
     cases x with
-    | tail _ => exact (refuse_ok h).elim
-    | list _ => exact (refuse_ok h).elim
+    | tail _ | list _ => exact (refuse_ok h).elim
     | val x =>
       cases x with
-      | lin _ => exact (refuse_ok h).elim
-      | bool _ => exact (refuse_ok h).elim
+      | lin _ | bool _ => exact (refuse_ok h).elim
       | region r =>
-        cases y with
-        | tail _ => exact (refuse_ok h).elim
-        | list _ => exact (refuse_ok h).elim
-        | val y =>
-          cases y with
-          | region _ => exact (refuse_ok h).elim
-          | bool _ => exact (refuse_ok h).elim
-          | lin o =>
-            simp only at h
-            obtain ⟨⟨v, s3⟩, r3, e3, h⟩ := V.bind_ok h
-            have := V.pure_ok h
-            injection this with hp _
-            injection hp with e1 e2
-            subst e1 e2
-            obtain ⟨ρ3, c3, bv, base, len, hreg, g1, g2, g3⟩ := readByte_sound E e3 c2.holds c2.wf bb
-            have sa3 := SRes.sem_agree sa2 (show (SRes.val (.region r)).bounded s2.nvars from trivial) hb2 c3.agree
-            have sb3 := SRes.sem_agree sb bb hb2 c3.agree
-            simp only [SRes.sem, semv, hreg] at sa3 sb3
-            refine ⟨ρ3, (c1.then c2).then c3, ?_, bv⟩
-            simp only [SRes.sem, semv, g3]
-            exact Value.index sa3 sb3 g1 (runBytes_get s0 base len _ (by omega))
+        simp only at h
+        obtain ⟨⟨v, s3⟩, r3, e3, h⟩ := V.bind_ok h
+        have := V.pure_ok h
+        injection this with hp _
+        injection hp with e1 e2
+        subst e1 e2
+        obtain ⟨ρ3, c3, bv, base, len, hreg, g1, g2, g3⟩ := readByte_sound E e3 c2b.holds c2b.wf bo
+        have sa3 := SRes.sem_agree sa2b (show (SRes.val (.region r)).bounded s2b.nvars from trivial) hb2b c3.agree
+        have vo3 : Value ctx.defs (semEnv ctx s0 ρ3 env) i (.int (ev ρ3 o)) := by
+          rw [← semEnv_agree hb2b c3.agree, ← semEnv_agree hb2 c2b.agree, ← ev_agree bo c3.agree]; exact v_o
+        simp only [SRes.sem, semv, hreg] at sa3
+        refine ⟨ρ3, ((c1.then c2).then c2b).then c3, ?_, bv⟩
+        simp only [SRes.sem, semv, g3]
+        exact Value.index sa3 vo3 g1 (runBytes_get s0 base len _ (by omega))
+      | slice r off slen =>
+        simp only at h
+        obtain ⟨_, _, g_off, h⟩ := V.bind_ok h
+        obtain ⟨_, _, g_o0, h⟩ := V.bind_ok h
+        obtain ⟨_, _, g_olt, h⟩ := V.bind_ok h
+        obtain ⟨⟨v, s3⟩, r3, e3, h⟩ := V.bind_ok h
+        have := V.pure_ok h
+        injection this with hp _
+        injection hp with e1 e2
+        subst e1 e2
+        have bsum : bounded s2b.nvars (Lin.add off o) := bounded_add ba2b.1 bo
+        obtain ⟨ρ3, c3, bv, base, len, hreg, g1, g2, g3⟩ := readByte_sound E e3 c2b.holds c2b.wf bsum
+        have sa3 := SRes.sem_agree sa2b ba2b hb2b c3.agree
+        have vo3 : Value ctx.defs (semEnv ctx s0 ρ3 env) i (.int (ev ρ3 o)) := by
+          rw [← semEnv_agree hb2b c3.agree, ← semEnv_agree hb2 c2b.agree, ← ev_agree bo c3.agree]; exact v_o
+        have p_off := entail_sound g_off ρ2b c2b.holds.facts
+        have p_o0 := entail_sound g_o0 ρ2b c2b.holds.facts
+        have p_olt := entail_sound g_olt ρ2b c2b.holds.facts
+        simp only [ev_sub, ev_const] at p_olt
+        rw [ev_agree ba2b.1 c3.agree] at p_off
+        rw [ev_agree bo c3.agree] at p_o0 p_olt
+        rw [ev_agree ba2b.2 c3.agree] at p_olt
+        simp only [SRes.sem, semv, hreg] at sa3
+        refine ⟨ρ3, ((c1.then c2).then c2b).then c3, ?_, bv⟩
+        simp only [SRes.sem, semv, g3]
+        have hidx : (ev ρ3 (Lin.add off o)).toNat = (ev ρ3 off).toNat + (ev ρ3 o).toNat := by
+          rw [ev_add]; omega
+        rw [hidx, ← Nat.add_assoc]
+        exact Value.index sa3 vo3 p_o0 (sliceBytes_get s0.mem (s0.reg base) (ev ρ3 off).toNat (ev ρ3 slen).toNat (ev ρ3 o).toNat (by omega))
   | call f args iha =>
     intro s s' res items rest ρ st h H wf hb
     simp only [sevalWith] at h
@@ -1149,8 +1418,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     | list _ => exact (refuse_ok h).elim
     | val cv =>
       cases cv with
-      | lin _ => exact (refuse_ok h).elim
-      | region _ => exact (refuse_ok h).elim
+      | lin _ | region _ | slice _ _ _ => exact (refuse_ok h).elim
       | bool t =>
         simp only at h
         cases t with
@@ -1246,8 +1514,7 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
         exact sem x
       | val v =>
         cases v with
-        | region _ => exact (refuse_ok h).elim
-        | bool _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
         | lin v =>
           simp only at h
           have := V.pure_ok h
@@ -1337,7 +1604,7 @@ theorem callsOf_bounded {n : Nat} {facts : List SFact} {goal : SFact} (hf : ∀ 
 
 /-- A fact of a value carried over from a value held: it is so. -/
 theorem carry_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
-    {goal : SFact} {k : Nat} {items rest : Items} (h : carry s goal k items = .ok ((), rest)) : goal.holds ctx s0 ρ := by
+    {goal : SFact} {k : Nat} {items rest : Items} (h : carry ctx s goal k items = .ok ((), rest)) : goal.holds ctx s0 ρ := by
   unfold carry at h
   cases goal with
   | same a b => simp only at h; exact (refuse_ok h).elim

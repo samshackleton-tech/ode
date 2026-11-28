@@ -92,7 +92,7 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
         let env := placeEnv ctx p s.reg
         let prep : V (List (String × SVal) × String × SExpr × Row × Nat × Sym) := do
           let (lo0, s1) ← seval ctx env s loExpr
-          let (lo, s2) ← numberV (opener ctx DEEP) s1 lo0
+          let (lo, s2) ← numberV ctx (opener ctx DEEP) s1 lo0
           let (vs0, s3) ← seval ctx env s2 argsExpr
           match vs0 with
           | .list vs =>
@@ -260,7 +260,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
                 .next { st with next := it2.next, stack := .specOne (fuel - 1) s' goal p env remFacts remExprs cont :: tail }
             | none => .err "no such use of a definition to open"
           else if name == "carry" then
-            match carry s goal n it1 with
+            match carry ctx s goal n it1 with
             | .error msg => .err msg
             | .ok ((), it2) =>
               .next { st with next := it2.next, stack := .specFacts p env s remFacts remExprs cont :: tail }
@@ -268,7 +268,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
             let calls := callsOf s.spec goal
             match calls[n / 256]?, calls[n % 256]? with
             | some ci, some cj =>
-              match sameUse s ci cj it1 with
+              match sameUse ctx s ci cj it1 with
               | .error msg => .err msg
               | .ok ((), it2) =>
                 .next { st with next := it2.next, stack := .specOne (fuel - 1) { s with spec := .same ci cj :: s.spec } goal p env remFacts remExprs cont :: tail }

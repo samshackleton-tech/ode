@@ -993,6 +993,21 @@ class Verifier:
                 continue
             if self.is_row(a1) and self.is_row(a2):
                 self.entail_eq(state["facts"], a1, a2, stream)
+            elif (isinstance(a1, tuple) and len(a1) == 4 and a1[0] == "slice"
+                  and isinstance(a2, tuple) and len(a2) == 4 and a2[0] == "slice"
+                  and a1[1] == a2[1]):
+                self.entail_eq(state["facts"], a1[2], a2[2], stream)
+                self.entail_eq(state["facts"], a1[3], a2[3], stream)
+            elif (isinstance(a1, tuple) and len(a1) == 4 and a1[0] == "slice"
+                  and isinstance(a2, tuple) and len(a2) == 2 and a2[0] == "buf"
+                  and a1[1] == a2[1] and a1[1] in state["buf_len"]):
+                self.entail_eq(state["facts"], a1[2], r_const(0), stream)
+                self.entail_eq(state["facts"], a1[3], state["buf_len"][a1[1]], stream)
+            elif (isinstance(a1, tuple) and len(a1) == 2 and a1[0] == "buf"
+                  and isinstance(a2, tuple) and len(a2) == 4 and a2[0] == "slice"
+                  and a1[1] == a2[1] and a1[1] in state["buf_len"]):
+                self.entail_eq(state["facts"], r_const(0), a2[2], stream)
+                self.entail_eq(state["facts"], state["buf_len"][a1[1]], a2[3], stream)
             else:
                 raise Refuse(f"mismatched non-scalar call arg `{a1}` vs `{a2}`")
 
@@ -1071,8 +1086,14 @@ class Verifier:
                 else:
                     args[idx] = a
             if fn_nm == "len":
-                if len(args) == 1 and isinstance(args[0], tuple) and len(args[0]) == 2 and args[0][0] == "buf":
-                    return state["buf_len"][args[0][1]]
+                if len(args) == 1 and isinstance(args[0], tuple):
+                    if len(args[0]) == 2 and args[0][0] == "buf":
+                        return state["buf_len"][args[0][1]]
+                    if len(args[0]) == 4 and args[0][0] == "slice" and args[0][1] in state["buf_len"]:
+                        slen = args[0][3]
+                        if stream is not None:
+                            self.entail(state["facts"], slen, stream)
+                        return slen
                 if len(e) == 3 and e[2][0] == "name" and e[2][1] in state["buf_len"]:
                     return state["buf_len"][e[2][1]]
                 raise Refuse(f"cannot take `len` of {e[2]}")
@@ -1086,17 +1107,50 @@ class Verifier:
         if op == "index":
             # `a[idx]` -> symbolic byte at `(a, idx)`
             bv = self.eval_sexpr(e[1], env, state, stream)
+            idx = self.as_num(self.eval_sexpr(e[2], env, state, stream), env, state, stream)
+            if isinstance(bv, tuple) and len(bv) == 4 and bv[0] == "slice" and bv[1] in state["buf_len"]:
+                buf, off, slen = bv[1], bv[2], bv[3]
+                if stream is not None:
+                    self.entail(state["facts"], off, stream)
+                    self.entail(state["facts"], idx, stream)
+                    self.entail(state["facts"], r_sub(r_sub(slen, r_const(1)), idx), stream)
+                total = r_add(off, idx)
+                if stream is not None:
+                    self.entail(state["facts"], total, stream)
+                    self.entail(state["facts"], r_sub(r_sub(state["buf_len"][buf], r_const(1)), total), stream)
+                return state["get_byte"](buf, total, state, stream)
             if isinstance(bv, tuple) and len(bv) == 2 and bv[0] == "buf":
                 buf = bv[1]
             elif e[1][0] == "name" and e[1][1] in state["buf_base"]:
                 buf = e[1][1]
             else:
                 raise Refuse(f"index on non-buffer {e[1]}")
-            idx = self.as_num(self.eval_sexpr(e[2], env, state, stream), env, state, stream)
             if stream is not None:
                 self.entail(state["facts"], idx, stream)
                 self.entail(state["facts"], r_sub(r_sub(state["buf_len"][buf], idx), r_const(1)), stream)
             return state["get_byte"](buf, idx, state, stream)
+        if op == "slice":
+            bv = self.eval_sexpr(e[1], env, state, stream)
+            lo_raw = self.eval_sexpr(e[2], env, state, stream)
+            hi_raw = self.eval_sexpr(e[3], env, state, stream)
+            lo = self.as_num(lo_raw, env, state, stream)
+            hi = self.as_num(hi_raw, env, state, stream)
+            if isinstance(bv, tuple) and len(bv) == 2 and bv[0] == "buf" and bv[1] in state["buf_len"]:
+                buf = bv[1]
+                if stream is not None:
+                    self.entail(state["facts"], lo, stream)
+                    self.entail(state["facts"], r_sub(hi, lo), stream)
+                    self.entail(state["facts"], r_sub(state["buf_len"][buf], hi), stream)
+                return ("slice", buf, lo, r_sub(hi, lo))
+            if isinstance(bv, tuple) and len(bv) == 4 and bv[0] == "slice" and bv[1] in state["buf_len"]:
+                buf, off, slen = bv[1], bv[2], bv[3]
+                if stream is not None:
+                    self.entail(state["facts"], off, stream)
+                    self.entail(state["facts"], lo, stream)
+                    self.entail(state["facts"], r_sub(hi, lo), stream)
+                    self.entail(state["facts"], r_sub(slen, hi), stream)
+                return ("slice", buf, r_add(off, lo), r_sub(hi, lo))
+            raise Refuse(f"slice on non-buffer {e[1]}")
         if op == "ifx":
             taken = self.eval_cond(e[1], env, state, stream)
             return self.eval_sexpr(e[2] if taken else e[3], env, state, stream)
@@ -3682,6 +3736,64 @@ class Verifier:
                 ids.append(tid)
             return w, c // 4, tuple(ids)
 
+        def _call_run_write(st, rname, n):
+            mo = _find_in_runs(st["regs"][rname], outs_list)
+            if mo is None:
+                return None
+            w, off, n0 = mo
+            if off[1]:
+                return None
+            c = off[0]
+            onm, _, _ = outs_list[w]
+            if not (0 <= c and (c % 4) == 0 and c + n <= n0 and (n % 4) == 0):
+                return None
+            if any(wnm == onm for wnm, _, _ in st["wrote"]):
+                return None
+            return w, c // 4, ()
+
+        def _written_out_run(st, out_span, rname, n):
+            mo = _find_in_runs(st["regs"][rname], outs_list)
+            if mo is None:
+                return None
+            w, off, n0 = mo
+            if off[1]:
+                return None
+            c = off[0]
+            onm, br, _ = outs_list[w]
+            if not (0 <= c and (c % 4) == 0 and c + n <= n0 and (n % 4) == 0):
+                return None
+            if (onm, br, n0) not in inouts_list:
+                return None
+            if out_span is not None:
+                w0, first0, nw0 = out_span
+                if not (w != w0 or c + n <= first0 * 4 or (first0 + nw0) * 4 <= c):
+                    return None
+            if any(wnm == onm for wnm, _, _ in st["wrote"]):
+                return None
+            ids = []
+            for k in range(n // 4):
+                tid = st["wroteW"].get((w, c // 4 + k))
+                if tid is None:
+                    return None
+                ids.append(tid)
+            return tuple(ids)
+
+        def _find_run_slice(st, rname, lname):
+            addr = st["regs"][rname]
+            lrow = st["regs"][lname]
+            for bnm, bbase in st["buf_base"].items():
+                if addr == bbase and lrow == st["buf_len"][bnm]:
+                    return ("buf", bnm)
+            for bnm, bbase in st["buf_base"].items():
+                b_idx = len(bbase[1]) - 1
+                if b_idx >= 0 and b_idx < len(addr[1]) and addr[1][b_idx] == 1:
+                    off = r_sub(addr, bbase)
+                    if (r_plain(st["facts"], off)
+                            and r_plain(st["facts"], lrow)
+                            and r_plain(st["facts"], r_sub(st["buf_len"][bnm], r_add(off, lrow)))):
+                        return ("slice", bnm, off, lrow)
+            return None
+
         def _fixed_part(st, rname, n):
             addr = st["regs"][rname]
             mf = _find_in_runs(addr, fixeds_list)
@@ -4102,13 +4214,11 @@ class Verifier:
                     if st["marks"][rn]:
                         raise Refuse(f"callee `{callee_nm}` pointer arg `{anm}` may depend on values kept out of trace")
                     if anm not in c["hidden"]:
-                        # Must be a whole clean caller buffer
-                        found_b = None
-                        for bnm, bbase in st["buf_base"].items():
-                            if st["regs"][rn] == bbase:
-                                found_b = bnm
-                                break
-                        if found_b is None or not st["buf_clean"][found_b]:
+                        lrn = c_rmap.get(alen)
+                        if lrn is None or st["marks"][lrn]:
+                            raise Refuse(f"callee `{callee_nm}` exposes buffer length kept out of caller trace")
+                        match_b = _find_run_slice(st, rn, lrn)
+                        if match_b is None or not st["buf_clean"][match_b[1]]:
                             raise Refuse(f"callee `{callee_nm}` exposes buffer kept out of caller trace")
                 elif ak == "fixed":
                     if st["marks"][rn]:
@@ -4280,14 +4390,13 @@ class Verifier:
                 for i, (anm, ak, alen) in enumerate(c["args"]):
                     rn = c_arg_regs[i]
                     if ak == "bytes":
-                        found_buf = None
-                        for bnm, bbase in st["buf_base"].items():
-                            if st["regs"][rn] == bbase:
-                                found_buf = bnm
-                                break
-                        if found_buf is None:
+                        lrn = c_rmap.get(alen)
+                        if lrn is None:
+                            continue
+                        match_b = _find_run_slice(st, rn, lrn)
+                        if match_b is None:
                             raise Refuse(f"callee `{callee_nm}` bytes arg `{anm}` does not match a caller buffer")
-                        cenv[anm] = ("buf", found_buf)
+                        cenv[anm] = match_b
                     else:
                         cenv[anm] = st["regs"][rn]
                 for anm, bnd in c["below"]:
@@ -4370,13 +4479,15 @@ class Verifier:
                 _call_touch(st, c_outs)
                 _call_frame_touch(st, c_fixeds, c_inouts)
 
-            if len(c_outs) != 1 or len(c_inouts) != 1 or len(c["ensuresw"]) != 1:
-                raise Refuse("word-output callee must have one inout run and one ensuresw")
+            if len(c_outs) != 1 or len(c["ensuresw"]) != 1:
+                raise Refuse("word-output callee must have one output run and one ensuresw")
             run_o, ro, n_o = c_outs[0]
-            run_i, ri, n_i = c_inouts[0]
+            is_inout = (len(c_inouts) == 1 and c_inouts[0] == (run_o, ro, n_o))
+            if not (is_inout or not c_inouts):
+                raise Refuse("word-output callee inout mismatch")
             erun, epart, eval_e = c["ensuresw"][0]
-            if not (run_o == run_i and ro == ri and n_o == n_i and erun == run_o and epart is None):
-                raise Refuse("word-output callee inout/ensuresw mismatch")
+            if not (erun == run_o and epart is None):
+                raise Refuse("word-output callee ensuresw mismatch")
 
             tab = st["tab"]
             for i, (anm, ak, alen) in enumerate(c["args"]):
@@ -4399,11 +4510,12 @@ class Verifier:
                 w_idx, first_w = 0, 0
                 cw_opt = (cw, n_o)
             else:
-                cr = _call_run(st, ro, n_o)
+                cr = _call_run(st, ro, n_o) if is_inout else _call_run_write(st, ro, n_o)
                 if cr is None:
-                    raise Refuse("word-output callee inout run not whole known words of caller inout")
+                    raise Refuse("word-output callee output run not valid words of caller output")
                 w_idx, first_w, out_ids = cr
 
+            out_span = None if in_frame else (w_idx, first_w, n_o // 4)
             wenv_w = {}
             for i, (anm, ak, alen) in enumerate(c["args"]):
                 rn = c_arg_regs[i]
@@ -4415,9 +4527,13 @@ class Verifier:
                         wenv_w[anm] = ("part", fp[1], fp[2], int(alen))
                     else:
                         fr = _frame_run(st, rn, int(alen), sp_c)
-                        if fr is None:
-                            raise Refuse(f"callee `{callee_nm}` fixed arg `{anm}` not in readable run or frame")
-                        wenv_w[anm] = ("wbytes", fr[1])
+                        if fr is not None:
+                            wenv_w[anm] = ("wbytes", fr[1])
+                        else:
+                            wo = _written_out_run(st, out_span, rn, int(alen))
+                            if wo is None:
+                                raise Refuse(f"callee `{callee_nm}` fixed arg `{anm}` not in readable run or frame")
+                            wenv_w[anm] = ("wbytes", wo)
                 elif ak == "bytes" and alen in c_rmap:
                     rp = _region_part(st, rn, c_rmap[alen])
                     if rp is None:
@@ -5248,20 +5364,22 @@ class Verifier:
                                 for run_nm, part, val_e in fn["ensuresw"]:
                                     _check_ensuresw(st, run_nm, part, val_e)
                                 return
+                            c_rmap_t = {anm: c_arg_regs[i] for i, (anm, _, _) in enumerate(c["args"])}
                             cenv = {}
                             for idx, (anm, akind, alen) in enumerate(c["args"]):
                                 areg = c_arg_regs[idx]
                                 if akind == "bytes":
-                                    found_buf = None
-                                    for bnm, bbase in st["buf_base"].items():
-                                        if st["regs"][areg] == bbase:
-                                            found_buf = bnm
-                                            break
-                                    if found_buf is None:
+                                    if st["marks"][areg]:
+                                        raise Refuse(f"tail callee `{tval}` pointer arg `{anm}` may depend on values kept out of trace")
+                                    lrn = c_rmap_t.get(alen)
+                                    if lrn is None:
+                                        continue
+                                    match_b = _find_run_slice(st, areg, lrn)
+                                    if match_b is None:
                                         raise Refuse(f"tail callee `{tval}` bytes arg `{anm}` does not match a caller buffer")
-                                    cenv[anm] = ("buf", found_buf)
-                                    if anm not in c["hidden"] and not st["buf_clean"][found_buf]:
-                                        raise Refuse(f"tail callee `{tval}` exposes buffer `{found_buf}` kept out of caller trace")
+                                    cenv[anm] = match_b
+                                    if anm not in c["hidden"] and (st["marks"][lrn] or not st["buf_clean"][match_b[1]]):
+                                        raise Refuse(f"tail callee `{tval}` exposes buffer `{match_b[1]}` kept out of caller trace")
                                 else:
                                     cenv[anm] = st["regs"][areg]
                                     if anm not in c["hidden"] and st["marks"][areg]:
