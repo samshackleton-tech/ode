@@ -66,6 +66,30 @@ def regOrFail (name : String) : Except String Nat :=
   | some r => pure r
   | none => throw s!"no register {name}"
 
+/-- A general register of the machine a function is for, by the name it has there. (`x9` is no register
+of x86-64 and `r9` none of AArch64, though the two have one number: a proof says a register by one name.) -/
+def regOn (arm64 : Bool) (name : String) : Except String Nat :=
+  match indexOf name (if arm64 then regNamesArm else regNames) 0 with
+  | some r => pure r
+  | none => throw s!"refused: no register {name} on {if arm64 then "arm64" else "x86-64"}"
+
+/-- One more name for a register, among the names a place or a check (`what`) has given to registers
+(`names`) and to stack slots (`slots`). A name is given once, and a register one name: so a name in a
+fact means one thing, and no reader has to choose between two records. -/
+def nameOnce (what line name reg : String) (r : Nat) (names : List (String × Nat)) (slots : List (String × Int)) :
+    Except String (List (String × Nat)) :=
+  if names.any (fun x => x.1 == name) || slots.any (fun x => x.1 == name) then throw s!"refused: a {what} gives the name {name} twice: {line}"
+  else if names.any (fun x => x.2 == r) then throw s!"refused: a {what} gives register {reg} two names: {line}"
+  else pure (names ++ [(name, r)])
+
+/-- One more name for a stack slot: the same rule (a slot named twice would be two unknowns where a place
+lets it change, of which one is the slot). -/
+def slotOnce (what line name : String) (o : Int) (names : List (String × Nat)) (slots : List (String × Int)) :
+    Except String (List (String × Int)) :=
+  if names.any (fun x => x.1 == name) || slots.any (fun x => x.1 == name) then throw s!"refused: a {what} gives the name {name} twice: {line}"
+  else if slots.any (fun x => x.2 == o) then throw s!"refused: a {what} gives stack slot {o} two names: {line}"
+  else pure (slots ++ [(name, o)])
+
 /-- A vector register by its name: `zmm0`..`zmm31`, `v0`..`v31`, `xmm0`..`xmm15`, or `ymm0`..`ymm15`. -/
 def vecOrFail (name : String) : Except String Nat :=
   let parsed :=
@@ -107,17 +131,24 @@ def Job.line (table : Array TRow) (inProof : Bool) (t : Job) (line : String) : E
     | some name => do
       let fns ← t.fns.mapM fun g => if g.name == name then f g else pure g
       pure { t with fns := fns }
-  let inPlace (f : Place → Place) : Except String Job :=
+  -- (a line of a place may be refused for what the place says already, or for the function's machine)
+  let inPlaceE (f : Fn → Place → Except String Place) : Except String Job :=
     if t.inCheck then throw s!"outside a place: {line}"
     else onCur fun g =>
       -- a line of a place is of the place last begun
       match g.places.reverse with
-      | p :: before => pure { g with places := before.reverse ++ [f p] }
+      | p :: before => do
+        let p' ← f g p
+        pure { g with places := before.reverse ++ [p'] }
       | [] => throw s!"outside a place: {line}"
-  let inCheckFn (f : Check → Check) : Except String Job := onCur fun g =>
+  let inPlace (f : Place → Place) : Except String Job := inPlaceE fun _ p => pure (f p)
+  let inCheckE (f : Fn → Check → Except String Check) : Except String Job := onCur fun g =>
     match g.checks.reverse with
-    | c :: before => pure { g with checks := before.reverse ++ [f c] }
+    | c :: before => do
+      let c' ← f g c
+      pure { g with checks := before.reverse ++ [c'] }
     | [] => throw s!"outside a check: {line}"
+  let inCheckFn (f : Check → Check) : Except String Job := inCheckE fun _ c => pure (f c)
   match (words line).head? with
   | some kind =>
     if inProof && statementKinds.contains kind then throw s!"refused: a line of the statement in the proof: {line}"
@@ -283,24 +314,39 @@ def Job.line (table : Array TRow) (inProof : Bool) (t : Job) (line : String) : E
         pure { g with checks := g.checks ++ [{ pc := pc, names := [], facts := [] }] }
       | none => throw s!"cannot read {line}"
     pure { t' with inCheck := true }
-  | ["name", name, reg] => do
-    let r ← regOrFail reg
-    if t.inCheck then inCheckFn fun c => { c with names := c.names ++ [(name, r)] }
-    else inPlace fun p => { p with names := p.names ++ [(name, r)] }
+  | ["name", name, reg] =>
+    if t.inCheck then inCheckE fun g c => do
+      let r ← regOn g.contract.arm64 reg
+      let names ← nameOnce "check" line name reg r c.names c.frameVars
+      pure { c with names := names }
+    else inPlaceE fun g p => do
+      let r ← regOn g.contract.arm64 reg
+      let names ← nameOnce "place" line name reg r p.names p.frameVars
+      pure { p with names := names }
   | ["slot", name, off] => match readInt off with
     | some o =>
-      if t.inCheck then inCheckFn fun c => { c with frameVars := c.frameVars ++ [(name, o)] }
-      else inPlace fun p => { p with frameVars := p.frameVars ++ [(name, o)] }
+      if t.inCheck then inCheckE fun _ c => do
+        let slots ← slotOnce "check" line name o c.names c.frameVars
+        pure { c with frameVars := slots }
+      else inPlaceE fun _ p => do
+        let slots ← slotOnce "place" line name o p.names p.frameVars
+        pure { p with frameVars := slots }
     | none => throw s!"cannot read {line}"
-  | "keep" :: regs => do let rs ← regs.mapM regOrFail; inPlace fun p => { p with keep := p.keep ++ rs }
+  | "keep" :: regs => inPlaceE fun g p => do
+    let rs ← regs.mapM (regOn g.contract.arm64)
+    pure { p with keep := p.keep ++ rs }
   | "keep_slot" :: offs => match offs.mapM readInt with
     | some os => inPlace fun p => { p with frameKeep := p.frameKeep ++ os }
     | none => throw s!"cannot read {line}"
   | "drop_slot" :: offs => match offs.mapM readInt with
     | some os => inPlace fun p => { p with frameDrop := p.frameDrop ++ os }
     | none => throw s!"cannot read {line}"
-  | "marked" :: regs => do let rs ← regs.mapM regOrFail; inPlace fun p => { p with marked := p.marked ++ rs }
-  | "marked_result" :: regs => do let rs ← regs.mapM regOrFail; inPlace fun p => { p with markedResult := p.markedResult ++ rs }
+  | "marked" :: regs => inPlaceE fun g p => do
+    let rs ← regs.mapM (regOn g.contract.arm64)
+    pure { p with marked := p.marked ++ rs }
+  | "marked_result" :: regs => inPlaceE fun g p => do
+    let rs ← regs.mapM (regOn g.contract.arm64)
+    pure { p with markedResult := p.markedResult ++ rs }
   | "marked_frame" :: offs => match offs.mapM readInt with
     | some os => inPlace fun p => { p with markedFrame := p.markedFrame ++ os }
     | none => throw s!"cannot read {line}"
@@ -352,9 +398,10 @@ def Job.line (table : Array TRow) (inProof : Bool) (t : Job) (line : String) : E
     | _ => throw s!"cannot read {line}"
   | "clear" :: pcStr :: reg :: _ => do
     let pc ← match pcStr.toNat? with | some n => pure n | none => throw s!"cannot read {line}"
-    let r ← regOrFail reg
     let e ← readSExpr (rest line 3)
-    onCur fun g => pure { g with proof := .clear pc r e :: g.proof }
+    onCur fun g => do
+      let r ← regOn g.contract.arm64 reg
+      pure { g with proof := .clear pc r e :: g.proof }
   | ["q"] => do
     let item : Item := if t.startRows.isEmpty then .proof t.starts t.steps.reverse else .proofRows t.startRows.reverse t.steps.reverse
     let t' ← onCur fun g => pure { g with proof := item :: g.proof }

@@ -124,8 +124,13 @@ class HLLower:
 
     @staticmethod
     def _slot_sym(var_name):
-        """Return a fresh place identifier for scalar `stack var` `var_name`."""
-        return "ode_s_" + re.sub(r"[^A-Za-z0-9_]", "_", var_name)
+        """The name a place gives the stack slot of `var_name`. No two variables get one name: a variable
+        declared again is `NAME$N` here (`hl_ast`), `$` is no letter of a place's names, and to write it
+        `_` would give `q$1` the name of a variable `q_1`."""
+        base, _, again = var_name.partition("$")
+        sym = f"ode_r{again}_{base}" if again else f"ode_s_{base}"
+        assert re.fullmatch(r"\w+", sym), var_name
+        return sym
 
     def _collect_storage_constraints(self):
         """Collect (1) vector variables referenced in proof clauses and (2) pre-loop variables written

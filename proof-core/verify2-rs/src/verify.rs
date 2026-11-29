@@ -60,18 +60,16 @@ fn build_place_env(
     st: &SymState,
     kind: &str,
 ) -> Result<HashMap<String, SpecVal>, String> {
-    // A name said twice means what its first record says, and a register's name counts before a
-    // slot's (`Core.lean:placeEnv` is `names ++ frameVars ++ symEnv`, read with `List.lookup`):
-    // so the records are put in from the last to the first, the slots before the registers.
+    // (`Core.lean:placeEnv`. No name is given twice here: the parser refuses a place that does.)
     let mut penv = ctx.env.clone();
-    for (nm, o) in pl.frame_vars.iter().rev() {
+    for (nm, o) in &pl.frame_vars {
         let (v, _) = st
             .stack_mem
             .get(o)
             .ok_or_else(|| format!("at {kind} {} stack slot {o} is not initialized", pl.pc))?;
         penv.insert(nm.clone(), SpecVal::Row(v.clone()));
     }
-    for (nm, rn) in pl.names.iter().rev() {
+    for (nm, rn) in &pl.names {
         let r = st
             .regs
             .get(rn)
@@ -243,9 +241,7 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
         g.facts.push(v.clone());
         g.facts.push(r_sub(&r_const_u64(M64_U64), &v));
         let mk = src.gen_slot_marks.get(&o).copied().unwrap_or(true);
-        // A slot named twice has two unknowns, and holds the first (`Core.lean:Sym.general`: the cells of
-        // the named slots come in the order of their records, and a cell is found with `List.lookup`).
-        g.stack_mem.entry(o).or_insert((v, mk));
+        g.stack_mem.insert(o, (v, mk));
     }
     g
 }
@@ -632,16 +628,15 @@ fn explore(
         if let Some(chks) = ctx.proof.checks.get(&pc) {
             for chk in chks {
                 let mut chk_st = st.clone();
-                // (the first record of a name counts, a register's before a slot's: `Core.lean:checkEnv`)
                 let mut cenv = ctx.env.clone();
-                for (nm, o) in chk.frame_vars.iter().rev() {
+                for (nm, o) in &chk.frame_vars {
                     let (v, _) = chk_st
                         .stack_mem
                         .get(o)
                         .ok_or_else(|| format!("at check {pc} stack slot {o} is not initialized"))?;
                     cenv.insert(nm.clone(), SpecVal::Row(v.clone()));
                 }
-                for (nm, rn) in chk.names.iter().rev() {
+                for (nm, rn) in &chk.names {
                     let r = chk_st
                         .regs
                         .get(rn)
@@ -1368,6 +1363,24 @@ fn verify_fn_pass(
 ) -> Result<(), String> {
     let is_arm = fn_decl.machine == "arm64";
     let reg_names = if is_arm { ARM_REGS } else { X86_REGS };
+    // What `Reader.lean` refuses as it reads the lines of this function's proof (`regOn`): a register
+    // that the function's machine has none of (`x9` on x86-64, though AArch64 has one of that number).
+    let mut said: Vec<(u64, &String)> = Vec::new();
+    for (pc, pl) in &proof.places {
+        said.extend(pl.names.iter().map(|(_, r)| (*pc, r)));
+        said.extend(pl.keep.iter().chain(&pl.marked).chain(&pl.marked_result).map(|r| (*pc, r)));
+    }
+    for (pc, checks) in &proof.checks {
+        said.extend(checks.iter().flat_map(|c| c.names.iter().map(|(_, r)| (*pc, r))));
+    }
+    said.extend(proof.items.iter().filter_map(|it| match it {
+        ProofItem::Clear(pc, r, _) => Some((*pc, r)),
+        _ => None,
+    }));
+    said.sort();
+    if let Some((_, r)) = said.iter().find(|(_, r)| !reg_names.contains(&r.as_str())) {
+        return Err(format!("no register {r} on {}", if is_arm { "arm64" } else { "x86-64" }));
+    }
     let arg_regs = callee_arg_regs(is_arm, fn_decl);
     let callee_saved = callee_keeps_set(is_arm, fn_decl);
     let sp_reg = if is_arm { "sp" } else { "rsp" };

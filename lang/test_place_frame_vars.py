@@ -9,7 +9,9 @@ What is tested, on x86-64 and AArch64, by the verifier in Lean (`odeverify`) and
   range, a `check` names a slot, and (in a function written in instructions) a slot may depend, in the
   pass for `result depends on`, on what the result may not;
 - tampered proofs are refused, each for the reason it is refused for;
-- every single-record change of a frame record gets one verdict from both verifiers;
+- every change of one record of a place, a join or a check gets one verdict from both verifiers, and
+  a change that gives a name twice, gives a register or a slot two names, or names a register the
+  function's machine has none of, is refused by both for that;
 - on Linux x86-64 the compiled code is run, and its results compared with ones computed here.
 """
 import collections
@@ -39,6 +41,9 @@ IS_LINUX_X86 = platform.system() == "Linux" and platform.machine() in ("x86_64",
 ARCHES = ("x86_64", "arm64")
 VERIFIERS = ("odeverify", "verify2")
 FRAME_RECORDS = ("slot", "keep_slot", "drop_slot", "marked_frame", "marked_frame_result")
+X86_REGS = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
+ARM_REGS = ["x0", "x1", "x2", "x3", "sp", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+            "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28"]
 
 SRC = """\
 def sum_to(n) { if n == 0 then 0 else sum_to(n - 1) + n }
@@ -558,6 +563,16 @@ class PlaceFrameVarsTests(unittest.TestCase):
             self.assertEqual(rc, 1, f"{v}: {out}")
             self.assertNotIn("for `result depends on`", out, v)
             self.assertIn("may depend on values kept out of the trace", out, v)
+        # A register is said by the name it has on the function's machine, in these records too
+        # (AArch64's x9 has the number of r9): each verifier refuses the other machine's name.
+        for record in ("marked r9", "marked_result r9"):
+            self.assertIn(record + "\n", text)
+            for v, (rc, out) in said(text.replace(record + "\n", record.replace("r9", "x9") + "\n")).items():
+                self.assertNotEqual(rc, 0, f"{v}: {out}")       # (odeverify ends with 2 for what its reader refuses)
+                self.assertIn("no register x9 on x86-64", out, f"{v}, {record}")
+        for v, (rc, out) in said(text + "clear 0 x9 (num 0)\n").items():
+            self.assertNotEqual(rc, 0, f"{v}: {out}")
+            self.assertIn("no register x9 on x86-64", out, v)
         # The same code against a contract whose result may depend on `b` alone: the slot of `a`,
         # which is returned, may not reach the result, and no proof is found.
         wrong = TWO_ORS_CONTRACT.replace("result depends on a", "result depends on b")
@@ -577,18 +592,90 @@ class PlaceFrameVarsTests(unittest.TestCase):
             self.assertIn("for `result depends on`", out, v)
             self.assertIn("the returned value may depend on values kept out of the trace", out, v)
 
+    def test_09_no_two_variables_get_one_name_at_a_place(self):
+        # A variable declared again (the compiler's `q$1`) beside a variable `q_1`: each has a name of its
+        # own at the place. (With `$` written `_` both were `ode_s_q_1`, and the fact of one was read of
+        # the other's slot.)
+        src = os.path.join(self.td, "apart.ode")
+        with open(src, "w") as f:
+            f.write("""\
+fn slot_names_apart(n: number) -> u64
+    requires n <= 3
+    returns n + 5
+    trace depends on n
+    stack 64
+{
+    stack var q_1: u64 := 2
+    stack var q: u64 := 0
+    stack var q: u64 := 3
+    var i: u64 := 0
+    while i < n
+        maintains i <= n, q_1 == 2, q == 3
+        decreases n - i
+    {
+        i := i + 1
+    }
+    return i + q_1 + q
+}
+""")
+        for arch in ARCHES:
+            proof = os.path.join(self.td, f"apart_{arch}.proof")
+            res = ode_audit.pack_verified(src, out_obj=os.path.join(self.td, f"apart_{arch}.o"), out_proof=proof,
+                                          fn_name="slot_names_apart", target=arch, verifier="both")
+            self.assertEqual(res["verdict"], "shown", f"slot_names_apart ({arch}): {res}")
+            with open(proof) as f:
+                lines, found = _blocks(f.read())
+            names = [l.split(" ")[1] for k, a, b in found if k == "place" for l in lines[a:b] if l.startswith("slot ")]
+            self.assertEqual(sorted(names), ["ode_r1_q", "ode_s_q_1"], names)
+
+    def test_10_a_place_or_check_of_a_source_says_a_name_once(self):
+        # The compiler says the line (the verifiers would refuse the proof, and could not say it).
+        def compiled(change):
+            path = os.path.join(self.td, "two_ors_changed.ode")
+            with open(path, "w") as f:
+                f.write(change(TWO_ORS))
+            return odec.compile_info(path, "two_ors")
+        self.assertEqual(compiled(lambda t: t)["symbol"], "t_two_ors")
+        add = lambda line: lambda t: t.replace("    fact i <= n\n", f"    {line}\n    fact i <= n\n")
+        check = lambda body: lambda t: t.replace("@loop:\n", "@loop:\n  check {\n" + "".join(f"    {l}\n" for l in body) + "  }\n")
+        for change, why in [
+            (add("name i = r11"), "line 12: a place gives the name `i` twice"),
+            (add("slot i = -24"), "line 12: a place gives the name `i` twice"),
+            (add("name s_a = r11"), "line 12: a place gives the name `s_a` twice"),
+            (add("slot s_a = -24"), "line 12: a place gives the name `s_a` twice"),
+            (add("name j = rcx"), "line 12: a place gives register `rcx` two names (`i` and `j`)"),
+            (add("slot s_c = -16"), "line 12: a place gives stack slot -16 two names (`s_a` and `s_c`)"),
+            (check(["name k = rcx", "name k = rdx", "fact k <= n"]), "line 18: a check gives the name `k` twice"),
+            (check(["name k = rcx", "slot k = -16", "fact k <= n"]), "line 18: a check gives the name `k` twice"),
+            (check(["name k = rcx", "name m = rcx", "fact k <= n"]), "line 18: a check gives register `rcx` two names (`k` and `m`)"),
+            (check(["slot k = -16", "slot m = -16", "fact k <= n"]), "line 18: a check gives stack slot -16 two names (`k` and `m`)"),
+        ]:
+            with self.assertRaises(SystemExit) as cm:
+                compiled(change)
+            self.assertIn(why, str(cm.exception))
+        # (one more name, for a register and a slot that have none: compiled)
+        compiled(add("name j = r11"))
+        compiled(add("slot s_c = -24"))
+        compiled(check(["name k = rcx", "slot m = -16", "fact k <= n"]))
+
     def mutants(self, text, arch):
-        """Every proof that differs from `text` in one frame record of one block (or in one name record,
-        said twice): (what was changed, the proof)."""
+        """Every proof that differs from `text` in one record of one block: (the block's kind, what was
+        changed, the proof, why both verifiers must refuse it or None). The last is given where the change
+        breaks a rule of the records themselves: in a place or a check a name is given once, a register
+        or a stack slot is given one name, and a register is one of the function's machine."""
         lines, found = _blocks(text)
-        other_reg = "rcx" if arch == "x86_64" else "x9"
+        mine, theirs = (X86_REGS, ARM_REGS) if arch == "x86_64" else (ARM_REGS, X86_REGS)
         out = []
         for kind, a, b in found:
             body = lines[a + 1:b]
             where = f"{kind} {lines[a].split(' ')[1]}"
-            put = lambda new, what: out.append((f"{where}: {what}", "\n".join(lines[:a + 1] + new + lines[b:])))
+            put = lambda new, what, why=None: out.append((kind, f"{where}: {what}", "\n".join(lines[:a + 1] + new + lines[b:]), why))
             named = [(l.split(" ")[1], int(l.split(" ")[2])) for l in body if l.startswith("slot ")]
+            regs = [(l.split(" ")[1], l.split(" ")[2]) for l in body if l.startswith("name ")]
             kept = [int(x) for l in body if l.startswith("keep_slot ") for x in l.split(" ")[1:]]
+            free_off = min([o for _, o in named] + [0]) - 64                      # an offset the block does not name
+            free_reg = [r for r in mine if r not in [x for _, x in regs] and r not in ("rsp", "sp")][-1]
+            twice = lambda name: f"gives the name {name} twice"
             for i, line in enumerate(body):
                 word = line.split(" ")[0]
                 if word in FRAME_RECORDS:
@@ -596,16 +683,36 @@ class PlaceFrameVarsTests(unittest.TestCase):
                 if word == "slot":
                     name, off = line.split(" ")[1], int(line.split(" ")[2])
                     for to in (off + 8, off - 8, off + 4, off + 1, 0, -1024):
-                        put(body[:i] + [f"slot {name} {to}"] + body[i + 1:], f"`{line}` at {to}")
-                    put(body[:i + 1] + [f"slot {name} {off - 8}"] + body[i + 1:], f"`{line}` then the name again at {off - 8}")
-                    put(body[:i] + [f"slot {name} {off - 8}"] + body[i:], f"the name at {off - 8} then `{line}`")
-                    put(body[:i + 1] + [f"slot other_{name} {off}"] + body[i + 1:], f"`{line}` then another name there")
+                        if to not in [o for _, o in named]:
+                            put(body[:i] + [f"slot {name} {to}"] + body[i + 1:], f"`{line}` at {to}")
+                    put(body[:i + 1] + [f"slot {name} {free_off}"] + body[i + 1:], f"`{line}` then the name again at {free_off}", twice(name))
+                    put(body[:i] + [f"slot {name} {free_off}"] + body[i:], f"the name at {free_off} then `{line}`", twice(name))
+                    put(body[:i + 1] + [line] + body[i + 1:], f"`{line}` twice", twice(name))
+                    put(body[:i + 1] + [f"slot other_{name} {off}"] + body[i + 1:], f"`{line}` then another name there",
+                        f"gives stack slot {off} two names")
+                    put(body[:i + 1] + [f"name {name} {free_reg}"] + body[i + 1:], f"`{line}` and a register of that name", twice(name))
                 if word == "name":
-                    name = line.split(" ")[1]
-                    put(body[:i + 1] + [f"name {name} {other_reg}"] + body[i + 1:], f"`{line}` then the name again for {other_reg}")
-                    put(body[:i] + [f"name {name} {other_reg}"] + body[i:], f"the name for {other_reg} then `{line}`")
-                    if named:
-                        put(body[:i + 1] + [f"slot {name} {named[0][1]}"] + body[i + 1:], f"`{line}` and a slot of that name")
+                    name, reg = line.split(" ")[1], line.split(" ")[2]
+                    put(body[:i + 1] + [f"name {name} {free_reg}"] + body[i + 1:], f"`{line}` then the name again for {free_reg}", twice(name))
+                    put(body[:i] + [f"name {name} {free_reg}"] + body[i:], f"the name for {free_reg} then `{line}`", twice(name))
+                    put(body[:i + 1] + [line] + body[i + 1:], f"`{line}` twice", twice(name))
+                    put(body[:i + 1] + [f"name other_{name} {reg}"] + body[i + 1:], f"`{line}` then another name for {reg}",
+                        f"gives register {reg} two names")
+                    put(body[:i + 1] + [f"slot {name} {free_off}"] + body[i + 1:], f"`{line}` and a slot of that name", twice(name))
+                    if reg in mine[:16]:
+                        other = theirs[mine.index(reg)]
+                        put(body[:i] + [f"name {name} {other}"] + body[i + 1:], f"`{line}` with the other machine's {other}",
+                            f"no register {other} on ")
+                if word in ("keep", "marked", "marked_result"):
+                    toks = line.split(" ")
+                    k = next((k for k, tok in enumerate(toks) if k and tok in mine[:16]), None)
+                    if k is not None:
+                        other = theirs[mine.index(toks[k])]
+                        put(body[:i] + [" ".join(toks[:k] + [other] + toks[k + 1:])] + body[i + 1:],
+                            f"`{word}` with the other machine's {other} for {toks[k]}", f"no register {other} on ")
+                    put(body[:i] + [line + " r99"] + body[i + 1:], f"`{word}` of a register there is none of", "no register r99 on ")
+            # a name the statement gives a meaning (its first argument): one verdict, whichever it is
+            put(body + [f"name a0 {free_reg}"], f"the name of an argument for {free_reg}")
             if kind != "check":
                 for _, off in named:
                     if off not in kept:
@@ -620,22 +727,38 @@ class PlaceFrameVarsTests(unittest.TestCase):
                 put(body + ["keep_slot -4096"], "keeps a slot it does not name")
         return out
 
-    def test_05_one_changed_frame_record_gets_one_verdict_from_both_verifiers(self):
-        pairs, apart = collections.Counter(), []
+    def test_05_one_changed_record_gets_one_verdict_and_the_rules_of_the_records_hold(self):
+        pairs, apart, wrong = collections.Counter(), [], []
+        rules = collections.Counter()               # (target, kind of block, rule) -> changed proofs refused for it by both
         for arch in ARCHES:
+            # (what is refused twice in ONE block is as it should be in two: the loop's place and the join)
+            self.assertGreaterEqual(self.pack("sum_stack_loop", arch)[1].count("\nslot ode_s_i "), 2)
             for fn in FNS:
                 obj, text, _ = self.pack(fn, arch)
-                for what, proof in self.mutants(text, arch):
+                for kind, what, proof, why in self.mutants(text, arch):
                     said = self.audit(obj, proof)
                     pair = (said["odeverify"][0], said["verify2"][0])
                     pairs[pair] += 1
                     if pair[0] != pair[1]:
                         apart.append(f"{fn} ({arch}), {what}: odeverify {pair[0]}, verify2 {pair[1]}: "
                                      f"{said['odeverify'][1][:120]!r} / {said['verify2'][1][:120]!r}")
+                    if why is not None:
+                        got = [v for v in VERIFIERS if said[v][0] == "refused" and why in said[v][1]]
+                        if got == list(VERIFIERS):
+                            rules[(arch, kind, why.split(" ")[1] if why.startswith("gives") else "machine")] += 1
+                        else:
+                            wrong.append(f"{fn} ({arch}), {what}: wanted both to refuse with {why!r}; "
+                                         f"{said['odeverify'][1][:110]!r} / {said['verify2'][1][:110]!r}")
         self.assertEqual(apart, [], f"{len(apart)} of {sum(pairs.values())} changed proofs get two verdicts:\n" + "\n".join(apart[:12]))
-        # Not a test of nothing: many of the changed proofs are refused, and some are still shown.
-        self.assertGreaterEqual(pairs[("refused", "refused")], 200, pairs)
+        self.assertEqual(wrong, [], f"{len(wrong)} changed proofs are not refused for the rule they break:\n" + "\n".join(wrong[:12]))
+        # Not a test of nothing: many of the changed proofs are refused, some are still shown, and each
+        # rule was broken, and refused for it, in each kind of block on each target.
+        self.assertGreaterEqual(pairs[("refused", "refused")], 400, pairs)
         self.assertGreaterEqual(pairs[("shown", "shown")], 20, pairs)
+        for arch in ARCHES:
+            for kind in ("place", "join", "check"):
+                for rule in ("the", "register", "stack", "machine"):      # the name twice; a register, a stack slot two names
+                    self.assertGreaterEqual(rules[(arch, kind, rule)], 1, f"no changed proof broke {rule!r} in a {kind} on {arch}: {dict(rules)}")
 
     @unittest.skipUnless(IS_LINUX_X86 and (shutil.which("cc") or shutil.which("gcc")), "runs the x86-64 code on Linux x86-64")
     def test_06_native_results_match_values_computed_here(self):

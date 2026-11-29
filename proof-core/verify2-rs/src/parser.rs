@@ -1144,16 +1144,48 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                 list.push(CheckBlock { names: Vec::new(), frame_vars: Vec::new(), facts: Vec::new() });
                 cur_blk = CurProofBlock::Check(pc, idx);
             }
-            ProofRecord::Name(a, b) => match cur_blk {
-                CurProofBlock::Check(pc, idx) => sec.checks.get_mut(&pc).unwrap()[idx].names.push((a, b)),
-                CurProofBlock::Place(pc) => sec.places.get_mut(&pc).unwrap().names.push((a, b)),
-                CurProofBlock::None => return Err(format!("`name` outside place/check: {line}")),
-            },
-            ProofRecord::Slot(a, o) => match cur_blk {
-                CurProofBlock::Check(pc, idx) => sec.checks.get_mut(&pc).unwrap()[idx].frame_vars.push((a, o)),
-                CurProofBlock::Place(pc) => sec.places.get_mut(&pc).unwrap().frame_vars.push((a, o)),
-                CurProofBlock::None => return Err(format!("`slot` outside place/check: {line}")),
-            },
+            // A place or a check gives a name once, and a register or a stack slot one name
+            // (`Reader.lean:nameOnce`, `slotOnce`): so a name in a fact means one thing.
+            ProofRecord::Name(a, b) => {
+                let (what, names, slots) = match cur_blk {
+                    CurProofBlock::Check(pc, idx) => {
+                        let c = &mut sec.checks.get_mut(&pc).unwrap()[idx];
+                        ("check", &mut c.names, &c.frame_vars)
+                    }
+                    CurProofBlock::Place(pc) => {
+                        let p = sec.places.get_mut(&pc).unwrap();
+                        ("place", &mut p.names, &p.frame_vars)
+                    }
+                    CurProofBlock::None => return Err(format!("`name` outside place/check: {line}")),
+                };
+                if names.iter().any(|(n, _)| *n == a) || slots.iter().any(|(n, _)| *n == a) {
+                    return Err(format!("a {what} gives the name {a} twice: {line}"));
+                }
+                if names.iter().any(|(_, r)| *r == b) {
+                    return Err(format!("a {what} gives register {b} two names: {line}"));
+                }
+                names.push((a, b));
+            }
+            ProofRecord::Slot(a, o) => {
+                let (what, names, slots) = match cur_blk {
+                    CurProofBlock::Check(pc, idx) => {
+                        let c = &mut sec.checks.get_mut(&pc).unwrap()[idx];
+                        ("check", &c.names, &mut c.frame_vars)
+                    }
+                    CurProofBlock::Place(pc) => {
+                        let p = sec.places.get_mut(&pc).unwrap();
+                        ("place", &p.names, &mut p.frame_vars)
+                    }
+                    CurProofBlock::None => return Err(format!("`slot` outside place/check: {line}")),
+                };
+                if names.iter().any(|(n, _)| *n == a) || slots.iter().any(|(n, _)| *n == a) {
+                    return Err(format!("a {what} gives the name {a} twice: {line}"));
+                }
+                if slots.iter().any(|(_, x)| *x == o) {
+                    return Err(format!("a {what} gives stack slot {o} two names: {line}"));
+                }
+                slots.push((a, o));
+            }
             ProofRecord::Fact(ex) => match cur_blk {
                 CurProofBlock::Check(pc, idx) => sec.checks.get_mut(&pc).unwrap()[idx].facts.push(ex),
                 CurProofBlock::Place(pc) => sec.places.get_mut(&pc).unwrap().facts.push(ex),
@@ -1439,6 +1471,34 @@ t ret
         assert!(parse_proof_str("for f\nplace 4\nslot i\nt ret\n").is_err());
         assert!(parse_proof_str("for f\nplace 4\nslot i x\nt ret\n").is_err());
         assert!(parse_proof_str("for f\nplace 4\nkeep_slot rax\nt ret\n").is_err());
+    }
+
+    #[test]
+    fn proof_refuses_a_name_a_register_or_a_slot_given_twice_in_one_block() {
+        // The same names in a place, a join and a check are as they should be: three blocks.
+        let ok = "for f\nplace 4\nname i rax\nslot s -8\nkeep rsp\ndecreases (- n i)\njoin 9\nname i rax\nslot s -8\nkeep rsp\n\
+                  check 9\nname i rax\nslot s -8\nfact (<= 0 i)\nt ret\n";
+        assert!(parse_proof_str(ok).is_ok());
+        for (extra, why) in [
+            ("name i rbx", "gives the name i twice"),
+            ("slot i -16", "gives the name i twice"),
+            ("name s rbx", "gives the name s twice"),
+            ("slot s -16", "gives the name s twice"),
+            ("name i rax", "gives the name i twice"), // (the very record again: the name is looked at first)
+            ("slot s -8", "gives the name s twice"),
+            ("name j rax", "gives register rax two names"),
+            ("slot u -8", "gives stack slot -8 two names"),
+        ] {
+            for (head, what) in [("place 4", "place"), ("join 4", "place"), ("check 4", "check")] {
+                let pf = format!("for f\n{head}\nname i rax\nslot s -8\n{extra}\nt ret\n");
+                let err = parse_proof_str(&pf).err().unwrap_or_else(|| panic!("{head}: `{extra}` is read"));
+                assert!(err.contains(&format!("a {what} {why}")), "{head}: `{extra}`: {err}");
+            }
+            // (one more record of another name, register and slot is read)
+            assert!(parse_proof_str(&format!("for f\nplace 4\nname i rax\nslot s -8\n{}\nt ret\n",
+                extra.replace(" i ", " k ").replace(" s ", " k ").replace(" j ", " k ").replace(" u ", " k ")
+                     .replace(" rax", " rcx").replace(" -8", " -24"))).is_ok(), "{extra}");
+        }
     }
 
     #[test]

@@ -400,13 +400,16 @@ def expand(src, fn, numbered, inlines, notes=None, typed_lines=None, target="x86
     _PLACE_KW = {"if", "then", "else", "and", "or", "not", "len", "true", "false", "mod", "in", "for", "let"}
     _PLACE_ID_RE = re.compile(r"(?<![.\w])([A-Za-z_]\w*)(?![.\w]|\s*\()")
 
-    def expand_place_block(body_lines):
+    def expand_place_block(body_lines, what="place"):
         """Expand a `place { ... }` block: resolve `reg` aliases in `name`/`keep`/`lane` and `frame` fields
         in `cell`, accept optional commas in `keep`, and auto-bind any `reg` alias or 64-bit hardware GPR
-        referenced directly in `fact`/`decreases`/`wrote` so boilerplate `name x = reg` lines are optional."""
+        referenced directly in `fact`/`decreases`/`wrote` so boilerplate `name x = reg` lines are optional.
+        A name is given once, and a register or a stack slot one name (both verifiers refuse a place or a
+        check that does otherwise; here the line is said)."""
         cparams = set(contract_params) if contract_params is not None else set()
         explicit_names = {}   # var_name -> hw_reg
         reg_to_name = {}      # hw_reg -> var_name
+        slot_to_name = {}     # offset -> var_name
         rewritten = []
 
         for ln, raw in body_lines:
@@ -418,14 +421,19 @@ def expand(src, fn, numbered, inlines, notes=None, typed_lines=None, target="x86
                 vname, rhs = m.group(1), m.group(2)
                 reg = names.get(rhs, rhs)
                 hw = whole.get(reg, reg)
+                if vname in explicit_names: stop(src, ln, f"a {what} gives the name `{vname}` twice")
+                if hw in reg_to_name: stop(src, ln, f"a {what} gives register `{hw}` two names (`{reg_to_name[hw]}` and `{vname}`)")
                 explicit_names[vname] = hw
-                reg_to_name.setdefault(hw, vname)
+                reg_to_name[hw] = vname
                 rewritten.append((ln, f"name {vname} = {reg}"))
                 continue
             m = re.fullmatch(r"slot\s+(\w+)\s*=\s*(-?\d+)", line)
             if m:
                 vname, off_s = m.group(1), m.group(2)
+                if vname in explicit_names: stop(src, ln, f"a {what} gives the name `{vname}` twice")
+                if int(off_s) in slot_to_name: stop(src, ln, f"a {what} gives stack slot {int(off_s)} two names (`{slot_to_name[int(off_s)]}` and `{vname}`)")
                 explicit_names[vname] = None
+                slot_to_name[int(off_s)] = vname
                 rewritten.append((ln, f"slot {vname} = {off_s}"))
                 continue
             m = re.fullmatch(r"keep_slot\s+(.+)", line)
@@ -714,7 +722,7 @@ def expand(src, fn, numbered, inlines, notes=None, typed_lines=None, target="x86
             if re.fullmatch(r"check\s*\{", s):
                 if env or inside: stop(src, n, f"fn {fn}: a check inside a for or an inline function")
                 body, i = block(lines, i)
-                said = expand_place_block(body)
+                said = expand_place_block(body, "check")
                 if notes is not None: notes.append(("check", len(out), None, said, n))
                 continue
             m = re.fullmatch(r'place\s*(?:"(\w+)"\s*)?\{', s) or re.fullmatch(r"place\s+(\w+)\s*\{", s)
