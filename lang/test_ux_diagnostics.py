@@ -686,6 +686,52 @@ fn while_only(x: number) -> u64
             "spec_need_open",
         )
 
+    def test_11_cold_param_stack_var_hint(self):
+        """When x86-64 runs out of call-preserved registers and a live parameter is NOT
+        named in any proof clause (like `n` in v18 `verifier_farkas_arena`), `_refuse_spill`
+        must tag it `[cold param: copy to stack var to free reg]` and recommend copying it
+        into `stack(x86_64) var saved_<p>: u64 := <p>` — never claiming no live variable
+        can move to the stack."""
+        src = """\
+def sum_loop(a, b, c, t, lim) {
+    if t >= lim then 0
+    else (a[t] + b[t] + c) + sum_loop(a, b, c, t + 1, lim)
+}
+
+fn step_h(b: m bytes, m: number, a: n bytes, n: number, t: u64, c: u64, lim: u64) -> u64
+    requires n <= 64, m <= 64, t < n, t < m, c <= 100, lim <= 64
+    returns a[t] + b[t] + c
+    trace depends on b, m, a, n, t, c, lim
+{
+    let x: u64 := a[t] + b[t]
+    let y: u64 := c + (lim - lim)
+    return x + y
+}
+
+fn loop_caller(a: n bytes, n: number, b: m bytes, m: number, c: u64, lim: u64) -> u64
+    requires n == 16, m == 16, lim <= 16, c <= 100
+    returns sum_loop(a, b, c, 0, lim)
+    trace depends on a, n, b, m, c, lim
+    stack 256
+{
+    var t: u64 := 0
+    var acc: u64 := 0
+    while t < lim
+        maintains t <= lim, acc <= t * 620
+        maintains acc + sum_loop(a, b, c, t, lim) == sum_loop(a, b, c, 0, lim)
+        decreases lim - t
+    {
+        acc := acc + step_h(b, m, a, n, t, c, lim)
+        t += 1
+    }
+    return acc
+}
+"""
+        diag = _pack_expect_fail(src, "loop_caller", "x86_64")
+        self.assertIn("cold param: copy to stack var to free reg", diag)
+        self.assertIn("stack(x86_64) var saved_", diag)
+        self.assertNotIn("none of the live locals above can safely become", diag)
+
 
 if __name__ == "__main__":
     unittest.main()
