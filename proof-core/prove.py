@@ -897,6 +897,17 @@ def parse_reply(said):
     )
 
 
+def stopped_text(symbol, last, runs, why):
+    """What the prover says when it stops for having asked the verifier too much. Where the verifier's last word
+    is a refusal of the function itself (no `need`, and none of the refusals that only say a guess of the prover
+    was wrong), asking more does not get past it, and nothing is said of a budget."""
+    rep = parse_reply(last)
+    if rep.is_refused and not rep.is_spec_local:
+        return f"prove: no proof of {symbol} found. The verifier's last word:\n{last}"
+    return (f"prove: no proof of {symbol} found (search budget exceeded after {runs} verifier queries{why}; "
+            f"set ODE_PROVE_MAX_ASKS/ODE_PROVE_MAX_LIVES to raise). The verifier's last word:\n{last}")
+
+
 def _parse_spec_meta(lines):
     """Parse `d <idx> <fn> <in_goal> <has_val> <deg> <is_rec>` rows from `odeprove` `need spec` output."""
     meta = []
@@ -1619,10 +1630,7 @@ def prove(spec_text, targets, statement_out, out):
                 p.close()
                 with open(out, "w") as f: f.write("\n".join(p.lines + fin_proof) + "\n")
                 why = f", {ge.args[0]}" if ge.args and isinstance(ge.args[0], str) else ""
-                raise SystemExit(
-                    f"prove: no proof of {symbol} found (search budget exceeded after {tot_runs} verifier queries{why}; "
-                    f"set ODE_PROVE_MAX_ASKS/ODE_PROVE_MAX_LIVES to raise). The verifier's last word:\n{fin_last}"
-                )
+                raise SystemExit(stopped_text(symbol, fin_last, tot_runs, why))
             except Unkept as e:
                 keep[e.args[0]] = [r for r in keep.get(e.args[0], reg_list) if r != reg_list[e.args[1]]]
                 runs += p.runs

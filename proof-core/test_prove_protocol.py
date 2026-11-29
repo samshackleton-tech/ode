@@ -85,6 +85,26 @@ class TestProveProtocolAndHints(unittest.TestCase):
         with self.assertRaises(SystemExit):
             prove.parse_reply("need nonexistent_protocol_tag\n")
 
+    def test_what_is_said_when_the_search_stops_for_having_asked_too_much(self):
+        """A refusal of the function itself is not got past by asking more: nothing is said of a budget then
+        (`lang/ode_audit.py` adds its "try harder" note where the text says "fast-fail:" or "search budget
+        exceeded"). A `need`, or a refusal that only says a guess of the prover was wrong, keeps the budget text."""
+        why = ", fast-fail: 120 search steps at one goal without advancing"
+        for last in ("refused: an and with what is no number of the table: not here yet",
+                     "refused: a number is expected (or a use of a definition whose value is held)",
+                     "refused: a read of the frame where nothing was written",
+                     "refused: a jump on a flag that may depend on values kept out of the trace: which instructions run would depend on them"):
+            said = prove.stopped_text("f", last, 1567, why)
+            self.assertEqual(said, f"prove: no proof of f found. The verifier's last word:\n{last}")
+            self.assertNotIn("fast-fail:", said)
+            self.assertNotIn("search budget exceeded", said)
+        for last in ("need below\nf 0 1\ng 1 0", "need entail\nf 0 1\ng 1 0", "need spec\ng 1", "prover search budget exceeded", "",
+                     *prove.SPEC_LOCAL_REFUSALS):
+            said = prove.stopped_text("f", last, 1567, why)
+            self.assertIn("(search budget exceeded after 1567 verifier queries, fast-fail: 120 search steps at one goal without advancing;", said, last)
+            self.assertTrue(said.endswith("The verifier's last word:\n" + last), last)
+        self.assertGreaterEqual(len(prove.SPEC_LOCAL_REFUSALS), 6)
+
     def test_diagnostic_hints_never_recommend_rejected_syntax(self):
         # Verify `_diagnostic_hint` never emits stale advice recommending boolean `ensures` ranges
         # (rejected by `ode_unified.py`) or `exact '-'` underflow advice for prologue `sub sp/rsp`.
