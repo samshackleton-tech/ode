@@ -1228,9 +1228,20 @@ def _used_vars_expr(e):
     return set()
 
 
+def _calls_a_fn(name, fn_names):
+    """Is a call of `name` a call of a function, and not the use of a built-in operation? A function the
+    source has is called by its name, whatever built-in operation has that name too (an `inline fn` of such
+    a name is put in place of its calls before any of this is asked, so it is used in the same way).
+    `fn_names` is None where the functions are not known: every name that is no built-in operation's is
+    then taken for a function's."""
+    if fn_names is None:
+        return name not in _INTRINSICS
+    return name in fn_names
+
+
 def _has_real_call_expr(e, fn_names):
     if isinstance(e, Call):
-        if e.name not in _INTRINSICS and (fn_names is None or e.name in fn_names):
+        if _calls_a_fn(e.name, fn_names):
             return True
         return any(_has_real_call_expr(a, fn_names) for a in e.args)
     if isinstance(e, (BinOp, Cmp, BoolOp)):
@@ -1245,9 +1256,8 @@ def _has_real_call_expr(e, fn_names):
 
 
 def _expr_is_tail_call(e, fn_names, self_name=None):
-    return (isinstance(e, Call) and e.name not in _INTRINSICS
+    return (isinstance(e, Call) and _calls_a_fn(e.name, fn_names)
             and (self_name is None or e.name != self_name)
-            and (fn_names is None or e.name in fn_names)
             and not any(_has_real_call_expr(a, fn_names) for a in e.args))
 
 
@@ -1256,7 +1266,7 @@ def _collect_real_calls_expr(e, fn_names):
     if isinstance(e, Call):
         for a in e.args:
             out.extend(_collect_real_calls_expr(a, fn_names))
-        if e.name not in _INTRINSICS and (fn_names is None or e.name in fn_names):
+        if _calls_a_fn(e.name, fn_names):
             out.append(e)
     elif isinstance(e, (BinOp, Cmp, BoolOp)):
         out.extend(_collect_real_calls_expr(e.left, fn_names))

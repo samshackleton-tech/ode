@@ -22,10 +22,12 @@ hunts on multi-core hosts.
 The functions of an even seed are written each before those that call it, those of an odd seed each
 after (the entry first); and for every seed what the compiler gives out for each function is the same
 in both orders. A `writes` clause is written in one of `WRITES_FORMS` by the seed, and all of them
-lower to the same thing.
+lower to the same thing. Each helper function in turn is given the name of a built-in operation the
+program does not use, and what the compiler gives out is the same but for the name.
 """
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -100,6 +102,25 @@ def _lowered(src_text, entry_fn):
     return {
         (f["name"], key): (tuple(im["lines"]), im.get("calling_text"), tuple(im["extra_clauses"]), im.get("hl_err"))
         for f in parsed["fns"] for key, im in f["impls"].items()
+    }
+
+
+def _word(name):
+    """A pattern for `name` as a whole word."""
+    return rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])"
+
+
+def _named(text, old, new):
+    """`text` with the whole word `old` made `new` (None stays None)."""
+    return text if text is None else re.sub(_word(old), new, text)
+
+
+def _all_named(lowered, old, new):
+    """What `_lowered` gave, with the whole word `old` made `new` in every text of it."""
+    return {
+        (_named(f, old, new), key): (tuple(_named(l, old, new) for l in v[0]), _named(v[1], old, new),
+                                     tuple(_named(c, old, new) for c in v[2]), _named(v[3], old, new))
+        for (f, key), v in lowered.items()
     }
 
 
@@ -1048,6 +1069,7 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
         on BOTH `x86_64` and `arm64`."""
         self.assertIn("stack 64 + 64 * rem", gen_compositional_program(13)[0])
         self.assertIn("fn h2r_13(", gen_compositional_program(13)[0])
+        renames = regular_called = 0
         for seed in list(range(N_SEEDS)) + [s for s in ALWAYS_SEEDS if s >= N_SEEDS]:
             src, entry_fn, py_oracle, samples = gen_compositional_program(seed)
             # Oracle 2: Differential ground-truth spec check
@@ -1066,9 +1088,24 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
                 self.assertEqual(len(set(forms)), len(WRITES_FORMS), f"seed={seed}")
                 for other in forms[1:]:
                     self.assertEqual(_lowered(other, entry_fn), _lowered(forms[0], entry_fn), f"seed={seed}\n{other}")
+            # Oracle 7: the name of a function does not show in what the compiler gives out
+            kinds = {n: k for k, n in re.findall(r"(?m)^(inline fn|fn) (\w+)", src)}
+            helpers = [n for n in kinds if n != entry_fn]
+            self.assertTrue(helpers, f"seed={seed}")
+            free = [b for b in sorted(hl_ast._INTRINSICS) if not re.search(_word(b), src)]
+            plain = _lowered(src, entry_fn)
+            for k, helper in enumerate(helpers):
+                built_in = free[(seed * 7 + k) % len(free)]
+                renamed, uses = re.subn(_word(helper), built_in, src)
+                regular_called += kinds[helper] == "fn" and uses >= 2            # (a helper may be written and not used)
+                want = _all_named(plain, helper, built_in)
+                self.assertEqual(_lowered(renamed, entry_fn), want, f"seed={seed}: `{helper}` named `{built_in}` shows in the code\n{renamed}")
+                renames += 1
             # Oracle 1: Completeness + Dual verification on both architectures
             for arch in ("x86_64", "arm64"):
                 _dual_verify(src, entry_fn, arch, f"s{seed}")
+        self.assertGreaterEqual(renames, N_SEEDS)
+        self.assertGreaterEqual(regular_called, 1)             # the kind that was called with no frame
 
     def test_02_fault_injection_diagnostic_accuracy_oracle(self):
         """Inject controlled single defects into valid programs and assert `ode check` refuses

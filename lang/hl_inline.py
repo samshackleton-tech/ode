@@ -6,7 +6,7 @@ from hl_ast import (
     HLErr, HLParser, RawReg, Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, Select, Call,
     LetStmt, BufStmt, AssignStmt, StoreStmt, IfStmt, WhileStmt, ForStmt,
     ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, BlockStmt,
-    _INTRINSICS, _const_eval_expr, _const_eval_binop, _const_eval_cond, _is_on_stack, _mutated_vars,
+    _calls_a_fn, _const_eval_expr, _const_eval_binop, _const_eval_cond, _is_on_stack, _mutated_vars,
     _used_vars_expr, expand_unrolls, is_hl_body,
 )
 
@@ -827,11 +827,7 @@ def _hoist_nested_calls(stmts, fn_names, src, seq=None):
         seq = [0]
 
     def _is_real_call(e):
-        return (
-            isinstance(e, Call)
-            and e.name not in _INTRINSICS
-            and (fn_names is None or e.name in fn_names)
-        )
+        return isinstance(e, Call) and _calls_a_fn(e.name, fn_names)
 
     def _has_real_call(e):
         if _is_real_call(e):

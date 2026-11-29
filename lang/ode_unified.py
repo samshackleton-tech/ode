@@ -476,7 +476,10 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
             im["hl_meta"] = res
             # Auto-infer `needs avx` / `needs avx512` on x86_64 when HL lowering emits AVX/AVX-512 instructions
             if arch == "x86_64":
-                asm_joined = "\n".join(res["lines"])
+                # (a name is no instruction: a function called or jumped to, or `data`, named `vprord` needs nothing)
+                asm_joined = "\n".join(
+                    re.sub(r"#\w+", "#", ln) for ln in res["lines"] if not re.match(r"^\s*(call|jmp)\s+[A-Za-z_]\w*$", ln)
+                )
                 uses_avx512 = bool(re.search(r"\b(?:zmm\d+|vprord|vpxord|vmovdqu32|vshufi32x4)\b", asm_joined))
                 uses_avx = uses_avx512 or bool(re.search(
                     r"\b(?:vmovdqu|vmovntdq|vmovaps|vmovq|vpaddd|vpxor|vpand|vpor|vpslld|vpsrld|vpshufd|vshufps|vpblendd|vpalignr|vpunpck[a-z]+|vpbroadcastd)\b",

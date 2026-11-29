@@ -7,7 +7,7 @@ from hl_ast import (
     ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, BlockStmt,
     X86_ARGS, X86_PRIVATE_ARGS, X86_SCRATCH, X86_CALLER_POOL, X86_CALLEE_SAVED, X86_REG32, X86_REG8,
     ARM_ARGS, ARM_PRIVATE_ARGS, ARM_SCRATCH, ARM_CALLER_POOL, ARM_CALLEE_SAVED,
-    _VEC4_INTRINSICS, _VEC16_INTRINSICS,
+    _VEC4_INTRINSICS, _VEC16_INTRINSICS, _calls_a_fn,
     _is_on_stack, _used_vars_expr, _has_real_call_expr, _collect_real_calls_expr,
     _expr_is_tail_call, _stmts_always_exit, _clobber_sensitive_vars,
 )
@@ -41,6 +41,8 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
         if isinstance(e, Var):
             return local_types.get(e.name, "u64")
         if isinstance(e, Call):
+            if _calls_a_fn(e.name, fn_names):
+                return "u64"
             if e.name in _VEC4_INTRINSICS:
                 return "u32x4"
             if e.name in _VEC16_INTRINSICS:

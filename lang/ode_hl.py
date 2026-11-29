@@ -1278,6 +1278,11 @@ class HLLower:
         with self._protect_vec(vr):
             yield vr
 
+    def _own_fn(self, name):
+        """Is `name` a function of the source? A call of it is then a call, whatever built-in operation has
+        the name too."""
+        return self.fn_names is not None and name in self.fn_names
+
     def _vec_expr_uses_reg(self, e, reg):
         if isinstance(e, Var):
             return self.var_loc.get(e.name) == ("reg", reg)
@@ -1385,6 +1390,8 @@ class HLLower:
             return
         if isinstance(e, Call):
             nm, args = e.name, e.args
+            if self._own_fn(nm):
+                raise HLErr(f"{self.src}: line {line}: `{nm}` is a function: its call gives a number, and a `{ty}` is needed here")
             if nm == "load_u32x4":
                 self._eval_vec(IndexLoad(args[0].name, args[1], "u32x4", line), dst, "u32x4", s_idx)
                 return
@@ -2018,6 +2025,9 @@ class HLLower:
 
         if isinstance(st, ExprStmt):
             c = st.expr
+            if isinstance(c, Call) and self._own_fn(c.name):
+                self._emit_call(c, dst=None)
+                return
             if isinstance(c, Call) and c.name in ("store_u32x4", "store_u32x16"):
                 w = "u32x4" if c.name == "store_u32x4" else "u32x16"
                 self._lower_stmt(StoreStmt(c.args[0].name, c.args[1], w, c.args[2], st.line))
