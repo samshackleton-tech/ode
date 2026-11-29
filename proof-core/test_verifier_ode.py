@@ -1830,6 +1830,801 @@ int main(void) {{
                     r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
                     self.assertEqual(r.stdout.strip(), "verifier_stage7_arm64: OK")
 
+    def test_stage8_sym_exec_verifier_dual_and_native(self):
+        """Stage 8 (`examples/verifier/verifier_stage8.ode`): dual-verify the 42-fn portable
+        end-to-end linear symbolic-execution verifier (importing Stage 6 by content-addressed
+        BLAKE3-256 digest) under Lean `odeverify` AND Rust `ode-verify2` on both x86-64 and
+        AArch64, reject 3 mutated verifier controls, decode REAL compiled x86-64 and AArch64
+        ELF `.o` programs via `estimate.decode_object`, execute compiled native Stage-8
+        machine code on both real programs (8/8 accept) and 12 adversarial attacks (12/12 refuse)."""
+        import prove
+        import klin
+        if os.path.join(ROOT, "advice") not in sys.path:
+            sys.path.insert(0, os.path.join(ROOT, "advice"))
+        import estimate
+        import ode_unified
+
+        if not os.path.isfile(prove.EXE):
+            self.skipTest("requires built proof-core odeverify")
+        verifier = "both" if os.path.isfile(os.path.join(HERE, "verify2-rs", "target", "release", "ode-verify2")) else "odeverify"
+        src_path = os.path.join(HERE, "examples", "verifier", "verifier_stage8.ode")
+        with open(src_path, "r", encoding="utf-8") as f:
+            s8_src = f.read()
+
+        with tempfile.TemporaryDirectory(prefix="ode_verifier_s8_") as d:
+            objs, syms, cids = {}, {}, {}
+            for arch in ("x86_64", "arm64"):
+                obj_p = os.path.join(d, f"s8_{arch}.o")
+                prf_p = os.path.join(d, f"s8_{arch}.proof")
+                res = ode_audit.pack_verified(
+                    src_path, None, obj_p, prf_p,
+                    fn_name="v_verify_sym_prog95", target=arch, c_abi=True,
+                    verifier=verifier, stores=(STD_DIR,),
+                )
+                self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
+                objs[arch], syms[arch], cids[arch] = obj_p, res["symbol"], res["contract_b32"]
+            self.assertEqual(cids["x86_64"], cids["arm64"])
+            self.assertEqual(cids["x86_64"], "znnacyakyhcpghtznru7gal5sc6c2g4lid5p6vhoeuyrxm3tynia")
+
+            # 3 mutated Stage-8 verifier negative controls (each MUST be refused)
+            muts = [
+                ("drop_dag_check", "v_check_jmp95",
+                 "    if states.u32(s_sh2) != tgt { return 0 }",
+                 "    if states.u32(s_sh2) == 9999 { return 0 }"),
+                ("drop_frame_check", "v_check_mov95",
+                 "    let fok: u64 := v_regs_frame95(states, sn, reg_base, s_rb, dst)\n    if fok == 0 { return 0 }",
+                 "    let fok: u64 := v_regs_frame95(states, sn, reg_base, s_rb, dst)\n    if fok == 99 { return 0 }"),
+                ("drop_cmp_flag_check", "v_check_cmp95",
+                 "    if fa_ok == 0 { return 0 }",
+                 "    if fa_ok == 99 { return 0 }"),
+            ]
+            for tag, mfn, old_s, new_s in muts:
+                self.assertIn(old_s, s8_src, f"missing anchor for {tag}")
+                mp = os.path.join(d, f"s8_bad_{tag}.ode")
+                msrc = s8_src.replace(old_s, new_s, 1)
+                # Exported C-ABI test entry needs an explicit `stack` budget
+                msrc = msrc.replace(
+                    f"fn {mfn}(",
+                    f"// mut {tag}\nfn {mfn}(",
+                    1,
+                )
+                msrc = msrc.replace(
+                    "    trace depends on prog, pn, states, sn, si\n{\n",
+                    "    trace depends on prog, pn, states, sn, si\n    stack 512\n{\n",
+                )
+                with open(mp, "w", encoding="utf-8") as mf:
+                    mf.write(msrc)
+                with self.assertRaises(ode_audit.PackProofError, msg=f"{tag} must be refused"):
+                    ode_audit.pack_verified(
+                        mp, None, os.path.join(d, f"b_{tag}.o"), os.path.join(d, f"b_{tag}.proof"),
+                        fn_name=mfn, target="x86_64", c_abi=True,
+                        verifier="odeverify", stores=(STD_DIR, VER),
+                    )
+
+            # ---- Helpers: Cell95 encoding, Farkas cert builder, real ELF->Stage-8 decoder ----
+            MASK64 = (1 << 64) - 1
+            DEAD = 0xFFFFFFFF
+
+            def enc_row95(vec):
+                out = bytearray(512)
+                for k, v in enumerate(vec[:32]):
+                    sg = 1 if v < 0 else 0
+                    mag = -v if v < 0 else v
+                    assert mag < (1 << 95), f"Cell95 overflow: {v}"
+                    struct.pack_into("<QII", out, k * 16, mag & MASK64, mag >> 64, sg)
+                return bytes(out)
+
+            def r_const(c):
+                r = [0] * 32
+                r[0] = c
+                return r
+
+            def r_var(i):
+                r = [0] * 32
+                r[i] = 1
+                return r
+
+            def r_add(a, b):
+                return [a[i] + b[i] for i in range(32)]
+
+            def r_sub(a, b):
+                return [a[i] - b[i] for i in range(32)]
+
+            def r_neg(a):
+                return [-x for x in a]
+
+            def r_scale(a, k):
+                return [x * k for x in a]
+
+            def to_klin(vec):
+                c = tuple(sorted((f"v{i - 1:05d}", v) for i, v in enumerate(vec) if i > 0 and v != 0))
+                return klin.Lin(c, vec[0])
+
+            def build_farkas_cert(facts, goal_row):
+                """Build a Stage-8/Stage-6 certificate refuting `facts + [goal_row]` via `prove.refutation`."""
+                # Handle immediate 0-step contradiction (`goal_row` itself has c0 < 0 and all vars 0)
+                if goal_row[0] < 0 and all(x == 0 for x in goal_row[1:32]):
+                    buf = bytearray()
+                    buf += struct.pack("<IIII", 1, 0, 0, 0)
+                    buf += bytes(16)
+                    buf += enc_row95(goal_row)
+                    return bytes(buf)
+                sys_raw = [list(f[:32]) for f in facts] + [list(goal_row[:32])]
+                sys_lin = [klin.Facts.norm(to_klin(v)) for v in sys_raw]
+                # Map each normalized row back to its original index in `sys_raw` (preferring goal index last)
+                pf = prove.refutation(sys_lin, seed=-1)
+                assert pf is not None, f"prove.refutation failed for goal={goal_row[:6]} under {len(facts)} facts"
+                lines = prove.proof_text(pf, sys_lin)
+                assert lines[0].startswith("p "), f"unexpected proof_text: {lines}"
+                p_idxs = [int(x) for x in lines[0].split()[1:]]
+                raw_steps = []
+                for ln in lines[1:]:
+                    toks = ln.split()
+                    if toks[0] == "s":
+                        raw_steps.append((int(toks[1]), int(toks[2]), int(toks[3]), int(toks[4]), int(toks[5])))
+                goal_sys_idx = len(facts)
+                # Ensure `goal_sys_idx` is the LAST init row (index `n_init - 1`)
+                if goal_sys_idx not in p_idxs:
+                    p_idxs.append(goal_sys_idx)
+                pos_goal = p_idxs.index(goal_sys_idx)
+                perm = {}
+                new_p = []
+                for old_i, si_idx in enumerate(p_idxs):
+                    if old_i == pos_goal:
+                        continue
+                    perm[old_i] = len(new_p)
+                    new_p.append(si_idx)
+                perm[pos_goal] = len(new_p)
+                new_p.append(goal_sys_idx)
+                n_init = len(new_p)
+                n_init_old = len(p_idxs)
+                all_rows = [list(sys_raw[si_idx]) for si_idx in new_p]
+                used_hints = [si_idx for si_idx in new_p[:-1]] + [0]
+                steps = []
+                # If any starting row had variable GCD > 1 (normalized by `klin.Facts.norm`),
+                # emit one exact Gomory floor-cut step `(i, 1, i, 1, 2*g)` to produce its
+                # normalized row in Stage 6!
+                from math import gcd as _gcd
+                norm_idx = {}
+                for i in range(n_init):
+                    rv = all_rows[i]
+                    g = 0
+                    for k in range(1, 32):
+                        g = _gcd(g, abs(rv[k]))
+                    if g > 1:
+                        norm_idx[i] = len(all_rows)
+                        nr = [rv[0] // g] + [rv[k] // g for k in range(1, 32)]
+                        all_rows.append(nr)
+                        steps.append((i, 1, i, 1, 2 * g))
+                    else:
+                        norm_idx[i] = i
+                step_base = len(all_rows)
+                for ia, wa, ib, wb, dv in raw_steps:
+                    ni_a = norm_idx[perm[ia]] if ia < n_init_old else (step_base + (ia - n_init_old))
+                    ni_b = norm_idx[perm[ib]] if ib < n_init_old else (step_base + (ib - n_init_old))
+                    ra, rb = all_rows[ni_a], all_rows[ni_b]
+                    comb = [wa * ra[k] + wb * rb[k] for k in range(32)]
+                    if dv > 1:
+                        comb[0] = comb[0] // dv
+                        for k in range(1, 32):
+                            assert comb[k] % dv == 0
+                            comb[k] = comb[k] // dv
+                    all_rows.append(comb)
+                    steps.append((ni_a, wa, ni_b, wb, dv))
+                assert all_rows[-1][0] < 0 and all(x == 0 for x in all_rows[-1][1:]), (
+                    f"not contradiction: {all_rows[-1][:6]}"
+                )
+                pad_hints = ((n_init * 4 + 15) // 16) * 16
+                buf = bytearray()
+                buf += struct.pack("<IIII", n_init, len(steps), 0, 0)
+                hb = bytearray(pad_hints)
+                for i, h in enumerate(used_hints):
+                    struct.pack_into("<I", hb, i * 4, h)
+                buf += hb
+                for r in all_rows:
+                    buf += enc_row95(r)
+                for (ia, wa, ib, wb, dv) in steps:
+                    buf += struct.pack("<IIQQQ", ia, ib, wa, wb, dv)
+                return bytes(buf)
+
+            def decode_real_elf_to_stage8(ode_src, fn_name, arch):
+                """Compile real High-Level Ode source to native ELF `.o` on `arch`, decode the
+                actual machine bytes via `estimate.decode_object`, and translate the canonical
+                decoded instructions into Stage 8's 12-opcode format."""
+                sp = os.path.join(d, f"tgt_{fn_name}_{arch}.ode")
+                with open(sp, "w", encoding="utf-8") as f:
+                    f.write(ode_src)
+                parsed = ode_unified.parse_unified(ode_src, sp, c_abi_fn=fn_name, stores=(STD_DIR,))
+                _, compiled = ode_tool.compile_source(sp, target=arch, parsed=parsed)
+                rec = next(c for c in compiled if c["symbol"] == fn_name)
+                op = os.path.join(d, f"tgt_{fn_name}_{arch}.o")
+                with open(op, "wb") as f:
+                    f.write(rec["elf"])
+                _, dec = estimate.decode_object(op, fn_name, arch)
+                if arch == "arm64":
+                    reg_map = {".x0": 0, ".x1": 1, ".x2": 2, ".x3": 3,
+                               ".x8": 4, ".x9": 5, ".x10": 6, ".x11": 7}
+                else:
+                    reg_map = {".rdi": 0, ".rsi": 1, ".rdx": 2, ".rcx": 3,
+                               ".r8": 4, ".r9": 5, ".rax": 6, ".r10": 7}
+                cond_map = {
+                    ".jb": 0, ".blo": 0, ".jae": 1, ".bhs": 1,
+                    ".jbe": 2, ".bls": 2, ".ja": 3, ".bhi": 3,
+                    ".je": 4, ".beq": 4,
+                }
+                addr_to_pc = {}
+                raw_ir = []
+                for pc_addr, _next_pc, sexp in dec:
+                    addr_to_pc[pc_addr] = len(raw_ir)
+                    s = sexp.strip()
+                    if s == ".ret":
+                        if arch == "x86_64":
+                            raw_ir.append(("MOV_RR", 0, reg_map[".rax"], 0))
+                        raw_ir.append(("RET", 0, 0, 0))
+                        continue
+                    toks = re.findall(r"\.[a-z0-9_]+|0x[0-9a-fA-F]+|\d+", s)
+                    mn = toks[0]
+                    if mn in cond_map:
+                        raw_ir.append(("JCC", cond_map[mn], 0, int(toks[1], 0)))
+                    elif mn in (".jmp", ".b"):
+                        raw_ir.append(("JMP", 0, 0, int(toks[1], 0)))
+                    elif arch == "arm64":
+                        if mn == ".mov":
+                            raw_ir.append(("MOV_RR", reg_map[toks[1]], reg_map[toks[2]], 0))
+                        elif mn == ".movi":
+                            raw_ir.append(("MOV_RI", reg_map[toks[1]], 0, int(toks[2], 0)))
+                        elif mn == ".add":
+                            dst, s1, s2 = reg_map[toks[1]], reg_map[toks[2]], reg_map[toks[3]]
+                            if dst != s1:
+                                raw_ir.append(("MOV_RR", dst, s1, 0))
+                            raw_ir.append(("ADD_RR", dst, s2, 0))
+                        elif mn == ".addi":
+                            dst, s1, im = reg_map[toks[1]], reg_map[toks[2]], int(toks[3], 0)
+                            if dst != s1:
+                                raw_ir.append(("MOV_RR", dst, s1, 0))
+                            raw_ir.append(("ADD_RI", dst, 0, im))
+                        elif mn == ".sub":
+                            dst, s1, s2 = reg_map[toks[1]], reg_map[toks[2]], reg_map[toks[3]]
+                            if dst != s1:
+                                raw_ir.append(("MOV_RR", dst, s1, 0))
+                            raw_ir.append(("SUB_RR", dst, s2, 0))
+                        elif mn == ".subi":
+                            dst, s1, im = reg_map[toks[1]], reg_map[toks[2]], int(toks[3], 0)
+                            if dst != s1:
+                                raw_ir.append(("MOV_RR", dst, s1, 0))
+                            raw_ir.append(("SUB_RI", dst, 0, im))
+                        elif mn == ".cmp":
+                            raw_ir.append(("CMP_RR", reg_map[toks[1]], reg_map[toks[2]], 0))
+                        elif mn == ".cmpi":
+                            raw_ir.append(("CMP_RI", reg_map[toks[1]], 0, int(toks[2], 0)))
+                        else:
+                            raise AssertionError(f"unexpected arm64 insn: {s}")
+                    else:
+                        # x86_64: `.op 64 (.reg .dst) (.reg .src | .imm 0xN)`
+                        dst = reg_map[toks[3]]
+                        is_imm = toks[4] == ".imm"
+                        rhs = int(toks[5], 0) if is_imm else reg_map[toks[5]]
+                        if mn == ".mov":
+                            raw_ir.append(("MOV_RI", dst, 0, rhs) if is_imm else ("MOV_RR", dst, rhs, 0))
+                        elif mn == ".add":
+                            raw_ir.append(("ADD_RI", dst, 0, rhs) if is_imm else ("ADD_RR", dst, rhs, 0))
+                        elif mn == ".sub":
+                            raw_ir.append(("SUB_RI", dst, 0, rhs) if is_imm else ("SUB_RR", dst, rhs, 0))
+                        elif mn == ".cmp":
+                            raw_ir.append(("CMP_RI", dst, 0, rhs) if is_imm else ("CMP_RR", dst, rhs, 0))
+                        else:
+                            raise AssertionError(f"unexpected x86_64 insn: {s}")
+                OP = {"MOV_RI": 1, "MOV_RR": 2, "ADD_RR": 3, "ADD_RI": 4, "SUB_RR": 5,
+                      "SUB_RI": 6, "CMP_RR": 8, "CMP_RI": 9, "JCC": 10, "JMP": 11, "RET": 12}
+                out_insns = []
+                for nm, a, b, im in raw_ir:
+                    if nm in ("JCC", "JMP"):
+                        im = addr_to_pc[im]
+                    out_insns.append((OP[nm], a, b, im))
+                return out_insns
+
+            def build_stage8_bundle(insns, n_args, pre_facts, want_row):
+                """Symbolically execute `insns` into a complete Stage-8 `(prog, states, certs)` bundle."""
+                row_pool = []
+                certs_buf = bytearray()
+                # Reserve a 16-byte header at offset 0 of certs so every real cert offset >= 16 (> 0)
+                certs_buf += bytes(16)
+
+                def alloc_rows(rlist):
+                    idx = len(row_pool)
+                    row_pool.extend(rlist)
+                    return idx
+
+                def add_cert(facts, goal_row):
+                    off = len(certs_buf)
+                    certs_buf.extend(build_farkas_cert(facts, goal_row))
+                    return off
+
+                def jcc_guard(cond, side, fa, fb):
+                    # Matches `jcc_mode`/`jcc_bias` exactly
+                    if cond == 0:
+                        return (r_sub(fb, fa) if side == 0 else r_sub(fa, fb)), (1 if side == 0 else 0)
+                    if cond == 1:
+                        return (r_sub(fa, fb) if side == 0 else r_sub(fb, fa)), (0 if side == 0 else 1)
+                    if cond == 2:
+                        return (r_sub(fb, fa) if side == 0 else r_sub(fa, fb)), (0 if side == 0 else 1)
+                    if cond == 3:
+                        return (r_sub(fa, fb) if side == 0 else r_sub(fb, fa)), (1 if side == 0 else 0)
+                    return None, 0
+
+                def can_refute(facts, goal_row):
+                    if goal_row[0] < 0 and all(x == 0 for x in goal_row[1:32]):
+                        return True
+                    sys_lin = [klin.Facts.norm(to_klin(f)) for f in facts] + [klin.Facts.norm(to_klin(goal_row))]
+                    return prove.refutation(sys_lin, seed=-1) is not None
+
+                # Zero row at pool index 0 (so `rows_off` points to a valid 512 B row)
+                alloc_rows([r_const(0)])
+                init_regs = [r_var(i + 1) if i < n_args else r_const(0) for i in range(8)]
+                init_reg_row = alloc_rows(init_regs)
+                init_fact_row = alloc_rows(pre_facts)
+                state_recs = []
+                # Worklist in topological BFS order so every `succ > si`!
+                # Each entry: dict(pc, regs, reg_row, facts, fact_row, flags, flag_row, flag_valid)
+                work = [{
+                    "pc": 0, "regs": init_regs, "reg_row": init_reg_row,
+                    "facts": list(pre_facts), "fact_row": init_fact_row,
+                    "flags": None, "flag_row": 0, "flag_valid": 0,
+                }]
+                si = 0
+                while si < len(work):
+                    st = work[si]
+                    op, dst, src, imm = insns[st["pc"]]
+                    hdr = {
+                        "pc": st["pc"], "n_facts": len(st["facts"]), "reg_row": st["reg_row"],
+                        "flag_row": st["flag_row"], "fact_row": st["fact_row"],
+                        "flag_valid": st["flag_valid"],
+                        "succ0": 0, "succ1": 0, "cert0": 0, "cert1": 0,
+                    }
+                    if op in (1, 2, 3, 4, 5, 6):
+                        nregs = [list(r) for r in st["regs"]]
+                        if op == 1:
+                            nregs[dst] = r_const(imm)
+                        elif op == 2:
+                            nregs[dst] = list(st["regs"][src])
+                        elif op == 3:
+                            nregs[dst] = r_add(st["regs"][dst], st["regs"][src])
+                        elif op == 4:
+                            nregs[dst] = r_add(st["regs"][dst], r_const(imm))
+                        elif op == 5:
+                            nregs[dst] = r_sub(st["regs"][dst], st["regs"][src])
+                        else:
+                            nregs[dst] = r_sub(st["regs"][dst], r_const(imm))
+                        if op in (3, 4, 5, 6):
+                            lo_g = r_neg(nregs[dst]); lo_g[0] -= 1  # -out - 1 >= 0
+                            hi_g = list(nregs[dst]); hi_g[0] -= (1 << 64)  # out - 2^64 >= 0
+                            hdr["cert0"] = add_cert(st["facts"], lo_g)
+                            hdr["cert1"] = add_cert(st["facts"], hi_g)
+                        s_rrow = alloc_rows(nregs)
+                        hdr["succ0"] = len(work)
+                        work.append({
+                            "pc": st["pc"] + 1, "regs": nregs, "reg_row": s_rrow,
+                            "facts": st["facts"], "fact_row": st["fact_row"],
+                            "flags": st["flags"], "flag_row": st["flag_row"],
+                            "flag_valid": st["flag_valid"],
+                        })
+                    elif op in (8, 9):
+                        fa = list(st["regs"][dst])
+                        fb = list(st["regs"][src]) if op == 8 else r_const(imm)
+                        frow = alloc_rows([fa, fb])
+                        hdr["succ0"] = len(work)
+                        work.append({
+                            "pc": st["pc"] + 1, "regs": st["regs"], "reg_row": st["reg_row"],
+                            "facts": st["facts"], "fact_row": st["fact_row"],
+                            "flags": (fa, fb), "flag_row": frow, "flag_valid": 1,
+                        })
+                    elif op == 10:
+                        fa, fb = st["flags"]
+                        for side in (0, 1):
+                            exp_pc = imm if side == 0 else st["pc"] + 1
+                            if dst == 4:
+                                # EQ: side 0 adds `a - b >= 0` & `b - a >= 0`, side 1 keeps facts
+                                if side == 0:
+                                    nfacts = list(st["facts"]) + [r_sub(fa, fb), r_sub(fb, fa)]
+                                    nfrow = alloc_rows(nfacts)
+                                else:
+                                    nfacts = st["facts"]
+                                    nfrow = st["fact_row"]
+                                hdr[f"succ{side}"] = len(work)
+                                work.append({
+                                    "pc": exp_pc, "regs": st["regs"], "reg_row": st["reg_row"],
+                                    "facts": nfacts, "fact_row": nfrow,
+                                    "flags": st["flags"], "flag_row": st["flag_row"],
+                                    "flag_valid": st["flag_valid"],
+                                })
+                            else:
+                                g_base, g_bias = jcc_guard(dst, side, fa, fb)
+                                guard_row = list(g_base); guard_row[0] -= g_bias
+                                if can_refute(st["facts"], guard_row):
+                                    hdr[f"succ{side}"] = DEAD
+                                    hdr[f"cert{side}"] = add_cert(st["facts"], guard_row)
+                                else:
+                                    nfacts = list(st["facts"]) + [guard_row]
+                                    nfrow = alloc_rows(nfacts)
+                                    hdr[f"succ{side}"] = len(work)
+                                    work.append({
+                                        "pc": exp_pc, "regs": st["regs"], "reg_row": st["reg_row"],
+                                        "facts": nfacts, "fact_row": nfrow,
+                                        "flags": st["flags"], "flag_row": st["flag_row"],
+                                        "flag_valid": st["flag_valid"],
+                                    })
+                    elif op == 11:
+                        hdr["succ0"] = len(work)
+                        work.append({
+                            "pc": imm, "regs": st["regs"], "reg_row": st["reg_row"],
+                            "facts": st["facts"], "fact_row": st["fact_row"],
+                            "flags": st["flags"], "flag_row": st["flag_row"],
+                            "flag_valid": st["flag_valid"],
+                        })
+                    elif op == 12:
+                        # Prove `reg[0] == want_row` via `want - r0 - 1 >= 0` (lo) & `r0 - want - 1 >= 0` (hi)
+                        g_lo = r_sub(want_row, st["regs"][0]); g_lo[0] -= 1
+                        g_hi = r_sub(st["regs"][0], want_row); g_hi[0] -= 1
+                        hdr["cert0"] = add_cert(st["facts"], g_lo)
+                        hdr["cert1"] = add_cert(st["facts"], g_hi)
+                    state_recs.append(hdr)
+                    si += 1
+
+                n_states = len(state_recs)
+                rows_off = n_states * 64
+                want_off = 32 + len(insns) * 16
+                pre_off = want_off + 512
+                prog_b = bytearray()
+                prog_b += struct.pack("<IIIIIIII", len(insns), n_args, len(pre_facts), n_states, want_off, pre_off, rows_off, 0)
+                for (op, dst, src, imm) in insns:
+                    prog_b += struct.pack("<IIII", op, dst, src, imm)
+                prog_b += enc_row95(want_row)
+                for pf in pre_facts:
+                    prog_b += enc_row95(pf)
+
+                states_b = bytearray()
+                for h in state_recs:
+                    states_b += struct.pack(
+                        "<IIIIIIIIII6I",
+                        h["pc"], h["n_facts"], h["reg_row"], h["flag_row"], h["fact_row"],
+                        h["flag_valid"], h["succ0"], h["succ1"], h["cert0"], h["cert1"],
+                        0, 0, 0, 0, 0, 0,
+                    )
+                for r in row_pool:
+                    states_b += enc_row95(r)
+                return bytes(prog_b), bytes(states_b), bytes(certs_buf)
+
+            # ---- 4 real Ode programs compiled to real x86-64 AND arm64 ELF `.o` binaries ----
+            real_programs = [
+                (
+                    "add3_plus7",
+                    3,
+                    """\
+fn add3_plus7(a: number, b: number, c: number) -> u64
+    requires a <= 1000000000, b <= 1000000000, c <= 1000000000
+    returns a + b + c + 7
+    trace depends on a, b, c
+    stack 0
+{
+    let s1: u64 := a + b
+    let s2: u64 := s1 + c
+    return s2 + 7
+}
+""",
+                    [
+                        [0, 1] + [0] * 30, [10**9, -1] + [0] * 30,
+                        [0, 0, 1] + [0] * 29, [10**9, 0, -1] + [0] * 29,
+                        [0, 0, 0, 1] + [0] * 28, [10**9, 0, 0, -1] + [0] * 28,
+                    ],
+                    [7, 1, 1, 1] + [0] * 28,
+                ),
+                (
+                    "guarded_sub_dead",
+                    2,
+                    """\
+fn guarded_sub_dead(a: number, b: number) -> u64
+    requires a <= 1000, b <= 1000, b <= a
+    returns a - b
+    trace depends on a, b
+    stack 0
+{
+    if a < b { return 999 }
+    return a - b
+}
+""",
+                    [
+                        [0, 1] + [0] * 30, [1000, -1] + [0] * 30,
+                        [0, 0, 1] + [0] * 29, [1000, 0, -1] + [0] * 29,
+                        [0, 1, -1] + [0] * 29,
+                    ],
+                    [0, 1, -1] + [0] * 29,
+                ),
+                (
+                    "branch_both_live",
+                    2,
+                    """\
+fn branch_both_live(a: number, b: number) -> u64
+    requires a <= 1000, b <= 1000
+    returns a + b
+    trace depends on a, b
+    stack 0
+{
+    if a < b {
+        let d: u64 := b - a
+        let t: u64 := a + a
+        return t + d
+    }
+    let d2: u64 := a - b
+    let t2: u64 := b + b
+    return t2 + d2
+}
+""",
+                    [
+                        [0, 1] + [0] * 30, [1000, -1] + [0] * 30,
+                        [0, 0, 1] + [0] * 29, [1000, 0, -1] + [0] * 29,
+                    ],
+                    [0, 1, 1] + [0] * 29,
+                ),
+                (
+                    "eq_branch_post",
+                    2,
+                    """\
+fn eq_branch_post(a: number, b: number) -> u64
+    requires a <= 1000, b <= 1000
+    returns a + b
+    trace depends on a, b
+    stack 0
+{
+    if a != b {
+        return a + b
+    }
+    return a + a
+}
+""",
+                    [
+                        [0, 1] + [0] * 30, [1000, -1] + [0] * 30,
+                        [0, 0, 1] + [0] * 29, [1000, 0, -1] + [0] * 29,
+                    ],
+                    [0, 1, 1] + [0] * 29,
+                ),
+            ]
+
+            cases = []  # (label, prog_bytes, states_bytes, certs_bytes, expect_ok)
+            decoded_bundles = {}
+            for name, n_args, src_txt, pre_f, want_r in real_programs:
+                for tgt in ("x86_64", "arm64"):
+                    insns = decode_real_elf_to_stage8(src_txt, name, tgt)
+                    pb, sb, cb = build_stage8_bundle(insns, n_args, pre_f, want_r)
+                    cases.append((f"real_{name}_{tgt}", pb, sb, cb, 1))
+                    decoded_bundles[(name, tgt)] = (pb, sb, cb)
+
+            # ---- 12 Adversarial Soundness Attacks (ALL 12 MUST return 0!) ----
+            # Base bundles for targeted surgical attacks
+            pb_add, sb_add, cb_add = decoded_bundles[("add3_plus7", "arm64")]
+            pb_dead, sb_dead, cb_dead = decoded_bundles[("guarded_sub_dead", "arm64")]
+            pb_br, sb_br, cb_br = decoded_bundles[("branch_both_live", "arm64")]
+
+            n_st_add = struct.unpack_from("<I", pb_add, 12)[0]
+            add_si = next(
+                i for i in range(n_st_add)
+                if struct.unpack_from("<I", pb_add, 32 + struct.unpack_from("<I", sb_add, i * 64)[0] * 16)[0] in (3, 4)
+            )
+            n_st_br = struct.unpack_from("<I", pb_br, 12)[0]
+            sub_si = next(
+                i for i in range(n_st_br)
+                if struct.unpack_from("<I", pb_br, 32 + struct.unpack_from("<I", sb_br, i * 64)[0] * 16)[0] == 5
+            )
+            jcc_si = next(
+                i for i in range(n_st_br)
+                if struct.unpack_from("<I", pb_br, 32 + struct.unpack_from("<I", sb_br, i * 64)[0] * 16)[0] == 10
+            )
+
+            # Attack 1: Corrupt upper-overflow certificate (`cert1` of first ADD_RR) -> MUST refuse
+            sb_a1 = bytearray(sb_add)
+            struct.pack_into("<I", sb_a1, add_si * 64 + 36, 0)  # cert1_off = 0 (invalid)
+            cases.append(("atk01_missing_add_hi_cert", pb_add, bytes(sb_a1), cb_add, 0))
+
+            # Attack 2: Corrupt lower-underflow certificate (`cert0` of SUB_RR in branch_both_live) -> MUST refuse
+            sb_a2 = bytearray(sb_br)
+            struct.pack_into("<I", sb_a2, sub_si * 64 + 32, 0)
+            cases.append(("atk02_missing_sub_lo_cert", pb_br, bytes(sb_a2), cb_br, 0))
+
+            # Attack 3: Fabricate a premise row in cert (modify constant term of a premise row in certs) -> MUST refuse
+            cb_a3 = bytearray(cb_add)
+            c0_add = struct.unpack_from("<I", sb_add, add_si * 64 + 32)[0]
+            ni_add = struct.unpack_from("<I", cb_a3, c0_add)[0]
+            pad_add = ((ni_add * 4 + 15) // 16) * 16
+            cb_a3[c0_add + 16 + pad_add] ^= 1
+            cases.append(("atk03_fabricated_premise_row", pb_add, sb_add, bytes(cb_a3), 0))
+
+            # Attack 4: Corrupt an unchanged register across ADD_RR (violates regs_frame95) -> MUST refuse
+            sb_a4 = bytearray(sb_add)
+            rows_off_add = struct.unpack_from("<I", pb_add, 24)[0]
+            succ_add = struct.unpack_from("<I", sb_a4, add_si * 64 + 24)[0]
+            succ_rrow = struct.unpack_from("<I", sb_a4, succ_add * 64 + 8)[0]
+            sb_a4[rows_off_add + (succ_rrow + 5) * 512] ^= 1
+            cases.append(("atk04_unframed_reg_corrupt", pb_add, bytes(sb_a4), cb_add, 0))
+
+            # Attack 5: Cyclic / backward state transition (`succ0 <= si`) -> MUST refuse
+            sb_a5 = bytearray(sb_add)
+            struct.pack_into("<I", sb_a5, add_si * 64 + 24, add_si)  # self-loop!
+            cases.append(("atk05_cyclic_self_loop", pb_add, bytes(sb_a5), cb_add, 0))
+
+            # Attack 6: False dead-branch claim (mark live branch in branch_both_live as DEAD with wrong cert) -> MUST refuse
+            sb_a6 = bytearray(sb_br)
+            struct.pack_into("<I", sb_a6, jcc_si * 64 + 24, DEAD)
+            struct.pack_into("<I", sb_a6, jcc_si * 64 + 32, 16)
+            cases.append(("atk06_false_dead_branch", pb_br, bytes(sb_a6), cb_br, 0))
+
+            # Attack 7: Wrong return postcondition (`want_row` changed from `a+b+c+7` to `a+b+c+8`) -> MUST refuse
+            pb_a7 = bytearray(pb_add)
+            want_off_add = struct.unpack_from("<I", pb_a7, 16)[0]
+            struct.pack_into("<Q", pb_a7, want_off_add, 8)
+            cases.append(("atk07_wrong_want_row", bytes(pb_a7), sb_add, cb_add, 0))
+
+            # Attack 8: Inverted JCC condition (flip `ult(0)` -> `uge(1)` in `branch_both_live`!) -> MUST refuse
+            pb_a8 = bytearray(pb_br)
+            jcc_pc = struct.unpack_from("<I", sb_br, jcc_si * 64)[0]
+            cur_cond = struct.unpack_from("<I", pb_a8, 32 + jcc_pc * 16 + 4)[0]
+            struct.pack_into("<I", pb_a8, 32 + jcc_pc * 16 + 4, cur_cond ^ 1)
+            cases.append(("atk08_inverted_jcc_guard", bytes(pb_a8), sb_br, cb_br, 0))
+
+            # Attack 9: Missing CMP before JCC (`flag_valid = 0`) -> MUST refuse
+            sb_a9 = bytearray(sb_br)
+            struct.pack_into("<I", sb_a9, jcc_si * 64 + 20, 0)
+            cases.append(("atk09_jcc_without_cmp", pb_br, bytes(sb_a9), cb_br, 0))
+
+            # Attack 10: Forged entry register (`reg[0] = 0` instead of `v_1` at state 0) -> MUST refuse
+            sb_a10 = bytearray(sb_add)
+            r0_row_add = struct.unpack_from("<I", sb_a10, 8)[0]
+            struct.pack_into("<Q", sb_a10, rows_off_add + r0_row_add * 512 + 16, 0)  # zero out v_1 coeff
+            cases.append(("atk10_forged_entry_reg", pb_add, bytes(sb_a10), cb_add, 0))
+
+            # Attack 11: Drop a precondition from state 0's `facts` (`n_facts = n_pre - 1`) -> MUST refuse
+            sb_a11 = bytearray(sb_add)
+            struct.pack_into("<I", sb_a11, 4, struct.unpack_from("<I", sb_a11, 4)[0] - 1)
+            cases.append(("atk11_dropped_precond", pb_add, bytes(sb_a11), cb_add, 0))
+
+            # Attack 12: Swap cert0 and cert1 on ADD_RR (valid Farkas proof, WRONG negated goal!) -> MUST refuse
+            sb_a12 = bytearray(sb_add)
+            c0_v, c1_v = struct.unpack_from("<II", sb_a12, add_si * 64 + 32)
+            struct.pack_into("<II", sb_a12, add_si * 64 + 32, c1_v, c0_v)
+            cases.append(("atk12_wrong_cert_goal", pb_add, bytes(sb_a12), cb_add, 0))
+
+            # Write all 20 binary test bundles (8 real decoded ELF programs + 12 adversarial attacks) to disk
+            manifest = []
+            for idx, (label, pb, sb, cb, exp) in enumerate(cases):
+                pp = os.path.join(d, f"c{idx}_p.bin")
+                sp = os.path.join(d, f"c{idx}_s.bin")
+                cp = os.path.join(d, f"c{idx}_c.bin")
+                with open(pp, "wb") as f:
+                    f.write(pb)
+                with open(sp, "wb") as f:
+                    f.write(sb)
+                with open(cp, "wb") as f:
+                    f.write(cb)
+                manifest.append((label, pp, len(pb), sp, len(sb), cp, len(cb), exp))
+
+            def stage8_c_body(fn_call):
+                lines = [
+                    "    struct timespec t0, t1;",
+                    "    clock_gettime(CLOCK_MONOTONIC, &t0);",
+                ]
+                for idx, (label, pp, pn, sp, sn, cp, cn, exp) in enumerate(manifest):
+                    lines.append(f"    {{ /* {label} (expect {exp}) */")
+                    lines.append(f'        uint8_t *pb = read_all("{pp}", {pn});')
+                    lines.append(f'        uint8_t *sb = read_all("{sp}", {sn});')
+                    lines.append(f'        uint8_t *cb = read_all("{cp}", {cn});')
+                    lines.append(f"        uint64_t got = {fn_call}(pb, {pn}, sb, {sn}, cb, {cn});")
+                    lines.append(f'        if (got != {exp}ULL) {{ fprintf(stderr, "FAIL {label}: got=%llu want={exp}\\n", (unsigned long long)got); return 1; }}')
+                    lines.append("        free(pb); free(sb); free(cb);")
+                    lines.append("    }")
+                lines.append("    clock_gettime(CLOCK_MONOTONIC, &t1);")
+                lines.append("    double ms = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;")
+                lines.append('    fprintf(stderr, "stage8_native: 8/8 real ELF progs + 12/12 attacks OK in %.3f ms\\n", ms);')
+                return "\n".join(lines)
+
+            read_helper = """
+static uint8_t *read_all(const char *path, size_t n) {
+    uint8_t *buf = (uint8_t *)malloc(n ? n : 1);
+    FILE *fp = fopen(path, "rb");
+    if (!buf || !fp || (n && fread(buf, 1, n, fp) != n)) exit(2);
+    fclose(fp);
+    return buf;
+}
+"""
+            cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+            if IS_LINUX_X86 and cc:
+                sym = syms["x86_64"]
+                c_src = f"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+uint64_t {sym}(const uint8_t *, uint64_t, const uint8_t *, uint64_t, const uint8_t *, uint64_t);
+{read_helper}
+int main(void) {{
+{stage8_c_body(sym)}
+    puts("verifier_stage8_x86: OK");
+    return 0;
+}}
+"""
+                c_p = os.path.join(d, "run_s8.c")
+                exe_p = os.path.join(d, "run_s8")
+                with open(c_p, "w", encoding="utf-8") as f:
+                    f.write(c_src)
+                subprocess.run([cc, "-O1", "-o", exe_p, c_p, objs["x86_64"]], check=True, capture_output=True, text=True)
+                r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
+                self.assertEqual(r.stdout.strip(), "verifier_stage8_x86: OK")
+
+            elif IS_MAC_ARM64 and shutil.which("clang"):
+                with open(objs["arm64"], "rb") as f:
+                    b = f.read()
+                e_shoff = struct.unpack_from("<Q", b, 40)[0]
+                e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", b, 58)
+                secs = [struct.unpack_from("<IIQQQQI", b, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+                shstr_off = secs[e_shstrndx][4]
+                sname = lambda idx: b[shstr_off + idx:b.index(0, shstr_off + idx)].decode("ascii", "replace")
+                tb, eoff, sv = b"", 0, {}
+                for sn, st, _, _, so, sz, sl in secs:
+                    if sname(sn) == ".text":
+                        tb = b[so:so + sz]
+                    elif st == 2:
+                        stro = secs[sl][4]
+                        for idx, pos in enumerate(range(so, so + sz, 24)):
+                            nm, _, _, _, val, _ = struct.unpack_from("<IBBHQQ", b, pos)
+                            sv[idx] = val
+                            if b[stro + nm:b.index(0, stro + nm)].decode("ascii", "replace") == syms["arm64"]:
+                                eoff = val
+                buf = bytearray(tb)
+                for sn, st, _, _, so, sz, _ in secs:
+                    if st == 4 and sname(sn) == ".rela.text":
+                        for pos in range(so, so + sz, 24):
+                            ro, ri, ra = struct.unpack_from("<QQq", b, pos)
+                            if (ri & 0xFFFFFFFF) in (282, 283):
+                                imm26 = (((sv[ri >> 32] + ra) - ro) >> 2) & 0x03FFFFFF
+                                ins = struct.unpack_from("<I", buf, ro)[0]
+                                struct.pack_into("<I", buf, ro, (ins & 0xFC000000) | imm26)
+                bin_p = os.path.join(d, "s8_arm64.bin")
+                with open(bin_p, "wb") as bf:
+                    bf.write(bytes(buf))
+                c_src = f"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <pthread.h>
+#include <libkern/OSCacheControl.h>
+typedef uint64_t (*s8_fn_t)(const uint8_t *, uint64_t, const uint8_t *, uint64_t, const uint8_t *, uint64_t);
+{read_helper}
+static s8_fn_t load_jit(const char *path, size_t n, size_t entry_off) {{
+    uint8_t *tmp = read_all(path, n);
+    void *p = mmap(NULL, (n + 4095) & ~4095ULL, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANON|MAP_JIT, -1, 0);
+    if (p == MAP_FAILED) exit(2);
+    pthread_jit_write_protect_np(0);
+    memcpy(p, tmp, n);
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(p, n);
+    free(tmp);
+    return (s8_fn_t)((uint8_t *)p + entry_off);
+}}
+int main(void) {{
+    s8_fn_t fn_s8 = load_jit("{bin_p}", {len(buf)}, {eoff});
+{stage8_c_body("fn_s8")}
+    puts("verifier_stage8_arm64: OK");
+    return 0;
+}}
+"""
+                c_p = os.path.join(d, "run_s8_arm64.c")
+                exe_p = os.path.join(d, "run_s8_arm64")
+                with open(c_p, "w", encoding="utf-8") as f:
+                    f.write(c_src)
+                subprocess.run(["clang", "-O1", "-o", exe_p, c_p], check=True, capture_output=True, text=True)
+                r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
+                self.assertEqual(r.stdout.strip(), "verifier_stage8_arm64: OK")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,1644 @@
+// Verifier-in-Ode Stage 8: End-to-end linear symbolic-execution verifier for
+// machine-code programs (registers, flags, unsigned 64-bit overflow checks,
+// conditional branch splits & dead-branch pruning, and exact return postconditions)
+// in 100% pure portable High-Level Ode.
+//
+// Imports Stage 6 (`verifier_stage6.ode`) by content-addressed BLAKE3-256 digest
+// (`use s6 = "..."`) to discharge every Farkas / Euclidean Gomory proof obligation
+// in exact 95-bit signed integers (`Z`).
+//
+// Supported decoded machine opcodes (`Insn` = 16 B: `op, dst, src, imm: u32`):
+//   1 = MOV_RI : reg[dst] := imm
+//   2 = MOV_RR : reg[dst] := reg[src]
+//   3 = ADD_RR : reg[dst] := reg[dst] + reg[src]  (proves 0 <= res <= 2^64 - 1 via s6)
+//   4 = ADD_RI : reg[dst] := reg[dst] + imm       (proves 0 <= res <= 2^64 - 1 via s6)
+//   5 = SUB_RR : reg[dst] := reg[dst] - reg[src]  (proves 0 <= res <= 2^64 - 1 via s6)
+//   6 = SUB_RI : reg[dst] := reg[dst] - imm       (proves 0 <= res <= 2^64 - 1 via s6)
+//   8 = CMP_RR : flags := (reg[dst], reg[src])
+//   9 = CMP_RI : flags := (reg[dst], imm)
+//  10 = JCC    : cond in {0=ult(<), 1=uge(>=), 2=ule(<=), 3=ugt(>), 4=eq(==)}, target = imm
+//  11 = JMP    : pc := imm
+//  12 = RET    : proves reg[0] == want_row (both <= and >= via s6)
+//
+// Binary layout (3 read-only buffers -> 6 C-ABI parameters):
+//   - `prog` (<= 262144 B):
+//       +0..32 : `n_insns, n_args, n_pre, n_states, want_off, pre_off, rows_off, 0` (u32)
+//       +32..  : `insns[n_insns]` (16 B each), `want_row` (512 B), `pre_facts[n_pre]` (512 B each)
+//   - `states` (<= 16777216 B):
+//       +0..n_states*64 : `StateHdr` (64 B each):
+//         `pc, n_facts, reg_row, flag_row, fact_row, flag_valid, succ0, succ1, cert0_off, cert1_off`
+//       +rows_off..     : pool of 512 B `Cell95[32]` linear rows (`c0 + sum c_i * v_i >= 0`)
+//   - `certs` (<= 16777216 B):
+//       At each `cert_off`: `n_init: u32, n_steps: u32, 0, 0` (16 B),
+//       `hint_idxs[n_init]: u32` (padded to 16 B), Stage-6 `rows[(n_init+n_steps)*512]`,
+//       Stage-6 `steps[n_steps*32]`.
+
+use s6 = "oa26ttxvsbf6lmqxt43rets2mdaiod7tgxwcmdaenkeosqtlal5q"
+
+// ---------------------------------------------------------------------------
+// Specification definitions
+// ---------------------------------------------------------------------------
+def term_pos(mag, sg, coeff) {
+    if coeff == 1 then (if sg == 0 then mag else 0)
+    else if coeff == 2 then (if sg == 1 then mag else 0)
+    else 0
+}
+
+def term_neg(mag, sg, coeff) {
+    if coeff == 1 then (if sg == 1 then mag else 0)
+    else if coeff == 2 then (if sg == 0 then mag else 0)
+    else 0
+}
+
+def lane_fin95_ok(out_r, k, p, n) {
+    if s6.u32_le(out_r, k * 16 + 8) >= 2147483648 || s6.u32_le(out_r, k * 16 + 12) > 1 then 0
+    else if p + (if s6.u32_le(out_r, k * 16 + 12) == 1 then s6.cell_mag(out_r, k * 16) else 0)
+            == n + (if s6.u32_le(out_r, k * 16 + 12) == 0 then s6.cell_mag(out_r, k * 16) else 0)
+    then 1 else 0
+}
+
+def lane_b95_ok(out_r, b_r, sb, k, p, n) {
+    if s6.u32_le(b_r, k * 16 + 8) >= 2147483648 || s6.u32_le(b_r, k * 16 + 12) > 1 then 0
+    else lane_fin95_ok(
+        out_r, k,
+        p + term_pos(s6.cell_mag(b_r, k * 16), s6.u32_le(b_r, k * 16 + 12), sb),
+        n + term_neg(s6.cell_mag(b_r, k * 16), s6.u32_le(b_r, k * 16 + 12), sb))
+}
+
+def lane0_lin95_ok(out_r, a_r, b_r, mode, bias_mag) {
+    if s6.u32_le(a_r, 8) >= 2147483648 || s6.u32_le(a_r, 12) > 1 then 0
+    else lane_b95_ok(
+        out_r, b_r, (mode / 4) % 4, 0,
+        term_pos(s6.cell_mag(a_r, 0), s6.u32_le(a_r, 12), mode % 4) + term_pos(bias_mag, (mode / 16) % 2, 1),
+        term_neg(s6.cell_mag(a_r, 0), s6.u32_le(a_r, 12), mode % 4) + term_neg(bias_mag, (mode / 16) % 2, 1))
+}
+
+def lane_lin95_ok(out_r, a_r, b_r, mode, k) {
+    if s6.u32_le(a_r, k * 16 + 8) >= 2147483648 || s6.u32_le(a_r, k * 16 + 12) > 1 then 0
+    else lane_b95_ok(
+        out_r, b_r, (mode / 4) % 4, k,
+        term_pos(s6.cell_mag(a_r, k * 16), s6.u32_le(a_r, k * 16 + 12), mode % 4),
+        term_neg(s6.cell_mag(a_r, k * 16), s6.u32_le(a_r, k * 16 + 12), mode % 4))
+}
+
+def row_lin95_tail(out_r, a_r, b_r, mode, k) {
+    if k >= 32 then 1
+    else if lane_lin95_ok(out_r, a_r, b_r, mode, k) == 0 then 0
+    else row_lin95_tail(out_r, a_r, b_r, mode, k + 1)
+}
+
+def row_lin95_ok(out_r, a_r, b_r, mode, bias_mag) {
+    if lane0_lin95_ok(out_r, a_r, b_r, mode, bias_mag) == 0 then 0
+    else row_lin95_tail(out_r, a_r, b_r, mode, 1)
+}
+
+def row_eq95(r1, r2) {
+    row_lin95_ok(r1, r2, r2, 1, 0)
+}
+
+def regs_frame95_from(states, base_a, base_b, skip_r, r) {
+    if r >= 8 then 1
+    else if r != skip_r
+         && row_eq95(states[base_a + r * 512 .. base_a + r * 512 + 512], states[base_b + r * 512 .. base_b + r * 512 + 512]) == 0 then 0
+    else regs_frame95_from(states, base_a, base_b, skip_r, r + 1)
+}
+
+def facts_eq95_from(buf_a, base_a, buf_b, base_b, n_facts, i) {
+    if i >= n_facts then 1
+    else if row_eq95(buf_a[base_a + i * 512 .. base_a + i * 512 + 512], buf_b[base_b + i * 512 .. base_b + i * 512 + 512]) == 0 then 0
+    else facts_eq95_from(buf_a, base_a, buf_b, base_b, n_facts, i + 1)
+}
+
+def unit_var_row_from(row, var_lane, k) {
+    if k >= 32 then 1
+    else if k == var_lane then
+        if s6.u64_le(row, k * 16) != 1 || s6.u32_le(row, k * 16 + 8) != 0 || s6.u32_le(row, k * 16 + 12) != 0 then 0
+        else unit_var_row_from(row, var_lane, k + 1)
+    else if s6.u64_le(row, k * 16) != 0 || s6.u32_le(row, k * 16 + 8) != 0 || s6.u32_le(row, k * 16 + 12) != 0 then 0
+    else unit_var_row_from(row, var_lane, k + 1)
+}
+
+def entry_regs_from(states, reg_base, n_args, k) {
+    if k >= n_args then 1
+    else if unit_var_row_from(states[reg_base + k * 512 .. reg_base + k * 512 + 512], k + 1, 0) == 0 then 0
+    else entry_regs_from(states, reg_base, n_args, k + 1)
+}
+
+def cert_premise_row(states, fact_base, certs, rows_off, i, h_idx) {
+    row_eq95(certs[rows_off + i * 512 .. rows_off + i * 512 + 512], states[fact_base + h_idx * 512 .. fact_base + h_idx * 512 + 512])
+}
+
+def cert_premises_from(states, fact_base, n_facts, certs, cert_off, rows_off, n_prem, i) {
+    if i >= n_prem then 1
+    else if s6.u32_le(certs, cert_off + 16 + i * 4) >= n_facts then 0
+    else if cert_premise_row(states, fact_base, certs, rows_off, i, s6.u32_le(certs, cert_off + 16 + i * 4)) == 0 then 0
+    else cert_premises_from(states, fact_base, n_facts, certs, cert_off, rows_off, n_prem, i + 1)
+}
+
+def cert_rows_pad(n_init) {
+    ((n_init * 4 + 15) / 16) * 16
+}
+
+def cert_sound95_body(states, fact_base, n_facts, certs, cn, cert_off, n_init, n_steps, rows_off, rows_sz, steps_off, steps_sz) {
+    if steps_off + steps_sz > cn then 0
+    else if cert_premises_from(states, fact_base, n_facts, certs, cert_off, rows_off, n_init - 1, 0) == 0 then 0
+    else if n_steps == 0 then
+        if s6.row_contradicts95_spec(certs[rows_off .. rows_off + rows_sz], n_init - 1) == 0 then 0
+        else rows_off + (n_init - 1) * 512
+    else if s6.verify_block95_from(certs[rows_off .. rows_off + rows_sz], certs[steps_off .. steps_off + steps_sz], n_init, n_steps, 0) == 0 then 0
+    else rows_off + (n_init - 1) * 512
+}
+
+def cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) {
+    if cert_off + 16 > cn then 0
+    else if s6.u32_le(certs, cert_off) < 1 || s6.u32_le(certs, cert_off) > 64 then 0
+    else if s6.u32_le(certs, cert_off + 4) > 256 then 0
+    else cert_sound95_body(
+        states, fact_base, n_facts, certs, cn, cert_off,
+        s6.u32_le(certs, cert_off), s6.u32_le(certs, cert_off + 4),
+        cert_off + 16 + cert_rows_pad(s6.u32_le(certs, cert_off)),
+        (s6.u32_le(certs, cert_off) + s6.u32_le(certs, cert_off + 4)) * 512,
+        cert_off + 16 + cert_rows_pad(s6.u32_le(certs, cert_off)) + (s6.u32_le(certs, cert_off) + s6.u32_le(certs, cert_off + 4)) * 512,
+        s6.u32_le(certs, cert_off + 4) * 32)
+}
+
+def oblig_goal_ok(certs, cn, goff, a_r, b_r, mode, bias_mag) {
+    if goff == 0 || goff + 512 > cn then 0
+    else row_lin95_ok(certs[goff .. goff + 512], a_r, b_r, mode, bias_mag)
+}
+
+def oblig95_ok(states, fact_base, n_facts, certs, cn, cert_off, a_r, b_r, mode, bias_mag) {
+    if cert_off > cn then 0
+    else oblig_goal_ok(certs, cn, cert_sound95(states, fact_base, n_facts, certs, cn, cert_off), a_r, b_r, mode, bias_mag)
+}
+
+def jcc_mode(cond, side) {
+    if cond == 0 then (if side == 0 then 22 else 9)
+    else if cond == 1 then (if side == 0 then 9 else 22)
+    else if cond == 2 then (if side == 0 then 6 else 25)
+    else if cond == 3 then (if side == 0 then 25 else 6)
+    else 9
+}
+
+def jcc_bias(cond, side) {
+    if cond == 0 then (if side == 0 then 1 else 0)
+    else if cond == 1 then (if side == 0 then 0 else 1)
+    else if cond == 2 then (if side == 0 then 0 else 1)
+    else if cond == 3 then (if side == 0 then 1 else 0)
+    else 0
+}
+
+def jcc_side_dead(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off, cond_side) {
+    if cond_side / 2 == 4 then 0
+    else if cert_off > cn then 0
+    else if cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) == 0 then 0
+    else if cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) + 512 > cn then 0
+    else row_lin95_ok(
+        certs[cert_sound95(states, fact_base, n_facts, certs, cn, cert_off)
+              .. cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) + 512],
+        states[flag_a_off .. flag_a_off + 512], states[flag_a_off + 512 .. flag_a_off + 1024],
+        jcc_mode(cond_side / 2, cond_side % 2), jcc_bias(cond_side / 2, cond_side % 2))
+}
+
+def jcc_side_live(states, sn, rows_off, n_facts, fact_base, fact_row, flag_a_off, cond, side, s_nf, s_fr) {
+    if cond == 4 && side == 1 then
+        if s_nf != n_facts || s_fr != fact_row then 0 else 1
+    else if cond == 4 && side == 0 then
+        if n_facts + 2 > 64 || s_nf != n_facts + 2 then 0
+        else if rows_off + (s_fr + n_facts + 2) * 512 > sn then 0
+        else if facts_eq95_from(states, fact_base, states, rows_off + s_fr * 512, n_facts, 0) == 0 then 0
+        else if row_lin95_ok(states[rows_off + (s_fr + n_facts) * 512 .. rows_off + (s_fr + n_facts) * 512 + 512], states[flag_a_off .. flag_a_off + 512], states[flag_a_off + 512 .. flag_a_off + 1024], 9, 0) == 0 then 0
+        else row_lin95_ok(states[rows_off + (s_fr + n_facts + 1) * 512 .. rows_off + (s_fr + n_facts + 1) * 512 + 512], states[flag_a_off .. flag_a_off + 512], states[flag_a_off + 512 .. flag_a_off + 1024], 6, 0)
+    else
+        if n_facts + 1 > 64 || s_nf != n_facts + 1 then 0
+        else if rows_off + (s_fr + n_facts + 1) * 512 > sn then 0
+        else if facts_eq95_from(states, fact_base, states, rows_off + s_fr * 512, n_facts, 0) == 0 then 0
+        else row_lin95_ok(states[rows_off + (s_fr + n_facts) * 512 .. rows_off + (s_fr + n_facts) * 512 + 512], states[flag_a_off .. flag_a_off + 512], states[flag_a_off + 512 .. flag_a_off + 1024], jcc_mode(cond, side), jcc_bias(cond, side))
+}
+
+def jcc_side_body(prog, states, sn, certs, cn, si, side, n_insns, n_states, rows_off, pc, n_facts, reg_row, flag_row, fact_row) {
+    if pc >= n_insns || n_facts > 64 then 0
+    else if rows_off + (fact_row + n_facts) * 512 > sn then 0
+    else if rows_off + (flag_row + 2) * 512 > sn then 0
+    else if s6.u32_le(prog, 32 + pc * 16 + 4) > 4 then 0
+    else if s6.u32_le(states, si * 64 + 24 + side * 4) == 4294967295 then
+        jcc_side_dead(
+            states, rows_off + fact_row * 512, n_facts, certs, cn,
+            s6.u32_le(states, si * 64 + 32 + side * 4), rows_off + flag_row * 512,
+            s6.u32_le(prog, 32 + pc * 16 + 4) * 2 + side)
+    else if s6.u32_le(states, si * 64 + 24 + side * 4) <= si
+         || s6.u32_le(states, si * 64 + 24 + side * 4) >= n_states then 0
+    else if s6.u32_le(states, s6.u32_le(states, si * 64 + 24 + side * 4) * 64)
+            != (if side == 0 then s6.u32_le(prog, 32 + pc * 16 + 12) else pc + 1) then 0
+    else if s6.u32_le(states, s6.u32_le(states, si * 64 + 24 + side * 4) * 64 + 8) != reg_row then 0
+    else jcc_side_live(
+        states, sn, rows_off, n_facts, rows_off + fact_row * 512, fact_row, rows_off + flag_row * 512,
+        s6.u32_le(prog, 32 + pc * 16 + 4), side,
+        s6.u32_le(states, s6.u32_le(states, si * 64 + 24 + side * 4) * 64 + 4),
+        s6.u32_le(states, s6.u32_le(states, si * 64 + 24 + side * 4) * 64 + 16))
+}
+
+def check_jcc_side_ok(prog, pn, states, sn, certs, cn, si, side) {
+    if pn < 32 || s6.u32_le(prog, 0) < 1 || s6.u32_le(prog, 0) > 256 || 32 + s6.u32_le(prog, 0) * 16 > pn then 0
+    else if s6.u32_le(prog, 12) < 1 || s6.u32_le(prog, 12) > 256 || si >= s6.u32_le(prog, 12) then 0
+    else if s6.u32_le(prog, 24) < s6.u32_le(prog, 12) * 64 || s6.u32_le(prog, 24) + 512 > sn then 0
+    else jcc_side_body(
+        prog, states, sn, certs, cn, si, side,
+        s6.u32_le(prog, 0), s6.u32_le(prog, 12), s6.u32_le(prog, 24),
+        s6.u32_le(states, si * 64), s6.u32_le(states, si * 64 + 4),
+        s6.u32_le(states, si * 64 + 8), s6.u32_le(states, si * 64 + 12),
+        s6.u32_le(states, si * 64 + 16))
+}
+
+def arith_op_row_ok(states, rows_off, out_off, a_off, b_off, op, imm) {
+    if op == 3 then row_lin95_ok(states[out_off .. out_off + 512], states[a_off .. a_off + 512], states[b_off .. b_off + 512], 5, 0)
+    else if op == 4 then row_lin95_ok(states[out_off .. out_off + 512], states[a_off .. a_off + 512], states[rows_off .. rows_off + 512], 1, imm)
+    else if op == 5 then row_lin95_ok(states[out_off .. out_off + 512], states[a_off .. a_off + 512], states[b_off .. b_off + 512], 9, 0)
+    else row_lin95_ok(states[out_off .. out_off + 512], states[a_off .. a_off + 512], states[rows_off .. rows_off + 512], 17, imm)
+}
+
+def mov_step_body(states, sn, rows_off, reg_base, s_rb, op, dst, src, imm) {
+    if s_rb + 4096 > sn then 0
+    else if regs_frame95_from(states, reg_base, s_rb, dst, 0) == 0 then 0
+    else if op == 1 then row_lin95_ok(states[s_rb + dst * 512 .. s_rb + dst * 512 + 512], states[rows_off .. rows_off + 512], states[rows_off .. rows_off + 512], 0, imm)
+    else row_eq95(states[s_rb + dst * 512 .. s_rb + dst * 512 + 512], states[reg_base + src * 512 .. reg_base + src * 512 + 512])
+}
+
+def mov_step_insn(states, sn, rows_off, reg_base, s_rb, op, dst, src, imm) {
+    if op != 1 && op != 2 then 0
+    else if dst >= 8 || src >= 8 || imm >= 2147483648 then 0
+    else mov_step_body(states, sn, rows_off, reg_base, s_rb, op, dst, src, imm)
+}
+
+def check_mov_hdr(prog, states, sn, si, n_insns, n_states, rows_off, pc, n_facts, reg_row, fact_row, succ0) {
+    if pc >= n_insns || pc + 1 >= n_insns || n_facts > 64 then 0
+    else if rows_off + (reg_row + 8) * 512 > sn then 0
+    else if succ0 <= si || succ0 >= n_states then 0
+    else if s6.u32_le(states, succ0 * 64) != pc + 1 then 0
+    else if s6.u32_le(states, succ0 * 64 + 4) != n_facts then 0
+    else if s6.u32_le(states, succ0 * 64 + 16) != fact_row then 0
+    else mov_step_insn(
+        states, sn, rows_off, rows_off + reg_row * 512,
+        rows_off + s6.u32_le(states, succ0 * 64 + 8) * 512,
+        s6.u32_le(prog, 32 + pc * 16), s6.u32_le(prog, 32 + pc * 16 + 4),
+        s6.u32_le(prog, 32 + pc * 16 + 8), s6.u32_le(prog, 32 + pc * 16 + 12))
+}
+
+def check_mov_ok(prog, pn, states, sn, si) {
+    if pn < 32 || s6.u32_le(prog, 12) < 1 || s6.u32_le(prog, 12) > 256 || si >= s6.u32_le(prog, 12) then 0
+    else if s6.u32_le(prog, 24) < s6.u32_le(prog, 12) * 64 || s6.u32_le(prog, 24) + 512 > sn then 0
+    else if s6.u32_le(prog, 0) < 1 || s6.u32_le(prog, 0) > 256 || 32 + s6.u32_le(prog, 0) * 16 > pn then 0
+    else check_mov_hdr(
+        prog, states, sn, si,
+        s6.u32_le(prog, 0), s6.u32_le(prog, 12), s6.u32_le(prog, 24),
+        s6.u32_le(states, si * 64), s6.u32_le(states, si * 64 + 4),
+        s6.u32_le(states, si * 64 + 8), s6.u32_le(states, si * 64 + 16),
+        s6.u32_le(states, si * 64 + 24))
+}
+
+def alu_row_and_frame_ok(states, sn, rows_off, reg_base, s_rb, op, dst, src, imm) {
+    if op < 3 || op > 6 || dst >= 8 || src >= 8 || imm >= 2147483648 then 0
+    else if s_rb + 4096 > sn then 0
+    else if regs_frame95_from(states, reg_base, s_rb, dst, 0) == 0 then 0
+    else arith_op_row_ok(states, rows_off, s_rb + dst * 512, reg_base + dst * 512, reg_base + src * 512, op, imm)
+}
+
+def alu_bounds_ok(states, fact_base, n_facts, certs, cn, cert0, cert1, out_off, rows_off) {
+    if oblig95_ok(states, fact_base, n_facts, certs, cn, cert0, states[out_off .. out_off + 512], states[rows_off .. rows_off + 512], 18, 1) == 0 then 0
+    else oblig95_ok(states, fact_base, n_facts, certs, cn, cert1, states[out_off .. out_off + 512], states[rows_off .. rows_off + 512], 17, 18446744073709551616)
+}
+
+def alu_step_body(states, sn, rows_off, fact_base, n_facts, reg_base, s_rb, op, dst, src, imm, certs, cn, cert0, cert1) {
+    if alu_row_and_frame_ok(states, sn, rows_off, reg_base, s_rb, op, dst, src, imm) == 0 then 0
+    else alu_bounds_ok(states, fact_base, n_facts, certs, cn, cert0, cert1, s_rb + dst * 512, rows_off)
+}
+
+def alu_step_exec(prog, states, sn, certs, cn, si, rows_off, n_facts, reg_row, fact_row, pc, succ0) {
+    if rows_off + (s6.u32_le(states, succ0 * 64 + 8) + 8) * 512 > sn then 0
+    else if s6.u32_le(prog, 32 + pc * 16 + 4) >= 8 then 0
+    else alu_step_body(
+        states, sn, rows_off, rows_off + fact_row * 512, n_facts, rows_off + reg_row * 512,
+        rows_off + s6.u32_le(states, succ0 * 64 + 8) * 512,
+        s6.u32_le(prog, 32 + pc * 16), s6.u32_le(prog, 32 + pc * 16 + 4),
+        s6.u32_le(prog, 32 + pc * 16 + 8), s6.u32_le(prog, 32 + pc * 16 + 12),
+        certs, cn, s6.u32_le(states, si * 64 + 32), s6.u32_le(states, si * 64 + 36))
+}
+
+def check_alu_hdr(prog, states, sn, certs, cn, si, n_insns, n_states, rows_off, pc, n_facts, reg_row, fact_row, succ0) {
+    if pc >= n_insns || pc + 1 >= n_insns || n_facts > 64 then 0
+    else if rows_off + (reg_row + 8) * 512 > sn then 0
+    else if rows_off + (fact_row + n_facts) * 512 > sn then 0
+    else if succ0 <= si || succ0 >= n_states then 0
+    else if s6.u32_le(states, succ0 * 64) != pc + 1 then 0
+    else if s6.u32_le(states, succ0 * 64 + 4) != n_facts then 0
+    else if s6.u32_le(states, succ0 * 64 + 16) != fact_row then 0
+    else alu_step_exec(prog, states, sn, certs, cn, si, rows_off, n_facts, reg_row, fact_row, pc, succ0)
+}
+
+def check_alu_ok(prog, pn, states, sn, certs, cn, si) {
+    if pn < 32 || s6.u32_le(prog, 12) < 1 || s6.u32_le(prog, 12) > 256 || si >= s6.u32_le(prog, 12) then 0
+    else if s6.u32_le(prog, 24) < s6.u32_le(prog, 12) * 64 || s6.u32_le(prog, 24) + 512 > sn then 0
+    else if s6.u32_le(prog, 0) < 1 || s6.u32_le(prog, 0) > 256 || 32 + s6.u32_le(prog, 0) * 16 > pn then 0
+    else check_alu_hdr(
+        prog, states, sn, certs, cn, si,
+        s6.u32_le(prog, 0), s6.u32_le(prog, 12), s6.u32_le(prog, 24),
+        s6.u32_le(states, si * 64), s6.u32_le(states, si * 64 + 4),
+        s6.u32_le(states, si * 64 + 8), s6.u32_le(states, si * 64 + 16),
+        s6.u32_le(states, si * 64 + 24))
+}
+
+def cmp_step_insn(states, sn, rows_off, reg_base, f_off, op, dst, src, imm) {
+    if op != 8 && op != 9 then 0
+    else if dst >= 8 || src >= 8 || imm >= 2147483648 then 0
+    else if f_off + 1024 > sn then 0
+    else if row_eq95(states[f_off .. f_off + 512], states[reg_base + dst * 512 .. reg_base + dst * 512 + 512]) == 0 then 0
+    else if op == 8 then row_eq95(states[f_off + 512 .. f_off + 1024], states[reg_base + src * 512 .. reg_base + src * 512 + 512])
+    else row_lin95_ok(states[f_off + 512 .. f_off + 1024], states[rows_off .. rows_off + 512], states[rows_off .. rows_off + 512], 0, imm)
+}
+
+def ret_step_body(prog, want_off, states, fact_base, n_facts, r0_off, certs, cn, cert0, cert1) {
+    if oblig95_ok(states, fact_base, n_facts, certs, cn, cert0, states[r0_off .. r0_off + 512], prog[want_off .. want_off + 512], 22, 1) == 0 then 0
+    else oblig95_ok(states, fact_base, n_facts, certs, cn, cert1, states[r0_off .. r0_off + 512], prog[want_off .. want_off + 512], 25, 1)
+}
+
+def cmp_step_hdr(prog, states, sn, si, n_insns, n_states, rows_off, pc, n_facts, reg_row, fact_row, succ0) {
+    if pc >= n_insns || pc + 1 >= n_insns || n_facts > 64 then 0
+    else if rows_off + (reg_row + 8) * 512 > sn then 0
+    else if succ0 <= si || succ0 >= n_states then 0
+    else if s6.u32_le(states, succ0 * 64) != pc + 1 then 0
+    else if s6.u32_le(states, succ0 * 64 + 4) != n_facts then 0
+    else if s6.u32_le(states, succ0 * 64 + 8) != reg_row then 0
+    else if s6.u32_le(states, succ0 * 64 + 16) != fact_row then 0
+    else if s6.u32_le(states, succ0 * 64 + 20) != 1 then 0
+    else cmp_step_insn(
+        states, sn, rows_off, rows_off + reg_row * 512,
+        rows_off + s6.u32_le(states, succ0 * 64 + 12) * 512,
+        s6.u32_le(prog, 32 + pc * 16), s6.u32_le(prog, 32 + pc * 16 + 4),
+        s6.u32_le(prog, 32 + pc * 16 + 8), s6.u32_le(prog, 32 + pc * 16 + 12))
+}
+
+def check_cmp_ok(prog, pn, states, sn, si) {
+    if pn < 32 || s6.u32_le(prog, 12) < 1 || s6.u32_le(prog, 12) > 256 || si >= s6.u32_le(prog, 12) then 0
+    else if s6.u32_le(prog, 24) < s6.u32_le(prog, 12) * 64 || s6.u32_le(prog, 24) + 512 > sn then 0
+    else if s6.u32_le(prog, 0) < 1 || s6.u32_le(prog, 0) > 256 || 32 + s6.u32_le(prog, 0) * 16 > pn then 0
+    else cmp_step_hdr(
+        prog, states, sn, si,
+        s6.u32_le(prog, 0), s6.u32_le(prog, 12), s6.u32_le(prog, 24),
+        s6.u32_le(states, si * 64), s6.u32_le(states, si * 64 + 4),
+        s6.u32_le(states, si * 64 + 8), s6.u32_le(states, si * 64 + 16),
+        s6.u32_le(states, si * 64 + 24))
+}
+
+def jmp_step_hdr(prog, states, si, n_insns, n_states, pc, n_facts, reg_row, fact_row, succ0) {
+    if pc >= n_insns || s6.u32_le(prog, 32 + pc * 16) != 11 then 0
+    else if s6.u32_le(prog, 32 + pc * 16 + 12) >= n_insns then 0
+    else if succ0 <= si || succ0 >= n_states then 0
+    else if s6.u32_le(states, succ0 * 64) != s6.u32_le(prog, 32 + pc * 16 + 12) then 0
+    else if s6.u32_le(states, succ0 * 64 + 4) != n_facts then 0
+    else if s6.u32_le(states, succ0 * 64 + 8) != reg_row then 0
+    else if s6.u32_le(states, succ0 * 64 + 16) != fact_row then 0
+    else 1
+}
+
+def check_jmp_ok(prog, pn, states, sn, si) {
+    if pn < 32 || s6.u32_le(prog, 12) < 1 || s6.u32_le(prog, 12) > 256 || si >= s6.u32_le(prog, 12) then 0
+    else if s6.u32_le(prog, 24) < s6.u32_le(prog, 12) * 64 || s6.u32_le(prog, 24) + 512 > sn then 0
+    else if s6.u32_le(prog, 0) < 1 || s6.u32_le(prog, 0) > 256 || 32 + s6.u32_le(prog, 0) * 16 > pn then 0
+    else jmp_step_hdr(
+        prog, states, si, s6.u32_le(prog, 0), s6.u32_le(prog, 12),
+        s6.u32_le(states, si * 64), s6.u32_le(states, si * 64 + 4),
+        s6.u32_le(states, si * 64 + 8), s6.u32_le(states, si * 64 + 16),
+        s6.u32_le(states, si * 64 + 24))
+}
+
+def ret_step_hdr(prog, pn, states, sn, certs, cn, si, n_insns, want_off, rows_off, pc, n_facts, reg_row, fact_row) {
+    if n_insns < 1 || n_insns > 256 || 32 + n_insns * 16 > pn then 0
+    else if want_off + 512 > pn || pc >= n_insns || n_facts > 64 then 0
+    else if rows_off + (reg_row + 8) * 512 > sn then 0
+    else if rows_off + (fact_row + n_facts) * 512 > sn then 0
+    else if s6.u32_le(prog, 32 + pc * 16) != 12 then 0
+    else if oblig95_ok(states[if n_facts == 0 then 0 else rows_off + fact_row * 512 .. (if n_facts == 0 then 0 else rows_off + fact_row * 512) + n_facts * 512], 0, n_facts, certs, cn, s6.u32_le(states, si * 64 + 32), states[rows_off + reg_row * 512 .. rows_off + reg_row * 512 + 512], prog[want_off .. want_off + 512], 22, 1) == 0 then 0
+    else oblig95_ok(states[if n_facts == 0 then 0 else rows_off + fact_row * 512 .. (if n_facts == 0 then 0 else rows_off + fact_row * 512) + n_facts * 512], 0, n_facts, certs, cn, s6.u32_le(states, si * 64 + 36), states[rows_off + reg_row * 512 .. rows_off + reg_row * 512 + 512], prog[want_off .. want_off + 512], 25, 1)
+}
+
+def check_ret_ok(prog, pn, states, sn, certs, cn, si) {
+    if pn < 32 || s6.u32_le(prog, 12) < 1 || s6.u32_le(prog, 12) > 256 || si >= s6.u32_le(prog, 12) then 0
+    else if s6.u32_le(prog, 24) < s6.u32_le(prog, 12) * 64 || s6.u32_le(prog, 24) + 512 > sn then 0
+    else ret_step_hdr(
+        prog, pn, states, sn, certs, cn, si,
+        s6.u32_le(prog, 0), s6.u32_le(prog, 16), s6.u32_le(prog, 24),
+        s6.u32_le(states, si * 64), s6.u32_le(states, si * 64 + 4),
+        s6.u32_le(states, si * 64 + 8), s6.u32_le(states, si * 64 + 16))
+}
+
+def check_state95_hdr(prog, pn, states, sn, certs, cn, si, n_insns, n_states, want_off, rows_off, pc, n_facts) {
+    if n_insns < 1 || n_insns > 256 || 32 + n_insns * 16 > pn then 0
+    else if want_off + 512 > pn then 0
+    else if pc >= n_insns || n_facts > 64 then 0
+    else if rows_off + (s6.u32_le(states, si * 64 + 8) + 8) * 512 > sn then 0
+    else if rows_off + (s6.u32_le(states, si * 64 + 16) + n_facts) * 512 > sn then 0
+    else if s6.u32_le(prog, 32 + pc * 16) == 1 || s6.u32_le(prog, 32 + pc * 16) == 2 then
+        check_mov_ok(prog, pn, states, sn, si)
+    else if s6.u32_le(prog, 32 + pc * 16) >= 3 && s6.u32_le(prog, 32 + pc * 16) <= 6 then
+        check_alu_ok(prog, pn, states, sn, certs, cn, si)
+    else if s6.u32_le(prog, 32 + pc * 16) == 8 || s6.u32_le(prog, 32 + pc * 16) == 9 then
+        check_cmp_ok(prog, pn, states, sn, si)
+    else if s6.u32_le(prog, 32 + pc * 16) == 10 then
+        if s6.u32_le(states, si * 64 + 20) != 1 then 0
+        else if s6.u32_le(prog, 32 + pc * 16 + 4) > 4 then 0
+        else if s6.u32_le(prog, 32 + pc * 16 + 12) >= n_insns || pc + 1 >= n_insns then 0
+        else if rows_off + (s6.u32_le(states, si * 64 + 12) + 2) * 512 > sn then 0
+        else if check_jcc_side_ok(prog, pn, states, sn, certs, cn, si, 0) == 0 then 0
+        else check_jcc_side_ok(prog, pn, states, sn, certs, cn, si, 1)
+    else if s6.u32_le(prog, 32 + pc * 16) == 11 then
+        check_jmp_ok(prog, pn, states, sn, si)
+    else if s6.u32_le(prog, 32 + pc * 16) == 12 then
+        check_ret_ok(prog, pn, states, sn, certs, cn, si)
+    else 0
+}
+
+def check_state95_ok(prog, pn, states, sn, certs, cn, si) {
+    if pn < 32 then 0
+    else if s6.u32_le(prog, 12) < 1 || s6.u32_le(prog, 12) > 256 || si >= s6.u32_le(prog, 12) then 0
+    else if s6.u32_le(prog, 24) < s6.u32_le(prog, 12) * 64 || s6.u32_le(prog, 24) + 512 > sn then 0
+    else check_state95_hdr(
+        prog, pn, states, sn, certs, cn, si,
+        s6.u32_le(prog, 0), s6.u32_le(prog, 12), s6.u32_le(prog, 16), s6.u32_le(prog, 24),
+        s6.u32_le(states, si * 64), s6.u32_le(states, si * 64 + 4))
+}
+
+def check_states_from(prog, pn, states, sn, certs, cn, n_states, si) {
+    if si >= n_states then 1
+    else if check_state95_ok(prog, pn, states, sn, certs, cn, si) == 0 then 0
+    else check_states_from(prog, pn, states, sn, certs, cn, n_states, si + 1)
+}
+
+def verify_sym_prog95_spec(prog, pn, states, sn, certs, cn) {
+    if pn < 32 then 0
+    else if s6.u32_le(prog, 0) < 1 || s6.u32_le(prog, 0) > 256 then 0
+    else if s6.u32_le(prog, 4) < 1 || s6.u32_le(prog, 4) > 8 then 0
+    else if s6.u32_le(prog, 8) > 64 then 0
+    else if s6.u32_le(prog, 12) < 1 || s6.u32_le(prog, 12) > 256 then 0
+    else if 32 + s6.u32_le(prog, 0) * 16 > pn then 0
+    else if s6.u32_le(prog, 16) + 512 > pn then 0
+    else if s6.u32_le(prog, 20) + s6.u32_le(prog, 8) * 512 > pn then 0
+    else if s6.u32_le(prog, 24) < s6.u32_le(prog, 12) * 64 || s6.u32_le(prog, 24) + 512 > sn then 0
+    else if s6.u32_le(states, 0) != 0 || s6.u32_le(states, 4) != s6.u32_le(prog, 8) then 0
+    else if s6.u32_le(prog, 24) + (s6.u32_le(states, 8) + 8) * 512 > sn then 0
+    else if s6.u32_le(prog, 24) + (s6.u32_le(states, 16) + s6.u32_le(prog, 8)) * 512 > sn then 0
+    else if entry_regs_from(states, s6.u32_le(prog, 24) + s6.u32_le(states, 8) * 512, s6.u32_le(prog, 4), 0) == 0 then 0
+    else if facts_eq95_from(states, s6.u32_le(prog, 24) + s6.u32_le(states, 16) * 512, prog, s6.u32_le(prog, 20), s6.u32_le(prog, 8), 0) == 0 then 0
+    else check_states_from(prog, pn, states, sn, certs, cn, s6.u32_le(prog, 12), 0)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Exact 95-bit signed lane checks (clean tail-call pipeline, zero `join`s!)
+// ---------------------------------------------------------------------------
+fn v_lane_fin95(
+    out_r: rsz bytes, rsz: number, k: number,
+    p_lo: number, p_hi: number, n_lo: number, n_hi: number
+) -> u64
+    requires rsz == 512, k < 32, p_hi < 6442450944, n_hi < 6442450944
+    returns lane_fin95_ok(
+        out_r, k,
+        p_lo + 18446744073709551616 * p_hi,
+        n_lo + 18446744073709551616 * n_hi) below 2
+    trace depends on out_r, rsz, k, p_lo, p_hi, n_lo, n_hi
+{
+    let one: u64 := 1
+    let half32: u64 := one << 31
+    let off: u64 := k << 4
+    let o_lo: u64 := out_r.u64(off)
+    let o_hi: u64 := out_r.u32(off + 8)
+    let o_sg: u64 := out_r.u32(off + 12)
+    if o_hi >= half32 { return 0 }
+    if o_sg > 1 { return 0 }
+    var fp_lo: u64 := p_lo
+    var fp_hi: u64 := p_hi
+    var fn_lo: u64 := n_lo
+    var fn_hi: u64 := n_hi
+    if o_sg == 1 {
+        let s1: u64 := fp_lo +% o_lo
+        if s1 < fp_lo { fp_hi := fp_hi + 1 }
+        fp_lo := s1
+        fp_hi := fp_hi + o_hi
+    } else {
+        let s2: u64 := fn_lo +% o_lo
+        if s2 < fn_lo { fn_hi := fn_hi + 1 }
+        fn_lo := s2
+        fn_hi := fn_hi + o_hi
+    }
+    if fp_hi < fn_hi { return 0 }
+    if fp_hi > fn_hi { return 0 }
+    if fp_lo < fn_lo { return 0 }
+    if fp_lo > fn_lo { return 0 }
+    return 1
+}
+
+fn v_lane_b95(
+    out_r: rsz bytes, b_r: rsz bytes, rsz: number, sb: number, k: number,
+    p_lo: number, p_hi: number, n_lo: number, n_hi: number
+) -> u64
+    requires rsz == 512, sb < 4, k < 32, p_hi < 4294967296, n_hi < 4294967296
+    returns lane_b95_ok(
+        out_r, b_r, sb, k,
+        p_lo + 18446744073709551616 * p_hi,
+        n_lo + 18446744073709551616 * n_hi) below 2
+    trace depends on out_r, b_r, rsz, sb, k, p_lo, p_hi, n_lo, n_hi
+{
+    let one: u64 := 1
+    let half32: u64 := one << 31
+    let off: u64 := k << 4
+    let b_lo: u64 := b_r.u64(off)
+    let b_hi: u64 := b_r.u32(off + 8)
+    let b_sg: u64 := b_r.u32(off + 12)
+    if b_hi >= half32 { return 0 }
+    if b_sg > 1 { return 0 }
+    if sb == 1 {
+        if b_sg == 0 {
+            let s1: u64 := p_lo +% b_lo
+            var np_hi: u64 := p_hi + b_hi
+            if s1 < p_lo { np_hi := np_hi + 1 }
+            return v_lane_fin95(out_r, 512, k, s1, np_hi, n_lo, n_hi)
+        }
+        let s2: u64 := n_lo +% b_lo
+        var nn_hi: u64 := n_hi + b_hi
+        if s2 < n_lo { nn_hi := nn_hi + 1 }
+        return v_lane_fin95(out_r, 512, k, p_lo, p_hi, s2, nn_hi)
+    }
+    if sb == 2 {
+        if b_sg == 1 {
+            let s3: u64 := p_lo +% b_lo
+            var np2_hi: u64 := p_hi + b_hi
+            if s3 < p_lo { np2_hi := np2_hi + 1 }
+            return v_lane_fin95(out_r, 512, k, s3, np2_hi, n_lo, n_hi)
+        }
+        let s4: u64 := n_lo +% b_lo
+        var nn2_hi: u64 := n_hi + b_hi
+        if s4 < n_lo { nn2_hi := nn2_hi + 1 }
+        return v_lane_fin95(out_r, 512, k, p_lo, p_hi, s4, nn2_hi)
+    }
+    return v_lane_fin95(out_r, 512, k, p_lo, p_hi, n_lo, n_hi)
+}
+
+fn v_lane0_lin95(
+    out_r: rsz bytes, a_r: rsz bytes, b_r: rsz bytes, rsz: number,
+    mode: number, bias_lo: number, bias_hi: number
+) -> u64
+    requires rsz == 512, mode < 32, bias_hi < 2147483648
+    returns lane0_lin95_ok(out_r, a_r, b_r, mode, bias_lo + 18446744073709551616 * bias_hi) below 2
+    trace depends on out_r, a_r, b_r, rsz, mode, bias_lo, bias_hi
+{
+    let one: u64 := 1
+    let half32: u64 := one << 31
+    let a_lo: u64 := a_r.u64(0)
+    let a_hi: u64 := a_r.u32(8)
+    let a_sg: u64 := a_r.u32(12)
+    if a_hi >= half32 { return 0 }
+    if a_sg > 1 { return 0 }
+    let sa: u64 := mode & 3
+    let sb: u64 := (mode >> 2) & 3
+    let bsg: u64 := (mode >> 4) & 1
+    stack(x86_64) var s_sb: u64 := sb
+    stack(x86_64) var s_bsg: u64 := bsg
+    var p_lo: u64 := 0
+    var p_hi: u64 := 0
+    var n_lo: u64 := 0
+    var n_hi: u64 := 0
+    if sa == 1 {
+        if a_sg == 0 { p_lo := a_lo; p_hi := a_hi }
+        else { n_lo := a_lo; n_hi := a_hi }
+    } else if sa == 2 {
+        if a_sg == 1 { p_lo := a_lo; p_hi := a_hi }
+        else { n_lo := a_lo; n_hi := a_hi }
+    }
+    if s_bsg == 0 {
+        let s1: u64 := p_lo +% bias_lo
+        if s1 < p_lo { p_hi := p_hi + 1 }
+        p_lo := s1
+        p_hi := p_hi + bias_hi
+    } else {
+        let s2: u64 := n_lo +% bias_lo
+        if s2 < n_lo { n_hi := n_hi + 1 }
+        n_lo := s2
+        n_hi := n_hi + bias_hi
+    }
+    return v_lane_b95(out_r, b_r, 512, s_sb, 0, p_lo, p_hi, n_lo, n_hi)
+}
+
+fn v_lane_lin95(
+    out_r: rsz bytes, a_r: rsz bytes, b_r: rsz bytes, rsz: number,
+    mode: number, k: number
+) -> u64
+    requires rsz == 512, mode < 32, k < 32
+    returns lane_lin95_ok(out_r, a_r, b_r, mode, k) below 2
+    trace depends on out_r, a_r, b_r, rsz, mode, k
+{
+    let one: u64 := 1
+    let half32: u64 := one << 31
+    let off: u64 := k << 4
+    let a_lo: u64 := a_r.u64(off)
+    let a_hi: u64 := a_r.u32(off + 8)
+    let a_sg: u64 := a_r.u32(off + 12)
+    if a_hi >= half32 { return 0 }
+    if a_sg > 1 { return 0 }
+    let sa: u64 := mode & 3
+    let sb: u64 := (mode >> 2) & 3
+    if sa == 1 {
+        if a_sg == 0 { return v_lane_b95(out_r, b_r, 512, sb, k, a_lo, a_hi, 0, 0) }
+        return v_lane_b95(out_r, b_r, 512, sb, k, 0, 0, a_lo, a_hi)
+    }
+    if sa == 2 {
+        if a_sg == 1 { return v_lane_b95(out_r, b_r, 512, sb, k, a_lo, a_hi, 0, 0) }
+        return v_lane_b95(out_r, b_r, 512, sb, k, 0, 0, a_lo, a_hi)
+    }
+    return v_lane_b95(out_r, b_r, 512, sb, k, 0, 0, 0, 0)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Full 32-lane row linear check (`out == sa*a + sb*b + bias`, 7 params!)
+// ---------------------------------------------------------------------------
+fn v_row_lin95(
+    out_r: rsz bytes, a_r: rsz bytes, b_r: rsz bytes, rsz: number,
+    mode: number, bias_lo: number, bias_hi: number
+) -> u64
+    requires rsz == 512, mode < 32, bias_hi < 2147483648
+    returns row_lin95_ok(out_r, a_r, b_r, mode, bias_lo + 18446744073709551616 * bias_hi) below 2
+    trace depends on out_r, a_r, b_r, rsz, mode, bias_lo, bias_hi
+{
+    let ok0: u64 := v_lane0_lin95(out_r, a_r, b_r, 512, mode, bias_lo, bias_hi)
+    if ok0 == 0 { return 0 }
+    var k: u64 := 1
+    while k < 32
+        maintains 1 <= k, k <= 32
+        maintains row_lin95_tail(out_r, a_r, b_r, mode, k) == row_lin95_tail(out_r, a_r, b_r, mode, 1)
+        decreases 32 - k
+    {
+        let ok: u64 := v_lane_lin95(out_r, a_r, b_r, 512, mode, k)
+        if ok == 0 { return 0 }
+        k += 1
+    }
+    return 1
+}
+
+// ---------------------------------------------------------------------------
+// 3. Row equality, register frame, facts prefix, and entry unit registers
+// ---------------------------------------------------------------------------
+fn v_row_eq95(r1: rsz bytes, r2: rsz bytes, rsz: number) -> u64
+    requires rsz == 512
+    returns row_eq95(r1, r2) below 2
+    trace depends on r1, r2, rsz
+{
+    return v_row_lin95(r1, r2, r2, 512, 1, 0, 0)
+}
+
+fn v_regs_frame95(
+    states: sn bytes, sn: number,
+    base_a: number, base_b: number, skip_r: number
+) -> u64
+    requires sn <= 16777216, base_a + 4096 <= sn, base_b + 4096 <= sn, skip_r <= 8
+    returns regs_frame95_from(states, base_a, base_b, skip_r, 0) below 2
+    trace depends on states, sn, base_a, base_b, skip_r
+{
+    var r: u64 := 0
+    while r < 8
+        maintains r <= 8
+        maintains regs_frame95_from(states, base_a, base_b, skip_r, r)
+                  == regs_frame95_from(states, base_a, base_b, skip_r, 0)
+        decreases 8 - r
+    {
+        if r != skip_r {
+            let off: u64 := r << 9
+            let ok: u64 := v_row_eq95(states + base_a + off, states + base_b + off, 512)
+            if ok == 0 { return 0 }
+        }
+        r += 1
+    }
+    return 1
+}
+
+fn v_facts_eq95(
+    buf_a: na bytes, na: number, base_a: number,
+    buf_b: nb bytes, nb: number, base_b: number, n_facts: number
+) -> u64
+    requires na <= 16777216, nb <= 16777216, n_facts <= 64
+    requires base_a + n_facts * 512 <= na, base_b + n_facts * 512 <= nb
+    returns facts_eq95_from(buf_a, base_a, buf_b, base_b, n_facts, 0) below 2
+    trace depends on buf_a, na, base_a, buf_b, nb, base_b, n_facts
+{
+    var i: u64 := 0
+    while i < n_facts
+        maintains i <= n_facts
+        maintains facts_eq95_from(buf_a, base_a, buf_b, base_b, n_facts, i)
+                  == facts_eq95_from(buf_a, base_a, buf_b, base_b, n_facts, 0)
+        decreases n_facts - i
+    {
+        let off: u64 := i << 9
+        let ok: u64 := v_row_eq95(buf_a + base_a + off, buf_b + base_b + off, 512)
+        if ok == 0 { return 0 }
+        i += 1
+    }
+    return 1
+}
+
+fn v_unit_var_row95(row: rsz bytes, rsz: number, var_lane: number) -> u64
+    requires rsz == 512, var_lane < 32
+    returns unit_var_row_from(row, var_lane, 0) below 2
+    trace depends on row, rsz, var_lane
+{
+    var k: u64 := 0
+    while k < 32
+        maintains k <= 32
+        maintains unit_var_row_from(row, var_lane, k) == unit_var_row_from(row, var_lane, 0)
+        decreases 32 - k
+    {
+        let off: u64 := k << 4
+        if k == var_lane {
+            if row.u64(off) != 1 { return 0 }
+            if row.u32(off + 8) != 0 { return 0 }
+            if row.u32(off + 12) != 0 { return 0 }
+        } else {
+            if row.u64(off) != 0 { return 0 }
+            if row.u32(off + 8) != 0 { return 0 }
+            if row.u32(off + 12) != 0 { return 0 }
+        }
+        k += 1
+    }
+    return 1
+}
+
+fn v_entry_regs95(states: sn bytes, sn: number, reg_base: number, n_args: number) -> u64
+    requires sn <= 16777216, n_args >= 1, n_args <= 8, reg_base + 4096 <= sn
+    returns entry_regs_from(states, reg_base, n_args, 0) below 2
+    trace depends on states, sn, reg_base, n_args
+{
+    var k: u64 := 0
+    while k < n_args
+        maintains k <= n_args
+        maintains entry_regs_from(states, reg_base, n_args, k) == entry_regs_from(states, reg_base, n_args, 0)
+        decreases n_args - k
+    {
+        let ok: u64 := v_unit_var_row95(states + reg_base + (k << 9), 512, k + 1)
+        if ok == 0 { return 0 }
+        k += 1
+    }
+    return 1
+}
+
+// ---------------------------------------------------------------------------
+// 4. Stage-6 certificate premise binding + exact 95-bit Farkas/Gomory discharge
+// ---------------------------------------------------------------------------
+fn v_cert_premises95(
+    states: sn bytes, sn: number, fact_base: number, n_facts: number,
+    certs: cn bytes, cn: number, cert_off: number, rows_off: number, n_prem: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, n_facts <= 64, n_prem <= 64
+    requires fact_base + n_facts * 512 <= sn
+    requires cert_off + 16 + n_prem * 4 <= cn, rows_off + n_prem * 512 <= cn
+    returns cert_premises_from(states, fact_base, n_facts, certs, cert_off, rows_off, n_prem, 0) below 2
+    trace depends on states, sn, fact_base, n_facts, certs, cn, cert_off, rows_off, n_prem
+{
+    stack(x86_64) var s_fact_base: u64 := fact_base
+    stack(x86_64) var s_cert_off: u64 := cert_off
+    stack(x86_64) var s_rows_off: u64 := rows_off
+    var i: u64 := 0
+    while i < n_prem
+        maintains i <= n_prem
+        maintains cert_premises_from(states, fact_base, n_facts, certs, cert_off, rows_off, n_prem, i)
+                  == cert_premises_from(states, fact_base, n_facts, certs, cert_off, rows_off, n_prem, 0)
+        decreases n_prem - i
+    {
+        let h_idx: u64 := certs.u32(s_cert_off + 16 + (i << 2))
+        if h_idx >= n_facts { return 0 }
+        let ok: u64 := v_row_eq95(
+            certs + s_rows_off + (i << 9),
+            states + s_fact_base + (h_idx << 9), 512)
+        if ok == 0 { return 0 }
+        i += 1
+    }
+    return 1
+}
+
+fn v_cert_sound95(
+    states: sn bytes, sn: number, fact_base: number, n_facts: number,
+    certs: cn bytes, cn: number, cert_off: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, n_facts <= 64
+    requires fact_base + n_facts * 512 <= sn, cert_off <= cn
+    returns cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) below 16777217
+    trace depends on states, sn, fact_base, n_facts, certs, cn, cert_off
+{
+    if cert_off + 16 > cn { return 0 }
+    let n_init: u64 := certs.u32(cert_off)
+    let n_steps: u64 := certs.u32(cert_off + 4)
+    if n_init < 1 { return 0 }
+    if n_init > 64 { return 0 }
+    if n_steps > 256 { return 0 }
+    stack var s_n_init: u64 := n_init
+    stack var s_n_steps: u64 := n_steps
+    let pad: u64 := (((n_init << 2) + 15) >> 4) << 4
+    let rows_off: u64 := cert_off + 16 + pad
+    stack var s_rows_off: u64 := rows_off
+    let rows_sz: u64 := (n_init + n_steps) << 9
+    stack var s_rows_sz: u64 := rows_sz
+    let steps_off: u64 := rows_off + rows_sz
+    stack var s_steps_off: u64 := steps_off
+    let steps_sz: u64 := n_steps << 5
+    stack var s_steps_sz: u64 := steps_sz
+    if steps_off + steps_sz > cn { return 0 }
+    let pok: u64 := v_cert_premises95(states, sn, fact_base, n_facts, certs, cn, cert_off, s_rows_off, s_n_init - 1)
+    if pok == 0 { return 0 }
+    let ni: u64 := s_n_init
+    let ns: u64 := s_n_steps
+    let ro: u64 := s_rows_off
+    let rsz: u64 := s_rows_sz
+    if ns == 0 {
+        let cok: u64 := s6.v_row_contradicts95(certs + ro, rsz, ni - 1)
+        if cok == 0 { return 0 }
+        return ro + ((ni - 1) << 9)
+    }
+    let bok: u64 := s6.v_verify_block95(certs + ro, rsz, certs + s_steps_off, s_steps_sz, ni, ns)
+    if bok == 0 { return 0 }
+    return ro + ((ni - 1) << 9)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Conditional branch side verifier (`side == 0`: taken; `side == 1`: fall)
+// ---------------------------------------------------------------------------
+fn v_jcc_mode95(cond: number, side: number) -> u64
+    requires cond <= 4, side <= 1
+    returns jcc_mode(cond, side) below 32
+    trace depends on cond, side
+{
+    if cond == 0 { if side == 0 { return 22 } return 9 }
+    if cond == 1 { if side == 0 { return 9 } return 22 }
+    if cond == 2 { if side == 0 { return 6 } return 25 }
+    if cond == 3 { if side == 0 { return 25 } return 6 }
+    return 9
+}
+
+fn v_jcc_bias95(cond: number, side: number) -> u64
+    requires cond <= 4, side <= 1
+    returns jcc_bias(cond, side) below 2
+    trace depends on cond, side
+{
+    if cond == 0 { if side == 0 { return 1 } return 0 }
+    if cond == 1 { if side == 0 { return 0 } return 1 }
+    if cond == 2 { if side == 0 { return 0 } return 1 }
+    if cond == 3 { if side == 0 { return 1 } return 0 }
+    return 0
+}
+
+fn v_jcc_dead95(
+    states: sn bytes, sn: number, fact_base: number, n_facts: number,
+    certs: cn bytes, cn: number, cert_off: number, flag_a_off: number, cond_side: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, n_facts <= 64, fact_base + n_facts * 512 <= sn, flag_a_off + 1024 <= sn, cond_side < 10
+    returns jcc_side_dead(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off, cond_side) below 2
+    trace depends on states, sn, fact_base, n_facts, certs, cn, cert_off, flag_a_off, cond_side
+{
+    let cond: u64 := cond_side >> 1
+    let side: u64 := cond_side & 1
+    if cond == 4 { return 0 }
+    if cert_off > cn { return 0 }
+    stack(x86_64) var s_cn: u64 := cn
+    stack(x86_64) var s_fa: u64 := flag_a_off
+    stack(x86_64) var s_cond: u64 := cond
+    stack(x86_64) var s_side: u64 := side
+    let goff: u64 := v_cert_sound95(states, sn, fact_base, n_facts, certs, cn, cert_off)
+    if goff == 0 { return 0 }
+    if goff + 512 > s_cn { return 0 }
+    stack(x86_64) var s_goff: u64 := goff
+    let gmode: u64 := v_jcc_mode95(s_cond, s_side)
+    stack(x86_64) var s_gm: u64 := gmode
+    let gbias: u64 := v_jcc_bias95(s_cond, s_side)
+    let fa: u64 := s_fa
+    return v_row_lin95(certs + s_goff, states + fa, states + fa + 512, 512, s_gm, gbias, 0)
+}
+
+fn v_jcc_live95(
+    states: sn bytes, sn: number, rows_off: number, n_facts: number,
+    fact_row: number, flag_a_off: number, cond: number, side: number, succ: number
+) -> u64
+    requires sn <= 16777216, n_facts <= 64, rows_off + 512 <= sn, rows_off + (fact_row + n_facts) * 512 <= sn, flag_a_off + 1024 <= sn, cond <= 4, side <= 1, succ < 256, succ * 64 + 64 <= sn
+    returns jcc_side_live(states, sn, rows_off, n_facts, rows_off + fact_row * 512, fact_row, flag_a_off, cond, side, s6.u32_le(states, succ * 64 + 4), s6.u32_le(states, succ * 64 + 16)) below 2
+    trace depends on states, sn, rows_off, n_facts, fact_row, flag_a_off, cond, side, succ
+{
+    let s_sh: u64 := succ << 6
+    let s_nf: u64 := states.u32(s_sh + 4)
+    let s_fr: u64 := states.u32(s_sh + 16)
+    let fact_base: u64 := rows_off + (fact_row << 9)
+    if cond == 4 {
+        if side == 1 {
+            if s_nf != n_facts { return 0 }
+            if s_fr != fact_row { return 0 }
+            return 1
+        }
+        if n_facts + 2 > 64 { return 0 }
+        if s_nf != n_facts + 2 { return 0 }
+        let s_fb: u64 := rows_off + (s_fr << 9)
+        if s_fb + ((n_facts + 2) << 9) > sn { return 0 }
+        stack(x86_64) var s_fa1: u64 := flag_a_off
+        stack(x86_64) var s_fb1: u64 := s_fb
+        stack(x86_64) var s_nf1: u64 := n_facts
+        let fok1: u64 := v_facts_eq95(states, sn, fact_base, states, sn, s_fb, n_facts)
+        if fok1 == 0 { return 0 }
+        let fa1: u64 := s_fa1
+        let fb1: u64 := s_fb1
+        let nf1: u64 := s_nf1
+        let g1: u64 := v_row_lin95(states + fb1 + (nf1 << 9), states + fa1, states + fa1 + 512, 512, 9, 0, 0)
+        if g1 == 0 { return 0 }
+        return v_row_lin95(states + s_fb1 + ((s_nf1 + 1) << 9), states + s_fa1, states + s_fa1 + 512, 512, 6, 0, 0)
+    }
+    if n_facts + 1 > 64 { return 0 }
+    if s_nf != n_facts + 1 { return 0 }
+    let s_fb2: u64 := rows_off + (s_fr << 9)
+    if s_fb2 + ((n_facts + 1) << 9) > sn { return 0 }
+    stack(x86_64) var s_fa2: u64 := flag_a_off
+    stack(x86_64) var s_fb2s: u64 := s_fb2
+    stack(x86_64) var s_nf2: u64 := n_facts
+    stack(x86_64) var s_cond2: u64 := cond
+    stack(x86_64) var s_side2: u64 := side
+    let fok2: u64 := v_facts_eq95(states, sn, fact_base, states, sn, s_fb2, n_facts)
+    if fok2 == 0 { return 0 }
+    let gmode: u64 := v_jcc_mode95(s_cond2, s_side2)
+    stack(x86_64) var s_gm2: u64 := gmode
+    let gbias: u64 := v_jcc_bias95(s_cond2, s_side2)
+    let fa2: u64 := s_fa2
+    return v_row_lin95(states + s_fb2s + (s_nf2 << 9), states + fa2, states + fa2 + 512, 512, s_gm2, gbias, 0)
+}
+
+fn v_check_jcc_side95(
+    prog: pn bytes, pn: number,
+    states: sn bytes, sn: number,
+    certs: cn bytes, cn: number,
+    si: number, side: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, cn <= 16777216, si < 256, side <= 1
+    returns check_jcc_side_ok(prog, pn, states, sn, certs, cn, si, side) below 2
+    trace depends on prog, pn, states, sn, certs, cn, si, side
+{
+    if pn < 32 { return 0 }
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    stack(x86_64) var s_n_states: u64 := n_states
+    let rows_off: u64 := prog.u32(24)
+    if rows_off < (n_states << 6) { return 0 }
+    if rows_off + 512 > sn { return 0 }
+    stack(x86_64) var s_ro: u64 := rows_off
+    let sh: u64 := si << 6
+    stack(x86_64) var s_sh0: u64 := sh
+    let pc: u64 := states.u32(sh)
+    if pc >= n_insns { return 0 }
+    stack(x86_64) var s_pc: u64 := pc
+    let n_facts: u64 := states.u32(s_sh0 + 4)
+    if n_facts > 64 { return 0 }
+    stack(x86_64) var s_nf0: u64 := n_facts
+    let reg_row: u64 := states.u32(s_sh0 + 8)
+    stack(x86_64) var s_rrow: u64 := reg_row
+    let flag_row: u64 := states.u32(s_sh0 + 12)
+    let fact_row: u64 := states.u32(s_sh0 + 16)
+    stack(x86_64) var s_frow: u64 := fact_row
+    let fact_base: u64 := s_ro + (fact_row << 9)
+    let flag_a_off: u64 := s_ro + (flag_row << 9)
+    if fact_base + (n_facts << 9) > sn { return 0 }
+    if flag_a_off + 1024 > sn { return 0 }
+    stack(x86_64) var s_fbase: u64 := fact_base
+    stack(x86_64) var s_fa_off: u64 := flag_a_off
+    let ins_off: u64 := 32 + (s_pc << 4)
+    let cond: u64 := prog.u32(ins_off + 4)
+    if cond > 4 { return 0 }
+    let target_pc: u64 := prog.u32(ins_off + 12)
+    let succ: u64 := states.u32(s_sh0 + 24 + (side << 2))
+    let dead: u64 := 4294967295
+    if succ == dead {
+        let cert_off: u64 := states.u32(s_sh0 + 32 + (side << 2))
+        let cs: u64 := (cond << 1) + side
+        return v_jcc_dead95(states, sn, s_fbase, s_nf0, certs, cn, cert_off, s_fa_off, cs)
+    }
+    if succ <= si { return 0 }
+    if succ >= s_n_states { return 0 }
+    let s_sh: u64 := succ << 6
+    var exp_pc: u64 := s_pc + 1
+    if side == 0 { exp_pc := target_pc }
+    if states.u32(s_sh) != exp_pc { return 0 }
+    if states.u32(s_sh + 8) != s_rrow { return 0 }
+    return v_jcc_live95(states, sn, s_ro, s_nf0, s_frow, s_fa_off, cond, side, succ)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Arithmetic + MOV step verifier (`op in 1..6`)
+// ---------------------------------------------------------------------------
+fn v_arith_op_row95(
+    states: sn bytes, sn: number, rows_off: number,
+    out_off: number, a_off: number, b_off: number, op: number, imm: number
+) -> u64
+    requires sn <= 16777216, rows_off + 512 <= sn, out_off + 512 <= sn, a_off + 512 <= sn, b_off + 512 <= sn, imm < 2147483648
+    returns arith_op_row_ok(states, rows_off, out_off, a_off, b_off, op, imm) below 2
+    trace depends on states, sn, rows_off, out_off, a_off, b_off, op, imm
+{
+    if op == 3 {
+        return v_row_lin95(states + out_off, states + a_off, states + b_off, 512, 5, 0, 0)
+    }
+    if op == 4 {
+        return v_row_lin95(states + out_off, states + a_off, states + rows_off, 512, 1, imm, 0)
+    }
+    if op == 5 {
+        return v_row_lin95(states + out_off, states + a_off, states + b_off, 512, 9, 0, 0)
+    }
+    return v_row_lin95(states + out_off, states + a_off, states + rows_off, 512, 17, imm, 0)
+}
+
+fn v_oblig_u64_lo95(
+    states: sn bytes, sn: number, fact_base: number, n_facts: number,
+    certs: cn bytes, cn: number, cert_off: number, out_off: number, rows_off: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, n_facts <= 64, fact_base + n_facts * 512 <= sn, out_off + 512 <= sn, rows_off + 512 <= sn
+    returns oblig95_ok(states, fact_base, n_facts, certs, cn, cert_off, states[out_off .. out_off + 512], states[rows_off .. rows_off + 512], 18, 1) below 2
+    trace depends on states, sn, fact_base, n_facts, certs, cn, cert_off, out_off, rows_off
+{
+    if cert_off > cn { return 0 }
+    stack(x86_64) var s_out: u64 := out_off
+    stack(x86_64) var s_ro: u64 := rows_off
+    let goff: u64 := v_cert_sound95(states, sn, fact_base, n_facts, certs, cn, cert_off)
+    if goff == 0 { return 0 }
+    if goff + 512 > cn { return 0 }
+    return v_row_lin95(certs + goff, states + s_out, states + s_ro, 512, 18, 1, 0)
+}
+
+fn v_oblig_u64_hi95(
+    states: sn bytes, sn: number, fact_base: number, n_facts: number,
+    certs: cn bytes, cn: number, cert_off: number, out_off: number, rows_off: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, n_facts <= 64, fact_base + n_facts * 512 <= sn, out_off + 512 <= sn, rows_off + 512 <= sn
+    returns oblig95_ok(states, fact_base, n_facts, certs, cn, cert_off, states[out_off .. out_off + 512], states[rows_off .. rows_off + 512], 17, 18446744073709551616) below 2
+    trace depends on states, sn, fact_base, n_facts, certs, cn, cert_off, out_off, rows_off
+{
+    if cert_off > cn { return 0 }
+    stack(x86_64) var s_out: u64 := out_off
+    stack(x86_64) var s_ro: u64 := rows_off
+    let goff: u64 := v_cert_sound95(states, sn, fact_base, n_facts, certs, cn, cert_off)
+    if goff == 0 { return 0 }
+    if goff + 512 > cn { return 0 }
+    return v_row_lin95(certs + goff, states + s_out, states + s_ro, 512, 17, 0, 1)
+}
+
+fn v_mov_step_insn95(
+    states: sn bytes, sn: number, rows_off: number,
+    reg_base: number, s_rb: number, op: number, dst: number, src: number, imm: number
+) -> u64
+    requires sn <= 16777216, rows_off + 512 <= sn, reg_base + 4096 <= sn, s_rb <= 4398046511104
+    returns mov_step_insn(states, sn, rows_off, reg_base, s_rb, op, dst, src, imm) below 2
+    trace depends on states, sn, rows_off, reg_base, s_rb, op, dst, src, imm
+{
+    if op != 1 {
+        if op != 2 { return 0 }
+    }
+    let one: u64 := 1
+    let half32: u64 := one << 31
+    if dst >= 8 { return 0 }
+    if src >= 8 { return 0 }
+    if imm >= half32 { return 0 }
+    if s_rb + 4096 > sn { return 0 }
+    stack var s_op: u64 := op
+    stack var s_ro: u64 := rows_off
+    stack var s_imm: u64 := imm
+    stack var s_out_off: u64 := s_rb + (dst << 9)
+    stack var s_b_off: u64 := reg_base + (src << 9)
+    let fok: u64 := v_regs_frame95(states, sn, reg_base, s_rb, dst)
+    if fok == 0 { return 0 }
+    if s_op == 1 {
+        let ro_v: u64 := s_ro
+        return v_row_lin95(states + s_out_off, states + ro_v, states + ro_v, 512, 0, s_imm, 0)
+    }
+    return v_row_eq95(states + s_out_off, states + s_b_off, 512)
+}
+
+fn v_check_mov95(
+    prog: pn bytes, pn: number,
+    states: sn bytes, sn: number,
+    si: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, si < 256
+    returns check_mov_ok(prog, pn, states, sn, si) below 2
+    trace depends on prog, pn, states, sn, si
+{
+    if pn < 32 { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    stack(x86_64) var s_n_states: u64 := n_states
+    let rows_off: u64 := prog.u32(24)
+    if rows_off < (n_states << 6) { return 0 }
+    if rows_off + 512 > sn { return 0 }
+    stack(x86_64) var s_ro: u64 := rows_off
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let sh: u64 := si << 6
+    let pc: u64 := states.u32(sh)
+    if pc >= n_insns { return 0 }
+    if pc + 1 >= n_insns { return 0 }
+    stack(x86_64) var s_pc: u64 := pc
+    let n_facts: u64 := states.u32(sh + 4)
+    if n_facts > 64 { return 0 }
+    let reg_row: u64 := states.u32(sh + 8)
+    let fact_row: u64 := states.u32(sh + 16)
+    let reg_base: u64 := s_ro + (reg_row << 9)
+    if reg_base + 4096 > sn { return 0 }
+    stack(x86_64) var s_rbase: u64 := reg_base
+    let succ0: u64 := states.u32(sh + 24)
+    if succ0 <= si { return 0 }
+    if succ0 >= s_n_states { return 0 }
+    let s_sh2: u64 := succ0 << 6
+    if states.u32(s_sh2) != s_pc + 1 { return 0 }
+    if states.u32(s_sh2 + 4) != n_facts { return 0 }
+    if states.u32(s_sh2 + 16) != fact_row { return 0 }
+    let s_rb: u64 := s_ro + (states.u32(s_sh2 + 8) << 9)
+    let ins_off: u64 := 32 + (s_pc << 4)
+    let op: u64 := prog.u32(ins_off)
+    let dst: u64 := prog.u32(ins_off + 4)
+    let src: u64 := prog.u32(ins_off + 8)
+    let imm: u64 := prog.u32(ins_off + 12)
+    return v_mov_step_insn95(states, sn, s_ro, s_rbase, s_rb, op, dst, src, imm)
+}
+
+fn v_alu_row_and_frame95(
+    states: sn bytes, sn: number, rows_off: number,
+    reg_base: number, s_rb: number, op: number, dst: number, src: number, imm: number
+) -> u64
+    requires sn <= 16777216, rows_off + 512 <= sn, reg_base + 4096 <= sn, s_rb <= 4398046511104
+    returns alu_row_and_frame_ok(states, sn, rows_off, reg_base, s_rb, op, dst, src, imm) below 2
+    trace depends on states, sn, rows_off, reg_base, s_rb, op, dst, src, imm
+{
+    if op < 3 { return 0 }
+    if op > 6 { return 0 }
+    let one: u64 := 1
+    let half32: u64 := one << 31
+    if dst >= 8 { return 0 }
+    if src >= 8 { return 0 }
+    if imm >= half32 { return 0 }
+    if s_rb + 4096 > sn { return 0 }
+    stack var s_op: u64 := op
+    stack var s_ro: u64 := rows_off
+    stack var s_imm: u64 := imm
+    stack var s_out_off: u64 := s_rb + (dst << 9)
+    stack var s_a_off: u64 := reg_base + (dst << 9)
+    stack var s_b_off: u64 := reg_base + (src << 9)
+    let fok: u64 := v_regs_frame95(states, sn, reg_base, s_rb, dst)
+    if fok == 0 { return 0 }
+    return v_arith_op_row95(states, sn, s_ro, s_out_off, s_a_off, s_b_off, s_op, s_imm)
+}
+
+fn v_alu_step_exec95(
+    prog: pn bytes, pn: number,
+    states: sn bytes, sn: number,
+    certs: cn bytes, cn: number,
+    si: number, pc: number, succ0: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, cn <= 16777216, si < 256, pc < 256, succ0 < 256, 32 + pc * 16 + 16 <= pn, si * 64 + 64 <= sn, succ0 * 64 + 64 <= sn
+    returns (if s6.u32_le(prog, 24) + 512 > sn || s6.u32_le(states, si * 64 + 4) > 64 || s6.u32_le(prog, 24) + (s6.u32_le(states, si * 64 + 8) + 8) * 512 > sn || s6.u32_le(prog, 24) + (s6.u32_le(states, si * 64 + 16) + s6.u32_le(states, si * 64 + 4)) * 512 > sn then 0 else alu_step_exec(prog, states, sn, certs, cn, si, s6.u32_le(prog, 24), s6.u32_le(states, si * 64 + 4), s6.u32_le(states, si * 64 + 8), s6.u32_le(states, si * 64 + 16), pc, succ0)) below 2
+    trace depends on prog, pn, states, sn, certs, cn, si, pc, succ0
+{
+    let rows_off: u64 := prog.u32(24)
+    if rows_off + 512 > sn { return 0 }
+    stack var s_rows_off: u64 := rows_off
+    let sh: u64 := si << 6
+    let n_facts: u64 := states.u32(sh + 4)
+    if n_facts > 64 { return 0 }
+    stack var s_n_facts: u64 := n_facts
+    let reg_row: u64 := states.u32(sh + 8)
+    let fact_row: u64 := states.u32(sh + 16)
+    let reg_base: u64 := s_rows_off + (reg_row << 9)
+    if reg_base + 4096 > sn { return 0 }
+    stack(x86_64) var s_rbase: u64 := reg_base
+    let fact_base: u64 := s_rows_off + (fact_row << 9)
+    if fact_base + (n_facts << 9) > sn { return 0 }
+    stack var s_fact_base: u64 := fact_base
+    stack var s_cert0: u64 := states.u32(sh + 32)
+    stack var s_cert1: u64 := states.u32(sh + 36)
+    let s_rb: u64 := s_rows_off + (states.u32((succ0 << 6) + 8) << 9)
+    if s_rb + 4096 > sn { return 0 }
+    let ins_off: u64 := 32 + (pc << 4)
+    let dst: u64 := prog.u32(ins_off + 4)
+    if dst >= 8 { return 0 }
+    stack var s_out_off: u64 := s_rb + (dst << 9)
+    stack(x86_64) var s_cn: u64 := cn
+    let op: u64 := prog.u32(ins_off)
+    let src: u64 := prog.u32(ins_off + 8)
+    let imm: u64 := prog.u32(ins_off + 12)
+
+    let rok: u64 := v_alu_row_and_frame95(states, sn, s_rows_off, s_rbase, s_rb, op, dst, src, imm)
+    if rok == 0 { return 0 }
+    let lo_ok: u64 := v_oblig_u64_lo95(states, sn, s_fact_base, s_n_facts, certs, s_cn, s_cert0, s_out_off, s_rows_off)
+    if lo_ok == 0 { return 0 }
+    return v_oblig_u64_hi95(states, sn, s_fact_base, s_n_facts, certs, s_cn, s_cert1, s_out_off, s_rows_off)
+}
+
+fn v_check_alu95(
+    prog: pn bytes, pn: number,
+    states: sn bytes, sn: number,
+    certs: cn bytes, cn: number,
+    si: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, cn <= 16777216, si < 256
+    returns check_alu_ok(prog, pn, states, sn, certs, cn, si) below 2
+    trace depends on prog, pn, states, sn, certs, cn, si
+{
+    if pn < 32 { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    stack(x86_64) var s_n_states: u64 := n_states
+    let rows_off: u64 := prog.u32(24)
+    if rows_off < (n_states << 6) { return 0 }
+    if rows_off + 512 > sn { return 0 }
+    stack(x86_64) var s_ro: u64 := rows_off
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let sh: u64 := si << 6
+    stack(x86_64) var s_sh: u64 := sh
+    let pc: u64 := states.u32(sh)
+    if pc >= n_insns { return 0 }
+    if pc + 1 >= n_insns { return 0 }
+    stack(x86_64) var s_pc: u64 := pc
+    let n_facts: u64 := states.u32(s_sh + 4)
+    if n_facts > 64 { return 0 }
+    stack(x86_64) var s_nf: u64 := n_facts
+    let reg_row: u64 := states.u32(s_sh + 8)
+    let fact_row: u64 := states.u32(s_sh + 16)
+    stack(x86_64) var s_frow: u64 := fact_row
+    if s_ro + ((reg_row + 8) << 9) > sn { return 0 }
+    if s_ro + ((fact_row + n_facts) << 9) > sn { return 0 }
+    let succ0: u64 := states.u32(s_sh + 24)
+    if succ0 <= si { return 0 }
+    if succ0 >= s_n_states { return 0 }
+    let s_sh2: u64 := succ0 << 6
+    if states.u32(s_sh2) != s_pc + 1 { return 0 }
+    if states.u32(s_sh2 + 4) != s_nf { return 0 }
+    if states.u32(s_sh2 + 16) != s_frow { return 0 }
+    return v_alu_step_exec95(prog, pn, states, sn, certs, cn, si, s_pc, succ0)
+}
+
+// ---------------------------------------------------------------------------
+// 7. CMP (`op in {8, 9}`), JMP (`op == 11`), and RET (`op == 12`) verifiers
+// ---------------------------------------------------------------------------
+fn v_cmp_step_insn95(
+    states: sn bytes, sn: number, rows_off: number,
+    reg_base: number, f_off: number, op: number, dst: number, src: number, imm: number
+) -> u64
+    requires sn <= 16777216, rows_off + 512 <= sn, reg_base + 4096 <= sn, f_off <= 4398046511104
+    returns cmp_step_insn(states, sn, rows_off, reg_base, f_off, op, dst, src, imm) below 2
+    trace depends on states, sn, rows_off, reg_base, f_off, op, dst, src, imm
+{
+    if op != 8 {
+        if op != 9 { return 0 }
+    }
+    let one: u64 := 1
+    let half32: u64 := one << 31
+    if dst >= 8 { return 0 }
+    if src >= 8 { return 0 }
+    if imm >= half32 { return 0 }
+    if f_off + 1024 > sn { return 0 }
+    stack var s_op: u64 := op
+    stack var s_ro: u64 := rows_off
+    stack var s_imm: u64 := imm
+    stack var s_foff: u64 := f_off
+    stack var s_src_off: u64 := reg_base + (src << 9)
+    let fa_ok: u64 := v_row_eq95(states + f_off, states + reg_base + (dst << 9), 512)
+    if fa_ok == 0 { return 0 }
+    if s_op == 8 {
+        return v_row_eq95(states + s_foff + 512, states + s_src_off, 512)
+    }
+    let ro_v: u64 := s_ro
+    return v_row_lin95(states + s_foff + 512, states + ro_v, states + ro_v, 512, 0, s_imm, 0)
+}
+
+fn v_check_cmp95(
+    prog: pn bytes, pn: number,
+    states: sn bytes, sn: number,
+    si: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, si < 256
+    returns check_cmp_ok(prog, pn, states, sn, si) below 2
+    trace depends on prog, pn, states, sn, si
+{
+    if pn < 32 { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    stack(x86_64) var s_n_states: u64 := n_states
+    let rows_off: u64 := prog.u32(24)
+    if rows_off < (n_states << 6) { return 0 }
+    if rows_off + 512 > sn { return 0 }
+    stack(x86_64) var s_ro: u64 := rows_off
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let sh: u64 := si << 6
+    let pc: u64 := states.u32(sh)
+    if pc >= n_insns { return 0 }
+    if pc + 1 >= n_insns { return 0 }
+    stack(x86_64) var s_pc: u64 := pc
+    let n_facts: u64 := states.u32(sh + 4)
+    if n_facts > 64 { return 0 }
+    let reg_row: u64 := states.u32(sh + 8)
+    let fact_row: u64 := states.u32(sh + 16)
+    let reg_base: u64 := s_ro + (reg_row << 9)
+    if reg_base + 4096 > sn { return 0 }
+    stack(x86_64) var s_rbase: u64 := reg_base
+    let succ0: u64 := states.u32(sh + 24)
+    if succ0 <= si { return 0 }
+    if succ0 >= s_n_states { return 0 }
+    let s_sh2: u64 := succ0 << 6
+    if states.u32(s_sh2) != s_pc + 1 { return 0 }
+    if states.u32(s_sh2 + 4) != n_facts { return 0 }
+    if states.u32(s_sh2 + 8) != reg_row { return 0 }
+    if states.u32(s_sh2 + 16) != fact_row { return 0 }
+    if states.u32(s_sh2 + 20) != 1 { return 0 }
+    let f_off: u64 := s_ro + (states.u32(s_sh2 + 12) << 9)
+    let ins_off: u64 := 32 + (s_pc << 4)
+    let op: u64 := prog.u32(ins_off)
+    let dst: u64 := prog.u32(ins_off + 4)
+    let src: u64 := prog.u32(ins_off + 8)
+    let imm: u64 := prog.u32(ins_off + 12)
+    return v_cmp_step_insn95(states, sn, s_ro, s_rbase, f_off, op, dst, src, imm)
+}
+
+fn v_check_jmp95(
+    prog: pn bytes, pn: number,
+    states: sn bytes, sn: number,
+    si: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, si < 256
+    returns check_jmp_ok(prog, pn, states, sn, si) below 2
+    trace depends on prog, pn, states, sn, si
+{
+    if pn < 32 { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    let rows_off: u64 := prog.u32(24)
+    if rows_off < (n_states << 6) { return 0 }
+    if rows_off + 512 > sn { return 0 }
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let sh: u64 := si << 6
+    let pc: u64 := states.u32(sh)
+    if pc >= n_insns { return 0 }
+    let ins_off: u64 := 32 + (pc << 4)
+    if prog.u32(ins_off) != 11 { return 0 }
+    let tgt: u64 := prog.u32(ins_off + 12)
+    if tgt >= n_insns { return 0 }
+    let succ0: u64 := states.u32(sh + 24)
+    if succ0 <= si { return 0 }
+    if succ0 >= n_states { return 0 }
+    let s_sh2: u64 := succ0 << 6
+    if states.u32(s_sh2) != tgt { return 0 }
+    if states.u32(s_sh2 + 4) != states.u32(sh + 4) { return 0 }
+    if states.u32(s_sh2 + 8) != states.u32(sh + 8) { return 0 }
+    if states.u32(s_sh2 + 16) != states.u32(sh + 16) { return 0 }
+    return 1
+}
+
+fn v_oblig_ret_lo95(
+    facts: fsz bytes, fsz: number, n_facts: number,
+    certs: cn bytes, cn: number, cert_off: number,
+    r0_r: wsz bytes, want_r: wsz bytes, wsz: number
+) -> u64
+    requires fsz <= 32768, cn <= 16777216, n_facts <= 64, n_facts * 512 <= fsz, wsz == 512
+    returns oblig95_ok(facts, 0, n_facts, certs, cn, cert_off, r0_r, want_r, 22, 1) below 2
+    trace depends on facts, fsz, n_facts, certs, cn, cert_off, r0_r, want_r, wsz
+{
+    if cert_off > cn { return 0 }
+    stack(x86_64) var s_cn: u64 := cn
+    let goff: u64 := v_cert_sound95(facts, fsz, 0, n_facts, certs, cn, cert_off)
+    if goff == 0 { return 0 }
+    if goff + 512 > s_cn { return 0 }
+    return v_row_lin95(certs + goff, r0_r, want_r, 512, 22, 1, 0)
+}
+
+fn v_oblig_ret_hi95(
+    facts: fsz bytes, fsz: number, n_facts: number,
+    certs: cn bytes, cn: number, cert_off: number,
+    r0_r: wsz bytes, want_r: wsz bytes, wsz: number
+) -> u64
+    requires fsz <= 32768, cn <= 16777216, n_facts <= 64, n_facts * 512 <= fsz, wsz == 512
+    returns oblig95_ok(facts, 0, n_facts, certs, cn, cert_off, r0_r, want_r, 25, 1) below 2
+    trace depends on facts, fsz, n_facts, certs, cn, cert_off, r0_r, want_r, wsz
+{
+    if cert_off > cn { return 0 }
+    stack(x86_64) var s_cn: u64 := cn
+    let goff: u64 := v_cert_sound95(facts, fsz, 0, n_facts, certs, cn, cert_off)
+    if goff == 0 { return 0 }
+    if goff + 512 > s_cn { return 0 }
+    return v_row_lin95(certs + goff, r0_r, want_r, 512, 25, 1, 0)
+}
+
+fn v_check_ret95(
+    prog: pn bytes, pn: number,
+    states: sn bytes, sn: number,
+    certs: cn bytes, cn: number,
+    si: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, cn <= 16777216, si < 256
+    returns check_ret_ok(prog, pn, states, sn, certs, cn, si) below 2
+    trace depends on prog, pn, states, sn, certs, cn, si
+{
+    if pn < 32 { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    let rows_off: u64 := prog.u32(24)
+    if rows_off < (n_states << 6) { return 0 }
+    if rows_off + 512 > sn { return 0 }
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let want_off: u64 := prog.u32(16)
+    if want_off + 512 > pn { return 0 }
+    stack var s_wo: u64 := want_off
+    let sh: u64 := si << 6
+    let pc: u64 := states.u32(sh)
+    if pc >= n_insns { return 0 }
+    let n_facts: u64 := states.u32(sh + 4)
+    if n_facts > 64 { return 0 }
+    let reg_row: u64 := states.u32(sh + 8)
+    let fact_row: u64 := states.u32(sh + 16)
+    let r0_off: u64 := rows_off + (reg_row << 9)
+    let fact_base: u64 := rows_off + (fact_row << 9)
+    if r0_off + 4096 > sn { return 0 }
+    let fsz: u64 := n_facts << 9
+    if fact_base + fsz > sn { return 0 }
+    if prog.u32(32 + (pc << 4)) != 12 { return 0 }
+    let c0: u64 := states.u32(sh + 32)
+    let c1: u64 := states.u32(sh + 36)
+    let fb_safe: u64 := select(n_facts == 0, 0, fact_base)
+    stack(x86_64) var s_cn: u64 := cn
+    stack var s_fb: u64 := fb_safe
+    stack var s_fsz: u64 := fsz
+    stack var s_nf: u64 := n_facts
+    stack var s_r0: u64 := r0_off
+    stack var s_c1: u64 := c1
+    let ok0: u64 := v_oblig_ret_lo95(states + fb_safe, fsz, n_facts, certs, cn, c0, states + r0_off, prog + s_wo, 512)
+    if ok0 == 0 { return 0 }
+    return v_oblig_ret_hi95(states + s_fb, s_fsz, s_nf, certs, s_cn, s_c1, states + s_r0, prog + s_wo, 512)
+}
+
+// ---------------------------------------------------------------------------
+// 8. Per-state dispatcher (`v_check_state95`)
+// ---------------------------------------------------------------------------
+fn v_check_state95(
+    prog: pn bytes, pn: number,
+    states: sn bytes, sn: number,
+    certs: cn bytes, cn: number,
+    si: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, cn <= 16777216, si < 256
+    returns check_state95_ok(prog, pn, states, sn, certs, cn, si) below 2
+    trace depends on prog, pn, states, sn, certs, cn, si
+{
+    if pn < 32 { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    let rows_off: u64 := prog.u32(24)
+    if rows_off < (n_states << 6) { return 0 }
+    if rows_off + 512 > sn { return 0 }
+    stack(x86_64) var s_ro: u64 := rows_off
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    stack(x86_64) var s_n_insns: u64 := n_insns
+    let want_off: u64 := prog.u32(16)
+    if want_off + 512 > pn { return 0 }
+    let sh: u64 := si << 6
+    stack(x86_64) var s_sh: u64 := sh
+    let pc: u64 := states.u32(sh)
+    if pc >= n_insns { return 0 }
+    stack(x86_64) var s_pc: u64 := pc
+    let n_facts: u64 := states.u32(s_sh + 4)
+    if n_facts > 64 { return 0 }
+    if s_ro + ((states.u32(s_sh + 8) + 8) << 9) > sn { return 0 }
+    if s_ro + ((states.u32(s_sh + 16) + n_facts) << 9) > sn { return 0 }
+    let ins_off: u64 := 32 + (s_pc << 4)
+    let op: u64 := prog.u32(ins_off)
+    if op == 1 || op == 2 {
+        return v_check_mov95(prog, pn, states, sn, si)
+    }
+    if op >= 3 {
+        if op <= 6 {
+            return v_check_alu95(prog, pn, states, sn, certs, cn, si)
+        }
+    }
+    if op == 8 || op == 9 {
+        return v_check_cmp95(prog, pn, states, sn, si)
+    }
+    if op == 10 {
+        if states.u32(s_sh + 20) != 1 { return 0 }
+        if prog.u32(ins_off + 4) > 4 { return 0 }
+        if prog.u32(ins_off + 12) >= s_n_insns { return 0 }
+        if s_pc + 1 >= s_n_insns { return 0 }
+        if s_ro + ((states.u32(s_sh + 12) + 2) << 9) > sn { return 0 }
+        stack(x86_64) var s_pn: u64 := pn
+        stack(x86_64) var s_sn: u64 := sn
+        stack(x86_64) var s_cn: u64 := cn
+        stack(x86_64) var s_si: u64 := si
+        let ok0: u64 := v_check_jcc_side95(prog, pn, states, sn, certs, cn, si, 0)
+        if ok0 == 0 { return 0 }
+        return v_check_jcc_side95(prog, s_pn, states, s_sn, certs, s_cn, s_si, 1)
+    }
+    if op == 11 {
+        return v_check_jmp95(prog, pn, states, sn, si)
+    }
+    if op == 12 {
+        return v_check_ret95(prog, pn, states, sn, certs, cn, si)
+    }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 9. Complete symbolic-execution program verifier (C ABI entry point)
+// ---------------------------------------------------------------------------
+fn v_verify_sym_prog95(
+    prog: pn bytes, pn: number,
+    states: sn bytes, sn: number,
+    certs: cn bytes, cn: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, cn <= 16777216
+    returns verify_sym_prog95_spec(prog, pn, states, sn, certs, cn) below 2
+    trace depends on prog, pn, states, sn, certs, cn
+    stack 1024
+{
+    if pn < 32 { return 0 }
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    let n_args: u64 := prog.u32(4)
+    if n_args < 1 { return 0 }
+    if n_args > 8 { return 0 }
+    stack(x86_64) var s_n_args: u64 := n_args
+    let n_pre: u64 := prog.u32(8)
+    if n_pre > 64 { return 0 }
+    stack var s_n_pre: u64 := n_pre
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let want_off: u64 := prog.u32(16)
+    if want_off + 512 > pn { return 0 }
+    let pre_off: u64 := prog.u32(20)
+    if pre_off + (n_pre << 9) > pn { return 0 }
+    stack var s_pre_off: u64 := pre_off
+    let rows_off: u64 := prog.u32(24)
+    if rows_off < (n_states << 6) { return 0 }
+    if rows_off + 512 > sn { return 0 }
+    if states.u32(0) != 0 { return 0 }
+    if states.u32(4) != n_pre { return 0 }
+    let r0_base: u64 := rows_off + (states.u32(8) << 9)
+    let f0_base: u64 := rows_off + (states.u32(16) << 9)
+    if r0_base + 4096 > sn { return 0 }
+    if f0_base + (n_pre << 9) > sn { return 0 }
+
+    stack var s_pn: u64 := pn
+    stack var s_sn: u64 := sn
+    stack var s_cn: u64 := cn
+    stack var s_f0_base: u64 := f0_base
+    let eok: u64 := v_entry_regs95(states, sn, r0_base, s_n_args)
+    if eok == 0 { return 0 }
+    let pok: u64 := v_facts_eq95(states, s_sn, s_f0_base, prog, s_pn, s_pre_off, s_n_pre)
+    if pok == 0 { return 0 }
+
+    var si: u64 := 0
+    while si < n_states
+        maintains si <= n_states, n_states <= 256
+        maintains check_states_from(prog, pn, states, sn, certs, cn, n_states, si)
+                  == verify_sym_prog95_spec(prog, pn, states, sn, certs, cn)
+        decreases n_states - si
+    {
+        let sok: u64 := v_check_state95(prog, s_pn, states, s_sn, certs, s_cn, si)
+        if sok == 0 { return 0 }
+        si += 1
+    }
+    return 1
+}
