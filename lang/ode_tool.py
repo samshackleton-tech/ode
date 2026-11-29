@@ -419,7 +419,53 @@ def _find_shift_xor_rotate_line(info, row):
     return None
 
 
-def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None):
+def _trace_hint(reason, info, contract, row, contracts):
+    """The hint for a refusal about the trace where a function called by another is part of it, or None.
+
+    A `fn` lets none of its arguments show in the trace unless its contract says `trace depends on ...`, and
+    a caller may pass, for the arguments a callee's contract names, only what may show."""
+    if not isinstance(contract, dict):
+        return None
+    listed = [str(x) for x in contract.get("trace") or ()]
+    if "the called function's contract requires to stay out of the trace" in reason:
+        # At a call: what is passed for an argument the callee's contract names does not stay out of the trace.
+        m = re.match(r"^(?:call|bl|jmp|b)\s+(?:CALL\()?([A-Za-z_]\w*)\)?$", (row or {}).get("asm", "").strip())
+        callee = (contracts or {}).get(m.group(1)) if m else None
+        named = [str(x) for x in callee.get("trace") or ()] if isinstance(callee, dict) else []
+        if not named:
+            return None
+        own = f"`trace depends on {', '.join(listed)}`" if listed else "no `trace depends on` clause"
+        quoted = ", ".join(f"`{x}`" for x in named)
+        return (
+            f"hint: `{m.group(1)}`'s contract says `trace depends on {', '.join(named)}`, so what is passed for "
+            f"{quoted} shows in the trace; here it depends on values this function's contract ({own}) keeps out "
+            f"of it. Pass only what may show, or make `{m.group(1)}` free of jumps and indexes on {quoted} "
+            f"(`select` chooses without a jump) and take the name out of its `trace depends on`"
+        )
+    if contract.get("calling") is None or not ("a jump on a flag" in reason or "an address may depend" in reason):
+        return None
+    # Inside a function that another one calls: an argument its contract does not name. Its numbers first; a
+    # `bytes` argument only once the numbers are named (a caller would have to let those bytes show).
+    params = [(str(nm), str(ty).strip()) for nm, ty in contract.get("args") or ()]
+    missing = [nm for nm, ty in params if nm not in listed and ty in ("number", "u64", "u32", "u8", "byte", "any")]
+    if not missing:
+        missing = [nm for nm, _ in params if nm not in listed]
+    if not missing:
+        return None
+    clause = ", ".join(nm for nm, _ in params if nm in listed or nm in missing)
+    quoted = ", ".join(f"`{x}`" for x in missing)
+    name = (info or {}).get("name") or "this function"
+    if listed:
+        head = (f"hint: `fn {name}`'s contract says `trace depends on {', '.join(listed)}`, which does not name {quoted}; "
+                f"if what its callers pass for {quoted} may show, write `trace depends on {clause}`")
+    else:
+        head = (f"hint: `fn {name}` has no `trace depends on` clause, so no argument of it may show in the trace; "
+                f"if what its callers pass for {quoted} may show, add `trace depends on {clause}` to its contract")
+    return (head + " (every caller is then held to pass only what may show), else keep "
+            + ("it" if len(missing) == 1 else "them") + " out of jumps and indexes (`select` chooses without a jump)")
+
+
+def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None):
     """Produce one concrete, actionable hint tailored to the refusal reason."""
     is_hl = bool(info and info.get("hl_meta"))
     if "with no place" in reason:
@@ -428,6 +474,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             return f"hint: add a `while`/`for` `maintains ...` and `decreases ...` clause{line_note} stating loop bounds"
         return f"hint: add a `place {{ ... }}` loop invariant at the loop head{line_note} stating bounds on loop counters and pointers"
     if "values kept out of the trace" in reason:
+        with_helper = _trace_hint(reason, info, contract, row, contracts)
+        if with_helper is not None:
+            return with_helper
         td = []
         if contract is not None:
             td = contract.get("trace", []) if isinstance(contract, dict) else getattr(contract, "trace", [])
@@ -935,7 +984,8 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         else:
             for line in raw_lines:
                 out.append(f"  {line}")
-    hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith)
+    hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith,
+                            contracts=_contracts_map(spec_text) if spec_text else None)
     if hint:
         out.append(f"  {hint}")
     return "\n".join(out), arith
