@@ -1,0 +1,31 @@
+{
+  "id": "hl-default-v17",
+  "description": "Iteration 17 cold-room benchmark (4 models x 9 tasks x 2 targets = 72 cells) measuring post-v16 fixes (`915845f`, `96ee04b`, `886bf4e`, `ebb1868`): standalone Rust second verifier `ode-verify2` (`proof-core/verify2-rs`) with nested-loop outer-header back-edge parity, unroll loop-index substitution in `join`/`check`/`while`/`for` proof clauses, source-level loop entry vs back-edge vs return and call-stack diagnostics, inconclusive concrete step-cap reporting, unified storage-constraint and stack-breakdown diagnostics, lane-by-lane SIMD mismatch / transpose / duplicate diagnosis plus `ode advise --lanes` and Quickstart SIMD/SHA-256 guidance, partial-source truncation diagnostics, and full per-round source and diagnostic retention.",
+  "models": [
+    "moonshotai/kimi-k3.1-pro",
+    "meta/muse-spark-open",
+    "z-ai/glm-5.3-prime",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "tasks": [
+    "ct_base64_decode",
+    "der_valid",
+    "ipv4_valid",
+    "ebpf",
+    "chacha20_4way",
+    "sha256_4way",
+    "blake3_compress1",
+    "blake3_compress_4way",
+    "verifier_farkas_arena"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 7,
+  "opt_rounds": 0,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "max_usd": 35
+}
