@@ -23,7 +23,8 @@ The functions of an even seed are written each before those that call it, those 
 after (the entry first); and for every seed what the compiler gives out for each function is the same
 in both orders. A `writes` clause is written in one of `WRITES_FORMS` by the seed, and all of them
 lower to the same thing. Each helper function in turn is given the name of a built-in operation the
-program does not use, and what the compiler gives out is the same but for the name.
+program does not use, and what the compiler gives out is the same but for the name. An instruction
+put among the statements of one function is refused as an instruction, with its line.
 """
 import os
 import random
@@ -122,6 +123,30 @@ def _all_named(lowered, old, new):
                                      tuple(_named(c, old, new) for c in v[2]), _named(v[3], old, new))
         for (f, key), v in lowered.items()
     }
+
+
+# Instructions of both machines: some the reading of a body knows by sight, some only the tables have.
+INSTRUCTIONS = ("mov x9, x1", "add rax, 1", "sha256h q0, q1, v2.4s", "vpaddd xmm0, xmm1, xmm2", "ret", "fmov d0, x1", "bl somewhere")
+
+
+def _with_an_instruction(src_text, seed):
+    """`src_text` with one of `INSTRUCTIONS` put after one of its `let` or `var` statements (by the seed).
+    Returns the line the instruction is at (from 1), the instruction, the source."""
+    lines = src_text.split("\n")
+    spots = [i for i, l in enumerate(lines) if re.match(r"^\s+(?:stack )?(?:let|var) \w+(?:: \w+)? := ", l)]
+    at = spots[seed % len(spots)]
+    ins = INSTRUCTIONS[seed % len(INSTRUCTIONS)]
+    pad = re.match(r"^\s*", lines[at]).group(0)
+    return at + 2, ins, "\n".join(lines[:at + 1] + [pad + ins] + lines[at + 1:])
+
+
+def _refusals(src_text, entry_fn):
+    """What the compiler says of a source it does not lower: its error, or the errors of the implementations."""
+    try:
+        got = _lowered(src_text, entry_fn)
+    except ode_unified.UnifiedErr as e:
+        return [str(e)]
+    return sorted({v[3] for v in got.values() if v[3]})
 
 
 def _eval_ode_spec(src_text, fn_name, args_dict):
@@ -1101,6 +1126,12 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
                 want = _all_named(plain, helper, built_in)
                 self.assertEqual(_lowered(renamed, entry_fn), want, f"seed={seed}: `{helper}` named `{built_in}` shows in the code\n{renamed}")
                 renames += 1
+            # Oracle 8: an instruction put among the statements of a function is refused as that, with its line
+            at, ins, mixed = _with_an_instruction(src, seed)
+            said = _refusals(mixed, entry_fn)
+            self.assertEqual(len(said), 1, f"seed={seed}: {said}\n{mixed}")
+            self.assertRegex(said[0], rf"line {at}\b[^`]*`{re.escape(ins)}`\)? is an instruction", f"seed={seed}\n{mixed}")
+            self.assertIn(hl_ast.BOTH_KINDS, said[0], f"seed={seed}")
             # Oracle 1: Completeness + Dual verification on both architectures
             for arch in ("x86_64", "arm64"):
                 _dual_verify(src, entry_fn, arch, f"s{seed}")

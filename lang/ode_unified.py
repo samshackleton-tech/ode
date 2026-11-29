@@ -645,6 +645,17 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                 callee_clobbers[arch][fn_rec["symbol"]] = res["clobbered"]
 
 
+def _refuse_mixed_body(lines, first_line, src):
+    """Refuse a body that reads as instructions and has a statement of the high-level language, naming both."""
+    mixed = ode_hl.mixed_body(lines)
+    if mixed:
+        (hi, hl), (ai, asm) = mixed
+        raise UnifiedErr(
+            f"{src}: line {first_line + hi}: `{hl}` is a statement of the high-level language, "
+            f"and line {first_line + ai} (`{asm}`) is {ode_hl.asm_line(asm)}: {ode_hl.BOTH_KINDS}"
+        )
+
+
 def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
     """Parse zero or more `for <arch>[:variant] ... { ... }` blocks OR a portable High-Level Ode body `{ ... }`."""
     pos = _skip_ws_and_comments(body_text, 0)
@@ -666,6 +677,7 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
                     "portable": True,
                 }
             return impls
+        _refuse_mixed_body(dedented, start_line, src)
     impls = {}
     while pos < n:
         line_no = body_start_line + body_text.count("\n", 0, pos)
@@ -767,6 +779,7 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
 
         is_hl = True if force_hl else ode_hl.is_hl_body(dedented)
         if not is_hl:
+            _refuse_mixed_body(dedented, asm_start_line, src)
             # Guard raw assembly blocks against missing `ret` / empty bodies before reaching `kdecode`.
             asm_insns = []
             in_blk = False

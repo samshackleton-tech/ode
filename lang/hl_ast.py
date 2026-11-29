@@ -65,6 +65,80 @@ def is_hl_body(lines):
     return saw_hl
 
 
+_ASSIGN_OPS = (":=", "+=", "-=", "+%=", "-%=", "&=", "|=", "^=", "<<=", ">>=")
+_ASM_FORMS = {}
+# Rows the tables give no written form (the assembler has its own for them): with an operand, and alone.
+_CONTROL_WITH_OPERAND = ("call", "bl", "b")
+_CONTROL_ALONE = ("ret",)
+# What else only a block of instructions holds: a label, the name of a register, the frame.
+_ASM_ONLY_RE = re.compile(r"^(?:@[A-Za-z_]\w*:|reg\s+\w+\s*=|frame\s*\{)")
+BOTH_KINDS = "a body is all statements of the high-level language or all instructions"
+
+
+def instruction_word(s):
+    """The mnemonic the line `s` begins with, if it reads as an instruction: a word of either machine's
+    table (or that word after a dot), then an operand, in a line that assigns nothing; or such a word alone
+    where the instruction takes no operand (`ret`). A jump on a flag of AArch64 (`b.eq`) is `b`. Else None."""
+    m = re.match(r"^\.?([A-Za-z][A-Za-z0-9]*)(\.[a-z]+)?(?:\s+(\S.*))?$", s)
+    if not m or any(op in s for op in _ASSIGN_OPS):
+        return None
+    word, flag, rest = m.group(1), m.group(2), m.group(3)
+    if flag:
+        return word if (word == "b" and rest is not None) else None
+    if word not in _ASM_FORMS:
+        import odec
+        _ASM_FORMS[word] = tuple(f for t in ("x86_64", "arm64") for f in odec._asm_mod(t).forms_for(word))
+    forms = _ASM_FORMS[word]
+    if rest is None:
+        return word if (word in forms or word in _CONTROL_ALONE) else None
+    return word if (forms or word in _CONTROL_WITH_OPERAND) else None
+
+
+def asm_line(s):
+    """What the line `s` is, where only a block of instructions holds such a line; else None."""
+    if instruction_word(s):
+        return "an instruction"
+    if _ASM_ONLY_RE.match(s):
+        return "a line of a block of instructions"
+    return None
+
+
+def mixed_body(lines):
+    """((index, text) of the first line that is a statement of the high-level language, the same of the
+    first that only a block of instructions holds) where a body has both; else None."""
+    hl = asm = None
+    for i, raw in enumerate(lines):
+        s = raw.split("//", 1)[0].strip()
+        if not s:
+            continue
+        if hl is None and _HL_START_RE.match(s):          # (`x := 1` is of both: a block of instructions has it too)
+            hl = (i, s)
+        elif asm is None and asm_line(s):
+            asm = (i, s)
+        if hl is not None and asm is not None:
+            return hl, asm
+    return None
+
+
+def asm_in_hl_text(raw):
+    """What is said of the line `raw`, which only a block of instructions holds, met in a body of the
+    high-level language; None if it is no such line."""
+    what = asm_line(raw)
+    if what is None:
+        return None
+    said = f"`{raw}` is {what}, in a body of the high-level language: {BOTH_KINDS}"
+    word = instruction_word(raw)
+    if word in _IN_PLACE_VEC4:
+        ops = [o for o in re.split(r"[,\s]+", raw.split(None, 1)[1]) if o] if len(raw.split(None, 1)) == 2 else []
+        # (operands that are all names are taken for the writer's variables: the instruction itself, written
+        # with registers, has `.4s` on one at least)
+        named = len(ops) == _IN_PLACE_VEC4[word] and all(re.fullmatch(r"[A-Za-z_]\w*", o) for o in ops)
+        if not named:
+            ops = ["x", "y"] if _IN_PLACE_VEC4[word] == 2 else ["x", "y", "wk" if word in ("sha256h", "sha256h2") else "z"]
+        said += f"; as a statement, `{word}` is written `{ops[0]} := {word}({', '.join(ops)})`"
+    return said
+
+
 # ---------------------------------------------------------------------------
 # Tokenizer
 # ---------------------------------------------------------------------------
@@ -136,7 +210,7 @@ def tokenize_hl(lines, first_line, src):
                 toks.append(Tok("op", ch, lno))
                 i += 1
                 continue
-            raise HLErr(f"{src}: line {lno}: unexpected character {ch!r}")
+            raise HLErr(f"{src}: line {lno}: " + (asm_in_hl_text(s.strip()) or f"unexpected character {ch!r}"))
     toks.append(Tok("eof", "", first_line + len(lines)))
     return toks
 
@@ -650,7 +724,7 @@ class HLParser:
             expr = self.parse_expr()
             if isinstance(expr, Call):
                 return ExprStmt(expr, t.line)
-            raise HLErr(f"{self.src}: line {t.line}: expected assignment or call statement")
+            raise HLErr(self._an_instruction(t) or f"{self.src}: line {t.line}: expected assignment or call statement")
 
         if t.val == "select":
             raise HLErr(
@@ -662,7 +736,12 @@ class HLParser:
                 f"{self.src}: line {t.line}: unexpected token '(' at start of statement "
                 f"(bind expressions with `let x := (...)` or `return (...)`, and omit outer parentheses around `if`/`while` conditions)"
             )
-        raise HLErr(f"{self.src}: line {t.line}: unexpected token {t.val!r} at start of statement")
+        raise HLErr(self._an_instruction(t) or f"{self.src}: line {t.line}: unexpected token {t.val!r} at start of statement")
+
+    def _an_instruction(self, t):
+        """What to say where the line `t` begins is no statement and only a block of instructions holds it; else None."""
+        said = asm_in_hl_text(self.lines[t.line - self.first_line].split("//", 1)[0].strip())
+        return f"{self.src}: line {t.line}: {said}" if said else None
 
     # -- Boolean conditions --
     def parse_cond(self):
