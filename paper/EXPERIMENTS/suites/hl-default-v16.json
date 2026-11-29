@@ -1,0 +1,31 @@
+{
+  "id": "hl-default-v16",
+  "description": "Iteration 16 cold-room benchmark (4 models x 9 tasks x 2 targets = 72 cells) measuring 21 compiler, prover, verifier, diagnostic, and harness bug fixes since v15 (`f38409d`, `04de686`, `884bafd`, `c80fdb5`): sequential join fact inheritance, `join`-after-`decreases` guard, `+%` trace-leak unmasking, `branch_neq` / `speculative()` backtracking, `derive_eq` nested-modulo unit-equality substitution, private helper calling up to 12 register args, `x86_64` callee-saved reclaiming, `inline fn` bounded returns + `stack var` + `spec_emap` fixes, loop-invariant `keep`, `verify2.py` tail-call `nvars` parity, default `ODE_PROVE_MAX_LIVES=320`, and mandatory target-block prompt headers.",
+  "models": [
+    "moonshotai/kimi-k3.1-pro",
+    "meta/muse-spark-open",
+    "z-ai/glm-5.3-prime",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "tasks": [
+    "ct_base64_decode",
+    "der_valid",
+    "ipv4_valid",
+    "ebpf",
+    "chacha20_4way",
+    "sha256_4way",
+    "blake3_compress1",
+    "blake3_compress_4way",
+    "verifier_farkas_arena"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 7,
+  "opt_rounds": 0,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "max_usd": 35
+}
