@@ -9,7 +9,7 @@ Organized into five small phase modules (re-exported here for backwards compatib
   - `ode_hl.py`    : `HLLower` deterministic 1-to-1 x86-64/arm64 codegen and public entry points
 
 This compiler is relied on for nothing in Bob's reliance set: it outputs ordinary ELF machine code
-and proof hints, and Bob verifies only the compiled `.o` bytes via `odeverify` or `verify2.py`.
+and proof hints, and Bob verifies only the compiled `.o` bytes via `odeverify` or `ode-verify2`.
 """
 import contextlib
 import os
@@ -20,8 +20,8 @@ from hl_ast import (
     _INTRINSICS, _VEC4_INTRINSICS, _VEC16_INTRINSICS, _arm_w,
     _replace_reg_var_expr, _const_eval_binop, _const_eval_cond, _is_on_stack,
     _alpha_rename_blocks, _fold_const_lets, _mutated_vars, _written_vars,
-    _written_bufs, _first_self_call_line, _used_vars_expr, _expr_is_tail_call,
-    _stmts_always_exit, _expr_brief, _clobber_sensitive_vars,
+    _written_bufs, _first_self_call_line, _used_vars_expr, _collect_real_calls_expr,
+    _expr_is_tail_call, _stmts_always_exit, _expr_brief, _clobber_sensitive_vars,
 )
 from hl_inline import *  # noqa: F401,F403
 from hl_inline import _expand_hl_inlines, _hoist_nested_calls
@@ -1116,6 +1116,62 @@ class HLLower:
             bcc = {"==": "b.eq", "!=": "b.ne", "<": "b.lo", "<=": "b.ls", ">": "b.hi", ">=": "b.hs"}[cmp_op]
             self.emit(cond.line, f"{bcc} {target_lbl}")
 
+    def _call_clobbered_regs(self, call):
+        c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
+        arg_regs = self.callee_arg_regs.get(call.name, c_abi_regs)
+        default_clob = (
+            set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL) if self.arch == "arm64"
+            else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL)
+        )
+        clob = set(self.callee_clobbers.get(call.name, default_clob))
+        for idx, ae in enumerate(call.args):
+            if idx < len(arg_regs):
+                areg = arg_regs[idx]
+                if not (isinstance(ae, Var) and self.var_loc.get(ae.name) == ("reg", areg)):
+                    clob.add(areg)
+        return clob
+
+    def _loop_body_clobbered_regs(self, stmts):
+        """Return all GP registers clobbered along any back-edge path of a loop body
+        (scratch regs plus non-tail call clobbers and argument-marshaling regs)."""
+        clob = set(ARM_SCRATCH if self.arch == "arm64" else X86_SCRATCH)
+
+        def walk_expr(e):
+            if e is None:
+                return
+            for c in _collect_real_calls_expr(e, self.fn_names):
+                clob.update(self._call_clobbered_regs(c))
+
+        def walk_stmts(sts):
+            for st in sts:
+                if isinstance(st, (LetStmt, AssignStmt)):
+                    walk_expr(st.expr)
+                elif isinstance(st, StoreStmt):
+                    walk_expr(st.idx)
+                    walk_expr(st.expr)
+                elif isinstance(st, ExprStmt):
+                    walk_expr(st.expr)
+                elif isinstance(st, IfStmt):
+                    walk_expr(st.cond)
+                    if not _stmts_always_exit(st.then_body):
+                        walk_stmts(st.then_body)
+                    if not _stmts_always_exit(st.else_body):
+                        walk_stmts(st.else_body)
+                elif isinstance(st, WhileStmt):
+                    walk_expr(st.cond)
+                    walk_stmts(st.body)
+                elif isinstance(st, ForStmt):
+                    walk_expr(st.lo)
+                    walk_expr(st.hi)
+                    walk_stmts(st.body)
+                elif isinstance(st, BlockStmt):
+                    walk_stmts(st.body)
+                elif isinstance(st, (ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, BufStmt)):
+                    continue
+
+        walk_stmts(stmts)
+        return clob
+
     def _emit_call(self, call, dst=None, tail=False):
         c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
         arg_regs = self.callee_arg_regs.get(call.name, c_abi_regs)
@@ -1170,16 +1226,7 @@ class HLLower:
             self.emit(call.line, f"{'b' if self.arch == 'arm64' else 'jmp'} {call.name}")
             return
         self.emit(call.line, f"{'bl' if self.arch == 'arm64' else 'call'} {call.name}")
-        default_clob = (
-            set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL) if self.arch == "arm64"
-            else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL)
-        )
-        clob = set(self.callee_clobbers.get(call.name, default_clob))
-        for idx, ae in enumerate(call.args):
-            areg = arg_regs[idx]
-            if not (isinstance(ae, Var) and self.var_loc.get(ae.name) == ("reg", areg)):
-                clob.add(areg)
-        for r in clob:
+        for r in self._call_clobbered_regs(call):
             self.reg_owner.pop(r, None)
         ret_reg = "x0" if self.arch == "arm64" else "rax"
         if dst is not None and dst != ret_reg:
@@ -1573,7 +1620,7 @@ class HLLower:
             return tok
         return re.sub(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", repl, expr_str)
 
-    def _emit_loop_place(self, line, loop_written, maintains, writes, decreases, extra_facts=(), outer_vars=()):
+    def _emit_loop_place(self, line, loop_written, maintains, writes, decreases, extra_facts=(), outer_vars=(), clobbered_regs=()):
         """Emit automatic `place { ... }` inheriting all invariant outer facts + user clauses."""
         place_lines = []
         seen = set()
@@ -1590,7 +1637,9 @@ class HLLower:
         # 2. Inherit all active dominating outer facts mentioning only unmodified variables whose
         #    registers are still live (expanding dead pure immutable `let` aliases lazily so facts like
         #    `let hlen := ihl << 2; if hlen > n { return 0 }` survive as `(ihl * 4) <= n` after `hlen` is recycled)!
-        loop_written_regs = {self.var_loc[v][1] for v in loop_written if v in self.var_loc and self.var_loc[v][0] == "reg"}
+        loop_written_regs = {
+            self.var_loc[v][1] for v in loop_written if v in self.var_loc and self.var_loc[v][0] == "reg"
+        } | set(clobbered_regs)
         for fact_s, fvars in self.active_facts:
             cur_s, cur_v = fact_s, set(fvars)
             ok = True
@@ -2094,7 +2143,11 @@ class HLLower:
             end_lbl = self.fresh_label("endwhile")
             wvars = _written_vars(st.body)
             self.emit(st.line, f"{head_lbl}:")
-            loop_parts = self._emit_loop_place(st.line, wvars, st.maintains, st.writes, st.decreases, outer_vars=self.defined_vars)
+            loop_parts = self._emit_loop_place(
+                st.line, wvars, st.maintains, st.writes, st.decreases,
+                outer_vars=self.defined_vars,
+                clobbered_regs=self._loop_body_clobbered_regs(st.body),
+            )
             lp_rec = {
                 "kind": "while", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains), "decreases": st.decreases,
@@ -2151,7 +2204,11 @@ class HLLower:
             if dec is None and hi_lin is not None and not (hi_lin[1] & wvars):
                 dec = f"{hi_lin[0]} - {st.var}"
             self.emit(st.line, f"{head_lbl}:")
-            loop_parts = self._emit_loop_place(st.line, wvars, st.maintains, st.writes, dec, extra_facts=extra, outer_vars=self.defined_vars)
+            loop_parts = self._emit_loop_place(
+                st.line, wvars, st.maintains, st.writes, dec,
+                extra_facts=extra, outer_vars=self.defined_vars,
+                clobbered_regs=self._loop_body_clobbered_regs(st.body),
+            )
             lp_rec = {
                 "kind": "for", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains) + list(extra), "decreases": dec,

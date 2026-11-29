@@ -174,6 +174,7 @@ def gen_compositional_program(seed):
         "nested_while_and_unroll_join",
         "subslice_chained_spec_and_divmod",
         "private_wide_callee_and_wrap",
+        "pre_loop_guarded_call_clobbered_in_loop",
     ])
 
     # Random second helper (used by Patterns 1-3) — either a 7..10-param private `fn` (custom `calling`),
@@ -739,7 +740,7 @@ def gen_compositional_program(seed):
                 return 0
             return ((x_v // 16) % 4) + (x_v % 16)
 
-    else:
+    elif pattern == "private_wide_callee_and_wrap":
         # Pattern 9: Caller holding callee-saved locals tail-calling a 9-param private helper
         # (omitting `stack` to exercise auto-stack call-slot / `x30` reservation) whose body
         # executes a wrapping `+%` after a spec `if` branch (`prove.py` `t wrap` unwind).
@@ -800,6 +801,121 @@ def gen_compositional_program(seed):
             if xv != 0:
                 return sum(b[:7]) % (1 << 32)
             return 1 if (b[0] + b[1]) < (b[2] + kv + db) else 0
+
+    else:
+        # Pattern 10: Pre-loop guarded call (`let ok0 := callee0(...); if ok0 == 0 { return 0 }`)
+        # in a 7-param private helper followed by a `while`/`for` loop calling a 6-param callee
+        # that clobbers caller-saved registers (like `r8`), verifying `_emit_loop_place` never
+        # emits `keep` or `fact` over a call-clobbered dead register.
+        n_lim = rng.choice([4, 6, 8])
+        c_mod = rng.choice([2, 4])
+        c_mask = c_mod - 1
+        use_for = rng.choice([True, False])
+        defs.append(
+            f"def clob_l0_{seed}(a, b, c, mode, bias) {{\n"
+            f"    if (a[0] + b[0] + c[0] + mode + bias) % {c_mod} == 0 then 1 else 0\n"
+            f"}}"
+        )
+        defs.append(
+            f"def clob_lk_{seed}(a, b, c, mode, k) {{\n"
+            f"    if (a[k] + b[k] + c[k] + mode) % {c_mod} == 0 then 1 else 0\n"
+            f"}}"
+        )
+        defs.append(
+            f"def clob_tail_{seed}(a, b, c, mode, k) {{\n"
+            f"    if k >= {n_lim} then 1\n"
+            f"    else if clob_lk_{seed}(a, b, c, mode, k) == 0 then 0\n"
+            f"    else clob_tail_{seed}(a, b, c, mode, k + 1)\n"
+            f"}}"
+        )
+        defs.append(
+            f"def clob_all_{seed}(a, b, c, mode, bias) {{\n"
+            f"    if clob_l0_{seed}(a, b, c, mode, bias) == 0 then 0\n"
+            f"    else clob_tail_{seed}(a, b, c, mode, 1)\n"
+            f"}}"
+        )
+        helpers.append(
+            f"fn clob_f0_{seed}(\n"
+            f"    a: n bytes, b: n bytes, c: n bytes, n: number,\n"
+            f"    mode: number, blo: number, bhi: number\n"
+            f") -> u64\n"
+            f"    requires n == 16, mode < 16, blo < 16, bhi < 16\n"
+            f"    returns clob_l0_{seed}(a, b, c, mode, blo + 16 * bhi) below 2\n"
+            f"    trace depends on a, b, c, n, mode, blo, bhi\n"
+            f"{{\n"
+            f"    if ((a[0] + b[0] + c[0] + mode + blo + (bhi << 4)) & {c_mask}) == 0 {{ return 1 }}\n"
+            f"    return 0\n"
+            f"}}"
+        )
+        helpers.append(
+            f"fn clob_fk_{seed}(\n"
+            f"    a: n bytes, b: n bytes, c: n bytes, n: number,\n"
+            f"    mode: number, k: number\n"
+            f") -> u64\n"
+            f"    requires n == 16, mode < 16, k < {n_lim}\n"
+            f"    returns clob_lk_{seed}(a, b, c, mode, k) below 2\n"
+            f"    trace depends on a, b, c, n, mode, k\n"
+            f"{{\n"
+            f"    let s0: u64 := a[k] + b[k]\n"
+            f"    let s1: u64 := c[k] + mode\n"
+            f"    if ((s0 + s1) & {c_mask}) == 0 {{ return 1 }}\n"
+            f"    return 0\n"
+            f"}}"
+        )
+        if use_for:
+            loop_txt = (
+                f"    for k in 1..{n_lim}\n"
+                f"        maintains clob_tail_{seed}(a, b, c, mode, k) == clob_tail_{seed}(a, b, c, mode, 1)\n"
+                f"    {{\n"
+                f"        let ok: u64 := clob_fk_{seed}(a, b, c, 16, mode, k)\n"
+                f"        if ok == 0 {{ return 0 }}\n"
+                f"    }}\n"
+            )
+        else:
+            loop_txt = (
+                f"    var k: u64 := 1\n"
+                f"    while k < {n_lim}\n"
+                f"        maintains 1 <= k, k <= {n_lim}\n"
+                f"        maintains clob_tail_{seed}(a, b, c, mode, k) == clob_tail_{seed}(a, b, c, mode, 1)\n"
+                f"        decreases {n_lim} - k\n"
+                f"    {{\n"
+                f"        let ok: u64 := clob_fk_{seed}(a, b, c, 16, mode, k)\n"
+                f"        if ok == 0 {{ return 0 }}\n"
+                f"        k += 1\n"
+                f"    }}\n"
+            )
+        helpers.append(
+            f"fn clob_wide_{seed}(\n"
+            f"    a: n bytes, b: n bytes, c: n bytes, n: number,\n"
+            f"    mode: number, blo: number, bhi: number\n"
+            f") -> u64\n"
+            f"    requires n == 16, mode < 16, blo < 16, bhi < 16\n"
+            f"    returns clob_all_{seed}(a, b, c, mode, blo + 16 * bhi) below 2\n"
+            f"    trace depends on a, b, c, n, mode, blo, bhi\n"
+            f"{{\n"
+            f"    let ok0: u64 := clob_f0_{seed}(a, b, c, 16, mode, blo, bhi)\n"
+            f"    if ok0 == 0 {{ return 0 }}\n"
+            + loop_txt
+            + f"    return 1\n"
+            f"}}"
+        )
+        entry_src = (
+            f"fn {entry_fn}(buf: n bytes, n: number, k: number, x: u8) -> u64\n"
+            f"    requires n == 48, k <= 8\n"
+            f"    returns clob_all_{seed}(buf[0 .. 16], buf[16 .. 32], buf[32 .. 48], k, x % 16)\n"
+            f"    trace depends on buf, n, k, x\n"
+            f"    stack 256\n"
+            f"{{\n"
+            f"    return clob_wide_{seed}(buf, buf + 16, buf + 32, 16, k, x & 15, 0)\n"
+            f"}}"
+        )
+
+        def py_oracle(args, nl=n_lim, cm=c_mod):
+            bv, kv, xv = args["buf"], args["k"], args["x"]
+            a, b, c = bv[0:16], bv[16:32], bv[32:48]
+            if (a[0] + b[0] + c[0] + kv + (xv % 16)) % cm != 0:
+                return 0
+            return 1 if all((a[i] + b[i] + c[i] + kv) % cm == 0 for i in range(1, nl)) else 0
 
     full_src = "\n\n".join(defs + helpers + [entry_src]) + "\n"
 

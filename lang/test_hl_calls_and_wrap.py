@@ -279,6 +279,101 @@ fn entry_buggy(x: u8) -> u64
                 ref_skip = refute_conc.refute_function(progs, sym9, spec_no_cc, arch, cases=4)
                 self.assertEqual(ref_skip["status"], "skipped", f"{arch}: {ref_skip}")
 
+    @unittest.skipUnless(HAVE_LEAN, "requires built proof-core odeverify")
+    def test_04_pre_loop_guarded_call_clobbered_in_loop(self):
+        """A dead pre-loop `let ok0 := callee0(...)` guarded by `if ok0 == 0 { return 0 }`
+        placed in a caller-saved register (`r8`) must NOT emit `keep r8` / `fact 1 <= r8`
+        at a subsequent loop header when a call inside the loop body clobbers `r8`."""
+        src = """\
+def lane0_ok(a, b, c, mode, bias) {
+    if (a[0] + b[0] + c[0] + mode + bias) % 2 == 0 then 1 else 0
+}
+
+def lane_k_ok(a, b, c, mode, k) {
+    if (a[k] + b[k] + c[k] + mode) % 2 == 0 then 1 else 0
+}
+
+def tail_ok(a, b, c, mode, k) {
+    if k >= 8 then 1
+    else if lane_k_ok(a, b, c, mode, k) == 0 then 0
+    else tail_ok(a, b, c, mode, k + 1)
+}
+
+def all_ok(a, b, c, mode, bias) {
+    if lane0_ok(a, b, c, mode, bias) == 0 then 0
+    else tail_ok(a, b, c, mode, 1)
+}
+
+fn check_lane0(
+    a: n bytes, b: n bytes, c: n bytes, n: number,
+    mode: number, bias_lo: number, bias_hi: number
+) -> u64
+    requires n == 8, mode < 16, bias_lo < 16, bias_hi < 16
+    returns lane0_ok(a, b, c, mode, bias_lo + 16 * bias_hi) below 2
+    trace depends on a, b, c, n, mode, bias_lo, bias_hi
+{
+    if ((a[0] + b[0] + c[0] + mode + bias_lo + (bias_hi << 4)) & 1) == 0 { return 1 }
+    return 0
+}
+
+fn check_lane_k(
+    a: n bytes, b: n bytes, c: n bytes, n: number,
+    mode: number, k: number
+) -> u64
+    requires n == 8, mode < 16, k < 8
+    returns lane_k_ok(a, b, c, mode, k) below 2
+    trace depends on a, b, c, n, mode, k
+{
+    let t0: u64 := a[k] + b[k]
+    let t1: u64 := c[k] + mode
+    if ((t0 + t1) & 1) == 0 { return 1 }
+    return 0
+}
+
+fn check_all_wide(
+    a: n bytes, b: n bytes, c: n bytes, n: number,
+    mode: number, bias_lo: number, bias_hi: number
+) -> u64
+    requires n == 8, mode < 16, bias_lo < 16, bias_hi < 16
+    returns all_ok(a, b, c, mode, bias_lo + 16 * bias_hi) below 2
+    trace depends on a, b, c, n, mode, bias_lo, bias_hi
+{
+    let ok0: u64 := check_lane0(a, b, c, 8, mode, bias_lo, bias_hi)
+    if ok0 == 0 { return 0 }
+    var k: u64 := 1
+    while k < 8
+        maintains 1 <= k, k <= 8
+        maintains tail_ok(a, b, c, mode, k) == tail_ok(a, b, c, mode, 1)
+        decreases 8 - k
+    {
+        let ok: u64 := check_lane_k(a, b, c, 8, mode, k)
+        if ok == 0 { return 0 }
+        k += 1
+    }
+    return 1
+}
+
+fn check_all(
+    a: n bytes, b: n bytes, c: n bytes, n: number,
+    mode: number, bias_lo: number
+) -> u64
+    requires n == 8, mode < 16, bias_lo < 16
+    returns all_ok(a, b, c, mode, bias_lo) below 2
+    trace depends on a, b, c, n, mode, bias_lo
+    stack 256
+{
+    return check_all_wide(a, b, c, 8, mode, bias_lo, 0)
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            res = _pack(src, "check_all", arch)
+            self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
+
+        # Negative control: skipping the pre-loop check `if ok0 == 0` must be refused
+        bad = src.replace("if ok0 == 0 { return 0 }", "if ok0 == 99 { return 0 }")
+        with self.assertRaises(ode_audit.PackProofError):
+            _pack(bad, "check_all", "x86_64", verifier="odeverify")
+
 
 if __name__ == "__main__":
     unittest.main()
