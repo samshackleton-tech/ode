@@ -1211,6 +1211,7 @@ def _stmts_always_exit(stmts):
 # ---------------------------------------------------------------------------
 
 X86_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+X86_PRIVATE_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9", "rbx", "rbp", "r12", "r13", "r14", "r15"]
 X86_SCRATCH = ["r10", "r11", "rax"]          # reserved scratch (rax also return reg)
 X86_CALLER_POOL = ["r9", "r8", "rcx", "rdx", "rsi", "rdi"]
 X86_CALLEE_SAVED = ["rbx", "rbp", "r12", "r13", "r14", "r15"]
@@ -1229,6 +1230,7 @@ X86_REG8 = {
 }
 
 ARM_ARGS = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+ARM_PRIVATE_ARGS = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11"]
 ARM_SCRATCH = ["x12", "x13", "x14", "x15"]    # 4 dedicated scratch regs
 ARM_CALLER_POOL = ["x8", "x9", "x10", "x11", "x7", "x6", "x5", "x4", "x3", "x2", "x1"]
 ARM_CALLEE_SAVED = ["x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28"]
@@ -1459,7 +1461,7 @@ def parse_param_list(params_text):
 
 
 def normalize_contract_params(params_text):
-    """Normalize High-Level Ode types (`u64`, `u8`) in parameter lists to Ode spec `number`,
+    """Normalize High-Level Ode types (`u64`, `u32`, `u8`) in parameter lists to Ode spec `number`,
     returning `(normalized_params_text, extra_requires_lines)`."""
     if not params_text.strip():
         return params_text, []
@@ -1477,6 +1479,10 @@ def normalize_contract_params(params_text):
                 parts.append(f"{nm}: number")
                 extra_req.append(f"requires 0 <= {nm}")
                 extra_req.append(f"requires {nm} <= 255")
+            elif ty == "u32":
+                parts.append(f"{nm}: number")
+                extra_req.append(f"requires 0 <= {nm}")
+                extra_req.append(f"requires {nm} <= 4294967295")
             else:
                 parts.append(s)
         else:

@@ -41,7 +41,7 @@ from hl_alloc import (
 # ---------------------------------------------------------------------------
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=()):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None):
         self.fn_name = fn_name
         self.params = params          # [(name, kind_str)]
         self.param_names = [p[0] for p in params]
@@ -52,6 +52,8 @@ class HLLower:
         self.data_names = set(data_names) if data_names is not None else set()
         self.explicit_stack = explicit_stack
         self.callee_clobbers = dict(callee_clobbers) if callee_clobbers else {}
+        self.allow_private_args = bool(allow_private_args)
+        self.callee_arg_regs = dict(callee_arg_regs) if callee_arg_regs else {}
         self.needs = set(needs) if needs else set()
         self.hl_inlines = dict(hl_inlines) if hl_inlines else {}
 
@@ -146,6 +148,22 @@ class HLLower:
                             f"and overwritten inside it, which violates loop frame preservation; move `stack var {v} := ...` "
                             f"inside the `{kind}` body or keep loop-carried state in a register `var`{extra}"
                         )
+                    if isinstance(st, WhileStmt) and st.decreases:
+                        dec_vars = set(re.findall(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", st.decreases)) & body_written
+                        if dec_vars:
+                            seen_dec_write = False
+                            for bidx, bst in enumerate(st.body):
+                                if isinstance(bst, JoinStmt) and seen_dec_write:
+                                    tail_written = _written_vars(st.body[bidx + 1:])
+                                    if not (dec_vars & tail_written):
+                                        dv = sorted(dec_vars)[0]
+                                        raise HLErr(
+                                            f"{self.src}: line {bst.line}: `join maintains` appears after updating loop "
+                                            f"`decreases` variable `{dv}`, which forgets `{dv} < {dv}_entry` at the `while` "
+                                            f"back-edge; move `{dv}`'s decrement after `join maintains`, or place `join maintains` before updating `{dv}`"
+                                        )
+                                if _written_vars([bst]) & dec_vars:
+                                    seen_dec_write = True
                     walk(st.body, cur_stack)
                 elif isinstance(st, IfStmt):
                     walk(st.then_body, cur_stack)
@@ -1035,7 +1053,8 @@ class HLLower:
             self.emit(cond.line, f"{bcc} {target_lbl}")
 
     def _emit_call(self, call, dst=None, tail=False):
-        arg_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
+        c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
+        arg_regs = self.callee_arg_regs.get(call.name, c_abi_regs)
         if len(call.args) > len(arg_regs):
             raise HLErr(f"{self.src}: line {call.line}: call `{call.name}` has too many arguments")
         pending = []  # list of [areg, expr, src_regs_set]
@@ -1630,6 +1649,7 @@ class HLLower:
                     i += 1
             return False
 
+        user_parts = []
         for mf in maintains:
             if _has_top_level_op(mf, "||"):
                 raise HLErr(
@@ -1650,6 +1670,7 @@ class HLLower:
                         f"single `=` is only for `ensures` and `writes`"
                     )
                 add_fact(self._subst_spec_vars(part, line=line))
+                user_parts.append(part)
 
         # 6. User `writes` clauses (canonicalize `writes out[.. j] = spec.fn(args)[i]` / `[.. j]` -> `spec.fn(args)`)
         for buf_nm, mode, idx_s, rhs_s in writes:
@@ -1677,6 +1698,15 @@ class HLLower:
             self.out_lines.append((line, f"    {pl}"))
         self.out_lines.append((line, "}"))
         self._last_place_end = len(self.out_lines)
+        return user_parts
+
+    def _spec_fact_vars(self, s):
+        known = self.defined_vars | self.param_set
+        return {
+            m.group(1)
+            for m in re.finditer(r"(?<!\.)\b([A-Za-z_]\w*(?:\$\d+)?)\b(?!\s*\()", s)
+            if m.group(1) in known
+        }
 
     # -- Statement Lowering --
     def lower_stmts(self, stmts):
@@ -1772,6 +1802,7 @@ class HLLower:
                         else:
                             d_str = f" + {disp}" if disp else ""
                             self.emit(st.line, f"vmovdqu32 [{base}{d_str}], {vr}")
+                self.active_facts = [(fs, fv) for fs, fv in self.active_facts if st.buf not in fv]
                 return
             if st.width == "u8" and self.var_loc.get(st.buf, (None,))[0] == "buf":
                 raise HLErr(
@@ -1784,6 +1815,7 @@ class HLLower:
             with self._hold_expr(st.expr, why=f"value `{_expr_brief(st.expr)}` for store to `{st.buf}`") as val_r:
                 with self._emit_addr_held(st.line, st.buf, st.idx, allow_sp=allow_sp, align_req=align_req) as (base, disp):
                     self._emit_scalar_store(st.line, st.width, base, disp, val_r)
+            self.active_facts = [(fs, fv) for fs, fv in self.active_facts if st.buf not in fv]
             return
 
         if isinstance(st, ExprStmt):
@@ -1961,12 +1993,17 @@ class HLLower:
             end_lbl = self.fresh_label("endwhile")
             wvars = _written_vars(st.body)
             self.emit(st.line, f"{head_lbl}:")
-            self._emit_loop_place(st.line, wvars, st.maintains, st.writes, st.decreases, outer_vars=self.defined_vars)
+            loop_parts = self._emit_loop_place(st.line, wvars, st.maintains, st.writes, st.decreases, outer_vars=self.defined_vars)
             self._emit_branch(st.cond, end_lbl, jump_if_true=False)
             self.loop_stack.append((head_lbl, end_lbl, head_lbl))
             self.loop_writes.append(list(st.writes))
             saved_facts = list(self.active_facts)
             saved_owner = dict(self.reg_owner)
+            # Inside the loop, drop stale pre-loop facts about loop-mutated vars and carry
+            # the loop's own `maintains` clauses + entry guard so inner `join`s inherit them.
+            self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
+            for lp in loop_parts:
+                self.active_facts.append((lp, self._spec_fact_vars(lp)))
             self.active_facts.extend(
                 f for cc in _extract_conjuncts(st.cond) if (f := _cmp_to_fact(cc, self.ro_dyn_bytes)) is not None
             )
@@ -2005,7 +2042,7 @@ class HLLower:
             if dec is None and hi_lin is not None and not (hi_lin[1] & wvars):
                 dec = f"{hi_lin[0]} - {st.var}"
             self.emit(st.line, f"{head_lbl}:")
-            self._emit_loop_place(st.line, wvars, st.maintains, st.writes, dec, extra_facts=extra, outer_vars=self.defined_vars)
+            loop_parts = self._emit_loop_place(st.line, wvars, st.maintains, st.writes, dec, extra_facts=extra, outer_vars=self.defined_vars)
             self.defined_vars.add(st.var)
             saved_facts = list(self.active_facts)
             saved_owner = dict(self.reg_owner)
@@ -2015,6 +2052,11 @@ class HLLower:
             self._emit_branch(Cmp("<", Var(st.var, st.line), st.hi, st.line), end_lbl, jump_if_true=False)
             self.loop_stack.append((head_lbl, end_lbl, step_lbl))
             self.loop_writes.append(list(st.writes))
+            self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
+            for ef in extra:
+                self.active_facts.append((ef, self._spec_fact_vars(ef)))
+            for lp in loop_parts:
+                self.active_facts.append((lp, self._spec_fact_vars(lp)))
             if hi_lin is not None:
                 self.active_facts.append((f"{st.var} + 1 <= {hi_lin[0]}", {st.var} | hi_lin[1]))
             self.lower_stmts(st.body)
@@ -2042,14 +2084,19 @@ class HLLower:
 
         if isinstance(st, JoinStmt):
             active_w = self.loop_writes[-1] if self.loop_writes else []
-            self._emit_loop_place(st.line, set(), st.facts, active_w, None, outer_vars=self.defined_vars)
+            join_parts = self._emit_loop_place(st.line, set(), st.facts, active_w, None, outer_vars=self.defined_vars)
+            for jp in join_parts:
+                self.active_facts.append((jp, self._spec_fact_vars(jp)))
             return
 
         if isinstance(st, ReturnStmt):
             if st.expr is not None:
                 if _expr_is_tail_call(st.expr, self.fn_names, self.fn_name):
-                    self._emit_call(st.expr, tail=True)
-                    return
+                    c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
+                    c_arg_regs = self.callee_arg_regs.get(st.expr.name, c_abi_regs)
+                    if not any(r in self.callee_saved for r in c_arg_regs[:len(st.expr.args)]):
+                        self._emit_call(st.expr, tail=True)
+                        return
                 ret_reg = "x0" if self.arch == "arm64" else "rax"
                 self._eval_scalar(st.expr, ret_reg)
             self._emit_epilogue(st.line)
@@ -2072,7 +2119,7 @@ class HLLower:
         line_nos_out = [ln for ln, _ in self.out_lines]
         verify_lowered_invariants(self, lines_out, line_nos_out)
         clobbered = _compute_clobbered_regs(lines_out, self.arch, self.callee_saved, self.callee_clobbers)
-        auto_calling = _build_auto_calling(self.params, self.arch, clobbered)
+        auto_calling = _build_auto_calling(self.params, self.arch, clobbered, arg_regs=self.fn_arg_regs)
         return {
             "lines": lines_out,
             "line_nos": [ln for ln, _ in self.out_lines],
@@ -2083,6 +2130,7 @@ class HLLower:
             "callee_saved": list(self.callee_saved),
             "clobbered": clobbered,
             "auto_calling": auto_calling,
+            "arg_regs": list(self.fn_arg_regs),
             "arch": self.arch,
             "self_call_line": self.self_call_line,
             "local_stack": self.total_stack,
@@ -2091,12 +2139,12 @@ class HLLower:
 
 
 
-def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=()):
+def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None):
     """Parse and deterministically lower a High-Level Ode function body to `odec` assembly lines + metadata."""
     parser = HLParser(lines, first_line, src)
     stmts = parser.parse_block_stmts(until_brace=False)
     params = parse_param_list(params_text)
-    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs)
+    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs)
     res = lowerer.lower()
     # Group lowered asm lines by original High-Level Ode source line for `ode advise --asm`
     src_by_no = {first_line + i: raw.rstrip() for i, raw in enumerate(lines)}

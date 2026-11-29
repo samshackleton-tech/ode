@@ -897,8 +897,9 @@ class Prover:
                             with open(self.out, "w") as f: f.write("\n".join(self.lines + proof) + "\n")
                             fail_pc, _, _ = locate(self.statement, self.out)
                         if fail_pc is not None and fail_pc in self.wrap_pcs:
+                            _bad_wrap = ("is expected", "proof ended", "not read")
                             nxt_r = parse_reply(self.ask(proof + ["t wrap"]))
-                            if nxt_r.raw != said and not nxt_r.is_refused:
+                            if nxt_r.raw != said and not (nxt_r.is_refused and any(b in nxt_r.raw for b in _bad_wrap)):
                                 proof = proof + ["t wrap"]
                                 last_entail_pc = None
                                 last_entail_pos = None
@@ -908,7 +909,7 @@ class Prover:
                             if last_entail_pc == fail_pc and last_entail_pos is not None:
                                 base = proof[:last_entail_pos]
                                 nxt_r2 = parse_reply(self.ask(base + ["t wrap"]))
-                                if nxt_r2.raw != said and not nxt_r2.is_refused:
+                                if nxt_r2.raw != said and not (nxt_r2.is_refused and any(b in nxt_r2.raw for b in _bad_wrap)):
                                     proof = base + ["t wrap"]
                                     last_entail_pc = None
                                     last_entail_pos = None
@@ -960,9 +961,13 @@ class Prover:
                 elif not gt_lin.c or not lt_lin.c:
                     proof = proof + ["t neq 0"]
                 else:
+                    saved_furthest = self.furthest_root
+                    saved_hard = self.hard_refusal
                     done = self.solve(proof + ["t neq 0"], allow_split=allow_split)
                     if done is not None:
                         return done
+                    self.furthest_root = saved_furthest
+                    self.hard_refusal = saved_hard
                     proof = proof + ["t live"]
             elif what == "below":                              # is a - b below zero: `lt`, or not: `ge`
                 d = goals[0]

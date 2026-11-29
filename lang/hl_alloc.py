@@ -5,8 +5,8 @@ from hl_ast import (
     HLErr, Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, Select, Call,
     LetStmt, BufStmt, AssignStmt, StoreStmt, IfStmt, WhileStmt, ForStmt,
     ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, BlockStmt,
-    X86_ARGS, X86_SCRATCH, X86_CALLER_POOL, X86_CALLEE_SAVED, X86_REG32, X86_REG8,
-    ARM_ARGS, ARM_SCRATCH, ARM_CALLER_POOL, ARM_CALLEE_SAVED,
+    X86_ARGS, X86_PRIVATE_ARGS, X86_SCRATCH, X86_CALLER_POOL, X86_CALLEE_SAVED, X86_REG32, X86_REG8,
+    ARM_ARGS, ARM_PRIVATE_ARGS, ARM_SCRATCH, ARM_CALLER_POOL, ARM_CALLEE_SAVED,
     _VEC4_INTRINSICS, _VEC16_INTRINSICS,
     _is_on_stack, _used_vars_expr, _has_real_call_expr, _collect_real_calls_expr,
     _expr_is_tail_call, _stmts_always_exit, _clobber_sensitive_vars,
@@ -301,9 +301,20 @@ def compute_interference(self):
 
 
 def allocate_vars(self):
-    arg_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
+    c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
+    priv_regs = ARM_PRIVATE_ARGS if self.arch == "arm64" else X86_PRIVATE_ARGS
+    if self.allow_private_args and len(self.params) > len(c_abi_regs):
+        arg_regs = priv_regs
+    else:
+        arg_regs = c_abi_regs
     if len(self.params) > len(arg_regs):
-        raise HLErr(f"{self.src}: fn `{self.fn_name}` has {len(self.params)} parameters (max {len(arg_regs)} in ABI registers)")
+        if (not self.allow_private_args) and len(self.params) <= len(priv_regs):
+            raise HLErr(
+                f"{self.src}: fn `{self.fn_name}` has {len(self.params)} parameters "
+                f"(max {len(c_abi_regs)} in C-ABI registers; private Ode helper `fn`s allow up to {len(priv_regs)})"
+            )
+        raise HLErr(f"{self.src}: fn `{self.fn_name}` has {len(self.params)} parameters (max {len(arg_regs)} in registers)")
+    self.fn_arg_regs = list(arg_regs[:len(self.params)])
 
     interf = compute_interference(self)
     self._interf = interf
@@ -320,16 +331,21 @@ def allocate_vars(self):
             c_clob = self.callee_clobbers.get(c.name, default_clob)
             if areg in c_clob:
                 return True
-            # Overwritten by call argument marshaling ONLY when arg `idx` is NOT pass-through `Var(pname)`!
-            if idx < len(c.args):
-                ae = c.args[idx]
-                if not (isinstance(ae, Var) and ae.name == pname):
-                    return True
+            c_regs = self.callee_arg_regs.get(c.name, c_abi_regs)
+            # Overwritten by call argument marshaling whenever `areg` is a target arg reg of `c`
+            # unless `c` passes `Var(pname)` directly into that exact register.
+            for k in range(min(len(c.args), len(c_regs))):
+                if c_regs[k] == areg:
+                    ae = c.args[k]
+                    if not (isinstance(ae, Var) and ae.name == pname):
+                        return True
         return False
 
     used_regs = set()
-    callee_pool_all = list(ARM_CALLEE_SAVED if self.arch == "arm64" else X86_CALLEE_SAVED)
-    caller_pool_all = list(ARM_CALLER_POOL if self.arch == "arm64" else X86_CALLER_POOL)
+    all_callee_saved = list(ARM_CALLEE_SAVED if self.arch == "arm64" else X86_CALLEE_SAVED)
+    callee_pool_all = [r for r in all_callee_saved if r not in self.fn_arg_regs]
+    base_caller_pool = list(ARM_CALLER_POOL if self.arch == "arm64" else X86_CALLER_POOL)
+    caller_pool_all = base_caller_pool + [r for r in self.fn_arg_regs if r not in base_caller_pool]
     # On AArch64, v8..v15 are callee-saved (`vecIntact` in Core.lean) and remain untouched;
     # v0..v7 and v16..v29 (22 regs) are caller-saved vector registers (v30, v31 are scratch).
     vec4_pool_all = ([f"v{k}" for k in range(0, 8)] + [f"v{k}" for k in range(16, 30)]
@@ -353,11 +369,12 @@ def allocate_vars(self):
         clob = set()
         for c in crossed:
             clob |= self.callee_clobbers.get(c.name, default_clob)
-            for k in range(min(len(c.args), len(arg_regs))):
+            c_regs = self.callee_arg_regs.get(c.name, c_abi_regs)
+            for k in range(min(len(c.args), len(c_regs))):
                 ae = c.args[k]
-                if include_pass_through and isinstance(ae, Var) and kept_in_place.get(ae.name) == arg_regs[k]:
+                if include_pass_through and isinstance(ae, Var) and kept_in_place.get(ae.name) == c_regs[k]:
                     continue
-                clob.add(arg_regs[k])
+                clob.add(c_regs[k])
         return clob
 
     # First record pass-through / non-copied params so copied params and locals know `kept_in_place`
@@ -373,11 +390,13 @@ def allocate_vars(self):
         if param_needs_copy[pname]:
             p_clob = _clob_for_crossed(self.var_crossed_calls.get(pname, ()))
             safe_caller = [r for r in caller_pool_all if r not in p_clob and r not in untouched_param_regs and r not in copied_caller_taken]
+            safe_callee = [r for r in callee_pool_all if r not in p_clob]
             if safe_caller:
                 cs = safe_caller[0]
                 copied_caller_taken.add(cs)
-            elif callee_pool_all:
-                cs = callee_pool_all.pop(0)
+            elif safe_callee:
+                cs = safe_callee[0]
+                callee_pool_all.remove(cs)
                 self.callee_saved.append(cs)
             else:
                 cs = areg
@@ -545,13 +564,14 @@ def allocate_vars(self):
                     forbidden.add("xmm" + r[3:])
 
         if ty in ("u64", "u8"):
-            # Exact per-variable call clobbers: use call-safe caller-saved regs FIRST (0 pushes!), then callee-saved!
+            # Exact per-variable call clobbers: use call-safe caller-saved regs FIRST (0 pushes!), then safe callee-saved!
             crossed = self.var_crossed_calls.get(nm, ())
             across_call = bool(crossed)
             if across_call:
                 nm_clob = _clob_for_crossed(crossed)
                 safe_caller = [r for r in caller_pool_avail if r not in nm_clob]
-                order = safe_caller + callee_pool_all
+                safe_callee = [r for r in callee_pool_all if r not in nm_clob]
+                order = safe_caller + safe_callee
             else:
                 order = caller_pool_avail + callee_pool_all
             reg = next((r for r in order if r not in forbidden), None)
@@ -600,6 +620,48 @@ def allocate_vars(self):
     self.spills = 0
     all_named_scalar = set(caller_pool_all) | set(callee_pool_all)
     self._free_named_scalar_count = len(all_named_scalar - used_regs)
+
+    # Ensure any callee-saved register overwritten to marshal extra arguments of a private >6-param helper
+    # is saved & restored in this caller's prologue/epilogue (and prevent tail-jump epilogue clobbering).
+    if self.callee_arg_regs:
+        all_call_nodes = []
+        def _gather_calls(body):
+            for st in body:
+                if isinstance(st, LetStmt) and st.expr is not None:
+                    all_call_nodes.extend(_collect_real_calls_expr(st.expr, self.fn_names))
+                elif isinstance(st, AssignStmt):
+                    all_call_nodes.extend(_collect_real_calls_expr(st.expr, self.fn_names))
+                elif isinstance(st, StoreStmt):
+                    all_call_nodes.extend(_collect_real_calls_expr(st.idx, self.fn_names))
+                    all_call_nodes.extend(_collect_real_calls_expr(st.expr, self.fn_names))
+                elif isinstance(st, ExprStmt):
+                    all_call_nodes.extend(_collect_real_calls_expr(st.expr, self.fn_names))
+                elif isinstance(st, ReturnStmt) and st.expr is not None:
+                    all_call_nodes.extend(_collect_real_calls_expr(st.expr, self.fn_names))
+                elif isinstance(st, IfStmt):
+                    all_call_nodes.extend(_collect_real_calls_expr(st.cond, self.fn_names))
+                    _gather_calls(st.then_body)
+                    _gather_calls(st.else_body)
+                elif isinstance(st, WhileStmt):
+                    all_call_nodes.extend(_collect_real_calls_expr(st.cond, self.fn_names))
+                    _gather_calls(st.body)
+                elif isinstance(st, ForStmt):
+                    all_call_nodes.extend(_collect_real_calls_expr(st.lo, self.fn_names))
+                    all_call_nodes.extend(_collect_real_calls_expr(st.hi, self.fn_names))
+                    _gather_calls(st.body)
+        _gather_calls(self.stmts)
+        extra_marshal_saved = []
+        for c in all_call_nodes:
+            c_regs = self.callee_arg_regs.get(c.name)
+            if not c_regs:
+                continue
+            for r in c_regs[:len(c.args)]:
+                if r in callee_pool_all and r not in callee_used_set:
+                    callee_used_set.add(r)
+                    self.callee_saved.append(r)
+                    extra_marshal_saved.append(r)
+        if extra_marshal_saved:
+            self.has_calls = True
 
     # 4. Exact stack frame layout & alignment
     if self.arch == "x86_64":
@@ -684,9 +746,11 @@ def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers):
     return clob
 
 
-def _build_auto_calling(params, arch, clobbered, has_return=True):
-    """Build a C-ABI-compatible `calling { in ... [out = ...] preserves ... }` block advertising every untouched GPR."""
-    arg_regs = ARM_ARGS if arch == "arm64" else X86_ARGS
+def _build_auto_calling(params, arch, clobbered, has_return=True, arg_regs=None):
+    """Build an Ode `calling { in ... [out = ...] preserves ... }` block advertising every preserved GPR
+    (and custom `in` registers for private helpers with >6 x86_64 or >8 arm64 parameters)."""
+    c_abi_regs = ARM_ARGS if arch == "arm64" else X86_ARGS
+    use_args = arg_regs if arg_regs is not None else c_abi_regs
     ret_reg = "x0" if arch == "arm64" else "rax"
     all_pres = (
         ["x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29",
@@ -695,15 +759,15 @@ def _build_auto_calling(params, arch, clobbered, has_return=True):
         else ["rbx", "rbp", "r12", "r13", "r14", "r15", "rax", "rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11"]
     )
     pres = [r for r in all_pres if r not in clobbered and (not has_return or r != ret_reg)]
-    if not pres:
+    if not pres and len(params) <= len(c_abi_regs):
         return None
-    in_parts = ", ".join(f"{p[0]} = {arg_regs[i]}" for i, p in enumerate(params))
+    in_parts = ", ".join(f"{p[0]} = {use_args[i]}" for i, p in enumerate(params))
     lines = ["calling {"]
     if in_parts:
         lines.append(f"    in {in_parts}")
     if has_return:
         lines.append(f"    out = {ret_reg}")
-    lines.append(f"    preserves {', '.join(pres)}")
+    lines.append(f"    preserves {', '.join(pres) if pres else 'none'}")
     lines.append("}")
     return "\n".join(lines)
 

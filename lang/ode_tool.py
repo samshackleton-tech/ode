@@ -397,10 +397,28 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None):
     if "more stack than this function's contract allows" in reason:
         fsz = info["frame"]["size"] if info and info.get("frame") else 0
         slot_note = "8 B return address + " if target != "arm64" else ""
+        if is_hl:
+            return (
+                f"hint: local frame is {fsz} B; a `call`/`bl` also needs the call slot ({slot_note}callee stack) — "
+                f"for recursive helpers, `stack` must cover full recursion depth (e.g. `stack 64 + 64 * depth`), "
+                f"or omit `stack` on non-recursive private helpers to auto-compute"
+            )
         return (
             f"hint: local frame is {fsz} B; a `call`/`bl` also needs the call slot ({slot_note}callee stack) — "
             f"raise `stack N` in the contract or tail-call a `stack 0` helper with `jmp`/`b`"
         )
+    if "no rule for &" in reason or "no rule for |" in reason or "no rule for ^" in reason:
+        return (
+            "hint: spec/contract arithmetic on integers does not support bitwise `&`/`|`/`^` (only 32-bit word specs do); "
+            "use `% 2^k` (e.g. `x % 256` instead of `x & 255`) and `/ 2^k` in `requires`/`returns`/`maintains`"
+        )
+    if "need branch" in reason:
+        if is_hl:
+            return (
+                "hint: prover hit branch-path explosion; merge paths with `join maintains ...` "
+                "(placed before decrementing a `while` `decreases` variable) or split dispatch cases into helper `fn`s"
+            )
+        return "hint: prover hit branch-path explosion; insert a `place { ... }` join point or split into helper functions"
     if "need entail" in reason:
         asm_s = (row.get("asm", "") if row else "").strip()
         if re.match(r"^sub\s+(?:sp|rsp)\b", asm_s):
@@ -421,7 +439,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None):
         if is_hl and re.match(r"^add\b", asm_s):
             return (
                 "hint: exact `+` requires sum <= 2^64 - 1; for modular/masked arithmetic (e.g. `(a + b) & 4294967295`) "
-                "use wrapping `+%`, or guard/bound operands explicitly (helper `fn` contracts state exact `returns <spec_expr>`, not range `ensures`)"
+                "use wrapping `+%`, annotate helper `fn`s with a bounded return (`-> u32`, `-> u8`, or `returns E below N`) "
+                "so callers know their return range, or guard/bound operands explicitly"
             )
         if is_hl and re.match(r"^lea\b", asm_s):
             return (
@@ -505,7 +524,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None):
         )
     if "bytes at a place of a run that is no number" in reason:
         return (
-            "hint: vector loads and stores (`buf.u32x4(off)`) require a compile-time constant byte offset `off` "
+            "hint: fixed-size buffer loads and stores (`.u32`, `.u64`, `.u32x4`, `.u32x16`) require a compile-time constant byte offset `off` "
             "(unroll the loop with `for i in 0..N unroll` so `off` folds to a constant)"
         )
     if "an and with what is no number of the table" in reason:

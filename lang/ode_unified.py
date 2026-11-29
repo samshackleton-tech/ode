@@ -385,6 +385,18 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
             ):
                 called_by_other.add(g["name"])
     callee_clobbers = {a: {} for a in TARGETS}
+    callee_arg_regs = {a: {} for a in TARGETS}
+    for fn_rec in fns:
+        is_priv = (fn_rec["name"] != c_abi_fn and fn_rec["name"] in called_by_other)
+        raw_p = fn_rec.get("raw_params_text", fn_rec["params_text"])
+        nparams = len(ode_hl.parse_param_list(raw_p))
+        for a in TARGETS:
+            c_regs = ode_hl.ARM_ARGS if a == "arm64" else ode_hl.X86_ARGS
+            p_regs = ode_hl.ARM_PRIVATE_ARGS if a == "arm64" else ode_hl.X86_PRIVATE_ARGS
+            if is_priv and nparams > len(c_regs) and nparams <= len(p_regs):
+                aregs = p_regs[:nparams]
+                callee_arg_regs[a][fn_rec["name"]] = aregs
+                callee_arg_regs[a][fn_rec["symbol"]] = aregs
     callee_stack = {a: {} for a in TARGETS}
     callee_sym_stack = {a: {} for a in TARGETS}
     callee_needs = {a: {} for a in TARGETS}
@@ -408,6 +420,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
             for ec in im["extra_clauses"]:
                 impl_needs.update(re.findall(r"(?m)^\s*needs\s+([A-Za-z0-9_]+)", ec))
             try:
+                is_priv_fn = (fn_rec["name"] != c_abi_fn and fn_rec["name"] in called_by_other)
                 res = ode_hl.lower_hl_block(
                     fn_rec["name"], raw_params, im["lines"], im["first_line"], arch,
                     src=src, fn_names=fn_names, data_names=data_by_arch.get(arch, set()),
@@ -416,6 +429,8 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                     needs=impl_needs,
                     hl_inlines=_hl_inlines_for(arch, im.get("variant"), impl_needs),
                     writable_bufs=impl_writable,
+                    allow_private_args=is_priv_fn,
+                    callee_arg_regs=callee_arg_regs.get(arch),
                 )
             except ode_hl.HLErr as exc:
                 if im.get("portable"):
@@ -555,7 +570,8 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
             # (never on the explicit `--c-abi` FFI entry function).
             has_ret = bool(re.search(r"(?m)^\s*returns\b", fn_rec["clauses_text"]))
             auto_call = ode_hl._build_auto_calling(
-                ode_hl.parse_param_list(raw_params), arch, res["clobbered"], has_return=has_ret
+                ode_hl.parse_param_list(raw_params), arch, res["clobbered"], has_return=has_ret,
+                arg_regs=res.get("arg_regs"),
             )
             if (
                 fn_rec["name"] != c_abi_fn

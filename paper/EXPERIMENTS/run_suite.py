@@ -121,7 +121,12 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
                     effort: str = "medium", timeout: int = 240,
                     run_title: str = "Ode Pre-Registered Suite",
                     provider_sort: str = "throughput") -> tuple[str, dict, float]:
-    reasoning_cfg = {"max_tokens": 8192} if model.startswith("qwen/") else {"effort": effort}
+    if model.startswith("qwen/"):
+        reasoning_cfg = {"max_tokens": 8192}
+    elif model.startswith("z-ai/"):
+        reasoning_cfg = {"max_tokens": 12288}
+    else:
+        reasoning_cfg = {"effort": effort}
     payload = {
         "model": model,
         "temperature": temperature,
@@ -231,6 +236,8 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
     low = out.lower()
     if rc == 124 or "timeout after" in low:
         return "prover_timeout"
+    if "fast-fail prover stopped" in low or "need branch" in low:
+        return "prover_fast_fail"
     if "cannot decide: is " in low:
         return "arith_need_compare"
     if ("ode does not use semicolons" in low or "calling {" in low or "calling `" in low
@@ -427,16 +434,27 @@ def build_initial_user_prompt(task: dict, target: str) -> str:
     spec_text = (ROOT / task["spec_file"]).read_text(encoding="utf-8")
     exp_cid = expected_contract_id_for(task, target)
     blk_hdr = (task.get("target_block_header") or {}).get(target, f"for {target} {{ ... }}")
+    has_target_clauses = bool(re.search(r"\b(?:needs|requires|stack)\b", blk_hdr))
+    if has_target_clauses:
+        body_instr = (
+            f"Return a single complete `.ode` file implementing `{task['entry_fn']}`: for target `{target}`, "
+            f"you MUST wrap the body of `{task['entry_fn']}` in `{blk_hdr}` (required so the canonical contract ID "
+            f"matches `{exp_cid}`; a portable `{{ ... }}` body without those target clauses will fail contract-ID check), "
+            f"plus any optional private helper `fn`s or `inline fn`s defined before `{task['entry_fn']}`."
+        )
+    else:
+        body_instr = (
+            f"Return a single complete `.ode` file implementing `{task['entry_fn']}` "
+            f"(either as a portable High-Level Ode body `{{ ... }}` or inside `{blk_hdr}`, "
+            f"plus any optional private helper `fn`s or `inline fn`s defined before `{task['entry_fn']}`)."
+        )
     return (
         f"## Task\n\n"
         f"{task['task_summary']} Target architecture: `{target}`.\n\n"
         f"Use this EXACT import and exported contract header for `{task['entry_fn']}` "
         f"(expected canonical contract ID: `{exp_cid}`):\n\n"
         f"```ode\n{task['contract_header']}```\n\n"
-        f"Return a single complete `.ode` file implementing `{task['entry_fn']}` "
-        f"(either as a portable High-Level Ode body `{{ ... }}` when no target-specific "
-        f"`needs` clause is required, or inside `{blk_hdr}`, plus any optional private "
-        f"helper `fn`s or `inline fn`s defined before `{task['entry_fn']}`). "
+        f"{body_instr} "
         f"The build harness already passes `--store std`, so you may import any `std/` "
         f"module listed in `docs/QUICKSTART.md` directly by its 52-character BLAKE3-256 `use` digest.\n\n"
         f"---\n\n"

@@ -582,6 +582,103 @@ fn fuzz_bret_{seed}(a: u64, b: u64, c: u64, d: u64) -> u32
             for arch in ("x86_64", "arm64"):
                 _pack_both(src, f"fuzz_bret_{seed}", arch, prefix=f"f10_s{seed}")
 
+    def test_11_v15_seq_join_u32_and_many_params_fuzz(self):
+        """Randomized fuzz coverage for all v15 structural bug classes:
+        - two sequential `join maintains` inside a `for` loop with `!=` early-return (`active_facts`
+          inheritance + `prove.py` `branch_neq` `furthest_root` backtracking),
+        - `u32` parameter normalization paired with `-> u32` return bounds,
+        - private Ode-to-Ode helpers with 7..10 parameters on both `x86_64` (>6) and `arm64` (>8)
+          called with live values across the call."""
+        for seed in range(N_SEEDS):
+            rng = random.Random(11000 + seed)
+            n_lanes = rng.choice([2, 3])
+            w1 = rng.choice([2, 3])
+            w2 = rng.choice([2, 3])
+            n_params = rng.choice([7, 8, 9, 10])
+            pnames = [f"p{i}" for i in range(n_params)]
+            p_decl = ", ".join(f"{p}: u32" if i % 2 == 0 else f"{p}: u8" for i, p in enumerate(pnames))
+            p_req = ", ".join(f"{p} <= 1000" for i, p in enumerate(pnames) if i % 2 == 0)
+            p_sum = " + ".join(pnames)
+            p_args = ", ".join(f"buf[{i}]" for i in range(n_params))
+
+            # 1. Sequential `join maintains` inside `for` + `u32` params + `!=` early return
+            src_join = f"""\
+def sc11_{seed}(v, w) {{
+    if w == 1 then v
+    else if w == 2 then (v + v) % 4294967296
+    else (v + v + v) % 4294967296
+}}
+def cb11_{seed}(a, wa, b, wb) {{
+    (sc11_{seed}(a, wa) + sc11_{seed}(b, wb)) % 4294967296
+}}
+def m11_{seed}(rows, k) {{
+    if k >= {n_lanes} then 1
+    else if (rows[k * 4] + 256 * rows[k * 4 + 1] + 65536 * rows[k * 4 + 2] + 16777216 * rows[k * 4 + 3])
+            != cb11_{seed}(rows[16 + k * 4], {w1}, rows[20 + k * 4], {w2})
+         then 0
+    else m11_{seed}(rows, k + 1)
+}}
+fn fuzz_sjoin_{seed}(rows: n bytes, n: number, wa: u32, wb: u32) -> u64
+    requires n == 36, wa == {w1}, wb == {w2}
+    returns m11_{seed}(rows, 0)
+    trace depends on rows, n, wa, wb
+    stack 64
+{{
+    for k in 0..{n_lanes}
+        maintains m11_{seed}(rows, 0) == m11_{seed}(rows, k)
+    {{
+        let d: u64 := rows.u32(k * 4)
+        let a: u64 := rows[16 + k * 4]
+        let b: u64 := rows[20 + k * 4]
+        var sa: u64 := 0
+        if wa == 1 {{ sa := a }}
+        else if wa == 2 {{ sa := (a + a) & 4294967295 }}
+        else {{ sa := (a + a + a) & 4294967295 }}
+        join maintains sa == sc11_{seed}(a, wa), sa <= 4294967295
+        var sb: u64 := 0
+        if wb == 1 {{ sb := b }}
+        else if wb == 2 {{ sb := (b + b) & 4294967295 }}
+        else {{ sb := (b + b + b) & 4294967295 }}
+        join maintains sb == sc11_{seed}(b, wb), sb <= 4294967295
+        let sum: u64 := sa + sb
+        var s: u64 := sum
+        if sum >= 4294967296 {{ s := sum - 4294967296 }}
+        join maintains s == cb11_{seed}(a, wa, b, wb), s <= 4294967295
+        if d != s {{ return 0 }}
+    }}
+    return 1
+}}
+"""
+            for arch in ("x86_64", "arm64"):
+                _pack_both(src_join, f"fuzz_sjoin_{seed}", arch, prefix=f"f11j_s{seed}")
+
+            # 2. Private Ode-to-Ode helper with 7..10 params (`u32` + `u8`) called with live caller values
+            src_many = f"""\
+def sum_many_{seed}({", ".join(pnames)}) {{
+    {p_sum}
+}}
+fn h_many_{seed}({p_decl}) -> u32
+    requires {p_req}
+    returns sum_many_{seed}({", ".join(pnames)})
+    trace depends on {", ".join(pnames)}
+{{
+    return {p_sum}
+}}
+fn fuzz_many_{seed}(buf: n bytes, n: number) -> u64
+    requires n == 16
+    returns sum_many_{seed}({p_args}) + buf[14] + buf[15]
+    trace depends on buf, n
+    stack 128
+{{
+    let keep0: u64 := buf[14]
+    let keep1: u64 := buf[15]
+    let s: u64 := h_many_{seed}({p_args})
+    return s + keep0 + keep1
+}}
+"""
+            for arch in ("x86_64", "arm64"):
+                _pack_both(src_many, f"fuzz_many_{seed}", arch, prefix=f"f11m_s{seed}")
+
 
 if __name__ == "__main__":
     unittest.main()

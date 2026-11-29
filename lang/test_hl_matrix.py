@@ -3128,6 +3128,245 @@ fn bad_norets(out: 16 bytes, inp: 16 bytes) -> u32
             ode_unified.parse_unified(src_no_ret_u32, src="<nru>")
         self.assertIn("without a `returns` clause", str(cm_nru.exception))
 
+    def test_26_v15_bug_fixes(self):
+        """Causal RED->GREEN witness for all concrete bugs found in hl-default-v15:
+        1a. Sequential `join maintains` inside `for` preserves outer `for` `maintains` and prior `join` facts.
+        1b. `join maintains` inside `while` preserves enclosing `while` `maintains` for variables not written.
+        1c. `join maintains` after mutating a `while` `decreases` variable gives a crisp compile-time diagnostic.
+        2.  `prove.py` `t wrap` on `+%` followed by a genuine downstream refusal (trace leak) reports the
+            downstream refusal instead of discarding `t wrap` and blaming `+%` with a fake overflow.
+        3.  `u32` parameter normalization (`v: u32` -> `number` + `0 <= v <= 4294967295`) verifies on both arches.
+        4.  Private Ode-to-Ode helper `fn` with >6 params on `x86_64` (8 params) and >8 params on `arm64`
+            (9 params) lowers via `calling { in ... }` and dual-verifies `shown` + `verify2.py`.
+        5.  Bitwise `&` in numeric spec/contract expressions gives a clear `% 2^k` diagnostic.
+        6.  `ode_tool` hints (`add` overflow -> `-> u32`, dynamic `.u32` offset, recursive `stack`, `need branch`)
+            and `run_suite` classification (`prover_fast_fail`) + target-block prompt requirement.
+        """
+        import ode_tool
+
+        # 1a. Two sequential `join maintains` inside `for` (mirrors GLM verifier_farkas_arena)
+        src_seq_join = """\
+def scale_s(v, w) {
+    if w == 1 then v
+    else if w == 2 then (v + v) % 4294967296
+    else (v + v + v) % 4294967296
+}
+def comb_s(a, wa, b, wb) {
+    (scale_s(a, wa) + scale_s(b, wb)) % 4294967296
+}
+def match_from(rows, k) {
+    if k >= 4 then 1
+    else if (rows[k * 4] + 256 * rows[k * 4 + 1] + 65536 * rows[k * 4 + 2] + 16777216 * rows[k * 4 + 3])
+            != comb_s(rows[16 + k * 4], 2, rows[20 + k * 4], 3)
+         then 0
+    else match_from(rows, k + 1)
+}
+fn check_seq_join(rows: n bytes, n: number, wa: u64, wb: u64) -> u64
+    requires n == 36, wa == 2, wb == 3
+    returns match_from(rows, 0)
+    trace depends on rows, n, wa, wb
+    stack 64
+{
+    for k in 0..4
+        maintains match_from(rows, 0) == match_from(rows, k)
+    {
+        let d: u64 := rows.u32(k * 4)
+        let a: u64 := rows[16 + k * 4]
+        let b: u64 := rows[20 + k * 4]
+        var sa: u64 := 0
+        if wa == 1 { sa := a }
+        else if wa == 2 { sa := (a + a) & 4294967295 }
+        else { sa := (a + a + a) & 4294967295 }
+        join maintains sa == scale_s(a, wa), sa <= 4294967295
+        var sb: u64 := 0
+        if wb == 1 { sb := b }
+        else if wb == 2 { sb := (b + b) & 4294967295 }
+        else { sb := (b + b + b) & 4294967295 }
+        join maintains sb == scale_s(b, wb), sb <= 4294967295
+        let sum: u64 := sa + sb
+        var s: u64 := sum
+        if sum >= 4294967296 { s := sum - 4294967296 }
+        join maintains s == comb_s(a, wa, b, wb), s <= 4294967295
+        if d != s { return 0 }
+    }
+    return 1
+}
+"""
+        for tgt in ("x86_64", "arm64"):
+            _pack_and_dual_verify(src_seq_join, "check_seq_join", tgt)
+
+        # 1b. Early `join maintains` inside `while` preserves enclosing `while` `maintains`
+        src_while_join = """\
+def step_acc(f, r, x) {
+    if f == 0 then r
+    else step_acc(f - 1, (r + x) % 4294967296, x)
+}
+fn run_while_join(fuel: u64, init_r: u32, x: u32) -> u64
+    requires fuel <= 100
+    returns step_acc(fuel, init_r, x)
+    trace depends on fuel, init_r, x
+    stack 64
+{
+    var f: u64 := fuel
+    var r: u64 := init_r
+    while f > 0
+        maintains r <= 4294967295
+        maintains step_acc(fuel, init_r, x) == step_acc(f, r, x)
+        decreases f
+    {
+        var tag: u64 := 0
+        if x > 10 { tag := 1 } else { tag := 2 }
+        join maintains tag <= 2
+        let s: u64 := r + x
+        if s >= 4294967296 { r := s - 4294967296 } else { r := s }
+        f := f - 1
+    }
+    return r
+}
+"""
+        for tgt in ("x86_64", "arm64"):
+            _pack_and_dual_verify(src_while_join, "run_while_join", tgt)
+
+        # 1c. Compile-time diagnostic for `join` after mutating a `while` `decreases` variable
+        src_join_after_dec = """\
+def countdown(f, a) { if f == 0 then a else countdown(f - 1, a) }
+fn bad_join_dec(fuel: u64, a: u64) -> u64
+    requires fuel <= 10
+    returns countdown(fuel, a)
+    trace depends on fuel, a
+    stack 32
+{
+    var f: u64 := fuel
+    while f > 0
+        maintains countdown(fuel, a) == countdown(f, a)
+        decreases f
+    {
+        f := f - 1
+        join maintains countdown(fuel, a) == countdown(f, a)
+    }
+    return a
+}
+"""
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_jd:
+            p_jd = ode_unified.parse_unified(src_join_after_dec, src="<join_dec>")
+            ode_unified._select_impl(p_jd["fns"][0], "arm64", "<join_dec>")
+        self.assertIn("decreases", str(cm_jd.exception).lower())
+
+        # 2. `prove.py` `t wrap` on `+%` must NOT mask a genuine downstream trace refusal!
+        src_wrap_trace = """\
+def add_mod32_check(a, b, d) {
+    if (a + b) % 4294967296 == d then 1 else 0
+}
+fn wrap_then_trace_leak(a: u64, b: u64, d: u64) -> u64
+    returns add_mod32_check(a, b, d)
+    trace depends on nothing
+    stack 0
+{
+    let s: u64 := (a +% b) & 4294967295
+    if s == d { return 1 }
+    return 0
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_wrap_trace_") as td:
+            sp = Path(td) / "wrap_trace.ode"
+            sp.write_text(src_wrap_trace, encoding="utf-8")
+            chk = ode_tool.run_check(str(sp), target="arm64")
+            self.assertNotEqual(chk["verdict"], "shown")
+            diag = chk.get("diagnostic", "").lower()
+            self.assertIn("trace", diag, f"`t wrap` masked downstream trace refusal! Got:\n{chk.get('diagnostic', '')}")
+            self.assertNotIn("cannot show:", diag, f"fake overflow reported instead of trace refusal:\n{chk.get('diagnostic', '')}")
+
+        # 3. `u32` parameter normalization (`v: u32` + `-> u32`)
+        src_u32_param = """\
+def dbl32(v) { (v + v) % 4294967296 }
+fn helper_u32(v: u32) -> u32
+    returns dbl32(v)
+    trace depends on v
+{
+    let s: u64 := v + v
+    if s >= 4294967296 { return s - 4294967296 }
+    return s
+}
+fn entry_u32(a: u32, b: u32) -> u32
+    returns (dbl32(a) + dbl32(b)) % 4294967296
+    trace depends on a, b
+    stack 64
+{
+    let y: u64 := helper_u32(a)
+    let z: u64 := helper_u32(b)
+    return (y + z) & 4294967295
+}
+"""
+        for tgt in ("x86_64", "arm64"):
+            _pack_and_dual_verify(src_u32_param, "entry_u32", tgt)
+
+        # 4. Private Ode-to-Ode helpers with 8 params (x86_64 > 6) and 9 params (both arches > 8)
+        src_many_params = """\
+def sum9_spec(a0, a1, a2, a3, a4, a5, a6, a7, a8) {
+    a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
+}
+fn sum9_helper(a0: u8, a1: u8, a2: u8, a3: u8, a4: u8, a5: u8, a6: u8, a7: u8, a8: u8) -> u32
+    returns sum9_spec(a0, a1, a2, a3, a4, a5, a6, a7, a8)
+    trace depends on a0, a1, a2, a3, a4, a5, a6, a7, a8
+{
+    return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
+}
+fn entry_sum9(buf: n bytes, n: number) -> u64
+    requires n == 16
+    returns sum9_spec(buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7], buf[8])
+            + buf[9]
+    trace depends on buf, n
+    stack 128
+{
+    let b9: u64 := buf[9]
+    let s: u64 := sum9_helper(buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7], buf[8])
+    return s + b9
+}
+"""
+        for tgt in ("x86_64", "arm64"):
+            _pack_and_dual_verify(src_many_params, "entry_sum9", tgt)
+
+        # 5. Bitwise `&` in numeric spec gives crisp `% 2^k` diagnostic
+        src_spec_amp = """\
+fn bad_spec_amp(x: u64) -> u64
+    requires x <= 65535
+    returns x & 255
+    trace depends on x
+    stack 0
+{
+    return x & 255
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_spec_amp_") as td:
+            sp = Path(td) / "spec_amp.ode"
+            sp.write_text(src_spec_amp, encoding="utf-8")
+            chk = ode_tool.run_check(str(sp), target="x86_64")
+            self.assertNotEqual(chk["verdict"], "shown")
+            diag = chk.get("diagnostic", "")
+            self.assertIn("% 2^k", diag, f"expected clear `% 2^k` guidance for `&` in spec, got:\n{diag}")
+
+        # 6. `ode_tool` hints + `run_suite` classification & prompt header
+        hl_info = {"hl_meta": True, "frame": {"size": 0}}
+        h_add = ode_tool._diagnostic_hint("need entail", "x86_64", info=hl_info, row={"asm": "add rdi, rsi"})
+        self.assertIn("-> u32", h_add)
+        h_off = ode_tool._diagnostic_hint("four bytes at a place of a run that is no number", "x86_64", info=hl_info)
+        self.assertIn(".u32", h_off)
+        h_br = ode_tool._diagnostic_hint("need branch", "arm64", info=hl_info)
+        self.assertIn("join maintains", h_br)
+        h_stk = ode_tool._diagnostic_hint("a call needs more stack than this function's contract allows", "arm64", info=hl_info)
+        self.assertIn("depth", h_stk)
+
+        sys.path.insert(0, str(Path(ROOT) / "paper" / "EXPERIMENTS"))
+        import run_suite
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused in ebpf_run (ebpf.ode:114):\n  need branch\nNOTE: fast-fail prover stopped", 1),
+            "prover_fast_fail",
+        )
+        b3_task = json.loads((Path(ROOT) / "paper" / "EXPERIMENTS" / "tasks" / "blake3_compress1.json").read_text(encoding="utf-8"))
+        prompt_x86 = run_suite.build_initial_user_prompt(b3_task, "x86_64")
+        self.assertIn("MUST wrap", prompt_x86)
+        self.assertIn("for x86_64 needs avx needs avx512", prompt_x86)
+
 
 if __name__ == "__main__":
     unittest.main()
