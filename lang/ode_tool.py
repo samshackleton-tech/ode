@@ -568,6 +568,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: a 32-bit word required by `bytes_of(...)` was not found in the verifier's word table "
             "(check that every input word is extracted from `u32x4`/`u64`/`word`/`counter` inputs and combined in the same order as the specification)"
         )
+    if "has a `requires` the verifier in Lean does not read yet" in reason:
+        return (
+            "hint: contract `requires` accepts linear bounds/equalities on numeric parameters (`a <= b`, `a + k <= n`), "
+            "`aligned(x, A)` (use `aligned(x, 4)` instead of `x % 4 == 0`), and `disjoint(a, b, G)` — "
+            "it does not accept `||` disjunctions, `%`, or non-linear expressions (make private helpers total over inputs)"
+        )
     if "an or of two vector registers that is no turn of each word" in reason:
         return (
             "hint: vector bitwise `|` only proves 32-bit rotates (`(v >> k) | (v << (32 - k))` or `vec.rotr32(v, k)` from `std/vec.ode`); "

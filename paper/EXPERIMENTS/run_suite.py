@@ -301,7 +301,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "spec_need_open"
     if "place`" in low or "place {" in low or "at the place" in low or "does not drop" in low:
         return "place_error"
-    if "cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low:
+    if "cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low or "does not read yet" in low:
         return "unsupported_spec_or_hl"
     if stage == "pack" and ("line " in low and (":" in low)):
         return "compile_or_parse_error"

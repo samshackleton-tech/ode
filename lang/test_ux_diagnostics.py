@@ -400,6 +400,21 @@ fn lane_demo(out: 16 bytes, a: 16 bytes, b: 16 bytes)
         self.assertEqual(run_suite.classify_failure("pack", "foo.ode: line 9: `let r: u64` has no free register", 1), "reg_alloc_no_free_reg")
         self.assertEqual(run_suite.classify_failure("pack", "lowered stack usage is 264 bytes, exceeding explicit `stack 256`", 1), "stack_budget_exceeded")
         self.assertEqual(run_suite.classify_failure("pack", "bytes of the frame that are not known words", 1), "word_vector_rule")
+        self.assertEqual(run_suite.classify_failure("pack", "statement: the contract of h2 has a `requires` the verifier in Lean does not read yet", 1), "unsupported_spec_or_hl")
+
+        # Non-linear/disjunctive `requires` hint (F20 / `%` precondition)
+        src_bad_req = """\
+fn bad_req(x: u64) -> u64
+    requires x == 1 || x == 2
+    returns x
+    trace depends on x
+{
+    return x
+}
+"""
+        diag_br = _pack_expect_fail(src_bad_req, "bad_req", "x86_64")
+        self.assertIn("aligned(x, A)", diag_br)
+        self.assertIn("||", diag_br)
 
 
 if __name__ == "__main__":
