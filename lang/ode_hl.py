@@ -494,6 +494,19 @@ class HLLower:
             return ex
         idx_e = _fold_const(idx_e)
         bkind, bval = self.var_loc[buf_name]
+        bty = self.var_ty.get(buf_name)
+        if bkind != "buf":
+            if bty in ("u32x4", "u32x16"):
+                sz = 64 if bty == "u32x16" else 16
+                raise HLErr(
+                    f"{self.src}: line {line}: cannot index `{bty}` variable `{buf_name}` as a memory buffer; "
+                    f"declare `buf {buf_name}: {sz} bytes align {sz}` to load/store sub-vectors via `.u32x4(off)` / `.u32x16(off)`"
+                )
+            if bkind == "spill":
+                raise HLErr(
+                    f"{self.src}: line {line}: cannot index `stack var` `{buf_name}` directly as a pointer; "
+                    f"keep buffer pointers in registers or copy into a register (`let p: u64 := {buf_name}`) before indexing"
+                )
         addr_why = f"address of `{buf_name}[{_expr_brief(idx_e)}]`"
         can_reuse = (
             reuse_dst is not None

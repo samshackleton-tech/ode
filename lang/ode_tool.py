@@ -380,6 +380,20 @@ def _local_frame_bytes(info):
     return info["frame"]["size"] if info.get("frame") else 0
 
 
+def _fn_has_join(info):
+    """Return True if this function lowers any `join` (a `place` block without a `decreases` line)."""
+    if not info:
+        return False
+    places = info.get("places") or {}
+    for txt in places.values():
+        if not isinstance(txt, str):
+            continue
+        for blk in re.findall(r"(?m)^place\b[^{]*\{([^}]*)\}", txt):
+            if not re.search(r"(?m)^\s*decreases\b", blk):
+                return True
+    return False
+
+
 def _find_shift_xor_rotate_line(info, row):
     """Detect `(expr << K) ^ (expr >> M)` with `K + M == 32` in source (a common vector rotate mistake)."""
     pat = re.compile(
@@ -571,8 +585,34 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "(use `vec.pack_u64x2(lo, hi)` from `std/vec.ode` to build a `u32x4` from scalars, or write `buf.u32x4(off)` directly)"
         )
     if "a read of the frame where nothing was written" in reason:
+        if _fn_has_join(info):
+            if is_hl:
+                return (
+                    "hint: `join` clears `stack var` slots holding values from loads, masks, or calls after the enclosing loop head — "
+                    "keep values read after `join` in register `var`s, or move `join` after reading them"
+                )
+            return (
+                "hint: a join `place` without `decreases` clears frame slots holding values introduced after the enclosing loop head — "
+                "keep values read after the join in registers, or move the join after reading them"
+            )
         return (
             "hint: stack slots must be written before reading (with matching offset within bounds of the frame)"
+        )
+    if "a number is expected (or a use of a definition whose value is held)" in reason:
+        if _fn_has_join(info):
+            if is_hl:
+                return (
+                    "hint: a specification call inside an `if`/`+` had no held value — "
+                    "`join maintains ...` drops earlier held helper-call results unless restated in `maintains` "
+                    "(straight-line `if ... { return ... }` guards with no `else` merge need no `join`)"
+                )
+            return (
+                "hint: a specification call inside an `if`/`+` had no held value — "
+                "a join `place` drops earlier held helper-call results unless restated in the `place` block"
+            )
+        return (
+            "hint: a specification call inside an `if`/`+` had no held value; "
+            "call a helper `fn` whose `returns` matches that exact spec call before using its result"
         )
     if "the frame does not hold what it held on first coming there" in reason:
         return (

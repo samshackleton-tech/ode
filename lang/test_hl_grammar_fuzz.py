@@ -172,6 +172,7 @@ def gen_compositional_program(seed):
         "tail_call_u16_u64_stack_dst",
         "vec_u32x4_inout_and_inline",
         "nested_while_and_unroll_join",
+        "subslice_chained_spec_and_divmod",
     ])
 
     # Random second helper (used by Patterns 1-3) — either a 7..10-param private `fn` (custom `calling`),
@@ -595,7 +596,7 @@ def gen_compositional_program(seed):
         def py_oracle(args, u_add=unroll_n * step_k):
             return args["n"] + args["x"] + u_add
 
-    else:
+    elif pattern == "vec_u32x4_inout_and_inline":
         # Pattern 6: `u32x4` SIMD `inline fn` + `buf tmp[16]` (`frameW`) vector->scalar readback
         # + alternating separate (`out`/`a`/`b` `disjoint`) vs in-place `inout` (`h: 16 bytes` `wroteW`)!
         use_inout = rng.choice([True, False])
@@ -682,6 +683,61 @@ def gen_compositional_program(seed):
                     out_b.extend([wv & 255, (wv >> 8) & 255, (wv >> 16) & 255, (wv >> 24) & 255])
                 return out_b
 
+    else:
+        # Pattern 8: Chained tail-call spec defs (`outer -> mid -> leaf`) + computed-length
+        # sub-slice call (`b[off .. off + k * 4]`) + packed bitfield div/mod (`derive_divmod`)!
+        th_c = rng.randint(20, 200)
+        defs.append(
+            f"def sub_leaf_{seed}(b, m) {{ if m < 4 then 0 else if b[0] < {th_c} then 1 else 0 }}"
+        )
+        defs.append(
+            f"def sub_mid_{seed}(b, m) {{ sub_leaf_{seed}(b, m) }}"
+        )
+        defs.append(
+            f"def sub_outer_{seed}(b, n, off, k, x) {{\n"
+            f"    if off + k * 4 > n then 0\n"
+            f"    else if sub_mid_{seed}(b[off .. off + k * 4], k * 4) == 0 then 0\n"
+            f"    else (x / 16) % 4 + x % 16\n"
+            f"}}"
+        )
+        helpers.append(
+            f"fn chk_sub_{seed}(sub: m bytes, m: number) -> u64\n"
+            f"    requires m <= 48\n"
+            f"    returns sub_leaf_{seed}(sub, m)\n"
+            f"    trace depends on sub, m\n"
+            f"{{\n"
+            f"    if m < 4 {{ return 0 }}\n"
+            f"    if sub[0] < {th_c} {{ return 1 }}\n"
+            f"    return 0\n"
+            f"}}"
+        )
+        entry_src = (
+            f"fn {entry_fn}(buf: n bytes, n: number, off: number, k: number, x: u8) -> u64\n"
+            f"    requires n == 48, off <= 32, k <= 8\n"
+            f"    returns sub_outer_{seed}(buf, n, off, k, x)\n"
+            f"    trace depends on buf, n, off, k, x\n"
+            f"    stack 128\n"
+            f"{{\n"
+            f"    if off + k * 4 > n {{ return 0 }}\n"
+            f"    let sub := buf + off\n"
+            f"    let sub_n := k * 4\n"
+            f"    let ok := chk_sub_{seed}(sub, sub_n)\n"
+            f"    if ok == 0 {{ return 0 }}\n"
+            f"    let hi := (x >> 4) & 3\n"
+            f"    let lo := x & 15\n"
+            f"    return hi + lo\n"
+            f"}}"
+        )
+
+        def py_oracle(args, th=th_c):
+            b, n_v, off_v, k_v, x_v = args["buf"], args["n"], args["off"], args["k"], args["x"]
+            if off_v + k_v * 4 > n_v:
+                return 0
+            sub = b[off_v : off_v + k_v * 4]
+            if len(sub) < 4 or sub[0] >= th:
+                return 0
+            return ((x_v // 16) % 4) + (x_v % 16)
+
     full_src = "\n\n".join(defs + helpers + [entry_src]) + "\n"
 
     # Concrete sample inputs matching the entry contract's `requires`
@@ -699,6 +755,8 @@ def gen_compositional_program(seed):
             "h": b16_h,
             "n": ct_len if pattern == "ct_select_writes_out" else (rng.randint(0, 6) if pattern == "nested_while_and_unroll_join" else 48),
             "fuel": rng.randint(0, 5),
+            "off": rng.randint(0, 32),
+            "k": rng.randint(0, 8),
             "a": b16_a if pattern == "vec_u32x4_inout_and_inline" else rng.randint(0, 500000),
             "b": b16_b if pattern == "vec_u32x4_inout_and_inline" else rng.randint(0, 255),
             "x": rng.randint(0, 255),

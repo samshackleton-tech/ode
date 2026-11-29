@@ -542,6 +542,150 @@ fn nested_spill(a: number, b: number, c: number, d: number, e: number, f: number
             "compile_or_parse_error",
         )
 
+    def test_10_v18_vec_indexing_and_join_diagnostics(self):
+        # 1. Indexing a `stack var` or register `u32x4`/`u32x16` variable must raise HLErr
+        #    (never emit broken `vmovdqu [0], xmm*` or `str q*, [v*, 0]` assembly).
+        src_stk_zmm = """\
+def id16(xs) { [xs[0], xs[1], xs[2], xs[3]] }
+fn bad_stk_zmm(out: 16 bytes, blocks: 64 bytes)
+    requires disjoint(out, blocks, 1)
+    ensures out = bytes_of(id16(words(blocks)))
+    trace depends on nothing
+    stack 128
+for x86_64 needs avx needs avx512 {
+    stack var zm0: u32x16 := blocks.u32x16(0)
+    let b0: u32x4 := blocks.u32x4(0)
+    zm0.u32x4(0) := b0
+    out.u32x4(0) := b0
+}
+"""
+        diag_zmm = _pack_expect_fail(src_stk_zmm, "bad_stk_zmm", "x86_64")
+        self.assertIn("cannot index `u32x16` variable `zm0`", diag_zmm)
+        self.assertIn("buf zm0: 64 bytes align 64", diag_zmm)
+        self.assertNotIn("bad memory operand: [0]", diag_zmm)
+
+        src_reg_vec = """\
+def id4(xs) { [xs[0], xs[1], xs[2], xs[3]] }
+fn bad_reg_vec(out: 16 bytes, src: 16 bytes)
+    requires disjoint(out, src, 1)
+    ensures out = bytes_of(id4(words(src)))
+    trace depends on nothing
+{
+    var v: u32x4 := src.u32x4(0)
+    v.u32x4(0) := src.u32x4(0)
+    out.u32x4(0) := v
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            diag_rv = _pack_expect_fail(src_reg_vec, "bad_reg_vec", arch)
+            self.assertIn("cannot index `u32x4` variable `v`", diag_rv)
+
+        src_stk_ptr = """\
+fn bad_stk_ptr(src: 8 bytes) -> u64
+    returns src[0]
+    trace depends on src
+    stack 32
+{
+    stack var p: u64 := src
+    return p[0]
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            diag_sp = _pack_expect_fail(src_stk_ptr, "bad_stk_ptr", arch)
+            self.assertIn("cannot index `stack var` `p` directly as a pointer", diag_sp)
+
+        # 2. Reading a loop-local `stack var` holding a loaded/masked value after a `join`
+        #    explains that `join` clears those stack slots
+        src_join_stk = """\
+def cd(f, x) { if f == 0 then x else cd(f - 1, x) }
+fn bad_join_stk(b: n bytes, n: number, fuel: number, x: number) -> u64
+    requires n == 4, fuel <= 8, x <= 100
+    returns cd(fuel, x)
+    trace depends on b, n, fuel, x
+    stack 64
+{
+    var f: u64 := fuel
+    var r: u64 := x
+    while f > 0
+        maintains r <= 100, cd(fuel, x) == cd(f, r)
+        decreases f
+    {
+        stack let d: u64 := b[0] & 15
+        join maintains r <= 100, cd(fuel, x) == cd(f, r)
+        if d == 1 { r := r }
+        f := f - 1
+    }
+    return r
+}
+"""
+        diag_js = _pack_expect_fail(src_join_stk, "bad_join_stk", "x86_64")
+        self.assertIn("`join` clears `stack var` slots", diag_js)
+
+        # 3. Unnecessary `join` after a helper call drops held call values: `_fn_has_join`
+        #    distinguishes `join` from `while` loops and tailors the held-value hint
+        src_with_join = """\
+fn with_join(x: number) -> u64
+    requires x <= 10
+    returns x
+    trace depends on x
+{
+    var i: u64 := x
+    while i > 0
+        maintains i <= 10
+        decreases i
+    {
+        i := i - 1
+    }
+    join maintains x <= 10
+    return x
+}
+"""
+        src_while_only = """\
+fn while_only(x: number) -> u64
+    requires x <= 10
+    returns x
+    trace depends on x
+{
+    var i: u64 := x
+    while i > 0
+        maintains i <= 10
+        decreases i
+    {
+        i := i - 1
+    }
+    return x
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_ux_jh_") as td:
+            p1 = Path(td) / "wj.ode"
+            p2 = Path(td) / "wo.ode"
+            p1.write_text(src_with_join, encoding="utf-8")
+            p2.write_text(src_while_only, encoding="utf-8")
+            _, comp1 = ode_tool.compile_source(str(p1), target="arm64")
+            _, comp2 = ode_tool.compile_source(str(p2), target="arm64")
+            self.assertTrue(ode_tool._fn_has_join(comp1[0]))
+            self.assertFalse(ode_tool._fn_has_join(comp2[0]))
+            reason_held = "a number is expected (or a use of a definition whose value is held)"
+            h_join = ode_tool._diagnostic_hint(reason_held, "arm64", info=comp1[0])
+            h_plain = ode_tool._diagnostic_hint(reason_held, "arm64", info=comp2[0])
+            self.assertIn("drops earlier held helper-call results", h_join)
+            self.assertNotIn("drops earlier held helper-call results", h_plain)
+            self.assertIn("whose `returns` matches that exact spec call", h_plain)
+
+        # 4. Tightened classify_failure categories for frame-unwritten & held-number refusals
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused: a read of the frame where nothing was written", 1),
+            "place_error",
+        )
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "refused: a number is expected (or a use of a definition whose value is held)",
+                1,
+            ),
+            "spec_need_open",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
