@@ -787,6 +787,331 @@ int main(void) {{
                 r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
                 self.assertEqual(r.stdout.strip(), "verifier_stage4_arm64: OK")
 
+    def test_stage5_farkas_stream_dual_verified_and_self_checked(self):
+        """Stage 5 (`examples/verifier/verifier_stage5.ode`): dual-verify the 8-fn portable
+        exact-integer weighted Farkas + Gomory floor-cut (`s i wa j wb d`) multi-block stream
+        verifier under Lean `odeverify` AND standalone Rust `ode-verify2` on both x86-64 and
+        AArch64, reject mutated verifier implementations, and execute the compiled native
+        machine code to self-check 200+ real `r`/`s`/`q` refutation blocks (including weighted
+        and Gomory `d > 1` cuts) extracted directly from its own `.proof` file."""
+        stage5_path = os.path.join(VER, "verifier_stage5.ode")
+        with tempfile.TemporaryDirectory(prefix="ode_verifier_s5_") as d:
+            objs, prfs, syms, cids = {}, {}, {}, {}
+            for tgt in ("x86_64", "arm64"):
+                obj_p = os.path.join(d, f"s5_{tgt}.o")
+                prf_p = os.path.join(d, f"s5_{tgt}.proof")
+                res = ode_audit.pack_verified(
+                    stage5_path, None, obj_p, prf_p,
+                    fn_name="v_verify_farkas_stream", target=tgt,
+                    c_abi=True, stores=[STD_DIR], verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"stage5 ({tgt}) failed")
+                self.assertTrue(res["verifiers"]["odeverify"]["ok"])
+                self.assertEqual(res["verifiers"]["odeverify"]["output"], "shown")
+                self.assertTrue(res["verifiers"]["verify2"]["ok"])
+                self.assertTrue(res["verifiers"]["verify2"]["output"].startswith("shown"))
+                rep = ode_audit.audit_binary(
+                    obj_p, prf_p, verifier="both", expect_contract=res["contract_b32"],
+                )
+                out = ode_audit.format_audit_report(rep)
+                self.assertIn("VERIFIERS:         odeverify (shown), verify2 (shown)", out)
+                self.assertIn("VERDICT:           shown", out)
+                objs[tgt] = obj_p
+                prfs[tgt] = prf_p
+                syms[tgt] = res["symbol"]
+                cids[tgt] = res["contract_b32"]
+
+            # Identical nameless content-addressed contract across x86-64 and AArch64
+            self.assertEqual(cids["x86_64"], cids["arm64"])
+
+            # Verifier negative controls: 3 semantic mutations to Stage 5 MUST be refused
+            with open(stage5_path, "r", encoding="utf-8") as sf:
+                orig_s5 = sf.read()
+            bad_muts = [
+                ("weaken Gomory upper bound",
+                 once("    if lhs >= rhs + s_d { return 0 }",
+                      "    if lhs > rhs + s_d { return 0 }")),
+                ("accept c0 == 0 as contradiction",
+                 once("    if rows.u32(base) < sign32 { return 0 }",
+                      "    if rows.u32(base) == 1 { return 0 }")),
+                ("drop non-16-byte descriptor check",
+                 once("    if (dn & 15) != 0 { return 0 }",
+                      "    if dn == 1 { return 0 }")),
+            ]
+            for label, fn_edit in bad_muts:
+                with self.subTest(mutation=label):
+                    mp = os.path.join(d, "bad_s5.ode")
+                    with open(mp, "w", encoding="utf-8") as mf:
+                        mf.write(fn_edit(orig_s5))
+                    resp = ode_tool.handle_request({
+                        "cmd": "check", "source": mp,
+                        "fn": ["v_verify_farkas_stream"], "target": "x86_64",
+                    })
+                    self.assertTrue(
+                        (not resp["ok"]) or resp["result"]["verdict"] != "shown",
+                        f"mutated Stage 5 ({label}) was wrongly shown!",
+                    )
+
+            # Extract ALL eligible weighted + Gomory `r`/`s`/`q` refutation blocks from OWN `.proof`!
+            def pack_own_proof_stream(proof_path):
+                with open(proof_path, "r", encoding="utf-8") as f:
+                    lines = f.read().splitlines()
+                all_rows = bytearray()
+                all_steps = bytearray()
+                all_descs = bytearray()
+                row_off = 0
+                step_off = 0
+                n_blocks = n_weighted = n_gomory = 0
+                i = 0
+                while i < len(lines):
+                    if lines[i].startswith("r "):
+                        r_rows, s_steps = [], []
+                        while i < len(lines) and (lines[i].startswith("r ") or lines[i].startswith("s ")):
+                            if lines[i].startswith("r "):
+                                r_rows.append([int(x) for x in lines[i].split()[1:]])
+                            else:
+                                s_steps.append(tuple(int(x) for x in lines[i].split()[1:]))
+                            i += 1
+                        if i < len(lines) and lines[i] == "q":
+                            nz_cols = sorted({c for row in r_rows for c in range(1, len(row)) if row[c] != 0})
+                            if (
+                                r_rows and len(nz_cols) <= 15 and len(s_steps) <= 256
+                                and all(1 <= wa <= 64 and 1 <= wb <= 64 and 1 <= dv <= 64
+                                        for _, wa, _, wb, dv in s_steps)
+                            ):
+                                sim = []
+                                ok = True
+                                for row in r_rows:
+                                    vec = [row[0] if row else 0] + [row[c] if c < len(row) else 0 for c in nz_cols]
+                                    vec += [0] * (16 - len(vec))
+                                    if any(v < -(1 << 31) or v >= (1 << 31) for v in vec):
+                                        ok = False
+                                    sim.append(vec)
+                                for ia, wa, ib, wb, dv in s_steps:
+                                    if ia >= len(sim) or ib >= len(sim):
+                                        ok = False
+                                        break
+                                    ra, rb = sim[ia], sim[ib]
+                                    out_v = []
+                                    for k in range(16):
+                                        num = wa * ra[k] + wb * rb[k]
+                                        if k > 0 and num % dv != 0:
+                                            ok = False
+                                        q = num // dv
+                                        if q < -(1 << 31) or q >= (1 << 31):
+                                            ok = False
+                                        out_v.append(q)
+                                    sim.append(out_v)
+                                if (
+                                    ok and sim[-1][0] < 0 and all(v == 0 for v in sim[-1][1:])
+                                    and (row_off + len(sim)) * 64 <= 262144
+                                    and (step_off + len(s_steps)) * 20 <= 65536
+                                    and (n_blocks + 1) * 16 <= 16384
+                                ):
+                                    for vec in sim:
+                                        all_rows.extend(struct.pack("<16I", *[(v & 0xFFFFFFFF) for v in vec]))
+                                    for ia, wa, ib, wb, dv in s_steps:
+                                        all_steps.extend(struct.pack("<5I", ia, wa, ib, wb, dv))
+                                    all_descs.extend(struct.pack("<4I", row_off, len(r_rows), step_off, len(s_steps)))
+                                    row_off += len(sim)
+                                    step_off += len(s_steps)
+                                    n_blocks += 1
+                                    if any(wa > 1 or wb > 1 for _, wa, _, wb, _ in s_steps):
+                                        n_weighted += 1
+                                    if any(dv > 1 for _, _, _, _, dv in s_steps):
+                                        n_gomory += 1
+                    i += 1
+                return bytes(all_rows), bytes(all_steps), bytes(all_descs), n_blocks, n_weighted, n_gomory
+
+            native_tgt = "arm64" if IS_MAC_ARM64 else ("x86_64" if IS_LINUX_X86 else None)
+            if native_tgt is not None:
+                rb, sb, db, nb, nw, ng = pack_own_proof_stream(prfs[native_tgt])
+                self.assertGreaterEqual(nb, 150, f"expected >= 150 own .proof blocks, got {nb}")
+                self.assertGreaterEqual(nw, 50, f"expected >= 50 weighted own .proof blocks, got {nw}")
+                self.assertGreaterEqual(ng, 50, f"expected >= 50 Gomory d>1 own .proof blocks, got {ng}")
+                rows_p = os.path.join(d, "own_rows.bin")
+                steps_p = os.path.join(d, "own_steps.bin")
+                descs_p = os.path.join(d, "own_descs.bin")
+                with open(rows_p, "wb") as f:
+                    f.write(rb)
+                with open(steps_p, "wb") as f:
+                    f.write(sb)
+                with open(descs_p, "wb") as f:
+                    f.write(db)
+
+                def stage5_c_body(fn_call):
+                    return f"""
+    size_t rlen = {len(rb)}, slen = {len(sb)}, dlen = {len(db)};
+    uint8_t *rows = (uint8_t *)malloc(rlen);
+    uint8_t *steps = (uint8_t *)malloc(slen);
+    uint8_t *descs = (uint8_t *)malloc(dlen);
+    CHK(rows && steps && descs);
+    FILE *fr = fopen("{rows_p}", "rb"), *fs = fopen("{steps_p}", "rb"), *fd = fopen("{descs_p}", "rb");
+    CHK(fr && fs && fd);
+    CHK(fread(rows, 1, rlen, fr) == rlen);
+    CHK(fread(steps, 1, slen, fs) == slen);
+    CHK(fread(descs, 1, dlen, fd) == dlen);
+    fclose(fr); fclose(fs); fclose(fd);
+
+    /* 1. Self-verify ALL {nb} real r/s/q blocks ({nw} weighted, {ng} Gomory d>1) from OWN .proof! */
+    CHK({fn_call}(rows, rlen, steps, slen, descs, dlen) == 1);
+
+    /* 2. Tamper own stream: flip 1 byte in final derived row -> refuse (0) */
+    rows[rlen - 1] ^= 1;
+    CHK({fn_call}(rows, rlen, steps, slen, descs, dlen) == 0);
+    rows[rlen - 1] ^= 1;
+
+    /* 3. Tamper own stream: corrupt 1 weight wa in first step -> refuse (0) */
+    uint32_t old_wa; memcpy(&old_wa, steps + 4, 4);
+    uint32_t bad_wa = (old_wa == 1) ? 2 : 1;
+    memcpy(steps + 4, &bad_wa, 4);
+    CHK({fn_call}(rows, rlen, steps, slen, descs, dlen) == 0);
+    memcpy(steps + 4, &old_wa, 4);
+
+    /* 4. Tamper own stream: misaligned descs length -> refuse (0) */
+    CHK({fn_call}(rows, rlen, steps, slen, descs, dlen - 4) == 0);
+
+    /* 5. Synthetic 0-step trivial contradiction (ns == 0): c0 = -1, vars = 0 -> accept (1) */
+    uint32_t z0[1][16]; memset(z0, 0, sizeof(z0)); z0[0][0] = (uint32_t)(-1);
+    uint32_t d_z0[4] = {{ 0, 1, 0, 0 }};
+    uint8_t dummy_s[20] = {{0}};
+    CHK({fn_call}((const uint8_t *)z0, sizeof(z0), dummy_s, sizeof(dummy_s), (const uint8_t *)d_z0, sizeof(d_z0)) == 1);
+    /* Non-contradiction c0 == 0 -> refuse (0) */
+    z0[0][0] = 0;
+    CHK({fn_call}((const uint8_t *)z0, sizeof(z0), dummy_s, sizeof(dummy_s), (const uint8_t *)d_z0, sizeof(d_z0)) == 0);
+
+    /* 6. Exact Gomory floor-cut (ediv vs tdiv): (-5 + 0) / 2 = -3 (valid) vs -2 (forged tdiv!) */
+    uint32_t gm[3][16]; memset(gm, 0, sizeof(gm));
+    gm[0][0] = (uint32_t)(-5); gm[0][1] = 2;
+    gm[1][0] = 0;              gm[1][1] = (uint32_t)(-2);
+    gm[2][0] = (uint32_t)(-3); gm[2][1] = 0; /* 1*(-5)+1*0 = -5 -> ediv(-5, 2) = -3 */
+    uint32_t gm_s[5] = {{ 0, 1, 1, 1, 2 }};
+    uint32_t gm_d[4] = {{ 0, 2, 0, 1 }};
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 1);
+    /* Forged tdiv(-5, 2) = -2 -> MUST refuse (0)! */
+    gm[2][0] = (uint32_t)(-2);
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    /* Forged too-small -4 -> MUST refuse (0)! */
+    gm[2][0] = (uint32_t)(-4);
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    gm[2][0] = (uint32_t)(-3);
+
+    /* 7. Forged mod-2^32 wraparound attack on variable lane: 2^30*2 + 2^30*2 = 2^32 == 0 (mod 2^32) != 0 in Z! */
+    uint32_t wr[3][16]; memset(wr, 0, sizeof(wr));
+    wr[0][0] = (uint32_t)(-1); wr[0][1] = 0x40000000U;
+    wr[1][0] = (uint32_t)(-1); wr[1][1] = 0x40000000U;
+    wr[2][0] = (uint32_t)(-4); wr[2][1] = 0; /* 2*2^30 + 2*2^30 = 2^32 != 0 in exact Z! */
+    uint32_t wr_s[5] = {{ 0, 2, 1, 2, 1 }};
+    uint32_t wr_d[4] = {{ 0, 2, 0, 1 }};
+    CHK({fn_call}((const uint8_t *)wr, sizeof(wr), (const uint8_t *)wr_s, sizeof(wr_s), (const uint8_t *)wr_d, sizeof(wr_d)) == 0);
+
+    /* 8. Invalid divisor d=0, out-of-range d=65, forward index a_idx==cur, out-of-bounds descriptor */
+    gm_s[4] = 0;
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    gm_s[4] = 65;
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    gm_s[4] = 2; gm_s[0] = 2; /* forward self-ref a_idx == cur */
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    gm_s[0] = 0; gm_d[0] = 1; /* (ro+ni+ns)*64 > n */
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+
+    free(rows); free(steps); free(descs);
+"""
+
+                cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+                if IS_LINUX_X86 and cc:
+                    sym = syms["x86_64"]
+                    c_src = f"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+uint64_t {sym}(const uint8_t *, uint64_t, const uint8_t *, uint64_t, const uint8_t *, uint64_t);
+#define CHK(cond) do {{ if (!(cond)) {{ fprintf(stderr, "FAIL line %d\\n", __LINE__); return 1; }} }} while (0)
+int main(void) {{
+{stage5_c_body(sym)}
+    puts("verifier_stage5_x86: OK");
+    return 0;
+}}
+"""
+                    c_p = os.path.join(d, "run_s5.c")
+                    exe_p = os.path.join(d, "run_s5")
+                    with open(c_p, "w", encoding="utf-8") as f:
+                        f.write(c_src)
+                    subprocess.run([cc, "-O1", "-o", exe_p, c_p, objs["x86_64"]], check=True, capture_output=True, text=True)
+                    r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
+                    self.assertEqual(r.stdout.strip(), "verifier_stage5_x86: OK")
+
+                elif IS_MAC_ARM64 and shutil.which("clang"):
+                    with open(objs["arm64"], "rb") as f:
+                        b = f.read()
+                    e_shoff = struct.unpack_from("<Q", b, 40)[0]
+                    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", b, 58)
+                    secs = [struct.unpack_from("<IIQQQQI", b, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+                    shstr_off = secs[e_shstrndx][4]
+                    sname = lambda idx: b[shstr_off + idx:b.index(0, shstr_off + idx)].decode("ascii", "replace")
+                    tb, eoff, sv = b"", 0, {}
+                    for sn, st, _, _, so, sz, sl in secs:
+                        if sname(sn) == ".text":
+                            tb = b[so:so + sz]
+                        elif st == 2:
+                            stro = secs[sl][4]
+                            for idx, pos in enumerate(range(so, so + sz, 24)):
+                                nm, _, _, _, val, _ = struct.unpack_from("<IBBHQQ", b, pos)
+                                sv[idx] = val
+                                if b[stro + nm:b.index(0, stro + nm)].decode("ascii", "replace") == syms["arm64"]:
+                                    eoff = val
+                    buf = bytearray(tb)
+                    for sn, st, _, _, so, sz, _ in secs:
+                        if st == 4 and sname(sn) == ".rela.text":
+                            for pos in range(so, so + sz, 24):
+                                ro, ri, ra = struct.unpack_from("<QQq", b, pos)
+                                if (ri & 0xFFFFFFFF) in (282, 283):
+                                    imm26 = (((sv[ri >> 32] + ra) - ro) >> 2) & 0x03FFFFFF
+                                    ins = struct.unpack_from("<I", buf, ro)[0]
+                                    struct.pack_into("<I", buf, ro, (ins & 0xFC000000) | imm26)
+                    bin_p = os.path.join(d, "s5_arm64.bin")
+                    with open(bin_p, "wb") as bf:
+                        bf.write(bytes(buf))
+                    c_src = f"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <pthread.h>
+#include <libkern/OSCacheControl.h>
+typedef uint64_t (*s5_fn_t)(const uint8_t *, uint64_t, const uint8_t *, uint64_t, const uint8_t *, uint64_t);
+static s5_fn_t load_jit(const char *path, size_t n, size_t entry_off) {{
+    uint8_t *tmp = (uint8_t *)malloc(n);
+    FILE *fp = fopen(path, "rb");
+    if (!tmp || !fp || fread(tmp, 1, n, fp) != n) exit(2);
+    fclose(fp);
+    void *p = mmap(NULL, (n + 4095) & ~4095ULL, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANON|MAP_JIT, -1, 0);
+    if (p == MAP_FAILED) exit(2);
+    pthread_jit_write_protect_np(0);
+    memcpy(p, tmp, n);
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(p, n);
+    free(tmp);
+    return (s5_fn_t)((uint8_t *)p + entry_off);
+}}
+#define CHK(cond) do {{ if (!(cond)) {{ fprintf(stderr, "FAIL line %d\\n", __LINE__); return 1; }} }} while (0)
+int main(void) {{
+    s5_fn_t fn_s5 = load_jit("{bin_p}", {len(buf)}, {eoff});
+{stage5_c_body("fn_s5")}
+    puts("verifier_stage5_arm64: OK");
+    return 0;
+}}
+"""
+                    c_p = os.path.join(d, "run_s5_arm64.c")
+                    exe_p = os.path.join(d, "run_s5_arm64")
+                    with open(c_p, "w", encoding="utf-8") as f:
+                        f.write(c_src)
+                    subprocess.run(["clang", "-O1", "-o", exe_p, c_p], check=True, capture_output=True, text=True)
+                    r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
+                    self.assertEqual(r.stdout.strip(), "verifier_stage5_arm64: OK")
+
 
 if __name__ == "__main__":
     unittest.main()
