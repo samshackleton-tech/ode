@@ -21,7 +21,8 @@ hunts on multi-core hosts.
 
 The functions of an even seed are written each before those that call it, those of an odd seed each
 after (the entry first); and for every seed what the compiler gives out for each function is the same
-in both orders.
+in both orders. A `writes` clause is written in one of `WRITES_FORMS` by the seed, and all of them
+lower to the same thing.
 """
 import os
 import random
@@ -57,6 +58,8 @@ PATTERNS = (
     "stack_var_loop_and_join",
 )
 N_SEEDS = int(os.environ.get("ODE_GRAMMAR_FUZZ_SEEDS", str(len(PATTERNS))))
+# What may follow the use of a definition in `writes out[.. i] = f(src)`: its place `i`, nothing, a slice.
+WRITES_FORMS = ("[i]", "", "[.. i]")
 
 
 def _dual_verify(src_text, entry_fn, target, tag):
@@ -118,12 +121,15 @@ def _eval_ode_spec(src_text, fn_name, args_dict):
 # Compositional Multi-Feature Program Generator
 # ---------------------------------------------------------------------------
 
-def gen_compositional_program(seed, callers_first=None):
+def gen_compositional_program(seed, callers_first=None, writes_form=None):
     """Generate a random multi-function Ode program + independent Python ground-truth function.
 
     Returns `(ode_source, entry_fn, py_oracle, sample_inputs)`. The functions are written each after
-    those that call it if `callers_first` (by default: if the seed is odd), else each before them.
+    those that call it if `callers_first` (by default: if the seed is odd), else each before them. A
+    `writes` clause ends in `writes_form` (by default: the seed's turn of `WRITES_FORMS`).
     """
+    if writes_form is None:
+        writes_form = WRITES_FORMS[(seed // len(PATTERNS)) % len(WRITES_FORMS)]
     rng = random.Random(202600 + seed)
     defs = []
     helpers = []
@@ -514,7 +520,7 @@ def gen_compositional_program(seed, callers_first=None):
             f"    var i: u64 := 0\n"
             f"    while i < {n_ct}\n"
             f"        maintains i <= {n_ct}\n"
-            f"        writes out[.. i] = ct_map_{seed}(src)\n"
+            f"        writes out[.. i] = ct_map_{seed}(src){writes_form}\n"
             f"        decreases {n_ct} - i\n"
             f"    {{\n"
             f"        var v: u64 := 0\n"
@@ -1034,6 +1040,12 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
             callers_first = _lowered(gen_compositional_program(seed, callers_first=True)[0], entry_fn)
             self.assertGreaterEqual(len(callees_first), 2, f"seed={seed}")       # an implementation for each target
             self.assertEqual(callers_first, callees_first, f"seed={seed}: the order of the functions shows in the code\n{src}")
+            # Oracle 6: the forms of a `writes` clause lower to the same thing
+            if PATTERNS[seed % len(PATTERNS)] == "ct_select_writes_out":
+                forms = [gen_compositional_program(seed, writes_form=w)[0] for w in WRITES_FORMS]
+                self.assertEqual(len(set(forms)), len(WRITES_FORMS), f"seed={seed}")
+                for other in forms[1:]:
+                    self.assertEqual(_lowered(other, entry_fn), _lowered(forms[0], entry_fn), f"seed={seed}\n{other}")
             # Oracle 1: Completeness + Dual verification on both architectures
             for arch in ("x86_64", "arm64"):
                 _dual_verify(src, entry_fn, arch, f"s{seed}")

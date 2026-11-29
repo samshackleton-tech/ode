@@ -432,14 +432,14 @@ class HLParser:
                     idx_s = self._raw_spec_until({"BRANCH_END", "]"})
                     self.take("]")
                     self.take("=")
-                    rhs_s = self._raw_spec_until(stop)
+                    rhs_s = written_list(self._raw_spec_until(stop))
                     writes.append((buf_nm, "prefix", idx_s, rhs_s))
                 else:
                     idx_s = self._raw_spec_until({".."})
                     self.take("..")
                     self.take("]")
                     self.take("=")
-                    rhs_s = self._raw_spec_until(stop)
+                    rhs_s = written_list(self._raw_spec_until(stop))
                     writes.append((buf_nm, "suffix", idx_s, rhs_s))
         return maintains, writes, decreases
 
@@ -800,6 +800,30 @@ class HLParser:
                 return Call(nm, args, t.line)
             return Var(nm, t.line)
         raise HLErr(f"{self.src}: line {t.line}: unexpected token {t.val or t.kind!r} in expression")
+
+
+def written_list(text):
+    """What follows `=` in a `writes` clause, as the place says it: the use of a definition, `f(args)`.
+
+    A slice of that list (`f(args)[.. j]`, `f(args)[j ..]`) or its place `i` (`f(args)[i]`) written after it
+    says nothing more, and is dropped here, where the clause is read: before a name in it is replaced by a
+    register, by the number an `unroll` puts for it, or by the name an inline function's variable gets."""
+    s = text.strip()
+    if not s.endswith("]"):
+        return s
+    depth = 0
+    for k in range(len(s) - 1, -1, -1):
+        if s[k] == "]":
+            depth += 1
+        elif s[k] == "[":
+            depth -= 1
+            if depth == 0:
+                inside = s[k + 1:-1].strip()
+                before = s[:k].rstrip()
+                if before and (inside == "i" or inside.startswith("..") or inside.endswith("..")):
+                    return before
+                return s
+    return s
 
 
 def _join_spec_tokens(parts):

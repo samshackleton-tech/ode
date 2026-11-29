@@ -642,14 +642,18 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: scalar `&` requires a compile-time constant bitmask (for 0/1 flags use `select(b == 0, 0, a)`; "
             "for bitwise `&`/`^` on two runtime values, use `u32x4` vector operations)"
         )
-    if (
-        "what a place says is written is said by the use of a definition" in reason
-        or "a place says what is written by what is no list made thing by thing from 0 on" in reason
-    ):
+    if "what a place says is written is said by the use of a definition" in reason:
         return (
-            "hint: in `writes out[.. N] = expr`, the RHS must expand to a byte sequence indexed from `0` "
-            "(matching the entry contract's `ensures out[.. hi] = ...` form, e.g. a `[byte_expr(j) for j in 0..N]` "
-            "or `spec_fn(...)[.. N]`, not an opaque helper returning a sub-slice)"
+            "hint: after `=`, a `writes` clause names the list by the use of a definition, as the contract's "
+            "`ensures out = f(args)` does: write `writes out[.. N] = f(args)` (counting up) or "
+            "`writes out[N ..] = f(args)` (counting down), with nothing after the closing parenthesis and no "
+            "list written out in its place"
+        )
+    if "a place says what is written by what is no list made thing by thing from 0 on" in reason:
+        return (
+            "hint: the definition a `writes` clause names is one list made thing by thing from 0 on, written "
+            "`def f(args) { [ E for j in 0..N ] }` with a number for N; a definition that calls another one, "
+            "has a `let` before the list, or has a named bound is not taken"
         )
     if "the specification's words are not followed on the terms the function made" in reason:
         sx = _find_shift_xor_rotate_line(info, row)

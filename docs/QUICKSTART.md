@@ -104,7 +104,7 @@ High-Level Ode lowers statements in exact written order with lexical block scopi
 | Acyclic branch merge | `join maintains fact1, fact2` | Emits a `place` without `decreases` to merge `k` sequential `if/else` diamonds in linear `2k` steps instead of `2^k` paths; automatically inherits enclosing `while`/`for` `maintains` and earlier `join` facts for variables not written since (place `join` before updating a `while` `decreases` variable). |
 | Calls & tail calls | `let r := helper(a, b)`, `return helper(a, b)` | Plain `fn` uses Ode's fast calling convention (auto-derived exact `preserves`, up to 12 register parameters on private helpers on both `x86_64` and `arm64`; C-ABI entry `fn`s take up to 6 on `x86_64`, 8 on `arm64`); `return helper(...)` lowers to a verified tail jump (`jmp`/`b`). |
 
-**Output-buffer loop invariants (`writes`):** For `out: N bytes` with `ensures out = E`, declare `writes out[.. j] = expr[i]` (count-up) or `writes out[j ..] = expr[i]` (count-down).
+**Output-buffer loop invariants (`writes`):** For `out: N bytes` with `ensures out = f(args)`, declare `writes out[.. j] = f(args)` on a loop that counts up (the bytes before `j` are written) or `writes out[j ..] = f(args)` on one that counts down (the bytes from `j` on), where `def f(args) { [ E for k in 0..N ] }` makes the list byte by byte.
 
 **Loop invariants for scans, accumulators, and fixed rounds:**
 - **Inductive bounds (not fixed caps):** Write `maintains acc <= K * i` (scales with `i`, not a fixed cap `acc <= K * N` which fails on the back-edge), and `s * g <= n` for stride `s` (not `s * g + s <= n`, false at exit `s * g == n`).

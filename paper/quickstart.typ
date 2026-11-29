@@ -214,7 +214,7 @@ High-Level Ode lowers statements deterministically in written order with lexical
 ]
 
 #with_note([
-  *Output-buffer loops:* Write `writes out[.. j] = spec_expr[i]` for count-up loops (bytes `[0, j)` already match) or `writes out[j ..] = spec_expr[i]` for count-down loops.
+  *Output-buffer loops:* With `ensures out = f(args)`, write `writes out[.. j] = f(args)` on a loop that counts up (bytes `[0, j)` already match) or `writes out[j ..] = f(args)` on one that counts down.
 ])[
   When a loop maintains a specification invariant, write the specification `def` in direct tail-recursive form passing running accumulators as arguments (as in `count_from` on the next page). That lets the prover close each iteration in a single unfolding step.
 ]

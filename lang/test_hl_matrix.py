@@ -1364,7 +1364,7 @@ contract f_bad(src: 16 bytes) {
             "refused: an and with what is no number of the table: not here yet", "x86_64", info={"hl_meta": True}))
         self.assertIn("writes out[.. N]", ode_tool._diagnostic_hint(
             "refused: what a place says is written is said by the use of a definition", "x86_64", info={"hl_meta": True}))
-        self.assertIn("writes out[.. N]", ode_tool._diagnostic_hint(
+        self.assertIn("[ E for j in 0..N ]", ode_tool._diagnostic_hint(
             "refused: a place says what is written by what is no list made thing by thing from 0 on", "arm64", info={"hl_meta": True}))
         src_bad_mul = """\
 fn f_mul(a: number, b: number)
