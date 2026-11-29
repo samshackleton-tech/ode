@@ -112,11 +112,27 @@ def extract_inline_contract_clauses(clauses_text):
 def build_hl_inline(name, raw_params_text, ret_ty, clauses_text, body_lines, body_start_line, first_line, src="<ode>"):
     """Build a structured `HLInline` from parsed unified `inline fn` components."""
     params = parse_hl_inline_params(name, raw_params_text, first_line, src=src)
-    if ret_ty == "number":
+    ret_bound = None
+    if ret_ty == "u32":
+        ret_bound = 4294967296
+        ret_ty = "u64"
+    elif ret_ty == "u8":
+        ret_bound = 256
+    elif ret_ty == "number":
         ret_ty = "u64"
     elif ret_ty == "void":
         ret_ty = None
     reqs, ret_expr, ens = extract_inline_contract_clauses(clauses_text)
+    if ret_expr is not None:
+        m_bel = re.match(r"^(.*)\s+below\s+(0x[0-9a-fA-F]+|\d+)\s*$", ret_expr)
+        if m_bel:
+            ret_expr = m_bel.group(1).strip()
+            n_val = int(m_bel.group(2), 0)
+            if n_val <= 0:
+                raise HLErr(f"{src}: line {first_line}: inline fn `{name}`: `below` bound must be positive")
+            ret_bound = n_val if ret_bound is None else min(ret_bound, n_val)
+    if ret_bound is not None and ret_expr is not None:
+        ens = tuple(ens) + (f"result <= {ret_bound - 1}",)
     parser = HLParser(body_lines, body_start_line, src)
     stmts = parser.parse_block_stmts(until_brace=False)
     return HLInline(name, params, stmts, first_line, ret_ty=ret_ty, requires=reqs, returns=ret_expr, ensures=ens)

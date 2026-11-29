@@ -3367,6 +3367,130 @@ fn bad_spec_amp(x: u64) -> u64
         self.assertIn("MUST wrap", prompt_x86)
         self.assertIn("for x86_64 needs avx needs avx512", prompt_x86)
 
+    def test_27_inline_bounds_and_x86_callee_reclaim(self):
+        """Causal RED->GREEN witness for Bugs #10 & #11 found in hl-default-v15:
+        1. `inline fn ... -> u32` / `-> u8` / `returns E below N` neither crashes with `KeyError`
+           when the caller omits `: u64` nor drops the return bound at its auto-`join`.
+        2. Dead copied-parameter callee-saved registers on `x86_64` are reclaimed for later locals
+           live across calls (matching `caller_pool_avail` reclaiming).
+        3. Private self-recursive helpers passing immutable params through in their entry slots
+           (`buf`, `n` in `der_valid` `seq_region`) keep those params in-place and preserve them
+           in `calling { preserves ... }`, freeing callee-saved regs for locals on `x86_64`."""
+        # 1. `inline fn -> u32` and `returns E below N` with omitted caller type and exact `+`
+        src_inl_u32 = """\
+def pick_spec(idx, r0, r1) {
+    if idx == 0 then r0 else r1
+}
+inline fn pick_u32(idx: u64, r0: u32, r1: u32) -> u32
+    requires idx <= 1
+    returns pick_spec(idx, r0, r1)
+{
+    if idx == 0 { return r0 }
+    return r1
+}
+inline fn small_cap(x: u8) -> u8
+    returns x % 64 below 64
+{
+    if x < 64 { return x }
+    return x & 63
+}
+fn use_inl_bounds(idx: u64, a: u32, b: u32, c: u8) -> u64
+    requires idx <= 1
+    returns pick_spec(idx, a, b) + (c % 64)
+    trace depends on idx, a, b, c
+    stack 64
+{
+    let v := pick_u32(idx, a, b)
+    let w := small_cap(c)
+    return v + w
+}
+"""
+        for tgt in ("x86_64", "arm64"):
+            _pack_and_dual_verify(src_inl_u32, "use_inl_bounds", tgt)
+
+        # 2. Private self-recursive 6-param helper passing `buf, n` through in slots 0..1 on x86_64
+        #    (mirrors Haiku `der_valid` `seq_region` which hit `all 0 eligible registers are occupied`)
+        src_rec6 = """\
+def step_byte(buf, pos) {
+    if buf[pos] == 0 then 0 else 1
+}
+def step_byte2(buf, pos) {
+    if buf[pos] == 255 then 0 else 1
+}
+def walk_spec(buf, pos, end, depth) {
+    if pos >= end then 1
+    else if step_byte(buf, pos) == 0 then 0
+    else if step_byte2(buf, pos) == 0 then 0
+    else if depth == 0 then 1
+    else walk_spec(buf, pos + 1, end, depth - 1)
+}
+fn chk_b(buf: n bytes, n: number, pos: number) -> u64
+    requires n <= 256, pos < n
+    returns step_byte(buf, pos)
+    trace depends on buf, n, pos
+{
+    if buf[pos] == 0 { return 0 }
+    return 1
+}
+fn chk_b2(buf: n bytes, n: number, pos: number) -> u64
+    requires n <= 256, pos < n
+    returns step_byte2(buf, pos)
+    trace depends on buf, n, pos
+{
+    if buf[pos] == 255 { return 0 }
+    return 1
+}
+fn walk_rec(buf: n bytes, n: number, pos: number, end: number, rem: number, depth: number) -> u64
+    requires n <= 256, end <= n, pos <= end, rem == end - pos, depth <= 4
+    returns walk_spec(buf, pos, end, depth)
+    decreases rem
+    trace depends on buf, n, pos, end, rem, depth
+    stack 64 + 64 * rem
+{
+    if rem == 0 { return 1 }
+    let ok0: u64 := chk_b(buf, n, pos)
+    let ok1: u64 := chk_b2(buf, n, pos)
+    if ok0 == 0 { return 0 }
+    if ok1 == 0 { return 0 }
+    if depth == 0 { return 1 }
+    return walk_rec(buf, n, pos + 1, end, rem - 1, depth - 1)
+}
+fn entry_rec6(buf: n bytes, n: number) -> u64
+    requires n <= 16
+    returns walk_spec(buf, 0, n, 4)
+    trace depends on buf, n
+    stack 1200
+{
+    return walk_rec(buf, n, 0, n, n, 4)
+}
+"""
+        for tgt in ("x86_64", "arm64"):
+            _pack_and_dual_verify(src_rec6, "entry_rec6", tgt)
+
+        # 3. Dead copied-parameter callee-saved register reclaimed by a later local on x86_64
+        src_reclaim = """\
+fn add_two(a: u64, b: u64) -> u64
+    requires a <= 1000, b <= 1000
+    returns a + b
+    trace depends on a, b
+{
+    return a + b
+}
+fn use_reclaim(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64
+    requires a <= 100, b <= 100, c <= 100, d <= 100, e <= 100, f <= 100
+    returns (a + b) + (c + d) + (e + f)
+    trace depends on a, b, c, d, e, f
+    stack 128
+{
+    let s1: u64 := add_two(a, b)
+    let s2: u64 := add_two(c, d)
+    let s3: u64 := add_two(e, f)
+    return s1 + s2 + s3
+}
+"""
+        for tgt in ("x86_64", "arm64"):
+            _pack_and_dual_verify(src_reclaim, "use_reclaim", tgt)
+
 
 if __name__ == "__main__":
     unittest.main()

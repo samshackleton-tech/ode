@@ -679,6 +679,37 @@ fn fuzz_many_{seed}(buf: n bytes, n: number) -> u64
             for arch in ("x86_64", "arm64"):
                 _pack_both(src_many, f"fuzz_many_{seed}", arch, prefix=f"f11m_s{seed}")
 
+            # 3. `inline fn -> u32` + `returns E below N` with omitted caller type and exact `+`
+            cap = rng.choice([32, 64, 128])
+            src_inl = f"""\
+def pick11_{seed}(b, x, y) {{ if b == 0 then x else y }}
+inline fn h_inl11_{seed}(b: u64, x: u32, y: u32) -> u32
+    requires b <= 1
+    returns pick11_{seed}(b, x, y)
+{{
+    if b == 0 {{ return x }}
+    return y
+}}
+inline fn h_cap11_{seed}(c: u8) -> u8
+    returns c % {cap} below {cap}
+{{
+    if c < {cap} {{ return c }}
+    return c & {cap - 1}
+}}
+fn fuzz_inl11_{seed}(b: u64, x: u32, y: u32, c: u8) -> u64
+    requires b <= 1
+    returns pick11_{seed}(b, x, y) + (c % {cap})
+    trace depends on b, x, y, c
+    stack 64
+{{
+    let v := h_inl11_{seed}(b, x, y)
+    let w := h_cap11_{seed}(c)
+    return v + w
+}}
+"""
+            for arch in ("x86_64", "arm64"):
+                _pack_both(src_inl, f"fuzz_inl11_{seed}", arch, prefix=f"f11i_s{seed}")
+
 
 if __name__ == "__main__":
     unittest.main()

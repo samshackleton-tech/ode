@@ -2118,7 +2118,7 @@ class HLLower:
         lines_out = [txt for _, txt in self.out_lines]
         line_nos_out = [ln for ln, _ in self.out_lines]
         verify_lowered_invariants(self, lines_out, line_nos_out)
-        clobbered = _compute_clobbered_regs(lines_out, self.arch, self.callee_saved, self.callee_clobbers)
+        clobbered = _compute_clobbered_regs(lines_out, self.arch, self.callee_saved, self.callee_clobbers, self_name=self.fn_name, self_preserved=self.self_passthrough_regs)
         auto_calling = _build_auto_calling(self.params, self.arch, clobbered, arg_regs=self.fn_arg_regs)
         return {
             "lines": lines_out,

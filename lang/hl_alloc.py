@@ -320,6 +320,61 @@ def allocate_vars(self):
     self._interf = interf
     default_clob = (set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL) if self.arch == "arm64"
                     else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL))
+    ret_reg = "x0" if self.arch == "arm64" else "rax"
+
+    # Gather all call nodes once (used for private self-recursive pass-through detection & extra marshal saves).
+    all_call_nodes = []
+    self_call_in_loop = [False]
+    def _gather_calls(body, in_loop=False):
+        def _add(cs):
+            all_call_nodes.extend(cs)
+            if in_loop and any(c.name == self.fn_name for c in cs):
+                self_call_in_loop[0] = True
+        for st in body:
+            if isinstance(st, LetStmt) and st.expr is not None:
+                _add(_collect_real_calls_expr(st.expr, self.fn_names))
+            elif isinstance(st, AssignStmt):
+                _add(_collect_real_calls_expr(st.expr, self.fn_names))
+            elif isinstance(st, StoreStmt):
+                _add(_collect_real_calls_expr(st.idx, self.fn_names))
+                _add(_collect_real_calls_expr(st.expr, self.fn_names))
+            elif isinstance(st, ExprStmt):
+                _add(_collect_real_calls_expr(st.expr, self.fn_names))
+            elif isinstance(st, ReturnStmt) and st.expr is not None:
+                _add(_collect_real_calls_expr(st.expr, self.fn_names))
+            elif isinstance(st, IfStmt):
+                _add(_collect_real_calls_expr(st.cond, self.fn_names))
+                _gather_calls(st.then_body, in_loop)
+                _gather_calls(st.else_body, in_loop)
+            elif isinstance(st, WhileStmt):
+                _add(_collect_real_calls_expr(st.cond, self.fn_names))
+                _gather_calls(st.body, True)
+            elif isinstance(st, ForStmt):
+                _add(_collect_real_calls_expr(st.lo, self.fn_names))
+                _add(_collect_real_calls_expr(st.hi, self.fn_names))
+                _gather_calls(st.body, True)
+    _gather_calls(self.stmts)
+
+    def _is_self_passthrough_safe(pname, idx):
+        """True iff private recursive fn `self.fn_name` can keep immutable `pname` in-place in `arg_regs[idx]`
+        and advertise `arg_regs[idx]` in `calling { preserves ... }` by induction across self-calls."""
+        areg = arg_regs[idx]
+        if (not self.allow_private_args) or self_call_in_loop[0] or areg == ret_reg or pname in self.fn_written_vars:
+            return False
+        for c in all_call_nodes:
+            if c.name != self.fn_name:
+                if areg in self.callee_clobbers.get(c.name, default_clob):
+                    return False
+            c_regs = self.callee_arg_regs.get(c.name, c_abi_regs)
+            for k in range(min(len(c.args), len(c_regs))):
+                if c_regs[k] == areg:
+                    ae = c.args[k]
+                    if not (isinstance(ae, Var) and ae.name == pname):
+                        return False
+        return True
+
+    self_passthrough_regs = set()
+    self.self_passthrough_regs = self_passthrough_regs
 
     def _call_clob_for_param(pname, idx):
         """True iff parameter `pname` in `arg_regs[idx]` is clobbered by any non-tail call it crosses."""
@@ -327,7 +382,10 @@ def allocate_vars(self):
         crossed = self.var_crossed_calls.get(pname, ())
         if not crossed:
             return False
+        self_safe = _is_self_passthrough_safe(pname, idx)
         for c in crossed:
+            if c.name == self.fn_name and self_safe:
+                continue
             c_clob = self.callee_clobbers.get(c.name, default_clob)
             if areg in c_clob:
                 return True
@@ -339,6 +397,8 @@ def allocate_vars(self):
                     ae = c.args[k]
                     if not (isinstance(ae, Var) and ae.name == pname):
                         return True
+        if self_safe and any(c.name == self.fn_name for c in crossed):
+            self_passthrough_regs.add(areg)
         return False
 
     used_regs = set()
@@ -383,20 +443,25 @@ def allocate_vars(self):
             kept_in_place[pname] = arg_regs[idx]
 
     copied_caller_taken = set()
+    copied_callee_taken = set()
     for idx, (pname, _) in enumerate(self.params):
         areg = arg_regs[idx]
         pty = self.param_types[pname]
         self.var_ty[pname] = pty
         if param_needs_copy[pname]:
             p_clob = _clob_for_crossed(self.var_crossed_calls.get(pname, ()))
-            safe_caller = [r for r in caller_pool_all if r not in p_clob and r not in untouched_param_regs and r not in copied_caller_taken]
-            safe_callee = [r for r in callee_pool_all if r not in p_clob]
+            safe_caller = [
+                r for r in caller_pool_all
+                if r not in p_clob and r not in untouched_param_regs
+                and r not in copied_caller_taken and r not in self_passthrough_regs
+            ]
+            safe_callee = [r for r in callee_pool_all if r not in p_clob and r not in copied_callee_taken]
             if safe_caller:
                 cs = safe_caller[0]
                 copied_caller_taken.add(cs)
             elif safe_callee:
                 cs = safe_callee[0]
-                callee_pool_all.remove(cs)
+                copied_callee_taken.add(cs)
                 self.callee_saved.append(cs)
             else:
                 cs = areg
@@ -412,9 +477,10 @@ def allocate_vars(self):
         self.var_loc[pname] = ("reg", areg)
         self.var_map.append((pname, f"param ({pty})", areg, ""))
 
-    # Parameter registers stay in `caller_pool_avail` guarded strictly by `interf` so once a parameter dies,
-    # its entry register is deterministically reclaimed by later locals.
-    caller_pool_avail = list(caller_pool_all)
+    # Parameter registers stay in `caller_pool_avail` (except `self_passthrough_regs`, which stay
+    # preserved across self-calls) and `callee_pool_all` stays intact, both guarded strictly by `interf`
+    # so once a parameter dies, its register is deterministically reclaimed by later locals.
+    caller_pool_avail = [r for r in caller_pool_all if r not in self_passthrough_regs]
     self._free_named_scalar_count = 0
 
     # 2. Local `buf` stack arrays (aligned)
@@ -624,32 +690,6 @@ def allocate_vars(self):
     # Ensure any callee-saved register overwritten to marshal extra arguments of a private >6-param helper
     # is saved & restored in this caller's prologue/epilogue (and prevent tail-jump epilogue clobbering).
     if self.callee_arg_regs:
-        all_call_nodes = []
-        def _gather_calls(body):
-            for st in body:
-                if isinstance(st, LetStmt) and st.expr is not None:
-                    all_call_nodes.extend(_collect_real_calls_expr(st.expr, self.fn_names))
-                elif isinstance(st, AssignStmt):
-                    all_call_nodes.extend(_collect_real_calls_expr(st.expr, self.fn_names))
-                elif isinstance(st, StoreStmt):
-                    all_call_nodes.extend(_collect_real_calls_expr(st.idx, self.fn_names))
-                    all_call_nodes.extend(_collect_real_calls_expr(st.expr, self.fn_names))
-                elif isinstance(st, ExprStmt):
-                    all_call_nodes.extend(_collect_real_calls_expr(st.expr, self.fn_names))
-                elif isinstance(st, ReturnStmt) and st.expr is not None:
-                    all_call_nodes.extend(_collect_real_calls_expr(st.expr, self.fn_names))
-                elif isinstance(st, IfStmt):
-                    all_call_nodes.extend(_collect_real_calls_expr(st.cond, self.fn_names))
-                    _gather_calls(st.then_body)
-                    _gather_calls(st.else_body)
-                elif isinstance(st, WhileStmt):
-                    all_call_nodes.extend(_collect_real_calls_expr(st.cond, self.fn_names))
-                    _gather_calls(st.body)
-                elif isinstance(st, ForStmt):
-                    all_call_nodes.extend(_collect_real_calls_expr(st.lo, self.fn_names))
-                    all_call_nodes.extend(_collect_real_calls_expr(st.hi, self.fn_names))
-                    _gather_calls(st.body)
-        _gather_calls(self.stmts)
         extra_marshal_saved = []
         for c in all_call_nodes:
             c_regs = self.callee_arg_regs.get(c.name)
@@ -699,11 +739,12 @@ def allocate_vars(self):
 
 
 
-def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers):
+def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers, self_name=None, self_preserved=()):
     """Return exact set of GPRs modified (and not restored) by `asm_lines`."""
     ret_reg = "x0" if arch == "arm64" else "rax"
     clob = {ret_reg}
     saved = set(callee_saved)
+    self_pres = set(self_preserved)
     reg_set = (set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL + ARM_CALLEE_SAVED)
                if arch == "arm64"
                else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL + X86_CALLEE_SAVED))
@@ -725,8 +766,9 @@ def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers):
             if cn in callee_clobbers:
                 clob |= (callee_clobbers[cn] - saved)
             else:
-                clob |= ((set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL) if arch == "arm64"
-                          else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL)) - saved)
+                def_c = (set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL) if arch == "arm64"
+                         else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL))
+                clob |= (def_c - saved - (self_pres if cn == self_name else set()))
             continue
         if s.startswith(("cmp ", "j", "b.", "push ", "pop ", "str ", "strb ", "st1 ", "stnp ", "prfm ", "prefetcht0 ", "prefetchnta ", "vmovdqu [", "vmovdqu32 [", "vmovntdq [", "mov byte ptr", "mov dword ptr", "mov qword ptr")):
             continue
