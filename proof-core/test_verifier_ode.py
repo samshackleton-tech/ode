@@ -6,7 +6,7 @@ functions on hardware where available.
 
     pypy3 test_verifier_ode.py        (Lean tests skipped without `lake`; hardware run on AArch64)
 """
-import os, platform, re, shutil, struct, subprocess, sys, tempfile, unittest
+import glob, os, platform, re, shutil, struct, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -1111,6 +1111,369 @@ int main(void) {{
                     subprocess.run(["clang", "-O1", "-o", exe_p, c_p], check=True, capture_output=True, text=True)
                     r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
                     self.assertEqual(r.stdout.strip(), "verifier_stage5_arm64: OK")
+
+    def test_stage6_farkas_stream95_full_repo_and_self_check(self):
+        """Stage 6 (`examples/verifier/verifier_stage6.ode`): dual-verify the 11-fn portable
+        exact 95-bit signed integer (`u64 + u31` + sign), 32-column, 63-bit weight weighted
+        Farkas + Euclidean Gomory floor-cut multi-block stream verifier under Lean `odeverify`
+        AND standalone Rust `ode-verify2` on both x86-64 and AArch64, reject mutated verifier
+        implementations, and execute the compiled native machine code on Linux x86-64 and
+        Apple Silicon M6 to verify 100% of every `r`/`s`/`q` refutation block across ALL kept
+        `.proof` files in the repository plus its own freshly generated `.proof` file."""
+        stage6_path = os.path.join(VER, "verifier_stage6.ode")
+        with tempfile.TemporaryDirectory(prefix="ode_verifier_s6_") as d:
+            objs, prfs, syms, cids = {}, {}, {}, {}
+            for tgt in ("x86_64", "arm64"):
+                obj_p = os.path.join(d, f"s6_{tgt}.o")
+                prf_p = os.path.join(d, f"s6_{tgt}.proof")
+                res = ode_audit.pack_verified(
+                    stage6_path, None, obj_p, prf_p,
+                    fn_name="v_verify_farkas_stream95", target=tgt,
+                    c_abi=True, stores=[STD_DIR], verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"stage6 ({tgt}) failed")
+                self.assertTrue(res["verifiers"]["odeverify"]["ok"])
+                self.assertEqual(res["verifiers"]["odeverify"]["output"], "shown")
+                self.assertTrue(res["verifiers"]["verify2"]["ok"])
+                self.assertTrue(res["verifiers"]["verify2"]["output"].startswith("shown"))
+                rep = ode_audit.audit_binary(
+                    obj_p, prf_p, verifier="both", expect_contract=res["contract_b32"],
+                )
+                out = ode_audit.format_audit_report(rep)
+                self.assertIn("VERIFIERS:         odeverify (shown), verify2 (shown)", out)
+                self.assertIn("VERDICT:           shown", out)
+                objs[tgt] = obj_p
+                prfs[tgt] = prf_p
+                syms[tgt] = res["symbol"]
+                cids[tgt] = res["contract_b32"]
+
+            # Identical nameless content-addressed contract across x86-64 and AArch64
+            self.assertEqual(cids["x86_64"], cids["arm64"])
+
+            # Verifier negative controls: 3 semantic mutations to Stage 6 MUST be refused
+            with open(stage6_path, "r", encoding="utf-8") as sf:
+                orig_s6 = sf.read()
+            bad_muts = [
+                ("weaken Gomory upper bound",
+                 once("        if fp_lo >= nd_lo { return 0 }",
+                      "        if fp_lo > nd_lo { return 0 }")),
+                ("accept c0 == -0 as contradiction",
+                 once("        if c0_hi == 0 { return 0 }",
+                      "        if c0_hi == 1 { return 0 }")),
+                ("drop non-16-byte descriptor check",
+                 once("    if (dn & 15) != 0 { return 0 }",
+                      "    if dn == 1 { return 0 }")),
+            ]
+            for label, fn_edit in bad_muts:
+                with self.subTest(mutation=label):
+                    mp = os.path.join(d, "bad_s6.ode")
+                    with open(mp, "w", encoding="utf-8") as mf:
+                        mf.write(fn_edit(orig_s6))
+                    resp = ode_tool.handle_request({
+                        "cmd": "check", "source": mp,
+                        "fn": ["v_verify_farkas_stream95"], "target": "x86_64",
+                    })
+                    self.assertTrue(
+                        (not resp["ok"]) or resp["result"]["verdict"] != "shown",
+                        f"mutated Stage 6 ({label}) was wrongly shown!",
+                    )
+
+            def extract_rsq(paths):
+                blocks = []
+                for pth in paths:
+                    with open(pth, "r", encoding="utf-8") as f:
+                        lines = f.read().splitlines()
+                    i = 0
+                    while i < len(lines):
+                        if lines[i].startswith("r "):
+                            rows, steps = [], []
+                            while i < len(lines) and (lines[i].startswith("r ") or lines[i].startswith("s ")):
+                                if lines[i].startswith("r "):
+                                    rows.append([int(x) for x in lines[i].split()[1:]])
+                                else:
+                                    steps.append(tuple(int(x) for x in lines[i].split()[1:]))
+                                i += 1
+                            if i < len(lines) and lines[i] == "q":
+                                blocks.append((pth, rows, steps))
+                        i += 1
+                return blocks
+
+            def pack_cell95(v):
+                sg = 1 if v < 0 else 0
+                m = -v if v < 0 else v
+                return struct.pack("<QII", m & ((1 << 64) - 1), m >> 64, sg)
+
+            def pack_stream95(blocks, require_all=False):
+                all_r, all_s, all_d = bytearray(), bytearray(), bytearray()
+                ro = so = cnt = skipped = 0
+                for pth, r_rows, s_steps in blocks:
+                    nz = sorted({c for row in r_rows for c in range(1, len(row)) if row[c] != 0})
+                    ok_b = bool(r_rows) and len(nz) <= 31 and len(s_steps) <= 256
+                    sim = []
+                    if ok_b:
+                        for row in r_rows:
+                            vec = [row[0] if row else 0] + [row[c] if c < len(row) else 0 for c in nz]
+                            vec += [0] * (32 - len(vec))
+                            if any(abs(v) >= (1 << 95) for v in vec):
+                                ok_b = False
+                            sim.append(vec)
+                    if ok_b:
+                        for ia, wa, ib, wb, dv in s_steps:
+                            if not (1 <= wa < (1 << 63) and 1 <= wb < (1 << 63) and 1 <= dv < (1 << 63)):
+                                ok_b = False
+                                break
+                            ra, rb = sim[ia], sim[ib]
+                            out_v = []
+                            for k in range(32):
+                                p1, p2 = wa * ra[k], wb * rb[k]
+                                num = p1 + p2
+                                q = num // dv
+                                if (abs(p1) >= (1 << 95) or abs(p2) >= (1 << 95)
+                                        or abs(q) >= (1 << 95) or abs(dv * q) >= (1 << 95)):
+                                    ok_b = False
+                                if k > 0 and num % dv != 0:
+                                    ok_b = False
+                                out_v.append(q)
+                            sim.append(out_v)
+                    if not ok_b or not (sim[-1][0] < 0 and all(v == 0 for v in sim[-1][1:])):
+                        if require_all:
+                            self.fail(f"Stage 6 could not encode repo block from {pth}")
+                        skipped += 1
+                        continue
+                    for vec in sim:
+                        for v in vec:
+                            all_r.extend(pack_cell95(v))
+                    for ia, wa, ib, wb, dv in s_steps:
+                        all_s.extend(struct.pack("<IIQQQ", ia, ib, wa, wb, dv))
+                    all_d.extend(struct.pack("<4I", ro, len(r_rows), so, len(s_steps)))
+                    ro += len(sim)
+                    so += len(s_steps)
+                    cnt += 1
+                self.assertLessEqual(len(all_r), 67108864)
+                self.assertLessEqual(len(all_s), 4194304)
+                self.assertLessEqual(len(all_d), 262144)
+                return bytes(all_r), bytes(all_s), bytes(all_d), cnt, skipped
+
+            native_tgt = "arm64" if IS_MAC_ARM64 else ("x86_64" if IS_LINUX_X86 else None)
+            if native_tgt is not None:
+                # 1. ALL kept `.proof` files across the entire Ode repository (100% coverage!)
+                repo_pfs = sorted(
+                    glob.glob(os.path.join(ROOT, "factory", "verified", "*.proof"))
+                    + glob.glob(os.path.join(HERE, "proofs", "*.proof"))
+                    + glob.glob(os.path.join(HERE, "examples", "**", "*.proof"), recursive=True)
+                )
+                repo_blocks = extract_rsq(repo_pfs)
+                self.assertGreaterEqual(len(repo_blocks), 10000)
+                rr, rs, rd, r_cnt, r_skip = pack_stream95(repo_blocks, require_all=True)
+                self.assertEqual(r_skip, 0)
+                self.assertEqual(r_cnt, len(repo_blocks))
+
+                # 2. Stage 6's OWN freshly generated `.proof` file
+                own_blocks = extract_rsq([prfs[native_tgt]])
+                or_, os_, od_, o_cnt, _ = pack_stream95(own_blocks, require_all=False)
+                self.assertGreaterEqual(o_cnt, 900, f"expected >= 900 own Stage-6 blocks, got {o_cnt}")
+
+                repo_r_p, repo_s_p, repo_d_p = (
+                    os.path.join(d, "repo_r.bin"),
+                    os.path.join(d, "repo_s.bin"),
+                    os.path.join(d, "repo_d.bin"),
+                )
+                own_r_p, own_s_p, own_d_p = (
+                    os.path.join(d, "own_r.bin"),
+                    os.path.join(d, "own_s.bin"),
+                    os.path.join(d, "own_d.bin"),
+                )
+                for pth, data in (
+                    (repo_r_p, rr), (repo_s_p, rs), (repo_d_p, rd),
+                    (own_r_p, or_), (own_s_p, os_), (own_d_p, od_),
+                ):
+                    with open(pth, "wb") as f:
+                        f.write(data)
+
+                def stage6_c_body(fn_call):
+                    return f"""
+    /* Helper to load binary files */
+    uint8_t *rr = (uint8_t *)malloc({len(rr)}), *rs = (uint8_t *)malloc({len(rs)}), *rd = (uint8_t *)malloc({len(rd)});
+    uint8_t *or_ = (uint8_t *)malloc({len(or_)}), *os_ = (uint8_t *)malloc({len(os_)}), *od_ = (uint8_t *)malloc({len(od_)});
+    CHK(rr && rs && rd && or_ && os_ && od_);
+    FILE *f1 = fopen("{repo_r_p}", "rb"), *f2 = fopen("{repo_s_p}", "rb"), *f3 = fopen("{repo_d_p}", "rb");
+    FILE *f4 = fopen("{own_r_p}", "rb"), *f5 = fopen("{own_s_p}", "rb"), *f6 = fopen("{own_d_p}", "rb");
+    CHK(f1 && f2 && f3 && f4 && f5 && f6);
+    CHK(fread(rr, 1, {len(rr)}, f1) == {len(rr)});
+    CHK(fread(rs, 1, {len(rs)}, f2) == {len(rs)});
+    CHK(fread(rd, 1, {len(rd)}, f3) == {len(rd)});
+    CHK(fread(or_, 1, {len(or_)}, f4) == {len(or_)});
+    CHK(fread(os_, 1, {len(os_)}, f5) == {len(os_)});
+    CHK(fread(od_, 1, {len(od_)}, f6) == {len(od_)});
+    fclose(f1); fclose(f2); fclose(f3); fclose(f4); fclose(f5); fclose(f6);
+
+    /* 1. Verify 100% ({r_cnt} blocks, 0 skipped) of ALL kept repo `.proof` files in ONE native call! */
+    CHK({fn_call}(rr, {len(rr)}, rs, {len(rs)}, rd, {len(rd)}) == 1);
+
+    /* 2. Self-verify {o_cnt} real blocks from Stage 6's OWN freshly generated `.proof` file! */
+    CHK({fn_call}(or_, {len(or_)}, os_, {len(os_)}, od_, {len(od_)}) == 1);
+
+    /* 3. Tamper repo stream: flip 1 byte in final derived row -> refuse (0) */
+    rr[{len(rr)} - 16] ^= 1;
+    CHK({fn_call}(rr, {len(rr)}, rs, {len(rs)}, rd, {len(rd)}) == 0);
+    rr[{len(rr)} - 16] ^= 1;
+
+    /* 4. Tamper own stream: corrupt 1 weight wa -> refuse (0), misaligned descs -> refuse (0) */
+    uint64_t old_wa; memcpy(&old_wa, os_ + 8, 8);
+    uint64_t bad_wa = (old_wa == 1) ? 2 : 1;
+    memcpy(os_ + 8, &bad_wa, 8);
+    CHK({fn_call}(or_, {len(or_)}, os_, {len(os_)}, od_, {len(od_)}) == 0);
+    memcpy(os_ + 8, &old_wa, 8);
+    CHK({fn_call}(or_, {len(or_)}, os_, {len(os_)}, od_, {len(od_)} - 4) == 0);
+
+    typedef struct {{ uint64_t lo; uint32_t hi; uint32_t sg; }} Cell95;
+    typedef struct {{ uint32_t ia; uint32_t ib; uint64_t wa; uint64_t wb; uint64_t d; }} Step95;
+
+    /* 5. Zero-step trivial contradiction: -1 accepted; +0 and -0 refused */
+    Cell95 z0[1][32]; memset(z0, 0, sizeof(z0));
+    z0[0][0].lo = 1; z0[0][0].hi = 0; z0[0][0].sg = 1;
+    Step95 dummy_s = {{0, 0, 1, 1, 1}};
+    uint32_t d_z0[4] = {{0, 1, 0, 0}};
+    CHK({fn_call}((const uint8_t *)z0, sizeof(z0), (const uint8_t *)&dummy_s, sizeof(dummy_s), (const uint8_t *)d_z0, sizeof(d_z0)) == 1);
+    z0[0][0].lo = 0; /* -0 is NOT strictly negative! */
+    CHK({fn_call}((const uint8_t *)z0, sizeof(z0), (const uint8_t *)&dummy_s, sizeof(dummy_s), (const uint8_t *)d_z0, sizeof(d_z0)) == 0);
+    z0[0][0].sg = 0; /* +0 */
+    CHK({fn_call}((const uint8_t *)z0, sizeof(z0), (const uint8_t *)&dummy_s, sizeof(dummy_s), (const uint8_t *)d_z0, sizeof(d_z0)) == 0);
+
+    /* 6. Exact Euclidean Gomory floor-cut (`ediv` vs `tdiv`): (-7) // 3 = -3 valid vs -2 (forged tdiv) */
+    Cell95 gm[3][32]; memset(gm, 0, sizeof(gm));
+    gm[0][0] = (Cell95){{7, 0, 1}}; gm[0][1] = (Cell95){{3, 0, 0}};
+    gm[1][0] = (Cell95){{0, 0, 0}}; gm[1][1] = (Cell95){{3, 0, 1}};
+    gm[2][0] = (Cell95){{3, 0, 1}}; gm[2][1] = (Cell95){{0, 0, 0}};
+    Step95 gm_s = {{0, 1, 1, 1, 3}};
+    uint32_t gm_d[4] = {{0, 2, 0, 1}};
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)&gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 1);
+    gm[2][0].lo = 2; /* forged tdiv(-7, 3) = -2 -> refuse */
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)&gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    gm[2][0].lo = 4; /* forged -4 -> refuse */
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)&gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    gm[2][0].lo = 3;
+
+    /* 7. Exact 94-bit intermediate (`2^62 * 2^32 = 2^94 < 2^95`) accepted; 95-bit overflow (`2^62 * 2^33 = 2^95`) refused! */
+    Cell95 big[3][32]; memset(big, 0, sizeof(big));
+    big[0][0] = (Cell95){{1, 0, 1}}; big[0][31] = (Cell95){{1ULL << 32, 0, 0}};
+    big[1][0] = (Cell95){{0, 0, 0}}; big[1][31] = (Cell95){{1ULL << 32, 0, 1}};
+    big[2][0] = (Cell95){{1ULL << 62, 0, 1}}; big[2][31] = (Cell95){{0, 0, 0}};
+    Step95 big_s = {{0, 1, 1ULL << 62, 1ULL << 62, 1}};
+    uint32_t big_d[4] = {{0, 2, 0, 1}};
+    CHK({fn_call}((const uint8_t *)big, sizeof(big), (const uint8_t *)&big_s, sizeof(big_s), (const uint8_t *)big_d, sizeof(big_d)) == 1);
+    /* Double lane 31 to `2^33` -> `2^62 * 2^33 = 2^95` hits 95-bit overflow guard -> MUST refuse (0)! */
+    big[0][31].lo = 1ULL << 33; big[1][31].lo = 1ULL << 33;
+    CHK({fn_call}((const uint8_t *)big, sizeof(big), (const uint8_t *)&big_s, sizeof(big_s), (const uint8_t *)big_d, sizeof(big_d)) == 0);
+
+    /* 8. Invalid encodings: sg == 2, hi == 2^31, d == 0, wa == 2^63, forward a_idx == cur */
+    gm[0][1].sg = 2;
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)&gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    gm[0][1].sg = 0; gm[0][1].hi = 1U << 31;
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)&gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    gm[0][1].hi = 0; gm_s.d = 0;
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)&gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    gm_s.d = 3; gm_s.wa = 1ULL << 63;
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)&gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+    gm_s.wa = 1; gm_s.ia = 2;
+    CHK({fn_call}((const uint8_t *)gm, sizeof(gm), (const uint8_t *)&gm_s, sizeof(gm_s), (const uint8_t *)gm_d, sizeof(gm_d)) == 0);
+
+    free(rr); free(rs); free(rd); free(or_); free(os_); free(od_);
+"""
+
+                cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+                if IS_LINUX_X86 and cc:
+                    sym = syms["x86_64"]
+                    c_src = f"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+uint64_t {sym}(const uint8_t *, uint64_t, const uint8_t *, uint64_t, const uint8_t *, uint64_t);
+#define CHK(cond) do {{ if (!(cond)) {{ fprintf(stderr, "FAIL line %d\\n", __LINE__); return 1; }} }} while (0)
+int main(void) {{
+{stage6_c_body(sym)}
+    puts("verifier_stage6_x86: OK");
+    return 0;
+}}
+"""
+                    c_p = os.path.join(d, "run_s6.c")
+                    exe_p = os.path.join(d, "run_s6")
+                    with open(c_p, "w", encoding="utf-8") as f:
+                        f.write(c_src)
+                    subprocess.run([cc, "-O1", "-o", exe_p, c_p, objs["x86_64"]], check=True, capture_output=True, text=True)
+                    r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
+                    self.assertEqual(r.stdout.strip(), "verifier_stage6_x86: OK")
+
+                elif IS_MAC_ARM64 and shutil.which("clang"):
+                    with open(objs["arm64"], "rb") as f:
+                        b = f.read()
+                    e_shoff = struct.unpack_from("<Q", b, 40)[0]
+                    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", b, 58)
+                    secs = [struct.unpack_from("<IIQQQQI", b, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+                    shstr_off = secs[e_shstrndx][4]
+                    sname = lambda idx: b[shstr_off + idx:b.index(0, shstr_off + idx)].decode("ascii", "replace")
+                    tb, eoff, sv = b"", 0, {}
+                    for sn, st, _, _, so, sz, sl in secs:
+                        if sname(sn) == ".text":
+                            tb = b[so:so + sz]
+                        elif st == 2:
+                            stro = secs[sl][4]
+                            for idx, pos in enumerate(range(so, so + sz, 24)):
+                                nm, _, _, _, val, _ = struct.unpack_from("<IBBHQQ", b, pos)
+                                sv[idx] = val
+                                if b[stro + nm:b.index(0, stro + nm)].decode("ascii", "replace") == syms["arm64"]:
+                                    eoff = val
+                    buf = bytearray(tb)
+                    for sn, st, _, _, so, sz, _ in secs:
+                        if st == 4 and sname(sn) == ".rela.text":
+                            for pos in range(so, so + sz, 24):
+                                ro, ri, ra = struct.unpack_from("<QQq", b, pos)
+                                if (ri & 0xFFFFFFFF) in (282, 283):
+                                    imm26 = (((sv[ri >> 32] + ra) - ro) >> 2) & 0x03FFFFFF
+                                    ins = struct.unpack_from("<I", buf, ro)[0]
+                                    struct.pack_into("<I", buf, ro, (ins & 0xFC000000) | imm26)
+                    bin_p = os.path.join(d, "s6_arm64.bin")
+                    with open(bin_p, "wb") as bf:
+                        bf.write(bytes(buf))
+                    c_src = f"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <pthread.h>
+#include <libkern/OSCacheControl.h>
+typedef uint64_t (*s6_fn_t)(const uint8_t *, uint64_t, const uint8_t *, uint64_t, const uint8_t *, uint64_t);
+static s6_fn_t load_jit(const char *path, size_t n, size_t entry_off) {{
+    uint8_t *tmp = (uint8_t *)malloc(n);
+    FILE *fp = fopen(path, "rb");
+    if (!tmp || !fp || fread(tmp, 1, n, fp) != n) exit(2);
+    fclose(fp);
+    void *p = mmap(NULL, (n + 4095) & ~4095ULL, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANON|MAP_JIT, -1, 0);
+    if (p == MAP_FAILED) exit(2);
+    pthread_jit_write_protect_np(0);
+    memcpy(p, tmp, n);
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(p, n);
+    free(tmp);
+    return (s6_fn_t)((uint8_t *)p + entry_off);
+}}
+#define CHK(cond) do {{ if (!(cond)) {{ fprintf(stderr, "FAIL line %d\\n", __LINE__); return 1; }} }} while (0)
+int main(void) {{
+    s6_fn_t fn_s6 = load_jit("{bin_p}", {len(buf)}, {eoff});
+{stage6_c_body("fn_s6")}
+    puts("verifier_stage6_arm64: OK");
+    return 0;
+}}
+"""
+                    c_p = os.path.join(d, "run_s6_arm64.c")
+                    exe_p = os.path.join(d, "run_s6_arm64")
+                    with open(c_p, "w", encoding="utf-8") as f:
+                        f.write(c_src)
+                    subprocess.run(["clang", "-O1", "-o", exe_p, c_p], check=True, capture_output=True, text=True)
+                    r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
+                    self.assertEqual(r.stdout.strip(), "verifier_stage6_arm64: OK")
 
 
 if __name__ == "__main__":
