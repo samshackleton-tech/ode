@@ -1160,12 +1160,18 @@ _INTRINSICS = frozenset({
     "prefetch_l1", "prefetch_nta",
     "stream_u32x4", "stream_u32x16",
     "stream_u64x2", "stream_u32x4x2",
+    "sha256h", "sha256h2", "sha256su0", "sha256su1",
 })
+
+# Instructions that change their first operand where it is: written `x := NAME(x, ...)`, the variable assigned
+# being the one given first. NAME: how many `u32x4` values it takes.
+_IN_PLACE_VEC4 = {"sha256h": 3, "sha256h2": 3, "sha256su0": 2, "sha256su1": 3}
 
 _VEC4_INTRINSICS = frozenset({
     "load_u32x4", "const_u32x4", "rev32_16", "u64_to_vec", "shuf32", "shufps", "blend32",
     "uzp1_32", "uzp2_32",
     "ext4", "ext8", "ext12",
+    "sha256h", "sha256h2", "sha256su0", "sha256su1",
 })
 
 _VEC16_INTRINSICS = frozenset({

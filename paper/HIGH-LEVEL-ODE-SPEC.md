@@ -102,6 +102,7 @@ The table below gives the fixed instruction lowering of each High-Level Ode cons
 | `while cond { ... }` / `for i in lo..hi` | adjacent `cmp` + `jcc` header; automatic `place` inheriting outer facts on names not written in the loop (`for` adds `lo <= i <= hi` and `decreases hi - i`) | adjacent `cmp` + `b.cc` header; same automatic `place` inheritance |
 | `return helper(args...)` | restore saved regs/stack, `jmp helper` (true tail call) | restore saved regs/stack, `b helper` (true tail call) |
 | `v := vprord(v, k)` / `rev32_16(v)` | `vprord vz, vz, k` (`x86_64 needs avx512`) | `rev32 vv.8h, vv.8h` (`arm64` 16-bit lane rotate); multi-instruction rotates live in `std/vec.ode` (`vec.rotr32`/`vec.rotl32`) |
+| `x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, `x := sha256su1(x, y, z)` | refused: `sha256rnds2`, `sha256msg1`, `sha256msg2` are written as instructions | `sha256h qx, qy, vwk.4s`, `sha256h2 qx, qy, vwk.4s`, `sha256su0 vx.4s, vy.4s`, `sha256su1 vx.4s, vy.4s, vz.4s`: one instruction each, which changes `x` where it is, so the variable assigned is the one given first |
 | `v := bswap32(v)` | `pshufb vx, mask_bswap32` | `rev32 vv.16b, vv.16b` |
 
 ### 4.3 Automatic Proof Emission (Zero Context-Wipe Surprises)

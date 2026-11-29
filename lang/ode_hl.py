@@ -17,7 +17,7 @@ import re
 
 from hl_ast import *  # noqa: F401,F403
 from hl_ast import (
-    _INTRINSICS, _VEC4_INTRINSICS, _VEC16_INTRINSICS, _arm_w,
+    _INTRINSICS, _VEC4_INTRINSICS, _VEC16_INTRINSICS, _IN_PLACE_VEC4, _arm_w,
     _replace_reg_var_expr, _const_eval_binop, _const_eval_cond, _is_on_stack,
     _alpha_rename_blocks, _fold_const_lets, _mutated_vars, _written_vars,
     _written_bufs, _first_self_call_line, _used_vars_expr, _collect_real_calls_expr,
@@ -1278,6 +1278,38 @@ class HLLower:
         with self._protect_vec(vr):
             yield vr
 
+    def _in_place_vec_rule(self, line, nm):
+        rest = ", y" if _IN_PLACE_VEC4[nm] == 2 else ", y, z"
+        return (
+            f"{self.src}: line {line}: `{nm}` is one instruction that changes its first operand where it is: "
+            f"write `x := {nm}(x{rest})`, the variable assigned being the one given first "
+            f"(to keep the old value of `x`, copy it before: `let old: u32x4 := x`)"
+        )
+
+    def _emit_in_place_vec(self, st, dst, ty):
+        """`x := NAME(x, y[, z])` for the instructions of `_IN_PLACE_VEC4`: one instruction, on `x` where it is."""
+        nm, args, line = st.expr.name, st.expr.args, st.line
+        if self.arch != "arm64":
+            raise HLErr(
+                f"{self.src}: line {line}: `{nm}` is an `arm64` instruction; x86-64 has `sha256rnds2`, `sha256msg1` and "
+                f"`sha256msg2`, which are written as instructions (`sha256rnds2` takes its third operand in `xmm0`)"
+            )
+        if ty != "u32x4" or len(args) != _IN_PLACE_VEC4[nm]:
+            raise HLErr(f"{self.src}: line {line}: `{nm}` takes {_IN_PLACE_VEC4[nm]} `u32x4` values")
+        if not (isinstance(args[0], Var) and args[0].name == st.target):
+            raise HLErr(self._in_place_vec_rule(line, nm))
+        self._load_var(line, st.target, dst)        # (a variable in the frame; one in its register is there already)
+        with self._protect_vec(dst) if dst in self._vec_scratch_pool(ty) else contextlib.nullcontext():
+            with self._hold_vec_expr(args[1], ty, line) as y:
+                if nm == "sha256su0":
+                    self.emit(line, f"sha256su0 {dst}.4s, {y}.4s")
+                    return
+                with self._hold_vec_expr(args[2], ty, line) as z:
+                    if nm == "sha256su1":
+                        self.emit(line, f"sha256su1 {dst}.4s, {y}.4s, {z}.4s")
+                    else:
+                        self.emit(line, f"{nm} q{dst[1:]}, q{y[1:]}, {z}.4s")
+
     def _own_fn(self, name):
         """Is `name` a function of the source? A call of it is then a call, whatever built-in operation has
         the name too."""
@@ -1568,6 +1600,8 @@ class HLLower:
                                   "unpacklo64": "vpunpcklqdq", "unpackhi64": "vpunpckhqdq"}[nm]
                             self.emit(line, f"{mn} {dst}, {a}, {b}")
                 return
+            if nm in _IN_PLACE_VEC4:
+                raise HLErr(self._in_place_vec_rule(line, nm))
             if nm == "add_u32x16_data":
                 if self.arch != "x86_64":
                     raise HLErr(f"{self.src}: line {line}: `add_u32x16_data` (AVX-512) is only supported on `x86_64`")
@@ -1579,7 +1613,8 @@ class HLLower:
                 f"(portable 1-to-1 u32x4 ops: `u64_to_vec(x)`, `v >> k`, `v << k`, "
                 f"`unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64`, `uzp1_32`/`uzp2_32`, `ext4`/`ext8`/`ext12`; "
                 f"x86-64 only: `const_u32x4(data_label)`, `vprord(v,k)`, `shuf32(v,imm)`, `shufps`, `blend32`; "
-                f"arm64 only: `rev32_16(v)`; for `rotr32`/`rotl32`/`pack_u64x2`/`const_u32x4` import `std/vec.ode` via `--store std`)"
+                f"arm64 only: `rev32_16(v)`, `x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, "
+                f"`x := sha256su1(x, y, z)`; for `rotr32`/`rotl32`/`pack_u64x2`/`const_u32x4` import `std/vec.ode` via `--store std`)"
             )
         raise HLErr(f"{self.src}: line {line}: unsupported vector expression")
 
@@ -1970,7 +2005,9 @@ class HLLower:
             kind, loc = self.var_loc[st.target]
             if ty in ("u32x4", "u32x16"):
                 dst = loc if kind == "reg" else self._vec_scratch(ty)
-                if st.op == ":=":
+                if st.op == ":=" and isinstance(st.expr, Call) and st.expr.name in _IN_PLACE_VEC4 and not self._own_fn(st.expr.name):
+                    self._emit_in_place_vec(st, dst, ty)
+                elif st.op == ":=":
                     self._eval_vec(st.expr, dst, ty)
                 else:
                     bop = st.op[:-1]

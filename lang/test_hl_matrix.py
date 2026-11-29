@@ -126,6 +126,10 @@ class TestHighLevelMatrix(unittest.TestCase):
             "stream_u32x16": ("stmt16", "stream_u32x16(out, 0, z0)", ("x86_64",), "needs avx512"),
             "stream_u64x2": ("stmt_s2", "stream_u64x2(out, 0, k, k)", ("arm64",), ""),
             "stream_u32x4x2": ("stmt_v2", "stream_u32x4x2(out, 0, a, b)", ("arm64",), ""),
+            "sha256h": ("in_place", "a := sha256h(a, b, b)", ("arm64",), ""),
+            "sha256h2": ("in_place", "a := sha256h2(a, b, b)", ("arm64",), ""),
+            "sha256su0": ("in_place", "a := sha256su0(a, b)", ("arm64",), ""),
+            "sha256su1": ("in_place", "a := sha256su1(a, b, b)", ("arm64",), ""),
         }
         missing = set(ode_hl._INTRINSICS) - set(matrix.keys())
         self.assertEqual(missing, set(), f"Untested intrinsics in ode_hl._INTRINSICS: {sorted(missing)}")
@@ -139,6 +143,9 @@ class TestHighLevelMatrix(unittest.TestCase):
                     sz = 64
                 elif kind == "stmt":
                     body = f"let a: u32x4 := src.u32x4(0)\n    {expr}"
+                    sz = 64
+                elif kind == "in_place":
+                    body = f"var a: u32x4 := src.u32x4(0)\n    let b: u32x4 := src.u32x4(16)\n    {expr}\n    out.u32x4(0) := a"
                     sz = 64
                 elif kind == "stmt_s2":
                     body = f"{expr}"
@@ -616,6 +623,28 @@ fn sum4_unroll_join(pkt: n bytes, n: number) -> u64
                     f"Anti-cleverness ratchet FAILED: `{op_name}` on {arch} emitted {len(body_ins)} insns "
                     f"(allowed <= {max_allowed}): {body_ins}",
                 )
+
+        # The instructions that change their first operand where it is (`x := NAME(x, ...)`): one instruction, that one
+        in_place_probes = [
+            ("sha256h", "x := sha256h(x, y, y)"), ("sha256h2", "x := sha256h2(x, y, y)"),
+            ("sha256su0", "x := sha256su0(x, y)"), ("sha256su1", "x := sha256su1(x, y, y)"),
+        ]
+        self.assertEqual({nm for nm, _ in in_place_probes}, set(ode_hl._IN_PLACE_VEC4))
+        for op_name, stmt in in_place_probes:
+            src = (
+                "fn p(out: 64 bytes, inp: 64 bytes)\n"
+                "    requires disjoint(out, inp, 1)\n"
+                "    trace depends on nothing\n"
+                "for arm64 {\n"
+                "    var x: u32x4 := inp.u32x4(0)\n"
+                "    let y: u32x4 := inp.u32x4(16)\n"
+                f"    {stmt}\n"
+                "    out.u32x4(0) := x\n"
+                "}\n"
+            )
+            _, _, _, fns = odec.source(src, "<manifest>", target="arm64")
+            ins = [x for x in fns[0][2] if x != "ret" and not x.endswith(":")]
+            self.assertEqual([i.split()[0] for i in ins], ["ldr", "ldr", op_name, "str"], f"`{op_name}`: {ins}")
 
         # 2. Immediate uniformity for `shuf32`: every 8-bit mask emits 1 insn on x86_64 and errors on arm64
         for imm in (0x00, 0x06, 0x39, 0x4E, 0x55, 0x93, 0xAA, 0xE4, 0xFF):

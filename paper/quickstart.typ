@@ -289,6 +289,7 @@ To factor repeated straight-line sequences (round functions, transposes, target-
     [Shift & 1-insn rotate], [`a >> k`, `a << k`, `vprord(a, k)`, `rev32_16(a)`], [`vpsrld`/`vpslld`, `vprord` (`avx512`); `ushr.4s`/`shl.4s`, `rev32.8h` (`arm64`).],
     [Byte rotate / align], [`ext4(a, b)`, `ext8(a, b)`, `ext12(a, b)`], [`vpalignr` (`x86_64`) / `ext.16b` (`arm64`).],
     [Lane shuffle & unpack], [`unpacklo32/hi32`, `unpacklo64/hi64`, `uzp1_32/uzp2_32`, `shuf32`, `shufps`, `blend32`, `shufi32x4`], [`vpunpck*`, `vshufps`, `vpshufd`, `vpblendd`, `vshufi32x4` / `zip1/2`, `uzp1/2` (`arm64`).],
+    [SHA-256 (`arm64`)], [`x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, `x := sha256su1(x, y, z)`], [`sha256h` / `sha256h2 qX, qY, vWK.4s`, `sha256su0` / `sha256su1`: each changes `x` where it is, so the variable assigned is the one given first.],
   )
 ]
 
