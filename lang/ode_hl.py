@@ -858,8 +858,9 @@ class HLLower:
                     fac, k = e.right, e.left.val
                 else:
                     raise HLErr(
-                        f"{self.src}: line {e.line}: scalar `*` requires a constant factor "
-                        f"(use shifts/adds for general multiplication; for 0/1 flags use `select(b == 0, 0, a)`)"
+                        f"{self.src}: line {e.line}: scalar `*` takes a constant factor (neither machine's table has a multiply "
+                        f"instruction): where a factor is one of a few values, write one case for each with its constant "
+                        f"(`if w == 2 {{ return v * 2 }}`, or `select(w == 2, v * 2, ...)`); for a 0/1 flag, `select(b == 0, 0, a)`"
                     )
                 if isinstance(fac, Var) and self.var_loc.get(fac.name, (None,))[0] == "reg":
                     self._emit_const_mul(e.line, dst, self.var_loc[fac.name][1], k)
@@ -953,6 +954,8 @@ class HLLower:
                     f"{self.src}: line {e.line}: bitwise XOR (`^`) is supported on vector types (`u32x4`, `u32x16`); "
                     f"for scalar `u64` values use `&`, `|`, `<<`, `>>`, `+`, `-` (or annotate vector locals `: u32x4`)"
                 )
+            if e.op == "*%":
+                raise HLErr(f"{self.src}: line {e.line}: no operator `*%`: scalar `*` is exact, and takes a constant factor")
             raise HLErr(f"{self.src}: line {e.line}: unsupported scalar operator `{e.op}`")
         if isinstance(e, Select):
             self._eval_select(e, dst)

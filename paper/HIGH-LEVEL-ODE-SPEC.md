@@ -7,7 +7,7 @@ Across 19 cold-room runs (372 cells, 136 failures), **87.2% of still-open failur
 High-Level Ode replaces arbitrary unstructured assembly with a **single, small, structured Wirth-style language** that:
 1. **Keeps performance transparent and controllable:** every statement lowers 1-to-1 in exact written order to known instructions from `core/x86.tab` and `arm64/arm64.tab`. There is no instruction reordering, no hidden loop rewriting, and no best-effort optimizer.
 2. **Leaves Bob's reliance set unchanged:** the High-Level Ode compiler is relied on for nothing. It emits ordinary ELF64 `.o` machine code and a `.proof` file; Bob verifies only the compiled bytes against the `.ocl` contract using `odeverify` (Lean 4) or `ode-verify2` (Rust).
-3. **Supports both exact and wrapping 64-bit arithmetic explicitly:** `+`, `-`, `*` oblige the verifier to prove no overflow or underflow (catching index and length bugs immediately); `+%`, `-%`, `*%` perform hardware modular wraparound mod $2^{64}$ (for hash mixers, modular differences, and speculative arms of `select`).
+3. **Supports both exact and wrapping 64-bit arithmetic explicitly:** `+`, `-`, `*` (by a constant: the tables have no multiply instruction) oblige the verifier to prove no overflow or underflow (catching index and length bugs immediately); `+%`, `-%` perform hardware modular wraparound mod $2^{64}$ (for hash mixers, modular differences, and speculative arms of `select`).
 
 ---
 
@@ -17,7 +17,7 @@ The table below lists every value type in High-Level Ode; each row gives the typ
 
 | Type | Machine Representation | Arithmetic Rule |
 | --- | --- | --- |
-| `u64` | 64-bit general register (`rax..r15` / `x0..x28`) | `+`, `-`, `*` checked no-wrap (`0..2^64-1`); `+%`, `-%`, `*%` modular mod $2^{64}$ |
+| `u64` | 64-bit general register (`rax..r15` / `x0..x28`) | `+`, `-`, `*` (by a constant) checked no-wrap (`0..2^64-1`); `+%`, `-%` modular mod $2^{64}$ |
 | `u8` | Zero-extended byte (`0..255`) in a 64-bit register | Promotes cleanly to `u64`; narrows on `out[i] := e` (mod 256) |
 | `n bytes` / `K bytes` | Read-only or writable byte slice (`base + len < 2^64`) | Bounds-checked indexed loads `a[i]`, `a.u16(i)`, `a.u32(i)`, `a.u64(i)` and stores `out[i] := e` |
 | `u32x4` | 128-bit vector (`xmm0..15` / `v0..31`, 4 × 32-bit lanes) | `+`, `-` are always modular mod $2^{32}$ per lane (matching `paddd` / `add.4s`) |
@@ -63,7 +63,7 @@ loop_clause := "maintains" spec_expr
 expr      := int | ident
            | ident "[" expr "]"                             -- 1-byte load (`u8`)
            | ident "." ("u16" | "u32" | "u64" | "u32x4" | "u32x16") "(" expr ")"
-           | expr binop expr                                -- + - * +% -% *% & | ^ << >>
+           | expr binop expr                                -- + - * +% -% & | ^ << >>
            | "select" "(" cond "," expr "," expr ")"        -- constant-time cmov / csel
            | ident "(" [expr ("," expr)*] ")"               -- helper call or target intrinsic
            | "(" expr ")"
