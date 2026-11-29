@@ -672,7 +672,7 @@ fn while_only(x: number) -> u64
             self.assertNotIn("drops earlier held helper-call results", h_plain)
             self.assertIn("whose `returns` matches that exact spec call", h_plain)
 
-        # 4. Tightened classify_failure categories for frame-unwritten & held-number refusals
+        # 4. Tightened classify_failure categories for empty-frame-slot & held-number refusals
         self.assertEqual(
             run_suite.classify_failure("pack", "refused: a read of the frame where nothing was written", 1),
             "place_error",
