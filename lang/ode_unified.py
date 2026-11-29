@@ -567,7 +567,13 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                             )
             elif inferred_sym_stks and not explicit_stack:
                 base_sym = inferred_sym_stks[0]
-                full_sym = f"{res['total_stack']} + {base_sym}" if res["total_stack"] > 0 else base_sym
+                # The callee's formula with this function's own frame added to its number: `NUMBER + ...`, the
+                # one shape the statement reads (`stack_lin_spec`, `stack_bits_spec`).
+                m_num = re.fullmatch(r"(\d+)\s*\+\s*(.+)", base_sym)
+                if res["total_stack"] > 0 and m_num:
+                    full_sym = f"{res['total_stack'] + int(m_num.group(1))} + {m_num.group(2)}"
+                else:
+                    full_sym = f"{res['total_stack']} + {base_sym}" if res["total_stack"] > 0 else base_sym
                 im["extra_clauses"] = list(im["extra_clauses"]) + [f"stack {full_sym}"]
                 callee_sym_stack[arch][fn_rec["name"]] = (fn_param_names, full_sym)
                 callee_sym_stack[arch][fn_rec["symbol"]] = (fn_param_names, full_sym)

@@ -11,6 +11,8 @@ x86-64 and AArch64:
 - the order of lowering itself: callees first; a source written callees first is lowered as written;
 - an explicit `stack` on a caller written first is held against its own frame plus its callees', at the
   exact bound and one step below it;
+- a caller of a function whose `stack` is a formula of an argument gets a formula the statement reads:
+  the callee's, with the caller's own frame added to its number, exact to the step;
 - a ring of calls through two functions is refused as before, for the reason it was refused for;
 - on Linux x86-64 the compiled code of a source written callers first is run, and its results compared
   with ones computed here.
@@ -34,6 +36,7 @@ if os.path.join(ROOT, "proof-core") not in sys.path:
 
 import ode_audit
 import ode_hl
+import ode_tool
 import ode_unified
 
 IS_LINUX_X86 = platform.system() == "Linux" and platform.machine() in ("x86_64", "amd64")
@@ -107,6 +110,31 @@ fn top_any(a: n bytes, n: u64) -> u64
     trace depends on a, n
 {
     return rec_any(a, n, n)
+}
+"""
+
+# The same with a plain call (the caller's own frame comes on top of the callee's formula), and one more
+# function between: each one's `stack` is worked out from the one it calls.
+REC_CALL = """\
+fn mid_any(a: n bytes, n: u64) -> u64
+    requires n <= 64
+    returns any_nz(a, n)
+    trace depends on a, n
+{
+    let r: u64 := rec_any(a, n, n)
+    return r
+}
+"""
+REC_CALL_TOP = """\
+fn top_mid(a: n bytes, n: u64) -> u64
+    requires n <= 64
+    returns any_nz(a, n)
+    trace depends on a, n
+{
+    stack var keep: u64 := n
+    let r: u64 := mid_any(a, n)
+    if keep == 0 { return 0 }
+    return r
 }
 """
 
@@ -283,6 +311,39 @@ class FnOrderTests(unittest.TestCase):
             self.assertIn(f"lowered stack usage is {need} bytes, exceeding explicit `stack {need - 8}`", said, arch)
             self.assertRegex(said, r"callees \d+ B", arch)
 
+    def test_08_the_stack_of_a_caller_of_a_function_whose_stack_is_a_formula(self):
+        for items in ((REC, REC_CALL, REC_CALL_TOP), (REC_CALL_TOP, REC_CALL, REC)):
+            got, _, _ = lowered(source(*items), "top_mid")
+            for arch in ARCHES:
+                with self.subTest(written=[i.split("(")[0] for i in items], arch=arch):
+                    step = 8 if arch == "x86_64" else 16
+                    numbers = {}
+                    for fn in ("mid_any", "top_mid"):
+                        stacks = [c for c in got[(fn, arch)][2] if c.startswith("stack ")]
+                        self.assertEqual(len(stacks), 1, got[(fn, arch)][2])
+                        self.assertRegex(stacks[0], r"^stack \d+ \+ 48 \* n$", fn)          # NUMBER + STEP * ARGUMENT, as the statement reads it
+                        numbers[fn] = int(stacks[0].split()[1])
+                    self.assertGreater(numbers["mid_any"], 48)                              # the callee's 48 and its own frame
+                    self.assertGreater(numbers["top_mid"], numbers["mid_any"])
+                    _, res = self.pack(source(*items), "top_mid", arch, "formula")
+                    self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
+                    for v in VERIFIERS:
+                        self.assertTrue(res["verifiers"][v]["ok"], f"{arch}: {v}")
+                    # exact: the same number written out is shown, one step less is refused for the stack
+                    def with_stack(k):
+                        return source(*[i.replace("    trace depends on a, n\n{\n    stack var keep", f"    trace depends on a, n\n    stack {k} + 48 * n\n{{\n    stack var keep") for i in items])
+                    self.assertIn(f"stack {numbers['top_mid']} + 48 * n", with_stack(numbers["top_mid"]))
+                    _, res = self.pack(with_stack(numbers["top_mid"]), "top_mid", arch, "formula_at")
+                    self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
+                    with self.assertRaises(ode_audit.PackProofError) as ctx:
+                        self.pack(with_stack(numbers["top_mid"] - step), "top_mid", arch, "formula_below")
+                    exc = ctx.exception
+                    diag, _ = ode_tool.format_source_diagnostic({exc.fn_sym: exc.info}, exc.pc, exc.fn_sym, exc.reason, target=exc.target,
+                                                                contract=exc.contract, spec_text=exc.spec_text)
+                    self.assertEqual(exc.fn_sym, "top_mid")
+                    self.assertIn("mid_any", diag.split("lowered:")[1].splitlines()[0])       # at the call
+                    self.assertIn("stack budget exhausted", diag)
+
     def test_06_a_ring_of_calls_is_refused_as_before(self):
         for items in ((PING, PONG), (PONG, PING)):
             for arch in ARCHES:
@@ -296,7 +357,8 @@ class FnOrderTests(unittest.TestCase):
     def test_07_native_results_of_a_source_written_callers_first(self):
         obj12, res12 = self.pack(source(RD12, RD6, RD3), "rd12", "x86_64", "native_chain", c_abi=True)
         objc, resc = self.pack(source(REC_TOP, REC), "top_any", "x86_64", "native_rec", c_abi=True)
-        self.assertEqual((res12["verdict"], resc["verdict"]), ("shown", "shown"))
+        objm, resm = self.pack(source(REC_CALL_TOP, REC_CALL, REC), "top_mid", "x86_64", "native_mid", c_abi=True)
+        self.assertEqual((res12["verdict"], resc["verdict"], resm["verdict"]), ("shown", "shown", "shown"))
         rng = random.Random(20261129)
         arrays, checks = [], []
         for k, (n, fill) in enumerate([(12, 0), (12, 255), (12, None), (13, None), (4096, 255), (4096, None)]):   # the bounds of `requires`
@@ -307,17 +369,19 @@ class FnOrderTests(unittest.TestCase):
             data = [(rng.randrange(40) == 0) * 9 if fill is None else fill for _ in range(n)]
             arrays.append(f"static const uint8_t c{k}[{max(n, 1)}] = {{{', '.join(map(str, data)) or '0'}}};")
             checks.append(f"CHK({resc['symbol']}(c{k}, {n}ULL) == {1 if any(data) else 0}ULL);")
+            checks.append(f"CHK({resm['symbol']}(c{k}, {n}ULL) == {1 if any(data) else 0}ULL);")
         c_src = "\n".join([
             "#include <stdint.h>", "#include <stdio.h>",
             f"uint64_t {res12['symbol']}(const uint8_t *, uint64_t);",
             f"uint64_t {resc['symbol']}(const uint8_t *, uint64_t);",
+            f"uint64_t {resm['symbol']}(const uint8_t *, uint64_t);",
             '#define CHK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d\\n", __LINE__); return 1; } } while (0)',
             *arrays, "int main(void) {", *("    " + c for c in checks),
             f'    printf("fn_order_native: OK %d\\n", {len(checks)});', "    return 0;", "}", ""])
         c_path, exe = os.path.join(self.td, "run_native.c"), os.path.join(self.td, "run_native")
         with open(c_path, "w") as f:
             f.write(c_src)
-        subprocess.run([shutil.which("cc") or shutil.which("gcc"), "-O1", "-o", exe, c_path, obj12, objc], check=True, capture_output=True, text=True)
+        subprocess.run([shutil.which("cc") or shutil.which("gcc"), "-O1", "-o", exe, c_path, obj12, objc, objm], check=True, capture_output=True, text=True)
         r = subprocess.run([exe], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, f"fn_order_native: OK {len(checks)}"), r.stderr)
 

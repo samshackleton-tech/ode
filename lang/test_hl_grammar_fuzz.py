@@ -60,6 +60,9 @@ PATTERNS = (
 N_SEEDS = int(os.environ.get("ODE_GRAMMAR_FUZZ_SEEDS", str(len(PATTERNS))))
 # What may follow the use of a definition in `writes out[.. i] = f(src)`: its place `i`, nothing, a slice.
 WRITES_FORMS = ("[i]", "", "[.. i]")
+# Seeds run whatever `N_SEEDS` is, for what no seed below `len(PATTERNS)` reaches: 13 has a function whose
+# `stack` is a formula of an argument, and a caller of it that says no `stack`.
+ALWAYS_SEEDS = (13,)
 
 
 def _dual_verify(src_text, entry_fn, target, tag):
@@ -261,11 +264,17 @@ def gen_compositional_program(seed, callers_first=None, writes_form=None):
                 f"    trace depends on buf, n, pos\n"
                 f"{{\n    if buf[pos] == 0 {{ return 0 }}\n    return 1\n}}"
             )
-            helpers.append(
-                f"fn h2_{seed}(buf: n bytes, n: number, pos: number, end: number, rem: number, depth: number) -> u8\n"
+            # Two seeds in three: the function that calls itself is `h2r`, and `h2` calls it once (no tail call)
+            # and says no `stack`: its `stack` is worked out from `h2r`'s formula and its own frame.
+            rec_name = f"h2r_{seed}" if seed % 3 != 0 else f"h2_{seed}"
+            h2_head = (
+                f"(buf: n bytes, n: number, pos: number, end: number, rem: number, depth: number) -> u8\n"
                 f"    requires n <= 256, end <= n, pos <= end, rem == end - pos, depth <= 3\n"
                 f"    returns h2_s_{seed}(buf, pos, end, depth)\n"
-                f"    decreases rem\n"
+            )
+            helpers.append(
+                f"fn {rec_name}" + h2_head
+                + f"    decreases rem\n"
                 f"    trace depends on buf, n, pos, end, rem, depth\n"
                 f"    stack 64 + 64 * rem\n"
                 f"{{\n"
@@ -273,9 +282,18 @@ def gen_compositional_program(seed, callers_first=None, writes_form=None):
                 f"    let ok: u64 := nz_fn_{seed}(buf, n, pos)\n"
                 f"    if ok == 0 {{ return 0 }}\n"
                 f"    if depth == 0 {{ return 1 }}\n"
-                f"    return h2_{seed}(buf, n, pos + 1, end, rem - 1, depth - 1)\n"
+                f"    return {rec_name}(buf, n, pos + 1, end, rem - 1, depth - 1)\n"
                 f"}}"
             )
+            if rec_name != f"h2_{seed}":
+                helpers.append(
+                    f"fn h2_{seed}" + h2_head
+                    + f"    trace depends on buf, n, pos, end, rem, depth\n"
+                    f"{{\n"
+                    f"    let r: u8 := {rec_name}(buf, n, pos, end, rem, depth)\n"
+                    f"    return r\n"
+                    f"}}"
+                )
 
     use_stack_var = rng.choice([True, False])
     stk_kw = "stack(x86_64) var" if use_stack_var else "var"
@@ -1028,7 +1046,9 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
         """Generate `N_SEEDS` random multi-feature Ode programs, check Python-vs-Ode spec
         differential equality, and verify `shown` under BOTH `odeverify` and `verify2.py`
         on BOTH `x86_64` and `arm64`."""
-        for seed in range(N_SEEDS):
+        self.assertIn("stack 64 + 64 * rem", gen_compositional_program(13)[0])
+        self.assertIn("fn h2r_13(", gen_compositional_program(13)[0])
+        for seed in list(range(N_SEEDS)) + [s for s in ALWAYS_SEEDS if s >= N_SEEDS]:
             src, entry_fn, py_oracle, samples = gen_compositional_program(seed)
             # Oracle 2: Differential ground-truth spec check
             for samp in samples:
