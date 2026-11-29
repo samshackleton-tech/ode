@@ -1,0 +1,31 @@
+{
+  "id": "hl-default-v18",
+  "description": "Iteration 18 cold-room benchmark (4 models x 9 tasks x 2 targets = 72 cells) measuring post-v17 verifier/prover completeness and diagnostic fixes (`4288697`, `d1c5bc5`): chained tail-call spec-def opening in `Core.lean:heldForWith` (proved sound in `SoundSpec.lean`, mirrored in Rust `ode-verify2`), sub-slice `slen >= 0` advice in `Advice.lean:callNeeds`, post-`symKnow` `callQuiet` in `Core.lean:symNext` + plain tail-call `sym_know` in `ode-verify2`, fast bounded `prove.py:derive_divmod` for packed div/mod bitfields, and v17 diagnostic accuracy fixes (early return inside loop vs after loop, real High-Level `local_stack` on call-site refusals, shift-XOR `^` vs `|` vector rotate pinpoint, callee-saves-only `stack` budget advice, nested-call `__call_N` temporary advice, and tightened failure classification).",
+  "models": [
+    "moonshotai/kimi-k3.1-pro",
+    "meta/muse-spark-open",
+    "z-ai/glm-5.3-prime",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "tasks": [
+    "ct_base64_decode",
+    "der_valid",
+    "ipv4_valid",
+    "ebpf",
+    "chacha20_4way",
+    "sha256_4way",
+    "blake3_compress1",
+    "blake3_compress_4way",
+    "verifier_farkas_arena"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 7,
+  "opt_rounds": 0,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "max_usd": 35
+}
