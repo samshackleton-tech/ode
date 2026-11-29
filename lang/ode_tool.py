@@ -419,6 +419,14 @@ def _find_shift_xor_rotate_line(info, row):
     return None
 
 
+def _called(asm_s, tail=False):
+    """The function the instruction of a row calls (`call f`, `bl f`; with `tail`, `jmp f` and `b f` as well),
+    or None. A row for x86-64 writes the name as `CALL(f)`: the name a linker knows the function by."""
+    m = re.match(r"^(?:call|bl|jmp|b)\s+(?:CALL\()?([A-Za-z_]\w*)\)?$" if tail else r"^(?:call|bl)\s+(?:CALL\()?([A-Za-z_]\w*)\)?$",
+                 (asm_s or "").strip())
+    return m.group(1) if m else None
+
+
 def _trace_hint(reason, info, contract, row, contracts):
     """The hint for a refusal about the trace where a function called by another is part of it, or None.
 
@@ -429,17 +437,17 @@ def _trace_hint(reason, info, contract, row, contracts):
     listed = [str(x) for x in contract.get("trace") or ()]
     if "the called function's contract requires to stay out of the trace" in reason:
         # At a call: what is passed for an argument the callee's contract names does not stay out of the trace.
-        m = re.match(r"^(?:call|bl|jmp|b)\s+(?:CALL\()?([A-Za-z_]\w*)\)?$", (row or {}).get("asm", "").strip())
-        callee = (contracts or {}).get(m.group(1)) if m else None
+        name = _called((row or {}).get("asm"), tail=True)
+        callee = (contracts or {}).get(name) if name else None
         named = [str(x) for x in callee.get("trace") or ()] if isinstance(callee, dict) else []
         if not named:
             return None
         own = f"`trace depends on {', '.join(listed)}`" if listed else "no `trace depends on` clause"
         quoted = ", ".join(f"`{x}`" for x in named)
         return (
-            f"hint: `{m.group(1)}`'s contract says `trace depends on {', '.join(named)}`, so what is passed for "
+            f"hint: `{name}`'s contract says `trace depends on {', '.join(named)}`, so what is passed for "
             f"{quoted} shows in the trace; here it depends on values this function's contract ({own}) keeps out "
-            f"of it. Pass only what may show, or make `{m.group(1)}` free of jumps and indexes on {quoted} "
+            f"of it. Pass only what may show, or make `{name}` free of jumps and indexes on {quoted} "
             f"(`select` chooses without a jump) and take the name out of its `trace depends on`"
         )
     if contract.get("calling") is None or not ("a jump on a flag" in reason or "an address may depend" in reason):
@@ -879,11 +887,11 @@ def _obligation_site_notes(reason, target, info, row, arith):
             return notes
 
     # 4. Call-site obligation (`call`/`bl`)
-    m_call = re.match(r"^(?:call|bl)\s+([A-Za-z_]\w*)", asm_s)
-    if m_call and arith and arith.get("kind") == "entail":
+    called = _called(asm_s)
+    if called and arith and arith.get("kind") == "entail":
         fsz = _local_frame_bytes(info)
         notes.append(
-            f"  obligation site: call to `{m_call.group(1)}` (caller local frame: {fsz} B; check callee `requires` and remaining `stack` budget)"
+            f"  obligation site: call to `{called}` (caller local frame: {fsz} B; check callee `requires` and remaining `stack` budget)"
         )
         return notes
 

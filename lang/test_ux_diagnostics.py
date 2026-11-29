@@ -191,9 +191,24 @@ fn rec_sib(d: u64, k: u64) -> u64
     return r
 }
 """
-        diag_sc = _pack_expect_fail(src_stk_call, "rec_sib", "arm64")
-        self.assertIn("stack", diag_sc.lower())
-        self.assertIn("obligation site: call to `rec_sib`", diag_sc)
+        for arch in ("arm64", "x86_64"):
+            diag_sc = _pack_expect_fail(src_stk_call, "rec_sib", arch)
+            self.assertIn("stack", diag_sc.lower(), arch)
+            self.assertIn("obligation site: call to `rec_sib`", diag_sc, arch)       # the function's name on both targets
+            self.assertIn("stack budget exhausted", diag_sc, arch)
+        # an arithmetic fact that fails at an instruction that is no call: nothing is said of a call
+        src_add = """\
+fn add_two(a: u64, b: u64) -> u64
+    returns a + b
+    trace depends on a, b
+{
+    return a + b
+}
+"""
+        for arch in ("arm64", "x86_64"):
+            diag_add = _pack_expect_fail(src_add, "add_two", arch)
+            self.assertIn("need entail", diag_add, arch)
+            self.assertNotIn("obligation site: call to", diag_add, arch)
 
     def test_04_concrete_step_cap_is_inconclusive_never_false(self):
         # A valid terminating O(n^2) loop hitting a small max_steps cap MUST return `inconclusive`,
