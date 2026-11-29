@@ -464,14 +464,54 @@ def allocate_vars(self):
                 copied_callee_taken.add(cs)
                 self.callee_saved.append(cs)
             else:
-                cs = areg
-            if cs != areg:
-                used_regs.add(cs)
-                param_regs.add(cs)
-                self.copied_params.append((pname, areg, cs))
-                self.var_loc[pname] = ("reg", cs)
-                self.var_map.append((pname, f"param ({pty})", cs, f"copied from {areg}"))
-                continue
+                crossed_names = sorted({c.name for c in self.var_crossed_calls.get(pname, ())})
+                c_txt = f" ({', '.join(crossed_names)})" if crossed_names else ""
+                p_proof_vars = set(getattr(self, "proof_clause_vars", ()))
+                line_no = self.stmts[0].line if self.stmts else 1
+                cold_candidates = []
+                if pname not in p_proof_vars:
+                    cold_candidates.append(pname)
+                occ_lines = []
+                for p_occ, src_r, dst_r in self.copied_params:
+                    if p_occ in p_proof_vars:
+                        tag = " [in proof clause: MUST stay in reg]"
+                    else:
+                        tag = " [cold param: copy to stack var to free reg]"
+                        cold_candidates.append(p_occ)
+                    occ_lines.append(f"    {p_occ} = {dst_r} (from {src_r}){tag}")
+                lines = [
+                    f"{self.src}: line {line_no}: parameter `{pname}` (in `{areg}`) is live across call(s){c_txt} "
+                    f"in fn `{self.fn_name}` on {self.arch}, which clobber `{areg}`, and no free call-preserved register remains "
+                    f"(silent stack spilling is disabled)"
+                ]
+                if pname in p_proof_vars:
+                    lines.append(
+                        f"  proof-clause constraint: `{pname}` is named in `maintains`/`writes`/`decreases`/`join`, "
+                        f"so `{pname}` MUST stay in a register"
+                    )
+                if occ_lines:
+                    lines.append("  call-preserved registers already occupied by earlier call-live parameters:")
+                    lines.extend(occ_lines)
+                lines.append("  how to fix:")
+                if cold_candidates:
+                    ex_p = cold_candidates[0]
+                    lines.append(
+                        f"    - copy a cold parameter (not in proof clauses) into an explicit stack slot before the call: "
+                        f"`stack({self.arch}) var saved_{ex_p}: u64 := {ex_p}`"
+                    )
+                else:
+                    lines.append(
+                        f"    - copy a cold parameter into an explicit stack slot before the call: "
+                        f"`stack({self.arch}) var saved_{pname}: u64 := {pname}`"
+                    )
+                lines.append("    - or pass fewer parameters across the call / split into a smaller helper `fn`")
+                raise HLErr("\n".join(lines))
+            used_regs.add(cs)
+            param_regs.add(cs)
+            self.copied_params.append((pname, areg, cs))
+            self.var_loc[pname] = ("reg", cs)
+            self.var_map.append((pname, f"param ({pty})", cs, f"copied from {areg}"))
+            continue
         used_regs.add(areg)
         param_regs.add(areg)
         self.var_loc[pname] = ("reg", areg)

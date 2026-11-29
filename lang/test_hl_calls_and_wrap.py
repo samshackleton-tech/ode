@@ -374,6 +374,74 @@ fn check_all(
         with self.assertRaises(ode_audit.PackProofError):
             _pack(bad, "check_all", "x86_64", verifier="odeverify")
 
+    @unittest.skipUnless(HAVE_LEAN, "requires built proof-core odeverify")
+    def test_05_call_live_param_exhaustion_raises_hlerr(self):
+        """When a call-live parameter's entry register is clobbered by a crossed call and
+        no free call-preserved register remains, `hl_alloc.allocate_vars` must raise a
+        crisp `HLErr` recommending `stack(x86_64) var` instead of silently leaving the
+        parameter in its clobbered entry register."""
+        src_bad = """\
+def sum5(a, b, c, d, e) { (a + b + c + d + e) % 4294967296 }
+
+fn clob_callee(
+    x0: u8, x1: u8, x2: u8, x3: u8, x4: u8, x5: u8, x6: u8, x7: u8, x8: u8
+) -> u64
+    returns (x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8) % 4294967296
+    trace depends on x0, x1, x2, x3, x4, x5, x6, x7, x8
+{
+    let t0: u64 := x0 + x1
+    let t1: u64 := x2 + x3
+    let t2: u64 := x4 + x5
+    let t3: u64 := x6 + x7
+    return (t0 + t1 + t2 + t3 + x8) & 4294967295
+}
+
+fn wide_caller(
+    p0: u8, p1: u8, p2: u8, p3: u8, p4: u8, p5: u8, p6: u8, p7: u8, p8: u8
+) -> u64
+    returns (clob_callee_s(p8, p7, p6, p5, p4, p3, p2, p1, p0) + sum5(p1, p2, p3, p4, p5)) % 4294967296
+    trace depends on p0, p1, p2, p3, p4, p5, p6, p7, p8
+{
+    let r: u64 := clob_callee(p8, p7, p6, p5, p4, p3, p2, p1, p0)
+    return (r + p1 + p2 + p3 + p4 + p5) & 4294967295
+}
+
+def clob_callee_s(x0, x1, x2, x3, x4, x5, x6, x7, x8) {
+    (x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8) % 4294967296
+}
+
+fn entry_p5(x: u8) -> u64
+    returns (clob_callee_s(8, 7, 6, 5, 4, 3, 2, 1, x) + sum5(1, 2, 3, 4, 5)) % 4294967296
+    trace depends on x
+    stack 256
+{
+    return wide_caller(x, 1, 2, 3, 4, 5, 6, 7, 8)
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_p5_") as td:
+            sp = Path(td) / "p5.ode"
+            sp.write_text(src_bad, encoding="utf-8")
+            parsed = ode_unified.parse_unified(src_bad, str(sp), c_abi_fn="entry_p5", stores=STD_STORES)
+            with self.assertRaises(ode_unified.UnifiedErr) as cm:
+                ode_tool.compile_source(str(sp), target="x86_64", parsed=parsed)
+        msg = str(cm.exception)
+        self.assertIn("parameter `p", msg)
+        self.assertIn("stack(x86_64) var saved_p", msg)
+        self.assertIn("clob_callee", msg)
+
+        # Following the diagnostic's recommendation (`stack(x86_64) var`) must verify on both arches!
+        src_fixed = src_bad.replace(
+            "    let r: u64 := clob_callee(p8, p7, p6, p5, p4, p3, p2, p1, p0)\n"
+            "    return (r + p1 + p2 + p3 + p4 + p5) & 4294967295",
+            "    stack(x86_64) var saved_p4: u64 := p4\n"
+            "    stack(x86_64) var saved_p5: u64 := p5\n"
+            "    let r: u64 := clob_callee(p8, p7, p6, p5, p4, p3, p2, p1, p0)\n"
+            "    return (r + p1 + p2 + p3 + saved_p4 + saved_p5) & 4294967295",
+        )
+        for arch in ("x86_64", "arm64"):
+            res = _pack(src_fixed, "entry_p5", arch)
+            self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
+
 
 if __name__ == "__main__":
     unittest.main()
