@@ -2454,7 +2454,7 @@ theorem symCallL'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     left; omega
   refine ⟨h8, hwr, hpre, hread, hwrite, ?_⟩
   intro s2 post hdata2
-  obtain ⟨prip, prsp, psaved, pmem, pret, psmall, pens, pvec⟩ := post
+  obtain ⟨prip, prsp, psaved, pmem, pret, psmall, pens, pvec, _⟩ := post
   have hvec2 : ∀ r ∈ c.keepsVec, s2.vec r = st.vec r := fun r hr =>
     (pvec r hr).trans (congrFun (afterCall_vec p q i st) r)
   have pensW := (pens (fun _ _ _ _ _ m => by rw [hva] at m; cases m)).2

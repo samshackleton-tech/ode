@@ -207,6 +207,48 @@ def _dedent_body(body_text, body_start_line):
     return dedented, start_line
 
 
+_CONTRACT_CLAUSE_RE = re.compile(
+    r"^\s*(?:requires|ensures|writes|returns|stack|trace|result|calls|needs|decreases|calling)\b"
+)
+
+
+def _attach_returns_below(clauses_text, bound):
+    """Attach `below <bound>` to the `returns` clause (tightening any existing `below K` to `min(K, bound)`)."""
+    lines = clauses_text.splitlines()
+    start = None
+    for i, raw in enumerate(lines):
+        if re.match(r"^\s*returns\b", _strip_line_comment(raw)):
+            start = i
+            break
+    if start is None:
+        return clauses_text
+    depth = 0
+    end = start
+    for j in range(start, len(lines)):
+        code = _strip_line_comment(lines[j])
+        if j > start and depth == 0 and _CONTRACT_CLAUSE_RE.match(code):
+            break
+        for ch in code:
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth = max(0, depth - 1)
+        if code.strip():
+            end = j
+    raw_end = lines[end]
+    code_end = _strip_line_comment(raw_end)
+    comment_tail = raw_end[len(code_end):]
+    stripped = code_end.rstrip()
+    m_ex = re.search(r"\bbelow\s+(\d+)\s*$", stripped)
+    if m_ex:
+        tight = min(int(m_ex.group(1)), bound)
+        stripped = stripped[:m_ex.start(1)] + str(tight)
+    else:
+        stripped = f"{stripped} below {bound}"
+    lines[end] = stripped + comment_tail
+    return "\n".join(lines)
+
+
 def _expand_comma_requires(clauses_text):
     """Allow comma-separated `requires a <= b, b <= c` (splitting only at top-level commas, never inside `(...)`)."""
     out = []
@@ -1024,11 +1066,23 @@ def _parse_single_unified(text, src="<ode>"):
                 bclose = _find_matching_brace(text, bopen, src)
                 body_start_line = text.count("\n", 0, bopen + 1) + 1
                 body_text = text[bopen + 1:bclose]
-            clauses_raw = re.sub(r"^->\s*(?:u64|u8|number|void)\b\s*", "", clauses_raw)
+            fn_ret_ty = None
+            m_frt = re.match(r"^->\s*(u64|u32|u8|number|void)\b\s*", clauses_raw)
+            if m_frt:
+                fn_ret_ty = m_frt.group(1)
+                clauses_raw = clauses_raw[m_frt.end():]
             clauses_text = _expand_comma_requires(clauses_raw)
             # Crisp compile-time diagnostic for unsupported boolean `ensures` clauses
             # (which otherwise become `conditions` and fail late with `statement: ... has conditions`).
             has_returns = bool(re.search(r"(?m)^\s*returns\b", clauses_text))
+            if fn_ret_ty in ("u8", "u32"):
+                if not has_returns:
+                    raise UnifiedErr(
+                        f"{src}: line {line_no}: `fn {fname}` declares `-> {fn_ret_ty}` without a `returns` clause "
+                        f"(add `returns <spec_expr>`)"
+                    )
+                rb_lim = 256 if fn_ret_ty == "u8" else (1 << 32)
+                clauses_text = _attach_returns_below(clauses_text, rb_lim)
             parsed_fn_params = ode_hl.parse_param_list(raw_params_text)
             pnames_set = {nm for nm, _ in parsed_fn_params}
             # Validate that every named buffer length `buf: n bytes` also declares `n` as a numeric parameter.
@@ -1063,7 +1117,7 @@ def _parse_single_unified(text, src="<ode>"):
                         raise UnifiedErr(
                             f"{src}: line {line_no}: `fn {fname}`: unsupported boolean `ensures` clause `{cs}`; "
                             f"use `ensures <buf> = <expr>` (single `=`) for output buffers and `returns <expr>` "
-                            f"for the return value (helper postconditions must be exact `returns <spec_expr>` equations)"
+                            f"(or `-> u32` / `-> u8` / `returns <expr> below N` for bounded scalar returns)"
                         )
             if u8_reqs:
                 clauses_text = ("\n".join(u8_reqs) + ("\n" + clauses_text if clauses_text else "")).strip()

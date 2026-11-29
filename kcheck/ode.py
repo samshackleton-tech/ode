@@ -240,7 +240,7 @@ class Parser:
         self.take("("); args = []
         while not self.maybe(")"):
             arg = self.take(kind="name"); self.take(":"); args.append((arg, self.kind())); self.maybe(",")
-        c = dict(args=args, asks=[], given=[], leaves=[], spoils=[], returns=None, stack=None, calls=[], needs=[], decreases=None, aligns=[], disjoint=[], trace=[], trace_exprs=[], result_dep=None, conditions=[], calling=None)
+        c = dict(args=args, asks=[], given=[], leaves=[], spoils=[], returns=None, ret_below=None, stack=None, calls=[], needs=[], decreases=None, aligns=[], disjoint=[], trace=[], trace_exprs=[], result_dep=None, conditions=[], calling=None)
         self.take("{")
         def once(what, key):
             # said twice, the second would silently be the one meant
@@ -310,7 +310,15 @@ class Parser:
                     self.take("in"); a = self.expr(); self.take(".."); each = (a, self.expr())
                 cond = self.expr() if self.maybe("if") else None
                 c["leaves"].append(dict(name=name, index=index, expr=e, each=each, part=part, cond=cond))
-            elif clause == "returns": once("returns", "returns"); c["returns"] = self.expr()
+            elif clause == "returns":
+                once("returns", "returns"); c["returns"] = self.expr()
+                if self.t[self.i][0] == "name" and self.t[self.i][1] == "below":
+                    self.take()
+                    rb = self.take(kind="num")
+                    if rb < 1 or rb > (1 << 64):
+                        raise Err(f"line {self.t[self.i - 1][2]}: `returns ... below {rb}` must be between 1 and 2^64")
+                    if rb < (1 << 64):
+                        c["ret_below"] = rb
             elif clause == "writes": c["spoils"].append(self.take(kind="name"))         # written, and nothing said of what
             elif clause == "trace":
                 # trace depends on EXPR, ...: which instructions run and which addresses are touched may depend on those arguments or computed values

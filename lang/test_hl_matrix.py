@@ -2827,7 +2827,8 @@ fn f_add_ovf(a: number, b: number) -> u64
            registers and dual-verifies `shown` on BOTH `x86_64` & `arm64`.
         2. Pre-loop `stack var` overwritten inside a `while`/`for` loop without `unroll` caught at compile time.
         3. `for` loop without `unroll` inside a `counter`-param function caught at compile time.
-        4. Runtime scalar `&` caught at compile time (while `255 & x` constant-LHS works cleanly).
+        4. Path-constant scalar `&` (`select` 0/1 flags, branch-constant masks, and constant-LHS `255 & x`)
+           compiles and dual-verifies `shown` on BOTH `x86_64` and `arm64`.
         5. Real `fn` call inside `select(...)` / short-circuit `&&` rejected cleanly at compile time.
         6. Raw `for x86_64` / `for arm64` assembly missing trailing `ret` or tail jump caught at compile time.
         """
@@ -2920,38 +2921,34 @@ fn bad_ctr_for(t: counter) -> u64
         self.assertIn("counter", str(cm_cf.exception))
         self.assertIn("unroll", str(cm_cf.exception))
 
-        # 4. Runtime scalar `&` caught at compile time; constant-LHS `255 & x` verifies cleanly.
-        src_rt_and = """\
-fn bad_rt_and(a: u64, b: u64) -> u64
-    returns a
-    trace depends on a, b
-{
-    return a & b
+        # 4. Path-constant scalar `&` (`select` 0/1 flags, branch-constant masks, and `255 & x`) dual-verifies.
+        src_path_and = """\
+def mask_ok(a, k) {
+    if k == 1 then (if (a % 2) == 0 then 1 else 0)
+    else (if (a % 4) == 0 then 1 else 0)
 }
-"""
-        p_ra = ode_unified.parse_unified(src_rt_and, src="<rt_and>")
-        with self.assertRaises(ode_unified.UnifiedErr) as cm_ra:
-            ode_unified._select_impl(p_ra["fns"][0], "x86_64", "<rt_and>")
-        self.assertIn("constant bitmask", str(cm_ra.exception))
-
-        src_lhs_and = """\
-fn ok_lhs_and(a: u64) -> u64
-    requires a <= 1000
-    returns a % 256
-    trace depends on a
+fn ok_path_and(a: u64, k: u64) -> u64
+    requires a <= 1000, 1 <= k, k <= 2
+    returns mask_ok(a, k)
+    trace depends on a, k
 {
-    return 255 & a
+    let low := 255 & a
+    let m := select(k == 1, 1, 3)
+    let ok0 := select((low & m) == 0, 1, 0)
+    var valid: u64 := 1
+    valid := valid & ok0
+    return valid
 }
 """
         for arch in ("x86_64", "arm64"):
             with tempfile.TemporaryDirectory() as td:
-                sp = Path(td) / "lhs_and.ode"
-                sp.write_text(src_lhs_and, encoding="utf-8")
+                sp = Path(td) / "path_and.ode"
+                sp.write_text(src_path_and, encoding="utf-8")
                 res = ode_audit.pack_verified(
                     str(sp), None, str(Path(td) / "o.o"), str(Path(td) / "o.proof"),
-                    fn_name="ok_lhs_and", target=arch, c_abi=True, verifier="both",
+                    fn_name="ok_path_and", target=arch, c_abi=True, verifier="both",
                 )
-                self.assertEqual(res["verdict"], "shown", f"lhs_and/{arch}: {res}")
+                self.assertEqual(res["verdict"], "shown", f"path_and/{arch}: {res}")
 
         # 5. Real `fn` call inside `select(...)` rejected cleanly at compile time.
         src_sel_call = """\
@@ -2986,6 +2983,150 @@ for x86_64 {
         with self.assertRaises(ode_unified.UnifiedErr) as cm_nr:
             ode_unified.parse_unified(src_no_ret, src="<no_ret>")
         self.assertIn("ret", str(cm_nr.exception).lower())
+
+    def test_25_bounded_scalar_returns_u32_u8_below(self):
+        """End-to-end verification, soundness refusal, tail-call propagation, and `.ocl` contract ID
+        tests for bounded scalar return types (`-> u32`, `-> u8`, `returns E below N`)."""
+        # 1. Exact `+` (no `+%`) on two `-> u32` helper calls dual-verifies on both arches!
+        src_u32 = """\
+def scale_u32(v, w) {
+    if w == 1 then v
+    else if w == 2 then (v + v) % 4294967296
+    else (v + v + v) % 4294967296
+}
+
+fn scale_lane(v: u64, w: u64) -> u32
+    requires 1 <= w, w <= 3, v <= 4294967295
+    returns scale_u32(v, w)
+    trace depends on v, w
+{
+    if w == 1 { return v }
+    else if w == 2 { return (v + v) & 4294967295 }
+    else { return (v + v + v) & 4294967295 }
+}
+
+fn combine_exact(av: u64, wa: u64, bv: u64, wb: u64) -> u32
+    requires 1 <= wa, wa <= 3, 1 <= wb, wb <= 3
+    requires av <= 4294967295, bv <= 4294967295
+    returns (scale_u32(av, wa) + scale_u32(bv, wb)) % 4294967296
+    trace depends on av, wa, bv, wb
+{
+    // Exact `+` (NOT `+%`): proves `< 2^64` purely because `scale_lane -> u32` gives `< 2^32`!
+    return (scale_lane(av, wa) + scale_lane(bv, wb)) & 4294967295
+}
+
+fn tail_wrap_u32(v: u64, w: u64) -> u32
+    requires 1 <= w, w <= 3, v <= 4294967295
+    returns scale_u32(v, w)
+    trace depends on v, w
+{
+    return scale_lane(v, w)
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            for fn_nm in ("combine_exact", "tail_wrap_u32"):
+                with tempfile.TemporaryDirectory(prefix=f"ode_retb_{fn_nm}_") as td:
+                    sp = Path(td) / "retb.ode"
+                    sp.write_text(src_u32, encoding="utf-8")
+                    res = ode_audit.pack_verified(
+                        str(sp), None, str(Path(td) / "o.o"), str(Path(td) / "o.proof"),
+                        fn_name=fn_nm, target=arch, c_abi=True, verifier="both",
+                    )
+                    self.assertEqual(res["verdict"], "shown", f"{fn_nm}/{arch}: {res}")
+                    self.assertIn("below 4294967296", res["canonical_ocl"])
+
+        # 2. `-> u8` and explicit `returns E below 64` (tighter bound) dual-verify on both arches.
+        src_u8 = """\
+def sextet(c) {
+    if 65 <= c && c <= 90 then c - 65 else 0
+}
+fn h_sextet(c: u8) -> u8
+    returns sextet(c) below 64
+    trace depends on
+{
+    return select(65 <= c && c <= 90, c - 65, 0)
+}
+fn pack_two(c0: u8, c1: u8) -> u8
+    returns sextet(c0) * 4 + sextet(c1) / 16
+    trace depends on
+{
+    return h_sextet(c0) * 4 + (h_sextet(c1) >> 4)
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory(prefix="ode_retb_u8_") as td:
+                sp = Path(td) / "u8.ode"
+                sp.write_text(src_u8, encoding="utf-8")
+                res = ode_audit.pack_verified(
+                    str(sp), None, str(Path(td) / "o.o"), str(Path(td) / "o.proof"),
+                    fn_name="pack_two", target=arch, c_abi=True, verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"pack_two/{arch}: {res}")
+                self.assertIn("below 256", res["canonical_ocl"])
+
+        # 3. Negative soundness: callee violating `-> u8` (returns up to 300) MUST be refused.
+        import ode_tool
+        src_bad_u8 = """\
+fn bad_u8(x: u64) -> u8
+    requires x <= 300
+    returns x
+    trace depends on x
+{
+    return x
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_bad_u8_") as td:
+            sp = Path(td) / "bad_u8.ode"
+            sp.write_text(src_bad_u8, encoding="utf-8")
+            chk = ode_tool.run_check(str(sp), target="x86_64")
+            self.assertNotEqual(chk["verdict"], "shown", "callee exceeding `-> u8` must be refused!")
+
+        # 4. Negative soundness: `-> u8` tail-calling `-> u32` MUST be refused.
+        src_bad_tail = """\
+fn h32(x: u64) -> u32
+    requires x <= 1000
+    returns x
+    trace depends on x
+{
+    return x
+}
+fn bad_tail_u8(x: u64) -> u8
+    requires x <= 1000
+    returns x
+    trace depends on x
+{
+    return h32(x)
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_bad_tail_") as td:
+            sp = Path(td) / "bad_tail.ode"
+            sp.write_text(src_bad_tail, encoding="utf-8")
+            chk = ode_tool.run_check(str(sp), target="arm64")
+            self.assertNotEqual(chk["verdict"], "shown", "`-> u8` tail-calling `-> u32` must be refused!")
+
+        # 5. Canonical `.ocl` identity distinguishes `-> u64` vs `-> u32` vs `-> u8`.
+        import ode_canon
+        cids = {}
+        for rt in ("u64", "u32", "u8"):
+            s = f"fn id_{rt}(x: u64) -> {rt}\n    requires x <= 10\n    returns x\n    trace depends on x\n    stack 0\n{{\n    return x\n}}\n"
+            p = ode_unified.parse_unified(s, src=f"<{rt}>")
+            sp_txt, _ = ode_unified.extract_spec(p, target_key="x86_64", src=f"<{rt}>")
+            cids[rt] = ode_canon.canonicalize(sp_txt, f"id_{rt}")["contract_id"]
+        self.assertEqual(len(set(cids.values())), 3, f"distinct return bounds must yield distinct contract IDs: {cids}")
+
+        # 6. Compile-time guard: `-> u32` without `returns` clause fails cleanly.
+        src_no_ret_u32 = """\
+fn bad_norets(out: 16 bytes, inp: 16 bytes) -> u32
+    requires disjoint(out, inp, 1)
+    ensures out = inp
+    trace depends on nothing
+{
+    out.u32x4(0) := inp.u32x4(0)
+}
+"""
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_nru:
+            ode_unified.parse_unified(src_no_ret_u32, src="<nru>")
+        self.assertIn("without a `returns` clause", str(cm_nru.exception))
 
 
 if __name__ == "__main__":

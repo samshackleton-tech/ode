@@ -820,14 +820,8 @@ class HLLower:
                 return
             if e.op in ("&", "|"):
                 lhs_e, rhs_e = e.left, e.right
-                if e.op == "&":
-                    if isinstance(lhs_e, Num) and not isinstance(rhs_e, Num):
-                        lhs_e, rhs_e = rhs_e, lhs_e
-                    if not isinstance(rhs_e, Num):
-                        raise HLErr(
-                            f"{self.src}: line {e.line}: scalar `&` requires a compile-time constant bitmask "
-                            f"(for 0/1 flags use `select(b == 0, 0, a)`; for bitwise `&` on two runtime values use `u32x4`)"
-                        )
+                if e.op == "&" and isinstance(lhs_e, Num) and not isinstance(rhs_e, Num):
+                    lhs_e, rhs_e = rhs_e, lhs_e
 
                 def emit_bitop(lreg):
                     with self._protect(lreg, why=f"left side `{_expr_brief(lhs_e)}` of `{e.op}`"):

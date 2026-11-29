@@ -630,6 +630,7 @@ def parse_statement(path):
                     "disjoint": [],
                     "linpre": [],
                     "returns": None,
+                    "ret_below": None,
                     "result": None,
                     "ensures": [],
                     "ensuresw": [],
@@ -711,6 +712,11 @@ def parse_statement(path):
                 cur["requires"].append(parse_sexpr(line[len("requires "):]))
             elif kw == "below":
                 cur["below"].append((parts[1], int(parts[2])))
+            elif kw == "retbelow":
+                rb = int(parts[1])
+                if rb <= 0:
+                    raise Refuse(f"malformed retbelow line in verify2: {line}")
+                cur["ret_below"] = rb
             elif kw == "mbelow":
                 cur["mbounds"].append((parts[1], int(parts[2]), int(parts[3])))
             elif kw == "lanes":
@@ -4423,6 +4429,8 @@ class Verifier:
                         st["marks"][r] = True
                 st["flags"] = {"zf": None, "cf": None}
                 st["flag_marks"] = {"zf": True, "cf": True}
+                if c["ret_below"] is not None:
+                    st["facts"].append(r_sub(r_const(c["ret_below"] - 1), st["regs"][c_ret_reg]))
                 if c["returns"] is not None:
                     ret_val = self.eval_sexpr(c["returns"], cenv, st, strm)
                     rv = st["regs"][c_ret_reg]
@@ -5430,19 +5438,27 @@ class Verifier:
                                     self.entail(st["facts"], r_sub(r_const(bnd - 1), cenv[anm]), stream)
                             for req in c["requires"]:
                                 self.check_fact(req, cenv, st, stream)
-                            if fn["returns"] is not None:
-                                if c["returns"] is None:
-                                    raise Refuse(f"tail callee `{tval}` has no returns clause")
-                                got_val = self.eval_sexpr(c["returns"], cenv, st, stream)
+                            if fn["returns"] is not None or fn["ret_below"] is not None:
                                 rv = r_var(st["nvars"])
                                 st["nvars"] += 1
-                                if isinstance(got_val, tuple) and len(got_val) == 3 and got_val[0] == "call":
-                                    st["eqs"].insert(0, (got_val, rv))
-                                else:
-                                    st["facts"].append(r_sub(rv, got_val))
-                                    st["facts"].append(r_sub(got_val, rv))
-                                want = self.eval_sexpr(fn["returns"], env, st, stream)
-                                self.expand_eq(rv, want, env, st, stream)
+                                st["facts"].append(rv)
+                                st["facts"].append(r_sub(r_const(M64), rv))
+                                if c["ret_below"] is not None:
+                                    st["facts"].append(r_sub(r_const(c["ret_below"] - 1), rv))
+                                if c["returns"] is not None:
+                                    got_val = self.eval_sexpr(c["returns"], cenv, st, stream)
+                                    if isinstance(got_val, tuple) and len(got_val) == 3 and got_val[0] == "call":
+                                        st["eqs"].insert(0, (got_val, rv))
+                                    else:
+                                        st["facts"].append(r_sub(rv, got_val))
+                                        st["facts"].append(r_sub(got_val, rv))
+                                elif fn["returns"] is not None:
+                                    raise Refuse(f"tail callee `{tval}` has no returns clause")
+                                if fn["ret_below"] is not None:
+                                    self.entail(st["facts"], r_sub(r_const(fn["ret_below"] - 1), rv), stream)
+                                if fn["returns"] is not None:
+                                    want = self.eval_sexpr(fn["returns"], env, st, stream)
+                                    self.expand_eq(want, rv, env, st, stream)
                             return
                         target = int(tval, 0) if isinstance(tval, str) else tval
                         if cond is None:
@@ -5574,6 +5590,8 @@ class Verifier:
                                         raise Refuse("ensures names a different out buffer than loop place")
                                 else:
                                     raise Refuse(f"unsupported non-range ensures in verify2: {val_e}")
+                            if fn["ret_below"] is not None:
+                                self.entail(st_r["facts"], r_sub(r_const(fn["ret_below"] - 1), st_r["regs"][ret_reg]), stream)
                             if fn["returns"] is not None:
                                 want = self.eval_sexpr(fn["returns"], env, st_r, stream)
                                 self.expand_eq(want, st_r["regs"][ret_reg], env, st_r, stream)

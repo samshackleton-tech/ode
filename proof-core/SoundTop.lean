@@ -433,8 +433,9 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
       rw [hsym]
       simp only [semv, hrax, hrax']
   obtain ⟨ρE, cE, hens⟩ := symEnsures_sound E en H wf henvB henv hmem
+  obtain ⟨_, rB, hrb, h⟩ := V.bind_ok h
   have habove := E.above
-  refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, ?_, ?_, (fun hpv => ⟨hens, hensW hpv⟩), fun r hr => by rw [hvec]; exact H.vecIntact r (hkv' r hr)⟩
+  refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, ?_, ?_, (fun hpv => ⟨hens, hensW hpv⟩), fun r hr => by rw [hvec]; exact H.vecIntact r (hkv' r hr), ?_⟩
   · intro r hr
     obtain ⟨lt, ne, _⟩ := keeps_spec hr
     rw [hreg r ne]
@@ -477,6 +478,13 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
     by_cases hr : r = RSP
     · subst hr; rw [hsp1, hrsp]; exact habove
     · rw [hreg r hr]; exact H.small r
+  · intro n hn
+    simp only [symRetBelow, hn] at hrb
+    have hgb := entail_sound hrb ρE cE.holds.facts
+    have hreg_r := cE.holds.reg ctx.contract.retReg lt0
+    simp only [ev_sub, ev_const] at hgb
+    rw [hrax']
+    omega
 
 private theorem symReturnSplit_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (fuel : Nat)
     {s : Sym} {items : Items} {r : Unit × Items} {ρ : Nat → Int} {st : State}

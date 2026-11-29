@@ -3714,9 +3714,15 @@ def keptRegRefusal (c : Contract) (s : Sym) : String :=
     s!"at the return a register a callee keeps ({nm}) does not hold what it held at entry"
   | none => "at the return a register a callee keeps does not hold what it held at entry"
 
+def symRetBelow (ctx : Ctx) (s : Sym) : V Unit :=
+  match ctx.contract.retBelow with
+  | none => pure ()
+  | some n => entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) (s.reg ctx.contract.retReg))
+
 def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
   each (symEnsureKnown ctx s) ctx.contract.ensuresW
   let s ← fold (symEnsure ctx (symEnvAfter ctx.contract s)) s ctx.contract.ensures
+  symRetBelow ctx s
   match ctx.contract.returns with
   | none => pure ()
   | some e => do
@@ -4345,6 +4351,11 @@ def stackFitsMAt (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) :
 def stackFitsM (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : V Unit :=
   stackFitsMAt ctx s sp c.slot c
 
+def retBoundFacts (c : Contract) (v : Nat) : List Row :=
+  match c.retBelow with
+  | none => []
+  | some n => [Lin.sub (Lin.const ((n : Int) - 1)) (Lin.var v)]
+
 def symCallPlain (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   match s.sp with
   | none => refuse "at a call the stack pointer is not known"
@@ -4359,11 +4370,12 @@ def symCallPlain (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
           match c.regOf xb.1 with
           | some rb => entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
           | none => pure ()) c.bounds
+        let rv := s.nvars + c.retReg
+        let s1 := { s.afterCall c sp with facts := retBoundFacts c rv ++ (s.afterCall c sp).facts }
         match c.returns with
-        | none => pure (s.afterCall c sp)
+        | none => pure s1
         | some e => do
-          let (res, s2) ← seval ctx env (s.afterCall c sp) e
-          let rv := s.nvars + c.retReg
+          let (res, s2) ← seval ctx env s1 e
           match res with
           | .val (.lin v) => pure { s2 with facts := [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v] ++ s2.facts }
           | .tail call => pure { s2 with spec := .value call (Lin.var rv) :: s2.spec }

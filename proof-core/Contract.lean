@@ -321,6 +321,7 @@ def StackBits.units (sb : StackBits) (v : Nat) : Nat :=
 structure Contract where
   args : List (String × Kind)
   returns : Option SExpr
+  retBelow : Option Nat := none           -- optional strict upper bound `s'.reg c.retReg < n` on returned value (`-> u32`/`-> u8`/`returns E below N`)
   stack : Nat
   stackBits : Option StackBits := none    -- optional logarithmic stack budget term `step * bits((arg - sub) / div)`
   decreases : Option String := none       -- argument that strictly decreases on every direct recursive self-call
@@ -743,7 +744,8 @@ def Contract.post (c : Contract) (defs : List Def) (s s' : State) : Prop :=
   (∀ e, c.returns = some e → Value defs (c.env s) e (.int (s'.reg c.retReg))) ∧
   (∀ r, s'.reg r < M64) ∧
   (c.preVals defs s → (∀ e ∈ c.ensures, e.holds c defs s s') ∧ ∀ e ∈ c.ensuresW, e.holds c defs s s') ∧
-  (∀ r ∈ c.keepsVec, s'.vec r = s.vec r)
+  (∀ r ∈ c.keepsVec, s'.vec r = s.vec r) ∧
+  (∀ n, c.retBelow = some n → s'.reg c.retReg < n)
 
 /-- The registers of the arguments that hold nothing hidden: each argument's register, but for a number the
 contract says is hidden. (An address is never hidden: the function reads or writes there, so it shows.) -/

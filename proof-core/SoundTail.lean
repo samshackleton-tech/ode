@@ -335,7 +335,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       (∀ r, r < ctx.nreg → c.scratch.contains r = false → s2p.reg r = st.reg r) ∧
       (∀ r ∈ c.keepsVec, s2p.vec r = st.vec r) := by
     intro s2 post
-    obtain ⟨_, prsp, psaved, _, _, psmall, _, pvec⟩ := post
+    obtain ⟨_, prsp, psaved, _, _, psmall, _, pvec, _⟩ := post
     refine ⟨fun r => ?_, fun r hr hc => ?_, fun r hr => pvec r hr⟩
     · show (if r = RSP then s0.reg RSP % M64 else s2.reg r) < M64
       split
@@ -425,21 +425,43 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       obtain ⟨psmall, hkeep, hvec2⟩ := mkPre s2 post
       have pmem := post.2.2.2.1
       have pret := post.2.2.2.2.1
+      have pretb := post.2.2.2.2.2.2.2.2
       have hmem2 : ∀ a, a + c.stackAt st < st.reg RSP ∨ st.reg RSP ≤ a → s2p.mem a = st.mem a := fun a ha =>
         pmem a (by rw [inFrame_afterTail]; simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega) (hno _ a)
       have Hafter := afterCall_holds c (c.stackAt st) hregs H wf hrsp (by omega) (by omega) hstack hkeep psmall hmem2 (fun x r n m => (E.outAt m).2) hdata2 hvec2
       have wafter := afterCall_wf wf c hregs 0
+      have pos0 : c.retReg < c.regs := (retReg_spec c).1
+      have hret_ne0 : c.retReg ≠ RSP := (retReg_spec c).2.1
+      have hs2p_ret0 : s2p.reg c.retReg = s2.reg c.retReg := by simp [s2p, setReg, hret_ne0]
+      have Hafter1 : Holds ctx s0 (afterRho c.regs s.nvars ρ s2p)
+          { s.afterCall c 0 with facts := retBoundFacts c (s.nvars + c.retReg) ++ (s.afterCall c 0).facts } s2p := by
+        cases hrb : c.retBelow with
+        | none => simpa [retBoundFacts, hrb] using Hafter
+        | some n =>
+          have hlt := pretb n hrb
+          have hnew0 : ev (afterRho c.regs s.nvars ρ s2p) (Lin.var (s.nvars + c.retReg)) = s2.reg c.retReg := by
+            rw [ev_var, afterRho_new c.regs s.nvars ρ s2p pos0, hs2p_ret0]
+          simpa [retBoundFacts, hrb] using Hafter.more [Lin.sub (Lin.const ((n : Int) - 1)) (Lin.var (s.nvars + c.retReg))] (by
+            intro r hr; simp only [List.mem_singleton] at hr; subst hr
+            rw [holds_iff, ev_sub, ev_const, hnew0]; omega)
+      have wafter1 : WF ctx { s.afterCall c 0 with facts := retBoundFacts c (s.nvars + c.retReg) ++ (s.afterCall c 0).facts } := by
+        cases hrb : c.retBelow with
+        | none => simpa [retBoundFacts, hrb] using wafter
+        | some n =>
+          simpa [retBoundFacts, hrb] using wafter.more [Lin.sub (Lin.const ((n : Int) - 1)) (Lin.var (s.nvars + c.retReg))] (by
+            intro r hr; simp only [List.mem_singleton] at hr; subst hr
+            exact bounded_sub (bounded_const _ _) (bounded_var (show s.nvars + c.retReg < s.nvars + c.regs by omega)))
       have ag := afterRho_agree c.regs s.nvars ρ s2p
       cases hret' : c.returns with
       | none =>
         simp only [hret'] at h
         cases V.pure_ok h
-        exact ⟨_, ag, Nat.le_add_right _ _, Hafter, wafter⟩
+        exact ⟨_, ag, Nat.le_add_right _ _, Hafter1, wafter1⟩
       | some e =>
         simp only [hret'] at h
         obtain ⟨⟨res, s3⟩, r1, e1, h⟩ := V.bind_ok h
         have envb : EnvB s.nvars env := calleeEnv_bounded wf (fun r m => T.arg_lt m) c.args c.argRegs (fun r m => m) henv
-        obtain ⟨ρ3, c3, sem, bd⟩ := seval_sound E env e e1 Hafter wafter (envb.mono (Nat.le_add_right _ _))
+        obtain ⟨ρ3, c3, sem, bd⟩ := seval_sound E env e e1 Hafter1 wafter1 (envb.mono (Nat.le_add_right _ _))
         have ag3 : Agree s.nvars ρ ρ3 := Agree.trans (Nat.le_add_right _ _) ag c3.agree
         have henv3 : semEnv ctx s0 ρ3 env = c.env (afterTail q st) := by
           rw [← semEnv_agree envb ag3]

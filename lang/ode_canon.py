@@ -631,13 +631,14 @@ class _Canon:
         # 4. returns
         if c["returns"] is not None:
             r = c["returns"]
+            rb_sfx = f" below {c['ret_below']}" if c.get("ret_below") is not None else ""
             if r[0] == "name" and r[1] not in env and r[1] not in self.sp.consts and r[1] not in BUILTINS:
                 # Abstract named return value (`returns r` with `ensures` / `result depends on`)
                 env[r[1]] = "r"
                 self.glossary["r"] = r[1]
-                clauses.append("returns r")
+                clauses.append("returns r" + rb_sfx)
             else:
-                clauses.append("returns " + _fmt_expr(self.rw_expr(r, env, vcount, arg_layouts)))
+                clauses.append("returns " + _fmt_expr(self.rw_expr(r, env, vcount, arg_layouts)) + rb_sfx)
 
         # 5. ensures (leaves + conditions)
         ens_lines = []

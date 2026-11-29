@@ -190,7 +190,7 @@ def gen_expr(rng, vars_list, depth, buf_name=None, buf_len=16, allow_select=True
         if op in ("<<", ">>"):
             lhs = ("bin", "&", lhs, ("num", 65535))
             return ("bin", op, lhs, ("num", rng.choice([1, 2, 3, 4, 8])))
-        if op == "&":
+        if op == "&" and rng.random() < 0.5:
             return ("bin", "&", lhs, ("num", rng.choice([1, 3, 7, 15, 63, 255, 65535])))
         rhs = gen_expr(rng, vars_list, depth - 1, buf_name, buf_len, allow_select=False)
         return ("bin", op, lhs, rhs)

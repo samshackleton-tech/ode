@@ -550,6 +550,38 @@ fn fuzz_wloop_{seed}(out: 32 bytes, src: n bytes, n: number) -> u64
             for arch in ("x86_64", "arm64"):
                 _pack_both(src_wloop, f"fuzz_wloop_{seed}", arch, prefix=f"f9w_s{seed}")
 
+    def test_10_bounded_returns_dual_verify_fuzz(self):
+        """Randomized `-> u32`, `-> u8`, and `returns E below K` helpers combined with exact `+`
+        (no `+%`) and tail calls, dual-verified by `odeverify` and `verify2.py` on both arches."""
+        for seed in range(N_SEEDS):
+            rng = random.Random(10000 + seed)
+            mask = rng.choice([15, 31, 63, 127])
+            lim = mask + 1
+            c_add = rng.randint(1, 9)
+            src = f"""\
+def mix_b_{seed}(x, y) {{
+    if x < 100 then (x + y + {c_add}) % {lim}
+    else (y + {c_add}) % {lim}
+}}
+fn h_b_{seed}(x: u64, y: u64) -> u8
+    requires x <= 1000, y <= 1000
+    returns mix_b_{seed}(x, y) below {lim}
+    trace depends on x, y
+{{
+    if x < 100 {{ return (x + y + {c_add}) & {mask} }}
+    else {{ return (y + {c_add}) & {mask} }}
+}}
+fn fuzz_bret_{seed}(a: u64, b: u64, c: u64, d: u64) -> u32
+    requires a <= 1000, b <= 1000, c <= 1000, d <= 1000
+    returns mix_b_{seed}(a, b) * 4 + mix_b_{seed}(c, d)
+    trace depends on a, b, c, d
+{{
+    return h_b_{seed}(a, b) * 4 + h_b_{seed}(c, d)
+}}
+"""
+            for arch in ("x86_64", "arm64"):
+                _pack_both(src, f"fuzz_bret_{seed}", arch, prefix=f"f10_s{seed}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -741,6 +741,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         out.append("resultdep" + (" " + " ".join(res_hidden) if res_hidden else ""))
     if result is not None: out.append(f"result {result}")
     elif r is not None: out.append("returns " + sexp(r, seqs, scope))
+    if c.get("ret_below") is not None: out.append(f"retbelow {c['ret_below']}")
     for leaf in c["leaves"]:
         if leaf["name"] in values and leaf["index"] is not None and leaf["cond"] is None and leaf["part"] is None:
             # `ensures NAME[i] = E for i in 0..N`, NAME being N chaining values: for each k from 0 to N - 1, the
