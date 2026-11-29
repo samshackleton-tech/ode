@@ -416,6 +416,132 @@ fn bad_req(x: u64) -> u64
         self.assertIn("aligned(x, A)", diag_br)
         self.assertIn("||", diag_br)
 
+    def test_09_v17_diagnostic_refinements(self):
+        # 1. Early return inside a loop must be reported as "early return inside ... loop", NOT "after loop"
+        src_early = """\
+def ok_from(b, n, i) {
+    if i >= n then 1
+    else if b[i] == 0 then 0
+    else ok_from(b, n, i + 1)
+}
+fn early_ret(b: n bytes, n: number) -> u64
+    requires n <= 16
+    returns ok_from(b, n, 0)
+    trace depends on b, n
+{
+    for i in 0..n
+    {
+        if b[i] == 0 { return 0 }
+    }
+    return 1
+}
+"""
+        diag_er = _pack_expect_fail(src_early, "early_ret", "x86_64")
+        self.assertIn("early return inside", diag_er)
+        self.assertNotIn("after loop at line", diag_er)
+
+        # 2. Vector shift-XOR `(t << 12) ^ (t >> 20)` pinpoints `|` vs `^` on word-verifier refusal
+        src_sxor = """\
+def rot12(xs) { [xs[0] >>> 20, xs[1] >>> 20, xs[2] >>> 20, xs[3] >>> 20] }
+fn bad_rot(out: 16 bytes, src: 16 bytes)
+    requires disjoint(out, src, 1)
+    ensures out = bytes_of(rot12(words(src)))
+    trace depends on nothing
+{
+    let t: u32x4 := src.u32x4(0)
+    out.u32x4(0) := (t << 12) ^ (t >> 20)
+}
+"""
+        diag_sx = _pack_expect_fail(src_sxor, "bad_rot", "arm64")
+        self.assertIn("shift-XOR", diag_sx)
+        self.assertIn("replace `^` with `|`", diag_sx)
+
+        # 3. Callee-saves-only `stack 0` excess explains callee-saved registers instead of stack vars/bufs
+        src_cs = """\
+fn too_many_for_stack0(a: number, b: number, c: number) -> u64
+    requires a <= 10, b <= 10, c <= 10
+    returns a + b + c
+    trace depends on a, b, c
+    stack 0
+{
+    let v1: u64 := a + 1
+    let v2: u64 := b + 2
+    let v3: u64 := c + 3
+    let v4: u64 := v1 + 1
+    let v5: u64 := v2 + 1
+    let z: u64 := (v1 + v2 + v3 + v4 + v5) * 0
+    return a + b + c + z
+}
+"""
+        diag_cs = _pack_expect_fail(src_cs, "too_many_for_stack0", "x86_64")
+        self.assertIn("callee-saves push", diag_cs)
+        self.assertNotIn("reduce simultaneously live `stack var`s", diag_cs)
+
+        # 4. Call-site stack refusal reports real HL local_stack (never falsely `0 B` when stack vars exist)
+        src_cframe = """\
+fn rec_f(d: number) -> u64
+    requires d <= 8
+    returns d
+    trace depends on d
+    decreases d
+    stack 32
+{
+    if d == 0 { return 0 }
+    stack var keep1: u64 := d
+    stack var keep2: u64 := d + 1
+    let r: u64 := rec_f(d - 1)
+    return r + keep1 + keep2 - keep2 - d + 1
+}
+"""
+        diag_cf = _pack_expect_fail(src_cframe, "rec_f", "x86_64")
+        self.assertNotIn("local frame is 0 B", diag_cf)
+
+        # 5. Nested-call temporary `__call_N` overflow mentions nested calls + stack var
+        src_nc = """\
+fn id1(x: number, y: number, z: number, u: number, v: number, w: number) -> u64
+    requires x <= 100, y <= 100, z <= 100, u <= 100, v <= 100, w <= 100
+    returns x
+    trace depends on x, y, z, u, v, w
+{
+    let t1: u64 := y + 1
+    let t2: u64 := z + 1
+    let t3: u64 := u + 1
+    let t4: u64 := v + 1
+    let t5: u64 := w + 1
+    let t6: u64 := (t1 + t2 + t3 + t4 + t5) * 0
+    return x + t6
+}
+fn nested_spill(a: number, b: number, c: number, d: number, e: number, f: number) -> u64
+    requires a <= 10, b <= 10, c <= 10, d <= 10, e <= 10, f <= 10
+    returns a + b + c + d + e + f
+    trace depends on a, b, c, d, e, f
+{
+    let g: u64 := a + b
+    let r: u64 := id1(
+        id1(a, b, c, d, e, f),
+        id1(b, c, d, e, f, a),
+        c, d, e, f
+    )
+    return r + b + c + d + e + f + g
+}
+"""
+        diag_nc = _pack_expect_fail(src_nc, "nested_spill", "x86_64")
+        self.assertIn("nested-call temporary", diag_nc)
+
+        # 6. Tightened classify_failure categories
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused: a use of a definition opened where a number is needed", 1),
+            "spec_need_open",
+        )
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused: a product of two unknowns: not here yet", 1),
+            "unsupported_spec_or_hl",
+        )
+        self.assertEqual(
+            run_suite.classify_failure("pack", "ode: foo.ode: every Ode function must have a contract", 2),
+            "compile_or_parse_error",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

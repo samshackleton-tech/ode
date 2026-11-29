@@ -573,11 +573,25 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                     if max_call_callee_stk:
                         bd_parts.append(f"callees {max_call_callee_stk} B")
                     bd_str = f" (breakdown: {' + '.join(bd_parts)} = {eff_stack} B, over by {eff_stack - stk_vals[-1]} B)" if bd_parts else ""
+                    only_callee_saves = (
+                        bool(bd.get("callee_saved_bytes"))
+                        and not bd.get("buf_bytes")
+                        and not bd.get("stack_var_bytes")
+                        and not max_call_callee_stk
+                    )
                     if fn_rec["name"] == c_abi_fn or fn_rec["name"] not in called_by_other:
-                        stk_hint = (
-                            f"reduce simultaneously live `stack var`s / local `buf` bytes to fit `stack {stk_vals[-1]}` "
-                            f"(changing `stack` on an entry contract changes its contract ID; private helpers can omit `stack` to auto-compute)"
-                        )
+                        if only_callee_saves:
+                            cs_n = bd["callee_saved_bytes"] // 8
+                            stk_hint = (
+                                f"callee-saves push {bd['callee_saved_bytes']} B ({cs_n} callee-saved register(s)) because too many scalars are live simultaneously "
+                                f"(exceeding caller-saved registers); reduce live registers by {cs_n} to fit `stack {stk_vals[-1]}` "
+                                f"(changing `stack` on an entry contract changes its contract ID)"
+                            )
+                        else:
+                            stk_hint = (
+                                f"reduce simultaneously live `stack var`s / local `buf` bytes / callee-saved registers to fit `stack {stk_vals[-1]}` "
+                                f"(changing `stack` on an entry contract changes its contract ID; private helpers can omit `stack` to auto-compute)"
+                            )
                     else:
                         stk_hint = f"omit `stack` on this helper to auto-compute or raise to `stack {eff_stack}`"
                     im["hl_err"] = (

@@ -533,6 +533,11 @@ def allocate_vars(self):
             f"{self.src}: line {line}: `{role} {disp}: {ty}`{disp_tag} has no free register in fn `{self.fn_name}` on {self.arch} "
             f"(all {len(eligible_pool)} eligible registers are occupied; silent stack spilling is disabled)"
         ]
+        if nm.startswith("__call_"):
+            lines.append(
+                f"  nested-call temporary: `{disp}` holds the return value of a nested call live across another call "
+                f"(e.g. `f(g(...), h(...))`); bind the first call's result in a `stack var` before evaluating the second call"
+            )
         if across_call:
             callees = sorted({c.name for c in self.var_crossed_calls.get(nm, ())})
             c_txt = f" to {', '.join(callees)}" if callees else ""

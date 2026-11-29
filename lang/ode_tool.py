@@ -370,6 +370,41 @@ def parse_spec_need(reason):
     return {"header": raw_lines[0], "goal": goal_desc, "calls_by_fn": calls_by_fn}
 
 
+def _local_frame_bytes(info):
+    """Return lowered local stack usage in bytes (High-Level `local_stack` or assembly `frame.size`)."""
+    if not info:
+        return 0
+    hl = info.get("hl_meta")
+    if isinstance(hl, dict) and hl.get("local_stack"):
+        return hl["local_stack"]
+    return info["frame"]["size"] if info.get("frame") else 0
+
+
+def _find_shift_xor_rotate_line(info, row):
+    """Detect `(expr << K) ^ (expr >> M)` with `K + M == 32` in source (a common vector rotate mistake)."""
+    pat = re.compile(
+        r"\(([^()]+?)\s*(<<|>>)\s*(\d+)\)\s*\^\s*\(([^()]+?)\s*(<<|>>)\s*(\d+)\)"
+    )
+    candidates = []
+    if row and row.get("file") and os.path.exists(row["file"]):
+        try:
+            with open(row["file"], encoding="utf-8") as fh:
+                for lno, ln in enumerate(fh, 1):
+                    candidates.append((lno, ln.split("//")[0]))
+        except OSError:
+            pass
+    if not candidates and info and info.get("line_map"):
+        for r in info["line_map"]:
+            if r.get("hl_src"):
+                candidates.append((r["line"], r["hl_src"]))
+    for lno, txt in candidates:
+        for m in pat.finditer(txt):
+            e1, op1, k1, e2, op2, k2 = m.groups()
+            if op1 != op2 and e1.strip() == e2.strip() and int(k1) + int(k2) == 32:
+                return lno, m.group(0).strip()
+    return None
+
+
 def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None):
     """Produce one concrete, actionable hint tailored to the refusal reason."""
     is_hl = bool(info and info.get("hl_meta"))
@@ -395,7 +430,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             return f"hint: check save/restore symmetry for callee-saved register(s) referenced in function: {', '.join(touched)}"
         return "hint: save every modified callee-saved register on entry and restore it before `ret`"
     if "more stack than this function's contract allows" in reason:
-        fsz = info["frame"]["size"] if info and info.get("frame") else 0
+        fsz = _local_frame_bytes(info)
         slot_note = "8 B return address + " if target != "arm64" else ""
         if is_hl:
             return (
@@ -427,7 +462,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 f"raise `stack` (including base constant of symbolic `stack A + B * depth`) or reduce live registers/`stack var`s"
             )
         if re.match(r"^(?:call|bl)\s+", asm_s):
-            fsz = info["frame"]["size"] if info and info.get("frame") else 0
+            fsz = _local_frame_bytes(info)
             slot_note = "8 B return address + " if target != "arm64" else ""
             raw_g = (arith or {}).get("raw_goals") or []
             neg_const = any(g and len(g) >= 1 and g[0] < 0 and all(a == 0 for a in g[1:]) for g in raw_g)
@@ -564,6 +599,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "or `spec_fn(...)[.. N]`, not an opaque helper returning a sub-slice)"
         )
     if "the specification's words are not followed on the terms the function made" in reason:
+        sx = _find_shift_xor_rotate_line(info, row)
+        if sx is not None:
+            sx_ln, sx_expr = sx
+            return (
+                f"hint: line {sx_ln} uses shift-XOR `{sx_expr}` for a 32-bit rotation — "
+                f"the word verifier recognizes `|` (OR) or `vec.rotl32`/`vec.rotr32` from `std/vec.ode`, NOT `^` (XOR); replace `^` with `|`"
+            )
         return (
             "hint: a 32-bit word required by `bytes_of(...)` was not found in the verifier's word table "
             "(check that every input word is extracted from `u32x4`/`u64`/`word`/`counter` inputs and combined in the same order as the specification)"
@@ -691,29 +733,49 @@ def _obligation_site_notes(reason, target, info, row, arith):
                         notes.append(f"  loop clauses (line {matching_lp['line']}): {cl}")
                 return notes
 
-    # 3. Return after loop(s): `ret` failed `need spec`/`need entail`/`need compare` — check for missing progress relation
+    # 3. Return site: distinguish early `return` inside a loop body from `return` after a loop
     if asm_s == "ret" and loops:
-        lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in loops}))
-        lacks_progress = [
+        ret_line = row.get("line")
+        enclosing = [
             lp for lp in loops
-            if not any("==" in m and "(" in m for m in (lp.get("maintains") or ()))
-            and not lp.get("writes")
+            if ret_line is not None and lp["line"] <= ret_line <= lp.get("end_line", lp["line"])
         ]
-        notes.append(
-            f"  obligation site: function return (after loop at line {lp_lns} — only loop `maintains` facts survive after a loop)"
-        )
-        if lacks_progress:
-            lp0 = lacks_progress[0]
+        if enclosing:
+            lp_in = max(enclosing, key=lambda lp: lp["line"])
             notes.append(
-                f"  missing progress relation: loop at line {lp0['line']} bounds counters/accumulators without linking them to the "
-                f"contract's `returns` spec (add e.g. `maintains spec(start) == spec(cur)` so the return value follows at loop exit)"
+                f"  obligation site: early return inside `{lp_in['kind']}` loop (lines {lp_in['line']}..{lp_in.get('end_line', lp_in['line'])}) — "
+                f"check branch guards and loop `maintains`"
             )
-        return notes
+            cl = _fmt_loop_clauses(lp_in)
+            if cl:
+                notes.append(f"  loop clauses (line {lp_in['line']}): {cl}")
+            return notes
+        prior = [
+            lp for lp in loops
+            if ret_line is None or ret_line > lp.get("end_line", lp["line"])
+        ]
+        if prior:
+            lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in prior}))
+            lacks_progress = [
+                lp for lp in prior
+                if not any("==" in m and "(" in m for m in (lp.get("maintains") or ()))
+                and not lp.get("writes")
+            ]
+            notes.append(
+                f"  obligation site: function return (after loop at line {lp_lns} — only loop `maintains` facts survive after a loop)"
+            )
+            if lacks_progress:
+                lp0 = lacks_progress[0]
+                notes.append(
+                    f"  missing progress relation: loop at line {lp0['line']} bounds counters/accumulators without linking them to the "
+                    f"contract's `returns` spec (add e.g. `maintains spec(start) == spec(cur)` so the return value follows at loop exit)"
+                )
+            return notes
 
     # 4. Call-site obligation (`call`/`bl`)
     m_call = re.match(r"^(?:call|bl)\s+([A-Za-z_]\w*)", asm_s)
     if m_call and arith and arith.get("kind") == "entail":
-        fsz = info["frame"]["size"] if info.get("frame") else 0
+        fsz = _local_frame_bytes(info)
         notes.append(
             f"  obligation site: call to `{m_call.group(1)}` (caller local frame: {fsz} B; check callee `requires` and remaining `stack` budget)"
         )

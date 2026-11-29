@@ -297,13 +297,14 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "word_vector_rule"
     if "need entail" in low or "need compare" in low or "need below" in low or "need know" in low:
         return "arith_need_entail"
-    if "need spec" in low or "need held" in low:
+    if "need spec" in low or "need held" in low or "a use of a definition opened where a number is needed" in low:
         return "spec_need_open"
     if "place`" in low or "place {" in low or "at the place" in low or "does not drop" in low:
         return "place_error"
-    if "cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low or "does not read yet" in low:
+    if ("cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low
+            or "does not read yet" in low or "a product of two unknowns" in low):
         return "unsupported_spec_or_hl"
-    if stage == "pack" and ("line " in low and (":" in low)):
+    if stage == "pack" and (("line " in low and ":" in low) or "every ode function must have a contract" in low):
         return "compile_or_parse_error"
     return "other"
 

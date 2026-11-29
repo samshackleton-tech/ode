@@ -2082,11 +2082,13 @@ class HLLower:
             wvars = _written_vars(st.body)
             self.emit(st.line, f"{head_lbl}:")
             loop_parts = self._emit_loop_place(st.line, wvars, st.maintains, st.writes, st.decreases, outer_vars=self.defined_vars)
-            self.loops_meta.append({
-                "kind": "while", "line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
+            lp_rec = {
+                "kind": "while", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains), "decreases": st.decreases,
                 "writes": [w[0] if isinstance(w, (tuple, list)) else str(w) for w in st.writes],
-            })
+            }
+            self.loops_meta.append(lp_rec)
+            body_out_start = len(self.out_lines)
             self._emit_branch(st.cond, end_lbl, jump_if_true=False)
             self.loop_stack.append((head_lbl, end_lbl, head_lbl))
             self.loop_writes.append(list(st.writes))
@@ -2101,6 +2103,7 @@ class HLLower:
                 f for cc in _extract_conjuncts(st.cond) if (f := _cmp_to_fact(cc, self.ro_dyn_bytes)) is not None
             )
             self.lower_stmts(st.body)
+            lp_rec["end_line"] = max((ln for ln, _ in self.out_lines[body_out_start:]), default=st.line)
             self.reg_owner = {r: v for r, v in saved_owner.items() if self.reg_owner.get(r) == v}
             self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
             self.loop_writes.pop()
@@ -2136,11 +2139,13 @@ class HLLower:
                 dec = f"{hi_lin[0]} - {st.var}"
             self.emit(st.line, f"{head_lbl}:")
             loop_parts = self._emit_loop_place(st.line, wvars, st.maintains, st.writes, dec, extra_facts=extra, outer_vars=self.defined_vars)
-            self.loops_meta.append({
-                "kind": "for", "line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
+            lp_rec = {
+                "kind": "for", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains) + list(extra), "decreases": dec,
                 "writes": [w[0] if isinstance(w, (tuple, list)) else str(w) for w in st.writes],
-            })
+            }
+            self.loops_meta.append(lp_rec)
+            body_out_start = len(self.out_lines)
             self.defined_vars.add(st.var)
             saved_facts = list(self.active_facts)
             saved_owner = dict(self.reg_owner)
@@ -2158,6 +2163,7 @@ class HLLower:
             if hi_lin is not None:
                 self.active_facts.append((f"{st.var} + 1 <= {hi_lin[0]}", {st.var} | hi_lin[1]))
             self.lower_stmts(st.body)
+            lp_rec["end_line"] = max((ln for ln, _ in self.out_lines[body_out_start:]), default=st.line)
             self.loop_writes.pop()
             self.loop_stack.pop()
             self.emit(st.line, f"{step_lbl}:")
