@@ -662,7 +662,9 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
     n = len(body_text)
     if pos < n and not re.match(r"for\s+(?:x86_64|arm64)(?::[A-Za-z0-9_+.-]+)?\b", body_text[pos:]):
         dedented, start_line = _dedent_body(body_text, body_start_line)
-        if force_hl or ode_hl.is_hl_body(dedented):
+        # (a body for both machines with no line that only a block of instructions holds is read as
+        # high-level, so that what is wrong with it is said by the reading that could be right)
+        if force_hl or ode_hl.is_hl_body(dedented) or not any(ode_hl.asm_line(ln.split("//", 1)[0].strip()) for ln in dedented):
             impls = {}
             for arch in TARGETS:
                 impls[arch] = {

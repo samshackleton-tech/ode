@@ -66,6 +66,7 @@ def is_hl_body(lines):
 
 
 _ASSIGN_OPS = (":=", "+=", "-=", "+%=", "-%=", "&=", "|=", "^=", "<<=", ">>=")
+_CAST_TYPE_RE = re.compile(r"[ui](?:8|16|32|64|128|size)|u32x(?:4|16)|number|word")
 _ASM_FORMS = {}
 # Rows the tables give no written form (the assembler has its own for them): with an operand, and alone.
 _CONTROL_WITH_OPERAND = ("call", "bl", "b")
@@ -398,6 +399,15 @@ class HLParser:
         self.src = src
         self.toks = tokenize_hl(lines, first_line, src)
         self.i = 0
+        for k in range(1, len(self.toks) - 1):
+            before, t, after = self.toks[k - 1], self.toks[k], self.toks[k + 1]
+            # `as` and a type after a value (the cast of another language); a variable may be named `as`
+            if (t.kind == "id" and t.val == "as" and after.kind == "id" and _CAST_TYPE_RE.fullmatch(after.val) and after.line == t.line
+                    and before.line == t.line and (before.kind in ("id", "num") or before.val in (")", "]"))):
+                raise HLErr(
+                    f"{src}: line {t.line}: `as {after.val}` is no part of the language: leave it out "
+                    f"(a type is said where a variable is bound, `let x: u8 := ...`, and for a function's result, `-> u8`)"
+                )
 
     def cur(self):
         return self.toks[self.i]
@@ -721,10 +731,11 @@ class HLParser:
                     )
                 return AssignStmt(nm, op, val_e, t.line)
             # 4. Bare function/intrinsic call statement
+            first = self.i
             expr = self.parse_expr()
             if isinstance(expr, Call):
                 return ExprStmt(expr, t.line)
-            raise HLErr(self._an_instruction(t) or f"{self.src}: line {t.line}: expected assignment or call statement")
+            raise HLErr(self._an_instruction(t) or self._a_value_alone(first) or f"{self.src}: line {t.line}: expected assignment or call statement")
 
         if t.val == "select":
             raise HLErr(
@@ -737,6 +748,19 @@ class HLParser:
                 f"(bind expressions with `let x := (...)` or `return (...)`, and omit outer parentheses around `if`/`while` conditions)"
             )
         raise HLErr(self._an_instruction(t) or f"{self.src}: line {t.line}: unexpected token {t.val!r} at start of statement")
+
+    def _a_value_alone(self, first):
+        """What to say where the statement that began at token `first` was a value and nothing else, on one
+        line; else None. The value is given as written where it has its line to itself."""
+        t, last, nxt = self.toks[first], self.toks[self.i - 1], self.cur()
+        if last.line != t.line or not (nxt.val == "}" or nxt.line > t.line):        # (the end of the body is on a later line)
+            return None
+        said = f"{self.src}: line {t.line}: a value alone is no statement: give it as the result (`return ...`) or bind it (`let x := ...`)"
+        if (first == 0 or self.toks[first - 1].line < t.line) and nxt.line > t.line:
+            value = self.lines[t.line - self.first_line].split("//", 1)[0].strip()
+            said = (f"{self.src}: line {t.line}: `{value}` is a value, and a value alone is no statement: "
+                    f"give it as the result (`return {value}`) or bind it (`let x := {value}`)")
+        return said
 
     def _an_instruction(self, t):
         """What to say where the line `t` begins is no statement and only a block of instructions holds it; else None."""

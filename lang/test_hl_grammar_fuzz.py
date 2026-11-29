@@ -24,7 +24,8 @@ after (the entry first); and for every seed what the compiler gives out for each
 in both orders. A `writes` clause is written in one of `WRITES_FORMS` by the seed, and all of them
 lower to the same thing. Each helper function in turn is given the name of a built-in operation the
 program does not use, and what the compiler gives out is the same but for the name. An instruction
-put among the statements of one function is refused as an instruction, with its line.
+put among the statements of one function is refused as an instruction, with its line; a cast put after
+the value of a `let`, and a `return` with its word taken off, are refused as what they are.
 """
 import os
 import random
@@ -138,6 +139,30 @@ def _with_an_instruction(src_text, seed):
     ins = INSTRUCTIONS[seed % len(INSTRUCTIONS)]
     pad = re.match(r"^\s*", lines[at]).group(0)
     return at + 2, ins, "\n".join(lines[:at + 1] + [pad + ins] + lines[at + 1:])
+
+
+def _with_a_cast(src_text, seed):
+    """`src_text` with ` as u64` after the value of one of its one-line `let` or `var` statements (by the
+    seed). Returns the line of the cast (from 1) and the source."""
+    lines = src_text.split("\n")
+    spots = [i for i, l in enumerate(lines)
+             if re.match(r"^\s+(?:stack )?(?:let|var) \w+(?:: \w+)? := \S", l) and l.count("(") == l.count(")") and not l.rstrip().endswith(("{", ","))]
+    at = spots[seed % len(spots)]
+    return at + 1, "\n".join(lines[:at] + [lines[at].rstrip() + " as u64"] + lines[at + 1:])
+
+
+def _with_a_value_alone(src_text, seed):
+    """`src_text` with the word `return` taken off one of its one-line `return` statements whose value is no
+    call and begins with a name (by the seed). Returns its line (from 1), the value, the source; None if the
+    source has no such statement."""
+    lines = src_text.split("\n")
+    spots = [i for i, l in enumerate(lines)
+             if re.match(r"^\s+return [A-Za-z_]\w*(?![\w(.\[])\s*\S", l) and l.count("(") == l.count(")") and "{" not in l and "}" not in l]
+    if not spots:
+        return None
+    at = spots[seed % len(spots)]
+    value = lines[at].strip()[len("return "):]
+    return at + 1, value, "\n".join(lines[:at] + [lines[at].replace("return " + value, value)] + lines[at + 1:])
 
 
 def _refusals(src_text, entry_fn):
@@ -1094,7 +1119,7 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
         on BOTH `x86_64` and `arm64`."""
         self.assertIn("stack 64 + 64 * rem", gen_compositional_program(13)[0])
         self.assertIn("fn h2r_13(", gen_compositional_program(13)[0])
-        renames = regular_called = 0
+        renames = regular_called = values_alone = 0
         for seed in list(range(N_SEEDS)) + [s for s in ALWAYS_SEEDS if s >= N_SEEDS]:
             src, entry_fn, py_oracle, samples = gen_compositional_program(seed)
             # Oracle 2: Differential ground-truth spec check
@@ -1132,10 +1157,27 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
             self.assertEqual(len(said), 1, f"seed={seed}: {said}\n{mixed}")
             self.assertRegex(said[0], rf"line {at}\b[^`]*`{re.escape(ins)}`\)? is an instruction", f"seed={seed}\n{mixed}")
             self.assertIn(hl_ast.BOTH_KINDS, said[0], f"seed={seed}")
+            # Oracle 9: a cast after the value of a `let`, and a `return` with its word left out, are refused as what
+            # they are, at their lines; the `return` the refusal gives, put back, is the source
+            at, with_cast = _with_a_cast(src, seed)
+            said = _refusals(with_cast, entry_fn)
+            self.assertEqual(len(said), 1, f"seed={seed}: {said}\n{with_cast}")
+            self.assertRegex(said[0], rf"line {at}: `as u64` is no part of the language", f"seed={seed}\n{with_cast}")
+            bare = _with_a_value_alone(src, seed)
+            if bare is not None:
+                at, value, with_value = bare
+                said = _refusals(with_value, entry_fn)
+                self.assertEqual(len(said), 1, f"seed={seed}: {said}\n{with_value}")
+                self.assertIn(f"line {at}: `{value}` is a value, and a value alone is no statement: give it as the result (`return {value}`)", said[0], f"seed={seed}\n{with_value}")
+                lines = with_value.split("\n")
+                lines[at - 1] = lines[at - 1].replace(value, "return " + value)
+                self.assertEqual("\n".join(lines), src, f"seed={seed}")
+                values_alone += 1
             # Oracle 1: Completeness + Dual verification on both architectures
             for arch in ("x86_64", "arm64"):
                 _dual_verify(src, entry_fn, arch, f"s{seed}")
         self.assertGreaterEqual(renames, N_SEEDS)
+        self.assertGreaterEqual(values_alone, 1)
         self.assertGreaterEqual(regular_called, 1)             # the kind that was called with no frame
 
     def test_02_fault_injection_diagnostic_accuracy_oracle(self):
