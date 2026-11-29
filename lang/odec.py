@@ -433,11 +433,6 @@ def expand(src, fn, numbered, inlines, notes=None, typed_lines=None, target="x86
                 raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]
                 rewritten.append((ln, "keep_slot " + " ".join(raw_toks)))
                 continue
-            m = re.fullmatch(r"drop_slot\s+(.+)", line)
-            if m:
-                raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]
-                rewritten.append((ln, "drop_slot " + " ".join(raw_toks)))
-                continue
             m = re.fullmatch(r"keep\s+(.+)", line)
             if m:
                 raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]

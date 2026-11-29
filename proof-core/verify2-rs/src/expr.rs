@@ -2384,8 +2384,9 @@ pub fn check_ensuresw(
 // ---------------------------------------------------------------------------
 
 fn place_wenv(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<HashMap<String, WVal>, String> {
+    // (the first record of a name counts: `Core.lean:placeW`)
     let mut we = w_env(ctx);
-    for (nm, rn) in &pl.names {
+    for (nm, rn) in pl.names.iter().rev() {
         let r = st_p
             .regs
             .get(rn)

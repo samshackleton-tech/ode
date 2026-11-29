@@ -1849,9 +1849,7 @@ class HLLower:
         slot_header = []
         keep_slot_offs = []
         emitted_slot_offs = set()
-        for sp_off, v in sorted(self.slot_owner.items()):
-            if self.var_ty.get(v, "u64") not in ("u64", "u8"):
-                continue
+        for sp_off, v in sorted(self.slot_owner.items()):    # (only scalar `u64`/`u8` slots have an owner)
             eoff = self._stack_entry_off(sp_off)
             sname = self._slot_sym(v)
             if is_join or v in loop_written or sp_off in loop_written_sp_offs:
@@ -2254,7 +2252,6 @@ class HLLower:
                 with self._temp_reg(st.line) as tr:
                     self._eval_scalar(st.lo, tr)
                     self._store_var(st.line, st.var, tr)
-                self.slot_owner[loc] = st.var
             wvars = _written_vars(st.body) | {st.var}
             wsp = {
                 self.var_loc[w][1] for w in wvars
@@ -2291,8 +2288,6 @@ class HLLower:
             saved_slots = dict(self.slot_owner)
             if kind == "reg":
                 self.reg_owner[loc] = st.var
-            else:
-                self.slot_owner[loc] = st.var
             # Loop guard: `i < hi` (or `i + step <= hi`? Standard: `i < hi` — matches `0..hi`)
             self._emit_branch(Cmp("<", Var(st.var, st.line), st.hi, st.line), end_lbl, jump_if_true=False)
             self.loop_stack.append((head_lbl, end_lbl, step_lbl))

@@ -1138,7 +1138,7 @@ def _map_places_text(pl_text, canon_glossary, orig_sym, new_sym, is_export, extr
         if m:
             v = m.group(2)
             out_lines.append(f"{m.group(1)}{local_rename.get(v, v)}{m.group(3)}")
-        elif line.lstrip().startswith(("keep ", "keep_slot ", "drop_slot ", "at ")):
+        elif line.lstrip().startswith(("keep ", "keep_slot ", "at ")):
             out_lines.append(line)
         else:
             out_lines.append(subst_expr(line))

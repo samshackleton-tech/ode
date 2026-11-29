@@ -60,15 +60,18 @@ fn build_place_env(
     st: &SymState,
     kind: &str,
 ) -> Result<HashMap<String, SpecVal>, String> {
+    // A name said twice means what its first record says, and a register's name counts before a
+    // slot's (`Core.lean:placeEnv` is `names ++ frameVars ++ symEnv`, read with `List.lookup`):
+    // so the records are put in from the last to the first, the slots before the registers.
     let mut penv = ctx.env.clone();
-    for (nm, o) in &pl.frame_vars {
+    for (nm, o) in pl.frame_vars.iter().rev() {
         let (v, _) = st
             .stack_mem
             .get(o)
             .ok_or_else(|| format!("at {kind} {} stack slot {o} is not initialized", pl.pc))?;
         penv.insert(nm.clone(), SpecVal::Row(v.clone()));
     }
-    for (nm, rn) in &pl.names {
+    for (nm, rn) in pl.names.iter().rev() {
         let r = st
             .regs
             .get(rn)
@@ -240,7 +243,9 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
         g.facts.push(v.clone());
         g.facts.push(r_sub(&r_const_u64(M64_U64), &v));
         let mk = src.gen_slot_marks.get(&o).copied().unwrap_or(true);
-        g.stack_mem.insert(o, (v, mk));
+        // A slot named twice has two unknowns, and holds the first (`Core.lean:Sym.general`: the cells of
+        // the named slots come in the order of their records, and a cell is found with `List.lookup`).
+        g.stack_mem.entry(o).or_insert((v, mk));
     }
     g
 }
@@ -627,15 +632,16 @@ fn explore(
         if let Some(chks) = ctx.proof.checks.get(&pc) {
             for chk in chks {
                 let mut chk_st = st.clone();
+                // (the first record of a name counts, a register's before a slot's: `Core.lean:checkEnv`)
                 let mut cenv = ctx.env.clone();
-                for (nm, o) in &chk.frame_vars {
+                for (nm, o) in chk.frame_vars.iter().rev() {
                     let (v, _) = chk_st
                         .stack_mem
                         .get(o)
                         .ok_or_else(|| format!("at check {pc} stack slot {o} is not initialized"))?;
                     cenv.insert(nm.clone(), SpecVal::Row(v.clone()));
                 }
-                for (nm, rn) in &chk.names {
+                for (nm, rn) in chk.names.iter().rev() {
                     let r = chk_st
                         .regs
                         .get(rn)

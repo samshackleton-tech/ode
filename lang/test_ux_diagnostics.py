@@ -323,6 +323,59 @@ fn bad_vstk_maint(buf: 16 bytes, x: u64) -> u64
         diag_sm = _pack_expect_fail(src_vstk_maint, "bad_vstk_maint", "x86_64")
         self.assertIn("vector `stack var v: u32x4` cannot be named directly in scalar", diag_sm)
 
+        # B2. A variable the loop writes and a clause names is tagged `mutated in loop` and
+        #     `safe for stack var`; doing what the tag says (three of them moved to the stack, across
+        #     a loop with a call in it) is `shown` on both targets.
+        tight_j = lambda decls: """\
+fn leaf(x: u64) -> u64
+    requires x <= 100
+    returns x + 1
+    trace depends on x
+{
+    var a := x + 1
+    var b := a + 1
+    var c := b + 1
+    var d := c + 1
+    var e := d + 1
+    var f := e + 1
+    return x + 1 + (a - a) + (b - b) + (c - c) + (d - d) + (e - e) + (f - f)
+}
+fn tight_j(n: u64, x: u64) -> u64
+    requires n <= 4, x <= 10
+    returns x
+    trace depends on n, x
+    stack 160
+{
+""" + decls + """\
+    var a2 := x + 2
+    var a3 := x + 3
+    var a4 := x + 4
+    var a5 := x + 5
+    while i < n
+        maintains i <= n, a1 == x + 1, j <= 4
+        decreases n - i
+    {
+        let t := leaf(i)
+        i := i + 1
+        j := select(j < 4, j + 1, j)
+        let _u := t
+    }
+    return x + (a1 - a1) + (a2 - a2) + (a3 - a3) + (a4 - a4) + (a5 - a5) + (j - j)
+}
+"""
+        diag_j = _pack_expect_fail(tight_j("    var j := 0\n    var i := 0\n    var a1 := x + 1\n"), "tight_j", "x86_64")
+        for v in ("i", "j"):
+            self.assertRegex(diag_j, rf"(?m)^\s+{v} = r\d+ \[across call: leaf; in proof clause; mutated in loop; safe for stack var\]$")
+        on_stack = tight_j("    stack(x86_64) var j: u64 := 0\n    stack(x86_64) var i: u64 := 0\n    stack(x86_64) var a1: u64 := x + 1\n")
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "tj.ode")
+                with open(sp, "w") as f:
+                    f.write(on_stack)
+                res = ode_audit.pack_verified(sp, None, os.path.join(td, "o.o"), os.path.join(td, "o.proof"),
+                                              fn_name="tight_j", target=arch, c_abi=True, verifier="both")
+                self.assertEqual(res["verdict"], "shown", f"tight_j on the stack/{arch}: {res}")
+
         # C. Explicit stack budget exceeded reports exact per-component breakdown (F06)
         src_over_stk = """\
 fn over_stk(x: u64) -> u64
@@ -648,6 +701,42 @@ fn ok_join_stk(b: n bytes, n: number, fuel: number, x: number) -> u64
                                               fn_name="ok_join_stk", target=arch, verifier="both")
                 self.assertEqual(res["verdict"], "shown", f"ok_join_stk/{arch}: {res}")
 
+        # A loop clause that names a `stack var` declared in the loop's body is refused with a hint
+        # that says what to do; doing it (the declaration before the loop) is `shown`.
+        src_body_local = """\
+fn body_local_named(n: number) -> u64
+    requires n <= 3
+    returns n
+    trace depends on n
+    stack 64
+{
+    var i: u64 := 0
+    while i < n
+        maintains i <= n, q <= 5
+        decreases n - i
+    {
+        stack var q: u64 := 5
+        i := i + q - 4
+    }
+    return i
+}
+"""
+        src_declared_before = src_body_local.replace(
+            "    var i: u64 := 0\n", "    var i: u64 := 0\n    stack var q: u64 := 5\n").replace(
+            "        stack var q: u64 := 5\n", "        q := 5\n")
+        self.assertNotEqual(src_declared_before, src_body_local)
+        for arch in ("x86_64", "arm64"):
+            diag_bl = _pack_expect_fail(src_body_local, "body_local_named", arch)
+            self.assertIn("have initialized stack slots", diag_bl)
+            self.assertIn("names a `stack var` that is not written on every path before it", diag_bl)
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "db.ode")
+                with open(sp, "w") as f:
+                    f.write(src_declared_before)
+                res = ode_audit.pack_verified(sp, out_obj=os.path.join(td, "o.o"), out_proof=os.path.join(td, "o.proof"),
+                                              fn_name="body_local_named", target=arch, verifier="both")
+                self.assertEqual(res["verdict"], "shown", f"declared before/{arch}: {res}")
+
         src_join_vec = """\
 def cp4(w) { [w[i] for i in 0..4] }
 fn bad_join_vec(out: 16 bytes, b: 16 bytes, x: number) -> u64
@@ -678,6 +767,11 @@ fn bad_join_vec(out: 16 bytes, b: 16 bytes, x: number) -> u64
         )
         self.assertIn("must be written on every path that reaches the `join`", h_js)
         self.assertNotIn("`join` clears `stack var` slots", h_js)
+        # (the same refusal of a function written in instructions, which has no `stack var`)
+        h_raw = ode_tool._diagnostic_hint(
+            "refused: a place must keep the stack pointer, name registers, and have initialized stack slots", "x86_64")
+        self.assertIn("only stack slots that every path to it has written", h_raw)
+        self.assertNotIn("stack var", h_raw)
 
         # 3. Unnecessary `join` after a helper call drops held call values: `_fn_has_join`
         #    distinguishes `join` from `while` loops and tailors the held-value hint

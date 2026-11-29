@@ -648,8 +648,9 @@ def allocate_vars(self):
         elif safe_live:
             eg_nm, eg_ty = safe_live[-1]
             lines.append(
-                f"    - or move a live local variable to the stack (scalar `stack var`s work in loops, joins, and `maintains`): "
-                f"`stack({self.arch}) var {eg_nm}: {eg_ty} := ...`"
+                f"    - or move a live local variable to the stack"
+                + ("" if eg_ty in ("u32x4", "u32x16") else " (a scalar `stack var` works in loops, across `join`, and in `maintains`)")
+                + f": `stack({self.arch}) var {eg_nm}: {eg_ty} := ...`"
             )
         elif safe_param:
             eg_p = safe_param[0]

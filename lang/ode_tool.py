@@ -590,6 +590,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "scalar `buf.u64(off) := x` on a plain `u64` parameter and vector `buf.u32x4(off)` are tracked separately "
             "(use `vec.pack_u64x2(lo, hi)` from `std/vec.ode` to build a `u32x4` from scalars, or write `buf.u32x4(off)` directly)"
         )
+    if "have initialized stack slots" in reason or "a stack slot is not initialized" in reason:
+        if is_hl:
+            return (
+                "hint: a clause of this loop or `join` names a `stack var` that is not written on every path before it "
+                "(one declared inside the loop's body, or in one branch of an `if`) — declare it, with a first value, before the loop or the `if`"
+            )
+        return "hint: a place may name only stack slots that every path to it has written"
     if "a read of the frame where nothing was written" in reason:
         if _fn_has_join(info):
             if is_hl:

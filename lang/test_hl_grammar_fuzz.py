@@ -15,8 +15,9 @@ and `arm64`:
   4. Crash-freedom under malformed mutations: 60 random invalid programs produce only clean
      `HLErr` / `UnifiedErr` / `ode.Err` (zero `KeyError` / `IndexError` / `TypeError`).
 
-Set `ODE_GRAMMAR_FUZZ_SEEDS=150` for deep bug hunts on multi-core hosts (default: 10 seeds
-for fast CI runs).
+Seed `s` gets pattern `s % len(PATTERNS)`, so the default run (one seed a pattern) reaches every
+pattern, and a pattern added later is in it at once. Set `ODE_GRAMMAR_FUZZ_SEEDS=150` for deep bug
+hunts on multi-core hosts.
 """
 import os
 import random
@@ -37,7 +38,21 @@ import ode_audit
 import ode_tool
 import ode_unified
 
-N_SEEDS = int(os.environ.get("ODE_GRAMMAR_FUZZ_SEEDS", "10"))
+# Axis 2 of a generated program: its entry's control flow, memory use and helper mix.
+PATTERNS = (
+    "for_seq_join_neq",
+    "while_early_join_and_calls",
+    "nested_calls_and_const_fold_join",
+    "ct_select_writes_out",
+    "tail_call_u16_u64_stack_dst",
+    "vec_u32x4_inout_and_inline",
+    "nested_while_and_unroll_join",
+    "subslice_chained_spec_and_divmod",
+    "private_wide_callee_and_wrap",
+    "pre_loop_guarded_call_clobbered_in_loop",
+    "stack_var_loop_and_join",
+)
+N_SEEDS = int(os.environ.get("ODE_GRAMMAR_FUZZ_SEEDS", str(len(PATTERNS))))
 
 
 def _dual_verify(src_text, entry_fn, target, tag):
@@ -164,19 +179,7 @@ def gen_compositional_program(seed):
         py_h1 = lambda x, th=thresh, k=h1_k, lim=h1_lim: ((x + k) % lim) if x < th else ((x + k + 5) % lim)
 
     # Axis 2: Choose an entry control-flow / memory / SIMD pattern AND helper mix!
-    pattern = rng.choice([
-        "for_seq_join_neq",
-        "while_early_join_and_calls",
-        "nested_calls_and_const_fold_join",
-        "ct_select_writes_out",
-        "tail_call_u16_u64_stack_dst",
-        "vec_u32x4_inout_and_inline",
-        "nested_while_and_unroll_join",
-        "subslice_chained_spec_and_divmod",
-        "private_wide_callee_and_wrap",
-        "pre_loop_guarded_call_clobbered_in_loop",
-        "stack_var_loop_and_join",
-    ])
+    pattern = PATTERNS[seed % len(PATTERNS)]
 
     # Random second helper (used by Patterns 1-3) — either a 7..10-param private `fn` (custom `calling`),
     # a 3-way `u32` scaler `fn` (`-> u32`), or a 6-param self-recursive private `fn`!

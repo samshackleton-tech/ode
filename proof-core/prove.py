@@ -161,8 +161,6 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
         if m: also += m.group(1).split(); continue
         m = re.fullmatch(r"keep_slot ((?:-?\d+ ?)+)", line)       # named stack slots kept equal to first arrival
         if m: kept += m.group(1).split(); continue
-        m = re.fullmatch(r"drop_slot ((?:-?\d+ ?)+)", line)       # dead/branch-local stack slots dropped from `first.frame`
-        if m: out.append("drop_slot " + " ".join(m.group(1).split())); continue
         m = re.fullmatch(r"name (\w+) = (\w+)", line)
         if m: out.append(f"name {m.group(1)} {m.group(2)}"); named.append(m.group(2)); continue
         m = re.fullmatch(r"slot (\w+) = (-?\d+)", line)           # named 8-byte stack slot (entry-relative offset)
