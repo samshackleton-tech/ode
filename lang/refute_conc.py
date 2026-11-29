@@ -298,9 +298,23 @@ def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_s
     if generated is None:
         return {"status": "skipped", "reason": "contract argument kind not supported by quick refuter", "cases_run": 0}
 
+    calling = contract.get("calling") or {}
+    in_map = calling.get("in") or {}
     arg_regs = ARG_REGS_ARM if target == "arm64" else ARG_REGS_X86
-    callee_saved = CALLEE_SAVED_ARM if target == "arm64" else CALLEE_SAVED_X86
-    ret_reg = "x0" if target == "arm64" else "rax"
+    param_regs = []
+    for idx, (name, _) in enumerate(kinds):
+        if name in in_map:
+            param_regs.append(in_map[name])
+        elif idx < len(arg_regs):
+            param_regs.append(arg_regs[idx])
+        else:
+            return {"status": "skipped", "reason": "custom calling convention exceeds C-ABI arg registers", "cases_run": 0}
+    callee_saved = (
+        tuple(calling["preserves"])
+        if calling.get("preserves") is not None
+        else (CALLEE_SAVED_ARM if target == "arm64" else CALLEE_SAVED_X86)
+    )
+    ret_reg = calling.get("out") or ("x0" if target == "arm64" else "rax")
     sp_name = "sp" if target == "arm64" else "rsp"
     out_names = {lv["name"] for lv in leaves} | set(contract.get("spoils", ()) or ())
     stack_lim = contract.get("stack") or 0
@@ -326,7 +340,7 @@ def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_s
         )
         cur_addr = ((0x100000 + gran - 1) // gran) * gran
         for idx, (name, k) in enumerate(kinds):
-            reg = arg_regs[idx]
+            reg = param_regs[idx]
             if k[0] == "number":
                 init_regs[reg] = env[name]
             elif k[0] == "word":

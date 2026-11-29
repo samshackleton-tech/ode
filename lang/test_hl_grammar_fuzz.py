@@ -173,6 +173,7 @@ def gen_compositional_program(seed):
         "vec_u32x4_inout_and_inline",
         "nested_while_and_unroll_join",
         "subslice_chained_spec_and_divmod",
+        "private_wide_callee_and_wrap",
     ])
 
     # Random second helper (used by Patterns 1-3) — either a 7..10-param private `fn` (custom `calling`),
@@ -683,7 +684,7 @@ def gen_compositional_program(seed):
                     out_b.extend([wv & 255, (wv >> 8) & 255, (wv >> 16) & 255, (wv >> 24) & 255])
                 return out_b
 
-    else:
+    elif pattern == "subslice_chained_spec_and_divmod":
         # Pattern 8: Chained tail-call spec defs (`outer -> mid -> leaf`) + computed-length
         # sub-slice call (`b[off .. off + k * 4]`) + packed bitfield div/mod (`derive_divmod`)!
         th_c = rng.randint(20, 200)
@@ -737,6 +738,68 @@ def gen_compositional_program(seed):
             if len(sub) < 4 or sub[0] >= th:
                 return 0
             return ((x_v // 16) % 4) + (x_v % 16)
+
+    else:
+        # Pattern 9: Caller holding callee-saved locals tail-calling a 9-param private helper
+        # (omitting `stack` to exercise auto-stack call-slot / `x30` reservation) whose body
+        # executes a wrapping `+%` after a spec `if` branch (`prove.py` `t wrap` unwind).
+        d_bias = rng.randint(1, 200)
+        defs.append(
+            f"def wide_wrap_leaf_{seed}(a0, a1, a2, a3, a4, a5, a6, a7, d) {{\n"
+            f"    if a7 != 0 then (a0 + a1 + a2 + a3 + a4 + a5 + a6) % 4294967296\n"
+            f"    else if a0 + a1 < a2 + d then 1 else 0\n"
+            f"}}"
+        )
+        helpers.append(
+            f"fn wide9_wrap_{seed}(\n"
+            f"    a0: u8, a1: u8, a2: u8, a3: u8, a4: u8, a5: u8, a6: u8, a7: u8, d: number\n"
+            f") -> u64\n"
+            f"    requires 1 <= d, d <= 1000\n"
+            f"    returns wide_wrap_leaf_{seed}(a0, a1, a2, a3, a4, a5, a6, a7, d)\n"
+            f"    trace depends on a0, a1, a2, a3, a4, a5, a6, a7, d\n"
+            f"{{\n"
+            f"    if a7 != 0 {{\n"
+            f"        return (a0 + a1 + a2 + a3 + a4 + a5 + a6) & 4294967295\n"
+            f"    }}\n"
+            f"    let rhs: u64 := a2 +% d\n"
+            f"    if a0 + a1 < rhs {{ return 1 }}\n"
+            f"    return 0\n"
+            f"}}"
+        )
+        helpers.append(
+            f"fn mid_wide9_{seed}(buf: n bytes, n: number, k: number, x: u8) -> u64\n"
+            f"    requires n == 48, k <= 8\n"
+            f"    returns wide_wrap_leaf_{seed}(\n"
+            f"        buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], x, k + {d_bias})\n"
+            f"    trace depends on buf, n, k, x\n"
+            f"{{\n"
+            f"    let v0: u64 := buf[0]\n"
+            f"    let v1: u64 := buf[1]\n"
+            f"    let v2: u64 := buf[2]\n"
+            f"    let v3: u64 := buf[3]\n"
+            f"    let v4: u64 := buf[4]\n"
+            f"    let v5: u64 := buf[5]\n"
+            f"    let v6: u64 := buf[6]\n"
+            f"    return wide9_wrap_{seed}(v0, v1, v2, v3, v4, v5, v6, x, k + {d_bias})\n"
+            f"}}"
+        )
+        entry_src = (
+            f"fn {entry_fn}(buf: n bytes, n: number, k: number, x: u8) -> u64\n"
+            f"    requires n == 48, k <= 8\n"
+            f"    returns wide_wrap_leaf_{seed}(\n"
+            f"        buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], x, k + {d_bias})\n"
+            f"    trace depends on buf, n, k, x\n"
+            f"    stack 256\n"
+            f"{{\n"
+            f"    return mid_wide9_{seed}(buf, n, k, x)\n"
+            f"}}"
+        )
+
+        def py_oracle(args, db=d_bias):
+            b, kv, xv = args["buf"], args["k"], args["x"]
+            if xv != 0:
+                return sum(b[:7]) % (1 << 32)
+            return 1 if (b[0] + b[1]) < (b[2] + kv + db) else 0
 
     full_src = "\n\n".join(defs + helpers + [entry_src]) + "\n"
 

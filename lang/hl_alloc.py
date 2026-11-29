@@ -780,9 +780,10 @@ def allocate_vars(self):
             if not c_regs:
                 continue
             for r in c_regs[:len(c.args)]:
-                if r in callee_pool_all and r not in callee_used_set:
-                    callee_used_set.add(r)
-                    self.callee_saved.append(r)
+                if r in callee_pool_all:
+                    if r not in callee_used_set:
+                        callee_used_set.add(r)
+                        self.callee_saved.append(r)
                     extra_marshal_saved.append(r)
         if extra_marshal_saved:
             self.has_calls = True

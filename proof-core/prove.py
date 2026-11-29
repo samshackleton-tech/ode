@@ -1357,6 +1357,8 @@ class Prover:
                             nf = [lin([int(x) for x in s.split()]) for s in nf_raw]
                             ng = [lin([int(x) for x in s.split()]) for s in ng_raw]
                             if nw in ("entail", "same"):
+                                if nw == "entail" and self.wrap_pcs and nxt_rep.at_pc in self.wrap_pcs:
+                                    break
                                 rp = refutation(nf + [negation(ng[0])], quick=nw == "same")
                                 if rp is None:
                                     if nw == "entail":
