@@ -1397,18 +1397,22 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
       have hfit : callFits ctx s i c = true := by simpa using hfit
       have F := callFits_sound E H hfit
       obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      obtain ⟨s1, r0, e0, h⟩ := V.bind_ok h
       obtain ⟨s', r1, e1, h⟩ := V.bind_ok h
       split at h
       next => exact (refuse_ok h).elim
       next hcq =>
-      have hcq : callQuiet ctx (quietAtCall s c) c = true := by simpa using hcq
+      have hcq : callQuiet ctx (quietAtCall s1 c) c = true := by simpa using hcq
       have := V.pure_ok h
       injection this with hn _
       subst hn
       obtain ⟨q, hq, fitq, meets⟩ := W name c hl2
       have hcode : (pc, i) ∈ p.code := by rw [E.code]; exact lookup_mem hl
-      obtain ⟨h8, hw, hpre, hdec, hread, hwrite, hpost⟩ := symCall_sound E e1 H wf q fitq i F (E.fits hcode)
-      obtain ⟨_, _, hafter⟩ := callQuiet_sound E (quietAtCall_marks M c) (quietAtCall_holds H c) hcq q i F hw hwrite
+      have c0 := symKnow_sound KNOWN e0 H wf
+      have hqeq : s1.q = s.q := (symKnow_sp KNOWN e0).2.1
+      have M1 : MarksOk ctx s0 s1.q st := hqeq ▸ M
+      obtain ⟨h8, hw, hpre, hdec, hread, hwrite, hpost⟩ := symCall_sound E e1 c0.holds c0.wf q fitq i F (E.fits hcode)
+      obtain ⟨_, _, hafter⟩ := callQuiet_sound E (quietAtCall_marks M1 c) (quietAtCall_holds c0.holds c) hcq q i F hw hwrite
       have hbd : ∀ r m, ctx.recBound name c s0 = some (r, m) → (afterCall p q i st).reg r < m := by
         intro r m hb
         unfold Ctx.recBound at hb
@@ -1441,7 +1445,7 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
           obtain ⟨_, ne, nl⟩ := keeps_spec hr
           rw [this, afterCall_reg F.link (callKeeps ne nl)])
         (fun s2 lf2 => by
-          let cleanRet := callReturnsClean ctx (quietAtCall s c) c
+          let cleanRet := callReturnsClean ctx (quietAtCall s1 c) c
           let s2m : State := { s2 with marks := postCallMarks c cleanRet (afterCall p q i st) }
           have hpost_m : c.post ctx.defs (afterCall p q i st) s2m := post_fields lf2.1 rfl rfl rfl rfl
           have hdata_m : s2m.data = st.data := lf2.2
@@ -1451,8 +1455,9 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
             refine ⟨by simp [s2m, postCallMarks], fun hc0 => by simp [s2m, postCallMarks, hc0], fun a hf ho => ?_⟩
             simp [s2m, postCallMarks, hf, ho]
           obtain ⟨hrip2, ρ', c'⟩ := hpost s2m hpost_m hdata_m
+          have c0' : Carried ctx s0 ρ s ρ' s' s2m := ⟨Agree.mono c0.mono c'.agree, Nat.le_trans c0.mono c'.mono, c'.holds, c'.wf⟩
           have hcont := K _ i.next ρ' (backFrom c.keeps st s2m) (List.mem_cons_self ..) hrip2
-            ((c'.q _).fields rfl rfl rfl rfl rfl rfl)
+            ((c0'.q _).fields rfl rfl rfl rfl rfl rfl)
             (hafter cleanRet s2m (fun hcr => callReturnsClean_givesNumber hcr) hqm)
           exact runsPlain_of_plain (fun _ _ => post_plain) hcont _ rfl)
 
@@ -3593,13 +3598,19 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
       have Fa := callFits_sound Ea Ha hfit
       have Fb := callFits_sound Eb Hb hfit
       obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      obtain ⟨sk, r0, e0, h⟩ := V.bind_ok h
       obtain ⟨s', r1, e1, h⟩ := V.bind_ok h
       split at h
       next => exact (refuse_ok h).elim
       next hcq =>
-      have hcq : callQuiet ctx (quietAtCall s c) c = true := by simpa using hcq
+      have hcq : callQuiet ctx (quietAtCall sk c) c = true := by simpa using hcq
       have hp := V.pure_ok h; injection hp with hn _; subst hn
       obtain ⟨q, hq, fitq, hsbok, hself_eq, meets, trok, trok2⟩ := W name c hl2
+      have c0a := symKnow_sound KNOWN e0 Ha wf
+      have c0b := symKnow_sound KNOWN e0 Hb wf
+      have hqeq : sk.q = s.q := (symKnow_sp KNOWN e0).2.1
+      have Ma1 : MarksOk ctx a0 sk.q sta := hqeq ▸ Ma
+      have Mb1 : MarksOk ctx b0 sk.q stb := hqeq ▸ Mb
       have isCall : ∀ {st t : State}, p.fetch st.rip = some i → EndsP world p st.plain t →
           ∃ s1, EndsP world q (afterCall p q i st).plain s1 ∧ EndsP world p s1 t := by
         intro st t hf Ep
@@ -3625,8 +3636,8 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
       obtain ⟨s1a, Eina, Eouta⟩ := isCall hfetcha Epa
       obtain ⟨s1b, Einb, Eoutb⟩ := isCall hfetchb Epb
       have hcode : (pc, i) ∈ p.code := by rw [Ea.code]; exact lookup_mem hl
-      obtain ⟨h8a, hwa, hprea, hdeca, hreada, hwritea, hposta⟩ := symCall_sound Ea e1 Ha wf q fitq i Fa (Ea.fits hcode)
-      obtain ⟨h8b, hwb, hpreb, hdecb, hreadb, hwriteb, hpostb⟩ := symCall_sound Eb e1 Hb wf q fitq i Fb (Eb.fits hcode)
+      obtain ⟨h8a, hwa, hprea, hdeca, hreada, hwritea, hposta⟩ := symCall_sound Ea e1 c0a.holds c0a.wf q fitq i Fa (Ea.fits hcode)
+      obtain ⟨h8b, hwb, hpreb, hdecb, hreadb, hwriteb, hpostb⟩ := symCall_sound Eb e1 c0b.holds c0b.wf q fitq i Fb (Eb.fits hcode)
       have hbda : ∀ r m, ctx.recBound name c a0 = some (r, m) → (afterCall p q i sta).reg r < m := by
         intro r m hb
         unfold Ctx.recBound at hb
@@ -3673,14 +3684,14 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
       rw [afterCall_data] at hruna hrunb
       obtain ⟨s2a, ⟨hpost2a, hdata2a⟩, hs1a⟩ := runsPlain_endsP hruna Eina
       obtain ⟨s2b, ⟨hpost2b, hdata2b⟩, hs1b⟩ := runsPlain_endsP hrunb Einb
-      have hta_call := callQuiet_traceAgree Ea Eb ta (quietAtCall_holds Ha c) (quietAtCall_holds Hb c)
-        (quietAtCall_marks Ma c) (quietAtCall_marks Mb c) A Fa Fb h8a h8b hwa hwb hwritea hcq
+      have hta_call := callQuiet_traceAgree Ea Eb ta (quietAtCall_holds c0a.holds c) (quietAtCall_holds c0b.holds c)
+        (quietAtCall_marks Ma1 c) (quietAtCall_marks Mb1 c) A Fa Fb h8a h8b hwa hwb hwritea hcq
       obtain ⟨htr2, hrf2⟩ := trok _ _ hbda hloada hclra hprea hloadb hclrb hpreb hta_call s1a s1b Eina Einb
       have htr2' : s2a.trace = s2b.trace := by
         have e1 : s1a.trace = s2a.trace := by rw [hs1a]; rfl
         have e2 : s1b.trace = s2b.trace := by rw [hs1b]; rfl
         exact e1.symm.trans (htr2.trans e2)
-      let cleanRet := callReturnsClean ctx (quietAtCall s c) c
+      let cleanRet := callReturnsClean ctx (quietAtCall sk c) c
       have hret0 : cleanRet = true → s2a.reg c.retReg = s2b.reg c.retReg := by
         intro hcr
         show s2a.reg c.retReg = s2b.reg c.retReg
@@ -3695,8 +3706,8 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
           simp only [hret] at hcr
           have hvea := hpost2a.2.2.2.2.1 e hret
           have hveb := hpost2b.2.2.2.2.1 e hret
-          have hsame := (callExprClean_same Ea Eb ta (quietAtCall_holds Ha c) (quietAtCall_holds Hb c)
-            (quietAtCall_marks Ma c) (quietAtCall_marks Mb c) A Fa Fb h8a h8b hwa hwb hcr (.int (s2a.reg c.retReg))).mp hvea
+          have hsame := (callExprClean_same Ea Eb ta (quietAtCall_holds c0a.holds c) (quietAtCall_holds c0b.holds c)
+            (quietAtCall_marks Ma1 c) (quietAtCall_marks Mb1 c) A Fa Fb h8a h8b hwa hwb hcr (.int (s2a.reg c.retReg))).mp hvea
           have hu := Value.unique hsame hveb
           injection hu with hu; exact Int.ofNat.inj hu
         | none =>
@@ -3717,15 +3728,15 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
                 have Fa_r : Fits ctx sta i (c.forResult rh) := ⟨Fa.machine, Fa.link, Fa.aligned⟩
                 have Fb_r : Fits ctx stb i (c.forResult rh) := ⟨Fb.machine, Fb.link, Fb.aligned⟩
                 have hta_r := callQuiet_traceAgree (c := c.forResult rh) Ea Eb ta
-                  (quietAtCall_holds Ha c) (quietAtCall_holds Hb c)
-                  (quietAtCall_marks Ma c) (quietAtCall_marks Mb c) A Fa_r Fb_r h8a h8b hwa hwb hwritea hcr
+                  (quietAtCall_holds c0a.holds c) (quietAtCall_holds c0b.holds c)
+                  (quietAtCall_marks Ma1 c) (quietAtCall_marks Mb1 c) A Fa_r Fb_r h8a h8b hwa hwb hwritea hcr
                 have hrf_r : (c.forResult rh).resultFollowsTrace = true := by
                   simp [Contract.forResult, Contract.resultFollowsTrace, hri]
                 exact heq0 ((trokr _ _ hbda hloada ((forResult_clear c rh _ _ _).mpr hclra) ((forResult_pre c rh _ _).mpr hprea)
                   hloadb ((forResult_clear c rh _ _ _).mpr hclrb) ((forResult_pre c rh _ _).mpr hpreb)
                   hta_r s1a s1b Eina Einb).2 hrf_r) ((retReg_spec c).2.2.2 hri)
-      obtain ⟨hrspa, _, haftera⟩ := callQuiet_sound Ea (quietAtCall_marks Ma c) (quietAtCall_holds Ha c) hcq q i Fa hwa hwritea
-      obtain ⟨_, _, hafterb⟩ := callQuiet_sound Eb (quietAtCall_marks Mb c) (quietAtCall_holds Hb c) hcq q i Fb hwb hwriteb
+      obtain ⟨hrspa, _, haftera⟩ := callQuiet_sound Ea (quietAtCall_marks Ma1 c) (quietAtCall_holds c0a.holds c) hcq q i Fa hwa hwritea
+      obtain ⟨_, _, hafterb⟩ := callQuiet_sound Eb (quietAtCall_marks Mb1 c) (quietAtCall_holds c0b.holds c) hcq q i Fb hwb hwriteb
       have Ac : Alike (afterCall p q i sta) (afterCall p q i stb) := afterCall_alike A (fun _ => hrspa)
       let s2am : State := { s2a with marks := postCallMarks c cleanRet (afterCall p q i sta) }
       let s2bm : State := { s2b with marks := postCallMarks c cleanRet (afterCall p q i stb) }
@@ -3842,11 +3853,13 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
          fun a hf ho => by simp [s2bm, postCallMarks, hf, ho]⟩
       obtain ⟨hripa2, ρa', ca'⟩ := hposta s2am (post_fields hpost2a rfl rfl rfl rfl) hdata2a
       obtain ⟨hripb2, ρb', cb'⟩ := hpostb s2bm (post_fields hpost2b rfl rfl rfl rfl) hdata2b
+      have c0a' : Carried ctx a0 ρa s ρa' s' s2am := ⟨Agree.mono c0a.mono ca'.agree, Nat.le_trans c0a.mono ca'.mono, ca'.holds, ca'.wf⟩
+      have c0b' : Carried ctx b0 ρb s ρb' s' s2bm := ⟨Agree.mono c0b.mono cb'.agree, Nat.le_trans c0b.mono cb'.mono, cb'.holds, cb'.wf⟩
       have hpla2 : (backFrom c.keeps sta s2am).plain = s1a := hs1a.symm
       have hplb2 : (backFrom c.keeps stb s2bm).plain = s1b := hs1b.symm
       exact K _ i.next ρa' ρb' (backFrom c.keeps sta s2am) (backFrom c.keeps stb s2bm)
         (List.mem_cons_self ..) hripa2 hripb2
-        ((ca'.q _).fields rfl rfl rfl rfl rfl rfl) ((cb'.q _).fields rfl rfl rfl rfl rfl rfl)
+        ((c0a'.q _).fields rfl rfl rfl rfl rfl rfl) ((c0b'.q _).fields rfl rfl rfl rfl rfl rfl)
         (haftera cleanRet s2am (fun hcr => callReturnsClean_givesNumber hcr) hqma)
         (hafterb cleanRet s2bm (fun hcr => callReturnsClean_givesNumber hcr) hqmb)
         Aback ⟨(fun h => by cases h), (fun h => by cases h)⟩
@@ -4709,16 +4722,20 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
       have hfit : callFits ctx s i c = true := by simpa using hfit
       have F := callFits_sound E H hfit
       obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      obtain ⟨sk, r0, e0, h⟩ := V.bind_ok h
       obtain ⟨s', r1, e1, h⟩ := V.bind_ok h
       split at h
       next => exact (refuse_ok h).elim
       next hcq =>
-      have hcq : callQuiet ctx (quietAtCall s c) c = true := by simpa using hcq
+      have hcq : callQuiet ctx (quietAtCall sk c) c = true := by simpa using hcq
       have hp := V.pure_ok h; injection hp with hn _; subst hn
       obtain ⟨q, hq, fitq, hsbok, _, meets, trok, trok2⟩ := W name c hl2
       have hcode : (pc, i) ∈ p.code := by rw [E.code]; exact lookup_mem hl
-      obtain ⟨h8, hw, hpre, hdec, hread, hwrite, hpost⟩ := symCall_sound E e1 H wf q fitq i F (E.fits hcode)
-      obtain ⟨hrsp_m, _, hafter⟩ := callQuiet_sound E (quietAtCall_marks M c) (quietAtCall_holds H c) hcq q i F hw hwrite
+      have c0 := symKnow_sound KNOWN e0 H wf
+      have hqeq : sk.q = s.q := (symKnow_sp KNOWN e0).2.1
+      have M1 : MarksOk ctx s0 sk.q st := hqeq ▸ M
+      obtain ⟨h8, hw, hpre, hdec, hread, hwrite, hpost⟩ := symCall_sound E e1 c0.holds c0.wf q fitq i F (E.fits hcode)
+      obtain ⟨hrsp_m, _, hafter⟩ := callQuiet_sound E (quietAtCall_marks M1 c) (quietAtCall_holds c0.holds c) hcq q i F hw hwrite
       have hbd : ∀ r m, ctx.recBound name c s0 = some (r, m) → (afterCall p q i st).reg r < m := by
         intro r m hb; unfold Ctx.recBound at hb
         split at hb
@@ -4736,11 +4753,11 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
         next => cases hb
       have hload := loaded_call E H q i F.link h8 hw
       have hclr := clear_call Kc H p q i F.link hw hwrite
-      have hclean_c : c.cleanAtEntry.all (quietAtCall s c).q.regq.contains = true := by
+      have hclean_c : c.cleanAtEntry.all (quietAtCall sk c).q.regq.contains = true := by
         simp only [callQuiet, Bool.and_eq_true] at hcq; exact hcq.1.1.1.1
       have hta : ∀ stb, Alike st stb → c.traceAgree ctx.defs (afterCall p q i st) (afterCall p q i stb) := fun stb A =>
-        callQuiet_traceAgree_alike E E.quiet hsel (quietAtCall_holds H c) (quietAtCall_marks M c) A F h8 hw hwrite hcq
-      let cleanRet := callReturnsClean ctx (quietAtCall s c) c
+        callQuiet_traceAgree_alike E E.quiet hsel (quietAtCall_holds c0.holds c) (quietAtCall_marks M1 c) A F h8 hw hwrite hcq
+      let cleanRet := callReturnsClean ctx (quietAtCall sk c) c
       refine RunsT.call st i name c q cleanRet hfetch hc hl2 hq hsbok F.link hrsp_m hbd hload hclr hpre meets trok hta ?_ ?_
       · intro hcr stb s1a s1b s2a s2b A hloadb hclrb hpreb Eina Einb hpost2a hpost2b hs1a hs1b
         have hta_call := hta stb A
@@ -4756,7 +4773,7 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
           simp only [hret] at hcr
           have hvea := hpost2a.2.2.2.2.1 e hret
           have hveb := hpost2b.2.2.2.2.1 e hret
-          have hsame := (callExprClean_alike E E.quiet hsel (quietAtCall_holds H c) (quietAtCall_marks M c) A F h8 hw hclean_c hcr (.int (s2a.reg c.retReg))).mp hvea
+          have hsame := (callExprClean_alike E E.quiet hsel (quietAtCall_holds c0.holds c) (quietAtCall_marks M1 c) A F h8 hw hclean_c hcr (.int (s2a.reg c.retReg))).mp hvea
           have hu := Value.unique hsame hveb
           injection hu with hu; exact Int.ofNat.inj hu
         | none =>
@@ -4776,7 +4793,7 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
                 obtain ⟨_, trokr⟩ := trok2 rh hrh
                 have F_r : Fits ctx st i (c.forResult rh) := ⟨F.machine, F.link, F.aligned⟩
                 have hta_r := callQuiet_traceAgree_alike (c := c.forResult rh) E E.quiet hsel
-                  (quietAtCall_holds H c) (quietAtCall_marks M c) A F_r h8 hw hwrite hcr
+                  (quietAtCall_holds c0.holds c) (quietAtCall_marks M1 c) A F_r h8 hw hwrite hcr
                 have hrf_r : (c.forResult rh).resultFollowsTrace = true := by
                   simp [Contract.forResult, Contract.resultFollowsTrace, hri]
                 exact heq0 ((trokr _ _ hbd hload ((forResult_clear c rh _ _ _).mpr hclr) ((forResult_pre c rh _ _).mpr hpre)
@@ -4792,8 +4809,9 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
           ⟨by simp [s2m, postCallMarks], fun h0 => by simp [s2m, postCallMarks, hcr_imp h0],
            fun a hf ho => by simp [s2m, postCallMarks, hf, ho]⟩
         obtain ⟨hrip2, ρ', c'⟩ := hpost s2m hpost_m hdata_m
+        have c0' : Carried ctx s0 ρ s ρ' s' s2m := ⟨Agree.mono c0.mono c'.agree, Nat.le_trans c0.mono c'.mono, c'.holds, c'.wf⟩
         exact K _ i.next ρ' (backFrom c.keeps st s2m) (List.mem_cons_self ..) hrip2
-          ((c'.q _).fields rfl rfl rfl rfl rfl rfl)
+          ((c0'.q _).fields rfl rfl rfl rfl rfl rfl)
           (hafter cleanRet s2m (fun hcr => callReturnsClean_givesNumber hcr) hqm)
 
 def ReliedT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (seen : List Seen) (n : Nat) (ρ : Nat → Int) : Prop :=

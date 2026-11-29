@@ -2571,18 +2571,14 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   unfold symCall at h
-  obtain ⟨s1, r1, e1, h⟩ := V.bind_ok h
-  have C := symKnow_sound (ctx := ctx) KNOWN e1 H wf
   obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
   obtain ⟨s', r3, e3, h⟩ := V.bind_ok h
   obtain ⟨_, r4, e4, h⟩ := V.bind_ok h
-  have hs' : s' = s' := rfl
   simp only [Pure.pure, V.pure, Except.ok.injEq, Prod.mk.injEq] at h
   rcases h with ⟨rfl, _⟩
-  obtain ⟨hex, hdec⟩ := callPreOk_sound E F C.holds e2 e4
-  obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCall'_sound E e3 C.holds C.wf q hq i F hret hex
+  obtain ⟨hex, hdec⟩ := callPreOk_sound E F H e2 e4
+  obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCall'_sound E e3 H wf q hq i F hret hex
   refine ⟨h8, hw, hpre, hdec, hread, hwrite, fun s2 p2 d2 => ?_⟩
-  obtain ⟨hrip, ρ', C'⟩ := hpost s2 p2 d2
-  exact ⟨hrip, ρ', ⟨Agree.mono C.mono C'.agree, Nat.le_trans C.mono C'.mono, C'.holds, C'.wf⟩⟩
+  exact hpost s2 p2 d2
 
 end Ode

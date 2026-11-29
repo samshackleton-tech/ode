@@ -369,11 +369,25 @@ pub fn as_num(
     v: SpecVal,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
+    stream: Option<&mut ProofStream<'_>>,
+) -> Result<Row, String> {
+    as_num_with(ctx, v, env, st, stream, 8)
+}
+
+fn as_num_with(
+    ctx: &FnCtx<'_>,
+    v: SpecVal,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
     mut stream: Option<&mut ProofStream<'_>>,
+    fuel: usize,
 ) -> Result<Row, String> {
     match v {
         SpecVal::Row(r) => Ok(r),
         SpecVal::Call(ref fn_nm, ref args) => {
+            if fuel == 0 {
+                return Err("definitions opened one inside another, too many deep".to_string());
+            }
             for (c0, r0) in held_values(st) {
                 if c0 == v {
                     return Ok(r0);
@@ -400,9 +414,19 @@ pub fn as_num(
                 let sub_env: HashMap<String, SpecVal> =
                     def.params.iter().cloned().zip(args.iter().cloned()).collect();
                 let val = eval_sexpr(ctx, &def.body, &sub_env, st, Some(strm))?;
-                let res = as_num(ctx, val, env, st, Some(strm))?;
-                st.eqs.insert(0, (v, SpecVal::Row(res.clone())));
-                return Ok(res);
+                return match val {
+                    SpecVal::Row(r) => {
+                        st.eqs.insert(0, (v, SpecVal::Row(r.clone())));
+                        Ok(r)
+                    }
+                    SpecVal::Call(_, _) => {
+                        st.eqs.insert(0, (v, val.clone()));
+                        as_num_with(ctx, val, env, st, Some(strm), fuel - 1)
+                    }
+                    other => Err(format!(
+                        "a use of a definition opened where a number is needed, and its value is still no number ({other:?})"
+                    )),
+                };
             }
             Err(format!("expected `held` or `open` for `{v:?}`, got `{tag}`"))
         }

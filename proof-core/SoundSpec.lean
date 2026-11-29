@@ -1006,66 +1006,103 @@ def DeeperSound (ctx : Ctx) (s0 : State) (deeper : Sym → SCall → V Sym) : Pr
   ∀ {s s' : Sym} {c : SCall} {items rest : Items} {ρ : Nat → Int} {st : State},
     deeper s c items = .ok (s', rest) → Holds ctx s0 ρ s st → WF ctx s → c.bounded s.nvars → ∃ ρ', Carried ctx s0 ρ s ρ' s' st
 
+/-- The value the verifier takes a use of a definition to have is its value (following chained tail-calls). -/
+theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper) :
+    ∀ {fuel : Nat} {ρ : Nat → Int} {s : Sym} {st : State},
+    Holds ctx s0 ρ s st → WF ctx s →
+    ∀ {c : SCall}, c.bounded s.nvars → ∀ {x : Row} {s' : Sym} {items rest : Items},
+    heldForWith ctx deeper fuel s c items = .ok ((x, s'), rest) →
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' x)) ∧ bounded s'.nvars x
+  | 0, _, _, _, _, _, _, _, _, _, _, _, h => by
+    unfold heldForWith at h
+    exact (refuse_ok h).elim
+  | fuel + 1, ρ, s, st, H, wf, c, hc, x, s', items, rest, h => by
+    unfold heldForWith at h
+    cases hk : knownValue s.spec c with
+    | some v =>
+      simp only [hk] at h
+      have := V.pure_ok h
+      injection this with h1 _
+      injection h1 with h1 h2
+      subst h1 h2
+      have m := knownValue_mem hk
+      exact ⟨ρ, Carried.here H wf, H.spec _ m, (wf.spec _ m).2⟩
+    | none =>
+      simp only [hk] at h
+      obtain ⟨item, r1, _, h⟩ := V.bind_ok h
+      cases item with
+      | none => cases h
+      | some it =>
+        cases it with
+        | proof _ _ => exact (refuse_ok h).elim
+        | proofRows _ _ => exact (refuse_ok h).elim
+        | know _ => exact (refuse_ok h).elim
+        | clear _ _ _ => exact (refuse_ok h).elim
+        | tag name k =>
+          simp only at h
+          split at h
+          next =>
+            cases hv : (heldValues s.spec)[k]? with
+            | none => simp only [hv] at h; exact (refuse_ok h).elim
+            | some cv =>
+              obtain ⟨c', v⟩ := cv
+              simp only [hv] at h
+              obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
+              have := V.pure_ok h
+              injection this with h1 _
+              injection h1 with h1 h2
+              subst h1 h2
+              have m := heldValues_mem (List.mem_of_getElem? hv)
+              have same := sameUse_sound H e2
+              exact ⟨ρ, Carried.here H wf, (same _).mpr (H.spec _ m), (wf.spec _ m).2⟩
+          next =>
+            split at h
+            next =>
+              obtain ⟨s1, r2, e2, h2⟩ := V.bind_ok h
+              obtain ⟨ρ1, c1⟩ := D e2 H wf hc
+              cases hk1 : knownValue s1.spec c with
+              | some v =>
+                simp only [hk1] at h2
+                have := V.pure_ok h2
+                injection this with h1 _
+                injection h1 with h1 h2'
+                subst h1 h2'
+                have m := knownValue_mem hk1
+                exact ⟨ρ1, c1, c1.holds.spec _ m, (c1.wf.spec _ m).2⟩
+              | none =>
+                simp only [hk1] at h2
+                cases hsp : s1.spec with
+                | nil => simp only [hsp] at h2; exact (refuse_ok h2).elim
+                | cons sf more =>
+                  simp only [hsp] at h2
+                  cases sf with
+                  | value _ _ => exact (refuse_ok h2).elim
+                  | neq _ => exact (refuse_ok h2).elim
+                  | same ca cb =>
+                    simp only at h2
+                    split at h2
+                    next hbeq =>
+                      have hca : ca = c := beq_iff_eq.mp hbeq
+                      subst hca
+                      have hmem : SFact.same ca cb ∈ s1.spec := by rw [hsp]; exact List.mem_cons_self
+                      have hsame := c1.holds.spec _ hmem
+                      have hbd2 : cb.bounded s1.nvars := (c1.wf.spec _ hmem).2
+                      have hbd1 : ca.bounded s1.nvars := SCall.bounded_mono c1.mono hc
+                      obtain ⟨ρ2, c2, cv2, b2⟩ := heldForWith_sound D c1.holds c1.wf hbd2 h2
+                      have cv2_at_1 := (CallValue_agree hbd2 c2.agree _).mpr cv2
+                      have cv1_at_1 := (hsame _).mpr cv2_at_1
+                      have cv1_at_2 := (CallValue_agree hbd1 c2.agree _).mp cv1_at_1
+                      exact ⟨ρ2, c1.then c2, cv1_at_2, b2⟩
+                    next => exact (refuse_ok h2).elim
+            next => exact (refuse_ok h).elim
+
 /-- The value the verifier takes a use of a definition to have is its value. -/
 theorem heldFor_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
     {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {c : SCall} (hc : c.bounded s.nvars) {x : Row} {s' : Sym} {items rest : Items}
     (h : heldFor ctx deeper s c items = .ok ((x, s'), rest)) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' x)) ∧ bounded s'.nvars x := by
-  unfold heldFor at h
-  cases hk : knownValue s.spec c with
-  | some v =>
-    simp only [hk] at h
-    have := V.pure_ok h
-    injection this with h1 _
-    injection h1 with h1 h2
-    subst h1 h2
-    have m := knownValue_mem hk
-    exact ⟨ρ, Carried.here H wf, H.spec _ m, (wf.spec _ m).2⟩
-  | none =>
-    simp only [hk] at h
-    obtain ⟨item, r1, _, h⟩ := V.bind_ok h
-    cases item with
-    | none => cases h
-    | some it =>
-      cases it with
-      | proof _ _ => exact (refuse_ok h).elim
-      | proofRows _ _ => exact (refuse_ok h).elim
-      | know _ => exact (refuse_ok h).elim
-      | clear _ _ _ => exact (refuse_ok h).elim
-      | tag name k =>
-        simp only at h
-        split at h
-        next =>
-          cases hv : (heldValues s.spec)[k]? with
-          | none => simp only [hv] at h; exact (refuse_ok h).elim
-          | some cv =>
-            obtain ⟨c', v⟩ := cv
-            simp only [hv] at h
-            obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
-            have := V.pure_ok h
-            injection this with h1 _
-            injection h1 with h1 h2
-            subst h1 h2
-            have m := heldValues_mem (List.mem_of_getElem? hv)
-            have same := sameUse_sound H e2
-            exact ⟨ρ, Carried.here H wf, (same _).mpr (H.spec _ m), (wf.spec _ m).2⟩
-        next =>
-          split at h
-          next =>
-            obtain ⟨s1, r2, e2, h⟩ := V.bind_ok h
-            obtain ⟨ρ1, c1⟩ := D e2 H wf hc
-            cases hk1 : knownValue s1.spec c with
-            | none => simp only [hk1] at h; exact (refuse_ok h).elim
-            | some v =>
-              simp only [hk1] at h
-              have := V.pure_ok h
-              injection this with h1 _
-              injection h1 with h1 h2
-              subst h1 h2
-              have m := knownValue_mem hk1
-              exact ⟨ρ1, c1, c1.holds.spec _ m, (c1.wf.spec _ m).2⟩
-          next => exact (refuse_ok h).elim
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' x)) ∧ bounded s'.nvars x :=
+  heldForWith_sound D H wf hc h
 
 /-- A result taken where a number is needed: the expression has that number as its value. -/
 theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)

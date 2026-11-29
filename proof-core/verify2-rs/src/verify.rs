@@ -997,6 +997,7 @@ fn explore(
                             .map(|(i, a)| (a.name.clone(), c_arg_regs[i].clone()))
                             .collect();
                         needs_of(ctx, c, &c_rmap_t, &st)?;
+                        sym_know(&mut st, stream, 200)?;
                         let mut cenv: HashMap<String, SpecVal> = HashMap::new();
                         let mut cenv_num: HashMap<String, Row> = HashMap::new();
                         for (idx, a) in c.args.iter().enumerate() {

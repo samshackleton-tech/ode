@@ -2474,32 +2474,45 @@ def sameUse (ctx : Ctx) (s : Sym) (c c' : SCall) : V Unit :=
   else if c'.f == c.f then sameArgs ctx s.facts c.args c'.args
   else refuse "the value held is of another use"
 
+def DEEP : Nat := 8
+
 /-- The value of a use of a definition, where a number is needed: the one held for it; or, where the proof
 says which (`held K`), the K-th value held, shown to be of a use with the same value; or, where the proof
-says to open it (`open`), the value its definition then gives it (`deeper` opens it). -/
+says to open it (`open`), the value its definition then gives it (`deeper` opens it), following chained
+tail-calls up to `fuel` deep. -/
+def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → Sym → SCall → V (Row × Sym)
+  | 0, _, _ => refuse "definitions opened one inside another, too many deep"
+  | fuel + 1, s, c =>
+    match knownValue s.spec c with
+    | some v => pure (v, s)
+    | none => do
+      match ← pop with
+      | some (.tag name k) =>
+        if name == "held" then
+          match (heldValues s.spec)[k]? with
+          | some (c', v) => do
+            sameUse ctx s c c'
+            pure (v, s)
+          | none => refuse "no such value is held"
+        else if name == "open" then do
+          let s' ← deeper s c
+          match knownValue s'.spec c with
+          | some v => pure (v, s')
+          | none =>
+            match s'.spec with
+            | .same c1 c2 :: _ =>
+              if c1 == c then heldForWith ctx deeper fuel s' c2
+              else refuse "a use of a definition opened where a number is needed, and its value is still no number"
+            | _ => refuse "a use of a definition opened where a number is needed, and its value is still no number"
+        else refuse "a number is expected (or a use of a definition whose value is held)"
+      | some _ => refuse "a number is expected (or a use of a definition whose value is held)"
+      | none =>
+        let ms := (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
+          if c'.f == c.f then some (toString k) else none
+        fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n"
+
 def heldFor (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) (c : SCall) : V (Row × Sym) :=
-  match knownValue s.spec c with
-  | some v => pure (v, s)
-  | none => do
-    match ← pop with
-    | some (.tag name k) =>
-      if name == "held" then
-        match (heldValues s.spec)[k]? with
-        | some (c', v) => do
-          sameUse ctx s c c'
-          pure (v, s)
-        | none => refuse "no such value is held"
-      else if name == "open" then do
-        let s' ← deeper s c
-        match knownValue s'.spec c with
-        | some v => pure (v, s')
-        | none => refuse "a use of a definition opened where a number is needed, and its value is still no number"
-      else refuse "a number is expected (or a use of a definition whose value is held)"
-    | some _ => refuse "a number is expected (or a use of a definition whose value is held)"
-    | none =>
-      let ms := (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
-        if c'.f == c.f then some (toString k) else none
-      fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n"
+  heldForWith ctx deeper DEEP s c
 
 /-- A result where a number is needed: a number, or a use of a definition whose value is held or found. -/
 def numberV (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (Row × Sym)
@@ -2645,8 +2658,6 @@ many deep. -/
 def opener (ctx : Ctx) : Nat → Sym → SCall → V Sym
   | 0 => fun _ _ => refuse "definitions opened one inside another, too many deep"
   | n + 1 => openCallWith ctx (opener ctx n)
-
-def DEEP : Nat := 8
 
 def seval (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V (SRes × Sym) :=
   sevalWith ctx (opener ctx DEEP) env s e
@@ -5564,10 +5575,8 @@ def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   else if c.outs.any (fun x => (frameAt s x.2.1).isSome) then symCallF ctx s c
   else symCallW ctx s c
 
-/-- A call: first the rows the proof file gives here join the facts (the bounds of the parts of runs
-handed over, where the facts do not say them at once); then `callPreOk`, `symCall'`, and `callDisjointOk`. -/
+/-- A call (after `symKnow`): `callPreOk`, `symCall'`, and `callDisjointOk`. -/
 def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
-  let s ← symKnow (ctx.advice.call · c) KNOWN s
   callPreOk ctx s name c
   let s' ← symCall' ctx s c
   callDisjointOk ctx s c
@@ -5854,6 +5863,7 @@ def symNext (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
       if !callFits ctx s i c then refuse "a call that is not one this function's machine makes of a function for that machine, or a stack pointer that is not shown to be a multiple of 16 at a call"
       else do
       needsOf ctx s c
+      let s ← symKnow (ctx.advice.call · c) KNOWN s
       let s' ← symCall ctx s name c
       if !callQuiet ctx (quietAtCall s c) c then
         refuse "at a call, something the called function's contract requires to stay out of the trace may depend on values kept out of the trace"

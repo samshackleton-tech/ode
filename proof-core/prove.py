@@ -366,6 +366,181 @@ def _strip_isolated_bounds(system):
     return [f for f in system if not (len(f.c) == 1 and f.c[0][0] in dead_vars)]
 
 
+def derive_divmod(system, limit=4000):
+    """Equality + bound-propagation + quotient-last elimination for packed bitfields and
+    chained div/mod formulas (e.g. `(w >> 16) & 255` over `w = ((a0<<6|a1)<<6|a2)<<6|a3`).
+    Relied on for nothing: every returned refutation is checked by the verifier."""
+    norm = klin.Facts.norm
+    how, live = {}, []
+    for f in system:
+        if f not in how: how[f] = None; live.append(f)
+    def done(final):
+        index = {}
+        def visit(f):
+            if f in index: return
+            h = how[f]
+            if h is not None: visit(h[0]); visit(h[2])
+            index[f] = None
+        visit(final)
+        used = list(index)
+        starts = [f for f in used if how[f] is None]
+        if system[-1] in starts: starts.remove(system[-1])
+        starts.append(system[-1])
+        for k, f in enumerate(starts): index[f] = k
+        steps = []
+        for f in used:
+            if how[f] is not None:
+                p, a, q, b = how[f]; index[f] = len(starts) + len(steps); steps.append((index[p], a, index[q], b))
+        if how[final] is None: k = starts.index(final); steps.append((k, 1, k, 1))
+        return [kprove.row(f) for f in starts], steps
+    for f in live:
+        if not f.c and f.k < 0: return done(f)
+    rows = [f for f in live if f.c]
+    seed_row = system[-1]
+    goal_vars = {v for v, _ in seed_row.c}
+
+    # Step 0: iteratively drop provably dead div/mod leaf equations (`x = D*q + r` where a
+    # wide-bounded quotient/dividend pair appears only in `{f, -f}` and not in the goal).
+    # Dropping rows is always sound because any contradiction from a subset refutes `system`.
+    changed = True
+    while changed:
+        changed = False
+        multi_by_var = {}
+        for f in rows:
+            if len(f.c) > 1:
+                for v, _ in f.c: multi_by_var.setdefault(v, []).append(f)
+        ub_map = {}
+        for r in rows:
+            if len(r.c) == 1 and r.c[0][1] == -1:
+                u = r.c[0][0]; ub_map[u] = min(ub_map.get(u, 1 << 100), r.k)
+        drop_eqs = set()
+        for f in rows:
+            if len(f.c) <= 1 or f in drop_eqs: continue
+            uniq_big = [u for u, a in f.c if abs(a) > 1 and u not in goal_vars and len(multi_by_var.get(u, [])) == 2]
+            uniq_one = [u for u, a in f.c if abs(a) == 1 and u not in goal_vars and len(multi_by_var.get(u, [])) == 2]
+            if uniq_big and uniq_one and any(ub_map.get(u, 1 << 100) >= 255 for u in uniq_big):
+                drop_eqs.add(f); drop_eqs.add(-f)
+        if drop_eqs:
+            rows = [f for f in rows if f not in drop_eqs]; changed = True
+
+    # Step 1: iterative single-variable bound propagation + integer `gcd` floor cuts
+    # (derives e.g. `w <= 16777215 => q1 <= 255 => q2 == 0` before Fourier-Motzkin drops `q2`).
+    lb, ub = {}, {}
+    def record(f):
+        if len(f.c) == 1:
+            v, a = f.c[0]
+            if a == 1:
+                val = -f.k
+                if v not in lb or val > lb[v][0]: lb[v] = (val, f); return True
+            elif a == -1:
+                val = f.k
+                if v not in ub or val < ub[v][0]: ub[v] = (val, f); return True
+        return False
+    for f in rows: record(f)
+    changed, iters = True, 0
+    while changed and iters < 16:
+        changed = False; iters += 1
+        for f in list(rows):
+            if len(f.c) < 2: continue
+            missing = []
+            for v, c in f.c:
+                if (c > 0 and v not in ub) or (c < 0 and v not in lb):
+                    missing.append(v)
+                    if len(missing) > 1: break
+            if len(missing) > 1: continue
+            targets = missing if len(missing) == 1 else [v for v, _ in f.c]
+            for tv in targets:
+                cur = f
+                for u, c in f.c:
+                    if u == tv: continue
+                    b_row = ub[u][1] if c > 0 else lb[u][1]
+                    m = c if c > 0 else -c
+                    nxt = norm(cur + b_row.scale(m))
+                    if nxt not in how: how[nxt] = (cur, 1, b_row, m)
+                    cur = nxt
+                if not cur.c and cur.k < 0: return done(cur)
+                if record(cur): rows.append(cur); changed = True
+
+    # Step 2: substitute exact unit-coeff equalities (single-var `q == 0` first, then defining `x = D*q + r`).
+    again = True
+    while again:
+        again = False; have = set(rows); cand = None; other_mult = {}
+        for r in rows:
+            for u, a in r.c:
+                if abs(a) > 1: other_mult[u] = max(other_mult.get(u, 0), abs(a))
+        for p in rows:
+            n = -p
+            if n not in have: continue
+            once = [s for s, a in p.c if abs(a) == 1]
+            if not once: continue
+            has_mult = any(abs(a) > 1 for _, a in p.c)
+            score = (0 if len(p.c) == 1 else (1 if has_mult else 2), len(p.c))
+            s = max(once, key=lambda u: (other_mult.get(u, 0), u))
+            if cand is None or score < cand[0]:
+                cand = (score, p, n, s)
+                if score[0] == 0: break
+        if cand is not None:
+            _, p, n, s = cand
+            up, down = (p, n) if dict(p.c)[s] > 0 else (n, p)
+            new = []
+            for r in rows:
+                if r == p or r == n: continue
+                b = dict(r.c).get(s, 0)
+                if b:
+                    e = down if b > 0 else up
+                    made = norm(r + e.scale(abs(b)))
+                    if made not in how: how[made] = (r, 1, e, abs(b))
+                    if not made.c:
+                        if made.k < 0: return done(made)
+                        continue
+                    r = made
+                new.append(r)
+            rows, again = list(dict.fromkeys(new)), True
+
+    # Step 3: Fourier-Motzkin keeping largest-coefficient quotients last so `norm()` triggers exact cuts.
+    rows = dict.fromkeys(rows); work = 0
+    while rows:
+        fixed = None
+        for f in rows:
+            if len(f.c) == 1 and abs(f.c[0][1]) == 1 and (-f) in rows:
+                fixed = (f, -f, f.c[0][0]); break
+        if fixed is not None:
+            p, n, s = fixed
+            up, down = (p, n) if p.c[0][1] > 0 else (n, p)
+            new_rows = {}
+            for r in rows:
+                if r == p or r == n: continue
+                b = dict(r.c).get(s, 0)
+                if b:
+                    e = down if b > 0 else up
+                    made = norm(r + e.scale(abs(b)))
+                    if made not in how: how[made] = (r, 1, e, abs(b))
+                    if not made.c:
+                        if made.k < 0: return done(made)
+                        continue
+                    r = made
+                new_rows[r] = None
+            rows = new_rows; continue
+        count = {}; cur_max = {}
+        for f in rows:
+            for s, a in f.c:
+                p = count.setdefault(s, [0, 0]); p[0 if a > 0 else 1] += 1
+                cur_max[s] = max(cur_max.get(s, 0), abs(a))
+        s = min(count, key=lambda s: (cur_max[s], count[s][0] * count[s][1], s))
+        rows, pos, neg = kprove.split_rows(rows, s)
+        pairs = len(pos) * len(neg); work += pairs
+        if len(rows) + pairs > limit or work > limit: return None
+        for p, a in pos:
+            for n, b in neg:
+                g = gcd(a, b)
+                r = norm(p.scale(b // g) + n.scale(a // g))
+                if r not in how: how[r] = (p, b // g, n, a // g)
+                if not r.c:
+                    if r.k < 0: return done(r)
+                else: rows[r] = None
+    return None
+
+
 def refutation(system, seed=-1, quick=False):
     """A proof that the rows (each >= 0) cannot all hold, or None; `seed`: the row asked about (the goal's, or the
     newest fact). Try the connected component (`bearing`) first — skipping dozens of unused register bounds on
@@ -409,6 +584,11 @@ def refutation(system, seed=-1, quick=False):
             if not found and not quick:
                 multiplied = frozenset(n for f in rows for n, c in f.c if abs(c) > 1)
                 if multiplied: found = kprove.derive(rows, 3000, last=multiplied)
+            if not found and not quick and len(rows) <= 80:
+                have_r = set(rows)
+                div_eqs = sum(1 for f in rows if len(f.c) >= 3 and (-f) in have_r and any(abs(c) >= 4 for _, c in f.c))
+                if div_eqs >= 4:
+                    found = derive_divmod(rows, 4000)
             found = found or kprove.derive(rows, 12000)
         FOUND[key] = found
     return FOUND[key]

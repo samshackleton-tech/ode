@@ -160,7 +160,7 @@ def callNeeds (ctx : Ctx) (s : Sym) (c : Contract) : List (String × Kind) → L
        match findRegion (s.reg r) ctx.contract.regions 0 with
        | some (.region k off) =>
          match ctx.contract.regions[k]? with
-         | some (_, lb) => [off, Lin.sub (Lin.var lb) (Lin.add off (s.reg l))]
+         | some (_, lb) => [off, s.reg l, Lin.sub (Lin.var lb) (Lin.add off (s.reg l))]
          | none => []
        | _ => []
      | none => []) ++ callNeeds ctx s c args regs
