@@ -413,6 +413,10 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
             has_impl_stack = any(re.match(r"^\s*stack\b", ec) for ec in im["extra_clauses"])
             has_impl_decreases = any(re.match(r"^\s*decreases\b", ec) for ec in im["extra_clauses"])
             explicit_stack = has_fn_stack or has_impl_stack
+            pre_stk_exprs = [m.group(1).strip() for ec in im["extra_clauses"] for m in [re.match(r"^\s*stack\s+(.+)$", ec)] if m]
+            if not pre_stk_exprs:
+                pre_stk_exprs = [m.group(1).strip() for m in re.finditer(r"(?m)^\s*stack\s+(.+)$", fn_rec["clauses_text"])]
+            const_stk_budget = int(pre_stk_exprs[-1]) if (pre_stk_exprs and re.fullmatch(r"\d+", pre_stk_exprs[-1])) else None
             impl_writable = set(fn_writable_bufs)
             for ec in im["extra_clauses"]:
                 impl_writable.update(re.findall(r"^\s*(?:ensures|writes)\s+([A-Za-z_]\w*)\b", ec))
@@ -431,6 +435,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                     writable_bufs=impl_writable,
                     allow_private_args=is_priv_fn,
                     callee_arg_regs=callee_arg_regs.get(arch),
+                    stack_budget=const_stk_budget,
                 )
             except ode_hl.HLErr as exc:
                 if im.get("portable"):
@@ -555,6 +560,19 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                 if not explicit_stack:
                     im["extra_clauses"] = list(im["extra_clauses"]) + [f"stack {eff_stack}"]
                 elif stk_vals and eff_stack > stk_vals[-1]:
+                    bd = res.get("stack_breakdown") or {}
+                    bd_parts = []
+                    if bd.get("callee_saved_bytes"):
+                        bd_parts.append(f"callee-saves {bd['callee_saved_bytes']} B")
+                    if bd.get("buf_bytes"):
+                        bd_parts.append(f"local bufs {bd['buf_bytes']} B")
+                    if bd.get("stack_var_bytes"):
+                        bd_parts.append(f"stack vars {bd['stack_var_bytes']} B")
+                    if bd.get("align_and_call_bytes"):
+                        bd_parts.append(f"align/call-slot {bd['align_and_call_bytes']} B")
+                    if max_call_callee_stk:
+                        bd_parts.append(f"callees {max_call_callee_stk} B")
+                    bd_str = f" (breakdown: {' + '.join(bd_parts)} = {eff_stack} B, over by {eff_stack - stk_vals[-1]} B)" if bd_parts else ""
                     if fn_rec["name"] == c_abi_fn or fn_rec["name"] not in called_by_other:
                         stk_hint = (
                             f"reduce simultaneously live `stack var`s / local `buf` bytes to fit `stack {stk_vals[-1]}` "
@@ -564,7 +582,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                         stk_hint = f"omit `stack` on this helper to auto-compute or raise to `stack {eff_stack}`"
                     im["hl_err"] = (
                         f"{src}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes, "
-                        f"exceeding explicit `stack {stk_vals[-1]}`; {stk_hint}"
+                        f"exceeding explicit `stack {stk_vals[-1]}`{bd_str}; {stk_hint}"
                     )
             # Attach Ode's fast calling convention (`preserves ...`) to every called/imported `fn`
             # (never on the explicit `--c-abi` FFI entry function).

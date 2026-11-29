@@ -355,12 +355,18 @@ def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_s
 
         tr = estimate.trace_memory(programs, symbol, target, init_regs=init_regs, init_mem=init_mem, max_steps=max_steps)
 
-        # 1. Fault or non-termination
+        # 1. Fault or step cap
         if not tr["returned"] or tr["fault"] is not None:
+            flt = str(tr["fault"] or "did not return")
+            if flt.startswith("hit max_steps"):
+                return {
+                    "status": "inconclusive", "cases_run": ran, "input": _fmt_env(env, kinds),
+                    "reason": f"concrete probe reached interpreter step limit ({flt}); not a proof of non-termination (check loop exit condition and byte-vs-word strides)",
+                }
             return {
                 "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
-                "reason": f"fault or non-termination: {tr['fault']}",
-                "expected": "returns cleanly", "actual": str(tr["fault"]),
+                "reason": f"fault during concrete execution: {flt}",
+                "expected": "returns cleanly", "actual": flt,
             }
 
         # 2. Stack pointer and callee-saved registers
@@ -414,16 +420,32 @@ def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_s
             if got_list != want_list:
                 # Find first differing index
                 diff_i = next(i for i, (g, w) in enumerate(zip(got_list, want_list)) if g != w)
-                if bkind == "bytes" and blen % 4 == 0 and isinstance(lv.get("expr"), tuple) and lv["expr"][0] == "call" and lv["expr"][1] == "bytes_of":
-                    nw = blen // 4
-                    w_got = [struct.unpack("<I", bytes(got_list[4*j:4*j+4]))[0] for j in range(nw)]
-                    w_want = [struct.unpack("<I", bytes(want_list[4*j:4*j+4]))[0] for j in range(nw)]
+                is_word_out = (
+                    bkind == "words"
+                    or (bkind == "bytes" and blen % 4 == 0 and isinstance(lv.get("expr"), tuple)
+                        and lv["expr"][0] == "call" and lv["expr"][1] == "bytes_of")
+                )
+                if is_word_out:
+                    if bkind == "words":
+                        w_got, w_want = list(got_list), list(want_list)
+                    else:
+                        nw = blen // 4
+                        w_got = [struct.unpack("<I", bytes(got_list[4*j:4*j+4]))[0] for j in range(nw)]
+                        w_want = [struct.unpack("<I", bytes(want_list[4*j:4*j+4]))[0] for j in range(nw)]
+                    nw = len(w_want)
                     bad_ws = [j for j in range(nw) if w_got[j] != w_want[j]]
                     wi = bad_ws[0]
+                    diag_lines = _diagnose_word_mismatch(w_want, w_got)
+                    why_s = (
+                        f"output `{oname}[{diff_i}]` disagrees with contract ({len(bad_ws)}/{nw} words differ)"
+                        if bkind == "words"
+                        else f"output `{oname}[{diff_i}]` (word {wi}, {len(bad_ws)}/{nw} words differ) disagrees with contract"
+                    )
                     return {
                         "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
-                        "reason": f"output `{oname}[{diff_i}]` (word {wi}, {len(bad_ws)}/{nw} words differ) disagrees with contract",
+                        "reason": why_s,
                         "expected": f"word[{wi}]=0x{w_want[wi]:08x}", "actual": f"word[{wi}]=0x{w_got[wi]:08x}",
+                        "detail": "\n".join(diag_lines),
                     }
                 fmt = (lambda x: f"0x{x:08x}") if bkind == "words" else str
                 return {
@@ -447,13 +469,244 @@ def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_s
     return {"status": "not refuted", "cases_run": ran}
 
 
+def _diagnose_word_mismatch(w_want, w_got):
+    """Build a concise lane-by-lane word comparison plus layout/transpose/permutation diagnosis."""
+    nw = len(w_want)
+    lines = []
+    # 1. Detect exact transpose / lane-interleaving / permutation patterns
+    layout_note = None
+    if nw == 16 and all(w_got[4 * r + c] == w_want[4 * c + r] for r in range(4) for c in range(4)):
+        layout_note = "output words are a 4x4 transpose of expected (`got[4*r+c] == want[4*c+r]`) — check transpose order"
+    elif nw == 32 and all(w_got[4 * w + l] == w_want[8 * l + w] for l in range(4) for w in range(8)):
+        layout_note = "output words are lane-interleaved (`got[4*w+lane] == want[8*lane+w]`) — missing or inverted 4x4 output transpose"
+    elif nw == 32 and all(w_got[8 * l + w] == w_want[4 * w + l] for l in range(4) for w in range(8)):
+        layout_note = "output words are transposed across the 4 blocks (`got[8*lane+w] == want[4*w+lane]`) — check transpose order"
+    elif nw == 64 and all(w_got[4 * w + l] == w_want[16 * l + w] for l in range(4) for w in range(16)):
+        layout_note = "output words are lane-interleaved (`got[4*w+lane] == want[16*lane+w]`) — missing or inverted 4x4 output transpose"
+    elif nw == 64 and all(w_got[16 * b + 4 * r + c] == w_want[16 * b + 4 * c + r] for b in range(4) for r in range(4) for c in range(4)):
+        layout_note = "each 16-word block is 4x4 transposed (`got[16*b+4*r+c] == want[16*b+4*c+r]`) — check block transpose order"
+    elif sorted(w_got) == sorted(w_want):
+        # Build non-identity word mapping
+        used = set()
+        maps = []
+        for i, gv in enumerate(w_got):
+            for j, wv in enumerate(w_want):
+                if j not in used and wv == gv:
+                    used.add(j)
+                    if i != j:
+                        maps.append(f"got[{i}]==want[{j}]")
+                    break
+        layout_note = "output words are a permutation of expected words: " + ", ".join(maps[:8]) + (" ..." if len(maps) > 8 else "")
+    elif nw >= 8 and len(set(w_got)) < len(set(w_want)):
+        seen_w = {}
+        dups = []
+        for i, gv in enumerate(w_got):
+            if gv in seen_w:
+                dups.append(f"w[{seen_w[gv]}]==w[{i}]=0x{gv:08x}")
+            else:
+                seen_w[gv] = i
+        if dups:
+            layout_note = "duplicate output words (" + ", ".join(dups[:3]) + ") — check overwritten vector lane or repeated gather/schedule index"
+    if layout_note:
+        lines.append(f"  layout:   {layout_note}")
+    # 2. Per-block summary for 4-way outputs (32 words = 4x8, 64 words = 4x16)
+    if nw in (32, 64):
+        bsz = nw // 4
+        bparts = []
+        for b in range(4):
+            ok_b = sum(1 for k in range(bsz) if w_got[b * bsz + k] == w_want[b * bsz + k])
+            bparts.append(f"blk{b}:{ok_b}/{bsz}")
+        lines.append(f"  blocks:   {', '.join(bparts)}")
+    # 3. Lane-by-lane hex view of the first 2 differing 4-word vectors
+    shown_vecs = 0
+    for v_idx in range((nw + 3) // 4):
+        lo = v_idx * 4
+        hi = min(nw, lo + 4)
+        if any(w_got[k] != w_want[k] for k in range(lo, hi)):
+            w_s = " ".join(f"{w_want[k]:08x}" for k in range(lo, hi))
+            g_s = " ".join(f"{w_got[k]:08x}" for k in range(lo, hi))
+            m_s = " ".join("   OK   " if w_got[k] == w_want[k] else "  DIFF  " for k in range(lo, hi))
+            lines.append(f"  words[{lo:2d}..{hi-1:2d}] want: [{w_s}]")
+            lines.append(f"  words[{lo:2d}..{hi-1:2d}] got:  [{g_s}]")
+            lines.append(f"               diff: [{m_s}]")
+            shown_vecs += 1
+            if shown_vecs >= 2:
+                break
+    return lines
+
+
+def _tag_word_name(val, tag_names):
+    """Format a 32-bit word as its symbolic input tag `arg[w]` if unchanged, else 8-hex."""
+    if val in tag_names:
+        return tag_names[val]
+    return f"0x{val:08x}"
+
+
+_SIMD_TRACE_OPS = (
+    "vmovdqu", "vmovdqu32", "vmovaps", "vmovq", "vpbroadcastd",
+    "vpshufd", "vshufps", "vpunpck", "vpblendd", "vpalignr", "vshufi32x4",
+    "sha256", "ldr q", "str q", "zip1", "zip2", "uzp1", "uzp2", "ext.16b", "rev32",
+)
+
+
+def trace_simd_lanes(programs, symbol, spec_text, target, line_maps=None, max_events=48):
+    """Run one tagged concrete pass via `core/conc.py` where each 32-bit input word carries a
+    unique tag `arg[w]`, printing lane-by-lane outputs of every SIMD load, shuffle, transpose,
+    and hardware SHA-256 op alongside its source line."""
+    import conc, table
+    spec = ode.Spec(spec_text)
+    if symbol not in spec.contracts:
+        return []
+    contract = spec.contracts[symbol]
+    args = contract.get("args", ())
+    kinds = [(name, _parse_arg_kind(ptype)) for name, ptype in args]
+    if any(k[0] == "unsupported" for _, k in kinds):
+        return []
+    arg_regs = ARG_REGS_ARM if target == "arm64" else ARG_REGS_X86
+    sp_name = "sp" if target == "arm64" else "rsp"
+    lo_b, _ = _extract_num_bounds(contract)
+    init_regs = {sp_name: 0x70000000}
+    init_mem = {}
+    tag_names = {}
+    cur_addr = 0x100000
+    for idx, (name, k) in enumerate(kinds):
+        reg = arg_regs[idx]
+        if k[0] == "number":
+            init_regs[reg] = lo_b.get(name, 64)
+        elif k[0] == "word":
+            tval = (0xA0 + idx) << 24
+            init_regs[reg] = tval
+            tag_names[tval] = name
+        elif k[0] == "counter":
+            tlo = ((0xA0 + idx) << 24) | 0
+            thi = ((0xA0 + idx) << 24) | 1
+            init_regs[reg] = tlo | (thi << 32)
+            tag_names[tlo] = f"lo({name})"
+            tag_names[thi] = f"hi({name})"
+        elif k[0] == "bytes":
+            ln = k[1] if isinstance(k[1], int) else lo_b.get(k[1], 64)
+            init_regs[reg] = cur_addr
+            for w in range(ln // 4):
+                tval = ((0xA0 + idx) << 24) | w
+                tag_names[tval] = f"{name}[{w}]"
+                raw = struct.pack("<I", tval)
+                for b in range(4):
+                    init_mem[cur_addr + 4 * w + b] = raw[b]
+            cur_addr += max(64, ((ln + 63) // 64) * 64)
+        elif k[0] == "words":
+            nw = k[1]
+            init_regs[reg] = cur_addr
+            for w in range(nw):
+                tval = ((0xA0 + idx) << 24) | w
+                tag_names[tval] = f"{name}[{w}]"
+                raw = struct.pack("<I", tval)
+                for b in range(4):
+                    init_mem[cur_addr + 4 * w + b] = raw[b]
+            cur_addr += max(64, ((nw * 4 + 63) // 64) * 64)
+
+    _, heads = estimate.load_table(target)
+    g_names = ([f"x{i}" for i in range(31)] + ["sp"]) if target == "arm64" else (
+        "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
+    )
+    g = {r: 0 for r in g_names}
+    g.update(init_regs)
+    x = {i: (0,) * 16 for i in range(32)}
+    km = {i: (0,) * 16 for i in range(8)}
+    st = conc.State(g, x, {}, 0, 0, km)
+    import collections
+    mem = collections.defaultdict(int)
+    mem.update(init_mem)
+    st.mem = mem
+    SENTINEL = 0xDEADBEEF00000000
+    if target == "arm64":
+        st.g["x30"] = SENTINEL
+    else:
+        st.g["rsp"] = (st.g["rsp"] - 8) & table.M64
+        for i in range(8):
+            st.mem[st.g["rsp"] + i] = (SENTINEL >> (8 * i)) & 0xFF
+
+    parsed_prog = {}
+    for sym, decoded in programs.items():
+        by_pc = {}
+        for pc, end_pc, text in decoded:
+            row, raw_bind = table.find(heads, table.parse_row(text))
+            by_pc[pc] = (end_pc, row, estimate._conc_bind(raw_bind), text)
+        parsed_prog[sym] = by_pc
+
+    lmap_by_pc = {r["pc"]: r for r in ((line_maps or {}).get(symbol) or ())}
+    events = []
+    cur_sym, pc, steps = symbol, 0, 0
+    call_stack = []
+    while steps < 5000 and len(events) < max_events:
+        by_pc = parsed_prog.get(cur_sym)
+        if by_pc is None or pc not in by_pc:
+            break
+        end_pc, row, bind, text = by_pc[pc]
+        st.to, st.called, st.returned = None, None, False
+        prev_x = {i: st.x[i] for i in range(32)}
+        steps += 1
+        try:
+            conc.run(row, bind, st)
+        except Exception:
+            break
+        if cur_sym == symbol:
+            lrow = lmap_by_pc.get(pc)
+            asm_s = (lrow["asm"] if lrow else text).strip()
+            low_asm = asm_s.lower()
+            if any(op in low_asm for op in _SIMD_TRACE_OPS):
+                changed = [i for i in range(32) if st.x[i] != prev_x[i]]
+                if changed:
+                    vi = changed[0]
+                    is_wide = "zmm" in low_asm
+                    lanes = st.x[vi][:16] if is_wide else st.x[vi][:4]
+                    rlabel = (f"zmm{vi}" if is_wide else (f"v{vi}" if target == "arm64" else f"xmm{vi}"))
+                    l_str = ", ".join(_tag_word_name(w, tag_names) for w in lanes)
+                    src_ln = lrow["line"] if lrow else 0
+                    src_s = ((lrow.get("hl_src") or asm_s).strip()) if lrow else asm_s
+                    events.append(f"  line {src_ln:4d} | {src_s:<42s} -> {rlabel} = [{l_str}]")
+        if st.returned:
+            if target == "x86_64":
+                st.g["rsp"] = (st.g["rsp"] + 8) & table.M64
+            if not call_stack:
+                break
+            cur_sym, pc = call_stack.pop()
+            continue
+        if st.called is not None:
+            callee = st.called
+            if callee in parsed_prog:
+                call_stack.append((cur_sym, end_pc))
+                if target == "arm64":
+                    st.g["x30"] = end_pc
+                else:
+                    st.g["rsp"] = (st.g["rsp"] - 8) & table.M64
+                cur_sym, pc = callee, 0
+            else:
+                pc = end_pc
+            continue
+        if st.to is not None:
+            if isinstance(st.to, str) and st.to in parsed_prog:
+                cur_sym, pc = st.to, 0
+            elif isinstance(st.to, int) and st.to in parsed_prog.get(cur_sym, ()):
+                pc = st.to
+            else:
+                break
+            continue
+        pc = end_pc
+    return events
+
+
 def format_refutation(res, symbol):
     if res["status"] == "FALSE":
-        return (f"counterexample ({symbol}, FALSE on probe #{res['cases_run']}):\n"
+        base = (f"counterexample ({symbol}, FALSE on probe #{res['cases_run']}):\n"
                 f"  why:      {res['reason']}\n"
                 f"  input:    {res['input']}\n"
                 f"  expected: {res['expected']}\n"
                 f"  actual:   {res['actual']}")
+        if res.get("detail"):
+            return base + "\n" + res["detail"]
+        return base
+    if res["status"] == "inconclusive":
+        return (f"counterexample ({symbol}): inconclusive on probe #{res['cases_run']}: {res.get('reason', '')}")
     if res["status"] == "not refuted":
         return (f"counterexample ({symbol}): none found on {res['cases_run']} concrete probe input(s) "
                 f"(code matched contract functionally; check loop place, trace clause, or proof)")

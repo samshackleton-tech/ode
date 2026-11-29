@@ -1,0 +1,406 @@
+#!/usr/bin/env pypy3
+"""Causal tests for the 4 v16 RCA UX improvements:
+  1. Source-level loop/call obligation diagnostics (entry vs back-edge vs return,
+     call-site stack budget, runtime-loop frame generalization, step-cap inconclusiveness).
+  2. Unified storage-constraint diagnostics (call-live callees, proof-clause register
+     requirement, safe stack-var candidates, remaining stack budget & frame breakdown).
+  3. Lane-by-lane SIMD oracle / shuffle debugger (`refute_conc` transpose/permutation/
+     duplicate detection + `ode advise --lanes` on both x86-64 and AArch64 + zero
+     Quickstart leakage).
+  4. Partial-source truncation detection & granular failure categories in `run_suite.py`.
+"""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+for _d in (str(HERE), str(ROOT / "proof-core"), str(ROOT / "core"),
+           str(ROOT / "kcheck"), str(ROOT / "advice"), str(ROOT / "paper" / "EXPERIMENTS")):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import ode_audit
+import ode_tool
+import ode_unified
+import prove
+import refute_conc
+import run_suite
+
+HAVE_LEAN = os.path.isfile(prove.EXE)
+STD_STORES = (str(ROOT / "std"),)
+
+
+def _pack_expect_fail(src, fn_name, target):
+    with tempfile.TemporaryDirectory(prefix="ode_ux_") as td:
+        d = Path(td)
+        sp = d / "t.ode"
+        sp.write_text(src, encoding="utf-8")
+        try:
+            res = ode_audit.pack_verified(
+                str(sp), None, str(d / "o.o"), str(d / "o.proof"),
+                fn_name=fn_name, target=target, c_abi=True, stores=STD_STORES,
+            )
+            raise AssertionError(f"Expected failure, got verdict={res['verdict']}")
+        except (ode_audit.PackProofError, ode_unified.UnifiedErr) as exc:
+            if isinstance(exc, ode_audit.PackProofError):
+                by_sym = {exc.fn_sym: exc.info} if (exc.fn_sym and exc.info) else {}
+                diag, _ = ode_tool.format_source_diagnostic(
+                    by_sym, exc.pc, exc.fn_sym, exc.reason, target=exc.target,
+                    contract=exc.contract, spec_text=exc.spec_text,
+                )
+                if exc.extra_note:
+                    diag = diag + "\n" + exc.extra_note
+                return diag
+            return str(exc)
+
+
+class TestUXDiagnostics(unittest.TestCase):
+    # ---- UX #1: Source-level loop & call obligation diagnostics ----
+
+    @unittest.skipUnless(HAVE_LEAN, "requires built proof-core odeverify/odeprove")
+    def test_01_loop_backedge_vs_return_missing_progress(self):
+        # A. Back-edge failure from global cap instead of inductive `acc <= 255 * i` (F26 pattern)
+        src_cap = """\
+def sum_b(a, n) {
+    if n == 0 then 0 else sum_b(a, n - 1) + a[n - 1]
+}
+fn sum_cap(a: n bytes, n: u64) -> u64
+    requires n <= 16
+    returns sum_b(a, n)
+    trace depends on n
+{
+    var i: u64 := 0
+    var acc: u64 := 0
+    while i < n
+        maintains i <= n, acc <= 4080
+        maintains sum_b(a, i) == acc
+        decreases n - i
+    {
+        acc := acc + a[i]
+        i := i + 1
+    }
+    return acc
+}
+"""
+        diag_cap = _pack_expect_fail(src_cap, "sum_cap", "arm64")
+        self.assertIn("obligation site: loop back-edge", diag_cap)
+        self.assertIn("acc <= 4080", diag_cap)
+        self.assertIn("inductive bound", diag_cap)
+
+        # Positive control: replacing fixed cap with inductive `acc <= 255 * i` proves `shown`!
+        src_ind = src_cap.replace("acc <= 4080", "acc <= 255 * i")
+        with tempfile.TemporaryDirectory(prefix="ode_ux_ok_") as td:
+            d = Path(td)
+            sp = d / "ok.ode"
+            sp.write_text(src_ind, encoding="utf-8")
+            res = ode_audit.pack_verified(
+                str(sp), None, str(d / "o.o"), str(d / "o.proof"),
+                fn_name="sum_cap", target="arm64", c_abi=True, verifier="both",
+            )
+            self.assertEqual(res["verdict"], "shown")
+
+        # A0. Entry failure: functionally correct code with a `maintains` clause false on entry (`i + 1 <= n` fails at n == 0!)
+        src_entry_bad = src_cap.replace("maintains i <= n, acc <= 4080", "maintains i + 1 <= n, acc <= 255 * i")
+        diag_ent = _pack_expect_fail(src_entry_bad, "sum_cap", "arm64")
+        self.assertIn("obligation site: loop entry", diag_ent)
+        self.assertNotIn("obligation site: loop back-edge", diag_ent)
+
+        # B. Return failure from missing progress relation in loop `maintains` (F16/F18/F32 pattern)
+        src_noprog = """\
+def sum_b(a, n) {
+    if n == 0 then 0 else sum_b(a, n - 1) + a[n - 1]
+}
+fn sum_noprog(a: n bytes, n: u64) -> u64
+    requires n <= 16
+    returns sum_b(a, n)
+    trace depends on n
+{
+    var i: u64 := 0
+    var acc: u64 := 0
+    while i < n
+        maintains i <= n, acc <= 255 * i
+        decreases n - i
+    {
+        acc := acc + a[i]
+        i := i + 1
+    }
+    return acc
+}
+"""
+        diag_ret = _pack_expect_fail(src_noprog, "sum_noprog", "x86_64")
+        self.assertIn("obligation site: function return", diag_ret)
+        self.assertIn("missing progress relation", diag_ret)
+
+    @unittest.skipUnless(HAVE_LEAN, "requires built proof-core odeverify/odeprove")
+    def test_02_runtime_loop_vector_buf_vs_straight_line_hint(self):
+        # Pre-loop vector `buf` reloaded inside a runtime (non-unrolled) loop (F03 pattern):
+        # hint MUST explain loop frame generalization + `unroll`, NOT scalar-vs-vector.
+        src_loop_buf = """\
+def add7(w) { [w[i] + w[i] + w[i] + w[i] + w[i] + w[i] + w[i] for i in 0..4] }
+fn vec_loop_buf(out: 16 bytes, inp: 16 bytes)
+    requires disjoint(out, inp, 1)
+    ensures out = bytes_of(add7(words(inp)))
+    trace depends on nothing
+    stack 64
+{
+    buf tmp[16] align 16
+    let v0: u32x4 := inp.u32x4(0)
+    tmp.u32x4(0) := v0
+    var acc: u32x4 := v0
+    for r in 0..6 {
+        let cur: u32x4 := tmp.u32x4(0)
+        acc +%= cur
+    }
+    out.u32x4(0) := acc
+}
+"""
+        diag_lb = _pack_expect_fail(src_loop_buf, "vec_loop_buf", "x86_64")
+        self.assertIn("forgotten when the loop header generalizes", diag_lb)
+        self.assertIn("unroll", diag_lb)
+
+        # Positive control: adding `unroll` makes the exact same loop verify `shown` on both verifiers!
+        src_unrolled = src_loop_buf.replace("for r in 0..6 {", "for r in 0..6 unroll {")
+        with tempfile.TemporaryDirectory(prefix="ode_ux_vok_") as td:
+            d = Path(td)
+            sp = d / "u.ode"
+            sp.write_text(src_unrolled, encoding="utf-8")
+            res = ode_audit.pack_verified(
+                str(sp), None, str(d / "o.o"), str(d / "o.proof"),
+                fn_name="vec_loop_buf", target="x86_64", c_abi=True, verifier="both",
+            )
+            self.assertEqual(res["verdict"], "shown")
+
+    @unittest.skipUnless(HAVE_LEAN, "requires built proof-core odeverify/odeprove")
+    def test_03_call_site_stack_exhaustion_diagnostic(self):
+        # Recursive call whose stack formula `32 + 32 * d` is exhausted when `d` is unchanged (F15 pattern)
+        src_stk_call = """\
+def id_n(d, k) { if k == 0 then d else id_n(d, k - 1) }
+fn rec_sib(d: u64, k: u64) -> u64
+    requires d <= 4, k <= 4
+    returns id_n(d, k)
+    decreases k
+    trace depends on d, k
+    stack 32 + 32 * d
+{
+    if k == 0 { return d }
+    let r: u64 := rec_sib(d, k - 1)
+    return r
+}
+"""
+        diag_sc = _pack_expect_fail(src_stk_call, "rec_sib", "arm64")
+        self.assertIn("stack", diag_sc.lower())
+        self.assertIn("obligation site: call to `rec_sib`", diag_sc)
+
+    def test_04_concrete_step_cap_is_inconclusive_never_false(self):
+        # A valid terminating O(n^2) loop hitting a small max_steps cap MUST return `inconclusive`,
+        # NEVER `FALSE` (`refused with a proof`, F31 regression).
+        src = """\
+fn slow_ok(n: u64) -> u64
+    requires n == 20
+    returns n
+    trace depends on n
+{
+    var i: u64 := 0
+    while i < n
+        maintains i <= n
+        decreases n - i
+    {
+        i := i + 1
+    }
+    return i
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_stepcap_") as td:
+            sp = Path(td) / "s.ode"
+            sp.write_text(src, encoding="utf-8")
+            target, compiled = ode_tool.compile_source(str(sp), target="x86_64")
+            parsed = ode_unified.parse_unified(src, str(sp))
+            spec_txt, _ = ode_unified.extract_spec(parsed, target_key="x86_64", fn_name="slow_ok", src=str(sp))
+            op = Path(td) / "s.o"
+            op.write_bytes(compiled[0]["elf"])
+            import estimate
+            _, dec = estimate.decode_object(str(op), compiled[0]["symbol"], "x86_64")
+            ref = refute_conc.refute_function({compiled[0]["symbol"]: dec}, compiled[0]["symbol"], spec_txt, "x86_64", cases=2, max_steps=15)
+            self.assertEqual(ref["status"], "inconclusive", ref)
+            self.assertNotEqual(ref["status"], "FALSE")
+            self.assertIn("inconclusive", refute_conc.format_refutation(ref, "slow_ok"))
+
+    # ---- UX #2: Unified storage-constraint diagnostics ----
+
+    def test_05_unified_storage_constraints_reg_proof_and_stack_budget(self):
+        # A. Live-across-call register exhaustion with proof-clause var, safe var, and tight stack budget (F06/F37/F39)
+        src_tight = """\
+fn leaf(x: u64) -> u64
+    requires x <= 100
+    returns x + 1
+    trace depends on x
+{
+    var a := x + 1
+    var b := a + 1
+    var c := b + 1
+    var d := c + 1
+    var e := d + 1
+    var f := e + 1
+    return x + 1 + (a - a) + (b - b) + (c - c) + (d - d) + (e - e) + (f - f)
+}
+fn tight_caller(n: u64, x: u64) -> u64
+    requires n <= 4, x <= 10
+    returns x
+    trace depends on n, x
+    stack 48
+{
+    var a1 := x + 1
+    var a2 := x + 2
+    var a3 := x + 3
+    var a4 := x + 4
+    var a5 := x + 5
+    var a6 := x + 6
+    var i := 0
+    while i < n
+        maintains i <= n, a1 == x + 1
+        decreases n - i
+    {
+        let t := leaf(i)
+        i := i + 1
+        let _u := t
+    }
+    return x + (a1 - a1) + (a2 - a2) + (a3 - a3) + (a4 - a4) + (a5 - a5) + (a6 - a6)
+}
+"""
+        diag = _pack_expect_fail(src_tight, "tight_caller", "x86_64")
+        self.assertIn("call-live constraint:", diag)
+        self.assertIn("leaf", diag)
+        self.assertIn("in proof clause: MUST stay in reg", diag)
+        self.assertIn("safe for stack var", diag)
+        self.assertIn("stack budget", diag)
+        self.assertIn("do NOT add another `stack var`", diag)
+
+        # B. `stack var` named in `maintains` lists safe alternative register variables (F22/F37)
+        src_stk_maint = """\
+fn bad_stk_maint(n: u64, x: u64) -> u64
+    requires n <= 4, x <= 10
+    returns n
+    trace depends on n, x
+    stack 64
+{
+    let cold_v := x + 5
+    stack var i: u64 := 0
+    while i < n
+        maintains i <= n
+        decreases n - i
+    {
+        i := i + 1
+    }
+    return i + (cold_v - cold_v)
+}
+"""
+        diag_sm = _pack_expect_fail(src_stk_maint, "bad_stk_maint", "x86_64")
+        self.assertIn("cannot be named directly in `maintains`", diag_sm)
+        self.assertIn("safe register variables you CAN move to `stack(x86_64) var` instead", diag_sm)
+        self.assertIn("cold_v", diag_sm)
+        self.assertIn("stack budget:", diag_sm)
+
+        # C. Explicit stack budget exceeded reports exact per-component breakdown (F06)
+        src_over_stk = """\
+fn over_stk(x: u64) -> u64
+    returns x
+    trace depends on x
+    stack 16
+{
+    buf tmp[32] align 16
+    tmp.u64(0) := x
+    return tmp.u64(0)
+}
+"""
+        diag_os = _pack_expect_fail(src_over_stk, "over_stk", "x86_64")
+        self.assertIn("exceeding explicit `stack 16`", diag_os)
+        self.assertIn("breakdown:", diag_os)
+        self.assertIn("local bufs 32 B", diag_os)
+
+    # ---- UX #3: Lane-by-lane SIMD oracle / shuffle debugger & Quickstart leakage ----
+
+    def test_06_simd_word_mismatch_transpose_and_duplicate_diagnosis(self):
+        # 4x4 transpose diagnosis (F09 pattern)
+        want16 = list(range(100, 116))
+        got_t16 = [want16[4 * c + r] for r in range(4) for c in range(4)]
+        d_t = "\n".join(refute_conc._diagnose_word_mismatch(want16, got_t16))
+        self.assertIn("4x4 transpose", d_t)
+
+        # 4-way 8-word lane-interleaved transpose (missing final transpose)
+        want32 = [1000 + i for i in range(32)]
+        got_inter = [want32[8 * l + w] for w in range(8) for l in range(4)]
+        d_i = "\n".join(refute_conc._diagnose_word_mismatch(want32, got_inter))
+        self.assertIn("lane-interleaved", d_i)
+        self.assertIn("blocks:", d_i)
+
+        # Duplicate output words diagnosis (F05 reused schedule word pattern)
+        got_dup = list(want16)
+        got_dup[5] = got_dup[2]
+        d_d = "\n".join(refute_conc._diagnose_word_mismatch(want16, got_dup))
+        self.assertIn("duplicate output words", d_d)
+
+    def test_07_advise_lanes_both_targets_and_zero_quickstart_leakage(self):
+        src_vec = """\
+def mix4(a, b) { [a[0] + b[0], a[2] + b[2], a[1] + b[1], a[3] + b[3]] }
+fn lane_demo(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+    requires disjoint(out, a, 1), disjoint(out, b, 1)
+    ensures out = bytes_of(mix4(words(a), words(b)))
+    trace depends on nothing
+{
+    let va: u32x4 := a.u32x4(0)
+    let vb: u32x4 := b.u32x4(0)
+    let lo: u32x4 := unpacklo32(va, vb)
+    let hi: u32x4 := unpackhi32(va, vb)
+    let c0: u32x4 := uzp1_32(lo, hi)
+    let c1: u32x4 := uzp2_32(lo, hi)
+    out.u32x4(0) := c0 +% c1
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory(prefix=f"ode_lanes_{arch}_") as td:
+                sp = Path(td) / "demo.ode"
+                sp.write_text(src_vec, encoding="utf-8")
+                res = ode_tool.run_advise(str(sp), fn_name="lane_demo", target=arch, show_lanes=True)
+                lt = res["lanes_text"]
+                self.assertIn("SIMD lane trace", lt)
+                self.assertIn("a[0]", lt)
+                self.assertIn("b[0]", lt)
+                self.assertIn("counterexample", lt)
+
+        # Zero benchmark-task leakage across all 9 active benchmark tasks after updating docs/QUICKSTART.md
+        tasks_dir = ROOT / "paper" / "EXPERIMENTS" / "tasks"
+        active = (
+            "blake3_compress1", "blake3_compress_4way", "chacha20_4way",
+            "ct_base64_decode", "der_valid", "ebpf", "ipv4_valid",
+            "sha256_4way", "verifier_farkas_arena",
+        )
+        tasks = [json.loads((tasks_dir / f"{nm}.json").read_text(encoding="utf-8")) for nm in active]
+        run_suite.check_quickstart_leakage(tasks)
+
+    # ---- UX #4: Partial-source truncation & failure classification ----
+
+    def test_08_partial_source_truncation_and_failure_categories(self):
+        # Mid-file cut-off (F27 pattern: entry present, unclosed fence/brace, finish_reason == length)
+        partial_reply = "```ode\nfn sha256_4way(out: 128 bytes) {\n    ldr q4, [x2, 32"
+        src_p = run_suite.extract_ode_source(partial_reply, "sha256_4way")
+        self.assertTrue(run_suite.is_partial_ode_truncation(partial_reply, src_p, "length"))
+        # Negative control: same text with finish_reason == "stop" is a syntax error, NOT length truncation
+        self.assertFalse(run_suite.is_partial_ode_truncation(partial_reply, src_p, "stop"))
+        # Negative control: complete balanced file with finish_reason == "length" (e.g. trailing prose cut) is NOT partial
+        complete_reply = "```ode\nfn sha256_4way(out: 128 bytes) {\n    return\n}\n```\nSome trailing prose cut"
+        src_c = run_suite.extract_ode_source(complete_reply, "sha256_4way")
+        self.assertFalse(run_suite.is_partial_ode_truncation(complete_reply, src_c, "length"))
+
+        # Granular failure categories separate counterexample, reg alloc, stack budget, word rules
+        self.assertEqual(run_suite.classify_failure("pack", "refused with a proof in foo: output disagrees", 1), "concrete_counterexample")
+        self.assertEqual(run_suite.classify_failure("pack", "foo.ode: line 9: `let r: u64` has no free register", 1), "reg_alloc_no_free_reg")
+        self.assertEqual(run_suite.classify_failure("pack", "lowered stack usage is 264 bytes, exceeding explicit `stack 256`", 1), "stack_budget_exceeded")
+        self.assertEqual(run_suite.classify_failure("pack", "bytes of the frame that are not known words", 1), "word_vector_rule")
+
+
+if __name__ == "__main__":
+    unittest.main()

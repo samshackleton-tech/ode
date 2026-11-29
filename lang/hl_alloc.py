@@ -492,49 +492,124 @@ def allocate_vars(self):
         self.var_ty[bname] = "buf"
         self.var_map.append((bname, f"buf[{bsz}]", f"[sp+{off}]", f"align {balign}"))
         off += bsz
+    buf_bytes_total = off
 
     # 3. Deterministic greedy graph coloring in declaration order (zero silent spills; use `stack var` explicitly!)
     callee_used_set = set(self.callee_saved)
+    proof_vars = set(getattr(self, "proof_clause_vars", ()))
+    loop_mut_pre = set(getattr(self, "loop_mutated_pre_vars", ()))
+    stack_budget = getattr(self, "stack_budget", None)
 
     def _pretty_var(v):
         base = re.sub(r"^__inl_\d+_", "", v)
         base = re.sub(r"\$\d+$", "", base)
         return base
 
+    def _est_local_stack(extra_bytes=0, extra_align=1):
+        """Estimate local stack usage (callee-saves + bufs + stack vars + alignment/call slot)."""
+        cur_off = off
+        if extra_bytes > 0:
+            cur_off = (cur_off + extra_align - 1) // extra_align * extra_align + extra_bytes
+        if self.arch == "x86_64":
+            pbytes = 8 * len(self.callee_saved)
+            need_a16 = self.uses_zmm or extra_align >= 16 or any(b[2] >= 16 for b in self.bufs)
+            rf = (cur_off + 15) // 16 * 16 if (cur_off > 0 and need_a16) else ((cur_off + 7) // 8 * 8 if cur_off > 0 else 0)
+            if (rf > 0 or self.has_calls) and need_a16 and ((pbytes + rf + 8) % 16 != 0):
+                rf += 8
+            return pbytes + rf + (8 if self.has_calls else 0)
+        save_slots = (1 if self.has_calls else 0) + len(self.callee_saved)
+        sbytes = save_slots * 8
+        spad = (sbytes + 15) // 16 * 16 if (sbytes > 0 and cur_off > 0) else sbytes
+        tot = spad + cur_off
+        if tot > 0:
+            tot = (tot + 15) // 16 * 16
+        return tot
+
     def _refuse_spill(nm, ty, role, line, eligible_pool, live_pairs, across_call=False):
         disp = _pretty_var(nm)
         disp_tag = " (from inline fn)" if nm.startswith("__inl_") else ""
+        slot_sz = 64 if ty == "u32x16" else (16 if ty == "u32x4" else 8)
         lines = [
             f"{self.src}: line {line}: `{role} {disp}: {ty}`{disp_tag} has no free register in fn `{self.fn_name}` on {self.arch} "
             f"(all {len(eligible_pool)} eligible registers are occupied; silent stack spilling is disabled)"
         ]
         if across_call:
-            lines.append(f"  note: `{disp}` is live across a function call, so only call-preserved registers ({', '.join(eligible_pool)}) are eligible")
+            callees = sorted({c.name for c in self.var_crossed_calls.get(nm, ())})
+            c_txt = f" to {', '.join(callees)}" if callees else ""
+            lines.append(
+                f"  call-live constraint: `{disp}` is live across call(s){c_txt}, "
+                f"so only call-preserved registers ({', '.join(eligible_pool)}) are eligible"
+            )
+        if nm in proof_vars:
+            lines.append(f"  proof-clause constraint: `{disp}` is named in `maintains`/`writes`/`decreases`/`join`, so `{disp}` MUST stay in a register (cannot be `stack var`)")
+        elif nm in loop_mut_pre:
+            lines.append(f"  loop-frame constraint: `{disp}` is declared before a runtime loop and written inside it, so it cannot be a pre-loop `stack var`")
+        safe_live = []
         if live_pairs:
             lines.append("  simultaneously live variables:")
             for vnm, vreg in live_pairs:
-                tag = " [across call]" if vnm in self.live_across_call else ""
+                tags = []
+                if vnm in self.live_across_call:
+                    vc = sorted({c.name for c in self.var_crossed_calls.get(vnm, ())})
+                    tags.append("across call: " + ",".join(vc) if vc else "across call")
+                in_proof = vnm in proof_vars
+                in_loop_mut = vnm in loop_mut_pre
+                if in_proof:
+                    tags.append("in proof clause: MUST stay in reg")
+                if in_loop_mut:
+                    tags.append("mutated in loop: no pre-loop stack var")
+                is_param = vnm in self.param_set
+                if not in_proof and not in_loop_mut and not vnm.startswith(("__inl_", "__call_")) and not is_param:
+                    tags.append("safe for stack var")
+                    safe_live.append((_pretty_var(vnm), self.var_ty.get(vnm, ty)))
                 vdisp = _pretty_var(vnm) + (" (inlined)" if vnm.startswith("__inl_") else "")
-                lines.append(f"    {vdisp} = {vreg}{tag}")
+                t_str = f" [{'; '.join(tags)}]" if tags else ""
+                lines.append(f"    {vdisp} = {vreg}{t_str}")
+        cur_stk = _est_local_stack(0, 1)
+        next_stk = _est_local_stack(slot_sz, slot_sz)
+        delta_stk = next_stk - cur_stk
+        can_use_stack = True
+        if stack_budget is not None:
+            rem_stk = stack_budget - cur_stk
+            if rem_stk < delta_stk:
+                can_use_stack = False
+                lines.append(
+                    f"  stack budget constraint: {cur_stk} B already used of explicit `stack {stack_budget}` "
+                    f"({max(0, rem_stk)} B remaining after callee-saves/frame overhead; a `{ty}` stack slot needs +{delta_stk} B -> {next_stk} B > {stack_budget} B)"
+                )
+            else:
+                lines.append(
+                    f"  stack budget: {cur_stk} B used of explicit `stack {stack_budget}` "
+                    f"({rem_stk} B remaining; a `{ty}` stack slot uses +{delta_stk} B -> {next_stk} B)"
+                )
         lines.append("  how to fix:")
         lines.append("    - narrow an earlier `let` lifetime (move it closer to use or inside the branch that uses it)")
-        lines.append("    - reuse an existing `var` instead of keeping another variable live")
-        outer_vars = [_pretty_var(vnm) for vnm, _ in live_pairs if not vnm.startswith("__inl_")]
-        if nm.startswith("__inl_") and outer_vars:
-            eg = outer_vars[-1]
+        lines.append("    - reuse an existing `var` or split a sub-computation into a private helper `fn` (with its own register pool)")
+        if not can_use_stack:
             lines.append(
-                f"    - or place a cold outer variable on the stack for `{self.arch}` "
-                f"(e.g. `stack({self.arch}) var {eg}: {ty} := ...` or `stack var {eg}: {ty} := ...`)"
+                f"    - do NOT add another `stack var` here (the fixed `stack {stack_budget}` budget has only {max(0, stack_budget - cur_stk)} B left); "
+                f"reduce simultaneously live variables or stage computations sequentially"
+            )
+        elif safe_live:
+            eg_nm, eg_ty = safe_live[-1]
+            lines.append(
+                f"    - or move a safe cold variable (not in proof clauses or loop-mutated) to the stack: "
+                f"`stack({self.arch}) var {eg_nm}: {eg_ty} := ...`"
+            )
+        elif nm not in proof_vars and nm not in loop_mut_pre and not nm.startswith("__inl_"):
+            lines.append(
+                f"    - or declare `{disp}` explicitly on the stack: "
+                f"`stack({self.arch}) var {disp}: {ty} := ...` (or `stack var {disp}: {ty} := ...`)"
             )
         else:
             lines.append(
-                f"    - or declare a cold variable explicitly on the stack: "
-                f"`stack({self.arch}) var {disp}: {ty} := ...` (or `stack var {disp}: {ty} := ...`)"
+                "    - note: none of the live locals above can safely become a pre-loop `stack var` (they are parameters, proof-clause variables, or loop-mutated); "
+                "factor the call or shorten live ranges across the call"
             )
-        if self.arch == "x86_64":
+        if self.arch == "x86_64" and can_use_stack and (safe_live or (nm not in proof_vars and nm not in loop_mut_pre and not nm.startswith(("__inl_", "__call_")))):
             lines.append(
-                "    - note: `x86_64` has fewer registers (12 GP, 14 `xmm`) than `arm64` (24 GP, 22 NEON); "
-                "marking 1-4 cold variables `stack(x86_64) var` frees registers on x86-64 with zero cost on arm64"
+                "    - note: `x86_64` has fewer registers (12 GP, 14 `xmm`, 5 call-preserved) than `arm64` (24 GP, 22 NEON, 10 call-preserved); "
+                "`stack(x86_64) var` frees registers on x86-64 with zero cost on arm64"
             )
         raise HLErr("\n".join(lines))
 
@@ -708,6 +783,7 @@ def allocate_vars(self):
             self.has_calls = True
 
     # 4. Exact stack frame layout & alignment
+    stack_var_bytes_total = max(0, off - buf_bytes_total)
     if self.arch == "x86_64":
         push_bytes = 8 * len(self.callee_saved)
         need_align16 = self.uses_zmm or any(b[2] >= 16 for b in self.bufs)
@@ -720,7 +796,15 @@ def allocate_vars(self):
         elif self.has_calls and need_align16 and ((push_bytes + raw_frame + 8) % 16 != 0):
             raw_frame += 8
         self.frame_bytes = raw_frame
-        self.total_stack = push_bytes + raw_frame + (8 if self.has_calls else 0)
+        call_slot_bytes = 8 if self.has_calls else 0
+        self.total_stack = push_bytes + raw_frame + call_slot_bytes
+        self.stack_breakdown = {
+            "callee_saved_bytes": push_bytes,
+            "buf_bytes": buf_bytes_total,
+            "stack_var_bytes": stack_var_bytes_total,
+            "align_and_call_bytes": max(0, self.total_stack - push_bytes - buf_bytes_total - stack_var_bytes_total),
+            "local_total": self.total_stack,
+        }
     else:
         # AArch64: save x30 (if has_calls) + callee_saved scalars + local frame.
         save_slots = (1 if self.has_calls else 0) + len(self.callee_saved)
@@ -740,6 +824,13 @@ def allocate_vars(self):
             tot = (tot + 15) // 16 * 16
         self.frame_bytes = tot
         self.total_stack = tot
+        self.stack_breakdown = {
+            "callee_saved_bytes": save_bytes,
+            "buf_bytes": buf_bytes_total,
+            "stack_var_bytes": stack_var_bytes_total,
+            "align_and_call_bytes": max(0, self.total_stack - save_bytes - buf_bytes_total - stack_var_bytes_total),
+            "local_total": self.total_stack,
+        }
 
 
 

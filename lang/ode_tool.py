@@ -370,7 +370,7 @@ def parse_spec_need(reason):
     return {"header": raw_lines[0], "goal": goal_desc, "calls_by_fn": calls_by_fn}
 
 
-def _diagnostic_hint(reason, target, info=None, contract=None, row=None):
+def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None):
     """Produce one concrete, actionable hint tailored to the refusal reason."""
     is_hl = bool(info and info.get("hl_meta"))
     if "with no place" in reason:
@@ -425,6 +425,20 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None):
             return (
                 f"hint: function prologue `{asm_s}` exceeds the contract's `stack` budget; "
                 f"raise `stack` (including base constant of symbolic `stack A + B * depth`) or reduce live registers/`stack var`s"
+            )
+        if re.match(r"^(?:call|bl)\s+", asm_s):
+            fsz = info["frame"]["size"] if info and info.get("frame") else 0
+            slot_note = "8 B return address + " if target != "arm64" else ""
+            raw_g = (arith or {}).get("raw_goals") or []
+            neg_const = any(g and len(g) >= 1 and g[0] < 0 and all(a == 0 for a in g[1:]) for g in raw_g)
+            if neg_const:
+                return (
+                    f"hint: call/bl stack budget exhausted (goal reduced to a negative constant; local frame is {fsz} B + {slot_note}callee stack exceeds contract `stack` — "
+                    f"if calling a recursive helper with unchanged depth, iterate instead of recursing or raise a private helper's stack)"
+                )
+            return (
+                f"hint: call/bl precondition or stack budget failed at `{asm_s}` (local frame is {fsz} B + {slot_note}callee stack); "
+                f"check callee `requires` bounds and whether caller `stack` covers frame + callee stack"
             )
         if row and re.match(r"^\s*sub\b", asm_s):
             if is_hl:
@@ -508,6 +522,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None):
             "and 16/64-byte vector (`buf.u32x4(off)` / `buf.u32x16(off)`) loads at 4-byte-aligned constant offsets within bounds"
         )
     if "bytes of the frame that are not known words" in reason:
+        loops = (info.get("hl_meta") or {}).get("loops") if (info and isinstance(info.get("hl_meta"), dict)) else []
+        if loops:
+            lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in loops}))
+            return (
+                f"hint: a stack `buf` written before runtime loop (line {lp_lns}) is forgotten when the loop header generalizes its frame; "
+                f"add `unroll` on fixed-count loops (e.g. `for r in 0..7 unroll`) so frame words stay known across iterations, "
+                f"or initialize/reload the `buf` inside the loop"
+            )
         return (
             "hint: reading a `u32x4` vector from a stack `buf` requires 32-bit word writes at that offset — "
             "scalar `buf.u64(off) := x` on a plain `u64` parameter and vector `buf.u32x4(off)` are tracked separately "
@@ -587,6 +609,113 @@ def _compile_error_hint(err):
     return None
 
 
+def _obligation_site_notes(reason, target, info, row, arith):
+    """Classify a failed proof obligation in source terms: loop entry vs loop back-edge vs
+    return-after-loop vs call-site stack/precondition, quoting the loop's source `maintains`/`decreases`."""
+    if not info or not isinstance(info.get("hl_meta"), dict) or not row:
+        return []
+    loops = info["hl_meta"].get("loops") or []
+    asm_s = (row.get("asm") or "").strip()
+    notes = []
+    base_regs = len(REG_NAMES_ARM if target == "arm64" else REG_NAMES_X86) + 1
+
+    def _find_loop_by_label(lbl):
+        for lp in loops:
+            if lp.get("head_lbl") == lbl:
+                return lp
+        return None
+
+    def _fmt_loop_clauses(lp):
+        bits = []
+        if lp.get("maintains"):
+            bits.append("maintains " + ", ".join(lp["maintains"][:4]))
+        if lp.get("decreases"):
+            bits.append(f"decreases {lp['decreases']}")
+        return "; ".join(bits)
+
+    def _goal_uses_post_entry_vars():
+        raw_g = (arith or {}).get("raw_goals") or []
+        return any(
+            any(a != 0 and i >= base_regs for i, a in enumerate(g[1:]))
+            for g in raw_g
+        )
+
+    def _emit_backedge(lp):
+        notes.append(
+            f"  obligation site: loop back-edge -> `{lp['kind']}` loop at line {lp['line']} "
+            f"(entry succeeded; one iteration failed to preserve `maintains` or strictly drop `decreases`)"
+        )
+        cl = _fmt_loop_clauses(lp)
+        if cl:
+            notes.append(f"  loop clauses (line {lp['line']}): {cl}")
+        if arith and arith.get("kind") == "entail":
+            notes.append(
+                "  loop check: if `maintains` states a fixed global cap (e.g. `acc <= MAX`), replace it with an inductive bound "
+                "scaling with the loop index (`acc <= K * i`), or fix an off-by-one exit bound (e.g. `4*g <= n`, not `4*g + 4 <= n`)"
+            )
+
+    # 1. Loop back-edge via explicit backward jump instruction (`jmp @while_1` / `b @for_2`)
+    m_jmp = re.match(r"^(?:jmp|b)\s+(@(?:while|for)_\d+)\b", asm_s)
+    if m_jmp:
+        lp = _find_loop_by_label(m_jmp.group(1))
+        if lp is not None:
+            _emit_backedge(lp)
+            return notes
+
+    # 2. Loop header PC (where `odeprove --locate` reports both loop-entry and loop-back-edge place obligations)
+    if loops:
+        matching_lp = next((lp for lp in loops if lp.get("line") == row.get("line")), None)
+        if matching_lp is not None and not re.match(r"^(?:jmp|b)\s+", asm_s):
+            if "does not drop" in reason:
+                notes.append(
+                    f"  obligation site: loop back-edge (`{matching_lp['kind']}` loop at line {matching_lp['line']}: "
+                    f"`decreases {matching_lp.get('decreases') or '?'}` did not strictly drop)"
+                )
+                return notes
+            if "at the place" in reason or (arith and arith.get("kind") == "entail"):
+                if _goal_uses_post_entry_vars():
+                    _emit_backedge(matching_lp)
+                else:
+                    notes.append(
+                        f"  obligation site: loop entry (`{matching_lp['kind']}` loop at line {matching_lp['line']} — "
+                        f"a `maintains` fact is not established before the first iteration)"
+                    )
+                    cl = _fmt_loop_clauses(matching_lp)
+                    if cl:
+                        notes.append(f"  loop clauses (line {matching_lp['line']}): {cl}")
+                return notes
+
+    # 3. Return after loop(s): `ret` failed `need spec`/`need entail`/`need compare` — check for missing progress relation
+    if asm_s == "ret" and loops:
+        lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in loops}))
+        lacks_progress = [
+            lp for lp in loops
+            if not any("==" in m and "(" in m for m in (lp.get("maintains") or ()))
+            and not lp.get("writes")
+        ]
+        notes.append(
+            f"  obligation site: function return (after loop at line {lp_lns} — only loop `maintains` facts survive after a loop)"
+        )
+        if lacks_progress:
+            lp0 = lacks_progress[0]
+            notes.append(
+                f"  missing progress relation: loop at line {lp0['line']} bounds counters/accumulators without linking them to the "
+                f"contract's `returns` spec (add e.g. `maintains spec(start) == spec(cur)` so the return value follows at loop exit)"
+            )
+        return notes
+
+    # 4. Call-site obligation (`call`/`bl`)
+    m_call = re.match(r"^(?:call|bl)\s+([A-Za-z_]\w*)", asm_s)
+    if m_call and arith and arith.get("kind") == "entail":
+        fsz = info["frame"]["size"] if info.get("frame") else 0
+        notes.append(
+            f"  obligation site: call to `{m_call.group(1)}` (caller local frame: {fsz} B; check callee `requires` and remaining `stack` budget)"
+        )
+        return notes
+
+    return notes
+
+
 def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64", contract=None, spec_text=None):
     """Translate a verifier refusal `(fn_sym, pc, reason)` into source file, line, reg names, frame fields,
     decoded arithmetic inequalities, and an actionable hint."""
@@ -630,6 +759,9 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     else:
         out.append("refused:")
     arith = parse_arithmetic_need(reason, target, info, contract)
+    site_notes = _obligation_site_notes(reason, target, info, row, arith)
+    if site_notes:
+        out.extend(site_notes)
     raw_lines = reason.strip().splitlines()
     if arith is not None:
         if arith["kind"] == "compare":
@@ -678,7 +810,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         else:
             for line in raw_lines:
                 out.append(f"  {line}")
-    hint = _diagnostic_hint(reason, target, info, contract, row)
+    hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith)
     if hint:
         out.append(f"  {hint}")
     return "\n".join(out), arith
@@ -910,8 +1042,8 @@ def run_check(src_path, spec_path=None, fn_names=None, out_dir=None, arch=None,
 
 
 def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False,
-               align=0, arg_overrides=None, budgets=None, includes=None, target=None, all_archs=False, show_asm=False, stores=()):
-    """Compile and run static + optional memory advice without invoking Lean."""
+               align=0, arg_overrides=None, budgets=None, includes=None, target=None, all_archs=False, show_asm=False, show_lanes=False, stores=()):
+    """Compile and run static + optional memory/SIMD-lane advice without invoking Lean."""
     import ode_hl, ode_unified
     target, compiled = compile_source(src_path, None, target=target, stores=stores)
     by_name = {info["name"]: info for info in compiled}
@@ -926,9 +1058,11 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
         raise SystemExit(f"ode_tool: {src_path}: no function {fn_name}")
     top_sym = top["symbol"]
     asm_text = None
-    if show_asm:
+    raw_src = None
+    if show_asm or show_lanes:
         with open(src_path, "r", encoding="utf-8") as f:
             raw_src = f.read()
+    if show_asm:
         if ode_unified.is_unified(raw_src):
             parsed = ode_unified.parse_unified(raw_src, src_path, stores=stores)
             fn_rec = parsed["fns_by_name"].get(top["name"])
@@ -940,6 +1074,9 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
             rows = [f"    +0x{r['pc']:03x} ({r['len']:2d}B)  {r['asm']}" for r in top.get("line_map", [])]
             asm_text = f"emitted assembly ({top['name']}, {target}):\n" + "\n".join(rows)
     spec_text = load_spec_text(spec_path, includes) if spec_path else None
+    if spec_text is None and show_lanes and raw_src is not None and ode_unified.is_unified(raw_src):
+        parsed_u = ode_unified.parse_unified(raw_src, src_path, stores=stores)
+        spec_text, _ = ode_unified.extract_spec(parsed_u, target_key=target, fn_name=top["name"], src=src_path)
     with tempfile.TemporaryDirectory() as td:
         progs, lmaps = {}, {}
         for info in compiled:
@@ -960,6 +1097,18 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
                 init_r.update(arg_overrides)
             tr = estimate.trace_memory(progs, top_sym, target, init_regs=init_r, init_mem=init_m, line_maps=lmaps)
             mem_rep = estimate.analyze_memory(tr, target, arch, top["frame"])
+        lanes_text = None
+        if show_lanes and spec_text:
+            ev_lines = refute_conc.trace_simd_lanes(progs, top_sym, spec_text, target, line_maps=lmaps)
+            ref_res = refute_conc.refute_function(progs, top_sym, spec_text, target, cases=4, seed=1)
+            lparts = []
+            if ev_lines:
+                lparts.append(f"SIMD lane trace ({top['name']}, {target}; input words tagged `arg[w]`):")
+                lparts.extend(ev_lines)
+            else:
+                lparts.append(f"SIMD lane trace ({top['name']}, {target}): no vector shuffle/load/SHA ops executed")
+            lparts.append(refute_conc.format_refutation(ref_res, top_sym))
+            lanes_text = "\n".join(lparts)
         eff_budgets = dict(top.get("budget") or {})
         if budgets:
             eff_budgets.update(budgets)
@@ -967,6 +1116,8 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
         advice = estimate.format_report(top_sym, static_rep, mem_rep)
         if asm_text:
             advice = asm_text + "\n\n" + advice
+        if lanes_text:
+            advice = advice + "\n\n" + lanes_text
         return {
             "target": target,
             "symbol": top_sym,
@@ -975,6 +1126,7 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
             "budgets": eff_budgets,
             "budget_errors": budget_errs,
             "asm_text": asm_text,
+            "lanes_text": lanes_text,
             "advice_text": advice,
         }
 
@@ -1084,6 +1236,7 @@ def main(argv=None):
     p_adv.add_argument("--spec", default=None, help="optional .spec file for default --trace argument layout")
     p_adv.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
     p_adv.add_argument("--asm", action="store_true", help="print exact variable->register/spill map and 1-to-1 emitted assembly")
+    p_adv.add_argument("--lanes", action="store_true", help="trace SIMD vector shuffles/transposes lane-by-lane and check outputs against contract")
     _add_common_flags(p_adv)
 
     p_cmp = sub.add_parser("compare", help="compare two Ode variants side by side (with optional verification)")
@@ -1200,7 +1353,7 @@ def main(argv=None):
         res = run_advise(args.source, fn_name=args.fn, spec_path=args.spec, arch=args.arch,
                          do_trace=args.trace, align=args.align, arg_overrides=overrides,
                          budgets=budgets, includes=args.include, target=args.target,
-                         all_archs=args.all_archs, show_asm=args.asm, stores=args.store)
+                         all_archs=args.all_archs, show_asm=args.asm, show_lanes=args.lanes, stores=args.store)
         if args.json:
             print(json.dumps(_json_safe(res)))
             return 2 if res["budget_errors"] else 0

@@ -41,7 +41,7 @@ from hl_alloc import (
 # ---------------------------------------------------------------------------
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, stack_budget=None):
         self.fn_name = fn_name
         self.params = params          # [(name, kind_str)]
         self.param_names = [p[0] for p in params]
@@ -51,6 +51,7 @@ class HLLower:
         self.fn_names = set(fn_names) if fn_names is not None else None
         self.data_names = set(data_names) if data_names is not None else set()
         self.explicit_stack = explicit_stack
+        self.stack_budget = stack_budget
         self.callee_clobbers = dict(callee_clobbers) if callee_clobbers else {}
         self.allow_private_args = bool(allow_private_args)
         self.callee_arg_regs = dict(callee_arg_regs) if callee_arg_regs else {}
@@ -64,6 +65,7 @@ class HLLower:
         self.stmts = _alpha_rename_blocks(expanded, self.param_names)
         self.stmts, self.const_vals = _fold_const_lets(self.stmts, arch=self.arch)
         self._check_loop_guards()
+        self.proof_clause_vars, self.loop_mutated_pre_vars = self._collect_storage_constraints()
         self._live_temps = {}  # reg -> description of held temporary value
         self._vec_scratch_held = set()  # live vector scratch registers (never silently clobbered)
         (self.locals_order, self.local_types, self.stack_vars, self.bufs,
@@ -107,10 +109,59 @@ class HLLower:
         self.lbl_seq = 0
         self.loop_stack = []     # [(head_lbl, end_lbl, step_lbl_or_None)]
         self.loop_writes = []    # stack of active enclosing loop `writes` clauses (forwarded to inner `join`s)
+        self.loops_meta = []     # metadata for each runtime `while`/`for` loop (used by source diagnostics)
         self.active_facts = []   # [(fact_str, vars_used)]
         self.pure_aliases = {}   # immutable `let` var -> (spec_expr_str, vars_used)
         self.defined_vars = set(self.param_names)
         self.reg_owner = {self.var_loc[p][1]: p for p in self.param_names if self.var_loc[p][0] == "reg"}
+
+    def _collect_storage_constraints(self):
+        """Collect (1) variables referenced in `maintains`/`writes`/`decreases`/`join` clauses
+        (which must stay in registers) and (2) pre-loop variables written inside a runtime loop."""
+        proof_vars = set()
+        loop_mut_pre = set()
+
+        def add_spec(s):
+            if s:
+                proof_vars.update(re.findall(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", str(s)))
+
+        def walk(sts, pre_decls):
+            cur = set(pre_decls)
+            for st in sts:
+                if isinstance(st, LetStmt):
+                    cur.add(st.name)
+                elif isinstance(st, JoinStmt):
+                    for f in st.facts:
+                        add_spec(f)
+                elif isinstance(st, CheckStmt):
+                    for f in st.facts:
+                        add_spec(f)
+                elif isinstance(st, (WhileStmt, ForStmt)):
+                    for m in st.maintains:
+                        add_spec(m)
+                    for w in st.writes:
+                        if isinstance(w, (tuple, list)):
+                            for x in w:
+                                add_spec(x)
+                        else:
+                            add_spec(w)
+                    add_spec(st.decreases)
+                    if isinstance(st, ForStmt):
+                        proof_vars.add(st.var)
+                    w_body = _written_vars(st.body)
+                    loop_mut_pre.update(cur & w_body)
+                    inner = set(cur)
+                    if isinstance(st, ForStmt):
+                        inner.add(st.var)
+                    walk(st.body, inner)
+                elif isinstance(st, IfStmt):
+                    walk(st.then_body, cur)
+                    walk(st.else_body, cur)
+                elif isinstance(st, BlockStmt):
+                    walk(st.body, cur)
+
+        walk(self.stmts, set(self.param_names))
+        return proof_vars, loop_mut_pre
 
     def _check_loop_guards(self):
         """Catch loop constructs that `Core.lean` always refuses at compile time with clear guidance:
@@ -1484,10 +1535,28 @@ class HLLower:
                 if self.var_loc[tok][0] == "reg":
                     return self.var_loc[tok][1]
                 if self.var_loc[tok][0] == "spill":
-                    raise HLErr(
-                        f"{self.src}: line {line}: `stack var {tok}` cannot be named directly in `maintains`/`writes`/`decreases`; "
-                        f"keep loop-invariant variables in registers and mark a cold non-invariant temporary `stack var` instead"
-                    )
+                    base_tok = re.sub(r"\$\d+$", "", tok)
+                    notes = [
+                        f"{self.src}: line {line}: `stack var {base_tok}` cannot be named directly in `maintains`/`writes`/`decreases`/`join` "
+                        f"(proof clauses require register-resident variables)"
+                    ]
+                    if tok in self.live_across_call:
+                        callees = sorted({c.name for c in self.var_crossed_calls.get(tok, ())})
+                        c_txt = f" ({', '.join(callees)})" if callees else ""
+                        notes.append(f"  call-live constraint: `{base_tok}` is also live across call(s){c_txt}, so moving it to a register uses a call-preserved register")
+                    safe_alts = [
+                        re.sub(r"\$\d+$", "", v) for v, loc in self.var_loc.items()
+                        if loc[0] == "reg" and v not in self.param_set and not v.startswith(("__inl_", "__call_"))
+                        and v not in self.proof_clause_vars and v not in self.loop_mutated_pre_vars
+                    ]
+                    if safe_alts:
+                        notes.append(f"  safe register variables you CAN move to `stack({self.arch}) var` instead: {', '.join(sorted(set(safe_alts))[:8])}")
+                    else:
+                        notes.append("  fix: keep this variable in a register and shorten lifetimes or factor a helper to free a register")
+                    if self.stack_budget is not None:
+                        rem = self.stack_budget - self.total_stack
+                        notes.append(f"  stack budget: {self.total_stack} B used of explicit `stack {self.stack_budget}` ({max(0, rem)} B remaining)")
+                    raise HLErr("\n".join(notes))
             return tok
         return re.sub(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", repl, expr_str)
 
@@ -2013,6 +2082,11 @@ class HLLower:
             wvars = _written_vars(st.body)
             self.emit(st.line, f"{head_lbl}:")
             loop_parts = self._emit_loop_place(st.line, wvars, st.maintains, st.writes, st.decreases, outer_vars=self.defined_vars)
+            self.loops_meta.append({
+                "kind": "while", "line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
+                "maintains": list(st.maintains), "decreases": st.decreases,
+                "writes": [w[0] if isinstance(w, (tuple, list)) else str(w) for w in st.writes],
+            })
             self._emit_branch(st.cond, end_lbl, jump_if_true=False)
             self.loop_stack.append((head_lbl, end_lbl, head_lbl))
             self.loop_writes.append(list(st.writes))
@@ -2062,6 +2136,11 @@ class HLLower:
                 dec = f"{hi_lin[0]} - {st.var}"
             self.emit(st.line, f"{head_lbl}:")
             loop_parts = self._emit_loop_place(st.line, wvars, st.maintains, st.writes, dec, extra_facts=extra, outer_vars=self.defined_vars)
+            self.loops_meta.append({
+                "kind": "for", "line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
+                "maintains": list(st.maintains) + list(extra), "decreases": dec,
+                "writes": [w[0] if isinstance(w, (tuple, list)) else str(w) for w in st.writes],
+            })
             self.defined_vars.add(st.var)
             saved_facts = list(self.active_facts)
             saved_owner = dict(self.reg_owner)
@@ -2153,17 +2232,19 @@ class HLLower:
             "arch": self.arch,
             "self_call_line": self.self_call_line,
             "local_stack": self.total_stack,
+            "stack_breakdown": dict(getattr(self, "stack_breakdown", {})),
+            "loops": list(self.loops_meta),
         }
 
 
 
 
-def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None):
+def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, stack_budget=None):
     """Parse and deterministically lower a High-Level Ode function body to `odec` assembly lines + metadata."""
     parser = HLParser(lines, first_line, src)
     stmts = parser.parse_block_stmts(until_brace=False)
     params = parse_param_list(params_text)
-    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs)
+    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, stack_budget=stack_budget)
     res = lowerer.lower()
     # Group lowered asm lines by original High-Level Ode source line for `ode advise --asm`
     src_by_no = {first_line + i: raw.rstrip() for i, raw in enumerate(lines)}

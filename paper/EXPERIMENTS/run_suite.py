@@ -72,11 +72,45 @@ Rules:
   from the target table also remains valid if you want explicit register control.
 - Output the complete `.ode` source file inside a single fenced code block
   (` ```ode ... ``` `).
+- Correctness first, compact code always: write a clean, verified implementation
+  first, and factor repeated rounds/blocks into `inline fn` helpers or
+  `for k in 0..N unroll` loops rather than copy-pasting hundreds of lines so your
+  entire `.ode` file stays compact and never hits the output token limit.
 - Do NOT modify the specification file; reference its definitions through the
   `use` alias shown in the task prompt.
 - If the compiler, prover, or verifier reports an error, diagnose it and return a
   complete updated `.ode` file in a single ` ```ode ... ``` ` block.\
 """
+
+
+def blake3_bytes_hex(data: bytes) -> str:
+    import ode_canon
+    return ode_canon.blake3_256(data).hex()
+
+
+def is_partial_ode_truncation(reply: str, ode_src: str, finish_reason: str | None) -> bool:
+    """True when `finish_reason == 'length'` truncated a reply mid-source (unclosed fence
+    or unbalanced braces in the extracted `.ode` source)."""
+    if finish_reason != "length":
+        return False
+    normalized = re.sub(r"([^\n`])```([a-zA-Z0-9_]*)[ \t]*(?=\n|$)", r"\1\n```\2", reply or "")
+    fence_count = sum(1 for ln in normalized.splitlines() if ln.strip().startswith("```"))
+    if fence_count % 2 == 1:
+        return True
+    # Strip line comments and string literals before counting braces
+    depth = 0
+    for raw in (ode_src or "").splitlines():
+        s = raw.split("//", 1)[0]
+        in_str = False
+        for ch in s:
+            if ch == '"':
+                in_str = not in_str
+            elif not in_str:
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+    return depth != 0
 
 
 def utc_now() -> str:
@@ -237,6 +271,12 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
     low = out.lower()
     if rc == 124 or "timeout after" in low:
         return "prover_timeout"
+    if "refused with a proof" in low or "false on probe #" in low:
+        return "concrete_counterexample"
+    if "has no free register" in low or "needs another temporary register" in low:
+        return "reg_alloc_no_free_reg"
+    if "exceeding explicit `stack" in low or "more stack than this function's contract allows" in low or "call/bl stack budget exhausted" in low:
+        return "stack_budget_exceeded"
     if "fast-fail prover stopped" in low or "need branch" in low:
         return "prover_fast_fail"
     if "cannot decide: is " in low:
@@ -253,12 +293,16 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "kept_reg_refusal"
     if "contract_id_mismatch" in low or "contract hash mismatch" in low or "expected contract" in low:
         return "contract_id_mismatch"
+    if "the specification's words are not followed" in low or "bytes of the frame that are not known words" in low or "no turn of each word" in low:
+        return "word_vector_rule"
     if "need entail" in low or "need compare" in low or "need below" in low or "need know" in low:
         return "arith_need_entail"
     if "need spec" in low or "need held" in low:
         return "spec_need_open"
     if "place`" in low or "place {" in low or "at the place" in low or "does not drop" in low:
         return "place_error"
+    if "cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low:
+        return "unsupported_spec_or_hl"
     if stage == "pack" and ("line " in low and (":" in low)):
         return "compile_or_parse_error"
     return "other"
@@ -713,27 +757,46 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
             cell["total_api_s"] += api_s
             total_spent = budget.add(cost)
 
-            # A reply cut off by the token limit before it holds the function is no candidate: say so to
-            # the model and count it apart from compile errors (no tool is run on it).
-            if usage.get("finish_reason") == "length" and f"fn {task['entry_fn']}" not in reply:
+            # A reply cut off by the token limit before it holds the function (or mid-function with
+            # unclosed fence/braces) is an output-length truncation, NOT a syntax error.
+            has_entry = f"fn {task['entry_fn']}" in reply
+            cand_preview = extract_ode_source(reply, task["entry_fn"]) if has_entry else ""
+            is_partial_trunc = has_entry and is_partial_ode_truncation(reply, cand_preview, usage.get("finish_reason"))
+            if usage.get("finish_reason") == "length" and (not has_entry or is_partial_trunc):
                 consec_trunc += 1
+                cat_t = "output_token_limit_partial" if is_partial_trunc else "output_token_limit"
+                if cand_preview:
+                    (out_dir / f"{cell_id}.r{rnum}.ode").write_text(cand_preview, encoding="utf-8")
                 cell["rounds"].append({
                     "round": rnum, "api_s": round(api_s, 2), "tool_s": 0.0, "cost_usd": round(cost, 4),
                     "prompt_tokens": usage.get("prompt_tokens"),
                     "completion_tokens": usage.get("completion_tokens"),
-                    "finish_reason": "length", "source_lines": 0,
-                    "stage": "no_candidate", "category": "output_token_limit",
+                    "finish_reason": "length",
+                    "source_lines": len(cand_preview.splitlines()) if cand_preview else 0,
+                    "source_b3": blake3_bytes_hex(cand_preview.encode("utf-8")) if cand_preview else None,
+                    "stage": "truncated_partial" if is_partial_trunc else "no_candidate",
+                    "category": cat_t,
                 })
-                print(f"[fail]  {cell_id} R{rnum} (output_token_limit #{consec_trunc}, ${cost:.2f}, suite=${total_spent:.2f})", flush=True)
+                print(f"[fail]  {cell_id} R{rnum} ({cat_t} #{consec_trunc}, ${cost:.2f}, suite=${total_spent:.2f})", flush=True)
                 if args.max_truncations > 0 and consec_trunc >= args.max_truncations:
                     cell["stopped_reason"] = f"consecutive_truncations_{consec_trunc}"
-                    print(f"[stop]  {cell_id}: {consec_trunc} consecutive output_token_limit replies", flush=True)
+                    print(f"[stop]  {cell_id}: {consec_trunc} consecutive truncation replies", flush=True)
                     break
                 messages.append({"role": "assistant", "content": reply or "(no visible output)"})
-                messages.append({"role": "user", "content": (
-                    f"Round {rnum}: your reply reached the output limit of {args.max_tokens} tokens before it "
-                    f"contained the `.ode` file, so nothing was compiled. Reason more briefly and return the "
-                    f"complete `.ode` file in a single ```ode ... ``` block.")})
+                if is_partial_trunc:
+                    trunc_msg = (
+                        f"Round {rnum}: your reply hit the output limit of {args.max_tokens} tokens mid-function "
+                        f"and was cut off before closing the `.ode` file (NOT a syntax error in Ode). "
+                        f"Reason concisely and factor repeated rounds/blocks into `inline fn` helpers or "
+                        f"`for k in 0..N unroll` loops so the complete `.ode` file fits cleanly in one ```ode ... ``` block."
+                    )
+                else:
+                    trunc_msg = (
+                        f"Round {rnum}: your reply reached the output limit of {args.max_tokens} tokens before it "
+                        f"contained the `.ode` file, so nothing was compiled. Reason more briefly and factor "
+                        f"repeated code into `inline fn` / `for ... unroll` so the complete `.ode` file fits in one ```ode ... ``` block."
+                    )
+                messages.append({"role": "user", "content": trunc_msg})
                 continue
 
             consec_trunc = 0
@@ -744,7 +807,9 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
             else:
                 ode_src = extract_ode_source(reply, task["entry_fn"])
                 last_ode = ode_src
+            src_b3 = blake3_bytes_hex(ode_src.encode("utf-8"))
             cand.write_text(ode_src, encoding="utf-8")
+            (out_dir / f"{cell_id}.r{rnum}.ode").write_text(ode_src, encoding="utf-8")
             for p in (out_o, out_p):
                 if p.exists():
                     p.unlink()
@@ -772,8 +837,13 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 "completion_tokens": usage.get("completion_tokens"),
                 "finish_reason": usage.get("finish_reason"),
                 "source_lines": len(ode_src.splitlines()),
+                "source_b3": src_b3,
                 "pack_rc": rc_p,
                 "try_harder": use_try_harder,
+                "prove_settings": {
+                    "effort": "deep" if use_try_harder else "fast",
+                    "arm_env": dict(arm_env) if arm_env else {},
+                },
             }
 
             if rc_p == 0 and out_o.exists() and out_p.exists():
@@ -824,6 +894,10 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                     metrics["proof_bytes"] = out_p.stat().st_size
                     rec["stage"] = "passed"
                     rec["category"] = "passed"
+                    rec["verify2_pass"] = v2_ok
+                    rec["verify2_detail"] = v2_msg
+                    rec["native_status"] = nat_st
+                    rec["native_detail"] = nat_det
                     if arm is not None:
                         rec["perf"] = perf
 
@@ -956,12 +1030,14 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                     rec["stage"] = "audit_failed"
                     rec["category"] = cat
                     rec["diagnostic_head"] = fb[-600:] if "Traceback" in fb else fb[:600]
+                    (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(fb, encoding="utf-8")
             else:
                 fb = out_p_txt
                 cat = classify_failure("pack", fb, rc_p)
                 rec["stage"] = "pack_failed"
                 rec["category"] = cat
                 rec["diagnostic_head"] = fb[-600:] if "Traceback" in fb else fb[:600]
+                (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(fb, encoding="utf-8")
 
             cell["rounds"].append(rec)
             print(f"[fail]  {cell_id} R{rnum} ({cat}, {dt_p:.1f}s, ${cost:.2f}, suite=${total_spent:.2f})", flush=True)
@@ -1097,6 +1173,10 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
     strict_passes = sum(1 for c in cells_sorted if c["strict_pass"])
     v2_passes = sum(1 for c in cells_sorted if c["verify2_pass"] is True)
     nat_passes = sum(1 for c in cells_sorted if c["native_status"] == "pass")
+    dual_and_nat = sum(
+        1 for c in cells_sorted
+        if c["strict_pass"] and c["verify2_pass"] is True and c["native_status"] == "pass"
+    )
     total_cost = round(sum(c["total_cost_usd"] for c in cells_sorted), 4)
     total_rounds = sum(len(c["rounds"]) for c in cells_sorted)
     cats = summarize_categories(cells_sorted)
@@ -1114,6 +1194,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         "total_cells": total_expected,
         "verify2_passes": v2_passes,
         "native_passes": nat_passes,
+        "dual_and_native_passes": dual_and_nat,
         "total_rounds": total_rounds,
         "total_cost_usd": total_cost,
         "failure_categories": cats,
@@ -1161,6 +1242,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         f"- **Strict pass rate:** **{strict_passes}/{len(cells_sorted)}** finished cells" + (f" ({total_expected} scheduled)" if in_progress else ""),
         f"- **Independent second verifier (`ode-verify2`):** **{v2_passes}/{strict_passes}** passing cells dual-verified",
         f"- **Real-silicon native harness:** **{nat_passes}/{strict_passes}** passing cells executed and passed on matching hardware",
+        f"- **Dual-verified + native intersection:** **{dual_and_nat}/{len(cells_sorted)}** finished cells",
         f"- **Total rounds / API spend:** {total_rounds} rounds, **${total_cost:.2f}** USD",
         "",
     ]

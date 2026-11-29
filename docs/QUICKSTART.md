@@ -67,7 +67,7 @@ python3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --ver
   --expect-contract jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika
 ```
 
-The auditor obtains `--expect-contract` independently from the published specification—never from the object file under audit. `ode audit` verifies that 100% of executable bytes in `.text` belong to verified functions, that no external relocations remain, that `.ode.ocl` hashes to the expected 52-character lowercase base-32 BLAKE3 identifier, and that every requested verifier accepts the `.proof` file for those bytes. Passing `--verifier both` cross-checks the exact same `.statement` and order-independent (`r ...`) `.proof` file with both Lean 4 `odeverify` and standalone Rust `ode-verify2` (`proof-core/verify2-rs`, which covers scalar, byte, word-level, record, value-array, 128-bit NEON/SSE4.1, 512-bit AVX-512, and all four full multi-function BLAKE3-Servil bundles).
+The auditor obtains `--expect-contract` independently from the published specification—never from the object file under audit. `ode audit` checks that 100% of `.text` bytes belong to verified functions, no external relocations remain, `.ode.ocl` hashes to the expected 52-char base-32 BLAKE3 ID, and every requested verifier accepts `.proof`. `--verifier both` cross-checks the same `.statement` and order-independent (`r ...`) `.proof` with Lean 4 `odeverify` and standalone Rust `ode-verify2` (`proof-core/verify2-rs`).
 
 ### The Four Outcomes
 
@@ -104,9 +104,13 @@ High-Level Ode lowers statements in exact written order with lexical block scopi
 | Acyclic branch merge | `join maintains fact1, fact2` | Emits a `place` without `decreases` to merge `k` sequential `if/else` diamonds in linear `2k` steps instead of `2^k` paths; automatically inherits enclosing `while`/`for` `maintains` and earlier `join` facts for variables not written since (place `join` before updating a `while` `decreases` variable). |
 | Calls & tail calls | `let r := helper(a, b)`, `return helper(a, b)` | Plain `fn` uses Ode's fast calling convention (auto-derived exact `preserves`, up to 12 register parameters on private helpers on both `x86_64` and `arm64`; C-ABI entry `fn`s take up to 6 on `x86_64`, 8 on `arm64`); `return helper(...)` lowers to a verified tail jump (`jmp`/`b`). |
 
-**Output-buffer loop invariants (`writes`):** For a function with an output buffer `out: N bytes` and `ensures out = E`, state on the loop what prefix has already been written:
-- Count-up loop: `writes out[.. j] = spec_expr[i]` (promises `out[0 .. j)` matches the specification on entry to each iteration).
-- Count-down loop: `writes out[j ..] = spec_expr[i]`.
+**Output-buffer loop invariants (`writes`):** For `out: N bytes` with `ensures out = E`, declare `writes out[.. j] = expr[i]` (count-up) or `writes out[j ..] = expr[i]` (count-down).
+
+**Loop invariants for scans, accumulators, and fixed rounds:**
+- **Inductive bounds (not fixed caps):** Write `maintains acc <= K * i` (scales with `i`, not a fixed cap `acc <= K * N` which fails on the back-edge), and `s * g <= n` for stride `s` (not `s * g + s <= n`, false at exit `s * g == n`).
+- **Progress relations:** Carry `maintains pred(buf, 0, n) == pred(buf, i, n)` so the return value follows at exit (never assert `pred(buf, i, n) == 1` before inspecting `i..n`).
+- **Fixed rounds over vector `buf`s:** Mark fixed-bound round loops `for r in 0..N unroll` so stack-buffered vector words stay known across iterations (runtime loop headers generalize the frame).
+- **Proof variables stay in registers:** Variables named in `maintains`/`writes`/`decreases`/`join` must stay in registers; move only non-proof cold variables to `stack(x86_64) var`.
 
 ---
 
@@ -191,7 +195,12 @@ Portable functions use a single `{ ... }` body. When you want architecture-speci
 | 128-bit lane rotate / align | `ext4(a, b)`, `ext8(a, b)`, `ext12(a, b)` | `vpalignr` (`x86_64`) / `ext.16b` (`arm64`) |
 | 32-bit lane shuffle / unpack | `unpacklo32/hi32(a, b)`, `unpacklo64/hi64(a, b)`, `uzp1_32/uzp2_32(a, b)`; `x86_64` only: `shuf32(a, imm)`, `shufps(a, b, imm)`, `blend32(a, b, imm)`, `shufi32x4(a, b, imm)` | `vpunpckldq`/`hdq`/`lqdq`, `vshufps`, `vpshufd`, `vpblendd`, `vshufi32x4` / `zip1.4s`/`zip2.4s`/`zip1.2d`/`zip2.2d`/`uzp1.4s`/`uzp2.4s` (`arm64`) |
 
-On AArch64, `u32x4` uses up to 22 caller-saved NEON registers (`v0..v7, v16..v29`, keeping `v8..v15` preserved with zero stack pushes; declare `stack var` or `stack(arm64) var` for any extra vectors). On x86-64, `u32x4` uses `xmm1..xmm14` and `u32x16` uses `zmm1..zmm30` (emitting `vzeroupper` automatically on exit). Raw assembly from `core/x86.tab` and `arm64/arm64.tab` also remains accepted inside `for x86_64 { ... }` / `for arm64 { ... }` blocks whenever you want full manual register control.
+On AArch64, `u32x4` uses 22 caller-saved NEON regs (`v0..v7, v16..v29`; `v8..v15` stay preserved). On x86-64, `u32x4` uses `xmm1..xmm14` and `u32x16` uses `zmm1..zmm30` (emitting `vzeroupper` automatically). Raw `x86.tab`/`arm64.tab` assembly also works inside `for <target> { ... }`.
+
+**SIMD lane semantics and hardware SHA-256 layouts** (run `ode advise --lanes FILE.ode --target TARGET` to trace vector lanes concretely):
+- For `a = [a0,a1,a2,a3]`, `b = [b0,b1,b2,b3]` (lane 0 = low 32 bits): `unpacklo32 = [a0,b0,a1,b1]`, `unpackhi32 = [a2,b2,a3,b3]`, `unpacklo64 = [a0,a1,b0,b1]`, `unpackhi64 = [a2,a3,b2,b3]`, `uzp1_32 = [a0,a2,b0,b2]`, `uzp2_32 = [a1,a3,b1,b3]`, `ext4 = [a1,a2,a3,b0]`, `ext8 = [a2,a3,b0,b1]`, `ext12 = [a3,b0,b1,b2]`, `shuf32(a,imm) = [a[imm&3],a[(imm>>2)&3],a[(imm>>4)&3],a[(imm>>6)&3]]`, `shufps(a,b,imm) = [a[imm&3],a[(imm>>2)&3],b[(imm>>4)&3],b[(imm>>6)&3]]`, `blend32(a,b,m)` picks `b[i]` when bit `i` of `m` is 1.
+- **Permuted round schedules:** Derive each round's gather indices mechanically from the previous round (or factor into `inline fn` / `for r in 0..N unroll`) rather than copying indices by hand.
+- **Hardware SHA-256 halves:** On **AArch64** (`needs sha2`), `sha256h qd, qn, vm.4s` takes `qd=old_ABCD`, `qn=old_EFGH` -> `new_ABCD`; `sha256h2 qd, qn, vm.4s` takes `qd=old_EFGH`, `qn=old_ABCD` (**original `old_ABCD`**, NOT `new_ABCD`!) -> `new_EFGH` (save `old_ABCD` before `sha256h`). On **x86-64** (`needs sha`), `sha256rnds2` packs `abef = [F,E,B,A]` and `cdgh = [H,G,D,C]` (consuming the two low 32-bit sums in `xmm0`).
 
 ### Zero-Overhead Helpers (`inline fn`) and the Ordinary `std/` Library
 
@@ -207,9 +216,9 @@ inline fn mix_step(var a: u32x4, var b: u32x4, c: u32x4) {
 }
 ```
 
-At each call site `mix_step(v0, v1, m0)`, `var` parameters alias the caller's live variables directly (zero copies, zero stack slots), `const` parameters fold at compile time (eliminating dead `if` branches and unrolling `for ... unroll` loops), value parameters bind fresh hygienic locals, and the expanded code is verified in place alongside the caller. If an `inline fn` contains multiple `select`s or branches and is called several times in a loop (for example, a per-byte decoder called 4 times per iteration), add `returns <spec_expr>` to that `inline fn` (triggering an automatic `join` merge after each call) or make it a separate `fn` with its own `returns` contract so symbolic paths stay linear instead of multiplying exponentially.
+At each call site `mix_step(v0, v1, m0)`, `var` params alias caller variables directly (zero copies), `const` params fold at compile time, and value params bind fresh locals verified in place. If an `inline fn` has multiple `select`s/branches and is called repeatedly inside a loop, add `returns <spec_expr>` (triggering an automatic `join` merge) or factor it into a separate `fn` so paths stay linear.
 
-Ordinary, auditable helper modules live in `std/` and carry zero special compiler privilege — import them by their 52-character BLAKE3-256 digest (`ode hash std/*.ode`) with `--store std`:
+Auditable helper modules in `std/` carry zero special compiler privilege — import by 52-char BLAKE3-256 digest (`ode hash std/*.ode`) with `--store std`:
 
 | Module | BLAKE3-256 digest (`ode hash`) | Helpers (exact signatures) |
 |---|---|---|
@@ -221,17 +230,12 @@ Ordinary, auditable helper modules live in `std/` and carry zero special compile
 
 ## 7. Static Performance Analysis (`ode advise --asm`)
 
-Without executing the binary, `ode advise --asm --all-archs` prints:
-1. The exact `variable -> register / [sp+off] (SPILL)` table and stack frame size.
-2. Side-by-side High-Level Ode source lines and the exact machine instructions emitted.
-3. A calibrated out-of-order pipeline simulation over every loop and straight-line function (`cyc/iter`, `cyc/B`, active bottleneck: `frontend`, `dependency`, or execution ports, critical-path chains, i-cache line alignment, per-loop `locality` stream/stride/working-set analysis, function `memory_footprint` in cache lines and VM pages, and microarchitectural hints including `stlf-width`, `line-split`, `stream-count`, and `stride-4k-alias`).
+Without running the binary, `ode advise --asm --all-archs` prints the exact `variable -> reg/[sp+off]` table, source-to-assembly lowering, and a calibrated pipeline simulation (`cyc/iter`, `cyc/B`, bottlenecks, critical paths, `locality`, `memory_footprint`, and hints `stlf-width`, `line-split`, `stream-count`, `stride-4k-alias`). Pass `--lanes` to trace SIMD vector shuffles word-by-word against the contract.
 
-Common optimization levers visible in `ode advise --asm`:
-- **Eliminate spills and callee-saves:** inspect the `variables:` table; shrinking live ranges or using `unroll` keeps hot state in caller-saved registers (`stack 0 B`, `spills: 0`).
-- **Avoid store-forwarding and cache-line hazards:** watch for `stlf-width` (narrow stack store overlapping a wider stack load), `line-split` (access crossing a 64-byte line boundary), `stream-count` (too many concurrent hardware prefetcher streams), and `stride-4k-alias` (4 KiB stride aliasing); declare `requires aligned(buf, 64)` and `requires disjoint(a, b, 64)` when partitioning buffers across workers.
-- **Interleave independent chains:** compute 2–4 independent lanes or blocks side by side (e.g., `a0..d0` and `a1..d1`, or 4-way interleaved vectors) to hide multi-cycle ALU/vector latency and fill all execution ports.
-- **Widen memory reads/unroll loops:** use `.u32(off)` / `.u64(off)` / `.u32x4(off)` / `.u32x16(off)` and `for k in 0..4 unroll` to reduce loop overhead and saturate load pipes.
-- **Keep branchless hot paths:** replace short data-dependent branches with `select(cond, a, b)` and single-compare wrapping checks `(c -% lo) <= hi - lo`.
+Key levers visible in `ode advise --asm`:
+- **Eliminate spills and callee-saves:** shrink live ranges or `unroll` so hot state stays in caller-saved registers.
+- **Avoid cache/forwarding hazards:** resolve `stlf-width`, `line-split`, `stream-count`, and `stride-4k-alias`; declare `aligned(buf, 64)` / `disjoint(a, b, 64)` for partitioned buffers.
+- **Interleave chains & widen loads:** compute 2–4 independent lanes/blocks side by side, widen reads (`.u32`/`.u64`/`.u32x4`/`.u32x16`), and keep hot checks branchless with `select` and `(c -% lo) <= hi - lo`.
 
 ---
 
