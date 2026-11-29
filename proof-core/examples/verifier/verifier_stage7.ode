@@ -1,0 +1,617 @@
+// Verifier-in-Ode Stage 7: End-to-end raw ASCII `.proof` `r`/`s`/`q` parser +
+// exact 95-bit weighted Farkas & Euclidean Gomory floor-cut verifier in 100% pure
+// portable High-Level Ode.
+//
+// Imports Stage 6 (`verifier_stage6.ode`) by content-addressed BLAKE3-256 digest
+// (`use s6 = "..."`) and removes external parsing of `.proof` `r`/`s`/`q` text:
+// given raw ASCII `.proof` bytes `txt[0..tn)` straight from disk alongside the
+// prover's candidate binary `rows` and `meta` (column map + steps), Stage 7:
+//   1. Checks that `cmap[0..nc-1]` (`nc <= 31`) is strictly increasing (`>= 1`).
+//   2. Parses and matches every raw ASCII `r c0 c1 ... cK\n` line (arbitrary column
+//      width, e.g. 808+ columns in AVX-512 BLAKE3 proofs), verifying every mapped
+//      column as an exact signed 95-bit decimal integer, verifying every omitted
+//      raw column is literally `'0'`, and verifying trailing dense lanes are zero.
+//   3. Parses and matches every raw ASCII `s ia wa ib wb d\n` line (exact 63-bit
+//      decimal fields) against `meta`'s binary `Step95` records.
+//   4. Checks exact `"q\n"` termination consuming every byte (`pos + 2 == tn`).
+//   5. Calls Stage 6 (`s6.v_verify_block95` / `s6.v_row_contradicts95`) to verify
+//      every weighted + Gomory step and the final contradiction in exact `Z`.
+//
+// Binary layout of `meta`:
+//   - Header (16 B): `nc: u32` (+0), `n_init: u32` (+4), `n_steps: u32` (+8), `0: u32` (+12).
+//   - Column map (128 B at +16..+144): `cmap[0..nc-1]` (`u32` raw variable column indices >= 1).
+//   - Steps (`n_steps * 32` B at +144..): Stage-6 `Step95` records `(ia, ib, wa, wb, d)`.
+//
+// Error sentinel for byte-offset helpers: `65537` (`> 65536 >= tn`).
+
+use s6 = "oa26ttxvsbf6lmqxt43rets2mdaiod7tgxwcmdaenkeosqtlal5q"
+
+def parse_u63_loop(txt, tn, p, acc, want) {
+    if p >= tn then
+        if acc == want then p else 65537
+    else if txt[p] < 48 || txt[p] > 57 then
+        if acc == want then p else 65537
+    else if acc * 10 + (txt[p] - 48) >= 9223372036854775808 then 65537
+    else parse_u63_loop(txt, tn, p + 1, acc * 10 + (txt[p] - 48), want)
+}
+
+def parse_u63_at(txt, tn, pos, want) {
+    if pos >= tn then 65537
+    else if txt[pos] < 48 || txt[pos] > 57 then 65537
+    else parse_u63_loop(txt, tn, pos + 1, txt[pos] - 48, want)
+}
+
+def parse_u95_loop(txt, tn, p, acc, want) {
+    if p >= tn then
+        if acc == want then p else 65537
+    else if txt[p] < 48 || txt[p] > 57 then
+        if acc == want then p else 65537
+    else if acc * 10 + (txt[p] - 48) >= 39614081257132168796771975168 then 65537
+    else parse_u95_loop(txt, tn, p + 1, acc * 10 + (txt[p] - 48), want)
+}
+
+def parse_u95_at(txt, tn, pos, want) {
+    if pos >= tn then 65537
+    else if txt[pos] < 48 || txt[pos] > 57 then 65537
+    else parse_u95_loop(txt, tn, pos + 1, txt[pos] - 48, want)
+}
+
+def parse_cell95_at(txt, tn, pos, want_mag, want_sg) {
+    if pos >= tn then 65537
+    else if txt[pos] == 45 then
+        if want_sg != 1 || want_mag == 0 then 65537
+        else parse_u95_at(txt, tn, pos + 1, want_mag)
+    else if want_sg != 0 then 65537
+    else parse_u95_at(txt, tn, pos, want_mag)
+}
+
+def finish_r_line95(row, k, ret_pos) {
+    if k >= 32 then ret_pos
+    else if s6.u64_le(row, k * 16) != 0
+         || s6.u32_le(row, k * 16 + 8) != 0
+         || s6.u32_le(row, k * 16 + 12) != 0 then 65537
+    else finish_r_line95(row, k + 1, ret_pos)
+}
+
+def match_r_cols_after_cell(txt, tn, pos, row, meta, nc, mi, c, np) {
+    if np > tn || np <= pos then 65537
+    else match_r_cols95(txt, tn, np, row, meta, nc, mi + 1, c + 1)
+}
+
+def match_r_cols95(txt, tn, pos, row, meta, nc, mi, c) {
+    if nc > 31 then 65537
+    else if pos >= tn then 65537
+    else if txt[pos] == 32 then
+        if pos + 1 >= tn then 65537
+        else if mi < nc && c == s6.u32_le(meta, 16 + mi * 4) then
+            if s6.u32_le(row, (mi + 1) * 16 + 8) >= 2147483648
+               || s6.u32_le(row, (mi + 1) * 16 + 12) > 1 then 65537
+            else match_r_cols_after_cell(
+                txt, tn, pos + 1, row, meta, nc, mi, c,
+                parse_cell95_at(
+                    txt, tn, pos + 1,
+                    s6.cell_mag(row, (mi + 1) * 16),
+                    s6.u32_le(row, (mi + 1) * 16 + 12)))
+        else if txt[pos + 1] != 48 then 65537
+        else match_r_cols95(txt, tn, pos + 2, row, meta, nc, mi, c + 1)
+    else if txt[pos] != 10 then 65537
+    else finish_r_line95(row, mi + 1, pos + 1)
+}
+
+def match_r_line95_after_c0(txt, tn, p1, row, meta, nc) {
+    if p1 > tn then 65537
+    else match_r_cols95(txt, tn, p1, row, meta, nc, 0, 1)
+}
+
+def match_r_line95(txt, tn, pos, row, meta) {
+    if pos + 2 > tn then 65537
+    else if txt[pos] != 114 || txt[pos + 1] != 32 then 65537
+    else if s6.u32_le(row, 8) >= 2147483648
+         || s6.u32_le(row, 12) > 1 then 65537
+    else match_r_line95_after_c0(
+        txt, tn,
+        parse_cell95_at(
+            txt, tn, pos + 2,
+            s6.cell_mag(row, 0),
+            s6.u32_le(row, 12)),
+        row, meta, s6.u32_le(meta, 0))
+}
+
+def match_s_step5(txt, tn, p) {
+    if p >= tn || txt[p] != 10 then 65537
+    else p + 1
+}
+
+def match_s_step4(txt, tn, p, d) {
+    if p >= tn || txt[p] != 32 then 65537
+    else match_s_step5(txt, tn, parse_u63_at(txt, tn, p + 1, d))
+}
+
+def match_s_step3(txt, tn, p, wb, d) {
+    if p >= tn || txt[p] != 32 then 65537
+    else match_s_step4(txt, tn, parse_u63_at(txt, tn, p + 1, wb), d)
+}
+
+def match_s_step2(txt, tn, p, ib, wb, d) {
+    if p >= tn || txt[p] != 32 then 65537
+    else match_s_step3(txt, tn, parse_u63_at(txt, tn, p + 1, ib), wb, d)
+}
+
+def match_s_step1(txt, tn, p, wa, ib, wb, d) {
+    if p >= tn || txt[p] != 32 then 65537
+    else match_s_step2(txt, tn, parse_u63_at(txt, tn, p + 1, wa), ib, wb, d)
+}
+
+def match_s_line95(txt, tn, pos, stp) {
+    if pos + 2 > tn then 65537
+    else if txt[pos] != 115 || txt[pos + 1] != 32 then 65537
+    else if s6.u64_le(stp, 8) >= 9223372036854775808
+         || s6.u64_le(stp, 16) >= 9223372036854775808
+         || s6.u64_le(stp, 24) >= 9223372036854775808 then 65537
+    else match_s_step1(
+        txt, tn,
+        parse_u63_at(txt, tn, pos + 2, s6.u32_le(stp, 0)),
+        s6.u64_le(stp, 8),
+        s6.u32_le(stp, 4),
+        s6.u64_le(stp, 16),
+        s6.u64_le(stp, 24))
+}
+
+def cmap_strict_from(cmap, nc, i, prev) {
+    if i >= nc then 1
+    else if s6.u32_le(cmap, i * 4) <= prev then 0
+    else cmap_strict_from(cmap, nc, i + 1, s6.u32_le(cmap, i * 4))
+}
+
+def match_r_lines_from(txt, tn, pos, rows, meta, n_init, i) {
+    if i >= n_init then pos
+    else if match_r_line95(txt, tn, pos, rows[i * 512 .. i * 512 + 512], meta) > tn then 65537
+    else match_r_lines_from(
+        txt, tn,
+        match_r_line95(txt, tn, pos, rows[i * 512 .. i * 512 + 512], meta),
+        rows, meta, n_init, i + 1)
+}
+
+def match_s_lines_from(txt, tn, pos, steps, n_steps, t) {
+    if t >= n_steps then pos
+    else if match_s_line95(txt, tn, pos, steps[t * 32 .. t * 32 + 32]) > tn then 65537
+    else match_s_lines_from(
+        txt, tn,
+        match_s_line95(txt, tn, pos, steps[t * 32 .. t * 32 + 32]),
+        steps, n_steps, t + 1)
+}
+
+def verify_ascii_after_s(txt, tn, p_end, rows, meta, n_init, n_steps) {
+    if p_end + 2 != tn then 0
+    else if txt[p_end] != 113 || txt[p_end + 1] != 10 then 0
+    else if n_steps == 0 then s6.row_contradicts95_spec(rows, n_init - 1)
+    else s6.verify_block95_from(rows, meta[144 .. 144 + n_steps * 32], n_init, n_steps, 0)
+}
+
+def verify_ascii_after_r(txt, tn, p_r, rows, meta, n_init, n_steps) {
+    if p_r > tn then 0
+    else verify_ascii_after_s(
+        txt, tn,
+        match_s_lines_from(txt, tn, p_r, meta[144 .. 144 + n_steps * 32], n_steps, 0),
+        rows, meta, n_init, n_steps)
+}
+
+def verify_ascii_rsq_block95_spec(txt, tn, rows, rn, meta, mn) {
+    if mn < 144 then 0
+    else if s6.u32_le(meta, 0) > 31 then 0
+    else if s6.u32_le(meta, 4) < 1 || s6.u32_le(meta, 8) > 256 then 0
+    else if (s6.u32_le(meta, 4) + s6.u32_le(meta, 8)) * 512 > rn then 0
+    else if 144 + s6.u32_le(meta, 8) * 32 > mn then 0
+    else if cmap_strict_from(meta[16 .. 144], s6.u32_le(meta, 0), 0, 0) == 0 then 0
+    else verify_ascii_after_r(
+        txt, tn,
+        match_r_lines_from(txt, tn, 0, rows, meta, s6.u32_le(meta, 4), 0),
+        rows, meta, s6.u32_le(meta, 4), s6.u32_le(meta, 8))
+}
+
+// ---------------------------------------------------------------------------
+// 1. Parse and match an unsigned 63-bit decimal integer `[0-9]+` at `txt[pos]`
+// ---------------------------------------------------------------------------
+fn v_parse_u63_at(txt: tn bytes, tn: number, pos: number, want: number) -> u64
+    requires tn <= 65536, pos <= tn, want < 9223372036854775808
+    returns parse_u63_at(txt, tn, pos, want) below 65538
+    trace depends on txt, tn, pos, want
+{
+    if pos >= tn { return 65537 }
+    let ch0: u64 := txt[pos]
+    if ch0 < 48 { return 65537 }
+    if ch0 > 57 { return 65537 }
+    let one: u64 := 1
+    let max63: u64 := one << 63
+    let lim_mul10: u64 := 922337203685477581
+    var p: u64 := pos + 1
+    var acc: u64 := ch0 - 48
+    while p < tn
+        maintains p <= tn, acc < 9223372036854775808
+        maintains parse_u63_loop(txt, tn, p, acc, want) == parse_u63_at(txt, tn, pos, want)
+        decreases tn - p
+    {
+        let ch: u64 := txt[p]
+        if ch < 48 { break }
+        if ch > 57 { break }
+        if acc >= lim_mul10 { return 65537 }
+        let d: u64 := ch - 48
+        let nxt: u64 := (acc << 3) + (acc << 1) + d
+        if nxt >= max63 { return 65537 }
+        acc := nxt
+        p += 1
+    }
+    if acc == want { return p }
+    return 65537
+}
+
+// ---------------------------------------------------------------------------
+// 2. Parse and match an unsigned 95-bit decimal integer `[0-9]+` at `txt[pos]`
+// ---------------------------------------------------------------------------
+fn v_parse_u95_at(
+    txt: tn bytes, tn: number, pos: number,
+    want_lo: number, want_hi: number
+) -> u64
+    requires tn <= 65536, pos <= tn, want_hi < 2147483648
+    returns parse_u95_at(txt, tn, pos, want_lo + 18446744073709551616 * want_hi) below 65538
+    trace depends on txt, tn, pos, want_lo, want_hi
+{
+    if pos >= tn { return 65537 }
+    let ch0: u64 := txt[pos]
+    if ch0 < 48 { return 65537 }
+    if ch0 > 57 { return 65537 }
+    let one: u64 := 1
+    let half32: u64 := one << 31
+    stack(x86_64) var sw_lo: u64 := want_lo
+    stack(x86_64) var sw_hi: u64 := want_hi
+    var p: u64 := pos + 1
+    var lo: u64 := ch0 - 48
+    var hi: u64 := 0
+    while p < tn
+        maintains p <= tn, hi < 2147483648
+        maintains parse_u95_loop(txt, tn, p, lo + 18446744073709551616 * hi, want_lo + 18446744073709551616 * want_hi)
+                  == parse_u95_at(txt, tn, pos, want_lo + 18446744073709551616 * want_hi)
+        decreases tn - p
+    {
+        let ch: u64 := txt[p]
+        if ch < 48 { break }
+        if ch > 57 { break }
+        let d: u64 := ch - 48
+        let x2_lo: u64 := lo +% lo
+        let c2: u64 := select(x2_lo < lo, 1, 0)
+        let x2_hi: u64 := (hi << 1) + c2
+        let x4_lo: u64 := x2_lo +% x2_lo
+        let c4: u64 := select(x4_lo < x2_lo, 1, 0)
+        let x4_hi: u64 := (x2_hi << 1) + c4
+        let x8_lo: u64 := x4_lo +% x4_lo
+        let c8: u64 := select(x8_lo < x4_lo, 1, 0)
+        let x8_hi: u64 := (x4_hi << 1) + c8
+        join maintains p < tn, d <= 9, txt[p] == d + 48, hi < 2147483648,
+                       x2_hi < 4294967296, x8_hi < 17179869184,
+                       x2_lo + 18446744073709551616 * x2_hi == 2 * (lo + 18446744073709551616 * hi),
+                       x8_lo + 18446744073709551616 * x8_hi == 8 * (lo + 18446744073709551616 * hi),
+                       parse_u95_loop(txt, tn, p, lo + 18446744073709551616 * hi, want_lo + 18446744073709551616 * want_hi)
+                       == parse_u95_at(txt, tn, pos, want_lo + 18446744073709551616 * want_hi)
+        let x10_lo: u64 := x8_lo +% x2_lo
+        let c10: u64 := select(x10_lo < x8_lo, 1, 0)
+        let x10_hi: u64 := x8_hi + x2_hi + c10
+        let n_lo: u64 := x10_lo +% d
+        let cd: u64 := select(n_lo < x10_lo, 1, 0)
+        let n_hi: u64 := x10_hi + cd
+        if n_hi >= half32 { return 65537 }
+        lo := n_lo
+        hi := n_hi
+        p += 1
+    }
+    if hi < sw_hi { return 65537 }
+    if hi > sw_hi { return 65537 }
+    if lo < sw_lo { return 65537 }
+    if lo > sw_lo { return 65537 }
+    return p
+}
+
+// ---------------------------------------------------------------------------
+// 3. Parse and match a signed 95-bit decimal cell `['-'][0-9]+` at `txt[pos]`
+// ---------------------------------------------------------------------------
+fn v_parse_cell95_at(
+    txt: tn bytes, tn: number, pos: number,
+    want_lo: number, want_hi: number, want_sg: number
+) -> u64
+    requires tn <= 65536, pos <= tn, want_hi < 2147483648, want_sg <= 1
+    returns parse_cell95_at(txt, tn, pos, want_lo + 18446744073709551616 * want_hi, want_sg) below 65538
+    trace depends on txt, tn, pos, want_lo, want_hi, want_sg
+{
+    if pos >= tn { return 65537 }
+    if txt[pos] == 45 {
+        if want_sg != 1 { return 65537 }
+        if want_lo == 0 {
+            if want_hi == 0 { return 65537 }
+        }
+        return v_parse_u95_at(txt, tn, pos + 1, want_lo, want_hi)
+    }
+    if want_sg != 0 { return 65537 }
+    return v_parse_u95_at(txt, tn, pos, want_lo, want_hi)
+}
+
+// ---------------------------------------------------------------------------
+// 3b. Verify trailing dense lanes `start_k .. 31` are 0 and return `ret_pos`
+//     (passes `txt`/`tn` as-is in args 0..1 so `rdi`/`rsi` stay preserved!)
+// ---------------------------------------------------------------------------
+fn v_finish_r_line95(
+    txt: tn bytes, tn: number,
+    row: rsz bytes, rsz: number,
+    start_k: number, ret_pos: number
+) -> u64
+    requires tn <= 65536, rsz == 512, start_k <= 32, ret_pos <= 65537
+    returns finish_r_line95(row, start_k, ret_pos) below 65538
+    trace depends on txt, tn, row, rsz, start_k, ret_pos
+{
+    var k: u64 := start_k
+    while k < 32
+        maintains start_k <= k, k <= 32
+        maintains finish_r_line95(row, k, ret_pos) == finish_r_line95(row, start_k, ret_pos)
+        decreases 32 - k
+    {
+        let off: u64 := k << 4
+        if row.u64(off) != 0 { return 65537 }
+        if row.u32(off + 8) != 0 { return 65537 }
+        if row.u32(off + 12) != 0 { return 65537 }
+        k += 1
+    }
+    return ret_pos
+}
+
+// ---------------------------------------------------------------------------
+// 4. Match all space-separated variable columns `c = 1, 2, ...` of an `r` line
+//    and check trailing unused dense lanes are 0 (preserves `txt`/`tn` regs!)
+// ---------------------------------------------------------------------------
+fn v_match_r_cols95(
+    txt: tn bytes, tn: number, pos: number,
+    row: rsz bytes, rsz: number,
+    meta: mn bytes, mn: number
+) -> u64
+    requires tn <= 65536, pos <= tn, rsz == 512, mn <= 65536, mn >= 144
+    returns match_r_cols95(txt, tn, pos, row, meta, s6.u32_le(meta, 0), 0, 1) below 65538
+    trace depends on txt, tn, pos, row, rsz, meta, mn
+{
+    let one: u64 := 1
+    let half32: u64 := one << 31
+    let nc: u64 := meta.u32(0)
+    if nc > 31 { return 65537 }
+    var p: u64 := pos
+    var mi: u64 := 0
+    var c: u64 := 1
+    while p < tn
+        maintains p <= tn, mi <= nc, nc <= 31, c >= 1, c <= p + 1
+        maintains match_r_cols95(txt, tn, p, row, meta, nc, mi, c)
+                  == match_r_cols95(txt, tn, pos, row, meta, nc, 0, 1)
+        decreases tn - p
+    {
+        if txt[p] != 32 { break }
+        if p + 1 >= tn { return 65537 }
+        var is_mapped: u64 := 0
+        if mi < nc {
+            if c == meta.u32(16 + (mi << 2)) {
+                is_mapped := 1
+            }
+        }
+        if is_mapped == 1 {
+            let cell_off: u64 := (mi + 1) << 4
+            let lo: u64 := row.u64(cell_off)
+            let hi: u64 := row.u32(cell_off + 8)
+            let sg: u64 := row.u32(cell_off + 12)
+            if hi >= half32 { return 65537 }
+            if sg > 1 { return 65537 }
+            let np: u64 := v_parse_cell95_at(txt, tn, p + 1, lo, hi, sg)
+            if np > tn { return 65537 }
+            if np <= p + 1 { return 65537 }
+            p := np
+            mi += 1
+            c += 1
+        } else {
+            if txt[p + 1] != 48 { return 65537 }
+            p := p + 2
+            c += 1
+        }
+    }
+    if p >= tn { return 65537 }
+    if txt[p] != 10 { return 65537 }
+    return v_finish_r_line95(txt, tn, row, 512, mi + 1, p + 1)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Match one complete raw ASCII `r c0 c1 ... cK\n` line
+// ---------------------------------------------------------------------------
+fn v_match_r_line95(
+    txt: tn bytes, tn: number, pos: number,
+    row: rsz bytes, rsz: number,
+    meta: mn bytes, mn: number
+) -> u64
+    requires tn <= 65536, pos <= tn, rsz == 512, mn <= 65536, mn >= 144
+    returns match_r_line95(txt, tn, pos, row, meta) below 65538
+    trace depends on txt, tn, pos, row, rsz, meta, mn
+{
+    if pos + 2 > tn { return 65537 }
+    if txt[pos] != 114 { return 65537 }
+    if txt[pos + 1] != 32 { return 65537 }
+    let one: u64 := 1
+    let half32: u64 := one << 31
+    let lo: u64 := row.u64(0)
+    let hi: u64 := row.u32(8)
+    let sg: u64 := row.u32(12)
+    if hi >= half32 { return 65537 }
+    if sg > 1 { return 65537 }
+    stack(x86_64) var s_rsz: u64 := rsz
+    stack(x86_64) var s_mn: u64 := mn
+    let p1: u64 := v_parse_cell95_at(txt, tn, pos + 2, lo, hi, sg)
+    if p1 > tn { return 65537 }
+    return v_match_r_cols95(txt, tn, p1, row, s_rsz, meta, s_mn)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Match one complete raw ASCII `s ia wa ib wb d\n` line
+// ---------------------------------------------------------------------------
+fn v_match_s_line95(
+    txt: tn bytes, tn: number, pos: number,
+    stp: ssz bytes, ssz: number
+) -> u64
+    requires tn <= 65536, pos <= tn, ssz == 32
+    returns match_s_line95(txt, tn, pos, stp) below 65538
+    trace depends on txt, tn, pos, stp, ssz
+{
+    if pos + 2 > tn { return 65537 }
+    if txt[pos] != 115 { return 65537 }
+    if txt[pos + 1] != 32 { return 65537 }
+    let one: u64 := 1
+    let max63: u64 := one << 63
+    let ia: u64 := stp.u32(0)
+    let ib: u64 := stp.u32(4)
+    let wa: u64 := stp.u64(8)
+    let wb: u64 := stp.u64(16)
+    let d: u64 := stp.u64(24)
+    if wa >= max63 { return 65537 }
+    if wb >= max63 { return 65537 }
+    if d >= max63 { return 65537 }
+    stack(x86_64) var s_wa: u64 := wa
+    stack(x86_64) var s_ib: u64 := ib
+    stack(x86_64) var s_wb: u64 := wb
+    stack(x86_64) var s_d: u64 := d
+
+    let p1: u64 := v_parse_u63_at(txt, tn, pos + 2, ia)
+    if p1 >= tn { return 65537 }
+    if txt[p1] != 32 { return 65537 }
+    let p2: u64 := v_parse_u63_at(txt, tn, p1 + 1, s_wa)
+    if p2 >= tn { return 65537 }
+    if txt[p2] != 32 { return 65537 }
+    let p3: u64 := v_parse_u63_at(txt, tn, p2 + 1, s_ib)
+    if p3 >= tn { return 65537 }
+    if txt[p3] != 32 { return 65537 }
+    let p4: u64 := v_parse_u63_at(txt, tn, p3 + 1, s_wb)
+    if p4 >= tn { return 65537 }
+    if txt[p4] != 32 { return 65537 }
+    let p5: u64 := v_parse_u63_at(txt, tn, p4 + 1, s_d)
+    if p5 >= tn { return 65537 }
+    if txt[p5] != 10 { return 65537 }
+    return p5 + 1
+}
+
+// ---------------------------------------------------------------------------
+// 7. Check `cmap[0..nc-1]` is strictly increasing (`>= 1`)
+// ---------------------------------------------------------------------------
+fn v_cmap_strict95(cmap: csz bytes, csz: number, nc: number) -> u64
+    requires csz == 128, nc <= 31
+    returns cmap_strict_from(cmap, nc, 0, 0) below 2
+    trace depends on cmap, csz, nc
+{
+    var i: u64 := 0
+    var prev: u64 := 0
+    while i < nc
+        maintains i <= nc
+        maintains cmap_strict_from(cmap, nc, i, prev) == cmap_strict_from(cmap, nc, 0, 0)
+        decreases nc - i
+    {
+        let cur: u64 := cmap.u32(i << 2)
+        if cur <= prev { return 0 }
+        prev := cur
+        i += 1
+    }
+    return 1
+}
+
+// ---------------------------------------------------------------------------
+// 8. Match all `n_init` raw ASCII `r` lines, then all `n_steps` `s` lines
+// ---------------------------------------------------------------------------
+fn v_match_all_r_lines95(
+    txt: tn bytes, tn: number,
+    rows: rn bytes, rn: number,
+    meta: mn bytes, mn: number, n_init: number
+) -> u64
+    requires tn <= 65536, rn <= 67108864, mn <= 65536, mn >= 144
+    requires n_init >= 1, n_init * 512 <= rn
+    returns match_r_lines_from(txt, tn, 0, rows, meta, n_init, 0) below 65538
+    trace depends on txt, tn, rows, rn, meta, mn, n_init
+{
+    stack(x86_64) var s_mn: u64 := mn
+    var i: u64 := 0
+    var pos: u64 := 0
+    while i < n_init
+        maintains i <= n_init, pos <= tn
+        maintains match_r_lines_from(txt, tn, pos, rows, meta, n_init, i)
+                  == match_r_lines_from(txt, tn, 0, rows, meta, n_init, 0)
+        decreases n_init - i
+    {
+        let np: u64 := v_match_r_line95(txt, tn, pos, rows + (i << 9), 512, meta, s_mn)
+        if np > tn { return 65537 }
+        pos := np
+        i += 1
+    }
+    return pos
+}
+
+fn v_match_all_s_lines95(
+    txt: tn bytes, tn: number, pos_in: number,
+    steps: sn bytes, sn: number, n_steps: number
+) -> u64
+    requires tn <= 65536, pos_in <= tn, sn <= 65536
+    requires n_steps <= 256, n_steps * 32 <= sn
+    returns match_s_lines_from(txt, tn, pos_in, steps, n_steps, 0) below 65538
+    trace depends on txt, tn, pos_in, steps, sn, n_steps
+{
+    var t: u64 := 0
+    var pos: u64 := pos_in
+    while t < n_steps
+        maintains t <= n_steps, pos <= tn
+        maintains match_s_lines_from(txt, tn, pos, steps, n_steps, t)
+                  == match_s_lines_from(txt, tn, pos_in, steps, n_steps, 0)
+        decreases n_steps - t
+    {
+        let np: u64 := v_match_s_line95(txt, tn, pos, steps + (t << 5), 32)
+        if np > tn { return 65537 }
+        pos := np
+        t += 1
+    }
+    return pos
+}
+
+// ---------------------------------------------------------------------------
+// 9. End-to-end raw ASCII `.proof` `r`/`s`/`q` block verifier (C ABI entry)
+// ---------------------------------------------------------------------------
+fn v_verify_ascii_rsq_block95(
+    txt: tn bytes, tn: number,
+    rows: rn bytes, rn: number,
+    meta: mn bytes, mn: number
+) -> u64
+    requires tn <= 65536, rn <= 67108864, mn <= 65536
+    returns verify_ascii_rsq_block95_spec(txt, tn, rows, rn, meta, mn) below 2
+    trace depends on txt, tn, rows, rn, meta, mn
+    stack 1024
+{
+    if mn < 144 { return 0 }
+    let nc: u64 := meta.u32(0)
+    let n_init: u64 := meta.u32(4)
+    let n_steps: u64 := meta.u32(8)
+    if nc > 31 { return 0 }
+    if n_init < 1 { return 0 }
+    if n_steps > 256 { return 0 }
+    if ((n_init + n_steps) << 9) > rn { return 0 }
+    if 144 + (n_steps << 5) > mn { return 0 }
+    stack(x86_64) var s_rn: u64 := rn
+    stack(x86_64) var s_mn: u64 := mn
+    stack(x86_64) var s_n_steps: u64 := n_steps
+    let cok: u64 := v_cmap_strict95(meta + 16, 128, nc)
+    if cok == 0 { return 0 }
+    let p_r: u64 := v_match_all_r_lines95(txt, tn, rows, s_rn, meta, s_mn, n_init)
+    if p_r > tn { return 0 }
+    let ns_v: u64 := s_n_steps
+    if ns_v == 0 {
+        if p_r + 2 != tn { return 0 }
+        if txt[p_r] != 113 { return 0 }
+        if txt[p_r + 1] != 10 { return 0 }
+        return s6.v_row_contradicts95(rows, s_rn, n_init - 1)
+    }
+    let p_end: u64 := v_match_all_s_lines95(txt, tn, p_r, meta + 144, ns_v << 5, ns_v)
+    if p_end + 2 != tn { return 0 }
+    if txt[p_end] != 113 { return 0 }
+    if txt[p_end + 1] != 10 { return 0 }
+    return s6.v_verify_block95(rows, s_rn, meta + 144, ns_v << 5, n_init, ns_v)
+}

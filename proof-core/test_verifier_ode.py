@@ -1475,6 +1475,361 @@ int main(void) {{
                     r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
                     self.assertEqual(r.stdout.strip(), "verifier_stage6_arm64: OK")
 
+    def test_stage7_raw_ascii_rsq_full_repo_and_self_check(self):
+        """Stage 7 (`examples/verifier/verifier_stage7.ode`, importing Stage 6 via content-addressed
+        `use s6 = ...`): dual-verify the 20-fn end-to-end raw ASCII `.proof` `r`/`s`/`q` parser +
+        exact 95-bit weighted Farkas & Gomory verifier on both x86-64 and AArch64 (`--verifier both`),
+        reject mutated verifier sources, and execute compiled native machine code on Linux x86-64 and
+        Apple Silicon M6 directly on raw ASCII `.proof` bytes from ALL kept repo `.proof` files
+        (100% coverage, including 808-column AVX-512 BLAKE3 blocks) plus Stage 7's own `.proof`."""
+        stage7_path = os.path.join(VER, "verifier_stage7.ode")
+        with tempfile.TemporaryDirectory(prefix="ode_verifier_s7_") as d:
+            objs, prfs, syms, cids = {}, {}, {}, {}
+            for tgt in ("x86_64", "arm64"):
+                obj_p = os.path.join(d, f"s7_{tgt}.o")
+                prf_p = os.path.join(d, f"s7_{tgt}.proof")
+                res = ode_audit.pack_verified(
+                    stage7_path, None, obj_p, prf_p,
+                    fn_name="v_verify_ascii_rsq_block95", target=tgt,
+                    c_abi=True, stores=[STD_DIR], verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"stage7 ({tgt}) failed")
+                self.assertTrue(res["verifiers"]["odeverify"]["ok"])
+                self.assertEqual(res["verifiers"]["odeverify"]["output"], "shown")
+                self.assertTrue(res["verifiers"]["verify2"]["ok"])
+                self.assertTrue(res["verifiers"]["verify2"]["output"].startswith("shown"))
+                rep = ode_audit.audit_binary(
+                    obj_p, prf_p, verifier="both", expect_contract=res["contract_b32"],
+                )
+                out = ode_audit.format_audit_report(rep)
+                self.assertIn("VERIFIERS:         odeverify (shown), verify2 (shown)", out)
+                self.assertIn("VERDICT:           shown", out)
+                objs[tgt] = obj_p
+                prfs[tgt] = prf_p
+                syms[tgt] = res["symbol"]
+                cids[tgt] = res["contract_b32"]
+
+            # Identical nameless content-addressed contract across x86-64 and AArch64
+            self.assertEqual(cids["x86_64"], cids["arm64"])
+
+            # Verifier negative controls: 3 semantic mutations to Stage 7 MUST be refused
+            with open(stage7_path, "r", encoding="utf-8") as sf:
+                orig_s7 = sf.read()
+            bad_muts = [
+                ("skip zero check on omitted raw columns",
+                 once("            if txt[p + 1] != 48 { return 65537 }",
+                      "            if txt[p + 1] == 0 { return 65537 }")),
+                ("allow duplicate column indices in cmap",
+                 once("        if cur <= prev { return 0 }",
+                      "        if cur < prev { return 0 }")),
+                ("allow trailing bytes after q\\n",
+                 once("    if p_end + 2 != tn { return 0 }",
+                      "    if p_end > tn { return 0 }")),
+            ]
+            for label, fn_edit in bad_muts:
+                with self.subTest(mutation=label):
+                    mp = os.path.join(d, "bad_s7.ode")
+                    with open(mp, "w", encoding="utf-8") as mf:
+                        mf.write(fn_edit(orig_s7))
+                    resp = ode_tool.handle_request({
+                        "cmd": "check", "source": mp,
+                        "fn": ["v_verify_ascii_rsq_block95"], "target": "x86_64",
+                        "stores": [VER, STD_DIR],
+                    })
+                    self.assertTrue(
+                        (not resp["ok"]) or resp["result"]["verdict"] != "shown",
+                        f"mutated Stage 7 ({label}) was wrongly shown!",
+                    )
+
+            def extract_raw_rsq(paths):
+                blocks = []
+                for pth in paths:
+                    with open(pth, "r", encoding="utf-8") as f:
+                        lines = f.read().splitlines()
+                    i = 0
+                    while i < len(lines):
+                        if lines[i].startswith("r "):
+                            start = i
+                            rows, steps = [], []
+                            while i < len(lines) and (lines[i].startswith("r ") or lines[i].startswith("s ")):
+                                if lines[i].startswith("r "):
+                                    rows.append([int(x) for x in lines[i].split()[1:]])
+                                else:
+                                    steps.append(tuple(int(x) for x in lines[i].split()[1:]))
+                                i += 1
+                            if i < len(lines) and lines[i] == "q":
+                                raw_ascii = ("\n".join(lines[start:i + 1]) + "\n").encode("ascii")
+                                blocks.append((pth, raw_ascii, rows, steps))
+                        i += 1
+                return blocks
+
+            def pack_cell95(v):
+                sg = 1 if v < 0 else 0
+                m = -v if v < 0 else v
+                return struct.pack("<QII", m & ((1 << 64) - 1), m >> 64, sg)
+
+            def pack_ascii_blob(blocks, require_all=False):
+                out_b = bytearray()
+                cnt = skipped = 0
+                for pth, raw_ascii, r_rows, s_steps in blocks:
+                    nz = sorted({c for row in r_rows for c in range(1, len(row)) if row[c] != 0})
+                    ok_b = bool(r_rows) and len(nz) <= 31 and len(s_steps) <= 256 and len(raw_ascii) <= 65536
+                    sim = []
+                    if ok_b:
+                        for row in r_rows:
+                            vec = [row[0] if row else 0] + [row[c] if c < len(row) else 0 for c in nz]
+                            vec += [0] * (32 - len(vec))
+                            if any(abs(v) >= (1 << 95) for v in vec):
+                                ok_b = False
+                            sim.append(vec)
+                    if ok_b:
+                        for ia, wa, ib, wb, dv in s_steps:
+                            if not (1 <= wa < (1 << 63) and 1 <= wb < (1 << 63) and 1 <= dv < (1 << 63)):
+                                ok_b = False
+                                break
+                            ra, rb = sim[ia], sim[ib]
+                            out_v = []
+                            for k in range(32):
+                                p1, p2 = wa * ra[k], wb * rb[k]
+                                num = p1 + p2
+                                q = num // dv
+                                if (abs(p1) >= (1 << 95) or abs(p2) >= (1 << 95)
+                                        or abs(q) >= (1 << 95) or abs(dv * q) >= (1 << 95)):
+                                    ok_b = False
+                                if k > 0 and num % dv != 0:
+                                    ok_b = False
+                                out_v.append(q)
+                            sim.append(out_v)
+                    if not ok_b or not (sim[-1][0] < 0 and all(v == 0 for v in sim[-1][1:])):
+                        if require_all:
+                            self.fail(f"Stage 7 could not encode repo block from {pth}")
+                        skipped += 1
+                        continue
+                    rows_b = bytearray()
+                    for vec in sim:
+                        for v in vec:
+                            rows_b.extend(pack_cell95(v))
+                    meta_b = bytearray(struct.pack("<4I", len(nz), len(r_rows), len(s_steps), 0))
+                    cmap_pad = nz + [0] * (32 - len(nz))
+                    meta_b.extend(struct.pack("<32I", *cmap_pad))
+                    for ia, wa, ib, wb, dv in s_steps:
+                        meta_b.extend(struct.pack("<IIQQQ", ia, ib, wa, wb, dv))
+                    out_b.extend(struct.pack("<3I", len(raw_ascii), len(rows_b), len(meta_b)))
+                    out_b.extend(raw_ascii)
+                    out_b.extend(rows_b)
+                    out_b.extend(meta_b)
+                    cnt += 1
+                return bytes(out_b), cnt, skipped
+
+            native_tgt = "arm64" if IS_MAC_ARM64 else ("x86_64" if IS_LINUX_X86 else None)
+            if native_tgt is not None:
+                repo_pfs = sorted(
+                    glob.glob(os.path.join(ROOT, "factory", "verified", "*.proof"))
+                    + glob.glob(os.path.join(HERE, "proofs", "*.proof"))
+                    + glob.glob(os.path.join(HERE, "examples", "**", "*.proof"), recursive=True)
+                )
+                repo_blocks = extract_raw_rsq(repo_pfs)
+                self.assertGreaterEqual(len(repo_blocks), 10000)
+                repo_blob, r_cnt, r_skip = pack_ascii_blob(repo_blocks, require_all=True)
+                self.assertEqual(r_skip, 0)
+                self.assertEqual(r_cnt, len(repo_blocks))
+
+                own_blocks = extract_raw_rsq([prfs[native_tgt]])
+                own_blob, o_cnt, _ = pack_ascii_blob(own_blocks, require_all=False)
+                self.assertGreaterEqual(o_cnt, 1400, f"expected >= 1400 own Stage-7 blocks, got {o_cnt}")
+
+                repo_blob_p = os.path.join(d, "s7_repo.bin")
+                own_blob_p = os.path.join(d, "s7_own.bin")
+                with open(repo_blob_p, "wb") as f:
+                    f.write(repo_blob)
+                with open(own_blob_p, "wb") as f:
+                    f.write(own_blob)
+
+                def stage7_c_body(fn_call):
+                    return f"""
+    typedef struct {{ uint64_t lo; uint32_t hi; uint32_t sg; }} Cell95;
+    typedef struct {{ uint32_t ia; uint32_t ib; uint64_t wa; uint64_t wb; uint64_t d; }} Step95;
+    const char *blobs[2] = {{ "{repo_blob_p}", "{own_blob_p}" }};
+    size_t expect_cnt[2] = {{ {r_cnt}, {o_cnt} }};
+    for (int bi = 0; bi < 2; bi++) {{
+        FILE *fp = fopen(blobs[bi], "rb"); CHK(fp != NULL);
+        fseek(fp, 0, SEEK_END); size_t sz = (size_t)ftell(fp); fseek(fp, 0, SEEK_SET);
+        uint8_t *buf = (uint8_t *)malloc(sz ? sz : 1); CHK(buf != NULL);
+        if (sz) CHK(fread(buf, 1, sz, fp) == sz);
+        fclose(fp);
+        size_t off = 0, cnt = 0;
+        while (off < sz) {{
+            uint32_t hdr[3]; memcpy(hdr, buf + off, 12); off += 12;
+            uint8_t *txt = buf + off; off += hdr[0];
+            uint8_t *rows = buf + off; off += hdr[1];
+            uint8_t *meta = buf + off; off += hdr[2];
+            CHK({fn_call}(txt, hdr[0], rows, hdr[1], meta, hdr[2]) == 1);
+            if (cnt == 0) {{
+                /* Tamper 1 ASCII byte in first block -> refuse (0) */
+                uint8_t saved_ch = txt[0]; txt[0] = 'x';
+                CHK({fn_call}(txt, hdr[0], rows, hdr[1], meta, hdr[2]) == 0);
+                txt[0] = saved_ch;
+                /* Tamper 1 binary byte in rows -> refuse (0) */
+                rows[0] ^= 1;
+                CHK({fn_call}(txt, hdr[0], rows, hdr[1], meta, hdr[2]) == 0);
+                rows[0] ^= 1;
+            }}
+            cnt++;
+        }}
+        CHK(cnt == expect_cnt[bi]);
+        free(buf);
+    }}
+
+    /* Adversarial ASCII parser & sparse projection attacks (ALL MUST REFUSE 0!) */
+    uint8_t meta_a[144 + 32]; memset(meta_a, 0, sizeof(meta_a));
+    Cell95 rows_a[3][32]; memset(rows_a, 0, sizeof(rows_a));
+    uint32_t hdr_a[4] = {{0, 1, 0, 0}}; memcpy(meta_a, hdr_a, 16);
+    rows_a[0][0] = (Cell95){{1, 0, 1}};
+
+    /* A. Valid minimal 0-step raw ASCII contradiction */
+    const char *ok0 = "r -1\\nq\\n";
+    CHK({fn_call}((const uint8_t *)ok0, strlen(ok0), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 1);
+
+    /* B. Hidden non-zero variable column omitted from cmap -> refuse (0) */
+    const char *smuggle = "r -1 1\\nq\\n";
+    CHK({fn_call}((const uint8_t *)smuggle, strlen(smuggle), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 0);
+
+    /* C. Multi-digit leading-zero omitted column ("01") -> refuse (0) */
+    const char *lead0 = "r -1 01\\nq\\n";
+    CHK({fn_call}((const uint8_t *)lead0, strlen(lead0), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 0);
+
+    /* D. Trailing bytes after q\\n -> refuse (0) */
+    const char *trail = "r -1\\nq\\nX";
+    CHK({fn_call}((const uint8_t *)trail, strlen(trail), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 0);
+
+    /* E. Trailing space before newline -> refuse (0) */
+    const char *tspace = "r -1 \\nq\\n";
+    CHK({fn_call}((const uint8_t *)tspace, strlen(tspace), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 0);
+
+    /* F. Negative zero "-0" -> refuse (0) */
+    rows_a[0][0] = (Cell95){{0, 0, 1}};
+    const char *neg0 = "r -0\\nq\\n";
+    CHK({fn_call}((const uint8_t *)neg0, strlen(neg0), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 0);
+    rows_a[0][0] = (Cell95){{1, 0, 1}};
+
+    /* G. Unused dense lane non-zero smuggling when r line ended early -> refuse (0) */
+    rows_a[0][1] = (Cell95){{1, 0, 0}};
+    CHK({fn_call}((const uint8_t *)ok0, strlen(ok0), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 0);
+    rows_a[0][1] = (Cell95){{0, 0, 0}};
+
+    /* H. Non-increasing / duplicate / zero cmap entries -> refuse (0) */
+    uint32_t hdr_c2[4] = {{2, 1, 0, 0}}; memcpy(meta_a, hdr_c2, 16);
+    uint32_t bad_cm[2] = {{2, 2}}; memcpy(meta_a + 16, bad_cm, 8);
+    const char *c2_ok = "r -1 0 0\\nq\\n";
+    CHK({fn_call}((const uint8_t *)c2_ok, strlen(c2_ok), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 0);
+    uint32_t bad_cm0[2] = {{0, 1}}; memcpy(meta_a + 16, bad_cm0, 8);
+    CHK({fn_call}((const uint8_t *)c2_ok, strlen(c2_ok), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 0);
+
+    /* I. Exact 95-bit decimal boundary: -2^94 (-19807040628566084398385987584) accepted, -2^95 refused! */
+    memset(meta_a, 0, sizeof(meta_a));
+    memcpy(meta_a, hdr_a, 16);
+    memset(rows_a, 0, sizeof(rows_a));
+    rows_a[0][0] = (Cell95){{0, 1U << 30, 1}}; /* -2^94 */
+    const char *ok94 = "r -19807040628566084398385987584\\nq\\n";
+    CHK({fn_call}((const uint8_t *)ok94, strlen(ok94), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 1);
+    const char *ov95 = "r -39614081257132168796771975168\\nq\\n";
+    CHK({fn_call}((const uint8_t *)ov95, strlen(ov95), (const uint8_t *)rows_a, sizeof(rows_a), meta_a, 144) == 0);
+"""
+
+                cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+                if IS_LINUX_X86 and cc:
+                    sym = syms["x86_64"]
+                    c_src = f"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+uint64_t {sym}(const uint8_t *, uint64_t, const uint8_t *, uint64_t, const uint8_t *, uint64_t);
+#define CHK(cond) do {{ if (!(cond)) {{ fprintf(stderr, "FAIL line %d\\n", __LINE__); return 1; }} }} while (0)
+int main(void) {{
+{stage7_c_body(sym)}
+    puts("verifier_stage7_x86: OK");
+    return 0;
+}}
+"""
+                    c_p = os.path.join(d, "run_s7.c")
+                    exe_p = os.path.join(d, "run_s7")
+                    with open(c_p, "w", encoding="utf-8") as f:
+                        f.write(c_src)
+                    subprocess.run([cc, "-O1", "-o", exe_p, c_p, objs["x86_64"]], check=True, capture_output=True, text=True)
+                    r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
+                    self.assertEqual(r.stdout.strip(), "verifier_stage7_x86: OK")
+
+                elif IS_MAC_ARM64 and shutil.which("clang"):
+                    with open(objs["arm64"], "rb") as f:
+                        b = f.read()
+                    e_shoff = struct.unpack_from("<Q", b, 40)[0]
+                    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", b, 58)
+                    secs = [struct.unpack_from("<IIQQQQI", b, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+                    shstr_off = secs[e_shstrndx][4]
+                    sname = lambda idx: b[shstr_off + idx:b.index(0, shstr_off + idx)].decode("ascii", "replace")
+                    tb, eoff, sv = b"", 0, {}
+                    for sn, st, _, _, so, sz, sl in secs:
+                        if sname(sn) == ".text":
+                            tb = b[so:so + sz]
+                        elif st == 2:
+                            stro = secs[sl][4]
+                            for idx, pos in enumerate(range(so, so + sz, 24)):
+                                nm, _, _, _, val, _ = struct.unpack_from("<IBBHQQ", b, pos)
+                                sv[idx] = val
+                                if b[stro + nm:b.index(0, stro + nm)].decode("ascii", "replace") == syms["arm64"]:
+                                    eoff = val
+                    buf = bytearray(tb)
+                    for sn, st, _, _, so, sz, _ in secs:
+                        if st == 4 and sname(sn) == ".rela.text":
+                            for pos in range(so, so + sz, 24):
+                                ro, ri, ra = struct.unpack_from("<QQq", b, pos)
+                                if (ri & 0xFFFFFFFF) in (282, 283):
+                                    imm26 = (((sv[ri >> 32] + ra) - ro) >> 2) & 0x03FFFFFF
+                                    ins = struct.unpack_from("<I", buf, ro)[0]
+                                    struct.pack_into("<I", buf, ro, (ins & 0xFC000000) | imm26)
+                    bin_p = os.path.join(d, "s7_arm64.bin")
+                    with open(bin_p, "wb") as bf:
+                        bf.write(bytes(buf))
+                    c_src = f"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <pthread.h>
+#include <libkern/OSCacheControl.h>
+typedef uint64_t (*s7_fn_t)(const uint8_t *, uint64_t, const uint8_t *, uint64_t, const uint8_t *, uint64_t);
+static s7_fn_t load_jit(const char *path, size_t n, size_t entry_off) {{
+    uint8_t *tmp = (uint8_t *)malloc(n);
+    FILE *fp = fopen(path, "rb");
+    if (!tmp || !fp || fread(tmp, 1, n, fp) != n) exit(2);
+    fclose(fp);
+    void *p = mmap(NULL, (n + 4095) & ~4095ULL, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANON|MAP_JIT, -1, 0);
+    if (p == MAP_FAILED) exit(2);
+    pthread_jit_write_protect_np(0);
+    memcpy(p, tmp, n);
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(p, n);
+    free(tmp);
+    return (s7_fn_t)((uint8_t *)p + entry_off);
+}}
+#define CHK(cond) do {{ if (!(cond)) {{ fprintf(stderr, "FAIL line %d\\n", __LINE__); return 1; }} }} while (0)
+int main(void) {{
+    s7_fn_t fn_s7 = load_jit("{bin_p}", {len(buf)}, {eoff});
+{stage7_c_body("fn_s7")}
+    puts("verifier_stage7_arm64: OK");
+    return 0;
+}}
+"""
+                    c_p = os.path.join(d, "run_s7_arm64.c")
+                    exe_p = os.path.join(d, "run_s7_arm64")
+                    with open(c_p, "w", encoding="utf-8") as f:
+                        f.write(c_src)
+                    subprocess.run(["clang", "-O1", "-o", exe_p, c_p], check=True, capture_output=True, text=True)
+                    r = subprocess.run([exe_p], check=True, capture_output=True, text=True)
+                    self.assertEqual(r.stdout.strip(), "verifier_stage7_arm64: OK")
+
 
 if __name__ == "__main__":
     unittest.main()
