@@ -246,7 +246,7 @@ Because `(a[i] + 256 - b[i]) & 255` and `(diff + 255) >> 8` never branch on `a[i
     align: (top, top, top),
     [
       #set par(justify: true, leading: 0.56em, spacing: 0.58em)
-      Exported entry points packed with `--c-abi` follow System V AMD64 (`rdi..r9`, return `rax`) on x86-64 and AAPCS64 (`x0..x7`, return `x0`) on AArch64. Between Ode functions inside one program (or across `use`-imported files, callees before callers), the compiler automatically derives each helper's exact `preserves` set so caller registers survive calls without stack spills; on private non-recursive helpers you may omit `stack N`.
+      Exported entry points packed with `--c-abi` follow System V AMD64 (`rdi..r9`, return `rax`) on x86-64 and AAPCS64 (`x0..x7`, return `x0`) on AArch64. Between Ode functions inside one program (or across `use`-imported files, written in any order), the compiler automatically derives each helper's exact `preserves` set so caller registers survive calls without stack spills; on private non-recursive helpers you may omit `stack N`.
 
       A directly recursive function declares a `decreases arg` clause (for a parameter in `trace depends on`) and a linear stack budget `stack C + D * arg` or a logarithmic budget `stack C + D * bits(arg / K)` (used by BLAKE3's recursive Merkle subtree hasher).
     ],

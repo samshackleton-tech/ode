@@ -376,14 +376,34 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
     # Every function called by another function (in this file OR across `use`-imported modules) gets
     # Ode's fast calling convention with exact `preserves`; `c_abi_fn` uses pure C ABI at the FFI boundary.
     called_by_other = set()
+    callees_of = {}
     for f in fns:
         all_txt = "\n".join("\n".join(im["lines"]) for im in f["impls"].values())
+        callees_of[f["name"]] = []
         for g in fns:
             if g["name"] != f["name"] and (
                 re.search(rf"\b{re.escape(g['name'])}\s*\(", all_txt)
                 or re.search(rf"\b{re.escape(g['symbol'])}\s*\(", all_txt)
             ):
                 called_by_other.add(g["name"])
+                callees_of[f["name"]].append(g)
+    # A function is lowered after the functions it calls, whatever order they are written in: its `stack`,
+    # the registers it saves and its `needs` come from what its callees were lowered to. Depth first, the
+    # functions and each one's callees taken in the order written, so a source written callees first is
+    # lowered in the order written. (In a ring of calls, which the statement refuses, the function met
+    # first comes last.) `fns` itself keeps the order written: it is the order of the object's functions.
+    lowering_order, met = [], set()
+
+    def after_its_callees(f):
+        if f["name"] in met:
+            return
+        met.add(f["name"])
+        for g in callees_of[f["name"]]:
+            after_its_callees(g)
+        lowering_order.append(f)
+
+    for f in fns:
+        after_its_callees(f)
     callee_clobbers = {a: {} for a in TARGETS}
     callee_arg_regs = {a: {} for a in TARGETS}
     for fn_rec in fns:
@@ -400,7 +420,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
     callee_stack = {a: {} for a in TARGETS}
     callee_sym_stack = {a: {} for a in TARGETS}
     callee_needs = {a: {} for a in TARGETS}
-    for fn_rec in fns:
+    for fn_rec in lowering_order:
         has_fn_stack = bool(re.search(r"(?m)^\s*stack\b", fn_rec["clauses_text"]))
         has_fn_decreases = bool(re.search(r"(?m)^\s*decreases\b", fn_rec["clauses_text"]))
         raw_params = fn_rec.get("raw_params_text", fn_rec["params_text"])

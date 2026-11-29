@@ -18,6 +18,10 @@ and `arm64`:
 Seed `s` gets pattern `s % len(PATTERNS)`, so the default run (one seed a pattern) reaches every
 pattern, and a pattern added later is in it at once. Set `ODE_GRAMMAR_FUZZ_SEEDS=150` for deep bug
 hunts on multi-core hosts.
+
+The functions of an even seed are written each before those that call it, those of an odd seed each
+after (the entry first); and for every seed what the compiler gives out for each function is the same
+in both orders.
 """
 import os
 import random
@@ -83,6 +87,16 @@ def _dual_verify(src_text, entry_fn, target, tag):
             raise AssertionError(f"[{tag}/{target}] verify2 disagreed: {v2}\n{src_text}")
 
 
+def _lowered(src_text, entry_fn):
+    """{(function, implementation): what the compiler gives out for it}: its instructions, its calling
+    convention, the clauses added to its contract (`stack`, `needs`) and its error, if any."""
+    parsed = ode_unified.parse_unified(src_text, src="<gf_order>", c_abi_fn=entry_fn, stores=(str(ROOT / "std"),))
+    return {
+        (f["name"], key): (tuple(im["lines"]), im.get("calling_text"), tuple(im["extra_clauses"]), im.get("hl_err"))
+        for f in parsed["fns"] for key, im in f["impls"].items()
+    }
+
+
 def _eval_ode_spec(src_text, fn_name, args_dict):
     """Evaluate the `returns` (or `ensures`) expression of `fn_name` using `kcheck/ode.py`."""
     parsed = ode_unified.parse_unified(src_text, src="<gf_spec>", c_abi_fn=fn_name)
@@ -104,10 +118,11 @@ def _eval_ode_spec(src_text, fn_name, args_dict):
 # Compositional Multi-Feature Program Generator
 # ---------------------------------------------------------------------------
 
-def gen_compositional_program(seed):
+def gen_compositional_program(seed, callers_first=None):
     """Generate a random multi-function Ode program + independent Python ground-truth function.
 
-    Returns `(ode_source, entry_fn, py_oracle, sample_inputs)`.
+    Returns `(ode_source, entry_fn, py_oracle, sample_inputs)`. The functions are written each after
+    those that call it if `callers_first` (by default: if the seed is odd), else each before them.
     """
     rng = random.Random(202600 + seed)
     defs = []
@@ -971,7 +986,11 @@ def gen_compositional_program(seed):
                 return 0
             return 1 if all((a[i] + b[i] + c[i] + kv) % cm == 0 for i in range(1, nl)) else 0
 
-    full_src = "\n\n".join(defs + helpers + [entry_src]) + "\n"
+    # Axis 3: the order the functions are written in (the order has no part in the random choices above).
+    items = helpers + [entry_src]
+    if (seed % 2 == 1) if callers_first is None else callers_first:
+        items = items[::-1]
+    full_src = "\n\n".join(defs + items) + "\n"
 
     # Concrete sample inputs matching the entry contract's `requires`
     samples = []
@@ -1010,6 +1029,11 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
                 want = py_oracle(samp)
                 got = _eval_ode_spec(src, entry_fn, samp)
                 self.assertEqual(got, want, f"seed={seed} spec mismatch: got={got} want={want}\n{src}")
+            # Oracle 5: what the compiler gives out does not depend on the order the functions are written in
+            callees_first = _lowered(gen_compositional_program(seed, callers_first=False)[0], entry_fn)
+            callers_first = _lowered(gen_compositional_program(seed, callers_first=True)[0], entry_fn)
+            self.assertGreaterEqual(len(callees_first), 2, f"seed={seed}")       # an implementation for each target
+            self.assertEqual(callers_first, callees_first, f"seed={seed}: the order of the functions shows in the code\n{src}")
             # Oracle 1: Completeness + Dual verification on both architectures
             for arch in ("x86_64", "arm64"):
                 _dual_verify(src, entry_fn, arch, f"s{seed}")
