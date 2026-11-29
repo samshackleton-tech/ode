@@ -1083,9 +1083,14 @@ def _parse_single_unified(text, src="<ode>"):
                 body_start_line = text.count("\n", 0, bopen + 1) + 1
                 body_text = text[bopen + 1:bclose]
             fn_ret_ty = None
-            m_frt = re.match(r"^->\s*(u64|u32|u8|number|void)\b\s*", clauses_raw)
+            m_frt = re.match(r"^->\s*([A-Za-z0-9_]+)\s*", clauses_raw)
             if m_frt:
                 fn_ret_ty = m_frt.group(1)
+                if fn_ret_ty not in ("u64", "u32", "u8", "number", "void"):
+                    raise UnifiedErr(
+                        f"{src}: line {line_no}: `fn {fname}`: unsupported return type `{fn_ret_ty}` "
+                        f"(expected u64, u32, u8, number, or void)"
+                    )
                 clauses_raw = clauses_raw[m_frt.end():]
             clauses_text = _expand_comma_requires(clauses_raw)
             # Crisp compile-time diagnostic for unsupported boolean `ensures` clauses

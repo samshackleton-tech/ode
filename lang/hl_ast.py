@@ -480,7 +480,7 @@ class HLParser:
             ty = None
             if self.maybe(":"):
                 ty = self.take().val
-                if ty not in ("u64", "u8", "u32x4", "u32x16"):
+                if ty not in LOCAL_VALUE_TYPES:
                     raise HLErr(f"{self.src}: line {t.line}: unknown type `{ty}` (expected u64, u8, u32x4, u32x16)")
             if mutable:
                 self.take(":=")
@@ -1035,8 +1035,10 @@ def _alpha_rename_blocks(stmts, param_names):
             elif isinstance(st, BlockStmt):
                 # Flatten lexical `{ ... }` scope with its own alpha-renamed child env so locals stay disjoint!
                 out.extend(ren_block(st.body, env))
-            else:
+            elif isinstance(st, (BreakStmt, ContinueStmt)):
                 out.append(st)
+            else:
+                raise HLErr(f"internal: unhandled statement {type(st).__name__} in _alpha_rename_blocks")
         return out
 
     return ren_block(stmts, {p: p for p in param_names})
@@ -1209,6 +1211,11 @@ def _stmts_always_exit(stmts):
 # ---------------------------------------------------------------------------
 # Register Naming Tables
 # ---------------------------------------------------------------------------
+
+# Single source of truth for High-Level Ode scalar integer and local value types.
+# Maps scalar contract type -> exclusive upper bound (or None for full 64-bit unsigned).
+SCALAR_INT_TYPES = {"u8": 256, "u32": 1 << 32, "u64": None}
+LOCAL_VALUE_TYPES = frozenset({"u64", "u8", "u32x4", "u32x16"})
 
 X86_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 X86_PRIVATE_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9", "rbx", "rbp", "r12", "r13", "r14", "r15"]
@@ -1390,8 +1397,22 @@ def _fold_const_lets(stmts, arch=None):
                 out.append(ReturnStmt(_subst_consts_expr(st.expr, cur) if st.expr is not None else None, st.line))
             elif isinstance(st, ExprStmt):
                 out.append(ExprStmt(_subst_consts_expr(st.expr, cur), st.line))
-            else:
+            elif isinstance(st, JoinStmt):
+                def _sub_cs(s):
+                    for k, v in cur.items():
+                        s = re.sub(rf"(?<!\.)\b{re.escape(k)}\b", str(v), s)
+                    return s
+                out.append(JoinStmt([_sub_cs(f) for f in st.facts], st.line))
+            elif isinstance(st, CheckStmt):
+                def _sub_cs(s):
+                    for k, v in cur.items():
+                        s = re.sub(rf"(?<!\.)\b{re.escape(k)}\b", str(v), s)
+                    return s
+                out.append(CheckStmt([_sub_cs(f) for f in st.facts], st.line))
+            elif isinstance(st, (BufStmt, BreakStmt, ContinueStmt)):
                 out.append(st)
+            else:
+                raise HLErr(f"internal: unhandled statement {type(st).__name__} in _fold_const_lets")
         return out
 
     return walk(stmts, {}), const_vals
@@ -1473,16 +1494,12 @@ def normalize_contract_params(params_text):
             continue
         if ":" in s:
             nm, ty = [x.strip() for x in s.split(":", 1)]
-            if ty == "u64":
+            if ty in SCALAR_INT_TYPES:
                 parts.append(f"{nm}: number")
-            elif ty == "u8":
-                parts.append(f"{nm}: number")
-                extra_req.append(f"requires 0 <= {nm}")
-                extra_req.append(f"requires {nm} <= 255")
-            elif ty == "u32":
-                parts.append(f"{nm}: number")
-                extra_req.append(f"requires 0 <= {nm}")
-                extra_req.append(f"requires {nm} <= 4294967295")
+                bound = SCALAR_INT_TYPES[ty]
+                if bound is not None:
+                    extra_req.append(f"requires 0 <= {nm}")
+                    extra_req.append(f"requires {nm} <= {bound - 1}")
             else:
                 parts.append(s)
         else:

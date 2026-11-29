@@ -597,8 +597,10 @@ def allocate_vars(self):
                 sz = 64
             elif ty == "u32x4":
                 sz = 16
-            else:
+            elif ty in ("u64", "u8"):
                 sz = 8
+            else:
+                raise HLErr(f"{self.src}: line {line}: unsupported stack variable type `{ty}` for `{nm}`")
             forb_stk = interf.get(nm, set()) | stack_interf.get(nm, set())
             reused_off = None
             for s_off, s_sz, members in stack_slots:
@@ -682,6 +684,8 @@ def allocate_vars(self):
                     if nb in self.var_loc and self.var_loc[nb][0] == "reg" and self.var_loc[nb][1] in vec16_pool_all
                 ]
                 _refuse_spill(nm, ty, role, line, vec16_pool_all, live_pairs)
+        else:
+            raise HLErr(f"{self.src}: line {line}: unsupported register variable type `{ty}` for `{nm}`")
 
     self.spills = 0
     all_named_scalar = set(caller_pool_all) | set(callee_pool_all)

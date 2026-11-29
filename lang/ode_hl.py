@@ -58,7 +58,7 @@ class HLLower:
         self.hl_inlines = dict(hl_inlines) if hl_inlines else {}
 
         expanded = expand_unrolls(stmts, src)
-        expanded = _expand_hl_inlines(expanded, self.hl_inlines, src)
+        expanded = _expand_hl_inlines(expanded, self.hl_inlines, src, arch=self.arch)
         expanded = expand_unrolls(expanded, src)
         expanded = _hoist_nested_calls(expanded, self.fn_names, src)
         self.stmts = _alpha_rename_blocks(expanded, self.param_names)
@@ -1682,10 +1682,29 @@ class HLLower:
             else:
                 place_lines.append(f"wrote {buf_nm}[{idx_r} ..] = {rhs_r}")
 
-        # 7. Termination measure
+        # 7. Termination measure & loop-invariant `keep` for named registers unmodified by the loop
+        #    (`prove.py` strips any `name R = R` register out of `keep` unless `keep R` is listed,
+        #    which otherwise wipes loop-invariant `let` values like `let init_r := helper(...)`!).
         dec_line = f"decreases {self._subst_spec_vars(decreases)}" if decreases is not None else None
         if dec_line is not None:
             place_lines.append(dec_line)
+            all_regs = (
+                set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL + ARM_CALLEE_SAVED)
+                if self.arch == "arm64"
+                else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL + X86_CALLEE_SAVED)
+            )
+            mentioned_regs = set()
+            for pl in place_lines:
+                mentioned_regs.update(tok for tok in re.findall(r"\b[a-z][a-z0-9]+\b", pl) if tok in all_regs)
+            inv_keep = sorted(
+                r for r in mentioned_regs
+                if r not in loop_written_regs
+                and self.reg_owner.get(r) in (self.defined_vars | self.param_set)
+                and self.reg_owner.get(r) not in loop_written
+                and not any(pl.startswith(f"fact {r} == ") for pl in place_lines)
+            )
+            if inv_keep:
+                place_lines.insert(0, "keep " + " ".join(inv_keep))
 
         # Avoid emitting two `place { ... }` blocks at the exact same PC (e.g. `join` right before `while`):
         # insert a `nop` immediately after the previous `place` (before any intervening loop header label)

@@ -22,6 +22,7 @@ until that function's part lacks nothing. How each kind of line is found:
     a kept register refused the register is left out of the place's `keep`
 
 What comes out is a proof the verifier accepts by itself: `odeverify ../core/x86.tab OUT.statement OUT.proof`."""
+import contextlib
 from dataclasses import dataclass
 import os, re, subprocess, sys, time
 from math import gcd
@@ -215,7 +216,7 @@ def bearing(system, seed):
     return [f for k, f in enumerate(system) if k in chosen]
 
 
-def derive_eq(system, limit=30000, last=frozenset()):
+def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False):
     """As kprove.derive (a proof that the rows cannot all hold, or None), with the equalities used first. An
     equality is a row given together with its opposite. Where it has an unknown once (multiple 1 or -1) that
     no row multiplies (`last`: the unknowns some row multiplies), that unknown is put out of every other row
@@ -254,7 +255,7 @@ def derive_eq(system, limit=30000, last=frozenset()):
         for p in rows:
             n = -p
             if n not in have: continue
-            once = [s for s, a in p.c if abs(a) == 1 and s not in last]
+            once = [s for s, a in p.c if abs(a) == 1 and (s not in last or (sub_unit and len(p.c) == 1))]
             if not once: continue
             s = once[0]
             up, down = (p, n) if dict(p.c)[s] > 0 else (n, p)          # up: +s ...; down: -s ...
@@ -276,6 +277,33 @@ def derive_eq(system, limit=30000, last=frozenset()):
     rows = dict.fromkeys(rows)
     work = 0
     while rows:
+        if sub_unit:
+            # Substitute any newly derived single-variable integer equality (`+s + k >= 0` and `-s - k >= 0`),
+            # e.g. a quotient `q == 0` produced by `gcd` rounding in `norm`, before Fourier-Motzkin eliminates
+            # other variables and loses the exposed integer divisor.
+            fixed = None
+            for f in rows:
+                if len(f.c) == 1 and abs(f.c[0][1]) == 1 and (-f) in rows:
+                    fixed = (f, -f, f.c[0][0])
+                    break
+            if fixed is not None:
+                p, n, s = fixed
+                up, down = (p, n) if p.c[0][1] > 0 else (n, p)
+                new_rows = {}
+                for r in rows:
+                    if r == p or r == n: continue
+                    b = dict(r.c).get(s, 0)
+                    if b:
+                        e = down if b > 0 else up
+                        made = norm(r + e.scale(abs(b)))
+                        if made not in how: how[made] = (r, 1, e, abs(b))
+                        if not made.c:
+                            if made.k < 0: return done(made)
+                            continue
+                        r = made
+                    new_rows[r] = None
+                rows = new_rows
+                continue
         count = {}
         for f in rows:
             for s, a in f.c:
@@ -362,6 +390,8 @@ def refutation(system, seed=-1, quick=False):
                     tried = close
                     last_q = frozenset(n for f in close if f != seed_row for n, c in f.c if abs(c) > 1)
                     found = derive_eq(close, 12000, last=last_q)
+                    if not found:
+                        found = derive_eq(close, 12000, last=last_q, sub_unit=True)
                     if not found and last_q and len(close) <= 45:
                         found = derive_eq(close, 1200, last=frozenset())
                     if found: break
@@ -728,6 +758,27 @@ class Prover:
 
     def __del__(self): self.close()
 
+    @contextlib.contextmanager
+    def speculative(self, restore_diag=False, fallback_last=None, fallback_proof=None):
+        """Scope mutable search state across a speculative backtracking branch.
+        Restores `furthest_root` and `hard_refusal` (and optionally diagnostic snapshots)
+        unless the caller sets `committed[0] = True` after finding a complete proof."""
+        saved_furthest = self.furthest_root
+        saved_hard = self.hard_refusal
+        saved_last = (self.last, self.last_proof, self.best_last, self.best_last_proof, self.best_last_in_spec)
+        committed = [False]
+        try:
+            yield committed
+        finally:
+            if not committed[0]:
+                self.furthest_root = saved_furthest
+                self.hard_refusal = saved_hard
+                if restore_diag:
+                    b_last, b_proof, b_best, b_best_p, b_in_spec = saved_last
+                    self.last, self.last_proof = (b_last, b_proof) if b_last else (fallback_last, fallback_proof)
+                    self.best_last, self.best_last_proof = (b_best, b_best_p) if b_best else (fallback_last, fallback_proof)
+                    self.best_last_in_spec = b_in_spec
+
     def finished(self, said):
         """The verifier has no more to ask of this function: all is shown, or it speaks of a later function."""
         if said.startswith("shown"): return True
@@ -857,19 +908,17 @@ class Prover:
                     with open(self.out, "w") as f: f.write("\n".join(self.lines + proof) + "\n")
                     fail_pc, _, _ = locate(self.statement, self.out)
                     if fail_pc is not None:
-                        before, before_proof = self.last, self.last_proof
-                        before_best, before_best_proof, before_root = self.best_last, self.best_last_proof, self.furthest_root
-                        before_best_in_spec = self.best_last_in_spec
-                        for clear_pc, reg, expr in self.clear_candidates(fail_pc, said):
-                            key = (len(proof), clear_pc, reg, expr)
-                            if key in self.tried_clears: continue
-                            self.tried_clears.add(key)
-                            done = self.solve(proof + [f"clear {clear_pc} {reg} {expr}"])
-                            if done is not None: return done
-                        self.last, self.last_proof = (before, before_proof) if before else (said, proof)
-                        self.best_last, self.best_last_proof = (before_best, before_best_proof) if before_best else (said, proof)
-                        self.best_last_in_spec = before_best_in_spec
-                        self.furthest_root = before_root
+                        with self.speculative(restore_diag=True, fallback_last=said, fallback_proof=proof) as ok:
+                            for clear_pc, reg, expr in self.clear_candidates(fail_pc, said):
+                                key = (len(proof), clear_pc, reg, expr)
+                                if key in self.tried_clears: continue
+                                self.tried_clears.add(key)
+                                with self.speculative() as ok_c:
+                                    done = self.solve(proof + [f"clear {clear_pc} {reg} {expr}"])
+                                    if done is not None:
+                                        ok_c[0] = True
+                                        ok[0] = True
+                                        return done
                         return None
                 if not rep.is_spec_local:
                     self.hard_refusal = True
@@ -961,13 +1010,11 @@ class Prover:
                 elif not gt_lin.c or not lt_lin.c:
                     proof = proof + ["t neq 0"]
                 else:
-                    saved_furthest = self.furthest_root
-                    saved_hard = self.hard_refusal
-                    done = self.solve(proof + ["t neq 0"], allow_split=allow_split)
-                    if done is not None:
-                        return done
-                    self.furthest_root = saved_furthest
-                    self.hard_refusal = saved_hard
+                    with self.speculative() as ok:
+                        done = self.solve(proof + ["t neq 0"], allow_split=allow_split)
+                        if done is not None:
+                            ok[0] = True
+                            return done
                     proof = proof + ["t live"]
             elif what == "below":                              # is a - b below zero: `lt`, or not: `ge`
                 d = goals[0]
@@ -981,7 +1028,6 @@ class Prover:
                     # functions work without exponential blowup).
                     split_row = raw_goals[0]
                     if allow_split and split_depth < self.split_depth_cap and self.split_tries < self.split_tries_cap:
-                        saved_furthest = self.furthest_root
                         for cut in range(len(proof), max(-1, len(proof) - 96), -1):
                             if cut < len(proof) and proof[cut].startswith("k "):
                                 continue
@@ -989,10 +1035,11 @@ class Prover:
                             ans = self.ask(cand)
                             if ans != said and (ans == "shown" or ans.startswith("need ")):
                                 self.split_tries += 1
-                                done = self.solve(cand, allow_split=allow_split, split_depth=split_depth + 1, in_spec=in_spec)
-                                if done is not None:
-                                    return done
-                                self.furthest_root = saved_furthest
+                                with self.speculative() as ok:
+                                    done = self.solve(cand, allow_split=allow_split, split_depth=split_depth + 1, in_spec=in_spec)
+                                    if done is not None:
+                                        ok[0] = True
+                                        return done
                                 break
                     elif allow_split and self.fast_fail:
                         self.fast_limit_reasons.add(f"case-split limit (depth {self.split_depth_cap}, tries {self.split_tries_cap})")

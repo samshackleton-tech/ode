@@ -5439,10 +5439,18 @@ class Verifier:
                             for req in c["requires"]:
                                 self.check_fact(req, cenv, st, stream)
                             if fn["returns"] is not None or fn["ret_below"] is not None:
-                                rv = r_var(st["nvars"])
-                                st["nvars"] += 1
-                                st["facts"].append(rv)
-                                st["facts"].append(r_sub(r_const(M64), rv))
+                                old_nv = st["nvars"]
+                                st["nvars"] += len(reg_names)
+                                ret_idx = reg_names.index(c_ret_reg)
+                                rv = r_var(old_nv + ret_idx)
+                                for r_idx, r in enumerate(reg_names):
+                                    if r != sp_reg and r not in c_keeps:
+                                        rv_i = r_var(old_nv + r_idx)
+                                        st["facts"].append(rv_i)
+                                        st["facts"].append(r_sub(r_const(M64), rv_i))
+                                if c_ret_reg == sp_reg or c_ret_reg in c_keeps:
+                                    st["facts"].append(rv)
+                                    st["facts"].append(r_sub(r_const(M64), rv))
                                 if c["ret_below"] is not None:
                                     st["facts"].append(r_sub(r_const(c["ret_below"] - 1), rv))
                                 if c["returns"] is not None:

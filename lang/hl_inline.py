@@ -244,14 +244,25 @@ def _subst_inline_clause(text, vmap, emap):
     return re.sub(r"(?<!\.)\b[A-Za-z_][A-Za-z0-9_]*\b(?!\s*\()", _sub_tok, text)
 
 
-def _subst_inline_stmts(stmts, vmap, emap, prefix, call_line):
+def _subst_inline_stmts(stmts, vmap, emap, prefix, call_line, spec_emap=None):
     out = []
     cur_vmap = dict(vmap)
+    cur_spec_em = dict(emap)
+    if spec_emap:
+        cur_spec_em.update(spec_emap)
+
+    def _sub_clause(txt, vm=None, sem=None):
+        vm_use = cur_vmap if vm is None else vm
+        sem_use = cur_spec_em if sem is None else sem
+        spec_vm = {k: v for k, v in vm_use.items() if k not in sem_use}
+        return _subst_inline_clause(txt, spec_vm, sem_use)
+
     for st in stmts:
         if isinstance(st, LetStmt):
             ne = _subst_inline_expr(st.expr, cur_vmap, emap, call_line) if st.expr is not None else None
             new_nm = f"{prefix}{st.name}"
             cur_vmap[st.name] = new_nm
+            cur_spec_em.pop(st.name, None)
             out.append(LetStmt(new_nm, st.ty, ne, st.mutable, call_line, on_stack=st.on_stack))
         elif isinstance(st, AssignStmt):
             tgt = cur_vmap.get(st.target, st.target)
@@ -265,62 +276,71 @@ def _subst_inline_stmts(stmts, vmap, emap, prefix, call_line):
             sc = _subst_inline_expr(st.cond, cur_vmap, emap, call_line)
             cv = _const_eval_cond(sc)
             if cv is True:
-                out.extend(_subst_inline_stmts(st.then_body, cur_vmap, emap, prefix, call_line))
+                out.extend(_subst_inline_stmts(st.then_body, cur_vmap, emap, prefix, call_line, spec_emap=cur_spec_em))
             elif cv is False:
-                out.extend(_subst_inline_stmts(st.else_body, cur_vmap, emap, prefix, call_line))
+                out.extend(_subst_inline_stmts(st.else_body, cur_vmap, emap, prefix, call_line, spec_emap=cur_spec_em))
             else:
                 out.append(IfStmt(
                     sc,
-                    _subst_inline_stmts(st.then_body, cur_vmap, emap, prefix, call_line),
-                    _subst_inline_stmts(st.else_body, cur_vmap, emap, prefix, call_line),
+                    _subst_inline_stmts(st.then_body, cur_vmap, emap, prefix, call_line, spec_emap=cur_spec_em),
+                    _subst_inline_stmts(st.else_body, cur_vmap, emap, prefix, call_line, spec_emap=cur_spec_em),
                     call_line,
                 ))
         elif isinstance(st, WhileStmt):
             out.append(WhileStmt(
                 _subst_inline_expr(st.cond, cur_vmap, emap, call_line),
-                [_subst_inline_clause(m, cur_vmap, emap) for m in st.maintains],
+                [_sub_clause(m) for m in st.maintains],
                 [(cur_vmap.get(b, emap[b].name if b in emap and isinstance(emap[b], Var) else b),
-                  md, _subst_inline_clause(ix, cur_vmap, emap), _subst_inline_clause(rh, cur_vmap, emap))
+                  md, _sub_clause(ix), _sub_clause(rh))
                  for b, md, ix, rh in st.writes],
-                _subst_inline_clause(st.decreases, cur_vmap, emap) if st.decreases else None,
-                _subst_inline_stmts(st.body, cur_vmap, emap, prefix, call_line),
+                _sub_clause(st.decreases) if st.decreases else None,
+                _subst_inline_stmts(st.body, cur_vmap, emap, prefix, call_line, spec_emap=cur_spec_em),
                 call_line,
             ))
         elif isinstance(st, ForStmt):
             nv = f"{prefix}{st.var}"
             inner_vm = dict(cur_vmap)
             inner_vm[st.var] = nv
+            inner_sem = dict(cur_spec_em)
+            inner_sem.pop(st.var, None)
             out.append(ForStmt(
                 nv,
                 _subst_inline_expr(st.lo, cur_vmap, emap, call_line),
                 _subst_inline_expr(st.hi, cur_vmap, emap, call_line),
                 st.step, st.unroll,
-                [_subst_inline_clause(m, inner_vm, emap) for m in st.maintains],
+                [_sub_clause(m, inner_vm, inner_sem) for m in st.maintains],
                 [(inner_vm.get(b, emap[b].name if b in emap and isinstance(emap[b], Var) else b),
-                  md, _subst_inline_clause(ix, inner_vm, emap), _subst_inline_clause(rh, inner_vm, emap))
+                  md, _sub_clause(ix, inner_vm, inner_sem), _sub_clause(rh, inner_vm, inner_sem))
                  for b, md, ix, rh in st.writes],
-                _subst_inline_clause(st.decreases, inner_vm, emap) if st.decreases else None,
-                _subst_inline_stmts(st.body, inner_vm, emap, prefix, call_line),
+                _sub_clause(st.decreases, inner_vm, inner_sem) if st.decreases else None,
+                _subst_inline_stmts(st.body, inner_vm, emap, prefix, call_line, spec_emap=inner_sem),
                 call_line,
             ))
         elif isinstance(st, JoinStmt):
             out.append(JoinStmt(
-                [_subst_inline_clause(f, cur_vmap, emap) for f in st.facts],
+                [_sub_clause(f) for f in st.facts],
                 call_line,
             ))
         elif isinstance(st, CheckStmt):
             out.append(CheckStmt(
-                [_subst_inline_clause(f, cur_vmap, emap) for f in st.facts],
+                [_sub_clause(f) for f in st.facts],
                 call_line,
             ))
         elif isinstance(st, ExprStmt):
             out.append(ExprStmt(_subst_inline_expr(st.expr, cur_vmap, emap, call_line), call_line))
         elif isinstance(st, ReturnStmt):
             out.append(ReturnStmt(_subst_inline_expr(st.expr, cur_vmap, emap, call_line) if st.expr is not None else None, call_line))
+        elif isinstance(st, BufStmt):
+            new_nm = f"{prefix}{st.name}"
+            cur_vmap[st.name] = new_nm
+            cur_spec_em.pop(st.name, None)
+            out.append(BufStmt(new_nm, st.size, st.align, call_line))
         elif isinstance(st, BlockStmt):
-            out.append(BlockStmt(_subst_inline_stmts(st.body, cur_vmap, emap, prefix, call_line), call_line))
-        else:
+            out.append(BlockStmt(_subst_inline_stmts(st.body, cur_vmap, emap, prefix, call_line, spec_emap=cur_spec_em), call_line))
+        elif isinstance(st, (BreakStmt, ContinueStmt)):
             out.append(st)
+        else:
+            raise HLErr(f"internal: unhandled statement {type(st).__name__} in _subst_inline_stmts")
     return out
 
 
@@ -458,7 +478,7 @@ def _rewrite_inline_returns(stmts, dst_var, inl_name, call_line, src):
     return out
 
 
-def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None, multi_split_seen=None):
+def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None, multi_split_seen=None, arch=None, stack_vars=None):
     """Hygienically expand High-Level `inline fn` calls (statements, `let`/`var`, assignments,
     `return`, and nested expressions) in exact statement order, evaluating `const` params,
     emitting strict `CheckStmt` for `requires`, and auto-`JoinStmt` for contracted branching scalars."""
@@ -470,10 +490,12 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         const_env = {}
     if multi_split_seen is None:
         multi_split_seen = {}
+    if stack_vars is None:
+        stack_vars = set()
     if depth > 16:
         raise HLErr(f"{src}: `inline fn` expansion exceeded max depth 16 (recursive inline fn?)")
 
-    def _expand_call(call_e, dst_info, call_line, cenv):
+    def _expand_call(call_e, dst_info, call_line, cenv, stk_vars):
         """Expand `call_e` (where `call_e.name in hl_inlines`).
         `dst_info`:
           - None: void statement call (`ExprStmt`)
@@ -504,7 +526,7 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             if mode == "const":
                 lifted_args.append(a)
             else:
-                a_pre, a_new = _lift_expr(a, call_line, cenv)
+                a_pre, a_new = _lift_expr(a, call_line, cenv, stk_vars)
                 pre_stmts.extend(a_pre)
                 lifted_args.append(a_new)
 
@@ -537,16 +559,18 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                 spec_emap[pname] = a
             else:
                 uses_mut = bool(_used_vars_expr(a) & mutated_targets)
-                if isinstance(a, Num) or (isinstance(a, Var) and not uses_mut):
+                uses_stack = bool(_used_vars_expr(a) & stk_vars)
+                if isinstance(a, Num) or (isinstance(a, Var) and not uses_mut and not uses_stack):
                     emap[pname] = a
                     spec_emap[pname] = a
                 else:
                     tmp_nm = f"{pfx}arg_{pname}"
-                    pre_stmts.append(LetStmt(tmp_nm, pty, a, False, call_line))
+                    loc_ty = "u64" if pty in ("u32", "number", "word", "counter") else pty
+                    pre_stmts.append(LetStmt(tmp_nm, loc_ty, a, False, call_line))
                     vmap[pname] = tmp_nm
                     # For postcondition `join` (after body), prefer the caller's pure spec expr (e.g. `src[4*g]`)
-                    # when none of its variables are mutated, so `tmp_nm`'s register can be freely recycled!
-                    if (not uses_mut) and _expr_to_spec_str(a) is not None:
+                    # when none of its variables are mutated or on stack, so `tmp_nm`'s register can be freely recycled!
+                    if (not uses_mut) and (not uses_stack) and _expr_to_spec_str(a) is not None:
                         spec_emap[pname] = a
                     else:
                         spec_emap[pname] = Var(tmp_nm, call_line)
@@ -556,9 +580,9 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             chk_facts = [_subst_inline_clause(r, vmap, emap) for r in inl.requires]
             pre_stmts.append(CheckStmt(chk_facts, call_line))
 
-        body = _subst_inline_stmts(inl.stmts, vmap, emap, pfx, call_line)
+        body = _subst_inline_stmts(inl.stmts, vmap, emap, pfx, call_line, spec_emap=spec_emap)
         body = expand_unrolls(body, src)
-        body = _expand_hl_inlines(body, hl_inlines, src, depth + 1, seq, cenv, multi_split_seen)
+        body = _expand_hl_inlines(body, hl_inlines, src, depth + 1, seq, cenv, multi_split_seen, arch=arch, stack_vars=stk_vars)
 
         if dst_info is None:
             return pre_stmts + body
@@ -596,6 +620,20 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             return pre_stmts + out_body + post_join + [ReturnStmt(Var(ret_var, call_line), call_line)]
 
         dst_var = dst_info[1]
+        dst_is_stack = (
+            (dst_info[0] == "let" and _is_on_stack(dst_info[4], arch))
+            or (dst_info[0] == "assign" and dst_var in stk_vars)
+        )
+        if needs_auto_join and dst_is_stack:
+            ret_var = f"{pfx}ret"
+            out_body = _bind_return_body(body, straight_return, ("let", ret_var, inl.ret_ty, False, False), inl.name, call_line)
+            post_join = _make_auto_join(inl, ret_var, spec_emap, call_line)
+            if dst_info[0] == "let":
+                _, nm, ty, mut, on_stk = dst_info
+                store_dst = [LetStmt(nm, ty or inl.ret_ty, Var(ret_var, call_line), mut, call_line, on_stack=on_stk)]
+            else:
+                store_dst = [AssignStmt(dst_var, ":=", Var(ret_var, call_line), call_line)]
+            return pre_stmts + out_body + post_join + store_dst
         out_body = _bind_return_body(body, straight_return, dst_info, inl.name, call_line)
         if needs_auto_join:
             post_join = _make_auto_join(inl, dst_var, spec_emap, call_line)
@@ -642,7 +680,7 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             return _expr_has_inline(e.idx)
         return False
 
-    def _lift_expr(e, call_line, cenv):
+    def _lift_expr(e, call_line, cenv, stk_vars):
         """Lift any value-returning `inline fn` calls nested inside `e` into fresh `LetStmt`s."""
         if not _expr_has_inline(e):
             return [], e
@@ -655,21 +693,21 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                     )
                 seq[0] += 1
                 tmp = f"__inl_{seq[0]}_res"
-                pre = _expand_call(e, ("let", tmp, inl.ret_ty, False, False), call_line, cenv)
+                pre = _expand_call(e, ("let", tmp, inl.ret_ty, False, False), call_line, cenv, stk_vars)
                 return pre, Var(tmp, call_line)
             pre, new_args = [], []
             for a in e.args:
-                ap, an = _lift_expr(a, call_line, cenv)
+                ap, an = _lift_expr(a, call_line, cenv, stk_vars)
                 pre.extend(ap)
                 new_args.append(an)
             return pre, Call(e.name, new_args, e.line)
         if isinstance(e, BinOp):
-            lp, l = _lift_expr(e.left, call_line, cenv)
-            rp, r = _lift_expr(e.right, call_line, cenv)
+            lp, l = _lift_expr(e.left, call_line, cenv, stk_vars)
+            rp, r = _lift_expr(e.right, call_line, cenv, stk_vars)
             return lp + rp, BinOp(e.op, l, r, e.line)
         if isinstance(e, Cmp):
-            lp, l = _lift_expr(e.left, call_line, cenv)
-            rp, r = _lift_expr(e.right, call_line, cenv)
+            lp, l = _lift_expr(e.left, call_line, cenv, stk_vars)
+            rp, r = _lift_expr(e.right, call_line, cenv, stk_vars)
             return lp + rp, Cmp(e.op, l, r, e.line)
         if isinstance(e, BoolOp):
             if _expr_has_inline(e.right):
@@ -677,66 +715,75 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                     f"{src}: line {call_line}: bind `inline fn` result to a `let` before `{e.op}` "
                     f"(to keep short-circuit evaluation order explicit)"
                 )
-            lp, l = _lift_expr(e.left, call_line, cenv)
+            lp, l = _lift_expr(e.left, call_line, cenv, stk_vars)
             return lp, BoolOp(e.op, l, e.right, e.line)
         if isinstance(e, NotOp):
-            ep, ex = _lift_expr(e.expr, call_line, cenv)
+            ep, ex = _lift_expr(e.expr, call_line, cenv, stk_vars)
             return ep, NotOp(ex, e.line)
         if isinstance(e, Select):
-            cp, c = _lift_expr(e.cond, call_line, cenv)
-            tp, te = _lift_expr(e.then_e, call_line, cenv)
-            fp, fe = _lift_expr(e.else_e, call_line, cenv)
+            cp, c = _lift_expr(e.cond, call_line, cenv, stk_vars)
+            tp, te = _lift_expr(e.then_e, call_line, cenv, stk_vars)
+            fp, fe = _lift_expr(e.else_e, call_line, cenv, stk_vars)
             return cp + tp + fp, Select(c, te, fe, e.line)
         if isinstance(e, IndexLoad):
-            ip, ix = _lift_expr(e.idx, call_line, cenv)
+            ip, ix = _lift_expr(e.idx, call_line, cenv, stk_vars)
             return ip, IndexLoad(e.buf, ix, e.width, e.line)
         return [], e
 
     out = []
     cur_cenv = dict(const_env)
+    cur_stk = set(stack_vars)
     mutated = _mutated_vars(stmts)
     for st in stmts:
         if isinstance(st, ExprStmt) and isinstance(st.expr, Call) and st.expr.name in hl_inlines:
-            out.extend(_expand_call(st.expr, None, st.line, cur_cenv))
+            out.extend(_expand_call(st.expr, None, st.line, cur_cenv, cur_stk))
         elif isinstance(st, ExprStmt) and _expr_has_inline(st.expr):
-            pre, ex = _lift_expr(st.expr, st.line, cur_cenv)
+            pre, ex = _lift_expr(st.expr, st.line, cur_cenv, cur_stk)
             out.extend(pre)
             out.append(ExprStmt(ex, st.line))
         elif isinstance(st, LetStmt) and isinstance(st.expr, Call) and st.expr.name in hl_inlines:
-            out.extend(_expand_call(st.expr, ("let", st.name, st.ty, st.mutable, st.on_stack), st.line, cur_cenv))
+            out.extend(_expand_call(st.expr, ("let", st.name, st.ty, st.mutable, st.on_stack), st.line, cur_cenv, cur_stk))
+            if _is_on_stack(st.on_stack, arch):
+                cur_stk.add(st.name)
         elif isinstance(st, LetStmt) and st.expr is not None:
-            pre, ex = _lift_expr(st.expr, st.line, cur_cenv)
+            pre, ex = _lift_expr(st.expr, st.line, cur_cenv, cur_stk)
             out.extend(pre)
             if (not st.mutable) and st.name not in mutated and st.ty in (None, "u64", "u8"):
                 kv = _const_eval_expr(ex, cur_cenv)
                 if kv is not None:
                     cur_cenv[st.name] = kv
             out.append(LetStmt(st.name, st.ty, ex, st.mutable, st.line, on_stack=st.on_stack))
+            if _is_on_stack(st.on_stack, arch):
+                cur_stk.add(st.name)
+        elif isinstance(st, LetStmt):
+            if _is_on_stack(st.on_stack, arch):
+                cur_stk.add(st.name)
+            out.append(st)
         elif isinstance(st, AssignStmt) and st.op == ":=" and isinstance(st.expr, Call) and st.expr.name in hl_inlines:
-            out.extend(_expand_call(st.expr, ("assign", st.target), st.line, cur_cenv))
+            out.extend(_expand_call(st.expr, ("assign", st.target), st.line, cur_cenv, cur_stk))
         elif isinstance(st, AssignStmt) and _expr_has_inline(st.expr):
-            pre, ex = _lift_expr(st.expr, st.line, cur_cenv)
+            pre, ex = _lift_expr(st.expr, st.line, cur_cenv, cur_stk)
             out.extend(pre)
             out.append(AssignStmt(st.target, st.op, ex, st.line))
         elif isinstance(st, StoreStmt) and (_expr_has_inline(st.idx) or _expr_has_inline(st.expr)):
-            ip, ix = _lift_expr(st.idx, st.line, cur_cenv)
-            ep, ex = _lift_expr(st.expr, st.line, cur_cenv)
+            ip, ix = _lift_expr(st.idx, st.line, cur_cenv, cur_stk)
+            ep, ex = _lift_expr(st.expr, st.line, cur_cenv, cur_stk)
             out.extend(ip)
             out.extend(ep)
             out.append(StoreStmt(st.buf, ix, st.width, ex, st.line))
         elif isinstance(st, ReturnStmt) and isinstance(st.expr, Call) and st.expr.name in hl_inlines:
-            out.extend(_expand_call(st.expr, ("return",), st.line, cur_cenv))
+            out.extend(_expand_call(st.expr, ("return",), st.line, cur_cenv, cur_stk))
         elif isinstance(st, ReturnStmt) and st.expr is not None and _expr_has_inline(st.expr):
-            pre, ex = _lift_expr(st.expr, st.line, cur_cenv)
+            pre, ex = _lift_expr(st.expr, st.line, cur_cenv, cur_stk)
             out.extend(pre)
             out.append(ReturnStmt(ex, st.line))
         elif isinstance(st, IfStmt):
-            cp, c = _lift_expr(st.cond, st.line, cur_cenv)
+            cp, c = _lift_expr(st.cond, st.line, cur_cenv, cur_stk)
             out.extend(cp)
             out.append(IfStmt(
                 c,
-                _expand_hl_inlines(st.then_body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen),
-                _expand_hl_inlines(st.else_body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen),
+                _expand_hl_inlines(st.then_body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk),
+                _expand_hl_inlines(st.else_body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk),
                 st.line,
             ))
         elif isinstance(st, WhileStmt):
@@ -747,21 +794,21 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                 )
             out.append(WhileStmt(
                 st.cond, st.maintains, st.writes, st.decreases,
-                _expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen),
+                _expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk),
                 st.line,
             ))
         elif isinstance(st, ForStmt):
-            lp, lo = _lift_expr(st.lo, st.line, cur_cenv)
-            hp, hi = _lift_expr(st.hi, st.line, cur_cenv)
+            lp, lo = _lift_expr(st.lo, st.line, cur_cenv, cur_stk)
+            hp, hi = _lift_expr(st.hi, st.line, cur_cenv, cur_stk)
             out.extend(lp)
             out.extend(hp)
             out.append(ForStmt(
                 st.var, lo, hi, st.step, st.unroll, st.maintains, st.writes, st.decreases,
-                _expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen),
+                _expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk),
                 st.line,
             ))
         elif isinstance(st, BlockStmt):
-            out.append(BlockStmt(_expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen), st.line))
+            out.append(BlockStmt(_expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk), st.line))
         else:
             out.append(st)
     return out
