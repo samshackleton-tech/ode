@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -21,11 +22,25 @@ sys.path.insert(0, str(ROOT / "paper" / "EXPERIMENTS"))
 import hl_alloc
 import hl_ast
 import hl_inline
+import ode_audit
 import ode_canon
 import ode_hl
 import ode_unified
 import prove
 import run_suite
+
+VERIFY2 = ROOT / "proof-core" / "verify2.py"
+ACTIVE_BENCHMARK_TASKS = (
+    "blake3_compress1",
+    "blake3_compress_4way",
+    "chacha20_4way",
+    "ct_base64_decode",
+    "der_valid",
+    "ebpf",
+    "ipv4_valid",
+    "sha256_4way",
+    "verifier_farkas_arena",
+)
 
 
 class TestExhaustiveness(unittest.TestCase):
@@ -181,6 +196,71 @@ fn entry_{ty}(flag: u64, a: {ty}, b: {ty}) -> {ty}
                     prompt = run_suite.build_initial_user_prompt(task, tgt)
                     self.assertIn("MUST wrap", prompt, f"{tp.name} ({tgt}): prompt must mandate `{blk_hdr}`")
                     self.assertIn(blk_hdr, prompt, f"{tp.name} ({tgt}): prompt missing `{blk_hdr}`")
+
+
+class TestBenchmarkReferences(unittest.TestCase):
+    """Gate every active benchmark task reference solution under DEFAULT prover budgets
+    in BOTH `odeverify` and `verify2.py` on BOTH `x86_64` and `arm64`, confirming the
+    verified contract digest matches the task JSON."""
+
+    def _check_task_ref(self, task_name):
+        tasks_dir = ROOT / "paper" / "EXPERIMENTS" / "tasks"
+        stores = (str(tasks_dir), str(ROOT / "proof-core" / "examples" / "ebpf"), str(ROOT / "std"))
+        task = json.loads((tasks_dir / f"{task_name}.json").read_text(encoding="utf-8"))
+        ref_path = ROOT / task["reference_solution"]
+        entry = task["entry_fn"]
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory(prefix=f"ode_ref_{task_name}_{arch}_") as td:
+                obj_p = str(Path(td) / "out.o")
+                pf_p = str(Path(td) / "out.proof")
+                r1 = ode_audit.pack_verified(
+                    str(ref_path),
+                    out_obj=obj_p,
+                    out_proof=pf_p,
+                    fn_name=entry,
+                    target=arch,
+                    c_abi=True,
+                    stores=stores,
+                    verifier="odeverify",
+                )
+                self.assertEqual(r1["verdict"], "shown", f"{task_name}/{arch}: odeverify != shown")
+                exp_cid = run_suite.expected_contract_id_for(task, arch)
+                if exp_cid:
+                    self.assertEqual(r1["contract_b32"], exp_cid, f"{task_name}/{arch}: contract_id drift")
+                r2 = ode_audit.audit_binary(
+                    obj_p,
+                    pf_p,
+                    verifier="verify2",
+                    verify2_script=str(VERIFY2),
+                )
+                self.assertEqual(r2["verdict"], "shown", f"{task_name}/{arch}: verify2 disagreed: {r2}")
+
+    def test_ref_blake3_compress1(self):
+        self._check_task_ref("blake3_compress1")
+
+    def test_ref_blake3_compress_4way(self):
+        self._check_task_ref("blake3_compress_4way")
+
+    def test_ref_chacha20_4way(self):
+        self._check_task_ref("chacha20_4way")
+
+    def test_ref_ct_base64_decode(self):
+        self._check_task_ref("ct_base64_decode")
+
+    def test_ref_der_valid(self):
+        self._check_task_ref("der_valid")
+
+    def test_ref_ebpf(self):
+        self._check_task_ref("ebpf")
+
+    def test_ref_ipv4_valid(self):
+        self._check_task_ref("ipv4_valid")
+
+    def test_ref_sha256_4way(self):
+        self._check_task_ref("sha256_4way")
+
+    def test_ref_verifier_farkas_arena(self):
+        self._check_task_ref("verifier_farkas_arena")
 
 
 if __name__ == "__main__":

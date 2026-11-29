@@ -1355,7 +1355,7 @@ def prove(spec_text, targets, statement_out, out):
         else:
             fast_fail = True
         max_asks = int(os.environ.get("ODE_PROVE_MAX_ASKS", "4000" if fast_fail else "6000"))
-        max_lives = int(os.environ.get("ODE_PROVE_MAX_LIVES", "200" if fast_fail else "250"))
+        max_lives = int(os.environ.get("ODE_PROVE_MAX_LIVES", "320" if fast_fail else "500"))
         max_churn = int(os.environ.get("ODE_PROVE_MAX_CHURN", "120" if fast_fail else "2500"))
         max_fact_work = int(os.environ.get("ODE_PROVE_MAX_WORK", "1200000" if fast_fail else "2000000"))
         timeout_s = float(os.environ.get("ODE_PROVE_TIMEOUT", "0"))
