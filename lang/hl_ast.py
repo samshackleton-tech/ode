@@ -910,11 +910,36 @@ def _is_on_stack(on_stack, arch):
     return False
 
 
+def _subst_spec_var(text, vname, kval):
+    """Substitute loop-index identifier `vname -> kval` inside a specification clause,
+    skipping record field accesses (`.vname`) and partial identifier matches."""
+    if text is None:
+        return None
+    return re.sub(rf"(?<!\.)\b{re.escape(vname)}\b", str(kval), text)
+
+
+def _subst_writes_var(writes, vname, kval):
+    return [
+        (b, md, _subst_spec_var(ix, vname, kval), _subst_spec_var(rh, vname, kval))
+        for b, md, ix, rh in writes
+    ]
+
+
 def _subst_stmts(stmts, vname, kval):
     out = []
+    shadowed = False
     for st in stmts:
+        if shadowed:
+            out.append(st)
+            continue
         if isinstance(st, LetStmt):
             out.append(LetStmt(st.name, st.ty, _subst_expr(st.expr, vname, kval) if st.expr is not None else None, st.mutable, st.line, on_stack=st.on_stack))
+            if st.name == vname:
+                shadowed = True
+        elif isinstance(st, BufStmt):
+            out.append(st)
+            if st.name == vname:
+                shadowed = True
         elif isinstance(st, AssignStmt):
             out.append(AssignStmt(st.target, st.op, _subst_expr(st.expr, vname, kval), st.line))
         elif isinstance(st, StoreStmt):
@@ -929,17 +954,42 @@ def _subst_stmts(stmts, vname, kval):
             else:
                 out.append(IfStmt(c, _subst_stmts(st.then_body, vname, kval), _subst_stmts(st.else_body, vname, kval), st.line))
         elif isinstance(st, WhileStmt):
-            out.append(WhileStmt(_subst_expr(st.cond, vname, kval), st.maintains, st.writes, st.decreases, _subst_stmts(st.body, vname, kval), st.line))
+            out.append(WhileStmt(
+                _subst_expr(st.cond, vname, kval),
+                [_subst_spec_var(m, vname, kval) for m in st.maintains],
+                _subst_writes_var(st.writes, vname, kval),
+                _subst_spec_var(st.decreases, vname, kval),
+                _subst_stmts(st.body, vname, kval),
+                st.line,
+            ))
         elif isinstance(st, ForStmt):
-            out.append(ForStmt(st.var, _subst_expr(st.lo, vname, kval), _subst_expr(st.hi, vname, kval), st.step, st.unroll, st.maintains, st.writes, st.decreases, _subst_stmts(st.body, vname, kval), st.line))
+            lo2 = _subst_expr(st.lo, vname, kval)
+            hi2 = _subst_expr(st.hi, vname, kval)
+            if st.var == vname:
+                out.append(ForStmt(st.var, lo2, hi2, st.step, st.unroll, st.maintains, st.writes, st.decreases, st.body, st.line))
+            else:
+                out.append(ForStmt(
+                    st.var, lo2, hi2, st.step, st.unroll,
+                    [_subst_spec_var(m, vname, kval) for m in st.maintains],
+                    _subst_writes_var(st.writes, vname, kval),
+                    _subst_spec_var(st.decreases, vname, kval),
+                    _subst_stmts(st.body, vname, kval),
+                    st.line,
+                ))
         elif isinstance(st, ReturnStmt):
             out.append(ReturnStmt(_subst_expr(st.expr, vname, kval) if st.expr is not None else None, st.line))
+        elif isinstance(st, JoinStmt):
+            out.append(JoinStmt([_subst_spec_var(f, vname, kval) for f in st.facts], st.line))
+        elif isinstance(st, CheckStmt):
+            out.append(CheckStmt([_subst_spec_var(f, vname, kval) for f in st.facts], st.line))
         elif isinstance(st, ExprStmt):
             out.append(ExprStmt(_subst_expr(st.expr, vname, kval), st.line))
         elif isinstance(st, BlockStmt):
             out.append(BlockStmt(_subst_stmts(st.body, vname, kval), st.line))
-        else:
+        elif isinstance(st, (BreakStmt, ContinueStmt)):
             out.append(st)
+        else:
+            raise HLErr(f"internal: unhandled statement {type(st).__name__} in _subst_stmts")
     return out
 
 
@@ -971,7 +1021,7 @@ def _alpha_rename_blocks(stmts, param_names):
     def ren_spec(s, env):
         if not s:
             return s
-        return re.sub(r"\b[A-Za-z_]\w*\b", lambda m: env.get(m.group(0), m.group(0)), s)
+        return re.sub(r"(?<!\.)\b[A-Za-z_]\w*\b", lambda m: env.get(m.group(0), m.group(0)), s)
 
     def fresh(nm):
         if nm not in seen:
@@ -1067,8 +1117,10 @@ def expand_unrolls(stmts, src):
             out.append(ForStmt(st.var, st.lo, st.hi, st.step, False, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src), st.line))
         elif isinstance(st, BlockStmt):
             out.append(BlockStmt(expand_unrolls(st.body, src), st.line))
-        else:
+        elif isinstance(st, (LetStmt, BufStmt, AssignStmt, StoreStmt, ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt)):
             out.append(st)
+        else:
+            raise HLErr(f"internal: unhandled statement {type(st).__name__} in expand_unrolls")
     return out
 
 

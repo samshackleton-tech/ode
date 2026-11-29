@@ -54,6 +54,8 @@ class TestExhaustiveness(unittest.TestCase):
         # (label, source_text, explicitly_excluded_after_pass)
         # Note: `BlockStmt` is flattened by `_alpha_rename_blocks` before `hl_alloc` / `HLLower`.
         walkers = [
+            ("hl_ast._subst_stmts", inspect.getsource(hl_ast._subst_stmts), set()),
+            ("hl_ast.expand_unrolls", inspect.getsource(hl_ast.expand_unrolls), set()),
             ("hl_ast._alpha_rename_blocks", inspect.getsource(hl_ast._alpha_rename_blocks), set()),
             ("hl_ast._fold_const_lets", inspect.getsource(hl_ast._fold_const_lets), {"BufStmt", "BreakStmt", "ContinueStmt", "BlockStmt"}),
             ("hl_inline._subst_inline_stmts", inspect.getsource(hl_inline._subst_inline_stmts), set()),

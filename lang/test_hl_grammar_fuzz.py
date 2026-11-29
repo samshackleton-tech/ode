@@ -171,6 +171,7 @@ def gen_compositional_program(seed):
         "ct_select_writes_out",
         "tail_call_u16_u64_stack_dst",
         "vec_u32x4_inout_and_inline",
+        "nested_while_and_unroll_join",
     ])
 
     # Random second helper (used by Patterns 1-3) — either a 7..10-param private `fn` (custom `calling`),
@@ -554,6 +555,46 @@ def gen_compositional_program(seed):
             lowb = bv[8]
             return u16v + lowb + py_h1(b8) + ((b8 + k_sh) % 256)
 
+    elif pattern == "nested_while_and_unroll_join":
+        # Pattern 7: Nested `while` loops exiting inner loop back to enclosing outer loop header
+        # (Scope Defect #1) composed with `for k in 0..N unroll { ... join maintains ... k ... }`
+        # (Scope Defect #2), verified on both x86_64 and arm64 by BOTH `odeverify` and `ode-verify2`!
+        unroll_n = rng.choice([1, 2, 3])
+        step_k = rng.choice([1, 2, 3])
+        defs.append(f"def nest_unroll_{seed}(n, x) {{ n + x + {unroll_n * step_k} }}")
+        entry_src = (
+            f"fn {entry_fn}(n: u64, x: u64) -> u64\n"
+            f"    requires n <= 8, x <= 255\n"
+            f"    returns nest_unroll_{seed}(n, x)\n"
+            f"    trace depends on n, x\n"
+            f"    stack 64\n"
+            f"{{\n"
+            f"    var i: u64 := 0\n"
+            f"    while i < n\n"
+            f"        maintains i <= n\n"
+            f"        decreases n - i\n"
+            f"    {{\n"
+            f"        var j: u64 := i\n"
+            f"        while j < n\n"
+            f"            maintains i <= j, j <= n\n"
+            f"            decreases n - j\n"
+            f"        {{\n"
+            f"            j := j + 1\n"
+            f"        }}\n"
+            f"        i := i + 1\n"
+            f"    }}\n"
+            f"    var acc: u64 := i + x\n"
+            f"    for k in 0..{unroll_n} unroll {{\n"
+            f"        acc := acc + {step_k}\n"
+            f"        join maintains acc == n + x + (k + 1) * {step_k}\n"
+            f"    }}\n"
+            f"    return acc\n"
+            f"}}"
+        )
+
+        def py_oracle(args, u_add=unroll_n * step_k):
+            return args["n"] + args["x"] + u_add
+
     else:
         # Pattern 6: `u32x4` SIMD `inline fn` + `buf tmp[16]` (`frameW`) vector->scalar readback
         # + alternating separate (`out`/`a`/`b` `disjoint`) vs in-place `inout` (`h: 16 bytes` `wroteW`)!
@@ -656,7 +697,7 @@ def gen_compositional_program(seed):
             "src": b16_a[:ct_len],
             "out": [0] * ct_len,
             "h": b16_h,
-            "n": ct_len if pattern == "ct_select_writes_out" else 48,
+            "n": ct_len if pattern == "ct_select_writes_out" else (rng.randint(0, 6) if pattern == "nested_while_and_unroll_join" else 48),
             "fuel": rng.randint(0, 5),
             "a": b16_a if pattern == "vec_u32x4_inout_and_inline" else rng.randint(0, 500000),
             "b": b16_b if pattern == "vec_u32x4_inout_and_inline" else rng.randint(0, 255),
@@ -966,6 +1007,88 @@ fn reg_ct_join_inl(src: n bytes, out: 8 bytes, n: number)
 """
         for arch in ("x86_64", "arm64"):
             _dual_verify(src_ct_join_inl, "reg_ct_join_inl", arch, "reg_ct_join_inl")
+
+        # 6. Causal regression for Scope Defect #2: `for k in 0..N unroll` must substitute `k`
+        #    inside `join maintains`, inner `while maintains`/`decreases`, and `CheckStmt`
+        #    while respecting shadowing and rejecting false invariants.
+        for n_unroll in (1, 3):
+            src_uj = (
+                f"fn reg_unroll_join(x: u64) -> u64\n"
+                f"    requires x <= 100\n"
+                f"    returns x + {n_unroll}\n"
+                f"    trace depends on x\n"
+                f"{{\n"
+                f"    var i: u64 := x\n"
+                f"    for k in 0..{n_unroll} unroll {{\n"
+                f"        i := i + 1\n"
+                f"        join maintains i == x + k + 1\n"
+                f"    }}\n"
+                f"    return i\n"
+                f"}}\n"
+            )
+            for arch in ("x86_64", "arm64"):
+                _dual_verify(src_uj, "reg_unroll_join", arch, f"reg_uj_{n_unroll}")
+
+        src_uw = """\
+fn reg_unroll_while(x: u64) -> u64
+    requires x <= 100
+    returns x + 4
+    trace depends on x
+{
+    var i: u64 := x
+    for k in 0..2 unroll {
+        var j: u64 := 0
+        while j < 2
+            maintains j <= 2, i == x + k * 2 + j
+            decreases 2 - j
+        {
+            i := i + 1
+            j := j + 1
+        }
+    }
+    return i
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            _dual_verify(src_uw, "reg_unroll_while", arch, "reg_uw")
+
+        # Negative control: wrong unrolled join invariant (`x + k + 2` instead of `x + k + 1`) MUST be refused
+        src_uj_bad = """\
+fn reg_unroll_bad(x: u64) -> u64
+    requires x <= 100
+    returns x + 2
+    trace depends on x
+{
+    var i: u64 := x
+    for k in 0..2 unroll {
+        i := i + 1
+        join maintains i == x + k + 2
+    }
+    return i
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_uj_bad_") as td:
+            sp = Path(td) / "bad.ode"
+            sp.write_text(src_uj_bad, encoding="utf-8")
+            with self.assertRaises(ode_audit.PackProofError):
+                ode_audit.pack_verified(
+                    str(sp), out_obj=str(Path(td) / "b.o"), out_proof=str(Path(td) / "b.p"),
+                    fn_name="reg_unroll_bad", target="x86_64", c_abi=True,
+                )
+
+        # Direct AST unit check: `_subst_stmts` substitutes `CheckStmt` and respects shadowing + `.k` fields
+        sub_out = hl_ast._subst_stmts(
+            [
+                hl_ast.CheckStmt(["i == k + 1", "rec.k == k"], 1),
+                hl_ast.LetStmt("k", "u64", hl_ast.Var("k", 2), False, 2),
+                hl_ast.JoinStmt(["i == k"], 3),
+            ],
+            "k",
+            7,
+        )
+        self.assertEqual(sub_out[0].facts, ["i == 7 + 1", "rec.k == 7"])
+        self.assertEqual(sub_out[1].expr, hl_ast.Num(7, 2))
+        self.assertEqual(sub_out[2].facts, ["i == k"])
 
     def test_03_random_malformed_programs_never_traceback(self):
         """60 random malformed/mutated programs must raise ONLY clean domain errors
