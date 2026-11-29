@@ -1,0 +1,2616 @@
+//! Linear entailment, specification S-expression evaluation, word-level evaluation (`weval`),
+//! records, value arrays, and loop/place invariant assertions for `ode-verify2`.
+
+use std::collections::{HashMap, HashSet};
+
+use num_traits::{One, Signed, ToPrimitive, Zero};
+
+use crate::arith::{
+    div_exact_pos, div_floor_pos, parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64,
+    r_has_high, r_high, r_neg, r_refutes, r_refutes_rows_in, r_scale, r_scale_i64, r_sub,
+    r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
+};
+use crate::parser::{Place, ProofItem, ProofStream, SExpr};
+use crate::state::{FlatKey, FnCtx, RangeState, RecField, SpecVal, SymState, WVal};
+use crate::word::{merge_add, WordNode, WordTab};
+
+pub fn entail(facts: &FactList, g: &Row, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    if facts.plain(g) {
+        return Ok(());
+    }
+    let neg_g = r_neg(g);
+    match stream.pop()? {
+        ProofItem::RefuteIdx(starts, steps) => {
+            let mut given = Vec::with_capacity(facts.items.len() + 1);
+            given.push(neg_g);
+            given.extend_from_slice(&facts.items);
+            if !r_refutes(&given, starts, steps) {
+                return Err("arithmetic proof does not refute negated goal".to_string());
+            }
+            Ok(())
+        }
+        ProofItem::RefuteRows(start_rows, steps) => {
+            if !r_refutes_rows_in(facts, &[neg_g], start_rows, steps) {
+                return Err("explicit-row arithmetic proof does not refute negated goal".to_string());
+            }
+            Ok(())
+        }
+        other => Err(format!("expected arithmetic proof `p`/`r`, got {other:?}")),
+    }
+}
+
+pub fn refute_dead(facts: &FactList, extra: &[Row], stream: &mut ProofStream<'_>) -> Result<(), String> {
+    match stream.pop()? {
+        ProofItem::RefuteIdx(starts, steps) => {
+            let mut given = Vec::with_capacity(facts.items.len() + extra.len());
+            given.extend_from_slice(&facts.items);
+            given.extend_from_slice(extra);
+            if !r_refutes(&given, starts, steps) {
+                return Err("arithmetic proof does not refute dead branch".to_string());
+            }
+            Ok(())
+        }
+        ProofItem::RefuteRows(start_rows, steps) => {
+            if !r_refutes_rows_in(facts, extra, start_rows, steps) {
+                return Err("explicit-row arithmetic proof does not refute dead branch".to_string());
+            }
+            Ok(())
+        }
+        other => Err(format!("expected arithmetic proof `p`/`r` after `dead`, got {other:?}")),
+    }
+}
+
+pub fn entail_eq(facts: &FactList, a: &Row, b: &Row, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    entail(facts, &r_sub(a, b), stream)?;
+    entail(facts, &r_sub(b, a), stream)
+}
+
+pub fn linpre_row(k: &Int, terms: &[(String, Int)], env: &HashMap<String, SpecVal>) -> Result<Row, String> {
+    let mut row = r_const(k.clone());
+    for (anm, coeff) in terms {
+        let Some(SpecVal::Row(v)) = env.get(anm) else {
+            return Err(format!("linear entry condition names `{anm}`, which is no number here"));
+        };
+        row = r_add(&row, &r_scale(coeff, v));
+    }
+    Ok(row)
+}
+
+pub fn linpre_row_num(k: &Int, terms: &[(String, Int)], env: &HashMap<String, Row>) -> Result<Row, String> {
+    let mut row = r_const(k.clone());
+    for (anm, coeff) in terms {
+        let Some(v) = env.get(anm) else {
+            return Err(format!("linear entry condition names `{anm}`, which is no number here"));
+        };
+        row = r_add(&row, &r_scale(coeff, v));
+    }
+    Ok(row)
+}
+
+pub fn r_same_row(facts: &FactList, a: &Row, b: &Row) -> bool {
+    if a == b {
+        return true;
+    }
+    facts.plain(&r_sub(a, b)) && facts.plain(&r_sub(b, a))
+}
+
+pub fn is_word32_row(st: &SymState, row: &Row) -> bool {
+    if row.v.is_empty() {
+        return !row.c.is_negative() && row.c < Int::from(W32_U64);
+    }
+    if let Some(vi) = r_var_idx(row) {
+        if st.word32_vars.contains(&vi) {
+            return true;
+        }
+    }
+    st.facts.plain(row) && st.facts.plain(&r_sub(&r_const_u64(W32_U64 - 1), row))
+}
+
+pub fn row_word32_upper(st: &SymState, row: &Row) -> Option<Int> {
+    if row.c.is_negative() || row.v.is_empty() {
+        return None;
+    }
+    let wmax = Int::from(W32_U64 - 1);
+    let mut tot = row.c.clone();
+    for &(i, ref c) in &row.v {
+        if c.is_negative() || !st.word32_vars.contains(&i) {
+            return None;
+        }
+        tot += c * &wmax;
+    }
+    Some(tot)
+}
+
+pub fn r_row_upper(facts: &FactList, row: &Row, wvars: &HashSet<usize>) -> Option<Int> {
+    if row.c.is_negative() {
+        return None;
+    }
+    let wmax = Int::from(W32_U64 - 1);
+    let mut total = row.c.clone();
+    for &(i, ref c) in &row.v {
+        if c.is_negative() {
+            return None;
+        }
+        let vi = r_var(i);
+        let ub = if facts.plain(&vi) {
+            facts.bound_of(&vi).or_else(|| if wvars.contains(&i) { Some(wmax.clone()) } else { None })
+        } else if wvars.contains(&i) {
+            Some(wmax.clone())
+        } else {
+            None
+        }?;
+        total += c * ub;
+    }
+    Some(total)
+}
+
+pub fn sym_split(facts: &FactList, x: &Row, m: &Int, wvars: &HashSet<usize>) -> Option<(Row, Row)> {
+    let mut q_cs = Vec::with_capacity(x.v.len());
+    let mut r_cs = Vec::with_capacity(x.v.len());
+    for &(i, ref c) in &x.v {
+        if let Some(q) = div_exact_pos(c, m) {
+            if !q.is_zero() {
+                q_cs.push((i, q));
+            }
+        } else {
+            r_cs.push((i, c.clone()));
+        }
+    }
+    let q = Row { c: div_floor_pos(&x.c, m), v: q_cs };
+    let r = Row { c: rem_floor_pos(&x.c, m), v: r_cs };
+    let ub = r_row_upper(facts, &r, wvars)?;
+    if ub < *m {
+        Some((q, r))
+    } else {
+        None
+    }
+}
+
+pub fn quot_rem(
+    x: &Row,
+    m: &Int,
+    st: &mut SymState,
+    nonneg: bool,
+    fold_const: bool,
+) -> (Row, Row) {
+    if fold_const && x.v.is_empty() {
+        return (r_const(div_floor_pos(&x.c, m)), r_const(rem_floor_pos(&x.c, m)));
+    }
+    let key = (x.clone(), m.clone());
+    if let Some(hit) = st.div_cache.get(&key) {
+        return hit.clone();
+    }
+    let q_idx = st.nvars;
+    let r_idx = q_idx + 1;
+    st.nvars += 2;
+    let q = r_var(q_idx);
+    let rem = r_var(r_idx);
+    st.facts.push(rem.clone());
+    st.facts.push(r_sub(&r_const(m - Int::one()), &rem));
+    let mq_rem = r_add(&r_scale(m, &q), &rem);
+    st.facts.push(r_sub(x, &mq_rem));
+    st.facts.push(r_sub(&mq_rem, x));
+    if nonneg || (x.v.is_empty() && !x.c.is_negative()) || st.facts.contains_exact(x) {
+        st.facts.push(q.clone());
+        let mut best: Option<Int> = None;
+        for fact in &st.facts.items {
+            let s = r_add(fact, x);
+            if s.v.is_empty() {
+                if best.as_ref().map_or(true, |b| s.c < *b) {
+                    best = Some(s.c);
+                }
+            }
+        }
+        if let Some(b) = best {
+            st.facts.push(r_sub(&r_const(div_floor_pos(&b, m)), &q));
+        }
+    }
+    st.div_cache.insert(key, (q.clone(), rem.clone()));
+    if *m == Int::from(W32_U64) {
+        st.known_div_rem.insert(r_idx, x.clone());
+    }
+    (q, rem)
+}
+
+pub fn sym_low(x: &Row, m: &Int, st: &mut SymState) -> Row {
+    if x.v.iter().all(|(_, c)| rem_floor_pos(c, m).is_zero()) {
+        return r_const(rem_floor_pos(&x.c, m));
+    }
+    if *m == Int::from(W32_U64) && is_word32_row(st, x) {
+        return x.clone();
+    }
+    if st.facts.plain(&r_sub(&r_const(m - Int::one()), x)) {
+        return x.clone();
+    }
+    if let Some((_, r)) = sym_split(&st.facts, x, m, &st.word32_vars) {
+        return r;
+    }
+    quot_rem(x, m, st, true, false).1
+}
+
+pub fn sym_quot(x: &Row, m: &Int, st: &mut SymState) -> Row {
+    if x.v.iter().all(|(_, c)| rem_floor_pos(c, m).is_zero()) {
+        let q_cs: Vec<(usize, Int)> = x
+            .v
+            .iter()
+            .filter_map(|(i, c)| {
+                let q = div_floor_pos(c, m);
+                if q.is_zero() { None } else { Some((*i, q)) }
+            })
+            .collect();
+        return Row { c: div_floor_pos(&x.c, m), v: q_cs };
+    }
+    if let Some((q, _)) = sym_split(&st.facts, x, m, &st.word32_vars) {
+        return q;
+    }
+    quot_rem(x, m, st, true, false).0
+}
+
+pub fn get_byte(
+    buf: &str,
+    idx_row: &Row,
+    st: &mut SymState,
+    mut stream: Option<&mut ProofStream<'_>>,
+) -> Result<Row, String> {
+    let key = (buf.to_string(), idx_row.clone());
+    if let Some(v) = st.byte_cache.get(&key).cloned() {
+        if !st.facts.contains_exact(&v) {
+            st.facts.push(v.clone());
+            st.facts.push(r_sub(&r_const_u64(255), &v));
+        }
+        return Ok(v);
+    }
+    if let Some(ref mut strm) = stream {
+        match strm.peek() {
+            Some(ProofItem::Tag(tag, _)) if tag == "newbyte" => {
+                strm.pos += 1;
+            }
+            Some(ProofItem::Tag(tag, want_v)) if tag == "samebyte" => {
+                let want_v = *want_v;
+                strm.pos += 1;
+                let want_row = r_var(want_v);
+                let found = st
+                    .byte_cache
+                    .iter()
+                    .find(|((b2, _), v2)| b2 == buf && **v2 == want_row)
+                    .map(|((_, o2), v2)| (o2.clone(), v2.clone()));
+                let Some((o2, v2)) = found else {
+                    return Err(format!("samebyte names unknown var v{want_v} not in buffer {buf}"));
+                };
+                entail(&st.facts, &r_sub(idx_row, &o2), strm)?;
+                entail(&st.facts, &r_sub(&o2, idx_row), strm)?;
+                if !st.facts.contains_exact(&v2) {
+                    st.facts.push(v2.clone());
+                    st.facts.push(r_sub(&r_const_u64(255), &v2));
+                }
+                return Ok(v2);
+            }
+            _ => {}
+        }
+    }
+    let v = st.fresh_var(0, 255);
+    st.byte_cache.insert(key, v.clone());
+    Ok(v)
+}
+
+// ---------------------------------------------------------------------------
+// Scalar/byte specification evaluator (`eval_sexpr`, `eval_cond`, `expand_eq`)
+// ---------------------------------------------------------------------------
+
+pub fn held_values(st: &SymState) -> Vec<(SpecVal, Row)> {
+    let mut out = Vec::new();
+    for (a, b) in &st.eqs {
+        match (a, b) {
+            (SpecVal::Call(_, _), SpecVal::Row(r)) => out.push((a.clone(), r.clone())),
+            (SpecVal::Row(r), SpecVal::Call(_, _)) => out.push((b.clone(), r.clone())),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn same_call(
+    ctx: &FnCtx<'_>,
+    c1: &SpecVal,
+    c2: &SpecVal,
+    st: &SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    if c1 == c2 {
+        return Ok(());
+    }
+    let mut seen: HashSet<&SpecVal> = HashSet::new();
+    let mut frontier: Vec<&SpecVal> = vec![c1];
+    seen.insert(c1);
+    while let Some(cur) = frontier.pop() {
+        if cur == c2 {
+            return Ok(());
+        }
+        for (a, b) in &st.eqs {
+            if a == cur && seen.insert(b) {
+                frontier.push(b);
+            } else if b == cur && seen.insert(a) {
+                frontier.push(a);
+            }
+        }
+    }
+    let (SpecVal::Call(n1, args1), SpecVal::Call(n2, args2)) = (c1, c2) else {
+        return Err(format!("mismatched call `{c1:?}` vs `{c2:?}`"));
+    };
+    if n1 != n2 || args1.len() != args2.len() {
+        return Err(format!("mismatched call `{n1}` vs `{n2}`"));
+    }
+    for (a1, a2) in args1.iter().zip(args2.iter()) {
+        if a1 == a2 {
+            continue;
+        }
+        match (a1, a2) {
+            (SpecVal::Row(r1), SpecVal::Row(r2)) => entail_eq(&st.facts, r1, r2, stream)?,
+            (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 => {
+                entail_eq(&st.facts, o1, o2, stream)?;
+                entail_eq(&st.facts, l1, l2, stream)?;
+            }
+            (SpecVal::Slice(b1, o1, l1), SpecVal::Buf(b2)) if b1 == b2 && ctx.buf_len.contains_key(b1) => {
+                entail_eq(&st.facts, o1, &r_const_i64(0), stream)?;
+                entail_eq(&st.facts, l1, &ctx.buf_len[b1], stream)?;
+            }
+            (SpecVal::Buf(b1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 && ctx.buf_len.contains_key(b1) => {
+                entail_eq(&st.facts, &r_const_i64(0), o2, stream)?;
+                entail_eq(&st.facts, &ctx.buf_len[b1], l2, stream)?;
+            }
+            _ => return Err(format!("mismatched non-scalar call arg `{a1:?}` vs `{a2:?}`")),
+        }
+    }
+    Ok(())
+}
+
+pub fn as_num(
+    ctx: &FnCtx<'_>,
+    v: SpecVal,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    mut stream: Option<&mut ProofStream<'_>>,
+) -> Result<Row, String> {
+    match v {
+        SpecVal::Row(r) => Ok(r),
+        SpecVal::Call(ref fn_nm, ref args) => {
+            for (c0, r0) in held_values(st) {
+                if c0 == v {
+                    return Ok(r0);
+                }
+            }
+            let Some(ref mut strm) = stream else {
+                return Err(format!("expected scalar number, got `{v:?}`"));
+            };
+            let (tag, idx) = strm.pop_tag(None)?;
+            let tag = tag.to_string();
+            if tag == "held" {
+                let hv = held_values(st);
+                let Some((c0, r0)) = hv.get(idx) else {
+                    return Err(format!("`t held {idx}` out of range for {} held value(s)", hv.len()));
+                };
+                same_call(ctx, &v, c0, st, strm)?;
+                return Ok(r0.clone());
+            }
+            if tag == "open" {
+                let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("unknown def `{fn_nm}`"))?;
+                if def.params.len() != args.len() {
+                    return Err(format!("wrong arity for def `{fn_nm}`"));
+                }
+                let sub_env: HashMap<String, SpecVal> =
+                    def.params.iter().cloned().zip(args.iter().cloned()).collect();
+                let val = eval_sexpr(ctx, &def.body, &sub_env, st, Some(strm))?;
+                let res = as_num(ctx, val, env, st, Some(strm))?;
+                st.eqs.insert(0, (v, SpecVal::Row(res.clone())));
+                return Ok(res);
+            }
+            Err(format!("expected `held` or `open` for `{v:?}`, got `{tag}`"))
+        }
+        other => Err(format!("expected scalar number, got `{other:?}`")),
+    }
+}
+
+pub fn eval_sexpr(
+    ctx: &FnCtx<'_>,
+    e: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    mut stream: Option<&mut ProofStream<'_>>,
+) -> Result<SpecVal, String> {
+    let items = e.as_list().ok_or_else(|| format!("unsupported spec expr {e:?}"))?;
+    let op = items
+        .first()
+        .and_then(|x| x.as_atom())
+        .ok_or_else(|| format!("unsupported spec expr {e:?}"))?;
+
+    match op {
+        "num" => {
+            let s = items.get(1).and_then(|x| x.as_atom()).ok_or("malformed num")?;
+            Ok(SpecVal::Row(r_const(parse_int(s)?)))
+        }
+        "name" => {
+            let nm = items.get(1).and_then(|x| x.as_atom()).ok_or("malformed name")?;
+            env.get(nm)
+                .cloned()
+                .ok_or_else(|| format!("unknown spec name `{nm}`"))
+        }
+        "bin" => {
+            if items.len() != 4 {
+                return Err(format!("malformed bin expr {e:?}"));
+            }
+            let bop = items[1].as_atom().ok_or("malformed bin op")?;
+            let raw_l = eval_sexpr(ctx, &items[2], env, st, stream.as_deref_mut())?;
+            let raw_r = eval_sexpr(ctx, &items[3], env, st, stream.as_deref_mut())?;
+            let lv = as_num(ctx, raw_l, env, st, stream.as_deref_mut())?;
+            let rv = as_num(ctx, raw_r, env, st, stream.as_deref_mut())?;
+            match bop {
+                "+" => Ok(SpecVal::Row(r_add(&lv, &rv))),
+                "-" => {
+                    let res = r_sub(&lv, &rv);
+                    if let Some(ref mut strm) = stream {
+                        entail(&st.facts, &res, strm)?;
+                    }
+                    Ok(SpecVal::Row(res))
+                }
+                "*" => {
+                    if lv.v.is_empty() {
+                        Ok(SpecVal::Row(r_scale(&lv.c, &rv)))
+                    } else if rv.v.is_empty() {
+                        Ok(SpecVal::Row(r_scale(&rv.c, &lv)))
+                    } else {
+                        Err(format!("nonlinear multiply in spec: {e:?}"))
+                    }
+                }
+                "%" | "/" => {
+                    if !rv.v.is_empty() || !rv.c.is_positive() {
+                        return Err(format!("unsupported divisor in `{bop}`: {rv:?}"));
+                    }
+                    let nn = (lv.v.is_empty() && !lv.c.is_negative()) || st.facts.contains_exact(&lv);
+                    let (q, rem) = quot_rem(&lv, &rv.c, st, nn, false);
+                    Ok(SpecVal::Row(if bop == "%" { rem } else { q }))
+                }
+                _ => Err(format!("unsupported binary spec op `{bop}`")),
+            }
+        }
+        "call" => {
+            if items.len() < 2 {
+                return Err(format!("malformed call expr {e:?}"));
+            }
+            let fn_nm = items[1].as_atom().ok_or("malformed call name")?;
+            let mut raw_args = Vec::with_capacity(items.len() - 2);
+            for a in &items[2..] {
+                raw_args.push(eval_sexpr(ctx, a, env, st, stream.as_deref_mut())?);
+            }
+            // Match Core.lean `.cons`: evaluate args left-to-right, resolve `argumentV` right-to-left
+            let mut args = vec![SpecVal::Row(r_const_i64(0)); raw_args.len()];
+            for idx in (0..raw_args.len()).rev() {
+                let a = raw_args[idx].clone();
+                if matches!(a, SpecVal::Call(_, _)) {
+                    args[idx] = SpecVal::Row(as_num(ctx, a, env, st, stream.as_deref_mut())?);
+                } else {
+                    args[idx] = a;
+                }
+            }
+            if fn_nm == "len" {
+                if args.len() == 1 {
+                    match &args[0] {
+                        SpecVal::Buf(b) => {
+                            if let Some(bl) = ctx.buf_len.get(b) {
+                                return Ok(SpecVal::Row(bl.clone()));
+                            }
+                        }
+                        SpecVal::Slice(b, _, slen) if ctx.buf_len.contains_key(b) => {
+                            if let Some(ref mut strm) = stream {
+                                entail(&st.facts, slen, strm)?;
+                            }
+                            return Ok(SpecVal::Row(slen.clone()));
+                        }
+                        _ => {}
+                    }
+                }
+                if items.len() == 3 {
+                    if let Some(a_list) = items[2].as_list() {
+                        if a_list.len() == 2 && a_list[0].as_atom() == Some("name") {
+                            if let Some(nm) = a_list[1].as_atom() {
+                                if let Some(bl) = ctx.buf_len.get(nm) {
+                                    return Ok(SpecVal::Row(bl.clone()));
+                                }
+                            }
+                        }
+                    }
+                }
+                return Err(format!("cannot take `len` of {:?}", items.get(2)));
+            }
+            if args.is_empty() {
+                if let Some(def) = ctx.defs.get(fn_nm) {
+                    if def.params.is_empty() {
+                        if let Some(bl) = def.body.as_list() {
+                            if bl.len() == 2 && bl[0].as_atom() == Some("num") {
+                                if let Some(ns) = bl[1].as_atom() {
+                                    let kval = parse_int(ns)?;
+                                    if !kval.is_negative() {
+                                        return Ok(SpecVal::Row(r_const(kval)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(SpecVal::Call(fn_nm.to_string(), args))
+        }
+        "index" => {
+            if items.len() != 3 {
+                return Err(format!("malformed index expr {e:?}"));
+            }
+            let bv = eval_sexpr(ctx, &items[1], env, st, stream.as_deref_mut())?;
+            let idx_raw = eval_sexpr(ctx, &items[2], env, st, stream.as_deref_mut())?;
+            let idx = as_num(ctx, idx_raw, env, st, stream.as_deref_mut())?;
+            if let SpecVal::Slice(buf, off, slen) = &bv {
+                if let Some(bl) = ctx.buf_len.get(buf) {
+                    if let Some(ref mut strm) = stream {
+                        entail(&st.facts, off, strm)?;
+                        entail(&st.facts, &idx, strm)?;
+                        entail(&st.facts, &r_sub(&r_sub(slen, &r_const_i64(1)), &idx), strm)?;
+                    }
+                    let total = r_add(off, &idx);
+                    if let Some(ref mut strm) = stream {
+                        entail(&st.facts, &total, strm)?;
+                        entail(&st.facts, &r_sub(&r_sub(bl, &r_const_i64(1)), &total), strm)?;
+                    }
+                    return Ok(SpecVal::Row(get_byte(buf, &total, st, stream)?));
+                }
+            }
+            let buf = match &bv {
+                SpecVal::Buf(b) => b.as_str(),
+                _ => {
+                    let mut found = None;
+                    if let Some(a_list) = items[1].as_list() {
+                        if a_list.len() == 2 && a_list[0].as_atom() == Some("name") {
+                            if let Some(nm) = a_list[1].as_atom() {
+                                if ctx.buf_base.contains_key(nm) {
+                                    found = Some(nm);
+                                }
+                            }
+                        }
+                    }
+                    found.ok_or_else(|| format!("index on non-buffer {:?}", items[1]))?
+                }
+            };
+            if let Some(ref mut strm) = stream {
+                entail(&st.facts, &idx, strm)?;
+                let bl = ctx.buf_len.get(buf).ok_or_else(|| format!("unknown buf `{buf}`"))?;
+                entail(&st.facts, &r_sub(&r_sub(bl, &idx), &r_const_i64(1)), strm)?;
+            }
+            Ok(SpecVal::Row(get_byte(buf, &idx, st, stream)?))
+        }
+        "slice" => {
+            if items.len() != 4 {
+                return Err(format!("malformed slice expr {e:?}"));
+            }
+            let bv = eval_sexpr(ctx, &items[1], env, st, stream.as_deref_mut())?;
+            let lo_raw = eval_sexpr(ctx, &items[2], env, st, stream.as_deref_mut())?;
+            let hi_raw = eval_sexpr(ctx, &items[3], env, st, stream.as_deref_mut())?;
+            let lo = as_num(ctx, lo_raw, env, st, stream.as_deref_mut())?;
+            let hi = as_num(ctx, hi_raw, env, st, stream.as_deref_mut())?;
+            match bv {
+                SpecVal::Buf(buf) if ctx.buf_len.contains_key(&buf) => {
+                    if let Some(ref mut strm) = stream {
+                        entail(&st.facts, &lo, strm)?;
+                        entail(&st.facts, &r_sub(&hi, &lo), strm)?;
+                        entail(&st.facts, &r_sub(&ctx.buf_len[&buf], &hi), strm)?;
+                    }
+                    let slen = r_sub(&hi, &lo);
+                    Ok(SpecVal::Slice(buf, lo, slen))
+                }
+                SpecVal::Slice(buf, off, slen) if ctx.buf_len.contains_key(&buf) => {
+                    if let Some(ref mut strm) = stream {
+                        entail(&st.facts, &off, strm)?;
+                        entail(&st.facts, &lo, strm)?;
+                        entail(&st.facts, &r_sub(&hi, &lo), strm)?;
+                        entail(&st.facts, &r_sub(&slen, &hi), strm)?;
+                    }
+                    Ok(SpecVal::Slice(buf, r_add(&off, &lo), r_sub(&hi, &lo)))
+                }
+                _ => Err(format!("slice on non-buffer {:?}", items[1])),
+            }
+        }
+        "ifx" => {
+            if items.len() != 4 {
+                return Err(format!("malformed ifx expr {e:?}"));
+            }
+            let strm = stream.ok_or("ifx evaluation requires proof stream")?;
+            let taken = eval_cond(ctx, &items[1], env, st, strm)?;
+            eval_sexpr(ctx, if taken { &items[2] } else { &items[3] }, env, st, Some(strm))
+        }
+        _ => Err(format!("unsupported spec expr {e:?}")),
+    }
+}
+
+pub fn eval_cond(
+    ctx: &FnCtx<'_>,
+    cond: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<bool, String> {
+    let items = cond.as_list().ok_or_else(|| format!("unsupported ifx condition {cond:?}"))?;
+    let op = items.first().and_then(|x| x.as_atom()).ok_or("malformed condition")?;
+    if op == "ifx" {
+        if items.len() != 4 {
+            return Err(format!("malformed ifx cond {cond:?}"));
+        }
+        let c_taken = eval_cond(ctx, &items[1], env, st, stream)?;
+        return eval_cond(ctx, if c_taken { &items[2] } else { &items[3] }, env, st, stream);
+    }
+    if op != "bin" || items.len() != 4 {
+        return Err(format!("unsupported ifx condition {cond:?}"));
+    }
+    let cop = items[1].as_atom().ok_or("malformed cond op")?;
+    let raw_l = eval_sexpr(ctx, &items[2], env, st, Some(stream))?;
+    let raw_r = eval_sexpr(ctx, &items[3], env, st, Some(stream))?;
+    let lv = as_num(ctx, raw_l, env, st, Some(stream))?;
+    let rv = as_num(ctx, raw_r, env, st, Some(stream))?;
+    let diff = r_sub(&lv, &rv);
+    let rdiff = r_sub(&rv, &lv);
+    if (cop == "==" || cop == "!=") && (st.neq.contains(&diff) || st.neq.contains(&rdiff)) {
+        return Ok(cop == "!=");
+    }
+    if diff.v.is_empty() {
+        let k = &diff.c;
+        return match cop {
+            "==" => Ok(k.is_zero()),
+            "!=" => Ok(!k.is_zero()),
+            "<" => Ok(k.is_negative()),
+            "<=" => Ok(!k.is_positive()),
+            ">" => Ok(k.is_positive()),
+            ">=" => Ok(!k.is_negative()),
+            _ => Err(format!("unsupported ifx op `{cop}`")),
+        };
+    }
+    let (tag, _) = stream.pop_tag(None)?;
+    let tag = tag.to_string();
+    match cop {
+        "<" | ">=" => match tag.as_str() {
+            "lt" => {
+                entail(&st.facts, &r_sub(&rdiff, &r_const_i64(1)), stream)?;
+                Ok(cop == "<")
+            }
+            "ge" => {
+                entail(&st.facts, &diff, stream)?;
+                Ok(cop == ">=")
+            }
+            _ => Err(format!("expected `lt`/`ge` for `{cop}`, got `{tag}`")),
+        },
+        ">" | "<=" => match tag.as_str() {
+            "lt" => {
+                entail(&st.facts, &r_sub(&diff, &r_const_i64(1)), stream)?;
+                Ok(cop == ">")
+            }
+            "ge" => {
+                entail(&st.facts, &rdiff, stream)?;
+                Ok(cop == "<=")
+            }
+            _ => Err(format!("expected `lt`/`ge` for `{cop}`, got `{tag}`")),
+        },
+        "==" | "!=" => match tag.as_str() {
+            "eq" => {
+                entail_eq(&st.facts, &lv, &rv, stream)?;
+                Ok(cop == "==")
+            }
+            "lt" => {
+                entail(&st.facts, &r_sub(&rdiff, &r_const_i64(1)), stream)?;
+                Ok(cop == "!=")
+            }
+            "gt" => {
+                entail(&st.facts, &r_sub(&diff, &r_const_i64(1)), stream)?;
+                Ok(cop == "!=")
+            }
+            _ => Err(format!("expected `eq`/`lt`/`gt` for `{cop}`, got `{tag}`")),
+        },
+        _ => Err(format!("unsupported ifx op `{cop}`")),
+    }
+}
+
+fn equiv_vals(eqs: &[(SpecVal, SpecVal)], v: &SpecVal) -> Vec<SpecVal> {
+    let mut seen = vec![v.clone()];
+    let mut i = 0;
+    while i < seen.len() {
+        let cur = seen[i].clone();
+        i += 1;
+        for (a, b) in eqs {
+            if cur == *a && !seen.contains(b) {
+                seen.push(b.clone());
+            } else if cur == *b && !seen.contains(a) {
+                seen.push(a.clone());
+            }
+        }
+    }
+    seen
+}
+
+fn push_call_if_absent(v: &SpecVal, out: &mut Vec<SpecVal>) {
+    if matches!(v, SpecVal::Call(_, _)) && !out.contains(v) {
+        out.push(v.clone());
+    }
+}
+
+pub fn expand_eq(
+    ctx: &FnCtx<'_>,
+    lhs: &SpecVal,
+    rhs: &SpecVal,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    for _ in 0..64 {
+        let l_eq = equiv_vals(&st.eqs, lhs);
+        let r_eq = equiv_vals(&st.eqs, rhs);
+        if l_eq.iter().any(|x| r_eq.contains(x)) {
+            return Ok(());
+        }
+        if let (SpecVal::Row(lr), SpecVal::Row(rr)) = (lhs, rhs) {
+            entail_eq(&st.facts, lr, rr, stream)?;
+            return Ok(());
+        }
+        let next_is_spec_tag = matches!(
+            stream.peek(),
+            Some(ProofItem::Tag(t, _)) if t == "open" || t == "carry" || t == "same"
+        );
+        if !next_is_spec_tag {
+            let l_rows: Vec<&Row> = l_eq.iter().filter_map(|x| x.as_row()).collect();
+            let r_rows: Vec<&Row> = r_eq.iter().filter_map(|x| x.as_row()).collect();
+            if !l_rows.is_empty() && !r_rows.is_empty() {
+                for lr in &l_rows {
+                    for rr in &r_rows {
+                        if r_same_row(&st.facts, lr, rr) {
+                            return Ok(());
+                        }
+                    }
+                }
+                entail_eq(&st.facts, l_rows[0], r_rows[0], stream)?;
+                return Ok(());
+            }
+        }
+        let mut calls = Vec::new();
+        for (a, b) in st.eqs.iter().rev() {
+            push_call_if_absent(a, &mut calls);
+            push_call_if_absent(b, &mut calls);
+        }
+        push_call_if_absent(lhs, &mut calls);
+        push_call_if_absent(rhs, &mut calls);
+        let (tag, idx) = stream.pop_tag(None)?;
+        let tag = tag.to_string();
+        if tag == "same" {
+            let ci_idx = idx / 256;
+            let cj_idx = idx % 256;
+            if ci_idx >= calls.len() || cj_idx >= calls.len() {
+                return Err(format!("`t same {idx}` out of range for {} call(s)", calls.len()));
+            }
+            same_call(ctx, &calls[ci_idx], &calls[cj_idx], st, stream)?;
+            st.eqs.insert(0, (calls[ci_idx].clone(), calls[cj_idx].clone()));
+            continue;
+        }
+        if tag == "carry" {
+            let hv = held_values(st);
+            let Some((c0, r0)) = hv.get(idx) else {
+                return Err(format!("`t carry {idx}` out of range for {} held value(s)", hv.len()));
+            };
+            let (goal_call, goal_val) = match (lhs, rhs) {
+                (SpecVal::Row(gv), SpecVal::Call(_, _)) => (rhs, gv),
+                (SpecVal::Call(_, _), SpecVal::Row(gv)) => (lhs, gv),
+                _ => return Err("`t carry` requires one call and one scalar value".to_string()),
+            };
+            same_call(ctx, goal_call, c0, st, stream)?;
+            entail_eq(&st.facts, goal_val, r0, stream)?;
+            return Ok(());
+        }
+        if tag != "open" {
+            return Err(format!("expected `open` or `carry`, got `{tag}`"));
+        }
+        if calls.is_empty() {
+            return Err("cannot prove spec equality: no call to open".to_string());
+        }
+        if idx >= calls.len() {
+            return Err(format!("`t open {idx}` out of range for {} call(s)", calls.len()));
+        }
+        let c = calls[idx].clone();
+        let SpecVal::Call(ref fn_nm, ref args) = c else { unreachable!() };
+        let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("unknown def `{fn_nm}`"))?;
+        if def.params.len() != args.len() {
+            return Err(format!("wrong arity for def `{fn_nm}`"));
+        }
+        let sub_env: HashMap<String, SpecVal> =
+            def.params.iter().cloned().zip(args.iter().cloned()).collect();
+        let val = eval_sexpr(ctx, &def.body, &sub_env, st, Some(stream))?;
+        st.eqs.insert(0, (c, val));
+    }
+    Err("spec equality exceeded open limit".to_string())
+}
+
+pub fn check_fact(
+    ctx: &FnCtx<'_>,
+    fact: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let items = fact.as_list().ok_or_else(|| format!("unsupported fact {fact:?}"))?;
+    if items.len() != 4 || items[0].as_atom() != Some("bin") {
+        return Err(format!("unsupported fact {fact:?}"));
+    }
+    let op = items[1].as_atom().ok_or("malformed fact op")?;
+    let lv = eval_sexpr(ctx, &items[2], env, st, Some(stream))?;
+    let rv = eval_sexpr(ctx, &items[3], env, st, Some(stream))?;
+    if op == "==" {
+        return expand_eq(ctx, &lv, &rv, st, stream);
+    }
+    let lr = lv.as_row().ok_or_else(|| format!("non-numeric lhs in fact {fact:?}"))?;
+    let rr = rv.as_row().ok_or_else(|| format!("non-numeric rhs in fact {fact:?}"))?;
+    match op {
+        "<=" => entail(&st.facts, &r_sub(rr, lr), stream),
+        "<" => entail(&st.facts, &r_sub(&r_sub(rr, lr), &r_const_i64(1)), stream),
+        ">=" => entail(&st.facts, &r_sub(lr, rr), stream),
+        ">" => entail(&st.facts, &r_sub(&r_sub(lr, rr), &r_const_i64(1)), stream),
+        _ => Err(format!("unsupported fact op `{op}`")),
+    }
+}
+
+pub fn assume_fact(
+    ctx: &FnCtx<'_>,
+    fact: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    mut stream: Option<&mut ProofStream<'_>>,
+) -> Result<(), String> {
+    let items = fact.as_list().ok_or_else(|| format!("unsupported assumed fact {fact:?}"))?;
+    if items.len() != 4 || items[0].as_atom() != Some("bin") {
+        return Err(format!("unsupported assumed fact {fact:?}"));
+    }
+    let op = items[1].as_atom().ok_or("malformed assumed fact op")?;
+    let l_is_call = items[2]
+        .as_list()
+        .and_then(|v| v.first())
+        .and_then(|x| x.as_atom())
+        == Some("call");
+    let r_is_call = items[3]
+        .as_list()
+        .and_then(|v| v.first())
+        .and_then(|x| x.as_atom())
+        == Some("call");
+    let lv = eval_sexpr(ctx, &items[2], env, st, stream.as_deref_mut())?;
+    let rv = eval_sexpr(ctx, &items[3], env, st, stream)?;
+    if op == "==" && (l_is_call || r_is_call) {
+        st.eqs.insert(0, (lv, rv));
+        return Ok(());
+    }
+    let lr = lv.as_row().ok_or_else(|| format!("non-numeric lhs in assumed fact {fact:?}"))?;
+    let rr = rv.as_row().ok_or_else(|| format!("non-numeric rhs in assumed fact {fact:?}"))?;
+    match op {
+        "<=" => st.facts.push(r_sub(rr, lr)),
+        "<" => st.facts.push(r_sub(&r_sub(rr, lr), &r_const_i64(1))),
+        ">=" => st.facts.push(r_sub(lr, rr)),
+        ">" => st.facts.push(r_sub(&r_sub(lr, rr), &r_const_i64(1))),
+        "==" => {
+            st.facts.push(r_sub(lr, rr));
+            st.facts.push(r_sub(rr, lr));
+        }
+        _ => return Err(format!("unsupported assumed fact op `{op}`")),
+    }
+    Ok(())
+}
+
+pub fn sym_reveal_reg(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    reg_nm: &str,
+    e: &SExpr,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    if !st.regs.contains_key(reg_nm) {
+        return Err(format!("a trace-clear step names unknown register `{reg_nm}`"));
+    }
+    if ctx.fn_decl.trace_exprs.is_empty() {
+        return Err("a trace-clear step requires a computed value listed in `trace depends on`".to_string());
+    }
+    if !ctx.trace_clean(e) {
+        return Err("a trace-clear step names an expression that may depend on values kept out of the trace".to_string());
+    }
+    let mut s1 = st.clone();
+    let res = eval_sexpr(ctx, e, &ctx.env, &mut s1, Some(stream))?;
+    let rv = s1.regs[reg_nm].clone();
+    match res {
+        SpecVal::Row(v) => {
+            entail_eq(&s1.facts, &v, &rv, stream)?;
+        }
+        SpecVal::Call(_, _) => {
+            expand_eq(ctx, &res, &SpecVal::Row(rv), &mut s1, stream)?;
+        }
+        _ => return Err("a trace-clear step names an expression that is not a number".to_string()),
+    }
+    st.marks.insert(reg_nm.to_string(), false);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Word-level specification evaluator (`weval`, `ensuresw`, `lanes`, `cells`)
+// ---------------------------------------------------------------------------
+
+pub const WOWN: &[&str] = &["word", "counter", "lo", "hi", "words", "number.le"];
+
+pub fn is_wown(name: &str) -> bool {
+    WOWN.contains(&name)
+}
+
+pub fn run_at(r_idx: usize, runs: &[(String, usize, usize)]) -> Option<usize> {
+    runs.iter().position(|(_, ri, _)| *ri == r_idx)
+}
+
+pub fn w_id_of(tab: &WordTab, xs: &[(usize, u32)]) -> Option<usize> {
+    if xs.len() == 1 && xs[0].1 == 1 {
+        return Some(xs[0].0);
+    }
+    tab.find(&WordNode::Add(xs.to_vec()))
+}
+
+pub fn w_atom_id(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
+    let wr = r_word(r);
+    if let Some(i) = tab.find(&WordNode::Atom(wr.clone())) {
+        return Some(i);
+    }
+    if let Some(vi) = r_var_idx(&wr) {
+        if let Some(&tid) = st.var_to_term.get(&vi) {
+            if tid < tab.arr.len() {
+                return Some(tid);
+            }
+        }
+    }
+    if let Some((_, rem)) = st.div_cache.get(&(r.clone(), Int::from(W32_U64))) {
+        return tab.find(&WordNode::Atom(rem.clone()));
+    }
+    None
+}
+
+pub fn w_quot_of(st: &SymState, r: &Row, m: &Int) -> Option<Row> {
+    if r.v.iter().all(|(_, c)| rem_floor_pos(c, m).is_zero()) {
+        let v: Vec<(usize, Int)> = r
+            .v
+            .iter()
+            .filter_map(|(i, c)| {
+                let q = div_floor_pos(c, m);
+                if q.is_zero() { None } else { Some((*i, q)) }
+            })
+            .collect();
+        return Some(Row { c: div_floor_pos(&r.c, m), v });
+    }
+    if let Some((q, _)) = sym_split(&st.facts, r, m, &st.word32_vars) {
+        return Some(q);
+    }
+    st.div_cache.get(&(r.clone(), m.clone())).map(|(q, _)| q.clone())
+}
+
+pub fn w_low_of(st: &SymState, r: &Row, m: &Int) -> Option<Row> {
+    if r.v.iter().all(|(_, c)| rem_floor_pos(c, m).is_zero()) {
+        return Some(r_const(rem_floor_pos(&r.c, m)));
+    }
+    if st.facts.plain(r) && st.facts.plain(&r_sub(&r_const(m - Int::one()), r)) {
+        return Some(r.clone());
+    }
+    if *m == Int::from(W32_U64) && is_word32_row(st, r) {
+        return Some(r.clone());
+    }
+    if let Some((_, rem)) = sym_split(&st.facts, r, m, &st.word32_vars) {
+        return Some(rem);
+    }
+    st.div_cache.get(&(r.clone(), m.clone())).map(|(_, rem)| rem.clone())
+}
+
+pub fn w_high_of(st: &SymState, r: &Row) -> Option<Row> {
+    let w32 = Int::from(W32_U64);
+    let rh = r_high(r);
+    if rh.c.is_zero() && rh.v.is_empty() && !r.v.is_empty() {
+        if let Some((q, _)) = st.div_cache.get(&(r.clone(), w32.clone())) {
+            return Some(q.clone());
+        }
+        return w_quot_of(st, r, &w32);
+    }
+    if r_word(r).v.is_empty() || (r_has_high(r) && is_word32_row(st, &r_word(r))) {
+        return Some(rh);
+    }
+    if let Some((q, _)) = st.div_cache.get(&(r.clone(), w32.clone())) {
+        return Some(q.clone());
+    }
+    w_quot_of(st, r, &w32)
+}
+
+pub fn w_known_or(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+    st.or_cache
+        .get(&(x.clone(), y.clone()))
+        .or_else(|| st.or_cache.get(&(y.clone(), x.clone())))
+        .cloned()
+}
+
+fn w_hi_plus(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
+    if r.c.is_positive() && r.c < Int::from(W32_U64) {
+        let base = Row { c: Int::zero(), v: r.v.clone() };
+        if st.facts.plain(&base) {
+            let a = w_atom_id(tab, st, r)?;
+            let l = w_atom_id(tab, st, &base)?;
+            let hq = w_high_of(st, &base)?;
+            let h = w_atom_id(tab, st, &hq)?;
+            let one = tab.find(&WordNode::Atom(r_word(&r_const_i64(1))))?;
+            let m = tab.find(&WordNode::Ult(a, l))?;
+            let h1 = tab.find(&WordNode::Add(merge_add(&[(h, 1)], &[(one, 1)])))?;
+            return tab.find(&WordNode::Sel(m, h1, h));
+        }
+    }
+    None
+}
+
+pub fn w_input_word_id(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, j: usize, k: usize) -> Option<usize> {
+    if let Some(i) = tab.find(&WordNode::Input(j, k)) {
+        return Some(i);
+    }
+    if let Some((_, r_idx, _)) = ctx.word_runs.get(j) {
+        if let Some(fj) = run_at(*r_idx, &ctx.fixeds_list) {
+            if let Some(&v) = st.known_load.get(&(fj, 4 * k)) {
+                if let Some(i2) = w_atom_id(tab, st, &r_var(v)) {
+                    return Some(i2);
+                }
+            }
+            if k > 0 {
+                if let Some(&v2) = st.known_load.get(&(fj, 4 * (k - 1))) {
+                    if let Some(hq) = w_high_of(st, &r_var(v2)) {
+                        return w_atom_id(tab, st, &hq);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn w_env(ctx: &FnCtx<'_>) -> HashMap<String, WVal> {
+    use crate::parser::ArgKind;
+    let mut we = HashMap::new();
+    for (idx_a, a) in ctx.fn_decl.args.iter().enumerate() {
+        let r_idx = ctx.reg_to_idx[&ctx.arg_regs[idx_a]];
+        match &a.kind {
+            ArgKind::Number => {
+                we.insert(a.name.clone(), WVal::Num(r_var(r_idx)));
+            }
+            ArgKind::Bytes(len_nm) => {
+                if let Some(&l_idx) = ctx.arg_reg_idx_by_name.get(len_nm) {
+                    we.insert(a.name.clone(), WVal::Region(r_idx, l_idx));
+                }
+            }
+            ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
+                if let Ok(cnt) = cnt_s.parse::<usize>() {
+                    we.insert(a.name.clone(), WVal::Run(r_idx, cnt));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (&j_f, (fnm, _, cnt8, l_idx)) in &ctx.tables_by_j {
+        we.insert(fnm.clone(), WVal::Lanes(j_f, *cnt8, *l_idx));
+    }
+    we
+}
+
+fn w_num_op(st: &SymState, op: &str, x: &Row, y: &Row) -> Option<WVal> {
+    let f = &st.facts;
+    match op {
+        "+" => Some(WVal::Num(r_add(x, y))),
+        "-" => {
+            let d = r_sub(x, y);
+            if f.plain(&d) { Some(WVal::Num(d)) } else { None }
+        }
+        "==" => {
+            if r_same_row(f, x, y) {
+                Some(WVal::Bool(true))
+            } else if f.plain(&r_sub(&r_sub(x, y), &r_const_i64(1)))
+                || f.plain(&r_sub(&r_sub(y, x), &r_const_i64(1)))
+            {
+                Some(WVal::Bool(false))
+            } else {
+                None
+            }
+        }
+        "<" => {
+            if f.plain(&r_sub(&r_sub(y, x), &r_const_i64(1))) {
+                Some(WVal::Bool(true))
+            } else if f.plain(&r_sub(x, y)) {
+                Some(WVal::Bool(false))
+            } else {
+                None
+            }
+        }
+        ">=" => {
+            if f.plain(&r_sub(x, y)) {
+                Some(WVal::Bool(true))
+            } else if f.plain(&r_sub(&r_sub(y, x), &r_const_i64(1))) {
+                Some(WVal::Bool(false))
+            } else {
+                None
+            }
+        }
+        "<=" => {
+            if f.plain(&r_sub(y, x)) {
+                Some(WVal::Bool(true))
+            } else if f.plain(&r_sub(&r_sub(x, y), &r_const_i64(1))) {
+                Some(WVal::Bool(false))
+            } else {
+                None
+            }
+        }
+        ">" => {
+            if f.plain(&r_sub(&r_sub(x, y), &r_const_i64(1))) {
+                Some(WVal::Bool(true))
+            } else if f.plain(&r_sub(y, x)) {
+                Some(WVal::Bool(false))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn w_int_bin(op: &str, a: &Int, b: &Int) -> Option<WVal> {
+    match op {
+        "+" => Some(WVal::Int(a + b)),
+        "-" => if a >= b { Some(WVal::Int(a - b)) } else { None },
+        "*" => Some(WVal::Int(a * b)),
+        "/" => if b.is_positive() { Some(WVal::Int(div_floor_pos(a, b))) } else { None },
+        "%" => if b.is_positive() { Some(WVal::Int(rem_floor_pos(a, b))) } else { None },
+        "|" => Some(WVal::Int(a | b)),
+        "&" => Some(WVal::Int(a & b)),
+        "^" => Some(WVal::Int(a ^ b)),
+        "<<" => {
+            let sh = b.to_u32()?;
+            if sh < 64 { Some(WVal::Int(a << sh)) } else { None }
+        }
+        ">>" => {
+            let sh = b.to_u32()?;
+            if sh < 64 { Some(WVal::Int(a >> sh)) } else { None }
+        }
+        "==" => Some(WVal::Bool(a == b)),
+        "!=" => Some(WVal::Bool(a != b)),
+        "<" => Some(WVal::Bool(a < b)),
+        "<=" => Some(WVal::Bool(a <= b)),
+        ">" => Some(WVal::Bool(a > b)),
+        ">=" => Some(WVal::Bool(a >= b)),
+        _ => None,
+    }
+}
+
+pub fn weval(
+    ctx: &FnCtx<'_>,
+    tab: &WordTab,
+    st: &SymState,
+    wenv: &HashMap<String, WVal>,
+    e: &SExpr,
+    fuel: usize,
+) -> Option<WVal> {
+    if fuel == 0 {
+        return None;
+    }
+    let items = e.as_list()?;
+    let tag = items.first()?.as_atom()?;
+    match tag {
+        "num" => {
+            let n = parse_int(items.get(1)?.as_atom()?).ok()?;
+            if !n.is_negative() { Some(WVal::Int(n)) } else { None }
+        }
+        "name" => wenv.get(items.get(1)?.as_atom()?).cloned(),
+        "bin" => {
+            if items.len() != 4 {
+                return None;
+            }
+            let op = items[1].as_atom()?;
+            let xv = weval(ctx, tab, st, wenv, &items[2], fuel - 1)?;
+            let yv = weval(ctx, tab, st, wenv, &items[3], fuel - 1)?;
+            match (&xv, &yv) {
+                (WVal::Int(a), WVal::Int(b)) => w_int_bin(op, a, b),
+                (WVal::Word(xs), WVal::Word(ys)) => match op {
+                    "+" => Some(WVal::Word(merge_add(xs, ys))),
+                    "^" => {
+                        let a = w_id_of(tab, xs)?;
+                        let b = w_id_of(tab, ys)?;
+                        let i = tab.find(&WordNode::Xor(a.min(b), a.max(b)))?;
+                        Some(WVal::Word(vec![(i, 1)]))
+                    }
+                    "&" => {
+                        let a = w_id_of(tab, xs)?;
+                        let b = w_id_of(tab, ys)?;
+                        let i = tab.find(&WordNode::Band(a.min(b), a.max(b)))?;
+                        Some(WVal::Word(vec![(i, 1)]))
+                    }
+                    _ => None,
+                },
+                (WVal::Word(xs), WVal::Int(n_bi)) => {
+                    let n = n_bi.to_u32()?;
+                    let a = w_id_of(tab, xs)?;
+                    match op {
+                        ">>>" if n <= 32 => {
+                            let i = tab.find(&WordNode::Rotr(a, n))?;
+                            Some(WVal::Word(vec![(i, 1)]))
+                        }
+                        ">>" if n < 32 => {
+                            let i = tab.find(&WordNode::Shr(a, n))?;
+                            Some(WVal::Word(vec![(i, 1)]))
+                        }
+                        "<<" if n < 32 => {
+                            let i = tab.find(&WordNode::Shl(a, n))?;
+                            Some(WVal::Word(vec![(i, 1)]))
+                        }
+                        _ => None,
+                    }
+                }
+                (WVal::Num(r), WVal::Int(m)) => match op {
+                    "*" if !m.is_negative() => Some(WVal::Num(r_scale(m, r))),
+                    "%" if m.is_positive() => w_low_of(st, r, m).map(WVal::Num),
+                    "/" if m.is_positive() => w_quot_of(st, r, m).map(WVal::Num),
+                    "|" => {
+                        if m.is_zero() && st.facts.plain(r) {
+                            return Some(WVal::Num(r.clone()));
+                        }
+                        if let Some(kv) = w_known_or(st, r, &r_const(m.clone())) {
+                            return Some(WVal::Num(kv));
+                        }
+                        for jbits in [8u32, 16, 32] {
+                            let powj = pow2(jbits);
+                            if *m >= powj
+                                && st.facts.plain(r)
+                                && st.facts.plain(&r_sub(&r_const(&powj - Int::one()), r))
+                            {
+                                let rem = rem_floor_pos(m, &powj);
+                                if rem.is_zero() {
+                                    return Some(WVal::Num(r_add(r, &r_const(m.clone()))));
+                                }
+                                if let Some(kv2) = w_known_or(st, r, &r_const(rem.clone())) {
+                                    return Some(WVal::Num(r_add(&kv2, &r_const(m - rem))));
+                                }
+                                break;
+                            }
+                        }
+                        None
+                    }
+                    _ => w_num_op(st, op, r, &r_const(m.clone())),
+                },
+                (WVal::Int(m), WVal::Num(r)) => match op {
+                    "*" if !m.is_negative() => Some(WVal::Num(r_scale(m, r))),
+                    "|" => {
+                        if m.is_zero() && st.facts.plain(r) {
+                            Some(WVal::Num(r.clone()))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => w_num_op(st, op, &r_const(m.clone()), r),
+                },
+                (WVal::Num(xr), WVal::Num(yr)) => {
+                    if op == "|" {
+                        w_known_or(st, xr, yr).map(WVal::Num)
+                    } else {
+                        w_num_op(st, op, xr, yr)
+                    }
+                }
+                (WVal::Counter(cr), WVal::Int(m)) => {
+                    if op == "+" && !m.is_negative() {
+                        Some(WVal::Counter(if m.is_zero() {
+                            cr.clone()
+                        } else {
+                            r_add(cr, &r_const(m.clone()))
+                        }))
+                    } else {
+                        None
+                    }
+                }
+                (WVal::List(xs), WVal::List(ys)) if op == "++" => {
+                    let mut out = xs.clone();
+                    out.extend_from_slice(ys);
+                    Some(WVal::List(out))
+                }
+                _ => None,
+            }
+        }
+        "ifx" => {
+            if items.len() != 4 {
+                return None;
+            }
+            match weval(ctx, tab, st, wenv, &items[1], fuel - 1)? {
+                WVal::Bool(true) => weval(ctx, tab, st, wenv, &items[2], fuel - 1),
+                WVal::Bool(false) => weval(ctx, tab, st, wenv, &items[3], fuel - 1),
+                _ => None,
+            }
+        }
+        "index" => {
+            if items.len() != 3 {
+                return None;
+            }
+            let av = weval(ctx, tab, st, wenv, &items[1], fuel - 1)?;
+            let iv = weval(ctx, tab, st, wenv, &items[2], fuel - 1)?;
+            match (&av, &iv) {
+                (WVal::List(xs), WVal::Int(k)) => {
+                    let ku = k.to_usize()?;
+                    xs.get(ku).cloned()
+                }
+                (WVal::Run(r, n), WVal::Int(k)) => {
+                    let ku = k.to_usize()?;
+                    if ku < *n { Some(WVal::PByte(*r, ku)) } else { None }
+                }
+                (WVal::Part(r, off, n), WVal::Int(k)) => {
+                    let ku = k.to_usize()?;
+                    if ku < *n { Some(WVal::PByte(*r, off + ku)) } else { None }
+                }
+                (WVal::Span(r, off_r, slen_r), WVal::Int(k)) => {
+                    if off_r.v.is_empty() && !off_r.c.is_negative() && !k.is_negative() {
+                        let ku = k.to_usize()?;
+                        let offu = off_r.c.to_usize()?;
+                        if st.facts.plain(&r_sub(slen_r, &r_const_u64((ku + 1) as u64))) {
+                            return Some(WVal::PByte(*r, offu + ku));
+                        }
+                    }
+                    None
+                }
+                (WVal::Lanes(jf, cnt8, l_idx), WVal::Int(k)) => {
+                    let ku = k.to_usize()?;
+                    if ku < *cnt8 { Some(WVal::Lane(*jf, 8 * ku, *l_idx)) } else { None }
+                }
+                (WVal::Lane(jf, p, _), WVal::Int(k)) => {
+                    if k.is_negative() {
+                        return None;
+                    }
+                    let off_r = r_const(Int::from(64) * k);
+                    for (bj, bc, boff, bvs) in &st.known_block {
+                        if *bj == *jf && *bc == *p && r_same_row(&st.facts, boff, &off_r) {
+                            let mut ws = Vec::with_capacity(bvs.len());
+                            for &bvi in bvs {
+                                let tid = tab.find(&WordNode::Atom(r_word(&r_var(bvi))))?;
+                                ws.push(WVal::Word(vec![(tid, 1)]));
+                            }
+                            return Some(WVal::List(ws));
+                        }
+                    }
+                    None
+                }
+                (WVal::Lane(jf, p, _), WVal::Num(kr)) => {
+                    let off_r = r_scale_i64(64, kr);
+                    for (bj, bc, boff, bvs) in &st.known_block {
+                        if *bj == *jf && *bc == *p && r_same_row(&st.facts, boff, &off_r) {
+                            let mut ws = Vec::with_capacity(bvs.len());
+                            for &bvi in bvs {
+                                let tid = tab.find(&WordNode::Atom(r_word(&r_var(bvi))))?;
+                                ws.push(WVal::Word(vec![(tid, 1)]));
+                            }
+                            return Some(WVal::List(ws));
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+        "call" => {
+            if items.len() < 2 {
+                return None;
+            }
+            let fn_nm = items[1].as_atom()?;
+            let mut vs = Vec::with_capacity(items.len() - 2);
+            for ae in &items[2..] {
+                vs.push(weval(ctx, tab, st, wenv, ae, fuel - 1)?);
+            }
+            if fn_nm == "len" && vs.len() == 1 {
+                return match &vs[0] {
+                    WVal::Region(_, lr) => Some(WVal::Num(r_var(*lr))),
+                    WVal::Span(_, _, sl) => Some(WVal::Num(sl.clone())),
+                    WVal::Run(_, n) | WVal::Part(_, _, n) => Some(WVal::Int(Int::from(*n))),
+                    WVal::List(xs) => Some(WVal::Int(Int::from(xs.len()))),
+                    WVal::WBytes(ids) => Some(WVal::Int(Int::from(4 * ids.len()))),
+                    _ => None,
+                };
+            }
+            if is_wown(fn_nm) {
+                if vs.len() != 1 {
+                    return None;
+                }
+                return match &vs[0] {
+                    WVal::Int(n) => {
+                        if fn_nm == "word" && !n.is_negative() {
+                            let i = tab.find(&WordNode::Atom(r_word(&r_const(n.clone()))))?;
+                            Some(WVal::Word(vec![(i, 1)]))
+                        } else if fn_nm == "counter" && !n.is_negative() {
+                            Some(WVal::Counter(r_const(n.clone())))
+                        } else {
+                            None
+                        }
+                    }
+                    WVal::Num(r) => {
+                        if !st.facts.plain(r) {
+                            return None;
+                        }
+                        if fn_nm == "word" {
+                            let i = w_atom_id(tab, st, r)?;
+                            Some(WVal::Word(vec![(i, 1)]))
+                        } else if fn_nm == "counter" {
+                            Some(WVal::Counter(r.clone()))
+                        } else {
+                            None
+                        }
+                    }
+                    WVal::Word(_) if fn_nm == "word" => Some(vs[0].clone()),
+                    WVal::Counter(r) => match fn_nm {
+                        "counter" => Some(vs[0].clone()),
+                        "lo" => {
+                            let i = w_atom_id(tab, st, r)?;
+                            Some(WVal::Word(vec![(i, 1)]))
+                        }
+                        "hi" => {
+                            if let Some(hq) = w_high_of(st, r) {
+                                if let Some(i) = w_atom_id(tab, st, &hq) {
+                                    return Some(WVal::Word(vec![(i, 1)]));
+                                }
+                            }
+                            let i2 = w_hi_plus(tab, st, r)?;
+                            Some(WVal::Word(vec![(i2, 1)]))
+                        }
+                        _ => None,
+                    },
+                    WVal::Run(r_idx, n) if fn_nm == "words" && (n % 4) == 0 => {
+                        let j = run_at(*r_idx, &ctx.word_runs)?;
+                        let mut ws = Vec::with_capacity(n / 4);
+                        for k in 0..(n / 4) {
+                            let i = w_input_word_id(ctx, tab, st, j, k)?;
+                            ws.push(WVal::Word(vec![(i, 1)]));
+                        }
+                        Some(WVal::List(ws))
+                    }
+                    WVal::Part(r_idx, off, n) => {
+                        if fn_nm == "words" && (off % 4) == 0 && (n % 4) == 0 {
+                            let j = run_at(*r_idx, &ctx.word_runs)?;
+                            let mut ws = Vec::with_capacity(n / 4);
+                            for k in 0..(n / 4) {
+                                let i = w_input_word_id(ctx, tab, st, j, off / 4 + k)?;
+                                ws.push(WVal::Word(vec![(i, 1)]));
+                            }
+                            return Some(WVal::List(ws));
+                        }
+                        if fn_nm == "number.le" && *n == 8 {
+                            if let Some(fj) = run_at(*r_idx, &ctx.fixeds_list) {
+                                if let Some(&v) = st.known_load.get(&(fj, *off)) {
+                                    return Some(WVal::Num(r_var(v)));
+                                }
+                            }
+                        }
+                        None
+                    }
+                    WVal::WBytes(ids) => {
+                        if fn_nm == "words" {
+                            return Some(WVal::List(
+                                ids.iter().map(|&i| WVal::Word(vec![(i, 1)])).collect(),
+                            ));
+                        }
+                        if fn_nm == "number.le" && ids.len() == 2 {
+                            let (a, b) = (ids[0], ids[1]);
+                            if let (Some(WordNode::Atom(r1)), Some(WordNode::Atom(r2))) =
+                                (tab.arr.get(a), tab.arr.get(b))
+                            {
+                                if is_word32_row(st, r1) && is_word32_row(st, r2) {
+                                    return Some(WVal::Num(r_add(r1, &r_scale(&Int::from(W32_U64), r2))));
+                                }
+                            }
+                        }
+                        None
+                    }
+                    WVal::List(xs) if fn_nm == "words" && !xs.is_empty() => {
+                        let WVal::PByte(r0, off0) = xs[0] else { return None };
+                        let n = xs.len();
+                        if (off0 % 4) == 0
+                            && (n % 4) == 0
+                            && xs
+                                .iter()
+                                .enumerate()
+                                .all(|(idx_b, b)| *b == WVal::PByte(r0, off0 + idx_b))
+                        {
+                            let j = run_at(r0, &ctx.word_runs)?;
+                            let mut ws = Vec::with_capacity(n / 4);
+                            for k in 0..(n / 4) {
+                                let i = w_input_word_id(ctx, tab, st, j, off0 / 4 + k)?;
+                                ws.push(WVal::Word(vec![(i, 1)]));
+                            }
+                            return Some(WVal::List(ws));
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+            }
+            if st.known_held.has_fn(fn_nm) || st.known_held_b.has_fn(fn_nm) || st.known_use.has_fn(fn_nm) {
+                if let Some(ks) = flat_keys(tab, &vs) {
+                    if let Some(ids0) = st.known_held.find(&st.facts, fn_nm, &ks, same_keys) {
+                        return Some(WVal::List(
+                            ids0.iter().map(|&i| WVal::Word(vec![(i, 1)])).collect(),
+                        ));
+                    }
+                    if let Some(ids0) = st.known_held_b.find(&st.facts, fn_nm, &ks, same_keys) {
+                        return Some(WVal::WBytes(ids0.clone()));
+                    }
+                    if let Some(&h0) = st.known_use.find(&st.facts, fn_nm, &ks, same_keys) {
+                        return Some(WVal::Use(h0));
+                    }
+                }
+            }
+            if let Some(def) = ctx.defs.get(fn_nm) {
+                if def.params.len() == vs.len() {
+                    let sub_env: HashMap<String, WVal> =
+                        def.params.iter().cloned().zip(vs).collect();
+                    return weval(ctx, tab, st, &sub_env, &def.body, fuel - 1);
+                }
+            }
+            None
+        }
+        "list" => {
+            let mut out = Vec::with_capacity(items.len() - 1);
+            for it in &items[1..] {
+                out.push(weval(ctx, tab, st, wenv, it, fuel - 1)?);
+            }
+            Some(WVal::List(out))
+        }
+        "let" => {
+            if items.len() != 4 {
+                return None;
+            }
+            let nm = items[1].as_atom()?;
+            let v = weval(ctx, tab, st, wenv, &items[2], fuel - 1)?;
+            let mut ne = wenv.clone();
+            ne.insert(nm.to_string(), v);
+            weval(ctx, tab, st, &ne, &items[3], fuel - 1)
+        }
+        "each" => {
+            if items.len() != 5 {
+                return None;
+            }
+            let xnm = items[2].as_atom()?;
+            let WVal::Int(lo) = weval(ctx, tab, st, wenv, &items[3], fuel - 1)? else { return None };
+            let WVal::Int(hi) = weval(ctx, tab, st, wenv, &items[4], fuel - 1)? else { return None };
+            let lo_i = lo.to_i64()?;
+            let hi_i = hi.to_i64()?;
+            let mut out = Vec::new();
+            for idx_i in lo_i..hi_i {
+                let mut ne = wenv.clone();
+                ne.insert(xnm.to_string(), WVal::Int(Int::from(idx_i)));
+                out.push(weval(ctx, tab, st, &ne, &items[1], fuel - 1)?);
+            }
+            Some(WVal::List(out))
+        }
+        "with" => {
+            if items.len() < 2 {
+                return None;
+            }
+            let WVal::List(mut lst) = weval(ctx, tab, st, wenv, &items[1], fuel - 1)? else {
+                return None;
+            };
+            let rest = &items[2..];
+            if rest.len() % 2 != 0 {
+                return None;
+            }
+            for pair in rest.chunks_exact(2) {
+                let WVal::Int(iv) = weval(ctx, tab, st, wenv, &pair[0], fuel - 1)? else {
+                    return None;
+                };
+                let xv = weval(ctx, tab, st, wenv, &pair[1], fuel - 1)?;
+                let idx = iv.to_usize()?;
+                if idx >= lst.len() {
+                    return None;
+                }
+                lst[idx] = xv;
+            }
+            Some(WVal::List(lst))
+        }
+        "slice" => {
+            if items.len() != 4 {
+                return None;
+            }
+            let av = weval(ctx, tab, st, wenv, &items[1], fuel - 1)?;
+            let lo_v = weval(ctx, tab, st, wenv, &items[2], fuel - 1)?;
+            let hi_v = weval(ctx, tab, st, wenv, &items[3], fuel - 1)?;
+            match (&lo_v, &hi_v) {
+                (WVal::Int(i_bi), WVal::Int(j_bi)) => {
+                    let i = i_bi.to_usize()?;
+                    let j = j_bi.to_usize()?;
+                    if i > j {
+                        return None;
+                    }
+                    match av {
+                        WVal::Run(r, n) if j <= n => Some(WVal::Part(r, i, j - i)),
+                        WVal::Part(r, off, n) if j <= n => Some(WVal::Part(r, off + i, j - i)),
+                        WVal::Region(r, lr) if st.facts.plain(&r_sub(&r_var(lr), &r_const_u64(j as u64))) => {
+                            Some(WVal::Part(r, i, j - i))
+                        }
+                        WVal::Span(r, off_r, slen_r)
+                            if st.facts.plain(&r_sub(&slen_r, &r_const_u64(j as u64))) =>
+                        {
+                            if off_r.v.is_empty() && !off_r.c.is_negative() {
+                                let offu = off_r.c.to_usize()?;
+                                Some(WVal::Part(r, offu + i, j - i))
+                            } else {
+                                Some(WVal::Span(
+                                    r,
+                                    r_add(&off_r, &r_const_u64(i as u64)),
+                                    r_const_u64((j - i) as u64),
+                                ))
+                            }
+                        }
+                        WVal::List(xs) if j <= xs.len() => Some(WVal::List(xs[i..j].to_vec())),
+                        WVal::WBytes(ids)
+                            if (i % 4) == 0 && (j % 4) == 0 && (j / 4) <= ids.len() =>
+                        {
+                            Some(WVal::WBytes(ids[i / 4..j / 4].to_vec()))
+                        }
+                        _ => None,
+                    }
+                }
+                (WVal::Int(i_bi), WVal::Num(jr)) => {
+                    if i_bi.is_negative() {
+                        return None;
+                    }
+                    let ir = r_const(i_bi.clone());
+                    if let WVal::Region(r, lr) = av {
+                        if st.facts.plain(&r_sub(jr, &ir)) && st.facts.plain(&r_sub(&r_var(lr), jr)) {
+                            return Some(WVal::Span(r, ir.clone(), r_sub(jr, &ir)));
+                        }
+                    }
+                    None
+                }
+                (WVal::Num(ir), WVal::Num(jr)) => match av {
+                    WVal::Region(r, lr)
+                        if st.facts.plain(ir)
+                            && st.facts.plain(&r_sub(jr, ir))
+                            && st.facts.plain(&r_sub(&r_var(lr), jr)) =>
+                    {
+                        Some(WVal::Span(r, ir.clone(), r_sub(jr, ir)))
+                    }
+                    WVal::Span(r, off_r, slen_r)
+                        if st.facts.plain(ir)
+                            && st.facts.plain(&r_sub(jr, ir))
+                            && st.facts.plain(&r_sub(&slen_r, jr)) =>
+                    {
+                        Some(WVal::Span(r, r_add(&off_r, ir), r_sub(jr, ir)))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        "record" => {
+            let mut fvs = Vec::with_capacity(items.len() - 1);
+            for fp in &items[1..] {
+                let ps = fp.as_list()?;
+                if ps.len() != 2 {
+                    return None;
+                }
+                let fnm = ps[0].as_atom()?.to_string();
+                let v = weval(ctx, tab, st, wenv, &ps[1], fuel - 1)?;
+                fvs.push((fnm, v));
+            }
+            for (h_rec, rfields, rids) in &st.known_record {
+                if rec_matches(&st.facts, &tab.arr, rfields, rids, &fvs) {
+                    return Some(WVal::Use(*h_rec));
+                }
+            }
+            Some(WVal::Record(fvs))
+        }
+        "field" => {
+            if items.len() != 3 {
+                return None;
+            }
+            let fnm = items[2].as_atom()?;
+            let WVal::Record(fvs) = weval(ctx, tab, st, wenv, &items[1], fuel - 1)? else {
+                return None;
+            };
+            fvs.into_iter().find(|(k, _)| k == fnm).map(|(_, v)| v)
+        }
+        "thenumber" => {
+            if items.len() != 6 {
+                return None;
+            }
+            let which = items[1].as_atom()?;
+            let xnm = items[2].as_atom()?;
+            let WVal::Int(lo) = weval(ctx, tab, st, wenv, &items[3], fuel - 1)? else { return None };
+            let WVal::Int(hi) = weval(ctx, tab, st, wenv, &items[4], fuel - 1)? else { return None };
+            let lo_i = lo.to_i64()?;
+            let hi_i = hi.to_i64()?;
+            let mut rng: Vec<i64> = (lo_i..hi_i).collect();
+            if which == "greatest" {
+                rng.reverse();
+            }
+            for n in rng {
+                let mut ne = wenv.clone();
+                ne.insert(xnm.to_string(), WVal::Int(Int::from(n)));
+                match weval(ctx, tab, st, &ne, &items[5], fuel - 1)? {
+                    WVal::Bool(true) => return Some(WVal::Int(Int::from(n))),
+                    WVal::Bool(false) => continue,
+                    _ => return None,
+                }
+            }
+            None
+        }
+        "thepower" => {
+            if items.len() != 4 {
+                return None;
+            }
+            let which = items[1].as_atom()?;
+            let xnm = items[2].as_atom()?;
+            let mut rng: Vec<u64> = (0u32..64).map(|k| 1u64 << k).collect();
+            if which == "greatest" {
+                rng.reverse();
+            }
+            for n in rng {
+                let mut ne = wenv.clone();
+                ne.insert(xnm.to_string(), WVal::Int(Int::from(n)));
+                match weval(ctx, tab, st, &ne, &items[3], fuel - 1)? {
+                    WVal::Bool(true) => return Some(WVal::Int(Int::from(n))),
+                    WVal::Bool(false) => continue,
+                    _ => return None,
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+pub fn flat_key(tab: &WordTab, v: &WVal) -> Option<FlatKey> {
+    match v {
+        WVal::Int(n) => Some(FlatKey::Num(r_const(n.clone()))),
+        WVal::Num(r) => Some(FlatKey::Num(r.clone())),
+        WVal::Counter(r) => Some(FlatKey::Counter(r.clone())),
+        WVal::List(xs) => {
+            let mut ids = Vec::with_capacity(xs.len());
+            for it in xs {
+                let WVal::Word(ws) = it else { return None };
+                ids.push(w_id_of(tab, ws)?);
+            }
+            Some(FlatKey::Words(ids))
+        }
+        WVal::Lane(a, b, c) => Some(FlatKey::Lane(*a, *b, *c)),
+        WVal::Use(h) => Some(FlatKey::Use(*h)),
+        WVal::Span(r, o, l) => Some(FlatKey::Span(*r, o.clone(), l.clone())),
+        WVal::Region(r, lr) => Some(FlatKey::Span(*r, r_const_i64(0), r_var(*lr))),
+        WVal::Part(r, off, n) => {
+            Some(FlatKey::Span(*r, r_const_u64(*off as u64), r_const_u64(*n as u64)))
+        }
+        _ => None,
+    }
+}
+
+pub fn flat_keys(tab: &WordTab, vs: &[WVal]) -> Option<Vec<FlatKey>> {
+    vs.iter().map(|v| flat_key(tab, v)).collect()
+}
+
+pub fn key_ok(k: &FlatKey, nvars: usize, ntab: usize) -> bool {
+    match k {
+        FlatKey::Num(r) | FlatKey::Counter(r) => r.max_var() <= nvars,
+        FlatKey::Words(ids) => ids.iter().all(|&i| i < ntab),
+        FlatKey::Lane(_, _, _) => true,
+        FlatKey::Span(_, o, l) => o.max_var() <= nvars && l.max_var() <= nvars,
+        FlatKey::Use(h) => *h < nvars,
+    }
+}
+
+pub fn same_key(facts: &FactList, a: &FlatKey, b: &FlatKey) -> bool {
+    match (a, b) {
+        (FlatKey::Num(x), FlatKey::Num(y)) | (FlatKey::Counter(x), FlatKey::Counter(y)) => {
+            r_same_row(facts, x, y)
+        }
+        (FlatKey::Span(r1, o1, l1), FlatKey::Span(r2, o2, l2)) => {
+            r1 == r2 && r_same_row(facts, o1, o2) && r_same_row(facts, l1, l2)
+        }
+        _ => a == b,
+    }
+}
+
+pub fn same_keys(facts: &FactList, ks1: &[FlatKey], ks2: &[FlatKey]) -> bool {
+    ks1.len() == ks2.len() && ks1.iter().zip(ks2.iter()).all(|(a, b)| same_key(facts, a, b))
+}
+
+pub fn wval_ok(v: &WVal, nvars: usize, ntab: usize) -> bool {
+    match v {
+        WVal::Int(_) | WVal::Bool(_) | WVal::Run(_, _) | WVal::Part(_, _, _) | WVal::PByte(_, _) => true,
+        WVal::Num(r) | WVal::Counter(r) => r.max_var() <= nvars,
+        WVal::Word(ps) => ps.iter().all(|(i, _)| *i < ntab),
+        WVal::List(xs) => xs.iter().all(|x| wval_ok(x, nvars, ntab)),
+        WVal::Use(h) => *h < nvars,
+        WVal::WBytes(ids) => ids.iter().all(|&i| i < ntab),
+        _ => false,
+    }
+}
+
+fn can_name(e: &SExpr) -> bool {
+    let Some(items) = e.as_list() else { return false };
+    match items.first().and_then(|x| x.as_atom()) {
+        Some("bin" | "ifx" | "call") => true,
+        Some("let") => items.get(3).map_or(false, can_name),
+        _ => false,
+    }
+}
+
+pub fn nameval(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    wenv_c: &HashMap<String, WVal>,
+    e: &SExpr,
+    fuel: usize,
+    skip_weval: bool,
+) -> Option<WVal> {
+    if fuel == 0 {
+        return None;
+    }
+    if !skip_weval {
+        if let Some(mut v0) = weval(ctx, &st.tab, st, wenv_c, e, 1000) {
+            if let WVal::Num(ref r) = v0 {
+                if r.v.is_empty() {
+                    v0 = WVal::Int(r.c.clone());
+                }
+            }
+            return if wval_ok(&v0, st.nvars, st.tab.arr.len()) { Some(v0) } else { None };
+        }
+    }
+    let items = e.as_list()?;
+    let tag = items.first()?.as_atom()?;
+    match tag {
+        "bin" => {
+            if items.len() != 4 {
+                return None;
+            }
+            let op = items[1].as_atom()?;
+            let xv = nameval(ctx, st, wenv_c, &items[2], fuel - 1, false)?;
+            let yv = nameval(ctx, st, wenv_c, &items[3], fuel - 1, false)?;
+            let mut tmp_env = HashMap::new();
+            tmp_env.insert("__x".to_string(), xv.clone());
+            tmp_env.insert("__y".to_string(), yv.clone());
+            let syn = SExpr::List(vec![
+                SExpr::Atom("bin".to_string()),
+                SExpr::Atom(op.to_string()),
+                SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("__x".to_string())]),
+                SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("__y".to_string())]),
+            ]);
+            if let Some(rv) = weval(ctx, &st.tab, st, &tmp_env, &syn, 4) {
+                return if wval_ok(&rv, st.nvars, st.tab.arr.len()) { Some(rv) } else { None };
+            }
+            if op == "|" {
+                if let (WVal::Num(a_r), WVal::Int(k)) = (&xv, &yv) {
+                    if !k.is_negative()
+                        && st.facts.plain(a_r)
+                        && st.facts.plain(&r_sub(&r_const_u64(M64_U64), a_r))
+                    {
+                        let b_r = r_const(k.clone());
+                        if let Some(hit) = w_known_or(st, a_r, &b_r) {
+                            return Some(WVal::Num(hit));
+                        }
+                        let nv = st.fresh_var_u64();
+                        st.or_cache.insert((a_r.clone(), b_r.clone()), nv.clone());
+                        st.facts.push(r_sub(&nv, a_r));
+                        st.facts.push(r_sub(&nv, &b_r));
+                        st.facts.push(r_sub(&r_add(a_r, &b_r), &nv));
+                        return Some(WVal::Num(nv));
+                    }
+                }
+            }
+            None
+        }
+        "ifx" => {
+            if items.len() != 4 {
+                return None;
+            }
+            match weval(ctx, &st.tab, st, wenv_c, &items[1], 1000)? {
+                WVal::Bool(true) => nameval(ctx, st, wenv_c, &items[2], fuel - 1, true),
+                WVal::Bool(false) => nameval(ctx, st, wenv_c, &items[3], fuel - 1, true),
+                _ => None,
+            }
+        }
+        "let" => {
+            if items.len() != 4 {
+                return None;
+            }
+            let nm = items[1].as_atom()?;
+            let nv0 = st.nvars;
+            let xv = nameval(ctx, st, wenv_c, &items[2], fuel - 1, false)?;
+            let mut ne = wenv_c.clone();
+            ne.insert(nm.to_string(), xv);
+            nameval(ctx, st, &ne, &items[3], fuel - 1, st.nvars == nv0)
+        }
+        "call" => {
+            if items.len() < 2 {
+                return None;
+            }
+            let fn_nm = items[1].as_atom()?;
+            if fn_nm == "len" || is_wown(fn_nm) {
+                return None;
+            }
+            let def = ctx.defs.get(fn_nm)?;
+            let nv0 = st.nvars;
+            let mut vs = Vec::with_capacity(items.len() - 2);
+            for ae in &items[2..] {
+                vs.push(nameval(ctx, st, wenv_c, ae, fuel - 1, false)?);
+            }
+            if vs.len() != def.params.len() {
+                return None;
+            }
+            let Some(ks) = flat_keys(&st.tab, &vs) else {
+                let sub: HashMap<String, WVal> = def.params.iter().cloned().zip(vs).collect();
+                return nameval(ctx, st, &sub, &def.body, fuel - 1, st.nvars == nv0);
+            };
+            if let Some(ids0) = st.known_held.find(&st.facts, fn_nm, &ks, same_keys).cloned() {
+                if ids0.iter().all(|&i| i < st.tab.arr.len()) {
+                    return Some(WVal::List(
+                        ids0.into_iter().map(|i| WVal::Word(vec![(i, 1)])).collect(),
+                    ));
+                }
+                return None;
+            }
+            if let Some(&h0) = st.known_use.find(&st.facts, fn_nm, &ks, same_keys) {
+                return if h0 < st.nvars { Some(WVal::Use(h0)) } else { None };
+            }
+            if can_name(&def.body) {
+                let sub: HashMap<String, WVal> = def.params.iter().cloned().zip(vs).collect();
+                if let Some(rv) = nameval(ctx, st, &sub, &def.body, fuel - 1, st.nvars == nv0) {
+                    return Some(rv);
+                }
+            }
+            if ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())) {
+                let h_new = st.nvars;
+                st.nvars += 1;
+                st.known_use.add(fn_nm, ks, h_new);
+                return Some(WVal::Use(h_new));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+pub fn sym_know(st: &mut SymState, stream: &mut ProofStream<'_>, limit: usize) -> Result<(), String> {
+    for _ in 0..limit {
+        match stream.peek() {
+            Some(ProofItem::Know(g)) => {
+                let g = g.clone();
+                stream.pos += 1;
+                if g.max_var() > st.nvars {
+                    return Err("`k` row speaks of an unknown variable not in use".to_string());
+                }
+                entail(&st.facts, &g, stream)?;
+                st.facts.push(g);
+            }
+            Some(ProofItem::Tag(t, _)) if t == "next" => {
+                stream.pos += 1;
+                break;
+            }
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+pub fn rec_matches(
+    facts: &FactList,
+    arr: &[WordNode],
+    fields: &[RecField],
+    ids: &[usize],
+    fvs: &[(String, WVal)],
+) -> bool {
+    if fields.len() != fvs.len() {
+        return false;
+    }
+    let mut pos = 0usize;
+    for (rf, (x, v)) in fields.iter().zip(fvs.iter()) {
+        if rf.name() != x {
+            return false;
+        }
+        match rf {
+            RecField::Words(_, n) => {
+                let WVal::List(ws) = v else { return false };
+                if ws.len() != *n || pos + n > ids.len() {
+                    return false;
+                }
+                for (k_w, wv) in ws.iter().enumerate() {
+                    let WVal::Word(ps) = wv else { return false };
+                    if ps.len() != 1 || ps[0] != (ids[pos + k_w], 1) {
+                        return false;
+                    }
+                }
+                pos += n;
+            }
+            RecField::Bytes(_, n) => {
+                let WVal::WBytes(bs) = v else { return false };
+                if (n % 4) != 0 || pos + n / 4 > ids.len() || bs.as_slice() != &ids[pos..pos + n / 4] {
+                    return false;
+                }
+                pos += n / 4;
+            }
+            RecField::U64(_, _) => {
+                let WVal::Num(vr) = v else { return false };
+                if pos + 2 > ids.len() {
+                    return false;
+                }
+                let (Some(WordNode::Atom(r1)), Some(WordNode::Atom(r2))) =
+                    (arr.get(ids[pos]), arr.get(ids[pos + 1]))
+                else {
+                    return false;
+                };
+                let wmax = r_const_u64(W32_U64 - 1);
+                if !(facts.plain(r1)
+                    && facts.plain(&r_sub(&wmax, r1))
+                    && facts.plain(r2)
+                    && facts.plain(&r_sub(&wmax, r2))
+                    && r_same_row(facts, vr, &r_add(r1, &r_scale(&Int::from(W32_U64), r2))))
+                {
+                    return false;
+                }
+                pos += 2;
+            }
+        }
+    }
+    pos == ids.len()
+}
+
+fn parse_rec_part(x: &str, e: &SExpr) -> Option<RecField> {
+    let items = e.as_list()?;
+    if items.len() != 4 || items[0].as_atom() != Some("ifx") {
+        return None;
+    }
+    // Else must be `(index (list (num 0)) (num 1))`
+    let want_else = SExpr::List(vec![
+        SExpr::Atom("index".to_string()),
+        SExpr::List(vec![
+            SExpr::Atom("list".to_string()),
+            SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom("0".to_string())]),
+        ]),
+        SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom("1".to_string())]),
+    ]);
+    if items[3] != want_else {
+        return None;
+    }
+    let cond = items[1].as_list()?;
+    if cond.len() != 4 || cond[0].as_atom() != Some("bin") {
+        return None;
+    }
+    let op = cond[1].as_atom()?;
+    let rhs = cond[3].as_list()?;
+    if rhs.len() != 2 || rhs[0].as_atom() != Some("num") {
+        return None;
+    }
+    let k = parse_int(rhs[1].as_atom()?).ok()?;
+    let name_x = SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom(x.to_string())]);
+    if op == "==" {
+        let lhs = cond[2].as_list()?;
+        if lhs.len() == 3 && lhs[0].as_atom() == Some("call") && lhs[1].as_atom() == Some("len") {
+            let fl = lhs[2].as_list()?;
+            if fl.len() == 3 && fl[0].as_atom() == Some("field") && fl[1] == name_x {
+                let fn1 = fl[2].as_atom()?.to_string();
+                let ku = k.to_usize()?;
+                let field_e = SExpr::List(vec![
+                    SExpr::Atom("field".to_string()),
+                    name_x.clone(),
+                    SExpr::Atom(fn1.clone()),
+                ]);
+                if items[2] == field_e {
+                    return Some(RecField::Words(fn1, ku));
+                }
+                let words_field = SExpr::List(vec![
+                    SExpr::Atom("call".to_string()),
+                    SExpr::Atom("words".to_string()),
+                    field_e,
+                ]);
+                if items[2] == words_field && (ku % 4) == 0 {
+                    return Some(RecField::Bytes(fn1, ku));
+                }
+            }
+        }
+    }
+    if op == "<" {
+        let fl = cond[2].as_list()?;
+        if fl.len() == 3 && fl[0].as_atom() == Some("field") && fl[1] == name_x {
+            let fn1 = fl[2].as_atom()?.to_string();
+            let ctr = SExpr::List(vec![
+                SExpr::Atom("call".to_string()),
+                SExpr::Atom("counter".to_string()),
+                SExpr::List(vec![
+                    SExpr::Atom("field".to_string()),
+                    name_x,
+                    SExpr::Atom(fn1.clone()),
+                ]),
+            ]);
+            let want_thn = SExpr::List(vec![
+                SExpr::Atom("list".to_string()),
+                SExpr::List(vec![
+                    SExpr::Atom("call".to_string()),
+                    SExpr::Atom("lo".to_string()),
+                    ctr.clone(),
+                ]),
+                SExpr::List(vec![
+                    SExpr::Atom("call".to_string()),
+                    SExpr::Atom("hi".to_string()),
+                    ctr,
+                ]),
+            ]);
+            if items[2] == want_thn && k.is_positive() && k <= pow2(64) {
+                return Some(RecField::U64(fn1, k));
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_rec_body(x: &str, e: &SExpr) -> Option<Vec<RecField>> {
+    if let Some(items) = e.as_list() {
+        if items.len() == 4 && items[0].as_atom() == Some("bin") && items[1].as_atom() == Some("++") {
+            let mut out = vec![parse_rec_part(x, &items[2])?];
+            out.extend(parse_rec_body(x, &items[3])?);
+            return Some(out);
+        }
+    }
+    Some(vec![parse_rec_part(x, e)?])
+}
+
+pub fn returns_record(names: &[&str], e: &SExpr) -> bool {
+    let Some(items) = e.as_list() else { return false };
+    match items.first().and_then(|x| x.as_atom()) {
+        Some("let") => items.len() == 4 && returns_record(names, &items[3]),
+        Some("ifx") => items.len() == 4 && returns_record(names, &items[2]) && returns_record(names, &items[3]),
+        Some("record") => {
+            let got: Vec<&str> = items[1..]
+                .iter()
+                .filter_map(|p| p.as_list()?.first()?.as_atom())
+                .collect();
+            got.len() == items.len() - 1 && got.as_slice() == names
+        }
+        _ => false,
+    }
+}
+
+pub fn rec_bound_facts(base: usize, fields: &[RecField]) -> Vec<Row> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    let w32 = Int::from(W32_U64);
+    for rf in fields {
+        if let RecField::U64(_, bound) = rf {
+            out.push(r_sub(
+                &r_const(bound - Int::one()),
+                &r_add(&r_var(base + off), &r_scale(&w32, &r_var(base + off + 1))),
+            ));
+        }
+        off += rf.nwords();
+    }
+    out
+}
+
+pub fn register_val_arg(
+    ctx: &FnCtx<'_>,
+    wenv_v: &HashMap<String, WVal>,
+    fuel: usize,
+    st_v: &mut SymState,
+    e: &SExpr,
+) -> Option<FlatKey> {
+    if let Some(v) = weval(ctx, &st_v.tab, st_v, wenv_v, e, 1000) {
+        if let Some(k) = flat_key(&st_v.tab, &v) {
+            if key_ok(&k, st_v.nvars, st_v.tab.arr.len()) {
+                return Some(k);
+            }
+        }
+    }
+    if fuel > 0 {
+        let items = e.as_list()?;
+        if items.len() >= 2 && items[0].as_atom() == Some("call") {
+            let fn_nm = items[1].as_atom()?;
+            if fn_nm != "len" && !is_wown(fn_nm) {
+                let def = ctx.defs.get(fn_nm)?;
+                let mut ks = Vec::with_capacity(items.len() - 2);
+                for ae in &items[2..] {
+                    ks.push(register_val_arg(ctx, wenv_v, fuel - 1, st_v, ae)?);
+                }
+                if def.params.len() == ks.len() {
+                    if let Some(&h_hit) = st_v.known_use.find(&st_v.facts, fn_nm, &ks, same_keys) {
+                        return Some(FlatKey::Use(h_hit));
+                    }
+                    let h_new = st_v.nvars;
+                    st_v.nvars += 1;
+                    st_v.known_use.add(fn_nm, ks, h_new);
+                    return Some(FlatKey::Use(h_new));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn attach_val_arrays(ctx: &FnCtx<'_>, st_r: &mut SymState) {
+    if ctx.val_arrays_list.is_empty() {
+        return;
+    }
+    for (jf, (_, _, n_f)) in ctx.fixeds_list.iter().enumerate() {
+        for kw in 0..(n_f / 4) {
+            st_r.tab.intern(WordNode::Input(jf, kw));
+        }
+    }
+    let base_j = ctx.fixeds_list.len() + ctx.inouts_list.len() + ctx.regions_list.len();
+    let vs_map: HashMap<&str, (&str, &SExpr)> = ctx
+        .fn_decl
+        .valspecs
+        .iter()
+        .map(|(nm, idx_nm, ex)| (nm.as_str(), (idx_nm.as_str(), ex)))
+        .collect();
+    for (k_va, (xnm, _, l_idx, ch, el)) in ctx.val_arrays_list.iter().enumerate() {
+        let Some(&(idx_nm, expr)) = vs_map.get(xnm.as_str()) else { continue };
+        let j = base_j + k_va;
+        let nw = el / 4;
+        if nw == 0 || *ch == 0 {
+            continue;
+        }
+        let mut idxs = Vec::new();
+        let mut seen_i = HashSet::new();
+        for nd in &st_r.tab.arr {
+            if let WordNode::Input(nj, nk) = *nd {
+                if nj == j {
+                    let ii = nk / nw;
+                    if seen_i.insert(ii) {
+                        idxs.push(ii);
+                    }
+                }
+            }
+        }
+        for ii in idxs {
+            if !st_r
+                .facts
+                .plain(&r_sub(&r_var(*l_idx), &r_const_u64(((ii + 1) * ch) as u64)))
+            {
+                continue;
+            }
+            let mut ids = Vec::with_capacity(nw);
+            let mut ok_ids = true;
+            for kw in 0..nw {
+                match st_r.tab.find(&WordNode::Input(j, ii * nw + kw)) {
+                    Some(tid) => ids.push(tid),
+                    None => {
+                        ok_ids = false;
+                        break;
+                    }
+                }
+            }
+            if !ok_ids {
+                continue;
+            }
+            if let Some(items) = expr.as_list() {
+                if items.len() >= 2 && items[0].as_atom() == Some("call") {
+                    if let Some(fn_nm) = items[1].as_atom() {
+                        if fn_nm != "len" && !is_wown(fn_nm) {
+                            if let Some(def) = ctx.defs.get(fn_nm) {
+                                let mut we = w_env(ctx);
+                                we.insert(idx_nm.to_string(), WVal::Int(Int::from(ii)));
+                                let mut ks = Vec::new();
+                                let mut ok_k = true;
+                                for ae in &items[2..] {
+                                    match register_val_arg(ctx, &we, 4, st_r, ae) {
+                                        Some(ak) => ks.push(ak),
+                                        None => {
+                                            ok_k = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if ok_k && ks.len() == def.params.len() {
+                                    st_r.known_held.add(fn_nm, ks, ids);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn check_ensuresw(
+    ctx: &FnCtx<'_>,
+    st_r: &mut SymState,
+    run_nm: &str,
+    part: Option<(usize, usize)>,
+    val_e: &SExpr,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    sym_know(st_r, stream, 200)?;
+    attach_val_arrays(ctx, st_r);
+    let items = val_e.as_list().ok_or("`ensuresw` value must be `(call bytes_of ...)`")?;
+    if items.len() != 3 || items[0].as_atom() != Some("call") || items[1].as_atom() != Some("bytes_of") {
+        return Err("`ensuresw` value must be `(call bytes_of ...)`".to_string());
+    }
+    let Some((w_idx, &(_, _, out_n))) = ctx
+        .outs_list
+        .iter()
+        .enumerate()
+        .find(|(_, (onm, _, _))| onm == run_nm)
+    else {
+        return Err(format!("`ensuresw` names unknown output run `{run_nm}`"));
+    };
+    let (first, size) = part.unwrap_or((0, out_n));
+    let we = w_env(ctx);
+    let Some(WVal::List(lst)) = weval(ctx, &st_r.tab, st_r, &we, &items[2], 1000) else {
+        return Err("the specification's words are not followed on the terms the function made".to_string());
+    };
+    if (first % 4) != 0 || lst.len() * 4 != size || first + size > out_n {
+        return Err("a word of the run is not known to hold what the specification says".to_string());
+    }
+    for (k_w, wv) in lst.iter().enumerate() {
+        let WVal::Word(ps) = wv else {
+            return Err("a word of the run is not known to hold what the specification says".to_string());
+        };
+        let Some(tid) = w_id_of(&st_r.tab, ps) else {
+            return Err("a word of the run is not known to hold what the specification says".to_string());
+        };
+        if st_r.wrote_w.get(&(w_idx, first / 4 + k_w)) != Some(&tid) {
+            return Err("a word of the run is not known to hold what the specification says".to_string());
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Place / loop invariant helpers (`lanes`, `cells`, `wrote` range)
+// ---------------------------------------------------------------------------
+
+fn place_wenv(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<HashMap<String, WVal>, String> {
+    let mut we = w_env(ctx);
+    for (nm, rn) in &pl.names {
+        let r = st_p
+            .regs
+            .get(rn)
+            .ok_or_else(|| format!("at place {} register `{rn}` is out of range", pl.pc))?;
+        we.insert(nm.clone(), WVal::Num(r.clone()));
+    }
+    Ok(we)
+}
+
+pub fn lanes_shown(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<(), String> {
+    let we = place_wenv(ctx, pl, st_p)?;
+    for pln in &pl.lanes {
+        let mut call_items = vec![
+            SExpr::Atom("call".to_string()),
+            SExpr::Atom(pln.f_name.clone()),
+        ];
+        call_items.extend(pln.arg_exprs.iter().cloned());
+        let call_e = SExpr::List(call_items);
+        for i in 0..16usize {
+            let mut ne = we.clone();
+            ne.insert(pln.x_var.clone(), WVal::Int(Int::from(i)));
+            let Some(WVal::List(ws)) = weval(ctx, &st_p.tab, st_p, &ne, &call_e, 1000) else {
+                return Err(format!("at place {} vector lanes `{}` do not match lane {i}", pl.pc, pln.f_name));
+            };
+            if ws.len() != pln.vregs.len() {
+                return Err(format!("at place {} vector lanes `{}` do not match lane {i}", pl.pc, pln.f_name));
+            }
+            for (&vr, wv) in pln.vregs.iter().zip(ws.iter()) {
+                let WVal::Word(ps) = wv else {
+                    return Err(format!("at place {} lane {i} is not a word", pl.pc));
+                };
+                let tid = w_id_of(&st_p.tab, ps)
+                    .ok_or_else(|| format!("at place {} vector register v{vr} lane {i} does not match `{}`", pl.pc, pln.f_name))?;
+                let vec_v = st_p.vec.get(&vr)
+                    .ok_or_else(|| format!("at place {} vector register v{vr} lane {i} does not match `{}`", pl.pc, pln.f_name))?;
+                if vec_v.get(i) != Some(&tid) {
+                    return Err(format!("at place {} vector register v{vr} lane {i} does not match `{}`", pl.pc, pln.f_name));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn cells_shown(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<(), String> {
+    let we = place_wenv(ctx, pl, st_p)?;
+    let sp_diff = r_sub(&st_p.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
+    for cl in &pl.cells {
+        let c_row = r_add(&sp_diff, &r_const_i64(cl.offset));
+        let Some(held) = st_p.spill.get(&c_row) else {
+            return Err(format!("at place {} stack cell at +{} is not stored", pl.pc, cl.offset));
+        };
+        if held.len() != 16 {
+            return Err(format!("at place {} stack cell at +{} is not stored", pl.pc, cl.offset));
+        }
+        for i in 0..16usize {
+            let mut ne = we.clone();
+            ne.insert(cl.var.clone(), WVal::Int(Int::from(i)));
+            let Some(WVal::Word(ps)) = weval(ctx, &st_p.tab, st_p, &ne, &cl.expr, 1000) else {
+                return Err(format!("at place {} stack cell +{} lane {i} is not a word", pl.pc, cl.offset));
+            };
+            let tid = w_id_of(&st_p.tab, &ps)
+                .ok_or_else(|| format!("at place {} stack cell +{} lane {i} does not match", pl.pc, cl.offset))?;
+            if tid != held[i] {
+                return Err(format!("at place {} stack cell +{} lane {i} does not match", pl.pc, cl.offset));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn suppose_lanes_cells(ctx: &FnCtx<'_>, pl: &Place, st_p: &mut SymState) -> Result<(), String> {
+    let we = place_wenv(ctx, pl, st_p)?;
+    for pln in &pl.lanes {
+        if pln.f_name == "len" || is_wown(&pln.f_name) {
+            return Err("a place's lanes must name a specification definition".to_string());
+        }
+        let mut lane_keys = Vec::with_capacity(16);
+        for i in 0..16usize {
+            let mut ne = we.clone();
+            ne.insert(pln.x_var.clone(), WVal::Int(Int::from(i)));
+            let mut vs = Vec::with_capacity(pln.arg_exprs.len());
+            for ae in &pln.arg_exprs {
+                let v = weval(ctx, &st_p.tab, st_p, &ne, ae, 1000)
+                    .ok_or_else(|| format!("at place {} lane {i} arguments not followed", pl.pc))?;
+                vs.push(v);
+            }
+            let ks = flat_keys(&st_p.tab, &vs)
+                .ok_or_else(|| format!("at place {} lane {i} keys not followed", pl.pc))?;
+            if !ks.iter().all(|k| key_ok(k, st_p.nvars, st_p.tab.arr.len())) {
+                return Err(format!("at place {} lane {i} keys not followed", pl.pc));
+            }
+            lane_keys.push(ks);
+        }
+        let m = pln.vregs.len();
+        let base_u = st_p.nvars;
+        st_p.nvars += 16 * m;
+        let made: Vec<usize> = (0..(16 * m))
+            .map(|u| st_p.tab.w_atom(&r_var(base_u + u)))
+            .collect();
+        for (k_r, &vr) in pln.vregs.iter().enumerate() {
+            st_p.vec.insert(vr, (0..16).map(|i| made[m * i + k_r]).collect());
+        }
+        for i in 0..16usize {
+            let vals: Vec<usize> = (0..m).map(|k_r| made[m * i + k_r]).collect();
+            st_p.known_held.add(&pln.f_name, lane_keys[i].clone(), vals);
+        }
+    }
+    let sp_diff = r_sub(&st_p.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
+    for cl in &pl.cells {
+        let c_row = r_add(&sp_diff, &r_const_i64(cl.offset));
+        let mut ids = Vec::with_capacity(16);
+        for i in 0..16usize {
+            let mut ne = we.clone();
+            ne.insert(cl.var.clone(), WVal::Int(Int::from(i)));
+            let Some(WVal::Word(ps)) = weval(ctx, &st_p.tab, st_p, &ne, &cl.expr, 1000) else {
+                return Err(format!("at place {} general stack cell +{} lane {i} not followed", pl.pc, cl.offset));
+            };
+            let tid = w_id_of(&st_p.tab, &ps)
+                .filter(|&id| id < st_p.tab.arr.len())
+                .ok_or_else(|| format!("at place {} general stack cell +{} lane {i} not in table", pl.pc, cl.offset))?;
+            ids.push(tid);
+        }
+        st_p.spill.insert(c_row, ids);
+    }
+    Ok(())
+}
+
+pub fn each_of<'a>(ctx: &'a FnCtx<'a>, f_name: &str, nargs: usize) -> Option<(&'a [String], &'a str, &'a SExpr, usize)> {
+    let def = ctx.defs.get(f_name)?;
+    if def.params.len() != nargs {
+        return None;
+    }
+    let items = def.body.as_list()?;
+    if items.len() != 5 || items[0].as_atom() != Some("each") {
+        return None;
+    }
+    let lo_is_zero = items[3]
+        .as_list()
+        .map_or(false, |v| v.len() == 2 && v[0].as_atom() == Some("num") && v[1].as_atom() == Some("0"));
+    if !lo_is_zero {
+        return None;
+    }
+    let hi_list = items[4].as_list()?;
+    if hi_list.len() != 2 || hi_list[0].as_atom() != Some("num") {
+        return None;
+    }
+    let hi = parse_int(hi_list[1].as_atom()?).ok()?.to_usize()?;
+    let x_var = items[2].as_atom()?;
+    Some((&def.params, x_var, &items[1], hi))
+}
+
+fn wrote_at(wrote_list: &[(String, Row, Row)], run_nm: &str, place_row: &Row) -> Option<Row> {
+    for (w_nm, o_row, b_val) in wrote_list {
+        if w_nm == run_nm {
+            let d = r_sub(o_row, place_row);
+            if d.v.is_empty() && d.c.is_zero() {
+                return Some(b_val.clone());
+            }
+        }
+    }
+    None
+}
+
+pub fn range_shown(
+    ctx: &FnCtx<'_>,
+    pl: &Place,
+    penv: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let Some(pw) = &pl.wrote else { return Ok(()) };
+    let Some(&out_len) = ctx.out_len.get(&pw.run_name) else {
+        return Err(format!("place wrote names unknown out buffer `{}`", pw.run_name));
+    };
+    let lo_raw = eval_sexpr(ctx, &pw.lo_expr, penv, st, Some(stream))?;
+    let lo_val = as_num(ctx, lo_raw, penv, st, Some(stream))?;
+    let mut vs = Vec::with_capacity(pw.arg_exprs.len());
+    for ae in &pw.arg_exprs {
+        vs.push(eval_sexpr(ctx, ae, penv, st, Some(stream))?);
+    }
+    let Some((params, x_var, body, hi)) = each_of(ctx, &pw.f_name, vs.len()) else {
+        return Err(format!("place wrote `{}` is not an `(each ... 0 hi)` list definition", pw.f_name));
+    };
+    if out_len < hi {
+        return Err("place wrote exceeds output buffer length".to_string());
+    }
+    entail(&st.facts, &lo_val, stream)?;
+    let base = match &st.range {
+        Some(rg)
+            if rg.run_name == pw.run_name
+                && rg.f_name == pw.f_name
+                && rg.args == vs
+                && rg.from_start == pw.from_start =>
+        {
+            rg.lo_row.clone()
+        }
+        _ => r_const_u64(if pw.from_start { 0 } else { hi as u64 }),
+    };
+    let diff = if pw.from_start {
+        r_sub(&lo_val, &base)
+    } else {
+        r_sub(&base, &lo_val)
+    };
+    if !diff.v.is_empty() || diff.c.is_negative() || diff.c > Int::from(64) {
+        return Err("place wrote step is not a constant in 0..64".to_string());
+    }
+    let count = diff.c.to_usize().unwrap();
+    let start = if pw.from_start { base } else { lo_val };
+    for k_step in 0..count {
+        let here = r_add(&start, &r_const_u64(k_step as u64));
+        let Some(b_val) = wrote_at(&st.wrote, &pw.run_name, &here) else {
+            return Err(format!("place wrote: byte at offset +{k_step} not known written"));
+        };
+        let mut benv: HashMap<String, SpecVal> =
+            params.iter().cloned().zip(vs.iter().cloned()).collect();
+        benv.insert(x_var.to_string(), SpecVal::Row(here));
+        let ev_b = eval_sexpr(ctx, body, &benv, st, Some(stream))?;
+        let Some(ev_row) = ev_b.as_row() else {
+            return Err("place wrote: list element is not a number".to_string());
+        };
+        entail_eq(&st.facts, ev_row, &b_val, stream)?;
+    }
+    Ok(())
+}
+
+pub fn suppose_range(
+    ctx: &FnCtx<'_>,
+    pl: &Place,
+    penv: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let Some(pw) = &pl.wrote else { return Ok(()) };
+    if !ctx.out_len.contains_key(&pw.run_name) {
+        return Err(format!("place wrote names unknown out buffer `{}`", pw.run_name));
+    }
+    let lo_raw = eval_sexpr(ctx, &pw.lo_expr, penv, st, Some(stream))?;
+    let lo_val = as_num(ctx, lo_raw, penv, st, Some(stream))?;
+    let mut vs = Vec::with_capacity(pw.arg_exprs.len());
+    for ae in &pw.arg_exprs {
+        vs.push(eval_sexpr(ctx, ae, penv, st, Some(stream))?);
+    }
+    st.range = Some(RangeState {
+        run_name: pw.run_name.clone(),
+        lo_row: lo_val,
+        f_name: pw.f_name.clone(),
+        args: vs,
+        from_start: pw.from_start,
+    });
+    Ok(())
+}

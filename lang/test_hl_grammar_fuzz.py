@@ -37,12 +37,11 @@ import ode_audit
 import ode_tool
 import ode_unified
 
-VERIFY2 = ROOT / "proof-core" / "verify2.py"
 N_SEEDS = int(os.environ.get("ODE_GRAMMAR_FUZZ_SEEDS", "10"))
 
 
 def _dual_verify(src_text, entry_fn, target, tag):
-    """Compile, prove (`odeverify`), and independently verify (`verify2.py`)."""
+    """Compile, prove (`odeverify`), and independently verify (`ode-verify2`)."""
     with tempfile.TemporaryDirectory(prefix=f"ode_gf_{tag}_{target}_") as td:
         src_p = Path(td) / "prog.ode"
         obj_p = Path(td) / "out.o"
@@ -64,7 +63,6 @@ def _dual_verify(src_text, entry_fn, target, tag):
             str(obj_p),
             str(pf_p),
             verifier="verify2",
-            verify2_script=str(VERIFY2),
         )
         if v2["verdict"] != "shown":
             raise AssertionError(f"[{tag}/{target}] verify2 disagreed: {v2}\n{src_text}")

@@ -1,7 +1,7 @@
 #!/usr/bin/env pypy3
 """Verify the ordinary content-addressed `std/` library (`std/vec.ode`, `std/bytes.ode`, `std/int.ode`)
 across x86-64 and AArch64 using `use <alias> = "<52-char-b3>"` + `--store std`, dual verification
-(`odeverify` + `verify2.py` for scalar targets), and standalone `ode_audit.audit_inlines`.
+(`odeverify` + `ode-verify2` for scalar targets), and standalone `ode_audit.audit_inlines`.
 """
 import os
 import sys
@@ -18,7 +18,6 @@ import ode_audit
 import ode_unified
 import prove
 import statement
-import verify2
 
 HAVE_VERIFIER = os.path.isfile(prove.EXE)
 STORES = (HERE,)
@@ -53,7 +52,7 @@ def _pack_and_verify(src, fn_name, target, check_v2=False):
             with open(pf_p, "w", encoding="utf-8") as f:
                 f.write(raw_pf)
             tab = os.path.join(ROOT, "core", "x86.tab") if target == "x86_64" else os.path.join(ROOT, "arm64", "arm64.tab")
-            verify2.verify_files(tab, st_p, pf_p)
+            ode_audit.verify2_files(tab, st_p, pf_p)
         return res
 
 

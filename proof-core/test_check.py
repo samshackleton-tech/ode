@@ -1,6 +1,6 @@
 #!/usr/bin/env pypy3
 """Test the non-generalizing `check` verifier primitive across Core.lean, Reader.lean,
-ProveMain.lean, Advice.lean, prove.py, and verify2.py on both x86-64 and AArch64.
+ProveMain.lean, Advice.lean, prove.py, and ode-verify2 on both x86-64 and AArch64.
 """
 import os
 import subprocess
@@ -20,7 +20,6 @@ sys.path[:0] = [
 import ode_audit
 import prove
 import statement
-import verify2
 
 ODEVERIFY = os.path.join(HERE, ".lake", "build", "bin", "odeverify")
 ODEPROVE = os.path.join(HERE, ".lake", "build", "bin", "odeprove")
@@ -130,12 +129,12 @@ fn f_loop(n: number)
                 r = subprocess.run([ODEVERIFY, _table(target), st_p, pf_p], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, f"{target} odeverify failed: {r.stdout} {r.stderr}")
                 self.assertEqual(r.stdout.strip(), "shown")
-                # Verify with independent verify2.py
-                n_v2 = verify2.verify_files(_table(target), st_p, pf_p)
+                # Verify with independent Rust ode-verify2
+                n_v2 = ode_audit.verify2_files(_table(target), st_p, pf_p)
                 self.assertEqual(n_v2, 1)
 
     def test_02_failing_check_refused_by_both_verifiers_and_located(self):
-        """A violated `check` precondition must be refused by prove.py, odeverify, and verify2.py
+        """A violated `check` precondition must be refused by prove.py, odeverify, and ode-verify2
         even when the downstream instructions are sound, and `--locate` must report `at +PC`."""
         src = """\
 def add1(n) {
@@ -173,8 +172,8 @@ fn f_add1(n: number)
                     f.write(f"for {sym}\ncheck 0\nname a {arg_reg}\nfact (bin <= (name a) (num 50))\n")
                 r = subprocess.run([ODEVERIFY, _table(target), st_p, pf_p], capture_output=True, text=True)
                 self.assertNotEqual(r.returncode, 0, f"{target} odeverify MUST refuse violated check")
-                with self.assertRaises(verify2.Refuse):
-                    verify2.verify_files(_table(target), st_p, pf_p)
+                with self.assertRaises(ode_audit.Verify2Refuse):
+                    ode_audit.verify2_files(_table(target), st_p, pf_p)
                 # Locate must report `at +0`.
                 loc = subprocess.run([ODEPROVE, "--locate", _table(target), st_p, pf_p], capture_output=True, text=True)
                 self.assertNotEqual(loc.returncode, 0)

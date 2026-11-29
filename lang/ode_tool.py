@@ -1140,7 +1140,7 @@ def main(argv=None):
     p_aud.add_argument("--contract", default=None, help="optional external .ocl/.spec file (must match embedded .ode.ocl if present)")
     p_aud.add_argument("--glossary", default=None, help="optional local glossary JSON for --show-contract rendering")
     p_aud.add_argument("--show-contract", action="store_true", help="print the verified canonical contract")
-    p_aud.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="odeverify", help="proof verifier(s) to run: odeverify (Lean 4), verify2 (standalone Python), or both")
+    p_aud.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="odeverify", help="proof verifier(s) to run: odeverify (Lean 4), verify2 (standalone Rust ode-verify2), or both")
     p_aud.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
     p_st = sub.add_parser("spec-test", help="evaluate a definition in a .ocl/.spec contract on concrete JSON inputs")

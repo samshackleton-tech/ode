@@ -6,7 +6,7 @@ Across 19 cold-room runs (372 cells, 136 failures), **87.2% of still-open failur
 
 High-Level Ode replaces arbitrary unstructured assembly with a **single, small, structured Wirth-style language** that:
 1. **Keeps performance transparent and controllable:** every statement lowers 1-to-1 in exact written order to known instructions from `core/x86.tab` and `arm64/arm64.tab`. There is no instruction reordering, no hidden loop rewriting, and no best-effort optimizer.
-2. **Leaves Bob's reliance set unchanged:** the High-Level Ode compiler is relied on for nothing. It emits ordinary ELF64 `.o` machine code and a `.proof` file; Bob verifies only the compiled bytes against the `.ocl` contract using `odeverify` (Lean 4) or `verify2.py`.
+2. **Leaves Bob's reliance set unchanged:** the High-Level Ode compiler is relied on for nothing. It emits ordinary ELF64 `.o` machine code and a `.proof` file; Bob verifies only the compiled bytes against the `.ocl` contract using `odeverify` (Lean 4) or `ode-verify2` (Rust).
 3. **Supports both exact and wrapping 64-bit arithmetic explicitly:** `+`, `-`, `*` oblige the verifier to prove no overflow or underflow (catching index and length bugs immediately); `+%`, `-%`, `*%` perform hardware modular wraparound mod $2^{64}$ (for hash mixers, modular differences, and speculative arms of `select`).
 
 ---
@@ -181,13 +181,13 @@ for x86_64 needs avx {
 
 ---
 
-## 6. Verifier Architecture in `Core.lean` and `verify2.py`
+## 6. Verifier Architecture in `Core.lean` and `ode-verify2`
 
-All 11 top-level soundness theorems in `proof-core/test_sound.py` hold from standard axioms with zero omitted proofs and zero heartbeat overrides. Both `proof-core/Core.lean` (Lean 4) and `proof-core/verify2.py` (independent pure-Python second verifier sharing zero code with Lean or `kcheck/`) verify the exact same `.statement` and `.proof` files across x86-64 and AArch64:
+All 11 top-level soundness theorems in `proof-core/test_sound.py` hold from standard axioms with zero omitted proofs and zero heartbeat overrides. Both `proof-core/Core.lean` (Lean 4) and `proof-core/verify2-rs` (independent Rust second verifier sharing zero code with Lean or `kcheck/`) verify the exact same `.statement` and `.proof` files across x86-64 and AArch64:
 
-1. **Buffer bounds and alignment** (`Contract.lean`, `Core.lean`, `verify2.py`): `base + n <= 2^64`, `requires aligned(buf, A)` (`A` in `8..16384`) simplifying aligned bitmasks in O(1), and `requires disjoint(a, b[, ...][, L])` (`L` in `64, 128`) preventing false sharing across both inherited buffers and aligned arena sub-slices.
+1. **Buffer bounds and alignment** (`Contract.lean`, `Core.lean`, `verify2-rs`): `base + n <= 2^64`, `requires aligned(buf, A)` (`A` in `8..16384`) simplifying aligned bitmasks in O(1), and `requires disjoint(a, b[, ...][, L])` (`L` in `64, 128`) preventing false sharing across both inherited buffers and aligned arena sub-slices.
 2. **Uniform word-backed memory (`Row <-> Tab` bridge):** `Known.termVal` links scalar `.u32`/`.u64` loads and stores (`symLoadWordScalar`, `symStore4`, `symStore8`, `wroteW`, `frameW`) losslessly with 128-bit and 512-bit SIMD word terms (`WordTab`), while keeping pure write-only `out` buffers unreadable before write.
 3. **Exact and modular arithmetic + stack bounds:** `+%`/`-%` wraparound, linear `stack C + D * param` and logarithmic `stack C + D * bits(param)` bounds, indexed `[base + idx]` loads/stores, non-generalizing call-site `check` assertions, and acyclic `join` places.
-4. **Full SIMD and crypto coverage in `verify2.py`:** `WordTab`, 128-bit and 512-bit SIMD lanes, hardware SHA-256 ops (`sha256msg1/2`, `sha256su1`, `sha256rnds2`, `sha256h/h2`), aligned 64-byte stack spills, lane pointer tables, `ensuresw`, and vector loop `lane`/`cell` invariants (independently verifying production BLAKE3-Servil AVX-512/SSE4.1/AArch64/16-lane `p16`, ChaCha20, and SHA-256 kernels).
+4. **Full SIMD and crypto coverage in `ode-verify2`:** `WordTab`, 128-bit and 512-bit SIMD lanes, hardware SHA-256 ops (`sha256msg1/2`, `sha256su1`, `sha256rnds2`, `sha256h/h2`), aligned 64-byte stack spills, lane pointer tables, `ensuresw`, and vector loop `lane`/`cell` invariants (independently verifying production BLAKE3-Servil AVX-512/SSE4.1/AArch64/16-lane `p16`, ChaCha20, and SHA-256 kernels).
 
 *(Future work for LZ77/Brotli decompression adds byte-level back-reference reads from written output regions `out[dst] := out[dst - dist]` and variable-length output contracts `ensures out[0..ret] = ...`.)*

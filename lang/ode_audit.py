@@ -314,11 +314,35 @@ def _find_odeverify(verify_bin=None):
     )
 
 
+class Verify2Refuse(Exception):
+    """Raised by `verify2_files` when the standalone Rust `ode-verify2` verifier refuses a proof."""
+
+
 def _find_verify2(verify2_script=None):
-    cand = verify2_script or os.path.join(ROOT, "proof-core", "verify2.py")
+    cand = verify2_script or os.path.join(
+        ROOT, "proof-core", "verify2-rs", "target", "release", "ode-verify2"
+    )
     if os.path.isfile(cand):
-        return cand
-    raise FileNotFoundError(f"independent Python verifier not found at `{cand}`")
+        if cand.endswith(".py"):
+            return [sys.executable, cand]
+        if os.access(cand, os.X_OK):
+            return [cand]
+    raise FileNotFoundError(
+        f"independent Rust verifier binary not found at `{cand}`; "
+        f"build it with `cd proof-core/verify2-rs && cargo build --release`"
+    )
+
+
+def verify2_files(table_path, statement_path, proof_path, verify2_script=None):
+    """Run the standalone Rust `ode-verify2` verifier on `(table, statement, proof)` files.
+    Returns the number of verified functions on `shown`, or raises `Verify2Refuse` on refusal."""
+    cmd = _find_verify2(verify2_script) + [str(table_path), str(statement_path), str(proof_path)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    out = (proc.stdout + proc.stderr).strip()
+    if proc.returncode != 0 or not out.startswith("shown"):
+        raise Verify2Refuse(out)
+    m = re.search(r"shown \((\d+)\s+function", out)
+    return int(m.group(1)) if m else 1
 
 
 def format_proof_bundle(order, helper_spec_text, raw_proof_text):
@@ -590,8 +614,8 @@ def audit_binary(
 
     `verifier` chooses which proof verifier(s) check the binary:
       - `"odeverify"` (default): Lean 4 verifier (`proof-core/.lake/build/bin/odeverify`).
-      - `"verify2"`: standalone pure-Python second verifier (`proof-core/verify2.py`, no Lean needed).
-      - `"both"`: runs both `odeverify` and `verify2.py` on the exact same statement and proof,
+      - `"verify2"`: standalone Rust second verifier (`proof-core/verify2-rs`, no Lean needed).
+      - `"both"`: runs both `odeverify` and `ode-verify2` on the exact same statement and proof,
         returning `"shown"` only if both verifiers independently agree on `"shown"`.
     """
     errors = []
@@ -933,18 +957,18 @@ def audit_binary(
 
     # 9. Invoke the selected verifier(s) on ALL functions in topological order!
     run_lean = verifier in ("odeverify", "both")
-    run_py = verifier in ("verify2", "both")
+    run_v2 = verifier in ("verify2", "both")
     lean_bin = None
-    py_script = None
+    v2_cmd = None
     if run_lean:
         try:
             lean_bin = _find_odeverify(verify_bin)
         except FileNotFoundError as exc:
             errors.append(str(exc))
             return res
-    if run_py:
+    if run_v2:
         try:
-            py_script = _find_verify2(verify2_script)
+            v2_cmd = _find_verify2(verify2_script)
         except FileNotFoundError as exc:
             errors.append(str(exc))
             return res
@@ -976,8 +1000,8 @@ def audit_binary(
         cmds = []
         if run_lean:
             cmds.append(("odeverify", [lean_bin, table_path, stmt_path, verify_proof_path]))
-        if run_py:
-            cmds.append(("verify2", [sys.executable, py_script, table_path, stmt_path, verify_proof_path]))
+        if run_v2:
+            cmds.append(("verify2", v2_cmd + [table_path, stmt_path, verify_proof_path]))
         verifiers_out = {}
         for vname, cmd in cmds:
             proc = subprocess.run(cmd, capture_output=True, text=True, check=False)

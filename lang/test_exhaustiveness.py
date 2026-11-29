@@ -29,7 +29,6 @@ import ode_unified
 import prove
 import run_suite
 
-VERIFY2 = ROOT / "proof-core" / "verify2.py"
 ACTIVE_BENCHMARK_TASKS = (
     "blake3_compress1",
     "blake3_compress_4way",
@@ -200,7 +199,7 @@ fn entry_{ty}(flag: u64, a: {ty}, b: {ty}) -> {ty}
 
 class TestBenchmarkReferences(unittest.TestCase):
     """Gate every active benchmark task reference solution under DEFAULT prover budgets
-    in BOTH `odeverify` and `verify2.py` on BOTH `x86_64` and `arm64`, confirming the
+    in BOTH `odeverify` and `ode-verify2` on BOTH `x86_64` and `arm64`, confirming the
     verified contract digest matches the task JSON."""
 
     def _check_task_ref(self, task_name):
@@ -231,7 +230,6 @@ class TestBenchmarkReferences(unittest.TestCase):
                     obj_p,
                     pf_p,
                     verifier="verify2",
-                    verify2_script=str(VERIFY2),
                 )
                 self.assertEqual(r2["verdict"], "shown", f"{task_name}/{arch}: verify2 disagreed: {r2}")
 

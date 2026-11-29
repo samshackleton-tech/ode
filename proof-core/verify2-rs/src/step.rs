@@ -1,0 +1,1453 @@
+//! Symbolic instruction-effect evaluation (scalar, memory, 128-bit & 512-bit SIMD, spills, lane blocks).
+
+use std::collections::HashMap;
+
+use num_traits::{One, Signed, ToPrimitive, Zero};
+
+use crate::arith::{
+    mask_span, parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_has_high, r_high,
+    r_scale, r_scale_i64, r_signed, r_sub, r_var, r_var_idx, r_word, rem_floor_pos, Int, Row,
+    M32_U64, M64_U64, W32_U64,
+};
+use crate::expr::{
+    entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at, sym_low,
+    sym_quot, w_known_or,
+};
+use crate::parser::ProofStream;
+use crate::state::{FlagRel, FnCtx, SymState};
+use crate::table::{
+    is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
+};
+use crate::word::WordNode;
+
+#[derive(Clone, Debug)]
+pub enum TableVal {
+    Row(Row),
+    Flag(FlagRel),
+    Unknown,
+}
+
+impl TableVal {
+    pub fn into_row(self, what: &str) -> Result<Row, String> {
+        match self {
+            TableVal::Row(r) => Ok(r),
+            other => Err(format!("{what} expected scalar row, got {other:?}")),
+        }
+    }
+}
+
+pub fn is_aligned(ctx: &FnCtx<'_>, row: &Row, al: &Int) -> bool {
+    if !al.is_positive() || !rem_floor_pos(&row.c, al).is_zero() {
+        return false;
+    }
+    for &(vi, ref ci) in &row.v {
+        if rem_floor_pos(ci, al).is_zero() {
+            continue;
+        }
+        let ok = ctx
+            .align_vars
+            .get(&vi)
+            .map_or(false, |als| als.iter().any(|a0| a0.is_positive() && rem_floor_pos(a0, al).is_zero()));
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn find_in_runs(addr: &Row, runs: &[(String, usize, usize)]) -> Option<(usize, Row, usize)> {
+    for (idx_r, (_, r_idx, cnt)) in runs.iter().enumerate() {
+        if addr.coeff_is_one(*r_idx) {
+            return Some((idx_r, r_sub(addr, &r_var(*r_idx)), *cnt));
+        }
+    }
+    None
+}
+
+pub fn val_of_term(st: &mut SymState, tid: usize) -> Row {
+    if let Some(WordNode::Atom(r)) = st.tab.arr.get(tid).cloned() {
+        if is_word32_row(st, &r) {
+            return r;
+        }
+    }
+    if let Some(&v) = st.term_val_to_var.get(&tid) {
+        return r_var(v);
+    }
+    let v = st.nvars;
+    st.nvars += 1;
+    st.word32_vars.insert(v);
+    st.term_val_to_var.insert(tid, v);
+    st.var_to_term.insert(v, tid);
+    r_var(v)
+}
+
+pub fn sym_touch(ctx: &FnCtx<'_>, st: &mut SymState, w: usize) {
+    if !st.intact.contains(&w) {
+        return;
+    }
+    let (ref nm, b, n) = ctx.outs_list[w];
+    if ctx.inouts_list.iter().any(|x| x.0 == *nm && x.1 == b && x.2 == n) && (n % 4) == 0 {
+        if let Some(j) = run_at(b, &ctx.word_runs) {
+            for k in 0..(n / 4) {
+                let id = st.tab.intern(WordNode::Input(j, k));
+                st.wrote_w.insert((w, k), id);
+            }
+            st.intact.remove(&w);
+        }
+    }
+}
+
+pub fn remember_store(st: &mut SymState, w: usize, word_j: usize, ids: &[usize]) {
+    st.intact.remove(&w);
+    st.spill.clear();
+    st.range = None;
+    for (i, &tid) in ids.iter().enumerate() {
+        st.wrote_w.insert((w, word_j + i), tid);
+    }
+}
+
+pub fn sym_load_words(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    addr: &Row,
+    width: usize,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<usize>, String> {
+    // 1. Fixed read-only word runs
+    if let Some((j, off, cnt)) = find_in_runs(addr, &ctx.fixeds_list) {
+        if !off.v.is_empty() {
+            return Err("word load at non-constant fixed buffer offset".to_string());
+        }
+        let Some(c) = off.c.to_usize() else {
+            return Err("word load outside fixed buffer or misaligned".to_string());
+        };
+        if (c % 4) == 0 && c + 4 * width <= cnt {
+            return Ok((0..width).map(|i| st.tab.intern(WordNode::Input(j, c / 4 + i))).collect());
+        }
+        return Err("word load outside fixed buffer or misaligned".to_string());
+    }
+    // 2. Out / in-out word runs (pure write-only `out` is refused!)
+    if let Some((w, off, n)) = find_in_runs(addr, &ctx.outs_list) {
+        if !off.v.is_empty() {
+            return Err("word load at non-constant output buffer offset".to_string());
+        }
+        let Some(c) = off.c.to_usize() else {
+            return Err("word load outside in-out buffer or misaligned".to_string());
+        };
+        let r_idx = ctx.outs_list[w].1;
+        let mut combined = ctx.fixeds_list.clone();
+        combined.extend_from_slice(&ctx.inouts_list);
+        let Some(j) = run_at(r_idx, &combined) else {
+            return Err("a read of a run given only to write".to_string());
+        };
+        let n_in = combined[j].2;
+        if !((c % 4) == 0 && c + 4 * width <= n && c + 4 * width <= n_in) {
+            return Err("word load outside in-out buffer or misaligned".to_string());
+        }
+        if st.intact.contains(&w) {
+            return Ok((0..width).map(|i| st.tab.intern(WordNode::Input(j, c / 4 + i))).collect());
+        }
+        let mut ids = Vec::with_capacity(width);
+        for i in 0..width {
+            let Some(&tid) = st.wrote_w.get(&(w, c / 4 + i)) else {
+                return Err("a part not written yet is read after a partial store".to_string());
+            };
+            ids.push(tid);
+        }
+        return Ok(ids);
+    }
+    // 3. Stack frame (8-byte `stack_mem`, `known_load` spilled cells, or 4-byte `frame_w`)
+    let fo = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
+    if fo.v.is_empty() {
+        if let Some(sp_c) = ctx.cur_sp_off(st) {
+            let o = fo.c.to_i64().ok_or("word load outside stack frame")?;
+            if sp_c <= o && o + (4 * width as i64) <= 0 {
+                if (width % 2) == 0 {
+                    let mut rows = Vec::with_capacity(width);
+                    let mut ok_rows = true;
+                    for p in 0..(width / 2) {
+                        match st.stack_mem.get(&(o + 8 * p as i64)) {
+                            Some((cell_r, _)) if is_word32_row(st, &r_word(cell_r)) => {
+                                rows.push(cell_r.clone());
+                                rows.push(r_high(cell_r));
+                            }
+                            _ => {
+                                ok_rows = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok_rows {
+                        return Ok(rows
+                            .iter()
+                            .map(|r| st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, r))
+                            .collect());
+                    }
+                    let mut nodes = Vec::with_capacity(width);
+                    let mut ok_nodes = true;
+                    for p in 0..(width / 2) {
+                        let Some((cell_r, _)) = st.stack_mem.get(&(o + 8 * p as i64)) else {
+                            ok_nodes = false;
+                            break;
+                        };
+                        let Some(vi) = r_var_idx(cell_r) else {
+                            ok_nodes = false;
+                            break;
+                        };
+                        let Some(&(fj, c0)) = st.known_load_of.get(&vi) else {
+                            ok_nodes = false;
+                            break;
+                        };
+                        if (c0 % 4) != 0 {
+                            ok_nodes = false;
+                            break;
+                        }
+                        nodes.push(WordNode::Input(fj, c0 / 4));
+                        nodes.push(WordNode::Input(fj, c0 / 4 + 1));
+                    }
+                    if ok_nodes {
+                        return Ok(nodes.into_iter().map(|nd| st.tab.intern(nd)).collect());
+                    }
+                }
+                if (0..width).all(|k| st.frame_w.contains_key(&(o + 4 * k as i64))) {
+                    return Ok((0..width).map(|k| st.frame_w[&(o + 4 * k as i64)]).collect());
+                }
+                return Err("stack frame word load where words are not known".to_string());
+            }
+            return Err("word load outside stack frame".to_string());
+        }
+    }
+    // 4. Read-only value arrays
+    for (k_va, &(_, r_idx, l_idx, ch, el)) in ctx.val_arrays_list.iter().enumerate() {
+        let d = r_sub(addr, &r_var(r_idx));
+        if d.v.is_empty() && !d.c.is_negative() {
+            if let Some(c) = d.c.to_usize() {
+                if (c % 4) == 0 {
+                    let ei = c / el;
+                    if ch > 0 && el > 0 && (el % 4) == 0 && c + 4 * width <= el * (ei + 1) {
+                        entail(
+                            &st.facts,
+                            &r_sub(&r_var(l_idx), &r_const_u64(((ei + 1) * ch) as u64)),
+                            stream,
+                        )?;
+                        let j = ctx.fixeds_list.len() + ctx.inouts_list.len() + ctx.regions_list.len() + k_va;
+                        return Ok((0..width)
+                            .map(|m| st.tab.intern(WordNode::Input(j, c / 4 + m)))
+                            .collect());
+                    }
+                    return Err("word load outside value-array entry".to_string());
+                }
+            }
+        }
+    }
+    Err("word load address does not fall in any readable word buffer or stack frame".to_string())
+}
+
+pub fn sym_load_word_scalar(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    addr: &Row,
+    size: usize,
+    stream: &mut ProofStream<'_>,
+) -> Result<Row, String> {
+    if size == 4 {
+        let ids = sym_load_words(ctx, st, addr, 1, stream)?;
+        return Ok(val_of_term(st, ids[0]));
+    }
+    if size == 8 {
+        let ids = sym_load_words(ctx, st, addr, 2, stream)?;
+        let r0 = val_of_term(st, ids[0]);
+        let r1 = val_of_term(st, ids[1]);
+        return Ok(r_add(&r0, &r_scale(&Int::from(W32_U64), &r1)));
+    }
+    Err("word-backed scalar load must be 4 or 8 bytes".to_string())
+}
+
+pub fn sym_store_words(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    addr: &Row,
+    ids: &[usize],
+    width: usize,
+) -> Result<(), String> {
+    if ids.len() != width {
+        return Err("vector store width does not match known lanes".to_string());
+    }
+    if let Some((w, off, cnt)) = find_in_runs(addr, &ctx.outs_list) {
+        if !off.v.is_empty() {
+            return Err("word store at non-constant output buffer offset".to_string());
+        }
+        let Some(c) = off.c.to_usize() else {
+            return Err("word store outside output buffer or misaligned".to_string());
+        };
+        if !((c % 4) == 0 && c + 4 * width <= cnt) {
+            return Err("word store outside output buffer or misaligned".to_string());
+        }
+        let onm = &ctx.outs_list[w].0;
+        if st.wrote.iter().any(|(wn, _, _)| wn == onm) {
+            return Err("words written to a run that single bytes were written to".to_string());
+        }
+        remember_store(st, w, c / 4, ids);
+        return Ok(());
+    }
+    let fo = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
+    if fo.v.is_empty() {
+        if let Some(sp_c) = ctx.cur_sp_off(st) {
+            if let Some(o) = fo.c.to_i64() {
+                let w_bytes = (4 * width) as i64;
+                if -ctx.fn_decl.stack <= o && sp_c <= o && o + w_bytes <= 0 {
+                    st.spill.clear();
+                    st.range = None;
+                    st.stack_mem.retain(|&c, _| c + 8 <= o || o + w_bytes <= c);
+                    st.frame_w.retain(|&c, _| c + 4 <= o || o + w_bytes <= c);
+                    for (k, &tid) in ids.iter().enumerate() {
+                        st.frame_w.insert(o + 4 * k as i64, tid);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Err("word store address does not fall in an output buffer or active stack frame".to_string())
+}
+
+pub fn sym_store4(ctx: &FnCtx<'_>, st: &mut SymState, addr: &Row, val: &Row) -> Result<(), String> {
+    if let Some((w, _, _)) = find_in_runs(addr, &ctx.outs_list) {
+        sym_touch(ctx, st, w);
+    }
+    let lo = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, val);
+    sym_store_words(ctx, st, addr, &[lo], 1)
+}
+
+pub fn sym_store8_out(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    w: usize,
+    cnt: usize,
+    off: &Row,
+    val: &Row,
+) -> Result<(), String> {
+    if !off.v.is_empty() {
+        return Err("8-byte output store at non-constant offset".to_string());
+    }
+    let Some(c) = off.c.to_usize() else {
+        return Err("8-byte store outside output buffer, misaligned, or mixed with byte stores".to_string());
+    };
+    let onm = &ctx.outs_list[w].0;
+    if !((c % 4) == 0 && c + 8 <= cnt) || st.wrote.iter().any(|(wn, _, _)| wn == onm) {
+        return Err("8-byte store outside output buffer, misaligned, or mixed with byte stores".to_string());
+    }
+    sym_touch(ctx, st, w);
+    let (lo, hi) = if r_has_high(val) && is_word32_row(st, &r_word(val)) {
+        let lo = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, val);
+        let hi = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &r_high(val));
+        (lo, hi)
+    } else {
+        let (q, _) = quot_rem(val, &Int::from(W32_U64), st, true, false);
+        let lo = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, val);
+        let hi = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &q);
+        (lo, hi)
+    };
+    remember_store(st, w, c / 4, &[lo, hi]);
+    Ok(())
+}
+
+fn sym_halves(
+    st: &mut SymState,
+    x: &Row,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<usize>, String> {
+    let rh = r_high(x);
+    let zero = r_const_i64(0);
+    if rh.c.is_zero() && rh.v.is_empty() && !x.v.is_empty() {
+        let (q, rem) = quot_rem(x, &Int::from(W32_U64), st, true, false);
+        let id0 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &rem);
+        let id1 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &q);
+        let id2 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &zero);
+        let id3 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &zero);
+        return Ok(vec![id0, id1, id2, id3]);
+    }
+    let wx = r_word(x);
+    if !is_word32_row(st, &wx) {
+        entail(&st.facts, &wx, stream)?;
+        entail(&st.facts, &r_sub(&r_const_u64(W32_U64 - 1), &wx), stream)?;
+    }
+    let id0 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, x);
+    let id1 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &rh);
+    let id2 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &zero);
+    let id3 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &zero);
+    Ok(vec![id0, id1, id2, id3])
+}
+
+pub fn vec_of(bind: &HashMap<String, BindVal>, nm: &str) -> Option<usize> {
+    if nm == "xmm0" {
+        return Some(0);
+    }
+    if is_vec_placeholder(nm) {
+        if let Some(BindVal::Vec(r)) = bind.get(nm) {
+            if *r < 32 {
+                return Some(*r);
+            }
+        }
+    }
+    None
+}
+
+pub fn vec_of_512(bind: &HashMap<String, BindVal>, nm: &str) -> Option<usize> {
+    if let Some(vph) = wide_to_vec(nm) {
+        return vec_of(bind, vph);
+    }
+    if nm == "M" {
+        if let Some(BindVal::Vec(m)) = bind.get("M") {
+            if *m > 0 && *m < 8 {
+                return Some(32 + *m);
+            }
+        }
+    }
+    None
+}
+
+pub fn sym_number(bind: &HashMap<String, BindVal>, ex: &EffExpr) -> Option<u64> {
+    match ex {
+        EffExpr::Number(n) => Some(*n),
+        EffExpr::Name(nm) if is_num_placeholder(nm) => match bind.get(nm)? {
+            BindVal::Num(s) => {
+                let v = parse_int(s).ok()?;
+                let m = rem_floor_pos(&v, &pow2(64));
+                m.to_u64()
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn reg_name_from_bind(bind: &HashMap<String, BindVal>, nm: &str) -> String {
+    match bind.get(nm) {
+        Some(BindVal::Reg(r)) => r.clone(),
+        _ => nm.strip_prefix('.').unwrap_or(nm).to_string(),
+    }
+}
+
+pub fn sym_reg_val(
+    ctx: &FnCtx<'_>,
+    bind: &HashMap<String, BindVal>,
+    st: &SymState,
+    ex: &EffExpr,
+) -> Result<Option<(Row, bool)>, String> {
+    match ex {
+        EffExpr::Name(nm) if !is_num_placeholder(nm) => {
+            let r = reg_name_from_bind(bind, nm);
+            Ok(st.regs.get(&r).map(|row| (row.clone(), st.marks[&r])))
+        }
+        EffExpr::Call(f, args) if f == "on16" && args.len() == 1 => {
+            if let EffExpr::Name(nm) = &args[0] {
+                let r = reg_name_from_bind(bind, nm);
+                if let Some(x) = st.regs.get(&r) {
+                    let d = r_sub(x, &ctx.entry_regs[ctx.sp_reg]);
+                    if ctx.is_arm && d.v.is_empty() && rem_floor_pos(&d.c, &Int::from(16)).is_zero() {
+                        return Ok(Some((x.clone(), st.marks[&r])));
+                    }
+                    return Err("stack pointer is not shown to be 16-byte aligned for on16".to_string());
+                }
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+pub fn sym_word_addr(
+    ctx: &FnCtx<'_>,
+    bind: &HashMap<String, BindVal>,
+    st: &SymState,
+    args: &[EffExpr],
+) -> Result<Row, String> {
+    if args.len() == 2 {
+        let Some((rv, rmk)) = sym_reg_val(ctx, bind, st, &args[0])? else {
+            return Err("word address needs a base register and displacement".to_string());
+        };
+        let Some(k) = sym_number(bind, &args[1]) else {
+            return Err("word address needs a base register and displacement".to_string());
+        };
+        if rmk {
+            return Err("word memory address depends on values kept out of the trace".to_string());
+        }
+        return Ok(r_add(&r_signed(&rv), &r_signed(&r_const_u64(k))));
+    }
+    if args.len() == 3 {
+        let Some((rv, rmk)) = sym_reg_val(ctx, bind, st, &args[0])? else {
+            return Err("indexed word address needs base, displacement, and index/offset".to_string());
+        };
+        let Some(k) = sym_number(bind, &args[1]) else {
+            return Err("indexed word address needs base, displacement, and index/offset".to_string());
+        };
+        if rmk {
+            return Err("word memory address depends on values kept out of the trace".to_string());
+        }
+        let base_disp = r_add(&r_signed(&rv), &r_signed(&r_const_u64(k)));
+        if let EffExpr::Number(n) = args[2] {
+            return Ok(r_add(&base_disp, &r_const_u64(n)));
+        }
+        let Some((iv, imk)) = sym_reg_val(ctx, bind, st, &args[2])? else {
+            return Err("indexed word address needs base, displacement, and index".to_string());
+        };
+        if imk {
+            return Err("word memory address depends on values kept out of the trace".to_string());
+        }
+        return Ok(r_add(&base_disp, &r_signed(&iv)));
+    }
+    Err("word address needs 2 or 3 operands".to_string())
+}
+
+pub fn frame_span_goals(ctx: &FnCtx<'_>, st: &SymState, a: &Row, size: i64) -> [Row; 3] {
+    let o = r_sub(a, &ctx.entry_regs[ctx.sp_reg]);
+    [
+        r_sub(a, &st.regs[ctx.sp_reg]),
+        r_add(&o, &r_const_i64(ctx.fn_decl.stack)),
+        r_sub(&r_const_i64(-size), &o),
+    ]
+}
+
+pub fn aligned64(a: &Row) -> bool {
+    let s = Int::from(64);
+    rem_floor_pos(&a.c, &s).is_zero() && a.v.iter().all(|(_, c)| rem_floor_pos(c, &s).is_zero())
+}
+
+fn cells_apart(o1: &Row, o2: &Row) -> bool {
+    o1.v == o2.v && (&o1.c + Int::from(64) <= o2.c || &o2.c + Int::from(64) <= o1.c)
+}
+
+fn sym_spill_load(
+    ctx: &FnCtx<'_>,
+    bind: &HashMap<String, BindVal>,
+    st: &SymState,
+    args: &[EffExpr],
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<usize>, String> {
+    let a = sym_word_addr(ctx, bind, st, args)?;
+    let fo = r_sub(&a, &ctx.entry_regs[ctx.sp_reg]);
+    let Some(saved) = st.spill.get(&fo) else {
+        return Err("aligned 512-bit load does not match a saved stack vector".to_string());
+    };
+    if !aligned64(&a) {
+        return Err("aligned 512-bit load address is not 64-byte aligned".to_string());
+    }
+    for g in frame_span_goals(ctx, st, &a, 64) {
+        entail(&st.facts, &g, stream)?;
+    }
+    Ok(saved.clone())
+}
+
+pub fn sym_spill_store(
+    ctx: &FnCtx<'_>,
+    bind: &HashMap<String, BindVal>,
+    st: &mut SymState,
+    args: &[EffExpr],
+    lanes: Vec<usize>,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let a = sym_word_addr(ctx, bind, st, args)?;
+    if !aligned64(&a) {
+        return Err("aligned 512-bit store address is not 64-byte aligned".to_string());
+    }
+    let fo = r_sub(&a, &ctx.entry_regs[ctx.sp_reg]);
+    for g in frame_span_goals(ctx, st, &a, 64) {
+        entail(&st.facts, &g, stream)?;
+    }
+    let mut stack_keys: Vec<i64> = st.stack_mem.keys().copied().collect();
+    stack_keys.sort_unstable();
+    for so in stack_keys {
+        entail(&st.facts, &r_sub(&r_const_i64(so - 64), &fo), stream)?;
+    }
+    st.range = None;
+    st.frame_w.clear();
+    st.spill.retain(|k, _| cells_apart(k, &fo));
+    st.spill.insert(fo, lanes);
+    Ok(())
+}
+
+fn find_lane(ctx: &FnCtx<'_>, addr: &Row, st: &SymState) -> Option<(usize, usize, usize, usize)> {
+    for (&(fj, p), &v) in &st.known_load {
+        if let Some(&(_, _, _, l_idx)) = ctx.tables_by_j.get(&fj) {
+            if addr.coeff_is_one(v) {
+                return Some((v, fj, p, l_idx));
+            }
+        }
+    }
+    None
+}
+
+fn sym_load_block(
+    st: &mut SymState,
+    v: usize,
+    j: usize,
+    p: usize,
+    l_idx: usize,
+    addr: &Row,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<usize>, String> {
+    if (p % 8) != 0 {
+        return Err("block load through address not aligned in lane table".to_string());
+    }
+    let off = r_sub(addr, &r_var(v));
+    entail(&st.facts, &off, stream)?;
+    entail(
+        &st.facts,
+        &r_sub(&r_sub(&r_scale_i64(64, &r_var(l_idx)), &r_const_i64(64)), &off),
+        stream,
+    )?;
+    let base_v = st.nvars;
+    st.nvars += 16;
+    let vs: Vec<usize> = (base_v..base_v + 16).collect();
+    let ids: Vec<usize> = vs.iter().map(|&vi| st.tab.w_atom(&r_var(vi))).collect();
+    st.known_block.insert(0, (j, p, off, vs));
+    Ok(ids)
+}
+
+fn sym_mem512(
+    ctx: &FnCtx<'_>,
+    bind: &HashMap<String, BindVal>,
+    st: &mut SymState,
+    op: &str,
+    args: &[EffExpr],
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<usize>, String> {
+    if op == "mem512" {
+        let a = sym_word_addr(ctx, bind, st, args)?;
+        if let Some((v, fj, p, l_idx)) = find_lane(ctx, &a, st) {
+            return sym_load_block(st, v, fj, p, l_idx, &a, stream);
+        }
+        let fo = r_sub(&a, &ctx.entry_regs[ctx.sp_reg]);
+        if let Some(saved) = st.spill.get(&fo).cloned() {
+            for g in frame_span_goals(ctx, st, &a, 64) {
+                entail(&st.facts, &g, stream)?;
+            }
+            return Ok(saved);
+        }
+        return sym_load_words(ctx, st, &a, 16, stream);
+    }
+    if op == "mem512a" {
+        return sym_spill_load(ctx, bind, st, args, stream);
+    }
+    Err(format!("512-bit memory op `{op}` not handled"))
+}
+
+pub fn sym_vec4(bind: &HashMap<String, BindVal>, st: &SymState, ex: &EffExpr) -> Option<Vec<usize>> {
+    if let EffExpr::Name(nm) = ex {
+        let r = vec_of(bind, nm)?;
+        let v = st.vec.get(&r)?;
+        if v.len() >= 4 {
+            return Some(v[..4].to_vec());
+        }
+    }
+    None
+}
+
+pub fn sym_vec16(bind: &HashMap<String, BindVal>, st: &SymState, ex: &EffExpr) -> Option<Vec<usize>> {
+    if let EffExpr::Name(nm) = ex {
+        let r = vec_of_512(bind, nm)?;
+        let v = st.vec.get(&r)?;
+        if v.len() == 16 {
+            return Some(v.clone());
+        }
+    }
+    None
+}
+
+// Lane permutations matching `core/table.py:MOVES`.
+fn move_pick4(a: &[usize], b: &[usize], imm: u64) -> Vec<usize> {
+    vec![
+        a[(imm & 3) as usize],
+        a[((imm >> 2) & 3) as usize],
+        b[((imm >> 4) & 3) as usize],
+        b[((imm >> 6) & 3) as usize],
+    ]
+}
+
+fn move_blend4(a: &[usize], b: &[usize], imm: u64) -> Vec<usize> {
+    (0..4).map(|k| if ((imm >> k) & 1) != 0 { b[k] } else { a[k] }).collect()
+}
+
+fn move_in_quarters(a: &[usize], b: &[usize], picks: &[usize]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(16);
+    for q in [0usize, 4, 8, 12] {
+        for &p in picks {
+            let v = if p < 4 { a[q + p] } else { b[q + (p - 4)] };
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn move_quarters(a: &[usize], b: &[usize], imm: u64) -> Vec<usize> {
+    let mut out = Vec::with_capacity(16);
+    let q0 = (imm % 4) as usize;
+    let q1 = ((imm / 4) % 4) as usize;
+    let q2 = ((imm / 16) % 4) as usize;
+    let q3 = ((imm / 64) % 4) as usize;
+    out.extend_from_slice(&a[4 * q0..4 * q0 + 4]);
+    out.extend_from_slice(&a[4 * q1..4 * q1 + 4]);
+    out.extend_from_slice(&b[4 * q2..4 * q2 + 4]);
+    out.extend_from_slice(&b[4 * q3..4 * q3 + 4]);
+    out
+}
+
+pub fn eval_vec128(
+    ctx: &FnCtx<'_>,
+    ex: &EffExpr,
+    bind: &HashMap<String, BindVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<usize>, String> {
+    if let EffExpr::Name(_) = ex {
+        return sym_vec4(bind, st, ex).ok_or_else(|| "128-bit vector register has unknown words".to_string());
+    }
+    let EffExpr::Call(f, args) = ex else {
+        return Err(format!("128-bit vector expression `{ex:?}` not handled"));
+    };
+    match f.as_str() {
+        "mem128" => {
+            let a = sym_word_addr(ctx, bind, st, args)?;
+            sym_load_words(ctx, st, &a, 4, stream)
+        }
+        "mem128a" => {
+            let a = sym_word_addr(ctx, bind, st, args)?;
+            if !is_aligned(ctx, &a, &Int::from(16)) {
+                return Err("the aligned 16-byte load's address is not known to be 16-byte aligned".to_string());
+            }
+            sym_load_words(ctx, st, &a, 4, stream)
+        }
+        "words" => {
+            if args.len() != 4 {
+                return Err("`words` expects four constants".to_string());
+            }
+            let mut out = Vec::with_capacity(4);
+            for a in args {
+                let k = sym_number(bind, a).ok_or("`words` operand is not a constant")?;
+                out.push(st.tab.w_atom(&r_const_u64(k)));
+            }
+            Ok(out)
+        }
+        "lanes_of64" => {
+            if args.len() != 1 {
+                return Err("`lanes_of64` expects one register".to_string());
+            }
+            let Some((rv, _)) = sym_reg_val(ctx, bind, st, &args[0])? else {
+                return Err("`lanes_of64` operand is not a general register".to_string());
+            };
+            sym_halves(st, &rv, stream)
+        }
+        "lanes" => {
+            if args.len() != 4 {
+                return Err("`lanes` expects four lane selections".to_string());
+            }
+            let mut out = Vec::with_capacity(4);
+            for a in args {
+                let EffExpr::Lane(nm, idx) = a else {
+                    return Err("invalid lane selector".to_string());
+                };
+                if *idx >= 4 {
+                    return Err("invalid lane selector".to_string());
+                }
+                let vr = vec_of(bind, nm).ok_or("lane of unknown vector register")?;
+                let v = st.vec.get(&vr).ok_or("lane of unknown vector register")?;
+                let &tid = v.get(*idx).ok_or("lane of unknown vector register")?;
+                out.push(tid);
+            }
+            Ok(out)
+        }
+        "each32" => {
+            if args.len() != 3 {
+                return Err("malformed `each32`".to_string());
+            }
+            let EffExpr::Name(op) = &args[0] else {
+                return Err("malformed `each32`".to_string());
+            };
+            let x = sym_vec4(bind, st, &args[1]).ok_or("`each32` source vector has unknown words")?;
+            if let Some(y) = sym_vec4(bind, st, &args[2]) {
+                return match op.as_str() {
+                    "add32" => Ok(x.iter().zip(y.iter()).map(|(&a, &b)| st.tab.w_add(a, b)).collect()),
+                    "xor32" => Ok(x.iter().zip(y.iter()).map(|(&a, &b)| st.tab.w_xor(a, b)).collect()),
+                    "and32" => Ok(x.iter().zip(y.iter()).map(|(&a, &b)| st.tab.w_and(a, b)).collect()),
+                    "or32" => {
+                        if x == y {
+                            return Ok(x);
+                        }
+                        let pairs: Vec<(usize, usize)> = x.into_iter().zip(y).collect();
+                        let turns = st
+                            .tab
+                            .or_turns(&pairs)
+                            .ok_or("vector `or32` is not a word rotation")?;
+                        Ok(turns.into_iter().map(|(a, n)| st.tab.w_rotr(a, n)).collect())
+                    }
+                    _ => Err(format!("128-bit `each32` op `{op}` not handled")),
+                };
+            }
+            let n = sym_number(bind, &args[2]).ok_or("`each32` second operand has unknown words")?;
+            match op.as_str() {
+                "ror32" => Ok(x.into_iter().map(|a| st.tab.w_rotr(a, (n % 32) as u32)).collect()),
+                "shl32" => Ok(x.into_iter().map(|a| st.tab.w_shl(a, n as u32)).collect()),
+                "shr32" => Ok(x.into_iter().map(|a| st.tab.w_shr(a, n as u32)).collect()),
+                _ => Err(format!("128-bit immediate `each32` op `{op}` not handled")),
+            }
+        }
+        "shuffle_bytes" if args.len() == 2 => {
+            let x = sym_vec4(bind, st, &args[0]).ok_or("`shuffle_bytes` vector has unknown words")?;
+            let y = sym_vec4(bind, st, &args[1]).ok_or("`shuffle_bytes` vector has unknown words")?;
+            let ks = st.tab.const_words(&y).ok_or("`shuffle_bytes` is not an 8-bit or 16-bit word rotation")?;
+            let turn = crate::word::WordTab::shuffle_turn(&ks)
+                .ok_or("`shuffle_bytes` is not an 8-bit or 16-bit word rotation")?;
+            Ok(x.into_iter().map(|a| st.tab.w_rotr(a, turn)).collect())
+        }
+        "sha256msg1" | "sha256msg2" if args.len() == 2 => {
+            let x = sym_vec4(bind, st, &args[0]).ok_or_else(|| format!("`{f}` vector has unknown words"))?;
+            let y = sym_vec4(bind, st, &args[1]).ok_or_else(|| format!("`{f}` vector has unknown words"))?;
+            let arr = if f == "sha256msg1" {
+                st.tab.w_sha256_msg1(&x, &y)
+            } else {
+                st.tab.w_sha256_msg2(&x, &y)
+            };
+            Ok(arr.to_vec())
+        }
+        "sha256su1" | "sha256rnds2" | "sha256h" | "sha256h2" if args.len() == 3 => {
+            let x = sym_vec4(bind, st, &args[0]).ok_or_else(|| format!("`{f}` vector has unknown words"))?;
+            let y = sym_vec4(bind, st, &args[1]).ok_or_else(|| format!("`{f}` vector has unknown words"))?;
+            let z = sym_vec4(bind, st, &args[2]).ok_or_else(|| format!("`{f}` vector has unknown words"))?;
+            let arr = match f.as_str() {
+                "sha256su1" => st.tab.w_sha256_su1(&x, &y, &z),
+                "sha256rnds2" => st.tab.w_sha256_rnds2(&x, &y, &z),
+                "sha256h" => st.tab.w_sha256_h(&x, &y, &z),
+                _ => st.tab.w_sha256_h2(&x, &y, &z),
+            };
+            Ok(arr.to_vec())
+        }
+        "pick4" | "blend4" | "blend_halves" if args.len() == 3 => {
+            let x = sym_vec4(bind, st, &args[0]).ok_or_else(|| format!("`{f}` needs two known vectors and an immediate"))?;
+            let y = sym_vec4(bind, st, &args[1]).ok_or_else(|| format!("`{f}` needs two known vectors and an immediate"))?;
+            let imm = sym_number(bind, &args[2]).ok_or_else(|| format!("`{f}` needs two known vectors and an immediate"))?;
+            match f.as_str() {
+                "pick4" => Ok(move_pick4(&x, &y, imm)),
+                "blend4" => Ok(move_blend4(&x, &y, imm)),
+                _ => {
+                    let mut out = Vec::with_capacity(4);
+                    for k in 0..4u32 {
+                        let sel = (imm >> (2 * k)) & 3;
+                        if sel == 0 {
+                            out.push(x[k as usize]);
+                        } else if sel == 3 {
+                            out.push(y[k as usize]);
+                        } else {
+                            return Err("`blend_halves` splits a 32-bit word".to_string());
+                        }
+                    }
+                    Ok(out)
+                }
+            }
+        }
+        _ => Err(format!("128-bit vector op `{f}` not handled")),
+    }
+}
+
+fn each512_op(st: &mut SymState, op: &str, x: &[usize], y: &[usize]) -> Result<Vec<usize>, String> {
+    match op {
+        "add32" => Ok(x.iter().zip(y.iter()).map(|(&a, &b)| st.tab.w_add(a, b)).collect()),
+        "xor32" => Ok(x.iter().zip(y.iter()).map(|(&a, &b)| st.tab.w_xor(a, b)).collect()),
+        "and32" => Ok(x.iter().zip(y.iter()).map(|(&a, &b)| st.tab.w_and(a, b)).collect()),
+        "ult32" => Ok(x.iter().zip(y.iter()).map(|(&a, &b)| st.tab.w_ult(a, b)).collect()),
+        _ => Err(format!("512-bit `each32` op `{op}` not handled")),
+    }
+}
+
+pub fn eval_vec512(
+    ctx: &FnCtx<'_>,
+    ex: &EffExpr,
+    bind: &HashMap<String, BindVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<usize>, String> {
+    if let EffExpr::Name(_) = ex {
+        return sym_vec16(bind, st, ex).ok_or_else(|| "512-bit register has unknown lanes".to_string());
+    }
+    let EffExpr::Call(f, args) = ex else {
+        return Err(format!("512-bit expression `{ex:?}` not handled"));
+    };
+    match f.as_str() {
+        "zeros16" if args.is_empty() => {
+            let z = st.tab.w_atom(&r_const_i64(0));
+            Ok(vec![z; 16])
+        }
+        "spread16" if args.len() == 1 => {
+            let EffExpr::Call(inner_f, inner_args) = &args[0] else {
+                return Err("malformed `spread16`".to_string());
+            };
+            if inner_f != "lane32" || inner_args.len() != 1 {
+                return Err("malformed `spread16`".to_string());
+            }
+            let src = &inner_args[0];
+            if let EffExpr::Call(sf, sargs) = src {
+                if sf == "mem32" {
+                    let a = sym_word_addr(ctx, bind, st, sargs)?;
+                    let ids = sym_load_words(ctx, st, &a, 1, stream)?;
+                    return Ok(vec![ids[0]; 16]);
+                }
+                if sf == "low32" && sargs.len() == 1 {
+                    let (tv, _) = eval_table_expr(ctx, &sargs[0], bind, st, stream)?;
+                    let val = tv.into_row("spread16")?;
+                    let w = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &val);
+                    return Ok(vec![w; 16]);
+                }
+            }
+            let (tv, _) = eval_table_expr(ctx, src, bind, st, stream)?;
+            let val = tv.into_row("spread16")?;
+            let w = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &val);
+            Ok(vec![w; 16])
+        }
+        "mem512" | "mem512a" => sym_mem512(ctx, bind, st, f, args, stream),
+        "each32" if args.len() == 3 => {
+            let EffExpr::Name(op) = &args[0] else {
+                return Err("malformed 512-bit `each32`".to_string());
+            };
+            let x = sym_vec16(bind, st, &args[1]).ok_or("512-bit `each32` source has unknown lanes")?;
+            if op == "ror32" {
+                let n = sym_number(bind, &args[2]).ok_or("512-bit `ror32` needs an immediate")?;
+                return Ok(x.into_iter().map(|a| st.tab.w_rotr(a, (n % 32) as u32)).collect());
+            }
+            if let EffExpr::Call(bf, bargs) = &args[2] {
+                if bf == "words16" && bargs.len() == 1 {
+                    if let EffExpr::Name(nm) = &bargs[0] {
+                        if let Some(BindVal::Num(raw)) = bind.get(nm) {
+                            let raw_k = raw.split('#').next().unwrap_or(raw);
+                            let n512 = parse_int(raw_k)?;
+                            if op != "add32" {
+                                return Err(format!("512-bit constant op `{op}` not handled"));
+                            }
+                            let mask32 = Int::from(M32_U64);
+                            let mut out = Vec::with_capacity(16);
+                            for (i, &a) in x.iter().enumerate() {
+                                let k = ((&n512 >> (32 * i)) & &mask32).to_u64().unwrap();
+                                out.push(st.tab.w_add_const(a, k));
+                            }
+                            return Ok(out);
+                        }
+                    }
+                }
+                let y = sym_mem512(ctx, bind, st, bf, bargs, stream)?;
+                return each512_op(st, op, &x, &y);
+            }
+            let y = sym_vec16(bind, st, &args[2]).ok_or("512-bit `each32` second operand has unknown lanes")?;
+            each512_op(st, op, &x, &y)
+        }
+        "choose16" if args.len() == 3 => {
+            let EffExpr::Call(ef, eargs) = &args[1] else {
+                return Err("malformed `choose16`".to_string());
+            };
+            if ef != "each32" || eargs.len() != 3 {
+                return Err("malformed `choose16`".to_string());
+            }
+            let EffExpr::Name(op_nm) = &eargs[0] else {
+                return Err("malformed `choose16`".to_string());
+            };
+            let m_vec = sym_vec16(bind, st, &args[0]).ok_or("`choose16` operand has unknown lanes")?;
+            let a_vec = sym_vec16(bind, st, &eargs[1]).ok_or("`choose16` operand has unknown lanes")?;
+            let b_vec = sym_vec16(bind, st, &eargs[2]).ok_or("`choose16` operand has unknown lanes")?;
+            let c_vec = sym_vec16(bind, st, &args[2]).ok_or("`choose16` operand has unknown lanes")?;
+            let new_vec = each512_op(st, op_nm, &a_vec, &b_vec)?;
+            Ok((0..16).map(|i| st.tab.w_sel(m_vec[i], new_vec[i], c_vec[i])).collect())
+        }
+        "in_quarters" if args.len() == 6 => {
+            let x = sym_vec16(bind, st, &args[0]).ok_or("invalid `in_quarters`")?;
+            let y = sym_vec16(bind, st, &args[1]).ok_or("invalid `in_quarters`")?;
+            let mut picks = Vec::with_capacity(4);
+            for a in &args[2..] {
+                let EffExpr::Number(p) = *a else { return Err("invalid `in_quarters`".to_string()); };
+                if p >= 8 {
+                    return Err("invalid `in_quarters`".to_string());
+                }
+                picks.push(p as usize);
+            }
+            Ok(move_in_quarters(&x, &y, &picks))
+        }
+        "quarters" if args.len() == 3 => {
+            let x = sym_vec16(bind, st, &args[0]).ok_or("invalid `quarters`")?;
+            let y = sym_vec16(bind, st, &args[1]).ok_or("invalid `quarters`")?;
+            let imm = sym_number(bind, &args[2]).ok_or("invalid `quarters`")?;
+            Ok(move_quarters(&x, &y, imm))
+        }
+        _ => Err(format!("512-bit op `{f}` not handled")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scalar table-expression evaluator
+// ---------------------------------------------------------------------------
+
+fn or_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
+    if let Some(hit) = w_known_or(st, x, y) {
+        return hit;
+    }
+    let v = st.fresh_var_u64();
+    st.or_cache.insert((x.clone(), y.clone()), v.clone());
+    st.facts.push(r_sub(&v, x));
+    st.facts.push(r_sub(&v, y));
+    for kbits in [8u32, 16, 32] {
+        let lim = r_const(pow2(kbits) - Int::one());
+        if st.facts.plain(&r_sub(&lim, x)) && st.facts.plain(&r_sub(&lim, y)) {
+            st.facts.push(r_sub(&lim, &v));
+            break;
+        }
+    }
+    v
+}
+
+fn small_bits(st: &SymState, x: &Row) -> Option<u32> {
+    for jbits in [8u32, 16, 32] {
+        let lim = r_const(pow2(jbits) - Int::one());
+        if st.facts.plain(x) && st.facts.plain(&r_sub(&lim, x)) {
+            return Some(jbits);
+        }
+    }
+    None
+}
+
+fn or_small(st: &mut SymState, x: &Row, k: &Int, jbits: u32) -> Row {
+    let powj = pow2(jbits);
+    let rem = rem_floor_pos(k, &powj);
+    if rem.is_zero() {
+        return r_add(x, &r_const(k.clone()));
+    }
+    let u = or_known(st, x, &r_const(rem.clone()));
+    r_add(&u, &r_const(k - rem))
+}
+
+fn disjoint_or(st: &SymState, x: &Row, y: &Row) -> bool {
+    let Some(u) = r_row_upper(&st.facts, y, &st.word32_vars) else {
+        return false;
+    };
+    if u.is_negative() || (u.is_zero() && x.v.is_empty()) {
+        return false;
+    }
+    for jbits in 1u32..64 {
+        let m = pow2(jbits);
+        if u < m && rem_floor_pos(&x.c, &m).is_zero() && x.v.iter().all(|(_, c)| rem_floor_pos(c, &m).is_zero()) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn counted_from(bbase: &Row, addr: &Row) -> bool {
+    if !bbase.c.is_zero() {
+        return false;
+    }
+    let Some(v_idx) = r_var_idx(bbase) else {
+        return false;
+    };
+    addr.coeff_is_one(v_idx)
+}
+
+pub fn eval_table_expr(
+    ctx: &FnCtx<'_>,
+    ex: &EffExpr,
+    bind: &HashMap<String, BindVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(TableVal, bool), String> {
+    match ex {
+        EffExpr::Number(n) => Ok((TableVal::Row(r_const_u64(*n)), false)),
+        EffExpr::Name(nm) => {
+            if nm == "unknown" {
+                return Ok((TableVal::Unknown, true));
+            }
+            if let Some(bv) = bind.get(nm) {
+                match bv {
+                    BindVal::Num(s) => return Ok((TableVal::Row(r_const(parse_int(s)?)), false)),
+                    BindVal::Reg(r) => {
+                        let rv = st.regs.get(r).ok_or_else(|| format!("unknown reg `{r}`"))?.clone();
+                        return Ok((TableVal::Row(rv), st.marks[r]));
+                    }
+                    BindVal::Vec(_) => return Err(format!("unexpected vector placeholder `{nm}` in scalar expr")),
+                }
+            }
+            let rv = st.regs.get(nm).ok_or_else(|| format!("unknown reg `{nm}`"))?.clone();
+            Ok((TableVal::Row(rv), st.marks[nm]))
+        }
+        EffExpr::Call(op, args) => match op.as_str() {
+            "add64" | "at" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                let b = vb.into_row(op)?;
+                let m64 = r_const_u64(M64_U64);
+                let raw = r_add(&a, &b);
+                if st.facts.plain(&raw) && st.facts.plain(&r_sub(&m64, &raw)) {
+                    return Ok((TableVal::Row(raw), ma || mb));
+                }
+                if let Some(ub) = row_word32_upper(st, &raw) {
+                    if ub <= Int::from(M64_U64) {
+                        return Ok((TableVal::Row(raw), ma || mb));
+                    }
+                }
+                let res = r_add(&r_signed(&a), &r_signed(&b));
+                let plain_ok = st.facts.plain(&res) && st.facts.plain(&r_sub(&m64, &res));
+                if !plain_ok {
+                    if let Some(ub) = row_word32_upper(st, &res) {
+                        if ub <= Int::from(M64_U64) {
+                            return Ok((TableVal::Row(res), ma || mb));
+                        }
+                    }
+                    if matches!(stream.peek(), Some(crate::parser::ProofItem::Tag(t, _)) if t == "wrap") {
+                        stream.pos += 1;
+                        return Ok((TableVal::Row(sym_low(&r_add(&a, &b), &pow2(64), st)), ma || mb));
+                    }
+                }
+                entail(&st.facts, &res, stream)?;
+                entail(&st.facts, &r_sub(&m64, &res), stream)?;
+                Ok((TableVal::Row(res), ma || mb))
+            }
+            "sub64" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                let b = vb.into_row(op)?;
+                let m64 = r_const_u64(M64_U64);
+                let res = r_sub(&r_signed(&a), &r_signed(&b));
+                let plain_ok = st.facts.plain(&res) && st.facts.plain(&r_sub(&m64, &res));
+                if !plain_ok && matches!(stream.peek(), Some(crate::parser::ProofItem::Tag(t, _)) if t == "wrap") {
+                    stream.pos += 1;
+                    let wrapped = sym_low(&r_add(&r_sub(&a, &b), &r_const(pow2(64))), &pow2(64), st);
+                    return Ok((TableVal::Row(wrapped), ma || mb));
+                }
+                entail(&st.facts, &res, stream)?;
+                entail(&st.facts, &r_sub(&m64, &res), stream)?;
+                Ok((TableVal::Row(res), ma || mb))
+            }
+            "or64" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                let b = vb.into_row(op)?;
+                if b.v.is_empty() && b.c.is_zero() {
+                    return Ok((TableVal::Row(a), ma || mb));
+                }
+                if a.v.is_empty() && a.c.is_zero() {
+                    return Ok((TableVal::Row(b), ma || mb));
+                }
+                if disjoint_or(st, &a, &b) || disjoint_or(st, &b, &a) {
+                    return Ok((TableVal::Row(r_add(&a, &b)), ma || mb));
+                }
+                if let Some(kb) = st.facts.const_of(&b) {
+                    if let Some(ja) = small_bits(st, &a) {
+                        if pow2(ja) <= kb {
+                            return Ok((TableVal::Row(or_small(st, &a, &kb, ja)), ma || mb));
+                        }
+                    }
+                }
+                if let Some(ka) = st.facts.const_of(&a) {
+                    if let Some(jb) = small_bits(st, &b) {
+                        if pow2(jb) <= ka {
+                            return Ok((TableVal::Row(or_small(st, &b, &ka, jb)), ma || mb));
+                        }
+                    }
+                }
+                Ok((TableVal::Row(or_known(st, &a, &b)), ma || mb))
+            }
+            "shl64" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                let b = vb.into_row(op)?;
+                let Some(bk) = st.facts.const_of(&b).and_then(|x| x.to_u32()) else {
+                    return Err("non-constant or out-of-range shift in shl64".to_string());
+                };
+                if bk >= 64 {
+                    return Err("non-constant or out-of-range shift in shl64".to_string());
+                }
+                if a.v.is_empty() {
+                    let av = rem_floor_pos(&a.c, &pow2(64)).to_u64().unwrap();
+                    return Ok((TableVal::Row(r_const_u64(av.wrapping_shl(bk))), ma || mb));
+                }
+                let scale = pow2(bk);
+                if bk <= 32 && is_word32_row(st, &a) {
+                    return Ok((TableVal::Row(r_scale(&scale, &a)), ma || mb));
+                }
+                let lim = pow2(64 - bk);
+                let bound_goal = r_sub(&r_const(&lim - Int::one()), &a);
+                if st.facts.plain(&bound_goal) {
+                    return Ok((TableVal::Row(r_scale(&scale, &a)), ma || mb));
+                }
+                let (tag_s, _) = stream.pop_tag(None)?;
+                let tag_s = tag_s.to_string();
+                if tag_s == "exact" {
+                    entail(&st.facts, &bound_goal, stream)?;
+                    return Ok((TableVal::Row(r_scale(&scale, &a)), ma || mb));
+                }
+                if tag_s == "wrap" {
+                    let low_a = sym_low(&a, &lim, st);
+                    return Ok((TableVal::Row(r_scale(&scale, &low_a)), ma || mb));
+                }
+                Err(format!("expected `exact` or `wrap` for shl64, got `{tag_s}`"))
+            }
+            "shr64" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                let b = vb.into_row(op)?;
+                let Some(bk) = st.facts.const_of(&b).and_then(|x| x.to_u32()) else {
+                    return Err("non-constant or out-of-range shift in shr64".to_string());
+                };
+                if bk >= 64 {
+                    return Err("non-constant or out-of-range shift in shr64".to_string());
+                }
+                if a.v.is_empty() {
+                    let av = rem_floor_pos(&a.c, &pow2(64)).to_u64().unwrap();
+                    return Ok((TableVal::Row(r_const_u64(av >> bk)), ma || mb));
+                }
+                Ok((TableVal::Row(sym_quot(&a, &pow2(bk), st)), ma || mb))
+            }
+            "and64" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                let b = vb.into_row(op)?;
+                let (val_x, mask_m) = if let Some(bm) = st.facts.const_of(&b) {
+                    (a, bm)
+                } else if let Some(am) = st.facts.const_of(&a) {
+                    (b, am)
+                } else {
+                    return Err(format!("unsupported and64 mask {b:?}"));
+                };
+                if mask_m.is_zero() {
+                    return Ok((TableVal::Row(r_const_i64(0)), ma || mb));
+                }
+                let Some((k, w)) = mask_span(&mask_m) else {
+                    return Err(format!("unsupported and64 mask {mask_m}"));
+                };
+                if k == 0 {
+                    let m = pow2(w);
+                    if is_aligned(ctx, &val_x, &m) {
+                        return Ok((TableVal::Row(r_const_i64(0)), ma || mb));
+                    }
+                    return Ok((TableVal::Row(sym_low(&val_x, &m, st)), ma || mb));
+                }
+                if k + w == 64 {
+                    let m = pow2(k);
+                    if is_aligned(ctx, &val_x, &m) {
+                        return Ok((TableVal::Row(val_x), ma || mb));
+                    }
+                    let q = sym_quot(&val_x, &m, st);
+                    return Ok((TableVal::Row(r_scale(&m, &q)), ma || mb));
+                }
+                let q1 = sym_quot(&val_x, &pow2(k), st);
+                let rem2 = sym_low(&q1, &pow2(w), st);
+                Ok((TableVal::Row(r_scale(&pow2(k), &rem2)), ma || mb))
+            }
+            "low32" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                Ok((TableVal::Row(sym_low(&a, &pow2(32), st)), ma))
+            }
+            "low8" => {
+                let (va, mut ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                if let EffExpr::Name(nm) = &args[0] {
+                    let rn = reg_name_from_bind(bind, nm);
+                    if st.low_clean.contains(&rn) {
+                        ma = false;
+                    }
+                }
+                Ok((TableVal::Row(sym_low(&a, &Int::from(256), st)), ma))
+            }
+            "sub8" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                let b = vb.into_row(op)?;
+                let c256 = Int::from(256);
+                let yb = sym_low(&b, &c256, st);
+                let res = sym_low(&r_sub(&r_add(&a, &r_const_i64(256)), &yb), &c256, st);
+                Ok((TableVal::Row(res), ma || mb))
+            }
+            "setlow8" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                let b = vb.into_row(op)?;
+                let c256 = Int::from(256);
+                let q = sym_quot(&a, &c256, st);
+                let bl = sym_low(&b, &c256, st);
+                Ok((TableVal::Row(r_add(&r_scale(&c256, &q), &bl)), ma || mb))
+            }
+            "data" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                if ctx.data_bytes.is_empty() || !a.v.is_empty() {
+                    return Err("`data(I)` out of range or function has no read-only data".to_string());
+                }
+                let Some(off) = a.c.to_usize() else {
+                    return Err("`data(I)` out of range or function has no read-only data".to_string());
+                };
+                if off >= ctx.data_bytes.len() {
+                    return Err("`data(I)` out of range or function has no read-only data".to_string());
+                }
+                Ok((TableVal::Row(r_add(&ctx.data_var_row, &r_const_u64(off as u64))), ma))
+            }
+            "equal" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                Ok((TableVal::Flag(FlagRel::Eq(va.into_row(op)?, vb.into_row(op)?)), ma || mb))
+            }
+            "below" => {
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                Ok((TableVal::Flag(FlagRel::Lt(va.into_row(op)?, vb.into_row(op)?)), ma || mb))
+            }
+            "mem8" | "mem16" | "mem32" | "mem64" => {
+                let msz: usize = match op.as_str() {
+                    "mem8" => 1,
+                    "mem16" => 2,
+                    "mem32" => 4,
+                    _ => 8,
+                };
+                let (vb, mb) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vd, md) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                let base = vb.into_row(op)?;
+                let disp = vd.into_row(op)?;
+                let addr = r_add(&r_signed(&base), &r_signed(&disp));
+                if mb || md {
+                    return Err(format!("{op} address depends on values kept out of the trace"));
+                }
+                // 1. Stack frame
+                let off_row = r_sub(&addr, &ctx.entry_regs[ctx.sp_reg]);
+                if off_row.v.is_empty() {
+                    if let Some(sp_c) = ctx.cur_sp_off(st) {
+                        if let Some(o) = off_row.c.to_i64() {
+                            if sp_c <= o && o + (msz as i64) <= 0 {
+                                if msz == 8 {
+                                    if let Some((vr, vmk)) = st.stack_mem.get(&o) {
+                                        return Ok((TableVal::Row(vr.clone()), *vmk));
+                                    }
+                                    if st.frame_w.contains_key(&o) && st.frame_w.contains_key(&(o + 4)) {
+                                        return Ok((
+                                            TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 8, stream)?),
+                                            true,
+                                        ));
+                                    }
+                                    return Err("a read of the frame where nothing was written".to_string());
+                                }
+                                if msz == 4 {
+                                    return Ok((
+                                        TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 4, stream)?),
+                                        true,
+                                    ));
+                                }
+                                return Err("a read of the frame that is not 4 or 8 bytes".to_string());
+                            }
+                        }
+                    }
+                }
+                // 2. Read-only file data
+                if let Some(doff) = ctx.data_off(&addr) {
+                    if matches!(msz, 1 | 4 | 8) && doff >= 0 && (doff as usize) + msz <= ctx.data_bytes.len() {
+                        return Ok((
+                            TableVal::Row(r_const_u64(ctx.data_word(doff as usize, msz))),
+                            false,
+                        ));
+                    }
+                    return Err("a read of the file's read-only data out of bounds".to_string());
+                }
+                // 3. Byte-addressed `bytes` regions
+                for (bnm, bbase) in &ctx.buf_base {
+                    if !counted_from(bbase, &addr) {
+                        continue;
+                    }
+                    let idx0 = r_sub(&addr, bbase);
+                    let mut acc = r_const_i64(0);
+                    let mut mul = Int::one();
+                    for k_off in 0..msz {
+                        let idx_k = if k_off == 0 {
+                            idx0.clone()
+                        } else {
+                            r_add(&idx0, &r_const_u64(k_off as u64))
+                        };
+                        entail(&st.facts, &idx_k, stream)?;
+                        entail(
+                            &st.facts,
+                            &r_sub(&r_sub(&ctx.buf_len[bnm], &idx_k), &r_const_i64(1)),
+                            stream,
+                        )?;
+                        let bk_row = get_byte(bnm, &idx_k, st, Some(stream))?;
+                        acc = r_add(&acc, &r_scale(&mul, &bk_row));
+                        mul *= 256u32;
+                    }
+                    return Ok((TableVal::Row(acc), !ctx.buf_clean[bnm]));
+                }
+                // 4. Out / in-out word runs
+                if find_in_runs(&addr, &ctx.outs_list).is_some() {
+                    if matches!(msz, 4 | 8) {
+                        return Ok((
+                            TableVal::Row(sym_load_word_scalar(ctx, st, &addr, msz, stream)?),
+                            true,
+                        ));
+                    }
+                    return Err("a read of a run given only to write".to_string());
+                }
+                // 5. Fixed read-only word runs
+                if let Some((fj, foff, fcnt)) = find_in_runs(&addr, &ctx.fixeds_list) {
+                    let fnm = &ctx.fixeds_list[fj].0;
+                    let fmk = ctx.hidden.contains(fnm);
+                    if msz == 4 {
+                        return Ok((
+                            TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 4, stream)?),
+                            fmk,
+                        ));
+                    }
+                    if msz == 8 && foff.v.is_empty() {
+                        if let Some(c) = foff.c.to_usize() {
+                            if c + 8 <= fcnt {
+                                if let Some(&v) = st.known_load.get(&(fj, c)) {
+                                    return Ok((TableVal::Row(r_var(v)), fmk));
+                                }
+                                let v = st.nvars;
+                                st.nvars += 1;
+                                let vr = r_var(v);
+                                st.known_load.insert((fj, c), v);
+                                st.known_load_of.insert(v, (fj, c));
+                                st.facts.push(vr.clone());
+                                st.facts.push(r_sub(&r_const_u64(M64_U64), &vr));
+                                for (m_nm, m_off, m_bnd) in &ctx.fn_decl.mbounds {
+                                    if m_nm == fnm && *m_off == c as i64 {
+                                        st.facts.push(r_sub(&r_const(m_bnd - Int::one()), &vr));
+                                    }
+                                }
+                                return Ok((TableVal::Row(vr), fmk));
+                            }
+                        }
+                    }
+                    return Err("a read of a fixed run that is not 4 or 8 bytes within it".to_string());
+                }
+                // 6. Read-only value arrays
+                if matches!(msz, 4 | 8) {
+                    for &(_, r_idx, _, _, _) in &ctx.val_arrays_list {
+                        let d = r_sub(&addr, &r_var(r_idx));
+                        if d.v.is_empty() && !d.c.is_negative() && rem_floor_pos(&d.c, &Int::from(4)).is_zero() {
+                            return Ok((
+                                TableVal::Row(sym_load_word_scalar(ctx, st, &addr, msz, stream)?),
+                                true,
+                            ));
+                        }
+                    }
+                }
+                Err(format!("{op} address does not fall in any contract buffer or stack slot"))
+            }
+            "on16" => {
+                if let Some((r, mk)) = sym_reg_val(ctx, bind, st, ex)? {
+                    return Ok((TableVal::Row(r), mk));
+                }
+                eval_table_expr(ctx, &args[0], bind, st, stream)
+            }
+            _ => Err(format!("table op `{op}` not handled in verify2-rs")),
+        },
+        EffExpr::Lane(_, _) => Err(format!("unsupported scalar lane expr {ex:?}")),
+    }
+}

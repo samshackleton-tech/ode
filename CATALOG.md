@@ -6,7 +6,7 @@ components that already have complete declarative specifications in this reposit
 Lean 4 projects.
 
 Every table below uses the same status words:
-- **`shown`**: verified from the compiled object bytes (by the Lean 4 verifier `odeverify`, and where noted cross-checked by the standalone pure-Python verifier `verify2.py` via `--verifier both`).
+- **`shown`**: verified from the compiled object bytes (by the Lean 4 verifier `odeverify`, and where noted cross-checked by the standalone Rust verifier `ode-verify2` via `--verifier both`).
 - **`legacy-kcheck`**: verified by the older Python verifier in `kcheck/programs/`, not yet migrated to `odeverify`.
 - **`spec-ready`**: complete declarative specification exists; implementation pending in the Spec-First AI Factory.
 - **`planned`**: target queued for specification and implementation.

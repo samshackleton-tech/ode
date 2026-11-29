@@ -59,7 +59,8 @@ def facts():
             "sound_lines": sum(count_lines(pc / s) for s in sound),
         },
         "verify2": {
-            "lines": count_lines(pc / "verify2.py"),
+            "files": len(list((pc / "verify2-rs" / "src").glob("*.rs"))),
+            "lines": sum(count_lines(p) for p in sorted((pc / "verify2-rs" / "src").glob("*.rs"))),
         },
     }
 

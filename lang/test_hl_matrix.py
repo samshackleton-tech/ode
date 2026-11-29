@@ -37,13 +37,12 @@ import ode_hl
 import ode_unified
 import refute_conc
 import run_suite
-import verify2
 
 STD_STORES = (os.path.join(ROOT, "std"),)
 
 
 def _pack_and_dual_verify(src_text, fn_name, target, extra_files=None, c_abi=True, check_v2=True):
-    """Compile, prove, audit with `odeverify`, and (for scalar fns) verify with `verify2.py`."""
+    """Compile, prove, audit with `odeverify`, and (for scalar fns) verify with `ode-verify2`."""
     with tempfile.TemporaryDirectory(prefix="ode_mat_") as td:
         td_p = Path(td)
         if extra_files:
@@ -60,7 +59,7 @@ def _pack_and_dual_verify(src_text, fn_name, target, extra_files=None, c_abi=Tru
         assert res["verdict"] == "shown", f"pack_verified failed ({target}): {res}"
         if check_v2:
             ok, detail, _ = run_suite.run_verify2_on_bundle(out_o, out_p, target)
-            assert ok, f"verify2.py disagreed with odeverify ({target}): {detail}"
+            assert ok, f"ode-verify2 disagreed with odeverify ({target}): {detail}"
         return res
 
 
@@ -2330,8 +2329,8 @@ fn page_caller(p: m bytes, q: m bytes, m: u64, stride: u64) -> u64
                 )
             self.assertIn("4096-byte disjoint", str(ctx_pb.exception))
 
-        # 2. Machine-level arena sub-slice partitioning + alignment bitmask checks in BOTH Lean 4 AND verify2.py
-        import lean_verify, verify2
+        # 2. Machine-level arena sub-slice partitioning + alignment bitmask checks in BOTH Lean 4 AND ode-verify2
+        import lean_verify
         def _run_lean(st_path, pf_path):
             r = subprocess.run([lean_verify.EXE, lean_verify.TABLE, st_path, pf_path], capture_output=True, text=True)
             return r.returncode == 0, (r.stdout + r.stderr)
@@ -2360,7 +2359,7 @@ i 8 9 .ret
             Path(pf_p).write_text(pf_mask, encoding="utf-8")
             ok_lean, out_lean = _run_lean(st_p, pf_p)
             self.assertTrue(ok_lean, f"aligned mask Lean failed: {out_lean}")
-            verify2.verify_files(tab_x86, st_p, pf_p)
+            ode_audit.verify2_files(tab_x86, st_p, pf_p)
 
             # 2b. Arena splitting (compiled ELF + full prove + Lean 4 verify on BOTH x86_64 and arm64!):
             # `arena` (128 bytes, aligned 64) split at +64 -> `line_disjoint(a, b, 64)` SHOWN!
@@ -2492,8 +2491,8 @@ i 13 14 .ret
             st_fs, pf_fs = str(td / "fs_raw.s"), str(td / "fs_raw.p")
             Path(st_fs).write_text(stmt_fs_raw, encoding="utf-8")
             Path(pf_fs).write_text("for worker\nfor split_fs\n", encoding="utf-8")
-            with self.assertRaises(verify2.Refuse) as ctx_v2:
-                verify2.verify_files(tab_x86, st_fs, pf_fs)
+            with self.assertRaises(ode_audit.Verify2Refuse) as ctx_v2:
+                ode_audit.verify2_files(tab_x86, st_fs, pf_fs)
             self.assertIn("64-byte disjoint", str(ctx_v2.exception))
         finally:
             stmt_dir.cleanup()

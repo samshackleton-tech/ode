@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 SPEC_PATH = ROOT / "proof-core" / "examples" / "ebpf" / "ebpf_spec.ode"
 QUICKSTART_PATH = ROOT / "docs" / "QUICKSTART.md"
 ODE_TOOL = ROOT / "lang" / "ode_tool.py"
-VERIFY2 = ROOT / "proof-core" / "verify2.py"
+VERIFY2 = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
 
 EXPECTED_CONTRACT_ID = "d7b6z5hr3w25whmsn56nvv3qcsq5ugtcxifauztdznaekaiiahfa"
 

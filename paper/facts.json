@@ -18,6 +18,7 @@
     "x86_rows_run_on_a_processor": 112
   },
   "verify2": {
-    "lines": 5686
+    "files": 10,
+    "lines": 11035
   }
 }

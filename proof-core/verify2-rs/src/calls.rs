@@ -1,0 +1,1890 @@
+//! Call verification: stack budgets, alignment/disjointness, feature needs, value arrays,
+//! and all five call categories (`symCallL`, `symCallPlain`, `symCallB`, `symCallF`, `symCallW`).
+
+use std::collections::{HashMap, HashSet};
+
+use num_traits::{One, Signed, ToPrimitive, Zero};
+
+use crate::arith::{
+    div_floor_pos, r_add, r_const, r_const_i64, r_const_u64, r_high, r_scale, r_scale_i64, r_sub,
+    r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
+};
+use crate::expr::{
+    check_fact, entail, eval_sexpr, flat_key, flat_keys, is_word32_row, is_wown, key_ok,
+    linpre_row_num, nameval, parse_rec_body, r_same_row, rec_bound_facts, returns_record, run_at,
+    same_key, sym_know, w_env, w_high_of, w_id_of, weval,
+};
+use crate::parser::{ArgKind, FnDecl, ProofStream, SExpr};
+use crate::state::{
+    FlatKey, FnCtx, RecField, SpecVal, SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, X86_ARGS,
+    X86_CALLEE_SAVED,
+};
+use crate::step::{find_in_runs, is_aligned};
+use crate::table::vec_reg_index;
+use crate::word::WordNode;
+
+fn bits_nat(n: &Int) -> u32 {
+    if !n.is_positive() {
+        0
+    } else {
+        n.bits() as u32
+    }
+}
+
+pub fn row_const_diff(row: &Row, base_row: &Row) -> Option<i64> {
+    let d = r_sub(row, base_row);
+    if d.v.is_empty() {
+        d.c.to_i64()
+    } else {
+        None
+    }
+}
+
+pub fn check_call_stack(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    sp_off_val: i64,
+    extra: i64,
+    cenv: &HashMap<String, Row>,
+    cur_facts: &FactList,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    if sp_off_val > 0 {
+        return Err(format!("call to `{}` exceeds stack budget", c.name));
+    }
+    let p_stack = ctx.fn_decl.stack;
+    let c_sl = &c.stacklin;
+    let c_sb = &c.stackbits;
+    let p_sl = &ctx.fn_decl.stacklin;
+    let p_sb = &ctx.fn_decl.stackbits;
+
+    if c_sl.is_none() && c_sb.is_none() {
+        if -p_stack <= sp_off_val - extra - c.stack {
+            return Ok(());
+        }
+        return Err(format!("call to `{}` exceeds stack budget {p_stack}", c.name));
+    }
+    if let Some(csl) = c_sl {
+        let Some(acal) = cenv.get(&csl.arg) else {
+            return Err(format!("stacklin argument `{}` missing in call to `{}`", csl.arg, c.name));
+        };
+        if p_sl.is_none() && p_sb.is_none() {
+            let rem = p_stack + sp_off_val - extra - c.stack;
+            if rem < 0 {
+                return Err(format!("call to `{}` exceeds stack budget {p_stack}", c.name));
+            }
+            if csl.step == 0 {
+                return Ok(());
+            }
+            let d = rem / csl.step;
+            let bound = Int::from(csl.sub) + Int::from(csl.div) * Int::from(d + 1) - Int::one();
+            let need = r_sub(&r_const(bound), acal);
+            if !cur_facts.plain(&need) {
+                entail(cur_facts, &need, stream)?;
+            }
+            return Ok(());
+        }
+        let Some(psl) = p_sl else {
+            return Err(format!("call to `{}` exceeds linear stack budget", c.name));
+        };
+        let Some(SpecVal::Row(apar)) = ctx.env.get(&psl.arg) else {
+            return Err(format!("call to `{}` exceeds linear stack budget", c.name));
+        };
+        if !(csl.step <= psl.step && csl.div == psl.div) {
+            return Err(format!("call to `{}` exceeds linear stack budget", c.name));
+        }
+        if psl.sub <= csl.sub && -p_stack <= sp_off_val - extra - c.stack {
+            let need = r_sub(apar, acal);
+            if !cur_facts.plain(&need) {
+                entail(cur_facts, &need, stream)?;
+            }
+            return Ok(());
+        }
+        if psl.sub == csl.sub && -p_stack - psl.step <= sp_off_val - extra - c.stack {
+            let n1 = r_sub(&r_sub(apar, &r_const_i64(csl.div)), acal);
+            let n2 = r_sub(apar, &r_const_i64(csl.sub + csl.div));
+            if !(cur_facts.plain(&n1) && cur_facts.plain(&n2)) {
+                entail(cur_facts, &n1, stream)?;
+                entail(cur_facts, &n2, stream)?;
+            }
+            return Ok(());
+        }
+        return Err(format!("call to `{}` exceeds linear stack budget", c.name));
+    }
+
+    // Logarithmic stack budget (`stackbits`)
+    let csb = c_sb.as_ref().unwrap();
+    let Some(acal) = cenv.get(&csb.arg) else {
+        return Err(format!("stackbits argument `{}` missing in call to `{}`", csb.arg, c.name));
+    };
+    if csb.div <= 0 {
+        return Err(format!("stackbits argument `{}` invalid divisor in `{}`", csb.arg, c.name));
+    }
+    if p_sl.is_none() && p_sb.is_none() {
+        let rem = p_stack + sp_off_val - extra - c.stack;
+        if rem < 0 {
+            return Err(format!("call to `{}` exceeds stack budget {p_stack}", c.name));
+        }
+        let d: u32 = if csb.step == 0 {
+            63
+        } else {
+            (rem / csb.step).min(63) as u32
+        };
+        let bound = Int::from(csb.sub) + (Int::from(csb.div) << d) - Int::one();
+        let need = r_sub(&r_const(bound), acal);
+        if !cur_facts.plain(&need) {
+            entail(cur_facts, &need, stream)?;
+        }
+        return Ok(());
+    }
+    let Some(psb) = p_sb else {
+        return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
+    };
+    let Some(SpecVal::Row(apar)) = ctx.env.get(&psb.arg) else {
+        return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
+    };
+    if !(csb.step <= psb.step && psb.div > 0) {
+        return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
+    }
+    // Zero-item fast path (`Core.lean:stackFitsAt`)
+    for d_c in 0u32..64 {
+        if -p_stack <= sp_off_val - extra - (c.stack + csb.step * (d_c as i64)) {
+            let bound = Int::from(csb.sub) + (Int::from(csb.div) << d_c) - Int::one();
+            if cur_facts.plain(&r_sub(&r_const(bound), acal)) {
+                return Ok(());
+            }
+        }
+    }
+    if csb.div == psb.div && psb.sub <= csb.sub && -p_stack <= sp_off_val - extra - c.stack {
+        if cur_facts.plain(&r_sub(apar, acal)) {
+            return Ok(());
+        }
+    }
+    if -p_stack - psb.step <= sp_off_val - extra - c.stack {
+        for d_c in 0u32..64 {
+            let b1 = Int::from(csb.sub) + (Int::from(csb.div) << d_c) - Int::one();
+            let b2 = Int::from(psb.sub) + (Int::from(psb.div) << d_c);
+            if cur_facts.plain(&r_sub(&r_const(b1), acal)) && cur_facts.plain(&r_sub(apar, &r_const(b2))) {
+                return Ok(());
+            }
+        }
+        if csb.div == psb.div && csb.sub == psb.sub {
+            let n1 = r_sub(&r_add(apar, &r_const_i64(csb.sub)), &r_scale_i64(2, acal));
+            let n2 = r_sub(apar, &r_const_i64(csb.sub + csb.div));
+            if cur_facts.plain(&n1) && cur_facts.plain(&n2) {
+                return Ok(());
+            }
+        }
+    }
+    // Monadic fallback (`Core.lean:stackFitsMBits`)
+    if csb.div == psb.div && psb.sub <= csb.sub && -p_stack <= sp_off_val - extra - c.stack {
+        entail(cur_facts, &r_sub(apar, acal), stream)?;
+        return Ok(());
+    }
+    if -p_stack - psb.step <= sp_off_val - extra - c.stack {
+        if acal.v.is_empty() {
+            let k = &acal.c;
+            if !k.is_negative() {
+                let num = (k - Int::from(csb.sub)).max(Int::zero());
+                let d = bits_nat(&div_floor_pos(&num, &Int::from(csb.div)));
+                if d < 64 {
+                    let b2 = Int::from(psb.sub) + (Int::from(psb.div) << d);
+                    entail(cur_facts, &r_sub(apar, &r_const(b2)), stream)?;
+                    return Ok(());
+                }
+            }
+            return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
+        }
+        let diff_r = r_sub(apar, acal);
+        if diff_r.v.is_empty() {
+            let diff = &diff_r.c;
+            let q = div_floor_pos(diff, &Int::from(csb.div));
+            if diff.is_positive() && q.is_positive() {
+                let d = bits_nat(&q) - 1;
+                if d < 64 {
+                    let b1 = Int::from(csb.sub) + (Int::from(csb.div) << d) - Int::one();
+                    let b2 = Int::from(psb.sub) + (Int::from(psb.div) << d);
+                    entail(cur_facts, &r_sub(&r_const(b1), acal), stream)?;
+                    entail(cur_facts, &r_sub(apar, &r_const(b2)), stream)?;
+                    return Ok(());
+                }
+            }
+            return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
+        }
+        if csb.div == psb.div && csb.sub == psb.sub {
+            let n1 = r_sub(&r_add(apar, &r_const_i64(csb.sub)), &r_scale_i64(2, acal));
+            let n2 = r_sub(apar, &r_const_i64(csb.sub + csb.div));
+            entail(cur_facts, &n1, stream)?;
+            entail(cur_facts, &n2, stream)?;
+            return Ok(());
+        }
+    }
+    Err(format!("call to `{}` exceeds logarithmic stack budget", c.name))
+}
+
+// ---------------------------------------------------------------------------
+// Alignment and granule disjointness checks at calls
+// ---------------------------------------------------------------------------
+
+fn span_row(
+    contract: &FnDecl,
+    c_regs: &[String],
+    reg_map: &HashMap<String, Row>,
+    nm: &str,
+) -> Option<(Row, Row)> {
+    let reg_by_name: HashMap<&str, &str> = contract
+        .args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.name.as_str(), c_regs[i].as_str()))
+        .collect();
+    for (i, a) in contract.args.iter().enumerate() {
+        if a.name == nm {
+            let r = &c_regs[i];
+            return match &a.kind {
+                ArgKind::Bytes(alen) => {
+                    let rl = *reg_by_name.get(alen.as_str())?;
+                    Some((reg_map[r].clone(), reg_map[rl].clone()))
+                }
+                ArgKind::Out(cnt_s) | ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
+                    let cnt = cnt_s.parse::<u64>().ok()?;
+                    Some((reg_map[r].clone(), r_const_u64(cnt)))
+                }
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+fn valarray_at(contract: &FnDecl, c_regs: &[String], nm: &str) -> Option<(String, String, usize, usize)> {
+    let reg_by_name: HashMap<&str, &str> = contract
+        .args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.name.as_str(), c_regs[i].as_str()))
+        .collect();
+    for (i, a) in contract.args.iter().enumerate() {
+        if a.name == nm {
+            if let ArgKind::ValArray { len_name, chunk, elem } = &a.kind {
+                let rl = *reg_by_name.get(len_name.as_str())?;
+                return Some((c_regs[i].clone(), rl.to_string(), *chunk as usize, *elem as usize));
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn in_frame_span(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row) -> bool {
+    let Some(sp_diff) = row_const_diff(&st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]) else {
+        return false;
+    };
+    let Some(cf) = row_const_diff(b, &ctx.entry_regs[ctx.sp_reg]) else {
+        return false;
+    };
+    sp_diff <= cf && st.facts.plain(&r_sub(&r_const_i64(-cf), l))
+}
+
+fn sub_span_of(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row, nm: &str) -> bool {
+    let Some((bu, lu)) = span_row(ctx.fn_decl, &ctx.arg_regs, &ctx.entry_regs, nm) else {
+        return false;
+    };
+    st.facts.plain(&r_sub(b, &bu)) && st.facts.plain(&r_sub(&r_add(&bu, &lu), &r_add(b, l)))
+}
+
+fn any_buf_sub_span(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row) -> bool {
+    for a in &ctx.fn_decl.args {
+        if matches!(
+            a.kind,
+            ArgKind::Bytes(_) | ArgKind::Out(_) | ArgKind::Fixed(_) | ArgKind::Inout(_)
+        ) && sub_span_of(ctx, st, b, l, &a.name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn disjoint_pair_ok(ctx: &FnCtx<'_>, st: &SymState, bx: &Row, lx: &Row, by: &Row, ly: &Row, lg: &Int) -> bool {
+    if (lx.v.is_empty() && lx.c.is_zero()) || (ly.v.is_empty() && ly.c.is_zero()) {
+        return true;
+    }
+    if is_aligned(ctx, by, lg) && st.facts.plain(&r_sub(by, &r_add(bx, lx))) {
+        return true;
+    }
+    if is_aligned(ctx, bx, lg) && st.facts.plain(&r_sub(bx, &r_add(by, ly))) {
+        return true;
+    }
+    if lg.is_one()
+        && ((in_frame_span(ctx, st, bx, lx) && any_buf_sub_span(ctx, st, by, ly))
+            || (in_frame_span(ctx, st, by, ly) && any_buf_sub_span(ctx, st, bx, lx)))
+    {
+        return true;
+    }
+    for (u, v, lp) in &ctx.fn_decl.disjoint {
+        if !lp.is_positive() || !rem_floor_pos(lp, lg).is_zero() {
+            continue;
+        }
+        if (sub_span_of(ctx, st, bx, lx, u) && sub_span_of(ctx, st, by, ly, v))
+            || (sub_span_of(ctx, st, bx, lx, v) && sub_span_of(ctx, st, by, ly, u))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn valarray_span_disjoint_ok(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    st: &SymState,
+    va_name: &str,
+    by: &Row,
+    ly: &Row,
+    lg: &Int,
+) -> bool {
+    let Some((rx, rl, ch, el)) = valarray_at(c, c_arg_regs, va_name) else {
+        return false;
+    };
+    if ch == 0 || el == 0 {
+        return false;
+    }
+    if ly.v.is_empty() && ly.c.is_zero() {
+        return true;
+    }
+    for (x0, r0, l0, ch0, el0) in &ctx.val_arrays_list {
+        if let Some(d) = row_const_diff(&st.regs[&rx], &r_var(*r0)) {
+            if d >= 0 && (d % 4) == 0 {
+                let du = d as usize;
+                if let Some((va_rx, va_rl, va_ch, va_el)) = valarray_at(ctx.fn_decl, &ctx.arg_regs, x0) {
+                    if (ctx.reg_to_idx[&va_rx], ctx.reg_to_idx[&va_rl], va_ch, va_el)
+                        == (*r0, *l0, *ch0, *el0)
+                        && ch == *ch0
+                        && el == *el0
+                        && (du % el) == 0
+                        && st.facts.plain(&r_sub(
+                            &r_var(*l0),
+                            &r_add(&r_const_u64(((du / el) * ch) as u64), &st.regs[&rl]),
+                        ))
+                    {
+                        if lg.is_one() && in_frame_span(ctx, st, by, ly) {
+                            return true;
+                        }
+                        for (u, v, lp) in &ctx.fn_decl.disjoint {
+                            if !lp.is_positive() || !rem_floor_pos(lp, lg).is_zero() {
+                                continue;
+                            }
+                            if (u == x0 && sub_span_of(ctx, st, by, ly, v))
+                                || (v == x0 && sub_span_of(ctx, st, by, ly, u))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+    if lg.is_one() {
+        let sp_diff = row_const_diff(&st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
+        let cf = row_const_diff(&st.regs[&rx], &ctx.entry_regs[ctx.sp_reg]);
+        if let (Some(sp_d), Some(cf_v)) = (sp_diff, cf) {
+            if sp_d <= cf_v && cf_v <= 0 {
+                let max_fit = ((-cf_v) as usize) / el;
+                let fits_frame = st.facts.plain(&r_sub(
+                    &r_const_u64(((max_fit + 1) * ch - 1) as u64),
+                    &st.regs[&rl],
+                ));
+                if fits_frame && any_buf_sub_span(ctx, st, by, ly) {
+                    return true;
+                }
+                if let Some(cf2) = row_const_diff(by, &ctx.entry_regs[ctx.sp_reg]) {
+                    if fits_frame && sp_d <= cf2 && st.facts.plain(&r_sub(&r_const_i64(cf_v - cf2), ly)) {
+                        return true;
+                    }
+                    if cf_v <= cf2 && cf2 <= 0 {
+                        let max_below = ((cf2 - cf_v) as usize) / el;
+                        if st.facts.plain(&r_sub(
+                            &r_const_u64(((max_below + 1) * ch - 1) as u64),
+                            &st.regs[&rl],
+                        )) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn check_call_align_ld(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    st: &SymState,
+) -> Result<(), String> {
+    let c_reg_by_name: HashMap<&str, &str> = c
+        .args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.name.as_str(), c_arg_regs[i].as_str()))
+        .collect();
+    for (x, al) in &c.aligns {
+        if !al.is_positive() {
+            continue;
+        }
+        if let Some(&r) = c_reg_by_name.get(x.as_str()) {
+            if !is_aligned(ctx, &st.regs[r], al) {
+                return Err(format!("argument `{x}` is not shown to be {al}-byte aligned"));
+            }
+        }
+    }
+    for (x, y, lg) in &c.disjoint {
+        if !lg.is_positive() {
+            continue;
+        }
+        let sx = span_row(c, c_arg_regs, &st.regs, x);
+        let sy = span_row(c, c_arg_regs, &st.regs, y);
+        match (sx, sy) {
+            (Some((bx, lx)), Some((by, ly))) => {
+                if !disjoint_pair_ok(ctx, st, &bx, &lx, &by, &ly, lg) {
+                    return Err(format!("arguments `{x}` and `{y}` are not shown to be {lg}-byte disjoint"));
+                }
+            }
+            (None, Some((by, ly))) => {
+                if c_reg_by_name.contains_key(x.as_str())
+                    && c_reg_by_name.contains_key(y.as_str())
+                    && !valarray_span_disjoint_ok(ctx, c, c_arg_regs, st, x, &by, &ly, lg)
+                {
+                    return Err(format!("arguments `{x}` and `{y}` are not shown to be {lg}-byte disjoint"));
+                }
+            }
+            (Some((bx, lx)), None) => {
+                if c_reg_by_name.contains_key(x.as_str())
+                    && c_reg_by_name.contains_key(y.as_str())
+                    && !valarray_span_disjoint_ok(ctx, c, c_arg_regs, st, y, &bx, &lx, lg)
+                {
+                    return Err(format!("arguments `{x}` and `{y}` are not shown to be {lg}-byte disjoint"));
+                }
+            }
+            (None, None) => {
+                if c_reg_by_name.contains_key(x.as_str()) && c_reg_by_name.contains_key(y.as_str()) {
+                    return Err(format!(
+                        "arguments `{x}` and `{y}` have extents not handled for {lg}-byte disjointness"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Call operand helpers
+// ---------------------------------------------------------------------------
+
+struct CalleeRuns {
+    rmap: HashMap<String, String>,
+    outs: Vec<(String, String, usize)>,
+    fixeds: Vec<(String, String, usize)>,
+    inouts: Vec<(String, String, usize)>,
+    regions: Vec<(String, String, String)>,
+    vas: Vec<(String, String, String, usize, usize)>,
+    tables: Vec<(String, String, usize, String)>,
+}
+
+fn c_runs(c: &FnDecl, c_arg_regs: &[String]) -> Result<CalleeRuns, String> {
+    if c_arg_regs.len() < c.args.len() {
+        return Err(format!("callee `{}` has more args than argregs", c.name));
+    }
+    let rmap: HashMap<String, String> = c
+        .args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.name.clone(), c_arg_regs[i].clone()))
+        .collect();
+    let mut outs = Vec::new();
+    let mut fixeds = Vec::new();
+    let mut inouts = Vec::new();
+    let mut regions = Vec::new();
+    let mut vas = Vec::new();
+    for (i, a) in c.args.iter().enumerate() {
+        let rn = c_arg_regs[i].clone();
+        match &a.kind {
+            ArgKind::Out(cnt_s) => {
+                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad out len: {e}"))?;
+                outs.push((a.name.clone(), rn, cnt));
+            }
+            ArgKind::Inout(cnt_s) => {
+                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
+                outs.push((a.name.clone(), rn.clone(), cnt));
+                inouts.push((a.name.clone(), rn, cnt));
+            }
+            ArgKind::Fixed(cnt_s) => {
+                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
+                fixeds.push((a.name.clone(), rn, cnt));
+            }
+            ArgKind::Bytes(alen) => {
+                if let Some(lrn) = rmap.get(alen) {
+                    regions.push((a.name.clone(), rn, lrn.clone()));
+                }
+            }
+            ArgKind::ValArray { len_name, chunk, elem } => {
+                if let Some(lrn) = rmap.get(len_name) {
+                    vas.push((a.name.clone(), rn, lrn.clone(), *chunk as usize, *elem as usize));
+                }
+            }
+            ArgKind::Number => {}
+        }
+    }
+    let lanes_map: HashMap<&str, &str> = c.lanes.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let mut tables = Vec::new();
+    for (fnm, frn, fcnt) in &fixeds {
+        if let Some(&l_nm) = lanes_map.get(fnm.as_str()) {
+            if let Some(lrn) = rmap.get(l_nm) {
+                tables.push((fnm.clone(), frn.clone(), fcnt / 8, lrn.clone()));
+            }
+        }
+    }
+    Ok(CalleeRuns { rmap, outs, fixeds, inouts, regions, vas, tables })
+}
+
+fn frame_at_reg(ctx: &FnCtx<'_>, st: &SymState, rname: &str) -> Option<i64> {
+    row_const_diff(&st.regs[rname], &ctx.entry_regs[ctx.sp_reg])
+}
+
+fn frame_word_row(st: &SymState, off: i64) -> Option<Row> {
+    if let Some((r, _)) = st.stack_mem.get(&off) {
+        return Some(r.clone());
+    }
+    if let Some((x, _)) = st.stack_mem.get(&(off - 4)) {
+        if is_word32_row(st, &r_word(x)) {
+            return Some(r_high(x));
+        }
+        return w_high_of(st, x);
+    }
+    None
+}
+
+fn frame_word_id(st: &SymState, off: i64) -> Option<usize> {
+    if let Some(&id) = st.frame_w.get(&off) {
+        return Some(id);
+    }
+    let fw = frame_word_row(st, off)?;
+    st.tab.find(&WordNode::Atom(r_word(&fw)))
+}
+
+fn frame_run(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize, sp_c: i64) -> Option<(i64, Vec<usize>)> {
+    let c_off = frame_at_reg(ctx, st, rname)?;
+    if !(sp_c <= c_off && c_off + (n as i64) <= 0 && (n % 8) == 0) {
+        return None;
+    }
+    let mut ids = Vec::with_capacity(n / 4);
+    for k in 0..(n / 4) {
+        ids.push(frame_word_id(st, c_off + 4 * k as i64)?);
+    }
+    Some((c_off, ids))
+}
+
+fn frame_fill(st: &mut SymState, cw: i64, nw: usize) -> Vec<usize> {
+    let mut ids = Vec::with_capacity(nw);
+    for k in 0..nw {
+        if let Some(tid) = frame_word_id(st, cw + 4 * k as i64) {
+            ids.push(tid);
+        } else {
+            let v = st.nvars;
+            st.nvars += 1;
+            ids.push(st.tab.w_atom(&r_var(v)));
+        }
+    }
+    ids
+}
+
+fn call_frame_touch(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    c_fixeds: &[(String, String, usize)],
+    c_inouts: &[(String, String, usize)],
+) {
+    for (_, rn, cnt) in c_fixeds.iter().chain(c_inouts.iter()) {
+        if let Some(c_off) = frame_at_reg(ctx, st, rn) {
+            for k in 0..(cnt / 4) {
+                let off = c_off + 4 * k as i64;
+                if !st.frame_w.contains_key(&off) {
+                    if let Some(fw) = frame_word_row(st, off) {
+                        st.tab.w_atom(&fw);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn call_touch(ctx: &FnCtx<'_>, st: &mut SymState, c_outs: &[(String, String, usize)]) {
+    if c_outs.len() == 1 {
+        let rn = &c_outs[0].1;
+        if let Some((w, _, _)) = find_in_runs(&st.regs[rn], &ctx.outs_list) {
+            if st.intact.contains(&w) {
+                let (_, r_idx, n0) = ctx.outs_list[w];
+                let mut combined = ctx.fixeds_list.clone();
+                combined.extend_from_slice(&ctx.inouts_list);
+                if let Some(j) = run_at(r_idx, &combined) {
+                    for k in 0..(n0 / 4) {
+                        let id = st.tab.intern(WordNode::Input(j, k));
+                        st.wrote_w.insert((w, k), id);
+                    }
+                }
+                st.intact.remove(&w);
+            }
+        }
+    }
+}
+
+fn call_run(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize, Vec<usize>)> {
+    let (w, off, n0) = find_in_runs(&st.regs[rname], &ctx.outs_list)?;
+    if !off.v.is_empty() {
+        return None;
+    }
+    let c = off.c.to_usize()?;
+    let (ref onm, br, _) = ctx.outs_list[w];
+    if !((c % 4) == 0 && c + n <= n0 && (n % 4) == 0) {
+        return None;
+    }
+    if !ctx.inouts_list.iter().any(|x| x.0 == *onm && x.1 == br && x.2 == n0) {
+        return None;
+    }
+    if st.wrote.iter().any(|(wnm, _, _)| wnm == onm) {
+        return None;
+    }
+    let mut ids = Vec::with_capacity(n / 4);
+    for k in 0..(n / 4) {
+        ids.push(*st.wrote_w.get(&(w, c / 4 + k))?);
+    }
+    Some((w, c / 4, ids))
+}
+
+fn call_run_write(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize, Vec<usize>)> {
+    let (w, off, n0) = find_in_runs(&st.regs[rname], &ctx.outs_list)?;
+    if !off.v.is_empty() {
+        return None;
+    }
+    let c = off.c.to_usize()?;
+    let (ref onm, _, _) = ctx.outs_list[w];
+    if !((c % 4) == 0 && c + n <= n0 && (n % 4) == 0) {
+        return None;
+    }
+    if st.wrote.iter().any(|(wnm, _, _)| wnm == onm) {
+        return None;
+    }
+    Some((w, c / 4, Vec::new()))
+}
+
+fn written_out_run(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    out_span: Option<(usize, usize, usize)>,
+    rname: &str,
+    n: usize,
+) -> Option<Vec<usize>> {
+    let (w, off, n0) = find_in_runs(&st.regs[rname], &ctx.outs_list)?;
+    if !off.v.is_empty() {
+        return None;
+    }
+    let c = off.c.to_usize()?;
+    let (ref onm, br, _) = ctx.outs_list[w];
+    if !((c % 4) == 0 && c + n <= n0 && (n % 4) == 0) {
+        return None;
+    }
+    if !ctx.inouts_list.iter().any(|x| x.0 == *onm && x.1 == br && x.2 == n0) {
+        return None;
+    }
+    if let Some((w0, first0, nw0)) = out_span {
+        if !(w != w0 || c + n <= first0 * 4 || (first0 + nw0) * 4 <= c) {
+            return None;
+        }
+    }
+    if st.wrote.iter().any(|(wnm, _, _)| wnm == onm) {
+        return None;
+    }
+    let mut ids = Vec::with_capacity(n / 4);
+    for k in 0..(n / 4) {
+        ids.push(*st.wrote_w.get(&(w, c / 4 + k))?);
+    }
+    Some(ids)
+}
+
+pub fn find_run_slice(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lname: &str) -> Option<SpecVal> {
+    let addr = &st.regs[rname];
+    let lrow = &st.regs[lname];
+    for (bnm, bbase) in &ctx.buf_base {
+        if addr == bbase && lrow == &ctx.buf_len[bnm] {
+            return Some(SpecVal::Buf(bnm.clone()));
+        }
+    }
+    for (bnm, bbase) in &ctx.buf_base {
+        if let Some(b_idx) = r_var_idx(bbase) {
+            if addr.coeff_is_one(b_idx) {
+                let off = r_sub(addr, bbase);
+                if st.facts.plain(&off)
+                    && st.facts.plain(lrow)
+                    && st.facts.plain(&r_sub(&ctx.buf_len[bnm], &r_add(&off, lrow)))
+                {
+                    return Some(SpecVal::Slice(bnm.clone(), off, lrow.clone()));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn fixed_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize, usize)> {
+    let addr = &st.regs[rname];
+    if let Some((j, off, n0)) = find_in_runs(addr, &ctx.fixeds_list) {
+        if off.v.is_empty() {
+            if let Some(c) = off.c.to_usize() {
+                if c + n <= n0 {
+                    return Some((j, ctx.fixeds_list[j].1, c));
+                }
+            }
+        }
+    }
+    for (k, &(br, lr)) in ctx.regions_list.iter().enumerate() {
+        if addr.coeff_is_one(br) {
+            let off = r_sub(addr, &r_var(br));
+            if off.v.is_empty() {
+                if let Some(c) = off.c.to_usize() {
+                    if st.facts.plain(&r_sub(&r_var(lr), &r_const_u64((c + n) as u64))) {
+                        return Some((ctx.fixeds_list.len() + ctx.inouts_list.len() + k, br, c));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn region_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lname: &str) -> Option<(usize, Row, Row)> {
+    let addr = &st.regs[rname];
+    let lrow = &st.regs[lname];
+    for &(br, lr) in &ctx.regions_list {
+        if addr.coeff_is_one(br) {
+            let off = r_sub(addr, &r_var(br));
+            if st.facts.plain(&off) && st.facts.plain(&r_sub(&r_var(lr), &r_add(&off, lrow))) {
+                return Some((br, off, lrow.clone()));
+            }
+        }
+    }
+    None
+}
+
+pub fn needs_of(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    c_rmap: &HashMap<String, String>,
+    st: &SymState,
+) -> Result<(), String> {
+    let covers = |what: &str| -> bool {
+        if ctx.fn_decl.needs.iter().any(|x| x == what) {
+            return true;
+        }
+        for (w0, a0, k0) in &ctx.fn_decl.needsif {
+            if w0 == what {
+                if let Some(SpecVal::Row(v0)) = ctx.env.get(a0) {
+                    if r_same_row(&st.facts, v0, &r_const_i64(*k0)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+    for w in &c.needs {
+        if !covers(w) {
+            return Err(format!("callee `{}` needs CPU feature `{w}` not declared by caller", c.name));
+        }
+    }
+    for (w, arg, k) in &c.needsif {
+        if covers(w) {
+            continue;
+        }
+        let Some(rn) = c_rmap.get(arg) else {
+            return Err(format!("callee `{}` conditional feature `{w}` not covered by caller", c.name));
+        };
+        let rv = &st.regs[rn];
+        if st.facts.plain(&r_sub(&r_const_i64(*k - 1), rv)) || st.facts.plain(&r_sub(rv, &r_const_i64(*k + 1))) {
+            continue;
+        }
+        let mut ok_if = false;
+        for (w0, a0, k0) in &ctx.fn_decl.needsif {
+            if w0 == w && k0 == k {
+                if let Some(SpecVal::Row(v0)) = ctx.env.get(a0) {
+                    if r_same_row(&st.facts, rv, v0) {
+                        ok_if = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !ok_if {
+            return Err(format!("callee `{}` conditional feature `{w}` not covered by caller", c.name));
+        }
+    }
+    Ok(())
+}
+
+fn call_mbounds_ok(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    c_fixeds: &[(String, String, usize)],
+    sp_c: i64,
+    st: &SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    for (x, o, bd) in &c.mbounds {
+        for (xnm, rn, n) in c_fixeds {
+            if xnm != x {
+                continue;
+            }
+            if *o < 0 || (*o as usize) + 8 > *n {
+                return Err("a called function bounds bytes outside its fixed run".to_string());
+            }
+            if let Some((fp_j, _, c0)) = fixed_part(ctx, st, rn, *n) {
+                if fp_j < ctx.fixeds_list.len() {
+                    let x0 = &ctx.fixeds_list[fp_j].0;
+                    if ctx
+                        .fn_decl
+                        .mbounds
+                        .iter()
+                        .any(|(x1, o1, bd1)| x1 == x0 && *o1 == (c0 as i64) + *o && bd1 <= bd)
+                    {
+                        continue;
+                    }
+                    return Err("a called function bounds a number in a fixed run not bounded in caller".to_string());
+                }
+            }
+            if let Some(cf) = frame_at_reg(ctx, st, rn) {
+                if sp_c <= cf + *o && cf + *o + 8 <= 0 {
+                    if let Some((slot_r, _)) = st.stack_mem.get(&(cf + *o)) {
+                        entail(&st.facts, &r_sub(&r_const(bd - Int::one()), slot_r), stream)?;
+                        continue;
+                    }
+                }
+            }
+            return Err("a called function bounds a number in memory not known to lie below that bound".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn val_expr_match(
+    ctx: &FnCtx<'_>,
+    st_m: &SymState,
+    e1: &SExpr,
+    e2: &SExpr,
+    env1: &HashMap<String, WVal>,
+    env2: &HashMap<String, WVal>,
+) -> bool {
+    if let (Some(l1), Some(l2)) = (e1.as_list(), e2.as_list()) {
+        if l1.len() >= 2
+            && l2.len() >= 2
+            && l1[0].as_atom() == Some("call")
+            && l2[0].as_atom() == Some("call")
+        {
+            if let (Some(n1), Some(n2)) = (l1[1].as_atom(), l2[1].as_atom()) {
+                if !is_wown(n1) && n1 != "len" {
+                    if n1 != n2 || l1.len() != l2.len() {
+                        return false;
+                    }
+                    return l1[2..]
+                        .iter()
+                        .zip(l2[2..].iter())
+                        .all(|(a1, a2)| val_expr_match(ctx, st_m, a1, a2, env1, env2));
+                }
+            }
+        }
+    }
+    let Some(v1) = weval(ctx, &st_m.tab, st_m, env1, e1, 1000) else { return false };
+    let Some(v2) = weval(ctx, &st_m.tab, st_m, env2, e2, 1000) else { return false };
+    let Some(k1) = flat_key(&st_m.tab, &v1) else { return false };
+    let Some(k2) = flat_key(&st_m.tab, &v2) else { return false };
+    same_key(&st_m.facts, &k1, &k2)
+}
+
+fn call_val_arrays_ok(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    c_vas: &[(String, String, String, usize, usize)],
+    sp_c: i64,
+    cw_opt: Option<(i64, usize)>,
+    wenv_c: &HashMap<String, WVal>,
+    st: &SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let c_vs_map: HashMap<&str, (&str, &SExpr)> = c
+        .valspecs
+        .iter()
+        .map(|(nm, idx_nm, ex)| (nm.as_str(), (idx_nm.as_str(), ex)))
+        .collect();
+    let p_vs_map: HashMap<&str, (&str, &SExpr)> = ctx
+        .fn_decl
+        .valspecs
+        .iter()
+        .map(|(nm, idx_nm, ex)| (nm.as_str(), (idx_nm.as_str(), ex)))
+        .collect();
+    for (xnm, rn, lrn, ch, el) in c_vas {
+        if !(*ch > 0 && *el > 0 && (*el % 4) == 0) {
+            return Err("invalid value-array parameters".to_string());
+        }
+        entail(&st.facts, &st.regs[lrn], stream)?;
+        let addr = &st.regs[rn];
+        let mut matched_va = None;
+        for (x0, r0, l0, ch0, el0) in &ctx.val_arrays_list {
+            let d = r_sub(addr, &r_var(*r0));
+            if d.v.is_empty() && !d.c.is_negative() {
+                if let Some(d0) = d.c.to_usize() {
+                    if (d0 % 4) == 0 {
+                        matched_va = Some((x0.as_str(), *l0, *ch0, *el0, d0));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((x0, l0, ch0, el0, d0)) = matched_va {
+            if !(*ch == ch0 && *el == el0 && (d0 % *el) == 0) {
+                return Err("called function value array does not align with caller value array".to_string());
+            }
+            let shift = d0 / *el;
+            entail(
+                &st.facts,
+                &r_sub(&r_var(l0), &r_add(&r_const_u64((shift * *ch) as u64), &st.regs[lrn])),
+                stream,
+            )?;
+            if let Some(&(idx_c, ex_c)) = c_vs_map.get(xnm.as_str()) {
+                let Some(&(idx_0, ex_0)) = p_vs_map.get(x0) else {
+                    return Err("caller value array missing valspec required by callee".to_string());
+                };
+                let u = st.nvars;
+                let mut st_m = st.clone();
+                st_m.nvars = u + 1;
+                let mut f_new = FactList::new();
+                f_new.push(r_var(u));
+                f_new.push(r_scale_i64(*ch as i64, &r_var(u)));
+                f_new.push(r_sub(
+                    &st.regs[lrn],
+                    &r_add(&r_scale_i64(*ch as i64, &r_var(u)), &r_const_u64(*ch as u64)),
+                ));
+                f_new.push(r_sub(
+                    &r_var(l0),
+                    &r_add(
+                        &r_scale_i64(*ch as i64, &r_var(u)),
+                        &r_const_u64(((shift + 1) * *ch) as u64),
+                    ),
+                ));
+                f_new.extend_rows(st.facts.items.iter().cloned());
+                st_m.facts = f_new;
+                let mut e1_env = wenv_c.clone();
+                e1_env.insert(idx_c.to_string(), WVal::Num(r_var(u)));
+                let mut e2_env = w_env(ctx);
+                e2_env.insert(idx_0.to_string(), WVal::Num(r_add(&r_const_u64(shift as u64), &r_var(u))));
+                if !val_expr_match(ctx, &st_m, ex_c, ex_0, &e1_env, &e2_env) {
+                    return Err("called function value-array entries do not match caller value array".to_string());
+                }
+            }
+        } else {
+            let Some(cf) = frame_at_reg(ctx, st, rn) else {
+                return Err("called function value array is neither a value-array slice nor in stack frame".to_string());
+            };
+            if !(sp_c <= cf && cf <= 0) {
+                return Err("called function value array is neither a value-array slice nor in stack frame".to_string());
+            }
+            let max_n = ((-cf) as usize) / *el;
+            let count = if let Some(&(idx_c, ex_c)) = c_vs_map.get(xnm.as_str()) {
+                let mut cnt = 0usize;
+                let nw = *el / 4;
+                for ii in 0..max_n.min(64) {
+                    let off = cf + (*el as i64) * (ii as i64);
+                    if off + (*el as i64) > 0 {
+                        break;
+                    }
+                    let mut fids: Option<Vec<usize>> = None;
+                    if (nw % 2) == 0 {
+                        let mut frows = Vec::with_capacity(nw);
+                        let mut ok_f = true;
+                        for p in 0..(nw / 2) {
+                            match st.stack_mem.get(&(off + 8 * p as i64)) {
+                                Some((cell_r, _)) if is_word32_row(st, &r_word(cell_r)) => {
+                                    frows.push(cell_r.clone());
+                                    frows.push(r_high(cell_r));
+                                }
+                                _ => {
+                                    ok_f = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if ok_f {
+                            let tids: Option<Vec<usize>> = frows
+                                .iter()
+                                .map(|fr| st.tab.find(&WordNode::Atom(r_word(fr))))
+                                .collect();
+                            if tids.is_some() {
+                                fids = tids;
+                            }
+                        }
+                    }
+                    if fids.is_none() && (0..nw).all(|k| st.frame_w.contains_key(&(off + 4 * k as i64))) {
+                        fids = Some((0..nw).map(|k| st.frame_w[&(off + 4 * k as i64)]).collect());
+                    }
+                    let Some(fids) = fids else { break };
+                    let mut ne = wenv_c.clone();
+                    ne.insert(idx_c.to_string(), WVal::Int(Int::from(ii)));
+                    let Some(WVal::List(ws)) = weval(ctx, &st.tab, st, &ne, ex_c, 1000) else { break };
+                    if ws.len() != nw {
+                        break;
+                    }
+                    let ok_match = ws.iter().zip(fids.iter()).all(|(w, &fid)| {
+                        matches!(w, WVal::Word(ps) if w_id_of(&st.tab, ps) == Some(fid))
+                    });
+                    if !ok_match {
+                        break;
+                    }
+                    cnt += 1;
+                }
+                cnt
+            } else {
+                max_n
+            };
+            let span_end = cf + (*el as i64) * (count as i64);
+            let disjoint = match cw_opt {
+                None => true,
+                Some((cw, cw_n)) => span_end <= cw || cw + (cw_n as i64) <= cf,
+            };
+            if !(sp_c <= cf && span_end <= 0 && disjoint) {
+                return Err("called function value array in frame overlaps output or exceeds frame".to_string());
+            }
+            entail(
+                &st.facts,
+                &r_sub(&r_const_u64(((count + 1) * *ch - 1) as u64), &st.regs[lrn]),
+                stream,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn callee_keeps_vec_set(ctx: &FnCtx<'_>, c: &FnDecl) -> HashSet<usize> {
+    if let Some(ref kv) = c.keeps_vec {
+        kv.iter().filter_map(|v| vec_reg_index(v)).collect()
+    } else if ctx.is_arm {
+        (8..16).collect()
+    } else {
+        HashSet::new()
+    }
+}
+
+fn after_call_w(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    c_keeps: &HashSet<String>,
+    st: &mut SymState,
+    sp_c: i64,
+    w_idx: usize,
+    first_w: usize,
+    m_words: usize,
+    g_nm: &str,
+    keys: Vec<FlatKey>,
+    is_bytes: bool,
+    rec_fields: Vec<RecField>,
+) {
+    let old_nv = st.nvars;
+    let base_v = old_nv + ctx.reg_names.len();
+    let is_rec = !rec_fields.is_empty();
+    let ids: Vec<usize> = (0..m_words).map(|k| st.tab.w_atom(&r_var(base_v + k))).collect();
+    st.stack_mem.retain(|&o, _| o >= sp_c);
+    st.frame_w.retain(|&o, _| o >= sp_c);
+    st.nvars = base_v + m_words + usize::from(is_rec);
+    for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
+        if r != ctx.sp_reg && !c_keeps.contains(r) {
+            let rv_i = r_var(old_nv + r_idx);
+            st.regs.insert(r.to_string(), rv_i.clone());
+            st.facts.push(rv_i.clone());
+            st.facts.push(r_sub(&r_const_u64(M64_U64), &rv_i));
+            st.marks.insert(r.to_string(), true);
+        }
+    }
+    for k in 0..m_words {
+        let vk = r_var(base_v + k);
+        st.facts.push(vk.clone());
+        st.facts.push(r_sub(&r_const_u64(W32_U64 - 1), &vk));
+        st.word32_vars.insert(base_v + k);
+    }
+    if is_rec {
+        st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
+    }
+    st.flags_zf = None;
+    st.flags_cf = None;
+    st.flag_mark_zf = true;
+    st.flag_mark_cf = true;
+    st.intact.remove(&w_idx);
+    let c_kv = callee_keeps_vec_set(ctx, c);
+    st.vec_intact.retain(|vr| c_kv.contains(vr));
+    for (k, &tid) in ids.iter().enumerate() {
+        st.wrote_w.insert((w_idx, first_w + k), tid);
+    }
+    if is_rec {
+        let u = base_v + m_words;
+        st.known_use.add(g_nm, keys, u);
+        st.known_record.insert(0, (u, rec_fields, ids));
+    } else if is_bytes {
+        st.known_held_b.add(g_nm, keys, ids);
+    } else {
+        st.known_held.add(g_nm, keys, ids);
+    }
+}
+
+fn after_call_f(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    c_keeps: &HashSet<String>,
+    st: &mut SymState,
+    sp_c: i64,
+    cw: i64,
+    m_words: usize,
+    g_nm: &str,
+    keys: Vec<FlatKey>,
+    rec_fields: Vec<RecField>,
+) {
+    let old_nv = st.nvars;
+    let base_v = old_nv + ctx.reg_names.len();
+    let is_rec = !rec_fields.is_empty();
+    let ids: Vec<usize> = (0..m_words).map(|k| st.tab.w_atom(&r_var(base_v + k))).collect();
+    let n_bytes = (4 * m_words) as i64;
+    st.stack_mem.retain(|&o, _| o >= sp_c && (o + 8 <= cw || cw + n_bytes <= o));
+    let w32 = Int::from(W32_U64);
+    for j in 0..(m_words / 2) {
+        let cell_r = r_add(&r_var(base_v + 2 * j), &r_scale(&w32, &r_var(base_v + 2 * j + 1)));
+        st.stack_mem.insert(cw + 8 * j as i64, (cell_r, true));
+    }
+    st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_bytes <= o));
+    st.nvars = base_v + m_words + usize::from(is_rec);
+    for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
+        if r != ctx.sp_reg && !c_keeps.contains(r) {
+            let rv_i = r_var(old_nv + r_idx);
+            st.regs.insert(r.to_string(), rv_i.clone());
+            st.facts.push(rv_i.clone());
+            st.facts.push(r_sub(&r_const_u64(M64_U64), &rv_i));
+            st.marks.insert(r.to_string(), true);
+        }
+    }
+    for k in 0..m_words {
+        let vk = r_var(base_v + k);
+        st.facts.push(vk.clone());
+        st.facts.push(r_sub(&r_const_u64(W32_U64 - 1), &vk));
+        st.word32_vars.insert(base_v + k);
+    }
+    if is_rec {
+        st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
+    }
+    st.flags_zf = None;
+    st.flags_cf = None;
+    st.flag_mark_zf = true;
+    st.flag_mark_cf = true;
+    let c_kv = callee_keeps_vec_set(ctx, c);
+    st.vec_intact.retain(|vr| c_kv.contains(vr));
+    if is_rec {
+        let u = base_v + m_words;
+        st.known_use.add(g_nm, keys, u);
+        st.known_record.insert(0, (u, rec_fields, ids));
+    } else {
+        st.known_held.add(g_nm, keys, ids);
+    }
+}
+
+pub fn callee_arg_regs(is_arm: bool, c: &FnDecl) -> Vec<String> {
+    if let Some(ref rs) = c.argregs {
+        rs.clone()
+    } else if is_arm {
+        ARM_ARGS.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        X86_ARGS.iter().map(|s| (*s).to_string()).collect()
+    }
+}
+
+pub fn callee_keeps_set(is_arm: bool, c: &FnDecl) -> HashSet<String> {
+    if let Some(ref ks) = c.keeps {
+        ks.iter().cloned().collect()
+    } else if is_arm {
+        ARM_CALLEE_SAVED.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        X86_CALLEE_SAVED.iter().map(|s| (*s).to_string()).collect()
+    }
+}
+
+pub fn callee_ret_reg(is_arm: bool, c: &FnDecl) -> String {
+    if let Some(ref rr) = c.retreg {
+        rr.clone()
+    } else if is_arm {
+        "x0".to_string()
+    } else {
+        "rax".to_string()
+    }
+}
+
+/// Unified call / tail-call verification (`symCallL`, `symCallPlain`, `symCallB`, `symCallF`, `symCallW`).
+pub fn do_sym_call(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    callee_nm: &str,
+    st: &mut SymState,
+    sp_c: i64,
+    extra: i64,
+    is_tail: bool,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let c_arg_regs = callee_arg_regs(ctx.is_arm, c);
+    let c_keeps = callee_keeps_set(ctx.is_arm, c);
+    let c_ret_reg = callee_ret_reg(ctx.is_arm, c);
+    let cruns = c_runs(c, &c_arg_regs)?;
+
+    needs_of(ctx, c, &cruns.rmap, st)?;
+    sym_know(st, stream, 200)?;
+
+    let cenv_num: HashMap<String, Row> = c
+        .args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.name.clone(), st.regs[&c_arg_regs[i]].clone()))
+        .collect();
+    check_call_stack(ctx, c, sp_c, extra, &cenv_num, &st.facts, stream)?;
+    call_mbounds_ok(ctx, c, &cruns.fixeds, sp_c, st, stream)?;
+    for (anm, bnd) in &c.atleast {
+        if let Some(v) = cenv_num.get(anm) {
+            entail(&st.facts, &r_sub(v, &r_const(bnd.clone())), stream)?;
+        }
+    }
+    for (k, terms) in &c.linpre {
+        let row = linpre_row_num(k, terms, &cenv_num)?;
+        entail(&st.facts, &row, stream)?;
+    }
+    check_call_align_ld(ctx, c, &c_arg_regs, st)?;
+    if !is_tail && callee_nm == ctx.fn_decl.name {
+        let Some(ref dnm) = ctx.fn_decl.decreases else {
+            return Err("recursive call without `decreases`".to_string());
+        };
+        let Some(SpecVal::Row(orig_d)) = ctx.env.get(dnm) else {
+            return Err("recursive call `decreases` arg is not a number".to_string());
+        };
+        entail(&st.facts, &r_sub(&r_sub(orig_d, &cenv_num[dnm]), &r_const_i64(1)), stream)?;
+    }
+
+    // Trace cleanliness check on callee arguments (`Core.lean:callQuiet`)
+    for (i, a) in c.args.iter().enumerate() {
+        let rn = &c_arg_regs[i];
+        match &a.kind {
+            ArgKind::Number => {
+                if !c.hidden.contains(&a.name) && st.marks[rn] {
+                    return Err(format!(
+                        "callee `{callee_nm}` trace arg `{}` may depend on values kept out of trace",
+                        a.name
+                    ));
+                }
+            }
+            ArgKind::Bytes(alen) => {
+                if st.marks[rn] {
+                    return Err(format!(
+                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
+                        a.name
+                    ));
+                }
+                if !c.hidden.contains(&a.name) {
+                    let Some(lrn) = cruns.rmap.get(alen) else {
+                        return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
+                    };
+                    if st.marks[lrn] {
+                        return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
+                    }
+                    let Some(match_b) = find_run_slice(ctx, st, rn, lrn) else {
+                        return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
+                    };
+                    let bnm = match &match_b {
+                        SpecVal::Buf(b) | SpecVal::Slice(b, _, _) => b.as_str(),
+                        _ => return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace")),
+                    };
+                    if !ctx.buf_clean[bnm] {
+                        return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
+                    }
+                }
+            }
+            ArgKind::Fixed(cnt_s) => {
+                if st.marks[rn] {
+                    return Err(format!(
+                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
+                        a.name
+                    ));
+                }
+                if !c.hidden.contains(&a.name) {
+                    let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
+                    let Some(cf) = frame_at_reg(ctx, st, rn) else {
+                        return Err(format!("callee `{callee_nm}` exposes fixed buffer kept out of caller trace"));
+                    };
+                    if (cnt % 8) != 0
+                        || (0..(cnt / 8)).any(|k| {
+                            st.stack_mem
+                                .get(&(cf + 8 * k as i64))
+                                .map_or(true, |&(_, mk)| mk)
+                        })
+                    {
+                        return Err(format!("callee `{callee_nm}` exposes fixed buffer kept out of caller trace"));
+                    }
+                }
+            }
+            _ => {
+                if st.marks[rn] {
+                    return Err(format!(
+                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
+                        a.name
+                    ));
+                }
+            }
+        }
+    }
+
+    // Case 1: `symCallL` (lane table)
+    if !c.lanes.is_empty() {
+        if !cruns.vas.is_empty() {
+            return Err("callee with both lane table and valarray not handled".to_string());
+        }
+        call_frame_touch(ctx, st, &cruns.fixeds, &cruns.inouts);
+        if !(cruns.inouts.is_empty()
+            && c.ensures.is_empty()
+            && cruns.regions.is_empty()
+            && c.returns.is_none()
+            && c.result.is_none())
+        {
+            return Err("lane-table callee with extra outputs not handled".to_string());
+        }
+        if cruns.outs.len() != 1 || cruns.tables.len() != 1 {
+            return Err("lane-table callee must have one out and one table".to_string());
+        }
+        let (ref run_o, ref ro, n_o) = cruns.outs[0];
+        let (ref tx, ref tr, cnt_t, ref lr_t) = cruns.tables[0];
+        let nb_r = &st.regs[lr_t];
+        let cw = frame_at_reg(ctx, st, ro);
+        let ct = frame_at_reg(ctx, st, tr);
+        if !nb_r.v.is_empty() || nb_r.c.is_negative() {
+            return Err("lane-table callee block count or frame buffers not constant".to_string());
+        }
+        let (Some(cw), Some(ct), Some(nb)) = (cw, ct, nb_r.c.to_usize()) else {
+            return Err("lane-table callee block count or frame buffers not constant".to_string());
+        };
+        let n_o_i = n_o as i64;
+        let t_bytes = (8 * cnt_t) as i64;
+        if !(sp_c <= cw
+            && cw + n_o_i <= 0
+            && (n_o % 8) == 0
+            && sp_c <= ct
+            && ct + t_bytes <= 0
+            && (ct + t_bytes <= cw || cw + n_o_i <= ct))
+        {
+            return Err("lane-table callee table/output outside frame or overlapping".to_string());
+        }
+        for (_, frn, fcnt) in &cruns.fixeds {
+            if let Some(cf) = frame_at_reg(ctx, st, frn) {
+                if !(cf + (*fcnt as i64) <= cw || cw + n_o_i <= cf) {
+                    return Err("lane-table callee fixed input overlaps output in frame".to_string());
+                }
+            }
+        }
+        for (i, a) in c.args.iter().enumerate() {
+            if let ArgKind::Fixed(cnt_s) = &a.kind {
+                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
+                if let Some((fp_j, _, fp_off)) = fixed_part(ctx, st, &c_arg_regs[i], cnt) {
+                    if (fp_off % 4) == 0 {
+                        for kw in 0..(cnt / 4) {
+                            st.tab.intern(WordNode::Input(fp_j, fp_off / 4 + kw));
+                        }
+                    }
+                }
+            }
+        }
+        let mut lanes_val = Vec::with_capacity(cnt_t);
+        for li in 0..cnt_t {
+            let Some((a, _)) = st.stack_mem.get(&(ct + 8 * li as i64)).cloned() else {
+                return Err("lane table cell missing in stack frame".to_string());
+            };
+            let mut lids: Option<Vec<usize>> = None;
+            if let Some((mf_j, mf_off, mf_cnt)) = find_in_runs(&a, &ctx.fixeds_list) {
+                if mf_off.v.is_empty() {
+                    if let Some(c0) = mf_off.c.to_usize() {
+                        if (c0 % 4) == 0 && c0 + 64 * nb <= mf_cnt {
+                            lids = Some(
+                                (0..(16 * nb))
+                                    .map(|k| st.tab.intern(WordNode::Input(mf_j, c0 / 4 + k)))
+                                    .collect(),
+                            );
+                        }
+                    }
+                }
+            }
+            if lids.is_none() {
+                for (kr, &(br, lr)) in ctx.regions_list.iter().enumerate() {
+                    if a.coeff_is_one(br) {
+                        let off = r_sub(&a, &r_var(br));
+                        if off.v.is_empty() {
+                            if let Some(c0) = off.c.to_usize() {
+                                if (c0 % 4) == 0
+                                    && st.facts.plain(&r_sub(&r_var(lr), &r_const_u64((c0 + 64 * nb) as u64)))
+                                {
+                                    let j = ctx.fixeds_list.len() + ctx.inouts_list.len() + kr;
+                                    lids = Some(
+                                        (0..(16 * nb))
+                                            .map(|k| st.tab.intern(WordNode::Input(j, c0 / 4 + k)))
+                                            .collect(),
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if lids.is_none() {
+                let fo = r_sub(&a, &ctx.entry_regs[ctx.sp_reg]);
+                if fo.v.is_empty() {
+                    if let Some(fo_i) = fo.c.to_i64() {
+                        let b_sz = (64 * nb) as i64;
+                        if sp_c <= fo_i && fo_i + b_sz <= 0 && (fo_i + b_sz <= cw || cw + n_o_i <= fo_i) {
+                            let mut frows = Vec::with_capacity(16 * nb);
+                            let mut ok_fr = true;
+                            for kw in 0..(16 * nb) {
+                                match frame_word_row(st, fo_i + 4 * kw as i64) {
+                                    Some(fw) => frows.push(fw),
+                                    None => {
+                                        ok_fr = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if ok_fr {
+                                lids = Some(frows.iter().map(|fr| st.tab.w_atom(fr)).collect());
+                            }
+                        }
+                    }
+                }
+            }
+            let Some(lids) = lids else {
+                return Err("lane address in table does not point to known blocks".to_string());
+            };
+            let blocks: Vec<WVal> = (0..nb)
+                .map(|b| {
+                    WVal::List(
+                        lids[16 * b..16 * (b + 1)]
+                            .iter()
+                            .map(|&tid| WVal::Word(vec![(tid, 1)]))
+                            .collect(),
+                    )
+                })
+                .collect();
+            lanes_val.push(WVal::List(blocks));
+        }
+        let mut wenv_l: HashMap<String, WVal> = HashMap::new();
+        wenv_l.insert(tx.clone(), WVal::List(lanes_val));
+        for (i, a) in c.args.iter().enumerate() {
+            let rn = &c_arg_regs[i];
+            match &a.kind {
+                ArgKind::Number => {
+                    wenv_l.insert(a.name.clone(), WVal::Num(st.regs[rn].clone()));
+                }
+                ArgKind::Fixed(cnt_s) => {
+                    let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
+                    if a.name == *tx {
+                        if rn != tr || cnt != 8 * cnt_t {
+                            return Err("lane table argument mismatch".to_string());
+                        }
+                    } else if let Some((_, fp_r, fp_off)) = fixed_part(ctx, st, rn, cnt) {
+                        wenv_l.insert(a.name.clone(), WVal::Part(fp_r, fp_off, cnt));
+                    } else if let Some((_, fr_ids)) = frame_run(ctx, st, rn, cnt, sp_c) {
+                        wenv_l.insert(a.name.clone(), WVal::WBytes(fr_ids));
+                    } else {
+                        return Err("lane-table callee fixed arg not in readable run or frame".to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out_rows = Vec::new();
+        let mut a_off = 0usize;
+        for (erun, epart, eval_e) in &c.ensuresw {
+            let Some((p_lo, m_bytes)) = *epart else {
+                return Err("lane-table callee ensuresw does not partition output run".to_string());
+            };
+            if erun != run_o || p_lo != a_off || (m_bytes % 4) != 0 {
+                return Err("lane-table callee ensuresw does not partition output run".to_string());
+            }
+            let mut use_hit = None;
+            if let Some(items) = eval_e.as_list() {
+                if items.len() == 3 && items[0].as_atom() == Some("call") && items[1].as_atom() == Some("bytes_of") {
+                    if let Some(WVal::Use(h)) = nameval(ctx, st, &wenv_l, &items[2], 250, false) {
+                        use_hit = st.known_use.by_val.get(&h).cloned();
+                    }
+                }
+            }
+            let nw = m_bytes / 4;
+            let base_w = st.nvars;
+            st.nvars += nw;
+            let w_rows: Vec<Row> = (0..nw).map(|k| r_var(base_w + k)).collect();
+            let w_ids: Vec<usize> = w_rows.iter().map(|wr| st.tab.w_atom(wr)).collect();
+            for k in 0..nw {
+                st.word32_vars.insert(base_w + k);
+                st.facts.push(r_var(base_w + k));
+                st.facts.push(r_sub(&r_const_u64(W32_U64 - 1), &r_var(base_w + k)));
+            }
+            if let Some((ufn, uks)) = use_hit {
+                st.known_held.add(&ufn, uks, w_ids);
+            }
+            out_rows.extend(w_rows);
+            a_off += m_bytes;
+        }
+        if out_rows.len() * 4 != n_o {
+            return Err("lane-table callee ensuresw word count mismatch".to_string());
+        }
+        for (anm, bnd) in &c.below {
+            if let Some(v) = cenv_num.get(anm) {
+                entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
+            }
+        }
+        st.stack_mem.retain(|&o, _| o >= sp_c && (o + 8 <= cw || cw + n_o_i <= o));
+        let w32 = Int::from(W32_U64);
+        for j in 0..(out_rows.len() / 2) {
+            let cell_r = r_add(&out_rows[2 * j], &r_scale(&w32, &out_rows[2 * j + 1]));
+            st.stack_mem.insert(cw + 8 * j as i64, (cell_r, true));
+        }
+        st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_o_i <= o));
+        let old_nv = st.nvars;
+        st.nvars += ctx.reg_names.len();
+        for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
+            if r != ctx.sp_reg && !c_keeps.contains(r) {
+                let rv_i = r_var(old_nv + r_idx);
+                st.regs.insert(r.to_string(), rv_i.clone());
+                st.facts.push(rv_i.clone());
+                st.facts.push(r_sub(&r_const_u64(M64_U64), &rv_i));
+                st.marks.insert(r.to_string(), true);
+            }
+        }
+        st.flags_zf = None;
+        st.flags_cf = None;
+        st.flag_mark_zf = true;
+        st.flag_mark_cf = true;
+        let c_kv = callee_keeps_vec_set(ctx, c);
+        st.vec_intact.retain(|vr| c_kv.contains(vr));
+        return Ok(());
+    }
+
+    // Case 2: `symCallPlain`
+    if cruns.outs.is_empty()
+        && c.ensures.is_empty()
+        && cruns.fixeds.is_empty()
+        && cruns.inouts.is_empty()
+        && c.ensuresw.is_empty()
+    {
+        if !cruns.vas.is_empty() {
+            return Err("plain callee with valarray not handled".to_string());
+        }
+        let mut cenv: HashMap<String, SpecVal> = HashMap::new();
+        for (i, a) in c.args.iter().enumerate() {
+            let rn = &c_arg_regs[i];
+            if let ArgKind::Bytes(alen) = &a.kind {
+                let Some(lrn) = cruns.rmap.get(alen) else { continue };
+                let Some(match_b) = find_run_slice(ctx, st, rn, lrn) else {
+                    return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
+                };
+                cenv.insert(a.name.clone(), match_b);
+            } else {
+                cenv.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
+            }
+        }
+        for (anm, bnd) in &c.below {
+            if let Some(SpecVal::Row(v)) = cenv.get(anm) {
+                entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
+            }
+        }
+        for req in &c.requires {
+            check_fact(ctx, req, &cenv, st, stream)?;
+        }
+        st.stack_mem.retain(|&o, _| o >= sp_c);
+        st.frame_w.retain(|&o, _| o >= sp_c);
+        let base_v = st.nvars;
+        st.nvars += ctx.reg_names.len();
+        for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
+            if r != ctx.sp_reg && !c_keeps.contains(r) {
+                let rv_i = r_var(base_v + r_idx);
+                st.regs.insert(r.to_string(), rv_i.clone());
+                st.facts.push(rv_i.clone());
+                st.facts.push(r_sub(&r_const_u64(M64_U64), &rv_i));
+                st.marks.insert(r.to_string(), true);
+            }
+        }
+        st.flags_zf = None;
+        st.flags_cf = None;
+        st.flag_mark_zf = true;
+        st.flag_mark_cf = true;
+        if let Some(ref rb) = c.ret_below {
+            let ret_r = st.regs[&c_ret_reg].clone();
+            st.facts.push(r_sub(&r_const(rb - Int::one()), &ret_r));
+        }
+        if let Some(ref ret_e) = c.returns {
+            let ret_val = eval_sexpr(ctx, ret_e, &cenv, st, Some(stream))?;
+            let rv = st.regs[&c_ret_reg].clone();
+            match ret_val {
+                SpecVal::Row(r) => {
+                    st.facts.push(r_sub(&rv, &r));
+                    st.facts.push(r_sub(&r, &rv));
+                }
+                other => {
+                    st.eqs.insert(0, (other, SpecVal::Row(rv)));
+                }
+            }
+            st.marks.insert(c_ret_reg, false);
+        } else if c.result.is_some() && c.result_dep.is_none() {
+            st.marks.insert(c_ret_reg, false);
+        }
+        return Ok(());
+    }
+
+    // Case 3: `symCallB` (byte-level ensures writing into caller inout word run)
+    if cruns.inouts.is_empty() && c.ensuresw.is_empty() {
+        if !cruns.vas.is_empty()
+            || !c.mbounds.is_empty()
+            || !cruns.fixeds.is_empty()
+            || c.returns.is_some()
+            || c.result.is_some()
+        {
+            return Err("byte-output callee with extra clauses not handled".to_string());
+        }
+        call_touch(ctx, st, &cruns.outs);
+        if cruns.outs.len() != 1 || c.ensures.len() != 1 {
+            return Err("byte-output callee must have one out and one ensures".to_string());
+        }
+        let (ref run_o, ref ro, n_o) = cruns.outs[0];
+        let (ref erun, ref elo, ref ehi, ref eval_e) = c.ensures[0];
+        let zero_e = SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom("0".to_string())]);
+        let hi_e = SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom(n_o.to_string())]);
+        if !(erun == run_o && *elo == zero_e && *ehi == hi_e) {
+            return Err("byte-output callee ensures must cover full out run".to_string());
+        }
+        let Some((w_idx, first_w, _)) = call_run(ctx, st, ro, n_o) else {
+            return Err("byte-output callee out run not whole known words of caller inout".to_string());
+        };
+        let mut wenv_b: HashMap<String, WVal> = HashMap::new();
+        for (i, a) in c.args.iter().enumerate() {
+            let rn = &c_arg_regs[i];
+            match &a.kind {
+                ArgKind::Number => {
+                    wenv_b.insert(a.name.clone(), WVal::Num(st.regs[rn].clone()));
+                }
+                ArgKind::Bytes(alen) => {
+                    if let Some(lrn) = cruns.rmap.get(alen) {
+                        let Some((br, off, lrow)) = region_part(ctx, st, rn, lrn) else {
+                            return Err(format!(
+                                "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
+                                a.name
+                            ));
+                        };
+                        wenv_b.insert(a.name.clone(), WVal::Span(br, off, lrow));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let items = eval_e.as_list().ok_or("byte-output callee ensures must be a definition call")?;
+        if items.len() < 2 || items[0].as_atom() != Some("call") {
+            return Err("byte-output callee ensures must be a definition call".to_string());
+        }
+        let g_nm = items[1].as_atom().ok_or("byte-output callee ensures definition missing")?;
+        let def = ctx
+            .defs
+            .get(g_nm)
+            .filter(|_| !is_wown(g_nm) && g_nm != "len")
+            .ok_or("byte-output callee ensures definition missing")?;
+        let mut vs = Vec::with_capacity(items.len() - 2);
+        for ae in &items[2..] {
+            let v = weval(ctx, &st.tab, st, &wenv_b, ae, 1000)
+                .ok_or("byte-output callee ensures arguments not followed")?;
+            vs.push(v);
+        }
+        let ks = flat_keys(&st.tab, &vs).ok_or("byte-output callee ensures keys invalid")?;
+        if ks.len() != def.params.len() || !ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())) {
+            return Err("byte-output callee ensures keys invalid".to_string());
+        }
+        for (anm, bnd) in &c.below {
+            if let Some(v) = cenv_num.get(anm) {
+                entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
+            }
+        }
+        after_call_w(ctx, c, &c_keeps, st, sp_c, w_idx, first_w, n_o / 4, g_nm, ks, true, Vec::new());
+        return Ok(());
+    }
+
+    // Case 4 & 5: `symCallF` (writes into caller stack frame) or `symCallW` (writes into caller out/inout run)
+    let in_frame = cruns.outs.iter().any(|(_, rn, _)| frame_at_reg(ctx, st, rn).is_some());
+    if in_frame {
+        call_frame_touch(ctx, st, &cruns.fixeds, &cruns.inouts);
+    } else {
+        call_touch(ctx, st, &cruns.outs);
+        call_frame_touch(ctx, st, &cruns.fixeds, &cruns.inouts);
+    }
+    if cruns.outs.len() != 1 || c.ensuresw.len() != 1 {
+        return Err("word-output callee must have one output run and one ensuresw".to_string());
+    }
+    let (ref run_o, ref ro, n_o) = cruns.outs[0];
+    let is_inout = cruns.inouts.len() == 1 && cruns.inouts[0] == cruns.outs[0];
+    if !(is_inout || cruns.inouts.is_empty()) {
+        return Err("word-output callee inout mismatch".to_string());
+    }
+    let (ref erun, epart, ref eval_e) = c.ensuresw[0];
+    if erun != run_o || epart.is_some() {
+        return Err("word-output callee ensuresw mismatch".to_string());
+    }
+    for (i, a) in c.args.iter().enumerate() {
+        if let ArgKind::Fixed(cnt_s) = &a.kind {
+            let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
+            if let Some((fp_j, _, fp_off)) = fixed_part(ctx, st, &c_arg_regs[i], cnt) {
+                if (fp_off % 4) == 0 {
+                    for kw in 0..(cnt / 4) {
+                        st.tab.intern(WordNode::Input(fp_j, fp_off / 4 + kw));
+                    }
+                }
+            }
+        }
+    }
+
+    let (cw_opt, w_idx, first_w, out_ids) = if in_frame {
+        let Some(cw) = frame_at_reg(ctx, st, ro) else {
+            return Err("word-output callee frame buffer outside frame or misaligned".to_string());
+        };
+        if !(sp_c <= cw && cw + (n_o as i64) <= 0 && (n_o % 8) == 0) {
+            return Err("word-output callee frame buffer outside frame or misaligned".to_string());
+        }
+        for (_, frn, fcnt) in &cruns.fixeds {
+            if let Some(cf) = frame_at_reg(ctx, st, frn) {
+                if !(cf + (*fcnt as i64) <= cw || cw + (n_o as i64) <= cf) {
+                    return Err("word-output callee fixed input overlaps output in frame".to_string());
+                }
+            }
+        }
+        let ids = frame_fill(st, cw, n_o / 4);
+        (Some((cw, n_o)), 0usize, 0usize, ids)
+    } else {
+        let cr = if is_inout {
+            call_run(ctx, st, ro, n_o)
+        } else {
+            call_run_write(ctx, st, ro, n_o)
+        };
+        let Some((wi, fw, ids)) = cr else {
+            return Err("word-output callee output run not valid words of caller output".to_string());
+        };
+        (None, wi, fw, ids)
+    };
+
+    let out_span = if in_frame { None } else { Some((w_idx, first_w, n_o / 4)) };
+    let mut wenv_w: HashMap<String, WVal> = HashMap::new();
+    for (i, a) in c.args.iter().enumerate() {
+        let rn = &c_arg_regs[i];
+        match &a.kind {
+            ArgKind::Number => {
+                wenv_w.insert(a.name.clone(), WVal::Num(st.regs[rn].clone()));
+            }
+            ArgKind::Fixed(cnt_s) => {
+                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
+                if let Some((_, fp_r, fp_off)) = fixed_part(ctx, st, rn, cnt) {
+                    wenv_w.insert(a.name.clone(), WVal::Part(fp_r, fp_off, cnt));
+                } else if let Some((_, fr_ids)) = frame_run(ctx, st, rn, cnt, sp_c) {
+                    wenv_w.insert(a.name.clone(), WVal::WBytes(fr_ids));
+                } else if let Some(wo_ids) = written_out_run(ctx, st, out_span, rn, cnt) {
+                    wenv_w.insert(a.name.clone(), WVal::WBytes(wo_ids));
+                } else {
+                    return Err(format!("callee `{callee_nm}` fixed arg `{}` not in readable run or frame", a.name));
+                }
+            }
+            ArgKind::Bytes(alen) => {
+                if let Some(lrn) = cruns.rmap.get(alen) {
+                    let Some((br, off, lrow)) = region_part(ctx, st, rn, lrn) else {
+                        return Err(format!(
+                            "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
+                            a.name
+                        ));
+                    };
+                    wenv_w.insert(a.name.clone(), WVal::Span(br, off, lrow));
+                }
+            }
+            ArgKind::Inout(_) => {
+                wenv_w.insert(a.name.clone(), WVal::WBytes(out_ids.clone()));
+            }
+            _ => {}
+        }
+    }
+
+    let items = eval_e.as_list().ok_or("word-output callee ensuresw must be `(call bytes_of ...)`")?;
+    if items.len() != 3 || items[0].as_atom() != Some("call") || items[1].as_atom() != Some("bytes_of") {
+        return Err("word-output callee ensuresw must be `(call bytes_of ...)`".to_string());
+    }
+    let inner_e = &items[2];
+    let inner_items = inner_e.as_list().ok_or("word-output callee ensuresw shape not handled")?;
+    let mut rec_fields: Vec<RecField> = Vec::new();
+    let (g_nm, g_args): (&str, &[SExpr]) = if inner_items.len() >= 2 && inner_items[0].as_atom() == Some("call") {
+        (inner_items[1].as_atom().ok_or("malformed ensuresw call")?, &inner_items[2..])
+    } else if inner_items.len() == 4 && inner_items[0].as_atom() == Some("let") && cruns.vas.is_empty() {
+        let rec_x = inner_items[1].as_atom().ok_or("malformed record let")?;
+        let call_l = inner_items[2].as_list().ok_or("malformed record call")?;
+        if call_l.len() < 2 || call_l[0].as_atom() != Some("call") {
+            return Err("word-output callee ensuresw shape not handled".to_string());
+        }
+        let g_nm = call_l[1].as_atom().ok_or("malformed record call name")?;
+        let parsed_f = parse_rec_body(rec_x, &inner_items[3])
+            .ok_or("word-output callee serialized record layout invalid")?;
+        let def = ctx.defs.get(g_nm).ok_or("word-output callee serialized record layout invalid")?;
+        let fnames: Vec<&str> = parsed_f.iter().map(|rf| rf.name()).collect();
+        let uniq: HashSet<&str> = fnames.iter().copied().collect();
+        let total_w: usize = parsed_f.iter().map(|rf| rf.nwords()).sum();
+        if total_w != n_o / 4 || uniq.len() != fnames.len() || !returns_record(&fnames, &def.body) {
+            return Err("word-output callee serialized record does not match definition".to_string());
+        }
+        rec_fields = parsed_f;
+        (g_nm, &call_l[2..])
+    } else {
+        return Err("word-output callee ensuresw shape not handled".to_string());
+    };
+
+    let def = ctx
+        .defs
+        .get(g_nm)
+        .filter(|_| !is_wown(g_nm) && g_nm != "len")
+        .ok_or("word-output callee ensuresw definition missing")?;
+    let mut vs = Vec::with_capacity(g_args.len());
+    for ae in g_args {
+        let v = weval(ctx, &st.tab, st, &wenv_w, ae, 1000)
+            .ok_or("word-output callee ensuresw arguments not followed")?;
+        vs.push(v);
+    }
+    let ks = flat_keys(&st.tab, &vs).ok_or("word-output callee ensuresw keys invalid")?;
+    if ks.len() != def.params.len() || !ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())) {
+        return Err("word-output callee ensuresw keys invalid".to_string());
+    }
+    for (anm, bnd) in &c.below {
+        if let Some(v) = cenv_num.get(anm) {
+            entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
+        }
+    }
+    call_val_arrays_ok(ctx, c, &cruns.vas, sp_c, cw_opt, &wenv_w, st, stream)?;
+
+    if let Some((cw, _)) = cw_opt {
+        after_call_f(ctx, c, &c_keeps, st, sp_c, cw, n_o / 4, g_nm, ks, rec_fields);
+    } else {
+        after_call_w(ctx, c, &c_keeps, st, sp_c, w_idx, first_w, n_o / 4, g_nm, ks, false, rec_fields);
+    }
+    Ok(())
+}

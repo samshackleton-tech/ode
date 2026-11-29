@@ -37,7 +37,7 @@ def _dual_verify(testcase, src_text, fn_name, targets=("x86_64", "arm64"), check
                 ode_audit.audit_binary(out_o, out_p, verify_bin=dump)
                 tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
                 r2 = subprocess.run(
-                    [sys.executable, os.path.join(ROOT, "proof-core", "verify2.py"), tab, st_p, pf_p],
+                    ode_audit._find_verify2() + [tab, st_p, pf_p],
                     capture_output=True, text=True,
                 )
                 testcase.assertEqual(r2.returncode, 0, f"{fn_name}/{target} verify2: {r2.stdout}{r2.stderr}")

@@ -3,3 +3,4 @@ __pycache__/
 lake-manifest.json
 .venv/
 uv.lock
+proof-core/verify2-rs/target/

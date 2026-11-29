@@ -46,8 +46,8 @@ BINARY:   utf8_decode_2byte_x86_64.o
 ```
 
 To cross-check the exact same machine code and `.proof` file with **both** independent verifiers
-(Lean 4 `odeverify` and standalone pure-Python `proof-core/verify2.py`), or to verify with pure
-Python alone without installing Lean, pass `--verifier`:
+(Lean 4 `odeverify` and standalone Rust `proof-core/verify2-rs` / `ode-verify2`), or to verify with
+Rust alone without installing Lean, pass `--verifier`:
 
 ```sh
 ode audit path/to/binary --proof path/to/binary.proof --verifier both
@@ -235,10 +235,10 @@ size, and how it is checked.
 | Component | Size | How it is checked today |
 |---|---|---|
 | **Lean 4 verifier (`proof-core/*.lean`)** | 8,881 lines across 7 files (`Core.lean`: 6,179 lines) | Formally proved sound in Lean 4 (zero `sorry`, standard axioms only). |
-| **Independent Python verifier (`proof-core/verify2.py`)** | 5,417 lines of standalone Python | Shares zero verification code with Lean or the prover; checks the exact same `.statement` and order-independent (`r ...`) `.proof` files across scalar, loop, word-memory, alignment/disjointness, record, value-array, logarithmic stack-budget, 128-bit NEON/SSE4.1, and 512-bit AVX-512 bundles—including all four full multi-function BLAKE3-Servil hashers (x86-64 14-fn & 19-fn, AArch64 7-fn & 8-fn) via `ode audit --verifier verify2` or `--verifier both`. |
-| **Instruction tables (`core/x86.tab`, `arm64/arm64.tab`)** | 114 x86-64 rows; 71 AArch64 rows | Cross-checked against real x86-64 and AArch64 hardware (`0` diffs); all 71 of the 71 AArch64 rows are formally proved against Google DeepMind's `arm64-semantics` (`arm64/agree/`). |
+| **Independent Rust verifier (`proof-core/verify2-rs`)** | 11,035 lines across 10 Rust files (`chumsky` + `num-bigint`) | Shares zero verification code with Lean or the prover; checks the exact same `.statement` and order-independent (`r ...`) `.proof` files across scalar, loop, word-memory, alignment/disjointness, record, value-array, logarithmic stack-budget, 128-bit NEON/SSE4.1, and 512-bit AVX-512 bundles—including all four full multi-function BLAKE3-Servil hashers (x86-64 14-fn & 19-fn, AArch64 7-fn & 8-fn) via `ode audit --verifier verify2` or `--verifier both`. |
+| **Instruction tables (`core/x86.tab`, `arm64/arm64.tab`)** | 115 x86-64 rows; 71 AArch64 rows | Cross-checked against real x86-64 and AArch64 hardware (`0` diffs); all 71 of the 71 AArch64 rows are formally proved against Google DeepMind's `arm64-semantics` (`arm64/agree/`). |
 | **Statement builder (`proof-core/statement.py`)** | 938 lines of Python | Tested and audited, not yet formally proved. Translates ELF `.o` + canonical `.ocl` into `.statement`. |
-| **Auditor front-end (`lang/ode_canon.py`, `lang/ode_audit.py`)** | 2,864 lines of Python | Tested with positive and adversarial controls (`lang/test_ode_canon.py`, `proof-core/test_ode_audit.py`, `proof-core/test_verify2.py`); checks ELF structure, `.ode.ocl`, hashes, and invokes `odeverify`, `verify2.py`, or both. |
+| **Auditor front-end (`lang/ode_canon.py`, `lang/ode_audit.py`)** | 2,864 lines of Python | Tested with positive and adversarial controls (`lang/test_ode_canon.py`, `proof-core/test_ode_audit.py`, `proof-core/test_verify2.py`); checks ELF structure, `.ode.ocl`, hashes, and invokes `odeverify`, `ode-verify2`, or both. |
 | **Lean 4 kernel / runtime** | External | Standard Lean 4 toolchain; optional when auditing with `--verifier verify2`, and independently cross-checked when auditing with `--verifier both`. |
 
 *(Where a specification was translated from an existing Lean 4 specification using `lean2ode/`, see
@@ -256,7 +256,7 @@ still on our roadmap.
 |---|---|---|
 | Canonical `<52-char-hash>.ocl` extraction + glossary split + hash-filename check | **Working today** (`lang/ode_canon.py`, `lang/ode_unified.py`) | `python3 lang/ode_tool.py canon program.ode --fn name --target x86_64 --out-dir /tmp` |
 | Hash-bound ELF `.o` (`ode_<52>` symbol + embedded `.ode.ocl` + separate `.proof`) | **Working today** for single-function and multi-function ELF `.o` bundles (unified `.ode` with local custom-`calling` helpers, plus full 14-fn x86-64 & 7-fn AArch64 BLAKE3 bundles) (`lang/ode_audit.py`) | `python3 lang/ode_tool.py pack program.ode --fn name --target x86_64 --out /tmp/u.o --proof /tmp/u.proof` |
-| Binary-first `ode audit` (100% `.text` & symbol coverage across exported + `STB_LOCAL` functions, rejects hooks/extra sections/external symbols/non-NOP gaps/shadowing/spoofed `<hash>.ocl`, optional `--proof` auto-proving for loop-free single-fn `.o`, runs `odeverify`, standalone `verify2.py`, or `--verifier both`) | **Working today** for single- and multi-function ELF `.o` bundles (`lang/ode_tool.py audit`; suites in `proof-core/test_ode_audit.py`, `test_unified_ode.py`, `test_bundle_audit.py`, `test_verify2.py`) | `python3 lang/ode_tool.py audit /tmp/u.o --proof /tmp/u.proof --expect-contract jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa --verifier both --show-contract` |
+| Binary-first `ode audit` (100% `.text` & symbol coverage across exported + `STB_LOCAL` functions, rejects hooks/extra sections/external symbols/non-NOP gaps/shadowing/spoofed `<hash>.ocl`, optional `--proof` auto-proving for loop-free single-fn `.o`, runs `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`) | **Working today** for single- and multi-function ELF `.o` bundles (`lang/ode_tool.py audit`; suites in `proof-core/test_ode_audit.py`, `test_unified_ode.py`, `test_bundle_audit.py`, `test_verify2.py`) | `python3 lang/ode_tool.py audit /tmp/u.o --proof /tmp/u.proof --expect-contract jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa --verifier both --show-contract` |
 | Concrete `.ocl` vector tests (`ode spec-test`) | **Working today** (`lang/ode_tool.py spec-test`) | `python3 lang/ode_tool.py spec-test /tmp/<52-char-hash>.ocl --call f0 --arg "[192, 175]"` |
 | Multi-function `.o` bundles with local Ode callees & custom calling conventions | **Working today** — pure-Python ELF64 merger (`ode_audit.merge_elf_objects`), helper contracts & `calling` blocks inside `.proof` checked via `ode.with_proof`, verified on `quad.ode` and full x86-64 (14 fns) & AArch64 (7 fns) BLAKE3 | `python3 proof-core/test_bundle_audit.py` |
 | Cross-platform binary decoding (Mach-O, COFF) | `ode_audit.py` and `statement.py` decode **ELF `.o`** today (x86-64 & AArch64) | On macOS Mach-O / Windows COFF builds, compare linked `.text` instruction bytes against the verified ELF `.o` |

@@ -1,0 +1,405 @@
+//! Hash-consed 32-bit word term DAG (`WordTab`) and `KnownMap` for SIMD/word verification.
+
+use std::collections::HashMap;
+use std::hash::Hash;
+
+use num_traits::{ToPrimitive, Zero};
+
+use crate::arith::{r_add, r_const_u64, r_var_idx, r_word, rem_u64_pos, FactList, Int, Row, W32_U64};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum WordNode {
+    Atom(Row),
+    Input(usize, usize),
+    Add(Vec<(usize, u32)>),
+    Xor(usize, usize),
+    Band(usize, usize),
+    Rotr(usize, u32),
+    Shl(usize, u32),
+    Shr(usize, u32),
+    Ult(usize, usize),
+    Sel(usize, usize, usize),
+}
+
+/// Canonical sorted linear combination of 32-bit word term IDs modulo `2^32`.
+pub fn merge_add(xs: &[(usize, u32)], ys: &[(usize, u32)]) -> Vec<(usize, u32)> {
+    let mut out = Vec::with_capacity(xs.len() + ys.len());
+    let (mut i, mut j) = (0, 0);
+    while i < xs.len() && j < ys.len() {
+        let (a, ca) = xs[i];
+        let (b, cb) = ys[j];
+        if a < b {
+            out.push((a, ca));
+            i += 1;
+        } else if b < a {
+            out.push((b, cb));
+            j += 1;
+        } else {
+            let c = ca.wrapping_add(cb);
+            if c != 0 {
+                out.push((a, c));
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    if i < xs.len() {
+        out.extend_from_slice(&xs[i..]);
+    }
+    if j < ys.len() {
+        out.extend_from_slice(&ys[j..]);
+    }
+    out
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WordTab {
+    pub arr: Vec<WordNode>,
+    idx: HashMap<WordNode, usize>,
+}
+
+impl WordTab {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn find(&self, node: &WordNode) -> Option<usize> {
+        let &i = self.idx.get(node)?;
+        if i < self.arr.len() && self.arr[i] == *node {
+            Some(i)
+        } else {
+            None
+        }
+    }
+
+    pub fn intern(&mut self, node: WordNode) -> usize {
+        if let Some(i) = self.find(&node) {
+            return i;
+        }
+        let i = self.arr.len();
+        self.arr.push(node.clone());
+        self.idx.insert(node, i);
+        i
+    }
+
+    pub fn addends(&self, a: usize) -> Vec<(usize, u32)> {
+        if let Some(WordNode::Add(ts)) = self.arr.get(a) {
+            ts.clone()
+        } else {
+            vec![(a, 1)]
+        }
+    }
+
+    pub fn w_atom(&mut self, r: &Row) -> usize {
+        self.intern(WordNode::Atom(r_word(r)))
+    }
+
+    /// Convert a linear row (mod `2^32`) into a word term ID, resolving canonical mod-`2^32`
+    /// remainders (`known_div_rem`) and `termVal` scalar variables (`var_to_term`).
+    pub fn w_atom_k(
+        &mut self,
+        known_div_rem: &HashMap<usize, Row>,
+        var_to_term: &HashMap<usize, usize>,
+        r: &Row,
+    ) -> usize {
+        let w0 = r_word(r);
+        let r_eff = match r_var_idx(&w0).and_then(|v0| known_div_rem.get(&v0)) {
+            Some(orig) => orig,
+            None => r,
+        };
+        let w = r_word(r_eff);
+        let mut pulled = false;
+        let mut ts: Vec<(usize, u32)> = Vec::new();
+        let mut rem: Vec<(usize, Int)> = Vec::with_capacity(w.v.len());
+        let n_arr = self.arr.len();
+        for &(v, ref c) in &w.v {
+            let cm = rem_u64_pos(c, W32_U64) as u32;
+            if cm != 0 {
+                if let Some(&tid) = var_to_term.get(&v) {
+                    if tid < n_arr {
+                        pulled = true;
+                        let add = if cm == 1 { self.addends(tid) } else { vec![(tid, cm)] };
+                        ts = merge_add(&add, &ts);
+                        continue;
+                    }
+                }
+                rem.push((v, c.clone()));
+            }
+        }
+        if !pulled {
+            return self.w_atom(r);
+        }
+        let rem_row = Row { c: w.c, v: rem };
+        if rem_row.c.is_zero() && rem_row.v.is_empty() {
+            if ts.is_empty() {
+                return self.w_atom(&r_const_u64(0));
+            }
+            if ts.len() == 1 && ts[0].1 == 1 {
+                return ts[0].0;
+            }
+            return self.intern(WordNode::Add(ts));
+        }
+        let rid = self.w_atom(&rem_row);
+        if ts.is_empty() {
+            return rid;
+        }
+        let merged = merge_add(&[(rid, 1)], &ts);
+        self.intern(WordNode::Add(merged))
+    }
+
+    pub fn w_add(&mut self, a: usize, b: usize) -> usize {
+        let aa = self.addends(a);
+        let bb = self.addends(b);
+        self.intern(WordNode::Add(merge_add(&aa, &bb)))
+    }
+
+    pub fn w_xor(&mut self, a: usize, b: usize) -> usize {
+        self.intern(WordNode::Xor(a.min(b), a.max(b)))
+    }
+
+    pub fn w_and(&mut self, a: usize, b: usize) -> usize {
+        self.intern(WordNode::Band(a.min(b), a.max(b)))
+    }
+
+    pub fn w_rotr(&mut self, a: usize, n: u32) -> usize {
+        self.intern(WordNode::Rotr(a, n))
+    }
+
+    pub fn w_shl(&mut self, a: usize, n: u32) -> usize {
+        self.intern(WordNode::Shl(a, n))
+    }
+
+    pub fn w_shr(&mut self, a: usize, n: u32) -> usize {
+        self.intern(WordNode::Shr(a, n))
+    }
+
+    pub fn w_ult(&mut self, a: usize, b: usize) -> usize {
+        if a == b {
+            return self.w_atom(&r_const_u64(0));
+        }
+        self.intern(WordNode::Ult(a, b))
+    }
+
+    pub fn w_sel(&mut self, m: usize, a: usize, b: usize) -> usize {
+        if let Some(WordNode::Atom(r)) = self.arr.get(m) {
+            if r.c.is_zero() && r.v.is_empty() {
+                return b;
+            }
+        }
+        self.intern(WordNode::Sel(m, a, b))
+    }
+
+    pub fn w_add_const(&mut self, a: usize, k: u64) -> usize {
+        if k == 0 {
+            return a;
+        }
+        if let Some(WordNode::Atom(r)) = self.arr.get(a).cloned() {
+            return self.w_atom(&r_add(&r, &r_const_u64(k)));
+        }
+        let kc = self.w_atom(&r_const_u64(k));
+        self.w_add(a, kc)
+    }
+
+    pub fn or_turns(&self, pairs: &[(usize, usize)]) -> Option<Vec<(usize, u32)>> {
+        let mut out = Vec::with_capacity(pairs.len());
+        for &(a, b) in pairs {
+            let na = self.arr.get(a)?;
+            let nb = self.arr.get(b)?;
+            match (na, nb) {
+                (WordNode::Shl(x1, s1), WordNode::Shr(x2, s2)) if x1 == x2 && s1 + s2 == 32 && *s2 > 0 && *s2 < 32 => {
+                    out.push((*x1, *s2));
+                }
+                (WordNode::Shr(x1, s1), WordNode::Shl(x2, s2)) if x1 == x2 && s1 + s2 == 32 && *s1 > 0 && *s1 < 32 => {
+                    out.push((*x1, *s1));
+                }
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    pub fn const_words(&self, ids: &[usize]) -> Option<Vec<u64>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for &a in ids {
+            match self.arr.get(a)? {
+                WordNode::Atom(r) if r.v.is_empty() => out.push(r.c.to_u64()?),
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    pub fn shuffle_turn(ks: &[u64]) -> Option<u32> {
+        if ks == [0x00030201, 0x04070605, 0x080B0A09, 0x0C0F0E0D] {
+            Some(8)
+        } else if ks == [0x01000302, 0x05040706, 0x09080B0A, 0x0D0C0F0E] {
+            Some(16)
+        } else {
+            None
+        }
+    }
+
+    // Hardware SHA-256 word combinators (x86 SHA-NI and AArch64 SHA2)
+    pub fn w_sha256_ch(&mut self, e: usize, f: usize, g: usize) -> usize {
+        let fg = self.w_xor(f, g);
+        let efg = self.w_and(e, fg);
+        self.w_xor(g, efg)
+    }
+
+    pub fn w_sha256_maj(&mut self, a: usize, b: usize, c: usize) -> usize {
+        let ab = self.w_and(a, b);
+        let axb = self.w_xor(a, b);
+        let axbc = self.w_and(axb, c);
+        self.w_xor(ab, axbc)
+    }
+
+    pub fn w_sha256_big_s0(&mut self, a: usize) -> usize {
+        let r2 = self.w_rotr(a, 2);
+        let r13 = self.w_rotr(a, 13);
+        let r22 = self.w_rotr(a, 22);
+        let t = self.w_xor(r2, r13);
+        self.w_xor(t, r22)
+    }
+
+    pub fn w_sha256_big_s1(&mut self, e: usize) -> usize {
+        let r6 = self.w_rotr(e, 6);
+        let r11 = self.w_rotr(e, 11);
+        let r25 = self.w_rotr(e, 25);
+        let t = self.w_xor(r6, r11);
+        self.w_xor(t, r25)
+    }
+
+    pub fn w_sha256_small_s0(&mut self, x: usize) -> usize {
+        let r7 = self.w_rotr(x, 7);
+        let r18 = self.w_rotr(x, 18);
+        let s3 = self.w_shr(x, 3);
+        let t = self.w_xor(r7, r18);
+        self.w_xor(t, s3)
+    }
+
+    pub fn w_sha256_small_s1(&mut self, x: usize) -> usize {
+        let r17 = self.w_rotr(x, 17);
+        let r19 = self.w_rotr(x, 19);
+        let s10 = self.w_shr(x, 10);
+        let t = self.w_xor(r17, r19);
+        self.w_xor(t, s10)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn w_sha256_round(
+        &mut self,
+        a: usize, b: usize, c: usize, d: usize,
+        e: usize, f: usize, g: usize, h: usize,
+        wk: usize,
+    ) -> [usize; 8] {
+        let s1 = self.w_sha256_big_s1(e);
+        let ch = self.w_sha256_ch(e, f, g);
+        let t1 = self.w_add(h, s1);
+        let t1 = self.w_add(t1, ch);
+        let t1 = self.w_add(t1, wk);
+        let s0 = self.w_sha256_big_s0(a);
+        let mj = self.w_sha256_maj(a, b, c);
+        let t2 = self.w_add(s0, mj);
+        [self.w_add(t1, t2), a, b, c, self.w_add(d, t1), e, f, g]
+    }
+
+    pub fn w_sha256_msg1(&mut self, x: &[usize], y: &[usize]) -> [usize; 4] {
+        let s0 = self.w_sha256_small_s0(x[1]);
+        let r0 = self.w_add(x[0], s0);
+        let s1 = self.w_sha256_small_s0(x[2]);
+        let r1 = self.w_add(x[1], s1);
+        let s2 = self.w_sha256_small_s0(x[3]);
+        let r2 = self.w_add(x[2], s2);
+        let s3 = self.w_sha256_small_s0(y[0]);
+        let r3 = self.w_add(x[3], s3);
+        [r0, r1, r2, r3]
+    }
+
+    pub fn w_sha256_msg2(&mut self, x: &[usize], z: &[usize]) -> [usize; 4] {
+        let s0 = self.w_sha256_small_s1(z[2]);
+        let r0 = self.w_add(x[0], s0);
+        let s1 = self.w_sha256_small_s1(z[3]);
+        let r1 = self.w_add(x[1], s1);
+        let s2 = self.w_sha256_small_s1(r0);
+        let r2 = self.w_add(x[2], s2);
+        let s3 = self.w_sha256_small_s1(r1);
+        let r3 = self.w_add(x[3], s3);
+        [r0, r1, r2, r3]
+    }
+
+    pub fn w_sha256_su1(&mut self, x: &[usize], y: &[usize], z: &[usize]) -> [usize; 4] {
+        let t0 = self.w_add(x[0], y[1]);
+        let t1 = self.w_add(x[1], y[2]);
+        let t2 = self.w_add(x[2], y[3]);
+        let t3 = self.w_add(x[3], z[0]);
+        self.w_sha256_msg2(&[t0, t1, t2, t3], z)
+    }
+
+    pub fn w_sha256_rnds2(&mut self, x: &[usize], z: &[usize], wk: &[usize]) -> [usize; 4] {
+        let r1 = self.w_sha256_round(z[3], z[2], x[3], x[2], z[1], z[0], x[1], x[0], wk[0]);
+        let r2 = self.w_sha256_round(r1[0], r1[1], r1[2], r1[3], r1[4], r1[5], r1[6], r1[7], wk[1]);
+        [r2[5], r2[4], r2[1], r2[0]]
+    }
+
+    pub fn w_sha256_h(&mut self, x: &[usize], y: &[usize], wk: &[usize]) -> [usize; 4] {
+        let r1 = self.w_sha256_round(x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3], wk[0]);
+        let r2 = self.w_sha256_round(r1[0], r1[1], r1[2], r1[3], r1[4], r1[5], r1[6], r1[7], wk[1]);
+        let r3 = self.w_sha256_round(r2[0], r2[1], r2[2], r2[3], r2[4], r2[5], r2[6], r2[7], wk[2]);
+        let r4 = self.w_sha256_round(r3[0], r3[1], r3[2], r3[3], r3[4], r3[5], r3[6], r3[7], wk[3]);
+        [r4[0], r4[1], r4[2], r4[3]]
+    }
+
+    pub fn w_sha256_h2(&mut self, x: &[usize], y: &[usize], wk: &[usize]) -> [usize; 4] {
+        let r1 = self.w_sha256_round(y[0], y[1], y[2], y[3], x[0], x[1], x[2], x[3], wk[0]);
+        let r2 = self.w_sha256_round(r1[0], r1[1], r1[2], r1[3], r1[4], r1[5], r1[6], r1[7], wk[1]);
+        let r3 = self.w_sha256_round(r2[0], r2[1], r2[2], r2[3], r2[4], r2[5], r2[6], r2[7], wk[2]);
+        let r4 = self.w_sha256_round(r3[0], r3[1], r3[2], r3[3], r3[4], r3[5], r3[6], r3[7], wk[3]);
+        [r4[4], r4[5], r4[6], r4[7]]
+    }
+}
+
+/// Ordered map of `(fn_nm, keys) -> val`, newest-first, with `O(1)` exact and per-fn lookup.
+#[derive(Clone, Debug)]
+pub struct KnownMap<K: Clone + Eq + Hash, V: Clone + Eq + Hash> {
+    pub by_fn: HashMap<String, Vec<(Vec<K>, V)>>,
+    exact: HashMap<(String, Vec<K>), V>,
+    pub by_val: HashMap<V, (String, Vec<K>)>,
+}
+
+impl<K: Clone + Eq + Hash, V: Clone + Eq + Hash> Default for KnownMap<K, V> {
+    fn default() -> Self {
+        Self { by_fn: HashMap::new(), exact: HashMap::new(), by_val: HashMap::new() }
+    }
+}
+
+impl<K: Clone + Eq + Hash, V: Clone + Eq + Hash> KnownMap<K, V> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add(&mut self, fn_nm: &str, keys: Vec<K>, val: V) {
+        self.by_fn.entry(fn_nm.to_string()).or_default().push((keys.clone(), val.clone()));
+        self.exact.insert((fn_nm.to_string(), keys.clone()), val.clone());
+        self.by_val.insert(val, (fn_nm.to_string(), keys));
+    }
+
+    pub fn has_fn(&self, fn_nm: &str) -> bool {
+        self.by_fn.contains_key(fn_nm)
+    }
+
+    pub fn find<F>(&self, facts: &FactList, fn_nm: &str, keys: &[K], same_keys: F) -> Option<&V>
+    where
+        F: Fn(&FactList, &[K], &[K]) -> bool,
+    {
+        let bucket = self.by_fn.get(fn_nm)?;
+        if let Some(hit) = self.exact.get(&(fn_nm.to_string(), keys.to_vec())) {
+            return Some(hit);
+        }
+        for (ks0, val0) in bucket.iter().rev() {
+            if same_keys(facts, ks0, keys) {
+                return Some(val0);
+            }
+        }
+        None
+    }
+}

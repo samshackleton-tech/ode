@@ -9,7 +9,7 @@ Runs a declarative bank of tasks across frontier models and target architectures
   3. Executing all `(task x model x target)` cells concurrently in isolated sandboxes
      with a cumulative USD cost circuit breaker.
   4. On every passing cell, running `ode audit`, independent dual verification with
-     `proof-core/verify2.py`, and real-silicon native hardware tests.
+     `proof-core/verify2-rs` (`ode-verify2`), and real-silicon native hardware tests.
   5. Emitting `paper/EXPERIMENTS/results-<run-id>.json` and `.md` with an automatic
      before/after delta table against an optional `--baseline` results JSON.
 
@@ -38,7 +38,8 @@ TASKS_DIR = EXP_DIR / "tasks"
 SUITES_DIR = EXP_DIR / "suites"
 QUICKSTART_PATH = ROOT / "docs" / "QUICKSTART.md"
 ODE_TOOL = ROOT / "lang" / "ode_tool.py"
-VERIFY2 = ROOT / "proof-core" / "verify2.py"
+VERIFY2_DIR = ROOT / "proof-core" / "verify2-rs"
+VERIFY2 = VERIFY2_DIR / "target" / "release" / "ode-verify2"
 ODE_PYTHON = shutil.which("pypy3") or sys.executable
 ODEVERIFY = ROOT / "proof-core" / ".lake" / "build" / "bin" / "odeverify"
 
@@ -315,9 +316,8 @@ def expected_contract_id_for(task: dict, target: str) -> str:
 
 
 def run_verify2_on_bundle(out_o: Path, out_p: Path, target: str) -> tuple[bool, str, float]:
-    """Run independent second verifier `proof-core/verify2.py` on a packed `.o` + `.proof`."""
+    """Run independent Rust second verifier (`proof-core/verify2-rs`) on a packed `.o` + `.proof`."""
     import ode_audit
-    import verify2
     t0 = time.monotonic()
     try:
         with tempfile.TemporaryDirectory(prefix="ode_v2_") as td:
@@ -330,7 +330,7 @@ def run_verify2_on_bundle(out_o: Path, out_p: Path, target: str) -> tuple[bool, 
             os.chmod(dump, 0o755)
             ode_audit.audit_binary(str(out_o), str(out_p), verify_bin=str(dump))
             tab = str(ROOT / ("arm64/arm64.tab" if target == "arm64" else "core/x86.tab"))
-            n = verify2.verify_files(tab, str(st_p), str(pf_p))
+            n = ode_audit.verify2_files(tab, str(st_p), str(pf_p))
             return True, f"shown ({n} functions, verify2)", time.monotonic() - t0
     except Exception as exc:
         return False, f"refused: {exc}", time.monotonic() - t0
@@ -1070,7 +1070,7 @@ def write_prereg(run_id: str, tasks: list[dict], models: list[str], targets: lis
         "A cell counts as a **strict pass** if and only if, within the round limit and with no manual intervention:",
         "1. `ode pack` produces an ELF64 object file and `.proof` file matching the task's exact expected contract ID.",
         "2. `ode audit --expect-contract <ID>` returns `VERDICT: shown` with 100% executable coverage and 0 hooks.",
-        "3. Secondary automated checks recorded on every passing cell: independent pure-Python second verifier (`proof-core/verify2.py`) and real-silicon native execution against the task harness.",
+        "3. Secondary automated checks recorded on every passing cell: independent Rust second verifier (`proof-core/verify2-rs` / `ode-verify2`) and real-silicon native execution against the task harness.",
         "",
     ]
     path.write_text("\n".join(lines), encoding="utf-8")
@@ -1159,7 +1159,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         f"- **Pre-registration commit:** `{prereg_commit}`",
         f"- **Updated (UTC):** `{summary['finished_utc']}`" if in_progress else f"- **Finished (UTC):** `{summary['finished_utc']}`",
         f"- **Strict pass rate:** **{strict_passes}/{len(cells_sorted)}** finished cells" + (f" ({total_expected} scheduled)" if in_progress else ""),
-        f"- **Independent second verifier (`verify2.py`):** **{v2_passes}/{strict_passes}** passing cells dual-verified",
+        f"- **Independent second verifier (`ode-verify2`):** **{v2_passes}/{strict_passes}** passing cells dual-verified",
         f"- **Real-silicon native harness:** **{nat_passes}/{strict_passes}** passing cells executed and passed on matching hardware",
         f"- **Total rounds / API spend:** {total_rounds} rounds, **${total_cost:.2f}** USD",
         "",
@@ -1205,12 +1205,12 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
     md_lines += [
         "## Cell-by-Cell Outcomes",
         "",
-        "Each row reports one cold-room cell: verdict, rounds used, API cost, compiled code size, `verify2.py` status, and real-silicon test result.",
+        "Each row reports one cold-room cell: verdict, rounds used, API cost, compiled code size, `ode-verify2` status, and real-silicon test result.",
         "",
     ]
     if has_arms:
         md_lines += [
-            "| Task | Model | Target | Arm | Verdict | Rounds | Initial -> Best `cyc/B` | Unroll (B/it) | Cost (USD) | `verify2.py` | Native CPU |",
+            "| Task | Model | Target | Arm | Verdict | Rounds | Initial -> Best `cyc/B` | Unroll (B/it) | Cost (USD) | `ode-verify2` | Native CPU |",
             "| --- | --- | --- | --- | --- | ---: | --- | ---: | ---: | --- | --- |",
         ]
         for c in summary["cells"]:
@@ -1228,7 +1228,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
             )
     else:
         md_lines += [
-            "| Task | Model | Target | Verdict | Rounds | Cost (USD) | Code | `verify2.py` | Native CPU |",
+            "| Task | Model | Target | Verdict | Rounds | Cost (USD) | Code | `ode-verify2` | Native CPU |",
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for c in summary["cells"]:
@@ -1325,7 +1325,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
 
 
 def self_test_cli(targets: list[str]) -> None:
-    """Verify Lean binaries + `ode pack`, `ode audit`, and `verify2.py` CLI wiring locally in <2s before any API call."""
+    """Verify Lean binaries + `ode pack`, `ode audit`, and `ode-verify2` CLI wiring locally in <2s before any API call."""
     bin_dir = ROOT / "proof-core" / ".lake" / "build" / "bin"
     missing_bins = [b for b in ("odeverify", "odeprove", "odespec") if not (bin_dir / b).exists()]
     if missing_bins:
@@ -1373,7 +1373,7 @@ def self_test_cli(targets: list[str]) -> None:
                 raise SystemExit(f"CLI self-test failed on `ode audit` ({tgt}): {out_a_txt}")
             v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, out_p, tgt)
             if not v2_ok:
-                raise SystemExit(f"CLI self-test failed on `verify2.py` ({tgt}): {v2_msg}")
+                raise SystemExit(f"CLI self-test failed on `ode-verify2` ({tgt}): {v2_msg}")
 
 
 REF_CACHE_PATH = Path.home() / ".cache" / "ode-exp-ref-cache.json"
@@ -1420,12 +1420,17 @@ def _ref_cache_key(task: dict, tgt: str) -> str:
         ROOT / task["spec_file"],
         ROOT / task["reference_solution"],
         ROOT / ("core/x86.tab" if tgt == "x86_64" else "arm64/arm64.tab"),
-        ROOT / "proof-core/verify2.py",
+        VERIFY2_DIR / "Cargo.toml",
+        VERIFY2_DIR / "Cargo.lock",
         ROOT / "proof-core/prove.py",
         ROOT / "lang/ode_hl.py",
         ROOT / "lang/ode_unified.py",
         ROOT / "lang/ode_audit.py",
     ]
+    if (VERIFY2_DIR / "src").is_dir():
+        paths.extend(sorted((VERIFY2_DIR / "src").glob("*.rs")))
+    if VERIFY2.exists():
+        paths.append(VERIFY2)
     if task.get("native_harness"):
         paths.append(ROOT / task["native_harness"])
     std_dir = ROOT / "std"
@@ -1621,9 +1626,13 @@ def main(argv=None) -> int:
         "docs/QUICKSTART.md": blake3_hex(QUICKSTART_PATH),
         "core/x86.tab": blake3_hex(ROOT / "core/x86.tab"),
         "arm64/arm64.tab": blake3_hex(ROOT / "arm64/arm64.tab"),
-        "proof-core/verify2.py": blake3_hex(VERIFY2),
+        "proof-core/verify2-rs/Cargo.lock": blake3_hex(VERIFY2_DIR / "Cargo.lock"),
         "paper/EXPERIMENTS/run_suite.py": blake3_hex(EXP_DIR / "run_suite.py"),
     }
+    if VERIFY2.exists():
+        hashes["proof-core/verify2-rs/target/release/ode-verify2"] = blake3_hex(VERIFY2)
+    for rsp in sorted((VERIFY2_DIR / "src").glob("*.rs")):
+        hashes[str(rsp.relative_to(ROOT))] = blake3_hex(rsp)
     if preset_path is not None:
         hashes[str(preset_path.relative_to(ROOT))] = blake3_hex(preset_path)
     if ODEVERIFY.exists():

@@ -1,7 +1,7 @@
 #!/usr/bin/env pypy3
-"""Test the independent second verifier (`proof-core/verify2.py`) against Lean's `odeverify`
+"""Test the independent Rust second verifier (`proof-core/verify2-rs`) against Lean's `odeverify`
 on the exact same `.statement` and order-independent (`r ...`) `.proof` files across both
-x86-64 and AArch64, including shuffled-facts order-independence and 4 negative controls each.
+x86-64 and AArch64, including permuted-row order-independence and 4 negative controls each.
 """
 import os
 import random
@@ -24,7 +24,45 @@ sys.path[:0] = [
 
 import ode_audit
 import statement
-import verify2
+
+
+def _v2_run(tab, st_p, pf_p):
+    return subprocess.run(ode_audit._find_verify2() + [tab, st_p, pf_p], capture_output=True, text=True)
+
+
+def _permute_r_proof(pf_txt, seed=42):
+    """Reverse/shuffle explicit `r ...` start rows in each proof group and remap `s` indices."""
+    rng = random.Random(seed)
+    lines = pf_txt.splitlines()
+    out = []
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("r "):
+            r_lines = []
+            while i < len(lines) and lines[i].startswith("r "):
+                r_lines.append(lines[i])
+                i += 1
+            s_lines = []
+            while i < len(lines) and lines[i].startswith("s "):
+                s_lines.append(lines[i])
+                i += 1
+            n = len(r_lines)
+            perm = list(range(n))
+            if n > 1:
+                rng.shuffle(perm)
+            inv = {old: new for new, old in enumerate(perm)}
+            for old in perm:
+                out.append(r_lines[old])
+            for sl in s_lines:
+                ps = sl.split()
+                ii, jj = int(ps[1]), int(ps[3])
+                ni = inv[ii] if ii < n else ii
+                nj = inv[jj] if jj < n else jj
+                out.append(f"s {ni} {ps[2]} {nj} {ps[4]} {ps[5]}")
+        else:
+            out.append(lines[i])
+            i += 1
+    return "\n".join(out) + "\n"
 
 HAVE_LEAN = os.path.isfile(os.path.join(HERE, ".lake", "build", "bin", "odeverify"))
 ALL_ZERO = os.path.join(ROOT, "paper", "examples", "all_zero.ode")
@@ -67,27 +105,19 @@ class TestVerify2(unittest.TestCase):
 
             # Positive: both independent verifiers approve the exact same statement + proof
             r1 = subprocess.run([odeverify, tab, st_p, pf_p], capture_output=True, text=True)
-            r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                capture_output=True, text=True)
+            r2 = _v2_run(tab, st_p, pf_p)
             self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
             self.assertEqual(r1.stdout.strip(), "shown")
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("shown", r2.stdout)
 
-            # Order-independence check: shuffle `given` facts inside verify2 before every check
-            orig_ref = verify2.r_refutes_rows
-            rng = random.Random(42)
-
-            def shuffled_ref(given, starts, steps):
-                g2 = list(given)
-                rng.shuffle(g2)
-                return orig_ref(g2, starts, steps)
-
-            verify2.r_refutes_rows = shuffled_ref
-            try:
-                verify2.verify_files(tab, st_p, pf_p)
-            finally:
-                verify2.r_refutes_rows = orig_ref
+            # Order-independence check: permute `r ...` start rows (remapping `s` indices) and re-verify
+            pf_perm = os.path.join(d, "perm.pf")
+            with open(pf_perm, "w", encoding="utf-8") as f:
+                f.write(_permute_r_proof(pf_txt, seed=42))
+            self.assertEqual(ode_audit.verify2_files(tab, st_p, pf_perm), 1)
+            rp1 = subprocess.run([odeverify, tab, st_p, pf_perm], capture_output=True, text=True)
+            self.assertEqual(rp1.returncode, 0, rp1.stdout + rp1.stderr)
 
             # Negative 1: corrupted arithmetic step
             pf_bad1 = os.path.join(d, "bad1.pf")
@@ -95,8 +125,7 @@ class TestVerify2(unittest.TestCase):
             with open(pf_bad1, "w", encoding="utf-8") as f:
                 f.write(pf_txt.replace("s 0 1 3 1 1", "s 0 1 2 1 1", 1))
             b1a = subprocess.run([odeverify, tab, st_p, pf_bad1], capture_output=True, text=True)
-            b1b = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_bad1],
-                                 capture_output=True, text=True)
+            b1b = _v2_run(tab, st_p, pf_bad1)
             self.assertNotEqual(b1a.returncode, 0)
             self.assertNotEqual(b1b.returncode, 0)
 
@@ -108,8 +137,7 @@ class TestVerify2(unittest.TestCase):
             with open(pf_bad2, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
             b2a = subprocess.run([odeverify, tab, st_p, pf_bad2], capture_output=True, text=True)
-            b2b = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_bad2],
-                                 capture_output=True, text=True)
+            b2b = _v2_run(tab, st_p, pf_bad2)
             self.assertNotEqual(b2a.returncode, 0)
             self.assertNotEqual(b2b.returncode, 0)
 
@@ -118,8 +146,7 @@ class TestVerify2(unittest.TestCase):
             with open(st_bad3, "w", encoding="utf-8") as f:
                 f.write(st_txt.replace("\nreturns ", "\nhidden a0\nreturns ", 1))
             b3a = subprocess.run([odeverify, tab, st_bad3, pf_p], capture_output=True, text=True)
-            b3b = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_bad3, pf_p],
-                                 capture_output=True, text=True)
+            b3b = _v2_run(tab, st_bad3, pf_p)
             self.assertNotEqual(b3a.returncode, 0)
             self.assertNotEqual(b3b.returncode, 0)
 
@@ -133,8 +160,7 @@ class TestVerify2(unittest.TestCase):
             with open(st_bad4, "w", encoding="utf-8") as f:
                 f.write(mut)
             b4a = subprocess.run([odeverify, tab, st_bad4, pf_p], capture_output=True, text=True)
-            b4b = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_bad4, pf_p],
-                                 capture_output=True, text=True)
+            b4b = _v2_run(tab, st_bad4, pf_p)
             self.assertNotEqual(b4a.returncode, 0)
             self.assertNotEqual(b4b.returncode, 0)
 
@@ -247,8 +273,7 @@ fn dispatch6(x: number)
                 r1 = subprocess.run([odeverify, tab, st_p, pf_p], capture_output=True, text=True)
                 self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
                 self.assertTrue(r1.stdout.startswith("shown"))
-                r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                    capture_output=True, text=True)
+                r2 = _v2_run(tab, st_p, pf_p)
                 self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                 self.assertTrue(r2.stdout.startswith("shown"))
 
@@ -319,8 +344,7 @@ fn cmp3_fn(a: number, b: number)
                 r1 = subprocess.run([odeverify, tab, st_p, pf_p], capture_output=True, text=True)
                 self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
                 self.assertTrue(r1.stdout.startswith("shown"))
-                r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                    capture_output=True, text=True)
+                r2 = _v2_run(tab, st_p, pf_p)
                 self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                 self.assertTrue(r2.stdout.startswith("shown"))
 
@@ -360,8 +384,7 @@ fn cmp3_fn(a: number, b: number)
                     tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
                     r1 = subprocess.run([odeverify, tab, st_p, pf_p], capture_output=True, text=True)
                     self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-                    r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                        capture_output=True, text=True)
+                    r2 = _v2_run(tab, st_p, pf_p)
                     self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                     self.assertIn(f"shown ({expect_fns} function{'s' if expect_fns != 1 else ''}, verify2)", r2.stdout)
 
@@ -526,8 +549,7 @@ fn sum_steps(buf: n bytes, n: number)
                     tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
                     r1 = subprocess.run([odeverify, tab, st_p, pf_p], capture_output=True, text=True)
                     self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-                    r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                        capture_output=True, text=True)
+                    r2 = _v2_run(tab, st_p, pf_p)
                     self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                     self.assertIn("shown (1 function, verify2)", r2.stdout)
 
@@ -683,8 +705,7 @@ fn fast_sum(a: n bytes, n: number)
                 tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
                 r1 = subprocess.run([odeverify, tab, st_p, pf_p], capture_output=True, text=True)
                 self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-                r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                    capture_output=True, text=True)
+                r2 = _v2_run(tab, st_p, pf_p)
                 self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                 self.assertIn("shown (1 function, verify2)", r2.stdout)
 
@@ -712,8 +733,7 @@ fn fast_sum(a: n bytes, n: number)
                 tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
                 r1 = subprocess.run([odeverify, tab, st_p, pf_p], capture_output=True, text=True)
                 self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-                r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                    capture_output=True, text=True)
+                r2 = _v2_run(tab, st_p, pf_p)
                 self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                 self.assertIn("shown (4 functions, verify2)", r2.stdout)
 
@@ -791,8 +811,7 @@ fn bad_branch(a: number, b: number)
                 tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
                 r1 = subprocess.run([odeverify, tab, st_p, pf_p], capture_output=True, text=True)
                 self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-                r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                    capture_output=True, text=True)
+                r2 = _v2_run(tab, st_p, pf_p)
                 self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                 self.assertIn("shown (1 function, verify2)", r2.stdout)
 
@@ -825,8 +844,7 @@ fn bad_branch(a: number, b: number)
             tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
             r1 = subprocess.run([odeverify, tab, st_p, pf_p], capture_output=True, text=True)
             self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-            r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                capture_output=True, text=True)
+            r2 = _v2_run(tab, st_p, pf_p)
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("shown (2 functions, verify2)", r2.stdout)
             # Negative control: tamper ensures upper bound 192 -> 191; verify2 must refuse
@@ -835,8 +853,7 @@ fn bad_branch(a: number, b: number)
             bad_st = os.path.join(d, "bad_st.txt")
             with open(bad_st, "w", encoding="utf-8") as f:
                 f.write(st_txt.replace("ensures a0 (num 0) (num 192)", "ensures a0 (num 0) (num 191)", 1))
-            r3 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, bad_st, pf_p],
-                                capture_output=True, text=True)
+            r3 = _v2_run(tab, bad_st, pf_p)
             self.assertNotEqual(r3.returncode, 0, "tampered ensures must be refused by verify2")
 
     def test_10a_ct_base64_decode_out_buffer_dual_verify_x86_64(self):
@@ -983,8 +1000,7 @@ fn copy_bump(out: 8 bytes, src: n bytes, n: number)
                 tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
                 r1 = subprocess.run([odeverify, tab, st_p, pf_p], capture_output=True, text=True)
                 self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-                r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                    capture_output=True, text=True)
+                r2 = _v2_run(tab, st_p, pf_p)
                 self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                 self.assertIn("shown (2 functions, verify2)", r2.stdout)
 
@@ -1030,8 +1046,7 @@ fn shift_fn(c: number)
             os.chmod(dump, 0o755)
             ode_audit.audit_binary(out_o, out_p, verify_bin=dump)
             tab = os.path.join(ROOT, "core", "x86.tab")
-            r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                capture_output=True, text=True)
+            r2 = _v2_run(tab, st_p, pf_p)
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("shown (1 function, verify2)", r2.stdout)
 
@@ -1120,8 +1135,7 @@ fn sum_masked(src: n bytes, n: number)
                 os.chmod(dump, 0o755)
                 ode_audit.audit_binary(out_o, out_p, verify_bin=dump)
                 tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
-                r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                    capture_output=True, text=True)
+                r2 = _v2_run(tab, st_p, pf_p)
                 self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                 self.assertIn("shown (1 function, verify2)", r2.stdout)
 
@@ -1155,8 +1169,7 @@ fn hi_nib(c: number)
             os.chmod(dump, 0o755)
             ode_audit.audit_binary(out_o, out_p, verify_bin=dump)
             tab = os.path.join(ROOT, "core", "x86.tab")
-            r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                capture_output=True, text=True)
+            r2 = _v2_run(tab, st_p, pf_p)
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("shown (1 function, verify2)", r2.stdout)
 
@@ -1262,8 +1275,7 @@ fn sum_ends(pkt: n bytes, n: number)
                     os.chmod(dump, 0o755)
                     ode_audit.audit_binary(out_o, out_p, verify_bin=dump)
                     tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
-                    r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                        capture_output=True, text=True)
+                    r2 = _v2_run(tab, st_p, pf_p)
                     self.assertEqual(r2.returncode, 0, f"{label}/{target}: {r2.stdout}{r2.stderr}")
                     self.assertIn("shown (1 function, verify2)", r2.stdout)
 
@@ -1409,8 +1421,7 @@ fn cap_val(c: number)
                     os.chmod(dump, 0o755)
                     ode_audit.audit_binary(out_o, out_p, verify_bin=dump)
                     tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
-                    r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                        capture_output=True, text=True)
+                    r2 = _v2_run(tab, st_p, pf_p)
                     self.assertEqual(r2.returncode, 0, f"{label}/{target}: {r2.stdout}{r2.stderr}")
                     self.assertIn("shown (1 function, verify2)", r2.stdout)
 
@@ -1499,8 +1510,7 @@ fn rec_zero(a: n bytes, n: number, d: number)
                 os.chmod(dump, 0o755)
                 ode_audit.audit_binary(out_o, out_p, verify_bin=dump)
                 tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
-                r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                    capture_output=True, text=True)
+                r2 = _v2_run(tab, st_p, pf_p)
                 self.assertEqual(r2.returncode, 0, f"verify2 stacklin/{target}: {r2.stdout}{r2.stderr}")
                 self.assertIn("shown (1 function, verify2)", r2.stdout)
 
@@ -1552,8 +1562,7 @@ fn run_tagged(buf: n bytes, n: u64, tag: u64) -> u64
                 os.chmod(dump, 0o755)
                 ode_audit.audit_binary(out_o, out_p, verify_bin=dump)
                 tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
-                r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                    capture_output=True, text=True)
+                r2 = _v2_run(tab, st_p, pf_p)
                 self.assertEqual(r2.returncode, 0, f"verify2 neq_loop/{target}: {r2.stdout}{r2.stderr}")
                 self.assertIn("shown (1 function, verify2)", r2.stdout)
 
@@ -1612,20 +1621,19 @@ fn run_tail(pkt: n bytes, n: number) -> u64
                 os.chmod(dump, 0o755)
                 ode_audit.audit_binary(out_o, out_p, verify_bin=dump)
                 tab = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
-                r2 = subprocess.run([sys.executable, os.path.join(HERE, "verify2.py"), tab, st_p, pf_p],
-                                    capture_output=True, text=True)
+                r2 = _v2_run(tab, st_p, pf_p)
                 self.assertEqual(r2.returncode, 0, f"verify2 tail_open/{target}: {r2.stdout}{r2.stderr}")
                 self.assertIn("shown (2 functions, verify2)", r2.stdout)
 
     def test_19_simd_and_crypto_kernels(self):
-        """Independent pure-Python `verify2.py` checks real SIMD crypto kernels on x86-64 and AArch64:
+        """Independent Rust `ode-verify2` checks real SIMD crypto kernels on x86-64 and AArch64:
         1. Production BLAKE3-Servil kernels: `avx512`, `sse41`, `arm64`, and 16-lane AVX-512 `p16`.
         2. Production ChaCha20 kernels: 16-block AVX-512 and 4-block AArch64.
         3. All 4 SIMD benchmark reference kernels (`blake3_compress1`, `blake3_compress_4way`,
            `chacha20_4way`, `sha256_4way` SHA-NI/SHA2) on BOTH `x86_64` and `arm64`.
         4. Negative mutation controls: corrupted spec rotation, swapped contract arguments, and
-           corrupted machine instruction are all refused by `verify2.py`."""
-        import odec, statement, test_arm, test_kernel, test_p16, verify2
+           corrupted machine instruction are all refused by `ode-verify2`."""
+        import odec, statement, test_arm, test_kernel, test_p16
         x86_tab = os.path.join(ROOT, "core", "x86.tab")
         arm_tab = os.path.join(ROOT, "arm64", "arm64.tab")
 
@@ -1641,15 +1649,15 @@ fn run_tail(pkt: n bytes, n: number) -> u64
                 st_p = os.path.join(td, "k.s")
                 with open(st_p, "w", encoding="utf-8") as f:
                     f.write("\n".join(statement.statement(spec, [(obj, K.symbol)])) + "\n")
-                self.assertEqual(verify2.verify_files(x86_tab, st_p, pf_p), 1, K.symbol)
+                self.assertEqual(ode_audit.verify2_files(x86_tab, st_p, pf_p), 1, K.symbol)
 
                 # Negative control: wrong rotation amount in spec must be refused
                 mut_spec = spec.replace(">>> 16", ">>> 15")
                 st_bad = os.path.join(td, "bad_spec.s")
                 with open(st_bad, "w", encoding="utf-8") as f:
                     f.write("\n".join(statement.statement(mut_spec, [(obj, K.symbol)])) + "\n")
-                with self.assertRaises(verify2.Refuse, msg=f"{K.symbol} mutated spec accepted"):
-                    verify2.verify_files(x86_tab, st_bad, pf_p)
+                with self.assertRaises(ode_audit.Verify2Refuse, msg=f"{K.symbol} mutated spec accepted"):
+                    ode_audit.verify2_files(x86_tab, st_bad, pf_p)
 
                 # Negative control: swapped contract arguments must be refused
                 mut_c = spec.replace(
@@ -1659,8 +1667,8 @@ fn run_tail(pkt: n bytes, n: number) -> u64
                 st_bad_c = os.path.join(td, "bad_c.s")
                 with open(st_bad_c, "w", encoding="utf-8") as f:
                     f.write("\n".join(statement.statement(mut_c, [(obj, K.symbol)])) + "\n")
-                with self.assertRaises(verify2.Refuse, msg=f"{K.symbol} swapped contract accepted"):
-                    verify2.verify_files(x86_tab, st_bad_c, pf_p)
+                with self.assertRaises(ode_audit.Verify2Refuse, msg=f"{K.symbol} swapped contract accepted"):
+                    ode_audit.verify2_files(x86_tab, st_bad_c, pf_p)
 
                 # Negative control: corrupted machine instruction must be refused
                 what, old, new, _ = K.sources[0]
@@ -1672,8 +1680,8 @@ fn run_tail(pkt: n bytes, n: number) -> u64
                 st_bad_m = os.path.join(td, "bad_m.s")
                 with open(st_bad_m, "w", encoding="utf-8") as f:
                     f.write("\n".join(statement.statement(spec, [(mut_o, K.symbol)])) + "\n")
-                with self.assertRaises(verify2.Refuse, msg=f"{K.symbol} mutated code ({what}) accepted"):
-                    verify2.verify_files(x86_tab, st_bad_m, pf_p)
+                with self.assertRaises(ode_audit.Verify2Refuse, msg=f"{K.symbol} mutated code ({what}) accepted"):
+                    ode_audit.verify2_files(x86_tab, st_bad_m, pf_p)
 
         # 1b. Production BLAKE3-Servil AArch64 NEON compress
         with tempfile.TemporaryDirectory() as td:
@@ -1690,7 +1698,7 @@ fn run_tail(pkt: n bytes, n: number) -> u64
             with open(st_p, "w", encoding="utf-8") as f:
                 f.write("\n".join(statement.statement(spec_a, [(obj, "blake3_servil_compress_in_place_arm64")])) + "\n")
             self.assertEqual(
-                verify2.verify_files(arm_tab, st_p, os.path.join(HERE, "proofs", "blake3_servil_compress_in_place_arm64.proof")),
+                ode_audit.verify2_files(arm_tab, st_p, os.path.join(HERE, "proofs", "blake3_servil_compress_in_place_arm64.proof")),
                 1,
             )
 
@@ -1700,13 +1708,13 @@ fn run_tail(pkt: n bytes, n: number) -> u64
             with open(st_p, "w", encoding="utf-8") as f:
                 f.write("\n".join(statement.statement(test_p16.spec_text(), [(test_p16.OBJ, test_p16.NAME)])) + "\n")
             self.assertEqual(
-                verify2.verify_files(x86_tab, st_p, os.path.join(HERE, "proofs", "blake3_servil_avx512_p16.proof")),
+                ode_audit.verify2_files(x86_tab, st_p, os.path.join(HERE, "proofs", "blake3_servil_avx512_p16.proof")),
                 1,
             )
 
         # 2. Production ChaCha20 (16-block AVX-512 & 4-block AArch64)
         self.assertEqual(
-            verify2.verify_files(
+            ode_audit.verify2_files(
                 x86_tab,
                 os.path.join(HERE, "examples", "chacha20", "blocks16_x86_64.statement"),
                 os.path.join(HERE, "proofs", "ode_chacha20_blocks16.proof"),
@@ -1723,7 +1731,7 @@ fn run_tail(pkt: n bytes, n: number) -> u64
             with open(st_p, "w", encoding="utf-8") as f:
                 f.write("\n".join(statement.statement(spec_c4, [(obj, "ode_chacha20_blocks4_arm64")])) + "\n")
             self.assertEqual(
-                verify2.verify_files(arm_tab, st_p, os.path.join(HERE, "proofs", "ode_chacha20_blocks4_arm64.proof")),
+                ode_audit.verify2_files(arm_tab, st_p, os.path.join(HERE, "proofs", "ode_chacha20_blocks4_arm64.proof")),
                 1,
             )
 
@@ -1827,18 +1835,15 @@ fn run_tail(pkt: n bytes, n: number) -> u64
         fac_dir = os.path.join(ROOT, "factory", "verified")
         pfiles = sorted(glob.glob(os.path.join(fac_dir, "*.proof")))
         self.assertGreaterEqual(len(pfiles), 38)
-        x86_rows = verify2.tab_mod.read(os.path.join(ROOT, "core", "x86.tab"))
-        arm_rows = verify2.tab_mod.read(os.path.join(ROOT, "arm64", "arm64.tab"))
+        x86_tab = os.path.join(ROOT, "core", "x86.tab")
+        arm_tab = os.path.join(ROOT, "arm64", "arm64.tab")
         for pf_path in pfiles:
             st_path = pf_path[:-6] + ".statement"
             self.assertTrue(os.path.exists(st_path), st_path)
-            fns, defs = verify2.parse_statement(st_path)
-            prfs = verify2.parse_proof(pf_path)
-            rows = arm_rows if fns and fns[0]["machine"] == "arm64" else x86_rows
-            proven = {}
-            v = verify2.Verifier(rows, defs, proven)
-            for fn in fns:
-                v.verify_fn(fn, prfs[fn["name"]])
+            with open(st_path, "r", encoding="utf-8") as f:
+                is_arm_st = any(ln.strip() == "machine arm64" for ln in f)
+            tab_path = arm_tab if is_arm_st else x86_tab
+            ode_audit.verify2_files(tab_path, st_path, pf_path)
 
     def test_22_asymmetric_explicit_row_returns_order(self):
         """`verify2.py` checks `want - ret >= 0` then `ret - want >= 0` in the exact order
@@ -1881,6 +1886,59 @@ fn sum_sc(a: u64, wa: u64, b: u64, wb: u64) -> u64
                     fn_name="sum_sc", target=arch, c_abi=True, verifier="both",
                 )
                 self.assertEqual(res["verdict"], "shown", f"retord/{arch}: {res}")
+
+    def test_23_nested_loop_outer_backedge_both_targets(self):
+        """Causal regression for Scope Defect #1: exiting an inner loop back to an enclosing
+        outer loop header must verify in BOTH Lean `odeverify` and Rust `ode-verify2` on both
+        x86-64 and AArch64, while tampering the outer loop's `decreases` measure must be refused."""
+        src = """\
+fn scope(n: u64) -> u64
+    requires n <= 64
+    returns n
+    trace depends on n
+{
+    var i := 0
+    while i < n
+        maintains i <= n
+        decreases n - i
+    {
+        var j := i
+        while j < n
+            maintains i <= j, j <= n
+            decreases n - j
+        {
+            j := j + 1
+        }
+        i := i + 1
+    }
+    return i
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory(prefix="ode_nested_") as td:
+                sp = os.path.join(td, "scope.ode")
+                op = os.path.join(td, "scope.o")
+                pp = os.path.join(td, "scope.proof")
+                with open(sp, "w", encoding="utf-8") as f:
+                    f.write(src)
+                res = ode_audit.pack_verified(
+                    sp, None, op, pp, fn_name="scope", target=arch, c_abi=True, verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"nested/{arch}: {res}")
+                self.assertTrue(res["verifiers"]["odeverify"]["ok"])
+                self.assertTrue(res["verifiers"]["verify2"]["ok"])
+                # Negative control: replace outer loop decreases with constant 0 -> BOTH verifiers refuse!
+                with open(pp, "r", encoding="utf-8") as f:
+                    lines = f.read().splitlines()
+                idx_d = next(i for i, l in enumerate(lines) if l.startswith("decreases "))
+                lines[idx_d] = "decreases (num 0)"
+                bad_p = os.path.join(td, "bad.proof")
+                with open(bad_p, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + "\n")
+                r_bad = ode_audit.audit_binary(op, bad_p, verifier="both")
+                self.assertEqual(r_bad["verdict"], "refused", f"tampered nested/{arch} accepted!")
+                self.assertFalse(r_bad["verifiers"]["odeverify"]["ok"])
+                self.assertFalse(r_bad["verifiers"]["verify2"]["ok"])
 
 
 def _run_one_test(test_name):

@@ -10,7 +10,7 @@ Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative c
 
 - **The Language Book:** [`paper/ODE.pdf`](paper/ODE.pdf) — the complete design report (contracts, nameless BLAKE3 contract identities, linked local namespaces, machine models, proof format, reliance sets, and measured results).
 - **The Quickstart:** [`paper/quickstart.pdf`](paper/quickstart.pdf) / [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — a hands-on guide to writing, checking, packing, and auditing two-target `.ode` programs.
-- **For Auditors:** [`docs/ODE-FOR-AUDITORS.md`](docs/ODE-FOR-AUDITORS.md) — how to audit a compiled binary with `ode audit` and cross-check it with the independent second verifier `proof-core/verify2.py`.
+- **For Auditors:** [`docs/ODE-FOR-AUDITORS.md`](docs/ODE-FOR-AUDITORS.md) — how to audit a compiled binary with `ode audit` and cross-check it with the independent Rust second verifier `proof-core/verify2-rs` (`ode-verify2`).
 - **Verified Catalog:** [`CATALOG.md`](CATALOG.md) — every verified program and target across x86-64 and AArch64.
 
 ---
@@ -22,7 +22,7 @@ Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative c
 3. **Separate proof-carrying artifacts.** `ode pack` produces a standard ELF64 object file (`.o`, with the canonical contract embedded in `.ode.ocl`) and a separate `.proof` file whose arithmetic refutation steps carry explicit rows (`r ...`), independent of any verifier's internal fact order.
 4. **Two independent verifiers.**
    - **`proof-core/odeverify`** (Lean 4) — proved sound in Lean 4 against formal x86-64 and AArch64 machine semantics (`SoundTop.lean`, zero `sorry`, standard axioms only).
-   - **`proof-core/verify2.py`** (pure Python) — an independent second verifier sharing zero verification code with Lean, checking the exact same `.statement` and order-independent (`r ...`) `.proof` files across scalar, SIMD, and all four full multi-function BLAKE3-Servil bundles (x86-64 AVX-512 and AArch64 NEON) via `--verifier both` or `--verifier verify2`.
+   - **`proof-core/verify2-rs`** (Rust, binary `ode-verify2`) — an independent second verifier sharing zero verification code with Lean, checking the exact same `.statement` and order-independent (`r ...`) `.proof` files across scalar, SIMD, and all four full multi-function BLAKE3-Servil bundles (x86-64 AVX-512 and AArch64 NEON) via `--verifier both` or `--verifier verify2`.
 5. **Four exact verdicts:** `shown`, `refused with a proof`, `no proof found`, and `run`.
 
 ---
@@ -38,7 +38,7 @@ python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target ar
     --verifier both --out /tmp/all_zero.o --proof /tmp/all_zero.proof
 
 # Audit an object file and proof bundle with both independent verifiers
-# (pass --verifier verify2 to audit with pure Python alone, without Lean installed)
+# (pass --verifier verify2 to audit with the Rust verifier alone, without Lean installed)
 python3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \
     --expect-contract jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika
 ```
@@ -53,7 +53,7 @@ python3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --ver
 | `docs/` | Quickstart (`QUICKSTART.md`) and Auditor's Guide (`ODE-FOR-AUDITORS.md`) |
 | `lang/` | Unified `.ode` parser and linked local namespaces (`ode_unified.py`), canonicalizer (`ode_canon.py`), compiler (`odec.py`), packer/auditor (`ode_audit.py`), and CLI (`ode_tool.py`) |
 | `std/` | Ordinary, content-addressed helper modules (`vec.ode`, `bytes.ode`, `int.ode`) imported by BLAKE3-256 digest via `--store std` |
-| `proof-core/` | Lean 4 verifier (`Core.lean`, `Arithmetic.lean`, `Contract.lean`, `Machine.lean`, `Reader.lean`, `Trace.lean`), Lean soundness proofs (`Sound*.lean`), prover (`prove.py`), independent second verifier (`verify2.py`), and verified examples |
+| `proof-core/` | Lean 4 verifier (`Core.lean`, `Arithmetic.lean`, `Contract.lean`, `Machine.lean`, `Reader.lean`, `Trace.lean`), Lean soundness proofs (`Sound*.lean`), prover (`prove.py`), independent Rust second verifier (`verify2-rs/`), and verified examples |
 | `core/` | x86-64 instruction table (`x86.tab`), table parser (`table.py`), and table rules (`RULES.md`) |
 | `arm64/` | Standalone AArch64 instruction table (`arm64.tab`), encoder/decoder, hardware cross-checks, and Lean agreement proofs against Google's `arm64-semantics` (`arm64/agree/`) |
 | `lean2ode/` | Standalone translator from Lean 4 pure functional specifications to Ode `.ode` specs with differential testing (`lean2ode/agree/`) |
