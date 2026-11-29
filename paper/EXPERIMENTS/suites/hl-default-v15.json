@@ -1,0 +1,31 @@
+{
+  "id": "hl-default-v15",
+  "description": "Iteration 15 cold-room benchmark (4 models x 9 tasks x 2 targets = 72 cells) measuring Tier 1 + Tier 2 fixes: pre-allocation nested-call hoisting (`f(a,b) + g(c,d)`), `verify2.py` return-order fix, compile-time loop/raw-asm guards, 1-to-1 x86-64 32-bit scalar store (`mov32_mr`), bounded scalar return contracts (`-> u32`, `-> u8`, `returns E below N`), and `max_tokens: 32768`.",
+  "models": [
+    "moonshotai/kimi-k3.1-pro",
+    "meta/muse-spark-open",
+    "z-ai/glm-5.3-prime",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "tasks": [
+    "ct_base64_decode",
+    "der_valid",
+    "ipv4_valid",
+    "ebpf",
+    "chacha20_4way",
+    "sha256_4way",
+    "blake3_compress1",
+    "blake3_compress_4way",
+    "verifier_farkas_arena"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 7,
+  "opt_rounds": 0,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "max_usd": 35
+}
