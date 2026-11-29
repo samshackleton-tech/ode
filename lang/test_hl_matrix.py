@@ -2873,9 +2873,10 @@ fn combine_lanes(av: u64, wa: u64, bv: u64, wb: u64) -> u64
                 )
                 self.assertEqual(res["verdict"], "shown", f"nested_calls/{arch}: {res}")
 
-        # 2. Pre-loop `stack var` overwritten inside a `while` loop caught at compile time.
+        # 2. Pre-loop `stack var` overwritten inside a `while` loop is `shown` on both arches
+        #    (the loop place names its frame slot; before frame slots at places this was refused).
         src_sv_loop = """\
-fn bad_sv_loop(n: u64) -> u64
+fn ok_sv_loop(n: u64) -> u64
     requires n <= 10
     returns n
     trace depends on n
@@ -2893,11 +2894,15 @@ fn bad_sv_loop(n: u64) -> u64
     return i
 }
 """
-        p_sv = ode_unified.parse_unified(src_sv_loop, src="<sv_loop>")
-        with self.assertRaises(ode_unified.UnifiedErr) as cm_sv:
-            ode_unified._select_impl(p_sv["fns"][0], "x86_64", "<sv_loop>")
-        self.assertIn("stack var `tmp`", str(cm_sv.exception))
-        self.assertIn("inside the", str(cm_sv.exception))
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory() as td:
+                sp = Path(td) / "sv_loop.ode"
+                sp.write_text(src_sv_loop, encoding="utf-8")
+                oo, op = str(Path(td) / "sv_loop.o"), str(Path(td) / "sv_loop.proof")
+                res = ode_audit.pack_verified(
+                    str(sp), None, oo, op, fn_name="ok_sv_loop", target=arch, verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"sv_loop/{arch}: {res}")
 
         # 3. `for` loop without `unroll` inside a `counter`-param function caught at compile time.
         src_ctr_for = """\

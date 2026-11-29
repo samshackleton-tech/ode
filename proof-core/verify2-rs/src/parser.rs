@@ -132,10 +132,15 @@ pub struct PlaceCell {
 pub struct Place {
     pub pc: u64,
     pub names: Vec<(String, String)>,
+    pub frame_vars: Vec<(String, i64)>,
+    pub frame_keep: HashSet<i64>,
+    pub frame_drop: HashSet<i64>,
     pub facts: Vec<SExpr>,
     pub keep: HashSet<String>,
     pub marked: HashSet<String>,
     pub marked_result: HashSet<String>,
+    pub marked_frame: HashSet<i64>,
+    pub marked_frame_result: HashSet<i64>,
     pub decreases: Option<SExpr>,
     pub wrote: Option<PlaceWrote>,
     pub lanes: Vec<PlaceLane>,
@@ -143,9 +148,29 @@ pub struct Place {
     pub is_join: bool,
 }
 
+impl Place {
+    pub fn has_frame_off(&self, o: i64) -> bool {
+        self.frame_vars.iter().any(|(_, off)| *off == o)
+    }
+    pub fn is_gen_frame(&self, o: i64) -> bool {
+        self.has_frame_off(o) && !self.frame_keep.contains(&o)
+    }
+    pub fn is_dropped_frame(&self, o: i64) -> bool {
+        self.is_gen_frame(o) || self.frame_drop.contains(&o)
+    }
+    pub fn gen_frame_vars(&self) -> Vec<i64> {
+        self.frame_vars
+            .iter()
+            .filter(|(_, o)| !self.frame_keep.contains(o))
+            .map(|(_, o)| *o)
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CheckBlock {
     pub names: Vec<(String, String)>,
+    pub frame_vars: Vec<(String, i64)>,
     pub facts: Vec<SExpr>,
 }
 
@@ -811,10 +836,15 @@ enum ProofRecord {
     Place { pc: u64, is_join: bool },
     Check(u64),
     Name(String, String),
+    Slot(String, i64),
     Fact(SExpr),
     Keep(Vec<String>),
+    KeepSlot(Vec<i64>),
+    DropSlot(Vec<i64>),
     Marked(Vec<String>),
     MarkedResult(Vec<String>),
+    MarkedFrame(Vec<i64>),
+    MarkedFrameResult(Vec<i64>),
     Decreases(SExpr),
     Lane(PlaceLane),
     Cell(PlaceCell),
@@ -853,12 +883,25 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         .then_ignore(s1.clone())
         .then(w.clone())
         .map(|(a, b)| ProofRecord::Name(a, b));
+    let slot_rec = kw("slot")
+        .ignore_then(s1.clone())
+        .ignore_then(w.clone())
+        .then_ignore(s1.clone())
+        .then(i64p.clone())
+        .map(|(a, o)| ProofRecord::Slot(a, o));
     let fact_rec = kw("fact").ignore_then(s1.clone()).ignore_then(sx.clone()).map(ProofRecord::Fact);
 
     let opt_words = s1.clone().ignore_then(w.clone()).repeated().collect::<Vec<_>>();
+    let opt_i64s = s1.clone().ignore_then(i64p.clone()).repeated().collect::<Vec<_>>();
+    let keep_slot_rec = kw("keep_slot").ignore_then(opt_i64s.clone()).map(ProofRecord::KeepSlot);
+    let drop_slot_rec = kw("drop_slot").ignore_then(opt_i64s.clone()).map(ProofRecord::DropSlot);
     let keep_rec = kw("keep").ignore_then(opt_words.clone()).map(ProofRecord::Keep);
-    let marked_rec = kw("marked").ignore_then(opt_words.clone()).map(ProofRecord::Marked);
-    let marked_res_rec = kw("marked_result").ignore_then(opt_words).map(ProofRecord::MarkedResult);
+    let marked_frame_res_rec = kw("marked_frame_result")
+        .ignore_then(opt_i64s.clone())
+        .map(ProofRecord::MarkedFrameResult);
+    let marked_frame_rec = kw("marked_frame").ignore_then(opt_i64s).map(ProofRecord::MarkedFrame);
+    let marked_res_rec = kw("marked_result").ignore_then(opt_words.clone()).map(ProofRecord::MarkedResult);
+    let marked_rec = kw("marked").ignore_then(opt_words).map(ProofRecord::Marked);
     let dec_rec = kw("decreases")
         .ignore_then(s1.clone())
         .ignore_then(sx.clone())
@@ -983,10 +1026,15 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         join_rec.boxed(),
         check_rec.boxed(),
         name_rec.boxed(),
+        slot_rec.boxed(),
         fact_rec.boxed(),
+        keep_slot_rec.boxed(),
+        drop_slot_rec.boxed(),
         keep_rec.boxed(),
-        marked_rec.boxed(),
+        marked_frame_res_rec.boxed(),
+        marked_frame_rec.boxed(),
         marked_res_rec.boxed(),
+        marked_rec.boxed(),
         dec_rec.boxed(),
         lane_rec.boxed(),
         cell_rec.boxed(),
@@ -1072,10 +1120,15 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                     Place {
                         pc,
                         names: Vec::new(),
+                        frame_vars: Vec::new(),
+                        frame_keep: HashSet::new(),
+                        frame_drop: HashSet::new(),
                         facts: Vec::new(),
                         keep: HashSet::new(),
                         marked: HashSet::new(),
                         marked_result: HashSet::new(),
+                        marked_frame: HashSet::new(),
+                        marked_frame_result: HashSet::new(),
                         decreases: None,
                         wrote: None,
                         lanes: Vec::new(),
@@ -1088,13 +1141,18 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             ProofRecord::Check(pc) => {
                 let list = sec.checks.entry(pc).or_default();
                 let idx = list.len();
-                list.push(CheckBlock { names: Vec::new(), facts: Vec::new() });
+                list.push(CheckBlock { names: Vec::new(), frame_vars: Vec::new(), facts: Vec::new() });
                 cur_blk = CurProofBlock::Check(pc, idx);
             }
             ProofRecord::Name(a, b) => match cur_blk {
                 CurProofBlock::Check(pc, idx) => sec.checks.get_mut(&pc).unwrap()[idx].names.push((a, b)),
                 CurProofBlock::Place(pc) => sec.places.get_mut(&pc).unwrap().names.push((a, b)),
                 CurProofBlock::None => return Err(format!("`name` outside place/check: {line}")),
+            },
+            ProofRecord::Slot(a, o) => match cur_blk {
+                CurProofBlock::Check(pc, idx) => sec.checks.get_mut(&pc).unwrap()[idx].frame_vars.push((a, o)),
+                CurProofBlock::Place(pc) => sec.places.get_mut(&pc).unwrap().frame_vars.push((a, o)),
+                CurProofBlock::None => return Err(format!("`slot` outside place/check: {line}")),
             },
             ProofRecord::Fact(ex) => match cur_blk {
                 CurProofBlock::Check(pc, idx) => sec.checks.get_mut(&pc).unwrap()[idx].facts.push(ex),
@@ -1108,6 +1166,24 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                 let pl = sec.places.get_mut(&pc).unwrap();
                 for r in rs {
                     pl.keep.insert(r);
+                }
+            }
+            ProofRecord::KeepSlot(os) => {
+                let CurProofBlock::Place(pc) = cur_blk else {
+                    return Err(format!("`keep_slot` outside place: {line}"));
+                };
+                let pl = sec.places.get_mut(&pc).unwrap();
+                for o in os {
+                    pl.frame_keep.insert(o);
+                }
+            }
+            ProofRecord::DropSlot(os) => {
+                let CurProofBlock::Place(pc) = cur_blk else {
+                    return Err(format!("`drop_slot` outside place: {line}"));
+                };
+                let pl = sec.places.get_mut(&pc).unwrap();
+                for o in os {
+                    pl.frame_drop.insert(o);
                 }
             }
             ProofRecord::Marked(rs) => {
@@ -1126,6 +1202,24 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                 let pl = sec.places.get_mut(&pc).unwrap();
                 for r in rs {
                     pl.marked_result.insert(r);
+                }
+            }
+            ProofRecord::MarkedFrame(os) => {
+                let CurProofBlock::Place(pc) = cur_blk else {
+                    return Err(format!("`marked_frame` outside place: {line}"));
+                };
+                let pl = sec.places.get_mut(&pc).unwrap();
+                for o in os {
+                    pl.marked_frame.insert(o);
+                }
+            }
+            ProofRecord::MarkedFrameResult(os) => {
+                let CurProofBlock::Place(pc) = cur_blk else {
+                    return Err(format!("`marked_frame_result` outside place: {line}"));
+                };
+                let pl = sec.places.get_mut(&pc).unwrap();
+                for o in os {
+                    pl.marked_frame_result.insert(o);
                 }
             }
             ProofRecord::Decreases(ex) => {
@@ -1306,6 +1400,45 @@ returns (+ x 1)
         // Empty p / empty k
         assert!(parse_proof_str("for f\np\nq\n").is_err());
         assert!(parse_proof_str("for f\nk\n").is_err());
+    }
+
+    #[test]
+    fn proof_parses_frame_slot_records_and_rejects_them_outside_a_place() {
+        let pf = "\
+for f
+place 4
+slot i -32
+slot acc -24
+keep_slot -24
+drop_slot -8
+marked_frame -32
+marked_frame_result -24
+keep rsp
+decreases (- n i)
+check 9
+slot j -16
+fact (<= 0 j)
+t ret
+";
+        let map = parse_proof_str(pf).unwrap();
+        let sec = &map["f"];
+        let pl = &sec.places[&4];
+        assert_eq!(pl.frame_vars, vec![("i".to_string(), -32), ("acc".to_string(), -24)]);
+        assert_eq!(pl.frame_keep, HashSet::from([-24]));
+        assert_eq!(pl.frame_drop, HashSet::from([-8]));
+        assert_eq!(pl.marked_frame, HashSet::from([-32]));
+        assert_eq!(pl.marked_frame_result, HashSet::from([-24]));
+        assert_eq!(sec.checks[&9][0].frame_vars, vec![("j".to_string(), -16)]);
+        // Each frame record needs an enclosing place (`slot`: a place or a check).
+        assert!(parse_proof_str("for f\nslot i -32\nt ret\n").is_err());
+        for rec in ["keep_slot -8", "drop_slot -8", "marked_frame -8", "marked_frame_result -8"] {
+            assert!(parse_proof_str(&format!("for f\n{rec}\nt ret\n")).is_err(), "{rec} outside a place");
+            assert!(parse_proof_str(&format!("for f\ncheck 9\n{rec}\nt ret\n")).is_err(), "{rec} in a check");
+        }
+        // A slot offset is one integer; a name alone, or a word for the offset, is malformed.
+        assert!(parse_proof_str("for f\nplace 4\nslot i\nt ret\n").is_err());
+        assert!(parse_proof_str("for f\nplace 4\nslot i x\nt ret\n").is_err());
+        assert!(parse_proof_str("for f\nplace 4\nkeep_slot rax\nt ret\n").is_err());
     }
 
     #[test]

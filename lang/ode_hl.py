@@ -114,10 +114,22 @@ class HLLower:
         self.pure_aliases = {}   # immutable `let` var -> (spec_expr_str, vars_used)
         self.defined_vars = set(self.param_names)
         self.reg_owner = {self.var_loc[p][1]: p for p in self.param_names if self.var_loc[p][0] == "reg"}
+        self.slot_owner = {}          # sp_off -> scalar stack var currently holding that 8-byte slot
+
+    def _stack_entry_off(self, sp_off):
+        """Return the entry-relative signed stack offset (`entry_rsp + off`) for `[sp + sp_off]`."""
+        if self.arch == "x86_64":
+            return sp_off - (8 * len(self.callee_saved) + self.frame_bytes)
+        return sp_off - self.frame_bytes
+
+    @staticmethod
+    def _slot_sym(var_name):
+        """Return a fresh place identifier for scalar `stack var` `var_name`."""
+        return "ode_s_" + re.sub(r"[^A-Za-z0-9_]", "_", var_name)
 
     def _collect_storage_constraints(self):
-        """Collect (1) variables referenced in `maintains`/`writes`/`decreases`/`join` clauses
-        (which must stay in registers) and (2) pre-loop variables written inside a runtime loop."""
+        """Collect (1) vector variables referenced in proof clauses and (2) pre-loop variables written
+        inside a runtime loop (scalar `stack var`s are supported across loops, joins, and proof clauses)."""
         proof_vars = set()
         loop_mut_pre = set()
 
@@ -164,18 +176,14 @@ class HLLower:
         return proof_vars, loop_mut_pre
 
     def _check_loop_guards(self):
-        """Catch loop constructs that `Core.lean` always refuses at compile time with clear guidance:
-        1. Pre-loop `stack var` overwritten inside a `while`/`for` loop without `unroll` (violates `first.frame`).
-        2. `for`/`while` loop without `unroll` in a function with a `counter` parameter."""
+        """Catch loop constructs that `Core.lean` refuses at compile time with clear guidance:
+        1. `for`/`while` loop without `unroll` in a function with a `counter` parameter.
+        2. `join maintains` placed after updating the loop's `decreases` variable."""
         has_counter = any(pty.strip() == "counter" for _, pty in self.params)
 
-        def walk(sts, pre_stack_vars):
-            cur_stack = set(pre_stack_vars)
+        def walk(sts):
             for st in sts:
-                if isinstance(st, LetStmt):
-                    if _is_on_stack(st.on_stack, self.arch):
-                        cur_stack.add(st.name)
-                elif isinstance(st, (WhileStmt, ForStmt)):
+                if isinstance(st, (WhileStmt, ForStmt)):
                     if has_counter:
                         kind = "for" if isinstance(st, ForStmt) else "while"
                         raise HLErr(
@@ -184,21 +192,6 @@ class HLLower:
                             f"e.g. `for i in 0..N unroll`)"
                         )
                     body_written = _written_vars(st.body)
-                    # Let `_emit_loop_place` emit the more specific error when a `stack var` is named in `maintains`/`writes`/`decreases`.
-                    clause_parts = list(st.maintains) + ([st.decreases] if st.decreases else [])
-                    for w in st.writes:
-                        clause_parts.extend(str(x) for x in w) if isinstance(w, (tuple, list)) else clause_parts.append(str(w))
-                    clause_ids = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", " ".join(clause_parts)))
-                    bad = sorted((cur_stack & body_written) - clause_ids)
-                    if bad:
-                        v = bad[0]
-                        kind = "for" if isinstance(st, ForStmt) else "while"
-                        extra = " (or add `unroll` on a fixed-bound `for`)" if isinstance(st, ForStmt) else ""
-                        raise HLErr(
-                            f"{self.src}: line {st.line}: stack var `{v}` is declared before this `{kind}` loop "
-                            f"and overwritten inside it, which violates loop frame preservation; move `stack var {v} := ...` "
-                            f"inside the `{kind}` body or keep loop-carried state in a register `var`{extra}"
-                        )
                     if isinstance(st, WhileStmt) and st.decreases:
                         dec_vars = set(re.findall(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", st.decreases)) & body_written
                         if dec_vars:
@@ -215,14 +208,14 @@ class HLLower:
                                         )
                                 if _written_vars([bst]) & dec_vars:
                                     seen_dec_write = True
-                    walk(st.body, cur_stack)
+                    walk(st.body)
                 elif isinstance(st, IfStmt):
-                    walk(st.then_body, cur_stack)
-                    walk(st.else_body, cur_stack)
+                    walk(st.then_body)
+                    walk(st.else_body)
                 elif isinstance(st, BlockStmt):
-                    walk(st.body, cur_stack)
+                    walk(st.body)
 
-        walk(self.stmts, set())
+        walk(self.stmts)
 
     def emit(self, line, text):
         s = text.strip()
@@ -1579,8 +1572,8 @@ class HLLower:
         raise HLErr(f"{self.src}: line {line}: unsupported vector expression")
 
     # -- Automatic `place { ... }` Fact Substitution & Outer-Context Inheritance --
-    def _subst_spec_vars(self, expr_str, line=0):
-        """Substitute High-Level Ode local variable names (including `name$k`) with allocated registers."""
+    def _subst_spec_vars(self, expr_str, line=0, used_slots=None):
+        """Substitute High-Level Ode local variable names (including `name$k`) with allocated registers or `slot` symbols."""
         def repl(m):
             tok = m.group(0)
             # Contract `bytes` regions and unmodified parameters ALWAYS keep their contract names in `place`!
@@ -1595,35 +1588,24 @@ class HLLower:
                 if self.var_loc[tok][0] == "reg":
                     return self.var_loc[tok][1]
                 if self.var_loc[tok][0] == "spill":
+                    vty = self.var_ty.get(tok, "u64")
+                    if vty in ("u64", "u8"):
+                        if used_slots is not None:
+                            used_slots.add(tok)
+                        return self._slot_sym(tok)
                     base_tok = re.sub(r"\$\d+$", "", tok)
-                    notes = [
-                        f"{self.src}: line {line}: `stack var {base_tok}` cannot be named directly in `maintains`/`writes`/`decreases`/`join` "
-                        f"(proof clauses require register-resident variables)"
-                    ]
-                    if tok in self.live_across_call:
-                        callees = sorted({c.name for c in self.var_crossed_calls.get(tok, ())})
-                        c_txt = f" ({', '.join(callees)})" if callees else ""
-                        notes.append(f"  call-live constraint: `{base_tok}` is also live across call(s){c_txt}, so moving it to a register uses a call-preserved register")
-                    safe_alts = [
-                        re.sub(r"\$\d+$", "", v) for v, loc in self.var_loc.items()
-                        if loc[0] == "reg" and v not in self.param_set and not v.startswith(("__inl_", "__call_"))
-                        and v not in self.proof_clause_vars and v not in self.loop_mutated_pre_vars
-                    ]
-                    if safe_alts:
-                        notes.append(f"  safe register variables you CAN move to `stack({self.arch}) var` instead: {', '.join(sorted(set(safe_alts))[:8])}")
-                    else:
-                        notes.append("  fix: keep this variable in a register and shorten lifetimes or factor a helper to free a register")
-                    if self.stack_budget is not None:
-                        rem = self.stack_budget - self.total_stack
-                        notes.append(f"  stack budget: {self.total_stack} B used of explicit `stack {self.stack_budget}` ({max(0, rem)} B remaining)")
-                    raise HLErr("\n".join(notes))
+                    raise HLErr(
+                        f"{self.src}: line {line}: vector `stack var {base_tok}: {vty}` cannot be named directly "
+                        f"in scalar `maintains`/`writes`/`decreases`/`join` clauses"
+                    )
             return tok
         return re.sub(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", repl, expr_str)
 
     def _emit_loop_place(self, line, loop_written, maintains, writes, decreases, extra_facts=(), outer_vars=(), clobbered_regs=()):
-        """Emit automatic `place { ... }` inheriting all invariant outer facts + user clauses."""
+        """Emit automatic `place { ... }` inheriting all invariant outer facts + user clauses + scalar stack slots."""
         place_lines = []
         seen = set()
+        used_slots = set()
 
         def add_fact(s):
             s = s.strip()
@@ -1634,12 +1616,16 @@ class HLLower:
         # 1. Copied parameters unmodified in the loop are preserved directly as `Lin.var entry_reg` by `keep`
         #    (do NOT emit `fact cs == param`, which would strip `cs` from `keep`!).
 
-        # 2. Inherit all active dominating outer facts mentioning only unmodified variables whose
-        #    registers are still live (expanding dead pure immutable `let` aliases lazily so facts like
+        # 2. Inherit all active dominating outer facts mentioning only unchanged variables whose
+        #    registers or 8-byte stack slots are still live (expanding dead pure immutable `let` aliases lazily so facts like
         #    `let hlen := ihl << 2; if hlen > n { return 0 }` survive as `(ihl * 4) <= n` after `hlen` is recycled)!
         loop_written_regs = {
             self.var_loc[v][1] for v in loop_written if v in self.var_loc and self.var_loc[v][0] == "reg"
         } | set(clobbered_regs)
+        loop_written_sp_offs = {
+            self.var_loc[v][1] for v in loop_written
+            if v in self.var_loc and self.var_loc[v][0] == "spill" and self.var_ty.get(v, "u64") in ("u64", "u8")
+        }
         for fact_s, fvars in self.active_facts:
             cur_s, cur_v = fact_s, set(fvars)
             ok = True
@@ -1652,7 +1638,15 @@ class HLLower:
                     if v in self.param_set and (self.param_types.get(v) == "bytes" or v not in self.fn_written_vars):
                         continue
                     loc = self.var_loc.get(v)
-                    if loc is None or loc[0] != "reg" or self.reg_owner.get(loc[1]) != v or loc[1] in loop_written_regs:
+                    if loc is None:
+                        dead.append(v)
+                    elif loc[0] == "reg":
+                        if self.reg_owner.get(loc[1]) != v or loc[1] in loop_written_regs:
+                            dead.append(v)
+                    elif loc[0] == "spill" and self.var_ty.get(v, "u64") in ("u64", "u8"):
+                        if self.slot_owner.get(loc[1]) != v or loc[1] in loop_written_sp_offs:
+                            dead.append(v)
+                    else:
                         dead.append(v)
                 if not dead:
                     break
@@ -1674,18 +1668,25 @@ class HLLower:
                 # Skip tautologies like `(ihl * 4) == (ihl * 4)` after self-alias expansion
                 m_eq = re.fullmatch(r"\s*(.+?)\s*==\s*(.+?)\s*", cur_s)
                 if not (m_eq and m_eq.group(1).strip("()") == m_eq.group(2).strip("()")):
-                    add_fact(self._subst_spec_vars(cur_s))
+                    add_fact(self._subst_spec_vars(cur_s, line=line, used_slots=used_slots))
 
         # 3. Automatic `u8` range bounds ONLY for loop-carried outer byte variables (not body-local `let`s!)
         for v in sorted(loop_written):
-            if v in outer_vars and self.var_ty.get(v) == "u8" and self.var_loc.get(v, (None,))[0] == "reg":
-                r = self.var_loc[v][1]
-                add_fact(f"0 <= {r}")
-                add_fact(f"{r} <= 255")
+            if v in outer_vars and self.var_ty.get(v) == "u8":
+                loc = self.var_loc.get(v)
+                if loc and loc[0] == "reg":
+                    r = loc[1]
+                    add_fact(f"0 <= {r}")
+                    add_fact(f"{r} <= 255")
+                elif loc and loc[0] == "spill":
+                    sn = self._slot_sym(v)
+                    used_slots.add(v)
+                    add_fact(f"0 <= {sn}")
+                    add_fact(f"{sn} <= 255")
 
         # 4. Extra structural loop facts (e.g., `for i in lo..hi` bounds)
         for ef in extra_facts:
-            add_fact(self._subst_spec_vars(ef))
+            add_fact(self._subst_spec_vars(ef, line=line, used_slots=used_slots))
 
         # 5. User `maintains` clauses (split top-level `&&` ONLY at paren depth 0 outside `if ... then`;
         # give crisp diagnostics on top-level `||` and top-level `!=`)
@@ -1800,23 +1801,23 @@ class HLLower:
                         f"{self.src}: line {line}: `maintains` uses `==` for equality, not single `=` (`{part}`); "
                         f"single `=` is only for `ensures` and `writes`"
                     )
-                add_fact(self._subst_spec_vars(part, line=line))
+                add_fact(self._subst_spec_vars(part, line=line, used_slots=used_slots))
                 user_parts.append(part)
 
         # 6. User `writes` clauses (canonicalize `writes out[.. j] = spec.fn(args)[i]` / `[.. j]` -> `spec.fn(args)`)
         for buf_nm, mode, idx_s, rhs_s in writes:
-            idx_r = self._subst_spec_vars(idx_s)
-            rhs_r = self._subst_spec_vars(rhs_s).strip()
+            idx_r = self._subst_spec_vars(idx_s, line=line, used_slots=used_slots)
+            rhs_r = self._subst_spec_vars(rhs_s, line=line, used_slots=used_slots).strip()
             rhs_r = re.sub(r"\[\s*(?:i|\.\.[^\]]*)\s*\]\s*$", "", rhs_r).strip()
             if mode == "prefix":
                 place_lines.append(f"wrote {buf_nm}[.. {idx_r}] = {rhs_r}")
             else:
                 place_lines.append(f"wrote {buf_nm}[{idx_r} ..] = {rhs_r}")
 
-        # 7. Termination measure & loop-invariant `keep` for named registers unmodified by the loop
+        # 7. Termination measure & loop-invariant `keep` for named registers unchanged by the loop
         #    (`prove.py` strips any `name R = R` register out of `keep` unless `keep R` is listed,
         #    which otherwise wipes loop-invariant `let` values like `let init_r := helper(...)`!).
-        dec_line = f"decreases {self._subst_spec_vars(decreases)}" if decreases is not None else None
+        dec_line = f"decreases {self._subst_spec_vars(decreases, line=line, used_slots=used_slots)}" if decreases is not None else None
         if dec_line is not None:
             place_lines.append(dec_line)
             all_regs = (
@@ -1836,6 +1837,41 @@ class HLLower:
             )
             if inv_keep:
                 place_lines.insert(0, "keep " + " ".join(inv_keep))
+
+        # 8. Scalar 8-byte stack slots, named at a place as registers are (`slot` / `keep_slot`):
+        #    - At a `while`/`for` loop: a slot the loop writes is named, and takes a fresh value at the
+        #      place (so a `stack var` may change from one iteration to the next); a slot the loop
+        #      leaves alone and a clause names is named and kept (`keep_slot`).
+        #    - At a `join`: every scalar slot in use is named. Which of them hold the same value on every
+        #      path into the `join` is for the prover to find, as it finds the registers a `join`
+        #      keeps: it keeps each named slot (`keep_slot`) until the verifier refuses that one.
+        is_join = (decreases is None)
+        slot_header = []
+        keep_slot_offs = []
+        emitted_slot_offs = set()
+        for sp_off, v in sorted(self.slot_owner.items()):
+            if self.var_ty.get(v, "u64") not in ("u64", "u8"):
+                continue
+            eoff = self._stack_entry_off(sp_off)
+            sname = self._slot_sym(v)
+            if is_join or v in loop_written or sp_off in loop_written_sp_offs:
+                slot_header.append(f"slot {sname} = {eoff}")
+                emitted_slot_offs.add(eoff)
+            elif v in used_slots:
+                slot_header.append(f"slot {sname} = {eoff}")
+                keep_slot_offs.append(eoff)
+                emitted_slot_offs.add(eoff)
+        for v in sorted(used_slots):
+            loc = self.var_loc.get(v)
+            if loc and loc[0] == "spill" and self.var_ty.get(v, "u64") in ("u64", "u8"):
+                eoff = self._stack_entry_off(loc[1])
+                if eoff not in emitted_slot_offs:
+                    slot_header.append(f"slot {self._slot_sym(v)} = {eoff}")
+                    emitted_slot_offs.add(eoff)
+        if keep_slot_offs:
+            slot_header.append("keep_slot " + " ".join(str(o) for o in sorted(set(keep_slot_offs))))
+        if slot_header:
+            place_lines = slot_header + place_lines
 
         # Avoid emitting two `place { ... }` blocks at the exact same PC (e.g. `join` right before `while`):
         # insert a `nop` immediately after the previous `place` (before any intervening loop header label)
@@ -1870,14 +1906,20 @@ class HLLower:
         if isinstance(st, CheckStmt):
             check_lines = []
             seen = set()
+            chk_slots = set()
             for mf in st.facts:
-                s = self._subst_spec_vars(mf, line=st.line).strip()
+                s = self._subst_spec_vars(mf, line=st.line, used_slots=chk_slots).strip()
                 if s and s not in seen:
                     seen.add(s)
                     check_lines.append(f"fact {s}")
             if check_lines:
+                slot_hdr = []
+                for v in sorted(chk_slots):
+                    loc = self.var_loc.get(v)
+                    if loc and loc[0] == "spill" and self.var_ty.get(v, "u64") in ("u64", "u8"):
+                        slot_hdr.append(f"slot {self._slot_sym(v)} = {self._stack_entry_off(loc[1])}")
                 self.out_lines.append((st.line, "check {"))
-                for cl in check_lines:
+                for cl in slot_hdr + check_lines:
                     self.out_lines.append((st.line, f"    {cl}"))
                 self.out_lines.append((st.line, "}"))
             return
@@ -1908,6 +1950,8 @@ class HLLower:
             self.defined_vars.add(st.name)
             if kind == "reg":
                 self.reg_owner[loc] = st.name
+            elif kind == "spill" and ty in ("u64", "u8"):
+                self.slot_owner[loc] = st.name
             return
 
         if isinstance(st, AssignStmt):
@@ -1933,6 +1977,8 @@ class HLLower:
                 with self._temp_reg(st.line) as tr:
                     self._eval_scalar(expr, tr)
                     self._store_var(st.line, st.target, tr)
+                if ty in ("u64", "u8"):
+                    self.slot_owner[loc] = st.target
             # Kill any active outer fact mentioning the mutated variable so later `join`/`while` places stay sound.
             self.active_facts = [(fs, fv) for fs, fv in self.active_facts if st.target not in fv]
             return
@@ -2089,51 +2135,62 @@ class HLLower:
                 self._emit_branch(st.cond, end_lbl, jump_if_true=False)
                 saved_facts = list(self.active_facts)
                 saved_owner = dict(self.reg_owner)
+                saved_slots = dict(self.slot_owner)
                 self.active_facts.extend(then_facts)
                 self.lower_stmts(st.then_body)
                 then_exits = _stmts_always_exit(st.then_body)
                 if then_exits:
                     # Dead `then` branch never falls through: restore pre-`if` state and keep negated guard!
                     self.reg_owner = saved_owner
+                    self.slot_owner = saved_slots
                     self.active_facts = saved_facts + else_facts
                 else:
                     w_then = _written_vars(st.then_body)
                     self.reg_owner = {r: v for r, v in saved_owner.items() if self.reg_owner.get(r) == v}
+                    self.slot_owner = {o: v for o, v in saved_slots.items() if self.slot_owner.get(o) == v}
                     self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & w_then)]
                 self.emit(st.line, f"{end_lbl}:")
             else:
                 self._emit_branch(st.cond, else_lbl, jump_if_true=False)
                 saved_facts = list(self.active_facts)
                 saved_owner = dict(self.reg_owner)
+                saved_slots = dict(self.slot_owner)
                 self.active_facts.extend(then_facts)
                 self.lower_stmts(st.then_body)
                 then_owner = dict(self.reg_owner)
+                then_slots = dict(self.slot_owner)
                 then_exits = _stmts_always_exit(st.then_body)
                 if not then_exits:
                     self.emit(st.line, f"{'b' if self.arch == 'arm64' else 'jmp'} {end_lbl}")
                 self.emit(st.line, f"{else_lbl}:")
                 self.reg_owner = dict(saved_owner)
+                self.slot_owner = dict(saved_slots)
                 self.active_facts = list(saved_facts)
                 self.active_facts.extend(else_facts)
                 self.lower_stmts(st.else_body)
                 else_owner = dict(self.reg_owner)
+                else_slots = dict(self.slot_owner)
                 else_exits = _stmts_always_exit(st.else_body)
                 if then_exits and else_exits:
                     self.reg_owner = {}
+                    self.slot_owner = {}
                     self.active_facts = []
                 elif then_exits:
                     w_else = _written_vars(st.else_body)
                     self.reg_owner = else_owner
+                    self.slot_owner = else_slots
                     self.active_facts = [(fs, fv) for fs, fv in (saved_facts + else_facts) if not (fv & w_else)]
                     self.emit(st.line, f"{end_lbl}:")
                 elif else_exits:
                     w_then = _written_vars(st.then_body)
                     self.reg_owner = then_owner
+                    self.slot_owner = then_slots
                     self.active_facts = [(fs, fv) for fs, fv in (saved_facts + then_facts) if not (fv & w_then)]
                     self.emit(st.line, f"{end_lbl}:")
                 else:
                     w_both = _written_vars(st.then_body) | _written_vars(st.else_body)
                     self.reg_owner = {r: v for r, v in then_owner.items() if else_owner.get(r) == v}
+                    self.slot_owner = {o: v for o, v in then_slots.items() if else_slots.get(o) == v}
                     self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & w_both)]
                     self.emit(st.line, f"{end_lbl}:")
             return
@@ -2142,6 +2199,10 @@ class HLLower:
             head_lbl = self.fresh_label("while")
             end_lbl = self.fresh_label("endwhile")
             wvars = _written_vars(st.body)
+            wsp = {
+                self.var_loc[w][1] for w in wvars
+                if w in self.var_loc and self.var_loc[w][0] == "spill" and self.var_ty.get(w, "u64") in ("u64", "u8")
+            }
             self.emit(st.line, f"{head_lbl}:")
             loop_parts = self._emit_loop_place(
                 st.line, wvars, st.maintains, st.writes, st.decreases,
@@ -2160,6 +2221,7 @@ class HLLower:
             self.loop_writes.append(list(st.writes))
             saved_facts = list(self.active_facts)
             saved_owner = dict(self.reg_owner)
+            saved_slots = dict(self.slot_owner)
             # Inside the loop, drop stale pre-loop facts about loop-mutated vars and carry
             # the loop's own `maintains` clauses + entry guard so inner `join`s inherit them.
             self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
@@ -2171,6 +2233,7 @@ class HLLower:
             self.lower_stmts(st.body)
             lp_rec["end_line"] = max((ln for ln, _ in self.out_lines[body_out_start:]), default=st.line)
             self.reg_owner = {r: v for r, v in saved_owner.items() if self.reg_owner.get(r) == v}
+            self.slot_owner = {o: v for o, v in saved_slots.items() if self.slot_owner.get(o) == v}
             self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
             self.loop_writes.pop()
             self.loop_stack.pop()
@@ -2186,11 +2249,17 @@ class HLLower:
             kind, loc = self.var_loc[st.var]
             if kind == "reg":
                 self._eval_scalar(st.lo, loc)
+                self.reg_owner[loc] = st.var
             else:
                 with self._temp_reg(st.line) as tr:
                     self._eval_scalar(st.lo, tr)
                     self._store_var(st.line, st.var, tr)
+                self.slot_owner[loc] = st.var
             wvars = _written_vars(st.body) | {st.var}
+            wsp = {
+                self.var_loc[w][1] for w in wvars
+                if w in self.var_loc and self.var_loc[w][0] == "spill" and self.var_ty.get(w, "u64") in ("u64", "u8")
+            }
             extra = []
             lo_lin = _linear_to_spec(st.lo)
             hi_lin = _linear_to_spec(st.hi)
@@ -2219,8 +2288,11 @@ class HLLower:
             self.defined_vars.add(st.var)
             saved_facts = list(self.active_facts)
             saved_owner = dict(self.reg_owner)
+            saved_slots = dict(self.slot_owner)
             if kind == "reg":
                 self.reg_owner[loc] = st.var
+            else:
+                self.slot_owner[loc] = st.var
             # Loop guard: `i < hi` (or `i + step <= hi`? Standard: `i < hi` — matches `0..hi`)
             self._emit_branch(Cmp("<", Var(st.var, st.line), st.hi, st.line), end_lbl, jump_if_true=False)
             self.loop_stack.append((head_lbl, end_lbl, step_lbl))
@@ -2239,6 +2311,7 @@ class HLLower:
             self.emit(st.line, f"{step_lbl}:")
             self._lower_stmt(AssignStmt(st.var, "+=", Num(st.step, st.line), st.line))
             self.reg_owner = {r: v for r, v in saved_owner.items() if self.reg_owner.get(r) == v}
+            self.slot_owner = {o: v for o, v in saved_slots.items() if self.slot_owner.get(o) == v}
             self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
             self.emit(st.line, f"{'b' if self.arch == 'arm64' else 'jmp'} {head_lbl}")
             self.emit(st.line, f"{end_lbl}:")

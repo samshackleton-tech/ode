@@ -300,7 +300,7 @@ def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (base : Sym) (seen : List Seen
         | some e => do tagPc pc' (arrive ctx e.place e.first e.d next.1); pure jdone
         | none => do
           let (g, d, first) ← tagPc pc' (generalize ctx p next.1)
-          let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := next.1.q.fq }
+          let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq }
           let g' := { g with q := q0 }
           let _ ← go g' (⟨p, d, { first with q := q0 }⟩ :: seen)
                        [] [] [(pc', 0)] g' pc'

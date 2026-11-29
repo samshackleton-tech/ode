@@ -1345,9 +1345,10 @@ fn big_const(x: u64) -> u64
                                               fn_name="big_const", target=arch)
                 self.assertEqual(res["verdict"], "shown", f"big_const on {arch}: {res}")
 
-        # 2. `stack var` named in `maintains` gives crisp compile-time error
+        # 2. Scalar `stack var` named in `maintains`/`decreases` verifies `shown` on both arches,
+        #    while a vector `stack var` named in scalar `maintains` gives a crisp compile-time error.
         src_sv_m = """\
-fn bad_sv_m(n: u64) -> u64
+fn ok_sv_m(n: u64) -> u64
     requires n <= 10
     returns n
     trace depends on n
@@ -1362,9 +1363,29 @@ fn bad_sv_m(n: u64) -> u64
     return i
 }
 """
-        p_bad = ode_unified.parse_unified(src_sv_m, src="svm.ode")
         for arch in ("x86_64", "arm64"):
-            self.assertIn("cannot be named directly in `maintains`", p_bad["fns"][0]["impls"][arch].get("hl_err", ""))
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "svm.ode")
+                with open(sp, "w") as f:
+                    f.write(src_sv_m)
+                res = ode_audit.pack_verified(sp, out_obj=os.path.join(td, "o.o"), out_proof=os.path.join(td, "o.proof"),
+                                              fn_name="ok_sv_m", target=arch, verifier="both")
+                self.assertEqual(res["verdict"], "shown", f"ok_sv_m on {arch}: {res}")
+
+        src_vsv_m = """\
+fn bad_vsv_m(buf: 16 bytes) -> u64
+    returns 0
+    trace depends on nothing
+    stack 64
+{
+    stack var v: u32x4 := load_u32x4(buf, 0)
+    join maintains v == 0
+    return 0
+}
+"""
+        p_bad = ode_unified.parse_unified(src_vsv_m, src="vsvm.ode")
+        for arch in ("x86_64", "arm64"):
+            self.assertIn("cannot be named directly", p_bad["fns"][0]["impls"][arch].get("hl_err", ""))
 
         # 3. 23 simultaneously live `u32x4` vars on arm64 refuse cleanly instead of allocating v8..v15
         vlines = [f"    let a{i}: u32x4 := load_u32x4(buf, {(i % 4) * 16})" for i in range(23)]

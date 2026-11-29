@@ -175,6 +175,7 @@ def gen_compositional_program(seed):
         "subslice_chained_spec_and_divmod",
         "private_wide_callee_and_wrap",
         "pre_loop_guarded_call_clobbered_in_loop",
+        "stack_var_loop_and_join",
     ])
 
     # Random second helper (used by Patterns 1-3) — either a 7..10-param private `fn` (custom `calling`),
@@ -801,6 +802,56 @@ def gen_compositional_program(seed):
             if xv != 0:
                 return sum(b[:7]) % (1 << 32)
             return 1 if (b[0] + b[1]) < (b[2] + kv + db) else 0
+
+    elif pattern == "stack_var_loop_and_join":
+        # Pattern 11: Symmetric `Place.frameVars` — pre-loop mutable `stack var`s + unchanged
+        # `stack let` named directly in `maintains`/`decreases`/`check`, plus loop-body `stack var`
+        # and branch-local `stack var` (`drop_slot`) crossing `join maintains`, dual-verified!
+        bias = rng.choice([1, 2, 3])
+        defs.append(
+            f"def sv_sum_{seed}(k) {{ if k == 0 then 0 else sv_sum_{seed}(k - 1) + k + {bias} }}"
+        )
+        helpers.append(
+            f"inline fn check_sv_{seed}(a: u64, lim: u64) -> u64\n"
+            f"    requires a == sv_sum_{seed}(lim)\n"
+            f"{{\n"
+            f"    return a\n"
+            f"}}"
+        )
+        entry_src = (
+            f"fn {entry_fn}(n: u64) -> u64\n"
+            f"    requires n <= 16\n"
+            f"    returns sv_sum_{seed}(n)\n"
+            f"    trace depends on n\n"
+            f"    stack 96\n"
+            f"{{\n"
+            f"    stack var i: u64 := 0\n"
+            f"    stack var acc: u64 := 0\n"
+            f"    stack let lim: u64 := n\n"
+            f"    while i < lim\n"
+            f"        maintains i <= lim\n"
+            f"        maintains acc == sv_sum_{seed}(i)\n"
+            f"        maintains acc <= 32 * i\n"
+            f"        decreases lim - i\n"
+            f"    {{\n"
+            f"        stack var step: u64 := 0\n"
+            f"        if i == 0 {{\n"
+            f"            stack var tmp_b: u64 := 9\n"
+            f"            step := {1 + bias}\n"
+            f"        }} else {{\n"
+            f"            step := i + {1 + bias}\n"
+            f"        }}\n"
+            f"        join maintains step == i + {1 + bias}\n"
+            f"        acc := acc + step\n"
+            f"        i := i + 1\n"
+            f"    }}\n"
+            f"    return check_sv_{seed}(acc, lim)\n"
+            f"}}"
+        )
+
+        def py_oracle(args, b=bias):
+            nv = args["n"]
+            return sum(k + b for k in range(1, nv + 1))
 
     else:
         # Pattern 10: Pre-loop guarded call (`let ok0 := callee0(...); if ok0 == 0 { return 0 }`)

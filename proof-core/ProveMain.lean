@@ -86,10 +86,12 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
     match p.wrote with
     | none => .next { st with stack := .afterRange p s cont :: tail }
     | some (run, loExpr, f, argsExpr, fromStart) =>
+      if !frameVarsPresent p.frameVars s then .err s!"at the place {p.pc} a stack slot is not initialized"
+      else
       match findOutNamed run ctx.contract.outs 0 with
       | none => .err "a place says what is written of what is no run given to write"
       | some (w, n) =>
-        let env := placeEnv ctx p s.reg
+        let env := placeEnv ctx p s
         let prep : V (List (String × SVal) × String × SExpr × Row × Nat × Sym) := do
           let (lo0, s1) ← seval ctx env s loExpr
           let (lo, s2) ← numberV ctx (opener ctx DEEP) s1 lo0
@@ -143,12 +145,12 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
         | .error msg => .err msg
         | .ok (s', it') =>
           let checks := ctx.checks.filter fun c => c.pc == pc
-          match checks.find? fun c => !(c.names.all fun nr => nr.2 < ctx.nreg) with
-          | some bad => .err s!"at the check {bad.pc} a register is out of range"
+          match checks.find? fun c => !(c.names.all fun nr => nr.2 < ctx.nreg) || !frameVarsPresent c.frameVars s' with
+          | some bad => .err s!"at the check {bad.pc} a register or stack slot is out of range"
           | none =>
             let checkTasks := checks.map fun c =>
-              StepTask.placeFacts { pc := c.pc, names := c.names, keep := [], facts := c.facts, decreases := .num 0 }
-                (checkEnv ctx c s'.reg) s' c.facts .checkDone
+              StepTask.placeFacts { pc := c.pc, names := c.names, keep := [], facts := c.facts, decreases := .num 0, frameVars := c.frameVars }
+                (checkEnv ctx c s') s' c.facts .checkDone
             .next { st with next := it'.next, stack := checkTasks ++ (.afterClears (fuel - 1) base seen jstack s' pc i :: tail) }
     | .afterClears fuel base seen jstack s pc i =>
       match symNext ctx s i it with
@@ -177,17 +179,23 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
               else if !(e.first.q.fq.all s.q.fq.contains) then
                 .err s!"at the join place {e.place.pc} stack slot {(e.first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
               else if !(e.first.frame.all fun cell => s.frame.contains cell) then
-                .err "at the join place the frame does not hold what it held on first coming there"
+                .err s!"at the join place {e.place.pc} stack slot {(e.first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
+              else if !frameVarsPresent e.place.frameVars s then
+                .err s!"at the join place {e.place.pc} a stack slot is not initialized"
               else if !(e.first.vecIntact.all s.vecIntact.contains) then
                 .err "at the join place a callee-saved vector register was modified"
               else
-                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s.reg) s e.place.facts (.arriveJoin e.place) :: tail }
+                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s e.place.facts (.arriveJoin e.place) :: tail }
             | none =>
               match joinFirst ctx base next.1 p with
               | none =>
                 .err (match p.keep.find? fun r => !(decide (r < ctx.nreg) && decide ((next.1.reg r).coeff.length ≤ base.nvars)) with
                   | some r => s!"at the join place {pc'} register {r} depends on a value not in scope"
-                  | none => s!"at the join place {pc'} a kept register depends on a value not in scope")
+                  | none =>
+                    if !frameVarsPresent p.frameVars next.1 then s!"at the join place {pc'} a stack slot is not initialized"
+                    else match p.frameKeep.find? fun o => !(next.1.frame.any fun c => c.1 == o && !p.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)) with
+                      | some o => s!"at the join place {pc'} stack slot {o} depends on a value not in scope"
+                      | none => s!"at the join place {pc'} a kept register or stack slot depends on a value not in scope")
               | some first =>
                 let s := next.1
                 match p.keep.find? fun r => s.reg r != first.reg r with
@@ -198,11 +206,13 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
                 else if !(first.q.fq.all s.q.fq.contains) then
                   .err s!"at the join place {p.pc} stack slot {(first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
                 else if !(first.frame.all fun cell => s.frame.contains cell) then
-                  .err "at the join place the frame does not hold what it held on first coming there"
+                  .err s!"at the join place {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
+                else if !frameVarsPresent p.frameVars s then
+                  .err s!"at the join place {p.pc} a stack slot is not initialized"
                 else if !(first.vecIntact.all s.vecIntact.contains) then
                   .err "at the join place a callee-saved vector register was modified"
                 else
-                  .next { st with stack := .placeFacts p (placeEnv ctx p s.reg) s p.facts (.genJoin fuel base seen jstack p first) :: tail }
+                  .next { st with stack := .placeFacts p (placeEnv ctx p s) s p.facts (.genJoin fuel base seen jstack p first) :: tail }
           else
             match seen.find? (fun e => e.place.pc == pc') with
             | some e =>
@@ -215,17 +225,20 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
               else if !(e.first.q.fq.all s.q.fq.contains) then
                 .err s!"at the place {e.place.pc} stack slot {(e.first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
               else if !(e.first.frame.all fun cell => s.frame.contains cell) then
-                .err "at the place the frame does not hold what it held on first coming there"
+                .err s!"at the place {e.place.pc} stack slot {(e.first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
+              else if !frameVarsPresent e.place.frameVars s then
+                .err s!"at the place {e.place.pc} a stack slot is not initialized"
               else if !(e.first.vecIntact.all s.vecIntact.contains) then
                 .err "at the place a callee-saved vector register was modified in the loop"
               else
-                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s.reg) s e.place.facts (.arriveLoop e.place e.d) :: tail }
+                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s e.place.facts (.arriveLoop e.place e.d) :: tail }
             | none =>
-              if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then
-                .err "a place must keep the stack pointer, and name registers"
+              if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
+                 !frameVarsPresent p.frameVars next.1 || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then
+                .err "a place must keep the stack pointer, name registers, and have initialized stack slots"
               else
                 let s := next.1
-                .next { st with stack := .placeFacts p (placeEnv ctx p s.reg) s p.facts (.genLoop fuel seen p s) :: tail }
+                .next { st with stack := .placeFacts p (placeEnv ctx p s) s p.facts (.genLoop fuel seen p s) :: tail }
     | .placeFacts p env s rem cont =>
       match rem with
       | [] => .next { st with stack := .finishPlace p s cont :: tail }
@@ -321,7 +334,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
                      :: .pushJoin p' first :: tail }
       | .arriveLoop p' d =>
         let fin : V Unit := do
-          let (d', s2) ← seval ctx (placeEnv ctx p' s.reg) s p'.decreases
+          let (d', s2) ← seval ctx (placeEnv ctx p' s) s p'.decreases
           match d' with
           | .val (.lin d') => entail s2.facts (Lin.sub (Lin.sub d d') (Lin.const 1))
           | _ => refuse "a place's number that decreases is no number"
@@ -329,25 +342,30 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
         | .error msg => .err msg
         | .ok ((), it') => .next { st with next := it'.next, stack := tail }
       | .genLoop fuel seen p' origNext =>
-        let fin : V (Sym × Row) := do
-          let g ← fold (suppose ctx (placeEnv ctx p' (s.general ctx.nreg p').reg)) (s.general ctx.nreg p') p'.facts
-          let g ← fold (supposeLanes ctx p') g p'.lanes
-          let g ← fold (supposeCell ctx p') g p'.cells
-          let g ← supposeRange ctx p' g
-          let (d, g) ← seval ctx (placeEnv ctx p' (s.general ctx.nreg p').reg) g p'.decreases
-          match d with
-          | .val (.lin d) => do
-            entail g.facts d
-            pure (g, d)
-          | _ => refuse "a place's number that decreases is no number"
+        let first : Sym := { s with frame := s.frame.filter fun c => !p'.isDroppedFrame c.1 }
+        let g0 := first.general ctx.nreg p'
+        let fin : V (Sym × Row) :=
+          if !frameVarsPresent p'.frameVars g0 then
+            refuse s!"at the place {p'.pc} a stack slot is not initialized"
+          else do
+            let g ← fold (suppose ctx (placeEnv ctx p' g0)) g0 p'.facts
+            let g ← fold (supposeLanes ctx p') g p'.lanes
+            let g ← fold (supposeCell ctx p') g p'.cells
+            let g ← supposeRange ctx p' g
+            let (d, g) ← seval ctx (placeEnv ctx p' g0) g p'.decreases
+            match d with
+            | .val (.lin d) => do
+              entail g.facts d
+              pure (g, d)
+            | _ => refuse "a place's number that decreases is no number"
         match fin it with
         | .error msg => .err msg
         | .ok ((g, d), it') =>
-          let q0 : SMarks := { regq := placeQuiet ctx p' origNext.q.regq, fq := origNext.q.fq }
-          let g0 := { g with q := q0 }
+          let q0 : SMarks := { regq := placeQuiet ctx p' origNext.q.regq, fq := placeQuietFrame ctx p' origNext.q.fq }
+          let g0' := { g with q := q0 }
           let savedJdone := st.jdone
           .next { next := it'.next, jdone := [],
-                  stack := .instr fuel g0 (⟨p', d, { s with q := q0 }⟩ :: seen) [] g0 p'.pc
+                  stack := .instr fuel g0' (⟨p', d, { first with q := q0 }⟩ :: seen) [] g0' p'.pc
                            :: .restoreJdone savedJdone :: tail }
 
 /-- Number of linear facts (and optional PC) in the active symbolic state of `st`. -/

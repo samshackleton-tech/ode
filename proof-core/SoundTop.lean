@@ -1478,7 +1478,7 @@ theorem Relied.carried {world : List Program} {ctx : Ctx} {p : Program} {s0 : St
   obtain ⟨hn, hf, hd, run⟩ := T e m
   refine ⟨hn, Nat.le_trans hf le, bounded_mono le hd, ?_⟩
   intro ρx stx A hrip Mx ⟨k, val, lt⟩
-  refine run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf a) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.vecIntact⟩ hrip Mx ⟨k, val, ?_⟩
+  refine run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf a) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.frameSlots, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.vecIntact⟩ hrip Mx ⟨k, val, ?_⟩
   rw [ev_agree hd a]
   exact lt
 
@@ -1666,7 +1666,7 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
             obtain ⟨hn, ρ1, ag1, le1, A1, wg, leg, hd, G⟩ := generalize_sound E pl e2 c'.holds c'.wf
             have T1 : Relied world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
             have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
-                MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := s'.q.fq } stx →
+                MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq } stx →
                 Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
                 RunsPlain world (ctx.contract.perm ctx.pieces s0) p (ctx.contract.post ctx.defs s0) stx := by
               intro n
@@ -1677,14 +1677,14 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                 have same := Value.unique val val'
                 injection same with same
                 have a1 : Agree first.nvars ρ1 ρ'' := Agree.trans (Nat.le_refl _) A.outer agx
-                have Tinner : Relied world ctx p s0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := s'.q.fq } }⟩ :: seen) g.nvars ρ'' := by
+                have Tinner : Relied world ctx p s0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq } }⟩ :: seen) g.nvars ρ'' := by
                   intro e me
                   cases me with
                   | head =>
                     refine ⟨hn, leg, hd, ?_⟩
                     intro ρy sty Ay hripy My ⟨k, valy, lty⟩
                     have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                      ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact⟩
+                      ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact⟩
                     obtain ⟨ρz, _, _, posz, valz⟩ := G ρy sty Ay1
                     have samez := Value.unique valy valz
                     injection samez with samez
@@ -1696,7 +1696,7 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                   ρ'' stx (Nat.le_refl _) (Agree.refl _ _) (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
             obtain ⟨ρ'', _, _, pos, val⟩ := G ρ1 st' A1
             exact all (ev ρ'' d).toNat ρ1 st' A1 (by rw [epc]; exact hrip')
-              (M'.fewer (placeQuiet_all ctx pl s'.q.regq) (List.all_eq_true.mpr fun _ hm => List.contains_iff_mem.mpr hm))
+              (M'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq))
               (by rw [Int.toNat_of_nonneg pos]; exact val)
 
 /-! ## The entry, and the theorem -/
@@ -3215,8 +3215,8 @@ theorem ReliedTrace.carried {world : List Program} {ctx : Ctx} {p : Program} {a0
   refine ⟨hn, Nat.le_trans hf le, bounded_mono le hd, ?_⟩
   intro ρax ρbx stax stbx Aa Ab hripa hripb Ma Mb A ⟨k, val, lt⟩ a' b' Ea Eb
   refine run ρax ρbx stax stbx
-    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf aa) Aa.outer, Aa.entry, Aa.data, Aa.kept, Aa.small, Aa.frame, Aa.mem, Aa.facts, Aa.lanes, Aa.cells, Aa.wrote, Aa.vecIntact⟩
-    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf ab) Ab.outer, Ab.entry, Ab.data, Ab.kept, Ab.small, Ab.frame, Ab.mem, Ab.facts, Ab.lanes, Ab.cells, Ab.wrote, Ab.vecIntact⟩
+    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf aa) Aa.outer, Aa.entry, Aa.data, Aa.kept, Aa.small, Aa.frame, Aa.frameSlots, Aa.mem, Aa.facts, Aa.lanes, Aa.cells, Aa.wrote, Aa.vecIntact⟩
+    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf ab) Ab.outer, Ab.entry, Ab.data, Ab.kept, Ab.small, Ab.frame, Ab.frameSlots, Ab.mem, Ab.facts, Ab.lanes, Ab.cells, Ab.wrote, Ab.vecIntact⟩
     hripa hripb Ma Mb A ⟨k, val, ?_⟩ a' b' Ea Eb
   rw [ev_agree hd aa]; exact lt
 
@@ -4059,8 +4059,8 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
             have all : ∀ (n : Nat) (ρax ρbx : Nat → Int) (stax stbx : State),
                 AtPlace ctx pl a0 first ρa1 ρax stax → AtPlace ctx pl b0 first ρb1 ρbx stbx →
                 stax.rip = p.base + pl.pc → stbx.rip = p.base + pl.pc →
-                MarksOk ctx a0 { regq := placeQuiet ctx pl s'.q.regq, fq := s'.q.fq } stax →
-                MarksOk ctx b0 { regq := placeQuiet ctx pl s'.q.regq, fq := s'.q.fq } stbx →
+                MarksOk ctx a0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq } stax →
+                MarksOk ctx b0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq } stbx →
                 Alike stax stbx →
                 Value ctx.defs (placeVals ctx pl a0 stax) pl.decreases (.int (n : Int)) →
                 ∀ a' b', EndsP world p stax.plain a' → EndsP world p stbx.plain b' →
@@ -4074,16 +4074,16 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                 have same := Value.unique vala vala'; injection same with same
                 have aa1 : Agree first.nvars ρa1 ρa'' := Agree.trans (Nat.le_refl _) Aax.outer agax
                 have ab1 : Agree first.nvars ρb1 ρb'' := Agree.trans (Nat.le_refl _) Abx.outer agbx
-                have Tinner : ReliedTrace world ctx p a0 b0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := s'.q.fq } }⟩ :: seen) g.nvars ρa'' ρb'' := by
+                have Tinner : ReliedTrace world ctx p a0 b0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq } }⟩ :: seen) g.nvars ρa'' ρb'' := by
                   intro e me
                   cases me with
                   | head =>
                     refine ⟨hn, leg, hd, ?_⟩
                     intro ρay ρby stay stby Aay Aby hripay hripby May Mby Ay ⟨k, valay, ltay⟩
                     have Aay1 : AtPlace ctx pl a0 first ρa1 ρay stay :=
-                      ⟨Agree.trans (Nat.le_refl _) aa1 Aay.outer, Aay.entry, Aay.data, Aay.kept, Aay.small, Aay.frame, Aay.mem, Aay.facts, Aay.lanes, Aay.cells, Aay.wrote, Aay.vecIntact⟩
+                      ⟨Agree.trans (Nat.le_refl _) aa1 Aay.outer, Aay.entry, Aay.data, Aay.kept, Aay.small, Aay.frame, Aay.frameSlots, Aay.mem, Aay.facts, Aay.lanes, Aay.cells, Aay.wrote, Aay.vecIntact⟩
                     have Aby1 : AtPlace ctx pl b0 first ρb1 ρby stby :=
-                      ⟨Agree.trans (Nat.le_refl _) ab1 Aby.outer, Aby.entry, Aby.data, Aby.kept, Aby.small, Aby.frame, Aby.mem, Aby.facts, Aby.lanes, Aby.cells, Aby.wrote, Aby.vecIntact⟩
+                      ⟨Agree.trans (Nat.le_refl _) ab1 Aby.outer, Aby.entry, Aby.data, Aby.kept, Aby.small, Aby.frame, Aby.frameSlots, Aby.mem, Aby.facts, Aby.lanes, Aby.cells, Aby.wrote, Aby.vecIntact⟩
                     obtain ⟨ρaz, _, _, posz, valz⟩ := Ga ρay stay Aay1
                     have samez := Value.unique valay valz; injection samez with samez
                     have ltay : k + 1 ≤ ev ρa'' d := ltay
@@ -4098,8 +4098,8 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
             obtain ⟨ρa'', _, _, posa, vala⟩ := Ga ρa1 sta' Aa1
             exact all (ev ρa'' d).toNat ρa1 ρb1 sta' stb' Aa1 Ab1
               (by rw [epc]; exact hripa') (by rw [epc]; exact hripb')
-              (Ma'.fewer (placeQuiet_all ctx pl s'.q.regq) (List.all_eq_true.mpr fun _ hm => List.contains_iff_mem.mpr hm))
-              (Mb'.fewer (placeQuiet_all ctx pl s'.q.regq) (List.all_eq_true.mpr fun _ hm => List.contains_iff_mem.mpr hm))
+              (Ma'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq))
+              (Mb'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq))
               A' (by rw [Int.toNat_of_nonneg posa]; exact vala)
 
 theorem verifyOne_trace_sound_at (world : List Program) (ctx : Ctx) (p : Program) (proof : List Item) (hcode : p.code = ctx.code)
@@ -4827,7 +4827,7 @@ theorem ReliedT.carried {world : List Program} {ctx : Ctx} {p : Program} {s0 : S
   intro e me
   obtain ⟨hn, hf, hd, run⟩ := T e me
   exact ⟨hn, Nat.le_trans hf hle, bounded_mono hle hd, fun ρx stx A hrip M ⟨k, val, lt⟩ =>
-    run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf hag) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.vecIntact⟩
+    run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf hag) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.frameSlots, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.vecIntact⟩
       hrip M ⟨k, val, by rwa [ev_agree hd hag]⟩⟩
 
 def ReliedJoinT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (jdone : List JoinEntry) (n : Nat) (ρ : Nat → Int) : Prop :=
@@ -4972,7 +4972,7 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
             obtain ⟨hn, ρ1, ag1, le1, A1, wg, leg, hd, G⟩ := generalize_sound E pl e2 c'.holds c'.wf
             have T1 : ReliedT world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
             have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
-                MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := s'.q.fq } stx →
+                MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq } stx →
                 Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
                 RunsT world ctx p s0 stx := by
               intro n
@@ -4983,14 +4983,14 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                 have same := Value.unique val val'
                 injection same with same
                 have a1 : Agree first.nvars ρ1 ρ'' := Agree.trans (Nat.le_refl _) A.outer agx
-                have Tinner : ReliedT world ctx p s0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := s'.q.fq } }⟩ :: seen) g.nvars ρ'' := by
+                have Tinner : ReliedT world ctx p s0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq } }⟩ :: seen) g.nvars ρ'' := by
                   intro e me
                   cases me with
                   | head =>
                     refine ⟨hn, leg, hd, ?_⟩
                     intro ρy sty Ay hripy My ⟨k, valy, lty⟩
                     have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                      ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact⟩
+                      ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact⟩
                     obtain ⟨ρz, _, _, posz, valz⟩ := G ρy sty Ay1
                     have samez := Value.unique valy valz
                     injection samez with samez
@@ -5002,7 +5002,7 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                   ρ'' stx (Nat.le_refl _) (Agree.refl _ _) (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
             obtain ⟨ρ'', _, _, pos, val⟩ := G ρ1 st' A1
             exact all (ev ρ'' d).toNat ρ1 st' A1 (by rw [epc]; exact hrip')
-              (M'.fewer (placeQuiet_all ctx pl s'.q.regq) (List.all_eq_true.mpr fun _ hm => List.contains_iff_mem.mpr hm))
+              (M'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq))
               (by rw [Int.toNat_of_nonneg pos]; exact val)
 
 theorem verifyOne_runsT_at (world : List Program) (ctx : Ctx) (p : Program) (proof : List Item) (hcode : p.code = ctx.code)

@@ -186,44 +186,41 @@ fn f_stk(x: number) -> u64
 """,
             ),
             (
-                "loop_local_stack_var",
+                "vector_stack_var_across_join",
                 "x86_64",
-                "inside the",
+                "forgotten at the `join`",
                 """\
-fn f_loop_sv(n: u64) -> u64
-    requires n <= 10
-    returns n
-    trace depends on n
-    stack 64
+def cp4(w) { [w[i] for i in 0..4] }
+fn f_vec_join(out: 16 bytes, b: 16 bytes, x: number) -> u64
+    requires disjoint(out, b, 1), x <= 100
+    ensures out = bytes_of(cp4(words(b)))
+    returns x
+    trace depends on x
+    stack 96
 {
-    stack var tmp: u64 := 0
-    var i: u64 := 0
-    while i < n
-        maintains 0 <= i, i <= n
-        decreases n - i
-    {
-        tmp := i + 1
-        i += 1
-    }
-    return i
+    stack let v: u32x4 := b.u32x4(0)
+    var r: u64 := x
+    if x == 1 { r := 1 } else { r := x }
+    join maintains r == x
+    out.u32x4(0) := v
+    return r
 }
 """,
                 """\
-fn f_loop_sv(n: u64) -> u64
-    requires n <= 10
-    returns n
-    trace depends on n
-    stack 64
+def cp4(w) { [w[i] for i in 0..4] }
+fn f_vec_join(out: 16 bytes, b: 16 bytes, x: number) -> u64
+    requires disjoint(out, b, 1), x <= 100
+    ensures out = bytes_of(cp4(words(b)))
+    returns x
+    trace depends on x
+    stack 96
 {
-    var i: u64 := 0
-    while i < n
-        maintains 0 <= i, i <= n
-        decreases n - i
-    {
-        stack var tmp: u64 := i + 1
-        i := tmp
-    }
-    return i
+    var r: u64 := x
+    if x == 1 { r := 1 } else { r := x }
+    join maintains r == x
+    stack let v: u32x4 := b.u32x4(0)
+    out.u32x4(0) := v
+    return r
 }
 """,
             ),

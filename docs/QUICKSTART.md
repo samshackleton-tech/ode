@@ -110,7 +110,7 @@ High-Level Ode lowers statements in exact written order with lexical block scopi
 - **Inductive bounds (not fixed caps):** Write `maintains acc <= K * i` (scales with `i`, not a fixed cap `acc <= K * N` which fails on the back-edge), and `s * g <= n` for stride `s` (not `s * g + s <= n`, false at exit `s * g == n`).
 - **Progress relations:** Carry `maintains pred(buf, 0, n) == pred(buf, i, n)` so the return value follows at exit (never assert `pred(buf, i, n) == 1` before inspecting `i..n`).
 - **Fixed rounds over vector `buf`s:** Mark fixed-bound round loops `for r in 0..N unroll` so stack-buffered vector words stay known across iterations (runtime loop headers generalize the frame).
-- **Proof variables stay in registers:** Variables named in `maintains`/`writes`/`decreases`/`join` must stay in registers; move only non-proof cold variables to `stack(x86_64) var`.
+- **Scalar stack variables are variables like any other:** a `u64`/`u8` `stack var` may be named in `maintains`/`writes`/`decreases`/`join`, may change inside a loop, and keeps its value across a `join`. A vector (`u32x4`) does not survive a `join`, in a stack slot or in a register: load or compute it after the `join`.
 
 ---
 

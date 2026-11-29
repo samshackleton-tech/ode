@@ -15,32 +15,69 @@ open Arithmetic
 
 /-! ## What a place says of the machine -/
 
+private theorem frameLookup_mem {α β : Type} [BEq α] [LawfulBEq α] : ∀ {l : List (α × β)} {k : α} {v : β},
+    l.lookup k = some v → (k, v) ∈ l
+  | [], _, _, h => by simp [List.lookup] at h
+  | (a, b) :: more, k, v, h => by
+    simp only [List.lookup] at h
+    cases hc : (k == a) with
+    | true =>
+      simp only [hc, Option.some.injEq] at h
+      subst h; rw [beq_iff_eq.mp hc]; exact List.mem_cons_self ..
+    | false =>
+      simp only [hc] at h
+      exact List.mem_cons_of_mem _ (frameLookup_mem h)
+
 /-- The names of a place as values, in a state of the machine there: a name the place gives is what its
-register holds; the contract's names are what they were at entry. -/
+register or stack slot holds; the contract's names are what they were at entry. -/
 def placeVals (ctx : Ctx) (pl : Place) (s0 st : State) : List (String × Val) :=
-  pl.names.map (fun nr => (nr.1, Val.int (st.reg nr.2))) ++ ctx.contract.env s0
+  pl.names.map (fun nr => (nr.1, Val.int (st.reg nr.2))) ++
+  pl.frameVars.map (fun no => (no.1, Val.int (load st.mem ((s0.reg RSP : Int) + no.2).toNat 8))) ++
+  ctx.contract.env s0
 
 theorem semEnv_placeEnv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (pl : Place)
     (hentry : ∀ r, r < ctx.nreg → ρ r = s0.reg r) (hreg : ∀ r, r < ctx.nreg → (st.reg r : Int) = ev ρ (s.reg r))
-    (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) :
-    semEnv ctx s0 ρ (placeEnv ctx pl s.reg) = placeVals ctx pl s0 st := by
+    (hframe : ∀ o v, (o, v) ∈ s.frame → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 ∧
+      (load st.mem ((s0.reg RSP : Int) + o).toNat 8 : Int) = ev ρ v)
+    (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) (hfr : frameVarsPresent pl.frameVars s = true) :
+    semEnv ctx s0 ρ (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
   have h2 := semEnv_symEnv ctx s0 ρ hentry
   unfold semEnv at h2 ⊢
   unfold placeEnv placeVals
-  rw [List.map_append, List.map_map, h2]
+  rw [List.map_append, List.map_append, List.map_map, List.map_map, h2]
   congr 1
-  apply List.map_congr_left
-  intro ⟨n, r⟩ m
-  simp only [Function.comp, semv]
-  rw [hreg r (hn (n, r) m)]
+  congr 1
+  · apply List.map_congr_left
+    intro ⟨n, r⟩ m
+    simp only [Function.comp, semv]
+    rw [hreg r (hn (n, r) m)]
+  · apply List.map_congr_left
+    intro ⟨n, o⟩ m
+    simp only [Function.comp, semv]
+    have hsome : (s.frame.lookup o).isSome = true := List.all_eq_true.mp hfr (n, o) m
+    cases hl : s.frame.lookup o with
+    | none => simp [hl] at hsome
+    | some v =>
+      simp only [hl, Option.getD_some]
+      rw [(hframe o v (frameLookup_mem hl)).2.2]
 
-theorem placeEnv_bounded {ctx : Ctx} (pl : Place) {s : Sym} (wf : WF ctx s) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) :
-    EnvB s.nvars (placeEnv ctx pl s.reg) := by
+theorem placeEnv_bounded {ctx : Ctx} (pl : Place) {s : Sym} (wf : WF ctx s)
+    (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) (hfr : frameVarsPresent pl.frameVars s = true) :
+    EnvB s.nvars (placeEnv ctx pl s) := by
   intro nv m
   unfold placeEnv at m
   rcases List.mem_append.mp m with m | m
-  · obtain ⟨⟨n, r⟩, hm, rfl⟩ := List.mem_map.mp m
-    exact wf.reg r (hn (n, r) hm)
+  · rcases List.mem_append.mp m with m | m
+    · obtain ⟨⟨n, r⟩, hm, rfl⟩ := List.mem_map.mp m
+      exact wf.reg r (hn (n, r) hm)
+    · obtain ⟨⟨n, o⟩, hm, rfl⟩ := List.mem_map.mp m
+      have hsome : (s.frame.lookup o).isSome = true := List.all_eq_true.mp hfr (n, o) hm
+      cases hl : s.frame.lookup o with
+      | none => simp [hl] at hsome
+      | some v =>
+        show SVal.bounded s.nvars (SVal.lin ((s.frame.lookup o).getD (Lin.const 0)))
+        simp only [hl, Option.getD_some]
+        exact wf.frame o v (frameLookup_mem hl)
   · exact (symEnv_bounded ctx.contract).mono wf.regs nv m
 
 /-! ## What a place says of vector registers -/
@@ -690,6 +727,10 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
   | some q =>
     obtain ⟨run, lo, f, args, fromStart⟩ := q
     simp only [hpw] at h
+    split at h
+    next => exact (refuse_ok h).elim
+    next hfr =>
+    have hfr : frameVarsPresent pl.frameVars s = true := by simpa using hfr
     cases hfo : findOutNamed run ctx.contract.outs 0 with
     | none => simp only [hfo] at h; exact (refuse_ok h).elim
     | some wn =>
@@ -697,8 +738,8 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
       simp only [hfo] at h
       obtain ⟨r, _, hw⟩ := findOutNamed_spec hfo
       simp only [Nat.sub_zero] at hw
-      have envb : EnvB s.nvars (placeEnv ctx pl s.reg) := placeEnv_bounded pl wf hn
-      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg hn
+      have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr
+      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr
       obtain ⟨⟨rlo, s1⟩, r1, e1, h⟩ := V.bind_ok h
       obtain ⟨⟨L, s2⟩, r2, e2, h⟩ := V.bind_ok h
       obtain ⟨⟨res, s3⟩, r3, e3, h⟩ := V.bind_ok h
@@ -855,13 +896,17 @@ theorem supposeRange_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
   | some q =>
     obtain ⟨run, lo, f, args, fromStart⟩ := q
     simp only [hpw] at h
+    split at h
+    next => exact (refuse_ok h).elim
+    next hfr =>
+    have hfr : frameVarsPresent pl.frameVars g = true := by simpa using hfr
     cases hfo : findOutNamed run ctx.contract.outs 0 with
     | none => simp only [hfo] at h; exact (refuse_ok h).elim
     | some wn =>
       obtain ⟨w, n⟩ := wn
       simp only [hfo] at h
-      have envb : EnvB g.nvars (placeEnv ctx pl g.reg) := placeEnv_bounded pl wf hn
-      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg hn
+      have envb : EnvB g.nvars (placeEnv ctx pl g) := placeEnv_bounded pl wf hn hfr
+      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr
       obtain ⟨⟨rlo, g1⟩, r1, e1, h⟩ := V.bind_ok h
       obtain ⟨⟨L, g2⟩, r2, e2, h⟩ := V.bind_ok h
       obtain ⟨⟨res, g3⟩, r3, e3, h⟩ := V.bind_ok h
@@ -911,6 +956,7 @@ structure AtPlace (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρs ρ : 
   small : ∀ r, st.reg r < M64
   frame : ∀ o v, (o, v) ∈ first.frame →
     -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 ∧ (load st.mem ((s0.reg RSP : Int) + o).toNat 8 : Int) = ev ρ v
+  frameSlots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0
   mem : ∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false → st.mem a = s0.mem a
   facts : ∀ e ∈ pl.facts, Asserts ctx.defs (placeVals ctx pl s0 st) e
   lanes : ∀ L ∈ pl.lanes, ∀ i, i < 16 → LaneSays ctx pl s0 st L i
@@ -918,8 +964,24 @@ structure AtPlace (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρs ρ : 
   wrote : RangeSays ctx pl s0 st
   vecIntact : ∀ r ∈ first.vecIntact, st.vec r = s0.vec r
 
+def generalRho (nvars nreg : Nat) (gSlots : List Int) (s0 st : State) (ρ : Nat → Int) : Nat → Int :=
+  fun k =>
+    if nvars ≤ k ∧ k < nvars + nreg then (st.reg (k - nvars) : Int)
+    else if nvars + nreg ≤ k ∧ k < nvars + nreg + gSlots.length then
+      (load st.mem ((s0.reg RSP : Int) + gSlots.getD (k - (nvars + nreg)) 0).toNat 8 : Int)
+    else ρ k
+
+private theorem genFrameVars_mem {pl : Place} {k : Nat} (hk : k < pl.genFrameVars.length) :
+    ∃ n, (n, pl.genFrameVars.getD k 0) ∈ pl.frameVars := by
+  have hm : pl.genFrameVars[k] ∈ pl.genFrameVars := List.getElem_mem hk
+  have heq : pl.genFrameVars.getD k 0 = pl.genFrameVars[k] := by simp [List.getD, hk]
+  rw [heq]
+  unfold Place.genFrameVars at hm
+  obtain ⟨⟨n, o⟩, hmf, rfl⟩ := List.mem_map.mp hm
+  exact ⟨n, (List.mem_filter.mp hmf).1⟩
+
 theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (first.general ctx.nreg pl) := by
-  have le : first.nvars ≤ first.nvars + ctx.nreg := Nat.le_add_right _ _
+  have le : first.nvars ≤ first.nvars + ctx.nreg + pl.genFrameVars.length := by omega
   refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, (fun _ _ m => nomatch m), ?_,
           (fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩),
           (fun f m => SFact.bounded_mono le (wf.spec f m)), (fun _ _ _ m => nomatch m),
@@ -927,45 +989,62 @@ theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (firs
            wf.words.rotrs, (fun w j i h => by simp [Sym.general] at h), fun _ _ h => nomatch h⟩,
           fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m), fun _ h => nomatch h⟩
   · intro r hr
-    show bounded (first.nvars + ctx.nreg) (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
+    show bounded (first.nvars + ctx.nreg + pl.genFrameVars.length)
+      (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
     split
-    · exact bounded_mono (Nat.le_add_right _ _) (wf.reg r hr)
+    · exact bounded_mono le (wf.reg r hr)
     · exact bounded_var (by omega)
   · intro o v m
-    exact bounded_mono (Nat.le_add_right _ _) (wf.frame o v m)
-  · intro f m
     simp only [Sym.general, List.mem_append] at m
     rcases m with m | m
+    · obtain ⟨k, hk, heq⟩ := List.mem_map.mp m
+      have hk := List.mem_range.mp hk
+      injection heq with _ hv; subst hv
+      exact bounded_var (show first.nvars + ctx.nreg + k < first.nvars + ctx.nreg + pl.genFrameVars.length by omega)
+    · exact bounded_mono le (wf.frame o v (List.mem_filter.mp m).1)
+  · intro f m
+    simp only [Sym.general, List.mem_append] at m
+    rcases m with (m | m) | m
     · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
       obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl
       have hr := List.mem_range.mp (List.mem_filter.mp hr).1
       simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at hf
       rcases hf with rfl | rfl
-      · exact bounded_var (show first.nvars + r < first.nvars + ctx.nreg by omega)
-      · exact bounded_sub (bounded_const _ _) (bounded_var (show first.nvars + r < first.nvars + ctx.nreg by omega))
+      · exact bounded_var (show first.nvars + r < first.nvars + ctx.nreg + pl.genFrameVars.length by omega)
+      · exact bounded_sub (bounded_const _ _) (bounded_var (show first.nvars + r < first.nvars + ctx.nreg + pl.genFrameVars.length by omega))
+    · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
+      obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hl
+      have hk := List.mem_range.mp hk
+      simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at hf
+      rcases hf with rfl | rfl
+      · exact bounded_var (show first.nvars + ctx.nreg + k < first.nvars + ctx.nreg + pl.genFrameVars.length by omega)
+      · exact bounded_sub (bounded_const _ _) (bounded_var (show first.nvars + ctx.nreg + k < first.nvars + ctx.nreg + pl.genFrameVars.length by omega))
     · exact bounded_mono le (wf.facts f m)
 
 /-- Of every state of the machine of which the place says what it says, what the general state holds is
-so: the registers not kept are the unknowns the general state made for them, and what was so of the
-unknowns of before, when the path first came there, is so still. (What the place says of vector registers
-is taken as known after this: `supposeLanes_all`.) -/
+so: the registers and frame slots not kept are the unknowns the general state made for them, and what was
+so of the unknowns of before, when the path first came there, is so still. -/
 theorem general_holds {ctx : Ctx} {s0 : State} (pl : Place) {first : Sym} (wf : WF ctx first)
     {ρs ρ : Nat → Int} {stf st : State} (Hf : Holds ctx s0 ρs first stf) (A : AtPlace ctx pl s0 first ρs ρ st) :
-    Holds ctx s0 (fun k => if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k)
+    Holds ctx s0 (generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ)
       (first.general ctx.nreg pl) st := by
-  have ag : Agree first.nvars ρ (fun k => if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k) := by
+  let ρG := generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ
+  have ag : Agree first.nvars ρ ρG := by
     intro k hk
-    show ρ k = if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k
-    rw [if_neg (by omega)]
+    show ρ k = generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ k
+    unfold generalRho
+    rw [if_neg (by omega), if_neg (by omega)]
   have base := wf.base
-  have hentry : ∀ r, r < ctx.nreg → (fun k => if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k) r = s0.reg r := by
+  have hentry : ∀ r, r < ctx.nreg → ρG r = s0.reg r := by
     intro r hr
-    show (if first.nvars ≤ r ∧ r < first.nvars + ctx.nreg then (st.reg (r - first.nvars) : Int) else ρ r) = s0.reg r
-    rw [if_neg (by omega)]
+    show generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ r = s0.reg r
+    unfold generalRho
+    rw [if_neg (by omega), if_neg (by omega)]
     exact A.entry r hr
-  have hdata : (fun k => if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k) (dataVar ctx) = ctx.own s0 := by
-    show (if first.nvars ≤ ctx.nreg ∧ ctx.nreg < first.nvars + ctx.nreg then (st.reg (ctx.nreg - first.nvars) : Int) else ρ ctx.nreg) = ctx.own s0
-    rw [if_neg (by omega)]
+  have hdata : ρG (dataVar ctx) = ctx.own s0 := by
+    show generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ ctx.nreg = ctx.own s0
+    unfold generalRho
+    rw [if_neg (by omega), if_neg (by omega)]
     exact A.data.1
   have Hg := Hf.agree wf (Agree.trans (Nat.le_refl _) A.outer ag)
   refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), ?_, Hg.bytes, Hg.spec, A.mem, (fun _ _ _ m => nomatch m),
@@ -973,26 +1052,57 @@ theorem general_holds {ctx : Ctx} {s0 : State} (pl : Place) {first : Sym} (wf : 
      (fun w j i m => by simp [Sym.general] at m), fun _ _ h => nomatch h⟩,
     Hg.known, (fun _ h => nomatch h), A.vecIntact⟩
   · intro r hr
-    show (st.reg r : Int) = ev _ (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
+    show (st.reg r : Int) = ev ρG (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
     by_cases hk : pl.keep.contains r = true
     · rw [if_pos hk, ← ev_agree (wf.reg r hr) ag]
       exact A.kept r hr hk
     · rw [if_neg hk, ev_var]
-      show (st.reg r : Int) = if first.nvars ≤ first.nvars + r ∧ first.nvars + r < first.nvars + ctx.nreg then (st.reg (first.nvars + r - first.nvars) : Int) else ρ (first.nvars + r)
+      show (st.reg r : Int) = generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + r)
+      unfold generalRho
       rw [if_pos (by omega), Nat.add_sub_cancel_left]
   · intro o v m
-    obtain ⟨h1, h2, h3⟩ := A.frame o v m
-    exact ⟨h1, h2, by rw [← ev_agree (wf.frame o v m) ag]; exact h3⟩
-  · intro f m
     simp only [Sym.general, List.mem_append] at m
     rcases m with m | m
+    · obtain ⟨k, hk, heq⟩ := List.mem_map.mp m
+      have hk := List.mem_range.mp hk
+      injection heq with ho hv; subst ho hv
+      obtain ⟨nm, hmem⟩ := genFrameVars_mem hk
+      obtain ⟨h1, h2⟩ := A.frameSlots nm _ hmem
+      refine ⟨h1, h2, ?_⟩
+      rw [ev_var]
+      show (load st.mem ((s0.reg RSP : Int) + pl.genFrameVars.getD k 0).toNat 8 : Int) =
+        generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + ctx.nreg + k)
+      unfold generalRho
+      rw [if_neg (by omega), if_pos (by omega), Nat.add_sub_cancel_left]
+    · have hm := (List.mem_filter.mp m).1
+      obtain ⟨h1, h2, h3⟩ := A.frame o v hm
+      exact ⟨h1, h2, by rw [← ev_agree (wf.frame o v hm) ag]; exact h3⟩
+  · intro f m
+    simp only [Sym.general, List.mem_append] at m
+    rcases m with (m | m) | m
     · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
       obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl
       have hr := List.mem_range.mp (List.mem_filter.mp hr).1
       have sm := A.small r
       unfold M64 at sm
-      have val : (if first.nvars ≤ first.nvars + r ∧ first.nvars + r < first.nvars + ctx.nreg then (st.reg (first.nvars + r - first.nvars) : Int) else ρ (first.nvars + r)) = st.reg r := by
+      have val : generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + r) = st.reg r := by
+        unfold generalRho
         rw [if_pos (by omega), Nat.add_sub_cancel_left]
+      simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at hf
+      rcases hf with rfl | rfl
+      · rw [holds_iff, ev_var, val]; omega
+      · rw [holds_iff, ev_sub, ev_const, ev_var, val]; simp only [top]; omega
+    · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
+      obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hl
+      have hk := List.mem_range.mp hk
+      have h256 : (256 : Nat) ^ 8 = M64 := by decide
+      have sm := load_lt st.mem ((s0.reg RSP : Int) + pl.genFrameVars.getD k 0).toNat 8
+      rw [h256] at sm
+      unfold M64 at sm
+      have val : generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + ctx.nreg + k) =
+          (load st.mem ((s0.reg RSP : Int) + pl.genFrameVars.getD k 0).toNat 8 : Int) := by
+        unfold generalRho
+        rw [if_neg (by omega), if_pos (by omega), Nat.add_sub_cancel_left]
       simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at hf
       rcases hf with rfl | rfl
       · rw [holds_iff, ev_var, val]; omega
@@ -1023,8 +1133,20 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       · exfalso
         apply hguard
         simp only [Bool.or_eq_true]
-        left; right
+        left; left; right
         exact List.any_eq_true.mpr ⟨(n, r), m, by simp only [decide_eq_true_eq]; omega⟩
+    have hfr_init : frameVarsPresent pl.frameVars s = true := by
+      by_cases c : frameVarsPresent pl.frameVars s = true
+      · exact c
+      · exfalso; apply hguard
+        have hfalse : frameVarsPresent pl.frameVars s = false := by cases hx : frameVarsPresent pl.frameVars s <;> simp_all
+        simp [hfalse]
+    have hslots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
+      intro n o hm
+      have hsome := List.all_eq_true.mp hfr_init (n, o) hm
+      cases hl : s.frame.lookup o with
+      | none => simp [hl] at hsome
+      | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
     have hcells_pv : pl.cells ≠ [] → ctx.contract.preVals ctx.defs s0 := by
       intro hne x r l ch el mva
       exfalso
@@ -1049,20 +1171,37 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       have all : pl.cells.all (cellShown ctx pl s1) = true := by simpa using hcells
       exact List.all_eq_true.mp all C mC
     obtain ⟨⟨got, s1b⟩, rb, eb, h⟩ := V.bind_ok h
+    let first0 : Sym := { s1b with frame := s1b.frame.filter fun c => !pl.isDroppedFrame c.1 }
+    let g0 := first0.general ctx.nreg pl
+    dsimp only at h
+    split at h
+    next => exact (refuse_ok h).elim
+    next hfr0 =>
+    have hfr0 : frameVarsPresent pl.frameVars g0 = true := by simpa using hfr0
     obtain ⟨g1, r2, e2, h⟩ := V.bind_ok h
     obtain ⟨gl, rl, el, h⟩ := V.bind_ok h
     obtain ⟨gc, rc, ec, h⟩ := V.bind_ok h
     obtain ⟨gr, rr, er, h⟩ := V.bind_ok h
     obtain ⟨⟨dres, g2⟩, r3, e3, h⟩ := V.bind_ok h
-    have envb : EnvB s.nvars (placeEnv ctx pl s.reg) := placeEnv_bounded pl wf hnames
+    have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hnames hfr_init
     obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
     obtain ⟨ρ1b, c1b, says⟩ := rangeShown_sound E pl hnames eb c1'.holds c1'.wf
     have c1 := c1'.then c1b
-    have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s.reg) = placeVals ctx pl s0 st := by
+    have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
       rw [← semEnv_agree envb c1'.agree]
-      exact semEnv_placeEnv pl H.entry H.reg hnames
-    have first_at : AtPlace ctx pl s0 s1b ρ1b ρ1b st :=
-      ⟨Agree.refl _ _, c1.holds.entry, c1.holds.data, fun r hr _ => c1.holds.reg r hr, c1.holds.small, c1.holds.frame, c1.holds.mem,
+      exact semEnv_placeEnv pl H.entry H.reg H.frame hnames hfr_init
+    have wf_first0 : WF ctx first0 :=
+      ⟨c1.wf.base, c1.wf.reg, c1.wf.zf, c1.wf.cf, fun o v m => c1.wf.frame o v (List.mem_filter.mp m).1,
+       c1.wf.frameW, c1.wf.facts, c1.wf.bytes, c1.wf.spec, c1.wf.wrote,
+       c1.wf.words.mono rfl rfl rfl (Nat.le_refl _), c1.wf.known, c1.wf.range⟩
+    have H_first0 : Holds ctx s0 ρ1b first0 st :=
+      ⟨c1.holds.entry, c1.holds.data, c1.holds.reg, c1.holds.small, c1.holds.zf, c1.holds.cf,
+       fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1, c1.holds.frameW, c1.holds.facts,
+       c1.holds.bytes, c1.holds.spec, c1.holds.mem, c1.holds.wrote, c1.holds.words, c1.holds.known,
+       c1.holds.range, c1.holds.vecIntact⟩
+    have first_at : AtPlace ctx pl s0 first0 ρ1b ρ1b st :=
+      ⟨Agree.refl _ _, c1.holds.entry, c1.holds.data, fun r hr _ => c1.holds.reg r hr, c1.holds.small,
+       fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1, hslots, c1.holds.mem,
        fun e m => by rw [← env1]; exact a1 e m,
        fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hnames (shown L mL),
        fun C mC => cellShown_sound E pl c1'.holds c1'.wf hnames (cshown C mC), says, c1.holds.vecIntact⟩
@@ -1080,29 +1219,31 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         injection h1 with hg h2
         injection h2 with hd hf
         rw [hg, hd, hf]
-        have G : ∀ ρ' st', AtPlace ctx pl s0 s1b ρ1b ρ' st' →
-            ∃ ρ'', Holds ctx s0 ρ'' g2 st' ∧ WF ctx g2 ∧ s1b.nvars ≤ g2.nvars ∧ Agree s1b.nvars ρ' ρ'' ∧ bounded g2.nvars d' ∧ 0 ≤ ev ρ'' d' ∧
+        have G : ∀ ρ' st', AtPlace ctx pl s0 first0 ρ1b ρ' st' →
+            ∃ ρ'', Holds ctx s0 ρ'' g2 st' ∧ WF ctx g2 ∧ first0.nvars ≤ g2.nvars ∧ Agree first0.nvars ρ' ρ'' ∧ bounded g2.nvars d' ∧ 0 ≤ ev ρ'' d' ∧
               Value ctx.defs (placeVals ctx pl s0 st') pl.decreases (.int (ev ρ'' d')) := by
           intro ρ' st' A
-          have H0 := general_holds pl c1.wf c1.holds A
-          have ag0 : Agree s1b.nvars ρ' (fun k => if s1b.nvars ≤ k ∧ k < s1b.nvars + ctx.nreg then (st'.reg (k - s1b.nvars) : Int) else ρ' k) := by
+          have H0 := general_holds pl wf_first0 H_first0 A
+          have ag0 : Agree first0.nvars ρ' (generalRho first0.nvars ctx.nreg pl.genFrameVars s0 st' ρ') := by
             intro k hk
-            show ρ' k = if s1b.nvars ≤ k ∧ k < s1b.nvars + ctx.nreg then (st'.reg (k - s1b.nvars) : Int) else ρ' k
-            rw [if_neg (by omega)]
-          have w0 := general_wf pl c1.wf
-          have envb0 : EnvB (s1b.general ctx.nreg pl).nvars (placeEnv ctx pl (s1b.general ctx.nreg pl).reg) := placeEnv_bounded pl w0 hnames
-          have env0 := semEnv_placeEnv (ctx := ctx) pl H0.entry H0.reg hnames
+            show ρ' k = generalRho first0.nvars ctx.nreg pl.genFrameVars s0 st' ρ' k
+            unfold generalRho
+            rw [if_neg (by omega), if_neg (by omega)]
+          have w0 := general_wf pl wf_first0
+          have envb0 : EnvB g0.nvars (placeEnv ctx pl g0) := placeEnv_bounded pl w0 hnames hfr0
+          have env0 := semEnv_placeEnv (ctx := ctx) pl H0.entry H0.reg H0.frame hnames hfr0
           obtain ⟨ρa, ca⟩ := suppose_all E _ pl.facts e2 H0 w0 envb0 (fun e m => by rw [env0]; exact A.facts e m)
           obtain ⟨ρl, cl0⟩ := supposeLanes_all E pl hnames pl.lanes el ca.holds ca.wf A.lanes
           have cl' := cl0.then (supposeCells_all E pl hnames pl.cells ec cl0.holds cl0.wf hcells_pv A.cells)
           obtain ⟨ρr, cr⟩ := supposeRange_sound E pl hnames er cl'.holds cl'.wf A.wrote
           have cl := cl'.then cr
           obtain ⟨ρb, cb, sem, bd⟩ := seval_sound E _ pl.decreases e3 cl.holds cl.wf (envb0.mono (ca.then cl).mono)
-          have env2 : semEnv ctx s0 ρb (placeEnv ctx pl (s1b.general ctx.nreg pl).reg) = placeVals ctx pl s0 st' := by
+          have env2 : semEnv ctx s0 ρb (placeEnv ctx pl g0) = placeVals ctx pl s0 st' := by
             rw [← semEnv_agree envb0 (ca.then (cl.then cb)).agree]; exact env0
           rw [env2] at sem
-          exact ⟨ρb, cb.holds, cb.wf, Nat.le_trans (Nat.le_add_right _ ctx.nreg) (ca.then (cl.then cb)).mono,
-                 Agree.trans (Nat.le_add_right _ ctx.nreg) ag0 (ca.then (cl.then cb)).agree, bd, entail_sound e4 ρb cb.holds.facts, sem⟩
+          have le0 : first0.nvars ≤ g0.nvars := by show first0.nvars ≤ first0.nvars + ctx.nreg + pl.genFrameVars.length; omega
+          exact ⟨ρb, cb.holds, cb.wf, Nat.le_trans le0 (ca.then (cl.then cb)).mono,
+                 Agree.trans le0 ag0 (ca.then (cl.then cb)).agree, bd, entail_sound e4 ρb cb.holds.facts, sem⟩
         obtain ⟨ρx, Hx, wg, leg, _, bdd, _, _⟩ := G ρ1b st first_at
         refine ⟨hnames, ρ1b, c1.agree, c1.mono, first_at, wg, leg, bdd, ?_⟩
         intro ρ' st' A
@@ -1131,6 +1272,9 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
     next hframe =>
     split at h
     next => exact (refuse_ok h).elim
+    next hfr =>
+    split at h
+    next => exact (refuse_ok h).elim
     next hvec =>
       have hkeep : ∀ r, pl.keep.contains r = true → s.reg r = first.reg r := by
         intro r hr
@@ -1143,8 +1287,15 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
         cases hx : (first.frame.all fun cell => s.frame.contains cell) with
         | true => rfl
         | false => rw [hx] at hframe; exact (hframe rfl).elim
-      have hfr : ∀ o v, (o, v) ∈ first.frame → (o, v) ∈ s.frame := fun o v m =>
+      have hfr_mem : ∀ o v, (o, v) ∈ first.frame → (o, v) ∈ s.frame := fun o v m =>
         List.contains_iff_mem.mp (List.all_eq_true.mp hall (o, v) m)
+      have hfr_pres : frameVarsPresent pl.frameVars s = true := by simpa using hfr
+      have hslots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
+        intro n o hm
+        have hsome := List.all_eq_true.mp hfr_pres (n, o) hm
+        cases hl : s.frame.lookup o with
+        | none => simp [hl] at hsome
+        | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
       have hvall : (first.vecIntact.all s.vecIntact.contains) = true := by
         cases hx : (first.vecIntact.all s.vecIntact.contains) with
         | true => rfl
@@ -1168,18 +1319,18 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
         exact List.all_eq_true.mp all C mC
       obtain ⟨⟨got, s1b⟩, rb, eb, h⟩ := V.bind_ok h
       obtain ⟨⟨dres, s2⟩, r2, e2, h⟩ := V.bind_ok h
-      have envb : EnvB s.nvars (placeEnv ctx pl s.reg) := placeEnv_bounded pl wf hn
-      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg hn
+      have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
+      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
       obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
       obtain ⟨ρ1b, c1b, says⟩ := rangeShown_sound E pl hn eb c1'.holds c1'.wf
       have c1 := c1'.then c1b
       obtain ⟨ρ2, c2, sem, bd⟩ := seval_sound E _ pl.decreases e2 c1.holds c1.wf (envb.mono c1.mono)
-      have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s.reg) = placeVals ctx pl s0 st := by
+      have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
         rw [← semEnv_agree envb c1'.agree]; exact env0
-      have env2 : semEnv ctx s0 ρ2 (placeEnv ctx pl s.reg) = placeVals ctx pl s0 st := by
+      have env2 : semEnv ctx s0 ρ2 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
         rw [← semEnv_agree envb (c1.then c2).agree]; exact env0
       refine ⟨⟨Agree.refl _ _, H.entry, H.data, (fun r hr hk => by rw [← hkeep r hk]; exact H.reg r hr), H.small,
-               (fun o v m => H.frame o v (hfr o v m)), H.mem, (fun e m => by rw [← env1]; exact a1 e m),
+               (fun o v m => H.frame o v (hfr_mem o v m)), hslots, H.mem, (fun e m => by rw [← env1]; exact a1 e m),
                fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hn (shown L mL),
                fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says,
                fun r hr => H.vecIntact r (hvi r hr)⟩, ?_⟩
@@ -1247,7 +1398,8 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
       · exact wfb.reg r hr
     · intro o v m
       have h1 := (List.mem_filter.mp m).2
-      simpa [bounded] using h1
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
+      exact h1.2
 
 theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : Sym}
     (wfb : WF ctx base) (wff : WF ctx first)
@@ -1255,23 +1407,27 @@ theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : S
     (hsp : first.spec = base.spec) (htab : first.tab = base.tab) (hkn : first.known = base.known)
     {ρb ρ : Nat → Int} {stb st : State} (Hb : Holds ctx s0 ρb base stb)
     (A : AtPlace ctx pl s0 first ρb ρ st) :
-    Holds ctx s0 (fun k => if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k)
+    Holds ctx s0 (generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ)
       (first.general ctx.nreg pl) st := by
-  have ag : Agree first.nvars ρ (fun k => if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k) := by
+  let ρG := generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ
+  have ag : Agree first.nvars ρ ρG := by
     intro k hk
-    show ρ k = if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k
-    rw [if_neg (by omega)]
+    show ρ k = generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ k
+    unfold generalRho
+    rw [if_neg (by omega), if_neg (by omega)]
   have hbase := wff.base
-  have hentry : ∀ r, r < ctx.nreg → (fun k => if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k) r = s0.reg r := by
+  have hentry : ∀ r, r < ctx.nreg → ρG r = s0.reg r := by
     intro r hr
-    show (if first.nvars ≤ r ∧ r < first.nvars + ctx.nreg then (st.reg (r - first.nvars) : Int) else ρ r) = s0.reg r
-    rw [if_neg (by omega)]
+    show generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ r = s0.reg r
+    unfold generalRho
+    rw [if_neg (by omega), if_neg (by omega)]
     exact A.entry r hr
-  have hdata : (fun k => if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k) (dataVar ctx) = ctx.own s0 := by
-    show (if first.nvars ≤ ctx.nreg ∧ ctx.nreg < first.nvars + ctx.nreg then (st.reg (ctx.nreg - first.nvars) : Int) else ρ ctx.nreg) = ctx.own s0
-    rw [if_neg (by omega)]
+  have hdata : ρG (dataVar ctx) = ctx.own s0 := by
+    show generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ ctx.nreg = ctx.own s0
+    unfold generalRho
+    rw [if_neg (by omega), if_neg (by omega)]
     exact A.data.1
-  have agb : Agree base.nvars ρb (fun k => if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st.reg (k - first.nvars) : Int) else ρ k) := by
+  have agb : Agree base.nvars ρb ρG := by
     rw [← hnv]; exact Agree.trans (Nat.le_refl _) A.outer ag
   have Hg := Hb.agree wfb agb
   refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), ?_,
@@ -1281,26 +1437,57 @@ theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : S
      (fun w j i m => by simp [Sym.general] at m), fun _ _ h => nomatch h⟩,
     (by simp only [Sym.general, Sym.terms, htab, hkn]; exact Hg.known), (fun _ h => nomatch h), A.vecIntact⟩
   · intro r hr
-    show (st.reg r : Int) = ev _ (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
+    show (st.reg r : Int) = ev ρG (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
     by_cases hk : pl.keep.contains r = true
     · rw [if_pos hk, ← ev_agree (wff.reg r hr) ag]
       exact A.kept r hr hk
     · rw [if_neg hk, ev_var]
-      show (st.reg r : Int) = if first.nvars ≤ first.nvars + r ∧ first.nvars + r < first.nvars + ctx.nreg then (st.reg (first.nvars + r - first.nvars) : Int) else ρ (first.nvars + r)
+      show (st.reg r : Int) = generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + r)
+      unfold generalRho
       rw [if_pos (by omega), Nat.add_sub_cancel_left]
   · intro o v m
-    obtain ⟨h1, h2, h3⟩ := A.frame o v m
-    exact ⟨h1, h2, by rw [← ev_agree (wff.frame o v m) ag]; exact h3⟩
-  · intro f m
     simp only [Sym.general, List.mem_append] at m
     rcases m with m | m
+    · obtain ⟨k, hk, heq⟩ := List.mem_map.mp m
+      have hk := List.mem_range.mp hk
+      injection heq with ho hv; subst ho hv
+      obtain ⟨nm, hmem⟩ := genFrameVars_mem hk
+      obtain ⟨h1, h2⟩ := A.frameSlots nm _ hmem
+      refine ⟨h1, h2, ?_⟩
+      rw [ev_var]
+      show (load st.mem ((s0.reg RSP : Int) + pl.genFrameVars.getD k 0).toNat 8 : Int) =
+        generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + ctx.nreg + k)
+      unfold generalRho
+      rw [if_neg (by omega), if_pos (by omega), Nat.add_sub_cancel_left]
+    · have hm := (List.mem_filter.mp m).1
+      obtain ⟨h1, h2, h3⟩ := A.frame o v hm
+      exact ⟨h1, h2, by rw [← ev_agree (wff.frame o v hm) ag]; exact h3⟩
+  · intro f m
+    simp only [Sym.general, List.mem_append] at m
+    rcases m with (m | m) | m
     · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
       obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl
       have hr := List.mem_range.mp (List.mem_filter.mp hr).1
       have sm := A.small r
       unfold M64 at sm
-      have val : (if first.nvars ≤ first.nvars + r ∧ first.nvars + r < first.nvars + ctx.nreg then (st.reg (first.nvars + r - first.nvars) : Int) else ρ (first.nvars + r)) = st.reg r := by
+      have val : generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + r) = st.reg r := by
+        unfold generalRho
         rw [if_pos (by omega), Nat.add_sub_cancel_left]
+      simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at hf
+      rcases hf with rfl | rfl
+      · rw [holds_iff, ev_var, val]; omega
+      · rw [holds_iff, ev_sub, ev_const, ev_var, val]; simp only [top]; omega
+    · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
+      obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hl
+      have hk := List.mem_range.mp hk
+      have h256 : (256 : Nat) ^ 8 = M64 := by decide
+      have sm := load_lt st.mem ((s0.reg RSP : Int) + pl.genFrameVars.getD k 0).toNat 8
+      rw [h256] at sm
+      unfold M64 at sm
+      have val : generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + ctx.nreg + k) =
+          (load st.mem ((s0.reg RSP : Int) + pl.genFrameVars.getD k 0).toNat 8 : Int) := by
+        unfold generalRho
+        rw [if_neg (by omega), if_pos (by omega), Nat.add_sub_cancel_left]
       simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at hf
       rcases hf with rfl | rfl
       · rw [holds_iff, ev_var, val]; omega
@@ -1317,27 +1504,34 @@ theorem generalizeJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
       ∃ ρ'', Holds ctx s0 ρ'' g st' ∧ WF ctx g ∧ base.nvars ≤ g.nvars ∧ Agree base.nvars ρ' ρ'' := by
   obtain ⟨hnv, hnames, wff, hcells_pv, hfa, hby, hsp, htab, hkn, _⟩ := joinFirst_props hj wfb
   unfold generalizeJoin at h
+  let g0 := first.general ctx.nreg pl
+  split at h
+  next => exact (refuse_ok h).elim
+  next hfr0 =>
+  have hfr0 : frameVarsPresent pl.frameVars g0 = true := by simpa using hfr0
   obtain ⟨g1, r2, e2, h⟩ := V.bind_ok h
   obtain ⟨gl, rl, el, h⟩ := V.bind_ok h
   obtain ⟨gc, rc, ec, er⟩ := V.bind_ok h
   refine ⟨hnames, hnv, ?_⟩
   intro ρ' st' A
   have H0 := general_holds_join pl wfb wff hnv hfa hby hsp htab hkn Hb A
-  have ag0 : Agree first.nvars ρ' (fun k => if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st'.reg (k - first.nvars) : Int) else ρ' k) := by
+  have ag0 : Agree first.nvars ρ' (generalRho first.nvars ctx.nreg pl.genFrameVars s0 st' ρ') := by
     intro k hk
-    show ρ' k = if first.nvars ≤ k ∧ k < first.nvars + ctx.nreg then (st'.reg (k - first.nvars) : Int) else ρ' k
-    rw [if_neg (by omega)]
+    show ρ' k = generalRho first.nvars ctx.nreg pl.genFrameVars s0 st' ρ' k
+    unfold generalRho
+    rw [if_neg (by omega), if_neg (by omega)]
   have w0 := general_wf pl wff
-  have envb0 : EnvB (first.general ctx.nreg pl).nvars (placeEnv ctx pl (first.general ctx.nreg pl).reg) := placeEnv_bounded pl w0 hnames
-  have env0 := semEnv_placeEnv (ctx := ctx) pl H0.entry H0.reg hnames
+  have envb0 : EnvB g0.nvars (placeEnv ctx pl g0) := placeEnv_bounded pl w0 hnames hfr0
+  have env0 := semEnv_placeEnv (ctx := ctx) pl H0.entry H0.reg H0.frame hnames hfr0
   obtain ⟨ρa, ca⟩ := suppose_all E _ pl.facts e2 H0 w0 envb0 (fun e m => by rw [env0]; exact A.facts e m)
   obtain ⟨ρl, cl0⟩ := supposeLanes_all E pl hnames pl.lanes el ca.holds ca.wf A.lanes
   have cl' := cl0.then (supposeCells_all E pl hnames pl.cells ec cl0.holds cl0.wf (fun hne => hcells_pv hne s0) A.cells)
   obtain ⟨ρr, cr⟩ := supposeRange_sound E pl hnames er cl'.holds cl'.wf A.wrote
   have cl := (ca.then cl').then cr
+  have le0 : first.nvars ≤ g0.nvars := by show first.nvars ≤ first.nvars + ctx.nreg + pl.genFrameVars.length; omega
   refine ⟨ρr, cl.holds, cl.wf, ?_, ?_⟩
-  · rw [← hnv]; exact Nat.le_trans (Nat.le_add_right _ ctx.nreg) cl.mono
-  · rw [← hnv]; exact Agree.trans (Nat.le_add_right _ ctx.nreg) ag0 cl.agree
+  · rw [← hnv]; exact Nat.le_trans le0 cl.mono
+  · rw [← hnv]; exact Agree.trans le0 ag0 cl.agree
 
 theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place)
     (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
@@ -1360,6 +1554,9 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     next hframe =>
     split at h
     next => exact (refuse_ok h).elim
+    next hfr =>
+    split at h
+    next => exact (refuse_ok h).elim
     next hvec =>
       have hkeep : ∀ r, pl.keep.contains r = true → s.reg r = first.reg r := by
         intro r hr
@@ -1372,8 +1569,15 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         cases hx : (first.frame.all fun cell => s.frame.contains cell) with
         | true => rfl
         | false => rw [hx] at hframe; exact (hframe rfl).elim
-      have hfr : ∀ o v, (o, v) ∈ first.frame → (o, v) ∈ s.frame := fun o v m =>
+      have hfr_mem : ∀ o v, (o, v) ∈ first.frame → (o, v) ∈ s.frame := fun o v m =>
         List.contains_iff_mem.mp (List.all_eq_true.mp hall (o, v) m)
+      have hfr_pres : frameVarsPresent pl.frameVars s = true := by simpa using hfr
+      have hslots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
+        intro n o hm
+        have hsome := List.all_eq_true.mp hfr_pres (n, o) hm
+        cases hl : s.frame.lookup o with
+        | none => simp [hl] at hsome
+        | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
       have hvall : (first.vecIntact.all s.vecIntact.contains) = true := by
         cases hx : (first.vecIntact.all s.vecIntact.contains) with
         | true => rfl
@@ -1396,14 +1600,14 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         have all : pl.cells.all (cellShown ctx pl s1) = true := by simpa using hcells
         exact List.all_eq_true.mp all C mC
       obtain ⟨⟨got, s1b⟩, rb, eb, _⟩ := V.bind_ok h
-      have envb : EnvB s.nvars (placeEnv ctx pl s.reg) := placeEnv_bounded pl wf hn
-      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg hn
+      have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
+      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
       obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
       obtain ⟨_, _, says⟩ := rangeShown_sound E pl hn eb c1'.holds c1'.wf
-      have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s.reg) = placeVals ctx pl s0 st := by
+      have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
         rw [← semEnv_agree envb c1'.agree]; exact env0
       exact ⟨ha, H.entry, H.data, (fun r hr hk => by rw [← hkeep r hk]; exact H.reg r hr), H.small,
-             (fun o v m => H.frame o v (hfr o v m)), H.mem, (fun e m => by rw [← env1]; exact a1 e m),
+             (fun o v m => H.frame o v (hfr_mem o v m)), hslots, H.mem, (fun e m => by rw [← env1]; exact a1 e m),
              fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hn (shown L mL),
              fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says,
              fun r hr => H.vecIntact r (hvi r hr)⟩

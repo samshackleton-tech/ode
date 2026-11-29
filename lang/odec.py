@@ -422,6 +422,22 @@ def expand(src, fn, numbered, inlines, notes=None, typed_lines=None, target="x86
                 reg_to_name.setdefault(hw, vname)
                 rewritten.append((ln, f"name {vname} = {reg}"))
                 continue
+            m = re.fullmatch(r"slot\s+(\w+)\s*=\s*(-?\d+)", line)
+            if m:
+                vname, off_s = m.group(1), m.group(2)
+                explicit_names[vname] = None
+                rewritten.append((ln, f"slot {vname} = {off_s}"))
+                continue
+            m = re.fullmatch(r"keep_slot\s+(.+)", line)
+            if m:
+                raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]
+                rewritten.append((ln, "keep_slot " + " ".join(raw_toks)))
+                continue
+            m = re.fullmatch(r"drop_slot\s+(.+)", line)
+            if m:
+                raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]
+                rewritten.append((ln, "drop_slot " + " ".join(raw_toks)))
+                continue
             m = re.fullmatch(r"keep\s+(.+)", line)
             if m:
                 raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]

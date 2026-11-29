@@ -345,7 +345,7 @@ for arm64 requires aligned(a, 128), aligned(split_b, 128), 128 <= split_b, split
             ("bool_ensures", "fn f(x: number) -> u64\n  returns x\n  ensures x < 10\n  stack 0\n{\n  return x\n}\n", "unsupported boolean `ensures`"),
             ("rec_nodec", "def g(k) { if k == 0 then 0 else g(k - 1) }\nfn f(k: number) -> u64\n  returns g(k)\n  stack 64 + 64 * k\n{\n  if k == 0 { return 0 }\n  return f(k - 1)\n}\n", "decreases"),
             ("sym_stk_small", "def g(k) { if k == 0 then 0 else g(k - 1) }\nfn f(k: number) -> u64\n  returns g(k)\n  decreases k\n  stack 8 + 64 * k\n{\n  stack let a: u64 := k + 1\n  stack let b: u64 := a + 1\n  if k == 0 { return b - 2 }\n  return f(k - 1)\n}\n", "exceeding base 8"),
-            ("stack_var_maintains", "fn f(x: number) -> u64\n  returns x\n  stack 64\n{\n  stack var y: u64 := x\n  join maintains y == x\n  return y\n}\n", "cannot be named directly"),
+            ("vec_stack_var_maintains", "fn f(buf: 16 bytes) -> u64\n  returns 0\n  stack 64\n{\n  stack var v: u32x4 := load_u32x4(buf, 0)\n  join maintains v == 0\n  return 0\n}\n", "cannot be named directly"),
         ]
         for label, src, expect in bad_cases:
             got_err = None

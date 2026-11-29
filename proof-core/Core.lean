@@ -544,6 +544,11 @@ structure Place where
   wrote : Option (String × SExpr × String × SExpr × Bool) := none
                                   -- (run, bound, f, args, fromStart): suffix [bound..hi) or prefix [0..bound) of `run` holds `f(args)`
   isJoin : Bool := false          -- true for an acyclic mid-function join place (no `decreases`, shared across sibling paths)
+  frameVars : List (String × Int) := []        -- named 8-byte stack slots (entry-relative offsets)
+  frameKeep : List Int := []                   -- named stack slots kept equal to first arrival (others generalize to [0, 2^64))
+  frameDrop : List Int := []                   -- dead/branch-local stack slots dropped from `first.frame`
+  markedFrame : List Int := []                 -- stack slots that may depend on values kept out of the trace on a later coming
+  markedFrameResult : List Int := []           -- the same, for the `result depends on` pass
   deriving Inhabited
 
 /-- A non-generalizing assertion checked at `pc` before executing the instruction there: registers, flags,
@@ -552,6 +557,7 @@ structure Check where
   pc : Nat
   names : List (String × Nat)
   facts : List SExpr
+  frameVars : List (String × Int) := []
   deriving Inhabited
 
 /-- What a prover's helper may say where a proof that is still being written has run out: the rows it
@@ -5880,8 +5886,25 @@ def symNext (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
         pure []
     | none => symInstr ctx s i
 
-def placeEnv (ctx : Ctx) (p : Place) (value : Nat → Row) : List (String × SVal) :=
-  p.names.map (fun (n, r) => (n, SVal.lin (value r))) ++ symEnv ctx.contract
+def Place.hasFrameOff (p : Place) (o : Int) : Bool :=
+  p.frameVars.any fun no => no.2 == o
+
+def Place.isGenFrame (p : Place) (o : Int) : Bool :=
+  p.hasFrameOff o && !p.frameKeep.contains o
+
+def Place.isDroppedFrame (p : Place) (o : Int) : Bool :=
+  p.isGenFrame o || p.frameDrop.contains o
+
+def Place.genFrameVars (p : Place) : List Int :=
+  (p.frameVars.filter fun no => !p.frameKeep.contains no.2).map Prod.snd
+
+def frameVarsPresent (fvs : List (String × Int)) (s : Sym) : Bool :=
+  fvs.all fun no => (s.frame.lookup no.2).isSome
+
+def placeEnv (ctx : Ctx) (p : Place) (s : Sym) : List (String × SVal) :=
+  p.names.map (fun (n, r) => (n, SVal.lin (s.reg r))) ++
+  p.frameVars.map (fun (n, o) => (n, SVal.lin ((s.frame.lookup o).getD (Lin.const 0)))) ++
+  symEnv ctx.contract
 
 /-- What is known at entry: each register a number below 2^64; the frame the contract allows and the return
 address lie in memory; so does each run of bytes given, to read or to write; a number the contract bounds is
@@ -5928,13 +5951,23 @@ registers and the frame as in `s`, every other register any number below 2^64. W
 unknowns it has (its facts, the bytes of the runs given, the values of uses of definitions) is still so:
 those unknowns are what they were. -/
 def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
+  let fBase := s.nvars + n
+  let gSlots := p.genFrameVars
+  let fKept := s.frame.filter fun c => !p.isDroppedFrame c.1
+  let fGen := (List.range gSlots.length).map fun k => (gSlots.getD k 0, Lin.var (fBase + k))
   { reg := fun r => if p.keep.contains r then s.reg r else Lin.var (s.nvars + r),
-    zf := .unknown, cf := .unknown, frame := s.frame, bytes := s.bytes, spec := s.spec, nvars := s.nvars + n,
+    zf := .unknown, cf := .unknown,
+    frame := fGen ++ fKept,
+    bytes := s.bytes, spec := s.spec,
+    nvars := fBase + gSlots.length,
     wrote := [],    -- (what was written before a loop is not carried into it yet)
     tab := s.tab,         -- (nor that a run is as it was at entry; what the vector registers hold is said by the place's lanes)
     vecIntact := s.vecIntact,
     known := s.known,
-    facts := (((List.range n).filter fun r => !p.keep.contains r).map fun r => ranged (s.nvars + r)).flatten ++ s.facts }
+    facts :=
+      (((List.range n).filter fun r => !p.keep.contains r).map fun r => ranged (s.nvars + r)).flatten ++
+      ((List.range gSlots.length).map fun k => ranged (fBase + k)).flatten ++
+      s.facts }
 
 /-! ### What a place says of vector registers -/
 
@@ -6050,10 +6083,13 @@ def rangeShown (ctx : Ctx) (p : Place) (s : Sym) : V (Option RangeF × Sym) :=
   match p.wrote with
   | none => pure (none, s)
   | some (run, lo, f, args, fromStart) =>
+    if !frameVarsPresent p.frameVars s then
+      refuse s!"at the place {p.pc} a stack slot is not initialized"
+    else
     match findOutNamed run ctx.contract.outs 0 with
     | none => refuse "a place says what is written of what is no run given to write"
     | some (w, n) => do
-      let env := placeEnv ctx p s.reg
+      let env := placeEnv ctx p s
       let (lo, s) ← seval ctx env s lo
       let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
       let (vs, s) ← seval ctx env s args
@@ -6083,10 +6119,13 @@ def supposeRange (ctx : Ctx) (p : Place) (g : Sym) : V Sym :=
   match p.wrote with
   | none => pure g
   | some (run, lo, f, args, fromStart) =>
+    if !frameVarsPresent p.frameVars g then
+      refuse s!"at the place {p.pc} a stack slot is not initialized"
+    else
     match findOutNamed run ctx.contract.outs 0 with
     | none => refuse "a place says what is written of what is no run given to write"
     | some (w, _) => do
-      let env := placeEnv ctx p g.reg
+      let env := placeEnv ctx p g
       let (lo, g) ← seval ctx env g lo
       let (lo, g) ← numberV ctx (opener ctx DEEP) g lo
       let (vs, g) ← seval ctx env g args
@@ -6099,24 +6138,30 @@ every coming there, of which the place's facts are taken as known, and its numbe
 shown to be no less than zero. Given back with them: the state as it first came, with which every later
 coming is compared. -/
 def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (Sym × Row × Sym) :=
-  if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then
-    refuse "a place must keep the stack pointer, and name registers"
+  if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
+     !frameVarsPresent p.frameVars s || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then
+    refuse "a place must keep the stack pointer, name registers, and have initialized stack slots"
   else do
-    let s ← fold (establish ctx (placeEnv ctx p s.reg)) s p.facts
+    let s ← fold (establish ctx (placeEnv ctx p s)) s p.facts
     if !(p.lanes.all (lanesShown ctx p s)) then refuse s!"at the place {p.pc} the vector registers are not shown to hold what the place says"
     else if !(p.cells.all (cellShown ctx p s)) then refuse s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says"
     else do
       let (_, s) ← rangeShown ctx p s
-      let g ← fold (suppose ctx (placeEnv ctx p (s.general ctx.nreg p).reg)) (s.general ctx.nreg p) p.facts
-      let g ← fold (supposeLanes ctx p) g p.lanes
-      let g ← fold (supposeCell ctx p) g p.cells
-      let g ← supposeRange ctx p g
-      let (d, g) ← seval ctx (placeEnv ctx p (s.general ctx.nreg p).reg) g p.decreases
-      match d with
-      | .val (.lin d) => do
-        entail g.facts d
-        pure (g, d, s)
-      | _ => refuse "a place's number that decreases is no number"
+      let first : Sym := { s with frame := s.frame.filter fun c => !p.isDroppedFrame c.1 }
+      let g0 := first.general ctx.nreg p
+      if !frameVarsPresent p.frameVars g0 then
+        refuse s!"at the place {p.pc} a stack slot is not initialized"
+      else do
+        let g ← fold (suppose ctx (placeEnv ctx p g0)) g0 p.facts
+        let g ← fold (supposeLanes ctx p) g p.lanes
+        let g ← fold (supposeCell ctx p) g p.cells
+        let g ← supposeRange ctx p g
+        let (d, g) ← seval ctx (placeEnv ctx p g0) g p.decreases
+        match d with
+        | .val (.lin d) => do
+          entail g.facts d
+          pure (g, d, first)
+        | _ => refuse "a place's number that decreases is no number"
 
 /-- On coming to the place again: this state is one the general state stands for (it keeps what the first
 coming had in the kept registers and the frame, and the place's facts are shown of it), and the number is
@@ -6129,15 +6174,16 @@ def arrive (ctx : Ctx) (p : Place) (first : Sym) (d : Row) (s : Sym) : V Unit :=
   else
   if !(first.q.fq.all s.q.fq.contains) then refuse s!"at the place {p.pc} stack slot {(first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
   else
-  if !(first.frame.all fun cell => s.frame.contains cell) then refuse "at the place the frame does not hold what it held on first coming there"
+  if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the place {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
+  else if !(frameVarsPresent p.frameVars s) then refuse s!"at the place {p.pc} a stack slot is not initialized"
   else if !(first.vecIntact.all s.vecIntact.contains) then refuse "at the place a callee-saved vector register was modified in the loop"
   else do
-    let s1 ← fold (establish ctx (placeEnv ctx p s.reg)) s p.facts
+    let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
     if !(p.lanes.all (lanesShown ctx p s1)) then refuse s!"at the place {p.pc} the vector registers are not shown to hold what the place says, on coming there again"
     else if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says, on coming there again"
     else do
       let (_, s1) ← rangeShown ctx p s1
-      let (d', s2) ← seval ctx (placeEnv ctx p s.reg) s1 p.decreases
+      let (d', s2) ← seval ctx (placeEnv ctx p s) s1 p.decreases
       match d' with
       | .val (.lin d') => entail s2.facts (Lin.sub (Lin.sub d d') (Lin.const 1))
       | _ => refuse "a place's number that decreases is no number"
@@ -6161,18 +6207,25 @@ def placeQuiet (ctx : Ctx) (p : Place) (regq : List Nat) : List Nat :=
   let m := if ctx.resultPass then p.markedResult else p.marked
   regq.filter fun r => !m.contains r
 
+/-- Of the stack slots known not to be marked on first coming to a place, those the place does not say may be
+marked on a later coming (using `markedFrameResult` during the second pass for `result depends on`). -/
+def placeQuietFrame (ctx : Ctx) (p : Place) (fq : List Int) : List Int :=
+  let m := if ctx.resultPass then p.markedFrameResult else p.markedFrame
+  fq.filter fun o => !m.contains o
+
 /-- Build the scope-bounded snapshot `first` for a join place `p` from the enclosing scope's `base` state and
 the first arriving path state `s`. All kept registers and retained frame cells are checked to refer solely to
 unknowns already in `base` (`< base.nvars`), so `first` never leaks branch-specific facts or variables from
 the first arriving path to sibling paths. -/
 def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
   let keptOk := p.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)
-  if !keptOk || !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
-     (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then none
+  let fr := s.frame.filter fun c => !p.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)
+  let keptFrameOk := p.frameKeep.all fun o => fr.any fun c => c.1 == o
+  if !keptOk || !keptFrameOk || !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
+     !frameVarsPresent p.frameVars s || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then none
   else
-    let fr := s.frame.filter fun (_, v) => decide (v.coeff.length ≤ base.nvars)
     let regq := placeQuiet ctx p s.q.regq
-    let fq := s.q.fq.filter fun o => fr.any fun c => c.1 == o
+    let fq := (placeQuietFrame ctx p s.q.fq).filter fun o => fr.any (fun c => c.1 == o) || p.hasFrameOff o
     some { base with
       reg := fun r => if p.keep.contains r then s.reg r else base.reg r,
       frame := fr,
@@ -6189,10 +6242,11 @@ def arriveJoin (ctx : Ctx) (p : Place) (first : Sym) (s : Sym) : V Unit :=
   else
   if !(first.q.fq.all s.q.fq.contains) then refuse s!"at the join place {p.pc} stack slot {(first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
   else
-  if !(first.frame.all fun cell => s.frame.contains cell) then refuse "at the join place the frame does not hold what it held on first coming there"
+  if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the join place {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
+  else if !(frameVarsPresent p.frameVars s) then refuse s!"at the join place {p.pc} a stack slot is not initialized"
   else if !(first.vecIntact.all s.vecIntact.contains) then refuse "at the join place a callee-saved vector register was modified"
   else do
-    let s1 ← fold (establish ctx (placeEnv ctx p s.reg)) s p.facts
+    let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
     if !(p.lanes.all (lanesShown ctx p s1)) then refuse s!"at the join place {p.pc} the vector registers are not shown to hold what the place says"
     else if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the join place {p.pc} a cell of the frame is not shown to hold what the place says"
     else do
@@ -6202,10 +6256,14 @@ def arriveJoin (ctx : Ctx) (p : Place) (first : Sym) (s : Sym) : V Unit :=
 /-- Generalize a join place `p` directly from its scope-bounded snapshot `first` (independent of any
 particular arriving path). -/
 def generalizeJoin (ctx : Ctx) (p : Place) (first : Sym) : V Sym := do
-  let g ← fold (suppose ctx (placeEnv ctx p (first.general ctx.nreg p).reg)) (first.general ctx.nreg p) p.facts
-  let g ← fold (supposeLanes ctx p) g p.lanes
-  let g ← fold (supposeCell ctx p) g p.cells
-  supposeRange ctx p g
+  let g0 := first.general ctx.nreg p
+  if !frameVarsPresent p.frameVars g0 then
+    refuse s!"at the join place {p.pc} a stack slot is not initialized"
+  else do
+    let g ← fold (suppose ctx (placeEnv ctx p g0)) g0 p.facts
+    let g ← fold (supposeLanes ctx p) g p.lanes
+    let g ← fold (supposeCell ctx p) g p.cells
+    supposeRange ctx p g
 
 /-- Thread state `acc` across every element of a list. -/
 def eachState {α β : Type} (f : β → α → V β) : β → List α → V β
@@ -6293,22 +6351,24 @@ def onward (ctx : Ctx) (base : Sym) (seen : List Seen) (jstack : List Nat)
           pure jdone
         | none => do
           let (g, d, first) ← generalize ctx p next.1
-          -- (what is known not to be marked at the place: the registers that are not on this first coming,
-          -- minus those the place says may be on a later one, plus the clean frame slots kept across the loop)
-          let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := next.1.q.fq }
+          -- (what is known not to be marked at the place: the registers and stack slots that are not on this
+          -- first coming, minus those the place says may be on a later one)
+          let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq }
           let g0 := { g with q := q0 }
           let _ ← go g0 (⟨p, d, { first with q := q0 }⟩ :: seen) [] [] g0 pc'
           pure jdone
 
-def checkEnv (ctx : Ctx) (c : Check) (value : Nat → Row) : List (String × SVal) :=
-  c.names.map (fun (n, r) => (n, SVal.lin (value r))) ++ symEnv ctx.contract
+def checkEnv (ctx : Ctx) (c : Check) (s : Sym) : List (String × SVal) :=
+  c.names.map (fun (n, r) => (n, SVal.lin (s.reg r))) ++
+  c.frameVars.map (fun (n, o) => (n, SVal.lin ((s.frame.lookup o).getD (Lin.const 0)))) ++
+  symEnv ctx.contract
 
 /-- Verify every `fact` of a non-generalizing `check` at `c.pc`, leaving the symbolic state intact. -/
 def runCheck (ctx : Ctx) (s : Sym) (c : Check) : V Unit :=
-  if !(c.names.all fun nr => nr.2 < ctx.nreg) then
-    refuse s!"at the check {c.pc} a register is out of range"
+  if !(c.names.all fun nr => nr.2 < ctx.nreg) || !frameVarsPresent c.frameVars s then
+    refuse s!"at the check {c.pc} a register or stack slot is out of range"
   else do
-    let _ ← fold (establish ctx (checkEnv ctx c s.reg)) s c.facts
+    let _ ← fold (establish ctx (checkEnv ctx c s)) s c.facts
     pure ()
 
 /-- Verify all non-generalizing `check` blocks attached to `pc`. -/

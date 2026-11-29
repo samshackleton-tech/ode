@@ -46,6 +46,38 @@ fn place_marked_set<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<String> {
     }
 }
 
+fn place_marked_frame_set<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<i64> {
+    if ctx.result_pass {
+        &pl.marked_frame_result
+    } else {
+        &pl.marked_frame
+    }
+}
+
+fn build_place_env(
+    ctx: &FnCtx<'_>,
+    pl: &Place,
+    st: &SymState,
+    kind: &str,
+) -> Result<HashMap<String, SpecVal>, String> {
+    let mut penv = ctx.env.clone();
+    for (nm, o) in &pl.frame_vars {
+        let (v, _) = st
+            .stack_mem
+            .get(o)
+            .ok_or_else(|| format!("at {kind} {} stack slot {o} is not initialized", pl.pc))?;
+        penv.insert(nm.clone(), SpecVal::Row(v.clone()));
+    }
+    for (nm, rn) in &pl.names {
+        let r = st
+            .regs
+            .get(rn)
+            .ok_or_else(|| format!("at {kind} {} register `{rn}` is out of range", pl.pc))?;
+        penv.insert(nm.clone(), SpecVal::Row(r.clone()));
+    }
+    Ok(penv)
+}
+
 fn check_arrive_join(
     ctx: &FnCtx<'_>,
     pl: &Place,
@@ -81,19 +113,27 @@ fn check_arrive_join(
             }
         }
     }
+    for &(_, o) in &pl.frame_vars {
+        match arr_st.stack_mem.get(&o) {
+            Some((_, amk)) => {
+                if first_j.gen_slot_marks.get(&o) == Some(&false) && *amk {
+                    return Err(format!(
+                        "at join place {} stack slot {o} may depend on values kept out of the trace",
+                        pl.pc
+                    ));
+                }
+            }
+            None => {
+                return Err(format!("at join place {} stack slot {o} is not initialized", pl.pc));
+            }
+        }
+    }
     for &vr in &first_j.vec_intact {
         if !arr_st.vec_intact.contains(&vr) {
             return Err(format!("at join place {} callee-saved vector register v{vr} was modified", pl.pc));
         }
     }
-    let mut penv = ctx.env.clone();
-    for (nm, rn) in &pl.names {
-        let r = arr_st
-            .regs
-            .get(rn)
-            .ok_or_else(|| format!("at join place {} register `{rn}` is out of range", pl.pc))?;
-        penv.insert(nm.clone(), SpecVal::Row(r.clone()));
-    }
+    let penv = build_place_env(ctx, pl, arr_st, "join place")?;
     for fct in &pl.facts {
         check_fact(ctx, fct, &penv, arr_st, stream)?;
     }
@@ -113,9 +153,10 @@ fn build_join_first(
 ) -> Result<SymState, String> {
     if !pl.keep.contains(ctx.sp_reg)
         || pl.names.iter().any(|(_, rn)| !st.regs.contains_key(rn))
+        || pl.frame_vars.iter().any(|(_, o)| !st.stack_mem.contains_key(o))
         || (!pl.cells.is_empty() && !ctx.val_arrays_list.is_empty())
     {
-        return Err(format!("at join place {} invalid keep/name/cell clause", pl.pc));
+        return Err(format!("at join place {} invalid keep/name/slot/cell clause", pl.pc));
     }
     let bn = base_st.nvars;
     for kr in &pl.keep {
@@ -130,6 +171,7 @@ fn build_join_first(
             ));
         }
     }
+    let marked_frame = place_marked_frame_set(ctx, pl);
     let mut first_j = base_st.clone();
     for kr in &pl.keep {
         first_j.regs.insert(kr.clone(), st.regs[kr].clone());
@@ -137,9 +179,22 @@ fn build_join_first(
     first_j.stack_mem = st
         .stack_mem
         .iter()
-        .filter(|(_, (v, _))| v.max_var() <= bn)
-        .map(|(&o, (v, mk))| (o, (v.clone(), *mk)))
+        .filter(|(&o, (v, _))| !pl.is_dropped_frame(o) && v.max_var() <= bn)
+        .map(|(&o, (v, mk))| (o, (v.clone(), *mk || marked_frame.contains(&o))))
         .collect();
+    for &o in &pl.frame_keep {
+        if !first_j.stack_mem.contains_key(&o) {
+            return Err(format!(
+                "at join place {} kept stack slot {o} depends on a value not in scope",
+                pl.pc
+            ));
+        }
+    }
+    first_j.gen_slot_marks.clear();
+    for o in pl.gen_frame_vars() {
+        let mk = st.stack_mem.get(&o).map_or(true, |(_, m)| *m) || marked_frame.contains(&o);
+        first_j.gen_slot_marks.insert(o, mk);
+    }
     first_j.vec_intact = base_st
         .vec_intact
         .iter()
@@ -168,7 +223,9 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     g.flag_mark_cf = true;
     g.low_clean.clear();
     let base_v = g.nvars;
-    g.nvars += ctx.reg_names.len();
+    let gslots = pl.gen_frame_vars();
+    let f_base = base_v + ctx.reg_names.len();
+    g.nvars = f_base + gslots.len();
     for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
         if !pl.keep.contains(r) {
             let v = r_var(base_v + r_idx);
@@ -176,6 +233,14 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
             g.facts.push(r_sub(&r_const_u64(M64_U64), &v));
             g.regs.insert(r.to_string(), v);
         }
+    }
+    g.stack_mem.retain(|&o, _| !pl.is_dropped_frame(o));
+    for (k, &o) in gslots.iter().enumerate() {
+        let v = r_var(f_base + k);
+        g.facts.push(v.clone());
+        g.facts.push(r_sub(&r_const_u64(M64_U64), &v));
+        let mk = src.gen_slot_marks.get(&o).copied().unwrap_or(true);
+        g.stack_mem.insert(o, (v, mk));
     }
     g
 }
@@ -221,19 +286,27 @@ fn arrive_loop(
             }
         }
     }
+    for &(_, o) in &pl.frame_vars {
+        match st.stack_mem.get(&o) {
+            Some((_, amk)) => {
+                if seen.first.gen_slot_marks.get(&o) == Some(&false) && *amk {
+                    return Err(format!(
+                        "at place {} stack slot {o} may depend on values kept out of the trace",
+                        pl.pc
+                    ));
+                }
+            }
+            None => {
+                return Err(format!("at place {} stack slot {o} is not initialized", pl.pc));
+            }
+        }
+    }
     for &vr in &seen.first.vec_intact {
         if !st.vec_intact.contains(&vr) {
             return Err(format!("at place {} callee-saved vector register v{vr} was modified", pl.pc));
         }
     }
-    let mut penv = ctx.env.clone();
-    for (nm, rn) in &pl.names {
-        let r = st
-            .regs
-            .get(rn)
-            .ok_or_else(|| format!("at place {} register `{rn}` is out of range", pl.pc))?;
-        penv.insert(nm.clone(), SpecVal::Row(r.clone()));
-    }
+    let penv = build_place_env(ctx, pl, st, "place")?;
     for fct in &pl.facts {
         check_fact(ctx, fct, &penv, st, stream)?;
     }
@@ -431,10 +504,7 @@ fn onward(
             let first_j = build_join_first(ctx, base_st, &st, pl)?;
             check_arrive_join(ctx, pl, &first_j, &mut st, stream)?;
             let mut gj = generalize_state(ctx, pl, &first_j);
-            let mut penv2 = ctx.env.clone();
-            for (nm, rn) in &pl.names {
-                penv2.insert(nm.clone(), SpecVal::Row(gj.regs[rn].clone()));
-            }
+            let penv2 = build_place_env(ctx, pl, &gj, "join place")?;
             for fct in &pl.facts {
                 assume_fact(ctx, fct, &penv2, &mut gj, Some(stream))?;
             }
@@ -453,14 +523,12 @@ fn onward(
         // First arrival at this loop place: check invariants, generalize, push onto `seen`.
         if !pl.keep.contains(ctx.sp_reg)
             || pl.names.iter().any(|(_, rn)| !st.regs.contains_key(rn))
+            || pl.frame_vars.iter().any(|(_, o)| !st.stack_mem.contains_key(o))
             || (!pl.cells.is_empty() && !ctx.val_arrays_list.is_empty())
         {
-            return Err(format!("at place {pc} invalid keep/name/cell clause"));
+            return Err(format!("at place {pc} invalid keep/name/slot/cell clause"));
         }
-        let mut penv = ctx.env.clone();
-        for (nm, rn) in &pl.names {
-            penv.insert(nm.clone(), SpecVal::Row(st.regs[rn].clone()));
-        }
+        let penv = build_place_env(ctx, pl, &st, "place")?;
         for fct in &pl.facts {
             check_fact(ctx, fct, &penv, &mut st, stream)?;
         }
@@ -472,19 +540,28 @@ fn onward(
         range_shown(ctx, pl, &penv, &mut st, stream)?;
 
         let marked = place_marked_set(ctx, pl);
+        let marked_frame = place_marked_frame_set(ctx, pl);
         let mut first_snap = st.clone();
         for &r in ctx.reg_names {
             first_snap.marks.insert(r.to_string(), st.marks[r] || marked.contains(r));
         }
+        first_snap.gen_slot_marks.clear();
+        for o in pl.gen_frame_vars() {
+            let mk = st.stack_mem.get(&o).map_or(true, |(_, m)| *m) || marked_frame.contains(&o);
+            first_snap.gen_slot_marks.insert(o, mk);
+        }
+        first_snap.stack_mem = st
+            .stack_mem
+            .iter()
+            .filter(|(&o, _)| !pl.is_dropped_frame(o))
+            .map(|(&o, (v, mk))| (o, (v.clone(), *mk || marked_frame.contains(&o))))
+            .collect();
 
-        let mut pst = generalize_state(ctx, pl, &st);
+        let mut pst = generalize_state(ctx, pl, &first_snap);
         for &r in ctx.reg_names {
             pst.marks.insert(r.to_string(), first_snap.marks[r]);
         }
-        let mut penv2 = ctx.env.clone();
-        for (nm, rn) in &pl.names {
-            penv2.insert(nm.clone(), SpecVal::Row(pst.regs[rn].clone()));
-        }
+        let penv2 = build_place_env(ctx, pl, &pst, "place")?;
         for fct in &pl.facts {
             assume_fact(ctx, fct, &penv2, &mut pst, Some(stream))?;
         }
@@ -551,6 +628,13 @@ fn explore(
             for chk in chks {
                 let mut chk_st = st.clone();
                 let mut cenv = ctx.env.clone();
+                for (nm, o) in &chk.frame_vars {
+                    let (v, _) = chk_st
+                        .stack_mem
+                        .get(o)
+                        .ok_or_else(|| format!("at check {pc} stack slot {o} is not initialized"))?;
+                    cenv.insert(nm.clone(), SpecVal::Row(v.clone()));
+                }
                 for (nm, rn) in &chk.names {
                     let r = chk_st
                         .regs
@@ -1527,6 +1611,7 @@ fn verify_fn_pass(
         div_cache: HashMap::new(),
         or_cache: HashMap::new(),
         stack_mem: HashMap::new(),
+        gen_slot_marks: HashMap::new(),
         min_sp: 0,
         tab: WordTab::new(),
         vec: HashMap::new(),

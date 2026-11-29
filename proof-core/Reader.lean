@@ -287,9 +287,26 @@ def Job.line (table : Array TRow) (inProof : Bool) (t : Job) (line : String) : E
     let r ← regOrFail reg
     if t.inCheck then inCheckFn fun c => { c with names := c.names ++ [(name, r)] }
     else inPlace fun p => { p with names := p.names ++ [(name, r)] }
+  | ["slot", name, off] => match readInt off with
+    | some o =>
+      if t.inCheck then inCheckFn fun c => { c with frameVars := c.frameVars ++ [(name, o)] }
+      else inPlace fun p => { p with frameVars := p.frameVars ++ [(name, o)] }
+    | none => throw s!"cannot read {line}"
   | "keep" :: regs => do let rs ← regs.mapM regOrFail; inPlace fun p => { p with keep := p.keep ++ rs }
+  | "keep_slot" :: offs => match offs.mapM readInt with
+    | some os => inPlace fun p => { p with frameKeep := p.frameKeep ++ os }
+    | none => throw s!"cannot read {line}"
+  | "drop_slot" :: offs => match offs.mapM readInt with
+    | some os => inPlace fun p => { p with frameDrop := p.frameDrop ++ os }
+    | none => throw s!"cannot read {line}"
   | "marked" :: regs => do let rs ← regs.mapM regOrFail; inPlace fun p => { p with marked := p.marked ++ rs }
   | "marked_result" :: regs => do let rs ← regs.mapM regOrFail; inPlace fun p => { p with markedResult := p.markedResult ++ rs }
+  | "marked_frame" :: offs => match offs.mapM readInt with
+    | some os => inPlace fun p => { p with markedFrame := p.markedFrame ++ os }
+    | none => throw s!"cannot read {line}"
+  | "marked_frame_result" :: offs => match offs.mapM readInt with
+    | some os => inPlace fun p => { p with markedFrameResult := p.markedFrameResult ++ os }
+    | none => throw s!"cannot read {line}"
   | "fact" :: _ => do
     let e ← readSExpr (rest line 1)
     if t.inCheck then inCheckFn fun c => { c with facts := c.facts ++ [e] }

@@ -585,10 +585,11 @@ def allocate_vars(self):
                 f"  call-live constraint: `{disp}` is live across call(s){c_txt}, "
                 f"so only call-preserved registers ({', '.join(eligible_pool)}) are eligible"
             )
-        if nm in proof_vars:
-            lines.append(f"  proof-clause constraint: `{disp}` is named in `maintains`/`writes`/`decreases`/`join`, so `{disp}` MUST stay in a register (cannot be `stack var`)")
-        elif nm in loop_mut_pre:
-            lines.append(f"  loop-frame constraint: `{disp}` is declared before a runtime loop and written inside it, so it cannot be a pre-loop `stack var`")
+        is_vec = ty in ("u32x4", "u32x16")
+        if is_vec and nm in proof_vars:
+            lines.append(f"  proof-clause constraint: vector `{disp}` cannot be named as a `stack var` in linear proof clauses")
+        elif is_vec and nm in loop_mut_pre:
+            lines.append(f"  loop-frame constraint: vector `{disp}` is declared before a runtime loop and written inside it")
         safe_live = []
         safe_param = []
         if live_pairs:
@@ -598,20 +599,23 @@ def allocate_vars(self):
                 if vnm in self.live_across_call:
                     vc = sorted({c.name for c in self.var_crossed_calls.get(vnm, ())})
                     tags.append("across call: " + ",".join(vc) if vc else "across call")
+                vty = self.var_ty.get(vnm, ty)
+                v_is_vec = vty in ("u32x4", "u32x16")
                 in_proof = vnm in proof_vars
                 in_loop_mut = vnm in loop_mut_pre
                 if in_proof:
-                    tags.append("in proof clause: MUST stay in reg")
+                    tags.append("in proof clause")
                 if in_loop_mut:
-                    tags.append("mutated in loop: no pre-loop stack var")
+                    tags.append("mutated in loop")
                 is_param = vnm in self.param_set
-                if not in_proof and not in_loop_mut and not vnm.startswith(("__inl_", "__call_")):
+                can_spill_v = (not v_is_vec or (not in_proof and not in_loop_mut)) and not vnm.startswith(("__inl_", "__call_"))
+                if can_spill_v:
                     if is_param:
                         tags.append("cold param: copy to stack var to free reg")
                         safe_param.append(_pretty_var(vnm))
                     else:
                         tags.append("safe for stack var")
-                        safe_live.append((_pretty_var(vnm), self.var_ty.get(vnm, ty)))
+                        safe_live.append((_pretty_var(vnm), vty))
                 vdisp = _pretty_var(vnm) + (" (inlined)" if vnm.startswith("__inl_") else "")
                 t_str = f" [{'; '.join(tags)}]" if tags else ""
                 lines.append(f"    {vdisp} = {vreg}{t_str}")
@@ -635,6 +639,7 @@ def allocate_vars(self):
         lines.append("  how to fix:")
         lines.append("    - narrow an earlier `let` lifetime (move it closer to use or inside the branch that uses it)")
         lines.append("    - reuse an existing `var` or split a sub-computation into a private helper `fn` (with its own register pool)")
+        can_spill_self = (not is_vec or (nm not in proof_vars and nm not in loop_mut_pre)) and not nm.startswith("__inl_")
         if not can_use_stack:
             lines.append(
                 f"    - do NOT add another `stack var` here (the fixed `stack {stack_budget}` budget has only {max(0, stack_budget - cur_stk)} B left); "
@@ -643,26 +648,26 @@ def allocate_vars(self):
         elif safe_live:
             eg_nm, eg_ty = safe_live[-1]
             lines.append(
-                f"    - or move a safe cold variable (not in proof clauses or loop-mutated) to the stack: "
+                f"    - or move a live local variable to the stack (scalar `stack var`s work in loops, joins, and `maintains`): "
                 f"`stack({self.arch}) var {eg_nm}: {eg_ty} := ...`"
             )
         elif safe_param:
             eg_p = safe_param[0]
             lines.append(
-                f"    - or copy a cold parameter (not in proof clauses) to a stack var before the loop to free its register: "
-                f"`stack({self.arch}) var saved_{eg_p}: u64 := {eg_p}` (then pass `saved_{eg_p}` in calls)"
+                f"    - or copy a parameter to a stack var to free its register: "
+                f"`stack({self.arch}) var saved_{eg_p}: u64 := {eg_p}` (then use `saved_{eg_p}`)"
             )
-        elif nm not in proof_vars and nm not in loop_mut_pre and not nm.startswith("__inl_"):
+        elif can_spill_self:
             lines.append(
                 f"    - or declare `{disp}` explicitly on the stack: "
                 f"`stack({self.arch}) var {disp}: {ty} := ...` (or `stack var {disp}: {ty} := ...`)"
             )
         else:
             lines.append(
-                "    - note: none of the live locals or parameters above can safely become a pre-loop `stack var` (they are in proof clauses or loop-mutated); "
+                "    - note: none of the live locals above can become a `stack var`; "
                 "factor the call or shorten live ranges across the call"
             )
-        if self.arch == "x86_64" and can_use_stack and (safe_live or safe_param or (nm not in proof_vars and nm not in loop_mut_pre and not nm.startswith(("__inl_", "__call_")))):
+        if self.arch == "x86_64" and can_use_stack and (safe_live or safe_param or can_spill_self):
             lines.append(
                 "    - note: `x86_64` has fewer registers (12 GP, 14 `xmm`, 5 call-preserved) than `arm64` (24 GP, 22 NEON, 10 call-preserved); "
                 "`stack(x86_64) var` frees registers on x86-64 with zero cost on arm64"

@@ -95,12 +95,32 @@ def cell_line(off, var, word, seqs, kinds, name):
     return f"cell {int(off)} {var} " + sexp(by_kind(kbyte.expression(word), kinds, name), seqs)
 
 
-def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked={}, regs=None, marked_result={}):
+def join_named_slots(places_text):
+    """For each join (a place with no `decreases`), by where it is: the offsets of the stack slots it names."""
+    found, at, slots, saw_dec, in_check = {}, None, [], False, False
+    for raw in places_text.split("\n"):
+        line = raw.split("//")[0].strip()
+        if re.fullmatch(r"check \+0x[0-9a-fA-F]+ \{", line): in_check = True; continue
+        m = re.fullmatch(r"place \+(0x[0-9a-fA-F]+) \{", line)
+        if m: at, slots, saw_dec, in_check = int(m.group(1), 16), [], False, False; continue
+        if line == "}":
+            if in_check: in_check = False; continue
+            if at is not None and not saw_dec: found[at] = slots
+            at = None; continue
+        if line.startswith("decreases "): saw_dec = True; continue
+        m = re.fullmatch(r"slot \w+ = (-?\d+)", line)
+        if m and at is not None and not in_check: slots.append(int(m.group(1)))
+    return found
+
+
+def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}):
     """The places as the verifier reads them; `keep`: for a place (by where it is), the registers it might keep
     (a place not in it: all it does not name); `seqs`: the specification's sequences (statement.sequences);
-    `kinds`, `counted`, `name`: for a line of lanes (lane_line)."""
+    `kinds`, `counted`, `name`: for a line of lanes (lane_line). A join keeps every stack slot it names but
+    those in `loose_frame` (by where the join is), as it keeps every register but those `keep` leaves out."""
     reg_list = REGISTERS if regs is None else regs
     out, named, also, lanes, at, hdr_idx, saw_dec, in_check = [], [], [], [], None, None, False, False
+    slots, kept = [], []
     for raw in places_text.split("\n"):
         line = raw.split("//")[0].strip()
         if not line: continue
@@ -114,8 +134,13 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
                 # referenced in `fact`) can stay kept; `Unkept` automatically removes any that changed across branches.
                 out[hdr_idx] = f"join {at}"
                 out.append("keep " + " ".join(r for r in reg_list if r in keep.get(at, reg_list)))
+                tight = [o for o in slots if o not in loose_frame.get(at, [])]
+                if tight: out.append("keep_slot " + " ".join(str(o) for o in tight))
+                if drop_frame.get(at): out.append("drop_slot " + " ".join(str(o) for o in drop_frame[at]))
                 if marked.get(at): out.append("marked " + " ".join(marked[at]))
                 if marked_result.get(at): out.append("marked_result " + " ".join(marked_result[at]))
+                if marked_frame.get(at): out.append("marked_frame " + " ".join(str(o) for o in marked_frame[at]))
+                if marked_frame_result.get(at): out.append("marked_frame_result " + " ".join(str(o) for o in marked_frame_result[at]))
                 out += lanes
             at, hdr_idx, saw_dec = None, None, False
             continue
@@ -130,11 +155,21 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
             hdr_idx = len(out)
             out.append(f"place {at}")
             named, also, lanes, saw_dec, in_check = [], [], [], False, False
+            slots, kept = [], []
             continue
         m = re.fullmatch(r"keep ((?:\w+ ?)+)", line)              # registers a place names and keeps all the same
         if m: also += m.group(1).split(); continue
+        m = re.fullmatch(r"keep_slot ((?:-?\d+ ?)+)", line)       # named stack slots kept equal to first arrival
+        if m: kept += m.group(1).split(); continue
+        m = re.fullmatch(r"drop_slot ((?:-?\d+ ?)+)", line)       # dead/branch-local stack slots dropped from `first.frame`
+        if m: out.append("drop_slot " + " ".join(m.group(1).split())); continue
         m = re.fullmatch(r"name (\w+) = (\w+)", line)
         if m: out.append(f"name {m.group(1)} {m.group(2)}"); named.append(m.group(2)); continue
+        m = re.fullmatch(r"slot (\w+) = (-?\d+)", line)           # named 8-byte stack slot (entry-relative offset)
+        if m:
+            out.append(f"slot {m.group(1)} {m.group(2)}")
+            if not in_check: slots.append(int(m.group(2)))
+            continue
         if line.startswith("fact "): out.append("fact " + sexp(of_kinds(kbyte.expression(line[5:]), line, kinds, name), seqs)); continue
         m = re.fullmatch(r"wrote (\w+)\[(.+) \.\.\] = (.+)", line)       # from that place on, the run holds that list, place by place
         if m: lanes.append(f"wrote {m.group(1)} (index {sexp(kbyte.expression(m.group(3)), seqs)} {sexp(kbyte.expression(m.group(2)), seqs)})"); continue
@@ -147,8 +182,12 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
         if line.startswith("decreases "):
             saw_dec = True
             out.append("keep " + " ".join(r for r in reg_list if (r not in named or r in also) and r in keep.get(at, reg_list)))
+            if kept: out.append("keep_slot " + " ".join(kept))
+            if drop_frame.get(at): out.append("drop_slot " + " ".join(str(o) for o in drop_frame[at]))
             if marked.get(at): out.append("marked " + " ".join(marked[at]))      # registers that may depend on values kept out of the trace on a later coming there
             if marked_result.get(at): out.append("marked_result " + " ".join(marked_result[at]))
+            if marked_frame.get(at): out.append("marked_frame " + " ".join(str(o) for o in marked_frame[at]))
+            if marked_frame_result.get(at): out.append("marked_frame_result " + " ".join(str(o) for o in marked_frame_result[at]))
             out.append("decreases " + sexp(kbyte.expression(line[10:]), seqs))
             out += lanes; continue
         raise SystemExit(f"prove: a line of a place the verifier in Lean does not read yet: {line}")
@@ -600,10 +639,19 @@ def negation(g): return klin.Lin([(n, -c) for n, c in g.c], -g.k - 1)
 class Unkept(Exception): pass
 
 
+class UnkeptFrame(Exception): pass      # at a place/join, a branch-local or dead stack slot differs across arrivals
+
+
 class Marked(Exception): pass           # at a place, a register may depend on a value kept out of the trace that did not on first coming there
 
 
 class MarkedResult(Exception): pass     # the same, during the `result depends on` pass
+
+
+class MarkedFrame(Exception): pass      # at a place, a stack slot may depend on a value kept out of the trace
+
+
+class MarkedFrameResult(Exception): pass  # the same, during the `result depends on` pass
 
 
 class GaveUp(Exception): pass           # more runs of the verifier, or more time, than the prover was allowed
@@ -1076,10 +1124,16 @@ class Prover:
             if rep.is_shown or self.finished(said): return proof
             m = re.search(r"at the (?:join )?place (\d+) register (\d+) (?:does not hold|depends on a value not in scope)", said)
             if m: raise Unkept(int(m.group(1)), int(m.group(2)))
+            m = re.search(r"at the (?:join )?place (\d+) stack slot (-?\d+) (?:does not hold|depends on a value not in scope)", said)
+            if m: raise UnkeptFrame(int(m.group(1)), int(m.group(2)))
             m = re.search(r"for `result depends on`:.*at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
             if m: raise MarkedResult(int(m.group(1)), int(m.group(2)))
             m = re.search(r"at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
             if m: raise Marked(int(m.group(1)), int(m.group(2)))
+            m = re.search(r"for `result depends on`:.*at the (?:join )?place (\d+) stack slot (-?\d+) may depend on values kept out of the trace", said)
+            if m: raise MarkedFrameResult(int(m.group(1)), int(m.group(2)))
+            m = re.search(r"at the (?:join )?place (\d+) stack slot (-?\d+) may depend on values kept out of the trace", said)
+            if m: raise MarkedFrame(int(m.group(1)), int(m.group(2)))
             if "a path returns to it" in said:
                 self.last = said; self.last_proof = proof
                 raise NoPlace(self.last)
@@ -1493,7 +1547,7 @@ def prove(spec_text, targets, statement_out, out):
     done, numbers = [], {}
     for at, (obj, symbol) in enumerate(functions):
         later = [s for _, s in functions[at + 1:]]
-        keep, marked, marked_result, runs = {}, {}, {}, 0
+        keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, runs = {}, {}, {}, {}, {}, {}, {}, 0
         trace_exprs, instrs, raw_ins = fn_statement_info(statement_out, symbol, reg_list)
         # Pre-seed `keep` for loop `place`s (those with `decreases`) by excluding registers written in the loop body,
         # and collect any `wrap +0xNN` directives marking explicit wrapping `+%`/`-%` instructions.
@@ -1520,6 +1574,7 @@ def prove(spec_text, targets, statement_out, out):
                 place_specs.append((cur_pat, cur_has_dec))
                 cur_pat, cur_has_dec = None, False
         clean_places_text = "\n".join(filtered_place_lines)
+        join_slots = join_named_slots(clean_places_text)
         for cur_pat, cur_has_dec in place_specs:
             if cur_has_dec:
                 keep[cur_pat] = loop_written_regs(raw_ins, cur_pat, reg_list)
@@ -1544,7 +1599,7 @@ def prove(spec_text, targets, statement_out, out):
         fn_deadline = time.time() + timeout_s if timeout_s > 0 else None
         while True:
             kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
-            p = Prover(statement_out, done + [f"for {symbol}"] + places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result), out, later,
+            p = Prover(statement_out, done + [f"for {symbol}"] + places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame), out, later,
                        budget=max(1, max_asks - runs) if max_asks > 0 else None, until=fn_deadline,
                        trace_exprs=trace_exprs, instrs=instrs, reg_list=reg_list, wrap_pcs=wrap_pcs,
                        max_lives=max_lives if max_lives > 0 else None,
@@ -1575,6 +1630,18 @@ def prove(spec_text, targets, statement_out, out):
                 runs += p.runs
                 p.close()
                 continue
+            except UnkeptFrame as e:
+                # A slot the join names and keeps: let it take a fresh value there. Any other: drop it.
+                if e.args[1] in join_slots.get(e.args[0], []) and e.args[1] not in loose_frame.get(e.args[0], []):
+                    loose_frame[e.args[0]] = loose_frame.get(e.args[0], []) + [e.args[1]]
+                    runs += p.runs
+                    p.close()
+                    continue
+                if e.args[1] in drop_frame.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                drop_frame[e.args[0]] = drop_frame.get(e.args[0], []) + [e.args[1]]
+                runs += p.runs
+                p.close()
+                continue
             except Marked as e:
                 if reg_list[e.args[1]] in marked.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                 marked[e.args[0]] = marked.get(e.args[0], []) + [reg_list[e.args[1]]]
@@ -1584,6 +1651,18 @@ def prove(spec_text, targets, statement_out, out):
             except MarkedResult as e:
                 if reg_list[e.args[1]] in marked_result.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                 marked_result[e.args[0]] = marked_result.get(e.args[0], []) + [reg_list[e.args[1]]]
+                runs += p.runs
+                p.close()
+                continue
+            except MarkedFrame as e:
+                if e.args[1] in marked_frame.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                marked_frame[e.args[0]] = marked_frame.get(e.args[0], []) + [e.args[1]]
+                runs += p.runs
+                p.close()
+                continue
+            except MarkedFrameResult as e:
+                if e.args[1] in marked_frame_result.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                marked_frame_result[e.args[0]] = marked_frame_result.get(e.args[0], []) + [e.args[1]]
                 runs += p.runs
                 p.close()
                 continue

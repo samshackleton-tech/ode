@@ -579,6 +579,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 f"add `unroll` on fixed-count loops (e.g. `for r in 0..7 unroll`) so frame words stay known across iterations, "
                 f"or initialize/reload the `buf` inside the loop"
             )
+        if is_hl and _fn_has_join(info):
+            return (
+                "hint: a vector `stack var` (or stack `buf` words) written before a `join` is forgotten at the `join` — "
+                "scalar `u64`/`u8` `stack var`s survive `join`, a vector does not (in a stack slot or in a register): "
+                "load or compute the vector after the `join`, or move the `join` after the last use of it"
+            )
         return (
             "hint: reading a `u32x4` vector from a stack `buf` requires 32-bit word writes at that offset — "
             "scalar `buf.u64(off) := x` on a plain `u64` parameter and vector `buf.u32x4(off)` are tracked separately "
@@ -588,8 +594,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         if _fn_has_join(info):
             if is_hl:
                 return (
-                    "hint: `join` clears `stack var` slots holding values from loads, masks, or calls after the enclosing loop head — "
-                    "keep values read after `join` in register `var`s, or move `join` after reading them"
+                    "hint: a `stack var` read after a `join` must be written on every path that reaches the `join` "
+                    "(a slot written in only one branch is dropped there) — write it before the `if`, or move `join` after reading it"
                 )
             return (
                 "hint: a join `place` without `decreases` clears frame slots holding values introduced after the enclosing loop head — "

@@ -1096,8 +1096,8 @@ def _map_places_text(pl_text, canon_glossary, orig_sym, new_sym, is_export, extr
     if not inv_map:
         return pl_text
 
-    # Collect local `place` binder names (`name VAR = REG`).
-    name_line_re = _re.compile(r"^(\s*name\s+)([A-Za-z_][A-Za-z_0-9]*)(\s*=\s*.*)$")
+    # Collect local `place` binder names (`name VAR = REG` and `slot VAR = OFF`).
+    name_line_re = _re.compile(r"^(\s*(?:name|slot)\s+)([A-Za-z_][A-Za-z_0-9]*)(\s*=\s*.*)$")
     local_names = []
     for line in pl_text.splitlines():
         m = name_line_re.match(line)
@@ -1117,7 +1117,7 @@ def _map_places_text(pl_text, canon_glossary, orig_sym, new_sym, is_export, extr
             local_rename[v] = fresh
             reserved.add(fresh)
 
-    # Single-pass simultaneous substitution per line (leaving register names on `name VAR = REG` untouched).
+    # Single-pass simultaneous substitution per line (the register or offset on the right stays as it is).
     local_set = set(local_names)
     all_keys = sorted(set(inv_map.keys()) | set(local_rename.keys()) | local_set, key=len, reverse=True)
     pat = _re.compile(r"\b(" + "|".join(_re.escape(k) for k in all_keys) + r")\b")
@@ -1138,7 +1138,7 @@ def _map_places_text(pl_text, canon_glossary, orig_sym, new_sym, is_export, extr
         if m:
             v = m.group(2)
             out_lines.append(f"{m.group(1)}{local_rename.get(v, v)}{m.group(3)}")
-        elif line.lstrip().startswith(("keep ", "at ")):
+        elif line.lstrip().startswith(("keep ", "keep_slot ", "drop_slot ", "at ")):
             out_lines.append(line)
         else:
             out_lines.append(subst_expr(line))

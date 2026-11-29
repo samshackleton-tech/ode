@@ -1082,6 +1082,10 @@ theorem arrive_q {ctx : Ctx} {pl : Place} {first s : Sym} {d : Row} {items : Ite
 theorem placeQuiet_all (ctx : Ctx) (pl : Place) (regq : List Nat) : (placeQuiet ctx pl regq).all regq.contains = true :=
   List.all_eq_true.mpr fun r m => List.contains_iff_mem.mpr (List.mem_filter.mp m).1
 
+/-- The stack slots a place's general state takes as not marked are among those not marked on first coming. -/
+theorem placeQuietFrame_all (ctx : Ctx) (pl : Place) (fq : List Int) : (placeQuietFrame ctx pl fq).all fq.contains = true :=
+  List.all_eq_true.mpr fun o m => List.contains_iff_mem.mpr (List.mem_filter.mp m).1
+
 /-- Clearing the mark of register `r` preserves `MarksOk` and adds `r` to `q.regq`. -/
 theorem MarksOk.unmarkReg {ctx : Ctx} {s0 : State} {q : SMarks} {st : State} (M : MarksOk ctx s0 q st) (r : Nat) :
     MarksOk ctx s0 { q with regq := r :: q.regq }

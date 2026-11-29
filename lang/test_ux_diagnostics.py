@@ -274,14 +274,15 @@ fn tight_caller(n: u64, x: u64) -> u64
         diag = _pack_expect_fail(src_tight, "tight_caller", "x86_64")
         self.assertIn("call-live constraint:", diag)
         self.assertIn("leaf", diag)
-        self.assertIn("in proof clause: MUST stay in reg", diag)
+        self.assertIn("in proof clause", diag)
         self.assertIn("safe for stack var", diag)
         self.assertIn("stack budget", diag)
         self.assertIn("do NOT add another `stack var`", diag)
 
-        # B. `stack var` named in `maintains` lists safe alternative register variables (F22/F37)
+        # B. Scalar `stack var` named in `maintains` now verifies `shown` (Wirthy unification),
+        #    while a vector `stack var` named in scalar `maintains` still lists safe alternatives.
         src_stk_maint = """\
-fn bad_stk_maint(n: u64, x: u64) -> u64
+fn ok_stk_maint(n: u64, x: u64) -> u64
     requires n <= 4, x <= 10
     returns n
     trace depends on n, x
@@ -298,11 +299,29 @@ fn bad_stk_maint(n: u64, x: u64) -> u64
     return i + (cold_v - cold_v)
 }
 """
-        diag_sm = _pack_expect_fail(src_stk_maint, "bad_stk_maint", "x86_64")
-        self.assertIn("cannot be named directly in `maintains`", diag_sm)
-        self.assertIn("safe register variables you CAN move to `stack(x86_64) var` instead", diag_sm)
-        self.assertIn("cold_v", diag_sm)
-        self.assertIn("stack budget:", diag_sm)
+        with tempfile.TemporaryDirectory() as td:
+            sp = os.path.join(td, "ok_sm.ode")
+            with open(sp, "w") as f:
+                f.write(src_stk_maint)
+            res = ode_audit.pack_verified(sp, out_obj=os.path.join(td, "o.o"), out_proof=os.path.join(td, "o.proof"),
+                                          fn_name="ok_stk_maint", target="x86_64", verifier="both")
+            self.assertEqual(res["verdict"], "shown", f"ok_stk_maint: {res}")
+
+        src_vstk_maint = """\
+fn bad_vstk_maint(buf: 16 bytes, x: u64) -> u64
+    requires x <= 10
+    returns x
+    trace depends on x
+    stack 64
+{
+    let cold_v := x + 5
+    stack var v: u32x4 := load_u32x4(buf, 0)
+    join maintains v == 0
+    return x + (cold_v - cold_v)
+}
+"""
+        diag_sm = _pack_expect_fail(src_vstk_maint, "bad_vstk_maint", "x86_64")
+        self.assertIn("vector `stack var v: u32x4` cannot be named directly in scalar", diag_sm)
 
         # C. Explicit stack budget exceeded reports exact per-component breakdown (F06)
         src_over_stk = """\
@@ -594,11 +613,13 @@ fn bad_stk_ptr(src: 8 bytes) -> u64
             diag_sp = _pack_expect_fail(src_stk_ptr, "bad_stk_ptr", arch)
             self.assertIn("cannot index `stack var` `p` directly as a pointer", diag_sp)
 
-        # 2. Reading a loop-local `stack var` holding a loaded/masked value after a `join`
-        #    explains that `join` clears those stack slots
+        # 2. A loop-local scalar `stack let` holding a loaded/masked value survives a `join`
+        #    (`shown` by both verifiers on both arches; before frame slots at places this was
+        #    refused with `a read of the frame where nothing was written`), while a vector
+        #    `stack let` read after a `join` gets a hint that names the `join`.
         src_join_stk = """\
 def cd(f, x) { if f == 0 then x else cd(f - 1, x) }
-fn bad_join_stk(b: n bytes, n: number, fuel: number, x: number) -> u64
+fn ok_join_stk(b: n bytes, n: number, fuel: number, x: number) -> u64
     requires n == 4, fuel <= 8, x <= 100
     returns cd(fuel, x)
     trace depends on b, n, fuel, x
@@ -618,8 +639,45 @@ fn bad_join_stk(b: n bytes, n: number, fuel: number, x: number) -> u64
     return r
 }
 """
-        diag_js = _pack_expect_fail(src_join_stk, "bad_join_stk", "x86_64")
-        self.assertIn("`join` clears `stack var` slots", diag_js)
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "js.ode")
+                with open(sp, "w") as f:
+                    f.write(src_join_stk)
+                res = ode_audit.pack_verified(sp, out_obj=os.path.join(td, "o.o"), out_proof=os.path.join(td, "o.proof"),
+                                              fn_name="ok_join_stk", target=arch, verifier="both")
+                self.assertEqual(res["verdict"], "shown", f"ok_join_stk/{arch}: {res}")
+
+        src_join_vec = """\
+def cp4(w) { [w[i] for i in 0..4] }
+fn bad_join_vec(out: 16 bytes, b: 16 bytes, x: number) -> u64
+    requires disjoint(out, b, 1), x <= 100
+    ensures out = bytes_of(cp4(words(b)))
+    returns x
+    trace depends on x
+    stack 96
+{
+    stack let v: u32x4 := b.u32x4(0)
+    var r: u64 := x
+    if x == 1 { r := 1 } else { r := x }
+    join maintains r == x
+    out.u32x4(0) := v
+    return r
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            diag_jv = _pack_expect_fail(src_join_vec, "bad_join_vec", arch)
+            self.assertIn("sixteen bytes of the frame that are not known words", diag_jv)
+            self.assertIn("a vector `stack var`", diag_jv)
+            self.assertIn("forgotten at the `join`", diag_jv)
+            self.assertNotIn("requires 32-bit word writes", diag_jv)
+
+        h_js = ode_tool._diagnostic_hint(
+            "refused: a read of the frame where nothing was written", "x86_64",
+            info={"hl_meta": {"loops": []}, "places": {"f": "place j {\n  keep rax\n}\n"}},
+        )
+        self.assertIn("must be written on every path that reaches the `join`", h_js)
+        self.assertNotIn("`join` clears `stack var` slots", h_js)
 
         # 3. Unnecessary `join` after a helper call drops held call values: `_fn_has_join`
         #    distinguishes `join` from `while` loops and tailors the held-value hint
