@@ -282,6 +282,15 @@ def _fmt_env(env, kinds):
     return ", ".join(parts)
 
 
+def _param_regs(contract, kinds, target):
+    """The register each argument is passed in: the one the contract's own `calling` gives it, else
+    the C ABI's for its place; None where an argument has neither."""
+    in_map = (contract.get("calling") or {}).get("in") or {}
+    abi = ARG_REGS_ARM if target == "arm64" else ARG_REGS_X86
+    regs = [in_map.get(name) or (abi[idx] if idx < len(abi) else None) for idx, (name, _) in enumerate(kinds)]
+    return None if None in regs else regs
+
+
 def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_steps=50000):
     """Run concrete probe inputs on `symbol` through core/conc.py and compare against `spec_text`.
     Returns dict with status in {'FALSE', 'not refuted', 'skipped'}; with 'FALSE' also `numbers`, the
@@ -308,16 +317,9 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes)
         return {"status": "skipped", "reason": "contract argument kind not supported by quick refuter", "cases_run": 0}
 
     calling = contract.get("calling") or {}
-    in_map = calling.get("in") or {}
-    arg_regs = ARG_REGS_ARM if target == "arm64" else ARG_REGS_X86
-    param_regs = []
-    for idx, (name, _) in enumerate(kinds):
-        if name in in_map:
-            param_regs.append(in_map[name])
-        elif idx < len(arg_regs):
-            param_regs.append(arg_regs[idx])
-        else:
-            return {"status": "skipped", "reason": "custom calling convention exceeds C-ABI arg registers", "cases_run": 0}
+    param_regs = _param_regs(contract, kinds, target)
+    if param_regs is None:
+        return {"status": "skipped", "reason": "custom calling convention exceeds C-ABI arg registers", "cases_run": 0}
     callee_saved = (
         tuple(calling["preserves"])
         if calling.get("preserves") is not None
@@ -567,7 +569,8 @@ def _tag_word_name(val, tag_names):
 
 
 def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max_events=48, max_steps=50000):
-    """Where the words of the arguments go, as lines of text; none where no vector register gets one.
+    """Where the words of the arguments go, as lines of text: none where no vector register gets one,
+    and None where no run can be made (for the reasons `refute_function` gives for `skipped`).
 
     The function is run once through `core/conc.py` on arguments whose every 32-bit word is a number
     that names it (`blocks[3]`). Each instruction, of the function or of one it calls, that leaves such
@@ -578,13 +581,13 @@ def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max
     on); without it each is the least its `requires` gives, or 64."""
     spec = ode.Spec(spec_text)
     if symbol not in spec.contracts:
-        return []
+        return None
     contract = spec.contracts[symbol]
     args = contract.get("args", ())
     kinds = [(name, _parse_arg_kind(ptype)) for name, ptype in args]
-    if any(k[0] == "unsupported" for _, k in kinds):
-        return []
-    arg_regs = ARG_REGS_ARM if target == "arm64" else ARG_REGS_X86
+    regs = _param_regs(contract, kinds, target)
+    if regs is None or any(k[0] == "unsupported" for _, k in kinds):
+        return None
     lo_b, _ = _extract_num_bounds(contract)
 
     def number(name):
@@ -595,7 +598,7 @@ def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max
     tag_names = {}
     cur_addr = 0x100000
     for idx, (name, k) in enumerate(kinds):
-        reg = arg_regs[idx]
+        reg = regs[idx]
         if k[0] == "number":
             init_regs[reg] = number(name)
         elif k[0] == "word":

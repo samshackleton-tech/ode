@@ -1259,7 +1259,7 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
     spec_text = load_spec_text(spec_path, includes) if spec_path else None
     if spec_text is None and show_lanes and raw_src is not None and ode_unified.is_unified(raw_src):
         parsed_u = ode_unified.parse_unified(raw_src, src_path, stores=stores)
-        spec_text, _ = ode_unified.extract_spec(parsed_u, target_key=target, fn_name=top["name"], src=src_path)
+        spec_text, _ = ode_unified.extract_spec(parsed_u, target_key=target, fn_name=top["name"], include_calling=True, src=src_path)
     with tempfile.TemporaryDirectory() as td:
         progs, lmaps = {}, {}
         for info in compiled:
@@ -1283,10 +1283,10 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
         lanes_text = None
         if show_lanes and spec_text:
             ref_res = refute_conc.refute_function(progs, top_sym, spec_text, target)
-            lparts = refute_conc.lane_trace(progs, top_sym, spec_text, target, lmaps, numbers=ref_res.get("numbers")) or [
-                f"SIMD lane trace ({top_sym}, {target}): no instruction leaves a word of an argument in a vector register"]
-            lparts.append(refute_conc.format_refutation(ref_res, top_sym))
-            lanes_text = "\n".join(lparts)
+            trace = refute_conc.lane_trace(progs, top_sym, spec_text, target, lmaps, numbers=ref_res.get("numbers"))
+            if trace == []:
+                trace = [f"SIMD lane trace ({top_sym}, {target}): no instruction leaves a word of an argument in a vector register"]
+            lanes_text = "\n".join((trace or []) + [refute_conc.format_refutation(ref_res, top_sym)])
         eff_budgets = dict(top.get("budget") or {})
         if budgets:
             eff_budgets.update(budgets)

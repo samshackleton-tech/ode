@@ -29,7 +29,14 @@ AArch64:
   stops early says why;
 - test_09: random programs of the lane-moving rows against a model that reads the table's lists;
 - test_10: the words of every kind of argument are named: a run of bytes, eight or sixteen words, a
-  word and a counter passed in a register; a lane that is no word of an argument is given in hex.
+  word and a counter passed in a register; a lane that is no word of an argument is given in hex;
+- test_11: for a function with a calling convention of its own, `ode advise --lanes` passes the
+  arguments in the registers the function says (it passed them in the C ABI's, and so called code
+  `shown` by both verifiers FALSE);
+- test_12: so too for a function of more parameters than the C ABI has registers for, which another
+  function of the source calls;
+- test_13: where no run can be made (a kind of argument the probes cannot make up; an argument with no
+  register), `ode advise --lanes` says that and does not say that no instruction moves a word.
 """
 import contextlib
 import io
@@ -56,7 +63,7 @@ import refute_conc
 ARCHES = ("x86_64", "arm64")
 VERIFIERS = ("odeverify", "verify2")
 TABLES = {"x86_64": os.path.join(ROOT, "core", "x86.tab"), "arm64": os.path.join(ROOT, "arm64", "arm64.tab")}
-HEADING = "SIMD lane trace (f, %s): the words of the arguments as each instruction leaves them in a vector register (`x[3]` is 32-bit word 3 of the argument `x`)"
+HEADING = "SIMD lane trace (%s, %s): the words of the arguments as each instruction leaves them in a vector register (`x[3]` is 32-bit word 3 of the argument `x`)"
 EVENT = re.compile(r"^  line +(\d+) \| (.*?) +-> (\w+) = \[(.*)\]$")
 
 # an instruction block: two arguments loaded into registers 0 and 1, one instruction, the result stored
@@ -147,16 +154,16 @@ class LaneTraceTests(unittest.TestCase):
             f.write(src_text)
         return p
 
-    def advise(self, src_text, arch):
+    def advise(self, src_text, arch, fn="f"):
         """What `ode advise --lanes` says: (the lines of the trace, the lines about a counterexample)."""
-        text = ode_tool.run_advise(self.path(src_text), fn_name="f", target=arch, show_lanes=True)["lanes_text"]
+        text = ode_tool.run_advise(self.path(src_text), fn_name=fn, target=arch, show_lanes=True)["lanes_text"]
         lines = text.splitlines()
         k = next(i for i, l in enumerate(lines) if l.startswith("counterexample ("))
         return lines[:k], lines[k:]
 
-    def events(self, trace, arch):
+    def events(self, trace, arch, fn="f"):
         """(source line, statement, lanes) of each line of a trace, after its heading."""
-        self.assertEqual(trace[0], HEADING % arch)
+        self.assertEqual(trace[0], HEADING % (fn, arch))
         got = []
         for line in trace[1:]:
             m = EVENT.match(line)
@@ -260,7 +267,7 @@ for x86_64 needs avx512 {
                     self.assertTrue(reason.startswith("refused with a proof: concrete execution disagrees with contract (output `out["), reason)
                     lines = note.splitlines()
                     self.assertRegex(lines[0], r"^counterexample \(f, FALSE on probe #\d+\):$")
-                    at = lines.index(HEADING % arch)
+                    at = lines.index(HEADING % ("f", arch))
                     self.assertTrue(all(not EVENT.match(l) for l in lines[:at]))
                     got = self.events(lines[at:], arch)
                     # the code's words, not the contract's: the two operands the other way round
@@ -314,7 +321,7 @@ fn f(out: 16 bytes, a: 32 bytes, k: u64)
             # the probes take k from 0, 1, 0, 1, 2: the fifth is the first with k == 2
             self.assertEqual(lines[0], "counterexample (f, FALSE on probe #5):")
             self.assertIn(", k=2", lines[2])
-            got = self.events(lines[lines.index(HEADING % arch):], arch)
+            got = self.events(lines[lines.index(HEADING % ("f", arch)):], arch)
             self.assertEqual(got, [(7, "let x: u32x4 := a.u32x4(0)", names("a0 a1 a2 a3")), (8, "let y: u32x4 := a.u32x4(16)", names("a4 a5 a6 a7")),
                                    (10, "out.u32x4(0) := ext4(y, x)", names("a5 a6 a7 a0"))])
             # the right code is shown, so the contract is one that code can meet
@@ -325,7 +332,7 @@ fn f(out: 16 bytes, a: 32 bytes, k: u64)
             for src in (layout_source(BUILTINS, wrong=3), self.BY_NUMBER):
                 _, note = self.pack(src, arch)
                 lines = note.splitlines()
-                at = lines.index(HEADING % arch)
+                at = lines.index(HEADING % ("f", arch))
                 trace, found = self.advise(src, arch)
                 self.assertEqual(trace, lines[at:])
                 self.assertEqual(found, lines[:at])
@@ -390,19 +397,19 @@ fn f(out: 16 bytes, p: 16 bytes, q: 16 bytes)
             reason, note = self.pack(self.CALLED, arch)
             self.assertTrue(reason.startswith("refused with a proof: concrete execution disagrees with contract"), reason)
             lines = note.splitlines()
-            got = self.events(lines[lines.index(HEADING % arch):], arch)
+            got = self.events(lines[lines.index(HEADING % ("f", arch)):], arch)
             # the lines are the called function's; the words are named as the arguments of `f`
             self.assertEqual(got, [(6, "let x: u32x4 := a.u32x4(0)", "p[0], p[1], p[2], p[3]"), (7, "let y: u32x4 := b.u32x4(0)", "q[0], q[1], q[2], q[3]"),
                                    (8, "out.u32x4(0) := ext4(y, x)", "q[1], q[2], q[3], p[0]")])
             self.assertEqual(self.pack(self.CALLED.replace("ext4(y, x)", "ext4(x, y)"), arch), ("shown", None))
 
-    def built(self, src_text, arch):
+    def built(self, src_text, arch, fn="f"):
         """The decoded programs, the contract's text and the line maps of a source, as `ode advise` makes them."""
         p = self.path(src_text)
         target, compiled = ode_tool.compile_source(p, None, target=arch)
         with open(p, encoding="utf-8") as f:
             parsed = ode_unified.parse_unified(f.read(), p)
-        spec_text, _ = ode_unified.extract_spec(parsed, target_key=target, fn_name="f", src=p)
+        spec_text, _ = ode_unified.extract_spec(parsed, target_key=target, fn_name=fn, include_calling=True, src=p)
         progs, lmaps = {}, {}
         for info in compiled:
             op = os.path.join(self.td, f"{info['symbol']}_{self.n}.o")
@@ -483,6 +490,146 @@ HEAD
                 (6, from_t, "lo(t), hi(t), 0x00000000, 0x00000000"),
                 (7, from_flags, "flags, 0x00000000, 0x00000000, 0x00000000"),
             ])
+
+    OWN_CALLING = """\
+def lay(a, b) { [a[1], a[2], a[3], b[0]] }
+fn f(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+    requires disjoint(out, a, b, 1)
+    ensures out = bytes_of(lay(words(a), words(b)))
+    stack 0
+{
+    for x86_64 needs avx calling {
+        in out = r8, a = r9, b = r10
+        preserves rbx, rbp, r12, r13, r14, r15
+    } {
+        vmovdqu xmm0, [r9]
+        vmovdqu xmm1, [r10]
+        vpalignr xmm2, xmm1, xmm0, 4
+        vmovdqu [r8], xmm2
+        ret
+    }
+    for arm64 calling {
+        in out = x9, a = x10, b = x11
+        preserves x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29
+    } {
+        ldr q0, [x10]
+        ldr q1, [x11]
+        ext v2.16b, v0.16b, v1.16b, 4
+        str q2, [x9]
+        ret
+    }
+}
+fn g(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+    requires disjoint(out, a, b, 1)
+    ensures out = bytes_of(lay(words(a), words(b)))
+{
+    for x86_64 needs avx stack 8 {
+        mov r8, rdi
+        mov r9, rsi
+        mov r10, rdx
+        call f
+        ret
+    }
+    for arm64 stack 16 {
+        sub sp, sp, 16
+        str x30, [sp, 0]
+        mov x9, x0
+        mov x10, x1
+        mov x11, x2
+        bl f
+        ldr x30, [sp, 0]
+        add sp, sp, 16
+        ret
+    }
+}
+"""
+
+    def test_11_advise_passes_the_arguments_as_the_function_s_own_calling_says(self):
+        code = {"x86_64": (11, ("vmovdqu xmm0, [r9]", "vmovdqu xmm1, [r10]", "vpalignr xmm2, xmm1, xmm0, 4"), "vpalignr xmm2, xmm0, xmm1, 4"),
+                "arm64": (21, ("ldr q0, [x10]", "ldr q1, [x11]", "ext v2.16b, v0.16b, v1.16b, 4"), "ext v2.16b, v1.16b, v0.16b, 4")}
+        for arch in ARCHES:
+            line, (load_a, load_b, move), other_way = code[arch]
+            # the code meets its contract, called as it says: both verifiers show a caller that passes
+            # the arguments so and has the same contract
+            p = self.path(self.OWN_CALLING)
+            res = ode_audit.pack_verified(p, None, p + ".o", p + ".proof", fn_name="g", target=arch, c_abi=True, verifier="both")
+            self.assertEqual((res["verdict"], [res["verifiers"][v]["ok"] for v in VERIFIERS]), ("shown", [True, True]), arch)
+            trace, found = self.advise(self.OWN_CALLING, arch)
+            self.assertEqual(found, ["counterexample (f): none found on 16 concrete probe input(s) "
+                                     "(code matched contract functionally; check loop place, trace clause, or proof)"])
+            self.assertEqual(self.events(trace, arch), [(line, load_a, names("a0 a1 a2 a3")), (line + 1, load_b, names("b0 b1 b2 b3")),
+                                                        (line + 2, move, names("a1 a2 a3 b0"))])
+            # and with the two operands the other way round it does not, which the probes find
+            self.assertEqual(self.OWN_CALLING.count(move), 1)
+            trace, found = self.advise(self.OWN_CALLING.replace(move, other_way), arch)
+            self.assertRegex(found[0], r"^counterexample \(f, FALSE on probe #\d+\):$")
+            self.assertEqual(found[1], "  why:      output `out[0]` (word 0, 4/4 words differ) disagrees with contract")
+            self.assertEqual(self.events(trace, arch)[2], (line + 2, other_way, names("b1 b2 b3 a0")))
+
+    # eight parameters: on x86-64 the C ABI has registers for six
+    EIGHT = """\
+def lay(a, b) { [a[1], a[2], a[3], b[0]] }
+fn h(out: 16 bytes, a: 16 bytes, n0: u64, n1: u64, n2: u64, n3: u64, n4: u64, b: 16 bytes)
+    requires disjoint(out, a, b, 1), n0 <= 1, n1 <= 1, n2 <= 1, n3 <= 1, n4 <= 1
+    ensures out = bytes_of(lay(words(a), words(b)))
+{
+    let x: u32x4 := a.u32x4(0)
+    let y: u32x4 := b.u32x4(0)
+    out.u32x4(0) := ext4(x, y)
+}
+fn f(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+    requires disjoint(out, a, b, 1)
+    ensures out = bytes_of(lay(words(a), words(b)))
+{
+    h(out, a, 0, 0, 0, 0, 0, b)
+}
+"""
+
+    def test_12_a_function_of_more_parameters_than_the_c_abi_has_registers_for(self):
+        for arch in ARCHES:
+            self.assertEqual(self.pack(self.EIGHT, arch), ("shown", None), arch)
+            trace, found = self.advise(self.EIGHT, arch, fn="h")
+            self.assertEqual(found, ["counterexample (h): none found on 16 concrete probe input(s) "
+                                     "(code matched contract functionally; check loop place, trace clause, or proof)"])
+            self.assertEqual(self.events(trace, arch, fn="h"), [
+                (6, "let x: u32x4 := a.u32x4(0)", names("a0 a1 a2 a3")), (7, "let y: u32x4 := b.u32x4(0)", names("b0 b1 b2 b3")),
+                (8, "out.u32x4(0) := ext4(x, y)", names("a1 a2 a3 b0"))])
+            trace, found = self.advise(self.EIGHT.replace("ext4(x, y)", "ext4(y, x)"), arch, fn="h")
+            self.assertRegex(found[0], r"^counterexample \(h, FALSE on probe #\d+\):$")
+            self.assertEqual(self.events(trace, arch, fn="h")[2], (8, "out.u32x4(0) := ext4(y, x)", names("b1 b2 b3 a0")))
+
+    def test_13_where_no_run_can_be_made_that_is_what_is_said(self):
+        two_cvs = """\
+fn f(out: 2 cvs, h: cv)
+    ensures out = h ++ h
+    stack 0
+{
+    for x86_64 needs avx {
+        vmovdqu xmm0, [rsi]
+        vmovdqu [rdi], xmm0
+        ret
+    }
+    for arm64 {
+        ldr q0, [x1]
+        str q0, [x0]
+        ret
+    }
+}
+"""
+        for arch in ARCHES:
+            text = ode_tool.run_advise(self.path(two_cvs), fn_name="f", target=arch, show_lanes=True)["lanes_text"]
+            self.assertEqual(text, "counterexample (f): skipped (contract argument kind not supported by quick refuter)")
+        # an argument with no register: the contract of `h` above without its `calling`, on x86-64
+        progs, spec_text, lmaps = self.built(self.EIGHT, "x86_64", fn="h")
+        self.assertEqual(len(refute_conc.lane_trace(progs, "h", spec_text, "x86_64", lmaps)), 4)
+        at, end = spec_text.index("    calling {"), spec_text.index("}\n", spec_text.index("    calling {")) + 2
+        bare = spec_text[:at] + spec_text[end:]
+        self.assertNotIn("calling", bare)
+        self.assertIsNone(refute_conc.lane_trace(progs, "h", bare, "x86_64", lmaps))
+        self.assertEqual(refute_conc.refute_function(progs, "h", bare, "x86_64"),
+                         {"status": "skipped", "reason": "custom calling convention exceeds C-ABI arg registers", "cases_run": 0})
+        # and a function the contract's text does not have
+        self.assertIsNone(refute_conc.lane_trace(progs, "no_such", spec_text, "x86_64", lmaps))
 
 
 if __name__ == "__main__":
