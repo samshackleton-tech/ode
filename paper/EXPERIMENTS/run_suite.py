@@ -333,7 +333,7 @@ ARM_ENV = {
         "ODE_PROVE_FAST_FAIL": "0",
     },
     "ode": {
-        "ODE_PROVE_EFFORT": "fast",
+        "ODE_PROVE_EFFORT": "auto",
     },
     "ode_reg_ask": {
         "ODE_HL_AUTO_KEEPS": "1",
@@ -846,7 +846,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 "pack_rc": rc_p,
                 "try_harder": use_try_harder,
                 "prove_settings": {
-                    "effort": "deep" if use_try_harder else "fast",
+                    "effort": "deep" if use_try_harder else (arm_env or {}).get("ODE_PROVE_EFFORT", "auto"),
                     "arm_env": dict(arm_env) if arm_env else {},
                 },
             }

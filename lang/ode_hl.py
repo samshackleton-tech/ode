@@ -1833,6 +1833,12 @@ class HLLower:
 
         user_parts = []
         for mf in maintains:
+            m_run = re.match(r"\s*([A-Za-z_]\w*)\s*\[[^\]]*\.\.[^\]]*\]\s*==?(?!=)", mf)
+            if m_run:
+                raise HLErr(
+                    f"{self.src}: line {line}: `maintains` does not say what is written (`{mf.strip()}`): that is a loop's "
+                    f"`writes` clause, `writes {m_run.group(1)}[.. j] = f(args)`, and a `join` does not carry it"
+                )
             if _has_top_level_op(mf, "||"):
                 raise HLErr(
                     f"{self.src}: line {line}: `maintains` cannot use `||` (`{mf.strip()}`); "

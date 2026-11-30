@@ -601,8 +601,8 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                 raise HLErr(
                     f"{src}: line {call_line}: inline fn `{inl.name}` has {n_splits} branch/select splits and is called "
                     f"multiple times without a `returns <spec_expr>` clause (which multiplies symbolic paths exponentially); "
-                    f"add `returns <spec_expr>` on `inline fn {inl.name}` (triggering automatic `join` path-merging) "
-                    f"or make `{inl.name}` a regular `fn`"
+                    f"make `{inl.name}` a `fn` whose contract `returns <spec_expr>` "
+                    f"(or give the `inline fn` that clause: its paths are then merged at a `join` after each use)"
                 )
         needs_auto_join = (
             inl.returns is not None

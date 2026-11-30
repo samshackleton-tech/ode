@@ -283,6 +283,7 @@ class TestRunSuite(unittest.TestCase):
         orig_nat = run_suite.run_native_test
         orig_exp = run_suite.expected_contract_id_for
         seen_pack_cmds = []
+        seen_pack_envs = []
         seen_user_msgs = []
         try:
             task = {
@@ -311,6 +312,7 @@ class TestRunSuite(unittest.TestCase):
             def fake_tool(cmd, work, extra_env=None):
                 if "pack" in cmd:
                     seen_pack_cmds.append(list(cmd))
+                    seen_pack_envs.append(dict(extra_env or {}))
                     if "--try-harder" in cmd:
                         (work / "out.o").write_bytes(b"o")
                         (work / "out.proof").write_bytes(b"p")
@@ -333,6 +335,40 @@ class TestRunSuite(unittest.TestCase):
             self.assertNotIn("--try-harder", seen_pack_cmds[0])
             self.assertIn("TRY_HARDER", seen_user_msgs[1])
             self.assertIn("fn der_valid()", saved_ode)
+            # what is recorded of the prover's effort is what the arm says, and `deep` for the round that asked for it
+            self.assertEqual([r["prove_settings"]["effort"] for r in c["rounds"]], ["fast", "deep"])
+            self.assertEqual([e.get("ODE_PROVE_EFFORT") for e in seen_pack_envs], ["fast", "fast"])
+            # the arm `ode` leaves the effort to the prover (`auto`: the quick search, then the long one by itself): the
+            # tool then says nothing of `TRY_HARDER`, and the coder is not offered it
+            del seen_pack_cmds[:], seen_pack_envs[:], seen_user_msgs[:]
+            rd_no[0] = 0
+            def tool_auto(cmd, work, extra_env=None):
+                if "pack" in cmd:
+                    seen_pack_cmds.append(list(cmd))
+                    seen_pack_envs.append(dict(extra_env or {}))
+                    if len(seen_pack_cmds) == 1:
+                        return 1, "refused in der_valid (der_valid.ode:1, pc +0x0):\n  need entail\n", 0.01
+                    (work / "out.o").write_bytes(b"o")
+                    (work / "out.proof").write_bytes(b"p")
+                    return 0, "VERDICT:           shown\n", 0.02
+                return 0, "VERDICT:           shown\nCOVERAGE: 100% (1 function, 5 instructions, 20 B)\n", 0.01
+            def api_auto(model, messages, key, **kw):
+                rd_no[0] += 1
+                seen_user_msgs.append(messages[-1]["content"])
+                return "```ode\nfn der_valid() { return %d }\n```" % rd_no[0], {"cost": 0.01}, 0.1
+            run_suite.run_tool = tool_auto
+            run_suite.call_openrouter = api_auto
+            with tempfile.TemporaryDirectory() as td:
+                c = run_suite.run_cell(
+                    task, "m1", "x86_64", args, "k",
+                    run_suite.BudgetGuard(10.0), Path(td), threading.BoundedSemaphore(2), arm="ode",
+                )
+            self.assertEqual((c["strict_pass"], c["rounds_to_pass"], c["try_harder_used"]), (True, 2, 0))
+            self.assertEqual([r["prove_settings"]["effort"] for r in c["rounds"]], ["auto", "auto"])
+            self.assertEqual(seen_pack_envs, [{"ODE_PROVE_EFFORT": "auto"}, {"ODE_PROVE_EFFORT": "auto"}])
+            self.assertFalse([cmd for cmd in seen_pack_cmds if "--try-harder" in cmd or "--effort" in cmd])
+            self.assertNotIn("TRY_HARDER", seen_user_msgs[1])
+            self.assertIn("Diagnose the root cause and return the complete updated `.ode` file", seen_user_msgs[1])
         finally:
             run_suite.call_openrouter = orig_api
             run_suite.run_tool = orig_tool

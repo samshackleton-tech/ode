@@ -473,6 +473,74 @@ def _trace_hint(reason, info, contract, row, contracts):
             + ("it" if len(missing) == 1 else "them") + " out of jumps and indexes (`select` chooses without a jump)")
 
 
+def _fixed_count_args(contract, name=None):
+    """The arguments of the contract that are runs of a fixed count (`step: 16 bytes`), as (name, count); only
+    the one called `name`, where a name is given."""
+    args = (contract.get("args") if isinstance(contract, dict) else getattr(contract, "args", None)) or []
+    args = [arg for arg in args if isinstance(arg, (tuple, list)) and len(arg) == 2]
+    # (in the statement of an exported function the arguments are `a0`, `a1`, ... in their order)
+    m_nth = re.fullmatch(r"a(\d+)", name or "")
+    if m_nth and name not in [arg[0] for arg in args] and int(m_nth.group(1)) < len(args):
+        name = args[int(m_nth.group(1))][0]
+    found = []
+    for arg in args:
+        m = re.fullmatch(r"(\d+) bytes", str(arg[1]).strip())
+        if m and (name is None or arg[0] == name):
+            found.append((arg[0], int(m.group(1))))
+    return found
+
+
+def _fixed_count_hint(contract, name):
+    """A run of a fixed count is a run of words; bytes are read of a run whose length is a parameter."""
+    found = _fixed_count_args(contract, name)
+    nm, count = found[0] if len(found) == 1 else ("buf", "N")
+    return (
+        f"hint: `{nm}: {count} bytes` (a count that is a number) is a run of words: it is read with `.u32`/`.u64`/vector loads at "
+        f"constant offsets divisible by four, and a specification speaks of its words. To read its bytes, or to name it in a "
+        f"specification that reads bytes (`{nm}[i]`), give its length as a parameter: `{nm}: m bytes, m: number`, "
+        f"with `requires m >= {count}, m <= {count}`"
+    )
+
+
+def _unwritten_list_hint(info, contract, row, is_hl):
+    """`a list is expected` comes at a `return`: the contract's `ensures RUN = f(args)` names a list made thing by
+    thing, and nothing says what the code has written of the run. The verifier knows that from the last place
+    come through before the `return`: a loop's `writes` clause. A loop after it that says nothing forgets it."""
+    leaves = (contract.get("leaves") if isinstance(contract, dict) else getattr(contract, "leaves", None)) or []
+    runs = [lv.get("name") for lv in leaves if isinstance(lv, dict) and lv.get("name")]
+    run = runs[0] if len(runs) == 1 else "RUN"
+    if not is_hl:
+        return (
+            f"hint: at a `return` the contract's `ensures {run} = f(args)` is shown from what the last place come through before it "
+            f"says is written (`wrote {run}[.. R] = f(args)`); a place after it without that line forgets it"
+        )
+    rule = (
+        f"at a `return` the contract's `ensures {run} = f(args)` is shown from what the last loop before it says it has written "
+        f"(`writes {run}[.. j] = f(args)`); a loop after that one which says nothing of `{run}` forgets it, and so does a `join`"
+    )
+    loops = (info.get("hl_meta") or {}).get("loops") or []
+    line = row.get("line") if row else None
+    before = sorted((lp for lp in loops if line is None or lp.get("end_line", lp["line"]) < line), key=lambda lp: lp["line"])
+    said = [lp for lp in before if lp.get("writes")]
+    if before and said and not before[-1].get("writes"):
+        w, last = said[-1], before[-1]
+        return (
+            f"hint: {rule}. Here the loop at line {w['line']} says what it writes and the loop at line {last['line']}, after it, "
+            f"does not: do the work of the loop at line {last['line']} before the loop at line {w['line']}, or in it"
+        )
+    if before and not said:
+        return (
+            f"hint: {rule}. Here no loop has a `writes` clause: give one to the loop that writes `{run}`, "
+            f"and let that loop be the last one before the `return`"
+        )
+    if before and before[-1].get("writes"):
+        return (
+            f"hint: {rule}. Here the loop at line {before[-1]['line']} says what it writes, and a `join` after it forgets it: "
+            f"do what the `join` merges before that loop"
+        )
+    return f"hint: {rule}. Let the loop that writes `{run}` be the last one before the `return`, with that clause"
+
+
 def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None):
     """Produce one concrete, actionable hint tailored to the refusal reason."""
     is_hl = bool(info and info.get("hl_meta"))
@@ -622,11 +690,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: a pure write-only output buffer (`out`) cannot be read (preserving exclusive streaming / no-RFO safety); "
             "keep intermediate values in registers or stack `buf`s, or mark the buffer in-out if the contract specifies reading it"
         )
-    if "a read of a run of a fixed count that is not" in reason:
-        return (
-            "hint: fixed-size input word buffers support 4-byte (`buf.u32(off)`), 8-byte (`buf.u64(off)`), "
-            "and 16/64-byte vector (`buf.u32x4(off)` / `buf.u32x16(off)`) loads at 4-byte-aligned constant offsets within bounds"
-        )
+    if "a read of a run of a fixed count" in reason:
+        return _fixed_count_hint(contract, None)
+    m_name = re.search(r"the name (\w+) stands for nothing here", reason)
+    if m_name and _fixed_count_args(contract, m_name.group(1)):
+        return _fixed_count_hint(contract, m_name.group(1))
+    if "a list is expected" in reason:
+        return _unwritten_list_hint(info, contract, row, is_hl)
     if "bytes of the frame that are not known words" in reason:
         loops = (info.get("hl_meta") or {}).get("loops") if (info and isinstance(info.get("hl_meta"), dict)) else []
         if loops:
@@ -689,10 +759,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: a `stack var` declared before a `while` loop cannot be overwritten inside the loop body; "
             "declare loop-local `stack var` temporaries *inside* the `while` body (or keep loop-carried state in register `var`s)"
         )
-    if "bytes at a place of a run that is no number" in reason:
+    if "bytes at a place of a run that is no number" in reason or re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
         return (
-            "hint: fixed-size buffer loads and stores (`.u32`, `.u64`, `.u32x4`, `.u32x16`) require a compile-time constant byte offset `off` "
-            "(unroll the loop with `for i in 0..N unroll` so `off` folds to a constant)"
+            "hint: on a buffer of a fixed count (`out: 192 bytes`) a load or store of four bytes or more (`.u32`, `.u64`, `.u32x4`, `.u32x16`) "
+            "is of whole words, at an offset that is a constant divisible by four (inside `for i in 0..N unroll` an offset in `i` folds to one). "
+            "At an offset that moves with a loop, store single bytes under the loop's `writes` clause "
+            "(`out[off] := v % 256`, `out[off + 1] := (v >> 8) % 256`, ...); and to read at any place, "
+            "declare the buffer with its length as a parameter (`a: n bytes, n: number`)"
         )
     if "an and with what is no number of the table" in reason:
         return (
@@ -1458,7 +1531,7 @@ def main(argv=None):
     p_pck.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_pck.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
     p_pck.add_argument("--c-abi", action="store_true", help="export the packed entry function with the C ABI for legacy C/Rust callers")
-    p_pck.add_argument("--effort", choices=("fast", "deep"), default=None, help="prover search effort: `fast` (quick interactive stop) or `deep` (try harder on the same source)")
+    p_pck.add_argument("--effort", choices=("auto", "fast", "deep"), default=None, help="prover search effort: `auto` (the default: the quick search, then the long one where it may find a proof), `fast` (quick interactive stop) or `deep` (try harder on the same source)")
     p_pck.add_argument("--try-harder", action="store_true", help="shorthand for `--effort deep` (retry proving the same source with deep search effort)")
     p_pck.add_argument("--glossary-out", default=None, help="write separate author glossary JSON")
     p_pck.add_argument("--include", action="append", default=[], help="additional .ocl/.spec file(s) prepended before spec")
@@ -1620,6 +1693,9 @@ def main(argv=None):
         elif effort == "fast":
             os.environ["ODE_PROVE_EFFORT"] = "fast"
             os.environ["ODE_PROVE_FAST_FAIL"] = "1"
+        elif effort == "auto":
+            os.environ["ODE_PROVE_EFFORT"] = "auto"
+            os.environ.pop("ODE_PROVE_FAST_FAIL", None)
         try:
             res = ode_audit.pack_verified(
                 args.source, args.spec, args.out, args.proof,

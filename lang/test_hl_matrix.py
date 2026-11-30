@@ -1081,8 +1081,9 @@ fn read_off(buf: 256 bytes, b: number)
         # Fix #4 (ode_tool.py): crisp hints for write-only buffers, fixed-size bounds, and stack slots.
         h1 = ode_tool._diagnostic_hint("refused: a read of a run given only to write", "x86_64", info={"hl_meta": True})
         self.assertIn("write-only", h1)
-        h2 = ode_tool._diagnostic_hint("refused: a read of a run of a fixed count that is not four or eight bytes within it", "arm64", info={"hl_meta": True})
-        self.assertIn("buf.u32(off)", h2)
+        h2 = ode_tool._diagnostic_hint("refused: a read of a run of a fixed count that is not eight bytes within it: not here yet", "arm64", info={"hl_meta": True})
+        self.assertIn("`buf: N bytes` (a count that is a number) is a run of words: it is read with `.u32`/`.u64`/vector loads", h2)
+        self.assertIn("give its length as a parameter: `buf: m bytes, m: number`, with `requires m >= N, m <= N`", h2)
         h3 = ode_tool._diagnostic_hint("refused: a read of the frame where nothing was written", "arm64", info={"hl_meta": True})
         self.assertIn("stack slots", h3)
 
