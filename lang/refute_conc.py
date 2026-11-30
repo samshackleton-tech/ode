@@ -284,7 +284,16 @@ def _fmt_env(env, kinds):
 
 def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_steps=50000):
     """Run concrete probe inputs on `symbol` through core/conc.py and compare against `spec_text`.
-    Returns dict with status in {'FALSE', 'not refuted', 'skipped'}."""
+    Returns dict with status in {'FALSE', 'not refuted', 'skipped'}; with 'FALSE' also `numbers`, the
+    numbers among the arguments of the probe it was found on."""
+    probes = []
+    res = _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes)
+    if res["status"] == "FALSE":
+        res["numbers"] = probes[-1]
+    return res
+
+
+def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes):
     spec = ode.Spec(spec_text)
     if symbol not in spec.contracts:
         return {"status": "skipped", "reason": f"no contract for {symbol}", "cases_run": 0}
@@ -325,6 +334,7 @@ def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_s
         if not _eval_requires(spec, contract, env):
             continue
         ran += 1
+        probes.append({name: env[name] for name, k in kinds if k[0] == "number"})
         init_regs = {}
         init_mem = {}
         buf_info = {}  # name -> (addr, byte_len, kind)
@@ -556,18 +566,16 @@ def _tag_word_name(val, tag_names):
     return f"0x{val:08x}"
 
 
-_SIMD_TRACE_OPS = (
-    "vmovdqu", "vmovdqu32", "vmovaps", "vmovq", "vpbroadcastd",
-    "vpshufd", "vshufps", "vpunpck", "vpblendd", "vpalignr", "vshufi32x4",
-    "sha256", "ldr q", "str q", "zip1", "zip2", "uzp1", "uzp2", "ext.16b", "rev32",
-)
+def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max_events=48, max_steps=50000):
+    """Where the words of the arguments go, as lines of text; none where no vector register gets one.
 
-
-def trace_simd_lanes(programs, symbol, spec_text, target, line_maps=None, max_events=48):
-    """Run one tagged concrete pass via `core/conc.py` where each 32-bit input word carries a
-    unique tag `arg[w]`, printing lane-by-lane outputs of every SIMD load, shuffle, transpose,
-    and hardware SHA-256 op alongside its source line."""
-    import conc, table
+    The function is run once through `core/conc.py` on arguments whose every 32-bit word is a number
+    that names it (`blocks[3]`). Each instruction, of the function or of one it calls, that leaves such
+    a word in a vector register it wrote gives a line: the source line, the statement or instruction,
+    the register and its lanes. The rule names no instruction, so no row of a table can be missing.
+    `line_maps` gives, for each function of `programs`, the source line of each instruction.
+    `numbers` gives the numbers among the arguments (those of the probe a counterexample was found
+    on); without it each is the least its `requires` gives, or 64."""
     spec = ode.Spec(spec_text)
     if symbol not in spec.contracts:
         return []
@@ -577,16 +585,19 @@ def trace_simd_lanes(programs, symbol, spec_text, target, line_maps=None, max_ev
     if any(k[0] == "unsupported" for _, k in kinds):
         return []
     arg_regs = ARG_REGS_ARM if target == "arm64" else ARG_REGS_X86
-    sp_name = "sp" if target == "arm64" else "rsp"
     lo_b, _ = _extract_num_bounds(contract)
-    init_regs = {sp_name: 0x70000000}
+
+    def number(name):
+        return (numbers or {}).get(name, lo_b.get(name, 64))
+
+    init_regs = {}
     init_mem = {}
     tag_names = {}
     cur_addr = 0x100000
     for idx, (name, k) in enumerate(kinds):
         reg = arg_regs[idx]
         if k[0] == "number":
-            init_regs[reg] = lo_b.get(name, 64)
+            init_regs[reg] = number(name)
         elif k[0] == "word":
             tval = (0xA0 + idx) << 24
             init_regs[reg] = tval
@@ -597,116 +608,42 @@ def trace_simd_lanes(programs, symbol, spec_text, target, line_maps=None, max_ev
             init_regs[reg] = tlo | (thi << 32)
             tag_names[tlo] = f"lo({name})"
             tag_names[thi] = f"hi({name})"
-        elif k[0] == "bytes":
-            ln = k[1] if isinstance(k[1], int) else lo_b.get(k[1], 64)
+        else:
+            nbytes = 4 * k[1] if k[0] == "words" else k[1] if isinstance(k[1], int) else number(k[1])
             init_regs[reg] = cur_addr
-            for w in range(ln // 4):
+            for w in range(nbytes // 4):
                 tval = ((0xA0 + idx) << 24) | w
                 tag_names[tval] = f"{name}[{w}]"
                 raw = struct.pack("<I", tval)
                 for b in range(4):
                     init_mem[cur_addr + 4 * w + b] = raw[b]
-            cur_addr += max(64, ((ln + 63) // 64) * 64)
-        elif k[0] == "words":
-            nw = k[1]
-            init_regs[reg] = cur_addr
-            for w in range(nw):
-                tval = ((0xA0 + idx) << 24) | w
-                tag_names[tval] = f"{name}[{w}]"
-                raw = struct.pack("<I", tval)
-                for b in range(4):
-                    init_mem[cur_addr + 4 * w + b] = raw[b]
-            cur_addr += max(64, ((nw * 4 + 63) // 64) * 64)
+            cur_addr += max(64, ((nbytes + 63) // 64) * 64)
 
-    _, heads = estimate.load_table(target)
-    g_names = ([f"x{i}" for i in range(31)] + ["sp"]) if target == "arm64" else (
-        "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
-    )
-    g = {r: 0 for r in g_names}
-    g.update(init_regs)
-    x = {i: (0,) * 16 for i in range(32)}
-    km = {i: (0,) * 16 for i in range(8)}
-    st = conc.State(g, x, {}, 0, 0, km)
-    import collections
-    mem = collections.defaultdict(int)
-    mem.update(init_mem)
-    st.mem = mem
-    SENTINEL = 0xDEADBEEF00000000
-    if target == "arm64":
-        st.g["x30"] = SENTINEL
-    else:
-        st.g["rsp"] = (st.g["rsp"] - 8) & table.M64
-        for i in range(8):
-            st.mem[st.g["rsp"] + i] = (SENTINEL >> (8 * i)) & 0xFF
-
-    parsed_prog = {}
-    for sym, decoded in programs.items():
-        by_pc = {}
-        for pc, end_pc, text in decoded:
-            row, raw_bind = table.find(heads, table.parse_row(text))
-            by_pc[pc] = (end_pc, row, estimate._conc_bind(raw_bind), text)
-        parsed_prog[sym] = by_pc
-
-    lmap_by_pc = {r["pc"]: r for r in ((line_maps or {}).get(symbol) or ())}
+    source = {sym: {at["pc"]: at for at in lmap} for sym, lmap in line_maps.items()}
     events = []
-    cur_sym, pc, steps = symbol, 0, 0
-    call_stack = []
-    while steps < 5000 and len(events) < max_events:
-        by_pc = parsed_prog.get(cur_sym)
-        if by_pc is None or pc not in by_pc:
-            break
-        end_pc, row, bind, text = by_pc[pc]
-        st.to, st.called, st.returned = None, None, False
-        prev_x = {i: st.x[i] for i in range(32)}
-        steps += 1
-        try:
-            conc.run(row, bind, st)
-        except Exception:
-            break
-        if cur_sym == symbol:
-            lrow = lmap_by_pc.get(pc)
-            asm_s = (lrow["asm"] if lrow else text).strip()
-            low_asm = asm_s.lower()
-            if any(op in low_asm for op in _SIMD_TRACE_OPS):
-                changed = [i for i in range(32) if st.x[i] != prev_x[i]]
-                if changed:
-                    vi = changed[0]
-                    is_wide = "zmm" in low_asm
-                    lanes = st.x[vi][:16] if is_wide else st.x[vi][:4]
-                    rlabel = (f"zmm{vi}" if is_wide else (f"v{vi}" if target == "arm64" else f"xmm{vi}"))
-                    l_str = ", ".join(_tag_word_name(w, tag_names) for w in lanes)
-                    src_ln = lrow["line"] if lrow else 0
-                    src_s = ((lrow.get("hl_src") or asm_s).strip()) if lrow else asm_s
-                    events.append(f"  line {src_ln:4d} | {src_s:<42s} -> {rlabel} = [{l_str}]")
-        if st.returned:
-            if target == "x86_64":
-                st.g["rsp"] = (st.g["rsp"] + 8) & table.M64
-            if not call_stack:
-                break
-            cur_sym, pc = call_stack.pop()
-            continue
-        if st.called is not None:
-            callee = st.called
-            if callee in parsed_prog:
-                call_stack.append((cur_sym, end_pc))
-                if target == "arm64":
-                    st.g["x30"] = end_pc
-                else:
-                    st.g["rsp"] = (st.g["rsp"] - 8) & table.M64
-                cur_sym, pc = callee, 0
-            else:
-                pc = end_pc
-            continue
-        if st.to is not None:
-            if isinstance(st.to, str) and st.to in parsed_prog:
-                cur_sym, pc = st.to, 0
-            elif isinstance(st.to, int) and st.to in parsed_prog.get(cur_sym, ()):
-                pc = st.to
-            else:
-                break
-            continue
-        pc = end_pc
-    return events
+    before = [{i: (0,) * 16 for i in range(32)}]
+
+    def on_step(sym, pc, row, st):
+        wide = "zmm" in row.asm  # the instruction names a 512-bit register: sixteen lanes, not four
+        for i in range(32):
+            lanes = st.x[i][:16 if wide else 4]
+            if lanes != before[0][i][:len(lanes)] and any(w in tag_names for w in lanes):
+                at = source[sym][pc]
+                reg = "zmm" if wide else ("v" if target == "arm64" else "xmm")
+                events.append(f"  line {at['line']:4d} | {(at.get('hl_src') or at['asm']).strip():<42s} -> {reg}{i} = "
+                              f"[{', '.join(_tag_word_name(w, tag_names) for w in lanes)}]")
+        before[0] = dict(st.x)
+
+    tr = estimate.trace_memory(programs, symbol, target, init_regs=init_regs, init_mem=init_mem, max_steps=max_steps, on_step=on_step)
+    if not events:
+        return []
+    out = [f"SIMD lane trace ({symbol}, {target}): the words of the arguments as each instruction leaves them in a vector register "
+           f"(`x[3]` is 32-bit word 3 of the argument `x`)"] + events[:max_events]
+    if len(events) > max_events:
+        out.append(f"  ... (the first {max_events} of {len(events)} such instructions)")
+    if tr["fault"] is not None:
+        out.append(f"  ... (the run did not reach its end: {tr['fault']})")
+    return out
 
 
 def format_refutation(res, symbol):

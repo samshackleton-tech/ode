@@ -1282,14 +1282,9 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
             mem_rep = estimate.analyze_memory(tr, target, arch, top["frame"])
         lanes_text = None
         if show_lanes and spec_text:
-            ev_lines = refute_conc.trace_simd_lanes(progs, top_sym, spec_text, target, line_maps=lmaps)
-            ref_res = refute_conc.refute_function(progs, top_sym, spec_text, target, cases=4, seed=1)
-            lparts = []
-            if ev_lines:
-                lparts.append(f"SIMD lane trace ({top['name']}, {target}; input words tagged `arg[w]`):")
-                lparts.extend(ev_lines)
-            else:
-                lparts.append(f"SIMD lane trace ({top['name']}, {target}): no vector shuffle/load/SHA ops executed")
+            ref_res = refute_conc.refute_function(progs, top_sym, spec_text, target)
+            lparts = refute_conc.lane_trace(progs, top_sym, spec_text, target, lmaps, numbers=ref_res.get("numbers")) or [
+                f"SIMD lane trace ({top_sym}, {target}): no instruction leaves a word of an argument in a vector register"]
             lparts.append(refute_conc.format_refutation(ref_res, top_sym))
             lanes_text = "\n".join(lparts)
         eff_budgets = dict(top.get("budget") or {})
@@ -1419,7 +1414,7 @@ def main(argv=None):
     p_adv.add_argument("--spec", default=None, help="optional .spec file for default --trace argument layout")
     p_adv.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
     p_adv.add_argument("--asm", action="store_true", help="print exact variable->register/spill map and 1-to-1 emitted assembly")
-    p_adv.add_argument("--lanes", action="store_true", help="trace SIMD vector shuffles/transposes lane-by-lane and check outputs against contract")
+    p_adv.add_argument("--lanes", action="store_true", help="say where each 32-bit word of the arguments goes through the vector registers, and look for a counterexample")
     _add_common_flags(p_adv)
 
     p_cmp = sub.add_parser("compare", help="compare two Ode variants side by side (with optional verification)")

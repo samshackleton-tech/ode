@@ -1207,21 +1207,22 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target):
                     pass
         if export_sym not in progs:
             return
-        ref = refute_conc.refute_function(progs, export_sym, full_spec_text, tgt, cases=16, max_steps=50000)
-        if ref and ref.get("status") == "FALSE":
-            note = refute_conc.format_refutation(ref, export_sym)
-            raise PackProofError(
-                f"refused with a proof in {export_sym}: {ref.get('reason', 'concrete mismatch')}",
-                fn_sym=export_sym, pc=None,
-                reason=f"refused with a proof: concrete execution disagrees with contract ({ref.get('reason', '')})",
-                info=compiled_by_sym.get(export_sym), contract=c, spec_text=full_spec_text,
-                target=target, extra_note=note,
-            )
-    except PackProofError:
-        raise
+        ref = refute_conc.refute_function(progs, export_sym, full_spec_text, tgt)
     except Exception:
         # Never block verification if concrete pre-filter cannot simulate a construct (e.g. vector/custom).
         return
+    if ref["status"] != "FALSE":
+        return
+    # the counterexample, and for code that moves words through vector registers where each went
+    note = [refute_conc.format_refutation(ref, export_sym)] + refute_conc.lane_trace(
+        progs, export_sym, full_spec_text, tgt, {sym: compiled_by_sym[sym]["line_map"] for sym in progs}, numbers=ref["numbers"])
+    raise PackProofError(
+        f"refused with a proof in {export_sym}: {ref['reason']}",
+        fn_sym=export_sym, pc=None,
+        reason=f"refused with a proof: concrete execution disagrees with contract ({ref['reason']})",
+        info=compiled_by_sym.get(export_sym), contract=c, spec_text=full_spec_text,
+        target=target, extra_note="\n".join(note),
+    )
 
 
 def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_sym, full_spec_text, target):

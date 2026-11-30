@@ -74,7 +74,7 @@ The auditor obtains `--expect-contract` independently from the published specifi
 | Tool outcome | Meaning | Next action |
 |---|---|---|
 | **`shown`** | Verified: every path of the compiled machine bytes meets the contract. | Ship the `.o` object file together with its `.proof` file. |
-| **`refused with a proof`** | Counterexample: a concrete input shows the machine code violates the contract. | Fix the code or contract using the printed failing input. |
+| **`refused with a proof`** | Counterexample: a concrete input shows the machine code violates the contract. | Fix the code or contract using the printed failing input; vector code also gets a lane trace (where each input word went). |
 | **`no proof found`** | Inconclusive: no counterexample was found, and the prover could not close an obligation. | Strengthen loop `maintains` / `writes` / `join` facts or fix unintended branches. |
 | **`run`** | Execution without a proof (concrete test or benchmark, not a verification verdict). | Verify with `ode check` or `ode pack` before shipping. |
 
@@ -198,7 +198,7 @@ Portable functions use a single `{ ... }` body. When you want architecture-speci
 
 On AArch64, `u32x4` uses 22 caller-saved NEON regs (`v0..v7, v16..v29`; `v8..v15` stay preserved). On x86-64, `u32x4` uses `xmm1..xmm14` and `u32x16` uses `zmm1..zmm30` (emitting `vzeroupper` automatically). A `for <target> { ... }` block may hold raw `x86.tab`/`arm64.tab` instructions instead (never both kinds).
 
-**SIMD lane semantics and hardware SHA-256 layouts** (run `ode advise --lanes FILE.ode --target TARGET` to trace vector lanes concretely):
+**SIMD lane semantics and hardware SHA-256 layouts:**
 - For `a = [a0,a1,a2,a3]`, `b = [b0,b1,b2,b3]` (lane 0 = low 32 bits): `unpacklo32 = [a0,b0,a1,b1]`, `unpackhi32 = [a2,b2,a3,b3]`, `unpacklo64 = [a0,a1,b0,b1]`, `unpackhi64 = [a2,a3,b2,b3]`, `uzp1_32 = [a0,a2,b0,b2]`, `uzp2_32 = [a1,a3,b1,b3]`, `ext4 = [a1,a2,a3,b0]`, `ext8 = [a2,a3,b0,b1]`, `ext12 = [a3,b0,b1,b2]`, `shuf32(a,imm) = [a[imm&3],a[(imm>>2)&3],a[(imm>>4)&3],a[(imm>>6)&3]]`, `shufps(a,b,imm) = [a[imm&3],a[(imm>>2)&3],b[(imm>>4)&3],b[(imm>>6)&3]]`, `blend32(a,b,m)` picks `b[i]` when bit `i` of `m` is 1.
 - **Permuted round schedules:** Derive each round's gather indices mechanically from the previous round (or factor into `inline fn` / `for r in 0..N unroll`) rather than copying indices by hand.
 - **Hardware SHA-256:** On **AArch64**, `abcd := sha256h(abcd, efgh, wk)` runs four rounds and gives the new `abcd`; `efgh := sha256h2(efgh, old, wk)` gives the new `efgh` from the `abcd` of **before** `sha256h` (copy it first: `let old: u32x4 := abcd`); `w0 := sha256su0(w0, w1)` then `w0 := sha256su1(w0, w2, w3)` give the next four schedule words. On **x86-64**, `sha256rnds2`, `sha256msg1`, `sha256msg2` are written as instructions; `sha256rnds2` packs `abef = [F,E,B,A]` and `cdgh = [H,G,D,C]` (consuming the two low 32-bit sums in `xmm0`). Neither needs a `needs` clause of its own.

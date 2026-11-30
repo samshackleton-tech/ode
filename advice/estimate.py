@@ -921,11 +921,12 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
     }
 
 
-def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_steps=200000, line_maps=None):
+def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_steps=200000, line_maps=None, on_step=None):
     """Execute compiled function(s) concretely using core/conc.py and record every memory read/write.
     `programs`: {symbol: [(pc, end_pc, row_text), ...]}
     `init_regs`: {reg_name: int} (defaults: sp/rsp at 0x70000000 aligned to 64 B, arg pointers at distinct
                  4 KiB-separated 64 B-aligned buffers unless specified).
+    `on_step(symbol, pc, row, state)`, where given, is called after each instruction has run (`row` is its table row).
     Returns {"steps", "returned", "fault", "accesses", "final_regs", "sp_entry"}."""
     _, heads = load_table(target)
     sp_name = "sp" if target == "arm64" else "rsp"
@@ -984,6 +985,8 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
         except conc.Fault as e:
             fault = f"{cur_sym}+{pc:#x}: {e}"
             break
+        if on_step is not None:
+            on_step(cur_sym, pc, row, st)
         reads_s, writes_s, _, _ = row_rw(row, bind, target)
         dyn_ops.append((row.name, reads_s, writes_s))
         src_row = _source_lookup((line_maps or {}).get(cur_sym), pc)

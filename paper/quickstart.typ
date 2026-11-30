@@ -173,7 +173,7 @@ Run all commands from the repository root (`python3 lang/ode_tool.py ...`, abbre
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     [*Tool outcome*], [*Meaning*], [*Next action*],
     [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: ink)[shown]], [Verified: the verifier checked every path of the compiled machine bytes against the contract.], [Ship the `.o` object file together with its `.proof` file.],
-    [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: accent)[refused with a proof]], [Counterexample: a concrete input demonstrates that the machine code violates the contract.], [Fix the code or contract using the printed failing input.],
+    [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: accent)[refused with a proof]], [Counterexample: a concrete input demonstrates that the machine code violates the contract.], [Fix the code or contract using the printed failing input; vector code also gets a lane trace (where each input word went).],
     [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: charcoal)[no proof found]], [Inconclusive: no counterexample was found, and the prover could not close an obligation.], [Strengthen `maintains`/`writes`/`join` facts; fix unintended branches rather than relaxing `trace depends on`.],
     [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: slate)[run]], [Execution without a proof (concrete test or benchmark, never a verification verdict).], [Verify with `ode check` or `ode pack` before shipping.],
   )
