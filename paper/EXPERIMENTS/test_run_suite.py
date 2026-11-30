@@ -341,6 +341,43 @@ class TestRunSuite(unittest.TestCase):
             run_suite.run_native_test = orig_nat
             run_suite.expected_contract_id_for = orig_exp
 
+    def test_10_the_suite_hl_default_v19_is_the_last_one_with_one_model_and_two_tasks_out_and_one_task_in(self):
+        _, last = run_suite.load_preset("hl-default-v18")
+        path, suite = run_suite.load_preset("hl-default-v19")
+        self.assertEqual(suite["id"], "hl-default-v19")
+        self.assertEqual(suite["models"], ["moonshotai/kimi-k3.1-pro", "meta/muse-spark-open", "anthropic/claude-haiku-5.5"])
+        self.assertEqual(suite["models"], [m for m in last["models"] if m != "z-ai/glm-5.3-prime"])
+        self.assertEqual(suite["tasks"], [t for t in last["tasks"] if t not in ("chacha20_4way", "blake3_compress1")] + ["verifier_arm64_decode"])
+        self.assertEqual(len(suite["models"]) * len(suite["tasks"]) * len(suite["targets"]), 48)
+        # what a cell may use is what it was: the rate is to be compared with the last suite's
+        for key in ("targets", "perf_arms", "max_rounds", "opt_rounds", "max_truncations", "max_tokens"):
+            self.assertEqual(suite[key], last[key], key)
+        self.assertEqual((suite["max_rounds"], suite["opt_rounds"], suite["max_tokens"]), (7, 0, 32768))
+        # the cap on what the suite may cost is below the last one's
+        self.assertLessEqual(suite["max_usd"], 20)
+        self.assertLess(suite["max_usd"], last["max_usd"])
+        tasks = []
+        for tid in suite["tasks"]:
+            with (run_suite.TASKS_DIR / f"{tid}.json").open("r", encoding="utf-8") as f:
+                t = json.load(f)
+            for key in ("spec_file", "reference_solution", "native_harness"):
+                self.assertTrue((run_suite.ROOT / t[key]).exists(), f"{tid}: {key}")
+            tasks.append(t)
+        run_suite.check_quickstart_leakage(tasks)
+        # the new task is among the first to be started (it is long to prove)
+        jobs = [(t, m, tgt, "ode") for t in tasks for m in suite["models"] for tgt in suite["targets"]]
+        first = [j[0]["id"] for j in run_suite.schedule_jobs_lpt(jobs)[:16]]
+        self.assertIn("verifier_arm64_decode", first)
+
+    def test_11_what_the_coder_is_told_is_true_of_the_language(self):
+        told = run_suite.SYSTEM_PROMPT
+        # no operator the compiler refuses (`*` is exact and takes a constant factor: there is no `*%`)
+        self.assertNotIn("*%", told)
+        self.assertIn("exact `+`/`-`/`*` vs wrapping\n  `+%`/`-%`", told)
+        # functions may be written in any order
+        self.assertNotIn("callees before callers", told)
+        self.assertIn("private helper `fn`s in the same file (in any order)", told)
+
     def test_09_extract_inline_fence_after_commentary_tokens(self):
         """Extract ```ode blocks even when a model puts ```ode inline after `<|eom|>` / commentary tags."""
         raw = (

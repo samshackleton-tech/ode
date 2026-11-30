@@ -63,10 +63,10 @@ Rules:
 - Keep the exact exported function signature and contract clauses given in the task
   prompt (so its canonical contract ID matches the expected 52-character BLAKE3 ID).
 - Prefer clean, idiomatic High-Level Ode (`let`/`var`, exact `+`/`-`/`*` vs wrapping
-  `+%`/`-%`/`*%`, `select(cond, a, b)`, `for`/`while`, `join maintains`, typed SIMD
+  `+%`/`-%`, `select(cond, a, b)`, `for`/`while`, `join maintains`, typed SIMD
   `u32x4`/`u32x16`) inside either a portable `{ ... }` body or the target block
   shown in the task prompt (`for x86_64 ... { ... }` / `for arm64 { ... }`).
-- You may define private helper `fn`s in the same file (callees before callers);
+- You may define private helper `fn`s in the same file (in any order);
   plain helper `fn`s automatically use Ode's fast calling convention with exact
   auto-derived `preserves` (no manual `calling { ... }` block needed). Raw assembly
   from the target table also remains valid if you want explicit register control.
@@ -1468,6 +1468,7 @@ REF_CACHE_PATH = Path.home() / ".cache" / "ode-exp-ref-cache.json"
 _LPT_TASK_WEIGHT = {
     "blake3_compress_4way": 50,
     "sha256_4way": 48,
+    "verifier_arm64_decode": 46,
     "chacha20_4way": 42,
     "blake3_compress1": 36,
     "ebpf": 34,

@@ -147,6 +147,10 @@ class ScalarMulTests(unittest.TestCase):
             with open(os.path.join(ROOT, name), encoding="utf-8") as f:
                 docs[name] = f.read()
             self.assertNotIn("*%", docs[name], name)
+        # ... nor does what the suite tells the coder (`paper/EXPERIMENTS/run_suite.py`)
+        sys.path.insert(0, os.path.join(ROOT, "paper", "EXPERIMENTS"))
+        import run_suite
+        self.assertNotIn("*%", run_suite.SYSTEM_PROMPT)
         for name in ("docs/QUICKSTART.md", "paper/quickstart.typ"):
             self.assertIn("`a * K` (`K` a constant)", docs[name], name)
             self.assertNotIn("`a * b`", docs[name], name)
