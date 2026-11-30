@@ -19,7 +19,13 @@ the long one may, the long one, before anything is said to the coder. What is te
 - a function the verifier refuses outright is searched once; one that needs a fact neither search has is
   searched twice and then told so without the offer to try harder, which is made only after `--effort fast`;
 - the suite's arm `ode` says `auto`, and the command line has the three efforts;
-- what is said to the coder no longer sends an `inline fn` with branches to a `returns` clause first.
+- what is said to the coder no longer sends an `inline fn` with branches to a `returns` clause first;
+- where the quick search stopped early and the long search, made after it, found no proof either, the coder
+  is told how to help the proof in the words the quick search's note has for it, without the offer to search
+  longer. (When the long search was first made by itself, that advice went with the offer: in the suite
+  `hl-default-v21`, 26 rounds that the quick search alone would have ended with the note ended with none.)
+  A search that goes over its budget keeps its own note; one that ends at a refusal of the function itself,
+  or without an early stop, says no more than it did.
 """
 import contextlib
 import io
@@ -40,6 +46,7 @@ import ode_audit
 import ode_tool
 import ode_unified
 import prove
+import test_fn_per_def as fpd
 
 ARCHES = ("x86_64", "arm64")
 VERIFIERS = ("odeverify", "verify2")
@@ -133,7 +140,7 @@ class ProverEffortTests(unittest.TestCase):
         prove.Prover = cls.real
         shutil.rmtree(cls.td, ignore_errors=True)
 
-    def pack(self, text, arch, tag):
+    def pack(self, text, arch, tag, entry="pick_of"):
         """(the verdict or the error, the searches that were made in their order, each once)."""
         src = os.path.join(self.td, f"{tag}.ode")
         with open(src, "w") as f:
@@ -141,7 +148,7 @@ class ProverEffortTests(unittest.TestCase):
         Spy.made = []
         try:
             res = ode_audit.pack_verified(src, None, os.path.join(self.td, f"{tag}_{arch}.o"), os.path.join(self.td, f"{tag}_{arch}.proof"),
-                                          fn_name="pick_of", target=arch, c_abi=True, verifier="both")
+                                          fn_name=entry, target=arch, c_abi=True, verifier="both")
             out = (res["verdict"], sorted(res["verifiers"]), [v["ok"] for v in res["verifiers"].values()])
         except ode_audit.PackProofError as exc:
             out = exc
@@ -288,7 +295,69 @@ fn pick_of(a: n bytes, n: number)
             audit = f.read()
         self.assertNotIn("`returns <spec_expr>` to a multi-select `inline fn`", audit)
         self.assertNotIn("`returns <spec_expr>` on a repeated `inline fn`", audit)
-        self.assertEqual(audit.count("small helper `fn`"), 2)
+        # (the note of the quick search, of the budget, and of both searches)
+        self.assertEqual(audit.count("small helper `fn`"), 3)
+
+    def test_07_after_both_searches_the_coder_is_still_told_how_to_help_the_proof(self):
+        sources = fpd.sources()
+        # the caller tests the byte again where the specification tests the helper's result: no search shows it
+        byte = sources["tests the byte"]
+        first = "prove: no proof of ode_[a-z2-7]{52} found"
+        last = r"\. The verifier's last word:\nneed below\n"
+        for arch in ARCHES:
+            with environment(ODE_PROVE_EFFORT="fast"):
+                quick, made = self.pack(byte, arch, "byte_fast", entry="weighted_sum")
+            self.assertEqual(made, ["fast"], arch)
+            self.assertRegex(str(quick), rf"\A{first} \(search budget exceeded after \d+ verifier queries, fast-fail: [^)]*\){last}", arch)
+            self.assertTrue(quick.extra_note.startswith("NOTE: fast-fail prover stopped early (search budget exceeded after "), arch)
+            self.assertIn("reply `TRY_HARDER`", quick.extra_note, arch)
+            # the same refusal where nothing is said: both searches, and what the quick one's note says of helping the proof
+            with environment():
+                out, made = self.pack(byte, arch, "byte_auto", entry="weighted_sum")
+            self.assertEqual(made, ["fast", "deep"], arch)
+            self.assertRegex(str(out), rf"\A{first} \(the quick search stopped early, and the long search found no proof either\){last}", arch)
+            self.assertEqual((out.fn_sym, str(out.reason).split("\n")[0]), (quick.fn_sym, "need below"), arch)
+            self.assertEqual(out.extra_note.split("\n"), [
+                "NOTE: the prover's quick search stopped early, and its long search found no proof either.",
+                "What did you mean here, and how should I prove this step?",
+                "  If the code or loop invariant needs help: add the missing bound/equation to `maintains`, insert a `join maintains ...` "
+                "merge point, or move repeated checks into a small helper `fn` whose contract `returns` the specification's `def`."], arch)
+            help_the_proof = [line[len("  1. "):] for line in quick.extra_note.split("\n") if line.startswith("  1. ")]
+            self.assertEqual(help_the_proof, [out.extra_note.split("\n")[2].strip()], arch)
+            for word in ("TRY_HARDER", "--effort deep", "--try-harder", "fast-fail"):
+                self.assertNotIn(word, out.extra_note, arch)
+            # the long search alone: as it was
+            with environment(ODE_PROVE_EFFORT="deep"):
+                out, made = self.pack(byte, arch, "byte_deep", entry="weighted_sum")
+            self.assertEqual(made, ["deep"], arch)
+            self.assertRegex(str(out), rf"\A{first}{last}", arch)
+            self.assertEqual(out.extra_note, "", arch)
+            # a long search that goes over its budget keeps its own note
+            with environment():
+                out, made = self.pack(sources["adds the byte"], arch, "adds_auto", entry="weighted_sum")
+            self.assertEqual(made, ["fast", "deep"], arch)
+            self.assertNotIn(prove.BOTH_SEARCHES, str(out), arch)
+            self.assertTrue(out.extra_note.startswith("NOTE: prover (search budget exceeded after "), arch)
+            # no early stop of the quick search, or a refusal of the function itself: no more is said than was
+            for text, tag, searches in ((LACKING, "lacking_note", ["fast", "deep"]), (REFUSED, "refused_note", ["fast"])):
+                with environment():
+                    out, made = self.pack(text, arch, tag)
+                self.assertEqual((made, out.extra_note), (searches, ""), f"{tag} {arch}")
+                self.assertNotIn(prove.BOTH_SEARCHES, str(out), f"{tag} {arch}")
+        # the words are put in after `found`; not where the long search says something of its own there (its
+        # budget), and not where it ended at a refusal of the function itself
+        plain = "prove: no proof of f found. The verifier's last word:\nneed entail\ncannot show: x <= 3\n"
+        self.assertEqual(prove.after_both(plain), "prove: no proof of f found (the quick search stopped early, and the long search found no "
+                                                  "proof either). The verifier's last word:\nneed entail\ncannot show: x <= 3\n")
+        over = "prove: no proof of f found (search budget exceeded after 2930 verifier queries; set X to raise). The verifier's last word:\nneed below\n"
+        self.assertEqual(prove.after_both(over), over)
+        for arch in ARCHES:
+            with environment():
+                out, _ = self.pack(REFUSED, arch, "refused_text")
+            itself = str(out)
+            self.assertRegex(itself, r"\Aprove: no proof of ode_[a-z2-7]{52} found\. The verifier's last word:\nrefused: a read of a run of a fixed count")
+            self.assertEqual(prove.after_both(itself), itself, arch)
+            self.assertNotEqual(prove.after_both(itself.replace("\nrefused: a read of", "\nneed entail\nof")), itself, arch)
 
 
 if __name__ == "__main__":

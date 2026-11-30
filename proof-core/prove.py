@@ -1554,6 +1554,12 @@ def effort():
     return "auto"
 
 
+# What the last message says where the quick search stopped early and the long search, made after it, found no
+# proof either and ended at a question of the verifier: the coder is then told how such a question is
+# answered, as after the quick search alone (`ode_audit._raise_pack_proof_error`).
+BOTH_SEARCHES = "the quick search stopped early, and the long search found no proof either"
+
+
 def goes_on(stopped):
     """After the quick search stopped saying `stopped`: may the long search find a proof? It may where the
     verifier's last word is a `need` (a question a longer search may answer) or a refusal that only says a
@@ -1562,6 +1568,14 @@ def goes_on(stopped):
     if marker not in stopped: return False             # (not the end of a search)
     rep = parse_reply(stopped.split(marker, 1)[1])
     return rep.kind == "need" or (rep.is_refused and rep.is_spec_local)
+
+
+def after_both(stopped):
+    """The long search's last message `stopped`, saying that the quick search had stopped early before it.
+    As it is where the long search ended at a refusal of the function itself (no question is left to answer),
+    or says something of its own after `found` (the budget it went over)."""
+    if not goes_on(stopped): return stopped
+    return stopped.replace(" found. The verifier's last word:\n", f" found ({BOTH_SEARCHES}). The verifier's last word:\n")
 
 
 def prove(spec_text, targets, statement_out, out):
@@ -1578,7 +1592,7 @@ def prove(spec_text, targets, statement_out, out):
     done, numbers = [], {}
     for at, (obj, symbol) in enumerate(functions):
         later = [s for _, s in functions[at + 1:]]
-        p = None
+        p, early = None, False
         for nth, fast_fail in enumerate(efforts):
             try:
                 keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, runs = {}, {}, {}, {}, {}, {}, {}, 0
@@ -1724,8 +1738,11 @@ def prove(spec_text, targets, statement_out, out):
             except SystemExit as stop:
                 if p is not None: p.close()
                 # the quick search found no proof: the long one is made where it may find one
-                if nth + 1 == len(efforts) or not goes_on(str(stop)): raise
-                continue
+                if nth + 1 < len(efforts) and goes_on(str(stop)):
+                    early = "fast-fail:" in str(stop)
+                    continue
+                if early: raise SystemExit(after_both(str(stop))) from stop
+                raise
             break
     with open(out, "w") as f: f.write("\n".join(done) + "\n")
     # the prover's helper is not the verifier: what was found is a proof only if `odeverify` says so
