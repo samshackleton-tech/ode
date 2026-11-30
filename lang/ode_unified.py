@@ -424,6 +424,10 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
     # the functions that are not lowered, nor lowered with declarations moved to the stack: what calls one of
     # them is lowered as if it changed every register
     not_lowered = {a: set() for a in TARGETS}
+    # A refusal of a body written for both machines is kept with the body, for the machine it is of (`hl_err`).
+    # One of a body written for one machine is raised: here are those, raised when every function has been
+    # looked at, so that such a body's refusal too comes with those of the other functions.
+    raised = []
     for fn_rec in lowering_order:
         has_fn_stack = bool(re.search(r"(?m)^\s*stack\b", fn_rec["clauses_text"]))
         has_fn_decreases = bool(re.search(r"(?m)^\s*decreases\b", fn_rec["clauses_text"]))
@@ -480,13 +484,12 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                         f"it may change once `{g['name']}` does)"
                         for g in callees_of[fn_rec["name"]] if g["name"] in not_lowered[arch])
                 if res is None:
-                    said = (ode_hl.say_without_a_register(first, moved, then) + without
-                            if getattr(first, "no_register", None) is not None else str(first))
-                    if im.get("portable"):
-                        im["hl_err"] = said
-                        not_lowered[arch].update((fn_rec["name"], fn_rec["symbol"]))
-                        continue
-                    raise UnifiedErr(said) from exc
+                    im["hl_err"] = (ode_hl.say_without_a_register(first, moved, then) + without
+                                    if getattr(first, "no_register", None) is not None else str(first))
+                    not_lowered[arch].update((fn_rec["name"], fn_rec["symbol"]))
+                    if not im.get("portable"):
+                        raised.append(im)
+                    continue
 
             def account(im, res):
                 """What follows the lowering of the function (`res`): its `needs`, its `stack` and the registers
@@ -496,10 +499,10 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                         f"{src}: line {res['self_call_line']}: recursive fn `{fn_rec['name']}` calls itself without a "
                         f"`decreases <param>` clause in its contract (add `decreases <numeric_param>` or rewrite as a `while` loop)"
                     )
-                    if im.get("portable"):
-                        im["hl_err"] = err_msg
-                        return
-                    raise UnifiedErr(err_msg)
+                    im["hl_err"] = err_msg
+                    if not im.get("portable"):
+                        raised.append(im)
+                    return
                 im["hl_lines"] = list(im["lines"])
                 im["lines"] = res["lines"]
                 im["hl_meta"] = res
@@ -692,9 +695,9 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                 said = ode_hl.say_without_a_register(first, moved, then=ode_hl.HLErr(as_moved["hl_err"]))
             else:
                 said = ode_hl.say_without_a_register(first, moved)
-            if not im.get("portable"):
-                raise UnifiedErr(said + without)
             im["hl_err"] = said + without
+            if not im.get("portable"):
+                raised.append(im)
     # Every function's refusal is said at once: each refused function of the source says its own first, and
     # then those of the others, in the order written.
     for a in TARGETS:
@@ -704,6 +707,8 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
         for k, (_, im) in enumerate(refused):
             im["hl_err"] = texts[k] + "".join(
                 f"\n\nalso, in fn `{name}`:\n{texts[j]}" for j, (name, _) in enumerate(refused) if j != k)
+    if raised:
+        raise UnifiedErr(raised[0]["hl_err"])
 
 
 def _refuse_mixed_body(lines, first_line, src):

@@ -1487,8 +1487,9 @@ def pack_verified(
                             spec_defs.add(dm.group(1))
                     if csym in spec_defs:
                         raise ValueError(
-                            f"{source_path}: `{name}` calls `{pretty}`, which is a specification `def` "
-                            f"(not a callable machine `fn`) — implement it as an `inline fn` or inline arithmetic in code"
+                            f"{source_path}: `{name}` calls `{pretty}`, which is a specification `def`: the code calls "
+                            f"only `fn`s. Write a `fn` that computes it, with a contract that `returns {pretty}(...)`, "
+                            f"and call that"
                         )
                     raise ValueError(
                         f"{source_path}: `{name}` calls `{pretty}`, which is not defined in this `.ode` file"

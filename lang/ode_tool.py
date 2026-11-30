@@ -473,6 +473,78 @@ def _trace_hint(reason, info, contract, row, contracts):
             + ("it" if len(missing) == 1 else "them") + " out of jumps and indexes (`select` chooses without a jump)")
 
 
+_RECIPE_LINE = re.compile(r"(?m)^    line (\d+): `(stack\(\w+\)) (?:let|var) (\w+)`$")
+_ALSO = re.compile(r"\n\nalso, in fn `\w+`:\n")
+
+
+def with_declarations_on_the_stack(text, report):
+    """The source with `stack(MACHINE) ` written before each declaration that a report of variables without a
+    register gives as the thing to do (`ode_hl.say_without_a_register`): what the coder is told to write.
+    A declaration is the one of that name on that line, as it is for the compiler (`ode_hl._declared_on_stack`).
+    None where the report gives no set of declarations that it has checked by lowering, or one of them is
+    not on its line."""
+    if "(checked by lowering it so):" not in report:
+        return None
+    lines = text.split("\n")
+    for num, how, name in _RECIPE_LINE.findall(report):
+        k = int(num) - 1
+        if not 0 <= k < len(lines) or re.search(r"\bstack\b", lines[k]):
+            return None
+        lines[k], n = re.subn(rf"\b(?=(?:let|var)\s+{re.escape(name)}\b)", how + " ", lines[k], count=1)
+        if n != 1:
+            return None
+    return "\n".join(lines)
+
+
+def after_the_declarations(args, report):
+    """What comes after the declarations of a register report are written: the source with them in place is
+    packed in a directory of its own, and what that gives is said with the report, so that the coder does not
+    spend one turn on writing them and the next on what was behind them. Nothing is written where `ode pack`
+    was told to write, and the source stays refused: the compiler puts no variable on the stack by itself.
+    None where there is nothing to add: the report gives no checked declarations, or what the compiler stops
+    at with them written is in the report already (the refusal of another function). A fault of the tool in
+    this second packing is said in one line and does not take the report away."""
+    import ode_audit
+    with open(args.source, encoding="utf-8") as f:
+        moved = with_declarations_on_the_stack(f.read(), report)
+    if moved is None:
+        return None
+    here = os.path.dirname(os.path.abspath(args.source))
+    td = tempfile.mkdtemp(prefix="ode_ahead_")
+    try:
+        src = os.path.join(td, os.path.basename(args.source))
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(moved)
+        head = "  with these declarations written, and nothing else changed, "
+        try:
+            res = ode_audit.pack_verified(
+                src, args.spec, os.path.join(td, "ahead.o"), os.path.join(td, "ahead.proof"),
+                fn_name=args.fn, target=args.target, includes=args.include,
+                c_abi=args.c_abi, stores=list(args.store or []) + [here], verifier=args.verifier,
+            )
+        except ode_audit.PackProofError as exc:
+            by_sym = {exc.fn_sym: exc.info} if (exc.fn_sym and exc.info) else {}
+            diag, _ = format_source_diagnostic(
+                by_sym, exc.pc, exc.fn_sym, exc.reason,
+                target=exc.target, contract=exc.contract, spec_text=exc.spec_text,
+            )
+            note = getattr(exc, "extra_note", "") or ""
+            said = (diag + ("\n" + note if note else "")).replace(src, args.source)
+            return head + "the source compiles, and the proof then stops here:\n" + said
+        except (Exception, SystemExit) as exc:
+            said = str(exc).replace(src, args.source)
+            if type(exc).__name__ not in ("UnifiedErr", "Err", "ValueError"):
+                return f"  (what comes after these declarations was not worked out: {type(exc).__name__}: {said.split(chr(10))[0]})"
+            # what the compiler stops at now: said where the report does not have it
+            new = [one for one in _ALSO.split(said) if one not in report]
+            if not new:
+                return None
+            return head + "the compiler stops next at:\n" + "\n\n".join(new)
+        return head + f"the source is {res['verdict']} (" + ", ".join(sorted(res["verifiers"])) + ")"
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def _fixed_count_args(contract, name=None):
     """The arguments of the contract that are runs of a fixed count (`step: 16 bytes`), as (name, count); only
     the one called `name`, where a name is given."""
@@ -1712,6 +1784,12 @@ def main(argv=None):
             if getattr(exc, "extra_note", ""):
                 print(exc.extra_note)
             return 1
+        except Exception as exc:
+            # variables without a register, and declarations that give every one of them one: what comes after them
+            ahead = after_the_declarations(args, str(exc))
+            if ahead is None:
+                raise
+            raise type(exc)(str(exc) + "\n" + ahead) from exc
         except SystemExit as exc:
             msg = str(exc)
             marker = "The verifier's last word:\n"

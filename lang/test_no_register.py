@@ -34,6 +34,10 @@ variables of a function, 6 of them kept across a call, and 14 for vectors of fou
 - test_11: two declarations of one name, on two lines (in two branches, in two blocks): each is given by its
   line, and only the one meant is moved;
 - test_12: a body written for one machine is reported as one written for both;
+- test_14: so also where other functions are refused: the refusal of a body written for one machine comes
+  with theirs, the same refusals as with every body written for both machines (it used to come alone, and
+  the others a round later); both sets of declarations are given, and written, the source is `shown`; the
+  refused body of the other machine is still said;
 - test_13: how many registers there are for variables, found by trying, is what the refusal's note, the
   Quickstart and the specification of the high-level language say.
 """
@@ -462,6 +466,30 @@ fn top(x: u64) -> u64
 """
 
 
+def one_machine(text, fn, arch=X86):
+    """The source with the body of the function `fn` written for one machine (`for MACHINE {`)."""
+    head, sep, rest = text.partition(f"fn {fn}(")
+    now = rest.replace("\n{\n", f"\nfor {arch} {{\n", 1)
+    assert sep and now != rest, fn
+    return head + sep + now
+
+
+def refusals(report):
+    """The refusals of a report, each function's own text: the first, and those that follow `also, in fn`."""
+    return sorted(re.split(r"\n\nalso, in fn `\w+`:\n", report))
+
+
+RECURSION = """fn down(n: u64) -> u64
+    requires n <= 10
+    returns 0
+    trace depends on n
+{
+    if n == 0 { return 0 }
+    return down(n - 1)
+}
+"""
+
+
 def body(n, name="a", extra=""):
     decl = "".join(f"    var {name}{k} := x + {k}\n" for k in range(1, n + 1))
     ret = " + ".join(f"({name}{k} - {name}{k})" for k in range(1, n + 1))
@@ -866,6 +894,55 @@ class NoRegister(unittest.TestCase):
                 self.assertIn(sentence, f.read(), path)
         with open(os.path.join(ROOT, "paper/HIGH-LEVEL-ODE-SPEC.md"), encoding="utf-8") as f:
             self.assertNotIn("does the compiler spill", f.read())
+
+    def test_14_a_body_for_one_machine_comes_with_the_other_functions(self):
+        times = "scalar `*` takes a constant factor"
+        # a function without a register for a variable and one with a `*` of two values; the functions that call
+        # each other with a set of declarations each; a recursion without `decreases` and a function without a
+        # register: (the source, the functions whose bodies are written for one machine, how many refusals)
+        mixed = two(body(13), body(9, "b", extra="    let p := b1 * b2\n"))
+        calls = two(body(14), body(13, "b"), second_calls_first=True)
+        recursion = RECURSION + two(body(13), body(3, "b"))
+        for text, fns, n in ((mixed, ("top",), 2), (mixed, ("one",), 2), (mixed, ("one", "top"), 2),
+                             (calls, ("top",), 2), (calls, ("one", "top"), 2), (recursion, ("down",), 2)):
+            both = said(text, X86, "top")
+            self.assertEqual(len(refusals(both)), n, both)
+            one = text
+            for fn in fns:
+                one = one_machine(one, fn)
+            report = said(one, X86, "top")
+            self.assertEqual(refusals(report), refusals(both), fns)
+            self.assertEqual(recipes(report), recipes(both), fns)
+        # the function whose refusal is raised says its own first; of two, the one that is lowered first
+        report = said(one_machine(one_machine(mixed, "top"), "one"), X86, "top")
+        self.assertTrue(report.startswith(f"t.ode: line {at(mixed, 'var a12 ')}: `var a12: u64` has no free register in fn `one`"), report)
+        self.assertIn(f"\n\nalso, in fn `top`:\nt.ode: line {at(mixed, 'let p := b1 * b2')}: {times}", report)
+        report = said(one_machine(mixed, "top"), X86, "top")
+        self.assertTrue(report.startswith(f"t.ode: line {at(mixed, 'let p := b1 * b2')}: {times}"), report)
+        self.assertIn(f"\n\nalso, in fn `one`:\nt.ode: line {at(mixed, 'var a12 ')}: `var a12: u64` has no free register in fn `one`", report)
+        report = said(one_machine(recursion, "down"), X86, "top")
+        self.assertTrue(report.startswith("t.ode: line 7: recursive fn `down` calls itself without a `decreases <param>` clause"), report)
+        self.assertIn("\n\nalso, in fn `one`:\n", report)
+        # both sets of declarations are given, and with both written the source is lowered and `shown`
+        text = one_machine(calls, "top")
+        sets = recipes(said(text, X86, "top"))
+        self.assertEqual(sorted(sets), ["one", "top"])
+        fits = moved(text, sets["one"] + sets["top"])
+        self.assertIsNone(said(fits, X86, "top"))
+        shown(self, fits, X86, "top")
+        # one refusal: no word of another function
+        alone = one_machine(two(body(3), body(9, "b", extra="    let p := b1 * b2\n")), "top")
+        report = said(alone, X86, "top")
+        self.assertIn(times, report)
+        self.assertNotIn("also, in fn", report)
+        self.assertIsNone(said(one_machine(two(body(3), body(3, "b")), "top"), X86, "top"))
+        # a function with a body for each machine: the refusal of the other machine's body is still said
+        ending = "    return x + (b1 - b1) + (b2 - b2) + (b3 - b3)\n}\n"
+        text = one_machine(two(body(3), body(3, "b")), "top")
+        self.assertTrue(text.endswith(ending))
+        text += "for arm64 {\n    let p := x * x\n    return x\n}\n"
+        for arch in (X86, "arm64"):
+            self.assertIn(f"t.ode: line {at(text, 'let p := x * x')}: {times}", said(text, arch, "top"), arch)
 
 
 if __name__ == "__main__":
