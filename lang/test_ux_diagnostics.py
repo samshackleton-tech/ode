@@ -458,12 +458,12 @@ fn lane_demo(out: 16 bytes, a: 16 bytes, b: 16 bytes)
                 self.assertIn("b[0]", lt)
                 self.assertIn("counterexample", lt)
 
-        # Zero benchmark-task leakage across all 9 active benchmark tasks after updating docs/QUICKSTART.md
+        # Zero benchmark-task leakage across all 10 active benchmark tasks after updating docs/QUICKSTART.md
         tasks_dir = ROOT / "paper" / "EXPERIMENTS" / "tasks"
         active = (
             "blake3_compress1", "blake3_compress_4way", "chacha20_4way",
             "ct_base64_decode", "der_valid", "ebpf", "ipv4_valid",
-            "sha256_4way", "verifier_farkas_arena",
+            "sha256_4way", "verifier_arm64_decode", "verifier_farkas_arena",
         )
         tasks = [json.loads((tasks_dir / f"{nm}.json").read_text(encoding="utf-8")) for nm in active]
         run_suite.check_quickstart_leakage(tasks)

@@ -38,6 +38,7 @@ ACTIVE_BENCHMARK_TASKS = (
     "ebpf",
     "ipv4_valid",
     "sha256_4way",
+    "verifier_arm64_decode",
     "verifier_farkas_arena",
 )
 
@@ -258,6 +259,9 @@ class TestBenchmarkReferences(unittest.TestCase):
 
     def test_ref_sha256_4way(self):
         self._check_task_ref("sha256_4way")
+
+    def test_ref_verifier_arm64_decode(self):
+        self._check_task_ref("verifier_arm64_decode")
 
     def test_ref_verifier_farkas_arena(self):
         self._check_task_ref("verifier_farkas_arena")

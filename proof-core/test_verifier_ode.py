@@ -2389,6 +2389,14 @@ fn eq_branch_post(a: number, b: number) -> u64
                 ),
             ]
 
+            # The decoder written in Ode (the task `verifier_arm64_decode`), packed for this machine and run on it.
+            import test_arm64_decode_task as t8
+            decoder = None
+            if t8.HOST and t8.CC:
+                dec_obj, dec_res = t8.pack(t8.HOST, d)
+                self.assertEqual(dec_res["verdict"], "shown")
+                decoder = t8.Native(dec_obj, d, tag="s8")
+
             cases = []  # (label, prog_bytes, states_bytes, certs_bytes, expect_ok)
             decoded_bundles = {}
             for name, n_args, src_txt, pre_f, want_r in real_programs:
@@ -2397,6 +2405,19 @@ fn eq_branch_post(a: number, b: number) -> u64
                     pb, sb, cb = build_stage8_bundle(insns, n_args, pre_f, want_r)
                     cases.append((f"real_{name}_{tgt}", pb, sb, cb, 1))
                     decoded_bundles[(name, tgt)] = (pb, sb, cb)
+                    if tgt == "arm64" and decoder is not None:
+                        # The same AArch64 code, read by the decoder in Ode: two records for each instruction (128 for
+                        # the block of 64), which say what the decoder in Python says, and which Stage 8 takes as well.
+                        with open(os.path.join(d, f"tgt_{name}_arm64.o"), "rb") as f:
+                            text = bytes(ode_audit.parse_elf64(f.read())["by_name"][".text"][0]["body"])
+                        words = list(struct.unpack(f"<{len(text) // 4}I", text))
+                        recs = decoder.records(words)
+                        self.assertEqual(len(recs), 128)
+                        self.assertEqual(t8.plain(recs, len(words)), [tuple(x) for x in insns])
+                        pb2, sb2, cb2 = build_stage8_bundle(recs, n_args, pre_f, want_r)
+                        self.assertEqual(struct.unpack_from("<I", pb2, 0)[0], 128)
+                        cases.append((f"real_{name}_arm64_by_the_decoder_in_ode", pb2, sb2, cb2, 1))
+            self.assertEqual(len(cases), 12 if decoder is not None else 8)
 
             # ---- 12 Adversarial Soundness Attacks (ALL 12 MUST return 0!) ----
             # Base bundles for targeted surgical attacks
@@ -2491,7 +2512,9 @@ fn eq_branch_post(a: number, b: number) -> u64
             struct.pack_into("<II", sb_a12, add_si * 64 + 32, c1_v, c0_v)
             cases.append(("atk12_wrong_cert_goal", pb_add, bytes(sb_a12), cb_add, 0))
 
-            # Write all 20 binary test bundles (8 real decoded ELF programs + 12 adversarial attacks) to disk
+            # Write all binary test bundles (the real decoded ELF programs + 12 adversarial attacks) to disk
+            n_real, n_attacks = sum(1 for c in cases if c[4] == 1), sum(1 for c in cases if c[4] == 0)
+            self.assertEqual(n_attacks, 12)
             manifest = []
             for idx, (label, pb, sb, cb, exp) in enumerate(cases):
                 pp = os.path.join(d, f"c{idx}_p.bin")
@@ -2521,7 +2544,7 @@ fn eq_branch_post(a: number, b: number) -> u64
                     lines.append("    }")
                 lines.append("    clock_gettime(CLOCK_MONOTONIC, &t1);")
                 lines.append("    double ms = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;")
-                lines.append('    fprintf(stderr, "stage8_native: 8/8 real ELF progs + 12/12 attacks OK in %.3f ms\\n", ms);')
+                lines.append(f'    fprintf(stderr, "stage8_native: {n_real}/{n_real} real ELF progs + {n_attacks}/{n_attacks} attacks OK in %.3f ms\\n", ms);')
                 return "\n".join(lines)
 
             read_helper = """

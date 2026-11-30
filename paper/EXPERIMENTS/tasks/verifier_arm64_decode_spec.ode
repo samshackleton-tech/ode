@@ -1,0 +1,135 @@
+// AArch64 machine code to records for the Stage-8 verifier (`proof-core/examples/verifier/verifier_stage8.ode`).
+//
+// `text` holds 64 instruction words (4 bytes each, the lowest byte first). Each word becomes TWO records
+// of 16 bytes, `op, dst, src, imm`: four 32-bit numbers, the lowest byte first. So instruction `i` begins
+// at record `2 * i` (byte `32 * i` of the output), and a branch to instruction `t` goes to record `2 * t`.
+//
+//   first record    `MOV_RR dst, src` (op 2). For an `add` or `sub` with three operands it moves the first
+//                   source into the destination; for every other form it is `MOV_RR 0, 0`, which changes
+//                   nothing.
+//   second record   the operation.
+//
+// The eleven forms, one for each Stage-8 opcode. x0..x3 are registers 0..3, and x8..x11 are 4..7.
+//
+//   word                                 second record             first record
+//   movz xd, #imm16                       1 MOV_RI d, imm16        MOV_RR 0, 0
+//   mov  xd, xm                           2 MOV_RR d, m            MOV_RR 0, 0
+//   add  xd, xn, xm                       3 ADD_RR d, m            MOV_RR d, n
+//   add  xd, xn, #imm12                   4 ADD_RI d, imm12        MOV_RR d, n
+//   sub  xd, xn, xm                       5 SUB_RR d, m            MOV_RR d, n
+//   sub  xd, xn, #imm12                   6 SUB_RI d, imm12        MOV_RR d, n
+//   cmp  xn, xm                           8 CMP_RR n, m            MOV_RR 0, 0
+//   cmp  xn, #imm12                       9 CMP_RI n, imm12        MOV_RR 0, 0
+//   b.lo / b.hs / b.ls / b.hi / b.eq     10 JCC c, 2 * t           MOV_RR 0, 0      c: lo 0, hs 1, ls 2, hi 3, eq 4
+//   b                                    11 JMP 2 * t              MOV_RR 0, 0
+//   ret                                  12 RET                    MOV_RR 0, 0
+//
+// A word is NOT taken, and gives two records of zeros, if it is none of these forms; if it names a register
+// other than x0..x3 and x8..x11; if it is an `add` or `sub` of two registers whose destination is its second
+// source and not its first (the first record would overwrite that source); if its condition is none of the
+// five; or if it branches to outside the 64 instructions. `all_ok(text)` is 1 if every word is taken, else 0.
+
+def u32_le(b, off) { b[off] + 256 * b[off + 1] + 65536 * b[off + 2] + 16777216 * b[off + 3] }
+
+// A register field (0..31): the Stage-8 register, or 8 for a register that is none of the eight.
+def reg(r) { if r <= 3 then r else if r < 8 then 8 else if r <= 11 then r - 4 else 8 }
+
+// A condition field (0..15): the Stage-8 condition, or 5 for a condition that is none of the five.
+def cond(c) { if c == 3 then 0 else if c == 2 then 1 else if c == 9 then 2 else if c == 8 then 3 else if c == 0 then 4 else 5 }
+
+// The form of a word: its Stage-8 opcode, or 0.
+def form(w) {
+    if w == 3596551104 then 12                                                    // ret
+    else if w / 67108864 == 5 then 11                                             // b
+    else if w / 16777216 == 84 && (w / 16) % 2 == 0 then 10                       // b.cond
+    else if w / 2097152 == 1684 then 1                                            // movz xd, #imm16
+    else if w / 2097152 == 1360 && (w / 32) % 2048 == 31 then 2                   // mov xd, xm
+    else if w / 2097152 == 1112 && (w / 1024) % 64 == 0 then 3                    // add xd, xn, xm
+    else if w / 4194304 == 580 then 4                                             // add xd, xn, #imm12
+    else if w / 2097152 == 1624 && (w / 1024) % 64 == 0 then 5                    // sub xd, xn, xm
+    else if w / 4194304 == 836 then 6                                             // sub xd, xn, #imm12
+    else if w / 2097152 == 1880 && (w / 1024) % 64 == 0 && w % 32 == 31 then 8    // cmp xn, xm
+    else if w / 4194304 == 964 && w % 32 == 31 then 9                             // cmp xn, #imm12
+    else 0
+}
+
+// Where a branch at instruction `i` goes: the instruction's number, or 64 if that is outside the block.
+// `off` is the branch's field, a count of instructions; from `half` on it counts backwards from `2 * half`.
+def target(i, off, half) {
+    if off < half then (if i + off <= 63 then i + off else 64)
+    else if 2 * half <= i + off then i + off - 2 * half
+    else 64
+}
+def jcc_target(w, i) { target(i, (w / 32) % 524288, 262144) }
+def jmp_target(w, i) { target(i, w % 67108864, 33554432) }
+
+// Is the word `w`, at instruction `i`, taken?
+def ok(w, i) {
+    if form(w) == 12 then 1
+    else if form(w) == 11 then (if jmp_target(w, i) < 64 then 1 else 0)
+    else if form(w) == 10 then (if cond(w % 16) < 5 && jcc_target(w, i) < 64 then 1 else 0)
+    else if form(w) == 1 then (if reg(w % 32) < 8 then 1 else 0)
+    else if form(w) == 2 then (if reg(w % 32) < 8 && reg((w / 65536) % 32) < 8 then 1 else 0)
+    else if form(w) == 3 || form(w) == 5 then
+        (if reg(w % 32) < 8 && reg((w / 32) % 32) < 8 && reg((w / 65536) % 32) < 8
+            && (w % 32 != (w / 65536) % 32 || w % 32 == (w / 32) % 32) then 1 else 0)
+    else if form(w) == 4 || form(w) == 6 then (if reg(w % 32) < 8 && reg((w / 32) % 32) < 8 then 1 else 0)
+    else if form(w) == 8 then (if reg((w / 32) % 32) < 8 && reg((w / 65536) % 32) < 8 then 1 else 0)
+    else if form(w) == 9 then (if reg((w / 32) % 32) < 8 then 1 else 0)
+    else 0
+}
+
+// The first record of the word `w` at instruction `i`: `a_op, a_dst, a_src, 0`.
+def a_op(w, i) { if ok(w, i) == 0 then 0 else 2 }
+def a_dst(w, i) { if ok(w, i) == 0 then 0 else if 3 <= form(w) && form(w) <= 6 then reg(w % 32) else 0 }
+def a_src(w, i) { if ok(w, i) == 0 then 0 else if 3 <= form(w) && form(w) <= 6 then reg((w / 32) % 32) else 0 }
+
+// The second record: `b_op, b_dst, b_src, b_imm`.
+def b_op(w, i) { if ok(w, i) == 0 then 0 else form(w) }
+def b_dst(w, i) {
+    if ok(w, i) == 0 then 0
+    else if form(w) <= 6 then reg(w % 32)
+    else if form(w) <= 9 then reg((w / 32) % 32)
+    else if form(w) == 10 then cond(w % 16)
+    else 0
+}
+def b_src(w, i) {
+    if ok(w, i) == 0 then 0
+    else if form(w) == 2 || form(w) == 3 || form(w) == 5 || form(w) == 8 then reg((w / 65536) % 32)
+    else 0
+}
+def b_imm(w, i) {
+    if ok(w, i) == 0 then 0
+    else if form(w) == 1 then (w / 32) % 65536
+    else if form(w) == 4 || form(w) == 6 || form(w) == 9 then (w / 1024) % 4096
+    else if form(w) == 10 then 2 * jcc_target(w, i)
+    else if form(w) == 11 then 2 * jmp_target(w, i)
+    else 0
+}
+
+// The 2048 bytes: for instruction `j / 32`, the first record at bytes 0..15 and the second at 16..31.
+// (No number in a record is above 65535, so only the two lowest bytes of `imm` and the lowest of the others
+// can be other than 0.)
+def decode(text) {
+    [
+        if j % 32 == 0 then a_op(u32_le(text, 4 * (j / 32)), j / 32) % 256
+        else if j % 32 == 4 then a_dst(u32_le(text, 4 * (j / 32)), j / 32) % 256
+        else if j % 32 == 8 then a_src(u32_le(text, 4 * (j / 32)), j / 32) % 256
+        else if j % 32 == 16 then b_op(u32_le(text, 4 * (j / 32)), j / 32) % 256
+        else if j % 32 == 20 then b_dst(u32_le(text, 4 * (j / 32)), j / 32) % 256
+        else if j % 32 == 24 then b_src(u32_le(text, 4 * (j / 32)), j / 32) % 256
+        else if j % 32 == 28 then b_imm(u32_le(text, 4 * (j / 32)), j / 32) % 256
+        else if j % 32 == 29 then b_imm(u32_le(text, 4 * (j / 32)), j / 32) / 256
+        else 0
+        for j in 0..2048
+    ]
+}
+
+def ok_from(text, i, all) {
+    if i >= 64 then all
+    else ok_from(text, i + 1, if ok(u32_le(text, 4 * i), i) == 0 then 0 else all)
+}
+
+def all_ok(text) {
+    ok_from(text, 0, 1)
+}

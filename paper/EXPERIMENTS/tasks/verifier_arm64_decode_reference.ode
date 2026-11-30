@@ -1,0 +1,301 @@
+use spec = "mh6i2oogtqfcrixj465xkbcndwcb5ucwernsjhwlgfruabtxii4q"  // verifier_arm64_decode_spec.ode
+
+fn reg_of(r: u64) -> u64
+    requires r <= 31
+    returns spec.reg(r) below 9
+    trace depends on r
+{
+    if r <= 3 { return r }
+    if r < 8 { return 8 }
+    if r <= 11 { return r - 4 }
+    return 8
+}
+
+fn cond_of(c: u64) -> u64
+    requires c <= 15
+    returns spec.cond(c) below 6
+    trace depends on c
+{
+    if c == 3 { return 0 }
+    if c == 2 { return 1 }
+    if c == 9 { return 2 }
+    if c == 8 { return 3 }
+    if c == 0 { return 4 }
+    return 5
+}
+
+fn form_of(w: u64) -> u64
+    requires w <= 4294967295
+    returns spec.form(w) below 13
+    trace depends on w
+{
+    if w == 3596551104 { return 12 }
+    if (w >> 26) == 5 { return 11 }
+    if (w >> 24) == 84 {
+        if ((w >> 4) & 1) == 0 { return 10 }
+        return 0
+    }
+    let top11: u64 := w >> 21
+    let top10: u64 := w >> 22
+    let imm6: u64 := (w >> 10) & 63
+    if top11 == 1684 { return 1 }
+    if top11 == 1360 {
+        if ((w >> 5) & 2047) == 31 { return 2 }
+        return 0
+    }
+    if top11 == 1112 {
+        if imm6 == 0 { return 3 }
+        return 0
+    }
+    if top10 == 580 { return 4 }
+    if top11 == 1624 {
+        if imm6 == 0 { return 5 }
+        return 0
+    }
+    if top10 == 836 { return 6 }
+    if top11 == 1880 {
+        if imm6 == 0 {
+            if (w & 31) == 31 { return 8 }
+        }
+        return 0
+    }
+    if top10 == 964 {
+        if (w & 31) == 31 { return 9 }
+        return 0
+    }
+    return 0
+}
+
+fn target_of(i: u64, off: u64, half: u64) -> u64
+    requires i <= 63
+    requires half <= 33554432
+    requires off < 2 * half
+    returns spec.target(i, off, half) below 65
+    trace depends on i, off, half
+{
+    if off < half {
+        if i + off <= 63 { return i + off }
+        return 64
+    }
+    if 2 * half <= i + off { return i + off - 2 * half }
+    return 64
+}
+
+fn jcc_target_of(w: u64, i: u64) -> u64
+    requires w <= 4294967295
+    requires i <= 63
+    returns spec.jcc_target(w, i) below 65
+    trace depends on w, i
+{
+    return target_of(i, (w >> 5) & 524287, 262144)
+}
+
+fn jmp_target_of(w: u64, i: u64) -> u64
+    requires w <= 4294967295
+    requires i <= 63
+    returns spec.jmp_target(w, i) below 65
+    trace depends on w, i
+{
+    return target_of(i, w & 67108863, 33554432)
+}
+
+fn ok_of(w: u64, i: u64) -> u64
+    requires w <= 4294967295
+    requires i <= 63
+    returns spec.ok(w, i) below 2
+    trace depends on w, i
+{
+    let f: u64 := form_of(w)
+    let d: u64 := w & 31
+    let n: u64 := (w >> 5) & 31
+    let m: u64 := (w >> 16) & 31
+    if f == 12 { return 1 }
+    if f == 11 {
+        if jmp_target_of(w, i) < 64 { return 1 }
+        return 0
+    }
+    if f == 10 {
+        if cond_of(w & 15) < 5 {
+            if jcc_target_of(w, i) < 64 { return 1 }
+        }
+        return 0
+    }
+    if f == 1 {
+        if reg_of(d) < 8 { return 1 }
+        return 0
+    }
+    if f == 2 {
+        if reg_of(d) < 8 {
+            if reg_of(m) < 8 { return 1 }
+        }
+        return 0
+    }
+    if f == 3 || f == 5 {
+        if reg_of(d) < 8 {
+            if reg_of(n) < 8 {
+                if reg_of(m) < 8 {
+                    if d != m { return 1 }
+                    if d == n { return 1 }
+                }
+            }
+        }
+        return 0
+    }
+    if f == 4 || f == 6 {
+        if reg_of(d) < 8 {
+            if reg_of(n) < 8 { return 1 }
+        }
+        return 0
+    }
+    if f == 8 {
+        if reg_of(n) < 8 {
+            if reg_of(m) < 8 { return 1 }
+        }
+        return 0
+    }
+    if f == 9 {
+        if reg_of(n) < 8 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn a_op_of(w: u64, i: u64) -> u64
+    requires w <= 4294967295
+    requires i <= 63
+    returns spec.a_op(w, i) below 3
+    trace depends on w, i
+{
+    if ok_of(w, i) == 0 { return 0 }
+    return 2
+}
+
+fn a_dst_of(w: u64, i: u64) -> u64
+    requires w <= 4294967295
+    requires i <= 63
+    returns spec.a_dst(w, i) below 9
+    trace depends on w, i
+{
+    if ok_of(w, i) == 0 { return 0 }
+    let f: u64 := form_of(w)
+    if 3 <= f && f <= 6 { return reg_of(w & 31) }
+    return 0
+}
+
+fn a_src_of(w: u64, i: u64) -> u64
+    requires w <= 4294967295
+    requires i <= 63
+    returns spec.a_src(w, i) below 9
+    trace depends on w, i
+{
+    if ok_of(w, i) == 0 { return 0 }
+    let f: u64 := form_of(w)
+    if 3 <= f && f <= 6 { return reg_of((w >> 5) & 31) }
+    return 0
+}
+
+fn b_op_of(w: u64, i: u64) -> u64
+    requires w <= 4294967295
+    requires i <= 63
+    returns spec.b_op(w, i) below 13
+    trace depends on w, i
+{
+    if ok_of(w, i) == 0 { return 0 }
+    return form_of(w)
+}
+
+fn b_dst_of(w: u64, i: u64) -> u64
+    requires w <= 4294967295
+    requires i <= 63
+    returns spec.b_dst(w, i) below 9
+    trace depends on w, i
+{
+    if ok_of(w, i) == 0 { return 0 }
+    let f: u64 := form_of(w)
+    if f <= 6 { return reg_of(w & 31) }
+    if f <= 9 { return reg_of((w >> 5) & 31) }
+    if f == 10 { return cond_of(w & 15) }
+    return 0
+}
+
+fn b_src_of(w: u64, i: u64) -> u64
+    requires w <= 4294967295
+    requires i <= 63
+    returns spec.b_src(w, i) below 9
+    trace depends on w, i
+{
+    if ok_of(w, i) == 0 { return 0 }
+    let f: u64 := form_of(w)
+    if f == 2 || f == 3 || f == 5 || f == 8 { return reg_of((w >> 16) & 31) }
+    return 0
+}
+
+fn b_imm_of(w: u64, i: u64) -> u64
+    requires w <= 4294967295
+    requires i <= 63
+    returns spec.b_imm(w, i) below 65536
+    trace depends on w, i
+{
+    if ok_of(w, i) == 0 { return 0 }
+    let f: u64 := form_of(w)
+    if f == 1 { return (w >> 5) & 65535 }
+    if f == 4 || f == 6 || f == 9 { return (w >> 10) & 4095 }
+    if f == 10 { return 2 * jcc_target_of(w, i) }
+    if f == 11 { return 2 * jmp_target_of(w, i) }
+    return 0
+}
+
+fn verifier_arm64_decode(out: 2048 bytes, text: n bytes, n: number)
+    requires disjoint(out, text, 1)
+    requires n >= 256
+    requires n <= 256
+    ensures out = spec.decode(text)
+    returns spec.all_ok(text)
+    trace depends on text, n
+    stack 256
+{
+    var all: u64 := 1
+    for i in 0..64
+        maintains 0 <= all, all <= 1
+        maintains spec.all_ok(text) == spec.ok_from(text, i, all)
+        writes out[.. 32 * i] = spec.decode(text)
+    {
+        let w: u64 := text.u32(4 * i)
+        let at: u64 := 32 * i
+        if ok_of(w, i) == 0 { all := 0 }
+        out[at] := a_op_of(w, i)
+        out[at + 1] := 0
+        out[at + 2] := 0
+        out[at + 3] := 0
+        out[at + 4] := a_dst_of(w, i)
+        out[at + 5] := 0
+        out[at + 6] := 0
+        out[at + 7] := 0
+        out[at + 8] := a_src_of(w, i)
+        out[at + 9] := 0
+        out[at + 10] := 0
+        out[at + 11] := 0
+        out[at + 12] := 0
+        out[at + 13] := 0
+        out[at + 14] := 0
+        out[at + 15] := 0
+        out[at + 16] := b_op_of(w, i)
+        out[at + 17] := 0
+        out[at + 18] := 0
+        out[at + 19] := 0
+        out[at + 20] := b_dst_of(w, i)
+        out[at + 21] := 0
+        out[at + 22] := 0
+        out[at + 23] := 0
+        out[at + 24] := b_src_of(w, i)
+        out[at + 25] := 0
+        out[at + 26] := 0
+        out[at + 27] := 0
+        let m: u64 := b_imm_of(w, i)
+        out[at + 28] := m & 255
+        out[at + 29] := m >> 8
+        out[at + 30] := 0
+        out[at + 31] := 0
+    }
+    return all
+}
