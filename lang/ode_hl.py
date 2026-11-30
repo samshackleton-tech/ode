@@ -1854,7 +1854,7 @@ class HLLower:
                 add_fact(self._subst_spec_vars(part, line=line, used_slots=used_slots))
                 user_parts.append(part)
 
-        # 6. User `writes` clauses (what follows `=` is the use of a definition: `hl_ast.written_list`)
+        # 6. User `writes` clauses (what follows `=` is the use of a definition, and nothing else: `HLParser.parse_loop_clauses`)
         for buf_nm, mode, idx_s, rhs_s in writes:
             idx_r = self._subst_spec_vars(idx_s, line=line, used_slots=used_slots)
             rhs_r = self._subst_spec_vars(rhs_s, line=line, used_slots=used_slots).strip()

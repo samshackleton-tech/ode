@@ -500,7 +500,8 @@ class HLParser:
         decreases = None
         stop = {"maintains", "writes", "decreases"}
         while self.cur().val in stop:
-            kw = self.take().val
+            head = self.take()
+            kw = head.val
             if kw == "maintains":
                 while True:
                     expr = self._raw_spec_until(stop | {"COMMA"})
@@ -515,16 +516,23 @@ class HLParser:
                 if self.maybe(".."):
                     idx_s = self._raw_spec_until({"BRANCH_END", "]"})
                     self.take("]")
-                    self.take("=")
-                    rhs_s = written_list(self._raw_spec_until(stop))
-                    writes.append((buf_nm, "prefix", idx_s, rhs_s))
+                    mode, where = "prefix", f".. {idx_s}"
                 else:
                     idx_s = self._raw_spec_until({".."})
                     self.take("..")
                     self.take("]")
-                    self.take("=")
-                    rhs_s = written_list(self._raw_spec_until(stop))
-                    writes.append((buf_nm, "suffix", idx_s, rhs_s))
+                    mode, where = "suffix", f"{idx_s} .."
+                self.take("=")
+                # There is one way to write what follows `=`: the use of a definition, which names the whole list.
+                use, after = written_list(self._raw_spec_until(stop))
+                whole = f"{self.src}: line {head.line}: after `=` a `writes` clause names the whole list by the use of a definition"
+                if use is None:
+                    raise HLErr(f"{whole}, as the contract's `ensures {buf_nm} = f(args)` does: "
+                                f"write `writes {buf_nm}[{where}] = f(args)`")
+                if after:
+                    raise HLErr(f"{whole}, and nothing after it (where the bytes are is said once, before `=`): "
+                                f"write `writes {buf_nm}[{where}] = {use}`")
+                writes.append((buf_nm, mode, idx_s, use))
         return maintains, writes, decreases
 
     def parse_stmt(self):
@@ -905,28 +913,26 @@ class HLParser:
         raise HLErr(f"{self.src}: line {t.line}: unexpected token {t.val or t.kind!r} in expression")
 
 
-def written_list(text):
-    """What follows `=` in a `writes` clause, as the place says it: the use of a definition, `f(args)`.
+_LIST_USE = re.compile(r"[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)?\s*\(")       # `name(` or `alias.name(`
 
-    A slice of that list (`f(args)[.. j]`, `f(args)[j ..]`) or its place `i` (`f(args)[i]`) written after it
-    says nothing more, and is dropped here, where the clause is read: before a name in it is replaced by a
-    register, by the number an `unroll` puts for it, or by the name an inline function's variable gets."""
+
+def written_list(text):
+    """What follows `=` in a `writes` clause, taken apart: (the use of a definition that names the list,
+    `f(args)`; what is written after its closing parenthesis). Where the text does not begin with such a use
+    (a list written out in place, a use in parentheses), the first is None and the second is empty."""
     s = text.strip()
-    if not s.endswith("]"):
-        return s
+    m = _LIST_USE.match(s)
+    if not m:
+        return None, ""
     depth = 0
-    for k in range(len(s) - 1, -1, -1):
-        if s[k] == "]":
+    for k in range(m.end() - 1, len(s)):
+        if s[k] == "(":
             depth += 1
-        elif s[k] == "[":
+        elif s[k] == ")":
             depth -= 1
             if depth == 0:
-                inside = s[k + 1:-1].strip()
-                before = s[:k].rstrip()
-                if before and (inside == "i" or inside.startswith("..") or inside.endswith("..")):
-                    return before
-                return s
-    return s
+                return s[:k + 1], s[k + 1:].strip()
+    return None, ""
 
 
 def _join_spec_tokens(parts):

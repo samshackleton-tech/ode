@@ -56,9 +56,10 @@ lvalue    := ident | ident "[" expr "]"
            | ident "." ("u32" | "u64" | "u32x4" | "u32x16") "(" expr ")"
 
 loop_clause := "maintains" spec_expr
-             | "writes" ident "[" ".." spec_expr "]" "=" spec_expr
-             | "writes" ident "[" spec_expr ".." "]" "=" spec_expr
+             | "writes" ident "[" ".." spec_expr "]" "=" list_use    -- bytes before a place
+             | "writes" ident "[" spec_expr ".." "]" "=" list_use    -- bytes from a place on
              | "decreases" spec_expr
+list_use  := ident ["." ident] "(" [spec_expr ("," spec_expr)*] ")"  -- the whole list, as `ensures` names it
 
 expr      := int | ident
            | ident "[" expr "]"                             -- 1-byte load (`u8`)

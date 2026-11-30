@@ -21,8 +21,8 @@ hunts on multi-core hosts.
 
 The functions of an even seed are written each before those that call it, those of an odd seed each
 after (the entry first); and for every seed what the compiler gives out for each function is the same
-in both orders. A `writes` clause is written in one of `WRITES_FORMS` by the seed, and all of them
-lower to the same thing. Each helper function in turn is given the name of a built-in operation the
+in both orders. A `writes` clause with anything after the list it names (the seed's turn of `AFTER_THE_LIST`)
+is refused where it is read, and the line the refusal gives is the clause of the program. Each helper function in turn is given the name of a built-in operation the
 program does not use, and what the compiler gives out is the same but for the name. An instruction
 put among the statements of one function is refused as an instruction, with its line; a cast put after
 the value of a `let`, and a `return` with its word taken off, are refused as what they are.
@@ -63,7 +63,8 @@ PATTERNS = (
 )
 N_SEEDS = int(os.environ.get("ODE_GRAMMAR_FUZZ_SEEDS", str(len(PATTERNS))))
 # What may follow the use of a definition in `writes out[.. i] = f(src)`: its place `i`, nothing, a slice.
-WRITES_FORMS = ("[i]", "", "[.. i]")
+# What a `writes` clause may NOT have after the list it names (a slice of the list, a place of it).
+AFTER_THE_LIST = ("[i]", "[.. i]", "[i ..]", "[.. 999]", "[0]")
 # Seeds run whatever `N_SEEDS` is, for what no seed below `len(PATTERNS)` reaches: 13 has a function whose
 # `stack` is a formula of an argument, and a caller of it that says no `stack`.
 ALWAYS_SEEDS = (13,)
@@ -195,15 +196,14 @@ def _eval_ode_spec(src_text, fn_name, args_dict):
 # Compositional Multi-Feature Program Generator
 # ---------------------------------------------------------------------------
 
-def gen_compositional_program(seed, callers_first=None, writes_form=None):
+def gen_compositional_program(seed, callers_first=None, writes_form=""):
     """Generate a random multi-function Ode program + independent Python ground-truth function.
 
     Returns `(ode_source, entry_fn, py_oracle, sample_inputs)`. The functions are written each after
     those that call it if `callers_first` (by default: if the seed is odd), else each before them. A
-    `writes` clause ends in `writes_form` (by default: the seed's turn of `WRITES_FORMS`).
+    `writes` clause has `writes_form` after the list it names (nothing, as the language has it; Oracle 6 puts
+    there what is refused).
     """
-    if writes_form is None:
-        writes_form = WRITES_FORMS[(seed // len(PATTERNS)) % len(WRITES_FORMS)]
     rng = random.Random(202600 + seed)
     defs = []
     helpers = []
@@ -1119,7 +1119,7 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
         on BOTH `x86_64` and `arm64`."""
         self.assertIn("stack 64 + 64 * rem", gen_compositional_program(13)[0])
         self.assertIn("fn h2r_13(", gen_compositional_program(13)[0])
-        renames = regular_called = values_alone = 0
+        renames = regular_called = values_alone = writes_refused = 0
         for seed in list(range(N_SEEDS)) + [s for s in ALWAYS_SEEDS if s >= N_SEEDS]:
             src, entry_fn, py_oracle, samples = gen_compositional_program(seed)
             # Oracle 2: Differential ground-truth spec check
@@ -1132,12 +1132,21 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
             callers_first = _lowered(gen_compositional_program(seed, callers_first=True)[0], entry_fn)
             self.assertGreaterEqual(len(callees_first), 2, f"seed={seed}")       # an implementation for each target
             self.assertEqual(callers_first, callees_first, f"seed={seed}: the order of the functions shows in the code\n{src}")
-            # Oracle 6: the forms of a `writes` clause lower to the same thing
+            # Oracle 6: a `writes` clause with anything after the list it names is refused where it is read, and
+            # the line the refusal gives is the clause this program has
             if PATTERNS[seed % len(PATTERNS)] == "ct_select_writes_out":
-                forms = [gen_compositional_program(seed, writes_form=w)[0] for w in WRITES_FORMS]
-                self.assertEqual(len(set(forms)), len(WRITES_FORMS), f"seed={seed}")
-                for other in forms[1:]:
-                    self.assertEqual(_lowered(other, entry_fn), _lowered(forms[0], entry_fn), f"seed={seed}\n{other}")
+                more = AFTER_THE_LIST[(seed // len(PATTERNS)) % len(AFTER_THE_LIST)]
+                other = gen_compositional_program(seed, writes_form=more)[0]
+                clause = [(k, l.strip()) for k, l in enumerate(src.split("\n"), 1) if l.strip().startswith("writes ")]
+                self.assertEqual(len(clause), 1, f"seed={seed}")
+                self.assertEqual(other.split("\n")[clause[0][0] - 1].strip(), clause[0][1] + more, f"seed={seed}")
+                refused = {key: err for key, (_, _, _, err) in _lowered(other, entry_fn).items() if err}
+                self.assertEqual({arch for _, arch in refused}, {"x86_64", "arm64"}, f"seed={seed}\n{other}")
+                self.assertEqual(set(refused.values()), {
+                    f"<gf_order>: line {clause[0][0]}: after `=` a `writes` clause names the whole list by the use of a "
+                    f"definition, and nothing after it (where the bytes are is said once, before `=`): write `{clause[0][1]}`"},
+                    f"seed={seed}\n{other}")
+                writes_refused += 1
             # Oracle 7: the name of a function does not show in what the compiler gives out
             kinds = {n: k for k, n in re.findall(r"(?m)^(inline fn|fn) (\w+)", src)}
             helpers = [n for n in kinds if n != entry_fn]
@@ -1178,6 +1187,7 @@ class TestGrammarAndFaultFuzzer(unittest.TestCase):
                 _dual_verify(src, entry_fn, arch, f"s{seed}")
         self.assertGreaterEqual(renames, N_SEEDS)
         self.assertGreaterEqual(values_alone, 1)
+        self.assertGreaterEqual(writes_refused, 1)             # Oracle 6 ran
         self.assertGreaterEqual(regular_called, 1)             # the kind that was called with no frame
 
     def test_02_fault_injection_diagnostic_accuracy_oracle(self):

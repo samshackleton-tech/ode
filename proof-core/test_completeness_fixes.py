@@ -183,7 +183,7 @@ fn unpack4to3(out: 12 bytes, src: n bytes, n: number)
     trace depends on n
 {
     for g in 0..4
-        writes out[.. 3 * g] = pack3(src)[.. 3 * g]
+        writes out[.. 3 * g] = pack3(src)
     {
         var w: u64 := 0
         for k in 0..4 unroll {

@@ -699,11 +699,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: scalar `&` requires a compile-time constant bitmask (for 0/1 flags use `select(b == 0, 0, a)`; "
             "for bitwise `&`/`^` on two runtime values, use `u32x4` vector operations)"
         )
-    if "what a place says is written is said by the use of a definition" in reason:
+    # (Of a place written by hand: of a `writes` clause the compiler takes nothing but the use of a definition.)
+    if "what a place says is written is said by the use of a definition" in reason and not is_hl:
         return (
-            "hint: after `=`, a `writes` clause names the list by the use of a definition, as the contract's "
-            "`ensures out = f(args)` does: write `writes out[.. N] = f(args)` (counting up) or "
-            "`writes out[N ..] = f(args)` (counting down), with nothing after the closing parenthesis and no "
+            "hint: after `=`, a place's `wrote` line names the list by the use of a definition, as the contract's "
+            "`ensures out = f(args)` does: write `wrote out[.. R] = f(args)` (counting up) or "
+            "`wrote out[R ..] = f(args)` (counting down), with nothing after the closing parenthesis and no "
             "list written out in its place"
         )
     if "a place says what is written by what is no list made thing by thing from 0 on" in reason:
