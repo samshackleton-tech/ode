@@ -16,6 +16,8 @@ QUICKSTART_EXAMPLES = [
     ("proof-core/examples/hasher/hash_eq_ct.ode", "x86_64"),
     ("proof-core/examples/hasher/hash_eq_ct.ode", "arm64"),
     ("paper/examples/quad.ode", "x86_64"),
+    ("paper/examples/weighted_sum.ode", "x86_64"),
+    ("paper/examples/weighted_sum.ode", "arm64"),
 ]
 
 

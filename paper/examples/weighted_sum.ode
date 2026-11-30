@@ -1,0 +1,36 @@
+// A `fn` for each `def`: the sum of the weights of the bytes of a, up to the first byte of weight 255.
+
+def weight(c) { if c < 100 then c else 255 }
+
+def sum_from(a, i, acc) {
+    if i >= len(a) then acc
+    else if weight(a[i]) == 255 then acc
+    else sum_from(a, i + 1, acc + weight(a[i]))
+}
+
+def weighted(a) { sum_from(a, 0, 0) }
+
+fn weight_of(c: u8) -> u64
+    returns weight(c) below 256
+    trace depends on c
+{
+    if c < 100 { return c }
+    return 255
+}
+
+fn weighted_sum(a: n bytes, n: number)
+    requires n <= 1000
+    returns weighted(a)
+    trace depends on a, n
+{
+    var acc: u64 := 0
+    for i in 0..n
+        maintains acc <= 255 * i
+        maintains weighted(a) == sum_from(a, i, acc)
+    {
+        let w := weight_of(a[i])
+        if w == 255 { return acc }
+        acc := acc + w
+    }
+    return acc
+}

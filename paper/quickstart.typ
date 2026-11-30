@@ -14,6 +14,9 @@
 #let sand     = rgb("#EEEBE2")
 
 #let az_hl    = read("examples/all_zero_hl.ode").trim(at: end)
+#let ws_raw   = read("examples/weighted_sum.ode").trim(at: end)
+#let ws_spec  = ws_raw.slice(ws_raw.position("def weight("), ws_raw.position("\nfn weighted_sum(")).trim(at: end)
+#let ws_fn    = ws_raw.slice(ws_raw.position("fn weighted_sum(")).trim(at: end)
 #let ct_spec_raw = read("EXPERIMENTS/tasks/ct_count_spec.ode").trim(at: end)
 #let ct_spec  = ct_spec_raw.slice(ct_spec_raw.position("def count_from")).trim(at: end)
 #let ct_ref   = read("EXPERIMENTS/tasks/ct_count_reference.ode").trim(at: end)
@@ -219,7 +222,7 @@ High-Level Ode lowers statements deterministically in written order with lexical
   When a loop maintains a specification invariant, write the specification `def` in direct tail-recursive form passing running accumulators as arguments (as in `count_from` on the next page). That lets the prover close each iteration in a single unfolding step.
 ]
 
-// --- Page 4: §4 Multi-File Namespaces & Trace + §5 Helpers & Recursion ---
+// --- Page 4: §4 Multi-File Namespaces & Trace ---
 #pagebreak()
 
 = Multi-File Namespaces (`use`) and Trace Policies
@@ -238,7 +241,28 @@ Unlike `all_zero` (which exits early on the first nonzero byte), cryptographic r
 
 Because `(a[i] + 256 - b[i]) & 255` and `(diff + 255) >> 8` never branch on `a[i]` or `b[i]` (and `select(cond, a, b)` lowers directly to `cmov*`/`csel` when a conditional choice is needed), both verifiers approve `trace depends on n` on both `x86_64` and `arm64`.
 
+// --- Page 5: §5 Helpers: a `fn` for each `def`, calls, recursion ---
+#pagebreak()
+
 = Helper Functions, Calling Conventions, and Recursion
+
+*A `fn` for each `def`.* At every `return`, and at every loop's `maintains`, the verifier opens the `def`s named there; at each `if` of a `def` it must know which side holds from what the code tested on that path. So give each `def` a `fn` whose contract `returns` it, and branch in the caller where the specification branches. The example below (`paper/examples/weighted_sum.ode`, shown by both verifiers on both machines) sums the weights of the bytes of `a` up to the first byte of weight 255:
+
+#fullwidth[
+  #grid(
+    columns: (3.34in, 0.12in, 3.34in),
+    align: (top, top, top),
+    codebox("weighted_sum.ode — the specification and its helper", ws_spec, span: 3.34in, size: 6.5pt),
+    [],
+    codebox("weighted_sum.ode — the caller", ws_fn, span: 3.34in, size: 6.5pt),
+  )
+]
+
+#with_note([
+  *What a contract hides:* the same bound, `acc <= 99 * i`, is shown where `weight_of` is an `inline fn`: its body is pasted into the caller and verified there. Keep `inline fn` for straight-line steps.
+])[
+  Of `w` the caller knows what the contract of `weight_of` says and no more: that it is `weight(a[i])`, and below 256 (hence `acc <= 255 * i`, not `99 * i`). So test `w`, not the byte again: the specification's `weight(a[i]) == 255` is the code's `w == 255`, with no `def` to open. Call a helper once for each use of its `def` and keep the result in a variable. Where bytes are kept out of the trace, the helper's body uses `select` in place of `if` under the same `returns`.
+]
 
 #fullwidth[
   #grid(
@@ -255,7 +279,7 @@ Because `(a[i] + 256 - b[i]) & 255` and `(diff + 255) >> 8` never branch on `a[i
   )
 ]
 
-// --- Page 5: §6 Typed SIMD, inline fn, and std/ ---
+// --- Page 6: §6 Typed SIMD, inline fn, and std/ ---
 #pagebreak()
 
 = Typed SIMD (`u32x4`, `u32x16`), `inline fn`, and `std/`
@@ -312,10 +336,10 @@ To factor repeated straight-line sequences (round functions, transposes, target-
 #with_note([
   *Zero hidden spills:* On `arm64`, `u32x4` uses up to 22 caller-saved NEON registers (`v0..v7, v16..v29`); on `x86_64`, `u32x16` uses `zmm1..zmm30` and emits `vzeroupper` automatically on exit.
 ])[
-  When an `inline fn` is called multiple times inside a loop and contains several `select`s or branches, attach a `returns <spec_expr>` clause (which inserts an automatic `join` after each expansion) or make it a separate `fn` so symbolic verification stays linear.
+  The body of an `inline fn` is pasted into its caller and verified there: it hides nothing, so a helper that follows a `def` with `if`s belongs in a `fn` (§5).
 ]
 
-// --- Page 6: §7 Static Performance & Locality + §8 Release Checklist ---
+// --- Page 7: §7 Static Performance & Locality + §8 Release Checklist ---
 #pagebreak()
 
 = Static Performance and Locality Analysis
