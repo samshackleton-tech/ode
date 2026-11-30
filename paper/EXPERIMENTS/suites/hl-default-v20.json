@@ -1,0 +1,29 @@
+{
+  "id": "hl-default-v20",
+  "description": "Iteration 20 cold-room benchmark: the 48 cells of `hl-default-v19` again (3 models x 8 tasks x 2 targets), with its rounds, tokens, effort, temperature and cap. One thing differs from the commit of the v19 results (`153d33e`): the Quickstart the coder is given says how a proof follows the specification (\"A `fn` for each `def`\": one `fn` for each `def`, whose contract `returns` it; the caller branches where the specification branches, tests the helper's result and not the byte again, and calls a helper once for each use), with an example that is none of the tasks; it no longer sends the coder to an `inline fn` with a `returns` clause; and, to stay within its 3,500 words, other parts of it are said in fewer words. No tool, table, task or verifier changed. The new part was written after reading the 22 failing cells of v19: for it these tasks are not held out, and the rate measures whether saying the method helps on the tasks it was learnt from. No rate is predicted. In v19 these cells gave 26 of 48.",
+  "models": [
+    "moonshotai/kimi-k3.1-pro",
+    "meta/muse-spark-open",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "tasks": [
+    "ct_base64_decode",
+    "der_valid",
+    "ipv4_valid",
+    "ebpf",
+    "sha256_4way",
+    "blake3_compress_4way",
+    "verifier_farkas_arena",
+    "verifier_arm64_decode"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 7,
+  "opt_rounds": 0,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "max_usd": 15
+}

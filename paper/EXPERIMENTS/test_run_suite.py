@@ -369,6 +369,42 @@ class TestRunSuite(unittest.TestCase):
         first = [j[0]["id"] for j in run_suite.schedule_jobs_lpt(jobs)[:16]]
         self.assertIn("verifier_arm64_decode", first)
 
+    def test_12_the_suite_hl_default_v20_is_the_cells_of_v19_again(self):
+        _, last = run_suite.load_preset("hl-default-v19")
+        path, suite = run_suite.load_preset("hl-default-v20")
+        self.assertEqual(suite["id"], "hl-default-v20")
+        # every key but the name and what is said of it is the last suite's: the cells, and what a cell may use
+        self.assertEqual(sorted(suite), sorted(last))
+        for key in sorted(set(suite) - {"id", "description"}):
+            self.assertEqual(suite[key], last[key], key)
+        self.assertEqual(len(suite["models"]) * len(suite["tasks"]) * len(suite["targets"]), 48)
+        self.assertEqual((suite["max_rounds"], suite["opt_rounds"], suite["max_tokens"], suite["max_usd"]), (7, 0, 32768, 15))
+        # what is said of it names what differs, says for whom the tasks are not held out, and predicts no rate
+        said = suite["description"]
+        for part in ("the 48 cells of `hl-default-v19` again", "the Quickstart the coder is given says how a proof follows the specification",
+                     "No tool, table, task or verifier changed.", "for it these tasks are not held out", "No rate is predicted.",
+                     "In v19 these cells gave 26 of 48."):
+            self.assertIn(part, said)
+        with (run_suite.ROOT / "paper" / "EXPERIMENTS" / "results-hl-default-v19.json").open("r", encoding="utf-8") as f:
+            v19 = json.load(f)
+        cells = v19["cells"]
+        self.assertEqual((sum(1 for c in cells if c.get("strict_pass")), len(cells)), (26, 48))
+        # the part of the Quickstart it speaks of is there, and its example is none of the suite's tasks
+        with (run_suite.ROOT / "docs" / "QUICKSTART.md").open("r", encoding="utf-8") as f:
+            quickstart = f.read()
+        self.assertIn("**A `fn` for each `def`.**", quickstart)
+        tasks = []
+        for tid in suite["tasks"]:
+            with (run_suite.TASKS_DIR / f"{tid}.json").open("r", encoding="utf-8") as f:
+                tasks.append(json.load(f))
+        run_suite.check_quickstart_leakage(tasks)
+        for t in tasks:
+            with (run_suite.ROOT / t["spec_file"]).open("r", encoding="utf-8") as f:
+                spec = f.read()
+            for name in ("weight", "sum_from", "weighted"):
+                self.assertNotRegex(spec, rf"\bdef {name}\(", f"{t['id']}: {name}")
+            self.assertNotIn(t["entry_fn"], ("weighted_sum", "weight_of"))
+
     def test_11_what_the_coder_is_told_is_true_of_the_language(self):
         told = run_suite.SYSTEM_PROMPT
         # no operator the compiler refuses (`*` is exact and takes a constant factor: there is no `*%`)
