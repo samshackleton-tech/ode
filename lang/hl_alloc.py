@@ -301,6 +301,53 @@ def compute_interference(self):
     return interf
 
 
+def _for_counters(body, out):
+    """The names that count a `for` (there is no declaration of one to write `stack` before). (`body`: the
+    statements as the allocator has them, with the blocks of their own already taken into what holds them.)"""
+    for st in body:
+        if isinstance(st, ForStmt):
+            out.add(st.var)
+            _for_counters(st.body, out)
+        elif isinstance(st, IfStmt):
+            _for_counters(st.then_body, out)
+            _for_counters(st.else_body, out)
+        elif isinstance(st, WhileStmt):
+            _for_counters(st.body, out)
+    return out
+
+
+def _use_weights(body, depth=0, out=None):
+    """How much each variable is used: one for each statement that reads or writes it, and eight times as
+    much for each loop the statement is in. (What is used least costs least to keep in memory.)"""
+    out = {} if out is None else out
+
+    def add(names, d):
+        for v in names:
+            out[v] = out.get(v, 0) + 8 ** d
+
+    for st in body:
+        if isinstance(st, LetStmt):
+            add({st.name} | (_used_vars_expr(st.expr) if st.expr is not None else set()), depth)
+        elif isinstance(st, AssignStmt):
+            add({st.target} | _used_vars_expr(st.expr), depth)
+        elif isinstance(st, StoreStmt):
+            add({st.buf} | _used_vars_expr(st.idx) | _used_vars_expr(st.expr), depth)
+        elif isinstance(st, (ExprStmt, ReturnStmt)):
+            if st.expr is not None:
+                add(_used_vars_expr(st.expr), depth)
+        elif isinstance(st, IfStmt):
+            add(_used_vars_expr(st.cond), depth)
+            _use_weights(st.then_body, depth, out)
+            _use_weights(st.else_body, depth, out)
+        elif isinstance(st, WhileStmt):
+            add(_used_vars_expr(st.cond), depth + 1)
+            _use_weights(st.body, depth + 1, out)
+        elif isinstance(st, ForStmt):
+            add(_used_vars_expr(st.lo), depth)
+            add({st.var} | _used_vars_expr(st.hi), depth + 1)
+            _use_weights(st.body, depth + 1, out)
+    return out
+
 
 def allocate_vars(self):
     c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
@@ -470,13 +517,17 @@ def allocate_vars(self):
                 c_txt = f" ({', '.join(crossed_names)})" if crossed_names else ""
                 p_proof_vars = set(getattr(self, "proof_clause_vars", ()))
                 line_no = self.stmts[0].line if self.stmts else 1
+                # (a run of bytes copied to the stack could not be indexed there)
+                is_bytes = lambda p: getattr(self, "param_types", {}).get(p) == "bytes"
                 cold_candidates = []
-                if pname not in p_proof_vars:
+                if pname not in p_proof_vars and not is_bytes(pname):
                     cold_candidates.append(pname)
                 occ_lines = []
                 for p_occ, src_r, dst_r in self.copied_params:
                     if p_occ in p_proof_vars:
                         tag = " [in proof clause: MUST stay in reg]"
+                    elif is_bytes(p_occ):
+                        tag = " [buffer parameter]"
                     else:
                         tag = " [cold param: copy to stack var to free reg]"
                         cold_candidates.append(p_occ)
@@ -501,12 +552,13 @@ def allocate_vars(self):
                         f"    - copy a cold parameter (not in proof clauses) into an explicit stack slot before the call: "
                         f"`stack({self.arch}) var saved_{ex_p}: u64 := {ex_p}`"
                     )
-                else:
+                elif not is_bytes(pname):
                     lines.append(
                         f"    - copy a cold parameter into an explicit stack slot before the call: "
                         f"`stack({self.arch}) var saved_{pname}: u64 := {pname}`"
                     )
-                lines.append("    - or pass fewer parameters across the call / split into a smaller helper `fn`")
+                lines.append(("    - or pass" if len(lines) > 1 and lines[-1].startswith("    - ") else "    - pass")
+                             + " fewer parameters across the call / split into a smaller helper `fn`")
                 raise HLErr("\n".join(lines))
             used_regs.add(cs)
             param_regs.add(cs)
@@ -567,12 +619,29 @@ def allocate_vars(self):
             tot = (tot + 15) // 16 * 16
         return tot
 
+    for_counters = _for_counters(self.stmts, set())
+    declared = {nm: (k, line, mutable) for k, (nm, _, mutable, line) in enumerate(self.locals_order)}
+    local_ty = {nm: ty for nm, ty, _, _ in self.locals_order}
+    param_is_bytes = lambda p: getattr(self, "param_types", {}).get(p) == "bytes"
+
+    def _movable(vnm):
+        """A variable in a register that `stack` can be written before: one this function itself declares by
+        `let` or `var` (not a parameter, a loop's counter, a local of an `inline fn`, or the value of a call)."""
+        if vnm not in declared or vnm in self.param_set or vnm in for_counters:
+            return False
+        if vnm.startswith(("__inl_", "__call_")):
+            return False
+        if local_ty[vnm] in ("u32x4", "u32x16"):
+            return vnm not in proof_vars and vnm not in loop_mut_pre
+        return local_ty[vnm] in ("u64", "u8")
+
     def _refuse_spill(nm, ty, role, line, eligible_pool, live_pairs, across_call=False):
         disp = _pretty_var(nm)
         disp_tag = " (from inline fn)" if nm.startswith("__inl_") else ""
         slot_sz = 64 if ty == "u32x16" else (16 if ty == "u32x4" else 8)
+        what = f"the counter of `for {disp}`" if nm in for_counters else f"`{role} {disp}: {ty}`{disp_tag}"
         lines = [
-            f"{self.src}: line {line}: `{role} {disp}: {ty}`{disp_tag} has no free register in fn `{self.fn_name}` on {self.arch} "
+            f"{self.src}: line {line}: {what} has no free register in fn `{self.fn_name}` on {self.arch} "
             f"(all {len(eligible_pool)} eligible registers are occupied; silent stack spilling is disabled)"
         ]
         if nm.startswith("__call_"):
@@ -611,7 +680,11 @@ def allocate_vars(self):
                     tags.append("mutated in loop")
                 is_param = vnm in self.param_set
                 can_spill_v = (not v_is_vec or (not in_proof and not in_loop_mut)) and not vnm.startswith(("__inl_", "__call_"))
-                if can_spill_v:
+                if vnm in for_counters:
+                    tags.append("counter of a `for`")
+                elif is_param and param_is_bytes(vnm):
+                    tags.append("buffer parameter")
+                elif can_spill_v:
                     if is_param:
                         tags.append("cold param: copy to stack var to free reg")
                         safe_param.append(_pretty_var(vnm))
@@ -638,44 +711,60 @@ def allocate_vars(self):
                     f"  stack budget: {cur_stk} B used of explicit `stack {stack_budget}` "
                     f"({rem_stk} B remaining; a `{ty}` stack slot uses +{delta_stk} B -> {next_stk} B)"
                 )
-        lines.append("  how to fix:")
-        lines.append("    - narrow an earlier `let` lifetime (move it closer to use or inside the branch that uses it)")
-        lines.append("    - reuse an existing `var` or split a sub-computation into a private helper `fn` (with its own register pool)")
-        can_spill_self = (not is_vec or (nm not in proof_vars and nm not in loop_mut_pre)) and not nm.startswith("__inl_")
+        # What to do about it, each with what kind of advice it is: a report that gives the declarations to
+        # move (`ode_hl.say_without_a_register`) leaves out the `example`, which names one variable.
+        fix = [
+            ("narrow", "    - narrow an earlier `let` lifetime (move it closer to use or inside the branch that uses it)"),
+            ("split", "    - reuse an existing `var` or split a sub-computation into a private helper `fn` (with its own register pool)"),
+        ]
+        can_spill_self = ((not is_vec or (nm not in proof_vars and nm not in loop_mut_pre))
+                          and not nm.startswith("__inl_") and nm not in for_counters)
         if not can_use_stack:
-            lines.append(
+            fix.append(("no-room",
                 f"    - do NOT add another `stack var` here (the fixed `stack {stack_budget}` budget has only {max(0, stack_budget - cur_stk)} B left); "
                 f"reduce simultaneously live variables or stage computations sequentially"
-            )
+            ))
         elif safe_live:
             eg_nm, eg_ty = safe_live[-1]
-            lines.append(
+            fix.append(("example",
                 f"    - or move a live local variable to the stack"
                 + ("" if eg_ty in ("u32x4", "u32x16") else " (a scalar `stack var` works in loops, across `join`, and in `maintains`)")
                 + f": `stack({self.arch}) var {eg_nm}: {eg_ty} := ...`"
-            )
+            ))
         elif safe_param:
             eg_p = safe_param[0]
-            lines.append(
+            fix.append(("parameter",
                 f"    - or copy a parameter to a stack var to free its register: "
                 f"`stack({self.arch}) var saved_{eg_p}: u64 := {eg_p}` (then use `saved_{eg_p}`)"
-            )
+            ))
         elif can_spill_self:
-            lines.append(
+            fix.append(("example",
                 f"    - or declare `{disp}` explicitly on the stack: "
                 f"`stack({self.arch}) var {disp}: {ty} := ...` (or `stack var {disp}: {ty} := ...`)"
-            )
+            ))
         else:
-            lines.append(
+            fix.append(("none",
                 "    - note: none of the live locals above can become a `stack var`; "
                 "factor the call or shorten live ranges across the call"
-            )
+            ))
         if self.arch == "x86_64" and can_use_stack and (safe_live or safe_param or can_spill_self):
-            lines.append(
-                "    - note: `x86_64` has fewer registers (12 GP, 14 `xmm`, 5 call-preserved) than `arm64` (24 GP, 22 NEON, 10 call-preserved); "
+            fix.append(("note",
+                f"    - note: `x86_64` has fewer registers for variables ({len(X86_CALLER_POOL) + len(X86_CALLEE_SAVED)} scalars, "
+                f"{len(X86_CALLEE_SAVED)} of them kept across any call; {len(vec4_pool_all)} `xmm`) than `arm64` "
+                f"({len(ARM_CALLER_POOL) + 1 + len(ARM_CALLEE_SAVED)} scalars, {len(ARM_CALLEE_SAVED)} kept across any call; 22 NEON); "
                 "`stack(x86_64) var` frees registers on x86-64 with zero cost on arm64"
-            )
-        raise HLErr("\n".join(lines))
+            ))
+        # The declarations that `stack` can be written before to make room: this one, and those alive with it
+        # in a register it could have; the least used first (then the one declared first).
+        weight = _use_weights(self.stmts)
+        movable = sorted({v for v in [nm] + [v for v, _ in live_pairs] if _movable(v)},
+                         key=lambda v: (weight.get(v, 0), declared[v][0]))
+        err = HLErr("\n".join(lines + ["  how to fix:"] + [text for _, text in fix]))
+        err.no_register = {
+            "fn": self.fn_name, "arch": self.arch, "head": lines, "fix": fix,
+            "movable": [(_pretty_var(v), declared[v][1], "var" if declared[v][2] else "let") for v in movable],
+        }
+        raise err
 
     # Stack-slot interference guard for `Core.lean`'s `first.frame` loop invariant:
     # any `stack var` written before a `while`/`for` loop must never share its stack slot

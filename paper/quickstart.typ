@@ -197,7 +197,7 @@ High-Level Ode lowers statements deterministically in written order with lexical
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     [*Construct*], [*Syntax*], [*Deterministic lowering & proof semantics*],
     [Scalar variables], [`let x := e`, `var i: u64 := 0`, `var b: u8 := 0`, `{ ... }`], [Allocates one register (`u8` adds `0 <= b <= 255`); lexical `{ ... }` blocks and dead parameters release registers immediately.],
-    [Explicit stack slots], [`stack var x: u64 := 0`, `buf tmp[64] align 64`], [Explicit aligned frame slots—never hidden compiler spills. Leaf frames with `align >= 16` or `u32x16` keep `rsp` 16-byte aligned.],
+    [Explicit stack slots], [`stack var x: u64 := 0`, `buf tmp[64] align 64`], [Explicit aligned frame slots—never hidden compiler spills. Registers for variables: `x86_64` 12 scalar (6 kept across a call), 14 `u32x4`; `arm64` 22 (10), 22. More is refused, with the declarations to write `stack` before. Leaf frames with `align >= 16` or `u32x16` keep `rsp` 16-byte aligned.],
     [Exact arithmetic], [`a + b`, `a - b`, `a * K` (`K` a constant), `x += k`, `x -= k`], [Default arithmetic; the verifier proves absence of 64-bit unsigned overflow or underflow.],
     [Wrapping mod $2^64$], [`a +% b`, `a -% b`, `x +%= k`], [Explicit hardware wraparound (`wrap` proof tag); enables single-compare range tests such as `(c -% 65) <= 25`.],
     [Bitwise & shifts], [`a & b`, `a | b`, `a ^ b`, `a << k`, `a >> k`], [Exact bitmasks (`& (2^w - 1)`), contiguous bitfields, and constant power-of-two shifts.],

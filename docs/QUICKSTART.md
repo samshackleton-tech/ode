@@ -82,12 +82,12 @@ The auditor obtains `--expect-contract` independently from the published specifi
 
 ## 3. Structured Language Summary
 
-High-Level Ode lowers statements in exact written order with lexical block scoping and deterministic register allocation (check the exact variable-to-register mapping and spill count any time in `< 50 ms` via `ode advise --asm`):
+High-Level Ode lowers statements in exact written order with lexical block scoping and deterministic register allocation (`ode advise --asm` shows each variable's register):
 
 | Construct | Syntax | Deterministic lowering & proof semantics |
 |---|---|---|
 | Immutable / mutable scalar | `let x := expr`, `var i: u64 := 0`, `var b: u8 := 0`, `{ ... }` | Allocates a register (`u8` records `0 <= b <= 255`); lexical `{ ... }` blocks and dead parameters reuse registers immediately. |
-| Explicit stack variable | `stack var x: u64 := 0`, `stack let v: u32x4 := expr` | Places the variable in an explicit aligned stack slot instead of a register (avoids register pressure with no hidden spills). |
+| Explicit stack variable | `stack var x: u64 := 0`, `stack let v: u32x4 := expr` | A stack slot, never picked by the compiler. Registers: `x86_64` 12 scalar (6 kept across a call), 14 `u32x4`; `arm64` 22 (10), 22. More is refused, with the declarations to write `stack` before. |
 | Local stack buffer | `buf tmp[64] align 16` (or `align 64`) | Fixed aligned stack frame slot; no dynamic allocation. On `x86_64`, leaf frames using `align >= 16` or `u32x16` pad to keep `rsp` 16-byte aligned. |
 | Exact arithmetic (default) | `a + b`, `a - b`, `a * K` (`K` a constant), `x += k`, `x -= k` | Verifier proves no 64-bit unsigned overflow or underflow. |
 | Explicit wrapping mod $2^{64}$ | `a +% b`, `a -% b`, `x +%= k`, `x -%= k` | Emits hardware wraparound (`wrap` proof marker); enables single-compare unsigned range checks like `(c -% 65) <= 25`. |
@@ -234,7 +234,7 @@ Auditable helper modules in `std/` carry zero special compiler privilege — imp
 Without running the binary, `ode advise --asm --all-archs` prints the exact `variable -> reg/[sp+off]` table, source-to-assembly lowering, and a calibrated pipeline simulation (`cyc/iter`, `cyc/B`, bottlenecks, critical paths, `locality`, `memory_footprint`, and hints `stlf-width`, `line-split`, `stream-count`, `stride-4k-alias`). Pass `--lanes` to trace SIMD vector shuffles word-by-word against the contract.
 
 Key levers visible in `ode advise --asm`:
-- **Eliminate spills and callee-saves:** shrink live ranges or `unroll` so hot state stays in caller-saved registers.
+- **Avoid callee-saves:** shrink live ranges or `unroll` so hot state stays in caller-saved registers.
 - **Avoid cache/forwarding hazards:** resolve `stlf-width`, `line-split`, `stream-count`, and `stride-4k-alias`; declare `aligned(buf, 64)` / `disjoint(a, b, 64)` for partitioned buffers.
 - **Interleave chains & widen loads:** compute 2–4 independent lanes/blocks side by side, widen reads (`.u32`/`.u64`/`.u32x4`/`.u32x16`), and keep hot checks branchless with `select` and `(c -% lo) <= hi - lo`.
 

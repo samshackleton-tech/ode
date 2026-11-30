@@ -2437,10 +2437,104 @@ class HLLower:
 
 
 
-def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, stack_budget=None):
-    """Parse and deterministically lower a High-Level Ode function body to `odec` assembly lines + metadata."""
+def _declared_on_stack(stmts, where, arch):
+    """The declarations at `where` (each a name and its line) taken as if `stack(ARCH) ` were written before them."""
+    for st in stmts:
+        if isinstance(st, LetStmt):
+            if (st.name, st.line) in where and st.on_stack is not True:
+                st.on_stack = frozenset(set(st.on_stack or ()) | {arch})
+        elif isinstance(st, IfStmt):
+            _declared_on_stack(st.then_body, where, arch)
+            _declared_on_stack(st.else_body, where, arch)
+        elif isinstance(st, (WhileStmt, ForStmt, BlockStmt)):
+            _declared_on_stack(st.body, where, arch)
+
+
+# How many declarations are tried on the stack for one function before the search for a set stops.
+MOST_MOVED = 96
+
+
+def without_a_register(first, lower):
+    """What follows a function's first variable without a register (`first`, as the allocator raised it): the
+    function is lowered again and again, each time with one more declaration taken as on the stack, the least
+    used of those that make room, until every variable has a register or nothing more can be moved.
+    `lower(where)` lowers the function with the declarations at `where` on the stack.
+    Gives (`moved`, `res`, `then`): the declarations taken, each (name, line, `let` or `var`), in the order
+    taken; what the function is lowered to with them there (None where it is not lowered); and the refusal
+    that is left (None where there is none)."""
+    moved, stop = [], first
+    while len(moved) < MOST_MOVED:
+        info = getattr(stop, "no_register", None)
+        one = next((c for c in info["movable"] if c not in moved), None) if info else None
+        if one is None:
+            break
+        moved.append(one)
+        try:
+            return moved, lower({(name, line) for name, line, _ in moved}), None
+        except HLErr as exc:
+            stop = exc
+    return moved, None, stop
+
+
+def say_without_a_register(first, moved, then=None, over_stack=None):
+    """The whole report of a function with variables without a register: the first of them as the allocator
+    said it, the declarations that were moved to the stack to give every one a register, and what is left:
+    nothing (the set is given as the thing to do); a stack that has no room for them (`over_stack`: the bytes
+    needed and the bytes the contract says); a variable for which nothing can be moved; or another refusal."""
+    info = first.no_register
+    fn, arch = info["fn"], info["arch"]
+    n = len(moved)
+    out = list(info["head"])
+    listed = [f"    line {line}: `stack({arch}) {role} {name}`" for name, line, role in sorted(moved, key=lambda m: (m[1], m[0]))]
+    fix = info["fix"]
+    if over_stack is not None:
+        need, has = over_stack
+        at = ", ".join(str(line) for line in sorted(m[1] for m in moved))
+        out.append(f"  {n} variable{'s' if n != 1 else ''} of fn `{fn}` {'have' if n != 1 else 'has'} no register, and its stack has no "
+                   f"room for that many: with the {n} least used on the stack (line{'s' if n != 1 else ''} {at}) it needs {need} bytes, "
+                   f"and its contract says `stack {has}`")
+        fix = [f for f in fix if f[0] in ("narrow", "split", "no-room")]
+    elif then is None:
+        out.append(f"  {n} declaration{'s' if n != 1 else ''} on the stack make{'' if n != 1 else 's'} every variable of fn `{fn}` fit "
+                   f"(checked by lowering it so):")
+        out += listed
+        fix = [("write", f"    - write `stack({arch}) ` before each of them (the least used of what can be moved; any others that "
+                         f"make as much room do as well)")] + _or([f for f in fix if f[0] != "example"])
+    elif getattr(then, "no_register", None) is not None and any(c not in moved for c in then.no_register["movable"]):
+        out.append(f"  with {n} declarations on the stack there are still variables of fn `{fn}` without a register: "
+                   f"it has to hold fewer values at a time")
+        fix = [f for f in fix if f[0] in ("narrow", "split")]
+    elif getattr(then, "no_register", None) is not None:
+        if moved:
+            out.append(f"  {n} declaration{'s' if n != 1 else ''} on the stack make{'' if n != 1 else 's'} room for it:")
+            out += listed
+            out.append("  with them there:")
+            out += ["    " + line for line in then.no_register["head"]]
+        out.append(f"  no variable of fn `{fn}` can be moved to the stack to make room for it")
+        fix = then.no_register["fix"]
+    else:
+        out.append(f"  {n} declaration{'s' if n != 1 else ''} on the stack give{'' if n != 1 else 's'} every variable of fn `{fn}` a register:")
+        out += listed
+        out.append("  with them there, the compiler stops at:")
+        out += ["    " + line for line in str(then).split("\n")]
+        fix = [("write", f"    - write `stack({arch}) ` before each of them, and see to what the compiler then stops at")] \
+            + _or([f for f in fix if f[0] != "example"])
+    return "\n".join(out + ["  how to fix:"] + [text for _, text in fix])
+
+
+def _or(fix):
+    """The advice that follows another piece of advice: each `- ` that is not yet one begins with `or`."""
+    return [(kind, text if text.startswith(("    - or ", "    - note:", "    - do NOT")) else "    - or " + text[len("    - "):])
+            for kind, text in fix]
+
+
+def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, stack_budget=None, on_stack=()):
+    """Parse and deterministically lower a High-Level Ode function body to `odec` assembly lines + metadata.
+    `on_stack`: declarations, each (name, line), taken as if `stack(ARCH) ` were written before them."""
     parser = HLParser(lines, first_line, src)
     stmts = parser.parse_block_stmts(until_brace=False)
+    if on_stack:
+        _declared_on_stack(stmts, set(on_stack), arch)
     params = parse_param_list(params_text)
     lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, stack_budget=stack_budget)
     res = lowerer.lower()

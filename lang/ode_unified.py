@@ -333,10 +333,11 @@ def _select_hl_inline_impl(inl_rec, arch, variant=None, needs=()):
     return None
 
 
-def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
+def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=None):
     """Lower every High-Level Ode implementation block deterministically into `odec` assembly + `hl_meta`,
     giving every `fn` (including `use`-imported top-level functions) Ode's fast calling convention
-    with auto-derived exact `preserves` by default; only `c_abi_fn` (when packing for C FFI) uses C ABI."""
+    with auto-derived exact `preserves` by default; only `c_abi_fn` (when packing for C FFI) uses C ABI.
+    `own`: the names of the functions written in the source itself (None: all of `fns` are)."""
     fn_names = {f["name"] for f in fns} | {f["symbol"] for f in fns}
     data_by_arch = {}
     for darch, dname, _ in data:
@@ -420,6 +421,9 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
     callee_stack = {a: {} for a in TARGETS}
     callee_sym_stack = {a: {} for a in TARGETS}
     callee_needs = {a: {} for a in TARGETS}
+    # the functions that are not lowered, nor lowered with declarations moved to the stack: what calls one of
+    # them is lowered as if it changed every register
+    not_lowered = {a: set() for a in TARGETS}
     for fn_rec in lowering_order:
         has_fn_stack = bool(re.search(r"(?m)^\s*stack\b", fn_rec["clauses_text"]))
         has_fn_decreases = bool(re.search(r"(?m)^\s*decreases\b", fn_rec["clauses_text"]))
@@ -443,9 +447,10 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
             impl_needs = set(re.findall(r"(?m)^\s*needs\s+([A-Za-z0-9_]+)", fn_rec["clauses_text"]))
             for ec in im["extra_clauses"]:
                 impl_needs.update(re.findall(r"(?m)^\s*needs\s+([A-Za-z0-9_]+)", ec))
-            try:
-                is_priv_fn = (fn_rec["name"] != c_abi_fn and fn_rec["name"] in called_by_other)
-                res = ode_hl.lower_hl_block(
+            is_priv_fn = (fn_rec["name"] != c_abi_fn and fn_rec["name"] in called_by_other)
+
+            def lower(on_stack=()):
+                return ode_hl.lower_hl_block(
                     fn_rec["name"], raw_params, im["lines"], im["first_line"], arch,
                     src=src, fn_names=fn_names, data_names=data_by_arch.get(arch, set()),
                     explicit_stack=explicit_stack,
@@ -456,193 +461,249 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=()):
                     allow_private_args=is_priv_fn,
                     callee_arg_regs=callee_arg_regs.get(arch),
                     stack_budget=const_stk_budget,
+                    on_stack=on_stack,
                 )
+
+            # A function with a variable that has no register is lowered on, with one declaration after
+            # another taken as on the stack, so that its refusal says every one of them at once and what to
+            # write (`ode_hl.without_a_register`). `first` is that first refusal, `moved` the declarations.
+            first, moved, without = None, [], ""
+            try:
+                res = lower()
             except ode_hl.HLErr as exc:
-                if im.get("portable"):
-                    im["hl_err"] = str(exc)
-                    continue
-                raise UnifiedErr(str(exc)) from exc
-            if res.get("self_call_line") is not None and not (has_fn_decreases or has_impl_decreases):
-                err_msg = (
-                    f"{src}: line {res['self_call_line']}: recursive fn `{fn_rec['name']}` calls itself without a "
-                    f"`decreases <param>` clause in its contract (add `decreases <numeric_param>` or rewrite as a `while` loop)"
-                )
-                if im.get("portable"):
-                    im["hl_err"] = err_msg
-                    continue
-                raise UnifiedErr(err_msg)
-            im["hl_lines"] = list(im["lines"])
-            im["lines"] = res["lines"]
-            im["hl_meta"] = res
-            # Auto-infer `needs avx` / `needs avx512` on x86_64 when HL lowering emits AVX/AVX-512 instructions
-            if arch == "x86_64":
-                # (a name is no instruction: a function called or jumped to, or `data`, named `vprord` needs nothing)
-                asm_joined = "\n".join(
-                    re.sub(r"#\w+", "#", ln) for ln in res["lines"] if not re.match(r"^\s*(call|jmp)\s+[A-Za-z_]\w*$", ln)
-                )
-                uses_avx512 = bool(re.search(r"\b(?:zmm\d+|vprord|vpxord|vmovdqu32|vshufi32x4)\b", asm_joined))
-                uses_avx = uses_avx512 or bool(re.search(
-                    r"\b(?:vmovdqu|vmovntdq|vmovaps|vmovq|vpaddd|vpxor|vpand|vpor|vpslld|vpsrld|vpshufd|vshufps|vpblendd|vpalignr|vpunpck[a-z]+|vpbroadcastd)\b",
-                    asm_joined,
-                ))
-                extra_needs = []
-                if uses_avx and "avx" not in impl_needs:
-                    extra_needs.append("needs avx")
-                    impl_needs.add("avx")
-                if uses_avx512 and "avx512" not in impl_needs:
-                    extra_needs.append("needs avx512")
-                    impl_needs.add("avx512")
-                # Also propagate transitive processor `needs` from called functions in this `.ode` graph
+                first, then, res = exc, exc, None
+                if getattr(first, "no_register", None) is not None:
+                    moved, res, then = ode_hl.without_a_register(first, lower)
+                    # (a function it calls that is not lowered is taken to change every register)
+                    without = "".join(
+                        f"\n  (this was worked out without `{g['name']}`, which does not compile yet: "
+                        f"it may change once `{g['name']}` does)"
+                        for g in callees_of[fn_rec["name"]] if g["name"] in not_lowered[arch])
+                if res is None:
+                    said = (ode_hl.say_without_a_register(first, moved, then) + without
+                            if getattr(first, "no_register", None) is not None else str(first))
+                    if im.get("portable"):
+                        im["hl_err"] = said
+                        not_lowered[arch].update((fn_rec["name"], fn_rec["symbol"]))
+                        continue
+                    raise UnifiedErr(said) from exc
+
+            def account(im, res):
+                """What follows the lowering of the function (`res`): its `needs`, its `stack` and the registers
+                it keeps, for its contract and for the functions that call it."""
+                if res.get("self_call_line") is not None and not (has_fn_decreases or has_impl_decreases):
+                    err_msg = (
+                        f"{src}: line {res['self_call_line']}: recursive fn `{fn_rec['name']}` calls itself without a "
+                        f"`decreases <param>` clause in its contract (add `decreases <numeric_param>` or rewrite as a `while` loop)"
+                    )
+                    if im.get("portable"):
+                        im["hl_err"] = err_msg
+                        return
+                    raise UnifiedErr(err_msg)
+                im["hl_lines"] = list(im["lines"])
+                im["lines"] = res["lines"]
+                im["hl_meta"] = res
+                # Auto-infer `needs avx` / `needs avx512` on x86_64 when HL lowering emits AVX/AVX-512 instructions
+                if arch == "x86_64":
+                    # (a name is no instruction: a function called or jumped to, or `data`, named `vprord` needs nothing)
+                    asm_joined = "\n".join(
+                        re.sub(r"#\w+", "#", ln) for ln in res["lines"] if not re.match(r"^\s*(call|jmp)\s+[A-Za-z_]\w*$", ln)
+                    )
+                    uses_avx512 = bool(re.search(r"\b(?:zmm\d+|vprord|vpxord|vmovdqu32|vshufi32x4)\b", asm_joined))
+                    uses_avx = uses_avx512 or bool(re.search(
+                        r"\b(?:vmovdqu|vmovntdq|vmovaps|vmovq|vpaddd|vpxor|vpand|vpor|vpslld|vpsrld|vpshufd|vshufps|vpblendd|vpalignr|vpunpck[a-z]+|vpbroadcastd)\b",
+                        asm_joined,
+                    ))
+                    extra_needs = []
+                    if uses_avx and "avx" not in impl_needs:
+                        extra_needs.append("needs avx")
+                        impl_needs.add("avx")
+                    if uses_avx512 and "avx512" not in impl_needs:
+                        extra_needs.append("needs avx512")
+                        impl_needs.add("avx512")
+                    # Also propagate transitive processor `needs` from called functions in this `.ode` graph
+                    for ln in res["lines"]:
+                        mc = re.match(r"^\s*(call|bl|jmp|b)\s+([A-Za-z_]\w*)$", ln)
+                        if mc and mc.group(2) in callee_needs[arch]:
+                            for req_n in sorted(callee_needs[arch][mc.group(2)]):
+                                if req_n not in impl_needs:
+                                    extra_needs.append(f"needs {req_n}")
+                                    impl_needs.add(req_n)
+                    if extra_needs:
+                        im["extra_clauses"] = list(im["extra_clauses"]) + extra_needs
+                    callee_needs[arch][fn_rec["name"]] = set(impl_needs)
+                    callee_needs[arch][fn_rec["symbol"]] = set(impl_needs)
+                # Record symbolic `stack` formula if declared explicitly (e.g. `stack 64 + 64 * rem`)
+                raw_stk_exprs = [m.group(1).strip() for ec in im["extra_clauses"] for m in [re.match(r"^\s*stack\s+(.+)$", ec)] if m]
+                if not raw_stk_exprs:
+                    raw_stk_exprs = [m.group(1).strip() for m in re.finditer(r"(?m)^\s*stack\s+(.+)$", fn_rec["clauses_text"])]
+                sym_stk_expr = raw_stk_exprs[-1] if (raw_stk_exprs and not re.fullmatch(r"\d+", raw_stk_exprs[-1])) else None
+                # Compute transitive stack budget across called functions in this `.ode` graph.
+                # Normal calls (`call`/`bl`) sit below this function's frame + call slot (`res["total_stack"]`);
+                # tail calls (`jmp`/`b`) run after epilogue (`max(res["total_stack"], callee_stack)`).
+                max_call_callee_stk = 0
+                max_tail_callee_stk = 0
+                inferred_sym_stks = []
+                hl_joined = "\n".join(im["hl_lines"])
                 for ln in res["lines"]:
                     mc = re.match(r"^\s*(call|bl|jmp|b)\s+([A-Za-z_]\w*)$", ln)
-                    if mc and mc.group(2) in callee_needs[arch]:
-                        for req_n in sorted(callee_needs[arch][mc.group(2)]):
-                            if req_n not in impl_needs:
-                                extra_needs.append(f"needs {req_n}")
-                                impl_needs.add(req_n)
-                if extra_needs:
-                    im["extra_clauses"] = list(im["extra_clauses"]) + extra_needs
-                callee_needs[arch][fn_rec["name"]] = set(impl_needs)
-                callee_needs[arch][fn_rec["symbol"]] = set(impl_needs)
-            # Record symbolic `stack` formula if declared explicitly (e.g. `stack 64 + 64 * rem`)
-            raw_stk_exprs = [m.group(1).strip() for ec in im["extra_clauses"] for m in [re.match(r"^\s*stack\s+(.+)$", ec)] if m]
-            if not raw_stk_exprs:
-                raw_stk_exprs = [m.group(1).strip() for m in re.finditer(r"(?m)^\s*stack\s+(.+)$", fn_rec["clauses_text"])]
-            sym_stk_expr = raw_stk_exprs[-1] if (raw_stk_exprs and not re.fullmatch(r"\d+", raw_stk_exprs[-1])) else None
-            # Compute transitive stack budget across called functions in this `.ode` graph.
-            # Normal calls (`call`/`bl`) sit below this function's frame + call slot (`res["total_stack"]`);
-            # tail calls (`jmp`/`b`) run after epilogue (`max(res["total_stack"], callee_stack)`).
-            max_call_callee_stk = 0
-            max_tail_callee_stk = 0
-            inferred_sym_stks = []
-            hl_joined = "\n".join(im["hl_lines"])
-            for ln in res["lines"]:
-                mc = re.match(r"^\s*(call|bl|jmp|b)\s+([A-Za-z_]\w*)$", ln)
-                if not mc:
-                    continue
-                op_c, cname = mc.group(1), mc.group(2)
-                if cname in callee_stack[arch]:
-                    if op_c in ("jmp", "b"):
-                        max_tail_callee_stk = max(max_tail_callee_stk, callee_stack[arch][cname])
-                    else:
-                        max_call_callee_stk = max(max_call_callee_stk, callee_stack[arch][cname])
-                if cname in callee_sym_stack[arch]:
-                    c_params, c_expr = callee_sym_stack[arch][cname]
-                    # Try substituting call-site argument into callee's symbolic stack formula
-                    for cm in re.finditer(rf"\b{re.escape(cname)}\s*\(([^)]*)\)", hl_joined):
-                        cargs = [a.strip() for a in cm.group(1).split(",")]
-                        if len(cargs) == len(c_params):
-                            sub_e = c_expr
-                            for cp, ca in zip(c_params, cargs):
-                                if re.fullmatch(r"[A-Za-z_]\w*|\d+", ca):
-                                    sub_e = re.sub(rf"\b{re.escape(cp)}\b", ca, sub_e)
-                            # Keep only if every identifier in `sub_e` is a parameter of this caller!
-                            ids_left = set(re.findall(r"\b[A-Za-z_]\w*\b", sub_e))
-                            if ids_left <= set(fn_param_names):
-                                inferred_sym_stks.append(sub_e)
-            local_stk = res.get("local_stack", res["total_stack"])
-            eff_stack = max(res["total_stack"] + max_call_callee_stk, max_tail_callee_stk)
-            res["total_stack"] = eff_stack
-            if sym_stk_expr is not None:
-                callee_sym_stack[arch][fn_rec["name"]] = (fn_param_names, sym_stk_expr)
-                callee_sym_stack[arch][fn_rec["symbol"]] = (fn_param_names, sym_stk_expr)
-                # Verify that the unconditional prologue/frame (`local_stk`) fits the base constant
-                # of a non-negative linear symbolic stack formula (e.g. `stack 64 + 64 * depth` at `depth == 0`)
-                # unless a `requires` clause gives a positive lower bound on one of its variables.
-                if re.fullmatch(r"[A-Za-z0-9_+\s*]+", sym_stk_expr):
-                    sym_vars = set(re.findall(r"\b[A-Za-z_]\w*\b", sym_stk_expr))
-                    all_reqs = fn_rec["clauses_text"] + "\n" + "\n".join(im["extra_clauses"])
-                    has_pos_lb = any(
-                        re.search(rf"\b{re.escape(v)}\s*(?:>=|>)\s*[1-9]|\b[1-9]\d*\s*(?:<=|<)\s*{re.escape(v)}\b", all_reqs)
-                        for v in sym_vars
-                    )
-                    if not has_pos_lb:
-                        base_const = 0
-                        for term in sym_stk_expr.split("+"):
-                            t = term.strip()
-                            if re.fullmatch(r"\d+", t):
-                                base_const += int(t)
-                        if local_stk > base_const:
-                            im["hl_err"] = (
-                                f"{src}: fn `{fn_rec['name']}` ({arch}): lowered prologue/frame stack usage is {local_stk} bytes, "
-                                f"exceeding base {base_const} of explicit `stack {sym_stk_expr}` when recursive measure is 0; "
-                                f"raise the base constant (e.g. `stack {local_stk} + ...`) or reduce live registers/stack vars"
-                            )
-            elif inferred_sym_stks and not explicit_stack:
-                base_sym = inferred_sym_stks[0]
-                # The callee's formula with this function's own frame added to its number: `NUMBER + ...`, the
-                # one shape the statement reads (`stack_lin_spec`, `stack_bits_spec`).
-                m_num = re.fullmatch(r"(\d+)\s*\+\s*(.+)", base_sym)
-                if res["total_stack"] > 0 and m_num:
-                    full_sym = f"{res['total_stack'] + int(m_num.group(1))} + {m_num.group(2)}"
-                else:
-                    full_sym = f"{res['total_stack']} + {base_sym}" if res["total_stack"] > 0 else base_sym
-                im["extra_clauses"] = list(im["extra_clauses"]) + [f"stack {full_sym}"]
-                callee_sym_stack[arch][fn_rec["name"]] = (fn_param_names, full_sym)
-                callee_sym_stack[arch][fn_rec["symbol"]] = (fn_param_names, full_sym)
-            else:
-                stk_vals = [int(s) for s in raw_stk_exprs if re.fullmatch(r"\d+", s)]
-                # Callers are verified against this callee's declared contract `stack` (not a smaller lowered frame)!
-                contract_stk = max(eff_stack, stk_vals[-1]) if (explicit_stack and stk_vals) else eff_stack
-                callee_stack[arch][fn_rec["name"]] = contract_stk
-                callee_stack[arch][fn_rec["symbol"]] = contract_stk
-                if not explicit_stack:
-                    im["extra_clauses"] = list(im["extra_clauses"]) + [f"stack {eff_stack}"]
-                elif stk_vals and eff_stack > stk_vals[-1]:
-                    bd = res.get("stack_breakdown") or {}
-                    bd_parts = []
-                    if bd.get("callee_saved_bytes"):
-                        bd_parts.append(f"callee-saves {bd['callee_saved_bytes']} B")
-                    if bd.get("buf_bytes"):
-                        bd_parts.append(f"local bufs {bd['buf_bytes']} B")
-                    if bd.get("stack_var_bytes"):
-                        bd_parts.append(f"stack vars {bd['stack_var_bytes']} B")
-                    if bd.get("align_and_call_bytes"):
-                        bd_parts.append(f"align/call-slot {bd['align_and_call_bytes']} B")
-                    if max_call_callee_stk:
-                        bd_parts.append(f"callees {max_call_callee_stk} B")
-                    bd_str = f" (breakdown: {' + '.join(bd_parts)} = {eff_stack} B, over by {eff_stack - stk_vals[-1]} B)" if bd_parts else ""
-                    only_callee_saves = (
-                        bool(bd.get("callee_saved_bytes"))
-                        and not bd.get("buf_bytes")
-                        and not bd.get("stack_var_bytes")
-                        and not max_call_callee_stk
-                    )
-                    if fn_rec["name"] == c_abi_fn or fn_rec["name"] not in called_by_other:
-                        if only_callee_saves:
-                            cs_n = bd["callee_saved_bytes"] // 8
-                            stk_hint = (
-                                f"callee-saves push {bd['callee_saved_bytes']} B ({cs_n} callee-saved register(s)) because too many scalars are live simultaneously "
-                                f"(exceeding caller-saved registers); reduce live registers by {cs_n} to fit `stack {stk_vals[-1]}` "
-                                f"(changing `stack` on an entry contract changes its contract ID)"
-                            )
+                    if not mc:
+                        continue
+                    op_c, cname = mc.group(1), mc.group(2)
+                    if cname in callee_stack[arch]:
+                        if op_c in ("jmp", "b"):
+                            max_tail_callee_stk = max(max_tail_callee_stk, callee_stack[arch][cname])
                         else:
-                            stk_hint = (
-                                f"reduce simultaneously live `stack var`s / local `buf` bytes / callee-saved registers to fit `stack {stk_vals[-1]}` "
-                                f"(changing `stack` on an entry contract changes its contract ID; private helpers can omit `stack` to auto-compute)"
-                            )
+                            max_call_callee_stk = max(max_call_callee_stk, callee_stack[arch][cname])
+                    if cname in callee_sym_stack[arch]:
+                        c_params, c_expr = callee_sym_stack[arch][cname]
+                        # Try substituting call-site argument into callee's symbolic stack formula
+                        for cm in re.finditer(rf"\b{re.escape(cname)}\s*\(([^)]*)\)", hl_joined):
+                            cargs = [a.strip() for a in cm.group(1).split(",")]
+                            if len(cargs) == len(c_params):
+                                sub_e = c_expr
+                                for cp, ca in zip(c_params, cargs):
+                                    if re.fullmatch(r"[A-Za-z_]\w*|\d+", ca):
+                                        sub_e = re.sub(rf"\b{re.escape(cp)}\b", ca, sub_e)
+                                # Keep only if every identifier in `sub_e` is a parameter of this caller!
+                                ids_left = set(re.findall(r"\b[A-Za-z_]\w*\b", sub_e))
+                                if ids_left <= set(fn_param_names):
+                                    inferred_sym_stks.append(sub_e)
+                local_stk = res.get("local_stack", res["total_stack"])
+                eff_stack = max(res["total_stack"] + max_call_callee_stk, max_tail_callee_stk)
+                res["total_stack"] = eff_stack
+                if sym_stk_expr is not None:
+                    callee_sym_stack[arch][fn_rec["name"]] = (fn_param_names, sym_stk_expr)
+                    callee_sym_stack[arch][fn_rec["symbol"]] = (fn_param_names, sym_stk_expr)
+                    # Verify that the unconditional prologue/frame (`local_stk`) fits the base constant
+                    # of a non-negative linear symbolic stack formula (e.g. `stack 64 + 64 * depth` at `depth == 0`)
+                    # unless a `requires` clause gives a positive lower bound on one of its variables.
+                    if re.fullmatch(r"[A-Za-z0-9_+\s*]+", sym_stk_expr):
+                        sym_vars = set(re.findall(r"\b[A-Za-z_]\w*\b", sym_stk_expr))
+                        all_reqs = fn_rec["clauses_text"] + "\n" + "\n".join(im["extra_clauses"])
+                        has_pos_lb = any(
+                            re.search(rf"\b{re.escape(v)}\s*(?:>=|>)\s*[1-9]|\b[1-9]\d*\s*(?:<=|<)\s*{re.escape(v)}\b", all_reqs)
+                            for v in sym_vars
+                        )
+                        if not has_pos_lb:
+                            base_const = 0
+                            for term in sym_stk_expr.split("+"):
+                                t = term.strip()
+                                if re.fullmatch(r"\d+", t):
+                                    base_const += int(t)
+                            if local_stk > base_const:
+                                im["hl_err"] = (
+                                    f"{src}: fn `{fn_rec['name']}` ({arch}): lowered prologue/frame stack usage is {local_stk} bytes, "
+                                    f"exceeding base {base_const} of explicit `stack {sym_stk_expr}` when recursive measure is 0; "
+                                    f"raise the base constant (e.g. `stack {local_stk} + ...`) or reduce live registers/stack vars"
+                                )
+                elif inferred_sym_stks and not explicit_stack:
+                    base_sym = inferred_sym_stks[0]
+                    # The callee's formula with this function's own frame added to its number: `NUMBER + ...`, the
+                    # one shape the statement reads (`stack_lin_spec`, `stack_bits_spec`).
+                    m_num = re.fullmatch(r"(\d+)\s*\+\s*(.+)", base_sym)
+                    if res["total_stack"] > 0 and m_num:
+                        full_sym = f"{res['total_stack'] + int(m_num.group(1))} + {m_num.group(2)}"
                     else:
-                        stk_hint = f"omit `stack` on this helper to auto-compute or raise to `stack {eff_stack}`"
-                    im["hl_err"] = (
-                        f"{src}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes, "
-                        f"exceeding explicit `stack {stk_vals[-1]}`{bd_str}; {stk_hint}"
-                    )
-            # Attach Ode's fast calling convention (`preserves ...`) to every called/imported `fn`
-            # (never on the explicit `--c-abi` FFI entry function).
-            has_ret = bool(re.search(r"(?m)^\s*returns\b", fn_rec["clauses_text"]))
-            auto_call = ode_hl._build_auto_calling(
-                ode_hl.parse_param_list(raw_params), arch, res["clobbered"], has_return=has_ret,
-                arg_regs=res.get("arg_regs"),
-            )
-            if (
-                fn_rec["name"] != c_abi_fn
-                and fn_rec["name"] in called_by_other
-                and im["calling_text"] is None
-                and auto_call
-            ):
-                im["calling_text"] = auto_call
-                callee_clobbers[arch][fn_rec["name"]] = res["clobbered"]
-                callee_clobbers[arch][fn_rec["symbol"]] = res["clobbered"]
+                        full_sym = f"{res['total_stack']} + {base_sym}" if res["total_stack"] > 0 else base_sym
+                    im["extra_clauses"] = list(im["extra_clauses"]) + [f"stack {full_sym}"]
+                    callee_sym_stack[arch][fn_rec["name"]] = (fn_param_names, full_sym)
+                    callee_sym_stack[arch][fn_rec["symbol"]] = (fn_param_names, full_sym)
+                else:
+                    stk_vals = [int(s) for s in raw_stk_exprs if re.fullmatch(r"\d+", s)]
+                    # Callers are verified against this callee's declared contract `stack` (not a smaller lowered frame)!
+                    contract_stk = max(eff_stack, stk_vals[-1]) if (explicit_stack and stk_vals) else eff_stack
+                    callee_stack[arch][fn_rec["name"]] = contract_stk
+                    callee_stack[arch][fn_rec["symbol"]] = contract_stk
+                    if not explicit_stack:
+                        im["extra_clauses"] = list(im["extra_clauses"]) + [f"stack {eff_stack}"]
+                    elif stk_vals and eff_stack > stk_vals[-1]:
+                        bd = res.get("stack_breakdown") or {}
+                        bd_parts = []
+                        if bd.get("callee_saved_bytes"):
+                            bd_parts.append(f"callee-saves {bd['callee_saved_bytes']} B")
+                        if bd.get("buf_bytes"):
+                            bd_parts.append(f"local bufs {bd['buf_bytes']} B")
+                        if bd.get("stack_var_bytes"):
+                            bd_parts.append(f"stack vars {bd['stack_var_bytes']} B")
+                        if bd.get("align_and_call_bytes"):
+                            bd_parts.append(f"align/call-slot {bd['align_and_call_bytes']} B")
+                        if max_call_callee_stk:
+                            bd_parts.append(f"callees {max_call_callee_stk} B")
+                        bd_str = f" (breakdown: {' + '.join(bd_parts)} = {eff_stack} B, over by {eff_stack - stk_vals[-1]} B)" if bd_parts else ""
+                        only_callee_saves = (
+                            bool(bd.get("callee_saved_bytes"))
+                            and not bd.get("buf_bytes")
+                            and not bd.get("stack_var_bytes")
+                            and not max_call_callee_stk
+                        )
+                        if fn_rec["name"] == c_abi_fn or fn_rec["name"] not in called_by_other:
+                            if only_callee_saves:
+                                cs_n = bd["callee_saved_bytes"] // 8
+                                stk_hint = (
+                                    f"callee-saves push {bd['callee_saved_bytes']} B ({cs_n} callee-saved register(s)) because too many scalars are live simultaneously "
+                                    f"(exceeding caller-saved registers); reduce live registers by {cs_n} to fit `stack {stk_vals[-1]}` "
+                                    f"(changing `stack` on an entry contract changes its contract ID)"
+                                )
+                            else:
+                                stk_hint = (
+                                    f"reduce simultaneously live `stack var`s / local `buf` bytes / callee-saved registers to fit `stack {stk_vals[-1]}` "
+                                    f"(changing `stack` on an entry contract changes its contract ID; private helpers can omit `stack` to auto-compute)"
+                                )
+                        else:
+                            stk_hint = f"omit `stack` on this helper to auto-compute or raise to `stack {eff_stack}`"
+                        im["stack_over"] = (eff_stack, stk_vals[-1])
+                        im["hl_err"] = (
+                            f"{src}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes, "
+                            f"exceeding explicit `stack {stk_vals[-1]}`{bd_str}; {stk_hint}"
+                        )
+                # Attach Ode's fast calling convention (`preserves ...`) to every called/imported `fn`
+                # (never on the explicit `--c-abi` FFI entry function).
+                has_ret = bool(re.search(r"(?m)^\s*returns\b", fn_rec["clauses_text"]))
+                auto_call = ode_hl._build_auto_calling(
+                    ode_hl.parse_param_list(raw_params), arch, res["clobbered"], has_return=has_ret,
+                    arg_regs=res.get("arg_regs"),
+                )
+                if (
+                    fn_rec["name"] != c_abi_fn
+                    and fn_rec["name"] in called_by_other
+                    and im["calling_text"] is None
+                    and auto_call
+                ):
+                    im["calling_text"] = auto_call
+                    callee_clobbers[arch][fn_rec["name"]] = res["clobbered"]
+                    callee_clobbers[arch][fn_rec["symbol"]] = res["clobbered"]
+
+            if first is None:
+                account(im, res)
+                if "hl_meta" not in im:
+                    not_lowered[arch].update((fn_rec["name"], fn_rec["symbol"]))
+                continue
+            # `res` is the function with the declarations `moved` on the stack. The functions that call it are
+            # lowered against what it will be, so the same is worked out, on a copy of its record; the record
+            # itself gets the refusal, which gives the declarations, or says what stands against them.
+            as_moved = dict(im, extra_clauses=list(im["extra_clauses"]), portable=True)
+            account(as_moved, res)
+            if "hl_meta" not in as_moved:
+                not_lowered[arch].update((fn_rec["name"], fn_rec["symbol"]))
+            if as_moved.get("stack_over") is not None:
+                said = ode_hl.say_without_a_register(first, moved, over_stack=as_moved["stack_over"])
+            elif as_moved.get("hl_err"):
+                said = ode_hl.say_without_a_register(first, moved, then=ode_hl.HLErr(as_moved["hl_err"]))
+            else:
+                said = ode_hl.say_without_a_register(first, moved)
+            if not im.get("portable"):
+                raise UnifiedErr(said + without)
+            im["hl_err"] = said + without
+    # Every function's refusal is said at once: each refused function of the source says its own first, and
+    # then those of the others, in the order written.
+    for a in TARGETS:
+        refused = [(f["name"], f["impls"][a]) for f in fns
+                   if (own is None or f["name"] in own) and f["impls"].get(a, {}).get("hl") and f["impls"][a].get("hl_err")]
+        texts = [im["hl_err"] for _, im in refused]
+        for k, (_, im) in enumerate(refused):
+            im["hl_err"] = texts[k] + "".join(
+                f"\n\nalso, in fn `{name}`:\n{texts[j]}" for j, (name, _) in enumerate(refused) if j != k)
 
 
 def _refuse_mixed_body(lines, first_line, src):
@@ -1771,6 +1832,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     _lower_all_hl(
         merged_fns, merged_data, src,
         c_abi_fn=c_abi_fn, inlines=merged_inlines, hl_inlines=merged_hl_inlines,
+        own={f["name"] for f in root_fns},
     )
     return {
         "spec_defs": merged_spec_defs,
