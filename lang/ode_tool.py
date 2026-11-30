@@ -1282,7 +1282,7 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
             mem_rep = estimate.analyze_memory(tr, target, arch, top["frame"])
         lanes_text = None
         if show_lanes and spec_text:
-            ref_res = refute_conc.refute_function(progs, top_sym, spec_text, target)
+            ref_res = refute_conc.refute_function(progs, top_sym, spec_text, target, line_maps=lmaps)
             trace = refute_conc.lane_trace(progs, top_sym, spec_text, target, lmaps, numbers=ref_res.get("numbers"))
             if trace == []:
                 trace = [f"SIMD lane trace ({top_sym}, {target}): no instruction leaves a word of an argument in a vector register"]

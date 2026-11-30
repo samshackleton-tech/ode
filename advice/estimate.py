@@ -927,7 +927,8 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
     `init_regs`: {reg_name: int} (defaults: sp/rsp at 0x70000000 aligned to 64 B, arg pointers at distinct
                  4 KiB-separated 64 B-aligned buffers unless specified).
     `on_step(symbol, pc, row, state)`, where given, is called after each instruction has run (`row` is its table row).
-    Returns {"steps", "returned", "fault", "accesses", "final_regs", "sp_entry"}."""
+    Returns {"steps", "returned", "fault", "accesses", "final_regs", "sp_entry"}; each of `accesses` says
+    what was read ("R"), written ("W") or prefetched ("P"), where, and where the stack pointer was."""
     _, heads = load_table(target)
     sp_name = "sp" if target == "arm64" else "rsp"
     g_names = ([f"x{i}" for i in range(31)] + ["sp"]) if target == "arm64" else (
@@ -980,6 +981,7 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
         end_pc, row, bind, text = by_pc[pc]
         st.to, st.called, st.returned = None, None, False
         local_trace = []
+        sp_was = st.g[sp_name]
         try:
             conc.run(row, bind, st, trace=local_trace)
         except conc.Fault as e:
@@ -998,6 +1000,7 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
                 "kind": kind,
                 "addr": addr,
                 "size": size,
+                "sp": min(sp_was, st.g[sp_name]),  # the lowest the stack pointer was while the instruction ran
                 "file": src_row["file"] if src_row else None,
                 "line": src_row["line"] if src_row else None,
                 "typed": src_row["typed"] if src_row else text,
@@ -1030,7 +1033,7 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
                     st.g["rsp"] = (st.g["rsp"] - 8) & table.M64
                     accesses.append({
                         "step": steps - 1, "fn": cur_sym, "pc": pc, "kind": "W",
-                        "addr": st.g["rsp"], "size": 8,
+                        "addr": st.g["rsp"], "size": 8, "sp": st.g["rsp"],
                         "file": src_row["file"] if src_row else None,
                         "line": src_row["line"] if src_row else None,
                         "typed": src_row["typed"] if src_row else text,

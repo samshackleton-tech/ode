@@ -1207,7 +1207,8 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target):
                     pass
         if export_sym not in progs:
             return
-        ref = refute_conc.refute_function(progs, export_sym, full_spec_text, tgt)
+        lines = {sym: compiled_by_sym[sym]["line_map"] for sym in progs}
+        ref = refute_conc.refute_function(progs, export_sym, full_spec_text, tgt, line_maps=lines)
     except Exception:
         # Never block verification if concrete pre-filter cannot simulate a construct (e.g. vector/custom).
         return
@@ -1215,7 +1216,7 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target):
         return
     # the counterexample, and for code that moves words through vector registers where each went
     note = [refute_conc.format_refutation(ref, export_sym)] + refute_conc.lane_trace(
-        progs, export_sym, full_spec_text, tgt, {sym: compiled_by_sym[sym]["line_map"] for sym in progs}, numbers=ref["numbers"])
+        progs, export_sym, full_spec_text, tgt, lines, numbers=ref["numbers"])
     raise PackProofError(
         f"refused with a proof in {export_sym}: {ref['reason']}",
         fn_sym=export_sym, pc=None,

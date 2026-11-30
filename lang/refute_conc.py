@@ -282,6 +282,45 @@ def _fmt_env(env, kinds):
     return ", ".join(parts)
 
 
+APART = 1 << 20  # the arguments of a run are laid at least this far apart: an access just outside one is near no other
+
+
+def _after(addr, nbytes, gran):
+    """Where the argument after one of `nbytes` at `addr` is laid: on the granule, APART or more past its end."""
+    step = max(gran, APART)
+    return (addr + nbytes + APART + step - 1) // step * step
+
+
+def _outside(tr, buf_info, target, line_maps):
+    """The first read or write of a run that is inside no argument and not in the frame in use (from the
+    stack pointer up to where it was when the function was entered; on x86-64 the return address is
+    above that): (what to say of it, the access in short), or None. A prefetch reads nothing."""
+    top = tr["sp_entry"] - (8 if target == "x86_64" else 0)
+    for a in tr["accesses"]:
+        lo, hi, size = a["addr"], a["addr"] + a["size"], a["size"]
+        if a["kind"] == "P" or a["sp"] <= lo and hi <= top or any(at <= lo and hi <= at + n for at, n, _ in buf_info.values()):
+            continue
+        near = [(name, at, n) for name, (at, n, _) in buf_info.items() if at - APART // 2 <= lo < at + n + APART // 2]
+        if near:
+            name, at, n = near[0]
+            short = f"at `{name}` {'-' if lo < at else '+'} {abs(lo - at)}"
+            where = f"{short}, which is not inside `{name}` ({n} bytes)"
+        elif top - APART <= lo < top + APART:
+            short = "on the stack"
+            parts = ((min(size, a["sp"] - lo), "below the stack pointer"), (min(size, hi - top), "above the frame in use"))
+            where = "on the stack, " + " and ".join(f"{n} of them {what}" for n, what in parts if n > 0)
+        else:
+            short = f"at address {lo:#x}"
+            where = f"{short}, which is in no argument and not on the stack"
+        rows = (line_maps or {}).get(a["fn"])
+        at = next(r for r in rows if r["pc"] == a["pc"]) if rows else None
+        src = f"line {at['line']} (`{(at.get('hl_src') or at['asm']).strip()}`)" if at else f"`{a['fn']}`+{a['pc']:#x}"
+        verb, done = ("reads", "read") if a["kind"] == "R" else ("writes", "written")
+        nbytes = f"{size} byte{'' if size == 1 else 's'}"
+        return f"{src} {verb} {nbytes} {where}", f"{nbytes} {done} {short}"
+    return None
+
+
 def _param_regs(contract, kinds, target):
     """The register each argument is passed in: the one the contract's own `calling` gives it, else
     the C ABI's for its place; None where an argument has neither."""
@@ -291,18 +330,20 @@ def _param_regs(contract, kinds, target):
     return None if None in regs else regs
 
 
-def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_steps=50000):
+def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_steps=50000, line_maps=None):
     """Run concrete probe inputs on `symbol` through core/conc.py and compare against `spec_text`.
     Returns dict with status in {'FALSE', 'not refuted', 'skipped'}; with 'FALSE' also `numbers`, the
-    numbers among the arguments of the probe it was found on."""
+    numbers among the arguments of the probe it was found on. A run is judged first by each read and
+    write (inside an argument or the frame in use), then by what it leaves behind. `line_maps`, where
+    given, lets an access be said by its source line and statement."""
     probes = []
-    res = _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes)
+    res = _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes, line_maps)
     if res["status"] == "FALSE":
         res["numbers"] = probes[-1]
     return res
 
 
-def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes):
+def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes, line_maps):
     spec = ode.Spec(spec_text)
     if symbol not in spec.contracts:
         return {"status": "skipped", "reason": f"no contract for {symbol}", "cases_run": 0}
@@ -367,7 +408,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes)
                 for i, b in enumerate(bs):
                     init_mem[addr + i] = b & 0xFF
                 buf_info[name] = (addr, len(bs), "bytes")
-                cur_addr += max(gran, ((len(bs) + gran - 1) // gran) * gran)
+                cur_addr = _after(addr, len(bs), gran)
             elif k[0] == "words":
                 addr = cur_addr
                 init_regs[reg] = addr
@@ -377,9 +418,17 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes)
                     for j in range(4):
                         init_mem[addr + i * 4 + j] = raw[j]
                 buf_info[name] = (addr, len(ws) * 4, "words")
-                cur_addr += max(gran, ((len(ws) * 4 + gran - 1) // gran) * gran)
+                cur_addr = _after(addr, len(ws) * 4, gran)
 
         tr = estimate.trace_memory(programs, symbol, target, init_regs=init_regs, init_mem=init_mem, max_steps=max_steps)
+
+        # 0. Every read and write is inside an argument or the frame in use
+        out = _outside(tr, buf_info, target, line_maps)
+        if out is not None:
+            return {
+                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds), "reason": out[0],
+                "expected": "every read and write inside one argument or the frame in use", "actual": out[1],
+            }
 
         # 1. Fault or step cap
         if not tr["returned"] or tr["fault"] is not None:
@@ -620,7 +669,7 @@ def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max
                 raw = struct.pack("<I", tval)
                 for b in range(4):
                     init_mem[cur_addr + 4 * w + b] = raw[b]
-            cur_addr += max(64, ((nbytes + 63) // 64) * 64)
+            cur_addr = _after(cur_addr, nbytes, 64)
 
     source = {sym: {at["pc"]: at for at in lmap} for sym, lmap in line_maps.items()}
     events = []
