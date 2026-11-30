@@ -441,6 +441,37 @@ class TestRunSuite(unittest.TestCase):
                 self.assertNotRegex(spec, rf"\bdef {name}\(", f"{t['id']}: {name}")
             self.assertNotIn(t["entry_fn"], ("weighted_sum", "weight_of"))
 
+    def test_13_the_suite_hl_default_v21_is_the_cells_of_v20_again(self):
+        _, last = run_suite.load_preset("hl-default-v20")
+        path, suite = run_suite.load_preset("hl-default-v21")
+        self.assertEqual(suite["id"], "hl-default-v21")
+        # every key but the name and what is said of it is the last suite's: the cells, and what a cell may use
+        self.assertEqual(sorted(suite), sorted(last))
+        for key in sorted(set(suite) - {"id", "description"}):
+            self.assertEqual(suite[key], last[key], key)
+        self.assertEqual(len(suite["models"]) * len(suite["tasks"]) * len(suite["targets"]), 48)
+        self.assertEqual((suite["max_rounds"], suite["opt_rounds"], suite["max_tokens"], suite["max_usd"]), (7, 0, 32768, 15))
+        # what is said of it names what differs, says for whom the tasks are not held out, and predicts no rate
+        said = suite["description"]
+        for part in ("the 48 cells of `hl-default-v20` again", "the Quickstart, the tables, the tasks and the verifiers are as they were",
+                     "(arm `ode`: `ODE_PROVE_EFFORT=auto`)", "`ode pack` also says what comes once the report's declarations are written",
+                     "comes with the refusals of the other functions", "no longer points to an `inline fn`",
+                     "for it these tasks are not held out", "No rate is predicted.", "In v20 these cells gave 33 of 48."):
+            self.assertIn(part, said)
+        with (run_suite.ROOT / "paper" / "EXPERIMENTS" / "results-hl-default-v20.json").open("r", encoding="utf-8") as f:
+            v20 = json.load(f)
+        cells = v20["cells"]
+        self.assertEqual((sum(1 for c in cells if c.get("strict_pass")), len(cells)), (33, 48))
+        # the things it speaks of are in the tool: the arm's effort, and the words of what `ode pack` adds
+        self.assertEqual(run_suite.ARM_ENV[suite["perf_arms"]], {"ODE_PROVE_EFFORT": "auto"})
+        with (run_suite.ROOT / "lang" / "ode_tool.py").open("r", encoding="utf-8") as f:
+            tool = f.read()
+        for words in ("with these declarations written, and nothing else changed, ", "the compiler stops next at:",
+                      "store single bytes", "is a run of words"):
+            self.assertIn(words, tool, words)
+        with (run_suite.ROOT / "lang" / "ode_audit.py").open("r", encoding="utf-8") as f:
+            self.assertIn("only `fn`s. Write a `fn` that computes it, with a contract that `returns {pretty}(...)`", f.read())
+
     def test_11_what_the_coder_is_told_is_true_of_the_language(self):
         told = run_suite.SYSTEM_PROMPT
         # no operator the compiler refuses (`*` is exact and takes a constant factor: there is no `*%`)

@@ -1,0 +1,29 @@
+{
+  "id": "hl-default-v21",
+  "description": "Iteration 21 cold-room benchmark: the 48 cells of `hl-default-v20` again (3 models x 8 tasks x 2 targets), with its rounds, tokens, effort, temperature and cap. What differs from the commit of the v20 results (`9f54414`) is in what the tool says and in how long the prover searches; the Quickstart, the tables, the tasks and the verifiers are as they were. (1) Hints: where the list that a contract's `ensures` names was not said to be written, the hint names the loop that has to carry `writes`; where a word is stored at a place of a loop, it says to store single bytes; a run of a fixed count is said to be a run of words, with the way to read bytes. (2) The prover goes on from its quick search to the long one by itself (arm `ode`: `ODE_PROVE_EFFORT=auto`). (3) With a report of variables without a register, `ode pack` also says what comes once the report's declarations are written: that the source is then shown, or where its proof or the compiler stops next. (4) The refusal of a function whose body is written for one machine comes with the refusals of the other functions, as it does for a body written for both. (5) A call of a specification's `def` is refused with the way to write it (a `fn` whose contract `returns` it) and no longer points to an `inline fn`. All of this was written after reading the failing cells of v19 and v20: for it these tasks are not held out, and the rate measures whether these repairs help on the tasks they were learnt from. No rate is predicted. In v20 these cells gave 33 of 48.",
+  "models": [
+    "moonshotai/kimi-k3.1-pro",
+    "meta/muse-spark-open",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "tasks": [
+    "ct_base64_decode",
+    "der_valid",
+    "ipv4_valid",
+    "ebpf",
+    "sha256_4way",
+    "blake3_compress_4way",
+    "verifier_farkas_arena",
+    "verifier_arm64_decode"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 7,
+  "opt_rounds": 0,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "max_usd": 15
+}
