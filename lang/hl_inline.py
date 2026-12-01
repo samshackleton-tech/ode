@@ -478,6 +478,54 @@ def _rewrite_inline_returns(stmts, dst_var, inl_name, call_line, src):
     return out
 
 
+def _count_var_uses_expr(e, target):
+    """Count occurrences of variable `target` in HL expression `e`."""
+    if isinstance(e, Var):
+        return 1 if e.name == target else 0
+    if isinstance(e, IndexLoad):
+        return (1 if e.buf == target else 0) + _count_var_uses_expr(e.idx, target)
+    if isinstance(e, (BinOp, Cmp, BoolOp)):
+        return _count_var_uses_expr(e.left, target) + _count_var_uses_expr(e.right, target)
+    if isinstance(e, NotOp):
+        return _count_var_uses_expr(e.expr, target)
+    if isinstance(e, Select):
+        return (
+            _count_var_uses_expr(e.cond, target)
+            + _count_var_uses_expr(e.then_e, target)
+            + _count_var_uses_expr(e.else_e, target)
+        )
+    if isinstance(e, Call):
+        return sum(_count_var_uses_expr(a, target) for a in e.args)
+    return 0
+
+
+def _count_var_uses_stmts(stmts, target):
+    """Count dynamic-weighted occurrences of `target` in `stmts` (loop-body uses count x2)."""
+    total = 0
+    for st in stmts:
+        if isinstance(st, LetStmt) and st.expr is not None:
+            total += _count_var_uses_expr(st.expr, target)
+        elif isinstance(st, AssignStmt):
+            total += _count_var_uses_expr(st.expr, target)
+        elif isinstance(st, StoreStmt):
+            total += (1 if st.buf == target else 0) + _count_var_uses_expr(st.idx, target) + _count_var_uses_expr(st.expr, target)
+        elif isinstance(st, ReturnStmt) and st.expr is not None:
+            total += _count_var_uses_expr(st.expr, target)
+        elif isinstance(st, ExprStmt):
+            total += _count_var_uses_expr(st.expr, target)
+        elif isinstance(st, IfStmt):
+            total += _count_var_uses_expr(st.cond, target)
+            total += _count_var_uses_stmts(st.then_body, target) + _count_var_uses_stmts(st.else_body, target)
+        elif isinstance(st, BlockStmt):
+            total += _count_var_uses_stmts(st.body, target)
+        elif isinstance(st, WhileStmt):
+            total += 2 * (_count_var_uses_expr(st.cond, target) + _count_var_uses_stmts(st.body, target))
+        elif isinstance(st, ForStmt):
+            total += _count_var_uses_expr(st.lo, target) + _count_var_uses_expr(st.hi, target)
+            total += 2 * _count_var_uses_stmts(st.body, target)
+    return total
+
+
 def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None, multi_split_seen=None, arch=None, stack_vars=None):
     """Hygienically expand High-Level `inline fn` calls (statements, `let`/`var`, assignments,
     `return`, and nested expressions) in exact statement order, evaluating `const` params,
@@ -558,10 +606,23 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             elif mode == "var":
                 vmap[pname] = a.name
                 spec_emap[pname] = a
+            elif pty == "bytes":
+                if not isinstance(a, Var):
+                    raise HLErr(
+                        f"{src}: line {call_line}: inline fn `{inl.name}` buffer parameter `{pname}` "
+                        f"requires a buffer variable, not a pointer offset expression "
+                        f"(pass the base buffer and byte offset as separate arguments)"
+                    )
+                emap[pname] = a
+                spec_emap[pname] = a
             else:
                 uses_mut = bool(_used_vars_expr(a) & mutated_targets)
                 uses_stack = bool(_used_vars_expr(a) & stk_vars)
-                if isinstance(a, Num) or (isinstance(a, Var) and not uses_mut and not uses_stack):
+                if isinstance(a, Num) or (
+                    isinstance(a, Var)
+                    and not uses_mut
+                    and (not uses_stack or (not inl.requires and not inl.returns and _count_var_uses_stmts(inl.stmts, pname) <= 1))
+                ):
                     emap[pname] = a
                     spec_emap[pname] = a
                 else:
@@ -706,6 +767,11 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         if isinstance(e, BinOp):
             lp, l = _lift_expr(e.left, call_line, cenv, stk_vars)
             rp, r = _lift_expr(e.right, call_line, cenv, stk_vars)
+            if lp and rp and isinstance(l, BinOp):
+                seq[0] += 1
+                lt = f"__inl_{seq[0]}_bin"
+                lp = lp + [LetStmt(lt, None, l, False, e.line)]
+                l = Var(lt, e.line)
             return lp + rp, BinOp(e.op, l, r, e.line)
         if isinstance(e, Cmp):
             lp, l = _lift_expr(e.left, call_line, cenv, stk_vars)

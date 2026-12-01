@@ -140,6 +140,12 @@ def _make_cases(contract, n_cases=16, seed=1):
         "b64_valid", "b64_bad_last", "ipv4_ok", "zero", "first_nz",
         "last_nz", "all_ff", "ramp", "same_a", "diff_first", "diff_last",
     ]
+    pure_scalar = (
+        not any(kk[0] in ("bytes", "words") for _, kk in kinds)
+        and contract.get("decreases") is None
+    )
+    num_idx = {nm: idx for idx, (nm, kk) in enumerate(kinds) if kk[0] == "number"}
+    n_num = len(num_idx)
     cases = []
 
     for ci in range(max(n_cases * 3, 32)):
@@ -177,7 +183,32 @@ def _make_cases(contract, n_cases=16, seed=1):
                     env[name] = cands[ci] if ci < len(cands) else rng.randint(l, cap_h)
                 else:
                     cands = [v for v in [l, l + 1, 0, 1, 2, 7, 16, 64, cap_h] if l <= v <= cap_h]
-                    env[name] = cands[ci] if ci < len(cands) else rng.randint(l, cap_h)
+                    if pure_scalar:
+                        p_i = num_idx[name]
+                        hi_cands = [v for v in [l, l + 1, 0, 1, 32767, 32768, 65535, h // 2, h - 1, h] if l <= v <= h]
+                        # Deterministic small-value prefix (0..4), then deterministic per-param max x small/mid
+                        # mixes (5..10) so 16-case prefilter always hits (hi, 1) / (hi, 32767) / (l, hi) / (hi, hi),
+                        # followed by random boundary mixes and general random draws.
+                        if ci < 5 and ci < len(cands):
+                            env[name] = cands[ci]
+                        elif ci == 5:
+                            env[name] = h if (n_num == 1 or p_i == 0) else l
+                        elif ci == 6:
+                            env[name] = h if (n_num == 1 or p_i == 0) else (l + 1 if l + 1 <= h else l)
+                        elif ci == 7:
+                            env[name] = h if (n_num == 1 or p_i == 0) else (32767 if l <= 32767 <= h else h // 2)
+                        elif ci == 8:
+                            env[name] = h if (n_num == 1 or p_i == (n_num - 1)) else l
+                        elif ci == 9:
+                            env[name] = h
+                        elif ci == 10:
+                            env[name] = (h - 1) if h > l else h
+                        elif ci < 20 and hi_cands:
+                            env[name] = rng.choice(hi_cands)
+                        else:
+                            env[name] = rng.randint(l, cap_h)
+                    else:
+                        env[name] = cands[ci] if ci < len(cands) else rng.randint(l, cap_h)
             elif k[0] == "word":
                 w_cands = [64, 0, 1, 11, 0x12345678, 0xFFFFFFFF]
                 env[name] = ode.Word((w_cands[ci] if ci < len(w_cands) else rng.getrandbits(32)) & 0xFFFFFFFF)
@@ -471,6 +502,13 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
                     "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
                     "reason": f"return value in {ret_reg} disagrees with contract",
                     "expected": str(want), "actual": str(got),
+                }
+            rb = contract.get("ret_below")
+            if rb is not None and got >= rb:
+                return {
+                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
+                    "reason": f"return value in {ret_reg} violates contract bound `below {rb}`",
+                    "expected": f"< {rb}", "actual": str(got),
                 }
 
         # 4. Check output buffers (`ensures OUT = EXPR`)

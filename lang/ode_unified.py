@@ -252,9 +252,28 @@ def _attach_returns_below(clauses_text, bound):
 
 
 def _expand_comma_requires(clauses_text):
-    """Allow comma-separated `requires a <= b, b <= c` (splitting only at top-level commas, never inside `(...)`)."""
+    """Allow comma-separated `requires a <= b, b <= c` (splitting only at top-level commas, never inside `(...)`),
+    and join continuation lines following a trailing comma on `requires`."""
+    raw_lines = clauses_text.splitlines()
+    joined = []
+    idx = 0
+    while idx < len(raw_lines):
+        raw = raw_lines[idx]
+        s = _strip_line_comment(raw).strip()
+        if s.startswith("requires "):
+            buf = s
+            while buf.endswith(",") and idx + 1 < len(raw_lines):
+                nxt = _strip_line_comment(raw_lines[idx + 1]).strip()
+                if not nxt or _CONTRACT_CLAUSE_RE.match(nxt):
+                    break
+                buf = buf + " " + nxt
+                idx += 1
+            joined.append(buf)
+        else:
+            joined.append(raw)
+        idx += 1
     out = []
-    for raw in clauses_text.splitlines():
+    for raw in joined:
         code = _strip_line_comment(raw)
         s = code.strip()
         if s.startswith("requires "):
