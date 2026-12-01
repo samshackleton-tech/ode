@@ -10,9 +10,9 @@ use crate::arith::{
     r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    check_fact, entail, eval_sexpr, flat_key, flat_keys, is_word32_row, is_wown, key_ok,
-    linpre_row_num, nameval, parse_rec_body, r_same_row, rec_bound_facts, returns_record, run_at,
-    same_key, sym_know, w_env, w_high_of, w_id_of, weval,
+    check_fact, entail, eval_sexpr, flat_key, flat_keys, held_values, is_word32_row, is_wown,
+    key_ok, linpre_row_num, nameval, parse_rec_body, r_same_row, rec_bound_facts, returns_record,
+    run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, SExpr};
 use crate::state::{
@@ -1657,6 +1657,13 @@ pub fn do_sym_call(
                     st.facts.push(r_sub(&r, &rv));
                 }
                 other => {
+                    for (c0, r0) in held_values(st) {
+                        if c0 == other {
+                            st.facts.push(r_sub(&rv, &r0));
+                            st.facts.push(r_sub(&r0, &rv));
+                            break;
+                        }
+                    }
                     st.eqs.insert(0, (other, SpecVal::Row(rv)));
                 }
             }

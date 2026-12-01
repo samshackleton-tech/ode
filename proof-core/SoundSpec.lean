@@ -232,6 +232,13 @@ theorem Value.unique {defs : List Def} {env : List (String × Val)} {e : SExpr} 
   rw [a] at b
   injection b
 
+theorem CallValue.unique {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {c : SCall} {x y : Val}
+    (hx : CallValue ctx s0 ρ c x) (hy : CallValue ctx s0 ρ c y) : x = y := by
+  unfold CallValue at hx hy
+  cases h : findDef ctx.defs c.f with
+  | none => simp [h] at hx
+  | some d => simp [h] at hx hy; exact Value.unique hx hy
+
 /-- The things a definition is used with have these values. -/
 def Values (defs : List Def) (env : List (String × Val)) (l : SExpr) (vs : List Val) : Prop :=
   ∃ fuel, evalList (evalSpec defs fuel env) l = some vs

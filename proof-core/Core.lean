@@ -4394,7 +4394,11 @@ def symCallPlain (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
           let (res, s2) ← seval ctx env s1 e
           match res with
           | .val (.lin v) => pure { s2 with facts := [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v] ++ s2.facts }
-          | .tail call => pure { s2 with spec := .value call (Lin.var rv) :: s2.spec }
+          | .tail call =>
+            let eqs := match knownValue s2.spec call with
+              | some v => [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v]
+              | none => []
+            pure { s2 with spec := .value call (Lin.var rv) :: s2.spec, facts := eqs ++ s2.facts }
           | _ => refuse "a function returns a number"
 
 /-! ## A call of a function that writes a run of words for its caller

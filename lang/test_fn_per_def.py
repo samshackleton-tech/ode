@@ -161,7 +161,7 @@ class FnPerDefTests(unittest.TestCase):
                          "Of `w` the caller knows what the contract of `weight_of` says and no more",
                          "(hence `acc <= 255 * i`, not `99 * i`)",
                          "So test `w`, not the byte again",
-                         "Call a helper once for each use of its `def`",
+                         "Two calls with identical arguments are known equal",
                          "the helper's body uses `select` in place of `if` under the same `returns`"):
                 self.assertIn(said, text, name)
         # the Quickstart no longer sends the coder to an `inline fn` for what follows a definition
@@ -180,12 +180,14 @@ class FnPerDefTests(unittest.TestCase):
         self.assert_shown(sources()["pasted"], "pasted")
 
     def test_04_the_caller_tests_the_result_and_not_the_byte_again(self):
-        for name in ("tests the byte", "adds the byte", "calls the helper again"):
+        for name in ("tests the byte", "adds the byte"):
             for arch in ARCHES:
                 reason, diag = self.refusal(sources()[name], arch, re.sub(r"\W+", "_", name))
                 # a comparison of the specification is left open (which `if` of `weight`, or of `sum_from`, holds)
                 self.assertRegex(reason, r"\Aneed (below|compare)\n", f"{name} {arch}")
                 self.assertIn("def weight", diag, f"{name} {arch}")
+        # calling the same helper again with identical arguments is known equal and shown!
+        self.assert_shown(sources()["calls the helper again"], "calls_the_helper_again")
         # no helper at all
         self.assert_shown(sources()["opened"], "opened")
 

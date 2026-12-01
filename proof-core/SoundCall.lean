@@ -2313,7 +2313,20 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
               show CallValue ctx s0 ρ3 call (.int (ev ρ3 (Lin.var (s.nvars + c.retReg))))
               rw [hnew]
               exact (sem _).mp val
-            exact ⟨hrip, ρ3, ag3, Nat.le_trans (Nat.le_add_right _ _) c3.mono, c3.holds.withSpec _ hv, c3.wf.withSpec _ ⟨bd, bvar⟩⟩
+            cases hk : knownValue s3.spec call with
+            | none =>
+              simp only [hk, List.nil_append]
+              exact ⟨hrip, ρ3, ag3, Nat.le_trans (Nat.le_add_right _ _) c3.mono, c3.holds.withSpec _ hv, c3.wf.withSpec _ ⟨bd, bvar⟩⟩
+            | some v0 =>
+              simp only [hk]
+              have hm := knownValue_mem hk
+              have hv0 : CallValue ctx s0 ρ3 call (.int (ev ρ3 v0)) := c3.holds.spec _ hm
+              have bv0 : bounded s3.nvars v0 := (c3.wf.spec _ hm).2
+              have heq := CallValue.unique hv0 hv
+              injection heq with heq
+              exact ⟨hrip, ρ3, ag3, Nat.le_trans (Nat.le_add_right _ _) c3.mono,
+                (c3.holds.more _ (all_two (by rw [holds_iff, ev_sub]; omega) (by rw [holds_iff, ev_sub]; omega))).withSpec _ hv,
+                (c3.wf.more _ (all_two (bounded_sub bv0 bvar) (bounded_sub bvar bv0))).withSpec _ ⟨bd, bvar⟩⟩
           | val v =>
             cases v with
             | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim

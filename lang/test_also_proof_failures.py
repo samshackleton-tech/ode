@@ -118,7 +118,7 @@ fn top(x: number) -> u64
 {
     let a := h_bad(x)
     let b := h_ok(x)
-    return a + b
+    return a + b + 1
 }
 """
         entry_ok = """

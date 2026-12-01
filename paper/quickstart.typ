@@ -261,7 +261,7 @@ Because `(a[i] + 256 - b[i]) & 255` and `(diff + 255) >> 8` never branch on `a[i
 #with_note([
   *What a contract hides:* the same bound, `acc <= 99 * i`, is shown where `weight_of` is an `inline fn`: its body is pasted into the caller and verified there. Keep `inline fn` for straight-line steps.
 ])[
-  Of `w` the caller knows what the contract of `weight_of` says and no more: that it is `weight(a[i])`, and below 256 (hence `acc <= 255 * i`, not `99 * i`). So test `w`, not the byte again: the specification's `weight(a[i]) == 255` is the code's `w == 255`, with no `def` to open. Call a helper once for each use of its `def` and keep the result in a variable. Every helper `fn` with `if`/`while` must declare `trace depends on <params>` (omitting `trace` means `trace depends on nothing`, forbidding branches on arguments); where bytes are kept out of the trace, the helper's body uses `select` in place of `if` under the same `returns`.
+  Of `w` the caller knows what the contract of `weight_of` says and no more: that it is `weight(a[i])`, and below 256 (hence `acc <= 255 * i`, not `99 * i`). So test `w`, not the byte again: the specification's `weight(a[i]) == 255` is the code's `w == 255`, with no `def` to open. Two calls with identical arguments are known equal, though binding `w` once avoids repeating the work. Every helper `fn` with `if`/`while` must declare `trace depends on <params>` (omitting `trace` means `trace depends on nothing`, forbidding branches on arguments); where bytes are kept out of the trace, the helper's body uses `select` in place of `if` under the same `returns`.
 ]
 
 #fullwidth[
