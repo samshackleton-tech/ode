@@ -1591,6 +1591,20 @@ def _parse_single_unified(text, src="<ode>"):
             parsed_fn_params = ode_hl.parse_param_list(raw_params_text)
             pnames_set = {nm for nm, _ in parsed_fn_params}
             if fn_cerr is None:
+                try:
+                    p_storage = ode_hl.parse_param_storage(raw_params_text, src=f"{src}: line {line_no}")
+                except ode_hl.HLErr as exc:
+                    fn_cerr = str(exc)
+                    p_storage = {}
+                if fn_cerr is None and p_storage:
+                    for pname_i, pty_i in parsed_fn_params:
+                        if pname_i in p_storage and "bytes" in pty_i:
+                            fn_cerr = (
+                                f"{src}: line {line_no}: `fn {fname}`: buffer parameter `{pname_i}` "
+                                f"cannot be declared `stack` (a stack variable cannot be indexed as a pointer)"
+                            )
+                            break
+            if fn_cerr is None:
                 for pname_i, pty_i in parsed_fn_params:
                     m_blen = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s+bytes$", pty_i.strip())
                     if m_blen and m_blen.group(1) not in pnames_set:

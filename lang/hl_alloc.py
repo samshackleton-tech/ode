@@ -415,6 +415,9 @@ def allocate_vars(self):
                     else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL))
     ret_reg = "x0" if self.arch == "arm64" else "rax"
 
+    stack_params = set(getattr(self, "stack_params", ()))
+    self.stack_param_spills = []  # [(pname, entry_reg)]
+
     # For private helpers taking more parameters than C-ABI registers (>6 on x86_64, >8 on arm64)
     # that also make calls, place call-live parameters (buffer & proof-clause params first) into
     # call-safe registers within `priv_regs[:len(self.params)]` without disturbing parameters
@@ -422,7 +425,7 @@ def allocate_vars(self):
     if self.allow_private_args and len(self.params) > len(c_abi_regs):
         call_live_idxs = [
             i for i, (pn, _) in enumerate(self.params)
-            if self.var_crossed_calls.get(pn)
+            if self.var_crossed_calls.get(pn) and pn not in stack_params
         ]
         if call_live_idxs:
             # Permute ONLY within `priv_regs[:len(self.params)]` so the helper never claims extra
@@ -559,13 +562,21 @@ def allocate_vars(self):
     # Exclude `zmm15` so `u32x4` scratch (`xmm15`) can never clobber a live `u32x16` register.
     vec16_pool_all = [f"zmm{k}" for k in range(16, 31)] + [f"zmm{k}" for k in range(1, 15)]
 
-    # 1. Assign parameters: pass-through params preserved by their crossed callees stay in-place (zero copy/push!)
+    # 1. Assign parameters: pass-through params preserved by their crossed callees stay in-place (zero copy/push!);
+    # explicit `stack` parameters are stored to dedicated stack slots in the prologue so their entry registers stay free.
     param_regs = set()
     kept_in_place = {}  # pname -> areg (unchanged across crossed calls)
-    param_needs_copy = {pname: _call_clob_for_param(pname, idx) for idx, (pname, _) in enumerate(self.params)}
+    param_needs_copy = {
+        pname: (False if pname in stack_params else _call_clob_for_param(pname, idx))
+        for idx, (pname, _) in enumerate(self.params)
+    }
     untouched_param_regs = {
         arg_regs[idx] for idx, (pname, _) in enumerate(self.params)
-        if not param_needs_copy[pname]
+        if not param_needs_copy[pname] and pname not in stack_params
+    }
+    copied_src_regs = {
+        arg_regs[idx] for idx, (pname, _) in enumerate(self.params)
+        if param_needs_copy[pname]
     }
     # Union of callee clobbers across all calls for picking a safe caller-saved target for copied params
     def _clob_for_crossed(crossed, include_pass_through=True):
@@ -582,9 +593,9 @@ def allocate_vars(self):
                 clob.add(c_regs[k])
         return clob
 
-    # First record pass-through / non-copied params so copied params and locals know `kept_in_place`
+    # First record pass-through / non-copied register params so copied params and locals know `kept_in_place`
     for idx, (pname, _) in enumerate(self.params):
-        if not param_needs_copy[pname]:
+        if not param_needs_copy[pname] and pname not in stack_params:
             kept_in_place[pname] = arg_regs[idx]
 
     copied_caller_taken = set()
@@ -594,11 +605,13 @@ def allocate_vars(self):
         areg = arg_regs[idx]
         pty = self.param_types[pname]
         self.var_ty[pname] = pty
+        if pname in stack_params:
+            continue
         if param_needs_copy[pname]:
             p_clob = _clob_for_crossed(self.var_crossed_calls.get(pname, ()))
             safe_caller = [
                 r for r in caller_pool_all
-                if r not in p_clob and r not in untouched_param_regs
+                if r not in p_clob and r not in untouched_param_regs and r not in copied_src_regs
                 and r not in copied_caller_taken and r not in self_passthrough_regs
             ]
             safe_callee = [r for r in callee_pool_all if r not in p_clob and r not in copied_callee_taken]
@@ -697,6 +710,12 @@ def allocate_vars(self):
             )
         lines.append(("    - or pass" if len(lines) > 1 and lines[-1].startswith("    - ") else "    - pass")
                      + " fewer parameters across the call / split into a smaller helper `fn`")
+        scalar_ex = cold_candidates[0] if cold_candidates else (pname if not is_bytes(pname) else None)
+        if scalar_ex is not None:
+            lines.append(
+                f"    - or declare a scalar parameter directly on the stack in the signature: "
+                f"`stack({self.arch}) {scalar_ex}: u64`"
+            )
         raise HLErr("\n".join(lines))
 
     # Parameter registers stay in `caller_pool_avail` (except `self_passthrough_regs`, which stay
@@ -729,6 +748,18 @@ def allocate_vars(self):
             self.var_map.append((bname, f"buf[{bsz}]", f"[sp+{off}]", f"align {balign}"))
             off += bsz
     buf_bytes_total = off
+
+    # 2b. Dedicated 8-byte stack slots for explicit `stack` / `stack(arch)` scalar parameters
+    for idx, (pname, _) in enumerate(self.params):
+        if pname not in stack_params:
+            continue
+        areg = arg_regs[idx]
+        pty = self.param_types[pname]
+        off = (off + 7) // 8 * 8
+        self.var_loc[pname] = ("spill", off)
+        self.var_map.append((pname, f"stack param ({pty})", f"[sp+{off}]", f"from {areg}"))
+        self.stack_param_spills.append((pname, areg))
+        off += 8
 
     # 3. Deterministic greedy graph coloring in declaration order (zero silent spills; use `stack var` explicitly!)
     callee_used_set = set(self.callee_saved)

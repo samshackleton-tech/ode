@@ -41,11 +41,12 @@ from hl_alloc import (
 # ---------------------------------------------------------------------------
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, stack_budget=None):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, stack_budget=None, param_storage=None):
         self.fn_name = fn_name
         self.params = params          # [(name, kind_str)]
         self.param_names = [p[0] for p in params]
         self.param_set = set(self.param_names)
+        self.param_storage = dict(param_storage) if param_storage else {}
         self.arch = arch              # "x86_64" or "arm64"
         self.src = src
         self.fn_names = set(fn_names) if fn_names is not None else None
@@ -93,11 +94,23 @@ class HLLower:
                 self.param_types[pname] = "u8"
             else:
                 self.param_types[pname] = "u64"
+        self.stack_params = set()
+        for pname, _ in params:
+            st_spec = self.param_storage.get(pname, False)
+            if st_spec:
+                if self.param_types.get(pname) == "bytes":
+                    raise HLErr(
+                        f"{self.src}: fn `{self.fn_name}`: buffer parameter `{pname}` "
+                        f"cannot be declared `stack` (a stack variable cannot be indexed as a pointer)"
+                    )
+                if _is_on_stack(st_spec, self.arch):
+                    self.stack_params.add(pname)
         self.self_call_line = _first_self_call_line(self.stmts, self.fn_name)
 
         self.var_loc = {}        # name -> ("reg", reg) | ("spill", sp_offset) | ("buf", sp_offset)
         self.var_ty = {}         # name -> "u64" | "u8" | "u32x4" | "u32x16" | "bytes" | "buf"
         self.copied_params = []  # [(pname, entry_reg, saved_reg)]
+        self.stack_param_spills = []  # [(pname, entry_reg)]
         self.callee_saved = []   # list of callee-saved regs used
         self.uses_zmm = False
         self.frame_bytes = 0     # local buffer + spill bytes (excluding saved regs)
@@ -123,7 +136,7 @@ class HLLower:
                     self.stmts, self.param_names, self.fn_names, self_name=fn_name, arch=self.arch,
                     written_vars=self.fn_written_vars,
                 )
-                self.var_loc, self.var_ty, self.copied_params, self.callee_saved, self.var_map = {}, {}, [], [], []
+                self.var_loc, self.var_ty, self.copied_params, self.stack_param_spills, self.callee_saved, self.var_map = {}, {}, [], [], [], []
                 self.uses_zmm, self.frame_bytes, self.total_stack = False, 0, 0
                 allocate_vars(self)
             else:
@@ -139,7 +152,7 @@ class HLLower:
         self.pure_aliases = {}   # immutable `let` var -> (spec_expr_str, vars_used)
         self.defined_vars = set(self.param_names)
         self.reg_owner = {self.var_loc[p][1]: p for p in self.param_names if self.var_loc[p][0] == "reg"}
-        self.slot_owner = {}          # sp_off -> scalar stack var currently holding that 8-byte slot
+        self.slot_owner = {self.var_loc[p][1]: p for p in self.param_names if self.var_loc[p][0] == "spill"}
 
     def _stack_entry_off(self, sp_off):
         """Return the entry-relative signed stack offset (`entry_rsp + off`) for `[sp + sp_off]`."""
@@ -434,6 +447,9 @@ class HLLower:
                 self.emit(line, f"push {r}")
             if self.frame_bytes > 0:
                 self.emit(line, f"sub rsp, {self.frame_bytes}")
+            for pname, areg in self.stack_param_spills:
+                sp_off = self.var_loc[pname][1]
+                self.emit(line, f"mov qword ptr [rsp + {sp_off}], {areg}")
             for _, areg, cs in self.copied_params:
                 self.emit(line, f"mov {cs}, {areg}")
         else:
@@ -446,6 +462,9 @@ class HLLower:
             for r in self.callee_saved:
                 self.emit(line, f"str {r}, [sp, {slot}]")
                 slot += 8
+            for pname, areg in self.stack_param_spills:
+                sp_off = self.var_loc[pname][1]
+                self.emit(line, f"str {areg}, [sp, {sp_off}]")
             for _, areg, cs in self.copied_params:
                 self.emit(line, f"mov {cs}, {areg}")
 
@@ -2656,7 +2675,8 @@ def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", f
     if on_stack:
         _declared_on_stack(stmts, set(on_stack), arch)
     params = parse_param_list(params_text)
-    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, stack_budget=stack_budget)
+    param_storage = parse_param_storage(params_text, src=src)
+    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, stack_budget=stack_budget, param_storage=param_storage)
     res = lowerer.lower()
     # Group lowered asm lines by original High-Level Ode source line for `ode advise --asm`
     src_by_no = {first_line + i: raw.rstrip() for i, raw in enumerate(lines)}

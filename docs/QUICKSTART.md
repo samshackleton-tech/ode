@@ -86,7 +86,7 @@ High-Level Ode lowers statements in written order, with lexical block scoping an
 | Construct | Syntax | Deterministic lowering & proof semantics |
 |---|---|---|
 | Immutable / mutable scalar | `let x := expr`, `var i: u64 := 0`, `var b: u8 := 0`, `{ ... }` | A register (`u64`/`number` 64-bit, `u8` 0..255; no `u32` local — use `u64` + `& 0xFFFFFFFF`); `{ ... }` and dead params free registers at once. |
-| Explicit stack variable | `stack var x: u64 := 0`, `stack let v: u32x4 := expr` | A stack slot, never picked by the compiler. Registers: `x86_64` 12 scalar (6 kept across a call), 14 `u32x4`; `arm64` 22 (10), 22. More is refused, with the declarations to write `stack` before. |
+| Explicit stack variable / param | `stack var x: u64 := 0`, `stack(x86_64) p: u64`, `stack let v: u32x4 := e` | A stack slot, never picked by the compiler (stripped from `.ocl` contracts on params). Registers: `x86_64` 12 scalar (6 kept across a call), 14 `u32x4`; `arm64` 22 (10), 22. More is refused, with the declarations to write `stack` before. |
 | Local stack buffer | `buf tmp[64] align 16` (or `align 64`) | Fixed aligned stack frame slot; no dynamic allocation. On `x86_64`, leaf frames using `align >= 16` or `u32x16` pad to keep `rsp` 16-byte aligned. |
 | Exact arithmetic (default) | `a + b`, `a - b`, `a * K` (`K` a constant), `x += k`, `x -= k` | Verifier proves no 64-bit unsigned overflow or underflow. |
 | Explicit wrapping mod $2^{64}$ | `a +% b`, `a -% b`, `x +%= k`, `x -%= k` | Emits hardware wraparound (`wrap` proof marker); enables single-compare unsigned range checks like `(c -% 65) <= 25`. |

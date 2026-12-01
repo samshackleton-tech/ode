@@ -1675,8 +1675,27 @@ def _clobber_sensitive_vars(e):
 # Public Entry Points
 # ---------------------------------------------------------------------------
 
+def _parse_param_name_storage(nm_raw, src="<ode>"):
+    """Parse optional `stack` / `stack(x86_64)` / `stack(arm64)` prefix on a parameter name.
+    Returns `(clean_name, storage)` where `storage` is `False | True | frozenset[str]`."""
+    s = nm_raw.strip()
+    m = re.match(r"^stack(?:\s*\(\s*([^)]*?)\s*\))?\s+([A-Za-z_]\w*)$", s)
+    if not m:
+        return s, False
+    tgt, clean = m.group(1), m.group(2)
+    if tgt is None:
+        return clean, True
+    tgt = tgt.strip()
+    if tgt not in ("x86_64", "arm64"):
+        raise HLErr(
+            f"{src}: unsupported `stack({tgt})` target on parameter `{clean}` "
+            f"(expected `stack`, `stack(x86_64)`, or `stack(arm64)`)"
+        )
+    return clean, frozenset({tgt})
+
+
 def parse_param_list(params_text):
-    """Parse `a: n bytes, n: u64, c: u8` -> `[("a", "n bytes"), ("n", "u64"), ("c", "u8")]`."""
+    """Parse `a: n bytes, stack(x86_64) n: u64, c: u8` -> `[("a", "n bytes"), ("n", "u64"), ("c", "u8")]`."""
     out = []
     if not params_text.strip():
         return out
@@ -1686,14 +1705,33 @@ def parse_param_list(params_text):
             continue
         if ":" not in part:
             continue
-        nm, ty = part.split(":", 1)
-        out.append((nm.strip(), ty.strip()))
+        nm_raw, ty = part.split(":", 1)
+        m = re.match(r"^stack(?:\s*\([^)]*\))?\s+([A-Za-z_]\w*)$", nm_raw.strip())
+        nm = m.group(1) if m else nm_raw.strip()
+        out.append((nm, ty.strip()))
+    return out
+
+
+def parse_param_storage(params_text, src="<ode>"):
+    """Parse optional `stack` / `stack(arch)` storage annotations on parameters -> `{name: storage}`."""
+    out = {}
+    if not params_text.strip():
+        return out
+    for part in params_text.split(","):
+        part = part.strip()
+        if not part or ":" not in part:
+            continue
+        nm_raw, _ = part.split(":", 1)
+        nm, storage = _parse_param_name_storage(nm_raw, src=src)
+        if storage:
+            out[nm] = storage
     return out
 
 
 def normalize_contract_params(params_text):
     """Normalize High-Level Ode types (`u64`, `u32`, `u8`) in parameter lists to Ode spec `number`,
-    returning `(normalized_params_text, extra_requires_lines)`."""
+    stripping implementation-only `stack` / `stack(arch)` storage annotations so content-addressed
+    `.ocl` contracts stay storage-free. Returns `(normalized_params_text, extra_requires_lines)`."""
     if not params_text.strip():
         return params_text, []
     parts = []
@@ -1703,7 +1741,9 @@ def normalize_contract_params(params_text):
         if not s:
             continue
         if ":" in s:
-            nm, ty = [x.strip() for x in s.split(":", 1)]
+            nm_raw, ty = [x.strip() for x in s.split(":", 1)]
+            m = re.match(r"^stack(?:\s*\([^)]*\))?\s+([A-Za-z_]\w*)$", nm_raw)
+            nm = m.group(1) if m else nm_raw
             if ty in SCALAR_INT_TYPES:
                 parts.append(f"{nm}: number")
                 bound = SCALAR_INT_TYPES[ty]
@@ -1711,7 +1751,7 @@ def normalize_contract_params(params_text):
                     extra_req.append(f"requires 0 <= {nm}")
                     extra_req.append(f"requires {nm} <= {bound - 1}")
             else:
-                parts.append(s)
+                parts.append(f"{nm}: {ty}")
         else:
             parts.append(s)
     return ", ".join(parts), extra_req
