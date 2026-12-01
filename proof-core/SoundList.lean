@@ -374,53 +374,49 @@ theorem filled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
         · exact bhere
         · exact hb nv m
       obtain ⟨ρ1, c1, sem1, bd1⟩ := seval_sound E _ b e1 H wf hb'
-      cases res with
-      | list _ => exact (refuse_ok h).elim
-      | tail _ => exact (refuse_ok h).elim
-      | val v =>
-        cases v with
-        | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
-        | lin v =>
-          simp only at h
-          obtain ⟨_, r2, g1, h⟩ := V.bind_ok h
-          obtain ⟨_, r3, g2, h⟩ := V.bind_ok h
-          have g1 := entail_sound g1 ρ1 c1.holds.facts
-          have g2 := entail_sound g2 ρ1 c1.holds.facts
-          simp only [ev_sub] at g1 g2
-          obtain ⟨ρ2, c2, rest2⟩ := filled_sound E hw count (k + 1) h c1.holds c1.wf (hb.mono c1.mono) (bounded_mono c1.mono bl)
-          refine ⟨ρ2, c1.then c2, ?_⟩
-          intro t ht
-          cases t with
-          | succ t =>
-            have := rest2 t (by omega)
-            have e : k + 1 + t = k + (t + 1) := by omega
-            rw [e] at this
-            exact this
-          | zero =>
-            -- the place itself: what was written there is the thing's value
-            have sem : Value ctx.defs (semEnv ctx s0 ρ1 ((x, SVal.lin (Lin.add lo (Lin.const (k : Int)))) :: env)) b (.int (ev ρ1 v)) := sem1
-            have envE : semEnv ctx s0 ρ1 ((x, SVal.lin (Lin.add lo (Lin.const (k : Int)))) :: env) =
-                (x, Val.int (ev ρ2 lo + ((k + 0 : Nat) : Int))) :: semEnv ctx s0 ρ2 env := by
-              show (x, semv ctx s0 ρ1 (SVal.lin (Lin.add lo (Lin.const (k : Int))))) :: semEnv ctx s0 ρ1 env = _
-              rw [semEnv_agree (hb.mono c1.mono) c2.agree]
-              congr 2
-              show Val.int (ev ρ1 (Lin.add lo (Lin.const (k : Int)))) = _
-              rw [ev_add, ev_const, ev_agree (bounded_mono c1.mono bl) c2.agree]
-              rfl
-            rw [envE] at sem
-            obtain ⟨name', r', n', q1, q2, q3, q4⟩ := H.wrote w o byte mo
-            rw [hw] at q1
-            injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
-            subst q1 qn
-            have eo' := ev_isConst (ρ := ρ) eo
-            simp only [ev_sub, ev_add, ev_const] at eo'
-            have el := ev_agree bl (c1.then c2).agree
-            have eb := ev_agree (wf.wrote w o byte mo).2 c1.agree
-            have hval : (st.mem (s0.reg r + (ev ρ2 lo + ((k + 0 : Nat) : Int)).toNat) : Int) = ev ρ1 v := by
-              have : ev ρ2 lo + ((k + 0 : Nat) : Int) = ev ρ o := by rw [← el]; simp only [Nat.add_zero]; omega
-              rw [this, q4]; omega
-            rw [← hval] at sem
-            exact sem
+      obtain ⟨⟨v, s2⟩, r2, e2, h⟩ := V.bind_ok h
+      obtain ⟨ρ2, c2, sem2, _⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1
+      obtain ⟨_, r3, g1, h⟩ := V.bind_ok h
+      obtain ⟨_, r4, g2, h⟩ := V.bind_ok h
+      have g1 := entail_sound g1 ρ2 c2.holds.facts
+      have g2 := entail_sound g2 ρ2 c2.holds.facts
+      simp only [ev_sub] at g1 g2
+      have c12 := c1.then c2
+      obtain ⟨ρ3, c3, rest3⟩ := filled_sound E hw count (k + 1) h c2.holds c2.wf (hb.mono c12.mono) (bounded_mono c12.mono bl)
+      refine ⟨ρ3, c12.then c3, ?_⟩
+      intro t ht
+      cases t with
+      | succ t =>
+        have := rest3 t (by omega)
+        have e : k + 1 + t = k + (t + 1) := by omega
+        rw [e] at this
+        exact this
+      | zero =>
+        -- the place itself: what was written there is the thing's value
+        have sem : Value ctx.defs (semEnv ctx s0 ρ1 ((x, SVal.lin (Lin.add lo (Lin.const (k : Int)))) :: env)) b (.int (ev ρ2 v)) := sem2
+        have c23 := c2.then c3
+        have envE : semEnv ctx s0 ρ1 ((x, SVal.lin (Lin.add lo (Lin.const (k : Int)))) :: env) =
+            (x, Val.int (ev ρ3 lo + ((k + 0 : Nat) : Int))) :: semEnv ctx s0 ρ3 env := by
+          show (x, semv ctx s0 ρ1 (SVal.lin (Lin.add lo (Lin.const (k : Int))))) :: semEnv ctx s0 ρ1 env = _
+          rw [semEnv_agree (hb.mono c1.mono) c23.agree]
+          congr 2
+          show Val.int (ev ρ1 (Lin.add lo (Lin.const (k : Int)))) = _
+          rw [ev_add, ev_const, ev_agree (bounded_mono c1.mono bl) c23.agree]
+          rfl
+        rw [envE] at sem
+        obtain ⟨name', r', n', q1, q2, q3, q4⟩ := H.wrote w o byte mo
+        rw [hw] at q1
+        injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
+        subst q1 qn
+        have eo' := ev_isConst (ρ := ρ) eo
+        simp only [ev_sub, ev_add, ev_const] at eo'
+        have el := ev_agree bl (c12.then c3).agree
+        have eb := ev_agree (wf.wrote w o byte mo).2 c12.agree
+        have hval : (st.mem (s0.reg r + (ev ρ3 lo + ((k + 0 : Nat) : Int)).toNat) : Int) = ev ρ2 v := by
+          have : ev ρ3 lo + ((k + 0 : Nat) : Int) = ev ρ o := by rw [← el]; simp only [Nat.add_zero]; omega
+          rw [this, q4]; omega
+        rw [← hval] at sem
+        exact sem
 
 theorem rangeFor_spec {s : Sym} {v : SExpr} {rg : RangeF} {args : SExpr} (h : rangeFor s v = some (rg, args)) :
     s.range = some rg ∧ v = .call rg.f args := by

@@ -2870,12 +2870,10 @@ def filled (ctx : Ctx) (env : List (String × SVal)) (x : String) (b : SExpr) (w
     | none => refuse "a place: a byte of the run is not known written"
     | some byte => do
       let (v, s) ← seval ctx ((x, .lin here) :: env) s b
-      match v with
-      | .val (.lin v) => do
-        entail s.facts (Lin.sub v byte)
-        entail s.facts (Lin.sub byte v)
-        filled ctx env x b w lo (k + 1) count s
-      | _ => refuse "a place: a thing of the list is no number"
+      let (v, s) ← numberV ctx (opener ctx DEEP) s v
+      entail s.facts (Lin.sub v byte)
+      entail s.facts (Lin.sub byte v)
+      filled ctx env x b w lo (k + 1) count s
 
 /-- `ensures RUN[lo .. hi] = f(args)` by what a place has said is written of the run: the same list, from
 place 0 on, to its end. -/

@@ -2604,10 +2604,8 @@ pub fn range_shown(
             params.iter().cloned().zip(vs.iter().cloned()).collect();
         benv.insert(x_var.to_string(), SpecVal::Row(here));
         let ev_b = eval_sexpr(ctx, body, &benv, st, Some(stream))?;
-        let Some(ev_row) = ev_b.as_row() else {
-            return Err("place wrote: list element is not a number".to_string());
-        };
-        entail_eq(&st.facts, ev_row, &b_val, stream)?;
+        let ev_row = as_num(ctx, ev_b, &benv, st, Some(stream))?;
+        entail_eq(&st.facts, &ev_row, &b_val, stream)?;
     }
     Ok(())
 }

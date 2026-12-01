@@ -308,12 +308,10 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
         | some byte =>
           let oneByte : V Sym := do
             let (v, s1) ← seval ctx ((x, .lin here) :: env) s b
-            match v with
-            | .val (.lin v) => do
-              entail s1.facts (Lin.sub v byte)
-              entail s1.facts (Lin.sub byte v)
-              pure s1
-            | _ => refuse "a place: a thing of the list is no number"
+            let (v, s1) ← numberV ctx (opener ctx DEEP) s1 v
+            entail s1.facts (Lin.sub v byte)
+            entail s1.facts (Lin.sub byte v)
+            pure s1
           match oneByte it with
           | .error msg => .err msg
           | .ok (s1, it') =>
