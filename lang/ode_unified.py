@@ -580,6 +580,16 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                                     inferred_sym_stks.append(sub_e)
                 local_stk = res.get("local_stack", res["total_stack"])
                 eff_stack = max(res["total_stack"] + max_call_callee_stk, max_tail_callee_stk)
+                dec_exprs = [m.group(1).strip() for ec in im["extra_clauses"] for m in [re.match(r"^\s*decreases\s+(.+)$", ec)] if m]
+                if not dec_exprs:
+                    dec_exprs = [m.group(1).strip() for m in re.finditer(r"(?m)^\s*decreases\s+(.+)$", fn_rec["clauses_text"])]
+                dec_var = dec_exprs[-1] if (dec_exprs and dec_exprs[-1] in fn_param_names) else None
+                is_priv_helper = (fn_rec["name"] != c_abi_fn and fn_rec["name"] in called_by_other)
+                res["local_stack"] = local_stk
+                res["eff_stack"] = eff_stack
+                res["max_call_callee_stk"] = max_call_callee_stk
+                res["dec_var"] = dec_var
+                res["is_priv"] = is_priv_helper
                 res["total_stack"] = eff_stack
                 if sym_stk_expr is not None:
                     callee_sym_stack[arch][fn_rec["name"]] = (fn_param_names, sym_stk_expr)
@@ -601,11 +611,21 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                                 if re.fullmatch(r"\d+", t):
                                     base_const += int(t)
                             if local_stk > base_const:
-                                im["hl_err"] = (
-                                    f"{src}: fn `{fn_rec['name']}` ({arch}): lowered prologue/frame stack usage is {local_stk} bytes, "
-                                    f"exceeding base {base_const} of explicit `stack {sym_stk_expr}` when recursive measure is 0; "
-                                    f"raise the base constant (e.g. `stack {local_stk} + ...`) or reduce live registers/stack vars"
-                                )
+                                if res.get("self_call_line") is not None and dec_var is not None:
+                                    cal_note = f" + callees {max_call_callee_stk} B = {eff_stack} B base" if max_call_callee_stk else f" ({eff_stack} B base)"
+                                    omit_note = " or omit `stack` on this private helper to auto-compute" if is_priv_helper else ""
+                                    im["hl_err"] = (
+                                        f"{src}: fn `{fn_rec['name']}` ({arch}): lowered prologue/frame stack usage is {local_stk} bytes, "
+                                        f"exceeding base {base_const} of explicit `stack {sym_stk_expr}` when recursive measure is 0 "
+                                        f"(local frame {local_stk} B{cal_note}, plus {local_stk} B per recursive call — direct self-recursion "
+                                        f"uses `call`/`bl`, not a tail jump; use `stack {eff_stack} + {local_stk} * {dec_var}`{omit_note})"
+                                    )
+                                else:
+                                    im["hl_err"] = (
+                                        f"{src}: fn `{fn_rec['name']}` ({arch}): lowered prologue/frame stack usage is {local_stk} bytes, "
+                                        f"exceeding base {base_const} of explicit `stack {sym_stk_expr}` when recursive measure is 0; "
+                                        f"raise the base constant (e.g. `stack {eff_stack} + ...`) or reduce live registers/stack vars"
+                                    )
                 elif inferred_sym_stks and not explicit_stack:
                     base_sym = inferred_sym_stks[0]
                     # The callee's formula with this function's own frame added to its number: `NUMBER + ...`, the
@@ -618,6 +638,15 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                     im["extra_clauses"] = list(im["extra_clauses"]) + [f"stack {full_sym}"]
                     callee_sym_stack[arch][fn_rec["name"]] = (fn_param_names, full_sym)
                     callee_sym_stack[arch][fn_rec["symbol"]] = (fn_param_names, full_sym)
+                elif res.get("self_call_line") is not None and not explicit_stack and dec_var is not None:
+                    auto_sym = f"{eff_stack} + {local_stk} * {dec_var}" if local_stk > 0 else f"{eff_stack}"
+                    im["extra_clauses"] = list(im["extra_clauses"]) + [f"stack {auto_sym}"]
+                    if local_stk > 0:
+                        callee_sym_stack[arch][fn_rec["name"]] = (fn_param_names, auto_sym)
+                        callee_sym_stack[arch][fn_rec["symbol"]] = (fn_param_names, auto_sym)
+                    else:
+                        callee_stack[arch][fn_rec["name"]] = eff_stack
+                        callee_stack[arch][fn_rec["symbol"]] = eff_stack
                 else:
                     stk_vals = [int(s) for s in raw_stk_exprs if re.fullmatch(r"\d+", s)]
                     # Callers are verified against this callee's declared contract `stack` (not a smaller lowered frame)!

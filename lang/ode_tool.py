@@ -662,10 +662,24 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         fsz = _local_frame_bytes(info)
         slot_note = "8 B return address + " if target != "arm64" else ""
         if is_hl:
+            hm = info.get("hl_meta") if isinstance(info, dict) else None
+            if isinstance(hm, dict) and hm.get("self_call_line") is not None and hm.get("dec_var"):
+                loc_s = int(hm.get("local_stack", fsz))
+                eff_s = int(hm.get("eff_stack", loc_s))
+                cal_s = int(hm.get("max_call_callee_stk", 0))
+                dvar = hm["dec_var"]
+                cal_note = f" + callees {cal_s} B = {eff_s} B base" if cal_s else f" ({eff_s} B base)"
+                omit_note = " (or omit `stack` on this private helper to auto-compute)" if hm.get("is_priv") else ""
+                return (
+                    f"hint: local frame is {loc_s} B{cal_note}, plus {loc_s} B per recursive call "
+                    f"(direct self-recursion uses `call`/`bl`, not a tail jump) — "
+                    f"use at least `stack {eff_s} + {loc_s} * {dvar}`{omit_note}; "
+                    f"if total depth exceeds the caller's fixed `stack`, rewrite as a `for`/`while` loop"
+                )
             return (
                 f"hint: local frame is {fsz} B; a `call`/`bl` also needs the call slot ({slot_note}callee stack) — "
                 f"for recursive helpers, `stack` must cover full recursion depth (e.g. `stack 64 + 64 * depth`), "
-                f"or omit `stack` on non-recursive private helpers to auto-compute"
+                f"or omit `stack` on private helpers to auto-compute"
             )
         return (
             f"hint: local frame is {fsz} B; a `call`/`bl` also needs the call slot ({slot_note}callee stack) — "
