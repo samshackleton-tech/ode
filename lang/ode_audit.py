@@ -1171,8 +1171,13 @@ def _count_cond_splits(info):
     items = lmap.values() if isinstance(lmap, dict) else lmap
     cnt = 0
     for item in items:
-        txt = (item[2] if isinstance(item, (list, tuple)) and len(item) > 2 else "").strip().lower()
-        if txt.startswith(("cmov", "csel", "b.", "je ", "jne ", "jb ", "jbe ", "ja ", "jae ", "jl ", "jle ", "jg ", "jge ")):
+        if isinstance(item, dict):
+            txt = (item.get("asm") or "").strip().lower()
+        elif isinstance(item, (list, tuple)) and len(item) > 2:
+            txt = (item[2] or "").strip().lower()
+        else:
+            txt = ""
+        if txt.startswith(("cmov", "csel", "b.", "cbz ", "cbnz ", "je ", "jne ", "jb ", "jbe ", "ja ", "jae ", "jl ", "jle ", "jg ", "jge ")):
             cnt += 1
     return cnt
 
@@ -1316,6 +1321,16 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
             "insert a `join maintains ...` merge point, or move repeated checks into a small helper `fn` "
             "whose contract `returns` the specification's `def`."
         )
+    elif reason.lstrip().startswith("need "):
+        n_splits = _count_cond_splits(info)
+        if n_splits >= 6:
+            extra_note = (
+                f"NOTE: {n_splits} branch/select splits in `{orig_sym}` multiply proof paths.\n"
+                "What did you mean here, and how should I prove this step?\n"
+                "  If the code or loop invariant needs help: add the missing bound/equation to `maintains`, "
+                "insert a `join maintains ...` merge point, or move repeated checks into a small helper `fn` "
+                "whose contract `returns` the specification's `def`."
+            )
     also_out = []
     sp_all = None
     if full_spec_text and getattr(exc, "also", None):

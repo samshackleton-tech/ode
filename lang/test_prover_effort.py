@@ -295,8 +295,8 @@ fn pick_of(a: n bytes, n: number)
             audit = f.read()
         self.assertNotIn("`returns <spec_expr>` to a multi-select `inline fn`", audit)
         self.assertNotIn("`returns <spec_expr>` on a repeated `inline fn`", audit)
-        # (the note of the quick search, of the budget, and of both searches)
-        self.assertEqual(audit.count("small helper `fn`"), 3)
+        # (the note of the quick search, of the budget, of both searches, and of many-split need stops)
+        self.assertEqual(audit.count("small helper `fn`"), 4)
 
     def test_07_after_both_searches_the_coder_is_still_told_how_to_help_the_proof(self):
         sources = fpd.sources()
@@ -358,6 +358,58 @@ fn pick_of(a: n bytes, n: number)
             self.assertRegex(itself, r"\Aprove: no proof of ode_[a-z2-7]{52} found\. The verifier's last word:\nrefused: a read of a run of a fixed count")
             self.assertEqual(prove.after_both(itself), itself, arch)
             self.assertNotEqual(prove.after_both(itself.replace("\nrefused: a read of", "\nneed entail\nof")), itself, arch)
+
+    def test_08_many_splits_note_is_consistent_across_arches(self):
+        # A non-trivial branching function (>= 6 branch/select splits) stopping on an open
+        # `need` obligation under `--effort deep` (no fast-fail or budget hit) gets the same
+        # proof-help note consistently on both x86_64 and arm64, while straight-line LACKING
+        # and hard REFUSED stay note-free.
+        many_splits = """\
+fn many_splits(a: n bytes, n: number) -> u64
+    requires n <= 16
+    returns 0
+    trace depends on a, n
+{
+    var r: u64 := 0
+    for i in 0..n
+        maintains r <= 1000
+    {
+        let c: u64 := a[i]
+        if c == 1 { r := r + 0 }
+        if c == 2 { r := r + 0 }
+        if c == 3 { r := r + 0 }
+        if c == 4 { r := r + 0 }
+        if c == 5 { r := r + 0 }
+        if c == 6 { r := r + 0 }
+    }
+    return r
+}
+"""
+        notes = {}
+        for arch in ARCHES:
+            with environment(ODE_PROVE_EFFORT="deep"):
+                out, _ = self.pack(many_splits, arch, "many_splits", entry="many_splits")
+            self.assertIsInstance(out, ode_audit.PackProofError, arch)
+            self.assertTrue(str(out.reason).startswith("need "), f"{arch}: {str(out.reason)[:60]}")
+            self.assertIn("branch/select splits in `many_splits`", out.extra_note, arch)
+            self.assertIn("small helper `fn`", out.extra_note, arch)
+            for word in ("TRY_HARDER", "--effort deep", "fast-fail"):
+                self.assertNotIn(word, out.extra_note, arch)
+            notes[arch] = out.extra_note
+        self.assertEqual(notes["x86_64"], notes["arm64"])
+        # `_count_cond_splits` handles dict `line_map` rows including arm64 `cbz`/`cbnz`, and
+        # hard refusals on many-split functions still stay note-free.
+        self.assertEqual(
+            ode_audit._count_cond_splits({"line_map": [{"asm": "cbz x0, .L1"}, {"asm": "cbnz x1, .L2"}, {"asm": "add x0, x0, 1"}]}),
+            2,
+        )
+        many_refused = many_splits.replace("a: n bytes, n: number", "a: 16 bytes").replace("requires n <= 16\n", "").replace("trace depends on a, n", "trace depends on a").replace("for i in 0..n", "for i in 0..16")
+        for arch in ARCHES:
+            with environment(ODE_PROVE_EFFORT="deep"):
+                out_r, _ = self.pack(many_refused, arch, "many_refused", entry="many_splits")
+            self.assertIsInstance(out_r, ode_audit.PackProofError, arch)
+            self.assertTrue(str(out_r.reason).startswith("refused:"), arch)
+            self.assertEqual(out_r.extra_note, "", arch)
 
 
 if __name__ == "__main__":
