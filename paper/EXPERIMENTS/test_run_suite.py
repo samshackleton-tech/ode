@@ -467,7 +467,7 @@ class TestRunSuite(unittest.TestCase):
         with (run_suite.ROOT / "lang" / "ode_tool.py").open("r", encoding="utf-8") as f:
             tool = f.read()
         for words in ("with these declarations written, and nothing else changed, ", "the compiler stops next at:",
-                      "store single bytes", "is a run of words"):
+                      "under a loop's `writes` clause", "is a run of words"):
             self.assertIn(words, tool, words)
         with (run_suite.ROOT / "lang" / "ode_audit.py").open("r", encoding="utf-8") as f:
             self.assertIn("only `fn`s. Write a `fn` that computes it, with a contract that `returns {pretty}(...)`", f.read())

@@ -3223,6 +3223,183 @@ theorem WF.writeOut {s : Sym} (wf : WF ctx s) {w : Nat} {o xr : Row} (ho : bound
   words := wf.words.mono rfl rfl rfl (Nat.le_refl _)
   known := wf.known
 
+theorem store_succ_byte (mem : Nat → Byte) (a v k : Nat) :
+    store mem a v (k + 1) = store (store mem a (v % 256) 1) (a + 1) (v / 256) k := by
+  simp only [store, Nat.mod_mod]
+
+theorem symDivByte_meta (s : Sym) (x : Row) :
+    (symDivByte s x).2.2.wrote = s.wrote ∧ (symDivByte s x).2.2.wroteW = s.wroteW ∧ (symDivByte s x).2.2.range = s.range := by
+  unfold symDivByte
+  split
+  · exact ⟨rfl, rfl, rfl⟩
+  · split
+    · exact ⟨rfl, rfl, rfl⟩
+    · cases symSplit s.facts s.known x 256 with
+      | some _ => exact ⟨rfl, rfl, rfl⟩
+      | none =>
+        unfold symDivide
+        cases divided s x 256 <;> exact ⟨rfl, rfl, rfl⟩
+
+theorem symDivByte_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {ρ : Nat → Int} {st : State}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : bounded s.nvars x) (x0 : 0 ≤ ev ρ x) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' (symDivByte s x).2.2 st ∧
+      ev ρ' (symDivByte s x).1 = ev ρ x / 256 ∧ ev ρ' (symDivByte s x).2.1 = ev ρ x % 256 ∧
+      bounded (symDivByte s x).2.2.nvars (symDivByte s x).1 ∧ bounded (symDivByte s x).2.2.nvars (symDivByte s x).2.1 := by
+  cases hk : (x.coeff.all fun c => c % 256 == 0) with
+  | true =>
+    simp only [symDivByte, hk, ↓reduceIte]
+    refine ⟨ρ, Carried.here H wf, ev_quot_exact (by decide) hk, ?_, ?_, bounded_const _ _⟩
+    · rw [ev_const, ev_low_exact hk]
+    · exact Nat.le_trans (strip_length _) (by rw [List.length_map]; exact hx)
+  | false =>
+    cases hp : plain s.facts (Lin.sub (Lin.const 255) x) with
+    | true =>
+      simp only [symDivByte, hk, hp, Bool.false_eq_true, ↓reduceIte]
+      have hle := plain_sound hp ρ H.facts
+      simp only [ev_sub, ev_const] at hle
+      refine ⟨ρ, Carried.here H wf, ?_, ?_, bounded_const _ _, hx⟩
+      · rw [ev_const]; omega
+      · omega
+    | false =>
+      cases hs : symSplit s.facts s.known x 256 with
+      | some qr =>
+        obtain ⟨q, r⟩ := qr
+        simp only [symDivByte, hk, hp, hs, Bool.false_eq_true, ↓reduceIte]
+        obtain ⟨hq, hr, bq, br⟩ := symSplit_sound H.facts H.known hx (by decide) hs
+        exact ⟨ρ, Carried.here H wf, hq, hr, bq, br⟩
+      | none =>
+        simp only [symDivByte, hk, hp, hs, Bool.false_eq_true, ↓reduceIte]
+        exact symDivide_sound (ctx := ctx) (s0 := s0) H wf hx (by decide) x0
+
+theorem pushStoreBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
+    {w base n : Nat} {name : String} (hw : ctx.contract.outs[w]? = some (name, base, n)) :
+    ∀ {k : Nat} {s s' : Sym} {o x : Row} {items rest : Items} {ρ : Nat → Int} {st : State} (a xv : Nat),
+      pushStoreBytes s w o x k items = .ok (s', rest) →
+      Holds ctx s0 ρ s st → WF ctx s →
+      bounded s.nvars o → bounded s.nvars x →
+      0 ≤ ev ρ o → ev ρ o + (k : Int) ≤ (n : Int) →
+      (xv : Int) = ev ρ x →
+      (s.wroteW.any fun e => e.1 == w) = false →
+      a = s0.reg base + (ev ρ o).toNat →
+      (∀ rg, s.range = some rg → rg.w = w →
+        if rg.fromStart then ev ρ rg.lo ≤ ev ρ o else ev ρ o + (k : Int) ≤ ev ρ rg.lo) →
+      ∃ ρ', Carried ctx s0 ρ s ρ' s' { st with mem := store st.mem a xv k }
+  | 0, s, s', _, _, _, _, ρ, st, _, _, h, H, wf, _, _, _, _, _, _, _, _ => by
+    have := V.pure_ok h; injection this with h1 _; subst h1
+    exact ⟨ρ, Carried.here H wf⟩
+  | k + 1, s, s', o, x, items, rest, ρ, st, a, xv, h, H, wf, hbo, hbx, ho0, hok, hxv, hnw, ha, hrg => by
+    unfold pushStoreBytes at h
+    have hx0 : 0 ≤ ev ρ x := by omega
+    obtain ⟨ρ1, c1, hq, hr, bq, br⟩ := symDivByte_sound H wf hbx hx0
+    have hmeta := symDivByte_meta s x
+    have eo1 : ev ρ1 o = ev ρ o := (ev_agree hbo c1.agree).symm
+    have hbo1 : bounded (symDivByte s x).2.2.nvars o := bounded_mono c1.mono hbo
+    have hnw1 : ((symDivByte s x).2.2.wroteW.any fun e => e.1 == w) = false := by rw [hmeta.2.1]; exact hnw
+    cases hkw : keepWrote w o (symDivByte s x).2.2.wrote with
+    | none => simp only [hkw] at h; exact (refuse_ok (items := items) h).elim
+    | some restW =>
+      simp only [hkw] at h
+      have hbelow : ∀ rg, (symDivByte s x).2.2.range = some rg → rg.w = w →
+          if rg.fromStart then ev ρ1 rg.lo ≤ ev ρ1 o else ev ρ1 o + 1 ≤ ev ρ1 rg.lo := by
+        intro rg hrm hrgw
+        rw [hmeta.2.2] at hrm
+        have hlo : ev ρ1 rg.lo = ev ρ rg.lo := (ev_agree (wf.range rg hrm).1 c1.agree).symm
+        have h1 := hrg rg hrm hrgw
+        rw [hlo, eo1]
+        cases hfs : rg.fromStart <;> simp only [hfs, ↓reduceIte, Bool.false_eq_true] at h1 ⊢ <;> omega
+      have hmod : ((xv % 256 : Nat) : Int) = ev ρ1 (symDivByte s x).2.1 := by rw [hr, ← hxv]; omega
+      let st1 : State := { st with mem := store st.mem a (xv % 256) 1 }
+      let s2 : Sym := { (symDivByte s x).2.2 with
+        wrote := (w, o, (symDivByte s x).2.1) :: restW,
+        intact := (symDivByte s x).2.2.intact.filter (· != w),
+        spill := [] }
+      have H2 : Holds ctx s0 ρ1 s2 st1 :=
+        c1.holds.writeOut E hw o (symDivByte s x).2.1 (by omega) (by omega)
+          (xv % 256) (Nat.mod_lt xv (by decide)) hmod hkw hnw1 a (by rw [eo1]; exact ha) hbelow
+      have wf2 : WF ctx s2 := c1.wf.writeOut hbo1 br hkw
+      have c2 : Carried ctx s0 ρ s ρ1 s2 st1 := ⟨c1.agree, c1.mono, H2, wf2⟩
+      split at h
+      · next hk0 =>
+        subst hk0
+        have := V.pure_ok h; injection this with h1 _; subst h1
+        have hm1 : store st.mem a xv 1 = store st.mem a (xv % 256) 1 := by
+          simp only [store, Nat.mod_mod]
+        rw [hm1]
+        exact ⟨ρ1, c2⟩
+      · next hk0 =>
+        have hbo2 : bounded s2.nvars (Lin.add o (Lin.const 1)) := bounded_add hbo1 (bounded_const _ _)
+        have hq' : ((xv / 256 : Nat) : Int) = ev ρ1 (symDivByte s x).1 := by rw [hq, ← hxv]; omega
+        have ha1 : a + 1 = s0.reg base + (ev ρ1 (Lin.add o (Lin.const 1))).toNat := by
+          rw [ev_add, ev_const, eo1]; omega
+        have hrg2 : ∀ rg, s2.range = some rg → rg.w = w →
+            if rg.fromStart then ev ρ1 rg.lo ≤ ev ρ1 (Lin.add o (Lin.const 1))
+            else ev ρ1 (Lin.add o (Lin.const 1)) + (k : Int) ≤ ev ρ1 rg.lo := by
+          intro rg hrm hrgw
+          change (symDivByte s x).2.2.range = some rg at hrm
+          rw [hmeta.2.2] at hrm
+          have hlo : ev ρ1 rg.lo = ev ρ rg.lo := (ev_agree (wf.range rg hrm).1 c1.agree).symm
+          have h1 := hrg rg hrm hrgw
+          rw [hlo, ev_add, ev_const, eo1]
+          cases hfs : rg.fromStart <;> simp only [hfs, ↓reduceIte, Bool.false_eq_true] at h1 ⊢ <;> omega
+        obtain ⟨ρ2, c3⟩ := pushStoreBytes_sound E hw (a + 1) (xv / 256) h H2 wf2 hbo2 bq
+          (by rw [ev_add, ev_const, eo1]; omega) (by rw [ev_add, ev_const, eo1]; omega)
+          hq' hnw1 ha1 hrg2
+        rw [store_succ_byte]
+        exact ⟨ρ2, c2.then c3⟩
+
+theorem symStoreBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
+    {s s' : Sym} {w base n k : Nat} {name : String} {o xr : Row} {items rest : Items}
+    {ρ : Nat → Int} {st : State} (a x : Nat)
+    (h : symStoreBytes s w n o xr k items = .ok (s', rest))
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (hw : ctx.contract.outs[w]? = some (name, base, n))
+    (hbo : bounded s.nvars o)
+    (ha : ∀ c : Int, ev ρ o = c → 0 ≤ c → c + (k : Int) ≤ (n : Int) → a = s0.reg base + c.toNat)
+    (sx : EV.sem ρ s.nvars x (.lin xr)) :
+    allowed (ctx.contract.perm ctx.pieces s0).write a k = true ∧
+      ∃ ρ', Carried ctx s0 ρ s ρ' s' { st with mem := store st.mem a x k } := by
+  unfold symStoreBytes at h
+  obtain ⟨_, _, g1, h⟩ := V.bind_ok h
+  obtain ⟨_, _, g2, h⟩ := V.bind_ok h
+  obtain ⟨_, _, g34, h⟩ := V.bind_ok h
+  unfold inRange at g34
+  obtain ⟨_, _, g3, g4⟩ := V.bind_ok g34
+  have h1 := entail_sound g1 ρ H.facts
+  have h2 := entail_sound g2 ρ H.facts
+  have h3 := entail_sound g3 ρ H.facts
+  have h4 := entail_sound g4 ρ H.facts
+  simp only [ev_sub, ev_const] at h2 h4
+  split at h
+  · exact (refuse_ok h).elim
+  · next hnw_ne =>
+    have hnw : (s.wroteW.any fun e => e.1 == w) = false := Bool.eq_false_iff.mpr hnw_ne
+    obtain ⟨_, _, gr, h⟩ := V.bind_ok h
+    have hrg : ∀ rg, s.range = some rg → rg.w = w →
+        if rg.fromStart then ev ρ rg.lo ≤ ev ρ o else ev ρ o + (k : Int) ≤ ev ρ rg.lo := by
+      intro rg hrm hrgw
+      unfold belowRangeK at gr
+      simp only [hrm, hrgw, beq_self_eq_true, ↓reduceIte] at gr
+      cases hfs : rg.fromStart with
+      | true =>
+        simp only [hfs, ↓reduceIte] at gr ⊢
+        have g := entail_sound gr ρ H.facts
+        simp only [ev_sub] at g; omega
+      | false =>
+        simp only [hfs, Bool.false_eq_true, ↓reduceIte] at gr ⊢
+        have g := entail_sound gr ρ H.facts
+        simp only [ev_sub, ev_const] at g; omega
+    have hadr := ha (ev ρ o) rfl h1 (by omega)
+    have hxm : (x : Int) = ev ρ xr := by
+      have hlt := sx.1; have hmod := sx.2.1; unfold M64 at hlt; unfold top at h4; omega
+    have hm := List.mem_of_getElem? hw
+    have hperm : allowed (ctx.contract.perm ctx.pieces s0).write a k = true := by
+      apply allowed_of
+      intro y hy1 hy2
+      simp only [Contract.perm, Bool.or_eq_true]
+      right; unfold Contract.inOut
+      exact List.any_eq_true.mpr ⟨(name, base, n), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+    exact ⟨hperm, pushStoreBytes_sound E hw a x h H wf hbo sx.2.2 h1 (by omega) hxm hnw hadr hrg⟩
+
 theorem values_two {perm : Perm} {bind : Bind} {st : State} {a b : Expr} {xa xb : Nat}
     (h1 : value perm bind st a = some xa) (h2 : value perm bind st b = some xb) : values perm bind st [a, b] = some [xa, xb] := by
   simp [values, h1, h2]
@@ -3541,16 +3718,38 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                   have eo : Ode.ev ρ3 o = Ode.ev ρ3 addr - s0.reg base0 := by
                     rw [ho, ev_sub, ev_var, hbase]
                   unfold M64 at ha_lt hfit
-                  obtain ⟨perm, ρ4, c4⟩ := h8 a_nat x hmst c13.holds c13.wf hw0
-                    (fun c ec c0 cn => by omega) sx3
-                  refine ⟨ρ4, _, c13.then c4, ?_, rfl⟩
-                  simp [execStmt, hu, vx, hsize8, hvs, hsum, perm]
+                  split at hmst
+                  · have hbo : bounded s3.nvars o := by
+                      rw [ho]
+                      exact bounded_sub hba (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) c13.wf.regs))
+                    obtain ⟨perm, ρ4, c4⟩ := symStoreBytes_sound E a_nat x hmst c13.holds c13.wf hw0 hbo
+                      (fun c ec c0 cn => by omega) sx3
+                    refine ⟨ρ4, _, c13.then c4, ?_, rfl⟩
+                    simp [execStmt, hu, vx, hsize8, hvs, hsum, perm]
+                  · obtain ⟨perm, ρ4, c4⟩ := h8 a_nat x hmst c13.holds c13.wf hw0
+                      (fun c ec c0 cn => by omega) sx3
+                    refine ⟨ρ4, _, c13.then c4, ?_, rfl⟩
+                    simp [execStmt, hu, vx, hsize8, hvs, hsum, perm]
                 next =>
                   split at hmst
                   next hsize4 =>
-                    obtain ⟨perm, ρ4, c4⟩ := h4 a_nat x hmst c13.holds c13.wf ha_lt hmod sx3
-                    refine ⟨ρ4, _, c13.then c4, ?_, rfl⟩
-                    simp [execStmt, hu, vx, hsize4, hvs, hsum, perm]
+                    split at hmst
+                    · have hm := List.mem_of_getElem? hw0
+                      have hbase : ρ3 base0 = s0.reg base0 := c13.holds.entry base0 (outs_lt hm)
+                      have hfit := (E.out hm).1
+                      have eo : Ode.ev ρ3 o = Ode.ev ρ3 addr - s0.reg base0 := by
+                        rw [ho, ev_sub, ev_var, hbase]
+                      unfold M64 at ha_lt hfit
+                      have hbo : bounded s3.nvars o := by
+                        rw [ho]
+                        exact bounded_sub hba (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) c13.wf.regs))
+                      obtain ⟨perm, ρ4, c4⟩ := symStoreBytes_sound E a_nat x hmst c13.holds c13.wf hw0 hbo
+                        (fun c ec c0 cn => by omega) sx3
+                      refine ⟨ρ4, _, c13.then c4, ?_, rfl⟩
+                      simp [execStmt, hu, vx, hsize4, hvs, hsum, perm]
+                    · obtain ⟨perm, ρ4, c4⟩ := h4 a_nat x hmst c13.holds c13.wf ha_lt hmod sx3
+                      refine ⟨ρ4, _, c13.then c4, ?_, rfl⟩
+                      simp [execStmt, hu, vx, hsize4, hvs, hsum, perm]
                   next => exact (refuse_ok hmst).elim
             | frame c =>
               simp only [hl] at hmst

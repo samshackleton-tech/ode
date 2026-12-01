@@ -5,13 +5,13 @@ use std::collections::HashMap;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    mask_span, parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_has_high, r_high,
-    r_scale, r_scale_i64, r_signed, r_sub, r_var, r_var_idx, r_word, rem_floor_pos, Int, Row,
-    M32_U64, M64_U64, W32_U64,
+    div_exact_pos, div_floor_pos, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
+    r_const_u64, r_has_high, r_high, r_scale, r_scale_i64, r_signed, r_sub, r_var, r_var_idx,
+    r_word, rem_floor_pos, Int, Row, M32_U64, M64_U64, W32_U64,
 };
 use crate::expr::{
     entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at, sym_low,
-    sym_quot, w_known_or,
+    sym_quot, sym_split, w_known_or,
 };
 use crate::parser::ProofStream;
 use crate::state::{FlagRel, FnCtx, SymState};
@@ -311,8 +311,123 @@ pub fn sym_store_words(
     Err("word store address does not fall in an output buffer or active stack frame".to_string())
 }
 
-pub fn sym_store4(ctx: &FnCtx<'_>, st: &mut SymState, addr: &Row, val: &Row) -> Result<(), String> {
-    if let Some((w, _, _)) = find_in_runs(addr, &ctx.outs_list) {
+fn store_byte_mode(w: usize, onm: &str, st: &SymState, off: &Row) -> bool {
+    if st.wrote_w.keys().any(|&(ww, _)| ww == w) {
+        return false;
+    }
+    if !off.v.is_empty() {
+        return true;
+    }
+    let m4 = rem_floor_pos(&off.c, &Int::from(4));
+    if !m4.is_zero() {
+        return true;
+    }
+    if st.wrote.iter().any(|(wn, _, _)| wn == onm) {
+        return true;
+    }
+    if let Some(ref rg) = st.range {
+        if rg.run_name == onm {
+            return true;
+        }
+    }
+    false
+}
+
+fn sym_div_byte(st: &mut SymState, x: &Row) -> (Row, Row) {
+    let m = Int::from(256);
+    let mut all_div = true;
+    let mut q_cs = Vec::with_capacity(x.v.len());
+    for &(i, ref c) in &x.v {
+        if let Some(q) = div_exact_pos(c, &m) {
+            if !q.is_zero() {
+                q_cs.push((i, q));
+            }
+        } else {
+            all_div = false;
+            break;
+        }
+    }
+    if all_div {
+        return (Row { c: div_floor_pos(&x.c, &m), v: q_cs }, r_const(rem_floor_pos(&x.c, &m)));
+    }
+    if st.facts.plain(&r_sub(&r_const_u64(255), x)) {
+        return (r_const_i64(0), x.clone());
+    }
+    if let Some(qr) = sym_split(&st.facts, x, &m, &st.word32_vars) {
+        return qr;
+    }
+    quot_rem(x, &m, st, true, false)
+}
+
+pub fn sym_store_bytes(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    w: usize,
+    cnt: usize,
+    off: &Row,
+    val: &Row,
+    k: usize,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let onm = &ctx.outs_list[w].0;
+    entail(&st.facts, off, stream)?;
+    entail(&st.facts, &r_sub(&r_const_i64((cnt as i64) - (k as i64)), off), stream)?;
+    entail(&st.facts, val, stream)?;
+    entail(&st.facts, &r_sub(&r_const_u64(M64_U64), val), stream)?;
+    if st.wrote_w.keys().any(|&(ww, _)| ww == w) {
+        return Err("byte-mode word store to an output buffer that words were written to".to_string());
+    }
+    if let Some(ref rg) = st.range {
+        if rg.run_name == *onm {
+            let g = if rg.from_start {
+                r_sub(off, &rg.lo_row)
+            } else {
+                r_sub(&r_sub(&rg.lo_row, off), &r_const_i64(k as i64))
+            };
+            entail(&st.facts, &g, stream)?;
+        }
+    }
+    let mut cur_o = off.clone();
+    let mut cur_x = val.clone();
+    for step in 0..k {
+        let (q, r) = sym_div_byte(st, &cur_x);
+        let mut kept_w = Vec::with_capacity(st.wrote.len() + 1);
+        kept_w.push((onm.clone(), cur_o.clone(), r));
+        for (w_nm, o_prev, v_prev) in st.wrote.drain(..) {
+            if w_nm != *onm {
+                kept_w.push((w_nm, o_prev, v_prev));
+            } else {
+                let d = r_sub(&o_prev, &cur_o);
+                if !d.v.is_empty() {
+                    return Err("word store byte at offset not known apart from an earlier write".to_string());
+                }
+                if !d.c.is_zero() {
+                    kept_w.push((w_nm, o_prev, v_prev));
+                }
+            }
+        }
+        st.wrote = kept_w;
+        st.intact.remove(&w);
+        st.spill.clear();
+        if step + 1 < k {
+            cur_o = r_add(&cur_o, &r_const_i64(1));
+            cur_x = q;
+        }
+    }
+    Ok(())
+}
+
+pub fn sym_store4(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    addr: &Row,
+    val: &Row,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    if let Some((w, off, cnt)) = find_in_runs(addr, &ctx.outs_list) {
+        if store_byte_mode(w, &ctx.outs_list[w].0, st, &off) {
+            return sym_store_bytes(ctx, st, w, cnt, &off, val, 4, stream);
+        }
         sym_touch(ctx, st, w);
     }
     let lo = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, val);
@@ -326,7 +441,11 @@ pub fn sym_store8_out(
     cnt: usize,
     off: &Row,
     val: &Row,
+    stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
+    if store_byte_mode(w, &ctx.outs_list[w].0, st, off) {
+        return sym_store_bytes(ctx, st, w, cnt, off, val, 8, stream);
+    }
     if !off.v.is_empty() {
         return Err("8-byte output store at non-constant offset".to_string());
     }

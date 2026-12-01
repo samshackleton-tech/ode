@@ -2155,6 +2155,56 @@ def symStore8 (ctx : Ctx) (s : Sym) (w n : Nat) (o x : Row) : V Sym :=
     else refuse "eight bytes that are not two words of the run, or of a run that single bytes were written to"
   | none => refuse "eight bytes at a place of a run that is no number"
 
+/-- Split `x` by 256 into `(quotient, remainder, s')`, avoiding fresh division unknowns whenever
+all coefficients divide 256, `x` is plainly `≤ 255`, or `symSplit` splits it cleanly. -/
+def symDivByte (s : Sym) (x : Row) : Row × Row × Sym :=
+  if x.coeff.all (fun c => c % 256 == 0) then
+    (⟨Lin.strip (x.coeff.map (· / 256)), x.constant / 256⟩, Lin.const (x.constant % 256), s)
+  else if plain s.facts (Lin.sub (Lin.const 255) x) then
+    (Lin.const 0, x, s)
+  else match symSplit s.facts s.known x 256 with
+    | some (q, r) => (q, r, s)
+    | none => symDivide s x 256
+
+/-- Record `k` little-endian bytes of `x` into `s.wrote` at `o, o + 1, ..., o + k - 1`. -/
+def pushStoreBytes (s : Sym) (w : Nat) (o x : Row) : Nat → V Sym
+  | 0 => pure s
+  | k + 1 =>
+    let d := symDivByte s x
+    match keepWrote w o d.2.2.wrote with
+    | some rest =>
+      let s2 := { d.2.2 with wrote := (w, o, d.2.1) :: rest, intact := d.2.2.intact.filter (· != w), spill := [] }
+      if k = 0 then pure s2
+      else pushStoreBytes s2 w (Lin.add o (Lin.const 1)) d.1 k
+    | none => refuse "a write at a place not known apart from one written before: not here yet"
+
+def belowRangeK (s : Sym) (w : Nat) (o : Row) (k : Nat) : V Unit :=
+  match s.range with
+  | some rg =>
+    if rg.w == w then
+      if rg.fromStart then entail s.facts (Lin.sub o rg.lo)
+      else entail s.facts (Lin.sub (Lin.sub rg.lo o) (Lin.const (k : Int)))
+    else pure ()
+  | none => pure ()
+
+/-- Store `k` little-endian bytes (`k = 4` or `8`) into output run `w` (`n` bytes) at `o` in byte mode. -/
+def symStoreBytes (s : Sym) (w n : Nat) (o x : Row) (k : Nat) : V Sym := do
+  entail s.facts o
+  entail s.facts (Lin.sub (Lin.const ((n : Int) - (k : Int))) o)
+  inRange s.facts x
+  if s.wroteW.any (fun e => e.1 == w) then refuse "a byte written to a run that words were written to: not here yet"
+  else do
+    belowRangeK s w o k
+    pushStoreBytes s w o x k
+
+/-- Whether a 4- or 8-byte store to output run `w` at offset `o` records individual bytes in `s.wrote`. -/
+def storeByteMode (s : Sym) (w : Nat) (o : Row) : Bool :=
+  !(s.wroteW.any (fun e => e.1 == w)) &&
+  match Lin.isConst o with
+  | some c => c % 4 != 0 || s.wrote.any (fun e => e.1 == w) ||
+              (match s.range with | some rg => rg.w == w | none => false)
+  | none => true
+
 def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) : V Sym :=
   match locate ctx addr with
   | some (.frame c) =>
@@ -2179,8 +2229,10 @@ def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) : V Sym :=
           belowRange s w o
           pure { s with wrote := (w, o, x) :: rest, intact := s.intact.filter (· != w), spill := [] }
         | none => refuse "a write at a place not known apart from one written before: not here yet"
-      else if memSize f = some 8 then symStore8 ctx s w n o x
-      else if memSize f = some 4 then symStore4 ctx s addr x
+      else if memSize f = some 8 then
+        if storeByteMode s w o then symStoreBytes s w n o x 8 else symStore8 ctx s w n o x
+      else if memSize f = some 4 then
+        if storeByteMode s w o then symStoreBytes s w n o x 4 else symStore4 ctx s addr x
       else refuse "a write of two bytes to a run given to write: not here yet"
     | none => refuse "no such run of bytes"
   | none =>
@@ -3908,7 +3960,9 @@ def cellsAfterSize (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (args : L
           let constOk := match Lin.isConst o with
             | some c => decide (0 ≤ c) && decide (c + size ≤ n)
             | none => false
-          let wroteOk := size == 1 && s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o)
+          let wroteOk :=
+            s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
+            s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1))))
           if constOk || wroteOk then s.q.fq else []
         | none => []
       | _ => []

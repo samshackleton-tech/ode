@@ -2345,11 +2345,17 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
                     · obtain ⟨_, _, _, hm⟩ := V.bind_ok hm
                       have := V.pure_ok hm; injection this with h _; subst h; exact f123
                 · split at hm
-                  · have f4 := symStore8_flags hm
-                    exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
                   · split at hm
-                    · have f4 := symStore4_flags hm
+                    · have f4 := symStoreBytes_flags hm
                       exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
+                    · have f4 := symStore8_flags hm
+                      exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
+                  · split at hm
+                    · split at hm
+                      · have f4 := symStoreBytes_flags hm
+                        exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
+                      · have f4 := symStore4_flags hm
+                        exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
                     · exact (refuse_ok hm).elim
             | region _ _ | data _ => exact (refuse_ok hm).elim
           | none =>

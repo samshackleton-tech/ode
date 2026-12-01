@@ -161,11 +161,25 @@ STORE    }
 """
 WORD_STORE = "        out.u32(4 * g) := src.u32(4 * g)\n"
 WORDS_HINT = (
-    "hint: on a buffer of a fixed count (`out: 192 bytes`) a load or store of four bytes or more (`.u32`, `.u64`, `.u32x4`, `.u32x16`) "
-    "is of whole words, at an offset that is a constant divisible by four (inside `for i in 0..N unroll` an offset in `i` folds to one). "
-    "At an offset that moves with a loop, store single bytes under the loop's `writes` clause "
-    "(`out[off] := v % 256`, `out[off + 1] := (v >> 8) % 256`, ...); and to read at any place, "
+    "hint: on a buffer of a fixed count (`out: 192 bytes`), vector loads/stores (`.u32x4`, `.u32x16`) and word loads (`.u32`, `.u64`) "
+    "require a constant offset divisible by four (inside `for i in 0..N unroll` an offset in `i` folds to one). "
+    "Scalar `.u32`/`.u64` stores also work at moving or any byte offset under a loop's `writes` clause; to read at any place, "
     "declare the buffer with its length as a parameter (`a: n bytes, n: number`)")
+
+FIXED_LOAD_MOVING = """\
+fn f(a: 64 bytes) -> u64
+    returns 0
+    trace depends on a
+{
+    var s: u64 := 0
+    for g in 0..16
+        maintains s <= 4294967295 * g
+    {
+        s := s + a.u32(4 * g)
+    }
+    return 0
+}
+"""
 
 # ---- a run of a fixed count, read by bytes or named in a specification of bytes ----
 FIRST2 = "def first2(a) { a[0] + a[1] }\n\n"
@@ -197,6 +211,7 @@ def sources():
         "two bytes and no loop": ("copy2", TWO.replace("BODY", "    out[0] := src[0]\n    out[1] := src[1]\n")),
         "two bytes in a loop that says so": ("copy2", TWO.replace("BODY", "    for j in 0..2\n        writes out[.. j] = two(src)\n    {\n        out[j] := src[j]\n    }\n")),
         "a word stored at a moving place": ("copy64", COPY.replace("STORE", WORD_STORE)),
+        "a fixed-count word loaded at a moving place": ("f", FIXED_LOAD_MOVING),
         "the bytes of the word, as the hint has them": ("copy64", COPY.replace(
             "STORE", "        let v := src.u32(4 * g)\n        out[4 * g] := v % 256\n        out[4 * g + 1] := (v >> 8) % 256\n"
                      "        out[4 * g + 2] := (v >> 16) % 256\n        out[4 * g + 3] := (v >> 24) % 256\n")),
@@ -293,13 +308,16 @@ class RunHintTests(unittest.TestCase):
         self.assertEqual(ode_tool._diagnostic_hint("refused: a list is expected", "arm64", contract=both), by_hand.format(run="RUN"))
         self.assertEqual(ode_tool._diagnostic_hint("refused: a list is expected", "arm64"), by_hand.format(run="RUN"))
 
-    def test_03_under_a_writes_clause_single_bytes_are_stored(self):
+    def test_03_under_a_writes_clause_word_stores_work_and_fixed_load_hints(self):
+        # Scalar `.u32` stores at moving offsets under `writes` now verify directly (`shown`)!
+        self.assert_shown("a word stored at a moving place")
+        # Fixed-count word loads at moving offsets still refuse with the exact `WORDS_HINT`.
         for arch in ARCHES:
-            reason, diag = self.refusal("a word stored at a moving place", arch)
+            reason, diag = self.refusal("a fixed-count word loaded at a moving place", arch)
             self.assertEqual(reason, "refused: four bytes at a place of a run that is no number", arch)
             self.assertIn("  " + WORDS_HINT, diag, arch)
             self.assertFalse([l for l in diag if "unroll the loop" in l], arch)
-        # the lines the hint gives, put in place of the store
+        # Single-byte stores also continue to verify.
         self.assertIn("        out[4 * g] := v % 256\n        out[4 * g + 1] := (v >> 8) % 256\n", sources()["the bytes of the word, as the hint has them"][1])
         self.assert_shown("the bytes of the word, as the hint has them")
         # the same hint for the verifier's other words about a store or load that is not of whole words; they are the verifier's own

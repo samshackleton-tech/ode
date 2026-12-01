@@ -3504,6 +3504,43 @@ theorem symStore8_flags {ctx : Ctx} {s s1 : Sym} {w n : Nat} {o x : Row} {items 
         exact ⟨hd.1.trans ht.1, hd.2.trans ht.2⟩
     · simp only [h1, ite_false] at h; exact (refuse_ok (items := items) h).elim
 
+theorem symDivByte_flags (s : Sym) (x : Row) :
+    (symDivByte s x).2.2.zf = s.zf ∧ (symDivByte s x).2.2.cf = s.cf := by
+  unfold symDivByte
+  split
+  · exact ⟨rfl, rfl⟩
+  · split
+    · exact ⟨rfl, rfl⟩
+    · cases symSplit s.facts s.known x 256 with
+      | some _ => exact ⟨rfl, rfl⟩
+      | none => exact symDivide_flags s x 256
+
+theorem pushStoreBytes_flags {w : Nat} : ∀ {k : Nat} {s s1 : Sym} {o x : Row} {items rest : Items},
+    pushStoreBytes s w o x k items = .ok (s1, rest) → s1.zf = s.zf ∧ s1.cf = s.cf
+  | 0, s, s1, _, _, _, _, h => by
+    have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl⟩
+  | k + 1, s, s1, o, x, items, rest, h => by
+    unfold pushStoreBytes at h
+    have hd := symDivByte_flags s x
+    cases hkw : keepWrote w o (symDivByte s x).2.2.wrote with
+    | none => simp only [hkw] at h; exact (refuse_ok (items := items) h).elim
+    | some r =>
+      simp only [hkw] at h
+      split at h
+      · have := V.pure_ok h; injection this with h _; subst h; exact hd
+      · have ih := pushStoreBytes_flags h
+        exact ⟨ih.1.trans hd.1, ih.2.trans hd.2⟩
+
+theorem symStoreBytes_flags {s s1 : Sym} {w n k : Nat} {o x : Row} {items rest : Items}
+    (h : symStoreBytes s w n o x k items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
+  unfold symStoreBytes at h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  split at h
+  · exact (refuse_ok h).elim
+  · obtain ⟨_, _, _, h⟩ := V.bind_ok h
+    exact pushStoreBytes_flags h
+
 theorem symTouchFrame_flags {ctx : Ctx} {s s1 : Sym} {a : Row} {items rest : Items}
     (h : symTouchFrame ctx s a items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symTouchFrame at h

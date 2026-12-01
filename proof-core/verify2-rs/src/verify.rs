@@ -909,7 +909,7 @@ fn explore(
                                 return Err("mem32 store address depends on values kept out of the trace".to_string());
                             }
                             let addr = r_add(&r_signed(&vb.into_row("mem32")?), &r_signed(&vd.into_row("mem32")?));
-                            sym_store4(ctx, &mut st, &addr, &val)?;
+                            sym_store4(ctx, &mut st, &addr, &val, stream)?;
                         }
                         EffExpr::Call(lf, largs) if lf == "mem64" => {
                             let val = val_tv.into_row("mem64 store")?;
@@ -933,7 +933,7 @@ fn explore(
                                 st.frame_w.retain(|&c, _| c + 4 <= o || o + 8 <= c);
                                 st.min_sp = st.min_sp.min(o);
                             } else if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
-                                sym_store8_out(ctx, &mut st, w, cnt, &off, &val)?;
+                                sym_store8_out(ctx, &mut st, w, cnt, &off, &val, stream)?;
                             } else {
                                 return Err("mem64 store address does not fall in stack frame or output buffer".to_string());
                             }

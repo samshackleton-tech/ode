@@ -621,10 +621,14 @@ theorem cellsAfterSize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
             simp only [hw]
             change CellsOk ctx s0 (if ((match Lin.isConst o with
               | some c => decide (0 ≤ c) && decide (c + size ≤ n)
-              | none => false) || (size == 1 && s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o))) = true then s.q.fq else []) _
+              | none => false) ||
+              (s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
+               s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1)))))) = true then s.q.fq else []) _
             by_cases hok : ((match Lin.isConst o with
               | some c => decide (0 ≤ c) && decide (c + size ≤ n)
-              | none => false) || (size == 1 && s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o))) = true
+              | none => false) ||
+              (s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
+               s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1)))))) = true
             · rw [if_pos hok]
               obtain ⟨va, ea, xa, la, ba⟩ := plainRow_value E H wf hx
               obtain ⟨vb, eb, xb, lb, bb⟩ := plainRow_value E H wf hy
@@ -642,20 +646,24 @@ theorem cellsAfterSize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
                     simp only [hc, Bool.and_eq_true, decide_eq_true_eq] at hconst
                     have hcv := ev_isConst (ρ := ρ) hc
                     omega
-                · simp only [Bool.and_eq_true, beq_iff_eq, List.any_eq_true] at hwrote
-                  obtain ⟨hsz1, ⟨w', o', x'⟩, hmemw, hweq⟩ := hwrote
-                  simp only [Bool.and_eq_true, beq_iff_eq, Lin.same_iff] at hweq
-                  obtain ⟨hw_eq, ho_eq⟩ := hweq
-                  obtain ⟨name', base', n', hw', hlo', hhi', _⟩ := C.holds.wrote w' o' x' hmemw
-                  rw [hw_eq, hw] at hw'; injection hw' with hw'; injection hw' with _ hw'; injection hw' with _ rfl
-                  have hbo' : bounded s.nvars o' := by
+                · simp only [Bool.and_eq_true, List.any_eq_true] at hwrote
+                  obtain ⟨⟨⟨w1, o1, x1⟩, hmem1, hweq1⟩, ⟨⟨w2, o2, x2⟩, hmem2, hweq2⟩⟩ := hwrote
+                  simp only [Bool.and_eq_true, beq_iff_eq, Lin.same_iff] at hweq1 hweq2
+                  obtain ⟨hw1, ho1⟩ := hweq1
+                  obtain ⟨hw2, ho2⟩ := hweq2
+                  obtain ⟨_, _, _, hw1', hlo1, _, _⟩ := C.holds.wrote w1 o1 x1 hmem1
+                  obtain ⟨_, _, _, hw2', _, hhi2, _⟩ := C.holds.wrote w2 o2 x2 hmem2
+                  rw [hw1, hw] at hw1'; injection hw1' with hw1'; injection hw1' with _ hw1'; injection hw1' with _ rfl
+                  rw [hw2, hw] at hw2'; injection hw2' with hw2'; injection hw2' with _ hw2'; injection hw2' with _ rfl
+                  have hbo : bounded s.nvars o := by
                     have bs : ∀ r, bounded s.nvars r → bounded s.nvars (signed r) := fun r hr => by
                       unfold signed; split; split; exact bounded_const _ _; exact hr; exact hr
-                    rw [ho_eq, ho]
+                    rw [ho]
                     exact bounded_sub (bounded_add (bs x ba) (bs y bb))
                       (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) (Nat.le_trans (Nat.le_succ _) wf.base)))
-                  have hev_eq : ev ρ1 o' = ev ρ o' := (ev_agree hbo' C.agree).symm
-                  rw [hev_eq, ho_eq] at hlo' hhi'
+                  have hev1 : ev ρ1 o1 = ev ρ o := by rw [ho1]; exact (ev_agree hbo C.agree).symm
+                  have hev2 : ev ρ1 o2 = ev ρ o + ((size : Int) - 1) := by
+                    rw [ho2, ev_add, ev_const]; have := (ev_agree hbo C.agree).symm; omega
                   omega
               obtain ⟨hlo, hhi⟩ := hbounds
               have hov : ev ρ o = ev ρ (signed x) + ev ρ (signed y) - (s0.reg base : Int) := by

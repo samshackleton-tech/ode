@@ -865,10 +865,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "bytes at a place of a run that is no number" in reason or re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
         return (
-            "hint: on a buffer of a fixed count (`out: 192 bytes`) a load or store of four bytes or more (`.u32`, `.u64`, `.u32x4`, `.u32x16`) "
-            "is of whole words, at an offset that is a constant divisible by four (inside `for i in 0..N unroll` an offset in `i` folds to one). "
-            "At an offset that moves with a loop, store single bytes under the loop's `writes` clause "
-            "(`out[off] := v % 256`, `out[off + 1] := (v >> 8) % 256`, ...); and to read at any place, "
+            "hint: on a buffer of a fixed count (`out: 192 bytes`), vector loads/stores (`.u32x4`, `.u32x16`) and word loads (`.u32`, `.u64`) "
+            "require a constant offset divisible by four (inside `for i in 0..N unroll` an offset in `i` folds to one). "
+            "Scalar `.u32`/`.u64` stores also work at moving or any byte offset under a loop's `writes` clause; to read at any place, "
             "declare the buffer with its length as a parameter (`a: n bytes, n: number`)"
         )
     if "an and with what is no number of the table" in reason:
