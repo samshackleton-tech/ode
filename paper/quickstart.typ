@@ -199,18 +199,18 @@ High-Level Ode lowers statements deterministically in written order with lexical
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     [*Construct*], [*Syntax*], [*Deterministic lowering & proof semantics*],
-    [Scalar variables], [`let x := e`, `var i: u64 := 0`, `var b: u8 := 0`, `{ ... }`], [Allocates one register (`u8` adds `0 <= b <= 255`); lexical `{ ... }` blocks and dead parameters release registers immediately.],
+    [Scalar variables], [`let x := e`, `var i: u64 := 0`, `var b: u8 := 0`, `{ ... }`], [Allocates one register (`u64`/`number` 64-bit, `u8` adds `0 <= b <= 255`; no `u32` local—use `u64` with `& 0xFFFFFFFF`); lexical `{ ... }` blocks and dead parameters release registers immediately.],
     [Explicit stack slots], [`stack var x: u64 := 0`, `buf tmp[64] align 64`], [Explicit aligned frame slots—never hidden compiler spills. Registers for variables: `x86_64` 12 scalar (6 kept across a call), 14 `u32x4`; `arm64` 22 (10), 22. More is refused, with the declarations to write `stack` before. Leaf frames with `align >= 16` or `u32x16` keep `rsp` 16-byte aligned.],
     [Exact arithmetic], [`a + b`, `a - b`, `a * K` (`K` a constant), `x += k`, `x -= k`], [Default arithmetic; the verifier proves absence of 64-bit unsigned overflow or underflow.],
     [Wrapping mod $2^64$], [`a +% b`, `a -% b`, `x +%= k`], [Explicit hardware wraparound (`wrap` proof tag); enables single-compare range tests such as `(c -% 65) <= 25`.],
-    [Bitwise & shifts], [`a & b`, `a | b`, `a ^ b`, `a << k`, `a >> k`], [Exact bitmasks (`& (2^w - 1)`), contiguous bitfields, and constant power-of-two shifts.],
+    [Bitwise & shifts], [`a & M`, `a | b`, `a ^ b`, `a << k`, `a >> k`], [Scalar `&` requires a constant contiguous mask `M = (2^w - 1) << k` (never variable `&` variable: use `select(b == 0, 0, a)` for 0/1 flags, or `u32x4` for bitwise 32-bit ops); shifts take constant `k`.],
     [Branchless select], [`select(cond, a, b)`], [Lowers directly to `cmov*` (`x86_64`) / `csel` (`arm64`); safe on values kept out of the trace.],
-    [Scalar memory], [`a[i]`, `a.u16(i)`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v`], [1/2/4/8-byte little-endian loads and 1/4/8-byte stores uniformly across read-only, in-out, and stack slots; pure write-only `out` stays unreadable before write.],
+    [Scalar memory], [`a[i]`, `a.u16(i)`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(K) := v`,\ `out.u64(K) := v`], [Variable-length `a: n bytes, n: number` allows byte reads `a[i]`, word loads at any `i`, and passing `a` to byte-indexed `def`s. Fixed-count `a: N bytes` allows `.u32`/`.u64`/vector loads/stores only at constant 4-aligned `K` (`for ... unroll` folds `i`); under a runtime loop's `writes`, store single bytes `out[i] := ...`. Pure write-only `out` cannot be read.],
     [Bounded returns], [`fn f(...) -> u32`, `-> u8`, `returns E below N`], [Proves `ret < 2^32` / `256` / `N` at every `ret` in the callee and supplies the exact upper bound to every caller automatically.],
     [Cache-line & page contracts], [`requires aligned(x, A)`, `requires disjoint(a, b, G)`], [`aligned(x, A)` (power-of-two `A >= 2` on pointers or scalars) proves `x & (A-1) == 0`; `disjoint(..., G)` (`G >= 1`: byte, cache line, or VM page) prevents false sharing and propagates across runtime and constant arena sub-slices.],
     [Prefetch & streaming stores], [`prefetch_l1`/`prefetch_nta`, `stream_u32x4`/`u32x16`, `stream_u64x2`/`u32x4x2`], [Explicit 1-to-1 `prefetcht0`/`prefetchnta`/`prfm` (trace-checked via `touch(...)`) and non-temporal `vmovntdq` (verified 16 B / 64 B aligned) / `stnp` pairs.],
     [Counted loop], [`for i in lo..hi [step k] [maintains ...] [writes ...] { ... }`], [Auto-tracks `lo <= i <= hi`, step alignment, `decreases hi - i`, and invariant outer `if`-guards and `let` equalities.],
-    [Compile-time unroll], [`for i in 0..N [step k] unroll { ... }`], [Expands straight-line at compile time with constant folding on `i` and zero loop overhead.],
+    [Compile-time unroll], [`for i in 0..N [step k] unroll { ... }`], [Expands straight-line at compile time with constant folding on `i`. Keep expanded bodies short (Core caps one straight-line path at 800 linear facts; use a runtime `for` with `maintains` for large or branching loops).],
     [General loop & join], [`while cond [maintains ...] decreases E`, `join maintains f1, f2`], [`while` proves termination via `decreases E`; `join` merges sequential `if/else` diamonds linearly (`2k` instead of `2^k` paths).],
     [Calls & tail calls], [`let r := f(a, b)`, `return f(a, b)`], [Ode-to-Ode calls auto-derive exact `preserves` sets with zero C-ABI boilerplate; `return f(...)` lowers to a verified tail jump (`jmp`/`b`).],
   )
@@ -261,7 +261,7 @@ Because `(a[i] + 256 - b[i]) & 255` and `(diff + 255) >> 8` never branch on `a[i
 #with_note([
   *What a contract hides:* the same bound, `acc <= 99 * i`, is shown where `weight_of` is an `inline fn`: its body is pasted into the caller and verified there. Keep `inline fn` for straight-line steps.
 ])[
-  Of `w` the caller knows what the contract of `weight_of` says and no more: that it is `weight(a[i])`, and below 256 (hence `acc <= 255 * i`, not `99 * i`). So test `w`, not the byte again: the specification's `weight(a[i]) == 255` is the code's `w == 255`, with no `def` to open. Call a helper once for each use of its `def` and keep the result in a variable. Where bytes are kept out of the trace, the helper's body uses `select` in place of `if` under the same `returns`.
+  Of `w` the caller knows what the contract of `weight_of` says and no more: that it is `weight(a[i])`, and below 256 (hence `acc <= 255 * i`, not `99 * i`). So test `w`, not the byte again: the specification's `weight(a[i]) == 255` is the code's `w == 255`, with no `def` to open. Call a helper once for each use of its `def` and keep the result in a variable. Every helper `fn` with `if`/`while` must declare `trace depends on <params>` (omitting `trace` means `trace depends on nothing`, forbidding branches on arguments); where bytes are kept out of the trace, the helper's body uses `select` in place of `if` under the same `returns`.
 ]
 
 #fullwidth[
