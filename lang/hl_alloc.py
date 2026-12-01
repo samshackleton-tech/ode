@@ -377,6 +377,53 @@ def allocate_vars(self):
                     else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL))
     ret_reg = "x0" if self.arch == "arm64" else "rax"
 
+    # For private helpers taking more parameters than C-ABI registers (>6 on x86_64, >8 on arm64)
+    # that also make calls, place call-live parameters (buffer & proof-clause params first) into
+    # registers preserved across those calls (`safe_caller_arg` first so callee-saved regs remain
+    # available for locals, then `safe_cs`) instead of wasting callee-saved regs on dead-before-call params!
+    if self.allow_private_args and len(self.params) > len(c_abi_regs):
+        call_live_idxs = [
+            i for i, (pn, _) in enumerate(self.params)
+            if self.var_crossed_calls.get(pn)
+        ]
+        if call_live_idxs:
+            # Permute ONLY within `priv_regs[:len(self.params)]` so the helper never claims extra
+            # callee-saved arg registers beyond `len(self.params) - len(c_abi_regs)` (which callers must marshal).
+            allowed_regs = list(priv_regs[:len(self.params)])
+            all_cs = set(ARM_CALLEE_SAVED if self.arch == "arm64" else X86_CALLEE_SAVED)
+            cs_list = [r for r in allowed_regs if r in all_cs]
+            clob_by_callees = set()
+            for pn in (self.params[i][0] for i in call_live_idxs):
+                for c in self.var_crossed_calls.get(pn, ()):
+                    if c.name != self.fn_name:
+                        clob_by_callees |= self.callee_clobbers.get(c.name, default_clob)
+                    c_regs = self.callee_arg_regs.get(c.name, c_abi_regs)
+                    clob_by_callees.update(c_regs[:len(c.args)])
+            safe_caller_arg = [r for r in c_abi_regs if r in allowed_regs and r not in clob_by_callees]
+            safe_cs = [r for r in cs_list if r not in clob_by_callees]
+            p_proof = set(getattr(self, "proof_clause_vars", ()))
+
+            def _prio(i):
+                pn, pty = self.params[i]
+                is_buf = (pty == "bytes" or (isinstance(pty, str) and pty.endswith("bytes")))
+                return (0 if is_buf else (1 if pn in p_proof else 2), i)
+
+            ordered_live = sorted(call_live_idxs, key=_prio)
+            chosen = [None] * len(self.params)
+            live_pool = safe_caller_arg + safe_cs
+            for i in ordered_live:
+                if live_pool:
+                    chosen[i] = live_pool.pop(0)
+            used_ch = {r for r in chosen if r is not None}
+            rem_regs = [r for r in allowed_regs if r not in used_ch]
+            for i in range(len(self.params)):
+                if chosen[i] is None:
+                    chosen[i] = rem_regs.pop(0)
+            self.fn_arg_regs = chosen
+            arg_regs = chosen
+            if self.fn_name in self.callee_arg_regs:
+                self.callee_arg_regs[self.fn_name] = list(chosen)
+
     # Gather all call nodes once (used for private self-recursive pass-through detection & extra marshal saves).
     all_call_nodes = []
     self_call_in_loop = [False]
@@ -499,6 +546,7 @@ def allocate_vars(self):
 
     copied_caller_taken = set()
     copied_callee_taken = set()
+    overflow_params = []
     for idx, (pname, _) in enumerate(self.params):
         areg = arg_regs[idx]
         pty = self.param_types[pname]
@@ -519,53 +567,8 @@ def allocate_vars(self):
                 copied_callee_taken.add(cs)
                 self.callee_saved.append(cs)
             else:
-                crossed_names = sorted({c.name for c in self.var_crossed_calls.get(pname, ())})
-                c_txt = f" ({', '.join(crossed_names)})" if crossed_names else ""
-                p_proof_vars = set(getattr(self, "proof_clause_vars", ()))
-                line_no = self.stmts[0].line if self.stmts else 1
-                # (a run of bytes copied to the stack could not be indexed there)
-                is_bytes = lambda p: getattr(self, "param_types", {}).get(p) == "bytes"
-                cold_candidates = []
-                if pname not in p_proof_vars and not is_bytes(pname):
-                    cold_candidates.append(pname)
-                occ_lines = []
-                for p_occ, src_r, dst_r in self.copied_params:
-                    if p_occ in p_proof_vars:
-                        tag = " [in proof clause: MUST stay in reg]"
-                    elif is_bytes(p_occ):
-                        tag = " [buffer parameter]"
-                    else:
-                        tag = " [cold param: copy to stack var to free reg]"
-                        cold_candidates.append(p_occ)
-                    occ_lines.append(f"    {p_occ} = {dst_r} (from {src_r}){tag}")
-                lines = [
-                    f"{self.src}: line {line_no}: parameter `{pname}` (in `{areg}`) is live across call(s){c_txt} "
-                    f"in fn `{self.fn_name}` on {self.arch}, which clobber `{areg}`, and no free call-preserved register remains "
-                    f"(silent stack spilling is disabled)"
-                ]
-                if pname in p_proof_vars:
-                    lines.append(
-                        f"  proof-clause constraint: `{pname}` is named in `maintains`/`writes`/`decreases`/`join`, "
-                        f"so `{pname}` MUST stay in a register"
-                    )
-                if occ_lines:
-                    lines.append("  call-preserved registers already occupied by earlier call-live parameters:")
-                    lines.extend(occ_lines)
-                lines.append("  how to fix:")
-                if cold_candidates:
-                    ex_p = cold_candidates[0]
-                    lines.append(
-                        f"    - copy a cold parameter (not in proof clauses) into an explicit stack slot before the call: "
-                        f"`stack({self.arch}) var saved_{ex_p}: u64 := {ex_p}`"
-                    )
-                elif not is_bytes(pname):
-                    lines.append(
-                        f"    - copy a cold parameter into an explicit stack slot before the call: "
-                        f"`stack({self.arch}) var saved_{pname}: u64 := {pname}`"
-                    )
-                lines.append(("    - or pass" if len(lines) > 1 and lines[-1].startswith("    - ") else "    - pass")
-                             + " fewer parameters across the call / split into a smaller helper `fn`")
-                raise HLErr("\n".join(lines))
+                overflow_params.append((pname, areg))
+                continue
             used_regs.add(cs)
             param_regs.add(cs)
             self.copied_params.append((pname, areg, cs))
@@ -576,6 +579,82 @@ def allocate_vars(self):
         param_regs.add(areg)
         self.var_loc[pname] = ("reg", areg)
         self.var_map.append((pname, f"param ({pty})", areg, ""))
+
+    if overflow_params:
+        pname, areg = overflow_params[0]
+        crossed_names = sorted({
+            c.name for pn, _ in overflow_params for c in self.var_crossed_calls.get(pn, ())
+        })
+        c_txt = f" ({', '.join(crossed_names)})" if crossed_names else ""
+        p_proof_vars = set(getattr(self, "proof_clause_vars", ()))
+        line_no = self.stmts[0].line if self.stmts else 1
+        # (a run of bytes copied to the stack could not be indexed there)
+        is_bytes = lambda p: getattr(self, "param_types", {}).get(p) == "bytes"
+        cold_candidates = [pn for pn, _ in overflow_params if pn not in p_proof_vars and not is_bytes(pn)]
+        occ_lines = []
+        seen_occ = set()
+        for idx_o, (p_occ, _) in enumerate(self.params):
+            r_occ = arg_regs[idx_o]
+            if not param_needs_copy[p_occ] and self.var_crossed_calls.get(p_occ) and r_occ in all_callee_saved:
+                seen_occ.add(p_occ)
+                if p_occ in p_proof_vars:
+                    tag = " [in proof clause: MUST stay in reg]"
+                elif is_bytes(p_occ):
+                    tag = " [buffer parameter]"
+                else:
+                    tag = " [cold param: copy to stack var to free reg]"
+                    cold_candidates.append(p_occ)
+                occ_lines.append(f"    {p_occ} = {r_occ}{tag}")
+        for p_occ, src_r, dst_r in self.copied_params:
+            if p_occ in seen_occ:
+                continue
+            if p_occ in p_proof_vars:
+                tag = " [in proof clause: MUST stay in reg]"
+            elif is_bytes(p_occ):
+                tag = " [buffer parameter]"
+            else:
+                tag = " [cold param: copy to stack var to free reg]"
+                cold_candidates.append(p_occ)
+            occ_lines.append(f"    {p_occ} = {dst_r} (from {src_r}){tag}")
+        if len(overflow_params) == 1:
+            hdr = (
+                f"{self.src}: line {line_no}: parameter `{pname}` (in `{areg}`) is live across call(s){c_txt} "
+                f"in fn `{self.fn_name}` on {self.arch}, which clobber `{areg}`, and no free call-preserved register remains "
+                f"(silent stack spilling is disabled)"
+            )
+        else:
+            p_desc = ", ".join(f"`{pn}` (in `{ar}`)" for pn, ar in overflow_params)
+            hdr = (
+                f"{self.src}: line {line_no}: parameters {p_desc} are live across call(s){c_txt} "
+                f"in fn `{self.fn_name}` on {self.arch}, which clobber those registers, and no free call-preserved registers remain "
+                f"(silent stack spilling is disabled)"
+            )
+        lines = [hdr]
+        for pn, _ in overflow_params:
+            if pn in p_proof_vars:
+                lines.append(
+                    f"  proof-clause constraint: `{pn}` is named in `maintains`/`writes`/`decreases`/`join`, "
+                    f"so `{pn}` MUST stay in a register"
+                )
+        if occ_lines:
+            lines.append("  call-preserved registers already occupied by earlier call-live parameters:")
+            lines.extend(occ_lines)
+        lines.append("  how to fix:")
+        if cold_candidates:
+            show_cands = cold_candidates[:len(overflow_params)] if len(overflow_params) > 1 else [cold_candidates[0]]
+            for ex_p in show_cands:
+                lines.append(
+                    f"    - copy a cold parameter (not in proof clauses) into an explicit stack slot before the call: "
+                    f"`stack({self.arch}) var saved_{ex_p}: u64 := {ex_p}`"
+                )
+        elif not is_bytes(pname):
+            lines.append(
+                f"    - copy a cold parameter into an explicit stack slot before the call: "
+                f"`stack({self.arch}) var saved_{pname}: u64 := {pname}`"
+            )
+        lines.append(("    - or pass" if len(lines) > 1 and lines[-1].startswith("    - ") else "    - pass")
+                     + " fewer parameters across the call / split into a smaller helper `fn`")
+        raise HLErr("\n".join(lines))
 
     # Parameter registers stay in `caller_pool_avail` (except `self_passthrough_regs`, which stay
     # preserved across self-calls) and `callee_pool_all` stays intact, both guarded strictly by `interf`

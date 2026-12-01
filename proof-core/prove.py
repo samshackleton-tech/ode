@@ -901,9 +901,11 @@ def stopped_text(symbol, last, runs, why):
     """What the prover says when it stops for having asked the verifier too much. Where the verifier's last word
     is a refusal of the function itself (no `need`, and none of the refusals that only say a guess of the prover
     was wrong), asking more does not get past it, and nothing is said of a budget."""
-    rep = parse_reply(last)
-    if rep.is_refused and not rep.is_spec_local:
-        return f"prove: no proof of {symbol} found. The verifier's last word:\n{last}"
+    first_line = (last or "").splitlines()[0] if last else ""
+    if first_line.startswith("refused:"):
+        rep = parse_reply(last)
+        if rep.is_refused and not rep.is_spec_local:
+            return f"prove: no proof of {symbol} found. The verifier's last word:\n{last}"
     return (f"prove: no proof of {symbol} found (search budget exceeded after {runs} verifier queries{why}; "
             f"set ODE_PROVE_MAX_ASKS/ODE_PROVE_MAX_LIVES to raise). The verifier's last word:\n{last}")
 
@@ -1095,9 +1097,11 @@ class Prover:
                     cands.append((pc_i, r, expr))
         return cands
 
-    def _drain_need_same(self, trial, rep, quick=False):
+    def _drain_need_same(self, trial, rep, quick=False, resume_out=None):
         """Discharge any chain of `need same` equality obligations on `trial`.
-        Returns `(updated_trial, next_reply)` on success, or `None` on refusal/failure."""
+        Returns `(updated_trial, next_reply)` on success, or `None` on refusal/failure.
+        If `resume_out` is a list and `quick=True` stops on an unrefuted `need same`, appends
+        `(cur_p, cur_r)` so a later `quick=False` pass resumes from that exact step with zero duplicate `ask`s."""
         cur_p = trial
         cur_r = rep
         while cur_r.is_need("same"):
@@ -1105,6 +1109,8 @@ class Prover:
             sg = [lin([int(x) for x in s.split()]) for s in cur_r.raw_goals]
             rp = refutation(sf + [negation(sg[0])], quick=quick)
             if rp is None:
+                if resume_out is not None:
+                    resume_out.append((cur_p, cur_r))
                 return None
             gn = [int(x) for x in cur_r.raw_goals[0].split()]
             nr = " ".join([str(-1 - gn[0])] + [str(-x) for x in gn[1:]])
@@ -1115,13 +1121,25 @@ class Prover:
         return cur_p, cur_r
 
     def _iter_held_matches(self, prefix, held_ks):
-        """Yield `(matched_proof, next_reply)` for each non-refused `t held k` candidate."""
+        """Yield `(matched_proof, next_reply)` for each non-refused `t held k` candidate.
+        Try cheap `quick=True` refutation first; only if no quick match succeeded, resume paused
+        `need same` steps with `quick=False` (`derive_eq`) — adding zero extra `ask` calls on false matches."""
+        deferred = []
+        any_quick = False
         for k in reversed(held_ks):
             trial = prefix + [f"t held {k}"]
             rep = parse_reply(self.ask(trial))
-            res = self._drain_need_same(trial, rep, quick=True)
+            if rep.is_refused:
+                continue
+            res = self._drain_need_same(trial, rep, quick=True, resume_out=deferred)
             if res is not None:
+                any_quick = True
                 yield res
+        if not any_quick:
+            for cur_p, cur_r in deferred:
+                res = self._drain_need_same(cur_p, cur_r, quick=False)
+                if res is not None:
+                    yield res
 
     def solve(self, proof, allow_split=False, split_depth=0, in_spec=False):
         """The proof extended until the verifier says shown; None if this way does not get there."""
@@ -1183,6 +1201,8 @@ class Prover:
             if what in ("entail", "same"):                  # (same: are two uses of a definition of the same things)
                 fail_pc = rep.at_pc if (what == "entail" and self.wrap_pcs and rep.at_pc >= 0) else None
                 p = refutation(facts + [negation(goals[0])], quick=what == "same")
+                if p is None and what == "same":
+                    p = refutation(facts + [negation(goals[0])], quick=False)
                 if p is None:
                     if what == "entail" and self.wrap_pcs:
                         if fail_pc is None:
@@ -1423,6 +1443,8 @@ class Prover:
                                 if nw == "entail" and self.wrap_pcs and nxt_rep.at_pc in self.wrap_pcs:
                                     break
                                 rp = refutation(nf + [negation(ng[0])], quick=nw == "same")
+                                if rp is None and nw == "same":
+                                    rp = refutation(nf + [negation(ng[0])], quick=False)
                                 if rp is None:
                                     if nw == "entail":
                                         break

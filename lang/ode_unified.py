@@ -993,6 +993,9 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                     im["calling_text"] = auto_call
                     callee_clobbers[arch][fn_rec["name"]] = res["clobbered"]
                     callee_clobbers[arch][fn_rec["symbol"]] = res["clobbered"]
+                    if res.get("arg_regs"):
+                        callee_arg_regs[arch][fn_rec["name"]] = list(res["arg_regs"])
+                        callee_arg_regs[arch][fn_rec["symbol"]] = list(res["arg_regs"])
 
             if first is None:
                 account(im, res)

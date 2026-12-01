@@ -425,7 +425,7 @@ fn entry_p5(x: u8) -> u64
             with self.assertRaises(ode_unified.UnifiedErr) as cm:
                 ode_tool.compile_source(str(sp), target="x86_64", parsed=parsed)
         msg = str(cm.exception)
-        self.assertIn("parameter `p", msg)
+        self.assertRegex(msg, r"parameters? `p")
         self.assertIn("stack(x86_64) var saved_p", msg)
         self.assertIn("clob_callee", msg)
 
