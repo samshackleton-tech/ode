@@ -93,6 +93,28 @@ BOTH = """\
 """
 # (a `join` keeps what it says and no more: put before the writing loop it has to say the count again)
 JOIN = "    var t: u64 := 0\n    if z == 0 { t := 1 } else { t := 2 }\n    join maintains t <= 2\n"
+WRITE_WHILE = """\
+    var i: u64 := 0
+    while i < 64
+        maintains i <= 64
+""" + CLAUSE + """\
+        decreases 64 - i
+    {
+        let b := src[i]
+        out[i] := (b + 1) & 255
+        i := i + 1
+    }
+"""
+JOIN_MUT = "    var t: u64 := 0\n    if z == 0 { i := 0\n        t := 1 } else { t := 2 }\n    join maintains t <= 2\n"
+COUNT_MUT = """\
+    for k in 0..64
+        maintains z <= k
+        maintains zeros(src) == zeros_from(src, k, z)
+    {
+        out[k] := (src[k] + 1) & 255
+        if src[k] == 0 { z := z + 1 }
+    }
+"""
 JOIN_BEFORE = JOIN.replace("t <= 2\n", "t <= 2, zeros(src) == zeros_from(src, 64, z)\n")
 TAIL = "    return z\n}\n"
 WRITE_AT, COUNT_AFTER_AT = 20, 26       # the lines of the two loops where the writing loop is first
@@ -165,10 +187,12 @@ def sources():
     """name -> (the function packed, the source)."""
     return {
         "write then count": ("inc_count", HEAD + WRITE + COUNT + TAIL),
+        "write then overwrite": ("inc_count", HEAD + WRITE + COUNT_MUT + TAIL),
         "count then write": ("inc_count", HEAD + COUNT + WRITE + TAIL),
         "one loop": ("inc_count", HEAD + BOTH + TAIL),
         "no writes clause": ("inc_count", HEAD + COUNT + WRITE.replace(CLAUSE, "") + TAIL),
         "write then join": ("inc_count", HEAD + COUNT + WRITE + JOIN + TAIL),
+        "write then mutate then join": ("inc_count", HEAD + COUNT + WRITE_WHILE + JOIN_MUT + TAIL),
         "join then write": ("inc_count", HEAD + COUNT + JOIN_BEFORE + WRITE + TAIL),
         "two bytes and no loop": ("copy2", TWO.replace("BODY", "    out[0] := src[0]\n    out[1] := src[1]\n")),
         "two bytes in a loop that says so": ("copy2", TWO.replace("BODY", "    for j in 0..2\n        writes out[.. j] = two(src)\n    {\n        out[j] := src[j]\n    }\n")),
@@ -227,15 +251,16 @@ class RunHintTests(unittest.TestCase):
         return str(exc.reason), diag.splitlines()
 
     def test_01_the_last_loop_before_the_return_says_what_is_written(self):
-        # the lines the hint is to name are where the two loops are
-        lines = sources()["write then count"][1].splitlines()
+        # a read-only second loop automatically carries the preceding loop's `writes` clause -> shown;
+        # a second loop that writes `out` without a `writes` clause still triggers the hint naming both loops
+        lines = sources()["write then overwrite"][1].splitlines()
         self.assertEqual((lines[WRITE_AT - 1], lines[COUNT_AFTER_AT - 1]), ("    for i in 0..64", "    for k in 0..64"))
         for arch in ARCHES:
-            reason, diag = self.refusal("write then count", arch)
+            reason, diag = self.refusal("write then overwrite", arch)
             self.assertEqual(reason, "refused: a list is expected", arch)
             self.assertIn("  " + RULE + f"Here the loop at line {WRITE_AT} says what it writes and the loop at line {COUNT_AFTER_AT}, after it, does not: "
                           f"do the work of the loop at line {COUNT_AFTER_AT} before the loop at line {WRITE_AT}, or in it", diag, arch)
-        # both things the hint says to do give a source that is shown
+        self.assert_shown("write then count")
         self.assert_shown("count then write")
         self.assert_shown("one loop")
 
@@ -245,12 +270,13 @@ class RunHintTests(unittest.TestCase):
             self.assertEqual(reason, "refused: a list is expected", arch)
             self.assertIn("  " + RULE + "Here no loop has a `writes` clause: give one to the loop that writes `out`, "
                           "and let that loop be the last one before the `return`", diag, arch)
-            # the writing loop is the last, with its clause, and a `join` comes after it
-            reason, diag = self.refusal("write then join", arch)
+            # the writing loop is the last, with its clause, and mutating `i` before `join` forgets it
+            reason, diag = self.refusal("write then mutate then join", arch)
             self.assertEqual(reason, "refused: a list is expected", arch)
-            self.assertIn("  " + RULE + "Here the loop at line 26 says what it writes, and a `join` after it forgets it: "
+            self.assertIn("  " + RULE + "Here the loop at line 27 says what it writes, and a `join` after it forgets it: "
                           "do what the `join` merges before that loop", diag, arch)
-        self.assertEqual(sources()["write then join"][1].splitlines()[25], "    for i in 0..64")
+        self.assertEqual(sources()["write then mutate then join"][1].splitlines()[26], "    while i < 64")
+        self.assert_shown("write then join")
         self.assert_shown("join then write")
         # no loop before the `return` at all
         for arch in ARCHES:

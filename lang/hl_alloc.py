@@ -204,6 +204,9 @@ def compute_interference(self):
     interf = {nm: set() for nm, _, _, _ in self.locals_order}
     for pn in self.param_names:
         interf.setdefault(pn, set())
+    buf_names = {b[0] for b in self.bufs}
+    for bn in buf_names:
+        interf.setdefault(bn, set())
     tracked_set = set(interf.keys())
 
     def add_interf(v, live_set):
@@ -234,10 +237,13 @@ def compute_interference(self):
             elif isinstance(st, ContinueStmt):
                 live = set(cont_live)
             elif isinstance(st, BufStmt):
-                pass
+                add_interf(st.name, live)
+                live = live - {st.name}
             elif isinstance(st, JoinStmt):
                 for f in st.facts:
                     live |= spec_vars(f)
+                for _, _, is_, rs_ in getattr(st, "_carried_writes", ()):
+                    live |= spec_vars(is_) | spec_vars(rs_)
             elif isinstance(st, CheckStmt):
                 for f in st.facts:
                     live |= spec_vars(f)
@@ -577,15 +583,29 @@ def allocate_vars(self):
     caller_pool_avail = [r for r in caller_pool_all if r not in self_passthrough_regs]
     self._free_named_scalar_count = 0
 
-    # 2. Local `buf` stack arrays (aligned)
+    # 2. Local `buf` stack arrays (aligned, reusing dead non-interfering slots)
     off = 0
+    buf_slots = []  # [(slot_off, slot_sz, [buf_names])]
     for bname, bsz, balign, _ in self.bufs:
-        if balign > 1:
-            off = (off + balign - 1) // balign * balign
-        self.var_loc[bname] = ("buf", off)
-        self.var_ty[bname] = "buf"
-        self.var_map.append((bname, f"buf[{bsz}]", f"[sp+{off}]", f"align {balign}"))
-        off += bsz
+        forb_b = interf.get(bname, set())
+        reused = None
+        for s_off, s_sz, members in buf_slots:
+            if s_sz == bsz and (balign <= 1 or s_off % balign == 0) and all(m not in forb_b for m in members):
+                members.append(bname)
+                reused = s_off
+                break
+        if reused is not None:
+            self.var_loc[bname] = ("buf", reused)
+            self.var_ty[bname] = "buf"
+            self.var_map.append((bname, f"buf[{bsz}]", f"[sp+{reused}]", f"align {balign}"))
+        else:
+            if balign > 1:
+                off = (off + balign - 1) // balign * balign
+            buf_slots.append((off, bsz, [bname]))
+            self.var_loc[bname] = ("buf", off)
+            self.var_ty[bname] = "buf"
+            self.var_map.append((bname, f"buf[{bsz}]", f"[sp+{off}]", f"align {balign}"))
+            off += bsz
     buf_bytes_total = off
 
     # 3. Deterministic greedy graph coloring in declaration order (zero silent spills; use `stack var` explicitly!)

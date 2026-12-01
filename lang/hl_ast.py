@@ -572,8 +572,17 @@ class HLParser:
             ty = None
             if self.maybe(":"):
                 ty = self.take().val
-                if ty not in LOCAL_VALUE_TYPES:
-                    raise HLErr(f"{self.src}: line {t.line}: unknown type `{ty}` (expected u64, u8, u32x4, u32x16)")
+                if ty == "number":
+                    ty = "u64"
+                elif ty not in LOCAL_VALUE_TYPES:
+                    if ty in ("u32", "i32", "i64", "u16", "i16", "i8", "usize", "bool"):
+                        raise HLErr(
+                            f"{self.src}: line {t.line}: unknown type `{ty}` "
+                            f"(scalar locals are 64-bit `u64` / `number`, or 8-bit `u8`; "
+                            f"for 32-bit arithmetic use `u64` with `& 0xFFFFFFFF` / `+%` / `-%`; "
+                            f"SIMD vectors are `u32x4`, `u32x16`)"
+                        )
+                    raise HLErr(f"{self.src}: line {t.line}: unknown type `{ty}` (expected u64, number, u8, u32x4, u32x16)")
             if mutable:
                 self.take(":=")
             else:
