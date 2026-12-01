@@ -891,6 +891,7 @@ def _parse_single_unified(text, src="<ode>"):
     hl_inlines = []
     fns = []
     fns_by_name = {}
+    contract_errs = []
     declared_names = {}
     exports = {}
 
@@ -1212,73 +1213,79 @@ def _parse_single_unified(text, src="<ode>"):
                 body_start_line = text.count("\n", 0, bopen + 1) + 1
                 body_text = text[bopen + 1:bclose]
             fn_ret_ty = None
+            fn_cerr = None
             m_frt = re.match(r"^->\s*([A-Za-z0-9_]+)\s*", clauses_raw)
             if m_frt:
                 fn_ret_ty = m_frt.group(1)
                 if fn_ret_ty not in ("u64", "u32", "u8", "number", "void"):
-                    raise UnifiedErr(
+                    fn_cerr = (
                         f"{src}: line {line_no}: `fn {fname}`: unsupported return type `{fn_ret_ty}` "
                         f"(expected u64, u32, u8, number, or void)"
                     )
                 clauses_raw = clauses_raw[m_frt.end():]
             clauses_text = _expand_comma_requires(clauses_raw)
-            # Crisp compile-time diagnostic for unsupported boolean `ensures` clauses
-            # (which otherwise become `conditions` and fail late with `statement: ... has conditions`).
             has_returns = bool(re.search(r"(?m)^\s*returns\b", clauses_text))
-            if fn_ret_ty in ("u8", "u32"):
+            if fn_cerr is None and fn_ret_ty in ("u8", "u32"):
                 if not has_returns:
-                    raise UnifiedErr(
+                    fn_cerr = (
                         f"{src}: line {line_no}: `fn {fname}` declares `-> {fn_ret_ty}` without a `returns` clause "
                         f"(add `returns <spec_expr>`)"
                     )
-                rb_lim = 256 if fn_ret_ty == "u8" else (1 << 32)
-                clauses_text = _attach_returns_below(clauses_text, rb_lim)
+                else:
+                    rb_lim = 256 if fn_ret_ty == "u8" else (1 << 32)
+                    clauses_text = _attach_returns_below(clauses_text, rb_lim)
             parsed_fn_params = ode_hl.parse_param_list(raw_params_text)
             pnames_set = {nm for nm, _ in parsed_fn_params}
-            # Validate that every named buffer length `buf: n bytes` also declares `n` as a numeric parameter.
-            for pname_i, pty_i in parsed_fn_params:
-                m_blen = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s+bytes$", pty_i.strip())
-                if m_blen and m_blen.group(1) not in pnames_set:
-                    len_id = m_blen.group(1)
-                    raise UnifiedErr(
-                        f"{src}: line {line_no}: `fn {fname}`: buffer length `{len_id}` in `{pname_i}: {len_id} bytes` "
-                        f"must also be declared as a numeric parameter (e.g. `{pname_i}: {len_id} bytes, {len_id}: number`)"
-                    )
-            for cl_line in clauses_text.splitlines():
-                cs = _strip_line_comment(cl_line).strip()
-                m_dec = re.match(r"^decreases\s+(.+)$", cs)
-                if m_dec:
-                    dec_expr = m_dec.group(1).strip()
-                    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", dec_expr) or dec_expr not in pnames_set:
-                        raise UnifiedErr(
-                            f"{src}: line {line_no}: `fn {fname}`: `{cs}` on a `fn` contract must name a single "
-                            f"numeric parameter (pass the remaining count as a parameter, e.g. `rem` with `decreases rem`, "
-                            f"or rewrite the recursion as a `while` loop where `decreases {dec_expr}` is supported)"
+            if fn_cerr is None:
+                for pname_i, pty_i in parsed_fn_params:
+                    m_blen = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s+bytes$", pty_i.strip())
+                    if m_blen and m_blen.group(1) not in pnames_set:
+                        len_id = m_blen.group(1)
+                        fn_cerr = (
+                            f"{src}: line {line_no}: `fn {fname}`: buffer length `{len_id}` in `{pname_i}: {len_id} bytes` "
+                            f"must also be declared as a numeric parameter (e.g. `{pname_i}: {len_id} bytes, {len_id}: number`)"
                         )
-                m_er = re.match(r"^ensures\s+(ret|result|r)\s*==\s*(.+)$", cs)
-                if m_er and not has_returns:
-                    raise UnifiedErr(
-                        f"{src}: line {line_no}: `fn {fname}`: write `returns {m_er.group(2).strip()}` "
-                        f"instead of `{cs}` (`ensures` with `=` is for output buffers; `returns <expr>` specifies the return value)"
-                    )
-                if re.match(r"^ensures\s+", cs):
-                    rhs_part = re.sub(r"^ensures\s+", "", cs)
-                    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]*\])?\s*=(?!=)", rhs_part):
-                        raise UnifiedErr(
-                            f"{src}: line {line_no}: `fn {fname}`: unsupported boolean `ensures` clause `{cs}`; "
-                            f"use `ensures <buf> = <expr>` (single `=`) for output buffers and `returns <expr>` "
-                            f"(or `-> u32` / `-> u8` / `returns <expr> below N` for bounded scalar returns)"
+                        break
+            if fn_cerr is None:
+                for cl_line in clauses_text.splitlines():
+                    cs = _strip_line_comment(cl_line).strip()
+                    m_dec = re.match(r"^decreases\s+(.+)$", cs)
+                    if m_dec:
+                        dec_expr = m_dec.group(1).strip()
+                        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", dec_expr) or dec_expr not in pnames_set:
+                            fn_cerr = (
+                                f"{src}: line {line_no}: `fn {fname}`: `{cs}` on a `fn` contract must name a single "
+                                f"numeric parameter (pass the remaining count as a parameter, e.g. `rem` with `decreases rem`, "
+                                f"or rewrite the recursion as a `while` loop where `decreases {dec_expr}` is supported)"
+                            )
+                            break
+                    m_er = re.match(r"^ensures\s+(ret|result|r)\s*==\s*(.+)$", cs)
+                    if m_er and not has_returns:
+                        fn_cerr = (
+                            f"{src}: line {line_no}: `fn {fname}`: write `returns {m_er.group(2).strip()}` "
+                            f"instead of `{cs}` (`ensures` with `=` is for output buffers; `returns <expr>` specifies the return value)"
                         )
+                        break
+                    if re.match(r"^ensures\s+", cs):
+                        rhs_part = re.sub(r"^ensures\s+", "", cs)
+                        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]*\])?\s*=(?!=)", rhs_part):
+                            fn_cerr = (
+                                f"{src}: line {line_no}: `fn {fname}`: unsupported boolean `ensures` clause `{cs}`; "
+                                f"use `ensures <buf> = <expr>` (single `=`) for output buffers and `returns <expr>` "
+                                f"(or `-> u32` / `-> u8` / `returns <expr> below N` for bounded scalar returns)"
+                            )
+                            break
             if u8_reqs:
                 clauses_text = ("\n".join(u8_reqs) + ("\n" + clauses_text if clauses_text else "")).strip()
             impls = _parse_for_blocks(body_text, fname, body_start_line, src)
 
-            # Enforce non-empty contract clauses (refuse contractless `fn` loudly!)
-            if not clauses_text and all(not im["extra_clauses"] for im in impls.values()):
-                raise UnifiedErr(
+            if fn_cerr is None and not clauses_text and all(not im["extra_clauses"] for im in impls.values()):
+                fn_cerr = (
                     f"{src}: line {line_no}: `fn {fname}` has no contract clauses; "
                     f"every Ode `fn` must state its contract (returns/ensures/writes and stack)"
                 )
+            if fn_cerr is not None:
+                contract_errs.append((fname, fn_cerr))
 
             fn_rec = {
                 "name": fname,
@@ -1303,6 +1310,11 @@ def _parse_single_unified(text, src="<ode>"):
 
         snippet = rest[:40].splitlines()[0]
         raise UnifiedErr(f"{src}: line {line_no}: unexpected top-level item in `.ode`: {snippet!r}")
+
+    if contract_errs:
+        head = contract_errs[0][1]
+        tail = "".join(f"\n\nalso, in fn `{nm}`:\n{msg}" for nm, msg in contract_errs[1:])
+        raise UnifiedErr(head + tail)
 
     return {
         "uses": uses,

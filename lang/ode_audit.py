@@ -1177,9 +1177,10 @@ def _count_cond_splits(info):
     return cnt
 
 
-def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target):
-    """Fast (~50 ms) concrete counterexample pre-filter before running the symbolic prover.
-    Skips doomed 30 s proof searches when compiled machine code already disagrees with the contract."""
+def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, orig_order=None):
+    """Fast (~50 ms) concrete counterexample pre-filter across entry and all reachable helpers
+    before running the symbolic prover. Checks entry first (preserving caller-attributed diagnostics),
+    then every reachable helper in `orig_order`, reporting all concretely failing functions."""
     if os.environ.get("ODE_PREFILTER", "1") == "0":
         return
     if not compiled_by_sym or export_sym not in compiled_by_sym:
@@ -1188,9 +1189,6 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target):
         import estimate, refute_conc
         tgt = "x86_64" if target in ("x86-64", "x86_64") else "arm64"
         sp = ode.Spec(full_spec_text)
-        c = sp.contracts.get(export_sym)
-        if not c or c.get("calling"):
-            return
         progs = {}
         for sym, info in compiled_by_sym.items():
             elf = info.get("elf")
@@ -1209,21 +1207,50 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target):
         if export_sym not in progs:
             return
         lines = {sym: compiled_by_sym[sym]["line_map"] for sym in progs}
-        ref = refute_conc.refute_function(progs, export_sym, full_spec_text, tgt, line_maps=lines)
+        check_order = [export_sym]
+        for s_nm in (orig_order or ()):
+            if s_nm != export_sym and s_nm in progs and s_nm not in check_order:
+                check_order.append(s_nm)
+        failing = []
+        for sym in check_order:
+            c = sp.contracts.get(sym)
+            if not c:
+                continue
+            if sym == export_sym and c.get("calling"):
+                continue
+            try:
+                ref = refute_conc.refute_function(
+                    progs, sym, full_spec_text, tgt,
+                    cases=(16 if sym == export_sym else 32), line_maps=lines,
+                )
+            except Exception:
+                continue
+            if ref.get("status") == "FALSE":
+                failing.append((sym, c, ref))
     except Exception:
         # Never block verification if concrete pre-filter cannot simulate a construct (e.g. vector/custom).
         return
-    if ref["status"] != "FALSE":
+    if not failing:
         return
+    sym0, c0, ref0 = failing[0]
     # the counterexample, and for code that moves words through vector registers where each went
-    note = [refute_conc.format_refutation(ref, export_sym)] + refute_conc.lane_trace(
-        progs, export_sym, full_spec_text, tgt, lines, numbers=ref["numbers"])
+    note = [refute_conc.format_refutation(ref0, sym0)] + refute_conc.lane_trace(
+        progs, sym0, full_spec_text, tgt, lines, numbers=ref0["numbers"])
+    also = []
+    for sym_i, c_i, ref_i in failing[1:]:
+        also.append({
+            "fn_sym": sym_i,
+            "pc": None,
+            "reason": f"refused with a proof: concrete execution disagrees with contract ({ref_i['reason']})",
+            "info": compiled_by_sym.get(sym_i),
+            "contract": c_i,
+        })
     raise PackProofError(
-        f"refused with a proof in {export_sym}: {ref['reason']}",
-        fn_sym=export_sym, pc=None,
-        reason=f"refused with a proof: concrete execution disagrees with contract ({ref['reason']})",
-        info=compiled_by_sym.get(export_sym), contract=c, spec_text=full_spec_text,
-        target=target, extra_note="\n".join(note),
+        f"refused with a proof in {sym0}: {ref0['reason']}",
+        fn_sym=sym0, pc=None,
+        reason=f"refused with a proof: concrete execution disagrees with contract ({ref0['reason']})",
+        info=compiled_by_sym.get(sym0), contract=c0, spec_text=full_spec_text,
+        target=target, extra_note="\n".join(note), also_failures=also,
     )
 
 
@@ -1380,7 +1407,7 @@ def pack_bundle(
             orig_proof, rename_map, top_map, export_orig_sym, hash_sym, export_param_map,
         )
     else:
-        _prefilter_concrete(compiled_by_sym, export_orig_sym, full_spec_text, target)
+        _prefilter_concrete(compiled_by_sym, export_orig_sym, full_spec_text, target, orig_order=orig_order)
         places_by_sym = places_by_sym or {}
         prove_items = []
         for orig in orig_order:

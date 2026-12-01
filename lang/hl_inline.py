@@ -488,8 +488,9 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         seq = [0]
     if const_env is None:
         const_env = {}
+    top_expand = (multi_split_seen is None)
     if multi_split_seen is None:
-        multi_split_seen = {}
+        multi_split_seen = {"__errs__": []}
     if stack_vars is None:
         stack_vars = set()
     if depth > 16:
@@ -596,9 +597,10 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         )
         n_splits = _count_splits_stmts(body)
         if inl.returns is None and inl.ret_ty in ("u64", "u32", "u8") and n_splits >= 2:
-            multi_split_seen[inl.name] = multi_split_seen.get(inl.name, 0) + 1
-            if multi_split_seen[inl.name] >= 2:
-                raise HLErr(
+            cur_cnt = multi_split_seen.get(inl.name, 0) + 1
+            multi_split_seen[inl.name] = cur_cnt
+            if cur_cnt == 2:
+                multi_split_seen["__errs__"].append(
                     f"{src}: line {call_line}: inline fn `{inl.name}` has {n_splits} branch/select splits and is called "
                     f"multiple times without a `returns <spec_expr>` clause (which multiplies symbolic paths exponentially); "
                     f"make `{inl.name}` a `fn` whose contract `returns <spec_expr>` "
@@ -811,6 +813,8 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             out.append(BlockStmt(_expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk), st.line))
         else:
             out.append(st)
+    if top_expand and multi_split_seen.get("__errs__"):
+        raise HLErr("\n\n".join(multi_split_seen["__errs__"]))
     return out
 
 
