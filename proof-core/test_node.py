@@ -112,13 +112,21 @@ class Statement(unittest.TestCase):
                 self.assertIn(word, str(e.exception))
 
     def test_a_functions_own_instructions_need_what_it_says_without_condition(self):
-        # What a contract says it needs on a condition does not count for the function's own instructions: they
-        # run whatever the arguments are. The AVX-512 kernel, were its contract to need AVX-512 only if its
-        # length is 5, is refused.
+        # An AVX-512 instruction that is not guarded runs whatever the arguments are, so a conditional
+        # `needs avx512 if length == 5` does not cover it: the verifier refuses.
         old = "    stack 0\n    needs avx512\n"
         self.assertIn("needs avx512", self.lines(once(old, old)))
-        with self.assertRaises(SystemExit) as e: self.lines(once(old, "    stack 0\n    needs avx512 if length == 5\n"))
-        self.assertIn("does not say it needs", str(e.exception))
+        cond = once(old, "    stack 0\n    needs avx512 if length == 5\n")
+        self.assertIn("needsif avx512 length 5", self.lines(cond))
+        if lean_verify.LAKE:
+            built.built("odeverify")
+            ok, said = lean_verify.verify(
+                spec_text(cond),
+                [(os.path.join(KCHECK, "b3hashr.o"), AVX512)],
+                os.path.join(HERE, "proofs", AVX512 + ".proof"),
+            )
+            self.assertFalse(ok, said)
+            self.assertIn("instruction needs", said)
 
 
 @unittest.skipUnless(lean_verify.LAKE, "Lean's lake is not installed")

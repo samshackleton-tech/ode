@@ -225,11 +225,8 @@ def linkable(e):
     return None, names
 
 
-def decode(code, at, relocs, rodata, rodata_at, base, start, sym_size=0):
-    """One instruction at `at`: (its length, its text as the table's ROW writes it), by the table of instructions
-    (../core/decode.py: bytes are read as an instance of a row only if the table writes those very bytes for it).
-    What the table leaves to the file is answered here: four bytes that stand for a place in the file's
-    read-only data, or for a function called."""
+def decode_with_need(code, at, relocs, rodata, rodata_at, base, start, sym_size=0):
+    """One instruction at `at`: (length, decoded row text, processor feature word or None), by `x86.tab`."""
     def late(kind, field, end):
         if kind == "call": return (relocs.callee(code, field, end),)
         off = relocs.data(code, field, end)
@@ -240,20 +237,26 @@ def decode(code, at, relocs, rodata, rodata_at, base, start, sym_size=0):
         if kind == "data": return (bv(off),)
         if kind == "data4": return tuple(f"0x{int.from_bytes(rodata[off + 4 * i:off + 4 * i + 4], 'little'):X}" for i in range(4))
         return ("0x" + "".join(f"{x:02X}" for x in reversed(rodata[off:off + size])) + ("#512" if kind == "data16" else ""),)
-    got = table_decode.decode(code, at, base + at - start, late)
+    got = table_decode.decode_with_need(code, at, base + at - start, late)
     if got is None: raise Stop(f"an instruction this verifier does not know: {bytes(code[at:at + 6]).hex()}")
-    n, text = got
+    n, text, need = got
     if n == 5 and code[at] == 0xE9 and text.startswith(".jmp "):
         if isinstance(relocs, Named) and (at + 1) in relocs.table:
             kind, target_name = relocs.table[at + 1]
             if kind != "call": raise Stop("a jump with a relocation that names no function")
             if code[at + 1:at + 5] != b"\x00\x00\x00\x00": raise Stop("a tail jump with a nonzero displacement beside its relocation")
-            return 5, f".jmp {target_name}"
+            return 5, f".jmp {target_name}", None
         if isinstance(relocs, Settled):
             tgt = relocs.target(code, at + 1, at + 5)
             if sym_size and not (start <= tgt < start + sym_size) and tgt in relocs.names:
-                return 5, f".jmp {relocs.callee(code, at + 1, at + 5)}"
-    return got
+                return 5, f".jmp {relocs.callee(code, at + 1, at + 5)}", None
+    return n, text, need
+
+
+def decode(code, at, relocs, rodata, rodata_at, base, start, sym_size=0):
+    """One instruction at `at`: (its length, its text as the table's ROW writes it), by the table of instructions."""
+    n, text, _ = decode_with_need(code, at, relocs, rodata, rodata_at, base, start, sym_size=sym_size)
+    return n, text
 
 
 def place(e, symbol):
@@ -276,18 +279,18 @@ def boundary(obj, symbol):
     return place(Elf(obj), symbol)[2].align
 
 
-def read(obj, symbol, base, rodata_at):
+def read_with_needs(obj, symbol, base, rodata_at):
     text, start, relocs, rodata = place(Elf(obj), symbol)
     sym_size = relocs.sizes.get(symbol, 0) if isinstance(relocs, Settled) else 0
     at = start
     rows = []
     farthest = base
     while True:
-        n, ins = decode(text, at, relocs, rodata, rodata_at, base, start, sym_size=sym_size)
+        n, ins, need = decode_with_need(text, at, relocs, rodata, rodata_at, base, start, sym_size=sym_size)
         if isinstance(relocs, Settled) and not relocs.runs(at, at + n): raise Stop("the code runs out of what is loaded to be run")
         pc = base + at - start
         nxt = pc + n
-        rows.append((pc, nxt, ins))
+        rows.append((pc, nxt, ins, need))
         parts = ins.split()
         if len(parts) == 2 and parts[0] in (".jmp", ".je", ".jne", ".jae", ".jb", ".ja", ".jbe") and parts[1].startswith("0x"):
             tgt = int(parts[1], 16)
@@ -299,22 +302,15 @@ def read(obj, symbol, base, rodata_at):
     return rows, rodata
 
 
+def read(obj, symbol, base, rodata_at):
+    rows, rodata = read_with_needs(obj, symbol, base, rodata_at)
+    return [(pc, nxt, ins) for pc, nxt, ins, _ in rows], rodata
+
+
 def features(obj, symbol):
-    """What kinds of instruction the function at `symbol` holds, by how each is encoded: "avx512" (an EVEX
-    prefix), "avx" (a VEX prefix), "sse41" (the 0F 38 and 0F 3A maps of the older encoding: SSSE3 and
-    SSE4.1). The rest are the instructions every x86-64 processor has."""
-    text, start, _, _ = place(Elf(obj), symbol)
-    rows, _ = read(obj, symbol, 0, 0)
-    out = set()
-    for at, _, _ in rows:
-        p = start + at
-        while text[p] in (0x66, 0xF2, 0xF3): p += 1
-        if text[p] == 0x62: out.add("avx512")
-        elif text[p] in (0xC4, 0xC5): out.add("avx")
-        else:
-            if 0x40 <= text[p] <= 0x4F: p += 1
-            if text[p] == 0x0F and text[p + 1] in (0x38, 0x3A): out.add("sse41")
-    return out
+    """Processor feature words required by the encoding ways of `symbol`'s instructions (from `x86.tab`)."""
+    rows, _ = read_with_needs(obj, symbol, 0, 0)
+    return {need for _, _, _, need in rows if need is not None}
 
 
 def main():

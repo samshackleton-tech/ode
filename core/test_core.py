@@ -32,8 +32,8 @@ WRONG = [("X = lanes(Y.2, Z.2, Y.3, Z.3)", "X = lanes(Y.2, Z.2, Z.3, Y.3)", "unp
          ("choose16(M, each32(add32, Y512, Z512), X512)", "choose16(M, X512, each32(add32, Y512, Z512))", "paddd512k")]
 # ways made wrong: another instruction's bytes, operands exchanged
 WAYS = [("= REX.W 29 /r ; rm=D reg=S", "= REX.W 2B /r ; rm=D reg=S", "sub64_rr"), ("= REX.W 81 /4 sd ; rm=D imm=I", "= REX.W 81 /1 sd ; rm=D imm=I", "and64_ri"),
-        ("= EVEX.512.66.0F.W0 62 /r ; reg=X vvvv=Y rm=Z", "= EVEX.512.66.0F.W0 6A /r ; reg=X vvvv=Y rm=Z", "unpckldq512"), ("= 50+r ; r=P", "= 58+r ; r=P", "push"),
-        ("= 74 rel8 ; rel=I", "= 75 rel8 ; rel=I", "je"), ("= VEX.128.0F.W0 C6 /r cb ; reg=X vvvv=Y rm=Z imm=I", "= VEX.128.0F.W0 C6 /r cb ; reg=X vvvv=Z rm=Y imm=I", "shufps128")]
+        ("= EVEX.512.66.0F.W0 62 /r ; reg=X vvvv=Y rm=Z needs=avx512", "= EVEX.512.66.0F.W0 6A /r ; reg=X vvvv=Y rm=Z needs=avx512", "unpckldq512"), ("= 50+r ; r=P", "= 58+r ; r=P", "push"),
+        ("= 74 rel8 ; rel=I", "= 75 rel8 ; rel=I", "je"), ("= VEX.128.0F.W0 C6 /r cb ; reg=X vvvv=Y rm=Z imm=I needs=avx", "= VEX.128.0F.W0 C6 /r cb ; reg=X vvvv=Z rm=Y imm=I needs=avx", "shufps128")]
 KCHECK = os.path.join(HERE, "..", "kcheck")
 
 

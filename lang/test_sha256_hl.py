@@ -89,7 +89,7 @@ ROUNDS4_LINES = (
 ROUNDS4_BY_HAND = ROUNDS4_DEF + ROUNDS4_HEAD + """\
     stack 0
 {
-    for arm64 {
+    for arm64 needs sha2 {
         ldr q0, [x1, 0]
         ldr q1, [x1, 16]
         ldr q2, [x2, 0]
@@ -139,7 +139,7 @@ NEXT4_LINES = (
 NEXT4_BY_HAND = NEXT4_DEF + NEXT4_HEAD + """\
     stack 0
 {
-    for arm64 {
+    for arm64 needs sha2 {
         ldr q0, [x1, 0]
         ldr q1, [x1, 16]
         ldr q2, [x1, 32]
@@ -204,7 +204,7 @@ fn f(out: 16 bytes, a: 16 bytes, b: 16 bytes)
 SU0_X86_BY_HAND = SU0_DEF + SU0_HEAD + """\
     stack 0
 {
-    for x86_64 needs avx {
+    for x86_64 needs avx needs sha {
         vmovups xmm1, [rsi + 0]
         vmovups xmm2, [rdx + 0]
         sha256msg1 xmm1, xmm2
@@ -419,7 +419,7 @@ class Sha256HlTests(unittest.TestCase):
                 got, clauses, err = lowered(hl)
                 self.assertIsNone(err)
                 self.assertEqual(got, lines)
-                self.assertEqual(clauses, ("stack 0",))                     # and no `needs`
+                self.assertEqual(clauses, ("needs sha2", "stack 0"))
                 obj_hl, res_hl = self.assert_shown(hl, tag + "_hl")
                 obj_hand, res_hand = self.assert_shown(by_hand, tag + "_by_hand")
                 self.assertEqual(text_of(obj_hl), text_of(obj_hand))
@@ -429,19 +429,20 @@ class Sha256HlTests(unittest.TestCase):
         self.assertEqual([used.count(n) for n in NAMES], [1, 1, 1, 1])
         self.assertEqual(hl_ast._IN_PLACE_VEC4, ARITY)
         self.assertTrue(set(NAMES) <= hl_ast._INTRINSICS and set(NAMES) <= hl_ast._VEC4_INTRINSICS)
-        # the forms the Quickstart gives are the ones tested here; and it names no `needs` for them
+        # the forms the Quickstart gives are the ones tested here; and it names `needs sha2` / `needs sha`
         with open(os.path.join(ROOT, "docs", "QUICKSTART.md"), encoding="utf-8") as f:
             quickstart = f.read()
         for form, src in (("abcd := sha256h(abcd, efgh, wk)", ROUNDS4), ("efgh := sha256h2(efgh, old, wk)", ROUNDS4), ("let old: u32x4 := abcd", ROUNDS4),
                           ("w0 := sha256su0(w0, w1)", NEXT4), ("w0 := sha256su1(w0, w2, w3)", NEXT4)):
             self.assertIn(f"`{form}`", quickstart)
             self.assertIn(f"    {form}\n", src)
-        self.assertNotIn("needs sha", quickstart)
+        self.assertIn("needs sha2", quickstart)
+        self.assertIn("needs sha", quickstart)
 
     def test_02_a_whole_compression_is_shown(self):
         got, clauses, err = lowered(COMPRESS)
         self.assertIsNone(err)
-        self.assertEqual(clauses, ("stack 0",))
+        self.assertEqual(clauses, ("needs sha2", "stack 0"))
         counts = {n: [l.split()[0] for l in got].count(n) for n in NAMES}
         self.assertEqual(counts, {"sha256h": 16, "sha256h2": 16, "sha256su0": 12, "sha256su1": 12})
         # 8 loads and copies at the start; a load, an add, a copy and the two instructions for each four
@@ -528,7 +529,7 @@ class Sha256HlTests(unittest.TestCase):
         self.assertNotEqual(on_stack, NEXT4)
         got, clauses, err = lowered(on_stack)
         self.assertIsNone(err)
-        self.assertEqual(clauses, ("stack 16",))
+        self.assertEqual(clauses, ("needs sha2", "stack 16"))
         self.assertEqual(got, (
             "sub sp, sp, 16", "ldr q31, [x1, 0]", "str q31, [sp, 0]", "ldr q0, [x1, 16]", "ldr q1, [x1, 32]", "ldr q2, [x1, 48]",
             "ldr q31, [sp, 0]", "sha256su0 v31.4s, v0.4s", "str q31, [sp, 0]",

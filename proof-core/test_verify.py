@@ -152,7 +152,8 @@ class Verify(unittest.TestCase):
             for line in contract:
                 f.write(line + "\n")
             for i, op in enumerate([*ops, ".ret"]):
-                f.write(f"i {i * 6} {(i + 1) * 6} {op}\n")
+                need = "needs=avx512 " if op.startswith(".z") else ("needs=avx " if op == ".vzeroupper" else "")
+                f.write(f"i {i * 6} {(i + 1) * 6} {need}{op}\n")
         return self.run_files(path, proof)
 
     def test_wide_registers(self):

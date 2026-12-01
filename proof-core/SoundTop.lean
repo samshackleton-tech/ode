@@ -1292,6 +1292,17 @@ theorem symClears_empty {ctx : Ctx} (he : ctx.contract.traceExprs.isEmpty = true
 
 /-! ## Paths -/
 
+theorem symNext_body {ctx : Ctx} {s : Sym} {i : Instr} {items : Items} {r : List (Sym × Next) × Items}
+    (h : symNext ctx s i items = .ok r) : symNextBody ctx s i items = .ok r := by
+  unfold symNext at h
+  cases hn : i.need with
+  | none => simpa [hn] using h
+  | some what =>
+    simp only [hn] at h
+    split at h
+    · exact (refuse_ok h).elim
+    · exact h
+
 /-- One instruction, in general: if from every state the machine can go on in, at a place the verifier
 went on at, the machine runs to its return and leaves what the contract promises, so it does from here.
 At a call, the called function runs by its contract, which it meets, and the machine goes on after it. -/
@@ -1304,6 +1315,7 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
     (K : ∀ s' pc' ρ' st', (s', Next.at pc') ∈ nexts → st'.rip = p.base + pc' → Carried ctx s0 ρ s ρ' s' st' →
       MarksOk ctx s0 s'.q st' → RunsPlain world (ctx.contract.perm ctx.pieces s0) p (ctx.contract.post ctx.defs s0) st') :
     RunsPlain world (ctx.contract.perm ctx.pieces s0) p (ctx.contract.post ctx.defs s0) st := by
+  have h := symNext_body h
   have hfetch : p.fetch st.rip = some i := by
     unfold Program.fetch
     rw [hrip, if_neg (by omega), E.code, Nat.add_sub_cancel_left]
@@ -1312,7 +1324,7 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
   | none =>
     cases ht : tailTarget i with
     | none =>
-      simp only [symNext, hc, ht] at h
+      simp only [symNextBody, hc, ht] at h
       apply RunsPlain.step _ p _ st i hfetch
       · intro u hn
         obtain ⟨o, ho, _⟩ := symInstr_sound E h H wf M u
@@ -1335,7 +1347,7 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
         subst ho'
         exact hmatch.1
     | some name =>
-      simp only [symNext, hc, ht] at h
+      simp only [symNextBody, hc, ht] at h
       cases hl2 : ctx.callees.lookup name with
       | none => simp only [hl2] at h; exact (refuse_ok h).elim
       | some c =>
@@ -1386,7 +1398,7 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
           rw [hs2rsp, T1.rsp_eq c1.holds, T1.slot]
         · rw [hpost2.1, T1.backTo_eq E c1.holds q]
   | some name =>
-    simp only [symNext, hc] at h
+    simp only [symNextBody, hc] at h
     cases hl2 : ctx.callees.lookup name with
     | none => simp only [hl2] at h; exact (refuse_ok h).elim
     | some c =>
@@ -2059,13 +2071,13 @@ theorem verifyOne_sound_rec (world : List Program) (pieces : List Piece) (defs :
       { code := f.code, contract := f.contract, defs := defs, places := f.places, checks := f.checks,
         callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done,
         selfName := if f.contract.decreases.isSome then some f.name else none,
-        pieces := pieces, piece := f.piece } f.proof = none) :
+        pieces := pieces, piece := f.piece, features := f.features } f.proof = none) :
     Meets world pieces f.contract defs p := by
   let ctx : Ctx :=
     { code := f.code, contract := f.contract, defs := defs, places := f.places, checks := f.checks,
       callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done,
       selfName := if f.contract.decreases.isSome then some f.name else none,
-      pieces := pieces, piece := f.piece }
+      pieces := pieces, piece := f.piece, features := f.features }
   cases hdec : f.contract.decreases with
   | none =>
     have W : CalleesMeet world ctx := fun name c hl => by
@@ -2131,7 +2143,7 @@ theorem verdictFrom_sound (world : List Program) (pieces : List Piece) (defs : L
         { code := f.code, contract := f.contract, defs := defs, places := f.places, checks := f.checks,
           callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done,
           selfName := if f.contract.decreases.isSome then some f.name else none,
-          pieces := pieces, piece := f.piece }
+          pieces := pieces, piece := f.piece, features := f.features }
       cases hv : verdict ctx f.proof with
       | some why => simp [ctx, hv] at h
       | none =>
@@ -3347,6 +3359,7 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
         a'.trace = b'.trace ∧ (ctx.contract.resultFollowsTrace = true → a'.reg 0 = b'.reg 0)) :
     ∀ a' b', EndsP world p sta.plain a' → EndsP world p stb.plain b' →
       a'.trace = b'.trace ∧ (ctx.contract.resultFollowsTrace = true → a'.reg 0 = b'.reg 0) := by
+  have h := symNext_body h
   have hfetcha : p.fetch sta.rip = some i := by
     unfold Program.fetch; rw [hripa, if_neg (by omega), Ea.code, Nat.add_sub_cancel_left]; exact hl
   have hfetchb : p.fetch stb.rip = some i := by
@@ -3356,7 +3369,7 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
   | none =>
     cases ht : tailTarget i with
     | none =>
-      simp only [symNext, hc, ht] at h
+      simp only [symNextBody, hc, ht] at h
       have noCall : ∀ {st : State} {t : State}, p.fetch st.rip = some i →
           EndsP world p st.plain t →
           (∃ u, execP Perm.all p i u st.plain = some (.returned t)) ∨
@@ -3416,7 +3429,7 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
         obtain ⟨s', pc', ρa', ρb', m, hra, hrb, ca', cb', Ma', Mb', A', FE'⟩ := hmatch
         exact K s' pc' ρa' ρb' sa1 sb1 m hra hrb ca' cb' Ma' Mb' A' FE' a' b' E1a E1b
     | some name =>
-      simp only [symNext, hc, ht] at h
+      simp only [symNextBody, hc, ht] at h
       cases hl2 : ctx.callees.lookup name with
       | none => simp only [hl2] at h; exact (refuse_ok h).elim
       | some c =>
@@ -3586,7 +3599,7 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
           have hk_b : s2b.reg 0 = stb.reg 0 := hpost2b.2.2.1 0 hkeep0
           omega
   | some name =>
-    simp only [symNext, hc] at h
+    simp only [symNextBody, hc] at h
     cases hl2 : ctx.callees.lookup name with
     | none => simp only [hl2] at h; exact (refuse_ok h).elim
     | some c =>
@@ -4549,13 +4562,14 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
     (K : ∀ s' pc' ρ' st', (s', Next.at pc') ∈ nexts → st'.rip = p.base + pc' → Carried ctx s0 ρ s ρ' s' st' →
       MarksOk ctx s0 s'.q st' → RunsT world ctx p s0 st') :
     RunsT world ctx p s0 st := by
+  have h := symNext_body h
   have hfetch : p.fetch st.rip = some i := by
     unfold Program.fetch; rw [hrip, if_neg (by omega), E.code, Nat.add_sub_cancel_left]; exact hl
   cases hc : callTarget i with
   | none =>
     cases ht : tailTarget i with
     | none =>
-      simp only [symNext, hc, ht] at h
+      simp only [symNextBody, hc, ht] at h
       apply RunsT.step st i hfetch
       · intro u hn; obtain ⟨o, ho, _⟩ := symInstr_sound E h H wf M u; rw [ho] at hn; cases hn
       · intro u st' hx
@@ -4568,7 +4582,7 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
         rw [hx] at ho; injection ho with ho; subst ho
         exact hmatch.2.2.1 hrf
     | some name =>
-      simp only [symNext, hc, ht] at h
+      simp only [symNextBody, hc, ht] at h
       cases hl2 : ctx.callees.lookup name with
       | none => simp only [hl2] at h; exact (refuse_ok h).elim
       | some c =>
@@ -4711,7 +4725,7 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
           have hk_b : s2b.reg 0 = stb.reg 0 := hpost2b.2.2.1 0 hkeep0
           omega
   | some name =>
-    simp only [symNext, hc] at h
+    simp only [symNextBody, hc] at h
     cases hl2 : ctx.callees.lookup name with
     | none => simp only [hl2] at h; exact (refuse_ok h).elim
     | some c =>
@@ -5110,7 +5124,7 @@ theorem verdictFrom_trace_sound (world : List Program) (pieces : List Piece) (de
         { code := f.code, contract := f.contract, defs := defs, places := f.places, checks := f.checks,
           callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done,
           selfName := if f.contract.decreases.isSome then some f.name else none,
-          pieces := pieces, piece := f.piece }
+          pieces := pieces, piece := f.piece, features := f.features }
       cases hv : verdict ctx f.proof with
       | some why => simp [ctx, hv] at h
       | none =>

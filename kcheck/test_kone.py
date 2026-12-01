@@ -95,7 +95,7 @@ class Kone(unittest.TestCase):
     def test_a_kernel_holds_only_what_its_contract_says_it_needs(self):
         # `needs avx512`, `needs sse41` in a contract: read from the kernel's bytes, by how each instruction is encoded
         import kdecode, kspec, ode
-        self.assertEqual(kdecode.features(os.path.join(self.dir, "avx512.o"), "blake3_servil_compress_in_place_avx512"), {"avx", "avx512"})
+        self.assertEqual(kdecode.features(os.path.join(self.dir, "avx512.o"), "blake3_servil_compress_in_place_avx512"), {"avx", "avx2", "avx512"})
         self.assertEqual(kdecode.features(os.path.join(self.dir, "sse41.o"), "blake3_servil_compress_in_place_sse41"), {"sse41"})
         true, text = kspec.SPEC, ode.source()
         try:

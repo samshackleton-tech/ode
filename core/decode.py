@@ -91,10 +91,9 @@ def candidates(code, at, addr):
     return sorted(found, key=lambda c: ORDER[id(c[0])])
 
 
-def decode(code, at, addr, late):
-    """(the length, the decoded row) of the instruction at `at` of `code`, which is at address `addr`; None if it
-    is no instance of a row as the table writes one. `late(kind, field, end)`: what the file says of four
-    bytes that stand for a place in its data or a function (the texts of the placeholders there)."""
+def decode_with_need(code, at, addr, late):
+    """(the length, the decoded row, the processor feature word or None) of the instruction at `at` of
+    `code`, which is at address `addr`; None if it is no instance of a row as the table writes one."""
     for way, bind, n in candidates(code, at, addr):
         if n > 15: continue                 # (a processor refuses an instruction of more than fifteen bytes; nothing the table writes is so long)
         try:
@@ -103,5 +102,13 @@ def decode(code, at, addr, late):
         if way.late: bind.update(zip(way.late[1], late(way.late[0], at + n - 4, at + n)))
         text = way.fill(bind)
         if table.find(HEADS, table.parse_row(text))[0] is not way.row: continue
-        return n, text
+        return n, text, way.need
     return None
+
+
+def decode(code, at, addr, late):
+    """(the length, the decoded row) of the instruction at `at` of `code`, which is at address `addr`; None if it
+    is no instance of a row as the table writes one. `late(kind, field, end)`: what the file says of four
+    bytes that stand for a place in its data or a function (the texts of the placeholders there)."""
+    got = decode_with_need(code, at, addr, late)
+    return None if got is None else (got[0], got[1])

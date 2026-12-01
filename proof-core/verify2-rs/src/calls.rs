@@ -781,34 +781,46 @@ fn region_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lname: &str) -> Opti
     None
 }
 
+pub fn need_covered(ctx: &FnCtx<'_>, st: &SymState, what: &str) -> bool {
+    if ctx.fn_decl.needs.iter().any(|h| ctx.table.covers(h, what)) {
+        return true;
+    }
+    for (w0, a0, k0) in &ctx.fn_decl.needsif {
+        if ctx.table.covers(w0, what) {
+            if let Some(SpecVal::Row(v0)) = ctx.env.get(a0) {
+                if r_same_row(&st.facts, v0, &r_const_i64(*k0)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn check_instr_need(ctx: &FnCtx<'_>, st: &SymState, need: Option<&str>) -> Result<(), String> {
+    if let Some(what) = need {
+        if !need_covered(ctx, st, what) {
+            return Err(format!(
+                "instruction needs `{what}` of the processor, which this function's contract does not cover"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn needs_of(
     ctx: &FnCtx<'_>,
     c: &FnDecl,
     c_rmap: &HashMap<String, String>,
     st: &SymState,
 ) -> Result<(), String> {
-    let covers = |what: &str| -> bool {
-        if ctx.fn_decl.needs.iter().any(|x| x == what) {
-            return true;
-        }
-        for (w0, a0, k0) in &ctx.fn_decl.needsif {
-            if w0 == what {
-                if let Some(SpecVal::Row(v0)) = ctx.env.get(a0) {
-                    if r_same_row(&st.facts, v0, &r_const_i64(*k0)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    };
     for w in &c.needs {
-        if !covers(w) {
+        if !need_covered(ctx, st, w) {
             return Err(format!("callee `{}` needs CPU feature `{w}` not declared by caller", c.name));
         }
     }
     for (w, arg, k) in &c.needsif {
-        if covers(w) {
+        if need_covered(ctx, st, w) {
             continue;
         }
         let Some(rn) = c_rmap.get(arg) else {
@@ -820,7 +832,7 @@ pub fn needs_of(
         }
         let mut ok_if = false;
         for (w0, a0, k0) in &ctx.fn_decl.needsif {
-            if w0 == w && k0 == k {
+            if ctx.table.covers(w0, w) && k0 == k {
                 if let Some(SpecVal::Row(v0)) = ctx.env.get(a0) {
                     if r_same_row(&st.facts, rv, v0) {
                         ok_if = true;

@@ -73,7 +73,7 @@ def make_statement(rows, stack=367, block=0, at_least=1, table="arg inputs fixed
     header += [f"stack {stack}", "needs avx512", f"ensuresw out (call bytes_of {expr})"]
     with (ROOT / "kcheck/blake3.spec").open() as f:
         defs = statement.definitions(f.read())
-    return "\n".join(header + [f"i {a} {b} {text}" for a, b, text in rows] + defs) + "\n"
+    return "\n".join(header + [f"i {a} {b} needs={need} {text}" if need else f"i {a} {b} {text}" for a, b, text, need in rows] + defs) + "\n"
 
 
 @unittest.skipUnless(lean_verify.LAKE, "Lean's lake is not installed")
@@ -102,7 +102,7 @@ class P16Table(unittest.TestCase):
         with src.open("w") as f:
             f.write(text)
         odec.build(str(src), NAME, str(obj))
-        rows, _ = kdecode.read(str(obj), NAME, 0, 0)
+        rows, _ = kdecode.read_with_needs(str(obj), NAME, 0, 0)
         return rows
 
     @classmethod

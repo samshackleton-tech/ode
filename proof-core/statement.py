@@ -857,7 +857,7 @@ def one_line(line):
 
 def takes_data(rows):
     """Does the function take an address in its file's read-only data (`lea reg, [rip + data]`)?"""
-    return any(text.split()[0] == ".lea_data" for _, _, text in rows)
+    return any(r[2].split()[0] == ".lea_data" for r in rows)
 
 
 def pieces(functions):
@@ -897,28 +897,18 @@ def statement(spec_text, functions):
         if arm64(obj):
             # A function for AArch64: its machine, its instructions by the AArch64 table, its contract.
             out.append("machine arm64")
-            for a, b, text in arm64_obj.read(obj, symbol): out.append(f"i {a} {b} {text}")
+            for a, b, text, need in arm64_obj.read_with_needs(obj, symbol):
+                out.append(f"i {a} {b} needs={need} {text}" if need else f"i {a} {b} {text}")
             if symbol not in spec.contracts: raise SystemExit(f"statement: no contract of {symbol} in the specification")
-            if spec.contracts[symbol]["needs"]: raise SystemExit(f"statement: the contract of {symbol}, a function for AArch64, says what it needs of the processor: not read yet")
             out += contract_lines(spec.contracts[symbol], symbol, seqs, spec.consts, spec.layouts, is_arm64=True)
             continue
-        rows, rodata = kdecode.read(obj, symbol, 0, 0)
+        rows, rodata = kdecode.read_with_needs(obj, symbol, 0, 0)
         # A function that takes an address in its file's data says which file's it is (before its instructions).
         if takes_data(rows): out.append(f"data {number[os.path.realpath(obj)]}")
-        for a, b, text in rows: out.append(f"i {a} {b} {text}")
+        for a, b, text, need in rows:
+            out.append(f"i {a} {b} needs={need} {text}" if need else f"i {a} {b} {text}")
         if symbol not in spec.contracts: raise SystemExit(f"statement: no contract of {symbol} in the specification")
         out += contract_lines(spec.contracts[symbol], symbol, seqs, spec.consts, spec.layouts, is_arm64=False)
-        # The machine of the account in Lean has every instruction of the table. A processor has those of the
-        # kinds it has: so a function's instructions must be of kinds its contract says it needs (as
-        # ../kcheck/kspec.py `fits` has it: a processor with AVX-512 has AVX and SSE4.1; one with AVX, SSE4.1).
-        # (What the contract says it needs on a condition does not count here: the function's own
-        # instructions run whatever the arguments are. A call of a function that needs more is the verifier's
-        # to see to, on the path where the condition holds.)
-        have = {what for what, more in spec.contracts[symbol]["needs"] if more is None}
-        if "avx512" in have: have |= {"avx", "sse41"}
-        if "avx" in have: have.add("sse41")
-        extra = kdecode.features(obj, symbol) - have
-        if extra: raise SystemExit(f"statement: {symbol} holds instructions of a kind its contract does not say it needs: {', '.join(sorted(extra))}")
     out += definitions(spec_text)
     return [one_line(l) for l in out]
 

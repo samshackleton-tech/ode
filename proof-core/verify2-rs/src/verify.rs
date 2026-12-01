@@ -12,7 +12,7 @@ use crate::arith::{
 };
 use crate::calls::{
     callee_arg_regs, callee_keeps_set, callee_ret_reg, check_call_align_ld, check_call_stack,
-    do_sym_call, find_run_slice, needs_of,
+    check_instr_need, do_sym_call, find_run_slice, needs_of,
 };
 use crate::expr::{
     as_num, assume_fact, cells_shown, check_ensuresw, check_fact, each_of, entail, entail_eq,
@@ -607,7 +607,7 @@ fn explore(
         }
         fuel -= 1;
 
-        let Some(&(nxt, ref row_text)) = ctx.fn_decl.instrs.get(&pc) else {
+        let Some(&(nxt, ref need_opt, ref row_text)) = ctx.fn_decl.instrs.get(&pc) else {
             return Err(format!("pc {pc} has no instruction"));
         };
 
@@ -653,6 +653,7 @@ fn explore(
         let Some((row, bind)) = ctx.table.find(&ins_toks) else {
             return Err(format!("no table row matches `{row_text}`"));
         };
+        check_instr_need(ctx, &st, need_opt.as_deref())?;
 
         let mut next_pc = nxt;
         for stmt in &row.effect {
@@ -1728,6 +1729,37 @@ pub fn verify_statement(
     for fn_decl in &stmt.fns {
         if proven.contains_key(&fn_decl.name) {
             return Err(format!("two functions are named `{}`", fn_decl.name));
+        }
+        for w in &fn_decl.needs {
+            if !table.has_feature(w) {
+                return Err(format!("unknown processor feature `{w}` (in `{}`)", fn_decl.name));
+            }
+        }
+        for (w, _, _) in &fn_decl.needsif {
+            if !table.has_feature(w) {
+                return Err(format!("unknown processor feature `{w}` (in `{}`)", fn_decl.name));
+            }
+        }
+        for (_, need_opt, row_text) in fn_decl.instrs.values() {
+            if let Some(ref w) = need_opt {
+                if !table.has_feature(w) {
+                    return Err(format!("unknown processor feature `{w}` (in `{}`)", fn_decl.name));
+                }
+            }
+            let ins_toks = parse_row(row_text)?;
+            let Some((row, _)) = table.find(&ins_toks) else {
+                return Err(format!("no table row matches `{row_text}` (in `{}`)", fn_decl.name));
+            };
+            if !row.way_needs.contains(need_opt) {
+                let fdesc = match need_opt {
+                    Some(w) => format!("`{w}`"),
+                    None => "none".to_string(),
+                };
+                return Err(format!(
+                    "instruction `{row_text}` has feature {fdesc}, which no encoding of its row carries (in `{}`)",
+                    fn_decl.name
+                ));
+            }
         }
         let Some(proof) = proofs.get(&fn_decl.name) else {
             return Err(format!("no proof section `for {}`", fn_decl.name));

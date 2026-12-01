@@ -59,7 +59,7 @@ pub struct StackScale {
 pub struct FnDecl {
     pub name: String,
     pub machine: String,
-    pub instrs: HashMap<u64, (u64, String)>,
+    pub instrs: HashMap<u64, (u64, Option<String>, String)>,
     pub args: Vec<FnArg>,
     pub requires: Vec<SExpr>,
     pub below: Vec<(String, Int)>,
@@ -371,7 +371,7 @@ enum StmtRecord {
     Def(String, Vec<String>, SExpr),
     Machine(String),
     Data(usize),
-    Instr(u64, u64, String),
+    Instr(u64, u64, Option<String>, String),
     Arg(FnArg),
     Valspec(String, String, SExpr),
     Ensures(String, SExpr, SExpr, SExpr),
@@ -449,14 +449,17 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .then_ignore(s1.clone())
         .then(u64p.clone())
         .then_ignore(s1.clone())
-        .then(
-            w.clone()
-                .separated_by(s1.clone())
-                .at_least(1)
-                .collect::<Vec<_>>()
-                .map(|ws| ws.join(" ")),
-        )
-        .map(|((pc, nxt), ins)| StmtRecord::Instr(pc, nxt, ins));
+        .then(w.clone().separated_by(s1.clone()).at_least(1).collect::<Vec<_>>())
+        .try_map(|((pc, nxt), ws), span| {
+            if let Some(feat) = ws[0].strip_prefix("needs=") {
+                if feat.is_empty() || ws.len() < 2 {
+                    return Err(Rich::custom(span, "malformed `needs=` on instruction line"));
+                }
+                Ok(StmtRecord::Instr(pc, nxt, Some(feat.to_string()), ws[1..].join(" ")))
+            } else {
+                Ok(StmtRecord::Instr(pc, nxt, None, ws.join(" ")))
+            }
+        });
 
     let arg_kind = choice((
         kw("number").to(ArgKind::Number),
@@ -778,8 +781,8 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                         }
                         cur.piece = Some(k);
                     }
-                    StmtRecord::Instr(pc, nxt, ins) => {
-                        cur.instrs.insert(pc, (nxt, ins));
+                    StmtRecord::Instr(pc, nxt, need, ins) => {
+                        cur.instrs.insert(pc, (nxt, need, ins));
                     }
                     StmtRecord::Arg(a) => cur.args.push(a),
                     StmtRecord::Valspec(a, b, e) => cur.valspecs.push((a, b, e)),

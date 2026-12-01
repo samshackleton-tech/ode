@@ -616,6 +616,24 @@ def _unwritten_list_hint(info, contract, row, is_hl):
 def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None):
     """Produce one concrete, actionable hint tailored to the refusal reason."""
     is_hl = bool(info and info.get("hl_meta"))
+    m_need = re.search(r"instruction needs `([^`]+)` of the processor", reason)
+    if m_need:
+        need_w = m_need.group(1)
+        c_needs = (contract.get("needs", []) if isinstance(contract, dict) else getattr(contract, "needs", [])) if contract else []
+        if c_needs:
+            cur = "`" + " ".join(f"needs {w}" if cond is None else f"needs {w} if {cond[0]} == {cond[1]}" for w, cond in c_needs) + "`"
+        else:
+            cur = "nothing"
+        if row is not None:
+            insn = (row.get("hl_src") or row.get("typed") or row.get("asm") or "").strip()
+            return f"line {row['line']}: `{insn}` needs `{need_w}` of the processor, and the contract says {cur}: write `needs {need_w}`"
+        return f"instruction needs `{need_w}` of the processor, and the contract says {cur}: write `needs {need_w}`"
+    m_unk = re.search(r"unknown processor feature `([^`]+)`", reason)
+    if m_unk:
+        import table as _isa_table
+        tab_p = os.path.join(ROOT, "arm64", "arm64.tab") if target == "arm64" else os.path.join(ROOT, "core", "x86.tab")
+        known = ", ".join(sorted(_isa_table.features(tab_p).keys()))
+        return f"hint: `{m_unk.group(1)}` is not a processor feature of {target} (known: {known})"
     if "with no place" in reason:
         line_note = f" (right above line {row['line']})" if row else ""
         if is_hl:

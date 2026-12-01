@@ -582,6 +582,7 @@ structure Ctx where
   pieces : List Piece := []                     -- the read-only data of the program's object files, by number
   piece : Option Nat := none                    -- the file this function is of, where it takes an address in
                                                 -- that file's read-only data
+  features : List (String × List String) := []  -- declared processor feature order from the instruction table
   resultPass : Bool := false                    -- true during the second pass for `result depends on`
   deriving Inhabited
 
@@ -5588,16 +5589,23 @@ def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
   callDisjointOk ctx s c
   pure s'
 
+/-- Does this function's contract cover processor feature `what` on the current path, using the table's
+declared feature order (either unconditionally via `needs`, or conditionally via `needsIf` where `arg == k`
+is plain in `s.facts`)? -/
+def needCovered (ctx : Ctx) (s : Sym) (what : String) : Bool :=
+  ctx.contract.needs.any (fun h => featureCovers ctx.features h what) ||
+  ctx.contract.needsIf.any fun (w0, arg0, k0) =>
+    featureCovers ctx.features w0 what &&
+    match ctx.contract.regOf arg0 with
+    | some r0 => plain s.facts (Lin.sub (Lin.var r0) (Lin.const k0)) && plain s.facts (Lin.sub (Lin.const k0) (Lin.var r0))
+    | none => false
+
 /-- What a called function needs of the processor (`needs avx512`, `needs avx512 if plat == 5`), this function's
-contract says too. (The machine of the account has every row of the table, so no theorem asks this. A reader of
-this function's contract is told what processor it wants, and that must cover the functions it calls.) -/
+contract covers too (under the table's feature order). (The machine of the account has every row of the table,
+so no theorem asks this. A reader of this function's contract is told what processor it wants, and that must
+cover both its own instructions and the functions it calls.) -/
 def needsOf (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
-  let covers (what : String) : Bool :=
-    ctx.contract.needs.contains what ||
-    ctx.contract.needsIf.any fun (w0, arg0, k0) => w0 == what &&
-      match ctx.contract.regOf arg0 with
-      | some r0 => plain s.facts (Lin.sub (Lin.var r0) (Lin.const k0)) && plain s.facts (Lin.sub (Lin.const k0) (Lin.var r0))
-      | none => false
+  let covers := needCovered ctx s
   let ifOk (x : String × String × Nat) : Bool :=
     let (what, arg, k) := x
     covers what ||
@@ -5606,7 +5614,7 @@ def needsOf (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
     | some r =>
       plain s.facts (Lin.sub (Lin.const ((k : Int) - 1)) (s.reg r)) ||
       plain s.facts (Lin.sub (s.reg r) (Lin.const ((k : Int) + 1))) ||
-      ctx.contract.needsIf.any fun (w0, arg0, k0) => w0 == what && k == k0 &&
+      ctx.contract.needsIf.any fun (w0, arg0, k0) => featureCovers ctx.features w0 what && k == k0 &&
         match ctx.contract.regOf arg0 with
         | some r0 => sameRow s.facts (s.reg r) (Lin.var r0)
         | none => false
@@ -5859,8 +5867,8 @@ def symTail (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := do
       else
         symReturn ctx { s' with q := q' }
 
-/-- An instruction: a call, a tail call, or any other instruction by its row's effect. -/
-def symNext (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
+/-- An instruction's symbolic transition after its processor feature requirement is checked. -/
+def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
   match callTarget i with
   | some name =>
     match ctx.callees.lookup name with
@@ -5885,6 +5893,15 @@ def symNext (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
         symTail ctx s name c
         pure []
     | none => symInstr ctx s i
+
+/-- An instruction: check its processor feature requirement (same coverage rule as calls), then run it. -/
+def symNext (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
+  match i.need with
+  | some what =>
+    if !needCovered ctx s what then
+      refuse s!"instruction needs `{what}` of the processor, which this function's contract does not cover"
+    else symNextBody ctx s i
+  | none => symNextBody ctx s i
 
 def Place.hasFrameOff (p : Place) (o : Int) : Bool :=
   p.frameVars.any fun no => no.2 == o
@@ -6454,6 +6471,7 @@ structure Fn where
   code : List (Nat × Instr) := []
   contract : Contract := { args := [], returns := none, stack := 0 }
   piece : Option Nat := none
+  features : List (String × List String) := []
   places : List Place := []
   checks : List Check := []
   proof : List Item := []
@@ -6469,7 +6487,7 @@ def verdictFrom (pieces : List Piece) (defs : List Def) : List (String × Contra
       let callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done
       let selfName := if f.contract.decreases.isSome then some f.name else none
       match verdict { code := f.code, contract := f.contract, defs := defs, places := f.places, checks := f.checks, callees := callees,
-                      selfName := selfName, pieces := pieces, piece := f.piece } f.proof with
+                      selfName := selfName, pieces := pieces, piece := f.piece, features := f.features } f.proof with
       | some why => some s!"{why}\nin {f.name}"
       | none => verdictFrom pieces defs ((f.name, f.contract) :: done) more
 

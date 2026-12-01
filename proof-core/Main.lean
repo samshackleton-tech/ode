@@ -10,7 +10,9 @@ TABLE is `../core/x86.tab`. STATEMENT says what is to be shown, and is made by t
     fn NAME                   a function, then its instructions and its contract:
     data K                    the function is of the object file whose read-only data has the number K (where
                               it takes an address there; before its instructions)
-    i START END ROW…          an instruction, as the reader of code writes it
+    i START END [needs=WORD] ROW…
+                              an instruction, as the reader of code writes it (with the encoding way's
+                              processor feature word, if any)
     arg NAME number           the contract's arguments, in order
     arg NAME bytes LEN        (the address of LEN bytes to read, LEN another argument)
     arg NAME out N            (the address of N bytes to write, which the function does not read)

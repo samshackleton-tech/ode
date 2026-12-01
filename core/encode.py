@@ -42,6 +42,7 @@ class Way:
         self.kind, self.pp, self.W, self.map, self.L = "L", 0, 0, 0, 0
         self.opcode, self.plus, self.modrm, self.digit, self.imm, self.scale8 = None, False, False, None, None, 1
         self.fields, self.fixed, self.late, self.below, self.byte8, self.rip = {}, {}, None, None, None, False
+        self.need = None
         if self.literal is not None: return
         i = 0
         if t[0].startswith(("VEX.", "EVEX.")):
@@ -78,6 +79,12 @@ class Way:
                 elif lhs == "reg8": self.byte8, lhs = "reg", "reg"
                 if "<" in rhs: rhs, _, n = rhs.partition("<"); self.below = int(n)
                 self.fields[lhs] = tuple(value(x) for x in rhs.split(","))
+            elif lhs == "needs":
+                if self.need is not None or not rhs:
+                    raise ValueError(f"{row.name}: bad `{tok}` in {text}")
+                if row.features and rhs not in row.features:
+                    raise ValueError(f"{row.name}: unknown feature `{rhs}` in {text}")
+                self.need = rhs
             elif len(lhs) == 1: self.fixed[lhs] = value(rhs)
             else: raise ValueError(f"cannot read {tok} in {text}")
         self.rip = self.late is not None and self.late[0] != "call"

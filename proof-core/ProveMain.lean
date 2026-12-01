@@ -430,7 +430,7 @@ def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter 
             let fctx : Ctx := {
               ctx with
               code := f.code, contract := f.contract, places := f.places, checks := f.checks,
-              callees := callees, selfName := selfName, piece := f.piece,
+              callees := callees, selfName := selfName, piece := f.piece, features := f.features,
               advice := {}
             }
             match verdict fctx f.proof with
@@ -464,7 +464,7 @@ def main (args : List String) : IO UInt32 := do
       let selfName := if f.contract.decreases.isSome then some f.name else none
       if onlyOpt.isNone || onlyOpt == some f.name then
         let baseCtx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
-                               selfName := selfName, pieces := job.pieces, piece := f.piece }
+                               selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
         let ctx : Ctx := { baseCtx with advice := { specMeta := specMetaFor baseCtx } }
         match locateRefusal ctx f.proof with
         | some why => IO.println s!"{why}\nin {f.name}"; return 1
@@ -522,7 +522,7 @@ def main (args : List String) : IO UInt32 := do
         let callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done
         let selfName := if f.contract.decreases.isSome then some f.name else none
         let ctx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
-                           selfName := selfName, pieces := job.pieces, piece := f.piece }
+                           selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
         if f.name == name then
           if !ctx.contract.callingOk then
             say s!"refused: invalid custom calling convention (register out of range, duplicate, RSP/LINK, or return register preserved)\nin {name}\n.end\n"; return 0

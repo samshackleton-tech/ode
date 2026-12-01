@@ -69,7 +69,7 @@ def main (args : List String) : IO UInt32 := do
   | [defsPath, casesPath] =>
     let lines (path : String) : IO (List String) := do
       pure ((((← IO.FS.readFile path).splitOn "\n").map fun l => (l.replace "\r" "")).filter (· ≠ ""))
-    match (← lines defsPath).foldlM (Job.line #[] false) {} with
+    match (← lines defsPath).foldlM (Job.line {} false) {} with
     | .error e => IO.println e; return 2
     | .ok job =>
       for l in ← lines casesPath do IO.println (runCase job.defs l)

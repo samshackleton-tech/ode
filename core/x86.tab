@@ -47,6 +47,14 @@
 # In EFFECT: D, S, B, P are those registers' 64 bits; X, Y, Z the low 128 bits of the vector registers as
 # four 32-bit lanes (of the bits above them a row that writes X says nothing); mem8/mem32/mem64/mem128(b, n)
 # the bytes at b + n; zf, cf two of the flags. The other flags are not in this account: no row reads them.
+#
+# What a processor may lack, by the word a contract says after `needs`. A word covers those after its `:`
+# (every processor that has it has them). A way with `needs=WORD` requires that feature.
++ sse41              # SSSE3 and SSE4.1
++ avx    : sse41     # AVX
++ avx2   : avx       # AVX2
++ avx512 : avx2      # AVX-512F and AVX-512VL
++ sha                # the SHA extensions; no other word covers it
 
 # -- 64-bit arithmetic
 add64_rr     | add D64, S64            | .add 64 (.reg .D) (.reg .S)   | D = add64(D, S); zf = unknown; cf = unknown
@@ -228,129 +236,129 @@ prefetchnta  | prefetchnta byte ptr [B64 + N] | .prefetchnta .B N      | touch(B
 # -- 128-bit vectors of four 32-bit lanes (the four written without a `v` are the older encodings, the only ones of them the decoder reads)
 loadu128     | vmovdqu xmmX, [B64 + N] | .xloadu X .B N                | X = mem128(B, N)
              = 0F 10 /r ; reg=X mem=B+N
-             = VEX.128.0F.W0 10 /r ; reg=X mem=B+N
-             = VEX.128.F3.0F.W0 6F /r ; reg=X mem=B+N
+             = VEX.128.0F.W0 10 /r ; reg=X mem=B+N needs=avx
+             = VEX.128.F3.0F.W0 6F /r ; reg=X mem=B+N needs=avx
 storeu128    | vmovdqu [B64 + N], xmmX | .xstoreu .B N X               | mem128(B, N) = X
              = 0F 11 /r ; reg=X mem=B+N
-             = VEX.128.0F.W0 11 /r ; reg=X mem=B+N
-             = VEX.128.F3.0F.W0 7F /r ; reg=X mem=B+N
+             = VEX.128.0F.W0 11 /r ; reg=X mem=B+N needs=avx
+             = VEX.128.F3.0F.W0 7F /r ; reg=X mem=B+N needs=avx
 store128nt   | vmovntdq [B64 + N], xmmX | .xstorent .B N X             | mem128a(B, N) = X
              = 66 0F E7 /r ; reg=X mem=B+N
-             = VEX.128.66.0F.W0 E7 /r ; reg=X mem=B+N
+             = VEX.128.66.0F.W0 E7 /r ; reg=X mem=B+N needs=avx
 const128     | vmovaps xmmX, xmmword ptr [rip + DATA4] | .xconst X I J K L | X = words(I, J, K, L)
              = 0F 28 /r ; reg=X data4=I,J,K,L
-             = VEX.128.0F.W0 28 /r ; reg=X data4=I,J,K,L
+             = VEX.128.0F.W0 28 /r ; reg=X data4=I,J,K,L needs=avx
 mov128       | vmovdqa xmmX, xmmY      | .xmov X Y                     | X = Y
              = 0F 28 /r ; reg=X rm=Y
              = 66 0F 6F /r ; reg=X rm=Y
-             = VEX.128.0F.W0 28 /r ; reg=X rm=Y
-             = VEX.128.66.0F.W0 6F /r ; reg=X rm=Y
-             = VEX.128.66.0F.W0 7F /r ; rm=X reg=Y
+             = VEX.128.0F.W0 28 /r ; reg=X rm=Y needs=avx
+             = VEX.128.66.0F.W0 6F /r ; reg=X rm=Y needs=avx
+             = VEX.128.66.0F.W0 7F /r ; rm=X reg=Y needs=avx
 movq128      | vmovq xmmX, S64         | .xmovq X .S                   | X = lanes_of64(S)
              = 66 REX.W 0F 6E /r ; reg=X rm=S
-             = VEX.128.66.0F.W1 6E /r ; reg=X rm=S
+             = VEX.128.66.0F.W1 6E /r ; reg=X rm=S needs=avx
 paddd128     | vpaddd xmmX, xmmY, xmmZ | .xpaddd X Y Z                 | X = each32(add32, Y, Z)
              = 66 0F FE /r ; reg=X,Y rm=Z
-             = VEX.128.66.0F.W0 FE /r ; reg=X vvvv=Y rm=Z
+             = VEX.128.66.0F.W0 FE /r ; reg=X vvvv=Y rm=Z needs=avx
 pxor128      | vpxord xmmX, xmmY, xmmZ | .xpxor X Y Z                  | X = each32(xor32, Y, Z)
              = 66 0F EF /r ; reg=X,Y rm=Z
-             = VEX.128.66.0F.W0 EF /r ; reg=X vvvv=Y rm=Z
-             = EVEX.128.66.0F.W0 EF /r ; reg=X vvvv=Y rm=Z
+             = VEX.128.66.0F.W0 EF /r ; reg=X vvvv=Y rm=Z needs=avx
+             = EVEX.128.66.0F.W0 EF /r ; reg=X vvvv=Y rm=Z needs=avx512
 prord128     | vprord xmmX, xmmY, I    | .xprord X Y I                 | X = each32(ror32, Y, I)
-             = EVEX.128.66.0F.W0 72 /0 cb ; vvvv=X rm=Y imm=I
+             = EVEX.128.66.0F.W0 72 /0 cb ; vvvv=X rm=Y imm=I needs=avx512
 pslld128     | vpslld xmmX, xmmY, I    | .xpslld X Y I                 | X = each32(shl32, Y, I)
              = 66 0F 72 /6 cb ; rm=X,Y imm=I
-             = VEX.128.66.0F.W0 72 /6 cb ; vvvv=X rm=Y imm=I
+             = VEX.128.66.0F.W0 72 /6 cb ; vvvv=X rm=Y imm=I needs=avx
 psrld128     | vpsrld xmmX, xmmY, I    | .xpsrld X Y I                 | X = each32(shr32, Y, I)
              = 66 0F 72 /2 cb ; rm=X,Y imm=I
-             = VEX.128.66.0F.W0 72 /2 cb ; vvvv=X rm=Y imm=I
+             = VEX.128.66.0F.W0 72 /2 cb ; vvvv=X rm=Y imm=I needs=avx
 pand128      | vpand xmmX, xmmY, xmmZ  | .xpand X Y Z                  | X = each32(and32, Y, Z)
              = 66 0F DB /r ; reg=X,Y rm=Z
-             = VEX.128.66.0F.W0 DB /r ; reg=X vvvv=Y rm=Z
+             = VEX.128.66.0F.W0 DB /r ; reg=X vvvv=Y rm=Z needs=avx
 por128       | vpor xmmX, xmmY, xmmZ   | .xpor X Y Z                   | X = each32(or32, Y, Z)
              = 66 0F EB /r ; reg=X,Y rm=Z
-             = VEX.128.66.0F.W0 EB /r ; reg=X vvvv=Y rm=Z
+             = VEX.128.66.0F.W0 EB /r ; reg=X vvvv=Y rm=Z needs=avx
 pshufb128    | pshufb xmmX, xmmZ       | .xpshufb X X Z                | X = shuffle_bytes(X, Z)
-             = 66 0F 38 00 /r ; reg=X rm=Z
+             = 66 0F 38 00 /r ; reg=X rm=Z needs=sse41
 pshufd128    | vpshufd xmmX, xmmY, I   | .xpshufd X Y I                | X = pick4(Y, Y, I)
              = 66 0F 70 /r cb ; reg=X rm=Y imm=I
-             = VEX.128.66.0F.W0 70 /r cb ; reg=X rm=Y imm=I
+             = VEX.128.66.0F.W0 70 /r cb ; reg=X rm=Y imm=I needs=avx
 shufps128    | vshufps xmmX, xmmY, xmmZ, I | .xshufps X Y Z I          | X = pick4(Y, Z, I)
              = 0F C6 /r cb ; reg=X,Y rm=Z imm=I
-             = VEX.128.0F.W0 C6 /r cb ; reg=X vvvv=Y rm=Z imm=I
+             = VEX.128.0F.W0 C6 /r cb ; reg=X vvvv=Y rm=Z imm=I needs=avx
 unpckldq     | vpunpckldq xmmX, xmmY, xmmZ | .xpunpckldq X Y Z         | X = lanes(Y.0, Z.0, Y.1, Z.1)
              = 66 0F 62 /r ; reg=X,Y rm=Z
-             = VEX.128.66.0F.W0 62 /r ; reg=X vvvv=Y rm=Z
+             = VEX.128.66.0F.W0 62 /r ; reg=X vvvv=Y rm=Z needs=avx
 unpckhdq     | vpunpckhdq xmmX, xmmY, xmmZ | .xpunpckhdq X Y Z         | X = lanes(Y.2, Z.2, Y.3, Z.3)
              = 66 0F 6A /r ; reg=X,Y rm=Z
-             = VEX.128.66.0F.W0 6A /r ; reg=X vvvv=Y rm=Z
+             = VEX.128.66.0F.W0 6A /r ; reg=X vvvv=Y rm=Z needs=avx
 unpcklqdq    | vpunpcklqdq xmmX, xmmY, xmmZ | .xpunpcklqdq X Y Z       | X = lanes(Y.0, Y.1, Z.0, Z.1)
              = 66 0F 6C /r ; reg=X,Y rm=Z
-             = VEX.128.66.0F.W0 6C /r ; reg=X vvvv=Y rm=Z
+             = VEX.128.66.0F.W0 6C /r ; reg=X vvvv=Y rm=Z needs=avx
 pblendd128   | vpblendd xmmX, xmmY, xmmZ, I | .xpblendd X Y Z I        | X = blend4(Y, Z, I)
-             = VEX.128.66.0F3A.W0 02 /r cb ; reg=X vvvv=Y rm=Z imm=I
+             = VEX.128.66.0F3A.W0 02 /r cb ; reg=X vvvv=Y rm=Z imm=I needs=avx2
 pblendw128   | pblendw xmmX, xmmZ, I   | .xpblendw X X Z I             | X = blend_halves(X, Z, I)
-             = 66 0F 3A 0E /r cb ; reg=X rm=Z imm=I
+             = 66 0F 3A 0E /r cb ; reg=X rm=Z imm=I needs=sse41
 palignr4     | vpalignr xmmX, xmmY, xmmZ, 4 | .xpalignr4 X Y Z         | X = lanes(Z.1, Z.2, Z.3, Y.0)
-             = VEX.128.66.0F3A.W0 0F /r cb ; reg=X vvvv=Y rm=Z imm=4
+             = VEX.128.66.0F3A.W0 0F /r cb ; reg=X vvvv=Y rm=Z imm=4 needs=avx
 palignr8     | vpalignr xmmX, xmmY, xmmZ, 8 | .xpalignr8 X Y Z         | X = lanes(Z.2, Z.3, Y.0, Y.1)
-             = VEX.128.66.0F3A.W0 0F /r cb ; reg=X vvvv=Y rm=Z imm=8
+             = VEX.128.66.0F3A.W0 0F /r cb ; reg=X vvvv=Y rm=Z imm=8 needs=avx
 palignr12    | vpalignr xmmX, xmmY, xmmZ, 12 | .xpalignr12 X Y Z       | X = lanes(Z.3, Y.0, Y.1, Y.2)
-             = VEX.128.66.0F3A.W0 0F /r cb ; reg=X vvvv=Y rm=Z imm=12
+             = VEX.128.66.0F3A.W0 0F /r cb ; reg=X vvvv=Y rm=Z imm=12 needs=avx
 sha256rnds2  | sha256rnds2 xmmX, xmmZ, xmm0 | .sha256rnds2 X Z         | X = sha256rnds2(X, Z, xmm0)
-             = 0F 38 CB /r ; reg=X rm=Z
+             = 0F 38 CB /r ; reg=X rm=Z needs=sha
 sha256msg1   | sha256msg1 xmmX, xmmZ   | .sha256msg1 X Z               | X = sha256msg1(X, Z)
-             = 0F 38 CC /r ; reg=X rm=Z
+             = 0F 38 CC /r ; reg=X rm=Z needs=sha
 sha256msg2   | sha256msg2 xmmX, xmmZ   | .sha256msg2 X Z               | X = sha256msg2(X, Z)
-             = 0F 38 CD /r ; reg=X rm=Z
+             = 0F 38 CD /r ; reg=X rm=Z needs=sha
 vzeroupper   | vzeroupper              | .vzeroupper                   | above128 = unknown
-             = VEX.128.0F.W0 77
+             = VEX.128.0F.W0 77 ; needs=avx
 
 # -- 512-bit vectors of sixteen 32-bit lanes (X512: the whole of vector register X; M: a mask register's sixteen bits)
 broadcast_r  | vpbroadcastd zmmX, S32  | .zbroadcast X (.reg .S)       | X512 = spread16(lane32(low32(S)))
-             = EVEX.512.66.0F38.W0 7C /r ; reg=X rm=S
+             = EVEX.512.66.0F38.W0 7C /r ; reg=X rm=S needs=avx512
 broadcast_i  | vpbroadcastd zmmX, dword ptr [rip + DATA1] | .zbroadcast X (.imm I) | X512 = spread16(lane32(low32(I)))
-             = EVEX.512.66.0F38.W0 58 /r ; reg=X data1=I
+             = EVEX.512.66.0F38.W0 58 /r ; reg=X data1=I needs=avx512
 broadcast_m  | vpbroadcastd zmmX, dword ptr [B64 + N] | .zbroadcast X (.mem .B N) | X512 = spread16(lane32(mem32(B, N)))
-             = EVEX.512.66.0F38.W0 58 /r d8*4 ; reg=X mem=B+N
+             = EVEX.512.66.0F38.W0 58 /r d8*4 ; reg=X mem=B+N needs=avx512
 mov512       | vmovdqa32 zmmX, zmmY    | .zmov X Y                     | X512 = Y512
-             = EVEX.512.66.0F.W0 6F /r ; reg=X rm=Y
-             = EVEX.512.F3.0F.W0 6F /r ; reg=X rm=Y
+             = EVEX.512.66.0F.W0 6F /r ; reg=X rm=Y needs=avx512
+             = EVEX.512.F3.0F.W0 6F /r ; reg=X rm=Y needs=avx512
 load512a     | vmovdqa32 zmmX, [B64 + N] | .zload true X .B N          | X512 = mem512a(B, N)
-             = EVEX.512.66.0F.W0 6F /r d8*64 ; reg=X mem=B+N
+             = EVEX.512.66.0F.W0 6F /r d8*64 ; reg=X mem=B+N needs=avx512
 load512      | vmovdqu32 zmmX, [B64 + N] | .zload false X .B N         | X512 = mem512(B, N)
-             = EVEX.512.F3.0F.W0 6F /r d8*64 ; reg=X mem=B+N
+             = EVEX.512.F3.0F.W0 6F /r d8*64 ; reg=X mem=B+N needs=avx512
 load512i     | vmovdqu32 zmmX, [B64 + S64 + N] | .zloadi X .B .S N     | X512 = mem512(B, N, S)
-             = EVEX.512.F3.0F.W0 6F /r d8*64 ; reg=X mem=B+S+N
+             = EVEX.512.F3.0F.W0 6F /r d8*64 ; reg=X mem=B+S+N needs=avx512
 store512a    | vmovdqa32 [B64 + N], zmmX | .zstore true .B N X         | mem512a(B, N) = X512
-             = EVEX.512.66.0F.W0 7F /r d8*64 ; reg=X mem=B+N
+             = EVEX.512.66.0F.W0 7F /r d8*64 ; reg=X mem=B+N needs=avx512
 store512     | vmovdqu32 [B64 + N], zmmX | .zstore false .B N X        | mem512(B, N) = X512
-             = EVEX.512.F3.0F.W0 7F /r d8*64 ; reg=X mem=B+N
+             = EVEX.512.F3.0F.W0 7F /r d8*64 ; reg=X mem=B+N needs=avx512
 store512nt   | vmovntdq [B64 + N], zmmX | .zstorent .B N X             | mem512a(B, N) = X512
-             = EVEX.512.66.0F.W0 E7 /r d8*64 ; reg=X mem=B+N
+             = EVEX.512.66.0F.W0 E7 /r d8*64 ; reg=X mem=B+N needs=avx512
 paddd512m    | vpaddd zmmX, zmmY, [B64 + S64 + N] | .zpadddm X Y .B .S N | X512 = each32(add32, Y512, mem512(B, N, S))
-             = EVEX.512.66.0F.W0 FE /r d8*64 ; reg=X vvvv=Y mem=B+S+N
+             = EVEX.512.66.0F.W0 FE /r d8*64 ; reg=X vvvv=Y mem=B+S+N needs=avx512
 paddd512c    | vpaddd zmmX, zmmY, zmmword ptr [rip + DATA16] | .zpadddc X Y K | X512 = each32(add32, Y512, words16(K))
-             = EVEX.512.66.0F.W0 FE /r ; reg=X vvvv=Y data16=K
+             = EVEX.512.66.0F.W0 FE /r ; reg=X vvvv=Y data16=K needs=avx512
 pcmpud512    | vpcmpud kM, zmmX, zmmY, 1 | .zpcmpud M X Y 1            | M = each32(ult32, X512, Y512)
-             = EVEX.512.66.0F3A.W0 1E /r cb ; reg=M vvvv=X rm=Y imm=1
+             = EVEX.512.66.0F3A.W0 1E /r cb ; reg=M vvvv=X rm=Y imm=1 needs=avx512
 paddd512k    | vpaddd zmmX{kM}, zmmY, zmmZ | .zpaddd_k X M Y Z         | X512 = choose16(M, each32(add32, Y512, Z512), X512)
-             = EVEX.512.66.0F.W0 FE /r ; reg=X k=M vvvv=Y rm=Z
+             = EVEX.512.66.0F.W0 FE /r ; reg=X k=M vvvv=Y rm=Z needs=avx512
 paddd512     | vpaddd zmmX, zmmY, zmmZ | .zpaddd X Y Z                 | X512 = each32(add32, Y512, Z512)
-             = EVEX.512.66.0F.W0 FE /r ; reg=X vvvv=Y rm=Z
+             = EVEX.512.66.0F.W0 FE /r ; reg=X vvvv=Y rm=Z needs=avx512
 pxord512_same | vpxord zmmX, zmmY, zmmY | .zpxord X Y Y                | X512 = zeros16()
-             = EVEX.512.66.0F.W0 EF /r ; reg=X vvvv=Y rm=Y
+             = EVEX.512.66.0F.W0 EF /r ; reg=X vvvv=Y rm=Y needs=avx512
 pxord512     | vpxord zmmX, zmmY, zmmZ | .zpxord X Y Z                 | X512 = each32(xor32, Y512, Z512)
-             = EVEX.512.66.0F.W0 EF /r ; reg=X vvvv=Y rm=Z
+             = EVEX.512.66.0F.W0 EF /r ; reg=X vvvv=Y rm=Z needs=avx512
 prord512     | vprord zmmX, zmmY, I    | .zprord X Y I                 | X512 = each32(ror32, Y512, I)
-             = EVEX.512.66.0F.W0 72 /0 cb ; vvvv=X rm=Y imm=I
+             = EVEX.512.66.0F.W0 72 /0 cb ; vvvv=X rm=Y imm=I needs=avx512
 unpckldq512  | vpunpckldq zmmX, zmmY, zmmZ | .zunpckldq X Y Z          | X512 = in_quarters(Y512, Z512, 0, 4, 1, 5)
-             = EVEX.512.66.0F.W0 62 /r ; reg=X vvvv=Y rm=Z
+             = EVEX.512.66.0F.W0 62 /r ; reg=X vvvv=Y rm=Z needs=avx512
 unpckhdq512  | vpunpckhdq zmmX, zmmY, zmmZ | .zunpckhdq X Y Z          | X512 = in_quarters(Y512, Z512, 2, 6, 3, 7)
-             = EVEX.512.66.0F.W0 6A /r ; reg=X vvvv=Y rm=Z
+             = EVEX.512.66.0F.W0 6A /r ; reg=X vvvv=Y rm=Z needs=avx512
 unpcklqdq512 | vpunpcklqdq zmmX, zmmY, zmmZ | .zunpcklqdq X Y Z        | X512 = in_quarters(Y512, Z512, 0, 1, 4, 5)
-             = EVEX.512.66.0F.W1 6C /r ; reg=X vvvv=Y rm=Z
+             = EVEX.512.66.0F.W1 6C /r ; reg=X vvvv=Y rm=Z needs=avx512
 unpckhqdq512 | vpunpckhqdq zmmX, zmmY, zmmZ | .zunpckhqdq X Y Z        | X512 = in_quarters(Y512, Z512, 2, 3, 6, 7)
-             = EVEX.512.66.0F.W1 6D /r ; reg=X vvvv=Y rm=Z
+             = EVEX.512.66.0F.W1 6D /r ; reg=X vvvv=Y rm=Z needs=avx512
 shufi32x4    | vshufi32x4 zmmX, zmmY, zmmZ, I | .zshufi32x4 X Y Z I    | X512 = quarters(Y512, Z512, I)
-             = EVEX.512.66.0F3A.W0 43 /r cb ; reg=X vvvv=Y rm=Z imm=I
+             = EVEX.512.66.0F3A.W0 43 /r cb ; reg=X vvvv=Y rm=Z imm=I needs=avx512

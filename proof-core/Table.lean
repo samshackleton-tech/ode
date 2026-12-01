@@ -70,7 +70,21 @@ structure TRow where
   name : String
   pattern : List Sexp
   effect : List Stmt
+  wayNeeds : List (Option String) := [none]
   deriving Repr, Inhabited
+
+/-- A parsed instruction table: declared processor feature words (each mapped to the list of words it
+covers reflexively and transitively) and the instruction rows in table order. -/
+structure MachineTable where
+  features : List (String × List String) := []
+  rows : Array TRow := #[]
+  deriving Repr, Inhabited
+
+/-- Does processor feature `haveW` cover `needW` under the table's declared feature order? -/
+def featureCovers (features : List (String × List String)) (haveW needW : String) : Bool :=
+  haveW == needW || match features.lookup haveW with
+  | some cs => cs.contains needW
+  | none => false
 
 def wordChar (c : Char) : Bool := c.isAlphanum || c == '_'
 
@@ -155,19 +169,76 @@ def parseStmt (text : String) : Option Stmt :=
 def trim (s : String) : String :=
   String.ofList ((s.toList.dropWhile blank).reverse.dropWhile blank).reverse
 
-/-- The rows of the table, in its order. -/
-def readTable (text : String) : Except String (Array TRow) := do
+private def dedupStrings : List String → List String
+  | [] => []
+  | x :: xs => let rest := dedupStrings xs; if rest.contains x then rest else x :: rest
+
+private def splitSpaces (s : String) : List String :=
+  (s.splitOn " ").filter (· ≠ "")
+
+private def isIdentWord (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: cs => (c.isAlpha || c == '_') && cs.all wordChar
+
+private def parseWayNeed (line : String) : Except String (Option String) :=
+  match line.splitOn ";" with
+  | [_] => pure none
+  | [_, notes] => do
+    let mut found : Option String := none
+    for tok in splitSpaces notes do
+      if tok.startsWith "needs=" then
+        let w := String.ofList (tok.toList.drop 6)
+        if !isIdentWord w then throw s!"the table: bad feature note `{tok}` in {line}"
+        if found.isSome then throw s!"the table: duplicate feature note in {line}"
+        found := some w
+    pure found
+  | _ => throw s!"the table: bad way line: {line}"
+
+/-- The features and rows of the table, in its order. -/
+def readTable (text : String) : Except String MachineTable := do
+  let mut features : List (String × List String) := []
   let mut rows : Array TRow := #[]
   for raw in text.splitOn "\n" do
     let line := trim ((raw.splitOn "#").headD "")
-    if line.isEmpty || line.startsWith "=" then continue
+    if line.isEmpty then continue
+    if line.startsWith "+" then
+      let body := trim (String.ofList (line.toList.drop 1))
+      let (w, parents) ← match body.splitOn ":" with
+        | [head] => pure (trim head, [])
+        | [head, rest] => pure (trim head, splitSpaces (trim rest))
+        | _ => throw s!"the table: bad feature line: {line}"
+      if !isIdentWord w then throw s!"the table: bad feature name `{w}` in {line}"
+      if (features.lookup w).isSome then throw s!"the table: duplicate feature `{w}`"
+      let mut covered : List String := [w]
+      for p in parents do
+        match features.lookup p with
+        | some pcs => covered := covered ++ pcs
+        | none => throw s!"the table: feature `{w}` names parent `{p}` not declared earlier"
+      features := features ++ [(w, dedupStrings covered)]
+      continue
+    if line.startsWith "=" then
+      if h : rows.size = 0 then throw s!"the table: encoding way before any row: {line}"
+      else
+        let need ← parseWayNeed (trim (String.ofList (line.toList.drop 1)))
+        if let some w := need then
+          if (features.lookup w).isNone then
+            throw s!"the table: encoding way names feature `{w}` not declared at top: {line}"
+        let idx := rows.size - 1
+        let r := rows[idx]'(by omega)
+        let wayNeeds := if r.wayNeeds.contains need then r.wayNeeds else r.wayNeeds ++ [need]
+        rows := rows.set idx { r with wayNeeds := wayNeeds } (by omega)
+      continue
     match (line.splitOn "|").map trim with
     | [name, _, row, effect] =>
       let some pattern := parseSexp row | throw s!"the table: cannot read the row of {name}"
       let some stmts := ((effect.splitOn ";").mapM parseStmt) | throw s!"the table: cannot read the effect of {name}"
-      rows := rows.push ⟨name, pattern, stmts⟩
+      rows := rows.push ⟨name, pattern, stmts, []⟩
     | _ => throw s!"the table: not NAME | ASM | ROW | EFFECT: {line}"
-  return rows
+  for r in rows do
+    if r.wayNeeds.isEmpty then
+      throw s!"the table: row `{r.name}` has no encoding way"
+  return { features := features, rows := rows }
 
 /-- What each placeholder of a row is, in an instance: a register's name, or a number as the decoder wrote it. -/
 abbrev Bind := List (String × String)

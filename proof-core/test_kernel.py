@@ -163,12 +163,12 @@ class One:
 AVX512 = One(SYMBOL, "compress1", "kernel.contract", CONTRACT, 76, CONTRACTS, SOURCES,
              {"left out": 8, "a step's multiplier": 4, "a row it starts from": 2}, "need entail",
              ["i 98 100 .mov 8 (.reg .rax) (.imm 0x7)", "i 282 284 .decb .rax"],         # the count of rounds, kept in a byte
-             [("no line of what the processor must have", "    needs avx512\n", "", "holds instructions of a kind its contract does not say it needs: avx, avx512"),
-              ("the processor is asked for too little", "    needs avx512\n", "    needs sse41\n", "holds instructions of a kind its contract does not say it needs: avx, avx512")])
+             [("no line of what the processor must have", "    needs avx512\n", "", "instruction needs"),
+              ("the processor is asked for too little", "    needs avx512\n", "    needs sse41\n", "instruction needs")])
 SSE = One(SSE41, "compress1_sse41", "kernel_sse41.contract", CONTRACT_SSE41, 94, CONTRACTS_SSE41, SOURCES_SSE41,
           {"left out": 9, "a step's multiplier": 4, "a row it starts from": 2, "exact for wrap": 1}, "need shift",
           ["i 107 109 .mov 8 (.reg .rax) (.imm 0x7)", "i 327 329 .decb .rax"],
-          [("no line of what the processor must have", "    stack 0\n    needs sse41\n", "    stack 0\n", "holds instructions of a kind its contract does not say it needs: sse41")])
+          [("no line of what the processor must have", "    stack 0\n    needs sse41\n", "    stack 0\n", "instruction needs")])
 
 
 def spec_text(change=lambda t: t, contract="kernel.contract"):
@@ -192,9 +192,7 @@ class StatementTests:
                 ("no line of what overlaps", "    requires disjoint(h, m, 1)\n", "", "does not say `requires disjoint(h, m, 1)`"),
                 ("a part of the words", "ensures h = compress", "ensures h[0 .. 16] = compress", "of a part of a run of words"),
                 ("a number returned too", "    stack 0\n", "    returns length\n    stack 0\n", "returns a number beside arguments of the kinds"),
-                ("a kind not read", "m: block", "m: 16 words", "an argument of a kind the verifier in Lean does not read yet: m: 16 words"),
-                # the machine of the account has every instruction; a processor has those of the kinds it has
-                ] + self.K.needs:
+                ("a kind not read", "m: block", "m: 16 words", "an argument of a kind the verifier in Lean does not read yet: m: 16 words")]:
             with self.subTest(what=what):
                 with self.assertRaises(SystemExit) as e: self.lines(lambda t: (self.assertEqual(t.count(old), 1), t.replace(old, new))[1])
                 self.assertIn(why, str(e.exception))
@@ -247,6 +245,13 @@ class KernelTests:
         again = statement.statement(self.spec, [(self.path("one.o"), symbol)])
         self.assertEqual([l for l in again if l.startswith("i ")], [l for l in lines if l.startswith("i ")])
         self.assertEqual(lean_verify.verify(self.spec, [(self.path("one.o"), symbol)], self.kept), (True, "shown"))
+
+    def test_a_contract_that_asks_too_little_of_the_processor_is_refused(self):
+        for what, old, new, why in self.K.needs:
+            with self.subTest(what=what):
+                ok, said = lean_verify.verify(self.changed(old, new), [(self.obj, self.K.symbol)], self.kept)
+                self.assertFalse(ok, said)
+                self.assertIn(why, said)
 
     def test_a_contract_that_promises_less_is_shown_too(self):
         # (so the cases below are not refused for being changed: `stack 8` is true of a function that uses none)

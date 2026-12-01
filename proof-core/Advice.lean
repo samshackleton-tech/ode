@@ -190,8 +190,8 @@ def callRows (ctx : Ctx) (s : Sym) (c : Contract) : List Row :=
       | _, _ => []
     | _ => []
   let needRows := (c.needs.map fun what =>
-    if ctx.contract.needs.contains what then []
-    else (ctx.contract.needsIf.filter fun x => x.1 == what).flatMap fun (_, arg0, k0) =>
+    if ctx.contract.needs.any (fun h => featureCovers ctx.features h what) then []
+    else (ctx.contract.needsIf.filter fun x => featureCovers ctx.features x.1 what).flatMap fun (_, arg0, k0) =>
       match ctx.contract.regOf arg0 with
       | some r0 => [Lin.sub (Lin.var r0) (Lin.const k0), Lin.sub (Lin.const k0) (Lin.var r0)]
       | none => []).flatten

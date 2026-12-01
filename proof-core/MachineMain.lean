@@ -50,7 +50,7 @@ def runCase (table : Array TRow) (line : String) : String :=
           let s : State := { reg := fun k => regs.getD k 0, zf := zf == "1", cf := cf == "1", rip := 0, vec := fun x k => vecs.getD (16 * x + k) 0, data := fun _ => 0,
                              mem := fun a => ⟨(if start ≤ a ∧ a < start + bytes.size then bytes[a - start]! else 0) % 256, Nat.mod_lt _ (by decide)⟩ }
           let perm : Perm := ⟨fun _ => true, fun _ => true⟩
-          match exec perm ⟨"", base.toNat!, []⟩ ⟨row.effect, bind, next.toNat!⟩ (fun _ => u.toNat!) s with
+          match exec perm ⟨"", base.toNat!, []⟩ ⟨row.effect, bind, next.toNat!, none⟩ (fun _ => u.toNat!) s with
           | none => "none"
           | some o =>
             let (kind, s') := match o with
@@ -72,6 +72,6 @@ def main (args : List String) : IO UInt32 := do
       | .ok t => pure t
       | .error e => IO.println e; return 2
     for l in ((← IO.FS.readFile casesPath).splitOn "\n").filter (· ≠ "") do
-      IO.println (runCase table l)
+      IO.println (runCase table.rows l)
     return 0
   | _ => IO.println "odemachine TABLE CASES"; return 2

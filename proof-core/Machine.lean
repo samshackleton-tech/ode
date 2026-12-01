@@ -771,12 +771,14 @@ def execAllQ (perm : Perm) (bind : Bind) (base : Nat) (u : Nat â†’ Nat) : Nat â†
       | none => none
     else none
 
-/-- A decoded instruction: its row's effect, what the row's placeholders are, and where the next one is
-(counted from the function's start, as a jump's target is). -/
+/-- A decoded instruction: its row's effect, what the row's placeholders are, where the next one is
+(counted from the function's start, as a jump's target is), and the processor feature word (if any) of the
+encoding way by which the instruction was read. -/
 structure Instr where
   effect : List Stmt
   bind : Bind
   next : Nat
+  need : Option String := none
   deriving Inhabited
 
 /-- A function's code: its name, where it is in memory, and the instruction at each place in it. -/

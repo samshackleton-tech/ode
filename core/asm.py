@@ -56,6 +56,7 @@ MOVED = {"r64": "qword", "r32": "dword", "r8": "byte", "xmm": "xmmword", "zmm": 
 TWO = {m for m, (_, k) in VEC128.items() if k == "L"} | {"shufps", "pslld", "psrld"}
 WORD = r"(?:(byte|word|dword|qword|xmmword|ymmword|zmmword)\s+ptr\s*)?"
 PICKED = [None]                    # the row that pick() last took
+PICKED_WAY = [None]                # the encoding way that pick() last took
 
 
 def up(n, align): return (n + align - 1) & ~(align - 1)
@@ -152,13 +153,17 @@ def parse_mem(text):
 
 def pick(row_name, bind, pred=None, at=0):
     best = None
+    best_way = None
     PICKED[0] = row_name
     for w in ROWS[row_name][1]:
         if pred is not None and not pred(w): continue
         try: b = encode.encode(w, bind, at)
         except encode.Refuse: continue
-        if best is None or len(b) < len(best): best = b
+        if best is None or len(b) < len(best):
+            best = b
+            best_way = w
     if best is None: raise ValueError(f"no way in x86.tab writes {row_name} {bind}")
+    PICKED_WAY[0] = best_way
     return best
 
 
@@ -177,6 +182,7 @@ def instruction(line):
     mn, _, rest = line.partition(" ")
     ops = [p.strip() for p in rest.strip().split(",")] if rest.strip() else []
     PICKED[0] = None
+    PICKED_WAY[0] = None
     try: item = write(line, mn, ops)
     except (KeyError, IndexError, TypeError): raise ValueError("instruction not in x86.tab") from None
     except ValueError as e:
@@ -185,6 +191,27 @@ def instruction(line):
     row = ROWS[PICKED[0]][0] if PICKED[0] is not None else None
     if row is not None and row.asm != "-": same(mn, ops, row)
     return item
+
+
+def needed_features(lines):
+    """Processor feature words required by the table encoding ways selected for `lines`."""
+    out = set()
+    for raw in lines:
+        s = raw.split("//", 1)[0].strip()
+        if not s or s.endswith(":") or s.startswith(("@", ".", "{", "}")):
+            continue
+        mn = s.split()[0]
+        if mn in ("place", "check", "clear", "data", "reg", "frame", "call") or mn in JUMPS:
+            continue
+        # Normalize HL `#label` data references to plain symbols for `instruction()`.
+        norm = re.sub(r"#([A-Za-z_]\w*)", r"\1", s)
+        try:
+            instruction(norm)
+        except ValueError:
+            continue
+        if PICKED_WAY[0] is not None and PICKED_WAY[0].need is not None:
+            out.add(PICKED_WAY[0].need)
+    return out
 
 
 def write(line, mn, ops):

@@ -61,10 +61,10 @@ CALL = "chunk(key, t + i, flags, start, end, length, n, inputs[i])"
 # The instructions that only this entry runs: the numbers 0 to 15 and 16 to 31 added to the low word, the
 # two compares, and the two adds under a mask.
 ENTRY = "i 4 10 .mov 32 (.reg .r10) (.imm 0x1)"
-LOW_0 = "i 107 117 .zpadddc 2 0 0x" + "".join(f"{k:08X}" for k in reversed(range(16))) + "#512"
-LOW_16 = "i 117 127 .zpadddc 3 0 0x" + "".join(f"{k:08X}" for k in reversed(range(16, 32))) + "#512"
-BELOW_0, BELOW_16 = "i 127 134 .zpcmpud 1 2 0 1", "i 134 141 .zpcmpud 2 3 0 1"
-HIGH_0, HIGH_16 = "i 147 153 .zpaddd_k 5 1 1 4", "i 153 159 .zpaddd_k 6 2 1 4"
+LOW_0 = "i 107 117 needs=avx512 .zpadddc 2 0 0x" + "".join(f"{k:08X}" for k in reversed(range(16))) + "#512"
+LOW_16 = "i 117 127 needs=avx512 .zpadddc 3 0 0x" + "".join(f"{k:08X}" for k in reversed(range(16, 32))) + "#512"
+BELOW_0, BELOW_16 = "i 127 134 needs=avx512 .zpcmpud 1 2 0 1", "i 134 141 needs=avx512 .zpcmpud 2 3 0 1"
+HIGH_0, HIGH_16 = "i 147 153 needs=avx512 .zpaddd_k 5 1 1 4", "i 153 159 needs=avx512 .zpaddd_k 6 2 1 4"
 # The contract's lines as statement.py writes them, but for the `data` and the `ensuresw` line.
 LINES = [
     f"fn {NAME}",
@@ -186,15 +186,15 @@ class K32(Files, unittest.TestCase):
             ("entered_as_the_other", ENTRY, "i 4 10 .mov 32 (.reg .r10) (.imm 0x0)", FOLLOW),
             # the numbers added to the low word: two of them exchanged; the first half's given to the second half too
             ("numbers_exchanged", LOW_0, swapped, FOLLOW),
-            ("second_half_from_0", LOW_16, LOW_16[:22] + LOW_0[22:], FOLLOW),
+            ("second_half_from_0", LOW_16, LOW_16[:LOW_16.index(" 0x")] + LOW_0[LOW_0.index(" 0x"):], FOLLOW),
             # the compare the other way round: the high word is one more in the lanes that did not wrap
-            ("compare_reversed", BELOW_0, "i 127 134 .zpcmpud 1 0 2 1", FOLLOW),
+            ("compare_reversed", BELOW_0, "i 127 134 needs=avx512 .zpcmpud 1 0 2 1", FOLLOW),
             # the first half's high words under the second half's mask
-            ("mask_of_the_other_half", HIGH_0, "i 147 153 .zpaddd_k 5 2 1 4", FOLLOW),
+            ("mask_of_the_other_half", HIGH_0, "i 147 153 needs=avx512 .zpaddd_k 5 2 1 4", FOLLOW),
             # no carry into the high word (false where the low word and i pass 2^32)
-            ("no_carry", HIGH_0, "i 147 153 .zmov 5 1", FOLLOW),
+            ("no_carry", HIGH_0, "i 147 153 needs=avx512 .zmov 5 1", FOLLOW),
             # the high word doubled where the low word wrapped, in place of one more
-            ("carry_doubles", HIGH_0, "i 147 153 .zpaddd_k 5 1 1 1", FOLLOW),
+            ("carry_doubles", HIGH_0, "i 147 153 needs=avx512 .zpaddd_k 5 1 1 1", FOLLOW),
         ]
         for tag, old, new, why in cases:
             with self.subTest(what=tag):
@@ -204,9 +204,9 @@ class K32(Files, unittest.TestCase):
         """Written as a mask, k0 says "no mask" to the processor. The account gives no meaning to an
         instruction that names it, and so the verifier refuses a compare into it and an add under it. An add
         under a mask register that nothing has set is refused too: nothing is known of its lanes."""
-        self.refused("compare_into_k0", self.changed(BELOW_0, "i 127 134 .zpcmpud 0 2 0 1"), NO_PLACE)
-        self.refused("under_k0", self.changed(HIGH_0, "i 147 153 .zpaddd_k 5 0 1 4"), NO_MASK)
-        self.refused("under_k3", self.changed(HIGH_0, "i 147 153 .zpaddd_k 5 3 1 4"), NO_MASK)
+        self.refused("compare_into_k0", self.changed(BELOW_0, "i 127 134 needs=avx512 .zpcmpud 0 2 0 1"), NO_PLACE)
+        self.refused("under_k0", self.changed(HIGH_0, "i 147 153 needs=avx512 .zpaddd_k 5 0 1 4"), NO_MASK)
+        self.refused("under_k3", self.changed(HIGH_0, "i 147 153 needs=avx512 .zpaddd_k 5 3 1 4"), NO_MASK)
 
 
 @unittest.skipUnless(lean_verify.LAKE, "Lean's lake is not installed")
@@ -286,10 +286,10 @@ class Loop(Files, unittest.TestCase):
             # entered as the other entry is: every lane then has the counter t
             ("entered_as_the_other", ENTRY, "i 4 10 .mov 32 (.reg .r10) (.imm 0x0)", AT_PLACE),
             # the compare the other way round; no carry into the high word
-            ("compare_reversed", BELOW_0, "i 127 134 .zpcmpud 1 0 2 1", AT_PLACE),
-            ("no_carry", HIGH_16, "i 153 159 .zmov 6 1", AT_PLACE),
+            ("compare_reversed", BELOW_0, "i 127 134 needs=avx512 .zpcmpud 1 0 2 1", AT_PLACE),
+            ("no_carry", HIGH_16, "i 153 159 needs=avx512 .zmov 6 1", AT_PLACE),
             # in the loop: the first half's high words read from the cell of the second half's
-            ("cell_of_the_other_half", "i 2195 2203 .zload true 21 .rsp 0x840", "i 2195 2203 .zload true 21 .rsp 0x8C0", AT_PLACE),
+            ("cell_of_the_other_half", "i 2195 2203 needs=avx512 .zload true 21 .rsp 0x840", "i 2195 2203 needs=avx512 .zload true 21 .rsp 0x8C0", AT_PLACE),
         ]
         for tag, old, new, why in cases:
             with self.subTest(what=tag):

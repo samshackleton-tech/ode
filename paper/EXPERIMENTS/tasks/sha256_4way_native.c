@@ -1,7 +1,7 @@
 /* Native real-silicon test harness (+ optional NATIVE_BENCH timing) for `sha256_4way`.
  * Contract IDs:
- *   arm64:  mwxbzkf3dvhzdg4isy7cttshoaflbayezdns776ahnzwa4om6f2a
- *   x86_64: g63dhgh3uypygtqovqbgzn7w23vt5vx7dtq32h366yebpjj54nhq
+ *   arm64 (`needs sha2`):           ohnm7pv5s3hc5leaoheto6c2md4piuijv2bk4g6nmzb3ftfxns6a
+ *   x86_64 (`needs avx needs sha`): 6e65rybrrnfdedjk2i7aend5tzcya7y76qdpapkyolw34i7u4kjq
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -49,11 +49,11 @@ static sha256_4way_fn load_jit(const char *path, size_t entry_off) {
 }
 #else
 #if defined(__aarch64__)
-extern void ode_mwxbzkf3dvhzdg4isy7cttshoaflbayezdns776ahnzwa4om6f2a(uint32_t out[32], const uint32_t state[32], const uint32_t blocks[64], const uint32_t k[64]);
-#define ODE_ENTRY ode_mwxbzkf3dvhzdg4isy7cttshoaflbayezdns776ahnzwa4om6f2a
+extern void ode_ohnm7pv5s3hc5leaoheto6c2md4piuijv2bk4g6nmzb3ftfxns6a(uint32_t out[32], const uint32_t state[32], const uint32_t blocks[64], const uint32_t k[64]);
+#define ODE_ENTRY ode_ohnm7pv5s3hc5leaoheto6c2md4piuijv2bk4g6nmzb3ftfxns6a
 #else
-extern void ode_g63dhgh3uypygtqovqbgzn7w23vt5vx7dtq32h366yebpjj54nhq(uint32_t out[32], const uint32_t state[32], const uint32_t blocks[64], const uint32_t k[64]);
-#define ODE_ENTRY ode_g63dhgh3uypygtqovqbgzn7w23vt5vx7dtq32h366yebpjj54nhq
+extern void ode_6e65rybrrnfdedjk2i7aend5tzcya7y76qdpapkyolw34i7u4kjq(uint32_t out[32], const uint32_t state[32], const uint32_t blocks[64], const uint32_t k[64]);
+#define ODE_ENTRY ode_6e65rybrrnfdedjk2i7aend5tzcya7y76qdpapkyolw34i7u4kjq
 #endif
 #endif
 

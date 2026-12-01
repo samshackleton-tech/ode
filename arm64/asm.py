@@ -213,6 +213,28 @@ def written(line):
     return regs
 
 
+def needed_features(lines):
+    """Processor feature words required by the table encoding ways selected for `lines`."""
+    out = set()
+    for raw in lines:
+        s = raw.split("//", 1)[0].strip()
+        if not s or s.endswith(":") or s.startswith(("@", ".", "{", "}")):
+            continue
+        mn = s.split()[0]
+        if mn in ("place", "check", "clear", "data", "reg", "frame", "bl", "ret") or mn in BRANCH_ROWS:
+            continue
+        try:
+            item = instruction(s)
+        except ValueError:
+            continue
+        if item[0] == "fixed":
+            row = item[2]
+            for w in BY_NAME.get(row.name, ()):
+                if w.need is not None:
+                    out.add(w.need)
+    return out
+
+
 def build_elf(name, symbol, ins, notes, data, where=None, locs=None):
     """Build a 64-bit little-endian AArch64 ELF object for one function.
     `where`: if given (dict), receives {symbol_or_label: byte_offset_in_text}.

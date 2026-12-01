@@ -97,8 +97,8 @@ def words(obj, symbol):
     return [e.b[at + k:at + k + 4] for k in range(0, size, 4)], at
 
 
-def read(obj, symbol, tab=None):
-    """[(where, where + 4, the decoded instruction's text)] of the function `symbol` of the object file."""
+def read_with_needs(obj, symbol, tab=None):
+    """[(where, where + 4, the decoded instruction's text, processor feature word or None)] of `symbol`."""
     e = Elf(obj)
     symbols, symtab = e.symbols()
     shndx, value, size, at = place(e, symbol)
@@ -137,9 +137,14 @@ def read(obj, symbol, tab=None):
                     raise Stop(f"{symbol}+{at:#x}: branch target {target_off:#x} is outside the function")
                 bind = dict(bind); bind[placeholder] = target_off
         elif rel is not None: raise Stop(f"{symbol}+{at:#x}: a relocation at an instruction that is no call")
-        rows.append((at, at + 4, word.written(row, bind)))
+        rows.append((at, at + 4, word.written(row, bind), way.need))
     if any(value <= at < value + size for at in relocs): raise Stop(f"{symbol}: a relocation that is not at an instruction's first byte")
     return rows
+
+
+def read(obj, symbol, tab=None):
+    """[(where, where + 4, the decoded instruction's text)] of the function `symbol` of the object file."""
+    return [(a, b, text) for a, b, text, _ in read_with_needs(obj, symbol, tab)]
 
 
 def called(obj, symbol, tab=None):

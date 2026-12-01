@@ -22,13 +22,15 @@ import os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-for _d in (HERE, os.path.join(ROOT, "kcheck")):
+for _d in (HERE, os.path.join(ROOT, "kcheck"), os.path.join(ROOT, "core")):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
 import ode
 import ode_canon
 import ode_hl
+import odec
+import table
 
 TARGETS = ("x86_64", "arm64")
 
@@ -506,36 +508,21 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                 im["hl_lines"] = list(im["lines"])
                 im["lines"] = res["lines"]
                 im["hl_meta"] = res
-                # Auto-infer `needs avx` / `needs avx512` on x86_64 when HL lowering emits AVX/AVX-512 instructions
-                if arch == "x86_64":
-                    # (a name is no instruction: a function called or jumped to, or `data`, named `vprord` needs nothing)
-                    asm_joined = "\n".join(
-                        re.sub(r"#\w+", "#", ln) for ln in res["lines"] if not re.match(r"^\s*(call|jmp)\s+[A-Za-z_]\w*$", ln)
-                    )
-                    uses_avx512 = bool(re.search(r"\b(?:zmm\d+|vprord|vpxord|vmovdqu32|vshufi32x4)\b", asm_joined))
-                    uses_avx = uses_avx512 or bool(re.search(
-                        r"\b(?:vmovdqu|vmovntdq|vmovaps|vmovq|vpaddd|vpxor|vpand|vpor|vpslld|vpsrld|vpshufd|vshufps|vpblendd|vpalignr|vpunpck[a-z]+|vpbroadcastd)\b",
-                        asm_joined,
-                    ))
-                    extra_needs = []
-                    if uses_avx and "avx" not in impl_needs:
-                        extra_needs.append("needs avx")
-                        impl_needs.add("avx")
-                    if uses_avx512 and "avx512" not in impl_needs:
-                        extra_needs.append("needs avx512")
-                        impl_needs.add("avx512")
-                    # Also propagate transitive processor `needs` from called functions in this `.ode` graph
-                    for ln in res["lines"]:
-                        mc = re.match(r"^\s*(call|bl|jmp|b)\s+([A-Za-z_]\w*)$", ln)
-                        if mc and mc.group(2) in callee_needs[arch]:
-                            for req_n in sorted(callee_needs[arch][mc.group(2)]):
-                                if req_n not in impl_needs:
-                                    extra_needs.append(f"needs {req_n}")
-                                    impl_needs.add(req_n)
-                    if extra_needs:
-                        im["extra_clauses"] = list(im["extra_clauses"]) + extra_needs
-                    callee_needs[arch][fn_rec["name"]] = set(impl_needs)
-                    callee_needs[arch][fn_rec["symbol"]] = set(impl_needs)
+                # Auto-infer `needs` from the actual instruction table encoding ways selected by the assembler,
+                # plus transitive `needs` of any called functions in this `.ode` graph (both x86_64 and arm64).
+                tab_path = os.path.join(ROOT, "arm64", "arm64.tab") if arch == "arm64" else os.path.join(ROOT, "core", "x86.tab")
+                feats = table.features(tab_path)
+                needed = set(odec._asm_mod(arch).needed_features(res["lines"]))
+                for ln in res["lines"]:
+                    mc = re.match(r"^\s*(?:call|bl|jmp|b)\s+([A-Za-z_]\w*)$", ln)
+                    if mc and mc.group(1) in callee_needs[arch]:
+                        needed.update(callee_needs[arch][mc.group(1)])
+                extra_words = table.minimal_needs(feats, needed, have=impl_needs)
+                if extra_words:
+                    im["extra_clauses"] = list(im["extra_clauses"]) + [f"needs {w}" for w in extra_words]
+                    impl_needs.update(extra_words)
+                callee_needs[arch][fn_rec["name"]] = set(impl_needs)
+                callee_needs[arch][fn_rec["symbol"]] = set(impl_needs)
                 # Record symbolic `stack` formula if declared explicitly (e.g. `stack 64 + 64 * rem`)
                 raw_stk_exprs = [m.group(1).strip() for ec in im["extra_clauses"] for m in [re.match(r"^\s*stack\s+(.+)$", ec)] if m]
                 if not raw_stk_exprs:

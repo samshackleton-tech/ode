@@ -1,36 +1,37 @@
 fn ode_chacha20_qround_4x
-i 0 4 .xloadu 0 .rsi 0x0
-i 4 9 .xloadu 1 .rsi 0x10
-i 9 14 .xloadu 2 .rsi 0x20
-i 14 19 .xloadu 3 .rsi 0x30
-i 19 23 .xpaddd 0 0 1
-i 23 27 .xpxor 3 3 0
-i 27 32 .xpsrld 4 3 16
-i 32 37 .xpslld 5 3 16
-i 37 41 .xpor 3 4 5
-i 41 45 .xpaddd 2 2 3
-i 45 49 .xpxor 1 1 2
-i 49 54 .xpsrld 4 1 20
-i 54 59 .xpslld 5 1 12
-i 59 63 .xpor 1 4 5
-i 63 67 .xpaddd 0 0 1
-i 67 71 .xpxor 3 3 0
-i 71 76 .xpsrld 4 3 24
-i 76 81 .xpslld 5 3 8
-i 81 85 .xpor 3 4 5
-i 85 89 .xpaddd 2 2 3
-i 89 93 .xpxor 1 1 2
-i 93 98 .xpsrld 4 1 25
-i 98 103 .xpslld 5 1 7
-i 103 107 .xpor 1 4 5
-i 107 111 .xstoreu .rdi 0x0 0
-i 111 116 .xstoreu .rdi 0x10 1
-i 116 121 .xstoreu .rdi 0x20 2
-i 121 126 .xstoreu .rdi 0x30 3
+i 0 4 needs=avx .xloadu 0 .rsi 0x0
+i 4 9 needs=avx .xloadu 1 .rsi 0x10
+i 9 14 needs=avx .xloadu 2 .rsi 0x20
+i 14 19 needs=avx .xloadu 3 .rsi 0x30
+i 19 23 needs=avx .xpaddd 0 0 1
+i 23 27 needs=avx .xpxor 3 3 0
+i 27 32 needs=avx .xpsrld 4 3 16
+i 32 37 needs=avx .xpslld 5 3 16
+i 37 41 needs=avx .xpor 3 4 5
+i 41 45 needs=avx .xpaddd 2 2 3
+i 45 49 needs=avx .xpxor 1 1 2
+i 49 54 needs=avx .xpsrld 4 1 20
+i 54 59 needs=avx .xpslld 5 1 12
+i 59 63 needs=avx .xpor 1 4 5
+i 63 67 needs=avx .xpaddd 0 0 1
+i 67 71 needs=avx .xpxor 3 3 0
+i 71 76 needs=avx .xpsrld 4 3 24
+i 76 81 needs=avx .xpslld 5 3 8
+i 81 85 needs=avx .xpor 3 4 5
+i 85 89 needs=avx .xpaddd 2 2 3
+i 89 93 needs=avx .xpxor 1 1 2
+i 93 98 needs=avx .xpsrld 4 1 25
+i 98 103 needs=avx .xpslld 5 1 7
+i 103 107 needs=avx .xpor 1 4 5
+i 107 111 needs=avx .xstoreu .rdi 0x0 0
+i 111 116 needs=avx .xstoreu .rdi 0x10 1
+i 116 121 needs=avx .xstoreu .rdi 0x20 2
+i 121 126 needs=avx .xstoreu .rdi 0x30 3
 i 126 127 .ret
 arg out inout 64
 arg state fixed 64
 needs avx
+disjoint out state 1
 hidden state
 ensuresw out (call bytes_of (call chacha_qr (call words (name state))))
 stack 0

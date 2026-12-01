@@ -290,7 +290,7 @@ class P32(Files, unittest.TestCase):
             self.refused("stack_2478", self.changed("stack 4096", "stack 2478"), "need entail")
 
     def test_a_changed_instruction_is_refused(self):
-        add = "i 2304 2311 .zpadddm 0 0 .rsi .rax 0x0"         # the first message word added in a round: zmm0 += [rsi + rax]
+        add = "i 2304 2311 needs=avx512 .zpadddm 0 0 .rsi .rax 0x0"         # the first message word added in a round: zmm0 += [rsi + rax]
         table = "i 2271 2278 .lea_data .rdi 0x4380"            # the address of the order of the message words
         cases = [
             # the first block's flags taken from the wrong bits of the register
@@ -303,9 +303,9 @@ class P32(Files, unittest.TestCase):
             ("length_shift", "i 2132 2135 .shr32 .rdx 24", "i 2132 2135 .shr32 .rdx 16", FOLLOW),
             # the operand read from the frame: another message word (by the register with another number of
             # the table, and by the next cell); and sixty-four bytes that are half of one cell and half of the next
-            ("another_word", add, "i 2304 2311 .zpadddm 0 0 .rsi .rcx 0x0", FOLLOW),
-            ("next_cell", add, "i 2304 2311 .zpadddm 0 0 .rsi .rax 0x40", FOLLOW),
-            ("half_a_cell", add, "i 2304 2311 .zpadddm 0 0 .rsi .rax 0x20", NO_CELL),
+            ("another_word", add, "i 2304 2311 needs=avx512 .zpadddm 0 0 .rsi .rcx 0x0", FOLLOW),
+            ("next_cell", add, "i 2304 2311 needs=avx512 .zpadddm 0 0 .rsi .rax 0x40", FOLLOW),
+            ("half_a_cell", add, "i 2304 2311 needs=avx512 .zpadddm 0 0 .rsi .rax 0x20", NO_CELL),
             # the table: read four bytes on (the next number of it); taken four bytes on (the last round then
             # reads a number past the table, which is no place of a cell); taken at the end of the file's data,
             # and so near the end that a load ends past it
@@ -462,9 +462,9 @@ class Loop(Files, unittest.TestCase):
             # the counter's high half, which goes to two cells of the frame before the loop
             ("counter_high", "i 56 60 .shr64 .rcx 32", "i 56 60 .shr64 .rcx 31", AT_PLACE),
             # in the loop: the counter's low words read from the cell of its high words
-            ("cell_of_the_high_words", "i 2175 2183 .zload true 20 .rsp 0x800", "i 2175 2183 .zload true 20 .rsp 0x840", AT_PLACE),
+            ("cell_of_the_high_words", "i 2175 2183 needs=avx512 .zload true 20 .rsp 0x800", "i 2175 2183 needs=avx512 .zload true 20 .rsp 0x840", AT_PLACE),
             # in the loop: a message word stored over the cell of the counter's low words
-            ("cell_written_over", "i 2042 2049 .zstore true .rsi 0x6C0 19", "i 2042 2049 .zstore true .rsi 0x800 19", NO_CELL),
+            ("cell_written_over", "i 2042 2049 needs=avx512 .zstore true .rsi 0x6C0 19", "i 2042 2049 needs=avx512 .zstore true .rsi 0x800 19", NO_CELL),
         ]
         for tag, old, new, why in cases:
             with self.subTest(what=tag):

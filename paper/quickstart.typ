@@ -284,7 +284,7 @@ Because `(a[i] + 256 - b[i]) & 255` and `(diff + 255) >> 8` never branch on `a[i
 
 = Typed SIMD (`u32x4`, `u32x16`), `inline fn`, and `std/`
 
-Portable functions use a single `{ ... }` body. When a kernel benefits from explicit vector widths, CPU feature gates (`needs avx`, `needs avx512`), or hardware-specific cache-line and page preconditions (`requires aligned(rows, 64), disjoint(rows, steps, 64)` on `x86_64` vs. `requires aligned(rows, 128), disjoint(rows, steps, 128)` on `arm64`), write target blocks `for x86_64 [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] [needs ...] [stack ...] [requires ...] { ... }` using typed `u32x4` (128-bit SSE/AVX/NEON) and `u32x16` (512-bit AVX-512) variables.
+Portable functions use a single `{ ... }` body. When a kernel benefits from explicit vector widths, CPU feature gates (`needs sse41`, `avx`, `avx2`, `avx512`, `sha` on `x86_64`; `needs sha2` on `arm64`), or hardware-specific cache-line and page preconditions (`requires aligned(rows, 64), disjoint(rows, steps, 64)` on `x86_64` vs. `requires aligned(rows, 128), disjoint(rows, steps, 128)` on `arm64`), write target blocks `for x86_64 [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] [needs ...] [stack ...] [requires ...] { ... }` using typed `u32x4` (128-bit SSE/AVX/NEON) and `u32x16` (512-bit AVX-512) variables.
 
 To factor repeated straight-line sequences (round functions, transposes, target-specialized rotates) with zero call overhead and without losing surrounding path facts, write a hygienic `inline fn` with by-value, `var` (pass-by-alias), or compile-time `const` parameters. Ordinary, auditable helper modules live in `std/` with zero special compiler privilege; import them by content hash (`use vec = "..."`) with `--store std`.
 
@@ -313,7 +313,7 @@ To factor repeated straight-line sequences (round functions, transposes, target-
     [Shift & 1-insn rotate], [`a >> k`, `a << k`, `vprord(a, k)`, `rev32_16(a)`], [`vpsrld`/`vpslld`, `vprord` (`avx512`); `ushr.4s`/`shl.4s`, `rev32.8h` (`arm64`).],
     [Byte rotate / align], [`ext4(a, b)`, `ext8(a, b)`, `ext12(a, b)`], [`vpalignr` (`x86_64`) / `ext.16b` (`arm64`).],
     [Lane shuffle & unpack], [`unpacklo32/hi32`, `unpacklo64/hi64`, `uzp1_32/uzp2_32`, `shuf32`, `shufps`, `blend32`, `shufi32x4`], [`vpunpck*`, `vshufps`, `vpshufd`, `vpblendd`, `vshufi32x4` / `zip1/2`, `uzp1/2` (`arm64`).],
-    [SHA-256 (`arm64`)], [`x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, `x := sha256su1(x, y, z)`], [`sha256h` / `sha256h2 qX, qY, vWK.4s`, `sha256su0` / `sha256su1`: each changes `x` where it is, so the variable assigned is the one given first.],
+    [SHA-256 (`arm64`)], [`x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, `x := sha256su1(x, y, z)`], [`sha256h` / `sha256h2 qX, qY, vWK.4s`, `sha256su0` / `sha256su1` (`needs sha2`, auto-added in HL): each changes `x` in place, so the variable assigned is first.],
   )
 ]
 

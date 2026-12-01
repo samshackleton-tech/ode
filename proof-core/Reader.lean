@@ -119,7 +119,7 @@ def readBytes : List Char → Option (List Nat)
     | some x, some y, some rest => some ((16 * x + y) :: rest)
     | _, _, _ => none
 
-def Job.line (table : Array TRow) (inProof : Bool) (t : Job) (line : String) : Except String Job := do
+def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) : Except String Job := do
   -- a line of the statement is of the function last named there; a line of the proof, of the one its `for` names
   let onLast (f : Fn → Fn) : Except String Job :=
     match t.fns.reverse with
@@ -158,7 +158,7 @@ def Job.line (table : Array TRow) (inProof : Bool) (t : Job) (line : String) : E
   | [] => pure t
   | ["fn", name] =>
     if t.fns.any (fun g => g.name == name) then throw s!"refused: two functions are named {name}"
-    else pure { t with fns := t.fns ++ [{ name := name }] }
+    else pure { t with fns := t.fns ++ [{ name := name, features := table.features }] }
   | ["machine", name] =>
     -- the machine the function is for: before its instructions and the lines of its contract
     match t.fns.reverse with
@@ -168,11 +168,23 @@ def Job.line (table : Array TRow) (inProof : Bool) (t : Job) (line : String) : E
       else if name == "x86-64" then pure t
       else throw s!"refused: no machine {name}"
     | [] => throw s!"outside a function: {line}"
-  | "i" :: a :: b :: _ =>
-    let some ins := parseSexp (rest line 3) | throw s!"cannot read {line}"
-    let some (row, bind) := findRow table ins | throw s!"refused: an instruction that is no row of the table: {rest line 3}"
+  | "i" :: a :: b :: more =>
+    let (need, insText) ← match more with
+      | tok :: _ =>
+        if tok.startsWith "needs=" then
+          let w := String.ofList (tok.toList.drop 6)
+          if w.isEmpty || (table.features.lookup w).isNone then
+            throw s!"refused: unknown processor feature `{w}`"
+          else pure (some w, rest line 4)
+        else pure (none, rest line 3)
+      | [] => throw s!"cannot read {line}"
+    let some ins := parseSexp insText | throw s!"cannot read {line}"
+    let some (row, bind) := findRow table.rows ins | throw s!"refused: an instruction that is no row of the table: {insText}"
+    if !row.wayNeeds.contains need then
+      let fdesc := match need with | some w => s!"`{w}`" | none => "none"
+      throw s!"refused: instruction `{insText}` has feature {fdesc}, which no encoding of its row carries"
     let (some a, some b) := (a.toNat?, b.toNat?) | throw s!"cannot read {line}"
-    onLast fun g => { g with code := (a, ⟨row.effect, pieceBind g.piece bind, b⟩) :: g.code }
+    onLast fun g => { g with code := (a, ⟨row.effect, pieceBind g.piece bind, b, need⟩) :: g.code }
   | ["arg", name, "number"] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .number)] } }
   | ["arg", name, "bytes", len] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .bytes len)] } }
   | ["arg", name, "out", n] => match n.toNat? with
@@ -206,7 +218,9 @@ def Job.line (table : Array TRow) (inProof : Bool) (t : Job) (line : String) : E
     | _ => do
       let e ← readSExpr (rest line 2)
       onLast fun g => { g with contract := { g.contract with ensuresW := g.contract.ensuresW ++ [⟨name, e, none⟩] } }
-  | ["needs", what] => onLast fun g => { g with contract := { g.contract with needs := g.contract.needs ++ [what] } }
+  | ["needs", what] =>
+    if (table.features.lookup what).isNone then throw s!"refused: unknown processor feature `{what}`"
+    else onLast fun g => { g with contract := { g.contract with needs := g.contract.needs ++ [what] } }
   | ["below", name, n] => match n.toNat? with
     | some n => onLast fun g => { g with contract := { g.contract with bounds := g.contract.bounds ++ [(name, n)] } }
     | none => throw s!"cannot read {line}"
@@ -256,7 +270,9 @@ def Job.line (table : Array TRow) (inProof : Bool) (t : Job) (line : String) : E
       else if t.pieces.length ≤ k then throw s!"refused: no read-only data of that number stands before: {line}"
       else pure { t with fns := before.reverse ++ [{ last with piece := some k }] }
     | _, _ => throw s!"cannot read {line}"
-  | ["needsif", what, name, n] => match n.toNat? with
+  | ["needsif", what, name, n] =>
+    if (table.features.lookup what).isNone then throw s!"refused: unknown processor feature `{what}`"
+    else match n.toNat? with
     | some n => onLast fun g => { g with contract := { g.contract with needsIf := g.contract.needsIf ++ [(what, name, n)] } }
     | none => throw s!"cannot read {line}"
   | "returns" :: _ => do

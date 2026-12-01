@@ -5,7 +5,7 @@ fn sha256_4way(out: 128 bytes, state: 128 bytes, blocks: 256 bytes, k: 256 bytes
     ensures out = bytes_of(spec.sha256_4way(words(state), words(blocks), words(k)))
     stack 512
 {
-    for arm64 {
+    for arm64 needs sha2 {
         ldr q0, [x1, 0]
         ldr q1, [x1, 16]
         ldr q16, [x1, 32]
@@ -440,7 +440,7 @@ fn sha256_4way(out: 128 bytes, state: 128 bytes, blocks: 256 bytes, k: 256 bytes
         str q17, [x0, 112]
         ret
     }
-    for x86_64 needs avx {
+    for x86_64 needs avx needs sha {
         vmovups xmm14, [rsi + 0]
         vmovups xmm15, [rsi + 16]
         vpshufd xmm14, xmm14, 0x1B

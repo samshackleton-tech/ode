@@ -70,9 +70,10 @@ def unify(pattern, ins, bind):
 
 
 class Row:
-    def __init__(self, name, asm, row, effect):
+    def __init__(self, name, asm, row, effect, features=None):
         self.name, self.asm, self.row, self.text = name, asm, row, effect
         self.bytes = []                 # the ways its instances are written in bytes: the `=` lines under it (encode.py reads them)
+        self.features = features if features is not None else {}
         self.pattern = parse_row(row)
         self.effect = [statement(s) for s in effect.split(";")]
 
@@ -129,24 +130,65 @@ def expression(t):
 _READ_CACHE = {}
 
 
-def read(path=os.path.join(HERE, "x86.tab")):
+def _parse_table(path):
     ap = os.path.abspath(path)
     st = os.stat(ap)
     key = (ap, st.st_mtime_ns, st.st_size)
     cached = _READ_CACHE.get(key)
     if cached is not None:
-        return list(cached)
+        return cached
     rows = []
+    feats = {}
     with open(ap) as f:
         for line in f:
             line = line.split("#")[0].strip()
             if not line: continue
+            if line.startswith("+"):
+                body = line[1:].strip()
+                head, sep, rest = body.partition(":")
+                word = head.strip()
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", word):
+                    raise ValueError(f"bad feature declaration: {line}")
+                if word in feats:
+                    raise ValueError(f"duplicate feature declaration: {word}")
+                parents = rest.split() if sep else []
+                covered = {word}
+                for p in parents:
+                    if p not in feats:
+                        raise ValueError(f"feature `{word}` names parent `{p}` not declared earlier")
+                    covered |= feats[p]
+                feats[word] = frozenset(covered)
+                continue
             if line.startswith("="): rows[-1].bytes.append(line[1:].strip()); continue
             parts = [p.strip() for p in line.split("|")]
             if len(parts) != 4: raise ValueError(f"a row that is not NAME | ASM | ROW | EFFECT: {line}")
-            rows.append(Row(*parts))
-    _READ_CACHE[key] = tuple(rows)
-    return rows
+            rows.append(Row(*parts, features=feats))
+    out = (tuple(rows), feats)
+    _READ_CACHE[key] = out
+    return out
+
+
+def read(path=os.path.join(HERE, "x86.tab")):
+    return list(_parse_table(path)[0])
+
+
+def features(path=os.path.join(HERE, "x86.tab")):
+    """Declared processor feature words and the set of words each covers (reflexively and transitively)."""
+    return dict(_parse_table(path)[1])
+
+
+def covers(feats, have, need):
+    """Whether any feature word in `have` covers `need` according to `feats`."""
+    return any(need in feats.get(h, ()) for h in have)
+
+
+def minimal_needs(feats, needed, have=()):
+    """Minimal list of feature words covering `needed` that are not already covered by `have`."""
+    missing = {w for w in needed if w and not covers(feats, have, w)}
+    return sorted(
+        w for w in missing
+        if not any(v != w and w in feats.get(v, ()) for v in missing)
+    )
 
 
 def by_head(rows):

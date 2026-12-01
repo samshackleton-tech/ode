@@ -44,7 +44,7 @@ class Way:
                 self.fields[ch] = (bit, width + 1)
             else: raise ValueError(f"{row.name}: `{ch}` in `{text}`")
         # a placeholder that is not a field itself: list of (field, how, k) constraints on that placeholder
-        self.rules, self.late = {}, None
+        self.rules, self.late, self.need = {}, None, None
         for note in notes.split():
             m = re.fullmatch(r"([A-Z])=([a-z])\*(\d+)", note)
             if m: self.rules.setdefault(m.group(1), []).append((m.group(2), "times", int(m.group(3)))); continue
@@ -55,6 +55,14 @@ class Way:
                 self.late = (m.group(1), m.group(2))
                 if m.group(1) == "pc":
                     self.rules.setdefault(m.group(2), []).append((m.group(2).lower(), "pc", 4))
+                continue
+            m = re.fullmatch(r"needs=([A-Za-z_][A-Za-z_0-9]*)", note)
+            if m:
+                if self.need is not None:
+                    raise ValueError(f"{row.name}: duplicate `{note}` in `{text}`")
+                if row.features and m.group(1) not in row.features:
+                    raise ValueError(f"{row.name}: unknown feature `{m.group(1)}` in `{text}`")
+                self.need = m.group(1)
                 continue
             raise ValueError(f"{row.name}: the note `{note}` in `{text}`")
         rule_fields = set()

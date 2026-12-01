@@ -1,6 +1,6 @@
 //! Chumsky-based parser and pattern matcher for Ode instruction tables (`core/x86.tab`, `arm64/arm64.tab`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -49,12 +49,48 @@ pub struct TabRow {
     pub name: String,
     pub pattern: Vec<Pat>,
     pub effect: Vec<EffStmt>,
+    pub way_needs: Vec<Option<String>>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Table {
+    pub features: HashMap<String, HashSet<String>>,
     pub rows: Vec<TabRow>,
     pub by_head: HashMap<String, Vec<usize>>,
+}
+
+fn is_ident_word(s: &str) -> bool {
+    let mut cs = s.chars();
+    match cs.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+            cs.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        }
+        _ => false,
+    }
+}
+
+fn parse_way_need(line: &str) -> Result<Option<String>, String> {
+    let mut parts = line.split(';');
+    let _enc = parts.next();
+    let Some(notes) = parts.next() else {
+        return Ok(None);
+    };
+    if parts.next().is_some() {
+        return Err(format!("bad encoding way line: {line}"));
+    }
+    let mut found: Option<String> = None;
+    for tok in notes.split_whitespace() {
+        if let Some(w) = tok.strip_prefix("needs=") {
+            if !is_ident_word(w) {
+                return Err(format!("bad feature note `{tok}` in {line}"));
+            }
+            if found.is_some() {
+                return Err(format!("duplicate feature note in {line}"));
+            }
+            found = Some(w.to_string());
+        }
+    }
+    Ok(found)
 }
 
 pub fn vec_reg_index(name: &str) -> Option<usize> {
@@ -318,12 +354,86 @@ fn insert_or_eq(bind: &mut HashMap<String, BindVal>, key: &str, val: BindVal) ->
 }
 
 impl Table {
+    pub fn has_feature(&self, word: &str) -> bool {
+        self.features.contains_key(word)
+    }
+
+    pub fn covers(&self, have_w: &str, need_w: &str) -> bool {
+        have_w == need_w
+            || self
+                .features
+                .get(have_w)
+                .map_or(false, |cs| cs.contains(need_w))
+    }
+
     pub fn read(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-        let mut rows = Vec::new();
+        let mut features: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut rows: Vec<TabRow> = Vec::new();
         for (line_no, raw) in text.lines().enumerate() {
             let line = raw.split('#').next().unwrap_or("").trim();
-            if line.is_empty() || line.starts_with('=') {
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(rest_plus) = line.strip_prefix('+') {
+                let body = rest_plus.trim();
+                let (head, parents_str) = match body.split_once(':') {
+                    Some((h, p)) => (h.trim(), Some(p.trim())),
+                    None => (body, None),
+                };
+                if !is_ident_word(head) {
+                    return Err(format!(
+                        "{}:{}: bad feature name `{head}`",
+                        path.display(),
+                        line_no + 1
+                    ));
+                }
+                if features.contains_key(head) {
+                    return Err(format!(
+                        "{}:{}: duplicate feature `{head}`",
+                        path.display(),
+                        line_no + 1
+                    ));
+                }
+                let mut covered = HashSet::new();
+                covered.insert(head.to_string());
+                if let Some(ps) = parents_str {
+                    for p in ps.split_whitespace() {
+                        let Some(pcs) = features.get(p) else {
+                            return Err(format!(
+                                "{}:{}: feature `{head}` names parent `{p}` not declared earlier",
+                                path.display(),
+                                line_no + 1
+                            ));
+                        };
+                        covered.extend(pcs.iter().cloned());
+                    }
+                }
+                features.insert(head.to_string(), covered);
+                continue;
+            }
+            if let Some(rest_eq) = line.strip_prefix('=') {
+                let Some(last) = rows.last_mut() else {
+                    return Err(format!(
+                        "{}:{}: encoding way before any row: {line}",
+                        path.display(),
+                        line_no + 1
+                    ));
+                };
+                let need = parse_way_need(rest_eq.trim())
+                    .map_err(|e| format!("{}:{}: {e}", path.display(), line_no + 1))?;
+                if let Some(ref w) = need {
+                    if !features.contains_key(w) {
+                        return Err(format!(
+                            "{}:{}: encoding way names feature `{w}` not declared at top",
+                            path.display(),
+                            line_no + 1
+                        ));
+                    }
+                }
+                if !last.way_needs.contains(&need) {
+                    last.way_needs.push(need);
+                }
                 continue;
             }
             let parts: Vec<&str> = line.split('|').map(|s| s.trim()).collect();
@@ -355,7 +465,16 @@ impl Table {
                 name: parts[0].to_string(),
                 pattern,
                 effect,
+                way_needs: Vec::new(),
             });
+        }
+        for (idx, row) in rows.iter().enumerate() {
+            if row.way_needs.is_empty() {
+                return Err(format!(
+                    "{}: row #{idx} has no encoding way",
+                    path.display()
+                ));
+            }
         }
         let mut by_head: HashMap<String, Vec<usize>> = HashMap::new();
         for (idx, row) in rows.iter().enumerate() {
@@ -363,7 +482,7 @@ impl Table {
                 by_head.entry(head.clone()).or_default().push(idx);
             }
         }
-        Ok(Table { rows, by_head })
+        Ok(Table { features, rows, by_head })
     }
 
     pub fn find(&self, ins: &[Pat]) -> Option<(&TabRow, HashMap<String, BindVal>)> {
