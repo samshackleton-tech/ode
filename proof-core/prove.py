@@ -42,13 +42,13 @@ REGISTERS_ARM = ["x0", "x1", "x2", "x3", "sp", "x5", "x6", "x7", "x8", "x9", "x1
                  "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30", "x4"]
 
 
-def locate(statement_path, proof_path):
+def locate(statement_path, proof_path, only_fn=None):
     """Run `odeprove --locate` to get (pc_or_None, fn_or_None, message) on a refusal.
     Relied on for nothing: only used for error diagnostics."""
     if not os.path.exists(session.EXE) or not os.path.exists(statement_path) or not os.path.exists(proof_path):
         return None, None, ""
-    r = subprocess.run([session.EXE, "--locate", table_for(statement_path), statement_path, proof_path],
-                       capture_output=True, text=True)
+    cmd = [session.EXE, "--locate"] + (["--only", only_fn] if only_fn else []) + [table_for(statement_path), statement_path, proof_path]
+    r = subprocess.run(cmd, capture_output=True, text=True)
     out = r.stdout.strip()
     pc, fn = None, None
     body = []
@@ -1566,7 +1566,12 @@ def goes_on(stopped):
     guess of the prover was wrong. A refusal of the function itself is the same at any effort."""
     marker = "The verifier's last word:\n"
     if marker not in stopped: return False             # (not the end of a search)
-    rep = parse_reply(stopped.split(marker, 1)[1])
+    tail = stopped.split(marker, 1)[1]
+    if tail.startswith("need spec ("): return False    # reached the unfolding-depth limit on a single step
+    try:
+        rep = parse_reply(tail)
+    except SystemExit:
+        return False
     return rep.kind == "need" or (rep.is_refused and rep.is_spec_local)
 
 
@@ -1578,9 +1583,173 @@ def after_both(stopped):
     return stopped.replace(" found. The verifier's last word:\n", f" found ({BOTH_SEARCHES}). The verifier's last word:\n")
 
 
-def prove(spec_text, targets, statement_out, out):
+class ProofFailure(SystemExit):
+    """`SystemExit` carrying modular proof failures of remaining functions in the same file (`also`)."""
+    def __init__(self, msg, also=()):
+        super().__init__(msg)
+        self.also = list(also)
+
+
+def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, later, efforts, spec, seqs, counted, reg_list):
+    """Find the proof of one function `symbol`; return `(done_lines, runs, n_items)` or raise `SystemExit`."""
+    p, early = None, False
+    for nth, fast_fail in enumerate(efforts):
+        try:
+            keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, runs = {}, {}, {}, {}, {}, {}, {}, 0
+            trace_exprs, instrs, raw_ins = fn_statement_info(statement_out, symbol, reg_list)
+            # Pre-seed `keep` for loop `place`s (those with `decreases`) by excluding registers written in the loop body,
+            # and collect any `wrap +0xNN` directives marking explicit wrapping `+%`/`-%` instructions.
+            preseeded = False
+            place_pcs = set()
+            place_specs = []
+            wrap_pcs = set()
+            filtered_place_lines = []
+            cur_pat, cur_has_dec = None, False
+            for pline in places_text.splitlines():
+                sline = pline.split("//")[0].strip()
+                wm = re.fullmatch(r"wrap \+(0x[0-9a-fA-F]+)", sline)
+                if wm:
+                    wrap_pcs.add(int(wm.group(1), 16))
+                    continue
+                filtered_place_lines.append(pline)
+                pm = re.fullmatch(r"place \+(0x[0-9a-fA-F]+) \{", sline)
+                if pm:
+                    cur_pat, cur_has_dec = int(pm.group(1), 16), False
+                elif sline.startswith("decreases "):
+                    cur_has_dec = True
+                elif sline == "}" and cur_pat is not None:
+                    place_pcs.add(cur_pat)
+                    place_specs.append((cur_pat, cur_has_dec))
+                    cur_pat, cur_has_dec = None, False
+            clean_places_text = "\n".join(filtered_place_lines)
+            join_slots = join_named_slots(clean_places_text)
+            for cur_pat, cur_has_dec in place_specs:
+                if cur_has_dec:
+                    keep[cur_pat] = loop_written_regs(raw_ins, cur_pat, reg_list)
+                    preseeded = True
+                else:
+                    keep[cur_pat] = join_written_regs(raw_ins, cur_pat, place_pcs - {cur_pat}, reg_list)
+                    preseeded = True
+            max_asks = int(os.environ.get("ODE_PROVE_MAX_ASKS", "4000" if fast_fail else "6000"))
+            max_lives = int(os.environ.get("ODE_PROVE_MAX_LIVES", "320" if fast_fail else "500"))
+            max_churn = int(os.environ.get("ODE_PROVE_MAX_CHURN", "120" if fast_fail else "2500"))
+            max_fact_work = int(os.environ.get("ODE_PROVE_MAX_WORK", "1200000" if fast_fail else "2000000"))
+            timeout_s = float(os.environ.get("ODE_PROVE_TIMEOUT", "0"))
+            fn_deadline = time.time() + timeout_s if timeout_s > 0 else None
+            while True:
+                kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
+                p = Prover(statement_out, list(done_prefix) + [f"for {symbol}"] + places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame), out, later,
+                           budget=max(1, max_asks - runs) if max_asks > 0 else None, until=fn_deadline,
+                           trace_exprs=trace_exprs, instrs=instrs, reg_list=reg_list, wrap_pcs=wrap_pcs,
+                           max_lives=max_lives if max_lives > 0 else None,
+                           fast_fail=fast_fail,
+                           max_churn=max_churn if max_churn > 0 else None,
+                           max_fact_work=max_fact_work if max_fact_work > 0 else None)
+                p.last = ""
+                p.last_proof = []
+                try:
+                    proof = p.solve([], allow_split=False)
+                    if proof is None and p.saw_undecided_below and not p.hard_refusal:
+                        p.furthest_root = 0
+                        p.spec_fuel_hit = False
+                        proof = p.solve([], allow_split=True)
+                except GaveUp as ge:
+                    fin_last = p.best_last or p.last or "prover search budget exceeded"
+                    fin_proof = p.best_last_proof if p.best_last is not None else p.last_proof
+                    tot_runs = runs + p.runs
+                    p.close()
+                    with open(out, "w") as f: f.write("\n".join(p.lines + fin_proof) + "\n")
+                    why = f", {ge.args[0]}" if ge.args and isinstance(ge.args[0], str) else ""
+                    raise SystemExit(stopped_text(symbol, fin_last, tot_runs, why))
+                except Unkept as e:
+                    keep[e.args[0]] = [r for r in keep.get(e.args[0], reg_list) if r != reg_list[e.args[1]]]
+                    runs += p.runs
+                    p.close()
+                    continue
+                except UnkeptFrame as e:
+                    # A slot the join names and keeps: let it take a fresh value there. Any other: drop it.
+                    if e.args[1] in join_slots.get(e.args[0], []) and e.args[1] not in loose_frame.get(e.args[0], []):
+                        loose_frame[e.args[0]] = loose_frame.get(e.args[0], []) + [e.args[1]]
+                        runs += p.runs
+                        p.close()
+                        continue
+                    if e.args[1] in drop_frame.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                    drop_frame[e.args[0]] = drop_frame.get(e.args[0], []) + [e.args[1]]
+                    runs += p.runs
+                    p.close()
+                    continue
+                except Marked as e:
+                    if reg_list[e.args[1]] in marked.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                    marked[e.args[0]] = marked.get(e.args[0], []) + [reg_list[e.args[1]]]
+                    runs += p.runs
+                    p.close()
+                    continue
+                except MarkedResult as e:
+                    if reg_list[e.args[1]] in marked_result.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                    marked_result[e.args[0]] = marked_result.get(e.args[0], []) + [reg_list[e.args[1]]]
+                    runs += p.runs
+                    p.close()
+                    continue
+                except MarkedFrame as e:
+                    if e.args[1] in marked_frame.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                    marked_frame[e.args[0]] = marked_frame.get(e.args[0], []) + [e.args[1]]
+                    runs += p.runs
+                    p.close()
+                    continue
+                except MarkedFrameResult as e:
+                    if e.args[1] in marked_frame_result.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                    marked_frame_result[e.args[0]] = marked_frame_result.get(e.args[0], []) + [e.args[1]]
+                    runs += p.runs
+                    p.close()
+                    continue
+                except NoPlace:
+                    p.close()
+                    with open(out, "w") as f: f.write("\n".join(p.lines + p.last_proof) + "\n")
+                    raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                if proof is None:
+                    if preseeded:
+                        # Fallback in case a loop saved and restored a register across the loop body.
+                        keep, preseeded = {}, False
+                        runs += p.runs
+                        p.close()
+                        continue
+                    # Preserve partial proof at the deepest failure so callers can run `locate()` on the exact point.
+                    fin_last = p.best_last or p.last
+                    fin_proof = p.best_last_proof if p.best_last is not None else p.last_proof
+                    tot_runs = runs + p.runs
+                    with open(out, "w") as f: f.write("\n".join(p.lines + fin_proof) + "\n")
+                    if p.fast_fail and not p.hard_refusal and p.fast_limit_reasons:
+                        why_s = ", ".join(sorted(p.fast_limit_reasons))
+                        raise SystemExit(
+                            f"prove: no proof of {symbol} found (fast-fail: stopped early at {why_s} after "
+                            f"{tot_runs} verifier queries; re-run with --effort deep to try harder on the same source code). "
+                            f"The verifier's last word:\n{fin_last}"
+                        )
+                    raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{fin_last}")
+                if len(proof) < 200:
+                    k = len(proof) - 1
+                    while k >= 0:                              # a use of a definition opened (or `t next` skipped) to no purpose is taken out
+                        if (proof[k].startswith("t open") or proof[k] == "t next") and p.finished(p.ask(proof[:k] + proof[k + 1:])): del proof[k]
+                        k -= 1
+                res_done = p.lines + proof
+                res_runs = runs + p.runs
+                res_len = len(proof)
+                p.close()
+                return res_done, res_runs, res_len
+        except SystemExit as stop:
+            if p is not None: p.close()
+            # the quick search found no proof: the long one is made where it may find one
+            if nth + 1 < len(efforts) and goes_on(str(stop)):
+                early = "fast-fail:" in str(stop)
+                continue
+            if early: raise SystemExit(after_both(str(stop))) from stop
+            raise
+
+
+def prove(spec_text, targets, statement_out, out, *, collect_all=False):
     """targets: [(object, symbol, the text of its places)]. Writes the statement and the proof; gives
-    {symbol: (runs of the verifier, lines found)}."""
+    {symbol: (runs of the verifier, lines found)}. When `collect_all=True` and an earlier helper fails,
+    also checks remaining functions modularly against callees' contracts and attaches their refusals."""
     functions = ordered([(obj, symbol) for obj, symbol, _ in targets])
     places_of = {symbol: text for _, symbol, text in targets}
     efforts = {"fast": [True], "deep": [False], "auto": [True, False]}[effort()]
@@ -1592,158 +1761,43 @@ def prove(spec_text, targets, statement_out, out):
     done, numbers = [], {}
     for at, (obj, symbol) in enumerate(functions):
         later = [s for _, s in functions[at + 1:]]
-        p, early = None, False
-        for nth, fast_fail in enumerate(efforts):
-            try:
-                keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, runs = {}, {}, {}, {}, {}, {}, {}, 0
-                trace_exprs, instrs, raw_ins = fn_statement_info(statement_out, symbol, reg_list)
-                # Pre-seed `keep` for loop `place`s (those with `decreases`) by excluding registers written in the loop body,
-                # and collect any `wrap +0xNN` directives marking explicit wrapping `+%`/`-%` instructions.
-                preseeded = False
-                place_pcs = set()
-                place_specs = []
-                wrap_pcs = set()
-                filtered_place_lines = []
-                cur_pat, cur_has_dec = None, False
-                for pline in places_of[symbol].splitlines():
-                    sline = pline.split("//")[0].strip()
-                    wm = re.fullmatch(r"wrap \+(0x[0-9a-fA-F]+)", sline)
-                    if wm:
-                        wrap_pcs.add(int(wm.group(1), 16))
-                        continue
-                    filtered_place_lines.append(pline)
-                    pm = re.fullmatch(r"place \+(0x[0-9a-fA-F]+) \{", sline)
-                    if pm:
-                        cur_pat, cur_has_dec = int(pm.group(1), 16), False
-                    elif sline.startswith("decreases "):
-                        cur_has_dec = True
-                    elif sline == "}" and cur_pat is not None:
-                        place_pcs.add(cur_pat)
-                        place_specs.append((cur_pat, cur_has_dec))
-                        cur_pat, cur_has_dec = None, False
-                clean_places_text = "\n".join(filtered_place_lines)
-                join_slots = join_named_slots(clean_places_text)
-                for cur_pat, cur_has_dec in place_specs:
-                    if cur_has_dec:
-                        keep[cur_pat] = loop_written_regs(raw_ins, cur_pat, reg_list)
-                        preseeded = True
-                    else:
-                        keep[cur_pat] = join_written_regs(raw_ins, cur_pat, place_pcs - {cur_pat}, reg_list)
-                        preseeded = True
-                max_asks = int(os.environ.get("ODE_PROVE_MAX_ASKS", "4000" if fast_fail else "6000"))
-                max_lives = int(os.environ.get("ODE_PROVE_MAX_LIVES", "320" if fast_fail else "500"))
-                max_churn = int(os.environ.get("ODE_PROVE_MAX_CHURN", "120" if fast_fail else "2500"))
-                max_fact_work = int(os.environ.get("ODE_PROVE_MAX_WORK", "1200000" if fast_fail else "2000000"))
-                timeout_s = float(os.environ.get("ODE_PROVE_TIMEOUT", "0"))
-                fn_deadline = time.time() + timeout_s if timeout_s > 0 else None
-                while True:
-                    kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
-                    p = Prover(statement_out, done + [f"for {symbol}"] + places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame), out, later,
-                               budget=max(1, max_asks - runs) if max_asks > 0 else None, until=fn_deadline,
-                               trace_exprs=trace_exprs, instrs=instrs, reg_list=reg_list, wrap_pcs=wrap_pcs,
-                               max_lives=max_lives if max_lives > 0 else None,
-                               fast_fail=fast_fail,
-                               max_churn=max_churn if max_churn > 0 else None,
-                               max_fact_work=max_fact_work if max_fact_work > 0 else None)
-                    p.last = ""
-                    p.last_proof = []
-                    try:
-                        proof = p.solve([], allow_split=False)
-                        if proof is None and p.saw_undecided_below and not p.hard_refusal:
-                            p.furthest_root = 0
-                            p.spec_fuel_hit = False
-                            proof = p.solve([], allow_split=True)
-                    except GaveUp as ge:
-                        fin_last = p.best_last or p.last or "prover search budget exceeded"
-                        fin_proof = p.best_last_proof if p.best_last is not None else p.last_proof
-                        tot_runs = runs + p.runs
-                        p.close()
-                        with open(out, "w") as f: f.write("\n".join(p.lines + fin_proof) + "\n")
-                        why = f", {ge.args[0]}" if ge.args and isinstance(ge.args[0], str) else ""
-                        raise SystemExit(stopped_text(symbol, fin_last, tot_runs, why))
-                    except Unkept as e:
-                        keep[e.args[0]] = [r for r in keep.get(e.args[0], reg_list) if r != reg_list[e.args[1]]]
-                        runs += p.runs
-                        p.close()
-                        continue
-                    except UnkeptFrame as e:
-                        # A slot the join names and keeps: let it take a fresh value there. Any other: drop it.
-                        if e.args[1] in join_slots.get(e.args[0], []) and e.args[1] not in loose_frame.get(e.args[0], []):
-                            loose_frame[e.args[0]] = loose_frame.get(e.args[0], []) + [e.args[1]]
-                            runs += p.runs
-                            p.close()
-                            continue
-                        if e.args[1] in drop_frame.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
-                        drop_frame[e.args[0]] = drop_frame.get(e.args[0], []) + [e.args[1]]
-                        runs += p.runs
-                        p.close()
-                        continue
-                    except Marked as e:
-                        if reg_list[e.args[1]] in marked.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
-                        marked[e.args[0]] = marked.get(e.args[0], []) + [reg_list[e.args[1]]]
-                        runs += p.runs
-                        p.close()
-                        continue
-                    except MarkedResult as e:
-                        if reg_list[e.args[1]] in marked_result.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
-                        marked_result[e.args[0]] = marked_result.get(e.args[0], []) + [reg_list[e.args[1]]]
-                        runs += p.runs
-                        p.close()
-                        continue
-                    except MarkedFrame as e:
-                        if e.args[1] in marked_frame.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
-                        marked_frame[e.args[0]] = marked_frame.get(e.args[0], []) + [e.args[1]]
-                        runs += p.runs
-                        p.close()
-                        continue
-                    except MarkedFrameResult as e:
-                        if e.args[1] in marked_frame_result.get(e.args[0], []): raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
-                        marked_frame_result[e.args[0]] = marked_frame_result.get(e.args[0], []) + [e.args[1]]
-                        runs += p.runs
-                        p.close()
-                        continue
-                    except NoPlace:
-                        p.close()
-                        with open(out, "w") as f: f.write("\n".join(p.lines + p.last_proof) + "\n")
-                        raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
-                    if proof is None:
-                        if preseeded:
-                            # Fallback in case a loop saved and restored a register across the loop body.
-                            keep, preseeded = {}, False
-                            runs += p.runs
-                            p.close()
-                            continue
-                        # Preserve partial proof at the deepest failure so callers can run `locate()` on the exact point.
-                        fin_last = p.best_last or p.last
-                        fin_proof = p.best_last_proof if p.best_last is not None else p.last_proof
-                        tot_runs = runs + p.runs
-                        with open(out, "w") as f: f.write("\n".join(p.lines + fin_proof) + "\n")
-                        if p.fast_fail and not p.hard_refusal and p.fast_limit_reasons:
-                            why_s = ", ".join(sorted(p.fast_limit_reasons))
-                            raise SystemExit(
-                                f"prove: no proof of {symbol} found (fast-fail: stopped early at {why_s} after "
-                                f"{tot_runs} verifier queries; re-run with --effort deep to try harder on the same source code). "
-                                f"The verifier's last word:\n{fin_last}"
-                            )
-                        raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{fin_last}")
-                    if len(proof) < 200:
-                        k = len(proof) - 1
-                        while k >= 0:                              # a use of a definition opened (or `t next` skipped) to no purpose is taken out
-                            if (proof[k].startswith("t open") or proof[k] == "t next") and p.finished(p.ask(proof[:k] + proof[k + 1:])): del proof[k]
-                            k -= 1
-                    done = p.lines + proof
-                    numbers[symbol] = (runs + p.runs, len(proof))
-                    p.close()
-                    break
-            except SystemExit as stop:
-                if p is not None: p.close()
-                # the quick search found no proof: the long one is made where it may find one
-                if nth + 1 < len(efforts) and goes_on(str(stop)):
-                    early = "fast-fail:" in str(stop)
-                    continue
-                if early: raise SystemExit(after_both(str(stop))) from stop
+        try:
+            done, fn_runs, fn_len = _prove_one_function(
+                symbol, places_of[symbol], statement_out, out, done, later, efforts, spec, seqs, counted, reg_list,
+            )
+            numbers[symbol] = (fn_runs, fn_len)
+        except SystemExit as primary_stop:
+            if not collect_all or not later:
                 raise
-            break
+            from concurrent.futures import ThreadPoolExecutor
+            def _check_extra(item):
+                idx_k, sym_k = item
+                tmp_pf = f"{out}.extra.{idx_k}"
+                try:
+                    _prove_one_function(
+                        sym_k, places_of[sym_k], statement_out, tmp_pf, [], (), efforts, spec, seqs, counted, reg_list,
+                    )
+                    return None
+                except SystemExit as ex_stop:
+                    ex_msg = str(ex_stop)
+                    if "symbolic state grew past" in ex_msg:
+                        m_pc = re.search(r"(?m)^at \+(\d+)\b", ex_msg)
+                        ex_pc = int(m_pc.group(1)) if m_pc else None
+                        ex_reason = ex_msg
+                    else:
+                        ex_pc, _ex_fn, ex_loc = locate(statement_out, tmp_pf, only_fn=sym_k)
+                        ex_reason = ex_loc or ex_msg
+                    return {"can_sym": sym_k, "pc": ex_pc, "reason": ex_reason, "msg": ex_msg}
+                finally:
+                    try:
+                        if os.path.exists(tmp_pf): os.unlink(tmp_pf)
+                    except OSError:
+                        pass
+            with ThreadPoolExecutor(max_workers=min(8, len(later))) as ex_pool:
+                extras = [r for r in ex_pool.map(_check_extra, enumerate(later)) if r is not None]
+            if not extras:
+                raise
+            raise ProofFailure(str(primary_stop), also=extras) from primary_stop
     with open(out, "w") as f: f.write("\n".join(done) + "\n")
     # the prover's helper is not the verifier: what was found is a proof only if `odeverify` says so
     said = subprocess.run([EXE, table_for(statement_out), statement_out, out], capture_output=True, text=True).stdout

@@ -440,7 +440,11 @@ def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter 
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["--locate", "--only", _, tablePath, statementPath, proofPath]
   | ["--locate", tablePath, statementPath, proofPath] =>
+    let onlyOpt : Option String := match args with
+      | ["--locate", "--only", nm, _, _, _] => some nm
+      | _ => none
     let table ← match readTable (← IO.FS.readFile tablePath) with
       | .ok t => pure t
       | .error e => IO.println e; return 2
@@ -458,13 +462,20 @@ def main (args : List String) : IO UInt32 := do
         IO.println s!"refused: two functions are named {f.name}\nin {f.name}"; return 1
       let callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done
       let selfName := if f.contract.decreases.isSome then some f.name else none
-      let baseCtx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
-                             selfName := selfName, pieces := job.pieces, piece := f.piece }
-      let ctx : Ctx := { baseCtx with advice := { specMeta := specMetaFor baseCtx } }
-      match locateRefusal ctx f.proof with
-      | some why => IO.println s!"{why}\nin {f.name}"; return 1
-      | none =>
-        done := (f.name, f.contract) :: done
+      if onlyOpt.isNone || onlyOpt == some f.name then
+        let baseCtx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
+                               selfName := selfName, pieces := job.pieces, piece := f.piece }
+        let ctx : Ctx := { baseCtx with advice := { specMeta := specMetaFor baseCtx } }
+        match locateRefusal ctx f.proof with
+        | some why => IO.println s!"{why}\nin {f.name}"; return 1
+        | none =>
+          if onlyOpt.isSome then
+            IO.println "shown"
+            return 0
+      done := (f.name, f.contract) :: done
+    if let some nm := onlyOpt then
+      IO.println s!"refused: {nm} is no function of the statement\nin {nm}"
+      return 1
     IO.println "shown"
     return 0
   | ["--only", "--with-pc", tablePath, statementPath, headPath, name]

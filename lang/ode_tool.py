@@ -1145,6 +1145,118 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     return "\n".join(out), arith
 
 
+def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, max_chars=2200):
+    """Compact summary of other functions in the same `.ode` file that also fail proof when checked
+    modularly against callees' declared contracts. Groups identical hard refusals across helpers,
+    preserves the last (entry) function when it failed, and stays within `max_chars`."""
+    if not also_failures:
+        return ""
+    contracts_map = _contracts_map(spec_text) if spec_text else None
+    entries = []
+    for item in also_failures:
+        fn_sym = item.get("fn_sym") or "?"
+        pc = item.get("pc")
+        reason = item.get("reason") or ""
+        info = item.get("info")
+        contract = item.get("contract")
+        row = None
+        if info is not None and pc is not None:
+            row = next((r for r in info["line_map"] if r["pc"] == pc), None)
+            if row is None:
+                before = [r for r in info["line_map"] if r["pc"] <= pc]
+                row = before[-1] if before else None
+        loc = ""
+        src_line = ""
+        if row is not None:
+            rel = os.path.relpath(row["file"], ROOT) if row["file"].startswith(ROOT) else row["file"]
+            loc = f"{rel}:{row['line']}"
+            src_line = (row.get("hl_src") or row.get("typed") or "").strip()
+        elif pc is not None:
+            loc = f"pc +0x{pc:x}"
+        arith = parse_arithmetic_need(reason, target, info, contract)
+        if arith is not None:
+            if arith["kind"] == "compare":
+                g0 = arith["goals"][0] if arith["goals"] else ""
+                m = re.match(r"^(.*?) (>=|<=) (.*)$", g0)
+                a, b = (m.group(1), m.group(3)) if m else (g0, "0")
+                short_why = f"need compare: cannot decide whether {a} == {b}, <, or >"
+            else:
+                g0 = arith["goals"][0] if arith["goals"] else ""
+                short_why = f"need {arith['kind']}: cannot show {g0}" if g0 else f"need {arith['kind']}"
+            group_key = None
+        else:
+            sn = parse_spec_need(reason)
+            if sn is not None:
+                short_why = sn["header"] + (f" ({sn['goal']})" if sn["goal"] else "")
+                group_key = None
+            else:
+                first_ln = (reason.strip().splitlines() or ["refused"])[0].strip()
+                short_why = first_ln
+                group_key = first_ln if first_ln.startswith("refused:") else None
+        hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith, contracts=contracts_map) or ""
+        entries.append({
+            "fn_sym": fn_sym, "loc": loc, "src": src_line,
+            "why": short_why, "hint": hint, "group_key": group_key,
+        })
+
+    rendered = []
+    seen_groups = {}
+    for idx, e in enumerate(entries):
+        gk = e["group_key"]
+        is_last = (idx == len(entries) - 1)
+        if gk is not None and not is_last and gk in seen_groups:
+            seen_groups[gk]["dups"].append((e["fn_sym"], e["loc"]))
+            continue
+        blk = {"entry": e, "dups": [], "is_last": is_last}
+        rendered.append(blk)
+        if gk is not None and not is_last:
+            seen_groups[gk] = blk
+
+    def _fmt_block(blk, include_hint=True):
+        e = blk["entry"]
+        hdr = f"  - fn `{e['fn_sym']}`" + (f" ({e['loc']})" if e["loc"] else "")
+        if e["src"]:
+            hdr += f": `{e['src'][:90]}`"
+        lines = [hdr, f"    {e['why']}"]
+        if blk["dups"]:
+            dup_s = ", ".join(f"`{nm}` ({lc})" if lc else f"`{nm}`" for nm, lc in blk["dups"][:10])
+            if len(blk["dups"]) > 10:
+                dup_s += f", ... (+{len(blk['dups']) - 10} more)"
+            lines.append(f"    same refusal also in: {dup_s}")
+        if include_hint and e["hint"]:
+            lines.append(f"    {e['hint']}")
+        return "\n".join(lines)
+
+    header = "also, other functions in this file also fail proof (checked against callees' contracts):"
+    out_blocks = []
+    used = len(header) + 1
+    last_blk = rendered[-1] if len(rendered) > 1 else None
+    last_txt = _fmt_block(last_blk, include_hint=True) if last_blk else ""
+    reserve = (len(last_txt) + 1) if last_blk else 0
+    body_blks = rendered[:-1] if last_blk else rendered
+    skipped = []
+    for blk in body_blks:
+        txt = _fmt_block(blk, include_hint=True)
+        if used + len(txt) + 1 + reserve > max_chars:
+            txt_short = _fmt_block(blk, include_hint=False)
+            if used + len(txt_short) + 1 + reserve <= max_chars:
+                out_blocks.append(txt_short)
+                used += len(txt_short) + 1
+            else:
+                skipped.append(blk["entry"]["fn_sym"])
+        else:
+            out_blocks.append(txt)
+            used += len(txt) + 1
+    if skipped:
+        out_blocks.append("  - ... also failing: " + ", ".join(f"`{nm}`" for nm in skipped))
+    if last_blk is not None:
+        if used + len(last_txt) + 1 <= max_chars + 200:
+            out_blocks.append(last_txt)
+        else:
+            out_blocks.append(_fmt_block(last_blk, include_hint=False))
+    return header + "\n" + "\n".join(out_blocks)
+
+
 def default_args_from_spec(spec_text, symbol, target, align=0):
     """Derive clean non-overlapping buffer addresses and sample lengths from a function's contract."""
     import ode as kspec_ode
@@ -1783,6 +1895,11 @@ def main(argv=None):
             print(diag)
             if getattr(exc, "extra_note", ""):
                 print(exc.extra_note)
+            also_txt = format_also_proof_failures(
+                getattr(exc, "also_failures", ()), target=exc.target, spec_text=exc.spec_text,
+            )
+            if also_txt:
+                print(also_txt)
             return 1
         except Exception as exc:
             # variables without a register, and declarations that give every one of them one: what comes after them

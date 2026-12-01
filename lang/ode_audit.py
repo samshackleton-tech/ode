@@ -1150,7 +1150,7 @@ class PackProofError(SystemExit):
     original function name, bytecode offset, compile `line_map`, contract, and spec text."""
 
     def __init__(self, message, *, fn_sym=None, pc=None, reason="", info=None,
-                 contract=None, spec_text=None, target="x86_64", extra_note=""):
+                 contract=None, spec_text=None, target="x86_64", extra_note="", also_failures=()):
         super().__init__(message)
         self.fn_sym = fn_sym
         self.pc = pc
@@ -1160,6 +1160,7 @@ class PackProofError(SystemExit):
         self.spec_text = spec_text
         self.target = target
         self.extra_note = extra_note
+        self.also_failures = list(also_failures)
 
 
 def _count_cond_splits(info):
@@ -1288,9 +1289,26 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
             "insert a `join maintains ...` merge point, or move repeated checks into a small helper `fn` "
             "whose contract `returns` the specification's `def`."
         )
+    also_out = []
+    sp_all = None
+    if full_spec_text and getattr(exc, "also", None):
+        try:
+            sp_all = ode.Spec(full_spec_text)
+        except Exception:
+            sp_all = None
+    for item in getattr(exc, "also", ()) or ():
+        o_sym = inv_rename.get(item["can_sym"], item["can_sym"])
+        also_out.append({
+            "fn_sym": o_sym,
+            "pc": item["pc"],
+            "reason": item["reason"],
+            "info": compiled_by_sym.get(o_sym) if compiled_by_sym else None,
+            "contract": sp_all.contracts.get(o_sym) if sp_all else None,
+        })
     raise PackProofError(
         msg, fn_sym=orig_sym, pc=pc, reason=reason, info=info,
         contract=contract, spec_text=full_spec_text, target=target, extra_note=extra_note,
+        also_failures=also_out,
     ) from exc
 
 
@@ -1376,7 +1394,7 @@ def pack_bundle(
             stmt_path = os.path.join(tmp, "bundle.statement")
             raw_path = os.path.join(tmp, "bundle.raw.proof")
             try:
-                prove.prove(combined_spec, prove_items, stmt_path, raw_path)
+                prove.prove(combined_spec, prove_items, stmt_path, raw_path, collect_all=True)
             except SystemExit as exc:
                 inv_rename = {v: k for k, v in rename_map.items()}
                 _raise_pack_proof_error(exc, stmt_path, raw_path, inv_rename, compiled_by_sym, full_spec_text, target)
