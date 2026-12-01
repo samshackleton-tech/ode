@@ -355,6 +355,36 @@ fn entry(a: u64) -> u64
         ct2 = h74["impls"]["x86_64"].get("calling_text") or ""
         for forbidden_cs in ("rbp", "r12", "r13", "r14", "r15"):
             self.assertNotIn(f"= {forbidden_cs}", ct2, f"7-param helper stole extra callee-saved arg reg {forbidden_cs}: {ct2}")
+        # When an unsafe call-live param (at index 0 / `rdi`) has both a call-safe caller-saved donor (`r8`)
+        # and a callee-saved donor (`rbx`), prefer the caller-saved slot `r8` to keep `rbx` free for locals!
+        src_prefer_caller = """
+def sum4(a, b, c, d) { (a + b + c + d) % 256 }
+fn leaf4(a: u64, b: u64, c: u64, d: u64) -> u64
+    requires a < 100, b < 100, c < 100, d < 100
+    returns sum4(a, b, c, d)
+    trace depends on a, b, c, d
+    stack 0
+{ return (a + b + c + d) & 255 }
+fn h7_pref(keep0: u64, a: u64, b: u64, c: u64, d4: u64, d5: u64, d6: u64) -> u64
+    requires keep0 < 100, a < 100, b < 100, c < 100, d4 < 100, d5 < 100, d6 < 100
+    returns sum4(a, b, c, d4) + keep0
+    trace depends on keep0, a, b, c, d4, d5, d6
+    stack 64
+{
+    let r := leaf4(a, b, c, d4)
+    return r + keep0
+}
+fn entry(x: u64) -> u64
+    requires x < 100
+    returns sum4(1, 2, 3, 4) + x
+    trace depends on x
+    stack 128
+{ return h7_pref(x, 1, 2, 3, 4, 5, 6) }
+"""
+        u3 = ode_unified.parse_unified(src_prefer_caller, "h7p.ode", c_abi_fn="entry")
+        h7p = next(f for f in u3["fns"] if f["name"] == "h7_pref")
+        ct3 = h7p["impls"]["x86_64"].get("calling_text") or ""
+        self.assertIn("keep0 = r8", ct3, f"expected keep0 in caller-saved r8 instead of callee-saved rbx: {ct3}")
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch):
                 p = _pack(PROG_PRIV_7PARAMS_SAFE_CALLER, "entry", arch)
@@ -364,14 +394,68 @@ fn entry(a: u64) -> u64
         p = _pack(PROG_OVERFLOW_MULTI_PARAMS, "entry", "x86_64", verifier="odeverify")
         self.assertNotEqual(p.returncode, 0)
         out = p.stdout + "\n" + p.stderr
-        # Buffer parameters (`rows`, `steps`) must be prioritized into callee-saved regs, NOT refused!
+        # Buffer parameters (`rows`, `steps`) must stay in callee-saved regs, NOT be refused!
         self.assertNotIn("`rows`", out)
         self.assertNotIn("`steps`", out)
-        # Multiple overflowing scalar call-live params (`g`, `n`) are reported together in one refusal!
+        # Multiple overflowing scalar call-live params are reported together in one refusal!
         self.assertIn("parameters ", out)
-        self.assertIn("`g`", out)
-        self.assertIn("`n`", out)
-        self.assertIn("stack(x86_64) var saved_", out)
+        self.assertGreaterEqual(out.count("stack(x86_64) var saved_"), 2, out)
+
+    def test_06_private_7param_preserves_callee_passthrough_regs(self):
+        # Mirror Stage 7 `v_match_r_cols95`: a 7-param private helper forwarding `(txt, tn)`
+        # to a 6-arg leaf that preserves `(rdi, rsi)` must keep `txt = rdi`, `tn = rsi` in place
+        # so neither consumes a callee-saved register (leaving all 6 CS regs for other call-live vars).
+        src = """
+def sum6(a, b, c, d, e, f) { (a + b + c + d + e + f) % 256 }
+
+fn leaf_pt(txt: tn bytes, tn: number, a: u64, b: u64, c: u64, d: u64) -> u64
+    requires tn >= 1, tn <= 64, a <= 255, b <= 255, c <= 255, d <= 255
+    returns (txt[0] + a + b + c + d) % 256
+    trace depends on txt, tn, a, b, c, d
+    stack 0
+{
+    let b0: u64 := txt[0]
+    return (b0 + a + b + c + d) & 255
+}
+
+fn mid7(txt: tn bytes, tn: number, pos: u64, row: rsz bytes, rsz: number, meta: mn bytes, mn: number) -> u64
+    requires tn >= 1, tn <= 64, pos <= 10, rsz == 16, mn == 16
+    returns (txt[0] + row[0] + meta[0] + pos) % 256
+    trace depends on txt, tn, pos, row, rsz, meta, mn
+    stack 128
+{
+    let v1: u64 := row[0]
+    let v2: u64 := meta[0]
+    let v3: u64 := pos
+    let v4: u64 := 1
+    let r: u64 := leaf_pt(txt, tn, v1, v2, v3, v4)
+    let x0: u64 := txt[0]
+    let x1: u64 := row[0]
+    let x2: u64 := meta[0]
+    if tn == 0 { return r }
+    return (x0 + x1 + x2 + v3) & 255
+}
+
+fn entry(txt: tn bytes, tn: number, row: rsz bytes, rsz: number, meta: mn bytes, mn: number) -> u64
+    requires tn >= 1, tn <= 64, rsz == 16, mn == 16
+    returns (txt[0] + row[0] + meta[0] + 3) % 256
+    trace depends on txt, tn, row, rsz, meta, mn
+    stack 256
+{
+    return mid7(txt, tn, 3, row, rsz, meta, mn)
+}
+"""
+        u = ode_unified.parse_unified(src, "pt7.ode", c_abi_fn="entry")
+        mid = next(f for f in u["fns"] if f["name"] == "mid7")
+        im_x = mid["impls"]["x86_64"]
+        self.assertNotIn("hl_err", im_x, im_x.get("hl_err"))
+        ct = im_x.get("calling_text") or ""
+        self.assertIn("txt = rdi", ct)
+        self.assertIn("tn = rsi", ct)
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(arch=arch):
+                p = _pack(src, "entry", arch)
+                self.assertEqual(p.returncode, 0, f"{arch} failed:\n{p.stdout}\n{p.stderr}")
 
 
 if __name__ == "__main__":

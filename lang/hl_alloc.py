@@ -13,7 +13,7 @@ from hl_ast import (
 )
 
 
-def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=None):
+def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=None, written_vars=None):
     """Collect declared locals, inferred types, explicit stack vars, buffers, and exact per-variable crossed non-tail calls."""
     locals_order = []   # [(name, ty, mutable, line)]
     local_types = {}
@@ -108,6 +108,30 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
     # Exact backward liveness across non-tail calls (fixed point):
     # tracks the exact set of Call nodes each variable is live across!
     if has_non_tail_call[0]:
+        param_set = set(param_names)
+        wvars = set(written_vars) if written_vars is not None else set()
+        # Local scalar/vector variables and mutated parameters are emitted by their machine register
+        # in `place` clauses, so proof-clause mentions keep them live across calls.
+        # Read-only contract parameters are bound to entry symbols by Core.lean and stay out of this set.
+        reg_tracked = {nm for nm, ty in local_types.items() if ty != "buf"} | (param_set & wvars)
+
+        def spec_vars(s):
+            if not s:
+                return set()
+            return {
+                tok for tok in re.findall(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", s)
+                if tok in reg_tracked
+            }
+
+        def loop_clause_vars(st):
+            cv = set()
+            for m in st.maintains:
+                cv |= spec_vars(m)
+            for _, _, is_, rs_ in st.writes:
+                cv |= spec_vars(is_) | spec_vars(rs_)
+            cv |= spec_vars(st.decreases)
+            return cv
+
         def backward(body, live_out, brk_live=frozenset(), cont_live=frozenset()):
             live = set(live_out)
             for st in reversed(body):
@@ -125,8 +149,18 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
                     live = set(brk_live)
                 elif isinstance(st, ContinueStmt):
                     live = set(cont_live)
-                elif isinstance(st, (BufStmt, JoinStmt, CheckStmt)):
+                elif isinstance(st, BufStmt):
                     pass
+                elif isinstance(st, JoinStmt):
+                    for f in st.facts:
+                        live |= spec_vars(f)
+                    for _, _, is_, rs_ in getattr(st, "_carried_writes", ()):
+                        live |= spec_vars(is_) | spec_vars(rs_)
+                    for f in getattr(st, "_carried_facts", ()):
+                        live |= spec_vars(f)
+                elif isinstance(st, CheckStmt):
+                    for f in st.facts:
+                        live |= spec_vars(f)
                 elif isinstance(st, LetStmt):
                     after = live - {st.name}
                     if st.expr is not None:
@@ -163,24 +197,26 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
                         record_crossed(lt | le | _used_vars_expr(st.cond), cs)
                     live = lt | le | _used_vars_expr(st.cond)
                 elif isinstance(st, WhileStmt):
-                    cur_in = set(live) | _used_vars_expr(st.cond)
+                    cv = loop_clause_vars(st)
+                    cur_in = set(live) | cv | _used_vars_expr(st.cond)
                     while True:
                         prev_in = set(cur_in)
                         b_in = backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
                         cs = _collect_real_calls_expr(st.cond, fn_names)
                         if cs:
                             record_crossed(b_in | cur_in | _used_vars_expr(st.cond), cs)
-                        cur_in = cur_in | b_in | _used_vars_expr(st.cond)
+                        cur_in = cur_in | b_in | cv | _used_vars_expr(st.cond)
                         if cur_in == prev_in:
                             break
                     backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
                     live = cur_in
                 elif isinstance(st, ForStmt):
-                    cur_in = set(live) | _used_vars_expr(st.hi) | {st.var}
+                    cv = loop_clause_vars(st)
+                    cur_in = set(live) | cv | _used_vars_expr(st.hi) | {st.var}
                     while True:
                         prev_in = set(cur_in)
                         b_in = backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
-                        cur_in = cur_in | b_in | _used_vars_expr(st.hi) | {st.var}
+                        cur_in = cur_in | b_in | cv | _used_vars_expr(st.hi) | {st.var}
                         if cur_in == prev_in:
                             break
                     backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
@@ -244,6 +280,8 @@ def compute_interference(self):
                     live |= spec_vars(f)
                 for _, _, is_, rs_ in getattr(st, "_carried_writes", ()):
                     live |= spec_vars(is_) | spec_vars(rs_)
+                for f in getattr(st, "_carried_facts", ()):
+                    live |= spec_vars(f)
             elif isinstance(st, CheckStmt):
                 for f in st.facts:
                     live |= spec_vars(f)
@@ -379,8 +417,8 @@ def allocate_vars(self):
 
     # For private helpers taking more parameters than C-ABI registers (>6 on x86_64, >8 on arm64)
     # that also make calls, place call-live parameters (buffer & proof-clause params first) into
-    # registers preserved across those calls (`safe_caller_arg` first so callee-saved regs remain
-    # available for locals, then `safe_cs`) instead of wasting callee-saved regs on dead-before-call params!
+    # call-safe registers within `priv_regs[:len(self.params)]` without disturbing parameters
+    # that are already pass-through safe in their default registers!
     if self.allow_private_args and len(self.params) > len(c_abi_regs):
         call_live_idxs = [
             i for i, (pn, _) in enumerate(self.params)
@@ -391,16 +429,21 @@ def allocate_vars(self):
             # callee-saved arg registers beyond `len(self.params) - len(c_abi_regs)` (which callers must marshal).
             allowed_regs = list(priv_regs[:len(self.params)])
             all_cs = set(ARM_CALLEE_SAVED if self.arch == "arm64" else X86_CALLEE_SAVED)
-            cs_list = [r for r in allowed_regs if r in all_cs]
-            clob_by_callees = set()
-            for pn in (self.params[i][0] for i in call_live_idxs):
+            chosen = list(allowed_regs)
+
+            def _reg_safe_for_param(idx, reg):
+                pn = self.params[idx][0]
                 for c in self.var_crossed_calls.get(pn, ()):
-                    if c.name != self.fn_name:
-                        clob_by_callees |= self.callee_clobbers.get(c.name, default_clob)
+                    if c.name != self.fn_name and reg in self.callee_clobbers.get(c.name, default_clob):
+                        return False
                     c_regs = self.callee_arg_regs.get(c.name, c_abi_regs)
-                    clob_by_callees.update(c_regs[:len(c.args)])
-            safe_caller_arg = [r for r in c_abi_regs if r in allowed_regs and r not in clob_by_callees]
-            safe_cs = [r for r in cs_list if r not in clob_by_callees]
+                    for k in range(min(len(c.args), len(c_regs))):
+                        if c_regs[k] == reg:
+                            ae = c.args[k]
+                            if not (isinstance(ae, Var) and ae.name == pn):
+                                return False
+                return True
+
             p_proof = set(getattr(self, "proof_clause_vars", ()))
 
             def _prio(i):
@@ -408,17 +451,17 @@ def allocate_vars(self):
                 is_buf = (pty == "bytes" or (isinstance(pty, str) and pty.endswith("bytes")))
                 return (0 if is_buf else (1 if pn in p_proof else 2), i)
 
-            ordered_live = sorted(call_live_idxs, key=_prio)
-            chosen = [None] * len(self.params)
-            live_pool = safe_caller_arg + safe_cs
-            for i in ordered_live:
-                if live_pool:
-                    chosen[i] = live_pool.pop(0)
-            used_ch = {r for r in chosen if r is not None}
-            rem_regs = [r for r in allowed_regs if r not in used_ch]
-            for i in range(len(self.params)):
-                if chosen[i] is None:
-                    chosen[i] = rem_regs.pop(0)
+            unsafe_live = [i for i in sorted(call_live_idxs, key=_prio) if not _reg_safe_for_param(i, chosen[i])]
+            live_set = set(call_live_idxs)
+            donor_idxs = [j for j in range(len(self.params)) if j not in live_set]
+            for i in unsafe_live:
+                cand = [j for j in donor_idxs if _reg_safe_for_param(i, chosen[j])]
+                # Prefer call-safe caller-saved slots first (preserving callee-saved regs for locals).
+                cand.sort(key=lambda j: (1 if chosen[j] in all_cs else 0, j))
+                if cand:
+                    j = cand[0]
+                    chosen[i], chosen[j] = chosen[j], chosen[i]
+                    donor_idxs.remove(j)
             self.fn_arg_regs = chosen
             arg_regs = chosen
             if self.fn_name in self.callee_arg_regs:

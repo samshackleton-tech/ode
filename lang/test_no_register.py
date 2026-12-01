@@ -624,19 +624,19 @@ class NoRegister(unittest.TestCase):
         self.assertIn("cannot index `stack var` `saved` directly as a pointer", said(copied, X86, "h"))
         # the same where it is a parameter that has no register
         report = said(A_PARAMETER, X86, "top")
-        self.assertIn("parameters `p7` (in `r8`), `p8` (in `r9`) are live across call(s) (leaf) in fn `big` on x86_64, "
+        self.assertIn("parameters `p5` (in `r8`), `p6` (in `r9`) are live across call(s) (leaf) in fn `big` on x86_64, "
                       "which clobber those registers, and no free call-preserved registers remain", report)
-        self.assertRegex(report, r"(?m)^    a = \w+ \[buffer parameter\]$")
-        self.assertRegex(report, r"(?m)^    n = \w+ \[cold param: copy to stack var to free reg\]$")
+        self.assertRegex(report, r"(?m)^    a = \w+(?: \(from \w+\))? \[buffer parameter\]$")
+        self.assertRegex(report, r"(?m)^    n = \w+(?: \(from \w+\))? \[cold param: copy to stack var to free reg\]$")
         self.assertNotIn("saved_a", report)
         self.assertIn("    - copy a cold parameter (not in proof clauses) into an explicit stack slot before the call: "
-                      "`stack(x86_64) var saved_p7: u64 := p7`\n"
+                      "`stack(x86_64) var saved_p5: u64 := p5`\n"
                       "    - copy a cold parameter (not in proof clauses) into an explicit stack slot before the call: "
-                      "`stack(x86_64) var saved_p8: u64 := p8`\n"
+                      "`stack(x86_64) var saved_p6: u64 := p6`\n"
                       "    - or pass fewer parameters across the call", report)
         # eight runs of bytes: no copy to the stack is spoken of
         report = said(EIGHT_RUNS, X86, "top")
-        self.assertIn("parameters `b7` (in `r8`), `b8` (in `r9`) are live across call(s) (leaf) in fn `big` on x86_64", report)
+        self.assertIn("parameters `b5` (in `r8`), `b6` (in `r9`) are live across call(s) (leaf) in fn `big` on x86_64", report)
         self.assertEqual(len(re.findall(r"(?m)^    b\d = \w+(?: \(from \w+\))? \[buffer parameter\]$", report)), 6, report)
         self.assertTrue(report.endswith("  how to fix:\n    - pass fewer parameters across the call / split into a smaller helper `fn`"), report)
         self.assertNotIn("stack", report.split("how to fix:")[1])

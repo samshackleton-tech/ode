@@ -69,9 +69,12 @@ class HLLower:
         self.proof_clause_vars, self.loop_mutated_pre_vars = self._collect_storage_constraints()
         self._live_temps = {}  # reg -> description of held temporary value
         self._vec_scratch_held = set()  # live vector scratch registers (never silently clobbered)
+        self.fn_written_vars = _written_vars(self.stmts)
+        self.fn_mutated_vars = _mutated_vars(self.stmts)
         (self.locals_order, self.local_types, self.stack_vars, self.bufs,
          self.has_calls, self.live_across_call, self.var_crossed_calls) = _analyze_calls_and_vars(
-            self.stmts, self.param_names, self.fn_names, self_name=fn_name, arch=self.arch
+            self.stmts, self.param_names, self.fn_names, self_name=fn_name, arch=self.arch,
+            written_vars=self.fn_written_vars,
         )
         # Param types (`u8` vs `u64` / `bytes`) and read-only variable-length `bytes` params
         # (fixed-size `N bytes` buffers are word-modeled in `Core.lean` and cannot be indexed as `buf[i]` in `place`).
@@ -100,8 +103,6 @@ class HLLower:
         self.frame_bytes = 0     # local buffer + spill bytes (excluding saved regs)
         self.total_stack = 0     # exact stack budget for contract
         self.var_map = []        # [(name, role, loc_str, note)] for `ode advise --asm`
-        self.fn_written_vars = _written_vars(self.stmts)
-        self.fn_mutated_vars = _mutated_vars(self.stmts)
 
         try:
             allocate_vars(self)
@@ -117,6 +118,11 @@ class HLLower:
                         del st_obj.writes[-n_added:]
                 self._auto_carried_writes = []
                 self.proof_clause_vars, self.loop_mutated_pre_vars = self._collect_storage_constraints()
+                (self.locals_order, self.local_types, self.stack_vars, self.bufs,
+                 self.has_calls, self.live_across_call, self.var_crossed_calls) = _analyze_calls_and_vars(
+                    self.stmts, self.param_names, self.fn_names, self_name=fn_name, arch=self.arch,
+                    written_vars=self.fn_written_vars,
+                )
                 self.var_loc, self.var_ty, self.copied_params, self.callee_saved, self.var_map = {}, {}, [], [], []
                 self.uses_zmm, self.frame_bytes, self.total_stack = False, 0, 0
                 allocate_vars(self)
