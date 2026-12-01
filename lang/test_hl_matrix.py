@@ -1527,7 +1527,7 @@ def seq_spec(buf, p, end) {
 
 fn hlen_helper(buf: n bytes, n: number, p: number, end: number)
     requires p <= end, end <= n, n <= 65536
-    returns hlen_spec(buf, p, end)
+    returns hlen_spec(buf, p, end) below 18446744073709551615
     trace depends on buf, n, p, end
     stack 0
 {

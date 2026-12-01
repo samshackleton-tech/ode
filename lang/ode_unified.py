@@ -251,6 +251,287 @@ def _attach_returns_below(clauses_text, bound):
     return "\n".join(lines)
 
 
+def _is_contiguous_mask(m):
+    """True iff `m` matches `Core.lean`'s `maskSpan` (`0` or `(2^w - 1) * 2^k` with `k + w <= 64`)."""
+    if m < 0 or m >= (1 << 64):
+        return False
+    if m == 0:
+        return True
+    q = m // (m & -m)
+    return (q & (q + 1)) == 0
+
+
+def _extract_cond_bounds(cond, mutated):
+    """Extract conservative `(t_ub, t_lb, f_ub, f_lb)` dicts from simple `x op K` / `&&` guards."""
+    from hl_ast import BoolOp, Cmp, Num, Var
+    t_ub, t_lb, f_ub, f_lb = {}, {}, {}, {}
+
+    def add_ub(d, nm, v):
+        if v >= 0:
+            d[nm] = min(d[nm], v) if nm in d else v
+
+    def add_lb(d, nm, v):
+        if v >= 0:
+            d[nm] = max(d[nm], v) if nm in d else v
+
+    def walk_true(c):
+        if isinstance(c, BoolOp) and c.op == "&&":
+            walk_true(c.left)
+            walk_true(c.right)
+        elif isinstance(c, Cmp) and isinstance(c.left, Var) and isinstance(c.right, Num):
+            nm, val = c.left.name, c.right.val
+            if nm in mutated:
+                return
+            if c.op == "<=":
+                add_ub(t_ub, nm, val)
+            elif c.op == "<" and val > 0:
+                add_ub(t_ub, nm, val - 1)
+            elif c.op == "==":
+                add_ub(t_ub, nm, val)
+                add_lb(t_lb, nm, val)
+            elif c.op == ">=":
+                add_lb(t_lb, nm, val)
+            elif c.op == ">":
+                add_lb(t_lb, nm, val + 1)
+
+    walk_true(cond)
+    if isinstance(cond, Cmp) and isinstance(cond.left, Var) and isinstance(cond.right, Num):
+        nm, val = cond.left.name, cond.right.val
+        if nm not in mutated:
+            if cond.op == "<=":
+                add_lb(f_lb, nm, val + 1)
+            elif cond.op == "<":
+                add_lb(f_lb, nm, val)
+            elif cond.op == ">":
+                add_ub(f_ub, nm, val)
+            elif cond.op == ">=" and val > 0:
+                add_ub(f_ub, nm, val - 1)
+    return t_ub, t_lb, f_ub, f_lb
+
+
+def _merge_ub(base, extra):
+    if not extra:
+        return base
+    out = dict(base) if base else {}
+    for k, v in extra.items():
+        out[k] = min(out[k], v) if k in out else v
+    return out
+
+
+def _merge_lb(base, extra):
+    if not extra:
+        return base
+    out = dict(base) if base else {}
+    for k, v in extra.items():
+        out[k] = max(out[k], v) if k in out else v
+    return out
+
+
+def _infer_expr_ub(e, var_ub, callee_below, param_ub, path_ub=None, path_lb=None, mutated=frozenset()):
+    """Conservative static upper bound (inclusive) on an HL scalar expression `e`, aligned with `Core.lean`."""
+    from hl_ast import BinOp, Call, IndexLoad, Num, Select, Var
+    U64_MAX = (1 << 64) - 1
+    if isinstance(e, Num):
+        return e.val if 0 <= e.val <= U64_MAX else None
+    if isinstance(e, Var):
+        u = var_ub.get(e.name)
+        if u is None:
+            u = param_ub.get(e.name)
+        if path_ub and e.name in path_ub:
+            pu = path_ub[e.name]
+            u = pu if u is None else min(u, pu)
+        return u
+    if isinstance(e, IndexLoad):
+        if e.width == "u8":
+            return 255
+        if e.width == "u16":
+            return 65535
+        if e.width == "u32":
+            return 0xFFFFFFFF
+        return None
+    if isinstance(e, BinOp):
+        if e.op == "&":
+            if isinstance(e.right, Num) and _is_contiguous_mask(e.right.val):
+                return e.right.val
+            if isinstance(e.left, Num) and _is_contiguous_mask(e.left.val):
+                return e.left.val
+            return None
+        if e.op == "%" and isinstance(e.right, Num) and e.right.val > 0:
+            return e.right.val - 1
+        if e.op == ">>" and isinstance(e.right, Num) and 0 <= e.right.val < 64:
+            lu = _infer_expr_ub(e.left, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+            base = lu if lu is not None else U64_MAX
+            return base >> e.right.val
+        if e.op == "/" and isinstance(e.right, Num) and e.right.val > 0:
+            lu = _infer_expr_ub(e.left, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+            base = lu if lu is not None else U64_MAX
+            return base // e.right.val
+        if e.op == "+":
+            lu = _infer_expr_ub(e.left, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+            ru = _infer_expr_ub(e.right, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+            if lu is not None and ru is not None and lu + ru <= U64_MAX:
+                return lu + ru
+            return None
+        if e.op == "-":
+            return _infer_expr_ub(e.left, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+        if e.op == "-%" and isinstance(e.left, Var) and isinstance(e.right, Num):
+            lb = path_lb.get(e.left.name, 0) if path_lb else 0
+            lu = _infer_expr_ub(e.left, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+            if lu is not None and lb >= e.right.val and lu >= e.right.val:
+                return lu - e.right.val
+            return None
+        if e.op == "*":
+            lu = _infer_expr_ub(e.left, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+            ru = _infer_expr_ub(e.right, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+            if lu is not None and ru is not None and lu * ru <= U64_MAX:
+                return lu * ru
+            return None
+        if e.op == "<<" and isinstance(e.right, Num) and 0 <= e.right.val < 64:
+            lu = _infer_expr_ub(e.left, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+            if lu is not None and (lu << e.right.val) <= U64_MAX:
+                return lu << e.right.val
+            return None
+        if e.op == "|":
+            lu = _infer_expr_ub(e.left, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+            ru = _infer_expr_ub(e.right, var_ub, callee_below, param_ub, path_ub, path_lb, mutated)
+            if lu is not None and ru is not None:
+                mx = max(lu, ru)
+                for lim in (255, 65535, 0xFFFFFFFF):
+                    if mx <= lim:
+                        return lim
+            return None
+        return None
+    if isinstance(e, Select):
+        t_u, t_l, f_u, f_l = _extract_cond_bounds(e.cond, mutated)
+        tu = _infer_expr_ub(e.then_e, var_ub, callee_below, param_ub, _merge_ub(path_ub, t_u), _merge_lb(path_lb, t_l), mutated)
+        fu = _infer_expr_ub(e.else_e, var_ub, callee_below, param_ub, _merge_ub(path_ub, f_u), _merge_lb(path_lb, f_l), mutated)
+        if tu is not None and fu is not None:
+            return max(tu, fu)
+        return None
+    if isinstance(e, Call):
+        b = callee_below.get(e.name)
+        return (b - 1) if (b is not None and b > 0) else None
+    return None
+
+
+def _infer_fn_ret_below(hl_lines, first_line, raw_params, clauses_text, callee_below):
+    """Return a conservative exclusive upper bound `B < 2^64` proved at every `return` of a non-recursive HL body, or None."""
+    from hl_ast import AssignStmt, BlockStmt, ForStmt, HLParser, IfStmt, JoinStmt, LetStmt, ReturnStmt, WhileStmt, parse_param_list
+    try:
+        stmts = HLParser(hl_lines, first_line, "<infer>").parse_block_stmts()
+    except Exception:
+        return None
+    params = parse_param_list(raw_params)
+    param_ub = {}
+    for nm, pty in params:
+        if pty == "u8":
+            param_ub[nm] = 255
+        elif pty == "u32":
+            param_ub[nm] = 0xFFFFFFFF
+    for m in re.finditer(r"(?m)^\s*requires\s+([A-Za-z_]\w*)\s*(<=|<)\s*(\d+)\s*$", _expand_comma_requires(clauses_text)):
+        nm, op, v = m.group(1), m.group(2), int(m.group(3))
+        ub = v if op == "<=" else v - 1
+        if ub >= 0:
+            param_ub[nm] = min(param_ub[nm], ub) if nm in param_ub else ub
+
+    mutated = set()
+    loop_mutated = set()
+    mut_assigns = {}
+
+    def find_mut(ss, in_loop=False):
+        for st in ss:
+            if isinstance(st, LetStmt) and st.mutable:
+                mutated.add(st.name)
+                mut_assigns.setdefault(st.name, []).append(st.expr)
+            elif isinstance(st, AssignStmt):
+                mutated.add(st.target)
+                if in_loop:
+                    loop_mutated.add(st.target)
+                mut_assigns.setdefault(st.target, []).append(st.expr if st.op == ":=" else None)
+            elif isinstance(st, IfStmt):
+                find_mut(st.then_body, in_loop)
+                find_mut(st.else_body, in_loop)
+            elif isinstance(st, BlockStmt):
+                find_mut(st.body, in_loop)
+            elif isinstance(st, (WhileStmt, ForStmt)):
+                if isinstance(st, ForStmt):
+                    mutated.add(st.var)
+                    loop_mutated.add(st.var)
+                    mut_assigns.setdefault(st.var, []).append(None)
+                find_mut(st.body, True)
+
+    find_mut(stmts, False)
+
+    # Non-loop mutated vars whose initializer & every `:=` RHS is statically bounded without relying on mutated vars
+    mut_ub = {}
+    for nm, exprs in mut_assigns.items():
+        if nm in loop_mutated or not exprs or any(ex is None for ex in exprs):
+            continue
+        ubs = [_infer_expr_ub(ex, {}, callee_below, param_ub, None, None, mutated) for ex in exprs]
+        if all(u is not None for u in ubs):
+            mut_ub[nm] = max(ubs)
+
+    ret_ubs = []
+    failed = [False]
+
+    def walk(ss, vub, pub, plb):
+        cur_v = dict(vub)
+        cur_pub, cur_plb = dict(pub), dict(plb)
+        for st in ss:
+            if failed[0]:
+                return
+            if isinstance(st, LetStmt):
+                if st.name in mutated:
+                    if st.name in mut_ub:
+                        u = mut_ub[st.name]
+                        if st.ty == "u8":
+                            u = min(u, 255)
+                        cur_v[st.name] = u
+                    else:
+                        cur_v.pop(st.name, None)
+                        if st.ty == "u8":
+                            cur_v[st.name] = 255
+                elif st.expr is not None:
+                    u = _infer_expr_ub(st.expr, cur_v, callee_below, param_ub, cur_pub, cur_plb, mutated)
+                    if st.ty == "u8":
+                        u = 255 if u is None else min(u, 255)
+                    if u is not None:
+                        cur_v[st.name] = u
+                elif st.ty == "u8":
+                    cur_v[st.name] = 255
+            elif isinstance(st, ReturnStmt):
+                if st.expr is None:
+                    failed[0] = True
+                    return
+                u = _infer_expr_ub(st.expr, cur_v, callee_below, param_ub, cur_pub, cur_plb, mutated)
+                if u is None:
+                    failed[0] = True
+                    return
+                ret_ubs.append(u)
+            elif isinstance(st, JoinStmt):
+                # `join` discards unstated path and local-variable facts
+                cur_v.clear()
+                cur_pub.clear()
+                cur_plb.clear()
+            elif isinstance(st, IfStmt):
+                t_u, t_l, f_u, f_l = _extract_cond_bounds(st.cond, mutated)
+                walk(st.then_body, cur_v, _merge_ub(cur_pub, t_u), _merge_lb(cur_plb, t_l))
+                walk(st.else_body, cur_v, _merge_ub(cur_pub, f_u), _merge_lb(cur_plb, f_l))
+                if st.then_body and isinstance(st.then_body[-1], ReturnStmt) and not st.else_body:
+                    cur_pub = _merge_ub(cur_pub, f_u)
+                    cur_plb = _merge_lb(cur_plb, f_l)
+            elif isinstance(st, BlockStmt):
+                walk(st.body, cur_v, cur_pub, cur_plb)
+            elif isinstance(st, (WhileStmt, ForStmt)):
+                walk(st.body, cur_v, cur_pub, cur_plb)
+
+    walk(stmts, {}, {}, {})
+    if failed[0] or not ret_ubs:
+        return None
+    mx = max(ret_ubs)
+    return (mx + 1) if (mx + 1 < (1 << 64)) else None
+
+
 def _expand_comma_requires(clauses_text):
     """Allow comma-separated `requires a <= b, b <= c` (splitting only at top-level commas, never inside `(...)`),
     and join continuation lines following a trailing comma on `requires`."""
@@ -442,6 +723,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
     callee_stack = {a: {} for a in TARGETS}
     callee_sym_stack = {a: {} for a in TARGETS}
     callee_needs = {a: {} for a in TARGETS}
+    callee_ret_below = {}
     # the functions that are not lowered, nor lowered with declarations moved to the stack: what calls one of
     # them is lowered as if it changed every register
     not_lowered = {a: set() for a in TARGETS}
@@ -716,6 +998,27 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                 account(im, res)
                 if "hl_meta" not in im:
                     not_lowered[arch].update((fn_rec["name"], fn_rec["symbol"]))
+                elif (
+                    fn_rec["name"] != c_abi_fn
+                    and fn_rec["name"] in called_by_other
+                    and res.get("self_call_line") is None
+                    and re.search(r"(?m)^\s*returns\b", fn_rec["clauses_text"])
+                    and not fn_rec.get("_ret_below_inferred")
+                ):
+                    m_ex = re.search(r"\bbelow\s+(\d+)\b", fn_rec["clauses_text"])
+                    cur_b = int(m_ex.group(1)) if m_ex else None
+                    if cur_b is not None:
+                        callee_ret_below[fn_rec["name"]] = cur_b
+                        callee_ret_below[fn_rec["symbol"]] = cur_b
+                    else:
+                        inf_b = _infer_fn_ret_below(
+                            im["hl_lines"], im["first_line"], raw_params, fn_rec["clauses_text"], callee_ret_below
+                        )
+                        if inf_b is not None:
+                            callee_ret_below[fn_rec["name"]] = inf_b
+                            callee_ret_below[fn_rec["symbol"]] = inf_b
+                            fn_rec["clauses_text"] = _attach_returns_below(fn_rec["clauses_text"], inf_b)
+                    fn_rec["_ret_below_inferred"] = True
                 continue
             # `res` is the function with the declarations `moved` on the stack. The functions that call it are
             # lowered against what it will be, so the same is worked out, on a copy of its record; the record

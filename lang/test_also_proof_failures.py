@@ -58,7 +58,7 @@ fn top(x: number) -> u64
     trace depends on x
 {
     let a := h1(x)
-    return a + 1
+    return a + 2
 }
 """
         only_top_bad = both_bad.replace("return x + 2", "return x + 1")
@@ -302,7 +302,7 @@ fn top(x: number) -> u64
     trace depends on x
 {
     let a := h1(x)
-    return a + 1
+    return a + 2
 }
 """
         import ode_audit, ode_canon, ode_unified, ode as kspec_ode
