@@ -20,7 +20,7 @@ fn ct_base64_decode(out: 192 bytes, src: n bytes, n: number)
     ensures out = spec.b64_decode(src)
     returns spec.b64_valid(src)
     trace depends on n
-    stack 64
+    stack 128
 {
     var ok: u64 := 1
     for g in 0..64

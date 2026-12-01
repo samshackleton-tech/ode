@@ -492,6 +492,44 @@ class TestRunSuite(unittest.TestCase):
         self.assertIn("fn ebpf_run()", got)
         self.assertNotIn("<|start|>", got)
 
+    def test_14_ergo_payload_and_v24_held_out_task(self):
+        """Amazon Ergo omits unsupported `temperature`; v24 preset + held-out `dns_qname_valid` + `ct_base64_decode` stack 128 match references."""
+        msgs = [{"role": "user", "content": "hi"}]
+        p_ergo = run_suite._build_openrouter_payload("amazon/ergo-1.0", msgs, temperature=0.2, max_tokens=32768, effort="medium")
+        self.assertNotIn("temperature", p_ergo)
+        self.assertEqual(p_ergo["reasoning"], {"effort": "medium"})
+        p_haiku = run_suite._build_openrouter_payload("anthropic/claude-haiku-5.5", msgs, temperature=0.2, max_tokens=32768, effort="medium")
+        self.assertEqual(p_haiku["temperature"], 0.2)
+
+        with (run_suite.ROOT / "paper/EXPERIMENTS/suites/hl-default-v24.json").open("r", encoding="utf-8") as f:
+            v24 = json.load(f)
+        self.assertEqual(len(v24["models"]), 4)
+        self.assertIn("amazon/ergo-1.0", v24["models"])
+        self.assertEqual(len(v24["tasks"]), 9)
+        self.assertIn("dns_qname_valid", v24["tasks"])
+        self.assertEqual(len(v24["targets"]), 2)
+
+        import ode_audit
+        for tid in ("dns_qname_valid", "ct_base64_decode"):
+            with (run_suite.ROOT / f"paper/EXPERIMENTS/tasks/{tid}.json").open("r", encoding="utf-8") as f:
+                t = json.load(f)
+            if tid == "ct_base64_decode":
+                self.assertIn("stack 128", t["contract_header"])
+            with tempfile.TemporaryDirectory() as td:
+                for arch in ("x86_64", "arm64"):
+                    res = ode_audit.pack_verified(
+                        str(run_suite.ROOT / t["reference_solution"]),
+                        out_obj=os.path.join(td, f"{tid}_{arch}.o"),
+                        out_proof=os.path.join(td, f"{tid}_{arch}.proof"),
+                        fn_name=t["entry_fn"],
+                        target=arch,
+                        c_abi=True,
+                        verifier="both",
+                        stores=(str(run_suite.ROOT / "paper/EXPERIMENTS/tasks"),),
+                    )
+                    self.assertEqual(res["verdict"], "shown", (tid, arch))
+                    self.assertEqual(res["contract_b32"], t["expected_contract_id"], (tid, arch))
+
 
 if __name__ == "__main__":
     unittest.main()

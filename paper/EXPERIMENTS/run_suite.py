@@ -151,11 +151,10 @@ def load_openrouter_key() -> str:
     raise RuntimeError("No OpenRouter API key found in OPENROUTER_API_KEY or ~/.pi/agent/auth.json")
 
 
-def call_openrouter(model: str, messages: list[dict], api_key: str,
-                    temperature: float = 0.2, max_tokens: int = 16000,
-                    effort: str = "medium", timeout: int = 240,
-                    run_title: str = "Ode Pre-Registered Suite",
-                    provider_sort: str = "throughput") -> tuple[str, dict, float]:
+def _build_openrouter_payload(
+    model: str, messages: list[dict], *, temperature: float = 0.2,
+    max_tokens: int = 16000, effort: str = "medium", provider_sort: str = "throughput",
+) -> dict:
     if model.startswith("qwen/"):
         reasoning_cfg = {"max_tokens": 8192}
     elif model.startswith("z-ai/"):
@@ -164,13 +163,27 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
         reasoning_cfg = {"effort": effort}
     payload = {
         "model": model,
-        "temperature": temperature,
         "max_tokens": max_tokens,
         "reasoning": reasoning_cfg,
         "messages": messages,
     }
+    # Amazon Ergo enforces mandatory reasoning and does not advertise `temperature` on OpenRouter.
+    if not model.startswith("amazon/ergo"):
+        payload["temperature"] = temperature
     if provider_sort:
         payload["provider"] = {"sort": provider_sort}
+    return payload
+
+
+def call_openrouter(model: str, messages: list[dict], api_key: str,
+                    temperature: float = 0.2, max_tokens: int = 16000,
+                    effort: str = "medium", timeout: int = 240,
+                    run_title: str = "Ode Pre-Registered Suite",
+                    provider_sort: str = "throughput") -> tuple[str, dict, float]:
+    payload = _build_openrouter_payload(
+        model, messages, temperature=temperature, max_tokens=max_tokens,
+        effort=effort, provider_sort=provider_sort,
+    )
     last_err = None
     for attempt in range(3):
         req = urllib.request.Request(
@@ -1474,6 +1487,7 @@ _LPT_TASK_WEIGHT = {
     "ebpf": 34,
     "ct_base64_decode": 30,
     "der_valid": 24,
+    "dns_qname_valid": 22,
     "ipv4_valid": 15,
 }
 _LPT_MODEL_WEIGHT = {
@@ -1484,6 +1498,7 @@ _LPT_MODEL_WEIGHT = {
     "z-ai/glm-5.3-prime": 32,
     "moonshotai/kimi-k3.1-pro": 26,
     "anthropic/claude-sonnet-5.5": 24,
+    "amazon/ergo-1.0": 22,
     "meta/muse-spark-open": 20,
     "anthropic/claude-haiku-5.5": 10,
 }

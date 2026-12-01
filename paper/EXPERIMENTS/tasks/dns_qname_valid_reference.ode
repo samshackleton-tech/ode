@@ -1,0 +1,78 @@
+use spec = "ln4vs2aag4j6tyen6rvu2kto5nxwhb5toskxbryynz4tbyphuhha"  // dns_qname_valid_spec.ode
+
+fn is_alnum_fn(c: u8) -> u64
+    returns spec.is_alnum(c) below 2
+    trace depends on c
+{
+    if 48 <= c {
+        if c <= 57 { return 1 }
+    }
+    if 65 <= c {
+        if c <= 90 { return 1 }
+    }
+    if 97 <= c {
+        if c <= 122 { return 1 }
+    }
+    return 0
+}
+
+fn is_ldh_fn(c: u8) -> u64
+    returns spec.is_ldh(c) below 2
+    trace depends on c
+{
+    if is_alnum_fn(c) == 1 { return 1 }
+    if c == 45 { return 1 }
+    return 0
+}
+
+fn label_ok_fn(buf: n bytes, n: number, start: u64, len: u64) -> u64
+    requires 1 <= len, len <= 63
+    requires start + len <= n
+    returns spec.label_chars_ok(buf, start, len, 0) below 2
+    trace depends on buf, n, start, len
+{
+    for k in 0..len
+        maintains spec.label_chars_ok(buf, start, len, 0) == spec.label_chars_ok(buf, start, len, k)
+    {
+        let c: u64 := buf[start + k]
+        if k == 0 {
+            if is_alnum_fn(c) == 0 { return 0 }
+        } else if k + 1 == len {
+            if is_alnum_fn(c) == 0 { return 0 }
+        } else {
+            if is_ldh_fn(c) == 0 { return 0 }
+        }
+    }
+    return 1
+}
+
+fn dns_qname_valid(buf: n bytes, n: number) -> u64
+    returns spec.dns_qname_valid(buf, n)
+    trace depends on buf, n
+    stack 256
+{
+    if n < 3 { return 0 }
+    if n > 255 { return 0 }
+    var pos: u64 := 0
+    var labels: u64 := 0
+    while pos < n
+        maintains 0 <= pos, pos <= n
+        maintains 0 <= labels, 2 * labels <= pos
+        maintains spec.dns_qname_valid(buf, n) == spec.qname_from(buf, n, pos, labels)
+        decreases n - pos
+    {
+        let lab: u64 := buf[pos]
+        if lab == 0 {
+            if pos + 1 == n {
+                if labels >= 1 { return labels }
+            }
+            return 0
+        }
+        if lab > 63 { return 0 }
+        if pos + 1 + lab >= n { return 0 }
+        if label_ok_fn(buf, n, pos + 1, lab) == 0 { return 0 }
+        pos := pos + 1 + lab
+        labels := labels + 1
+    }
+    return 0
+}
