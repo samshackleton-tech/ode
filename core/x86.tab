@@ -20,7 +20,7 @@
 #         instruction needs. `REX.W`: a REX prefix with W set (64-bit operands); without it a REX prefix is
 #         written only where a register numbered 8 or more needs one. `0F`, `0F 38`, `0F 3A`: the opcode map.
 #         `50+r`: a register's low three bits are added to the opcode. `/r`: a ModRM byte follows; `/4`: one
-#         whose middle field is 4. `ib` `id`: one, four bytes of a number, as it is; `sb` `sd`: one, four
+#         whose middle field is 4. `ib` `id` `iq`: one, four, eight bytes of a number, as it is; `sb` `sd`: one, four
 #         bytes of a number that is taken sign-extended to 64 bits; `cb`: one byte, a count or a choice (as
 #         `ib`: the decoded row writes it in decimal). `rel8` `rel32`: how far a jump goes from the
 #         instruction's end. `VEX.128.66.0F.W0`, `EVEX.512.66.0F38.W0`: a VEX or EVEX prefix: the vector's
@@ -115,6 +115,7 @@ mov64_rr     | mov D64, S64            | .mov 64 (.reg .D) (.reg .S)   | D = S
              = REX.W 89 /r ; rm=D reg=S
 mov64_ri     | mov D64, I              | .mov 64 (.reg .D) (.imm I)    | D = I
              = REX.W C7 /0 sd ; rm=D imm=I
+             = REX.W B8+r iq ; r=D imm=I
 mov64_rm     | mov D64, [B64 + N]      | .mov 64 (.reg .D) (.mem .B N) | D = mem64(B, N)
              = REX.W 8B /r ; reg=D mem=B+N
 mov64_mr     | mov [B64 + N], S64      | .mov 64 (.mem .B N) (.reg .S) | mem64(B, N) = S

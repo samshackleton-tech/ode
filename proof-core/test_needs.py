@@ -3,7 +3,7 @@
 
 Verifies every requirement of the `needs` design:
   1. Table declarations (`+ word [: parent]`) and per-way `needs=WORD` annotations, with row counts
-     locked (115 x86-64, 71 AArch64).
+     locked (115 x86-64, 73 AArch64).
   2. Independent assembler oracle (GNU `as` on x86-64, `llvm-mc` on AArch64): every single way of
      both tables is accepted with its declared feature and refused without it.
   3. End-to-end `pack_verified(..., verifier="both")` for every positive and negative case on both
@@ -196,7 +196,7 @@ class TestTableFeaturesAndOracle(unittest.TestCase):
         x86_rows = table.read(X86_TAB)
         arm_rows = table.read(ARM_TAB)
         self.assertEqual(len(x86_rows), 115)
-        self.assertEqual(len(arm_rows), 71)
+        self.assertEqual(len(arm_rows), 73)
 
         xf = table.features(X86_TAB)
         self.assertEqual(set(xf.keys()), {"sse41", "avx", "avx2", "avx512", "sha"})
@@ -218,15 +218,15 @@ class TestTableFeaturesAndOracle(unittest.TestCase):
         counts = {}
         for w in xways:
             counts[w.need] = counts.get(w.need, 0) + 1
-        self.assertEqual(len(xways), 176)
-        self.assertEqual(counts, {None: 119, "sse41": 2, "avx": 25, "avx2": 1, "avx512": 26, "sha": 3})
+        self.assertEqual(len(xways), 177)
+        self.assertEqual(counts, {None: 120, "sse41": 2, "avx": 25, "avx2": 1, "avx512": 26, "sha": 3})
 
         aways = arm64_word.ways(arm_rows)
         acounts = {}
         for w in aways:
             acounts[w.need] = acounts.get(w.need, 0) + 1
-        self.assertEqual(len(aways), 71)
-        self.assertEqual(acounts, {None: 67, "sha2": 4})
+        self.assertEqual(len(aways), 73)
+        self.assertEqual(acounts, {None: 69, "sha2": 4})
 
     @unittest.skipUnless(shutil.which("as") and shutil.which("objdump"), "GNU as/objdump not installed")
     def test_02_x86_independent_gnu_as_oracle(self):

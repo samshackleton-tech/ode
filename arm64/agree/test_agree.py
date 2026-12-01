@@ -25,6 +25,8 @@ THEOREMS = [
     "ArmAgree.agree_mov_ri",
     "ArmAgree.agree_mov32_ri",
     "ArmAgree.agree_mov_rr",
+    "ArmAgree.agree_mov32_rr",
+    "ArmAgree.agree_movk_ri",
     "ArmAgree.agree_add_rri",
     "ArmAgree.agree_sub_rri",
     "ArmAgree.agree_sub_rrr",
@@ -136,7 +138,7 @@ class BuiltChecks(unittest.TestCase):
             text=True,
             check=True,
         )
-        self.assertEqual(r.stdout.strip(), "agree-check: all 71 rows match arm64.tab")
+        self.assertEqual(r.stdout.strip(), "agree-check: all 73 rows match arm64.tab")
 
     def test_encodings_match_word_py(self):
         r = subprocess.run(

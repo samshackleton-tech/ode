@@ -115,6 +115,10 @@ def instance(row, rng):
                 lo = max(lo, k - ((1 << w) - 1))
                 hi = min(hi, k)
             bind["I"] = rng.randint(lo, hi)
+    if re.search(r"\bK\b", asm):
+        field, how, k = way.rules["K"][0]
+        assert how == "times"
+        bind["K"] = k * rng.randrange(1 << way.fields[field][1])
     if re.search(r"\bN\b", asm):
         k = way.rules["N"][0][2] if "N" in way.rules else 1
         bind["N"] = k * rng.randrange(0, (ROOM - 512 - 16) // k)       # the bytes addressed stay within the memory the case has
@@ -128,7 +132,7 @@ def instance(row, rng):
             text = re.sub(rf"\bv{h}\b", f"v{bind[h]}", text)
             text = re.sub(rf"\bd{h}\b", f"d{bind[h]}", text)
             text = re.sub(rf"\bq{h}\b", f"q{bind[h]}", text)
-    for h in ("I", "N"):
+    for h in ("I", "K", "N"):
         if h in bind: text = re.sub(rf"\b{h}\b", str(bind[h]), text)
     return bind, text
 

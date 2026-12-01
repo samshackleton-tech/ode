@@ -1511,6 +1511,24 @@ def symValue (ctx : Ctx) (bind : Bind) : Sym → Expr → V (EV × Sym)
       | some size => symLoad ctx s (Lin.add (signed x) (signed y)) size
       | none => if f == "or64" then symOr s x y else if f == "and64" then symAnd ctx.contract s x y else symPrim f s x y
     | _, _ => refuse "a flag's value where a number is expected"
+  | s, .call f [a, b, c] => do
+    let (x, s) ← symValue ctx bind s a
+    let (y, s) ← symValue ctx bind s b
+    let (z, s) ← symValue ctx bind s c
+    match x, y, z with
+    | .lin x, .lin y, .lin z =>
+      if f == "set16" then
+        match Lin.isConst x, Lin.isConst y, Lin.isConst z with
+        | some cx, some cy, some cz =>
+          if 0 ≤ cx ∧ 0 ≤ cy ∧ (cz = 0 ∨ cz = 16 ∨ cz = 32 ∨ cz = 48) then
+            let d := cx.toNat % M64
+            let sh := cz.toNat
+            let v := (d - ((d / 2 ^ sh) % 65536) * 2 ^ sh + (cy.toNat % 65536) * 2 ^ sh) % M64
+            pure (.lin (Lin.const (v : Int)), s)
+          else refuse "set16 expects non-negative constant operands and shift 0, 16, 32 or 48"
+        | _, _, _ => refuse "set16 expects constant operands"
+      else refuse s!"no rule for {f}"
+    | _, _, _ => refuse "a flag's value where a number is expected"
   | _, .call f _ => refuse s!"no rule for {f}"
 
 /-! ## Vector registers -/

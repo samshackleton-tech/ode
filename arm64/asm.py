@@ -63,7 +63,7 @@ def _compile_template(asm_text):
         elif re.fullmatch(r"[dq]([XYZ])", p):
             groups.append((p[1], "vec"))
             pat.append(re.escape(p[0]) + r"(\d+)")
-        elif p in ("I", "N"):
+        elif p in ("I", "K", "N"):
             groups.append((p, "imm"))
             pat.append(r"(#?-?(?:0[xX][0-9a-fA-F_]+|\d[\d_]*))")
         elif re.fullmatch(r"\d+", p):
@@ -130,7 +130,7 @@ def instruction(line):
         lbl = m.group(2)
         return ("jump", w, lbl, w.row, {"I": lbl})
 
-    last_err = None
+    best_err = (-1, None)
     encode_err = None
     for w, rx, groups in MATCHERS:
         m = rx.match(s)
@@ -138,32 +138,40 @@ def instruction(line):
             continue
         bind = {}
         ok = True
+        matched = 0
         for val, (ph, kind) in zip(m.groups(), groups):
             if kind == "g64":
                 if val not in G64:
                     ok = False
-                    last_err = f"`{val}` is not a general 64-bit register x0..x30 (for `{w.row.asm}`)"
+                    if matched > best_err[0]:
+                        best_err = (matched, f"`{val}` is not a general 64-bit register x0..x30 (for `{w.row.asm}`)")
                     break
                 bind[ph] = G64[val]
+                matched += 1
             elif kind == "g32":
                 if val not in G32:
                     ok = False
-                    last_err = f"`{val}` is not a general 32-bit register w0..w30 (for `{w.row.asm}`)"
+                    if matched > best_err[0]:
+                        best_err = (matched, f"`{val}` is not a general 32-bit register w0..w30 (for `{w.row.asm}`)")
                     break
                 bind[ph] = G32[val]
+                matched += 1
             elif kind == "vec":
                 n = int(val)
                 if not 0 <= n < 32:
                     ok = False
-                    last_err = f"vector register v{n} out of range 0..31"
+                    if matched > best_err[0]:
+                        best_err = (matched, f"vector register v{n} out of range 0..31")
                     break
                 bind[ph] = n
+                matched += 1
             elif kind == "imm":
                 n = _num(val)
                 if n is None:
                     ok = False
                     break
                 bind[ph] = n
+                matched += 1
             elif kind == "imm_opt":
                 if val is None:
                     bind[ph] = 0
@@ -173,14 +181,15 @@ def instruction(line):
                         ok = False
                         break
                     bind[ph] = n
+                matched += 1
         if not ok:
             continue
         try:
             raw = word.encode(w, bind)
         except word.Refuse as e:
             msg = str(e)
-            if "16 bits of I" in msg and w.row.name in ("mov_ri", "mov32_ri"):
-                msg += " (AArch64 mov immediate takes 0..65535; build larger constants with mov + lsl + add)"
+            if "16 bits of I" in msg and w.row.name in ("mov_ri", "mov32_ri", "movk_ri"):
+                msg += " (AArch64 mov/movk immediate takes 0..65535; build larger constants with mov + movk)"
             elif "12 bits of I" in msg and w.row.name in ("add_ri", "sub_ri", "cmp_ri", "add_sp", "sub_sp"):
                 msg += " (AArch64 immediate takes 0..4095; load larger constants into a scratch register first)"
             encode_err = msg
@@ -189,7 +198,7 @@ def instruction(line):
         if got is None or got[0].name != w.row.name:
             raise ValueError(f"arm64.tab does not read back the word written for `{s}`")
         return ("fixed", raw, w.row, bind)
-    raise ValueError(f"{encode_err or last_err or 'no row in arm64.tab matches'}: {s}")
+    raise ValueError(f"{encode_err or best_err[1] or 'no row in arm64.tab matches'}: {s}")
 
 
 def written(line):

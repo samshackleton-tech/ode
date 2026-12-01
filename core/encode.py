@@ -20,7 +20,7 @@ import table
 G = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
 M64, M32 = table.M64, table.M32
 GENERAL, VECTOR, MASK = "DSBPbs", "XYZ", "M"                      # what kind of register a placeholder is
-NUMBER = {"ib": (1, False), "cb": (1, False), "sb": (1, True), "id": (4, False), "sd": (4, True)}     # bytes; taken sign-extended to 64 bits?
+NUMBER = {"ib": (1, False), "cb": (1, False), "sb": (1, True), "id": (4, False), "sd": (4, True), "iq": (8, False)}     # bytes; taken sign-extended to 64 bits?
 LATE = ("data", "data4", "data1", "data16", "call")              # four bytes that the file's relocations (or its settled addresses) speak for
 
 

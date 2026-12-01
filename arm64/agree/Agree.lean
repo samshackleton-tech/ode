@@ -382,13 +382,13 @@ theorem agree_add_rrr (d s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeAddRrr d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectAddRrr, bindAddRrr d s p, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectAddRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) ((st.reg (armSlot s.val) + st.reg (armSlot p.val)) % Ode.M64)
   let st' : Ode.State := Ode.noted (bindAddRrr d s p) st0 (.set (.name "D") (.call "add64" [.name "S", .name "P"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddRrr, bindAddRrr d s p, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAddRrr, Ode.execStmt, Ode.isUnknown,
           Ode.value, Ode.values, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
           bindAddRrr, List.lookup, regIndex_armRegName, Ode.prim, st', st1, st0]
@@ -547,7 +547,7 @@ theorem agree_ldr64_sp_fault (d : Fin 31) (n : Fin 4096) (numStr : String)
     (hmis : st.reg Ode.RSP % 16 ≠ 0) :
     ∃ ginst,
       Arm64.decode (encodeLdr64Sp d n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLdr64Sp, bindLdr64Sp d numStr, next⟩ u st = none ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLdr64Sp, bindLdr64Sp d numStr, next, none⟩ u st = none ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).status = .Exception "SP alignment fault" := by
   refine ⟨.ldr .W64 .X64 false (.gpr (BitVec.ofNat 5 d.val)) (.Offset .sp (BitVec.ofNat 64 (n.val * 8))),
           decode_ldr64_sp d n, ?_, ?_⟩
@@ -569,7 +569,7 @@ theorem agree_ldr64_sp (d : Fin 31) (n : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeLdr64Sp d n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLdr64Sp, bindLdr64Sp d numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLdr64Sp, bindLdr64Sp d numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hnlt : n.val * 8 < Ode.M64 := by unfold Ode.M64; have := n.isLt; omega
@@ -586,7 +586,7 @@ theorem agree_ldr64_sp (d : Fin 31) (n : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) (Ode.load st.mem (st.reg Ode.RSP + n.val * 8) 8)
   let st' : Ode.State := Ode.noted (bindLdr64Sp d numStr) st0 (.set (.name "D") (.call "mem64" [.call "on16" [.name "sp"], .name "N"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr64Sp, bindLdr64Sp d numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr64Sp, bindLdr64Sp d numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.read (st.reg Ode.RSP + n.val * 8) 8 = true := by
       simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLdr64Sp, Ode.execStmt, Ode.isUnknown,
@@ -833,7 +833,7 @@ theorem agree_eor_v (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u :
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeEorV x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectEorV, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectEorV, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let lanes : List Nat := [st.vec y.val 0 ^^^ st.vec z.val 0, st.vec y.val 1 ^^^ st.vec z.val 1,
@@ -841,7 +841,7 @@ theorem agree_eor_v (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u :
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "each32" [.name "xor32", .name "Y", .name "Z"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectEorV, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectEorV, bind, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectEorV, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
           hbx, hby, hbz, Ode.prim32, List.range, List.range.loop, List.zip, List.mapM, List.mapM.loop, lanes, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
@@ -1003,7 +1003,7 @@ theorem agree_rev32 (x y : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u : N
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeRev32 x y) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectRev32, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectRev32, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let lanes : List Nat := [Ode.rotr (st.vec y.val 0) 16, Ode.rotr (st.vec y.val 1) 16,
@@ -1011,7 +1011,7 @@ theorem agree_rev32 (x y : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u : N
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "each32" [.name "ror32", .name "Y", .number 16])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectRev32, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectRev32, bind, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectRev32, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
           hbx, hby, Ode.value, Ode.prim32, List.range, List.range.loop, List.mapM, List.mapM.loop, lanes, st', st1, st0]
   let vn := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -1174,7 +1174,7 @@ theorem agree_ldrb (d b : Fin 31) (n : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeLdrb d b n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLdrb, bindLdrb d b numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLdrb, bindLdrb d b numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hnlt : n.val < Ode.M64 := by unfold Ode.M64; have := n.isLt; omega
@@ -1192,7 +1192,7 @@ theorem agree_ldrb (d b : Fin 31) (n : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) (Ode.load st.mem a 1)
   let st' : Ode.State := Ode.noted (bindLdrb d b numStr) st0 (.set (.name "D") (.call "mem8" [.name "B", .name "N"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdrb, bindLdrb d b numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdrb, bindLdrb d b numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.read a 1 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLdrb, Ode.execStmt, Ode.isUnknown,
           Ode.value, Ode.values, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
@@ -1350,7 +1350,7 @@ theorem agree_cmp_rr (s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeCmpRr s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectCmpRr, bindCmpRr s p, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectCmpRr, bindCmpRr s p, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) := by
   have hs_mod : st.reg (armSlot s.val) % Ode.M64 = st.reg (armSlot s.val) := by
     rw [← hA.gpr s]; exact Nat.mod_eq_of_lt (gs.readReg64 _).isLt
@@ -1361,7 +1361,7 @@ theorem agree_cmp_rr (s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
   let cVal : Bool := (if st.reg (armSlot s.val) < st.reg (armSlot p.val) then 1 else 0) != 0
   let st1 : Ode.State := Ode.noted (bindCmpRr s p) st0 (.set (.name "zf") (.call "equal" [.name "S", .name "P"])) { st0 with zf := zVal }
   let st' : Ode.State := Ode.noted (bindCmpRr s p) st1 (.set (.name "cf") (.call "below" [.name "S", .name "P"])) { st1 with cf := cVal }
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectCmpRr, bindCmpRr s p, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectCmpRr, bindCmpRr s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectCmpRr, Ode.execStmt, Ode.isUnknown,
           Ode.value, Ode.values, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
           bindCmpRr, List.lookup, regIndex_armRegName, Ode.prim, Ode.noted, hs_mod, hp_mod, zVal, cVal, st', st1, st0]
@@ -1486,7 +1486,7 @@ theorem agree_b_hs (imm19 : BitVec 19) (target : Nat) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeBHs imm19) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectBHs, bindJump numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectBHs, bindJump numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hmodT : ((target : Int) % (Ode.M64 : Int)).toNat = target := by
@@ -1494,7 +1494,7 @@ theorem agree_b_hs (imm19 : BitVec 19) (target : Nat) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let stBody : Ode.State := if st.cf == false then { st0 with rip := prog.base + target } else st0
   let st' : Ode.State := Ode.noted (bindJump numStr) st0 (.jump (.name "I") (some ("cf", false))) stBody
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBHs, bindJump numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBHs, bindJump numStr, next, none⟩ u st = some (.next st') := by
     cases hcf : st.cf
     · simp [Ode.exec, Ode.execAll, effectBHs, Ode.execStmt, Ode.condFlag, Ode.value, Ode.isNumberLetter,
             bindJump, List.lookup, hnum, hmodT, st', stBody, st0, hcf]
@@ -1547,7 +1547,7 @@ theorem agree_b_lo (imm19 : BitVec 19) (target : Nat) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeBLo imm19) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectBLo, bindJump numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectBLo, bindJump numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hmodT : ((target : Int) % (Ode.M64 : Int)).toNat = target := by
@@ -1555,7 +1555,7 @@ theorem agree_b_lo (imm19 : BitVec 19) (target : Nat) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let stBody : Ode.State := if st.cf == true then { st0 with rip := prog.base + target } else st0
   let st' : Ode.State := Ode.noted (bindJump numStr) st0 (.jump (.name "I") (some ("cf", true))) stBody
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBLo, bindJump numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBLo, bindJump numStr, next, none⟩ u st = some (.next st') := by
     cases hcf : st.cf
     · simp [Ode.exec, Ode.execAll, effectBLo, Ode.execStmt, Ode.condFlag, st', stBody, st0, hcf]
     · simp [Ode.exec, Ode.execAll, effectBLo, Ode.execStmt, Ode.condFlag, Ode.value, Ode.isNumberLetter,
@@ -1608,7 +1608,7 @@ theorem agree_b_hi (imm19 : BitVec 19) (target : Nat) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeBHi imm19) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectBHi, bindJump numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectBHi, bindJump numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hmodT : ((target : Int) % (Ode.M64 : Int)).toNat = target := by
@@ -1616,7 +1616,7 @@ theorem agree_b_hi (imm19 : BitVec 19) (target : Nat) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let stBody : Ode.State := if (!st.cf && !st.zf) == true then { st0 with rip := prog.base + target } else st0
   let st' : Ode.State := Ode.noted (bindJump numStr) st0 (.jump (.name "I") (some ("hi", true))) stBody
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBHi, bindJump numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBHi, bindJump numStr, next, none⟩ u st = some (.next st') := by
     cases hcf : st.cf <;> cases hzf : st.zf <;>
       simp [Ode.exec, Ode.execAll, effectBHi, Ode.execStmt, Ode.condFlag, Ode.value, Ode.isNumberLetter,
             bindJump, List.lookup, hnum, hmodT, st', stBody, st0, hcf, hzf]
@@ -1668,7 +1668,7 @@ theorem agree_b_ls (imm19 : BitVec 19) (target : Nat) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeBLs imm19) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectBLs, bindJump numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectBLs, bindJump numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hmodT : ((target : Int) % (Ode.M64 : Int)).toNat = target := by
@@ -1676,7 +1676,7 @@ theorem agree_b_ls (imm19 : BitVec 19) (target : Nat) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let stBody : Ode.State := if (!st.cf && !st.zf) == false then { st0 with rip := prog.base + target } else st0
   let st' : Ode.State := Ode.noted (bindJump numStr) st0 (.jump (.name "I") (some ("hi", false))) stBody
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBLs, bindJump numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBLs, bindJump numStr, next, none⟩ u st = some (.next st') := by
     cases hcf : st.cf <;> cases hzf : st.zf <;>
       simp [Ode.exec, Ode.execAll, effectBLs, Ode.execStmt, Ode.condFlag, Ode.value, Ode.isNumberLetter,
             bindJump, List.lookup, hnum, hmodT, st', stBody, st0, hcf, hzf]
@@ -1797,12 +1797,12 @@ theorem agree_nop (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : 
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode encodeNop = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectNop, [], next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectNop, [], next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st' : Ode.State := Ode.noted [] st0 .nothing st0
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectNop, [], next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectNop, [], next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectNop, Ode.execStmt, st', st0]
   refine ⟨.nop, st', decode_nop, hexec, ?_, rfl⟩
   refine ⟨hA.running, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -1874,7 +1874,7 @@ theorem agree_mov_ri (d : Fin 31) (imm : Fin 65536) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeMovRi d imm) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectMovRi, bindMovRi d numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectMovRi, bindMovRi d numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hilt : imm.val < Ode.M64 := by unfold Ode.M64; have := imm.isLt; omega
@@ -1883,7 +1883,7 @@ theorem agree_mov_ri (d : Fin 31) (imm : Fin 65536) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) imm.val
   let st' : Ode.State := Ode.noted (bindMovRi d numStr) st0 (.set (.name "D") (.name "I")) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovRi, bindMovRi d numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovRi, bindMovRi d numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectMovRi, Ode.execStmt, Ode.isUnknown, Ode.value,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindMovRi, List.lookup,
           regIndex_armRegName, hnum, hmod, st', st1, st0]
@@ -1944,7 +1944,7 @@ theorem agree_mov32_ri (d : Fin 31) (imm : Fin 65536) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeMov32Ri d imm) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectMovRi, bindMovRi d numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectMovRi, bindMovRi d numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hilt : imm.val < Ode.M64 := by unfold Ode.M64; have := imm.isLt; omega
@@ -1953,7 +1953,7 @@ theorem agree_mov32_ri (d : Fin 31) (imm : Fin 65536) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) imm.val
   let st' : Ode.State := Ode.noted (bindMovRi d numStr) st0 (.set (.name "D") (.name "I")) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovRi, bindMovRi d numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovRi, bindMovRi d numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectMovRi, Ode.execStmt, Ode.isUnknown, Ode.value,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindMovRi, List.lookup,
           regIndex_armRegName, hnum, hmod, st', st1, st0]
@@ -2036,13 +2036,13 @@ theorem agree_mov_rr (d s : Fin 31)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeMovRr d s) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectMovRr, bindMovRr d s, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectMovRr, bindMovRr d s, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) (st.reg (armSlot s.val))
   let st' : Ode.State := Ode.noted (bindMovRr d s) st0 (.set (.name "D") (.name "S")) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovRr, bindMovRr d s, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovRr, bindMovRr d s, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectMovRr, Ode.execStmt, Ode.isUnknown, Ode.value,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindMovRr, List.lookup,
           regIndex_armRegName, st', st1, st0]
@@ -2129,7 +2129,7 @@ theorem agree_add_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeAddRri d s imm) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectAddRri, bindRri d s numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectAddRri, bindRri d s numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hilt : imm.val < Ode.M64 := by unfold Ode.M64; have := imm.isLt; omega
@@ -2139,7 +2139,7 @@ theorem agree_add_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) val
   let st' : Ode.State := Ode.noted (bindRri d s numStr) st0 (.set (.name "D") (.call "add64" [.name "S", .name "I"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddRri, bindRri d s numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddRri, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAddRri, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
           regIndex_armRegName, hnum, hmod, val, st', st1, st0]
@@ -2218,7 +2218,7 @@ theorem agree_sub_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeSubRri d s imm) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectSubRri, bindRri d s numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectSubRri, bindRri d s numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hilt : imm.val < Ode.M64 := by unfold Ode.M64; have := imm.isLt; omega
@@ -2228,7 +2228,7 @@ theorem agree_sub_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) val
   let st' : Ode.State := Ode.noted (bindRri d s numStr) st0 (.set (.name "D") (.call "sub64" [.name "S", .name "I"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSubRri, bindRri d s numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSubRri, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectSubRri, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
           regIndex_armRegName, hnum, hmod, val, st', st1, st0]
@@ -2325,14 +2325,14 @@ theorem agree_sub_rrr (d s p : Fin 31)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeSubRrr d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectSubRrr, bindAddRrr d s p, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectSubRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let val := (st.reg (armSlot s.val) + (Ode.M64 - st.reg (armSlot p.val) % Ode.M64)) % Ode.M64
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) val
   let st' : Ode.State := Ode.noted (bindAddRrr d s p) st0 (.set (.name "D") (.call "sub64" [.name "S", .name "P"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSubRrr, bindAddRrr d s p, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSubRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectSubRrr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddRrr, List.lookup,
           regIndex_armRegName, val, st', st1, st0]
@@ -2409,7 +2409,7 @@ theorem agree_cmp_ri (s : Fin 31) (imm : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeCmpRi s imm) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectCmpRi, bindCmpRi s numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectCmpRi, bindCmpRi s numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) := by
   have hilt : imm.val < Ode.M64 := by unfold Ode.M64; have := imm.isLt; omega
   have hmod : ((imm.val : Int) % (Ode.M64 : Int)).toNat = imm.val := by
@@ -2423,7 +2423,7 @@ theorem agree_cmp_ri (s : Fin 31) (imm : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.noted (bindCmpRi s numStr) st0 (.set (.name "zf") (.call "equal" [.name "S", .name "I"])) { st0 with zf := zVal }
   let st' : Ode.State := Ode.noted (bindCmpRi s numStr) st1 (.set (.name "cf") (.call "below" [.name "S", .name "I"])) { st1 with cf := cVal }
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectCmpRi, bindCmpRi s numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectCmpRi, bindCmpRi s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectCmpRi, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindCmpRi, List.lookup,
           regIndex_armRegName, hnum, hmod, hsMod, hiMod, zVal, cVal, st', st1, st0, Ode.noted]
@@ -2511,14 +2511,14 @@ theorem agree_b (imm26 : BitVec 26) (target : Nat) (numStr : String)
     (htarget : prog.base + target = (gs.pc + ((imm26.signExtend 64) <<< 2)).toNat) :
     ∃ ginst st',
       Arm64.decode (encodeB imm26) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectB, bindJump numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectB, bindJump numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hmodT : ((target : Int) % (Ode.M64 : Int)).toNat = target := by
     rw [Int.emod_eq_of_lt (Int.natCast_nonneg _) (Int.ofNat_lt.mpr htlt)]; rfl
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st' : Ode.State := Ode.noted (bindJump numStr) st0 (.jump (.name "I") none) { st0 with rip := prog.base + target }
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectB, bindJump numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectB, bindJump numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectB, Ode.execStmt, Ode.value, Ode.isNumberLetter,
           bindJump, List.lookup, hnum, hmodT, st', st0]
   refine ⟨.b ((imm26.signExtend 64) <<< 2), st', decode_b imm26, hexec, ?_, rfl⟩
@@ -2539,7 +2539,7 @@ theorem agree_b_eq (imm19 : BitVec 19) (target : Nat) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeBEq imm19) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectBEq, bindJump numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectBEq, bindJump numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hmodT : ((target : Int) % (Ode.M64 : Int)).toNat = target := by
@@ -2547,7 +2547,7 @@ theorem agree_b_eq (imm19 : BitVec 19) (target : Nat) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let stBody : Ode.State := if st.zf == true then { st0 with rip := prog.base + target } else st0
   let st' : Ode.State := Ode.noted (bindJump numStr) st0 (.jump (.name "I") (some ("zf", true))) stBody
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBEq, bindJump numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBEq, bindJump numStr, next, none⟩ u st = some (.next st') := by
     cases hzf : st.zf
     · simp [Ode.exec, Ode.execAll, effectBEq, Ode.execStmt, Ode.condFlag, st', stBody, st0, hzf]
     · simp [Ode.exec, Ode.execAll, effectBEq, Ode.execStmt, Ode.condFlag, Ode.value, Ode.isNumberLetter,
@@ -2595,7 +2595,7 @@ theorem agree_b_ne (imm19 : BitVec 19) (target : Nat) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeBNe imm19) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectBNe, bindJump numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectBNe, bindJump numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hmodT : ((target : Int) % (Ode.M64 : Int)).toNat = target := by
@@ -2603,7 +2603,7 @@ theorem agree_b_ne (imm19 : BitVec 19) (target : Nat) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let stBody : Ode.State := if st.zf == false then { st0 with rip := prog.base + target } else st0
   let st' : Ode.State := Ode.noted (bindJump numStr) st0 (.jump (.name "I") (some ("zf", false))) stBody
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBNe, bindJump numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectBNe, bindJump numStr, next, none⟩ u st = some (.next st') := by
     cases hzf : st.zf
     · simp [Ode.exec, Ode.execAll, effectBNe, Ode.execStmt, Ode.condFlag, Ode.value, Ode.isNumberLetter,
             bindJump, List.lookup, hnum, hmodT, st', stBody, st0, hzf]
@@ -2749,7 +2749,7 @@ theorem agree_strb (s b : Fin 31) (n : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeStrb s b n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectStrb, bindStrb s b numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStrb, bindStrb s b numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hnlt : n.val < Ode.M64 := by unfold Ode.M64; have := n.isLt; omega
@@ -2768,7 +2768,7 @@ theorem agree_strb (s b : Fin 31) (n : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := { st0 with mem := Ode.store st.mem a byteVal 1 }
   let st' : Ode.State := Ode.noted (bindStrb s b numStr) st0 (.set (.call "mem8" [.name "B", .name "N"]) (.call "low8" [.name "S"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStrb, bindStrb s b numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStrb, bindStrb s b numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.write a 1 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectStrb, Ode.execStmt, Ode.isUnknown,
           Ode.value, Ode.values, Ode.memSize, Ode.prim, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
@@ -3069,7 +3069,7 @@ theorem agree_add_sp (imm : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeAddSp imm) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectAddSp, bindSpImm numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectAddSp, bindSpImm numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hilt : imm.val < Ode.M64 := by unfold Ode.M64; have := imm.isLt; omega
@@ -3079,7 +3079,7 @@ theorem agree_add_sp (imm : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 Ode.RSP val
   let st' : Ode.State := Ode.noted (bindSpImm numStr) st0 (.set (.name "sp") (.call "add64" [.name "sp", .name "I"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddSp, bindSpImm numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddSp, bindSpImm numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAddSp, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindSpImm, List.lookup,
           regIndex_sp, hnum, hmod, val, st', st1, st0]
@@ -3134,7 +3134,7 @@ theorem agree_sub_sp (imm : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeSubSp imm) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectSubSp, bindSpImm numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectSubSp, bindSpImm numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hilt : imm.val < Ode.M64 := by unfold Ode.M64; have := imm.isLt; omega
@@ -3144,7 +3144,7 @@ theorem agree_sub_sp (imm : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 Ode.RSP val
   let st' : Ode.State := Ode.noted (bindSpImm numStr) st0 (.set (.name "sp") (.call "sub64" [.name "sp", .name "I"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSubSp, bindSpImm numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSubSp, bindSpImm numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectSubSp, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindSpImm, List.lookup,
           regIndex_sp, hnum, hmod, val, st', st1, st0]
@@ -3211,7 +3211,7 @@ theorem agree_add_of_sp (d : Fin 31) (imm : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeAddOfSp d imm) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectAddOfSp, bindAddOfSp d numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectAddOfSp, bindAddOfSp d numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hilt : imm.val < Ode.M64 := by unfold Ode.M64; have := imm.isLt; omega
@@ -3221,7 +3221,7 @@ theorem agree_add_of_sp (d : Fin 31) (imm : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) val
   let st' : Ode.State := Ode.noted (bindAddOfSp d numStr) st0 (.set (.name "D") (.call "add64" [.name "sp", .name "I"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddOfSp, bindAddOfSp d numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddOfSp, bindAddOfSp d numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAddOfSp, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddOfSp, List.lookup,
           regIndex_armRegName, regIndex_sp, hnum, hmod, val, st', st1, st0]
@@ -3369,7 +3369,7 @@ theorem agree_ldr64 (d b : Fin 31) (n : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeLdr64 d b n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLdr64, bindLdrb d b numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLdr64, bindLdrb d b numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hnlt : n.val * 8 < Ode.M64 := by unfold Ode.M64; have := n.isLt; omega
@@ -3387,7 +3387,7 @@ theorem agree_ldr64 (d b : Fin 31) (n : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) val
   let st' : Ode.State := Ode.noted (bindLdrb d b numStr) st0 (.set (.name "D") (.call "mem64" [.name "B", .name "N"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr64, bindLdrb d b numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr64, bindLdrb d b numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.read a 8 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLdr64, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindLdrb, List.lookup, regIndex_armRegName,
@@ -3453,7 +3453,7 @@ theorem agree_str64 (s b : Fin 31) (n : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeStr64 s b n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectStr64, bindStrb s b numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStr64, bindStrb s b numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hnlt : n.val * 8 < Ode.M64 := by unfold Ode.M64; have := n.isLt; omega
@@ -3470,7 +3470,7 @@ theorem agree_str64 (s b : Fin 31) (n : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := { st0 with mem := Ode.store st.mem a (st.reg (armSlot s.val)) 8 }
   let st' : Ode.State := Ode.noted (bindStrb s b numStr) st0 (.set (.call "mem64" [.name "B", .name "N"]) (.name "S")) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr64, bindStrb s b numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr64, bindStrb s b numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.write a 8 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectStr64, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindStrb, List.lookup, regIndex_armRegName,
@@ -3538,7 +3538,7 @@ theorem agree_ldr32 (d b : Fin 31) (n : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeLdr32 d b n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLdr32, bindLdrb d b numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLdr32, bindLdrb d b numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hnlt : n.val * 4 < Ode.M64 := by unfold Ode.M64; have := n.isLt; omega
@@ -3556,7 +3556,7 @@ theorem agree_ldr32 (d b : Fin 31) (n : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) val
   let st' : Ode.State := Ode.noted (bindLdrb d b numStr) st0 (.set (.name "D") (.call "low32" [.call "mem32" [.name "B", .name "N"]])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr32, bindLdrb d b numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr32, bindLdrb d b numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.read a 4 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLdr32, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindLdrb, List.lookup, regIndex_armRegName,
@@ -3628,7 +3628,7 @@ theorem agree_str32 (s b : Fin 31) (n : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeStr32 s b n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectStr32, bindStrb s b numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStr32, bindStrb s b numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hnlt : n.val * 4 < Ode.M64 := by unfold Ode.M64; have := n.isLt; omega
@@ -3646,7 +3646,7 @@ theorem agree_str32 (s b : Fin 31) (n : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := { st0 with mem := Ode.store st.mem a val32Nat 4 }
   let st' : Ode.State := Ode.noted (bindStrb s b numStr) st0 (.set (.call "mem32" [.name "B", .name "N"]) (.call "low32" [.name "S"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr32, bindStrb s b numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr32, bindStrb s b numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.write a 4 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectStr32, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindStrb, List.lookup, regIndex_armRegName,
@@ -3703,7 +3703,7 @@ theorem agree_str64_sp_fault (s : Fin 31) (n : Fin 4096) (numStr : String)
     (hmis : st.reg Ode.RSP % 16 ≠ 0) :
     ∃ ginst,
       Arm64.decode (encodeStr64Sp s n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectStr64Sp, bindStr64Sp s numStr, next⟩ u st = none ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStr64Sp, bindStr64Sp s numStr, next, none⟩ u st = none ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).status = .Exception "SP alignment fault" := by
   have hsp : gs.spAligned = false := by rw [spAligned_iff hA]; exact decide_eq_false hmis
   refine ⟨_, decode_str64_sp s n, ?_, ?_⟩
@@ -3722,7 +3722,7 @@ theorem agree_str64_sp (s : Fin 31) (n : Fin 4096) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeStr64Sp s n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectStr64Sp, bindStr64Sp s numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStr64Sp, bindStr64Sp s numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hsp : gs.spAligned = true := by rw [spAligned_iff hA]; exact decide_eq_true hal
@@ -3739,7 +3739,7 @@ theorem agree_str64_sp (s : Fin 31) (n : Fin 4096) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := { st0 with mem := Ode.store st.mem a (st.reg (armSlot s.val)) 8 }
   let st' : Ode.State := Ode.noted (bindStr64Sp s numStr) st0 (.set (.call "mem64" [.call "on16" [.name "sp"], .name "N"]) (.name "S")) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr64Sp, bindStr64Sp s numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr64Sp, bindStr64Sp s numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.write a 8 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectStr64Sp, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindStr64Sp, List.lookup, regIndex_armRegName, regIndex_sp,
@@ -3801,7 +3801,7 @@ theorem agree_bl (imm26 : BitVec 26) (prog callee : Ode.Program) (st : Ode.State
     (hA : AgreeState st gs)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64)
     (htarget : callee.base = (gs.pc + ((imm26.signExtend 64) <<< 2)).toNat) :
-    let instr : Ode.Instr := ⟨effectBl, [("I", callee.name)], next⟩
+    let instr : Ode.Instr := ⟨effectBl, [("I", callee.name)], next, none⟩
     ∃ ginst,
       Arm64.decode (encodeBl imm26) = some ginst ∧
       Ode.callTarget instr = some callee.name ∧
@@ -3844,12 +3844,12 @@ theorem agree_ret (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : 
     (hA : AgreeState st gs) :
     ∃ ginst st',
       Arm64.decode encodeRet = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectRet, [], next⟩ u st = some (.returned st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectRet, [], next, none⟩ u st = some (.returned st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st' : Ode.State := { st0 with rip := st.reg (armSlot 30) }
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectRet, [], next⟩ u st = some (.returned st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectRet, [], next, none⟩ u st = some (.returned st') := by
     have hidx : Ode.regIndex "x30" = some (armSlot 30) := by decide
     simp [Ode.exec, Ode.execAll, effectRet, hidx, st', st0]
   refine ⟨.ret (.gpr 30#5), st', decode_ret, hexec, ?_, rfl⟩
@@ -4023,7 +4023,7 @@ theorem agree_orr_v (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u :
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeOrrV x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectOrrV, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectOrrV, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let lanes : List Nat := [st.vec y.val 0 ||| st.vec z.val 0, st.vec y.val 1 ||| st.vec z.val 1,
@@ -4031,7 +4031,7 @@ theorem agree_orr_v (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u :
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "each32" [.name "or32", .name "Y", .name "Z"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectOrrV, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectOrrV, bind, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectOrrV, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
           hbx, hby, hbz, Ode.prim32, List.range, List.range.loop, List.mapM, List.mapM.loop, lanes, st', st1, st0]
   let vn := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -4107,7 +4107,7 @@ theorem agree_add_4s (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u 
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeAdd4s x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectAdd4s, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectAdd4s, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let lanes : List Nat := [(st.vec y.val 0 + st.vec z.val 0) % Ode.W32, (st.vec y.val 1 + st.vec z.val 1) % Ode.W32,
@@ -4115,7 +4115,7 @@ theorem agree_add_4s (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u 
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "each32" [.name "add32", .name "Y", .name "Z"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAdd4s, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAdd4s, bind, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAdd4s, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
           hbx, hby, hbz, Ode.prim32, List.range, List.range.loop, List.mapM, List.mapM.loop, lanes, st', st1, st0]
   let vn := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -4290,7 +4290,7 @@ theorem agree_ushr_4s (x y i : Fin 32) (numStr : String) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeUshr4s x y i) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectUshr4s, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectUshr4s, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hi := i.isLt
@@ -4302,7 +4302,7 @@ theorem agree_ushr_4s (x y i : Fin 32) (numStr : String) (bind : Ode.Bind)
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "each32" [.name "shr32", .name "Y", .name "I"])) st1
   have hvecI : Ode.vecOf bind "I" = none := by simp [Ode.vecOf, Ode.isVectorLetter]
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectUshr4s, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectUshr4s, bind, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectUshr4s, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
           hbx, hby, hvecI, hbi, Ode.value, Ode.isNumberLetter, hnum, hmodI, Ode.prim32,
           List.range, List.range.loop, List.mapM, List.mapM.loop, lanes, sh, st', st1, st0]
@@ -4393,7 +4393,7 @@ theorem agree_shl_4s (x y i : Fin 32) (numStr : String) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeShl4s x y i) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectShl4s, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectShl4s, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hi := i.isLt
@@ -4404,7 +4404,7 @@ theorem agree_shl_4s (x y i : Fin 32) (numStr : String) (bind : Ode.Bind)
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "each32" [.name "shl32", .name "Y", .name "I"])) st1
   have hvecI : Ode.vecOf bind "I" = none := by simp [Ode.vecOf, Ode.isVectorLetter]
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectShl4s, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectShl4s, bind, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectShl4s, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
           hbx, hby, hvecI, hbi, Ode.value, Ode.isNumberLetter, hnum, hmodI, Ode.prim32,
           List.range, List.range.loop, List.mapM, List.mapM.loop, lanes, st', st1, st0]
@@ -4585,7 +4585,7 @@ theorem agree_ld1_4s (x : Fin 32) (b : Fin 31) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeLd1_4s x b) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLd1_4s, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLd1_4s, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let a := st.reg (armSlot b.val)
@@ -4598,7 +4598,7 @@ theorem agree_ld1_4s (x : Fin 32) (b : Fin 31) (bind : Ode.Bind)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "mem128" [.name "B", .number 0])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLd1_4s, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLd1_4s, bind, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.read a 16 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLd1_4s, Ode.execStmt, Ode.lanesOf, Ode.values, Ode.sumList,
           hbx, Ode.value, Ode.isNumberLetter, hbb, ha_mod, hall,
@@ -4659,7 +4659,7 @@ theorem agree_st1_4s (x : Fin 32) (b : Fin 31) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeSt1_4s x b) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectSt1_4s, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectSt1_4s, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let a := st.reg (armSlot b.val)
@@ -4672,7 +4672,7 @@ theorem agree_st1_4s (x : Fin 32) (b : Fin 31) (bind : Ode.Bind)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := { st0 with mem := mem' }
   let st' : Ode.State := Ode.noted bind st0 (.vset (.call "mem128" [.name "B", .number 0]) (.name "X")) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSt1_4s, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSt1_4s, bind, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.write a 16 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectSt1_4s, Ode.execStmt, Ode.vecArg, Ode.values, Ode.sumList,
           hbx, Ode.value, Ode.isNumberLetter, hbb, ha_mod, hall,
@@ -4849,7 +4849,7 @@ theorem agree_lsl_ri (d s : Fin 31) (sh : Fin 63) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeLslRi d s sh) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLslRi, bindRri d s numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLslRi, bindRri d s numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let shift := sh.val + 1
@@ -4861,7 +4861,7 @@ theorem agree_lsl_ri (d s : Fin 31) (sh : Fin 63) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) val
   let st' : Ode.State := Ode.noted (bindRri d s numStr) st0 (.set (.name "D") (.call "shl64" [.name "S", .name "I"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLslRi, bindRri d s numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLslRi, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectLslRi, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.prim,
           Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
           regIndex_armRegName, hnum, hmod, val, shift, st', st1, st0]
@@ -4969,7 +4969,7 @@ theorem agree_fmov_d (x : Fin 32) (s : Fin 31) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeFmovD x s) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectFmovD, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectFmovD, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let sv := st.reg (armSlot s.val)
@@ -4977,7 +4977,7 @@ theorem agree_fmov_d (x : Fin 32) (s : Fin 31) (bind : Ode.Bind)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "lanes_of64" [.name "S"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectFmovD, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectFmovD, bind, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectFmovD, Ode.execStmt, Ode.lanesOf, Ode.values,
           Ode.value, Ode.isNumberLetter, hbx, hbs, lanes, sv, st', st1, st0]
   let gval := gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))
@@ -5232,7 +5232,7 @@ private theorem agree_lanes_helper (x : Fin 32) (bind : Ode.Bind)
     (hA : AgreeState st gs)
     (stmt : Ode.Stmt) (l0 l1 l2 l3 : Nat) (ginst : Arm64.Instr) (word : BitVec 32) (res : BitVec 128)
     (hdec : Arm64.decode word = some ginst)
-    (heff : Ode.exec Ode.Perm.all prog ⟨[stmt], bind, next⟩ u st =
+    (heff : Ode.exec Ode.Perm.all prog ⟨[stmt], bind, next, none⟩ u st =
       some (.next (Ode.noted bind { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
         stmt (Ode.setVec { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] } x.val [l0, l1, l2, l3] (u 0)))))
     (hgs : Arm64.execInstWithSvc Arm64.noSyscalls ginst gs = (gs.writeVReg128 (BitVec.ofNat 5 x.val) res).advancePC)
@@ -5243,7 +5243,7 @@ private theorem agree_lanes_helper (x : Fin 32) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst' st',
       Arm64.decode word = some ginst' ∧
-      Ode.exec Ode.Perm.all prog ⟨[stmt], bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨[stmt], bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst' gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst' gs).pstate = gs.pstate := by
   refine ⟨ginst, _, hdec, heff, ?_, by rw [hgs]; rfl⟩
@@ -5270,7 +5270,7 @@ theorem agree_uzp1_4s (x y z : Fin 32) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeUzp1_4s x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectUzp1_4s, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectUzp1_4s, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vy := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -5309,7 +5309,7 @@ theorem agree_uzp2_4s (x y z : Fin 32) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeUzp2_4s x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectUzp2_4s, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectUzp2_4s, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vy := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -5348,7 +5348,7 @@ theorem agree_zip1_4s (x y z : Fin 32) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeZip1_4s x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectZip1_4s, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectZip1_4s, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vy := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -5385,7 +5385,7 @@ theorem agree_zip2_4s (x y z : Fin 32) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeZip2_4s x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectZip2_4s, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectZip2_4s, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vy := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -5422,7 +5422,7 @@ theorem agree_zip1_2d (x y z : Fin 32) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeZip1_2d x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectZip1_2d, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectZip1_2d, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vy := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -5458,7 +5458,7 @@ theorem agree_zip2_2d (x y z : Fin 32) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeZip2_2d x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectZip2_2d, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectZip2_2d, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vy := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -5608,7 +5608,7 @@ theorem agree_ext_4 (x y z : Fin 32) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeExt4 x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectExt4, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectExt4, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vy := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -5642,7 +5642,7 @@ theorem agree_ext_8 (x y z : Fin 32) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeExt8 x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectExt8, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectExt8, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vy := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -5676,7 +5676,7 @@ theorem agree_ext_12 (x y z : Fin 32) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeExt12 x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectExt12, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectExt12, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vy := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -5769,7 +5769,7 @@ theorem agree_lsr_ri (d s : Fin 31) (sh : Fin 64) (numStr : String)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeLsrRi d s sh) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLsrRi, bindRri d s numStr, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLsrRi, bindRri d s numStr, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hshlt : sh.val < Ode.M64 := by unfold Ode.M64; have := sh.isLt; omega
@@ -5783,7 +5783,7 @@ theorem agree_lsr_ri (d s : Fin 31) (sh : Fin 64) (numStr : String)
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) val
   let st' : Ode.State := Ode.noted (bindRri d s numStr) st0 (.set (.name "D") (.call "shr64" [.name "S", .name "I"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLsrRi, bindRri d s numStr, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLsrRi, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectLsrRi, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.prim,
           Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
           regIndex_armRegName, hnum, hmod, hsmod, val, st', st1, st0]
@@ -5875,14 +5875,14 @@ theorem agree_orr_rrr (d s p : Fin 31)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeOrrRrr d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectOrrRrr, bindAddRrr d s p, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectOrrRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let val := (st.reg (armSlot s.val) ||| st.reg (armSlot p.val)) % Ode.M64
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) val
   let st' : Ode.State := Ode.noted (bindAddRrr d s p) st0 (.set (.name "D") (.call "or64" [.name "S", .name "P"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectOrrRrr, bindAddRrr d s p, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectOrrRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectOrrRrr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.prim,
           Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddRrr, List.lookup,
           regIndex_armRegName, val, st', st1, st0]
@@ -5978,14 +5978,14 @@ theorem agree_and_rrr (d s p : Fin 31)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeAndRrr d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectAndRrr, bindAddRrr d s p, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectAndRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let val := (st.reg (armSlot s.val) &&& st.reg (armSlot p.val)) % Ode.M64
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) val
   let st' : Ode.State := Ode.noted (bindAddRrr d s p) st0 (.set (.name "D") (.call "and64" [.name "S", .name "P"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAndRrr, bindAddRrr d s p, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAndRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAndRrr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.prim,
           Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddRrr, List.lookup,
           regIndex_armRegName, val, st', st1, st0]
@@ -6321,7 +6321,7 @@ theorem agree_ldr128 (x : Fin 32) (b : Fin 31) (n : Fin 4096) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeLdr128 x b n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLdr128, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLdr128, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hnlt : n.val * 16 < Ode.M64 := by unfold Ode.M64; have := n.isLt; omega
@@ -6338,7 +6338,7 @@ theorem agree_ldr128 (x : Fin 32) (b : Fin 31) (n : Fin 4096) (bind : Ode.Bind)
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "mem128" [.name "B", .name "N"])) st1
   have hvalN := bind_lookup_N hbn
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr128, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr128, bind, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.read a 16 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLdr128, Ode.execStmt, Ode.lanesOf, Ode.values, Ode.sumList,
           hbx, hvalN, Ode.value, Ode.isNumberLetter, hbb, ha_mod, hall,
@@ -6371,7 +6371,7 @@ theorem agree_str128 (x : Fin 32) (b : Fin 31) (n : Fin 4096) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeStr128 x b n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectStr128, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStr128, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hnlt : n.val * 16 < Ode.M64 := by unfold Ode.M64; have := n.isLt; omega
@@ -6388,7 +6388,7 @@ theorem agree_str128 (x : Fin 32) (b : Fin 31) (n : Fin 4096) (bind : Ode.Bind)
   let st1 : Ode.State := { st0 with mem := mem' }
   let st' : Ode.State := Ode.noted bind st0 (.vset (.call "mem128" [.name "B", .name "N"]) (.name "X")) st1
   have hvalN := bind_lookup_N hbn
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr128, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr128, bind, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.write a 16 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectStr128, Ode.execStmt, Ode.vecArg, Ode.values, Ode.sumList,
           hbx, hvalN, Ode.value, Ode.isNumberLetter, hbb, ha_mod, hall,
@@ -6413,7 +6413,7 @@ theorem agree_ldr128_sp_fault (x : Fin 32) (n : Fin 4096) (bind : Ode.Bind)
     (hmis : st.reg Ode.RSP % 16 ≠ 0) :
     ∃ ginst,
       Arm64.decode (encodeLdr128Sp x n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLdr128Sp, bind, next⟩ u st = none ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLdr128Sp, bind, next, none⟩ u st = none ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).status = .Exception "SP alignment fault" := by
   have hsp : gs.spAligned = false := by rw [spAligned_iff hA]; exact decide_eq_false hmis
   refine ⟨_, decode_ldr128_sp x n, ?_, ?_⟩
@@ -6432,7 +6432,7 @@ theorem agree_ldr128_sp (x : Fin 32) (n : Fin 4096) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeLdr128Sp x n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectLdr128Sp, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectLdr128Sp, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hsp : gs.spAligned = true := by rw [spAligned_iff hA]; exact decide_eq_true hal
@@ -6450,7 +6450,7 @@ theorem agree_ldr128_sp (x : Fin 32) (n : Fin 4096) (bind : Ode.Bind)
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "mem128" [.call "on16" [.name "sp"], .name "N"])) st1
   have hvalN := bind_lookup_N hbn
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr128Sp, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr128Sp, bind, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.read a 16 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLdr128Sp, Ode.execStmt, Ode.lanesOf, Ode.values, Ode.sumList,
           hbx, hvalN, Ode.value, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, Ode.prim, regIndex_sp,
@@ -6480,7 +6480,7 @@ theorem agree_str128_sp_fault (x : Fin 32) (n : Fin 4096) (bind : Ode.Bind)
     (hmis : st.reg Ode.RSP % 16 ≠ 0) :
     ∃ ginst,
       Arm64.decode (encodeStr128Sp x n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectStr128Sp, bind, next⟩ u st = none ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStr128Sp, bind, next, none⟩ u st = none ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).status = .Exception "SP alignment fault" := by
   have hsp : gs.spAligned = false := by rw [spAligned_iff hA]; exact decide_eq_false hmis
   refine ⟨_, decode_str128_sp x n, ?_, ?_⟩
@@ -6499,7 +6499,7 @@ theorem agree_str128_sp (x : Fin 32) (n : Fin 4096) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeStr128Sp x n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectStr128Sp, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStr128Sp, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   have hsp : gs.spAligned = true := by rw [spAligned_iff hA]; exact decide_eq_true hal
@@ -6517,7 +6517,7 @@ theorem agree_str128_sp (x : Fin 32) (n : Fin 4096) (bind : Ode.Bind)
   let st1 : Ode.State := { st0 with mem := mem' }
   let st' : Ode.State := Ode.noted bind st0 (.vset (.call "mem128" [.call "on16" [.name "sp"], .name "N"]) (.name "X")) st1
   have hvalN := bind_lookup_N hbn
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr128Sp, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr128Sp, bind, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.write a 16 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectStr128Sp, Ode.execStmt, Ode.vecArg, Ode.values, Ode.sumList,
           hbx, hvalN, Ode.value, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, Ode.prim, regIndex_sp,
@@ -6588,7 +6588,7 @@ theorem agree_and_v (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u :
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeAndV x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectAndV, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectAndV, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let lanes : List Nat := [st.vec y.val 0 &&& st.vec z.val 0, st.vec y.val 1 &&& st.vec z.val 1,
@@ -6596,7 +6596,7 @@ theorem agree_and_v (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u :
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "each32" [.name "and32", .name "Y", .name "Z"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAndV, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectAndV, bind, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAndV, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
           hbx, hby, hbz, Ode.prim32, List.range, List.range.loop, List.mapM, List.mapM.loop, lanes, st', st1, st0]
   let vn := gs.readVReg128 (BitVec.ofNat 5 y.val)
@@ -6733,7 +6733,7 @@ private theorem agree_csel_core (c : BitVec 4) (flag : String) (d s p : Fin 31) 
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeCsel c d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectCsel flag, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectCsel flag, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let holds := Arm64.ConditionHolds (Arm64.CondCode.ofBits c) gs.pstate
@@ -6745,7 +6745,7 @@ private theorem agree_csel_core (c : BitVec 4) (flag : String) (d s p : Fin 31) 
   have hflag0 : Ode.flagVal st0 flag = Ode.flagVal st flag := by simp [Ode.flagVal, st0]
   have hns : Ode.isNumberLetter "S" = false := rfl
   have hnp : Ode.isNumberLetter "P" = false := rfl
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectCsel flag, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectCsel flag, bind, next, none⟩ u st = some (.next st') := by
     cases hh : holds <;>
       simp [Ode.exec, Ode.execAll, effectCsel, Ode.execStmt, Ode.isUnknown,
             Ode.value, Ode.values, Ode.memSize, Ode.prim,
@@ -6768,7 +6768,7 @@ theorem agree_csel_eq (d s p : Fin 31) (bind : Ode.Bind) (prog : Ode.Program) (u
     (hbd : Ode.regOf bind "D" = some (armSlot d.val)) (hbs : Ode.regOf bind "S" = some (armSlot s.val))
     (hbp : Ode.regOf bind "P" = some (armSlot p.val)) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st', Arm64.decode (encodeCselEq d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectCselEq, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectCselEq, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate :=
   agree_csel_core 0#4 "zf" d s p bind prog u st gs next hA hbd hbs hbp
@@ -6779,7 +6779,7 @@ theorem agree_csel_ne (d s p : Fin 31) (bind : Ode.Bind) (prog : Ode.Program) (u
     (hbd : Ode.regOf bind "D" = some (armSlot d.val)) (hbs : Ode.regOf bind "S" = some (armSlot s.val))
     (hbp : Ode.regOf bind "P" = some (armSlot p.val)) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st', Arm64.decode (encodeCselNe d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectCselNe, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectCselNe, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate :=
   agree_csel_core 1#4 "nzf" d s p bind prog u st gs next hA hbd hbs hbp
@@ -6790,7 +6790,7 @@ theorem agree_csel_hs (d s p : Fin 31) (bind : Ode.Bind) (prog : Ode.Program) (u
     (hbd : Ode.regOf bind "D" = some (armSlot d.val)) (hbs : Ode.regOf bind "S" = some (armSlot s.val))
     (hbp : Ode.regOf bind "P" = some (armSlot p.val)) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st', Arm64.decode (encodeCselHs d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectCselHs, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectCselHs, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate :=
   agree_csel_core 2#4 "ncf" d s p bind prog u st gs next hA hbd hbs hbp
@@ -6801,7 +6801,7 @@ theorem agree_csel_lo (d s p : Fin 31) (bind : Ode.Bind) (prog : Ode.Program) (u
     (hbd : Ode.regOf bind "D" = some (armSlot d.val)) (hbs : Ode.regOf bind "S" = some (armSlot s.val))
     (hbp : Ode.regOf bind "P" = some (armSlot p.val)) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st', Arm64.decode (encodeCselLo d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectCselLo, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectCselLo, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate :=
   agree_csel_core 3#4 "cf" d s p bind prog u st gs next hA hbd hbs hbp
@@ -6812,7 +6812,7 @@ theorem agree_csel_hi (d s p : Fin 31) (bind : Ode.Bind) (prog : Ode.Program) (u
     (hbd : Ode.regOf bind "D" = some (armSlot d.val)) (hbs : Ode.regOf bind "S" = some (armSlot s.val))
     (hbp : Ode.regOf bind "P" = some (armSlot p.val)) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st', Arm64.decode (encodeCselHi d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectCselHi, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectCselHi, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate :=
   agree_csel_core 8#4 "hi" d s p bind prog u st gs next hA hbd hbs hbp
@@ -6825,7 +6825,7 @@ theorem agree_csel_ls (d s p : Fin 31) (bind : Ode.Bind) (prog : Ode.Program) (u
     (hbd : Ode.regOf bind "D" = some (armSlot d.val)) (hbs : Ode.regOf bind "S" = some (armSlot s.val))
     (hbp : Ode.regOf bind "P" = some (armSlot p.val)) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st', Arm64.decode (encodeCselLs d s p) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectCselLs, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectCselLs, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate :=
   agree_csel_core 9#4 "nhi" d s p bind prog u st gs next hA hbd hbs hbp
@@ -7249,7 +7249,7 @@ theorem agree_sha256su0 (x y : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeSha256su0 x y) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectSha256su0, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectSha256su0, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vx := gs.readVReg128 (BitVec.ofNat 5 x.val)
@@ -7266,7 +7266,7 @@ theorem agree_sha256su0 (x y : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "sha256msg1" [.name "X", .name "Y"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSha256su0, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSha256su0, bind, next, none⟩ u st = some (.next st') := by
     have hxa : ("X" == "above128") = false := by decide
     simp only [Ode.exec, Ode.execAll, effectSha256su0, Ode.execStmt,
                lanesOf_sha256msg1 Ode.Perm.all bind st0 hbx hby, hxa, hbx, Bool.false_eq_true, ↓reduceIte,
@@ -7374,7 +7374,7 @@ theorem agree_sha256su1 (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) 
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeSha256su1 x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectSha256su1, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectSha256su1, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vx := gs.readVReg128 (BitVec.ofNat 5 x.val)
@@ -7410,7 +7410,7 @@ theorem agree_sha256su1 (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) 
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "sha256su1" [.name "X", .name "Y", .name "Z"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSha256su1, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSha256su1, bind, next, none⟩ u st = some (.next st') := by
     simp only [Ode.exec, Ode.execAll, effectSha256su1, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
                hbx, hby, hbz, List.range, List.range.loop, List.map, st', st1, st0]
     rfl
@@ -7503,7 +7503,7 @@ theorem agree_sha256h (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeSha256h x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectSha256h, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectSha256h, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vx := gs.readVReg128 (BitVec.ofNat 5 x.val)
@@ -7526,7 +7526,7 @@ theorem agree_sha256h (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "sha256h" [.name "X", .name "Y", .name "Z"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSha256h, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSha256h, bind, next, none⟩ u st = some (.next st') := by
     simp only [Ode.exec, Ode.execAll, effectSha256h, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
                hbx, hby, hbz, List.range, List.range.loop, List.map, st', st1, st0]
     rfl
@@ -7568,7 +7568,7 @@ theorem agree_sha256h2 (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeSha256h2 x y z) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectSha256h2, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectSha256h2, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let vx := gs.readVReg128 (BitVec.ofNat 5 x.val)
@@ -7591,7 +7591,7 @@ theorem agree_sha256h2 (x y z : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st1 : Ode.State := Ode.setVec st0 x.val lanes (u 0)
   let st' : Ode.State := Ode.noted bind st0 (.vset (.name "X") (.call "sha256h2" [.name "X", .name "Y", .name "Z"])) st1
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSha256h2, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectSha256h2, bind, next, none⟩ u st = some (.next st') := by
     simp only [Ode.exec, Ode.execAll, effectSha256h2, Ode.execStmt, Ode.lanesOf, Ode.vecArg,
                hbx, hby, hbz, List.range, List.range.loop, List.map, st', st1, st0]
     rfl
@@ -7848,12 +7848,12 @@ theorem agree_prfm_l1 (b : Fin 31) (n : Fin 4096) (bind : Ode.Bind)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodePrfmL1 b n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st' : Ode.State := Ode.noted bind st0 (.touch [.name "B", .name "N"]) st0
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectPrfm, Ode.execStmt, st', st0]
   refine ⟨_, st', decode_prfm_l1 b n, hexec, ?_, rfl⟩
   refine ⟨hA.running, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -7872,12 +7872,12 @@ theorem agree_prfm_strm (b : Fin 31) (n : Fin 4096) (bind : Ode.Bind)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodePrfmStrm b n) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
   let st' : Ode.State := Ode.noted bind st0 (.touch [.name "B", .name "N"]) st0
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectPrfm, bind, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectPrfm, Ode.execStmt, st', st0]
   refine ⟨_, st', decode_prfm_strm b n, hexec, ?_, rfl⟩
   refine ⟨hA.running, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -7992,7 +7992,7 @@ theorem agree_stnp64 (s p b : Fin 31) (imm7 : BitVec 7) (bind : Ode.Bind)
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeStnp64 s p b imm7) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectStnp64, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStnp64, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let a : Nat := ((st.reg (armSlot b.val) : Int) + imm7.toInt * 8).toNat
@@ -8049,7 +8049,7 @@ theorem agree_stnp64 (s p b : Fin 31) (imm7 : BitVec 7) (bind : Ode.Bind)
     simp only [Ode.execStmt, Ode.isUnknown, hunk, Bool.false_eq_true, ↓reduceIte, hvalP, hms,
                hvs, hsum, hall2]
     rfl
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStnp64, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStnp64, bind, next, none⟩ u st = some (.next st') := by
     change Ode.execAll Ode.Perm.all bind prog.base u 0 st0 effectStnp64 = some (.next st')
     simp only [effectStnp64, Ode.execAll, hstep1, hstep2, st1n, st']
   have hw1' : gs.mem.canWrite (BitVec.ofNat 64 a) 8 = true := by rw [hea_bv] at hwrite1; exact hwrite1
@@ -8152,7 +8152,7 @@ theorem agree_stnp128 (x y : Fin 32) (b : Fin 31) (imm7 : BitVec 7) (bind : Ode.
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
       Arm64.decode (encodeStnp128 x y b imm7) = some ginst ∧
-      Ode.exec Ode.Perm.all prog ⟨effectStnp128, bind, next⟩ u st = some (.next st') ∧
+      Ode.exec Ode.Perm.all prog ⟨effectStnp128, bind, next, none⟩ u st = some (.next st') ∧
       AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
       (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
   let a : Nat := ((st.reg (armSlot b.val) : Int) + imm7.toInt * 16).toNat
@@ -8204,7 +8204,7 @@ theorem agree_stnp128 (x y : Fin 32) (b : Fin 31) (imm7 : BitVec 7) (bind : Ode.
       simpa only [Ode.sumList, Nat.add_zero, Nat.add_assoc] using ha_mod2
     simp only [Ode.execStmt, hvs, hvec, hsum, hall2, show ("mem128" == "mem128a") = false by decide]
     rfl
-  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStnp128, bind, next⟩ u st = some (.next st') := by
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectStnp128, bind, next, none⟩ u st = some (.next st') := by
     change Ode.execAll Ode.Perm.all bind prog.base u 0 st0 effectStnp128 = some (.next st')
     simp only [effectStnp128, Ode.execAll, hstep1, hstep2, st1n, st']
   have hw1' : gs.mem.canWrite (BitVec.ofNat 64 a) 16 = true := by rw [hea_bv] at hwrite1; exact hwrite1
@@ -8236,5 +8236,263 @@ theorem agree_stnp128 (x y : Fin 32) (b : Fin 31) (imm7 : BitVec 7) (bind : Ode.
     unfold Ode.M64 at hpc; rw [this, Nat.mod_eq_of_lt hpc]
   · simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Ode.noted] using hA.zf
   · simpa [st', st2, st1n, st1, st0, Arm64.State.advancePC, Arm64.State.setMem, Ode.noted] using hA.cf
+
+/-! ## Row 72: `mov32_rr` (`mov D32, S32 | .mov32 .D .S | D = low32(S)`) -/
+
+def encodeMov32Rr (d s : Fin 31) : BitVec 32 :=
+  0x2a0003e0#32 ||| (BitVec.ofNat 32 s.val <<< 16) ||| BitVec.ofNat 32 d.val
+
+def effectMov32Rr : List Ode.Stmt := [.set (.name "D") (.call "low32" [.name "S"])]
+
+theorem encodeMov32Rr_fixed (d s : Fin 31) :
+    encodeMov32Rr d s &&& 0xffe0ffe0#32 = 0x2a0003e0#32 &&& 0xffe0ffe0#32 := by
+  have hd : d.val < 2 ^ 5 := by omega
+  have hs : s.val < 2 ^ 5 := by omega
+  have h1 : (BitVec.ofNat 32 s.val <<< 16) &&& 0xffe0ffe0#32 = 0#32 := field_and_eq_zero hs (by decide)
+  have h2 : (BitVec.ofNat 32 d.val <<< 0) &&& 0xffe0ffe0#32 = 0#32 := field_and_eq_zero hd (by decide)
+  simp only [BitVec.shiftLeft_zero] at h2
+  unfold encodeMov32Rr; simp only [BitVec.and_or_distrib_right, h1, h2, BitVec.or_zero]
+
+theorem decode_mov32_rr (d s : Fin 31) :
+    Arm64.decode (encodeMov32Rr d s) =
+      some (.logicalShift .W32 .ORR (.gpr (BitVec.ofNat 5 d.val)) .xzr (.gpr (BitVec.ofNat 5 s.val)) .LSL 0) := by
+  have hf := encodeMov32Rr_fixed d s
+  have hd : d.val < 2 ^ 5 := by omega
+  have hs : s.val < 2 ^ 5 := by omega
+  have ex_d : (encodeMov32Rr d s).extractLsb' 0 5 = BitVec.ofNat 5 d.val := by
+    unfold encodeMov32Rr; simp only [extract_or]
+    have h0 : (0x2a0003e0#32).extractLsb' 0 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 s.val <<< 16).extractLsb' 0 5 = 0#5 := extract_field_miss hs (by omega)
+    have h2 : (BitVec.ofNat 32 d.val <<< 0).extractLsb' 0 5 = BitVec.ofNat 5 d.val := extract_field_hit (by omega)
+    simp only [BitVec.shiftLeft_zero] at h2; rw [h0, h1, h2]; simp
+  have ex_s : (encodeMov32Rr d s).extractLsb' 16 5 = BitVec.ofNat 5 s.val := by
+    unfold encodeMov32Rr; simp only [extract_or]
+    have h0 : (0x2a0003e0#32).extractLsb' 16 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 s.val <<< 16).extractLsb' 16 5 = BitVec.ofNat 5 s.val := extract_field_hit (by omega)
+    have h2 : (BitVec.ofNat 32 d.val <<< 0).extractLsb' 16 5 = 0#5 := extract_field_miss hd (by omega)
+    simp only [BitVec.shiftLeft_zero] at h2; rw [h0, h1, h2]; simp
+  have hsf : (encodeMov32Rr d s).getLsbD 31 = false := by rw [getLsbD_of_fixed hf (by decide)]; decide
+  have hopc : (encodeMov32Rr d s).extractLsb' 29 2 = 1#2 := by rw [extract_of_fixed hf (by decide)]; decide
+  have hsh : (encodeMov32Rr d s).extractLsb' 22 2 = 0#2 := by rw [extract_of_fixed hf (by decide)]; decide
+  have hnbit : (encodeMov32Rr d s).getLsbD 21 = false := by rw [getLsbD_of_fixed hf (by decide)]; decide
+  have himm6 : (encodeMov32Rr d s).extractLsb' 10 6 = 0#6 := by rw [extract_of_fixed hf (by decide)]; decide
+  have hrn : (encodeMov32Rr d s).extractLsb' 5 5 = 31#5 := by rw [extract_of_fixed hf (by decide)]; decide
+  unfold Arm64.decode
+  simp only [word_ne_of_fixed hf (c := 0xd503201f#32) (by decide),
+             hsf, hopc, hsh, hnbit, himm6, hrn, ex_d, ex_s, fromZRBits_fin31,
+             mask_ne_of_fixed hf (m := 0xffe0001f#32) (c := 0xd4000001#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xffe0001f#32) (c := 0xd4200000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xfffff01f#32) (c := 0xd503201f#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xffff0000#32) (c := 0x00000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xffffffe0#32) (c := 0xd50b7420#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f800000#32) (c := 0x11000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f800000#32) (c := 0x12000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f800000#32) (c := 0x12800000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f800000#32) (c := 0x13000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7f800000#32) (c := 0x13800000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7c000000#32) (c := 0x14000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7e000000#32) (c := 0x34000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7e000000#32) (c := 0x36000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xff000010#32) (c := 0x54000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xff9ffc1f#32) (c := 0xd61f0000#32) (by decide),
+             mask_of_fixed hf (m := 0x1f000000#32) (by decide),
+             Bool.false_eq_true, ↓reduceIte]
+  rfl
+
+theorem agree_mov32_rr (d s : Fin 31)
+    (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
+    (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
+    ∃ ginst st',
+      Arm64.decode (encodeMov32Rr d s) = some ginst ∧
+      Ode.exec Ode.Perm.all prog ⟨effectMov32Rr, bindMovRr d s, next, none⟩ u st = some (.next st') ∧
+      AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
+      (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
+  let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
+  let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) (st.reg (armSlot s.val) % 2 ^ 32)
+  let st' : Ode.State := Ode.noted (bindMovRr d s) st0 (.set (.name "D") (.call "low32" [.name "S"])) st1
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectMov32Rr, bindMovRr d s, next, none⟩ u st = some (.next st') := by
+    simp [Ode.exec, Ode.execAll, effectMov32Rr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values,
+          Ode.memSize, Ode.prim, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindMovRr,
+          List.lookup, regIndex_armRegName, st', st1, st0]
+  have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
+      (.logicalShift .W32 .ORR (.gpr (BitVec.ofNat 5 d.val)) .xzr (.gpr (BitVec.ofNat 5 s.val)) .LSL 0) gs =
+      (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val))
+        (((gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))).truncate 32).zeroExtend 64)).advancePC := by
+    simp [Arm64.execInstWithSvc, Arm64.execLogicalShift, Arm64.evalLogical, Arm64.shiftVal, Arm64.shift32,
+          Arm64.State.readReg, Arm64.State.readReg32, Arm64.State.readReg64, Arm64.State.writeReg]
+  have hv : (((gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))).truncate 32).zeroExtend 64).toNat =
+      st.reg (armSlot s.val) % 2 ^ 32 := by
+    simp only [BitVec.toNat_setWidth, hA.gpr s]
+    have hlt : st.reg (armSlot s.val) % 2 ^ 32 < 2 ^ 64 := Nat.lt_trans (Nat.mod_lt _ (by decide)) (by decide)
+    rw [Nat.mod_eq_of_lt hlt]
+  refine ⟨_, st', decode_mov32_rr d s, hexec, ?_, by rw [hgs]; rfl⟩
+  rw [hgs]; exact agreeState_writeGpr hA d _ _ hv _ _ hnext hpc
+
+/-! ## Row 73: `movk_ri` (`movk D64, I, lsl K | .movk .D I K | D = set16(D, I, K)`) -/
+
+def encodeMovkRi (d : Fin 31) (imm : Fin 65536) (hw : Fin 4) : BitVec 32 :=
+  0xf2800000#32 ||| (BitVec.ofNat 32 hw.val <<< 21) ||| (BitVec.ofNat 32 imm.val <<< 5) ||| BitVec.ofNat 32 d.val
+
+def effectMovkRi : List Ode.Stmt := [.set (.name "D") (.call "set16" [.name "D", .name "I", .name "K"])]
+def bindMovkRi (d : Fin 31) (immStr kStr : String) : Ode.Bind :=
+  [("D", armRegName d.val), ("I", immStr), ("K", kStr)]
+
+theorem encodeMovkRi_fixed (d : Fin 31) (imm : Fin 65536) (hw : Fin 4) :
+    encodeMovkRi d imm hw &&& 0xff800000#32 = 0xf2800000#32 &&& 0xff800000#32 := by
+  have hd : d.val < 2 ^ 5 := by omega
+  have hi : imm.val < 2 ^ 16 := imm.isLt
+  have hhw : hw.val < 2 ^ 2 := hw.isLt
+  have h1 : (BitVec.ofNat 32 hw.val <<< 21) &&& 0xff800000#32 = 0#32 := field_and_eq_zero hhw (by decide)
+  have h2 : (BitVec.ofNat 32 imm.val <<< 5) &&& 0xff800000#32 = 0#32 := field_and_eq_zero hi (by decide)
+  have h3 : (BitVec.ofNat 32 d.val <<< 0) &&& 0xff800000#32 = 0#32 := field_and_eq_zero hd (by decide)
+  simp only [BitVec.shiftLeft_zero] at h3
+  unfold encodeMovkRi; simp only [BitVec.and_or_distrib_right, h1, h2, h3, BitVec.or_zero]
+
+theorem decode_movk_ri (d : Fin 31) (imm : Fin 65536) (hw : Fin 4) :
+    Arm64.decode (encodeMovkRi d imm hw) =
+      some (.moveWide .W64 .MOVK (.gpr (BitVec.ofNat 5 d.val)) (BitVec.ofNat 16 imm.val) (hw.val * 16)) := by
+  have hf := encodeMovkRi_fixed d imm hw
+  have hd : d.val < 2 ^ 5 := by omega
+  have hi : imm.val < 2 ^ 16 := imm.isLt
+  have hhw : hw.val < 2 ^ 2 := hw.isLt
+  have ex_d : (encodeMovkRi d imm hw).extractLsb' 0 5 = BitVec.ofNat 5 d.val := by
+    unfold encodeMovkRi; simp only [extract_or]
+    have h0 : (0xf2800000#32).extractLsb' 0 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 hw.val <<< 21).extractLsb' 0 5 = 0#5 := extract_field_miss hhw (by omega)
+    have h2 : (BitVec.ofNat 32 imm.val <<< 5).extractLsb' 0 5 = 0#5 := extract_field_miss hi (by omega)
+    have h3 : (BitVec.ofNat 32 d.val <<< 0).extractLsb' 0 5 = BitVec.ofNat 5 d.val := extract_field_hit (by omega)
+    simp only [BitVec.shiftLeft_zero] at h3; rw [h0, h1, h2, h3]; simp
+  have ex_i : (encodeMovkRi d imm hw).extractLsb' 5 16 = BitVec.ofNat 16 imm.val := by
+    unfold encodeMovkRi; simp only [extract_or]
+    have h0 : (0xf2800000#32).extractLsb' 5 16 = 0#16 := by decide
+    have h1 : (BitVec.ofNat 32 hw.val <<< 21).extractLsb' 5 16 = 0#16 := extract_field_miss hhw (by omega)
+    have h2 : (BitVec.ofNat 32 imm.val <<< 5).extractLsb' 5 16 = BitVec.ofNat 16 imm.val := extract_field_hit (by omega)
+    have h3 : (BitVec.ofNat 32 d.val <<< 0).extractLsb' 5 16 = 0#16 := extract_field_miss hd (by omega)
+    simp only [BitVec.shiftLeft_zero] at h3; rw [h0, h1, h2, h3]; simp
+  have ex_hw : (encodeMovkRi d imm hw).extractLsb' 21 2 = BitVec.ofNat 2 hw.val := by
+    unfold encodeMovkRi; simp only [extract_or]
+    have h0 : (0xf2800000#32).extractLsb' 21 2 = 0#2 := by decide
+    have h1 : (BitVec.ofNat 32 hw.val <<< 21).extractLsb' 21 2 = BitVec.ofNat 2 hw.val := extract_field_hit (by omega)
+    have h2 : (BitVec.ofNat 32 imm.val <<< 5).extractLsb' 21 2 = 0#2 := extract_field_miss hi (by omega)
+    have h3 : (BitVec.ofNat 32 d.val <<< 0).extractLsb' 21 2 = 0#2 := extract_field_miss hd (by omega)
+    simp only [BitVec.shiftLeft_zero] at h3; rw [h0, h1, h2, h3]; simp
+  have ex_hw_nat : ((encodeMovkRi d imm hw).extractLsb' 21 2).toNat = hw.val := by
+    rw [ex_hw, BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hhw
+  have hsf : (encodeMovkRi d imm hw).getLsbD 31 = true := by rw [getLsbD_of_fixed hf (by decide)]; decide
+  have hopc : (encodeMovkRi d imm hw).extractLsb' 29 2 = 3#2 := by rw [extract_of_fixed hf (by decide)]; decide
+  unfold Arm64.decode
+  simp only [word_ne_of_fixed hf (c := 0xd503201f#32) (by decide), hsf, hopc, ex_hw_nat, ex_d, ex_i, fromZRBits_fin31,
+             mask_ne_of_fixed hf (m := 0xffe0001f#32) (c := 0xd4000001#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xffe0001f#32) (c := 0xd4200000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xfffff01f#32) (c := 0xd503201f#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xffff0000#32) (c := 0x00000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xffffffe0#32) (c := 0xd50b7420#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f000000#32) (c := 0x10000000#32) (by decide),
+             mask_of_fixed hf (m := 0x1f800000#32) (by decide),
+             Bool.false_eq_true, ↓reduceIte]
+  rfl
+
+private theorem testBit_add_mul_pow {a b k i : Nat} (ha : a < 2 ^ k) :
+    (a + b * 2 ^ k).testBit i = if i < k then a.testBit i else b.testBit (i - k) := by
+  by_cases hi : i < k
+  · simp only [hi, ite_true, Nat.testBit_eq_decide_div_mod_eq]
+    have hpow : 2 ^ k = 2 ^ (k - i) * 2 ^ i := by rw [← Nat.pow_add, Nat.sub_add_cancel (Nat.le_of_lt hi)]
+    have hpos : 0 < 2 ^ i := Nat.pow_pos (by decide)
+    have hdiv : (a + b * 2 ^ k) / 2 ^ i = a / 2 ^ i + b * 2 ^ (k - i) := by
+      rw [hpow, ← Nat.mul_assoc, Nat.add_mul_div_right _ _ hpos]
+    have heven : 2 ∣ 2 ^ (k - i) := by
+      obtain ⟨m, hm⟩ : ∃ m, k - i = m + 1 := ⟨k - i - 1, by omega⟩
+      rw [hm, Nat.pow_succ]; exact Nat.dvd_mul_left 2 _
+    obtain ⟨q, hq⟩ := heven
+    rw [hdiv, hq, Nat.mul_left_comm, Nat.mul_comm 2 (b * q), Nat.add_mul_mod_self_right]
+  · simp only [hi, ite_false, Nat.testBit_eq_decide_div_mod_eq]
+    have hpow : 2 ^ i = 2 ^ k * 2 ^ (i - k) := by rw [← Nat.pow_add, Nat.add_sub_of_le (Nat.le_of_not_lt hi)]
+    have hpos : 0 < 2 ^ k := Nat.pow_pos (by decide)
+    rw [hpow, ← Nat.div_div_eq_div_mul, Nat.add_mul_div_right _ _ hpos, Nat.div_eq_of_lt ha, Nat.zero_add]
+
+private theorem movk_val_eq (old : BitVec 64) (imm : Fin 65536) (hw : Fin 4) :
+    ((old &&& ~~~(0xffff#64 <<< (hw.val * 16))) ||| ((BitVec.ofNat 16 imm.val).zeroExtend 64 <<< (hw.val * 16))).toNat =
+      (old.toNat - ((old.toNat / 2 ^ (hw.val * 16)) % 65536) * 2 ^ (hw.val * 16) + imm.val * 2 ^ (hw.val * 16)) % 2 ^ 64 := by
+  let sh := hw.val * 16
+  have hsh : sh = 0 ∨ sh = 16 ∨ sh = 32 ∨ sh = 48 := by have := hw.isLt; omega
+  let lo := old.toNat % 2 ^ sh
+  let mid := (old.toNat / 2 ^ sh) % 65536
+  let hi := old.toNat / 2 ^ (sh + 16)
+  have hdecomp : old.toNat = lo + mid * 2 ^ sh + hi * 2 ^ (sh + 16) := by
+    rcases hsh with h | h | h | h <;> simp only [lo, mid, hi, h] <;> omega
+  have hlt_lo : lo < 2 ^ sh := Nat.mod_lt _ (Nat.pow_pos (by decide))
+  have hlt_imm : imm.val < 2 ^ 16 := imm.isLt
+  have hlt_old : old.toNat < 2 ^ 64 := old.isLt
+  have hrhs_eq : old.toNat - mid * 2 ^ sh + imm.val * 2 ^ sh = lo + (imm.val + hi * 2 ^ 16) * 2 ^ sh := by
+    rcases hsh with h | h | h | h <;> simp only [h] at hdecomp ⊢ <;> omega
+  have hrhs_lt : lo + (imm.val + hi * 2 ^ 16) * 2 ^ sh < 2 ^ 64 := by
+    rcases hsh with h | h | h | h <;> simp only [lo, hi, h] at hlt_lo hlt_old ⊢ <;> omega
+  have hbv : ((old &&& ~~~(0xffff#64 <<< sh)) ||| ((BitVec.ofNat 16 imm.val).zeroExtend 64 <<< sh)) =
+      BitVec.ofNat 64 (lo + (imm.val + hi * 2 ^ 16) * 2 ^ sh) := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi64
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_shiftLeft,
+               BitVec.getLsbD_setWidth, BitVec.getLsbD_ofNat, hi64, decide_true, Bool.true_and,
+               testBit_add_mul_pow hlt_lo]
+    by_cases h1 : i < sh
+    · simp [h1, BitVec.getLsbD, lo, Nat.testBit_mod_two_pow]
+    · simp only [h1, ite_false, decide_false, Bool.not_false, Bool.true_and, testBit_add_mul_pow hlt_imm]
+      by_cases h2 : i - sh < 16
+      · have hmask : (65535 : Nat).testBit (i - sh) = true := by
+          rcases (show i - sh = 0 ∨ i - sh = 1 ∨ i - sh = 2 ∨ i - sh = 3 ∨ i - sh = 4 ∨ i - sh = 5 ∨ i - sh = 6 ∨ i - sh = 7 ∨
+                       i - sh = 8 ∨ i - sh = 9 ∨ i - sh = 10 ∨ i - sh = 11 ∨ i - sh = 12 ∨ i - sh = 13 ∨ i - sh = 14 ∨ i - sh = 15 by omega)
+            with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;> (rw [h]; decide)
+        have hlt64 : i - sh < 64 := by omega
+        simp [h2, hlt64, hmask]
+      · have hmask : (65535 : Nat).testBit (i - sh) = false :=
+          testBit_eq_false_of_lt (by decide : (65535 : Nat) < 2 ^ 16) (by omega)
+        simp only [h2, ite_false, hmask, Bool.and_false, Bool.not_false, Bool.and_true, decide_false, Bool.false_and, Bool.or_false]
+        rw [BitVec.getLsbD, Nat.testBit_div_two_pow]
+        congr 1; omega
+  change ((old &&& ~~~(0xffff#64 <<< sh)) ||| ((BitVec.ofNat 16 imm.val).zeroExtend 64 <<< sh)).toNat =
+    (old.toNat - mid * 2 ^ sh + imm.val * 2 ^ sh) % 2 ^ 64
+  rw [hbv, hrhs_eq, BitVec.toNat_ofNat]
+
+theorem agree_movk_ri (d : Fin 31) (imm : Fin 65536) (hw : Fin 4) (immStr kStr : String)
+    (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
+    (hA : AgreeState st gs)
+    (himm : Ode.readInt immStr = some (imm.val : Int))
+    (hk : Ode.readInt kStr = some ((hw.val * 16 : Nat) : Int))
+    (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
+    ∃ ginst st',
+      Arm64.decode (encodeMovkRi d imm hw) = some ginst ∧
+      Ode.exec Ode.Perm.all prog ⟨effectMovkRi, bindMovkRi d immStr kStr, next, none⟩ u st = some (.next st') ∧
+      AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
+      (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
+  have hilt : imm.val < Ode.M64 := by unfold Ode.M64; have := imm.isLt; omega
+  have hklt : hw.val * 16 < Ode.M64 := by unfold Ode.M64; have := hw.isLt; omega
+  have hmodi : ((imm.val : Int) % (Ode.M64 : Int)).toNat = imm.val := by
+    rw [Int.emod_eq_of_lt (Int.natCast_nonneg _) (Int.ofNat_lt.mpr hilt)]; rfl
+  have hmodk : ((↑hw.val * 16 : Int) % (Ode.M64 : Int)).toNat = hw.val * 16 := by
+    have : (↑hw.val * 16 : Int) = ((hw.val * 16 : Nat) : Int) := by push_cast; rfl
+    rw [this, Int.emod_eq_of_lt (Int.natCast_nonneg _) (Int.ofNat_lt.mpr hklt)]; rfl
+  let sh := hw.val * 16
+  let dval := st.reg (armSlot d.val) % Ode.M64
+  let resVal := (dval - ((dval / 2 ^ sh) % 65536) * 2 ^ sh + (imm.val % 65536) * 2 ^ sh) % Ode.M64
+  let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
+  let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) resVal
+  let st' : Ode.State := Ode.noted (bindMovkRi d immStr kStr) st0 (.set (.name "D") (.call "set16" [.name "D", .name "I", .name "K"])) st1
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovkRi, bindMovkRi d immStr kStr, next, none⟩ u st = some (.next st') := by
+    simp [Ode.exec, Ode.execAll, effectMovkRi, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values,
+          Ode.memSize, Ode.prim, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindMovkRi,
+          List.lookup, regIndex_armRegName, himm, hk, hmodi, hmodk, resVal, dval, sh, st', st1, st0]
+  let old := gs.readReg64 (.gpr (BitVec.ofNat 5 d.val))
+  let resBv := (old &&& ~~~(0xffff#64 <<< sh)) ||| ((BitVec.ofNat 16 imm.val).zeroExtend 64 <<< sh)
+  have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
+      (.moveWide .W64 .MOVK (.gpr (BitVec.ofNat 5 d.val)) (BitVec.ofNat 16 imm.val) sh) gs =
+      (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val)) resBv).advancePC := by
+    simp [Arm64.execInstWithSvc, Arm64.execMoveWide, Arm64.State.readReg, Arm64.State.writeReg, old, resBv]
+  have hold : st.reg (armSlot d.val) = old.toNat := (hA.gpr d).symm
+  have hdval : dval = old.toNat := by simp only [dval, hold, Ode.M64, Nat.mod_eq_of_lt old.isLt]
+  have hv : resBv.toNat = resVal := by
+    simp only [resBv, resVal, hdval, Nat.mod_eq_of_lt imm.isLt, Ode.M64]
+    exact movk_val_eq old imm hw
+  refine ⟨_, st', decode_movk_ri d imm hw, hexec, ?_, by rw [hgs]; rfl⟩
+  rw [hgs]; exact agreeState_writeGpr hA d resBv resVal hv _ _ hnext hpc
 
 end ArmAgree

@@ -235,7 +235,7 @@ fn f as "f_sym" {
 """
         self.refused(x86_src, "f", 3, "byte ptr")
         # AArch64 out-of-range immediates include exact fix guidance.
-        self.refused("target arm64\nfn f as \"f_sym\" {\n  mov x0, 65536\n  ret\n}\n", "f", 3, "mov + lsl + add")
+        self.refused("target arm64\nfn f as \"f_sym\" {\n  mov x0, 65536\n  ret\n}\n", "f", 3, "mov + movk")
         self.refused("target arm64\nfn f as \"f_sym\" {\n  cmp x0, 4096\n  ret\n}\n", "f", 3, "scratch register")
 
 

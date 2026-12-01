@@ -2859,7 +2859,41 @@ theorem symValue_flags {ctx : Ctx} (bind : Bind) :
               · simp only [hand, ite_true] at h; exact (symAnd_lin h).2
               · simp only [hand, ite_false] at h; have := symPrim_flags h; exact ⟨this.1, this.2.1⟩
         exact ⟨h3f.1.trans (ih2.1.trans ih1.1), h3f.2.trans (ih2.2.trans ih1.2)⟩
-  | .call _ (_ :: _ :: _ :: _), _, _, _, _, _, h => by simp only [symValue] at h; exact (refuse_ok h).elim
+  | .call f [e1, e2, e3], s, s1, _, _, _, h => by
+    simp only [symValue] at h
+    obtain ⟨⟨ev1, sa1⟩, _, h1, hk1⟩ := V.bind_ok h
+    obtain ⟨⟨ev2, sa2⟩, _, h2, hk2⟩ := V.bind_ok hk1
+    obtain ⟨⟨ev3, sa3⟩, _, h3, hk3⟩ := V.bind_ok hk2
+    have ih1 := symValue_flags bind e1 h1
+    have ih2 := symValue_flags bind e2 h2
+    have ih3 := symValue_flags bind e3 h3
+    cases ev1 with
+    | equal _ _ | below _ _ => exact (refuse_ok hk3).elim
+    | lin rx =>
+      cases ev2 with
+      | equal _ _ | below _ _ => exact (refuse_ok hk3).elim
+      | lin ry =>
+        cases ev3 with
+        | equal _ _ | below _ _ => exact (refuse_ok hk3).elim
+        | lin rz =>
+          simp only at hk3
+          split at hk3
+          · cases hcx : Lin.isConst rx with
+            | none => simp only [hcx] at hk3; exact (refuse_ok hk3).elim
+            | some cx =>
+              cases hcy : Lin.isConst ry with
+              | none => simp only [hcx, hcy] at hk3; exact (refuse_ok hk3).elim
+              | some cy =>
+                cases hcz : Lin.isConst rz with
+                | none => simp only [hcx, hcy, hcz] at hk3; exact (refuse_ok hk3).elim
+                | some cz =>
+                  simp only [hcx, hcy, hcz] at hk3
+                  split at hk3
+                  · have := V.pure_ok hk3; injection this with hp _; injection hp with _ hs; subst hs
+                    exact ⟨ih3.1.trans (ih2.1.trans ih1.1), ih3.2.trans (ih2.2.trans ih1.2)⟩
+                  · exact (refuse_ok hk3).elim
+          · exact (refuse_ok hk3).elim
+  | .call _ (_ :: _ :: _ :: _ :: _), _, _, _, _, _, h => by simp only [symValue] at h; exact (refuse_ok h).elim
 
 theorem symValue_flag_operands {ctx : Ctx} {p : Program} {a0 b0 sta stb : State}
     (Ea : Setting ctx p a0) (Eb : Setting ctx p b0)
@@ -2914,7 +2948,39 @@ theorem symValue_flag_operands {ctx : Ctx} {p : Program} {a0 b0 sta stb : State}
             · simp only [ho, ite_false] at h2; exact (notLin (symPrim1_lin h2).1).elim
       | cons e2 rest2 =>
         cases rest2 with
-        | cons _ _ => simp only [symValue] at hsv; exact (refuse_ok hsv).elim
+        | cons e3 rest3 =>
+          cases rest3 with
+          | cons _ _ => simp only [symValue] at hsv; exact (refuse_ok hsv).elim
+          | nil =>
+            simp only [symValue] at hsv
+            obtain ⟨⟨ev1, _⟩, _, _, hsv1⟩ := V.bind_ok hsv
+            obtain ⟨⟨ev2, _⟩, _, _, hsv2⟩ := V.bind_ok hsv1
+            obtain ⟨⟨ev3, _⟩, _, _, hsv3⟩ := V.bind_ok hsv2
+            cases ev1 with
+            | equal _ _ | below _ _ => exact (refuse_ok hsv3).elim
+            | lin rx =>
+              cases ev2 with
+              | equal _ _ | below _ _ => exact (refuse_ok hsv3).elim
+              | lin ry =>
+                cases ev3 with
+                | equal _ _ | below _ _ => exact (refuse_ok hsv3).elim
+                | lin rz =>
+                  simp only at hsv3
+                  split at hsv3
+                  · cases hcx : Lin.isConst rx with
+                    | none => simp only [hcx] at hsv3; exact (refuse_ok hsv3).elim
+                    | some cx =>
+                      cases hcy : Lin.isConst ry with
+                      | none => simp only [hcx, hcy] at hsv3; exact (refuse_ok hsv3).elim
+                      | some cy =>
+                        cases hcz : Lin.isConst rz with
+                        | none => simp only [hcx, hcy, hcz] at hsv3; exact (refuse_ok hsv3).elim
+                        | some cz =>
+                          simp only [hcx, hcy, hcz] at hsv3
+                          split at hsv3
+                          · have := V.pure_ok hsv3; injection this with hp _; injection hp with hv _; exact (notLin ⟨_, hv⟩).elim
+                          · exact (refuse_ok hsv3).elim
+                  · exact (refuse_ok hsv3).elim
         | nil =>
           simp only [symValue] at hsv
           obtain ⟨⟨ev1, sa1⟩, r1, hsv1, hsv⟩ := V.bind_ok hsv

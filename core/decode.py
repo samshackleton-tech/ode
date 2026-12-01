@@ -74,7 +74,7 @@ def candidates(code, at, addr):
                     f["disp"] = (sx(int.from_bytes(code[q:q + size], "little"), 8 * size) * (way.scale8 if mod == 1 else 1) if size else 0) & M64
                     q += size
             if way.imm:
-                size = 4 if way.imm in ("id", "sd", "rel32") else 1
+                size = 8 if way.imm == "iq" else 4 if way.imm in ("id", "sd", "rel32") else 1
                 n, q = int.from_bytes(code[q:q + size], "little"), q + size
                 if way.imm in ("sb", "sd", "rel8", "rel32"): n = sx(n, 8 * size)
                 if way.late: f["field"] = bytes(code[q - 4:q])

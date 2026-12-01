@@ -173,6 +173,7 @@ def written(row, way, rng, n):
         for h in ("b", "s"):
             if any(h in v for v in way.fields.values()): bind[h] = rng.choice([r for r in G64 if not (h == "s" and r == "rsp")])
         if any("n" in v for v in way.fields.values()): bind["n"] = rng.choice([0, rng.randrange(-128, 128), rng.randrange(-2 ** 31, 2 ** 31)])
+        if way.imm == "iq" and "I" in bind: bind["I"] = rng.getrandbits(64)
         inner = {h: G64.index(v) if isinstance(v, str) else v & (0xFFFFFFFF if way.imm == "id" and h == "I" else encode.M64) for h, v in bind.items()}
         try:
             if jump:

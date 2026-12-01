@@ -141,7 +141,11 @@ def prim (f : String) (args : List Nat) : Option Nat :=
     else if f == "setlow8" then some (a % M64 / 256 * 256 + b % 256)
     else none
   | [c, a, b] =>
-    if f == "select" then some (if c != 0 then a else b) else none
+    if f == "select" then some (if c != 0 then a else b)
+    else if f == "set16" then
+      let d := c % M64
+      some ((d - ((d / 2 ^ b) % 65536) * 2 ^ b + (a % 65536) * 2 ^ b) % M64)
+    else none
   | _ => none
 
 def W32 : Nat := 2 ^ 32

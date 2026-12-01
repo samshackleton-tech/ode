@@ -47,7 +47,9 @@ CHANGED = [("add is sub", "| D = add64(S, P)", "| D = sub64(S, P)", "differs"),
            ("fmov_d puts S in wrong lanes", "| X = lanes_of64(S)", "| X = words(S, 0, 0, 0)", "differs"),
            ("uzp1 swaps with uzp2", "| X = lanes(Y.0, Y.2, Z.0, Z.2)", "| X = lanes(Y.1, Y.3, Z.1, Z.3)", "differs"),
            ("zip1_4s swaps middle lanes", "| X = lanes(Y.0, Z.0, Y.1, Z.1)", "| X = lanes(Y.0, Y.1, Z.0, Z.1)", "differs"),
-           ("ext_4 shifts by 8", "| X = lanes(Y.1, Y.2, Y.3, Z.0)", "| X = lanes(Y.2, Y.3, Z.0, Z.1)", "differs")]
+           ("ext_4 shifts by 8", "| X = lanes(Y.1, Y.2, Y.3, Z.0)", "| X = lanes(Y.2, Y.3, Z.0, Z.1)", "differs"),
+           ("mov32_rr copies all 64 bits", "| D = low32(S)", "| D = S", "differs"),
+           ("movk_ri overwrites instead of set16", "| D = set16(D, I, K)", "| D = I", "differs")]
 # Words that are instructions and no instance of a row: each has 31 in a field of D, S or P, or a bit the row has fixed.
 NOT_READ = {"aa1f03e0": "mov x0, xzr", "aa0103ff": "mov xzr, x1", "8b1f0020": "add x0, x1, xzr", "91401020": "add x0, x1, #4, lsl #12",
             "f8626820": "ldr x0, [x1, x2]", "f85f8020": "ldur x0, [x1, #-8]", "d65f0020": "ret x1", "4c407420": "ld1 {v0.8h}, [x1]",
@@ -74,8 +76,8 @@ class Words(unittest.TestCase):
         cls.ways = word.ways(cls.rows)
 
     def test_the_table_is_read(self):
-        self.assertEqual(len(self.rows), 71)
-        self.assertEqual(len(self.ways), 71)
+        self.assertEqual(len(self.rows), 73)
+        self.assertEqual(len(self.ways), 73)
 
     def test_standalone_package_has_no_ode_verifier_dependencies(self):
         """`arm64/` is an independent AArch64 ISA package: no code file here may import
@@ -210,7 +212,7 @@ class Processor(unittest.TestCase):
     def test_every_row_is_what_the_processor_does(self):
         code, last = self.cross(Path(word.TABLE).read_text(), 100)
         self.assertEqual(code, 0, last)
-        self.assertIn("62 rows, each as the assembler writes it and as the table writes it, 12400 instances: 0 differ from this processor", last)
+        self.assertIn("64 rows, each as the assembler writes it and as the table writes it, 12800 instances: 0 differ from this processor", last)
         self.assertIn("0 of the assembler's words are not the table's; 9 rows are not run: b, b_eq, b_ne, b_hs, b_lo, b_hi, b_ls, bl, ret", last)
         faults = int(re.search(r"; (\d+) are faults, as the row says", last).group(1))
         self.assertGreater(faults, 50)            # (the two rows whose base is the stack pointer, where it is no multiple of 16)

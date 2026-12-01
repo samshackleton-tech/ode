@@ -2898,7 +2898,59 @@ theorem symValue_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
         next =>
           obtain ⟨hm, ρ2, c2, z, hz, sz⟩ := symPrim1_sound h c1.holds c1.wf xa sa
           exact ⟨ρ2, z, c1.then c2, by simp only [value, values, va, hm, hz, hnd, Bool.false_eq_true, if_false], sz⟩
-  | .call f (_ :: _ :: _ :: _), s, s', v, items, rest, ρ, st, h, H, wf => by
+  | .call f [a, b, c], s, s', v, items, rest, ρ, st, h, H, wf => by
+    simp only [symValue] at h
+    obtain ⟨⟨x, s1⟩, r1, e1, h1⟩ := V.bind_ok h
+    obtain ⟨⟨y, s2⟩, r2, e2, h2⟩ := V.bind_ok h1
+    obtain ⟨⟨z, s3⟩, r3, e3, h3⟩ := V.bind_ok h2
+    obtain ⟨ρ1, xa, c1, va, sa⟩ := symValue_sound E hlw bind a e1 H wf
+    obtain ⟨ρ2, xb, c2, vb, sb⟩ := symValue_sound E hlw bind b e2 c1.holds c1.wf
+    obtain ⟨ρ3, xc, c3, vc, sc⟩ := symValue_sound E hlw bind c e3 c2.holds c2.wf
+    cases x with
+    | equal _ _ | below _ _ => exact (refuse_ok h3).elim
+    | lin rx =>
+      cases y with
+      | equal _ _ | below _ _ => exact (refuse_ok h3).elim
+      | lin ry =>
+        cases z with
+        | equal _ _ | below _ _ => exact (refuse_ok h3).elim
+        | lin rz =>
+          simp only at h3
+          split at h3
+          · next hf =>
+            have fe : f = "set16" := by simpa using hf
+            subst fe
+            cases hcx : Lin.isConst rx with
+            | none => simp only [hcx] at h3; exact (refuse_ok h3).elim
+            | some cx =>
+              cases hcy : Lin.isConst ry with
+              | none => simp only [hcx, hcy] at h3; exact (refuse_ok h3).elim
+              | some cy =>
+                cases hcz : Lin.isConst rz with
+                | none => simp only [hcx, hcy, hcz] at h3; exact (refuse_ok h3).elim
+                | some cz =>
+                  simp only [hcx, hcy, hcz] at h3
+                  split at h3
+                  · next hcond =>
+                    have := V.pure_ok h3
+                    injection this with hp _
+                    injection hp with hv hs
+                    subst hv hs
+                    have hxa : (xa : Int) = cx := sa.2.1.trans (ev_isConst hcx)
+                    have hxb : (xb : Int) = cy := sb.2.1.trans (ev_isConst hcy)
+                    have hxc : (xc : Int) = cz := sc.2.1.trans (ev_isConst hcz)
+                    have exa : cx.toNat = xa := by omega
+                    have exb : cy.toNat = xb := by omega
+                    have exc : cz.toNat = xc := by omega
+                    let v0 := (xa % M64 - ((xa % M64 / 2 ^ xc) % 65536) * 2 ^ xc + (xb % 65536) * 2 ^ xc) % M64
+                    have hm : memSize "set16" = none := by decide
+                    have hnd : ("set16" == "data") = false := by decide
+                    have hp' : prim "set16" [xa, xb, xc] = some v0 := by simp [prim, v0]
+                    refine ⟨ρ3, v0, c1.then (c2.then c3), ?_, Nat.mod_lt _ (by decide), by simp [ev_const, v0, exa, exb, exc], bounded_const _ _⟩
+                    simp only [value, values, va, vb, vc, hm, hp', hnd, Bool.false_eq_true, ite_false]
+                  · exact (refuse_ok h3).elim
+          · exact (refuse_ok h3).elim
+  | .call f (_ :: _ :: _ :: _ :: _), s, s', v, items, rest, ρ, st, h, H, wf => by
     simp only [symValue] at h
     exact (refuse_ok h).elim
 

@@ -488,46 +488,15 @@ class HLLower:
                 self.emit(line, f"add sp, sp, {self.frame_bytes}")
 
     def _emit_imm(self, line, dst, val):
+        x = val & ((1 << 64) - 1)
         if self.arch == "x86_64":
-            x = val & ((1 << 64) - 1)
-            if x < (1 << 31):
-                self.emit(line, f"mov {dst}, {x}")
-                return
-            # Build arbitrary 64-bit constant using mov + shl + add (all immediates fit signed 32-bit in x86.tab)
-            chunks = []
-            while x >= (1 << 31):
-                chunks.append((31, x & ((1 << 31) - 1)))
-                x >>= 31
             self.emit(line, f"mov {dst}, {x}")
-            pending_sh = 0
-            for sh, lo in reversed(chunks):
-                pending_sh += sh
-                if lo:
-                    self.emit(line, f"shl {dst}, {pending_sh}")
-                    self.emit(line, f"or {dst}, {lo}")
-                    pending_sh = 0
-            if pending_sh:
-                self.emit(line, f"shl {dst}, {pending_sh}")
         else:
-            x = val & ((1 << 64) - 1)
-            if x <= 65535:
-                self.emit(line, f"mov {dst}, {x}")
-                return
-            # Build arbitrary 64-bit constant using mov + lsl + add (zero extra scratch regs, all in arm64.tab)
-            chunks = []
-            while x > 65535:
-                chunks.append((12, x & 0xfff))
-                x >>= 12
-            self.emit(line, f"mov {dst}, {x}")
-            pending_sh = 0
-            for sh, lo in reversed(chunks):
-                pending_sh += sh
-                if lo:
-                    self.emit(line, f"lsl {dst}, {dst}, {pending_sh}")
-                    self.emit(line, f"add {dst}, {dst}, {lo}")
-                    pending_sh = 0
-            if pending_sh:
-                self.emit(line, f"lsl {dst}, {dst}, {pending_sh}")
+            self.emit(line, f"mov {dst}, {x & 0xFFFF}")
+            for shift in (16, 32, 48):
+                chunk = (x >> shift) & 0xFFFF
+                if chunk:
+                    self.emit(line, f"movk {dst}, {chunk}, lsl {shift}")
 
     def _load_var(self, line, name, dst):
         if name not in self.var_loc:
@@ -1064,9 +1033,15 @@ class HLLower:
                         else:
                             mn = "and" if e.op == "&" else "orr"
                             if isinstance(rhs_e, Num):
-                                with self._temp_reg(e.line, avoid=(dst, lreg), why=f"immediate `{rhs_e.val}` for `{e.op}`") as tr2:
-                                    self._emit_imm(e.line, tr2, rhs_e.val)
-                                    self.emit(e.line, f"{mn} {dst}, {lreg}, {tr2}")
+                                k = rhs_e.val
+                                if e.op == "&" and k == 0xFFFFFFFF:
+                                    # 1-instruction 32-bit zero-extending move (`D = low32(S)` in arm64/arm64.tab),
+                                    # proved directly by Core.lean & ode-verify2 with zero temp register.
+                                    self.emit(e.line, f"mov {_arm_w(dst)}, {_arm_w(lreg)}")
+                                else:
+                                    with self._temp_reg(e.line, avoid=(dst, lreg), why=f"immediate `{k}` for `{e.op}`") as tr2:
+                                        self._emit_imm(e.line, tr2, k)
+                                        self.emit(e.line, f"{mn} {dst}, {lreg}, {tr2}")
                             else:
                                 with self._hold_expr(rhs_e, why=f"right side `{_expr_brief(rhs_e)}` of `{e.op}`") as rreg:
                                     self.emit(e.line, f"{mn} {dst}, {lreg}, {rreg}")

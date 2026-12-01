@@ -23,7 +23,7 @@
 #         from this instruction to the target byte offset I (`I = pc + sign_extend(i) * 4`).
 #
 # In ASM and ROW: D, S, P, B are general registers x0 to x30 (D64 its 64-bit name, D32 its 32-bit name; B is
-# one that holds an address); X, Y, Z are vector registers v0 to v31; I is a number, N a displacement.
+# one that holds an address); X, Y, Z are vector registers v0 to v31; I, K are numbers, N a displacement.
 # A field of D, S, P or B that holds 31 is no instance of the row: there the processor means the register
 # that reads as zero or the stack pointer, by the instruction, and this table has a row of its own wherever
 # it has the instruction at all (`add sp, sp, I`; `ldr D64, [sp, N]`).
@@ -46,10 +46,14 @@
 # -- general registers
 mov_rr       | mov D64, S64                 | .mov .D .S           | D = S
              = 1 01 01010 00 0 SSSSS 000000 11111 DDDDD
+mov32_rr     | mov D32, S32                 | .mov32 .D .S         | D = low32(S)
+             = 0 01 01010 00 0 SSSSS 000000 11111 DDDDD
 mov_ri       | mov D64, I                   | .movi .D I           | D = I
              = 1 10 100101 00 IIIIIIIIIIIIIIII DDDDD
 mov32_ri     | mov D32, I                   | .movi32 .D I         | D = I
              = 0 10 100101 00 IIIIIIIIIIIIIIII DDDDD
+movk_ri      | movk D64, I, lsl K           | .movk .D I K         | D = set16(D, I, K)
+             = 1 11 100101 kk IIIIIIIIIIIIIIII DDDDD ; K=k*16
 add_rrr      | add D64, S64, P64            | .add .D .S .P        | D = add64(S, P)
              = 1 0 0 01011 00 0 PPPPP 000000 SSSSS DDDDD
 sub_rrr      | sub D64, S64, P64            | .sub .D .S .P        | D = sub64(S, P)

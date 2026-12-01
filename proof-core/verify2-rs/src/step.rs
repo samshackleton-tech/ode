@@ -1397,6 +1397,29 @@ pub fn eval_table_expr(
                 let bl = sym_low(&b, &c256, st);
                 Ok((TableVal::Row(r_add(&r_scale(&c256, &q), &bl)), ma || mb))
             }
+            "set16" => {
+                if args.len() != 3 {
+                    return Err("set16 expects 3 arguments".to_string());
+                }
+                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
+                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
+                let (vc, mc) = eval_table_expr(ctx, &args[2], bind, st, stream)?;
+                let a = va.into_row(op)?;
+                let b = vb.into_row(op)?;
+                let c = vc.into_row(op)?;
+                if !a.v.is_empty() || !b.v.is_empty() || !c.v.is_empty() {
+                    return Err("set16 expects constant operands".to_string());
+                }
+                let (Some(d), Some(imm), Some(sh)) = (a.c.to_u64(), b.c.to_u64(), c.c.to_u32()) else {
+                    return Err("set16 expects non-negative constant operands and shift 0, 16, 32 or 48".to_string());
+                };
+                if sh != 0 && sh != 16 && sh != 32 && sh != 48 {
+                    return Err("set16 expects non-negative constant operands and shift 0, 16, 32 or 48".to_string());
+                }
+                let mask: u64 = 0xFFFFu64 << sh;
+                let res: u64 = (d & !mask) | ((imm & 0xFFFFu64) << sh);
+                Ok((TableVal::Row(r_const_u64(res)), ma || mb || mc))
+            }
             "data" => {
                 let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
                 let a = va.into_row(op)?;

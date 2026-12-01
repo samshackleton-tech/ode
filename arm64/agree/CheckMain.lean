@@ -42,12 +42,12 @@ def main (args : List String) : IO Unit := do
   let tabPath := (args.filter (fun a => a != "--words")).headD "../arm64.tab"
   let text ← IO.FS.readFile tabPath
   let table ← match Ode.readTable text with
-    | .ok t => pure t
+    | .ok t => pure t.rows
     | .error e => throw (IO.userError s!"readTable failed: {e}")
 
-  -- 1. Check that ALL 71 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
-  if table.size != 71 then
-    throw (IO.userError s!"expected 71 rows in arm64.tab, found {table.size}")
+  -- 1. Check that ALL 73 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
+  if table.size != 73 then
+    throw (IO.userError s!"expected 73 rows in arm64.tab, found {table.size}")
   checkRow table "add_rrr" ArmAgree.effectAddRrr
   checkRow table "ldr64_sp" ArmAgree.effectLdr64Sp
   checkRow table "eor_v" ArmAgree.effectEorV
@@ -62,6 +62,8 @@ def main (args : List String) : IO Unit := do
   checkRow table "mov_ri" ArmAgree.effectMovRi
   checkRow table "mov32_ri" ArmAgree.effectMovRi
   checkRow table "mov_rr" ArmAgree.effectMovRr
+  checkRow table "mov32_rr" ArmAgree.effectMov32Rr
+  checkRow table "movk_ri" ArmAgree.effectMovkRi
   checkRow table "add_rri" ArmAgree.effectAddRri
   checkRow table "sub_rri" ArmAgree.effectSubRri
   checkRow table "sub_rrr" ArmAgree.effectSubRrr
@@ -283,6 +285,28 @@ def main (args : List String) : IO Unit := do
       if wordsOnly then
         IO.println s!"mov_rr {hex32 (ArmAgree.encodeMovRr ⟨i, hi⟩ ⟨s, Nat.mod_lt _ (by decide)⟩)} {insM}"
         IO.println s!"sub_rrr {hex32 (ArmAgree.encodeSubRrr ⟨i, hi⟩ ⟨s, Nat.mod_lt _ (by decide)⟩ ⟨p, Nat.mod_lt _ (by decide)⟩)} {insSub}"
+    let insM32 := s!"(.mov32 .x{i} .x{s})"
+    checkInstance table "mov32_rr" insM32 (fun bd =>
+      Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
+      Ode.regOf bd "S" == some (ArmAgree.armSlot s))
+    if hi : i < 31 then
+      if wordsOnly then
+        IO.println s!"mov32_rr {hex32 (ArmAgree.encodeMov32Rr ⟨i, hi⟩ ⟨s, Nat.mod_lt _ (by decide)⟩)} {insM32}"
+
+  for i in [0, 7, 30] do
+    for imm in movImms do
+      for hw in List.range 4 do
+        let sh := hw * 16
+        let insK := s!"(.movk .x{i} {imm} {sh})"
+        checkInstance table "movk_ri" insK (fun bd =>
+          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
+          (bd.lookup "I").bind Ode.readInt == some (imm : Int) &&
+          (bd.lookup "K").bind Ode.readInt == some (sh : Int))
+        if hi : i < 31 then
+          if himm : imm < 65536 then
+            if hhw : hw < 4 then
+              if wordsOnly then
+                IO.println s!"movk_ri {hex32 (ArmAgree.encodeMovkRi ⟨i, hi⟩ ⟨imm, himm⟩ ⟨hw, hhw⟩)} {insK}"
 
   let imm12s : List Nat := [0, 1, 8, 64, 1024, 4095]
   for i in List.range 31 do
@@ -663,4 +687,4 @@ def main (args : List String) : IO Unit := do
                 IO.println s!"stnp128 {hex32 (ArmAgree.encodeStnp128 ⟨i, hx⟩ ⟨(i + 5) % 32, Nat.mod_lt _ (by decide)⟩ ⟨b, hb⟩ imm7)} {ins128}"
 
   if !wordsOnly then
-    IO.println "agree-check: all 71 rows match arm64.tab"
+    IO.println "agree-check: all 73 rows match arm64.tab"

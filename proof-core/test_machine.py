@@ -286,7 +286,7 @@ class MachineArm64(unittest.TestCase):
         self.assertEqual(differs, {})
         left = [r.name for r in self.rows if r.name not in same]
         self.assertEqual(left, ["bl", "ret"])                    # (a return: the next test; a call is said in Machine.lean itself)
-        self.assertEqual(len(same), 69)
+        self.assertEqual(len(same), 71)
         self.assertGreater(faults, self.n // 4)                  # the rows at the stack pointer, where it is no multiple of 16
         print(f"\nmachine, AArch64: {len(same)} rows, {sum(same.values())} instances: Machine.lean leaves what conc.py leaves "
               f"({faults} of them faults in both); not compared: {' '.join(left)}", file=sys.stderr)
@@ -309,7 +309,8 @@ class MachineArm64(unittest.TestCase):
         with open(ARM_TABLE) as f: text = f.read()
         for name, old, new in (("add_rri", "add64(S, I)", "sub64(S, I)"), ("eor_v", "each32(xor32, Y, Z)", "each32(or32, Y, Z)"),
                                ("rev32_8h", "each32(ror32, Y, 16)", "each32(ror32, Y, 8)"), ("str32", "mem32(B, N) = low32(S)", "mem64(B, N) = S"),
-                               ("ldr64_sp", "mem64(on16(sp), N)", "mem64(sp, N)"), ("add_sp", "add64(sp, I)", "add64(on16(sp), I)")):
+                               ("ldr64_sp", "mem64(on16(sp), N)", "mem64(sp, N)"), ("add_sp", "add64(sp, I)", "add64(on16(sp), I)"),
+                               ("mov32_rr", "low32(S)", "S"), ("movk_ri", "set16(D, I, K)", "I")):
             changed = None
             for line in text.split("\n"):
                 if line.startswith(name + " "):

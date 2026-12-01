@@ -320,7 +320,7 @@ class Refused(unittest.TestCase):
                 ("  mov word ptr [rdi + 0], ax\n", 2, "`mov word ptr [rdi + 0], ax`: x86.tab has a store of an 8-, 32-, or 64-bit register, and of an 8-bit number: not of ax"),
                 ("  mov al, byte ptr [rdi + 0]\n", 2, "`mov al, byte ptr [rdi + 0]`: x86.tab has `mov al, I` alone into al"),
                 ("  mov byte ptr [rdi + 0], 256\n", 2, "`mov byte ptr [rdi + 0], 256`: immediate outside 8 bits: 256"),
-                ("  mov rax, 0x100000000000\n", 2, "`mov rax, 0x100000000000`: no way in x86.tab writes mov64_ri"),
+                ("  add rax, 0x100000000000\n", 2, "`add rax, 0x100000000000`: no way in x86.tab writes add64_ri"),
                 ("  mov rax, rdi\n  call rax\n", 3, "`call rax`: x86.tab has no call of a register"),
                 ("  mov rax, twelve\n", 2, "`mov rax, twelve`: not a number: twelve"),
                 ("  push eax\n", 2, "`push eax`: instruction not in x86.tab"),
