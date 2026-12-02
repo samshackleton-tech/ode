@@ -56,8 +56,8 @@ pub fn check_call_stack(
     if sp_off_val > 0 {
         return Err(format!("call to `{}` exceeds stack budget", c.name));
     }
-    let p_stack = ctx.fn_decl.stack;
-    let room = p_stack + sp_off_val - extra - c.stack;
+    let p_stack: i128 = ctx.fn_decl.stack as i128;
+    let room: i128 = p_stack + (sp_off_val as i128) - (extra as i128) - (c.stack as i128);
     let c_sl = &c.stacklin;
     let c_sb = &c.stackbits;
     let p_sl = &ctx.fn_decl.stacklin;
@@ -80,8 +80,8 @@ pub fn check_call_stack(
             if csl.step == 0 {
                 return Ok(());
             }
-            let d = room / csl.step;
-            let bound = Int::from(csl.sub) + Int::from(csl.div) * Int::from(d + 1) - Int::one();
+            let d = room / (csl.step as i128);
+            let bound = Int::from(csl.sub) + Int::from(csl.div) * (Int::from(d) + Int::one()) - Int::one();
             return entail(cur_facts, &r_sub(&r_const(bound), acal), stream);
         }
         let Some(psl) = p_sl else {
@@ -96,9 +96,10 @@ pub fn check_call_stack(
         if psl.sub <= csl.sub && room >= 0 {
             return entail(cur_facts, &r_sub(apar, acal), stream);
         }
-        if psl.sub == csl.sub && room + psl.step >= 0 {
+        if psl.sub == csl.sub && room + (psl.step as i128) >= 0 {
             entail(cur_facts, &r_sub(&r_sub(apar, &r_const_i64(csl.div)), acal), stream)?;
-            return entail(cur_facts, &r_sub(apar, &r_const_i64(csl.sub + csl.div)), stream);
+            let sub_plus_div = Int::from(csl.sub) + Int::from(csl.div);
+            return entail(cur_facts, &r_sub(apar, &r_const(sub_plus_div)), stream);
         }
         return Err(format!("call to `{}` exceeds linear stack budget", c.name));
     }
@@ -115,7 +116,7 @@ pub fn check_call_stack(
         if room < 0 {
             return Err(format!("call to `{}` exceeds stack budget {p_stack}", c.name));
         }
-        let d: u32 = if csb.step == 0 { 63 } else { (room / csb.step).min(63) as u32 };
+        let d: u32 = if csb.step == 0 { 63 } else { (room / (csb.step as i128)).min(63) as u32 };
         return entail(cur_facts, &r_sub(&r_const(bits_bound(csb.sub, csb.div, d)), acal), stream);
     }
     let Some(psb) = p_sb else {
@@ -129,7 +130,7 @@ pub fn check_call_stack(
     }
     // Zero-item fast path (`Core.lean:stackFitsAt`)
     for d_c in 0u32..64 {
-        if room >= csb.step * (d_c as i64)
+        if room >= (csb.step as i128) * (d_c as i128)
             && cur_facts.plain(&r_sub(&r_const(bits_bound(csb.sub, csb.div, d_c)), acal))
         {
             return Ok(());
@@ -138,7 +139,7 @@ pub fn check_call_stack(
     if csb.div == psb.div && psb.sub <= csb.sub && room >= 0 && cur_facts.plain(&r_sub(apar, acal)) {
         return Ok(());
     }
-    if room + psb.step >= 0 {
+    if room + (psb.step as i128) >= 0 {
         for d_c in 0u32..64 {
             let b1 = bits_bound(csb.sub, csb.div, d_c);
             let b2 = Int::from(psb.sub) + (Int::from(psb.div) << d_c);
@@ -148,7 +149,7 @@ pub fn check_call_stack(
         }
         if csb.div == psb.div && csb.sub == psb.sub {
             let n1 = r_sub(&r_add(apar, &r_const_i64(csb.sub)), &r_scale_i64(2, acal));
-            let n2 = r_sub(apar, &r_const_i64(csb.sub + csb.div));
+            let n2 = r_sub(apar, &r_const(Int::from(csb.sub) + Int::from(csb.div)));
             if cur_facts.plain(&n1) && cur_facts.plain(&n2) {
                 return Ok(());
             }
@@ -158,7 +159,7 @@ pub fn check_call_stack(
     if csb.div == psb.div && psb.sub <= csb.sub && room >= 0 {
         return entail(cur_facts, &r_sub(apar, acal), stream);
     }
-    if room + psb.step >= 0 {
+    if room + (psb.step as i128) >= 0 {
         if acal.v.is_empty() {
             let k = &acal.c;
             if !k.is_negative() {
@@ -188,7 +189,7 @@ pub fn check_call_stack(
         }
         if csb.div == psb.div && csb.sub == psb.sub {
             let n1 = r_sub(&r_add(apar, &r_const_i64(csb.sub)), &r_scale_i64(2, acal));
-            let n2 = r_sub(apar, &r_const_i64(csb.sub + csb.div));
+            let n2 = r_sub(apar, &r_const(Int::from(csb.sub) + Int::from(csb.div)));
             entail(cur_facts, &n1, stream)?;
             return entail(cur_facts, &n2, stream);
         }

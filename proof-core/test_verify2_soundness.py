@@ -742,6 +742,76 @@ stack 0
         self.assertNotEqual(rc_l, 0, f"odeverify accepted stack budget overflow on call: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted stack budget overflow on call: {out_v}")
 
+    def test_25_zero_length_out_mem8_store_refused(self):
+        """A byte store into a zero-length `out 0` buffer MUST refuse (no `0usize - 1` underflow)."""
+        st_z = (
+            "fn zero_out\n"
+            "arg dst out 0\n"
+            "i 0 4 .mov 8 (.mem .rdi 0) (.imm 0)\n"
+            "i 4 5 .ret\n"
+            "stack 0\n"
+        )
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_z, "for zero_out\n")
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted mem8 store to out 0: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted mem8 store to out 0: {out_v}")
+
+    def test_26_stack_budget_i64_wraparound_call_refused(self):
+        """Calling a `stack 9223372036854775807` callee from a `stack 0` caller MUST refuse (no i64 wraparound)."""
+        st_wrap = (
+            "fn huge_stack\n"
+            "i 0 1 .ret\n"
+            "stack 9223372036854775807\n"
+            "fn caller\n"
+            "i 0 5 .call huge_stack\n"
+            "i 5 6 .ret\n"
+            "stack 0\n"
+        )
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_wrap, "for huge_stack\nfor caller\n")
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted i64-wrap stack overflow call: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted i64-wrap stack overflow call: {out_v}")
+
+    def test_27_weval_huge_each_dos_refused_fast(self):
+        """Unbounded `(each ... 0 9223372036854775807)` in `weval` MUST refuse cleanly without OOM/hang."""
+        st_dos = (
+            "def boom () (each (num 0) i (num 0) (num 9223372036854775807))\n"
+            "fn bad_each\n"
+            "arg dst out 4\n"
+            "i 0 4 .mov 64 (.reg .rax) (.imm 0)\n"
+            "i 4 8 .mov 32 (.mem .rdi 0) (.reg .rax)\n"
+            "i 8 9 .ret\n"
+            "ensuresw dst (call boom (list))\n"
+            "stack 0\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            sp = os.path.join(td, "dos.stmt")
+            pp = os.path.join(td, "dos.proof")
+            with open(sp, "w", encoding="utf-8") as f:
+                f.write(st_dos)
+            with open(pp, "w", encoding="utf-8") as f:
+                f.write("for bad_each\n")
+            _, v2_cmd = _bins()
+            rv = subprocess.run(v2_cmd + [X86_TAB, sp, pp], capture_output=True, text=True)
+            self.assertNotEqual(rv.returncode, 0, f"ode-verify2 accepted huge each: {rv.stdout}{rv.stderr}")
+            self.assertGreater(rv.returncode, 0, f"ode-verify2 crashed by signal ({rv.returncode}) on huge each")
+
+    def test_28_huge_out_offset_wraparound_refused(self):
+        """A 4-byte store at `out + (2^64 - 4)` MUST refuse without `c + 4` usize wraparound."""
+        st_hi = (
+            "fn hi_off\n"
+            "arg dst out 4\n"
+            "i 0 4 .cmp 64 (.reg .rdi) (.imm 0)\n"
+            "i 4 6 .ja 22\n"
+            "i 6 10 .mov 64 (.reg .rax) (.imm 9223372036854775806)\n"
+            "i 10 14 .add 64 (.reg .rdi) (.reg .rax)\n"
+            "i 14 18 .add 64 (.reg .rdi) (.reg .rax)\n"
+            "i 18 22 .mov 32 (.mem .rdi 0) (.reg .rax)\n"
+            "i 22 23 .ret\n"
+            "stack 0\n"
+        )
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_hi, "for hi_off\nt live\nt live\n")
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted wraparound store offset: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted wraparound store offset: {out_v}")
+
 
 if __name__ == "__main__":
     unittest.main()

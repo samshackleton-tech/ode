@@ -1692,6 +1692,12 @@ pub fn weval(
             let WVal::Int(hi) = weval(ctx, tab, st, wenv, &items[4], fuel - 1)? else { return None };
             let lo_i = lo.to_i64()?;
             let hi_i = hi.to_i64()?;
+            if hi_i < lo_i {
+                return Some(WVal::List(Vec::new()));
+            }
+            if (hi_i as i128) - (lo_i as i128) > 65536 {
+                return None;
+            }
             let mut out = Vec::new();
             for idx_i in lo_i..hi_i {
                 let mut ne = wenv.clone();
@@ -1837,6 +1843,9 @@ pub fn weval(
             let WVal::Int(hi) = weval(ctx, tab, st, wenv, &items[4], fuel - 1)? else { return None };
             let lo_i = lo.to_i64()?;
             let hi_i = hi.to_i64()?;
+            if hi_i < lo_i || (hi_i as i128) - (lo_i as i128) > 65536 {
+                return None;
+            }
             let mut rng: Vec<i64> = (lo_i..hi_i).collect();
             if which == "greatest" {
                 rng.reverse();

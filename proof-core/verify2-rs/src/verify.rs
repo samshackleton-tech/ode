@@ -987,8 +987,12 @@ fn explore(
                                 st.intact.remove(&w_idx);
                             }
                             st.spill.clear();
+                            let out_sz = ctx.out_len[&onm];
+                            if out_sz == 0 {
+                                return Err("mem8 store to zero-length output buffer".to_string());
+                            }
                             entail(&st.facts, &off, stream)?;
-                            entail(&st.facts, &r_sub(&r_const_u64((ctx.out_len[&onm] - 1) as u64), &off), stream)?;
+                            entail(&st.facts, &r_sub(&r_const(Int::from(out_sz) - Int::one()), &off), stream)?;
                             entail(&st.facts, &val, stream)?;
                             entail(&st.facts, &r_sub(&r_const_u64(255), &val), stream)?;
                             let mut kept_w = Vec::with_capacity(st.wrote.len() + 1);

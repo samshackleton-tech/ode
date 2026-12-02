@@ -121,7 +121,7 @@ pub fn sym_load_words(
         let Some(c) = off.c.to_usize() else {
             return Err("word load outside fixed buffer or misaligned".to_string());
         };
-        if (c % 4) == 0 && c + 4 * width <= cnt {
+        if (c % 4) == 0 && width.checked_mul(4).and_then(|w| c.checked_add(w)).is_some_and(|e| e <= cnt) {
             return Ok((0..width).map(|i| st.tab.intern(WordNode::Input(j, c / 4 + i))).collect());
         }
         return Err("word load outside fixed buffer or misaligned".to_string());
@@ -140,7 +140,12 @@ pub fn sym_load_words(
             return Err("a read of a run given only to write".to_string());
         };
         let n_in = combined[j].2;
-        if !((c % 4) == 0 && c + 4 * width <= n && c + 4 * width <= n_in) {
+        if !((c % 4) == 0
+            && width
+                .checked_mul(4)
+                .and_then(|w| c.checked_add(w))
+                .is_some_and(|e| e <= n && e <= n_in))
+        {
             return Err("word load outside in-out buffer or misaligned".to_string());
         }
         if st.intact.contains(&w) {
@@ -223,7 +228,15 @@ pub fn sym_load_words(
             if let Some(c) = d.c.to_usize() {
                 if (c % 4) == 0 {
                     let ei = c / el;
-                    if ch > 0 && el > 0 && (el % 4) == 0 && c + 4 * width <= el * (ei + 1) {
+                    if ch > 0
+                        && el > 0
+                        && (el % 4) == 0
+                        && width
+                            .checked_mul(4)
+                            .and_then(|w| c.checked_add(w))
+                            .zip(ei.checked_add(1).and_then(|k| el.checked_mul(k)))
+                            .is_some_and(|(e, lim)| e <= lim)
+                    {
                         entail(
                             &st.facts,
                             &r_sub(&r_var(l_idx), &r_const_u64(((ei + 1) * ch) as u64)),
@@ -279,7 +292,7 @@ pub fn sym_store_words(
         let Some(c) = off.c.to_usize() else {
             return Err("word store outside output buffer or misaligned".to_string());
         };
-        if !((c % 4) == 0 && c + 4 * width <= cnt) {
+        if !((c % 4) == 0 && width.checked_mul(4).and_then(|w| c.checked_add(w)).is_some_and(|e| e <= cnt)) {
             return Err("word store outside output buffer or misaligned".to_string());
         }
         let onm = &ctx.outs_list[w].0;
@@ -294,11 +307,14 @@ pub fn sym_store_words(
         if let Some(sp_c) = ctx.cur_sp_off(st) {
             if let Some(o) = fo.c.to_i64() {
                 let w_bytes = (4 * width) as i64;
-                if -ctx.fn_decl.stack <= o && sp_c <= o && o + w_bytes <= 0 {
+                if -(ctx.fn_decl.stack as i128) <= (o as i128)
+                    && (sp_c as i128) <= (o as i128)
+                    && (o as i128) + (w_bytes as i128) <= 0
+                {
                     st.spill.clear();
                     st.range = None;
-                    st.stack_mem.retain(|&c, _| c + 8 <= o || o + w_bytes <= c);
-                    st.frame_w.retain(|&c, _| c + 4 <= o || o + w_bytes <= c);
+                    st.stack_mem.retain(|&c, _| (c as i128) + 8 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
+                    st.frame_w.retain(|&c, _| (c as i128) + 4 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
                     for (k, &tid) in ids.iter().enumerate() {
                         st.frame_w.insert(o + 4 * k as i64, tid);
                     }
@@ -370,7 +386,7 @@ pub fn sym_store_bytes(
 ) -> Result<(), String> {
     let onm = &ctx.outs_list[w].0;
     entail(&st.facts, off, stream)?;
-    entail(&st.facts, &r_sub(&r_const_i64((cnt as i64) - (k as i64)), off), stream)?;
+    entail(&st.facts, &r_sub(&r_const(Int::from(cnt) - Int::from(k)), off), stream)?;
     entail(&st.facts, val, stream)?;
     entail(&st.facts, &r_sub(&r_const_u64(M64_U64), val), stream)?;
     if st.wrote_w.keys().any(|&(ww, _)| ww == w) {
@@ -452,7 +468,7 @@ pub fn sym_store8_out(
         return Err("8-byte store outside output buffer, misaligned, or mixed with byte stores".to_string());
     };
     let onm = &ctx.outs_list[w].0;
-    if !((c % 4) == 0 && c + 8 <= cnt) || st.wrote.iter().any(|(wn, _, _)| wn == onm) {
+    if !((c % 4) == 0 && c.checked_add(8).is_some_and(|e| e <= cnt)) || st.wrote.iter().any(|(wn, _, _)| wn == onm) {
         return Err("8-byte store outside output buffer, misaligned, or mixed with byte stores".to_string());
     }
     sym_touch(ctx, st, w);
@@ -1587,7 +1603,7 @@ pub fn eval_table_expr(
                     }
                     if msz == 8 && foff.v.is_empty() {
                         if let Some(c) = foff.c.to_usize() {
-                            if c + 8 <= fcnt {
+                            if c.checked_add(8).is_some_and(|e| e <= fcnt) {
                                 if let Some(&v) = st.known_load.get(&(fj, c)) {
                                     return Ok((TableVal::Row(r_var(v)), fmk));
                                 }
