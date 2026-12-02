@@ -1,0 +1,247 @@
+use spec = "zfgu6bxlzskn4vbcoxiv56txcimrr7c43ghwl7p7cwzcg7qsz5fa"  // aes128_encrypt_spec.ode
+
+fn xor4_fn(a: u64, b: u64) -> u64
+    requires a <= 255, b <= 255
+    returns spec.xorb_acc(a, b, 4, 0, 1) below 16
+    trace depends on nothing
+{
+    var acc: u64 := 0
+    var aa: u64 := a
+    var bb: u64 := b
+    var p: u64 := 1
+    acc := acc + select((aa % 2) == (bb % 2), 0, p)
+    aa := aa / 2
+    bb := bb / 2
+    p := p * 2
+    acc := acc + select((aa % 2) == (bb % 2), 0, p)
+    aa := aa / 2
+    bb := bb / 2
+    p := p * 2
+    acc := acc + select((aa % 2) == (bb % 2), 0, p)
+    aa := aa / 2
+    bb := bb / 2
+    p := p * 2
+    acc := acc + select((aa % 2) == (bb % 2), 0, p)
+    return acc
+}
+
+fn xor8_fn(a: u64, b: u64) -> u64
+    requires a <= 255, b <= 255
+    returns spec.xor8(a, b) below 256
+    trace depends on nothing
+{
+    let lo: u64 := xor4_fn(a, b)
+    let hi: u64 := xor4_fn(a / 16, b / 16)
+    return lo + 16 * hi
+}
+
+fn xtime_fn(a: u64) -> u64
+    requires a <= 255
+    returns spec.xtime(a) below 256
+    trace depends on nothing
+{
+    let x: u64 := xor8_fn((a * 2) % 256, 27)
+    return select(a >= 128, x, (a * 2) % 256)
+}
+
+fn gf_mul_fn(a: u64, b: u64) -> u64
+    requires a <= 255, b <= 255
+    returns spec.gf_mul(a, b) below 256
+    trace depends on nothing
+{
+    var acc: u64 := 0
+    var aa: u64 := a
+    var bb: u64 := b
+    for k in 0..8
+        maintains acc <= 255, aa <= 255, bb <= 255
+        maintains spec.gf_mul(a, b) == spec.gfm_acc(acc, aa, bb, 8 - k)
+    {
+        acc := xor8_fn(acc, select(bb % 2 == 1, aa, 0))
+        aa := xtime_fn(aa)
+        bb := bb >> 1
+    }
+    return acc
+}
+
+fn gf_inv_fn(a: u64) -> u64
+    requires a <= 255
+    returns spec.gf_inv(a) below 256
+    trace depends on nothing
+{
+    var acc: u64 := 1
+    var base: u64 := a
+    var ee: u64 := 254
+    while ee > 0
+        maintains acc <= 255, base <= 255, ee <= 254
+        maintains spec.gf_inv(a) == spec.gfp(acc, base, ee)
+        decreases ee
+    {
+        if ee % 2 == 1 { acc := gf_mul_fn(acc, base) }
+        base := gf_mul_fn(base, base)
+        ee := ee / 2
+    }
+    return acc
+}
+
+fn sbox_fn(x: u64) -> u64
+    requires x <= 255
+    returns spec.sbox(x) below 256
+    trace depends on nothing
+{
+    let y: u64 := gf_inv_fn(x)
+    let r1: u64 := ((y * 2) % 256) + (y / 128)
+    let r2: u64 := ((y * 4) % 256) + (y / 64)
+    let r3: u64 := ((y * 8) % 256) + (y / 32)
+    let r4: u64 := ((y * 16) % 256) + (y / 16)
+    let t1: u64 := xor8_fn(y, r1)
+    let t2: u64 := xor8_fn(t1, r2)
+    let t3: u64 := xor8_fn(t2, r3)
+    let t4: u64 := xor8_fn(t3, r4)
+    return xor8_fn(t4, 99)
+}
+
+fn init_col_fn(pt: m bytes, m: number, rk: rkn bytes, rkn: number, off: number) -> u64
+    requires m >= 16, m <= 16, rkn >= 176, rkn <= 176, off + 4 <= 16
+    returns spec.init_col(pt, rk, off) below 4294967296
+    trace depends on m, rkn, off
+{
+    let b0: u64 := xor8_fn(pt[off], rk[off])
+    let b1: u64 := xor8_fn(pt[off + 1], rk[off + 1])
+    let b2: u64 := xor8_fn(pt[off + 2], rk[off + 2])
+    let b3: u64 := xor8_fn(pt[off + 3], rk[off + 3])
+    return b0 + 256 * b1 + 65536 * b2 + 16777216 * b3
+}
+
+fn ark_col_fn(c: u64, rk: rkn bytes, rkn: number, off: number) -> u64
+    requires c < 4294967296, rkn >= 176, rkn <= 176, off + 4 <= 176
+    returns spec.ark_col(c, rk, off) below 4294967296
+    trace depends on rkn, off
+{
+    let b0: u64 := xor8_fn(c % 256, rk[off])
+    let b1: u64 := xor8_fn((c / 256) % 256, rk[off + 1])
+    let b2: u64 := xor8_fn((c / 65536) % 256, rk[off + 2])
+    let b3: u64 := xor8_fn((c / 16777216) % 256, rk[off + 3])
+    return b0 + 256 * b1 + 65536 * b2 + 16777216 * b3
+}
+
+fn sr_col_fn(ca: u64, cb: u64, cc: u64, cd: u64) -> u64
+    requires ca < 4294967296, cb < 4294967296, cc < 4294967296, cd < 4294967296
+    returns spec.sr_col(ca, cb, cc, cd) below 4294967296
+    trace depends on nothing
+{
+    let b0: u64 := sbox_fn(ca % 256)
+    let b1: u64 := sbox_fn((cb / 256) % 256)
+    let b2: u64 := sbox_fn((cc / 65536) % 256)
+    let b3: u64 := sbox_fn((cd / 16777216) % 256)
+    return b0 + 256 * b1 + 65536 * b2 + 16777216 * b3
+}
+
+fn mc_byte_fn(a: u64, b: u64, c: u64, d: u64) -> u64
+    requires a <= 255, b <= 255, c <= 255, d <= 255
+    returns spec.mc_byte(a, b, c, d) below 256
+    trace depends on nothing
+{
+    let xa: u64 := xtime_fn(a)
+    let xb: u64 := xtime_fn(b)
+    let t3b: u64 := xor8_fn(xb, b)
+    let t1: u64 := xor8_fn(xa, t3b)
+    let t2: u64 := xor8_fn(t1, c)
+    return xor8_fn(t2, d)
+}
+
+fn mix_col_fn(c: u64) -> u64
+    requires c < 4294967296
+    returns spec.mix_col(c) below 4294967296
+    trace depends on nothing
+{
+    let b0: u64 := c % 256
+    let b1: u64 := (c / 256) % 256
+    let b2: u64 := (c / 65536) % 256
+    let b3: u64 := (c / 16777216) % 256
+    stack(x86_64) let o0: u64 := mc_byte_fn(b0, b1, b2, b3)
+    let o1: u64 := mc_byte_fn(b1, b2, b3, b0)
+    let o2: u64 := mc_byte_fn(b2, b3, b0, b1)
+    let o3: u64 := mc_byte_fn(b3, b0, b1, b2)
+    return o0 + 256 * o1 + 65536 * o2 + 16777216 * o3
+}
+
+fn round_col_fn(ca: u64, cb: u64, cc: u64, cd: u64, rk: rkn bytes, rkn: number, off: number) -> u64
+    requires ca < 4294967296, cb < 4294967296, cc < 4294967296, cd < 4294967296
+    requires rkn >= 176, rkn <= 176, off + 4 <= 176
+    returns spec.round_col(ca, cb, cc, cd, rk, off) below 4294967296
+    trace depends on rkn, off
+{
+    stack(x86_64) let s_rkn: u64 := rkn
+    stack(x86_64) let s_off: u64 := off
+    let sr: u64 := sr_col_fn(ca, cb, cc, cd)
+    let mc: u64 := mix_col_fn(sr)
+    return ark_col_fn(mc, rk, s_rkn, s_off)
+}
+
+fn final_col_fn(ca: u64, cb: u64, cc: u64, cd: u64, rk: rkn bytes, rkn: number, off: number) -> u64
+    requires ca < 4294967296, cb < 4294967296, cc < 4294967296, cd < 4294967296
+    requires rkn >= 176, rkn <= 176, off + 4 <= 176
+    returns spec.final_col(ca, cb, cc, cd, rk, off) below 4294967296
+    trace depends on rkn, off
+{
+    stack(x86_64) let s_rkn: u64 := rkn
+    stack(x86_64) let s_off: u64 := off
+    let sr: u64 := sr_col_fn(ca, cb, cc, cd)
+    return ark_col_fn(sr, rk, s_rkn, s_off)
+}
+
+fn aes128_encrypt(out: 16 bytes, pt: m bytes, m: number, rk: rkn bytes, rkn: number)
+    requires disjoint(out, pt, 1), disjoint(out, rk, 1)
+    requires m >= 16, m <= 16
+    requires rkn >= 176, rkn <= 176
+    ensures out = spec.aes128_enc(pt, rk)
+    trace depends on m, rkn
+    stack 512
+{
+    stack(x86_64) var c0: u64 := init_col_fn(pt, m, rk, rkn, 0)
+    stack(x86_64) var c1: u64 := init_col_fn(pt, m, rk, rkn, 4)
+    stack(x86_64) var c2: u64 := init_col_fn(pt, m, rk, rkn, 8)
+    stack(x86_64) var c3: u64 := init_col_fn(pt, m, rk, rkn, 12)
+
+    for r in 1..10
+        maintains c0 < 4294967296, c1 < 4294967296, c2 < 4294967296, c3 < 4294967296
+        maintains spec.aes_col(pt, rk, 0) == spec.aes_rounds_col(c0, c1, c2, c3, rk, r, 0)
+        maintains spec.aes_col(pt, rk, 1) == spec.aes_rounds_col(c0, c1, c2, c3, rk, r, 1)
+        maintains spec.aes_col(pt, rk, 2) == spec.aes_rounds_col(c0, c1, c2, c3, rk, r, 2)
+        maintains spec.aes_col(pt, rk, 3) == spec.aes_rounds_col(c0, c1, c2, c3, rk, r, 3)
+    {
+        stack(x86_64) let base: u64 := 16 * r
+        stack let n0: u64 := round_col_fn(c0, c1, c2, c3, rk, rkn, base)
+        stack let n1: u64 := round_col_fn(c1, c2, c3, c0, rk, rkn, base + 4)
+        stack(x86_64) let n2: u64 := round_col_fn(c2, c3, c0, c1, rk, rkn, base + 8)
+        let n3: u64 := round_col_fn(c3, c0, c1, c2, rk, rkn, base + 12)
+        c0 := n0
+        c1 := n1
+        c2 := n2
+        c3 := n3
+    }
+
+    stack(x86_64) let f0: u64 := final_col_fn(c0, c1, c2, c3, rk, rkn, 160)
+    stack(x86_64) let f1: u64 := final_col_fn(c1, c2, c3, c0, rk, rkn, 164)
+    stack(x86_64) let f2: u64 := final_col_fn(c2, c3, c0, c1, rk, rkn, 168)
+    let f3: u64 := final_col_fn(c3, c0, c1, c2, rk, rkn, 172)
+
+    for col in 0..4
+        maintains f0 < 4294967296, f1 < 4294967296, f2 < 4294967296, f3 < 4294967296
+        maintains f0 == spec.aes_col(pt, rk, 0)
+        maintains f1 == spec.aes_col(pt, rk, 1)
+        maintains f2 == spec.aes_col(pt, rk, 2)
+        maintains f3 == spec.aes_col(pt, rk, 3)
+        writes out[.. 4 * col] = spec.aes128_enc(pt, rk)
+    {
+        var cv: u64 := f0
+        if col == 1 { cv := f1 }
+        else if col == 2 { cv := f2 }
+        else if col == 3 { cv := f3 }
+        let di: u64 := 4 * col
+        out[di] := cv % 256
+        out[di + 1] := (cv / 256) % 256
+        out[di + 2] := (cv / 65536) % 256
+        out[di + 3] := (cv / 16777216) % 256
+    }
+}
