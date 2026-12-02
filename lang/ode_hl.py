@@ -447,21 +447,9 @@ class HLLower:
         if isinstance(e, RawReg):
             return e.reg == reg
         if isinstance(e, IndexLoad):
-            base_reads = (e.buf.reg == reg) if isinstance(e.buf, RawReg) else (self.var_loc.get(e.buf) == ("reg", reg))
-            return base_reads or self._expr_reads_reg(e.idx, reg)
-        if isinstance(e, (BinOp, Cmp, BoolOp)):
-            return self._expr_reads_reg(e.left, reg) or self._expr_reads_reg(e.right, reg)
-        if isinstance(e, NotOp):
-            return self._expr_reads_reg(e.expr, reg)
-        if isinstance(e, Select):
-            return (
-                self._expr_reads_reg(e.cond, reg)
-                or self._expr_reads_reg(e.then_e, reg)
-                or self._expr_reads_reg(e.else_e, reg)
-            )
-        if isinstance(e, Call):
-            return any(self._expr_reads_reg(a, reg) for a in e.args)
-        return False
+            if (e.buf.reg == reg) if isinstance(e.buf, RawReg) else (self.var_loc.get(e.buf) == ("reg", reg)):
+                return True
+        return any(self._expr_reads_reg(ch, reg) for ch in expr_children(e))
 
     def _emit_prologue(self, line):
         if self.arch == "x86_64":
@@ -1359,8 +1347,8 @@ class HLLower:
             return ("zmm0", "zmm31")
         return ("v31", "v30") if self.arch == "arm64" else ("xmm0", "xmm15")
 
-    def _vec_scratch(self, ty, idx=0):
-        return self._vec_scratch_pool(ty)[idx & 1]
+    def _vec_scratch(self, ty):
+        return self._vec_scratch_pool(ty)[0]
 
     @contextlib.contextmanager
     def _protect_vec(self, reg):
@@ -1441,11 +1429,7 @@ class HLLower:
     def _vec_expr_uses_reg(self, e, reg):
         if isinstance(e, Var):
             return self.var_loc.get(e.name) == ("reg", reg)
-        if isinstance(e, BinOp):
-            return self._vec_expr_uses_reg(e.left, reg) or self._vec_expr_uses_reg(e.right, reg)
-        if isinstance(e, Call):
-            return any(self._vec_expr_uses_reg(a, reg) for a in e.args)
-        return False
+        return any(self._vec_expr_uses_reg(ch, reg) for ch in expr_children(e))
 
     def _eval_vec(self, e, dst, ty, s_idx=0):
         line = getattr(e, "line", 0)
@@ -2430,10 +2414,6 @@ class HLLower:
             head_lbl = self.fresh_label("while")
             end_lbl = self.fresh_label("endwhile")
             wvars = _written_vars(st.body)
-            wsp = {
-                self.var_loc[w][1] for w in wvars
-                if w in self.var_loc and self.var_loc[w][0] == "spill" and self.var_ty.get(w, "u64") in ("u64", "u8")
-            }
             self.emit(st.line, f"{head_lbl}:")
             loop_parts = self._emit_loop_place(
                 st.line, wvars, st.maintains, st.writes, st.decreases,
@@ -2489,10 +2469,6 @@ class HLLower:
                     self._eval_scalar(st.lo, tr)
                     self._store_var(st.line, st.var, tr)
             wvars = _written_vars(st.body) | {st.var}
-            wsp = {
-                self.var_loc[w][1] for w in wvars
-                if w in self.var_loc and self.var_loc[w][0] == "spill" and self.var_ty.get(w, "u64") in ("u64", "u8")
-            }
             extra = []
             lo_lin = _linear_to_spec(st.lo)
             hi_lin = _linear_to_spec(st.hi)
@@ -2607,8 +2583,7 @@ class HLLower:
                 self._emit_epilogue(last_ln)
                 self.emit(last_ln, "ret")
         lines_out = [txt for _, txt in self.out_lines]
-        line_nos_out = [ln for ln, _ in self.out_lines]
-        verify_lowered_invariants(self, lines_out, line_nos_out)
+        verify_lowered_invariants(self, lines_out)
         clobbered = _compute_clobbered_regs(lines_out, self.arch, self.callee_saved, self.callee_clobbers, self_name=self.fn_name, self_preserved=self.self_passthrough_regs)
         auto_calling = _build_auto_calling(self.params, self.arch, clobbered, arg_regs=self.fn_arg_regs)
         return {

@@ -13,6 +13,163 @@ from hl_ast import (
 )
 
 
+def _spec_vars(s, allowed):
+    if not s:
+        return set()
+    return {tok for tok in re.findall(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", s) if tok in allowed}
+
+
+def _loop_clause_vars(st, allowed):
+    cv = set()
+    for m in st.maintains:
+        cv |= _spec_vars(m, allowed)
+    for _, _, is_, rs_ in st.writes:
+        cv |= _spec_vars(is_, allowed) | _spec_vars(rs_, allowed)
+    cv |= _spec_vars(st.decreases, allowed)
+    return cv
+
+
+def _backward_liveness(
+    stmts,
+    *,
+    spec_tracked,
+    tracked_set=None,
+    vec_vars=frozenset(),
+    fn_names=None,
+    self_name=None,
+    on_def=None,
+    on_calls=None,
+):
+    """Single shared reverse-CFG fixed-point liveness engine for both call-crossing analysis
+    (`on_calls` callback) and register-interference graph construction (`on_def` callback)."""
+    def filt(vs):
+        return (vs & tracked_set) if tracked_set is not None else vs
+
+    def walk_back(body, live_out, brk_live=frozenset(), cont_live=frozenset()):
+        live = set(live_out)
+        for st in reversed(body):
+            if isinstance(st, ReturnStmt):
+                if st.expr is None:
+                    live = set()
+                else:
+                    if on_calls is not None and not _expr_is_tail_call(st.expr, fn_names, self_name):
+                        cs = _collect_real_calls_expr(st.expr, fn_names)
+                        if cs and not isinstance(st.expr, Call):
+                            on_calls(_used_vars_expr(st.expr), cs)
+                    live = filt(_used_vars_expr(st.expr))
+            elif isinstance(st, BreakStmt):
+                live = set(brk_live)
+            elif isinstance(st, ContinueStmt):
+                live = set(cont_live)
+            elif isinstance(st, BufStmt):
+                if on_def is not None:
+                    on_def(st.name, live)
+                    live = live - {st.name}
+            elif isinstance(st, JoinStmt):
+                for f in st.facts:
+                    live |= _spec_vars(f, spec_tracked)
+                for _, _, is_, rs_ in getattr(st, "_carried_writes", ()):
+                    live |= _spec_vars(is_, spec_tracked) | _spec_vars(rs_, spec_tracked)
+                for f in getattr(st, "_carried_facts", ()):
+                    live |= _spec_vars(f, spec_tracked)
+            elif isinstance(st, CheckStmt):
+                for f in st.facts:
+                    live |= _spec_vars(f, spec_tracked)
+            elif isinstance(st, LetStmt):
+                rhs_v = filt(_used_vars_expr(st.expr)) if st.expr is not None else set()
+                if on_def is not None:
+                    clob_v = filt(_clobber_sensitive_vars(st.expr, is_vec=(st.name in vec_vars))) if st.expr is not None else set()
+                    on_def(st.name, live | clob_v)
+                after = live - {st.name}
+                if on_calls is not None and st.expr is not None:
+                    cs = _collect_real_calls_expr(st.expr, fn_names)
+                    if cs:
+                        extra = _used_vars_expr(st.expr) if not isinstance(st.expr, Call) else set()
+                        on_calls(after | extra, cs)
+                live = after | rhs_v
+            elif isinstance(st, AssignStmt):
+                rhs_v = filt(_used_vars_expr(st.expr))
+                if st.op == ":=":
+                    if on_def is not None:
+                        on_def(st.target, live | filt(_clobber_sensitive_vars(st.expr, is_vec=(st.target in vec_vars))))
+                    after = live - {st.target}
+                else:
+                    if on_def is not None:
+                        on_def(st.target, live | rhs_v)
+                    after = live | filt({st.target})
+                if on_calls is not None:
+                    cs = _collect_real_calls_expr(st.expr, fn_names)
+                    if cs:
+                        extra = _used_vars_expr(st.expr) if not isinstance(st.expr, Call) else set()
+                        on_calls(after | extra, cs)
+                live = after | rhs_v
+            elif isinstance(st, StoreStmt):
+                raw_u = {st.buf} | _used_vars_expr(st.idx) | _used_vars_expr(st.expr)
+                if on_calls is not None:
+                    cs = _collect_real_calls_expr(st.idx, fn_names) + _collect_real_calls_expr(st.expr, fn_names)
+                    if cs:
+                        on_calls(live | raw_u, cs)
+                live = live | filt(raw_u)
+            elif isinstance(st, ExprStmt):
+                if on_calls is not None:
+                    cs = _collect_real_calls_expr(st.expr, fn_names)
+                    if cs:
+                        extra = _used_vars_expr(st.expr) if not isinstance(st.expr, Call) else set()
+                        on_calls(live | extra, cs)
+                live = live | filt(_used_vars_expr(st.expr))
+            elif isinstance(st, IfStmt):
+                lt = walk_back(st.then_body, live, brk_live, cont_live)
+                le = walk_back(st.else_body, live, brk_live, cont_live) if st.else_body else set(live)
+                if on_calls is not None:
+                    cs = _collect_real_calls_expr(st.cond, fn_names)
+                    if cs:
+                        on_calls(lt | le | _used_vars_expr(st.cond), cs)
+                live = lt | le | filt(_used_vars_expr(st.cond))
+            elif isinstance(st, WhileStmt):
+                cv = _loop_clause_vars(st, spec_tracked)
+                cond_v = filt(_used_vars_expr(st.cond))
+                head_in = set(live) | cv | cond_v
+                while True:
+                    prev = set(head_in)
+                    b_in = walk_back(st.body, head_in, brk_live=live, cont_live=head_in)
+                    if on_calls is not None:
+                        cs = _collect_real_calls_expr(st.cond, fn_names)
+                        if cs:
+                            on_calls(b_in | head_in | _used_vars_expr(st.cond), cs)
+                    head_in = head_in | b_in | cv | cond_v
+                    if head_in == prev:
+                        break
+                walk_back(st.body, head_in, brk_live=live, cont_live=head_in)
+                live = head_in
+            elif isinstance(st, ForStmt):
+                cv = _loop_clause_vars(st, spec_tracked)
+                hi_v = filt(_used_vars_expr(st.hi))
+                var_v = filt({st.var})
+                head_in = set(live) | cv | hi_v | var_v
+                while True:
+                    prev = set(head_in)
+                    step_in = head_in | var_v
+                    if on_def is not None:
+                        on_def(st.var, head_in)
+                    b_in = walk_back(st.body, step_in, brk_live=live, cont_live=step_in)
+                    head_in = head_in | b_in | cv | hi_v | var_v
+                    if head_in == prev:
+                        break
+                step_in = head_in | var_v
+                if on_def is not None:
+                    on_def(st.var, head_in)
+                walk_back(st.body, step_in, brk_live=live, cont_live=step_in)
+                after_lo = head_in - {st.var}
+                if on_calls is not None:
+                    cs = _collect_real_calls_expr(st.lo, fn_names) + _collect_real_calls_expr(st.hi, fn_names)
+                    if cs:
+                        on_calls(after_lo | _used_vars_expr(st.lo) | _used_vars_expr(st.hi), cs)
+                live = after_lo | filt(_used_vars_expr(st.lo)) | hi_v
+        return live
+
+    walk_back(stmts, set())
+
+
 def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=None, written_vars=None):
     """Collect declared locals, inferred types, explicit stack vars, buffers, and exact per-variable crossed non-tail calls."""
     locals_order = []   # [(name, ty, mutable, line)]
@@ -61,7 +218,7 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
         return "u64"
 
     def walk(body):
-        for idx, st in enumerate(body):
+        for st in body:
             if isinstance(st, LetStmt):
                 ty = st.ty or (infer_ty(st.expr) if st.expr is not None else "u64")
                 if st.name not in local_types:
@@ -105,132 +262,20 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
                     has_non_tail_call[0] = True
 
     walk(stmts)
-    # Exact backward liveness across non-tail calls (fixed point):
-    # tracks the exact set of Call nodes each variable is live across!
     if has_non_tail_call[0]:
         param_set = set(param_names)
         wvars = set(written_vars) if written_vars is not None else set()
         # Local scalar/vector variables and mutated parameters are emitted by their machine register
-        # in `place` clauses, so proof-clause mentions keep them live across calls.
-        # Read-only contract parameters are bound to entry symbols by Core.lean and stay out of this set.
+        # in `place` clauses; read-only contract parameters stay bound to entry symbols in Core.lean.
         reg_tracked = {nm for nm, ty in local_types.items() if ty != "buf"} | (param_set & wvars)
-
-        def spec_vars(s):
-            if not s:
-                return set()
-            return {
-                tok for tok in re.findall(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", s)
-                if tok in reg_tracked
-            }
-
-        def loop_clause_vars(st):
-            cv = set()
-            for m in st.maintains:
-                cv |= spec_vars(m)
-            for _, _, is_, rs_ in st.writes:
-                cv |= spec_vars(is_) | spec_vars(rs_)
-            cv |= spec_vars(st.decreases)
-            return cv
-
-        def backward(body, live_out, brk_live=frozenset(), cont_live=frozenset()):
-            live = set(live_out)
-            for st in reversed(body):
-                if isinstance(st, ReturnStmt):
-                    if st.expr is None:
-                        live = set()
-                    elif _expr_is_tail_call(st.expr, fn_names, self_name):
-                        live = _used_vars_expr(st.expr)
-                    else:
-                        cs = _collect_real_calls_expr(st.expr, fn_names)
-                        if cs and not isinstance(st.expr, Call):
-                            record_crossed(_used_vars_expr(st.expr), cs)
-                        live = _used_vars_expr(st.expr)
-                elif isinstance(st, BreakStmt):
-                    live = set(brk_live)
-                elif isinstance(st, ContinueStmt):
-                    live = set(cont_live)
-                elif isinstance(st, BufStmt):
-                    pass
-                elif isinstance(st, JoinStmt):
-                    for f in st.facts:
-                        live |= spec_vars(f)
-                    for _, _, is_, rs_ in getattr(st, "_carried_writes", ()):
-                        live |= spec_vars(is_) | spec_vars(rs_)
-                    for f in getattr(st, "_carried_facts", ()):
-                        live |= spec_vars(f)
-                elif isinstance(st, CheckStmt):
-                    for f in st.facts:
-                        live |= spec_vars(f)
-                elif isinstance(st, LetStmt):
-                    after = live - {st.name}
-                    if st.expr is not None:
-                        cs = _collect_real_calls_expr(st.expr, fn_names)
-                        if cs:
-                            extra = _used_vars_expr(st.expr) if not isinstance(st.expr, Call) else set()
-                            record_crossed(after | extra, cs)
-                        live = after | _used_vars_expr(st.expr)
-                    else:
-                        live = after
-                elif isinstance(st, AssignStmt):
-                    after = (live - {st.target}) if st.op == ":=" else (live | {st.target})
-                    cs = _collect_real_calls_expr(st.expr, fn_names)
-                    if cs:
-                        extra = _used_vars_expr(st.expr) if not isinstance(st.expr, Call) else set()
-                        record_crossed(after | extra, cs)
-                    live = after | _used_vars_expr(st.expr)
-                elif isinstance(st, StoreStmt):
-                    cs = _collect_real_calls_expr(st.idx, fn_names) + _collect_real_calls_expr(st.expr, fn_names)
-                    if cs:
-                        record_crossed(live | {st.buf} | _used_vars_expr(st.idx) | _used_vars_expr(st.expr), cs)
-                    live = live | {st.buf} | _used_vars_expr(st.idx) | _used_vars_expr(st.expr)
-                elif isinstance(st, ExprStmt):
-                    cs = _collect_real_calls_expr(st.expr, fn_names)
-                    if cs:
-                        extra = _used_vars_expr(st.expr) if not isinstance(st.expr, Call) else set()
-                        record_crossed(live | extra, cs)
-                    live = live | _used_vars_expr(st.expr)
-                elif isinstance(st, IfStmt):
-                    lt = backward(st.then_body, live, brk_live, cont_live)
-                    le = backward(st.else_body, live, brk_live, cont_live)
-                    cs = _collect_real_calls_expr(st.cond, fn_names)
-                    if cs:
-                        record_crossed(lt | le | _used_vars_expr(st.cond), cs)
-                    live = lt | le | _used_vars_expr(st.cond)
-                elif isinstance(st, WhileStmt):
-                    cv = loop_clause_vars(st)
-                    cur_in = set(live) | cv | _used_vars_expr(st.cond)
-                    while True:
-                        prev_in = set(cur_in)
-                        b_in = backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
-                        cs = _collect_real_calls_expr(st.cond, fn_names)
-                        if cs:
-                            record_crossed(b_in | cur_in | _used_vars_expr(st.cond), cs)
-                        cur_in = cur_in | b_in | cv | _used_vars_expr(st.cond)
-                        if cur_in == prev_in:
-                            break
-                    backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
-                    live = cur_in
-                elif isinstance(st, ForStmt):
-                    cv = loop_clause_vars(st)
-                    cur_in = set(live) | cv | _used_vars_expr(st.hi) | {st.var}
-                    while True:
-                        prev_in = set(cur_in)
-                        b_in = backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
-                        cur_in = cur_in | b_in | cv | _used_vars_expr(st.hi) | {st.var}
-                        if cur_in == prev_in:
-                            break
-                    backward(st.body, cur_in, brk_live=live, cont_live=cur_in)
-                    after_lo = cur_in - {st.var}
-                    cs = _collect_real_calls_expr(st.lo, fn_names) + _collect_real_calls_expr(st.hi, fn_names)
-                    if cs:
-                        record_crossed(after_lo | _used_vars_expr(st.lo) | _used_vars_expr(st.hi), cs)
-                    live = after_lo | _used_vars_expr(st.lo) | _used_vars_expr(st.hi)
-            return live
-
-        backward(stmts, set())
+        _backward_liveness(
+            stmts,
+            spec_tracked=reg_tracked,
+            fn_names=fn_names,
+            self_name=self_name,
+            on_calls=record_crossed,
+        )
     return locals_order, local_types, stack_vars, bufs, has_non_tail_call[0], live_across_call, var_crossed_calls
-
-
 
 
 def compute_interference(self):
@@ -240,11 +285,14 @@ def compute_interference(self):
     interf = {nm: set() for nm, _, _, _ in self.locals_order}
     for pn in self.param_names:
         interf.setdefault(pn, set())
-    buf_names = {b[0] for b in self.bufs}
-    for bn in buf_names:
-        interf.setdefault(bn, set())
+    for b in self.bufs:
+        interf.setdefault(b[0], set())
     tracked_set = set(interf.keys())
     vec_vars = {nm for nm, ty, _, _ in self.locals_order if ty in ("u32x4", "u32x16")}
+    spec_tracked = {
+        tok for tok in tracked_set
+        if not (tok in self.param_set and tok not in self.fn_written_vars)
+    }
 
     def add_interf(v, live_set):
         if v not in tracked_set:
@@ -254,95 +302,13 @@ def compute_interference(self):
                 interf[v].add(u)
                 interf[u].add(v)
 
-    def spec_vars(s):
-        if not s:
-            return set()
-        # Unmodified contract parameters are bound to their entry symbols in `place` by Core.lean
-        # and never need their entry machine register kept live across a loop!
-        return {
-            tok for tok in re.findall(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", s)
-            if tok in tracked_set and not (tok in self.param_set and tok not in self.fn_written_vars)
-        }
-
-    def back(body, live_out, brk_live=frozenset(), cont_live=frozenset()):
-        live = set(live_out)
-        for st in reversed(body):
-            if isinstance(st, ReturnStmt):
-                live = (_used_vars_expr(st.expr) & tracked_set) if st.expr is not None else set()
-            elif isinstance(st, BreakStmt):
-                live = set(brk_live)
-            elif isinstance(st, ContinueStmt):
-                live = set(cont_live)
-            elif isinstance(st, BufStmt):
-                add_interf(st.name, live)
-                live = live - {st.name}
-            elif isinstance(st, JoinStmt):
-                for f in st.facts:
-                    live |= spec_vars(f)
-                for _, _, is_, rs_ in getattr(st, "_carried_writes", ()):
-                    live |= spec_vars(is_) | spec_vars(rs_)
-                for f in getattr(st, "_carried_facts", ()):
-                    live |= spec_vars(f)
-            elif isinstance(st, CheckStmt):
-                for f in st.facts:
-                    live |= spec_vars(f)
-            elif isinstance(st, LetStmt):
-                rhs_v = (_used_vars_expr(st.expr) & tracked_set) if st.expr is not None else set()
-                clob_v = (_clobber_sensitive_vars(st.expr, is_vec=(st.name in vec_vars)) & tracked_set) if st.expr is not None else set()
-                add_interf(st.name, live | clob_v)
-                live = (live - {st.name}) | rhs_v
-            elif isinstance(st, AssignStmt):
-                rhs_v = _used_vars_expr(st.expr) & tracked_set
-                if st.op == ":=":
-                    add_interf(st.target, live | (_clobber_sensitive_vars(st.expr, is_vec=(st.target in vec_vars)) & tracked_set))
-                    live = (live - {st.target}) | rhs_v
-                else:
-                    add_interf(st.target, live | rhs_v)
-                    live = live | ({st.target} & tracked_set) | rhs_v
-            elif isinstance(st, StoreStmt):
-                live |= (({st.buf} | _used_vars_expr(st.idx) | _used_vars_expr(st.expr)) & tracked_set)
-            elif isinstance(st, ExprStmt):
-                live |= (_used_vars_expr(st.expr) & tracked_set)
-            elif isinstance(st, IfStmt):
-                lt = back(st.then_body, live, brk_live, cont_live)
-                le = back(st.else_body, live, brk_live, cont_live) if st.else_body else set(live)
-                live = lt | le | (_used_vars_expr(st.cond) & tracked_set)
-            elif isinstance(st, WhileStmt):
-                clause_v = set()
-                for m in st.maintains: clause_v |= spec_vars(m)
-                for _, _, is_, rs_ in st.writes: clause_v |= spec_vars(is_) | spec_vars(rs_)
-                clause_v |= spec_vars(st.decreases)
-                head_in = set(live) | clause_v | (_used_vars_expr(st.cond) & tracked_set)
-                while True:
-                    prev = set(head_in)
-                    b_in = back(st.body, head_in, brk_live=live, cont_live=head_in)
-                    head_in = head_in | b_in | clause_v | (_used_vars_expr(st.cond) & tracked_set)
-                    if head_in == prev:
-                        break
-                back(st.body, head_in, brk_live=live, cont_live=head_in)
-                live = head_in
-            elif isinstance(st, ForStmt):
-                clause_v = set()
-                for m in st.maintains: clause_v |= spec_vars(m)
-                for _, _, is_, rs_ in st.writes: clause_v |= spec_vars(is_) | spec_vars(rs_)
-                clause_v |= spec_vars(st.decreases)
-                hi_v = _used_vars_expr(st.hi) & tracked_set
-                head_in = set(live) | clause_v | hi_v | ({st.var} & tracked_set)
-                while True:
-                    prev = set(head_in)
-                    step_in = head_in | ({st.var} & tracked_set)
-                    add_interf(st.var, head_in)
-                    b_in = back(st.body, step_in, brk_live=live, cont_live=step_in)
-                    head_in = head_in | b_in | clause_v | hi_v | ({st.var} & tracked_set)
-                    if head_in == prev:
-                        break
-                step_in = head_in | ({st.var} & tracked_set)
-                add_interf(st.var, head_in)
-                back(st.body, step_in, brk_live=live, cont_live=step_in)
-                live = (head_in - {st.var}) | (_used_vars_expr(st.lo) & tracked_set) | hi_v
-        return live
-
-    back(self.stmts, set())
+    _backward_liveness(
+        self.stmts,
+        spec_tracked=spec_tracked,
+        tracked_set=tracked_set,
+        vec_vars=vec_vars,
+        on_def=add_interf,
+    )
     return interf
 
 
@@ -623,7 +589,6 @@ def allocate_vars(self):
 
     # 1. Assign parameters: pass-through params preserved by their crossed callees stay in-place (zero copy/push!);
     # explicit `stack` parameters are stored to dedicated stack slots in the prologue so their entry registers stay free.
-    param_regs = set()
     kept_in_place = {}  # pname -> areg (unchanged across crossed calls)
     param_needs_copy = {
         pname: (False if pname in stack_params else _call_clob_for_param(pname, idx))
@@ -694,13 +659,11 @@ def allocate_vars(self):
                 overflow_params.append((pname, areg))
                 continue
             used_regs.add(cs)
-            param_regs.add(cs)
             self.copied_params.append((pname, areg, cs))
             self.var_loc[pname] = ("reg", cs)
             self.var_map.append((pname, f"param ({pty})", cs, f"copied from {areg}"))
             continue
         used_regs.add(areg)
-        param_regs.add(areg)
         self.var_loc[pname] = ("reg", areg)
         self.var_map.append((pname, f"param ({pty})", areg, ""))
 

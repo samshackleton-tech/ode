@@ -461,9 +461,8 @@ class PlaceFrameVarsTests(unittest.TestCase):
             # 4. A join says it keeps a slot that holds 5 on one path into it and 7 on the other.
             obj, text, _ = self.pack("join_two", arch)
             block, off = _slot_of(text, "join", "ode_s_t")
-            self.refused_for(obj, _with_line_added(text, block, f"keep_slot {off}"), f"join keeps two values ({arch})", {
-                "odeverify": f"stack slot {off} does not hold what it held on first coming there",
-                "verify2": f"stack slot {off} does not match first arrival"})
+            self.refused_for(obj, _with_line_added(text, block, f"keep_slot {off}"), f"join keeps two values ({arch})",
+                             same(f"stack slot {off} does not hold what it held on first coming there"))
 
             # 5. A join says it keeps a slot whose value is newer than the join's scope (a loaded byte).
             obj, text, _ = self.pack("join_load", arch)
@@ -508,9 +507,10 @@ class PlaceFrameVarsTests(unittest.TestCase):
                 # ... and without the record both verifiers refuse the proof.
                 bad = "\n".join(l for l in lines if l != drops[0])
                 off = drops[0].split(" ")[1]
-                self.refused_for(obj, bad, f"{fn}: not dropped ({arch})", {
-                    "odeverify": f"stack slot {off} does not hold what it held on first coming there",
-                    "verify2": f"stack slot {off} does not match first arrival"})
+                self.refused_for(
+                    obj, bad, f"{fn}: not dropped ({arch})",
+                    {v: f"stack slot {off} does not hold what it held on first coming there" for v in VERIFIERS},
+                )
             # A byte in a slot that the loop writes: the place gives it its range back.
             text = self.pack("u8_carry_stack", arch)[1]
             self.assertIn("fact (bin <= (name ode_s_b) (num 255))", text)

@@ -226,37 +226,6 @@ class RawReg:
     line: int
 
 
-def _replace_reg_var_expr(e, var_loc, old_reg, new_reg):
-    if isinstance(e, Var) and var_loc.get(e.name) == ("reg", old_reg):
-        return RawReg(new_reg, e.line)
-    if isinstance(e, RawReg) and e.reg == old_reg:
-        return RawReg(new_reg, e.line)
-    if isinstance(e, IndexLoad):
-        nbuf = (RawReg(new_reg, e.line)
-                if (isinstance(e.buf, RawReg) and e.buf.reg == old_reg)
-                or (isinstance(e.buf, str) and var_loc.get(e.buf) == ("reg", old_reg))
-                else e.buf)
-        return IndexLoad(nbuf, _replace_reg_var_expr(e.idx, var_loc, old_reg, new_reg), e.width, e.line)
-    if isinstance(e, BinOp):
-        return BinOp(e.op, _replace_reg_var_expr(e.left, var_loc, old_reg, new_reg), _replace_reg_var_expr(e.right, var_loc, old_reg, new_reg), e.line)
-    if isinstance(e, Cmp):
-        return Cmp(e.op, _replace_reg_var_expr(e.left, var_loc, old_reg, new_reg), _replace_reg_var_expr(e.right, var_loc, old_reg, new_reg), e.line)
-    if isinstance(e, BoolOp):
-        return BoolOp(e.op, _replace_reg_var_expr(e.left, var_loc, old_reg, new_reg), _replace_reg_var_expr(e.right, var_loc, old_reg, new_reg), e.line)
-    if isinstance(e, NotOp):
-        return NotOp(_replace_reg_var_expr(e.expr, var_loc, old_reg, new_reg), e.line)
-    if isinstance(e, Select):
-        return Select(
-            _replace_reg_var_expr(e.cond, var_loc, old_reg, new_reg),
-            _replace_reg_var_expr(e.then_e, var_loc, old_reg, new_reg),
-            _replace_reg_var_expr(e.else_e, var_loc, old_reg, new_reg),
-            e.line,
-        )
-    if isinstance(e, Call):
-        return Call(e.name, [_replace_reg_var_expr(a, var_loc, old_reg, new_reg) for a in e.args], e.line)
-    return e
-
-
 @dataclass
 class Num:
     val: int
@@ -312,6 +281,68 @@ class Call:
     name: str
     args: list
     line: int
+
+
+def expr_children(e):
+    """Yield the direct child expression nodes of an HL expression."""
+    if isinstance(e, IndexLoad):
+        return (e.idx,)
+    if isinstance(e, (BinOp, Cmp, BoolOp)):
+        return (e.left, e.right)
+    if isinstance(e, NotOp):
+        return (e.expr,)
+    if isinstance(e, Select):
+        return (e.cond, e.then_e, e.else_e)
+    if isinstance(e, Call):
+        return tuple(e.args)
+    return ()
+
+
+def map_expr(e, fn):
+    """Recursively transform an HL expression bottom-up, then apply `fn` to the rebuilt node."""
+    if isinstance(e, IndexLoad):
+        rebuilt = IndexLoad(e.buf, map_expr(e.idx, fn), e.width, e.line)
+    elif isinstance(e, BinOp):
+        rebuilt = BinOp(e.op, map_expr(e.left, fn), map_expr(e.right, fn), e.line)
+    elif isinstance(e, Cmp):
+        rebuilt = Cmp(e.op, map_expr(e.left, fn), map_expr(e.right, fn), e.line)
+    elif isinstance(e, BoolOp):
+        rebuilt = BoolOp(e.op, map_expr(e.left, fn), map_expr(e.right, fn), e.line)
+    elif isinstance(e, NotOp):
+        rebuilt = NotOp(map_expr(e.expr, fn), e.line)
+    elif isinstance(e, Select):
+        rebuilt = Select(map_expr(e.cond, fn), map_expr(e.then_e, fn), map_expr(e.else_e, fn), e.line)
+    elif isinstance(e, Call):
+        rebuilt = Call(e.name, [map_expr(a, fn) for a in e.args], e.line)
+    else:
+        rebuilt = e
+    return fn(rebuilt)
+
+
+def _negate_cond(c):
+    if isinstance(c, NotOp):
+        return c.expr
+    if isinstance(c, Cmp):
+        inv = {"==": "!=", "!=": "==", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}[c.op]
+        return Cmp(inv, c.left, c.right, c.line)
+    if isinstance(c, BoolOp):
+        op = "||" if c.op == "&&" else "&&"
+        return BoolOp(op, _negate_cond(c.left), _negate_cond(c.right), c.line)
+    return NotOp(c, getattr(c, "line", 0))
+
+
+def _replace_reg_var_expr(e, var_loc, old_reg, new_reg):
+    def rw(n):
+        if isinstance(n, Var) and var_loc.get(n.name) == ("reg", old_reg):
+            return RawReg(new_reg, n.line)
+        if isinstance(n, RawReg) and n.reg == old_reg:
+            return RawReg(new_reg, n.line)
+        if isinstance(n, IndexLoad):
+            if ((isinstance(n.buf, RawReg) and n.buf.reg == old_reg)
+                    or (isinstance(n.buf, str) and var_loc.get(n.buf) == ("reg", old_reg))):
+                return IndexLoad(RawReg(new_reg, n.line), n.idx, n.width, n.line)
+        return n
+    return map_expr(e, rw)
 
 @dataclass
 class LetStmt:
@@ -990,35 +1021,19 @@ def _join_spec_tokens(parts):
 # ---------------------------------------------------------------------------
 
 def _subst_expr(e, vname, kval):
-    if isinstance(e, Var) and e.name == vname:
-        return Num(kval, e.line)
-    if isinstance(e, IndexLoad):
-        return IndexLoad(e.buf, _subst_expr(e.idx, vname, kval), e.width, e.line)
-    if isinstance(e, BinOp):
-        l = _subst_expr(e.left, vname, kval)
-        r = _subst_expr(e.right, vname, kval)
-        if isinstance(l, Num) and isinstance(r, Num):
-            val = _const_eval_binop(e.op, l.val, r.val)
+    def rw(n):
+        if isinstance(n, Var) and n.name == vname:
+            return Num(kval, n.line)
+        if isinstance(n, BinOp) and isinstance(n.left, Num) and isinstance(n.right, Num):
+            val = _const_eval_binop(n.op, n.left.val, n.right.val)
             if val is not None:
-                return Num(val, e.line)
-        return BinOp(e.op, l, r, e.line)
-    if isinstance(e, Cmp):
-        return Cmp(e.op, _subst_expr(e.left, vname, kval), _subst_expr(e.right, vname, kval), e.line)
-    if isinstance(e, BoolOp):
-        return BoolOp(e.op, _subst_expr(e.left, vname, kval), _subst_expr(e.right, vname, kval), e.line)
-    if isinstance(e, NotOp):
-        return NotOp(_subst_expr(e.expr, vname, kval), e.line)
-    if isinstance(e, Select):
-        c = _subst_expr(e.cond, vname, kval)
-        cv = _const_eval_cond(c)
-        if cv is True:
-            return _subst_expr(e.then_e, vname, kval)
-        if cv is False:
-            return _subst_expr(e.else_e, vname, kval)
-        return Select(c, _subst_expr(e.then_e, vname, kval), _subst_expr(e.else_e, vname, kval), e.line)
-    if isinstance(e, Call):
-        return Call(e.name, [_subst_expr(a, vname, kval) for a in e.args], e.line)
-    return e
+                return Num(val, n.line)
+        if isinstance(n, Select):
+            cv = _const_eval_cond(n.cond)
+            if cv is not None:
+                return n.then_e if cv else n.else_e
+        return n
+    return map_expr(e, rw)
 
 
 def _const_eval_cond(c):
@@ -1353,23 +1368,16 @@ def _written_vars(stmts):
 
 
 def _used_vars_expr(e):
-    if isinstance(e, Var):
-        return {e.name}
-    if isinstance(e, IndexLoad):
-        base = {e.buf} if isinstance(e.buf, str) else set()
-        return base | _used_vars_expr(e.idx)
-    if isinstance(e, (BinOp, Cmp, BoolOp)):
-        return _used_vars_expr(e.left) | _used_vars_expr(e.right)
-    if isinstance(e, NotOp):
-        return _used_vars_expr(e.expr)
-    if isinstance(e, Select):
-        return _used_vars_expr(e.cond) | _used_vars_expr(e.then_e) | _used_vars_expr(e.else_e)
-    if isinstance(e, Call):
-        u = set()
-        for a in e.args:
-            u |= _used_vars_expr(a)
-        return u
-    return set()
+    u = set()
+    stack = [e]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, Var):
+            u.add(n.name)
+        elif isinstance(n, IndexLoad) and isinstance(n.buf, str):
+            u.add(n.buf)
+        stack.extend(expr_children(n))
+    return u
 
 
 def _calls_a_fn(name, fn_names):
@@ -1384,19 +1392,9 @@ def _calls_a_fn(name, fn_names):
 
 
 def _has_real_call_expr(e, fn_names):
-    if isinstance(e, Call):
-        if _calls_a_fn(e.name, fn_names):
-            return True
-        return any(_has_real_call_expr(a, fn_names) for a in e.args)
-    if isinstance(e, (BinOp, Cmp, BoolOp)):
-        return _has_real_call_expr(e.left, fn_names) or _has_real_call_expr(e.right, fn_names)
-    if isinstance(e, NotOp):
-        return _has_real_call_expr(e.expr, fn_names)
-    if isinstance(e, Select):
-        return _has_real_call_expr(e.cond, fn_names) or _has_real_call_expr(e.then_e, fn_names) or _has_real_call_expr(e.else_e, fn_names)
-    if isinstance(e, IndexLoad):
-        return _has_real_call_expr(e.idx, fn_names)
-    return False
+    if isinstance(e, Call) and _calls_a_fn(e.name, fn_names):
+        return True
+    return any(_has_real_call_expr(ch, fn_names) for ch in expr_children(e))
 
 
 def _expr_is_tail_call(e, fn_names, self_name=None):
@@ -1407,22 +1405,10 @@ def _expr_is_tail_call(e, fn_names, self_name=None):
 
 def _collect_real_calls_expr(e, fn_names):
     out = []
-    if isinstance(e, Call):
-        for a in e.args:
-            out.extend(_collect_real_calls_expr(a, fn_names))
-        if _calls_a_fn(e.name, fn_names):
-            out.append(e)
-    elif isinstance(e, (BinOp, Cmp, BoolOp)):
-        out.extend(_collect_real_calls_expr(e.left, fn_names))
-        out.extend(_collect_real_calls_expr(e.right, fn_names))
-    elif isinstance(e, NotOp):
-        out.extend(_collect_real_calls_expr(e.expr, fn_names))
-    elif isinstance(e, Select):
-        out.extend(_collect_real_calls_expr(e.cond, fn_names))
-        out.extend(_collect_real_calls_expr(e.then_e, fn_names))
-        out.extend(_collect_real_calls_expr(e.else_e, fn_names))
-    elif isinstance(e, IndexLoad):
-        out.extend(_collect_real_calls_expr(e.idx, fn_names))
+    for ch in expr_children(e):
+        out.extend(_collect_real_calls_expr(ch, fn_names))
+    if isinstance(e, Call) and _calls_a_fn(e.name, fn_names):
+        out.append(e)
     return out
 
 
@@ -1501,22 +1487,12 @@ def _first_self_call_line(stmts, self_name):
     def walk_expr(e):
         if e is None:
             return None
-        if isinstance(e, Call):
-            if e.name == self_name:
-                return e.line
-            for a in e.args:
-                ln = walk_expr(a)
-                if ln is not None:
-                    return ln
-            return None
-        if isinstance(e, IndexLoad):
-            return walk_expr(e.idx)
-        if isinstance(e, (BinOp, Cmp, BoolOp)):
-            return walk_expr(e.left) or walk_expr(e.right)
-        if isinstance(e, NotOp):
-            return walk_expr(e.expr)
-        if isinstance(e, Select):
-            return walk_expr(e.cond) or walk_expr(e.then_e) or walk_expr(e.else_e)
+        if isinstance(e, Call) and e.name == self_name:
+            return e.line
+        for ch in expr_children(e):
+            ln = walk_expr(ch)
+            if ln is not None:
+                return ln
         return None
 
     for st in stmts:
@@ -1566,33 +1542,19 @@ def _const_eval_expr(e, env):
 def _subst_consts_expr(e, env):
     if not env:
         return e
-    if isinstance(e, Var) and e.name in env:
-        return Num(env[e.name], e.line)
-    if isinstance(e, IndexLoad):
-        return IndexLoad(e.buf, _subst_consts_expr(e.idx, env), e.width, e.line)
-    if isinstance(e, BinOp):
-        l = _subst_consts_expr(e.left, env)
-        r = _subst_consts_expr(e.right, env)
-        if isinstance(l, Num) and isinstance(r, Num):
-            v = _const_eval_binop(e.op, l.val, r.val)
+    def rw(n):
+        if isinstance(n, Var) and n.name in env:
+            return Num(env[n.name], n.line)
+        if isinstance(n, BinOp) and isinstance(n.left, Num) and isinstance(n.right, Num):
+            v = _const_eval_binop(n.op, n.left.val, n.right.val)
             if v is not None and 0 <= v < (1 << 64):
-                return Num(v, e.line)
-        return BinOp(e.op, l, r, e.line)
-    if isinstance(e, Cmp):
-        return Cmp(e.op, _subst_consts_expr(e.left, env), _subst_consts_expr(e.right, env), e.line)
-    if isinstance(e, BoolOp):
-        return BoolOp(e.op, _subst_consts_expr(e.left, env), _subst_consts_expr(e.right, env), e.line)
-    if isinstance(e, NotOp):
-        return NotOp(_subst_consts_expr(e.expr, env), e.line)
-    if isinstance(e, Select):
-        c = _subst_consts_expr(e.cond, env)
-        cv = _const_eval_cond(c)
-        if cv is not None:
-            return _subst_consts_expr(e.then_e if cv else e.else_e, env)
-        return Select(c, _subst_consts_expr(e.then_e, env), _subst_consts_expr(e.else_e, env), e.line)
-    if isinstance(e, Call):
-        return Call(e.name, [_subst_consts_expr(a, env) for a in e.args], e.line)
-    return e
+                return Num(v, n.line)
+        if isinstance(n, Select):
+            cv = _const_eval_cond(n.cond)
+            if cv is not None:
+                return n.then_e if cv else n.else_e
+        return n
+    return map_expr(e, rw)
 
 
 def _fold_const_lets(stmts, arch=None):

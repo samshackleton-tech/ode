@@ -6,8 +6,8 @@ from hl_ast import (
     HLErr, HLParser, RawReg, Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, Select, Call,
     LetStmt, BufStmt, AssignStmt, StoreStmt, IfStmt, WhileStmt, ForStmt,
     ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, BlockStmt,
-    _calls_a_fn, _const_eval_expr, _const_eval_binop, _const_eval_cond, _is_on_stack, _mutated_vars,
-    _used_vars_expr, expand_unrolls, is_hl_body,
+    _calls_a_fn, _const_eval_expr, _const_eval_binop, _const_eval_cond, _has_real_call_expr,
+    _is_on_stack, _mutated_vars, _negate_cond, _used_vars_expr, expand_unrolls, expr_children, is_hl_body,
 )
 
 # ---------------------------------------------------------------------------
@@ -350,19 +350,8 @@ def _subst_inline_stmts(stmts, vmap, emap, prefix, call_line, spec_emap=None):
 
 
 def _count_splits_expr(e):
-    if isinstance(e, Select):
-        return 1 + _count_splits_expr(e.cond) + _count_splits_expr(e.then_e) + _count_splits_expr(e.else_e)
-    if isinstance(e, BoolOp):
-        return 1 + _count_splits_expr(e.left) + _count_splits_expr(e.right)
-    if isinstance(e, (BinOp, Cmp)):
-        return _count_splits_expr(e.left) + _count_splits_expr(e.right)
-    if isinstance(e, NotOp):
-        return _count_splits_expr(e.expr)
-    if isinstance(e, IndexLoad):
-        return _count_splits_expr(e.idx)
-    if isinstance(e, Call):
-        return sum(_count_splits_expr(a) for a in e.args)
-    return 0
+    own = 1 if isinstance(e, (Select, BoolOp)) else 0
+    return own + sum(_count_splits_expr(ch) for ch in expr_children(e))
 
 
 def _count_splits_stmts(stmts):
@@ -489,23 +478,8 @@ def _rewrite_inline_returns(stmts, dst_var, inl_name, call_line, src):
 
 def _count_var_uses_expr(e, target):
     """Count occurrences of variable `target` in HL expression `e`."""
-    if isinstance(e, Var):
-        return 1 if e.name == target else 0
-    if isinstance(e, IndexLoad):
-        return (1 if e.buf == target else 0) + _count_var_uses_expr(e.idx, target)
-    if isinstance(e, (BinOp, Cmp, BoolOp)):
-        return _count_var_uses_expr(e.left, target) + _count_var_uses_expr(e.right, target)
-    if isinstance(e, NotOp):
-        return _count_var_uses_expr(e.expr, target)
-    if isinstance(e, Select):
-        return (
-            _count_var_uses_expr(e.cond, target)
-            + _count_var_uses_expr(e.then_e, target)
-            + _count_var_uses_expr(e.else_e, target)
-        )
-    if isinstance(e, Call):
-        return sum(_count_var_uses_expr(a, target) for a in e.args)
-    return 0
+    own = 1 if (isinstance(e, Var) and e.name == target) or (isinstance(e, IndexLoad) and e.buf == target) else 0
+    return own + sum(_count_var_uses_expr(ch, target) for ch in expr_children(e))
 
 
 def _count_var_uses_stmts(stmts, target):
@@ -552,19 +526,6 @@ def _cond_is_nonlinear(c):
             return False
         return True
     return False
-
-
-def _negate_cond_inl(c):
-    if isinstance(c, NotOp):
-        return c.expr
-    if isinstance(c, Cmp):
-        inv = {"==": "!=", "!=": "==", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}[c.op]
-        return Cmp(inv, c.left, c.right, c.line)
-    if isinstance(c, BoolOp):
-        if c.op == "&&":
-            return BoolOp("||", _negate_cond_inl(c.left), _negate_cond_inl(c.right), c.line)
-        return BoolOp("&&", _negate_cond_inl(c.left), _negate_cond_inl(c.right), c.line)
-    return NotOp(c, getattr(c, "line", 0))
 
 
 def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None, multi_split_seen=None, arch=None, stack_vars=None, under_nonlinear=False):
@@ -776,17 +737,9 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         return [JoinStmt(jfacts, call_line)]
 
     def _expr_has_inline(e):
-        if isinstance(e, Call):
-            return e.name in hl_inlines or any(_expr_has_inline(a) for a in e.args)
-        if isinstance(e, (BinOp, Cmp, BoolOp)):
-            return _expr_has_inline(e.left) or _expr_has_inline(e.right)
-        if isinstance(e, NotOp):
-            return _expr_has_inline(e.expr)
-        if isinstance(e, Select):
-            return _expr_has_inline(e.cond) or _expr_has_inline(e.then_e) or _expr_has_inline(e.else_e)
-        if isinstance(e, IndexLoad):
-            return _expr_has_inline(e.idx)
-        return False
+        if isinstance(e, Call) and e.name in hl_inlines:
+            return True
+        return any(_expr_has_inline(ch) for ch in expr_children(e))
 
     def _lift_expr(e, call_line, cenv, stk_vars):
         """Lift any value-returning `inline fn` calls nested inside `e` into fresh `LetStmt`s."""
@@ -894,7 +847,7 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             cp, c = _lift_expr(st.cond, st.line, cur_cenv, cur_stk)
             out.extend(cp)
             then_nl = under_nonlinear or _cond_is_nonlinear(c)
-            else_nl = under_nonlinear or _cond_is_nonlinear(_negate_cond_inl(c))
+            else_nl = under_nonlinear or _cond_is_nonlinear(_negate_cond(c))
             out.append(IfStmt(
                 c,
                 _expand_hl_inlines(st.then_body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk, under_nonlinear=then_nl),
@@ -947,23 +900,7 @@ def _hoist_nested_calls(stmts, fn_names, src, seq=None):
         return isinstance(e, Call) and _calls_a_fn(e.name, fn_names)
 
     def _has_real_call(e):
-        if _is_real_call(e):
-            return True
-        if isinstance(e, Call):
-            return any(_has_real_call(a) for a in e.args)
-        if isinstance(e, BinOp):
-            return _has_real_call(e.left) or _has_real_call(e.right)
-        if isinstance(e, IndexLoad):
-            return _has_real_call(e.idx)
-        if isinstance(e, Select):
-            return _has_real_call(e.cond) or _has_real_call(e.then_e) or _has_real_call(e.else_e)
-        if isinstance(e, Cmp):
-            return _has_real_call(e.left) or _has_real_call(e.right)
-        if isinstance(e, BoolOp):
-            return _has_real_call(e.left) or _has_real_call(e.right)
-        if isinstance(e, NotOp):
-            return _has_real_call(e.expr)
-        return False
+        return _has_real_call_expr(e, fn_names)
 
     def _hoist_expr(e, in_cond=False, cond_ctx="select"):
         if isinstance(e, Call):

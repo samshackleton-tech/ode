@@ -1,21 +1,9 @@
 #!/usr/bin/env python3
 """High-Level Ode Phase 3: Spec-Fact Extraction, Loop `place` Helpers & Post-Lowering Invariants."""
 from hl_ast import (
-    Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp,
+    Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, _negate_cond,
     X86_CALLER_POOL, X86_CALLEE_SAVED, X86_SCRATCH, ARM_ARGS, ARM_CALLER_POOL, ARM_CALLEE_SAVED, ARM_SCRATCH,
 )
-
-def _negate_cond(c):
-    if isinstance(c, NotOp):
-        return c.expr
-    if isinstance(c, Cmp):
-        inv = {"==": "!=", "!=": "==", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}[c.op]
-        return Cmp(inv, c.left, c.right, c.line)
-    if isinstance(c, BoolOp):
-        if c.op == "&&":
-            return BoolOp("||", _negate_cond(c.left), _negate_cond(c.right), c.line)
-        return BoolOp("&&", _negate_cond(c.left), _negate_cond(c.right), c.line)
-    return NotOp(c, getattr(c, "line", 0))
 
 
 def _extract_conjuncts(c):
@@ -156,7 +144,7 @@ def _vec_alias_key(reg):
     return ("reg", reg)
 
 
-def verify_lowered_invariants(lowerer, asm_lines, line_nos=()):
+def verify_lowered_invariants(lowerer, asm_lines):
     """Verify structural compiler invariants on every lowered function before emitting to `odec`:
       1. Zero leaked scalar or vector scratch registers.
       2. Every allocated named register belongs to the target's non-scratch allocatable pool.
