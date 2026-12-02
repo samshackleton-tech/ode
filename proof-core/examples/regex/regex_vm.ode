@@ -1,0 +1,338 @@
+// Linear-Time Thompson NFA Regex Bytecode VM in 100% Pure Portable High-Level Ode.
+// Portable across x86-64 and AArch64; dual-verified (`--verifier both`).
+//
+// Proves bounds safety, guaranteed termination, and exact Thompson NFA state-set
+// semantics (zero catastrophic backtracking / ReDoS-proof by construction).
+//
+// Bytecode layout (`prog: pn bytes`, `n_states` 4-byte records `(op, a, b, nxt)`):
+//   0 = MATCH                  accepting state
+//   1 = CHAR(a=ch, nxt=t)      consume byte == a, activate state t
+//   2 = ANY(nxt=t)             consume any byte, activate state t
+//   3 = RANGE(a=lo, b=hi, nxt) consume byte in [lo..hi] (lo <= hi), activate state nxt
+//   4 = NOT_CHAR(a=ch, nxt=t)  consume byte != a, activate state t
+//   5 = JMP(a=t)               epsilon jump to state t
+//   6 = SPLIT(a=t1, b=t2)      epsilon branch to states t1 and t2
+
+// ---------------------------------------------------------------------------
+// 1. Bytecode Validator (`regex_prog_valid`)
+// ---------------------------------------------------------------------------
+def insn_valid(prog, n_states, s) {
+    if prog[4 * s] == 0 then 1
+    else if prog[4 * s] == 1 then (if prog[4 * s + 3] < n_states then 1 else 0)
+    else if prog[4 * s] == 2 then (if prog[4 * s + 3] < n_states then 1 else 0)
+    else if prog[4 * s] == 3 then (if prog[4 * s + 1] <= prog[4 * s + 2] && prog[4 * s + 3] < n_states then 1 else 0)
+    else if prog[4 * s] == 4 then (if prog[4 * s + 3] < n_states then 1 else 0)
+    else if prog[4 * s] == 5 then (if prog[4 * s + 1] < n_states then 1 else 0)
+    else if prog[4 * s] == 6 then (if prog[4 * s + 1] < n_states && prog[4 * s + 2] < n_states then 1 else 0)
+    else 0
+}
+
+def prog_valid_from(prog, n_states, s) {
+    if s >= n_states then 1
+    else if insn_valid(prog, n_states, s) == 0 then 0
+    else prog_valid_from(prog, n_states, s + 1)
+}
+
+def prog_valid_spec(prog, pn, n_states) {
+    if n_states == 0 || n_states > 256 || pn < 4 * n_states then 0
+    else prog_valid_from(prog, n_states, 0)
+}
+
+fn v_insn_valid(prog: pn bytes, pn: number, n_states: number, s: number) -> u64
+    requires n_states >= 1, n_states <= 256, pn <= 65536, pn >= 4 * n_states, s < n_states
+    returns insn_valid(prog, n_states, s) below 2
+    trace depends on prog, pn, n_states, s
+    stack 0
+{
+    let off: u64 := s << 2
+    let op: u64 := prog[off]
+    if op == 0 { return 1 }
+    if op == 1 {
+        if prog[off + 3] < n_states { return 1 }
+        return 0
+    }
+    if op == 2 {
+        if prog[off + 3] < n_states { return 1 }
+        return 0
+    }
+    if op == 3 {
+        if prog[off + 1] <= prog[off + 2] && prog[off + 3] < n_states { return 1 }
+        return 0
+    }
+    if op == 4 {
+        if prog[off + 3] < n_states { return 1 }
+        return 0
+    }
+    if op == 5 {
+        if prog[off + 1] < n_states { return 1 }
+        return 0
+    }
+    if op == 6 {
+        if prog[off + 1] < n_states && prog[off + 2] < n_states { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn regex_prog_valid(prog: pn bytes, pn: number, n_states: number) -> u64
+    requires pn <= 65536, n_states <= 65536
+    returns prog_valid_spec(prog, pn, n_states) below 2
+    trace depends on prog, pn, n_states
+    stack 64
+{
+    if n_states == 0 { return 0 }
+    if n_states > 256 { return 0 }
+    if pn < (n_states << 2) { return 0 }
+    var s: u64 := 0
+    while s < n_states
+        maintains s <= n_states
+        maintains prog_valid_from(prog, n_states, s) == prog_valid_from(prog, n_states, 0)
+        decreases n_states - s
+    {
+        let ok: u64 := v_insn_valid(prog, pn, n_states, s)
+        if ok == 0 { return 0 }
+        s += 1
+    }
+    return 1
+}
+
+// ---------------------------------------------------------------------------
+// 2. Epsilon-Closure Step (`regex_eps_step`)
+// ---------------------------------------------------------------------------
+def eps_edge(prog, s, t) {
+    if prog[4 * s] == 5 then (if prog[4 * s + 1] == t then 1 else 0)
+    else if prog[4 * s] == 6 then (if prog[4 * s + 1] == t || prog[4 * s + 2] == t then 1 else 0)
+    else 0
+}
+
+def eps_reaches_from(prog, n_states, cur, t, s) {
+    if s >= n_states then 0
+    else if cur[s] != 0 && eps_edge(prog, s, t) == 1 then 1
+    else eps_reaches_from(prog, n_states, cur, t, s + 1)
+}
+
+def eps_next_bit(prog, n_states, cur, t) {
+    if cur[t] != 0 then 1
+    else eps_reaches_from(prog, n_states, cur, t, 0)
+}
+
+def eps_step_list(prog, n_states, cur) {
+    [if t < n_states then eps_next_bit(prog, n_states, cur, t) else 0 for t in 0..256]
+}
+
+fn v_eps_edge(prog: pn bytes, pn: number, s: number, t: number) -> u64
+    requires pn <= 65536, 4 * s + 4 <= pn, t < 256
+    returns eps_edge(prog, s, t) below 2
+    trace depends on prog, pn, s, t
+    stack 0
+{
+    let off: u64 := s << 2
+    let op: u64 := prog[off]
+    if op == 5 {
+        if prog[off + 1] == t { return 1 }
+        return 0
+    }
+    if op == 6 {
+        if prog[off + 1] == t { return 1 }
+        if prog[off + 2] == t { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn v_eps_next_bit(prog: pn bytes, pn: number, n_states: number, cur: n_states bytes, t: number) -> u64
+    requires n_states >= 1, n_states <= 256, pn <= 65536, pn >= 4 * n_states, t < n_states
+    returns eps_next_bit(prog, n_states, cur, t) below 2
+    trace depends on prog, pn, n_states, cur, t
+{
+    if cur[t] != 0 { return 1 }
+    var s: u64 := 0
+    while s < n_states
+        maintains s <= n_states
+        maintains eps_reaches_from(prog, n_states, cur, t, s) == eps_reaches_from(prog, n_states, cur, t, 0)
+        decreases n_states - s
+    {
+        if cur[s] != 0 {
+            let e: u64 := v_eps_edge(prog, pn, s, t)
+            if e == 1 { return 1 }
+        }
+        s += 1
+    }
+    return 0
+}
+
+fn regex_eps_step(
+    prog: pn bytes, pn: number, n_states: number,
+    cur: n_states bytes, dst: 256 bytes
+)
+    requires n_states >= 1, n_states <= 256, pn <= 65536, pn >= 4 * n_states
+    requires disjoint(dst, prog, cur, 1)
+    ensures dst = eps_step_list(prog, n_states, cur)
+    trace depends on prog, pn, n_states, cur
+    stack 128
+{
+    var t: u64 := 0
+    while t < 256
+        maintains t <= 256
+        writes dst[..t] = eps_step_list(prog, n_states, cur)
+        decreases 256 - t
+    {
+        if t < n_states {
+            let bit: u64 := v_eps_next_bit(prog, pn, n_states, cur, t)
+            dst[t] := bit
+        } else {
+            dst[t] := 0
+        }
+        t += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Character Consumption Step (`regex_char_step`)
+// ---------------------------------------------------------------------------
+def char_edge(prog, s, ch, t) {
+    if prog[4 * s] == 1 then (if prog[4 * s + 1] == ch && prog[4 * s + 3] == t then 1 else 0)
+    else if prog[4 * s] == 2 then (if prog[4 * s + 3] == t then 1 else 0)
+    else if prog[4 * s] == 3 then (if prog[4 * s + 1] <= ch && ch <= prog[4 * s + 2] && prog[4 * s + 3] == t then 1 else 0)
+    else if prog[4 * s] == 4 then (if prog[4 * s + 1] != ch && prog[4 * s + 3] == t then 1 else 0)
+    else 0
+}
+
+def char_reaches_from(prog, n_states, cur, ch, t, s) {
+    if s >= n_states then 0
+    else if cur[s] != 0 && char_edge(prog, s, ch, t) == 1 then 1
+    else char_reaches_from(prog, n_states, cur, ch, t, s + 1)
+}
+
+def char_step_list(prog, n_states, cur, ch) {
+    [if t < n_states then char_reaches_from(prog, n_states, cur, ch, t, 0) else 0 for t in 0..256]
+}
+
+fn v_char_edge(prog: pn bytes, pn: number, s: number, ch: u8, t: number) -> u64
+    requires pn <= 65536, 4 * s + 4 <= pn, t < 256
+    returns char_edge(prog, s, ch, t) below 2
+    trace depends on prog, pn, s, ch, t
+    stack 0
+{
+    let off: u64 := s << 2
+    let op: u64 := prog[off]
+    if op == 1 {
+        if prog[off + 1] == ch && prog[off + 3] == t { return 1 }
+        return 0
+    }
+    if op == 2 {
+        if prog[off + 3] == t { return 1 }
+        return 0
+    }
+    if op == 3 {
+        if prog[off + 1] <= ch && ch <= prog[off + 2] && prog[off + 3] == t { return 1 }
+        return 0
+    }
+    if op == 4 {
+        if prog[off + 1] != ch && prog[off + 3] == t { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn v_char_reaches(prog: pn bytes, pn: number, n_states: number, cur: n_states bytes, ch: u8, t: number) -> u64
+    requires n_states >= 1, n_states <= 256, pn <= 65536, pn >= 4 * n_states, t < n_states
+    returns char_reaches_from(prog, n_states, cur, ch, t, 0) below 2
+    trace depends on prog, pn, n_states, cur, ch, t
+{
+    var s: u64 := 0
+    while s < n_states
+        maintains s <= n_states
+        maintains char_reaches_from(prog, n_states, cur, ch, t, s) == char_reaches_from(prog, n_states, cur, ch, t, 0)
+        decreases n_states - s
+    {
+        if cur[s] != 0 {
+            let e: u64 := v_char_edge(prog, pn, s, ch, t)
+            if e == 1 { return 1 }
+        }
+        s += 1
+    }
+    return 0
+}
+
+fn regex_char_step(
+    prog: pn bytes, pn: number, n_states: number,
+    cur: n_states bytes, ch: u8, dst: 256 bytes
+)
+    requires n_states >= 1, n_states <= 256, pn <= 65536, pn >= 4 * n_states
+    requires disjoint(dst, prog, cur, 1)
+    ensures dst = char_step_list(prog, n_states, cur, ch)
+    trace depends on prog, pn, n_states, cur, ch
+    stack 128
+{
+    var t: u64 := 0
+    while t < 256
+        maintains t <= 256
+        writes dst[..t] = char_step_list(prog, n_states, cur, ch)
+        decreases 256 - t
+    {
+        if t < n_states {
+            let bit: u64 := v_char_reaches(prog, pn, n_states, cur, ch, t)
+            dst[t] := bit
+        } else {
+            dst[t] := 0
+        }
+        t += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Constant-Time State-Set Equality (`regex_sets_equal`)
+// ---------------------------------------------------------------------------
+def sets_eq_acc(a, b, n, i, ok) {
+    if i >= n then ok
+    else sets_eq_acc(a, b, n, i + 1, if ok == 1 && a[i] == b[i] then 1 else 0)
+}
+
+fn regex_sets_equal(a: n bytes, b: n bytes, n: number) -> u64
+    requires n <= 256
+    returns sets_eq_acc(a, b, n, 0, 1) below 2
+    trace depends on n
+    stack 0
+{
+    var i: u64 := 0
+    var ok: u64 := 1
+    while i < n
+        maintains i <= n
+        maintains ok <= 1
+        maintains sets_eq_acc(a, b, n, i, ok) == sets_eq_acc(a, b, n, 0, 1)
+        decreases n - i
+    {
+        let eq: u64 := select(a[i] == b[i], 1, 0)
+        ok := ok & eq
+        i += 1
+    }
+    return ok
+}
+
+// ---------------------------------------------------------------------------
+// 5. Accepting-State Check (`regex_has_match`)
+// ---------------------------------------------------------------------------
+def has_match_from(prog, n_states, cur, s) {
+    if s >= n_states then 0
+    else if cur[s] != 0 && prog[4 * s] == 0 then 1
+    else has_match_from(prog, n_states, cur, s + 1)
+}
+
+fn regex_has_match(prog: pn bytes, pn: number, n_states: number, cur: n_states bytes) -> u64
+    requires n_states >= 1, n_states <= 256, pn <= 65536, pn >= 4 * n_states
+    returns has_match_from(prog, n_states, cur, 0) below 2
+    trace depends on prog, pn, n_states, cur
+    stack 0
+{
+    var s: u64 := 0
+    while s < n_states
+        maintains s <= n_states
+        maintains has_match_from(prog, n_states, cur, s) == has_match_from(prog, n_states, cur, 0)
+        decreases n_states - s
+    {
+        if cur[s] != 0 && prog[s << 2] == 0 { return 1 }
+        s += 1
+    }
+    return 0
+}
