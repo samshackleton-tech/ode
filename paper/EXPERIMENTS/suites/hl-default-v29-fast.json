@@ -1,0 +1,42 @@
+{
+  "name": "hl-default-v29-fast",
+  "description": "Fast 5-model frontier suite (drops Ergo and Gemini-4-Neon, retires 14/14 saturated tasks, adds 10-round constant-time AES-128 `aes128_encrypt`, enables latency-only hedging after 45s and Anthropic prompt caching, testing v28 Bucket-3 diagnostic fixes).",
+  "tasks": [
+    "aes128_encrypt",
+    "aes_sbox16",
+    "verifier_arm64_decode",
+    "ct_base32_decode",
+    "ebpf",
+    "verifier_farkas_arena",
+    "ct_base64_decode",
+    "sha256_4way"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "anthropic/claude-fable-5.2",
+    "anthropic/claude-haiku-5.5",
+    "meta/muse-spark-open",
+    "moonshotai/kimi-k3.1-pro"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 5,
+  "opt_rounds": 0,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "max_tokens_by_model": {
+    "openai/gpt-6.2-astra": 65536,
+    "anthropic/claude-fable-5.2": 65536,
+    "anthropic/claude-haiku-5.5": 65536,
+    "meta/muse-spark-open": 65536,
+    "moonshotai/kimi-k3.1-pro": 65536
+  },
+  "effort": "medium",
+  "api_timeout": 240,
+  "hedge_after": 45,
+  "cell_timeout": 420,
+  "max_usd": 55.0
+}

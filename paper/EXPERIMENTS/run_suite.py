@@ -152,6 +152,27 @@ def load_openrouter_key() -> str:
     raise RuntimeError("No OpenRouter API key found in OPENROUTER_API_KEY or ~/.pi/agent/auth.json")
 
 
+def _format_messages_for_model(model: str, messages: list[dict]) -> list[dict]:
+    """Attach Anthropic ephemeral prompt caching to the static system + initial user prefix."""
+    if not model.startswith("anthropic/"):
+        return messages
+    out = []
+    cached_user = False
+    for m in messages:
+        role = m.get("role")
+        content = m.get("content")
+        if isinstance(content, str) and (role == "system" or (role == "user" and not cached_user)):
+            if role == "user":
+                cached_user = True
+            out.append({
+                "role": role,
+                "content": [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}],
+            })
+        else:
+            out.append(m)
+    return out
+
+
 def _build_openrouter_payload(
     model: str, messages: list[dict], *, temperature: float = 0.2,
     max_tokens: int = 16000, effort: str = "medium", provider_sort: str = "throughput",
@@ -166,7 +187,7 @@ def _build_openrouter_payload(
         "model": model,
         "max_tokens": max_tokens,
         "reasoning": reasoning_cfg,
-        "messages": messages,
+        "messages": _format_messages_for_model(model, messages),
     }
     # Models that enforce mandatory reasoning and do not advertise `temperature` on OpenRouter.
     if not model.startswith(("amazon/ergo", "anthropic/claude-fable", "openai/gpt-6")):
@@ -243,6 +264,57 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
                 ) from last_err
             time.sleep(min(16.0, 1.5 * (2 ** attempt)))
     raise RuntimeError(f"OpenRouter request failed after {max_attempts} attempts: {last_err}") from last_err
+
+
+def call_openrouter_hedged(
+    model: str, messages: list[dict], api_key: str, *,
+    hedge_after_s: float = 0.0, budget: "BudgetGuard | None" = None, **kwargs,
+) -> tuple[str, dict, float]:
+    """Strict latency-only speculative hedging: if the primary HTTP call has not returned
+    within `hedge_after_s` seconds, launch one duplicate request and return whichever HTTP
+    response arrives first (before Ode inspects it, so accuracy distribution is unchanged)."""
+    if hedge_after_s <= 0.0:
+        return call_openrouter(model, messages, api_key, **kwargs)
+    import queue
+    q: queue.Queue = queue.Queue()
+    done_flag = threading.Event()
+
+    def _worker():
+        try:
+            res = call_openrouter(model, messages, api_key, **kwargs)
+            if done_flag.is_set():
+                # Account for any late losing hedge response's API spend honestly.
+                if budget is not None:
+                    budget.add(float(res[1].get("cost") or 0.0))
+            else:
+                q.put((True, res))
+        except Exception as exc:
+            if not done_flag.is_set():
+                q.put((False, exc))
+
+    t1 = threading.Thread(target=_worker, daemon=True)
+    t1.start()
+    try:
+        ok, val = q.get(timeout=hedge_after_s)
+        done_flag.set()
+        if ok:
+            return val
+        raise val
+    except queue.Empty:
+        pass
+
+    # Primary straggled past `hedge_after_s`: launch one backup request and race both.
+    t2 = threading.Thread(target=_worker, daemon=True)
+    t2.start()
+    last_exc = None
+    for _ in range(2):
+        ok, val = q.get()
+        if ok:
+            done_flag.set()
+            return val
+        last_exc = val
+    done_flag.set()
+    raise last_exc
 
 
 def preflight_ping(models: list[str], api_key: str, effort: str,
@@ -788,8 +860,10 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
             eff_max_tokens = _resolve_max_tokens(model, args.max_tokens, getattr(args, "max_tokens_by_model", None))
             cell_dl = (t_cell_start + args.cell_timeout) if args.cell_timeout > 0 else None
             try:
-                reply, usage, api_s = call_openrouter(
+                reply, usage, api_s = call_openrouter_hedged(
                     model, messages, api_key,
+                    hedge_after_s=float(getattr(args, "hedge_after", 0.0) or 0.0),
+                    budget=budget,
                     temperature=args.temperature, max_tokens=eff_max_tokens,
                     effort=args.effort, timeout=args.api_timeout,
                     run_title=f"Ode Suite {args.run_id}",
@@ -1745,6 +1819,7 @@ def main(argv=None) -> int:
     ap.add_argument("--temperature", type=float, default=0.2)
     ap.add_argument("--effort", default=None)
     ap.add_argument("--provider-sort", default="throughput", help="OpenRouter provider.sort preference (throughput, latency, price, or empty)")
+    ap.add_argument("--hedge-after", type=float, default=None, help="Seconds before firing a latency-only duplicate request (0 = off; default 60)")
     ap.add_argument("--max-usd", type=float, default=None, help="Cumulative API spend circuit breaker")
     ap.add_argument("--workers", type=int, default=0, help="Concurrent API workers (0 = launch all cells at once)")
     ap.add_argument("--baseline", default="", help="Optional baseline results JSON for before/after diff")
@@ -1770,6 +1845,7 @@ def main(argv=None) -> int:
     arms: list[str | None] = [a.strip() for a in raw_arms.split(",") if a.strip()] or [None]
     args.max_rounds = args.max_rounds if args.max_rounds is not None else int(preset.get("max_rounds", 5))
     args.cell_timeout = args.cell_timeout if args.cell_timeout is not None else int(preset.get("cell_timeout", 0))
+    args.hedge_after = args.hedge_after if args.hedge_after is not None else float(preset.get("hedge_after", 60.0))
     args.opt_rounds = args.opt_rounds if args.opt_rounds is not None else int(preset.get("opt_rounds", 3))
     args.max_truncations = args.max_truncations if args.max_truncations is not None else int(preset.get("max_truncations", 2))
     args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 32768))

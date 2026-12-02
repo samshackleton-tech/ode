@@ -718,6 +718,69 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(dl_calls[0], 1)
         m_sleep.assert_not_called()
 
+    def test_20_latency_hedging_and_prompt_cache(self):
+        """Anthropic prompt caching marks static prefix ephemeral, and latency hedging beats stragglers."""
+        import threading
+        import time as _t
+        from unittest import mock
+
+        msgs = [
+            {"role": "system", "content": "sys prompt"},
+            {"role": "user", "content": "giant quickstart + spec"},
+            {"role": "assistant", "content": "r1"},
+            {"role": "user", "content": "r2 diag"},
+        ]
+        # 1. Anthropic payload adds ephemeral cache_control on system + initial user message
+        p_anth = run_suite._build_openrouter_payload("anthropic/claude-fable-5.2", msgs, max_tokens=64)
+        self.assertIsInstance(p_anth["messages"][0]["content"], list)
+        self.assertEqual(p_anth["messages"][0]["content"][0]["cache_control"], {"type": "ephemeral"})
+        self.assertIsInstance(p_anth["messages"][1]["content"], list)
+        self.assertEqual(p_anth["messages"][1]["content"][0]["cache_control"], {"type": "ephemeral"})
+        # Later user turns stay plain strings (no excess cache breakpoints)
+        self.assertIsInstance(p_anth["messages"][3]["content"], str)
+        # Non-Anthropic models stay plain strings
+        p_oai = run_suite._build_openrouter_payload("openai/gpt-6.2-astra", msgs, max_tokens=64)
+        self.assertIsInstance(p_oai["messages"][0]["content"], str)
+        self.assertIsInstance(p_oai["messages"][1]["content"], str)
+
+        # 2. Fast response (< hedge_after_s) never fires a second request
+        fast_calls = [0]
+        def _fast_call(*a, **kw):
+            fast_calls[0] += 1
+            return "fast_ok", {"cost": 0.01}, 0.01
+
+        with mock.patch.object(run_suite, "call_openrouter", side_effect=_fast_call):
+            txt, usage, dt = run_suite.call_openrouter_hedged(
+                "anthropic/claude-fable-5.2", msgs, "k", hedge_after_s=0.5
+            )
+        self.assertEqual(txt, "fast_ok")
+        self.assertEqual(fast_calls[0], 1)
+
+        # 3. Straggler (> hedge_after_s) triggers backup request and returns whichever finishes FIRST
+        calls = [0]
+        lock = threading.Lock()
+        release_slow = threading.Event()
+        def _hedged_call(*a, **kw):
+            with lock:
+                calls[0] += 1
+                idx = calls[0]
+            if idx == 1:
+                release_slow.wait(timeout=2.0)
+                return "slow_reply", {"cost": 0.05}, 1.5
+            return "hedge_winner", {"cost": 0.02}, 0.02
+
+        budget = run_suite.BudgetGuard(10.0)
+        with mock.patch.object(run_suite, "call_openrouter", side_effect=_hedged_call):
+            t0 = _t.monotonic()
+            txt2, usage2, dt2 = run_suite.call_openrouter_hedged(
+                "anthropic/claude-fable-5.2", msgs, "k", hedge_after_s=0.05, budget=budget
+            )
+            elapsed = _t.monotonic() - t0
+            release_slow.set()
+        self.assertEqual(txt2, "hedge_winner")
+        self.assertEqual(calls[0], 2)
+        self.assertLess(elapsed, 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
