@@ -176,6 +176,7 @@ def _format_messages_for_model(model: str, messages: list[dict]) -> list[dict]:
 def _build_openrouter_payload(
     model: str, messages: list[dict], *, temperature: float = 0.2,
     max_tokens: int = 16000, effort: str = "medium", provider_sort: str = "throughput",
+    stream: bool = False,
 ) -> dict:
     if model.startswith("qwen/"):
         reasoning_cfg = {"max_tokens": 8192}
@@ -194,7 +195,94 @@ def _build_openrouter_payload(
         payload["temperature"] = temperature
     if provider_sort:
         payload["provider"] = {"sort": provider_sort}
+    if stream:
+        payload["stream"] = True
+        payload["stream_options"] = {"include_usage": True}
     return payload
+
+
+class _HedgeCancelled(Exception):
+    """Raised internally when a losing hedged SSE stream is aborted after the winner arrives."""
+
+
+def _read_sse_response(
+    resp, *, cancel_event: "threading.Event | None" = None, stall_timeout_s: float = 45.0,
+) -> tuple[str, dict]:
+    """Read an OpenRouter SSE chat-completions stream, assembling content, finish_reason,
+    and usage/cost while aborting promptly on cancellation or idle/keepalive stalls."""
+    # Bound per-chunk TCP read latency when the underlying socket exposes settimeout.
+    fp = getattr(resp, "fp", None)
+    raw = getattr(fp, "raw", None)
+    sock = getattr(raw, "_sock", None)
+    if sock is not None and hasattr(sock, "settimeout") and stall_timeout_s > 0:
+        try:
+            sock.settimeout(float(stall_timeout_s))
+        except OSError:
+            pass
+
+    content_parts: list[str] = []
+    usage: dict = {}
+    finish_reason: str | None = None
+    saw_done = False
+    last_activity = time.monotonic()
+
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            try:
+                resp.close()
+            except Exception:
+                pass
+            raise _HedgeCancelled("losing hedge stream cancelled")
+        raw_line = resp.readline()
+        now = time.monotonic()
+        if not raw_line:
+            break
+        line = raw_line.decode("utf-8", "replace").strip()
+        if not line or line.startswith(":"):
+            if stall_timeout_s > 0 and (now - last_activity) >= stall_timeout_s:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+                raise TimeoutError(f"OpenRouter SSE stream stalled for {now - last_activity:.1f}s without token activity")
+            continue
+        if not line.startswith("data:"):
+            continue
+        data_str = line[5:].strip()
+        if data_str == "[DONE]":
+            saw_done = True
+            break
+        chunk = json.loads(data_str)
+        if isinstance(chunk.get("error"), dict):
+            err = chunk["error"]
+            raise RuntimeError(f"OpenRouter stream error: {err.get('message') or err}")
+        if isinstance(chunk.get("usage"), dict):
+            usage.update(chunk["usage"])
+            last_activity = now
+        choices = chunk.get("choices") or []
+        if choices:
+            ch = choices[0]
+            delta = ch.get("delta") or {}
+            piece = delta.get("content")
+            if piece:
+                content_parts.append(piece)
+                last_activity = now
+            elif delta.get("reasoning") or delta.get("reasoning_content") or delta.get("reasoning_details"):
+                last_activity = now
+            if ch.get("finish_reason"):
+                finish_reason = ch["finish_reason"]
+                last_activity = now
+        if stall_timeout_s > 0 and (now - last_activity) >= stall_timeout_s:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            raise TimeoutError(f"OpenRouter SSE stream stalled for {now - last_activity:.1f}s without token activity")
+
+    if not saw_done and finish_reason is None and not content_parts:
+        raise http.client.IncompleteRead(b"", None)
+    usage["finish_reason"] = finish_reason
+    return "".join(content_parts).strip(), usage
 
 
 def call_openrouter(model: str, messages: list[dict], api_key: str,
@@ -203,15 +291,20 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
                     run_title: str = "Ode Pre-Registered Suite",
                     provider_sort: str = "throughput",
                     slow_drop_s: float = 120.0,
-                    deadline_monotonic: float | None = None) -> tuple[str, dict, float]:
+                    deadline_monotonic: float | None = None,
+                    stream: bool = False,
+                    stall_timeout_s: float = 45.0,
+                    cancel_event: "threading.Event | None" = None) -> tuple[str, dict, float]:
     payload = _build_openrouter_payload(
         model, messages, temperature=temperature, max_tokens=max_tokens,
-        effort=effort, provider_sort=provider_sort,
+        effort=effort, provider_sort=provider_sort, stream=stream,
     )
     last_err = None
     max_attempts = 5
     slow_drops = 0
     for attempt in range(max_attempts):
+        if cancel_event is not None and cancel_event.is_set():
+            raise _HedgeCancelled("cancelled before attempt")
         eff_timeout = timeout
         if deadline_monotonic is not None:
             rem = deadline_monotonic - time.monotonic()
@@ -232,13 +325,20 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
         t0 = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                if stream:
+                    content, usage = _read_sse_response(
+                        resp, cancel_event=cancel_event, stall_timeout_s=stall_timeout_s
+                    )
+                else:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    ch = data["choices"][0]
+                    content = (ch["message"].get("content") or "").strip()
+                    usage = data.get("usage", {})
+                    usage["finish_reason"] = ch.get("finish_reason")
             dt = time.monotonic() - t0
-            ch = data["choices"][0]
-            content = (ch["message"].get("content") or "").strip()
-            usage = data.get("usage", {})
-            usage["finish_reason"] = ch.get("finish_reason")
             return content, usage, dt
+        except _HedgeCancelled:
+            raise
         except (
             urllib.error.HTTPError,
             urllib.error.URLError,
@@ -249,6 +349,8 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
         ) as exc:
             dt = time.monotonic() - t0
             last_err = exc
+            if cancel_event is not None and cancel_event.is_set():
+                raise _HedgeCancelled("cancelled during error recovery") from exc
             if isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code != 429:
                 body = exc.read().decode("utf-8", "replace")[:400]
                 raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
@@ -272,22 +374,25 @@ def call_openrouter_hedged(
 ) -> tuple[str, dict, float]:
     """Strict latency-only speculative hedging: if the primary HTTP call has not returned
     within `hedge_after_s` seconds, launch one duplicate request and return whichever HTTP
-    response arrives first (before Ode inspects it, so accuracy distribution is unchanged)."""
+    response arrives first (cancelling the losing SSE stream immediately)."""
     if hedge_after_s <= 0.0:
         return call_openrouter(model, messages, api_key, **kwargs)
     import queue
     q: queue.Queue = queue.Queue()
     done_flag = threading.Event()
+    call_kw = dict(kwargs)
+    call_kw["cancel_event"] = done_flag
 
     def _worker():
         try:
-            res = call_openrouter(model, messages, api_key, **kwargs)
+            res = call_openrouter(model, messages, api_key, **call_kw)
             if done_flag.is_set():
-                # Account for any late losing hedge response's API spend honestly.
                 if budget is not None:
                     budget.add(float(res[1].get("cost") or 0.0))
             else:
                 q.put((True, res))
+        except _HedgeCancelled:
+            pass
         except Exception as exc:
             if not done_flag.is_set():
                 q.put((False, exc))
@@ -303,7 +408,6 @@ def call_openrouter_hedged(
     except queue.Empty:
         pass
 
-    # Primary straggled past `hedge_after_s`: launch one backup request and race both.
     t2 = threading.Thread(target=_worker, daemon=True)
     t2.start()
     last_exc = None
@@ -869,6 +973,8 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                     run_title=f"Ode Suite {args.run_id}",
                     provider_sort=getattr(args, "provider_sort", "throughput"),
                     deadline_monotonic=cell_dl,
+                    stream=bool(getattr(args, "stream", True)),
+                    stall_timeout_s=float(getattr(args, "stall_timeout", 45.0) or 45.0),
                 )
             except Exception as exc:
                 cell["rounds"].append({"round": rnum, "stage": "api_error", "category": "api_error",
@@ -1820,6 +1926,8 @@ def main(argv=None) -> int:
     ap.add_argument("--effort", default=None)
     ap.add_argument("--provider-sort", default="throughput", help="OpenRouter provider.sort preference (throughput, latency, price, or empty)")
     ap.add_argument("--hedge-after", type=float, default=None, help="Seconds before firing a latency-only duplicate request (0 = off; default 60)")
+    ap.add_argument("--no-stream", dest="stream", action="store_false", default=True, help="Disable OpenRouter SSE streaming (streaming is on by default)")
+    ap.add_argument("--stall-timeout", type=float, default=None, help="Seconds of zero SSE token activity before aborting & retrying a stalled stream (default 45)")
     ap.add_argument("--max-usd", type=float, default=None, help="Cumulative API spend circuit breaker")
     ap.add_argument("--workers", type=int, default=0, help="Concurrent API workers (0 = launch all cells at once)")
     ap.add_argument("--baseline", default="", help="Optional baseline results JSON for before/after diff")
@@ -1846,6 +1954,7 @@ def main(argv=None) -> int:
     args.max_rounds = args.max_rounds if args.max_rounds is not None else int(preset.get("max_rounds", 5))
     args.cell_timeout = args.cell_timeout if args.cell_timeout is not None else int(preset.get("cell_timeout", 0))
     args.hedge_after = args.hedge_after if args.hedge_after is not None else float(preset.get("hedge_after", 60.0))
+    args.stall_timeout = args.stall_timeout if args.stall_timeout is not None else float(preset.get("stall_timeout", 45.0))
     args.opt_rounds = args.opt_rounds if args.opt_rounds is not None else int(preset.get("opt_rounds", 3))
     args.max_truncations = args.max_truncations if args.max_truncations is not None else int(preset.get("max_truncations", 2))
     args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 32768))

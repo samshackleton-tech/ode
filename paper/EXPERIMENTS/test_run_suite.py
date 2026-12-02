@@ -781,6 +781,71 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(calls[0], 2)
         self.assertLess(elapsed, 0.5)
 
+    def test_21_openrouter_sse_streaming_and_cancel(self):
+        """SSE streaming assembles chunks + usage/cost, aborts on cancel, and detects idle stalls."""
+        import threading
+        from unittest import mock
+
+        msgs = [{"role": "user", "content": "hi"}]
+        p_s = run_suite._build_openrouter_payload("openai/gpt-6.2-astra", msgs, max_tokens=64, stream=True)
+        self.assertTrue(p_s["stream"])
+        self.assertEqual(p_s["stream_options"], {"include_usage": True})
+
+        sse_lines = [
+            b": OPENROUTER PROCESSING\n",
+            b'data: {"choices":[{"delta":{"reasoning":"thinking..."},"finish_reason":null}]}\n',
+            b'data: {"choices":[{"delta":{"content":"```ode\\nfn f() {}\\n"},"finish_reason":null}]}\n',
+            b'data: {"choices":[{"delta":{"content":"```"},"finish_reason":"stop"}]}\n',
+            b'data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"cost":0.0123}}\n',
+            b"data: [DONE]\n",
+        ]
+
+        class _FakeSSEResp:
+            def __init__(self, lines):
+                self._lines = list(lines)
+                self.closed = False
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                self.closed = True
+                return False
+            def readline(self):
+                return self._lines.pop(0) if self._lines else b""
+            def close(self):
+                self.closed = True
+
+        with mock.patch.object(run_suite.urllib.request, "urlopen", return_value=_FakeSSEResp(sse_lines)):
+            content, usage, dt = run_suite.call_openrouter(
+                "openai/gpt-6.2-astra", msgs, "k", max_tokens=64, stream=True
+            )
+        self.assertEqual(content, "```ode\nfn f() {}\n```")
+        self.assertEqual(usage["finish_reason"], "stop")
+        self.assertAlmostEqual(usage["cost"], 0.0123, places=6)
+        self.assertEqual(usage["completion_tokens"], 20)
+
+        # Cancel event aborts losing SSE stream immediately
+        cancel = threading.Event()
+        cancel.set()
+        resp_c = _FakeSSEResp(sse_lines)
+        with self.assertRaises(run_suite._HedgeCancelled):
+            run_suite._read_sse_response(resp_c, cancel_event=cancel, stall_timeout_s=5.0)
+        self.assertTrue(resp_c.closed)
+
+        # Keepalive-only stream exceeding stall_timeout_s aborts with TimeoutError
+        t_clock = [100.0]
+        ka_left = [10]
+        def _keepalive_readline():
+            if ka_left[0] <= 0:
+                return b""
+            ka_left[0] -= 1
+            t_clock[0] += 10.0
+            return b": OPENROUTER PROCESSING\n"
+        resp_stall = _FakeSSEResp([])
+        resp_stall.readline = _keepalive_readline
+        with mock.patch.object(run_suite.time, "monotonic", side_effect=lambda: t_clock[0]):
+            with self.assertRaises(TimeoutError):
+                run_suite._read_sse_response(resp_stall, stall_timeout_s=25.0)
+
 
 if __name__ == "__main__":
     unittest.main()
