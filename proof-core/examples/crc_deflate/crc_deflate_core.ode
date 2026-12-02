@@ -1,0 +1,484 @@
+// Verified Constant-Time 4-Way SIMD CRC-32 / CRC-32C and RFC 1951 DEFLATE /
+// RFC 1952 GZIP Core Kernels in 100% Pure Portable High-Level Ode (`CATALOG.md`
+// Wave 2). Portable across x86-64 and AArch64; dual-verified (`--verifier both`)
+// with identical nameless BLAKE3-256 contract IDs across both ISAs.
+//
+// Kernels:
+//   1. crc32_byte_4way          4-way SIMD constant-time 8-bit reflected CRC-32/CRC-32C step
+//   2. crc32_word_4way          4-way SIMD constant-time 32-bit reflected CRC-32/CRC-32C step
+//   3. deflate_stored_next      RFC 1951 §3.2.4 stored-block header + LEN/NLEN complement check
+//   4. deflate_len_decode       RFC 1951 §3.2.5 length codes 257..285 -> (base << 4) | extra_bits
+//   5. deflate_dist_decode      RFC 1951 §3.2.5 distance codes 0..29 -> (base << 4) | extra_bits
+//   6. deflate_lz77_decoded_size RFC 1951 LZ77 token-stream back-ref & zip-bomb bounds verifier
+//   7. gzip_header_skip         RFC 1952 GZIP header + FEXTRA/FNAME/FCOMMENT/FHCRC validator
+
+// ---------------------------------------------------------------------------
+// 1 & 2. Constant-Time 4-Way SIMD Reflected CRC-32 / CRC-32C
+//   Algebraic branchless mask identity on u32:
+//     for b in {0, 1}: ((b + 0xFFFFFFFF) ^ 0xFFFFFFFF) == (b ? 0xFFFFFFFF : 0)
+//   Works for any reflected CRC-32 polynomial passed in `params[8..11]`:
+//     - IEEE 802.3 (zlib / gzip / PNG / Ethernet): 0xEDB88320
+//     - Castagnoli CRC-32C (iSCSI / ext4 / NVMe):  0x82F63B78
+//   Layout of `params: 48 bytes`:
+//     words[0..3]  = [1, 1, 1, 1]
+//     words[4..7]  = [0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF]
+//     words[8..11] = [poly, poly, poly, poly]
+// ---------------------------------------------------------------------------
+def crc_bit_w(c, ones, all1, poly) {
+    (c >> 1) ^ ((((c & ones) + all1) ^ all1) & poly)
+}
+
+def crc_byte_w(c, d, ones, all1, poly) {
+    let r[0] = c ^ d
+    let r[t + 1] = crc_bit_w(r[t], ones, all1, poly)
+    r[8]
+}
+
+def crc_word_w(c, d, ones, all1, poly) {
+    let r[0] = c ^ d
+    let r[t + 1] = crc_bit_w(r[t], ones, all1, poly)
+    r[32]
+}
+
+def crc_byte_4(cs, ds, ps) {
+    [crc_byte_w(cs[i], ds[i], ps[i], ps[4 + i], ps[8 + i]) for i in 0..4]
+}
+
+def crc_word_4(cs, ds, ps) {
+    [crc_word_w(cs[i], ds[i], ps[i], ps[4 + i], ps[8 + i]) for i in 0..4]
+}
+
+fn crc32_byte_4way(out: 16 bytes, crc_in: 16 bytes, data_in: 16 bytes, params: 48 bytes)
+    requires disjoint(out, crc_in, data_in, params, 1)
+    ensures out = bytes_of(crc_byte_4(words(crc_in), words(data_in), words(params)))
+    trace depends on nothing
+    stack 0
+{
+    var c: u32x4 := crc_in.u32x4(0)
+    let d: u32x4 := data_in.u32x4(0)
+    let ones: u32x4 := params.u32x4(0)
+    let all1: u32x4 := params.u32x4(16)
+    let poly: u32x4 := params.u32x4(32)
+    c := c ^ d
+    for t in 0..8 unroll {
+        let bit: u32x4 := c & ones
+        let m: u32x4 := (bit +% all1) ^ all1
+        c := (c >> 1) ^ (m & poly)
+    }
+    out.u32x4(0) := c
+}
+
+fn crc32_word_4way(out: 16 bytes, crc_in: 16 bytes, data_in: 16 bytes, params: 48 bytes)
+    requires disjoint(out, crc_in, data_in, params, 1)
+    ensures out = bytes_of(crc_word_4(words(crc_in), words(data_in), words(params)))
+    trace depends on nothing
+    stack 0
+{
+    var c: u32x4 := crc_in.u32x4(0)
+    let d: u32x4 := data_in.u32x4(0)
+    let ones: u32x4 := params.u32x4(0)
+    let all1: u32x4 := params.u32x4(16)
+    let poly: u32x4 := params.u32x4(32)
+    c := c ^ d
+    for t in 0..32 unroll {
+        let bit: u32x4 := c & ones
+        let m: u32x4 := (bit +% all1) ^ all1
+        c := (c >> 1) ^ (m & poly)
+    }
+    out.u32x4(0) := c
+}
+
+// ---------------------------------------------------------------------------
+// 3. RFC 1951 §3.2.4 DEFLATE Stored-Block Header Validator (`deflate_stored_next`)
+//    At byte-aligned offset `off`:
+//      byte 0:    bits 0 = BFINAL (0/1), bits 1..2 = BTYPE (must be 00), bits 3..7 ignored
+//      bytes 1-2: LEN (u16 LE)
+//      bytes 3-4: NLEN (u16 LE; MUST equal bitwise NOT of LEN, i.e. LEN + NLEN == 65535)
+//      bytes 5..5+LEN-1: literal payload
+//    Returns next byte offset `off + 5 + LEN` (strictly > off), or `0` on any error.
+// ---------------------------------------------------------------------------
+def u16_le(buf, off) {
+    buf[off] + 256 * buf[off + 1]
+}
+
+def deflate_stored_spec(buf, n, off) {
+    if off + 5 > n then 0
+    else if (buf[off] / 2) % 4 != 0 then 0
+    else if u16_le(buf, off + 1) + u16_le(buf, off + 3) != 65535 then 0
+    else if off + 5 + u16_le(buf, off + 1) > n then 0
+    else off + 5 + u16_le(buf, off + 1)
+}
+
+fn deflate_stored_next(buf: n bytes, n: number, off: number) -> u64
+    requires n <= 65536, off <= n
+    returns deflate_stored_spec(buf, n, off) below 65537
+    trace depends on buf, n, off
+    stack 0
+{
+    if off + 5 > n { return 0 }
+    let hdr: u64 := buf[off]
+    if ((hdr >> 1) & 3) != 0 { return 0 }
+    let blen: u64 := buf[off + 1] + (buf[off + 2] << 8)
+    let nlen: u64 := buf[off + 3] + (buf[off + 4] << 8)
+    if blen + nlen != 65535 { return 0 }
+    let nxt: u64 := off + 5 + blen
+    if nxt > n { return 0 }
+    return nxt
+}
+
+// ---------------------------------------------------------------------------
+// 4. RFC 1951 §3.2.5 DEFLATE Length-Code Table (`deflate_len_decode`)
+//    Maps symbol `sym` in `257..285` to `(base_len << 4) | extra_bits`, or `0`
+//    for any out-of-range symbol (exact RFC 1951 §3.2.5 table).
+// ---------------------------------------------------------------------------
+def deflate_len_lo(sym) {
+    if sym < 257 then 0
+    else if sym <= 264 then (sym - 254) * 16
+    else if sym <= 268 then (11 + (sym - 265) * 2) * 16 + 1
+    else if sym <= 272 then (19 + (sym - 269) * 4) * 16 + 2
+    else 0
+}
+
+def deflate_len_hi(sym) {
+    if sym <= 276 then (35 + (sym - 273) * 8) * 16 + 3
+    else if sym <= 280 then (67 + (sym - 277) * 16) * 16 + 4
+    else if sym <= 284 then (131 + (sym - 281) * 32) * 16 + 5
+    else if sym == 285 then 258 * 16
+    else 0
+}
+
+def deflate_len_spec(sym) {
+    if sym <= 272 then deflate_len_lo(sym)
+    else deflate_len_hi(sym)
+}
+
+fn v_deflate_len_lo(sym: u64) -> u64
+    requires sym <= 272
+    returns deflate_len_lo(sym) below 4144
+    trace depends on sym
+    stack 0
+{
+    if sym < 257 { return 0 }
+    if sym <= 264 { return (sym - 254) << 4 }
+    if sym <= 268 { return ((11 + ((sym - 265) << 1)) << 4) + 1 }
+    return ((19 + ((sym - 269) << 2)) << 4) + 2
+}
+
+fn v_deflate_len_hi(sym: u64) -> u64
+    requires sym >= 273, sym <= 512
+    returns deflate_len_hi(sym) below 4144
+    trace depends on sym
+    stack 0
+{
+    if sym <= 276 { return ((35 + ((sym - 273) << 3)) << 4) + 3 }
+    if sym <= 280 { return ((67 + ((sym - 277) << 4)) << 4) + 4 }
+    if sym <= 284 { return ((131 + ((sym - 281) << 5)) << 4) + 5 }
+    if sym == 285 { return 258 << 4 }
+    return 0
+}
+
+fn deflate_len_decode(sym: u64) -> u64
+    requires sym <= 512
+    returns deflate_len_spec(sym) below 4144
+    trace depends on sym
+    stack 32
+{
+    if sym <= 272 { return v_deflate_len_lo(sym) }
+    return v_deflate_len_hi(sym)
+}
+
+// ---------------------------------------------------------------------------
+// 5. RFC 1951 §3.2.5 DEFLATE Distance-Code Table (`deflate_dist_decode`)
+//    Maps code `code` in `0..29` to `(base_dist << 4) | extra_bits`, or `0`
+//    for reserved/invalid codes `>= 30` (exact RFC 1951 §3.2.5 table).
+// ---------------------------------------------------------------------------
+def deflate_dist_lo(c) {
+    if c <= 3 then (c + 1) * 16
+    else if c == 4 then 5 * 16 + 1
+    else if c == 5 then 7 * 16 + 1
+    else if c == 6 then 9 * 16 + 2
+    else if c == 7 then 13 * 16 + 2
+    else if c == 8 then 17 * 16 + 3
+    else if c == 9 then 25 * 16 + 3
+    else if c == 10 then 33 * 16 + 4
+    else if c == 11 then 49 * 16 + 4
+    else if c == 12 then 65 * 16 + 5
+    else if c == 13 then 97 * 16 + 5
+    else if c == 14 then 129 * 16 + 6
+    else 193 * 16 + 6
+}
+
+def deflate_dist_hi(c) {
+    if c == 16 then 257 * 16 + 7
+    else if c == 17 then 385 * 16 + 7
+    else if c == 18 then 513 * 16 + 8
+    else if c == 19 then 769 * 16 + 8
+    else if c == 20 then 1025 * 16 + 9
+    else if c == 21 then 1537 * 16 + 9
+    else if c == 22 then 2049 * 16 + 10
+    else if c == 23 then 3073 * 16 + 10
+    else if c == 24 then 4097 * 16 + 11
+    else if c == 25 then 6145 * 16 + 11
+    else if c == 26 then 8193 * 16 + 12
+    else if c == 27 then 12289 * 16 + 12
+    else if c == 28 then 16385 * 16 + 13
+    else if c == 29 then 24577 * 16 + 13
+    else 0
+}
+
+def deflate_dist_spec(c) {
+    if c <= 15 then deflate_dist_lo(c)
+    else deflate_dist_hi(c)
+}
+
+fn v_deflate_dist_lo(c: u8) -> u64
+    requires c <= 15
+    returns deflate_dist_lo(c) below 393248
+    trace depends on c
+    stack 0
+{
+    if c <= 3 { return (c + 1) << 4 }
+    if c == 4 { return 81 }
+    if c == 5 { return 113 }
+    if c == 6 { return 146 }
+    if c == 7 { return 210 }
+    if c == 8 { return 275 }
+    if c == 9 { return 403 }
+    if c == 10 { return 532 }
+    if c == 11 { return 788 }
+    if c == 12 { return 1045 }
+    if c == 13 { return 1557 }
+    if c == 14 { return 2070 }
+    return 3094
+}
+
+fn v_deflate_dist_hi(c: u8) -> u64
+    requires c >= 16
+    returns deflate_dist_hi(c) below 393248
+    trace depends on c
+    stack 0
+{
+    if c == 16 { return 4119 }
+    if c == 17 { return 6167 }
+    if c == 18 { return 8216 }
+    if c == 19 { return 12312 }
+    if c == 20 { return 16409 }
+    if c == 21 { return 24601 }
+    if c == 22 { return 32794 }
+    if c == 23 { return 49178 }
+    if c == 24 { return 65563 }
+    if c == 25 { return 98331 }
+    if c == 26 { return 131100 }
+    if c == 27 { return 196636 }
+    if c == 28 { return 262173 }
+    if c == 29 { return 393245 }
+    return 0
+}
+
+fn deflate_dist_decode(c: u8) -> u64
+    returns deflate_dist_spec(c) below 393248
+    trace depends on c
+    stack 32
+{
+    if c <= 15 { return v_deflate_dist_lo(c) }
+    return v_deflate_dist_hi(c)
+}
+
+// ---------------------------------------------------------------------------
+// 6. RFC 1951 LZ77 Token-Stream Bounds & Decoded-Size Verifier
+//    Each 4-byte token in `toks[0..tn]` (`tn` multiple of 4):
+//      tag == 0: END-OF-BLOCK (must be last token: `i + 4 == tn`)
+//      tag == 1: LITERAL byte `toks[i + 1]` -> outputs 1 byte
+//      tag == 2: MATCH length = `toks[i + 1] + 3` (in 3..258; note `toks[i + 1] <= 255`),
+//                distance = `toks[i + 2] + 256 * toks[i + 3]` (must satisfy `1 <= dist <= 32768 && dist <= out_pos`)
+//    Verifies every back-reference stays inside already-written history and
+//    total decompressed size `<= max_out` (zip-bomb defense).
+//    Returns exact decompressed byte count `0..max_out`, or `max_out + 1` on error.
+// ---------------------------------------------------------------------------
+def lz77_size_from(toks, tn, max_out, i, out_pos) {
+    if i >= tn then max_out + 1
+    else if i + 4 > tn then max_out + 1
+    else if toks[i] == 0 then
+        if i + 4 == tn then out_pos else max_out + 1
+    else if toks[i] == 1 then
+        if out_pos + 1 > max_out then max_out + 1
+        else lz77_size_from(toks, tn, max_out, i + 4, out_pos + 1)
+    else if toks[i] == 2 then
+        if u16_le(toks, i + 2) == 0 || u16_le(toks, i + 2) > 32768 || u16_le(toks, i + 2) > out_pos then max_out + 1
+        else if out_pos + toks[i + 1] + 3 > max_out then max_out + 1
+        else lz77_size_from(toks, tn, max_out, i + 4, out_pos + toks[i + 1] + 3)
+    else max_out + 1
+}
+
+fn deflate_lz77_decoded_size(toks: tn bytes, tn: number, max_out: number) -> u64
+    requires tn <= 65536, max_out <= 1048576
+    returns lz77_size_from(toks, tn, max_out, 0, 0) below 1048578
+    trace depends on toks, tn, max_out
+    stack 0
+{
+    var i: u64 := 0
+    var out_pos: u64 := 0
+    while i < tn
+        maintains i <= tn, out_pos <= max_out
+        maintains lz77_size_from(toks, tn, max_out, i, out_pos) == lz77_size_from(toks, tn, max_out, 0, 0)
+        decreases tn - i
+    {
+        if i + 4 > tn { return max_out + 1 }
+        let tag: u64 := toks[i]
+        if tag == 0 {
+            if i + 4 == tn { return out_pos }
+            return max_out + 1
+        }
+        if tag == 1 {
+            if out_pos + 1 > max_out { return max_out + 1 }
+            out_pos += 1
+            i += 4
+        } else if tag == 2 {
+            let mlen: u64 := toks[i + 1] + 3
+            let dist: u64 := toks[i + 2] + (toks[i + 3] << 8)
+            if dist == 0 || dist > 32768 || dist > out_pos { return max_out + 1 }
+            if out_pos + mlen > max_out { return max_out + 1 }
+            out_pos += mlen
+            i += 4
+        } else {
+            return max_out + 1
+        }
+    }
+    return max_out + 1
+}
+
+// ---------------------------------------------------------------------------
+// 7. RFC 1952 GZIP Header Validator & Optional-Field Skip (`gzip_header_skip`)
+//    Checks magic `0x1F 0x8B`, `CM == 8` (DEFLATE), reserved FLG bits `5..7 == 0`,
+//    skips optional FEXTRA (bit 2), NUL-terminated FNAME (bit 3), NUL-terminated
+//    FCOMMENT (bit 4), and 2-byte FHCRC (bit 1), and requires room for the 8-byte
+//    GZIP trailer (CRC-32 + ISIZE). Returns DEFLATE payload start offset (`>= 10`),
+//    or `0` on any malformed/truncated header.
+// ---------------------------------------------------------------------------
+def skip_cstr(buf, lim, pos) {
+    if pos >= lim then 0
+    else if buf[pos] == 0 then pos + 1
+    else skip_cstr(buf, lim, pos + 1)
+}
+
+def gzip_after_extra(buf, lim, flg, pos) {
+    if (flg / 4) % 2 == 1 then
+        if pos + 2 > lim then 0
+        else if pos + 2 + u16_le(buf, pos) > lim then 0
+        else pos + 2 + u16_le(buf, pos)
+    else pos
+}
+
+def gzip_after_name(buf, lim, flg, pos) {
+    if pos == 0 || pos > lim then 0
+    else if (flg / 8) % 2 == 1 then skip_cstr(buf, lim, pos)
+    else pos
+}
+
+def gzip_after_comment(buf, lim, flg, pos) {
+    if pos == 0 || pos > lim then 0
+    else if (flg / 16) % 2 == 1 then skip_cstr(buf, lim, pos)
+    else pos
+}
+
+def gzip_after_hcrc(lim, flg, pos) {
+    if pos == 0 || pos > lim then 0
+    else if (flg / 2) % 2 == 1 then
+        if pos + 2 > lim then 0 else pos + 2
+    else pos
+}
+
+def gzip_hdr_spec(buf, n) {
+    if n < 18 then 0
+    else if buf[0] != 31 || buf[1] != 139 || buf[2] != 8 || buf[3] >= 32 then 0
+    else gzip_after_hcrc(n - 8, buf[3],
+            gzip_after_comment(buf, n - 8, buf[3],
+                gzip_after_name(buf, n - 8, buf[3],
+                    gzip_after_extra(buf, n - 8, buf[3], 10))))
+}
+
+fn v_skip_cstr(buf: n bytes, n: number, lim: number, pos: number) -> u64
+    requires n <= 65536, lim <= n, pos <= lim
+    returns skip_cstr(buf, lim, pos) below 65537
+    trace depends on buf, n, lim, pos
+    stack 0
+{
+    var p: u64 := pos
+    while p < lim
+        maintains pos <= p, p <= lim
+        maintains skip_cstr(buf, lim, p) == skip_cstr(buf, lim, pos)
+        decreases lim - p
+    {
+        if buf[p] == 0 { return p + 1 }
+        p += 1
+    }
+    return 0
+}
+
+fn v_gzip_after_extra(buf: n bytes, n: number, lim: number, flg: u8, pos: number) -> u64
+    requires n <= 65536, lim <= n, pos <= lim
+    returns gzip_after_extra(buf, lim, flg, pos) below 65537
+    trace depends on buf, n, lim, flg, pos
+    stack 0
+{
+    if ((flg >> 2) & 1) == 1 {
+        if pos + 2 > lim { return 0 }
+        let xlen: u64 := buf[pos] + (buf[pos + 1] << 8)
+        if pos + 2 + xlen > lim { return 0 }
+        return pos + 2 + xlen
+    }
+    return pos
+}
+
+fn v_gzip_after_name(buf: n bytes, n: number, lim: number, flg: u8, pos: number) -> u64
+    requires n <= 65536, lim <= n, pos <= 65536
+    returns gzip_after_name(buf, lim, flg, pos) below 65537
+    trace depends on buf, n, lim, flg, pos
+    stack 64
+{
+    if pos == 0 || pos > lim { return 0 }
+    if ((flg >> 3) & 1) == 1 { return v_skip_cstr(buf, n, lim, pos) }
+    return pos
+}
+
+fn v_gzip_after_comment(buf: n bytes, n: number, lim: number, flg: u8, pos: number) -> u64
+    requires n <= 65536, lim <= n, pos <= 65536
+    returns gzip_after_comment(buf, lim, flg, pos) below 65537
+    trace depends on buf, n, lim, flg, pos
+    stack 64
+{
+    if pos == 0 || pos > lim { return 0 }
+    if ((flg >> 4) & 1) == 1 { return v_skip_cstr(buf, n, lim, pos) }
+    return pos
+}
+
+fn v_gzip_after_hcrc(lim: number, flg: u8, pos: number) -> u64
+    requires lim <= 65536, pos <= 65536
+    returns gzip_after_hcrc(lim, flg, pos) below 65537
+    trace depends on lim, flg, pos
+    stack 0
+{
+    if pos == 0 || pos > lim { return 0 }
+    if ((flg >> 1) & 1) == 1 {
+        if pos + 2 > lim { return 0 }
+        return pos + 2
+    }
+    return pos
+}
+
+fn gzip_header_skip(buf: n bytes, n: number) -> u64
+    requires n <= 65536
+    returns gzip_hdr_spec(buf, n) below 65537
+    trace depends on buf, n
+    stack 128
+{
+    if n < 18 { return 0 }
+    if buf[0] != 31 || buf[1] != 139 || buf[2] != 8 { return 0 }
+    let flg: u64 := buf[3]
+    if flg >= 32 { return 0 }
+    let lim: u64 := n - 8
+    let p1: u64 := v_gzip_after_extra(buf, n, lim, flg, 10)
+    let p2: u64 := v_gzip_after_name(buf, n, lim, flg, p1)
+    let p3: u64 := v_gzip_after_comment(buf, n, lim, flg, p2)
+    return v_gzip_after_hcrc(lim, flg, p3)
+}
