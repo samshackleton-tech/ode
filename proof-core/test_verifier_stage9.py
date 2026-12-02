@@ -50,7 +50,7 @@ IS_MAC_ARM = platform.system() == "Darwin" and ARM_MACHINE
 MASK64 = (1 << 64) - 1
 DEAD = 0xFFFFFFFF
 ARM64_RET = 0xD65F03C0
-EXPECTED_STAGE9_CONTRACT = "ryzxvi7wsh7diyhxs4qmc7f6ugk3kmqd7hxmoeuwwokvmxxtv2pa"
+EXPECTED_STAGE9_CONTRACT = "asfv55lx3e4vzjamsetegbwz3vwzanyjkjloqcg3wfngtsfonyda"
 
 
 def _enc_row95(vec):
@@ -221,7 +221,7 @@ def _decode_arm64_word_py(w, i):
     ok = (
         (form == 12)
         or (form == 11 and bt < 64)
-        or (form == 10 and cond(w & 15) < 5 and jt < 64)
+        or (form == 10 and (cond(w & 15) < 5 or (w & 15) == 1) and jt < 64)
         or (form == 1 and reg(d) < 8)
         or (form == 2 and reg(d) < 8 and reg(m) < 8)
         or (form in (3, 5) and reg(d) < 8 and reg(n) < 8 and reg(m) < 8 and (d != m or d == n))
@@ -233,7 +233,7 @@ def _decode_arm64_word_py(w, i):
         return (0, 0, 0, 0), (0, 0, 0, 0)
     a_dst = reg(d) if 3 <= form <= 6 else 0
     a_src = reg(n) if 3 <= form <= 6 else 0
-    b_dst = reg(d) if form <= 6 else (reg(n) if form <= 9 else (cond(w & 15) if form == 10 else 0))
+    b_dst = reg(d) if form <= 6 else (reg(n) if form <= 9 else (5 if (form == 10 and (w & 15) == 1) else (cond(w & 15) if form == 10 else 0)))
     b_src = reg(m) if form in (2, 3, 5, 8) else 0
     if form == 1:
         b_imm = (w >> 5) & 65535
@@ -351,20 +351,45 @@ def build_stage9_bundle(raw_words, n_args, pre_facts, want_row):
             fa, fb = st["flags"]
             for side in (0, 1):
                 exp_pc = imm if side == 0 else st["pc"] + 1
-                if dst == 4:
-                    if side == 0:
-                        nfacts = list(st["facts"]) + [_r_sub(fa, fb), _r_sub(fb, fa)]
-                        nfrow = alloc_rows(nfacts)
+                if dst in (4, 5):
+                    is_eq = (dst == 4 and side == 0) or (dst == 5 and side == 1)
+                    if is_eq:
+                        r_ge = _r_sub(fa, fb)
+                        r_le = _r_sub(fb, fa)
+                        if can_refute(st["facts"], r_ge):
+                            hdr[f"succ{side}"] = DEAD
+                            hdr[f"cert{side}"] = add_cert(st["facts"], r_ge)
+                        elif can_refute(st["facts"], r_le):
+                            hdr[f"succ{side}"] = DEAD
+                            hdr[f"cert{side}"] = add_cert(st["facts"], r_le)
+                        else:
+                            nfacts = list(st["facts"]) + [r_ge, r_le]
+                            nfrow = alloc_rows(nfacts)
+                            hdr[f"succ{side}"] = len(work)
+                            work.append({
+                                "pc": exp_pc, "regs": st["regs"], "reg_row": st["reg_row"],
+                                "facts": nfacts, "fact_row": nfrow,
+                                "flags": st["flags"], "flag_row": st["flag_row"],
+                                "flag_valid": st["flag_valid"],
+                            })
                     else:
-                        nfacts = st["facts"]
-                        nfrow = st["fact_row"]
-                    hdr[f"succ{side}"] = len(work)
-                    work.append({
-                        "pc": exp_pc, "regs": st["regs"], "reg_row": st["reg_row"],
-                        "facts": nfacts, "fact_row": nfrow,
-                        "flags": st["flags"], "flag_row": st["flag_row"],
-                        "flag_valid": st["flag_valid"],
-                    })
+                        r_lt = _r_sub(fb, fa); r_lt[0] -= 1
+                        r_gt = _r_sub(fa, fb); r_gt[0] -= 1
+                        if can_refute(st["facts"], r_lt) and can_refute(st["facts"], r_gt):
+                            c1 = add_cert(st["facts"], r_lt)
+                            c2 = add_cert(st["facts"], r_gt)
+                            pair_off = len(certs_buf)
+                            certs_buf.extend(struct.pack("<2I", c1, c2))
+                            hdr[f"succ{side}"] = DEAD
+                            hdr[f"cert{side}"] = pair_off
+                        else:
+                            hdr[f"succ{side}"] = len(work)
+                            work.append({
+                                "pc": exp_pc, "regs": st["regs"], "reg_row": st["reg_row"],
+                                "facts": st["facts"], "fact_row": st["fact_row"],
+                                "flags": st["flags"], "flag_row": st["flag_row"],
+                                "flag_valid": st["flag_valid"],
+                            })
                 else:
                     g_base, g_bias = jcc_guard(dst, side, fa, fb)
                     guard_row = list(g_base); guard_row[0] -= g_bias
@@ -481,7 +506,7 @@ class VerifierStage9Tests(unittest.TestCase):
                     self.assertEqual(res["contract_b32"], EXPECTED_STAGE9_CONTRACT)
                     self.assertTrue(res["verifiers"]["odeverify"]["ok"])
                     self.assertTrue(res["verifiers"]["verify2"]["ok"])
-                    self.assertEqual(res["coverage"]["functions"], 59)
+                    self.assertEqual(res["coverage"]["functions"], 64)
                     self.assertEqual(res["coverage"]["hooks"], 0)
                     objs[arch] = obj
                     syms[arch] = res["symbol"]

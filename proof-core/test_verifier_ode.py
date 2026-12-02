@@ -1831,7 +1831,7 @@ int main(void) {{
                     self.assertEqual(r.stdout.strip(), "verifier_stage7_arm64: OK")
 
     def test_stage8_sym_exec_verifier_dual_and_native(self):
-        """Stage 8 (`examples/verifier/verifier_stage8.ode`): dual-verify the 42-fn portable
+        """Stage 8 (`examples/verifier/verifier_stage8.ode`): dual-verify the 45-fn portable
         end-to-end linear symbolic-execution verifier (importing Stage 6 by content-addressed
         BLAKE3-256 digest) under Lean `odeverify` AND Rust `ode-verify2` on both x86-64 and
         AArch64, reject 3 mutated verifier controls, decode REAL compiled x86-64 and AArch64
@@ -1864,7 +1864,7 @@ int main(void) {{
                 self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
                 objs[arch], syms[arch], cids[arch] = obj_p, res["symbol"], res["contract_b32"]
             self.assertEqual(cids["x86_64"], cids["arm64"])
-            self.assertEqual(cids["x86_64"], "znnacyakyhcpghtznru7gal5sc6c2g4lid5p6vhoeuyrxm3tynia")
+            self.assertEqual(cids["x86_64"], "pexghnao6evanpok4xyuuwidsopy7xrxgisajygnfcxi6xwhlwaq")
 
             # 3 mutated Stage-8 verifier negative controls (each MUST be refused)
             muts = [

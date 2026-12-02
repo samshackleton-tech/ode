@@ -31,7 +31,7 @@
 // slots equal to AArch64 `ret` (`0xD65F03C0`), and Stage 9 accepts the proof.
 
 use dec_spec = "mh6i2oogtqfcrixj465xkbcndwcb5ucwernsjhwlgfruabtxii4q"
-use s9 = "yhqadnp6dwkyk7onhrzeqpb733ubacgqx2rbm2naxvy2eqtp2gpa"
+use s9 = "mb2z7qqbbdm47wrhp3ntsilmnqdvqovb3lbrtqb2ovk4hlyqh5gq"
 
 // ---------------------------------------------------------------------------
 // Specification definitions

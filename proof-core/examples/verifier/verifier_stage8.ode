@@ -16,7 +16,7 @@
 //   6 = SUB_RI : reg[dst] := reg[dst] - imm       (proves 0 <= res <= 2^64 - 1 via s6)
 //   8 = CMP_RR : flags := (reg[dst], reg[src])
 //   9 = CMP_RI : flags := (reg[dst], imm)
-//  10 = JCC    : cond in {0=ult(<), 1=uge(>=), 2=ule(<=), 3=ugt(>), 4=eq(==)}, target = imm
+//  10 = JCC    : cond in {0=ult(<), 1=uge(>=), 2=ule(<=), 3=ugt(>), 4=eq(==), 5=ne(!=)}, target = imm
 //  11 = JMP    : pc := imm
 //  12 = RET    : proves reg[0] == want_row (both <= and >= via s6)
 //
@@ -188,8 +188,39 @@ def jcc_bias(cond, side) {
     else 0
 }
 
+def jcc_dead_eq(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off) {
+    if cert_off > cn then 0
+    else if cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) == 0 then 0
+    else if cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) + 512 > cn then 0
+    else if row_lin95_ok(
+        certs[cert_sound95(states, fact_base, n_facts, certs, cn, cert_off)
+              .. cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) + 512],
+        states[flag_a_off .. flag_a_off + 512], states[flag_a_off + 512 .. flag_a_off + 1024],
+        9, 0) == 1 then 1
+    else row_lin95_ok(
+        certs[cert_sound95(states, fact_base, n_facts, certs, cn, cert_off)
+              .. cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) + 512],
+        states[flag_a_off .. flag_a_off + 512], states[flag_a_off + 512 .. flag_a_off + 1024],
+        6, 0)
+}
+
+def jcc_dead_ne(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off) {
+    if cert_off > cn || cert_off + 8 > cn then 0
+    else if oblig95_ok(
+        states, fact_base, n_facts, certs, cn, s6.u32_le(certs, cert_off),
+        states[flag_a_off .. flag_a_off + 512], states[flag_a_off + 512 .. flag_a_off + 1024],
+        22, 1) == 0 then 0
+    else oblig95_ok(
+        states, fact_base, n_facts, certs, cn, s6.u32_le(certs, cert_off + 4),
+        states[flag_a_off .. flag_a_off + 512], states[flag_a_off + 512 .. flag_a_off + 1024],
+        25, 1)
+}
+
 def jcc_side_dead(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off, cond_side) {
-    if cond_side / 2 == 4 then 0
+    if cond_side == 8 || cond_side == 11 then
+        jcc_dead_eq(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off)
+    else if cond_side == 9 || cond_side == 10 then
+        jcc_dead_ne(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off)
     else if cert_off > cn then 0
     else if cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) == 0 then 0
     else if cert_sound95(states, fact_base, n_facts, certs, cn, cert_off) + 512 > cn then 0
@@ -201,9 +232,9 @@ def jcc_side_dead(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off, c
 }
 
 def jcc_side_live(states, sn, rows_off, n_facts, fact_base, fact_row, flag_a_off, cond, side, s_nf, s_fr) {
-    if cond == 4 && side == 1 then
+    if (cond == 4 && side == 1) || (cond == 5 && side == 0) then
         if s_nf != n_facts || s_fr != fact_row then 0 else 1
-    else if cond == 4 && side == 0 then
+    else if cond >= 4 then
         if n_facts + 2 > 64 || s_nf != n_facts + 2 then 0
         else if rows_off + (s_fr + n_facts + 2) * 512 > sn then 0
         else if facts_eq95_from(states, fact_base, states, rows_off + s_fr * 512, n_facts, 0) == 0 then 0
@@ -220,7 +251,7 @@ def jcc_side_body(prog, states, sn, certs, cn, si, side, n_insns, n_states, rows
     if pc >= n_insns || n_facts > 64 then 0
     else if rows_off + (fact_row + n_facts) * 512 > sn then 0
     else if rows_off + (flag_row + 2) * 512 > sn then 0
-    else if s6.u32_le(prog, 32 + pc * 16 + 4) > 4 then 0
+    else if s6.u32_le(prog, 32 + pc * 16 + 4) > 5 then 0
     else if s6.u32_le(states, si * 64 + 24 + side * 4) == 4294967295 then
         jcc_side_dead(
             states, rows_off + fact_row * 512, n_facts, certs, cn,
@@ -445,7 +476,7 @@ def check_state95_hdr(prog, pn, states, sn, certs, cn, si, n_insns, n_states, wa
         check_cmp_ok(prog, pn, states, sn, si)
     else if s6.u32_le(prog, 32 + pc * 16) == 10 then
         if s6.u32_le(states, si * 64 + 20) != 1 then 0
-        else if s6.u32_le(prog, 32 + pc * 16 + 4) > 4 then 0
+        else if s6.u32_le(prog, 32 + pc * 16 + 4) > 5 then 0
         else if s6.u32_le(prog, 32 + pc * 16 + 12) >= n_insns || pc + 1 >= n_insns then 0
         else if rows_off + (s6.u32_le(states, si * 64 + 12) + 2) * 512 > sn then 0
         else if check_jcc_side_ok(prog, pn, states, sn, certs, cn, si, 0) == 0 then 0
@@ -889,17 +920,85 @@ fn v_jcc_bias95(cond: number, side: number) -> u64
     return 0
 }
 
+fn v_jcc_dead_eq95(
+    states: sn bytes, sn: number, fact_base: number, n_facts: number,
+    certs: cn bytes, cn: number, cert_off: number, flag_a_off: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, n_facts <= 64, fact_base + n_facts * 512 <= sn, flag_a_off + 1024 <= sn
+    returns jcc_dead_eq(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off) below 2
+    trace depends on states, sn, fact_base, n_facts, certs, cn, cert_off, flag_a_off
+{
+    if cert_off > cn { return 0 }
+    stack(x86_64) var s_cn: u64 := cn
+    stack(x86_64) var s_fa: u64 := flag_a_off
+    let goff: u64 := v_cert_sound95(states, sn, fact_base, n_facts, certs, cn, cert_off)
+    if goff == 0 { return 0 }
+    if goff + 512 > s_cn { return 0 }
+    stack(x86_64) var s_goff: u64 := goff
+    let fa1: u64 := s_fa
+    let ok1: u64 := v_row_lin95(certs + goff, states + fa1, states + fa1 + 512, 512, 9, 0, 0)
+    if ok1 == 1 { return 1 }
+    let fa2: u64 := s_fa
+    return v_row_lin95(certs + s_goff, states + fa2, states + fa2 + 512, 512, 6, 0, 0)
+}
+
+fn v_jcc_dead_ne_side95(
+    states: sn bytes, sn: number, fact_base: number, n_facts: number,
+    certs: cn bytes, cn: number, cert_off: number, flag_a_off: number, mode: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, n_facts <= 64, fact_base + n_facts * 512 <= sn, flag_a_off + 1024 <= sn, mode <= 31
+    returns oblig95_ok(states, fact_base, n_facts, certs, cn, cert_off, states[flag_a_off .. flag_a_off + 512], states[flag_a_off + 512 .. flag_a_off + 1024], mode, 1) below 2
+    trace depends on states, sn, fact_base, n_facts, certs, cn, cert_off, flag_a_off, mode
+{
+    if cert_off > cn { return 0 }
+    stack(x86_64) var s_cn: u64 := cn
+    stack(x86_64) var s_fa: u64 := flag_a_off
+    stack(x86_64) var s_mode: u64 := mode
+    let goff: u64 := v_cert_sound95(states, sn, fact_base, n_facts, certs, cn, cert_off)
+    if goff == 0 { return 0 }
+    if goff + 512 > s_cn { return 0 }
+    let fa: u64 := s_fa
+    return v_row_lin95(certs + goff, states + fa, states + fa + 512, 512, s_mode, 1, 0)
+}
+
+fn v_jcc_dead_ne95(
+    states: sn bytes, sn: number, fact_base: number, n_facts: number,
+    certs: cn bytes, cn: number, cert_off: number, flag_a_off: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, n_facts <= 64, fact_base + n_facts * 512 <= sn, flag_a_off + 1024 <= sn
+    returns jcc_dead_ne(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off) below 2
+    trace depends on states, sn, fact_base, n_facts, certs, cn, cert_off, flag_a_off
+{
+    if cert_off > cn { return 0 }
+    if cert_off + 8 > cn { return 0 }
+    let c1: u64 := certs.u32(cert_off)
+    let c2: u64 := certs.u32(cert_off + 4)
+    stack(x86_64) var s_fb: u64 := fact_base
+    stack(x86_64) var s_nf: u64 := n_facts
+    stack(x86_64) var s_cn: u64 := cn
+    stack(x86_64) var s_c2: u64 := c2
+    stack(x86_64) var s_fa: u64 := flag_a_off
+    let ok1: u64 := v_jcc_dead_ne_side95(states, sn, fact_base, n_facts, certs, cn, c1, flag_a_off, 22)
+    if ok1 == 0 { return 0 }
+    return v_jcc_dead_ne_side95(states, sn, s_fb, s_nf, certs, s_cn, s_c2, s_fa, 25)
+}
+
 fn v_jcc_dead95(
     states: sn bytes, sn: number, fact_base: number, n_facts: number,
     certs: cn bytes, cn: number, cert_off: number, flag_a_off: number, cond_side: number
 ) -> u64
-    requires sn <= 16777216, cn <= 16777216, n_facts <= 64, fact_base + n_facts * 512 <= sn, flag_a_off + 1024 <= sn, cond_side < 10
+    requires sn <= 16777216, cn <= 16777216, n_facts <= 64, fact_base + n_facts * 512 <= sn, flag_a_off + 1024 <= sn, cond_side < 12
     returns jcc_side_dead(states, fact_base, n_facts, certs, cn, cert_off, flag_a_off, cond_side) below 2
     trace depends on states, sn, fact_base, n_facts, certs, cn, cert_off, flag_a_off, cond_side
 {
+    if cond_side == 8 || cond_side == 11 {
+        return v_jcc_dead_eq95(states, sn, fact_base, n_facts, certs, cn, cert_off, flag_a_off)
+    }
+    if cond_side == 9 || cond_side == 10 {
+        return v_jcc_dead_ne95(states, sn, fact_base, n_facts, certs, cn, cert_off, flag_a_off)
+    }
     let cond: u64 := cond_side >> 1
     let side: u64 := cond_side & 1
-    if cond == 4 { return 0 }
     if cert_off > cn { return 0 }
     stack(x86_64) var s_cn: u64 := cn
     stack(x86_64) var s_fa: u64 := flag_a_off
@@ -920,7 +1019,7 @@ fn v_jcc_live95(
     states: sn bytes, sn: number, rows_off: number, n_facts: number,
     fact_row: number, flag_a_off: number, cond: number, side: number, succ: number
 ) -> u64
-    requires sn <= 16777216, n_facts <= 64, rows_off + 512 <= sn, rows_off + (fact_row + n_facts) * 512 <= sn, flag_a_off + 1024 <= sn, cond <= 4, side <= 1, succ < 256, succ * 64 + 64 <= sn
+    requires sn <= 16777216, n_facts <= 64, rows_off + 512 <= sn, rows_off + (fact_row + n_facts) * 512 <= sn, flag_a_off + 1024 <= sn, cond <= 5, side <= 1, succ < 256, succ * 64 + 64 <= sn
     returns jcc_side_live(states, sn, rows_off, n_facts, rows_off + fact_row * 512, fact_row, flag_a_off, cond, side, s6.u32_le(states, succ * 64 + 4), s6.u32_le(states, succ * 64 + 16)) below 2
     trace depends on states, sn, rows_off, n_facts, fact_row, flag_a_off, cond, side, succ
 {
@@ -928,12 +1027,12 @@ fn v_jcc_live95(
     let s_nf: u64 := states.u32(s_sh + 4)
     let s_fr: u64 := states.u32(s_sh + 16)
     let fact_base: u64 := rows_off + (fact_row << 9)
-    if cond == 4 {
-        if side == 1 {
-            if s_nf != n_facts { return 0 }
-            if s_fr != fact_row { return 0 }
-            return 1
-        }
+    if (cond == 4 && side == 1) || (cond == 5 && side == 0) {
+        if s_nf != n_facts { return 0 }
+        if s_fr != fact_row { return 0 }
+        return 1
+    }
+    if cond >= 4 {
         if n_facts + 2 > 64 { return 0 }
         if s_nf != n_facts + 2 { return 0 }
         let s_fb: u64 := rows_off + (s_fr << 9)
@@ -1013,7 +1112,7 @@ fn v_check_jcc_side95(
     stack(x86_64) var s_fa_off: u64 := flag_a_off
     let ins_off: u64 := 32 + (s_pc << 4)
     let cond: u64 := prog.u32(ins_off + 4)
-    if cond > 4 { return 0 }
+    if cond > 5 { return 0 }
     let target_pc: u64 := prog.u32(ins_off + 12)
     let succ: u64 := states.u32(s_sh0 + 24 + (side << 2))
     let dead: u64 := 4294967295
@@ -1556,7 +1655,7 @@ fn v_check_state95(
     }
     if op == 10 {
         if states.u32(s_sh + 20) != 1 { return 0 }
-        if prog.u32(ins_off + 4) > 4 { return 0 }
+        if prog.u32(ins_off + 4) > 5 { return 0 }
         if prog.u32(ins_off + 12) >= s_n_insns { return 0 }
         if s_pc + 1 >= s_n_insns { return 0 }
         if s_ro + ((states.u32(s_sh + 12) + 2) << 9) > sn { return 0 }

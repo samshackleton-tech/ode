@@ -24,10 +24,32 @@
 
 use dec_spec = "mh6i2oogtqfcrixj465xkbcndwcb5ucwernsjhwlgfruabtxii4q"
 use dec = "isixw2lgva27wzcyoed4jsv665chfnx6artbxrkktoy5s3eukb6a"
-use s8 = "jwwwd6jo7vj5gbe45x2c3gsppswlkshtvrupsdtglqxnay7bt6ma"
+use s8 = "i3u3mzahv6aisu3pwkr5mqzlyedhy27alfscqc6nusqludjngf2q"
+
+def bne_ok(w, i) {
+    if w / 16777216 != 84 then 0
+    else if (w / 16) % 2 != 0 then 0
+    else if w % 16 != 1 then 0
+    else if dec_spec.jcc_target(w, i) >= 64 then 0
+    else 1
+}
+
+def word_matches_bne(prog, code_off, i) {
+    if bne_ok(dec_spec.u32_le(prog, code_off + 4 * i), i) == 0 then 0
+    else if dec_spec.u32_le(prog, 32 + 32 * i) != 2 then 0
+    else if dec_spec.u32_le(prog, 32 + 32 * i + 4) != 0 then 0
+    else if dec_spec.u32_le(prog, 32 + 32 * i + 8) != 0 then 0
+    else if dec_spec.u32_le(prog, 32 + 32 * i + 12) != 0 then 0
+    else if dec_spec.u32_le(prog, 32 + 32 * i + 16) != 10 then 0
+    else if dec_spec.u32_le(prog, 32 + 32 * i + 20) != 5 then 0
+    else if dec_spec.u32_le(prog, 32 + 32 * i + 24) != 0 then 0
+    else if dec_spec.u32_le(prog, 32 + 32 * i + 28) != 2 * dec_spec.jcc_target(dec_spec.u32_le(prog, code_off + 4 * i), i) then 0
+    else 1
+}
 
 def word_matches_recs(prog, code_off, i) {
-    if dec_spec.ok(dec_spec.u32_le(prog, code_off + 4 * i), i) == 0 then 0
+    if dec_spec.ok(dec_spec.u32_le(prog, code_off + 4 * i), i) == 0 then
+        word_matches_bne(prog, code_off, i)
     else if dec_spec.u32_le(prog, 32 + 32 * i) != dec_spec.a_op(dec_spec.u32_le(prog, code_off + 4 * i), i) then 0
     else if dec_spec.u32_le(prog, 32 + 32 * i + 4) != dec_spec.a_dst(dec_spec.u32_le(prog, code_off + 4 * i), i) then 0
     else if dec_spec.u32_le(prog, 32 + 32 * i + 8) != dec_spec.a_src(dec_spec.u32_le(prog, code_off + 4 * i), i) then 0
@@ -53,6 +75,41 @@ def verify_arm64_prog95_spec(prog, pn, states, sn, certs, cn) {
     else s8.verify_sym_prog95_spec(prog, pn, states, sn, certs, cn)
 }
 
+fn v_bne_ok(w: u32, i: number) -> u64
+    requires i <= 63
+    returns bne_ok(w, i) below 2
+    trace depends on w, i
+{
+    if (w >> 24) != 84 { return 0 }
+    if ((w >> 4) & 1) != 0 { return 0 }
+    if (w & 15) != 1 { return 0 }
+    let jt: u64 := dec.jcc_target_of(w, i)
+    if jt >= 64 { return 0 }
+    return 1
+}
+
+fn v_word_matches_bne(prog: pn bytes, pn: number, code_off: number, i: number) -> u64
+    requires pn <= 262144, pn >= 2080, code_off + 256 <= pn, i <= 63
+    returns word_matches_bne(prog, code_off, i) below 2
+    trace depends on prog, pn, code_off, i
+{
+    let w: u64 := prog.u32(code_off + (i << 2))
+    stack var sw: u64 := w
+    let at: u64 := 32 + (i << 5)
+    stack var sat: u64 := at
+    if v_bne_ok(sw, i) == 0 { return 0 }
+    if prog.u32(sat) != 2 { return 0 }
+    if prog.u32(sat + 4) != 0 { return 0 }
+    if prog.u32(sat + 8) != 0 { return 0 }
+    if prog.u32(sat + 12) != 0 { return 0 }
+    if prog.u32(sat + 16) != 10 { return 0 }
+    if prog.u32(sat + 20) != 5 { return 0 }
+    if prog.u32(sat + 24) != 0 { return 0 }
+    let jt: u64 := dec.jcc_target_of(sw, i)
+    if prog.u32(sat + 28) != (jt << 1) { return 0 }
+    return 1
+}
+
 fn v_word_matches_recs(prog: pn bytes, pn: number, code_off: number, i: number) -> u64
     requires pn <= 262144, pn >= 2080, code_off + 256 <= pn, i <= 63
     returns word_matches_recs(prog, code_off, i) below 2
@@ -62,7 +119,9 @@ fn v_word_matches_recs(prog: pn bytes, pn: number, code_off: number, i: number) 
     stack var sw: u64 := w
     let at: u64 := 32 + (i << 5)
     stack var sat: u64 := at
-    if dec.ok_of(sw, i) == 0 { return 0 }
+    if dec.ok_of(sw, i) == 0 {
+        return v_word_matches_bne(prog, pn, code_off, i)
+    }
     let e0: u64 := dec.a_op_of(sw, i)
     if prog.u32(sat) != e0 { return 0 }
     let e1: u64 := dec.a_dst_of(sw, i)

@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
 """Causal test suite for Verifier-in-Ode Stage 10 (`examples/verifier/verifier_stage10.ode`).
 
-Verifies the 76-function end-to-end raw ELF64 `.o` AArch64 verifier in 100% portable
+Verifies the 81-function end-to-end raw ELF64 `.o` AArch64 verifier in 100% portable
 High-Level Ode (eliminating the external ELF64 parser from Bob's reliance set by
 parsing, auditing W^X, binding symbols & relocations, and checking machine-code
 words straight from verbatim raw ELF64 `.o` files before calling Stage 9):
   1. Packs and dual-verifies (`odeverify` + `ode-verify2`) on BOTH x86-64 and AArch64
      with an identical nameless contract ID across architectures and 100% executable
-     coverage (76 functions, 0 hooks).
+     coverage (81 functions, 0 hooks).
   2. Executes Stage 10 natively on the host CPU (x86-64 Linux ELF or Apple Silicon
      AArch64 JIT):
        - 4 real Ode programs compiled to verbatim raw ELF64 AArch64 `.o` files on disk
          (zero external ELF parser or decoder in the verification loop);
-       - 4 raw-ELF self-verification partitions covering 100% of `reg_of`'s domain
-         `0 <= r <= 31`, passing Stage 10's OWN literal compiled `s10_arm64.o` ELF64
-         object file straight from disk into Stage 10 itself;
-       - 12 adversarial ELF64 header, W^X, section-name, symbol-type/name, relocation-
-         injection, raw-`.text` tamper, padding, and proof-certificate attacks (all 12
-         must be refused with return value 0).
+       - 30 raw-ELF self-verification proofs covering 100% of the input domains of FOUR
+         real functions inside Stage 10's OWN compiled `s10_arm64.o` ELF64 file on disk
+         (103 real AArch64 instructions: `reg_of` [13 words], `cond_of` [22 words],
+         `v_jcc_mode95` [34 words], and `v_jcc_bias95` [34 words]);
+       - 15 adversarial ELF64 header, W^X, section-name, symbol-type/name, relocation-
+         injection, raw-`.text` tamper, `b.ne` condition-code, half-refuted `a != b`
+         dead-branch certificate, padding, and proof-certificate attacks (all 15 must be
+         refused with return value 0).
 """
 import concurrent.futures
 import os
@@ -47,7 +49,7 @@ IS_LINUX_X86 = platform.system() == "Linux" and platform.machine() in ("x86_64",
 ARM_MACHINE = platform.machine() in ("arm64", "aarch64")
 IS_MAC_ARM = platform.system() == "Darwin" and ARM_MACHINE
 
-EXPECTED_STAGE10_CONTRACT = "6teomnnrzfo2tmz6r4a6qkm56sb4bxy3ov2az2zunuk57xemjmna"
+EXPECTED_STAGE10_CONTRACT = "n7qx73kagghvlyq4cuz2luyt27uvbhrttofirzedqze4jmtegnkq"
 
 
 def _pack_stage10_arch(args):
@@ -152,7 +154,7 @@ class VerifierStage10Tests(unittest.TestCase):
                     self.assertEqual(res["contract_b32"], EXPECTED_STAGE10_CONTRACT)
                     self.assertTrue(res["verifiers"]["odeverify"]["ok"])
                     self.assertTrue(res["verifiers"]["verify2"]["ok"])
-                    self.assertEqual(res["coverage"]["functions"], 76)
+                    self.assertEqual(res["coverage"]["functions"], 81)
                     self.assertEqual(res["coverage"]["hooks"], 0)
                     objs[arch] = obj
                     syms[arch] = res["symbol"]
@@ -266,28 +268,54 @@ fn eq_branch_linear(a: number, b: number) -> u64
                 bundles[name] = (eb, bb, cb, meta)
 
             # ---- Raw-ELF Self-Verification: feed Stage 10's OWN verbatim `s10_arm64.o` straight from disk! ----
-            reg_o = os.path.join(d, "reg_of_arm64.o")
-            reg_p = os.path.join(d, "reg_of_arm64.proof")
-            reg_res = ode_audit.pack_verified(
-                os.path.join(TASKS, "verifier_arm64_decode_reference.ode"),
-                out_obj=reg_o, out_proof=reg_p,
-                fn_name="reg_of", target="arm64", c_abi=True,
-                verifier="odeverify", stores=(TASKS,),
-            )
-            self.assertEqual(reg_res["verdict"], "shown")
-            with open(reg_o, "rb") as f:
-                reg_text = bytes(ode_audit.parse_elf64(f.read())["by_name"][".text"][0]["body"])
+            # Self-verify 100% of the full input domain of FOUR real functions inside `s10_arm64.o`
+            # (103 real AArch64 instructions total):
+            #   1. `reg_of`       (13 words, 4 partitions covering `0 <= r <= 31`)
+            #   2. `cond_of`      (22 words, 8 partitions covering `0 <= c <= 15`)
+            #   3. `v_jcc_mode95` (34 words, 9 partitions covering `0 <= cond <= 4, 0 <= side <= 1`)
+            #   4. `v_jcc_bias95` (34 words, 9 partitions covering `0 <= cond <= 4, 0 <= side <= 1`)
             with open(objs["arm64"], "rb") as f:
                 s10_elf = f.read()
-            t_idx, st_idx, s_idx, reg_sym_nm, self_reg_words = _locate_elf_sym(s10_elf, match_code=reg_text)
 
-            self_partitions = [
-                ("self_elf_reg_of_0_3",   [[0, 1] + [0] * 30, [3, -1] + [0] * 30],   [0, 1] + [0] * 30),
-                ("self_elf_reg_of_4_7",   [[-4, 1] + [0] * 30, [7, -1] + [0] * 30],  [8] + [0] * 31),
-                ("self_elf_reg_of_8_11",  [[-8, 1] + [0] * 30, [11, -1] + [0] * 30], [-4, 1] + [0] * 30),
-                ("self_elf_reg_of_12_31", [[-12, 1] + [0] * 30, [31, -1] + [0] * 30], [8] + [0] * 31),
-            ]
-            for label, pf, wr in self_partitions:
+            def _find_self_fn(src_file, fn_name, extra_stores):
+                fo = os.path.join(d, f"self_{fn_name}_arm64.o")
+                fp = os.path.join(d, f"self_{fn_name}_arm64.proof")
+                fres = ode_audit.pack_verified(
+                    src_file, out_obj=fo, out_proof=fp,
+                    fn_name=fn_name, target="arm64", c_abi=True,
+                    verifier="odeverify", stores=extra_stores,
+                )
+                self.assertEqual(fres["verdict"], "shown", f"helper {fn_name} failed: {fres}")
+                with open(fo, "rb") as ff:
+                    ftext = bytes(ode_audit.parse_elf64(ff.read())["by_name"][".text"][0]["body"])
+                return _locate_elf_sym(s10_elf, match_code=ftext)
+
+            def _r_eq(var_idx, k):
+                r_ge = [-k] + [0] * 31
+                r_ge[var_idx] = 1
+                r_le = [k] + [0] * 31
+                r_le[var_idx] = -1
+                return [r_ge, r_le]
+
+            def _r_rng(var_idx, lo, hi):
+                r_ge = [-lo] + [0] * 31
+                r_ge[var_idx] = 1
+                r_le = [hi] + [0] * 31
+                r_le[var_idx] = -1
+                return [r_ge, r_le]
+
+            dec_ref = os.path.join(TASKS, "verifier_arm64_decode_reference.ode")
+            s8_src = os.path.join(VER, "verifier_stage8.ode")
+
+            # 1. `reg_of` (13 words)
+            t_idx, st_idx, s_idx, reg_sym_nm, self_reg_words = _find_self_fn(dec_ref, "reg_of", (TASKS,))
+            self.assertEqual(len(self_reg_words), 13)
+            for label, pf, wr in [
+                ("self_elf_reg_of_0_3",   _r_rng(1, 0, 3),   [0, 1] + [0] * 30),
+                ("self_elf_reg_of_4_7",   _r_rng(1, 4, 7),   [8] + [0] * 31),
+                ("self_elf_reg_of_8_11",  _r_rng(1, 8, 11),  [-4, 1] + [0] * 30),
+                ("self_elf_reg_of_12_31", _r_rng(1, 12, 31), [8] + [0] * 31),
+            ]:
                 eb, bb, cb, meta = build_stage10_bundle(
                     s10_elf, t_idx, st_idx, s_idx, reg_sym_nm, self_reg_words, 1, pf, wr,
                 )
@@ -295,7 +323,65 @@ fn eq_branch_linear(a: number, b: number) -> u64
                 if label == "self_elf_reg_of_0_3":
                     self_case = (eb, bb, cb, meta)
 
-            # ---- 12 Adversarial Raw-ELF64, W^X, Symbol, Relocation, Code, and Proof Attacks (ALL MUST return 0!) ----
+            # 2. `cond_of` (22 words, `b.ne` chain)
+            ct_idx, cst_idx, cs_idx, cond_sym_nm, self_cond_words = _find_self_fn(dec_ref, "cond_of", (TASKS,))
+            self.assertEqual(len(self_cond_words), 22)
+            for label, pf, wr in [
+                ("self_elf_cond_of_0",     _r_eq(1, 0),       [4] + [0] * 31),
+                ("self_elf_cond_of_1",     _r_eq(1, 1),       [5] + [0] * 31),
+                ("self_elf_cond_of_2",     _r_eq(1, 2),       [1] + [0] * 31),
+                ("self_elf_cond_of_3",     _r_eq(1, 3),       [0] + [0] * 31),
+                ("self_elf_cond_of_4_7",   _r_rng(1, 4, 7),   [5] + [0] * 31),
+                ("self_elf_cond_of_8",     _r_eq(1, 8),       [3] + [0] * 31),
+                ("self_elf_cond_of_9",     _r_eq(1, 9),       [2] + [0] * 31),
+                ("self_elf_cond_of_10_15", _r_rng(1, 10, 15), [5] + [0] * 31),
+            ]:
+                eb, bb, cb, meta = build_stage10_bundle(
+                    s10_elf, ct_idx, cst_idx, cs_idx, cond_sym_nm, self_cond_words, 1, pf, wr,
+                )
+                cases.append((label, eb, bb, cb, 1))
+                if label == "self_elf_cond_of_3":
+                    self_cond_eq3 = (eb, bb, cb, meta)
+
+            # 3. `v_jcc_mode95` (34 words, 2-arg nested `b.ne` table inside Stage 8!)
+            mt_idx, mst_idx, ms_idx, mode_sym_nm, self_mode_words = _find_self_fn(s8_src, "v_jcc_mode95", (VER,))
+            self.assertEqual(len(self_mode_words), 34)
+            for label, pf, wr in [
+                ("self_elf_jcc_mode_0_0", _r_eq(1, 0) + _r_eq(2, 0),    [22] + [0] * 31),
+                ("self_elf_jcc_mode_0_1", _r_eq(1, 0) + _r_eq(2, 1),    [9] + [0] * 31),
+                ("self_elf_jcc_mode_1_0", _r_eq(1, 1) + _r_eq(2, 0),    [9] + [0] * 31),
+                ("self_elf_jcc_mode_1_1", _r_eq(1, 1) + _r_eq(2, 1),    [22] + [0] * 31),
+                ("self_elf_jcc_mode_2_0", _r_eq(1, 2) + _r_eq(2, 0),    [6] + [0] * 31),
+                ("self_elf_jcc_mode_2_1", _r_eq(1, 2) + _r_eq(2, 1),    [25] + [0] * 31),
+                ("self_elf_jcc_mode_3_0", _r_eq(1, 3) + _r_eq(2, 0),    [25] + [0] * 31),
+                ("self_elf_jcc_mode_3_1", _r_eq(1, 3) + _r_eq(2, 1),    [6] + [0] * 31),
+                ("self_elf_jcc_mode_4_x", _r_eq(1, 4) + _r_rng(2, 0, 1), [9] + [0] * 31),
+            ]:
+                eb, bb, cb, meta = build_stage10_bundle(
+                    s10_elf, mt_idx, mst_idx, ms_idx, mode_sym_nm, self_mode_words, 2, pf, wr,
+                )
+                cases.append((label, eb, bb, cb, 1))
+
+            # 4. `v_jcc_bias95` (34 words, 2-arg nested `b.ne` table inside Stage 8!)
+            bt_idx, bst_idx, bs_idx, bias_sym_nm, self_bias_words = _find_self_fn(s8_src, "v_jcc_bias95", (VER,))
+            self.assertEqual(len(self_bias_words), 34)
+            for label, pf, wr in [
+                ("self_elf_jcc_bias_0_0", _r_eq(1, 0) + _r_eq(2, 0),    [1] + [0] * 31),
+                ("self_elf_jcc_bias_0_1", _r_eq(1, 0) + _r_eq(2, 1),    [0] + [0] * 31),
+                ("self_elf_jcc_bias_1_0", _r_eq(1, 1) + _r_eq(2, 0),    [0] + [0] * 31),
+                ("self_elf_jcc_bias_1_1", _r_eq(1, 1) + _r_eq(2, 1),    [1] + [0] * 31),
+                ("self_elf_jcc_bias_2_0", _r_eq(1, 2) + _r_eq(2, 0),    [0] + [0] * 31),
+                ("self_elf_jcc_bias_2_1", _r_eq(1, 2) + _r_eq(2, 1),    [1] + [0] * 31),
+                ("self_elf_jcc_bias_3_0", _r_eq(1, 3) + _r_eq(2, 0),    [1] + [0] * 31),
+                ("self_elf_jcc_bias_3_1", _r_eq(1, 3) + _r_eq(2, 1),    [0] + [0] * 31),
+                ("self_elf_jcc_bias_4_x", _r_eq(1, 4) + _r_rng(2, 0, 1), [0] + [0] * 31),
+            ]:
+                eb, bb, cb, meta = build_stage10_bundle(
+                    s10_elf, bt_idx, bst_idx, bs_idx, bias_sym_nm, self_bias_words, 2, pf, wr,
+                )
+                cases.append((label, eb, bb, cb, 1))
+
+            # ---- 15 Adversarial Raw-ELF64, W^X, Symbol, Relocation, b.ne, and Proof Attacks (ALL MUST return 0!) ----
             eb_add, bb_add, cb_add, meta_add = bundles["add3_plus7"]
             parsed_add = ode_audit.parse_elf64(eb_add)
             e_shoff = struct.unpack_from("<Q", eb_add, 40)[0]
@@ -386,10 +472,43 @@ fn eq_branch_linear(a: number, b: number) -> u64
             struct.pack_into("<I", b12, so + add_si * 64 + 36, 0)
             cases.append(("atk12_valid_elf_corrupt_s9_proof", eb_add, bytes(b12), cb_add, 0))
 
+            # Attack 13: Forged `a != b` dead cert pair `(c1, c1)` (only refutes `<`, not `>`)
+            eb_c3, bb_c3, cb_c3, meta_c3 = self_cond_eq3
+            po_c3 = meta_c3["prog_off"]
+            so_c3 = meta_c3["states_off"]
+            n_st_c3 = struct.unpack_from("<I", bb_c3, po_c3 + 12)[0]
+            bne_si = next(
+                i for i in range(n_st_c3)
+                if struct.unpack_from("<I", bb_c3, po_c3 + 32 + struct.unpack_from("<I", bb_c3, so_c3 + i * 64)[0] * 16)[0] == 10
+                and struct.unpack_from("<I", bb_c3, so_c3 + i * 64 + 24)[0] == 0xFFFFFFFF
+            )
+            pair_off = struct.unpack_from("<I", bb_c3, so_c3 + bne_si * 64 + 32)[0]
+            c1_off, c2_off = struct.unpack_from("<2I", cb_c3, pair_off)
+            c13 = bytearray(cb_c3)
+            struct.pack_into("<2I", c13, pair_off, c1_off, c1_off)
+            cases.append(("atk13_forged_ne_dead_only_lt", eb_c3, bb_c3, bytes(c13), 0))
+
+            # Attack 14: Forged `a != b` dead cert pair `(c2, c2)` (only refutes `>`, not `<`)
+            c14 = bytearray(cb_c3)
+            struct.pack_into("<2I", c14, pair_off, c2_off, c2_off)
+            cases.append(("atk14_forged_ne_dead_only_gt", eb_c3, bb_c3, bytes(c14), 0))
+
+            # Attack 15: Tamper `b.ne` condition code in `cond_of` inside `s10_arm64.o` (`NE=1` -> `AL=14`)
+            e15 = bytearray(eb_c3)
+            b15 = bytearray(bb_c3)
+            parsed_c3 = ode_audit.parse_elf64(eb_c3)
+            c3_text = parsed_c3["by_name"][".text"][0]
+            c3_sym = parsed_c3["symbols"][meta_c3["sym_idx"]]
+            bne_word_idx = next(i for i, w in enumerate(self_cond_words) if (w >> 24) == 0x54 and (w & 15) == 1)
+            bad_w = (self_cond_words[bne_word_idx] & ~15) | 14
+            struct.pack_into("<I", e15, c3_text["offset"] + c3_sym["value"] + 4 * bne_word_idx, bad_w)
+            struct.pack_into("<I", b15, po_c3 + meta_c3["code_off"] + 4 * bne_word_idx, bad_w)
+            cases.append(("atk15_tamper_bne_cond_code", bytes(e15), bytes(b15), cb_c3, 0))
+
             n_pos = sum(1 for c in cases if c[4] == 1)
             n_atk = sum(1 for c in cases if c[4] == 0)
-            self.assertEqual(n_pos, 8)
-            self.assertEqual(n_atk, 12)
+            self.assertEqual(n_pos, 34)
+            self.assertEqual(n_atk, 15)
 
             manifest = []
             for idx, (label, eb, bb, cb, exp) in enumerate(cases):
