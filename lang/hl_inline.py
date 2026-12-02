@@ -528,6 +528,29 @@ def _cond_is_nonlinear(c):
     return False
 
 
+def _expr_has_wrap(e):
+    if isinstance(e, BinOp) and e.op in ("+%", "-%"):
+        return True
+    return any(_expr_has_wrap(c) for c in expr_children(e))
+
+
+def _stmts_has_wrap(stmts):
+    for st in stmts:
+        if isinstance(st, (LetStmt, AssignStmt, ExprStmt, ReturnStmt)):
+            if st.expr is not None and _expr_has_wrap(st.expr):
+                return True
+        elif isinstance(st, StoreStmt):
+            if _expr_has_wrap(st.idx) or _expr_has_wrap(st.expr):
+                return True
+        elif isinstance(st, IfStmt):
+            if _expr_has_wrap(st.cond) or _stmts_has_wrap(st.then_body) or _stmts_has_wrap(st.else_body):
+                return True
+        elif isinstance(st, (WhileStmt, ForStmt, BlockStmt)):
+            if _stmts_has_wrap(st.body):
+                return True
+    return False
+
+
 def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None, multi_split_seen=None, arch=None, stack_vars=None, under_nonlinear=False):
     """Hygienically expand High-Level `inline fn` calls (statements, `let`/`var`, assignments,
     `return`, and nested expressions) in exact statement order, evaluating `const` params,
@@ -666,12 +689,22 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             cur_cnt = multi_split_seen.get(inl.name, 0) + 1
             multi_split_seen[inl.name] = cur_cnt
             if cur_cnt == 2:
-                multi_split_seen["__errs__"].append(
-                    f"{src}: line {call_line}: inline fn `{inl.name}` has {n_splits} branch/select splits and is called "
-                    f"multiple times without a `returns <spec_expr>` clause (which multiplies symbolic paths exponentially); "
-                    f"make `{inl.name}` a `fn` whose contract `returns <spec_expr>` "
-                    f"(or give the `inline fn` that clause: its paths are then merged at a `join` after each use)"
-                )
+                if _stmts_has_wrap(body):
+                    multi_split_seen["__errs__"].append(
+                        f"{src}: line {call_line}: inline fn `{inl.name}` has {n_splits} branch/select splits with wrapping "
+                        f"arithmetic (`+%`/`-%`) and is called multiple times without a `returns <spec_expr>` clause "
+                        f"(which multiplies symbolic paths exponentially); make `{inl.name}` a plain `fn` whose contract "
+                        f"`returns <spec_expr>` (with `trace depends on nothing` if constant-time) — do not keep it an "
+                        f"`inline fn` with `returns`, because wrapping `+%`/`-%` across an inlined `join` leaves mod-2^64 "
+                        f"quotients that block the prover"
+                    )
+                else:
+                    multi_split_seen["__errs__"].append(
+                        f"{src}: line {call_line}: inline fn `{inl.name}` has {n_splits} branch/select splits and is called "
+                        f"multiple times without a `returns <spec_expr>` clause (which multiplies symbolic paths exponentially); "
+                        f"make `{inl.name}` a `fn` whose contract `returns <spec_expr>` "
+                        f"(or give the `inline fn` that clause: its paths are then merged at a `join` after each use)"
+                    )
         needs_auto_join = (
             (not under_nonlinear)
             and inl.returns is not None

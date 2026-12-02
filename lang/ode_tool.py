@@ -940,6 +940,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
         if wh:
             return wh
+        fact_blob = "\n".join(arith.get("facts") or ()) if isinstance(arith, dict) else ""
+        if is_hl and ("18446744073709551616*" in fact_blob or "18446744073709551616*" in reason):
+            return (
+                "hint: wrapping subtraction/addition (`-%`/`+%`) inside an inlined helper or repeated `select(...)` "
+                "left mod-2^64 wrap quotients that hide range bounds across a `join` — move the single-element decode/check "
+                "into a plain helper `fn` (with `returns <spec_expr>` and `trace depends on nothing`), "
+                "or test ranges directly (`c >= lo && c <= hi`) instead of `(c -% lo) <= (hi - lo)`"
+            )
         if is_hl:
             return (
                 "hint: the prover cannot tell which branch of the spec's `if` holds here; add an explicit `if` guard or `select(...)`, "
@@ -1302,7 +1310,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
             if cl:
                 notes.append(f"  loop clauses (line {lp_in['line']}): {cl}")
             src_txt = (row.get("hl_src") or "").strip()
-            if re.match(r"return\b", src_txt):
+            if re.search(r"\breturn\b", src_txt):
                 notes.append(
                     f"  early-return check: at this early `{src_txt}`, the specification may step onward "
                     f"to the next loop state rather than return the same value — check whether the guard "

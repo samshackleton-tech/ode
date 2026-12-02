@@ -14,6 +14,12 @@ and proof hints, and Bob verifies only the compiled `.o` bytes via `odeverify` o
 import contextlib
 import os
 import re
+import sys
+
+_KCHECK_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kcheck")
+if _KCHECK_DIR not in sys.path:
+    sys.path.insert(0, _KCHECK_DIR)
+import ode as _ode_spec  # noqa: E402
 
 from hl_ast import *  # noqa: F401,F403
 from hl_ast import (
@@ -1961,13 +1967,17 @@ class HLLower:
                         f"{self.src}: line {line}: `maintains` uses `==` for equality, not single `=` (`{part}`); "
                         f"single `=` is only for `ensures` and `writes`"
                     )
-                add_fact(self._subst_spec_vars(part, line=line, used_slots=used_slots))
+                sub_part = self._subst_spec_vars(part, line=line, used_slots=used_slots)
+                self._validate_spec_expr("maintains", part, sub_part, line)
+                add_fact(sub_part)
                 user_parts.append(part)
 
         # 6. User `writes` clauses (what follows `=` is the use of a definition, and nothing else: `HLParser.parse_loop_clauses`)
         for buf_nm, mode, idx_s, rhs_s in writes:
             idx_r = self._subst_spec_vars(idx_s, line=line, used_slots=used_slots)
             rhs_r = self._subst_spec_vars(rhs_s, line=line, used_slots=used_slots).strip()
+            self._validate_spec_expr("writes", idx_s, idx_r, line)
+            self._validate_spec_expr("writes", rhs_s, rhs_r, line)
             if mode == "prefix":
                 place_lines.append(f"wrote {buf_nm}[.. {idx_r}] = {rhs_r}")
             else:
@@ -1976,7 +1986,12 @@ class HLLower:
         # 7. Termination measure & loop-invariant `keep` for named registers unchanged by the loop
         #    (`prove.py` strips any `name R = R` register out of `keep` unless `keep R` is listed,
         #    which otherwise wipes loop-invariant `let` values like `let init_r := helper(...)`!).
-        dec_line = f"decreases {self._subst_spec_vars(decreases, line=line, used_slots=used_slots)}" if decreases is not None else None
+        if decreases is not None:
+            dec_r = self._subst_spec_vars(decreases, line=line, used_slots=used_slots)
+            self._validate_spec_expr("decreases", decreases, dec_r, line)
+            dec_line = f"decreases {dec_r}"
+        else:
+            dec_line = None
         if dec_line is not None:
             place_lines.append(dec_line)
             all_regs = (
@@ -2086,6 +2101,43 @@ class HLLower:
         out.append((f"{dst_name} == {sub_ret}", {dst_name} | arg_vars))
         return out
 
+    def _validate_spec_expr(self, clause_kind, raw_expr, subst_expr, line):
+        """Parse a substituted specification expression at its real `.ode` line so syntax errors
+        (like `<<`, `&`, `|`, single `=`) report the actual file/line and an actionable operator hint."""
+        raw_s = raw_expr.strip()
+        try:
+            p = _ode_spec.Parser(subst_expr)
+            p.expr()
+            if p.t[p.i][0] != "end":
+                bad = p.t[p.i][1]
+                raise _ode_spec.Err(f"unexpected token {bad!r}")
+        except _ode_spec.Err as ex:
+            msg = re.sub(r"^line \d+:\s*", "", str(ex))
+            hint = ""
+            if "<<" in raw_s or ">>" in raw_s:
+                hint = (
+                    "; bitwise shifts `<<`/`>>` are not integer-specification operators — "
+                    "use `* 2^k` or `/ 2^k` (for example `* 2`, `/ 256`, or a recursive `def`)"
+                )
+            elif re.search(r"(?<![&|])[&|](?![&|])|\^", raw_s):
+                hint = (
+                    "; bitwise `&`/`|`/`^` are not scalar integer-specification operators — "
+                    "use `% 2^k` (for example `x % 256` instead of `x & 255`), `/ 2^k`, or a specification `def`"
+                )
+            elif re.search(r"(?<![=!<>])=(?!=)", raw_s):
+                hint = "; use `==` for equality inside specification expressions, not single `=`"
+            raise HLErr(
+                f"{self.src}: line {line}: invalid specification expression in `{clause_kind} {raw_s}` ({msg}){hint}"
+            ) from None
+        # Also catch scalar bitwise `&`/`|`/`^` that `ode.Parser` accepts for 32-bit Words
+        # when used in a scalar `maintains`/`check`/`decreases` clause.
+        if clause_kind in ("maintains", "check", "decreases") and re.search(r"(?<![&|])[&|](?![&|])|\^", raw_s):
+            raise HLErr(
+                f"{self.src}: line {line}: invalid specification expression in `{clause_kind} {raw_s}`: "
+                f"bitwise `&`/`|`/`^` are not scalar integer-specification operators — "
+                f"use `% 2^k` (for example `x % 256` instead of `x & 255`), `/ 2^k`, or a specification `def`"
+            )
+
     def lower_stmts(self, stmts):
         for st in stmts:
             self._lower_stmt(st)
@@ -2101,6 +2153,7 @@ class HLLower:
             for mf in st.facts:
                 s = self._subst_spec_vars(mf, line=st.line, used_slots=chk_slots).strip()
                 if s and s not in seen:
+                    self._validate_spec_expr("check", mf, s, st.line)
                     seen.add(s)
                     check_lines.append(f"fact {s}")
             if check_lines:
