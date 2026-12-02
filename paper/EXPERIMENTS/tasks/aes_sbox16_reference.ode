@@ -1,0 +1,114 @@
+use spec = "7kvj2dvd7umfxs2zqtnkaxfot7a7jri43kudwjh6j27c54z2irxq"  // aes_sbox16_spec.ode
+
+fn xor4_fn(a: u64, b: u64) -> u64
+    requires a <= 255, b <= 255
+    returns spec.xorb_acc(a, b, 4, 0, 1) below 16
+    trace depends on nothing
+{
+    var acc: u64 := 0
+    var aa: u64 := a
+    var bb: u64 := b
+    var p: u64 := 1
+    acc := acc + select((aa % 2) == (bb % 2), 0, p)
+    aa := aa / 2
+    bb := bb / 2
+    p := p * 2
+    acc := acc + select((aa % 2) == (bb % 2), 0, p)
+    aa := aa / 2
+    bb := bb / 2
+    p := p * 2
+    acc := acc + select((aa % 2) == (bb % 2), 0, p)
+    aa := aa / 2
+    bb := bb / 2
+    p := p * 2
+    acc := acc + select((aa % 2) == (bb % 2), 0, p)
+    return acc
+}
+
+fn xor8_fn(a: u64, b: u64) -> u64
+    requires a <= 255, b <= 255
+    returns spec.xor8(a, b) below 256
+    trace depends on nothing
+{
+    let lo: u64 := xor4_fn(a, b)
+    let hi: u64 := xor4_fn(a / 16, b / 16)
+    return lo + 16 * hi
+}
+
+fn xtime_fn(a: u64) -> u64
+    requires a <= 255
+    returns spec.xtime(a) below 256
+    trace depends on nothing
+{
+    let x: u64 := xor8_fn((a * 2) % 256, 27)
+    return select(a >= 128, x, (a * 2) % 256)
+}
+
+fn gf_mul_fn(a: u64, b: u64) -> u64
+    requires a <= 255, b <= 255
+    returns spec.gf_mul(a, b) below 256
+    trace depends on nothing
+{
+    var acc: u64 := 0
+    var aa: u64 := a
+    var bb: u64 := b
+    for k in 0..8
+        maintains acc <= 255, aa <= 255, bb <= 255
+        maintains spec.gf_mul(a, b) == spec.gfm_acc(acc, aa, bb, 8 - k)
+    {
+        acc := xor8_fn(acc, select(bb % 2 == 1, aa, 0))
+        aa := xtime_fn(aa)
+        bb := bb >> 1
+    }
+    return acc
+}
+
+fn gf_inv_fn(a: u64) -> u64
+    requires a <= 255
+    returns spec.gf_inv(a) below 256
+    trace depends on nothing
+{
+    var acc: u64 := 1
+    var base: u64 := a
+    var ee: u64 := 254
+    while ee > 0
+        maintains acc <= 255, base <= 255, ee <= 254
+        maintains spec.gf_inv(a) == spec.gfp(acc, base, ee)
+        decreases ee
+    {
+        if ee % 2 == 1 { acc := gf_mul_fn(acc, base) }
+        base := gf_mul_fn(base, base)
+        ee := ee / 2
+    }
+    return acc
+}
+
+fn sbox_fn(x: u64) -> u64
+    requires x <= 255
+    returns spec.sbox(x) below 256
+    trace depends on nothing
+{
+    let y := gf_inv_fn(x)
+    let r1: u64 := ((y * 2) % 256) + (y / 128)
+    let r2: u64 := ((y * 4) % 256) + (y / 64)
+    let r3: u64 := ((y * 8) % 256) + (y / 32)
+    let r4: u64 := ((y * 16) % 256) + (y / 16)
+    return xor8_fn(xor8_fn(xor8_fn(xor8_fn(xor8_fn(y, r1), r2), r3), r4), 99)
+}
+
+fn aes_sbox16(out: 16 bytes, inp: n bytes, n: number) -> u64
+    requires disjoint(out, inp, 1)
+    requires n >= 16
+    requires n <= 16
+    ensures out = spec.sbox16(inp)
+    returns spec.sbox(inp[0])
+    trace depends on n
+    stack 256
+{
+    for j in 0..16
+        writes out[.. j] = spec.sbox16(inp)
+    {
+        out[j] := sbox_fn(inp[j])
+    }
+    return sbox_fn(inp[0])
+}

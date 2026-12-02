@@ -1,0 +1,14 @@
+{
+  "id": "aes_sbox16",
+  "title": "Constant-time FIPS 197 AES S-Box over a 16-byte block (GF(2^8) inversion, no tables)",
+  "spec_file": "paper/EXPERIMENTS/tasks/aes_sbox16_spec.ode",
+  "spec_basename": "aes_sbox16_spec.ode",
+  "reference_solution": "paper/EXPERIMENTS/tasks/aes_sbox16_reference.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/aes_sbox16_native.c",
+  "entry_fn": "aes_sbox16",
+  "expected_contract_id": "mjtozeu66q4h5ailsb5x6gmhy4ysufjd5cnwuzugtgt44yxihwua",
+  "input_bytes_per_call": 16,
+  "contract_header": "use spec = \"7kvj2dvd7umfxs2zqtnkaxfot7a7jri43kudwjh6j27c54z2irxq\"  // aes_sbox16_spec.ode\n\nfn aes_sbox16(out: 16 bytes, inp: n bytes, n: number) -> u64\n    requires disjoint(out, inp, 1)\n    requires n >= 16\n    requires n <= 16\n    ensures out = spec.sbox16(inp)\n    returns spec.sbox(inp[0])\n    trace depends on n\n    stack 256\n",
+  "task_summary": "Implement `aes_sbox16(out, inp, n)`, the FIPS 197 AES S-Box applied to each of the 16 bytes of `inp` (`ensures out = spec.sbox16(inp)`), returning the S-Box of the first input byte (`returns spec.sbox(inp[0])`). The S-Box is the GF(2^8) multiplicative inverse (Fermat exponentiation a^254 modulo x^8+x^4+x^3+x+1, reduction constant 27; 0 maps to 0) followed by the FIPS 197 affine map with constant 99. Because `trace depends on n` excludes every byte of `inp` from the execution trace, neither control flow nor memory addresses may depend on any input byte: no lookup tables and no data-dependent branches (use branchless `select(...)`, fixed-count loops, and arithmetic masks). Your goal is BOTH full verification (`shown`) AND fast constant-time throughput.",
+  "opt_goal": "reduce total cycles per 16-byte block (fewer GF multiplications, tighter branchless arithmetic) while preserving full verification (`shown`) and strict constant-time trace exclusion (`trace depends on n`)"
+}

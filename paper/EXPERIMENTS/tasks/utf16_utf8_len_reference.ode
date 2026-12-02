@@ -1,0 +1,42 @@
+use spec = "fnzkfrrl6l6rgzf2op3d5o5asvxdqagxi6gf2pbhhli7y7yxte4a"  // utf16_utf8_len_spec.ode
+
+fn utf16_utf8_len(inp: n bytes, n: number) -> u64
+    requires n <= 65536
+    returns spec.utf16_utf8_len(inp, n)
+    trace depends on inp, n
+    stack 128
+{
+    var i: u64 := 0
+    var acc: u64 := 0
+    while i < n
+        maintains i <= n, acc <= 2 * i
+        maintains spec.utf16_utf8_len(inp, n) == spec.u16_len_from(inp, i, n, acc)
+        decreases n - i
+    {
+        if i + 1 >= n { return 0 }
+        let w: u64 := inp[i] + inp[i + 1] * 256
+        if w < 55296 {
+            if w < 128 {
+                acc := acc + 1
+            } else if w < 2048 {
+                acc := acc + 2
+            } else {
+                acc := acc + 3
+            }
+            i := i + 2
+        } else if w <= 56319 {
+            if i + 3 >= n { return 0 }
+            let w2: u64 := inp[i + 2] + inp[i + 3] * 256
+            if w2 < 56320 { return 0 }
+            if w2 > 57343 { return 0 }
+            acc := acc + 4
+            i := i + 4
+        } else if w <= 57343 {
+            return 0
+        } else {
+            acc := acc + 3
+            i := i + 2
+        }
+    }
+    return acc + 1
+}
