@@ -112,7 +112,44 @@ def _extract_num_bounds(contract):
     return lo, hi
 
 
-def _make_cases(contract, n_cases=16, seed=1):
+def _spec_byte_constants(spec_text):
+    """Byte constants (0..255) named in the specification, in first-written order."""
+    vals = []
+    seen = set()
+
+    def add(v):
+        if isinstance(v, int) and 0 <= v <= 255 and v not in seen:
+            seen.add(v)
+            vals.append(v)
+
+    try:
+        spec = ode.Spec(spec_text)
+        sources = list((spec.fns or {}).values()) + list((spec.consts or {}).values())
+    except Exception:
+        sources = []
+
+    def walk(x):
+        if isinstance(x, tuple):
+            if len(x) == 2 and x[0] == "num":
+                add(x[1])
+            for y in x:
+                walk(y)
+        elif isinstance(x, list):
+            for y in x:
+                walk(y)
+        elif isinstance(x, dict):
+            for y in x.values():
+                walk(y)
+
+    for src in sources:
+        walk(src)
+    if not vals:
+        for tok in re.findall(r"\b(\d{1,3})\b", spec_text or ""):
+            add(int(tok))
+    return vals
+
+
+def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
     """Generate edge-case and random concrete inputs for a contract's arguments."""
     args = contract.get("args", ())
     kinds = [(name, _parse_arg_kind(ptype)) for name, ptype in args]
@@ -140,6 +177,9 @@ def _make_cases(contract, n_cases=16, seed=1):
         "b64_valid", "b64_bad_last", "ipv4_ok", "zero", "first_nz",
         "last_nz", "all_ff", "ramp", "same_a", "diff_first", "diff_last",
     ]
+    if byte_consts:
+        trio = [f"spec_trio:{v}" for v in byte_consts if v >= 2][:6]
+        patterns = trio + ["spec_cycle"] + patterns
     pure_scalar = (
         not any(kk[0] in ("bytes", "words") for _, kk in kinds)
         and contract.get("decreases") is None
@@ -152,6 +192,8 @@ def _make_cases(contract, n_cases=16, seed=1):
         if len(cases) >= n_cases:
             break
         env = {}
+        pat_pre = patterns[ci] if ci < len(patterns) else "rand"
+        is_spec_trio = pat_pre.startswith("spec_trio:")
         # 1. Assign numbers, 32-bit words, and 64-bit counters (respecting `requires` bounds and alignments)
         for name, k in kinds:
             if k[0] == "number":
@@ -175,12 +217,15 @@ def _make_cases(contract, n_cases=16, seed=1):
                     q = q_cands[ci] if ci < len(q_cands) else rng.randint(q_lo, q_hi)
                     env[name] = q * al
                 elif name in len_vars:
-                    cands = [v for v in edge_lens if l <= v <= cap_h]
-                    if l not in cands:
-                        cands.insert(0, l)
-                    if cap_h not in cands:
-                        cands.append(cap_h)
-                    env[name] = cands[ci] if ci < len(cands) else rng.randint(l, cap_h)
+                    if is_spec_trio:
+                        env[name] = min(cap_h, max(l, 3))
+                    else:
+                        cands = [v for v in edge_lens if l <= v <= cap_h]
+                        if l not in cands:
+                            cands.insert(0, l)
+                        if cap_h not in cands:
+                            cands.append(cap_h)
+                        env[name] = cands[ci] if ci < len(cands) else rng.randint(l, cap_h)
                 else:
                     cands = [v for v in [l, l + 1, 0, 1, 2, 7, 16, 64, cap_h] if l <= v <= cap_h]
                     if pure_scalar:
@@ -242,6 +287,17 @@ def _make_cases(contract, n_cases=16, seed=1):
                     cs = (~s) & 0xFFFF
                     hdr[10], hdr[11] = cs >> 8, cs & 0xFF
                     bs = hdr + [0] * (ln - 20)
+                elif pat.startswith("spec_trio:"):
+                    c = int(pat.split(":", 1)[1])
+                    bs = [(c + i) & 0xFF for i in range(ln)]
+                    if ln >= 3:
+                        bs[0], bs[1], bs[2] = 0, c, 1
+                    elif ln == 2:
+                        bs[0], bs[1] = 0, c
+                    elif ln == 1:
+                        bs[0] = c
+                elif pat == "spec_cycle" and byte_consts:
+                    bs = [byte_consts[(i + ci) % len(byte_consts)] for i in range(ln)]
                 elif pat == "zero":
                     bs = [0] * ln
                 elif pat == "first_nz":
@@ -384,7 +440,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
     if any(lv.get("each") or lv.get("part") or lv.get("cond") or lv.get("index") is not None for lv in leaves):
         return {"status": "skipped", "reason": "indexed/conditional ensures not supported by quick refuter", "cases_run": 0}
 
-    generated, kinds = _make_cases(contract, n_cases=cases, seed=seed)
+    generated, kinds = _make_cases(contract, n_cases=cases, seed=seed, byte_consts=_spec_byte_constants(spec_text))
     if generated is None:
         return {"status": "skipped", "reason": "contract argument kind not supported by quick refuter", "cases_run": 0}
 
@@ -727,12 +783,23 @@ def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max
     tr = estimate.trace_memory(programs, symbol, target, init_regs=init_regs, init_mem=init_mem, max_steps=max_steps, on_step=on_step)
     if not events:
         return []
-    out = [f"SIMD lane trace ({symbol}, {target}): the words of the arguments as each instruction leaves them in a vector register "
-           f"(`x[3]` is 32-bit word 3 of the argument `x`)"] + events[:max_events]
-    if len(events) > max_events:
-        out.append(f"  ... (the first {max_events} of {len(events)} such instructions)")
+    out = _lane_events_output(events, symbol, target, max_events=max_events)
     if tr["fault"] is not None:
         out.append(f"  ... (the run did not reach its end: {tr['fault']})")
+    return out
+
+
+def _lane_events_output(events, symbol, target, max_events=48):
+    """Head+tail lane trace: first half and last half, so final output stores stay visible."""
+    out = [f"SIMD lane trace ({symbol}, {target}): the words of the arguments as each instruction leaves them in a vector register "
+           f"(`x[3]` is 32-bit word 3 of the argument `x`)"]
+    if len(events) <= max_events:
+        return out + list(events)
+    head = max_events // 2
+    tail = max_events - head
+    out += events[:head]
+    out.append(f"  ... ({len(events) - max_events} middle instruction(s) omitted; first {head} and last {tail} of {len(events)} shown)")
+    out += events[-tail:]
     return out
 
 

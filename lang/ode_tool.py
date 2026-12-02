@@ -1180,7 +1180,7 @@ def _compile_error_hint(err):
     return None
 
 
-def _obligation_site_notes(reason, target, info, row, arith):
+def _obligation_site_notes(reason, target, info, row, arith, contract=None):
     """Classify a failed proof obligation in source terms: loop entry vs loop back-edge vs
     return-after-loop vs call-site stack/precondition, quoting the loop's source `maintains`/`decreases`."""
     if not info or not isinstance(info.get("hl_meta"), dict) or not row:
@@ -1301,6 +1301,22 @@ def _obligation_site_notes(reason, target, info, row, arith):
             cl = _fmt_loop_clauses(lp_in)
             if cl:
                 notes.append(f"  loop clauses (line {lp_in['line']}): {cl}")
+            src_txt = (row.get("hl_src") or "").strip()
+            if re.match(r"return\b", src_txt):
+                notes.append(
+                    f"  early-return check: at this early `{src_txt}`, the specification may step onward "
+                    f"to the next loop state rather than return the same value — check whether the guard "
+                    f"on this return rejects inputs the specification still steps through "
+                    f"(for example, a bound on the next index that the contract's `requires` still allows)"
+                )
+            if contract is not None:
+                ret_txt = str(_cget(contract, "returns") or "")
+                if "(" in ret_txt and not any("(" in m for m in (lp_in.get("maintains") or ())):
+                    notes.append(
+                        f"  missing progress relation: loop at line {lp_in['line']} has no specification equation "
+                        f"in `maintains` linking loop state to the contract's `returns` specification "
+                        f"(add e.g. `maintains spec(start) == spec(cur)` so early and final returns follow)"
+                    )
             return notes
         prior = [
             lp for lp in loops
@@ -1379,7 +1395,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     else:
         out.append("refused:")
     arith = parse_arithmetic_need(reason, target, info, contract)
-    site_notes = _obligation_site_notes(reason, target, info, row, arith)
+    site_notes = _obligation_site_notes(reason, target, info, row, arith, contract=contract)
     if site_notes:
         out.extend(site_notes)
     raw_lines = reason.strip().splitlines()
