@@ -1088,7 +1088,7 @@ fn call_val_arrays_ok(
     Ok(())
 }
 
-fn callee_keeps_vec_set(ctx: &FnCtx<'_>, c: &FnDecl) -> HashSet<usize> {
+pub fn callee_keeps_vec_set(ctx: &FnCtx<'_>, c: &FnDecl) -> HashSet<usize> {
     if let Some(ref kv) = c.keeps_vec {
         kv.iter().filter_map(|v| vec_reg_index(v)).collect()
     } else if ctx.is_arm {
@@ -1247,6 +1247,397 @@ pub fn callee_ret_reg(is_arm: bool, c: &FnDecl) -> String {
 }
 
 /// Unified call / tail-call verification (`symCallL`, `symCallPlain`, `symCallB`, `symCallF`, `symCallW`).
+pub fn tail_frame_operands_ok(ctx: &FnCtx<'_>, c: &FnDecl, st: &SymState) -> Result<(), String> {
+    let c_arg_regs = callee_arg_regs(ctx.is_arm, c);
+    for (i, a) in c.args.iter().enumerate() {
+        match &a.kind {
+            ArgKind::Out(_) | ArgKind::Fixed(_) | ArgKind::Inout(_) => {
+                if frame_at_reg(ctx, st, &c_arg_regs[i]).is_some() {
+                    return Err(format!(
+                        "tail callee `{}` operand `{}` points into caller stack frame",
+                        c.name, a.name
+                    ));
+                }
+            }
+            ArgKind::ValArray { .. } => {
+                return Err(format!("tail callee `{}` with valarray not allowed", c.name));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn call_arg_clean(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    rmap: &HashMap<String, String>,
+    x: &str,
+) -> bool {
+    for (i, a) in c.args.iter().enumerate() {
+        if a.name != x {
+            continue;
+        }
+        let rn = &c_arg_regs[i];
+        return match &a.kind {
+            ArgKind::Number => !st.marks[rn],
+            ArgKind::Bytes(alen) => {
+                if st.marks[rn] {
+                    return false;
+                }
+                let Some(lrn) = rmap.get(alen) else { return false };
+                if st.marks[lrn] {
+                    return false;
+                }
+                let Some(match_b) = find_run_slice(ctx, st, rn, lrn) else {
+                    return false;
+                };
+                match match_b {
+                    SpecVal::Buf(b) | SpecVal::Slice(b, _, _) => ctx.buf_clean.get(&b).copied().unwrap_or(false),
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+    }
+    false
+}
+
+fn call_all_clean(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    rmap: &HashMap<String, String>,
+    bound: &[&str],
+    e: &SExpr,
+) -> bool {
+    let Some(items) = e.as_list() else {
+        return e.as_atom() == Some("nil");
+    };
+    let Some(tag) = items.first().and_then(|v| v.as_atom()) else {
+        return false;
+    };
+    match tag {
+        "num" | "nil" => true,
+        "name" => {
+            let Some(x) = items.get(1).and_then(|v| v.as_atom()) else { return false };
+            bound.contains(&x) || call_arg_clean(ctx, st, c, c_arg_regs, rmap, x)
+        }
+        "bin" => {
+            items.len() == 4
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2])
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[3])
+        }
+        "ifx" => {
+            items.len() == 4
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[1])
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2])
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[3])
+        }
+        "index" => {
+            items.len() == 3
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[1])
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2])
+        }
+        "call" => {
+            items.len() >= 2
+                && items[2..]
+                    .iter()
+                    .all(|a| call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, a))
+        }
+        "list" => items[1..]
+            .iter()
+            .all(|a| call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, a)),
+        "cons" => {
+            items.len() == 3
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[1])
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2])
+        }
+        "let" => {
+            if items.len() != 4 {
+                return false;
+            }
+            let Some(x) = items[1].as_atom() else { return false };
+            if !call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2]) {
+                return false;
+            }
+            let mut b2 = bound.to_vec();
+            b2.push(x);
+            call_all_clean(ctx, st, c, c_arg_regs, rmap, &b2, &items[3])
+        }
+        "each" => {
+            if items.len() != 5 {
+                return false;
+            }
+            let Some(x) = items[2].as_atom() else { return false };
+            if !call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[3])
+                || !call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[4])
+            {
+                return false;
+            }
+            let mut b2 = bound.to_vec();
+            b2.push(x);
+            call_all_clean(ctx, st, c, c_arg_regs, rmap, &b2, &items[1])
+        }
+        "slice" => {
+            items.len() == 4
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[1])
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2])
+                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[3])
+        }
+        "record" => {
+            items.len() >= 2
+                && items[2..]
+                    .iter()
+                    .all(|a| call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, a))
+        }
+        "field" => {
+            items.len() == 3 && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[1])
+        }
+        _ => false,
+    }
+}
+
+fn call_arg_expr(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    rmap: &HashMap<String, String>,
+    x: &str,
+) -> Option<SExpr> {
+    for (i, a) in c.args.iter().enumerate() {
+        if a.name != x {
+            continue;
+        }
+        let rn = &c_arg_regs[i];
+        return match &a.kind {
+            ArgKind::Number => {
+                let r = &st.regs[rn];
+                if r.v.is_empty() && !r.c.is_negative() {
+                    return Some(SExpr::List(vec![
+                        SExpr::Atom("num".to_string()),
+                        SExpr::Atom(r.c.to_string()),
+                    ]));
+                }
+                for (ca_idx, ca) in ctx.fn_decl.args.iter().enumerate() {
+                    if matches!(ca.kind, ArgKind::Number) {
+                        let caregs = callee_arg_regs(ctx.is_arm, ctx.fn_decl);
+                        if r == &ctx.entry_regs[&caregs[ca_idx]] {
+                            return Some(SExpr::List(vec![
+                                SExpr::Atom("name".to_string()),
+                                SExpr::Atom(ca.name.clone()),
+                            ]));
+                        }
+                    }
+                }
+                None
+            }
+            ArgKind::Bytes(alen) => {
+                let lrn = rmap.get(alen)?;
+                match find_run_slice(ctx, st, rn, lrn)? {
+                    SpecVal::Buf(b) => Some(SExpr::List(vec![
+                        SExpr::Atom("name".to_string()),
+                        SExpr::Atom(b),
+                    ])),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+    }
+    None
+}
+
+fn subst_call_expr(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    rmap: &HashMap<String, String>,
+    bound: &[&str],
+    e: &SExpr,
+) -> Option<SExpr> {
+    let items = e.as_list()?;
+    let tag = items.first()?.as_atom()?;
+    match tag {
+        "num" | "nil" => Some(e.clone()),
+        "name" => {
+            let x = items.get(1)?.as_atom()?;
+            if bound.contains(&x) {
+                return Some(e.clone());
+            }
+            let sub = call_arg_expr(ctx, st, c, c_arg_regs, rmap, x)?;
+            if let Some(sub_items) = sub.as_list() {
+                if sub_items.len() == 2 && sub_items[0].as_atom() == Some("name") {
+                    if let Some(y) = sub_items[1].as_atom() {
+                        if bound.contains(&y) {
+                            return None;
+                        }
+                    }
+                }
+            }
+            Some(sub)
+        }
+        "bin" if items.len() == 4 => Some(SExpr::List(vec![
+            items[0].clone(),
+            items[1].clone(),
+            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[2])?,
+            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[3])?,
+        ])),
+        "ifx" if items.len() == 4 => Some(SExpr::List(vec![
+            items[0].clone(),
+            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[1])?,
+            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[2])?,
+            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[3])?,
+        ])),
+        "index" if items.len() == 3 => Some(SExpr::List(vec![
+            items[0].clone(),
+            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[1])?,
+            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[2])?,
+        ])),
+        "call" if items.len() >= 2 => {
+            let mut out = vec![items[0].clone(), items[1].clone()];
+            for a in &items[2..] {
+                out.push(subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, a)?);
+            }
+            Some(SExpr::List(out))
+        }
+        _ => None,
+    }
+}
+
+fn call_expr_clean(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    rmap: &HashMap<String, String>,
+    e: &SExpr,
+) -> bool {
+    if call_all_clean(ctx, st, c, c_arg_regs, rmap, &[], e) {
+        return true;
+    }
+    if let Some(sub) = subst_call_expr(ctx, st, c, c_arg_regs, rmap, &[], e) {
+        return ctx.trace_clean(&sub);
+    }
+    false
+}
+
+fn check_call_quiet_with_hidden(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    cruns: &CalleeRuns,
+    hidden: &HashSet<String>,
+    callee_nm: &str,
+) -> Result<(), String> {
+    for (i, a) in c.args.iter().enumerate() {
+        let rn = &c_arg_regs[i];
+        match &a.kind {
+            ArgKind::Number => {
+                if !hidden.contains(&a.name) && st.marks[rn] {
+                    return Err(format!(
+                        "callee `{callee_nm}` trace arg `{}` may depend on values kept out of trace",
+                        a.name
+                    ));
+                }
+            }
+            ArgKind::Bytes(alen) => {
+                if st.marks[rn] {
+                    return Err(format!(
+                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
+                        a.name
+                    ));
+                }
+                if !hidden.contains(&a.name) {
+                    let Some(lrn) = cruns.rmap.get(alen) else {
+                        return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
+                    };
+                    if st.marks[lrn] {
+                        return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
+                    }
+                    let Some(match_b) = find_run_slice(ctx, st, rn, lrn) else {
+                        return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
+                    };
+                    let bnm = match &match_b {
+                        SpecVal::Buf(b) | SpecVal::Slice(b, _, _) => b.as_str(),
+                        _ => return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace")),
+                    };
+                    if !ctx.buf_clean[bnm] {
+                        return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
+                    }
+                }
+            }
+            ArgKind::Fixed(cnt_s) => {
+                if st.marks[rn] {
+                    return Err(format!(
+                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
+                        a.name
+                    ));
+                }
+                if !hidden.contains(&a.name) {
+                    let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
+                    let Some(cf) = frame_at_reg(ctx, st, rn) else {
+                        return Err(format!("callee `{callee_nm}` exposes fixed buffer kept out of caller trace"));
+                    };
+                    if (cnt % 8) != 0
+                        || (0..(cnt / 8)).any(|k| {
+                            st.stack_mem
+                                .get(&(cf + 8 * k as i64))
+                                .map_or(true, |&(_, mk)| mk)
+                        })
+                    {
+                        return Err(format!("callee `{callee_nm}` exposes fixed buffer kept out of caller trace"));
+                    }
+                }
+            }
+            _ => {
+                if st.marks[rn] {
+                    return Err(format!(
+                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
+                        a.name
+                    ));
+                }
+            }
+        }
+    }
+    for te in &c.trace_exprs {
+        if !call_expr_clean(ctx, st, c, c_arg_regs, &cruns.rmap, te) {
+            return Err(format!(
+                "callee `{callee_nm}` trace expression may depend on values kept out of caller trace"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn call_returns_clean(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    cruns: &CalleeRuns,
+    callee_nm: &str,
+) -> bool {
+    if let Some(ref e) = c.returns {
+        return call_expr_clean(ctx, st, c, c_arg_regs, &cruns.rmap, e);
+    }
+    if c.result.is_some() {
+        if let Some(ref rh) = c.result_dep {
+            let rh_set: HashSet<String> = rh.iter().cloned().collect();
+            return check_call_quiet_with_hidden(ctx, st, c, c_arg_regs, cruns, &rh_set, callee_nm)
+                .is_ok();
+        }
+        return true;
+    }
+    false
+}
+
 pub fn do_sym_call(
     ctx: &FnCtx<'_>,
     c: &FnDecl,
@@ -1293,77 +1684,9 @@ pub fn do_sym_call(
         entail(&st.facts, &r_sub(&r_sub(orig_d, &cenv_num[dnm]), &r_const_i64(1)), stream)?;
     }
 
-    // Trace cleanliness check on callee arguments (`Core.lean:callQuiet`)
-    for (i, a) in c.args.iter().enumerate() {
-        let rn = &c_arg_regs[i];
-        match &a.kind {
-            ArgKind::Number => {
-                if !c.hidden.contains(&a.name) && st.marks[rn] {
-                    return Err(format!(
-                        "callee `{callee_nm}` trace arg `{}` may depend on values kept out of trace",
-                        a.name
-                    ));
-                }
-            }
-            ArgKind::Bytes(alen) => {
-                if st.marks[rn] {
-                    return Err(format!(
-                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
-                        a.name
-                    ));
-                }
-                if !c.hidden.contains(&a.name) {
-                    let Some(lrn) = cruns.rmap.get(alen) else {
-                        return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
-                    };
-                    if st.marks[lrn] {
-                        return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
-                    }
-                    let Some(match_b) = find_run_slice(ctx, st, rn, lrn) else {
-                        return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
-                    };
-                    let bnm = match &match_b {
-                        SpecVal::Buf(b) | SpecVal::Slice(b, _, _) => b.as_str(),
-                        _ => return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace")),
-                    };
-                    if !ctx.buf_clean[bnm] {
-                        return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
-                    }
-                }
-            }
-            ArgKind::Fixed(cnt_s) => {
-                if st.marks[rn] {
-                    return Err(format!(
-                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
-                        a.name
-                    ));
-                }
-                if !c.hidden.contains(&a.name) {
-                    let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
-                    let Some(cf) = frame_at_reg(ctx, st, rn) else {
-                        return Err(format!("callee `{callee_nm}` exposes fixed buffer kept out of caller trace"));
-                    };
-                    if (cnt % 8) != 0
-                        || (0..(cnt / 8)).any(|k| {
-                            st.stack_mem
-                                .get(&(cf + 8 * k as i64))
-                                .map_or(true, |&(_, mk)| mk)
-                        })
-                    {
-                        return Err(format!("callee `{callee_nm}` exposes fixed buffer kept out of caller trace"));
-                    }
-                }
-            }
-            _ => {
-                if st.marks[rn] {
-                    return Err(format!(
-                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
-                        a.name
-                    ));
-                }
-            }
-        }
-    }
+    // Trace cleanliness check on callee arguments (`Core.lean:callQuiet` & `callReturnsClean`)
+    check_call_quiet_with_hidden(ctx, st, c, &c_arg_regs, &cruns, &c.hidden, callee_nm)?;
+    let clean_ret = call_returns_clean(ctx, st, c, &c_arg_regs, &cruns, callee_nm);
 
     // Case 1: `symCallL` (lane table)
     if !c.lanes.is_empty() {
@@ -1667,10 +1990,12 @@ pub fn do_sym_call(
                     st.eqs.insert(0, (other, SpecVal::Row(rv)));
                 }
             }
-            st.marks.insert(c_ret_reg, false);
-        } else if c.result.is_some() && c.result_dep.is_none() {
-            st.marks.insert(c_ret_reg, false);
+            st.marks.insert(c_ret_reg, !clean_ret);
+        } else if c.result.is_some() {
+            st.marks.insert(c_ret_reg, !clean_ret);
         }
+        let c_kv = callee_keeps_vec_set(ctx, c);
+        st.vec_intact.retain(|vr| c_kv.contains(vr));
         return Ok(());
     }
 

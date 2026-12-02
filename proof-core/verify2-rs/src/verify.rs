@@ -11,12 +11,12 @@ use crate::arith::{
     r_sub, r_var, FactList, Int, Row, M64_U64,
 };
 use crate::calls::{
-    callee_arg_regs, callee_keeps_set, callee_ret_reg, check_call_align_ld, check_call_stack,
-    check_instr_need, do_sym_call, find_run_slice, needs_of,
+    callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
+    do_sym_call, tail_frame_operands_ok,
 };
 use crate::expr::{
     as_num, assume_fact, cells_shown, check_ensuresw, check_fact, each_of, entail, entail_eq,
-    eval_sexpr, expand_eq, lanes_shown, linpre_row, linpre_row_num, quot_rem, range_shown,
+    eval_sexpr, expand_eq, lanes_shown, linpre_row, quot_rem, range_shown,
     refute_dead, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg,
 };
 use crate::parser::{
@@ -1015,13 +1015,12 @@ fn explore(
                         EffExpr::Number(n) => n.to_string(),
                         _ => return Err(format!("invalid jump target {tgt_expr:?}")),
                     };
-                    // Tail call (`jmp callee` / `b callee`)
-                    let tail_callee: Option<&FnDecl> = if cond.is_none() {
-                        if tval_str == ctx.fn_decl.name && ctx.fn_decl.decreases.is_some() {
-                            Some(ctx.fn_decl)
-                        } else {
-                            ctx.proven.get(&tval_str)
-                        }
+                    // Tail call (`jmp callee` / `b callee`): mirrors `Core.lean:tailFits` + `symTail`
+                    // by delegating to `do_sym_call(..., is_tail=true)` followed by `check_return_split`,
+                    // so every caller postcondition (`ensuresw`, `ensures`, `ret_below`, `returns`,
+                    // `split`, and `result_follows_trace`) is checked through the single return path.
+                    let tail_callee: Option<&FnDecl> = if cond.is_none() && tval_str != ctx.fn_decl.name {
+                        ctx.proven.get(&tval_str)
                     } else {
                         None
                     };
@@ -1029,7 +1028,9 @@ fn explore(
                         if (c.machine == "arm64") != ctx.is_arm {
                             return Err(format!("tail callee `{tval_str}` targets a different machine"));
                         }
-                        let c_arg_regs = callee_arg_regs(ctx.is_arm, c);
+                        if !c.lanes.is_empty() {
+                            return Err(format!("tail callee `{tval_str}` with lane table not allowed"));
+                        }
                         let c_keeps = callee_keeps_set(ctx.is_arm, c);
                         let c_ret_reg = callee_ret_reg(ctx.is_arm, c);
                         if c_ret_reg != ctx.ret_reg {
@@ -1054,140 +1055,18 @@ fn explore(
                             }
                             entail_eq(&st.facts, &st.regs[r], &ctx.entry_regs[r], stream)?;
                         }
-                        let c_kv_set: HashSet<usize> = if let Some(ref kv) = c.keeps_vec {
-                            kv.iter().filter_map(|v| vec_reg_index(v)).collect()
-                        } else if ctx.is_arm {
-                            (8..16).collect()
-                        } else {
-                            HashSet::new()
-                        };
+                        let c_kv_set = callee_keeps_vec_set(ctx, c);
                         for &vr in &ctx.callee_saved_vec {
                             if !st.vec_intact.contains(&vr) || !c_kv_set.contains(&vr) {
                                 return Err(format!("at tail call callee-saved vector register v{vr} not preserved"));
                             }
                         }
-                        if !ctx.fn_decl.ensuresw.is_empty() || !c.ensuresw.is_empty() || !c.ensures.is_empty() {
-                            if tval_str == ctx.fn_decl.name {
-                                return Err("word/byte tail self-recursion not handled".to_string());
-                            }
-                            do_sym_call(ctx, c, &tval_str, &mut st, 0, 0, true, stream)?;
-                            for (run_nm, part, val_e) in &ctx.fn_decl.ensuresw {
-                                check_ensuresw(ctx, &mut st, run_nm, *part, val_e, stream)?;
-                            }
-                            return Ok(());
+                        tail_frame_operands_ok(ctx, c, &st)?;
+                        do_sym_call(ctx, c, &tval_str, &mut st, 0, 0, true, stream)?;
+                        if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
+                            return Err("at a tail call, the returned value may depend on data kept out of the trace".to_string());
                         }
-                        let c_rmap_t: HashMap<String, String> = c
-                            .args
-                            .iter()
-                            .enumerate()
-                            .map(|(i, a)| (a.name.clone(), c_arg_regs[i].clone()))
-                            .collect();
-                        needs_of(ctx, c, &c_rmap_t, &st)?;
-                        sym_know(&mut st, stream, 200)?;
-                        let mut cenv: HashMap<String, SpecVal> = HashMap::new();
-                        let mut cenv_num: HashMap<String, Row> = HashMap::new();
-                        for (idx, a) in c.args.iter().enumerate() {
-                            let areg = &c_arg_regs[idx];
-                            cenv_num.insert(a.name.clone(), st.regs[areg].clone());
-                            if let ArgKind::Bytes(alen) = &a.kind {
-                                if st.marks[areg] {
-                                    return Err(format!(
-                                        "tail callee `{tval_str}` pointer arg `{}` may depend on values kept out of trace",
-                                        a.name
-                                    ));
-                                }
-                                let Some(lrn) = c_rmap_t.get(alen) else { continue };
-                                let Some(match_b) = find_run_slice(ctx, &st, areg, lrn) else {
-                                    return Err(format!(
-                                        "tail callee `{tval_str}` bytes arg `{}` does not match a caller buffer",
-                                        a.name
-                                    ));
-                                };
-                                let bnm = match &match_b {
-                                    SpecVal::Buf(b) | SpecVal::Slice(b, _, _) => b.as_str(),
-                                    _ => unreachable!(),
-                                };
-                                if !c.hidden.contains(&a.name) && (st.marks[lrn] || !ctx.buf_clean[bnm]) {
-                                    return Err(format!(
-                                        "tail callee `{tval_str}` exposes buffer `{bnm}` kept out of caller trace"
-                                    ));
-                                }
-                                cenv.insert(a.name.clone(), match_b);
-                            } else {
-                                cenv.insert(a.name.clone(), SpecVal::Row(st.regs[areg].clone()));
-                                if !c.hidden.contains(&a.name) && st.marks[areg] {
-                                    return Err(format!(
-                                        "tail callee `{tval_str}` trace arg `{}` may depend on values kept out of trace",
-                                        a.name
-                                    ));
-                                }
-                            }
-                        }
-                        check_call_stack(ctx, c, 0, 0, &cenv_num, &st.facts, stream)?;
-                        for (anm, bnd) in &c.atleast {
-                            if let Some(v) = cenv_num.get(anm) {
-                                entail(&st.facts, &r_sub(v, &r_const(bnd.clone())), stream)?;
-                            }
-                        }
-                        for (k, terms) in &c.linpre {
-                            let row = linpre_row_num(k, terms, &cenv_num)?;
-                            entail(&st.facts, &row, stream)?;
-                        }
-                        check_call_align_ld(ctx, c, &c_arg_regs, &st)?;
-                        if tval_str == ctx.fn_decl.name {
-                            let dnm = ctx.fn_decl.decreases.as_ref().unwrap();
-                            let Some(SpecVal::Row(orig_d)) = ctx.env.get(dnm) else {
-                                return Err("decreases arg not scalar".to_string());
-                            };
-                            entail(&st.facts, &r_sub(&r_sub(orig_d, &cenv_num[dnm]), &r_const_i64(1)), stream)?;
-                        }
-                        for (anm, bnd) in &c.below {
-                            if let Some(SpecVal::Row(v)) = cenv.get(anm) {
-                                entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
-                            }
-                        }
-                        for req in &c.requires {
-                            check_fact(ctx, req, &cenv, &mut st, stream)?;
-                        }
-                        if ctx.fn_decl.returns.is_some() || ctx.fn_decl.ret_below.is_some() {
-                            let old_nv = st.nvars;
-                            st.nvars += ctx.reg_names.len();
-                            let ret_idx = ctx.reg_to_idx[&c_ret_reg];
-                            let rv = r_var(old_nv + ret_idx);
-                            for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
-                                if r != ctx.sp_reg && !c_keeps.contains(r) {
-                                    let rv_i = r_var(old_nv + r_idx);
-                                    st.facts.push(rv_i.clone());
-                                    st.facts.push(r_sub(&r_const_u64(M64_U64), &rv_i));
-                                }
-                            }
-                            if c_ret_reg == ctx.sp_reg || c_keeps.contains(&c_ret_reg) {
-                                st.facts.push(rv.clone());
-                                st.facts.push(r_sub(&r_const_u64(M64_U64), &rv));
-                            }
-                            if let Some(ref rb) = c.ret_below {
-                                st.facts.push(r_sub(&r_const(rb - Int::one()), &rv));
-                            }
-                            if let Some(ref c_ret_e) = c.returns {
-                                let got_val = eval_sexpr(ctx, c_ret_e, &cenv, &mut st, Some(stream))?;
-                                match got_val {
-                                    SpecVal::Row(gr) => {
-                                        st.facts.push(r_sub(&rv, &gr));
-                                        st.facts.push(r_sub(&gr, &rv));
-                                    }
-                                    other => st.eqs.insert(0, (other, SpecVal::Row(rv.clone()))),
-                                }
-                            } else if ctx.fn_decl.returns.is_some() {
-                                return Err(format!("tail callee `{tval_str}` has no returns clause"));
-                            }
-                            if let Some(ref rb) = ctx.fn_decl.ret_below {
-                                entail(&st.facts, &r_sub(&r_const(rb - Int::one()), &rv), stream)?;
-                            }
-                            if let Some(ref f_ret_e) = ctx.fn_decl.returns {
-                                let want = eval_sexpr(ctx, f_ret_e, &ctx.env, &mut st, Some(stream))?;
-                                expand_eq(ctx, &want, &SpecVal::Row(rv), &mut st, stream)?;
-                            }
-                        }
+                        check_return_split(ctx, &mut st, stream, 8)?;
                         return Ok(());
                     }
 
