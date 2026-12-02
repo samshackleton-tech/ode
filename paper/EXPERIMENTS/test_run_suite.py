@@ -547,6 +547,17 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(p["reasoning"], {"effort": "low"})
         self.assertEqual(p["max_tokens"], 32768)
 
+    def test_16_ergo_128k_preset_and_api_timeout(self):
+        """Raised token-cap Ergo preset loads cleanly and `_resolve_api_timeout` honors preset/CLI."""
+        _, preset = run_suite.load_preset("ergo-128k-v24")
+        self.assertEqual(preset["models"], ["amazon/ergo-1.0"])
+        self.assertEqual(len(preset["tasks"]), 9)
+        self.assertEqual(preset["max_tokens"], 128000)
+        self.assertEqual(preset["api_timeout"], 600)
+        self.assertEqual(run_suite._resolve_api_timeout(None, preset), 600)
+        self.assertEqual(run_suite._resolve_api_timeout(None, {}), 360)
+        self.assertEqual(run_suite._resolve_api_timeout(900, preset), 900)
+
 
 if __name__ == "__main__":
     unittest.main()

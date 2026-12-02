@@ -1663,6 +1663,10 @@ def _resolve_effort(cli_effort: str | None, preset: dict) -> str:
     return cli_effort if cli_effort is not None else str(preset.get("effort", "medium"))
 
 
+def _resolve_api_timeout(cli_timeout: int | None, preset: dict) -> int:
+    return cli_timeout if cli_timeout is not None else int(preset.get("api_timeout", 360))
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Push-button pre-registered cold-room experiment runner for Ode.")
     ap.add_argument("--run-id", required=True, help="Short run identifier, e.g. ebpf-v2")
@@ -1676,7 +1680,7 @@ def main(argv=None) -> int:
     ap.add_argument("--cell-timeout", type=int, default=0, help="Optional per-cell wall-clock cap in seconds (0 = off, default)")
     ap.add_argument("--max-truncations", type=int, default=None, help="Stop a cell after N consecutive output_token_limit replies (0 = off)")
     ap.add_argument("--prover-slots", type=int, default=None, help="Max simultaneous local ode pack/audit runs (default: 75%% of CPUs)")
-    ap.add_argument("--api-timeout", type=int, default=360)
+    ap.add_argument("--api-timeout", type=int, default=None)
     ap.add_argument("--max-tokens", type=int, default=None)
     ap.add_argument("--temperature", type=float, default=0.2)
     ap.add_argument("--effort", default=None)
@@ -1715,6 +1719,7 @@ def main(argv=None) -> int:
     args.max_truncations = args.max_truncations if args.max_truncations is not None else int(preset.get("max_truncations", 2))
     args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 32768))
     args.effort = _resolve_effort(args.effort, preset)
+    args.api_timeout = _resolve_api_timeout(args.api_timeout, preset)
     args.max_usd = args.max_usd if args.max_usd is not None else float(preset.get("max_usd", 60.0))
     if args.prover_slots is None:
         args.prover_slots = max(6, (os.cpu_count() or 8) * 3 // 4)
