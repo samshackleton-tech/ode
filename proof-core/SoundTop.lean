@@ -203,6 +203,11 @@ theorem ways_sound {ctx : Ctx} {s0 : State} {s : Sym} {want : Bool} {target next
         subst h1
         exact ⟨s', List.mem_cons_of_mem _ m', hs', hq'⟩
 
+def flagWays : Flag → Option (List (Bool × List Row))
+  | .unknown => none
+  | .equal a b => some [(true, [Lin.sub a b, Lin.sub b a]), (false, [Lin.sub (Lin.sub a b) (Lin.const 1)]), (false, [Lin.sub (Lin.sub b a) (Lin.const 1)])]
+  | .below a b => some [(true, [Lin.sub (Lin.sub b a) (Lin.const 1)]), (false, [Lin.sub a b])]
+
 theorem flagWays_spec {f : Flag} {w : List (Bool × List Row)} {ρ : Nat → Int} {b : Bool} {n : Nat}
     (h : flagWays f = some w) (hf : f.holds ρ b) (hb : f.bounded n) :
     (∀ sr ∈ w, ∀ r ∈ sr.2, bounded n r) ∧ (∃ sr ∈ w, sr.1 = b ∧ ∀ r ∈ sr.2, r.holds ρ) := by

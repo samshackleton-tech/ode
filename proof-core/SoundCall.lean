@@ -881,6 +881,9 @@ theorem stackFitsAt_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sy
                     pb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) + pb.step := Nat.mul_succ _ _
                 omega
 
+def stackFits (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Bool :=
+  stackFitsAt ctx s sp c.slot c
+
 theorem stackFits_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {sp : Int} {c : Contract}
     {i : Instr} (F : Fits ctx st i c) (p q : Program) (H : Holds ctx s0 ρ s st)
     (hg : stackFits ctx s sp c = true) :

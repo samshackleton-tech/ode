@@ -96,6 +96,14 @@ theorem frameRows_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
           rw [e] at this
           simpa using this
 
+/-- The terms of words that are the atoms of these rows, each of them in the table. -/
+def frameIds (s : Sym) : List Row → Option (List Nat)
+  | [] => some []
+  | x :: rest =>
+    match s.tab.find (.atom (Lin.word x)), frameIds s rest with
+    | some i, some ids => some (i :: ids)
+    | _, _ => none
+
 /-- The terms found for rows are the atoms of those rows: each is that row's number modulo 2^32. -/
 theorem frameIds_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} (wf : WF ctx s) :
     ∀ (rows : List Row) {ids : List Nat}, frameIds s rows = some ids →

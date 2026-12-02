@@ -421,6 +421,9 @@ theorem SRes.sem_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int}
     simp only [SRes.sem] at h ⊢
     rw [← List.map_congr_left (fun v m => semv_agree (hb v m) a)]; exact h
 
+def Cmp.isLt : Cmp → Bool | .lt => true | _ => false
+def Cmp.isGt : Cmp → Bool | .gt => true | _ => false
+
 theorem cmp_facts {ρ : Nat → Int} {x y : Row} {c : Cmp}
     (cs : (c = .lt → ev ρ x < ev ρ y) ∧ (c = .eq → ev ρ x = ev ρ y) ∧ (c = .gt → ev ρ y < ev ρ x)) :
     (ev ρ x == ev ρ y) = c.isEq ∧ (ev ρ x != ev ρ y) = (!c.isEq) ∧ decide (ev ρ x < ev ρ y) = c.isLt ∧

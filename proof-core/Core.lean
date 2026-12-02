@@ -181,14 +181,8 @@ def entail (facts : List Row) (g : Row) : V Unit := entailAs "entail" facts g
 inductive Cmp where
   | lt | eq | gt
 
-def Cmp.isLt : Cmp → Bool
-  | .lt => true
-  | _ => false
 def Cmp.isEq : Cmp → Bool
   | .eq => true
-  | _ => false
-def Cmp.isGt : Cmp → Bool
-  | .gt => true
   | _ => false
 
 /-- Which of the two is the greater, by the facts. -/
@@ -1031,6 +1025,13 @@ def wroteWIds (ww : List (Nat × Nat × Nat)) (w base : Nat) : Nat → Nat → O
     | some (_, _, id), some rest => some (id :: rest)
     | _, _ => none
 
+/-- Update `s.tab` in place by moving ownership out of `s` before mutating it. -/
+abbrev withTab {α : Type} (s : Sym) (f : Tab → α × Tab) : V (α × Sym) :=
+  let tab := s.tab
+  let s := { s with tab := {} }
+  let made := f tab
+  pure (made.1, { s with tab := made.2 })
+
 /-- Read words at a fixed offset divisible by four. They must lie in a read-only run, a read/write run
 (entry words if intact, else written words in `s.wroteW`), known 8-byte cells / 4-byte word terms of the
 stack frame, or a read-only value array. -/
@@ -1045,8 +1046,7 @@ def symLoadWords (ctx : Ctx) (s : Sym) (addr : Row) (width : Nat) : V (List Nat 
     match Lin.isConst off, ctx.contract.fixeds[j]? with
     | some c, some (_, _, count) =>
       if 0 ≤ c ∧ c % 4 = 0 ∧ c + 4 * width ≤ count then
-        let made := termsOf intern ((List.range width).map fun i => Node.input j (c.toNat / 4 + i)) s.tab
-        pure (made.1, { s with tab := made.2 })
+        withTab s (termsOf intern ((List.range width).map fun i => Node.input j (c.toNat / 4 + i)))
       else refuse badSize
     | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
   | _ =>
@@ -1060,8 +1060,7 @@ def symLoadWords (ctx : Ctx) (s : Sym) (addr : Row) (width : Nat) : V (List Nat 
           | some (_, _, n') =>
             if 0 ≤ c ∧ c % 4 = 0 ∧ c + 4 * width ≤ n ∧ c + 4 * width ≤ n' then
               if s.intact.contains w then
-                let made := termsOf intern ((List.range width).map fun i => Node.input j (c.toNat / 4 + i)) s.tab
-                pure (made.1, { s with tab := made.2 })
+                withTab s (termsOf intern ((List.range width).map fun i => Node.input j (c.toNat / 4 + i)))
               else
                 match wroteWIds s.wroteW w (c.toNat / 4) width 0 with
                 | some ids => pure (ids, s)
@@ -1075,14 +1074,10 @@ def symLoadWords (ctx : Ctx) (s : Sym) (addr : Row) (width : Nat) : V (List Nat 
       | some o, some sp =>
         if sp ≤ o ∧ o + 4 * (width : Int) ≤ 0 then
           match (if width % 2 = 0 then framePairRows s o (width / 2) else none) with
-          | some rows =>
-            let made := termsOf (wAtomK s.known) rows s.tab
-            pure (made.1, { s with tab := made.2 })
+          | some rows => withTab s (termsOf (wAtomK s.known) rows)
           | none =>
             match (if width % 2 = 0 then framePairNodes s o (width / 2) else none) with
-            | some nodes =>
-              let made := termsOf intern nodes s.tab
-              pure (made.1, { s with tab := made.2 })
+            | some nodes => withTab s (termsOf intern nodes)
             | none =>
               match frameWIds s.frameW o width 0 with
               | some ids => pure (ids, s)
@@ -1095,8 +1090,7 @@ def symLoadWords (ctx : Ctx) (s : Sym) (addr : Row) (width : Nat) : V (List Nat 
           if 0 < ch ∧ 0 < el ∧ el % 4 = 0 ∧ c.toNat + 4 * width ≤ el * (i + 1) then do
             entail s.facts (Lin.sub (Lin.var l) (Lin.const ((i + 1) * ch)))
             let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + ctx.contract.regions.length + k
-            let made := termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
-            pure (made.1, { s with tab := made.2 })
+            withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
           else refuse badSize
         | none => refuse s!"{bytes} bytes that are of no run of words given to read"
 
@@ -1434,14 +1428,14 @@ def symPrim (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
       if 0 ≤ k ∧ k < 64 then do
         let kept ← if k ≤ 32 && isWord32Row s x then pure true else staysBelow s.facts x (2 ^ (64 - k.toNat))
         if kept then pure (.lin (Lin.scale (2 ^ k.toNat) x), s)
-        else pure (.lin (Lin.scale (2 ^ k.toNat) (symLow s x (2 ^ (64 - k.toNat))).1), (symLow s x (2 ^ (64 - k.toNat))).2)
+        else let d := symLow s x (2 ^ (64 - k.toNat)); pure (.lin (Lin.scale (2 ^ k.toNat) d.1), d.2)
       else refuse "a shift by 64 or more"
     | none => refuse "a shift by what is no number of the table: not here yet"
   else if f == "shr64" then
     -- a shift to the right by a known constant: the quotient by so many doublings
     match constOf s.facts y with
     | some k =>
-      if 0 ≤ k ∧ k < 64 then pure (.lin (symQuot s x (2 ^ k.toNat)).1, (symQuot s x (2 ^ k.toNat)).2)
+      if 0 ≤ k ∧ k < 64 then let d := symQuot s x (2 ^ k.toNat); pure (.lin d.1, d.2)
       else refuse "a shift by 64 or more"
     | none => refuse "a shift by what is no number of the table: not here yet"
   else if f == "and64" then
@@ -1460,8 +1454,8 @@ def symPrim (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
 
 /-- A primitive of one number: its low half, or its low byte (the remainder by 2^32, by 256). -/
 def symPrim1 (f : String) (s : Sym) (x : Row) : V (EV × Sym) :=
-  if f == "low32" then pure (.lin (symLow s x (2 ^ 32)).1, (symLow s x (2 ^ 32)).2)
-  else if f == "low8" then pure (.lin (symLow s x 256).1, (symLow s x 256).2)
+  if f == "low32" then let d := symLow s x (2 ^ 32); pure (.lin d.1, d.2)
+  else if f == "low8" then let d := symLow s x 256; pure (.lin d.1, d.2)
   else refuse s!"no rule for {f}"
 
 /-- `data(I)`, the address of a place in the read-only data of the function's own file: the unknown that is
@@ -1588,15 +1582,12 @@ division; else the row of the quotients by 2^32, the row of the remainders being
 def symHalves (s : Sym) (x : Row) : V (List Nat × Sym) :=
   if Lin.high x == Lin.const 0 && (Lin.isConst x).isNone then
     let d := symDivide s x W32i
-    let made := termsOf (wAtomK d.2.2.known) [d.2.1, d.1, Lin.const 0, Lin.const 0] d.2.2.tab
-    pure (made.1, { d.2.2 with tab := made.2 })
-  else
-    let made := termsOf (wAtomK s.known) [x, Lin.high x, Lin.const 0, Lin.const 0] s.tab
-    if !isWord32Row s (Lin.word x) then do
+    withTab d.2.2 (termsOf (wAtomK d.2.2.known) [d.2.1, d.1, Lin.const 0, Lin.const 0])
+  else do
+    if !isWord32Row s (Lin.word x) then
       entail s.facts (Lin.word x)
       entail s.facts (Lin.sub (Lin.const (W32i - 1)) (Lin.word x))
-      pure (made.1, { s with tab := made.2 })
-    else pure (made.1, { s with tab := made.2 })
+    withTab s (termsOf (wAtomK s.known) [x, Lin.high x, Lin.const 0, Lin.const 0])
 
 /-- `each32(op, X, Y)`, `each32(op, X, N)`: each word of a register with the same word of another, or with a number. -/
 def symEach32 (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) :=
@@ -1604,44 +1595,28 @@ def symEach32 (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) :
   | [e1, a, b] =>
     match e1 with
     | .name op =>
-        match symVec bind s a with
-        | some x =>
-          match symVec bind s b with
-          | some y =>
-            if op == "add32" then
-              let made := termsOf (fun (p : Nat × Nat) => wAdd p.1 p.2) (x.zip y) s.tab
-              pure (made.1, { s with tab := made.2 })
-            else if op == "xor32" then
-              let made := termsOf (fun (p : Nat × Nat) => wXor p.1 p.2) (x.zip y) s.tab
-              pure (made.1, { s with tab := made.2 })
-            else if op == "and32" then
-              let made := termsOf (fun (p : Nat × Nat) => wAnd p.1 p.2) (x.zip y) s.tab
-              pure (made.1, { s with tab := made.2 })
-            else if op == "or32" then
-              if x == y then pure (x, s)
-              else
-              -- the or of a word shifted left and the same word shifted right: the word turned
-              match orTurns s.terms (x.zip y) with
-              | some turns =>
-                let made := termsOf (fun (p : Nat × Nat) => wRotr p.1 p.2) turns s.tab
-                pure (made.1, { s with tab := made.2 })
+      match symVec bind s a with
+      | some x =>
+        match symVec bind s b with
+        | some y =>
+          if op == "add32" then withTab s (termsOf (fun p : Nat × Nat => wAdd p.1 p.2) (x.zip y))
+          else if op == "xor32" then withTab s (termsOf (fun p : Nat × Nat => wXor p.1 p.2) (x.zip y))
+          else if op == "and32" then withTab s (termsOf (fun p : Nat × Nat => wAnd p.1 p.2) (x.zip y))
+          else if op == "or32" then
+            if x == y then pure (x, s)
+            else match orTurns s.terms (x.zip y) with
+              | some turns => withTab s (termsOf (fun p : Nat × Nat => wRotr p.1 p.2) turns)
               | none => refuse "an or of two vector registers that is no turn of each word: not here yet"
-            else refuse s!"no rule for {op} of two vector registers: not here yet"
-          | none =>
-            match symNumber bind b with
-            | some n =>
-              if op == "ror32" then
-                let made := termsOf (fun p => wRotr p (n.toNat % 32)) x s.tab
-                pure (made.1, { s with tab := made.2 })
-              else if op == "shl32" then
-                let made := termsOf (fun p => wShl p n.toNat) x s.tab
-                pure (made.1, { s with tab := made.2 })
-              else if op == "shr32" then
-                let made := termsOf (fun p => wShr p n.toNat) x s.tab
-                pure (made.1, { s with tab := made.2 })
-              else refuse s!"no rule for {op} of a vector register and a number: not here yet"
-            | none => refuse "a vector register whose words are not known"
-        | none => refuse "a vector register whose words are not known"
+          else refuse s!"no rule for {op} of two vector registers: not here yet"
+        | none =>
+          match symNumber bind b with
+          | some n =>
+            if op == "ror32" then withTab s (termsOf (fun p => wRotr p (n.toNat % 32)) x)
+            else if op == "shl32" then withTab s (termsOf (fun p => wShl p n.toNat) x)
+            else if op == "shr32" then withTab s (termsOf (fun p => wShr p n.toNat) x)
+            else refuse s!"no rule for {op} of a vector register and a number: not here yet"
+          | none => refuse "a vector register whose words are not known"
+      | none => refuse "a vector register whose words are not known"
     | _ => refuse "a row over a vector register of a form that is not read"
   | _ => refuse "a row over a vector register of a form that is not read"
 
@@ -1653,9 +1628,7 @@ def symShuffle (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) 
     match symVec bind s a, symVec bind s b with
     | some x, some y =>
       match (constWords s.terms y).bind shuffleTurn with
-      | some n =>
-        let made := termsOf (fun p => wRotr p n) x s.tab
-        pure (made.1, { s with tab := made.2 })
+      | some n => withTab s (termsOf (fun p => wRotr p n) x)
       | none => refuse "a shuffle of bytes that is no turn of each word by 8 or 16 bits: not here yet"
     | _, _ => refuse "a vector register whose words are not known"
   | _ => refuse "a row over a vector register of a form that is not read"
@@ -1692,33 +1665,17 @@ def wSha256Maj (a b c : Nat) (t : Tab) : Nat × Tab :=
   let (axbc, t) := wAnd axb c t
   wXor ab axbc t
 
-def wSha256S0 (a : Nat) (t : Tab) : Nat × Tab :=
-  let (r2, t) := wRotr a 2 t
-  let (r13, t) := wRotr a 13 t
-  let (r22, t) := wRotr a 22 t
-  let (x1, t) := wXor r2 r13 t
-  wXor x1 r22 t
+abbrev wSha3 (op3 : Nat → Nat → Tab → Nat × Tab) (a b c x : Nat) (t : Tab) : Nat × Tab :=
+  let (r1, t) := wRotr x a t
+  let (r2, t) := wRotr x b t
+  let (r3, t) := op3 x c t
+  let (x1, t) := wXor r1 r2 t
+  wXor x1 r3 t
 
-def wSha256S1 (e : Nat) (t : Tab) : Nat × Tab :=
-  let (r6, t) := wRotr e 6 t
-  let (r11, t) := wRotr e 11 t
-  let (r25, t) := wRotr e 25 t
-  let (x1, t) := wXor r6 r11 t
-  wXor x1 r25 t
-
-def wSha256s0 (x : Nat) (t : Tab) : Nat × Tab :=
-  let (r7, t) := wRotr x 7 t
-  let (r18, t) := wRotr x 18 t
-  let (s3, t) := wShr x 3 t
-  let (x1, t) := wXor r7 r18 t
-  wXor x1 s3 t
-
-def wSha256s1 (x : Nat) (t : Tab) : Nat × Tab :=
-  let (r17, t) := wRotr x 17 t
-  let (r19, t) := wRotr x 19 t
-  let (s10, t) := wShr x 10 t
-  let (x1, t) := wXor r17 r19 t
-  wXor x1 s10 t
+def wSha256S0 (a : Nat) (t : Tab) : Nat × Tab := wSha3 wRotr 2 13 22 a t
+def wSha256S1 (e : Nat) (t : Tab) : Nat × Tab := wSha3 wRotr 6 11 25 e t
+def wSha256s0 (x : Nat) (t : Tab) : Nat × Tab := wSha3 wShr 7 18 3 x t
+def wSha256s1 (x : Nat) (t : Tab) : Nat × Tab := wSha3 wShr 17 19 10 x t
 
 def wSha256Round (a b c d e f g h wk : Nat) (t : Tab) :
     (Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat) × Tab :=
@@ -1771,22 +1728,21 @@ def wSha256Rnds2 (x z wk : List Nat) (t : Tab) : List Nat × Tab :=
     wSha256Round a1 b1 c1 d1 e1 f1 g1 h1 (wk.getD 1 0) t
   ([f2, e2, b2, a2], t)
 
-def wSha256H (x y wk : List Nat) (t : Tab) : List Nat × Tab :=
+abbrev wSha256Quad (x y wk : List Nat) (t : Tab) :
+    (Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat) × Tab :=
   let ((a1, b1, c1, d1, e1, f1, g1, h1), t) :=
     wSha256Round (x.getD 0 0) (x.getD 1 0) (x.getD 2 0) (x.getD 3 0)
                  (y.getD 0 0) (y.getD 1 0) (y.getD 2 0) (y.getD 3 0) (wk.getD 0 0) t
   let ((a2, b2, c2, d2, e2, f2, g2, h2), t) := wSha256Round a1 b1 c1 d1 e1 f1 g1 h1 (wk.getD 1 0) t
   let ((a3, b3, c3, d3, e3, f3, g3, h3), t) := wSha256Round a2 b2 c2 d2 e2 f2 g2 h2 (wk.getD 2 0) t
-  let ((a4, b4, c4, d4, _, _, _, _), t) := wSha256Round a3 b3 c3 d3 e3 f3 g3 h3 (wk.getD 3 0) t
+  wSha256Round a3 b3 c3 d3 e3 f3 g3 h3 (wk.getD 3 0) t
+
+def wSha256H (x y wk : List Nat) (t : Tab) : List Nat × Tab :=
+  let ((a4, b4, c4, d4, _, _, _, _), t) := wSha256Quad x y wk t
   ([a4, b4, c4, d4], t)
 
 def wSha256H2 (x y wk : List Nat) (t : Tab) : List Nat × Tab :=
-  let ((a1, b1, c1, d1, e1, f1, g1, h1), t) :=
-    wSha256Round (y.getD 0 0) (y.getD 1 0) (y.getD 2 0) (y.getD 3 0)
-                 (x.getD 0 0) (x.getD 1 0) (x.getD 2 0) (x.getD 3 0) (wk.getD 0 0) t
-  let ((a2, b2, c2, d2, e2, f2, g2, h2), t) := wSha256Round a1 b1 c1 d1 e1 f1 g1 h1 (wk.getD 1 0) t
-  let ((a3, b3, c3, d3, e3, f3, g3, h3), t) := wSha256Round a2 b2 c2 d2 e2 f2 g2 h2 (wk.getD 2 0) t
-  let ((_, _, _, _, e4, f4, g4, h4), t) := wSha256Round a3 b3 c3 d3 e3 f3 g3 h3 (wk.getD 3 0) t
+  let ((_, _, _, _, e4, f4, g4, h4), t) := wSha256Quad y x wk t
   ([e4, f4, g4, h4], t)
 
 def isSha256Op (f : String) : Bool :=
@@ -1799,29 +1755,17 @@ def symSha256 (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List 
   | [a, b] =>
     match symVec bind s a, symVec bind s b with
     | some x, some y =>
-      if f == "sha256msg1" then
-        let made := wSha256Msg1 x y s.tab
-        pure (made.1, { s with tab := made.2 })
-      else if f == "sha256msg2" then
-        let made := wSha256Msg2 x y s.tab
-        pure (made.1, { s with tab := made.2 })
+      if f == "sha256msg1" then withTab s (wSha256Msg1 x y)
+      else if f == "sha256msg2" then withTab s (wSha256Msg2 x y)
       else refuse s!"no rule for {f}: not here yet"
     | _, _ => refuse "a vector register whose words are not known"
   | [a, b, c] =>
     match symVec bind s a, symVec bind s b, symVec bind s c with
     | some x, some y, some z =>
-      if f == "sha256su1" then
-        let made := wSha256Su1 x y z s.tab
-        pure (made.1, { s with tab := made.2 })
-      else if f == "sha256rnds2" then
-        let made := wSha256Rnds2 x y z s.tab
-        pure (made.1, { s with tab := made.2 })
-      else if f == "sha256h" then
-        let made := wSha256H x y z s.tab
-        pure (made.1, { s with tab := made.2 })
-      else if f == "sha256h2" then
-        let made := wSha256H2 x y z s.tab
-        pure (made.1, { s with tab := made.2 })
+      if f == "sha256su1" then withTab s (wSha256Su1 x y z)
+      else if f == "sha256rnds2" then withTab s (wSha256Rnds2 x y z)
+      else if f == "sha256h" then withTab s (wSha256H x y z)
+      else if f == "sha256h2" then withTab s (wSha256H2 x y z)
       else refuse s!"no rule for {f}: not here yet"
     | _, _, _ => refuse "a vector register whose words are not known"
   | _ => refuse s!"no rule for {f}: not here yet"
@@ -1839,9 +1783,7 @@ def symLanes (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sym)
       match args with
       | [a, b, c, d] =>
         match symNumber bind a, symNumber bind b, symNumber bind c, symNumber bind d with
-        | some ka, some kb, some kc, some kd =>
-          let made := termsOf wAtom [Lin.const ka, Lin.const kb, Lin.const kc, Lin.const kd] s.tab
-          pure (made.1, { s with tab := made.2 })
+        | some ka, some kb, some kc, some kd => withTab s (termsOf wAtom [Lin.const ka, Lin.const kb, Lin.const kc, Lin.const kd])
         | _, _, _, _ => refuse "a word that is no number of the table"
       | _ => refuse "four words are not four"
     else if f == "lanes_of64" then
@@ -1873,9 +1815,7 @@ def symVec512 (bind : Bind) (s : Sym) : Expr → Option (List Nat)
 def symSpreadScalar16 (ctx : Ctx) (bind : Bind) (s : Sym) (a : Expr) : V (List Nat × Sym) := do
   let (v, s) ← symValue ctx bind s a
   match v with
-  | .lin x =>
-    let made := wAtomK s.known x s.tab
-    pure (List.replicate 16 made.1, { s with tab := made.2 })
+  | .lin x => withTab s fun t => let m := wAtomK s.known x t; (List.replicate 16 m.1, m.2)
   | _ => refuse "a flag where a word is expected"
 
 def symSpread16 (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sym)
@@ -1898,11 +1838,8 @@ def symPair512 (bind : Bind) (s : Sym) (a b : Expr) (f : List Nat → List Nat �
 
 /-- (The table is taken out of the state while terms are added to it, so that it is added to where it
 lies: a table that the state still holds would be copied at the first new term.) -/
-def symLaneTerms {α : Type} (s : Sym) (mk : α → Tab → Nat × Tab) (xs : List α) : V (List Nat × Sym) :=
-  let tab := s.tab
-  let s := { s with tab := {} }
-  let made := termsOf mk xs tab
-  pure (made.1, { s with tab := made.2 })
+abbrev symLaneTerms {α : Type} (s : Sym) (mk : α → Tab → Nat × Tab) (xs : List α) : V (List Nat × Sym) :=
+  withTab s (termsOf mk xs)
 
 def symShuffle512 (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
   match args with
@@ -2049,8 +1986,7 @@ def symLanes512 (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sy
     | none => refuse "a 512-bit register whose lanes are not all known"
   | .call f args =>
     if f == "zeros16" && args.isEmpty then
-      let made := wAtom (Lin.const 0) s.tab
-      pure (List.replicate 16 made.1, { s with tab := made.2 })
+      withTab s fun t => let m := wAtom (Lin.const 0) t; (List.replicate 16 m.1, m.2)
     else if f == "spread16" then
       match args with
       | [.call g [a]] => if g == "lane32" then symSpread16 ctx bind s a else refuse "expected a 32-bit broadcast source"
@@ -4070,20 +4006,15 @@ def assumeNeq (s : Sym) (a b : Row) (want : Bool) (target next : Nat) : V (List 
   match Lin.isConst (Lin.sub a b) with
   | some k => if k == 0 then pure [] else pure [(s, Next.at (if want == false then target else next))]
   | none => fun items =>
+    let splitWays := [(false, [Lin.sub (Lin.sub a b) (Lin.const 1)]), (false, [Lin.sub (Lin.sub b a) (Lin.const 1)])]
     match items.line items.next with
     | none => need "branch_neq" s.facts [Lin.sub a b] items
     | some (.tag nm _) =>
       if nm == "neq" then
         .ok ([({ s with spec := .neq (Lin.sub a b) :: s.spec }, Next.at (if want == false then target else next))],
           { items with next := items.next + 1 })
-      else
-        ways s want target next
-          [(false, [Lin.sub (Lin.sub a b) (Lin.const 1)]), (false, [Lin.sub (Lin.sub b a) (Lin.const 1)])]
-          items
-    | some _ =>
-      ways s want target next
-        [(false, [Lin.sub (Lin.sub a b) (Lin.const 1)]), (false, [Lin.sub (Lin.sub b a) (Lin.const 1)])]
-        items
+      else ways s want target next splitWays items
+    | some _ => ways s want target next splitWays items
 
 def assumeEq (s : Sym) (a b : Row) (want : Bool) (target next : Nat) : V (List (Sym × Next)) :=
   if hasNeq s.spec a b then pure []
@@ -4113,11 +4044,6 @@ def jumpWays (s : Sym) (want : Bool) (target next : Nat) : Flag → V (List (Sym
     let yes ← assumeEq s a b want target next
     let no ← assumeNeq s a b want target next
     pure (yes ++ no)
-
-def flagWays : Flag → Option (List (Bool × List Row))
-  | .unknown => none
-  | .equal a b => some [(true, [Lin.sub a b, Lin.sub b a]), (false, [Lin.sub (Lin.sub a b) (Lin.const 1)]), (false, [Lin.sub (Lin.sub b a) (Lin.const 1)])]
-  | .below a b => some [(true, [Lin.sub (Lin.sub b a) (Lin.const 1)]), (false, [Lin.sub a b])]
 
 /-- Parse the condition predicate name used in `select(cond, a, b)`. -/
 def selectCond (cond : String) : Option (String × Bool) :=
@@ -4349,8 +4275,7 @@ def stackFitsAt (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) : 
               plain s.facts (Lin.sub (Lin.add (Lin.var rpar) (Lin.const cb.sub)) (Lin.scale 2 acal)) &&
               plain s.facts (Lin.sub (Lin.var rpar) (Lin.const (cb.sub + cb.div : Nat)))))
 
-def stackFits (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Bool :=
-  stackFitsAt ctx s sp c.slot c
+abbrev noStack : V Unit := refuse "a call needs more stack than this function's contract allows"
 
 /-- Monadic stack-budget check for a callee with a linear stack term `stack C + D * arg`. -/
 def stackFitsMLin (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) (cb : StackBits) (acal : Row) : V Unit :=
@@ -4359,23 +4284,20 @@ def stackFitsMLin (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) 
     let rem := (ctx.contract.stack : Int) + sp - extra - c.stack
     if 0 ≤ rem then
       if cb.step == 0 then pure ()
-      else
-        let d := rem.toNat / cb.step
-        entail s.facts (Lin.sub (Lin.const (((cb.sub + cb.div * (d + 1) : Nat) : Int) - 1)) acal)
-    else refuse "a call needs more stack than this function's contract allows"
+      else entail s.facts (Lin.sub (Lin.const (((cb.sub + cb.div * (rem.toNat / cb.step + 1) : Nat) : Int) - 1)) acal)
+    else noStack
   | some pb =>
-    if !pb.linear then refuse "a call needs more stack than this function's contract allows"
+    if !pb.linear then noStack
     else match ctx.contract.regOf pb.arg with
-    | none => refuse "a call needs more stack than this function's contract allows"
+    | none => noStack
     | some rpar =>
-      if !(cb.step ≤ pb.step && cb.div == pb.div) then
-        refuse "a call needs more stack than this function's contract allows"
+      if !(cb.step ≤ pb.step && cb.div == pb.div) then noStack
       else if pb.sub ≤ cb.sub && -(ctx.contract.stack : Int) ≤ sp - extra - c.stack then
         entail s.facts (Lin.sub (Lin.var rpar) acal)
       else if pb.sub == cb.sub && -(ctx.contract.stack : Int) - (pb.step : Int) ≤ sp - extra - c.stack then do
         entail s.facts (Lin.sub (Lin.sub (Lin.var rpar) (Lin.const cb.div)) acal)
         entail s.facts (Lin.sub (Lin.var rpar) (Lin.const (cb.sub + cb.div : Nat)))
-      else refuse "a call needs more stack than this function's contract allows"
+      else noStack
 
 /-- Monadic stack-budget check for a callee with a logarithmic stack term `stack C + D * bits(...)`. -/
 def stackFitsMBits (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) (cb : StackBits) (acal : Row) : V Unit :=
@@ -4385,14 +4307,13 @@ def stackFitsMBits (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract)
     if 0 ≤ rem then
       let d := if cb.step == 0 then 63 else min 63 (rem.toNat / cb.step)
       entail s.facts (Lin.sub (Lin.const (((cb.sub + cb.div * 2 ^ d : Nat) : Int) - 1)) acal)
-    else refuse "a call needs more stack than this function's contract allows"
+    else noStack
   | some pb =>
-    if pb.linear then refuse "a call needs more stack than this function's contract allows"
+    if pb.linear then noStack
     else match ctx.contract.regOf pb.arg with
-    | none => refuse "a call needs more stack than this function's contract allows"
+    | none => noStack
     | some rpar =>
-      if !(cb.step ≤ pb.step && 0 < pb.div) then
-        refuse "a call needs more stack than this function's contract allows"
+      if !(cb.step ≤ pb.step && 0 < pb.div) then noStack
       else if cb.div == pb.div && pb.sub ≤ cb.sub && -(ctx.contract.stack : Int) ≤ sp - extra - c.stack then
         entail s.facts (Lin.sub (Lin.var rpar) acal)
       else if -(ctx.contract.stack : Int) - (pb.step : Int) ≤ sp - extra - c.stack then
@@ -4400,10 +4321,9 @@ def stackFitsMBits (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract)
         | some k =>
           if 0 ≤ k then
             let d := bitsNat ((k.toNat - cb.sub) / cb.div)
-            if d < 64 then
-              entail s.facts (Lin.sub (Lin.var rpar) (Lin.const ((pb.sub + pb.div * 2 ^ d : Nat) : Int)))
-            else refuse "a call needs more stack than this function's contract allows"
-          else refuse "a call needs more stack than this function's contract allows"
+            if d < 64 then entail s.facts (Lin.sub (Lin.var rpar) (Lin.const ((pb.sub + pb.div * 2 ^ d : Nat) : Int)))
+            else noStack
+          else noStack
         | none =>
           match Lin.isConst (Lin.sub (Lin.var rpar) acal) with
           | some diff =>
@@ -4412,32 +4332,39 @@ def stackFitsMBits (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract)
               if d < 64 then do
                 entail s.facts (Lin.sub (Lin.const (((cb.sub + cb.div * 2 ^ d : Nat) : Int) - 1)) acal)
                 entail s.facts (Lin.sub (Lin.var rpar) (Lin.const ((pb.sub + pb.div * 2 ^ d : Nat) : Int)))
-              else refuse "a call needs more stack than this function's contract allows"
-            else refuse "a call needs more stack than this function's contract allows"
+              else noStack
+            else noStack
           | none =>
             if cb.div == pb.div && cb.sub == pb.sub then do
               entail s.facts (Lin.sub (Lin.add (Lin.var rpar) (Lin.const cb.sub)) (Lin.scale 2 acal))
               entail s.facts (Lin.sub (Lin.var rpar) (Lin.const (cb.sub + cb.div : Nat)))
-            else refuse "a call needs more stack than this function's contract allows"
-      else refuse "a call needs more stack than this function's contract allows"
+            else noStack
+      else noStack
 
 /-- Monadic stack-budget check at a call or tail call: first tries the zero-item `stackFitsAt` fast path,
 then uses `entail` for symbolic arithmetic (fixed-caller cap, monotone, step-down, power-of-two split, or halving). -/
 def stackFitsMAt (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) : V Unit :=
   if stackFitsAt ctx s sp extra c then pure ()
-  else if !(sp ≤ 0) then refuse "a call needs more stack than this function's contract allows"
+  else if !(sp ≤ 0) then noStack
   else match c.stackBits with
-  | none => refuse "a call needs more stack than this function's contract allows"
+  | none => noStack
   | some cb =>
     match c.regOf cb.arg with
-    | none => refuse "a call needs more stack than this function's contract allows"
+    | none => noStack
     | some rcal =>
-      if !(0 < cb.div) then refuse "a call needs more stack than this function's contract allows"
+      if !(0 < cb.div) then noStack
       else if cb.linear then stackFitsMLin ctx s sp extra c cb (s.reg rcal)
       else stackFitsMBits ctx s sp extra c cb (s.reg rcal)
 
 def stackFitsM (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : V Unit :=
   stackFitsMAt ctx s sp c.slot c
+
+/-- Check every scalar upper bound (`requires x < bd`) that a called function's contract asks of its arguments. -/
+abbrev callBoundsOk (s : Sym) (c : Contract) : V Unit :=
+  each (fun (xb : String × Nat) =>
+    match c.regOf xb.1 with
+    | some rb => entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
+    | none => pure ()) c.bounds
 
 def retBoundFacts (c : Contract) (v : Nat) : List Row :=
   match c.retBelow with
@@ -4454,10 +4381,7 @@ def symCallPlain (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
       match calleeEnv ctx c s c.args c.argRegs with
       | none => refuse "a called function is given a run of bytes that is not one this function was given, whole"
       | some env => do
-        each (fun (xb : String × Nat) =>
-          match c.regOf xb.1 with
-          | some rb => entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
-          | none => pure ()) c.bounds
+        callBoundsOk s c
         let rv := s.nvars + c.retReg
         let s1 := { s.afterCall c sp with facts := retBoundFacts c rv ++ (s.afterCall c sp).facts }
         match c.returns with
@@ -4557,14 +4481,6 @@ def callFrameTouch (s : Sym) (c : Contract) : Sym :=
     match frameAt s x.2.1 with
     | some k => { s with tab := touchFrameRange s k (x.2.2 / 4) 0 }
     | none => s) s
-
-/-- The terms of words that are the atoms of these rows, each of them in the table. -/
-def frameIds (s : Sym) : List Row → Option (List Nat)
-  | [] => some []
-  | x :: rest =>
-    match s.tab.find (.atom (Lin.word x)), frameIds s rest with
-    | some i, some ids => some (i :: ids)
-    | _, _ => none
 
 /-- The part of the frame a called function is given: the register `r` holds an address at or above the
 stack pointer, `n` bytes from there (whole cells) lie below the address to return to, and every word of
@@ -4834,6 +4750,15 @@ structure CallW where
 /-- The terms of the table a call is taken by, in order. -/
 abbrev CallW.terms (p : CallW) : List Node := p.tab.list
 
+abbrev callWFinish (s : Sym) (T : Tab) (w o nw : Nat) (g : String) (d : Def) (vs : List WVal)
+    (fields : List RecField) (env : List (String × WVal)) : Except String CallW :=
+  match flatKeys T.find vs with
+  | some keys =>
+    if !(keys.all (Key.ok s.nvars T.size)) then .error "what a called function's contract says of its arguments is not followed"
+    else if d.params.length == keys.length then .ok ⟨w, o, nw, g, keys, T, fields, env⟩
+    else .error "a called function's contract uses a definition with another number of things"
+  | none => .error "what a called function's contract says of its arguments is not followed"
+
 /-- That, where the call can be taken so; else why not. (No proof is read here.) -/
 def callWby (find : Bool → Nat → Nat → Option (Nat × Nat × List Nat)) (inFrame : Bool) (ctx : Ctx) (s : Sym) (c : Contract) : Except String CallW :=
   match c.outs, c.ensuresW with
@@ -4855,13 +4780,7 @@ def callWby (find : Bool → Nat → Nat → Option (Nat × Nat × List Nat)) (i
           | .call f (.cons (.call g args) .nil) =>
             if f == "bytes_of" && !own.contains g && g != "len" then
               match wevalList (weval ctx T.find { s with tab := T } WFUEL env) args, findDef ctx.defs g with
-              | some vs, some d =>
-                match flatKeys T.find vs with
-                | some keys =>
-                  if !(keys.all (Key.ok s.nvars T.size)) then .error "what a called function's contract says of its arguments is not followed"
-                  else if d.params.length == keys.length then .ok ⟨w, o, n / 4, g, keys, T, [], env⟩
-                  else .error "a called function's contract uses a definition with another number of things"
-                | none => .error "what a called function's contract says of its arguments is not followed"
+              | some vs, some d => callWFinish s T w o (n / 4) g d vs [] env
               | _, _ => .error "what a called function's contract says of its arguments is not followed"
             else .error "a called function's `ensures` that is not the bytes of the words a definition gives: not here yet"
           | .call f (.cons (.letx x (.call g args) body) .nil) =>
@@ -4871,12 +4790,7 @@ def callWby (find : Bool → Nat → Nat → Option (Nat × Nat × List Nat)) (i
                 let fnames := fields.map RecField.name
                 if (fields.map RecField.nwords).sum == n / 4 && allDistinct fnames &&
                    returnsRecord fnames d.body && !fields.isEmpty then
-                  match flatKeys T.find vs with
-                  | some keys =>
-                    if !(keys.all (Key.ok s.nvars T.size)) then .error "what a called function's contract says of its arguments is not followed"
-                    else if d.params.length == keys.length then .ok ⟨w, o, n / 4, g, keys, T, fields, env⟩
-                    else .error "a called function's contract uses a definition with another number of things"
-                  | none => .error "what a called function's contract says of its arguments is not followed"
+                  callWFinish s T w o (n / 4) g d vs fields env
                 else .error "a called function's serialized record layout does not match the definition"
               | _, _, _ => .error "what a called function's contract says of its arguments is not followed"
             else .error "a called function's `ensures` that is not the bytes of the words a definition gives: not here yet"
@@ -5003,10 +4917,7 @@ def symCallW' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
       | .error what => refuse what
       | .ok plan => do
         -- what its contract asks of the numbers it is given
-        each (fun (xb : String × Nat) =>
-          match c.regOf xb.1 with
-          | some rb => entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
-          | none => pure ()) c.bounds
+        callBoundsOk s c
         callValArraysOk ctx { s with tab := plan.tab } sp none plan.env c
         pure (Sym.afterCallW c { s with tab := plan.tab } sp plan.w plan.first plan.words plan.g plan.keys false plan.recFields)
 
@@ -5042,10 +4953,7 @@ def symCallF' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
             match callWby (fun _ r' n' => if r' == r && n' == n then some (0, 0, outIds) else none) true ctx s0 c with
             | .error what => refuse what
             | .ok plan => do
-              each (fun (xb : String × Nat) =>
-                match c.regOf xb.1 with
-                | some rb => entail s0.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s0.reg rb))
-                | none => pure ()) c.bounds
+              callBoundsOk s0 c
               callValArraysOk ctx { s0 with tab := plan.tab } sp (some (cw, n)) plan.env c
               pure (Sym.afterCallF c { s0 with tab := plan.tab } sp cw plan.words plan.g plan.keys plan.recFields)
       | _ => refuse "a called function that writes for its caller, but not one run of words it also reads: not here yet"
@@ -5123,10 +5031,7 @@ def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
       | .error what => refuse what
       | .ok plan => do
         -- what its contract asks of the numbers it is given
-        each (fun (xb : String × Nat) =>
-          match c.regOf xb.1 with
-          | some rb => entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
-          | none => pure ()) c.bounds
+        callBoundsOk s c
         pure (Sym.afterCallW c s sp plan.w plan.first plan.words plan.g plan.keys true)
 
 /-- A call of a function that writes a run of bytes: the run of this function that it is given a part of is
@@ -5449,10 +5354,7 @@ def symCallL' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
                   if rows.length * 4 != n then
                     refuse "a called function's contract does not say of each lane, one after another, what whole words of the run it leaves"
                   else do
-                    each (fun (xb : String × Nat) =>
-                      match c.regOf xb.1 with
-                      | some rb => entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
-                      | none => pure ()) c.bounds
+                    callBoundsOk s c
                     pure (Sym.afterCallL c s1 sp cw n rows)
         | _, _, _ => refuse "a called function's count of blocks is no number of the table, or its table or the run it writes is not in this function's frame"
       | _, _ => refuse "a called function that is given a table of addresses, but not one table and one run to write: not here yet"

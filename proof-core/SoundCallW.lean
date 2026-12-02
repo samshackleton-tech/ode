@@ -1937,6 +1937,7 @@ theorem callWby_spec {find : Bool → Nat → Nat → Option (Nat × Nat × List
                       obtain ⟨⟨rfl, hown⟩, hlen⟩ := hfg'
                       split at h
                       next vs d hwl hfd =>
+                        unfold callWFinish at h
                         split at h
                         next keys hfk =>
                           split at h
@@ -1967,6 +1968,7 @@ theorem callWby_spec {find : Bool → Nat → Nat → Option (Nat × Nat × List
                           next hrec =>
                             simp only [Bool.and_eq_true, beq_iff_eq] at hrec
                             obtain ⟨⟨⟨hsum, hdist⟩, hrr⟩, hne⟩ := hrec
+                            unfold callWFinish at h
                             split at h
                             next keys hfk =>
                               split at h
