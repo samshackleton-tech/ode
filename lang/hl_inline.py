@@ -162,17 +162,22 @@ def parse_hl_inline(raw_text, first_line, src="<ode>"):
 
 def _subst_inline_expr(e, vmap, emap, call_line):
     if isinstance(e, Var):
+        if e.name in vmap:
+            return Var(vmap[e.name], call_line)
         if e.name in emap:
             return emap[e.name]
-        return Var(vmap.get(e.name, e.name), call_line)
+        return Var(e.name, call_line)
     if isinstance(e, Num):
         return Num(e.val, call_line)
     if isinstance(e, RawReg):
         return RawReg(e.reg, call_line)
     if isinstance(e, IndexLoad):
-        buf = vmap.get(e.buf, e.buf)
-        if e.buf in emap and isinstance(emap[e.buf], Var):
+        if e.buf in vmap:
+            buf = vmap[e.buf]
+        elif e.buf in emap and isinstance(emap[e.buf], Var):
             buf = emap[e.buf].name
+        else:
+            buf = e.buf
         return IndexLoad(buf, _subst_inline_expr(e.idx, vmap, emap, call_line), e.width, call_line)
     if isinstance(e, BinOp):
         l = _subst_inline_expr(e.left, vmap, emap, call_line)
@@ -424,7 +429,11 @@ def _rewrite_inline_returns(stmts, dst_var, inl_name, call_line, src):
             if _stmts_always_return(st.body):
                 out.extend(_rewrite_inline_returns(st.body, dst_var, inl_name, call_line, src))
                 break
-            out.append(BlockStmt(_rewrite_inline_returns(st.body, dst_var, inl_name, call_line, src), st.line))
+            if _stmts_has_return(st.body):
+                rest = stmts[i + 1:]
+                out.extend(_rewrite_inline_returns(st.body + rest, dst_var, inl_name, call_line, src))
+                break
+            out.append(BlockStmt(st.body, st.line))
             i += 1
             continue
         if isinstance(st, IfStmt):
@@ -624,6 +633,7 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                 mutated_targets.add(a.name)
 
         vmap, emap, spec_emap = {}, {}, {}
+        body_mut = _mutated_vars(inl.stmts)
         for (pname, pty, mode), a in zip(inl.params, lifted_args):
             if mode == "const":
                 kv = _const_eval_expr(a, cenv)
@@ -650,17 +660,19 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             else:
                 uses_mut = bool(_used_vars_expr(a) & mutated_targets)
                 uses_stack = bool(_used_vars_expr(a) & stk_vars)
-                if isinstance(a, Num) or (
-                    isinstance(a, Var)
-                    and not uses_mut
-                    and (not uses_stack or (not inl.requires and not inl.returns and _count_var_uses_stmts(inl.stmts, pname) <= 1))
+                if pname not in body_mut and (
+                    isinstance(a, Num) or (
+                        isinstance(a, Var)
+                        and not uses_mut
+                        and (not uses_stack or (not inl.requires and not inl.returns and _count_var_uses_stmts(inl.stmts, pname) <= 1))
+                    )
                 ):
                     emap[pname] = a
                     spec_emap[pname] = a
                 else:
                     tmp_nm = f"{pfx}arg_{pname}"
                     loc_ty = "u64" if pty in ("u32", "number", "word", "counter") else pty
-                    pre_stmts.append(LetStmt(tmp_nm, loc_ty, a, False, call_line))
+                    pre_stmts.append(LetStmt(tmp_nm, loc_ty, a, pname in body_mut, call_line))
                     vmap[pname] = tmp_nm
                     # For postcondition `join` (after body), prefer the caller's pure spec expr (e.g. `src[4*g]`)
                     # when none of its variables are mutated or on stack, so `tmp_nm`'s register can be freely recycled!

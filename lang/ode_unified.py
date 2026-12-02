@@ -335,7 +335,7 @@ def _infer_expr_ub(e, var_ub, callee_below, param_ub, path_ub=None, path_lb=None
         return e.val if 0 <= e.val <= U64_MAX else None
     if isinstance(e, Var):
         u = var_ub.get(e.name)
-        if u is None:
+        if u is None and e.name not in mutated:
             u = param_ub.get(e.name)
         if path_ub and e.name in path_ub:
             pu = path_ub[e.name]

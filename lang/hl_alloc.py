@@ -606,7 +606,11 @@ def allocate_vars(self):
                     return True
         return False
 
-    x86_can_use_r11 = (self.arch == "x86_64" and not _x86_stmts_need3(self.stmts))
+    x86_can_use_r11 = (
+        self.arch == "x86_64"
+        and getattr(self, "allow_x86_r11", True)
+        and not _x86_stmts_need3(self.stmts)
+    )
     base_caller_pool = list(ARM_CALLER_POOL if self.arch == "arm64" else (X86_CALLER_POOL + (["r11"] if x86_can_use_r11 else [])))
     caller_pool_all = base_caller_pool + [r for r in self.fn_arg_regs if r not in base_caller_pool]
     # On AArch64, v8..v15 are callee-saved (`vecIntact` in Core.lean) and remain untouched;
@@ -1051,7 +1055,16 @@ def allocate_vars(self):
 
     stack_slots = []  # [(slot_off, slot_sz, [var_names])]
 
-    for nm, ty, mutable, line in self.locals_order:
+    # Color call-crossing scalar register locals BEFORE non-crossing locals so non-crossing locals
+    # never consume the limited callee-saved registers needed by variables live across a call.
+    alloc_order = sorted(
+        self.locals_order,
+        key=lambda it: 0 if (
+            it[0] not in self.stack_vars and it[1] in ("u64", "u8") and self.var_crossed_calls.get(it[0])
+        ) else 1,
+    )
+
+    for nm, ty, mutable, line in alloc_order:
         self.var_ty[nm] = ty
         role = "var" if mutable else "let"
         if nm in self.stack_vars:
@@ -1125,6 +1138,13 @@ def allocate_vars(self):
                 ]
                 _refuse_spill(nm, ty, role, line, order, live_pairs, across_call=across_call)
         elif ty == "u32x4":
+            if self.var_crossed_calls.get(nm):
+                crossed_names = ", ".join(sorted({c.name for c in self.var_crossed_calls[nm]}))
+                raise HLErr(
+                    f"{self.src}: line {line}: vector variable `{role} {nm}: u32x4` is live across call(s) "
+                    f"({crossed_names}) on {self.arch}, where vector registers are caller-saved; "
+                    f"declare `stack({self.arch}) {role} {nm}: u32x4` so it is preserved across the call"
+                )
             vreg = next((r for r in vec4_pool_all if r not in forbidden), None)
             if vreg is not None:
                 self.var_loc[nm] = ("reg", vreg)
@@ -1139,6 +1159,13 @@ def allocate_vars(self):
         elif ty == "u32x16":
             if self.arch != "x86_64":
                 raise HLErr(f"{self.src}: `u32x16` is only available on `x86_64` (AVX-512)")
+            if self.var_crossed_calls.get(nm):
+                crossed_names = ", ".join(sorted({c.name for c in self.var_crossed_calls[nm]}))
+                raise HLErr(
+                    f"{self.src}: line {line}: vector variable `{role} {nm}: u32x16` is live across call(s) "
+                    f"({crossed_names}) on {self.arch}, where vector registers are caller-saved; "
+                    f"declare `stack({self.arch}) {role} {nm}: u32x16` so it is preserved across the call"
+                )
             self.uses_zmm = True
             vreg = next((r for r in vec16_pool_all if r not in forbidden), None)
             if vreg is not None:

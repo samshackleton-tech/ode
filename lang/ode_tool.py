@@ -602,7 +602,7 @@ def after_the_declarations(args, report):
             return head + "the source compiles, and the proof then stops here:\n" + said
         except (Exception, SystemExit) as exc:
             said = str(exc).replace(src, args.source)
-            if type(exc).__name__ not in ("UnifiedErr", "Err", "ValueError"):
+            if not isinstance(exc, ValueError) and type(exc).__name__ not in ("UnifiedErr", "Err"):
                 return f"  (what comes after these declarations was not worked out: {type(exc).__name__}: {said.split(chr(10))[0]})"
             # what the compiler stops at now: said where the report does not have it
             new = [one for one in _ALSO.split(said) if one not in report]
@@ -1651,7 +1651,9 @@ def run_check(src_path, spec_path=None, fn_names=None, out_dir=None, arch=None,
         t_verify = time.time() - t2
         if vr.returncode != 0 or not vr.stdout.startswith("shown"):
             pc, fn_sym, loc_msg = prove.locate(st_path, pf_path)
-            diag, arith = format_source_diagnostic(by_sym, pc, fn_sym, loc_msg or vr.stdout, target=target, contract=contracts.get(fn_sym))
+            diag, arith = format_source_diagnostic(
+                by_sym, pc, fn_sym, loc_msg or vr.stdout, target=target, contract=contracts.get(fn_sym), spec_text=spec_text,
+            )
             probe_sym = fn_sym if fn_sym in progs else compiled[-1]["symbol"]
             ref = refute_conc.refute_function(progs, probe_sym, spec_text, target) if probe_sym in progs else None
             if ref is not None:
@@ -2200,7 +2202,7 @@ def _cli():
             return 2
         raise
     except Exception as exc:
-        if type(exc).__name__ in ("UnifiedErr", "Err", "ValueError"):
+        if isinstance(exc, ValueError) or type(exc).__name__ in ("UnifiedErr", "Err"):
             print(f"ode: {exc}", file=sys.stderr)
             hint = _compile_error_hint(str(exc))
             if hint:

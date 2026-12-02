@@ -572,8 +572,8 @@ class Sha256HlTests(unittest.TestCase):
                   + SU0_HEAD.replace("su0(words(a), words(b))", "xor4(words(a), words(b))") + SU0_HL.split(SU0_HEAD)[1].replace("TARGET", "arm64"))
         got, _, err = lowered(mine + inline)
         self.assertIsNone(err)
-        # (the function takes `p` by value and `x` is assigned: its copy, then the function's own `^`)
-        self.assertEqual(got, ("ldr q0, [x1, 0]", "ldr q1, [x2, 0]", "orr v2.16b, v0.16b, v0.16b", "eor v0.16b, v2.16b, v1.16b", "str q0, [x0, 0]", "ret"))
+        # (the function takes `p` by value and `x` is assigned: dead-copy reuse lowers straight to `eor`)
+        self.assertEqual(got, ("ldr q0, [x1, 0]", "ldr q1, [x2, 0]", "eor v0.16b, v0.16b, v1.16b", "str q0, [x0, 0]", "ret"))
         self.assert_shown(mine + inline, "own_inline_sha256su0")
         regular = ("fn sha256su0(p: u64, q: u64) -> u64\n    requires p <= 9, q <= 9\n    returns p + q\n    trace depends on p, q\n{\n    return p + q\n}\n"
                    + SU0_HEAD + SU0_HL.split(SU0_HEAD)[1].replace("TARGET", "arm64"))

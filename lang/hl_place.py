@@ -2,7 +2,7 @@
 """High-Level Ode Phase 3: Spec-Fact Extraction, Loop `place` Helpers & Post-Lowering Invariants."""
 from hl_ast import (
     Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp,
-    X86_CALLER_POOL, X86_CALLEE_SAVED, ARM_ARGS, ARM_CALLER_POOL, ARM_CALLEE_SAVED,
+    X86_CALLER_POOL, X86_CALLEE_SAVED, X86_SCRATCH, ARM_ARGS, ARM_CALLER_POOL, ARM_CALLEE_SAVED, ARM_SCRATCH,
 )
 
 def _negate_cond(c):
@@ -175,7 +175,11 @@ def verify_lowered_invariants(lowerer, asm_lines, line_nos=()):
 
     # 2. Valid architectural named registers (never active scratch/sp/x30/callee-saved NEON/wrong ISA)
     valid_pool = _ARM_VALID_NAMED_REGS if lowerer.arch == "arm64" else _X86_VALID_NAMED_REGS
-    active_scratch = set(lowerer._scratch_pool())
+    if hasattr(lowerer, "_scratch_pool"):
+        active_scratch = set(lowerer._scratch_pool())
+    else:
+        alloc_sc = set(getattr(lowerer, "_alloc_scratch_regs", ()))
+        active_scratch = (set(ARM_SCRATCH) if lowerer.arch == "arm64" else set(X86_SCRATCH)) - alloc_sc
     for vnm, (kind, loc) in lowerer.var_loc.items():
         if kind == "reg" and (loc not in valid_pool or loc in active_scratch):
             raise HLInvariantError(

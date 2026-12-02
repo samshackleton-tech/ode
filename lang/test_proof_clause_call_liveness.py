@@ -35,14 +35,14 @@ def _var_reg(src, fn_name, var_name, target="x86_64", c_abi_fn=None):
     raise AssertionError(f"variable `{var_name}` not found in var_map of `{fn_name}`")
 
 
-# Helper that writes every caller-saved scalar register on x86_64 (rdi, rsi, rdx, rcx, r8, r9)
+# Helper that writes every caller-saved scalar register on x86_64 (rdi, rsi, rdx, rcx, r8, r9, r11)
 # and on arm64 (x0..x11) so any caller local live across it MUST be placed in a callee-saved reg.
 CLOBBER_HELPER_SRC = """\
 fn clobber_all(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64
     requires a <= 10, b <= 10, c <= 10, d <= 10, e <= 10, f <= 10
     returns 0 below 1
     trace depends on a, b, c, d, e, f
-    stack 0
+    stack 8
 {
     let t0 := a + 1
     let t1 := b + 1
@@ -50,11 +50,9 @@ fn clobber_all(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64
     let t3 := d + 1
     let t4 := e + 1
     let t5 := f + 1
-    let t6 := t0 + t1
-    let t7 := t2 + t3
-    let t8 := t4 + t5
-    let t9 := t6 + t7 + t8
-    if t9 > 999 { return 1 }
+    let t6 := t0 + 2
+    let t7 := t0 + t1 + t2 + t3 + t4 + t5 + t6
+    if t7 > 999 { return 1 }
     return 0
 }
 """

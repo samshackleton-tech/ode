@@ -229,12 +229,31 @@ class RawReg:
 def _replace_reg_var_expr(e, var_loc, old_reg, new_reg):
     if isinstance(e, Var) and var_loc.get(e.name) == ("reg", old_reg):
         return RawReg(new_reg, e.line)
+    if isinstance(e, RawReg) and e.reg == old_reg:
+        return RawReg(new_reg, e.line)
     if isinstance(e, IndexLoad):
-        return IndexLoad(e.buf, _replace_reg_var_expr(e.idx, var_loc, old_reg, new_reg), e.width, e.line)
+        nbuf = (RawReg(new_reg, e.line)
+                if (isinstance(e.buf, RawReg) and e.buf.reg == old_reg)
+                or (isinstance(e.buf, str) and var_loc.get(e.buf) == ("reg", old_reg))
+                else e.buf)
+        return IndexLoad(nbuf, _replace_reg_var_expr(e.idx, var_loc, old_reg, new_reg), e.width, e.line)
     if isinstance(e, BinOp):
         return BinOp(e.op, _replace_reg_var_expr(e.left, var_loc, old_reg, new_reg), _replace_reg_var_expr(e.right, var_loc, old_reg, new_reg), e.line)
+    if isinstance(e, Cmp):
+        return Cmp(e.op, _replace_reg_var_expr(e.left, var_loc, old_reg, new_reg), _replace_reg_var_expr(e.right, var_loc, old_reg, new_reg), e.line)
+    if isinstance(e, BoolOp):
+        return BoolOp(e.op, _replace_reg_var_expr(e.left, var_loc, old_reg, new_reg), _replace_reg_var_expr(e.right, var_loc, old_reg, new_reg), e.line)
+    if isinstance(e, NotOp):
+        return NotOp(_replace_reg_var_expr(e.expr, var_loc, old_reg, new_reg), e.line)
     if isinstance(e, Select):
-        return Select(e.cond, _replace_reg_var_expr(e.then_e, var_loc, old_reg, new_reg), _replace_reg_var_expr(e.else_e, var_loc, old_reg, new_reg), e.line)
+        return Select(
+            _replace_reg_var_expr(e.cond, var_loc, old_reg, new_reg),
+            _replace_reg_var_expr(e.then_e, var_loc, old_reg, new_reg),
+            _replace_reg_var_expr(e.else_e, var_loc, old_reg, new_reg),
+            e.line,
+        )
+    if isinstance(e, Call):
+        return Call(e.name, [_replace_reg_var_expr(a, var_loc, old_reg, new_reg) for a in e.args], e.line)
     return e
 
 
@@ -1337,7 +1356,8 @@ def _used_vars_expr(e):
     if isinstance(e, Var):
         return {e.name}
     if isinstance(e, IndexLoad):
-        return {e.buf} | _used_vars_expr(e.idx)
+        base = {e.buf} if isinstance(e.buf, str) else set()
+        return base | _used_vars_expr(e.idx)
     if isinstance(e, (BinOp, Cmp, BoolOp)):
         return _used_vars_expr(e.left) | _used_vars_expr(e.right)
     if isinstance(e, NotOp):
@@ -1565,7 +1585,11 @@ def _subst_consts_expr(e, env):
     if isinstance(e, NotOp):
         return NotOp(_subst_consts_expr(e.expr, env), e.line)
     if isinstance(e, Select):
-        return Select(_subst_consts_expr(e.cond, env), _subst_consts_expr(e.then_e, env), _subst_consts_expr(e.else_e, env), e.line)
+        c = _subst_consts_expr(e.cond, env)
+        cv = _const_eval_cond(c)
+        if cv is not None:
+            return _subst_consts_expr(e.then_e if cv else e.else_e, env)
+        return Select(c, _subst_consts_expr(e.then_e, env), _subst_consts_expr(e.else_e, env), e.line)
     if isinstance(e, Call):
         return Call(e.name, [_subst_consts_expr(a, env) for a in e.args], e.line)
     return e
@@ -1598,7 +1622,12 @@ def _fold_const_lets(stmts, arch=None):
             elif isinstance(st, StoreStmt):
                 out.append(StoreStmt(st.buf, _subst_consts_expr(st.idx, cur), st.width, _subst_consts_expr(st.expr, cur), st.line))
             elif isinstance(st, IfStmt):
-                out.append(IfStmt(_subst_consts_expr(st.cond, cur), walk(st.then_body, cur), walk(st.else_body, cur), st.line))
+                c = _subst_consts_expr(st.cond, cur)
+                cv = _const_eval_cond(c)
+                if cv is not None:
+                    out.extend(walk(st.then_body if cv else st.else_body, cur))
+                else:
+                    out.append(IfStmt(c, walk(st.then_body, cur), walk(st.else_body, cur), st.line))
             elif isinstance(st, WhileStmt):
                 out.append(WhileStmt(_subst_consts_expr(st.cond, cur), st.maintains, st.writes, st.decreases, walk(st.body, cur), st.line))
             elif isinstance(st, ForStmt):
@@ -1610,13 +1639,13 @@ def _fold_const_lets(stmts, arch=None):
             elif isinstance(st, JoinStmt):
                 def _sub_cs(s):
                     for k, v in cur.items():
-                        s = re.sub(rf"(?<!\.)\b{re.escape(k)}\b", str(v), s)
+                        s = re.sub(rf"(?<![\w$.]){re.escape(k)}(?![\w$])", str(v), s)
                     return s
                 out.append(JoinStmt([_sub_cs(f) for f in st.facts], st.line))
             elif isinstance(st, CheckStmt):
                 def _sub_cs(s):
                     for k, v in cur.items():
-                        s = re.sub(rf"(?<!\.)\b{re.escape(k)}\b", str(v), s)
+                        s = re.sub(rf"(?<![\w$.]){re.escape(k)}(?![\w$])", str(v), s)
                     return s
                 out.append(CheckStmt([_sub_cs(f) for f in st.facts], st.line))
             elif isinstance(st, (BufStmt, BreakStmt, ContinueStmt)):
@@ -1637,7 +1666,8 @@ def _expr_brief(e):
     if isinstance(e, RawReg):
         return e.reg
     if isinstance(e, IndexLoad):
-        return f"{e.buf}[{_expr_brief(e.idx)}]"
+        bname = e.buf.reg if isinstance(e.buf, RawReg) else e.buf
+        return f"{bname}[{_expr_brief(e.idx)}]"
     if isinstance(e, BinOp):
         return f"({_expr_brief(e.left)} {e.op} {_expr_brief(e.right)})"
     if isinstance(e, (Cmp, BoolOp)):

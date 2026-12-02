@@ -41,7 +41,7 @@ from hl_alloc import (
 # ---------------------------------------------------------------------------
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_ret_specs=None, stack_budget=None, param_storage=None):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True):
         self.fn_name = fn_name
         self.params = params          # [(name, kind_str)]
         self.param_names = [p[0] for p in params]
@@ -49,6 +49,7 @@ class HLLower:
         self.param_storage = dict(param_storage) if param_storage else {}
         self.arch = arch              # "x86_64" or "arm64"
         self.src = src
+        self.allow_x86_r11 = bool(allow_x86_r11)
         self.fn_names = set(fn_names) if fn_names is not None else None
         self.data_names = set(data_names) if data_names is not None else set()
         self.explicit_stack = explicit_stack
@@ -219,7 +220,7 @@ class HLLower:
                         added.append((st, len(to_add)))
                     walk_seq(st.body, {})
                     exit_facts = []
-                    if isinstance(st, ForStmt):
+                    if isinstance(st, ForStmt) and st.step == 1 and not self._has_direct_break(st.body):
                         hi_lin = _linear_to_spec(st.hi)
                         if hi_lin is not None and not (hi_lin[1] & wvars):
                             exit_facts.append((f"{st.var} == {hi_lin[0]}", {st.var} | hi_lin[1]))
@@ -426,6 +427,19 @@ class HLLower:
             self._eval_scalar(e, tr)
             yield tr
 
+    @staticmethod
+    def _has_direct_break(sts):
+        for st in sts:
+            if isinstance(st, BreakStmt):
+                return True
+            if isinstance(st, IfStmt) and (
+                HLLower._has_direct_break(st.then_body) or HLLower._has_direct_break(st.else_body)
+            ):
+                return True
+            if isinstance(st, BlockStmt) and HLLower._has_direct_break(st.body):
+                return True
+        return False
+
     def _expr_reads_reg(self, e, reg):
         """True if scalar expression `e` reads any variable or buffer base currently located in `reg`."""
         if isinstance(e, Var):
@@ -433,7 +447,8 @@ class HLLower:
         if isinstance(e, RawReg):
             return e.reg == reg
         if isinstance(e, IndexLoad):
-            return self.var_loc.get(e.buf) == ("reg", reg) or self._expr_reads_reg(e.idx, reg)
+            base_reads = (e.buf.reg == reg) if isinstance(e.buf, RawReg) else (self.var_loc.get(e.buf) == ("reg", reg))
+            return base_reads or self._expr_reads_reg(e.idx, reg)
         if isinstance(e, (BinOp, Cmp, BoolOp)):
             return self._expr_reads_reg(e.left, reg) or self._expr_reads_reg(e.right, reg)
         if isinstance(e, NotOp):
@@ -587,8 +602,6 @@ class HLLower:
         `[sp, N]` forms for 64-bit (`ldr`/`str`) and 128-bit (`ldr q`/`str q`), not `w` or byte loads/stores;
         `align_req` ensures immediate displacements on `arm64` are multiples of 4/8/16 (materializing
         `add tmp, base, disp` with offset 0 whenever `disp % align_req != 0` or `disp < 0`)."""
-        if buf_name not in self.var_loc:
-            raise HLErr(f"{self.src}: line {line}: unknown buffer `{buf_name}`")
         def _fold_const(ex):
             if isinstance(ex, BinOp):
                 l, r = _fold_const(ex.left), _fold_const(ex.right)
@@ -599,21 +612,28 @@ class HLLower:
                 return BinOp(ex.op, l, r, ex.line)
             return ex
         idx_e = _fold_const(idx_e)
-        bkind, bval = self.var_loc[buf_name]
-        bty = self.var_ty.get(buf_name)
+        if isinstance(buf_name, RawReg):
+            bkind, bval, bty = "reg", buf_name.reg, "u64"
+            buf_label = buf_name.reg
+        else:
+            if buf_name not in self.var_loc:
+                raise HLErr(f"{self.src}: line {line}: unknown buffer `{buf_name}`")
+            bkind, bval = self.var_loc[buf_name]
+            bty = self.var_ty.get(buf_name)
+            buf_label = buf_name
         if bkind != "buf":
             if bty in ("u32x4", "u32x16"):
                 sz = 64 if bty == "u32x16" else 16
                 raise HLErr(
-                    f"{self.src}: line {line}: cannot index `{bty}` variable `{buf_name}` as a memory buffer; "
-                    f"declare `buf {buf_name}: {sz} bytes align {sz}` to load/store sub-vectors via `.u32x4(off)` / `.u32x16(off)`"
+                    f"{self.src}: line {line}: cannot index `{bty}` variable `{buf_label}` as a memory buffer; "
+                    f"declare `buf {buf_label}: {sz} bytes align {sz}` to load/store sub-vectors via `.u32x4(off)` / `.u32x16(off)`"
                 )
             if bkind == "spill":
                 raise HLErr(
-                    f"{self.src}: line {line}: cannot index `stack var` `{buf_name}` directly as a pointer; "
-                    f"keep buffer pointers in registers or copy into a register (`let p: u64 := {buf_name}`) before indexing"
+                    f"{self.src}: line {line}: cannot index `stack var` `{buf_label}` directly as a pointer; "
+                    f"keep buffer pointers in registers or copy into a register (`let p: u64 := {buf_label}`) before indexing"
                 )
-        addr_why = f"address of `{buf_name}[{_expr_brief(idx_e)}]`"
+        addr_why = f"address of `{buf_label}[{_expr_brief(idx_e)}]`"
         can_reuse = (
             reuse_dst is not None
             and reuse_dst in self._scratch_pool()
@@ -1310,6 +1330,10 @@ class HLLower:
                     for j in range(len(pending)):
                         if park_reg in pending[j][2]:
                             pending[j][1] = _replace_reg_var_expr(pending[j][1], self.var_loc, park_reg, tmp)
+                            if self._expr_reads_reg(pending[j][1], park_reg):
+                                raise HLErr(
+                                    f"{self.src}: line {call.line}: internal error: call argument still reads parked register `{park_reg}`"
+                                )
                             pending[j][2].discard(park_reg)
                             pending[j][2].add(tmp)
                     areg, ae, _ = pending.pop(park_idx)
@@ -1745,7 +1769,7 @@ class HLLower:
                         f"in scalar `maintains`/`writes`/`decreases`/`join` clauses"
                     )
             return tok
-        return re.sub(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", repl, expr_str)
+        return re.sub(r"(?<![\w$.])[A-Za-z_]\w*(?:\$\d+)?(?![\w$])", repl, expr_str)
 
     def _emit_loop_place(self, line, loop_written, maintains, writes, decreases, extra_facts=(), outer_vars=(), clobbered_regs=()):
         """Emit automatic `place { ... }` inheriting all invariant outer facts + user clauses + scalar stack slots."""
@@ -1802,7 +1826,7 @@ class HLLower:
                     if alias is None or (alias[1] & loop_written):
                         ok = False
                         break
-                    cur_s = re.sub(rf"\b{re.escape(v)}\b", f"({alias[0]})", cur_s)
+                    cur_s = re.sub(rf"(?<![\w$.]){re.escape(v)}(?![\w$])", f"({alias[0]})", cur_s)
                     cur_v.discard(v)
                     cur_v |= alias[1]
                     expanded_any = True
@@ -2475,12 +2499,15 @@ class HLLower:
             if lo_lin is not None and not (lo_lin[1] & wvars):
                 extra.append(f"{lo_lin[0]} <= {st.var}")
             if hi_lin is not None and not (hi_lin[1] & wvars):
-                extra.append(f"{st.var} <= {hi_lin[0]}")
+                if st.step == 1:
+                    extra.append(f"{st.var} <= {hi_lin[0]}")
+                else:
+                    extra.append(f"{st.var} <= {hi_lin[0]} + {st.step - 1}")
             if st.step > 1 and isinstance(st.lo, Num):
                 extra.append(f"({st.var} % {st.step}) == {st.lo.val % st.step}")
             dec = st.decreases
             if dec is None and hi_lin is not None and not (hi_lin[1] & wvars):
-                dec = f"{hi_lin[0]} - {st.var}"
+                dec = f"{hi_lin[0]} - {st.var}" if st.step == 1 else f"{hi_lin[0]} + {st.step - 1} - {st.var}"
             self.emit(st.line, f"{head_lbl}:")
             loop_parts = self._emit_loop_place(
                 st.line, wvars, st.maintains, st.writes, dec,
@@ -2525,6 +2552,8 @@ class HLLower:
             self.pure_aliases = {k: v for k, v in saved_aliases.items() if k not in wvars and not (v[1] & wvars)}
             self.emit(st.line, f"{'b' if self.arch == 'arm64' else 'jmp'} {head_lbl}")
             self.emit(st.line, f"{end_lbl}:")
+            if not self._has_direct_break(st.body) and hi_lin is not None and not (hi_lin[1] & wvars):
+                self.active_facts.append((f"{hi_lin[0]} <= {st.var}", {st.var} | hi_lin[1]))
             return
 
         if isinstance(st, BreakStmt):
@@ -2552,7 +2581,11 @@ class HLLower:
                 if _expr_is_tail_call(st.expr, self.fn_names, self.fn_name):
                     c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
                     c_arg_regs = self.callee_arg_regs.get(st.expr.name, c_abi_regs)
-                    if not any(r in self.callee_saved for r in c_arg_regs[:len(st.expr.args)]):
+                    uses_local_buf = any(
+                        self.var_loc.get(v, (None,))[0] == "buf"
+                        for v in _used_vars_expr(st.expr)
+                    )
+                    if not uses_local_buf and not any(r in self.callee_saved for r in c_arg_regs[:len(st.expr.args)]):
                         self._emit_call(st.expr, tail=True)
                         return
                 ret_reg = "x0" if self.arch == "arm64" else "rax"
@@ -2700,7 +2733,16 @@ def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", f
     params = parse_param_list(params_text)
     param_storage = parse_param_storage(params_text, src=src)
     lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage)
-    res = lowerer.lower()
+    try:
+        res = lowerer.lower()
+    except HLErr as exc:
+        if arch == "x86_64" and "r11" in lowerer._alloc_scratch_regs and (
+            "needs a temporary register" in str(exc) or "scratch pool" in str(exc)
+        ):
+            lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, allow_x86_r11=False)
+            res = lowerer.lower()
+        else:
+            raise
     # Group lowered asm lines by original High-Level Ode source line for `ode advise --asm`
     src_by_no = {first_line + i: raw.rstrip() for i, raw in enumerate(lines)}
     groups = []

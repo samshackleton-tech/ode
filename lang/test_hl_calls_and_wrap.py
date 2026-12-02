@@ -381,7 +381,7 @@ fn check_all(
         crisp `HLErr` recommending `stack(x86_64) var` instead of silently leaving the
         parameter in its clobbered entry register."""
         src_bad = """\
-def sum5(a, b, c, d, e) { (a + b + c + d + e) % 4294967296 }
+def sum6(a, b, c, d, e, f) { (a + b + c + d + e + f) % 4294967296 }
 
 fn clob_callee(
     x0: u8, x1: u8, x2: u8, x3: u8, x4: u8, x5: u8, x6: u8, x7: u8, x8: u8
@@ -399,11 +399,11 @@ fn clob_callee(
 fn wide_caller(
     p0: u8, p1: u8, p2: u8, p3: u8, p4: u8, p5: u8, p6: u8, p7: u8, p8: u8
 ) -> u64
-    returns (clob_callee_s(p8, p7, p6, p5, p4, p3, p2, p1, p0) + sum5(p3, p4, p5, p6, p7)) % 4294967296
+    returns (clob_callee_s(p8, p7, p6, p5, p4, p3, p2, p1, p0) + sum6(p2, p3, p4, p5, p6, p7)) % 4294967296
     trace depends on p0, p1, p2, p3, p4, p5, p6, p7, p8
 {
     let r: u64 := clob_callee(p8, p7, p6, p5, p4, p3, p2, p1, p0)
-    return (r + p3 + p4 + p5 + p6 + p7) & 4294967295
+    return (r + p2 + p3 + p4 + p5 + p6 + p7) & 4294967295
 }
 
 def clob_callee_s(x0, x1, x2, x3, x4, x5, x6, x7, x8) {
@@ -411,7 +411,7 @@ def clob_callee_s(x0, x1, x2, x3, x4, x5, x6, x7, x8) {
 }
 
 fn entry_p5(x: u8) -> u64
-    returns (clob_callee_s(8, 7, 6, 5, 4, 3, 2, 1, x) + sum5(3, 4, 5, 6, 7)) % 4294967296
+    returns (clob_callee_s(8, 7, 6, 5, 4, 3, 2, 1, x) + sum6(2, 3, 4, 5, 6, 7)) % 4294967296
     trace depends on x
     stack 256
 {
@@ -432,11 +432,12 @@ fn entry_p5(x: u8) -> u64
         # Following the diagnostic's recommendation (`stack(x86_64) var`) must verify on both arches!
         src_fixed = src_bad.replace(
             "    let r: u64 := clob_callee(p8, p7, p6, p5, p4, p3, p2, p1, p0)\n"
-            "    return (r + p3 + p4 + p5 + p6 + p7) & 4294967295",
+            "    return (r + p2 + p3 + p4 + p5 + p6 + p7) & 4294967295",
+            "    stack(x86_64) var saved_p2: u64 := p2\n"
             "    stack(x86_64) var saved_p4: u64 := p4\n"
             "    stack(x86_64) var saved_p5: u64 := p5\n"
             "    let r: u64 := clob_callee(p8, p7, p6, p5, p4, p3, p2, p1, p0)\n"
-            "    return (r + p3 + saved_p4 + saved_p5 + p6 + p7) & 4294967295",
+            "    return (r + saved_p2 + p3 + saved_p4 + saved_p5 + p6 + p7) & 4294967295",
         )
         for arch in ("x86_64", "arm64"):
             res = _pack(src_fixed, "entry_p5", arch)

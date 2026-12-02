@@ -627,6 +627,8 @@ def refutation(system, seed=-1, quick=False):
                 if div_eqs >= 4:
                     found = derive_divmod(rows, 4000)
             found = found or kprove.derive(rows, 12000)
+        if len(FOUND) >= 8192:
+            FOUND.clear()
         FOUND[key] = found
     return FOUND[key]
 
@@ -1175,7 +1177,7 @@ class Prover:
                                 if key in self.tried_clears: continue
                                 self.tried_clears.add(key)
                                 with self.speculative() as ok_c:
-                                    done = self.solve(proof + [f"clear {clear_pc} {reg} {expr}"])
+                                    done = self.solve(proof + [f"clear {clear_pc} {reg} {expr}"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                                     if done is not None:
                                         ok_c[0] = True
                                         ok[0] = True
@@ -1236,6 +1238,8 @@ class Prover:
                 g_nums = [int(x) for x in raw_goals[0].split()]
                 neg_raw = " ".join([str(-1 - g_nums[0])] + [str(-x) for x in g_nums[1:]])
                 proof = proof + proof_text(p, [negation(goals[0])] + facts, [neg_raw] + raw_facts)
+                if not in_spec:
+                    split_depth = 0
             elif what == "branch":
                 p = refutation(facts, 0)                       # (the newest fact is first)
                 if p is None:
@@ -1274,7 +1278,7 @@ class Prover:
                     proof = proof + ["t neq 0"]
                 else:
                     with self.speculative() as ok:
-                        done = self.solve(proof + ["t neq 0"], allow_split=allow_split)
+                        done = self.solve(proof + ["t neq 0"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                         if done is not None:
                             ok[0] = True
                             return done
@@ -1395,7 +1399,7 @@ class Prover:
                         if rep_c.raw.startswith("refused: no such value is held"):
                             break
                         continue
-                    done = self.solve(trial, allow_split=allow_split, in_spec=True)
+                    done = self.solve(trial, allow_split=allow_split, split_depth=split_depth, in_spec=True)
                     if done is not None: return done
                     if self.hard_refusal or self.furthest_root > start_len: return None
                 self.last, self.last_proof = (before, before_proof) if before else (said, proof)    # (a value that does not carry over is not why no proof is found)
@@ -1548,14 +1552,14 @@ class Prover:
                     if self.hard_refusal or self.furthest_root > start_len:
                         return None
                     matched_any = True
-                    done = self.solve(trial, allow_split=allow_split, in_spec=in_spec)
+                    done = self.solve(trial, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                     if done is not None: return done
                     if self.hard_refusal or self.furthest_root > start_len:
                         return None
                 if not matched_any:
                     self.last, self.last_proof = before, before_proof
                 if self.hard_refusal: return None
-                done = self.solve(proof + ["t open"], allow_split=allow_split, in_spec=in_spec) # no value held fits: the use is opened where it is met
+                done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec) # no value held fits: the use is opened where it is met
                 if done is not None: return done
                 if self.hard_refusal: return None
                 if not self.last or (self.last.startswith("refused:") and parse_reply(self.last).is_held_mismatch):
@@ -1603,6 +1607,23 @@ def after_both(stopped):
     or says something of its own after `found` (the budget it went over)."""
     if not goes_on(stopped): return stopped
     return stopped.replace(" found. The verifier's last word:\n", f" found ({BOTH_SEARCHES}). The verifier's last word:\n")
+
+
+def _minimize_proof(p, proof):
+    """Trim redundant `t open` / `t next` steps without ever discarding an already-found proof."""
+    proof = list(proof)
+    if len(proof) >= 200:
+        return proof
+    k = len(proof) - 1
+    while k >= 0:
+        if proof[k].startswith("t open") or proof[k] == "t next":
+            try:
+                if p.finished(p.ask(proof[:k] + proof[k + 1:])):
+                    del proof[k]
+            except GaveUp:
+                break
+        k -= 1
+    return proof
 
 
 class ProofFailure(SystemExit):
@@ -1748,11 +1769,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                             f"The verifier's last word:\n{fin_last}"
                         )
                     raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{fin_last}")
-                if len(proof) < 200:
-                    k = len(proof) - 1
-                    while k >= 0:                              # a use of a definition opened (or `t next` skipped) to no purpose is taken out
-                        if (proof[k].startswith("t open") or proof[k] == "t next") and p.finished(p.ask(proof[:k] + proof[k + 1:])): del proof[k]
-                        k -= 1
+                proof = _minimize_proof(p, proof)
                 res_done = p.lines + proof
                 res_runs = runs + p.runs
                 res_len = len(proof)

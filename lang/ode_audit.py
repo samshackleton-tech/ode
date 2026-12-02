@@ -678,6 +678,9 @@ def audit_binary(
         errors.append(f"expected exactly 1 non-empty `.text` section, found {len(text_secs)}")
         return res
     text_sec = text_secs[0]
+    if text_sec["flags"] & SHF_WRITE:
+        errors.append(f"`.text` section must not be writable (SHF_WRITE set, sh_flags=0x{text_sec['flags']:x})")
+        return res
     text_idx = text_sec["idx"]
     text_bytes = text_sec["body"]
 
