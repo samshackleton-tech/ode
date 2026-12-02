@@ -2640,10 +2640,12 @@ def reachStep (seen : List SCall) : SFact → List SCall
   | .value .. => seen
   | .neq _ => seen
 
-/-- The uses that the facts say are the same as one of `seen`. -/
+/-- The uses that the facts say are the same as one of `seen` (stops as soon as a pass adds none). -/
 def reach (facts : List SFact) : Nat → List SCall → List SCall
   | 0, seen => seen
-  | fuel + 1, seen => reach facts fuel (facts.foldl reachStep seen)
+  | fuel + 1, seen =>
+    let next := facts.foldl reachStep seen
+    if next.length == seen.length then seen else reach facts fuel next
 
 /-- The value of a use of a definition, where the verifier holds one. -/
 def knownValue : List SFact → SCall → Option Row
@@ -2962,15 +2964,41 @@ def carry (ctx : Ctx) (s : Sym) (goal : SFact) (k : Nat) : V Unit :=
     entail s.facts (Lin.sub v' v)
   | _, _ => refuse "no such value is held, or the fact is not of a value"
 
-/-- Pairs `(i, j)` of distinct calls of the same specification function not yet equated in `facts` (prover advice only). -/
-def samePairs (facts : List SFact) (calls : List SCall) : String :=
+/-- Quick syntactic/linear filter: can two symbolic arguments possibly be shown equal by `sameUse`?
+(Prover advice only: never affects verifier soundness.) -/
+def svalCouldMatch (linFacts : List Row) : SVal → SVal → Bool
+  | .lin a, .lin b =>
+    let d := Lin.sub a b
+    match Lin.isConst d with
+    | some k => k == 0
+    | none =>
+      !(plain linFacts (Lin.sub d (Lin.const 1)) ||
+        plain linFacts (Lin.sub (Lin.sub b a) (Lin.const 1)))
+  | .region k1, .region k2 => k1 == k2
+  | .slice k1 _ _, .slice k2 _ _ => k1 == k2
+  | .region k1, .slice k2 _ _ => k1 == k2
+  | .slice k1 _ _, .region k2 => k1 == k2
+  | .bool b1, .bool b2 => b1 == b2
+  | _, _ => false
+
+def callArgsCouldMatch (linFacts : List Row) : List SVal → List SVal → Bool
+  | [], [] => true
+  | a :: as, b :: bs => svalCouldMatch linFacts a b && callArgsCouldMatch linFacts as bs
+  | _, _ => false
+
+/-- Pairs `(i, j)` of distinct calls of the same specification function whose arguments are not
+already ruled unequal and which are not yet equated in `facts` (prover advice only). -/
+def samePairs (linFacts : List Row) (facts : List SFact) (calls : List SCall) : String :=
   let indexed := calls.zipIdx
   let ps := indexed.foldl (fun acc (ci, i) =>
-    indexed.foldl (fun acc2 (cj, j) =>
-      if i < j && ci.f == cj.f && !(holdsSpec facts (.same ci cj)) then
-        acc2 ++ [s!"{i} {j}"]
-      else acc2) acc) []
-  String.intercalate " " ps
+    let cands := indexed.filter fun (cj, j) =>
+      i < j && ci.f == cj.f && callArgsCouldMatch linFacts ci.args cj.args
+    if cands.isEmpty then acc
+    else
+      let comp := reach facts (facts.length + 1) [ci]
+      cands.foldl (fun acc2 (cj, j) =>
+        if !comp.contains cj then s!"{i} {j}" :: acc2 else acc2) acc) []
+  String.intercalate " " ps.reverse
 
 /-- A fact of the specification, from the facts held, uses of definitions the proof says to open (`open K`),
 values held that the proof says to carry over (`carry K`), and congruent uses (`same (I * 256 + J)`). -/
@@ -3000,7 +3028,7 @@ def specGoal (ctx : Ctx) : Nat → Sym → SFact → V Sym
       | some _ => refuse "open, carry, or same is expected"
       | none =>
         let calls := callsOf s.spec goal
-        let ps := samePairs s.spec calls
+        let ps := samePairs s.facts s.spec calls
         let pline := if ps.isEmpty then "" else s!"p {ps}\n"
         let ys := match goal with
           | .value c _ => (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>

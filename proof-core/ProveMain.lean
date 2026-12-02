@@ -120,6 +120,36 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
             next := it'.next
             stack := .filledBytes fenv x b w start 0 cnt s3 (fun s' => .afterRange p s' cont) :: tail }
 
+/-- Check place arrival invariants (kept registers, trace-clean registers/slots, kept frame slots,
+initialized frame vars, callee-saved vectors). Emits all failing registers or slots on a second
+advice line (`all-unkept`, `all-marked`, `all-marked-frame`, `all-unkept-frame`) so `prove.py`
+updates a place in one restart instead of one register per restart. -/
+private def checkPlaceArrival (kind : String) (p : Place) (first s : Sym) (vecMsg : String) : Option String :=
+  let badKeep := p.keep.filter fun r => s.reg r != first.reg r
+  if let r :: _ := badKeep then
+    let rs := String.intercalate " " (badKeep.map toString)
+    some s!"at the {kind} {p.pc} register {r} does not hold what it held on first coming there\nall-unkept {rs}"
+  else
+    let badMark := first.q.regq.filter fun r => !s.q.regq.contains r
+    if let r :: _ := badMark then
+      let rs := String.intercalate " " (badMark.map toString)
+      some s!"at the {kind} {p.pc} register {r} may depend on values kept out of the trace, which it did not on first coming there\nall-marked {rs}"
+    else
+      let badMarkF := first.q.fq.filter fun c => !s.q.fq.contains c
+      if let c :: _ := badMarkF then
+        let cs := String.intercalate " " (badMarkF.map toString)
+        some s!"at the {kind} {p.pc} stack slot {c} may depend on values kept out of the trace, which it did not on first coming there\nall-marked-frame {cs}"
+      else
+        let badFrame := first.frame.filter fun cell => !s.frame.contains cell
+        if let cell :: _ := badFrame then
+          let cs := String.intercalate " " (badFrame.map fun c => toString c.1)
+          some s!"at the {kind} {p.pc} stack slot {cell.1} does not hold what it held on first coming there\nall-unkept-frame {cs}"
+        else if !frameVarsPresent p.frameVars s then
+          some s!"at the {kind} {p.pc} a stack slot is not initialized"
+        else if !(first.vecIntact.all s.vecIntact.contains) then
+          some vecMsg
+        else none
+
 /-- Execute one pure step of the verifier driver, calling `Core` functions directly. -/
 def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool := false) : StepOut :=
   match st.stack with
@@ -171,66 +201,40 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
             else match st.jdone.find? (fun e => e.place.pc == pc') with
             | some e =>
               let s := next.1
-              match e.place.keep.find? fun r => s.reg r != e.first.reg r with
-              | some r => .err s!"at the join place {e.place.pc} register {r} does not hold what it held on first coming there"
+              match checkPlaceArrival "join place" e.place e.first s "at the join place a callee-saved vector register was modified" with
+              | some msg => .err msg
               | none =>
-              if !(e.first.q.regq.all s.q.regq.contains) then
-                .err s!"at the join place {e.place.pc} register {(e.first.q.regq.find? fun r => !s.q.regq.contains r).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
-              else if !(e.first.q.fq.all s.q.fq.contains) then
-                .err s!"at the join place {e.place.pc} stack slot {(e.first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
-              else if !(e.first.frame.all fun cell => s.frame.contains cell) then
-                .err s!"at the join place {e.place.pc} stack slot {(e.first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
-              else if !frameVarsPresent e.place.frameVars s then
-                .err s!"at the join place {e.place.pc} a stack slot is not initialized"
-              else if !(e.first.vecIntact.all s.vecIntact.contains) then
-                .err "at the join place a callee-saved vector register was modified"
-              else
                 .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s e.place.facts (.arriveJoin e.place) :: tail }
             | none =>
               match joinFirst ctx base next.1 p with
               | none =>
-                .err (match p.keep.find? fun r => !(decide (r < ctx.nreg) && decide ((next.1.reg r).coeff.length ≤ base.nvars)) with
-                  | some r => s!"at the join place {pc'} register {r} depends on a value not in scope"
-                  | none =>
+                let badScope := p.keep.filter fun r => !(decide (r < ctx.nreg) && decide ((next.1.reg r).coeff.length ≤ base.nvars))
+                .err (match badScope with
+                  | r :: _ =>
+                    let rs := String.intercalate " " (badScope.map toString)
+                    s!"at the join place {pc'} register {r} depends on a value not in scope\nall-unkept {rs}"
+                  | [] =>
                     if !frameVarsPresent p.frameVars next.1 then s!"at the join place {pc'} a stack slot is not initialized"
-                    else match p.frameKeep.find? fun o => !(next.1.frame.any fun c => c.1 == o && !p.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)) with
-                      | some o => s!"at the join place {pc'} stack slot {o} depends on a value not in scope"
-                      | none => s!"at the join place {pc'} a kept register or stack slot depends on a value not in scope")
+                    else
+                      let badFScope := p.frameKeep.filter fun o => !(next.1.frame.any fun c => c.1 == o && !p.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars))
+                      match badFScope with
+                      | o :: _ =>
+                        let os := String.intercalate " " (badFScope.map toString)
+                        s!"at the join place {pc'} stack slot {o} depends on a value not in scope\nall-unkept-frame {os}"
+                      | [] => s!"at the join place {pc'} a kept register or stack slot depends on a value not in scope")
               | some first =>
                 let s := next.1
-                match p.keep.find? fun r => s.reg r != first.reg r with
-                | some r => .err s!"at the join place {p.pc} register {r} does not hold what it held on first coming there"
+                match checkPlaceArrival "join place" p first s "at the join place a callee-saved vector register was modified" with
+                | some msg => .err msg
                 | none =>
-                if !(first.q.regq.all s.q.regq.contains) then
-                  .err s!"at the join place {p.pc} register {(first.q.regq.find? fun r => !s.q.regq.contains r).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
-                else if !(first.q.fq.all s.q.fq.contains) then
-                  .err s!"at the join place {p.pc} stack slot {(first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
-                else if !(first.frame.all fun cell => s.frame.contains cell) then
-                  .err s!"at the join place {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
-                else if !frameVarsPresent p.frameVars s then
-                  .err s!"at the join place {p.pc} a stack slot is not initialized"
-                else if !(first.vecIntact.all s.vecIntact.contains) then
-                  .err "at the join place a callee-saved vector register was modified"
-                else
                   .next { st with stack := .placeFacts p (placeEnv ctx p s) s p.facts (.genJoin fuel base seen jstack p first) :: tail }
           else
             match seen.find? (fun e => e.place.pc == pc') with
             | some e =>
               let s := next.1
-              match e.place.keep.find? fun r => s.reg r != e.first.reg r with
-              | some r => .err s!"at the place {e.place.pc} register {r} does not hold what it held on first coming there"
+              match checkPlaceArrival "place" e.place e.first s "at the place a callee-saved vector register was modified in the loop" with
+              | some msg => .err msg
               | none =>
-              if !(e.first.q.regq.all s.q.regq.contains) then
-                .err s!"at the place {e.place.pc} register {(e.first.q.regq.find? fun r => !s.q.regq.contains r).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
-              else if !(e.first.q.fq.all s.q.fq.contains) then
-                .err s!"at the place {e.place.pc} stack slot {(e.first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
-              else if !(e.first.frame.all fun cell => s.frame.contains cell) then
-                .err s!"at the place {e.place.pc} stack slot {(e.first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
-              else if !frameVarsPresent e.place.frameVars s then
-                .err s!"at the place {e.place.pc} a stack slot is not initialized"
-              else if !(e.first.vecIntact.all s.vecIntact.contains) then
-                .err "at the place a callee-saved vector register was modified in the loop"
-              else
                 .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s e.place.facts (.arriveLoop e.place e.d) :: tail }
             | none =>
               if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
@@ -290,7 +294,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
         | .ok (some _, _) => .err "open, carry, or same is expected"
         | .ok (none, _) =>
           let calls := callsOf s.spec goal
-          let ps := samePairs s.spec calls
+          let ps := samePairs s.facts s.spec calls
           let pline := if ps.isEmpty then "" else s!"p {ps}\n"
           let ys := match goal with
             | .value c _ => (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>

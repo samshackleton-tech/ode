@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Causal tests for prover replay and place-refinement speedups:
+  1. `Core.lean` `reach` early fixed-point exit + `samePairs` argument pre-filter
+     omits provably unequal spec-call pairs while keeping genuinely matchable pairs.
+  2. `ProveMain.lean` `checkPlaceArrival` + `prove.py` batch `all-unkept` / `all-marked`
+     handling updates all failing registers at a loop/join place in a single restart.
+  3. `prove.py` skips the `preseeded` full-`keep` fallback on straight-line capacity
+     refusals (`symbolic state grew past`), avoiding O(|regs|) wasted restarts.
+"""
+import os
+import re
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _d in ("lang", "core", "kcheck", "proof-core"):
+    _p = os.path.join(ROOT, _d)
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import ode_audit
+import prove
+
+
+class TestProveSpeed(unittest.TestCase):
+    def test_1_same_pairs_filters_provably_unequal_args(self):
+        """`samePairs` omits constant/linear/region unequal call pairs while keeping matchable ones."""
+        # A helper `get_g` populates `s.spec` with 5 held calls of `g`:
+        #   - g(a, 0) vs g(a, 1)       (constant diff -1 != 0 -> filtered out)
+        #   - g(a, n) vs g(a, n + 1)   (linear diff -1 != 0 -> filtered out)
+        #   - g(b, 0) vs g(a, 0)       (distinct region -> filtered out)
+        #   - g(a, m) vs g(a, n)       (n <= m, m <= n -> matchable, MUST be kept)
+        src = """def g(buf, idx) {
+  if idx <= 0 then buf[0] else buf[1]
+}
+
+fn get_g(buf: sz bytes, sz: number, idx: u64) -> u64
+  requires sz >= 16, sz <= 16, 0 <= idx, idx <= 4
+  returns g(buf, idx)
+  trace depends on sz, idx
+{
+  if idx == 0 {
+    return buf[0]
+  }
+  return buf[1]
+}
+
+fn same_filter_demo(a: sz bytes, b: sz bytes, sz: number, n: u64, m: u64) -> u64
+  requires sz >= 16, sz <= 16, n == 0, m == 0
+  returns g(a, n)
+  trace depends on sz, n, m
+{
+  let r0: u64 := get_g(a, sz, 0)
+  let r1: u64 := get_g(a, sz, 1)
+  let r2: u64 := get_g(a, sz, n + 1)
+  let r3: u64 := get_g(b, sz, 0)
+  let r4: u64 := get_g(a, sz, m)
+  return r4
+}
+"""
+        replies = []
+        orig_ask = prove.Prover.ask
+
+        def _spy_ask(self, proof):
+            r = orig_ask(self, proof)
+            if not self.later and r.startswith("need spec"):
+                replies.append(r)
+            return r
+
+        prove.Prover.ask = _spy_ask
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "sf.ode")
+                op = os.path.join(td, "sf.o")
+                pp = os.path.join(td, "sf.proof")
+                with open(sp, "w") as f:
+                    f.write(src)
+                res = ode_audit.pack_verified(
+                    sp, None, op, pp,
+                    fn_name="same_filter_demo", target="x86_64", c_abi=True,
+                    verifier="odeverify",
+                )
+                self.assertEqual(res["verdict"], "shown")
+                res2 = ode_audit.pack_verified(
+                    sp, None, op, pp,
+                    fn_name="same_filter_demo", target="x86_64", c_abi=True,
+                    verifier="verify2",
+                )
+                self.assertEqual(res2["verdict"], "shown")
+        finally:
+            prove.Prover.ask = orig_ask
+
+        self.assertTrue(replies, "expected at least one `need spec` query during proof")
+        first = replies[0]
+        cm = re.search(r"^c (\d+)$", first, re.M)
+        self.assertIsNotNone(cm, f"missing c line:\n{first}")
+        self.assertGreaterEqual(int(cm.group(1)), 5, f"expected >=5 calls of g:\n{first}")
+        pm = re.search(r"^p (.+)$", first, re.M)
+        self.assertIsNotNone(pm, f"expected matchable pair in p line:\n{first}")
+        nums = [int(x) for x in pm.group(1).split()]
+        pairs = list(zip(nums[0::2], nums[1::2]))
+        # Call indices: 0=g(a,0), 1=g(a,1), 2=g(a,n+1), 3=g(b,0), 4=g(a,m), 5=g(a,n).
+        # Without `callArgsCouldMatch`, all C(6, 2) = 15 pairs are emitted.
+        # With the filter:
+        #   - constant-unequal (0, 1) is omitted,
+        #   - linear-unequal (2, 5) (`n+1` vs `n`) is omitted,
+        #   - every pair involving distinct-region call 3 (`g(b, 0)`) is omitted,
+        #   - matchable goal pair (4, 5) (`g(a, m)` vs `g(a, n)`) IS kept!
+        self.assertNotIn((0, 1), pairs, f"constant-unequal (0,1) leaked:\n{first}")
+        self.assertNotIn((2, 5), pairs, f"linear-unequal (2,5) leaked:\n{first}")
+        self.assertTrue(all(3 not in pr for pr in pairs), f"distinct-region call 3 leaked in {pairs}:\n{first}")
+        self.assertIn((4, 5), pairs, f"matchable goal pair (4,5) missing from {pairs}:\n{first}")
+        self.assertLessEqual(
+            len(pairs), 5,
+            f"samePairs leaked provably unequal pairs ({len(pairs)} pairs: {pairs}):\n{first}",
+        )
+
+    def test_2_batch_marked_single_restart(self):
+        """`ProveMain.lean` + `prove.py` batch all failing marked registers in a single restart."""
+        # A loop function where 4 accumulator registers become dependent on `buf` (kept out of
+        # the trace) on the back-edge. Without batch `all-marked`, prove.py needs 5 Prover
+        # sessions (1 initial + 4 single-register Marked restarts); with batching it needs <= 2.
+        src = """def mix_sum(buf, n) {
+  if n <= 0 then 0
+  else (mix_sum(buf, n - 1) + buf[n - 1] + buf[n - 1] + buf[n - 1] + buf[n - 1]) % 256
+}
+
+fn batch_mark_demo(buf: n bytes, n: u64) -> u64
+  requires 0 <= n, n <= 64
+  returns mix_sum(buf, n)
+  trace depends on n
+{
+  var a: u64 := 0
+  var b: u64 := 0
+  var c: u64 := 0
+  var d: u64 := 0
+  for i in 0 .. n
+    maintains 0 <= i, i <= n
+    maintains a < 256, b < 256, c < 256, d < 256
+    maintains (a + b + c + d) % 256 == mix_sum(buf, i)
+  {
+    let v: u64 := buf[i]
+    a := (a + v) & 255
+    b := (b + v) & 255
+    c := (c + v) & 255
+    d := (d + v) & 255
+  }
+  return (a + b + c + d) & 255
+}
+"""
+        starts = []
+        orig_init = prove.Prover.__init__
+
+        def _spy_init(self, *a, **kw):
+            orig_init(self, *a, **kw)
+            starts.append(len(self.lines))
+
+        prove.Prover.__init__ = _spy_init
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "batch.ode")
+                op = os.path.join(td, "batch.o")
+                pp = os.path.join(td, "batch.proof")
+                with open(sp, "w") as f:
+                    f.write(src)
+                res = ode_audit.pack_verified(
+                    sp, None, op, pp,
+                    fn_name="batch_mark_demo", target="x86_64", c_abi=True,
+                    verifier="odeverify",
+                )
+                self.assertEqual(res["verdict"], "shown")
+                res2 = ode_audit.pack_verified(
+                    sp, None, op, pp,
+                    fn_name="batch_mark_demo", target="x86_64", c_abi=True,
+                    verifier="verify2",
+                )
+                self.assertEqual(res2["verdict"], "shown")
+        finally:
+            prove.Prover.__init__ = orig_init
+
+        self.assertLessEqual(
+            len(starts), 4,
+            f"expected <= 4 Prover starts across 2 packs (<=2 per pack), got {len(starts)}",
+        )
+
+    def test_3_batch_unkept_on_all_keep_loop_place(self):
+        """When preseeded keep is disabled, a loop modifying 4 regs drops all 4 in ONE restart."""
+        src = """def mix4(buf, n) {
+  if n <= 0 then 0
+  else (mix4(buf, n - 1) + buf[n - 1] + buf[n - 1] + buf[n - 1] + buf[n - 1]) % 256
+}
+
+fn batch_unkept_demo(buf: n bytes, n: u64) -> u64
+  requires 0 <= n, n <= 64
+  returns mix4(buf, n)
+  trace depends on n
+{
+  var a: u64 := 0
+  var b: u64 := 0
+  var c: u64 := 0
+  var d: u64 := 0
+  for i in 0 .. n
+    maintains 0 <= i, i <= n
+    maintains a < 256, b < 256, c < 256, d < 256
+    maintains (a + b + c + d) % 256 == mix4(buf, i)
+  {
+    let v: u64 := buf[i]
+    a := (a + v) & 255
+    b := (b + v) & 255
+    c := (c + v) & 255
+    d := (d + v) & 255
+  }
+  return (a + b + c + d) & 255
+}
+"""
+        starts = []
+        unkept_batches = []
+        orig_init = prove.Prover.__init__
+        orig_lwr = prove.loop_written_regs
+        orig_ask = prove.Prover.ask
+
+        def _spy_init(self, *a, **kw):
+            orig_init(self, *a, **kw)
+            starts.append(len(self.lines))
+
+        def _spy_ask(self, proof):
+            r = orig_ask(self, proof)
+            um = re.search(r"^all-unkept ([0-9 ]+)$", r, re.M)
+            if um:
+                unkept_batches.append([int(x) for x in um.group(1).split()])
+            return r
+
+        prove.Prover.__init__ = _spy_init
+        prove.loop_written_regs = lambda raw_ins, pat, reg_list: list(reg_list)
+        prove.Prover.ask = _spy_ask
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "uk.ode")
+                op = os.path.join(td, "uk.o")
+                pp = os.path.join(td, "uk.proof")
+                with open(sp, "w") as f:
+                    f.write(src)
+                res = ode_audit.pack_verified(
+                    sp, None, op, pp,
+                    fn_name="batch_unkept_demo", target="x86_64", c_abi=True,
+                    verifier="odeverify",
+                )
+                self.assertEqual(res["verdict"], "shown")
+        finally:
+            prove.Prover.__init__ = orig_init
+            prove.loop_written_regs = orig_lwr
+            prove.Prover.ask = orig_ask
+
+        self.assertTrue(
+            any(len(b) >= 2 for b in unkept_batches),
+            f"expected an `all-unkept` batch of >=2 clobbered regs, got {unkept_batches}",
+        )
+        # 1 initial + 1 batch Unkept + 1 batch Marked = at most 3 Prover starts (vs >= 10 without batching).
+        self.assertLessEqual(
+            len(starts), 3,
+            f"expected <= 3 Prover starts with batch unkept+marked, got {len(starts)}",
+        )
+
+    def test_4_no_preseeded_fallback_on_fact_limit(self):
+        """`symbolic state grew past 800 linear facts` must NOT wipe `keep` and trigger O(|regs|) restarts."""
+        body_lines = [
+            "  var acc: u64 := 0",
+            "  for i in 0 .. n",
+            "    maintains 0 <= i, i <= n",
+            "    maintains acc < 256",
+            "  {",
+            "    acc := (acc + buf[i]) & 255",
+            "  }",
+        ]
+        # 140 straight-line bit-split steps cross the 800-linear-fact cap cleanly
+        body_lines.append("  var t: u64 := 0")
+        for k in range(140):
+            body_lines.append(f"  t := (acc & 1) * 27")
+            body_lines.append(f"  acc := ((acc >> 1) ^ t ^ {k & 7}) & 255")
+        body_lines.append("  return acc")
+        src = (
+            "fn fact_cap_loop(buf: n bytes, n: u64) -> u64\n"
+            "  requires 0 <= n, n <= 8\n"
+            "  returns r below 256\n"
+            "  trace depends on n\n"
+            "{\n" + "\n".join(body_lines) + "\n}\n"
+        )
+        starts = []
+        orig_init = prove.Prover.__init__
+
+        def _spy_init(self, *a, **kw):
+            orig_init(self, *a, **kw)
+            starts.append(len(self.lines))
+
+        prove.Prover.__init__ = _spy_init
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "cap.ode")
+                op = os.path.join(td, "cap.o")
+                pp = os.path.join(td, "cap.proof")
+                with open(sp, "w") as f:
+                    f.write(src)
+                with self.assertRaises(ode_audit.PackProofError) as ctx:
+                    ode_audit.pack_verified(
+                        sp, None, op, pp,
+                        fn_name="fact_cap_loop", target="x86_64", c_abi=True,
+                        verifier="odeverify",
+                    )
+        finally:
+            prove.Prover.__init__ = orig_init
+
+        msg = str(ctx.exception)
+        self.assertIn("symbolic state grew past 800 linear facts", msg, f"unexpected error:\n{msg}")
+        # Without `_non_keep_refusal`, `if preseeded:` wipes `keep = {}` and restarts through
+        # clobbered registers; with the fix: <= 2 Prover starts!
+        self.assertLessEqual(
+            len(starts), 2,
+            f"expected <= 2 Prover starts (no preseeded fallback on 800-fact limit), got {len(starts)}",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

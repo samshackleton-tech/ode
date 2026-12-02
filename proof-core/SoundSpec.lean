@@ -893,7 +893,11 @@ theorem foldl_reach {ctx : Ctx} {s0 : State} {ρ : Nat → Int} (a : SCall) : �
 theorem reach_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} (a : SCall) (facts : List SFact) (hf : ∀ f ∈ facts, f.holds ctx s0 ρ) :
     ∀ (fuel : Nat) (seen : List SCall), (∀ c ∈ seen, Eqv ctx s0 ρ a c) → ∀ c ∈ reach facts fuel seen, Eqv ctx s0 ρ a c
   | 0, _, hs => hs
-  | fuel + 1, seen, hs => reach_sound a facts hf fuel _ (foldl_reach a facts seen hf hs)
+  | fuel + 1, seen, hs => fun c hc => by
+    simp only [reach] at hc
+    split at hc
+    · exact hs c hc
+    · exact reach_sound a facts hf fuel _ (foldl_reach a facts seen hf hs) c hc
 
 /-- A remainder: what `Sym.quotRem` gives is the remainder there is. -/
 theorem smod_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
