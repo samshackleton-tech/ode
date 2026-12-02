@@ -180,14 +180,23 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
                     temperature: float = 0.2, max_tokens: int = 16000,
                     effort: str = "medium", timeout: int = 240,
                     run_title: str = "Ode Pre-Registered Suite",
-                    provider_sort: str = "throughput") -> tuple[str, dict, float]:
+                    provider_sort: str = "throughput",
+                    slow_drop_s: float = 120.0,
+                    deadline_monotonic: float | None = None) -> tuple[str, dict, float]:
     payload = _build_openrouter_payload(
         model, messages, temperature=temperature, max_tokens=max_tokens,
         effort=effort, provider_sort=provider_sort,
     )
     last_err = None
     max_attempts = 5
+    slow_drops = 0
     for attempt in range(max_attempts):
+        eff_timeout = timeout
+        if deadline_monotonic is not None:
+            rem = deadline_monotonic - time.monotonic()
+            if rem <= 0:
+                raise RuntimeError(f"OpenRouter request deadline exceeded before attempt {attempt + 1}: {last_err}")
+            eff_timeout = min(eff_timeout, max(5.0, rem))
         req = urllib.request.Request(
             "https://openrouter.ai/api/v1/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
@@ -201,7 +210,7 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
         )
         t0 = time.monotonic()
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             dt = time.monotonic() - t0
             ch = data["choices"][0]
@@ -217,10 +226,21 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
             TimeoutError,
             OSError,
         ) as exc:
+            dt = time.monotonic() - t0
             last_err = exc
             if isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code != 429:
                 body = exc.read().decode("utf-8", "replace")[:400]
                 raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
+            if dt >= slow_drop_s:
+                slow_drops += 1
+                if slow_drops >= 2:
+                    raise RuntimeError(
+                        f"OpenRouter request failed after {attempt + 1} slow attempts ({dt:.0f}s): {last_err}"
+                    ) from last_err
+            if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                raise RuntimeError(
+                    f"OpenRouter request deadline exceeded after attempt {attempt + 1}: {last_err}"
+                ) from last_err
             time.sleep(min(16.0, 1.5 * (2 ** attempt)))
     raise RuntimeError(f"OpenRouter request failed after {max_attempts} attempts: {last_err}") from last_err
 
@@ -766,6 +786,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 print(f"[stop]  {cell_id}: cell wall-clock cap {args.cell_timeout}s reached before R{rnum}", flush=True)
                 break
             eff_max_tokens = _resolve_max_tokens(model, args.max_tokens, getattr(args, "max_tokens_by_model", None))
+            cell_dl = (t_cell_start + args.cell_timeout) if args.cell_timeout > 0 else None
             try:
                 reply, usage, api_s = call_openrouter(
                     model, messages, api_key,
@@ -773,6 +794,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                     effort=args.effort, timeout=args.api_timeout,
                     run_title=f"Ode Suite {args.run_id}",
                     provider_sort=getattr(args, "provider_sort", "throughput"),
+                    deadline_monotonic=cell_dl,
                 )
             except Exception as exc:
                 cell["rounds"].append({"round": rnum, "stage": "api_error", "category": "api_error",
@@ -1488,30 +1510,52 @@ def self_test_cli(targets: list[str]) -> None:
 
 REF_CACHE_PATH = Path.home() / ".cache" / "ode-exp-ref-cache.json"
 
+DEFAULT_FAST_MODELS = [
+    "openai/gpt-6.2-astra",
+    "anthropic/claude-fable-5.2",
+    "anthropic/claude-haiku-5.5",
+    "meta/muse-spark-open",
+    "moonshotai/kimi-k3.1-pro",
+]
+
 _LPT_TASK_WEIGHT = {
-    "blake3_compress_4way": 50,
+    "aes128_encrypt": 60,
+    "aes_sbox16": 54,
+    "verifier_arm64_decode": 52,
+    "blake3_compress_4way": 48,
     "sha256_4way": 48,
-    "verifier_arm64_decode": 46,
+    "ct_base32_decode": 44,
+    "verifier_farkas_arena": 42,
     "chacha20_4way": 42,
     "blake3_compress1": 36,
-    "ebpf": 34,
-    "ct_base64_decode": 30,
+    "ebpf": 36,
+    "ct_base64_decode": 32,
     "der_valid": 24,
     "dns_qname_valid": 22,
-    "ipv4_valid": 15,
+    "utf16_utf8_len": 16,
+    "uleb128_valid": 15,
+    "ipv4_valid": 14,
 }
 _LPT_MODEL_WEIGHT = {
     "qwen/qwen3.8-2.4t-a95b": 60,
     "anthropic/claude-fable-5.2": 50,
-    "google/gemini-4-neon": 42,
+    "moonshotai/kimi-k3.1-pro": 42,
     "openai/gpt-6.2-astra-pro": 38,
     "z-ai/glm-5.3-prime": 32,
-    "moonshotai/kimi-k3.1-pro": 26,
+    "anthropic/claude-haiku-5.5": 30,
+    "meta/muse-spark-open": 26,
     "anthropic/claude-sonnet-5.5": 24,
-    "amazon/ergo-1.0": 22,
-    "meta/muse-spark-open": 20,
-    "anthropic/claude-haiku-5.5": 10,
+    "openai/gpt-6.2-astra": 16,
 }
+
+
+def _resolve_workers(requested: int, total_jobs: int) -> int:
+    """Resolve concurrent API worker count: 0 launches all jobs immediately (zero queueing)."""
+    if total_jobs <= 0:
+        return 1
+    if requested <= 0:
+        return total_jobs
+    return min(requested, total_jobs)
 
 
 def schedule_jobs_lpt(jobs: list[tuple]) -> list[tuple]:
@@ -1693,7 +1737,7 @@ def main(argv=None) -> int:
     ap.add_argument("--max-rounds", type=int, default=None)
     ap.add_argument("--perf-arms", default=None, help="Comma-separated optimization arms (e.g. blind,advised); empty = single-pass correctness suite")
     ap.add_argument("--opt-rounds", type=int, default=None, help="Extra optimization rounds after first verified pass when --perf-arms is active")
-    ap.add_argument("--cell-timeout", type=int, default=0, help="Optional per-cell wall-clock cap in seconds (0 = off, default)")
+    ap.add_argument("--cell-timeout", type=int, default=None, help="Optional per-cell wall-clock cap in seconds (0 = off)")
     ap.add_argument("--max-truncations", type=int, default=None, help="Stop a cell after N consecutive output_token_limit replies (0 = off)")
     ap.add_argument("--prover-slots", type=int, default=None, help="Max simultaneous local ode pack/audit runs (default: 75%% of CPUs)")
     ap.add_argument("--api-timeout", type=int, default=None)
@@ -1702,7 +1746,7 @@ def main(argv=None) -> int:
     ap.add_argument("--effort", default=None)
     ap.add_argument("--provider-sort", default="throughput", help="OpenRouter provider.sort preference (throughput, latency, price, or empty)")
     ap.add_argument("--max-usd", type=float, default=None, help="Cumulative API spend circuit breaker")
-    ap.add_argument("--workers", type=int, default=160)
+    ap.add_argument("--workers", type=int, default=0, help="Concurrent API workers (0 = launch all cells at once)")
     ap.add_argument("--baseline", default="", help="Optional baseline results JSON for before/after diff")
     ap.add_argument("--out-dir", required=True, help="Private directory for full JSON transcripts and .o/.proof/.ode artifacts")
     ap.add_argument("--x86-exec-script", default="", help="Optional executable taking `<obj.o> <harness.c>` to run x86_64 native tests")
@@ -1718,19 +1762,14 @@ def main(argv=None) -> int:
     if args.preset:
         preset_path, preset = load_preset(args.preset)
 
-    default_models = [
-        "google/gemini-4-neon",
-        "moonshotai/kimi-k3.1-pro",
-        "meta/muse-spark-open",
-        "z-ai/glm-5.3-prime",
-        "anthropic/claude-haiku-5.5",
-    ]
+    default_models = list(DEFAULT_FAST_MODELS)
     task_ids = [t.strip() for t in args.tasks.split(",") if t.strip()] if args.tasks is not None else list(preset.get("tasks", ["ebpf"]))
     models = [m.strip() for m in args.models.split(",") if m.strip()] if args.models is not None else list(preset.get("models", default_models))
     targets = [t.strip() for t in args.targets.split(",") if t.strip()] if args.targets is not None else list(preset.get("targets", ["x86_64", "arm64"]))
     raw_arms = args.perf_arms if args.perf_arms is not None else str(preset.get("perf_arms", ""))
     arms: list[str | None] = [a.strip() for a in raw_arms.split(",") if a.strip()] or [None]
-    args.max_rounds = args.max_rounds if args.max_rounds is not None else int(preset.get("max_rounds", 8))
+    args.max_rounds = args.max_rounds if args.max_rounds is not None else int(preset.get("max_rounds", 5))
+    args.cell_timeout = args.cell_timeout if args.cell_timeout is not None else int(preset.get("cell_timeout", 0))
     args.opt_rounds = args.opt_rounds if args.opt_rounds is not None else int(preset.get("opt_rounds", 3))
     args.max_truncations = args.max_truncations if args.max_truncations is not None else int(preset.get("max_truncations", 2))
     args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 32768))
@@ -1831,12 +1870,21 @@ def main(argv=None) -> int:
 
     jobs = schedule_jobs_lpt([(t, m, tgt, arm) for t in tasks for m in models for tgt in targets for arm in arms])
     cells = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(args.workers, len(jobs))) as ex:
+    t_run_start = time.monotonic()
+    n_workers = _resolve_workers(args.workers, len(jobs))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
         futs = [ex.submit(run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm) for (t, m, tgt, arm) in jobs]
         for fut in concurrent.futures.as_completed(futs):
             cells.append(fut.result())
             # Progressive atomic summary update so finished cells are readable immediately without waiting for stragglers.
             write_results(args.run_id, prereg_sha, tasks, models, targets, cells, baseline_p, expected_total=len(jobs))
+            if len(cells) % 10 == 0 or len(cells) == len(jobs):
+                n_ok = sum(1 for c in cells if c.get("strict_pass"))
+                el_m = (time.monotonic() - t_run_start) / 60.0
+                print(
+                    f"[progress] {len(cells)}/{len(jobs)} done in {el_m:.1f}m | {n_ok} pass | ${budget.spent:.2f}",
+                    flush=True,
+                )
 
     j_path, m_path = write_results(args.run_id, prereg_sha, tasks, models, targets, cells, baseline_p, expected_total=len(jobs))
     print(f"[done] wrote {j_path.relative_to(ROOT)} and {m_path.relative_to(ROOT)}", flush=True)

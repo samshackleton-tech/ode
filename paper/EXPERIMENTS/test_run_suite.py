@@ -638,6 +638,86 @@ class TestRunSuite(unittest.TestCase):
         self.assertIn("HTTP 400", str(cm.exception))
         self.assertEqual(bad_calls[0], 1)
 
+    def test_19_wall_clock_speedups_and_fast_panel(self):
+        """Fast 5-model panel drops Ergo and Gemini-4-Neon; workers uncap queueing; slow drops cap retries."""
+        import http.client
+        from unittest import mock
+
+        # 1. Fast default panel drops amazon/ergo-1.0 and google/gemini-4-neon
+        self.assertEqual(len(run_suite.DEFAULT_FAST_MODELS), 5)
+        for dropped in ("amazon/ergo-1.0", "google/gemini-4-neon"):
+            self.assertNotIn(dropped, run_suite.DEFAULT_FAST_MODELS)
+        for kept in (
+            "openai/gpt-6.2-astra",
+            "anthropic/claude-fable-5.2",
+            "anthropic/claude-haiku-5.5",
+            "meta/muse-spark-open",
+            "moonshotai/kimi-k3.1-pro",
+        ):
+            self.assertIn(kept, run_suite.DEFAULT_FAST_MODELS)
+
+        # 2. Default workers=0 launches all jobs concurrently (zero queueing)
+        self.assertEqual(run_suite._resolve_workers(0, 182), 182)
+        self.assertEqual(run_suite._resolve_workers(0, 40), 40)
+        self.assertEqual(run_suite._resolve_workers(32, 182), 32)
+        self.assertEqual(run_suite._resolve_workers(0, 0), 1)
+
+        # 3. LPT scheduling launches slowest cells (fable + aes_sbox16) before fast cells (astra + ipv4_valid)
+        jobs = [
+            ({"id": "ipv4_valid"}, "openai/gpt-6.2-astra", "arm64", "ode"),
+            ({"id": "aes_sbox16"}, "anthropic/claude-fable-5.2", "x86_64", "ode"),
+            ({"id": "verifier_arm64_decode"}, "moonshotai/kimi-k3.1-pro", "x86_64", "ode"),
+        ]
+        ordered = run_suite.schedule_jobs_lpt(jobs)
+        self.assertEqual(ordered[0][0]["id"], "aes_sbox16")
+        self.assertEqual(ordered[0][1], "anthropic/claude-fable-5.2")
+        self.assertEqual(ordered[-1][1], "openai/gpt-6.2-astra")
+
+        # 4. Slow HTTP drops (>= slow_drop_s) retry at most once (2 total attempts), never 5x
+        class _SlowDropResp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                raise http.client.IncompleteRead(b"partial", 100)
+
+        t_now = [1000.0]
+        def _fake_mono():
+            return t_now[0]
+        slow_calls = [0]
+        def _fake_slow_open(req, timeout=60):
+            slow_calls[0] += 1
+            t_now[0] += 150.0  # each dropped attempt burned 150s (> 120s)
+            return _SlowDropResp()
+
+        msgs = [{"role": "user", "content": "hi"}]
+        with mock.patch.object(run_suite.urllib.request, "urlopen", side_effect=_fake_slow_open), \
+             mock.patch.object(run_suite.time, "monotonic", side_effect=_fake_mono), \
+             mock.patch.object(run_suite.time, "sleep", return_value=None):
+            with self.assertRaises(RuntimeError):
+                run_suite.call_openrouter("openai/gpt-6.2-astra", msgs, "k", max_tokens=64)
+        self.assertEqual(slow_calls[0], 2)
+
+        # 5. Respects explicit deadline_monotonic (stops retrying once deadline is exceeded)
+        t_now2 = [2000.0]
+        dl_calls = [0]
+        def _fake_dl_open(req, timeout=60):
+            dl_calls[0] += 1
+            t_now2[0] += 30.0
+            return _SlowDropResp()
+
+        with mock.patch.object(run_suite.urllib.request, "urlopen", side_effect=_fake_dl_open), \
+             mock.patch.object(run_suite.time, "monotonic", side_effect=lambda: t_now2[0]), \
+             mock.patch.object(run_suite.time, "sleep", return_value=None) as m_sleep:
+            with self.assertRaises(RuntimeError):
+                run_suite.call_openrouter(
+                    "openai/gpt-6.2-astra", msgs, "k", max_tokens=64,
+                    deadline_monotonic=2020.0,
+                )
+        self.assertEqual(dl_calls[0], 1)
+        m_sleep.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
