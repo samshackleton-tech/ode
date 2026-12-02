@@ -1020,13 +1020,34 @@ def _join_spec_tokens(parts):
 # AST Helpers: Compile-time Unrolling, Variable/Call/Write-Set Analysis
 # ---------------------------------------------------------------------------
 
-def _subst_expr(e, vname, kval):
+def iter_real_asm(lines):
+    """Yield stripped executable assembly lines, skipping blank lines, `@labels`,
+    `wrap`, and `place { ... }` / `check { ... }` blocks."""
+    in_block = False
+    for raw in lines:
+        s = raw.strip()
+        if s in ("place {", "check {"):
+            in_block = True
+            continue
+        if in_block:
+            if s == "}":
+                in_block = False
+            continue
+        if not s or s.startswith("@") or s == "wrap":
+            continue
+        yield s
+
+
+def _fold_expr(e, env, *, require_u64=False):
+    """Substitute variable constants from `env` and fold compile-time arithmetic and `select`s."""
+    if not env:
+        return e
     def rw(n):
-        if isinstance(n, Var) and n.name == vname:
-            return Num(kval, n.line)
+        if isinstance(n, Var) and n.name in env:
+            return Num(env[n.name], n.line)
         if isinstance(n, BinOp) and isinstance(n.left, Num) and isinstance(n.right, Num):
             val = _const_eval_binop(n.op, n.left.val, n.right.val)
-            if val is not None:
+            if val is not None and (not require_u64 or 0 <= val < (1 << 64)):
                 return Num(val, n.line)
         if isinstance(n, Select):
             cv = _const_eval_cond(n.cond)
@@ -1034,6 +1055,10 @@ def _subst_expr(e, vname, kval):
                 return n.then_e if cv else n.else_e
         return n
     return map_expr(e, rw)
+
+
+def _subst_expr(e, vname, kval):
+    return _fold_expr(e, {vname: kval}, require_u64=False)
 
 
 def _const_eval_cond(c):
@@ -1176,23 +1201,13 @@ def _alpha_rename_blocks(stmts, param_names):
     seq = [0]
 
     def ren_expr(e, env):
-        if isinstance(e, Var):
-            return Var(env.get(e.name, e.name), e.line)
-        if isinstance(e, IndexLoad):
-            return IndexLoad(env.get(e.buf, e.buf), ren_expr(e.idx, env), e.width, e.line)
-        if isinstance(e, BinOp):
-            return BinOp(e.op, ren_expr(e.left, env), ren_expr(e.right, env), e.line)
-        if isinstance(e, Cmp):
-            return Cmp(e.op, ren_expr(e.left, env), ren_expr(e.right, env), e.line)
-        if isinstance(e, BoolOp):
-            return BoolOp(e.op, ren_expr(e.left, env), ren_expr(e.right, env), e.line)
-        if isinstance(e, NotOp):
-            return NotOp(ren_expr(e.expr, env), e.line)
-        if isinstance(e, Select):
-            return Select(ren_expr(e.cond, env), ren_expr(e.then_e, env), ren_expr(e.else_e, env), e.line)
-        if isinstance(e, Call):
-            return Call(e.name, [ren_expr(a, env) for a in e.args], e.line)
-        return e
+        def rw(n):
+            if isinstance(n, Var):
+                return Var(env.get(n.name, n.name), n.line)
+            if isinstance(n, IndexLoad) and isinstance(n.buf, str):
+                return IndexLoad(env.get(n.buf, n.buf), n.idx, n.width, n.line)
+            return n
+        return map_expr(e, rw)
 
     def ren_spec(s, env):
         if not s:
@@ -1540,21 +1555,7 @@ def _const_eval_expr(e, env):
 
 
 def _subst_consts_expr(e, env):
-    if not env:
-        return e
-    def rw(n):
-        if isinstance(n, Var) and n.name in env:
-            return Num(env[n.name], n.line)
-        if isinstance(n, BinOp) and isinstance(n.left, Num) and isinstance(n.right, Num):
-            v = _const_eval_binop(n.op, n.left.val, n.right.val)
-            if v is not None and 0 <= v < (1 << 64):
-                return Num(v, n.line)
-        if isinstance(n, Select):
-            cv = _const_eval_cond(n.cond)
-            if cv is not None:
-                return n.then_e if cv else n.else_e
-        return n
-    return map_expr(e, rw)
+    return _fold_expr(e, env, require_u64=True)
 
 
 def _fold_const_lets(stmts, arch=None):
@@ -1562,6 +1563,11 @@ def _fold_const_lets(stmts, arch=None):
     constant masks/shifts (`c & m`, `x >> sh`) use immediate operands and zero physical registers."""
     mutated = _mutated_vars(stmts)
     const_vals = {}
+
+    def _sub_cs(s, env):
+        for k, v in env.items():
+            s = re.sub(rf"(?<![\w$.]){re.escape(k)}(?![\w$])", str(v), s)
+        return s
 
     def walk(body, env):
         out = []
@@ -1598,18 +1604,8 @@ def _fold_const_lets(stmts, arch=None):
                 out.append(ReturnStmt(_subst_consts_expr(st.expr, cur) if st.expr is not None else None, st.line))
             elif isinstance(st, ExprStmt):
                 out.append(ExprStmt(_subst_consts_expr(st.expr, cur), st.line))
-            elif isinstance(st, JoinStmt):
-                def _sub_cs(s):
-                    for k, v in cur.items():
-                        s = re.sub(rf"(?<![\w$.]){re.escape(k)}(?![\w$])", str(v), s)
-                    return s
-                out.append(JoinStmt([_sub_cs(f) for f in st.facts], st.line))
-            elif isinstance(st, CheckStmt):
-                def _sub_cs(s):
-                    for k, v in cur.items():
-                        s = re.sub(rf"(?<![\w$.]){re.escape(k)}(?![\w$])", str(v), s)
-                    return s
-                out.append(CheckStmt([_sub_cs(f) for f in st.facts], st.line))
+            elif isinstance(st, (JoinStmt, CheckStmt)):
+                out.append(type(st)([_sub_cs(f, cur) for f in st.facts], st.line))
             elif isinstance(st, (BufStmt, BreakStmt, ContinueStmt)):
                 out.append(st)
             else:

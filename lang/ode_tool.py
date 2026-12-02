@@ -95,19 +95,27 @@ def _fmt_const(n):
     return str(n)
 
 
+def _cget(contract, key, default=None):
+    """Read field `key` from a parsed contract (dict or object), or return `default`."""
+    if contract is None:
+        return default
+    if isinstance(contract, dict):
+        return contract.get(key, default)
+    return getattr(contract, key, default)
+
+
 def _var_labels(target, info=None, contract=None):
     """Map variable index i -> readable label like `rdx(len)` or `v17`."""
     base = REG_NAMES_ARM if target == "arm64" else REG_NAMES_X86
     arg_regs = ARG_REGS_ARM if target == "arm64" else ARG_REGS_X86
     param_by_reg = {}
     if contract is not None:
-        calling = contract.get("calling") if isinstance(contract, dict) else getattr(contract, "calling", None)
+        calling = _cget(contract, "calling")
         if calling and calling.get("in"):
             for pname, rname in calling["in"].items():
                 param_by_reg[rname] = pname
         else:
-            params = contract["args"] if isinstance(contract, dict) else getattr(contract, "args", [])
-            for idx, (pname, _) in enumerate(params):
+            for idx, (pname, _) in enumerate(_cget(contract, "args") or ()):
                 if idx < len(arg_regs):
                     param_by_reg[arg_regs[idx]] = pname
     alias_by_reg = {}
@@ -191,12 +199,8 @@ def _reachable_defs_for_contract(spec_text, contract):
         elif isinstance(expr, dict):
             for x in expr.values():
                 _collect_names(x)
-    if isinstance(contract, dict):
-        for k in ("returns", "ensures", "requires"):
-            _collect_names(contract.get(k))
-    else:
-        for k in ("returns", "ensures", "requires"):
-            _collect_names(getattr(contract, k, None))
+    for k in ("returns", "ensures", "requires"):
+        _collect_names(_cget(contract, k))
     if not seeds:
         return None
     reach = set(seeds)
@@ -617,7 +621,7 @@ def after_the_declarations(args, report):
 def _fixed_count_args(contract, name=None):
     """The arguments of the contract that are runs of a fixed count (`step: 16 bytes`), as (name, count); only
     the one called `name`, where a name is given."""
-    args = (contract.get("args") if isinstance(contract, dict) else getattr(contract, "args", None)) or []
+    args = _cget(contract, "args") or []
     args = [arg for arg in args if isinstance(arg, (tuple, list)) and len(arg) == 2]
     # (in the statement of an exported function the arguments are `a0`, `a1`, ... in their order)
     m_nth = re.fullmatch(r"a(\d+)", name or "")
@@ -647,7 +651,7 @@ def _unwritten_list_hint(info, contract, row, is_hl):
     """`a list is expected` comes at a `return`: the contract's `ensures RUN = f(args)` names a list made thing by
     thing, and nothing says what the code has written of the run. The verifier knows that from the last place
     come through before the `return`: a loop's `writes` clause. A loop after it that says nothing forgets it."""
-    leaves = (contract.get("leaves") if isinstance(contract, dict) else getattr(contract, "leaves", None)) or []
+    leaves = _cget(contract, "leaves") or []
     runs = [lv.get("name") for lv in leaves if isinstance(lv, dict) and lv.get("name")]
     run = runs[0] if len(runs) == 1 else "RUN"
     if not is_hl:
@@ -718,10 +722,8 @@ def _local_wrapper_def_hint(info, contract, contracts, spec_text):
         return None
 
     roots = set()
-    ret_s = contract.get("returns") if isinstance(contract, dict) else getattr(contract, "returns", None)
-    roots.update(_called_names(ret_s))
-    ens_list = contract.get("ensures", []) if isinstance(contract, dict) else getattr(contract, "ensures", [])
-    for e in (ens_list or ()):
+    roots.update(_called_names(_cget(contract, "returns")))
+    for e in (_cget(contract, "ensures") or ()):
         roots.update(_called_names(e))
     roots &= set(defs.keys())
     if not roots:
@@ -744,7 +746,7 @@ def _local_wrapper_def_hint(info, contract, contracts, spec_text):
         cc = contracts.get(callee)
         if not cc:
             continue
-        cret = cc.get("returns") if isinstance(cc, dict) else getattr(cc, "returns", None)
+        cret = _cget(cc, "returns")
         dname = _top_call_name(cret)
         if dname and dname in defs and dname not in reach:
             return (
@@ -761,7 +763,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     m_need = re.search(r"instruction needs `([^`]+)` of the processor", reason)
     if m_need:
         need_w = m_need.group(1)
-        c_needs = (contract.get("needs", []) if isinstance(contract, dict) else getattr(contract, "needs", [])) if contract else []
+        c_needs = _cget(contract, "needs") or []
         if c_needs:
             cur = "`" + " ".join(f"needs {w}" if cond is None else f"needs {w} if {cond[0]} == {cond[1]}" for w, cond in c_needs) + "`"
         else:
@@ -785,9 +787,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         with_helper = _trace_hint(reason, info, contract, row, contracts)
         if with_helper is not None:
             return with_helper
-        td = []
-        if contract is not None:
-            td = contract.get("trace", []) if isinstance(contract, dict) else getattr(contract, "trace", [])
+        td = _cget(contract, "trace") or []
         listed = ", ".join(str(x) for x in td) if td else "(none)"
         return (f"hint: contract `trace depends on` lists {listed}; avoid branching/indexing on other inputs, "
                 f"use `select`/branchless instructions, or check whether a called helper's `trace depends on` omits an argument it uses")
@@ -1493,13 +1493,11 @@ def default_args_from_spec(spec_text, symbol, target, align=0):
     arg_regs = ARG_REGS_ARM if target == "arm64" else ARG_REGS_X86
     init_regs = {}
     init_mem = {}
-    base = 0x100000
-    step = 0x10000
     c = spec.contracts[symbol]
     # Distinct pages + distinct low-12-bit offsets (+0x400 per arg) so default aligned buffers have no artificial 4K aliasing.
     base = 0x100000
     step = 0x10400
-    params = c["args"] if isinstance(c, dict) else getattr(c, "args", [])
+    params = _cget(c, "args") or []
     for idx, (pname, ptype) in enumerate(params):
         if idx >= len(arg_regs):
             break

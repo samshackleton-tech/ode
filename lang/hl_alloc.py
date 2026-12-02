@@ -9,7 +9,7 @@ from hl_ast import (
     ARM_ARGS, ARM_PRIVATE_ARGS, ARM_SCRATCH, ARM_CALLER_POOL, ARM_CALLEE_SAVED,
     _VEC4_INTRINSICS, _VEC16_INTRINSICS, _calls_a_fn,
     _is_on_stack, _used_vars_expr, _has_real_call_expr, _collect_real_calls_expr,
-    _expr_is_tail_call, _stmts_always_exit, _clobber_sensitive_vars,
+    _expr_is_tail_call, _stmts_always_exit, _clobber_sensitive_vars, iter_real_asm,
 )
 
 
@@ -1229,15 +1229,8 @@ def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers, self
                else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL + X86_CALLEE_SAVED))
     r32_to_64 = {v: k for k, v in X86_REG32.items()}
     r8_to_64 = {v: k for k, v in X86_REG8.items()}
-    in_place = False
-    for raw in asm_lines:
-        s = raw.strip()
-        if s in ("place {", "check {"):
-            in_place = True; continue
-        if in_place:
-            if s == "}": in_place = False
-            continue
-        if not s or s.startswith("@") or s in ("wrap", "ret", "vzeroupper"):
+    for s in iter_real_asm(asm_lines):
+        if s in ("ret", "vzeroupper"):
             continue
         m_call = re.match(r"^(?:call|bl|jmp|b)\s+([A-Za-z_]\w*)$", s)
         if m_call:

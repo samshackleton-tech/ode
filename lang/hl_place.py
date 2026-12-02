@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """High-Level Ode Phase 3: Spec-Fact Extraction, Loop `place` Helpers & Post-Lowering Invariants."""
 from hl_ast import (
-    Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, _negate_cond,
+    Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, _negate_cond, iter_real_asm,
     X86_CALLER_POOL, X86_CALLEE_SAVED, X86_SCRATCH, ARM_ARGS, ARM_CALLER_POOL, ARM_CALLEE_SAVED, ARM_SCRATCH,
 )
 
@@ -238,18 +238,7 @@ def verify_lowered_invariants(lowerer, asm_lines):
         just_closed_place = False
 
     # 6. Callee-saved prologue / epilogue symmetry on every `ret` (and tail call)
-    real_insns = []
-    in_b = False
-    for raw in asm_lines:
-        s = raw.strip()
-        if s in ("place {", "check {"):
-            in_b = True; continue
-        if in_b:
-            if s == "}": in_b = False
-            continue
-        if not s or s.startswith("@") or s == "wrap":
-            continue
-        real_insns.append(s)
+    real_insns = list(iter_real_asm(asm_lines))
 
     if lowerer.arch == "x86_64":
         exp_pops = [f"pop {r}" for r in reversed(lowerer.callee_saved)]
