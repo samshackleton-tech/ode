@@ -1591,23 +1591,25 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           ((do
             let (xa, s) ← numberV ctx deeper s3 ra
             let (xb, s) ← numberV ctx deeper s rb
-            if Lin.isConst xa = some 1 && Lin.isConst xb = some 0 then
-              pure (.val (.lin r), s)
-            else if Lin.isConst xa = some 0 && Lin.isConst xb = some 1 then
-              pure (.val (.lin (Lin.sub (Lin.const 1) r)), s)
-            else if Lin.isConst xa = some 0 && isBit s.facts xb then
-              let (rv, s') := symAndBitKnown s (Lin.sub (Lin.const 1) r) xb
-              pure (.val (.lin rv), s')
-            else if Lin.isConst xb = some 0 && isBit s.facts xa then
-              let (rv, s') := symAndBitKnown s r xa
-              pure (.val (.lin rv), s')
-            else if Lin.isConst xa = some 1 && isBit s.facts xb then
-              let (rv, s') := symOrBitKnown s r xb
-              pure (.val (.lin rv), s')
-            else if Lin.isConst xb = some 1 && isBit s.facts xa then
-              let (rv, s') := symOrBitKnown s (Lin.sub (Lin.const 1) r) xa
-              pure (.val (.lin rv), s')
-            else refuse "a branch on a bit whose arms are not 0/1") : V (SRes × Sym)) items_k = .ok ((res_k, s_out), rest_k) →
+            match Lin.isConst xa, Lin.isConst xb with
+            | some ka, some kb =>
+              pure (.val (.lin (Lin.add (Lin.const kb) (Lin.scale (ka - kb) r))), s)
+            | _, _ =>
+              if Lin.isConst xa = some 0 && isBit s.facts xb then
+                let (rv, s') := symAndBitKnown s (Lin.sub (Lin.const 1) r) xb
+                pure (.val (.lin rv), s')
+              else if Lin.isConst xb = some 0 && isBit s.facts xa then
+                let (rv, s') := symAndBitKnown s r xa
+                pure (.val (.lin rv), s')
+              else if Lin.isConst xa = some 1 && isBit s.facts xb then
+                let (rv, s') := symOrBitKnown s r xb
+                pure (.val (.lin rv), s')
+              else if Lin.isConst xb = some 1 && isBit s.facts xa then
+                let (rv, s') := symOrBitKnown s (Lin.sub (Lin.const 1) r) xa
+                pure (.val (.lin rv), s')
+              else do
+                let lt ← isBelow s.facts r (Lin.const 1)
+                pure (.val (.lin (if lt then xb else xa)), s)) : V (SRes × Sym)) items_k = .ok ((res_k, s_out), rest_k) →
           ∃ ρ', Carried ctx s0 ρ s ρ' s_out st ∧
             res_k.sem ctx s0 ρ' (semEnv ctx s0 ρ' env) (.ifx c a b) ∧ res_k.bounded s_out.nvars := by
         intro _ _ _ _ hn
@@ -1631,130 +1633,170 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         have hr05 : 0 ≤ ev ρ5 r := by omega
         have hr15 : ev ρ5 r ≤ 1 := by omega
         have hr01 : ev ρ5 r = 0 ∨ ev ρ5 r = 1 := by omega
-        dsimp only at hn
-        split at hn
-        next h10 =>
-          have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at h10
-          have exa : ev ρ5 xa = 1 := ev_isConst h10.1
-          have exb : ev ρ5 xb = 0 := ev_isConst h10.2
-          refine ⟨ρ5, c15, ?_, br5⟩
-          show Value ctx.defs (semEnv ctx s0 ρ5 env) (.ifx c a b) (.int (ev ρ5 r))
-          rcases hr01 with h0 | h1
-          · rw [h0] at hvc5 ⊢; exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
-          · rw [h1] at hvc5 ⊢; exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
-        next =>
+        have bit_else : ∀ {res_k : SRes} {s_out : Sym} {items_k rest_k : Items},
+            ((if Lin.isConst xa = some 0 && isBit s5.facts xb then
+                let (rv, s') := symAndBitKnown s5 (Lin.sub (Lin.const 1) r) xb
+                pure (.val (.lin rv), s')
+              else if Lin.isConst xb = some 0 && isBit s5.facts xa then
+                let (rv, s') := symAndBitKnown s5 r xa
+                pure (.val (.lin rv), s')
+              else if Lin.isConst xa = some 1 && isBit s5.facts xb then
+                let (rv, s') := symOrBitKnown s5 r xb
+                pure (.val (.lin rv), s')
+              else if Lin.isConst xb = some 1 && isBit s5.facts xa then
+                let (rv, s') := symOrBitKnown s5 (Lin.sub (Lin.const 1) r) xa
+                pure (.val (.lin rv), s')
+              else do
+                let lt ← isBelow s5.facts r (Lin.const 1)
+                pure (.val (.lin (if lt then xb else xa)), s5)) : V (SRes × Sym)) items_k = .ok ((res_k, s_out), rest_k) →
+            ∃ ρ', Carried ctx s0 ρ s ρ' s_out st ∧
+              res_k.sem ctx s0 ρ' (semEnv ctx s0 ρ' env) (.ifx c a b) ∧ res_k.bounded s_out.nvars := by
+          intro _ _ _ _ hn
           split at hn
-          next h01 =>
+          next h0b =>
             have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
-            simp only [Bool.and_eq_true, decide_eq_true_eq] at h01
-            have exa : ev ρ5 xa = 0 := ev_isConst h01.1
-            have exb : ev ρ5 xb = 1 := ev_isConst h01.2
-            refine ⟨ρ5, c15, ?_, bounded_sub (bounded_const _ _) br5⟩
-            show Value ctx.defs (semEnv ctx s0 ρ5 env) (.ifx c a b) (.int (ev ρ5 (Lin.sub (Lin.const 1) r)))
-            rw [ev_sub, ev_const]
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at h0b
+            have exa : ev ρ5 xa = 0 := ev_isConst h0b.1
+            obtain ⟨hb0, hb1b⟩ := isBit_sound h0b.2 c5.holds.facts
+            have bnr : bounded s5.nvars (Lin.sub (Lin.const 1) r) := bounded_sub (bounded_const _ _) br5
+            have hnr0 : 0 ≤ ev ρ5 (Lin.sub (Lin.const 1) r) := by rw [ev_sub, ev_const]; omega
+            have hnr1 : ev ρ5 (Lin.sub (Lin.const 1) r) ≤ 1 := by rw [ev_sub, ev_const]; omega
+            obtain ⟨ρ6, c6, brv, erv⟩ := symAndBitKnown_sound c5.holds c5.wf hnr0 hnr1 bnr hb0 hb1b bxb
+            refine ⟨ρ6, c15.then c6, ?_, brv⟩
+            show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symAndBitKnown s5 (Lin.sub (Lin.const 1) r) xb).1))
+            rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv, ev_sub, ev_const]
             rcases hr01 with h0 | h1
-            · rw [h0] at hvc5 ⊢; exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
-            · rw [h1] at hvc5 ⊢; exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
+            · rw [h0] at hvc5 ⊢
+              have hxbb : (ev ρ5 xb).toNat ≤ 1 := by omega
+              have eqv : (((1 &&& (ev ρ5 xb).toNat : Nat) : Int)) = ev ρ5 xb := by
+                rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxbb with h | h <;> simp [h] <;> omega
+              simp only [Int.sub_zero, Int.toNat_one]
+              rw [eqv]
+              exact (Value.ifx hvc5 _).mpr (by simpa using vxb5)
+            · rw [h1] at hvc5 ⊢
+              simp only [Int.sub_self, Int.toNat_zero, Nat.zero_and, Int.natCast_zero]
+              exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
           next =>
             split at hn
-            next h0b =>
+            next hb0 =>
               have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
-              simp only [Bool.and_eq_true, decide_eq_true_eq] at h0b
-              have exa : ev ρ5 xa = 0 := ev_isConst h0b.1
-              obtain ⟨hb0, hb1b⟩ := isBit_sound h0b.2 c5.holds.facts
-              have bnr : bounded s5.nvars (Lin.sub (Lin.const 1) r) := bounded_sub (bounded_const _ _) br5
-              have hnr0 : 0 ≤ ev ρ5 (Lin.sub (Lin.const 1) r) := by rw [ev_sub, ev_const]; omega
-              have hnr1 : ev ρ5 (Lin.sub (Lin.const 1) r) ≤ 1 := by rw [ev_sub, ev_const]; omega
-              obtain ⟨ρ6, c6, brv, erv⟩ := symAndBitKnown_sound c5.holds c5.wf hnr0 hnr1 bnr hb0 hb1b bxb
+              simp only [Bool.and_eq_true, decide_eq_true_eq] at hb0
+              have exb : ev ρ5 xb = 0 := ev_isConst hb0.1
+              obtain ⟨ha0, ha1⟩ := isBit_sound hb0.2 c5.holds.facts
+              obtain ⟨ρ6, c6, brv, erv⟩ := symAndBitKnown_sound c5.holds c5.wf hr05 hr15 br5 ha0 ha1 bxa5
               refine ⟨ρ6, c15.then c6, ?_, brv⟩
-              show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symAndBitKnown s5 (Lin.sub (Lin.const 1) r) xb).1))
-              rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv, ev_sub, ev_const]
+              show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symAndBitKnown s5 r xa).1))
+              rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv]
               rcases hr01 with h0 | h1
               · rw [h0] at hvc5 ⊢
-                have hxbb : (ev ρ5 xb).toNat ≤ 1 := by omega
-                have eqv : (((1 &&& (ev ρ5 xb).toNat : Nat) : Int)) = ev ρ5 xb := by
-                  rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxbb with h | h <;> simp [h] <;> omega
-                simp only [Int.sub_zero, Int.toNat_one]
-                rw [eqv]
-                exact (Value.ifx hvc5 _).mpr (by simpa using vxb5)
+                simp only [Int.toNat_zero, Nat.zero_and, Int.natCast_zero]
+                exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
               · rw [h1] at hvc5 ⊢
-                simp only [Int.sub_self, Int.toNat_zero, Nat.zero_and, Int.natCast_zero]
-                exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
+                have hxaa : (ev ρ5 xa).toNat ≤ 1 := by omega
+                have eqv : (((1 &&& (ev ρ5 xa).toNat : Nat) : Int)) = ev ρ5 xa := by
+                  rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxaa with h | h <;> simp [h] <;> omega
+                simp only [Int.toNat_one]
+                rw [eqv]
+                exact (Value.ifx hvc5 _).mpr (by simpa using vxa5)
             next =>
               split at hn
-              next hb0 =>
+              next h1b =>
                 have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
-                simp only [Bool.and_eq_true, decide_eq_true_eq] at hb0
-                have exb : ev ρ5 xb = 0 := ev_isConst hb0.1
-                obtain ⟨ha0, ha1⟩ := isBit_sound hb0.2 c5.holds.facts
-                obtain ⟨ρ6, c6, brv, erv⟩ := symAndBitKnown_sound c5.holds c5.wf hr05 hr15 br5 ha0 ha1 bxa5
+                simp only [Bool.and_eq_true, decide_eq_true_eq] at h1b
+                have exa : ev ρ5 xa = 1 := ev_isConst h1b.1
+                obtain ⟨hb0, hb1b⟩ := isBit_sound h1b.2 c5.holds.facts
+                obtain ⟨ρ6, c6, brv, erv⟩ := symOrBitKnown_sound c5.holds c5.wf hr05 hr15 br5 hb0 hb1b bxb
                 refine ⟨ρ6, c15.then c6, ?_, brv⟩
-                show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symAndBitKnown s5 r xa).1))
+                show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symOrBitKnown s5 r xb).1))
                 rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv]
                 rcases hr01 with h0 | h1
                 · rw [h0] at hvc5 ⊢
-                  simp only [Int.toNat_zero, Nat.zero_and, Int.natCast_zero]
-                  exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
+                  simp only [Int.toNat_zero, Nat.zero_or]
+                  have eqv : ((ev ρ5 xb).toNat : Int) = ev ρ5 xb := Int.toNat_of_nonneg hb0
+                  rw [eqv]
+                  exact (Value.ifx hvc5 _).mpr (by simpa using vxb5)
                 · rw [h1] at hvc5 ⊢
-                  have hxaa : (ev ρ5 xa).toNat ≤ 1 := by omega
-                  have eqv : (((1 &&& (ev ρ5 xa).toNat : Nat) : Int)) = ev ρ5 xa := by
-                    rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxaa with h | h <;> simp [h] <;> omega
+                  have hxbb : (ev ρ5 xb).toNat ≤ 1 := by omega
+                  have eqv : (((1 ||| (ev ρ5 xb).toNat : Nat) : Int)) = 1 := by
+                    rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxbb with h | h <;> simp [h]
                   simp only [Int.toNat_one]
                   rw [eqv]
-                  exact (Value.ifx hvc5 _).mpr (by simpa using vxa5)
+                  exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
               next =>
                 split at hn
-                next h1b =>
+                next hb1 =>
                   have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
-                  simp only [Bool.and_eq_true, decide_eq_true_eq] at h1b
-                  have exa : ev ρ5 xa = 1 := ev_isConst h1b.1
-                  obtain ⟨hb0, hb1b⟩ := isBit_sound h1b.2 c5.holds.facts
-                  obtain ⟨ρ6, c6, brv, erv⟩ := symOrBitKnown_sound c5.holds c5.wf hr05 hr15 br5 hb0 hb1b bxb
+                  simp only [Bool.and_eq_true, decide_eq_true_eq] at hb1
+                  have exb : ev ρ5 xb = 1 := ev_isConst hb1.1
+                  obtain ⟨ha0, ha1⟩ := isBit_sound hb1.2 c5.holds.facts
+                  have bnr : bounded s5.nvars (Lin.sub (Lin.const 1) r) := bounded_sub (bounded_const _ _) br5
+                  have hnr0 : 0 ≤ ev ρ5 (Lin.sub (Lin.const 1) r) := by rw [ev_sub, ev_const]; omega
+                  have hnr1 : ev ρ5 (Lin.sub (Lin.const 1) r) ≤ 1 := by rw [ev_sub, ev_const]; omega
+                  obtain ⟨ρ6, c6, brv, erv⟩ := symOrBitKnown_sound c5.holds c5.wf hnr0 hnr1 bnr ha0 ha1 bxa5
                   refine ⟨ρ6, c15.then c6, ?_, brv⟩
-                  show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symOrBitKnown s5 r xb).1))
-                  rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv]
+                  show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symOrBitKnown s5 (Lin.sub (Lin.const 1) r) xa).1))
+                  rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv, ev_sub, ev_const]
                   rcases hr01 with h0 | h1
                   · rw [h0] at hvc5 ⊢
-                    simp only [Int.toNat_zero, Nat.zero_or]
-                    have eqv : ((ev ρ5 xb).toNat : Int) = ev ρ5 xb := Int.toNat_of_nonneg hb0
+                    have hxaa : (ev ρ5 xa).toNat ≤ 1 := by omega
+                    have eqv : (((1 ||| (ev ρ5 xa).toNat : Nat) : Int)) = 1 := by
+                      rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxaa with h | h <;> simp [h]
+                    simp only [Int.sub_zero, Int.toNat_one]
                     rw [eqv]
-                    exact (Value.ifx hvc5 _).mpr (by simpa using vxb5)
+                    exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
                   · rw [h1] at hvc5 ⊢
-                    have hxbb : (ev ρ5 xb).toNat ≤ 1 := by omega
-                    have eqv : (((1 ||| (ev ρ5 xb).toNat : Nat) : Int)) = 1 := by
-                      rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxbb with h | h <;> simp [h]
-                    simp only [Int.toNat_one]
+                    simp only [Int.sub_self, Int.toNat_zero, Nat.zero_or]
+                    have eqv : ((ev ρ5 xa).toNat : Int) = ev ρ5 xa := Int.toNat_of_nonneg ha0
                     rw [eqv]
-                    exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
+                    exact (Value.ifx hvc5 _).mpr (by simpa using vxa5)
                 next =>
-                  split at hn
-                  next hb1 =>
-                    have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
-                    simp only [Bool.and_eq_true, decide_eq_true_eq] at hb1
-                    have exb : ev ρ5 xb = 1 := ev_isConst hb1.1
-                    obtain ⟨ha0, ha1⟩ := isBit_sound hb1.2 c5.holds.facts
-                    have bnr : bounded s5.nvars (Lin.sub (Lin.const 1) r) := bounded_sub (bounded_const _ _) br5
-                    have hnr0 : 0 ≤ ev ρ5 (Lin.sub (Lin.const 1) r) := by rw [ev_sub, ev_const]; omega
-                    have hnr1 : ev ρ5 (Lin.sub (Lin.const 1) r) ≤ 1 := by rw [ev_sub, ev_const]; omega
-                    obtain ⟨ρ6, c6, brv, erv⟩ := symOrBitKnown_sound c5.holds c5.wf hnr0 hnr1 bnr ha0 ha1 bxa5
-                    refine ⟨ρ6, c15.then c6, ?_, brv⟩
-                    show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symOrBitKnown s5 (Lin.sub (Lin.const 1) r) xa).1))
-                    rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv, ev_sub, ev_const]
-                    rcases hr01 with h0 | h1
-                    · rw [h0] at hvc5 ⊢
-                      have hxaa : (ev ρ5 xa).toNat ≤ 1 := by omega
-                      have eqv : (((1 ||| (ev ρ5 xa).toNat : Nat) : Int)) = 1 := by
-                        rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxaa with h | h <;> simp [h]
-                      simp only [Int.sub_zero, Int.toNat_one]
-                      rw [eqv]
-                      exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
-                    · rw [h1] at hvc5 ⊢
-                      simp only [Int.sub_self, Int.toNat_zero, Nat.zero_or]
-                      have eqv : ((ev ρ5 xa).toNat : Int) = ev ρ5 xa := Int.toNat_of_nonneg ha0
-                      rw [eqv]
-                      exact (Value.ifx hvc5 _).mpr (by simpa using vxa5)
-                  next => exact (refuse_ok hn).elim
+                  obtain ⟨lt, r6, e6, hn⟩ := V.bind_ok hn
+                  have hlt := isBelow_sound e6 ρ5 c5.holds.facts
+                  rw [ev_const] at hlt
+                  have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
+                  cases lt with
+                  | true =>
+                    have hr0' : ev ρ5 r = 0 := by
+                      have : ev ρ5 r < 1 := by simpa using hlt
+                      omega
+                    refine ⟨ρ5, c15, ?_, bxb⟩
+                    show Value ctx.defs (semEnv ctx s0 ρ5 env) (.ifx c a b) (.int (ev ρ5 xb))
+                    rw [hr0'] at hvc5
+                    exact (Value.ifx hvc5 _).mpr vxb5
+                  | false =>
+                    have hr1' : ev ρ5 r = 1 := by
+                      have : ¬(ev ρ5 r < 1) := by simpa using hlt
+                      omega
+                    refine ⟨ρ5, c15, ?_, bxa5⟩
+                    show Value ctx.defs (semEnv ctx s0 ρ5 env) (.ifx c a b) (.int (ev ρ5 xa))
+                    rw [hr1'] at hvc5
+                    exact (Value.ifx hvc5 _).mpr vxa5
+        dsimp only at hn
+        cases hca : Lin.isConst xa with
+        | some ka =>
+          cases hcb : Lin.isConst xb with
+          | some kb =>
+            simp only [hca, hcb] at hn
+            have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
+            have exa : ev ρ5 xa = ka := ev_isConst hca
+            have exb : ev ρ5 xb = kb := ev_isConst hcb
+            refine ⟨ρ5, c15, ?_, bounded_add (bounded_const _ _) (bounded_scale _ br5)⟩
+            show Value ctx.defs (semEnv ctx s0 ρ5 env) (.ifx c a b)
+              (.int (ev ρ5 (Lin.add (Lin.const kb) (Lin.scale (ka - kb) r))))
+            rw [ev_add, ev_const, ev_scale]
+            rcases hr01 with h0 | h1
+            · rw [h0] at hvc5 ⊢
+              have hval : kb + (ka - kb) * 0 = kb := by omega
+              rw [hval]; exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
+            · rw [h1] at hvc5 ⊢
+              have hval : kb + (ka - kb) * 1 = ka := by omega
+              rw [hval]; exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
+          | none =>
+            simp only [hca, hcb] at hn
+            exact bit_else (by simpa [hca, hcb] using hn)
+        | none =>
+          simp only [hca] at hn
+          exact bit_else (by simpa [hca] using hn)
       cases ra with
       | bit xa =>
         cases rb with
@@ -1809,7 +1851,30 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 have hxa01 : ev ρ3 xa = 0 ∨ ev ρ3 xa = 1 := by omega
                 rcases hxa01 with ha | ha <;> rw [ha] at hva ⊢ <;> simpa using (Value.ifx hvc _).mpr hva
           | lin _ | region _ | slice _ _ _ => simp only at h; exact bit_num h
-        | bit _ | tail _ | list _ => simp only at h; exact bit_num h
+        | bit xb =>
+          simp only at h
+          obtain ⟨lt, r4, e4, h⟩ := V.bind_ok h
+          have hlt := isBelow_sound e4 ρ3 c3.holds.facts
+          rw [ev_const] at hlt
+          have := V.pure_ok h; injection this with hp _; injection hp with he1 he2; subst he1 he2
+          obtain ⟨ha0, ha1, hva⟩ := sra3
+          obtain ⟨hb0, hb1b, hvb⟩ := srb
+          cases lt with
+          | true =>
+            have hr0' : ev ρ3 r = 0 := by
+              have : ev ρ3 r < 1 := by simpa using hlt
+              omega
+            refine ⟨ρ3, c13, ⟨hb0, hb1b, ?_⟩, brb⟩
+            rw [hr0'] at hvc
+            exact (Value.ifx hvc _).mpr hvb
+          | false =>
+            have hr1' : ev ρ3 r = 1 := by
+              have : ¬(ev ρ3 r < 1) := by simpa using hlt
+              omega
+            refine ⟨ρ3, c13, ⟨ha0, ha1, ?_⟩, bra3⟩
+            rw [hr1'] at hvc
+            exact (Value.ifx hvc _).mpr hva
+        | tail _ | list _ => simp only at h; exact bit_num h
       | val va =>
         cases va with
         | bool ta =>

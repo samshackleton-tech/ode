@@ -2689,26 +2689,31 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
       | .val (.bool false), .val (.bool true) => pure (.bit (Lin.sub (Lin.const 1) r), s)
       | .val (.bool true), .val (.bool true) => pure (.val (.bool true), s)
       | .val (.bool false), .val (.bool false) => pure (.val (.bool false), s)
+      | .bit xa, .bit xb => do
+        let lt ← isBelow s.facts r (Lin.const 1)
+        pure (if lt then .bit xb else .bit xa, s)
       | _, _ => do
         let (xa, s) ← numberV ctx deeper s ra
         let (xb, s) ← numberV ctx deeper s rb
-        if Lin.isConst xa = some 1 && Lin.isConst xb = some 0 then
-          pure (.val (.lin r), s)
-        else if Lin.isConst xa = some 0 && Lin.isConst xb = some 1 then
-          pure (.val (.lin (Lin.sub (Lin.const 1) r)), s)
-        else if Lin.isConst xa = some 0 && isBit s.facts xb then
-          let (rv, s') := symAndBitKnown s (Lin.sub (Lin.const 1) r) xb
-          pure (.val (.lin rv), s')
-        else if Lin.isConst xb = some 0 && isBit s.facts xa then
-          let (rv, s') := symAndBitKnown s r xa
-          pure (.val (.lin rv), s')
-        else if Lin.isConst xa = some 1 && isBit s.facts xb then
-          let (rv, s') := symOrBitKnown s r xb
-          pure (.val (.lin rv), s')
-        else if Lin.isConst xb = some 1 && isBit s.facts xa then
-          let (rv, s') := symOrBitKnown s (Lin.sub (Lin.const 1) r) xa
-          pure (.val (.lin rv), s')
-        else refuse "a branch on a bit whose arms are not 0/1"
+        match Lin.isConst xa, Lin.isConst xb with
+        | some ka, some kb =>
+          pure (.val (.lin (Lin.add (Lin.const kb) (Lin.scale (ka - kb) r))), s)
+        | _, _ =>
+          if Lin.isConst xa = some 0 && isBit s.facts xb then
+            let (rv, s') := symAndBitKnown s (Lin.sub (Lin.const 1) r) xb
+            pure (.val (.lin rv), s')
+          else if Lin.isConst xb = some 0 && isBit s.facts xa then
+            let (rv, s') := symAndBitKnown s r xa
+            pure (.val (.lin rv), s')
+          else if Lin.isConst xa = some 1 && isBit s.facts xb then
+            let (rv, s') := symOrBitKnown s r xb
+            pure (.val (.lin rv), s')
+          else if Lin.isConst xb = some 1 && isBit s.facts xa then
+            let (rv, s') := symOrBitKnown s (Lin.sub (Lin.const 1) r) xa
+            pure (.val (.lin rv), s')
+          else do
+            let lt ← isBelow s.facts r (Lin.const 1)
+            pure (.val (.lin (if lt then xb else xa)), s)
     | _ => refuse "a condition that is not true or false"
   | s, .index a i => do
     let (a, s) ← sevalWith ctx deeper env s a

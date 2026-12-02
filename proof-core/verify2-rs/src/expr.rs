@@ -629,10 +629,9 @@ pub fn eval_sexpr(
                     let xb = as_num(ctx, raw_b, env, st, Some(strm))?;
                     let one = r_const_i64(1);
                     let is_const = |row: &Row, k: i64| row.v.is_empty() && row.c == Int::from(k);
-                    if is_const(&xa, 1) && is_const(&xb, 0) {
-                        Ok(SpecVal::Row(r))
-                    } else if is_const(&xa, 0) && is_const(&xb, 1) {
-                        Ok(SpecVal::Row(r_sub(&one, &r)))
+                    if xa.v.is_empty() && xb.v.is_empty() {
+                        let diff = &xa.c - &xb.c;
+                        Ok(SpecVal::Row(r_add(&r_const(xb.c), &r_scale(&diff, &r))))
                     } else if is_const(&xa, 0) && is_bit(st, &xb) {
                         Ok(SpecVal::Row(and_bit_known(st, &r_sub(&one, &r), &xb)))
                     } else if is_const(&xb, 0) && is_bit(st, &xa) {
@@ -642,7 +641,8 @@ pub fn eval_sexpr(
                     } else if is_const(&xb, 1) && is_bit(st, &xa) {
                         Ok(SpecVal::Row(or_bit_known(st, &r_sub(&one, &r), &xa)))
                     } else {
-                        Err("a branch on a bit whose arms are not 0/1".to_string())
+                        let lt = is_below(&st.facts, &r, &one, strm)?;
+                        Ok(SpecVal::Row(if lt { xb } else { xa }))
                     }
                 }
             }
@@ -684,6 +684,30 @@ fn bit_cmp(st: &SymState, cop: &str, lv: &Row, rv: &Row) -> Option<Row> {
     }
 }
 
+fn is_below(
+    facts: &FactList,
+    a: &Row,
+    b: &Row,
+    stream: &mut ProofStream<'_>,
+) -> Result<bool, String> {
+    let diff = r_sub(a, b);
+    if diff.v.is_empty() {
+        return Ok(diff.c.is_negative());
+    }
+    let (tag, _) = stream.pop_tag()?;
+    match tag {
+        "lt" => {
+            entail(facts, &r_sub(&r_sub(b, a), &r_const_i64(1)), stream)?;
+            Ok(true)
+        }
+        "ge" => {
+            entail(facts, &diff, stream)?;
+            Ok(false)
+        }
+        _ => Err(format!("expected `lt`/`ge`, got `{tag}`")),
+    }
+}
+
 pub fn eval_cond_val(
     ctx: &FnCtx<'_>,
     cond: &SExpr,
@@ -722,8 +746,9 @@ pub fn eval_cond_val(
                     (CondVal::Bool(false), CondVal::Bool(true)) => Ok(CondVal::Bit(r_sub(&one, &r))),
                     (CondVal::Bool(true), CondVal::Bool(true)) => Ok(CondVal::Bool(true)),
                     (CondVal::Bool(false), CondVal::Bool(false)) => Ok(CondVal::Bool(false)),
-                    (CondVal::Bit(_), CondVal::Bit(_)) => {
-                        Err("a branch on a bit whose arms are not 0/1".to_string())
+                    (CondVal::Bit(xa), CondVal::Bit(xb)) => {
+                        let lt = is_below(&st.facts, &r, &one, stream)?;
+                        Ok(CondVal::Bit(if lt { xb } else { xa }))
                     }
                 }
             }

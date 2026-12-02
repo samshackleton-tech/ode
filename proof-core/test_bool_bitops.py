@@ -307,6 +307,100 @@ fn ct_base32_decode(out: 100 bytes, src: n bytes, n: number)
             res = _pack(src, "ct_base32_decode", arch)
             self.assertEqual(res["verdict"], "shown", arch)
 
+    @unittest.skipUnless(HAVE_BINS, "requires built odeverify and ode-verify2")
+    def test_07_bit_ifx_general_constant_arms_no_split_both_arches(self):
+        """`if bit == 0 then 0 else 2` and `if bit == 1 then 10 else 3` fold linearly with 0 splits."""
+        src = """
+def ok_b(b) {
+    if b >= 65 && b <= 90 then 1 else 0
+}
+
+def scaled_op(b) {
+    if ok_b(b) == 0 then 0 else 2
+}
+
+def affine_score(b) {
+    if ok_b(b) == 1 then 10 else 3
+}
+
+fn ok_one(b: u64) -> u64
+    requires b < 256
+    returns ok_b(b) below 2
+    trace depends on nothing
+{
+    return select((b -% 65) <= 25, 1, 0)
+}
+
+fn a_op_fn(b: u64) -> u64
+    requires b < 256
+    returns scaled_op(b)
+    trace depends on nothing
+{
+    let k: u64 := ok_one(b)
+    return k + k
+}
+
+fn score_fn(b: u64) -> u64
+    requires b < 256
+    returns affine_score(b)
+    trace depends on nothing
+{
+    let k: u64 := ok_one(b)
+    return 3 + 7 * k
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            for fn in ("a_op_fn", "score_fn"):
+                res = _pack(src, fn, arch)
+                self.assertEqual(res["verdict"], "shown", (arch, fn))
+
+    @unittest.skipUnless(HAVE_BINS, "requires built odeverify and ode-verify2")
+    def test_08_bit_ifx_symbolic_arms_fallback_both_arches(self):
+        """`if bit == 0 then 0 else v` with symbolic arm `v` falls back cleanly instead of refusing."""
+        src = """
+def masked_val(a, b, v) {
+    if a == 0 then 0 else v
+}
+
+fn masked_when_sum_zero(a: u64, b: u64, v: u64) -> u64
+    requires a < 2
+    requires b < 2
+    requires a + b <= 0
+    requires v < 100
+    returns masked_val(a, b, v)
+    trace depends on nothing
+{
+    return 0
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            res = _pack(src, "masked_when_sum_zero", arch)
+            self.assertEqual(res["verdict"], "shown", arch)
+
+    @unittest.skipUnless(HAVE_BINS, "requires built odeverify and ode-verify2")
+    def test_09_bit_ifx_two_bit_arms_cond_fallback_both_arches(self):
+        """Nested bit condition `if a == 1 then (b == 1) else (c == 1)` falls back cleanly."""
+        src = """
+def mux_bit(a, b, c) {
+    if (if a == 1 then b == 1 else c == 1) then 1 else 0
+}
+
+fn mux_when_sum_zero(a: u64, d: u64, b: u64, c: u64) -> u64
+    requires a < 2
+    requires d < 2
+    requires a + d <= 0
+    requires b < 2
+    requires c < 2
+    returns mux_bit(a, b, c) below 2
+    trace depends on nothing
+{
+    return c
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            res = _pack(src, "mux_when_sum_zero", arch)
+            self.assertEqual(res["verdict"], "shown", arch)
+
 
 if __name__ == "__main__":
     unittest.main()
