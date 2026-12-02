@@ -725,6 +725,9 @@ def _local_wrapper_def_hint(info, contract, contracts, spec_text):
     roots.update(_called_names(_cget(contract, "returns")))
     for e in (_cget(contract, "ensures") or ()):
         roots.update(_called_names(e))
+    for lv in (_cget(contract, "leaves") or ()):
+        if isinstance(lv, dict):
+            roots.update(_called_names(lv.get("expr")))
     roots &= set(defs.keys())
     if not roots:
         return None
@@ -738,10 +741,9 @@ def _local_wrapper_def_hint(info, contract, contracts, spec_text):
                 q.append(nxt)
     called = []
     for r in (info.get("line_map") or ()):
-        asm = (r.get("asm") or "").strip()
-        mc = re.match(r"^(?:call|bl|jmp|b)\s+([A-Za-z_]\w*)$", asm)
-        if mc and mc.group(1) not in called:
-            called.append(mc.group(1))
+        c_name = _called(r.get("asm") or "", tail=True)
+        if c_name and c_name not in called:
+            called.append(c_name)
     for callee in called:
         cc = contracts.get(callee)
         if not cc:
@@ -755,6 +757,41 @@ def _local_wrapper_def_hint(info, contract, contracts, spec_text):
                 f"have `{callee}` return a `def` the specification actually calls, or make `{callee}` an `inline fn`"
             )
     return None
+
+
+def _local_buf_names(info):
+    """Return names of local stack `buf` arrays recorded in `hl_meta.var_map`."""
+    hm = info.get("hl_meta") if isinstance(info, dict) else None
+    if not isinstance(hm, dict):
+        return []
+    return [
+        vnm for vnm, role, _loc, _note in (hm.get("var_map") or ())
+        if isinstance(role, str) and role.startswith("buf[")
+    ]
+
+
+def _local_buf_unroll_hint(info, row, *, is_vec=False):
+    """Return an `unroll` hint when a non-unrolled loop accesses a local stack `buf` dynamically."""
+    bufs = _local_buf_names(info)
+    if not bufs:
+        return None
+    hm = info.get("hl_meta") or {}
+    loops = hm.get("loops") or []
+    src_line = (row.get("src") or "") if isinstance(row, dict) else ""
+    used = [b for b in bufs if re.search(rf"\b{re.escape(b)}\b", src_line)]
+    if not used and not loops:
+        return None
+    shown = ", ".join(f"`{b}`" for b in (used or bufs))
+    lp_note = ""
+    if loops:
+        lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in loops}))
+        lp_note = f" (enclosing loop line {lp_lns})"
+    kind = "vector load/store on local stack `buf`" if is_vec else "local stack `buf`"
+    return (
+        f"hint: {kind} {shown} requires a constant byte offset at verification time{lp_note} — "
+        f"add `unroll` to fixed-count `for` loops indexing it (e.g. `for i in 0..N unroll`), "
+        f"or pass a caller-supplied buffer parameter"
+    )
 
 
 def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None, spec_text=None):
@@ -887,6 +924,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "hint: pointer address could pass buffer end or 2^64 - 1; for a W-byte load (`.u32` = 4 B, `.u64` = 8 B) "
                 "at `off + stride * k`, maintain `off + max_idx + W <= len` (e.g. `ab + 64 <= rn` for 16 `u32` lanes, not `ab + 60 <= rn`)"
             )
+        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
+        if wh:
+            return wh
         if is_hl:
             return (
                 "hint: how do I know this bound holds here? Check off-by-one guards, add the bound to the loop's `maintains` clause, "
@@ -965,6 +1005,32 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     m_name = re.search(r"the name (\w+) stands for nothing here", reason)
     if m_name and _fixed_count_args(contract, m_name.group(1)):
         return _fixed_count_hint(contract, m_name.group(1))
+    if m_name and m_name.group(1) in _local_buf_names(info):
+        bname = m_name.group(1)
+        return (
+            f"hint: `{bname}` is a local stack `buf`, not a contract buffer parameter, so specification clauses "
+            f"(`maintains`/`writes`/`ensures`) cannot name it; for fixed-count loops over `{bname}`, add `unroll` "
+            f"(e.g. `for i in 0..N unroll`) so no `maintains` clause is needed"
+        )
+    if ("neither of the frame nor of a run given" in reason
+            or "a write to a run given only to read, or to no run given" in reason):
+        bh = _local_buf_unroll_hint(info, row, is_vec=False)
+        if bh:
+            return bh
+        return (
+            "hint: this memory address did not match a contract buffer parameter (`base + offset`) or a constant stack-frame offset; "
+            "index buffer parameters directly (`buf[i]` / `buf.u32(off)`) rather than walking a mutated pointer without "
+            "`maintains p == buf + ...`, and add `unroll` to fixed-count `for` loops indexing a local stack `buf`"
+        )
+    if ("bytes that are of no run of words given to read" in reason
+            or "bytes written to what is no run given to write" in reason):
+        bh = _local_buf_unroll_hint(info, row, is_vec=True)
+        if bh:
+            return bh
+        return (
+            "hint: vector loads/stores (`.u32x4`, `.u32x16`) require a constant byte offset into a local stack `buf` "
+            "or a fixed-count contract buffer parameter (add `unroll` to fixed-count `for` loops so `i * 16` folds to a constant)"
+        )
     if "a list is expected" in reason:
         return _unwritten_list_hint(info, contract, row, is_hl)
     if "bytes of the frame that are not known words" in reason:

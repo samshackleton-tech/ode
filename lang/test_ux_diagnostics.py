@@ -899,6 +899,90 @@ fn loop_caller(a: n bytes, n: number, b: m bytes, m: number, c: u64, lim: u64) -
         self.assertIn("stack(x86_64) var saved_", diag)
         self.assertNotIn("none of the live locals above can safely become", diag)
 
+    def test_12_local_wrapper_def_hint_x86_leaves_and_entail(self):
+        """`_local_wrapper_def_hint` must match x86-64 `CALL(...)` rows, contracts whose
+        spec roots live in `leaves` (`ensures out = ...`), and `need entail` failures."""
+        spec_text = (
+            "def spec_a(x) { x + 1 }\n"
+            "def spec_out(buf) { [ spec_a(buf[j]) for j in 0..4 ] }\n"
+            "def wrapped_a(x) { spec_a(x) }\n"
+        )
+        contracts = {
+            "pack_a": {"returns": ("call", "wrapped_a", [("name", "x")])},
+        }
+        # 1. x86-64 `call CALL(pack_a)` + `leaves`-only contract (no `returns`)
+        contract_leaves = {
+            "returns": None,
+            "leaves": [{"name": "out", "expr": ("call", "spec_out", [("name", "buf")])}],
+        }
+        info_x86 = {
+            "hl_meta": {"loops": [], "var_map": []},
+            "line_map": [{"asm": "call CALL(pack_a)", "line": 12}],
+        }
+        h_x86 = ode_tool._diagnostic_hint(
+            "need compare", "x86_64", info=info_x86, contract=contract_leaves,
+            row={"asm": "cmp r12, 4", "line": 10}, contracts=contracts, spec_text=spec_text,
+        )
+        self.assertIsNotNone(h_x86)
+        self.assertIn("wrapped_a", h_x86)
+        self.assertIn("pack_a", h_x86)
+
+        # 2. `need entail` failure at a loop back-edge (`cmp`, not `sub`/`add`/`call`)
+        h_ent = ode_tool._diagnostic_hint(
+            "need entail", "arm64", info=info_x86, contract=contract_leaves,
+            row={"asm": "cmp x19, 64", "line": 10}, contracts=contracts, spec_text=spec_text,
+        )
+        self.assertIsNotNone(h_ent)
+        self.assertIn("wrapped_a", h_ent)
+        self.assertIn("pack_a", h_ent)
+
+    def test_13_local_stack_buf_dynamic_and_named_hints(self):
+        """Non-unrolled local stack `buf` indexing and naming a local `buf` in a proof
+        clause must emit actionable `unroll` hints instead of returning None."""
+        info_buf = {
+            "hl_meta": {
+                "loops": [{"line": 197, "end_line": 202}, {"line": 198, "end_line": 201}],
+                "var_map": [("sbuf", "buf[128]", "[sp+1024]", "align 16"), ("wbuf", "buf[1024]", "[sp+0]", "align 16")],
+            },
+            "line_map": [],
+        }
+        # 1. Scalar dynamic read/write on local stack buf inside non-unrolled loop
+        h_read = ode_tool._diagnostic_hint(
+            "refused: a read that is neither of the frame nor of a run given",
+            "arm64", info=info_buf, row={"asm": "ldr w10, [x13, 0]", "line": 199, "src": "let v: u64 := sbuf.u32(wi * 16 + blk * 4)"},
+        )
+        self.assertIsNotNone(h_read)
+        self.assertIn("sbuf", h_read)
+        self.assertIn("unroll", h_read)
+        self.assertIn("197", h_read)
+
+        # 2. Vector dynamic read on local stack buf inside non-unrolled loop
+        h_vec = ode_tool._diagnostic_hint(
+            "refused: sixteen bytes that are of no run of words given to read",
+            "arm64", info=info_buf, row={"asm": "ldr q16, [x13, 0]", "line": 142, "src": "let wm2: u32x4 := wbuf.u32x4((i - 2) * 16)"},
+        )
+        self.assertIsNotNone(h_vec)
+        self.assertIn("wbuf", h_vec)
+        self.assertIn("unroll", h_vec)
+
+        # 3. Local stack buf named in a loop maintains clause
+        h_name = ode_tool._diagnostic_hint(
+            "refused: the name wbuf stands for nothing here",
+            "x86_64", info=info_buf, row={"asm": "cmp r9, 64", "line": 26, "src": "for t in 16..64"},
+        )
+        self.assertIsNotNone(h_name)
+        self.assertIn("wbuf", h_name)
+        self.assertIn("local stack `buf`", h_name)
+        self.assertIn("unroll", h_name)
+
+        # 4. Non-buf pointer walk still gets a helpful hint (never None)
+        h_ptr = ode_tool._diagnostic_hint(
+            "refused: a read that is neither of the frame nor of a run given",
+            "x86_64", info={"hl_meta": {"loops": [], "var_map": []}},
+        )
+        self.assertIsNotNone(h_ptr)
+        self.assertIn("maintains", h_ptr)
+
 
 if __name__ == "__main__":
     unittest.main()
