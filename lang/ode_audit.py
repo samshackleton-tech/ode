@@ -1276,6 +1276,17 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         if m:
             orig_sym = inv_rename.get(m.group(1), m.group(1))
     reason = loc_msg or msg
+    if inv_rename and reason:
+        def _demangle_syms(txt):
+            # Replace canonical helper/export symbols (`h0`, `h1`, ..., `ode_<52>`) with source names.
+            keys = sorted((k for k, v in inv_rename.items() if k and v and k != v), key=len, reverse=True)
+            if not keys:
+                return txt
+            pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in keys) + r")\b")
+            return pat.sub(lambda m: inv_rename[m.group(1)], txt)
+        reason = _demangle_syms(reason)
+    else:
+        _demangle_syms = lambda txt: txt
     info = compiled_by_sym.get(orig_sym) if (compiled_by_sym and orig_sym) else None
     contract = None
     if full_spec_text and orig_sym:
@@ -1343,7 +1354,7 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         also_out.append({
             "fn_sym": o_sym,
             "pc": item["pc"],
-            "reason": item["reason"],
+            "reason": _demangle_syms(item["reason"]) if item.get("reason") else item["reason"],
             "info": compiled_by_sym.get(o_sym) if compiled_by_sym else None,
             "contract": sp_all.contracts.get(o_sym) if sp_all else None,
         })

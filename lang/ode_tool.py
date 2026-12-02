@@ -427,6 +427,75 @@ def _called(asm_s, tail=False):
     return m.group(1) if m else None
 
 
+def _ast_has_call(node):
+    if not isinstance(node, tuple) or not node:
+        return False
+    if node[0] == "call":
+        return True
+    for item in node[1:]:
+        if isinstance(item, tuple) and _ast_has_call(item):
+            return True
+        if isinstance(item, list) and any(_ast_has_call(x) for x in item):
+            return True
+    return False
+
+
+def _below_int(rb):
+    if isinstance(rb, int):
+        return rb
+    if isinstance(rb, tuple) and len(rb) == 2 and rb[0] == "num" and isinstance(rb[1], int):
+        return rb[1]
+    return None
+
+
+def _compound_returns_call_hint(row, contracts):
+    """If the failing instruction is a `call`/`bl` to a helper whose `returns` wraps `def` call(s)
+    inside arithmetic (`+`, `*`, `%`, `/`), explain why the verifier had to open those `def`s here."""
+    if not row or not contracts:
+        return None
+    called = _called(row.get("asm", ""))
+    if not called or called not in contracts:
+        return None
+    cal_c = contracts[called]
+    ret = cal_c.get("returns") if isinstance(cal_c, dict) else None
+    if isinstance(ret, tuple) and ret and ret[0] != "call" and _ast_has_call(ret):
+        return (
+            f"hint: callee `{called}` has a compound `returns` expression wrapping specification `def` call(s) "
+            f"inside arithmetic; the verifier must open those `def`s right at every call site unless already held — "
+            f"return one bare `def` call per helper (`returns spec.f(...) below K`) and combine results in the caller"
+        )
+    return None
+
+
+def _returns_below_mismatch_hint(row, contract, arith, contracts):
+    """If `need entail` fails at `ret` or a tail-call against this function's own `returns ... below K`."""
+    if not row or not isinstance(contract, dict) or not arith or arith.get("kind") != "entail":
+        return None
+    asm_s = (row.get("asm") or "").strip()
+    tail_fn = _called(asm_s, tail=True) if not _called(asm_s, tail=False) else None
+    if asm_s != "ret" and not tail_fn:
+        return None
+    my_below = _below_int(contract.get("ret_below"))
+    if my_below is None or my_below <= 0:
+        return None
+    want = f"<= {my_below - 1}"
+    if not any(g.rstrip().endswith(want) for g in (arith.get("goals") or ())):
+        return None
+    cal_below = None
+    if tail_fn and contracts and isinstance(contracts.get(tail_fn), dict):
+        cal_below = _below_int(contracts[tail_fn].get("ret_below"))
+    if cal_below is not None and cal_below > my_below:
+        return (
+            f"hint: this bound `<= {my_below - 1}` comes from this function's own `returns ... below {my_below}` "
+            f"while `{tail_fn}` only guarantees `below {cal_below}`; widen to `below {cal_below}` "
+            f"(or omit `below` on a private helper so Ode infers the tight provable bound)"
+        )
+    return (
+        f"hint: this bound `<= {my_below - 1}` comes from this function's own `returns ... below {my_below}`; "
+        f"widen `below` to the provable return bound (or omit `below` on a private helper so Ode infers it)"
+    )
+
+
 def _trace_hint(reason, info, contract, row, contracts):
     """The hint for a refusal about the trace where a function called by another is part of it, or None.
 
@@ -699,6 +768,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return "hint: prover hit branch-path explosion; insert a `place { ... }` join point or split into helper functions"
     if "need entail" in reason:
         asm_s = (row.get("asm", "") if row else "").strip()
+        ch = _compound_returns_call_hint(row, contracts)
+        if ch:
+            return ch
+        bh = _returns_below_mismatch_hint(row, contract, arith, contracts)
+        if bh:
+            return bh
         if re.match(r"^sub\s+(?:sp|rsp)\b", asm_s):
             return (
                 f"hint: function prologue `{asm_s}` exceeds the contract's `stack` budget; "
@@ -746,6 +821,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `place { ... }` invariant"
     if "need below" in reason:
+        ch = _compound_returns_call_hint(row, contracts)
+        if ch:
+            return ch
         if is_hl:
             return (
                 "hint: the prover cannot tell which branch of the spec's `if` holds here; add an explicit `if` guard or `select(...)`, "
@@ -759,6 +837,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "need know" in reason:
         return "hint: split on the missing comparison or add an explicit branch/invariant establishing the condition"
     if "need compare" in reason:
+        ch = _compound_returns_call_hint(row, contracts)
+        if ch:
+            return ch
         if is_hl:
             return (
                 "hint: the specification tests these two for equality (`==`/`!=`) here; "
@@ -781,6 +862,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "(without `decreases`) every 8 steps to split the unfolding into 8 + 8"
         )
     if "need spec" in reason:
+        ch = _compound_returns_call_hint(row, contracts)
+        if ch:
+            return ch
         if is_hl:
             return (
                 "hint: how does this expression connect to the specification? Check that loop `maintains` links your accumulator "
@@ -988,6 +1072,21 @@ def _obligation_site_notes(reason, target, info, row, arith):
         if cl:
             notes.append(f"  loop clauses (line {lp['line']}): {cl}")
         if arith and arith.get("kind") == "entail":
+            matched_mc = []
+            for g in (arith.get("goals") or ()):
+                m_le = re.search(r"<=\s*(\d+)\s*$", g)
+                if m_le:
+                    b = int(m_le.group(1))
+                    for mc in (lp.get("maintains") or ()):
+                        if re.search(rf"<\s*{b + 1}\b|<=\s*{b}\b", mc) and mc not in matched_mc:
+                            matched_mc.append(mc)
+                        elif b >= 4 and re.search(rf"<\s*{b + 2}\b|<=\s*{b + 1}\b", mc) and mc not in matched_mc:
+                            matched_mc.append(mc)
+            if matched_mc:
+                notes.append(
+                    f"  matching maintains clause: `{matched_mc[0]}` "
+                    f"(check whether the loop body increments past this bound by 1)"
+                )
             notes.append(
                 "  loop check: if `maintains` states a fixed global cap (e.g. `acc <= MAX`), replace it with an inductive bound "
                 "scaling with the loop index (`acc <= K * i`), or fix an off-by-one exit bound (e.g. `4*g <= n`, not `4*g + 4 <= n`)"

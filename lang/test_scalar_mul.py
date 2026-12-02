@@ -31,8 +31,8 @@ import odec
 ARCHES = ("x86_64", "arm64")
 VERIFIERS = ("odeverify", "verify2")
 REFUSAL = ("scalar `*` takes a constant factor (neither machine's table has a multiply instruction): where a factor is one of a "
-           "few values, write one case for each with its constant (`if w == 2 { return v * 2 }`, or `select(w == 2, v * 2, ...)`); "
-           "for a 0/1 flag, `select(b == 0, 0, a)`")
+           "few values, write one case for each with its constant in a small helper `fn` (`if w == 2 { return v * 2 }`, or "
+           "`select(w == 2, v * 2, ...)`) rather than nesting two factor ladders in one function; for a 0/1 flag, `select(b == 0, 0, a)`")
 NO_WRAP = "no operator `*%`: scalar `*` is exact, and takes a constant factor"
 
 # a value times a weight that is 1, 2, 3 or 4 (the shape of the task the six cells were on)

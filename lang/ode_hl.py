@@ -41,7 +41,7 @@ from hl_alloc import (
 # ---------------------------------------------------------------------------
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, stack_budget=None, param_storage=None):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_ret_specs=None, stack_budget=None, param_storage=None):
         self.fn_name = fn_name
         self.params = params          # [(name, kind_str)]
         self.param_names = [p[0] for p in params]
@@ -56,6 +56,7 @@ class HLLower:
         self.callee_clobbers = dict(callee_clobbers) if callee_clobbers else {}
         self.allow_private_args = bool(allow_private_args)
         self.callee_arg_regs = dict(callee_arg_regs) if callee_arg_regs else {}
+        self.callee_ret_specs = dict(callee_ret_specs) if callee_ret_specs else {}
         self.needs = set(needs) if needs else set()
         self.hl_inlines = dict(hl_inlines) if hl_inlines else {}
 
@@ -80,6 +81,7 @@ class HLLower:
         # Param types (`u8` vs `u64` / `bytes`) and read-only variable-length `bytes` params
         # (fixed-size `N bytes` buffers are word-modeled in `Core.lean` and cannot be indexed as `buf[i]` in `place`).
         written_bufs = _written_bufs(self.stmts) | set(writable_bufs)
+        self.written_bufs = written_bufs
         self.param_types = {}
         self.ro_dyn_bytes = set()
         for pname, pty in params:
@@ -951,8 +953,9 @@ class HLLower:
                 else:
                     raise HLErr(
                         f"{self.src}: line {e.line}: scalar `*` takes a constant factor (neither machine's table has a multiply "
-                        f"instruction): where a factor is one of a few values, write one case for each with its constant "
-                        f"(`if w == 2 {{ return v * 2 }}`, or `select(w == 2, v * 2, ...)`); for a 0/1 flag, `select(b == 0, 0, a)`"
+                        f"instruction): where a factor is one of a few values, write one case for each with its constant in a small "
+                        f"helper `fn` (`if w == 2 {{ return v * 2 }}`, or `select(w == 2, v * 2, ...)`) rather than nesting two "
+                        f"factor ladders in one function; for a 0/1 flag, `select(b == 0, 0, a)`"
                     )
                 if isinstance(fac, Var) and self.var_loc.get(fac.name, (None,))[0] == "reg":
                     self._emit_const_mul(e.line, dst, self.var_loc[fac.name][1], k)
@@ -2016,6 +2019,40 @@ class HLLower:
         }
 
     # -- Statement Lowering --
+    def _call_ret_facts(self, dst_name, expr):
+        """Extract sound `(fact_str, vars_used)` pairs from a pure local `fn` call's `returns`/`below` contract."""
+        if not isinstance(expr, Call) or expr.name not in self.callee_ret_specs:
+            return []
+        c_params, ret_expr, ret_below = self.callee_ret_specs[expr.name]
+        if len(expr.args) != len(c_params):
+            return []
+        out = []
+        if ret_below is not None:
+            out.append((f"{dst_name} < {ret_below}", {dst_name}))
+        if ret_expr is None:
+            return out
+        sub_map = {}
+        arg_vars = set()
+        for cp, ae in zip(c_params, expr.args):
+            if isinstance(ae, Var) and ae.name in self.param_set and self.param_types.get(ae.name) == "bytes":
+                if ae.name in self.written_bufs:
+                    return out
+                sub_map[cp] = ae.name
+                arg_vars.add(ae.name)
+            else:
+                ps = _pure_to_spec(ae, self.ro_dyn_bytes)
+                if ps is None or (ps[1] & self.written_bufs):
+                    return out
+                sub_map[cp] = ps[0]
+                arg_vars |= ps[1]
+        if sub_map:
+            pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(sub_map, key=len, reverse=True)) + r")\b")
+            sub_ret = pat.sub(lambda m: sub_map[m.group(1)], ret_expr)
+        else:
+            sub_ret = ret_expr
+        out.append((f"{dst_name} == {sub_ret}", {dst_name} | arg_vars))
+        return out
+
     def lower_stmts(self, stmts):
         for st in stmts:
             self._lower_stmt(st)
@@ -2068,6 +2105,8 @@ class HLLower:
                         self.active_facts.append((f"{st.name} == {pure[0]}", {st.name} | pure[1]))
                         if not (pure[1] & self.fn_mutated_vars):
                             self.pure_aliases[st.name] = pure
+                for cf in self._call_ret_facts(st.name, st.expr):
+                    self.active_facts.append(cf)
             self.defined_vars.add(st.name)
             if kind == "reg":
                 self.reg_owner[loc] = st.name
@@ -2104,6 +2143,9 @@ class HLLower:
                     self.slot_owner[loc] = st.target
             # Kill any active outer fact mentioning the mutated variable so later `join`/`while` places stay sound.
             self.active_facts = [(fs, fv) for fs, fv in self.active_facts if st.target not in fv]
+            if st.op == ":=":
+                for cf in self._call_ret_facts(st.target, st.expr):
+                    self.active_facts.append(cf)
             return
 
         if isinstance(st, StoreStmt):
@@ -2603,7 +2645,7 @@ def _or(fix):
             for kind, text in fix]
 
 
-def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, stack_budget=None, on_stack=()):
+def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_ret_specs=None, stack_budget=None, on_stack=()):
     """Parse and deterministically lower a High-Level Ode function body to `odec` assembly lines + metadata.
     `on_stack`: declarations, each (name, line), taken as if `stack(ARCH) ` were written before them."""
     parser = HLParser(lines, first_line, src)
@@ -2612,7 +2654,7 @@ def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", f
         _declared_on_stack(stmts, set(on_stack), arch)
     params = parse_param_list(params_text)
     param_storage = parse_param_storage(params_text, src=src)
-    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, stack_budget=stack_budget, param_storage=param_storage)
+    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage)
     res = lowerer.lower()
     # Group lowered asm lines by original High-Level Ode source line for `ode advise --asm`
     src_by_no = {first_line + i: raw.rstrip() for i, raw in enumerate(lines)}

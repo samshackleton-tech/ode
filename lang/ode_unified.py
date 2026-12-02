@@ -724,6 +724,70 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
     callee_sym_stack = {a: {} for a in TARGETS}
     callee_needs = {a: {} for a in TARGETS}
     callee_ret_below = {}
+    callee_sym_to_name = {f["symbol"]: f["name"] for f in fns}
+    for f in fns:
+        callee_sym_to_name[f["name"]] = f["name"]
+
+    def _is_bare_call_or_no_call(expr_s):
+        """Return True if `expr_s` is either a single top-level `def` call `f(args)` or has no `def` call.
+        Compound expressions mixing `def` calls with `+`/`*`/`%` are excluded so `place` never forces
+        opening unheld `def`s on entry."""
+        s = expr_s.strip()
+        while s.startswith("(") and s.endswith(")"):
+            depth = 0
+            wraps = True
+            for i, ch in enumerate(s):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and i < len(s) - 1:
+                        wraps = False
+                        break
+            if wraps and depth == 0:
+                s = s[1:-1].strip()
+            else:
+                break
+        if "(" not in s:
+            return True
+        m_call = re.match(r"^([A-Za-z_]\w*)\s*\(", s)
+        if not m_call or m_call.group(1) in ("if", "select"):
+            return False
+        depth = 0
+        for i in range(m_call.end() - 1, len(s)):
+            ch = s[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return i == len(s) - 1
+        return False
+
+    callee_ret_specs = {}
+    for f in fns:
+        f_clauses = f["clauses_text"]
+        if re.search(r"(?m)^\s*(?:ensures|writes)\b", f_clauses):
+            continue
+        m_ret = re.search(r"(?m)^\s*returns\s+(.+)$", f_clauses)
+        if not m_ret:
+            continue
+        raw_ret = m_ret.group(1).strip()
+        below_val = None
+        m_bel = re.search(r"\s+below\s+(\d+)\s*$", raw_ret)
+        if m_bel:
+            below_val = int(m_bel.group(1))
+            ret_expr = raw_ret[:m_bel.start()].strip()
+        else:
+            ret_expr = raw_ret
+        if re.search(r"\bresult\b", ret_expr):
+            continue
+        f_pnames = [nm for nm, _ in ode_hl.parse_param_list(f.get("raw_params_text", f["params_text"]))]
+        ok_expr = ret_expr if _is_bare_call_or_no_call(ret_expr) else None
+        if ok_expr is not None or below_val is not None:
+            entry = (f_pnames, ok_expr, below_val)
+            callee_ret_specs[f["name"]] = entry
+            callee_ret_specs[f["symbol"]] = entry
     # the functions that are not lowered, nor lowered with declarations moved to the stack: what calls one of
     # them is lowered as if it changed every register
     not_lowered = {a: set() for a in TARGETS}
@@ -767,6 +831,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                     writable_bufs=impl_writable,
                     allow_private_args=is_priv_fn,
                     callee_arg_regs=callee_arg_regs.get(arch),
+                    callee_ret_specs=callee_ret_specs,
                     stack_budget=const_stk_budget,
                     on_stack=on_stack,
                 )
@@ -833,7 +898,9 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                 # Normal calls (`call`/`bl`) sit below this function's frame + call slot (`res["total_stack"]`);
                 # tail calls (`jmp`/`b`) run after epilogue (`max(res["total_stack"], callee_stack)`).
                 max_call_callee_stk = 0
+                max_call_callee_name = None
                 max_tail_callee_stk = 0
+                max_tail_callee_name = None
                 inferred_sym_stks = []
                 hl_joined = "\n".join(im["hl_lines"])
                 for ln in res["lines"]:
@@ -842,10 +909,16 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                         continue
                     op_c, cname = mc.group(1), mc.group(2)
                     if cname in callee_stack[arch]:
+                        cstk = callee_stack[arch][cname]
+                        cdisp = callee_sym_to_name.get(cname, cname)
                         if op_c in ("jmp", "b"):
-                            max_tail_callee_stk = max(max_tail_callee_stk, callee_stack[arch][cname])
+                            if cstk > max_tail_callee_stk:
+                                max_tail_callee_stk = cstk
+                                max_tail_callee_name = cdisp
                         else:
-                            max_call_callee_stk = max(max_call_callee_stk, callee_stack[arch][cname])
+                            if cstk > max_call_callee_stk:
+                                max_call_callee_stk = cstk
+                                max_call_callee_name = cdisp
                     if cname in callee_sym_stack[arch]:
                         c_params, c_expr = callee_sym_stack[arch][cname]
                         # Try substituting call-site argument into callee's symbolic stack formula
@@ -949,7 +1022,10 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                         if bd.get("align_and_call_bytes"):
                             bd_parts.append(f"align/call-slot {bd['align_and_call_bytes']} B")
                         if max_call_callee_stk:
-                            bd_parts.append(f"callees {max_call_callee_stk} B")
+                            via = f" (via `{max_call_callee_name}`)" if max_call_callee_name else ""
+                            bd_parts.append(f"callees {max_call_callee_stk} B{via}")
+                        elif max_tail_callee_stk > res["total_stack"] and max_tail_callee_name:
+                            bd_parts.append(f"tail callee `{max_tail_callee_name}` {max_tail_callee_stk} B")
                         bd_str = f" (breakdown: {' + '.join(bd_parts)} = {eff_stack} B, over by {eff_stack - stk_vals[-1]} B)" if bd_parts else ""
                         only_callee_saves = (
                             bool(bd.get("callee_saved_bytes"))

@@ -526,7 +526,39 @@ def _count_var_uses_stmts(stmts, target):
     return total
 
 
-def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None, multi_split_seen=None, arch=None, stack_vars=None):
+def _cond_is_nonlinear(c):
+    """Return True if `c` contains a branch constraint that `Place.facts` cannot state linearly
+    (`||`, `NotOp`, or `!= K` with non-zero `K` / non-simple LHS), so an auto-inserted `JoinStmt`
+    inside this branch would silently erase the enclosing branch guard."""
+    if isinstance(c, BoolOp):
+        if c.op == "||":
+            return True
+        return _cond_is_nonlinear(c.left) or _cond_is_nonlinear(c.right)
+    if isinstance(c, NotOp):
+        return True
+    if isinstance(c, Cmp) and c.op == "!=":
+        if isinstance(c.right, Num) and c.right.val == 0 and isinstance(c.left, (Var, IndexLoad)):
+            return False
+        if isinstance(c.left, Num) and c.left.val == 0 and isinstance(c.right, (Var, IndexLoad)):
+            return False
+        return True
+    return False
+
+
+def _negate_cond_inl(c):
+    if isinstance(c, NotOp):
+        return c.expr
+    if isinstance(c, Cmp):
+        inv = {"==": "!=", "!=": "==", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}[c.op]
+        return Cmp(inv, c.left, c.right, c.line)
+    if isinstance(c, BoolOp):
+        if c.op == "&&":
+            return BoolOp("||", _negate_cond_inl(c.left), _negate_cond_inl(c.right), c.line)
+        return BoolOp("&&", _negate_cond_inl(c.left), _negate_cond_inl(c.right), c.line)
+    return NotOp(c, getattr(c, "line", 0))
+
+
+def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None, multi_split_seen=None, arch=None, stack_vars=None, under_nonlinear=False):
     """Hygienically expand High-Level `inline fn` calls (statements, `let`/`var`, assignments,
     `return`, and nested expressions) in exact statement order, evaluating `const` params,
     emitting strict `CheckStmt` for `requires`, and auto-`JoinStmt` for contracted branching scalars."""
@@ -668,7 +700,8 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                     f"(or give the `inline fn` that clause: its paths are then merged at a `join` after each use)"
                 )
         needs_auto_join = (
-            inl.returns is not None
+            (not under_nonlinear)
+            and inl.returns is not None
             and inl.ret_ty in ("u64", "u32", "u8")
             and n_splits >= 2
         )
@@ -848,10 +881,12 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         elif isinstance(st, IfStmt):
             cp, c = _lift_expr(st.cond, st.line, cur_cenv, cur_stk)
             out.extend(cp)
+            then_nl = under_nonlinear or _cond_is_nonlinear(c)
+            else_nl = under_nonlinear or _cond_is_nonlinear(_negate_cond_inl(c))
             out.append(IfStmt(
                 c,
-                _expand_hl_inlines(st.then_body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk),
-                _expand_hl_inlines(st.else_body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk),
+                _expand_hl_inlines(st.then_body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk, under_nonlinear=then_nl),
+                _expand_hl_inlines(st.else_body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk, under_nonlinear=else_nl),
                 st.line,
             ))
         elif isinstance(st, WhileStmt):
@@ -862,7 +897,7 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                 )
             out.append(WhileStmt(
                 st.cond, st.maintains, st.writes, st.decreases,
-                _expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk),
+                _expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk, under_nonlinear=False),
                 st.line,
             ))
         elif isinstance(st, ForStmt):
@@ -872,11 +907,11 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             out.extend(hp)
             out.append(ForStmt(
                 st.var, lo, hi, st.step, st.unroll, st.maintains, st.writes, st.decreases,
-                _expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk),
+                _expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk, under_nonlinear=False),
                 st.line,
             ))
         elif isinstance(st, BlockStmt):
-            out.append(BlockStmt(_expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk), st.line))
+            out.append(BlockStmt(_expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk, under_nonlinear=under_nonlinear), st.line))
         else:
             out.append(st)
     if top_expand and multi_split_seen.get("__errs__"):
