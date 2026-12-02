@@ -879,8 +879,28 @@ class HLLower:
             with self._protect(lhs_reg):
                 emit_body(lhs_reg)
 
+    def _fold_const_num(self, e):
+        """Fold pure compile-time integer literal trees (e.g. `4096 * 6 -> 24576`) without
+        touching scalar operators (`^`, `*%`) or out-of-range exact results."""
+        if isinstance(e, Num):
+            return e
+        if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "*", "/", "%", "<<", ">>", "&", "|"):
+            l = self._fold_const_num(e.left)
+            r = self._fold_const_num(e.right)
+            if isinstance(l, Num) and isinstance(r, Num):
+                if e.op in ("/", "%") and (r.val <= 0 or (r.val & (r.val - 1)) != 0):
+                    return e
+                v = _const_eval_binop(e.op, l.val, r.val)
+                if v is not None and 0 <= v < (1 << 64):
+                    return Num(v, e.line)
+            if l is not e.left or r is not e.right:
+                return BinOp(e.op, l, r, e.line)
+        return e
+
     def _eval_scalar(self, e, dst):
         """Evaluate scalar expression `e` into register `dst` using the Wirth scratch-register stack."""
+        if isinstance(e, BinOp):
+            e = self._fold_const_num(e)
         if isinstance(e, RawReg):
             if e.reg != dst:
                 self.emit(e.line, f"mov {dst}, {e.reg}")
@@ -2103,7 +2123,7 @@ class HLLower:
                     pure = _pure_to_spec(st.expr, self.ro_dyn_bytes)
                     if pure is not None:
                         self.active_facts.append((f"{st.name} == {pure[0]}", {st.name} | pure[1]))
-                        if not (pure[1] & self.fn_mutated_vars):
+                        if st.name not in pure[1]:
                             self.pure_aliases[st.name] = pure
                 for cf in self._call_ret_facts(st.name, st.expr):
                     self.active_facts.append(cf)
@@ -2141,8 +2161,9 @@ class HLLower:
                     self._store_var(st.line, st.target, tr)
                 if ty in ("u64", "u8"):
                     self.slot_owner[loc] = st.target
-            # Kill any active outer fact mentioning the mutated variable so later `join`/`while` places stay sound.
+            # Kill any active outer fact or pure alias mentioning the mutated variable so later `join`/`while` places stay sound.
             self.active_facts = [(fs, fv) for fs, fv in self.active_facts if st.target not in fv]
+            self.pure_aliases = {k: v for k, v in self.pure_aliases.items() if k != st.target and st.target not in v[1]}
             if st.op == ":=":
                 for cf in self._call_ret_facts(st.target, st.expr):
                     self.active_facts.append(cf)
@@ -2164,6 +2185,7 @@ class HLLower:
                             d_str = f" + {disp}" if disp else ""
                             self.emit(st.line, f"vmovdqu32 [{base}{d_str}], {vr}")
                 self.active_facts = [(fs, fv) for fs, fv in self.active_facts if st.buf not in fv]
+                self.pure_aliases = {k: v for k, v in self.pure_aliases.items() if st.buf not in v[1]}
                 return
             if st.width == "u8" and self.var_loc.get(st.buf, (None,))[0] == "buf":
                 raise HLErr(
@@ -2177,6 +2199,7 @@ class HLLower:
                 with self._emit_addr_held(st.line, st.buf, st.idx, allow_sp=allow_sp, align_req=align_req) as (base, disp):
                     self._emit_scalar_store(st.line, st.width, base, disp, val_r)
             self.active_facts = [(fs, fv) for fs, fv in self.active_facts if st.buf not in fv]
+            self.pure_aliases = {k: v for k, v in self.pure_aliases.items() if st.buf not in v[1]}
             return
 
         if isinstance(st, ExprStmt):
@@ -2302,6 +2325,7 @@ class HLLower:
             if not st.else_body:
                 self._emit_branch(st.cond, end_lbl, jump_if_true=False)
                 saved_facts = list(self.active_facts)
+                saved_aliases = dict(self.pure_aliases)
                 saved_owner = dict(self.reg_owner)
                 saved_slots = dict(self.slot_owner)
                 self.active_facts.extend(then_facts)
@@ -2312,21 +2336,25 @@ class HLLower:
                     self.reg_owner = saved_owner
                     self.slot_owner = saved_slots
                     self.active_facts = saved_facts + else_facts
+                    self.pure_aliases = saved_aliases
                 else:
                     w_then = _written_vars(st.then_body)
                     self.reg_owner = {r: v for r, v in saved_owner.items() if self.reg_owner.get(r) == v}
                     self.slot_owner = {o: v for o, v in saved_slots.items() if self.slot_owner.get(o) == v}
                     self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & w_then)]
+                    self.pure_aliases = {k: v for k, v in saved_aliases.items() if k not in w_then and not (v[1] & w_then)}
                 self.emit(st.line, f"{end_lbl}:")
             else:
                 self._emit_branch(st.cond, else_lbl, jump_if_true=False)
                 saved_facts = list(self.active_facts)
+                saved_aliases = dict(self.pure_aliases)
                 saved_owner = dict(self.reg_owner)
                 saved_slots = dict(self.slot_owner)
                 self.active_facts.extend(then_facts)
                 self.lower_stmts(st.then_body)
                 then_owner = dict(self.reg_owner)
                 then_slots = dict(self.slot_owner)
+                then_aliases = dict(self.pure_aliases)
                 then_exits = _stmts_always_exit(st.then_body)
                 if not then_exits:
                     self.emit(st.line, f"{'b' if self.arch == 'arm64' else 'jmp'} {end_lbl}")
@@ -2334,32 +2362,38 @@ class HLLower:
                 self.reg_owner = dict(saved_owner)
                 self.slot_owner = dict(saved_slots)
                 self.active_facts = list(saved_facts)
+                self.pure_aliases = dict(saved_aliases)
                 self.active_facts.extend(else_facts)
                 self.lower_stmts(st.else_body)
                 else_owner = dict(self.reg_owner)
                 else_slots = dict(self.slot_owner)
+                else_aliases = dict(self.pure_aliases)
                 else_exits = _stmts_always_exit(st.else_body)
                 if then_exits and else_exits:
                     self.reg_owner = {}
                     self.slot_owner = {}
                     self.active_facts = []
+                    self.pure_aliases = {}
                 elif then_exits:
                     w_else = _written_vars(st.else_body)
                     self.reg_owner = else_owner
                     self.slot_owner = else_slots
                     self.active_facts = [(fs, fv) for fs, fv in (saved_facts + else_facts) if not (fv & w_else)]
+                    self.pure_aliases = else_aliases
                     self.emit(st.line, f"{end_lbl}:")
                 elif else_exits:
                     w_then = _written_vars(st.then_body)
                     self.reg_owner = then_owner
                     self.slot_owner = then_slots
                     self.active_facts = [(fs, fv) for fs, fv in (saved_facts + then_facts) if not (fv & w_then)]
+                    self.pure_aliases = then_aliases
                     self.emit(st.line, f"{end_lbl}:")
                 else:
                     w_both = _written_vars(st.then_body) | _written_vars(st.else_body)
                     self.reg_owner = {r: v for r, v in then_owner.items() if else_owner.get(r) == v}
                     self.slot_owner = {o: v for o, v in then_slots.items() if else_slots.get(o) == v}
                     self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & w_both)]
+                    self.pure_aliases = {k: v for k, v in saved_aliases.items() if k not in w_both and not (v[1] & w_both)}
                     self.emit(st.line, f"{end_lbl}:")
             return
 
@@ -2388,11 +2422,13 @@ class HLLower:
             self.loop_stack.append((head_lbl, end_lbl, head_lbl))
             self.loop_writes.append(list(st.writes))
             saved_facts = list(self.active_facts)
+            saved_aliases = dict(self.pure_aliases)
             saved_owner = dict(self.reg_owner)
             saved_slots = dict(self.slot_owner)
             # Inside the loop, drop stale pre-loop facts about loop-mutated vars and carry
             # the loop's own `maintains` clauses + entry guard so inner `join`s inherit them.
             self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
+            self.pure_aliases = {k: v for k, v in saved_aliases.items() if k not in wvars and not (v[1] & wvars)}
             for lp in loop_parts:
                 self.active_facts.append((lp, self._spec_fact_vars(lp)))
             self.active_facts.extend(
@@ -2403,6 +2439,7 @@ class HLLower:
             self.reg_owner = {r: v for r, v in saved_owner.items() if self.reg_owner.get(r) == v}
             self.slot_owner = {o: v for o, v in saved_slots.items() if self.slot_owner.get(o) == v}
             self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
+            self.pure_aliases = {k: v for k, v in saved_aliases.items() if k not in wvars and not (v[1] & wvars)}
             self.loop_writes.pop()
             self.loop_stack.pop()
             self.emit(st.line, f"{'b' if self.arch == 'arm64' else 'jmp'} {head_lbl}")
@@ -2454,6 +2491,7 @@ class HLLower:
             body_out_start = len(self.out_lines)
             self.defined_vars.add(st.var)
             saved_facts = list(self.active_facts)
+            saved_aliases = dict(self.pure_aliases)
             saved_owner = dict(self.reg_owner)
             saved_slots = dict(self.slot_owner)
             if kind == "reg":
@@ -2463,6 +2501,7 @@ class HLLower:
             self.loop_stack.append((head_lbl, end_lbl, step_lbl))
             self.loop_writes.append(list(st.writes))
             self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
+            self.pure_aliases = {k: v for k, v in saved_aliases.items() if k not in wvars and not (v[1] & wvars)}
             for ef in extra:
                 self.active_facts.append((ef, self._spec_fact_vars(ef)))
             for lp in loop_parts:
@@ -2478,6 +2517,7 @@ class HLLower:
             self.reg_owner = {r: v for r, v in saved_owner.items() if self.reg_owner.get(r) == v}
             self.slot_owner = {o: v for o, v in saved_slots.items() if self.slot_owner.get(o) == v}
             self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
+            self.pure_aliases = {k: v for k, v in saved_aliases.items() if k not in wvars and not (v[1] & wvars)}
             self.emit(st.line, f"{'b' if self.arch == 'arm64' else 'jmp'} {head_lbl}")
             self.emit(st.line, f"{end_lbl}:")
             return

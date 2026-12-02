@@ -756,10 +756,11 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 cell["stopped_reason"] = f"cell_timeout_{args.cell_timeout}s"
                 print(f"[stop]  {cell_id}: cell wall-clock cap {args.cell_timeout}s reached before R{rnum}", flush=True)
                 break
+            eff_max_tokens = _resolve_max_tokens(model, args.max_tokens, getattr(args, "max_tokens_by_model", None))
             try:
                 reply, usage, api_s = call_openrouter(
                     model, messages, api_key,
-                    temperature=args.temperature, max_tokens=args.max_tokens,
+                    temperature=args.temperature, max_tokens=eff_max_tokens,
                     effort=args.effort, timeout=args.api_timeout,
                     run_title=f"Ode Suite {args.run_id}",
                     provider_sort=getattr(args, "provider_sort", "throughput"),
@@ -803,14 +804,14 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 messages.append({"role": "assistant", "content": reply or "(no visible output)"})
                 if is_partial_trunc:
                     trunc_msg = (
-                        f"Round {rnum}: your reply hit the output limit of {args.max_tokens} tokens mid-function "
+                        f"Round {rnum}: your reply hit the output limit of {eff_max_tokens} tokens mid-function "
                         f"and was cut off before closing the `.ode` file (NOT a syntax error in Ode). "
                         f"Reason concisely and factor repeated rounds/blocks into `inline fn` helpers or "
                         f"`for k in 0..N unroll` loops so the complete `.ode` file fits cleanly in one ```ode ... ``` block."
                     )
                 else:
                     trunc_msg = (
-                        f"Round {rnum}: your reply reached the output limit of {args.max_tokens} tokens before it "
+                        f"Round {rnum}: your reply reached the output limit of {eff_max_tokens} tokens before it "
                         f"contained the `.ode` file, so nothing was compiled. Reason more briefly and factor "
                         f"repeated code into `inline fn` / `for ... unroll` so the complete `.ode` file fits in one ```ode ... ``` block."
                     )
@@ -1667,6 +1668,12 @@ def _resolve_api_timeout(cli_timeout: int | None, preset: dict) -> int:
     return cli_timeout if cli_timeout is not None else int(preset.get("api_timeout", 360))
 
 
+def _resolve_max_tokens(model: str, default_max_tokens: int, by_model: dict | None = None) -> int:
+    if by_model and model in by_model:
+        return int(by_model[model])
+    return int(default_max_tokens)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Push-button pre-registered cold-room experiment runner for Ode.")
     ap.add_argument("--run-id", required=True, help="Short run identifier, e.g. ebpf-v2")
@@ -1718,6 +1725,7 @@ def main(argv=None) -> int:
     args.opt_rounds = args.opt_rounds if args.opt_rounds is not None else int(preset.get("opt_rounds", 3))
     args.max_truncations = args.max_truncations if args.max_truncations is not None else int(preset.get("max_truncations", 2))
     args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 32768))
+    args.max_tokens_by_model = dict(preset.get("max_tokens_by_model") or {})
     args.effort = _resolve_effort(args.effort, preset)
     args.api_timeout = _resolve_api_timeout(args.api_timeout, preset)
     args.max_usd = args.max_usd if args.max_usd is not None else float(preset.get("max_usd", 60.0))

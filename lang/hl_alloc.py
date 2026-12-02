@@ -244,6 +244,7 @@ def compute_interference(self):
     for bn in buf_names:
         interf.setdefault(bn, set())
     tracked_set = set(interf.keys())
+    vec_vars = {nm for nm, ty, _, _ in self.locals_order if ty in ("u32x4", "u32x16")}
 
     def add_interf(v, live_set):
         if v not in tracked_set:
@@ -287,13 +288,13 @@ def compute_interference(self):
                     live |= spec_vars(f)
             elif isinstance(st, LetStmt):
                 rhs_v = (_used_vars_expr(st.expr) & tracked_set) if st.expr is not None else set()
-                clob_v = (_clobber_sensitive_vars(st.expr) & tracked_set) if st.expr is not None else set()
+                clob_v = (_clobber_sensitive_vars(st.expr, is_vec=(st.name in vec_vars)) & tracked_set) if st.expr is not None else set()
                 add_interf(st.name, live | clob_v)
                 live = (live - {st.name}) | rhs_v
             elif isinstance(st, AssignStmt):
                 rhs_v = _used_vars_expr(st.expr) & tracked_set
                 if st.op == ":=":
-                    add_interf(st.target, live | (_clobber_sensitive_vars(st.expr) & tracked_set))
+                    add_interf(st.target, live | (_clobber_sensitive_vars(st.expr, is_vec=(st.target in vec_vars)) & tracked_set))
                     live = (live - {st.target}) | rhs_v
                 else:
                     add_interf(st.target, live | rhs_v)

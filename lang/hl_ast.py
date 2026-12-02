@@ -1651,21 +1651,34 @@ def _expr_brief(e):
     return "expr"
 
 
-def _clobber_sensitive_vars(e):
+def _clobber_sensitive_vars(e, is_vec=False):
     """Variables read inside `e` that must NOT share a register with `dst` because `e` may write `dst`
-    before finishing reading them. Simple unary/single-var ops (`x`, `x & K`, `x << K`, `buf[x]`) can
-    safely overwrite dead `x` in place, saving both registers and `mov` instructions."""
+    before finishing reading them. Simple unary/single-var ops (`x`, `x & K`, `x << K`, `buf[x]`),
+    3-operand vector binary ops (`u32x4`/`u32x16` `^`/`+%`/`&`/`|`), vector loads (`dst` is a vector
+    register while address terms are scalars), and `select(cond, t, else_var)` where `else_var` is
+    not read in `cond`/`t` can safely reuse dead operand registers in place."""
     if isinstance(e, (Num, Var, RawReg)):
         return set()
-    if isinstance(e, IndexLoad) and e.width in ("u8", "u32", "u64"):
-        if isinstance(e.idx, (Num, Var)):
+    if isinstance(e, IndexLoad):
+        if e.width in ("u32x4", "u32x16"):
             return set()
-    if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "*", "/", "%", "<<", ">>", "&", "|"):
+        if e.width in ("u8", "u32", "u64") and isinstance(e.idx, (Num, Var)):
+            return set()
+    if isinstance(e, Select):
+        u = _used_vars_expr(e)
+        if isinstance(e.else_e, Var):
+            enm = e.else_e.name
+            if enm not in _used_vars_expr(e.cond) and enm not in _used_vars_expr(e.then_e):
+                u.discard(enm)
+        return u
+    if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "*", "/", "%", "<<", ">>", "&", "|", "^"):
         if isinstance(e.left, Var) and isinstance(e.right, Num):
             return set()
-        if e.op in ("+", "+%", "*") and isinstance(e.left, Num) and isinstance(e.right, Var):
+        if e.op in ("+", "+%", "*", "&", "|", "^") and isinstance(e.left, Num) and isinstance(e.right, Var):
             return set()
-        if e.op in ("+", "-", "+%", "-%", "*", "&", "|") and isinstance(e.left, Var) and isinstance(e.right, Var):
+        if e.op in ("+", "-", "+%", "-%", "*", "&", "|", "^") and isinstance(e.left, Var) and isinstance(e.right, Var):
+            if is_vec:
+                return set()
             return {e.right.name} if e.right.name != e.left.name else set()
     return _used_vars_expr(e)
 

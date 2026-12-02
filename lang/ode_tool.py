@@ -682,7 +682,80 @@ def _unwritten_list_hint(info, contract, row, is_hl):
     return f"hint: {rule}. Let the loop that writes `{run}` be the last one before the `return`, with that clause"
 
 
-def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None):
+def _local_wrapper_def_hint(info, contract, contracts, spec_text):
+    """If the refused function calls a local helper whose `returns` names a local `def d(...)`
+    not called anywhere in the caller's contract `def` graph, explain that `Core` matches held
+    helper returns by exact `def` name — have the helper return a `def` called by the spec, or
+    make it an `inline fn`."""
+    if not info or not contract or not contracts or not spec_text:
+        return None
+    defs = {}
+    for m in re.finditer(r"(?m)^\s*def\s+([A-Za-z_]\w*)\s*\([^)]*\)\s*\{([^}]*)\}", spec_text):
+        defs[m.group(1)] = m.group(2)
+    if not defs:
+        return None
+
+    def _called_names(expr):
+        out = set()
+        if expr is None:
+            return out
+        if isinstance(expr, str):
+            out.update(re.findall(r"\b([A-Za-z_]\w*)\s*\(", expr))
+            return out
+        if isinstance(expr, (tuple, list)):
+            if len(expr) >= 2 and expr[0] == "call" and isinstance(expr[1], str):
+                out.add(expr[1])
+            for x in expr:
+                out.update(_called_names(x))
+        return out
+
+    def _top_call_name(expr):
+        if isinstance(expr, str):
+            md = re.match(r"^\s*([A-Za-z_]\w*)\s*\(", expr)
+            return md.group(1) if md else None
+        if isinstance(expr, (tuple, list)) and len(expr) >= 2 and expr[0] == "call" and isinstance(expr[1], str):
+            return expr[1]
+        return None
+
+    roots = set()
+    ret_s = contract.get("returns") if isinstance(contract, dict) else getattr(contract, "returns", None)
+    roots.update(_called_names(ret_s))
+    ens_list = contract.get("ensures", []) if isinstance(contract, dict) else getattr(contract, "ensures", [])
+    for e in (ens_list or ()):
+        roots.update(_called_names(e))
+    roots &= set(defs.keys())
+    if not roots:
+        return None
+    reach = set(roots)
+    q = list(roots)
+    while q:
+        d = q.pop()
+        for nxt in re.findall(r"\b([A-Za-z_]\w*)\s*\(", defs.get(d, "")):
+            if nxt in defs and nxt not in reach:
+                reach.add(nxt)
+                q.append(nxt)
+    called = []
+    for r in (info.get("line_map") or ()):
+        asm = (r.get("asm") or "").strip()
+        mc = re.match(r"^(?:call|bl|jmp|b)\s+([A-Za-z_]\w*)$", asm)
+        if mc and mc.group(1) not in called:
+            called.append(mc.group(1))
+    for callee in called:
+        cc = contracts.get(callee)
+        if not cc:
+            continue
+        cret = cc.get("returns") if isinstance(cc, dict) else getattr(cc, "returns", None)
+        dname = _top_call_name(cret)
+        if dname and dname in defs and dname not in reach:
+            return (
+                f"hint: helper `{callee}` returns local `def {dname}`, which is not called by this contract's "
+                f"specification — the verifier matches held helper results by exact `def` name; "
+                f"have `{callee}` return a `def` the specification actually calls, or make `{callee}` an `inline fn`"
+            )
+    return None
+
+
+def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None, spec_text=None):
     """Produce one concrete, actionable hint tailored to the refusal reason."""
     is_hl = bool(info and info.get("hl_meta"))
     m_need = re.search(r"instruction needs `([^`]+)` of the processor", reason)
@@ -824,6 +897,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         ch = _compound_returns_call_hint(row, contracts)
         if ch:
             return ch
+        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
+        if wh:
+            return wh
         if is_hl:
             return (
                 "hint: the prover cannot tell which branch of the spec's `if` holds here; add an explicit `if` guard or `select(...)`, "
@@ -840,6 +916,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         ch = _compound_returns_call_hint(row, contracts)
         if ch:
             return ch
+        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
+        if wh:
+            return wh
         if is_hl:
             return (
                 "hint: the specification tests these two for equality (`==`/`!=`) here; "
@@ -865,6 +944,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         ch = _compound_returns_call_hint(row, contracts)
         if ch:
             return ch
+        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
+        if wh:
+            return wh
         if is_hl:
             return (
                 "hint: how does this expression connect to the specification? Check that loop `maintains` links your accumulator "
@@ -1051,7 +1133,7 @@ def _obligation_site_notes(reason, target, info, row, arith):
     def _fmt_loop_clauses(lp):
         bits = []
         if lp.get("maintains"):
-            bits.append("maintains " + ", ".join(lp["maintains"][:4]))
+            bits.append("maintains " + ", ".join(lp["maintains"][:10]))
         if lp.get("decreases"):
             bits.append(f"decreases {lp['decreases']}")
         return "; ".join(bits)
@@ -1077,14 +1159,21 @@ def _obligation_site_notes(reason, target, info, row, arith):
                 m_le = re.search(r"<=\s*(\d+)\s*$", g)
                 if m_le:
                     b = int(m_le.group(1))
+                    m_var = re.match(r"^[a-z0-9]+\(([A-Za-z_]\w*)\)", g)
+                    g_var = m_var.group(1) if m_var else None
+                    cands = []
                     for mc in (lp.get("maintains") or ()):
-                        if re.search(rf"<\s*{b + 1}\b|<=\s*{b}\b", mc) and mc not in matched_mc:
-                            matched_mc.append(mc)
-                        elif b >= 4 and re.search(rf"<\s*{b + 2}\b|<=\s*{b + 1}\b", mc) and mc not in matched_mc:
+                        if re.search(rf"<\s*{b + 1}\b|<=\s*{b}\b", mc) or (b >= 4 and re.search(rf"<\s*{b + 2}\b|<=\s*{b + 1}\b", mc)):
+                            if g_var is None or re.search(rf"\b{re.escape(g_var)}\b", mc):
+                                if mc not in cands:
+                                    cands.append(mc)
+                    for mc in cands:
+                        if mc not in matched_mc:
                             matched_mc.append(mc)
             if matched_mc:
+                shown = ", ".join(f"`{mc}`" for mc in matched_mc[:6])
                 notes.append(
-                    f"  matching maintains clause: `{matched_mc[0]}` "
+                    f"  matching maintains clause(s): {shown} "
                     f"(check whether the loop body increments past this bound by 1)"
                 )
             notes.append(
@@ -1110,7 +1199,7 @@ def _obligation_site_notes(reason, target, info, row, arith):
                     f"`decreases {matching_lp.get('decreases') or '?'}` did not strictly drop)"
                 )
                 return notes
-            if "at the place" in reason or (arith and arith.get("kind") == "entail"):
+            if "at the place" in reason or (arith and arith.get("kind") in ("entail", "compare")):
                 if _goal_uses_post_entry_vars():
                     _emit_backedge(matching_lp)
                 else:
@@ -1121,6 +1210,13 @@ def _obligation_site_notes(reason, target, info, row, arith):
                     cl = _fmt_loop_clauses(matching_lp)
                     if cl:
                         notes.append(f"  loop clauses (line {matching_lp['line']}): {cl}")
+                    for mc in (matching_lp.get("maintains") or ()):
+                        if re.search(r"\)\s*==\s*[01]\b|\b[01]\s*==\s*[A-Za-z_][\w.]*\(", mc):
+                            notes.append(
+                                f"  loop entry check: `{mc}` asserts the input is always valid before iteration 0; "
+                                f"relate entry to loop progress instead (e.g. `spec(..., 0) == spec(..., k)`)"
+                            )
+                            break
                 return notes
 
     # 3. Return site: distinguish early `return` inside a loop body from `return` after a loop
@@ -1269,7 +1365,8 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             for line in raw_lines:
                 out.append(f"  {line}")
     hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith,
-                            contracts=_contracts_map(spec_text) if spec_text else None)
+                            contracts=_contracts_map(spec_text) if spec_text else None,
+                            spec_text=spec_text)
     if hint:
         out.append(f"  {hint}")
     return "\n".join(out), arith
@@ -1323,7 +1420,7 @@ def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, m
                 first_ln = (reason.strip().splitlines() or ["refused"])[0].strip()
                 short_why = first_ln
                 group_key = first_ln if first_ln.startswith("refused:") else None
-        hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith, contracts=contracts_map) or ""
+        hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith, contracts=contracts_map, spec_text=spec_text) or ""
         entries.append({
             "fn_sym": fn_sym, "loc": loc, "src": src_line,
             "why": short_why, "hint": hint, "group_key": group_key,

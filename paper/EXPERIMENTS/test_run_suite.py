@@ -558,6 +558,21 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(run_suite._resolve_api_timeout(None, {}), 360)
         self.assertEqual(run_suite._resolve_api_timeout(900, preset), 900)
 
+    def test_17_max_tokens_by_model_and_v26_presets(self):
+        """Per-model token caps raise Ergo to 131072 while respecting Claude Haiku's 128000 limit."""
+        for sid in ("hl-default-v26", "hl-default-v26-r2"):
+            _, preset = run_suite.load_preset(sid)
+            self.assertEqual(len(preset["models"]), 4)
+            self.assertEqual(len(preset["tasks"]), 11)
+            self.assertEqual(preset["max_tokens"], 128000)
+            self.assertEqual(preset["max_truncations"], 3)
+            by_m = preset["max_tokens_by_model"]
+            self.assertEqual(run_suite._resolve_max_tokens("amazon/ergo-1.0", 128000, by_m), 131072)
+            self.assertEqual(run_suite._resolve_max_tokens("anthropic/claude-haiku-5.5", 128000, by_m), 128000)
+            self.assertEqual(run_suite._resolve_max_tokens("moonshotai/kimi-k3.1-pro", 128000, by_m), 262144)
+            self.assertEqual(run_suite._resolve_max_tokens("meta/muse-spark-open", 128000, by_m), 262144)
+            self.assertEqual(run_suite._resolve_max_tokens("amazon/ergo-1.0", 128000, None), 128000)
+
 
 if __name__ == "__main__":
     unittest.main()
