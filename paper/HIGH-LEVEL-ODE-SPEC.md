@@ -19,7 +19,7 @@ The table below lists every value type in High-Level Ode; each row gives the typ
 | --- | --- | --- |
 | `u64` | 64-bit general register (`rax..r15` / `x0..x28`) | `+`, `-`, `*` (by a constant) checked no-wrap (`0..2^64-1`); `+%`, `-%` modular mod $2^{64}$ |
 | `u8` | Zero-extended byte (`0..255`) in a 64-bit register | Promotes cleanly to `u64`; narrows on `out[i] := e` (mod 256) |
-| `n bytes` / `K bytes` | Read-only or writable byte slice (`base + len < 2^64`) | Bounds-checked indexed loads `a[i]`, `a.u16(i)`, `a.u32(i)`, `a.u64(i)` and stores `out[i] := e` |
+| `n bytes` / `K bytes` | Read-only or writable byte slice (`base + len < 2^64`) | Bounds-checked indexed loads `a[i]`, `a.u32(i)`, `a.u64(i)` and stores `out[i] := e` |
 | `u32x4` | 128-bit vector (`xmm0..15` / `v0..31`, 4 × 32-bit lanes) | `+`, `-` are always modular mod $2^{32}$ per lane (matching `paddd` / `add.4s`) |
 | `u32x16` | 512-bit vector (`zmm16..31` on `x86_64`, 16 × 32-bit lanes) | `+`, `-` are always modular mod $2^{32}$ per lane (matching `vpaddd`) |
 
@@ -63,9 +63,9 @@ list_use  := ident ["." ident] "(" [spec_expr ("," spec_expr)*] ")"  -- the whol
 
 expr      := int | ident
            | ident "[" expr "]"                             -- 1-byte load (`u8`)
-           | ident "." ("u16" | "u32" | "u64" | "u32x4" | "u32x16") "(" expr ")"
+           | ident "." ("u32" | "u64" | "u32x4" | "u32x16") "(" expr ")"
            | expr binop expr                                -- + - * +% -% & | ^ << >>
-           | "select" "(" cond "," expr "," expr ")"        -- constant-time cmov / csel
+           | "select" "(" cmp "," expr "," expr ")"         -- constant-time cmov / csel
            | ident "(" [expr ("," expr)*] ")"               -- helper call or target intrinsic
            | "(" expr ")"
 
@@ -126,9 +126,9 @@ fn b64_dec(c: u8) -> u64
     trace depends on nothing
 {
     var r: u64 := 0
-    r := select(65 <= c && c <= 90,  c -% 1,  r)   // `-%` wraps cleanly if c == 0, discarded by select!
-    r := select(97 <= c && c <= 122, c -% 7,  r)
-    r := select(48 <= c && c <= 57,  c + 68,  r)
+    r := select((c -% 65) <= 25, c -% 1, r)   // `-%` wraps cleanly if c == 0, discarded by select!
+    r := select((c -% 97) <= 25, c -% 7, r)
+    r := select((c -% 48) <= 9,  c + 68, r)
     r := select(c == 43, 126, r)
     r := select(c == 47, 127, r)
     return r

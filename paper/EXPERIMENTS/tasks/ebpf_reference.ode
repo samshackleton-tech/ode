@@ -90,7 +90,7 @@ fn ebpf_run(prog: n bytes, n: number, fuel: number, arg1: number)
         stack let op: u64 := prog[off]
         if op == 149 { return r0 }
         if op == 5 {
-            let j16: u64 := prog.u16(off + 2)
+            let j16: u64 := prog[off + 2] + (prog[off + 3] << 8)
             let npc: u64 := ebpf_jump_pc_fn(pc, j16)
             if npc >= 4294967296 { return 4294967296 }
             pc := npc
@@ -105,7 +105,7 @@ fn ebpf_run(prog: n bytes, n: number, fuel: number, arg1: number)
         let cond: u64 := ebpf_cond_fn(op, lhs, imm)
         if cond < 2 {
             if cond == 1 {
-                let j16: u64 := prog.u16(off + 2)
+                let j16: u64 := prog[off + 2] + (prog[off + 3] << 8)
                 let npc: u64 := ebpf_jump_pc_fn(pc, j16)
                 if npc >= 4294967296 { return 4294967296 }
                 pc := npc

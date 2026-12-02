@@ -657,7 +657,7 @@ def gen_compositional_program(seed, callers_first=None, writes_form=""):
             f"{{\n"
             f"    {stk_kw} saved_b: u64 := b\n"
             f"    {stk_kw} h1_dst: u64 := h1_{seed}(saved_b)\n"
-            f"    let u16v: u64 := buf.u16(0)\n"
+            f"    let u16v: u64 := buf[0] + (buf[1] << 8)\n"
             f"    let qword: u64 := buf.u64(8)\n"
             f"    let lowb: u64 := qword & 255\n"
             f"    let csv := csh_inl_{seed}({k_sh}, saved_b)\n"

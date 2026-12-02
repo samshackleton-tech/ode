@@ -162,7 +162,7 @@ def gen_expr(rng, vars_list, depth, buf_name=None, buf_len=16, allow_select=True
 
     r = rng.random()
     if allow_select and r < 0.36:
-        cond = gen_cond(rng, vars_list, depth - 1, buf_name, buf_len)
+        cond = gen_cond(rng, vars_list, depth - 1, buf_name, buf_len, allow_bool=False)
         t_e = gen_expr(rng, vars_list, depth - 1, buf_name, buf_len, allow_select=True)
         e_e = gen_expr(rng, vars_list, depth - 1, buf_name, buf_len, allow_select=True)
         return ("select", cond, t_e, e_e)
@@ -204,9 +204,9 @@ def gen_expr(rng, vars_list, depth, buf_name=None, buf_len=16, allow_select=True
     return ("bin", op, lhs, rhs)
 
 
-def gen_cond(rng, vars_list, depth, buf_name=None, buf_len=16):
+def gen_cond(rng, vars_list, depth, buf_name=None, buf_len=16, allow_bool=True):
     r = rng.random()
-    if depth > 0 and r < 0.25:
+    if allow_bool and depth > 0 and r < 0.25:
         op = rng.choice(["&&", "||"])
         return ("bool", op, gen_cond(rng, vars_list, 0, buf_name, buf_len), gen_cond(rng, vars_list, 0, buf_name, buf_len))
     if r < 0.45:

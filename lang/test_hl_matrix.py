@@ -916,7 +916,7 @@ fn helper(c: u8)
     trace depends on nothing
     stack 0
 {
-    return select(c < 128, c, c - 128)
+    return select(c < 128, c, c -% 128)
 }
 
 fn blowup(out: 64 bytes, src: n bytes, n: number)
@@ -1701,7 +1701,8 @@ inline fn lower_ascii(c: u8) -> u64
     returns map_byte(c)
 {
     var d: u64 := c
-    d := select(65 <= c && c <= 90, c - 65, d)
+    let t: u64 := select(c <= 90, c -% 65, d)
+    d := select(65 <= c, t, d)
     return d
 }
 
@@ -3078,7 +3079,8 @@ fn h_sextet(c: u8) -> u8
     returns sextet(c) below 64
     trace depends on
 {
-    return select(65 <= c && c <= 90, c - 65, 0)
+    let off: u64 := c -% 65
+    return select(off <= 25, off, 0)
 }
 fn pack_two(c0: u8, c1: u8) -> u8
     returns sextet(c0) * 4 + sextet(c1) / 16

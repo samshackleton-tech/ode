@@ -62,9 +62,9 @@ fn hl_b64_dec(c: u8) -> u64
     trace depends on nothing
 {
     var r: u64 := 0
-    r := select(65 <= c && c <= 90,  c -% 1,  r)
-    r := select(97 <= c && c <= 122, c -% 7,  r)
-    r := select(48 <= c && c <= 57,  c + 68,  r)
+    r := select((c -% 65) <= 25, c -% 1, r)
+    r := select((c -% 97) <= 25, c -% 7, r)
+    r := select((c -% 48) <= 9, c + 68, r)
     r := select(c == 43, 126, r)
     r := select(c == 47, 127, r)
     return r
@@ -216,7 +216,7 @@ fn hl_fast(c: u8) -> u64
     trace depends on nothing
 {
     var r: u64 := 0
-    r := select(65 <= c && c <= 90, c -% 1, r)
+    r := select((c -% 65) <= 25, c -% 1, r)
     return r
 }
 """
@@ -409,7 +409,7 @@ fn hl_pack_bits(a: u64, b: u8) -> u64
 {
     let hi := (a % 4) << 18
     let m := 131071
-    let lo := select(b >= 97 && b <= 122, b - 97, 0) & m
+    let lo := select((b -% 97) <= 25, b -% 97, 0) & m
     let half := (hi | lo) / 1
     return half
 }

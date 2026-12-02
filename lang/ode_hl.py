@@ -896,6 +896,12 @@ class HLLower:
             self._load_var(e.line, e.name, dst)
             return
         if isinstance(e, IndexLoad):
+            if e.width == "u16":
+                raise HLErr(
+                    f"{self.src}: line {e.line}: `{e.buf}.u16(...)` is not a single-instruction load: "
+                    f"write `{e.buf}[off] + ({e.buf}[off + 1] << 8)` explicitly, "
+                    f"or import `load_u16_le(buf, off)` from `std/bytes.ode`"
+                )
             reuse = dst if e.width in ("u8", "u32", "u64") else None
             allow_sp = (self.arch != "arm64" or e.width == "u64")
             align_req = {"u32": 4, "u64": 8}.get(e.width, 1)
@@ -906,21 +912,6 @@ class HLLower:
                         self.emit(e.line, f"movzx {X86_REG32[dst]}, byte ptr [{base}{d_str}]")
                     else:
                         self.emit(e.line, f"ldrb {_arm_w(dst)}, [{base}, {disp}]")
-                elif e.width == "u16":
-                    with self._protect(dst):
-                        with self._temp_reg(e.line, avoid=(dst, base)) as t_hi:
-                            if self.arch == "x86_64":
-                                d0 = f" + {disp}" if disp else ""
-                                d1 = f" + {disp + 1}"
-                                self.emit(e.line, f"movzx {X86_REG32[dst]}, byte ptr [{base}{d0}]")
-                                self.emit(e.line, f"movzx {X86_REG32[t_hi]}, byte ptr [{base}{d1}]")
-                                self.emit(e.line, f"shl {t_hi}, 8")
-                                self.emit(e.line, f"add {dst}, {t_hi}")
-                            else:
-                                self.emit(e.line, f"ldrb {_arm_w(dst)}, [{base}, {disp}]")
-                                self.emit(e.line, f"ldrb {_arm_w(t_hi)}, [{base}, {disp + 1}]")
-                                self.emit(e.line, f"lsl {t_hi}, {t_hi}, 8")
-                                self.emit(e.line, f"add {dst}, {dst}, {t_hi}")
                 elif e.width == "u32":
                     if self.arch == "x86_64":
                         d_str = f" + {disp}" if disp else ""
@@ -1090,50 +1081,20 @@ class HLLower:
             with self._hold_expr(right_e) as rreg:
                 self.emit(line, f"cmp {lreg}, {rreg}")
 
-    def _speculative_wrap(self, e):
-        """Convert speculative `+`/`-` inside `select(cond, T, F)` arms into wrapping `+%`/`-%`
-        so dead arms (e.g. `c - 97` when `c == 65`) never fail overflow/underflow before `cmov`/`csel`."""
-        if isinstance(e, BinOp):
-            op = "+%" if e.op == "+" else ("-%" if e.op == "-" else e.op)
-            return BinOp(op, self._speculative_wrap(e.left), self._speculative_wrap(e.right), e.line)
-        if isinstance(e, Select):
-            return Select(e.cond, self._speculative_wrap(e.then_e), self._speculative_wrap(e.else_e), e.line)
-        return e
-
     def _eval_select(self, sel, dst):
-        """Lower `select(cond, t_expr, f_expr)` branchlessly to `cmp + cmov* / csel`
+        """Lower `select(cmp, t_expr, f_expr)` branchlessly 1-to-1 to `cmp + cmov* / csel`
         in one fixed deterministic order: `else_e`, then `then_e`, then `cmp`, then `cmov`/`csel`."""
-        sel = Select(sel.cond, self._speculative_wrap(sel.then_e), self._speculative_wrap(sel.else_e), sel.line)
         c = sel.cond
         if isinstance(c, NotOp):
             self._eval_select(Select(c.expr, sel.else_e, sel.then_e, sel.line), dst)
             return
         if isinstance(c, BoolOp):
-            if c.op == "&&":
-                if isinstance(sel.else_e, (Var, Num, RawReg)):
-                    inner = Select(c.right, sel.then_e, sel.else_e, sel.line)
-                    self._eval_select(Select(c.left, inner, sel.else_e, sel.line), dst)
-                    return
-                need_tmp_out = (
-                    self._expr_reads_reg(c.left, dst)
-                    or self._expr_reads_reg(c.right, dst)
-                    or self._expr_reads_reg(sel.then_e, dst)
-                )
-                if need_tmp_out:
-                    with self._temp_reg(sel.line, avoid=(dst,), why=f"else arm `{_expr_brief(sel.else_e)}` of `select`") as out_reg:
-                        self._eval_scalar(sel.else_e, out_reg)
-                        inner = Select(c.right, sel.then_e, RawReg(out_reg, sel.line), sel.line)
-                        self._eval_select(Select(c.left, inner, RawReg(out_reg, sel.line), sel.line), out_reg)
-                        self.emit(sel.line, f"mov {dst}, {out_reg}")
-                else:
-                    self._eval_scalar(sel.else_e, dst)
-                    with self._protect(dst, why=f"else arm `{_expr_brief(sel.else_e)}` of `select`"):
-                        inner = Select(c.right, sel.then_e, RawReg(dst, sel.line), sel.line)
-                        self._eval_select(Select(c.left, inner, RawReg(dst, sel.line), sel.line), dst)
-                return
-            inner = Select(c.right, sel.then_e, sel.else_e, sel.line)
-            self._eval_select(Select(c.left, sel.then_e, inner, sel.line), dst)
-            return
+            raise HLErr(
+                f"{self.src}: line {sel.line}: `select(...)` takes a single comparison (`a == b`, `a <= b`, ...), "
+                f"lowering 1-to-1 to one `cmp` + `cmov`/`csel` (not `{c.op}`); "
+                f"for a range check write `select((c -% lo) <= (hi - lo), ...)` with explicit `-%`/`+%` in dead arms, "
+                f"or chain separate `select`s"
+            )
         assert isinstance(c, Cmp)
         cmp_l, cmp_op, cmp_r = c.left, c.op, c.right
         if isinstance(cmp_l, Num) and not isinstance(cmp_r, Num):
