@@ -2003,9 +2003,10 @@ theorem callPreOk_sound {ctx : Ctx} {p q : Program} {s0 st : State} {ρ : Nat �
     simp only [hsp] at h
     obtain ⟨_, r0, e0, h⟩ := V.bind_ok h
     obtain ⟨_, rm, em, h⟩ := V.bind_ok h
-    obtain ⟨_, r1, e1, h⟩ := V.bind_ok h
-    obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
-    obtain ⟨_, r3, e3, h⟩ := V.bind_ok h
+    obtain ⟨_, rsc, esc, h⟩ := V.bind_ok h
+    unfold callScalarPreOk at esc
+    obtain ⟨_, r1, e1, esc⟩ := V.bind_ok esc
+    obtain ⟨_, r2, e2, e3⟩ := V.bind_ok esc
     have hg := stackFitsM_sound F p q H e0
     have esp := ev_isConst (ρ := ρ) hsp
     simp only [ev_sub, ev_var] at esp

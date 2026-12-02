@@ -13,6 +13,9 @@ given, is those words.
 namespace Ode
 open Arithmetic
 
+/-- The terms of the table a call is taken by, in order (proof-side shorthand). -/
+abbrev CallW.terms (p : CallW) : List Node := p.tab.list
+
 /-! ## What the verifier looked up before the call -/
 
 theorem writtenIds_spec {wroteW : List (Nat × Nat × Nat)} {w : Nat} : ∀ (count k : Nat) {ids : List Nat},

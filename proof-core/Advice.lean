@@ -315,7 +315,7 @@ def exploreAt (ctx : Ctx) (livePrefix : Array Nat) : Nat → Sym → List Seen �
       let s ← tagPc pc (symClears ctx pc CLEARS s)
       tagPc pc (runChecks ctx pc s)
       let nexts ← tagPc pc (symNext ctx s i)
-      eachState (onwardAt ctx livePrefix base seen jstack visited (exploreAt ctx livePrefix fuel)) jdone nexts
+      fold (onwardAt ctx livePrefix base seen jstack visited (exploreAt ctx livePrefix fuel)) jdone nexts
 
 /-- Diagnostic run of `verify` on one function: `none` if shown, else `at +PC\nWHY`. -/
 def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=

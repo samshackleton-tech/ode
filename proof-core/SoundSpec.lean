@@ -902,9 +902,9 @@ theorem smod_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ v, res = .val v ∧ v.bounded s'.nvars ∧
       binop "%" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
   cases hm : Lin.isConst y with
-  | none => simp only [smod, hm] at h; exact (refuse_ok h).elim
+  | none => simp only [smod, sdivMod, hm] at h; exact (refuse_ok h).elim
   | some m =>
-    simp only [smod, hm] at h
+    simp only [smod, sdivMod, hm, Bool.false_eq_true, ↓reduceIte] at h
     split at h
     next pos =>
       have := V.pure_ok h
@@ -924,9 +924,9 @@ theorem sdiv_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ v, res = .val v ∧ v.bounded s'.nvars ∧
       binop "/" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
   cases hm : Lin.isConst y with
-  | none => simp only [sdiv, hm] at h; exact (refuse_ok h).elim
+  | none => simp only [sdiv, sdivMod, hm] at h; exact (refuse_ok h).elim
   | some m =>
-    simp only [sdiv, hm] at h
+    simp only [sdiv, sdivMod, hm, ↓reduceIte] at h
     split at h
     next pos =>
       have := V.pure_ok h
@@ -972,6 +972,34 @@ theorem heldValues_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, (c, v) 
       subst h1 h2
       exact List.mem_cons_self ..
     · exact List.mem_cons_of_mem _ (heldValues_mem h)
+
+theorem sameRegionSlice_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat → Int}
+    (hf : ∀ g ∈ facts, g.holds ρ) (hentry : ∀ r, r < ctx.nreg → ρ r = s0.reg r)
+    {k1 k2 : Nat} {o l : Row} {items rest : Items}
+    (h : sameRegionSlice ctx facts k1 k2 o l items = .ok ((), rest)) :
+    semv ctx s0 ρ (.region k1) = semv ctx s0 ρ (.slice k2 o l) := by
+  unfold sameRegionSlice at h
+  split at h
+  next hk =>
+    have hkeq : k1 = k2 := by simpa using hk
+    subst hkeq
+    cases hreg : ctx.contract.regions[k1]? with
+    | none => simp only [hreg] at h; exact (refuse_ok h).elim
+    | some bl =>
+      obtain ⟨base, lenR⟩ := bl
+      simp only [hreg] at h
+      obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+      obtain ⟨_, _, e2, h⟩ := V.bind_ok h
+      obtain ⟨_, _, e3, e4⟩ := V.bind_ok h
+      have g1 := entailAs_sound e1 ρ hf; have g2 := entailAs_sound e2 ρ hf
+      have g3 := entailAs_sound e3 ρ hf; have g4 := entailAs_sound e4 ρ hf
+      simp only [ev_sub, ev_const, ev_var] at g2 g3 g4
+      have hlt := (regions_lt (List.mem_of_getElem? hreg)).2
+      have hl := hentry lenR hlt
+      have eo : (ev ρ o).toNat = 0 := by omega
+      have el : (ev ρ l).toNat = s0.reg lenR := by omega
+      simp only [semv, hreg, eo, el, ← runBytes_eq_sliceBytes]
+  next => exact (refuse_ok h).elim
 
 /-- The things two uses are used with, shown the same, mean the same. -/
 theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat → Int}
@@ -1020,29 +1048,9 @@ theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat →
         next => exact (refuse_ok h).elim
       | region k2 =>
         simp only [sameArgs] at h
-        split at h
-        next hk =>
-          have hkeq : k1 = k2 := by simpa using hk
-          subst hkeq
-          cases hreg : ctx.contract.regions[k1]? with
-          | none => simp only [hreg] at h; exact (refuse_ok h).elim
-          | some bl =>
-            obtain ⟨base, lenR⟩ := bl
-            simp only [hreg] at h
-            obtain ⟨_, _, e1, h⟩ := V.bind_ok h
-            obtain ⟨_, _, e2, h⟩ := V.bind_ok h
-            obtain ⟨_, _, e3, h⟩ := V.bind_ok h
-            obtain ⟨_, _, e4, h⟩ := V.bind_ok h
-            have g1 := entailAs_sound e1 ρ hf; have g2 := entailAs_sound e2 ρ hf
-            have g3 := entailAs_sound e3 ρ hf; have g4 := entailAs_sound e4 ρ hf
-            simp only [ev_sub, ev_const, ev_var] at g2 g3 g4
-            have hlt := (regions_lt (List.mem_of_getElem? hreg)).2
-            have hl := hentry lenR hlt
-            have eo : (ev ρ o1).toNat = 0 := by omega
-            have el : (ev ρ l1).toNat = s0.reg lenR := by omega
-            simp only [List.map_cons, semv, hreg, eo, el, ← runBytes_eq_sliceBytes,
-              sameArgs_sound ctx s0 hf hentry as bs h]
-        next => exact (refuse_ok h).elim
+        obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+        have eq := (sameRegionSlice_sound ctx s0 hf hentry e1).symm
+        simp only [List.map_cons, eq, sameArgs_sound ctx s0 hf hentry as bs h]
       | lin _ | bool _ =>
         simp only [sameArgs] at h
         split at h
@@ -1052,29 +1060,9 @@ theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat →
       cases b with
       | slice k2 o2 l2 =>
         simp only [sameArgs] at h
-        split at h
-        next hk =>
-          have hkeq : k1 = k2 := by simpa using hk
-          subst hkeq
-          cases hreg : ctx.contract.regions[k1]? with
-          | none => simp only [hreg] at h; exact (refuse_ok h).elim
-          | some bl =>
-            obtain ⟨base, lenR⟩ := bl
-            simp only [hreg] at h
-            obtain ⟨_, _, e1, h⟩ := V.bind_ok h
-            obtain ⟨_, _, e2, h⟩ := V.bind_ok h
-            obtain ⟨_, _, e3, h⟩ := V.bind_ok h
-            obtain ⟨_, _, e4, h⟩ := V.bind_ok h
-            have g1 := entailAs_sound e1 ρ hf; have g2 := entailAs_sound e2 ρ hf
-            have g3 := entailAs_sound e3 ρ hf; have g4 := entailAs_sound e4 ρ hf
-            simp only [ev_sub, ev_const, ev_var] at g2 g3 g4
-            have hlt := (regions_lt (List.mem_of_getElem? hreg)).2
-            have hl := hentry lenR hlt
-            have eo : (ev ρ o2).toNat = 0 := by omega
-            have el : (ev ρ l2).toNat = s0.reg lenR := by omega
-            simp only [List.map_cons, semv, hreg, eo, el, ← runBytes_eq_sliceBytes,
-              sameArgs_sound ctx s0 hf hentry as bs h]
-        next => exact (refuse_ok h).elim
+        obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+        have eq := sameRegionSlice_sound ctx s0 hf hentry e1
+        simp only [List.map_cons, eq, sameArgs_sound ctx s0 hf hentry as bs h]
       | lin _ =>
         simp only [sameArgs] at h
         split at h

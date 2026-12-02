@@ -1712,8 +1712,6 @@ def symMoved (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List N
   | _ => refuse s!"no rule for {f}: not here yet"
 
 /-- Symbolic SHA-256 32-bit word combinators matching `Machine.lean`'s `sha256*` and `sha256_4way_spec.ode`. -/
-def wAdd2 (a b : Nat) (t : Tab) : Nat × Tab := wAdd a b t
-
 def wSha256Ch (e f g : Nat) (t : Tab) : Nat × Tab :=
   let (fg, t) := wXor f g t
   let (efg, t) := wAnd e fg t
@@ -1741,43 +1739,43 @@ def wSha256Round (a b c d e f g h wk : Nat) (t : Tab) :
     (Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat) × Tab :=
   let (s1, t) := wSha256S1 e t
   let (ch, t) := wSha256Ch e f g t
-  let (u0, t) := wAdd2 h s1 t
-  let (u1, t) := wAdd2 u0 ch t
-  let (t1, t) := wAdd2 u1 wk t
+  let (u0, t) := wAdd h s1 t
+  let (u1, t) := wAdd u0 ch t
+  let (t1, t) := wAdd u1 wk t
   let (s0, t) := wSha256S0 a t
   let (mj, t) := wSha256Maj a b c t
-  let (t2, t) := wAdd2 s0 mj t
-  let (a', t) := wAdd2 t1 t2 t
-  let (e', t) := wAdd2 d t1 t
+  let (t2, t) := wAdd s0 mj t
+  let (a', t) := wAdd t1 t2 t
+  let (e', t) := wAdd d t1 t
   ((a', a, b, c, e', e, f, g), t)
 
 def wSha256Msg1 (x y : List Nat) (t : Tab) : List Nat × Tab :=
   let (s0, t) := wSha256s0 (x.getD 1 0) t
-  let (r0, t) := wAdd2 (x.getD 0 0) s0 t
+  let (r0, t) := wAdd (x.getD 0 0) s0 t
   let (s1, t) := wSha256s0 (x.getD 2 0) t
-  let (r1, t) := wAdd2 (x.getD 1 0) s1 t
+  let (r1, t) := wAdd (x.getD 1 0) s1 t
   let (s2, t) := wSha256s0 (x.getD 3 0) t
-  let (r2, t) := wAdd2 (x.getD 2 0) s2 t
+  let (r2, t) := wAdd (x.getD 2 0) s2 t
   let (s3, t) := wSha256s0 (y.getD 0 0) t
-  let (r3, t) := wAdd2 (x.getD 3 0) s3 t
+  let (r3, t) := wAdd (x.getD 3 0) s3 t
   ([r0, r1, r2, r3], t)
 
 def wSha256Msg2 (x z : List Nat) (t : Tab) : List Nat × Tab :=
   let (s0, t) := wSha256s1 (z.getD 2 0) t
-  let (r0, t) := wAdd2 (x.getD 0 0) s0 t
+  let (r0, t) := wAdd (x.getD 0 0) s0 t
   let (s1, t) := wSha256s1 (z.getD 3 0) t
-  let (r1, t) := wAdd2 (x.getD 1 0) s1 t
+  let (r1, t) := wAdd (x.getD 1 0) s1 t
   let (s2, t) := wSha256s1 r0 t
-  let (r2, t) := wAdd2 (x.getD 2 0) s2 t
+  let (r2, t) := wAdd (x.getD 2 0) s2 t
   let (s3, t) := wSha256s1 r1 t
-  let (r3, t) := wAdd2 (x.getD 3 0) s3 t
+  let (r3, t) := wAdd (x.getD 3 0) s3 t
   ([r0, r1, r2, r3], t)
 
 def wSha256Su1 (x y z : List Nat) (t : Tab) : List Nat × Tab :=
-  let (t0, t) := wAdd2 (x.getD 0 0) (y.getD 1 0) t
-  let (t1, t) := wAdd2 (x.getD 1 0) (y.getD 2 0) t
-  let (t2, t) := wAdd2 (x.getD 2 0) (y.getD 3 0) t
-  let (t3, t) := wAdd2 (x.getD 3 0) (z.getD 0 0) t
+  let (t0, t) := wAdd (x.getD 0 0) (y.getD 1 0) t
+  let (t1, t) := wAdd (x.getD 1 0) (y.getD 2 0) t
+  let (t2, t) := wAdd (x.getD 2 0) (y.getD 3 0) t
+  let (t3, t) := wAdd (x.getD 3 0) (z.getD 0 0) t
   wSha256Msg2 [t0, t1, t2, t3] z t
 
 def wSha256Rnds2 (x z wk : List Nat) (t : Tab) : List Nat × Tab :=
@@ -2071,16 +2069,18 @@ def symLanes512 (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sy
     else symShuffle512 bind s f args
   | _ => refuse "no proof rule for this 512-bit value"
 
-/-- Where a place has said what the run `w` holds on a prefix or suffix, a byte written to the run at `o`
-lies outside that range. -/
-def belowRange (s : Sym) (w : Nat) (o : Row) : V Unit :=
+/-- Where a place has said what the run `w` holds on a prefix or suffix, `k` bytes written to the run at `o`
+lie outside that range. -/
+def belowRangeK (s : Sym) (w : Nat) (o : Row) (k : Nat) : V Unit :=
   match s.range with
   | some rg =>
     if rg.w == w then
       if rg.fromStart then entail s.facts (Lin.sub o rg.lo)
-      else entail s.facts (Lin.sub (Lin.sub rg.lo o) (Lin.const 1))
+      else entail s.facts (Lin.sub (Lin.sub rg.lo o) (Lin.const (k : Int)))
     else pure ()
   | none => pure ()
+
+def belowRange (s : Sym) (w : Nat) (o : Row) : V Unit := belowRangeK s w o 1
 
 /-- Keep only the lanes the machine model preserves across `above128 = unknown`. -/
 def forgetHigh (vec : List (Nat × List Nat)) : List (Nat × List Nat) :=
@@ -2191,15 +2191,6 @@ def pushStoreBytes (s : Sym) (w : Nat) (o x : Row) : Nat → V Sym
       if k = 0 then pure s2
       else pushStoreBytes s2 w (Lin.add o (Lin.const 1)) d.1 k
     | none => refuse "a write at a place not known apart from one written before: not here yet"
-
-def belowRangeK (s : Sym) (w : Nat) (o : Row) (k : Nat) : V Unit :=
-  match s.range with
-  | some rg =>
-    if rg.w == w then
-      if rg.fromStart then entail s.facts (Lin.sub o rg.lo)
-      else entail s.facts (Lin.sub (Lin.sub rg.lo o) (Lin.const (k : Int)))
-    else pure ()
-  | none => pure ()
 
 /-- Store `k` little-endian bytes (`k = 4` or `8`) into output run `w` (`n` bytes) at `o` in byte mode. -/
 def symStoreBytes (s : Sym) (w n : Nat) (o x : Row) (k : Nat) : V Sym := do
@@ -2478,22 +2469,19 @@ def sbin (op : String) (s : Sym) (x y : Row) : V (SRes × Sym) :=
   else if op == ">=" then do let t ← isBelow s.facts x y; pure (.val (.bool (!t)), s)
   else refuse s!"no rule for {op}"
 
-/-- The remainder of `x` by a number of the specification above zero (`Sym.quotRem`: the one the code
-has found, where it has found it). -/
-def smod (s : Sym) (x y : Row) : V (SRes × Sym) :=
+/-- Quotient (`quot = true`) or remainder (`quot = false`) of `x` by a positive constant `y` (`Sym.quotRem`). -/
+def sdivMod (quot : Bool) (kind : String) (s : Sym) (x y : Row) : V (SRes × Sym) :=
   match Lin.isConst y with
   | some m =>
-    if 0 < m then pure (.val (.lin (s.quotRem x m).2.1), (s.quotRem x m).2.2)
-    else refuse "a remainder by a number that is not above zero"
-  | none => refuse "a remainder by what is no number of the specification: not here yet"
+    if 0 < m then
+      let qr := s.quotRem x m
+      pure (.val (.lin (if quot then qr.1 else qr.2.1)), qr.2.2)
+    else refuse s!"a {kind} by a number that is not above zero"
+  | none => refuse s!"a {kind} by what is no number of the specification: not here yet"
 
-/-- The quotient of `x` by a number of the specification above zero (`Sym.quotRem`). -/
-def sdiv (s : Sym) (x y : Row) : V (SRes × Sym) :=
-  match Lin.isConst y with
-  | some m =>
-    if 0 < m then pure (.val (.lin (s.quotRem x m).1), (s.quotRem x m).2.2)
-    else refuse "a quotient by a number that is not above zero"
-  | none => refuse "a quotient by what is no number of the specification: not here yet"
+def smod (s : Sym) (x y : Row) : V (SRes × Sym) := sdivMod false "remainder" s x y
+
+def sdiv (s : Sym) (x y : Row) : V (SRes × Sym) := sdivMod true "quotient" s x y
 
 def insert (c : SCall) (l : List SCall) : List SCall := if l.contains c then l else l ++ [c]
 
@@ -2521,6 +2509,18 @@ def heldValues : List SFact → List (SCall × Row)
   | .same _ _ :: more => heldValues more
   | .neq _ :: more => heldValues more
 
+/-- Check that a slice `(k2, o, l)` covers the whole region `k1` (`k1 == k2`, `o = 0`, `l = regionLength`). -/
+def sameRegionSlice (ctx : Ctx) (facts : List Row) (k1 k2 : Nat) (o l : Row) : V Unit :=
+  if k1 == k2 then
+    match ctx.contract.regions[k1]? with
+    | some (_, lenR) => do
+      entailAs "same" facts o
+      entailAs "same" facts (Lin.sub (Lin.const 0) o)
+      entailAs "same" facts (Lin.sub l (Lin.var lenR))
+      entailAs "same" facts (Lin.sub (Lin.var lenR) l)
+    | none => refuse "two uses of a definition with other things"
+  else refuse "two uses of a definition with other things"
+
 /-- The things two uses of a definition are used with are the same: the same run of bytes, the same truth,
 or numbers shown equal. -/
 def sameArgs (ctx : Ctx) (facts : List Row) : List SVal → List SVal → V Unit
@@ -2537,28 +2537,12 @@ def sameArgs (ctx : Ctx) (facts : List Row) : List SVal → List SVal → V Unit
       entailAs "same" facts (Lin.sub l2 l1)
       sameArgs ctx facts as bs
     else refuse "two uses of a definition with other things"
-  | .region k1 :: as, .slice k2 o2 l2 :: bs =>
-    if k1 == k2 then
-      match ctx.contract.regions[k1]? with
-      | some (_, lenR) => do
-        entailAs "same" facts o2
-        entailAs "same" facts (Lin.sub (Lin.const 0) o2)
-        entailAs "same" facts (Lin.sub l2 (Lin.var lenR))
-        entailAs "same" facts (Lin.sub (Lin.var lenR) l2)
-        sameArgs ctx facts as bs
-      | none => refuse "two uses of a definition with other things"
-    else refuse "two uses of a definition with other things"
-  | .slice k1 o1 l1 :: as, .region k2 :: bs =>
-    if k1 == k2 then
-      match ctx.contract.regions[k2]? with
-      | some (_, lenR) => do
-        entailAs "same" facts o1
-        entailAs "same" facts (Lin.sub (Lin.const 0) o1)
-        entailAs "same" facts (Lin.sub l1 (Lin.var lenR))
-        entailAs "same" facts (Lin.sub (Lin.var lenR) l1)
-        sameArgs ctx facts as bs
-      | none => refuse "two uses of a definition with other things"
-    else refuse "two uses of a definition with other things"
+  | .region k1 :: as, .slice k2 o2 l2 :: bs => do
+    sameRegionSlice ctx facts k1 k2 o2 l2
+    sameArgs ctx facts as bs
+  | .slice k1 o1 l1 :: as, .region k2 :: bs => do
+    sameRegionSlice ctx facts k2 k1 o1 l1
+    sameArgs ctx facts as bs
   | a :: as, b :: bs => if a = b then sameArgs ctx facts as bs else refuse "two uses of a definition with other things"
   | _, _ => refuse "two uses of a definition with other things"
 
@@ -4870,9 +4854,6 @@ structure CallW where
   recFields : List RecField := []
   env : List (String × WVal) := []
 
-/-- The terms of the table a call is taken by, in order. -/
-abbrev CallW.terms (p : CallW) : List Node := p.tab.list
-
 abbrev callWFinish (s : Sym) (T : Tab) (w o nw : Nat) (g : String) (d : Def) (vs : List WVal)
     (fields : List RecField) (env : List (String × WVal)) : Except String CallW :=
   match flatKeys T.find vs with
@@ -5643,6 +5624,16 @@ def callDisjointOk (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
       if (c.regOf x).isNone || (c.regOf y).isNone then pure ()
       else refuse s!"arguments `{x}` and `{y}` have extents not handled for {L}-byte disjointness") c.disjoint
 
+/-- Shared scalar callee preconditions (`atLeast`, `preLines`, `aligns`). -/
+def callScalarPreOk (ctx : Ctx) (s : Sym) (c : Contract) : V Unit := do
+  each (fun (xk : String × Nat) =>
+    match c.regOf xk.1 with
+    | some rb => entail s.facts (Lin.sub (s.reg rb) (Lin.const xk.2))
+    | none => pure ()) c.atLeast
+  each (fun (kt : Int × List (String × Int)) =>
+    entail s.facts (preLineRow c s.reg kt.1 kt.2)) c.preLines
+  callAlignsOk ctx s c
+
 /-- Check stack budget (`stackFitsM`), callee `mbounds`, callee numeric lower bounds (`atLeast`),
 multi-variable linear preconditions (`preLines`), parameter alignments (`aligns`), granule disjointness
 (`disjoint`), and strict decrease of `decreases` on a direct recursive self-call. -/
@@ -5652,13 +5643,7 @@ def callPreOk (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := d
   | some sp =>
     stackFitsM ctx s sp c
     callMboundsOk ctx s sp c
-  each (fun (xk : String × Nat) =>
-    match c.regOf xk.1 with
-    | some rb => entail s.facts (Lin.sub (s.reg rb) (Lin.const xk.2))
-    | none => pure ()) c.atLeast
-  each (fun (kt : Int × List (String × Int)) =>
-    entail s.facts (preLineRow c s.reg kt.1 kt.2)) c.preLines
-  callAlignsOk ctx s c
+  callScalarPreOk ctx s c
   if ctx.selfName == some name then
     match c.decreases with
     | some d =>
@@ -5937,13 +5922,7 @@ plus callee `mbounds`, `atLeast`, `preLines`, `aligns`, and `disjoint`. -/
 def tailPreOk (ctx : Ctx) (s : Sym) (c : Contract) : V Unit := do
   stackFitsMAt ctx s 0 0 c
   callMboundsOk ctx s 0 c
-  each (fun (xk : String × Nat) =>
-    match c.regOf xk.1 with
-    | some rb => entail s.facts (Lin.sub (s.reg rb) (Lin.const xk.2))
-    | none => pure ()) c.atLeast
-  each (fun (kt : Int × List (String × Int)) =>
-    entail s.facts (preLineRow c s.reg kt.1 kt.2)) c.preLines
-  callAlignsOk ctx s c
+  callScalarPreOk ctx s c
 
 /-- A tail call: checks `tailFits`, `needsOf`, `symKnow`, `tailPreOk`, `symCall'`, `callDisjointOk`,
 `callQuiet`, `resultFollowsTrace` on `retReg`, and `symReturn` on the resulting post-call state. -/
@@ -6017,10 +5996,13 @@ def Place.genFrameVars (p : Place) : List Int :=
 def frameVarsPresent (fvs : List (String × Int)) (s : Sym) : Bool :=
   fvs.all fun no => (s.frame.lookup no.2).isSome
 
-def placeEnv (ctx : Ctx) (p : Place) (s : Sym) : List (String × SVal) :=
-  p.names.map (fun (n, r) => (n, SVal.lin (s.reg r))) ++
-  p.frameVars.map (fun (n, o) => (n, SVal.lin ((s.frame.lookup o).getD (Lin.const 0)))) ++
+abbrev localEnv (ctx : Ctx) (names : List (String × Nat)) (frameVars : List (String × Int)) (s : Sym) : List (String × SVal) :=
+  names.map (fun (n, r) => (n, SVal.lin (s.reg r))) ++
+  frameVars.map (fun (n, o) => (n, SVal.lin ((s.frame.lookup o).getD (Lin.const 0)))) ++
   symEnv ctx.contract
+
+def placeEnv (ctx : Ctx) (p : Place) (s : Sym) : List (String × SVal) :=
+  localEnv ctx p.names p.frameVars s
 
 /-- What is known at entry: each register a number below 2^64; the frame the contract allows and the return
 address lie in memory; so does each run of bytes given, to read or to write; a number the contract bounds is
@@ -6249,6 +6231,38 @@ def supposeRange (ctx : Ctx) (p : Place) (g : Sym) : V Sym :=
       | .list vs => pure { g with range := some ⟨w, lo, f, vs, fromStart⟩ }
       | _ => refuse "a place: a definition used with what is no list of things"
 
+/-- Build a generalized symbolic state from snapshot `first` at loop/join place `p`, returning `(g0, g)`. -/
+def buildGeneralPlace (ctx : Ctx) (kind : String) (p : Place) (first : Sym) : V (Sym × Sym) := do
+  let g0 := first.general ctx.nreg p
+  if !frameVarsPresent p.frameVars g0 then
+    refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
+  else do
+    let g ← fold (suppose ctx (placeEnv ctx p g0)) g0 p.facts
+    let g ← fold (supposeLanes ctx p) g p.lanes
+    let g ← fold (supposeCell ctx p) g p.cells
+    let g ← supposeRange ctx p g
+    pure (g0, g)
+
+/-- Shared arrival checks for loop places (`kind = "place"`) and join places (`kind = "join place"`). -/
+def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s : Sym) : V Sym :=
+  match p.keep.find? fun r => s.reg r != first.reg r with
+  | some r => refuse s!"at the {kind} {p.pc} register {r} does not hold what it held on first coming there"
+  | none =>
+  if !(first.q.regq.all s.q.regq.contains) then refuse s!"at the {kind} {p.pc} register {(first.q.regq.find? fun r => !s.q.regq.contains r).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
+  else
+  if !(first.q.fq.all s.q.fq.contains) then refuse s!"at the {kind} {p.pc} stack slot {(first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
+  else
+  if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the {kind} {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
+  else if !(frameVarsPresent p.frameVars s) then refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
+  else if !(first.vecIntact.all s.vecIntact.contains) then refuse vecMsg
+  else do
+    let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
+    if !(p.lanes.all (lanesShown ctx p s1)) then refuse s!"at the {kind} {p.pc} the vector registers are not shown to hold what the place says{again}"
+    else if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the {kind} {p.pc} a cell of the frame is not shown to hold what the place says{again}"
+    else do
+      let (_, s1) ← rangeShown ctx p s1
+      pure s1
+
 /-- On first coming to the place: what holds there is shown of this state; then the state that stands for
 every coming there, of which the place's facts are taken as known, and its number that decreases, which is
 shown to be no less than zero. Given back with them: the state as it first came, with which every later
@@ -6264,45 +6278,23 @@ def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (Sym × Row × Sym) :=
     else do
       let (_, s) ← rangeShown ctx p s
       let first : Sym := { s with frame := s.frame.filter fun c => !p.isDroppedFrame c.1 }
-      let g0 := first.general ctx.nreg p
-      if !frameVarsPresent p.frameVars g0 then
-        refuse s!"at the place {p.pc} a stack slot is not initialized"
-      else do
-        let g ← fold (suppose ctx (placeEnv ctx p g0)) g0 p.facts
-        let g ← fold (supposeLanes ctx p) g p.lanes
-        let g ← fold (supposeCell ctx p) g p.cells
-        let g ← supposeRange ctx p g
-        let (d, g) ← seval ctx (placeEnv ctx p g0) g p.decreases
-        match d with
-        | .val (.lin d) => do
-          entail g.facts d
-          pure (g, d, first)
-        | _ => refuse "a place's number that decreases is no number"
+      let (g0, g) ← buildGeneralPlace ctx "place" p first
+      let (d, g) ← seval ctx (placeEnv ctx p g0) g p.decreases
+      match d with
+      | .val (.lin d) => do
+        entail g.facts d
+        pure (g, d, first)
+      | _ => refuse "a place's number that decreases is no number"
 
 /-- On coming to the place again: this state is one the general state stands for (it keeps what the first
 coming had in the kept registers and the frame, and the place's facts are shown of it), and the number is
 less than `d`, the number of the general state the path began in. -/
-def arrive (ctx : Ctx) (p : Place) (first : Sym) (d : Row) (s : Sym) : V Unit :=
-  match p.keep.find? fun r => s.reg r != first.reg r with
-  | some r => refuse s!"at the place {p.pc} register {r} does not hold what it held on first coming there"
-  | none =>
-  if !(first.q.regq.all s.q.regq.contains) then refuse s!"at the place {p.pc} register {(first.q.regq.find? fun r => !s.q.regq.contains r).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
-  else
-  if !(first.q.fq.all s.q.fq.contains) then refuse s!"at the place {p.pc} stack slot {(first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
-  else
-  if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the place {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
-  else if !(frameVarsPresent p.frameVars s) then refuse s!"at the place {p.pc} a stack slot is not initialized"
-  else if !(first.vecIntact.all s.vecIntact.contains) then refuse "at the place a callee-saved vector register was modified in the loop"
-  else do
-    let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
-    if !(p.lanes.all (lanesShown ctx p s1)) then refuse s!"at the place {p.pc} the vector registers are not shown to hold what the place says, on coming there again"
-    else if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says, on coming there again"
-    else do
-      let (_, s1) ← rangeShown ctx p s1
-      let (d', s2) ← seval ctx (placeEnv ctx p s) s1 p.decreases
-      match d' with
-      | .val (.lin d') => entail s2.facts (Lin.sub (Lin.sub d d') (Lin.const 1))
-      | _ => refuse "a place's number that decreases is no number"
+def arrive (ctx : Ctx) (p : Place) (first : Sym) (d : Row) (s : Sym) : V Unit := do
+  let s1 ← arriveCommon ctx "place" ", on coming there again" "at the place a callee-saved vector register was modified in the loop" p first s
+  let (d', s2) ← seval ctx (placeEnv ctx p s) s1 p.decreases
+  match d' with
+  | .val (.lin d') => entail s2.facts (Lin.sub (Lin.sub d d') (Lin.const 1))
+  | _ => refuse "a place's number that decreases is no number"
 
 /-- A place a path has come to: the place, the number of its general state, and the state as the path first
 came there. -/
@@ -6350,43 +6342,15 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
 
 /-- Check that an arriving state `s` at join place `p` satisfies the shared snapshot `first` and every
 assertion of `p` (no `decreases` check: join places are acyclic). -/
-def arriveJoin (ctx : Ctx) (p : Place) (first : Sym) (s : Sym) : V Unit :=
-  match p.keep.find? fun r => s.reg r != first.reg r with
-  | some r => refuse s!"at the join place {p.pc} register {r} does not hold what it held on first coming there"
-  | none =>
-  if !(first.q.regq.all s.q.regq.contains) then refuse s!"at the join place {p.pc} register {(first.q.regq.find? fun r => !s.q.regq.contains r).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
-  else
-  if !(first.q.fq.all s.q.fq.contains) then refuse s!"at the join place {p.pc} stack slot {(first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
-  else
-  if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the join place {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
-  else if !(frameVarsPresent p.frameVars s) then refuse s!"at the join place {p.pc} a stack slot is not initialized"
-  else if !(first.vecIntact.all s.vecIntact.contains) then refuse "at the join place a callee-saved vector register was modified"
-  else do
-    let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
-    if !(p.lanes.all (lanesShown ctx p s1)) then refuse s!"at the join place {p.pc} the vector registers are not shown to hold what the place says"
-    else if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the join place {p.pc} a cell of the frame is not shown to hold what the place says"
-    else do
-      let (_, _) ← rangeShown ctx p s1
-      pure ()
+def arriveJoin (ctx : Ctx) (p : Place) (first : Sym) (s : Sym) : V Unit := do
+  let _ ← arriveCommon ctx "join place" "" "at the join place a callee-saved vector register was modified" p first s
+  pure ()
 
 /-- Generalize a join place `p` directly from its scope-bounded snapshot `first` (independent of any
 particular arriving path). -/
 def generalizeJoin (ctx : Ctx) (p : Place) (first : Sym) : V Sym := do
-  let g0 := first.general ctx.nreg p
-  if !frameVarsPresent p.frameVars g0 then
-    refuse s!"at the join place {p.pc} a stack slot is not initialized"
-  else do
-    let g ← fold (suppose ctx (placeEnv ctx p g0)) g0 p.facts
-    let g ← fold (supposeLanes ctx p) g p.lanes
-    let g ← fold (supposeCell ctx p) g p.cells
-    supposeRange ctx p g
-
-/-- Thread state `acc` across every element of a list. -/
-def eachState {α β : Type} (f : β → α → V β) : β → List α → V β
-  | acc, [] => pure acc
-  | acc, x :: more => do
-    let acc' ← f acc x
-    eachState f acc' more
+  let (_, g) ← buildGeneralPlace ctx "join place" p first
+  pure g
 
 /-- Peek for a `clear` item for the current `pc` sitting next in the proof stream. -/
 def popClear (pc : Nat) : V (Option (Nat × SExpr)) := fun items =>
@@ -6475,9 +6439,7 @@ def onward (ctx : Ctx) (base : Sym) (seen : List Seen) (jstack : List Nat)
           pure jdone
 
 def checkEnv (ctx : Ctx) (c : Check) (s : Sym) : List (String × SVal) :=
-  c.names.map (fun (n, r) => (n, SVal.lin (s.reg r))) ++
-  c.frameVars.map (fun (n, o) => (n, SVal.lin ((s.frame.lookup o).getD (Lin.const 0)))) ++
-  symEnv ctx.contract
+  localEnv ctx c.names c.frameVars s
 
 /-- Verify every `fact` of a non-generalizing `check` at `c.pc`, leaving the symbolic state intact. -/
 def runCheck (ctx : Ctx) (s : Sym) (c : Check) : V Unit :=
@@ -6502,7 +6464,7 @@ def explore (ctx : Ctx) : Nat → Sym → List Seen → List Nat → List JoinEn
       let s ← symClears ctx pc CLEARS s
       runChecks ctx pc s
       let nexts ← symNext ctx s i
-      eachState (onward ctx base seen jstack (explore ctx fuel)) jdone nexts
+      fold (onward ctx base seen jstack (explore ctx fuel)) jdone nexts
 
 def PATH : Nat := 100000
 

@@ -3389,7 +3389,7 @@ theorem belowRange_sound {s : Sym} {w : Nat} {o : Row} {items : Items} {r : Unit
     ∀ rg, s.range = some rg → rg.w = w →
       if rg.fromStart then ev ρ rg.lo ≤ ev ρ o else ev ρ o + 1 ≤ ev ρ rg.lo := by
   intro rg hr hw
-  simp only [belowRange, hr, hw, beq_self_eq_true, if_true] at h
+  simp only [belowRange, belowRangeK, hr, hw, beq_self_eq_true, if_true] at h
   cases hfs : rg.fromStart <;> simp only [hfs, Bool.false_eq_true, ↓reduceIte] at h ⊢
   · have := entail_sound h ρ hf
     simp only [ev_sub, ev_const] at this

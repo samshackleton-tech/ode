@@ -2335,11 +2335,6 @@ theorem symMoved_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f : 
   · exact (refuse_ok h).elim
 
 /-- Soundness of symbolic SHA-256 combinators (`sha256msg1/2`, `sha256su1`, `sha256rnds2`, `sha256h/h2`). -/
-theorem wAdd2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat} (ok : TableOk nv t.list)
-    (ha : a < t.list.length) (hb : b < t.list.length) :
-    Step inp ρ nv t.list (wAdd2 a b t).2.list (wAdd2 a b t).1 ((den inp ρ t.list a + den inp ρ t.list b) % W32) :=
-  wAdd_step ok ha hb
-
 theorem wSha256Ch_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {e f g : Nat}
     (ok : TableOk nv t.list) (he : e < t.list.length) (hf : f < t.list.length) (hg : g < t.list.length) :
     Step inp ρ nv t.list (wSha256Ch e f g t).2.list (wSha256Ch e f g t).1
@@ -2469,25 +2464,25 @@ theorem wSha256Round_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : N
   have st2 := wSha256Ch_step (inp := inp) (ρ := ρ) st1.ok
     (Nat.lt_of_lt_of_le he st1.ext.le) (Nat.lt_of_lt_of_le hf st1.ext.le) (Nat.lt_of_lt_of_le hg st1.ext.le)
   have e12 := st1.ext.trans st2.ext
-  have st3 := wAdd2_step (inp := inp) (ρ := ρ) st2.ok
+  have st3 := wAdd_step (inp := inp) (ρ := ρ) st2.ok
     (Nat.lt_of_lt_of_le hh e12.le) (Nat.lt_of_lt_of_le st1.lt st2.ext.le)
   have e13 := e12.trans st3.ext
-  have st4 := wAdd2_step (inp := inp) (ρ := ρ) st3.ok st3.lt (Nat.lt_of_lt_of_le st2.lt st3.ext.le)
+  have st4 := wAdd_step (inp := inp) (ρ := ρ) st3.ok st3.lt (Nat.lt_of_lt_of_le st2.lt st3.ext.le)
   have e14 := e13.trans st4.ext
-  have st5 := wAdd2_step (inp := inp) (ρ := ρ) st4.ok st4.lt (Nat.lt_of_lt_of_le hwk e14.le)
+  have st5 := wAdd_step (inp := inp) (ρ := ρ) st4.ok st4.lt (Nat.lt_of_lt_of_le hwk e14.le)
   have e15 := e14.trans st5.ext
   have st6 := wSha256S0_step (inp := inp) (ρ := ρ) st5.ok (Nat.lt_of_lt_of_le ha e15.le)
   have e16 := e15.trans st6.ext
   have st7 := wSha256Maj_step (inp := inp) (ρ := ρ) st6.ok
     (Nat.lt_of_lt_of_le ha e16.le) (Nat.lt_of_lt_of_le hb e16.le) (Nat.lt_of_lt_of_le hc e16.le)
   have e17 := e16.trans st7.ext
-  have st8 := wAdd2_step (inp := inp) (ρ := ρ) st7.ok (Nat.lt_of_lt_of_le st6.lt st7.ext.le) st7.lt
+  have st8 := wAdd_step (inp := inp) (ρ := ρ) st7.ok (Nat.lt_of_lt_of_le st6.lt st7.ext.le) st7.lt
   have e58 := (st6.ext.trans st7.ext).trans st8.ext
   have e18 := e17.trans st8.ext
-  have st9 := wAdd2_step (inp := inp) (ρ := ρ) st8.ok (Nat.lt_of_lt_of_le st5.lt e58.le) st8.lt
+  have st9 := wAdd_step (inp := inp) (ρ := ρ) st8.ok (Nat.lt_of_lt_of_le st5.lt e58.le) st8.lt
   have e59 := e58.trans st9.ext
   have e19 := e18.trans st9.ext
-  have st10 := wAdd2_step (inp := inp) (ρ := ρ) st9.ok (Nat.lt_of_lt_of_le hd e19.le) (Nat.lt_of_lt_of_le st5.lt e59.le)
+  have st10 := wAdd_step (inp := inp) (ρ := ρ) st9.ok (Nat.lt_of_lt_of_le hd e19.le) (Nat.lt_of_lt_of_le st5.lt e59.le)
   have e110 := e19.trans st10.ext
   exact ⟨e110, st10.ok,
     Nat.lt_of_lt_of_le st9.lt st10.ext.le,
@@ -2542,10 +2537,10 @@ theorem wSha256s1_step_eq {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : N
     Step inp ρ nv t.list t'.list r (sha256s1 (den inp ρ t.list a)) := by
   have s := wSha256s1_step (inp := inp) (ρ := ρ) ok ha; rw [h] at s; exact s
 
-theorem wAdd2_step_eq {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t t' : Tab} {a b r : Nat}
-    (h : wAdd2 a b t = (r, t')) (ok : TableOk nv t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
+theorem wAdd_step_eq {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t t' : Tab} {a b r : Nat}
+    (h : wAdd a b t = (r, t')) (ok : TableOk nv t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
     Step inp ρ nv t.list t'.list r ((den inp ρ t.list a + den inp ρ t.list b) % W32) := by
-  have s := wAdd2_step (inp := inp) (ρ := ρ) ok ha hb; rw [h] at s; exact s
+  have s := wAdd_step (inp := inp) (ρ := ρ) ok ha hb; rw [h] at s; exact s
 
 theorem wSha256Round_step_eq {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t t' : Tab}
     {a b c d e f g h wk a' b' c' d' e' f' g' h' : Nat}
@@ -2631,7 +2626,7 @@ theorem wSha256Msg1_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Na
   simp only [range4_map, getD4_0, getD4_1, getD4_2, getD4_3]
   exact wSha256Msg1_gen wSha256s0 sha256s0
     (fun ok' ha => wSha256s0_step (inp := inp) (ρ := ρ) ok' ha)
-    wAdd2 (fun ok' ha hb => wAdd2_step (inp := inp) (ρ := ρ) ok' ha hb)
+    wAdd (fun ok' ha hb => wAdd_step (inp := inp) (ρ := ρ) ok' ha hb)
     ok hx hy lx ly
 
 theorem wSha256Msg2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {x z : List Nat}
@@ -2652,23 +2647,23 @@ theorem wSha256Msg2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Na
   have z3 := vec_lt_getD hz lz (k := 3) (by decide)
   rcases hs0 : wSha256s1 (z.getD 2 0) t with ⟨v0, ts0⟩
   have s0 := wSha256s1_step_eq (inp := inp) (ρ := ρ) hs0 ok z2
-  rcases hr0 : wAdd2 (x.getD 0 0) v0 ts0 with ⟨u0, t0⟩
-  have r0 := wAdd2_step_eq (inp := inp) (ρ := ρ) hr0 s0.ok (Nat.lt_of_lt_of_le x0 s0.ext.le) s0.lt
+  rcases hr0 : wAdd (x.getD 0 0) v0 ts0 with ⟨u0, t0⟩
+  have r0 := wAdd_step_eq (inp := inp) (ρ := ρ) hr0 s0.ok (Nat.lt_of_lt_of_le x0 s0.ext.le) s0.lt
   have e0 := s0.ext.trans r0.ext
   rcases hs1 : wSha256s1 (z.getD 3 0) t0 with ⟨v1, ts1⟩
   have s1 := wSha256s1_step_eq (inp := inp) (ρ := ρ) hs1 r0.ok (Nat.lt_of_lt_of_le z3 e0.le)
-  rcases hr1 : wAdd2 (x.getD 1 0) v1 ts1 with ⟨u1, t1⟩
-  have r1 := wAdd2_step_eq (inp := inp) (ρ := ρ) hr1 s1.ok (Nat.lt_of_lt_of_le x1 (e0.trans s1.ext).le) s1.lt
+  rcases hr1 : wAdd (x.getD 1 0) v1 ts1 with ⟨u1, t1⟩
+  have r1 := wAdd_step_eq (inp := inp) (ρ := ρ) hr1 s1.ok (Nat.lt_of_lt_of_le x1 (e0.trans s1.ext).le) s1.lt
   have e1 := s1.ext.trans r1.ext; have e01 := e0.trans e1
   rcases hs2 : wSha256s1 u0 t1 with ⟨v2, ts2⟩
   have s2 := wSha256s1_step_eq (inp := inp) (ρ := ρ) hs2 r1.ok (Nat.lt_of_lt_of_le r0.lt e1.le)
-  rcases hr2 : wAdd2 (x.getD 2 0) v2 ts2 with ⟨u2, t2⟩
-  have r2 := wAdd2_step_eq (inp := inp) (ρ := ρ) hr2 s2.ok (Nat.lt_of_lt_of_le x2 (e01.trans s2.ext).le) s2.lt
+  rcases hr2 : wAdd (x.getD 2 0) v2 ts2 with ⟨u2, t2⟩
+  have r2 := wAdd_step_eq (inp := inp) (ρ := ρ) hr2 s2.ok (Nat.lt_of_lt_of_le x2 (e01.trans s2.ext).le) s2.lt
   have e2 := s2.ext.trans r2.ext; have e02 := e01.trans e2
   rcases hs3 : wSha256s1 u1 t2 with ⟨v3, ts3⟩
   have s3 := wSha256s1_step_eq (inp := inp) (ρ := ρ) hs3 r2.ok (Nat.lt_of_lt_of_le r1.lt e2.le)
-  rcases hr3 : wAdd2 (x.getD 3 0) v3 ts3 with ⟨u3, t3⟩
-  have r3 := wAdd2_step_eq (inp := inp) (ρ := ρ) hr3 s3.ok (Nat.lt_of_lt_of_le x3 (e02.trans s3.ext).le) s3.lt
+  rcases hr3 : wAdd (x.getD 3 0) v3 ts3 with ⟨u3, t3⟩
+  have r3 := wAdd_step_eq (inp := inp) (ρ := ρ) hr3 s3.ok (Nat.lt_of_lt_of_le x3 (e02.trans s3.ext).le) s3.lt
   have e3 := s3.ext.trans r3.ext; have e03 := e02.trans e3
   refine ⟨e03, r3.ok, list4_lt rfl (Nat.lt_of_lt_of_le r0.lt (e1.trans (e2.trans e3)).le)
     (Nat.lt_of_lt_of_le r1.lt (e2.trans e3).le) (Nat.lt_of_lt_of_le r2.lt e3.le) r3.lt, ?_⟩
@@ -2702,16 +2697,16 @@ theorem wSha256Su1_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat
   have y2 := vec_lt_getD hy ly (k := 2) (by decide)
   have y3 := vec_lt_getD hy ly (k := 3) (by decide)
   have z0 := vec_lt_getD hz lz (k := 0) (by decide)
-  rcases hp0 : wAdd2 (x.getD 0 0) (y.getD 1 0) t with ⟨u0, t0⟩; dsimp
-  have st0 := wAdd2_step_eq (inp := inp) (ρ := ρ) hp0 ok x0 y1
-  rcases hp1 : wAdd2 (x.getD 1 0) (y.getD 2 0) t0 with ⟨u1, t1⟩; dsimp
-  have st1 := wAdd2_step_eq (inp := inp) (ρ := ρ) hp1 st0.ok (Nat.lt_of_lt_of_le x1 st0.ext.le) (Nat.lt_of_lt_of_le y2 st0.ext.le)
+  rcases hp0 : wAdd (x.getD 0 0) (y.getD 1 0) t with ⟨u0, t0⟩; dsimp
+  have st0 := wAdd_step_eq (inp := inp) (ρ := ρ) hp0 ok x0 y1
+  rcases hp1 : wAdd (x.getD 1 0) (y.getD 2 0) t0 with ⟨u1, t1⟩; dsimp
+  have st1 := wAdd_step_eq (inp := inp) (ρ := ρ) hp1 st0.ok (Nat.lt_of_lt_of_le x1 st0.ext.le) (Nat.lt_of_lt_of_le y2 st0.ext.le)
   have e01 := st0.ext.trans st1.ext
-  rcases hp2 : wAdd2 (x.getD 2 0) (y.getD 3 0) t1 with ⟨u2, t2⟩; dsimp
-  have st2 := wAdd2_step_eq (inp := inp) (ρ := ρ) hp2 st1.ok (Nat.lt_of_lt_of_le x2 e01.le) (Nat.lt_of_lt_of_le y3 e01.le)
+  rcases hp2 : wAdd (x.getD 2 0) (y.getD 3 0) t1 with ⟨u2, t2⟩; dsimp
+  have st2 := wAdd_step_eq (inp := inp) (ρ := ρ) hp2 st1.ok (Nat.lt_of_lt_of_le x2 e01.le) (Nat.lt_of_lt_of_le y3 e01.le)
   have e02 := e01.trans st2.ext
-  rcases hp3 : wAdd2 (x.getD 3 0) (z.getD 0 0) t2 with ⟨u3, t3⟩; dsimp
-  have st3 := wAdd2_step_eq (inp := inp) (ρ := ρ) hp3 st2.ok (Nat.lt_of_lt_of_le x3 e02.le) (Nat.lt_of_lt_of_le z0 e02.le)
+  rcases hp3 : wAdd (x.getD 3 0) (z.getD 0 0) t2 with ⟨u3, t3⟩; dsimp
+  have st3 := wAdd_step_eq (inp := inp) (ρ := ρ) hp3 st2.ok (Nat.lt_of_lt_of_le x3 e02.le) (Nat.lt_of_lt_of_le z0 e02.le)
   have e03 := e02.trans st3.ext
   have hts : ∀ i ∈ [u0, u1, u2, u3], i < t3.list.length :=
     list4_lt rfl (Nat.lt_of_lt_of_le st0.lt (st1.ext.trans (st2.ext.trans st3.ext)).le)

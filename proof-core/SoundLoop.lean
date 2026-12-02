@@ -1170,16 +1170,21 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       exact List.all_eq_true.mp all C mC
     obtain ⟨⟨got, s1b⟩, rb, eb, h⟩ := V.bind_ok h
     let first0 : Sym := { s1b with frame := s1b.frame.filter fun c => !pl.isDroppedFrame c.1 }
+    obtain ⟨⟨g0', gr⟩, rr, hbg, h⟩ := V.bind_ok h
+    unfold buildGeneralPlace at hbg
     let g0 := first0.general ctx.nreg pl
-    dsimp only at h
-    split at h
-    next => exact (refuse_ok h).elim
+    split at hbg
+    next => exact (refuse_ok hbg).elim
     next hfr0 =>
     have hfr0 : frameVarsPresent pl.frameVars g0 = true := by simpa using hfr0
-    obtain ⟨g1, r2, e2, h⟩ := V.bind_ok h
-    obtain ⟨gl, rl, el, h⟩ := V.bind_ok h
-    obtain ⟨gc, rc, ec, h⟩ := V.bind_ok h
-    obtain ⟨gr, rr, er, h⟩ := V.bind_ok h
+    obtain ⟨g1, r2, e2, hbg⟩ := V.bind_ok hbg
+    obtain ⟨gl, rl, el, hbg⟩ := V.bind_ok hbg
+    obtain ⟨gc, rc, ec, hbg⟩ := V.bind_ok hbg
+    obtain ⟨gr', rr', er, hbg⟩ := V.bind_ok hbg
+    have hp := V.pure_ok hbg
+    injection hp with hpair _
+    injection hpair with hg0eq hgreq
+    subst hg0eq hgreq
     obtain ⟨⟨dres, g2⟩, r3, e3, h⟩ := V.bind_ok h
     have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hnames hfr_init
     obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
@@ -1254,24 +1259,26 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
     (h : arrive ctx pl first d s items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hd : bounded s.nvars d) :
     AtPlace ctx pl s0 first ρ ρ st ∧
     ∃ n : Int, Value ctx.defs (placeVals ctx pl s0 st) pl.decreases (.int n) ∧ n + 1 ≤ ev ρ d := by
+  unfold arrive at h
+  obtain ⟨s1b, rb, hc, h⟩ := V.bind_ok h
   cases hfind : pl.keep.find? (fun r => s.reg r != first.reg r) with
-  | some _ => simp only [arrive, hfind] at h; exact (refuse_ok h).elim
+  | some _ => simp only [arriveCommon, hfind] at hc; exact (refuse_ok hc).elim
   | none =>
-    simp only [arrive, hfind] at h
-    split at h
-    next => exact (refuse_ok h).elim
+    simp only [arriveCommon, hfind] at hc
+    split at hc
+    next => exact (refuse_ok hc).elim
     next =>
-    split at h
-    next => exact (refuse_ok h).elim
+    split at hc
+    next => exact (refuse_ok hc).elim
     next =>
-    split at h
-    next => exact (refuse_ok h).elim
+    split at hc
+    next => exact (refuse_ok hc).elim
     next hframe =>
-    split at h
-    next => exact (refuse_ok h).elim
+    split at hc
+    next => exact (refuse_ok hc).elim
     next hfr =>
-    split at h
-    next => exact (refuse_ok h).elim
+    split at hc
+    next => exact (refuse_ok hc).elim
     next hvec =>
       have hkeep : ∀ r, pl.keep.contains r = true → s.reg r = first.reg r := by
         intro r hr
@@ -1299,22 +1306,25 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
         | false => rw [hx] at hvec; exact (hvec rfl).elim
       have hvi : ∀ r ∈ first.vecIntact, r ∈ s.vecIntact := fun r m =>
         List.contains_iff_mem.mp (List.all_eq_true.mp hvall r m)
-      obtain ⟨s1, r1, e1, h⟩ := V.bind_ok h
-      split at h
-      next => exact (refuse_ok h).elim
+      obtain ⟨s1, r1, e1, hc⟩ := V.bind_ok hc
+      split at hc
+      next => exact (refuse_ok hc).elim
       next hshown =>
       have shown : ∀ L ∈ pl.lanes, lanesShown ctx pl s1 L = true := by
         intro L mL
         have all : pl.lanes.all (lanesShown ctx pl s1) = true := by simpa using hshown
         exact List.all_eq_true.mp all L mL
-      split at h
-      next => exact (refuse_ok h).elim
+      split at hc
+      next => exact (refuse_ok hc).elim
       next hcells =>
       have cshown : ∀ C ∈ pl.cells, cellShown ctx pl s1 C = true := by
         intro C mC
         have all : pl.cells.all (cellShown ctx pl s1) = true := by simpa using hcells
         exact List.all_eq_true.mp all C mC
-      obtain ⟨⟨got, s1b⟩, rb, eb, h⟩ := V.bind_ok h
+      obtain ⟨⟨got, s1b'⟩, rb', eb, hc⟩ := V.bind_ok hc
+      have hpc := V.pure_ok hc
+      injection hpc with hs1eq _
+      subst hs1eq
       obtain ⟨⟨dres, s2⟩, r2, e2, h⟩ := V.bind_ok h
       have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
       have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
@@ -1500,14 +1510,24 @@ theorem generalizeJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
       ∃ ρ'', Holds ctx s0 ρ'' g st' ∧ WF ctx g ∧ base.nvars ≤ g.nvars ∧ Agree base.nvars ρ' ρ'' := by
   obtain ⟨hnv, hnames, wff, hcells_pv, hfa, hby, hsp, htab, hkn, _⟩ := joinFirst_props hj wfb
   unfold generalizeJoin at h
+  obtain ⟨⟨g0', g'⟩, _, hbg, hpure⟩ := V.bind_ok h
+  have hp1 := V.pure_ok hpure
+  injection hp1 with hgeq _
+  subst hgeq
+  unfold buildGeneralPlace at hbg
   let g0 := first.general ctx.nreg pl
-  split at h
-  next => exact (refuse_ok h).elim
+  split at hbg
+  next => exact (refuse_ok hbg).elim
   next hfr0 =>
   have hfr0 : frameVarsPresent pl.frameVars g0 = true := by simpa using hfr0
-  obtain ⟨g1, r2, e2, h⟩ := V.bind_ok h
-  obtain ⟨gl, rl, el, h⟩ := V.bind_ok h
-  obtain ⟨gc, rc, ec, er⟩ := V.bind_ok h
+  obtain ⟨g1, r2, e2, hbg⟩ := V.bind_ok hbg
+  obtain ⟨gl, rl, el, hbg⟩ := V.bind_ok hbg
+  obtain ⟨gc, rc, ec, hbg⟩ := V.bind_ok hbg
+  obtain ⟨gr, rr, er, hbg⟩ := V.bind_ok hbg
+  have hp2 := V.pure_ok hbg
+  injection hp2 with hpair _
+  injection hpair with _ hgreq
+  subst hgreq
   refine ⟨hnames, hnv, ?_⟩
   intro ρ' st' A
   have H0 := general_holds_join pl wfb wff hnv hfa hby hsp htab hkn Hb A
@@ -1535,24 +1555,26 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     (h : arriveJoin ctx pl first s items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (ha : Agree first.nvars ρb ρ) :
     AtPlace ctx pl s0 first ρb ρ st := by
+  unfold arriveJoin at h
+  obtain ⟨s1b, rb, hc, _⟩ := V.bind_ok h
   cases hfind : pl.keep.find? (fun r => s.reg r != first.reg r) with
-  | some _ => simp only [arriveJoin, hfind] at h; exact (refuse_ok h).elim
+  | some _ => simp only [arriveCommon, hfind] at hc; exact (refuse_ok hc).elim
   | none =>
-    simp only [arriveJoin, hfind] at h
-    split at h
-    next => exact (refuse_ok h).elim
+    simp only [arriveCommon, hfind] at hc
+    split at hc
+    next => exact (refuse_ok hc).elim
     next =>
-    split at h
-    next => exact (refuse_ok h).elim
+    split at hc
+    next => exact (refuse_ok hc).elim
     next =>
-    split at h
-    next => exact (refuse_ok h).elim
+    split at hc
+    next => exact (refuse_ok hc).elim
     next hframe =>
-    split at h
-    next => exact (refuse_ok h).elim
+    split at hc
+    next => exact (refuse_ok hc).elim
     next hfr =>
-    split at h
-    next => exact (refuse_ok h).elim
+    split at hc
+    next => exact (refuse_ok hc).elim
     next hvec =>
       have hkeep : ∀ r, pl.keep.contains r = true → s.reg r = first.reg r := by
         intro r hr
@@ -1580,22 +1602,22 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         | false => rw [hx] at hvec; exact (hvec rfl).elim
       have hvi : ∀ r ∈ first.vecIntact, r ∈ s.vecIntact := fun r m =>
         List.contains_iff_mem.mp (List.all_eq_true.mp hvall r m)
-      obtain ⟨s1, r1, e1, h⟩ := V.bind_ok h
-      split at h
-      next => exact (refuse_ok h).elim
+      obtain ⟨s1, r1, e1, hc⟩ := V.bind_ok hc
+      split at hc
+      next => exact (refuse_ok hc).elim
       next hshown =>
       have shown : ∀ L ∈ pl.lanes, lanesShown ctx pl s1 L = true := by
         intro L mL
         have all : pl.lanes.all (lanesShown ctx pl s1) = true := by simpa using hshown
         exact List.all_eq_true.mp all L mL
-      split at h
-      next => exact (refuse_ok h).elim
+      split at hc
+      next => exact (refuse_ok hc).elim
       next hcells =>
       have cshown : ∀ C ∈ pl.cells, cellShown ctx pl s1 C = true := by
         intro C mC
         have all : pl.cells.all (cellShown ctx pl s1) = true := by simpa using hcells
         exact List.all_eq_true.mp all C mC
-      obtain ⟨⟨got, s1b⟩, rb, eb, _⟩ := V.bind_ok h
+      obtain ⟨⟨got, s1b'⟩, rb', eb, _⟩ := V.bind_ok hc
       have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
       have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
       obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb

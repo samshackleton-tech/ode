@@ -1511,14 +1511,14 @@ def ReliedJoin (world : List Program) (ctx : Ctx) (p : Program) (s0 : State)
 
 theorem eachState_prop {α β : Type} {P : β → Prop} {f : β → α → V β} :
     ∀ {xs : List α} {acc acc' : β} {items rest : Items},
-    eachState f acc xs items = .ok (acc', rest) → P acc →
+    fold f acc xs items = .ok (acc', rest) → P acc →
     (∀ x ∈ xs, ∀ b b' it it', P b → f b x it = .ok (b', it') → P b') →
     P acc' ∧ (∀ x ∈ xs, ∃ b b' it it', P b ∧ f b x it = .ok (b', it'))
   | [], _, _, _, _, h, hp, _ => by
     have := V.pure_ok h; injection this with h1 _; subst h1
     exact ⟨hp, fun _ m => nomatch m⟩
   | x :: more, acc, acc', items, rest, h, hp, hstep => by
-    simp only [eachState] at h
+    simp only [fold] at h
     obtain ⟨mid, r1, h1, h2⟩ := V.bind_ok h
     have hpm : P mid := hstep x (List.mem_cons_self ..) acc mid items r1 hp h1
     obtain ⟨hpa, hmem⟩ := eachState_prop h2 hpm (fun y my => hstep y (List.mem_cons_of_mem _ my))

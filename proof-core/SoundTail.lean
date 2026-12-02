@@ -232,7 +232,7 @@ theorem tailPreOk_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → 
     {c : Contract} (E : Setting ctx p s0) (T : TailOk ctx s name c) (H : Holds ctx s0 ρ s st) {items rest items_dj rest_dj : Items}
     (h : tailPreOk ctx s c items = .ok ((), rest))
     (hdj : callDisjointOk ctx s c items_dj = .ok ((), rest_dj)) : TailExtra ctx s0 st c := by
-  unfold tailPreOk at h
+  unfold tailPreOk callScalarPreOk at h
   obtain ⟨_, r0, e0, h⟩ := V.bind_ok h
   obtain ⟨_, rm, em, h⟩ := V.bind_ok h
   obtain ⟨_, r1, e1, h⟩ := V.bind_ok h
