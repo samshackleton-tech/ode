@@ -1,47 +1,12 @@
-use spec = "zfgu6bxlzskn4vbcoxiv56txcimrr7c43ghwl7p7cwzcg7qsz5fa"  // aes128_encrypt_spec.ode
-
-fn xor4_fn(a: u64, b: u64) -> u64
-    requires a <= 255, b <= 255
-    returns spec.xorb_acc(a, b, 4, 0, 1) below 16
-    trace depends on nothing
-{
-    var acc: u64 := 0
-    var aa: u64 := a
-    var bb: u64 := b
-    var p: u64 := 1
-    acc := acc + select((aa % 2) == (bb % 2), 0, p)
-    aa := aa / 2
-    bb := bb / 2
-    p := p * 2
-    acc := acc + select((aa % 2) == (bb % 2), 0, p)
-    aa := aa / 2
-    bb := bb / 2
-    p := p * 2
-    acc := acc + select((aa % 2) == (bb % 2), 0, p)
-    aa := aa / 2
-    bb := bb / 2
-    p := p * 2
-    acc := acc + select((aa % 2) == (bb % 2), 0, p)
-    return acc
-}
-
-fn xor8_fn(a: u64, b: u64) -> u64
-    requires a <= 255, b <= 255
-    returns spec.xor8(a, b) below 256
-    trace depends on nothing
-{
-    let lo: u64 := xor4_fn(a, b)
-    let hi: u64 := xor4_fn(a / 16, b / 16)
-    return lo + 16 * hi
-}
+use spec = "rcqeorjgy7envlpcwy2g5j2z6cimkqclttdvfypyznksm66laoxa"  // aes128_encrypt_spec.ode
 
 fn xtime_fn(a: u64) -> u64
     requires a <= 255
     returns spec.xtime(a) below 256
     trace depends on nothing
 {
-    let x: u64 := xor8_fn((a * 2) % 256, 27)
-    return select(a >= 128, x, (a * 2) % 256)
+    let d: u64 := (a * 2) & 255
+    return select(a >= 128, d ^ 27, d)
 }
 
 fn gf_mul_fn(a: u64, b: u64) -> u64
@@ -56,7 +21,7 @@ fn gf_mul_fn(a: u64, b: u64) -> u64
         maintains acc <= 255, aa <= 255, bb <= 255
         maintains spec.gf_mul(a, b) == spec.gfm_acc(acc, aa, bb, 8 - k)
     {
-        acc := xor8_fn(acc, select(bb % 2 == 1, aa, 0))
+        acc := acc ^ select(bb % 2 == 1, aa, 0)
         aa := xtime_fn(aa)
         bb := bb >> 1
     }
@@ -83,21 +48,49 @@ fn gf_inv_fn(a: u64) -> u64
     return acc
 }
 
+fn rotl1_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl1(y) below 256
+    trace depends on nothing
+{
+    return ((y & 127) * 2) + (y >> 7)
+}
+
+fn rotl2_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl2(y) below 256
+    trace depends on nothing
+{
+    return ((y & 63) * 4) + (y >> 6)
+}
+
+fn rotl3_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl3(y) below 256
+    trace depends on nothing
+{
+    return ((y & 31) * 8) + (y >> 5)
+}
+
+fn rotl4_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl4(y) below 256
+    trace depends on nothing
+{
+    return ((y & 15) * 16) + (y >> 4)
+}
+
 fn sbox_fn(x: u64) -> u64
     requires x <= 255
     returns spec.sbox(x) below 256
     trace depends on nothing
 {
     let y: u64 := gf_inv_fn(x)
-    let r1: u64 := ((y * 2) % 256) + (y / 128)
-    let r2: u64 := ((y * 4) % 256) + (y / 64)
-    let r3: u64 := ((y * 8) % 256) + (y / 32)
-    let r4: u64 := ((y * 16) % 256) + (y / 16)
-    let t1: u64 := xor8_fn(y, r1)
-    let t2: u64 := xor8_fn(t1, r2)
-    let t3: u64 := xor8_fn(t2, r3)
-    let t4: u64 := xor8_fn(t3, r4)
-    return xor8_fn(t4, 99)
+    let r1: u64 := rotl1_fn(y)
+    let r2: u64 := rotl2_fn(y)
+    let r3: u64 := rotl3_fn(y)
+    let r4: u64 := rotl4_fn(y)
+    return ((((y ^ r1) ^ r2) ^ r3) ^ r4) ^ 99
 }
 
 fn init_col_fn(pt: m bytes, m: number, rk: rkn bytes, rkn: number, off: number) -> u64
@@ -105,10 +98,10 @@ fn init_col_fn(pt: m bytes, m: number, rk: rkn bytes, rkn: number, off: number) 
     returns spec.init_col(pt, rk, off) below 4294967296
     trace depends on m, rkn, off
 {
-    let b0: u64 := xor8_fn(pt[off], rk[off])
-    let b1: u64 := xor8_fn(pt[off + 1], rk[off + 1])
-    let b2: u64 := xor8_fn(pt[off + 2], rk[off + 2])
-    let b3: u64 := xor8_fn(pt[off + 3], rk[off + 3])
+    let b0: u64 := pt[off] ^ rk[off]
+    let b1: u64 := pt[off + 1] ^ rk[off + 1]
+    let b2: u64 := pt[off + 2] ^ rk[off + 2]
+    let b3: u64 := pt[off + 3] ^ rk[off + 3]
     return b0 + 256 * b1 + 65536 * b2 + 16777216 * b3
 }
 
@@ -117,10 +110,10 @@ fn ark_col_fn(c: u64, rk: rkn bytes, rkn: number, off: number) -> u64
     returns spec.ark_col(c, rk, off) below 4294967296
     trace depends on rkn, off
 {
-    let b0: u64 := xor8_fn(c % 256, rk[off])
-    let b1: u64 := xor8_fn((c / 256) % 256, rk[off + 1])
-    let b2: u64 := xor8_fn((c / 65536) % 256, rk[off + 2])
-    let b3: u64 := xor8_fn((c / 16777216) % 256, rk[off + 3])
+    let b0: u64 := (c & 255) ^ rk[off]
+    let b1: u64 := ((c >> 8) & 255) ^ rk[off + 1]
+    let b2: u64 := ((c >> 16) & 255) ^ rk[off + 2]
+    let b3: u64 := (c >> 24) ^ rk[off + 3]
     return b0 + 256 * b1 + 65536 * b2 + 16777216 * b3
 }
 
@@ -129,10 +122,10 @@ fn sr_col_fn(ca: u64, cb: u64, cc: u64, cd: u64) -> u64
     returns spec.sr_col(ca, cb, cc, cd) below 4294967296
     trace depends on nothing
 {
-    let b0: u64 := sbox_fn(ca % 256)
-    let b1: u64 := sbox_fn((cb / 256) % 256)
-    let b2: u64 := sbox_fn((cc / 65536) % 256)
-    let b3: u64 := sbox_fn((cd / 16777216) % 256)
+    let b0: u64 := sbox_fn(ca & 255)
+    let b1: u64 := sbox_fn((cb >> 8) & 255)
+    let b2: u64 := sbox_fn((cc >> 16) & 255)
+    let b3: u64 := sbox_fn((cd >> 24) & 255)
     return b0 + 256 * b1 + 65536 * b2 + 16777216 * b3
 }
 
@@ -143,10 +136,7 @@ fn mc_byte_fn(a: u64, b: u64, c: u64, d: u64) -> u64
 {
     let xa: u64 := xtime_fn(a)
     let xb: u64 := xtime_fn(b)
-    let t3b: u64 := xor8_fn(xb, b)
-    let t1: u64 := xor8_fn(xa, t3b)
-    let t2: u64 := xor8_fn(t1, c)
-    return xor8_fn(t2, d)
+    return ((xa ^ (xb ^ b)) ^ c) ^ d
 }
 
 fn mix_col_fn(c: u64) -> u64
@@ -154,40 +144,36 @@ fn mix_col_fn(c: u64) -> u64
     returns spec.mix_col(c) below 4294967296
     trace depends on nothing
 {
-    let b0: u64 := c % 256
-    let b1: u64 := (c / 256) % 256
-    let b2: u64 := (c / 65536) % 256
-    let b3: u64 := (c / 16777216) % 256
-    stack(x86_64) let o0: u64 := mc_byte_fn(b0, b1, b2, b3)
+    let b0: u64 := c & 255
+    let b1: u64 := (c >> 8) & 255
+    let b2: u64 := (c >> 16) & 255
+    let b3: u64 := (c >> 24) & 255
+    let o0: u64 := mc_byte_fn(b0, b1, b2, b3)
     let o1: u64 := mc_byte_fn(b1, b2, b3, b0)
     let o2: u64 := mc_byte_fn(b2, b3, b0, b1)
     let o3: u64 := mc_byte_fn(b3, b0, b1, b2)
     return o0 + 256 * o1 + 65536 * o2 + 16777216 * o3
 }
 
-fn round_col_fn(ca: u64, cb: u64, cc: u64, cd: u64, rk: rkn bytes, rkn: number, off: number) -> u64
+fn round_col_fn(ca: u64, cb: u64, cc: u64, cd: u64, stack(x86_64) rk: rkn bytes, stack(x86_64) rkn: number, stack(x86_64) off: number) -> u64
     requires ca < 4294967296, cb < 4294967296, cc < 4294967296, cd < 4294967296
     requires rkn >= 176, rkn <= 176, off + 4 <= 176
     returns spec.round_col(ca, cb, cc, cd, rk, off) below 4294967296
     trace depends on rkn, off
 {
-    stack(x86_64) let s_rkn: u64 := rkn
-    stack(x86_64) let s_off: u64 := off
     let sr: u64 := sr_col_fn(ca, cb, cc, cd)
     let mc: u64 := mix_col_fn(sr)
-    return ark_col_fn(mc, rk, s_rkn, s_off)
+    return ark_col_fn(mc, rk, rkn, off)
 }
 
-fn final_col_fn(ca: u64, cb: u64, cc: u64, cd: u64, rk: rkn bytes, rkn: number, off: number) -> u64
+fn final_col_fn(ca: u64, cb: u64, cc: u64, cd: u64, stack(x86_64) rk: rkn bytes, stack(x86_64) rkn: number, stack(x86_64) off: number) -> u64
     requires ca < 4294967296, cb < 4294967296, cc < 4294967296, cd < 4294967296
     requires rkn >= 176, rkn <= 176, off + 4 <= 176
     returns spec.final_col(ca, cb, cc, cd, rk, off) below 4294967296
     trace depends on rkn, off
 {
-    stack(x86_64) let s_rkn: u64 := rkn
-    stack(x86_64) let s_off: u64 := off
     let sr: u64 := sr_col_fn(ca, cb, cc, cd)
-    return ark_col_fn(sr, rk, s_rkn, s_off)
+    return ark_col_fn(sr, rk, rkn, off)
 }
 
 fn aes128_encrypt(out: 16 bytes, pt: m bytes, m: number, rk: rkn bytes, rkn: number)
@@ -239,9 +225,9 @@ fn aes128_encrypt(out: 16 bytes, pt: m bytes, m: number, rk: rkn bytes, rkn: num
         else if col == 2 { cv := f2 }
         else if col == 3 { cv := f3 }
         let di: u64 := 4 * col
-        out[di] := cv % 256
-        out[di + 1] := (cv / 256) % 256
-        out[di + 2] := (cv / 65536) % 256
-        out[di + 3] := (cv / 16777216) % 256
+        out[di] := cv & 255
+        out[di + 1] := (cv >> 8) & 255
+        out[di + 2] := (cv >> 16) & 255
+        out[di + 3] := cv >> 24
     }
 }

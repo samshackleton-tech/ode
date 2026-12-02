@@ -4,23 +4,14 @@
 // Inversion is Fermat exponentiation a^254; the affine map is FIPS 197 5.1.1.
 // Every input byte is kept out of the execution trace.
 
-def xorb_acc(a, b, k, acc, p) {
-    if k == 0 then acc
-    else xorb_acc(a / 2, b / 2, k - 1, acc + (if (a % 2) == (b % 2) then 0 else p), p * 2)
-}
-
-def xor8(a, b) {
-    xorb_acc(a, b, 4, 0, 1) + 16 * xorb_acc(a / 16, b / 16, 4, 0, 1)
-}
-
 def xtime(a) {
-    if a >= 128 then xor8((a * 2) % 256, 27)
+    if a >= 128 then ((a * 2) % 256) ^ 27
     else (a * 2) % 256
 }
 
 def gfm_acc(acc, a, b, k) {
     if k == 0 then acc
-    else gfm_acc(xor8(acc, if b % 2 == 1 then a else 0), xtime(a), b / 2, k - 1)
+    else gfm_acc(acc ^ (if b % 2 == 1 then a else 0), xtime(a), b / 2, k - 1)
 }
 
 def gf_mul(a, b) {
@@ -36,12 +27,17 @@ def gf_inv(a) {
     gfp(1, a % 256, 254)
 }
 
+def rotl1(y) { ((y % 128) * 2) + (y / 128) }
+def rotl2(y) { ((y % 64) * 4) + (y / 64) }
+def rotl3(y) { ((y % 32) * 8) + (y / 32) }
+def rotl4(y) { ((y % 16) * 16) + (y / 16) }
+
 def aff(y) {
-    xor8(xor8(xor8(xor8(y, ((y * 2) % 256) + (y / 128)), ((y * 4) % 256) + (y / 64)), ((y * 8) % 256) + (y / 32)), ((y * 16) % 256) + (y / 16))
+    ((((y ^ rotl1(y)) ^ rotl2(y)) ^ rotl3(y)) ^ rotl4(y)) ^ 99
 }
 
 def sbox(x) {
-    xor8(aff(gf_inv(x % 256)), 99)
+    aff(gf_inv(x % 256))
 }
 
 def sbox16(inp) {

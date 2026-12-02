@@ -1,6 +1,6 @@
-/* Real-silicon correctness + optional throughput harness for `ct_base32_decode`.
+/* Real-silicon correctness + optional throughput harness for `aes_sbox16`.
  * Contract ID (identical on x86_64 and arm64):
- *   mjtozeu66q4h5ailsb5x6gmhy4ysufjd5cnwuzugtgt44yxihwua
+ *   oibdhx7go7ny7toxk3elnvhm644j6desox4vm7wdioep2qtpo2oa
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -47,7 +47,7 @@ static aes_fn load_jit(const char *path, size_t entry_off) {
     return (aes_fn)((uint8_t *)mem + entry_off);
 }
 #else
-extern uint64_t ode_mjtozeu66q4h5ailsb5x6gmhy4ysufjd5cnwuzugtgt44yxihwua(
+extern uint64_t ode_oibdhx7go7ny7toxk3elnvhm644j6desox4vm7wdioep2qtpo2oa(
     uint8_t out[16], const uint8_t inp[16], uint64_t n);
 #endif
 
@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
     aes_fn fn = load_jit(argv[1], entry_off);
 #else
     (void)argc; (void)argv;
-    aes_fn fn = ode_mjtozeu66q4h5ailsb5x6gmhy4ysufjd5cnwuzugtgt44yxihwua;
+    aes_fn fn = ode_oibdhx7go7ny7toxk3elnvhm644j6desox4vm7wdioep2qtpo2oa;
 #endif
     int total = 0, failed = 0;
     uint8_t inp[16];

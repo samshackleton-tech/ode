@@ -1,6 +1,6 @@
 /* Real-silicon correctness harness for `aes128_encrypt` (FIPS 197 AES-128, all 10 rounds).
  * Contract ID (identical on x86_64 and arm64):
- *   degyav2obes2irgrb5uisi63in4cbwpt2e4rkfiedq46dmlsgpfa
+ *   ne7wrwn5nsub7xjm6nvutp3jrwb6x5u3p343rwmtr7mci4ux2byq
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -46,7 +46,7 @@ static aes128_fn load_jit(const char *path, size_t entry_off) {
     return (aes128_fn)((uint8_t *)mem + entry_off);
 }
 #else
-extern void ode_degyav2obes2irgrb5uisi63in4cbwpt2e4rkfiedq46dmlsgpfa(
+extern void ode_ne7wrwn5nsub7xjm6nvutp3jrwb6x5u3p343rwmtr7mci4ux2byq(
     uint8_t out[16], const uint8_t pt[16], uint64_t m, const uint8_t rk[176], uint64_t rkn);
 #endif
 
@@ -143,7 +143,7 @@ int main(int argc, char **argv) {
     aes128_fn fn = load_jit(argv[1], entry_off);
 #else
     (void)argc; (void)argv;
-    aes128_fn fn = ode_degyav2obes2irgrb5uisi63in4cbwpt2e4rkfiedq46dmlsgpfa;
+    aes128_fn fn = ode_ne7wrwn5nsub7xjm6nvutp3jrwb6x5u3p343rwmtr7mci4ux2byq;
 #endif
     int total = 0, failed = 0;
 

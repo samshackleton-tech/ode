@@ -1,47 +1,12 @@
-use spec = "7kvj2dvd7umfxs2zqtnkaxfot7a7jri43kudwjh6j27c54z2irxq"  // aes_sbox16_spec.ode
-
-fn xor4_fn(a: u64, b: u64) -> u64
-    requires a <= 255, b <= 255
-    returns spec.xorb_acc(a, b, 4, 0, 1) below 16
-    trace depends on nothing
-{
-    var acc: u64 := 0
-    var aa: u64 := a
-    var bb: u64 := b
-    var p: u64 := 1
-    acc := acc + select((aa % 2) == (bb % 2), 0, p)
-    aa := aa / 2
-    bb := bb / 2
-    p := p * 2
-    acc := acc + select((aa % 2) == (bb % 2), 0, p)
-    aa := aa / 2
-    bb := bb / 2
-    p := p * 2
-    acc := acc + select((aa % 2) == (bb % 2), 0, p)
-    aa := aa / 2
-    bb := bb / 2
-    p := p * 2
-    acc := acc + select((aa % 2) == (bb % 2), 0, p)
-    return acc
-}
-
-fn xor8_fn(a: u64, b: u64) -> u64
-    requires a <= 255, b <= 255
-    returns spec.xor8(a, b) below 256
-    trace depends on nothing
-{
-    let lo: u64 := xor4_fn(a, b)
-    let hi: u64 := xor4_fn(a / 16, b / 16)
-    return lo + 16 * hi
-}
+use spec = "znldundolojofcci2l6kvhqbdb5dh4ed32v7smew6evmjhp27mma"  // aes_sbox16_spec.ode
 
 fn xtime_fn(a: u64) -> u64
     requires a <= 255
     returns spec.xtime(a) below 256
     trace depends on nothing
 {
-    let x: u64 := xor8_fn((a * 2) % 256, 27)
-    return select(a >= 128, x, (a * 2) % 256)
+    let d: u64 := (a * 2) & 255
+    return select(a >= 128, d ^ 27, d)
 }
 
 fn gf_mul_fn(a: u64, b: u64) -> u64
@@ -56,7 +21,7 @@ fn gf_mul_fn(a: u64, b: u64) -> u64
         maintains acc <= 255, aa <= 255, bb <= 255
         maintains spec.gf_mul(a, b) == spec.gfm_acc(acc, aa, bb, 8 - k)
     {
-        acc := xor8_fn(acc, select(bb % 2 == 1, aa, 0))
+        acc := acc ^ select(bb % 2 == 1, aa, 0)
         aa := xtime_fn(aa)
         bb := bb >> 1
     }
@@ -83,17 +48,49 @@ fn gf_inv_fn(a: u64) -> u64
     return acc
 }
 
+fn rotl1_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl1(y) below 256
+    trace depends on nothing
+{
+    return ((y & 127) * 2) + (y >> 7)
+}
+
+fn rotl2_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl2(y) below 256
+    trace depends on nothing
+{
+    return ((y & 63) * 4) + (y >> 6)
+}
+
+fn rotl3_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl3(y) below 256
+    trace depends on nothing
+{
+    return ((y & 31) * 8) + (y >> 5)
+}
+
+fn rotl4_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl4(y) below 256
+    trace depends on nothing
+{
+    return ((y & 15) * 16) + (y >> 4)
+}
+
 fn sbox_fn(x: u64) -> u64
     requires x <= 255
     returns spec.sbox(x) below 256
     trace depends on nothing
 {
     let y := gf_inv_fn(x)
-    let r1: u64 := ((y * 2) % 256) + (y / 128)
-    let r2: u64 := ((y * 4) % 256) + (y / 64)
-    let r3: u64 := ((y * 8) % 256) + (y / 32)
-    let r4: u64 := ((y * 16) % 256) + (y / 16)
-    return xor8_fn(xor8_fn(xor8_fn(xor8_fn(xor8_fn(y, r1), r2), r3), r4), 99)
+    let r1: u64 := rotl1_fn(y)
+    let r2: u64 := rotl2_fn(y)
+    let r3: u64 := rotl3_fn(y)
+    let r4: u64 := rotl4_fn(y)
+    return ((((y ^ r1) ^ r2) ^ r3) ^ r4) ^ 99
 }
 
 fn aes_sbox16(out: 16 bytes, inp: n bytes, n: number) -> u64

@@ -7,23 +7,14 @@
 //   out: 16-byte FIPS 197 ciphertext block.
 // Every byte of `pt` and `rk` is kept out of the execution trace (`trace depends on m, rkn`).
 
-def xorb_acc(a, b, k, acc, p) {
-    if k == 0 then acc
-    else xorb_acc(a / 2, b / 2, k - 1, acc + (if (a % 2) == (b % 2) then 0 else p), p * 2)
-}
-
-def xor8(a, b) {
-    xorb_acc(a, b, 4, 0, 1) + 16 * xorb_acc(a / 16, b / 16, 4, 0, 1)
-}
-
 def xtime(a) {
-    if a >= 128 then xor8((a * 2) % 256, 27)
+    if a >= 128 then ((a * 2) % 256) ^ 27
     else (a * 2) % 256
 }
 
 def gfm_acc(acc, a, b, k) {
     if k == 0 then acc
-    else gfm_acc(xor8(acc, if b % 2 == 1 then a else 0), xtime(a), b / 2, k - 1)
+    else gfm_acc(acc ^ (if b % 2 == 1 then a else 0), xtime(a), b / 2, k - 1)
 }
 
 def gf_mul(a, b) {
@@ -39,12 +30,17 @@ def gf_inv(a) {
     gfp(1, a % 256, 254)
 }
 
+def rotl1(y) { ((y % 128) * 2) + (y / 128) }
+def rotl2(y) { ((y % 64) * 4) + (y / 64) }
+def rotl3(y) { ((y % 32) * 8) + (y / 32) }
+def rotl4(y) { ((y % 16) * 16) + (y / 16) }
+
 def aff(y) {
-    xor8(xor8(xor8(xor8(y, ((y * 2) % 256) + (y / 128)), ((y * 4) % 256) + (y / 64)), ((y * 8) % 256) + (y / 32)), ((y * 16) % 256) + (y / 16))
+    ((((y ^ rotl1(y)) ^ rotl2(y)) ^ rotl3(y)) ^ rotl4(y)) ^ 99
 }
 
 def sbox(x) {
-    xor8(aff(gf_inv(x % 256)), 99)
+    aff(gf_inv(x % 256))
 }
 
 def pack4(b0, b1, b2, b3) {
@@ -55,24 +51,24 @@ def col_b(c, k) {
     if k == 0 then c % 256
     else if k == 1 then (c / 256) % 256
     else if k == 2 then (c / 65536) % 256
-    else (c / 16777216) % 256
+    else c / 16777216
 }
 
 def init_col(pt, rk, off) {
     pack4(
-        xor8(pt[off], rk[off]),
-        xor8(pt[off + 1], rk[off + 1]),
-        xor8(pt[off + 2], rk[off + 2]),
-        xor8(pt[off + 3], rk[off + 3])
+        pt[off] ^ rk[off],
+        pt[off + 1] ^ rk[off + 1],
+        pt[off + 2] ^ rk[off + 2],
+        pt[off + 3] ^ rk[off + 3]
     )
 }
 
 def ark_col(c, rk, off) {
     pack4(
-        xor8(c % 256, rk[off]),
-        xor8((c / 256) % 256, rk[off + 1]),
-        xor8((c / 65536) % 256, rk[off + 2]),
-        xor8((c / 16777216) % 256, rk[off + 3])
+        (c % 256) ^ rk[off],
+        ((c / 256) % 256) ^ rk[off + 1],
+        ((c / 65536) % 256) ^ rk[off + 2],
+        (c / 16777216) ^ rk[off + 3]
     )
 }
 
@@ -88,7 +84,7 @@ def sr_col(ca, cb, cc, cd) {
 
 // One output byte of FIPS 197 MixColumns: 2*a ^ 3*b ^ c ^ d in GF(2^8).
 def mc_byte(a, b, c, d) {
-    xor8(xor8(xor8(xtime(a), xor8(xtime(b), b)), c), d)
+    ((xtime(a) ^ (xtime(b) ^ b)) ^ c) ^ d
 }
 
 def mix_col(c) {

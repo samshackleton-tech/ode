@@ -965,6 +965,25 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(p_mw["reasoning"], {"effort": "medium"})
         self.assertTrue(p_mw["stream"])
 
+        # 4. aes_sbox16 and aes128_encrypt specs use native scalar `^` (no legacy `xor8` bit-loop)
+        #    and match FIPS 197 S-Box + Appendix B concretely with consistent task JSON hashes.
+        for tid, cid in (
+            ("aes_sbox16", "oibdhx7go7ny7toxk3elnvhm644j6desox4vm7wdioep2qtpo2oa"),
+            ("aes128_encrypt", "ne7wrwn5nsub7xjm6nvutp3jrwb6x5u3p343rwmtr7mci4ux2byq"),
+        ):
+            with (run_suite.TASKS_DIR / f"{tid}.json").open("r", encoding="utf-8") as f:
+                tcfg = json.load(f)
+            self.assertEqual(tcfg["expected_contract_id"], cid)
+            sb = (repo_root / tcfg["spec_file"]).read_bytes()
+            stxt = sb.decode("utf-8")
+            self.assertIn("^", stxt)
+            self.assertNotIn("xorb_acc", stxt)
+            self.assertNotIn("def xor8(", stxt)
+            self.assertIn(ode_canon.blake3_b32(sb), tcfg["contract_header"])
+        sp_sb = kcheck_ode.Spec((run_suite.TASKS_DIR / "aes_sbox16_spec.ode").read_text(encoding="utf-8"))
+        self.assertEqual(sp_sb.call(kcheck_ode.Numbers(), "sbox", 0x53), 0xED)
+        self.assertEqual(sp_sb.call(kcheck_ode.Numbers(), "sbox", 0x00), 0x63)
+
 
 if __name__ == "__main__":
     unittest.main()
