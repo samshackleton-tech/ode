@@ -105,8 +105,7 @@ theorem slist_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
       obtain ⟨⟨vs, s1⟩, r1, e1, h⟩ := V.bind_ok h
       obtain ⟨ρ1, c1, sem, bd⟩ := seval_sound E env l e1 H wf hb
       cases vs with
-      | val _ => exact (refuse_ok h).elim
-      | tail _ => exact (refuse_ok h).elim
+      | val _ | tail _ | bit _ => exact (refuse_ok h).elim
       | list vs =>
         simp only at h
         obtain ⟨rows', r2, e2, h⟩ := V.bind_ok h
@@ -151,8 +150,7 @@ theorem slist_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
       obtain ⟨ρ1, c1, sem, bd⟩ := seval_sound E env c e1 H wf hb
       have hb1 : EnvB s1.nvars env := hb.mono c1.mono
       cases cv with
-      | tail _ => exact (refuse_ok h).elim
-      | list _ => exact (refuse_ok h).elim
+      | tail _ | list _ | bit _ => exact (refuse_ok h).elim
       | val v =>
         cases v with
         | lin _ | region _ | slice _ _ _ => exact (refuse_ok h).elim
@@ -175,8 +173,7 @@ theorem slist_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
       obtain ⟨ρ1, c1, sem, bd⟩ := seval_sound E env args e1 H wf hb
       have hb1 : EnvB s1.nvars env := hb.mono c1.mono
       cases vs with
-      | val _ => exact (refuse_ok h).elim
-      | tail _ => exact (refuse_ok h).elim
+      | val _ | tail _ | bit _ => exact (refuse_ok h).elim
       | list vs =>
         simp only at h
         split at h
@@ -447,8 +444,7 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
   obtain ⟨⟨res, s1⟩, r1, e1, h⟩ := V.bind_ok h
   obtain ⟨ρ1, c1, sem1, bd1⟩ := seval_sound E env args e1 H wf hb
   cases res with
-  | val _ => exact (refuse_ok h).elim
-  | tail _ => exact (refuse_ok h).elim
+  | val _ | tail _ | bit _ => exact (refuse_ok h).elim
   | list vs =>
     simp only at h
     split at h

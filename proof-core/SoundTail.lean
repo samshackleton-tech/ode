@@ -481,7 +481,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         have bvar : bounded s3.nvars (Lin.var (s.nvars + c.retReg)) :=
           bounded_var (Nat.lt_of_lt_of_le (show s.nvars + c.retReg < s.nvars + c.regs by omega) c3.mono)
         cases res with
-        | list _ => exact (refuse_ok h).elim
+        | list _ | bit _ => exact (refuse_ok h).elim
         | tail call =>
           simp only at h; cases V.pure_ok h
           have hv : SFact.holds ctx s0 ρ3 (.value call (Lin.var (s.nvars + c.retReg))) := by

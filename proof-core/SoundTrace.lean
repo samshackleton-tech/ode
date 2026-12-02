@@ -2687,7 +2687,18 @@ theorem symAnd_lin {c : Contract} {s s1 : Sym} {x y : Row} {val : EV} {items res
     simp only [hc] at h
     cases hcx : constOf s.facts x with
     | some m => simp only [hcx] at h; exact symAndConst_lin h
-    | none => simp only [hcx] at h; exact (refuse_ok (items := items) h).elim
+    | none =>
+      simp only [hcx] at h
+      unfold symAndBit at h
+      obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+      refine ⟨⟨_, rfl⟩, ?_⟩
+      change (symAndBitKnown s x y).2.zf = s.zf ∧ (symAndBitKnown s x y).2.cf = s.cf
+      unfold symAndBitKnown
+      repeat (split <;> try exact ⟨rfl, rfl⟩)
 
 theorem symOr_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symOr s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by

@@ -1101,6 +1101,64 @@ pub fn eval_vec512(
 // Scalar table-expression evaluator
 // ---------------------------------------------------------------------------
 
+pub fn is_bit(st: &SymState, x: &Row) -> bool {
+    let one = r_const_i64(1);
+    st.facts.plain(x) && st.facts.plain(&r_sub(&one, x))
+}
+
+fn known_and(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+    st.and_cache
+        .get(&(x.clone(), y.clone()))
+        .or_else(|| st.and_cache.get(&(y.clone(), x.clone())))
+        .cloned()
+}
+
+pub fn and_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
+    if y.v.is_empty() && y.c == Int::one() {
+        return x.clone();
+    }
+    if x.v.is_empty() && x.c == Int::one() {
+        return y.clone();
+    }
+    if (y.v.is_empty() && y.c.is_zero()) || (x.v.is_empty() && x.c.is_zero()) {
+        return r_const_i64(0);
+    }
+    if let Some(hit) = known_and(st, x, y) {
+        return hit;
+    }
+    let one = r_const_i64(1);
+    let v = st.fresh_var_u64();
+    st.and_cache.insert((x.clone(), y.clone()), v.clone());
+    st.facts.push(r_sub(&one, &v));
+    st.facts.push(r_sub(x, &v));
+    st.facts.push(r_sub(y, &v));
+    st.facts.push(r_sub(&r_add(&v, &one), &r_add(x, y)));
+    v
+}
+
+pub fn or_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
+    if y.v.is_empty() && y.c.is_zero() {
+        return x.clone();
+    }
+    if x.v.is_empty() && x.c.is_zero() {
+        return y.clone();
+    }
+    if (y.v.is_empty() && y.c == Int::one()) || (x.v.is_empty() && x.c == Int::one()) {
+        return r_const_i64(1);
+    }
+    if let Some(hit) = w_known_or(st, x, y) {
+        return hit;
+    }
+    let one = r_const_i64(1);
+    let v = st.fresh_var_u64();
+    st.or_cache.insert((x.clone(), y.clone()), v.clone());
+    st.facts.push(r_sub(&v, x));
+    st.facts.push(r_sub(&v, y));
+    st.facts.push(r_sub(&one, &v));
+    st.facts.push(r_sub(&r_add(x, y), &v));
+    v
+}
+
 fn or_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     if let Some(hit) = w_known_or(st, x, y) {
         return hit;
@@ -1109,10 +1167,13 @@ fn or_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     st.or_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(&v, x));
     st.facts.push(r_sub(&v, y));
-    for kbits in [8u32, 16, 32] {
+    for kbits in [1u32, 8, 16, 32] {
         let lim = r_const(pow2(kbits) - Int::one());
         if st.facts.plain(&r_sub(&lim, x)) && st.facts.plain(&r_sub(&lim, y)) {
             st.facts.push(r_sub(&lim, &v));
+            if kbits == 1 {
+                st.facts.push(r_sub(&r_add(x, y), &v));
+            }
             break;
         }
     }
@@ -1334,7 +1395,13 @@ pub fn eval_table_expr(
                 } else if let Some(am) = st.facts.const_of(&a) {
                     (b, am)
                 } else {
-                    return Err(format!("unsupported and64 mask {b:?}"));
+                    let one = r_const_i64(1);
+                    entail(&st.facts, &a, stream)?;
+                    entail(&st.facts, &r_sub(&one, &a), stream)?;
+                    entail(&st.facts, &b, stream)?;
+                    entail(&st.facts, &r_sub(&one, &b), stream)?;
+                    let v = and_bit_known(st, &a, &b);
+                    return Ok((TableVal::Row(v), ma || mb));
                 };
                 if mask_m.is_zero() {
                     return Ok((TableVal::Row(r_const_i64(0)), ma || mb));

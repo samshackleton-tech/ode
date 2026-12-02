@@ -75,7 +75,7 @@ theorem knownTermVal_mem {id : Nat} : ∀ {ks : List Known} {v : Nat}, knownTerm
         injection h with hv; subst hv he
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownTermVal_mem h)
-    | load _ _ _ | or _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
       simp only [knownTermVal] at h
       exact List.mem_cons_of_mem _ (knownTermVal_mem h)
 
@@ -90,7 +90,7 @@ theorem knownVarTerm_mem {v : Nat} : ∀ {ks : List Known} {id : Nat}, knownVarT
         injection h with hi; subst hi he
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownVarTerm_mem h)
-    | load _ _ _ | or _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
       simp only [knownVarTerm] at h
       exact List.mem_cons_of_mem _ (knownVarTerm_mem h)
 
@@ -233,7 +233,7 @@ theorem knownDivRem_mem {v : Nat} : ∀ {ks : List Known} {x : Row}, knownDivRem
       next =>
         obtain ⟨q', hq, m'⟩ := knownDivRem_mem h
         exact ⟨q', hq, List.mem_cons_of_mem _ m'⟩
-    | load _ _ _ | or _ _ _ | held _ _ _ | heldB _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | held _ _ _ | heldB _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [knownDivRem] at h
       obtain ⟨q', hq, m'⟩ := knownDivRem_mem h
       exact ⟨q', hq, List.mem_cons_of_mem _ m'⟩
@@ -945,7 +945,7 @@ theorem knownLoadOf_mem {v : Nat} : ∀ {ks : List Known} {p : Nat × Nat}, know
       split at h
       next heq => injection h with hp; subst heq hp; exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownLoadOf_mem h)
-    | or _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | or _ _ _ | and _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [knownLoadOf] at h
       exact List.mem_cons_of_mem _ (knownLoadOf_mem h)
 

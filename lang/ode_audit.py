@@ -1317,22 +1317,32 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         q_str = re.sub(r";\s*set ODE_PROVE_MAX_ASKS/ODE_PROVE_MAX_LIVES to raise", "", q_str)
         n_splits = _count_cond_splits(info)
         split_msg = f" ({n_splits} branch/select splits in `{orig_sym}`)" if n_splits >= 6 else ""
+        bitop_tip = (
+            " For 0/1 validity flags, prefer bitwise `ok := ok & flag` or `bad := bad | err` "
+            "(1 instruction, 0 path splits) over chained `select`."
+            if n_splits >= 6 else ""
+        )
         extra_note = (
             f"NOTE: prover {q_str}{split_msg}. "
             f"Many `select`s or branches one after another in one function multiply the paths the proof goes through: "
             f"move repeated per-element checks into a small helper `fn` with its own `returns`/`ensures` contract "
-            f"(Ode's fast calling convention keeps helper calls cheap), or insert a `join maintains ...` merge point."
+            f"(Ode's fast calling convention keeps helper calls cheap), or insert a `join maintains ...` merge point.{bitop_tip}"
         )
     elif prove.BOTH_SEARCHES in msg:
         # (what the quick search's note says of helping the proof; the offer to search longer has been taken)
         n_splits = _count_cond_splits(info)
         split_msg = f" ({n_splits} branch/select splits in `{orig_sym}` multiply proof paths)" if n_splits >= 6 else ""
+        bitop_tip = (
+            "\n  For 0/1 validity flags, prefer bitwise `ok := ok & flag` or `bad := bad | err` "
+            "(1 instruction, 0 path splits) over chained `select`."
+            if n_splits >= 6 else ""
+        )
         extra_note = (
             f"NOTE: the prover's quick search stopped early, and its long search found no proof either{split_msg}.\n"
             "What did you mean here, and how should I prove this step?\n"
             "  If the code or loop invariant needs help: add the missing bound/equation to `maintains`, "
             "insert a `join maintains ...` merge point, or move repeated checks into a small helper `fn` "
-            "whose contract `returns` the specification's `def`."
+            f"whose contract `returns` the specification's `def`.{bitop_tip}"
         )
     elif reason.lstrip().startswith("need "):
         n_splits = _count_cond_splits(info)

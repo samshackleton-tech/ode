@@ -749,8 +749,7 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
       obtain ⟨ρ3, c3, sem3, bd3⟩ := seval_sound E _ args e3 c2.holds c2.wf (envb.mono c12.mono)
       have c13 := c12.then c3
       cases res with
-      | val _ => exact (refuse_ok h).elim
-      | tail _ => exact (refuse_ok h).elim
+      | val _ | tail _ | bit _ => exact (refuse_ok h).elim
       | list vs =>
         simp only at h
         cases heach : eachOf ctx f vs.length with
@@ -916,8 +915,7 @@ theorem supposeRange_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
       obtain ⟨ρ3, c3, sem3, bd3⟩ := seval_sound E _ args e3 c2.holds c2.wf (envb.mono c12.mono)
       have c13 := c12.then c3
       cases res with
-      | val _ => exact (refuse_ok h).elim
-      | tail _ => exact (refuse_ok h).elim
+      | val _ | tail _ | bit _ => exact (refuse_ok h).elim
       | list vs =>
         simp only at h
         have := V.pure_ok h
@@ -1206,8 +1204,7 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
        fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hnames (shown L mL),
        fun C mC => cellShown_sound E pl c1'.holds c1'.wf hnames (cshown C mC), says, c1.holds.vecIntact⟩
     cases dres with
-    | list _ => exact (refuse_ok h).elim
-    | tail _ => exact (refuse_ok h).elim
+    | list _ | tail _ | bit _ => exact (refuse_ok h).elim
     | val v =>
       cases v with
       | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
@@ -1335,8 +1332,7 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
                fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says,
                fun r hr => H.vecIntact r (hvi r hr)⟩, ?_⟩
       cases dres with
-      | list _ => exact (refuse_ok h).elim
-      | tail _ => exact (refuse_ok h).elim
+      | list _ | tail _ | bit _ => exact (refuse_ok h).elim
       | val v =>
         cases v with
         | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim

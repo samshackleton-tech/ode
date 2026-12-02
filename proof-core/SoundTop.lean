@@ -458,7 +458,7 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
     rw [hrax']
     have hrax := c1.holds.reg ctx.contract.retReg lt0
     cases res with
-    | list _ => exact (refuse_ok h).elim
+    | list _ | bit _ => exact (refuse_ok h).elim
     | val v =>
       cases v with
       | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
@@ -1222,7 +1222,7 @@ theorem symRevealReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       rw [semEnv_symEnv ctx s0 ρ1 c1.holds.entry] at sem
       have hreg := c1.holds.reg r hr
       cases res with
-      | list _ => exact (refuse_ok h).elim
+      | list _ | bit _ => exact (refuse_ok h).elim
       | val v =>
         cases v with
         | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim

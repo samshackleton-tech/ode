@@ -398,17 +398,20 @@ def SRes.sem (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (env : List (String × 
   | .val v => Value ctx.defs env e (semv ctx s0 ρ v)
   | .tail c => ∀ x, Value ctx.defs env e x ↔ CallValue ctx s0 ρ c x
   | .list vs => Values ctx.defs env e (vs.map (semv ctx s0 ρ))
+  | .bit r => 0 ≤ ev ρ r ∧ ev ρ r ≤ 1 ∧ Value ctx.defs env e (.bool (decide (ev ρ r = 1)))
 
 def SRes.bounded (n : Nat) : SRes → Prop
   | .val v => v.bounded n
   | .tail c => c.bounded n
   | .list vs => ∀ v ∈ vs, v.bounded n
+  | .bit r => Ode.bounded n r
 
 theorem SRes.bounded_mono {n m : Nat} {res : SRes} (h : n ≤ m) (hb : res.bounded n) : res.bounded m := by
   cases res with
   | val v => exact SVal.bounded_mono h hb
   | tail c => exact SCall.bounded_mono h hb
   | list vs => exact fun v mem => SVal.bounded_mono h (hb v mem)
+  | bit r => exact Ode.bounded_mono h hb
 
 theorem SRes.sem_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {env : List (String × SVal)} {e : SExpr} {res : SRes}
     (h : res.sem ctx s0 ρ (semEnv ctx s0 ρ env) e) (hb : res.bounded n) (he : EnvB n env) (a : Agree n ρ ρ') :
@@ -420,6 +423,9 @@ theorem SRes.sem_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int}
   | list vs =>
     simp only [SRes.sem] at h ⊢
     rw [← List.map_congr_left (fun v m => semv_agree (hb v m) a)]; exact h
+  | bit r =>
+    simp only [SRes.sem] at h ⊢
+    rw [← ev_agree hb a]; exact h
 
 def Cmp.isLt : Cmp → Bool | .lt => true | _ => false
 def Cmp.isGt : Cmp → Bool | .gt => true | _ => false
@@ -448,10 +454,83 @@ theorem hasNeq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List S
     · rw [Lin.same_iff.mp h1, ev_sub] at hne; omega
     · rw [Lin.same_iff.mp h2, ev_sub] at hne; omega
 
+theorem isBit_sound {facts : List Row} {x : Row} {ρ : Nat → Int}
+    (h : isBit facts x = true) (hf : ∀ g ∈ facts, g.holds ρ) : 0 ≤ ev ρ x ∧ ev ρ x ≤ 1 := by
+  unfold isBit at h
+  simp only [Bool.and_eq_true] at h
+  have h1 := plain_sound h.1 ρ hf
+  have h2 := plain_sound h.2 ρ hf
+  simp only [ev_sub, ev_const] at h2
+  omega
+
+theorem bitCmp_sound {facts : List Row} {op : String} {x y r : Row} {ρ : Nat → Int} {n : Nat}
+    (h : bitCmp facts op x y = some r) (hf : ∀ g ∈ facts, g.holds ρ)
+    (hx : bounded n x) (hy : bounded n y) (hop : op = "==" ∨ op = "!=") :
+    bounded n r ∧ 0 ≤ ev ρ r ∧ ev ρ r ≤ 1 ∧
+      binop op (.int (ev ρ x)) (.int (ev ρ y)) = some (.bool (decide (ev ρ r = 1))) := by
+  have check_sound : ∀ {a b : Row} {k : Int},
+      (if (constOf facts a == none && isBit facts a) = true then
+        if ((op == "==" && k == 1) || (op == "!=" && k == 0)) = true then some a
+        else if ((op == "==" && k == 0) || (op == "!=" && k == 1)) = true then some (Lin.sub (Lin.const 1) a)
+        else none
+      else none) = some r →
+      bounded n a → ev ρ b = k →
+      bounded n r ∧ 0 ≤ ev ρ r ∧ ev ρ r ≤ 1 ∧
+        binop op (.int (ev ρ a)) (.int (ev ρ b)) = some (.bool (decide (ev ρ r = 1))) := by
+    intro a b k hc ba eb
+    split at hc
+    next hbit =>
+      simp only [Bool.and_eq_true] at hbit
+      obtain ⟨ha0, ha1⟩ := isBit_sound hbit.2 hf
+      split at hc
+      next hpos =>
+        injection hc with hr; subst hr
+        refine ⟨ba, ha0, ha1, ?_⟩
+        have ha01 : ev ρ a = 0 ∨ ev ρ a = 1 := by omega
+        rcases hop with rfl | rfl <;> simp at hpos <;> subst hpos <;>
+          rcases ha01 with ha | ha <;> simp [binop, eb, ha]
+      next =>
+        split at hc
+        next hneg =>
+          injection hc with hr; subst hr
+          refine ⟨bounded_sub (bounded_const _ _) ba, ?_, ?_, ?_⟩
+          · rw [ev_sub, ev_const]; omega
+          · rw [ev_sub, ev_const]; omega
+          · rw [ev_sub, ev_const]
+            have ha01 : ev ρ a = 0 ∨ ev ρ a = 1 := by omega
+            rcases hop with rfl | rfl <;> simp at hneg <;> subst hneg <;>
+              rcases ha01 with ha | ha <;> simp [binop, eb, ha]
+        next => cases hc
+    next => cases hc
+  unfold bitCmp at h
+  cases hcy : Lin.isConst y with
+  | some k =>
+    simp only [hcy] at h
+    exact check_sound h hx (ev_isConst hcy)
+  | none =>
+    simp only [hcy] at h
+    cases hcx : Lin.isConst x with
+    | some k =>
+      simp only [hcx] at h
+      obtain ⟨br, hr0, hr1, hb⟩ := check_sound h hy (ev_isConst hcx)
+      refine ⟨br, hr0, hr1, ?_⟩
+      have hxy : (ev ρ x == ev ρ y) = (ev ρ y == ev ρ x) := by
+        by_cases he : ev ρ x = ev ρ y
+        · rw [he]
+        · have he' : ev ρ y ≠ ev ρ x := Ne.symm he
+          simp [beq_false_of_ne he, beq_false_of_ne he']
+      have hne : (ev ρ x != ev ρ y) = (ev ρ y != ev ρ x) := by
+        simp only [bne, hxy]
+      rcases hop with rfl | rfl <;> simp only [binop, hxy, hne] at hb ⊢ <;> exact hb
+    | none => simp only [hcx] at h; cases h
+
 theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {n : Nat}
     (h : sbin op s x y items = .ok ((res, s'), rest)) (hf : ∀ g ∈ s.facts, g.holds ρ)
     (hs : ∀ f ∈ s.spec, f.holds ctx s0 ρ) (hx : bounded n x) (hy : bounded n y) :
-    s' = s ∧ ∃ v, res = .val v ∧ v.bounded n ∧ binop op (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ v) := by
+    s' = s ∧ res.bounded n ∧
+      ((∃ v, res = .val v ∧ binop op (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ v)) ∨
+       (∃ r, res = .bit r ∧ 0 ≤ ev ρ r ∧ ev ρ r ≤ 1 ∧
+         binop op (.int (ev ρ x)) (.int (ev ρ y)) = some (.bool (decide (ev ρ r = 1))))) := by
   unfold sbin at h
   split at h
   next h1 =>
@@ -459,7 +538,7 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
     injection this with hp _
     injection hp with e1 e2
     subst e1 e2
-    exact ⟨rfl, _, rfl, bounded_add hx hy, by simp [binop, h1, semv]⟩
+    exact ⟨rfl, bounded_add hx hy, Or.inl ⟨_, rfl, by simp [binop, h1, semv]⟩⟩
   next h1 =>
     split at h
     next h2 =>
@@ -470,7 +549,7 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
       injection this with hp _
       injection hp with e1 e2
       subst e1 e2
-      refine ⟨rfl, _, rfl, bounded_sub hx hy, ?_⟩
+      refine ⟨rfl, bounded_sub hx hy, Or.inl ⟨_, rfl, ?_⟩⟩
       simp only [binop, h1, h2, semv, Bool.false_eq_true, if_false, if_true, ev_sub]
       rw [if_pos (by omega)]
     next h2 =>
@@ -483,7 +562,7 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
           injection this with hp _
           injection hp with e1 e2
           subst e1 e2
-          exact ⟨rfl, _, rfl, bounded_scale _ hy, by simp [binop, h1, h2, h3, semv, ev_isConst hcx]⟩
+          exact ⟨rfl, bounded_scale _ hy, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, semv, ev_isConst hcx]⟩⟩
         | none =>
           cases hcy : Lin.isConst y with
           | some k =>
@@ -492,7 +571,7 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
             injection this with hp _
             injection hp with e1 e2
             subst e1 e2
-            exact ⟨rfl, _, rfl, bounded_scale _ hx, by simp [binop, h1, h2, h3, semv, ev_isConst hcy, Int.mul_comm]⟩
+            exact ⟨rfl, bounded_scale _ hx, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, semv, ev_isConst hcy, Int.mul_comm]⟩⟩
           | none => simp only [hcx, hcy] at h; exact (refuse_ok h).elim
       next h3 =>
         split at h
@@ -504,15 +583,27 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
             injection this with hp _
             injection hp with e1 e2
             subst e1 e2
-            exact ⟨rfl, _, rfl, trivial, by simp [binop, h1, h2, h3, h4, semv, hne]⟩
+            exact ⟨rfl, trivial, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, h4, semv, hne]⟩⟩
           next =>
-            obtain ⟨c, r1, e1, h⟩ := V.bind_ok h
-            obtain ⟨c1, c2, c3, c4, c5, c6⟩ := cmp_facts (compare_sound e1 ρ hf)
-            have := V.pure_ok h
-            injection this with hp _
-            injection hp with e1 e2
-            subst e1 e2
-            exact ⟨rfl, _, rfl, trivial, by simp [binop, h1, h2, h3, h4, semv, ← c1]⟩
+            cases hbc : bitCmp s.facts "==" x y with
+            | some r =>
+              simp only [hbc] at h
+              have := V.pure_ok h
+              injection this with hp _
+              injection hp with e1 e2
+              subst e1 e2
+              have hop : op = "==" := by simpa using h4
+              obtain ⟨br, hr0, hr1, hb⟩ := bitCmp_sound hbc hf hx hy (Or.inl rfl)
+              exact ⟨rfl, br, Or.inr ⟨r, rfl, hr0, hr1, by rw [hop]; exact hb⟩⟩
+            | none =>
+              simp only [hbc] at h
+              obtain ⟨c, r1, e1, h⟩ := V.bind_ok h
+              obtain ⟨c1, c2, c3, c4, c5, c6⟩ := cmp_facts (compare_sound e1 ρ hf)
+              have := V.pure_ok h
+              injection this with hp _
+              injection hp with e1 e2
+              subst e1 e2
+              exact ⟨rfl, trivial, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, h4, semv, ← c1]⟩⟩
         next h4 =>
           split at h
           next h5 =>
@@ -523,15 +614,27 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
               injection this with hp _
               injection hp with e1 e2
               subst e1 e2
-              exact ⟨rfl, _, rfl, trivial, by simp [binop, h1, h2, h3, h4, h5, semv, hne]⟩
+              exact ⟨rfl, trivial, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, h4, h5, semv, hne]⟩⟩
             next =>
-              obtain ⟨c, r1, e1, h⟩ := V.bind_ok h
-              obtain ⟨c1, c2, c3, c4, c5, c6⟩ := cmp_facts (compare_sound e1 ρ hf)
-              have := V.pure_ok h
-              injection this with hp _
-              injection hp with e1 e2
-              subst e1 e2
-              exact ⟨rfl, _, rfl, trivial, by simp [binop, h1, h2, h3, h4, h5, semv, ← c2]⟩
+              cases hbc : bitCmp s.facts "!=" x y with
+              | some r =>
+                simp only [hbc] at h
+                have := V.pure_ok h
+                injection this with hp _
+                injection hp with e1 e2
+                subst e1 e2
+                have hop : op = "!=" := by simpa using h5
+                obtain ⟨br, hr0, hr1, hb⟩ := bitCmp_sound hbc hf hx hy (Or.inr rfl)
+                exact ⟨rfl, br, Or.inr ⟨r, rfl, hr0, hr1, by rw [hop]; exact hb⟩⟩
+              | none =>
+                simp only [hbc] at h
+                obtain ⟨c, r1, e1, h⟩ := V.bind_ok h
+                obtain ⟨c1, c2, c3, c4, c5, c6⟩ := cmp_facts (compare_sound e1 ρ hf)
+                have := V.pure_ok h
+                injection this with hp _
+                injection hp with e1 e2
+                subst e1 e2
+                exact ⟨rfl, trivial, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, h4, h5, semv, ← c2]⟩⟩
           next h5 =>
             split at h
             next h6 =>
@@ -541,7 +644,7 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
               injection this with hp _
               injection hp with e1 e2
               subst e1 e2
-              exact ⟨rfl, _, rfl, trivial, by simp [binop, h1, h2, h3, h4, h5, h6, semv, ht]⟩
+              exact ⟨rfl, trivial, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, h4, h5, h6, semv, ht]⟩⟩
             next h6 =>
               split at h
               next h7 =>
@@ -553,7 +656,7 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
                 subst e1 e2
                 have hd : decide (ev ρ x ≤ ev ρ y) = !decide (ev ρ y < ev ρ x) := by
                   by_cases hc : ev ρ y < ev ρ x <;> simp [hc] <;> omega
-                exact ⟨rfl, _, rfl, trivial, by simp [binop, h1, h2, h3, h4, h5, h6, h7, semv, ht, hd]⟩
+                exact ⟨rfl, trivial, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, h4, h5, h6, h7, semv, ht, hd]⟩⟩
               next h7 =>
                 split at h
                 next h8 =>
@@ -563,7 +666,7 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
                   injection this with hp _
                   injection hp with e1 e2
                   subst e1 e2
-                  exact ⟨rfl, _, rfl, trivial, by simp [binop, h1, h2, h3, h4, h5, h6, h7, h8, semv, ht]⟩
+                  exact ⟨rfl, trivial, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, h4, h5, h6, h7, h8, semv, ht]⟩⟩
                 next h8 =>
                   split at h
                   next h9 =>
@@ -575,7 +678,7 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
                     subst e1 e2
                     have hd : decide (ev ρ y ≤ ev ρ x) = !decide (ev ρ x < ev ρ y) := by
                       by_cases hc : ev ρ x < ev ρ y <;> simp [hc] <;> omega
-                    exact ⟨rfl, _, rfl, trivial, by simp [binop, h1, h2, h3, h4, h5, h6, h7, h8, h9, semv, ht, hd]⟩
+                    exact ⟨rfl, trivial, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, h4, h5, h6, h7, h8, h9, semv, ht, hd]⟩⟩
                   next => exact (refuse_ok h).elim
 
 theorem runBytes_get (s0 : State) (base len k : Nat) (h : k < s0.reg len) : (runBytes s0 base len)[k]? = some (s0.mem (s0.reg base + k)).val := by
@@ -738,6 +841,11 @@ theorem ifx_finish {r res : SRes} {s2 s' : Sym} {r2 rest : Items}
     injection hp with e1 e2
     exact ⟨e1.symm, e2.symm, fun vs h => by cases h⟩
   | tail c =>
+    have := V.pure_ok h
+    injection this with hp _
+    injection hp with e1 e2
+    exact ⟨e1.symm, e2.symm, fun vs h => by cases h⟩
+  | bit r =>
     have := V.pure_ok h
     injection this with hp _
     injection hp with e1 e2
@@ -1121,7 +1229,7 @@ theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym
     (h : numberV ctx deeper s res items = .ok ((x, s'), rest)) (sem : res.sem ctx s0 ρ env e) (bd : res.bounded s.nvars) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Value ctx.defs env e (.int (ev ρ' x)) ∧ bounded s'.nvars x := by
   cases res with
-  | list _ => simp only [numberV] at h; exact (refuse_ok h).elim
+  | list _ | bit _ => simp only [numberV] at h; exact (refuse_ok h).elim
   | val v =>
     cases v with
     | region _ | slice _ _ _ | bool _ => simp only [numberV] at h; exact (refuse_ok h).elim
@@ -1144,7 +1252,7 @@ theorem argumentV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V S
     (h : argumentV ctx deeper s res items = .ok ((v, s'), rest)) (sem : res.sem ctx s0 ρ env e) (bd : res.bounded s.nvars) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Value ctx.defs env e (semv ctx s0 ρ' v) ∧ v.bounded s'.nvars := by
   cases res with
-  | list _ => simp only [argumentV] at h; exact (refuse_ok h).elim
+  | list _ | bit _ => simp only [argumentV] at h; exact (refuse_ok h).elim
   | val w =>
     simp only [argumentV] at h
     have := V.pure_ok h
@@ -1209,7 +1317,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     have blo5 := bounded_mono c5.mono blo4
     have c15 := (((c1.then c2).then c3).then c4).then c5
     cases va with
-    | tail _ | list _ => exact (refuse_ok h).elim
+    | tail _ | list _ | bit _ => exact (refuse_ok h).elim
     | val va =>
       cases va with
       | lin _ | bool _ => exact (refuse_ok h).elim
@@ -1318,7 +1426,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     obtain ⟨ρ3, c3, va, bva⟩ := argumentV_sound D c2.holds c2.wf e3 sa2 (SRes.bounded_mono c2.mono ba)
     have sm3 := SRes.sem_agree sm bm hb2 c3.agree
     cases vs with
-    | tail _ => exact (refuse_ok h).elim
+    | tail _ | bit _ => exact (refuse_ok h).elim
     | val _ => exact (refuse_ok h).elim
     | list vs =>
       simp only at h
@@ -1374,9 +1482,11 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         rw [← semEnv_agree hb4 c5.agree, eop]
         exact Value.bin vx4 vy4 hz
       next =>
-        obtain ⟨hs, v, hres, bv, hz⟩ := sbin_sound ctx s0 h c4.holds.facts c4.holds.spec bx4 by'
-        subst hs hres
-        exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bv⟩
+        obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 h c4.holds.facts c4.holds.spec bx4 by'
+        subst hs
+        rcases hres with ⟨v, rfl, hz⟩ | ⟨r, rfl, hr0, hr1, hz⟩
+        · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres⟩
+        · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres⟩
   | index a i iha ihi =>
     intro s s' res items rest ρ st h H wf hb
     simp only [sevalWith] at h
@@ -1393,7 +1503,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     have sa2b := SRes.sem_agree sa2 (SRes.bounded_mono c2.mono ba) hb2 c2b.agree
     have ba2b := SRes.bounded_mono (Nat.le_trans c2.mono c2b.mono) ba
     cases x with
-    | tail _ | list _ => exact (refuse_ok h).elim
+    | tail _ | list _ | bit _ => exact (refuse_ok h).elim
     | val x =>
       cases x with
       | lin _ | bool _ => exact (refuse_ok h).elim
@@ -1447,7 +1557,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     obtain ⟨⟨vs, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨ρ1, c1, sa, ba⟩ := iha e1 H wf hb
     cases vs with
-    | tail _ => exact (refuse_ok h).elim
+    | tail _ | bit _ => exact (refuse_ok h).elim
     | val _ => exact (refuse_ok h).elim
     | list vs =>
       simp only at h
@@ -1463,6 +1573,341 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     cases cv with
     | tail _ => exact (refuse_ok h).elim
     | list _ => exact (refuse_ok h).elim
+    | bit r =>
+      simp only at h
+      obtain ⟨⟨ra, s2⟩, r2, e2, h⟩ := V.bind_ok h
+      obtain ⟨⟨rb, s3⟩, r3, e3, h⟩ := V.bind_ok h
+      obtain ⟨ρ2, c2, sra, bra⟩ := iha e2 c1.holds c1.wf hb1
+      have hb2 := hb1.mono c2.mono
+      obtain ⟨ρ3, c3, srb, brb⟩ := ihb e3 c2.holds c2.wf hb2
+      have hb3 := hb2.mono c3.mono
+      have sc3 := SRes.sem_agree (SRes.sem_agree sc bc hb1 c2.agree) (SRes.bounded_mono c2.mono bc) hb2 c3.agree
+      have sra3 := SRes.sem_agree sra bra hb2 c3.agree
+      have br3 : bounded s3.nvars r := bounded_mono (Nat.le_trans c2.mono c3.mono) bc
+      have bra3 := SRes.bounded_mono c3.mono bra
+      obtain ⟨hr0, hr1, hvc⟩ := sc3
+      have c13 := (c1.then c2).then c3
+      have bit_num : ∀ {res_k : SRes} {s_out : Sym} {items_k rest_k : Items},
+          ((do
+            let (xa, s) ← numberV ctx deeper s3 ra
+            let (xb, s) ← numberV ctx deeper s rb
+            if Lin.isConst xa = some 1 && Lin.isConst xb = some 0 then
+              pure (.val (.lin r), s)
+            else if Lin.isConst xa = some 0 && Lin.isConst xb = some 1 then
+              pure (.val (.lin (Lin.sub (Lin.const 1) r)), s)
+            else if Lin.isConst xa = some 0 && isBit s.facts xb then
+              let (rv, s') := symAndBitKnown s (Lin.sub (Lin.const 1) r) xb
+              pure (.val (.lin rv), s')
+            else if Lin.isConst xb = some 0 && isBit s.facts xa then
+              let (rv, s') := symAndBitKnown s r xa
+              pure (.val (.lin rv), s')
+            else if Lin.isConst xa = some 1 && isBit s.facts xb then
+              let (rv, s') := symOrBitKnown s r xb
+              pure (.val (.lin rv), s')
+            else if Lin.isConst xb = some 1 && isBit s.facts xa then
+              let (rv, s') := symOrBitKnown s (Lin.sub (Lin.const 1) r) xa
+              pure (.val (.lin rv), s')
+            else refuse "a branch on a bit whose arms are not 0/1") : V (SRes × Sym)) items_k = .ok ((res_k, s_out), rest_k) →
+          ∃ ρ', Carried ctx s0 ρ s ρ' s_out st ∧
+            res_k.sem ctx s0 ρ' (semEnv ctx s0 ρ' env) (.ifx c a b) ∧ res_k.bounded s_out.nvars := by
+        intro _ _ _ _ hn
+        obtain ⟨⟨xa, s4⟩, r4, e4, hn⟩ := V.bind_ok hn
+        obtain ⟨⟨xb, s5⟩, r5, e5, hn⟩ := V.bind_ok hn
+        obtain ⟨ρ4, c4, vxa, bxa⟩ := numberV_sound D c3.holds c3.wf e4 sra3 bra3
+        have hb4 := hb3.mono c4.mono
+        have srb4 := SRes.sem_agree srb brb hb3 c4.agree
+        obtain ⟨ρ5, c5, vxb, bxb⟩ := numberV_sound D c4.holds c4.wf e5 srb4 (SRes.bounded_mono c4.mono brb)
+        have c35 := c4.then c5
+        have c15 := c13.then c35
+        have br5 := bounded_mono c35.mono br3
+        have er5 : ev ρ5 r = ev ρ3 r := (ev_agree br3 c35.agree).symm
+        have hvc5 : Value ctx.defs (semEnv ctx s0 ρ5 env) c (.bool (decide (ev ρ5 r = 1))) := by
+          rw [← semEnv_agree hb3 c35.agree, er5]; exact hvc
+        have vxa5 : Value ctx.defs (semEnv ctx s0 ρ5 env) a (.int (ev ρ5 xa)) := by
+          rw [← semEnv_agree hb3 c35.agree, ← ev_agree bxa c5.agree]; exact vxa
+        have vxb5 : Value ctx.defs (semEnv ctx s0 ρ5 env) b (.int (ev ρ5 xb)) := by
+          rw [← semEnv_agree hb4 c5.agree]; exact vxb
+        have bxa5 := bounded_mono c5.mono bxa
+        have hr05 : 0 ≤ ev ρ5 r := by omega
+        have hr15 : ev ρ5 r ≤ 1 := by omega
+        have hr01 : ev ρ5 r = 0 ∨ ev ρ5 r = 1 := by omega
+        dsimp only at hn
+        split at hn
+        next h10 =>
+          have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at h10
+          have exa : ev ρ5 xa = 1 := ev_isConst h10.1
+          have exb : ev ρ5 xb = 0 := ev_isConst h10.2
+          refine ⟨ρ5, c15, ?_, br5⟩
+          show Value ctx.defs (semEnv ctx s0 ρ5 env) (.ifx c a b) (.int (ev ρ5 r))
+          rcases hr01 with h0 | h1
+          · rw [h0] at hvc5 ⊢; exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
+          · rw [h1] at hvc5 ⊢; exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
+        next =>
+          split at hn
+          next h01 =>
+            have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at h01
+            have exa : ev ρ5 xa = 0 := ev_isConst h01.1
+            have exb : ev ρ5 xb = 1 := ev_isConst h01.2
+            refine ⟨ρ5, c15, ?_, bounded_sub (bounded_const _ _) br5⟩
+            show Value ctx.defs (semEnv ctx s0 ρ5 env) (.ifx c a b) (.int (ev ρ5 (Lin.sub (Lin.const 1) r)))
+            rw [ev_sub, ev_const]
+            rcases hr01 with h0 | h1
+            · rw [h0] at hvc5 ⊢; exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
+            · rw [h1] at hvc5 ⊢; exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
+          next =>
+            split at hn
+            next h0b =>
+              have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
+              simp only [Bool.and_eq_true, decide_eq_true_eq] at h0b
+              have exa : ev ρ5 xa = 0 := ev_isConst h0b.1
+              obtain ⟨hb0, hb1b⟩ := isBit_sound h0b.2 c5.holds.facts
+              have bnr : bounded s5.nvars (Lin.sub (Lin.const 1) r) := bounded_sub (bounded_const _ _) br5
+              have hnr0 : 0 ≤ ev ρ5 (Lin.sub (Lin.const 1) r) := by rw [ev_sub, ev_const]; omega
+              have hnr1 : ev ρ5 (Lin.sub (Lin.const 1) r) ≤ 1 := by rw [ev_sub, ev_const]; omega
+              obtain ⟨ρ6, c6, brv, erv⟩ := symAndBitKnown_sound c5.holds c5.wf hnr0 hnr1 bnr hb0 hb1b bxb
+              refine ⟨ρ6, c15.then c6, ?_, brv⟩
+              show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symAndBitKnown s5 (Lin.sub (Lin.const 1) r) xb).1))
+              rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv, ev_sub, ev_const]
+              rcases hr01 with h0 | h1
+              · rw [h0] at hvc5 ⊢
+                have hxbb : (ev ρ5 xb).toNat ≤ 1 := by omega
+                have eqv : (((1 &&& (ev ρ5 xb).toNat : Nat) : Int)) = ev ρ5 xb := by
+                  rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxbb with h | h <;> simp [h] <;> omega
+                simp only [Int.sub_zero, Int.toNat_one]
+                rw [eqv]
+                exact (Value.ifx hvc5 _).mpr (by simpa using vxb5)
+              · rw [h1] at hvc5 ⊢
+                simp only [Int.sub_self, Int.toNat_zero, Nat.zero_and, Int.natCast_zero]
+                exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
+            next =>
+              split at hn
+              next hb0 =>
+                have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
+                simp only [Bool.and_eq_true, decide_eq_true_eq] at hb0
+                have exb : ev ρ5 xb = 0 := ev_isConst hb0.1
+                obtain ⟨ha0, ha1⟩ := isBit_sound hb0.2 c5.holds.facts
+                obtain ⟨ρ6, c6, brv, erv⟩ := symAndBitKnown_sound c5.holds c5.wf hr05 hr15 br5 ha0 ha1 bxa5
+                refine ⟨ρ6, c15.then c6, ?_, brv⟩
+                show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symAndBitKnown s5 r xa).1))
+                rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv]
+                rcases hr01 with h0 | h1
+                · rw [h0] at hvc5 ⊢
+                  simp only [Int.toNat_zero, Nat.zero_and, Int.natCast_zero]
+                  exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
+                · rw [h1] at hvc5 ⊢
+                  have hxaa : (ev ρ5 xa).toNat ≤ 1 := by omega
+                  have eqv : (((1 &&& (ev ρ5 xa).toNat : Nat) : Int)) = ev ρ5 xa := by
+                    rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxaa with h | h <;> simp [h] <;> omega
+                  simp only [Int.toNat_one]
+                  rw [eqv]
+                  exact (Value.ifx hvc5 _).mpr (by simpa using vxa5)
+              next =>
+                split at hn
+                next h1b =>
+                  have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
+                  simp only [Bool.and_eq_true, decide_eq_true_eq] at h1b
+                  have exa : ev ρ5 xa = 1 := ev_isConst h1b.1
+                  obtain ⟨hb0, hb1b⟩ := isBit_sound h1b.2 c5.holds.facts
+                  obtain ⟨ρ6, c6, brv, erv⟩ := symOrBitKnown_sound c5.holds c5.wf hr05 hr15 br5 hb0 hb1b bxb
+                  refine ⟨ρ6, c15.then c6, ?_, brv⟩
+                  show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symOrBitKnown s5 r xb).1))
+                  rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv]
+                  rcases hr01 with h0 | h1
+                  · rw [h0] at hvc5 ⊢
+                    simp only [Int.toNat_zero, Nat.zero_or]
+                    have eqv : ((ev ρ5 xb).toNat : Int) = ev ρ5 xb := Int.toNat_of_nonneg hb0
+                    rw [eqv]
+                    exact (Value.ifx hvc5 _).mpr (by simpa using vxb5)
+                  · rw [h1] at hvc5 ⊢
+                    have hxbb : (ev ρ5 xb).toNat ≤ 1 := by omega
+                    have eqv : (((1 ||| (ev ρ5 xb).toNat : Nat) : Int)) = 1 := by
+                      rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxbb with h | h <;> simp [h]
+                    simp only [Int.toNat_one]
+                    rw [eqv]
+                    exact (Value.ifx hvc5 _).mpr (by simpa [exa] using vxa5)
+                next =>
+                  split at hn
+                  next hb1 =>
+                    have := V.pure_ok hn; injection this with hp _; injection hp with he1 he2; subst he1 he2
+                    simp only [Bool.and_eq_true, decide_eq_true_eq] at hb1
+                    have exb : ev ρ5 xb = 1 := ev_isConst hb1.1
+                    obtain ⟨ha0, ha1⟩ := isBit_sound hb1.2 c5.holds.facts
+                    have bnr : bounded s5.nvars (Lin.sub (Lin.const 1) r) := bounded_sub (bounded_const _ _) br5
+                    have hnr0 : 0 ≤ ev ρ5 (Lin.sub (Lin.const 1) r) := by rw [ev_sub, ev_const]; omega
+                    have hnr1 : ev ρ5 (Lin.sub (Lin.const 1) r) ≤ 1 := by rw [ev_sub, ev_const]; omega
+                    obtain ⟨ρ6, c6, brv, erv⟩ := symOrBitKnown_sound c5.holds c5.wf hnr0 hnr1 bnr ha0 ha1 bxa5
+                    refine ⟨ρ6, c15.then c6, ?_, brv⟩
+                    show Value ctx.defs (semEnv ctx s0 ρ6 env) (.ifx c a b) (.int (ev ρ6 (symOrBitKnown s5 (Lin.sub (Lin.const 1) r) xa).1))
+                    rw [← semEnv_agree (hb4.mono c5.mono) c6.agree, erv, ev_sub, ev_const]
+                    rcases hr01 with h0 | h1
+                    · rw [h0] at hvc5 ⊢
+                      have hxaa : (ev ρ5 xa).toNat ≤ 1 := by omega
+                      have eqv : (((1 ||| (ev ρ5 xa).toNat : Nat) : Int)) = 1 := by
+                        rcases Nat.le_one_iff_eq_zero_or_eq_one.mp hxaa with h | h <;> simp [h]
+                      simp only [Int.sub_zero, Int.toNat_one]
+                      rw [eqv]
+                      exact (Value.ifx hvc5 _).mpr (by simpa [exb] using vxb5)
+                    · rw [h1] at hvc5 ⊢
+                      simp only [Int.sub_self, Int.toNat_zero, Nat.zero_or]
+                      have eqv : ((ev ρ5 xa).toNat : Int) = ev ρ5 xa := Int.toNat_of_nonneg ha0
+                      rw [eqv]
+                      exact (Value.ifx hvc5 _).mpr (by simpa using vxa5)
+                  next => exact (refuse_ok hn).elim
+      cases ra with
+      | bit xa =>
+        cases rb with
+        | val vb =>
+          cases vb with
+          | bool tb =>
+            cases tb with
+            | false =>
+              simp only at h
+              have := V.pure_ok h; injection this with hp _; injection hp with he1 he2; subst he1 he2
+              obtain ⟨ha0, ha1, hva⟩ := sra3
+              obtain ⟨ρ4, c4, brv, erv⟩ := symAndBitKnown_sound c3.holds c3.wf hr0 hr1 br3 ha0 ha1 bra3
+              refine ⟨ρ4, c13.then c4, ?_, brv⟩
+              have h01 : 0 ≤ ev ρ4 (symAndBitKnown s3 r xa).1 ∧ ev ρ4 (symAndBitKnown s3 r xa).1 ≤ 1 := by
+                rw [erv]
+                have h1 : (ev ρ3 r).toNat ≤ 1 := by omega
+                have h2 : (ev ρ3 xa).toNat ≤ 1 := by omega
+                rcases Nat.le_one_iff_eq_zero_or_eq_one.mp h1 with h1 | h1 <;>
+                rcases Nat.le_one_iff_eq_zero_or_eq_one.mp h2 with h2 | h2 <;> simp [h1, h2]
+              refine ⟨h01.1, h01.2, ?_⟩
+              rw [← semEnv_agree hb3 c4.agree, erv]
+              have hr01 : ev ρ3 r = 0 ∨ ev ρ3 r = 1 := by omega
+              rcases hr01 with h0 | h1
+              · rw [h0] at hvc ⊢; simp only [Int.toNat_zero, Nat.zero_and, Int.natCast_zero]; exact (Value.ifx hvc _).mpr srb
+              · rw [h1] at hvc ⊢
+                have hxa01 : ev ρ3 xa = 0 ∨ ev ρ3 xa = 1 := by omega
+                rcases hxa01 with ha | ha <;> rw [ha] at hva ⊢ <;> simpa using (Value.ifx hvc _).mpr hva
+            | true =>
+              simp only at h
+              have := V.pure_ok h; injection this with hp _; injection hp with he1 he2; subst he1 he2
+              obtain ⟨ha0, ha1, hva⟩ := sra3
+              have bnr : bounded s3.nvars (Lin.sub (Lin.const 1) r) := bounded_sub (bounded_const _ _) br3
+              have hnr0 : 0 ≤ ev ρ3 (Lin.sub (Lin.const 1) r) := by rw [ev_sub, ev_const]; omega
+              have hnr1 : ev ρ3 (Lin.sub (Lin.const 1) r) ≤ 1 := by rw [ev_sub, ev_const]; omega
+              obtain ⟨ρ4, c4, brv, erv⟩ := symOrBitKnown_sound c3.holds c3.wf hnr0 hnr1 bnr ha0 ha1 bra3
+              refine ⟨ρ4, c13.then c4, ?_, brv⟩
+              have h01 : 0 ≤ ev ρ4 (symOrBitKnown s3 (Lin.sub (Lin.const 1) r) xa).1 ∧ ev ρ4 (symOrBitKnown s3 (Lin.sub (Lin.const 1) r) xa).1 ≤ 1 := by
+                rw [erv]
+                have h1 : (ev ρ3 (Lin.sub (Lin.const 1) r)).toNat ≤ 1 := by omega
+                have h2 : (ev ρ3 xa).toNat ≤ 1 := by omega
+                rcases Nat.le_one_iff_eq_zero_or_eq_one.mp h1 with h1 | h1 <;>
+                rcases Nat.le_one_iff_eq_zero_or_eq_one.mp h2 with h2 | h2 <;>
+                rw [h1, h2] <;> decide
+              refine ⟨h01.1, h01.2, ?_⟩
+              rw [← semEnv_agree hb3 c4.agree, erv, ev_sub, ev_const]
+              have hr01 : ev ρ3 r = 0 ∨ ev ρ3 r = 1 := by omega
+              rcases hr01 with h0 | h1
+              · rw [h0] at hvc ⊢
+                have hxa01 : ev ρ3 xa = 0 ∨ ev ρ3 xa = 1 := by omega
+                rcases hxa01 with ha | ha <;> rw [ha] at hva ⊢ <;> (simp only [SRes.sem, semv] at srb; simpa using (Value.ifx hvc _).mpr srb)
+              · rw [h1] at hvc ⊢
+                have hxa01 : ev ρ3 xa = 0 ∨ ev ρ3 xa = 1 := by omega
+                rcases hxa01 with ha | ha <;> rw [ha] at hva ⊢ <;> simpa using (Value.ifx hvc _).mpr hva
+          | lin _ | region _ | slice _ _ _ => simp only at h; exact bit_num h
+        | bit _ | tail _ | list _ => simp only at h; exact bit_num h
+      | val va =>
+        cases va with
+        | bool ta =>
+          cases rb with
+          | bit xb =>
+            cases ta with
+            | true =>
+              simp only at h
+              have := V.pure_ok h; injection this with hp _; injection hp with he1 he2; subst he1 he2
+              obtain ⟨hb0, hb1b, hvb⟩ := srb
+              obtain ⟨ρ4, c4, brv, erv⟩ := symOrBitKnown_sound c3.holds c3.wf hr0 hr1 br3 hb0 hb1b brb
+              refine ⟨ρ4, c13.then c4, ?_, brv⟩
+              have h01 : 0 ≤ ev ρ4 (symOrBitKnown s3 r xb).1 ∧ ev ρ4 (symOrBitKnown s3 r xb).1 ≤ 1 := by
+                rw [erv]
+                have h1 : (ev ρ3 r).toNat ≤ 1 := by omega
+                have h2 : (ev ρ3 xb).toNat ≤ 1 := by omega
+                rcases Nat.le_one_iff_eq_zero_or_eq_one.mp h1 with h1 | h1 <;>
+                rcases Nat.le_one_iff_eq_zero_or_eq_one.mp h2 with h2 | h2 <;> simp [h1, h2]
+              refine ⟨h01.1, h01.2, ?_⟩
+              rw [← semEnv_agree hb3 c4.agree, erv]
+              have hr01 : ev ρ3 r = 0 ∨ ev ρ3 r = 1 := by omega
+              rcases hr01 with h0 | h1
+              · rw [h0] at hvc ⊢
+                have hxb01 : ev ρ3 xb = 0 ∨ ev ρ3 xb = 1 := by omega
+                rcases hxb01 with hxb | hxb <;> rw [hxb] at hvb ⊢ <;> simpa using (Value.ifx hvc _).mpr hvb
+              · rw [h1] at hvc ⊢
+                have hxb01 : ev ρ3 xb = 0 ∨ ev ρ3 xb = 1 := by omega
+                rcases hxb01 with hxb | hxb <;> rw [hxb] at hvb ⊢ <;>
+                  (simp only [SRes.sem, semv] at sra3; simpa using (Value.ifx hvc _).mpr sra3)
+            | false =>
+              simp only at h
+              have := V.pure_ok h; injection this with hp _; injection hp with he1 he2; subst he1 he2
+              obtain ⟨hb0, hb1b, hvb⟩ := srb
+              have bnr : bounded s3.nvars (Lin.sub (Lin.const 1) r) := bounded_sub (bounded_const _ _) br3
+              have hnr0 : 0 ≤ ev ρ3 (Lin.sub (Lin.const 1) r) := by rw [ev_sub, ev_const]; omega
+              have hnr1 : ev ρ3 (Lin.sub (Lin.const 1) r) ≤ 1 := by rw [ev_sub, ev_const]; omega
+              obtain ⟨ρ4, c4, brv, erv⟩ := symAndBitKnown_sound c3.holds c3.wf hnr0 hnr1 bnr hb0 hb1b brb
+              refine ⟨ρ4, c13.then c4, ?_, brv⟩
+              have h01 : 0 ≤ ev ρ4 (symAndBitKnown s3 (Lin.sub (Lin.const 1) r) xb).1 ∧ ev ρ4 (symAndBitKnown s3 (Lin.sub (Lin.const 1) r) xb).1 ≤ 1 := by
+                rw [erv]
+                have h1 : (ev ρ3 (Lin.sub (Lin.const 1) r)).toNat ≤ 1 := by omega
+                have h2 : (ev ρ3 xb).toNat ≤ 1 := by omega
+                rcases Nat.le_one_iff_eq_zero_or_eq_one.mp h1 with h1 | h1 <;>
+                rcases Nat.le_one_iff_eq_zero_or_eq_one.mp h2 with h2 | h2 <;>
+                rw [h1, h2] <;> decide
+              refine ⟨h01.1, h01.2, ?_⟩
+              rw [← semEnv_agree hb3 c4.agree, erv, ev_sub, ev_const]
+              have hr01 : ev ρ3 r = 0 ∨ ev ρ3 r = 1 := by omega
+              rcases hr01 with h0 | h1
+              · rw [h0] at hvc ⊢
+                have hxb01 : ev ρ3 xb = 0 ∨ ev ρ3 xb = 1 := by omega
+                rcases hxb01 with hxb | hxb <;> rw [hxb] at hvb ⊢ <;> simpa using (Value.ifx hvc _).mpr hvb
+              · rw [h1] at hvc ⊢
+                simp only [Int.sub_self, Int.toNat_zero, Nat.zero_and, Int.natCast_zero]
+                simp only [SRes.sem, semv] at sra3
+                exact (Value.ifx hvc _).mpr sra3
+          | val vb =>
+            cases vb with
+            | bool tb =>
+              cases ta <;> cases tb
+              · simp only at h
+                have := V.pure_ok h; injection this with hp _; injection hp with he1 he2; subst he1 he2
+                refine ⟨ρ3, c13, ?_, trivial⟩
+                simp only [SRes.sem, semv] at sra3 srb ⊢
+                have hr01 : ev ρ3 r = 0 ∨ ev ρ3 r = 1 := by omega
+                rcases hr01 with h0 | h1
+                · rw [h0] at hvc; exact (Value.ifx hvc _).mpr srb
+                · rw [h1] at hvc; exact (Value.ifx hvc _).mpr sra3
+              · simp only at h
+                have := V.pure_ok h; injection this with hp _; injection hp with he1 he2; subst he1 he2
+                refine ⟨ρ3, c13, ?_, bounded_sub (bounded_const _ _) br3⟩
+                refine ⟨by rw [ev_sub, ev_const]; omega, by rw [ev_sub, ev_const]; omega, ?_⟩
+                rw [ev_sub, ev_const]
+                simp only [SRes.sem, semv] at sra3 srb
+                have hr01 : ev ρ3 r = 0 ∨ ev ρ3 r = 1 := by omega
+                rcases hr01 with h0 | h1
+                · rw [h0] at hvc ⊢; simpa using (Value.ifx hvc _).mpr srb
+                · rw [h1] at hvc ⊢; simpa using (Value.ifx hvc _).mpr sra3
+              · simp only at h
+                have := V.pure_ok h; injection this with hp _; injection hp with he1 he2; subst he1 he2
+                refine ⟨ρ3, c13, ⟨hr0, hr1, ?_⟩, br3⟩
+                simp only [SRes.sem, semv] at sra3 srb
+                have hr01 : ev ρ3 r = 0 ∨ ev ρ3 r = 1 := by omega
+                rcases hr01 with h0 | h1
+                · rw [h0] at hvc ⊢; simpa using (Value.ifx hvc _).mpr srb
+                · rw [h1] at hvc ⊢; simpa using (Value.ifx hvc _).mpr sra3
+              · simp only at h
+                have := V.pure_ok h; injection this with hp _; injection hp with he1 he2; subst he1 he2
+                refine ⟨ρ3, c13, ?_, trivial⟩
+                simp only [SRes.sem, semv] at sra3 srb ⊢
+                have hr01 : ev ρ3 r = 0 ∨ ev ρ3 r = 1 := by omega
+                rcases hr01 with h0 | h1
+                · rw [h0] at hvc; exact (Value.ifx hvc _).mpr srb
+                · rw [h1] at hvc; exact (Value.ifx hvc _).mpr sra3
+            | lin _ | region _ | slice _ _ _ => simp only at h; exact bit_num h
+          | tail _ | list _ => simp only at h; exact bit_num h
+        | lin _ | region _ | slice _ _ _ => simp only at h; exact bit_num h
+      | tail _ | list _ => simp only at h; exact bit_num h
     | val cv =>
       cases cv with
       | lin _ | region _ | slice _ _ _ => exact (refuse_ok h).elim
@@ -1482,6 +1927,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           | list vs => exact (nl vs rfl).elim
           | val v => exact (Value.ifx sc2 _).mpr sr
           | tail c' => exact fun x => (Value.ifx sc2 x).trans (sr x)
+          | bit r' => exact ⟨sr.1, sr.2.1, (Value.ifx sc2 _).mpr sr.2.2⟩
         | false =>
           simp only [Bool.false_eq_true, if_false] at h
           obtain ⟨⟨r, s2⟩, r2, e2, h⟩ := V.bind_ok h
@@ -1495,6 +1941,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           | list vs => exact (nl vs rfl).elim
           | val v => exact (Value.ifx sc2 _).mpr sr
           | tail c' => exact fun x => (Value.ifx sc2 x).trans (sr x)
+          | bit r' => exact ⟨sr.1, sr.2.1, (Value.ifx sc2 _).mpr sr.2.2⟩
 
 /-! ## Uses of definitions: opening one, and which are the same -/
 
@@ -1549,7 +1996,7 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       rw [semEnv_zip] at sem
       have hc1 := SCall.bounded_mono c1.mono hc
       cases res with
-      | list _ => exact (refuse_ok h).elim
+      | list _ | bit _ => exact (refuse_ok h).elim
       | tail c' =>
         simp only at h
         have := V.pure_ok h

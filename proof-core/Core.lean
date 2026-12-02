@@ -443,6 +443,7 @@ def RecField.nwords : RecField → Nat
 inductive Known where
   | load (v j c : Nat)            -- the unknown `v` is the eight bytes at place `c` of the run `j` (of a fixed count, given to read) as they were at entry: one number, the lowest byte first
   | or (v : Nat) (x y : Row)      -- the unknown `v` is `x | y`: the bits of both
+  | and (v : Nat) (x y : Row)     -- the unknown `v` is `x & y` on 0/1 boolean values
   | held (f : String) (keys : List Key) (ids : List Nat)    -- the definition `f`, used with these things, is the list of the words of these terms
   | heldB (f : String) (keys : List Key) (ids : List Nat)   -- the definition `f`, used with these things, is the list of the bytes of the words of these terms, four a word, the lowest first
   | div (x : Row) (m : Int) (q : Nat)   -- the unknown `q` is `x` divided by `m` (a number above zero) rounded down, and the unknown after it is the remainder
@@ -1234,10 +1235,58 @@ def knownOr (x y : Row) : List Known → Option Nat
   | .or v x' y' :: more => if (x' = x ∧ y' = y) ∨ (x' = y ∧ y' = x) then some v else knownOr x y more
   | _ :: more => knownOr x y more
 
-/-- Where both numbers are seen at once to lie below 2^8, 2^16 or 2^32, the unknown `v` that is their bits
-put together lies below it too. -/
+/-- The unknown the state knows as the bitwise AND of two 0/1 values (in either order). -/
+def knownAnd (x y : Row) : List Known → Option Nat
+  | [] => none
+  | .and v x' y' :: more => if (x' = x ∧ y' = y) ∨ (x' = y ∧ y' = x) then some v else knownAnd x y more
+  | _ :: more => knownAnd x y more
+
+/-- True when `0 ≤ x ≤ 1` is plainly in `facts`. -/
+def isBit (facts : List Row) (x : Row) : Bool :=
+  plain facts x && plain facts (Lin.sub (Lin.const 1) x)
+
+/-- Pure non-splitting bitwise AND of two 0/1 rows, caching via `Known.and`. -/
+def symAndBitKnown (s : Sym) (x y : Row) : Row × Sym :=
+  if Lin.isConst y = some 1 then (x, s)
+  else if Lin.isConst x = some 1 then (y, s)
+  else if Lin.isConst y = some 0 || Lin.isConst x = some 0 then (Lin.const 0, s)
+  else
+    match knownAnd x y s.known with
+    | some v => (Lin.var v, s)
+    | none =>
+      let v := s.nvars
+      let rv := Lin.var v
+      (rv,
+        { s with
+          nvars := v + 1,
+          known := .and v x y :: s.known,
+          facts := ranged v ++ [Lin.sub (Lin.const 1) rv, Lin.sub x rv, Lin.sub y rv,
+                                Lin.sub (Lin.add rv (Lin.const 1)) (Lin.add x y)] ++ s.facts })
+
+/-- Pure non-splitting bitwise OR of two 0/1 rows, caching via `Known.or`. -/
+def symOrBitKnown (s : Sym) (x y : Row) : Row × Sym :=
+  if Lin.isConst y = some 0 then (x, s)
+  else if Lin.isConst x = some 0 then (y, s)
+  else if Lin.isConst y = some 1 || Lin.isConst x = some 1 then (Lin.const 1, s)
+  else
+    match knownOr x y s.known with
+    | some v => (Lin.var v, s)
+    | none =>
+      let v := s.nvars
+      let rv := Lin.var v
+      (rv,
+        { s with
+          nvars := v + 1,
+          known := .or v x y :: s.known,
+          facts := ranged v ++ [Lin.sub rv x, Lin.sub rv y,
+                                Lin.sub (Lin.const 1) rv, Lin.sub (Lin.add x y) rv] ++ s.facts })
+
+/-- Where both numbers are seen at once to lie below 2^1, 2^8, 2^16 or 2^32, the unknown `v` that is their
+bits put together lies below it too. For 1-bit values (`k = 1`), also add `v ≤ x + y` so `0 | 0 = 0` is
+known linearly with zero path splits. -/
 def orBound (facts : List Row) (x y : Row) (v : Nat) : List Row :=
-  match [8, 16, 32].find? fun (k : Nat) => plain facts (Lin.sub (Lin.const (2 ^ k - 1)) x) && plain facts (Lin.sub (Lin.const (2 ^ k - 1)) y) with
+  match [1, 8, 16, 32].find? fun (k : Nat) => plain facts (Lin.sub (Lin.const (2 ^ k - 1)) x) && plain facts (Lin.sub (Lin.const (2 ^ k - 1)) y) with
+  | some 1 => [Lin.sub (Lin.const 1) (Lin.var v), Lin.sub (Lin.add x y) (Lin.var v)]
   | some k => [Lin.sub (Lin.const (2 ^ k - 1)) (Lin.var v)]
   | none => []
 
@@ -1356,13 +1405,24 @@ def symAndConst (c : Contract) (s : Sym) (x : Row) (m : Int) : V (EV × Sym) :=
   | none =>
     refuse "no proof rule for this AND mask (supported: any contiguous bitmask (2^w - 1) << k, or 0)"
 
+/-- Non-splitting bitwise AND of two 0/1 boolean values: proves `0 ≤ x ≤ 1` and `0 ≤ y ≤ 1`, then introduces
+a fresh unknown `v` pinned by `0 ≤ v ≤ 1`, `v ≤ x`, `v ≤ y`, and `x + y - 1 ≤ v` (exact on `{0, 1}²` with
+zero path splits). -/
+def symAndBit (s : Sym) (x y : Row) : V (EV × Sym) := do
+  entail s.facts x
+  entail s.facts (Lin.sub (Lin.const 1) x)
+  entail s.facts y
+  entail s.facts (Lin.sub (Lin.const 1) y)
+  let (rv, s') := symAndBitKnown s x y
+  pure (.lin rv, s')
+
 def symAnd (c : Contract) (s : Sym) (x y : Row) : V (EV × Sym) :=
   match constOf s.facts y with
   | some m => symAndConst c s x m
   | none =>
     match constOf s.facts x with
     | some m => symAndConst c s y m
-    | none => refuse "an and with what is no number of the table: not here yet"
+    | none => symAndBit s x y
 
 /-- Optional wrapping tag in a proof: consumes `.tag "wrap" _` when present (signaling exact modular
 wraparound mod 2^64 on `add64` or `sub64`) unless the exact result is already plainly in range
@@ -2365,6 +2425,23 @@ inductive SRes where
   | val (v : SVal)
   | tail (c : SCall)      -- the value is that of this use of a definition, which is not opened here
   | list (vs : List SVal) -- the things a definition is used with
+  | bit (r : Row)         -- a specification boolean whose truth value is `(r == 1)` for a 0/1 row `r`
+
+/-- When comparing a symbolic 0/1 row `r` (`0 ≤ r ≤ 1` plainly, `constOf = none`) against `0` or `1` with
+`==` or `!=`, return the 0/1 row representing the comparison's truth value (`r` or `1 - r`). -/
+def bitCmp (facts : List Row) (op : String) (x y : Row) : Option Row :=
+  let check (r : Row) (k : Int) : Option Row :=
+    if constOf facts r == none && isBit facts r then
+      if (op == "==" && k == 1) || (op == "!=" && k == 0) then some r
+      else if (op == "==" && k == 0) || (op == "!=" && k == 1) then some (Lin.sub (Lin.const 1) r)
+      else none
+    else none
+  match Lin.isConst y with
+  | some k => check x k
+  | none =>
+    match Lin.isConst x with
+    | some k => check y k
+    | none => none
 
 /-- True when the specification facts already record `a ≠ b` (i.e. `a - b ≠ 0` or `b - a ≠ 0`). -/
 def hasNeq (facts : List SFact) (a b : Row) : Bool :=
@@ -2386,10 +2463,14 @@ def sbin (op : String) (s : Sym) (x y : Row) : V (SRes × Sym) :=
     | _, _ => refuse "a product of two unknowns: not here yet"
   else if op == "==" then
     if hasNeq s.spec x y then pure (.val (.bool false), s)
-    else do let c ← compare s.facts x y; pure (.val (.bool c.isEq), s)
+    else match bitCmp s.facts "==" x y with
+      | some r => pure (.bit r, s)
+      | none => do let c ← compare s.facts x y; pure (.val (.bool c.isEq), s)
   else if op == "!=" then
     if hasNeq s.spec x y then pure (.val (.bool true), s)
-    else do let c ← compare s.facts x y; pure (.val (.bool (!c.isEq)), s)
+    else match bitCmp s.facts "!=" x y with
+      | some r => pure (.bit r, s)
+      | none => do let c ← compare s.facts x y; pure (.val (.bool (!c.isEq)), s)
   -- an order is asked two ways: below or not (where the facts say `x >= y`, they need not say which of the two)
   else if op == "<" then do let t ← isBelow s.facts x y; pure (.val (.bool t), s)
   else if op == "<=" then do let t ← isBelow s.facts y x; pure (.val (.bool (!t)), s)
@@ -2540,6 +2621,7 @@ def argumentV (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) : SRes �
     let (v, s) ← heldFor ctx deeper s c
     pure (.lin v, s)
   | .list _ => refuse "a use of a definition inside another, whose value is not held"
+  | .bit _ => refuse "a bit condition where a value is expected"
 
 /-- If `d` is a zero-argument integer constant definition (`const C = n`, `0 ≤ n`) called with no arguments, return `some n`. -/
 def constDefNum (d : Def) (vs : List SVal) : Option Int :=
@@ -2591,6 +2673,42 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
       match r with
       | .list _ => refuse "a list of things where a value is expected"
       | _ => pure (r, s)
+    | .bit r => do
+      let (ra, s) ← sevalWith ctx deeper env s a
+      let (rb, s) ← sevalWith ctx deeper env s b
+      match ra, rb with
+      | .bit xa, .val (.bool false) =>
+        let (rv, s') := symAndBitKnown s r xa; pure (.bit rv, s')
+      | .val (.bool true), .bit xb =>
+        let (rv, s') := symOrBitKnown s r xb; pure (.bit rv, s')
+      | .val (.bool false), .bit xb =>
+        let (rv, s') := symAndBitKnown s (Lin.sub (Lin.const 1) r) xb; pure (.bit rv, s')
+      | .bit xa, .val (.bool true) =>
+        let (rv, s') := symOrBitKnown s (Lin.sub (Lin.const 1) r) xa; pure (.bit rv, s')
+      | .val (.bool true), .val (.bool false) => pure (.bit r, s)
+      | .val (.bool false), .val (.bool true) => pure (.bit (Lin.sub (Lin.const 1) r), s)
+      | .val (.bool true), .val (.bool true) => pure (.val (.bool true), s)
+      | .val (.bool false), .val (.bool false) => pure (.val (.bool false), s)
+      | _, _ => do
+        let (xa, s) ← numberV ctx deeper s ra
+        let (xb, s) ← numberV ctx deeper s rb
+        if Lin.isConst xa = some 1 && Lin.isConst xb = some 0 then
+          pure (.val (.lin r), s)
+        else if Lin.isConst xa = some 0 && Lin.isConst xb = some 1 then
+          pure (.val (.lin (Lin.sub (Lin.const 1) r)), s)
+        else if Lin.isConst xa = some 0 && isBit s.facts xb then
+          let (rv, s') := symAndBitKnown s (Lin.sub (Lin.const 1) r) xb
+          pure (.val (.lin rv), s')
+        else if Lin.isConst xb = some 0 && isBit s.facts xa then
+          let (rv, s') := symAndBitKnown s r xa
+          pure (.val (.lin rv), s')
+        else if Lin.isConst xa = some 1 && isBit s.facts xb then
+          let (rv, s') := symOrBitKnown s r xb
+          pure (.val (.lin rv), s')
+        else if Lin.isConst xb = some 1 && isBit s.facts xa then
+          let (rv, s') := symOrBitKnown s (Lin.sub (Lin.const 1) r) xa
+          pure (.val (.lin rv), s')
+        else refuse "a branch on a bit whose arms are not 0/1"
     | _ => refuse "a condition that is not true or false"
   | s, .index a i => do
     let (a, s) ← sevalWith ctx deeper env s a

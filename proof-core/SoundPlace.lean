@@ -105,13 +105,13 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     have nomem : ∀ (f : SFact), f ∈ ([] : List SFact) → f.holds ctx s0 ρ2 := all_nil
     have norow : ∀ (r : Row), r ∈ ([] : List Row) → r.holds ρ2 := all_nil
     cases x with
-    | list _ => cases y <;> exact (refuse_ok h).elim
+    | list _ | bit _ => cases y <;> exact (refuse_ok h).elim
     | val vx =>
       cases vx with
       | region _ | slice _ _ _ | bool _ => cases y <;> exact (refuse_ok h).elim
       | lin x =>
         cases y with
-        | list _ => exact (refuse_ok h).elim
+        | list _ | bit _ => exact (refuse_ok h).elim
         | tail c =>
           simp only at h
           split at h
@@ -244,7 +244,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                     next => exact (refuse_ok h).elim
     | tail c =>
       cases y with
-      | list _ => exact (refuse_ok h).elim
+      | list _ | bit _ => exact (refuse_ok h).elim
       | tail c' =>
         simp only at h
         split at h

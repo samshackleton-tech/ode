@@ -12,6 +12,7 @@ use crate::arith::{
 };
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
 use crate::state::{FlatKey, FnCtx, RangeState, RecField, SpecVal, SymState, WVal};
+use crate::step::{and_bit_known, is_bit, or_bit_known};
 use crate::word::{merge_add, WordNode, WordTab};
 
 pub fn entail(facts: &FactList, g: &Row, stream: &mut ProofStream<'_>) -> Result<(), String> {
@@ -654,28 +655,116 @@ pub fn eval_sexpr(
                 return Err(format!("malformed ifx expr {e:?}"));
             }
             let strm = stream.ok_or("ifx evaluation requires proof stream")?;
-            let taken = eval_cond(ctx, &items[1], env, st, strm)?;
-            eval_sexpr(ctx, if taken { &items[2] } else { &items[3] }, env, st, Some(strm))
+            match eval_cond_val(ctx, &items[1], env, st, strm)? {
+                CondVal::Bool(taken) => {
+                    eval_sexpr(ctx, if taken { &items[2] } else { &items[3] }, env, st, Some(strm))
+                }
+                CondVal::Bit(r) => {
+                    let raw_a = eval_sexpr(ctx, &items[2], env, st, Some(strm))?;
+                    let raw_b = eval_sexpr(ctx, &items[3], env, st, Some(strm))?;
+                    let xa = as_num(ctx, raw_a, env, st, Some(strm))?;
+                    let xb = as_num(ctx, raw_b, env, st, Some(strm))?;
+                    let one = r_const_i64(1);
+                    let is_const = |row: &Row, k: i64| row.v.is_empty() && row.c == Int::from(k);
+                    if is_const(&xa, 1) && is_const(&xb, 0) {
+                        Ok(SpecVal::Row(r))
+                    } else if is_const(&xa, 0) && is_const(&xb, 1) {
+                        Ok(SpecVal::Row(r_sub(&one, &r)))
+                    } else if is_const(&xa, 0) && is_bit(st, &xb) {
+                        Ok(SpecVal::Row(and_bit_known(st, &r_sub(&one, &r), &xb)))
+                    } else if is_const(&xb, 0) && is_bit(st, &xa) {
+                        Ok(SpecVal::Row(and_bit_known(st, &r, &xa)))
+                    } else if is_const(&xa, 1) && is_bit(st, &xb) {
+                        Ok(SpecVal::Row(or_bit_known(st, &r, &xb)))
+                    } else if is_const(&xb, 1) && is_bit(st, &xa) {
+                        Ok(SpecVal::Row(or_bit_known(st, &r_sub(&one, &r), &xa)))
+                    } else {
+                        Err("a branch on a bit whose arms are not 0/1".to_string())
+                    }
+                }
+            }
         }
         _ => Err(format!("unsupported spec expr {e:?}")),
     }
 }
 
-pub fn eval_cond(
+pub enum CondVal {
+    Bool(bool),
+    Bit(Row),
+}
+
+fn bit_cmp(st: &SymState, cop: &str, lv: &Row, rv: &Row) -> Option<Row> {
+    if cop != "==" && cop != "!=" {
+        return None;
+    }
+    let check = |r: &Row, k: &Int| -> Option<Row> {
+        if st.facts.const_of(r).is_none() && is_bit(st, r) {
+            let one = Int::one();
+            let zero = Int::zero();
+            if (cop == "==" && *k == one) || (cop == "!=" && *k == zero) {
+                Some(r.clone())
+            } else if (cop == "==" && *k == zero) || (cop == "!=" && *k == one) {
+                Some(r_sub(&r_const_i64(1), r))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if rv.v.is_empty() {
+        check(lv, &rv.c)
+    } else if lv.v.is_empty() {
+        check(rv, &lv.c)
+    } else {
+        None
+    }
+}
+
+pub fn eval_cond_val(
     ctx: &FnCtx<'_>,
     cond: &SExpr,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
-) -> Result<bool, String> {
+) -> Result<CondVal, String> {
     let items = cond.as_list().ok_or_else(|| format!("unsupported ifx condition {cond:?}"))?;
     let op = items.first().and_then(|x| x.as_atom()).ok_or("malformed condition")?;
     if op == "ifx" {
         if items.len() != 4 {
             return Err(format!("malformed ifx cond {cond:?}"));
         }
-        let c_taken = eval_cond(ctx, &items[1], env, st, stream)?;
-        return eval_cond(ctx, if c_taken { &items[2] } else { &items[3] }, env, st, stream);
+        return match eval_cond_val(ctx, &items[1], env, st, stream)? {
+            CondVal::Bool(c_taken) => {
+                eval_cond_val(ctx, if c_taken { &items[2] } else { &items[3] }, env, st, stream)
+            }
+            CondVal::Bit(r) => {
+                let ra = eval_cond_val(ctx, &items[2], env, st, stream)?;
+                let rb = eval_cond_val(ctx, &items[3], env, st, stream)?;
+                let one = r_const_i64(1);
+                match (ra, rb) {
+                    (CondVal::Bit(xa), CondVal::Bool(false)) => {
+                        Ok(CondVal::Bit(and_bit_known(st, &r, &xa)))
+                    }
+                    (CondVal::Bool(true), CondVal::Bit(xb)) => {
+                        Ok(CondVal::Bit(or_bit_known(st, &r, &xb)))
+                    }
+                    (CondVal::Bool(false), CondVal::Bit(xb)) => {
+                        Ok(CondVal::Bit(and_bit_known(st, &r_sub(&one, &r), &xb)))
+                    }
+                    (CondVal::Bit(xa), CondVal::Bool(true)) => {
+                        Ok(CondVal::Bit(or_bit_known(st, &r_sub(&one, &r), &xa)))
+                    }
+                    (CondVal::Bool(true), CondVal::Bool(false)) => Ok(CondVal::Bit(r)),
+                    (CondVal::Bool(false), CondVal::Bool(true)) => Ok(CondVal::Bit(r_sub(&one, &r))),
+                    (CondVal::Bool(true), CondVal::Bool(true)) => Ok(CondVal::Bool(true)),
+                    (CondVal::Bool(false), CondVal::Bool(false)) => Ok(CondVal::Bool(false)),
+                    (CondVal::Bit(_), CondVal::Bit(_)) => {
+                        Err("a branch on a bit whose arms are not 0/1".to_string())
+                    }
+                }
+            }
+        };
     }
     if op != "bin" || items.len() != 4 {
         return Err(format!("unsupported ifx condition {cond:?}"));
@@ -688,17 +777,20 @@ pub fn eval_cond(
     let diff = r_sub(&lv, &rv);
     let rdiff = r_sub(&rv, &lv);
     if (cop == "==" || cop == "!=") && (st.neq.contains(&diff) || st.neq.contains(&rdiff)) {
-        return Ok(cop == "!=");
+        return Ok(CondVal::Bool(cop == "!="));
+    }
+    if let Some(br) = bit_cmp(st, cop, &lv, &rv) {
+        return Ok(CondVal::Bit(br));
     }
     if diff.v.is_empty() {
         let k = &diff.c;
         return match cop {
-            "==" => Ok(k.is_zero()),
-            "!=" => Ok(!k.is_zero()),
-            "<" => Ok(k.is_negative()),
-            "<=" => Ok(!k.is_positive()),
-            ">" => Ok(k.is_positive()),
-            ">=" => Ok(!k.is_negative()),
+            "==" => Ok(CondVal::Bool(k.is_zero())),
+            "!=" => Ok(CondVal::Bool(!k.is_zero())),
+            "<" => Ok(CondVal::Bool(k.is_negative())),
+            "<=" => Ok(CondVal::Bool(!k.is_positive())),
+            ">" => Ok(CondVal::Bool(k.is_positive())),
+            ">=" => Ok(CondVal::Bool(!k.is_negative())),
             _ => Err(format!("unsupported ifx op `{cop}`")),
         };
     }
@@ -708,41 +800,54 @@ pub fn eval_cond(
         "<" | ">=" => match tag.as_str() {
             "lt" => {
                 entail(&st.facts, &r_sub(&rdiff, &r_const_i64(1)), stream)?;
-                Ok(cop == "<")
+                Ok(CondVal::Bool(cop == "<"))
             }
             "ge" => {
                 entail(&st.facts, &diff, stream)?;
-                Ok(cop == ">=")
+                Ok(CondVal::Bool(cop == ">="))
             }
             _ => Err(format!("expected `lt`/`ge` for `{cop}`, got `{tag}`")),
         },
         ">" | "<=" => match tag.as_str() {
             "lt" => {
                 entail(&st.facts, &r_sub(&diff, &r_const_i64(1)), stream)?;
-                Ok(cop == ">")
+                Ok(CondVal::Bool(cop == ">"))
             }
             "ge" => {
                 entail(&st.facts, &rdiff, stream)?;
-                Ok(cop == "<=")
+                Ok(CondVal::Bool(cop == "<="))
             }
             _ => Err(format!("expected `lt`/`ge` for `{cop}`, got `{tag}`")),
         },
         "==" | "!=" => match tag.as_str() {
             "eq" => {
                 entail_eq(&st.facts, &lv, &rv, stream)?;
-                Ok(cop == "==")
+                Ok(CondVal::Bool(cop == "=="))
             }
             "lt" => {
                 entail(&st.facts, &r_sub(&rdiff, &r_const_i64(1)), stream)?;
-                Ok(cop == "!=")
+                Ok(CondVal::Bool(cop == "!="))
             }
             "gt" => {
                 entail(&st.facts, &r_sub(&diff, &r_const_i64(1)), stream)?;
-                Ok(cop == "!=")
+                Ok(CondVal::Bool(cop == "!="))
             }
             _ => Err(format!("expected `eq`/`lt`/`gt` for `{cop}`, got `{tag}`")),
         },
         _ => Err(format!("unsupported ifx op `{cop}`")),
+    }
+}
+
+pub fn eval_cond(
+    ctx: &FnCtx<'_>,
+    cond: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<bool, String> {
+    match eval_cond_val(ctx, cond, env, st, stream)? {
+        CondVal::Bool(b) => Ok(b),
+        CondVal::Bit(_) => Err("a condition that is not true or false".to_string()),
     }
 }
 

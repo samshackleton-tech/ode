@@ -406,7 +406,7 @@ theorem findLane_spec {c : Contract} {addr : Row} : ∀ {l : List Known} {v j p 
         next =>
           obtain ⟨m, t⟩ := findLane_spec h
           exact ⟨List.mem_cons_of_mem _ m, t⟩
-    | or _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | or _ _ _ | and _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [findLane] at h
       obtain ⟨m, t⟩ := findLane_spec h
       exact ⟨List.mem_cons_of_mem _ m, t⟩

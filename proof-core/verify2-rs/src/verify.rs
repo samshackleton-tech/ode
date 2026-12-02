@@ -1593,6 +1593,7 @@ fn verify_fn_pass(
         byte_cache: HashMap::new(),
         div_cache: HashMap::new(),
         or_cache: HashMap::new(),
+        and_cache: HashMap::new(),
         stack_mem: HashMap::new(),
         gen_slot_marks: HashMap::new(),
         min_sp: 0,
