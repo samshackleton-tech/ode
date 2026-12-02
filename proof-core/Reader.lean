@@ -121,10 +121,13 @@ def readBytes : List Char → Option (List Nat)
 
 def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) : Except String Job := do
   -- a line of the statement is of the function last named there; a line of the proof, of the one its `for` names
-  let onLast (f : Fn → Fn) : Except String Job :=
+  let onLastE (f : Fn → Except String Fn) : Except String Job :=
     match t.fns.reverse with
-    | last :: before => pure { t with fns := before.reverse ++ [f last] }
+    | last :: before => do
+      let last' ← f last
+      pure { t with fns := before.reverse ++ [last'] }
     | [] => throw s!"outside a function: {line}"
+  let onLast (f : Fn → Fn) : Except String Job := onLastE fun g => pure (f g)
   let onCur (f : Fn → Except String Fn) : Except String Job :=
     match t.cur with
     | none => throw s!"refused: a line of a proof before any `for NAME`: {line}"
@@ -184,7 +187,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       let fdesc := match need with | some w => s!"`{w}`" | none => "none"
       throw s!"refused: instruction `{insText}` has feature {fdesc}, which no encoding of its row carries"
     let (some a, some b) := (a.toNat?, b.toNat?) | throw s!"cannot read {line}"
-    onLast fun g => { g with code := (a, ⟨row.effect, pieceBind g.piece bind, b, need⟩) :: g.code }
+    onLastE fun g =>
+      if g.code.any (fun p => p.1 == a) then throw s!"refused: duplicate instruction at pc {a}"
+      else pure { g with code := (a, ⟨row.effect, pieceBind g.piece bind, b, need⟩) :: g.code }
   | ["arg", name, "number"] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .number)] } }
   | ["arg", name, "bytes", len] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .bytes len)] } }
   | ["arg", name, "out", n] => match n.toNat? with
@@ -249,15 +254,15 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     onLast fun g => { g with contract := { g.contract with traceExprs := g.contract.traceExprs ++ [e] } }
   | "resultdep" :: names =>
     onLast fun g => { g with contract := { g.contract with resultHidden := some names } }
-  | "argregs" :: regs => do
-    let rs ← regs.mapM regOrFail
-    onLast fun g => { g with contract := { g.contract with customArgs := some rs } }
-  | ["retreg", reg] => do
-    let r ← regOrFail reg
-    onLast fun g => { g with contract := { g.contract with customRet := some r } }
-  | "keeps" :: regs => do
-    let rs ← regs.mapM regOrFail
-    onLast fun g => { g with contract := { g.contract with customKeeps := some rs } }
+  | "argregs" :: regs => onLastE fun g => do
+    let rs ← regs.mapM (regOn g.contract.arm64)
+    pure { g with contract := { g.contract with customArgs := some rs } }
+  | ["retreg", reg] => onLastE fun g => do
+    let r ← regOn g.contract.arm64 reg
+    pure { g with contract := { g.contract with customRet := some r } }
+  | "keeps" :: regs => onLastE fun g => do
+    let rs ← regs.mapM (regOn g.contract.arm64)
+    pure { g with contract := { g.contract with customKeeps := some rs } }
   | "keepsvec" :: regs => do
     let rs ← regs.mapM vecOrFail
     onLast fun g => { g with contract := { g.contract with customKeepsVec := some rs } }
@@ -305,8 +310,10 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     | some ci, some ps => onLast fun g => { g with contract := { g.contract with preLines := g.contract.preLines ++ [(ci, ps)] } }
     | _, _ => throw s!"cannot read {line}"
   | "def" :: name :: more =>
-    let params := more.takeWhile (· ≠ "=")
-    pure { t with defs := t.defs ++ [⟨name, params, ← readSExpr (rest line (3 + params.length))⟩] }
+    if t.defs.any (fun d => d.name == name) then throw s!"refused: duplicate definition {name}"
+    else
+      let params := more.takeWhile (· ≠ "=")
+      pure { t with defs := t.defs ++ [⟨name, params, ← readSExpr (rest line (3 + params.length))⟩] }
   | ["for", name] =>
     if t.fns.any (fun g => g.name == name) then pure { t with cur := some name, inCheck := false }
     else throw s!"refused: the proof speaks of {name}, which is no function of the statement"
@@ -427,3 +434,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
 /-- Reverse lists accumulated in O(1) prepend order (`code` and `proof`) once parsing finishes. -/
 def Job.finish (t : Job) : Job :=
   { t with fns := t.fns.map fun g => { g with code := g.code.reverse, proof := g.proof.reverse } }
+
+/-- Checked finalization: refuse an arithmetic proof group left open at EOF without `q`. -/
+def Job.finishChecked (t : Job) : Except String Job :=
+  if !t.starts.isEmpty || !t.startRows.isEmpty || !t.steps.isEmpty then
+    throw "refused: arithmetic proof group left open at end of proof file without `q`"
+  else pure t.finish

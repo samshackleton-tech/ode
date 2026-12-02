@@ -449,11 +449,21 @@ pub fn eval_sexpr(
 
     match op {
         "num" => {
-            let s = items.get(1).and_then(|x| x.as_atom()).ok_or("malformed num")?;
-            Ok(SpecVal::Row(r_const(parse_int(s)?)))
+            if items.len() != 2 {
+                return Err("malformed num".to_string());
+            }
+            let s = items[1].as_atom().ok_or("malformed num")?;
+            let n = parse_int(s)?;
+            if n.is_negative() {
+                return Err(format!("negative specification number `{s}`"));
+            }
+            Ok(SpecVal::Row(r_const(n)))
         }
         "name" => {
-            let nm = items.get(1).and_then(|x| x.as_atom()).ok_or("malformed name")?;
+            if items.len() != 2 {
+                return Err("malformed name".to_string());
+            }
+            let nm = items[1].as_atom().ok_or("malformed name")?;
             env.get(nm)
                 .cloned()
                 .ok_or_else(|| format!("unknown spec name `{nm}`"))

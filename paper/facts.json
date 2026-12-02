@@ -6,9 +6,9 @@
   "lean": {
     "core_lines": 6474,
     "model_files": 8,
-    "model_lines": 11458,
+    "model_lines": 11475,
     "sound_files": 20,
-    "sound_lines": 41179
+    "sound_lines": 41181
   },
   "tables": {
     "arm64_rows": 73,
@@ -19,6 +19,6 @@
   },
   "verify2": {
     "files": 10,
-    "lines": 11875
+    "lines": 12105
   }
 }

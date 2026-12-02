@@ -117,7 +117,7 @@ def store (mem : Nat → Byte) (a v : Nat) : Nat → Nat → Byte
   | n + 1 => store (fun x => if x = a then ⟨v % 256, Nat.mod_lt v (by decide)⟩ else mem x) (a + 1) (v / 256) n
 
 def memSize (f : String) : Option Nat :=
-  if f == "mem8" then some 1 else if f == "mem32" then some 4 else if f == "mem64" then some 8 else none
+  if f == "mem8" then some 1 else if f == "mem16" then some 2 else if f == "mem32" then some 4 else if f == "mem64" then some 8 else none
 
 /-- What each primitive means on numbers (conc.py's CONC). -/
 def prim (f : String) (args : List Nat) : Option Nat :=
@@ -514,7 +514,7 @@ it, what was observed, and whether it used anything marked in a way that shows. 
 
 /-- How many bytes a memory operand is, by its name in an EFFECT. -/
 def memWidth (f : String) : Option Nat :=
-  if f == "mem8" then some 1 else if f == "mem32" then some 4 else if f == "mem64" then some 8
+  if f == "mem8" then some 1 else if f == "mem16" then some 2 else if f == "mem32" then some 4 else if f == "mem64" then some 8
   else if f == "mem128" || f == "mem128a" then some 16 else if f == "mem512" || f == "mem512a" then some 64 else none
 
 /-- Is any of the `n` bytes at `a` marked? -/

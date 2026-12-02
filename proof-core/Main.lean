@@ -78,9 +78,11 @@ def main (args : List String) : IO UInt32 := do
       match (← lines proofPath).foldlM (Job.line table true) job with
       | .error e => IO.println e; return 2
       | .ok job =>
-        let job := job.finish
-        if job.fns.isEmpty then IO.println "refused: the statement has no function"; return 2
-        match verdictAll job.pieces job.defs job.fns with
-        | none => IO.println "shown"; return 0
-        | some why => IO.println why; return 1
+        match job.finishChecked with
+        | .error e => IO.println e; return 2
+        | .ok job =>
+          if job.fns.isEmpty then IO.println "refused: the statement has no function"; return 2
+          match verdictAll job.pieces job.defs job.fns with
+          | none => IO.println "shown"; return 0
+          | some why => IO.println why; return 1
   | _ => IO.println "odeverify TABLE STATEMENT PROOF"; return 2

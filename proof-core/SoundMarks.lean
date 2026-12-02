@@ -729,7 +729,9 @@ theorem cellsAfter_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         · injection hsz with hsz; omega
         · split at hsz
           · injection hsz with hsz; omega
-          · cases hsz
+          · split at hsz
+            · injection hsz with hsz; omega
+            · cases hsz
     exact cellsAfterSize_sound E M H wf C (f := f) (v := v) hpos
       (fun ad e1 => by simp only [marksAfter, stmtParts, placeWidth, hsz, e1]) mv
 

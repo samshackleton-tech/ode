@@ -371,6 +371,298 @@ fn top_sum(buf: n bytes, n: u64) -> u64
                     if tag != "drop_hidden":
                         self.assertNotEqual(ml, 0, f"{arch} mutant `{tag}` unexpectedly passed both!")
 
+    # ------------------------------------------------------------------
+    # Audit 2026-12-02: 13 concrete soundness & divergence exploit tests
+    # ------------------------------------------------------------------
+
+    def test_08_mem64_return_address_overwrite_and_oob_stack_refused(self):
+        """C1/#1: Zero-stack function writing `[rsp + 0]` (return address) MUST be refused."""
+        stmt_txt = """\
+fn smash
+i 0 4 .mov 64 (.mem .rsp 0) (.reg .rdi)
+i 4 5 .ret
+arg a number
+stack 0
+"""
+        proof_txt = "for smash\n"
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted return-addr overwrite: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted [rsp+0] overwrite: {out_v}")
+
+    def test_09_mem64_overlapping_unaligned_stack_store_invalidates_cell(self):
+        """C1/#2: Store at `[rsp + 4]` overlaps `[rsp + 0]` and MUST invalidate stale cell."""
+        stmt_txt = """\
+fn stale_overlap
+i 0 4 .sub 64 (.reg .rsp) (.imm 16)
+i 4 8 .mov 64 (.mem .rsp 0) (.reg .rdi)
+i 8 12 .mov 64 (.mem .rsp 4) (.reg .rsi)
+i 12 16 .mov 64 (.reg .rax) (.mem .rsp 0)
+i 16 20 .add 64 (.reg .rsp) (.imm 16)
+i 20 21 .ret
+arg a number
+arg b number
+returns (name a)
+stack 16
+"""
+        proof_txt = "for stale_overlap\n"
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted overlapping stale cell: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept stale overlapping cell: {out_v}")
+
+    def test_10_mem8_out_run_clears_intact_and_rejects_wrote_w_conflict(self):
+        """C2: Byte store to inout run MUST clear `intact` so later word load cannot return stale entry words."""
+        stmt_txt = """\
+fn stale_intact
+i 0 4 .mov 8 (.mem .rdi 0) (.imm 65)
+i 4 8 .xloadu 0 .rdi 0
+i 8 12 .xstoreu .rsi 0 0
+i 12 13 .ret
+arg io inout 16
+arg o out 16
+ensuresw o (call bytes_of (call words (name io)))
+stack 0
+"""
+        proof_txt = "for stale_intact\n"
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted mem8 + stale intact word load: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept stale intact after mem8 store: {out_v}")
+
+    def test_11_post_call_clears_stale_xmm_vec_register(self):
+        """C3/#3: Plain call with default x86-64 ABI (no keepsvec) MUST clear caller's symbolic `st.vec[0]`."""
+        stmt_txt = """\
+fn clob_xmm0
+i 0 1 .ret
+keeps rbx rbp r12 r13 r14 r15 rdi
+stack 0
+fn caller_vec
+i 0 4 .xloadu 0 .rsi 0
+i 4 9 .call clob_xmm0
+i 9 13 .xstoreu .rdi 0 0
+i 13 14 .ret
+arg dst out 16
+arg src fixed 16
+ensuresw dst (call bytes_of (call words (name src)))
+stack 8
+"""
+        proof_txt = "for clob_xmm0\nfor caller_vec\n"
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted stale xmm0 across call: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept stale xmm0 across call: {out_v}")
+
+    def test_12_post_call_clears_low_clean_trace_leak(self):
+        """C3: Call returning hidden `rax` MUST clear `low_clean` on `rax` so `movzx` cannot leak it."""
+        stmt_txt = """\
+fn id_hidden
+i 0 3 .mov 64 (.reg .rax) (.reg .rdi)
+i 3 4 .ret
+arg x number
+hidden x
+returns (name x)
+stack 0
+fn leak_low
+i 0 3 .mov 8 (.reg .rax) (.imm 0)
+i 3 8 .call id_hidden
+i 8 11 .movzx8 .rcx (.reg .rax)
+i 11 14 .cmp 64 (.reg .rcx) (.imm 0)
+i 14 16 .je 17
+i 16 17 .ret
+i 17 18 .ret
+arg s number
+hidden s
+stack 8
+"""
+        proof_txt = "for id_hidden\nfor leak_low\nt live\nt neq\n"
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted post-call low_clean leak: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept low_clean across call: {out_v}")
+
+    def test_13_select_clears_low_clean_and_refuses_rsp_dst(self):
+        """C4/#7: `cmove` into hidden reg MUST clear `low_clean`, and `cmove rsp, ...` MUST be refused."""
+        # (a) low_clean trace leak via cmove
+        stmt_low = """\
+fn leak_cmov_low
+i 0 3 .mov 8 (.reg .rax) (.imm 0)
+i 3 6 .cmp 64 (.reg .rdi) (.imm 0)
+i 6 10 .cmove .rax .rsi
+i 10 13 .movzx8 .rcx (.reg .rax)
+i 13 16 .cmp 64 (.reg .rcx) (.imm 0)
+i 16 18 .je 19
+i 18 19 .ret
+i 19 20 .ret
+arg pub number
+arg sec number
+hidden sec
+stack 0
+"""
+        proof_low = "for leak_cmov_low\nt live\nt neq\nt live\nt neq\n"
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_low, proof_low)
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted cmov low_clean leak: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept low_clean across cmov: {out_v}")
+
+        # (b) select into rsp MUST be refused even when rsp is later restored to entry rsp
+        stmt_sp = """\
+fn noop
+i 0 1 .ret
+keeps rdx
+stack 0
+fn cmov_sp
+i 0 3 .mov 64 (.reg .rdx) (.reg .rsp)
+i 3 7 .mov 64 (.reg .rsi) (.reg .rsp)
+i 7 11 .sub 64 (.reg .rsi) (.imm 16)
+i 11 14 .cmp 64 (.reg .rdi) (.imm 0)
+i 14 18 .cmove .rsp .rsi
+i 18 23 .call noop
+i 23 26 .mov 64 (.reg .rsp) (.reg .rdx)
+i 26 27 .ret
+arg s number
+hidden s
+stack 24
+"""
+        proof_sp = "for noop\nfor cmov_sp\nt live\nt neq\n"
+        (rc_l2, out_l2), (rc_v2, out_v2) = _run_both(X86_TAB, stmt_sp, proof_sp)
+        self.assertNotEqual(rc_l2, 0, f"odeverify accepted cmove into rsp: {out_l2}")
+        self.assertNotEqual(rc_v2, 0, f"SOUNDNESS BUG: ode-verify2 accepted cmove into rsp + marked-SP call: {out_v2}")
+
+    def test_14_call_expr_clean_refuses_has_select_bypass(self):
+        """C5/#8: `call_expr_clean` MUST NOT substitute path-local constants when caller contains `select`."""
+        stmt_txt = """\
+fn branch_on_x
+i 0 3 .cmp 64 (.reg .rdi) (.imm 0)
+i 3 5 .je 6
+i 5 6 .ret
+i 6 7 .ret
+arg x number
+hidden x
+traceexpr (name x)
+stack 0
+fn caller_sel
+i 0 3 .cmp 64 (.reg .rdx) (.imm 0)
+i 3 7 .cmove .rdi .rsi
+i 7 12 .call branch_on_x
+i 12 13 .ret
+arg a number
+arg b number
+arg s number
+hidden s
+stack 8
+"""
+        proof_txt = (
+            "for branch_on_x\nclear 0 rdi (name x)\nt live\nt neq\n"
+            "for caller_sel\nt live\nt neq\n"
+        )
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted call_expr_clean with select: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 bypassed hasSelect in call_expr_clean: {out_v}")
+
+    def test_15_non_plain_call_discharges_requires(self):
+        """C6/#6: Non-plain callee with `requires` MUST NOT skip `requires` check at call site."""
+        stmt_txt = """\
+def id4 x = (name x)
+fn copy_if_zero
+i 0 4 .xloadu 0 .rsi 0
+i 4 8 .xstoreu .rdi 0 0
+i 8 9 .ret
+arg o out 16
+arg s fixed 16
+arg mode number
+hidden s
+requires (bin == (name mode) (num 0))
+ensuresw o (call bytes_of (call id4 (call words (name s))))
+stack 0
+fn caller_bad
+i 0 7 .mov 64 (.reg .rdx) (.imm 1)
+i 7 12 .call copy_if_zero
+i 12 13 .ret
+arg o out 16
+arg s fixed 16
+hidden s
+ensuresw o (call bytes_of (call id4 (call words (name s))))
+stack 8
+"""
+        proof_txt = "for copy_if_zero\nfor caller_bad\n"
+        _, (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 skipped `requires` on non-plain callee: {out_v}")
+
+    def test_16_calling_conv_validation_rsp_dup_retreg_keepsvec(self):
+        """C7/#5/#20: Malformed `argregs rsp`, duplicate `argregs`, `retreg` in `keeps`, bad `keepsvec` MUST refuse."""
+        cases = [
+            ("argregs_rsp", "fn bad\ni 0 3 .mov 64 (.reg .rax) (.reg .rsp)\ni 3 4 .ret\narg x number\nargregs rsp\nreturns (name x)\nstack 0\n"),
+            ("argregs_dup", "fn bad\ni 0 1 .ret\narg x number\narg y number\nargregs rdi rdi\nstack 0\n"),
+            ("keeps_retreg", "fn bad\ni 0 3 .mov 64 (.reg .rax) (.reg .rdi)\ni 3 4 .ret\narg x number\nreturns (name x)\nretreg rax\nkeeps rax\nstack 0\n"),
+            ("bad_keepsvec", "fn bad\ni 0 1 .ret\nkeepsvec bogus99\nstack 0\n"),
+        ]
+        for tag, st_t in cases:
+            (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_t, "for bad\n")
+            self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag}: {out_l}")
+            self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted {tag}: {out_v}")
+
+    def test_17_numeric_fn_name_cannot_hijack_internal_jump(self):
+        """C8: A numeric function name `fn 5` MUST NOT hijack internal `jmp 5` as a tail call."""
+        stmt_txt = """\
+fn 5
+i 0 1 .ret
+stack 0
+fn hijacked
+i 0 2 .jmp 5
+i 5 9 .mov 64 (.mem .rsp 0) (.reg .rdi)
+i 9 10 .ret
+arg a number
+stack 0
+"""
+        proof_txt = "for 5\nfor hijacked\n"
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted numeric fn hijack: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 let numeric fn hijack jmp: {out_v}")
+
+    def test_18_negative_stack_negative_below_negative_sexpr_num_refused(self):
+        """H1/#14/M1: Negative `stack`, negative `below`, and negative `(num -k)` MUST be refused."""
+        cases = [
+            ("neg_stack", "fn bad\ni 0 1 .ret\nstack -16\n"),
+            ("neg_below", "fn bad\ni 0 1 .ret\narg a number\nbelow a -1\nstack 0\n"),
+            ("neg_num", "fn bad\ni 0 7 .mov 64 (.reg .rax) (.imm 0)\ni 7 8 .ret\nreturns (bin + (num -1) (num 1))\nstack 0\n"),
+        ]
+        for tag, st_t in cases:
+            (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_t, "for bad\n")
+            self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag}: {out_l}")
+            self.assertNotEqual(rc_v, 0, f"DIVERGENCE/SOUNDNESS BUG: ode-verify2 accepted {tag}: {out_v}")
+
+    def test_19_parser_strictness_dup_pc_dup_def_bad_machine_ghost_proof(self):
+        """H2/H5/#11/#12/#13/#17: Duplicate PC, duplicate def, bad machine, extra proof section MUST refuse."""
+        cases = [
+            ("dup_pc", "fn bad\ni 0 1 .ret\ni 0 4 .mov 64 (.mem .rsp 0) (.reg .rdi)\nstack 0\n", "for bad\n"),
+            ("dup_def", "def f x = (num 1)\ndef f x = (num 2)\nfn bad\ni 0 7 .mov 64 (.reg .rax) (.imm 2)\ni 7 8 .ret\nreturns (call f (num 0))\nstack 0\n", "for bad\n"),
+            ("bad_machine", "fn bad\nmachine aarch64\ni 0 1 .ret\nstack 0\n", "for bad\n"),
+            ("ghost_proof", "fn bad\ni 0 1 .ret\nstack 0\n", "for bad\nfor ghost\n"),
+        ]
+        for tag, st_t, pf_t in cases:
+            (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_t, pf_t)
+            if tag in ("bad_machine", "ghost_proof"):
+                self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag}: {out_l}")
+            self.assertNotEqual(rc_v, 0, f"DIVERGENCE BUG: ode-verify2 accepted {tag}: {out_v}")
+            if tag in ("dup_pc", "dup_def"):
+                self.assertNotEqual(rc_l, 0, f"DIVERGENCE BUG: odeverify accepted {tag}: {out_l}")
+
+    def test_20_constant_sp_settle_oob_and_lean_reader_eof_and_cross_isa_reg(self):
+        """H4/#10/#18/#21: OOB constant `sp`, open Lean proof at EOF, and cross-ISA `argregs x0` MUST refuse."""
+        # (a) constant sp > 0 during execution (add rsp, 8; sub rsp, 8)
+        st_sp = "fn bad_sp\ni 0 4 .add 64 (.reg .rsp) (.imm 8)\ni 4 8 .sub 64 (.reg .rsp) (.imm 8)\ni 8 9 .ret\nstack 0\n"
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_sp, "for bad_sp\n")
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted sp > 0: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted sp > 0: {out_v}")
+
+        # (b) arithmetic proof group left open at EOF (Lean Reader.lean:Job.finish bug #18)
+        st_ok = "fn ok\ni 0 1 .ret\nstack 0\n"
+        pf_eof = "for ok\np 0\ns 0 1 0 1 1\n"
+        (rc_l2, out_l2), (rc_v2, out_v2) = _run_both(X86_TAB, st_ok, pf_eof)
+        self.assertNotEqual(rc_l2, 0, f"LEAN READER BUG: odeverify ignored open proof at EOF: {out_l2}")
+        self.assertNotEqual(rc_v2, 0, f"ode-verify2 ignored open proof at EOF: {out_v2}")
+
+        # (c) x86-64 function with arm64 register name `argregs x0` (Lean Reader.lean bug #21)
+        st_x0 = "fn bad_isa\ni 0 1 .ret\narg a number\nargregs x0\nstack 0\n"
+        (rc_l3, out_l3), (rc_v3, out_v3) = _run_both(X86_TAB, st_x0, "for bad_isa\n")
+        self.assertNotEqual(rc_l3, 0, f"LEAN READER BUG: odeverify accepted arm64 reg `x0` on x86-64: {out_l3}")
+        self.assertNotEqual(rc_v3, 0, f"ode-verify2 accepted arm64 reg `x0` on x86-64: {out_v3}")
+
 
 if __name__ == "__main__":
     unittest.main()

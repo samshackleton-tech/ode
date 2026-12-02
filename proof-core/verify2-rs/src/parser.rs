@@ -547,7 +547,12 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .ignore_then(w.clone())
         .then_ignore(s1.clone())
         .then(bi.clone())
-        .map(|(a, b)| StmtRecord::Below(a, b));
+        .try_map(|(a, b), span| {
+            if b.is_negative() {
+                return Err(Rich::custom(span, "below bound must be non-negative"));
+            }
+            Ok(StmtRecord::Below(a, b))
+        });
 
     let retbelow_rec = kw("retbelow")
         .ignore_then(s1.clone())
@@ -566,7 +571,12 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .then(i64p.clone())
         .then_ignore(s1.clone())
         .then(bi.clone())
-        .map(|((nm, off), bnd)| StmtRecord::MBelow(nm, off, bnd));
+        .try_map(|((nm, off), bnd), span| {
+            if off < 0 || bnd.is_negative() {
+                return Err(Rich::custom(span, "mbelow offset and bound must be non-negative"));
+            }
+            Ok(StmtRecord::MBelow(nm, off, bnd))
+        });
 
     let lanes_rec = kw("lanes")
         .ignore_then(s1.clone())
@@ -628,7 +638,12 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
     let stack_rec = kw("stack")
         .ignore_then(s1.clone())
         .ignore_then(i64p.clone())
-        .map(StmtRecord::Stack);
+        .try_map(|s, span| {
+            if s < 0 {
+                return Err(Rich::custom(span, "stack budget must be non-negative"));
+            }
+            Ok(StmtRecord::Stack(s))
+        });
 
     let scale_args = s1
         .clone()
@@ -640,8 +655,8 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .then_ignore(s1.clone())
         .then(i64p.clone())
         .try_map(|(((step, arg), sub), div), span| {
-            if div <= 0 {
-                return Err(Rich::custom(span, "stack scale divisor must be positive"));
+            if step < 0 || sub < 0 || div <= 0 {
+                return Err(Rich::custom(span, "stack scale step/sub must be non-negative and divisor positive"));
             }
             Ok(StackScale { step, arg, sub, div })
         });
@@ -764,6 +779,9 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
             }
             StmtRecord::Piece(al, bytes) => pieces.push((al, bytes)),
             StmtRecord::Def(name, params, body) => {
+                if defs.contains_key(&name) {
+                    return Err(format!("duplicate definition `{name}`: {line}"));
+                }
                 defs.insert(name, DefDecl { params, body });
             }
             other => {
@@ -771,7 +789,15 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     .last_mut()
                     .ok_or_else(|| format!("statement line {} before `fn`: {line}", line_no + 1))?;
                 match other {
-                    StmtRecord::Machine(m) => cur.machine = m,
+                    StmtRecord::Machine(m) => {
+                        if m != "x86-64" && m != "arm64" {
+                            return Err(format!("unknown machine `{m}` (expected `x86-64` or `arm64`): {line}"));
+                        }
+                        if !cur.instrs.is_empty() || !cur.args.is_empty() {
+                            return Err(format!("`machine` after instructions or arguments: {line}"));
+                        }
+                        cur.machine = m;
+                    }
                     StmtRecord::Data(k) => {
                         if !cur.instrs.is_empty() {
                             return Err(format!("`data` after an instruction of the function: {line}"));
@@ -782,6 +808,9 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                         cur.piece = Some(k);
                     }
                     StmtRecord::Instr(pc, nxt, need, ins) => {
+                        if cur.instrs.contains_key(&pc) {
+                            return Err(format!("duplicate instruction at pc {pc}: {line}"));
+                        }
                         cur.instrs.insert(pc, (nxt, need, ins));
                     }
                     StmtRecord::Arg(a) => cur.args.push(a),
@@ -1385,7 +1414,7 @@ piece 16 0102ff
 piece 8
 def add1 x = (+ x 1)
 fn f
-machine aarch64
+machine arm64
 data 0
 i 0 4 .mov 64 (.reg .x0) (.imm 0x1)
 arg x number

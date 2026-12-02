@@ -16,8 +16,8 @@ use crate::expr::{
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, SExpr};
 use crate::state::{
-    FlatKey, FnCtx, RecField, SpecVal, SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, X86_ARGS,
-    X86_CALLEE_SAVED,
+    FlatKey, FnCtx, RecField, SpecVal, SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS,
+    X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
 use crate::table::vec_reg_index;
@@ -1088,6 +1088,67 @@ fn call_val_arrays_ok(
     Ok(())
 }
 
+pub fn validate_calling_conv(fn_decl: &FnDecl) -> Result<(), String> {
+    let is_arm = fn_decl.machine == "arm64";
+    let reg_names = if is_arm { ARM_REGS } else { X86_REGS };
+    let sp_reg = if is_arm { "sp" } else { "rsp" };
+    let ret_reg = callee_ret_reg(is_arm, fn_decl);
+    if !reg_names.contains(&ret_reg.as_str()) {
+        return Err(format!("invalid custom calling convention: unknown return register `{ret_reg}`"));
+    }
+    if ret_reg == sp_reg || (is_arm && ret_reg == "x30") {
+        return Err(format!("invalid custom calling convention: return register `{ret_reg}` is SP/LINK"));
+    }
+    if let Some(ref ars) = fn_decl.argregs {
+        let mut seen = HashSet::new();
+        for r in ars {
+            if !reg_names.contains(&r.as_str()) {
+                return Err(format!("invalid custom calling convention: unknown arg register `{r}`"));
+            }
+            if r == sp_reg || (is_arm && r == "x30") {
+                return Err(format!("invalid custom calling convention: arg register `{r}` is SP/LINK"));
+            }
+            if !seen.insert(r.as_str()) {
+                return Err(format!("invalid custom calling convention: duplicate arg register `{r}`"));
+            }
+        }
+    }
+    let has_ret = fn_decl.returns.is_some() || fn_decl.result.is_some();
+    if let Some(ref ks) = fn_decl.keeps {
+        let mut seen = HashSet::new();
+        for r in ks {
+            if !reg_names.contains(&r.as_str()) {
+                return Err(format!("invalid custom calling convention: unknown kept register `{r}`"));
+            }
+            if r == sp_reg || (is_arm && r == "x30") {
+                return Err(format!("invalid custom calling convention: kept register `{r}` is SP/LINK"));
+            }
+            if has_ret && *r == ret_reg {
+                return Err(format!("invalid custom calling convention: return register `{ret_reg}` listed in `keeps`"));
+            }
+            if !seen.insert(r.as_str()) {
+                return Err(format!("invalid custom calling convention: duplicate kept register `{r}`"));
+            }
+        }
+    }
+    if let Some(ref kv) = fn_decl.keeps_vec {
+        let mut seen = HashSet::new();
+        for v in kv {
+            let Some(idx) = vec_reg_index(v) else {
+                return Err(format!("invalid custom calling convention: unknown vector register `{v}` in `keepsvec`"));
+            };
+            let max_v = if is_arm { 32 } else { 16 };
+            if idx >= max_v {
+                return Err(format!("invalid custom calling convention: vector register `{v}` out of range"));
+            }
+            if !seen.insert(idx) {
+                return Err(format!("invalid custom calling convention: duplicate vector register `{v}` in `keepsvec`"));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn callee_keeps_vec_set(ctx: &FnCtx<'_>, c: &FnDecl) -> HashSet<usize> {
     if let Some(ref kv) = c.keeps_vec {
         kv.iter().filter_map(|v| vec_reg_index(v)).collect()
@@ -1143,6 +1204,10 @@ fn after_call_w(
     st.flag_mark_cf = true;
     st.intact.remove(&w_idx);
     let c_kv = callee_keeps_vec_set(ctx, c);
+    st.vec.clear();
+    st.spill.clear();
+    st.range = None;
+    st.low_clean.retain(|r| c_keeps.contains(r));
     st.vec_intact.retain(|vr| c_kv.contains(vr));
     for (k, &tid) in ids.iter().enumerate() {
         st.wrote_w.insert((w_idx, first_w + k), tid);
@@ -1206,6 +1271,10 @@ fn after_call_f(
     st.flag_mark_zf = true;
     st.flag_mark_cf = true;
     let c_kv = callee_keeps_vec_set(ctx, c);
+    st.vec.clear();
+    st.spill.clear();
+    st.range = None;
+    st.low_clean.retain(|r| c_keeps.contains(r));
     st.vec_intact.retain(|vr| c_kv.contains(vr));
     if is_rec {
         let u = base_v + m_words;
@@ -1521,8 +1590,10 @@ fn call_expr_clean(
     if call_all_clean(ctx, st, c, c_arg_regs, rmap, &[], e) {
         return true;
     }
-    if let Some(sub) = subst_call_expr(ctx, st, c, c_arg_regs, rmap, &[], e) {
-        return ctx.trace_clean(&sub);
+    if !ctx.has_select {
+        if let Some(sub) = subst_call_expr(ctx, st, c, c_arg_regs, rmap, &[], e) {
+            return ctx.trace_clean(&sub);
+        }
     }
     false
 }
@@ -1652,6 +1723,9 @@ pub fn do_sym_call(
     let c_keeps = callee_keeps_set(ctx.is_arm, c);
     let c_ret_reg = callee_ret_reg(ctx.is_arm, c);
     let cruns = c_runs(c, &c_arg_regs)?;
+    if st.marks[ctx.sp_reg] {
+        return Err("call with stack pointer depending on values kept out of the trace".to_string());
+    }
 
     needs_of(ctx, c, &cruns.rmap, st)?;
     sym_know(st, stream, 200)?;
@@ -1662,6 +1736,24 @@ pub fn do_sym_call(
         .enumerate()
         .map(|(i, a)| (a.name.clone(), st.regs[&c_arg_regs[i]].clone()))
         .collect();
+    if !c.requires.is_empty() {
+        let mut req_env: HashMap<String, SpecVal> = HashMap::new();
+        for (i, a) in c.args.iter().enumerate() {
+            let rn = &c_arg_regs[i];
+            if let ArgKind::Bytes(alen) = &a.kind {
+                if let Some(lrn) = cruns.rmap.get(alen) {
+                    if let Some(match_b) = find_run_slice(ctx, st, rn, lrn) {
+                        req_env.insert(a.name.clone(), match_b);
+                        continue;
+                    }
+                }
+            }
+            req_env.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
+        }
+        for req in &c.requires {
+            check_fact(ctx, req, &req_env, st, stream)?;
+        }
+    }
     check_call_stack(ctx, c, sp_c, extra, &cenv_num, &st.facts, stream)?;
     call_mbounds_ok(ctx, c, &cruns.fixeds, sp_c, st, stream)?;
     for (anm, bnd) in &c.atleast {
@@ -1915,6 +2007,10 @@ pub fn do_sym_call(
         st.flag_mark_zf = true;
         st.flag_mark_cf = true;
         let c_kv = callee_keeps_vec_set(ctx, c);
+        st.vec.clear();
+        st.spill.clear();
+        st.range = None;
+        st.low_clean.retain(|r| c_keeps.contains(r));
         st.vec_intact.retain(|vr| c_kv.contains(vr));
         return Ok(());
     }
@@ -1946,9 +2042,6 @@ pub fn do_sym_call(
             if let Some(SpecVal::Row(v)) = cenv.get(anm) {
                 entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
             }
-        }
-        for req in &c.requires {
-            check_fact(ctx, req, &cenv, st, stream)?;
         }
         st.stack_mem.retain(|&o, _| o >= sp_c);
         st.frame_w.retain(|&o, _| o >= sp_c);
@@ -1995,6 +2088,9 @@ pub fn do_sym_call(
             st.marks.insert(c_ret_reg, !clean_ret);
         }
         let c_kv = callee_keeps_vec_set(ctx, c);
+        st.vec.clear();
+        st.spill.clear();
+        st.low_clean.retain(|r| c_keeps.contains(r));
         st.vec_intact.retain(|vr| c_kv.contains(vr));
         return Ok(());
     }

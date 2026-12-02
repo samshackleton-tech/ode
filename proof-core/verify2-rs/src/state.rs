@@ -229,6 +229,7 @@ pub struct FnCtx<'a> {
     pub align_vars: HashMap<usize, Vec<Int>>,
     pub hidden: HashSet<String>,
     pub result_pass: bool,
+    pub has_select: bool,
 }
 
 impl<'a> FnCtx<'a> {
@@ -292,8 +293,11 @@ impl<'a> FnCtx<'a> {
             return false;
         };
         match tag {
-            "num" => true,
+            "num" => items.len() == 2 && items[1].as_atom().is_some(),
             "name" => {
+                if items.len() != 2 {
+                    return false;
+                }
                 let Some(x) = items.get(1).and_then(|v| v.as_atom()) else { return false };
                 bound.contains(&x) || (self.env_arg(x) && !self.hidden.contains(x))
             }

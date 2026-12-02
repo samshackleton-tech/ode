@@ -80,12 +80,16 @@ theorem memSize_width {f : String} {n : Nat} (h : memSize f = some n) : memWidth
   next h8 =>
     rw [if_neg h8]
     split at h
-    next h32 => rw [if_pos h32]; exact h
-    next h32 =>
-      rw [if_neg h32]
+    next h16 => rw [if_pos h16]; exact h
+    next h16 =>
+      rw [if_neg h16]
       split at h
-      next h64 => rw [if_pos h64]; exact h
-      next => cases h
+      next h32 => rw [if_pos h32]; exact h
+      next h32 =>
+        rw [if_neg h32]
+        split at h
+        next h64 => rw [if_pos h64]; exact h
+        next => cases h
 
 /-! ## Expressions -/
 

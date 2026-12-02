@@ -12,7 +12,7 @@ use crate::arith::{
 };
 use crate::calls::{
     callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
-    do_sym_call, tail_frame_operands_ok,
+    do_sym_call, tail_frame_operands_ok, validate_calling_conv,
 };
 use crate::expr::{
     as_num, assume_fact, cells_shown, check_ensuresw, check_fact, each_of, entail, entail_eq,
@@ -478,6 +478,30 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
         }
     } else {
         st.stack_at = None;
+        let sp_c = sp_off_now
+            .c
+            .to_i64()
+            .ok_or_else(|| "stack pointer offset out of i64".to_string())?;
+        let low = ctx
+            .fn_decl
+            .stack
+            .checked_neg()
+            .ok_or_else(|| "stack budget overflow".to_string())?;
+        if !(low <= sp_c && sp_c <= 0) {
+            return Err(format!(
+                "stack pointer offset {sp_c} outside declared frame [{low}, 0]"
+            ));
+        }
+        st.min_sp = st.min_sp.min(sp_c);
+        st.stack_mem.retain(|&o, _| o >= sp_c);
+        st.frame_w.retain(|&o, _| o >= sp_c);
+        st.spill.retain(|k, _| {
+            if k.v.is_empty() {
+                k.c.to_i64().map_or(false, |o| o >= sp_c)
+            } else {
+                true
+            }
+        });
     }
     Ok(())
 }
@@ -691,6 +715,9 @@ fn explore(
                                         _ => return Err(format!("unknown select condition `{cond_nm}`")),
                                     };
                                     let dst = reg_name_from_bind(&bind, lhs_nm);
+                                    if dst == ctx.sp_reg {
+                                        return Err("conditional select into the stack pointer is not supported".to_string());
+                                    }
                                     let ra = reg_name_from_bind(&bind, ra_tok);
                                     let rb = reg_name_from_bind(&bind, rb_tok);
                                     let (mk_flag, frel) = if cond_flag == "hi" {
@@ -711,7 +738,15 @@ fn explore(
                                             .ok_or_else(|| format!("select on unset flag `{cond_flag}`"))?;
                                         (mk, f)
                                     };
-                                    let mk_out = mk_flag || st.marks[&ra] || st.marks[&rb];
+                                    let mk_ra = *st
+                                        .marks
+                                        .get(&ra)
+                                        .ok_or_else(|| format!("unknown select register `{ra}`"))?;
+                                    let mk_rb = *st
+                                        .marks
+                                        .get(&rb)
+                                        .ok_or_else(|| format!("unknown select register `{rb}`"))?;
+                                    let mk_out = mk_flag || mk_ra || mk_rb;
                                     let mut live_sel: Vec<(Row, Vec<Row>, Option<Row>)> = Vec::new();
                                     let mut assume_sel = |f_is_true: bool, w_facts: Vec<Row>, stream: &mut ProofStream<'_>| -> Result<(), String> {
                                         let chosen_val = if f_is_true == want { st.regs[&ra].clone() } else { st.regs[&rb].clone() };
@@ -770,6 +805,9 @@ fn explore(
                                         }
                                         st_w.regs.insert(dst.clone(), val);
                                         st_w.marks.insert(dst.clone(), mk_out);
+                                        if mk_out {
+                                            st_w.low_clean.remove(&dst);
+                                        }
                                         settle_stack_at(ctx, &mut st_w, stream)?;
                                         onward(ctx, base_st, seen, jstack, jdone, st_w, nxt, stream, fuel)?;
                                     }
@@ -779,6 +817,9 @@ fn explore(
                                     }
                                     st.regs.insert(dst.clone(), last_val);
                                     st.marks.insert(dst.clone(), mk_out);
+                                    if mk_out {
+                                        st.low_clean.remove(&dst);
+                                    }
                                     settle_stack_at(ctx, &mut st, stream)?;
                                     if ctx.proof.places.contains_key(&nxt) {
                                         return onward(ctx, base_st, seen, jstack, jdone, st, nxt, stream, fuel);
@@ -928,9 +969,28 @@ fn explore(
                             let off_row = r_sub(&addr, &ctx.entry_regs[ctx.sp_reg]);
                             if off_row.v.is_empty() {
                                 let o = off_row.c.to_i64().ok_or("mem64 stack offset out of i64")?;
+                                let sp_c = ctx
+                                    .cur_sp_off(&st)
+                                    .ok_or("mem64 stack store with non-constant stack pointer")?;
+                                let low = ctx
+                                    .fn_decl
+                                    .stack
+                                    .checked_neg()
+                                    .ok_or("stack budget overflow")?;
+                                let o_end = o.checked_add(8).ok_or("mem64 stack offset overflow")?;
+                                if !(low <= o && sp_c <= o && o_end <= 0) {
+                                    return Err(format!(
+                                        "mem64 stack store at [{o}, {o_end}) outside active frame [{sp_c}, 0] (budget {low})"
+                                    ));
+                                }
                                 st.spill.clear();
+                                st.stack_mem.retain(|&c, _| {
+                                    c.checked_add(8).map_or(false, |ce| ce <= o) || o_end <= c
+                                });
                                 st.stack_mem.insert(o, (val, mk));
-                                st.frame_w.retain(|&c, _| c + 4 <= o || o + 8 <= c);
+                                st.frame_w.retain(|&c, _| {
+                                    c.checked_add(4).map_or(false, |ce| ce <= o) || o_end <= c
+                                });
                                 st.min_sp = st.min_sp.min(o);
                             } else if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
                                 sym_store8_out(ctx, &mut st, w, cnt, &off, &val, stream)?;
@@ -945,7 +1005,7 @@ fn explore(
                             if mb || md {
                                 return Err("mem8 store address depends on values kept out of the trace".to_string());
                             }
-                            let addr = r_add(&vb.into_row("mem8")?, &vd.into_row("mem8")?);
+                            let addr = r_add(&r_signed(&vb.into_row("mem8")?), &r_signed(&vd.into_row("mem8")?));
                             let mut matched_out: Option<(String, Row)> = None;
                             for (onm, obase) in &ctx.out_base {
                                 if counted_from(obase, &addr) {
@@ -971,6 +1031,13 @@ fn explore(
                                 }
                                 return Err("mem8 store address does not fall in any output buffer".to_string());
                             };
+                            if let Some(w_idx) = ctx.outs_list.iter().position(|(nm, _, _)| nm == &onm) {
+                                if st.wrote_w.keys().any(|&(ww, _)| ww == w_idx) {
+                                    return Err("mem8 byte store to a run that also has word writes".to_string());
+                                }
+                                st.intact.remove(&w_idx);
+                            }
+                            st.spill.clear();
                             entail(&st.facts, &off, stream)?;
                             entail(&st.facts, &r_sub(&r_const_u64((ctx.out_len[&onm] - 1) as u64), &off), stream)?;
                             entail(&st.facts, &val, stream)?;
@@ -1019,11 +1086,12 @@ fn explore(
                     // by delegating to `do_sym_call(..., is_tail=true)` followed by `check_return_split`,
                     // so every caller postcondition (`ensuresw`, `ensures`, `ret_below`, `returns`,
                     // `split`, and `result_follows_trace`) is checked through the single return path.
-                    let tail_callee: Option<&FnDecl> = if cond.is_none() && tval_str != ctx.fn_decl.name {
-                        ctx.proven.get(&tval_str)
-                    } else {
-                        None
-                    };
+                    let tail_callee: Option<&FnDecl> =
+                        if cond.is_none() && tval_str != ctx.fn_decl.name && parse_int(&tval_str).is_err() {
+                            ctx.proven.get(&tval_str)
+                        } else {
+                            None
+                        };
                     if let Some(c) = tail_callee {
                         if (c.machine == "arm64") != ctx.is_arm {
                             return Err(format!("tail callee `{tval_str}` targets a different machine"));
@@ -1241,8 +1309,24 @@ fn verify_fn_pass(
     hidden_override: Option<HashSet<String>>,
     result_pass: bool,
 ) -> Result<(), String> {
+    validate_calling_conv(fn_decl)?;
     let is_arm = fn_decl.machine == "arm64";
     let reg_names = if is_arm { ARM_REGS } else { X86_REGS };
+    let mut has_select = false;
+    for (_, _, row_text) in fn_decl.instrs.values() {
+        if let Ok(ins_toks) = parse_row(row_text) {
+            if let Some((row, _)) = table.find(&ins_toks) {
+                if row.effect.len() == 1 {
+                    if let EffStmt::Set(_, EffExpr::Call(rf, rargs)) = &row.effect[0] {
+                        if rf == "select" && rargs.len() == 3 {
+                            has_select = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
     // What `Reader.lean` refuses as it reads the lines of this function's proof (`regOn`): a register
     // that the function's machine has none of (`x9` on x86-64, though AArch64 has one of that number).
     let mut said: Vec<(u64, &String)> = Vec::new();
@@ -1582,6 +1666,7 @@ fn verify_fn_pass(
         align_vars,
         hidden,
         result_pass,
+        has_select,
     };
 
     for req in &fn_decl.requires {
@@ -1604,6 +1689,12 @@ pub fn verify_statement(
     stmt: &Statement,
     proofs: &HashMap<String, ProofSection>,
 ) -> Result<usize, String> {
+    let stmt_fn_names: HashSet<&str> = stmt.fns.iter().map(|f| f.name.as_str()).collect();
+    for pname in proofs.keys() {
+        if !stmt_fn_names.contains(pname.as_str()) {
+            return Err(format!("proof section `for {pname}` names no function in statement"));
+        }
+    }
     let mut proven: HashMap<String, FnDecl> = HashMap::new();
     for fn_decl in &stmt.fns {
         if proven.contains_key(&fn_decl.name) {
