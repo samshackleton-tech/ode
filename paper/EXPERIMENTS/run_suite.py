@@ -206,17 +206,25 @@ class _HedgeCancelled(Exception):
 
 
 def _read_sse_response(
-    resp, *, cancel_event: "threading.Event | None" = None, stall_timeout_s: float = 45.0,
+    resp, *, cancel_event: "threading.Event | None" = None,
+    stall_timeout_s: float = 0.0, max_wait_s: float = 240.0,
 ) -> tuple[str, dict]:
     """Read an OpenRouter SSE chat-completions stream, assembling content, finish_reason,
-    and usage/cost while aborting promptly on cancellation or idle/keepalive stalls."""
-    # Bound per-chunk TCP read latency when the underlying socket exposes settimeout.
+    and usage/cost while aborting promptly on cancellation (5s socket poll) without imposing
+    a short idle cut-off on silently thinking reasoning models. Overall duration is bounded
+    by `max_wait_s`; an optional explicit `stall_timeout_s > 0` enables idle-stall abort."""
+    # Short socket poll interval so losing hedges abort promptly on `cancel_event`.
     fp = getattr(resp, "fp", None)
     raw = getattr(fp, "raw", None)
     sock = getattr(raw, "_sock", None)
-    if sock is not None and hasattr(sock, "settimeout") and stall_timeout_s > 0:
+    if sock is not None and hasattr(sock, "settimeout"):
+        poll_s = 5.0
+        if max_wait_s > 0:
+            poll_s = min(poll_s, float(max_wait_s))
+        if stall_timeout_s > 0:
+            poll_s = min(poll_s, float(stall_timeout_s))
         try:
-            sock.settimeout(float(stall_timeout_s))
+            sock.settimeout(max(0.5, poll_s))
         except OSError:
             pass
 
@@ -224,7 +232,8 @@ def _read_sse_response(
     usage: dict = {}
     finish_reason: str | None = None
     saw_done = False
-    last_activity = time.monotonic()
+    t_start = time.monotonic()
+    last_activity = t_start
 
     while True:
         if cancel_event is not None and cancel_event.is_set():
@@ -233,7 +242,35 @@ def _read_sse_response(
             except Exception:
                 pass
             raise _HedgeCancelled("losing hedge stream cancelled")
-        raw_line = resp.readline()
+        try:
+            raw_line = resp.readline()
+        except (TimeoutError, OSError) as exc:
+            now = time.monotonic()
+            if cancel_event is not None and cancel_event.is_set():
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+                raise _HedgeCancelled("losing hedge stream cancelled") from exc
+            if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower():
+                if stall_timeout_s > 0 and (now - last_activity) >= stall_timeout_s:
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
+                    raise TimeoutError(
+                        f"OpenRouter SSE stream stalled for {now - last_activity:.1f}s without token activity"
+                    ) from exc
+                if max_wait_s > 0 and (now - t_start) >= max_wait_s:
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
+                    raise TimeoutError(
+                        f"OpenRouter SSE stream exceeded {max_wait_s:.0f}s wait limit"
+                    ) from exc
+                continue
+            raise
         now = time.monotonic()
         if not raw_line:
             break
@@ -245,6 +282,12 @@ def _read_sse_response(
                 except Exception:
                     pass
                 raise TimeoutError(f"OpenRouter SSE stream stalled for {now - last_activity:.1f}s without token activity")
+            if max_wait_s > 0 and (now - t_start) >= max_wait_s:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+                raise TimeoutError(f"OpenRouter SSE stream exceeded {max_wait_s:.0f}s wait limit")
             continue
         if not line.startswith("data:"):
             continue
@@ -278,6 +321,12 @@ def _read_sse_response(
             except Exception:
                 pass
             raise TimeoutError(f"OpenRouter SSE stream stalled for {now - last_activity:.1f}s without token activity")
+        if max_wait_s > 0 and (now - t_start) >= max_wait_s:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            raise TimeoutError(f"OpenRouter SSE stream exceeded {max_wait_s:.0f}s wait limit")
 
     if not saw_done and finish_reason is None and not content_parts:
         raise http.client.IncompleteRead(b"", None)
@@ -293,7 +342,7 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
                     slow_drop_s: float = 120.0,
                     deadline_monotonic: float | None = None,
                     stream: bool = False,
-                    stall_timeout_s: float = 45.0,
+                    stall_timeout_s: float = 0.0,
                     cancel_event: "threading.Event | None" = None) -> tuple[str, dict, float]:
     payload = _build_openrouter_payload(
         model, messages, temperature=temperature, max_tokens=max_tokens,
@@ -327,7 +376,9 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
             with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
                 if stream:
                     content, usage = _read_sse_response(
-                        resp, cancel_event=cancel_event, stall_timeout_s=stall_timeout_s
+                        resp, cancel_event=cancel_event,
+                        stall_timeout_s=stall_timeout_s,
+                        max_wait_s=eff_timeout,
                     )
                 else:
                     data = json.loads(resp.read().decode("utf-8"))
@@ -974,7 +1025,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                     provider_sort=getattr(args, "provider_sort", "throughput"),
                     deadline_monotonic=cell_dl,
                     stream=bool(getattr(args, "stream", True)),
-                    stall_timeout_s=float(getattr(args, "stall_timeout", 45.0) or 45.0),
+                    stall_timeout_s=float(getattr(args, "stall_timeout", 0.0) or 0.0),
                 )
             except Exception as exc:
                 cell["rounds"].append({"round": rnum, "stage": "api_error", "category": "api_error",
@@ -1928,7 +1979,7 @@ def main(argv=None) -> int:
     ap.add_argument("--provider-sort", default="throughput", help="OpenRouter provider.sort preference (throughput, latency, price, or empty)")
     ap.add_argument("--hedge-after", type=float, default=None, help="Seconds before firing a latency-only duplicate request (0 = off; default 60)")
     ap.add_argument("--no-stream", dest="stream", action="store_false", default=True, help="Disable OpenRouter SSE streaming (streaming is on by default)")
-    ap.add_argument("--stall-timeout", type=float, default=None, help="Seconds of zero SSE token activity before aborting & retrying a stalled stream (default 45)")
+    ap.add_argument("--stall-timeout", type=float, default=None, help="Optional seconds of zero SSE token activity before aborting a stalled stream (0 = off, default)")
     ap.add_argument("--max-usd", type=float, default=None, help="Cumulative API spend circuit breaker")
     ap.add_argument("--workers", type=int, default=0, help="Concurrent API workers (0 = launch all cells at once)")
     ap.add_argument("--baseline", default="", help="Optional baseline results JSON for before/after diff")
@@ -1955,7 +2006,7 @@ def main(argv=None) -> int:
     args.max_rounds = args.max_rounds if args.max_rounds is not None else int(preset.get("max_rounds", 5))
     args.cell_timeout = args.cell_timeout if args.cell_timeout is not None else int(preset.get("cell_timeout", 0))
     args.hedge_after = args.hedge_after if args.hedge_after is not None else float(preset.get("hedge_after", 60.0))
-    args.stall_timeout = args.stall_timeout if args.stall_timeout is not None else float(preset.get("stall_timeout", 45.0))
+    args.stall_timeout = args.stall_timeout if args.stall_timeout is not None else float(preset.get("stall_timeout", 0.0))
     args.opt_rounds = args.opt_rounds if args.opt_rounds is not None else int(preset.get("opt_rounds", 3))
     args.max_truncations = args.max_truncations if args.max_truncations is not None else int(preset.get("max_truncations", 2))
     args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 32768))

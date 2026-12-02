@@ -835,7 +835,43 @@ class TestRunSuite(unittest.TestCase):
             run_suite._read_sse_response(resp_c, cancel_event=cancel, stall_timeout_s=5.0)
         self.assertTrue(resp_c.closed)
 
-        # Keepalive-only stream exceeding stall_timeout_s aborts with TimeoutError
+        # Default stall_timeout_s=0.0 allows long silent thinking (>45s keepalives) without aborting
+        t_think = [100.0]
+        think_lines = [b": OPENROUTER PROCESSING\n"] * 6 + [
+            b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n',
+            b"data: [DONE]\n",
+        ]
+        def _think_readline():
+            if not think_lines:
+                return b""
+            t_think[0] += 10.0  # 60s of silent thinking before first token
+            return think_lines.pop(0)
+        resp_think = _FakeSSEResp([])
+        resp_think.readline = _think_readline
+        with mock.patch.object(run_suite.time, "monotonic", side_effect=lambda: t_think[0]):
+            c_th, u_th = run_suite._read_sse_response(resp_think, max_wait_s=240.0)
+        self.assertEqual(c_th, "ok")
+        self.assertEqual(u_th["finish_reason"], "stop")
+
+        # Short socket poll TimeoutError loops while waiting, then aborts promptly once cancel_event is set
+        poll_cancel = threading.Event()
+        t_poll = [100.0]
+        poll_calls = [0]
+        def _poll_readline():
+            poll_calls[0] += 1
+            t_poll[0] += 5.0
+            if poll_calls[0] == 2:
+                poll_cancel.set()
+            raise TimeoutError("timed out")
+        resp_poll = _FakeSSEResp([])
+        resp_poll.readline = _poll_readline
+        with mock.patch.object(run_suite.time, "monotonic", side_effect=lambda: t_poll[0]):
+            with self.assertRaises(run_suite._HedgeCancelled):
+                run_suite._read_sse_response(resp_poll, cancel_event=poll_cancel, max_wait_s=240.0)
+        self.assertEqual(poll_calls[0], 2)
+        self.assertTrue(resp_poll.closed)
+
+        # Explicit stall_timeout_s > 0 still aborts keepalive-only stalls when opted in
         t_clock = [100.0]
         ka_left = [10]
         def _keepalive_readline():
