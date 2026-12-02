@@ -639,19 +639,23 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(bad_calls[0], 1)
 
     def test_19_wall_clock_speedups_and_fast_panel(self):
-        """Fast 5-model panel drops Ergo and Gemini-4-Neon; workers uncap queueing; slow drops cap retries."""
+        """Fast 4-model panel drops Ergo, Gemini-4-Neon, Fable, and Muse-Spark-Open; adds Muse-Wonder."""
         import http.client
         from unittest import mock
 
-        # 1. Fast default panel drops amazon/ergo-1.0 and google/gemini-4-neon
-        self.assertEqual(len(run_suite.DEFAULT_FAST_MODELS), 5)
-        for dropped in ("amazon/ergo-1.0", "google/gemini-4-neon"):
+        # 1. Fast default panel keeps 4 fast models and drops slow/weak ones
+        self.assertEqual(len(run_suite.DEFAULT_FAST_MODELS), 4)
+        for dropped in (
+            "amazon/ergo-1.0",
+            "google/gemini-4-neon",
+            "anthropic/claude-fable-5.2",
+            "meta/muse-spark-open",
+        ):
             self.assertNotIn(dropped, run_suite.DEFAULT_FAST_MODELS)
         for kept in (
             "openai/gpt-6.2-astra",
-            "anthropic/claude-fable-5.2",
             "anthropic/claude-haiku-5.5",
-            "meta/muse-spark-open",
+            "meta/muse-wonder",
             "moonshotai/kimi-k3.1-pro",
         ):
             self.assertIn(kept, run_suite.DEFAULT_FAST_MODELS)
@@ -845,6 +849,85 @@ class TestRunSuite(unittest.TestCase):
         with mock.patch.object(run_suite.time, "monotonic", side_effect=lambda: t_clock[0]):
             with self.assertRaises(TimeoutError):
                 run_suite._read_sse_response(resp_stall, stall_timeout_s=25.0)
+
+    def test_22_aes128_ctr64_v30_fast_and_kcheck_memo(self):
+        """aes128_ctr64 matches NIST SP 800-38A F.5.1, kcheck pure-int memo speeds evaluation, and v30-fast loads cleanly."""
+        import json
+        repo_root = HERE.parent.parent
+        sys.path.insert(0, str(repo_root / "kcheck"))
+        sys.path.insert(0, str(repo_root / "lang"))
+        import ode as kcheck_ode
+        import ode_canon
+
+        # 1. Task JSON + spec hash + NIST SP 800-38A Appendix F.5.1 concrete match + kcheck fn_cache
+        task_path = run_suite.TASKS_DIR / "aes128_ctr64.json"
+        with task_path.open("r", encoding="utf-8") as f:
+            task = json.load(f)
+        self.assertEqual(task["id"], "aes128_ctr64")
+        self.assertEqual(task["entry_fn"], "aes128_ctr64")
+        self.assertEqual(task["expected_contract_id"], "lmb4wi67pavbdlfp4buoulzluadwnysckpcjd33cozxr6fea2v6a")
+        spec_bytes = (repo_root / task["spec_file"]).read_bytes()
+        spec_hash = ode_canon.blake3_b32(spec_bytes)
+        self.assertIn(spec_hash, task["contract_header"])
+
+        sp = kcheck_ode.Spec(spec_bytes.decode("utf-8"))
+        nist_kiv = bytes.fromhex(
+            "2b7e151628aed2a6abf7158809cf4f3c"
+            "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+        )
+        nist_pt = bytes.fromhex(
+            "6bc1bee22e409f96e93d7e117393172a"
+            "ae2d8a571e03ac9c9eb76fac45af8e51"
+            "30c81c46a35ce411e5fbc1191a0a52ef"
+            "f69f2445df4f9b17ad2b417be66c3710"
+        )
+        nist_ct = bytes.fromhex(
+            "874d6191b620e3261bef6864990db6ce"
+            "9806f66b7970fdff8617187bb9fffdff"
+            "5ae4df3edbd5d35e5b4f09020db03eab"
+            "1e031dda2fbe03d1792170a0f3009cee"
+        )
+        got = bytes(sp.call(kcheck_ode.Numbers(), "aes128_ctr64_spec", list(nist_pt), list(nist_kiv)))
+        self.assertEqual(got, nist_ct)
+        # Memo cache populated with pure int->int helper entries and skips recomputation on repeat call
+        self.assertGreater(len(sp.fn_cache), 100)
+        run_calls = [0]
+        orig_run = sp.run
+        def _count_run(*a, **kw):
+            run_calls[0] += 1
+            return orig_run(*a, **kw)
+        sp.run = _count_run
+        got_cached = bytes(sp.call(kcheck_ode.Numbers(), "aes128_ctr64_spec", list(nist_pt), list(nist_kiv)))
+        self.assertEqual(got_cached, nist_ct)
+        cached_steps = run_calls[0]
+        sp.fn_cache.clear()
+        run_calls[0] = 0
+        got_cold = bytes(sp.call(kcheck_ode.Numbers(), "aes128_ctr64_spec", list(nist_pt), list(nist_kiv)))
+        self.assertEqual(got_cold, nist_ct)
+        self.assertLess(cached_steps, run_calls[0])
+
+        # 2. v30-fast preset: 9 tasks (incl. aes128_ctr64 + ct_base64_decode), 4 fast models, 2 targets = 72 cells
+        _, suite = run_suite.load_preset("hl-default-v30-fast")
+        self.assertEqual(suite["models"], run_suite.DEFAULT_FAST_MODELS)
+        self.assertIn("aes128_ctr64", suite["tasks"])
+        self.assertIn("ct_base64_decode", suite["tasks"])
+        self.assertEqual(len(suite["tasks"]), 9)
+        self.assertEqual(len(suite["models"]) * len(suite["tasks"]) * len(suite["targets"]), 72)
+
+        # 3. LPT schedules aes128_ctr64 before aes128_encrypt for same model; Muse-Wonder keeps temperature
+        jobs = [
+            ({"id": "aes128_encrypt"}, "meta/muse-wonder", "x86_64", "ode"),
+            ({"id": "aes128_ctr64"}, "meta/muse-wonder", "x86_64", "ode"),
+        ]
+        ordered = run_suite.schedule_jobs_lpt(jobs)
+        self.assertEqual(ordered[0][0]["id"], "aes128_ctr64")
+        p_mw = run_suite._build_openrouter_payload(
+            "meta/muse-wonder", [{"role": "user", "content": "hi"}],
+            temperature=0.2, max_tokens=64, effort="medium", stream=True,
+        )
+        self.assertEqual(p_mw["temperature"], 0.2)
+        self.assertEqual(p_mw["reasoning"], {"effort": "medium"})
+        self.assertTrue(p_mw["stream"])
 
 
 if __name__ == "__main__":

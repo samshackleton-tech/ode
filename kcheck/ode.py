@@ -586,6 +586,7 @@ class Spec:
         self.consts, self.fns, self.machines = parser.file()
         self.contracts, self.layouts, self.kinds, self.turns = parser.contracts, parser.layouts, parser.kinds, 0
         self.seqs, self.seq_cache = parser.seqs, {}
+        self.fn_cache = {}
         self.lemmas = parser.lemmas
         for name, l in self.lemmas.items():
             if (name in self.seqs) != (l["index"] is not None) or (name not in self.seqs and name not in self.fns): raise Err(f"lemma {name}: of no definition, or a sequence's lemma without its place")
@@ -663,6 +664,10 @@ class Spec:
             self.spend()
             params, body = self.fns[name]
             if len(params) != len(args): raise Err(f"{name}: {len(params)} arguments expected")
+            ckey = None
+            if type(A) is Numbers and self.fuel is None and all(type(a) is int for a in args):
+                ckey = (name, tuple(args))
+                if ckey in self.fn_cache: return self.fn_cache[ckey]
             env = dict(zip(params, args))
             self.deep += 1
             try:
@@ -675,7 +680,10 @@ class Spec:
                 # is followed without going deeper
                 while True:
                     r = self.run(A, body, env, tail=True)
-                    if not isinstance(r, Tail): return r
+                    if not isinstance(r, Tail):
+                        if ckey is not None and type(r) is int and len(self.fn_cache) < 65536:
+                            self.fn_cache[ckey] = r
+                        return r
                     self.spend()
                     params, body = self.fns[r.name]
                     if len(params) != len(r.args): raise Err(f"{r.name}: {len(params)} arguments expected")

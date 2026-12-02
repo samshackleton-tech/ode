@@ -1692,13 +1692,13 @@ REF_CACHE_PATH = Path.home() / ".cache" / "ode-exp-ref-cache.json"
 
 DEFAULT_FAST_MODELS = [
     "openai/gpt-6.2-astra",
-    "anthropic/claude-fable-5.2",
     "anthropic/claude-haiku-5.5",
-    "meta/muse-spark-open",
+    "meta/muse-wonder",
     "moonshotai/kimi-k3.1-pro",
 ]
 
 _LPT_TASK_WEIGHT = {
+    "aes128_ctr64": 64,
     "aes128_encrypt": 60,
     "aes_sbox16": 54,
     "verifier_arm64_decode": 52,
@@ -1723,6 +1723,7 @@ _LPT_MODEL_WEIGHT = {
     "openai/gpt-6.2-astra-pro": 38,
     "z-ai/glm-5.3-prime": 32,
     "anthropic/claude-haiku-5.5": 30,
+    "meta/muse-wonder": 28,
     "meta/muse-spark-open": 26,
     "anthropic/claude-sonnet-5.5": 24,
     "openai/gpt-6.2-astra": 16,
