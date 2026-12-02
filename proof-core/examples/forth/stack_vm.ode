@@ -1,0 +1,602 @@
+// Verified Bitcoin-Script / Forth Bounded Stack VM in 100% Pure Portable
+// High-Level Ode (`CATALOG.md` Wave 4). Portable across x86-64 and AArch64;
+// dual-verified (`--verifier both`) with identical nameless contract IDs.
+//
+// Opcodes (real Bitcoin Script byte encodings):
+//   0x00 OP_0            push 0
+//   0x01 OP_PUSH1 <b0>   push 1-byte unsigned immediate
+//   0x02 OP_PUSH2 <lo><hi> push 2-byte little-endian unsigned immediate
+//   0x51..0x60 OP_1..16  push 1..16
+//   0x63 OP_IF           pop cond; enter active branch if cond != 0, else skip
+//   0x67 OP_ELSE         toggle active/skip at current IF level
+//   0x68 OP_ENDIF        close IF/ELSE block
+//   0x69 OP_VERIFY       pop top; trap if top == 0
+//   0x6A OP_RETURN       immediate trap (provably unspendable)
+//   0x75 OP_DROP         (a -- )
+//   0x76 OP_DUP          (a -- a a)
+//   0x77 OP_NIP          (a b -- b)
+//   0x78 OP_OVER         (a b -- a b a)
+//   0x7B OP_ROT          (a b c -- b c a)
+//   0x7C OP_SWAP         (a b -- b a)
+//   0x87 OP_EQUAL        (a b -- (a == b))
+//   0x88 OP_EQUALVERIFY  (a b -- ) trap if a != b
+//   0x8B OP_1ADD         (a -- (a + 1) mod 2^32)
+//   0x8C OP_1SUB         (a -- (a - 1) mod 2^32)
+//   0x91 OP_NOT          (a -- (a == 0))
+//   0x93 OP_ADD          (a b -- (a + b) mod 2^32)
+//   0x94 OP_SUB          (a b -- (a - b) mod 2^32)
+//   0x9A OP_BOOLAND      (a b -- (a != 0 && b != 0))
+//   0x9B OP_BOOLOR       (a b -- (a != 0 || b != 0))
+//   0x9F OP_LESSTHAN     (a b -- (a < b))
+//   0xA0 OP_GREATERTHAN  (a b -- (a > b))
+
+// ---------------------------------------------------------------------------
+// 1. Opcode Classification & Static Bytecode Validator (`script_validate`)
+// ---------------------------------------------------------------------------
+def is_valid_lo(op) {
+    if op <= 2 then 1
+    else if 81 <= op && op <= 96 then 1
+    else if op == 99 then 1
+    else if 103 <= op && op <= 106 then 1
+    else 0
+}
+
+def is_valid_hi(op) {
+    if 117 <= op && op <= 120 then 1
+    else if op == 123 || op == 124 then 1
+    else if op == 135 || op == 136 then 1
+    else if op == 139 || op == 140 || op == 145 then 1
+    else if op == 147 || op == 148 || op == 154 || op == 155 || op == 159 || op == 160 then 1
+    else 0
+}
+
+def is_valid_op(op) {
+    if op < 110 then is_valid_lo(op)
+    else is_valid_hi(op)
+}
+
+def insn_len(op) {
+    if op == 1 then 2
+    else if op == 2 then 3
+    else 1
+}
+
+def script_valid_from(prog, pn, pc, depth) {
+    if pc >= pn then (if depth == 0 then 1 else 0)
+    else if is_valid_op(prog[pc]) == 0 then 0
+    else if pc + insn_len(prog[pc]) > pn then 0
+    else if prog[pc] == 99 then
+        if depth >= 32 then 0
+        else script_valid_from(prog, pn, pc + 1, depth + 1)
+    else if prog[pc] == 103 then
+        if depth == 0 then 0
+        else script_valid_from(prog, pn, pc + 1, depth)
+    else if prog[pc] == 104 then
+        if depth == 0 then 0
+        else script_valid_from(prog, pn, pc + 1, depth - 1)
+    else script_valid_from(prog, pn, pc + insn_len(prog[pc]), depth)
+}
+
+fn v_is_valid_lo(op: u8) -> u64
+    returns is_valid_lo(op) below 2
+    trace depends on op
+    stack 0
+{
+    if op <= 2 { return 1 }
+    if op >= 81 && op <= 96 { return 1 }
+    if op == 99 { return 1 }
+    if op >= 103 && op <= 106 { return 1 }
+    return 0
+}
+
+fn v_is_valid_hi(op: u8) -> u64
+    returns is_valid_hi(op) below 2
+    trace depends on op
+    stack 0
+{
+    if op >= 117 && op <= 120 { return 1 }
+    if op == 123 || op == 124 { return 1 }
+    if op == 135 || op == 136 { return 1 }
+    if op == 139 || op == 140 || op == 145 { return 1 }
+    if op == 147 || op == 148 || op == 154 || op == 155 || op == 159 || op == 160 { return 1 }
+    return 0
+}
+
+fn v_is_valid_op(op: u8) -> u64
+    returns is_valid_op(op) below 2
+    trace depends on op
+    stack 32
+{
+    if op < 110 { return v_is_valid_lo(op) }
+    return v_is_valid_hi(op)
+}
+
+fn script_validate(prog: pn bytes, pn: number) -> u64
+    requires pn <= 65536
+    returns script_valid_from(prog, pn, 0, 0) below 2
+    trace depends on prog, pn
+    stack 96
+{
+    var pc: u64 := 0
+    var depth: u64 := 0
+    while pc < pn
+        maintains pc <= pn, depth <= 32
+        maintains script_valid_from(prog, pn, pc, depth) == script_valid_from(prog, pn, 0, 0)
+        decreases pn - pc
+    {
+        let op: u64 := prog[pc]
+        let ok: u64 := v_is_valid_op(op)
+        if ok == 0 { return 0 }
+        if op == 1 {
+            if pc + 2 > pn { return 0 }
+            pc += 2
+        } else if op == 2 {
+            if pc + 3 > pn { return 0 }
+            pc += 3
+        } else if op == 99 {
+            if depth >= 32 { return 0 }
+            depth += 1
+            pc += 1
+        } else if op == 103 {
+            if depth == 0 { return 0 }
+            pc += 1
+        } else if op == 104 {
+            if depth == 0 { return 0 }
+            depth -= 1
+            pc += 1
+        } else {
+            pc += 1
+        }
+    }
+    if depth == 0 { return 1 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 2. Pure ALU Helpers (1-operand & 2-operand u32 arithmetic/logic)
+// ---------------------------------------------------------------------------
+def is_unop(op) {
+    if op == 139 || op == 140 || op == 145 then 1 else 0
+}
+
+def script_unop(op, a) {
+    if op == 139 then (a + 1) % 4294967296
+    else if op == 140 then (a + 4294967295) % 4294967296
+    else if a == 0 then 1
+    else 0
+}
+
+def is_binop(op) {
+    if op == 135 || op == 147 || op == 148 || op == 154 || op == 155 || op == 159 || op == 160 then 1
+    else 0
+}
+
+def script_binop(op, a, b) {
+    if op == 135 then (if a == b then 1 else 0)
+    else if op == 147 then (a + b) % 4294967296
+    else if op == 148 then (a + 4294967296 - b) % 4294967296
+    else if op == 154 then (if a != 0 && b != 0 then 1 else 0)
+    else if op == 155 then (if a != 0 || b != 0 then 1 else 0)
+    else if op == 159 then (if a < b then 1 else 0)
+    else (if a > b then 1 else 0)
+}
+
+fn v_is_unop(op: u8) -> u64
+    returns is_unop(op) below 2
+    trace depends on op
+    stack 0
+{
+    if op == 139 || op == 140 || op == 145 { return 1 }
+    return 0
+}
+
+fn v_is_binop(op: u8) -> u64
+    returns is_binop(op) below 2
+    trace depends on op
+    stack 0
+{
+    if op == 135 || op == 147 || op == 148 || op == 154 || op == 155 || op == 159 || op == 160 { return 1 }
+    return 0
+}
+
+fn v_script_unop(op: u8, a: u64) -> u64
+    requires a < 4294967296
+    returns script_unop(op, a) below 4294967296
+    trace depends on op, a
+    stack 0
+{
+    if op == 139 { return (a + 1) & 4294967295 }
+    if op == 140 { return (a + 4294967295) & 4294967295 }
+    if a == 0 { return 1 }
+    return 0
+}
+
+fn v_script_binop(op: u8, a: u64, b: u64) -> u64
+    requires a < 4294967296, b < 4294967296
+    returns script_binop(op, a, b) below 4294967296
+    trace depends on op, a, b
+    stack 0
+{
+    if op == 135 {
+        if a == b { return 1 }
+        return 0
+    }
+    if op == 147 { return (a + b) & 4294967295 }
+    if op == 148 { return (a + 4294967296 - b) & 4294967295 }
+    if op == 154 {
+        if a != 0 && b != 0 { return 1 }
+        return 0
+    }
+    if op == 155 {
+        if a != 0 || b != 0 { return 1 }
+        return 0
+    }
+    if op == 159 {
+        if a < b { return 1 }
+        return 0
+    }
+    if a > b { return 1 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 3. Bounded-Fuel Bitcoin Script / Forth Stack VM (`script_eval`)
+//    Value stack has depth 0..4 in (s0, s1, s2, s3) with top at index sp - 1.
+//    Returns top of stack in `0..2^32 - 1` on clean termination with
+//    balanced IF/ELSE/ENDIF (`exec_d == 0 && skip_d == 0 && sp >= 1`), or
+//    `4294967296` (2^32) on any trap / underflow / overflow / out-of-fuel.
+// ---------------------------------------------------------------------------
+def stk_top(sp, s0, s1, s2, s3) {
+    if sp == 1 then s0
+    else if sp == 2 then s1
+    else if sp == 3 then s2
+    else s3
+}
+
+def stk_second(sp, s0, s1, s2) {
+    if sp == 2 then s0
+    else if sp == 3 then s1
+    else s2
+}
+
+def script_run(prog, pn, pc, fuel, sp, s0, s1, s2, s3, exec_d, skip_d) {
+    if pc >= pn then
+        if exec_d == 0 && skip_d == 0 && sp >= 1 then stk_top(sp, s0, s1, s2, s3)
+        else 4294967296
+    else if fuel == 0 then 4294967296
+    else if is_valid_op(prog[pc]) == 0 || pc + insn_len(prog[pc]) > pn then 4294967296
+    else if skip_d > 0 then
+        if prog[pc] == 99 then
+            if skip_d >= 32 then 4294967296
+            else script_run(prog, pn, pc + 1, fuel - 1, sp, s0, s1, s2, s3, exec_d, skip_d + 1)
+        else if prog[pc] == 103 then
+            if skip_d == 1 then
+                if exec_d >= 32 then 4294967296
+                else script_run(prog, pn, pc + 1, fuel - 1, sp, s0, s1, s2, s3, exec_d + 1, 0)
+            else script_run(prog, pn, pc + 1, fuel - 1, sp, s0, s1, s2, s3, exec_d, skip_d)
+        else if prog[pc] == 104 then
+            script_run(prog, pn, pc + 1, fuel - 1, sp, s0, s1, s2, s3, exec_d, skip_d - 1)
+        else script_run(prog, pn, pc + insn_len(prog[pc]), fuel - 1, sp, s0, s1, s2, s3, exec_d, skip_d)
+    // Active execution (skip_d == 0)
+    else if prog[pc] == 99 then
+        if sp == 0 then 4294967296
+        else if stk_top(sp, s0, s1, s2, s3) != 0 then
+            if exec_d >= 32 then 4294967296
+            else script_run(prog, pn, pc + 1, fuel - 1, sp - 1, s0, s1, s2, s3, exec_d + 1, 0)
+        else script_run(prog, pn, pc + 1, fuel - 1, sp - 1, s0, s1, s2, s3, exec_d, 1)
+    else if prog[pc] == 103 then
+        if exec_d == 0 then 4294967296
+        else script_run(prog, pn, pc + 1, fuel - 1, sp, s0, s1, s2, s3, exec_d - 1, 1)
+    else if prog[pc] == 104 then
+        if exec_d == 0 then 4294967296
+        else script_run(prog, pn, pc + 1, fuel - 1, sp, s0, s1, s2, s3, exec_d - 1, 0)
+    else if prog[pc] == 105 then
+        if sp == 0 || stk_top(sp, s0, s1, s2, s3) == 0 then 4294967296
+        else script_run(prog, pn, pc + 1, fuel - 1, sp - 1, s0, s1, s2, s3, exec_d, 0)
+    else if prog[pc] == 106 then 4294967296
+    // Push immediates: OP_0, OP_PUSH1, OP_PUSH2, OP_1..OP_16
+    else if prog[pc] == 0 then
+        if sp == 0 then script_run(prog, pn, pc + 1, fuel - 1, 1, 0, s1, s2, s3, exec_d, 0)
+        else if sp == 1 then script_run(prog, pn, pc + 1, fuel - 1, 2, s0, 0, s2, s3, exec_d, 0)
+        else if sp == 2 then script_run(prog, pn, pc + 1, fuel - 1, 3, s0, s1, 0, s3, exec_d, 0)
+        else if sp == 3 then script_run(prog, pn, pc + 1, fuel - 1, 4, s0, s1, s2, 0, exec_d, 0)
+        else 4294967296
+    else if prog[pc] == 1 then
+        if sp == 0 then script_run(prog, pn, pc + 2, fuel - 1, 1, prog[pc + 1], s1, s2, s3, exec_d, 0)
+        else if sp == 1 then script_run(prog, pn, pc + 2, fuel - 1, 2, s0, prog[pc + 1], s2, s3, exec_d, 0)
+        else if sp == 2 then script_run(prog, pn, pc + 2, fuel - 1, 3, s0, s1, prog[pc + 1], s3, exec_d, 0)
+        else if sp == 3 then script_run(prog, pn, pc + 2, fuel - 1, 4, s0, s1, s2, prog[pc + 1], exec_d, 0)
+        else 4294967296
+    else if prog[pc] == 2 then
+        if sp == 0 then script_run(prog, pn, pc + 3, fuel - 1, 1, prog[pc + 1] + prog[pc + 2] * 256, s1, s2, s3, exec_d, 0)
+        else if sp == 1 then script_run(prog, pn, pc + 3, fuel - 1, 2, s0, prog[pc + 1] + prog[pc + 2] * 256, s2, s3, exec_d, 0)
+        else if sp == 2 then script_run(prog, pn, pc + 3, fuel - 1, 3, s0, s1, prog[pc + 1] + prog[pc + 2] * 256, s3, exec_d, 0)
+        else if sp == 3 then script_run(prog, pn, pc + 3, fuel - 1, 4, s0, s1, s2, prog[pc + 1] + prog[pc + 2] * 256, exec_d, 0)
+        else 4294967296
+    else if 81 <= prog[pc] && prog[pc] <= 96 then
+        if sp == 0 then script_run(prog, pn, pc + 1, fuel - 1, 1, prog[pc] - 80, s1, s2, s3, exec_d, 0)
+        else if sp == 1 then script_run(prog, pn, pc + 1, fuel - 1, 2, s0, prog[pc] - 80, s2, s3, exec_d, 0)
+        else if sp == 2 then script_run(prog, pn, pc + 1, fuel - 1, 3, s0, s1, prog[pc] - 80, s3, exec_d, 0)
+        else if sp == 3 then script_run(prog, pn, pc + 1, fuel - 1, 4, s0, s1, s2, prog[pc] - 80, exec_d, 0)
+        else 4294967296
+    // Stack ops: DROP, DUP, NIP, OVER, ROT, SWAP
+    else if prog[pc] == 117 then
+        if sp == 0 then 4294967296
+        else script_run(prog, pn, pc + 1, fuel - 1, sp - 1, s0, s1, s2, s3, exec_d, 0)
+    else if prog[pc] == 118 then
+        if sp == 1 then script_run(prog, pn, pc + 1, fuel - 1, 2, s0, s0, s2, s3, exec_d, 0)
+        else if sp == 2 then script_run(prog, pn, pc + 1, fuel - 1, 3, s0, s1, s1, s3, exec_d, 0)
+        else if sp == 3 then script_run(prog, pn, pc + 1, fuel - 1, 4, s0, s1, s2, s2, exec_d, 0)
+        else 4294967296
+    else if prog[pc] == 119 then
+        if sp == 2 then script_run(prog, pn, pc + 1, fuel - 1, 1, s1, s1, s2, s3, exec_d, 0)
+        else if sp == 3 then script_run(prog, pn, pc + 1, fuel - 1, 2, s0, s2, s2, s3, exec_d, 0)
+        else if sp == 4 then script_run(prog, pn, pc + 1, fuel - 1, 3, s0, s1, s3, s3, exec_d, 0)
+        else 4294967296
+    else if prog[pc] == 120 then
+        if sp == 2 then script_run(prog, pn, pc + 1, fuel - 1, 3, s0, s1, s0, s3, exec_d, 0)
+        else if sp == 3 then script_run(prog, pn, pc + 1, fuel - 1, 4, s0, s1, s2, s1, exec_d, 0)
+        else 4294967296
+    else if prog[pc] == 123 then
+        if sp == 3 then script_run(prog, pn, pc + 1, fuel - 1, 3, s1, s2, s0, s3, exec_d, 0)
+        else if sp == 4 then script_run(prog, pn, pc + 1, fuel - 1, 4, s0, s2, s3, s1, exec_d, 0)
+        else 4294967296
+    else if prog[pc] == 124 then
+        if sp == 2 then script_run(prog, pn, pc + 1, fuel - 1, 2, s1, s0, s2, s3, exec_d, 0)
+        else if sp == 3 then script_run(prog, pn, pc + 1, fuel - 1, 3, s0, s2, s1, s3, exec_d, 0)
+        else if sp == 4 then script_run(prog, pn, pc + 1, fuel - 1, 4, s0, s1, s3, s2, exec_d, 0)
+        else 4294967296
+    // OP_EQUALVERIFY
+    else if prog[pc] == 136 then
+        if sp < 2 then 4294967296
+        else if stk_second(sp, s0, s1, s2) != stk_top(sp, s0, s1, s2, s3) then 4294967296
+        else script_run(prog, pn, pc + 1, fuel - 1, sp - 2, s0, s1, s2, s3, exec_d, 0)
+    // Unary ALU: OP_1ADD, OP_1SUB, OP_NOT
+    else if is_unop(prog[pc]) == 1 then
+        if sp == 1 then script_run(prog, pn, pc + 1, fuel - 1, 1, script_unop(prog[pc], s0), s1, s2, s3, exec_d, 0)
+        else if sp == 2 then script_run(prog, pn, pc + 1, fuel - 1, 2, s0, script_unop(prog[pc], s1), s2, s3, exec_d, 0)
+        else if sp == 3 then script_run(prog, pn, pc + 1, fuel - 1, 3, s0, s1, script_unop(prog[pc], s2), s3, exec_d, 0)
+        else if sp == 4 then script_run(prog, pn, pc + 1, fuel - 1, 4, s0, s1, s2, script_unop(prog[pc], s3), exec_d, 0)
+        else 4294967296
+    // Binary ALU: OP_EQUAL, OP_ADD, OP_SUB, OP_BOOLAND, OP_BOOLOR, OP_LESSTHAN, OP_GREATERTHAN
+    else if is_binop(prog[pc]) == 1 then
+        if sp == 2 then script_run(prog, pn, pc + 1, fuel - 1, 1, script_binop(prog[pc], s0, s1), s1, s2, s3, exec_d, 0)
+        else if sp == 3 then script_run(prog, pn, pc + 1, fuel - 1, 2, s0, script_binop(prog[pc], s1, s2), s2, s3, exec_d, 0)
+        else if sp == 4 then script_run(prog, pn, pc + 1, fuel - 1, 3, s0, s1, script_binop(prog[pc], s2, s3), s3, exec_d, 0)
+        else 4294967296
+    else 4294967296
+}
+
+fn script_eval(prog: pn bytes, pn: number, fuel: number) -> u64
+    requires pn <= 65536, fuel <= 65536
+    returns script_run(prog, pn, 0, fuel, 0, 0, 0, 0, 0, 0, 0) below 4294967297
+    trace depends on prog, pn, fuel
+    stack 192
+{
+    var pc: u64 := 0
+    var rem: u64 := fuel
+    var sp: u64 := 0
+    stack(x86_64) var s0: u64 := 0
+    stack(x86_64) var s1: u64 := 0
+    stack(x86_64) var s2: u64 := 0
+    stack(x86_64) var s3: u64 := 0
+    stack(x86_64) var exec_d: u64 := 0
+    stack(x86_64) var skip_d: u64 := 0
+    let trap: u64 := 4294967296
+
+    while pc < pn
+        maintains pc <= pn, rem <= fuel, sp <= 4
+        maintains s0 < 4294967296, s1 < 4294967296, s2 < 4294967296, s3 < 4294967296
+        maintains exec_d <= 32, skip_d <= 32
+        maintains script_run(prog, pn, pc, rem, sp, s0, s1, s2, s3, exec_d, skip_d) == script_run(prog, pn, 0, fuel, 0, 0, 0, 0, 0, 0, 0)
+        decreases rem
+    {
+        if rem == 0 { return trap }
+        let op: u64 := prog[pc]
+        let ok: u64 := v_is_valid_op(op)
+        if ok == 0 { return trap }
+        if op == 1 && pc + 2 > pn { return trap }
+        if op == 2 && pc + 3 > pn { return trap }
+
+        if skip_d > 0 {
+            if op == 99 {
+                if skip_d >= 32 { return trap }
+                skip_d += 1
+                pc += 1
+            } else if op == 103 {
+                if skip_d == 1 {
+                    if exec_d >= 32 { return trap }
+                    exec_d += 1
+                    skip_d := 0
+                }
+                pc += 1
+            } else if op == 104 {
+                skip_d -= 1
+                pc += 1
+            } else if op == 1 {
+                pc += 2
+            } else if op == 2 {
+                pc += 3
+            } else {
+                pc += 1
+            }
+            rem -= 1
+        } else if op == 99 {
+            if sp == 0 { return trap }
+            var cond_v: u64 := s3
+            if sp == 1 { cond_v := s0 }
+            else if sp == 2 { cond_v := s1 }
+            else if sp == 3 { cond_v := s2 }
+            sp -= 1
+            if cond_v != 0 {
+                if exec_d >= 32 { return trap }
+                exec_d += 1
+            } else {
+                skip_d := 1
+            }
+            pc += 1
+            rem -= 1
+        } else if op == 103 {
+            if exec_d == 0 { return trap }
+            exec_d -= 1
+            skip_d := 1
+            pc += 1
+            rem -= 1
+        } else if op == 104 {
+            if exec_d == 0 { return trap }
+            exec_d -= 1
+            pc += 1
+            rem -= 1
+        } else if op == 105 {
+            if sp == 0 { return trap }
+            var top_v: u64 := s3
+            if sp == 1 { top_v := s0 }
+            else if sp == 2 { top_v := s1 }
+            else if sp == 3 { top_v := s2 }
+            if top_v == 0 { return trap }
+            sp -= 1
+            pc += 1
+            rem -= 1
+        } else if op == 106 {
+            return trap
+        } else if op == 0 {
+            if sp >= 4 { return trap }
+            if sp == 0 { s0 := 0; sp := 1 }
+            else if sp == 1 { s1 := 0; sp := 2 }
+            else if sp == 2 { s2 := 0; sp := 3 }
+            else { s3 := 0; sp := 4 }
+            pc += 1
+            rem -= 1
+        } else if op == 1 {
+            if sp >= 4 { return trap }
+            let imm: u64 := prog[pc + 1]
+            if sp == 0 { s0 := imm; sp := 1 }
+            else if sp == 1 { s1 := imm; sp := 2 }
+            else if sp == 2 { s2 := imm; sp := 3 }
+            else { s3 := imm; sp := 4 }
+            pc += 2
+            rem -= 1
+        } else if op == 2 {
+            if sp >= 4 { return trap }
+            let lo: u64 := prog[pc + 1]
+            let hi: u64 := prog[pc + 2]
+            let imm: u64 := lo + (hi << 8)
+            if sp == 0 { s0 := imm; sp := 1 }
+            else if sp == 1 { s1 := imm; sp := 2 }
+            else if sp == 2 { s2 := imm; sp := 3 }
+            else { s3 := imm; sp := 4 }
+            pc += 3
+            rem -= 1
+        } else if op >= 81 && op <= 96 {
+            if sp >= 4 { return trap }
+            let imm: u64 := op - 80
+            if sp == 0 { s0 := imm; sp := 1 }
+            else if sp == 1 { s1 := imm; sp := 2 }
+            else if sp == 2 { s2 := imm; sp := 3 }
+            else { s3 := imm; sp := 4 }
+            pc += 1
+            rem -= 1
+        } else if op == 117 {
+            if sp == 0 { return trap }
+            sp -= 1
+            pc += 1
+            rem -= 1
+        } else if op == 118 {
+            if sp == 1 { s1 := s0; sp := 2 }
+            else if sp == 2 { s2 := s1; sp := 3 }
+            else if sp == 3 { s3 := s2; sp := 4 }
+            else { return trap }
+            pc += 1
+            rem -= 1
+        } else if op == 119 {
+            if sp == 2 { s0 := s1; sp := 1 }
+            else if sp == 3 { s1 := s2; sp := 2 }
+            else if sp == 4 { s2 := s3; sp := 3 }
+            else { return trap }
+            pc += 1
+            rem -= 1
+        } else if op == 120 {
+            if sp == 2 { s2 := s0; sp := 3 }
+            else if sp == 3 { s3 := s1; sp := 4 }
+            else { return trap }
+            pc += 1
+            rem -= 1
+        } else if op == 123 {
+            if sp == 3 { let t: u64 := s0; s0 := s1; s1 := s2; s2 := t }
+            else if sp == 4 { let t: u64 := s1; s1 := s2; s2 := s3; s3 := t }
+            else { return trap }
+            pc += 1
+            rem -= 1
+        } else if op == 124 {
+            if sp == 2 { let t: u64 := s0; s0 := s1; s1 := t }
+            else if sp == 3 { let t: u64 := s1; s1 := s2; s2 := t }
+            else if sp == 4 { let t: u64 := s2; s2 := s3; s3 := t }
+            else { return trap }
+            pc += 1
+            rem -= 1
+        } else if op == 136 {
+            if sp == 2 {
+                if s0 != s1 { return trap }
+                sp := 0
+            } else if sp == 3 {
+                if s1 != s2 { return trap }
+                sp := 1
+            } else if sp == 4 {
+                if s2 != s3 { return trap }
+                sp := 2
+            } else { return trap }
+            pc += 1
+            rem -= 1
+        } else if v_is_unop(op) == 1 {
+            if sp == 1 { s0 := v_script_unop(op, s0) }
+            else if sp == 2 { s1 := v_script_unop(op, s1) }
+            else if sp == 3 { s2 := v_script_unop(op, s2) }
+            else if sp == 4 { s3 := v_script_unop(op, s3) }
+            else { return trap }
+            pc += 1
+            rem -= 1
+        } else if v_is_binop(op) == 1 {
+            if sp == 2 { s0 := v_script_binop(op, s0, s1); sp := 1 }
+            else if sp == 3 { s1 := v_script_binop(op, s1, s2); sp := 2 }
+            else if sp == 4 { s2 := v_script_binop(op, s2, s3); sp := 3 }
+            else { return trap }
+            pc += 1
+            rem -= 1
+        } else {
+            return trap
+        }
+    }
+
+    if exec_d != 0 || skip_d != 0 || sp == 0 { return trap }
+    if sp == 1 { return s0 }
+    if sp == 2 { return s1 }
+    if sp == 3 { return s2 }
+    return s3
+}
+
+// ---------------------------------------------------------------------------
+// 4. Top-Level Spending Decision (`script_check_spend`)
+//    Returns 1 iff `prog` passes static validation AND evaluates within `fuel`
+//    to a clean truthy (`!= 0`, non-trap) top-of-stack value.
+// ---------------------------------------------------------------------------
+def script_spend_spec(prog, pn, fuel) {
+    if script_valid_from(prog, pn, 0, 0) == 0 then 0
+    else if script_run(prog, pn, 0, fuel, 0, 0, 0, 0, 0, 0, 0) >= 4294967296 then 0
+    else if script_run(prog, pn, 0, fuel, 0, 0, 0, 0, 0, 0, 0) == 0 then 0
+    else 1
+}
+
+fn script_check_spend(prog: pn bytes, pn: number, fuel: number) -> u64
+    requires pn <= 65536, fuel <= 65536
+    returns script_spend_spec(prog, pn, fuel) below 2
+    trace depends on prog, pn, fuel
+    stack 256
+{
+    let ok: u64 := script_validate(prog, pn)
+    if ok == 0 { return 0 }
+    let res: u64 := script_eval(prog, pn, fuel)
+    let trap: u64 := 4294967296
+    if res >= trap { return 0 }
+    if res == 0 { return 0 }
+    return 1
+}
