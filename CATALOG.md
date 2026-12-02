@@ -62,6 +62,66 @@ the Lean 4 reference repository and license, and current Ode status.
 | **Brotli decompressor (RFC 7932)** | Compression | Prefix codes, headers, and sliding-window decompression | `therealmarrakesh/formal-brotli` (`Brotli/Spec/`) | **`shown`** (dual-verified `both`: 9 pure HL core kernels in `proof-core/examples/brotli/brotli_core.ode`, x86-64 & AArch64) |
 | **Additional wire & text codecs (`Proven-Commons`)** | Parsers / codecs | SQLite page/record reader, MessagePack, tar, protobuf, Punycode, TLS 1.3 ClientHello, WebSocket, JSON, CSV, UUID, IP, bencode | `Proven-Commons/*` (Apache-2.0, standalone spec repos) | `planned` |
 
+### Verified Garbage (`pyca/verified-garbage`) — Complete Lean 4 Crypto Spec Corpus
+
+Each row below lists a cryptographic algorithm or constant-time primitive from [`pyca/verified-garbage`](https://github.com/pyca/verified-garbage) (dual-licensed Apache-2.0 OR BSD-3-Clause) that ships with a standalone Lean 4 specification under `lean/VerifiedGarbage/Spec/` (284 files total, covering the `pyca/cryptography` algorithm surface). Columns show the algorithm family and exact variants/modes, category, Lean 4 spec file(s) relative to `lean/VerifiedGarbage/Spec/`, and current Ode status.
+
+| Algorithm & Variants / Modes | Category | `pyca/verified-garbage` Lean 4 Spec (`lean/VerifiedGarbage/Spec/`) | Status |
+|---|---|---|---|
+| **BLAKE2b & BLAKE2s** (RFC 7693) | Hash | `Blake2.lean`, `Blake2/Contract.lean` | `planned` |
+| **MD5** (RFC 1321) | Hash | `Md5.lean`, `Md5/Contract.lean` | `planned` |
+| **SHA-1** (FIPS 180-4) | Hash | `Sha1.lean`, `Sha1/Contract.lean` | `planned` |
+| **SHA-224 & SHA-256** (FIPS 180-4) | Hash | `Sha256.lean`, `Sha256/Contract.lean` | **`shown`** (partial: `sha256_big_sigma_4x` & 4-way SIMD `sha256_4way` compression; full streaming SHA-224/256 `planned`) |
+| **SHA-384, SHA-512, SHA-512/224 & SHA-512/256** (FIPS 180-4) | Hash | `Sha512.lean`, `Sha512/Contract.lean` | `planned` |
+| **SHA3-224, SHA3-256, SHA3-384, SHA3-512, SHAKE128 & SHAKE256** (FIPS 202) | Hash / XOF | `Sha3.lean`, `Sha3/{Contract,Instances,Length}.lean` | `planned` |
+| **SM3** (GB/T 32905) | Hash | `Sm3.lean`, `Sm3/Contract.lean` | `planned` |
+| **AES-CMAC** (128-, 192-, 256-bit keys; RFC 4493) | MAC | `Cmac.lean`, `Cmac/Contract.lean` | `planned` |
+| **3DES-CMAC** (two- and three-key TDEA) | MAC | `Cmac.lean`, `Cmac/TripleDesContract.lean` | `planned` |
+| **HMAC** (MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512/224, SHA-512/256, SHA-512; RFC 2104 / 4231) | MAC | `Hmac.lean`, `Hmac/Generic.lean` | `planned` |
+| **Poly1305** (RFC 8439) | MAC | `Poly1305.lean`, `Poly1305/Contract.lean` | `planned` |
+| **AES** (128/192/256-bit: ECB, CBC, CFB128, CFB8, CTR, OFB) & **XTS-AES** (256/384/512-bit; FIPS 197, SP 800-38A/E) | Block cipher | `Aes.lean`, `AesEcb/`, `Cbc.lean`, `Cfb.lean`, `Cfb8.lean`, `Ctr.lean`, `Ofb.lean`, `Xts.lean` | `planned` |
+| **3DES / TDEA** (ECB, CBC, CFB64, CFB8, OFB) | Block cipher | `TripleDes.lean`, `TripleDes/{Cbc,Cfb,Cfb8,CfbFinal,Contract,Ofb,OfbFinal}.lean` | `planned` |
+| **Blowfish** (ECB, CBC, CFB64, OFB) | Block cipher | `Blowfish.lean`, `Blowfish/{Cbc,Cfb,CfbFinal,Contract,Ofb,OfbFinal}.lean` | `planned` |
+| **Camellia** (128/192/256-bit: ECB, CBC, CFB128, CTR, OFB; RFC 3713) | Block cipher | `Camellia.lean`, `Camellia/{Cbc,Cfb,CfbFinal,Contract,Ctr,CtrFinal,Ofb,OfbFinal}.lean` | `planned` |
+| **CAST5 / CAST-128** (40–128-bit: ECB, CBC, CFB64, OFB; RFC 2144) | Block cipher | `Cast5.lean`, `Cast5/{Cbc,Cfb,CfbFinal,Contract,Ofb,OfbFinal}.lean` | `planned` |
+| **ChaCha20** (RFC 8439) | Stream cipher | `ChaCha20.lean`, `ChaCha20/Contract.lean` | **`shown`** (core block & 4/16-way SIMD kernels; streaming cipher wrapper `planned`) |
+| **IDEA** (ECB, CBC, CFB64, OFB) | Block cipher | `Idea.lean`, `Idea/{Cbc,Cfb,CfbFinal,Contract,Ofb,OfbFinal}.lean` | `planned` |
+| **RC2-CBC** (RFC 2268) | Block cipher | `Rc2.lean`, `Rc2/Contract.lean` | `planned` |
+| **RC4** | Stream cipher | `Rc4.lean`, `Rc4/Contract.lean` | `planned` |
+| **SEED** (ECB, CBC, CFB128, OFB; RFC 4269) | Block cipher | `Seed.lean`, `Seed/{Cbc,Cfb,CfbFinal,Contract,Ofb,OfbFinal}.lean` | `planned` |
+| **SM4** (ECB, CBC, CFB128, CTR, OFB; RFC 8998) | Block cipher | `Sm4.lean`, `Sm4/{Cbc,Cfb,CfbFinal,Contract,Ctr,CtrFinal,Ofb,OfbFinal}.lean` | `planned` |
+| **AES-CCM** (128/192/256-bit; RFC 3610) | AEAD | `Ccm.lean`, `Ccm/Contract.lean` | `planned` |
+| **AES-GCM** (128/192/256-bit; SP 800-38D) | AEAD | `Gcm.lean`, `Gcm/{Bitsliced,Contiguous,Contract,OutOfPlace,Precomputed,Prepared}.lean` | `planned` |
+| **AES-GCM-SIV** (128/256-bit; RFC 8452) | AEAD | `GcmSiv.lean`, `GcmSiv/Contract.lean` | `planned` |
+| **AES-OCB3** (128/192/256-bit; RFC 7253) | AEAD | `Ocb.lean`, `Ocb/Contract.lean` | `planned` |
+| **AES-SIV** (256/384/512-bit; RFC 5297) | AEAD | `Siv.lean`, `Siv/Contract.lean` | `planned` |
+| **ChaCha20-Poly1305** (RFC 8439) | AEAD | `ChaCha20Poly1305.lean`, `ChaCha20Poly1305/{Contract,OutOfPlace}.lean` | `planned` |
+| **SM4-GCM** (RFC 8998) | AEAD | `Sm4/Gcm.lean`, `Sm4/Gcm/Contract.lean` | `planned` |
+| **Argon2d, Argon2i & Argon2id** (RFC 9106) | KDF | `Argon2.lean`, `Argon2/Contract.lean` | `planned` |
+| **HKDF** (RFC 5869) | KDF | `Hkdf.lean`, `Hkdf/Table.lean` | `planned` |
+| **PBKDF2-HMAC** (MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512/224, SHA-512/256, SHA-512; RFC 2898) | KDF | `Pbkdf2.lean`, `Pbkdf2/Generic.lean` | `planned` |
+| **scrypt** (RFC 7914) | KDF | `Scrypt.lean`, `Scrypt/Contract.lean` | `planned` |
+| **MGF1** (RFC 8017 Appendix B.2.1) | Mask gen | `Mgf1.lean` | `planned` |
+| **ML-KEM-768 & ML-KEM-1024** (FIPS 203) | Post-quantum KEM | `MlKem.lean`, `MlKem/{Contract,Contract1024,EncapsH,KeyGenH}.lean` | `planned` |
+| **ML-DSA-44, ML-DSA-65 & ML-DSA-87** (FIPS 204) | Post-quantum signature | `MlDsa.lean`, `MlDsa/{CachedVerify,Contract,KeyGenTr,PkTr,PreparedKey}.lean` | `planned` |
+| **SEC 1 EC point compression & EC key pairs** (P-192/224/256/384/521, secp256k1, brainpoolP224r1/256r1/320r1/384r1/512r1) | EC encoding | `Weierstrass.lean`, `EcKey.lean`, `EcKey/{Compressed,Generic,P*,Secp256k1,BrainpoolP*}.lean` | `planned` |
+| **ECDH** (P-192, P-224, P-256, P-384, P-521, secp256k1, brainpoolP224r1, brainpoolP256r1, brainpoolP320r1, brainpoolP384r1, brainpoolP512r1) | Key agreement | `Ecdh.lean`, `Ecdh/{Generic,P*,Secp256k1,BrainpoolP*}.lean`, `{P192,P224,P256,P384,P521,Secp256k1,BrainpoolP*}.lean` | `planned` |
+| **Finite-field Diffie-Hellman (FFDH)** (RFC 7919; key & parameter generation) | Key agreement | `Ffdh.lean`, `Ffdh/{Contract,Generation,KeyGeneration,...}.lean` (15 files) | `planned` |
+| **X25519** (RFC 7748) | Key agreement | `X25519.lean`, `X25519/Contract.lean` | `planned` |
+| **X448** (RFC 7748) | Key agreement | `X448.lean`, `X448/Contract.lean` | `planned` |
+| **ECDSA** (incl. RFC 6979; P-192, P-224, P-256, P-384, P-521, secp256k1, brainpoolP224r1/256r1/320r1/384r1/512r1) | Signature | `Ecdsa.lean`, `Ecdsa/{Generic,P*,Secp256k1,BrainpoolP*,Rfc6979*}.lean` (29 files) | `planned` |
+| **Ed25519** (RFC 8032) | Signature | `Ed25519.lean`, `Ed25519/{Contract,ExpandedSign,KeyPair}.lean` | `planned` |
+| **Ed448** (RFC 8032) | Signature | `Ed448.lean`, `Ed448/Contract.lean` | `planned` |
+| **DSA** (sign/verify, key generation, domain parameter generation; FIPS 186-4) | Signature | `Dsa.lean`, `Dsa/{Derive,DomainChecked,Generate,ParameterSearch,SignVerify,...}.lean` (11 files) | `planned` |
+| **RSA core & key generation** (FIPS 186-5 / PKCS #1 v2.2) | Asymmetric | `Rsa.lean`, `Rsa/{Contract,FixedBaseComb,PrivatePrecompute,RecoverDet}.lean`, `RsaKeyGen.lean`, `RsaKeyGen/*.lean` | `planned` |
+| **RSAES-OAEP** (RFC 8017) | Asymmetric encryption | `RsaOaep.lean`, `RsaOaep/{Contract,MdTables}.lean` | `planned` |
+| **RSASSA-PSS** (RFC 8017) | Signature | `RsaPss.lean`, `RsaPss/{Contract,MdTable}.lean` | `planned` |
+| **RSAES-PKCS1-v1_5** (implicit rejection; RFC 8017) | Asymmetric encryption | `RsaPkcs1Enc.lean`, `RsaPkcs1Enc/{Contract,Random}.lean` | `planned` |
+| **RSASSA-PKCS1-v1_5** (RFC 8017) | Signature | `RsaPkcs1Sig.lean`, `RsaPkcs1Sig/{Contract,Precomputed}.lean` | `planned` |
+| **Constant-time byte equality** | Crypto utility | `Ct.lean`, `Ct/Contract.lean` | **`shown`** (`ct_bytes_eq`, `stack 0`, `trace depends on n`, x86-64 & AArch64) |
+| **Memory zeroization** | Hardening utility | `Zeroize.lean`, `Zeroize/Contract.lean` | `planned` |
+| **Hardware data-independent timing control (DIT / MCDT)** | Hardening utility | `Dit.lean`, `Mcdt.lean` | `planned` |
+
 **Lean 4 spec watch-outs:**
 - Several strong Lean 4 crypto/algorithm repos use imperative `Id.run do` / `let mut` / `for` loops or Aeneas `Result` monads (`CrocSwap/FIPS203-lean` ML-KEM, `leanprover/hex-poly-fast` NTT/Karatsuba, `zksecurity/just-lean` driftsort, `ayhon/sha3.lean`, `Beneficial-AI-Foundation/curve25519-dalek-lean-verify`, `pandaman64/lean-regex`). Extending `lean2ode` to lower bounded `Id.run do` loops would open this whole group.
 - Skip `proofbundle/lean-*` (`lean-sha-256`, `lean-blake2b-512`, etc.): those repositories are 13-line empty string-stub scaffolds, not specifications.
