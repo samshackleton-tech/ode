@@ -663,6 +663,85 @@ stack 0
         self.assertNotEqual(rc_l3, 0, f"LEAN READER BUG: odeverify accepted arm64 reg `x0` on x86-64: {out_l3}")
         self.assertNotEqual(rc_v3, 0, f"ode-verify2 accepted arm64 reg `x0` on x86-64: {out_v3}")
 
+    def test_21_bogus_dead_branch_refutation_refused(self):
+        """Claiming `t dead` without a valid refutation on a LIVE conditional branch MUST refuse."""
+        st_jmp = (
+            "fn bad_dead\n"
+            "arg a number\n"
+            "i 0 4 .cmp 64 (.reg .rdi) (.imm 5)\n"
+            "i 4 6 .jb 10\n"
+            "i 6 10 .mov 64 (.reg .rax) (.imm 1)\n"
+            "i 10 11 .ret\n"
+            "returns (num 1)\n"
+            "stack 0\n"
+        )
+        for tag, pf_bad in (
+            ("missing_refute", "for bad_dead\nt dead\nt live\n"),
+            ("bogus_refute", "for bad_dead\nt dead\np 0\nq\nt live\n"),
+        ):
+            (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_jmp, pf_bad)
+            self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag} `t dead`: {out_l}")
+            self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted {tag} `t dead`: {out_v}")
+
+    def test_22_loop_backedge_mark_monotonicity_refused(self):
+        """A register clean on first loop arrival that becomes marked on the back-edge MUST refuse."""
+        st_loop = (
+            "fn bad_mark_loop\n"
+            "arg n number\n"
+            "arg h number\n"
+            "hidden h\n"
+            "i 0 4 .mov 64 (.reg .rax) (.imm 0)\n"
+            "i 4 8 .cmp 64 (.reg .rdi) (.imm 1)\n"
+            "i 8 10 .jb 24\n"
+            "i 10 14 .mov 64 (.reg .rax) (.reg .rsi)\n"
+            "i 14 18 .sub 64 (.reg .rdi) (.imm 1)\n"
+            "i 18 24 .jmp 4\n"
+            "i 24 25 .ret\n"
+            "stack 0\n"
+        )
+        pf_loop = (
+            "for bad_mark_loop\n"
+            "place 4\n"
+            "name k rdi\n"
+            "keep rsp rsi rbx rbp r12 r13 r14 r15\n"
+            "decreases (name k)\n"
+            "t live\n"
+            "t live\n"
+        )
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_loop, pf_loop)
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted mark-laundering back-edge: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted mark-laundering back-edge: {out_v}")
+
+    def test_23_marked_sp_at_return_refused(self):
+        """A function whose `rsp` numerically equals entry `rsp` but carries a hidden mark MUST refuse at `ret`."""
+        st_sp_mk = (
+            "fn bad_sp_mark\n"
+            "arg h number\n"
+            "hidden h\n"
+            "i 0 4 .and 64 (.reg .rdi) (.imm 0)\n"
+            "i 4 8 .add 64 (.reg .rsp) (.reg .rdi)\n"
+            "i 8 9 .ret\n"
+            "stack 0\n"
+        )
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_sp_mk, "for bad_sp_mark\n")
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted marked rsp at ret: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted marked rsp at ret: {out_v}")
+
+    def test_24_call_exceeds_stack_budget_refused(self):
+        """A caller whose remaining stack budget is smaller than callee `stack` + return slot MUST refuse."""
+        st_stk = (
+            "fn deep\n"
+            "i 0 1 .ret\n"
+            "stack 32\n"
+            "fn caller\n"
+            "i 0 5 .call deep\n"
+            "i 5 6 .ret\n"
+            "stack 16\n"
+        )
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_stk, "for deep\nfor caller\n")
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted stack budget overflow on call: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted stack budget overflow on call: {out_v}")
+
 
 if __name__ == "__main__":
     unittest.main()

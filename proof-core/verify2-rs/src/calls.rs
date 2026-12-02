@@ -11,7 +11,7 @@ use crate::arith::{
 };
 use crate::expr::{
     check_fact, entail, eval_sexpr, flat_key, flat_keys, held_values, is_word32_row, is_wown,
-    key_ok, linpre_row_num, nameval, parse_rec_body, r_same_row, rec_bound_facts, returns_record,
+    key_ok, linpre_row, nameval, parse_rec_body, r_same_row, rec_bound_facts, returns_record,
     run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, SExpr};
@@ -40,6 +40,10 @@ pub fn row_const_diff(row: &Row, base_row: &Row) -> Option<i64> {
     }
 }
 
+fn bits_bound(sub: i64, div: i64, d: u32) -> Int {
+    Int::from(sub) + (Int::from(div) << d) - Int::one()
+}
+
 pub fn check_call_stack(
     ctx: &FnCtx<'_>,
     c: &FnDecl,
@@ -53,13 +57,14 @@ pub fn check_call_stack(
         return Err(format!("call to `{}` exceeds stack budget", c.name));
     }
     let p_stack = ctx.fn_decl.stack;
+    let room = p_stack + sp_off_val - extra - c.stack;
     let c_sl = &c.stacklin;
     let c_sb = &c.stackbits;
     let p_sl = &ctx.fn_decl.stacklin;
     let p_sb = &ctx.fn_decl.stackbits;
 
     if c_sl.is_none() && c_sb.is_none() {
-        if -p_stack <= sp_off_val - extra - c.stack {
+        if room >= 0 {
             return Ok(());
         }
         return Err(format!("call to `{}` exceeds stack budget {p_stack}", c.name));
@@ -69,20 +74,15 @@ pub fn check_call_stack(
             return Err(format!("stacklin argument `{}` missing in call to `{}`", csl.arg, c.name));
         };
         if p_sl.is_none() && p_sb.is_none() {
-            let rem = p_stack + sp_off_val - extra - c.stack;
-            if rem < 0 {
+            if room < 0 {
                 return Err(format!("call to `{}` exceeds stack budget {p_stack}", c.name));
             }
             if csl.step == 0 {
                 return Ok(());
             }
-            let d = rem / csl.step;
+            let d = room / csl.step;
             let bound = Int::from(csl.sub) + Int::from(csl.div) * Int::from(d + 1) - Int::one();
-            let need = r_sub(&r_const(bound), acal);
-            if !cur_facts.plain(&need) {
-                entail(cur_facts, &need, stream)?;
-            }
-            return Ok(());
+            return entail(cur_facts, &r_sub(&r_const(bound), acal), stream);
         }
         let Some(psl) = p_sl else {
             return Err(format!("call to `{}` exceeds linear stack budget", c.name));
@@ -93,21 +93,12 @@ pub fn check_call_stack(
         if !(csl.step <= psl.step && csl.div == psl.div) {
             return Err(format!("call to `{}` exceeds linear stack budget", c.name));
         }
-        if psl.sub <= csl.sub && -p_stack <= sp_off_val - extra - c.stack {
-            let need = r_sub(apar, acal);
-            if !cur_facts.plain(&need) {
-                entail(cur_facts, &need, stream)?;
-            }
-            return Ok(());
+        if psl.sub <= csl.sub && room >= 0 {
+            return entail(cur_facts, &r_sub(apar, acal), stream);
         }
-        if psl.sub == csl.sub && -p_stack - psl.step <= sp_off_val - extra - c.stack {
-            let n1 = r_sub(&r_sub(apar, &r_const_i64(csl.div)), acal);
-            let n2 = r_sub(apar, &r_const_i64(csl.sub + csl.div));
-            if !(cur_facts.plain(&n1) && cur_facts.plain(&n2)) {
-                entail(cur_facts, &n1, stream)?;
-                entail(cur_facts, &n2, stream)?;
-            }
-            return Ok(());
+        if psl.sub == csl.sub && room + psl.step >= 0 {
+            entail(cur_facts, &r_sub(&r_sub(apar, &r_const_i64(csl.div)), acal), stream)?;
+            return entail(cur_facts, &r_sub(apar, &r_const_i64(csl.sub + csl.div)), stream);
         }
         return Err(format!("call to `{}` exceeds linear stack budget", c.name));
     }
@@ -121,21 +112,11 @@ pub fn check_call_stack(
         return Err(format!("stackbits argument `{}` invalid divisor in `{}`", csb.arg, c.name));
     }
     if p_sl.is_none() && p_sb.is_none() {
-        let rem = p_stack + sp_off_val - extra - c.stack;
-        if rem < 0 {
+        if room < 0 {
             return Err(format!("call to `{}` exceeds stack budget {p_stack}", c.name));
         }
-        let d: u32 = if csb.step == 0 {
-            63
-        } else {
-            (rem / csb.step).min(63) as u32
-        };
-        let bound = Int::from(csb.sub) + (Int::from(csb.div) << d) - Int::one();
-        let need = r_sub(&r_const(bound), acal);
-        if !cur_facts.plain(&need) {
-            entail(cur_facts, &need, stream)?;
-        }
-        return Ok(());
+        let d: u32 = if csb.step == 0 { 63 } else { (room / csb.step).min(63) as u32 };
+        return entail(cur_facts, &r_sub(&r_const(bits_bound(csb.sub, csb.div, d)), acal), stream);
     }
     let Some(psb) = p_sb else {
         return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
@@ -148,21 +129,18 @@ pub fn check_call_stack(
     }
     // Zero-item fast path (`Core.lean:stackFitsAt`)
     for d_c in 0u32..64 {
-        if -p_stack <= sp_off_val - extra - (c.stack + csb.step * (d_c as i64)) {
-            let bound = Int::from(csb.sub) + (Int::from(csb.div) << d_c) - Int::one();
-            if cur_facts.plain(&r_sub(&r_const(bound), acal)) {
-                return Ok(());
-            }
-        }
-    }
-    if csb.div == psb.div && psb.sub <= csb.sub && -p_stack <= sp_off_val - extra - c.stack {
-        if cur_facts.plain(&r_sub(apar, acal)) {
+        if room >= csb.step * (d_c as i64)
+            && cur_facts.plain(&r_sub(&r_const(bits_bound(csb.sub, csb.div, d_c)), acal))
+        {
             return Ok(());
         }
     }
-    if -p_stack - psb.step <= sp_off_val - extra - c.stack {
+    if csb.div == psb.div && psb.sub <= csb.sub && room >= 0 && cur_facts.plain(&r_sub(apar, acal)) {
+        return Ok(());
+    }
+    if room + psb.step >= 0 {
         for d_c in 0u32..64 {
-            let b1 = Int::from(csb.sub) + (Int::from(csb.div) << d_c) - Int::one();
+            let b1 = bits_bound(csb.sub, csb.div, d_c);
             let b2 = Int::from(psb.sub) + (Int::from(psb.div) << d_c);
             if cur_facts.plain(&r_sub(&r_const(b1), acal)) && cur_facts.plain(&r_sub(apar, &r_const(b2))) {
                 return Ok(());
@@ -177,11 +155,10 @@ pub fn check_call_stack(
         }
     }
     // Monadic fallback (`Core.lean:stackFitsMBits`)
-    if csb.div == psb.div && psb.sub <= csb.sub && -p_stack <= sp_off_val - extra - c.stack {
-        entail(cur_facts, &r_sub(apar, acal), stream)?;
-        return Ok(());
+    if csb.div == psb.div && psb.sub <= csb.sub && room >= 0 {
+        return entail(cur_facts, &r_sub(apar, acal), stream);
     }
-    if -p_stack - psb.step <= sp_off_val - extra - c.stack {
+    if room + psb.step >= 0 {
         if acal.v.is_empty() {
             let k = &acal.c;
             if !k.is_negative() {
@@ -189,8 +166,7 @@ pub fn check_call_stack(
                 let d = bits_nat(&div_floor_pos(&num, &Int::from(csb.div)));
                 if d < 64 {
                     let b2 = Int::from(psb.sub) + (Int::from(psb.div) << d);
-                    entail(cur_facts, &r_sub(apar, &r_const(b2)), stream)?;
-                    return Ok(());
+                    return entail(cur_facts, &r_sub(apar, &r_const(b2)), stream);
                 }
             }
             return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
@@ -202,11 +178,10 @@ pub fn check_call_stack(
             if diff.is_positive() && q.is_positive() {
                 let d = bits_nat(&q) - 1;
                 if d < 64 {
-                    let b1 = Int::from(csb.sub) + (Int::from(csb.div) << d) - Int::one();
+                    let b1 = bits_bound(csb.sub, csb.div, d);
                     let b2 = Int::from(psb.sub) + (Int::from(psb.div) << d);
                     entail(cur_facts, &r_sub(&r_const(b1), acal), stream)?;
-                    entail(cur_facts, &r_sub(apar, &r_const(b2)), stream)?;
-                    return Ok(());
+                    return entail(cur_facts, &r_sub(apar, &r_const(b2)), stream);
                 }
             }
             return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
@@ -215,8 +190,7 @@ pub fn check_call_stack(
             let n1 = r_sub(&r_add(apar, &r_const_i64(csb.sub)), &r_scale_i64(2, acal));
             let n2 = r_sub(apar, &r_const_i64(csb.sub + csb.div));
             entail(cur_facts, &n1, stream)?;
-            entail(cur_facts, &n2, stream)?;
-            return Ok(());
+            return entail(cur_facts, &n2, stream);
         }
     }
     Err(format!("call to `{}` exceeds logarithmic stack budget", c.name))
@@ -630,9 +604,8 @@ fn call_touch(ctx: &FnCtx<'_>, st: &mut SymState, c_outs: &[(String, String, usi
         if let Some((w, _, _)) = find_in_runs(&st.regs[rn], &ctx.outs_list) {
             if st.intact.contains(&w) {
                 let (_, r_idx, n0) = ctx.outs_list[w];
-                let mut combined = ctx.fixeds_list.clone();
-                combined.extend_from_slice(&ctx.inouts_list);
-                if let Some(j) = run_at(r_idx, &combined) {
+                let combined = &ctx.word_runs[..ctx.fixeds_list.len() + ctx.inouts_list.len()];
+                if let Some(j) = run_at(r_idx, combined) {
                     for k in 0..(n0 / 4) {
                         let id = st.tab.intern(WordNode::Input(j, k));
                         st.wrote_w.insert((w, k), id);
@@ -644,52 +617,14 @@ fn call_touch(ctx: &FnCtx<'_>, st: &mut SymState, c_outs: &[(String, String, usi
     }
 }
 
-fn call_run(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize, Vec<usize>)> {
-    let (w, off, n0) = find_in_runs(&st.regs[rname], &ctx.outs_list)?;
-    if !off.v.is_empty() {
-        return None;
-    }
-    let c = off.c.to_usize()?;
-    let (ref onm, br, _) = ctx.outs_list[w];
-    if !((c % 4) == 0 && c + n <= n0 && (n % 4) == 0) {
-        return None;
-    }
-    if !ctx.inouts_list.iter().any(|x| x.0 == *onm && x.1 == br && x.2 == n0) {
-        return None;
-    }
-    if st.wrote.iter().any(|(wnm, _, _)| wnm == onm) {
-        return None;
-    }
-    let mut ids = Vec::with_capacity(n / 4);
-    for k in 0..(n / 4) {
-        ids.push(*st.wrote_w.get(&(w, c / 4 + k))?);
-    }
-    Some((w, c / 4, ids))
-}
-
-fn call_run_write(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize, Vec<usize>)> {
-    let (w, off, n0) = find_in_runs(&st.regs[rname], &ctx.outs_list)?;
-    if !off.v.is_empty() {
-        return None;
-    }
-    let c = off.c.to_usize()?;
-    let (ref onm, _, _) = ctx.outs_list[w];
-    if !((c % 4) == 0 && c + n <= n0 && (n % 4) == 0) {
-        return None;
-    }
-    if st.wrote.iter().any(|(wnm, _, _)| wnm == onm) {
-        return None;
-    }
-    Some((w, c / 4, Vec::new()))
-}
-
-fn written_out_run(
+fn out_words(
     ctx: &FnCtx<'_>,
     st: &SymState,
-    out_span: Option<(usize, usize, usize)>,
     rname: &str,
     n: usize,
-) -> Option<Vec<usize>> {
+    need_inout: bool,
+    out_span: Option<(usize, usize, usize)>,
+) -> Option<(usize, usize)> {
     let (w, off, n0) = find_in_runs(&st.regs[rname], &ctx.outs_list)?;
     if !off.v.is_empty() {
         return None;
@@ -699,7 +634,7 @@ fn written_out_run(
     if !((c % 4) == 0 && c + n <= n0 && (n % 4) == 0) {
         return None;
     }
-    if !ctx.inouts_list.iter().any(|x| x.0 == *onm && x.1 == br && x.2 == n0) {
+    if need_inout && !ctx.inouts_list.iter().any(|x| x.0 == *onm && x.1 == br && x.2 == n0) {
         return None;
     }
     if let Some((w0, first0, nw0)) = out_span {
@@ -710,11 +645,32 @@ fn written_out_run(
     if st.wrote.iter().any(|(wnm, _, _)| wnm == onm) {
         return None;
     }
-    let mut ids = Vec::with_capacity(n / 4);
-    for k in 0..(n / 4) {
-        ids.push(*st.wrote_w.get(&(w, c / 4 + k))?);
-    }
-    Some(ids)
+    Some((w, c / 4))
+}
+
+fn known_words(st: &SymState, w: usize, first: usize, nw: usize) -> Option<Vec<usize>> {
+    (0..nw).map(|k| st.wrote_w.get(&(w, first + k)).copied()).collect()
+}
+
+fn call_run(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize, Vec<usize>)> {
+    let (w, first) = out_words(ctx, st, rname, n, true, None)?;
+    Some((w, first, known_words(st, w, first, n / 4)?))
+}
+
+fn call_run_write(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize, Vec<usize>)> {
+    let (w, first) = out_words(ctx, st, rname, n, false, None)?;
+    Some((w, first, Vec::new()))
+}
+
+fn written_out_run(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    out_span: Option<(usize, usize, usize)>,
+    rname: &str,
+    n: usize,
+) -> Option<Vec<usize>> {
+    let (w, first) = out_words(ctx, st, rname, n, true, out_span)?;
+    known_words(st, w, first, n / 4)
 }
 
 pub fn find_run_slice(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lname: &str) -> Option<SpecVal> {
@@ -1149,140 +1105,125 @@ pub fn validate_calling_conv(fn_decl: &FnDecl) -> Result<(), String> {
     Ok(())
 }
 
-pub fn callee_keeps_vec_set(ctx: &FnCtx<'_>, c: &FnDecl) -> HashSet<usize> {
+pub fn callee_keeps_vec_set(is_arm: bool, c: &FnDecl) -> HashSet<usize> {
     if let Some(ref kv) = c.keeps_vec {
         kv.iter().filter_map(|v| vec_reg_index(v)).collect()
-    } else if ctx.is_arm {
+    } else if is_arm {
         (8..16).collect()
     } else {
         HashSet::new()
     }
 }
 
-fn after_call_w(
+fn clobber_regs(
     ctx: &FnCtx<'_>,
     c: &FnDecl,
     c_keeps: &HashSet<String>,
     st: &mut SymState,
-    sp_c: i64,
-    w_idx: usize,
-    first_w: usize,
-    m_words: usize,
-    g_nm: &str,
-    keys: Vec<FlatKey>,
-    is_bytes: bool,
-    rec_fields: Vec<RecField>,
+    reg_base: usize,
+    clear_range: bool,
 ) {
-    let old_nv = st.nvars;
-    let base_v = old_nv + ctx.reg_names.len();
-    let is_rec = !rec_fields.is_empty();
-    let ids: Vec<usize> = (0..m_words).map(|k| st.tab.w_atom(&r_var(base_v + k))).collect();
-    st.stack_mem.retain(|&o, _| o >= sp_c);
-    st.frame_w.retain(|&o, _| o >= sp_c);
-    st.nvars = base_v + m_words + usize::from(is_rec);
     for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
         if r != ctx.sp_reg && !c_keeps.contains(r) {
-            let rv_i = r_var(old_nv + r_idx);
+            let rv_i = r_var(reg_base + r_idx);
             st.regs.insert(r.to_string(), rv_i.clone());
             st.facts.push(rv_i.clone());
             st.facts.push(r_sub(&r_const_u64(M64_U64), &rv_i));
             st.marks.insert(r.to_string(), true);
         }
     }
-    for k in 0..m_words {
-        let vk = r_var(base_v + k);
-        st.facts.push(vk.clone());
-        st.facts.push(r_sub(&r_const_u64(W32_U64 - 1), &vk));
-        st.word32_vars.insert(base_v + k);
-    }
-    if is_rec {
-        st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
-    }
-    st.flags_zf = None;
-    st.flags_cf = None;
-    st.flag_mark_zf = true;
-    st.flag_mark_cf = true;
-    st.intact.remove(&w_idx);
-    let c_kv = callee_keeps_vec_set(ctx, c);
+    st.clobber_flags();
+    let c_kv = callee_keeps_vec_set(ctx.is_arm, c);
     st.vec.clear();
     st.spill.clear();
-    st.range = None;
+    if clear_range {
+        st.range = None;
+    }
     st.low_clean.retain(|r| c_keeps.contains(r));
     st.vec_intact.retain(|vr| c_kv.contains(vr));
-    for (k, &tid) in ids.iter().enumerate() {
-        st.wrote_w.insert((w_idx, first_w + k), tid);
-    }
-    if is_rec {
-        let u = base_v + m_words;
-        st.known_use.add(g_nm, keys, u);
-        st.known_record.insert(0, (u, rec_fields, ids));
-    } else if is_bytes {
-        st.known_held_b.add(g_nm, keys, ids);
-    } else {
-        st.known_held.add(g_nm, keys, ids);
+}
+
+enum OutTarget {
+    Run { w_idx: usize, first_w: usize, is_bytes: bool },
+    Frame { cw: i64 },
+}
+
+fn after_call(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    c_keeps: &HashSet<String>,
+    st: &mut SymState,
+    sp_c: i64,
+    tgt: OutTarget,
+    m_words: usize,
+    g_nm: &str,
+    keys: Vec<FlatKey>,
+    rec_fields: Vec<RecField>,
+) {
+    let old_nv = st.nvars;
+    let base_v = old_nv + ctx.reg_names.len();
+    let is_rec = !rec_fields.is_empty();
+    let ids: Vec<usize> = (0..m_words).map(|k| st.tab.w_atom(&r_var(base_v + k))).collect();
+    match tgt {
+        OutTarget::Run { w_idx, first_w, is_bytes } => {
+            st.stack_mem.retain(|&o, _| o >= sp_c);
+            st.frame_w.retain(|&o, _| o >= sp_c);
+            st.nvars = base_v + m_words + usize::from(is_rec);
+            clobber_regs(ctx, c, c_keeps, st, old_nv, true);
+            st.fresh_words(base_v, m_words);
+            if is_rec {
+                st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
+            }
+            st.intact.remove(&w_idx);
+            for (k, &tid) in ids.iter().enumerate() {
+                st.wrote_w.insert((w_idx, first_w + k), tid);
+            }
+            if is_rec {
+                let u = base_v + m_words;
+                st.known_use.add(g_nm, keys, u);
+                st.known_record.insert(0, (u, rec_fields, ids));
+            } else if is_bytes {
+                st.known_held_b.add(g_nm, keys, ids);
+            } else {
+                st.known_held.add(g_nm, keys, ids);
+            }
+        }
+        OutTarget::Frame { cw } => {
+            let n_bytes = (4 * m_words) as i64;
+            st.stack_mem.retain(|&o, _| o >= sp_c && (o + 8 <= cw || cw + n_bytes <= o));
+            let w32 = Int::from(W32_U64);
+            for j in 0..(m_words / 2) {
+                let cell_r = r_add(&r_var(base_v + 2 * j), &r_scale(&w32, &r_var(base_v + 2 * j + 1)));
+                st.stack_mem.insert(cw + 8 * j as i64, (cell_r, true));
+            }
+            st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_bytes <= o));
+            st.nvars = base_v + m_words + usize::from(is_rec);
+            clobber_regs(ctx, c, c_keeps, st, old_nv, true);
+            st.fresh_words(base_v, m_words);
+            if is_rec {
+                st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
+                let u = base_v + m_words;
+                st.known_use.add(g_nm, keys, u);
+                st.known_record.insert(0, (u, rec_fields, ids));
+            } else {
+                st.known_held.add(g_nm, keys, ids);
+            }
+        }
     }
 }
 
-fn after_call_f(
-    ctx: &FnCtx<'_>,
+fn entail_below(
     c: &FnDecl,
-    c_keeps: &HashSet<String>,
-    st: &mut SymState,
-    sp_c: i64,
-    cw: i64,
-    m_words: usize,
-    g_nm: &str,
-    keys: Vec<FlatKey>,
-    rec_fields: Vec<RecField>,
-) {
-    let old_nv = st.nvars;
-    let base_v = old_nv + ctx.reg_names.len();
-    let is_rec = !rec_fields.is_empty();
-    let ids: Vec<usize> = (0..m_words).map(|k| st.tab.w_atom(&r_var(base_v + k))).collect();
-    let n_bytes = (4 * m_words) as i64;
-    st.stack_mem.retain(|&o, _| o >= sp_c && (o + 8 <= cw || cw + n_bytes <= o));
-    let w32 = Int::from(W32_U64);
-    for j in 0..(m_words / 2) {
-        let cell_r = r_add(&r_var(base_v + 2 * j), &r_scale(&w32, &r_var(base_v + 2 * j + 1)));
-        st.stack_mem.insert(cw + 8 * j as i64, (cell_r, true));
-    }
-    st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_bytes <= o));
-    st.nvars = base_v + m_words + usize::from(is_rec);
-    for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
-        if r != ctx.sp_reg && !c_keeps.contains(r) {
-            let rv_i = r_var(old_nv + r_idx);
-            st.regs.insert(r.to_string(), rv_i.clone());
-            st.facts.push(rv_i.clone());
-            st.facts.push(r_sub(&r_const_u64(M64_U64), &rv_i));
-            st.marks.insert(r.to_string(), true);
+    cenv_num: &HashMap<String, Row>,
+    st: &SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    for (anm, bnd) in &c.below {
+        if let Some(v) = cenv_num.get(anm) {
+            entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
         }
     }
-    for k in 0..m_words {
-        let vk = r_var(base_v + k);
-        st.facts.push(vk.clone());
-        st.facts.push(r_sub(&r_const_u64(W32_U64 - 1), &vk));
-        st.word32_vars.insert(base_v + k);
-    }
-    if is_rec {
-        st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
-    }
-    st.flags_zf = None;
-    st.flags_cf = None;
-    st.flag_mark_zf = true;
-    st.flag_mark_cf = true;
-    let c_kv = callee_keeps_vec_set(ctx, c);
-    st.vec.clear();
-    st.spill.clear();
-    st.range = None;
-    st.low_clean.retain(|r| c_keeps.contains(r));
-    st.vec_intact.retain(|vr| c_kv.contains(vr));
-    if is_rec {
-        let u = base_v + m_words;
-        st.known_use.add(g_nm, keys, u);
-        st.known_record.insert(0, (u, rec_fields, ids));
-    } else {
-        st.known_held.add(g_nm, keys, ids);
-    }
+    Ok(())
 }
 
 pub fn callee_arg_regs(is_arm: bool, c: &FnDecl) -> Vec<String> {
@@ -1494,8 +1435,7 @@ fn call_arg_expr(
                 }
                 for (ca_idx, ca) in ctx.fn_decl.args.iter().enumerate() {
                     if matches!(ca.kind, ArgKind::Number) {
-                        let caregs = callee_arg_regs(ctx.is_arm, ctx.fn_decl);
-                        if r == &ctx.entry_regs[&caregs[ca_idx]] {
+                        if r == &ctx.entry_regs[&ctx.arg_regs[ca_idx]] {
                             return Some(SExpr::List(vec![
                                 SExpr::Atom("name".to_string()),
                                 SExpr::Atom(ca.name.clone()),
@@ -1762,7 +1702,7 @@ pub fn do_sym_call(
         }
     }
     for (k, terms) in &c.linpre {
-        let row = linpre_row_num(k, terms, &cenv_num)?;
+        let row = linpre_row(k, terms, |nm| cenv_num.get(nm))?;
         entail(&st.facts, &row, stream)?;
     }
     check_call_align_ld(ctx, c, &c_arg_regs, st)?;
@@ -1965,11 +1905,7 @@ pub fn do_sym_call(
             st.nvars += nw;
             let w_rows: Vec<Row> = (0..nw).map(|k| r_var(base_w + k)).collect();
             let w_ids: Vec<usize> = w_rows.iter().map(|wr| st.tab.w_atom(wr)).collect();
-            for k in 0..nw {
-                st.word32_vars.insert(base_w + k);
-                st.facts.push(r_var(base_w + k));
-                st.facts.push(r_sub(&r_const_u64(W32_U64 - 1), &r_var(base_w + k)));
-            }
+            st.fresh_words(base_w, nw);
             if let Some((ufn, uks)) = use_hit {
                 st.known_held.add(&ufn, uks, w_ids);
             }
@@ -1979,11 +1915,7 @@ pub fn do_sym_call(
         if out_rows.len() * 4 != n_o {
             return Err("lane-table callee ensuresw word count mismatch".to_string());
         }
-        for (anm, bnd) in &c.below {
-            if let Some(v) = cenv_num.get(anm) {
-                entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
-            }
-        }
+        entail_below(c, &cenv_num, st, stream)?;
         st.stack_mem.retain(|&o, _| o >= sp_c && (o + 8 <= cw || cw + n_o_i <= o));
         let w32 = Int::from(W32_U64);
         for j in 0..(out_rows.len() / 2) {
@@ -1993,25 +1925,7 @@ pub fn do_sym_call(
         st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_o_i <= o));
         let old_nv = st.nvars;
         st.nvars += ctx.reg_names.len();
-        for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
-            if r != ctx.sp_reg && !c_keeps.contains(r) {
-                let rv_i = r_var(old_nv + r_idx);
-                st.regs.insert(r.to_string(), rv_i.clone());
-                st.facts.push(rv_i.clone());
-                st.facts.push(r_sub(&r_const_u64(M64_U64), &rv_i));
-                st.marks.insert(r.to_string(), true);
-            }
-        }
-        st.flags_zf = None;
-        st.flags_cf = None;
-        st.flag_mark_zf = true;
-        st.flag_mark_cf = true;
-        let c_kv = callee_keeps_vec_set(ctx, c);
-        st.vec.clear();
-        st.spill.clear();
-        st.range = None;
-        st.low_clean.retain(|r| c_keeps.contains(r));
-        st.vec_intact.retain(|vr| c_kv.contains(vr));
+        clobber_regs(ctx, c, &c_keeps, st, old_nv, true);
         return Ok(());
     }
 
@@ -2047,19 +1961,7 @@ pub fn do_sym_call(
         st.frame_w.retain(|&o, _| o >= sp_c);
         let base_v = st.nvars;
         st.nvars += ctx.reg_names.len();
-        for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
-            if r != ctx.sp_reg && !c_keeps.contains(r) {
-                let rv_i = r_var(base_v + r_idx);
-                st.regs.insert(r.to_string(), rv_i.clone());
-                st.facts.push(rv_i.clone());
-                st.facts.push(r_sub(&r_const_u64(M64_U64), &rv_i));
-                st.marks.insert(r.to_string(), true);
-            }
-        }
-        st.flags_zf = None;
-        st.flags_cf = None;
-        st.flag_mark_zf = true;
-        st.flag_mark_cf = true;
+        clobber_regs(ctx, c, &c_keeps, st, base_v, false);
         if let Some(ref rb) = c.ret_below {
             let ret_r = st.regs[&c_ret_reg].clone();
             st.facts.push(r_sub(&r_const(rb - Int::one()), &ret_r));
@@ -2087,11 +1989,6 @@ pub fn do_sym_call(
         } else if c.result.is_some() {
             st.marks.insert(c_ret_reg, !clean_ret);
         }
-        let c_kv = callee_keeps_vec_set(ctx, c);
-        st.vec.clear();
-        st.spill.clear();
-        st.low_clean.retain(|r| c_keeps.contains(r));
-        st.vec_intact.retain(|vr| c_kv.contains(vr));
         return Ok(());
     }
 
@@ -2160,12 +2057,8 @@ pub fn do_sym_call(
         if ks.len() != def.params.len() || !ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())) {
             return Err("byte-output callee ensures keys invalid".to_string());
         }
-        for (anm, bnd) in &c.below {
-            if let Some(v) = cenv_num.get(anm) {
-                entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
-            }
-        }
-        after_call_w(ctx, c, &c_keeps, st, sp_c, w_idx, first_w, n_o / 4, g_nm, ks, true, Vec::new());
+        entail_below(c, &cenv_num, st, stream)?;
+        after_call(ctx, c, &c_keeps, st, sp_c, OutTarget::Run { w_idx, first_w, is_bytes: true }, n_o / 4, g_nm, ks, Vec::new());
         return Ok(());
     }
 
@@ -2314,17 +2207,13 @@ pub fn do_sym_call(
     if ks.len() != def.params.len() || !ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())) {
         return Err("word-output callee ensuresw keys invalid".to_string());
     }
-    for (anm, bnd) in &c.below {
-        if let Some(v) = cenv_num.get(anm) {
-            entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
-        }
-    }
+    entail_below(c, &cenv_num, st, stream)?;
     call_val_arrays_ok(ctx, c, &cruns.vas, sp_c, cw_opt, &wenv_w, st, stream)?;
 
-    if let Some((cw, _)) = cw_opt {
-        after_call_f(ctx, c, &c_keeps, st, sp_c, cw, n_o / 4, g_nm, ks, rec_fields);
-    } else {
-        after_call_w(ctx, c, &c_keeps, st, sp_c, w_idx, first_w, n_o / 4, g_nm, ks, false, rec_fields);
-    }
+    let tgt = match cw_opt {
+        Some((cw, _)) => OutTarget::Frame { cw },
+        None => OutTarget::Run { w_idx, first_w, is_bytes: false },
+    };
+    after_call(ctx, c, &c_keeps, st, sp_c, tgt, n_o / 4, g_nm, ks, rec_fields);
     Ok(())
 }

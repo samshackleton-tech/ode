@@ -55,7 +55,7 @@ pub struct StackScale {
     pub div: i64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct FnDecl {
     pub name: String,
     pub machine: String,
@@ -128,7 +128,7 @@ pub struct PlaceCell {
     pub expr: SExpr,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Place {
     pub pc: u64,
     pub names: Vec<(String, String)>,
@@ -152,11 +152,8 @@ impl Place {
     pub fn has_frame_off(&self, o: i64) -> bool {
         self.frame_vars.iter().any(|(_, off)| *off == o)
     }
-    pub fn is_gen_frame(&self, o: i64) -> bool {
-        self.has_frame_off(o) && !self.frame_keep.contains(&o)
-    }
     pub fn is_dropped_frame(&self, o: i64) -> bool {
-        self.is_gen_frame(o) || self.frame_drop.contains(&o)
+        (self.has_frame_off(o) && !self.frame_keep.contains(&o)) || self.frame_drop.contains(&o)
     }
     pub fn gen_frame_vars(&self) -> Vec<i64> {
         self.frame_vars
@@ -210,16 +207,9 @@ impl<'a> ProofStream<'a> {
     pub fn finished(&self) -> bool {
         self.pos >= self.items.len()
     }
-    pub fn pop_tag(&mut self, expected: Option<&[&str]>) -> Result<(&'a str, usize), String> {
+    pub fn pop_tag(&mut self) -> Result<(&'a str, usize), String> {
         match self.pop()? {
-            ProofItem::Tag(tag, arg) => {
-                if let Some(exp) = expected {
-                    if !exp.contains(&tag.as_str()) {
-                        return Err(format!("expected tag in {exp:?}, got `{tag}`"));
-                    }
-                }
-                Ok((tag.as_str(), *arg))
-            }
+            ProofItem::Tag(tag, arg) => Ok((tag.as_str(), *arg)),
             other => Err(format!("expected tag proof item, got {other:?}")),
         }
     }
@@ -231,7 +221,7 @@ impl<'a> ProofStream<'a> {
 
 type ParseErr<'src> = extra::Err<Rich<'src, char>>;
 
-fn format_errs(context: &str, text: &str, errs: Vec<Rich<'_, char>>) -> String {
+pub(crate) fn format_errs(context: &str, text: &str, errs: Vec<Rich<'_, char>>) -> String {
     let msg = errs
         .into_iter()
         .map(|e| format!("{e} at {:?}", e.span()))
@@ -289,24 +279,26 @@ fn sexpr_parser<'src>() -> impl Parser<'src, &'src str, SExpr, ParseErr<'src>> +
     })
 }
 
-fn u64_tok<'src>() -> impl Parser<'src, &'src str, u64, ParseErr<'src>> + Clone {
+fn uint_tok<'src, T>() -> impl Parser<'src, &'src str, T, ParseErr<'src>> + Clone
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
     word().try_map(|s, span| {
         if !s.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Rich::custom(span, format!("expected unsigned integer, got `{s}`")));
         }
-        s.parse::<u64>()
-            .map_err(|e| Rich::custom(span, format!("bad u64 `{s}`: {e}")))
+        s.parse::<T>()
+            .map_err(|e| Rich::custom(span, format!("bad integer `{s}`: {e}")))
     })
 }
 
+fn u64_tok<'src>() -> impl Parser<'src, &'src str, u64, ParseErr<'src>> + Clone {
+    uint_tok::<u64>()
+}
+
 fn usize_tok<'src>() -> impl Parser<'src, &'src str, usize, ParseErr<'src>> + Clone {
-    word().try_map(|s, span| {
-        if !s.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Rich::custom(span, format!("expected unsigned index, got `{s}`")));
-        }
-        s.parse::<usize>()
-            .map_err(|e| Rich::custom(span, format!("bad usize `{s}`: {e}")))
-    })
+    uint_tok::<usize>()
 }
 
 fn i64_tok<'src>() -> impl Parser<'src, &'src str, i64, ParseErr<'src>> + Clone {
@@ -745,36 +737,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                 fns.push(FnDecl {
                     name,
                     machine: "x86-64".to_string(),
-                    instrs: HashMap::new(),
-                    args: Vec::new(),
-                    requires: Vec::new(),
-                    below: Vec::new(),
-                    mbounds: Vec::new(),
-                    lanes: Vec::new(),
-                    atleast: Vec::new(),
-                    aligns: Vec::new(),
-                    disjoint: Vec::new(),
-                    linpre: Vec::new(),
-                    returns: None,
-                    ret_below: None,
-                    result: None,
-                    ensures: Vec::new(),
-                    ensuresw: Vec::new(),
-                    valspecs: Vec::new(),
-                    needs: Vec::new(),
-                    needsif: Vec::new(),
-                    stack: 0,
-                    stacklin: None,
-                    stackbits: None,
-                    decreases: None,
-                    hidden: HashSet::new(),
-                    trace_exprs: Vec::new(),
-                    result_dep: None,
-                    argregs: None,
-                    keeps: None,
-                    retreg: None,
-                    keeps_vec: None,
-                    piece: None,
+                    ..Default::default()
                 });
             }
             StmtRecord::Piece(al, bytes) => pieces.push((al, bytes)),
@@ -1094,6 +1057,37 @@ enum PendingRefute {
     Rows(Vec<Row>, Vec<RefuteStep>),
 }
 
+fn cur_place<'s>(
+    sec: &'s mut ProofSection,
+    blk: &CurProofBlock,
+    kw: &str,
+    line: &str,
+) -> Result<&'s mut Place, String> {
+    let CurProofBlock::Place(pc) = *blk else {
+        return Err(format!("`{kw}` outside place: {line}"));
+    };
+    Ok(sec.places.get_mut(&pc).unwrap())
+}
+
+fn cur_names_slots<'s>(
+    sec: &'s mut ProofSection,
+    blk: &CurProofBlock,
+    kw: &str,
+    line: &str,
+) -> Result<(&'static str, &'s mut Vec<(String, String)>, &'s mut Vec<(String, i64)>), String> {
+    match *blk {
+        CurProofBlock::Check(pc, idx) => {
+            let c = &mut sec.checks.get_mut(&pc).unwrap()[idx];
+            Ok(("check", &mut c.names, &mut c.frame_vars))
+        }
+        CurProofBlock::Place(pc) => {
+            let p = sec.places.get_mut(&pc).unwrap();
+            Ok(("place", &mut p.names, &mut p.frame_vars))
+        }
+        CurProofBlock::None => Err(format!("`{kw}` outside place/check: {line}")),
+    }
+}
+
 pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, String> {
     let line_parser = proof_line_parser();
     let mut proofs: HashMap<String, ProofSection> = HashMap::new();
@@ -1147,27 +1141,7 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                 if sec.places.contains_key(&pc) {
                     return Err(format!("proof line {}: duplicate place/join at pc {pc}", line_no + 1));
                 }
-                sec.places.insert(
-                    pc,
-                    Place {
-                        pc,
-                        names: Vec::new(),
-                        frame_vars: Vec::new(),
-                        frame_keep: HashSet::new(),
-                        frame_drop: HashSet::new(),
-                        facts: Vec::new(),
-                        keep: HashSet::new(),
-                        marked: HashSet::new(),
-                        marked_result: HashSet::new(),
-                        marked_frame: HashSet::new(),
-                        marked_frame_result: HashSet::new(),
-                        decreases: None,
-                        wrote: None,
-                        lanes: Vec::new(),
-                        cells: Vec::new(),
-                        is_join,
-                    },
-                );
+                sec.places.insert(pc, Place { pc, is_join, ..Default::default() });
                 cur_blk = CurProofBlock::Place(pc);
             }
             ProofRecord::Check(pc) => {
@@ -1179,17 +1153,7 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             // A place or a check gives a name once, and a register or a stack slot one name
             // (`Reader.lean:nameOnce`, `slotOnce`): so a name in a fact means one thing.
             ProofRecord::Name(a, b) => {
-                let (what, names, slots) = match cur_blk {
-                    CurProofBlock::Check(pc, idx) => {
-                        let c = &mut sec.checks.get_mut(&pc).unwrap()[idx];
-                        ("check", &mut c.names, &c.frame_vars)
-                    }
-                    CurProofBlock::Place(pc) => {
-                        let p = sec.places.get_mut(&pc).unwrap();
-                        ("place", &mut p.names, &p.frame_vars)
-                    }
-                    CurProofBlock::None => return Err(format!("`name` outside place/check: {line}")),
-                };
+                let (what, names, slots) = cur_names_slots(sec, &cur_blk, "name", line)?;
                 if names.iter().any(|(n, _)| *n == a) || slots.iter().any(|(n, _)| *n == a) {
                     return Err(format!("a {what} gives the name {a} twice: {line}"));
                 }
@@ -1199,17 +1163,7 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                 names.push((a, b));
             }
             ProofRecord::Slot(a, o) => {
-                let (what, names, slots) = match cur_blk {
-                    CurProofBlock::Check(pc, idx) => {
-                        let c = &mut sec.checks.get_mut(&pc).unwrap()[idx];
-                        ("check", &c.names, &mut c.frame_vars)
-                    }
-                    CurProofBlock::Place(pc) => {
-                        let p = sec.places.get_mut(&pc).unwrap();
-                        ("place", &p.names, &mut p.frame_vars)
-                    }
-                    CurProofBlock::None => return Err(format!("`slot` outside place/check: {line}")),
-                };
+                let (what, names, slots) = cur_names_slots(sec, &cur_blk, "slot", line)?;
                 if names.iter().any(|(n, _)| *n == a) || slots.iter().any(|(n, _)| *n == a) {
                     return Err(format!("a {what} gives the name {a} twice: {line}"));
                 }
@@ -1223,93 +1177,17 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                 CurProofBlock::Place(pc) => sec.places.get_mut(&pc).unwrap().facts.push(ex),
                 CurProofBlock::None => return Err(format!("`fact` outside place/check: {line}")),
             },
-            ProofRecord::Keep(rs) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`keep` outside place: {line}"));
-                };
-                let pl = sec.places.get_mut(&pc).unwrap();
-                for r in rs {
-                    pl.keep.insert(r);
-                }
-            }
-            ProofRecord::KeepSlot(os) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`keep_slot` outside place: {line}"));
-                };
-                let pl = sec.places.get_mut(&pc).unwrap();
-                for o in os {
-                    pl.frame_keep.insert(o);
-                }
-            }
-            ProofRecord::DropSlot(os) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`drop_slot` outside place: {line}"));
-                };
-                let pl = sec.places.get_mut(&pc).unwrap();
-                for o in os {
-                    pl.frame_drop.insert(o);
-                }
-            }
-            ProofRecord::Marked(rs) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`marked` outside place: {line}"));
-                };
-                let pl = sec.places.get_mut(&pc).unwrap();
-                for r in rs {
-                    pl.marked.insert(r);
-                }
-            }
-            ProofRecord::MarkedResult(rs) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`marked_result` outside place: {line}"));
-                };
-                let pl = sec.places.get_mut(&pc).unwrap();
-                for r in rs {
-                    pl.marked_result.insert(r);
-                }
-            }
-            ProofRecord::MarkedFrame(os) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`marked_frame` outside place: {line}"));
-                };
-                let pl = sec.places.get_mut(&pc).unwrap();
-                for o in os {
-                    pl.marked_frame.insert(o);
-                }
-            }
-            ProofRecord::MarkedFrameResult(os) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`marked_frame_result` outside place: {line}"));
-                };
-                let pl = sec.places.get_mut(&pc).unwrap();
-                for o in os {
-                    pl.marked_frame_result.insert(o);
-                }
-            }
-            ProofRecord::Decreases(ex) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`decreases` outside place: {line}"));
-                };
-                sec.places.get_mut(&pc).unwrap().decreases = Some(ex);
-            }
-            ProofRecord::Lane(ln) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`lane` outside place: {line}"));
-                };
-                sec.places.get_mut(&pc).unwrap().lanes.push(ln);
-            }
-            ProofRecord::Cell(cl) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`cell` outside place: {line}"));
-                };
-                sec.places.get_mut(&pc).unwrap().cells.push(cl);
-            }
-            ProofRecord::Wrote(wr) => {
-                let CurProofBlock::Place(pc) = cur_blk else {
-                    return Err(format!("`wrote` outside place: {line}"));
-                };
-                sec.places.get_mut(&pc).unwrap().wrote = Some(wr);
-            }
+            ProofRecord::Keep(rs) => cur_place(sec, &cur_blk, "keep", line)?.keep.extend(rs),
+            ProofRecord::KeepSlot(os) => cur_place(sec, &cur_blk, "keep_slot", line)?.frame_keep.extend(os),
+            ProofRecord::DropSlot(os) => cur_place(sec, &cur_blk, "drop_slot", line)?.frame_drop.extend(os),
+            ProofRecord::Marked(rs) => cur_place(sec, &cur_blk, "marked", line)?.marked.extend(rs),
+            ProofRecord::MarkedResult(rs) => cur_place(sec, &cur_blk, "marked_result", line)?.marked_result.extend(rs),
+            ProofRecord::MarkedFrame(os) => cur_place(sec, &cur_blk, "marked_frame", line)?.marked_frame.extend(os),
+            ProofRecord::MarkedFrameResult(os) => cur_place(sec, &cur_blk, "marked_frame_result", line)?.marked_frame_result.extend(os),
+            ProofRecord::Decreases(ex) => cur_place(sec, &cur_blk, "decreases", line)?.decreases = Some(ex),
+            ProofRecord::Lane(ln) => cur_place(sec, &cur_blk, "lane", line)?.lanes.push(ln),
+            ProofRecord::Cell(cl) => cur_place(sec, &cur_blk, "cell", line)?.cells.push(cl),
+            ProofRecord::Wrote(wr) => cur_place(sec, &cur_blk, "wrote", line)?.wrote = Some(wr),
             ProofRecord::Tag(tag, arg) => {
                 cur_blk = CurProofBlock::None;
                 sec.items.push(ProofItem::Tag(tag, arg));

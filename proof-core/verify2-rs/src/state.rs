@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::arith::{r_const_i64, r_sub, r_var, FactList, Int, Row, M64_U64};
+use crate::arith::{r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64, W32_U64};
 use crate::parser::{DefDecl, FnDecl, ProofSection, SExpr};
 use crate::table::Table;
 use crate::word::{KnownMap, WordTab};
@@ -133,7 +133,6 @@ pub struct SymState {
     pub and_cache: HashMap<(Row, Row), Row>,
     pub stack_mem: HashMap<i64, (Row, bool)>,
     pub gen_slot_marks: HashMap<i64, bool>,
-    pub min_sp: i64,
     // Word / SIMD verification state
     pub tab: WordTab,
     pub vec: HashMap<usize, Vec<usize>>,
@@ -162,12 +161,28 @@ impl SymState {
         self.nvars += 1;
         let v = r_var(idx);
         self.facts.push(r_sub(&v, &r_const_i64(lo)));
-        self.facts.push(r_sub(&Row { c: Int::from(hi), v: Vec::new() }, &v));
+        self.facts.push(r_sub(&r_const_u64(hi), &v));
         v
     }
 
     pub fn fresh_var_u64(&mut self) -> Row {
         self.fresh_var(0, M64_U64)
+    }
+
+    pub fn clobber_flags(&mut self) {
+        self.flags_zf = None;
+        self.flags_cf = None;
+        self.flag_mark_zf = true;
+        self.flag_mark_cf = true;
+    }
+
+    pub fn fresh_words(&mut self, base: usize, n: usize) {
+        for k in 0..n {
+            let vk = r_var(base + k);
+            self.facts.push(vk.clone());
+            self.facts.push(r_sub(&r_const_u64(W32_U64 - 1), &vk));
+            self.word32_vars.insert(base + k);
+        }
     }
 
     pub fn flag_rel(&self, flag: &str) -> Option<&FlagRel> {
@@ -225,7 +240,7 @@ pub struct FnCtx<'a> {
     pub regions_list: Vec<(usize, usize)>,
     pub val_arrays_list: Vec<(String, usize, usize, usize, usize)>,
     pub word_runs: Vec<(String, usize, usize)>,
-    pub tables_by_j: HashMap<usize, (String, usize, usize, usize)>,
+    pub tables_by_j: HashMap<usize, (String, usize, usize)>,
     pub arg_reg_idx_by_name: HashMap<String, usize>,
     pub align_vars: HashMap<usize, Vec<Int>>,
     pub hidden: HashSet<String>,

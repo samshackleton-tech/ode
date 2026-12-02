@@ -135,9 +135,8 @@ pub fn sym_load_words(
             return Err("word load outside in-out buffer or misaligned".to_string());
         };
         let r_idx = ctx.outs_list[w].1;
-        let mut combined = ctx.fixeds_list.clone();
-        combined.extend_from_slice(&ctx.inouts_list);
-        let Some(j) = run_at(r_idx, &combined) else {
+        let combined = &ctx.word_runs[..ctx.fixeds_list.len() + ctx.inouts_list.len()];
+        let Some(j) = run_at(r_idx, combined) else {
             return Err("a read of a run given only to write".to_string());
         };
         let n_in = combined[j].2;
@@ -356,7 +355,7 @@ fn sym_div_byte(st: &mut SymState, x: &Row) -> (Row, Row) {
     if let Some(qr) = sym_split(&st.facts, x, &m, &st.word32_vars) {
         return qr;
     }
-    quot_rem(x, &m, st, true, false)
+    quot_rem(x, &m, st, true)
 }
 
 pub fn sym_store_bytes(
@@ -462,7 +461,7 @@ pub fn sym_store8_out(
         let hi = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &r_high(val));
         (lo, hi)
     } else {
-        let (q, _) = quot_rem(val, &Int::from(W32_U64), st, true, false);
+        let (q, _) = quot_rem(val, &Int::from(W32_U64), st, true);
         let lo = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, val);
         let hi = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &q);
         (lo, hi)
@@ -477,22 +476,20 @@ fn sym_halves(
     stream: &mut ProofStream<'_>,
 ) -> Result<Vec<usize>, String> {
     let rh = r_high(x);
+    let (lo_row, hi_row) = if rh.c.is_zero() && rh.v.is_empty() && !x.v.is_empty() {
+        let (q, rem) = quot_rem(x, &Int::from(W32_U64), st, true);
+        (rem, q)
+    } else {
+        let wx = r_word(x);
+        if !is_word32_row(st, &wx) {
+            entail(&st.facts, &wx, stream)?;
+            entail(&st.facts, &r_sub(&r_const_u64(W32_U64 - 1), &wx), stream)?;
+        }
+        (x.clone(), rh)
+    };
     let zero = r_const_i64(0);
-    if rh.c.is_zero() && rh.v.is_empty() && !x.v.is_empty() {
-        let (q, rem) = quot_rem(x, &Int::from(W32_U64), st, true, false);
-        let id0 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &rem);
-        let id1 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &q);
-        let id2 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &zero);
-        let id3 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &zero);
-        return Ok(vec![id0, id1, id2, id3]);
-    }
-    let wx = r_word(x);
-    if !is_word32_row(st, &wx) {
-        entail(&st.facts, &wx, stream)?;
-        entail(&st.facts, &r_sub(&r_const_u64(W32_U64 - 1), &wx), stream)?;
-    }
-    let id0 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, x);
-    let id1 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &rh);
+    let id0 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &lo_row);
+    let id1 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &hi_row);
     let id2 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &zero);
     let id3 = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &zero);
     Ok(vec![id0, id1, id2, id3])
@@ -688,7 +685,7 @@ pub fn sym_spill_store(
 
 fn find_lane(ctx: &FnCtx<'_>, addr: &Row, st: &SymState) -> Option<(usize, usize, usize, usize)> {
     for (&(fj, p), &v) in &st.known_load {
-        if let Some(&(_, _, _, l_idx)) = ctx.tables_by_j.get(&fj) {
+        if let Some(&(_, _, l_idx)) = ctx.tables_by_j.get(&fj) {
             if addr.coeff_is_one(v) {
                 return Some((v, fj, p, l_idx));
             }
@@ -1252,20 +1249,23 @@ pub fn eval_table_expr(
             let rv = st.regs.get(nm).ok_or_else(|| format!("unknown reg `{nm}`"))?.clone();
             Ok((TableVal::Row(rv), st.marks[nm]))
         }
-        EffExpr::Call(op, args) => match op.as_str() {
-            "add64" | "at" => {
+        EffExpr::Call(op, args) => {
+            let eval2 = |st: &mut SymState, stream: &mut ProofStream<'_>| -> Result<(Row, Row, bool), String> {
                 let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
                 let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                let a = va.into_row(op)?;
-                let b = vb.into_row(op)?;
+                Ok((va.into_row(op)?, vb.into_row(op)?, ma || mb))
+            };
+            match op.as_str() {
+            "add64" | "at" => {
+                let (a, b, mk) = eval2(st, stream)?;
                 let m64 = r_const_u64(M64_U64);
                 let raw = r_add(&a, &b);
                 if st.facts.plain(&raw) && st.facts.plain(&r_sub(&m64, &raw)) {
-                    return Ok((TableVal::Row(raw), ma || mb));
+                    return Ok((TableVal::Row(raw), mk));
                 }
                 if let Some(ub) = row_word32_upper(st, &raw) {
                     if ub <= Int::from(M64_U64) {
-                        return Ok((TableVal::Row(raw), ma || mb));
+                        return Ok((TableVal::Row(raw), mk));
                     }
                 }
                 let res = r_add(&r_signed(&a), &r_signed(&b));
@@ -1273,70 +1273,61 @@ pub fn eval_table_expr(
                 if !plain_ok {
                     if let Some(ub) = row_word32_upper(st, &res) {
                         if ub <= Int::from(M64_U64) {
-                            return Ok((TableVal::Row(res), ma || mb));
+                            return Ok((TableVal::Row(res), mk));
                         }
                     }
                     if matches!(stream.peek(), Some(crate::parser::ProofItem::Tag(t, _)) if t == "wrap") {
                         stream.pos += 1;
-                        return Ok((TableVal::Row(sym_low(&r_add(&a, &b), &pow2(64), st)), ma || mb));
+                        return Ok((TableVal::Row(sym_low(&r_add(&a, &b), &pow2(64), st)), mk));
                     }
                 }
                 entail(&st.facts, &res, stream)?;
                 entail(&st.facts, &r_sub(&m64, &res), stream)?;
-                Ok((TableVal::Row(res), ma || mb))
+                Ok((TableVal::Row(res), mk))
             }
             "sub64" => {
-                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                let a = va.into_row(op)?;
-                let b = vb.into_row(op)?;
+                let (a, b, mk) = eval2(st, stream)?;
                 let m64 = r_const_u64(M64_U64);
                 let res = r_sub(&r_signed(&a), &r_signed(&b));
                 let plain_ok = st.facts.plain(&res) && st.facts.plain(&r_sub(&m64, &res));
                 if !plain_ok && matches!(stream.peek(), Some(crate::parser::ProofItem::Tag(t, _)) if t == "wrap") {
                     stream.pos += 1;
                     let wrapped = sym_low(&r_add(&r_sub(&a, &b), &r_const(pow2(64))), &pow2(64), st);
-                    return Ok((TableVal::Row(wrapped), ma || mb));
+                    return Ok((TableVal::Row(wrapped), mk));
                 }
                 entail(&st.facts, &res, stream)?;
                 entail(&st.facts, &r_sub(&m64, &res), stream)?;
-                Ok((TableVal::Row(res), ma || mb))
+                Ok((TableVal::Row(res), mk))
             }
             "or64" => {
-                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                let a = va.into_row(op)?;
-                let b = vb.into_row(op)?;
+                let (a, b, mk) = eval2(st, stream)?;
                 if b.v.is_empty() && b.c.is_zero() {
-                    return Ok((TableVal::Row(a), ma || mb));
+                    return Ok((TableVal::Row(a), mk));
                 }
                 if a.v.is_empty() && a.c.is_zero() {
-                    return Ok((TableVal::Row(b), ma || mb));
+                    return Ok((TableVal::Row(b), mk));
                 }
                 if disjoint_or(st, &a, &b) || disjoint_or(st, &b, &a) {
-                    return Ok((TableVal::Row(r_add(&a, &b)), ma || mb));
+                    return Ok((TableVal::Row(r_add(&a, &b)), mk));
                 }
                 if let Some(kb) = st.facts.const_of(&b) {
                     if let Some(ja) = small_bits(st, &a) {
                         if pow2(ja) <= kb {
-                            return Ok((TableVal::Row(or_small(st, &a, &kb, ja)), ma || mb));
+                            return Ok((TableVal::Row(or_small(st, &a, &kb, ja)), mk));
                         }
                     }
                 }
                 if let Some(ka) = st.facts.const_of(&a) {
                     if let Some(jb) = small_bits(st, &b) {
                         if pow2(jb) <= ka {
-                            return Ok((TableVal::Row(or_small(st, &b, &ka, jb)), ma || mb));
+                            return Ok((TableVal::Row(or_small(st, &b, &ka, jb)), mk));
                         }
                     }
                 }
-                Ok((TableVal::Row(or_known(st, &a, &b)), ma || mb))
+                Ok((TableVal::Row(or_known(st, &a, &b)), mk))
             }
             "shl64" => {
-                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                let a = va.into_row(op)?;
-                let b = vb.into_row(op)?;
+                let (a, b, mk) = eval2(st, stream)?;
                 let Some(bk) = st.facts.const_of(&b).and_then(|x| x.to_u32()) else {
                     return Err("non-constant or out-of-range shift in shl64".to_string());
                 };
@@ -1345,34 +1336,31 @@ pub fn eval_table_expr(
                 }
                 if a.v.is_empty() {
                     let av = rem_floor_pos(&a.c, &pow2(64)).to_u64().unwrap();
-                    return Ok((TableVal::Row(r_const_u64(av.wrapping_shl(bk))), ma || mb));
+                    return Ok((TableVal::Row(r_const_u64(av.wrapping_shl(bk))), mk));
                 }
                 let scale = pow2(bk);
                 if bk <= 32 && is_word32_row(st, &a) {
-                    return Ok((TableVal::Row(r_scale(&scale, &a)), ma || mb));
+                    return Ok((TableVal::Row(r_scale(&scale, &a)), mk));
                 }
                 let lim = pow2(64 - bk);
                 let bound_goal = r_sub(&r_const(&lim - Int::one()), &a);
                 if st.facts.plain(&bound_goal) {
-                    return Ok((TableVal::Row(r_scale(&scale, &a)), ma || mb));
+                    return Ok((TableVal::Row(r_scale(&scale, &a)), mk));
                 }
-                let (tag_s, _) = stream.pop_tag(None)?;
+                let (tag_s, _) = stream.pop_tag()?;
                 let tag_s = tag_s.to_string();
                 if tag_s == "exact" {
                     entail(&st.facts, &bound_goal, stream)?;
-                    return Ok((TableVal::Row(r_scale(&scale, &a)), ma || mb));
+                    return Ok((TableVal::Row(r_scale(&scale, &a)), mk));
                 }
                 if tag_s == "wrap" {
                     let low_a = sym_low(&a, &lim, st);
-                    return Ok((TableVal::Row(r_scale(&scale, &low_a)), ma || mb));
+                    return Ok((TableVal::Row(r_scale(&scale, &low_a)), mk));
                 }
                 Err(format!("expected `exact` or `wrap` for shl64, got `{tag_s}`"))
             }
             "shr64" => {
-                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                let a = va.into_row(op)?;
-                let b = vb.into_row(op)?;
+                let (a, b, mk) = eval2(st, stream)?;
                 let Some(bk) = st.facts.const_of(&b).and_then(|x| x.to_u32()) else {
                     return Err("non-constant or out-of-range shift in shr64".to_string());
                 };
@@ -1381,15 +1369,12 @@ pub fn eval_table_expr(
                 }
                 if a.v.is_empty() {
                     let av = rem_floor_pos(&a.c, &pow2(64)).to_u64().unwrap();
-                    return Ok((TableVal::Row(r_const_u64(av >> bk)), ma || mb));
+                    return Ok((TableVal::Row(r_const_u64(av >> bk)), mk));
                 }
-                Ok((TableVal::Row(sym_quot(&a, &pow2(bk), st)), ma || mb))
+                Ok((TableVal::Row(sym_quot(&a, &pow2(bk), st)), mk))
             }
             "and64" => {
-                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                let a = va.into_row(op)?;
-                let b = vb.into_row(op)?;
+                let (a, b, mk) = eval2(st, stream)?;
                 let (val_x, mask_m) = if let Some(bm) = st.facts.const_of(&b) {
                     (a, bm)
                 } else if let Some(am) = st.facts.const_of(&a) {
@@ -1401,10 +1386,10 @@ pub fn eval_table_expr(
                     entail(&st.facts, &b, stream)?;
                     entail(&st.facts, &r_sub(&one, &b), stream)?;
                     let v = and_bit_known(st, &a, &b);
-                    return Ok((TableVal::Row(v), ma || mb));
+                    return Ok((TableVal::Row(v), mk));
                 };
                 if mask_m.is_zero() {
-                    return Ok((TableVal::Row(r_const_i64(0)), ma || mb));
+                    return Ok((TableVal::Row(r_const_i64(0)), mk));
                 }
                 let Some((k, w)) = mask_span(&mask_m) else {
                     return Err(format!("unsupported and64 mask {mask_m}"));
@@ -1412,21 +1397,21 @@ pub fn eval_table_expr(
                 if k == 0 {
                     let m = pow2(w);
                     if is_aligned(ctx, &val_x, &m) {
-                        return Ok((TableVal::Row(r_const_i64(0)), ma || mb));
+                        return Ok((TableVal::Row(r_const_i64(0)), mk));
                     }
-                    return Ok((TableVal::Row(sym_low(&val_x, &m, st)), ma || mb));
+                    return Ok((TableVal::Row(sym_low(&val_x, &m, st)), mk));
                 }
                 if k + w == 64 {
                     let m = pow2(k);
                     if is_aligned(ctx, &val_x, &m) {
-                        return Ok((TableVal::Row(val_x), ma || mb));
+                        return Ok((TableVal::Row(val_x), mk));
                     }
                     let q = sym_quot(&val_x, &m, st);
-                    return Ok((TableVal::Row(r_scale(&m, &q)), ma || mb));
+                    return Ok((TableVal::Row(r_scale(&m, &q)), mk));
                 }
                 let q1 = sym_quot(&val_x, &pow2(k), st);
                 let rem2 = sym_low(&q1, &pow2(w), st);
-                Ok((TableVal::Row(r_scale(&pow2(k), &rem2)), ma || mb))
+                Ok((TableVal::Row(r_scale(&pow2(k), &rem2)), mk))
             }
             "low32" => {
                 let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
@@ -1445,24 +1430,18 @@ pub fn eval_table_expr(
                 Ok((TableVal::Row(sym_low(&a, &Int::from(256), st)), ma))
             }
             "sub8" => {
-                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                let a = va.into_row(op)?;
-                let b = vb.into_row(op)?;
+                let (a, b, mk) = eval2(st, stream)?;
                 let c256 = Int::from(256);
                 let yb = sym_low(&b, &c256, st);
                 let res = sym_low(&r_sub(&r_add(&a, &r_const_i64(256)), &yb), &c256, st);
-                Ok((TableVal::Row(res), ma || mb))
+                Ok((TableVal::Row(res), mk))
             }
             "setlow8" => {
-                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                let a = va.into_row(op)?;
-                let b = vb.into_row(op)?;
+                let (a, b, mk) = eval2(st, stream)?;
                 let c256 = Int::from(256);
                 let q = sym_quot(&a, &c256, st);
                 let bl = sym_low(&b, &c256, st);
-                Ok((TableVal::Row(r_add(&r_scale(&c256, &q), &bl)), ma || mb))
+                Ok((TableVal::Row(r_add(&r_scale(&c256, &q), &bl)), mk))
             }
             "set16" => {
                 if args.len() != 3 {
@@ -1502,14 +1481,12 @@ pub fn eval_table_expr(
                 Ok((TableVal::Row(r_add(&ctx.data_var_row, &r_const_u64(off as u64))), ma))
             }
             "equal" => {
-                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                Ok((TableVal::Flag(FlagRel::Eq(va.into_row(op)?, vb.into_row(op)?)), ma || mb))
+                let (a, b, mk) = eval2(st, stream)?;
+                Ok((TableVal::Flag(FlagRel::Eq(a, b)), mk))
             }
             "below" => {
-                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let (vb, mb) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                Ok((TableVal::Flag(FlagRel::Lt(va.into_row(op)?, vb.into_row(op)?)), ma || mb))
+                let (a, b, mk) = eval2(st, stream)?;
+                Ok((TableVal::Flag(FlagRel::Lt(a, b)), mk))
             }
             "mem8" | "mem16" | "mem32" | "mem64" => {
                 let msz: usize = match op.as_str() {
@@ -1518,12 +1495,9 @@ pub fn eval_table_expr(
                     "mem32" => 4,
                     _ => 8,
                 };
-                let (vb, mb) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let (vd, md) = eval_table_expr(ctx, &args[1], bind, st, stream)?;
-                let base = vb.into_row(op)?;
-                let disp = vd.into_row(op)?;
+                let (base, disp, mk) = eval2(st, stream)?;
                 let addr = r_add(&r_signed(&base), &r_signed(&disp));
-                if mb || md {
+                if mk {
                     return Err(format!("{op} address depends on values kept out of the trace"));
                 }
                 // 1. Stack frame
@@ -1656,6 +1630,7 @@ pub fn eval_table_expr(
                 eval_table_expr(ctx, &args[0], bind, st, stream)
             }
             _ => Err(format!("table op `{op}` not handled in verify2-rs")),
+            }
         },
         EffExpr::Lane(_, _) => Err(format!("unsupported scalar lane expr {ex:?}")),
     }

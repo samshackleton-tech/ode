@@ -133,14 +133,7 @@ pub fn is_num_placeholder(name: &str) -> bool {
     PLACEHOLDER_NUMS.contains(&name)
 }
 
-fn format_errs(context: &str, text: &str, errs: Vec<Rich<'_, char>>) -> String {
-    let msg = errs
-        .into_iter()
-        .map(|e| format!("{e} at {:?}", e.span()))
-        .collect::<Vec<_>>()
-        .join("; ");
-    format!("{context} `{text}`: {msg}")
-}
+use crate::parser::format_errs;
 
 fn pat_row_parser<'src>() -> impl Parser<'src, &'src str, Vec<Pat>, extra::Err<Rich<'src, char>>> {
     let ws = text::whitespace();

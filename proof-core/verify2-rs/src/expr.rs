@@ -15,50 +15,44 @@ use crate::state::{FlatKey, FnCtx, RangeState, RecField, SpecVal, SymState, WVal
 use crate::step::{and_bit_known, is_bit, or_bit_known};
 use crate::word::{merge_add, WordNode, WordTab};
 
+fn refute(
+    facts: &FactList,
+    prefix: &[Row],
+    suffix: &[Row],
+    stream: &mut ProofStream<'_>,
+    what: &str,
+) -> Result<(), String> {
+    match stream.pop()? {
+        ProofItem::RefuteIdx(starts, steps) => {
+            let mut given = Vec::with_capacity(prefix.len() + facts.items.len() + suffix.len());
+            given.extend_from_slice(prefix);
+            given.extend_from_slice(&facts.items);
+            given.extend_from_slice(suffix);
+            if !r_refutes(&given, starts, steps) {
+                return Err(format!("arithmetic proof does not refute {what}"));
+            }
+            Ok(())
+        }
+        ProofItem::RefuteRows(start_rows, steps) => {
+            let extra = if !prefix.is_empty() { prefix } else { suffix };
+            if !r_refutes_rows_in(facts, extra, start_rows, steps) {
+                return Err(format!("explicit-row arithmetic proof does not refute {what}"));
+            }
+            Ok(())
+        }
+        other => Err(format!("expected arithmetic proof `p`/`r` for {what}, got {other:?}")),
+    }
+}
+
 pub fn entail(facts: &FactList, g: &Row, stream: &mut ProofStream<'_>) -> Result<(), String> {
     if facts.plain(g) {
         return Ok(());
     }
-    let neg_g = r_neg(g);
-    match stream.pop()? {
-        ProofItem::RefuteIdx(starts, steps) => {
-            let mut given = Vec::with_capacity(facts.items.len() + 1);
-            given.push(neg_g);
-            given.extend_from_slice(&facts.items);
-            if !r_refutes(&given, starts, steps) {
-                return Err("arithmetic proof does not refute negated goal".to_string());
-            }
-            Ok(())
-        }
-        ProofItem::RefuteRows(start_rows, steps) => {
-            if !r_refutes_rows_in(facts, &[neg_g], start_rows, steps) {
-                return Err("explicit-row arithmetic proof does not refute negated goal".to_string());
-            }
-            Ok(())
-        }
-        other => Err(format!("expected arithmetic proof `p`/`r`, got {other:?}")),
-    }
+    refute(facts, &[r_neg(g)], &[], stream, "negated goal")
 }
 
 pub fn refute_dead(facts: &FactList, extra: &[Row], stream: &mut ProofStream<'_>) -> Result<(), String> {
-    match stream.pop()? {
-        ProofItem::RefuteIdx(starts, steps) => {
-            let mut given = Vec::with_capacity(facts.items.len() + extra.len());
-            given.extend_from_slice(&facts.items);
-            given.extend_from_slice(extra);
-            if !r_refutes(&given, starts, steps) {
-                return Err("arithmetic proof does not refute dead branch".to_string());
-            }
-            Ok(())
-        }
-        ProofItem::RefuteRows(start_rows, steps) => {
-            if !r_refutes_rows_in(facts, extra, start_rows, steps) {
-                return Err("explicit-row arithmetic proof does not refute dead branch".to_string());
-            }
-            Ok(())
-        }
-        other => Err(format!("expected arithmetic proof `p`/`r` after `dead`, got {other:?}")),
-    }
+    refute(facts, &[], extra, stream, "dead branch")
 }
 
 pub fn entail_eq(facts: &FactList, a: &Row, b: &Row, stream: &mut ProofStream<'_>) -> Result<(), String> {
@@ -66,21 +60,14 @@ pub fn entail_eq(facts: &FactList, a: &Row, b: &Row, stream: &mut ProofStream<'_
     entail(facts, &r_sub(b, a), stream)
 }
 
-pub fn linpre_row(k: &Int, terms: &[(String, Int)], env: &HashMap<String, SpecVal>) -> Result<Row, String> {
+pub fn linpre_row<'a>(
+    k: &Int,
+    terms: &[(String, Int)],
+    get: impl Fn(&str) -> Option<&'a Row>,
+) -> Result<Row, String> {
     let mut row = r_const(k.clone());
     for (anm, coeff) in terms {
-        let Some(SpecVal::Row(v)) = env.get(anm) else {
-            return Err(format!("linear entry condition names `{anm}`, which is no number here"));
-        };
-        row = r_add(&row, &r_scale(coeff, v));
-    }
-    Ok(row)
-}
-
-pub fn linpre_row_num(k: &Int, terms: &[(String, Int)], env: &HashMap<String, Row>) -> Result<Row, String> {
-    let mut row = r_const(k.clone());
-    for (anm, coeff) in terms {
-        let Some(v) = env.get(anm) else {
+        let Some(v) = get(anm) else {
             return Err(format!("linear entry condition names `{anm}`, which is no number here"));
         };
         row = r_add(&row, &r_scale(coeff, v));
@@ -167,16 +154,7 @@ pub fn sym_split(facts: &FactList, x: &Row, m: &Int, wvars: &HashSet<usize>) -> 
     }
 }
 
-pub fn quot_rem(
-    x: &Row,
-    m: &Int,
-    st: &mut SymState,
-    nonneg: bool,
-    fold_const: bool,
-) -> (Row, Row) {
-    if fold_const && x.v.is_empty() {
-        return (r_const(div_floor_pos(&x.c, m)), r_const(rem_floor_pos(&x.c, m)));
-    }
+pub fn quot_rem(x: &Row, m: &Int, st: &mut SymState, nonneg: bool) -> (Row, Row) {
     let key = (x.clone(), m.clone());
     if let Some(hit) = st.div_cache.get(&key) {
         return hit.clone();
@@ -226,7 +204,7 @@ pub fn sym_low(x: &Row, m: &Int, st: &mut SymState) -> Row {
     if let Some((_, r)) = sym_split(&st.facts, x, m, &st.word32_vars) {
         return r;
     }
-    quot_rem(x, m, st, true, false).1
+    quot_rem(x, m, st, true).1
 }
 
 pub fn sym_quot(x: &Row, m: &Int, st: &mut SymState) -> Row {
@@ -244,7 +222,7 @@ pub fn sym_quot(x: &Row, m: &Int, st: &mut SymState) -> Row {
     if let Some((q, _)) = sym_split(&st.facts, x, m, &st.word32_vars) {
         return q;
     }
-    quot_rem(x, m, st, true, false).0
+    quot_rem(x, m, st, true).0
 }
 
 pub fn get_byte(
@@ -317,23 +295,8 @@ pub fn same_call(
     st: &SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    if c1 == c2 {
+    if c1 == c2 || equiv_vals(&st.eqs, c1).contains(c2) {
         return Ok(());
-    }
-    let mut seen: HashSet<&SpecVal> = HashSet::new();
-    let mut frontier: Vec<&SpecVal> = vec![c1];
-    seen.insert(c1);
-    while let Some(cur) = frontier.pop() {
-        if cur == c2 {
-            return Ok(());
-        }
-        for (a, b) in &st.eqs {
-            if a == cur && seen.insert(b) {
-                frontier.push(b);
-            } else if b == cur && seen.insert(a) {
-                frontier.push(a);
-            }
-        }
     }
     let (SpecVal::Call(n1, args1), SpecVal::Call(n2, args2)) = (c1, c2) else {
         return Err(format!("mismatched call `{c1:?}` vs `{c2:?}`"));
@@ -397,7 +360,7 @@ fn as_num_with(
             let Some(ref mut strm) = stream else {
                 return Err(format!("expected scalar number, got `{v:?}`"));
             };
-            let (tag, idx) = strm.pop_tag(None)?;
+            let (tag, idx) = strm.pop_tag()?;
             let tag = tag.to_string();
             if tag == "held" {
                 let hv = held_values(st);
@@ -501,7 +464,7 @@ pub fn eval_sexpr(
                         return Err(format!("unsupported divisor in `{bop}`: {rv:?}"));
                     }
                     let nn = (lv.v.is_empty() && !lv.c.is_negative()) || st.facts.contains_exact(&lv);
-                    let (q, rem) = quot_rem(&lv, &rv.c, st, nn, false);
+                    let (q, rem) = quot_rem(&lv, &rv.c, st, nn);
                     Ok(SpecVal::Row(if bop == "%" { rem } else { q }))
                 }
                 _ => Err(format!("unsupported binary spec op `{bop}`")),
@@ -794,7 +757,7 @@ pub fn eval_cond_val(
             _ => Err(format!("unsupported ifx op `{cop}`")),
         };
     }
-    let (tag, _) = stream.pop_tag(None)?;
+    let (tag, _) = stream.pop_tag()?;
     let tag = tag.to_string();
     match cop {
         "<" | ">=" => match tag.as_str() {
@@ -835,19 +798,6 @@ pub fn eval_cond_val(
             _ => Err(format!("expected `eq`/`lt`/`gt` for `{cop}`, got `{tag}`")),
         },
         _ => Err(format!("unsupported ifx op `{cop}`")),
-    }
-}
-
-pub fn eval_cond(
-    ctx: &FnCtx<'_>,
-    cond: &SExpr,
-    env: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<bool, String> {
-    match eval_cond_val(ctx, cond, env, st, stream)? {
-        CondVal::Bool(b) => Ok(b),
-        CondVal::Bit(_) => Err("a condition that is not true or false".to_string()),
     }
 }
 
@@ -917,7 +867,7 @@ pub fn expand_eq(
         }
         push_call_if_absent(lhs, &mut calls);
         push_call_if_absent(rhs, &mut calls);
-        let (tag, idx) = stream.pop_tag(None)?;
+        let (tag, idx) = stream.pop_tag()?;
         let tag = tag.to_string();
         if tag == "same" {
             let ci_idx = idx / 256;
@@ -966,6 +916,17 @@ pub fn expand_eq(
     Err("spec equality exceeded open limit".to_string())
 }
 
+fn cmp_rows(op: &str, lr: &Row, rr: &Row) -> Option<Vec<Row>> {
+    match op {
+        "<=" => Some(vec![r_sub(rr, lr)]),
+        "<" => Some(vec![r_sub(&r_sub(rr, lr), &r_const_i64(1))]),
+        ">=" => Some(vec![r_sub(lr, rr)]),
+        ">" => Some(vec![r_sub(&r_sub(lr, rr), &r_const_i64(1))]),
+        "==" => Some(vec![r_sub(lr, rr), r_sub(rr, lr)]),
+        _ => None,
+    }
+}
+
 pub fn check_fact(
     ctx: &FnCtx<'_>,
     fact: &SExpr,
@@ -985,13 +946,11 @@ pub fn check_fact(
     }
     let lr = lv.as_row().ok_or_else(|| format!("non-numeric lhs in fact {fact:?}"))?;
     let rr = rv.as_row().ok_or_else(|| format!("non-numeric rhs in fact {fact:?}"))?;
-    match op {
-        "<=" => entail(&st.facts, &r_sub(rr, lr), stream),
-        "<" => entail(&st.facts, &r_sub(&r_sub(rr, lr), &r_const_i64(1)), stream),
-        ">=" => entail(&st.facts, &r_sub(lr, rr), stream),
-        ">" => entail(&st.facts, &r_sub(&r_sub(lr, rr), &r_const_i64(1)), stream),
-        _ => Err(format!("unsupported fact op `{op}`")),
+    let rows = cmp_rows(op, lr, rr).ok_or_else(|| format!("unsupported fact op `{op}`"))?;
+    for r in &rows {
+        entail(&st.facts, r, stream)?;
     }
+    Ok(())
 }
 
 pub fn assume_fact(
@@ -1024,16 +983,9 @@ pub fn assume_fact(
     }
     let lr = lv.as_row().ok_or_else(|| format!("non-numeric lhs in assumed fact {fact:?}"))?;
     let rr = rv.as_row().ok_or_else(|| format!("non-numeric rhs in assumed fact {fact:?}"))?;
-    match op {
-        "<=" => st.facts.push(r_sub(rr, lr)),
-        "<" => st.facts.push(r_sub(&r_sub(rr, lr), &r_const_i64(1))),
-        ">=" => st.facts.push(r_sub(lr, rr)),
-        ">" => st.facts.push(r_sub(&r_sub(lr, rr), &r_const_i64(1))),
-        "==" => {
-            st.facts.push(r_sub(lr, rr));
-            st.facts.push(r_sub(rr, lr));
-        }
-        _ => return Err(format!("unsupported assumed fact op `{op}`")),
+    let rows = cmp_rows(op, lr, rr).ok_or_else(|| format!("unsupported assumed fact op `{op}`"))?;
+    for r in rows {
+        st.facts.push(r);
     }
     Ok(())
 }
@@ -1230,7 +1182,7 @@ pub fn w_env(ctx: &FnCtx<'_>) -> HashMap<String, WVal> {
             _ => {}
         }
     }
-    for (&j_f, (fnm, _, cnt8, l_idx)) in &ctx.tables_by_j {
+    for (&j_f, (fnm, cnt8, l_idx)) in &ctx.tables_by_j {
         we.insert(fnm.clone(), WVal::Lanes(j_f, *cnt8, *l_idx));
     }
     we

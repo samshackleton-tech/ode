@@ -30,7 +30,7 @@ use crate::step::{
     sym_store_words, sym_vec16, sym_vec4, sym_word_addr, vec_of, vec_of_512, TableVal,
 };
 use crate::table::{
-    is_mask_placeholder, is_vec_placeholder, parse_row, vec_reg_index, wide_to_vec, BindVal,
+    is_mask_placeholder, is_vec_placeholder, parse_row, wide_to_vec, BindVal,
     EffExpr, EffStmt, Table,
 };
 use crate::word::{KnownMap, WordTab};
@@ -54,87 +54,134 @@ fn place_marked_frame_set<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<i64
     }
 }
 
+fn build_env_from_bindings(
+    ctx: &FnCtx<'_>,
+    names: &[(String, String)],
+    frame_vars: &[(String, i64)],
+    st: &SymState,
+    pc: u64,
+    kind: &str,
+) -> Result<HashMap<String, SpecVal>, String> {
+    // (`Core.lean:placeEnv`. No name is given twice here: the parser refuses a place that does.)
+    let mut penv = ctx.env.clone();
+    for (nm, o) in frame_vars {
+        let (v, _) = st
+            .stack_mem
+            .get(o)
+            .ok_or_else(|| format!("at {kind} {pc} stack slot {o} is not initialized"))?;
+        penv.insert(nm.clone(), SpecVal::Row(v.clone()));
+    }
+    for (nm, rn) in names {
+        let r = st
+            .regs
+            .get(rn)
+            .ok_or_else(|| format!("at {kind} {pc} register `{rn}` is out of range"))?;
+        penv.insert(nm.clone(), SpecVal::Row(r.clone()));
+    }
+    Ok(penv)
+}
+
 fn build_place_env(
     ctx: &FnCtx<'_>,
     pl: &Place,
     st: &SymState,
     kind: &str,
 ) -> Result<HashMap<String, SpecVal>, String> {
-    // (`Core.lean:placeEnv`. No name is given twice here: the parser refuses a place that does.)
-    let mut penv = ctx.env.clone();
-    for (nm, o) in &pl.frame_vars {
-        let (v, _) = st
-            .stack_mem
-            .get(o)
-            .ok_or_else(|| format!("at {kind} {} stack slot {o} is not initialized", pl.pc))?;
-        penv.insert(nm.clone(), SpecVal::Row(v.clone()));
-    }
-    for (nm, rn) in &pl.names {
-        let r = st
-            .regs
-            .get(rn)
-            .ok_or_else(|| format!("at {kind} {} register `{rn}` is out of range", pl.pc))?;
-        penv.insert(nm.clone(), SpecVal::Row(r.clone()));
-    }
-    Ok(penv)
+    build_env_from_bindings(ctx, &pl.names, &pl.frame_vars, st, pl.pc, kind)
 }
 
-fn check_arrive_join(
+fn place_clauses_ok(ctx: &FnCtx<'_>, pl: &Place, st: &SymState) -> bool {
+    pl.keep.contains(ctx.sp_reg)
+        && !pl.names.iter().any(|(_, rn)| !st.regs.contains_key(rn))
+        && !pl.frame_vars.iter().any(|(_, o)| !st.stack_mem.contains_key(o))
+        && (pl.cells.is_empty() || ctx.val_arrays_list.is_empty())
+}
+
+fn snapshot_marks(
     ctx: &FnCtx<'_>,
     pl: &Place,
-    first_j: &SymState,
+    src: &SymState,
+    into: &mut SymState,
+    stack_filter: impl Fn(i64, &Row) -> bool,
+) {
+    let marked = place_marked_set(ctx, pl);
+    let marked_frame = place_marked_frame_set(ctx, pl);
+    for &r in ctx.reg_names {
+        into.marks.insert(r.to_string(), src.marks[r] || marked.contains(r));
+    }
+    into.gen_slot_marks.clear();
+    for o in pl.gen_frame_vars() {
+        let mk = src.stack_mem.get(&o).map_or(true, |(_, m)| *m) || marked_frame.contains(&o);
+        into.gen_slot_marks.insert(o, mk);
+    }
+    into.stack_mem = src
+        .stack_mem
+        .iter()
+        .filter(|(&o, (v, _))| !pl.is_dropped_frame(o) && stack_filter(o, v))
+        .map(|(&o, (v, mk))| (o, (v.clone(), *mk || marked_frame.contains(&o))))
+        .collect();
+}
+
+fn check_arrival(
+    ctx: &FnCtx<'_>,
+    pl: &Place,
+    first: &SymState,
     arr_st: &mut SymState,
     stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
+    kind: &str,
+) -> Result<HashMap<String, SpecVal>, String> {
     for kr in &pl.keep {
-        if arr_st.regs.get(kr) != first_j.regs.get(kr) {
-            return Err(format!("at join place {} register {kr} does not match first arrival", pl.pc));
+        if arr_st.regs.get(kr) != first.regs.get(kr) {
+            return Err(format!("at {kind} {} register {kr} does not hold what it held on first coming there", pl.pc));
         }
     }
     for &r in ctx.reg_names {
-        if !first_j.marks[r] && arr_st.marks[r] {
+        if !first.marks[r] && arr_st.marks[r] {
             return Err(format!(
-                "at join place {} register {r} may depend on values kept out of the trace",
+                "at {kind} {} register {r} may depend on values kept out of the trace",
                 pl.pc
             ));
         }
     }
-    for (&o, &(ref fv, fmk)) in &first_j.stack_mem {
+    for (&o, &(ref fv, fmk)) in &first.stack_mem {
         match arr_st.stack_mem.get(&o) {
             Some((av, amk)) if av == fv => {
                 if !fmk && *amk {
                     return Err(format!(
-                        "at join place {} stack slot {o} may depend on values kept out of the trace",
+                        "at {kind} {} stack slot {o} may depend on values kept out of the trace",
                         pl.pc
                     ));
                 }
             }
             _ => {
-                return Err(format!("at join place {} stack slot {o} does not match first arrival", pl.pc));
+                return Err(format!(
+                    "at {kind} {} stack slot {o} does not hold what it held on first coming there",
+                    pl.pc
+                ));
             }
         }
     }
     for &(_, o) in &pl.frame_vars {
         match arr_st.stack_mem.get(&o) {
             Some((_, amk)) => {
-                if first_j.gen_slot_marks.get(&o) == Some(&false) && *amk {
+                if first.gen_slot_marks.get(&o) == Some(&false) && *amk {
                     return Err(format!(
-                        "at join place {} stack slot {o} may depend on values kept out of the trace",
+                        "at {kind} {} stack slot {o} may depend on values kept out of the trace",
                         pl.pc
                     ));
                 }
             }
             None => {
-                return Err(format!("at join place {} stack slot {o} is not initialized", pl.pc));
+                return Err(format!("at {kind} {} stack slot {o} is not initialized", pl.pc));
             }
         }
     }
-    for &vr in &first_j.vec_intact {
+    for &vr in &first.vec_intact {
         if !arr_st.vec_intact.contains(&vr) {
-            return Err(format!("at join place {} callee-saved vector register v{vr} was modified", pl.pc));
+            return Err(format!("at {kind} {} callee-saved vector register v{vr} was modified", pl.pc));
         }
     }
-    let penv = build_place_env(ctx, pl, arr_st, "join place")?;
+    let penv = build_place_env(ctx, pl, arr_st, kind)?;
     for fct in &pl.facts {
         check_fact(ctx, fct, &penv, arr_st, stream)?;
     }
@@ -143,7 +190,8 @@ fn check_arrive_join(
         lanes_shown(ctx, pl, arr_st)?;
         cells_shown(ctx, pl, arr_st)?;
     }
-    range_shown(ctx, pl, &penv, arr_st, stream)
+    range_shown(ctx, pl, &penv, arr_st, stream)?;
+    Ok(penv)
 }
 
 fn build_join_first(
@@ -152,11 +200,7 @@ fn build_join_first(
     st: &SymState,
     pl: &Place,
 ) -> Result<SymState, String> {
-    if !pl.keep.contains(ctx.sp_reg)
-        || pl.names.iter().any(|(_, rn)| !st.regs.contains_key(rn))
-        || pl.frame_vars.iter().any(|(_, o)| !st.stack_mem.contains_key(o))
-        || (!pl.cells.is_empty() && !ctx.val_arrays_list.is_empty())
-    {
+    if !place_clauses_ok(ctx, pl, st) {
         return Err(format!("at join place {} invalid keep/name/slot/cell clause", pl.pc));
     }
     let bn = base_st.nvars;
@@ -172,17 +216,11 @@ fn build_join_first(
             ));
         }
     }
-    let marked_frame = place_marked_frame_set(ctx, pl);
     let mut first_j = base_st.clone();
     for kr in &pl.keep {
         first_j.regs.insert(kr.clone(), st.regs[kr].clone());
     }
-    first_j.stack_mem = st
-        .stack_mem
-        .iter()
-        .filter(|(&o, (v, _))| !pl.is_dropped_frame(o) && v.max_var() <= bn)
-        .map(|(&o, (v, mk))| (o, (v.clone(), *mk || marked_frame.contains(&o))))
-        .collect();
+    snapshot_marks(ctx, pl, st, &mut first_j, |_, v| v.max_var() <= bn);
     for &o in &pl.frame_keep {
         if !first_j.stack_mem.contains_key(&o) {
             return Err(format!(
@@ -191,21 +229,12 @@ fn build_join_first(
             ));
         }
     }
-    first_j.gen_slot_marks.clear();
-    for o in pl.gen_frame_vars() {
-        let mk = st.stack_mem.get(&o).map_or(true, |(_, m)| *m) || marked_frame.contains(&o);
-        first_j.gen_slot_marks.insert(o, mk);
-    }
     first_j.vec_intact = base_st
         .vec_intact
         .iter()
         .copied()
         .filter(|vr| st.vec_intact.contains(vr))
         .collect();
-    let marked = place_marked_set(ctx, pl);
-    for &r in ctx.reg_names {
-        first_j.marks.insert(r.to_string(), st.marks[r] || marked.contains(r));
-    }
     Ok(first_j)
 }
 
@@ -218,10 +247,7 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     g.spill.clear();
     g.frame_w.clear();
     g.range = None;
-    g.flags_zf = None;
-    g.flags_cf = None;
-    g.flag_mark_zf = true;
-    g.flag_mark_cf = true;
+    g.clobber_flags();
     g.low_clean.clear();
     let base_v = g.nvars;
     let gslots = pl.gen_frame_vars();
@@ -253,76 +279,86 @@ fn arrive_loop(
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    for kr in &pl.keep {
-        if st.regs.get(kr) != seen.first.regs.get(kr) {
-            return Err(format!(
-                "at place {} register {kr} does not hold what it held on first coming there",
-                pl.pc
-            ));
-        }
-    }
-    for &r in ctx.reg_names {
-        if !seen.first.marks[r] && st.marks[r] {
-            return Err(format!(
-                "at place {} register {r} may depend on values kept out of the trace",
-                pl.pc
-            ));
-        }
-    }
-    for (&o, &(ref fv, fmk)) in &seen.first.stack_mem {
-        match st.stack_mem.get(&o) {
-            Some((av, amk)) if av == fv => {
-                if !fmk && *amk {
-                    return Err(format!(
-                        "at place {} stack slot {o} may depend on values kept out of the trace",
-                        pl.pc
-                    ));
-                }
-            }
-            _ => {
-                return Err(format!(
-                    "at place {} stack slot {o} does not hold what it held on first coming there",
-                    pl.pc
-                ));
-            }
-        }
-    }
-    for &(_, o) in &pl.frame_vars {
-        match st.stack_mem.get(&o) {
-            Some((_, amk)) => {
-                if seen.first.gen_slot_marks.get(&o) == Some(&false) && *amk {
-                    return Err(format!(
-                        "at place {} stack slot {o} may depend on values kept out of the trace",
-                        pl.pc
-                    ));
-                }
-            }
-            None => {
-                return Err(format!("at place {} stack slot {o} is not initialized", pl.pc));
-            }
-        }
-    }
-    for &vr in &seen.first.vec_intact {
-        if !st.vec_intact.contains(&vr) {
-            return Err(format!("at place {} callee-saved vector register v{vr} was modified", pl.pc));
-        }
-    }
-    let penv = build_place_env(ctx, pl, st, "place")?;
-    for fct in &pl.facts {
-        check_fact(ctx, fct, &penv, st, stream)?;
-    }
-    if !pl.lanes.is_empty() || !pl.cells.is_empty() {
-        sym_know(st, stream, 200)?;
-        lanes_shown(ctx, pl, st)?;
-        cells_shown(ctx, pl, st)?;
-    }
-    range_shown(ctx, pl, &penv, st, stream)?;
+    let penv = check_arrival(ctx, pl, &seen.first, st, stream, "place")?;
     let (Some(ref dec_e), Some(ref orig_dec)) = (&pl.decreases, &seen.dec) else {
         return Err(format!("at place {} a loop back-edge requires a `decreases` measure", pl.pc));
     };
     let new_dec_v = eval_sexpr(ctx, dec_e, &penv, st, Some(stream))?;
     let new_dec = as_num(ctx, new_dec_v, &penv, st, Some(stream))?;
     entail(&st.facts, &r_sub(&r_sub(orig_dec, &new_dec), &r_const_i64(1)), stream)
+}
+
+fn resolve_flag(st: &SymState, cond_flag: &str, what: &str) -> Result<(FlagRel, bool), String> {
+    if cond_flag == "hi" {
+        let mk = st.flag_mark_zf || st.flag_mark_cf;
+        match (&st.flags_zf, &st.flags_cf) {
+            (Some(FlagRel::Eq(za, zb)), Some(FlagRel::Lt(ca, cb))) if za == ca && zb == cb => {
+                Ok((FlagRel::Lt(zb.clone(), za.clone()), mk))
+            }
+            _ => Err(format!("{what} on `hi`/`nhi` without matching cmp flags")),
+        }
+    } else {
+        let mk = st.flag_mark(cond_flag);
+        let f = st
+            .flag_rel(cond_flag)
+            .cloned()
+            .ok_or_else(|| format!("{what} on unset flag `{cond_flag}`"))?;
+        Ok((f, mk))
+    }
+}
+
+/// Split on a flag relation, consuming `live`/`dead`/`neq` proof items in exact stream order.
+/// Returns the live ways as `(flag_is_true, extra_facts, neq_row)`.
+fn split_on_flag(
+    st: &SymState,
+    frel: FlagRel,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<(bool, Vec<Row>, Option<Row>)>, String> {
+    let mut ways: Vec<(bool, Vec<Row>, Option<Row>)> = Vec::new();
+    let mut assume_way = |f_is_true: bool, w_facts: Vec<Row>, stream: &mut ProofStream<'_>| -> Result<(), String> {
+        if w_facts.iter().any(|r| r.v.is_empty() && r.c.is_negative()) {
+            return Ok(());
+        }
+        if w_facts.iter().all(|r| r.v.is_empty()) {
+            ways.push((f_is_true, Vec::new(), None));
+            return Ok(());
+        }
+        let (tag_w, _) = stream.pop_tag()?;
+        let tag_w = tag_w.to_string();
+        if tag_w == "live" {
+            ways.push((f_is_true, w_facts, None));
+            Ok(())
+        } else if tag_w == "dead" {
+            refute_dead(&st.facts, &w_facts, stream)
+        } else {
+            Err(format!("expected `live`/`dead`, got `{tag_w}`"))
+        }
+    };
+    match frel {
+        FlagRel::Eq(a, b) => {
+            let diff_ab = r_sub(&a, &b);
+            let diff_ba = r_sub(&b, &a);
+            if !st.neq.contains(&diff_ab) && !st.neq.contains(&diff_ba) {
+                assume_way(true, vec![diff_ab.clone(), diff_ba.clone()], stream)?;
+            }
+            if diff_ab.v.is_empty() {
+                if !diff_ab.c.is_zero() {
+                    ways.push((false, Vec::new(), None));
+                }
+            } else if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "neq") {
+                stream.pos += 1;
+                ways.push((false, Vec::new(), Some(diff_ab)));
+            } else {
+                assume_way(false, vec![r_sub(&diff_ab, &r_const_i64(1))], stream)?;
+                assume_way(false, vec![r_sub(&diff_ba, &r_const_i64(1))], stream)?;
+            }
+        }
+        FlagRel::Lt(a, b) => {
+            assume_way(true, vec![r_sub(&r_sub(&b, &a), &r_const_i64(1))], stream)?;
+            assume_way(false, vec![r_sub(&a, &b)], stream)?;
+        }
+    }
+    Ok(ways)
 }
 
 fn check_return_body(
@@ -421,19 +457,20 @@ fn result_follows_trace(ctx: &FnCtx<'_>) -> bool {
     ctx.fn_decl.result.is_some() && (ctx.result_pass || ctx.fn_decl.result_dep.is_none())
 }
 
-fn check_return_invariants(
+fn check_frame_restored(
     ctx: &FnCtx<'_>,
     st: &SymState,
     stream: &mut ProofStream<'_>,
+    what: &str,
 ) -> Result<(), String> {
     entail_eq(&st.facts, &st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg], stream)?;
     if st.marks[ctx.sp_reg] {
-        return Err("at return stack pointer may depend on values kept out of the trace".to_string());
+        return Err(format!("at {what} stack pointer may depend on values kept out of the trace"));
     }
     if ctx.is_arm {
         entail_eq(&st.facts, &st.regs["x30"], &ctx.entry_regs["x30"], stream)?;
         if st.marks["x30"] {
-            return Err("at return link register x30 may depend on values kept out of the trace".to_string());
+            return Err(format!("at {what} link register x30 may depend on values kept out of the trace"));
         }
     }
     for r in &ctx.callee_saved {
@@ -441,9 +478,18 @@ fn check_return_invariants(
     }
     for &vr in &ctx.callee_saved_vec {
         if !st.vec_intact.contains(&vr) {
-            return Err(format!("at return callee-saved vector register v{vr} was modified"));
+            return Err(format!("at {what} callee-saved vector register v{vr} was modified"));
         }
     }
+    Ok(())
+}
+
+fn check_return_invariants(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    check_frame_restored(ctx, st, stream, "return")?;
     if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
         return Err("at return the returned value may depend on values kept out of the trace".to_string());
     }
@@ -492,7 +538,6 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
                 "stack pointer offset {sp_c} outside declared frame [{low}, 0]"
             ));
         }
-        st.min_sp = st.min_sp.min(sp_c);
         st.stack_mem.retain(|&o, _| o >= sp_c);
         st.frame_w.retain(|&o, _| o >= sp_c);
         st.spill.retain(|k, _| {
@@ -524,10 +569,10 @@ fn onward(
                 return Err(format!("at join place {pc} a path returns to it (add `decreases` for a loop)"));
             }
             if let Some(first_j) = jdone.get(&pc) {
-                return check_arrive_join(ctx, pl, first_j, &mut st, stream);
+                return check_arrival(ctx, pl, first_j, &mut st, stream, "join place").map(drop);
             }
             let first_j = build_join_first(ctx, base_st, &st, pl)?;
-            check_arrive_join(ctx, pl, &first_j, &mut st, stream)?;
+            check_arrival(ctx, pl, &first_j, &mut st, stream, "join place")?;
             let mut gj = generalize_state(ctx, pl, &first_j);
             let penv2 = build_place_env(ctx, pl, &gj, "join place")?;
             for fct in &pl.facts {
@@ -546,11 +591,7 @@ fn onward(
             return arrive_loop(ctx, pl, entry, &mut st, stream);
         }
         // First arrival at this loop place: check invariants, generalize, push onto `seen`.
-        if !pl.keep.contains(ctx.sp_reg)
-            || pl.names.iter().any(|(_, rn)| !st.regs.contains_key(rn))
-            || pl.frame_vars.iter().any(|(_, o)| !st.stack_mem.contains_key(o))
-            || (!pl.cells.is_empty() && !ctx.val_arrays_list.is_empty())
-        {
+        if !place_clauses_ok(ctx, pl, &st) {
             return Err(format!("at place {pc} invalid keep/name/slot/cell clause"));
         }
         let penv = build_place_env(ctx, pl, &st, "place")?;
@@ -564,28 +605,10 @@ fn onward(
         }
         range_shown(ctx, pl, &penv, &mut st, stream)?;
 
-        let marked = place_marked_set(ctx, pl);
-        let marked_frame = place_marked_frame_set(ctx, pl);
         let mut first_snap = st.clone();
-        for &r in ctx.reg_names {
-            first_snap.marks.insert(r.to_string(), st.marks[r] || marked.contains(r));
-        }
-        first_snap.gen_slot_marks.clear();
-        for o in pl.gen_frame_vars() {
-            let mk = st.stack_mem.get(&o).map_or(true, |(_, m)| *m) || marked_frame.contains(&o);
-            first_snap.gen_slot_marks.insert(o, mk);
-        }
-        first_snap.stack_mem = st
-            .stack_mem
-            .iter()
-            .filter(|(&o, _)| !pl.is_dropped_frame(o))
-            .map(|(&o, (v, mk))| (o, (v.clone(), *mk || marked_frame.contains(&o))))
-            .collect();
+        snapshot_marks(ctx, pl, &st, &mut first_snap, |_, _| true);
 
         let mut pst = generalize_state(ctx, pl, &first_snap);
-        for &r in ctx.reg_names {
-            pst.marks.insert(r.to_string(), first_snap.marks[r]);
-        }
         let penv2 = build_place_env(ctx, pl, &pst, "place")?;
         for fct in &pl.facts {
             assume_fact(ctx, fct, &penv2, &mut pst, Some(stream))?;
@@ -652,21 +675,7 @@ fn explore(
         if let Some(chks) = ctx.proof.checks.get(&pc) {
             for chk in chks {
                 let mut chk_st = st.clone();
-                let mut cenv = ctx.env.clone();
-                for (nm, o) in &chk.frame_vars {
-                    let (v, _) = chk_st
-                        .stack_mem
-                        .get(o)
-                        .ok_or_else(|| format!("at check {pc} stack slot {o} is not initialized"))?;
-                    cenv.insert(nm.clone(), SpecVal::Row(v.clone()));
-                }
-                for (nm, rn) in &chk.names {
-                    let r = chk_st
-                        .regs
-                        .get(rn)
-                        .ok_or_else(|| format!("at check {pc} register {rn} is out of range"))?;
-                    cenv.insert(nm.clone(), SpecVal::Row(r.clone()));
-                }
+                let cenv = build_env_from_bindings(ctx, &chk.names, &chk.frame_vars, &chk_st, pc, "check")?;
                 for fct in &chk.facts {
                     check_fact(ctx, fct, &cenv, &mut chk_st, stream)?;
                 }
@@ -720,24 +729,7 @@ fn explore(
                                     }
                                     let ra = reg_name_from_bind(&bind, ra_tok);
                                     let rb = reg_name_from_bind(&bind, rb_tok);
-                                    let (mk_flag, frel) = if cond_flag == "hi" {
-                                        let mk = st.flag_mark_zf || st.flag_mark_cf;
-                                        match (&st.flags_zf, &st.flags_cf) {
-                                            (Some(FlagRel::Eq(za, zb)), Some(FlagRel::Lt(ca, cb)))
-                                                if za == ca && zb == cb =>
-                                            {
-                                                (mk, FlagRel::Lt(zb.clone(), za.clone()))
-                                            }
-                                            _ => return Err("select on `hi`/`nhi` without matching cmp flags".to_string()),
-                                        }
-                                    } else {
-                                        let mk = st.flag_mark(cond_flag);
-                                        let f = st
-                                            .flag_rel(cond_flag)
-                                            .cloned()
-                                            .ok_or_else(|| format!("select on unset flag `{cond_flag}`"))?;
-                                        (mk, f)
-                                    };
+                                    let (frel, mk_flag) = resolve_flag(&st, cond_flag, "select")?;
                                     let mk_ra = *st
                                         .marks
                                         .get(&ra)
@@ -747,63 +739,20 @@ fn explore(
                                         .get(&rb)
                                         .ok_or_else(|| format!("unknown select register `{rb}`"))?;
                                     let mk_out = mk_flag || mk_ra || mk_rb;
-                                    let mut live_sel: Vec<(Row, Vec<Row>, Option<Row>)> = Vec::new();
-                                    let mut assume_sel = |f_is_true: bool, w_facts: Vec<Row>, stream: &mut ProofStream<'_>| -> Result<(), String> {
-                                        let chosen_val = if f_is_true == want { st.regs[&ra].clone() } else { st.regs[&rb].clone() };
-                                        if w_facts.iter().any(|r| r.v.is_empty() && r.c.is_negative()) {
-                                            return Ok(());
-                                        }
-                                        if w_facts.iter().all(|r| r.v.is_empty()) {
-                                            live_sel.push((chosen_val, Vec::new(), None));
-                                            return Ok(());
-                                        }
-                                        let (tag_w, _) = stream.pop_tag(None)?;
-                                        let tag_w = tag_w.to_string();
-                                        if tag_w == "live" {
-                                            live_sel.push((chosen_val, w_facts, None));
-                                            Ok(())
-                                        } else if tag_w == "dead" {
-                                            refute_dead(&st.facts, &w_facts, stream)
-                                        } else {
-                                            Err(format!("expected `live`/`dead`, got `{tag_w}`"))
-                                        }
-                                    };
-                                    match frel {
-                                        FlagRel::Eq(a_row, b_row) => {
-                                            let diff_ab = r_sub(&a_row, &b_row);
-                                            let diff_ba = r_sub(&b_row, &a_row);
-                                            if !st.neq.contains(&diff_ab) && !st.neq.contains(&diff_ba) {
-                                                assume_sel(true, vec![diff_ab.clone(), diff_ba.clone()], stream)?;
-                                            }
-                                            if diff_ab.v.is_empty() {
-                                                if !diff_ab.c.is_zero() {
-                                                    let chosen = if !want { st.regs[&ra].clone() } else { st.regs[&rb].clone() };
-                                                    live_sel.push((chosen, Vec::new(), None));
-                                                }
-                                            } else if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "neq") {
-                                                stream.pos += 1;
-                                                let chosen = if !want { st.regs[&ra].clone() } else { st.regs[&rb].clone() };
-                                                live_sel.push((chosen, Vec::new(), Some(diff_ab)));
-                                            } else {
-                                                assume_sel(false, vec![r_sub(&diff_ab, &r_const_i64(1))], stream)?;
-                                                assume_sel(false, vec![r_sub(&diff_ba, &r_const_i64(1))], stream)?;
-                                            }
-                                        }
-                                        FlagRel::Lt(a_row, b_row) => {
-                                            assume_sel(true, vec![r_sub(&r_sub(&b_row, &a_row), &r_const_i64(1))], stream)?;
-                                            assume_sel(false, vec![r_sub(&a_row, &b_row)], stream)?;
-                                        }
-                                    }
-                                    let Some((last_val, last_wf, last_nq)) = live_sel.pop() else {
+                                    let mut live_sel = split_on_flag(&st, frel, stream)?;
+                                    let Some((last_t, last_wf, last_nq)) = live_sel.pop() else {
                                         return Ok(());
                                     };
-                                    for (val, wf, nq) in live_sel {
+                                    let pick = |f_t: bool| {
+                                        if f_t == want { st.regs[&ra].clone() } else { st.regs[&rb].clone() }
+                                    };
+                                    for (f_t, wf, nq) in live_sel {
                                         let mut st_w = st.clone();
                                         st_w.facts.extend_rows(wf);
                                         if let Some(d) = nq {
                                             st_w.neq.push(d);
                                         }
-                                        st_w.regs.insert(dst.clone(), val);
+                                        st_w.regs.insert(dst.clone(), pick(f_t));
                                         st_w.marks.insert(dst.clone(), mk_out);
                                         if mk_out {
                                             st_w.low_clean.remove(&dst);
@@ -811,6 +760,7 @@ fn explore(
                                         settle_stack_at(ctx, &mut st_w, stream)?;
                                         onward(ctx, base_st, seen, jstack, jdone, st_w, nxt, stream, fuel)?;
                                     }
+                                    let last_val = pick(last_t);
                                     st.facts.extend_rows(last_wf);
                                     if let Some(d) = last_nq {
                                         st.neq.push(d);
@@ -991,7 +941,6 @@ fn explore(
                                 st.frame_w.retain(|&c, _| {
                                     c.checked_add(4).map_or(false, |ce| ce <= o) || o_end <= c
                                 });
-                                st.min_sp = st.min_sp.min(o);
                             } else if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
                                 sym_store8_out(ctx, &mut st, w, cnt, &off, &val, stream)?;
                             } else {
@@ -1107,28 +1056,18 @@ fn explore(
                                 ctx.ret_reg
                             ));
                         }
-                        entail_eq(&st.facts, &st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg], stream)?;
-                        if st.marks[ctx.sp_reg] {
-                            return Err("at tail call stack pointer may depend on values kept out of the trace".to_string());
-                        }
-                        if ctx.is_arm {
-                            entail_eq(&st.facts, &st.regs["x30"], &ctx.entry_regs["x30"], stream)?;
-                            if st.marks["x30"] {
-                                return Err("at tail call link register x30 may depend on values kept out of the trace".to_string());
-                            }
-                        }
                         for r in &ctx.callee_saved {
                             if !c_keeps.contains(r) {
                                 return Err(format!("tail callee `{tval_str}` does not preserve `{r}`"));
                             }
-                            entail_eq(&st.facts, &st.regs[r], &ctx.entry_regs[r], stream)?;
                         }
-                        let c_kv_set = callee_keeps_vec_set(ctx, c);
+                        let c_kv_set = callee_keeps_vec_set(ctx.is_arm, c);
                         for &vr in &ctx.callee_saved_vec {
-                            if !st.vec_intact.contains(&vr) || !c_kv_set.contains(&vr) {
+                            if !c_kv_set.contains(&vr) {
                                 return Err(format!("at tail call callee-saved vector register v{vr} not preserved"));
                             }
                         }
+                        check_frame_restored(ctx, &st, stream, "tail call")?;
                         tail_frame_operands_ok(ctx, c, &st)?;
                         do_sym_call(ctx, c, &tval_str, &mut st, 0, 0, true, stream)?;
                         if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
@@ -1146,77 +1085,16 @@ fn explore(
                         next_pc = target;
                         break;
                     };
-                    let frel = if cond_flag == "hi" {
-                        if st.flag_mark_zf || st.flag_mark_cf {
-                            return Err("jump on a flag that may depend on values kept out of the trace".to_string());
-                        }
-                        match (&st.flags_zf, &st.flags_cf) {
-                            (Some(FlagRel::Eq(za, zb)), Some(FlagRel::Lt(ca, cb)))
-                                if za == ca && zb == cb =>
-                            {
-                                FlagRel::Lt(zb.clone(), za.clone())
-                            }
-                            _ => return Err("jump on `hi` without matching cmp flags".to_string()),
-                        }
-                    } else {
-                        if st.flag_mark(cond_flag) {
-                            return Err("jump on a flag that may depend on values kept out of the trace".to_string());
-                        }
-                        st.flag_rel(cond_flag)
-                            .cloned()
-                            .ok_or_else(|| format!("jump on unset flag `{cond_flag}`"))?
-                    };
-                    let mut live_ways: Vec<(u64, Vec<Row>, Option<Row>)> = Vec::new();
-                    let mut assume_way = |f_is_true: bool, w_facts: Vec<Row>, stream: &mut ProofStream<'_>| -> Result<(), String> {
-                        let dest = if f_is_true == want { target } else { nxt };
-                        if w_facts.iter().any(|r| r.v.is_empty() && r.c.is_negative()) {
-                            return Ok(());
-                        }
-                        if w_facts.iter().all(|r| r.v.is_empty()) {
-                            live_ways.push((dest, Vec::new(), None));
-                            return Ok(());
-                        }
-                        let (tag_w, _) = stream.pop_tag(None)?;
-                        let tag_w = tag_w.to_string();
-                        if tag_w == "live" {
-                            live_ways.push((dest, w_facts, None));
-                            Ok(())
-                        } else if tag_w == "dead" {
-                            refute_dead(&st.facts, &w_facts, stream)
-                        } else {
-                            Err(format!("expected `live`/`dead`, got `{tag_w}`"))
-                        }
-                    };
-                    match frel {
-                        FlagRel::Eq(a, b) => {
-                            let diff_ab = r_sub(&a, &b);
-                            let diff_ba = r_sub(&b, &a);
-                            if !st.neq.contains(&diff_ab) && !st.neq.contains(&diff_ba) {
-                                assume_way(true, vec![diff_ab.clone(), diff_ba.clone()], stream)?;
-                            }
-                            if diff_ab.v.is_empty() {
-                                if !diff_ab.c.is_zero() {
-                                    let dest = if !want { target } else { nxt };
-                                    live_ways.push((dest, Vec::new(), None));
-                                }
-                            } else if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "neq") {
-                                stream.pos += 1;
-                                let dest = if !want { target } else { nxt };
-                                live_ways.push((dest, Vec::new(), Some(diff_ab)));
-                            } else {
-                                assume_way(false, vec![r_sub(&diff_ab, &r_const_i64(1))], stream)?;
-                                assume_way(false, vec![r_sub(&diff_ba, &r_const_i64(1))], stream)?;
-                            }
-                        }
-                        FlagRel::Lt(a, b) => {
-                            assume_way(true, vec![r_sub(&r_sub(&b, &a), &r_const_i64(1))], stream)?;
-                            assume_way(false, vec![r_sub(&a, &b)], stream)?;
-                        }
+                    let (frel, mk_flag) = resolve_flag(&st, cond_flag, "jump")?;
+                    if mk_flag {
+                        return Err("jump on a flag that may depend on values kept out of the trace".to_string());
                     }
-                    let Some((last_dest, last_wf, last_nq)) = live_ways.pop() else {
+                    let mut live_ways = split_on_flag(&st, frel, stream)?;
+                    let Some((last_t, last_wf, last_nq)) = live_ways.pop() else {
                         return Ok(());
                     };
-                    for (dest, wf, nq) in live_ways {
+                    for (f_t, wf, nq) in live_ways {
+                        let dest = if f_t == want { target } else { nxt };
                         let mut st_w = st.clone();
                         st_w.facts.extend_rows(wf);
                         if let Some(d) = nq {
@@ -1225,6 +1103,7 @@ fn explore(
                         settle_stack_at(ctx, &mut st_w, stream)?;
                         onward(ctx, base_st, seen, jstack, jdone, st_w, dest, stream, fuel)?;
                     }
+                    let last_dest = if last_t == want { target } else { nxt };
                     st.facts.extend_rows(last_wf);
                     if let Some(d) = last_nq {
                         st.neq.push(d);
@@ -1489,22 +1368,17 @@ fn verify_fn_pass(
     }
 
     let lanes_map: HashMap<&str, &str> = fn_decl.lanes.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let mut tables_by_j: HashMap<usize, (String, usize, usize, usize)> = HashMap::new();
-    for (j_f, (fnm, fr, fcnt)) in fixeds_list.iter().enumerate() {
+    let mut tables_by_j: HashMap<usize, (String, usize, usize)> = HashMap::new();
+    for (j_f, (fnm, _, fcnt)) in fixeds_list.iter().enumerate() {
         if let Some(&l_nm) = lanes_map.get(fnm.as_str()) {
             if let Some(&l_idx) = arg_reg_idx_by_name.get(l_nm) {
-                tables_by_j.insert(j_f, (fnm.clone(), *fr, fcnt / 8, l_idx));
+                tables_by_j.insert(j_f, (fnm.clone(), fcnt / 8, l_idx));
             }
         }
     }
 
-    let callee_saved_vec: Vec<usize> = if let Some(ref kv) = fn_decl.keeps_vec {
-        kv.iter().filter_map(|v| vec_reg_index(v)).collect()
-    } else if is_arm {
-        (8..16).collect()
-    } else {
-        Vec::new()
-    };
+    let mut callee_saved_vec: Vec<usize> = callee_keeps_vec_set(is_arm, fn_decl).into_iter().collect();
+    callee_saved_vec.sort_unstable();
 
     let m64_plus_1 = pow2(64);
     for a in &fn_decl.args {
@@ -1573,7 +1447,7 @@ fn verify_fn_pass(
     }
 
     for (k, terms) in &fn_decl.linpre {
-        facts.push(linpre_row(k, terms, &env)?);
+        facts.push(linpre_row(k, terms, |nm| env.get(nm).and_then(|v| v.as_row()))?);
     }
 
     let mut state = SymState {
@@ -1596,7 +1470,6 @@ fn verify_fn_pass(
         and_cache: HashMap::new(),
         stack_mem: HashMap::new(),
         gen_slot_marks: HashMap::new(),
-        min_sp: 0,
         tab: WordTab::new(),
         vec: HashMap::new(),
         vec_intact: callee_saved_vec.iter().copied().collect(),
@@ -1619,7 +1492,7 @@ fn verify_fn_pass(
     };
 
     for &(_, vr, vl, vch, vel) in &val_arrays_list {
-        let (q_va, _) = quot_rem(&r_var(vl), &Int::from(vch), &mut state, true, false);
+        let (q_va, _) = quot_rem(&r_var(vl), &Int::from(vch), &mut state, true);
         state.facts.push(r_sub(
             &r_const_u64(M64_U64),
             &r_add(&r_var(vr), &r_scale_i64(vel as i64, &q_va)),
@@ -1627,7 +1500,7 @@ fn verify_fn_pass(
     }
     let slot_sz = if is_arm { 0 } else { 8 };
     let max_64_sub_64 = pow2(64) - Int::from(64);
-    for &(_, _, cnt8, l_idx) in tables_by_j.values() {
+    for &(_, cnt8, l_idx) in tables_by_j.values() {
         if cnt8 > 0 && fn_decl.stack + slot_sz > 0 {
             state.facts.push(r_sub(&r_const(max_64_sub_64.clone()), &r_scale_i64(64, &r_var(l_idx))));
         }
@@ -1701,12 +1574,7 @@ pub fn verify_statement(
         if proven.contains_key(&fn_decl.name) {
             return Err(format!("two functions are named `{}`", fn_decl.name));
         }
-        for w in &fn_decl.needs {
-            if !table.has_feature(w) {
-                return Err(format!("unknown processor feature `{w}` (in `{}`)", fn_decl.name));
-            }
-        }
-        for (w, _, _) in &fn_decl.needsif {
+        for w in fn_decl.needs.iter().chain(fn_decl.needsif.iter().map(|(w, _, _)| w)) {
             if !table.has_feature(w) {
                 return Err(format!("unknown processor feature `{w}` (in `{}`)", fn_decl.name));
             }
