@@ -6,13 +6,16 @@ use std::collections::{HashMap, HashSet};
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    div_exact_pos, div_floor_pos, parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64,
-    r_has_high, r_high, r_neg, r_refutes, r_refutes_rows_in, r_scale, r_scale_i64, r_sub,
-    r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
+    div_exact_pos, div_floor_pos, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
+    r_const_u64, r_has_high, r_high, r_neg, r_refutes, r_refutes_rows_in, r_scale, r_scale_i64,
+    r_sub, r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
 use crate::state::{FlatKey, FnCtx, RangeState, RecField, SpecVal, SymState, WVal};
-use crate::step::{and_bit_known, is_bit, or_bit_known};
+use crate::step::{
+    and_bit_known, is_bit, known_and, known_xor, or_bit_known, sym_and_scalar, sym_or_scalar,
+    sym_xor_known,
+};
 use crate::word::{merge_add, WordNode, WordTab};
 
 fn refute(
@@ -466,6 +469,30 @@ pub fn eval_sexpr(
                     let nn = (lv.v.is_empty() && !lv.c.is_negative()) || st.facts.contains_exact(&lv);
                     let (q, rem) = quot_rem(&lv, &rv.c, st, nn);
                     Ok(SpecVal::Row(if bop == "%" { rem } else { q }))
+                }
+                "^" | "&" | "|" => {
+                    let m64 = r_const_u64(M64_U64);
+                    let lv_hi = r_sub(&m64, &lv);
+                    let rv_hi = r_sub(&m64, &rv);
+                    if let Some(ref mut strm) = stream {
+                        entail(&st.facts, &lv, strm)?;
+                        entail(&st.facts, &lv_hi, strm)?;
+                        entail(&st.facts, &rv, strm)?;
+                        entail(&st.facts, &rv_hi, strm)?;
+                    } else if !st.facts.plain(&lv)
+                        || !st.facts.plain(&lv_hi)
+                        || !st.facts.plain(&rv)
+                        || !st.facts.plain(&rv_hi)
+                    {
+                        return Err(format!("operands of `{bop}` must lie in [0, 2^64)"));
+                    }
+                    let res = match bop {
+                        "^" => sym_xor_known(st, &lv, &rv),
+                        "&" => sym_and_scalar(None, st, &lv, &rv, stream)?,
+                        "|" => sym_or_scalar(st, &lv, &rv),
+                        _ => unreachable!(),
+                    };
+                    Ok(SpecVal::Row(res))
                 }
                 _ => Err(format!("unsupported binary spec op `{bop}`")),
             }
@@ -1279,9 +1306,9 @@ fn w_int_bin(op: &str, a: &Int, b: &Int) -> Option<WVal> {
         "*" => Some(WVal::Int(a * b)),
         "/" => if b.is_positive() { Some(WVal::Int(div_floor_pos(a, b))) } else { None },
         "%" => if b.is_positive() { Some(WVal::Int(rem_floor_pos(a, b))) } else { None },
-        "|" => Some(WVal::Int(a | b)),
-        "&" => Some(WVal::Int(a & b)),
-        "^" => Some(WVal::Int(a ^ b)),
+        "|" => if !a.is_negative() && !b.is_negative() { Some(WVal::Int(a | b)) } else { None },
+        "&" => if !a.is_negative() && !b.is_negative() { Some(WVal::Int(a & b)) } else { None },
+        "^" => if !a.is_negative() && !b.is_negative() { Some(WVal::Int(a ^ b)) } else { None },
         "<<" => {
             let sh = b.to_u32()?;
             if sh < 64 { Some(WVal::Int(a << sh)) } else { None }
@@ -1296,6 +1323,58 @@ fn w_int_bin(op: &str, a: &Int, b: &Int) -> Option<WVal> {
         "<=" => Some(WVal::Bool(a <= b)),
         ">" => Some(WVal::Bool(a > b)),
         ">=" => Some(WVal::Bool(a >= b)),
+        _ => None,
+    }
+}
+
+fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
+    match op {
+        "|" => {
+            if m.is_zero() && st.facts.plain(r) {
+                return Some(WVal::Num(r.clone()));
+            }
+            if let Some(kv) = w_known_or(st, r, &r_const(m.clone())) {
+                return Some(WVal::Num(kv));
+            }
+            for jbits in [8u32, 16, 32] {
+                let powj = pow2(jbits);
+                if *m >= powj
+                    && st.facts.plain(r)
+                    && st.facts.plain(&r_sub(&r_const(&powj - Int::one()), r))
+                {
+                    let rem = rem_floor_pos(m, &powj);
+                    if rem.is_zero() {
+                        return Some(WVal::Num(r_add(r, &r_const(m.clone()))));
+                    }
+                    if let Some(kv2) = w_known_or(st, r, &r_const(rem.clone())) {
+                        return Some(WVal::Num(r_add(&kv2, &r_const(m - rem))));
+                    }
+                    break;
+                }
+            }
+            None
+        }
+        "&" => {
+            if m.is_zero() && st.facts.plain(r) {
+                return Some(WVal::Num(r_const_i64(0)));
+            }
+            if let Some(kv) = known_and(st, r, &r_const(m.clone())) {
+                return Some(WVal::Num(kv));
+            }
+            if let Some((0, w)) = mask_span(m) {
+                if st.facts.plain(r) {
+                    return w_low_of(st, r, &pow2(w)).map(WVal::Num);
+                }
+            }
+            None
+        }
+        "^" => {
+            if m.is_zero() && st.facts.plain(r) {
+                Some(WVal::Num(r.clone()))
+            } else {
+                known_xor(st, r, &r_const(m.clone())).map(WVal::Num)
+            }
+        }
         _ => None,
     }
 }
@@ -1367,51 +1446,38 @@ pub fn weval(
                     "*" if !m.is_negative() => Some(WVal::Num(r_scale(m, r))),
                     "%" if m.is_positive() => w_low_of(st, r, m).map(WVal::Num),
                     "/" if m.is_positive() => w_quot_of(st, r, m).map(WVal::Num),
-                    "|" => {
-                        if m.is_zero() && st.facts.plain(r) {
-                            return Some(WVal::Num(r.clone()));
-                        }
-                        if let Some(kv) = w_known_or(st, r, &r_const(m.clone())) {
-                            return Some(WVal::Num(kv));
-                        }
-                        for jbits in [8u32, 16, 32] {
-                            let powj = pow2(jbits);
-                            if *m >= powj
-                                && st.facts.plain(r)
-                                && st.facts.plain(&r_sub(&r_const(&powj - Int::one()), r))
-                            {
-                                let rem = rem_floor_pos(m, &powj);
-                                if rem.is_zero() {
-                                    return Some(WVal::Num(r_add(r, &r_const(m.clone()))));
-                                }
-                                if let Some(kv2) = w_known_or(st, r, &r_const(rem.clone())) {
-                                    return Some(WVal::Num(r_add(&kv2, &r_const(m - rem))));
-                                }
-                                break;
-                            }
-                        }
-                        None
-                    }
+                    "|" | "&" | "^" => w_bit_num_int(st, op, r, m),
                     _ => w_num_op(st, op, r, &r_const(m.clone())),
                 },
                 (WVal::Int(m), WVal::Num(r)) => match op {
                     "*" if !m.is_negative() => Some(WVal::Num(r_scale(m, r))),
-                    "|" => {
-                        if m.is_zero() && st.facts.plain(r) {
-                            Some(WVal::Num(r.clone()))
-                        } else {
-                            None
-                        }
-                    }
+                    "|" | "&" | "^" => w_bit_num_int(st, op, r, m),
                     _ => w_num_op(st, op, &r_const(m.clone()), r),
                 },
-                (WVal::Num(xr), WVal::Num(yr)) => {
-                    if op == "|" {
-                        w_known_or(st, xr, yr).map(WVal::Num)
-                    } else {
-                        w_num_op(st, op, xr, yr)
+                (WVal::Num(xr), WVal::Num(yr)) => match op {
+                    "|" => {
+                        if xr == yr && st.facts.plain(xr) {
+                            Some(WVal::Num(xr.clone()))
+                        } else {
+                            w_known_or(st, xr, yr).map(WVal::Num)
+                        }
                     }
-                }
+                    "&" => {
+                        if xr == yr && st.facts.plain(xr) {
+                            Some(WVal::Num(xr.clone()))
+                        } else {
+                            known_and(st, xr, yr).map(WVal::Num)
+                        }
+                    }
+                    "^" => {
+                        if xr == yr && st.facts.plain(xr) {
+                            Some(WVal::Num(r_const_i64(0)))
+                        } else {
+                            known_xor(st, xr, yr).map(WVal::Num)
+                        }
+                    }
+                    _ => w_num_op(st, op, xr, yr),
+                },
                 (WVal::Counter(cr), WVal::Int(m)) => {
                     if op == "+" && !m.is_negative() {
                         Some(WVal::Counter(if m.is_zero() {

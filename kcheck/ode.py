@@ -832,7 +832,7 @@ class Spec:
         words = isinstance(x, Word) or isinstance(y, Word)
         if op == "+" and isinstance(x, Counter): return A.counter_add(x, self.number(y))
         if op == "+" and words: return A.add(self.as_word(A, x), self.as_word(A, y))
-        if op == "^": return A.xor(self.as_word(A, x), self.as_word(A, y))
+        if op == "^" and words: return A.xor(self.as_word(A, x), self.as_word(A, y))
         if op == "&" and words: return A.and_(self.as_word(A, x), self.as_word(A, y))
         if op == "|" and words: return A.or_(self.as_word(A, x), self.as_word(A, y))
         if isinstance(x, Word) or isinstance(y, Word): raise Err(f"{op} of words")
@@ -841,9 +841,13 @@ class Spec:
         if op == "*": return A.mul(x, y)
         if op == "/": return A.div(x, y)
         if op == "%": return A.mod(x, y)
-        if op in ("|", "&") and hasattr(A, "bits_of") and not (isinstance(x, int) and isinstance(y, int)): return A.bits_of(op, x, y)   # (an opening: passed on)
-        if op == "|": return self.number(x) | self.number(y)
-        if op == "&": return self.number(x) & self.number(y)
+        if op in ("|", "&", "^") and hasattr(A, "bits_of") and not (isinstance(x, int) and isinstance(y, int)): return A.bits_of(op, x, y)   # (an opening: passed on)
+        if op in ("|", "&", "^"):
+            nx, ny = self.number(x), self.number(y)
+            if nx < 0 or ny < 0: raise Err(f"bitwise {op} on negative integer")
+            if op == "|": return nx | ny
+            if op == "&": return nx & ny
+            return nx ^ ny
         raise Err(f"no operator {op}")
 
     @staticmethod

@@ -131,6 +131,8 @@ pub struct SymState {
     pub div_cache: HashMap<(Row, Int), (Row, Row)>,
     pub or_cache: HashMap<(Row, Row), Row>,
     pub and_cache: HashMap<(Row, Row), Row>,
+    pub xor_cache: HashMap<(Row, Row), Row>,
+    pub xor_parts: HashMap<usize, (Row, Row)>,
     pub stack_mem: HashMap<i64, (Row, bool)>,
     pub gen_slot_marks: HashMap<i64, bool>,
     // Word / SIMD verification state

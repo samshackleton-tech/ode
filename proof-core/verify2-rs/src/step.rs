@@ -1119,11 +1119,125 @@ pub fn is_bit(st: &SymState, x: &Row) -> bool {
     st.facts.plain(x) && st.facts.plain(&r_sub(&one, x))
 }
 
-fn known_and(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+pub fn known_and(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
     st.and_cache
         .get(&(x.clone(), y.clone()))
         .or_else(|| st.and_cache.get(&(y.clone(), x.clone())))
         .cloned()
+}
+
+pub fn known_xor(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+    st.xor_cache
+        .get(&(x.clone(), y.clone()))
+        .or_else(|| st.xor_cache.get(&(y.clone(), x.clone())))
+        .cloned()
+}
+
+fn known_xor_parts(st: &SymState, r: &Row) -> Option<(Row, Row)> {
+    let v = r_var_idx(r)?;
+    st.xor_parts.get(&v).cloned()
+}
+
+fn bit_width_bound(st: &mut SymState, x: &Row, y: &Row, v: &Row) {
+    for kbits in [1u32, 8, 16, 32] {
+        let lim = r_const(pow2(kbits) - Int::one());
+        if st.facts.plain(&r_sub(&lim, x)) && st.facts.plain(&r_sub(&lim, y)) {
+            st.facts.push(r_sub(&lim, v));
+            break;
+        }
+    }
+}
+
+fn xor_const_fold(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+    let cx = st.facts.const_of(x)?;
+    let cy = st.facts.const_of(y)?;
+    if cx.is_negative() || cy.is_negative() {
+        return None;
+    }
+    let m64 = pow2(64);
+    let ax = rem_floor_pos(&cx, &m64).to_u64()?;
+    let ay = rem_floor_pos(&cy, &m64).to_u64()?;
+    Some(r_const_u64(ax ^ ay))
+}
+
+fn xor_cancel_one(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+    let m64 = r_const_u64(M64_U64);
+    let (a, b) = known_xor_parts(st, x)?;
+    if b == *y && st.facts.plain(&r_sub(&m64, &a)) {
+        return Some(a);
+    }
+    if a == *y && st.facts.plain(&r_sub(&m64, &b)) {
+        return Some(b);
+    }
+    None
+}
+
+fn xor_cancel(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+    xor_cancel_one(st, x, y).or_else(|| xor_cancel_one(st, y, x))
+}
+
+fn sym_xor_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
+    let one = r_const_i64(1);
+    if y.v.is_empty() && y.c.is_zero() {
+        return x.clone();
+    }
+    if x.v.is_empty() && x.c.is_zero() {
+        return y.clone();
+    }
+    if y.v.is_empty() && y.c == Int::one() {
+        return r_sub(&one, x);
+    }
+    if x.v.is_empty() && x.c == Int::one() {
+        return r_sub(&one, y);
+    }
+    if x == y {
+        return r_const_i64(0);
+    }
+    if let Some(hit) = known_xor(st, x, y) {
+        return hit;
+    }
+    let two = r_const_i64(2);
+    let idx = st.nvars;
+    let v = st.fresh_var_u64();
+    st.xor_cache.insert((x.clone(), y.clone()), v.clone());
+    st.xor_parts.insert(idx, (x.clone(), y.clone()));
+    st.facts.push(r_sub(&one, &v));
+    st.facts.push(r_sub(&r_add(&v, y), x));
+    st.facts.push(r_sub(&r_add(&v, x), y));
+    st.facts.push(r_sub(&r_add(x, y), &v));
+    st.facts.push(r_sub(&two, &r_add(&r_add(&v, x), y)));
+    v
+}
+
+pub fn sym_xor_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
+    if y.v.is_empty() && y.c.is_zero() {
+        return x.clone();
+    }
+    if x.v.is_empty() && x.c.is_zero() {
+        return y.clone();
+    }
+    if x == y {
+        return r_const_i64(0);
+    }
+    if let Some(r) = xor_const_fold(st, x, y) {
+        return r;
+    }
+    if let Some(r) = xor_cancel(st, x, y) {
+        return r;
+    }
+    if is_bit(st, x) && is_bit(st, y) {
+        return sym_xor_bit_known(st, x, y);
+    }
+    if let Some(hit) = known_xor(st, x, y) {
+        return hit;
+    }
+    let idx = st.nvars;
+    let v = st.fresh_var_u64();
+    st.xor_cache.insert((x.clone(), y.clone()), v.clone());
+    st.xor_parts.insert(idx, (x.clone(), y.clone()));
+    st.facts.push(r_sub(&r_add(x, y), &v));
+    bit_width_bound(st, x, y, &v);
+    v
 }
 
 pub fn and_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
@@ -1147,6 +1261,109 @@ pub fn and_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     st.facts.push(r_sub(y, &v));
     st.facts.push(r_sub(&r_add(&v, &one), &r_add(x, y)));
     v
+}
+
+fn sym_and_var(
+    st: &mut SymState,
+    x: &Row,
+    y: &Row,
+    mut stream: Option<&mut ProofStream<'_>>,
+) -> Result<Row, String> {
+    if let Some(ref mut strm) = stream {
+        entail(&st.facts, x, strm)?;
+        entail(&st.facts, y, strm)?;
+    } else if !st.facts.plain(x) || !st.facts.plain(y) {
+        return Err("non-negative operands required for bitwise AND".to_string());
+    }
+    if is_bit(st, x) && is_bit(st, y) {
+        return Ok(and_bit_known(st, x, y));
+    }
+    if x == y {
+        return Ok(x.clone());
+    }
+    if let Some(hit) = known_and(st, x, y) {
+        return Ok(hit);
+    }
+    let v = st.fresh_var_u64();
+    st.and_cache.insert((x.clone(), y.clone()), v.clone());
+    st.facts.push(r_sub(x, &v));
+    st.facts.push(r_sub(y, &v));
+    bit_width_bound(st, x, y, &v);
+    Ok(v)
+}
+
+pub fn sym_and_scalar(
+    ctx: Option<&FnCtx<'_>>,
+    st: &mut SymState,
+    a: &Row,
+    b: &Row,
+    stream: Option<&mut ProofStream<'_>>,
+) -> Result<Row, String> {
+    let (val_x, mask_m) = match (st.facts.const_of(a), st.facts.const_of(b)) {
+        (Some(am), Some(bm)) => {
+            if !am.is_negative() && !bm.is_negative() {
+                let m64 = pow2(64);
+                let ax = rem_floor_pos(&am, &m64).to_u64().unwrap();
+                let ay = rem_floor_pos(&bm, &m64).to_u64().unwrap();
+                return Ok(r_const_u64(ax & ay));
+            }
+            (a.clone(), bm)
+        }
+        (_, Some(bm)) => (a.clone(), bm),
+        (Some(am), None) => (b.clone(), am),
+        (None, None) => return sym_and_var(st, a, b, stream),
+    };
+    if mask_m.is_zero() {
+        return Ok(r_const_i64(0));
+    }
+    let Some((k, w)) = mask_span(&mask_m) else {
+        return Err(format!("unsupported and64 mask {mask_m}"));
+    };
+    if k == 0 {
+        let m = pow2(w);
+        if ctx.is_some_and(|c| is_aligned(c, &val_x, &m)) {
+            return Ok(r_const_i64(0));
+        }
+        return Ok(sym_low(&val_x, &m, st));
+    }
+    if k + w == 64 {
+        let m = pow2(k);
+        if ctx.is_some_and(|c| is_aligned(c, &val_x, &m)) {
+            return Ok(val_x);
+        }
+        let q = sym_quot(&val_x, &m, st);
+        return Ok(r_scale(&m, &q));
+    }
+    let q1 = sym_quot(&val_x, &pow2(k), st);
+    let rem2 = sym_low(&q1, &pow2(w), st);
+    Ok(r_scale(&pow2(k), &rem2))
+}
+
+pub fn sym_or_scalar(st: &mut SymState, a: &Row, b: &Row) -> Row {
+    if b.v.is_empty() && b.c.is_zero() {
+        return a.clone();
+    }
+    if a.v.is_empty() && a.c.is_zero() {
+        return b.clone();
+    }
+    if disjoint_or(st, a, b) || disjoint_or(st, b, a) {
+        return r_add(a, b);
+    }
+    if let Some(kb) = st.facts.const_of(b) {
+        if let Some(ja) = small_bits(st, a) {
+            if pow2(ja) <= kb {
+                return or_small(st, a, &kb, ja);
+            }
+        }
+    }
+    if let Some(ka) = st.facts.const_of(a) {
+        if let Some(jb) = small_bits(st, b) {
+            if pow2(jb) <= ka {
+                return or_small(st, b, &ka, jb);
+            }
+        }
+    }
+    or_known(st, a, b)
 }
 
 pub fn or_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
@@ -1317,30 +1534,13 @@ pub fn eval_table_expr(
             }
             "or64" => {
                 let (a, b, mk) = eval2(st, stream)?;
-                if b.v.is_empty() && b.c.is_zero() {
-                    return Ok((TableVal::Row(a), mk));
-                }
-                if a.v.is_empty() && a.c.is_zero() {
-                    return Ok((TableVal::Row(b), mk));
-                }
-                if disjoint_or(st, &a, &b) || disjoint_or(st, &b, &a) {
-                    return Ok((TableVal::Row(r_add(&a, &b)), mk));
-                }
-                if let Some(kb) = st.facts.const_of(&b) {
-                    if let Some(ja) = small_bits(st, &a) {
-                        if pow2(ja) <= kb {
-                            return Ok((TableVal::Row(or_small(st, &a, &kb, ja)), mk));
-                        }
-                    }
-                }
-                if let Some(ka) = st.facts.const_of(&a) {
-                    if let Some(jb) = small_bits(st, &b) {
-                        if pow2(jb) <= ka {
-                            return Ok((TableVal::Row(or_small(st, &b, &ka, jb)), mk));
-                        }
-                    }
-                }
-                Ok((TableVal::Row(or_known(st, &a, &b)), mk))
+                Ok((TableVal::Row(sym_or_scalar(st, &a, &b)), mk))
+            }
+            "xor64" => {
+                let (a, b, mk) = eval2(st, stream)?;
+                entail(&st.facts, &a, stream)?;
+                entail(&st.facts, &b, stream)?;
+                Ok((TableVal::Row(sym_xor_known(st, &a, &b)), mk))
             }
             "shl64" => {
                 let (a, b, mk) = eval2(st, stream)?;
@@ -1391,43 +1591,8 @@ pub fn eval_table_expr(
             }
             "and64" => {
                 let (a, b, mk) = eval2(st, stream)?;
-                let (val_x, mask_m) = if let Some(bm) = st.facts.const_of(&b) {
-                    (a, bm)
-                } else if let Some(am) = st.facts.const_of(&a) {
-                    (b, am)
-                } else {
-                    let one = r_const_i64(1);
-                    entail(&st.facts, &a, stream)?;
-                    entail(&st.facts, &r_sub(&one, &a), stream)?;
-                    entail(&st.facts, &b, stream)?;
-                    entail(&st.facts, &r_sub(&one, &b), stream)?;
-                    let v = and_bit_known(st, &a, &b);
-                    return Ok((TableVal::Row(v), mk));
-                };
-                if mask_m.is_zero() {
-                    return Ok((TableVal::Row(r_const_i64(0)), mk));
-                }
-                let Some((k, w)) = mask_span(&mask_m) else {
-                    return Err(format!("unsupported and64 mask {mask_m}"));
-                };
-                if k == 0 {
-                    let m = pow2(w);
-                    if is_aligned(ctx, &val_x, &m) {
-                        return Ok((TableVal::Row(r_const_i64(0)), mk));
-                    }
-                    return Ok((TableVal::Row(sym_low(&val_x, &m, st)), mk));
-                }
-                if k + w == 64 {
-                    let m = pow2(k);
-                    if is_aligned(ctx, &val_x, &m) {
-                        return Ok((TableVal::Row(val_x), mk));
-                    }
-                    let q = sym_quot(&val_x, &m, st);
-                    return Ok((TableVal::Row(r_scale(&m, &q)), mk));
-                }
-                let q1 = sym_quot(&val_x, &pow2(k), st);
-                let rem2 = sym_low(&q1, &pow2(w), st);
-                Ok((TableVal::Row(r_scale(&pow2(k), &rem2)), mk))
+                let r = sym_and_scalar(Some(ctx), st, &a, &b, Some(stream))?;
+                Ok((TableVal::Row(r), mk))
             }
             "low32" => {
                 let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;

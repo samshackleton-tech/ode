@@ -866,8 +866,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "no rule for &" in reason or "no rule for |" in reason or "no rule for ^" in reason:
         return (
-            "hint: spec/contract arithmetic on integers does not support bitwise `&`/`|`/`^` (only 32-bit word specs do); "
-            "use `% 2^k` (e.g. `x % 256` instead of `x & 255`) and `/ 2^k` in `requires`/`returns`/`maintains`"
+            "hint: scalar bitwise `&`/`|`/`^` in specifications require non-negative operands below 2**64; "
+            "for bit-extraction masks in specs, `% 256` / `/ 256` (powers of two) are also available"
         )
     if "need branch" in reason:
         if is_hl:
@@ -1110,10 +1110,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "Scalar `.u32`/`.u64` stores also work at moving or any byte offset under a loop's `writes` clause; to read at any place, "
             "declare the buffer with its length as a parameter (`a: n bytes, n: number`)"
         )
-    if "an and with what is no number of the table" in reason:
+    if "no proof rule for this AND mask" in reason:
         return (
-            "hint: scalar `&` requires a compile-time constant bitmask (for 0/1 flags use `select(b == 0, 0, a)`; "
-            "for bitwise `&`/`^` on two runtime values, use `u32x4` vector operations)"
+            "hint: constant scalar `&` masks must be a contiguous bitmask (such as `0xFF`, `0xFFFF`, `0xFF00`, or `0`); "
+            "for non-contiguous masks on symbolic inputs, pass a parameter or use `u32x4` vector operations"
         )
     # (Of a place written by hand: of a `writes` clause the compiler takes nothing but the use of a definition.)
     if "what a place says is written is said by the use of a definition" in reason and not is_hl:

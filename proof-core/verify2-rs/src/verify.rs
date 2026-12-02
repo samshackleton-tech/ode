@@ -1472,6 +1472,8 @@ fn verify_fn_pass(
         div_cache: HashMap::new(),
         or_cache: HashMap::new(),
         and_cache: HashMap::new(),
+        xor_cache: HashMap::new(),
+        xor_parts: HashMap::new(),
         stack_mem: HashMap::new(),
         gen_slot_marks: HashMap::new(),
         tab: WordTab::new(),

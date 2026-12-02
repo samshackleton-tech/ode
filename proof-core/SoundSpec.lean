@@ -939,6 +939,92 @@ theorem sdiv_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
       simp [binop, semv, nq, ym, pos]
     next => exact (refuse_ok h).elim
 
+theorem sxor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : sxor s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (hx : bounded s.nvars x) (hy : bounded s.nvars y) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ v, res = .val v ∧ v.bounded s'.nvars ∧
+      binop "^" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
+  unfold sxor at h
+  obtain ⟨_, _, he1, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he2, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he3, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he4, h⟩ := V.bind_ok h
+  have gx0 := entail_sound he1 ρ H.facts
+  have gx1 := entail_sound he2 ρ H.facts
+  have gy0 := entail_sound he3 ρ H.facts
+  have gy1 := entail_sound he4 ρ H.facts
+  simp only [ev_sub, ev_const] at gx1 gy1
+  unfold M64 at gx1 gy1
+  have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by unfold M64; omega, by omega, hx⟩
+  have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by unfold M64; omega, by omega, hy⟩
+  obtain ⟨ρ', c, _, _, erv, brv⟩ := symXorKnown_sound H wf (ev ρ x).toNat (ev ρ y).toNat hxa hyb
+  cases hxk : symXorKnown s x y with
+  | mk rv s1 =>
+    simp only [hxk] at h c erv brv
+    have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+    refine ⟨ρ', c, _, rfl, brv, ?_⟩
+    simp only [binop, semv, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
+    rw [if_pos ⟨gx0, gy0⟩, erv]
+
+theorem sand_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : sand s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (hx : bounded s.nvars x) (hy : bounded s.nvars y) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ v, res = .val v ∧ v.bounded s'.nvars ∧
+      binop "&" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
+  unfold sand at h
+  obtain ⟨_, _, he1, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he2, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he3, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he4, h⟩ := V.bind_ok h
+  obtain ⟨⟨v, s1⟩, _, ha, h⟩ := V.bind_ok h
+  have gx0 := entail_sound he1 ρ H.facts
+  have gx1 := entail_sound he2 ρ H.facts
+  have gy0 := entail_sound he3 ρ H.facts
+  have gy1 := entail_sound he4 ρ H.facts
+  simp only [ev_sub, ev_const] at gx1 gy1
+  unfold M64 at gx1 gy1
+  have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by unfold M64; omega, by omega, hx⟩
+  have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by unfold M64; omega, by omega, hy⟩
+  obtain ⟨ρ', c, hsem⟩ := symAnd_sound (fun _ _ m => by cases m) (fun h => by cases h) ha H wf _ _ hxa hyb
+  cases v with
+  | lin r =>
+    have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+    obtain ⟨_, er, br⟩ := hsem
+    have hlt : (ev ρ x).toNat &&& (ev ρ y).toNat < M64 := by unfold M64; exact Nat.and_lt_two_pow _ (by omega)
+    refine ⟨ρ', c, _, rfl, br, ?_⟩
+    simp only [binop, semv, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
+    rw [if_pos ⟨gx0, gy0⟩, ← Nat.mod_eq_of_lt hlt, er]
+  | equal _ _ | below _ _ => exact (refuse_ok h).elim
+
+theorem sor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : sor s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (hx : bounded s.nvars x) (hy : bounded s.nvars y) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ v, res = .val v ∧ v.bounded s'.nvars ∧
+      binop "|" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
+  unfold sor at h
+  obtain ⟨_, _, he1, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he2, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he3, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he4, h⟩ := V.bind_ok h
+  obtain ⟨⟨v, s1⟩, _, ho, h⟩ := V.bind_ok h
+  have gx0 := entail_sound he1 ρ H.facts
+  have gx1 := entail_sound he2 ρ H.facts
+  have gy0 := entail_sound he3 ρ H.facts
+  have gy1 := entail_sound he4 ρ H.facts
+  simp only [ev_sub, ev_const] at gx1 gy1
+  unfold M64 at gx1 gy1
+  have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by unfold M64; omega, by omega, hx⟩
+  have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by unfold M64; omega, by omega, hy⟩
+  obtain ⟨ρ', c, _, hsem⟩ := symOr_sound ho H wf _ _ hxa hyb
+  cases v with
+  | lin r =>
+    have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+    obtain ⟨_, er, br⟩ := hsem
+    refine ⟨ρ', c, _, rfl, br, ?_⟩
+    simp only [binop, semv, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
+    rw [if_pos ⟨gx0, gy0⟩, er]
+  | equal _ _ | below _ _ => exact (refuse_ok h).elim
+
 theorem knownValue_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownValue facts c = some v → SFact.value c v ∈ facts
   | [], _, _, h => by simp [knownValue] at h
   | .same _ _ :: more, c, v, h => by
@@ -1470,11 +1556,41 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         rw [← semEnv_agree hb4 c5.agree, eop]
         exact Value.bin vx4 vy4 hz
       next =>
-        obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 h c4.holds.facts c4.holds.spec bx4 by'
-        subst hs
-        rcases hres with ⟨v, rfl, hz⟩ | ⟨r, rfl, hr0, hr1, hz⟩
-        · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres⟩
-        · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres⟩
+        split at h
+        next hop =>
+          have eop : op = "^" := by simpa using hop
+          obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sxor_sound h c4.holds c4.wf bx4 by'
+          subst hres
+          refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv⟩
+          show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
+          rw [← semEnv_agree hb4 c5.agree, eop]
+          exact Value.bin vx4 vy4 hz
+        next =>
+          split at h
+          next hop =>
+            have eop : op = "&" := by simpa using hop
+            obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sand_sound h c4.holds c4.wf bx4 by'
+            subst hres
+            refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv⟩
+            show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
+            rw [← semEnv_agree hb4 c5.agree, eop]
+            exact Value.bin vx4 vy4 hz
+          next =>
+            split at h
+            next hop =>
+              have eop : op = "|" := by simpa using hop
+              obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sor_sound h c4.holds c4.wf bx4 by'
+              subst hres
+              refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv⟩
+              show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
+              rw [← semEnv_agree hb4 c5.agree, eop]
+              exact Value.bin vx4 vy4 hz
+            next =>
+              obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 h c4.holds.facts c4.holds.spec bx4 by'
+              subst hs
+              rcases hres with ⟨v, rfl, hz⟩ | ⟨r, rfl, hr0, hr1, hz⟩
+              · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres⟩
+              · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres⟩
   | index a i iha ihi =>
     intro s s' res items rest ρ st h H wf hb
     simp only [sevalWith] at h

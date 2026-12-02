@@ -520,8 +520,8 @@ fn hl_zero_stack_sel(p: n bytes, n: number) -> u64
 """
         _dual_verify(self, src, "hl_zero_stack_sel")
 
-    def test_16_place_join_alias_and_scalar_xor_diagnostic(self):
-        """`place { ... }` works as a mid-function join in High-Level Ode; scalar `^` gives a clear error."""
+    def test_16_place_join_alias_and_scalar_xor(self):
+        """`place { ... }` works as a mid-function join and scalar `^` dual-verifies on both targets."""
         src = """
 def step_fn(x) {
     if x < 50 then x + 10 else x + 20
@@ -546,25 +546,35 @@ fn hl_place_join(x: u64) -> u64
 """
         _dual_verify(self, src, "hl_place_join")
 
-        bad_xor = """
-fn hl_bad_xor(a: u64, b: u64) -> u64
-    requires 0 <= a, a <= 10, 0 <= b, b <= 10
-    returns a
+        ok_xor = """
+fn hl_scalar_xor(a: u8, b: u8) -> u8
+    returns a ^ b
     trace depends on
 {
     return a ^ b
 }
 """
+        _dual_verify(self, ok_xor, "hl_scalar_xor")
+
+        bad_mul = """
+fn hl_bad_mul(a: u64, b: u64) -> u64
+    requires 0 <= a, a <= 10, 0 <= b, b <= 10
+    returns a
+    trace depends on
+{
+    return a *% b
+}
+"""
         with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "bad_xor.ode")
+            p = os.path.join(d, "bad_mul.ode")
             with open(p, "w", encoding="utf-8") as f:
-                f.write(bad_xor)
+                f.write(bad_mul)
             with self.assertRaises(Exception) as ctx:
                 ode_audit.pack_verified(
                     p, None, os.path.join(d, "o.o"), os.path.join(d, "o.p"),
-                    fn_name="hl_bad_xor", target="x86_64", c_abi=True,
+                    fn_name="hl_bad_mul", target="x86_64", c_abi=True,
                 )
-            self.assertIn("vector types", str(ctx.exception))
+            self.assertIn("*%", str(ctx.exception))
 
     def test_17_prefilter_fixed_len_out_buffer(self):
         """Concrete pre-filter handles fixed-size `requires n >= 16, n <= 16` + `ensures out = ...`."""

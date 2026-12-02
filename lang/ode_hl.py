@@ -900,10 +900,10 @@ class HLLower:
 
     def _fold_const_num(self, e):
         """Fold pure compile-time integer literal trees (e.g. `4096 * 6 -> 24576`) without
-        touching scalar operators (`^`, `*%`) or out-of-range exact results."""
+        touching unsupported operators (`*%`) or out-of-range exact results."""
         if isinstance(e, Num):
             return e
-        if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "*", "/", "%", "<<", ">>", "&", "|"):
+        if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "*", "/", "%", "<<", ">>", "&", "|", "^"):
             l = self._fold_const_num(e.left)
             r = self._fold_const_num(e.right)
             if isinstance(l, Num) and isinstance(r, Num):
@@ -1033,20 +1033,20 @@ class HLLower:
                 else:
                     self.emit(e.line, f"{'lsl' if e.op == '<<' else 'lsr'} {dst}, {lreg}, {k}")
                 return
-            if e.op in ("&", "|"):
+            if e.op in ("&", "|", "^"):
                 lhs_e, rhs_e = e.left, e.right
-                if e.op == "&" and isinstance(lhs_e, Num) and not isinstance(rhs_e, Num):
+                if isinstance(lhs_e, Num) and not isinstance(rhs_e, Num):
                     lhs_e, rhs_e = rhs_e, lhs_e
 
                 def emit_bitop(lreg):
                     with self._protect(lreg, why=f"left side `{_expr_brief(lhs_e)}` of `{e.op}`"):
                         if self.arch == "x86_64":
-                            mn = "and" if e.op == "&" else "or"
+                            mn = {"&": "and", "|": "or", "^": "xor"}[e.op]
                             if isinstance(rhs_e, Num):
                                 k = rhs_e.val
                                 if e.op == "&" and k == 0xFFFFFFFF:
                                     # 1-instruction 32-bit zero-extending move (`D = low32(S)` in core/x86.tab),
-                                    # proved directly by Core.lean & verify2.py with zero temp register!
+                                    # proved directly by Core.lean & ode-verify2 with zero temp register!
                                     self.emit(e.line, f"mov {X86_REG32[dst]}, {X86_REG32[lreg]}")
                                 else:
                                     if lreg != dst:
@@ -1064,7 +1064,7 @@ class HLLower:
                                         self.emit(e.line, f"mov {dst}, {lreg}")
                                     self.emit(e.line, f"{mn} {dst}, {rreg}")
                         else:
-                            mn = "and" if e.op == "&" else "orr"
+                            mn = {"&": "and", "|": "orr", "^": "eor"}[e.op]
                             if isinstance(rhs_e, Num):
                                 k = rhs_e.val
                                 if e.op == "&" and k == 0xFFFFFFFF:
@@ -1089,11 +1089,6 @@ class HLLower:
                     self._eval_scalar(lhs_e, dst)
                     emit_bitop(dst)
                 return
-            if e.op == "^":
-                raise HLErr(
-                    f"{self.src}: line {e.line}: bitwise XOR (`^`) is supported on vector types (`u32x4`, `u32x16`); "
-                    f"for scalar `u64` values use `&`, `|`, `<<`, `>>`, `+`, `-` (or annotate vector locals `: u32x4`)"
-                )
             if e.op == "*%":
                 raise HLErr(f"{self.src}: line {e.line}: no operator `*%`: scalar `*` is exact, and takes a constant factor")
             raise HLErr(f"{self.src}: line {e.line}: unsupported scalar operator `{e.op}`")
@@ -2103,7 +2098,7 @@ class HLLower:
 
     def _validate_spec_expr(self, clause_kind, raw_expr, subst_expr, line):
         """Parse a substituted specification expression at its real `.ode` line so syntax errors
-        (like `<<`, `&`, `|`, single `=`) report the actual file/line and an actionable operator hint."""
+        (like `<<`, `>>`, single `=`) report the actual file/line and an actionable operator hint."""
         raw_s = raw_expr.strip()
         try:
             p = _ode_spec.Parser(subst_expr)
@@ -2117,26 +2112,13 @@ class HLLower:
             if "<<" in raw_s or ">>" in raw_s:
                 hint = (
                     "; bitwise shifts `<<`/`>>` are not integer-specification operators — "
-                    "use `* 2^k` or `/ 2^k` (for example `* 2`, `/ 256`, or a recursive `def`)"
-                )
-            elif re.search(r"(?<![&|])[&|](?![&|])|\^", raw_s):
-                hint = (
-                    "; bitwise `&`/`|`/`^` are not scalar integer-specification operators — "
-                    "use `% 2^k` (for example `x % 256` instead of `x & 255`), `/ 2^k`, or a specification `def`"
+                    "multiply or divide by a power of two (for example `* 2`, `/ 256`, or a recursive `def`)"
                 )
             elif re.search(r"(?<![=!<>])=(?!=)", raw_s):
                 hint = "; use `==` for equality inside specification expressions, not single `=`"
             raise HLErr(
                 f"{self.src}: line {line}: invalid specification expression in `{clause_kind} {raw_s}` ({msg}){hint}"
             ) from None
-        # Also catch scalar bitwise `&`/`|`/`^` that `ode.Parser` accepts for 32-bit Words
-        # when used in a scalar `maintains`/`check`/`decreases` clause.
-        if clause_kind in ("maintains", "check", "decreases") and re.search(r"(?<![&|])[&|](?![&|])|\^", raw_s):
-            raise HLErr(
-                f"{self.src}: line {line}: invalid specification expression in `{clause_kind} {raw_s}`: "
-                f"bitwise `&`/`|`/`^` are not scalar integer-specification operators — "
-                f"use `% 2^k` (for example `x % 256` instead of `x & 255`), `/ 2^k`, or a specification `def`"
-            )
 
     def lower_stmts(self, stmts):
         for st in stmts:

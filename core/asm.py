@@ -248,9 +248,17 @@ def write(line, mn, ops):
     if mn == "dec":
         if ops[0] == "al": return ("fixed", pick("dec8_al", {}))
         return ("fixed", pick("dec64", {"D": G64.index(ops[0])}) if ops[0] in G64 else pick("dec32", {"D": G32.index(ops[0])}))
-    if mn in ("test", "xor"):
+    if mn == "test":
         if ops[0] != ops[1]: raise ValueError(f"{mn} requires equal operands in x86.tab: {line}")
-        return ("fixed", pick(f"{mn}64_same", {"D": G64.index(ops[0])}) if ops[0] in G64 else pick(f"{mn}32_same", {"D": G32.index(ops[0])}))
+        return ("fixed", pick("test64_same", {"D": G64.index(ops[0])}) if ops[0] in G64 else pick("test32_same", {"D": G32.index(ops[0])}))
+    if mn == "xor":
+        if ops[0] == ops[1]:
+            return ("fixed", pick("xor64_same", {"D": G64.index(ops[0])}) if ops[0] in G64 else pick("xor32_same", {"D": G32.index(ops[0])}))
+        if ops[0] in G64:
+            d = G64.index(ops[0])
+            if ops[1] in G64: return ("fixed", pick("xor64_rr", {"D": d, "S": G64.index(ops[1])}))
+            return ("fixed", pick("xor64_ri", {"D": d, "I": imm(ops[1], 64)}))
+        raise ValueError(f"xor with distinct 32-bit operands is not in x86.tab: {line}")
     if mn in ("shl", "shr"):
         count = num(ops[1])
         return ("fixed", pick(f"{mn}64_ri", {"D": G64.index(ops[0]), "I": count}) if ops[0] in G64 else pick(f"{mn}32_ri", {"D": G32.index(ops[0]), "I": count}))

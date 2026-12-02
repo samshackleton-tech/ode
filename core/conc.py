@@ -89,7 +89,7 @@ def sha256h2(x, y, wk):
 # The primitives: what each means on numbers. Lanes are tuples of 32-bit numbers, lane 0 the lowest.
 CONC = {
     "add64": lambda a, b: (a + b) & M64, "sub64": lambda a, b: (a - b) & M64,
-    "and64": lambda a, b: a & b & M64, "or64": lambda a, b: (a | b) & M64,
+    "and64": lambda a, b: a & b & M64, "or64": lambda a, b: (a | b) & M64, "xor64": lambda a, b: (a ^ b) & M64,
     "shl64": lambda a, n: (a << n) & M64, "shr64": lambda a, n: (a & M64) >> n,
     "low32": lambda a: a & M32, "at": lambda a, n: (a + n) & M64,
     "equal": lambda a, b: int(a & M64 == b & M64), "below": lambda a, b: int(a & M64 < b & M64),

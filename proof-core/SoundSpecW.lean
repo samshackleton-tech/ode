@@ -175,7 +175,7 @@ theorem heldIds_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l :
       next =>
         obtain ⟨k', m, same⟩ := heldIds_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [heldIds] at h
       obtain ⟨k', m, same⟩ := heldIds_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
@@ -197,7 +197,7 @@ theorem heldBytes_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l
       next =>
         obtain ⟨k', m, same⟩ := heldBytes_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | held _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | held _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [heldBytes] at h
       obtain ⟨k', m, same⟩ := heldBytes_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
@@ -221,7 +221,7 @@ theorem Known.within_mono {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List 
   | held f keys ids => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
   | heldB f keys ids => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
   | use f keys u => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
-  | load _ _ _ | or _ _ _ | and _ _ _ | div _ _ _ | block _ _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ => trivial
+  | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | div _ _ _ | block _ _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ => trivial
 
 theorem Known.within_of_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {k : Known}
     (hpv : ctx.contract.preVals ctx.defs s0) (h : k.holds ctx s0 ρ T) : ∃ B, k.within ctx s0 ρ T B := by
@@ -229,7 +229,7 @@ theorem Known.within_of_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : L
   | held f keys ids => obtain ⟨d, hd, hlen, fuel, hev⟩ := h hpv; exact ⟨fuel, d, hd, hlen, hev⟩
   | heldB f keys ids => obtain ⟨d, hd, hlen, fuel, hev⟩ := h hpv; exact ⟨fuel, d, hd, hlen, hev⟩
   | use f keys u => obtain ⟨d, hd, hlen, fuel, hev⟩ := h hpv; exact ⟨fuel, d, hd, hlen, hev⟩
-  | load _ _ _ | or _ _ _ | and _ _ _ | div _ _ _ | block _ _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ => exact ⟨0, trivial⟩
+  | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | div _ _ _ | block _ _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ => exact ⟨0, trivial⟩
 
 /-- Every use of a definition that the state holds the words of, or the bytes of, or has given a number: the
 definition gives that within `B` steps. -/
@@ -266,7 +266,7 @@ theorem usedAs_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l : 
       next =>
         obtain ⟨k', m, same⟩ := usedAs_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [usedAs] at h
       obtain ⟨k', m, same⟩ := usedAs_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
@@ -654,7 +654,7 @@ theorem knownBlock_mem {facts : List Row} {j c : Nat} {off : Row} : ∀ {l : Lis
       next =>
         obtain ⟨o, m, hs⟩ := knownBlock_mem h
         exact ⟨o, List.mem_cons_of_mem _ m, hs⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [knownBlock] at h
       obtain ⟨o, m, hs⟩ := knownBlock_mem h
       exact ⟨o, List.mem_cons_of_mem _ m, hs⟩
@@ -826,6 +826,143 @@ variable {look : Node → Option Nat} [Looks look s.terms]
 
 local notation "𝔻" => den (inpOf ctx s0) ρ s.terms
 
+private theorem wbinBitNumInt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
+    (H : Holds ctx s0 ρ s st) {op : String} {r : Row} {m : Int} {res : WVal}
+    (h : wbinBitNumInt s op r m = some res) :
+    ∃ v, binop op (.int (ev ρ r)) (.int m) = some v ∧ WDen ctx s0 ρ s.terms res v := by
+  unfold wbinBitNumInt at h
+  by_cases ho1 : (op == "|") = true
+  · have oe : op = "|" := by simpa using ho1
+    subst oe; simp only [beq_self_eq_true, ite_true] at h
+    split at h
+    next hc =>
+      obtain ⟨m0, hn⟩ := hc; subst m0; injection h with h; subst h
+      have r0 := knownNonneg_sound H hn
+      exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
+    next =>
+      cases hk : knownOr r (Lin.const m) s.known with
+      | none =>
+        simp only [hk] at h
+        cases ho : orSmall s r m with
+        | none => simp [ho] at h
+        | some r' =>
+          simp only [ho, Option.map_some, Option.some.injEq] at h; subst h
+          obtain ⟨r0, m0, e⟩ := orSmall_sound H ho
+          refine ⟨.int (((ev ρ r).toNat ||| m.toNat : Nat) : Int), by simp [binop, r0, m0], ?_⟩
+          rw [← e]; exact WDen.num r'
+      | some v =>
+        simp only [hk, Option.some.injEq] at h; subst h
+        have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ (Lin.const m) ∧ ρ v = (((ev ρ r).toNat ||| (ev ρ (Lin.const m)).toNat : Nat) : Int) := by
+          rcases knownOr_mem hk with mm | mm
+          · exact H.known _ mm
+          · obtain ⟨g1, g2, g3⟩ := H.known _ mm
+            exact ⟨g2, g1, by rw [g3, Nat.or_comm]⟩
+        rw [ev_const] at hv
+        refine ⟨.int (((ev ρ r).toNat ||| m.toNat : Nat) : Int), by simp [binop, hv.1, hv.2.1], ?_⟩
+        have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.var v)
+        rw [ev_var, hv.2.2] at this; exact this
+  · have hf1 : (op == "|") = false := Bool.eq_false_iff.mpr ho1
+    simp only [hf1, Bool.false_eq_true, ite_false] at h
+    by_cases ho2 : (op == "&") = true
+    · have oe : op = "&" := by simpa using ho2
+      subst oe; simp only [beq_self_eq_true, ite_true] at h
+      split at h
+      next hc =>
+        obtain ⟨m0, hn⟩ := hc; subst m0; injection h with h; subst h
+        have r0 := knownNonneg_sound H hn
+        exact ⟨.int 0, by simp [binop, r0], by simpa [ev_const] using WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.const 0)⟩
+      next =>
+        cases hk : knownAnd r (Lin.const m) s.known with
+        | some v =>
+          simp only [hk, Option.some.injEq] at h; subst h
+          have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ (Lin.const m) ∧ ρ v = (((ev ρ r).toNat &&& (ev ρ (Lin.const m)).toNat : Nat) : Int) := by
+            rcases knownAnd_mem hk with mm | mm
+            · exact H.known _ mm
+            · obtain ⟨g1, g2, g3⟩ := H.known _ mm
+              exact ⟨g2, g1, by rw [g3, Nat.and_comm]⟩
+          rw [ev_const] at hv
+          refine ⟨.int (((ev ρ r).toNat &&& m.toNat : Nat) : Int), by simp [binop, hv.1, hv.2.1], ?_⟩
+          have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.var v)
+          rw [ev_var, hv.2.2] at this; exact this
+        | none =>
+          simp only [hk] at h
+          cases hms : maskSpan m with
+          | none => simp [hms] at h
+          | some kw =>
+            obtain ⟨k, w⟩ := kw
+            cases k with
+            | succ k' => simp [hms] at h
+            | zero =>
+              simp only [hms] at h
+              by_cases hn : knownNonneg s r = true
+              · simp only [hn, ite_true] at h
+                cases hl : lowOf s r ((2 : Int) ^ w) with
+                | none => simp [hl] at h
+                | some r' =>
+                  simp only [hl, Option.map_some, Option.some.injEq] at h; subst h
+                  have r0 := knownNonneg_sound H hn
+                  obtain ⟨_, _, _, hmeq⟩ := maskSpan_spec hms
+                  have hm_int : m = ((2 ^ w - 1 : Nat) : Int) := by
+                    have h1 : (2 : Nat) ^ 0 = 1 := rfl
+                    simpa [h1] using hmeq
+                  have hm0 : 0 ≤ m := by rw [hm_int]; exact Int.natCast_nonneg _
+                  have hm_nat : m.toNat = 2 ^ w - 1 := by omega
+                  have hpow_eq : ((2 : Int) ^ w) = (((2 ^ w : Nat) : Int)) := by simp
+                  have hpos : (0 : Int) < (2 : Int) ^ w := by
+                    rw [hpow_eq]; exact Int.natCast_pos.mpr (Nat.pow_pos (by decide))
+                  have hlo := lowOf_sound H hpos hl
+                  have hand := and_maskSpan (ev ρ r).toNat 0 w
+                  simp only [Nat.pow_zero, Nat.div_one, Nat.mul_one] at hand
+                  refine ⟨.int (((ev ρ r).toNat &&& m.toNat : Nat) : Int), by simp [binop, r0, hm0], ?_⟩
+                  have heq : ev ρ r' = (((ev ρ r).toNat &&& m.toNat : Nat) : Int) := by
+                    rw [hm_nat, hand, hlo, hpow_eq, Int.natCast_emod, Int.toNat_of_nonneg r0]
+                  rw [← heq]; exact WDen.num r'
+              · have hnf : knownNonneg s r = false := Bool.eq_false_iff.mpr hn
+                simp [hnf] at h
+    · have hf2 : (op == "&") = false := Bool.eq_false_iff.mpr ho2
+      simp only [hf2, Bool.false_eq_true, ite_false] at h
+      by_cases ho3 : (op == "^") = true
+      · have oe : op = "^" := by simpa using ho3
+        subst oe; simp only [beq_self_eq_true, ite_true] at h
+        split at h
+        next hc =>
+          obtain ⟨m0, hn⟩ := hc; subst m0; injection h with h; subst h
+          have r0 := knownNonneg_sound H hn
+          exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
+        next =>
+          cases hk : knownXor r (Lin.const m) s.known with
+          | none => simp [hk] at h
+          | some v =>
+            simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
+            have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ (Lin.const m) ∧ ρ v = (((ev ρ r).toNat ^^^ (ev ρ (Lin.const m)).toNat : Nat) : Int) := by
+              rcases knownXor_mem hk with mm | mm
+              · exact H.known _ mm
+              · obtain ⟨g1, g2, g3⟩ := H.known _ mm
+                exact ⟨g2, g1, by rw [g3, Nat.xor_comm]⟩
+            rw [ev_const] at hv
+            refine ⟨.int (((ev ρ r).toNat ^^^ m.toNat : Nat) : Int), by simp [binop, hv.1, hv.2.1], ?_⟩
+            have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.var v)
+            rw [ev_var, hv.2.2] at this; exact this
+      · have hf3 : (op == "^") = false := Bool.eq_false_iff.mpr ho3
+        simp [hf3] at h
+
+private theorem binop_bit_comm {op : String} (hop : (op == "|" || op == "&" || op == "^") = true) (a b : Int) :
+    binop op (.int a) (.int b) = binop op (.int b) (.int a) := by
+  simp only [Bool.or_eq_true, beq_iff_eq] at hop
+  rcases hop with (rfl | rfl) | rfl
+  · simp only [binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
+    by_cases h1 : 0 ≤ a ∧ 0 ≤ b
+    · rw [if_pos h1, if_pos ⟨h1.2, h1.1⟩, Nat.or_comm]
+    · rw [if_neg h1, if_neg (fun h => h1 ⟨h.2, h.1⟩)]
+  · simp only [binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
+    by_cases h1 : 0 ≤ a ∧ 0 ≤ b
+    · rw [if_pos h1, if_pos ⟨h1.2, h1.1⟩, Nat.and_comm]
+    · rw [if_neg h1, if_neg (fun h => h1 ⟨h.2, h.1⟩)]
+  · simp only [binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
+    by_cases h1 : 0 ≤ a ∧ 0 ≤ b
+    · rw [if_pos h1, if_pos ⟨h1.2, h1.1⟩, Nat.xor_comm]
+    · rw [if_neg h1, if_neg (fun h => h1 ⟨h.2, h.1⟩)]
+
 theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y v : WVal} {xa ya : Val}
     (h : wbin look s op x y = some v) (hx : WDen ctx s0 ρ s.terms x xa) (hy : WDen ctx s0 ρ s.terms y ya) :
     ∃ a, binop op xa ya = some a ∧ WDen ctx s0 ρ s.terms v a := by
@@ -857,16 +994,9 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
       next =>
         split at h
         next hop =>
-          have oe : op = "|" := by simpa using hop
-          subst oe
-          split at h
-          next hc =>
-            obtain ⟨a0, hn⟩ := hc
-            subst a0
-            injection h with h; subst h
-            have r0 := knownNonneg_sound H hn
-            exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
-          next => cases h
+          obtain ⟨v, hbv, hwd⟩ := wbinBitNumInt_sound H h
+          rw [binop_bit_comm hop] at hbv
+          exact ⟨v, hbv, hwd⟩
         next =>
           have := wnum_sound H h
           rwa [ev_const] at this
@@ -1019,39 +1149,7 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
             next => cases h
           next =>
             split at h
-            next hop =>
-              have oe : op = "|" := by simpa using hop
-              subst oe
-              split at h
-              next hc =>
-                obtain ⟨m0, hn⟩ := hc
-                subst m0
-                injection h with h; subst h
-                have r0 := knownNonneg_sound H hn
-                exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
-              next =>
-                cases hk : knownOr r (Lin.const m) s.known with
-                | none =>
-                  simp only [hk] at h
-                  cases ho : orSmall s r m with
-                  | none => simp [ho] at h
-                  | some r' =>
-                    simp only [ho, Option.map_some, Option.some.injEq] at h; subst h
-                    obtain ⟨r0, m0, e⟩ := orSmall_sound H ho
-                    refine ⟨.int (((ev ρ r).toNat ||| m.toNat : Nat) : Int), by simp [binop, r0, m0], ?_⟩
-                    rw [← e]; exact WDen.num r'
-                | some v =>
-                  simp only [hk, Option.some.injEq] at h; subst h
-                  have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ (Lin.const m) ∧ ρ v = (((ev ρ r).toNat ||| (ev ρ (Lin.const m)).toNat : Nat) : Int) := by
-                    rcases knownOr_mem hk with mm | mm
-                    · exact H.known _ mm
-                    · obtain ⟨g1, g2, g3⟩ := H.known _ mm
-                      exact ⟨g2, g1, by rw [g3, Nat.or_comm]⟩
-                  rw [ev_const] at hv
-                  refine ⟨.int (((ev ρ r).toNat ||| m.toNat : Nat) : Int), by simp [binop, hv.1, hv.2.1], ?_⟩
-                  have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.var v)
-                  rw [ev_var, hv.2.2] at this
-                  exact this
+            next hop => exact wbinBitNumInt_sound H h
             next =>
               have := wnum_sound H h
               rwa [ev_const] at this
@@ -1062,20 +1160,83 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
       next hop =>
         have oe : op = "|" := by simpa using hop
         subst oe
-        cases hk : knownOr r y2 s.known with
-        | none => simp [hk] at h
-        | some v =>
-          simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
-          have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ y2 ∧ ρ v = (((ev ρ r).toNat ||| (ev ρ y2).toNat : Nat) : Int) := by
-            rcases knownOr_mem hk with m | m
-            · exact H.known _ m
-            · obtain ⟨g1, g2, g3⟩ := H.known _ m
-              exact ⟨g2, g1, by rw [g3, Nat.or_comm]⟩
-          refine ⟨.int (((ev ρ r).toNat ||| (ev ρ y2).toNat : Nat) : Int), by simp [binop, hv.1, hv.2.1], ?_⟩
-          have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.var v)
-          rw [ev_var, hv.2.2] at this
-          exact this
-      next => exact wnum_sound H h
+        split at h
+        next hsame =>
+          injection h with h; subst h
+          simp only [Bool.and_eq_true] at hsame
+          have heq : r = y2 := Lin.same_iff.mp hsame.1
+          have r0 := knownNonneg_sound H hsame.2
+          subst heq
+          exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
+        next =>
+          cases hk : knownOr r y2 s.known with
+          | none => simp [hk] at h
+          | some v =>
+            simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
+            have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ y2 ∧ ρ v = (((ev ρ r).toNat ||| (ev ρ y2).toNat : Nat) : Int) := by
+              rcases knownOr_mem hk with m | m
+              · exact H.known _ m
+              · obtain ⟨g1, g2, g3⟩ := H.known _ m
+                exact ⟨g2, g1, by rw [g3, Nat.or_comm]⟩
+            refine ⟨.int (((ev ρ r).toNat ||| (ev ρ y2).toNat : Nat) : Int), by simp [binop, hv.1, hv.2.1], ?_⟩
+            have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.var v)
+            rw [ev_var, hv.2.2] at this
+            exact this
+      next =>
+        split at h
+        next hop =>
+          have oe : op = "&" := by simpa using hop
+          subst oe
+          split at h
+          next hsame =>
+            injection h with h; subst h
+            simp only [Bool.and_eq_true] at hsame
+            have heq : r = y2 := Lin.same_iff.mp hsame.1
+            have r0 := knownNonneg_sound H hsame.2
+            subst heq
+            exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
+          next =>
+            cases hk : knownAnd r y2 s.known with
+            | none => simp [hk] at h
+            | some v =>
+              simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
+              have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ y2 ∧ ρ v = (((ev ρ r).toNat &&& (ev ρ y2).toNat : Nat) : Int) := by
+                rcases knownAnd_mem hk with m | m
+                · exact H.known _ m
+                · obtain ⟨g1, g2, g3⟩ := H.known _ m
+                  exact ⟨g2, g1, by rw [g3, Nat.and_comm]⟩
+              refine ⟨.int (((ev ρ r).toNat &&& (ev ρ y2).toNat : Nat) : Int), by simp [binop, hv.1, hv.2.1], ?_⟩
+              have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.var v)
+              rw [ev_var, hv.2.2] at this
+              exact this
+        next =>
+          split at h
+          next hop =>
+            have oe : op = "^" := by simpa using hop
+            subst oe
+            split at h
+            next hsame =>
+              injection h with h; subst h
+              simp only [Bool.and_eq_true] at hsame
+              have heq : r = y2 := Lin.same_iff.mp hsame.1
+              have r0 := knownNonneg_sound H hsame.2
+              subst heq
+              exact ⟨.int 0, by simp [binop, r0], by simpa [ev_const] using WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.const 0)⟩
+            next =>
+              cases hk : knownXor r y2 s.known with
+              | none => simp [hk] at h
+              | some v =>
+                simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
+                have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ y2 ∧ ρ v = (((ev ρ r).toNat ^^^ (ev ρ y2).toNat : Nat) : Int) := by
+                  rcases knownXor_mem hk with m | m
+                  · exact H.known _ m
+                  · obtain ⟨g1, g2, g3⟩ := H.known _ m
+                    exact ⟨g2, g1, by rw [g3, Nat.xor_comm]⟩
+                refine ⟨.int (((ev ρ r).toNat ^^^ (ev ρ y2).toNat : Nat) : Int), by simp [binop, hv.1, hv.2.1], ?_⟩
+                have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.var v)
+                rw [ev_var, hv.2.2] at this
+                exact this
+          next => exact wnum_sound H h
     | _ => simp [wbin] at h
   | list a =>
     cases y with
@@ -2107,7 +2268,7 @@ theorem knownRec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
         obtain ⟨fs0, hdec, hrf⟩ := hkh _ (List.mem_cons_self ..) hpv
         rw [hdec, recMatches_sound H wf hm hd hrf]
       next => exact knownRec_sound H wf hpv (fun k' m => hkh k' (List.mem_cons_of_mem _ m)) hk hd
-    | load _ _ _ | or _ _ _ | and _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [knownRec] at hk
       exact knownRec_sound H wf hpv (fun k' m => hkh k' (List.mem_cons_of_mem _ m)) hk hd
 

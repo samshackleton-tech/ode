@@ -91,6 +91,12 @@ or64_rm      | or D64, [B64 + N]       | .or 64 (.reg .D) (.mem .B N)  | D = or6
              = REX.W 0B /r ; reg=D mem=B+N
 xor64_same   | xor D64, D64            | .xor 64 (.reg .D) (.reg .D)   | D = 0; zf = unknown; cf = unknown
              = REX.W 31 /r ; rm=D reg=D
+xor64_rr     | xor D64, S64            | .xor 64 (.reg .D) (.reg .S)   | D = xor64(D, S); zf = unknown; cf = unknown
+             = REX.W 31 /r ; rm=D reg=S
+xor64_ri     | xor D64, I              | .xor 64 (.reg .D) (.imm I)    | D = xor64(D, I); zf = unknown; cf = unknown
+             = REX.W 83 /6 sb ; rm=D imm=I
+             = REX.W 81 /6 sd ; rm=D imm=I
+             = REX.W 35 sd ; D=rax imm=I
 shl64_ri     | shl D64, I              | .shl64 .D I                   | D = shl64(D, I); zf = unknown; cf = unknown
              = REX.W C1 /4 cb ; rm=D imm=I<64
              = REX.W D1 /4 ; rm=D I=1

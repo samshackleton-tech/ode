@@ -711,8 +711,8 @@ fn mono(a: u64, b: u64, c: u64) -> u64
                     if "|" in l and not l.lstrip().startswith("#")]
         arm_rows = [l for l in Path(ROOT, "arm64/arm64.tab").read_text(encoding="utf-8").splitlines()
                     if "|" in l and not l.lstrip().startswith("#")]
-        self.assertLessEqual(len(x86_rows), 115, f"core/x86.tab grew silently ({len(x86_rows)} > 115 rows)")
-        self.assertLessEqual(len(arm_rows), 73, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 73 rows)")
+        self.assertLessEqual(len(x86_rows), 117, f"core/x86.tab grew silently ({len(x86_rows)} > 117 rows)")
+        self.assertLessEqual(len(arm_rows), 74, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 74 rows)")
 
     def test_10_hl_v2_forensic_bug_regressions(self):
         """Targeted TDD regressions for every compiler/verifier/diagnostic bug found in hl-default-v2."""
@@ -1171,8 +1171,8 @@ fn dummy2(x: number)
         self.assertIn("unroll", ode_tool._diagnostic_hint(
             "refused: sixteen bytes at a place of a run that is no number",
             "x86_64", info={"hl_meta": True}))
-        self.assertIn("constant bitmask", ode_tool._diagnostic_hint(
-            "refused: an and with what is no number of the table: not here yet",
+        self.assertIn("contiguous bitmask", ode_tool._diagnostic_hint(
+            "refused: no proof rule for this AND mask (supported: any contiguous bitmask (2^w - 1) << k, or 0)",
             "x86_64", info={"hl_meta": True}))
         self.assertIn("bytes_of", ode_tool._diagnostic_hint(
             "refused: the specification's words are not followed on the terms the function made",
@@ -1390,8 +1390,9 @@ contract f_bad(src: 16 bytes) {
         # B1 & #3: diagnostic hints for vector `|`, `writes` prefix refusal, runtime `&`, and non-const `*`.
         self.assertIn("blend32", ode_tool._diagnostic_hint(
             "refused: an or of two vector registers that is no turn of each word", "x86_64", info={"hl_meta": True}))
-        self.assertIn("select(b == 0, 0, a)", ode_tool._diagnostic_hint(
-            "refused: an and with what is no number of the table: not here yet", "x86_64", info={"hl_meta": True}))
+        self.assertIn("contiguous bitmask", ode_tool._diagnostic_hint(
+            "refused: no proof rule for this AND mask (supported: any contiguous bitmask (2^w - 1) << k, or 0)",
+            "x86_64", info={"hl_meta": True}))
         self.assertIn("wrote out[.. R]", ode_tool._diagnostic_hint(
             "refused: what a place says is written is said by the use of a definition", "x86_64"))
         self.assertIn("[ E for j in 0..N ]", ode_tool._diagnostic_hint(
@@ -3362,9 +3363,9 @@ fn entry_sum9(buf: n bytes, n: number) -> u64
         for tgt in ("x86_64", "arm64"):
             _pack_and_dual_verify(src_many_params, "entry_sum9", tgt)
 
-        # 5. Bitwise `&` in numeric spec gives crisp `% 2^k` diagnostic
+        # 5. Scalar bitwise `&` in numeric spec now verifies natively (Proposal 2)
         src_spec_amp = """\
-fn bad_spec_amp(x: u64) -> u64
+fn ok_spec_amp(x: u64) -> u64
     requires x <= 65535
     returns x & 255
     trace depends on x
@@ -3377,9 +3378,7 @@ fn bad_spec_amp(x: u64) -> u64
             sp = Path(td) / "spec_amp.ode"
             sp.write_text(src_spec_amp, encoding="utf-8")
             chk = ode_tool.run_check(str(sp), target="x86_64")
-            self.assertNotEqual(chk["verdict"], "shown")
-            diag = chk.get("diagnostic", "")
-            self.assertIn("% 2^k", diag, f"expected clear `% 2^k` guidance for `&` in spec, got:\n{diag}")
+            self.assertEqual(chk["verdict"], "shown", f"expected `returns x & 255` to verify, got:\n{chk}")
 
         # 6. `ode_tool` hints + `run_suite` classification & prompt header
         hl_info = {"hl_meta": True, "frame": {"size": 0}}

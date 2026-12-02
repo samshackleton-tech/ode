@@ -78,6 +78,8 @@ def binop (op : String) : Val → Val → Option Val
     else if op == "%" then (if 0 < b then some (.int (a % b)) else none)     -- (the remainder by a number above zero)
     else if op == "/" then (if 0 < b then some (.int (a / b)) else none)     -- (and the quotient, rounded down)
     else if op == "|" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (a.toNat ||| b.toNat : Nat)) else none)   -- (bit by bit, either)
+    else if op == "&" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (a.toNat &&& b.toNat : Nat)) else none)   -- (bit by bit, both)
+    else if op == "^" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (a.toNat ^^^ b.toNat : Nat)) else none)   -- (bit by bit, one or the other)
     else none
   | .word a, .word b => wordop op a b
   -- a number beside a word stands for the word of its low 32 bits; `w >>> n` turns the word right by n bits

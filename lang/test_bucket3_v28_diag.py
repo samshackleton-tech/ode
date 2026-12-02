@@ -49,22 +49,22 @@ fn shift_maintains(n: number) -> u64
             self.assertIn("<<", msg, msg)
             self.assertIn("* 2", msg, msg)
 
-        src_bit = """fn bit_check(a: u8) -> u64
+        src_eq = """fn eq_check(a: u8) -> u64
     returns a % 2 below 2
     trace depends on nothing
 {
     let r: u64 := a & 1
-    join maintains r == (a & 1)
+    join maintains r = a % 2
     return r
 }
 """
         with self.assertRaises(ode_unified.UnifiedErr) as ctx2:
-            p2 = ode_unified.parse_unified(src_bit, src="bit.ode", c_abi_fn="bit_check")
-            ode_unified.target_source_view(p2, "arm64", "bit.ode")
+            p2 = ode_unified.parse_unified(src_eq, src="eq.ode", c_abi_fn="eq_check")
+            ode_unified.target_source_view(p2, "arm64", "eq.ode")
         msg2 = str(ctx2.exception)
-        self.assertIn("bit.ode: line 6", msg2, msg2)
-        self.assertIn("a & 1", msg2, msg2)
-        self.assertIn("bitwise", msg2.lower(), msg2)
+        self.assertIn("eq.ode: line 6", msg2, msg2)
+        self.assertIn("r = a % 2", msg2, msg2)
+        self.assertIn("==", msg2, msg2)
 
     def test_02_inline_fn_wrap_split_cap_and_need_below_wrap_hint(self):
         src_wrap_inline = """def dec(c) {
