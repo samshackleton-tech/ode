@@ -573,6 +573,71 @@ class TestRunSuite(unittest.TestCase):
             self.assertEqual(run_suite._resolve_max_tokens("meta/muse-spark-open", 128000, by_m), 262144)
             self.assertEqual(run_suite._resolve_max_tokens("amazon/ergo-1.0", 128000, None), 128000)
 
+    def test_18_incomplete_read_retry_and_flagship_payload(self):
+        """HTTP IncompleteRead/JSONDecodeError retries; flagship reasoning models omit temperature they do not take."""
+        import http.client
+        import io
+        from unittest import mock
+
+        msgs = [{"role": "user", "content": "hi"}]
+        for m in ("amazon/ergo-1.0", "anthropic/claude-fable-5.2", "openai/gpt-6.2-astra"):
+            p = run_suite._build_openrouter_payload(m, msgs, temperature=0.2, max_tokens=32768, effort="medium")
+            self.assertNotIn("temperature", p, m)
+        for m in ("google/gemini-4-neon", "anthropic/claude-haiku-5.5", "moonshotai/kimi-k3.1-pro"):
+            p = run_suite._build_openrouter_payload(m, msgs, temperature=0.2, max_tokens=32768, effort="medium")
+            self.assertEqual(p["temperature"], 0.2, m)
+
+        ok_body = json.dumps({
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "cost": 0.0001},
+        }).encode("utf-8")
+
+        class _FakeResp:
+            def __init__(self, body):
+                self._body = body
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                if isinstance(self._body, Exception):
+                    raise self._body
+                return self._body
+
+        # Two IncompleteRead drops + one truncated JSON body, then a clean 200 response -> must succeed!
+        seq = [
+            _FakeResp(http.client.IncompleteRead(b'{"choices":', 50)),
+            _FakeResp(http.client.IncompleteRead(b"", 100)),
+            _FakeResp(b'{"choices": [{"message":'),
+            _FakeResp(ok_body),
+        ]
+        calls = [0]
+        def _fake_urlopen(req, timeout=60):
+            i = calls[0]
+            calls[0] += 1
+            return seq[i]
+
+        with mock.patch.object(run_suite.urllib.request, "urlopen", side_effect=_fake_urlopen), \
+             mock.patch.object(run_suite.time, "sleep", return_value=None):
+            content, usage, _ = run_suite.call_openrouter("amazon/ergo-1.0", msgs, "k", max_tokens=64)
+        self.assertEqual(content, "OK")
+        self.assertEqual(calls[0], 4)
+        self.assertEqual(usage["finish_reason"], "stop")
+
+        # Non-retryable HTTP 400 must fail immediately on attempt 1.
+        bad_calls = [0]
+        def _fake_400(req, timeout=60):
+            bad_calls[0] += 1
+            raise run_suite.urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {}, io.BytesIO(b"bad temperature")
+            )
+        with mock.patch.object(run_suite.urllib.request, "urlopen", side_effect=_fake_400), \
+             mock.patch.object(run_suite.time, "sleep", return_value=None):
+            with self.assertRaises(RuntimeError) as cm:
+                run_suite.call_openrouter("openai/gpt-6.2-astra", msgs, "k", max_tokens=64)
+        self.assertIn("HTTP 400", str(cm.exception))
+        self.assertEqual(bad_calls[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

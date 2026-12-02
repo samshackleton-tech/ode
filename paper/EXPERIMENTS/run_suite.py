@@ -18,6 +18,7 @@ No hostnames, IP addresses, or private paths are ever written into published rep
 import argparse
 import concurrent.futures
 import datetime
+import http.client
 import json
 import os
 import platform
@@ -167,8 +168,8 @@ def _build_openrouter_payload(
         "reasoning": reasoning_cfg,
         "messages": messages,
     }
-    # Amazon Ergo enforces mandatory reasoning and does not advertise `temperature` on OpenRouter.
-    if not model.startswith("amazon/ergo"):
+    # Models that enforce mandatory reasoning and do not advertise `temperature` on OpenRouter.
+    if not model.startswith(("amazon/ergo", "anthropic/claude-fable", "openai/gpt-6")):
         payload["temperature"] = temperature
     if provider_sort:
         payload["provider"] = {"sort": provider_sort}
@@ -185,7 +186,8 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
         effort=effort, provider_sort=provider_sort,
     )
     last_err = None
-    for attempt in range(3):
+    max_attempts = 5
+    for attempt in range(max_attempts):
         req = urllib.request.Request(
             "https://openrouter.ai/api/v1/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
@@ -207,13 +209,20 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
             usage = data.get("usage", {})
             usage["finish_reason"] = ch.get("finish_reason")
             return content, usage, dt
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (
+            urllib.error.HTTPError,
+            urllib.error.URLError,
+            http.client.HTTPException,
+            json.JSONDecodeError,
+            TimeoutError,
+            OSError,
+        ) as exc:
             last_err = exc
             if isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code != 429:
                 body = exc.read().decode("utf-8", "replace")[:400]
                 raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
-            time.sleep(2.0 * (attempt + 1))
-    raise RuntimeError(f"OpenRouter request failed after 3 attempts: {last_err}") from last_err
+            time.sleep(min(16.0, 1.5 * (2 ** attempt)))
+    raise RuntimeError(f"OpenRouter request failed after {max_attempts} attempts: {last_err}") from last_err
 
 
 def preflight_ping(models: list[str], api_key: str, effort: str,
