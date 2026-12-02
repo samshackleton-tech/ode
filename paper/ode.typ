@@ -282,8 +282,8 @@ Optimizing compilers insert stack frames, spill registers, and reorder operation
 *3. A contract is a closed specification.*
 A contract declares everything a function may assume and everything it may do: which memory regions it may read and write, how much stack it and its callees may use, which processor extensions it needs, why its loops terminate, and what its instruction and memory-address trace may depend on. A sound verifier accepts no proof for code that touches undeclared memory, leaves callee-saved registers altered, or exceeds its stack bound.
 
-*4. Two processors under one verifier.*
-Building on a single architecture bakes that architecture's habits into the contract model. Ode targets x86-64 and AArch64 under one verifier and one contract language. Because a canonical contract names no register and no instruction, the x86-64 and AArch64 implementations of one function verify against the exact same canonical contract text and identifier.
+*4. Two instruction sets under one verifier.*
+Building on a single architecture bakes that architecture's habits into the contract model. Ode targets x86-64 and AArch64 under one verifier and one contract language. Because an exported canonical contract names no register and no instruction, the x86-64 and AArch64 implementations of one function verify against the exact same canonical contract text and identifier.
 
 // ============================================================================
 // 2. Specifications and contracts
@@ -331,7 +331,7 @@ Identifiers chosen by an author—such as a function named `check_signature` or 
 
 `ode canon` performs three deterministic steps: it removes comments and unreachable definitions; it replaces every remaining identifier by a numbered placeholder in order of first appearance from the contract (`a0`, `a1` for arguments; `f0`, `f1` for definitions; `p0`, `p1` for parameters); and it omits target-specific `calling` clauses (section 5), which name hardware registers. Consistently renaming an argument or helper never changes the resulting canonical `.ocl` text or its digest (though algebraically distinct formulas produce distinct canonical texts).
 
-The contract's sole identifier is the 256-bit BLAKE3 hash (O'Connor et al., 2020) of the canonical text, encoded in 52 lowercase RFC 4648 base-32 characters (`a`–`z`, `2`–`7`). In a packed object file, the exported linker symbol is `ode_` followed by those 52 characters, and a standalone `.ocl` file is named `<52-char-ID>.ocl`. Tools hash `.ocl` files before reading them and refuse any mismatch. An optional glossary maps numbered names back to human labels (`a0 = a`, `f1 = zero_from`); glossaries are non-authoritative display metadata that never enter the hash, so Bob verifies the canonical contract text (and its expected identifier obtained independently from a specification or release record) rather than relying on Alice's labels.
+The contract's sole semantic identifier is the 256-bit BLAKE3 hash (O'Connor et al., 2020) of the canonical text, encoded in 52 lowercase unpadded RFC 4648 base-32 characters (`a`–`z`, `2`–`7`). In a packed object file, the exported linker symbol is `ode_` followed by those 52 characters; standalone files use `<52-char-ID>.ocl`, and tools refuse any hash mismatch. Optional glossaries map numbered names back to human labels (`a0 = a`, `f1 = zero_from`) for display only and never enter the hash.
 
 // ============================================================================
 // 3. What a contract promises
@@ -350,7 +350,7 @@ On inputs that violate `requires`, the contract promises nothing.
 
 A machine address carries no length and no owner. Without explicit bounds, a caller could retain no fact about memory across a call. Contracts therefore describe _pieces_ of memory—each pointer argument paired with a length (`64 bytes`, or `n bytes` where `n` is another argument). Below is an internal helper contract from our verified AArch64 BLAKE3 implementation that copies `n` bytes from `src` into a 64-byte `block` and zero-pads the remainder (`padded(src)`):
 
-#listing(label: "Internal helper contract with two pieces of memory (BLAKE3 padding)")[#raw(pad_contract, block: true)]
+#listing(label: "BLAKE3 padding helper contract")[#raw(pad_contract, block: true)]
 
 #with_note([
   Adjacent pieces whose byte intervals touch at an endpoint (such as `[0, 32)` and `[32, 96)`) have no byte in common and satisfy `disjoint(a, b, 1)`. Larger power-of-two granules (`64`, `128`, `4096`) enforce cache-line or VM-page separation; `aligned(x, A)` states power-of-two alignment for pointers or numeric offsets.
@@ -522,8 +522,8 @@ Reports and tools in Ode distinguish four outcomes cleanly (Table 2). In particu
   columns: (1.50in, 1.10in, 2.25in, 1.95in),
   ([Outcome], [Reported by], [What happened], [What it does not show]),
   [#text(font: "Menlo", size: 8.0pt, weight: "bold")[shown]], [`odeverify`, `ode audit`, `ode check`], [Every path of the compiled bytes was checked against the contract and proof file and accepted.], [Properties absent from the contract, or hardware bugs outside the instruction table.],
-  [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: accent)[refused with a proof]], [`ode check`, `ode refute`], [A concrete counterexample input demonstrates that the machine code violates the contract. (`odeverify` itself prints `refused` + reason for any rejected proof.)], [Whether another implementation meets the contract.],
-  [#text(font: "Menlo", size: 8.0pt, weight: "bold")[no proof found]], [`ode check`, `ode pack`], [No counterexample was found, and the prover could not close a proof obligation.], [That the code is wrong (or right).],
+  [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: accent)[refused with a proof]], [`ode check`, `ode refute`], [A concrete counterexample input demonstrates that the machine code violates the contract.], [Whether another implementation meets the contract.],
+  [#text(font: "Menlo", size: 8.0pt, weight: "bold")[no proof found]], [`ode check`, `ode pack`], [No counterexample found; prover could not close an obligation (a verifier's `refused` on a proof likewise does not refute the code).], [That the code is wrong (or right).],
   [#text(font: "Menlo", size: 8.0pt, weight: "bold")[run]], [`ode spec-test`, benchmarks], [Code or specification executed on concrete test inputs.], [Anything about inputs not tested.],
 )
 
@@ -556,7 +556,7 @@ The AArch64 BLAKE3 bundle contains 8 functions (1,891 instructions across 4 `use
 
 #booktable(
   3, "AArch64 BLAKE3 throughput on Apple M6 (machine not reserved for timing; medians of 45 trials)",
-  columns: (0.85in, 1.15in, 1.35in, 1.45in, 2.00in),
+  columns: (1.02in, 1.05in, 1.30in, 1.43in, 2.00in),
   align: (left, right, right, right, left),
   ([Size], [Ode (GiB/s)], [vs `blake3` 1.8.7], [vs BLAKE3-Servil], [Notes]),
   [64 B], [1.18], [83%], [—], [Single-block NEON; zero-stack helpers],
@@ -565,21 +565,21 @@ The AArch64 BLAKE3 bundle contains 8 functions (1,891 instructions across 4 `use
   [16 KiB–1 MiB], [2.2], [83%–85%], [approx. 31%], [BLAKE3-Servil uses wider unrolling],
 )
 
-Table 4 summarizes all verified programs currently in the repository.
+Table 4 summarizes the verified programs currently in the repository.
 
 #booktable(
   4, "Programs verified shown on x86-64 and AArch64",
-  columns: (1.65in, 0.90in, 1.65in, 2.60in),
+  columns: (1.58in, 0.72in, 1.50in, 3.00in),
   ([Program], [Targets], [Code verified], [Scope and properties]),
-  [BLAKE3 (one thread)], [x86-64], [19 fns, 3,837 insns], [One-block, 16-way, and 32-way AVX-512 kernels; dual-verified (`both`).],
+  [BLAKE3 (one thread)], [x86-64], [19 fns, 3,837 insns], [1-block, 16-way, and 32-way AVX-512 kernels; dual-verified (`both`).],
   [BLAKE3 (one thread)], [AArch64], [8 fns, 1,891 insns], [4 `use`-linked `.ode` files; 4-way NEON kernel; dual-verified (`both`).],
-  [BLAKE3 64 B XOF block], [both], [115 (x86), 125 (arm) insns], [Extendable-output compression; SSE2 & NEON, `stack 0`, `trace depends on nothing`, same ID.],
-  [ChaCha20 block], [both], [1,090 (x86), 1,759 (arm)], [16-block AVX-512 / 4-block NEON kernels (plus pure HL 4-way dual-verified).],
-  [RFC 9669 eBPF subset], [both], [209 (x86), 192 (arm) insns], [11 opcodes, 4 registers, signed relative jumps, bounded step fuel; 6 fns; dual-verified (`both`).],
-  [RFC codecs & framing (42 fns)], [both], [84 `.o` bundles], [Pure HL Ode (`--verifier both`, identical IDs on portable fns): Brotli, Zstd, DNS, CBOR, TLS 1.3 + Heartbleed, HTTP/1.1, HPACK, PNG, QOI, Bech32, bzip2.],
-  [Verifier-in-Ode (Stages 1–8)], [both], [88 HL + 3 asm fns], [Dual-verified (`both`): Stage 7 parses & verifies 100% of all 11,723 raw ASCII `r`/`s`/`q` repo `.proof` blocks; Stage 8 (42 packed fns) verifies 12 decoded machine opcodes end-to-end (8/8 real ELF `.o` programs + 12/12 attacks refused).],
-  [Two-target routines (5)], [both], [10 `.o` bundles], [RFC 1950 Adler-32, strict RFC 3629 UTF-8, RFC 1071 checksum, ASCII decimal, constant-time `ct_bytes_eq` (`stack 0`, identical ID across targets).],
-  [Smaller routines (19)], [both], [38 `.o` bundles], [Base64, ASN.1 DER, LZ4, SHA-256, ChaCha20, hex, varint, and verifier building blocks (all 38 dual-verified).],
+  [BLAKE3 64 B XOF], [both], [115 / 125 insns], [SSE2 & NEON, `stack 0`, `trace depends on nothing`, same ID.],
+  [ChaCha20 block], [both], [1,090 / 1,759 insns], [16-block AVX-512 / 4-block NEON (plus HL 4-way dual-verified).],
+  [Pure VMs (4)], [both], [31 fns across 4 VMs], [RFC 9669 eBPF, Wasm 2.0 core, Thompson NFA regex, Bitcoin-Script / Forth; dual-verified (`both`), identical IDs on portable entries.],
+  [RFC codecs (69 fns)], [both], [9 portable HL suites], [Brotli, Zstd, LZ4, Sigil, DNS, CBOR, TLS 1.3 + Heartbleed, HTTP/1.1, HPACK, PNG, QOI, Bech32, bzip2, URL %, RFC 8259 JSON strings.],
+  [Ode-written verifier], [both], [81 fns (raw ELF64 + AArch64)], [Dual-verified (`both`, 7,530 / 7,056 insns): ASCII `.proof`-block verifier checks 11,723 repo blocks; raw ELF64 `.o` + W^X + `.rela.text` + AArch64 verifier self-verifies 4 fns (103 arm64 insns) from its own `.o` and refuses 15/15 attacks.],
+  [Two-target (5)], [both], [10 `.o` bundles], [Adler-32, RFC 3629 UTF-8, RFC 1071 checksum, decimal, `ct_bytes_eq` (`stack 0`, identical ID across targets).],
+  [Smaller routines (19)], [both], [38 `.o` bundles], [Base64, ASN.1 DER, LZ4, SHA-256, ChaCha20, hex, varint, and verifier parts (all 38 dual-verified).],
 )
 
 Audit verdicts depend solely on the compiled bytes, contract, and proof—never on source authorship (36 of the 38 `.ode` sources in the last row were generated from specifications by language models).
@@ -596,11 +596,11 @@ Contracts govern correctness and trace policy, not microarchitectural latency. F
 
 = What Bob Relies On
 
-Bob's confidence in a `shown` verdict rests on three distinct layers: (1) soundness of the verifier relative to the instruction model, (2) fidelity of the instruction tables to real processors, and (3) integrity of the front-end reader that extracts ELF bytes and hashes `.ode.ocl`. Table 5 summarizes the evidence supporting each layer.
+Bob's confidence in a `shown` verdict rests on three reliance layers—verifier soundness, instruction-table fidelity, and the front-end ELF reader—strengthened by two cross-checks that reduce single-implementation risk (an independent second verifier and Ode-written verifier components). Table 5 summarizes all five.
 
 #block(width: 6.80in, breakable: true, above: 0.45em, below: 0.45em)[
   #tabs.step()
-  #block(sticky: true, below: 3pt)[#caption("Table", 5, "Assurance layers for Bob's reliance set", [])]
+  #block(sticky: true, below: 3pt)[#caption("Table", 5, "Reliance layers and independent cross-checks for a shown verdict", [])]
   #set text(size: 7.85pt)
   #set par(justify: false, leading: 0.40em)
   #show table.cell: set block(breakable: false)
@@ -615,15 +615,15 @@ Bob's confidence in a `shown` verdict rests on three distinct layers: (1) soundn
     ),
     inset: (x: 5.0pt, y: 2.5pt),
     table.header(
-      text(weight: "bold", size: 8.0pt, fill: ink)[Layer],
+      text(weight: "bold", size: 8.0pt, fill: ink)[Layer / cross-check],
       text(weight: "bold", size: 8.0pt, fill: ink)[What it establishes and relies on],
-      text(weight: "bold", size: 8.0pt, fill: ink)[Current status],
+      text(weight: "bold", size: 8.0pt, fill: ink)[Status],
     ),
-    [*Lean 4 soundness proof*], [The primary verifier (`odeverify`) is written in Lean 4 (de Moura & Ullrich, 2021). Eleven machine-checked theorems prove that whenever `odeverify` returns `shown`, the program meets its contract—including two-run trace equality—on the operational model defined by the instruction tables. Relies on Lean's kernel and three standard axioms (`propext`, `Classical.choice`, `Quot.sound`), with zero `sorry`.], [Complete for x86-64 and AArch64, private calling conventions, and tail calls (`test_sound.py`).],
-    [*Instruction-table fidelity*], [Two separate checks test whether `core/x86.tab` and `arm64/arm64.tab` match real CPUs: (a) a Lean proof checking AArch64 rows against Google DeepMind's `arm64-semantics` formal model; (b) random hardware cross-tests comparing table execution against real processors (sampled tests, not exhaustive proofs).], [x86-64: #F.tables.x86_rows rows (#F.tables.x86_rows_run_on_a_processor sampled on CPU). AArch64: #F.tables.arm64_rows rows (#F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows proved against `arm64-semantics`; #F.tables.arm64_rows_run_on_a_processor sampled on Apple M6). Omitted from CPU sampling: calls, returns, jumps, data-address load.],
-    [*Independent second verifier*], [Proof arithmetic steps carry explicit premise rows (`r ...`) rather than relying on one verifier's internal fact numbering. An independent Rust verifier (`ode-verify2`, #commas(F.verify2.lines) lines across #F.verify2.files files, zero shared verification code with Lean) checks the exact same intermediate statement and `.proof` files via `--verifier both` or `--verifier verify2`.], [Dual-verifies scalar, byte, loop, custom-calling, branch-dispatch, SIMD (SSE4.1/AVX-512/NEON), record-layout, and `stackbits` proofs on both targets—including all four full BLAKE3-Servil bundles (14-fn & 19-fn x86-64 AVX-512; 7-fn & 8-fn AArch64 NEON), the 6-fn eBPF VM, and all 94 kept proofs in the repository (zero legacy positional `p` proofs remain).],
-    [*Front-end reader & ELF audit*], [Before calling `odeverify` or `ode-verify2`, the Python audit wrapper (`ode_tool.py`, `statement.py`, ELF decoders) checks ELF sections/symbols, hashes `.ode.ocl`, and decodes instruction bytes into the verifier's input text. This wrapper is currently in Bob's reliance set.], [Tested across negative controls (tampered bytes, rogue hooks, wrong hashes); not yet proved in Lean.],
-    [*Ode-written verifier parts*], [Long-term goal: compile the verifier itself from verified Ode code once an external check anchors the bootstrap.], [Stages 1–8 dual-verified on both targets (88 pure HL + 3 Stage 1 fns): Stage 7 parses and verifies 100% of all 11,723 raw ASCII `r`/`s`/`q` blocks (3.92 MB) across all 94 kept repo `.proof` files in approx. 23 ms on x86-64; Stage 8 (42 packed fns, 4,732 x86-64 / 4,546 AArch64 insns) natively verifies 12 decoded machine opcodes (8/8 real ELF `.o` programs + 12/12 attacks refused in 0.76 ms on x86-64; also run on Apple M6). Loops, memory, and calls remain to be ported.],
+    [*Lean 4 soundness proof*], [Primary verifier (`odeverify`) in Lean 4 (de Moura & Ullrich, 2021). Eleven machine-checked theorems prove that `shown` implies the contract—including two-run trace equality—on the table semantics. Relies on Lean's kernel and three standard axioms (`propext`, `Classical.choice`, `Quot.sound`); zero `sorry`.], [Complete for x86-64 and AArch64, private calls, and tail calls (`test_sound.py`).],
+    [*Instruction-table fidelity*], [Two checks test whether `core/x86.tab` and `arm64/arm64.tab` match CPUs: (a) a Lean proof checking AArch64 rows against Google DeepMind's `arm64-semantics`; (b) random CPU cross-tests (sampled, not exhaustive).], [x86-64: #F.tables.x86_rows rows (#F.tables.x86_rows_run_on_a_processor sampled). AArch64: #F.tables.arm64_rows rows (#F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows proved vs `arm64-semantics`; #F.tables.arm64_rows_run_on_a_processor sampled on M6). Omitted from sampling: calls, returns, jumps, data-address load.],
+    [*Front-end reader & ELF audit*], [Python wrapper (`ode_tool.py`, `statement.py`, ELF decoders) checks ELF sections/symbols, hashes `.ode.ocl`, and decodes object bytes into the verifier statement input. Part of Bob's reliance set.], [Tested across negative controls (tampered bytes, rogue hooks, wrong hashes); not yet proved in Lean.],
+    [*Independent second verifier*], [Proof arithmetic rows (`r ...`) are order-independent. Standalone Rust `ode-verify2` (`proof-core/verify2-rs/`, #commas(F.verify2.lines) lines, #F.verify2.files files, release `overflow-checks = true`, zero Lean code shared) checks the same decoded statement and `.proof` files (`--verifier both` or `verify2`).], [Dual-verifies scalar, byte, loop, custom-calling, branch, SIMD (SSE4.1/AVX-512/NEON), layout, and `stackbits` proofs—all four BLAKE3-Servil bundles, 28/28 adversarial tests (`test_verify2_soundness.py`), and all kept repo `.proof` files.],
+    [*Ode-written verifier parts*], [Long-term route to shrink the front-end and verifier reliance set: compile verified Ode code anchored by an outside check.], [Dual-verified on both targets: ASCII proof-block verifier checks all 11,723 raw repo `.proof` blocks (3.92 MB, approx. 23 ms x86-64); raw ELF64 + AArch64 verifier (81 fns, 7,530 / 7,056 insns, same ID) audits `.o` headers, W^X, `.symtab`/`.strtab`, `.rela.text`, self-verifies 4 fns (103 arm64 insns) from its own `.o`, refuses 15/15 attacks (2.8 ms x86-64; 13.9 ms M6). Loops, memory, calls remain.],
   )
 ]
 
@@ -701,11 +701,11 @@ Every command below is invoked from the repository root as `python3 lang/ode_too
   )
 ]
 
-#heading(level: 1, numbering: none)[Appendix B · Core Surface Grammar]
+#heading(level: 1, numbering: none)[Appendix B · Selected Surface Grammar]
 
-This summary covers the core surface syntax of `.ode` source files (`arch` is `x86_64` or `arm64`; `stmt` and `expr` follow sections 2 and 4; optional clauses `writes`, `needs`, `result depends on`, `frame`, and `place` are shown in the productions below):
+This summary covers the selected surface syntax of `.ode` source files (`arch` is the source token `x86_64` or `arm64` for AArch64; `stmt`, `expr`, `frame_opt`, and `place_block` follow sections 2 and 4):
 
-#listing(label: "Core surface grammar (summary)", width: 6.80in, size: 7.25pt)[
+#listing(label: "Selected surface grammar (summary)", width: 6.80in, size: 7.25pt)[
   #raw(block: true, "file         ::= ( use_decl | const_decl | layout_decl | sequence_decl | def_decl | inline_fn | fn_decl )*\nuse_decl     ::= 'use' IDENT '=' STRING\nconst_decl   ::= 'const' IDENT '=' expr\nlayout_decl  ::= 'layout' IDENT INT '{' field (',' field)* '}'\nsequence_decl::= 'sequence' IDENT '(' params ')' '{' expr ';' expr '}'\ndef_decl     ::= 'def' IDENT '(' params ')' '{' expr '}'\ninline_fn    ::= 'inline' 'fn' IDENT 'for' arch '(' params ')' inline_clauses '{' stmt* '}'\nfn_decl      ::= 'fn' IDENT '(' typed_params ')' clause* '{' target_block+ '}'\nclause       ::= 'requires' expr | 'ensures' target '=' expr | 'writes' IDENT | 'returns' expr\n               | 'needs' IDENT | 'trace depends on' ('nothing' | expr_list)\n               | 'result depends on' ('nothing' | expr_list) | 'decreases' expr | 'stack' expr\ntarget_block ::= 'for' arch ('calling' '{' calling_clause* '}')? ('stack' expr)? '{' frame_opt stmt* '}'\nstmt         ::= reg_decl | place_block | label | assign | loop_stmt | if_stmt | for_unroll | asm_insn")
 ]
 
