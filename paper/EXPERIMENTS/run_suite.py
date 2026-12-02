@@ -1659,6 +1659,10 @@ def load_preset(name: str) -> tuple[Path, dict]:
         return p, json.load(f)
 
 
+def _resolve_effort(cli_effort: str | None, preset: dict) -> str:
+    return cli_effort if cli_effort is not None else str(preset.get("effort", "medium"))
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Push-button pre-registered cold-room experiment runner for Ode.")
     ap.add_argument("--run-id", required=True, help="Short run identifier, e.g. ebpf-v2")
@@ -1675,7 +1679,7 @@ def main(argv=None) -> int:
     ap.add_argument("--api-timeout", type=int, default=360)
     ap.add_argument("--max-tokens", type=int, default=None)
     ap.add_argument("--temperature", type=float, default=0.2)
-    ap.add_argument("--effort", default="medium")
+    ap.add_argument("--effort", default=None)
     ap.add_argument("--provider-sort", default="throughput", help="OpenRouter provider.sort preference (throughput, latency, price, or empty)")
     ap.add_argument("--max-usd", type=float, default=None, help="Cumulative API spend circuit breaker")
     ap.add_argument("--workers", type=int, default=160)
@@ -1710,6 +1714,7 @@ def main(argv=None) -> int:
     args.opt_rounds = args.opt_rounds if args.opt_rounds is not None else int(preset.get("opt_rounds", 3))
     args.max_truncations = args.max_truncations if args.max_truncations is not None else int(preset.get("max_truncations", 2))
     args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 32768))
+    args.effort = _resolve_effort(args.effort, preset)
     args.max_usd = args.max_usd if args.max_usd is not None else float(preset.get("max_usd", 60.0))
     if args.prover_slots is None:
         args.prover_slots = max(6, (os.cpu_count() or 8) * 3 // 4)

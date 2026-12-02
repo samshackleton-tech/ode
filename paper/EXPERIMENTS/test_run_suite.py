@@ -530,6 +530,23 @@ class TestRunSuite(unittest.TestCase):
                     self.assertEqual(res["verdict"], "shown", (tid, arch))
                     self.assertEqual(res["contract_b32"], t["expected_contract_id"], (tid, arch))
 
+    def test_15_ergo_low_effort_preset_and_payload(self):
+        """Suite preset `effort` field overrides the default and flows into Ergo payload cleanly."""
+        _, preset = run_suite.load_preset("ergo-low-v24")
+        self.assertEqual(preset["models"], ["amazon/ergo-1.0"])
+        self.assertEqual(len(preset["tasks"]), 9)
+        self.assertEqual(preset["effort"], "low")
+        self.assertEqual(run_suite._resolve_effort(None, preset), "low")
+        self.assertEqual(run_suite._resolve_effort(None, {}), "medium")
+        self.assertEqual(run_suite._resolve_effort("high", preset), "high")
+        p = run_suite._build_openrouter_payload(
+            "amazon/ergo-1.0", [{"role": "user", "content": "hi"}],
+            max_tokens=32768, effort=run_suite._resolve_effort(None, preset),
+        )
+        self.assertNotIn("temperature", p)
+        self.assertEqual(p["reasoning"], {"effort": "low"})
+        self.assertEqual(p["max_tokens"], 32768)
+
 
 if __name__ == "__main__":
     unittest.main()
