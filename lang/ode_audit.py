@@ -568,28 +568,21 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
     if embedded_ocl_bytes is not None:
         sec_list.append((".ode.ocl", SHT_PROGBITS, 0, 1, 0, bytes(embedded_ocl_bytes)))
 
-    blob = bytearray(64)
-    headers = [bytes(64)]
+    rebuilt = [None]
     for idx, (sname, stype, sflags, salign, sentsize, sbytes) in enumerate(sec_list, 1):
-        blob += bytes(_up(len(blob), max(salign, 1)) - len(blob))
-        soff = len(blob)
-        blob += sbytes
-        slink = symtab_sec_idx if idx == rela_sec_idx else (strtab_sec_idx if idx == symtab_sec_idx else 0)
-        sinfo = 1 if idx == rela_sec_idx else (first_global if idx == symtab_sec_idx else 0)
-        headers.append(struct.pack(
-            "<IIQQQQIIQQ",
-            sh_names[sname], stype, sflags, 0, soff, len(sbytes), slink, sinfo, salign, sentsize,
-        ))
-    blob += bytes(_up(len(blob), 8) - len(blob))
-    shoff = len(blob)
-    for h in headers:
-        blob += h
-    blob[:64] = (
-        b"\x7fELF\x02\x01\x01"
-        + bytes(9)
-        + struct.pack("<HHIQQQIHHHHHH", 1, machine, 1, 0, 0, shoff, 0, 64, 0, 0, 64, len(headers), shstrtab_sec_idx)
-    )
-    return bytes(blob)
+        rebuilt.append({
+            "sh_name": sh_names[sname],
+            "type": stype,
+            "flags": sflags,
+            "addr": 0,
+            "body": sbytes,
+            "size": len(sbytes),
+            "link": symtab_sec_idx if idx == rela_sec_idx else (strtab_sec_idx if idx == symtab_sec_idx else 0),
+            "info": 1 if idx == rela_sec_idx else (first_global if idx == symtab_sec_idx else 0),
+            "align": salign,
+            "entsize": sentsize,
+        })
+    return _rebuild_elf64(machine, shstrtab_sec_idx, rebuilt)
 
 
 # ---------------------------------------------------------------------------
@@ -1380,6 +1373,9 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
     ) from exc
 
 
+_UNSET = object()
+
+
 def pack_bundle(
     unit_elfs,
     orig_order,
@@ -1394,9 +1390,10 @@ def pack_bundle(
     compiled_by_sym=None,
     verifier="odeverify",
     verify2_script=None,
+    contract_name=_UNSET,
 ):
-    """Pack a pre-compiled multi-function set of relocatable ELF64 `.o` blobs into one hash-bound
-    `.o` + self-contained `.proof`, and run Bob's full `audit_binary`.
+    """Pack a pre-compiled single- or multi-function set of relocatable ELF64 `.o` blobs into one
+    hash-bound `.o` + self-contained `.proof`, and run Bob's full `audit_binary`.
 
     - `orig_order`: topological list of original symbol names ending in `export_orig_sym`.
     - `existing_proof_path`: optional pre-built `odeverify` proof file for `orig_order`; when given,
@@ -1405,7 +1402,8 @@ def pack_bundle(
     if not orig_order or orig_order[-1] != export_orig_sym:
         raise ValueError(f"orig_order must end with exported symbol `{export_orig_sym}`")
     target = parse_elf64(unit_elfs[0])["target"]
-    canon = ode_canon.canonicalize(full_spec_text, contract_name=export_orig_sym)
+    cname = export_orig_sym if contract_name is _UNSET else contract_name
+    canon = ode_canon.canonicalize(full_spec_text, contract_name=cname)
     cid = canon["contract_id"]
     hash_sym = canon["symbol"]
 
@@ -1448,7 +1446,10 @@ def pack_bundle(
             orig_proof, rename_map, top_map, export_orig_sym, hash_sym, export_param_map,
         )
     else:
-        _prefilter_concrete(compiled_by_sym, export_orig_sym, full_spec_text, target, orig_order=orig_order)
+        _prefilter_concrete(
+            compiled_by_sym, export_orig_sym, full_spec_text, target,
+            orig_order=(orig_order if len(orig_order) > 1 else None),
+        )
         places_by_sym = places_by_sym or {}
         prove_items = []
         for orig in orig_order:
@@ -1462,7 +1463,10 @@ def pack_bundle(
             stmt_path = os.path.join(tmp, "bundle.statement")
             raw_path = os.path.join(tmp, "bundle.raw.proof")
             try:
-                prove.prove(combined_spec, prove_items, stmt_path, raw_path, collect_all=True)
+                prove.prove(
+                    combined_spec, prove_items, stmt_path, raw_path,
+                    collect_all=(len(orig_order) > 1),
+                )
             except SystemExit as exc:
                 inv_rename = {v: k for k, v in rename_map.items()}
                 _raise_pack_proof_error(exc, stmt_path, raw_path, inv_rename, compiled_by_sym, full_spec_text, target)
@@ -1473,9 +1477,12 @@ def pack_bundle(
             with open(raw_path, "r", encoding="utf-8") as rf:
                 raw_proof = rf.read()
 
-    bundle_proof = format_proof_bundle(new_order, helper_spec, raw_proof)
+    if len(orig_order) == 1 and not helper_spec.strip() and existing_proof_path is None:
+        proof_out_text = raw_proof
+    else:
+        proof_out_text = format_proof_bundle(new_order, helper_spec, raw_proof)
     with open(out_proof, "w", encoding="utf-8") as pf:
-        pf.write(bundle_proof)
+        pf.write(proof_out_text)
 
     if glossary_out:
         os.makedirs(os.path.dirname(os.path.abspath(glossary_out)), exist_ok=True)
@@ -1490,7 +1497,8 @@ def pack_bundle(
     audit_res["proof"] = out_proof
     audit_res["proof_bytes"] = os.path.getsize(out_proof)
     audit_res["glossary"] = canon["glossary"]
-    audit_res["helper_map"] = helper_rename
+    if helper_rename or len(orig_order) > 1:
+        audit_res["helper_map"] = helper_rename
     return audit_res
 
 
@@ -1649,7 +1657,6 @@ def pack_verified(
         spec_text, cname = ode_unified.extract_spec(
             parsed, target_key=use_target, fn_name=chosen_fn, include_calling=False, src=source_path
         )
-        canon = ode_canon.canonicalize(spec_text, contract_name=cname)
     else:
         if spec_path is None:
             raise ValueError(
@@ -1673,75 +1680,24 @@ def pack_verified(
 
         sp, is_nameless = ode_canon._parse_any(spec_text)
         cname = None if is_nameless or len(sp.contracts) == 1 else orig_sym
-        canon = ode_canon.canonicalize(spec_text, contract_name=cname)
         if not includes:
-            ode_canon.check_ocl_filename(spec_path, canon["contract_id"])
-    cid = canon["contract_id"]
-    hash_sym = canon["symbol"]
+            ode_canon.check_ocl_filename(spec_path, ode_canon.canonicalize(spec_text, contract_name=cname)["contract_id"])
 
-    # Rename exported symbol -> `ode_<52-char-b32>` and embed canonical `.ocl` in `.ode.ocl`.
-    obj_bytes = rename_elf_symbol(info["elf"], orig_sym, hash_sym)
-    obj_bytes = append_elf_section(
-        obj_bytes,
-        ".ode.ocl",
-        canon["canonical"].encode("utf-8"),
-        sh_type=SHT_PROGBITS,
-        sh_flags=0,
-        sh_align=1,
+    return pack_bundle(
+        [info["elf"]],
+        [orig_sym],
+        orig_sym,
+        spec_text,
+        out_obj,
+        out_proof,
+        places_by_sym={orig_sym: info.get("places", {}).get(orig_sym, "")},
+        glossary_out=glossary_out,
+        verify_bin=verify_bin,
+        compiled_by_sym={orig_sym: info},
+        verifier=verifier,
+        verify2_script=verify2_script,
+        contract_name=cname,
     )
-    os.makedirs(os.path.dirname(os.path.abspath(out_obj)), exist_ok=True)
-    with open(out_obj, "wb") as f:
-        f.write(obj_bytes)
-
-    # Fast concrete pre-filter before running the symbolic prover (~50 ms)
-    _prefilter_concrete({orig_sym: info}, orig_sym, spec_text, parse_elf64(obj_bytes)["target"])
-
-    # Generate `.statement` and separate `.proof` via `proof-core/prove.py`.
-    bound_spec = ode_canon.bind_symbol(canon["canonical"], hash_sym)
-    raw_pl = info.get("places", {}).get(orig_sym, "")
-    helper_spec, top_map = ode_canon.build_helper_spec(
-        spec_text, orig_sym, {}, canon, extra_place_texts=(raw_pl,),
-    )
-    if helper_spec.strip():
-        ode.with_proof(bound_spec, helper_spec)
-    combined_spec = bound_spec + ("\n" + helper_spec if helper_spec else "")
-    pl_text = _map_places_text(raw_pl, canon["glossary"], orig_sym, hash_sym, True, extra_top_map=top_map)
-    with tempfile.TemporaryDirectory(prefix="ode_pack_") as tmp:
-        stmt_path = os.path.join(tmp, "pack.statement")
-        raw_proof_path = os.path.join(tmp, "pack.raw.proof") if helper_spec.strip() else out_proof
-        os.makedirs(os.path.dirname(os.path.abspath(out_proof)), exist_ok=True)
-        try:
-            prove.prove(combined_spec, [(out_obj, hash_sym, pl_text)], stmt_path, raw_proof_path)
-        except SystemExit as exc:
-            tgt = parse_elf64(obj_bytes)["target"]
-            _raise_pack_proof_error(
-                exc, stmt_path, raw_proof_path, {hash_sym: orig_sym}, {orig_sym: info}, spec_text, tgt,
-            )
-        except Exception as exc:
-            if type(exc).__name__ == "Stop":
-                raise SystemExit(f"ode: decode error in `{orig_sym}`: {exc} (missing `ret` or empty body?)") from exc
-            raise
-        if helper_spec.strip():
-            with open(raw_proof_path, "r", encoding="utf-8") as rf:
-                raw_pf = rf.read()
-            with open(out_proof, "w", encoding="utf-8") as pf:
-                pf.write(format_proof_bundle([hash_sym], helper_spec, raw_pf))
-
-    if glossary_out:
-        os.makedirs(os.path.dirname(os.path.abspath(glossary_out)), exist_ok=True)
-        with open(glossary_out, "w", encoding="utf-8") as f:
-            json.dump({"contract_id": cid, "glossary": canon["glossary"]}, f, indent=2, sort_keys=True)
-            f.write("\n")
-
-    # Immediately run Bob's full auditor check on the produced artifact!
-    audit_res = audit_binary(
-        out_obj, out_proof, expect_contract=cid, verify_bin=verify_bin,
-        verifier=verifier, verify2_script=verify2_script,
-    )
-    audit_res["proof"] = out_proof
-    audit_res["proof_bytes"] = os.path.getsize(out_proof)
-    audit_res["glossary"] = canon["glossary"]
-    return audit_res
 
 
 def audit_inlines(source_path, target=None, verify_bin=None, stores=(), verifier="odeverify", verify2_script=None):
