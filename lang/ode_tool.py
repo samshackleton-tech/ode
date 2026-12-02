@@ -547,24 +547,46 @@ def _trace_hint(reason, info, contract, row, contracts):
 
 
 _RECIPE_LINE = re.compile(r"(?m)^    line (\d+): `(stack\(\w+\)) (?:let|var) (\w+)`$")
+_RECIPE_PARAM_LINE = re.compile(r"(?m)^    line (\d+): `(stack\(\w+\)) (\w+): [^`]+`$")
 _ALSO = re.compile(r"\n\nalso, in fn `\w+`:\n")
 
 
 def with_declarations_on_the_stack(text, report):
     """The source with `stack(MACHINE) ` written before each declaration that a report of variables without a
     register gives as the thing to do (`ode_hl.say_without_a_register`): what the coder is told to write.
-    A declaration is the one of that name on that line, as it is for the compiler (`ode_hl._declared_on_stack`).
+    Handles both local `let`/`var` declarations and `fn` signature parameters (`stack(MACHINE) p: ...`).
     None where the report gives no set of declarations that it has checked by lowering, or one of them is
     not on its line."""
     if "(checked by lowering it so):" not in report:
         return None
     lines = text.split("\n")
-    for num, how, name in _RECIPE_LINE.findall(report):
+    local_hits = _RECIPE_LINE.findall(report)
+    param_hits = _RECIPE_PARAM_LINE.findall(report)
+    if not local_hits and not param_hits:
+        return None
+    for num, how, name in local_hits:
         k = int(num) - 1
         if not 0 <= k < len(lines) or re.search(r"\bstack\b", lines[k]):
             return None
         lines[k], n = re.subn(rf"\b(?=(?:let|var)\s+{re.escape(name)}\b)", how + " ", lines[k], count=1)
         if n != 1:
+            return None
+    for num, how, name in param_hits:
+        k = int(num) - 1
+        if not 0 <= k < len(lines):
+            return None
+        patched = False
+        for j in range(k, min(len(lines), k + 12)):
+            if re.search(rf"\bstack(?:\s*\([^)]*\))?\s+{re.escape(name)}\s*:", lines[j]):
+                return None
+            new_l, n = re.subn(rf"(?<![\w.])(?={re.escape(name)}\s*:)", how + " ", lines[j], count=1)
+            if n == 1:
+                lines[j] = new_l
+                patched = True
+                break
+            if ")" in lines[j] and j > k:
+                break
+        if not patched:
             return None
     return "\n".join(lines)
 

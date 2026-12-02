@@ -47,8 +47,9 @@ from hl_alloc import (
 # ---------------------------------------------------------------------------
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True, fn_line=1):
         self.fn_name = fn_name
+        self.fn_line = int(fn_line or 1)
         self.params = params          # [(name, kind_str)]
         self.param_names = [p[0] for p in params]
         self.param_set = set(self.param_names)
@@ -107,14 +108,8 @@ class HLLower:
         self.stack_params = set()
         for pname, _ in params:
             st_spec = self.param_storage.get(pname, False)
-            if st_spec:
-                if self.param_types.get(pname) == "bytes":
-                    raise HLErr(
-                        f"{self.src}: fn `{self.fn_name}`: buffer parameter `{pname}` "
-                        f"cannot be declared `stack` (a stack variable cannot be indexed as a pointer)"
-                    )
-                if _is_on_stack(st_spec, self.arch):
-                    self.stack_params.add(pname)
+            if st_spec and _is_on_stack(st_spec, self.arch):
+                self.stack_params.add(pname)
         self.self_call_line = _first_self_call_line(self.stmts, self.fn_name)
 
         self.var_loc = {}        # name -> ("reg", reg) | ("spill", sp_offset) | ("buf", sp_offset)
@@ -162,7 +157,10 @@ class HLLower:
         self.pure_aliases = {}   # immutable `let` var -> (spec_expr_str, vars_used)
         self.defined_vars = set(self.param_names)
         self.reg_owner = {self.var_loc[p][1]: p for p in self.param_names if self.var_loc[p][0] == "reg"}
-        self.slot_owner = {self.var_loc[p][1]: p for p in self.param_names if self.var_loc[p][0] == "spill"}
+        self.slot_owner = {
+            self.var_loc[p][1]: p for p in self.param_names
+            if self.var_loc[p][0] == "spill" and self.param_types.get(p) != "bytes"
+        }
 
     def _stack_entry_off(self, sp_off):
         """Return the entry-relative signed stack offset (`entry_rsp + off`) for `[sp + sp_off]`."""
@@ -622,7 +620,7 @@ class HLLower:
                     f"{self.src}: line {line}: cannot index `{bty}` variable `{buf_label}` as a memory buffer; "
                     f"declare `buf {buf_label}: {sz} bytes align {sz}` to load/store sub-vectors via `.u32x4(off)` / `.u32x16(off)`"
                 )
-            if bkind == "spill":
+            if bkind == "spill" and bty != "bytes":
                 raise HLErr(
                     f"{self.src}: line {line}: cannot index `stack var` `{buf_label}` directly as a pointer; "
                     f"keep buffer pointers in registers or copy into a register (`let p: u64 := {buf_label}`) before indexing"
@@ -632,11 +630,106 @@ class HLLower:
             reuse_dst is not None
             and reuse_dst in self._scratch_pool()
             and reuse_dst not in avoid
-            and (bkind == "buf" or bval != reuse_dst)
+            and (bkind != "reg" or bval != reuse_dst)
             and not self._expr_reads_reg(idx_e, reuse_dst)
         )
         def _arm_needs_mat(d):
             return self.arch == "arm64" and d != 0 and (d < 0 or (align_req > 1 and d % align_req != 0) or d > 4095)
+        if bkind == "spill":
+            # Stack-placed `bytes` parameter (`stack(arch) p: N bytes`): reload pointer from `[sp + bval]`.
+            def _load_spilled_ptr(dst_r):
+                if self.arch == "x86_64":
+                    self.emit(line, f"mov {dst_r}, qword ptr [rsp + {bval}]")
+                else:
+                    self.emit(line, f"ldr {dst_r}, [sp, {bval}]")
+            if isinstance(idx_e, Num):
+                disp = idx_e.val
+                if can_reuse:
+                    _load_spilled_ptr(reuse_dst)
+                    if _arm_needs_mat(disp):
+                        self._emit_add_sub(line, "+", reuse_dst, reuse_dst, Num(disp, line))
+                        yield reuse_dst, 0
+                    else:
+                        yield reuse_dst, disp
+                    return
+                with self._temp_reg(line, avoid=avoid, why=addr_why) as base_reg:
+                    _load_spilled_ptr(base_reg)
+                    if _arm_needs_mat(disp):
+                        self._emit_add_sub(line, "+", base_reg, base_reg, Num(disp, line))
+                        yield base_reg, 0
+                    else:
+                        yield base_reg, disp
+                return
+            if isinstance(idx_e, BinOp) and idx_e.op == "+" and isinstance(idx_e.right, Num):
+                disp = idx_e.right.val
+                with self._hold_expr(idx_e.left, why=f"index `{_expr_brief(idx_e.left)}` of `{buf_name}`") as ireg:
+                    if ireg in self._scratch_pool() and ireg not in avoid:
+                        with self._temp_reg(line, avoid=tuple(avoid) + (ireg,), why=addr_why) as base_reg:
+                            _load_spilled_ptr(base_reg)
+                            if self.arch == "x86_64":
+                                self.emit(line, f"lea {ireg}, [{base_reg} + {ireg} + {disp}]")
+                            else:
+                                self.emit(line, f"add {ireg}, {base_reg}, {ireg}")
+                        if self.arch == "x86_64":
+                            yield ireg, 0
+                        elif _arm_needs_mat(disp):
+                            self._emit_add_sub(line, "+", ireg, ireg, Num(disp, line))
+                            yield ireg, 0
+                        else:
+                            yield ireg, disp
+                        return
+                    if can_reuse and reuse_dst != ireg:
+                        _load_spilled_ptr(reuse_dst)
+                        if self.arch == "x86_64":
+                            self.emit(line, f"lea {reuse_dst}, [{reuse_dst} + {ireg} + {disp}]")
+                            yield reuse_dst, 0
+                        else:
+                            self.emit(line, f"add {reuse_dst}, {reuse_dst}, {ireg}")
+                            if _arm_needs_mat(disp):
+                                self._emit_add_sub(line, "+", reuse_dst, reuse_dst, Num(disp, line))
+                                yield reuse_dst, 0
+                            else:
+                                yield reuse_dst, disp
+                        return
+                    with self._temp_reg(line, avoid=tuple(avoid) + (ireg,), why=addr_why) as base_reg:
+                        _load_spilled_ptr(base_reg)
+                        if self.arch == "x86_64":
+                            self.emit(line, f"lea {base_reg}, [{base_reg} + {ireg} + {disp}]")
+                            yield base_reg, 0
+                        else:
+                            self.emit(line, f"add {base_reg}, {base_reg}, {ireg}")
+                            if _arm_needs_mat(disp):
+                                self._emit_add_sub(line, "+", base_reg, base_reg, Num(disp, line))
+                                yield base_reg, 0
+                            else:
+                                yield base_reg, disp
+                return
+            with self._hold_expr(idx_e, why=f"index `{_expr_brief(idx_e)}` of `{buf_name}`") as ireg:
+                if ireg in self._scratch_pool() and ireg not in avoid:
+                    with self._temp_reg(line, avoid=tuple(avoid) + (ireg,), why=addr_why) as base_reg:
+                        _load_spilled_ptr(base_reg)
+                        if self.arch == "x86_64":
+                            self.emit(line, f"lea {ireg}, [{base_reg} + {ireg}]")
+                        else:
+                            self.emit(line, f"add {ireg}, {base_reg}, {ireg}")
+                    yield ireg, 0
+                    return
+                if can_reuse and reuse_dst != ireg:
+                    _load_spilled_ptr(reuse_dst)
+                    if self.arch == "x86_64":
+                        self.emit(line, f"lea {reuse_dst}, [{reuse_dst} + {ireg}]")
+                    else:
+                        self.emit(line, f"add {reuse_dst}, {reuse_dst}, {ireg}")
+                    yield reuse_dst, 0
+                    return
+                with self._temp_reg(line, avoid=tuple(avoid) + (ireg,), why=addr_why) as base_reg:
+                    _load_spilled_ptr(base_reg)
+                    if self.arch == "x86_64":
+                        self.emit(line, f"lea {base_reg}, [{base_reg} + {ireg}]")
+                    else:
+                        self.emit(line, f"add {base_reg}, {base_reg}, {ireg}")
+                    yield base_reg, 0
+            return
         if bkind == "buf":
             if isinstance(idx_e, Num):
                 total_off = bval + idx_e.val
@@ -2675,7 +2768,7 @@ def without_a_register(first, lower):
             break
         moved.append(one)
         try:
-            return moved, lower({(name, line) for name, line, _ in moved}), None
+            return moved, lower(list(moved)), None
         except HLErr as exc:
             stop = exc
     return moved, None, stop
@@ -2688,9 +2781,14 @@ def say_without_a_register(first, moved, then=None, over_stack=None):
     needed and the bytes the contract says); a variable for which nothing can be moved; or another refusal."""
     info = first.no_register
     fn, arch = info["fn"], info["arch"]
+    ptypes = info.get("param_types") or {}
     n = len(moved)
     out = list(info["head"])
-    listed = [f"    line {line}: `stack({arch}) {role} {name}`" for name, line, role in sorted(moved, key=lambda m: (m[1], m[0]))]
+    listed = [
+        (f"    line {line}: `stack({arch}) {name}: {ptypes.get(name, 'u64')}`" if role == "param"
+         else f"    line {line}: `stack({arch}) {role} {name}`")
+        for name, line, role in sorted(moved, key=lambda m: (m[1], m[0]))
+    ]
     fix = info["fix"]
     if over_stack is not None:
         need, has = over_stack
@@ -2733,23 +2831,33 @@ def _or(fix):
             for kind, text in fix]
 
 
-def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_ret_specs=None, stack_budget=None, on_stack=()):
+def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1):
     """Parse and deterministically lower a High-Level Ode function body to `odec` assembly lines + metadata.
-    `on_stack`: declarations, each (name, line), taken as if `stack(ARCH) ` were written before them."""
+    `on_stack`: declarations, each `(name, line)` or `(name, line, role)`, taken as if `stack(ARCH) ` were written before them."""
     parser = HLParser(lines, first_line, src)
     stmts = parser.parse_block_stmts(until_brace=False)
-    if on_stack:
-        _declared_on_stack(stmts, set(on_stack), arch)
     params = parse_param_list(params_text)
     param_storage = parse_param_storage(params_text, src=src)
-    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage)
+    if on_stack:
+        local_on_stack = set()
+        for item in on_stack:
+            if len(item) == 3 and item[2] == "param":
+                pname = item[0]
+                cur = param_storage.get(pname, False)
+                if cur is not True:
+                    param_storage[pname] = frozenset(set(cur or ()) | {arch})
+            else:
+                local_on_stack.add((item[0], item[1]))
+        if local_on_stack:
+            _declared_on_stack(stmts, local_on_stack, arch)
+    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, fn_line=fn_line)
     try:
         res = lowerer.lower()
     except HLErr as exc:
         if arch == "x86_64" and lowerer._alloc_scratch_regs and (
             "needs a temporary register" in str(exc) or "scratch pool" in str(exc)
         ):
-            lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, allow_x86_r11=False)
+            lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, allow_x86_r11=False, fn_line=fn_line)
             res = lowerer.lower()
         else:
             raise

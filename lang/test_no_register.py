@@ -64,7 +64,7 @@ NO_REGISTER = "has no free register"
 # (the second form is of a function that then stops at another refusal, which follows the declarations)
 HEAD = re.compile(r"(?m)^  (\d+) declarations? on the stack (?:makes? every variable of fn `(\w+)` fit \(checked by lowering it so\)"
                   r"|gives? every variable of fn `(\w+)` a register):$")
-ONE = re.compile(r"^    line (\d+): `stack\((x86_64|arm64)\) (let|var) (\w+)`$")
+ONE = re.compile(r"^    line (\d+): `stack\((x86_64|arm64)\) (?:(let|var) (\w+)|(\w+): [^`]+)`$")
 # registers of x86-64 that hold the variables of a function: the sixteen, less the stack pointer and the three
 # the lowering keeps for the values of expressions
 X86_REGISTERS = 16 - 1 - 3
@@ -93,7 +93,10 @@ def recipes(report):
             one = ONE.match(nxt)
             if not one:
                 break
-            got.append((int(one.group(1)), one.group(2), one.group(3), one.group(4)))
+            if one.group(3):
+                got.append((int(one.group(1)), one.group(2), one.group(3), one.group(4)))
+            else:
+                got.append((int(one.group(1)), one.group(2), "param", one.group(5)))
         fn = m.group(2) or m.group(3)
         assert len(got) == int(m.group(1)), (m.group(0), got)
         assert fn not in out, report
@@ -110,10 +113,23 @@ def moved(text, declarations):
     """The source with `stack(MACHINE) ` written before each of the declarations, as the report says to."""
     lines = text.split("\n")
     for line, arch, role, name in declarations:
-        was = lines[line - 1]
-        now, n = re.subn(rf"\b{role}\s+{re.escape(name)}\b", f"stack({arch}) {role} {name}", was, count=1)
-        assert n == 1 and not re.search(r"\bstack\b", was), (line, role, name, was)
-        lines[line - 1] = now
+        if role == "param":
+            patched = False
+            for j in range(line - 1, min(len(lines), line + 11)):
+                was = lines[j]
+                if re.search(rf"\bstack(?:\s*\([^)]*\))?\s+{re.escape(name)}\s*:", was):
+                    break
+                now, n = re.subn(rf"(?<![\w.])(?={re.escape(name)}\s*:)", f"stack({arch}) ", was, count=1)
+                if n == 1:
+                    lines[j] = now
+                    patched = True
+                    break
+            assert patched, (line, role, name, lines[line - 1])
+        else:
+            was = lines[line - 1]
+            now, n = re.subn(rf"\b{role}\s+{re.escape(name)}\b", f"stack({arch}) {role} {name}", was, count=1)
+            assert n == 1 and not re.search(r"\bstack\b", was), (line, role, name, was)
+            lines[line - 1] = now
     return "\n".join(lines)
 
 
@@ -601,54 +617,70 @@ class NoRegister(unittest.TestCase):
         self.assertIsNone(said(moved(INLINE_LOCAL_LEAST_USED, declarations), X86, "f"))
 
     def test_04_where_nothing_can_be_moved_that_is_said(self):
+        # Parameters (both scalar and `bytes`) can now be marked `stack(x86_64)` directly in the
+        # signature, so parameter-only pressure produces a checked stack plan that lowers and proves `shown`.
         report = self.the_report(ALL_PARAMETERS, "h")
         self.assertIn("the counter of `for i` has no free register in fn `h` on x86_64 (all 6 eligible registers are occupied", report)
-        self.assertEqual(recipes(report), {}, report)
-        self.assertIn("  no variable of fn `h` can be moved to the stack to make room for it", report)
-        for p in ("p1", "p2", "p3", "p4", "p5", "p6"):
-            self.assertRegex(report, rf"(?m)^    {p} = \w+ \[across call: leaf; cold param: copy to stack var to free reg\]$")
-        # what it says of a number parameter can be done, and is `shown`
-        self.assertIn("    - or copy a parameter to a stack var to free its register: `stack(x86_64) var saved_p1: u64 := p1` (then use `saved_p1`)", report)
-        done = ALL_PARAMETERS.replace("{\n    for i in 0..p3 {", "{\n    stack(x86_64) var saved_p1: u64 := p1\n    for i in 0..p3 {")
-        done = done.replace("    return p1 + p2", "    return saved_p1 + p2")
-        self.assertNotEqual(done, ALL_PARAMETERS)
-        self.assertIsNone(said(done, X86, "h"))
-        shown(self, done, X86, "h")
+        decls = recipes(report)["h"]
+        self.assertEqual(len(decls), 1, report)
+        self.assertEqual(decls[0][2], "param")
+        fits = moved(ALL_PARAMETERS, decls)
+        self.assertIsNone(said(fits, X86, "h"))
+        shown(self, fits, X86, "h")
         shown(self, ALL_PARAMETERS, "arm64", "h")
-        # a run of bytes: a stack variable cannot be indexed, so it is not offered for the stack
+        # A buffer parameter (`bytes`) can also be placed on `stack(x86_64)` in the signature, while
+        # indexing a plain `stack var` scalar still gives the explicit refusal.
         report = self.the_report(A_BUFFER, "h")
-        self.assertRegex(report, r"(?m)^    buf = \w+ \[across call: leaf; buffer parameter\]$")
-        self.assertRegex(report, r"(?m)^    n = \w+ \[across call: leaf; cold param: copy to stack var to free reg\]$")
-        self.assertNotIn("saved_buf", report)
-        self.assertIn("`stack(x86_64) var saved_n: u64 := n` (then use `saved_n`)", report)
+        decls_buf = recipes(report)["h"]
+        self.assertEqual(len(decls_buf), 1, report)
+        fits_buf = moved(A_BUFFER, decls_buf)
+        self.assertIsNone(said(fits_buf, X86, "h"))
+        shown(self, fits_buf, X86, "h")
         copied = A_BUFFER.replace("{\n    for i in 0..p3 {", "{\n    stack(x86_64) var saved: u64 := buf\n    for i in 0..p3 {").replace("    return buf[0]", "    return saved[0]")
         self.assertIn("cannot index `stack var` `saved` directly as a pointer", said(copied, X86, "h"))
-        # the same where it is a parameter that has no register
-        report = said(A_PARAMETER, X86, "top")
-        self.assertIn("parameters `p5` (in `r8`), `p6` (in `r9`) are live across call(s) (leaf) in fn `big` on x86_64, "
-                      "which clobber those registers, and no free call-preserved registers remain", report)
-        self.assertRegex(report, r"(?m)^    a = \w+(?: \(from \w+\))? \[buffer parameter\]$")
-        self.assertRegex(report, r"(?m)^    n = \w+(?: \(from \w+\))? \[cold param: copy to stack var to free reg\]$")
-        self.assertNotIn("saved_a", report)
-        self.assertIn("    - copy a cold parameter (not in proof clauses) into an explicit stack slot before the call: "
-                      "`stack(x86_64) var saved_p5: u64 := p5`\n"
-                      "    - copy a cold parameter (not in proof clauses) into an explicit stack slot before the call: "
-                      "`stack(x86_64) var saved_p6: u64 := p6`\n"
-                      "    - or pass fewer parameters across the call", report)
-        # eight runs of bytes: no copy to the stack is spoken of
-        report = said(EIGHT_RUNS, X86, "top")
-        self.assertIn("parameters `b5` (in `r8`), `b6` (in `r9`) are live across call(s) (leaf) in fn `big` on x86_64", report)
-        self.assertEqual(len(re.findall(r"(?m)^    b\d = \w+(?: \(from \w+\))? \[buffer parameter\]$", report)), 6, report)
-        self.assertTrue(report.endswith("  how to fix:\n    - pass fewer parameters across the call / split into a smaller helper `fn`"), report)
-        self.assertNotIn("stack", report.split("how to fix:")[1])
-        # six runs of bytes and a loop's counter: nothing can be moved, and no stack is spoken of
+        # Parameter-copy overflow (`A_PARAMETER` and `EIGHT_RUNS`) also produces a checked `stack(x86_64)` plan.
+        for src_p in (A_PARAMETER, EIGHT_RUNS):
+            report = said(src_p, X86, "top")
+            decls_p = recipes(report)["big"]
+            self.assertGreaterEqual(len(decls_p), 2, report)
+            self.assertTrue(all(d[2] == "param" for d in decls_p), decls_p)
+            self.assertIsNone(said(moved(src_p, decls_p), X86, "top"))
+        # Six runs of bytes and a loop's counter: moving one buffer param to `stack(x86_64)` makes room.
         report = self.the_report(SIX_RUNS, "h")
-        self.assertEqual(recipes(report), {})
-        self.assertEqual(len(re.findall(r"(?m)^    b\d = \w+ \[across call: leaf; buffer parameter\]$", report)), 6, report)
+        decls_six = recipes(report)["h"]
+        self.assertEqual(len(decls_six), 1, report)
+        self.assertEqual(decls_six[0][2], "param")
+        self.assertIsNone(said(moved(SIX_RUNS, decls_six), X86, "h"))
+        # Where truly nothing can be moved (7 nested `for` counters across a call, zero params/locals):
+        # the refusal says so and speaks of no `stack(`.
+        SEVEN_COUNTERS = f"""{LEAF}
+fn h() -> u64
+    returns 0
+{{
+    for c1 in 0..1 {{
+        for c2 in 0..1 {{
+            for c3 in 0..1 {{
+                for c4 in 0..1 {{
+                    for c5 in 0..1 {{
+                        for c6 in 0..1 {{
+                            for c7 in 0..1 {{
+                                if leaf(c1) + c1 + c2 + c3 + c4 + c5 + c6 + c7 > 1000 {{ return 1 }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    }}
+    return 0
+}}
+"""
+        report = self.the_report(SEVEN_COUNTERS, "h")
+        self.assertEqual(recipes(report), {}, report)
         self.assertIn("  no variable of fn `h` can be moved to the stack to make room for it\n  how to fix:\n", report)
         self.assertIn("    - note: none of the live locals above can become a `stack var`; factor the call or shorten live ranges across the call", report)
         self.assertNotIn("stack(", report)
-        # six runs of bytes and a variable of the function's own: that one is moved
+        # six runs of bytes and a variable of the function's own: local moves before params
         report = self.the_report(SIX_RUNS_AND_ONE, "h")
         self.assertEqual([d[3] for d in recipes(report)["h"]], ["j"], report)
         self.assertIsNone(said(moved(SIX_RUNS_AND_ONE, recipes(report)["h"]), X86, "h"))

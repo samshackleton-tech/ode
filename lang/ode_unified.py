@@ -837,6 +837,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                     callee_ret_specs=callee_ret_specs,
                     stack_budget=const_stk_budget,
                     on_stack=on_stack,
+                    fn_line=fn_rec["line"],
                 )
 
             # A function with a variable that has no register is lowered on, with one declaration after
@@ -1669,18 +1670,9 @@ def _parse_single_unified(text, src="<ode>"):
             pnames_set = {nm for nm, _ in parsed_fn_params}
             if fn_cerr is None:
                 try:
-                    p_storage = ode_hl.parse_param_storage(raw_params_text, src=f"{src}: line {line_no}")
+                    ode_hl.parse_param_storage(raw_params_text, src=f"{src}: line {line_no}")
                 except ode_hl.HLErr as exc:
                     fn_cerr = str(exc)
-                    p_storage = {}
-                if fn_cerr is None and p_storage:
-                    for pname_i, pty_i in parsed_fn_params:
-                        if pname_i in p_storage and "bytes" in pty_i:
-                            fn_cerr = (
-                                f"{src}: line {line_no}: `fn {fname}`: buffer parameter `{pname_i}` "
-                                f"cannot be declared `stack` (a stack variable cannot be indexed as a pointer)"
-                            )
-                            break
             if fn_cerr is None:
                 for pname_i, pty_i in parsed_fn_params:
                     m_blen = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s+bytes$", pty_i.strip())

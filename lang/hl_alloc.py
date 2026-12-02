@@ -524,7 +524,11 @@ def allocate_vars(self):
         if e is None or isinstance(e, (Num, Var)):
             return 0
         if isinstance(e, IndexLoad):
-            return 1 + _x86_expr_need(e.idx)
+            base_extra = 1 if (isinstance(e.buf, str) and e.buf in stack_params) else 0
+            idx_need = _x86_expr_need(e.idx)
+            if base_extra and not isinstance(e.idx, (Num, Var)):
+                return max(2, 1 + idx_need + base_extra)
+            return 1 + idx_need + base_extra
         if isinstance(e, BinOp):
             if isinstance(e.right, Num):
                 return _x86_expr_need(e.left)
@@ -552,7 +556,10 @@ def allocate_vars(self):
                 if st.expr is not None and not isinstance(st.expr, (Num, Var)):
                     mx = max(mx, 1 + _x86_expr_need(st.expr))
             elif isinstance(st, StoreStmt):
-                mx = max(mx, 1 + _x86_expr_need(st.idx) + _x86_expr_need(st.expr))
+                if isinstance(st.buf, str) and st.buf in stack_params:
+                    mx = max(mx, 3)
+                else:
+                    mx = max(mx, 1 + _x86_expr_need(st.idx) + _x86_expr_need(st.expr))
             elif isinstance(st, ExprStmt):
                 mx = max(mx, _x86_expr_need(st.expr))
             elif isinstance(st, IfStmt):
@@ -577,7 +584,18 @@ def allocate_vars(self):
             x86_scratch_extra.append("r11")
         if x86_max_need < 2:
             x86_scratch_extra.append("r10")
-    base_caller_pool = list(ARM_CALLER_POOL if self.arch == "arm64" else (X86_CALLER_POOL + x86_scratch_extra))
+    if self.arch == "arm64":
+        base_caller_pool = list(ARM_CALLER_POOL)
+    elif not self.has_calls and self.allow_private_args:
+        # Leaf private helpers on x86-64 allocate scratch regs (`r11`, `r10`) and low/entry arg regs
+        # (`rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`) first, leaving `r9, r8, rcx, rdx` preserved for callers.
+        base_caller_pool = (
+            list(x86_scratch_extra)
+            + [r for r in self.fn_arg_regs if r not in x86_scratch_extra]
+            + [r for r in reversed(X86_CALLER_POOL) if r not in x86_scratch_extra and r not in self.fn_arg_regs]
+        )
+    else:
+        base_caller_pool = list(X86_CALLER_POOL + x86_scratch_extra)
     caller_pool_all = base_caller_pool + [r for r in self.fn_arg_regs if r not in base_caller_pool]
     # On AArch64, v8..v15 are callee-saved (`vecIntact` in Core.lean) and remain untouched;
     # v0..v7 and v16..v29 (22 regs) are caller-saved vector registers (v30, v31 are scratch).
@@ -673,36 +691,23 @@ def allocate_vars(self):
             c.name for pn, _ in overflow_params for c in self.var_crossed_calls.get(pn, ())
         })
         c_txt = f" ({', '.join(crossed_names)})" if crossed_names else ""
-        p_proof_vars = set(getattr(self, "proof_clause_vars", ()))
         line_no = self.stmts[0].line if self.stmts else 1
-        # (a run of bytes copied to the stack could not be indexed there)
-        is_bytes = lambda p: getattr(self, "param_types", {}).get(p) == "bytes"
-        cold_candidates = [pn for pn, _ in overflow_params if pn not in p_proof_vars and not is_bytes(pn)]
+        fn_line = getattr(self, "fn_line", 1)
+        param_raw_ty = dict(self.params)
+        cold_candidates = [pn for pn, _ in overflow_params]
         occ_lines = []
         seen_occ = set()
         for idx_o, (p_occ, _) in enumerate(self.params):
             r_occ = arg_regs[idx_o]
             if not param_needs_copy[p_occ] and self.var_crossed_calls.get(p_occ) and r_occ in all_callee_saved:
                 seen_occ.add(p_occ)
-                if p_occ in p_proof_vars:
-                    tag = " [in proof clause: MUST stay in reg]"
-                elif is_bytes(p_occ):
-                    tag = " [buffer parameter]"
-                else:
-                    tag = " [cold param: copy to stack var to free reg]"
-                    cold_candidates.append(p_occ)
-                occ_lines.append(f"    {p_occ} = {r_occ}{tag}")
+                cold_candidates.append(p_occ)
+                occ_lines.append(f"    {p_occ} = {r_occ} [parameter]")
         for p_occ, src_r, dst_r in self.copied_params:
             if p_occ in seen_occ:
                 continue
-            if p_occ in p_proof_vars:
-                tag = " [in proof clause: MUST stay in reg]"
-            elif is_bytes(p_occ):
-                tag = " [buffer parameter]"
-            else:
-                tag = " [cold param: copy to stack var to free reg]"
-                cold_candidates.append(p_occ)
-            occ_lines.append(f"    {p_occ} = {dst_r} (from {src_r}){tag}")
+            cold_candidates.append(p_occ)
+            occ_lines.append(f"    {p_occ} = {dst_r} (from {src_r}) [parameter]")
         if len(overflow_params) == 1:
             hdr = (
                 f"{self.src}: line {line_no}: parameter `{pname}` (in `{areg}`) is live across call(s){c_txt} "
@@ -716,38 +721,30 @@ def allocate_vars(self):
                 f"in fn `{self.fn_name}` on {self.arch}, which clobber those registers, and no free call-preserved registers remain "
                 f"(silent stack spilling is disabled)"
             )
-        lines = [hdr]
-        for pn, _ in overflow_params:
-            if pn in p_proof_vars:
-                lines.append(
-                    f"  proof-clause constraint: `{pn}` is named in `maintains`/`writes`/`decreases`/`join`, "
-                    f"so `{pn}` MUST stay in a register"
-                )
+        head_lines = [hdr]
         if occ_lines:
-            lines.append("  call-preserved registers already occupied by earlier call-live parameters:")
-            lines.extend(occ_lines)
-        lines.append("  how to fix:")
-        if cold_candidates:
-            show_cands = cold_candidates[:len(overflow_params)] if len(overflow_params) > 1 else [cold_candidates[0]]
-            for ex_p in show_cands:
-                lines.append(
-                    f"    - copy a cold parameter (not in proof clauses) into an explicit stack slot before the call: "
-                    f"`stack({self.arch}) var saved_{ex_p}: u64 := {ex_p}`"
-                )
-        elif not is_bytes(pname):
-            lines.append(
-                f"    - copy a cold parameter into an explicit stack slot before the call: "
-                f"`stack({self.arch}) var saved_{pname}: u64 := {pname}`"
-            )
-        lines.append(("    - or pass" if len(lines) > 1 and lines[-1].startswith("    - ") else "    - pass")
-                     + " fewer parameters across the call / split into a smaller helper `fn`")
-        scalar_ex = cold_candidates[0] if cold_candidates else (pname if not is_bytes(pname) else None)
-        if scalar_ex is not None:
-            lines.append(
-                f"    - or declare a scalar parameter directly on the stack in the signature: "
-                f"`stack({self.arch}) {scalar_ex}: u64`"
-            )
-        raise HLErr("\n".join(lines))
+            head_lines.append("  call-preserved registers already occupied by earlier call-live parameters:")
+            head_lines.extend(occ_lines)
+        ex_p = cold_candidates[0]
+        fix = [
+            ("example",
+             f"    - declare a parameter directly on the stack in the signature: "
+             f"`stack({self.arch}) {ex_p}: {param_raw_ty[ex_p]}`"),
+            ("split", "    - or pass fewer parameters across the call / split into a smaller helper `fn`"),
+        ]
+        weight = _use_weights(self.stmts)
+        p_idx = {pn: i for i, (pn, _) in enumerate(self.params)}
+        movable_p = sorted(
+            {pn for pn in cold_candidates if pn not in stack_params},
+            key=lambda pn: (weight.get(pn, 0), p_idx.get(pn, 0)),
+        )
+        err = HLErr("\n".join(head_lines + ["  how to fix:"] + [t for _, t in fix]))
+        err.no_register = {
+            "fn": self.fn_name, "arch": self.arch, "head": head_lines, "fix": fix,
+            "param_types": param_raw_ty,
+            "movable": [(pn, fn_line, "param") for pn in movable_p],
+        }
+        raise err
 
     # Parameter registers stay in `caller_pool_avail` (except `self_passthrough_regs`, which stay
     # preserved across self-calls) and `callee_pool_all` stays intact, both guarded strictly by `interf`
@@ -826,14 +823,18 @@ def allocate_vars(self):
     for_counters = _for_counters(self.stmts, set())
     declared = {nm: (k, line, mutable) for k, (nm, _, mutable, line) in enumerate(self.locals_order)}
     local_ty = {nm: ty for nm, ty, _, _ in self.locals_order}
-    param_is_bytes = lambda p: getattr(self, "param_types", {}).get(p) == "bytes"
+    param_raw_ty = dict(self.params)
+    param_idx = {pn: i for i, (pn, _) in enumerate(self.params)}
+    fn_line = getattr(self, "fn_line", 1)
 
     def _movable(vnm):
-        """A variable in a register that `stack` can be written before: one this function itself declares by
-        `let` or `var` (not a parameter, a loop's counter, a local of an `inline fn`, or the value of a call)."""
-        if vnm not in declared or vnm in self.param_set or vnm in for_counters:
+        """A variable in a register that `stack` can be written before: a `let`/`var` local or a
+        function parameter (scalar or `bytes`, not already on stack, not a loop counter or inline/call temp)."""
+        if vnm in for_counters or vnm.startswith(("__inl_", "__call_")):
             return False
-        if vnm.startswith(("__inl_", "__call_")):
+        if vnm in self.param_set:
+            return vnm not in stack_params
+        if vnm not in declared:
             return False
         if local_ty[vnm] in ("u32x4", "u32x16"):
             return vnm not in proof_vars and vnm not in loop_mut_pre
@@ -886,15 +887,12 @@ def allocate_vars(self):
                 can_spill_v = (not v_is_vec or (not in_proof and not in_loop_mut)) and not vnm.startswith(("__inl_", "__call_"))
                 if vnm in for_counters:
                     tags.append("counter of a `for`")
-                elif is_param and param_is_bytes(vnm):
-                    tags.append("buffer parameter")
+                elif is_param:
+                    tags.append("buffer parameter" if getattr(self, "param_types", {}).get(vnm) == "bytes" else "parameter")
+                    safe_param.append(_pretty_var(vnm))
                 elif can_spill_v:
-                    if is_param:
-                        tags.append("cold param: copy to stack var to free reg")
-                        safe_param.append(_pretty_var(vnm))
-                    else:
-                        tags.append("safe for stack var")
-                        safe_live.append((_pretty_var(vnm), vty))
+                    tags.append("safe for stack var")
+                    safe_live.append((_pretty_var(vnm), vty))
                 vdisp = _pretty_var(vnm) + (" (inlined)" if vnm.startswith("__inl_") else "")
                 t_str = f" [{'; '.join(tags)}]" if tags else ""
                 lines.append(f"    {vdisp} = {vreg}{t_str}")
@@ -937,9 +935,10 @@ def allocate_vars(self):
             ))
         elif safe_param:
             eg_p = safe_param[0]
+            eg_pty = param_raw_ty.get(eg_p, "u64")
             fix.append(("parameter",
-                f"    - or copy a parameter to a stack var to free its register: "
-                f"`stack({self.arch}) var saved_{eg_p}: u64 := {eg_p}` (then use `saved_{eg_p}`)"
+                f"    - or declare a parameter directly on the stack in the signature: "
+                f"`stack({self.arch}) {eg_p}: {eg_pty}`"
             ))
         elif can_spill_self:
             fix.append(("example",
@@ -956,17 +955,26 @@ def allocate_vars(self):
                 f"    - note: `x86_64` has fewer registers for variables ({len(X86_CALLER_POOL) + len(X86_CALLEE_SAVED)} scalars, "
                 f"{len(X86_CALLEE_SAVED)} of them kept across any call; {len(vec4_pool_all)} `xmm`) than `arm64` "
                 f"({len(ARM_CALLER_POOL) + 1 + len(ARM_CALLEE_SAVED)} scalars, {len(ARM_CALLEE_SAVED)} kept across any call; 22 NEON); "
-                "`stack(x86_64) var` frees registers on x86-64 with zero cost on arm64"
+                "`stack(x86_64) var` (or `stack(x86_64)` on a parameter) frees registers on x86-64 with zero cost on arm64"
             ))
         # The declarations that `stack` can be written before to make room: this one, and those alive with it
-        # in a register it could have; the least used first (then the one declared first).
+        # in a register it could have; locals before parameters (least used first, then declaration order).
         weight = _use_weights(self.stmts)
-        movable = sorted({v for v in [nm] + [v for v, _ in live_pairs] if _movable(v)},
-                         key=lambda v: (weight.get(v, 0), declared[v][0]))
+        movable_names = sorted(
+            {v for v in [nm] + [v for v, _ in live_pairs] if _movable(v)},
+            key=lambda v: (1 if v in self.param_set else 0, weight.get(v, 0),
+                           param_idx.get(v, 0) if v in self.param_set else declared[v][0]),
+        )
+        movable = [
+            (v, fn_line, "param") if v in self.param_set
+            else (_pretty_var(v), declared[v][1], "var" if declared[v][2] else "let")
+            for v in movable_names
+        ]
         err = HLErr("\n".join(lines + ["  how to fix:"] + [text for _, text in fix]))
         err.no_register = {
             "fn": self.fn_name, "arch": self.arch, "head": lines, "fix": fix,
-            "movable": [(_pretty_var(v), declared[v][1], "var" if declared[v][2] else "let") for v in movable],
+            "param_types": param_raw_ty,
+            "movable": movable,
         }
         raise err
 
