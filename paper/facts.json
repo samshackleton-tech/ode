@@ -4,11 +4,11 @@
     "id": "jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika"
   },
   "lean": {
-    "core_lines": 6559,
+    "core_lines": 6532,
     "model_files": 8,
-    "model_lines": 11560,
+    "model_lines": 11533,
     "sound_files": 20,
-    "sound_lines": 41962
+    "sound_lines": 41948
   },
   "tables": {
     "arm64_rows": 73,

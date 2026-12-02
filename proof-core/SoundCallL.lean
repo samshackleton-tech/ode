@@ -1137,16 +1137,16 @@ theorem frameWordId_lt {ctx : Ctx} {s : Sym} (wf : WF ctx s) {o : Int} {id : Nat
 
 theorem frameRunIds_lt {ctx : Ctx} {s : Sym} (wf : WF ctx s) (c : Int) :
     ∀ (count k : Nat) {ids : List Nat}, frameRunIds s c count k = some ids → ∀ i ∈ ids, i < s.terms.length
-  | 0, _, _, h, _, m => by simp only [frameRunIds, Option.some.injEq] at h; subst h; cases m
+  | 0, _, _, h, _, m => by simp only [frameRunIds, collectFrom, Option.some.injEq] at h; subst h; cases m
   | count + 1, k, ids, h, i, m => by
-    simp only [frameRunIds] at h
+    simp only [frameRunIds, collectFrom] at h
     cases hw : frameWordId s (c + 4 * (k : Int)) with
     | none => simp [hw] at h
     | some id =>
       cases hr : frameRunIds s c count (k + 1) with
-      | none => simp [hw, hr] at h
+      | none => simp only [frameRunIds] at hr; simp [hw, hr] at h
       | some rest =>
-        simp only [hw, hr, Option.some.injEq] at h; subst h
+        simp only [frameRunIds] at hr; simp only [hw, hr, Option.some.injEq] at h; subst h
         rcases List.mem_cons.mp m with rfl | m
         · exact frameWordId_lt wf hw
         · exact frameRunIds_lt wf c count (k + 1) hr i m

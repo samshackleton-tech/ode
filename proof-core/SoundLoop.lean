@@ -238,23 +238,26 @@ theorem lookup_append_or {β : Type} {x : Nat} {v : β} : ∀ {l l' : List (Nat 
     | true => rw [hx] at h; exact Or.inl h
     | false => rw [hx] at h; exact lookup_append_or h
 
-theorem laneKeysOf_spec {key : Nat → Option (List Key)} : ∀ {l : List Nat} {ks : List (List Key)},
-    laneKeysOf key l = some ks → ∀ k (hk : k < l.length), key l[k] = some (ks.getD k [])
-  | [], ks, h => fun k hk => absurd hk (Nat.not_lt_zero _)
-  | i :: more, ks, h => by
-    simp only [laneKeysOf] at h
-    cases hi : key i with
+theorem mapSome_spec {α β : Type} {f : α → Option β} (d : β) : ∀ {l : List α} {bs : List β},
+    mapSome f l = some bs → bs.length = l.length ∧ ∀ k (hk : k < l.length), f l[k] = some (bs.getD k d)
+  | [], bs, h => by
+    simp only [mapSome, Option.some.injEq] at h; subst h
+    exact ⟨rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩
+  | i :: more, bs, h => by
+    simp only [mapSome] at h
+    cases hi : f i with
     | none => simp [hi] at h
-    | some k0 =>
-      cases hr : laneKeysOf key more with
+    | some b =>
+      cases hr : mapSome f more with
       | none => simp [hi, hr] at h
       | some rest =>
         simp only [hi, hr, Option.some.injEq] at h
         subst h
-        intro k hk
+        obtain ⟨len, each⟩ := mapSome_spec d hr
+        refine ⟨by simp [len], fun k hk => ?_⟩
         cases k with
         | zero => simpa using hi
-        | succ k => simpa using laneKeysOf_spec hr k (by simpa using hk)
+        | succ k => simpa using each k (by simpa using hk)
 
 /-- With `m` registers, the word in lane `i` of the `k`-th is the unknown of number `m * i + k` among the new ones. -/
 theorem lane_index {m i k : Nat} (hi : i < 16) (hk : k < m) : m * i + k < 16 * m := by
@@ -464,7 +467,7 @@ theorem supposeLanes_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
       cases c : own.contains L.f with
       | true => exact absurd (by rw [c, Bool.or_true]) hf
       | false => rfl
-    cases hks : laneKeysOf (laneKey ctx g.tab.find (placeW ctx pl g) g L) (List.range 16) with
+    cases hks : mapSome (laneKey ctx g.tab.find (placeW ctx pl g) g L) (List.range 16) with
     | none => simp only [hks] at h; exact (refuse_ok h).elim
     | some keys =>
       simp only [hks] at h
@@ -473,7 +476,7 @@ theorem supposeLanes_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
       subst e1
       refine withLanes_carried H wf L keys ?_ (fun i hi => (says i hi).1)
       intro i hi
-      have hkey := laneKeysOf_spec hks i (by simpa using hi)
+      have hkey := (mapSome_spec [] hks).2 i (by simpa using hi)
       rw [List.getElem_range] at hkey
       obtain ⟨kwf, hF0⟩ := laneKey_den E pl H wf hn hkey
       refine ⟨kwf, fun hpv => ?_⟩
@@ -505,29 +508,6 @@ theorem supposeLanes_all {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
 
 /-! ### What a place says of cells of the frame -/
 
-theorem eachSome_spec {f : Nat → Option Nat} : ∀ {l ids : List Nat}, eachSome f l = some ids →
-    ids.length = l.length ∧ ∀ k (hk : k < l.length), f l[k] = some (ids.getD k 0)
-  | [], ids, h => by
-    simp only [eachSome, Option.some.injEq] at h
-    subst h
-    exact ⟨rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩
-  | i :: more, ids, h => by
-    simp only [eachSome] at h
-    cases hi : f i with
-    | none => simp [hi] at h
-    | some a =>
-      cases hr : eachSome f more with
-      | none => simp [hi, hr] at h
-      | some rest =>
-        simp only [hi, hr, Option.some.injEq] at h
-        subst h
-        obtain ⟨len, each⟩ := eachSome_spec hr
-        refine ⟨by simp [len], ?_⟩
-        intro k hk
-        cases k with
-        | zero => simpa using hi
-        | succ k => simpa using each k (by simpa using hk)
-
 /-- The terms `cellIds` gives are sixteen, and each is the term, of the table, of the word the place's
 expression gives for that word's number. -/
 theorem cellIds_spec {s : Sym} {look : Node → Option Nat} {env : List (String × WVal)} {C : PlaceCell} {ids : List Nat}
@@ -535,7 +515,7 @@ theorem cellIds_spec {s : Sym} {look : Node → Option Nat} {env : List (String 
     ids.length = 16 ∧ ∀ i : Nat, i < 16 → ∃ xs, weval ctx look s WFUEL ((C.x, .int i) :: env) C.e = some (.word xs) ∧
       idOf look xs = some (ids.getD i 0) ∧ ids.getD i 0 < s.terms.length := by
   unfold cellIds at h
-  obtain ⟨len, each⟩ := eachSome_spec h
+  obtain ⟨len, each⟩ := mapSome_spec 0 h
   refine ⟨by simpa using len, ?_⟩
   intro i hi
   have e := each i (by simpa using hi)

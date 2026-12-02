@@ -21,28 +21,34 @@ abbrev CallW.terms (p : CallW) : List Node := p.tab.list
 theorem writtenIds_spec {wroteW : List (Nat × Nat × Nat)} {w : Nat} : ∀ (count k : Nat) {ids : List Nat},
     writtenIds wroteW w count k = some ids → ids.length = count ∧ ∀ q, q < count → (w, k + q, ids.getD q 0) ∈ wroteW
   | 0, k, ids, h => by
-    simp only [writtenIds, Option.some.injEq] at h; subst h
+    simp only [writtenIds, collectFrom, Option.some.injEq] at h; subst h
     exact ⟨rfl, fun q hq => absurd hq (Nat.not_lt_zero _)⟩
   | count + 1, k, ids, h => by
-    simp only [writtenIds] at h
-    cases hf : wroteW.find? (fun e => e.1 == w && e.2.1 == k) <;> cases hr : writtenIds wroteW w count (k + 1) <;>
-      simp only [hf, hr, reduceCtorEq, Option.some.injEq] at h
-    rename_i e rest
-    subst h
-    obtain ⟨len, hm⟩ := writtenIds_spec count (k + 1) hr
-    have he := List.find?_some hf
-    have hmem := List.mem_of_find?_eq_some hf
-    obtain ⟨e1, e2, e3⟩ := e
-    simp only [Bool.and_eq_true, beq_iff_eq] at he
-    obtain ⟨rfl, rfl⟩ := he
-    refine ⟨by simp [len], ?_⟩
-    intro q hq
-    cases q with
-    | zero => simpa using hmem
-    | succ q =>
-      have := hm q (by omega)
-      rw [show e2 + (q + 1) = e2 + 1 + q by omega]
-      simpa using this
+    simp only [writtenIds, collectFrom] at h
+    cases hf : wroteW.find? (fun e => e.1 == w && e.2.1 == k) with
+    | none => simp only [hf, Option.map_none] at h; cases h
+    | some e =>
+      cases hr : writtenIds wroteW w count (k + 1) with
+      | none => simp only [writtenIds] at hr; simp only [hf, hr, Option.map_some] at h; cases h
+      | some rest =>
+        have hr' := hr
+        simp only [writtenIds] at hr'
+        simp only [hf, hr', Option.map_some, Option.some.injEq] at h
+        subst h
+        obtain ⟨len, hm⟩ := writtenIds_spec count (k + 1) hr
+        have he := List.find?_some hf
+        have hmem := List.mem_of_find?_eq_some hf
+        obtain ⟨e1, e2, e3⟩ := e
+        simp only [Bool.and_eq_true, beq_iff_eq] at he
+        obtain ⟨rfl, rfl⟩ := he
+        refine ⟨by simp [len], ?_⟩
+        intro q hq
+        cases q with
+        | zero => simpa using hmem
+        | succ q =>
+          have := hm q (by omega)
+          rw [show e2 + (q + 1) = e2 + 1 + q by omega]
+          simpa using this
 
 /-- The run a called function is given to read and write: whole words of one of this function's runs given
 to read and write, at the address the register holds, with no single byte of the run written and every

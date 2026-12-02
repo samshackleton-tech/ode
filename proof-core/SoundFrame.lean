@@ -73,17 +73,17 @@ theorem frameRows_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
         -(ctx.contract.stackAt s0 : Int) ≤ c + 4 * ((k + j : Nat) : Int) ∧ c + 4 * ((k + j : Nat) : Int) + 4 ≤ 0 ∧
         (load st.mem ((s0.reg RSP : Int) + (c + 4 * ((k + j : Nat) : Int))).toNat 4 : Int) = ev ρ (rows.getD j (Lin.const 0)) % W32i
   | 0, k, rows, h => by
-    simp only [frameRows, Option.some.injEq] at h; subst h
+    simp only [frameRows, collectFrom, Option.some.injEq] at h; subst h
     exact ⟨rfl, fun j hj => absurd hj (Nat.not_lt_zero _)⟩
   | count + 1, k, rows, h => by
-    simp only [frameRows] at h
+    simp only [frameRows, collectFrom] at h
     cases hw : frameWord s (c + 4 * (k : Int)) with
     | none => simp [hw] at h
     | some x =>
       cases hr : frameRows s c count (k + 1) with
-      | none => simp [hw, hr] at h
+      | none => simp only [frameRows] at hr; simp [hw, hr] at h
       | some rest =>
-        simp only [hw, hr, Option.some.injEq] at h; subst h
+        simp only [frameRows] at hr; simp only [hw, hr, Option.some.injEq] at h; subst h
         obtain ⟨hl, ih⟩ := frameRows_sound H hst c count (k + 1) hr
         refine ⟨by simp [hl], fun j hj => ?_⟩
         cases j with
@@ -175,17 +175,17 @@ theorem frameWord_bounded {s : Sym} (wf : WF ctx s) {o : Int} {x : Row} (h : fra
 theorem frameRows_bounded {s : Sym} (wf : WF ctx s) (c : Int) :
     ∀ (count k : Nat) {rows : List Row}, frameRows s c count k = some rows → ∀ x ∈ rows, bounded s.nvars x
   | 0, k, rows, h => by
-    simp only [frameRows, Option.some.injEq] at h; subst h
+    simp only [frameRows, collectFrom, Option.some.injEq] at h; subst h
     intro x m; cases m
   | count + 1, k, rows, h => by
-    simp only [frameRows] at h
+    simp only [frameRows, collectFrom] at h
     cases hw : frameWord s (c + 4 * (k : Int)) with
     | none => simp [hw] at h
     | some x =>
       cases hr : frameRows s c count (k + 1) with
-      | none => simp [hw, hr] at h
+      | none => simp only [frameRows] at hr; simp [hw, hr] at h
       | some rest =>
-        simp only [hw, hr, Option.some.injEq] at h; subst h
+        simp only [frameRows] at hr; simp only [hw, hr, Option.some.injEq] at h; subst h
         intro y m
         rcases List.mem_cons.mp m with rfl | m
         · exact frameWord_bounded wf hw
@@ -235,17 +235,17 @@ theorem frameRunIds_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
         load st.mem ((s0.reg RSP : Int) + (c + 4 * ((k + j : Nat) : Int))).toNat 4 =
           den (inpOf ctx s0) ρ s.terms (ids.getD j 0)
   | 0, k, ids, h => by
-    simp only [frameRunIds, Option.some.injEq] at h; subst h
+    simp only [frameRunIds, collectFrom, Option.some.injEq] at h; subst h
     exact ⟨rfl, fun j hj => absurd hj (Nat.not_lt_zero _)⟩
   | count + 1, k, ids, h => by
-    simp only [frameRunIds] at h
+    simp only [frameRunIds, collectFrom] at h
     cases hw : frameWordId s (c + 4 * (k : Int)) with
     | none => simp [hw] at h
     | some id =>
       cases hr : frameRunIds s c count (k + 1) with
-      | none => simp [hw, hr] at h
+      | none => simp only [frameRunIds] at hr; simp [hw, hr] at h
       | some rest =>
-        simp only [hw, hr, Option.some.injEq] at h; subst h
+        simp only [frameRunIds] at hr; simp only [hw, hr, Option.some.injEq] at h; subst h
         obtain ⟨hl, ih⟩ := frameRunIds_sound H wf hst c count (k + 1) hr
         refine ⟨by simp [hl], fun j hj => ?_⟩
         cases j with

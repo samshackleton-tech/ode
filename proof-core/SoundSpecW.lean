@@ -3040,17 +3040,17 @@ private theorem findInputIds_sound {s1 : Sym} {ρ1 : Nat → Int} (wf1 : WF ctx 
       ids.map (fun id => Val.word (den (inpOf ctx s0) ρ1 s1.terms id)) =
         (List.range count).map (fun m => Val.word (load s0.mem (s0.reg r + 4 * (start + m)) 4))
   | 0, _, ids, h => by
-    simp only [findInputIds, Option.some.injEq] at h; subst h
+    simp only [findInputIds, collectFrom, Option.some.injEq] at h; subst h
     exact ⟨rfl, fun _ m => (nomatch m), rfl⟩
   | count + 1, start, ids, h => by
-    simp only [findInputIds] at h
+    simp only [findInputIds, collectFrom] at h
     cases hf : s1.tab.find (.input j start) with
     | none => simp [hf] at h
     | some id =>
       cases hr : findInputIds s1.tab.find j (start + 1) count with
-      | none => simp [hf, hr] at h
+      | none => simp only [findInputIds] at hr; simp [hf, hr] at h
       | some rest =>
-        simp only [hf, hr, Option.some.injEq] at h; subst h
+        simp only [findInputIds] at hr; simp only [hf, hr, Option.some.injEq] at h; subst h
         obtain ⟨rlen, rlt, rmap⟩ := findInputIds_sound wf1 hwr count (start + 1) rest hr
         have hid_lt : id < s1.terms.length := (List.getElem?_eq_some_iff.mp (Looks.found hf)).1
         have hden : den (inpOf ctx s0) ρ1 s1.terms id = load s0.mem (s0.reg r + 4 * start) 4 := by

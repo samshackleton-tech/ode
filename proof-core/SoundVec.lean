@@ -904,18 +904,18 @@ theorem framePairRows_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym
         -(ctx.contract.stackAt s0 : Int) ≤ o + 4 * (k : Int) ∧ o + 4 * (k : Int) + 4 ≤ 0 ∧
         (load st.mem (((s0.reg RSP : Int) + o).toNat + 4 * k) 4 : Int) = ev ρ (rows.getD k (Lin.const 0)) % W32i
   | 0, o, rows, h => by
-    simp only [framePairRows, Option.some.injEq] at h; subst h
+    simp only [framePairRows, framePairs, Option.some.injEq] at h; subst h
     exact ⟨rfl, fun _ m => absurd m (by simp), fun k hk => absurd hk (Nat.not_lt_zero _)⟩
   | pairs + 1, o, rows, h => by
-    simp only [framePairRows] at h
+    simp only [framePairRows, framePairs] at h
     cases hc : frameCellWords s o with
     | none => simp [hc] at h
     | some lh =>
       obtain ⟨lo, hi⟩ := lh
       cases hr : framePairRows s (o + 8) pairs with
-      | none => simp [hc, hr] at h
+      | none => simp only [framePairRows] at hr; simp [hc, hr] at h
       | some rest =>
-        simp only [hc, hr, Option.some.injEq] at h; subst h
+        simp only [framePairRows] at hr; simp only [hc, hr, Option.some.injEq] at h; subst h
         obtain ⟨g1, g2, blo, bhi, hlo, hhi⟩ := frameCellWords_sound H wf hc
         obtain ⟨rlen, rbd, rmem⟩ := framePairRows_sound H wf hst pairs (o + 8) hr
         refine ⟨by simp [rlen]; omega, ?_, ?_⟩
@@ -1013,17 +1013,17 @@ theorem framePairNodes_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s :
       nodes.length = 2 * pairs ∧
       ∀ k, k < 2 * pairs → -(ctx.contract.stackAt s0 : Int) ≤ o + 4 * (k : Int) ∧ o + 4 * (k : Int) + 4 ≤ 0 ∧
         ∃ j idx, nodes.getD k (.input 0 0) = .input j idx ∧ load st.mem (((s0.reg RSP : Int) + o).toNat + 4 * k) 4 = inpOf ctx s0 j idx
-  | 0, _, _, h => by simp only [framePairNodes, Option.some.injEq] at h; subst h; exact ⟨rfl, fun _ hk => by omega⟩
+  | 0, _, _, h => by simp only [framePairNodes, framePairs, Option.some.injEq] at h; subst h; exact ⟨rfl, fun _ hk => by omega⟩
   | pairs + 1, o, _, h => by
-    unfold framePairNodes at h
+    simp only [framePairNodes, framePairs] at h
     cases hc : frameCellNodes s o with
     | none => simp [hc] at h
     | some lh =>
       obtain ⟨lo, hi⟩ := lh
       cases hr : framePairNodes s (o + 8) pairs with
-      | none => simp [hc, hr] at h
+      | none => simp only [framePairNodes] at hr; simp [hc, hr] at h
       | some rest =>
-        simp only [hc, hr, Option.some.injEq] at h; subst h
+        simp only [framePairNodes] at hr; simp only [hc, hr, Option.some.injEq] at h; subst h
         obtain ⟨g1, g2, hlo, hhi⟩ := frameCellNodes_sound H hc
         obtain ⟨rlen, rmem⟩ := framePairNodes_sound H hst pairs (o + 8) hr
         refine ⟨by simp [rlen]; omega, fun k hk => ?_⟩
@@ -1045,17 +1045,17 @@ theorem frameWIds_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
         load st.mem (((s0.reg RSP : Int) + o + 4 * (k : Int)).toNat + 4 * j) 4 =
           den (inpOf ctx s0) ρ s.terms (ids.getD j 0)
   | 0, _, _, ids, h => by
-    simp only [frameWIds, Option.some.injEq] at h; subst h
+    simp only [frameWIds, collectFrom, Option.some.injEq] at h; subst h
     exact ⟨rfl, (fun _ m => by cases m), fun _ hj => by omega⟩
   | count + 1, k, o, ids, h => by
-    simp only [frameWIds] at h
+    simp only [frameWIds, collectFrom] at h
     cases hf : s.frameW.find? (fun e => e.1 == o + 4 * (k : Int)) with
-    | none => simp only [hf] at h; cases h
+    | none => simp only [hf, Option.map_none] at h; cases h
     | some p =>
       cases hr : frameWIds s.frameW o count (k + 1) with
-      | none => simp only [hf, hr] at h; cases h
+      | none => simp only [frameWIds] at hr; simp only [hf, hr, Option.map_some] at h; cases h
       | some rest =>
-        simp only [hf, hr, Option.some.injEq] at h; subst h
+        simp only [frameWIds] at hr; simp only [hf, hr, Option.map_some, Option.some.injEq] at h; subst h
         have hmem := List.mem_of_find?_eq_some hf
         have heq : p.1 = o + 4 * (k : Int) := by simpa using List.find?_some hf
         obtain ⟨h1, h2, h3⟩ := H.frameW p.1 p.2 hmem
@@ -1192,18 +1192,18 @@ theorem wroteWIds_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
       (∀ i ∈ ids, i < s.terms.length) ∧
       ∀ j, j < count → load st.mem (s0.reg r + 4 * (base + k + j)) 4 = den (inpOf ctx s0) ρ s.terms (ids.getD j 0)
   | 0, _, _, h => by
-    simp only [wroteWIds, Option.some.injEq] at h; subst h
+    simp only [wroteWIds, collectFrom, Option.some.injEq] at h; subst h
     exact ⟨rfl, (fun _ m => nomatch m), (fun _ hj => by omega)⟩
   | count + 1, k, _, h => by
-    simp only [wroteWIds] at h
+    simp only [wroteWIds, collectFrom] at h
     cases hf : s.wroteW.find? (fun e => e.1 == w && e.2.1 == base + k) with
     | none => simp [hf] at h
     | some e =>
-      simp only [hf] at h
+      simp only [hf, Option.map_some] at h
       cases hr : wroteWIds s.wroteW w base count (k + 1) with
-      | none => simp [hr] at h
+      | none => simp only [wroteWIds] at hr; simp [hr] at h
       | some rest =>
-        simp only [hr, Option.some.injEq] at h; subst h
+        simp only [wroteWIds] at hr; simp only [hr, Option.some.injEq] at h; subst h
         have hmem := List.mem_of_find?_eq_some hf
         have hpred := List.find?_some hf
         simp only [Bool.and_eq_true, beq_iff_eq] at hpred

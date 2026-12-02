@@ -629,13 +629,6 @@ def Sym.divide (s : Sym) (x : Row) (m : Int) : Sym :=
            facts := d :: Lin.scale (-1) d :: Lin.var (s.nvars + 1) :: Lin.sub (Lin.const (m - 1)) (Lin.var (s.nvars + 1)) :: s.facts,
            known := .div x m s.nvars :: s.known }
 
-/-- The unknowns the state knows as quotients of `x` by `m` (`Sym.divide` notes each division it makes). -/
-def quotients (s : Sym) (x : Row) (m : Int) : List Nat :=
-  s.known.filterMap fun k =>
-    match k with
-    | .div x' m' q => if m' == m && Lin.same x' x then some q else none
-    | _ => none
-
 /-- The least of some numbers. -/
 def leastNat : List Nat → Option Nat
   | [] => none
@@ -645,7 +638,10 @@ def leastNat : List Nat → Option Nat
     | none => some a
 
 /-- The quotient's unknown, where the state knows what `x` divided by `m` is: the least such unknown. -/
-def divided (s : Sym) (x : Row) (m : Int) : Option Nat := leastNat (quotients s x m)
+def divided (s : Sym) (x : Row) (m : Int) : Option Nat :=
+  leastNat <| s.known.filterMap fun
+    | .div x' m' q => if m' == m && Lin.same x' x then some q else none
+    | _ => none
 
 /-- The least of some numbers. -/
 def least : List Int → Option Int
@@ -978,13 +974,25 @@ def frameCellWords (s : Sym) (o : Int) : Option (Row × Row) :=
     else none
   | none => none
 
-/-- `pairs` 8-byte frame cells from `o` on as `2 * pairs` 32-bit word rows. -/
-def framePairRows (s : Sym) (o : Int) : Nat → Option (List Row)
+/-- Collect `pairs` consecutive 8-byte frame cells from offset `o`, each yielding `(lo, hi)`. -/
+def framePairs {α : Type} (cell : Int → Option (α × α)) (o : Int) : Nat → Option (List α)
   | 0 => some []
   | pairs + 1 =>
-    match frameCellWords s o, framePairRows s (o + 8) pairs with
+    match cell o, framePairs cell (o + 8) pairs with
     | some (lo, hi), some rest => some (lo :: hi :: rest)
     | _, _ => none
+
+/-- Collect `count` consecutive indexed optional items starting at index `k`. -/
+def collectFrom {α : Type} (get : Nat → Option α) : Nat → Nat → Option (List α)
+  | 0, _ => some []
+  | count + 1, k =>
+    match get k, collectFrom get count (k + 1) with
+    | some x, some rest => some (x :: rest)
+    | _, _ => none
+
+/-- `pairs` 8-byte frame cells from `o` on as `2 * pairs` 32-bit word rows. -/
+def framePairRows (s : Sym) (o : Int) (pairs : Nat) : Option (List Row) :=
+  framePairs (frameCellWords s) o pairs
 
 /-- If unknown `v` came from an 8-byte fixed-buffer load (`Known.load v j c0`), return `(j, c0)`. -/
 def knownLoadOf (v : Nat) : List Known → Option (Nat × Nat)
@@ -1003,28 +1011,16 @@ def frameCellNodes (s : Sym) (o : Int) : Option (Node × Node) :=
   | none => none
 
 /-- `pairs` 8-byte `Known.load` frame cells from `o` on as `2 * pairs` input word nodes. -/
-def framePairNodes (s : Sym) (o : Int) : Nat → Option (List Node)
-  | 0 => some []
-  | pairs + 1 =>
-    match frameCellNodes s o, framePairNodes s (o + 8) pairs with
-    | some (lo, hi), some rest => some (lo :: hi :: rest)
-    | _, _ => none
+def framePairNodes (s : Sym) (o : Int) (pairs : Nat) : Option (List Node) :=
+  framePairs (frameCellNodes s) o pairs
 
 /-- `count` consecutive 4-byte word term IDs from `s.frameW` starting at offset `o`. -/
-def frameWIds (fw : List (Int × Nat)) (o : Int) : Nat → Nat → Option (List Nat)
-  | 0, _ => some []
-  | count + 1, k =>
-    match fw.find? (fun e => e.1 == o + 4 * (k : Int)), frameWIds fw o count (k + 1) with
-    | some (_, id), some rest => some (id :: rest)
-    | _, _ => none
+def frameWIds (fw : List (Int × Nat)) (o : Int) (count k : Nat) : Option (List Nat) :=
+  collectFrom (fun idx => (fw.find? fun e => e.1 == o + 4 * (idx : Int)).map Prod.snd) count k
 
 /-- `count` consecutive 4-byte word term IDs from `s.wroteW` for run `w` starting at word `base`. -/
-def wroteWIds (ww : List (Nat × Nat × Nat)) (w base : Nat) : Nat → Nat → Option (List Nat)
-  | 0, _ => some []
-  | count + 1, k =>
-    match ww.find? (fun e => e.1 == w && e.2.1 == base + k), wroteWIds ww w base count (k + 1) with
-    | some (_, _, id), some rest => some (id :: rest)
-    | _, _ => none
+def wroteWIds (ww : List (Nat × Nat × Nat)) (w base count k : Nat) : Option (List Nat) :=
+  collectFrom (fun idx => (ww.find? fun e => e.1 == w && e.2.1 == base + idx).map fun e => e.2.2) count k
 
 /-- Update `s.tab` in place by moving ownership out of `s` before mutating it. -/
 abbrev withTab {α : Type} (s : Sym) (f : Tab → α × Tab) : V (α × Sym) :=
@@ -3733,12 +3729,8 @@ def registerValEntry (ctx : Ctx) (s : Sym) (env : List (String × WVal)) (ids : 
   | _ => none
 
 /-- Look up the `count` consecutive `Node.input j (start + k)` term IDs already present in `tab`. -/
-def findInputIds (look : Node → Option Nat) (j start : Nat) : Nat → Option (List Nat)
-  | 0 => some []
-  | count + 1 =>
-    match look (.input j start), findInputIds look j (start + 1) count with
-    | some id, some rest => some (id :: rest)
-    | _, _ => none
+def findInputIds (look : Node → Option Nat) (j start count : Nat) : Option (List Nat) :=
+  collectFrom (fun k => look (.input j k)) count start
 
 /-- Attach `Known.held` entries for every `valArray` entry `i` whose words have been loaded into `s.tab`
 and whose bound `(i + 1) * ch ≤ len` is seen at once in `s.facts`. -/
@@ -4514,12 +4506,8 @@ the definition, used with what the function was given, is known to be those word
 def ranged32 (v : Nat) : List Row := [Lin.var v, Lin.sub (Lin.const (W32i - 1)) (Lin.var v)]
 
 /-- The terms of the words of the run `w` known written, from word `k` on, `count` of them. -/
-def writtenIds (wroteW : List (Nat × Nat × Nat)) (w : Nat) : Nat → Nat → Option (List Nat)
-  | 0, _ => some []
-  | count + 1, k =>
-    match wroteW.find? (fun e => e.1 == w && e.2.1 == k), writtenIds wroteW w count (k + 1) with
-    | some e, some rest => some (e.2.2 :: rest)
-    | _, _ => none
+def writtenIds (wroteW : List (Nat × Nat × Nat)) (w count k : Nat) : Option (List Nat) :=
+  collectFrom (fun idx => (wroteW.find? fun e => e.1 == w && e.2.1 == idx).map fun e => e.2.2) count k
 
 /-! ### A part of the frame handed to a called function to read
 
@@ -4548,12 +4536,8 @@ def frameWord (s : Sym) (o : Int) : Option Row :=
     | none => none
 
 /-- `count` words of the frame from `c` on, each of them known from a cell. -/
-def frameRows (s : Sym) (c : Int) : Nat → Nat → Option (List Row)
-  | 0, _ => some []
-  | count + 1, k =>
-    match frameWord s (c + 4 * (k : Int)), frameRows s c count (k + 1) with
-    | some x, some rest => some (x :: rest)
-    | _, _ => none
+def frameRows (s : Sym) (c : Int) (count k : Nat) : Option (List Row) :=
+  collectFrom (fun idx => frameWord s (c + 4 * (idx : Int))) count k
 
 /-- A 4-byte word of the frame at offset `o`, as a term ID: first from `s.frameW` (vector stores), else from
 an 8-byte cell in `s.frame` (`frameWord`) whose `wAtom` is already in `s.tab`. -/
@@ -4563,12 +4547,8 @@ def frameWordId (s : Sym) (o : Int) : Option Nat :=
   | none => (frameWord s o).bind fun x => s.tab.find (.atom (Lin.word x))
 
 /-- `count` consecutive 4-byte word term IDs of the frame from `c` on. -/
-def frameRunIds (s : Sym) (c : Int) : Nat → Nat → Option (List Nat)
-  | 0, _ => some []
-  | count + 1, k =>
-    match frameWordId s (c + 4 * (k : Int)), frameRunIds s c count (k + 1) with
-    | some id, some rest => some (id :: rest)
-    | _, _ => none
+def frameRunIds (s : Sym) (c : Int) (count k : Nat) : Option (List Nat) :=
+  collectFrom (fun idx => frameWordId s (c + 4 * (idx : Int))) count k
 
 /-- Before a call: the words of each run the called function is given that lies in the frame are put into
 the table of terms (including partially filled frames where some words are in `s.frameW`). -/
@@ -6091,17 +6071,17 @@ def laneShown (ctx : Ctx) (look : Node → Option Nat) (env : List (String × WV
     | _, _ => false
   | _ => false
 
-/-- Each of some numbers by a thing that may give none. -/
-def eachSome (f : Nat → Option Nat) : List Nat → Option (List Nat)
+/-- Apply an optional function to every element of a list, failing on the first `none`. -/
+def mapSome {α β : Type} (f : α → Option β) : List α → Option (List β)
   | [] => some []
-  | i :: more =>
-    match f i, eachSome f more with
-    | some a, some rest => some (a :: rest)
+  | a :: more =>
+    match f a, mapSome f more with
+    | some b, some rest => some (b :: rest)
     | _, _ => none
 
 /-- The terms of the sixteen words the place says a cell holds, where each is a term of the table. -/
 def cellIds (ctx : Ctx) (look : Node → Option Nat) (env : List (String × WVal)) (s : Sym) (C : PlaceCell) : Option (List Nat) :=
-  eachSome (fun i =>
+  mapSome (fun (i : Nat) =>
     match weval ctx look s WFUEL ((C.x, .int i) :: env) C.e with
     | some (.word xs) => (idOf look xs).filter fun a => decide (a < s.tab.size)
     | _ => none) (List.range 16)
@@ -6136,13 +6116,6 @@ def laneKey (ctx : Ctx) (look : Node → Option Nat) (env : List (String × WVal
     | none => none
   | none => none
 
-def laneKeysOf (key : Nat → Option (List Key)) : List Nat → Option (List (List Key))
-  | [] => some []
-  | i :: more =>
-    match key i, laneKeysOf key more with
-    | some k, some ks => some (k :: ks)
-    | _, _ => none
-
 /-- The state with what a place says of vector registers taken as known. Each word of each lane is a new
 unknown: with `m` registers, the unknown `g.nvars + m * i + k` is the word in lane `i` of the `k`-th of
 them. The registers hold those words, and the definition, used with the things of each lane (`keys`: lane
@@ -6159,7 +6132,7 @@ def Sym.withLanes (g : Sym) (L : PlaceLanes) (keys : List (List Key)) : Sym :=
 def supposeLanes (ctx : Ctx) (p : Place) (g : Sym) (L : PlaceLanes) : V Sym :=
   if L.f == "len" || own.contains L.f then refuse "a place's lanes are said by a definition of the specification"
   else
-    match laneKeysOf (laneKey ctx g.tab.find (placeW ctx p g) g L) (List.range 16) with
+    match mapSome (laneKey ctx g.tab.find (placeW ctx p g) g L) (List.range 16) with
     | some keys => pure (g.withLanes L keys)
     | none => refuse "what a place says of vector registers is not followed in its general state"
 
