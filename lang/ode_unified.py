@@ -603,15 +603,15 @@ def _rewrite_hl_lines(lines, first_line, mod_prefix, mod_exports, uses_map, src)
                 return dep["prefix"] + exp["symbol"]
             return dep["prefix"] + member
 
-        code = re.sub(r"(?<!\.)\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b", repl_qual, code)
+        code = re.sub(r"(?:(?<=\.\.)|(?<!\.))\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b", repl_qual, code)
         if mod_prefix:
             for nm, exp in mod_exports.items():
                 if exp["kind"] in ("fn", "def", "const", "data"):
                     target_nm = mod_prefix + (exp["symbol"] if exp["kind"] == "fn" else nm)
-                    code = re.sub(rf"(?<!\.)\b{re.escape(nm)}\b", target_nm, code)
+                    code = re.sub(rf"(?:(?<=\.\.)|(?<!\.))\b{re.escape(nm)}\b", target_nm, code)
                 elif exp["kind"] == "inline":
                     target_nm = mod_prefix + nm
-                    code = re.sub(rf"(?<!\.)\b{re.escape(nm)}(?=\s*\()", target_nm, code)
+                    code = re.sub(rf"(?:(?<=\.\.)|(?<!\.))\b{re.escape(nm)}(?=\s*\()", target_nm, code)
         out.append(code + comment)
     return out
 
@@ -1806,6 +1806,11 @@ def _rewrite_spec_text(text, mod_prefix, mod_exports, uses_map, local_binders, s
                 out.append(ident)
             i = j
             prev_was_dot = False
+            continue
+        if ch == "." and i + 1 < n and text[i + 1] == ".":
+            out.append("..")
+            prev_was_dot = False
+            i += 2
             continue
         out.append(ch)
         if ch == ".":

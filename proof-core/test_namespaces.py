@@ -452,6 +452,80 @@ fn inc(x: number)
             self.assertEqual(c1["contract_id"], c2["contract_id"])
             self.assertEqual(c1["canonical"], c2["canonical"])
 
+    def test_range_dots_module_mangling(self):
+        """Range operator `..` in imported specs (`buf[lo .. f()]` / `buf[0..f()]`)
+        and HL bodies (`for i in 0..N`) must not suppress module mangling."""
+        with tempfile.TemporaryDirectory(prefix="ode_dots_") as td:
+            _, h_leaf = _write(td, "leaf.ode", """\
+def sum_slice(b, n) {
+    if n == 0 then 0 else b[n - 1] + sum_slice(b, n - 1)
+}
+""")
+            _, h_mid = _write(td, "mid.ode", f"""\
+use lf = "{h_leaf}"
+const LIM = 4
+def end_idx(k) {{ k }}
+def slice_total(b, n) {{
+    if n < LIM then 0 else lf.sum_slice(b[0 .. end_idx(LIM)], LIM)
+}}
+def tight_total(b, n) {{
+    if n < LIM then 0 else lf.sum_slice(b[0..end_idx(LIM)], LIM)
+}}
+fn mid_sum(b: n bytes, n: number) -> u64
+    requires n <= 64
+    returns slice_total(b, n) below 2048
+    trace depends on b, n
+    stack 0
+{{
+    if n < LIM {{ return 0 }}
+    var acc: u64 := 0
+    for i in 0..LIM
+        maintains acc <= i * 255
+        maintains acc == lf.sum_slice(b[0..LIM], i)
+    {{
+        acc += b[i]
+    }}
+    return acc
+}}
+""")
+            root_p, _ = _write(td, "root.ode", f"""\
+use md = "{h_mid}"
+def root_spec(b, n) {{ md.slice_total(b, n) + md.tight_total(b, n) }}
+fn entry(b: n bytes, n: number) -> u64
+    requires n <= 64
+    returns md.slice_total(b, n) below 2048
+    trace depends on b, n
+    stack 64
+{{
+    return md.mid_sum(b, n)
+}}
+""")
+            c = ode_canon.canonicalize_file(root_p, contract_name="entry", target="x86_64", stores=(td,))
+            self.assertEqual(len(c["contract_id"]), 52)
+            # Also verify `tight_total` (no space after `..`) canonicalizes cleanly
+            root2_p, _ = _write(td, "root2.ode", f"""\
+use md = "{h_mid}"
+fn entry2(b: n bytes, n: number) -> u64
+    requires n <= 64
+    returns md.tight_total(b, n) below 2048
+    trace depends on b, n
+    stack 64
+{{
+    return md.mid_sum(b, n)
+}}
+""")
+            c2 = ode_canon.canonicalize_file(root2_p, contract_name="entry2", target="x86_64", stores=(td,))
+            self.assertEqual(c2["contract_id"], c["contract_id"])
+            # And the imported HL body with `for i in 0..LIM` lowers cleanly on both arches
+            with open(root_p, "r", encoding="utf-8") as f:
+                src_txt = f.read()
+            parsed = ode_unified.parse_unified(src_txt, root_p, c_abi_fn="entry", stores=(td,))
+            self.assertIn("entry", parsed["fns_by_name"])
+            # Verify `mid_sum`'s HL body mangled `0..LIM` -> `0..m2__LIM` (not left bare `LIM`)
+            mid_fn = next(fn for fn in parsed["fns"] if fn["name"].endswith("__mid_sum"))
+            joined_asm = "\n".join(mid_fn["impls"]["x86_64"]["lines"])
+            self.assertNotIn("..LIM", joined_asm)
+
 
 if __name__ == "__main__":
     unittest.main()
