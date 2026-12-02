@@ -125,7 +125,7 @@ class HLInvariantError(AssertionError):
 
 
 _X86_VALID_NAMED_REGS = frozenset(
-    X86_CALLER_POOL + ["r11"] + X86_CALLEE_SAVED
+    X86_CALLER_POOL + ["r11", "r10"] + X86_CALLEE_SAVED
     + [f"xmm{k}" for k in range(1, 15)]
     + [f"zmm{k}" for k in range(1, 15)]
     + [f"zmm{k}" for k in range(16, 31)]

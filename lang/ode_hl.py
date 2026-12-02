@@ -2711,7 +2711,7 @@ def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", f
     try:
         res = lowerer.lower()
     except HLErr as exc:
-        if arch == "x86_64" and "r11" in lowerer._alloc_scratch_regs and (
+        if arch == "x86_64" and lowerer._alloc_scratch_regs and (
             "needs a temporary register" in str(exc) or "scratch pool" in str(exc)
         ):
             lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, allow_x86_r11=False)

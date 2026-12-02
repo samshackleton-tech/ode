@@ -543,41 +543,41 @@ def allocate_vars(self):
             return max((_x86_expr_need(a) for a in e.args), default=0) + (1 if len(e.args) >= 2 else 0)
         return 0
 
-    def _x86_stmts_need3(body):
+    def _x86_stmts_max_need(body):
+        mx = 0
         for st in body:
             if isinstance(st, (LetStmt, AssignStmt)):
-                if _x86_expr_need(st.expr) >= 3:
-                    return True
+                mx = max(mx, _x86_expr_need(st.expr))
             elif isinstance(st, ReturnStmt):
                 if st.expr is not None and not isinstance(st.expr, (Num, Var)):
-                    if 1 + _x86_expr_need(st.expr) >= 3:
-                        return True
+                    mx = max(mx, 1 + _x86_expr_need(st.expr))
             elif isinstance(st, StoreStmt):
-                if 1 + _x86_expr_need(st.idx) + _x86_expr_need(st.expr) >= 3:
-                    return True
+                mx = max(mx, 1 + _x86_expr_need(st.idx) + _x86_expr_need(st.expr))
             elif isinstance(st, ExprStmt):
-                if _x86_expr_need(st.expr) >= 3:
-                    return True
+                mx = max(mx, _x86_expr_need(st.expr))
             elif isinstance(st, IfStmt):
-                if _x86_expr_need(st.cond) >= 3 or _x86_stmts_need3(st.then_body) or _x86_stmts_need3(st.else_body):
-                    return True
+                mx = max(mx, _x86_expr_need(st.cond), _x86_stmts_max_need(st.then_body), _x86_stmts_max_need(st.else_body))
             elif isinstance(st, WhileStmt):
-                if _x86_expr_need(st.cond) >= 3 or _x86_stmts_need3(st.body):
-                    return True
+                mx = max(mx, _x86_expr_need(st.cond), _x86_stmts_max_need(st.body))
             elif isinstance(st, ForStmt):
-                if _x86_expr_need(st.lo) >= 3 or _x86_expr_need(st.hi) >= 3 or _x86_stmts_need3(st.body):
-                    return True
+                mx = max(mx, _x86_expr_need(st.lo), _x86_expr_need(st.hi), _x86_stmts_max_need(st.body))
             elif isinstance(st, BlockStmt):
-                if _x86_stmts_need3(st.body):
-                    return True
-        return False
+                mx = max(mx, _x86_stmts_max_need(st.body))
+        return mx
 
-    x86_can_use_r11 = (
-        self.arch == "x86_64"
-        and getattr(self, "allow_x86_r11", True)
-        and not _x86_stmts_need3(self.stmts)
-    )
-    base_caller_pool = list(ARM_CALLER_POOL if self.arch == "arm64" else (X86_CALLER_POOL + (["r11"] if x86_can_use_r11 else [])))
+    def _x86_stmts_need3(body):
+        return _x86_stmts_max_need(body) >= 3
+
+    # Scratch registers join the variable pool only when no expression can need them:
+    # need >= 3 keeps all of {r10, r11, rax}; need == 2 frees r11; need <= 1 frees r11 and r10.
+    x86_max_need = _x86_stmts_max_need(self.stmts) if self.arch == "x86_64" else 99
+    x86_scratch_extra = []
+    if self.arch == "x86_64" and getattr(self, "allow_x86_r11", True):
+        if x86_max_need < 3:
+            x86_scratch_extra.append("r11")
+        if x86_max_need < 2:
+            x86_scratch_extra.append("r10")
+    base_caller_pool = list(ARM_CALLER_POOL if self.arch == "arm64" else (X86_CALLER_POOL + x86_scratch_extra))
     caller_pool_all = base_caller_pool + [r for r in self.fn_arg_regs if r not in base_caller_pool]
     # On AArch64, v8..v15 are callee-saved (`vecIntact` in Core.lean) and remain untouched;
     # v0..v7 and v16..v29 (22 regs) are caller-saved vector registers (v30, v31 are scratch).
