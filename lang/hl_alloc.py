@@ -553,7 +553,61 @@ def allocate_vars(self):
     used_regs = set()
     all_callee_saved = list(ARM_CALLEE_SAVED if self.arch == "arm64" else X86_CALLEE_SAVED)
     callee_pool_all = [r for r in all_callee_saved if r not in self.fn_arg_regs]
-    base_caller_pool = list(ARM_CALLER_POOL if self.arch == "arm64" else X86_CALLER_POOL)
+
+    def _x86_expr_need(e):
+        if e is None or isinstance(e, (Num, Var)):
+            return 0
+        if isinstance(e, IndexLoad):
+            return 1 + _x86_expr_need(e.idx)
+        if isinstance(e, BinOp):
+            if isinstance(e.right, Num):
+                return _x86_expr_need(e.left)
+            if isinstance(e.right, Var):
+                return max(_x86_expr_need(e.left), 1)
+            return max(_x86_expr_need(e.left), _x86_expr_need(e.right) + 1)
+        if isinstance(e, Select):
+            return max(_x86_expr_need(e.cond), _x86_expr_need(e.then_e), _x86_expr_need(e.else_e)) + 1
+        if isinstance(e, Cmp):
+            return max(_x86_expr_need(e.left), _x86_expr_need(e.right) + (0 if isinstance(e.right, Num) else 1))
+        if isinstance(e, BoolOp):
+            return max(_x86_expr_need(e.left), _x86_expr_need(e.right))
+        if isinstance(e, NotOp):
+            return _x86_expr_need(e.expr)
+        if isinstance(e, Call):
+            return max((_x86_expr_need(a) for a in e.args), default=0) + (1 if len(e.args) >= 2 else 0)
+        return 0
+
+    def _x86_stmts_need3(body):
+        for st in body:
+            if isinstance(st, (LetStmt, AssignStmt)):
+                if _x86_expr_need(st.expr) >= 3:
+                    return True
+            elif isinstance(st, ReturnStmt):
+                if st.expr is not None and not isinstance(st.expr, (Num, Var)):
+                    if 1 + _x86_expr_need(st.expr) >= 3:
+                        return True
+            elif isinstance(st, StoreStmt):
+                if 1 + _x86_expr_need(st.idx) + _x86_expr_need(st.expr) >= 3:
+                    return True
+            elif isinstance(st, ExprStmt):
+                if _x86_expr_need(st.expr) >= 3:
+                    return True
+            elif isinstance(st, IfStmt):
+                if _x86_expr_need(st.cond) >= 3 or _x86_stmts_need3(st.then_body) or _x86_stmts_need3(st.else_body):
+                    return True
+            elif isinstance(st, WhileStmt):
+                if _x86_expr_need(st.cond) >= 3 or _x86_stmts_need3(st.body):
+                    return True
+            elif isinstance(st, ForStmt):
+                if _x86_expr_need(st.lo) >= 3 or _x86_expr_need(st.hi) >= 3 or _x86_stmts_need3(st.body):
+                    return True
+            elif isinstance(st, BlockStmt):
+                if _x86_stmts_need3(st.body):
+                    return True
+        return False
+
+    x86_can_use_r11 = (self.arch == "x86_64" and not _x86_stmts_need3(self.stmts))
+    base_caller_pool = list(ARM_CALLER_POOL if self.arch == "arm64" else (X86_CALLER_POOL + (["r11"] if x86_can_use_r11 else [])))
     caller_pool_all = base_caller_pool + [r for r in self.fn_arg_regs if r not in base_caller_pool]
     # On AArch64, v8..v15 are callee-saved (`vecIntact` in Core.lean) and remain untouched;
     # v0..v7 and v16..v29 (22 regs) are caller-saved vector registers (v30, v31 are scratch).
@@ -602,6 +656,11 @@ def allocate_vars(self):
     copied_caller_taken = set()
     copied_callee_taken = set()
     overflow_params = []
+    # 2c: On x86-64, a non-leaf private helper with no explicit `stack` budget prefers callee-saved
+    # registers before caller-saved ones so callers keep `r9, r8, rcx, rdx, r11` across calls.
+    prefer_callee_priv = (
+        self.arch == "x86_64" and self.allow_private_args and not self.explicit_stack and self.has_calls
+    )
     for idx, (pname, _) in enumerate(self.params):
         areg = arg_regs[idx]
         pty = self.param_types[pname]
@@ -616,7 +675,11 @@ def allocate_vars(self):
                 and r not in copied_caller_taken and r not in self_passthrough_regs
             ]
             safe_callee = [r for r in callee_pool_all if r not in p_clob and r not in copied_callee_taken]
-            if safe_caller:
+            if prefer_callee_priv and safe_callee:
+                cs = safe_callee[0]
+                copied_callee_taken.add(cs)
+                self.callee_saved.append(cs)
+            elif safe_caller:
                 cs = safe_caller[0]
                 copied_caller_taken.add(cs)
             elif safe_callee:
@@ -1034,16 +1097,18 @@ def allocate_vars(self):
                     forbidden.add("xmm" + r[3:])
 
         if ty in ("u64", "u8"):
-            # Exact per-variable call clobbers: use call-safe caller-saved regs FIRST (0 pushes!), then safe callee-saved!
+            # Exact per-variable call clobbers: use call-safe caller-saved regs FIRST (0 pushes!),
+            # except non-leaf x86-64 private helpers without explicit `stack`, which save callee-saved
+            # regs first so callers preserve `r9, r8, rcx, rdx, r11` across calls.
             crossed = self.var_crossed_calls.get(nm, ())
             across_call = bool(crossed)
             if across_call:
                 nm_clob = _clob_for_crossed(crossed)
                 safe_caller = [r for r in caller_pool_avail if r not in nm_clob]
                 safe_callee = [r for r in callee_pool_all if r not in nm_clob]
-                order = safe_caller + safe_callee
+                order = (safe_callee + safe_caller) if prefer_callee_priv else (safe_caller + safe_callee)
             else:
-                order = caller_pool_avail + callee_pool_all
+                order = (callee_pool_all + caller_pool_avail) if prefer_callee_priv else (caller_pool_avail + callee_pool_all)
             reg = next((r for r in order if r not in forbidden), None)
             if reg is not None:
                 if reg in callee_pool_all and reg not in callee_used_set:
@@ -1090,6 +1155,7 @@ def allocate_vars(self):
             raise HLErr(f"{self.src}: line {line}: unsupported register variable type `{ty}` for `{nm}`")
 
     self.spills = 0
+    self._alloc_scratch_regs = (used_regs & set(X86_SCRATCH)) if self.arch == "x86_64" else set()
     all_named_scalar = set(caller_pool_all) | set(callee_pool_all)
     self._free_named_scalar_count = len(all_named_scalar - used_regs)
 

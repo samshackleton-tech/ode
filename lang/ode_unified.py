@@ -707,10 +707,13 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
 
     for f in fns:
         after_its_callees(f)
+    def _is_priv(fn_r):
+        return (fn_r["name"] != c_abi_fn) if c_abi_fn is not None else (fn_r["name"] in called_by_other)
+
     callee_clobbers = {a: {} for a in TARGETS}
     callee_arg_regs = {a: {} for a in TARGETS}
     for fn_rec in fns:
-        is_priv = (fn_rec["name"] != c_abi_fn and fn_rec["name"] in called_by_other)
+        is_priv = _is_priv(fn_rec)
         raw_p = fn_rec.get("raw_params_text", fn_rec["params_text"])
         nparams = len(ode_hl.parse_param_list(raw_p))
         for a in TARGETS:
@@ -818,7 +821,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
             impl_needs = set(re.findall(r"(?m)^\s*needs\s+([A-Za-z0-9_]+)", fn_rec["clauses_text"]))
             for ec in im["extra_clauses"]:
                 impl_needs.update(re.findall(r"(?m)^\s*needs\s+([A-Za-z0-9_]+)", ec))
-            is_priv_fn = (fn_rec["name"] != c_abi_fn and fn_rec["name"] in called_by_other)
+            is_priv_fn = _is_priv(fn_rec)
 
             def lower(on_stack=()):
                 return ode_hl.lower_hl_block(
@@ -939,7 +942,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                 if not dec_exprs:
                     dec_exprs = [m.group(1).strip() for m in re.finditer(r"(?m)^\s*decreases\s+(.+)$", fn_rec["clauses_text"])]
                 dec_var = dec_exprs[-1] if (dec_exprs and dec_exprs[-1] in fn_param_names) else None
-                is_priv_helper = (fn_rec["name"] != c_abi_fn and fn_rec["name"] in called_by_other)
+                is_priv_helper = _is_priv(fn_rec)
                 res["local_stack"] = local_stk
                 res["eff_stack"] = eff_stack
                 res["max_call_callee_stk"] = max_call_callee_stk
@@ -1033,7 +1036,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                             and not bd.get("stack_var_bytes")
                             and not max_call_callee_stk
                         )
-                        if fn_rec["name"] == c_abi_fn or fn_rec["name"] not in called_by_other:
+                        if not is_priv_helper:
                             if only_callee_saves:
                                 cs_n = bd["callee_saved_bytes"] // 8
                                 stk_hint = (
@@ -1061,8 +1064,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                     arg_regs=res.get("arg_regs"),
                 )
                 if (
-                    fn_rec["name"] != c_abi_fn
-                    and fn_rec["name"] in called_by_other
+                    is_priv_helper
                     and im["calling_text"] is None
                     and auto_call
                 ):
@@ -1078,8 +1080,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                 if "hl_meta" not in im:
                     not_lowered[arch].update((fn_rec["name"], fn_rec["symbol"]))
                 elif (
-                    fn_rec["name"] != c_abi_fn
-                    and fn_rec["name"] in called_by_other
+                    _is_priv(fn_rec)
                     and res.get("self_call_line") is None
                     and re.search(r"(?m)^\s*returns\b", fn_rec["clauses_text"])
                     and not fn_rec.get("_ret_below_inferred")

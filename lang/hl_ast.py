@@ -1429,7 +1429,7 @@ LOCAL_VALUE_TYPES = frozenset({"u64", "u8", "u32x4", "u32x16"})
 
 X86_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 X86_PRIVATE_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9", "rbx", "rbp", "r12", "r13", "r14", "r15"]
-X86_SCRATCH = ["r10", "r11", "rax"]          # reserved scratch (rax also return reg)
+X86_SCRATCH = ["r10", "r11", "rax"]          # scratch pool (`r11` reclaimed by allocator when depth <= 2)
 X86_CALLER_POOL = ["r9", "r8", "rcx", "rdx", "rsi", "rdi"]
 X86_CALLEE_SAVED = ["rbx", "rbp", "r12", "r13", "r14", "r15"]
 

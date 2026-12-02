@@ -137,7 +137,7 @@ class HLInvariantError(AssertionError):
 
 
 _X86_VALID_NAMED_REGS = frozenset(
-    X86_CALLER_POOL + X86_CALLEE_SAVED
+    X86_CALLER_POOL + ["r11"] + X86_CALLEE_SAVED
     + [f"xmm{k}" for k in range(1, 15)]
     + [f"zmm{k}" for k in range(1, 15)]
     + [f"zmm{k}" for k in range(16, 31)]
@@ -173,10 +173,11 @@ def verify_lowered_invariants(lowerer, asm_lines, line_nos=()):
     if lowerer._vec_scratch_held:
         raise HLInvariantError(f"{fn_tag}: leaked vector scratch register(s): {lowerer._vec_scratch_held}")
 
-    # 2. Valid architectural named registers (never scratch/sp/x30/callee-saved NEON/wrong ISA)
+    # 2. Valid architectural named registers (never active scratch/sp/x30/callee-saved NEON/wrong ISA)
     valid_pool = _ARM_VALID_NAMED_REGS if lowerer.arch == "arm64" else _X86_VALID_NAMED_REGS
+    active_scratch = set(lowerer._scratch_pool())
     for vnm, (kind, loc) in lowerer.var_loc.items():
-        if kind == "reg" and loc not in valid_pool:
+        if kind == "reg" and (loc not in valid_pool or loc in active_scratch):
             raise HLInvariantError(
                 f"{fn_tag}: variable `{vnm}` assigned invalid/scratch register `{loc}`"
             )

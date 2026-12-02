@@ -221,7 +221,8 @@ LEAF = """fn leaf(x: u64) -> u64
     var d := c + 1
     var e := d + 1
     var f := e + 1
-    return x + 1 + (a - a) + (b - b) + (c - c) + (d - d) + (e - e) + (f - f)
+    let g := (a - a) + ((b - b) + (c - c))
+    return x + 1 + g + (d - d) + (e - e) + (f - f)
 }
 """
 # six parameters alive across a call that keeps six registers, and the loop's counter

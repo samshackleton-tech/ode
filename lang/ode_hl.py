@@ -70,6 +70,7 @@ class HLLower:
         self._auto_carried_writes = self._carry_unmodified_writes()
         self.proof_clause_vars, self.loop_mutated_pre_vars = self._collect_storage_constraints()
         self._live_temps = {}  # reg -> description of held temporary value
+        self._alloc_scratch_regs = set()  # x86-64 scratch regs (`r11`/`r10`) allocated to variables
         self._vec_scratch_held = set()  # live vector scratch registers (never silently clobbered)
         self.fn_written_vars = _written_vars(self.stmts)
         self.fn_mutated_vars = _mutated_vars(self.stmts)
@@ -361,7 +362,11 @@ class HLLower:
         return f"@{prefix}_{self.lbl_seq}"
 
     def _scratch_pool(self):
-        return ARM_SCRATCH if self.arch == "arm64" else X86_SCRATCH
+        if self.arch == "arm64":
+            return ARM_SCRATCH
+        if not self._alloc_scratch_regs:
+            return X86_SCRATCH
+        return [r for r in X86_SCRATCH if r not in self._alloc_scratch_regs]
 
     @contextlib.contextmanager
     def _temp_reg(self, line=0, avoid=(), why="intermediate value"):
@@ -1226,7 +1231,7 @@ class HLLower:
     def _loop_body_clobbered_regs(self, stmts):
         """Return all GP registers clobbered along any back-edge path of a loop body
         (scratch regs plus non-tail call clobbers and argument-marshaling regs)."""
-        clob = set(ARM_SCRATCH if self.arch == "arm64" else X86_SCRATCH)
+        clob = set(self._scratch_pool())
 
         def walk_expr(e):
             if e is None:
