@@ -1163,8 +1163,12 @@ class Prover:
         cur_p = trial
         cur_r = rep
         while cur_r.is_need("same"):
-            sf = [parse_row(s, cur_r.sparse_rows) for s in cur_r.raw_facts]
+            # Fast-reject pure negative constant goals (e.g. `gs -1` from mismatched literal args)
+            # without parsing hundreds of facts or deferring to slow `quick=False` Farkas search.
             sg = [parse_row(s, cur_r.sparse_rows) for s in cur_r.raw_goals]
+            if not sg[0].c and sg[0].k < 0:
+                return None
+            sf = [parse_row(s, cur_r.sparse_rows) for s in cur_r.raw_facts]
             rp = refutation(sf + [negation(sg[0])], quick=quick)
             if rp is None:
                 if resume_out is not None:

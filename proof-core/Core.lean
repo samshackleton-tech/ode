@@ -2791,6 +2791,18 @@ def bestReachMatch (c' : SCall) : List SCall → Option SCall
       | some b => if sameArgMatches m.args c'.args ≥ sameArgMatches b.args c'.args then some m else some b
     else rest
 
+/-- Fast necessary check for `need held` candidate filtering (error-message advice only):
+rejects held calls whose literal-constant, region, or boolean arguments visibly disagree. -/
+def argsCouldMatch : List SVal → List SVal → Bool
+  | .lin a :: as, .lin b :: bs =>
+    (match Lin.isConst a, Lin.isConst b with | some ca, some cb => ca == cb | _, _ => true)
+    && argsCouldMatch as bs
+  | .region r1 :: as, .region r2 :: bs => r1 == r2 && argsCouldMatch as bs
+  | .bool t1 :: as, .bool t2 :: bs => t1 == t2 && argsCouldMatch as bs
+  | _ :: as, _ :: bs => argsCouldMatch as bs
+  | [], [] => true
+  | _, _ => false
+
 /-- Two uses have the same value: the facts held say so (`c` reaches `c'`), they are of one definition
 with the same things, or some `m` reachable from `c` by `SFact.same` is of `c'`'s definition with
 arguments shown equal by `s.facts`. -/
@@ -2837,7 +2849,7 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → Sym →
       | none =>
         let reachC := reach s.spec (s.spec.length + 1) [c]
         let ms := (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
-          if reachC.any (fun m => m.f == c'.f) then some (toString k) else none
+          if reachC.any (fun m => m.f == c'.f && argsCouldMatch m.args c'.args) then some (toString k) else none
         fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n"
 
 def heldFor (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) (c : SCall) : V (Row × Sym) :=

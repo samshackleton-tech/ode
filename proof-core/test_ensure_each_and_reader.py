@@ -238,6 +238,32 @@ class TestEnsureEachAndReader(unittest.TestCase):
                 self.assertTrue(res["verifiers"]["odeverify"]["ok"])
                 self.assertTrue(res["verifiers"]["verify2"]["ok"])
 
+    def test_05_max_facts_not_masked_by_locate(self):
+        """When `ODE_PROVE_MAX_FACTS` triggers, `ode_audit.pack_verified` must surface the
+        `prover resource limit reached` message in `PackProofError.reason` rather than
+        masking it by calling `prove.locate`."""
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            sh = self._write_spec(td)
+            src = td / "impl.ode"
+            src.write_text(IMPL_TEMPLATE.format(spec_hash=sh), encoding="utf-8")
+            old = os.environ.get("ODE_PROVE_MAX_FACTS")
+            try:
+                os.environ["ODE_PROVE_MAX_FACTS"] = "2"
+                with self.assertRaises(ode_audit.PackProofError) as ctx:
+                    ode_audit.pack_verified(
+                        str(src), None, str(td / "o.o"), str(td / "o.proof"),
+                        fn_name="unrolled_transform", target="x86_64", c_abi=True,
+                        stores=(str(td),), verifier="odeverify",
+                    )
+                self.assertIn("prover resource limit reached", ctx.exception.reason)
+                self.assertIn("ODE_PROVE_MAX_FACTS=0", ctx.exception.reason)
+            finally:
+                if old is None:
+                    os.environ.pop("ODE_PROVE_MAX_FACTS", None)
+                else:
+                    os.environ["ODE_PROVE_MAX_FACTS"] = old
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

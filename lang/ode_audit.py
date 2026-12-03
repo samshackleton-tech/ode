@@ -1348,7 +1348,7 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, ori
 def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_sym, full_spec_text, target):
     """Locate the exact failing function & PC while `stmt_path` is still on disk and raise `PackProofError`."""
     msg = str(exc)
-    if "symbolic state grew past" in msg:
+    if "prover resource limit reached" in msg or "symbolic state grew past" in msg:
         m_pc = re.search(r"(?m)^at \+(\d+)\b", msg)
         m_fn = re.search(r"(?m)^in (\S+)\b", msg)
         pc = int(m_pc.group(1)) if m_pc else None
