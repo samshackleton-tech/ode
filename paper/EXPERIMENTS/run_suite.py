@@ -1810,6 +1810,7 @@ DEFAULT_FAST_MODELS = [
 
 _LPT_TASK_WEIGHT = {
     "aes128_gcm": 72,
+    "poly1305_mac": 68,
     "aes128_ctr64": 64,
     "aes128_encrypt": 60,
     "verifier_x86_decode": 56,

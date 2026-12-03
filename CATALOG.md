@@ -78,7 +78,7 @@ Each row below lists a cryptographic algorithm or constant-time primitive from [
 | **AES-CMAC** (128-, 192-, 256-bit keys; RFC 4493) | MAC | `Cmac.lean`, `Cmac/Contract.lean` | `planned` |
 | **3DES-CMAC** (two- and three-key TDEA) | MAC | `Cmac.lean`, `Cmac/TripleDesContract.lean` | `planned` |
 | **HMAC** (MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512/224, SHA-512/256, SHA-512; RFC 2104 / 4231) | MAC | `Hmac.lean`, `Hmac/Generic.lean` | `planned` |
-| **Poly1305** (RFC 8439) | MAC | `Poly1305.lean`, `Poly1305/Contract.lean` | `planned` |
+| **Poly1305** (RFC 8439) | MAC | `Poly1305.lean`, `Poly1305/Contract.lean` | **`shown`** (dual-verified `both`: constant-time table-free variable-length `0..256` B `poly1305_mac` `zr4nje3clq3bhsm5sr74zh5hnhbpifsoiunvtachxo7amiinwhkq`, 3-limb 44+44+42-bit arithmetic `mod 2^130 - 5`, `NATIVE_PASS 66/66` incl. RFC 8439 §2.5.2 & App. A.3 on x86-64 & AArch64) |
 | **AES** (128/192/256-bit: ECB, CBC, CFB128, CFB8, CTR, OFB) & **XTS-AES** (256/384/512-bit; FIPS 197, SP 800-38A/E) | Block cipher | `Aes.lean`, `AesEcb/`, `Cbc.lean`, `Cfb.lean`, `Cfb8.lean`, `Ctr.lean`, `Ofb.lean`, `Xts.lean` | **`shown`** (partial, dual-verified `both`: constant-time table-free FIPS 197 `aes128_encrypt` `ne7wrwn5nsub7xjm6nvutp3jrwb6x5u3p343rwmtr7mci4ux2byq` `NATIVE_PASS 68/68` and SP 800-38A `aes128_ctr64` `lmb4wi67pavbdlfp4buoulzluadwnysckpcjd33cozxr6fea2v6a` `NATIVE_PASS 36/36` on x86-64 & AArch64; AES-192/256 & CBC/XTS `planned`) |
 | **3DES / TDEA** (ECB, CBC, CFB64, CFB8, OFB) | Block cipher | `TripleDes.lean`, `TripleDes/{Cbc,Cfb,Cfb8,CfbFinal,Contract,Ofb,OfbFinal}.lean` | `planned` |
 | **Blowfish** (ECB, CBC, CFB64, OFB) | Block cipher | `Blowfish.lean`, `Blowfish/{Cbc,Cfb,CfbFinal,Contract,Ofb,OfbFinal}.lean` | `planned` |

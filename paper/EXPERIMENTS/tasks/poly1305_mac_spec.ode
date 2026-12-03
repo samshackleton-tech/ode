@@ -1,0 +1,273 @@
+// RFC 8439 Poly1305 one-time authenticator over variable-length messages (`0 <= mn <= 256`)
+// using exact 3-limb (44 + 44 + 42 = 130-bit) arithmetic modulo p = 2^130 - 5.
+//
+// Inputs:
+//   msg[0..mn)  : variable-length message (`0 <= mn <= 256`)
+//   key[0..32)  : 32-byte one-time key = r (16 B, clamped per RFC 8439 §2.5) || s (16 B pad)
+// Output:
+//   tag[0..16)  : 16-byte little-endian Poly1305 authentication tag `((acc + s) mod 2^128)`.
+//
+// Constants:
+//   RAD44 = 2^44 = 17592186044416
+//   RAD42 = 2^42 = 4398046511104
+//   RAD40 = 2^40 = 1099511627776
+
+// Clamped byte of r = key[0..15] per RFC 8439 §2.5:
+//   bytes 3, 7, 11, 15 cleared in top 4 bits (& 15);
+//   bytes 4, 8, 12 cleared in low 2 bits (& 252).
+def r_byte(key, idx) {
+    if idx == 3 || idx == 7 || idx == 11 || idx == 15 then key[idx] % 16
+    else if idx == 4 || idx == 8 || idx == 12 then (key[idx] / 4) * 4
+    else key[idx]
+}
+
+// Little-endian 44-bit / 44-bit / 42-bit limbs of clamped r (r2 < 2^36 since top 4 bits of r[15] are 0).
+def r_limb(key, which) {
+    if which == 0 then
+        r_byte(key, 0) + 256 * r_byte(key, 1) + 65536 * r_byte(key, 2)
+        + 16777216 * r_byte(key, 3) + 4294967296 * r_byte(key, 4)
+        + 1099511627776 * (r_byte(key, 5) % 16)
+    else if which == 1 then
+        (r_byte(key, 5) / 16) + 16 * r_byte(key, 6) + 4096 * r_byte(key, 7)
+        + 1048576 * r_byte(key, 8) + 268435456 * r_byte(key, 9)
+        + 68719476736 * r_byte(key, 10)
+    else
+        r_byte(key, 11) + 256 * r_byte(key, 12) + 65536 * r_byte(key, 13)
+        + 16777216 * r_byte(key, 14) + 4294967296 * r_byte(key, 15)
+}
+
+// Little-endian 44-bit / 44-bit / 40-bit limbs of one-time pad s = key[16..31].
+def s_limb(key, which) {
+    if which == 0 then
+        key[16] + 256 * key[17] + 65536 * key[18]
+        + 16777216 * key[19] + 4294967296 * key[20]
+        + 1099511627776 * (key[21] % 16)
+    else if which == 1 then
+        (key[21] / 16) + 16 * key[22] + 4096 * key[23]
+        + 1048576 * key[24] + 268435456 * key[25]
+        + 68719476736 * key[26]
+    else
+        key[27] + 256 * key[28] + 65536 * key[29]
+        + 16777216 * key[30] + 4294967296 * key[31]
+}
+
+// Byte k (0..16) of the RFC 8439 padded block starting at `off` in `msg[0..mn)`:
+//   for k < rem: msg[off + k]; for k == rem: 1 (high pad bit); for k > rem: 0.
+def blk_byte(msg, mn, off, k) {
+    if off + k < mn && k < 16 then msg[off + k]
+    else if (off + 16 <= mn && k == 16) || (off + 16 > mn && off + k == mn) then 1
+    else 0
+}
+
+// 44-bit / 44-bit / 42-bit limbs of the 17-byte padded block at `off`.
+def blk_limb(msg, mn, off, which) {
+    if which == 0 then
+        blk_byte(msg, mn, off, 0) + 256 * blk_byte(msg, mn, off, 1)
+        + 65536 * blk_byte(msg, mn, off, 2) + 16777216 * blk_byte(msg, mn, off, 3)
+        + 4294967296 * blk_byte(msg, mn, off, 4)
+        + 1099511627776 * (blk_byte(msg, mn, off, 5) % 16)
+    else if which == 1 then
+        (blk_byte(msg, mn, off, 5) / 16) + 16 * blk_byte(msg, mn, off, 6)
+        + 4096 * blk_byte(msg, mn, off, 7) + 1048576 * blk_byte(msg, mn, off, 8)
+        + 268435456 * blk_byte(msg, mn, off, 9) + 68719476736 * blk_byte(msg, mn, off, 10)
+    else
+        blk_byte(msg, mn, off, 11) + 256 * blk_byte(msg, mn, off, 12)
+        + 65536 * blk_byte(msg, mn, off, 13) + 16777216 * blk_byte(msg, mn, off, 14)
+        + 4294967296 * blk_byte(msg, mn, off, 15)
+        + 1099511627776 * blk_byte(msg, mn, off, 16)
+}
+
+def c44(x) { x / 17592186044416 }
+def r44(x) { x % 17592186044416 }
+def c42(x) { x / 4398046511104 }
+def r42(x) { x % 4398046511104 }
+
+// Total field addition `(a + b) mod (2^130 - 5)` for any 3-limb values `a0,a1,b0,b1 < 2^44`, `a2,b2 < 2^42`.
+// Step 1 (`add_raw_w`): 3-limb sum `(s0, s1, s2) = a + b` (`s0, s1 < 2^44`, `s2 < 2^43`).
+def add_raw_w(a0, a1, a2, b0, b1, b2, which) {
+    if which == 0 then r44(a0 + b0)
+    else if which == 1 then r44(a1 + b1 + c44(a0 + b0))
+    else a2 + b2 + c44(a1 + b1 + c44(a0 + b0))
+}
+
+// Step 2 (`add_fold_w`): fold carry out of bit 130 (`c2 = c42(s2)`) as `+ 5 * c2`, giving `w <= 2^130`.
+def add_fold_w(s0, s1, s2, which) {
+    if which == 0 then r44(s0 + 5 * c42(s2))
+    else if which == 1 then r44(s1 + c44(s0 + 5 * c42(s2)))
+    else r42(s2) + c44(s1 + c44(s0 + 5 * c42(s2)))
+}
+
+// Step 3 (`add_red_w`): constant-time canonical reduction modulo `2^130 - 5` on `w <= 2^130`.
+def add_red_w(w0, w1, w2, which) {
+    if c42(w2 + c44(w1 + c44(w0 + 5))) == 1 then (
+        if which == 0 then r44(w0 + 5)
+        else if which == 1 then r44(w1 + c44(w0 + 5))
+        else r42(w2 + c44(w1 + c44(w0 + 5)))
+    ) else (
+        if which == 0 then w0
+        else if which == 1 then w1
+        else r42(w2)
+    )
+}
+
+def add_mod_p_w(a0, a1, a2, b0, b1, b2, which) {
+    add_red_w(
+        add_fold_w(
+            add_raw_w(a0, a1, a2, b0, b1, b2, 0),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 1),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 2),
+            0
+        ),
+        add_fold_w(
+            add_raw_w(a0, a1, a2, b0, b1, b2, 0),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 1),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 2),
+            1
+        ),
+        add_fold_w(
+            add_raw_w(a0, a1, a2, b0, b1, b2, 0),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 1),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 2),
+            2
+        ),
+        which
+    )
+}
+
+// Multiply-accumulate `bits` low bits of scalar limb `m`:
+//   acc' = (acc + p * (m mod 2^bits)) mod (2^130 - 5)
+//   p'   = (p * 2^bits) mod (2^130 - 5)
+// Returns limb `which` of `acc'` (which in 0..2) or `p'` (which in 3..5).
+def mul_limb_loop(acc0, acc1, acc2, p0, p1, p2, m, bits, which) {
+    if bits == 0 then (
+        if which == 0 then acc0
+        else if which == 1 then acc1
+        else if which == 2 then acc2
+        else if which == 3 then p0
+        else if which == 4 then p1
+        else p2
+    ) else mul_limb_loop(
+        if m % 2 == 1 then add_mod_p_w(acc0, acc1, acc2, p0, p1, p2, 0) else acc0,
+        if m % 2 == 1 then add_mod_p_w(acc0, acc1, acc2, p0, p1, p2, 1) else acc1,
+        if m % 2 == 1 then add_mod_p_w(acc0, acc1, acc2, p0, p1, p2, 2) else acc2,
+        add_mod_p_w(p0, p1, p2, p0, p1, p2, 0),
+        add_mod_p_w(p0, p1, p2, p0, p1, p2, 1),
+        add_mod_p_w(p0, p1, p2, p0, p1, p2, 2),
+        m / 2,
+        bits - 1,
+        which
+    )
+}
+
+// Full modular product `(a * r) mod (2^130 - 5)` for clamped `r = (r0, r1, r2)` (`r2 < 2^36`).
+def mul_s1(a0, a1, a2, r0, which) {
+    mul_limb_loop(0, 0, 0, a0, a1, a2, r0, 44, which)
+}
+
+def mul_s2(a0, a1, a2, r0, r1, which) {
+    mul_limb_loop(
+        mul_s1(a0, a1, a2, r0, 0),
+        mul_s1(a0, a1, a2, r0, 1),
+        mul_s1(a0, a1, a2, r0, 2),
+        mul_s1(a0, a1, a2, r0, 3),
+        mul_s1(a0, a1, a2, r0, 4),
+        mul_s1(a0, a1, a2, r0, 5),
+        r1, 44, which
+    )
+}
+
+def mul_mod_p_w(a0, a1, a2, r0, r1, r2, which) {
+    mul_limb_loop(
+        mul_s2(a0, a1, a2, r0, r1, 0),
+        mul_s2(a0, a1, a2, r0, r1, 1),
+        mul_s2(a0, a1, a2, r0, r1, 2),
+        mul_s2(a0, a1, a2, r0, r1, 3),
+        mul_s2(a0, a1, a2, r0, r1, 4),
+        mul_s2(a0, a1, a2, r0, r1, 5),
+        r2, 36, which
+    )
+}
+
+// Block loop processing `msg[off..mn)` in 16-byte steps (`off` starts at 0).
+def poly_blocks(msg, mn, off, a0, a1, a2, r0, r1, r2, which) {
+    if off >= mn then (
+        if which == 0 then a0
+        else if which == 1 then a1
+        else a2
+    ) else poly_blocks(
+        msg, mn, off + 16,
+        mul_mod_p_w(
+            add_mod_p_w(a0, a1, a2, blk_limb(msg, mn, off, 0), blk_limb(msg, mn, off, 1), blk_limb(msg, mn, off, 2), 0),
+            add_mod_p_w(a0, a1, a2, blk_limb(msg, mn, off, 0), blk_limb(msg, mn, off, 1), blk_limb(msg, mn, off, 2), 1),
+            add_mod_p_w(a0, a1, a2, blk_limb(msg, mn, off, 0), blk_limb(msg, mn, off, 1), blk_limb(msg, mn, off, 2), 2),
+            r0, r1, r2, 0
+        ),
+        mul_mod_p_w(
+            add_mod_p_w(a0, a1, a2, blk_limb(msg, mn, off, 0), blk_limb(msg, mn, off, 1), blk_limb(msg, mn, off, 2), 0),
+            add_mod_p_w(a0, a1, a2, blk_limb(msg, mn, off, 0), blk_limb(msg, mn, off, 1), blk_limb(msg, mn, off, 2), 1),
+            add_mod_p_w(a0, a1, a2, blk_limb(msg, mn, off, 0), blk_limb(msg, mn, off, 1), blk_limb(msg, mn, off, 2), 2),
+            r0, r1, r2, 1
+        ),
+        mul_mod_p_w(
+            add_mod_p_w(a0, a1, a2, blk_limb(msg, mn, off, 0), blk_limb(msg, mn, off, 1), blk_limb(msg, mn, off, 2), 0),
+            add_mod_p_w(a0, a1, a2, blk_limb(msg, mn, off, 0), blk_limb(msg, mn, off, 1), blk_limb(msg, mn, off, 2), 1),
+            add_mod_p_w(a0, a1, a2, blk_limb(msg, mn, off, 0), blk_limb(msg, mn, off, 1), blk_limb(msg, mn, off, 2), 2),
+            r0, r1, r2, 2
+        ),
+        r0, r1, r2, which
+    )
+}
+
+def poly_acc(msg, mn, key, which) {
+    poly_blocks(msg, mn, 0, 0, 0, 0, r_limb(key, 0), r_limb(key, 1), r_limb(key, 2), which)
+}
+
+// Final `(a + s) mod 2^128` as three limbs (44, 44, 40 bits).
+def fin_limb(a0, a1, a2, s0, s1, s2, which) {
+    if which == 0 then
+        r44(a0 + s0)
+    else if which == 1 then
+        r44(a1 + s1 + c44(a0 + s0))
+    else
+        (a2 + s2 + c44(a1 + s1 + c44(a0 + s0))) % 1099511627776
+}
+
+def tag_limb(msg, mn, key, which) {
+    fin_limb(
+        poly_acc(msg, mn, key, 0),
+        poly_acc(msg, mn, key, 1),
+        poly_acc(msg, mn, key, 2),
+        s_limb(key, 0),
+        s_limb(key, 1),
+        s_limb(key, 2),
+        which
+    )
+}
+
+// Extract byte `j` (0..15) of the 128-bit little-endian tag from limbs `(f0, f1, f2)`.
+def tag_byte_of(f0, f1, f2, j) {
+    if j == 0 then f0 % 256
+    else if j == 1 then (f0 / 256) % 256
+    else if j == 2 then (f0 / 65536) % 256
+    else if j == 3 then (f0 / 16777216) % 256
+    else if j == 4 then (f0 / 4294967296) % 256
+    else if j == 5 then (f0 / 1099511627776) + 16 * (f1 % 16)
+    else if j == 6 then (f1 / 16) % 256
+    else if j == 7 then (f1 / 4096) % 256
+    else if j == 8 then (f1 / 1048576) % 256
+    else if j == 9 then (f1 / 268435456) % 256
+    else if j == 10 then (f1 / 68719476736) % 256
+    else if j == 11 then f2 % 256
+    else if j == 12 then (f2 / 256) % 256
+    else if j == 13 then (f2 / 65536) % 256
+    else if j == 14 then (f2 / 16777216) % 256
+    else (f2 / 4294967296) % 256
+}
+
+def poly1305_byte(msg, mn, key, j) {
+    tag_byte_of(tag_limb(msg, mn, key, 0), tag_limb(msg, mn, key, 1), tag_limb(msg, mn, key, 2), j)
+}
+
+def poly1305_mac_spec(msg, mn, key) {
+    [poly1305_byte(msg, mn, key, j) for j in 0..16]
+}
