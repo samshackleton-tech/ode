@@ -4,31 +4,62 @@
 #include <string.h>
 
 #ifdef NATIVE_JIT_BIN
+#include <errno.h>
 #include <sys/mman.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <libkern/OSCacheControl.h>
+#include <pthread.h>
+#endif
 typedef uint64_t (*decode_fn_t)(const uint8_t *text, uint64_t n);
-static decode_fn_t load_jit(const char *path, size_t entry_off) {
+static size_t parse_entry_off(const char *s, size_t max_sz) {
+    if (!s || !*s) { fprintf(stderr, "empty entry_off\n"); exit(2); }
+    errno = 0;
+    char *end = NULL;
+    unsigned long long v = strtoull(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0' || v >= (unsigned long long)max_sz) {
+        fprintf(stderr, "invalid entry_off: %s (blob=%zu)\n", s, max_sz);
+        exit(2);
+    }
+#if defined(__aarch64__) || defined(_M_ARM64)
+    if ((v & 3ULL) != 0) {
+        fprintf(stderr, "misaligned arm64 entry_off: %llu\n", v);
+        exit(2);
+    }
+#endif
+    return (size_t)v;
+}
+static decode_fn_t load_jit(const char *path, const char *entry_str) {
     FILE *f = fopen(path, "rb");
     if (!f) { perror("fopen"); exit(2); }
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { perror("fseek"); exit(2); }
     long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    size_t psz = ((size_t)sz + 4095u) & ~4095u;
-    if (psz == 0) psz = 4096u;
+    if (sz <= 0 || sz > (1L << 24)) { fprintf(stderr, "bad blob size: %ld\n", sz); exit(2); }
+    if (fseek(f, 0, SEEK_SET) != 0) { perror("fseek"); exit(2); }
+    size_t bsz = (size_t)sz;
+    size_t entry_off = entry_str ? parse_entry_off(entry_str, bsz) : 0;
+    long ps_raw = sysconf(_SC_PAGESIZE);
+    if (ps_raw <= 0) { fprintf(stderr, "bad pagesize\n"); exit(2); }
+    size_t ps = (size_t)ps_raw;
+    size_t psz = ((bsz + ps - 1u) / ps) * ps;
+    if (psz < ps) psz = ps;
 #ifdef __APPLE__
     void *mem = mmap(NULL, psz, PROT_READ | PROT_WRITE | PROT_EXEC,
                      MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
     if (mem == MAP_FAILED) { perror("mmap"); exit(2); }
-    extern void pthread_jit_write_protect_np(int);
-    extern void sys_icache_invalidate(void *, size_t);
     pthread_jit_write_protect_np(0);
-    if (fread(mem, 1, (size_t)sz, f) != (size_t)sz) { perror("fread"); exit(2); }
+    if (fread(mem, 1, bsz, f) != bsz) { perror("fread"); exit(2); }
     pthread_jit_write_protect_np(1);
-    sys_icache_invalidate(mem, (size_t)sz);
+    sys_icache_invalidate(mem, bsz);
 #else
-    void *mem = mmap(NULL, psz, PROT_READ | PROT_WRITE | PROT_EXEC,
+    void *mem = mmap(NULL, psz, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mem == MAP_FAILED) { perror("mmap"); exit(2); }
-    if (fread(mem, 1, (size_t)sz, f) != (size_t)sz) { perror("fread"); exit(2); }
+    if (fread(mem, 1, bsz, f) != bsz) { perror("fread"); exit(2); }
+    if (mprotect(mem, psz, PROT_READ | PROT_EXEC) != 0) { perror("mprotect"); exit(2); }
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin___clear_cache((char *)mem, (char *)mem + bsz);
+#endif
 #endif
     fclose(f);
     return (decode_fn_t)((uint8_t *)mem + entry_off);
@@ -198,8 +229,7 @@ static int hex_to_bytes(const char *hex, uint8_t *out) {
 int main(int argc, char **argv) {
 #ifdef NATIVE_JIT_BIN
     if (argc < 2) { fprintf(stderr, "usage: %s <raw.bin> [entry_off]\n", argv[0]); return 2; }
-    size_t entry_off = (argc >= 3) ? (size_t)strtoull(argv[2], NULL, 10) : 0;
-    decode_fn_t fn = load_jit(argv[1], entry_off);
+    decode_fn_t fn = load_jit(argv[1], (argc >= 3) ? argv[2] : NULL);
 #else
     (void)argc; (void)argv;
     uint64_t (*fn)(const uint8_t *, uint64_t) = ode_z74xjc4lqrzekgn5yikozjgtl5urlqasjamy3vm2r4la7avk3mla;
@@ -218,6 +248,10 @@ int main(int argc, char **argv) {
         {"cmp_rsp_ri8_ok",   "4883fc10c3", 0, 0},
         {"cmp_rsp_ri32_ok",  "4881fc00010000c3", 0, 0},
         {"and_rr_ri_ok",     "4d21f84983e07f4881e0ff000000c3", 0, 0},
+        {"r12_write_ok",     "4989c44983c40849c7c40100000049d1e4c3", 0, 0},
+        {"jmp_to_zero_ok",   "90ebfdc3", 0, 0},
+        {"fwd_jcc8_ok",      "740190c3", 0, 0},
+        {"atk_target_eq_n",  "eb00", 0ULL, 1},
         {"atk_mid_jmp8_fwd", "eb0148c7c000000000c3", 0ULL, 1},
         {"atk_mid_jcc32",    "0f84010000004d01c8c3", 0ULL, 1},
         {"atk_mid_jmp8_bwd", "4889f8ebfcc3", 0ULL, 1},
@@ -360,7 +394,9 @@ int main(int argc, char **argv) {
         }
         passed++;
         if (t < 32) {
-            buf[prng(&st) % pc] ^= (uint8_t)(1u << (prng(&st) & 7));
+            uint64_t idx = prng(&st) % pc;
+            uint64_t bit = prng(&st) & 7u;
+            buf[idx] ^= (uint8_t)(1u << bit);
             uint64_t r2 = ref_x86_decode_check(buf, pc);
             uint64_t g2 = fn(buf, pc);
             total++;

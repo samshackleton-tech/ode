@@ -13,37 +13,63 @@ typedef void (*aes128_gcm_fn)(
     uint8_t out[48], const uint8_t msg[48], uint64_t mn, const uint8_t kiv[28], uint64_t kivn);
 
 #ifdef NATIVE_JIT_BIN
+#include <errno.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
 #endif
-static aes128_gcm_fn load_jit(const char *path, size_t entry_off) {
+static size_t parse_entry_off(const char *s, size_t max_sz) {
+    if (!s || !*s) { fprintf(stderr, "empty entry_off\n"); exit(2); }
+    errno = 0;
+    char *end = NULL;
+    unsigned long long v = strtoull(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0' || v >= (unsigned long long)max_sz) {
+        fprintf(stderr, "invalid entry_off: %s (blob=%zu)\n", s, max_sz);
+        exit(2);
+    }
+#if defined(__aarch64__) || defined(_M_ARM64)
+    if ((v & 3ULL) != 0) {
+        fprintf(stderr, "misaligned arm64 entry_off: %llu\n", v);
+        exit(2);
+    }
+#endif
+    return (size_t)v;
+}
+static aes128_gcm_fn load_jit(const char *path, const char *entry_str) {
     FILE *f = fopen(path, "rb");
     if (!f) { perror("fopen"); exit(2); }
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { perror("fseek"); exit(2); }
     long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *tmp = (uint8_t *)malloc((size_t)(sz > 0 ? sz : 1));
+    if (sz <= 0 || sz > (1L << 24)) { fprintf(stderr, "bad blob size: %ld\n", sz); exit(2); }
+    if (fseek(f, 0, SEEK_SET) != 0) { perror("fseek"); exit(2); }
+    size_t bsz = (size_t)sz;
+    size_t entry_off = entry_str ? parse_entry_off(entry_str, bsz) : 0;
+    uint8_t *tmp = (uint8_t *)malloc(bsz);
     if (!tmp) { perror("malloc"); exit(2); }
-    if (sz > 0 && fread(tmp, 1, (size_t)sz, f) != (size_t)sz) { perror("fread"); exit(2); }
+    if (fread(tmp, 1, bsz, f) != bsz) { perror("fread"); exit(2); }
     fclose(f);
-    size_t ps = (size_t)sysconf(_SC_PAGESIZE);
-    size_t map_sz = (((size_t)sz + ps - 1) / ps) * ps;
+    long ps_raw = sysconf(_SC_PAGESIZE);
+    if (ps_raw <= 0) { fprintf(stderr, "bad pagesize\n"); exit(2); }
+    size_t ps = (size_t)ps_raw;
+    size_t map_sz = ((bsz + ps - 1u) / ps) * ps;
     if (map_sz < ps) map_sz = ps;
 #ifdef __APPLE__
     void *mem = mmap(NULL, map_sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
     if (mem == MAP_FAILED) { perror("mmap"); exit(2); }
     pthread_jit_write_protect_np(0);
-    memcpy(mem, tmp, (size_t)sz);
+    memcpy(mem, tmp, bsz);
     pthread_jit_write_protect_np(1);
-    sys_icache_invalidate(mem, (size_t)sz);
+    sys_icache_invalidate(mem, bsz);
 #else
     void *mem = mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (mem == MAP_FAILED) { perror("mmap"); exit(2); }
-    memcpy(mem, tmp, (size_t)sz);
+    memcpy(mem, tmp, bsz);
     if (mprotect(mem, map_sz, PROT_READ | PROT_EXEC) != 0) { perror("mprotect"); exit(2); }
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin___clear_cache((char *)mem, (char *)mem + bsz);
+#endif
 #endif
     free(tmp);
     return (aes128_gcm_fn)((uint8_t *)mem + entry_off);
@@ -180,8 +206,7 @@ static int run_vec(aes128_gcm_fn fn, const char *label, const uint8_t msg[48], c
 int main(int argc, char **argv) {
 #ifdef NATIVE_JIT_BIN
     if (argc < 2) { fprintf(stderr, "usage: %s <raw.bin> [entry_off]\n", argv[0]); return 2; }
-    size_t entry_off = (argc >= 3) ? (size_t)strtoull(argv[2], NULL, 0) : 0;
-    aes128_gcm_fn fn = load_jit(argv[1], entry_off);
+    aes128_gcm_fn fn = load_jit(argv[1], (argc >= 3) ? argv[2] : NULL);
 #else
     (void)argc; (void)argv;
     aes128_gcm_fn fn = ode_ihr4vvkqncv7x2fagbzncqnvicwk3tog3iaglkxibju2g4jj5n6a;
@@ -205,9 +230,14 @@ int main(int argc, char **argv) {
     };
     fails += run_vec(fn, "NIST_TC4_16AAD_32PT", nist_msg, nist_kiv, nist_exp); checks++;
 
-    /* 2. All-zeros */
+    /* 2. All-zeros (cross-checked against OpenSSL AESGCM(0^128, 0^96, 0^256, 0^128)) */
     uint8_t z_msg[48] = {0}, z_kiv[28] = {0};
-    fails += run_vec(fn, "all_zeros", z_msg, z_kiv, NULL); checks++;
+    static const uint8_t z_exp[48] = {
+        0x03,0x88,0xda,0xce,0x60,0xb6,0xa3,0x92,0xf3,0x28,0xc2,0xb9,0x71,0xb2,0xfe,0x78,
+        0xf7,0x95,0xaa,0xab,0x49,0x4b,0x59,0x23,0xf7,0xfd,0x89,0xff,0x94,0x8b,0xc1,0xe0,
+        0x39,0x69,0x1d,0x1a,0xb7,0x0a,0x22,0x08,0x4a,0xe9,0x33,0x7c,0x69,0x7c,0x3b,0xee
+    };
+    fails += run_vec(fn, "all_zeros", z_msg, z_kiv, z_exp); checks++;
 
     /* 3. All-0xFF */
     uint8_t ff_msg[48], ff_kiv[28];

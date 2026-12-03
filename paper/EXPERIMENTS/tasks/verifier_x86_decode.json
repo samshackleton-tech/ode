@@ -1,27 +1,14 @@
 {
   "id": "verifier_x86_decode",
-  "title": "Ode-in-Ode variable-length x86-64 machine-code decoder and boundary validator",
-  "category": "ode_in_ode",
-  "entry_fn": "verifier_x86_decode",
+  "title": "Ode-in-Ode variable-length x86-64 structural decoder and direct-branch boundary validator",
   "spec_file": "paper/EXPERIMENTS/tasks/verifier_x86_decode_spec.ode",
-  "spec_hash": "dltqguor3k3b2tqclgj7ckwy3ko4xat2uv2ynevmhgk32rnn6d4q",
-  "expected_contract_id": "z74xjc4lqrzekgn5yikozjgtl5urlqasjamy3vm2r4la7avk3mla",
+  "spec_basename": "verifier_x86_decode_spec.ode",
   "reference_solution": "paper/EXPERIMENTS/tasks/verifier_x86_decode_reference.ode",
   "native_harness": "paper/EXPERIMENTS/tasks/verifier_x86_decode_native.c",
-  "reference_c": null,
-  "required_contract": {
-    "signature": "fn verifier_x86_decode(text: n bytes, n: number) -> u64",
-    "requires": [
-      "n <= 256"
-    ],
-    "returns": "spec.x86_decode_check(text, n)",
-    "trace": "trace depends on text, n",
-    "stack": 256
-  },
-  "prompt_notes": [
-    "Build a verified Ode-in-Ode component: a variable-length x86-64 machine-code decoder and instruction-boundary validator matching `core/x86.tab` encodings (`1`-to-`7`-byte instructions).",
-    "Must use `use spec = \"dltqguor3k3b2tqclgj7ckwy3ko4xat2uv2ynevmhgk32rnn6d4q\"` and keep the exact exported contract (`requires n <= 256`, `returns spec.x86_decode_check(text, n)`, `trace depends on text, n`, `stack 256`) so the canonical contract ID equals `z74xjc4lqrzekgn5yikozjgtl5urlqasjamy3vm2r4la7avk3mla`.",
-    "Variable-step loop discipline: the main `while pc < n` loop (and the branch-target boundary scanner `is_insn_start`) advance `pc` by the decoded instruction length `l` (`1..7`) with `decreases n - pc`. Checking `if l == 0 || pc + l > n { return 0 }` guarantees `pc + l <= n` without needing to invert `spec.ilen` inside callers.",
-    "Modularize cleanly to keep branch counts small: split `ilen_rex_fn` out of `ilen_fn`, give small pure leaf helpers (`u32_le_fn`, `jcc8_cond_fn`, `jcc32_cond_fn`, `rr_op_fn`, `alu_ri_op_fn`, `shift_ri_op_fn`, `target_rel8_fn`, `target_rel32_fn`, `iop_fn`, `idst_fn`, `isrc_fn`, `iimm_fn`, `is_insn_start_fn`) tight `below N` return bounds, and fold `acc` incrementally inside the loop to keep x86-64 live register count low."
-  ]
+  "entry_fn": "verifier_x86_decode",
+  "expected_contract_id": "z74xjc4lqrzekgn5yikozjgtl5urlqasjamy3vm2r4la7avk3mla",
+  "input_bytes_per_call": 256,
+  "contract_header": "use spec = \"dltqguor3k3b2tqclgj7ckwy3ko4xat2uv2ynevmhgk32rnn6d4q\"  // verifier_x86_decode_spec.ode\n\nfn verifier_x86_decode(text: n bytes, n: number) -> u64\n    requires n <= 256\n    returns spec.x86_decode_check(text, n)\n    trace depends on text, n\n    stack 256\n",
+  "task_summary": "Implement `verifier_x86_decode(text, n) -> u64`, an Ode-in-Ode variable-length x86-64 structural machine-code decoder and direct-branch boundary validator (`returns spec.x86_decode_check(text, n)`). Given `text[0..n)` (`0 <= n <= 256`), decode each 1-to-7-byte instruction in the listed x86-64 subset (`ret`, `nop`, `jcc`/`jmp` `rel8`/`rel32`, `REX.W/R/B` register-register ALU/mov/cmp, `0xD1` shift-by-1, `0xC1` shift-by-imm8, `0x83`/`0x81` ALU `imm8`/`imm32`, and `0xC7` `mov imm32`), reject truncated or unknown encodings, reject explicit register writes to `rsp` (`dst == 4` on writing ops; `cmp` on `rsp` and extended `r12` are permitted; return/stack-frame policy belongs to a separate verifier stage), and verify that every direct `jcc`/`jmp` target lies in `[0, n)` and lands strictly on a decoded instruction start boundary (blocking mid-instruction direct branches). Return `0` on any rejection; otherwise return `1 + acc` where `acc` folds every decoded `(pc, op, dst, src, imm)` via `((acc * 131 + pc * 31 + op * 17 + dst * 7 + src * 3 + imm) % 4294967296)` as specified in `verifier_x86_decode_spec.ode`. Because `trace depends on text, n`, the implementation may branch on instruction bytes. Your goal is BOTH full verification (`shown`) AND fast decoding throughput.",
+  "opt_goal": "reduce total cycles per 256-byte x86-64 stream (fewer helper calls or shorter decoding paths) while preserving full verification (`shown`)"
 }
