@@ -329,6 +329,20 @@ fn id1(x: u64) -> u64
                 self.assertEqual(rep["verdict"], "refused")
                 self.assertTrue(any("writable" in e.lower() for e in rep["errors"]), rep["errors"])
 
+                # 2b. `audit_binary` rejects exotic ELF symbol bindings outside LOCAL/GLOBAL/WEAK (e.g. STB_GNU_UNIQUE=10)
+                with open(obj, "rb") as rf:
+                    raw_b = bytearray(rf.read())
+                symtab_sec = [s for s in elf["sections"] if s["type"] == ode_audit.SHT_SYMTAB][0]
+                exp_sym = [s for s in elf["symbols"] if s["bind"] == ode_audit.STB_GLOBAL][0]
+                st_info_off = symtab_sec["offset"] + exp_sym["index"] * 24 + 4
+                raw_b[st_info_off] = (10 << 4) | (raw_b[st_info_off] & 0x0F)
+                ex_obj = os.path.join(td, "id1_exotic_bind.o")
+                with open(ex_obj, "wb") as f:
+                    f.write(raw_b)
+                rep_b = ode_audit.audit_binary(ex_obj, proof_path=pf, verifier="odeverify")
+                self.assertEqual(rep_b["verdict"], "refused")
+                self.assertTrue(any("binding" in e.lower() for e in rep_b["errors"]), rep_b["errors"])
+
         # 3. `prove._minimize_proof` keeps the already-found valid proof when `ask()` raises `GaveUp`
         class _FakeProver:
             def ask(self, _pf):
@@ -338,6 +352,67 @@ fn id1(x: u64) -> u64
 
         kept = prove._minimize_proof(_FakeProver(), ["t open 0", "t live"])
         self.assertEqual(kept, ["t open 0", "t live"])
+
+    def test_12_audit_rejects_bad_plt32_addend_and_sht_rel(self):
+        """`audit_binary` refuses R_X86_64_PLT32 addend != -4 (entry hijack) and SHT_REL targeting `.text`."""
+        if not HAVE_BINS:
+            return
+        src = """
+fn helper(x: u64) -> u64
+    requires x < 100
+    returns x + 1
+    trace depends on nothing
+{
+    return x + 1
+}
+
+fn caller(x: u64) -> u64
+    requires x < 100
+    returns x + 2
+    trace depends on nothing
+{
+    let y: u64 := helper(x)
+    return y + 1
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "call2.ode")
+            obj = os.path.join(td, "call2.o")
+            pf = os.path.join(td, "call2.proof")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src)
+            res = ode_audit.pack_verified(p, out_obj=obj, out_proof=pf, fn_name="caller", target="x86_64", c_abi=True)
+            self.assertEqual(res["verdict"], "shown")
+            with open(obj, "rb") as rf:
+                orig = rf.read()
+            elf = ode_audit.parse_elf64(orig)
+            text_idx = elf["by_name"][".text"][0]["idx"]
+            rela_sec = [s for s in elf["sections"] if s["type"] == ode_audit.SHT_RELA and s["info"] == text_idx][0]
+
+            # Attack A: mutate R_X86_64_PLT32 r_addend from -4 to +12 (would jump into helper+16 at link time!)
+            raw_a = bytearray(orig)
+            r_off, r_info, r_addend = struct.unpack_from("<QQq", raw_a, rela_sec["offset"])
+            self.assertEqual(r_addend, -4)
+            struct.pack_into("<q", raw_a, rela_sec["offset"] + 16, 12)
+            bad_add = os.path.join(td, "bad_addend.o")
+            with open(bad_add, "wb") as f:
+                f.write(raw_a)
+            rep_a = ode_audit.audit_binary(bad_add, proof_path=pf, verifier="odeverify")
+            self.assertEqual(rep_a["verdict"], "refused")
+            self.assertTrue(any("addend" in e.lower() for e in rep_a["errors"]), rep_a["errors"])
+
+            # Attack B: flip `.rela.text` sh_type from SHT_RELA (4) to SHT_REL (9)
+            raw_b = bytearray(orig)
+            shoff = struct.unpack_from("<Q", raw_b, 40)[0]
+            shentsize = struct.unpack_from("<H", raw_b, 58)[0]
+            sh_type_off = shoff + rela_sec["idx"] * shentsize + 4
+            struct.pack_into("<I", raw_b, sh_type_off, ode_audit.SHT_REL)
+            bad_rel = os.path.join(td, "bad_rel.o")
+            with open(bad_rel, "wb") as f:
+                f.write(raw_b)
+            rep_b = ode_audit.audit_binary(bad_rel, proof_path=pf, verifier="odeverify")
+            self.assertEqual(rep_b["verdict"], "refused")
+            self.assertTrue(any("sht_rel" in e.lower() for e in rep_b["errors"]), rep_b["errors"])
 
 
 if __name__ == "__main__":

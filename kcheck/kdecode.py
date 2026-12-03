@@ -84,16 +84,21 @@ class Elf:
         return self.b[s["off"]:s["off"] + s["size"]]
 
     def relocations(self, name):
-        """offset in the section -> (section the target is in, offset there before the instruction's own length is counted)"""
+        """offset in the section -> relocation record; refuses SHT_REL, duplicate sites, and unknown types."""
         out = {}
+        t_idx = self.index[name]
         for s in self.sections:
-            if s["type"] == 4 and s["info"] == self.index[name]:
+            if s["type"] == 9 and s["info"] == t_idx:
+                raise Stop(f"unsupported SHT_REL relocation section `{s['name']}` targeting `{name}`")
+            if s["type"] == 4 and s["info"] == t_idx:
                 for i in range(s["size"] // 24):
                     off, info, addend = struct.unpack_from("<QQq", self.b, s["off"] + 24 * i)
+                    if off in out:
+                        raise Stop(f"duplicate relocation at {name}+{off:#x}")
                     sym = self.symbols[info >> 32]
                     kind = info & 0xFFFFFFFF
                     if kind == 4 or kind == 2 and sym["shndx"] == 0:        # R_X86_64_PLT32, or PC32 to a name from elsewhere: a call
-                        out[off] = ("call", sym["name"])
+                        out[off] = ("call", sym["name"], addend)
                     elif kind == 2: out[off] = (self.sections[sym["shndx"]]["name"], sym["value"] + addend)      # R_X86_64_PC32
                     else: raise Stop(f"a relocation of type {kind}")
         return out
@@ -112,13 +117,16 @@ class Named:
 
     def data(self, code, field, end):
         if field not in self.table: raise Stop("a RIP-relative operand with no relocation")
-        sec, off = self.table[field]
-        if sec != ".rodata": raise Stop(f"an operand in {sec}")
-        return off + (end - field)
+        rec = self.table[field]
+        if rec[0] != ".rodata": raise Stop(f"an operand in {rec[0]}")
+        return rec[1] + (end - field)
 
     def callee(self, code, field, end):
-        if self.table.get(field, ("", ""))[0] != "call": raise Stop("a call with no function named")
-        return self.table[field][1]
+        rec = self.table.get(field)
+        if not rec or rec[0] != "call": raise Stop("a call with no function named")
+        if rec[2] != -(end - field):
+            raise Stop(f"call relocation addend {rec[2]} != -{end - field} (does not target symbol entry)")
+        return rec[1]
 
 
 class Settled:

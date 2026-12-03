@@ -94,6 +94,10 @@ class PaperTests(unittest.TestCase):
         ct_hash = ode_unified.module_hash_file(os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks", "ct_count_spec.ode"))
         self.assertIn(ct_hash, md)
         self.assertIn(ct_hash, qtyp)
+        # 2b. Both practitioner editions carry the full-width uint64_t / u64 foreign scalar rule
+        self.assertIn("uint64_t", md)
+        self.assertIn("uint64_t", qtyp)
+        self.assertIn("u64", qtyp)
         # 3. Parse every complete ```ode block in docs/QUICKSTART.md against real ode_unified!
         blocks = re.findall(r"```ode\n(.*?)\n```", md, re.S)
         self.assertGreaterEqual(len(blocks), 5)
@@ -163,6 +167,57 @@ class PaperTests(unittest.TestCase):
         self.assertIn(canon_hash, typ, f"lang/ode_canon.py hash {canon_hash} missing or stale in paper/ode.typ")
         audit_hash = ode_unified.module_hash_file(os.path.join(ROOT, "lang", "ode_audit.py"))
         self.assertIn(audit_hash, typ, f"lang/ode_audit.py hash {audit_hash} missing or stale in paper/ode.typ")
+
+    def test_appendix_b_derives_figure_4_raw_asm(self):
+        """Verify Figure 4 raw assembly blocks (with newlines preserved) parse under Dialect 2 and ode_unified."""
+        sys.path[:0] = [os.path.join(ROOT, "lang")]
+        import ode_unified
+
+        typ = read("paper", "ode.typ")
+        app_b = typ[typ.index("Appendix B ·"):typ.index("References")]
+        self.assertIn("'place' '{' NL? (place_item NL?)* '}'", app_b)
+        az = read("paper", "examples", "all_zero.ode")
+        # Must parse verbatim via real ode_unified front end
+        ode_unified.parse_unified(az, src="paper/examples/all_zero.ode", stores=[os.path.join(ROOT, "std")])
+        # Extract the exact two raw blocks printed in Figure 4 and check newline-bearing place + asm lines
+        x86_blk = az[az.index("    for x86_64 asm {"):az.index("    for arm64 asm {")].rstrip()
+        arm_blk = az[az.index("    for arm64 asm {"):].rstrip()
+        if arm_blk.endswith("}"):
+            arm_blk = arm_blk[:-1].rstrip()
+        place_item_re = re.compile(
+            r"^(name\s+[A-Za-z_]\w*\s*=\s*\w+|slot\s+[A-Za-z_]\w*\s*=\s*\d+|fact\s+.+|"
+            r"keep\s+.+|keep_slot\s+.+|keep_vec\s+.+|wrote\s+.+|lane\s+.+|decreases\s+.+)$"
+        )
+        for label, blk in (("x86_64", x86_blk), ("arm64", arm_blk)):
+            inner = blk[blk.index("{") + 1:blk.rindex("}")]
+            self.assertIn("place {", inner, f"Figure 4 {label} block missing multi-line place")
+            lines = inner.splitlines()
+            i = 0
+            saw_place_newlines = False
+            while i < len(lines):
+                ln = re.sub(r"//.*", "", lines[i]).strip()
+                i += 1
+                if not ln:
+                    continue
+                if ln == "place {":
+                    saw_place_newlines = True
+                    items = 0
+                    while i < len(lines):
+                        pl = re.sub(r"//.*", "", lines[i]).strip()
+                        i += 1
+                        if pl == "}":
+                            break
+                        if not pl:
+                            continue
+                        self.assertRegex(pl, place_item_re, f"non-Dialect-2 place_item in {label}: {pl!r}")
+                        items += 1
+                    self.assertGreaterEqual(items, 1, f"empty place block in {label}")
+                    continue
+                if ln.startswith("reg ") or ln.endswith(":"):
+                    continue
+                # Must be an ASM_INSN (mnemonic + optional operands)
+                self.assertRegex(ln, r"^[A-Za-z_][A-Za-z0-9_.]*(\s+.+)?$", f"unexpected asm_stmt in {label}: {ln!r}")
+            self.assertTrue(saw_place_newlines, f"Figure 4 {label} did not exercise multi-line place")
 
     def test_facts_contains_frontend_and_unequal_quad_ids(self):
         f = json.loads(read("paper", "facts.json"))

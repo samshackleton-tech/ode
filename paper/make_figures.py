@@ -305,7 +305,7 @@ def make_fig3():
         text(14, 132, "lent read-only as src", size=8.1, fill=SLATE, style="italic"),
 
         path("M 292 94 L 292 142", stroke=ACCENT, sw=1.0, marker="arr-accent"),
-        text(300, 124, "a part of nd, lent to read and write, as block", size=8.1, fill=ACCENT, style="italic"),
+        text(300, 124, "a part of nd, lent as writable output (block)", size=8.1, fill=ACCENT, style="italic"),
 
         # Callee box
         rect(142, 146, 266, 62, fill=WHITE, stroke=CHARCOAL, sw=0.95),
@@ -394,7 +394,7 @@ def make_fig5():
     parts = [
         # Column 1: Artifacts
         rect(6, 12, 188, 164, fill=WHITE, stroke=CHARCOAL, sw=0.95),
-        text(18, 30, "1. DELIVERED ARTIFACTS", size=8.2, fill=INK, weight="bold", spacing="0.7"),
+        text(18, 30, "1. ARTIFACTS (PACKED/EMBEDDED)", size=8.0, fill=INK, weight="bold", spacing="0.6"),
         rect(16, 40, 168, 60, fill=SAND, stroke=CHARCOAL, sw=0.85),
         text(26, 56, "bundle.o  (ELF64)", font=MONO, size=8.0, fill=INK, weight="bold"),
         text(26, 70, ".text: ode_<52> + local helpers", size=7.7, fill=SLATE),

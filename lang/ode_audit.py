@@ -43,6 +43,7 @@ SHT_PROGBITS = 1
 SHT_SYMTAB = 2
 SHT_STRTAB = 3
 SHT_RELA = 4
+SHT_REL = 9
 SHT_INIT_ARRAY = 14
 SHT_FINI_ARRAY = 15
 SHT_PREINIT_ARRAY = 16
@@ -160,6 +161,9 @@ def parse_elf64(data):
 
     symbols = []
     symtabs = [s for s in raw_secs if s["type"] == SHT_SYMTAB]
+    if len(symtabs) > 1:
+        raise ValueError(f"multiple ELF SHT_SYMTAB sections ({len(symtabs)}) are forbidden")
+    symtab_idx = symtabs[0]["idx"] if symtabs else -1
     for st in symtabs:
         if st["link"] >= len(raw_secs):
             raise ValueError("ELF symtab sh_link out of range")
@@ -183,6 +187,7 @@ def parse_elf64(data):
         "machine": e_machine,
         "target": target,
         "shstrndx": e_shstrndx,
+        "symtab_idx": symtab_idx,
         "sections": raw_secs,
         "by_name": by_name,
         "symbols": symbols,
@@ -723,6 +728,35 @@ def audit_binary(
         return res
     text_idx = text_sec["idx"]
     text_bytes = text_sec["body"]
+    ro_idxs = {s["idx"] for s in elf["by_name"].get(".rodata", [])}
+    symtab_idx = elf["symtab_idx"]
+    nsyms = len(elf["symbols"])
+    for s in elf["sections"][1:]:
+        if s["type"] == SHT_REL and (s["info"] == text_idx or s["info"] in ro_idxs):
+            errors.append(
+                f"unsupported SHT_REL relocation section `{s['name']}` targeting section {s['info']}"
+            )
+            return res
+        if s["type"] == SHT_RELA and s["info"] in ro_idxs:
+            errors.append(
+                f"relocation section `{s['name']}` targeting verified `.rodata` is forbidden"
+            )
+            return res
+        if s["type"] == SHT_RELA and s["info"] == text_idx:
+            if s["link"] != symtab_idx:
+                errors.append(
+                    f"relocation section `{s['name']}` links symtab {s['link']} != audited `.symtab` ({symtab_idx})"
+                )
+                return res
+            if s["size"] % 24 != 0:
+                errors.append(f"relocation section `{s['name']}` size {s['size']} is not a multiple of 24")
+                return res
+            for pos in range(0, s["size"], 24):
+                _roff, r_info, _radd = struct.unpack_from("<QQq", s["body"], pos)
+                r_sym = r_info >> 32
+                if r_sym >= nsyms:
+                    errors.append(f"relocation in `{s['name']}` references out-of-range symbol index {r_sym}")
+                    return res
 
     # 4. Extract & validate `.ode.ocl` (and/or `--contract`).
     ocl_secs = elf["by_name"].get(".ode.ocl", [])
@@ -795,6 +829,13 @@ def audit_binary(
         return res
 
     # 6. Check exported, local, and undefined symbols (100% symbol coverage + hash-bound symbol rule).
+    exotic_binds = [
+        (sym["name"], sym["bind"]) for sym in elf["symbols"]
+        if sym["index"] != 0 and sym["bind"] not in (STB_LOCAL, STB_GLOBAL, STB_WEAK)
+    ]
+    if exotic_binds:
+        errors.append(f"unsupported ELF symbol binding(s) outside LOCAL/GLOBAL/WEAK: {exotic_binds}")
+        return res
     defined_exports = [
         sym for sym in elf["symbols"]
         if sym["bind"] in (STB_GLOBAL, STB_WEAK) and sym["shndx"] != 0

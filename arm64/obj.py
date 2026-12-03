@@ -67,6 +67,8 @@ class Elf:
         """{where in the section: (kind, the symbol's number, the number added)} of the relocations of that section."""
         out = {}
         for s in self.sections:
+            if s[1] == 9 and s[7] == section:
+                raise Stop("unsupported SHT_REL relocation section targeting code")
             if s[1] == SHT_RELA and s[7] == section:
                 if s[6] != symtab: raise Stop("relocations by another table of names")
                 for k in range(s[5] // 24):
