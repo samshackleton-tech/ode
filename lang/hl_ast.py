@@ -27,7 +27,7 @@ _RAW_ASM_RE = re.compile(
 )
 
 _HL_START_RE = re.compile(
-    r"^(?:let\s+|var\s+|stack(?:\s*\([^)]*\))?\s+(?:var|let)\s+|buf\s+|while\s+|return(?:\s|$)|for\s+[A-Za-z_]\w*\s+in\s+|join(?:\s|$))"
+    r"^(?:let\s+|var\s+|stack(?:\s*\([^)]*\))?\s+(?:var|let)\s+|buf\s+|while\s+|return(?:\s|$)|(?:for|unroll)\s+[A-Za-z_]\w*\s+in\s+|join(?:\s|$))"
 )
 
 _RAW_IF_CONDS = frozenset({
@@ -112,7 +112,7 @@ def mixed_body(lines):
         s = raw.split("//", 1)[0].strip()
         if not s:
             continue
-        if hl is None and _HL_START_RE.match(s):          # (`x := 1` is of both: a block of instructions has it too)
+        if hl is None and _HL_START_RE.match(s) and not re.fullmatch(r"unroll\s+\w+\s+in\s+\d+\.\.\d+(?:\s+step\s+\d+)?\s*\{", s):          # (`x := 1` and `unroll i in N..M {` are valid in both)
             hl = (i, s)
         elif asm is None and asm_line(s):
             asm = (i, s)
@@ -347,7 +347,7 @@ def _replace_reg_var_expr(e, var_loc, old_reg, new_reg):
 @dataclass
 class LetStmt:
     name: str
-    ty: str      # "u64", "u8", "u32x4", "u32x16", or None
+    ty: str      # "u64", "u32", "u8", "u32x4", "u32x16", or None
     expr: object
     mutable: bool
     line: int
@@ -625,14 +625,13 @@ class HLParser:
                 if ty == "number":
                     ty = "u64"
                 elif ty not in LOCAL_VALUE_TYPES:
-                    if ty in ("u32", "i32", "i64", "u16", "i16", "i8", "usize", "bool"):
+                    if ty in ("i32", "i64", "u16", "i16", "i8", "usize", "bool"):
                         raise HLErr(
                             f"{self.src}: line {t.line}: unknown type `{ty}` "
-                            f"(scalar locals are 64-bit `u64` / `number`, or 8-bit `u8`; "
-                            f"for 32-bit arithmetic use `u64` with `& 0xFFFFFFFF` / `+%` / `-%`; "
+                            f"(scalar locals are unsigned `u64` / `number`, `u32`, or `u8`; "
                             f"SIMD vectors are `u32x4`, `u32x16`)"
                         )
-                    raise HLErr(f"{self.src}: line {t.line}: unknown type `{ty}` (expected u64, number, u8, u32x4, u32x16)")
+                    raise HLErr(f"{self.src}: line {t.line}: unknown type `{ty}` (expected u64, number, u32, u8, u32x4, u32x16)")
             if mutable:
                 self.take(":=")
             else:
@@ -682,7 +681,8 @@ class HLParser:
             body = self.parse_block()
             return WhileStmt(cond, maintains, writes, decreases, body, t.line)
 
-        if t.val == "for":
+        if t.val in ("for", "unroll"):
+            is_unroll_kw = (t.val == "unroll")
             self.i += 1
             vname = self.take(kind="id").val
             self.take("in")
@@ -690,12 +690,12 @@ class HLParser:
             self.take("..")
             hi = self.parse_expr()
             step = 1
-            unroll = False
+            unroll = is_unroll_kw
             if self.maybe("step"):
                 step = int(self.take(kind="num").val, 0)
                 if step <= 0:
                     raise HLErr(f"{self.src}: line {t.line}: `step` must be positive")
-            if self.maybe("unroll"):
+            if not is_unroll_kw and self.maybe("unroll"):
                 unroll = True
             maintains, writes, decreases = self.parse_loop_clauses()
             body = self.parse_block()
@@ -1446,7 +1446,8 @@ def _stmts_always_exit(stmts):
 # Single source of truth for High-Level Ode scalar integer and local value types.
 # Maps scalar contract type -> exclusive upper bound (or None for full 64-bit unsigned).
 SCALAR_INT_TYPES = {"u8": 256, "u32": 1 << 32, "u64": None}
-LOCAL_VALUE_TYPES = frozenset({"u64", "u8", "u32x4", "u32x16"})
+SCALAR_LOCAL_TYPES = frozenset({"u64", "u32", "u8"})
+LOCAL_VALUE_TYPES = frozenset({"u64", "u32", "u8", "u32x4", "u32x16"})
 
 X86_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 X86_PRIVATE_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9", "rbx", "rbp", "r12", "r13", "r14", "r15"]

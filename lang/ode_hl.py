@@ -101,8 +101,8 @@ class HLLower:
                 is_fixed = bool(m_len and m_len.group(1).isdigit())
                 if not is_fixed and pname not in written_bufs:
                     self.ro_dyn_bytes.add(pname)
-            elif t == "u8":
-                self.param_types[pname] = "u8"
+            elif t in ("u8", "u32"):
+                self.param_types[pname] = t
             else:
                 self.param_types[pname] = "u64"
         self.stack_params = set()
@@ -1811,7 +1811,7 @@ class HLLower:
                     return self.var_loc[tok][1]
                 if self.var_loc[tok][0] == "spill":
                     vty = self.var_ty.get(tok, "u64")
-                    if vty in ("u64", "u8"):
+                    if vty in SCALAR_LOCAL_TYPES:
                         if used_slots is not None:
                             used_slots.add(tok)
                         return self._slot_sym(tok)
@@ -1846,7 +1846,7 @@ class HLLower:
         } | set(clobbered_regs)
         loop_written_sp_offs = {
             self.var_loc[v][1] for v in loop_written
-            if v in self.var_loc and self.var_loc[v][0] == "spill" and self.var_ty.get(v, "u64") in ("u64", "u8")
+            if v in self.var_loc and self.var_loc[v][0] == "spill" and self.var_ty.get(v, "u64") in SCALAR_LOCAL_TYPES
         }
         for fact_s, fvars in self.active_facts:
             cur_s, cur_v = fact_s, set(fvars)
@@ -1865,7 +1865,7 @@ class HLLower:
                     elif loc[0] == "reg":
                         if self.reg_owner.get(loc[1]) != v or loc[1] in loop_written_regs:
                             dead.append(v)
-                    elif loc[0] == "spill" and self.var_ty.get(v, "u64") in ("u64", "u8"):
+                    elif loc[0] == "spill" and self.var_ty.get(v, "u64") in SCALAR_LOCAL_TYPES:
                         if self.slot_owner.get(loc[1]) != v or loc[1] in loop_written_sp_offs:
                             dead.append(v)
                     else:
@@ -1892,19 +1892,21 @@ class HLLower:
                 if not (m_eq and m_eq.group(1).strip("()") == m_eq.group(2).strip("()")):
                     add_fact(self._subst_spec_vars(cur_s, line=line, used_slots=used_slots))
 
-        # 3. Automatic `u8` range bounds ONLY for loop-carried outer byte variables (not body-local `let`s!)
+        # 3. Automatic `u8`/`u32` range bounds ONLY for loop-carried outer bounded variables (not body-local `let`s!)
         for v in sorted(loop_written):
-            if v in outer_vars and self.var_ty.get(v) == "u8":
+            vty = self.var_ty.get(v)
+            ub = SCALAR_INT_TYPES.get(vty)
+            if v in outer_vars and ub is not None:
                 loc = self.var_loc.get(v)
                 if loc and loc[0] == "reg":
                     r = loc[1]
                     add_fact(f"0 <= {r}")
-                    add_fact(f"{r} <= 255")
+                    add_fact(f"{r} <= {ub - 1}")
                 elif loc and loc[0] == "spill":
                     sn = self._slot_sym(v)
                     used_slots.add(v)
                     add_fact(f"0 <= {sn}")
-                    add_fact(f"{sn} <= 255")
+                    add_fact(f"{sn} <= {ub - 1}")
 
         # 4. Extra structural loop facts (e.g., `for i in lo..hi` bounds)
         for ef in extra_facts:
@@ -2097,7 +2099,7 @@ class HLLower:
                 emitted_slot_offs.add(eoff)
         for v in sorted(used_slots):
             loc = self.var_loc.get(v)
-            if loc and loc[0] == "spill" and self.var_ty.get(v, "u64") in ("u64", "u8"):
+            if loc and loc[0] == "spill" and self.var_ty.get(v, "u64") in SCALAR_LOCAL_TYPES:
                 eoff = self._stack_entry_off(loc[1])
                 if eoff not in emitted_slot_offs:
                     slot_header.append(f"slot {self._slot_sym(v)} = {eoff}")
@@ -2209,7 +2211,7 @@ class HLLower:
                 slot_hdr = []
                 for v in sorted(chk_slots):
                     loc = self.var_loc.get(v)
-                    if loc and loc[0] == "spill" and self.var_ty.get(v, "u64") in ("u64", "u8"):
+                    if loc and loc[0] == "spill" and self.var_ty.get(v, "u64") in SCALAR_LOCAL_TYPES:
                         slot_hdr.append(f"slot {self._slot_sym(v)} = {self._stack_entry_off(loc[1])}")
                 self.out_lines.append((st.line, "check {"))
                 for cl in slot_hdr + check_lines:
@@ -2245,7 +2247,7 @@ class HLLower:
             self.defined_vars.add(st.name)
             if kind == "reg":
                 self.reg_owner[loc] = st.name
-            elif kind == "spill" and ty in ("u64", "u8"):
+            elif kind == "spill" and ty in SCALAR_LOCAL_TYPES:
                 self.slot_owner[loc] = st.name
             return
 
@@ -2274,7 +2276,7 @@ class HLLower:
                 with self._temp_reg(st.line) as tr:
                     self._eval_scalar(expr, tr)
                     self._store_var(st.line, st.target, tr)
-                if ty in ("u64", "u8"):
+                if ty in SCALAR_LOCAL_TYPES:
                     self.slot_owner[loc] = st.target
             # Kill any active outer fact or pure alias mentioning the mutated variable so later `join`/`while` places stay sound.
             self.active_facts = [(fs, fv) for fs, fv in self.active_facts if st.target not in fv]

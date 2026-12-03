@@ -193,7 +193,7 @@ def verify_lowered_invariants(lowerer, asm_lines):
 
     # 4. Zero `first.frame` loop stack-slot overlap between pre-loop and in-loop `stack var`s
     stack_interf = getattr(lowerer, "_stack_interf", None) or {}
-    ty_bytes = {"u64": 8, "u8": 8, "u32x4": 16, "u32x16": 64}
+    ty_bytes = {"u64": 8, "u32": 8, "u8": 8, "u32x4": 16, "u32x16": 64}
     for a, nbrs in stack_interf.items():
         la = lowerer.var_loc.get(a)
         if not la or la[0] != "spill":

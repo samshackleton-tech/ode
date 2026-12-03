@@ -1188,15 +1188,23 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
         cur = _skip_ws_and_comments(body_text, pos + m.end())
 
         # Scan optional clauses before the implementation body `{`:
-        # `needs ...`, `stack ...`, `requires ...`, `calling { ... }`
+        # `asm`, `needs ...`, `stack ...`, `requires ...`, `calling { ... }`
         calling_text = None
         extra_clauses = []
+        explicit_asm = False
         while cur < n:
             cur = _skip_ws_and_comments(body_text, cur)
             if cur >= n:
                 raise UnifiedErr(f"{src}: line {line_no}: `for {key}` missing implementation body `{{ ... }}`")
             if body_text[cur] == "{":
                 break
+            am = re.match(r"asm\b", body_text[cur:])
+            if am:
+                if explicit_asm:
+                    raise UnifiedErr(f"{src}: line {line_no}: `for {key}` says `asm` more than once")
+                explicit_asm = True
+                cur += am.end()
+                continue
             cm = re.match(r"calling\b", body_text[cur:])
             if cm:
                 if calling_text is not None:
@@ -1210,7 +1218,7 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
                 continue
             km = re.match(r"(needs|stack|requires)\b", body_text[cur:])
             if km:
-                # Consume clause up to next `needs`, `stack`, `requires`, `calling`, or `{` at paren-depth 0.
+                # Consume clause up to next `asm`, `needs`, `stack`, `requires`, `calling`, or `{` at paren-depth 0.
                 cstart = cur
                 i = cur + km.end()
                 pdepth = 0
@@ -1227,7 +1235,7 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
                     elif pdepth == 0:
                         if ch == "{":
                             break
-                        if i > cstart and body_text[i - 1].isspace() and re.match(r"(?:needs|stack|requires|calling)\b", body_text[i:]):
+                        if i > cstart and body_text[i - 1].isspace() and re.match(r"(?:asm|needs|stack|requires|calling)\b", body_text[i:]):
                             break
                     i += 1
                 raw_cl = body_text[cstart:i].strip()
@@ -1248,7 +1256,7 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
                 continue
             snippet = body_text[cur:cur + 35].splitlines()[0]
             raise UnifiedErr(
-                f"{src}: line {line_no}: in `for {key}` header, expected `needs`, `stack`, `requires`, `calling` or `{{`, got {snippet!r}"
+                f"{src}: line {line_no}: in `for {key}` header, expected `asm`, `needs`, `stack`, `requires`, `calling` or `{{`, got {snippet!r}"
             )
 
         bclose = _find_matching_brace(body_text, cur, src)
@@ -1266,7 +1274,17 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
         indent = min((len(ln) - len(ln.lstrip(" ")) for ln in non_empty), default=0)
         dedented = [ln[indent:] if len(ln) >= indent else ln.lstrip(" ") for ln in raw_lines]
 
-        is_hl = True if force_hl else ode_hl.is_hl_body(dedented)
+        if explicit_asm:
+            for li, raw_ln in enumerate(dedented):
+                st_ln = raw_ln.split("//", 1)[0].strip()
+                if re.match(r"^(?:let\s+|var\s+|stack(?:\s*\([^)]*\))?\s+(?:var|let)\s+|buf\s+|while\s+|join(?:\s|$)|return(?:\s|$))", st_ln):
+                    raise UnifiedErr(
+                        f"{src}: line {asm_start_line + li}: `for {key} asm` body contains High-Level Ode statement `{st_ln}`; "
+                        f"remove `asm` for a High-Level Ode block or write raw {arch} instructions"
+                    )
+            is_hl = False
+        else:
+            is_hl = True if force_hl else ode_hl.is_hl_body(dedented)
         if not is_hl:
             _refuse_mixed_body(dedented, asm_start_line, src)
             # Guard raw assembly blocks against missing `ret` / empty bodies before reaching `kdecode`.

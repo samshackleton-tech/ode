@@ -107,6 +107,148 @@ fn split_stack(x: u8) -> u8
             else:
                 os.environ["ODE_PROVE_MAX_FACTS"] = old
 
+    def test_04_u32_locals_and_stack_vars_dual_verify(self):
+        """`u32` is permitted everywhere a scalar local or `stack var` can be bound and carries `[0, 2^32 - 1]` bounds."""
+        src_text = """
+def sum_u32_from(a, i, acc) {
+    if i >= len(a) then acc
+    else sum_u32_from(a, i + 1, acc + a[i])
+}
+def sum_u32(a, init) { sum_u32_from(a, 0, init) }
+
+fn u32_local_demo(a: n bytes, n: u64, init: u32) -> u32
+    requires n <= 16, init <= 4000000000
+    returns sum_u32(a, init)
+    trace depends on n
+    stack 16
+{
+    var acc: u32 := init
+    stack var saved: u32 := init
+    let check_init: u32 := saved
+    for i in 0..n
+        maintains acc <= check_init + 255 * i
+        maintains sum_u32(a, check_init) == sum_u32_from(a, i, acc)
+    {
+        let b: u32 := a[i]
+        acc := acc + b
+    }
+    return acc
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "u32_loc.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src_text)
+            cids = {}
+            for tgt in ("x86_64", "arm64"):
+                o, pr = os.path.join(td, f"{tgt}.o"), os.path.join(td, f"{tgt}.p")
+                r = ode_audit.pack_verified(p, None, o, pr, fn_name="u32_local_demo", target=tgt, c_abi=True, verifier="both")
+                self.assertEqual(r["verdict"], "shown", f"{tgt}: {r}")
+                cids[tgt] = r["contract_b32"]
+            self.assertEqual(cids["x86_64"], cids["arm64"])
+
+    def test_05_unroll_keyword_in_hl_and_asm(self):
+        """`unroll i in lo..hi [step k] { ... }` works uniformly in both High-Level Ode and raw `asm` blocks."""
+        hl_src = """
+def sum4(a) { a[0] + a[1] + a[2] + a[3] }
+
+fn hl_unroll_sum(a: n bytes, n: u64) -> u64
+    requires n == 4
+    returns sum4(a)
+    trace depends on n
+{
+    var acc: u64 := 0
+    unroll i in 0..4 {
+        acc := acc + a[i]
+    }
+    return acc
+}
+"""
+        asm_src = """
+def add4(x) { x + 4 }
+
+fn asm_unroll_add4(x: u8) -> u64
+    returns add4(x)
+    trace depends on nothing
+    stack 0
+{
+    for x86_64 asm {
+        rax := rdi
+        unroll k in 0..4 {
+            add rax, 1
+        }
+        ret
+    }
+    for arm64 asm {
+        unroll k in 0..4 {
+            add x0, x0, 1
+        }
+        ret
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p1 = os.path.join(td, "hl_unroll.ode")
+            p2 = os.path.join(td, "asm_unroll.ode")
+            with open(p1, "w", encoding="utf-8") as f:
+                f.write(hl_src)
+            with open(p2, "w", encoding="utf-8") as f:
+                f.write(asm_src)
+            for p, fn in ((p1, "hl_unroll_sum"), (p2, "asm_unroll_add4")):
+                for tgt in ("x86_64", "arm64"):
+                    o, pr = os.path.join(td, f"{fn}_{tgt}.o"), os.path.join(td, f"{fn}_{tgt}.p")
+                    r = ode_audit.pack_verified(p, None, o, pr, fn_name=fn, target=tgt, c_abi=True, verifier="both")
+                    self.assertEqual(r["verdict"], "shown", f"{fn} {tgt}: {r}")
+
+    def test_06_explicit_asm_marker_refuses_hl_statements(self):
+        """`for <arch> asm { ... }` refuses High-Level Ode statements explicitly without heuristic guessing."""
+        import ode_unified
+        bad_src = """
+def id8(x) { x }
+fn bad_asm(x: u8) -> u8
+    returns id8(x)
+    trace depends on nothing
+{
+    for x86_64 asm {
+        let y := x
+        return y
+    }
+}
+"""
+        with self.assertRaises(ode_unified.UnifiedErr) as cm:
+            ode_unified.parse_unified(bad_src, src="bad_asm.ode")
+        self.assertIn("for x86_64 asm", str(cm.exception))
+
+    def test_07_direct_self_recursion_lowers_to_call_not_tail_jump(self):
+        """Direct self-recursive `return rec_all_zero(...)` lowers to recursive `call`/`bl` + `ret` and dual-verifies."""
+        src_text = """
+def zero_prefix(a, d) {
+    if d == 0 then 1
+    else if a[d - 1] != 0 then 0
+    else zero_prefix(a, d - 1)
+}
+
+fn rec_all_zero(a: n bytes, n: u64, d: u64) -> u64
+    requires d <= n, n <= 65536
+    returns zero_prefix(a, d)
+    decreases d
+    trace depends on a, n, d
+    stack 32 + 32 * d
+{
+    if d == 0 { return 1 }
+    if a[d - 1] != 0 { return 0 }
+    return rec_all_zero(a, n, d - 1)
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "rec.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src_text)
+            for tgt in ("x86_64", "arm64"):
+                o, pr = os.path.join(td, f"rec_{tgt}.o"), os.path.join(td, f"rec_{tgt}.p")
+                r = ode_audit.pack_verified(p, None, o, pr, fn_name="rec_all_zero", target=tgt, c_abi=True, verifier="both")
+                self.assertEqual(r["verdict"], "shown", f"{tgt}: {r}")
+
 
 if __name__ == "__main__":
     unittest.main()

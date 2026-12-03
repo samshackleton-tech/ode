@@ -847,7 +847,7 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         elif isinstance(st, LetStmt) and st.expr is not None:
             pre, ex = _lift_expr(st.expr, st.line, cur_cenv, cur_stk)
             out.extend(pre)
-            if (not st.mutable) and st.name not in mutated and st.ty in (None, "u64", "u8"):
+            if (not st.mutable) and st.name not in mutated and st.ty in (None, "u64", "u32", "u8"):
                 kv = _const_eval_expr(ex, cur_cenv)
                 if kv is not None:
                     cur_cenv[st.name] = kv

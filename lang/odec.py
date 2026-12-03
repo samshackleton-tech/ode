@@ -638,10 +638,14 @@ def expand(src, fn, numbered, inlines, notes=None, typed_lines=None, target="x86
             n, s = lines[i][0], lines[i][1].split("//")[0].strip(); i += 1
             if not s:
                 continue
-            m = re.fullmatch(r"for\s+(\w+)\s+in\s+(\d+)\.\.(\d+)\s*\{", s)
+            m = re.fullmatch(r"(?:unroll|for)\s+(\w+)\s+in\s+(\d+)\.\.(\d+)(?:\s+step\s+(\d+))?\s*\{", s)
             if m:
                 body, i = block(lines, i)
-                for k in range(int(m.group(2)), int(m.group(3))): run(body, {**env, m.group(1): str(k)}, labels, inside, loops)
+                step = int(m.group(4)) if m.group(4) else 1
+                if step <= 0:
+                    stop(src, n, "`step` must be positive")
+                for k in range(int(m.group(2)), int(m.group(3)), step):
+                    run(body, {**env, m.group(1): str(k)}, labels, inside, loops)
                 continue
             m = re.fullmatch(r"if\s+(\w+)\s*\{", s)
             if m:

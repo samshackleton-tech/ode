@@ -842,7 +842,7 @@ def allocate_vars(self):
             return False
         if local_ty[vnm] in ("u32x4", "u32x16"):
             return vnm not in proof_vars and vnm not in loop_mut_pre
-        return local_ty[vnm] in ("u64", "u8")
+        return local_ty[vnm] in ("u64", "u32", "u8")
 
     def _refuse_spill(nm, ty, role, line, eligible_pool, live_pairs, across_call=False):
         disp = _pretty_var(nm)
@@ -1035,7 +1035,7 @@ def allocate_vars(self):
     alloc_order = sorted(
         self.locals_order,
         key=lambda it: 0 if (
-            it[0] not in self.stack_vars and it[1] in ("u64", "u8") and self.var_crossed_calls.get(it[0])
+            it[0] not in self.stack_vars and it[1] in ("u64", "u32", "u8") and self.var_crossed_calls.get(it[0])
         ) else 1,
     )
 
@@ -1050,7 +1050,7 @@ def allocate_vars(self):
                 sz = 64
             elif ty == "u32x4":
                 sz = 16
-            elif ty in ("u64", "u8"):
+            elif ty in ("u64", "u32", "u8"):
                 sz = 8
             else:
                 raise HLErr(f"{self.src}: line {line}: unsupported stack variable type `{ty}` for `{nm}`")
@@ -1084,7 +1084,7 @@ def allocate_vars(self):
                 elif r.startswith("zmm") and r[3:].isdigit():
                     forbidden.add("xmm" + r[3:])
 
-        if ty in ("u64", "u8"):
+        if ty in ("u64", "u32", "u8"):
             # Exact per-variable call clobbers: use call-safe caller-saved regs FIRST (0 pushes!),
             # except non-leaf x86-64 private helpers without explicit `stack`, which save callee-saved
             # regs first so callers preserve `r9, r8, rcx, rdx, r11` across calls.
