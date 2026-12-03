@@ -264,6 +264,22 @@ class TestEnsureEachAndReader(unittest.TestCase):
                 else:
                     os.environ["ODE_PROVE_MAX_FACTS"] = old
 
+    def test_06_no_backward_held_bounce_on_aes128_encrypt(self):
+        """Opening a call in `heldForWith` must not bounce backwards across the newly
+        added `SFact.same` edge to re-suggest held values of the just-opened definition
+        (regression caught by `aes128_encrypt_reference.ode` preflight)."""
+        ref = ROOT / "paper" / "EXPERIMENTS" / "tasks" / "aes128_encrypt_reference.ode"
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            res = ode_audit.pack_verified(
+                str(ref), None, str(td / "e.o"), str(td / "e.proof"),
+                fn_name="aes128_encrypt", target="x86_64", c_abi=True,
+                stores=(str(ROOT / "paper" / "EXPERIMENTS" / "tasks"),), verifier="both",
+            )
+            self.assertEqual(res["verdict"], "shown")
+            self.assertTrue(res["verifiers"]["odeverify"]["ok"])
+            self.assertTrue(res["verifiers"]["verify2"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -2820,9 +2820,9 @@ def DEEP : Nat := 8
 says which (`held K`), the K-th value held, shown to be of a use with the same value; or, where the proof
 says to open it (`open`), the value its definition then gives it (`deeper` opens it), following chained
 tail-calls up to `fuel` deep. -/
-def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → Sym → SCall → V (Row × Sym)
-  | 0, _, _ => refuse "definitions opened one inside another, too many deep"
-  | fuel + 1, s, c =>
+def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → List String → Sym → SCall → V (Row × Sym)
+  | 0, _, _, _ => refuse "definitions opened one inside another, too many deep"
+  | fuel + 1, seenF, s, c =>
     match knownValue s.spec c with
     | some v => pure (v, s)
     | none => do
@@ -2841,7 +2841,7 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → Sym →
           | none =>
             match s'.spec with
             | .same c1 c2 :: _ =>
-              if c1 == c then heldForWith ctx deeper fuel s' c2
+              if c1 == c then heldForWith ctx deeper fuel (c.f :: seenF) s' c2
               else refuse "a use of a definition opened where a number is needed, and its value is still no number"
             | _ => refuse "a use of a definition opened where a number is needed, and its value is still no number"
         else refuse "a number is expected (or a use of a definition whose value is held)"
@@ -2849,11 +2849,12 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → Sym →
       | none =>
         let reachC := reach s.spec (s.spec.length + 1) [c]
         let ms := (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
-          if reachC.any (fun m => m.f == c'.f && argsCouldMatch m.args c'.args) then some (toString k) else none
+          if !seenF.contains c'.f && reachC.any (fun m => m.f == c'.f && argsCouldMatch m.args c'.args)
+          then some (toString k) else none
         fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n"
 
 def heldFor (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) (c : SCall) : V (Row × Sym) :=
-  heldForWith ctx deeper DEEP s c
+  heldForWith ctx deeper DEEP [] s c
 
 /-- A result where a number is needed: a number, or a use of a definition whose value is held or found. -/
 def numberV (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (Row × Sym)

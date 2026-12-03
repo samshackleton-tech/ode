@@ -1284,15 +1284,15 @@ def DeeperSound (ctx : Ctx) (s0 : State) (deeper : Sym → SCall → V Sym) : Pr
 
 /-- The value the verifier takes a use of a definition to have is its value (following chained tail-calls). -/
 theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper) :
-    ∀ {fuel : Nat} {ρ : Nat → Int} {s : Sym} {st : State},
+    ∀ {fuel : Nat} {seenF : List String} {ρ : Nat → Int} {s : Sym} {st : State},
     Holds ctx s0 ρ s st → WF ctx s →
     ∀ {c : SCall}, c.bounded s.nvars → ∀ {x : Row} {s' : Sym} {items rest : Items},
-    heldForWith ctx deeper fuel s c items = .ok ((x, s'), rest) →
+    heldForWith ctx deeper fuel seenF s c items = .ok ((x, s'), rest) →
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' x)) ∧ bounded s'.nvars x
-  | 0, _, _, _, _, _, _, _, _, _, _, _, h => by
+  | 0, _, _, _, _, _, _, _, _, _, _, _, _, h => by
     unfold heldForWith at h
     exact (refuse_ok h).elim
-  | fuel + 1, ρ, s, st, H, wf, c, hc, x, s', items, rest, h => by
+  | fuel + 1, seenF, ρ, s, st, H, wf, c, hc, x, s', items, rest, h => by
     unfold heldForWith at h
     cases hk : knownValue s.spec c with
     | some v =>
