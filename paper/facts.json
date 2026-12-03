@@ -4,21 +4,21 @@
     "id": "jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika"
   },
   "lean": {
-    "core_lines": 6532,
+    "core_lines": 6809,
     "model_files": 8,
-    "model_lines": 11533,
+    "model_lines": 11813,
     "sound_files": 20,
-    "sound_lines": 41948
+    "sound_lines": 42952
   },
   "tables": {
-    "arm64_rows": 73,
-    "arm64_rows_proved_agree": 73,
-    "arm64_rows_run_on_a_processor": 64,
-    "x86_rows": 115,
-    "x86_rows_run_on_a_processor": 112
+    "arm64_rows": 74,
+    "arm64_rows_proved_agree": 74,
+    "arm64_rows_run_on_a_processor": 65,
+    "x86_rows": 117,
+    "x86_rows_run_on_a_processor": 114
   },
   "verify2": {
     "files": 10,
-    "lines": 11904
+    "lines": 12177
   }
 }

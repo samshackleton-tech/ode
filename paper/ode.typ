@@ -1,11 +1,11 @@
-// The Ode Language Report, Revision 11 (November 2026).
+// The Ode Language Report, Revision 12 (December 2026).
 //
 // Every listing in this report is read from a file that the repository's tests compile and verify, and
 // repository counts are read from facts.json (make_facts.py).
 // Build (from the repository root):
 //   pypy3 paper/render-paper.py
 
-#let rev      = 11
+#let rev      = 12
 #let ink      = rgb("#1C1E21")
 #let charcoal = rgb("#2E343D")
 #let slate    = rgb("#5B6470")
@@ -239,7 +239,7 @@
   #grid(
     columns: (1fr, auto),
     [#text(size: 8.5pt, style: "italic", fill: slate)[Object-code Direct Evidence — exact instructions, separate proof files, independent audit.]],
-    [#text(size: 8.3pt, fill: slate)[November 2026]],
+    [#text(size: 8.3pt, fill: slate)[December 2026]],
   )
 ]
 
@@ -307,7 +307,7 @@ Specifications speak of seven kinds of values (Table 1). Definitions are pure eq
   1, "The seven kinds of values in a specification",
   columns: (0.95in, 1.95in, 3.90in),
   ([Kind], [Values], [Operations]),
-  [`number`], [Exact non-negative integers ($0, 1, 2, ...$)], [`+` and `*` are exact; `/` and `%` give integer quotient and remainder. `a - b` is defined only when `a >= b` (never wraps).],
+  [`number`], [Exact non-negative integers ($0, 1, 2, ...$)], [`+` and `*` are exact; `/` and `%` give integer quotient and remainder; `&`, `|`, `^` are exact bitwise ops on non-negative integers. `a - b` is defined only when `a >= b` (never wraps).],
   [`byte`], [Integers `0` to `255`], [One byte of memory; indexing a byte list `a[i]` yields a `byte`.],
   [`word`], [32-bit unsigned values], [`+` wraps modulo $2^32$; bitwise `&`, `|`, `^`; `x >>> k` is 32-bit right rotation by `k` bits.],
   [`counter`], [64-bit unsigned values], [Wraps modulo $2^64$ under `+`; `lo(c)` and `hi(c)` extract low and high 32-bit words.],
@@ -398,21 +398,19 @@ Inside a function, the verifier enforces one rule: every branch condition and ev
 
 Hand-written assembly leaves register-alias collisions, miscounted stack offsets, and x86-64/AArch64 contract drift to human review. Ode keeps exact instruction selection with the programmer while checking that bookkeeping mechanically.
 
-An `.ode` file contains pure specifications (`const`, `def`, `layout`, `sequence`) and functions (`fn`), each holding its contract followed by target blocks `for x86_64 { ... }` and `for arm64 { ... }`. A file is a closed namespace: nothing outside it is in scope unless explicitly imported with `use` (section 4.2).
+An `.ode` file contains pure specifications (`const`, `def`, `layout`, `sequence`) and functions (`fn`), each holding its contract followed by either a single portable High-Level Ode body `{ ... }` or target blocks `for x86_64 { ... }` and `for arm64 { ... }`. A file is a closed namespace: nothing outside it is in scope unless explicitly imported with `use` (section 4.2).
 
-== Register Aliases, Frames, and Structured Shorthand
+== High-Level Ode and Assembly Target Blocks
 
-Every line inside a target block is either a processor instruction from `core/x86.tab` or `arm64/arm64.tab` or one of the fixed-expansion forms below:
+Most routines are written in High-Level Ode, a small structured surface that lowers 1-to-1 in written statement order to exact machine instructions with zero hidden spills or silent reordering (full reference: `docs/QUICKSTART.md` and `paper/HIGH-LEVEL-ODE-SPEC.md`):
 
-- `reg idx = rcx` — declares a readable register alias (preventing accidental reuse of raw register names).
-- `dst := src` — expands to one `mov` (or `lea` for a stack-frame field address). Source and destination widths must match; Ode never silently widens or truncates.
-- `frame { saved: 7 * u64, ... }` — names stack-frame fields and byte offsets (`frame.size`). Out-of-bounds slot indices are reported at the source line.
-- `inline fn g for arm64 (a: vec, b: vec, t: vec) distinct(a, b, t) changes a, t { ... }` — expands straight-line instruction blocks inline with compile-time checks on register disjointness (`distinct`) and modified registers (`changes`).
-- `for i in 0..8 { ... }` — compile-time unrolling substituting `$i` with `0..7` (not a runtime machine loop).
-- `loop { ... break if ult ... }` and `if eq { ... } else { ... }` — structured branches over flags set by an explicit comparison instruction.
-- `@label:` and `place { ... }` (`name x = reg`, `slot x = OFF` for the eight bytes at `OFF` from the stack pointer at entry, `fact E`, optional `decreases M`, `wrote ...`, `keep ...`, `keep_slot ...`, one per line) — branch labels and proof annotations (never emitted as machine bytes). With `decreases M`, a `place` states a loop invariant and termination measure; without `decreases`, it forms an acyclic mid-function join point whose shared tail is verified once across all incoming branches (cycles without `decreases` are refused). A place gives a name once, and a register or a stack slot one name.
+- *Explicit registers and stack slots:* `let x := e` and `var i: u64 := 0` (or `u8`, `u32x4`, `u32x16`) bind hardware registers freed at lexical block exit; `stack var x: u64 := 0`, `stack(arch) p: n bytes`, and `buf tmp[N] align A` declare explicit frame slots (stripped from `.ocl` contracts). Overflowing available registers is refused with a concrete stack plan rather than silently spilling.
+- *Exact vs. wrapping arithmetic, bitwise, and branchless select:* `+`, `-`, `*` prove no 64-bit overflow; `+%`, `-%` emit explicit wraparound; `&`, `|`, `^`, `<<`, `>>` lower 1-to-1 to scalar or vector instructions; `select(cmp, a, b)` lowers to `cmp` + `cmov*`/`csel` with no data-dependent branch.
+- *Structured control flow and proof places:* `if`/`else`, counted `for i in lo..hi [maintains ...] [writes ...]`, compile-time `for i in 0..N unroll`, `while cond [maintains ...] decreases E`, and acyclic `join maintains ...` merge points lower directly to branches and verifier `place` annotations; hygienic `inline fn` templates factor repeated straight-line steps with by-value, `var`, and `const` parameters.
 
-Figure 4 shows both target blocks of `all_zero`. Whenever control reaches `@loop`, every byte at indices `[0, idx)` has already tested zero, so checking the suffix from `idx` equals `zeros(a)` and `n - idx` strictly decreases each iteration. On both targets, `cur` and `cur64` (`edx`/`rdx`, `w4`/`x4`) alias the 32-bit and 64-bit views of one register so the byte load zero-extends cleanly into the 64-bit comparison.
+When a kernel requires hand-scheduled instructions, a `for x86_64 { ... }` or `for arm64 { ... }` block may instead contain raw instructions from `core/x86.tab` or `arm64/arm64.tab` together with fixed-expansion assembly forms: `reg idx = rcx` aliases, width-checked `dst := src`, named `frame { ... }` layouts, compile-time `for i in 0..8 { ... }` unrolling, structured `loop`/`if` over explicit flag comparisons, `@label:` labels, and explicit `place { ... }` annotations (`name`, `slot`, `fact`, `decreases`, `wrote`, `keep`, `keep_slot`). A target block uses either High-Level Ode or raw assembly, never a mix of both.
+
+Figure 4 illustrates the low-level target blocks of `all_zero` (its portable High-Level Ode counterpart compiles to 13 instructions on both targets and verifies against the exact same canonical contract). Whenever control reaches `@loop`, every byte at indices `[0, idx)` has already tested zero, so checking the suffix from `idx` equals `zeros(a)` and `n - idx` strictly decreases each iteration. On both targets, `cur` and `cur64` (`edx`/`rdx`, `w4`/`x4`) alias the 32-bit and 64-bit views of one register so the byte load zero-extends cleanly into the 64-bit comparison.
 
 #fullwidth[
   #figs.step()
@@ -575,8 +573,9 @@ Table 4 summarizes the verified programs currently in the repository.
   [BLAKE3 (one thread)], [AArch64], [8 fns, 1,891 insns], [4 `use`-linked `.ode` files; 4-way NEON kernel; dual-verified (`both`).],
   [BLAKE3 64 B XOF], [both], [115 / 125 insns], [SSE2 & NEON, `stack 0`, `trace depends on nothing`, same ID.],
   [ChaCha20 block], [both], [1,090 / 1,759 insns], [16-block AVX-512 / 4-block NEON (plus HL 4-way dual-verified).],
+  [FIPS 197 AES-128], [both], [3 portable HL suites], [Constant-time `aes_sbox16`, full 10-round `aes128_encrypt`, and NIST SP 800-38A `aes128_ctr64` (native scalar `^`, dual-verified `both`).],
   [Pure VMs (4)], [both], [31 fns across 4 VMs], [RFC 9669 eBPF, Wasm 2.0 core, Thompson NFA regex, Bitcoin-Script / Forth; dual-verified (`both`), identical IDs on portable entries.],
-  [RFC codecs (69 fns)], [both], [9 portable HL suites], [Brotli, Zstd, LZ4, Sigil, DNS, CBOR, TLS 1.3 + Heartbleed, HTTP/1.1, HPACK, PNG, QOI, Bech32, bzip2, URL %, RFC 8259 JSON strings.],
+  [RFC codecs & CRC], [both], [11 portable HL suites], [Brotli, Zstd, LZ4, DEFLATE/GZIP, 4-way SIMD CRC-32/32C, Sigil, DNS, CBOR, TLS 1.3 + Heartbleed, HTTP/1.1, HPACK, PNG, QOI, Bech32, bzip2, URL %, JSON strings.],
   [Ode-written verifier], [both], [81 fns (raw ELF64 + AArch64)], [Dual-verified (`both`, 7,530 / 7,056 insns): ASCII `.proof`-block verifier checks 11,723 repo blocks; raw ELF64 `.o` + W^X + `.rela.text` + AArch64 verifier self-verifies 4 fns (103 arm64 insns) from its own `.o` and refuses 15/15 attacks.],
   [Two-target (5)], [both], [10 `.o` bundles], [Adler-32, RFC 3629 UTF-8, RFC 1071 checksum, decimal, `ct_bytes_eq` (`stack 0`, identical ID across targets).],
   [Smaller routines (19)], [both], [38 `.o` bundles], [Base64, ASN.1 DER, LZ4, SHA-256, ChaCha20, hex, varint, and verifier parts (all 38 dual-verified).],
@@ -703,10 +702,10 @@ Every command below is invoked from the repository root as `python3 lang/ode_too
 
 #heading(level: 1, numbering: none)[Appendix B · Selected Surface Grammar]
 
-This summary covers the selected surface syntax of `.ode` source files (`arch` is the source token `x86_64` or `arm64` for AArch64; `stmt`, `expr`, `frame_opt`, and `place_block` follow sections 2 and 4):
+This summary covers the selected surface syntax of `.ode` source files (`arch` is the source token `x86_64` or `arm64` for AArch64; `hl_stmt`, `asm_stmt`, `expr`, and `place_block` follow sections 2 and 4):
 
-#listing(label: "Selected surface grammar (summary)", width: 6.80in, size: 7.25pt)[
-  #raw(block: true, "file         ::= ( use_decl | const_decl | layout_decl | sequence_decl | def_decl | inline_fn | fn_decl )*\nuse_decl     ::= 'use' IDENT '=' STRING\nconst_decl   ::= 'const' IDENT '=' expr\nlayout_decl  ::= 'layout' IDENT INT '{' field (',' field)* '}'\nsequence_decl::= 'sequence' IDENT '(' params ')' '{' expr ';' expr '}'\ndef_decl     ::= 'def' IDENT '(' params ')' '{' expr '}'\ninline_fn    ::= 'inline' 'fn' IDENT 'for' arch '(' params ')' inline_clauses '{' stmt* '}'\nfn_decl      ::= 'fn' IDENT '(' typed_params ')' clause* '{' target_block+ '}'\nclause       ::= 'requires' expr | 'ensures' target '=' expr | 'writes' IDENT | 'returns' expr\n               | 'needs' IDENT | 'trace depends on' ('nothing' | expr_list)\n               | 'result depends on' ('nothing' | expr_list) | 'decreases' expr | 'stack' expr\ntarget_block ::= 'for' arch ('calling' '{' calling_clause* '}')? ('stack' expr)? '{' frame_opt stmt* '}'\nstmt         ::= reg_decl | place_block | label | assign | loop_stmt | if_stmt | for_unroll | asm_insn")
+#listing(label: "Selected surface grammar (summary)", width: 6.80in, size: 6.95pt)[
+  #raw(block: true, "file         ::= ( use_decl | const_decl | layout_decl | sequence_decl | def_decl | inline_fn | fn_decl )*\nuse_decl     ::= 'use' IDENT '=' STRING\nconst_decl   ::= 'const' IDENT '=' expr\nlayout_decl  ::= 'layout' IDENT INT '{' field (',' field)* '}'\nsequence_decl::= 'sequence' IDENT '(' params ')' '{' expr ';' expr '}'\ndef_decl     ::= 'def' IDENT '(' params ')' '{' expr '}'\ninline_fn    ::= 'inline' 'fn' IDENT ('for' arch)? '(' params ')' ('->' type)? inline_clauses '{' body '}'\nfn_decl      ::= 'fn' IDENT '(' typed_params ')' ('->' type)? clause* '{' (hl_stmt* | target_block+) '}'\nclause       ::= 'requires' expr | 'ensures' target '=' expr | 'writes' IDENT | 'returns' expr ('below' expr)?\n               | 'needs' IDENT | 'trace depends on' ('nothing' | expr_list)\n               | 'result depends on' ('nothing' | expr_list) | 'decreases' expr | 'stack' expr\ntarget_block ::= 'for' arch ('needs' IDENT)* ('calling' '{' calling_clause* '}')? ('stack' expr)? '{' body '}'\nhl_stmt      ::= let_var | stack_var | buf_decl | assign | if_stmt\n               | for_stmt | while_stmt | join_stmt | return_stmt\nasm_stmt     ::= reg_decl | place_block | label | assign | loop_stmt | if_stmt | for_unroll | asm_insn")
 ]
 
 #heading(level: 1, numbering: none)[References]
