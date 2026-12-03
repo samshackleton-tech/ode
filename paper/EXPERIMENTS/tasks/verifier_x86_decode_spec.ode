@@ -1,0 +1,243 @@
+// Variable-length x86-64 machine-code decoder & instruction-boundary validator
+// for Ode's self-hosted verifier (Ode-in-Ode component, matching `core/x86.tab` encodings).
+//
+// Decodes a variable-length x86-64 `.text` byte stream `text[0..n)` (`0 <= n <= 256`) into
+// verified instruction records `(pc, op, dst, src, imm)` across 1-to-7-byte instructions:
+//
+//   len  encoding (core/x86.tab)                  op   dst          src   imm
+//   1 B  C3                                       12   0            0     0         (ret)
+//   1 B  90                                       13   0            0     0         (nop)
+//   2 B  72/73/76/77/74/75 rel8                   10   cond (0..5)  0     target    (jcc rel8)
+//   2 B  EB rel8                                  11   0            0     target    (jmp rel8)
+//   3 B  REX(48/49/4C/4D) op2 ModRM(mod=3)        op   (B<<3)|rm    (R<<3)|reg  0   (RR ops)
+//        op2: 89->2(MOV), 01->3(ADD), 29->5(SUB), 31->7(XOR), 39->8(CMP), 21->14(AND)
+//   3 B  REX(48/49) D1 ModRM(mod=3,ext)           op   (B<<3)|rm    0     1         (shl/shr by 1)
+//        ext: 4->16(SHL_RI), 5->17(SHR_RI)
+//   4 B  REX(48/49) 83 ModRM(mod=3,ext) imm8      op   (B<<3)|rm    0     imm8<=127
+//        ext: 0->4(ADD_RI), 5->6(SUB_RI), 7->9(CMP_RI), 4->15(AND_RI)
+//   4 B  REX(48/49) C1 ModRM(mod=3,ext) imm8      op   (B<<3)|rm    0     imm8<64
+//        ext: 4->16(SHL_RI), 5->17(SHR_RI)
+//   5 B  E9 rel32                                 11   0            0     target    (jmp rel32)
+//   6 B  0F 82/83/86/87/84/85 rel32               10   cond (0..5)  0     target    (jcc rel32)
+//   7 B  REX(48/49) C7 ModRM(mod=3,ext=0) imm32    1   (B<<3)|rm    0     imm32<2^31 (MOV_RI)
+//   7 B  REX(48/49) 81 ModRM(mod=3,ext) imm32     op   (B<<3)|rm    0     imm32<2^31
+//        ext: 0->4(ADD_RI), 5->6(SUB_RI), 7->9(CMP_RI), 4->15(AND_RI)
+//
+// Security invariants enforced on every stream:
+//   1. Every byte `0..n` is consumed cleanly by valid instructions (no trailing/truncated bytes).
+//   2. No instruction writes to `rsp` (`dst == 4` rejected for all writing ops; allowed on CMP).
+//   3. Every `jcc`/`jmp` target lies in `[0, n)` AND lands strictly on a decoded instruction
+//      start boundary (`is_insn_start(text, n, target) == 1`, blocking mid-instruction jumps).
+//
+// Return value: `0` if invalid; otherwise `1 + record_digest` (in `1..2^32`), folding every
+// decoded `(pc, op, dst, src, imm)` deterministically via `((acc * 131 + ...) % 2^32)`.
+
+def u32_le(b, off) {
+    b[off] + 256 * b[off + 1] + 65536 * b[off + 2] + 16777216 * b[off + 3]
+}
+
+def jcc8_cond(b) {
+    if b == 114 then 0
+    else if b == 115 then 1
+    else if b == 118 then 2
+    else if b == 119 then 3
+    else if b == 116 then 4
+    else if b == 117 then 5
+    else 6
+}
+
+def jcc32_cond(b) {
+    if b == 130 then 0
+    else if b == 131 then 1
+    else if b == 134 then 2
+    else if b == 135 then 3
+    else if b == 132 then 4
+    else if b == 133 then 5
+    else 6
+}
+
+def is_rex_rr(b) {
+    if b == 72 || b == 73 || b == 76 || b == 77 then 1 else 0
+}
+
+def is_rex_ri(b) {
+    if b == 72 || b == 73 then 1 else 0
+}
+
+def rr_op(b) {
+    if b == 137 then 2
+    else if b == 1 then 3
+    else if b == 41 then 5
+    else if b == 49 then 7
+    else if b == 57 then 8
+    else if b == 33 then 14
+    else 0
+}
+
+def alu_ri_op(ext) {
+    if ext == 0 then 4
+    else if ext == 5 then 6
+    else if ext == 7 then 9
+    else if ext == 4 then 15
+    else 0
+}
+
+def shift_ri_op(ext) {
+    if ext == 4 then 16
+    else if ext == 5 then 17
+    else 0
+}
+
+def target_rel8(next_pc, rel, n) {
+    if rel < 128 then (if next_pc + rel < n then next_pc + rel else n)
+    else if next_pc >= 256 - rel then next_pc - (256 - rel)
+    else n
+}
+
+def target_rel32(next_pc, rel, n) {
+    if rel < 2147483648 then (if next_pc + rel < n then next_pc + rel else n)
+    else if next_pc >= 4294967296 - rel then next_pc - (4294967296 - rel)
+    else n
+}
+
+// Length of a REX-prefixed instruction at `pc` (`3`, `4`, or `7`), or `0` if invalid/truncated/writes rsp.
+def ilen_rex(text, pc, n) {
+    if pc + 3 > n then 0
+    else if text[pc + 2] < 192 then 0
+    else if rr_op(text[pc + 1]) > 0 then (
+        if rr_op(text[pc + 1]) != 8 && (text[pc] % 2) * 8 + (text[pc + 2] % 8) == 4 then 0
+        else 3
+    )
+    else if is_rex_ri(text[pc]) == 0 then 0
+    else if text[pc + 1] == 209 then (
+        if shift_ri_op((text[pc + 2] / 8) % 8) > 0
+            && (text[pc] % 2) * 8 + (text[pc + 2] % 8) != 4
+        then 3 else 0
+    )
+    else if text[pc + 1] == 131 then (
+        if pc + 4 <= n && alu_ri_op((text[pc + 2] / 8) % 8) > 0 && text[pc + 3] < 128
+            && (alu_ri_op((text[pc + 2] / 8) % 8) == 9 || (text[pc] % 2) * 8 + (text[pc + 2] % 8) != 4)
+        then 4 else 0
+    )
+    else if text[pc + 1] == 193 then (
+        if pc + 4 <= n && shift_ri_op((text[pc + 2] / 8) % 8) > 0 && text[pc + 3] < 64
+            && (text[pc] % 2) * 8 + (text[pc + 2] % 8) != 4
+        then 4 else 0
+    )
+    else if text[pc + 1] == 199 then (
+        if pc + 7 <= n && (text[pc + 2] / 8) % 8 == 0 && text[pc + 6] < 128
+            && (text[pc] % 2) * 8 + (text[pc + 2] % 8) != 4
+        then 7 else 0
+    )
+    else if text[pc + 1] == 129 then (
+        if pc + 7 <= n && alu_ri_op((text[pc + 2] / 8) % 8) > 0 && text[pc + 6] < 128
+            && (alu_ri_op((text[pc + 2] / 8) % 8) == 9 || (text[pc] % 2) * 8 + (text[pc + 2] % 8) != 4)
+        then 7 else 0
+    )
+    else 0
+}
+
+// Decoded instruction length at `pc` (`1..7`), or `0` if invalid, truncated, writes rsp, or branches out of `[0, n)`.
+def ilen(text, pc, n) {
+    if pc >= n then 0
+    else if text[pc] == 195 || text[pc] == 144 then 1
+    else if jcc8_cond(text[pc]) < 6 then (
+        if pc + 2 <= n && target_rel8(pc + 2, text[pc + 1], n) < n then 2 else 0
+    )
+    else if text[pc] == 235 then (
+        if pc + 2 <= n && target_rel8(pc + 2, text[pc + 1], n) < n then 2 else 0
+    )
+    else if text[pc] == 233 then (
+        if pc + 5 <= n && target_rel32(pc + 5, u32_le(text, pc + 1), n) < n then 5 else 0
+    )
+    else if text[pc] == 15 then (
+        if pc + 6 <= n && jcc32_cond(text[pc + 1]) < 6
+            && target_rel32(pc + 6, u32_le(text, pc + 2), n) < n then 6 else 0
+    )
+    else if is_rex_rr(text[pc]) == 1 then ilen_rex(text, pc, n)
+    else 0
+}
+
+// Decoded fields given a validated length `l = ilen(text, pc, n) > 0` with `pc + l <= n`.
+def iop(text, pc, n, l) {
+    if l == 0 || pc + l > n then 0
+    else if text[pc] == 195 then 12
+    else if text[pc] == 144 then 13
+    else if jcc8_cond(text[pc]) < 6 then 10
+    else if text[pc] == 235 || text[pc] == 233 then 11
+    else if text[pc] == 15 then 10
+    else if l < 3 then 0
+    else if rr_op(text[pc + 1]) > 0 then rr_op(text[pc + 1])
+    else if text[pc + 1] == 209 then shift_ri_op((text[pc + 2] / 8) % 8)
+    else if text[pc + 1] == 131 then alu_ri_op((text[pc + 2] / 8) % 8)
+    else if text[pc + 1] == 193 then shift_ri_op((text[pc + 2] / 8) % 8)
+    else if text[pc + 1] == 199 then 1
+    else alu_ri_op((text[pc + 2] / 8) % 8)
+}
+
+def idst(text, pc, n, l) {
+    if l == 0 || pc + l > n then 0
+    else if text[pc] == 195 || text[pc] == 144 || text[pc] == 235 || text[pc] == 233 then 0
+    else if jcc8_cond(text[pc]) < 6 then jcc8_cond(text[pc])
+    else if text[pc] == 15 then (if l >= 2 then jcc32_cond(text[pc + 1]) else 0)
+    else if l >= 3 then (text[pc] % 2) * 8 + (text[pc + 2] % 8)
+    else 0
+}
+
+def isrc(text, pc, n, l) {
+    if l == 3 && pc + 3 <= n && text[pc + 1] != 209 then ((text[pc] / 4) % 2) * 8 + ((text[pc + 2] / 8) % 8)
+    else 0
+}
+
+def iimm(text, pc, n, l) {
+    if l == 0 || pc + l > n then 0
+    else if l == 2 then target_rel8(pc + 2, text[pc + 1], n)
+    else if l == 3 then (if text[pc + 1] == 209 then 1 else 0)
+    else if l == 4 then text[pc + 3]
+    else if l == 5 then target_rel32(pc + 5, u32_le(text, pc + 1), n)
+    else if l == 6 then target_rel32(pc + 6, u32_le(text, pc + 2), n)
+    else if l == 7 then u32_le(text, pc + 3)
+    else 0
+}
+
+// Returns 1 iff `tgt` is an exact decoded instruction start boundary when scanning `text[0..n)` from `pc`.
+def is_start_from(text, pc, n, tgt) {
+    if tgt >= n then 0
+    else if pc == tgt then 1
+    else if pc > tgt || pc >= n then 0
+    else if ilen(text, pc, n) == 0 || pc + ilen(text, pc, n) > n then 0
+    else is_start_from(text, pc + ilen(text, pc, n), n, tgt)
+}
+
+def is_insn_start(text, n, tgt) {
+    is_start_from(text, 0, n, tgt)
+}
+
+def fold_rec(acc, pc, op, dst, src, imm) {
+    (acc * 131 + pc * 31 + op * 17 + dst * 7 + src * 3 + imm) % 4294967296
+}
+
+// Stream validator & record-digest accumulator from `pc` to `n`. Returns 0 on any error, else `1 + acc`.
+def decode_from(text, pc, n, acc) {
+    if pc >= n then 1 + acc
+    else if ilen(text, pc, n) == 0 || pc + ilen(text, pc, n) > n then 0
+    else if (iop(text, pc, n, ilen(text, pc, n)) == 10 || iop(text, pc, n, ilen(text, pc, n)) == 11)
+        && is_insn_start(text, n, iimm(text, pc, n, ilen(text, pc, n))) == 0 then 0
+    else decode_from(
+        text,
+        pc + ilen(text, pc, n),
+        n,
+        fold_rec(
+            acc,
+            pc,
+            iop(text, pc, n, ilen(text, pc, n)),
+            idst(text, pc, n, ilen(text, pc, n)),
+            isrc(text, pc, n, ilen(text, pc, n)),
+            iimm(text, pc, n, ilen(text, pc, n))
+        )
+    )
+}
+
+def x86_decode_check(text, n) {
+    decode_from(text, 0, n, 0)
+}
