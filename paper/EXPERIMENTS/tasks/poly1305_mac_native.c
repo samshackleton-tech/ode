@@ -21,6 +21,9 @@ typedef void (*poly1305_fn)(
 #endif
 static size_t parse_entry_off(const char *s, size_t max_sz) {
     if (!s || !*s) { fprintf(stderr, "empty entry_off\n"); exit(2); }
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9') { fprintf(stderr, "invalid entry_off: %s\n", s); exit(2); }
+    }
     errno = 0;
     char *end = NULL;
     unsigned long long v = strtoull(s, &end, 10);
@@ -29,8 +32,8 @@ static size_t parse_entry_off(const char *s, size_t max_sz) {
         exit(2);
     }
 #if defined(__aarch64__) || defined(_M_ARM64)
-    if ((v & 3ULL) != 0) {
-        fprintf(stderr, "misaligned arm64 entry_off: %llu\n", v);
+    if ((v & 3ULL) != 0 || max_sz < 4 || v > (unsigned long long)(max_sz - 4)) {
+        fprintf(stderr, "misaligned/truncated arm64 entry_off: %llu (blob=%zu)\n", v, max_sz);
         exit(2);
     }
 #endif
@@ -44,6 +47,9 @@ static poly1305_fn load_jit(const char *path, const char *entry_str) {
     if (sz <= 0 || sz > (1L << 24)) { fprintf(stderr, "bad blob size: %ld\n", sz); exit(2); }
     if (fseek(f, 0, SEEK_SET) != 0) { perror("fseek"); exit(2); }
     size_t bsz = (size_t)sz;
+#if defined(__aarch64__) || defined(_M_ARM64)
+    if (bsz < 4) { fprintf(stderr, "arm64 blob < 4 B: %zu\n", bsz); exit(2); }
+#endif
     size_t entry_off = entry_str ? parse_entry_off(entry_str, bsz) : 0;
     uint8_t *tmp = (uint8_t *)malloc(bsz);
     if (!tmp) { perror("malloc"); exit(2); }
@@ -162,14 +168,22 @@ static void ref_poly1305(uint8_t out[16], const uint8_t *msg, size_t mn, const u
     store32_le(out + 8, h2); store32_le(out + 12, h3);
 }
 
-static int hex_to_bytes(const char *hex, uint8_t *out) {
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static size_t hex_to_bytes(const char *hex, uint8_t *out, size_t cap) {
     size_t len = strlen(hex);
+    if ((len & 1u) != 0 || (len / 2) > cap) { fprintf(stderr, "bad hex fixture\n"); exit(2); }
     for (size_t i = 0; i < len / 2; i++) {
-        unsigned v = 0;
-        sscanf(hex + 2 * i, "%2x", &v);
-        out[i] = (uint8_t)v;
+        int hi = hex_nibble(hex[2 * i]), lo = hex_nibble(hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) { fprintf(stderr, "bad hex char\n"); exit(2); }
+        out[i] = (uint8_t)((hi << 4) | lo);
     }
-    return (int)(len / 2);
+    return len / 2;
 }
 
 static int run_vec(poly1305_fn fn, const char *label, const uint8_t *msg, size_t mn,
@@ -205,34 +219,46 @@ int main(int argc, char **argv) {
     uint8_t key[32], msg[256], exp[16];
 
     /* 1. Official RFC 8439 Section 2.5.2 (34 B) */
-    hex_to_bytes("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", key);
-    hex_to_bytes("a8061dc1305136c6c22b8baf0c0127a9", exp);
+    hex_to_bytes("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", key, 32);
+    hex_to_bytes("a8061dc1305136c6c22b8baf0c0127a9", exp, 16);
     const char *m252 = "Cryptographic Forum Research Group";
     fails += run_vec(fn, "RFC8439_2.5.2", (const uint8_t *)m252, strlen(m252), key, exp); checks++;
 
-    /* 2. RFC 8439 Appendix A.3 #1 (r = 0, 64 B) */
-    hex_to_bytes("0000000000000000000000000000000036e5f6b5c5e06070f0efca96227a863e", key);
-    hex_to_bytes("36e5f6b5c5e06070f0efca96227a863e", exp);
-    const char *ma31 = "Any submission to the IETF intended by the Contributor for publi";
-    fails += run_vec(fn, "RFC8439_A3_1", (const uint8_t *)ma31, strlen(ma31), key, exp); checks++;
+    /* 2. Zero-r derived vector (r = 0, s nonzero -> tag == s; cross-checked vs OpenSSL Poly1305) */
+    hex_to_bytes("0000000000000000000000000000000036e5f6b5c5e06070f0efca96227a863e", key, 32);
+    hex_to_bytes("36e5f6b5c5e06070f0efca96227a863e", exp, 16);
+    const char *m_zr = "Any submission to the IETF intended by the Contributor for publi";
+    fails += run_vec(fn, "zero_r_pad_only", (const uint8_t *)m_zr, strlen(m_zr), key, exp); checks++;
 
-    /* 3. RFC 8439 Appendix A.3 #3 (carry wraparound near 2^130 - 5) */
-    hex_to_bytes("0200000000000000000000000000000000000000000000000000000000000000", key);
-    hex_to_bytes("03000000000000000000000000000000", exp);
+    /* 3. Official RFC 8439 Appendix A.3 #5 (r = 2, 16x 0xff, carry wraparound near 2^130 - 5) */
+    hex_to_bytes("0200000000000000000000000000000000000000000000000000000000000000", key, 32);
+    hex_to_bytes("03000000000000000000000000000000", exp, 16);
     memset(msg, 0xFF, 16);
-    fails += run_vec(fn, "RFC8439_A3_3_wrap", msg, 16, key, exp); checks++;
+    fails += run_vec(fn, "RFC8439_A3_5_wrap", msg, 16, key, exp); checks++;
 
-    /* 4. RFC 8439 Appendix A.3 #4 (exact p = 2^130 - 5 reduction boundary) */
-    hex_to_bytes("0100000000000000000000000000000000000000000000000000000000000000", key);
-    hex_to_bytes("05000000000000000000000000000000", exp);
-    int n4 = hex_to_bytes("fffffffffffffffffffffffffffffffff0ffffffffffffffffffffffffffffff11000000000000000000000000000000", msg);
-    fails += run_vec(fn, "RFC8439_A3_4_modp", msg, (size_t)n4, key, exp); checks++;
+    /* 4. Official RFC 8439 Appendix A.3 #7 (r = 1, 3-block sum = 5 * 2^128 -> residue 2^128 + 5) */
+    hex_to_bytes("0100000000000000000000000000000000000000000000000000000000000000", key, 32);
+    hex_to_bytes("05000000000000000000000000000000", exp, 16);
+    size_t n4 = hex_to_bytes("fffffffffffffffffffffffffffffffff0ffffffffffffffffffffffffffffff11000000000000000000000000000000", msg, 256);
+    fails += run_vec(fn, "RFC8439_A3_7_wrap3", msg, n4, key, exp); checks++;
 
-    /* 5. RFC 8439 Appendix A.3 #7 (48 B of 0xFF) */
-    hex_to_bytes("a0f3080000f46400d0c7e9076c834403dd34f570d7524f3c864e7b57c162328a", key);
-    hex_to_bytes("4fc89e8f736c2d8ea1b8c3696a2ea8a1", exp);
+    /* 5. Exact p = 2^130 - 5 reduction boundary triplet: p - 1, p (tag == 0), p + 1 (cross-checked vs OpenSSL) */
+    hex_to_bytes("0100000000000000000000000000000000000000000000000000000000000000", key, 32);
+    size_t np = hex_to_bytes("fffffffffffffffffffffffffffffffffbffffffffffffffffffffffffffffff", msg, 256);
+    hex_to_bytes("faffffffffffffffffffffffffffffff", exp, 16);
+    fails += run_vec(fn, "exact_p_minus_1", msg, np, key, exp); checks++;
+    msg[16] = 0xFC;
+    hex_to_bytes("00000000000000000000000000000000", exp, 16);
+    fails += run_vec(fn, "exact_p_zero", msg, np, key, exp); checks++;
+    msg[16] = 0xFD;
+    hex_to_bytes("01000000000000000000000000000000", exp, 16);
+    fails += run_vec(fn, "exact_p_plus_1", msg, np, key, exp); checks++;
+
+    /* 6. Custom regression: nontrivial key + 48 B of 0xFF (cross-checked vs OpenSSL Poly1305) */
+    hex_to_bytes("a0f3080000f46400d0c7e9076c834403dd34f570d7524f3c864e7b57c162328a", key, 32);
+    hex_to_bytes("4fc89e8f736c2d8ea1b8c3696a2ea8a1", exp, 16);
     memset(msg, 0xFF, 48);
-    fails += run_vec(fn, "RFC8439_A3_7_ff48", msg, 48, key, exp); checks++;
+    fails += run_vec(fn, "custom_ff48", msg, 48, key, exp); checks++;
 
     /* 6. Boundary lengths 0, 1, 15, 16, 17, 31, 32, 63, 64, 160, 255, 256 */
     const size_t lens[] = {0, 1, 15, 16, 17, 31, 32, 63, 64, 160, 255, 256};
