@@ -426,6 +426,15 @@ fn check_return_body(
         let Some((params, x_var, body, hi_n)) = each_of(ctx, f_name, vs.len()) else {
             return Err("ensures range is not an `(each ... 0 hi)` list".to_string());
         };
+        if hi_n > out_len {
+            return Err("ensures list longer than output buffer".to_string());
+        }
+        let matched_range = st_r.range.clone().filter(|rg| rg.f_name == f_name);
+        if let Some(ref rg) = matched_range {
+            if vs != rg.args {
+                return Err("ensures range arguments do not match loop place".to_string());
+            }
+        }
         let lo_raw = eval_sexpr(ctx, lo_e, &ctx.env, st_r, Some(stream))?;
         let top_raw = eval_sexpr(ctx, hi_e, &ctx.env, st_r, Some(stream))?;
         let lo_v = as_num(ctx, lo_raw, &ctx.env, st_r, Some(stream))?;
@@ -434,10 +443,7 @@ fn check_return_body(
         entail(&st_r.facts, &r_scale_i64(-1, &lo_v), stream)?;
         entail(&st_r.facts, &r_sub(&top_v, &r_const_u64(hi_n as u64)), stream)?;
         entail(&st_r.facts, &r_sub(&r_const_u64(hi_n as u64), &top_v), stream)?;
-        if let Some(rg) = st_r.range.clone().filter(|rg| rg.f_name == f_name) {
-            if vs != rg.args {
-                return Err("ensures range arguments do not match loop place".to_string());
-            }
+        if let Some(rg) = matched_range {
             let done_goal = if rg.from_start {
                 r_sub(&rg.lo_row, &r_const_u64(hi_n as u64))
             } else {
@@ -448,9 +454,6 @@ fn check_return_body(
                 return Err("ensures names a different out buffer than loop place".to_string());
             }
         } else {
-            if hi_n > out_len {
-                return Err("ensures list longer than output buffer".to_string());
-            }
             filled_bytes(ctx, run_nm, params, &vs, x_var, body, &lo_v, hi_n, st_r, stream)?;
         }
     }
