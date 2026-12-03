@@ -1812,7 +1812,7 @@ def run_check(src_path, spec_path=None, fn_names=None, out_dir=None, arch=None,
             t_prove = time.time() - t1
         except SystemExit as exc:
             t_prove = time.time() - t1
-            if "symbolic state grew past" in str(exc):
+            if prove.is_fact_cap_msg(str(exc)):
                 m_pc = re.search(r"(?m)^at \+(\d+)\b", str(exc))
                 m_fn = re.search(r"(?m)^in (\S+)\b", str(exc))
                 pc = int(m_pc.group(1)) if m_pc else None

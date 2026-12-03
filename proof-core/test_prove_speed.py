@@ -4,8 +4,8 @@
      omits provably unequal spec-call pairs while keeping genuinely matchable pairs.
   2. `ProveMain.lean` `checkPlaceArrival` + `prove.py` batch `all-unkept` / `all-marked`
      handling updates all failing registers at a loop/join place in a single restart.
-  3. `prove.py` skips the `preseeded` full-`keep` fallback on straight-line capacity
-     refusals (`symbolic state grew past`), avoiding O(|regs|) wasted restarts.
+  3. `prove.py` skips the `preseeded` full-`keep` fallback and redundant `locate()` on
+     straight-line fact-cap refusals (`prover resource limit reached`), avoiding wasted restarts.
 """
 import os
 import re
@@ -263,7 +263,7 @@ fn batch_unkept_demo(buf: n bytes, n: u64) -> u64
         )
 
     def test_4_no_preseeded_fallback_on_fact_limit(self):
-        """`symbolic state grew past 800 linear facts` must NOT wipe `keep` and trigger O(|regs|) restarts."""
+        """`ODE_PROVE_MAX_FACTS` refusal must NOT wipe `keep` or launch fallback/locate restarts."""
         body_lines = [
             "  var acc: u64 := 0",
             "  for i in 0 .. n",
@@ -273,27 +273,36 @@ fn batch_unkept_demo(buf: n bytes, n: u64) -> u64
             "    acc := (acc + buf[i]) & 255",
             "  }",
         ]
-        # 140 straight-line bit-split steps cross the 800-linear-fact cap cleanly
+        # 80 straight-line bit-split steps cleanly cross `ODE_PROVE_MAX_FACTS=400`.
         body_lines.append("  var t: u64 := 0")
-        for k in range(140):
-            body_lines.append(f"  t := (acc & 1) * 27")
+        for k in range(80):
+            body_lines.append("  t := (acc & 1) * 27")
             body_lines.append(f"  acc := ((acc >> 1) ^ t ^ {k & 7}) & 255")
         body_lines.append("  return acc")
         src = (
             "fn fact_cap_loop(buf: n bytes, n: u64) -> u64\n"
             "  requires 0 <= n, n <= 8\n"
             "  returns r below 256\n"
-            "  trace depends on n\n"
+            "  trace depends on buf, n\n"
             "{\n" + "\n".join(body_lines) + "\n}\n"
         )
         starts = []
+        locate_calls = []
         orig_init = prove.Prover.__init__
+        orig_locate = prove.locate
 
         def _spy_init(self, *a, **kw):
             orig_init(self, *a, **kw)
             starts.append(len(self.lines))
 
+        def _spy_locate(*a, **kw):
+            locate_calls.append(a)
+            return orig_locate(*a, **kw)
+
         prove.Prover.__init__ = _spy_init
+        prove.locate = _spy_locate
+        old_cap = os.environ.get("ODE_PROVE_MAX_FACTS")
+        os.environ["ODE_PROVE_MAX_FACTS"] = "400"
         try:
             with tempfile.TemporaryDirectory() as td:
                 sp = os.path.join(td, "cap.ode")
@@ -307,16 +316,30 @@ fn batch_unkept_demo(buf: n bytes, n: u64) -> u64
                         fn_name="fact_cap_loop", target="x86_64", c_abi=True,
                         verifier="odeverify",
                     )
+                import ode_tool
+                res_chk = ode_tool.run_check(sp, fn_names=["fact_cap_loop"], target="x86_64")
         finally:
+            if old_cap is None:
+                os.environ.pop("ODE_PROVE_MAX_FACTS", None)
+            else:
+                os.environ["ODE_PROVE_MAX_FACTS"] = old_cap
             prove.Prover.__init__ = orig_init
+            prove.locate = orig_locate
 
         msg = str(ctx.exception)
-        self.assertIn("symbolic state grew past 800 linear facts", msg, f"unexpected error:\n{msg}")
-        # Fallback tests `keep = {}`, batch-drops all clobbered regs back to `prev_place_lines` in ONE shot,
-        # and stops immediately without re-running the loop body (<= 3 Prover starts vs >= 10 before).
-        self.assertLessEqual(
-            len(starts), 3,
-            f"expected <= 3 Prover starts (batch fallback detects no restored reg), got {len(starts)}",
+        self.assertIn("prover resource limit reached", msg, f"unexpected error:\n{msg}")
+        self.assertIn("ODE_PROVE_MAX_FACTS=0", msg, f"missing actionable cap hint:\n{msg}")
+        self.assertEqual(res_chk.get("verdict"), "no proof found", f"unexpected check_file result:\n{res_chk}")
+        self.assertIn("prover resource limit reached", (res_chk.get("raw") or "") + (res_chk.get("diagnostic") or ""))
+        # Neither pack_verified nor check_file should wipe `keep` (1 Prover start each -> 2 total)
+        # or invoke redundant `prove.locate()` after a deterministic fact-cap refusal.
+        self.assertEqual(
+            len(starts), 2,
+            f"expected exactly 2 Prover starts (1 pack + 1 check, zero fallback restarts), got {len(starts)}",
+        )
+        self.assertEqual(
+            len(locate_calls), 0,
+            f"expected 0 prove.locate() calls on fact-cap refusal, got {len(locate_calls)}",
         )
 
     def test_5_fallback_convergence_ignores_named_loop_vars_and_never_replays_identical_places(self):

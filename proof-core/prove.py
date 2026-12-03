@@ -1654,6 +1654,12 @@ def effort():
 BOTH_SEARCHES = "the quick search stopped early, and the long search found no proof either"
 
 
+def is_fact_cap_msg(msg):
+    """True when the prover stopped at the deterministic `ODE_PROVE_MAX_FACTS` linear-fact cap."""
+    s = msg or ""
+    return "prover resource limit reached" in s or "symbolic state grew past" in s
+
+
 def goes_on(stopped):
     """After the quick search stopped saying `stopped`: may the long search find a proof? It may where the
     verifier's last word is a `need` (a question a longer search may answer) or a refusal that only says a
@@ -1873,7 +1879,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 if proof is None:
                     fin_last = p.best_last or p.last
                     fin_proof = p.best_last_proof if p.best_last is not None else p.last_proof
-                    if preseeded and not (p.hard_refusal and "path returned to" in (fin_last or "")):
+                    if preseeded and not (p.hard_refusal and ("path returned to" in (fin_last or "") or is_fact_cap_msg(fin_last))):
                         # Fallback in case a loop saved and restored a register across the loop body.
                         # If clearing `keep` already renders the exact same places (all excluded regs
                         # were already named in `place`), skip launching a duplicate Prover session.
@@ -1938,7 +1944,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False):
                     return None
                 except SystemExit as ex_stop:
                     ex_msg = str(ex_stop)
-                    if "symbolic state grew past" in ex_msg:
+                    if is_fact_cap_msg(ex_msg):
                         m_pc = re.search(r"(?m)^at \+(\d+)\b", ex_msg)
                         ex_pc = int(m_pc.group(1)) if m_pc else None
                         ex_reason = ex_msg
