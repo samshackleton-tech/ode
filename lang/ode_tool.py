@@ -318,6 +318,24 @@ def parse_arithmetic_need(reason, target, info=None, contract=None):
             except ValueError:
                 continue
             (facts if parts[0] == "f" else goals).append(nums)
+        elif len(parts) >= 2 and parts[0] in ("fs", "gs"):
+            try:
+                k = int(parts[1])
+                terms = []
+                top = -1
+                for tok in parts[2:]:
+                    i_s, c_s = tok.split(":")
+                    idx, c = int(i_s), int(c_s)
+                    if c:
+                        terms.append((idx, c))
+                        if idx > top:
+                            top = idx
+                nums = [k] + [0] * (top + 1)
+                for idx, c in terms:
+                    nums[idx + 1] = c
+            except ValueError:
+                continue
+            (facts if parts[0] == "fs" else goals).append(nums)
     if not facts and not goals:
         return None
     labels = _var_labels(target, info, contract)

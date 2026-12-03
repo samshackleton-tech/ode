@@ -18,7 +18,9 @@ From one unified `.ode` file, tools extract:
     `proof-core/statement.py` and `proof-core/prove.py`.
   - Per-target assembly bodies compiled through `lang/odec.py` into ELF objects.
 """
-import os, re, sys
+import os, re, stat, sys
+
+_FILE_DIGEST_CACHE = {}  # (abs_path, st_mtime_ns, st_size) -> (blake3_b32, raw_bytes)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -2077,11 +2079,23 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
                 if not entry.endswith(".ode"):
                     continue
                 fp = os.path.join(d, entry)
-                if not os.path.isfile(fp):
+                try:
+                    st = os.stat(fp)
+                except OSError:
                     continue
-                with open(fp, "rb") as f:
-                    raw_b = f.read()
-                h = ode_canon.blake3_b32(raw_b)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                ckey = (fp, st.st_mtime_ns, st.st_size)
+                cached = _FILE_DIGEST_CACHE.get(ckey)
+                if cached is not None:
+                    h, raw_b = cached
+                else:
+                    with open(fp, "rb") as f:
+                        raw_b = f.read()
+                    h = ode_canon.blake3_b32(raw_b)
+                    if len(_FILE_DIGEST_CACHE) >= 4096:
+                        _FILE_DIGEST_CACHE.clear()
+                    _FILE_DIGEST_CACHE[ckey] = (h, raw_b)
                 if h not in idx:
                     idx[h] = (fp, raw_b)
         dir_index_cache[d] = idx

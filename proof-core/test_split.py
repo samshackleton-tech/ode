@@ -285,7 +285,10 @@ class Verify(unittest.TestCase):
                         self.assertEqual(helped.split("\n")[0], "need know")
                         self.assertTrue(own.startswith("refused: "), own)
                         row = next(l for l in body[n:] if l.startswith("k "))
-                        self.assertIn("g " + row[2:], helped.split("\n"))
+                        want = prove.lin([int(x) for x in row[2:].split()])
+                        hrep = prove.parse_reply(helped)
+                        got = [prove.parse_row(s, hrep.sparse_rows) for s in hrep.raw_goals]
+                        self.assertIn(want, got)
                     else: self.assertEqual(helped, own)
         finally: helper.close()
         # and the search for rows is no part of the verifier's program: Main.lean reaches Advice.lean through no import

@@ -77,7 +77,7 @@ def split_rows(rows, symbol):
     """Partition in first-seen order, with the positive scale for each row that mentions symbol."""
     keep, pos, neg = {}, [], []
     for f in rows:
-        a = dict(f.c).get(symbol, 0)
+        a = f.get(symbol, 0)
         if a > 0: pos.append((f, a))
         elif a < 0: neg.append((f, -a))
         else: keep[f] = None

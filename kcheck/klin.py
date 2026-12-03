@@ -14,30 +14,43 @@ import math
 
 
 class Lin:
-    __slots__ = ("c", "k")
-    def __init__(self, c=(), k=0):
-        self.c, self.k = tuple(sorted((s, a) for s, a in c if a)), k
+    __slots__ = ("c", "k", "_h", "_d")
+    def __init__(self, c=(), k=0, _sorted=False):
+        self.c = c if _sorted else tuple(sorted((s, a) for s, a in c if a))
+        self.k = k
+        self._h = hash((self.c, k))
+        self._d = None
+    def get(self, sym, default=0):
+        d = self._d
+        if d is None:
+            d = dict(self.c)
+            self._d = d
+        return d.get(sym, default)
     @staticmethod
-    def of(x): return x if isinstance(x, Lin) else Lin((), x)
+    def of(x): return x if isinstance(x, Lin) else Lin((), x, _sorted=True)
     def __add__(self, o):
-        o = Lin.of(o); d = dict(self.c)
+        o = Lin.of(o)
+        d = dict(self.c)
         for s, a in o.c: d[s] = d.get(s, 0) + a
         return Lin(d.items(), self.k + o.k)
     __radd__ = __add__
-    def scale(self, m): return Lin(((s, a * m) for s, a in self.c), self.k * m)
-    def __neg__(self): return self.scale(-1)
+    def scale(self, m):
+        if m == 0: return Lin((), 0, _sorted=True)
+        return Lin(tuple((s, a * m) for s, a in self.c), self.k * m, _sorted=True)
+    def __neg__(self):
+        return Lin(tuple((s, -a) for s, a in self.c), -self.k, _sorted=True)
     def __sub__(self, o): return self + (-Lin.of(o))
     def __rsub__(self, o): return Lin.of(o) - self
-    def __eq__(self, o): return isinstance(o, Lin) and (self.c, self.k) == (o.c, o.k)
-    def __hash__(self): return hash((self.c, self.k))
+    def __eq__(self, o): return isinstance(o, Lin) and self._h == o._h and self.k == o.k and self.c == o.c
+    def __hash__(self): return self._h
     def at(self, sym, value):
         """This number with `sym` replaced by a number or another such number."""
-        rest = Lin(((s, a) for s, a in self.c if s != sym), self.k)
-        return rest + Lin.of(value).scale(dict(self.c).get(sym, 0))
+        rest = Lin(tuple((s, a) for s, a in self.c if s != sym), self.k, _sorted=True)
+        return rest + Lin.of(value).scale(self.get(sym, 0))
     def over(self, d):
         """Divided by d, if that is exact."""
         if self.k % d or any(a % d for _, a in self.c): return None
-        return Lin(((s, a // d) for s, a in self.c), self.k // d)
+        return Lin(tuple((s, a // d) for s, a in self.c), self.k // d, _sorted=True)
     def __repr__(self): return " + ".join([f"{a}*{s}" for s, a in self.c] + ([str(self.k)] if self.k or not self.c else []))
 
 

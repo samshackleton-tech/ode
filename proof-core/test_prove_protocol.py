@@ -268,6 +268,70 @@ fn f_vec_join(out: 16 bytes, b: 16 bytes, x: number) -> u64
                     f"{name} after (following hint verbatim!) failed: {r_after}",
                 )
 
+    def test_sparse_need_protocol_digest_cache_and_lin_fast_path(self):
+        """Sparse `fs`/`gs` rows parse identically to dense `f`/`g`, `_FILE_DIGEST_CACHE` caches & invalidates, and `Lin.get` works."""
+        import tempfile, time
+        from pathlib import Path
+        import klin, ode_canon, ode_unified
+
+        # 1. Sparse `fs`/`gs` protocol parity with dense `f`/`g` in both `prove.py` and `ode_tool.py`
+        dense_msg = "need entail\nat 88\nf 255 0 0 -1\nf 0 0 0 1\ng 10 1 0 -2\n"
+        sparse_msg = "need entail\nat 88\nfs 255 2:-1\nfs 0 2:1\ngs 10 0:1 2:-2\n"
+        rd = prove.parse_reply(dense_msg)
+        rs = prove.parse_reply(sparse_msg)
+        self.assertFalse(rd.sparse_rows)
+        self.assertTrue(rs.sparse_rows)
+        fd = [prove.parse_row(s, rd.sparse_rows) for s in rd.raw_facts]
+        fs = [prove.parse_row(s, rs.sparse_rows) for s in rs.raw_facts]
+        gd = [prove.parse_row(s, rd.sparse_rows) for s in rd.raw_goals]
+        gs = [prove.parse_row(s, rs.sparse_rows) for s in rs.raw_goals]
+        self.assertEqual(fd, fs)
+        self.assertEqual(gd, gs)
+        self.assertEqual(prove.row_text(dict(gs[0].c), gs[0].k), "10 1 0 -2")
+
+        ad = ode_tool.parse_arithmetic_need(dense_msg, "x86_64")
+        as_ = ode_tool.parse_arithmetic_need(sparse_msg, "x86_64")
+        self.assertEqual(ad, as_)
+
+        # 2. `Lin.get`, `scale`, `__neg__`, and cached `__hash__`
+        row = klin.Lin([("v00002", -3), ("v00000", 5)], 7)
+        self.assertEqual(row.get("v00000"), 5)
+        self.assertEqual(row.get("v00002"), -3)
+        self.assertEqual(row.get("v00009", 0), 0)
+        self.assertEqual((-row).get("v00000"), -5)
+        self.assertEqual(row.scale(2), klin.Lin([("v00000", 10), ("v00002", -6)], 14))
+        self.assertEqual(hash(row), hash(klin.Lin([("v00000", 5), ("v00002", -3)], 7)))
+
+        # 3. `ode_unified._FILE_DIGEST_CACHE` hits on unchanged file and invalidates when modified
+        with tempfile.TemporaryDirectory() as td:
+            mod_p = Path(td) / "mod_a.ode"
+            mod_v1 = "def f1(x) { x + 1 }\n"
+            mod_v2 = "def f1(x) { x + 22 }\n"
+            mod_p.write_text(mod_v1, encoding="utf-8")
+            h1 = ode_canon.blake3_b32(mod_v1.encode("utf-8"))
+            h2 = ode_canon.blake3_b32(mod_v2.encode("utf-8"))
+            caller = f'use m = "{h1}"\nfn g(x: u8) -> u64\n  returns m.f1(x)\n  trace depends on nothing\n{{\n  return x + 1\n}}\n'
+            calls = [0]
+            orig_b32 = ode_canon.blake3_b32
+            def counting_b32(data):
+                calls[0] += 1
+                return orig_b32(data)
+            ode_unified._FILE_DIGEST_CACHE.clear()
+            ode_canon.blake3_b32 = counting_b32
+            try:
+                ode_unified.parse_unified(caller, src=str(Path(td) / "c.ode"), stores=(td,))
+                first_calls = calls[0]
+                self.assertGreaterEqual(first_calls, 1)
+                ode_unified.parse_unified(caller, src=str(Path(td) / "c.ode"), stores=(td,))
+                self.assertEqual(calls[0], first_calls, "second parse should reuse _FILE_DIGEST_CACHE")
+                # Mutate file (different size guarantees stat key changes) -> cache must miss & resolve new digest
+                mod_p.write_text(mod_v2, encoding="utf-8")
+                caller2 = f'use m = "{h2}"\nfn g(x: u8) -> u64\n  returns m.f1(x)\n  trace depends on nothing\n{{\n  return x + 22\n}}\n'
+                ode_unified.parse_unified(caller2, src=str(Path(td) / "c.ode"), stores=(td,))
+                self.assertGreater(calls[0], first_calls)
+            finally:
+                ode_canon.blake3_b32 = orig_b32
+
 
 if __name__ == "__main__":
     unittest.main()

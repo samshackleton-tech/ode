@@ -116,9 +116,19 @@ def refuse (why : String) : V α := fun _ => .error ("refused: " ++ why)
 
 def showRow (r : Row) : String := " ".intercalate (toString r.constant :: r.coeff.map toString)
 
+/-- Sparse row wire format `<constant> <idx>:<coeff> ...` (omits zero coefficients) for `need` protocol messages. -/
+def showRowSparse (r : Row) : String :=
+  let rec go (cs : List Int) (i : Nat) (acc : List String) : List String :=
+    match cs with
+    | [] => acc.reverse
+    | c :: rest => go rest (i + 1) (if c == 0 then acc else s!"{i}:{c}" :: acc)
+  let terms := go r.coeff 0 []
+  if terms.isEmpty then toString r.constant
+  else toString r.constant ++ " " ++ " ".intercalate terms
+
 def need (what : String) (facts goals : List Row) : V α := fun _ =>
-  .error ("need " ++ what ++ "\n" ++ String.join (facts.map fun f => "f " ++ showRow f ++ "\n")
-    ++ String.join (goals.map fun g => "g " ++ showRow g ++ "\n"))
+  .error ("need " ++ what ++ "\n" ++ String.join (facts.map fun f => "fs " ++ showRowSparse f ++ "\n")
+    ++ String.join (goals.map fun g => "gs " ++ showRowSparse g ++ "\n"))
 
 def pop : V (Option Item) := fun items =>
   match items.line items.next with
@@ -1207,19 +1217,35 @@ def symSplit (facts : List Row) (known : List Known) (x : Row) (m : Int) : Optio
   | some u => if u < m then some (q, r) else none
   | none => none
 
+/-- True when `cs` equals `target` at index `i` and `0` everywhere else (zero-allocation fast scan). -/
+def isSingleCoeff (target : Int) (i : Nat) : List Int → Nat → Bool
+  | [], _ => false
+  | c :: rest, j =>
+    if j == i then c == target && rest.all (· == 0)
+    else c == 0 && isSingleCoeff target i rest (j + 1)
+
 /-- Tightest single-variable upper bound `ρ i ≤ u` read directly from unit facts `u - v_i ≥ 0` in `facts`. -/
 def varUpper (facts : List Row) (i : Nat) : Option Int :=
   facts.foldl (fun best f =>
-    if f.coeff.getD i 0 == -1 && f.coeff.zipIdx.all (fun (c, j) => j == i || c == 0) then
+    if isSingleCoeff (-1) i f.coeff 0 then
       match best with | none => some f.constant | some b => some (min b f.constant)
     else best) none
 
 /-- Tightest single-variable lower bound `l ≤ ρ i` read directly from unit facts `v_i - l ≥ 0` in `facts`. -/
 def varLower (facts : List Row) (i : Nat) : Option Int :=
   facts.foldl (fun best f =>
-    if f.coeff.getD i 0 == (1 : Int) && f.coeff.zipIdx.all (fun (c, j) => j == i || c == 0) then
+    if isSingleCoeff (1 : Int) i f.coeff 0 then
       match best with | none => some (-f.constant) | some b => some (max b (-f.constant))
     else best) none
+
+/-- True when `rowUpperBound` can improve on `plain`: `r` has a coefficient outside `{0, 1}` or at least two non-zero terms. -/
+def rowNeedsInterval (cs : List Int) (seenUnit : Bool) : Bool :=
+  match cs with
+  | [] => false
+  | c :: rest =>
+    if c == 0 then rowNeedsInterval rest seenUnit
+    else if c == 1 then if seenUnit then true else rowNeedsInterval rest true
+    else true
 
 /-- Interval upper bound on `dot cs (fun k => ρ (i + k))` from single-variable bounds in `facts`. -/
 def rowUpperBoundAux (facts : List Row) : List Int → Nat → Option Int
@@ -1243,9 +1269,10 @@ def rowUpperBound (facts : List Row) (r : Row) : Option Int :=
 /-- True when `ev ρ r ≤ hi` follows immediately from a single `plain` fact or from `rowUpperBound`. -/
 def rowBoundedBy (facts : List Row) (r : Row) (hi : Int) : Bool :=
   plain facts (Lin.sub (Lin.const hi) r) ||
-  match rowUpperBound facts r with
-  | some u => decide (u ≤ hi)
-  | none => false
+  (rowNeedsInterval r.coeff false &&
+    match rowUpperBound facts r with
+    | some u => decide (u ≤ hi)
+    | none => false)
 
 /-- The remainder of a number by a divisor above zero: worked out where every multiple in the number is a
 multiple of the divisor (so where the number is one of the table's); the number itself where it is seen at

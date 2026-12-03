@@ -197,6 +197,34 @@ def lin(numbers):
     return klin.Lin([(f"v{i:05d}", c) for i, c in enumerate(cs) if c], k)
 
 
+_ROW_CACHE = {}
+
+
+def parse_row(s, sparse=False):
+    """Parse one `odeprove` row payload (sparse `<k> <i:c> ...` or dense `<k> <c0> ...`) into a `klin.Lin`,
+    cached across queries because >99% of fact rows repeat unchanged across `need` steps."""
+    key = (sparse, s)
+    hit = _ROW_CACHE.get(key)
+    if hit is not None:
+        return hit
+    parts = s.split()
+    if sparse:
+        k = int(parts[0])
+        terms = []
+        for tok in parts[1:]:
+            i_s, c_s = tok.split(":")
+            c = int(c_s)
+            if c:
+                terms.append((f"v{int(i_s):05d}", c))
+        res = klin.Lin(terms, k)
+    else:
+        res = lin([int(x) for x in parts])
+    if len(_ROW_CACHE) >= 32768:
+        _ROW_CACHE.clear()
+    _ROW_CACHE[key] = res
+    return res
+
+
 def row_text(c, k):
     """A row ({name: multiple}, number) as the verifier writes it: the number, then the multiples, no zeros at the end."""
     top = max((int(n[1:]) for n, v in c.items() if v), default=-1)
@@ -226,12 +254,16 @@ def proof_text(proof, given, raw_given=None):
             remap[n_starts + old_s] = len(used_starts) + new_s
         starts = [starts[k] for k in used_starts]
         steps = [(remap[steps[si][0]], steps[si][1], remap[steps[si][2]], steps[si][3]) for si in used_steps]
-    at = {}
-    for number, f in enumerate(given): at.setdefault((frozenset(dict(f.c).items()), f.k), number)
-    if os.environ.get("ODE_INDEX_PROOF") == "1" or raw_given is None:
+    if os.environ.get("ODE_INDEX_PROOF") == "1":
+        at = {}
+        for number, f in enumerate(given): at.setdefault((frozenset(dict(f.c).items()), f.k), number)
         out = ["p " + " ".join(str(at[(frozenset((n, v) for n, v in c.items() if v), k)]) for c, k in starts)]
-    else:
+    elif raw_given is not None:
+        at = {}
+        for number, f in enumerate(given): at.setdefault((frozenset(dict(f.c).items()), f.k), number)
         out = ["r " + raw_given[at[(frozenset((n, v) for n, v in c.items() if v), k)]] for c, k in starts]
+    else:
+        out = ["r " + row_text(c, k) for c, k in starts]
     rows = [(dict(c), k) for c, k in starts]
     for i, a, j, b in steps:
         g = 0
@@ -295,11 +327,11 @@ def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False):
             once = [s for s, a in p.c if abs(a) == 1 and (s not in last or (sub_unit and len(p.c) == 1))]
             if not once: continue
             s = once[0]
-            up, down = (p, n) if dict(p.c)[s] > 0 else (n, p)          # up: +s ...; down: -s ...
+            up, down = (p, n) if p.get(s) > 0 else (n, p)          # up: +s ...; down: -s ...
             new = []
             for r in rows:
                 if r is p or r is n or r == p or r == n: continue
-                b = dict(r.c).get(s, 0)
+                b = r.get(s, 0)
                 if b:
                     e = down if b > 0 else up
                     made = norm(r + e.scale(abs(b)))
@@ -329,7 +361,7 @@ def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False):
                 new_rows = {}
                 for r in rows:
                     if r == p or r == n: continue
-                    b = dict(r.c).get(s, 0)
+                    b = r.get(s, 0)
                     if b:
                         e = down if b > 0 else up
                         made = norm(r + e.scale(abs(b)))
@@ -809,6 +841,7 @@ class Reply:
     lines: tuple = ()
     raw_facts: tuple = ()
     raw_goals: tuple = ()
+    sparse_rows: bool = False
     at_pc: int = -1
     count: int = 0
     opened: int = 0
@@ -847,8 +880,13 @@ def parse_reply(said):
     what = lines[0][5:].strip()
     if what not in NEED_KINDS:
         raise SystemExit(f"prove: unknown verifier request `need {what}`:\n{said[:400]}")
-    raw_facts = tuple(l[2:].strip() for l in lines if l.startswith("f "))
-    raw_goals = tuple(l[2:].strip() for l in lines if l.startswith("g "))
+    sparse_rows = any(l.startswith(("fs ", "gs ")) for l in lines[1:])
+    if sparse_rows:
+        raw_facts = tuple(l[3:].strip() for l in lines[1:] if l.startswith("fs "))
+        raw_goals = tuple(l[3:].strip() for l in lines[1:] if l.startswith("gs "))
+    else:
+        raw_facts = tuple(l[2:].strip() for l in lines[1:] if l.startswith("f "))
+        raw_goals = tuple(l[2:].strip() for l in lines[1:] if l.startswith("g "))
     at_pc = -1
     count = 0
     opened = 0
@@ -887,6 +925,7 @@ def parse_reply(said):
         lines=lines,
         raw_facts=raw_facts,
         raw_goals=raw_goals,
+        sparse_rows=sparse_rows,
         at_pc=at_pc,
         count=count,
         opened=opened,
@@ -1107,16 +1146,14 @@ class Prover:
         cur_p = trial
         cur_r = rep
         while cur_r.is_need("same"):
-            sf = [lin([int(x) for x in s.split()]) for s in cur_r.raw_facts]
-            sg = [lin([int(x) for x in s.split()]) for s in cur_r.raw_goals]
+            sf = [parse_row(s, cur_r.sparse_rows) for s in cur_r.raw_facts]
+            sg = [parse_row(s, cur_r.sparse_rows) for s in cur_r.raw_goals]
             rp = refutation(sf + [negation(sg[0])], quick=quick)
             if rp is None:
                 if resume_out is not None:
                     resume_out.append((cur_p, cur_r))
                 return None
-            gn = [int(x) for x in cur_r.raw_goals[0].split()]
-            nr = " ".join([str(-1 - gn[0])] + [str(-x) for x in gn[1:]])
-            cur_p = cur_p + proof_text(rp, [negation(sg[0])] + sf, [nr] + list(cur_r.raw_facts))
+            cur_p = cur_p + proof_text(rp, [negation(sg[0])] + sf)
             cur_r = parse_reply(self.ask(cur_p))
         if cur_r.is_refused:
             return None
@@ -1202,8 +1239,8 @@ class Prover:
                 last_entail_pos = None
             raw_facts = list(rep.raw_facts)
             raw_goals = list(rep.raw_goals)
-            facts = [lin([int(x) for x in s.split()]) for s in raw_facts]
-            goals = [lin([int(x) for x in s.split()]) for s in raw_goals]
+            facts = [parse_row(s, rep.sparse_rows) for s in raw_facts]
+            goals = [parse_row(s, rep.sparse_rows) for s in raw_goals]
             if what in ("entail", "same"):                  # (same: are two uses of a definition of the same things)
                 fail_pc = rep.at_pc if (what == "entail" and self.wrap_pcs and rep.at_pc >= 0) else None
                 p = refutation(facts + [negation(goals[0])], quick=what == "same")
@@ -1239,9 +1276,7 @@ class Prover:
                 else:
                     last_entail_pc = None
                     last_entail_pos = None
-                g_nums = [int(x) for x in raw_goals[0].split()]
-                neg_raw = " ".join([str(-1 - g_nums[0])] + [str(-x) for x in g_nums[1:]])
-                proof = proof + proof_text(p, [negation(goals[0])] + facts, [neg_raw] + raw_facts)
+                proof = proof + proof_text(p, [negation(goals[0])] + facts)
                 if not in_spec:
                     split_depth = 0
             elif what == "branch":
@@ -1261,21 +1296,18 @@ class Prover:
                         raise GaveUp(f"{prefix}{lives} live branch splits")
                     proof = proof + ["t live"]
                 else:
-                    proof = proof + ["t dead"] + proof_text(p, facts, raw_facts)
+                    proof = proof + ["t dead"] + proof_text(p, facts)
             elif what == "branch_neq":
                 # False branch of `equal a b`: `goals[0]` is `a - b`.
                 # If `a > b` or `a < b` is already impossible (e.g. `i <= n` or `x >= 0`), take the
                 # stronger inequality branch (`a < b` or `a > b`); otherwise emit `t neq 0` to keep
                 # ONE symbolic state recording `a != b` instead of splitting into 2^N paths!
-                d_nums = [int(x) for x in raw_goals[0].split()]
-                gt_nums = [d_nums[0] - 1] + d_nums[1:]
-                lt_nums = [-d_nums[0] - 1] + [-x for x in d_nums[1:]]
-                gt_lin, lt_lin = lin(gt_nums), lin(lt_nums)
-                gt_raw = " ".join(str(x) for x in gt_nums)
-                lt_raw = " ".join(str(x) for x in lt_nums)
+                d_row = goals[0]
+                gt_lin = klin.Lin(d_row.c, d_row.k - 1)
+                lt_lin = klin.Lin([(n, -a) for n, a in d_row.c], -d_row.k - 1)
                 p_gt = refutation([gt_lin] + facts, 0) if gt_lin.c else None
                 if p_gt is not None:
-                    proof = proof + ["t dead"] + proof_text(p_gt, [gt_lin] + facts, [gt_raw] + raw_facts)
+                    proof = proof + ["t dead"] + proof_text(p_gt, [gt_lin] + facts)
                 elif lt_lin.c and refutation([lt_lin] + facts, 0) is not None:
                     proof = proof + ["t live"]
                 elif not gt_lin.c or not lt_lin.c:
@@ -1297,7 +1329,7 @@ class Prover:
                     # split on `d >= 0` vs `d < 0` via `t split` + `k <row>` (bounded by per-path
                     # `split_depth < 4` so 3+ range checks like Base64 A-Z/a-z/0-9 and multi-`join`
                     # functions work without exponential blowup).
-                    split_row = raw_goals[0]
+                    split_row = row_text(dict(d.c), d.k)
                     if allow_split and split_depth < self.split_depth_cap and self.split_tries < self.split_tries_cap:
                         for cut in range(len(proof), max(-1, len(proof) - 96), -1):
                             if cut < len(proof) and proof[cut].startswith("k "):
@@ -1317,18 +1349,19 @@ class Prover:
                     self.fail(proof, said, in_spec=in_spec)
                     return None
             elif what == "know":                               # rows of which one may be worth giving here: the first that has a proof
-                rows, given, found = [l[2:] for l in lines if l.startswith("g ")], [l for l in lines if l.startswith("f ")], None
-                for g, row in zip(goals, rows):
+                found = None
+                for g, raw_g in zip(goals, raw_goals):
                     if not g.c or any(f.c == g.c and f.k <= g.k for f in facts): continue        # (a fact says it at once)
                     if refutation(facts + [negation(g)]) is None: continue
+                    dense_row = row_text(dict(g.c), g.k)
                     # The verifier takes rows at the first point it comes to after the lines so far, which may be
                     # an earlier one than the point that lacks the row (a call before the return, where the call
                     # lacks nothing). `t next` ends the rows of a point: as many as put the row where it is
                     # lacked, which is where the verifier then needs the row's proof from these same facts.
                     for passed in range(9):
-                        trial = proof + ["t next"] * passed + ["k " + row]
-                        answer = self.ask(trial).split("\n")
-                        if answer[0] == "need entail" and "g " + row in answer and [l for l in answer if l.startswith("f ")] == given:
+                        trial = proof + ["t next"] * passed + ["k " + dense_row]
+                        ans_rep = parse_reply(self.ask(trial))
+                        if ans_rep.is_need("entail") and raw_g in ans_rep.raw_goals and ans_rep.raw_facts == rep.raw_facts:
                             found = trial
                             break
                     break
@@ -1443,10 +1476,8 @@ class Prover:
                                 continue
                             if nw not in ("below", "entail", "same", "compare"):
                                 break
-                            nf_raw = list(nxt_rep.raw_facts)
-                            ng_raw = list(nxt_rep.raw_goals)
-                            nf = [lin([int(x) for x in s.split()]) for s in nf_raw]
-                            ng = [lin([int(x) for x in s.split()]) for s in ng_raw]
+                            nf = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_facts]
+                            ng = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_goals]
                             if nw in ("entail", "same"):
                                 if nw == "entail" and self.wrap_pcs and nxt_rep.at_pc in self.wrap_pcs:
                                     break
@@ -1457,9 +1488,7 @@ class Prover:
                                     if nw == "entail":
                                         break
                                     ok_step = False; break
-                                gn = [int(x) for x in ng_raw[0].split()]
-                                nr = " ".join([str(-1 - gn[0])] + [str(-x) for x in gn[1:]])
-                                p_try = p_try + proof_text(rp, [negation(ng[0])] + nf, [nr] + nf_raw)
+                                p_try = p_try + proof_text(rp, [negation(ng[0])] + nf)
                             elif nw == "below":
                                 if refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
                                 elif refutation(nf + [negation(ng[0])]): p_try = p_try + ["t ge"]
