@@ -1359,6 +1359,8 @@ class Prover:
                         for cut in range(len(proof), max(-1, len(proof) - 96), -1):
                             if cut < len(proof) and proof[cut].startswith("k "):
                                 continue
+                            if cut > 0 and proof[cut - 1].startswith(("r ", "s ", "p ")):
+                                continue
                             cand = proof[:cut] + ["t split", "k " + split_row]
                             ans = self.ask(cand)
                             if ans != said and (ans == "shown" or ans.startswith("need ")):

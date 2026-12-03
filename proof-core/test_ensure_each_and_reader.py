@@ -280,6 +280,24 @@ class TestEnsureEachAndReader(unittest.TestCase):
             self.assertTrue(res["verifiers"]["odeverify"]["ok"])
             self.assertTrue(res["verifiers"]["verify2"]["ok"])
 
+    def test_07_reader_refuses_unclosed_arith_before_tag(self):
+        """Reader.lean must refuse an unclosed arithmetic proof block (`r`/`s`/`p` without `q`)
+        before a non-arithmetic proof line such as `t split` (matching verify2-rs)."""
+        if not ODEVERIFY.exists():
+            self.skipTest("odeverify binary not built")
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            stmt = td / "s.statement"
+            stmt.write_text("fn f\nmachine x86-64\ni 0 1 .ret\n", encoding="utf-8")
+            pf = td / "bad.proof"
+            pf.write_text("for f\nr 0 1\nt split\nk 0 1\nq\n", encoding="utf-8")
+            r = subprocess.run(
+                [str(ODEVERIFY), str(X86_TAB), str(stmt), str(pf)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("unclosed arithmetic", r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

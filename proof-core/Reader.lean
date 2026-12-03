@@ -158,6 +158,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | some kind =>
     if inProof && statementKinds.contains kind then throw s!"refused: a line of the statement in the proof: {line}"
     if !inProof && !statementKinds.contains kind then throw s!"refused: a line of a proof in the statement: {line}"
+    if inProof && (!t.starts.isEmpty || !t.startRows.isEmpty || !t.steps.isEmpty) &&
+       kind != "p" && kind != "r" && kind != "s" && kind != "q" then
+      throw s!"refused: unclosed arithmetic proof group before `{kind}`"
   | none => pure ()
   match words line with
   | [] => pure t
