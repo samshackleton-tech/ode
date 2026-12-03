@@ -1,8 +1,8 @@
 # Ode Quickstart
 
-*Full specification and formal model: [`paper/ODE.pdf`](../paper/ODE.pdf) (Language Report, Rev 13); High-Level Ode details: [`paper/HIGH-LEVEL-ODE-SPEC.md`](../paper/HIGH-LEVEL-ODE-SPEC.md); auditor guide: [`docs/ODE-FOR-AUDITORS.md`](ODE-FOR-AUDITORS.md).*
+*Language Report and formal-model overview: [`paper/ODE.pdf`](../paper/ODE.pdf) (Revision 14); concise printable edition: [`paper/quickstart.pdf`](../paper/quickstart.pdf); High-Level Ode details: [`paper/HIGH-LEVEL-ODE-SPEC.md`](../paper/HIGH-LEVEL-ODE-SPEC.md); auditor guide: [`docs/ODE-FOR-AUDITORS.md`](ODE-FOR-AUDITORS.md).*
 
-An Ode file (`.ode`) pairs a short mathematical specification (`def`) with structured systems code (`fn`) that lowers deterministically in written statement order with zero hidden register spills. A prover (relied on for nothing) searches for a `.proof` file, and `ode audit` checks the compiled ELF64 object bytes against the canonical `.ode.ocl` contract using Lean 4 `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`. If a sound verifier answers **`shown`**, those bytes satisfy the contract for every input meeting its preconditions: no trace dependence outside `trace depends on`, no overflow of exact operations, and no violation of the stated result, memory permissions, or stack bound, on the instruction-table semantics. (A sound verifier accepts conforming bytes rather than proving compilers bug-free; it does not rule out omissions in the contract itself, intentional wrapping `+%`/`-%`, post-link edits, or microarchitectural channels beyond the architectural trace.)
+An Ode file (`.ode`) pairs a short mathematical specification (`def`) with structured systems code (`fn`) that lowers deterministically in written statement order with zero hidden register spills. A prover (relied on for nothing) searches for a `.proof` file, and `ode audit` checks the compiled ELF64 object bytes against the canonical `.ode.ocl` contract using Lean 4 `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`. Concluding that a binary meets an ordered contract rests on three steps: (1) *verifier soundness*—if a sound verifier accepts a decoded `.statement` and `.proof` (`shown`), those instructions satisfy the contract on the table semantics (soundness is _accepted implies conforming_, not _conforming implies accepted_); (2) *front-end fidelity*—Bob's shared Python `ode audit` front end checks the accepted ELF64 subset, 100% `.text` coverage, `.ode.ocl` canonical hash, and ISA decoding; and (3) *release expectation*—only `--expect-contract` / `--contract` confirms `.ode.ocl` matches Bob's ordered contract, alongside checking `TARGET`, `ABI`, and preserving audited bytes through linking. `shown` never rules out omissions in the contract itself, intentional wrapping `+%`/`-%`, post-link edits, or microarchitectural channels beyond the architectural trace.
 
 ---
 
@@ -38,7 +38,7 @@ How to read it:
 - Every `def` is a pure mathematical definition over exact non-negative integers (`nat`), modular 32-bit `word`s / 64-bit `counter`s, lists, and records; `fn` binds that specification to native machine code.
 - `a: n bytes` grants read-only access to half-open `[a, a + n)` (`n: number` is a legacy synonym for `u64`, injected into `nat` with `0 <= n < 2^64`; `u32` carries `[0, 2^32)` and `u8` carries `[0, 255]`). Because this contract names no `ensures` or `writes` output region, any write to caller memory is refused.
 - `returns zeros(a)` obliges the compiled instructions to return `zeros(a)` on every input; `trace depends on a, n` permits early exit on the first nonzero byte (§4 shows constant-time code); `stack 0` caps stack use below the caller's return slot (omitted on a non-recursive `fn`, the compiler computes it).
-- Because both targets share identical caller obligations (`stack 0`, no `needs`), x86-64 and AArch64 yield the exact same 52-character canonical contract identifier (`jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`). Whenever two targets declare *different* caller obligations (such as `stack 8` vs. `stack 16`, `needs avx`, or different `requires aligned(...)`), those obligations enter `.ode.ocl` and produce distinct canonical IDs.
+- Because both targets share identical canonical contracts (`stack 0`, no `needs`, same definitions and clauses), x86-64 and AArch64 yield the exact same 52-character canonical contract identifier (`jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`). Whenever two targets impose *different* caller duties (such as `stack 8` vs. `stack 16`, `needs avx`, or different `requires aligned(...)`), those duties enter `.ode.ocl` and produce distinct canonical IDs.
 
 ---
 
@@ -63,33 +63,35 @@ python3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --ver
   --expect-contract jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika
 ```
 
-Live output of `ode audit --verifier both --expect-contract ...`:
+Recorded output of `ode audit --verifier both --expect-contract ...`:
 
 ```text
 BINARY:   /tmp/all_zero.o
   AUDIT MODE:        match independently expected contract
   TARGET:            arm64
+  ABI:               AAPCS64 (arm64 C ABI)
   BLAKE3(binary):    nxg2iozru6ui6jwlmahegzri5gkveo3e552ne4lyz2ijwp55yl6a
   BLAKE3(contract):  jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika  (embedded .ode.ocl)
   SYMBOL:            ode_jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika
-  OBLIGATIONS:       requires=0, needs=none, stack=0, trace=a0, a1
-  COVERAGE:          100% of executable code (1 function, 13 instructions, 52 B, 1 exported symbol, 0 hooks)
+  OBLIGATIONS:       requires=0, needs=none, stack=0
+  TRACE POLICY:      trace depends on a0, a1
+  COVERAGE:          100% of .text (1 function, 13 instructions, 52/52 B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)
   FRONT END:         ELF64 + decoder (Python)
   VERIFIERS:         odeverify (shown), verify2 (shown)
   VERDICT:           shown
 ```
 
-`ode audit` always names which of three modes ran: **match independently expected contract** (`--expect-contract ID` or `--contract FILE`, the release-gate mode), **review embedded contract** (`--show-contract`), or **validate embedded contract** (neither flag). Passing `--verifier verify2` runs standalone Rust `ode-verify2` without installing Lean; both verifiers check the same decoded `.statement` produced by the shared Python ELF-to-statement front end and the same `.proof` file (where arithmetic certificate rows `r ...` are order-independent, while control tags and bottom-up callee order remain ordered).
+`ode audit` separates expectation flags from display flags and always names which mode ran: **match independently expected contract** (`--expect-contract ID` and/or `--contract FILE`, the release-gate mode—every supplied expectation must match `.ode.ocl`, and mismatch always returns `refused`, never falling back to review), **review embedded contract** (`--show-contract`, optionally with local `--glossary G` display names outside the contract hash; `--glossary` without `--show-contract` exits `2`), or **validate embedded contract** (neither flag). Passing `--verifier verify2` runs standalone Rust `ode-verify2` without Lean (independent alternative, not backed by Lean's soundness proof); both verifiers check the same decoded `.statement` produced by the shared Python ELF-to-statement front end and the same `.proof` file (where arithmetic rows `r ...` are order-independent, while control tags and bottom-up callee order remain ordered).
 
 ### Verifier Verdicts, Tool Outcomes, and Exit Statuses
 
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|
-| **`shown`** | `audit`, `pack`, `check`, verifiers (`0`) | Every selected verifier accepted every path of the decoded bytes under the stated contract and table semantics. | Ship `.o` + `.proof` (preserving audited bytes through linking). |
+| **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if `budget FAIL`) | Every selected verifier accepted every path of the decoded `.statement` under the stated contract and table semantics. | For release: run `ode audit --expect-contract EXPECTED_ID --verifier both`, confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`, and `VERDICT: shown`, then preserve audited bytes through linking. |
 | **`refused with a proof`** | `check`, `refute` (`1`) | Concrete counterexample input proves the machine code violates the contract. | Fix code or contract using the printed failing input (and SIMD lane trace). |
-| **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Prover could not close an obligation (or hit a resource cap), or verifier/audit rejected proof, ELF, or ID. Does not refute the code. | Strengthen `maintains`/`writes`/`join`, check obligations, or adjust `ODE_PROVE_MAX_FACTS`. |
-| **`budget FAIL`** / syntax error | `check`, `advise` (`2`) | Syntax/register error, or author-side `budget`/`--max-*` limit exceeded (after `shown` on `check`). Never alters `ode audit`. | Trim size/hazards or adjust author `budget` / `stack` declarations. |
-| **`run`** | `spec-test`, benchmarks (`0`) | Executed on concrete inputs without a proof (never a verification verdict). | Verify with `ode check` or `ode pack` before shipping. |
+| **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Prover could not close an obligation (or hit `ODE_PROVE_MAX_FACTS`), or verifier/audit rejected proof, ELF, or ID. Does not refute the code. | On prover failure: strengthen `maintains`/`writes`/`join` or adjust `ODE_PROVE_MAX_FACTS`; on audit mismatch/ELF error: inspect the reported expectation or ELF error. |
+| **`budget FAIL`** / CLI or syntax error | `check`, `advise`, parser (`2`) | Syntax/type/register/CLI-flag error, or author-side `budget`/`--max-*` exceeded (even after `shown` on `check`). Never alters `ode audit`. | Fix syntax/flags, trim size/hazards, or adjust `budget` (raising a contract `stack` bound changes `.ode.ocl` and its ID). |
+| **`run`** / sampled check | `spec-test` (`0`), `refute` no-hit (`0`), bench (`0`) | Concrete execution without a proof (never a verification verdict). | Verify with `ode check` and `ode pack` / `ode audit` before shipping. |
 
 ---
 
@@ -103,14 +105,14 @@ High-Level Ode lowers statements deterministically in written order with lexical
 | Explicit stack slots | `stack var x: u64 := 0` (or `u32`/`u8`/`u32x4`), `stack(x86_64) p: n bytes`, `buf tmp[64] align 64` | Explicit aligned frame slots — zero hidden spills (`stack(arch)` placement is stripped from `.ocl`). Allocatable registers: `x86_64` 12 scalar (6 across calls), 14 `u32x4`; `arm64` 22 (10), 22. Overflowing registers is refused with a concrete stack plan. Leaf `x86_64` frames with `align >= 16` or `u32x16` keep `rsp` 16 B aligned. |
 | Exact & wrapping arithmetic | Exact: `+`, `-`, `* K` (const `K`), `+=`, `-=`; Wrapping mod $2^{64}$: `+%`, `-%`, `+%=`, `-%=` | Exact operations prove no 64-bit unsigned overflow/underflow. Wrapping ops emit hardware wraparound (`wrap` proof marker), e.g., `(c -% 65) <= 25`. |
 | Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k` | Scalar `&`, `\|`, `^` work on bytes and `u64` in code and specs (`0/1` flags, byte and affine-sum width bounds, `(a ^ b) ^ b == a`, constant contiguous `&` masks); shifts take constant `k`. |
-| Branchless select | `select(cmp, t, f)` | Lowers deterministically to `cmp` + `cmov*`/`csel` (safe on values kept out of the trace). **Eager evaluation:** both `t` and `f` evaluate before selection, so use `-%`/`+%` in dead arms if exact subtraction could underflow. |
+| Branchless select | `select(cmp, t, f)` | Lowers deterministically to `cmp` + `cmov*`/`csel`. **Eager evaluation:** both `t` and `f` evaluate before selection, so every memory address, shift, call, and exact op in *both* arms must be valid, in-range (`[0, 2^64)`), and trace-clean (use `-%`/`+%` in dead arms if exact `-` could underflow). |
 | Scalar memory & region modes | `a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v` | Read-only `a` is readable on `[a, a+n)`; write-only `out` (in `ensures`/`writes`, not read-in) cannot be read before writing; read/write `in-out` pieces read intact entry words or `wroteW` words. Variable-length `a: n bytes` supports `a[i]`/`.u32`/`.u64` at any in-bounds `i` (16-bit: `std/bytes.ode` `load_u16_le`); fixed-count `a: N bytes` requires constant 4-aligned offsets for word/vector loads (`unroll` folds `i`), while stores under `writes` accept moving offsets. |
 | Bounded returns | `fn f(...) -> u32`, `-> u8`, `returns E below N` | Proves `ret < 2^32` / `256` / `N` at every `ret` of the callee and supplies that upper bound to every caller (`below N` refines any return type). |
 | Alignment, disjointness, prefetch, streams | `requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`prefetch_nta`, `stream_u32x4`/`u32x16`/`u64x2`/`u32x4x2` | `aligned(x, A)` (power-of-two `A >= 2`) proves `x & (A-1) == 0`; `disjoint(..., G)` (granule `G`: `1` byte, `64`/`128` cache line, `4096` page) propagates across arena sub-slices; prefetches are trace-checked (`touch`); `vmovntdq` streaming stores require verified 16 B / 64 B alignment. |
 | Runtime loops | `for i in lo..hi [step k] [maintains ...] [writes ...]`, `while cond [maintains ...] [writes ...] decreases E` | Counted `for` auto-tracks `lo <= i <= hi`, `k > 0` step alignment, `decreases hi - i`, and invariant outer guards/aliases; `while` proves termination via `decreases E`. |
 | Compile-time replication | `unroll i in lo..hi [step k] { ... }` (legacy `for i in lo..hi unroll` still accepted) | Expands straight-line at compile time with constant `i` in **both** High-Level Ode and raw `asm` blocks. Straight-line proof search uses configurable guard `ODE_PROVE_MAX_FACTS` (default `800` linear facts; `=0` for no cap). |
 | Acyclic branch merge | `join maintains fact1, fact2` | Merges `k` sequential `if`/`else` diamonds linearly (`2k` paths instead of $2^k$). Inherits enclosing invariants; preserved scalar stack slots (`keep_slot`) and preserved `u32x4`/`u32x16` registers (`keep_vec`) both survive across `join` and loops. |
-| Calls & tail calls | `let r := helper(a, b)`, `return helper(a, b)` | Private Ode-to-Ode calls auto-derive exact `preserves` sets (up to 12 register args; C-ABI `--c-abi` entry takes 6 on `x86_64`, 8 on `arm64`). `return helper(...)` to an earlier callee lowers to a verified tail jump (`jmp`/`b`); direct self-recursion lowers to `call`/`bl` + `ret`. |
+| Calls & tail calls | `let r := helper(a, b)`, `return helper(a, b)` | Private Ode-to-Ode calls auto-derive exact `preserves` sets (up to 12 register args; C-ABI `--c-abi` entry takes 6 on `x86_64`, 8 on `arm64`). `return helper(...)` to a dependency-earlier callee lowers to a verified tail jump (`jmp`/`b`) when frame/ABI/footprint match; direct self-recursion lowers to `call`/`bl` + `ret` (multi-function cycles forbidden). |
 
 **Loop invariant tips:** For `out: N bytes` with `ensures out = f(args)`, use `writes out[.. j] = f(args)` when counting up or `writes out[j ..] = f(args)` when counting down. Write inductive bounds that scale with `i` (`maintains acc <= K * i`, `s * g <= n`) and progress relations (`maintains pred(buf, 0, n) == pred(buf, i, n)`). Write `unroll r in 0..N { ... }` for fixed round loops over stack-buffered vector `buf`s so stack-buffer words stay known across iterations.
 
@@ -118,24 +120,31 @@ High-Level Ode lowers statements deterministically in written order with lexical
 
 ## 4. Multi-File Namespaces (`use`) and Trace Policies
 
-The **trace** of an execution is the sequence of instruction addresses executed and memory addresses accessed (including prefetch addresses). With entry buffer addresses and lengths fixed, `verify_all_trace` proves that any two valid runs agreeing on `trace depends on` follow the exact same trace. (Microarchitectural speculation, power draw, and variable instruction latency lie outside the architectural model.)
+The **trace** of an execution is the sequence of instruction addresses executed and memory addresses accessed (including prefetch addresses). For a linked program `p` and any two valid entry states agreeing on entry `rip`, `.rodata` placement `data`, initial `trace`, stack pointer `rsp`/`sp`, return address (`[rsp..rsp+8)` / `x30`), entry buffer pointers, region lengths, and every expression listed in `trace depends on`, `verify_all_trace` proves that both plain runs to return produce the exact same trace. (Microarchitectural speculation, power draw, and variable instruction latency lie outside the architectural model.)
 
 - Omitting `trace depends on` (or writing `trace depends on nothing`) keeps every scalar argument and buffer byte out of the trace.
-- `trace depends on n` permits branches and memory addresses to depend only on `n` (never on buffer bytes); computed disclosures such as `trace depends on n, same_ct(want, tag)` permit branching only on the stated pure predicate.
+- `trace depends on n` permits branches and memory addresses to depend only on `n` (never on buffer bytes); computed disclosures such as `trace depends on n, same_ct(want, tag)` bound trace information flow to the stated pure predicate (plus `n`).
 
-Every `.ode` file is a closed local namespace. Import another file by its 52-character BLAKE3-256 digest (`ode hash <file.ode>`) with `--store DIR` (repeatable), and qualify its names as `alias.name`. Below is a tested, dual-verified constant-time differing-byte counter split across two files (`paper/EXPERIMENTS/tasks/ct_count_spec.ode` and `ct_count_reference.ode`):
+Every `.ode` file is a closed local namespace. Import another file by its 52-character BLAKE3-256 raw-file digest (`ode hash <file.ode>`) with `--store DIR` (repeatable), and qualify its names as `alias.name`. Below is a tested, dual-verified constant-time differing-byte counter split across two files.
+
+File 1 — `paper/EXPERIMENTS/tasks/ct_count_spec.ode` (`ode hash` of the exact bytes below, with trailing newline = `4nm36ybvfelwgkhw5up5nrtlzifjqmrgtkwzyype6baecjysqgda`):
 
 ```ode
-// ct_count_spec.ode  (ode hash -> 4nm36ybvfelwgkhw5up5nrtlzifjqmrgtkwzyype6baecjysqgda)
+// The number of places at which two runs of bytes of one length differ.
+// (a[i] + 256 - b[i]) % 256 is 0 where the two bytes are the same and 1..255 where they differ;
+// adding 255 and dividing by 256 makes that 0 or 1.
+
 def count_from(a, b, i, acc) {
     if i >= len(a) then acc
     else count_from(a, b, i + 1, acc + (((a[i] + 256 - b[i]) % 256) + 255) / 256)
 }
+
 def count_diff(a, b) { count_from(a, b, 0, 0) }
 ```
 
+File 2 — `paper/EXPERIMENTS/tasks/ct_count_reference.ode`:
+
 ```ode
-// ct_count_reference.ode
 use cd = "4nm36ybvfelwgkhw5up5nrtlzifjqmrgtkwzyype6baecjysqgda"  // ct_count_spec.ode
 
 fn ct_count_diff(a: n bytes, b: n bytes, n: number)
@@ -201,7 +210,7 @@ fn weighted_sum(a: n bytes, n: number)
 }
 ```
 
-Of `w`, the caller sees only `weight_of`'s contract (`w == weight(a[i])` and `w < 256`, giving `acc <= 255 * i`), so testing `w == 255` matches `weight(a[i]) == 255` without unfolding `weight`. A helper's branch conditions must depend only on what its `trace depends on` names (if a helper branches on argument `c`, list `trace depends on c`; if `c` must stay out of the trace, use `select` instead of `if`).
+Of `w`, the caller sees only `weight_of`'s contract (`w == weight(a[i])` and `w < 256`, which together with the loop invariant supplies the inductive step for `acc <= 255 * i`), so testing `w == 255` matches `weight(a[i]) == 255` without unfolding `weight`. A helper's branch conditions must depend only on what its `trace depends on` names (if a helper branches on argument `c`, list `trace depends on c`; if `c` must stay out of the trace, use `select` instead of `if`).
 
 **Calls and direct self-recursion:** Between Ode functions (in any source order, same file or `use`-imported), the compiler derives exact `preserves` sets automatically and verifies in bottom-up dependency order; only `--c-abi` entry points use System V AMD64 / AAPCS64. A directly self-recursive `fn` declares `decreases d` (a parameter in `trace depends on`) and a linear (`C + D * d`) or logarithmic (`C + D * bits(d / K)`) stack bound; `return rec_all_zero(...)` lowers to recursive `call`/`bl` + `ret` (never a tail jump):
 
@@ -239,7 +248,7 @@ Portable functions use one `{ ... }` body. For target SIMD widths, CPU gates (`n
 | Shuffles & align | `ext4`/`ext8`/`ext12`, `unpacklo32/hi32/lo64/hi64`, `uzp1_32/uzp2_32`; `x86_64`: `shuf32`, `shufps`, `blend32`, `shufi32x4` | `vpalignr`, `vpunpck*`, `vpshufd`, `vshufps`, `vpblendd`, `vshufi32x4`; `ext.16b`, `zip1`/`zip2`, `uzp1`/`uzp2` |
 | SHA-256 (`arm64`) | `x := sha256h(x, y, wk)`, `sha256h2`, `sha256su0`, `sha256su1` (`needs sha2` auto-added) | One instruction each (`x` must be the first argument; copy `abcd` before `sha256h` for `sha256h2`) |
 
-On `arm64`, `u32x4` uses 22 caller-saved NEON registers (`v0..v7, v16..v29`; `v8..v15` preserved). On `x86_64`, `u32x4` uses `xmm1..xmm14` and `u32x16` uses `zmm1..zmm30` (emitting `vzeroupper` automatically on exit). On `x86_64`, `sha256rnds2`/`sha256msg1`/`sha256msg2` are raw `asm` instructions (`needs sha`, consuming sums in `xmm0`).
+On `arm64`, `u32x4` uses 22 caller-saved NEON registers (`v0..v7, v16..v29`; AAPCS64 preserves the low 64 bits of `v8..v15`, which the allocator excludes). On `x86_64`, `u32x4` uses `xmm1..xmm14` and `u32x16` uses `zmm1..zmm30` (emitting `vzeroupper` automatically on exit). On `x86_64`, `sha256rnds2`/`sha256msg1`/`sha256msg2` are raw `asm` instructions (`needs sha`, consuming sums in `xmm0`).
 
 ### `inline fn` Templates and the `std/` Library
 
@@ -275,5 +284,5 @@ Standard modules in `std/` have zero compiler privilege; import by 52-char BLAKE
 
 1. **Contract & obligations:** Confirm every `def` terminates, `requires` states every bound and alignment/disjointness assumption, `trace depends on` lists only allowed dependencies, and `ode spec-test` matches concrete test vectors (`run`).
 2. **Pack with dual verification:** Run `ode pack SRC --c-abi --target T --verifier both --out OBJ --proof PROOF` (adding `--store DIR` for `use` imports) and confirm `VERDICT: shown`.
-3. **Independent-expectation audit (release gate):** Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` where `EXPECTED_ID` comes from the independently reviewed specification or registry (never from `OBJ`), and confirm `AUDIT MODE: match independently expected contract`, `OBLIGATIONS:`, `COVERAGE: 100%`, and `VERDICT: shown`. Preserve audited object bytes through linking without adding hooks that lack proofs.
+3. **Independent-expectation audit (release gate):** Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` where `EXPECTED_ID` comes from the independently reviewed specification or registry (never from `OBJ`), and confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown`. Preserve audited object bytes through linking without adding hooks that lack proofs.
 4. **Zero-Lean option:** Auditors without Lean installed can run `--verifier verify2` on the exact same `.o` and `.proof` files (via the shared Python ELF-to-statement front end).

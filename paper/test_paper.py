@@ -89,12 +89,18 @@ class PaperTests(unittest.TestCase):
         self.assertLessEqual(len(md.split()), 3500, "docs/QUICKSTART.md exceeds 3,500-word budget")
         self.assertNotIn("<52-char", md, "placeholder digest found in docs/QUICKSTART.md")
         self.assertNotIn("<52-char", qtyp, "placeholder digest found in paper/quickstart.typ")
-        # 2. Same verified ct_count_spec digest in both editions
+        # 2. Same verified ct_count_spec digest in both editions, and fenced block hashes byte-for-byte!
+        import ode_canon
         ct_hash = ode_unified.module_hash_file(os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks", "ct_count_spec.ode"))
         self.assertIn(ct_hash, md)
+        self.assertIn(ct_hash, qtyp)
         # 3. Parse every complete ```ode block in docs/QUICKSTART.md against real ode_unified!
         blocks = re.findall(r"```ode\n(.*?)\n```", md, re.S)
         self.assertGreaterEqual(len(blocks), 5)
+        ct_blk = next((b for b in blocks if "def count_diff(" in b), None)
+        self.assertIsNotNone(ct_blk, "ct_count_spec block missing in docs/QUICKSTART.md")
+        self.assertEqual(ode_canon.blake3_b32((ct_blk + "\n").encode("utf-8")), ct_hash,
+                         "copying the ct_count_spec block in QUICKSTART.md must reproduce its pinned ode hash")
         stores = [os.path.join(ROOT, "std"), os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks")]
         for idx, blk in enumerate(blocks):
             if "fn " not in blk:
@@ -106,6 +112,48 @@ class PaperTests(unittest.TestCase):
                 ode_unified.parse_unified(test_src, src=f"quickstart_blk_{idx}.ode", stores=stores)
             else:
                 ode_unified.parse_unified(blk, src=f"quickstart_blk_{idx}.ode", stores=stores)
+
+    def test_appendix_b_grammar_is_closed_and_fixtures_match(self):
+        sys.path[:0] = [os.path.join(ROOT, "lang")]
+        import ode_canon
+
+        typ = read("paper", "ode.typ")
+        app_b = typ[typ.index("Appendix B"):typ.index("References")]
+        raw_blocks = re.findall(r'#raw\(block:\s*true,\s*"(.*?)"\)', app_b, re.S)
+        self.assertEqual(len(raw_blocks), 3, "expected 3 grammar blocks in Appendix B")
+        grammar = "\n".join(raw_blocks)
+        lhs_set = set()
+        rhs_tokens = set()
+        for raw_line in grammar.splitlines():
+            line = re.sub(r"//.*", "", raw_line).strip()
+            if not line:
+                continue
+            if "::=" in line:
+                lhs, rhs = line.split("::=", 1)
+                lhs_set.add(lhs.strip())
+            else:
+                rhs = line
+            # Strip quoted literals and regex character classes before collecting nonterminal names
+            rhs = re.sub(r"'[^']*'", " ", rhs)
+            rhs = re.sub(r'\\"[^"]*\\"', " ", rhs)
+            rhs = re.sub(r"\[[^\]]*\]", " ", rhs)
+            for tok in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", rhs):
+                rhs_tokens.add(tok)
+        external_terminals = {"x86_64_gpr", "arm64_gpr"}
+        undefined = sorted(rhs_tokens - lhs_set - external_terminals)
+        self.assertEqual(undefined, [], f"undefined nonterminals in Appendix B grammar: {undefined}")
+
+        # Verify byte-exact canonical fixtures cited in Table 3 of paper/ode.typ
+        r_u8 = ode_canon.canonicalize_ode(
+            "def id8(x) { x }\nfn id_u8(x: u8) -> u8\n  returns id8(x)\n  trace depends on nothing\n  stack 0\n{ return x }\n",
+            fn_name="id_u8", target="x86_64",
+        )
+        r_zero = ode_canon.canonicalize_ode(
+            "fn magic() -> u64\n  returns 42\n  trace depends on nothing\n  stack 0\n{ return 42 }\n",
+            fn_name="magic", target="x86_64",
+        )
+        self.assertIn(r_u8["contract_id"], typ)
+        self.assertIn(r_zero["contract_id"], typ)
 
     def test_facts_contains_frontend_and_unequal_quad_ids(self):
         f = json.loads(read("paper", "facts.json"))
@@ -130,7 +178,10 @@ class PaperTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertRegex(r.stdout, r"VERDICT:\s+shown")
                 self.assertIn("ode_" + facts["id"], r.stdout)
-                m = re.search(r"\(1 function, (\d+) instructions, (\d+) B, 1 exported symbol, 0 hooks\)", r.stdout)
+                m = re.search(
+                    r"\(1 function, (\d+) instructions, (\d+)/\d+ B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs\)",
+                    r.stdout,
+                )
                 self.assertIsNotNone(m, r.stdout)
                 self.assertEqual({"instructions": int(m.group(1)), "bytes": int(m.group(2))}, measured[target])
 
@@ -150,7 +201,10 @@ class PaperTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn("VERIFIERS:         odeverify (shown), verify2 (shown)", r.stdout)
                 self.assertIn("ode_" + facts["id"], r.stdout)
-                m = re.search(r"\(1 function, (\d+) instructions, (\d+) B, 1 exported symbol, 0 hooks\)", r.stdout)
+                m = re.search(
+                    r"\(1 function, (\d+) instructions, (\d+)/\d+ B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs\)",
+                    r.stdout,
+                )
                 self.assertIsNotNone(m, r.stdout)
                 self.assertEqual((int(m.group(1)), int(m.group(2))), want)
 

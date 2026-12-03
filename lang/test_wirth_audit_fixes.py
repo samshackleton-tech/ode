@@ -35,7 +35,11 @@ class TestWirthAuditFixes(unittest.TestCase):
             txt_m = ode_audit.format_audit_report(r_match)
             self.assertIn("AUDIT MODE:        match independently expected contract", txt_m)
             self.assertIn("TARGET:            x86-64", txt_m)
-            self.assertIn("OBLIGATIONS:       requires=0, needs=none, stack=0, trace=a0, a1", txt_m)
+            self.assertIn("ABI:               SysV AMD64 (x86-64 C ABI)", txt_m)
+            self.assertIn("OBLIGATIONS:       requires=0, needs=none, stack=0", txt_m)
+            self.assertIn("TRACE POLICY:      trace depends on a0, a1", txt_m)
+            self.assertIn("COVERAGE:          100% of .text", txt_m)
+            self.assertIn("0 extra exec sections, 0 hooks, 0 external undefs", txt_m)
             self.assertIn("FRONT END:         ELF64 + decoder (Python)", txt_m)
 
             r_rev = ode_audit.audit_binary(obj, prf, verifier="verify2", review_contract=True)
@@ -304,9 +308,47 @@ fn vec_across_join(out: 16 bytes, a: 16 bytes, b: 16 bytes, cond: u64) -> u64
                 tampered_pr = os.path.join(td, f"vj_{tgt}_bad.proof")
                 with open(tampered_pr, "w", encoding="utf-8") as pf:
                     pf.write(proof_txt.replace(kv_line, f"{kv_line} {extra}", 1))
-                for vname in ("lean", "verify2"):
+                for vname in ("odeverify", "verify2"):
                     ar = ode_audit.audit_binary(o, tampered_pr, expect_contract=r["contract_b32"], verifier=vname)
                     self.assertNotEqual(ar["verdict"], "shown", f"{tgt} {vname}: tampered keep_vec MUST be refused")
+
+    def test_09_audit_abi_requires_and_flag_combinations(self):
+        """`ode audit` reports exported ABI, inline `requires` obligations, exact `.text` coverage, refuses conflicting expectations even with `--show-contract`, and rejects `--glossary` without `--show-contract`."""
+        src = os.path.join(ROOT, "paper", "examples", "quad.ode")
+        with tempfile.TemporaryDirectory() as td:
+            obj = os.path.join(td, "quad_arm.o")
+            prf = os.path.join(td, "quad_arm.proof")
+            ocl = os.path.join(td, "quad_arm.ocl")
+            packed = ode_audit.pack_verified(src, None, obj, prf, fn_name="quad", target="arm64", c_abi=True, verifier="verify2")
+            self.assertEqual(packed["verdict"], "shown")
+            cid = packed["contract_b32"]
+            with open(ocl, "w", encoding="utf-8") as f:
+                f.write(packed["canonical_ocl"])
+
+            # Matching --expect-contract AND --contract succeeds and prints ABI + inline requires + separate TRACE POLICY
+            r_both = ode_audit.audit_binary(obj, prf, expect_contract=cid, contract_path=ocl, verifier="verify2", review_contract=True)
+            self.assertEqual(r_both["verdict"], "shown")
+            self.assertEqual(r_both["abi"], "AAPCS64 (arm64 C ABI)")
+            self.assertEqual(r_both["obligations"]["requires"], ["a0 < 100000", "a1 < 100000"])
+            rep = ode_audit.format_audit_report(r_both, show_contract=True)
+            self.assertIn("ABI:               AAPCS64 (arm64 C ABI)", rep)
+            self.assertIn("OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16", rep)
+            self.assertIn("TRACE POLICY:      trace depends on nothing", rep)
+            self.assertIn("100% of .text", rep)
+
+            # Conflicting --expect-contract MUST refuse even when --show-contract / review_contract is requested
+            wrong_cid = ("a" if cid[0] != "a" else "b") + cid[1:]
+            r_bad = ode_audit.audit_binary(obj, prf, expect_contract=wrong_cid, contract_path=ocl, verifier="verify2", review_contract=True)
+            self.assertEqual(r_bad["verdict"], "refused")
+            self.assertEqual(r_bad["audit_mode"], "match_expected")
+
+            # CLI refuses --glossary without --show-contract (exit 2 via _cli)
+            glo = os.path.join(td, "g.json")
+            with open(glo, "w", encoding="utf-8") as f:
+                f.write('{"a0": "x"}\n')
+            with self.assertRaises(ValueError) as cm:
+                ode_tool.main(["audit", obj, "--proof", prf, "--verifier", "verify2", "--glossary", glo])
+            self.assertIn("--glossary requires --show-contract", str(cm.exception))
 
 
 if __name__ == "__main__":

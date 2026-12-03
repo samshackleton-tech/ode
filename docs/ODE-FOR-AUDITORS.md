@@ -39,20 +39,22 @@ section (while the proof lives in a separate `.proof` file, or is regenerated on
 BINARY:   utf8_decode_2byte_x86_64.o
   AUDIT MODE:        match independently expected contract
   TARGET:            x86-64
+  ABI:               SysV AMD64 (x86-64 C ABI)
   BLAKE3(binary):    wc4msdb3bowibu5e2resxtx7hahku4byjec4isfro737ikjiulda
   BLAKE3(contract):  jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa  (embedded .ode.ocl)
   SYMBOL:            ode_jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa
-  OBLIGATIONS:       requires=0, needs=none, stack=0, trace=a0, a1
-  COVERAGE:          100% of executable code (1 function, 24 instructions, 92 B, 1 exported symbol, 0 hooks)
+  OBLIGATIONS:       requires=0, needs=none, stack=0
+  TRACE POLICY:      trace depends on a0, a1
+  COVERAGE:          100% of .text (1 function, 24 instructions, 92/92 B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)
   FRONT END:         ELF64 + decoder (Python)
   VERIFIERS:         odeverify (shown)
   VERDICT:           shown
 ```
 
-`ode audit` always reports which of three distinct modes occurred:
+`ode audit` separates expectation flags from display flags and always reports which of three modes occurred:
 
-1. **`match independently expected contract`** (`--expect-contract ID` or `--contract FILE`): the release-gate mode. Confirms `.ode.ocl` hashes to the `ID` you obtained independently (never copied from the object under audit).
-2. **`review embedded contract`** (`--show-contract`, without an expected ID): prints the embedded canonical `.ode.ocl` text so you can inspect and judge the complete proposition yourself.
+1. **`match independently expected contract`** (`--expect-contract ID` and/or `--contract FILE`): the release-gate mode. Every supplied expectation must match `.ode.ocl` (mismatches always return `refused` and never fall back to review).
+2. **`review embedded contract`** (`--show-contract`, without an expectation): prints the embedded canonical `.ode.ocl` text (optionally rendered with local `--glossary G` display names outside the hash; `--glossary` requires `--show-contract`).
 3. **`validate embedded contract`** (neither flag): checks internal consistency of `.text`, `.ode.ocl`, and `.proof`, without checking against any external expectation.
 
 To cross-check the decoded `.statement` and `.proof` file with **both** independent verifiers (Lean 4 `odeverify` and standalone Rust `proof-core/verify2-rs` / `ode-verify2`), or to verify without installing Lean, pass `--verifier`:
@@ -66,7 +68,7 @@ ode audit path/to/binary --proof path/to/binary.proof --verifier verify2
 
 ### Canonical-Text Contract Identifiers
 
-An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical `.ocl` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including `requires`, `needs`, `stack`, `returns`, `ensures`, `writes`, `decreases`, and `trace depends on`—enters `.ode.ocl` and its digest, while author names, comments, register `calling` clauses, and local stack-slot placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their caller obligations match, and receive distinct identifiers whenever their caller obligations differ (such as `stack 8` vs. `stack 16`, `needs avx`, or different alignment). Every exported linker symbol is `ode_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
+An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical `.ocl` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including `requires`, `needs`, `stack`, `returns`, `ensures`, `writes`, `decreases`, and `trace depends on`—enters `.ode.ocl` and its digest, while author names, comments, register `calling` clauses, and local stack-slot placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their entire canonical contracts match, and receive distinct identifiers whenever any definition, clause, or caller duty differs (such as `stack 8` vs. `stack 16`, `needs avx`, or different alignment). Every exported linker symbol is `ode_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
 
 When you already know the expected contract hash (for example, from a prior review or registry),
 pass it to `--expect-contract` so the tool checks it:

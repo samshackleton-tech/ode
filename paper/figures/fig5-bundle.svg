@@ -27,11 +27,11 @@
   <text x="232" y="30" text-anchor="start" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21" letter-spacing="0.6">2. SHARED FRONT END (PYTHON)</text>
   <text x="232" y="43" text-anchor="start" font-family="Palatino" font-size="7.8" font-weight="normal" font-style="italic" fill="#9E2A2B">Relied on by both verifiers below</text>
   <rect x="232" y="52" width="188" height="34" rx="1.5" fill="#FFFFFF" stroke="#CFC9BC" stroke-width="0.8"/>
-  <text x="242" y="66" text-anchor="start" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21">ELF &amp; coverage audit</text>
-  <text x="242" y="79" text-anchor="start" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">100% .text · 0 hooks · 0 ext calls</text>
+  <text x="242" y="66" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">ELF64 subset &amp; .text coverage</text>
+  <text x="242" y="79" text-anchor="start" font-family="Palatino" font-size="7.5" font-weight="normal" font-style="normal" fill="#5B6470">100% .text · 0 extra exec · 0 hooks</text>
   <rect x="232" y="92" width="188" height="34" rx="1.5" fill="#FFFFFF" stroke="#CFC9BC" stroke-width="0.8"/>
-  <text x="242" y="106" text-anchor="start" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21">Contract ID &amp; audit mode</text>
-  <text x="242" y="119" text-anchor="start" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">BLAKE3(.ode.ocl) == expected ID</text>
+  <text x="242" y="106" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">Contract ID &amp; audit mode</text>
+  <text x="242" y="119" text-anchor="start" font-family="Palatino" font-size="7.5" font-weight="normal" font-style="normal" fill="#5B6470">match mode: == Bob's expected ID</text>
   <rect x="232" y="132" width="188" height="34" rx="1.5" fill="#FFFFFF" stroke="#CFC9BC" stroke-width="0.8"/>
   <text x="242" y="146" text-anchor="start" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21">ISA byte decode -&gt; .statement</text>
   <text x="242" y="159" text-anchor="start" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">x86-64 / AArch64 -&gt; decoded rows</text>

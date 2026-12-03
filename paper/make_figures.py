@@ -115,41 +115,43 @@ def make_fig1():
         text(26, 200, "• Author names & comments", size=8.0, fill=SLATE),
         text(26, 216, "(all outside Bob's check)", size=7.6, fill=MUTED, style="italic"),
 
-        # Boundary line & delivered artifacts
+        # Boundary line & delivered artifacts (strictly Alice -> Bob)
         line(204, 8, 204, 238, stroke=SLATE, sw=0.8, dash="3,3"),
-        text(260, 25, "DELIVERED", size=7.8, fill=SLATE, anchor="middle", weight="bold", spacing="0.8"),
+        text(260, 25, "DELIVERED BY ALICE", size=7.5, fill=SLATE, anchor="middle", weight="bold", spacing="0.6"),
 
-        rect(214, 38, 92, 42, fill=WHITE, stroke=CHARCOAL, sw=0.9),
-        text(260, 56, "Object (.o)", font=MONO, size=8.0, fill=INK, anchor="middle", weight="bold"),
-        text(260, 70, "bytes + .ode.ocl", size=7.5, fill=SLATE, anchor="middle"),
-        line(182, 66, 212, 59, stroke=INK, sw=0.85, marker="arr-ink"),
-        line(306, 59, 326, 68, stroke=INK, sw=0.9, marker="arr-ink"),
+        rect(214, 48, 92, 46, fill=WHITE, stroke=CHARCOAL, sw=0.9),
+        text(260, 67, "Object (.o)", font=MONO, size=8.2, fill=INK, anchor="middle", weight="bold"),
+        text(260, 82, "bytes + .ode.ocl", size=7.6, fill=SLATE, anchor="middle"),
+        line(182, 68, 212, 70, stroke=INK, sw=0.85, marker="arr-ink"),
+        line(306, 70, 332, 74, stroke=INK, sw=0.9, marker="arr-ink"),
 
-        rect(214, 94, 92, 42, fill=WHITE, stroke=CHARCOAL, sw=0.8),
-        text(260, 112, "Proof (.proof)", font=MONO, size=7.9, fill=INK, anchor="middle"),
-        text(260, 126, "separate file", size=7.5, fill=SLATE, anchor="middle"),
-        line(182, 82, 212, 115, stroke=INK, sw=0.85, marker="arr-ink"),
-        line(306, 115, 326, 102, stroke=INK, sw=0.9, marker="arr-ink"),
+        rect(214, 114, 92, 46, fill=WHITE, stroke=CHARCOAL, sw=0.85),
+        text(260, 133, "Proof (.proof)", font=MONO, size=8.0, fill=INK, anchor="middle", weight="bold"),
+        text(260, 148, "separate file", size=7.6, fill=SLATE, anchor="middle"),
+        line(182, 84, 212, 134, stroke=INK, sw=0.85, marker="arr-ink"),
+        line(306, 134, 332, 110, stroke=INK, sw=0.9, marker="arr-ink"),
 
-        rect(214, 156, 92, 46, fill=WHITE, stroke=CHARCOAL, sw=0.9),
-        text(260, 173, "Expected ID", size=8.2, fill=INK, anchor="middle", weight="bold"),
-        text(260, 186, "<52-char>.ocl", font=MONO, size=7.2, fill=INK, anchor="middle"),
-        text(260, 197, "from Bob's spec", size=7.3, fill=SLATE, anchor="middle", style="italic"),
-        line(306, 178, 326, 124, stroke=ACCENT, sw=0.85, marker="arr-accent"),
-
-        # Right zone: Bob's Reliance Set (split AFTER decoding!)
+        # Right zone: Bob's Audit — Reliance Set (split AFTER decoding!)
         rect(322, 12, 352, 224, fill=SAND, stroke=CHARCOAL, sw=1.0),
-        text(334, 30, "BOB'S AUDIT  —  THE RELIANCE SET  (SPLIT AFTER DECODING)", size=7.9, fill=INK, weight="bold", spacing="0.5"),
+        text(334, 30, "BOB'S AUDIT  —  RELIANCE SET  (SPLIT AFTER DECODING)", size=7.9, fill=INK, weight="bold", spacing="0.5"),
         text(334, 43, "Shared Python front end decodes; independent verifiers check the statement", size=7.7, fill=SLATE, style="italic"),
 
         # Stage 1: Shared Python Front End
-        rect(334, 54, 108, 92, fill=WHITE, stroke=CHARCOAL, sw=0.9),
+        rect(334, 54, 108, 90, fill=WHITE, stroke=CHARCOAL, sw=0.9),
         text(388, 70, "Shared Front End", size=8.4, fill=INK, anchor="middle", weight="bold"),
         text(388, 84, "ode audit (Python)", font=MONO, size=7.1, fill=INK, anchor="middle"),
-        text(388, 99, "• ELF & coverage", size=7.6, fill=SLATE, anchor="middle"),
-        text(388, 112, "• .ode.ocl BLAKE3", size=7.6, fill=SLATE, anchor="middle"),
-        text(388, 125, "• ISA byte decode", size=7.6, fill=SLATE, anchor="middle"),
-        text(388, 139, "-> .statement", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),
+        text(388, 98, "• ELF & .text cov", size=7.6, fill=SLATE, anchor="middle"),
+        text(388, 111, "• .ode.ocl BLAKE3", size=7.6, fill=SLATE, anchor="middle"),
+        text(388, 124, "• ISA byte decode", size=7.6, fill=SLATE, anchor="middle"),
+        text(388, 137, "-> .statement", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),
+
+        # Bob-side independent Expected ID (match mode only — NOT delivered by Alice!)
+        rect(334, 162, 108, 62, fill=IVORY, stroke=ACCENT, sw=0.9),
+        text(388, 178, "Bob's Expected ID", size=8.0, fill=ACCENT, anchor="middle", weight="bold"),
+        text(388, 192, "--expect-contract", font=MONO, size=6.9, fill=INK, anchor="middle"),
+        text(388, 205, "from Bob's own spec", size=7.3, fill=SLATE, anchor="middle", style="italic"),
+        text(388, 217, "(match mode only)", size=7.2, fill=SLATE, anchor="middle"),
+        line(388, 162, 388, 146, stroke=ACCENT, sw=0.9, marker="arr-accent"),
 
         # Arrows splitting to two independent verifiers
         line(442, 82, 466, 74, stroke=INK, sw=0.9, marker="arr-ink"),
@@ -175,12 +177,13 @@ def make_fig1():
         text(630, 103, "shown", font=MONO, size=9.0, fill=ACCENT, anchor="middle", weight="bold"),
         text(630, 117, "ode_<52>", font=MONO, size=7.1, fill=INK, anchor="middle"),
 
-        # Shared ISA Tables below
-        rect(334, 162, 330, 62, fill=WHITE, stroke=SLATE, sw=0.8),
-        text(499, 178, "Instruction Semantics Tables  (relied on by decoder & both verifiers)", size=8.2, fill=INK, anchor="middle", weight="bold"),
-        text(499, 194, f"core/x86.tab ({x86_n} rows)   ·   arm64/arm64.tab ({arm_n} rows)", font=MONO, size=7.7, fill=INK, anchor="middle"),
-        text(499, 210, "AArch64 74/74 proved vs arm64-semantics; both tables sampled on real CPUs", size=7.6, fill=SLATE, anchor="middle", style="italic"),
-        line(388, 162, 388, 148, stroke=INK, sw=0.8, marker="arr-ink"),
+        # Shared ISA Tables below verifiers (relied on by decoder & both verifiers)
+        rect(454, 162, 210, 62, fill=WHITE, stroke=SLATE, sw=0.8),
+        text(559, 178, "Instruction Tables (relied on)", size=8.0, fill=INK, anchor="middle", weight="bold"),
+        text(559, 193, f"x86.tab ({x86_n}) · arm64.tab ({arm_n})", font=MONO, size=7.4, fill=INK, anchor="middle"),
+        text(559, 207, "AArch64 74/74 vs arm64-semantics", size=7.2, fill=SLATE, anchor="middle", style="italic"),
+        text(559, 218, "both tables sampled on real CPUs", size=7.1, fill=SLATE, anchor="middle", style="italic"),
+        line(454, 180, 442, 138, stroke=INK, sw=0.75, marker="arr-ink"),
         line(521, 162, 521, 150, stroke=INK, sw=0.8, marker="arr-ink"),
     ]
     (OUT / "fig1-boundary.svg").write_text(svg_wrap(w, h, "\n".join(parts)))
@@ -412,12 +415,12 @@ def make_fig5():
         text(232, 43, "Relied on by both verifiers below", size=7.8, fill=ACCENT, style="italic"),
 
         rect(232, 52, 188, 34, fill=WHITE, stroke=RULE, sw=0.8),
-        text(242, 66, "ELF & coverage audit", size=8.1, fill=INK, weight="bold"),
-        text(242, 79, "100% .text · 0 hooks · 0 ext calls", size=7.6, fill=SLATE),
+        text(242, 66, "ELF64 subset & .text coverage", size=8.0, fill=INK, weight="bold"),
+        text(242, 79, "100% .text · 0 extra exec · 0 hooks", size=7.5, fill=SLATE),
 
         rect(232, 92, 188, 34, fill=WHITE, stroke=RULE, sw=0.8),
-        text(242, 106, "Contract ID & audit mode", size=8.1, fill=INK, weight="bold"),
-        text(242, 119, "BLAKE3(.ode.ocl) == expected ID", size=7.6, fill=SLATE),
+        text(242, 106, "Contract ID & audit mode", size=8.0, fill=INK, weight="bold"),
+        text(242, 119, "match mode: == Bob's expected ID", size=7.5, fill=SLATE),
 
         rect(232, 132, 188, 34, fill=WHITE, stroke=RULE, sw=0.8),
         text(242, 146, "ISA byte decode -> .statement", size=8.1, fill=INK, weight="bold"),

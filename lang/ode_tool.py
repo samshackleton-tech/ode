@@ -2373,6 +2373,8 @@ def main(argv=None):
 
     if args.cmd == "audit":
         import ode_audit
+        if args.glossary and not args.show_contract:
+            raise ValueError("--glossary requires --show-contract")
         res = ode_audit.audit_binary(
             args.binary, args.proof,
             expect_contract=args.expect_contract,

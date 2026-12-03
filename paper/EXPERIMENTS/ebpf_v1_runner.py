@@ -163,11 +163,11 @@ def build_initial_user_prompt(target: str) -> str:
 
 def parse_audit_metrics(audit_out: str) -> dict:
     m = re.search(
-        r"COVERAGE:\s+100% of executable code \((.+?)\)",
+        r"COVERAGE:\s+100% of (?:executable code|\.text) \((.+?)\)",
         audit_out,
     )
     info = {"coverage_line": m.group(1) if m else None}
-    mi = re.search(r"(\d+) instructions,\s+(\d+) B", audit_out)
+    mi = re.search(r"(\d+) instructions,\s+(\d+)(?:/\d+)? B", audit_out)
     if mi:
         info["instructions"] = int(mi.group(1))
         info["bytes"] = int(mi.group(2))

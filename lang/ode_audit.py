@@ -590,8 +590,8 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
 # ---------------------------------------------------------------------------
 
 def _extract_ocl_obligations(canonical_ocl):
-    """Extract caller-facing obligations (requires count, CPU needs, stack bound, trace policy) from a canonical `.ocl`."""
-    req_n = 0
+    """Extract caller obligations (`requires`, `needs`, `stack`) and callee `trace` policy from canonical `.ocl`."""
+    reqs = []
     needs = []
     stack = None
     trace = "nothing"
@@ -606,7 +606,7 @@ def _extract_ocl_obligations(canonical_ocl):
         if s == "}":
             break
         if s.startswith("requires "):
-            req_n += 1
+            reqs.append(s[len("requires "):].strip())
         elif s.startswith("needs "):
             needs.append(s[6:].strip())
         elif s.startswith("stack "):
@@ -614,7 +614,8 @@ def _extract_ocl_obligations(canonical_ocl):
         elif s.startswith("trace depends on "):
             trace = s[len("trace depends on "):].strip()
     return {
-        "requires_count": req_n,
+        "requires": reqs,
+        "requires_count": len(reqs),
         "needs": needs,
         "stack": stack if stack is not None else "0",
         "trace": trace,
@@ -671,6 +672,7 @@ def audit_binary(
         "contract_b32": None,
         "symbol": None,
         "target": None,
+        "abi": None,
         "contract_source": None,
         "canonical_ocl": None,
         "obligations": None,
@@ -697,6 +699,7 @@ def audit_binary(
         return res
     target = elf["target"]
     res["target"] = target
+    res["abi"] = "AAPCS64 (arm64 C ABI)" if target == "arm64" else "SysV AMD64 (x86-64 C ABI)"
 
     # 3. Reject startup/teardown hooks and extra executable sections.
     for s in elf["sections"][1:]:
@@ -993,7 +996,9 @@ def audit_binary(
         "code_bytes": covered_end,
         "text_bytes": len(text_bytes),
         "exported_symbols": 1,
+        "extra_exec_sections": 0,
         "hooks": 0,
+        "undef_symbols": 0,
     }
 
     # 9. Invoke the selected verifier(s) on ALL functions in topological order!
@@ -1084,6 +1089,8 @@ def format_audit_report(res, show_contract=False, glossary=None):
         lines.append(f"  AUDIT MODE:        {_AUDIT_MODE_LABELS.get(mode, mode)}")
     if res.get("target"):
         lines.append(f"  TARGET:            {res['target']}")
+    if res.get("abi"):
+        lines.append(f"  ABI:               {res['abi']}")
     if res.get("binary_b32"):
         lines.append(f"  BLAKE3(binary):    {res['binary_b32']}")
     if res.get("contract_b32"):
@@ -1092,10 +1099,22 @@ def format_audit_report(res, show_contract=False, glossary=None):
         lines.append(f"  SYMBOL:            {res['symbol']}")
     obs = res.get("obligations") or {}
     if obs:
+        reqs = obs.get("requires") or []
+        req_n = obs.get("requires_count", len(reqs))
+        if req_n == 0:
+            req_s = "0"
+        else:
+            joined_reqs = "; ".join(reqs)
+            if reqs and len(reqs) <= 3 and len(joined_reqs) <= 80:
+                req_s = f"{req_n} ({joined_reqs})"
+            else:
+                req_s = f"{req_n} (inspect via --show-contract)"
         needs_s = ", ".join(obs["needs"]) if obs.get("needs") else "none"
         lines.append(
-            f"  OBLIGATIONS:       requires={obs.get('requires_count', 0)}, "
-            f"needs={needs_s}, stack={obs.get('stack', '0')}, trace={obs.get('trace', 'nothing')}"
+            f"  OBLIGATIONS:       requires={req_s}, needs={needs_s}, stack={obs.get('stack', '0')}"
+        )
+        lines.append(
+            f"  TRACE POLICY:      trace depends on {obs.get('trace', 'nothing')}"
         )
     cov = res.get("coverage") or {}
     if cov:
@@ -1107,9 +1126,12 @@ def format_audit_report(res, show_contract=False, glossary=None):
             else f"{n_fn} function"
         )
         lines.append(
-            f"  COVERAGE:          100% of executable code "
+            f"  COVERAGE:          100% of .text "
             f"({fn_desc}, {cov['instructions']} instructions, "
-            f"{cov['code_bytes']} B, {cov['exported_symbols']} exported symbol, {cov['hooks']} hooks)"
+            f"{cov['code_bytes']}/{cov['text_bytes']} B; "
+            f"{cov['exported_symbols']} exported symbol, "
+            f"{cov.get('extra_exec_sections', 0)} extra exec sections, "
+            f"{cov['hooks']} hooks, {cov.get('undef_symbols', 0)} external undefs)"
         )
     if res.get("front_end"):
         lines.append(f"  FRONT END:         {res['front_end']}")
