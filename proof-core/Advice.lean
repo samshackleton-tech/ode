@@ -258,11 +258,11 @@ private def tagPc (pc : Nat) (m : V α) : V α := fun st =>
 
 /-- Mirror of `Core.onward` that records the exact `pc` of any refusal and reports a loop with no `place`
 as soon as a path returns to an instruction it already visited without passing a `place`.
-`visited` records `(pc, liveCountAtEntry)` along the current active path so completed sibling
-branches never count toward a later loop's budget. -/
+`visited` maps each `pc` on the current active path to `(visitCount, firstLiveCount)` in O(1) so
+completed sibling branches never count toward a later loop's budget. -/
 def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (base : Sym) (seen : List Seen) (jstack : List Nat)
-    (visited : List (Nat × Nat))
-    (go : Sym → List Seen → List Nat → List JoinEntry → List (Nat × Nat) → Sym → Nat → V (List JoinEntry))
+    (visited : Std.HashMap Nat (Nat × Nat))
+    (go : Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → Sym → Nat → V (List JoinEntry))
     (jdone : List JoinEntry) (next : Sym × Next) : V (List JoinEntry) :=
   match next.2 with
   | .returned => pure jdone
@@ -270,13 +270,11 @@ def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (base : Sym) (seen : List Seen
     match ctx.places.find? (fun p => p.pc == pc') with
     | none => fun st =>
       let curLives := livePrefix.getD st.next (livePrefix.getD (livePrefix.size - 1) 0)
-      let hits := visited.filter (·.1 == pc')
-      let vc := hits.length
-      let firstLives := match hits.getLast? with | some (_, l) => l | none => curLives
+      let (vc, firstLives) := visited.getD pc' (0, curLives)
       let loopLives := curLives - firstLives
       if vc ≥ 65 ∨ (vc ≥ 4 ∧ loopLives ≥ 150) then
         .error s!"at +{pc'}\nrefused: path returned to +{pc'} with no place"
-      else go base seen jstack jdone ((pc', curLives) :: visited) next.1 pc' st
+      else go base seen jstack jdone (visited.insert pc' (vc + 1, firstLives)) next.1 pc' st
     | some p =>
       if p.isJoin then
         if jstack.contains pc' then
@@ -293,7 +291,7 @@ def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (base : Sym) (seen : List Seen
             | some first => do
               tagPc pc' (arriveJoin ctx p first next.1)
               let g ← tagPc pc' (generalizeJoin ctx p first)
-              let jdone' ← go base seen (pc' :: jstack) jdone [(pc', 0)] { g with q := { regq := first.q.regq, fq := first.q.fq } } pc'
+              let jdone' ← go base seen (pc' :: jstack) jdone (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) { g with q := { regq := first.q.regq, fq := first.q.fq } } pc'
               pure (⟨p, first⟩ :: jdone')
       else
         match seen.find? (fun e => e.place.pc == pc') with
@@ -303,22 +301,23 @@ def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (base : Sym) (seen : List Seen
           let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq }
           let g' := { g with q := q0 }
           let _ ← go g' (⟨p, d, { first with q := q0 }⟩ :: seen)
-                       [] [] [(pc', 0)] g' pc'
+                       [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) g' pc'
           pure jdone
 
-def exploreAt (ctx : Ctx) (livePrefix : Array Nat) : Nat → Sym → List Seen → List Nat → List JoinEntry → List (Nat × Nat) → Sym → Nat → V (List JoinEntry)
+def exploreAt (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (livePrefix : Array Nat) : Nat → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → Sym → Nat → V (List JoinEntry)
   | 0, _, _, _, _, _, _, pc => fun _ => .error s!"at +{pc}\nrefused: a path longer than the verifier goes"
   | fuel + 1, base, seen, jstack, jdone, visited, s, pc =>
-    match ctx.code.lookup pc with
+    match codeMap.get? pc with
     | none => fun _ => .error s!"at +{pc}\nrefused: no instruction at {pc}"
     | some i => do
       let s ← tagPc pc (symClears ctx pc CLEARS s)
       tagPc pc (runChecks ctx pc s)
       let nexts ← tagPc pc (symNext ctx s i)
-      fold (onwardAt ctx livePrefix base seen jstack visited (exploreAt ctx livePrefix fuel)) jdone nexts
+      fold (onwardAt ctx livePrefix base seen jstack visited (exploreAt ctx codeMap livePrefix fuel)) jdone nexts
 
 /-- Diagnostic run of `verify` on one function: `none` if shown, else `at +PC\nWHY`. -/
 def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=
+  let codeMap : Std.HashMap Nat Instr := ctx.code.foldl (fun m (pc, i) => m.insert pc i) {}
   let livePrefix := Id.run do
     let mut arr := Array.mkEmpty (proof.length + 1)
     let mut acc : Nat := 0
@@ -330,7 +329,7 @@ def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=
   let run (c : Ctx) : Option String :=
     let s0 := entrySym c
     let act : V Unit := do
-      let _ ← exploreAt c livePrefix PATH s0 [] [] [] [(0, 0)] s0 0
+      let _ ← exploreAt c codeMap livePrefix PATH s0 [] [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert 0 (1, 0)) s0 0
       if ← finished then pure () else refuse "the proof says more than is asked of it"
     match act (Items.ofList proof) with
     | .ok _ => none
