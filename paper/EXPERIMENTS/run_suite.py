@@ -826,6 +826,14 @@ def build_initial_user_prompt(task: dict, target: str) -> str:
             f"(either as a portable High-Level Ode body `{{ ... }}` or inside `{blk_hdr}`, "
             f"plus any optional private helper `fn`s or `inline fn`s defined before `{task['entry_fn']}`)."
         )
+    extra_spec_sections = ""
+    for rel in task.get("prompt_extra_specs") or []:
+        ep = ROOT / rel
+        extra_spec_sections += (
+            f"\n---\n\n"
+            f"## Imported Specification (`{ep.name}`)\n\n"
+            f"```ode\n{ep.read_text(encoding='utf-8')}\n```\n"
+        )
     return (
         f"## Task\n\n"
         f"{task['task_summary']} Target architecture: `{target}`.\n\n"
@@ -841,6 +849,7 @@ def build_initial_user_prompt(task: dict, target: str) -> str:
         f"## Complete Target Instruction Table (`{tab_rel}`)\n\n```\n{tab_text}\n```\n\n"
         f"---\n\n"
         f"## Complete Specification (`{task['spec_basename']}`)\n\n```ode\n{spec_text}\n```\n"
+        f"{extra_spec_sections}"
     )
 
 
@@ -1055,6 +1064,9 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
     with tempfile.TemporaryDirectory(prefix=f"ode_cell_{cell_id}_") as td:
         work = Path(td)
         shutil.copy2(spec_src, work / task["spec_basename"])
+        for rel in task.get("extra_modules") or []:
+            ep = ROOT / rel
+            shutil.copy2(ep, work / ep.name)
         cand = work / f"{task['id']}.ode"
         out_o = work / "out.o"
         out_p = work / "out.proof"
@@ -1809,6 +1821,7 @@ DEFAULT_FAST_MODELS = [
 ]
 
 _LPT_TASK_WEIGHT = {
+    "chacha20_poly1305": 80,
     "aes128_gcm": 72,
     "poly1305_mac": 68,
     "aes128_ctr64": 64,
@@ -1886,6 +1899,8 @@ def _ref_cache_key(task: dict, tgt: str) -> str:
         paths.append(VERIFY2)
     if task.get("native_harness"):
         paths.append(ROOT / task["native_harness"])
+    for rel in task.get("extra_modules") or []:
+        paths.append(ROOT / rel)
     std_dir = ROOT / "std"
     if std_dir.is_dir():
         paths.extend(sorted(std_dir.glob("*.ode")))
@@ -1935,6 +1950,9 @@ def check_references(tasks: list[dict], targets: list[str], x86_exec_script: str
         with tempfile.TemporaryDirectory(prefix="ode_ref_") as td:
             td_p = Path(td)
             shutil.copy2(ROOT / task["spec_file"], td_p / task["spec_basename"])
+            for rel in task.get("extra_modules") or []:
+                ep = ROOT / rel
+                shutil.copy2(ep, td_p / ep.name)
             cand = td_p / f"{task['id']}.ode"
             shutil.copy2(ROOT / ref, cand)
             out_o, out_p = td_p / "out.o", td_p / "out.proof"
