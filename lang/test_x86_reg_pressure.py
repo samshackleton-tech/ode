@@ -37,13 +37,19 @@ def _has_verifiers():
 
 
 def _host_arch():
+    sys_name = platform.system()
     m = platform.machine().lower()
-    return "arm64" if m in ("arm64", "aarch64") else "x86_64"
+    if sys_name == "Linux" and m in ("x86_64", "amd64"):
+        return "x86_64"
+    if sys_name == "Darwin" and m in ("arm64", "aarch64"):
+        return "arm64"
+    return None
 
 
 def _run_native_x86_or_arm64(obj_path, sym_name, target, call_cb):
     """Link/load compiled `.o` on matching host silicon and invoke `call_cb(fn_ptr)`."""
-    if target != _host_arch():
+    host = _host_arch()
+    if host is None or target != host:
         return None
     if platform.system() == "Linux":
         with tempfile.TemporaryDirectory(prefix="ode_reg_nat_") as td:
@@ -68,6 +74,8 @@ def _run_native_x86_or_arm64(obj_path, sym_name, target, call_cb):
                     disp = (tgt - r_off) >> 2
                     w = struct.unpack_from("<I", tbuf, r_off)[0]
                     struct.pack_into("<I", tbuf, r_off, (w & 0xFC000000) | (disp & 0x03FFFFFF))
+                else:
+                    raise RuntimeError(f"unsupported relocation type {rtype} at offset {r_off}")
     ps = os.sysconf("SC_PAGESIZE")
     sz = ((len(tbuf) + ps - 1) // ps) * ps or ps
     libc = ctypes.CDLL("libSystem.B.dylib")
@@ -160,8 +168,10 @@ fn mix16({p_out}, {p_a}, {p_b}, n: number)
                     self.assertTrue(res["verifiers"]["verify2"]["ok"])
                     cids[(label, tgt)] = res["contract_b32"]
                     if label == "stack" and tgt == _host_arch():
-                        a_in = bytes(range(16))
-                        b_in = bytes(0xA0 + i for i in range(16))
+                        a_in = bytes((i * 17 + 3) & 0xFF for i in range(16))
+                        b_in = bytes((i * 5 + 0xA1) & 0xFF for i in range(16))
+                        want = bytes(x ^ y for x, y in zip(a_in, b_in))
+                        self.assertEqual(len(set(want)), 16, "oracle must have 16 distinct lane values")
                         out_buf = (ctypes.c_uint8 * 16)()
                         a_buf = (ctypes.c_uint8 * 16)(*a_in)
                         b_buf = (ctypes.c_uint8 * 16)(*b_in)
@@ -175,7 +185,6 @@ fn mix16({p_out}, {p_a}, {p_b}, n: number)
                                 fty(fn_or_addr)(out_buf, a_buf, b_buf, 16)
                             return bytes(out_buf)
                         got = _run_native_x86_or_arm64(out_o, f"ode_{res['contract_b32']}", tgt, _call)
-                        want = bytes(x ^ y for x, y in zip(a_in, b_in))
                         self.assertEqual(got, want)
             self.assertEqual(len(set(cids.values())), 1, cids)
 
@@ -357,15 +366,151 @@ fn caller8(x0: u64, x1: u64, x2: u64, x3: u64, x4: u64, x5: u64) -> u64
             leaf_calling = leaf_fn["impls"]["x86_64"]["hl_meta"]["auto_calling"]
             for reg in ("r9", "r8", "rcx", "rdx"):
                 self.assertIn(reg, leaf_calling, f"leaf_mix should preserve {reg}: {leaf_calling}")
-            # Caller holds 8 scalars across `leaf_mix` with ZERO `stack var`s and ZERO spills!
-            caller_meta = parsed["fns_by_name"]["caller8"]["impls"]["x86_64"]["hl_meta"]
-            self.assertEqual(caller_meta["spills"], 0)
+            # Caller holds 8 scalars across `leaf_mix` with ZERO stack-var slots and ZERO `[rsp` traffic!
+            caller_impl = parsed["fns_by_name"]["caller8"]["impls"]["x86_64"]
+            caller_meta = caller_impl["hl_meta"]
+            self.assertEqual(caller_meta["stack_breakdown"]["stack_var_bytes"], 0)
+            self.assertNotIn("[rsp", "\n".join(caller_impl["lines"]))
             res = ode_audit.pack_verified(
                 p, None, os.path.join(td, "leaf8.o"), os.path.join(td, "leaf8.proof"),
                 fn_name="caller8", target="x86_64", c_abi=True, verifier="both",
             )
             self.assertEqual(res["verdict"], "shown")
             self.assertTrue(res["verifiers"]["verify2"]["ok"])
+
+    @unittest.skipUnless(_has_verifiers(), "odeverify + ode-verify2 required")
+    def test_05_x86_precall_stack_alignment_two_stack_bytes_params(self):
+        """Audit 16 #2: x86-64 SysV caller with 2 stacked `bytes` params (16B), 0 callee-saves,
+        and a non-tail call MUST pad frame so `(push_bytes + frame_bytes) % 16 == 8` (rsp % 16 == 0 at `call`)."""
+        src = """
+fn aligned_callee(a: n bytes, b: n bytes, n: number) -> u64
+    requires n >= 16, n <= 16
+    returns a[0] ^ b[0]
+    trace depends on n
+    stack 64
+{
+    buf tmp[16] align 16
+    tmp.u64(0) := a[0] ^ b[0]
+    return tmp.u64(0)
+}
+
+fn align_caller(stack(x86_64) a: n bytes, stack(x86_64) b: n bytes, n: number) -> u64
+    requires n >= 16, n <= 16
+    returns (a[0] ^ b[0]) + 1
+    trace depends on n
+    stack 128
+{
+    let t: u64 := aligned_callee(a, b, n)
+    return t + 1
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_align_") as td:
+            p = os.path.join(td, "align.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src)
+            parsed = ode_unified.parse_unified(src, src=p, c_abi_fn="align_caller")
+            meta = parsed["fns_by_name"]["align_caller"]["impls"]["x86_64"]["hl_meta"]
+            push_bytes = meta["stack_breakdown"]["callee_saved_bytes"]
+            frame_bytes = meta["frame_bytes"]
+            self.assertEqual(
+                (push_bytes + frame_bytes) % 16, 8,
+                f"SysV pre-call alignment broken: push_bytes={push_bytes}, frame_bytes={frame_bytes}",
+            )
+            out_o = os.path.join(td, "align.o")
+            res = ode_audit.pack_verified(
+                p, None, out_o, os.path.join(td, "align.proof"),
+                fn_name="align_caller", target="x86_64", c_abi=True, verifier="both",
+            )
+            self.assertEqual(res["verdict"], "shown")
+            self.assertTrue(res["verifiers"]["verify2"]["ok"])
+            if _host_arch() == "x86_64":
+                a_buf = (ctypes.c_uint8 * 16)(*([0x5A] + [0] * 15))
+                b_buf = (ctypes.c_uint8 * 16)(*([0x3C] + [0] * 15))
+                def _call(fn):
+                    fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
+                    fn.restype = ctypes.c_uint64
+                    return fn(a_buf, b_buf, 16)
+                got = _run_native_x86_or_arm64(out_o, f"ode_{res['contract_b32']}", "x86_64", _call)
+                self.assertEqual(got, (0x5A ^ 0x3C) + 1)
+
+    def test_06_with_declarations_on_the_stack_unions_and_scopes_to_fn(self):
+        """Audit 16 #5: `with_declarations_on_the_stack` unions other-arch `stack(arch)` qualifiers
+        and strictly scopes parameter edits to the target function's `(...)` header (skipping comments)."""
+        # (a) Union `stack(arm64)` + `stack(x86_64)` -> bare `stack`
+        src_union = "fn f(stack(arm64) b1: 16 bytes, x: u64) -> u64\n{\n  return x\n}\n"
+        rep_union = (
+            "in fn `f`:\n"
+            "  place these declarations on the stack (checked by lowering it so):\n"
+            "    line 1: `stack(x86_64) b1: 16 bytes`\n"
+        )
+        out_union = ode_tool.with_declarations_on_the_stack(src_union, rep_union)
+        self.assertIsNotNone(out_union)
+        self.assertIn("fn f(stack b1: 16 bytes, x: u64)", out_union)
+
+        # (b) Stale recipe for `p` on line 1 (`fn f(q: u64)`) must NOT mutate later `fn g(p: u64)`!
+        src_two = (
+            "fn f(q: u64) -> u64\n{\n  return q\n}\n"
+            "fn g(p: u64) -> u64\n{\n  return p\n}\n"
+        )
+        rep_stale = (
+            "in fn `f`:\n"
+            "  place these declarations on the stack (checked by lowering it so):\n"
+            "    line 1: `stack(x86_64) p: u64`\n"
+        )
+        self.assertIsNone(ode_tool.with_declarations_on_the_stack(src_two, rep_stale))
+
+        # (c) Comment `// p: u64` inside signature is skipped; real param `p: u64` is patched
+        src_cmt = (
+            "fn f(\n"
+            "  // p: u64 comment\n"
+            "  p: u64\n"
+            ") -> u64\n{\n  return p\n}\n"
+        )
+        out_cmt = ode_tool.with_declarations_on_the_stack(src_cmt, rep_stale)
+        self.assertIsNotNone(out_cmt)
+        self.assertIn("// p: u64 comment\n  stack(x86_64) p: u64", out_cmt)
+
+    def test_07_spilled_ptr_addr_legalization_and_bounds(self):
+        """Audit 16 #6: x86-64 never folds out-of-disp32 `+ 2147483648` into `lea`, and arm64
+        rejects spilled pointer stack slot offsets > 32760 instead of emitting unencodable `ldr`."""
+        src_x86 = """
+fn big_disp(stack(x86_64) p: n bytes, n: number, i: u64) -> u64
+    requires n >= 2147483649, i == 0
+    returns p[i + 2147483648]
+    trace depends on n, i
+    stack 64
+{
+    return p[i + 2147483648]
+}
+"""
+        parsed_x = ode_unified.parse_unified(src_x86, src="big_disp.ode", c_abi_fn="big_disp")
+        asm_x = "\n".join(parsed_x["fns_by_name"]["big_disp"]["impls"]["x86_64"]["lines"])
+        self.assertNotIn("+ 2147483648]", asm_x, f"unencodable disp32 leaked into lea:\n{asm_x}")
+
+        src_arm = """
+fn huge_frame(stack(arm64) p: n bytes, n: number) -> u64
+    requires n >= 16
+    returns p[0]
+    trace depends on n
+    stack 40000
+{
+    buf scratch[32768] align 16
+    scratch[0] := 1
+    return p[0]
+}
+"""
+        parsed_a = ode_unified.parse_unified(src_arm, src="huge_frame.ode", c_abi_fn="huge_frame")
+        impl_a = parsed_a["fns_by_name"]["huge_frame"]["impls"]["arm64"]
+        self.assertIsNotNone(impl_a.get("hl_err"), "expected HLErr for arm64 stack slot > 32760")
+        self.assertIn("32760", impl_a["hl_err"])
+
+    def test_08_compute_clobbered_regs_one_op_mul_div(self):
+        """Audit 16 #7: one-operand x86-64 `mul`/`div` clobbers `rax` and `rdx`, NOT its source reg."""
+        import hl_alloc
+        c_mul = hl_alloc._compute_clobbered_regs(["mul rsi"], "x86_64", [], {})
+        self.assertEqual(c_mul, {"rax", "rdx"})
+        c_div = hl_alloc._compute_clobbered_regs(["div rcx"], "x86_64", [], {})
+        self.assertEqual(c_div, {"rax", "rdx"})
 
 
 if __name__ == "__main__":

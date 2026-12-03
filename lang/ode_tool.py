@@ -551,44 +551,109 @@ _RECIPE_PARAM_LINE = re.compile(r"(?m)^    line (\d+): `(stack\(\w+\)) (\w+): [^
 _ALSO = re.compile(r"\n\nalso, in fn `\w+`:\n")
 
 
+def _union_stack_qualifier(existing: str, added: str) -> str | None:
+    """Union two `stack` / `stack(arch)` qualifiers; return None if `added` adds nothing new."""
+    def _arches(q: str) -> set[str]:
+        m = re.fullmatch(r"stack\s*\(\s*([^)]+)\s*\)", q.strip())
+        if m:
+            return {a.strip() for a in m.group(1).split(",") if a.strip()}
+        return {"x86_64", "arm64"}
+    old_a, add_a = _arches(existing), _arches(added)
+    if add_a <= old_a:
+        return None
+    both = old_a | add_a
+    if both >= {"x86_64", "arm64"}:
+        return "stack"
+    return f"stack({next(iter(both))})"
+
+
+def _find_fn_param_span(text: str, start_line_idx: int) -> tuple[int, int] | None:
+    """Return `(open_paren_pos, close_paren_pos)` for the `fn ...(...)` header starting on
+    0-based `start_line_idx`, skipping `//` comments so edits never escape the signature."""
+    pos = 0
+    for _ in range(start_line_idx):
+        nl = text.find("\n", pos)
+        if nl < 0:
+            return None
+        pos = nl + 1
+    n = len(text)
+    i = pos
+    open_p = None
+    depth = 0
+    while i < n:
+        ch = text[i]
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl < 0 else nl + 1
+            continue
+        if open_p is None:
+            if ch == "\n":
+                return None
+            if ch == "(":
+                open_p = i
+                depth = 1
+        else:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return (open_p, i)
+        i += 1
+    return None
+
+
 def with_declarations_on_the_stack(text, report):
-    """The source with `stack(MACHINE) ` written before each declaration that a report of variables without a
-    register gives as the thing to do (`ode_hl.say_without_a_register`): what the coder is told to write.
-    Handles both local `let`/`var` declarations and `fn` signature parameters (`stack(MACHINE) p: ...`).
-    None where the report gives no set of declarations that it has checked by lowering, or one of them is
-    not on its line."""
+    """Apply the declarations that a checked register report names: each local `let` / `var` line gets
+    the reported `stack` / `stack(arch)` prefix, and each signature parameter within that function's
+    `(...)` header gets `how` (unioning with any existing other-arch `stack(...)` qualifier).
+    Returns None where the report names no checked plan, a declaration is not in that header, or
+    a target already covers that arch."""
     if "(checked by lowering it so):" not in report:
         return None
-    lines = text.split("\n")
     local_hits = _RECIPE_LINE.findall(report)
     param_hits = _RECIPE_PARAM_LINE.findall(report)
     if not local_hits and not param_hits:
         return None
+    lines = text.split("\n")
     for num, how, name in local_hits:
-        k = int(num) - 1
-        if not 0 <= k < len(lines) or re.search(r"\bstack\b", lines[k]):
-            return None
-        lines[k], n = re.subn(rf"\b(?=(?:let|var)\s+{re.escape(name)}\b)", how + " ", lines[k], count=1)
-        if n != 1:
-            return None
-    for num, how, name in param_hits:
         k = int(num) - 1
         if not 0 <= k < len(lines):
             return None
-        patched = False
-        for j in range(k, min(len(lines), k + 12)):
-            if re.search(rf"\bstack(?:\s*\([^)]*\))?\s+{re.escape(name)}\s*:", lines[j]):
+        code_part, sep, comment_part = lines[k].partition("//")
+        m_ex = re.search(rf"\b(stack(?:\s*\([^)]*\))?)\s+(?=(?:let|var)\s+{re.escape(name)}\b)", code_part)
+        if m_ex:
+            merged = _union_stack_qualifier(m_ex.group(1), how)
+            if merged is None:
                 return None
-            new_l, n = re.subn(rf"(?<![\w.])(?={re.escape(name)}\s*:)", how + " ", lines[j], count=1)
-            if n == 1:
-                lines[j] = new_l
-                patched = True
-                break
-            if ")" in lines[j] and j > k:
-                break
-        if not patched:
+            code_part = code_part[:m_ex.start(1)] + merged + code_part[m_ex.end(1):]
+        else:
+            code_part, n = re.subn(rf"\b(?=(?:let|var)\s+{re.escape(name)}\b)", how + " ", code_part, count=1)
+            if n != 1:
+                return None
+        lines[k] = code_part + sep + comment_part
+    cur_text = "\n".join(lines)
+    for num, how, name in param_hits:
+        k = int(num) - 1
+        span = _find_fn_param_span(cur_text, k)
+        if span is None:
             return None
-    return "\n".join(lines)
+        open_p, close_p = span
+        inner = cur_text[open_p + 1:close_p]
+        masked = re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), inner)
+        m_ex = re.search(rf"(?<![\w.])(stack(?:\s*\([^)]*\))?)\s+{re.escape(name)}\s*:", masked)
+        if m_ex:
+            merged = _union_stack_qualifier(m_ex.group(1), how)
+            if merged is None:
+                return None
+            new_inner = inner[:m_ex.start(1)] + merged + inner[m_ex.end(1):]
+        else:
+            m_p = re.search(rf"(?<![\w.])({re.escape(name)})\s*:", masked)
+            if not m_p:
+                return None
+            new_inner = inner[:m_p.start(1)] + how + " " + inner[m_p.start(1):]
+        cur_text = cur_text[:open_p + 1] + new_inner + cur_text[close_p:]
+    return cur_text
 
 
 def after_the_declarations(args, report):

@@ -807,9 +807,13 @@ def allocate_vars(self):
             cur_off = (cur_off + extra_align - 1) // extra_align * extra_align + extra_bytes
         if self.arch == "x86_64":
             pbytes = 8 * len(self.callee_saved)
-            need_a16 = self.uses_zmm or extra_align >= 16 or any(b[2] >= 16 for b in self.bufs)
+            has_vec_spill = any(
+                self.var_ty.get(vn) in ("u32x4", "u32x16") and loc[0] == "spill"
+                for vn, loc in self.var_loc.items()
+            )
+            need_a16 = self.uses_zmm or extra_align >= 16 or has_vec_spill or any(b[2] >= 16 for b in self.bufs)
             rf = (cur_off + 15) // 16 * 16 if (cur_off > 0 and need_a16) else ((cur_off + 7) // 8 * 8 if cur_off > 0 else 0)
-            if (rf > 0 or self.has_calls) and need_a16 and ((pbytes + rf + 8) % 16 != 0):
+            if (self.has_calls or (rf > 0 and need_a16)) and ((pbytes + rf + 8) % 16 != 0):
                 rf += 8
             return pbytes + rf + (8 if self.has_calls else 0)
         save_slots = (1 if self.has_calls else 0) + len(self.callee_saved)
@@ -1178,14 +1182,16 @@ def allocate_vars(self):
     stack_var_bytes_total = max(0, off - buf_bytes_total)
     if self.arch == "x86_64":
         push_bytes = 8 * len(self.callee_saved)
-        need_align16 = self.uses_zmm or any(b[2] >= 16 for b in self.bufs)
+        has_vec_spill = any(
+            self.var_ty.get(vn) in ("u32x4", "u32x16") and loc[0] == "spill"
+            for vn, loc in self.var_loc.items()
+        )
+        need_align16 = self.uses_zmm or has_vec_spill or any(b[2] >= 16 for b in self.bufs)
         raw_frame = (off + 15) // 16 * 16 if (off > 0 and need_align16) else ((off + 7) // 8 * 8 if off > 0 else 0)
         # System V entry pushes an 8-byte return address (`rsp % 16 == 8`): pad `raw_frame`
-        # by 8 bytes whenever 16-byte stack alignment is needed (both calls and leaf SIMD/bufs)
-        # so `rsp % 16 == 0` and 16B/64B stack accesses never straddle a 64B cache line.
-        if raw_frame > 0 and need_align16 and ((push_bytes + raw_frame + 8) % 16 != 0):
-            raw_frame += 8
-        elif self.has_calls and need_align16 and ((push_bytes + raw_frame + 8) % 16 != 0):
+        # by 8 bytes whenever this function makes calls (so `rsp % 16 == 0` at every `call`)
+        # or allocates 16-byte-aligned stack slots/buffers/SIMD spills.
+        if (self.has_calls or (raw_frame > 0 and need_align16)) and ((push_bytes + raw_frame + 8) % 16 != 0):
             raw_frame += 8
         self.frame_bytes = raw_frame
         call_slot_bytes = 8 if self.has_calls else 0
@@ -1251,6 +1257,12 @@ def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers, self
                 clob |= (def_c - saved - (self_pres if cn == self_name else set()))
             continue
         if s.startswith(("cmp ", "j", "b.", "push ", "pop ", "str ", "strb ", "st1 ", "stnp ", "prfm ", "prefetcht0 ", "prefetchnta ", "vmovdqu [", "vmovdqu32 [", "vmovntdq [", "mov byte ptr", "mov dword ptr", "mov qword ptr")):
+            continue
+        # x86-64 one-operand multiply/divide writes implicit `rdx:rax`, never its explicit source operand.
+        if arch == "x86_64" and re.match(r"^(?:mul|imul|div|idiv)\s+[a-z0-9]+$", s):
+            for imp_r in ("rax", "rdx"):
+                if imp_r not in saved:
+                    clob.add(imp_r)
             continue
         # First operand of `op dst, ...` or `dst := ...`
         m_as = re.match(r"^([a-z0-9]+)\s*:=", s)

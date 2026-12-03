@@ -463,6 +463,8 @@ class HLLower:
                 self.emit(line, f"sub rsp, {self.frame_bytes}")
             for pname, areg in self.stack_param_spills:
                 sp_off = self.var_loc[pname][1]
+                if not (0 <= sp_off < (1 << 31)):
+                    raise HLErr(f"{self.src}: line {line}: stack slot offset {sp_off} for `{pname}` out of signed 32-bit range")
                 self.emit(line, f"mov qword ptr [rsp + {sp_off}], {areg}")
             for _, areg, cs in self.copied_params:
                 self.emit(line, f"mov {cs}, {areg}")
@@ -478,6 +480,8 @@ class HLLower:
                 slot += 8
             for pname, areg in self.stack_param_spills:
                 sp_off = self.var_loc[pname][1]
+                if not (0 <= sp_off <= 32760 and sp_off % 8 == 0):
+                    raise HLErr(f"{self.src}: line {line}: AArch64 stack slot offset {sp_off} for `{pname}` exceeds 32760 or is not 8-byte aligned")
                 self.emit(line, f"str {areg}, [sp, {sp_off}]")
             for _, areg, cs in self.copied_params:
                 self.emit(line, f"mov {cs}, {areg}")
@@ -633,20 +637,27 @@ class HLLower:
             and (bkind != "reg" or bval != reuse_dst)
             and not self._expr_reads_reg(idx_e, reuse_dst)
         )
+        def _x86_disp32_ok(d):
+            return -(1 << 31) <= d < (1 << 31)
         def _arm_needs_mat(d):
             return self.arch == "arm64" and d != 0 and (d < 0 or (align_req > 1 and d % align_req != 0) or d > 4095)
         if bkind == "spill":
             # Stack-placed `bytes` parameter (`stack(arch) p: N bytes`): reload pointer from `[sp + bval]`.
             def _load_spilled_ptr(dst_r):
                 if self.arch == "x86_64":
+                    if not (0 <= bval < (1 << 31)):
+                        raise HLErr(f"{self.src}: line {line}: stack slot offset {bval} for `{buf_label}` out of signed 32-bit range")
                     self.emit(line, f"mov {dst_r}, qword ptr [rsp + {bval}]")
                 else:
+                    if not (0 <= bval <= 32760 and bval % 8 == 0):
+                        raise HLErr(f"{self.src}: line {line}: AArch64 stack slot offset {bval} for `{buf_label}` exceeds 32760 or is not 8-byte aligned")
                     self.emit(line, f"ldr {dst_r}, [sp, {bval}]")
             if isinstance(idx_e, Num):
                 disp = idx_e.val
+                need_mat = _arm_needs_mat(disp) or (self.arch == "x86_64" and not _x86_disp32_ok(disp))
                 if can_reuse:
                     _load_spilled_ptr(reuse_dst)
-                    if _arm_needs_mat(disp):
+                    if need_mat:
                         self._emit_add_sub(line, "+", reuse_dst, reuse_dst, Num(disp, line))
                         yield reuse_dst, 0
                     else:
@@ -654,81 +665,44 @@ class HLLower:
                     return
                 with self._temp_reg(line, avoid=avoid, why=addr_why) as base_reg:
                     _load_spilled_ptr(base_reg)
-                    if _arm_needs_mat(disp):
+                    if need_mat:
                         self._emit_add_sub(line, "+", base_reg, base_reg, Num(disp, line))
                         yield base_reg, 0
                     else:
                         yield base_reg, disp
                 return
-            if isinstance(idx_e, BinOp) and idx_e.op == "+" and isinstance(idx_e.right, Num):
-                disp = idx_e.right.val
-                with self._hold_expr(idx_e.left, why=f"index `{_expr_brief(idx_e.left)}` of `{buf_name}`") as ireg:
-                    if ireg in self._scratch_pool() and ireg not in avoid:
-                        with self._temp_reg(line, avoid=tuple(avoid) + (ireg,), why=addr_why) as base_reg:
-                            _load_spilled_ptr(base_reg)
-                            if self.arch == "x86_64":
-                                self.emit(line, f"lea {ireg}, [{base_reg} + {ireg} + {disp}]")
-                            else:
-                                self.emit(line, f"add {ireg}, {base_reg}, {ireg}")
-                        if self.arch == "x86_64":
-                            yield ireg, 0
-                        elif _arm_needs_mat(disp):
-                            self._emit_add_sub(line, "+", ireg, ireg, Num(disp, line))
-                            yield ireg, 0
-                        else:
-                            yield ireg, disp
-                        return
-                    if can_reuse and reuse_dst != ireg:
-                        _load_spilled_ptr(reuse_dst)
-                        if self.arch == "x86_64":
-                            self.emit(line, f"lea {reuse_dst}, [{reuse_dst} + {ireg} + {disp}]")
-                            yield reuse_dst, 0
-                        else:
-                            self.emit(line, f"add {reuse_dst}, {reuse_dst}, {ireg}")
-                            if _arm_needs_mat(disp):
-                                self._emit_add_sub(line, "+", reuse_dst, reuse_dst, Num(disp, line))
-                                yield reuse_dst, 0
-                            else:
-                                yield reuse_dst, disp
-                        return
-                    with self._temp_reg(line, avoid=tuple(avoid) + (ireg,), why=addr_why) as base_reg:
-                        _load_spilled_ptr(base_reg)
-                        if self.arch == "x86_64":
-                            self.emit(line, f"lea {base_reg}, [{base_reg} + {ireg} + {disp}]")
-                            yield base_reg, 0
-                        else:
-                            self.emit(line, f"add {base_reg}, {base_reg}, {ireg}")
-                            if _arm_needs_mat(disp):
-                                self._emit_add_sub(line, "+", base_reg, base_reg, Num(disp, line))
-                                yield base_reg, 0
-                            else:
-                                yield base_reg, disp
-                return
-            with self._hold_expr(idx_e, why=f"index `{_expr_brief(idx_e)}` of `{buf_name}`") as ireg:
+            # Unified `(idx_part, disp)` path for both `i` and `i + const` (only fold signed disp32 on x86_64).
+            if (isinstance(idx_e, BinOp) and idx_e.op == "+" and isinstance(idx_e.right, Num)
+                    and (self.arch != "x86_64" or _x86_disp32_ok(idx_e.right.val))):
+                idx_part, disp = idx_e.left, idx_e.right.val
+            else:
+                idx_part, disp = idx_e, 0
+            def _emit_comb(dst_r, base_r, idx_r):
+                if self.arch == "x86_64":
+                    d_sfx = f" + {disp}" if disp > 0 else (f" - {-disp}" if disp < 0 else "")
+                    self.emit(line, f"lea {dst_r}, [{base_r} + {idx_r}{d_sfx}]")
+                    return 0
+                self.emit(line, f"add {dst_r}, {base_r}, {idx_r}")
+                if _arm_needs_mat(disp):
+                    self._emit_add_sub(line, "+", dst_r, dst_r, Num(disp, line))
+                    return 0
+                return disp
+            with self._hold_expr(idx_part, why=f"index `{_expr_brief(idx_part)}` of `{buf_name}`") as ireg:
                 if ireg in self._scratch_pool() and ireg not in avoid:
                     with self._temp_reg(line, avoid=tuple(avoid) + (ireg,), why=addr_why) as base_reg:
                         _load_spilled_ptr(base_reg)
-                        if self.arch == "x86_64":
-                            self.emit(line, f"lea {ireg}, [{base_reg} + {ireg}]")
-                        else:
-                            self.emit(line, f"add {ireg}, {base_reg}, {ireg}")
-                    yield ireg, 0
+                        out_disp = _emit_comb(ireg, base_reg, ireg)
+                    yield ireg, out_disp
                     return
                 if can_reuse and reuse_dst != ireg:
                     _load_spilled_ptr(reuse_dst)
-                    if self.arch == "x86_64":
-                        self.emit(line, f"lea {reuse_dst}, [{reuse_dst} + {ireg}]")
-                    else:
-                        self.emit(line, f"add {reuse_dst}, {reuse_dst}, {ireg}")
-                    yield reuse_dst, 0
+                    out_disp = _emit_comb(reuse_dst, reuse_dst, ireg)
+                    yield reuse_dst, out_disp
                     return
                 with self._temp_reg(line, avoid=tuple(avoid) + (ireg,), why=addr_why) as base_reg:
                     _load_spilled_ptr(base_reg)
-                    if self.arch == "x86_64":
-                        self.emit(line, f"lea {base_reg}, [{base_reg} + {ireg}]")
-                    else:
-                        self.emit(line, f"add {base_reg}, {base_reg}, {ireg}")
-                    yield base_reg, 0
+                    out_disp = _emit_comb(base_reg, base_reg, ireg)
+                    yield base_reg, out_disp
             return
         if bkind == "buf":
             if isinstance(idx_e, Num):

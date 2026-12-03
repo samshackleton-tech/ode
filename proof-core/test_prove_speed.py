@@ -312,11 +312,72 @@ fn batch_unkept_demo(buf: n bytes, n: u64) -> u64
 
         msg = str(ctx.exception)
         self.assertIn("symbolic state grew past 800 linear facts", msg, f"unexpected error:\n{msg}")
-        # Without `_non_keep_refusal`, `if preseeded:` wipes `keep = {}` and restarts through
-        # clobbered registers; with the fix: <= 2 Prover starts!
+        # Fallback tests `keep = {}`, batch-drops all clobbered regs back to `prev_place_lines` in ONE shot,
+        # and stops immediately without re-running the loop body (<= 3 Prover starts vs >= 10 before).
         self.assertLessEqual(
-            len(starts), 2,
-            f"expected <= 2 Prover starts (no preseeded fallback on 800-fact limit), got {len(starts)}",
+            len(starts), 3,
+            f"expected <= 3 Prover starts (batch fallback detects no restored reg), got {len(starts)}",
+        )
+
+    def test_5_fallback_convergence_ignores_named_loop_vars_and_never_replays_identical_places(self):
+        """Causal test for rendered-place convergence (`next_place_lines == prev_place_lines`):
+        When a loop `place` names modified registers (`i`, `acc`), `places()` already omits them from
+        the `keep` line. After a `preseeded` failure triggers the `keep = {}` fallback and batch
+        `Unkept` drops all unnamed clobbered registers, the raw `keep[pc]` dict STILL contains the
+        named loop registers even though the rendered `places()` header is byte-for-byte identical
+        to the failed preseeded run. Comparing rendered places (`next_place_lines == prev_place_lines`)
+        must stop immediately so NO two `Prover` sessions ever run with identical `place` headers."""
+        src = """def bad_sum(buf, n) {
+  if n <= 0 then 0 else bad_sum(buf, n - 1) + buf[n - 1]
+}
+
+fn named_loop_converge(buf: n bytes, n: u64) -> u64
+  requires 0 <= n, n <= 16
+  returns bad_sum(buf, n)
+  trace depends on n
+{
+  var acc: u64 := 0
+  for i in 0 .. n
+    maintains 0 <= i, i <= n
+    maintains acc <= 255 * i
+  {
+    let b: u64 := buf[i]
+    acc := acc + b
+  }
+  return acc
+}
+"""
+        headers_seen = []
+        orig_init = prove.Prover.__init__
+
+        def _spy_init(self, *a, **kw):
+            orig_init(self, *a, **kw)
+            headers_seen.append((self.fast_fail, tuple(self.lines)))
+
+        prove.Prover.__init__ = _spy_init
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "conv.ode")
+                op = os.path.join(td, "conv.o")
+                pp = os.path.join(td, "conv.proof")
+                with open(sp, "w") as f:
+                    f.write(src)
+                with self.assertRaises(ode_audit.PackProofError):
+                    ode_audit.pack_verified(
+                        sp, None, op, pp,
+                        fn_name="named_loop_converge", target="x86_64", c_abi=True,
+                        verifier="odeverify",
+                    )
+        finally:
+            prove.Prover.__init__ = orig_init
+
+        self.assertGreaterEqual(len(headers_seen), 2, f"expected at least preseeded + fallback probe, got {len(headers_seen)}")
+        # Every Prover session must receive a strictly distinct rendered place header:
+        # a naive raw `keep[pc]` comparison fails to notice that named loop vars (`i`, `acc`)
+        # are already excluded by `places()`, causing a duplicate replay of the failed preseeded header!
+        self.assertEqual(
+            len(headers_seen), len(set(headers_seen)),
+            f"duplicate Prover session launched with identical rendered places ({len(headers_seen)} starts, {len(set(headers_seen))} unique)",
         )
 
 
