@@ -1,0 +1,170 @@
+// NIST FIPS 203 (ML-KEM / Kyber) polynomial ring specification over
+// R_q = Z_3329[X] / (X^256 + 1) with primitive 256th root of unity zeta = 17
+// and 128^-1 = 3303 mod 3329.
+//
+// Shared identically across ML-KEM-512, ML-KEM-768, and ML-KEM-1024:
+//   - ByteDecode_12 / ByteEncode_12 (FIPS 203 Algorithms 5-6, 384 B <-> 256 coeffs)
+//   - NTT (FIPS 203 Section 4.3 Eq. 4.9 / Algorithm 9)
+//   - MultiplyNTTs / BaseCaseMultiply (FIPS 203 Algorithms 11-12)
+//   - NTT^-1 (FIPS 203 Section 4.3 Eq. 4.10 / Algorithm 10)
+//   - Direct negacyclic polynomial multiplication in R_q = Z_3329[X] / (X^256 + 1)
+
+// Exact 12-bit modular multiplication (a * b) mod 3329 for 0 <= a, b < 3329.
+def mul3329_loop(a, b, acc, step) {
+    if step >= 12 then acc
+    else mul3329_loop(
+        (a + a) % 3329,
+        b / 2,
+        (acc + (if b % 2 == 1 then a else 0)) % 3329,
+        step + 1)
+}
+
+def mul3329(a, b) { mul3329_loop(a, b, 0, 0) }
+
+// 7-bit bit reversal BitRev_7(k) for 0 <= k < 128 (FIPS 203 Section 4.3).
+def bitrev7(k) {
+    (k % 2) * 64
+    + ((k / 2) % 2) * 32
+    + ((k / 4) % 2) * 16
+    + ((k / 8) % 2) * 8
+    + ((k / 16) % 2) * 4
+    + ((k / 32) % 2) * 2
+    + (k / 64) % 2
+}
+
+// Modular exponentiation 17^e mod 3329 via 8-bit square-and-multiply (0 <= e < 256).
+def pow_zeta_loop(e, acc, base, step) {
+    if step >= 8 then acc
+    else pow_zeta_loop(
+        e / 2,
+        if e % 2 == 1 then mul3329(acc, base) else acc,
+        mul3329(base, base),
+        step + 1)
+}
+
+def pow_zeta(e) { pow_zeta_loop(e, 1, 17, 0) }
+
+// FIPS 203 Algorithm 6 (ByteDecode_12) reduced modulo q = 3329.
+// Every 3 bytes (b0, b1, b2) unpacks into two 12-bit integers:
+//   d0 = b0 + (b1 mod 16) * 256,  d1 = (b1 / 16) + b2 * 16.
+def dec12_raw(a, p) {
+    if p % 2 == 0 then a[3 * (p / 2)] + (a[3 * (p / 2) + 1] % 16) * 256
+    else (a[3 * (p / 2) + 1] / 16) + a[3 * (p / 2) + 2] * 16
+}
+
+def dec12_at(a, p) { dec12_raw(a, p) % 3329 }
+
+// Helper packing a pair of canonical coefficients (c0, c1) in [0, 3328] into
+// byte lane `rem` in {0, 1, 2} of FIPS 203 Algorithm 5 (ByteEncode_12).
+def enc12_lane(c0, c1, rem) {
+    if rem == 0 then c0 % 256
+    else if rem == 1 then (c0 / 256) + (c1 % 16) * 16
+    else c1 / 16
+}
+
+// ---------------------------------------------------------------------------
+// 1. FIPS 203 Algorithm 9 / Eq. (4.9): Forward NTT
+//    f_hat[2i + parity] = sum_{j=0}^{127} f[2j + parity] * r_i^j mod 3329,
+//    where r_i = zeta^(2 * BitRev_7(i) + 1) mod 3329 (evaluated via Horner).
+// ---------------------------------------------------------------------------
+def ntt_horner(a, r, parity, rem, acc) {
+    if rem <= 0 then acc
+    else ntt_horner(a, r, parity, rem - 1, (mul3329(acc, r) + dec12_at(a, 2 * (rem - 1) + parity)) % 3329)
+}
+
+def ntt_coeff(a, p) {
+    ntt_horner(a, pow_zeta(2 * bitrev7(p / 2) + 1), p % 2, 128, 0)
+}
+
+def mlkem_ntt_byte(a, idx) {
+    enc12_lane(ntt_coeff(a, 2 * (idx / 3)), ntt_coeff(a, 2 * (idx / 3) + 1), idx % 3)
+}
+
+def mlkem_ntt_spec(a) { [mlkem_ntt_byte(a, i) for i in 0..384] }
+
+// ---------------------------------------------------------------------------
+// 2. FIPS 203 Algorithms 11-12: MultiplyNTTs / BaseCaseMultiply
+//    For pair i = p / 2 with gamma_i = zeta^(2 * BitRev_7(i) + 1):
+//      h[2i]     = (a0*b0 + (a1*b1 mod q)*gamma_i) mod q
+//      h[2i + 1] = (a0*b1 + a1*b0) mod q
+// ---------------------------------------------------------------------------
+def bm_even(a0, a1, b0, b1, g) {
+    (mul3329(a0, b0) + mul3329(mul3329(a1, b1), g)) % 3329
+}
+
+def bm_odd(a0, a1, b0, b1) {
+    (mul3329(a0, b1) + mul3329(a1, b0)) % 3329
+}
+
+def basemul_coeff(fa, fb, p) {
+    if p % 2 == 0 then
+        bm_even(dec12_at(fa, p), dec12_at(fa, p + 1), dec12_at(fb, p), dec12_at(fb, p + 1), pow_zeta(2 * bitrev7(p / 2) + 1))
+    else
+        bm_odd(dec12_at(fa, p - 1), dec12_at(fa, p), dec12_at(fb, p - 1), dec12_at(fb, p))
+}
+
+def mlkem_basemul_byte(fa, fb, idx) {
+    enc12_lane(basemul_coeff(fa, fb, 2 * (idx / 3)), basemul_coeff(fa, fb, 2 * (idx / 3) + 1), idx % 3)
+}
+
+def mlkem_basemul_spec(fa, fb) { [mlkem_basemul_byte(fa, fb, i) for i in 0..384] }
+
+// ---------------------------------------------------------------------------
+// 3. FIPS 203 Algorithm 10 / Eq. (4.10): Inverse NTT
+//    f[2j + parity] = 3303 * sum_{i=0}^{127} f_hat[2i + parity] * zeta^(-(2*BitRev_7(i)+1)*j) mod 3329
+// ---------------------------------------------------------------------------
+def mul256_loop(v, j, acc, step) {
+    if step >= 7 then acc
+    else mul256_loop(
+        (v + v) % 256,
+        j / 2,
+        (acc + (if j % 2 == 1 then v else 0)) % 256,
+        step + 1)
+}
+
+def mul256_7(v, j) { mul256_loop(v, j, 0, 0) }
+
+def intt_inv_exp(i, j) {
+    (256 - mul256_7(2 * bitrev7(i) + 1, j)) % 256
+}
+
+def intt_sum(fh, j, parity, i, acc) {
+    if i >= 128 then acc
+    else intt_sum(
+        fh, j, parity, i + 1,
+        (acc + mul3329(dec12_at(fh, 2 * i + parity), pow_zeta(intt_inv_exp(i, j)))) % 3329)
+}
+
+def intt_sum0(fh, j, parity) { intt_sum(fh, j, parity, 0, 0) }
+
+def intt_coeff(fh, p) {
+    (intt_sum0(fh, p / 2, p % 2) * 3303) % 3329
+}
+
+def mlkem_intt_byte(fh, idx) {
+    enc12_lane(intt_coeff(fh, 2 * (idx / 3)), intt_coeff(fh, 2 * (idx / 3) + 1), idx % 3)
+}
+
+def mlkem_intt_spec(fh) { [mlkem_intt_byte(fh, i) for i in 0..384] }
+
+// ---------------------------------------------------------------------------
+// 4. Direct negacyclic polynomial product in R_q = Z_3329[X] / (X^256 + 1)
+//    c[k] = (sum_{j=0..k} a[j]*b[k-j] - sum_{j=k+1..255} a[j]*b[256+k-j]) mod 3329
+// ---------------------------------------------------------------------------
+def poly_mul_term(a, b, k, j) {
+    if j <= k then mul3329(dec12_at(a, j), dec12_at(b, k - j))
+    else (3329 - mul3329(dec12_at(a, j), dec12_at(b, 256 + k - j))) % 3329
+}
+
+def poly_mul_sum(a, b, k, j, acc) {
+    if j >= 256 then acc
+    else poly_mul_sum(a, b, k, j + 1, (acc + poly_mul_term(a, b, k, j)) % 3329)
+}
+
+def poly_mul_coeff(a, b, k) { poly_mul_sum(a, b, k, 0, 0) }
+
+def mlkem_poly_mul_byte(a, b, idx) {
+    enc12_lane(poly_mul_coeff(a, b, 2 * (idx / 3)), poly_mul_coeff(a, b, 2 * (idx / 3) + 1), idx % 3)
+}
+
+def mlkem_poly_mul_spec(a, b) { [mlkem_poly_mul_byte(a, b, i) for i in 0..384] }
