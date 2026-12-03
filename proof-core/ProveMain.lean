@@ -389,7 +389,7 @@ partial def advance (ctx : Ctx) (arr : Array Item) (ckpts : Array DriverState)
     let (nf, mpc) := curFactsPc cur
     if maxFacts > 0 && nf > maxFacts then
       let pcPref := match withPc, mpc with | true, some pc => s!"at +{pc}\n" | _, _ => ""
-      (.error s!"{pcPref}refused: symbolic state grew past {maxFacts} linear facts in one straight-line path (hint: replace a large `for ... unroll` containing calls or bit-ops with a `for ... maintains ...` loop, or insert a `join maintains ...`)", cs)
+      (.error s!"{pcPref}refused: prover resource limit reached ({nf} > {maxFacts} linear facts at one straight-line point; set ODE_PROVE_MAX_FACTS=0 for no cap, or replace a large unroll containing calls or bit-ops with a `for ... maintains ...` loop / `join maintains ...`)", cs)
     else
       match stepOnce ctx cur arr withPc with
       | .done => (.ok (), cs)

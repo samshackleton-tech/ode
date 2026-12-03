@@ -589,6 +589,38 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
 # Binary-first auditor (`ode_tool.py audit`)
 # ---------------------------------------------------------------------------
 
+def _extract_ocl_obligations(canonical_ocl):
+    """Extract caller-facing obligations (requires count, CPU needs, stack bound, trace policy) from a canonical `.ocl`."""
+    req_n = 0
+    needs = []
+    stack = None
+    trace = "nothing"
+    in_contract = False
+    for raw in (canonical_ocl or "").splitlines():
+        s = raw.strip()
+        if s.startswith("contract "):
+            in_contract = True
+            continue
+        if not in_contract:
+            continue
+        if s == "}":
+            break
+        if s.startswith("requires "):
+            req_n += 1
+        elif s.startswith("needs "):
+            needs.append(s[6:].strip())
+        elif s.startswith("stack "):
+            stack = s[6:].strip()
+        elif s.startswith("trace depends on "):
+            trace = s[len("trace depends on "):].strip()
+    return {
+        "requires_count": req_n,
+        "needs": needs,
+        "stack": stack if stack is not None else "0",
+        "trace": trace,
+    }
+
+
 def audit_binary(
     bin_path,
     proof_path=None,
@@ -597,6 +629,7 @@ def audit_binary(
     verify_bin=None,
     verifier="odeverify",
     verify2_script=None,
+    review_contract=False,
 ):
     """Audit a compiled ELF64 binary directly against its canonical `.ocl` contract and separate `.proof`.
 
@@ -623,14 +656,25 @@ def audit_binary(
         bin_bytes = f.read()
     binary_b32 = ode_canon.blake3_b32(bin_bytes)
 
+    if expect_contract is not None or contract_path is not None:
+        audit_mode = "match_expected"
+    elif review_contract:
+        audit_mode = "review_embedded"
+    else:
+        audit_mode = "validate_embedded"
+
     res = {
         "binary": bin_path,
         "binary_b32": binary_b32,
+        "audit_mode": audit_mode,
+        "expect_contract": expect_contract,
         "contract_b32": None,
         "symbol": None,
         "target": None,
         "contract_source": None,
         "canonical_ocl": None,
+        "obligations": None,
+        "front_end": "ELF64 + decoder (Python)",
         "coverage": {},
         "verdict": "refused",
         "errors": errors,
@@ -738,6 +782,7 @@ def audit_binary(
 
     res["contract_b32"] = contract_b32
     res["canonical_ocl"] = canonical_ocl
+    res["obligations"] = _extract_ocl_obligations(canonical_ocl)
 
     # 5. Compare against --expect-contract if supplied.
     if expect_contract is not None and not hmac.compare_digest(expect_contract, contract_b32):
@@ -1022,15 +1067,36 @@ def audit_binary(
     return res
 
 
+_AUDIT_MODE_LABELS = {
+    "match_expected": "match independently expected contract",
+    "review_embedded": "review embedded contract (--show-contract; no independent --expect-contract supplied)",
+    "validate_embedded": "validate embedded contract (no independent --expect-contract supplied)",
+}
+
+
 def format_audit_report(res, show_contract=False, glossary=None):
     """Format a clean auditor-facing report matching `docs/ODE-FOR-AUDITORS.md`."""
     lines = [f"BINARY:   {res.get('binary', '?')}"]
+    mode = res.get("audit_mode")
+    if mode == "validate_embedded" and show_contract:
+        mode = "review_embedded"
+    if mode:
+        lines.append(f"  AUDIT MODE:        {_AUDIT_MODE_LABELS.get(mode, mode)}")
+    if res.get("target"):
+        lines.append(f"  TARGET:            {res['target']}")
     if res.get("binary_b32"):
         lines.append(f"  BLAKE3(binary):    {res['binary_b32']}")
     if res.get("contract_b32"):
         lines.append(f"  BLAKE3(contract):  {res['contract_b32']}  ({res.get('contract_source', '')})")
     if res.get("symbol"):
         lines.append(f"  SYMBOL:            {res['symbol']}")
+    obs = res.get("obligations") or {}
+    if obs:
+        needs_s = ", ".join(obs["needs"]) if obs.get("needs") else "none"
+        lines.append(
+            f"  OBLIGATIONS:       requires={obs.get('requires_count', 0)}, "
+            f"needs={needs_s}, stack={obs.get('stack', '0')}, trace={obs.get('trace', 'nothing')}"
+        )
     cov = res.get("coverage") or {}
     if cov:
         n_fn = cov["functions"]
@@ -1045,6 +1111,8 @@ def format_audit_report(res, show_contract=False, glossary=None):
             f"({fn_desc}, {cov['instructions']} instructions, "
             f"{cov['code_bytes']} B, {cov['exported_symbols']} exported symbol, {cov['hooks']} hooks)"
         )
+    if res.get("front_end"):
+        lines.append(f"  FRONT END:         {res['front_end']}")
     if res.get("verifiers"):
         v_parts = [
             f"{k} ({'shown' if v.get('ok') else 'refused'})"

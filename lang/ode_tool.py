@@ -2378,6 +2378,7 @@ def main(argv=None):
             expect_contract=args.expect_contract,
             contract_path=args.contract,
             verifier=args.verifier,
+            review_contract=args.show_contract,
         )
         glossary = None
         if args.glossary:
