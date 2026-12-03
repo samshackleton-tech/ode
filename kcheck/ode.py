@@ -41,21 +41,27 @@ LEVELS = [["||"], ["&&"], ["==", "!=", "<", "<=", ">", ">="], ["++"], ["|"], ["^
 
 
 def lex(text):
-    out, at = [], 0
+    out, at, line = [], 0, 1
     while at < len(text):
         m = TOKEN.match(text, at)
         if not m:
             if text[at:].strip() == "": break
-            line_no = text.count(chr(10), 0, at) + 1
+            ws = len(text[at:]) - len(text[at:].lstrip())
+            if ws:
+                line += text.count("\n", at, at + ws)
+                at += ws
             if text[at] == ";":
-                raise Err(f"line {line_no}: Ode does not use semicolons; put each clause on its own line (e.g. `in a = r10, b = r11` / `out = r9` / `preserves ...`)")
-            raise Err(f"line {line_no}: not a word of the language: {text[at:at + 20]!r}")
-        at = m.end()
-        if m.group(1): continue
-        line = text.count("\n", 0, m.start(m.lastindex)) + 1
-        if m.group(2): out.append(("num", int(m.group(2), 0), line))
-        elif m.group(3): out.append(("key" if m.group(3) in KEYWORDS else "name", m.group(3), line))
-        else: out.append(("sym", m.group(4), line))
+                raise Err(f"line {line}: Ode does not use semicolons; put each clause on its own line (e.g. `in a = r10, b = r11` / `out = r9` / `preserves ...`)")
+            raise Err(f"line {line}: not a word of the language: {text[at:at + 20]!r}")
+        prev_at, at = at, m.end()
+        if m.group(1):
+            line += text.count("\n", prev_at, at)
+            continue
+        tok_line = line + text.count("\n", prev_at, m.start(m.lastindex))
+        line += text.count("\n", prev_at, at)
+        if m.group(2): out.append(("num", int(m.group(2), 0), tok_line))
+        elif m.group(3): out.append(("key" if m.group(3) in KEYWORDS else "name", m.group(3), tok_line))
+        else: out.append(("sym", m.group(4), tok_line))
     out.append(("end", None, 0))
     return out
 

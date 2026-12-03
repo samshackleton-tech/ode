@@ -921,6 +921,22 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
     }
 
 
+_ROW_TEXT_CACHE = {}
+
+
+def _lookup_row_cached(target, heads, text):
+    key = (target, text)
+    hit = _ROW_TEXT_CACHE.get(key)
+    if hit is not None:
+        return hit
+    row, raw_bind = table.find(heads, table.parse_row(text))
+    res = (row, _conc_bind(raw_bind))
+    if len(_ROW_TEXT_CACHE) > 65536:
+        _ROW_TEXT_CACHE.clear()
+    _ROW_TEXT_CACHE[key] = res
+    return res
+
+
 def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_steps=200000, line_maps=None, on_step=None):
     """Execute compiled function(s) concretely using core/conc.py and record every memory read/write.
     `programs`: {symbol: [(pc, end_pc, row_text), ...]}
@@ -947,14 +963,22 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
         mem.update(init_mem)
     st.mem = mem
 
-    # Pre-parse all instructions by symbol and pc
+    # Lazily parse only executed symbols, memoizing `(target, row_text)` across runs.
     parsed_prog = {}
-    for sym, decoded in programs.items():
+
+    def _get_by_pc(sym):
+        by_pc = parsed_prog.get(sym)
+        if by_pc is not None:
+            return by_pc
+        decoded = programs.get(sym)
+        if decoded is None:
+            return None
         by_pc = {}
-        for pc, end_pc, text in decoded:
-            row, raw_bind = table.find(heads, table.parse_row(text))
-            by_pc[pc] = (end_pc, row, _conc_bind(raw_bind), text)
+        for pc_i, end_pc_i, text_i in decoded:
+            row_i, bind_i = _lookup_row_cached(target, heads, text_i)
+            by_pc[pc_i] = (end_pc_i, row_i, bind_i, text_i)
         parsed_prog[sym] = by_pc
+        return by_pc
 
     # Sentinel return address for top-level entry
     SENTINEL = 0xDEADBEEF00000000
@@ -974,7 +998,7 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
     fault = None
 
     while steps < max_steps:
-        by_pc = parsed_prog.get(cur_sym)
+        by_pc = _get_by_pc(cur_sym)
         if by_pc is None or pc not in by_pc:
             fault = f"no instruction at {cur_sym}+{pc:#x}"
             break
@@ -1018,7 +1042,7 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
             callee = st.called
             if target == "arm64":
                 # Link register holds return address; emulate call into callee if present
-                if callee in parsed_prog:
+                if callee in programs:
                     call_stack.append((cur_sym, end_pc))
                     st.g["x30"] = end_pc
                     cur_sym, pc = callee, 0
@@ -1028,7 +1052,7 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
                     pc = end_pc
                     continue
             else:
-                if callee in parsed_prog:
+                if callee in programs:
                     # x86 call pushes 8-byte return address
                     st.g["rsp"] = (st.g["rsp"] - 8) & table.M64
                     accesses.append({
@@ -1045,7 +1069,7 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
                     pc = end_pc
                     continue
         if st.to is not None:
-            if isinstance(st.to, str) and st.to in parsed_prog:
+            if isinstance(st.to, str) and st.to in programs:
                 cur_sym, pc = st.to, 0
             else:
                 pc = st.to

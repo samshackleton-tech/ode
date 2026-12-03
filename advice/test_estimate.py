@@ -532,6 +532,78 @@ fn scan6 as "k_scan6" {
         self.assertGreaterEqual(rz4["loops"][0]["pipeline_sim"]["cycles_per_iter"], 2.95)
         self.assertEqual(rz4["loops"][0]["pipeline_sim"]["bottleneck"], "ports:ALU0")
 
+    def test_trace_memory_lazy_parse_and_row_cache(self):
+        """`trace_memory` lazily parses only executed symbols, still enters called sibling symbols
+        not yet parsed, and reuses `_ROW_TEXT_CACHE` across runs."""
+        src = """target x86_64
+fn leaf as "k_leaf" {
+  mov rax, rdi
+  add rax, 7
+  ret
+}
+fn caller as "k_caller" {
+  call k_leaf
+  add rax, 1
+  ret
+}
+"""
+        t, progs, lms, _ = _compile_and_decode(src, ["leaf", "caller"])
+        # Add a never-called sibling with an invalid row: eager pre-parsing fails; lazy parsing skips it.
+        progs_with_dead = dict(progs)
+        progs_with_dead["k_never_called"] = [(0, 4, "not_a_real_opcode_xyz r0, r1")]
+
+        estimate._ROW_TEXT_CACHE.clear()
+        orig_find = estimate.table.find
+        find_calls = [0]
+
+        def counting_find(heads, parsed):
+            find_calls[0] += 1
+            return orig_find(heads, parsed)
+
+        estimate.table.find = counting_find
+        try:
+            r1 = estimate.trace_memory(progs_with_dead, "k_caller", t, init_regs={"rdi": 10}, line_maps=lms)
+            self.assertTrue(r1["returned"], r1)
+            self.assertIsNone(r1["fault"])
+            self.assertEqual(r1["final_regs"]["rax"], 18)
+            first_finds = find_calls[0]
+            self.assertGreater(first_finds, 0)
+
+            # Second run must hit `_ROW_TEXT_CACHE` for every instruction (0 new `table.find` calls).
+            r2 = estimate.trace_memory(progs_with_dead, "k_caller", t, init_regs={"rdi": 34}, line_maps=lms)
+            self.assertTrue(r2["returned"], r2)
+            self.assertEqual(r2["final_regs"]["rax"], 42)
+            self.assertEqual(find_calls[0], first_finds)
+        finally:
+            estimate.table.find = orig_find
+
+        # AArch64 call (`bl`) and tail-jump (`b`) into not-yet-parsed sibling symbols.
+        src_arm = """target arm64
+fn tail_add as "k_arm_tail" {
+  add x0, x0, #5
+  ret
+}
+fn mid as "k_arm_mid" {
+  add x0, x0, #3
+  b k_arm_tail
+}
+fn top as "k_arm_top" {
+  sub sp, sp, #16
+  str x30, [sp]
+  bl k_arm_mid
+  ldr x30, [sp]
+  add sp, sp, #16
+  ret
+}
+"""
+        ta, pa, la, _ = _compile_and_decode(src_arm, ["tail_add", "mid", "top"])
+        pa_with_dead = dict(pa)
+        pa_with_dead["k_arm_dead"] = [(0, 4, "not_a_real_arm_op x0")]
+        ra = estimate.trace_memory(pa_with_dead, "k_arm_top", ta, init_regs={"x0": 12}, line_maps=la)
+        self.assertTrue(ra["returned"], ra)
+        self.assertIsNone(ra["fault"])
+        self.assertEqual(ra["final_regs"]["x0"], 20)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -133,6 +133,56 @@ class Ode(unittest.TestCase):
                     "layout N 8 { a: number at 0 }\n", "def len(a) { 0 }\n", "def helper(y) { y }\ndef helper(y) { 0 }\n"):
             with self.assertRaises(ode.Err, msg=bad): ode.with_proof(mine, ok + bad)
 
+    def test_lex_incremental_lines_and_linear_scaling(self):
+        """Incremental newline tracking in `ode.lex` gives exact line numbers (including errors)
+        and scales linearly on large multi-module specifications instead of O(N^2)."""
+        sample = (
+            "// header comment\n"
+            "\n"
+            "const K = 0x10 // inline comment\n"
+            "def f(a, b) {\n"
+            "    // nested comment\n"
+            "    if a <= b && b >= 1 then a + b >>> 2 else a ++ b\n"
+            "}\n"
+        )
+        toks = ode.lex(sample)
+        self.assertEqual(toks[-1], ("end", None, 0))
+        # Cross-check every emitted token line against an independent line-start scan.
+        cur = 0
+        for kind, val, got_line in toks[:-1]:
+            if kind == "num":
+                # Find the matching literal substring starting at or after cur.
+                m = ode.TOKEN.match(sample, cur)
+                while m and m.group(1):
+                    cur = m.end()
+                    m = ode.TOKEN.match(sample, cur)
+            else:
+                m = ode.TOKEN.match(sample, cur)
+                while m and m.group(1):
+                    cur = m.end()
+                    m = ode.TOKEN.match(sample, cur)
+            self.assertIsNotNone(m)
+            want_line = sample.count("\n", 0, m.start(m.lastindex)) + 1
+            self.assertEqual(got_line, want_line, f"token {(kind, val)!r} line mismatch")
+            cur = m.end()
+
+        # Error line reporting on a disallowed ';' and unknown characters after comments/newlines.
+        with self.assertRaises(ode.Err) as e_semi:
+            ode.lex("def a(x) {\n  // c\n  x\n};\n")
+        self.assertIn("line 4:", str(e_semi.exception))
+        with self.assertRaises(ode.Err) as e_unk:
+            ode.lex("\n\n// c1\n// c2\n@\n")
+        self.assertIn("line 5:", str(e_unk.exception))
+
+        # O(N) scaling check: 2,500 lines (~95 KB, ~25,000 tokens) must lex well under 1.0 s.
+        # On the old O(N^2) `text.count("\n", 0, ...)` implementation this takes >5 s on CPython.
+        big = "".join(f"def f{i}(x) {{ x + {i} }}\n" for i in range(2500))
+        t0 = ode.time.monotonic()
+        big_toks = ode.lex(big)
+        dt = ode.time.monotonic() - t0
+        self.assertEqual(big_toks[-2][2], 2500)
+        self.assertLess(dt, 1.0, f"ode.lex took {dt:.3f}s on {len(big)} B (expected O(N) < 1.0s)")
+
 
 if __name__ == "__main__":
     unittest.main()
