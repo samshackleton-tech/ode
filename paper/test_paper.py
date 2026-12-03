@@ -68,7 +68,7 @@ class PaperTests(unittest.TestCase):
         named = set(re.findall(r"`ode ([a-z][a-z-]*)", typ))
         self.assertTrue(named, "no command found in the report")
         self.assertEqual(named - commands, set())
-        appendix = typ[typ.index("Appendix A"):typ.index("Appendix B")]
+        appendix = typ[typ.index("Appendix A ·"):typ.index("Appendix B ·")]
         listed = set(re.findall(r"\[`([a-z][a-z-]*)[ `]", appendix))
         self.assertEqual(listed, commands)
         # Also verify every CLI flag mentioned in Appendix A exists in ode_tool.py (allowing `--max-*` shorthand).
@@ -118,7 +118,7 @@ class PaperTests(unittest.TestCase):
         import ode_canon
 
         typ = read("paper", "ode.typ")
-        app_b = typ[typ.index("Appendix B"):typ.index("References")]
+        app_b = typ[typ.index("Appendix B ·"):typ.index("References")]
         raw_blocks = re.findall(r'#raw\(block:\s*true,\s*"(.*?)"\)', app_b, re.S)
         self.assertEqual(len(raw_blocks), 3, "expected 3 grammar blocks in Appendix B")
         grammar = "\n".join(raw_blocks)
@@ -157,6 +157,10 @@ class PaperTests(unittest.TestCase):
             lit_no_lf = r_fix["canonical"].rstrip("\n").replace("\n", "\\n")
             self.assertIn(lit_no_lf, typ, f"literal UTF-8 .ocl fixture missing from Table 3: {r_fix['contract_id']}")
             self.assertEqual(ode_canon.blake3_b32(r_fix["canonical"].encode("utf-8")), r_fix["contract_id"])
+        # Pin the immutable digest of normative serializer lang/ode_canon.py cited in §2.2
+        import ode_unified
+        canon_hash = ode_unified.module_hash_file(os.path.join(ROOT, "lang", "ode_canon.py"))
+        self.assertIn(canon_hash, typ, f"lang/ode_canon.py hash {canon_hash} missing or stale in paper/ode.typ")
 
     def test_facts_contains_frontend_and_unequal_quad_ids(self):
         f = json.loads(read("paper", "facts.json"))

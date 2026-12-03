@@ -1,11 +1,11 @@
-// The Ode Language Report, Revision 15 (December 2026).
+// The Ode Language Report, Revision 16 (December 2026).
 //
 // Code examples are read from tested repository files, repository counts from paper/facts.json
 // and paper/measured.json, and audit transcripts recorded from `ode audit`.
 // Build (from the repository root):
 //   pypy3 paper/render-paper.py
 
-#let rev      = 15
+#let rev      = 16
 #let ink      = rgb("#1C1E21")
 #let charcoal = rgb("#2E343D")
 #let slate    = rgb("#5B6470")
@@ -247,7 +247,7 @@ Suppose you need a fast cryptographic hash, parser, or memory routine compiled t
 Ode separates what a routine _promises_ from how it is _built_. The promise is a short mathematical _contract_, embedded in the `.ode.ocl` section of the compiled ELF64 object file (`.o`) and identified by the 52-character BLAKE3-256 digest of its canonical text. The maker (_Alice_) delivers two files: the `.o` object file and a separate `.proof` file. The auditor (_Bob_) runs `ode audit`—in one of three explicit modes: matching an independently obtained expected contract identifier (`--expect-contract`), reviewing the embedded contract text (`--show-contract`), or validating embedded self-consistency (section 6).
 
 #block(width: 6.80in)[
-*Exact scope of `shown` (three-step assurance chain and object-file boundary).* Concluding that a delivered relocatable object `.o` meets an ordered specification rests on three distinct premises: (1) *verifier soundness*—if a sound verifier accepts a decoded `.statement` and `.proof` (`shown`), then those decoded instructions satisfy the statement's contract on the instruction-table semantics (soundness is _accepted implies conforming_, not _conforming implies accepted_); (2) *front-end binding & decoding fidelity (relied on, not Lean-proved)*—Bob's shared Python front end (`ode audit`) enforces the accepted ELF64 subset and `.text` coverage, identifies the sole exported global `STT_FUNC` symbol `ode_<52>` and its `.text` span, verifies `BLAKE3(.ode.ocl) == <52>`, translates `.ode.ocl` into the exported entry's contract in `.statement`, binds every local helper span and intra-bundle call target to its proved local contract, and decodes every executable byte via `core/x86.tab` / `arm64/arm64.tab`; and (3) *release expectation*—only match mode (`--expect-contract` / `--contract`) binds `.ode.ocl` to Bob's independently ordered contract, alongside confirming `TARGET` and `ABI`. `ode audit`'s guarantee *ends at the relocatable `.o` object*: moving from an audited `.o` to a deployed executable requires an additional *linker/loader deployment premise* (not checked by `ode audit`—faithful mapped spans, permitted `.rela.text` relocation application, symbol resolution, entry identity, and W^X permissions). `shown` never rules out omissions in the contract itself, intentional wrapping `+%`/`-%`, post-link edits, or microarchitectural channels outside the architectural trace.
+*Exact scope of `shown` (three-step assurance chain and object-file boundary).* Concluding that a delivered relocatable object `.o` meets an ordered specification rests on three distinct premises: (1) *verifier soundness*—if a sound verifier accepts a decoded `.statement` and `.proof` (`shown`), then those decoded instructions satisfy the statement's contract on the instruction-table semantics (soundness is _accepted implies conforming_, not _conforming implies accepted_); (2) *front-end binding & decoding fidelity (relied on, not Lean-proved)*—Bob's shared Python front end (`ode audit`) enforces the accepted ELF64 subset and `.text` coverage, identifies the sole exported global `STT_FUNC` symbol `ode_<52>` and its `.text` span, verifies `BLAKE3(.ode.ocl) == <52>`, translates `.ode.ocl` into the exported entry's contract in `.statement`, binds every local helper span and intra-bundle call target to its proved local contract, and accounts for every `.text` byte (disjoint verified function spans decoded via `core/x86.tab` / `arm64/arm64.tab` plus validated inter-function NOP padding); and (3) *release expectation*—only match mode (`--expect-contract` / `--contract`) binds `.ode.ocl` to Bob's independently ordered contract, alongside confirming `TARGET` and `ABI`. `ode audit`'s guarantee *ends at the relocatable `.o` object*: moving from an audited `.o` to a deployed executable requires an additional *linker/loader deployment premise* (not checked by `ode audit`—faithful mapped spans, permitted `.rela.text` relocation application, symbol resolution, entry identity, and W^X permissions). `shown` never rules out omissions in the contract itself, intentional wrapping `+%`/`-%`, post-link edits, or microarchitectural channels outside the architectural trace.
 ]
 
 #fig(
@@ -255,7 +255,7 @@ Ode separates what a routine _promises_ from how it is _built_. The promise is a
   "figures/fig1-boundary.svg",
   "What crosses from Alice to Bob, and Bob's reliance set (split after decoding)",
   [Alice delivers only `.o` and `.proof`; her compiler, assembler, and prover stay outside Bob's reliance set. Bob supplies his own expected contract ID in match mode to the shared Python front end (`ode audit`), which decodes `.text` into `.statement` before splitting to Lean 4 `odeverify`, standalone Rust `ode-verify2`, or both.],
-  img_width: 6.20in,
+  img_width: 5.80in,
 )
 
 // ============================================================================
@@ -349,18 +349,18 @@ The 52-character BLAKE3-256 digest (O'Connor et al., 2020) is a *canonical-text 
   [`for <arch>` body, `stack var`, `buf`, `budget`], [No], [Implementation instructions, internal stack slots, and static speed budgets never enter `.ode.ocl` directly (only inferred `stack`/`needs` obligations do).],
 )
 
-*Canonical serializer summary (`lang/ode_canon.py` normative).* The versioned reference serializer `lang/ode_canon.py` (`ode canon`) is normative for exact byte layout; this section summarizes its rules. Canonical `.ocl` is UTF-8 with LF (`\n`) line endings, one trailing `\n`, 4-space block indentation, `\n\n` between top-level blocks, zero comments, and decimal integer literals. Parameters number `a0, a1, ...` in signature order (`contract ()` for zero parameters); narrow scalars desugar to `aK: number` plus `requires 0 <= aK` and `requires aK <= 255` (for `u8`) or `4294967295` (for `u32`), and `-> u8`/`-> u32` attach `below 256`/`below 4294967296` to `returns`. Reachable definitions (`C0..` `const`, `L0..` `layout`, `S0..` `sequence`, `f0..` `def`) are numbered in deterministic first-mention traversal order and emitted in *dependency-first order* (so Figure 2 prints `f1` before `f0`). Contract clauses emit in 10 fixed slots: (1) lexicographically sorted `requires aligned`/`disjoint`, (2) sorted `requires`, (3) sorted `writes`, (4) `returns [below]`, (5) sorted `ensures`, (6) `trace depends on` (omitted if `nothing`), (7) `result depends on`, (8) sorted `needs`, (9) `decreases`, (10) `stack`.
+*Canonical serializer (`lang/ode_canon.py`, BLAKE3 `rnze5cpy223udtxjotx257fhg27d4l5arqjwykid6xw7vafaetda`).* That immutable reference serializer is normative for exact byte layout; this paragraph summarizes its rules and Appendix B Dialect 3 gives its structural input grammar. Canonical `.ocl` is UTF-8 with LF (`\n`) line endings, one trailing `\n`, 4-space block indentation, `\n\n` between top-level blocks, zero comments, and decimal integer literals. `ode audit` hashes the exact bytes stored in `.ode.ocl` verbatim after checking they match canonical emission (never silently re-normalizing). Parameters number `a0, a1, ...` in signature order (`contract ()` for zero parameters); narrow scalars desugar to `aK: number` plus `requires 0 <= aK` and `requires aK <= 255` (`u8`) or `4294967295` (`u32`), and `-> u8`/`-> u32` attach `below 256`/`below 4294967296` to `returns`. Reachable definitions (`C0..`, `L0..`, `S0..`, `f0..`) are numbered in first-mention traversal order and emitted in *dependency-first order* (so Figure 2 prints `f1` before `f0`). Contract clauses emit in 10 fixed slots: (1) sorted `requires aligned`/`disjoint`, (2) sorted `requires`, (3) sorted `writes`, (4) `returns [below]`, (5) sorted `ensures`, (6) `trace depends on` (omitted if `nothing`), (7) `result depends on`, (8) sorted `needs`, (9) `decreases`, (10) `stack`.
 
 #booktable(
-  3, "Canonicalization fixtures (complete literal UTF-8 .ocl fixtures with single trailing LF and exact BLAKE3-256 IDs)",
-  columns: (1.35in, 2.75in, 2.70in),
+  3, "Canonicalization vectors (literal UTF-8 .ocl with single trailing LF for id_u8 & magic; comparative IDs for all_zero & quad)",
+  columns: (1.50in, 2.60in, 2.70in),
   size: 7.45pt,
-  ([Source / target], [Canonical `.ocl` (literal UTF-8 for `id_u8` & `magic`)], [Exact 52-char BLAKE3-256 ID]),
-  [`all_zero` (`x86_64` & `arm64`)], [Complete text in Figure 2 (`stack 0`, no `needs`, shared across both targets).], [`jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`],
-  [`fn id_u8(x: u8) -> u8` (134 B UTF-8 + LF)], [#raw(block: true, "def f0(p0) {\n    p0\n}\n\ncontract (a0: number) {\n    requires 0 <= a0\n    requires a0 <= 255\n    returns f0(a0) below 256\n    stack 0\n}")], [`eu37j4owecnxqbdk53wbwvml3bwvddfiwm3rccrgp6zmfqevlxza`],
-  [`fn magic() -> u64` (43 B UTF-8 + LF)], [#raw(block: true, "contract () {\n    returns 42\n    stack 0\n}")], [`73iz67av6xrylwbz34p4it7wtxihklm3s2vl7ve6fr5bqjfqumoq`],
-  [`quad` (`quad.ode`, `x86_64`)], [Summary: `requires a0 < 100000`, `requires a1 < 100000`, `stack 8` (target-specific stack).], [#raw(F.quad.x86_64_id)],
-  [`quad` (`quad.ode`, `arm64`)], [Summary: `requires a0 < 100000`, `requires a1 < 100000`, `stack 16` (distinct ID from x86-64).], [#raw(F.quad.arm64_id)],
+  ([Source / target], [Literal `.ocl` (+ trailing LF) or summary], [Exact 52-char BLAKE3-256 ID]),
+  [`all_zero` (`x86_64` & `arm64`)], [Complete literal `.ocl` in Figure 2 (`stack 0`, shared across both targets).], [`jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`],
+  [`def id8(x){x}` + `fn id_u8(x: u8)->u8 returns id8(x)` (134 B + LF)], [#raw(block: true, "def f0(p0) {\n    p0\n}\n\ncontract (a0: number) {\n    requires 0 <= a0\n    requires a0 <= 255\n    returns f0(a0) below 256\n    stack 0\n}")], [`eu37j4owecnxqbdk53wbwvml3bwvddfiwm3rccrgp6zmfqevlxza`],
+  [`fn magic()->u64 returns 42` (43 B + LF)], [#raw(block: true, "contract () {\n    returns 42\n    stack 0\n}")], [`73iz67av6xrylwbz34p4it7wtxihklm3s2vl7ve6fr5bqjfqumoq`],
+  [`quad` (`quad.ode`, `x86_64`)], [Comparative ID summary: `requires a0 < 100000`, `requires a1 < 100000`, `stack 8`.], [#raw(F.quad.x86_64_id)],
+  [`quad` (`quad.ode`, `arm64`)], [Comparative ID summary: `requires a0 < 100000`, `requires a1 < 100000`, `stack 16`.], [#raw(F.quad.arm64_id)],
 )
 
 // ============================================================================
@@ -445,7 +445,7 @@ High-Level Ode lowers deterministically in written statement order to exact mach
 - *Explicit registers and stack storage:* `let x := e` and `var i: u64 := 0` (supporting `u64`, `u32`, `u8`, `u32x4`, and `u32x16`) bind hardware registers released at lexical `{ ... }` exit and after a parameter's last use. Explicit stack storage uses `stack var x: u64 := 0` (also `u32`, `u8`, `u32x4`), `stack(arch) p: n bytes` (parameter spill stripped from `.ocl`), and `buf tmp[N] align A` (16- or 64-byte aligned local array). Exceeding allocatable registers (`x86_64`: 12 scalar, 14 `u32x4`; `arm64`: 22 scalar, 22 `u32x4`) is refused with a concrete stack plan rather than spilled silently.
 - *Orthogonal stages and control flow:* Runtime iteration uses counted `for i in lo..hi [step k] [maintains ...] [writes ...]` (constant `k > 0`; requires `lo <= hi` and `(hi - lo) % k == 0` when non-empty, exiting at `i == hi` and auto-tracking `lo <= i <= hi` and `decreases hi - i`) or `while cond [maintains ...] [writes ...] decreases E` (`decreases` required on `while`, forbidden on `for`). Static compile-time replication uses *`unroll i in lo..hi [step k] { ... }`* (integer or `const` bounds) in _both_ High-Level Ode and raw assembly blocks (the legacy High-Level `for i in lo..hi unroll` spelling remains accepted during migration). Checked templates (`inline fn`) expand straight-line sequences with by-value, `var` (by-reference alias, zero copies; aliasing two `var` args is refused), and compile-time `const` parameters. Acyclic `join maintains ...` merges sequential `if`/`else` diamonds so verification checks `2k` segments instead of $2^k$ paths; preserved scalar stack slots (`keep_slot`) and preserved vector registers (`keep_vec`) both survive across `join` and loops orthogonally.
 - *Prover resource limits vs. language semantics:* Straight-line proof search uses a configurable prover guard `ODE_PROVE_MAX_FACTS` (default `2000` linear facts per path; set `ODE_PROVE_MAX_FACTS=0` for no cap). Reaching this cap is a prover resource-limit diagnostic, not a language rule or proof of error.
-- *Explicit raw assembly escape (`for <arch> asm`):* When a kernel requires hand-scheduled instructions from `core/x86.tab` or `arm64/arm64.tab`, mark the target block explicitly with `for x86_64 asm { ... }` or `for arm64 asm { ... }` (older raw blocks without `asm`, as in `paper/examples/all_zero.ode`, remain accepted during migration; `asm` blocks loudly refuse High-Level Ode statements). Raw blocks support `reg idx = rcx`, `frame { ... }`, `unroll`, `loop`/`if` on flags, `@label:`, and explicit `place { ... }` annotations (`name`, `slot`, `fact`, `decreases`, `wrote`, `keep`, `keep_slot`, `keep_vec`).
+- *Explicit raw assembly escape (`for <arch> asm`):* When a kernel requires hand-scheduled instructions from `core/x86.tab` or `arm64/arm64.tab`, mark the target block explicitly with `for x86_64 asm { ... }` or `for arm64 asm { ... }` (legacy raw blocks without `asm` remain accepted during migration, while explicit `asm` blocks refuse High-Level Ode statements). Raw blocks are newline-terminated and support `reg idx = rcx`, `frame { ... }`, `unroll`, `loop`/`if` on flags, `@label:`, and explicit `place { ... }` annotations (`name`, `slot`, `fact`, `decreases`, `wrote`, `keep`, `keep_slot`, `keep_vec`).
 
 #block(breakable: false)[
   Figure 4 shows the low-level assembly target blocks of `all_zero.ode` (its portable High-Level Ode counterpart `paper/examples/all_zero_hl.ode` lowers to 13 instructions on both targets—48 B on x86-64, 52 B on AArch64—and verifies against the exact same canonical contract). At `@loop`, bytes `[0, idx)` have already tested zero, so `zeros(a) == zero_from(a, idx)` holds and `n - idx` strictly decreases.
@@ -486,7 +486,7 @@ External C or Rust callers enter functions packed with `--c-abi` via the platfor
   #listing(label: "Authored .ode — paper/examples/quad.ode (caller with unequal target stack bounds)", width: 6.80in, size: 7.4pt)[#raw(quad_x86, block: true)]
 ]
 
-*Supported exported C-ABI subset (`--c-abi`).* External C or Rust callers enter exported functions packed with `--c-abi` via the platform C ABI restricted to 64-bit scalar and pointer arguments (narrow `u8`/`u32` parameters are passed zero-extended in the low 8/32 bits of the 64-bit register, matching their `requires 0 <= aK <= 2^w - 1` bounds, and return values are zero-extended in `rax`/`x0`): *System V AMD64* on x86-64 (up to 6 scalar/pointer args in `rdi, rsi, rdx, rcx, r8, r9`, return `rax`, callee-saved `rbx, rbp, r12..r15`, entry `rsp % 16 == 8` with return address at `[rsp..rsp+8)`, 16-byte stack alignment before any `call`) and *AAPCS64* on AArch64 (up to 8 scalar/pointer args in `x0..x7`, return `x0`, callee-saved `x19..x29` and low 64 bits of `v8..v15`, entry `sp % 16 == 0`, return link `x30`). Packing *without* `--c-abi` preserves an author-written custom `calling` block on a leaf/helper object for internal bundling; `ode audit` verifies exported C-ABI entries under the target platform C ABI while allowing private local helpers inside the bundle to use inferred or custom `calling` conventions. Multi-function recursive cycles are forbidden (only direct self-recursion with `decreases` is permitted).
+*Supported C-ABI subset, alignment per call edge, and object roles.* External C or Rust callers enter release exports (`pack --c-abi`) via a closed scalar/pointer ABI subset (narrow `u8`/`u32` parameters require the caller or C prototype to pass the value zero-extended in the full 64-bit register, matching `requires 0 <= aK <= 2^w - 1`; return values are zero-extended in `rax`/`x0`): *System V AMD64* on x86-64 (up to 6 scalar/pointer args in `rdi..r9`, return `rax`, callee-saved `rbx, rbp, r12..r15`, entry `rsp % 16 == 8` with return address at `[rsp..rsp+8)`) and *AAPCS64* on AArch64 (up to 8 scalar/pointer args in `x0..x7`, return `x0`, callee-saved `x19..x29` and low 64 bits of `v8..v15`, entry `sp % 16 == 0`, return link `x30`). *Pre-call stack alignment depends on the callee's convention:* calls to C-ABI callees require 16-byte pre-call `rsp`/`sp` alignment (`rsp % 16 == 0` before x86-64 `call`, `sp % 16 == 0` on AArch64), whereas private intra-bundle Ode helpers (`calling { ... }`) impose no 16-byte alignment when their own frame uses none (thus `quad` above enters at `rsp % 16 == 8`, calls private `step` directly at `rsp % 16 == 8` with `stack 8` covering the pushed 8-byte return slot, and `step` runs at `rsp % 16 == 0` with `stack 0`). Three object roles are distinct: (1) *release export* (`ode pack --c-abi` -> audited under platform C ABI by `ode audit`); (2) *private in-bundle helper* (local `.text` symbol with custom `calling`, verified inside the bundle, never exported); and (3) *intermediate standalone helper object* (`ode pack` without `--c-abi` on a custom-`calling` function -> carries its custom convention for internal inspection/bundling, not a C-ABI release export). Multi-function recursive cycles are forbidden (only direct self-recursion with `decreases` is permitted).
 
 *Common call-edge rule:* At every call edge (ordinary, tail, or self-recursive), the verifier checks (a) arguments loaded into the callee's ABI registers, (b) callee `requires`, region permissions, and pairwise output disjointness hold, (c) callee `needs` is a subset of caller `needs`, and (d) callee `trace` and `result` disclosure policies are permitted by the caller. Table 6 specifies the exact deltas for each edge kind.
 
@@ -517,9 +517,9 @@ Before linking a relocatable object file into an executable, Bob needs assurance
 
 == Accepted ELF64 Subset, Front-End Binding, and Three Audit Modes
 
-`ode pack` compiles `.ode` source into an ELF64 relocatable object file (`.o`, carrying canonical `.ode.ocl` and one global `STT_FUNC` symbol `ode_<52-char-ID>`) and a separate `.proof` file. `ode audit` checks an explicit ELF64 acceptance predicate and refuses any object outside it: (1) ELF64 relocatable (`ET_REL`) for `x86_64` or `arm64`, with exactly one non-empty `.text` section having `SHF_EXECINSTR` set and `SHF_WRITE` clear, and *zero other sections with `SHF_EXECINSTR`*; (2) *zero* startup/teardown hook sections (`.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*`, `.dtors*`, or `SHT_INIT_ARRAY`/`FINI_ARRAY`/`PREINIT_ARRAY`); (3) optional non-writable `.rodata`, `.note.GNU-stack` (non-executable), standard metadata sections (`.symtab`, `.strtab`, `.shstrtab`), and `.rela.text` containing only `R_X86_64_PC32` to `.rodata` or `R_X86_64_PLT32`/`R_AARCH64_CALL26`/`R_AARCH64_JUMP26` targeting local `.text` helpers within bounds, with *zero undefined external symbols*; (4) non-allocated (`sh_flags == 0`) UTF-8 canonical `.ode.ocl` hashing to `<52-char-ID>` matching the sole global `STT_FUNC` symbol `ode_<52-char-ID>`; and (5) exact `.text` coverage satisfying `|text| = sum(disjoint verified function instruction bytes) + validated inter-function NOP padding bytes`, with the exported entry checked under the target C ABI (`SysV AMD64` or `AAPCS64`) and local helpers verified in bottom-up dependency order. *Front-end binding postcondition (relied on, not Lean-proved):* the front end pairs `ode_<52>`'s `.text` span with the contract translated from `.ode.ocl` and pairs each local helper's `.text` span and call-edge relocation target with its proved local contract in `.statement`.
+`ode pack` compiles `.ode` source into an ELF64 relocatable object file (`.o`, carrying canonical `.ode.ocl` and one global `STT_FUNC` symbol `ode_<52-char-ID>`) and a separate `.proof` file. `ode audit` enforces a *reject-by-default* ELF64 acceptance predicate and refuses any object outside it: (1) ELF64 relocatable (`ET_REL`) for `x86_64` or `arm64`, with exactly one non-empty `.text` section having `SHF_EXECINSTR` set and `SHF_WRITE` clear, and *zero other sections with `SHF_EXECINSTR`*; (2) *zero* startup/teardown hook sections (`.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*`, `.dtors*`, or `SHT_INIT_ARRAY`/`FINI_ARRAY`/`PREINIT_ARRAY`) and no duplicate `.text`/`.ode.ocl`/`.symtab`/`.strtab` sections; (3) only the allowed non-executable sections (`.ode.ocl`, optional read-only `.rodata`, non-executable `.note.GNU-stack`, `.symtab`, `.strtab`, `.shstrtab`, and `.rela.text` containing exclusively `R_X86_64_PC32` targeting `.rodata` or `R_X86_64_PLT32`/`R_AARCH64_CALL26`/`R_AARCH64_JUMP26` whose relocation site lies on a decoded call/jump/load instruction and resolves to a bound local `.text` helper entry or `.rodata` span), with *zero undefined external symbols*; (4) non-allocated (`sh_flags == 0`) UTF-8 `.ode.ocl` whose raw bytes hash to `<52-char-ID>` matching the sole global `STT_FUNC` symbol `ode_<52-char-ID>`; and (5) `.text` is the exact disjoint union of bound, verified function instruction intervals plus validated inter-function NOP alignment padding intervals (all `.text` bytes accounted for; control transfers land only on decoded instruction boundaries; exported entry checked under platform C ABI; local helpers verified bottom-up). *Front-end binding postcondition (relied on, not Lean-proved):* the front end pairs `ode_<52>`'s `.text` span with the contract translated from `.ode.ocl` and pairs each local helper's `.text` span and relocated call target with its proved local contract in `.statement`.
 
-`ode audit` separates *expectation* flags from *display* flags. Passing `--expect-contract ID` and/or `--contract FILE` (which canonicalizes `.ocl`/`.spec` and checks hash filenames) selects *match mode*: every supplied expectation must equal `.ode.ocl` (if both are given, both must match `.ode.ocl` and each other); a mismatch *always* returns `refused` and never falls back to review. `--show-contract` displays the canonical `.ocl` text (orthogonally usable in match mode or alone as *review mode*); `--glossary G` requires `--show-contract` (exit 2 otherwise) and applies local display names outside the contract hash. With neither expectation nor display flag, `ode audit` runs *validate-embedded mode* (internal consistency only).
+`ode audit` separates *expectation* flags from *display* flags. Passing `--expect-contract ID` and/or `--contract FILE` (canonicalizing `.ocl`/`.spec` and checking hash filenames) selects *match mode*: every supplied expectation's digest must equal `BLAKE3(.ode.ocl)` (if both are given, both must agree with `BLAKE3(.ode.ocl)`); a mismatch *always* returns `refused` and never falls back to review. `--show-contract` displays `.ode.ocl` (orthogonally usable in match mode or alone as *review mode*); `--glossary G` requires `--show-contract` (exit 2 otherwise) and applies local display names outside the contract hash. With neither expectation nor display flag, `ode audit` runs *validate-embedded mode* (embedded symbol/digest self-consistency only).
 
 #block(breakable: false)[
   Recorded output of `ode audit` on `paper/examples/quad.ode` (`arm64`, 2-function bundle: 18 verified AArch64 instructions = 72 B plus 4 B of validated inter-function NOP alignment padding = 76/76 B `.text`):
@@ -665,16 +665,19 @@ Bob's reliance set depends on which verifier mode he invokes. *All three modes* 
 
 #block(width: 6.80in)[Ode separates three user/auditor-visible syntactic dialects: (1) authored High-Level `.ode` source, (2) raw assembly target bodies inside `for <arch> asm`, and (3) canonical `.ocl` contracts embedded in `.ode.ocl` and hashed for the 52-char BLAKE3 ID. Every nonterminal appearing on any right-hand side below is defined in this appendix (verified mechanically by `paper/test_paper.py`).]
 
-#listing(label: "Lexical rules and Dialect 1 — Authored High-Level .ode top-level declarations", width: 6.80in, size: 6.85pt)[
+#listing(label: "Lexical rules and Dialect 1 — Authored High-Level .ode top-level declarations", width: 6.80in, size: 6.70pt)[
   #raw(block: true, "// Lexical tokens (comments `//` to end of line; whitespace separates tokens; no semicolons)
 IDENT        ::= [A-Za-z_][A-Za-z0-9_]*        // excluding keywords
+LABEL        ::= '@' [A-Za-z_][A-Za-z0-9_]*    // label token (may reuse keyword stems, e.g. @loop)
+NL           ::= '\n'                           // line terminator inside raw `asm` blocks
 INT          ::= [0-9]+ | '0x' [0-9A-Fa-f]+
 STRING       ::= '\"' [^\"\\n]* '\"'
 REG          ::= IDENT                         // target architectural GPR or `reg`-bound alias
 VREG         ::= ('xmm'|'ymm'|'zmm') [0-9]+ | ('v'|'q') [0-9]+
 FLAG_COND    ::= 'e'|'ne'|'b'|'ae'|'be'|'a'|'eq'|'hs'|'lo'|'hi'|'ls'|'lt'|'ge'|'gt'|'le'
-ASM_INSN     ::= IDENT (asm_op (',' asm_op)*)?    // instruction row in core/x86.tab or arm64/arm64.tab
-asm_op       ::= REG | VREG | INT | '@' IDENT | mem_size? '[' asm_addr ']'
+ASM_MNEM     ::= IDENT ('.' [A-Za-z0-9]+)*     // e.g. mov, b.hs, b.ne, add.4s
+ASM_INSN     ::= ASM_MNEM (asm_op (',' asm_op)*)?  // row in core/x86.tab or arm64/arm64.tab
+asm_op       ::= REG | VREG | INT | LABEL | mem_size? '[' asm_addr ']'
 mem_size     ::= ('byte' | 'word' | 'dword' | 'qword' | 'xmmword' | 'zmmword') 'ptr'
 asm_addr     ::= REG ((',' | '+' | '-') (REG | INT | '#' IDENT))*
 
@@ -727,7 +730,7 @@ calling_clause ::= 'in' reg_bind (',' reg_bind)* | 'out' '=' REG
 reg_bind     ::= IDENT '=' REG")
 ]
 
-#listing(label: "Dialect 1 — Statements, code expressions, and pure specification expressions", width: 6.80in, size: 6.85pt)[
+#listing(label: "Dialect 1 — Statements, code expressions, and pure specification expressions", width: 6.80in, size: 6.70pt)[
   #raw(block: true, "hl_stmt      ::= ('let' | 'var') IDENT (':' val_type)? ':=' expr
                | 'stack' ('(' arch ')')? ('let' | 'var') IDENT (':' val_type)? ':=' expr
                | 'buf' IDENT '[' INT ']' ('align' INT)?
@@ -765,20 +768,20 @@ scond        ::= sexpr ('==' | '!=' | '<' | '<=' | '>' | '>=') sexpr
                | scond '&&' scond | scond '||' scond | '!' scond | '(' scond ')'")
 ]
 
-#listing(label: "Dialect 2 (raw asm) and Dialect 3 (canonical .ocl hashed by BLAKE3)", width: 6.80in, size: 6.85pt)[
-  #raw(block: true, "// Dialect 2 — Raw assembly statements inside `for <arch> asm { ... }`
-asm_stmt     ::= 'reg' reg_bind (',' reg_bind)* | 'frame' '{' (IDENT ':' INT)* '}'
-               | 'place' '{' place_item* '}' | '@' IDENT ':'
+#listing(label: "Dialect 2 (raw asm) and Dialect 3 (canonical .ocl hashed by BLAKE3)", width: 6.80in, size: 6.70pt)[
+  #raw(block: true, "// Dialect 2 — Raw assembly statements inside `for <arch> asm { ... }` (one statement per NL)
+asm_stmt     ::= ('reg' reg_bind (',' reg_bind)* | 'frame' '{' (IDENT ':' INT)* '}'
+               | 'place' '{' place_item* '}' | LABEL ':'
                | 'unroll' IDENT 'in' const_i '..' const_i ('step' INT)? '{' asm_stmt* '}'
                | 'loop' '{' asm_stmt* '}'
                | 'if' FLAG_COND '{' asm_stmt* '}' ('else' '{' asm_stmt* '}')?
-               | REG ':=' (REG | INT) | ASM_INSN
+               | REG ':=' (REG | INT) | ASM_INSN) NL
 place_item   ::= 'name' IDENT '=' REG | 'slot' IDENT '=' INT | 'fact' spred
                | 'keep' REG+ | 'keep_slot' INT+ | 'keep_vec' VREG+
                | 'wrote' IDENT '[' ('..' sexpr | sexpr '..') ']' '=' sexpr
                | 'lane' IDENT VREG+ '=' sexpr 'after' sexpr | 'decreases' sexpr
 
-// Dialect 3 — Canonical .ocl embedded in .ode.ocl (UTF-8, LF, 4-space indent; ode_canon.py normative)
+// Dialect 3 — Structural grammar of canonical .ocl (exact byte emitter: lang/ode_canon.py)
 ocl_file     ::= ocl_top* 'contract' '(' ocl_param_list? ')' '{' ocl_clause* '}'
 ocl_top      ::= 'const' OCL_C '=' sexpr | 'def' OCL_F '(' ocl_p_list? ')' '{' sexpr '}'
                | 'layout' OCL_L INT '{' field (',' field)* '}'

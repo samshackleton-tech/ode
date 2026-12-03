@@ -1,5 +1,5 @@
-// The Ode Quickstart (Revision 15 concise printable edition).
-// Synchronized with docs/QUICKSTART.md (full practitioner edition) and paper/ODE.pdf (Revision 15).
+// The Ode Quickstart (Revision 16 concise printable edition).
+// Synchronized with docs/QUICKSTART.md (full practitioner edition) and paper/ODE.pdf (Revision 16).
 // Build (from repository root):
 //   typst compile --root . paper/quickstart.typ paper/quickstart.pdf
 
@@ -55,7 +55,7 @@
       #set text(font: "Palatino", size: 8.1pt, fill: slate)
       #grid(
         columns: (1fr, auto),
-        [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Companion to `paper/ODE.pdf` (Rev 15)]],
+        [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Companion to `paper/ODE.pdf` (Rev 16)]],
         [#counter(page).display()],
       )
     ]
@@ -130,7 +130,7 @@
 
 An Ode file (`.ode`) pairs a short mathematical specification (`def`) with structured systems code (`fn`) that lowers deterministically in written statement order with zero hidden register spills. A prover (relied on for nothing) searches for a `.proof` file, and `ode audit` checks the compiled ELF64 object bytes against the canonical `.ode.ocl` contract using Lean 4 `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`. (This PDF is the concise printable edition; `docs/QUICKSTART.md` provides the full practitioner companion.)
 
-*Scope of `shown` (three premises, object-file boundary):* (1) *verifier soundness*—accepted `.statement` + `.proof` implies conforming decoded instructions on the table semantics (_accepted implies conforming_, not vice versa); (2) *front-end binding & decoding (relied on, not Lean-proved)*—Bob's shared Python `ode audit` checks the ELF64 subset and `.text` coverage, verifies `BLAKE3(.ode.ocl)` against `ode_<52>`, translates `.ode.ocl` and local helper contracts into `.statement`, binds export/local spans and intra-bundle call targets, and decodes `.text` bytes; and (3) *release expectation*—only `--expect-contract` / `--contract` matches Bob's ordered contract, alongside confirming `TARGET` and `ABI`. `ode audit` stops at the relocatable `.o`; linking into an executable requires an additional linker/loader premise (mapped spans, permitted `.rela.text` relocations, symbol resolution, W^X permissions—not checked by `ode audit`). `shown` never covers omissions in the contract, intentional `+%`/`-%`, post-link edits, or microarchitectural channels.
+*Scope of `shown` (three premises, object-file boundary):* (1) *verifier soundness*—accepted `.statement` + `.proof` implies conforming decoded instructions on the table semantics (_accepted implies conforming_, not vice versa); (2) *front-end binding & decoding (relied on, not Lean-proved)*—Bob's shared Python `ode audit` checks the ELF64 subset and `.text` coverage, verifies `BLAKE3(.ode.ocl)` against `ode_<52>`, translates `.ode.ocl` and local helper contracts into `.statement`, binds export/local spans and intra-bundle call targets, and accounts for every `.text` byte (decoded function spans plus validated inter-function NOP padding); and (3) *release expectation*—only `--expect-contract` / `--contract` matches Bob's ordered contract, alongside confirming `TARGET` and `ABI`. `ode audit` stops at the relocatable `.o`; linking into an executable requires an additional linker/loader premise (mapped spans, permitted `.rela.text` relocations, symbol resolution, W^X permissions—not checked by `ode audit`). `shown` never covers omissions in the contract, intentional `+%`/`-%`, post-link edits, or microarchitectural channels.
 
 = A First Program: `all_zero`
 
@@ -299,5 +299,5 @@ Standard `std/` modules have zero compiler privilege; import by 52-char BLAKE3-2
   #v(3pt)
   #set par(justify: false, leading: 0.48em)
   #set text(size: 8.2pt, fill: slate)
-  *Further reading:* `paper/ODE.pdf` (Language Report, Revision 15), `docs/QUICKSTART.md` (full practitioner edition), `paper/HIGH-LEVEL-ODE-SPEC.md` (High-Level Ode reference), `docs/ODE-FOR-AUDITORS.md` (auditor's guide), and `CATALOG.md` (verified library catalog).
+  *Further reading:* `paper/ODE.pdf` (Language Report, Revision 16), `docs/QUICKSTART.md` (full practitioner edition), `paper/HIGH-LEVEL-ODE-SPEC.md` (High-Level Ode reference), `docs/ODE-FOR-AUDITORS.md` (auditor's guide), and `CATALOG.md` (verified library catalog).
 ]
