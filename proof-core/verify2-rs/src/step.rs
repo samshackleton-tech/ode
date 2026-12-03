@@ -1140,9 +1140,9 @@ fn known_xor_parts(st: &SymState, r: &Row) -> Option<(Row, Row)> {
 
 fn bit_width_bound(st: &mut SymState, x: &Row, y: &Row, v: &Row) {
     for kbits in [1u32, 8, 16, 32] {
-        let lim = r_const(pow2(kbits) - Int::one());
-        if st.facts.plain(&r_sub(&lim, x)) && st.facts.plain(&r_sub(&lim, y)) {
-            st.facts.push(r_sub(&lim, v));
+        let hi = pow2(kbits) - Int::one();
+        if st.facts.row_bounded_by(x, &hi) && st.facts.row_bounded_by(y, &hi) {
+            st.facts.push(r_sub(&r_const(hi), v));
             break;
         }
     }

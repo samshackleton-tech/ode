@@ -201,7 +201,7 @@ pub fn sym_low(x: &Row, m: &Int, st: &mut SymState) -> Row {
     if *m == Int::from(W32_U64) && is_word32_row(st, x) {
         return x.clone();
     }
-    if st.facts.plain(&r_sub(&r_const(m - Int::one()), x)) {
+    if st.facts.row_bounded_by(x, &(m - Int::one())) {
         return x.clone();
     }
     if let Some((_, r)) = sym_split(&st.facts, x, m, &st.word32_vars) {

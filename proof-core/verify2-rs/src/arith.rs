@@ -362,6 +362,44 @@ impl FactList {
         self.min_by_v.get(&neg_v).map(|cf| cf + &row.c)
     }
 
+    /// Tightest single-variable upper bound `x_i <= u` read from unit facts `u - x_i >= 0`.
+    pub fn var_upper(&self, i: usize) -> Option<&Int> {
+        self.min_by_v.get(&vec![(i, Int::from(-1))])
+    }
+
+    /// Tightest single-variable lower bound `l <= x_i` read from unit facts `x_i - l >= 0`.
+    pub fn var_lower(&self, i: usize) -> Option<Int> {
+        self.min_by_v.get(&vec![(i, Int::one())]).map(|c| -c)
+    }
+
+    /// Sound interval upper bound on `row` deduced from single-variable bounds in `self`,
+    /// mirroring `Core.lean:rowUpperBound`.
+    pub fn row_upper_bound(&self, row: &Row) -> Option<Int> {
+        let mut acc = row.c.clone();
+        for (i, c) in &row.v {
+            if c.is_positive() {
+                let u = self.var_upper(*i)?;
+                acc += c * u;
+            } else if c.is_negative() {
+                let l = self.var_lower(*i)?;
+                acc += c * l;
+            }
+        }
+        Some(acc)
+    }
+
+    /// True when `row <= hi` follows immediately from `plain` or `row_upper_bound`,
+    /// mirroring `Core.lean:rowBoundedBy`.
+    pub fn row_bounded_by(&self, row: &Row, hi: &Int) -> bool {
+        if self.plain(&r_sub(&r_const(hi.clone()), row)) {
+            return true;
+        }
+        match self.row_upper_bound(row) {
+            Some(u) => u <= *hi,
+            None => false,
+        }
+    }
+
     pub fn contains_exact(&self, row: &Row) -> bool {
         self.exact.contains(row)
     }

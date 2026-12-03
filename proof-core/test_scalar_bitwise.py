@@ -492,6 +492,85 @@ fn sb_xor_leak(a: u8, b: u8) -> u64
             row, _ = x86_table.find(x86_decode.HEADS, x86_table.parse_row(text))
             self.assertEqual(row.name, want_row, f"wrong row for `{line}`: {row.name}")
 
+    def test_07_affine_sum_bitwidth_and_symlow_dual_verify(self):
+        """`rowBoundedBy` proves affine-sum byte rotations & negative-coeff differences `< 256` in both verifiers."""
+        src = """
+def rot1(y) { ((y % 128) * 2) + (y / 128) }
+def rot2(y) { ((y % 64) * 4) + (y / 64) }
+def rot3(y) { ((y % 32) * 8) + (y / 32) }
+def rot4(y) { ((y % 16) * 16) + (y / 16) }
+def aff_rot(y) {
+    ((((y ^ rot1(y)) ^ rot2(y)) ^ rot3(y)) ^ rot4(y)) ^ 99
+}
+
+fn sb_aff_rot(y: u8) -> u8
+    returns aff_rot(y)
+    trace depends on nothing
+{
+    let r1: u64 := ((y & 127) << 1) + (y >> 7)
+    let r2: u64 := ((y & 63) << 2) + (y >> 6)
+    let r3: u64 := ((y & 31) << 3) + (y >> 5)
+    let r4: u64 := ((y & 15) << 4) + (y >> 4)
+    let t1: u64 := y ^ r1
+    let t2: u64 := t1 ^ r2
+    let t3: u64 := t2 ^ r3
+    let t4: u64 := t3 ^ r4
+    return (t4 ^ 99) & 255
+}
+
+def neg_coeff_xor(y) {
+    (128 + (y / 2) - (y % 128)) ^ (y / 128)
+}
+
+fn sb_neg_coeff_xor(y: u8) -> u8
+    returns neg_coeff_xor(y)
+    trace depends on nothing
+{
+    let d: u64 := (128 + (y >> 1)) - (y & 127)
+    let h: u64 := y >> 7
+    return (d ^ h) & 255
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            for fn_name in ("sb_aff_rot", "sb_neg_coeff_xor"):
+                out = _dual_pack(src, fn_name, tmpdir=d)
+                self.assertEqual(out["x86_64"]["info"]["verdict"], "shown")
+                self.assertEqual(out["arm64"]["info"]["verdict"], "shown")
+                self.assertEqual(out["x86_64"]["info"]["symbol"], out["arm64"]["info"]["symbol"])
+            f_aff, _k1 = _load_fn(
+                out_aff := _dual_pack(src, "sb_aff_rot", tmpdir=d)[HOST_ARCH]["obj"],
+                _dual_pack(src, "sb_aff_rot", tmpdir=d)[HOST_ARCH]["info"]["symbol"],
+                os.path.join(d, "sb_aff_rot.so"), ctypes.c_uint64, [ctypes.c_uint64],
+            )
+            for y in range(256):
+                r1 = ((y & 127) << 1) | (y >> 7)
+                r2 = ((y & 63) << 2) | (y >> 6)
+                r3 = ((y & 31) << 3) | (y >> 5)
+                r4 = ((y & 15) << 4) | (y >> 4)
+                self.assertEqual(f_aff(y), y ^ r1 ^ r2 ^ r3 ^ r4 ^ 99)
+
+    def test_08_soundness_rejects_unbounded_affine_xor(self):
+        """An affine sum that can reach 257 (`2*(y%128) + y/64`) MUST NOT be bounded `< 256`."""
+        bad_src = """
+fn sb_bad_affine(y: u8) -> u64
+    returns ((((y % 128) * 2) + (y / 64)) ^ y) below 256
+    trace depends on nothing
+{
+    let r: u64 := ((y & 127) << 1) + (y >> 6)
+    return r ^ y
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "bad_aff.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(bad_src)
+            for tgt in ("x86_64", "arm64"):
+                with self.assertRaises((Exception, SystemExit)):
+                    ode_audit.pack_verified(
+                        p, None, os.path.join(d, f"bad_{tgt}.o"), os.path.join(d, f"bad_{tgt}.p"),
+                        fn_name="sb_bad_affine", target=tgt, c_abi=True, verifier="both",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

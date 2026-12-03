@@ -1207,6 +1207,46 @@ def symSplit (facts : List Row) (known : List Known) (x : Row) (m : Int) : Optio
   | some u => if u < m then some (q, r) else none
   | none => none
 
+/-- Tightest single-variable upper bound `ρ i ≤ u` read directly from unit facts `u - v_i ≥ 0` in `facts`. -/
+def varUpper (facts : List Row) (i : Nat) : Option Int :=
+  facts.foldl (fun best f =>
+    if f.coeff.getD i 0 == -1 && f.coeff.zipIdx.all (fun (c, j) => j == i || c == 0) then
+      match best with | none => some f.constant | some b => some (min b f.constant)
+    else best) none
+
+/-- Tightest single-variable lower bound `l ≤ ρ i` read directly from unit facts `v_i - l ≥ 0` in `facts`. -/
+def varLower (facts : List Row) (i : Nat) : Option Int :=
+  facts.foldl (fun best f =>
+    if f.coeff.getD i 0 == (1 : Int) && f.coeff.zipIdx.all (fun (c, j) => j == i || c == 0) then
+      match best with | none => some (-f.constant) | some b => some (max b (-f.constant))
+    else best) none
+
+/-- Interval upper bound on `dot cs (fun k => ρ (i + k))` from single-variable bounds in `facts`. -/
+def rowUpperBoundAux (facts : List Row) : List Int → Nat → Option Int
+  | [], _ => some 0
+  | c :: cs, i =>
+    if c == 0 then rowUpperBoundAux facts cs (i + 1)
+    else if c > 0 then
+      match varUpper facts i, rowUpperBoundAux facts cs (i + 1) with
+      | some u, some rest => some (c * u + rest)
+      | _, _ => none
+    else
+      match varLower facts i, rowUpperBoundAux facts cs (i + 1) with
+      | some l, some rest => some (c * l + rest)
+      | _, _ => none
+
+/-- Sound upper bound on `ev ρ r` deduced from single-variable bounds in `facts` (handles affine
+combinations such as byte rotations `2 * (y & 127) + (y >> 7) ≤ 255` and packed words). -/
+def rowUpperBound (facts : List Row) (r : Row) : Option Int :=
+  (rowUpperBoundAux facts r.coeff 0).map (r.constant + ·)
+
+/-- True when `ev ρ r ≤ hi` follows immediately from a single `plain` fact or from `rowUpperBound`. -/
+def rowBoundedBy (facts : List Row) (r : Row) (hi : Int) : Bool :=
+  plain facts (Lin.sub (Lin.const hi) r) ||
+  match rowUpperBound facts r with
+  | some u => decide (u ≤ hi)
+  | none => false
+
 /-- The remainder of a number by a divisor above zero: worked out where every multiple in the number is a
 multiple of the divisor (so where the number is one of the table's); the number itself where it is seen at
 once to be below the divisor; exact split where the non-multiple remainder is seen below the divisor;
@@ -1214,7 +1254,7 @@ and else by the one division of it the state knows of. -/
 def symLow (s : Sym) (x : Row) (m : Int) : Row × Sym :=
   if x.coeff.all (fun c => c % m == 0) then (Lin.const (x.constant % m), s)
   else if m == W32i && isWord32Row s x then (x, s)
-  else if plain s.facts (Lin.sub (Lin.const (m - 1)) x) then (x, s)
+  else if rowBoundedBy s.facts x (m - 1) then (x, s)
   else match symSplit s.facts s.known x m with
     | some (_, r) => (r, s)
     | none => ((symDivide s x m).2.1, (symDivide s x m).2.2)
@@ -1254,11 +1294,11 @@ def knownXorParts (r : Row) (known : List Known) : Option (Row × Row) :=
     | none => none
   else none
 
-/-- Width bound shared by `&` and `^`: if both `x` and `y` plainly lie below `2^k` (`k ∈ [1, 8, 16, 32]`),
-then `x & y` and `x ^ y` also lie below `2^k`. -/
+/-- Width bound shared by `&` and `^`: if both `x` and `y` lie below `2^k` (`k ∈ [1, 8, 16, 32]`)
+by `plain` or `rowUpperBound`, then `x & y` and `x ^ y` also lie below `2^k`. -/
 def bitWidthBound (facts : List Row) (x y : Row) (v : Nat) : List Row :=
   match [1, 8, 16, 32].find? fun (k : Nat) =>
-      plain facts (Lin.sub (Lin.const (2 ^ k - 1)) x) && plain facts (Lin.sub (Lin.const (2 ^ k - 1)) y) with
+      rowBoundedBy facts x (2 ^ k - 1) && rowBoundedBy facts y (2 ^ k - 1) with
   | some k => [Lin.sub (Lin.const (2 ^ k - 1)) (Lin.var v)]
   | none => []
 
