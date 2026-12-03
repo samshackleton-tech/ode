@@ -72,7 +72,7 @@ Each row below lists a cryptographic algorithm or constant-time primitive from [
 | **MD5** (RFC 1321) | Hash | `Md5.lean`, `Md5/Contract.lean` | `planned` |
 | **SHA-1** (FIPS 180-4) | Hash | `Sha1.lean`, `Sha1/Contract.lean` | `planned` |
 | **SHA-224 & SHA-256** (FIPS 180-4) | Hash | `Sha256.lean`, `Sha256/Contract.lean` | **`shown`** (partial: `sha256_big_sigma_4x` & 4-way SIMD `sha256_4way` compression; full streaming SHA-224/256 `planned`) |
-| **SHA-384, SHA-512, SHA-512/224 & SHA-512/256** (FIPS 180-4) | Hash | `Sha512.lean`, `Sha512/Contract.lean` | `planned` |
+| **SHA-384, SHA-512, SHA-512/224 & SHA-512/256** (FIPS 180-4) | Hash | `Sha512.lean`, `Sha512/Contract.lean` | **`shown`** (dual-verified `both`: constant-time variable-length `0..1024` B FIPS 180-4 `sha512_hash` `kkbh2tbjil6zucsdb5h7i3lv2jeyi5i3obinmcu46urupgot2h7a`, `trace depends on mn`, 22 fns / 1,013 x86-64 & 1,185 AArch64 insns, `NATIVE_PASS 42/42` + `HASHLIB_SHA512_PASS 120/120` on both silicons + `OPENSSL_SHA512_PASS 120/120` & UBSan on Linux x86-64; SHA-384 / SHA-512/224 / SHA-512/256 `planned`) |
 | **SHA3-224, SHA3-256, SHA3-384, SHA3-512, SHAKE128 & SHAKE256** (FIPS 202) | Hash / XOF | `Sha3.lean`, `Sha3/{Contract,Instances,Length}.lean` | `planned` |
 | **SM3** (GB/T 32905) | Hash | `Sm3.lean`, `Sm3/Contract.lean` | `planned` |
 | **AES-CMAC** (128-, 192-, 256-bit keys; RFC 4493) | MAC | `Cmac.lean`, `Cmac/Contract.lean` | `planned` |
