@@ -1,5 +1,5 @@
-// The Ode Quickstart (Revision 16 concise printable edition).
-// Synchronized with docs/QUICKSTART.md (full practitioner edition) and paper/ODE.pdf (Revision 16).
+// The Ode Quickstart (Revision 17 concise printable edition).
+// Synchronized with docs/QUICKSTART.md (full practitioner edition) and paper/ODE.pdf (Revision 17).
 // Build (from repository root):
 //   typst compile --root . paper/quickstart.typ paper/quickstart.pdf
 
@@ -55,7 +55,7 @@
       #set text(font: "Palatino", size: 8.1pt, fill: slate)
       #grid(
         columns: (1fr, auto),
-        [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Companion to `paper/ODE.pdf` (Rev 16)]],
+        [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Companion to `paper/ODE.pdf` (Rev 17)]],
         [#counter(page).display()],
       )
     ]
@@ -220,10 +220,10 @@ The *trace* of an execution is the sequence of instruction addresses executed an
 #with_note([
   *Default is constant-time:* Omitting `trace depends on` (or writing `trace depends on nothing`) keeps every argument and buffer byte out of the trace. `trace depends on n` permits dependence on `n` only; computed disclosures like `same_ct(want, tag)` bound trace dependence to the stated predicate (plus `n`).
 ], above: 0.42em)[
-  Every `.ode` file is a closed local namespace. Import a shared module by its 52-character BLAKE3-256 raw-file digest (`ode hash file.ode`) with `--store DIR` and qualify its names as `alias.name`. Below is a tested, dual-verified constant-time differing-byte counter split across two files:
+  Every `.ode` file is a closed local namespace. Import a shared module by its 52-character BLAKE3-256 raw-file digest (`ode hash file.ode`) with `--store DIR` and qualify its names as `alias.name`. Below is a tested, dual-verified constant-time differing-byte counter split across two files — File 1 is `paper/EXPERIMENTS/tasks/ct_count_spec.ode` (`ode hash` = `4nm36ybvfelwgkhw5up5nrtlzifjqmrgtkwzyype6baecjysqgda`):
 ]
 
-#codebox("paper/EXPERIMENTS/tasks/ct_count_spec.ode (ode hash -> 4nm36ybvfelwgkhw5up5nrtlzifjqmrgtkwzyype6baecjysqgda)", ct_spec, size: 6.9pt)
+#codebox("File 1 — Spec module (ct_count_spec.ode)", ct_spec, size: 6.9pt)
 #codebox("paper/EXPERIMENTS/tasks/ct_count_reference.ode", ct_ref, size: 6.9pt)
 
 Neither `(a[i] + 256 - b[i]) & 255` nor `(diff + 255) >> 8` branches on input bytes (and `select(cond, t, f)` provides branchless conditional moves when needed), so both verifiers answer `shown` for `trace depends on n` on both `x86_64` and `arm64`.
@@ -299,5 +299,5 @@ Standard `std/` modules have zero compiler privilege; import by 52-char BLAKE3-2
   #v(3pt)
   #set par(justify: false, leading: 0.48em)
   #set text(size: 8.2pt, fill: slate)
-  *Further reading:* `paper/ODE.pdf` (Language Report, Revision 16), `docs/QUICKSTART.md` (full practitioner edition), `paper/HIGH-LEVEL-ODE-SPEC.md` (High-Level Ode reference), `docs/ODE-FOR-AUDITORS.md` (auditor's guide), and `CATALOG.md` (verified library catalog).
+  *Further reading:* `paper/ODE.pdf` (Language Report, Revision 17), `docs/QUICKSTART.md` (full practitioner edition), `paper/HIGH-LEVEL-ODE-SPEC.md` (High-Level Ode reference), `docs/ODE-FOR-AUDITORS.md` (auditor's guide), and `CATALOG.md` (verified library catalog).
 ]

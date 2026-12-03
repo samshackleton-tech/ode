@@ -157,10 +157,12 @@ class PaperTests(unittest.TestCase):
             lit_no_lf = r_fix["canonical"].rstrip("\n").replace("\n", "\\n")
             self.assertIn(lit_no_lf, typ, f"literal UTF-8 .ocl fixture missing from Table 3: {r_fix['contract_id']}")
             self.assertEqual(ode_canon.blake3_b32(r_fix["canonical"].encode("utf-8")), r_fix["contract_id"])
-        # Pin the immutable digest of normative serializer lang/ode_canon.py cited in §2.2
+        # Pin the immutable digests of normative serializer lang/ode_canon.py and ELF predicate lang/ode_audit.py
         import ode_unified
         canon_hash = ode_unified.module_hash_file(os.path.join(ROOT, "lang", "ode_canon.py"))
         self.assertIn(canon_hash, typ, f"lang/ode_canon.py hash {canon_hash} missing or stale in paper/ode.typ")
+        audit_hash = ode_unified.module_hash_file(os.path.join(ROOT, "lang", "ode_audit.py"))
+        self.assertIn(audit_hash, typ, f"lang/ode_audit.py hash {audit_hash} missing or stale in paper/ode.typ")
 
     def test_facts_contains_frontend_and_unequal_quad_ids(self):
         f = json.loads(read("paper", "facts.json"))
