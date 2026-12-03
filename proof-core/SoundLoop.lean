@@ -926,6 +926,66 @@ first came there and `ρs` what its unknowns then were: those unknowns are still
 registers kept and the frame are as `first` has them, memory outside the frame is as at entry, the
 place's facts are so of what the named registers hold, and the vector registers hold, lane by lane, what
 the place says of them. -/
+private theorem tabExtCheck_sound {a b : Tab} (h : tabExtCheck a b = true) : Ext a.list b.list := by
+  unfold tabExtCheck at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+  refine ⟨by simpa [Tab.list] using h.1, fun j hj => ?_⟩
+  have h1 := h.2 j (List.mem_range.mpr (by simpa [Tab.list] using hj))
+  simp only [beq_iff_eq] at h1
+  simpa [Tab.list] using h1
+
+private theorem tabAllOk_sound {n : Nat} {t : Tab} (h : tabAllOk n t = true) :
+    WFT t.list ∧ (∀ (j : Nat) (r : Row), t.list[j]? = some (Node.atom r) → bounded n r) ∧
+    (∀ (j a k : Nat), t.list[j]? = some (Node.rotr a k) → k ≤ 32) := by
+  unfold tabAllOk at h
+  have hall := List.all_eq_true.mp h
+  have getOk : ∀ i nd, t.list[i]? = some nd → nodeOk n i nd = true := by
+    intro i nd hi
+    have hlt : i < t.arr.size := by
+      have : i < t.list.length := (List.getElem?_eq_some_iff.mp hi).1
+      simpa [Tab.list] using this
+    have h1 := hall i (List.mem_range.mpr hlt)
+    have h2 : t.arr[i]? = some nd := by simpa [Tab.list] using hi
+    simpa [h2] using h1
+  refine ⟨?_, ?_, ?_⟩
+  · intro i nd hi j mj
+    have hok := getOk i nd hi
+    cases nd with
+    | atom _ => simp [Node.parts] at mj
+    | input _ _ => simp [Node.parts] at mj
+    | rotr a k =>
+      simp only [nodeOk, Bool.and_eq_true, decide_eq_true_eq] at hok
+      simp only [Node.parts, List.mem_singleton] at mj
+      subst mj; exact hok.1
+    | add _ | xor _ _ | band _ _ | shl _ _ | shr _ _ | ult _ _ | sel _ _ _ =>
+      simp only [nodeOk, List.all_eq_true, decide_eq_true_eq] at hok
+      exact hok j mj
+  · intro j r hj
+    have hok := getOk j (.atom r) hj
+    simpa [nodeOk, bounded] using hok
+  · intro j a k hj
+    have hok := getOk j (.rotr a k) hj
+    simp only [nodeOk, Bool.and_eq_true, decide_eq_true_eq] at hok
+    exact hok.2
+
+private theorem keptVecOf_mem {kv : List Nat} {m : Nat} {vec : List (Nat × List Nat)} {r : Nat} {ids : List Nat}
+    (h : (r, ids) ∈ keptVecOf kv m vec) :
+    vec.lookup r = some ids ∧ (ids.length = 4 ∨ ids.length = 16) ∧ ∀ i ∈ ids, i < m := by
+  unfold keptVecOf at h
+  obtain ⟨r', _, hr⟩ := List.mem_filterMap.mp h
+  cases hlk : vec.lookup r' with
+  | none => simp [hlk] at hr
+  | some ids' =>
+    simp only [hlk] at hr
+    split at hr
+    · next hcond =>
+      injection hr with hp
+      injection hp with hreq hidseq
+      subst hreq hidseq
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.all_eq_true, decide_eq_true_eq] at hcond
+      exact ⟨hlk, hcond.1, hcond.2⟩
+    · cases hr
+
 structure AtPlace (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρs ρ : Nat → Int) (st : State) : Prop where
   outer : Agree first.nvars ρs ρ
   entry : ∀ r, r < ctx.nreg → ρ r = s0.reg r
@@ -941,6 +1001,8 @@ structure AtPlace (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρs ρ : 
   cells : ∀ C ∈ pl.cells, CellSays ctx pl s0 st C
   wrote : RangeSays ctx pl s0 st
   vecIntact : ∀ r ∈ first.vecIntact, st.vec r = s0.vec r
+  keptVec : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
+    st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0)
 
 def generalRho (nvars nreg : Nat) (gSlots : List Int) (s0 st : State) (ρ : Nat → Int) : Nat → Int :=
   fun k =>
@@ -963,7 +1025,7 @@ theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (firs
   refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, (fun _ _ m => nomatch m), ?_,
           (fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩),
           (fun f m => SFact.bounded_mono le (wf.spec f m)), (fun _ _ _ m => nomatch m),
-          ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), fun x ids h => by simp [Sym.general] at h,
+          ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), wf.words.vec,
            wf.words.rotrs, (fun w j i h => by simp [Sym.general] at h), fun _ _ h => nomatch h⟩,
           fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m), fun _ h => nomatch h⟩
   · intro r hr
@@ -1026,7 +1088,12 @@ theorem general_holds {ctx : Ctx} {s0 : State} (pl : Place) {first : Sym} (wf : 
     exact A.data.1
   have Hg := Hf.agree wf (Agree.trans (Nat.le_refl _) A.outer ag)
   refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), ?_, Hg.bytes, Hg.spec, A.mem, (fun _ _ _ m => nomatch m),
-    ⟨(fun x ids h => by simp [Sym.general] at h), (fun w m => by simp [Sym.general] at m),
+    ⟨(fun x ids h j hj => by
+        have hlt := (wf.words.vec x ids h).2 _ (List.getElem_mem hj)
+        have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
+        rw [A.keptVec x ids h j hj, heq]
+        exact (den_agree wf.words.table (fun k r hk => (ev_agree (wf.words.atoms k r hk) ag).symm) hlt).symm),
+     (fun w m => by simp [Sym.general] at m),
      (fun w j i m => by simp [Sym.general] at m), fun _ _ h => nomatch h⟩,
     Hg.known, (fun _ h => nomatch h), A.vecIntact⟩
   · intro r hr
@@ -1094,7 +1161,7 @@ zero. -/
 theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place) {s g first : Sym} {d : Row}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : generalize ctx pl s items = .ok ((g, d, first), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ ∃ ρ1, Agree s.nvars ρ ρ1 ∧ s.nvars ≤ first.nvars ∧ AtPlace ctx pl s0 first ρ1 ρ1 st ∧
+    (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ WF ctx first ∧ ∃ ρ1, Agree s.nvars ρ ρ1 ∧ s.nvars ≤ first.nvars ∧ AtPlace ctx pl s0 first ρ1 ρ1 st ∧
       WF ctx g ∧ first.nvars ≤ g.nvars ∧ bounded g.nvars d ∧
       ∀ ρ' st', AtPlace ctx pl s0 first ρ1 ρ' st' →
         ∃ ρ'', Holds ctx s0 ρ'' g st' ∧ Agree first.nvars ρ' ρ'' ∧ 0 ≤ ev ρ'' d ∧
@@ -1149,7 +1216,12 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       have all : pl.cells.all (cellShown ctx pl s1) = true := by simpa using hcells
       exact List.all_eq_true.mp all C mC
     obtain ⟨⟨got, s1b⟩, rb, eb, h⟩ := V.bind_ok h
-    let first0 : Sym := { s1b with frame := s1b.frame.filter fun c => !pl.isDroppedFrame c.1 }
+    dsimp only at h
+    split at h
+    next => exact (refuse_ok h).elim
+    next =>
+    let keptVec := keptVecOf pl.keepVec s1b.tab.arr.size s1b.vec
+    let first0 : Sym := { s1b with frame := s1b.frame.filter fun c => !pl.isDroppedFrame c.1, vec := keptVec }
     obtain ⟨⟨g0', gr⟩, rr, hbg, h⟩ := V.bind_ok h
     unfold buildGeneralPlace at hbg
     let g0 := first0.general ctx.nreg pl
@@ -1176,18 +1248,26 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     have wf_first0 : WF ctx first0 :=
       ⟨c1.wf.base, c1.wf.reg, c1.wf.zf, c1.wf.cf, fun o v m => c1.wf.frame o v (List.mem_filter.mp m).1,
        c1.wf.frameW, c1.wf.facts, c1.wf.bytes, c1.wf.spec, c1.wf.wrote,
-       c1.wf.words.mono rfl rfl rfl (Nat.le_refl _), c1.wf.known, c1.wf.range⟩
+       ⟨c1.wf.words.table, c1.wf.words.atoms,
+        fun x ids hlk => by
+          have ⟨_, hlen, hlt⟩ := keptVecOf_mem (frameLookup_mem hlk)
+          exact ⟨hlen, fun i hi => by simpa [Sym.terms, Tab.list] using hlt i hi⟩,
+        c1.wf.words.rotrs, c1.wf.words.wrote, c1.wf.words.spill⟩,
+       c1.wf.known, c1.wf.range⟩
     have H_first0 : Holds ctx s0 ρ1b first0 st :=
       ⟨c1.holds.entry, c1.holds.data, c1.holds.reg, c1.holds.small, c1.holds.zf, c1.holds.cf,
        fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1, c1.holds.frameW, c1.holds.facts,
-       c1.holds.bytes, c1.holds.spec, c1.holds.mem, c1.holds.wrote, c1.holds.words, c1.holds.known,
-       c1.holds.range, c1.holds.vecIntact⟩
+       c1.holds.bytes, c1.holds.spec, c1.holds.mem, c1.holds.wrote,
+       ⟨fun x ids hlk => c1.holds.words.vec x ids (keptVecOf_mem (frameLookup_mem hlk)).1,
+        c1.holds.words.intact, c1.holds.words.wrote, c1.holds.words.spill⟩,
+       c1.holds.known, c1.holds.range, c1.holds.vecIntact⟩
     have first_at : AtPlace ctx pl s0 first0 ρ1b ρ1b st :=
       ⟨Agree.refl _ _, c1.holds.entry, c1.holds.data, fun r hr _ => c1.holds.reg r hr, c1.holds.small,
        fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1, hslots, c1.holds.mem,
        fun e m => by rw [← env1]; exact a1 e m,
        fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hnames (shown L mL),
-       fun C mC => cellShown_sound E pl c1'.holds c1'.wf hnames (cshown C mC), says, c1.holds.vecIntact⟩
+       fun C mC => cellShown_sound E pl c1'.holds c1'.wf hnames (cshown C mC), says, c1.holds.vecIntact,
+       fun r ids hlk j hj => c1.holds.words.vec r ids (keptVecOf_mem (frameLookup_mem hlk)).1 j hj⟩
     cases dres with
     | list _ | tail _ | bit _ => exact (refuse_ok h).elim
     | val v =>
@@ -1227,7 +1307,7 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
           exact ⟨ρb, cb.holds, cb.wf, Nat.le_trans le0 (ca.then (cl.then cb)).mono,
                  Agree.trans le0 ag0 (ca.then (cl.then cb)).agree, bd, entail_sound e4 ρb cb.holds.facts, sem⟩
         obtain ⟨ρx, Hx, wg, leg, _, bdd, _, _⟩ := G ρ1b st first_at
-        refine ⟨hnames, ρ1b, c1.agree, c1.mono, first_at, wg, leg, bdd, ?_⟩
+        refine ⟨hnames, wf_first0, ρ1b, c1.agree, c1.mono, first_at, wg, leg, bdd, ?_⟩
         intro ρ' st' A
         obtain ⟨ρ'', Hh, _, _, agx, _, pos, val⟩ := G ρ' st' A
         exact ⟨ρ'', Hh, agx, pos, val⟩
@@ -1236,7 +1316,7 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
 says what it says, and the place's number there is less than `d` was. -/
 theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
     {first s : Sym} {d : Row} {items : Items} {r : Unit × Items} {ρ : Nat → Int} {st : State}
-    (h : arrive ctx pl first d s items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hd : bounded s.nvars d) :
+    (h : arrive ctx pl first d s items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (wff : WF ctx first) (hd : bounded s.nvars d) :
     AtPlace ctx pl s0 first ρ ρ st ∧
     ∃ n : Int, Value ctx.defs (placeVals ctx pl s0 st) pl.decreases (.int n) ∧ n + 1 ≤ ev ρ d := by
   unfold arrive at h
@@ -1260,6 +1340,12 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
     split at hc
     next => exact (refuse_ok hc).elim
     next hvec =>
+    split at hc
+    next => exact (refuse_ok hc).elim
+    next hkeptvec =>
+    split at hc
+    next => exact (refuse_ok hc).elim
+    next htabext =>
       have hkeep : ∀ r, pl.keep.contains r = true → s.reg r = first.reg r := by
         intro r hr
         have hm : r ∈ pl.keep := List.contains_iff_mem.mp hr
@@ -1286,6 +1372,22 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
         | false => rw [hx] at hvec; exact (hvec rfl).elim
       have hvi : ∀ r ∈ first.vecIntact, r ∈ s.vecIntact := fun r m =>
         List.contains_iff_mem.mp (List.all_eq_true.mp hvall r m)
+      have hkv : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
+          st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0) := by
+        intro r ids hlf j hj
+        have hmem := frameLookup_mem hlf
+        have hveq : (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) = true := by simpa using hkeptvec
+        have hslk : s.vec.lookup r = some ids := beq_iff_eq.mp (List.all_eq_true.mp hveq (r, ids) hmem)
+        have hne : first.vec.isEmpty = false := by cases hv : first.vec with | nil => rw [hv] at hmem; cases hmem | cons _ _ => rfl
+        have hte : tabExtCheck first.tab s.tab = true := by
+          cases hx : tabExtCheck first.tab s.tab with
+          | true => rfl
+          | false => exfalso; apply htabext; simp [hne, hx]
+        have hext : Ext first.terms s.terms := tabExtCheck_sound hte
+        have hlt := (wff.words.vec r ids hlf).2 _ (List.getElem_mem hj)
+        have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
+        rw [H.words.vec r ids hslk j hj, heq]
+        exact den_ext wff.words.table hext hlt
       obtain ⟨s1, r1, e1, hc⟩ := V.bind_ok hc
       split at hc
       next => exact (refuse_ok hc).elim
@@ -1320,7 +1422,7 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
                (fun o v m => H.frame o v (hfr_mem o v m)), hslots, H.mem, (fun e m => by rw [← env1]; exact a1 e m),
                fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hn (shown L mL),
                fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says,
-               fun r hr => H.vecIntact r (hvi r hr)⟩, ?_⟩
+               fun r hr => H.vecIntact r (hvi r hr), hkv⟩, ?_⟩
       cases dres with
       | list _ | tail _ | bit _ => exact (refuse_ok h).elim
       | val v =>
@@ -1342,9 +1444,24 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
     first.nvars = base.nvars ∧ (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ WF ctx first ∧
     (pl.cells ≠ [] → ∀ s0, ctx.contract.preVals ctx.defs s0) ∧
     first.facts = base.facts ∧ first.bytes = base.bytes ∧ first.spec = base.spec ∧
-    first.tab = base.tab ∧ first.known = base.known ∧ first.terms = base.terms := by
+    Ext base.terms first.terms ∧ first.known = base.known := by
   unfold joinFirst at hj
-  dsimp only at hj
+  let firstTab := if pl.keepVec.isEmpty then base.tab else tabPrefixBounded base.nvars s.tab
+  let keptVec := if pl.keepVec.isEmpty then [] else keptVecOf pl.keepVec firstTab.arr.size s.vec
+  change (if !(pl.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)) ||
+      !(pl.frameKeep.all fun o => (s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)).any fun c => c.1 == o) ||
+      !(pl.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)) ||
+      !(pl.keepVec.all fun r => keptVec.any fun kv => kv.1 == r) ||
+      !pl.keep.contains RSP || pl.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
+      !frameVarsPresent pl.frameVars s || (!pl.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then none
+    else some { base with
+      reg := fun r => if pl.keep.contains r then s.reg r else base.reg r,
+      frame := s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars),
+      tab := firstTab,
+      vec := keptVec,
+      vecIntact := base.vecIntact.filter s.vecIntact.contains,
+      q := { regq := placeQuiet ctx pl s.q.regq,
+             fq := (placeQuietFrame ctx pl s.q.fq).filter fun o => (s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)).any (fun c => c.1 == o) || pl.hasFrameOff o } }) = some first at hj
   split at hj
   · cases hj
   · next hguard =>
@@ -1372,11 +1489,32 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
       have h1 : (!pl.cells.isEmpty) = true := by cases h : pl.cells with | nil => exact (hne h).elim | cons _ _ => rfl
       have h2 : (!ctx.contract.valArrays.isEmpty) = true := by cases h : ctx.contract.valArrays with | nil => rw [h] at mva; cases mva | cons _ _ => rfl
       simp [h1, h2]
+    have htabOk : (pl.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)) = true := by
+      cases hx : (pl.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)) with
+      | true => rfl
+      | false => exfalso; apply hguard; simp [hx]
+    have htabProps : Ext base.terms firstTab.list ∧ WFT firstTab.list ∧
+        (∀ (j : Nat) (r : Row), firstTab.list[j]? = some (Node.atom r) → bounded base.nvars r) ∧
+        (∀ (j a k : Nat), firstTab.list[j]? = some (Node.rotr a k) → k ≤ 32) := by
+      cases he : pl.keepVec.isEmpty with
+      | true =>
+        have hft : firstTab = base.tab := by simp [firstTab, he]
+        rw [hft]
+        exact ⟨Ext.refl _, wfb.words.table, wfb.words.atoms, wfb.words.rotrs⟩
+      | false =>
+        simp only [he, Bool.false_or, Bool.and_eq_true] at htabOk
+        have h1 := tabExtCheck_sound htabOk.1
+        have ⟨h2, h3, h4⟩ := tabAllOk_sound htabOk.2
+        exact ⟨h1, h2, h3, h4⟩
+    obtain ⟨hext, hwft, hatoms, hrotrs⟩ := htabProps
     subst hf
-    refine ⟨rfl, hnames, ?_, hcells_pv, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    refine ⟨wfb.base, ?_, wfb.zf, wfb.cf, ?_, wfb.frameW, wfb.facts, wfb.bytes, wfb.spec, wfb.wrote,
-      ⟨wfb.words.table, wfb.words.atoms, wfb.words.vec, wfb.words.rotrs, wfb.words.wrote, wfb.words.spill⟩,
-      wfb.known, wfb.range⟩
+    refine ⟨rfl, hnames, ?_, hcells_pv, rfl, rfl, rfl, hext, rfl⟩
+    refine ⟨wfb.base, ?_, wfb.zf, wfb.cf, ?_, fun o i m => Nat.lt_of_lt_of_le (wfb.frameW o i m) hext.le, wfb.facts, wfb.bytes, wfb.spec, wfb.wrote,
+      ⟨hwft, hatoms, ?_, hrotrs,
+       fun w j i m => Nat.lt_of_lt_of_le (wfb.words.wrote w j i m) hext.le,
+       fun off ids m => ⟨(wfb.words.spill off ids m).1, (wfb.words.spill off ids m).2.1,
+         fun i hi => Nat.lt_of_lt_of_le ((wfb.words.spill off ids m).2.2 i hi) hext.le⟩⟩,
+      fun k m => Known.wf_mono (Nat.le_refl _) hext.le (wfb.known k m), wfb.range⟩
     · intro r hr
       show bounded base.nvars (if pl.keep.contains r = true then s.reg r else base.reg r)
       split
@@ -1386,11 +1524,19 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
       have h1 := (List.mem_filter.mp m).2
       simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
       exact h1.2
+    · intro x ids hlk
+      show (ids.length = 4 ∨ ids.length = 16) ∧ ∀ i ∈ ids, i < firstTab.list.length
+      cases he : pl.keepVec.isEmpty with
+      | true => simp [keptVec, he] at hlk
+      | false =>
+        simp only [keptVec, he, Bool.false_eq_true, ↓reduceIte] at hlk
+        have ⟨_, hlen, hlt⟩ := keptVecOf_mem (frameLookup_mem hlk)
+        exact ⟨hlen, fun i hi => by simpa [Tab.list] using hlt i hi⟩
 
 theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : Sym}
     (wfb : WF ctx base) (wff : WF ctx first)
     (hnv : first.nvars = base.nvars) (hfa : first.facts = base.facts) (hby : first.bytes = base.bytes)
-    (hsp : first.spec = base.spec) (htab : first.tab = base.tab) (hkn : first.known = base.known)
+    (hsp : first.spec = base.spec) (htab : Ext base.terms first.terms) (hkn : first.known = base.known)
     {ρb ρ : Nat → Int} {stb st : State} (Hb : Holds ctx s0 ρb base stb)
     (A : AtPlace ctx pl s0 first ρb ρ st) :
     Holds ctx s0 (generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ)
@@ -1419,9 +1565,17 @@ theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : S
   refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), ?_,
     (by simp only [Sym.general, hby]; exact Hg.bytes), (by simp only [Sym.general, hsp]; exact Hg.spec),
     A.mem, (fun _ _ _ m => nomatch m),
-    ⟨(fun x ids h => by simp [Sym.general] at h), (fun w m => by simp [Sym.general] at m),
+    ⟨(fun x ids h j hj => by
+        have hlt := (wff.words.vec x ids h).2 _ (List.getElem_mem hj)
+        have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
+        rw [A.keptVec x ids h j hj, heq]
+        exact (den_agree wff.words.table (fun k r hk => (ev_agree (wff.words.atoms k r hk) ag).symm) hlt).symm),
+     (fun w m => by simp [Sym.general] at m),
      (fun w j i m => by simp [Sym.general] at m), fun _ _ h => nomatch h⟩,
-    (by simp only [Sym.general, Sym.terms, htab, hkn]; exact Hg.known), (fun _ h => nomatch h), A.vecIntact⟩
+    (fun k mk => by
+      simp only [Sym.general, Sym.terms, hkn] at mk ⊢
+      exact Known.holds_mono (wfb.known k mk) agb wfb.words.table wfb.words.atoms htab (Hb.known k mk)),
+    (fun _ h => nomatch h), A.vecIntact⟩
   · intro r hr
     show (st.reg r : Int) = ev ρG (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
     by_cases hk : pl.keep.contains r = true
@@ -1485,10 +1639,10 @@ theorem generalizeJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
     (hj : joinFirst ctx base s pl = some first)
     (h : generalizeJoin ctx pl first items = .ok (g, rest))
     (Hb : Holds ctx s0 ρb base stb) (wfb : WF ctx base) :
-    (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ first.nvars = base.nvars ∧
+    (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ first.nvars = base.nvars ∧ WF ctx first ∧
     ∀ ρ' st', AtPlace ctx pl s0 first ρb ρ' st' →
       ∃ ρ'', Holds ctx s0 ρ'' g st' ∧ WF ctx g ∧ base.nvars ≤ g.nvars ∧ Agree base.nvars ρ' ρ'' := by
-  obtain ⟨hnv, hnames, wff, hcells_pv, hfa, hby, hsp, htab, hkn, _⟩ := joinFirst_props hj wfb
+  obtain ⟨hnv, hnames, wff, hcells_pv, hfa, hby, hsp, htab, hkn⟩ := joinFirst_props hj wfb
   unfold generalizeJoin at h
   obtain ⟨⟨g0', g'⟩, _, hbg, hpure⟩ := V.bind_ok h
   have hp1 := V.pure_ok hpure
@@ -1508,7 +1662,7 @@ theorem generalizeJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
   injection hp2 with hpair _
   injection hpair with _ hgreq
   subst hgreq
-  refine ⟨hnames, hnv, ?_⟩
+  refine ⟨hnames, hnv, wff, ?_⟩
   intro ρ' st' A
   have H0 := general_holds_join pl wfb wff hnv hfa hby hsp htab hkn Hb A
   have ag0 : Agree first.nvars ρ' (generalRho first.nvars ctx.nreg pl.genFrameVars s0 st' ρ') := by
@@ -1532,7 +1686,7 @@ theorem generalizeJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
 theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place)
     (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
     {first s : Sym} {items : Items} {r : Unit × Items} {ρb ρ : Nat → Int} {st : State}
-    (h : arriveJoin ctx pl first s items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (h : arriveJoin ctx pl first s items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (wff : WF ctx first)
     (ha : Agree first.nvars ρb ρ) :
     AtPlace ctx pl s0 first ρb ρ st := by
   unfold arriveJoin at h
@@ -1556,6 +1710,12 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     split at hc
     next => exact (refuse_ok hc).elim
     next hvec =>
+    split at hc
+    next => exact (refuse_ok hc).elim
+    next hkeptvec =>
+    split at hc
+    next => exact (refuse_ok hc).elim
+    next htabext =>
       have hkeep : ∀ r, pl.keep.contains r = true → s.reg r = first.reg r := by
         intro r hr
         have hm : r ∈ pl.keep := List.contains_iff_mem.mp hr
@@ -1582,6 +1742,22 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         | false => rw [hx] at hvec; exact (hvec rfl).elim
       have hvi : ∀ r ∈ first.vecIntact, r ∈ s.vecIntact := fun r m =>
         List.contains_iff_mem.mp (List.all_eq_true.mp hvall r m)
+      have hkv : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
+          st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0) := by
+        intro r ids hlf j hj
+        have hmem := frameLookup_mem hlf
+        have hveq : (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) = true := by simpa using hkeptvec
+        have hslk : s.vec.lookup r = some ids := beq_iff_eq.mp (List.all_eq_true.mp hveq (r, ids) hmem)
+        have hne : first.vec.isEmpty = false := by cases hv : first.vec with | nil => rw [hv] at hmem; cases hmem | cons _ _ => rfl
+        have hte : tabExtCheck first.tab s.tab = true := by
+          cases hx : tabExtCheck first.tab s.tab with
+          | true => rfl
+          | false => exfalso; apply htabext; simp [hne, hx]
+        have hext : Ext first.terms s.terms := tabExtCheck_sound hte
+        have hlt := (wff.words.vec r ids hlf).2 _ (List.getElem_mem hj)
+        have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
+        rw [H.words.vec r ids hslk j hj, heq]
+        exact den_ext wff.words.table hext hlt
       obtain ⟨s1, r1, e1, hc⟩ := V.bind_ok hc
       split at hc
       next => exact (refuse_ok hc).elim
@@ -1608,6 +1784,6 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
              (fun o v m => H.frame o v (hfr_mem o v m)), hslots, H.mem, (fun e m => by rw [← env1]; exact a1 e m),
              fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hn (shown L mL),
              fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says,
-             fun r hr => H.vecIntact r (hvi r hr)⟩
+             fun r hr => H.vecIntact r (hvi r hr), hkv⟩
 
 end Ode

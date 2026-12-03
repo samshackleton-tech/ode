@@ -148,7 +148,15 @@ private def checkPlaceArrival (kind : String) (p : Place) (first s : Sym) (vecMs
           some s!"at the {kind} {p.pc} a stack slot is not initialized"
         else if !(first.vecIntact.all s.vecIntact.contains) then
           some vecMsg
-        else none
+        else
+          let badVec := first.vec.filter fun kv => s.vec.lookup kv.1 != some kv.2
+          if let kv :: _ := badVec then
+            let vs := String.intercalate " " (badVec.map fun x => toString x.1)
+            some s!"at the {kind} {p.pc} vector register {kv.1} does not hold what it held on first coming there\nall-unkept-vec {vs}"
+          else if !first.vec.isEmpty && !tabExtCheck first.tab s.tab then
+            let vs := String.intercalate " " (first.vec.map fun x => toString x.1)
+            some s!"at the {kind} {p.pc} vector word table changed across arrivals\nall-unkept-vec {vs}"
+          else none
 
 /-- Execute one pure step of the verifier driver, calling `Core` functions directly. -/
 def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool := false) : StepOut :=
@@ -221,7 +229,16 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
                       | o :: _ =>
                         let os := String.intercalate " " (badFScope.map toString)
                         s!"at the join place {pc'} stack slot {o} depends on a value not in scope\nall-unkept-frame {os}"
-                      | [] => s!"at the join place {pc'} a kept register or stack slot depends on a value not in scope")
+                      | [] =>
+                        let firstTab := if p.keepVec.isEmpty then base.tab else tabPrefixBounded base.nvars next.1.tab
+                        let tabOk := p.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)
+                        let keptVec := if p.keepVec.isEmpty then [] else keptVecOf p.keepVec firstTab.arr.size next.1.vec
+                        let badVScope := if !tabOk then p.keepVec else p.keepVec.filter fun r => !(keptVec.any fun kv => kv.1 == r)
+                        match badVScope with
+                        | vr :: _ =>
+                          let vs := String.intercalate " " (badVScope.map toString)
+                          s!"at the join place {pc'} vector register {vr} depends on a value not in scope\nall-unkept-vec {vs}"
+                        | [] => s!"at the join place {pc'} a kept register or stack slot depends on a value not in scope")
               | some first =>
                 let s := next.1
                 match checkPlaceArrival "join place" p first s "at the join place a callee-saved vector register was modified" with
@@ -344,7 +361,13 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
         | .error msg => .err msg
         | .ok ((), it') => .next { st with next := it'.next, stack := tail }
       | .genLoop fuel seen p' origNext =>
-        let first : Sym := { s with frame := s.frame.filter fun c => !p'.isDroppedFrame c.1 }
+        let keptVec := keptVecOf p'.keepVec s.tab.arr.size s.vec
+        let badVInit := p'.keepVec.filter fun r => !(keptVec.any fun kv => kv.1 == r)
+        if let vr :: _ := badVInit then
+          let vs := String.intercalate " " (badVInit.map toString)
+          .err s!"at the place {p'.pc} vector register {vr} is not initialized\nall-unkept-vec {vs}"
+        else
+        let first : Sym := { s with frame := s.frame.filter fun c => !p'.isDroppedFrame c.1, vec := keptVec }
         let g0 := first.general ctx.nreg p'
         let fin : V (Sym × Row) :=
           if !frameVarsPresent p'.frameVars g0 then

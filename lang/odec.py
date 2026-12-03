@@ -441,6 +441,12 @@ def expand(src, fn, numbered, inlines, notes=None, typed_lines=None, target="x86
                 raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]
                 rewritten.append((ln, "keep_slot " + " ".join(raw_toks)))
                 continue
+            m = re.fullmatch(r"keep_vec\s+(.+)", line)
+            if m:
+                raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]
+                toks = [names.get(t, t) for t in raw_toks]
+                rewritten.append((ln, "keep_vec " + " ".join(toks)))
+                continue
             m = re.fullmatch(r"keep\s+(.+)", line)
             if m:
                 raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]

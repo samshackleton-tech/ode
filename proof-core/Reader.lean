@@ -364,6 +364,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | "drop_slot" :: offs => match offs.mapM readInt with
     | some os => inPlace fun p => { p with frameDrop := p.frameDrop ++ os }
     | none => throw s!"cannot read {line}"
+  | "keep_vec" :: regs => do
+    let rs ← regs.mapM vecOrFail
+    inPlace fun p => { p with keepVec := p.keepVec ++ rs }
   | "marked" :: regs => inPlaceE fun g p => do
     let rs ← regs.mapM (regOn g.contract.arm64)
     pure { p with marked := p.marked ++ rs }

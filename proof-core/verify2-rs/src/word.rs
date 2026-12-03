@@ -82,6 +82,39 @@ impl WordTab {
         i
     }
 
+    pub fn node_ok(nvars: usize, i: usize, nd: &WordNode) -> bool {
+        match nd {
+            WordNode::Atom(r) => r.max_var() <= nvars,
+            WordNode::Input(_, _) => true,
+            WordNode::Add(xs) => xs.iter().all(|(a, _)| *a < i),
+            WordNode::Xor(a, b) | WordNode::Band(a, b) | WordNode::Ult(a, b) => *a < i && *b < i,
+            WordNode::Rotr(a, k) => *a < i && *k <= 32,
+            WordNode::Shl(a, _) | WordNode::Shr(a, _) => *a < i,
+            WordNode::Sel(m, a, b) => *m < i && *a < i && *b < i,
+        }
+    }
+
+    pub fn prefix_bounded(&self, nvars: usize) -> Self {
+        let mut k = 0;
+        while k < self.arr.len() && Self::node_ok(nvars, k, &self.arr[k]) {
+            k += 1;
+        }
+        let arr = self.arr[..k].to_vec();
+        let mut idx = HashMap::with_capacity(arr.len());
+        for (i, nd) in arr.iter().enumerate() {
+            idx.insert(nd.clone(), i);
+        }
+        Self { arr, idx }
+    }
+
+    pub fn all_ok(&self, nvars: usize) -> bool {
+        self.arr.iter().enumerate().all(|(i, nd)| Self::node_ok(nvars, i, nd))
+    }
+
+    pub fn extends(&self, other: &Self) -> bool {
+        self.arr.len() <= other.arr.len() && self.arr.iter().zip(other.arr.iter()).all(|(a, b)| a == b)
+    }
+
     pub fn addends(&self, a: usize) -> Vec<(usize, u32)> {
         if let Some(WordNode::Add(ts)) = self.arr.get(a) {
             ts.clone()

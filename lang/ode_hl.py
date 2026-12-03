@@ -2106,6 +2106,14 @@ class HLLower:
                     emitted_slot_offs.add(eoff)
         if keep_slot_offs:
             slot_header.append("keep_slot " + " ".join(str(o) for o in sorted(set(keep_slot_offs))))
+        keep_vec_regs = sorted(
+            r for r, v in self.reg_owner.items()
+            if self.var_ty.get(v) in ("u32x4", "u32x16")
+            and v not in loop_written
+            and r not in loop_written_regs
+        )
+        if keep_vec_regs:
+            slot_header.append("keep_vec " + " ".join(keep_vec_regs))
         if slot_header:
             place_lines = slot_header + place_lines
 
@@ -2265,7 +2273,9 @@ class HLLower:
                 else:
                     bop = st.op[:-1]
                     self._eval_vec(BinOp(bop, Var(st.target, st.line), st.expr, st.line), dst, ty)
-                if kind == "spill":
+                if kind == "reg":
+                    self.reg_owner[loc] = st.target
+                elif kind == "spill":
                     self._store_var(st.line, st.target, dst)
                 return
             expr = st.expr if st.op == ":=" else BinOp(st.op[:-1], Var(st.target, st.line), st.expr, st.line)

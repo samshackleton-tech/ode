@@ -181,6 +181,17 @@ fn check_arrival(
             return Err(format!("at {kind} {} callee-saved vector register v{vr} was modified", pl.pc));
         }
     }
+    for (&vr, f_ids) in &first.vec {
+        if arr_st.vec.get(&vr) != Some(f_ids) {
+            return Err(format!(
+                "at {kind} {} vector register {vr} does not hold what it held on first coming there",
+                pl.pc
+            ));
+        }
+    }
+    if !first.vec.is_empty() && !first.tab.extends(&arr_st.tab) {
+        return Err(format!("at {kind} {} vector word table changed across arrivals", pl.pc));
+    }
     let penv = build_place_env(ctx, pl, arr_st, kind)?;
     for fct in &pl.facts {
         check_fact(ctx, fct, &penv, arr_st, stream)?;
@@ -229,6 +240,33 @@ fn build_join_first(
             ));
         }
     }
+    let first_tab = if pl.keep_vec.is_empty() {
+        base_st.tab.clone()
+    } else {
+        let t = st.tab.prefix_bounded(bn);
+        if !base_st.tab.extends(&t) || !t.all_ok(bn) {
+            return Err(format!(
+                "at join place {} vector word table depends on a value not in scope",
+                pl.pc
+            ));
+        }
+        t
+    };
+    let mut kept_vec = HashMap::new();
+    for &vr in &pl.keep_vec {
+        let ids = st.vec.get(&vr).ok_or_else(|| {
+            format!("at join place {} vector register {vr} is not initialized", pl.pc)
+        })?;
+        if (ids.len() != 4 && ids.len() != 16) || ids.iter().any(|&id| id >= first_tab.arr.len()) {
+            return Err(format!(
+                "at join place {} vector register {vr} depends on a value not in scope",
+                pl.pc
+            ));
+        }
+        kept_vec.insert(vr, ids.clone());
+    }
+    first_j.tab = first_tab;
+    first_j.vec = kept_vec;
     first_j.vec_intact = base_st
         .vec_intact
         .iter()
@@ -243,7 +281,6 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     g.wrote.clear();
     g.wrote_w.clear();
     g.intact.clear();
-    g.vec.clear();
     g.spill.clear();
     g.frame_w.clear();
     g.range = None;
@@ -607,6 +644,20 @@ fn onward(
 
         let mut first_snap = st.clone();
         snapshot_marks(ctx, pl, &st, &mut first_snap, |_, _| true);
+        let mut kept_vec = HashMap::new();
+        for &vr in &pl.keep_vec {
+            let ids = st.vec.get(&vr).ok_or_else(|| {
+                format!("at place {} vector register {vr} is not initialized", pl.pc)
+            })?;
+            if (ids.len() != 4 && ids.len() != 16) || ids.iter().any(|&id| id >= st.tab.arr.len()) {
+                return Err(format!(
+                    "at place {} vector register {vr} is not initialized",
+                    pl.pc
+                ));
+            }
+            kept_vec.insert(vr, ids.clone());
+        }
+        first_snap.vec = kept_vec;
 
         let mut pst = generalize_state(ctx, pl, &first_snap);
         let penv2 = build_place_env(ctx, pl, &pst, "place")?;

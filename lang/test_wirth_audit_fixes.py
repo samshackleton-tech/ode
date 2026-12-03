@@ -249,6 +249,65 @@ fn rec_all_zero(a: n bytes, n: u64, d: u64) -> u64
                 r = ode_audit.pack_verified(p, None, o, pr, fn_name="rec_all_zero", target=tgt, c_abi=True, verifier="both")
                 self.assertEqual(r["verdict"], "shown", f"{tgt}: {r}")
 
+    def test_08_vectors_survive_join_dual_verify(self):
+        """Preserved `u32x4` vector registers survive `join` (`keep_vec`) on x86-64 and arm64; modified vectors drop cleanly; tampered `keep_vec` is refused by BOTH verifiers."""
+        src_text = """
+def xor4(a, b) {
+    [a[0] ^ b[0], a[1] ^ b[1], a[2] ^ b[2], a[3] ^ b[3]]
+}
+
+def pick(c) {
+    if c == 0 then 1 else 2
+}
+
+fn vec_across_join(out: 16 bytes, a: 16 bytes, b: 16 bytes, cond: u64) -> u64
+    requires disjoint(out, a, 1), disjoint(out, b, 1)
+    ensures out = bytes_of(xor4(words(a), words(b)))
+    returns pick(cond)
+    trace depends on cond
+    stack 64
+{
+    let v0: u32x4 := load_u32x4(a, 0)
+    let v1: u32x4 := load_u32x4(b, 0)
+    var tmp: u32x4 := v0
+    var acc: u64 := 0
+    if cond == 0 {
+        acc := 1
+        tmp := v1
+    } else {
+        acc := 2
+    }
+    join maintains acc == pick(cond)
+    let res: u32x4 := v0 ^ v1
+    store_u32x4(out, 0, res)
+    return acc
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "vec_join.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src_text)
+            for tgt in ("x86_64", "arm64"):
+                o = os.path.join(td, f"vj_{tgt}.o")
+                pr = os.path.join(td, f"vj_{tgt}.proof")
+                r = ode_audit.pack_verified(p, None, o, pr, fn_name="vec_across_join", target=tgt, c_abi=True, verifier="both")
+                self.assertEqual(r["verdict"], "shown", f"{tgt}: {r}")
+                with open(pr, "r", encoding="utf-8") as pf:
+                    proof_txt = pf.read()
+                self.assertIn("keep_vec ", proof_txt, f"{tgt}: expected `keep_vec` in proof")
+                # Negative soundness check: adding the modified vector register (`tmp`) to `keep_vec`
+                # MUST be refused by BOTH `odeverify` and `ode-verify2`.
+                kv_line = next(l for l in proof_txt.splitlines() if l.startswith("keep_vec "))
+                kept_toks = set(kv_line.split()[1:])
+                cand = [f"xmm{k}" for k in range(1, 8)] if tgt == "x86_64" else [f"v{k}" for k in range(0, 8)]
+                extra = next(rname for rname in cand if rname not in kept_toks)
+                tampered_pr = os.path.join(td, f"vj_{tgt}_bad.proof")
+                with open(tampered_pr, "w", encoding="utf-8") as pf:
+                    pf.write(proof_txt.replace(kv_line, f"{kv_line} {extra}", 1))
+                for vname in ("lean", "verify2"):
+                    ar = ode_audit.audit_binary(o, tampered_pr, expect_contract=r["contract_b32"], verifier=vname)
+                    self.assertNotEqual(ar["verdict"], "shown", f"{tgt} {vname}: tampered keep_vec MUST be refused")
+
 
 if __name__ == "__main__":
     unittest.main()

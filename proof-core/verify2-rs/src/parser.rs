@@ -135,6 +135,7 @@ pub struct Place {
     pub frame_vars: Vec<(String, i64)>,
     pub frame_keep: HashSet<i64>,
     pub frame_drop: HashSet<i64>,
+    pub keep_vec: Vec<usize>,
     pub facts: Vec<SExpr>,
     pub keep: HashSet<String>,
     pub marked: HashSet<String>,
@@ -836,6 +837,7 @@ enum ProofRecord {
     Keep(Vec<String>),
     KeepSlot(Vec<i64>),
     DropSlot(Vec<i64>),
+    KeepVec(Vec<usize>),
     Marked(Vec<String>),
     MarkedResult(Vec<String>),
     MarkedFrame(Vec<i64>),
@@ -890,6 +892,17 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
     let opt_i64s = s1.clone().ignore_then(i64p.clone()).repeated().collect::<Vec<_>>();
     let keep_slot_rec = kw("keep_slot").ignore_then(opt_i64s.clone()).map(ProofRecord::KeepSlot);
     let drop_slot_rec = kw("drop_slot").ignore_then(opt_i64s.clone()).map(ProofRecord::DropSlot);
+    let keep_vec_rec = kw("keep_vec")
+        .ignore_then(opt_words.clone())
+        .try_map(|vr_names, span| {
+            let mut vregs = Vec::with_capacity(vr_names.len());
+            for vr_nm in vr_names {
+                let vr_i = vec_reg_index(&vr_nm)
+                    .ok_or_else(|| Rich::custom(span, format!("invalid vector register `{vr_nm}` in `keep_vec`")))?;
+                vregs.push(vr_i);
+            }
+            Ok(ProofRecord::KeepVec(vregs))
+        });
     let keep_rec = kw("keep").ignore_then(opt_words.clone()).map(ProofRecord::Keep);
     let marked_frame_res_rec = kw("marked_frame_result")
         .ignore_then(opt_i64s.clone())
@@ -1025,6 +1038,7 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         fact_rec.boxed(),
         keep_slot_rec.boxed(),
         drop_slot_rec.boxed(),
+        keep_vec_rec.boxed(),
         keep_rec.boxed(),
         marked_frame_res_rec.boxed(),
         marked_frame_rec.boxed(),
@@ -1180,6 +1194,7 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             ProofRecord::Keep(rs) => cur_place(sec, &cur_blk, "keep", line)?.keep.extend(rs),
             ProofRecord::KeepSlot(os) => cur_place(sec, &cur_blk, "keep_slot", line)?.frame_keep.extend(os),
             ProofRecord::DropSlot(os) => cur_place(sec, &cur_blk, "drop_slot", line)?.frame_drop.extend(os),
+            ProofRecord::KeepVec(vs) => cur_place(sec, &cur_blk, "keep_vec", line)?.keep_vec.extend(vs),
             ProofRecord::Marked(rs) => cur_place(sec, &cur_blk, "marked", line)?.marked.extend(rs),
             ProofRecord::MarkedResult(rs) => cur_place(sec, &cur_blk, "marked_result", line)?.marked_result.extend(rs),
             ProofRecord::MarkedFrame(os) => cur_place(sec, &cur_blk, "marked_frame", line)?.marked_frame.extend(os),
@@ -1353,6 +1368,7 @@ slot i -32
 slot acc -24
 keep_slot -24
 drop_slot -8
+keep_vec xmm1 xmm2
 marked_frame -32
 marked_frame_result -24
 keep rsp
@@ -1368,12 +1384,13 @@ t ret
         assert_eq!(pl.frame_vars, vec![("i".to_string(), -32), ("acc".to_string(), -24)]);
         assert_eq!(pl.frame_keep, HashSet::from([-24]));
         assert_eq!(pl.frame_drop, HashSet::from([-8]));
+        assert_eq!(pl.keep_vec, vec![1, 2]);
         assert_eq!(pl.marked_frame, HashSet::from([-32]));
         assert_eq!(pl.marked_frame_result, HashSet::from([-24]));
         assert_eq!(sec.checks[&9][0].frame_vars, vec![("j".to_string(), -16)]);
         // Each frame record needs an enclosing place (`slot`: a place or a check).
         assert!(parse_proof_str("for f\nslot i -32\nt ret\n").is_err());
-        for rec in ["keep_slot -8", "drop_slot -8", "marked_frame -8", "marked_frame_result -8"] {
+        for rec in ["keep_slot -8", "drop_slot -8", "keep_vec xmm1", "marked_frame -8", "marked_frame_result -8"] {
             assert!(parse_proof_str(&format!("for f\n{rec}\nt ret\n")).is_err(), "{rec} outside a place");
             assert!(parse_proof_str(&format!("for f\ncheck 9\n{rec}\nt ret\n")).is_err(), "{rec} in a check");
         }

@@ -507,8 +507,8 @@ mod tests {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let x86 = Table::read(&manifest.join("../../core/x86.tab")).unwrap();
         let arm = Table::read(&manifest.join("../../arm64/arm64.tab")).unwrap();
-        assert_eq!(x86.rows.len(), 115);
-        assert_eq!(arm.rows.len(), 73);
+        assert_eq!(x86.rows.len(), 117);
+        assert_eq!(arm.rows.len(), 74);
         let ins = parse_row(".mov 64 (.reg .rax) (.imm 0x4)").unwrap();
         let (row, bind) = x86.find(&ins).expect("mov64_ri must match");
         assert_eq!(row.name, "mov64_ri");

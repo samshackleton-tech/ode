@@ -553,6 +553,7 @@ structure Place where
   frameVars : List (String × Int) := []        -- named 8-byte stack slots (entry-relative offsets)
   frameKeep : List Int := []                   -- named stack slots kept equal to first arrival (others generalize to [0, 2^64))
   frameDrop : List Int := []                   -- dead/branch-local stack slots dropped from `first.frame`
+  keepVec : List Nat := []                     -- vector registers kept equal to first arrival across join/loop places
   markedFrame : List Int := []                 -- stack slots that may depend on values kept out of the trace on a later coming
   markedFrameResult : List Int := []           -- the same, for the `result depends on` pass
   deriving Inhabited
@@ -6301,8 +6302,48 @@ def entrySym (ctx : Ctx) : Sym :=
       q := { regq := ctx.contract.cleanAtEntry ++ ctx.contract.link.toList } }      -- (and the register that holds the address to return to, where one does)
     ctx.contract.valArrays
 
+/-- Check whether one word-table node at index `i` is well-formed over variables `< n`. -/
+def nodeOk (n i : Nat) : Node → Bool
+  | .atom r => decide (r.coeff.length ≤ n)
+  | .rotr a k => decide (a < i) && decide (k ≤ 32)
+  | nd => nd.parts.all (· < i)
+
+/-- Length of the longest prefix of `arr` whose nodes are well-formed over variables `< n`. -/
+def tabBoundedLen (n : Nat) (arr : Array Node) : Nat :=
+  let rec go (i : Nat) : Nat :=
+    if h : i < arr.size then
+      if nodeOk n i arr[i] then go (i + 1) else i
+    else i
+  termination_by arr.size - i
+  go 0
+
+/-- Build the longest prefix of `t` whose nodes are well-formed over variables `< n`. -/
+def tabPrefixBounded (n : Nat) (t : Tab) : Tab :=
+  let k := tabBoundedLen n t.arr
+  let arr := t.arr.extract 0 k
+  let idx := (arr.foldl (init := (0, (∅ : Std.HashMap Node Nat))) fun (i, m) nd => (i + 1, m.insert nd i)).2
+  { arr := arr, idx := idx }
+
+/-- Check that every node in `t` is well-formed over variables `< n` (WFT, bounded atoms, rotrs ≤ 32). -/
+def tabAllOk (n : Nat) (t : Tab) : Bool :=
+  (List.range t.arr.size).all fun i =>
+    match t.arr[i]? with
+    | some nd => nodeOk n i nd
+    | none => false
+
+/-- Check that `b` extends `a` (every existing word-table entry in `a` is unchanged in `b`). -/
+def tabExtCheck (a b : Tab) : Bool :=
+  a.arr.size ≤ b.arr.size && (List.range a.arr.size).all fun i => b.arr[i]? == a.arr[i]?
+
+/-- Extract kept vector bindings from `vec` whose lanes are 4 or 16 word IDs all `< maxTab`. -/
+def keptVecOf (keepVec : List Nat) (maxTab : Nat) (vec : List (Nat × List Nat)) : List (Nat × List Nat) :=
+  keepVec.filterMap fun r =>
+    match vec.lookup r with
+    | some ids => if (ids.length == 4 || ids.length == 16) && ids.all (· < maxTab) then some (r, ids) else none
+    | none => none
+
 /-- The state that stands for every coming to the place on a path that first came there in `s`: the kept
-registers and the frame as in `s`, every other register any number below 2^64. What `s` knows of the
+registers, kept vector registers, and the frame as in `s`, every other register any number below 2^64. What `s` knows of the
 unknowns it has (its facts, the bytes of the runs given, the values of uses of definitions) is still so:
 those unknowns are what they were. -/
 def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
@@ -6316,7 +6357,8 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
     bytes := s.bytes, spec := s.spec,
     nvars := fBase + gSlots.length,
     wrote := [],    -- (what was written before a loop is not carried into it yet)
-    tab := s.tab,         -- (nor that a run is as it was at entry; what the vector registers hold is said by the place's lanes)
+    tab := s.tab,   -- (kept vector registers from `first.vec` survive; other vectors are said by the place's lanes)
+    vec := s.vec,
     vecIntact := s.vecIntact,
     known := s.known,
     facts :=
@@ -6505,6 +6547,10 @@ def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s :
   if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the {kind} {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
   else if !(frameVarsPresent p.frameVars s) then refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
   else if !(first.vecIntact.all s.vecIntact.contains) then refuse vecMsg
+  else if !(first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) then
+    refuse s!"at the {kind} {p.pc} vector register {(first.vec.find? fun kv => s.vec.lookup kv.1 != some kv.2).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
+  else if !first.vec.isEmpty && !tabExtCheck first.tab s.tab then
+    refuse s!"at the {kind} {p.pc} vector word table changed across arrivals"
   else do
     let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
     if !(p.lanes.all (lanesShown ctx p s1)) then refuse s!"at the {kind} {p.pc} the vector registers are not shown to hold what the place says{again}"
@@ -6527,14 +6573,18 @@ def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (Sym × Row × Sym) :=
     else if !(p.cells.all (cellShown ctx p s)) then refuse s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says"
     else do
       let (_, s) ← rangeShown ctx p s
-      let first : Sym := { s with frame := s.frame.filter fun c => !p.isDroppedFrame c.1 }
-      let (g0, g) ← buildGeneralPlace ctx "place" p first
-      let (d, g) ← seval ctx (placeEnv ctx p g0) g p.decreases
-      match d with
-      | .val (.lin d) => do
-        entail g.facts d
-        pure (g, d, first)
-      | _ => refuse "a place's number that decreases is no number"
+      let keptVec := keptVecOf p.keepVec s.tab.arr.size s.vec
+      if !(p.keepVec.all fun r => keptVec.any fun kv => kv.1 == r) then
+        refuse s!"at the place {p.pc} vector register {(p.keepVec.find? fun r => !keptVec.any fun kv => kv.1 == r).getD 0} is not initialized"
+      else do
+        let first : Sym := { s with frame := s.frame.filter fun c => !p.isDroppedFrame c.1, vec := keptVec }
+        let (g0, g) ← buildGeneralPlace ctx "place" p first
+        let (d, g) ← seval ctx (placeEnv ctx p g0) g p.decreases
+        match d with
+        | .val (.lin d) => do
+          entail g.facts d
+          pure (g, d, first)
+        | _ => refuse "a place's number that decreases is no number"
 
 /-- On coming to the place again: this state is one the general state stands for (it keeps what the first
 coming had in the kept registers and the frame, and the place's facts are shown of it), and the number is
@@ -6579,7 +6629,11 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
   let keptOk := p.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)
   let fr := s.frame.filter fun c => !p.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)
   let keptFrameOk := p.frameKeep.all fun o => fr.any fun c => c.1 == o
-  if !keptOk || !keptFrameOk || !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
+  let firstTab := if p.keepVec.isEmpty then base.tab else tabPrefixBounded base.nvars s.tab
+  let tabOk := p.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)
+  let keptVec := if p.keepVec.isEmpty then [] else keptVecOf p.keepVec firstTab.arr.size s.vec
+  let keptVecOk := p.keepVec.all fun r => keptVec.any fun kv => kv.1 == r
+  if !keptOk || !keptFrameOk || !tabOk || !keptVecOk || !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
      !frameVarsPresent p.frameVars s || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then none
   else
     let regq := placeQuiet ctx p s.q.regq
@@ -6587,6 +6641,8 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
     some { base with
       reg := fun r => if p.keep.contains r then s.reg r else base.reg r,
       frame := fr,
+      tab := firstTab,
+      vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,
       q := { regq := regq, fq := fq } }
 
