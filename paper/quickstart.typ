@@ -1,5 +1,5 @@
-// The Ode Quickstart (Revision 14 concise printable edition).
-// Synchronized with docs/QUICKSTART.md (full practitioner edition) and paper/ODE.pdf (Revision 14).
+// The Ode Quickstart (Revision 15 concise printable edition).
+// Synchronized with docs/QUICKSTART.md (full practitioner edition) and paper/ODE.pdf (Revision 15).
 // Build (from repository root):
 //   typst compile --root . paper/quickstart.typ paper/quickstart.pdf
 
@@ -23,7 +23,7 @@
 #set page(
   width: 8.5in,
   height: 11in,
-  margin: (top: 0.64in, bottom: 0.62in, left: 0.85in, right: 3.15in),
+  margin: (top: 0.54in, bottom: 0.52in, left: 0.85in, right: 3.15in),
   header: context {
     let pg = counter(page).get().first()
     if pg > 1 {
@@ -55,26 +55,26 @@
       #set text(font: "Palatino", size: 8.1pt, fill: slate)
       #grid(
         columns: (1fr, auto),
-        [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Companion to `paper/ODE.pdf` (Rev 14)]],
+        [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Companion to `paper/ODE.pdf` (Rev 15)]],
         [#counter(page).display()],
       )
     ]
   },
 )
 
-#set text(font: "Palatino", size: 9.5pt, fill: ink, lang: "en")
-#set par(justify: true, leading: 0.58em, spacing: 0.70em, first-line-indent: 0pt)
+#set text(font: "Palatino", size: 9.2pt, fill: ink, lang: "en")
+#set par(justify: true, leading: 0.54em, spacing: 0.58em, first-line-indent: 0pt)
 #set heading(numbering: "1.1")
 
 #show heading.where(level: 1): it => {
-  block(breakable: false, sticky: true, above: 1.05em, below: 0.48em, width: 6.80in)[
+  block(breakable: false, sticky: true, above: 0.85em, below: 0.40em, width: 6.80in)[
     #set par(justify: false)
     #if it.numbering != none [
-      #text(fill: accent, size: 11.2pt, weight: "bold")[§ #counter(heading).display()]
+      #text(fill: accent, size: 10.8pt, weight: "bold")[§ #counter(heading).display()]
       #h(0.45em)
     ]
-    #text(fill: ink, size: 12.0pt, weight: "bold")[#it.body]
-    #block(above: 4pt, below: 0pt, line(length: 100%, stroke: 0.55pt + rulecol))
+    #text(fill: ink, size: 11.4pt, weight: "bold")[#it.body]
+    #block(above: 3pt, below: 0pt, line(length: 100%, stroke: 0.55pt + rulecol))
   ]
 }
 
@@ -130,7 +130,7 @@
 
 An Ode file (`.ode`) pairs a short mathematical specification (`def`) with structured systems code (`fn`) that lowers deterministically in written statement order with zero hidden register spills. A prover (relied on for nothing) searches for a `.proof` file, and `ode audit` checks the compiled ELF64 object bytes against the canonical `.ode.ocl` contract using Lean 4 `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`. (This PDF is the concise printable edition; `docs/QUICKSTART.md` provides the full practitioner companion.)
 
-*Scope of `shown` (three steps):* (1) *verifier soundness*—accepted `.statement` + `.proof` implies conforming decoded instructions on the table semantics (_accepted implies conforming_, not vice versa); (2) *front-end fidelity*—Bob's shared Python `ode audit` enforces the ELF64 subset, 100% `.text` coverage, `.ode.ocl` hash, and ISA decoding; and (3) *release expectation*—only `--expect-contract` / `--contract` matches Bob's ordered contract, alongside confirming `TARGET`, `ABI`, and preserving audited bytes through linking. `shown` never covers omissions in the contract, intentional `+%`/`-%`, post-link edits, or microarchitectural channels.
+*Scope of `shown` (three premises, object-file boundary):* (1) *verifier soundness*—accepted `.statement` + `.proof` implies conforming decoded instructions on the table semantics (_accepted implies conforming_, not vice versa); (2) *front-end binding & decoding (relied on, not Lean-proved)*—Bob's shared Python `ode audit` checks the ELF64 subset and `.text` coverage, verifies `BLAKE3(.ode.ocl)` against `ode_<52>`, translates `.ode.ocl` and local helper contracts into `.statement`, binds export/local spans and intra-bundle call targets, and decodes `.text` bytes; and (3) *release expectation*—only `--expect-contract` / `--contract` matches Bob's ordered contract, alongside confirming `TARGET` and `ABI`. `ode audit` stops at the relocatable `.o`; linking into an executable requires an additional linker/loader premise (mapped spans, permitted `.rela.text` relocations, symbol resolution, W^X permissions—not checked by `ode audit`). `shown` never covers omissions in the contract, intentional `+%`/`-%`, post-link edits, or microarchitectural channels.
 
 = A First Program: `all_zero`
 
@@ -143,8 +143,6 @@ Consider `all_zero`, which returns `1` when every byte of an `n`-byte buffer is 
 ])[
   Every `def` is a pure mathematical definition over exact non-negative integers (`nat`), modular 32-bit `word`s / 64-bit `counter`s, lists, and records; `fn` binds that specification to machine code. Here `n: number` (legacy synonym for `u64`, injected into `nat` `[0, 2^64)`) pairs with `a: n bytes`; `returns zeros(a)` fixes the return value; `trace depends on a, n` permits early exit on any byte (§4 covers constant-time code); and `stack 0` caps stack use below the caller's return slot. Because both targets share identical canonical contracts (`stack 0`, no `needs`, same definitions and clauses), x86-64 and AArch64 yield the exact same 52-character canonical contract ID (`jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`). Whenever two targets impose *different* caller duties (`stack 8` vs. `stack 16`, `needs avx`, or different alignment), those duties enter `.ode.ocl` and produce distinct IDs.
 ]
-
-#pagebreak()
 
 = Checking, Packing, and Dual Auditing
 
@@ -171,15 +169,13 @@ Run all commands from the repository root (`python3 lang/ode_tool.py ...`, abbre
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     table.header([*Outcome*], [*Tool(s) / exit*], [*Meaning*], [*Next action*]),
-    [#text(font: "Menlo", size: 7.6pt, weight: "bold")[shown]], [`audit`, `pack` (`0`); `check` (`0`, or `2` if `budget FAIL`)], [Every selected verifier accepted every path of the decoded `.statement` under the stated contract and table semantics.], [For release: run `ode audit --expect-contract EXPECTED_ID --verifier both`, confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`, and preserve audited bytes through linking.],
+    [#text(font: "Menlo", size: 7.6pt, weight: "bold")[shown]], [`audit`, `pack` (`0`); `check` (`0`, or `2` if `budget FAIL`)], [Every selected verifier accepted every path of the decoded `.statement` under the stated contract and table semantics.], [For release: run `ode audit --expect-contract EXPECTED_ID --verifier both`, confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text` on the `.o`, and apply the linker/loader premise when linking.],
     [#text(font: "Menlo", size: 7.6pt, weight: "bold", fill: accent)[refused with a proof]], [`check`, `refute` (`1`)], [Concrete counterexample input proves the machine code violates the contract.], [Fix code or contract using the failing input (and SIMD lane trace).],
     [#text(font: "Menlo", size: 7.6pt, weight: "bold", fill: charcoal)[no proof found] / `refused`], [`check`, `pack`, `audit`, verifiers (`1`)], [Prover could not close an obligation (or hit `ODE_PROVE_MAX_FACTS`), or audit/verifier rejected proof, ELF, or ID. Does not refute the code.], [On prover failure: strengthen `maintains`/`writes`/`join` or adjust `ODE_PROVE_MAX_FACTS`; on audit error: inspect expectation or ELF check.],
     [#text(font: "Menlo", size: 7.6pt, weight: "bold", fill: charcoal)[budget FAIL] / CLI or syntax err], [`check`, `advise`, parser (`2`)], [Syntax/register/flag error, or author-side `budget`/`--max-*` exceeded (after `shown` on `check`). Never alters `ode audit`.], [Fix syntax/flags, trim hazards, or adjust `budget` (raising contract `stack` changes `.ode.ocl` ID).],
     [#text(font: "Menlo", size: 7.6pt, weight: "bold", fill: slate)[run] / sampled], [`spec-test` (`0`), `refute` no-hit (`0`)], [Concrete execution without a proof (never a verification verdict).], [Verify with `ode check` and `ode pack` / `ode audit` before shipping.],
   )
 ]
-
-#pagebreak()
 
 = Structured Language and Memory Model
 
@@ -294,14 +290,14 @@ Standard `std/` modules have zero compiler privilege; import by 52-char BLAKE3-2
   #set par(justify: false, leading: 0.50em, spacing: 0.42em)
   + *Contract & obligations:* Confirm every `def` terminates, `requires` states every bound and alignment/disjointness assumption, `trace depends on` lists only allowed dependencies, and `ode spec-test` matches concrete test vectors (`run`).
   + *Pack with dual verification:* Run `ode pack SRC --c-abi --target T --verifier both --out OBJ --proof PROOF` (adding `--store DIR` for `use` imports) and confirm `VERDICT: shown`.
-  + *Independent-expectation audit (release gate):* Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` where `EXPECTED_ID` comes from the independently reviewed specification or registry (never from `OBJ`), and confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown`. Preserve audited object bytes through linking without adding hooks that lack proofs.
+  + *Independent-expectation audit (release gate):* Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` where `EXPECTED_ID` comes from the independently reviewed specification or registry (never from `OBJ`), and confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown` on the relocatable `.o`. Linking `.o` into an executable relies on the linker/loader to map spans faithfully, apply only audited `.rela.text` relocations, resolve `ode_<52>`, and enforce W^X permissions (not checked by `ode audit`).
   + *Zero-Lean option:* Auditors without Lean installed can run `--verifier verify2` on the exact same `.o` and `.proof` files (via the shared Python ELF-to-statement front end; standalone Rust alternative without Lean's soundness proof).
 ]
 
-#block(width: 6.80in, above: 0.65em)[
+#block(width: 6.80in, above: 0.45em)[
   #line(length: 100%, stroke: 0.45pt + rulecol)
-  #v(4pt)
-  #set par(justify: false, leading: 0.50em)
-  #set text(size: 8.4pt, fill: slate)
-  *Further reading:* `paper/ODE.pdf` (Language Report, Revision 14), `docs/QUICKSTART.md` (full practitioner edition), `paper/HIGH-LEVEL-ODE-SPEC.md` (High-Level Ode reference), `docs/ODE-FOR-AUDITORS.md` (auditor's guide), and `CATALOG.md` (verified library catalog).
+  #v(3pt)
+  #set par(justify: false, leading: 0.48em)
+  #set text(size: 8.2pt, fill: slate)
+  *Further reading:* `paper/ODE.pdf` (Language Report, Revision 15), `docs/QUICKSTART.md` (full practitioner edition), `paper/HIGH-LEVEL-ODE-SPEC.md` (High-Level Ode reference), `docs/ODE-FOR-AUDITORS.md` (auditor's guide), and `CATALOG.md` (verified library catalog).
 ]

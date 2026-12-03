@@ -45,12 +45,12 @@ class PaperTests(unittest.TestCase):
 
     def test_listings_are_cut_from_places_that_exist(self):
         az = read("paper", "examples", "all_zero.ode")
-        for mark in ("\n{\n", "    for x86_64 {", "    for arm64 {"):
+        for mark in ("\n{\n", "    for x86_64 asm {", "    for arm64 asm {"):
             self.assertEqual(az.count(mark), 1, mark)
         quad = read("paper", "examples", "quad.ode")
         step = quad[quad.index("fn step("):]
-        self.assertIn("    for arm64 calling {", step)
-        self.assertLess(step.index("    for arm64 calling {"), step.index("fn quad("))
+        self.assertIn("    for arm64 asm calling {", step)
+        self.assertLess(step.index("    for arm64 asm calling {"), step.index("fn quad("))
         self.assertEqual(read("proof-core", "examples", "arm64", "pad_arm64.spec").count("contract b3l_pad_arm64("), 1)
         trace = read("proof-core", "test_trace_proposal.py")
         first = trace[trace.index("contract t_equal_ct("):]
@@ -139,11 +139,10 @@ class PaperTests(unittest.TestCase):
             rhs = re.sub(r"\[[^\]]*\]", " ", rhs)
             for tok in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", rhs):
                 rhs_tokens.add(tok)
-        external_terminals = {"x86_64_gpr", "arm64_gpr"}
-        undefined = sorted(rhs_tokens - lhs_set - external_terminals)
+        undefined = sorted(rhs_tokens - lhs_set)
         self.assertEqual(undefined, [], f"undefined nonterminals in Appendix B grammar: {undefined}")
 
-        # Verify byte-exact canonical fixtures cited in Table 3 of paper/ode.typ
+        # Verify literal UTF-8 canonical fixtures printed in Table 3 of paper/ode.typ hash byte-for-byte!
         r_u8 = ode_canon.canonicalize_ode(
             "def id8(x) { x }\nfn id_u8(x: u8) -> u8\n  returns id8(x)\n  trace depends on nothing\n  stack 0\n{ return x }\n",
             fn_name="id_u8", target="x86_64",
@@ -154,6 +153,10 @@ class PaperTests(unittest.TestCase):
         )
         self.assertIn(r_u8["contract_id"], typ)
         self.assertIn(r_zero["contract_id"], typ)
+        for r_fix in (r_u8, r_zero):
+            lit_no_lf = r_fix["canonical"].rstrip("\n").replace("\n", "\\n")
+            self.assertIn(lit_no_lf, typ, f"literal UTF-8 .ocl fixture missing from Table 3: {r_fix['contract_id']}")
+            self.assertEqual(ode_canon.blake3_b32(r_fix["canonical"].encode("utf-8")), r_fix["contract_id"])
 
     def test_facts_contains_frontend_and_unequal_quad_ids(self):
         f = json.loads(read("paper", "facts.json"))

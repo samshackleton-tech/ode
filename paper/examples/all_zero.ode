@@ -13,7 +13,7 @@ fn all_zero(a: n bytes, n: number)
     trace depends on a, n
     stack 0
 {
-    for x86_64 {
+    for x86_64 asm {
         reg base = rdi, count = rsi, idx = rcx, res = rax
         reg addr = rdx, cur = edx, cur64 = rdx
 
@@ -42,7 +42,7 @@ fn all_zero(a: n bytes, n: number)
     @done:
         ret
     }
-    for arm64 {
+    for arm64 asm {
         reg base = x0, count = x1, idx = x2, res = x0
         reg addr = x3, cur = w4, cur64 = x4
 
