@@ -298,16 +298,36 @@ pub fn same_call(
     st: &SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    if c1 == c2 || equiv_vals(&st.eqs, c1).contains(c2) {
+    let eq_c1 = equiv_vals(&st.eqs, c1);
+    if c1 == c2 || eq_c1.contains(c2) {
         return Ok(());
     }
     let (SpecVal::Call(n1, args1), SpecVal::Call(n2, args2)) = (c1, c2) else {
         return Err(format!("mismatched call `{c1:?}` vs `{c2:?}`"));
     };
-    if n1 != n2 || args1.len() != args2.len() {
-        return Err(format!("mismatched call `{n1}` vs `{n2}`"));
+    let cmp_args: &[SpecVal] = if n1 == n2 {
+        args1
+    } else {
+        let mut best: Option<(&[SpecVal], usize)> = None;
+        for v in &eq_c1 {
+            if let SpecVal::Call(nm, m_args) = v {
+                if nm == n2 && m_args.len() == args2.len() {
+                    let score = m_args.iter().zip(args2.iter()).filter(|(a, b)| a == b).count();
+                    if best.map_or(true, |(_, bs)| score > bs) {
+                        best = Some((m_args.as_slice(), score));
+                    }
+                }
+            }
+        }
+        match best {
+            Some((m_args, _)) => m_args,
+            None => return Err(format!("mismatched call `{n1}` vs `{n2}`")),
+        }
+    };
+    if cmp_args.len() != args2.len() {
+        return Err(format!("mismatched call arity for `{n2}`"));
     }
-    for (a1, a2) in args1.iter().zip(args2.iter()) {
+    for (a1, a2) in cmp_args.iter().zip(args2.iter()) {
         if a1 == a2 {
             continue;
         }
@@ -465,6 +485,14 @@ pub fn eval_sexpr(
                 "%" | "/" => {
                     if !rv.v.is_empty() || !rv.c.is_positive() {
                         return Err(format!("unsupported divisor in `{bop}`: {rv:?}"));
+                    }
+                    if lv.v.is_empty() && !lv.c.is_negative() {
+                        let val = if bop == "%" {
+                            rem_floor_pos(&lv.c, &rv.c)
+                        } else {
+                            div_floor_pos(&lv.c, &rv.c)
+                        };
+                        return Ok(SpecVal::Row(r_const(val)));
                     }
                     let nn = (lv.v.is_empty() && !lv.c.is_negative()) || st.facts.contains_exact(&lv);
                     let (q, rem) = quot_rem(&lv, &rv.c, st, nn);

@@ -175,6 +175,69 @@ class TestEnsureEachAndReader(unittest.TestCase):
             self.assertEqual(r_big.returncode, 0, r_big.stdout + r_big.stderr)
             self.assertLess(dt, 1.5, f"40,000-insn statement took {dt:.2f}s (expected <1.5s, O(N))")
 
+    def test_04_held_follows_same_spec_fact(self):
+        """When a loop invariant links `top_fn(x) == step_fn(acc, 0)` (SFact.same) and a
+        helper holds `step_fn(acc, 0)` (SFact.value), `heldFor`'s `need held` candidate
+        list must include the `same`-linked held value so the prover resolves `top_fn(x)`
+        without unfolding `top_fn` across the entire loop."""
+        spec_txt = (
+            "def step_fn(acc, k) {\n"
+            "    if k == 0 then (acc * 3 + 1) % 256\n"
+            "    else step_fn((acc + k) % 256, k - 1)\n"
+            "}\n"
+            "def top_fn(x) { step_fn(x, 10) }\n"
+            "def wrap2(x) { [top_fn(x) % 256 for i in 0..2] }\n"
+        )
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            sp = td / "same_spec.ode"
+            sp.write_text(spec_txt, encoding="utf-8")
+            sh = subprocess.run(
+                [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "hash", str(sp)],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip().split()[0]
+            impl_txt = (
+                f'use spec = "{sh}"\n\n'
+                "fn finish_step(acc: u64) -> u64\n"
+                "    requires acc < 256\n"
+                "    returns spec.step_fn(acc, 0) below 256\n"
+                "    trace depends on nothing\n"
+                "{\n"
+                "    return (acc * 3 + 1) & 255\n"
+                "}\n\n"
+                "fn compute_wrap(out: 2 bytes, x: u64)\n"
+                "    requires x < 256\n"
+                "    ensures out = spec.wrap2(x)\n"
+                "    trace depends on nothing\n"
+                "    stack 64\n"
+                "{\n"
+                "    var acc: u64 := x\n"
+                "    for k in 0..10\n"
+                "        maintains acc < 256\n"
+                "        maintains spec.top_fn(x) == spec.step_fn(acc, 10 - k)\n"
+                "    {\n"
+                "        acc := (acc + (10 - k)) & 255\n"
+                "    }\n"
+                "    let fin: u64 := finish_step(acc)\n"
+                "    out[0] := fin\n"
+                "    out[1] := fin\n"
+                "    return\n"
+                "}\n"
+            )
+            src = td / "same_impl.ode"
+            src.write_text(impl_txt, encoding="utf-8")
+            for target in ("x86_64", "arm64"):
+                out_o = td / f"s_{target}.o"
+                out_p = td / f"s_{target}.proof"
+                res = ode_audit.pack_verified(
+                    str(src), None, str(out_o), str(out_p),
+                    fn_name="compute_wrap", target=target, c_abi=True,
+                    stores=(str(td),), verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"{target}: {res}")
+                self.assertTrue(res["verifiers"]["odeverify"]["ok"])
+                self.assertTrue(res["verifiers"]["verify2"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

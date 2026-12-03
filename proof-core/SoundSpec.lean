@@ -911,14 +911,36 @@ theorem smod_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
     simp only [smod, sdivMod, hm, Bool.false_eq_true, ↓reduceIte] at h
     split at h
     next pos =>
-      have := V.pure_ok h
-      injection this with hp _
-      injection hp with h1 h2
-      subst h1 h2
-      obtain ⟨ρ', c, _, nr, _, br⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
-      refine ⟨ρ', c, _, rfl, br, ?_⟩
       have ym : ev ρ y = m := ev_isConst hm
-      simp [binop, semv, nr, ym, pos]
+      cases hxk : Lin.isConst x with
+      | some k =>
+        simp only [hxk] at h
+        split at h
+        next hk0 =>
+          have := V.pure_ok h
+          injection this with hp _
+          injection hp with h1 h2
+          subst h1 h2
+          have xk : ev ρ x = k := ev_isConst hxk
+          refine ⟨ρ, Carried.here H wf, _, rfl, bounded_const .., ?_⟩
+          simp [binop, semv, xk, ym, pos, ev_const]
+        next =>
+          have := V.pure_ok h
+          injection this with hp _
+          injection hp with h1 h2
+          subst h1 h2
+          obtain ⟨ρ', c, _, nr, _, br⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
+          refine ⟨ρ', c, _, rfl, br, ?_⟩
+          simp [binop, semv, nr, ym, pos]
+      | none =>
+        simp only [hxk] at h
+        have := V.pure_ok h
+        injection this with hp _
+        injection hp with h1 h2
+        subst h1 h2
+        obtain ⟨ρ', c, _, nr, _, br⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
+        refine ⟨ρ', c, _, rfl, br, ?_⟩
+        simp [binop, semv, nr, ym, pos]
     next => exact (refuse_ok h).elim
 
 /-- A quotient: what `Sym.quotRem` gives is the quotient there is. -/
@@ -933,14 +955,36 @@ theorem sdiv_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
     simp only [sdiv, sdivMod, hm, ↓reduceIte] at h
     split at h
     next pos =>
-      have := V.pure_ok h
-      injection this with hp _
-      injection hp with h1 h2
-      subst h1 h2
-      obtain ⟨ρ', c, nq, _, bq, _⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
-      refine ⟨ρ', c, _, rfl, bq, ?_⟩
       have ym : ev ρ y = m := ev_isConst hm
-      simp [binop, semv, nq, ym, pos]
+      cases hxk : Lin.isConst x with
+      | some k =>
+        simp only [hxk] at h
+        split at h
+        next hk0 =>
+          have := V.pure_ok h
+          injection this with hp _
+          injection hp with h1 h2
+          subst h1 h2
+          have xk : ev ρ x = k := ev_isConst hxk
+          refine ⟨ρ, Carried.here H wf, _, rfl, bounded_const .., ?_⟩
+          simp [binop, semv, xk, ym, pos, ev_const]
+        next =>
+          have := V.pure_ok h
+          injection this with hp _
+          injection hp with h1 h2
+          subst h1 h2
+          obtain ⟨ρ', c, nq, _, bq, _⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
+          refine ⟨ρ', c, _, rfl, bq, ?_⟩
+          simp [binop, semv, nq, ym, pos]
+      | none =>
+        simp only [hxk] at h
+        have := V.pure_ok h
+        injection this with hp _
+        injection hp with h1 h2
+        subst h1 h2
+        obtain ⟨ρ', c, nq, _, bq, _⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
+        refine ⟨ρ', c, _, rfl, bq, ?_⟩
+        simp [binop, semv, nq, ym, pos]
     next => exact (refuse_ok h).elim
 
 theorem sxor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
@@ -1180,6 +1224,30 @@ theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat →
         simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
       next => exact (refuse_ok h).elim
 
+theorem bestReachMatch_spec {c' : SCall} : ∀ {ms : List SCall} {m : SCall},
+    bestReachMatch c' ms = some m → m ∈ ms ∧ m.f = c'.f
+  | [], _, h => by simp [bestReachMatch] at h
+  | x :: xs, m, h => by
+    simp only [bestReachMatch] at h
+    split at h
+    next hx =>
+      cases hr : bestReachMatch c' xs with
+      | none =>
+        simp only [hr] at h
+        injection h with hxm; subst hxm
+        exact ⟨List.mem_cons_self .., by simpa using (Bool.and_eq_true .. |>.mp hx).1⟩
+      | some b =>
+        simp only [hr] at h
+        have ⟨hb_mem, hb_f⟩ := bestReachMatch_spec hr
+        split at h
+        · injection h with hxm; subst hxm
+          exact ⟨List.mem_cons_self .., by simpa using (Bool.and_eq_true .. |>.mp hx).1⟩
+        · injection h with hbm; subst hbm
+          exact ⟨List.mem_cons_of_mem _ hb_mem, hb_f⟩
+    next =>
+      have ⟨hm_mem, hm_f⟩ := bestReachMatch_spec h
+      exact ⟨List.mem_cons_of_mem _ hm_mem, hm_f⟩
+
 /-- Two uses the verifier takes to have the same value have the same value. -/
 theorem sameUse_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     {c c' : SCall} {items rest : Items} (h : sameUse ctx s c c' items = .ok ((), rest)) : Eqv ctx s0 ρ c c' := by
@@ -1195,7 +1263,19 @@ theorem sameUse_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
       have ea := sameArgs_sound ctx s0 H.facts H.entry c.args c'.args h
       intro x
       simp only [CallValue, ef, ea]
-    next => exact (refuse_ok h).elim
+    next =>
+      cases hfind : bestReachMatch c' (reach s.spec (s.spec.length + 1) [c]).reverse with
+      | none => simp only [hfind] at h; exact (refuse_ok h).elim
+      | some m =>
+        simp only [hfind] at h
+        have ⟨hm_rev, hm_f⟩ := bestReachMatch_spec hfind
+        have hm_mem : m ∈ reach s.spec (s.spec.length + 1) [c] := List.mem_reverse.mp hm_rev
+        have hcm : Eqv ctx s0 ρ c m :=
+          reach_sound c s.spec H.spec _ [c] (fun x mx => by simp only [List.mem_singleton] at mx; subst mx; exact fun _ => Iff.rfl) m hm_mem
+        have ea := sameArgs_sound ctx s0 H.facts H.entry m.args c'.args h
+        intro x
+        rw [hcm x]
+        simp only [CallValue, hm_f, ea]
 
 /-- What is asked of a way to open a use of a definition: what the verifier holds after it is so. -/
 def DeeperSound (ctx : Ctx) (s0 : State) (deeper : Sym → SCall → V Sym) : Prop :=

@@ -2656,13 +2656,21 @@ def sbin (op : String) (s : Sym) (x y : Row) : V (SRes × Sym) :=
   else if op == ">=" then do let t ← isBelow s.facts x y; pure (.val (.bool (!t)), s)
   else refuse s!"no rule for {op}"
 
-/-- Quotient (`quot = true`) or remainder (`quot = false`) of `x` by a positive constant `y` (`Sym.quotRem`). -/
+/-- Quotient (`quot = true`) or remainder (`quot = false`) of `x` by a positive constant `y`
+(folding non-negative constant dividends directly to avoid fresh division unknowns, else `Sym.quotRem`). -/
 def sdivMod (quot : Bool) (kind : String) (s : Sym) (x y : Row) : V (SRes × Sym) :=
   match Lin.isConst y with
   | some m =>
     if 0 < m then
-      let qr := s.quotRem x m
-      pure (.val (.lin (if quot then qr.1 else qr.2.1)), qr.2.2)
+      match Lin.isConst x with
+      | some k =>
+        if 0 ≤ k then pure (.val (.lin (Lin.const (if quot then k / m else k % m))), s)
+        else
+          let qr := s.quotRem x m
+          pure (.val (.lin (if quot then qr.1 else qr.2.1)), qr.2.2)
+      | none =>
+        let qr := s.quotRem x m
+        pure (.val (.lin (if quot then qr.1 else qr.2.1)), qr.2.2)
     else refuse s!"a {kind} by a number that is not above zero"
   | none => refuse s!"a {kind} by what is no number of the specification: not here yet"
 
@@ -2766,11 +2774,33 @@ def sameArgs (ctx : Ctx) (facts : List Row) : List SVal → List SVal → V Unit
   | a :: as, b :: bs => if a = b then sameArgs ctx facts as bs else refuse "two uses of a definition with other things"
   | _, _ => refuse "two uses of a definition with other things"
 
-/-- Two uses have the same value: the facts held say so, or they are of one definition with the same things. -/
+/-- Count how many argument positions of two calls are syntactically equal. -/
+def sameArgMatches : List SVal → List SVal → Nat
+  | a :: as, b :: bs => (if a == b then 1 else 0) + sameArgMatches as bs
+  | _, _ => 0
+
+/-- Pick the call `m` in `ms` with the same name and arity as `c'` that shares the most
+syntactically equal arguments with `c'` (breaking ties in favor of the earlier element). -/
+def bestReachMatch (c' : SCall) : List SCall → Option SCall
+  | [] => none
+  | m :: ms =>
+    let rest := bestReachMatch c' ms
+    if m.f == c'.f && m.args.length == c'.args.length then
+      match rest with
+      | none => some m
+      | some b => if sameArgMatches m.args c'.args ≥ sameArgMatches b.args c'.args then some m else some b
+    else rest
+
+/-- Two uses have the same value: the facts held say so (`c` reaches `c'`), they are of one definition
+with the same things, or some `m` reachable from `c` by `SFact.same` is of `c'`'s definition with
+arguments shown equal by `s.facts`. -/
 def sameUse (ctx : Ctx) (s : Sym) (c c' : SCall) : V Unit :=
-  if (reach s.spec (s.spec.length + 1) [c]).contains c' then pure ()
+  let reachC := reach s.spec (s.spec.length + 1) [c]
+  if reachC.contains c' then pure ()
   else if c'.f == c.f then sameArgs ctx s.facts c.args c'.args
-  else refuse "the value held is of another use"
+  else match bestReachMatch c' reachC.reverse with
+    | some m => sameArgs ctx s.facts m.args c'.args
+    | none => refuse "the value held is of another use"
 
 def DEEP : Nat := 8
 
@@ -2805,8 +2835,9 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → Sym →
         else refuse "a number is expected (or a use of a definition whose value is held)"
       | some _ => refuse "a number is expected (or a use of a definition whose value is held)"
       | none =>
+        let reachC := reach s.spec (s.spec.length + 1) [c]
         let ms := (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
-          if c'.f == c.f then some (toString k) else none
+          if reachC.any (fun m => m.f == c'.f) then some (toString k) else none
         fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n"
 
 def heldFor (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) (c : SCall) : V (Row × Sym) :=
