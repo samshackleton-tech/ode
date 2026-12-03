@@ -927,7 +927,7 @@ class TestRunSuite(unittest.TestCase):
         th3.join(timeout=2.0)
         self.assertLess(dt_dead, 1.2, f"mid-line deadline took too long: {dt_dead:.2f}s")
 
-        # 4. Truncated stream with partial content but neither [DONE] nor finish_reason is rejected
+        # 4. Truncated stream with partial content (complete line OR unterminated JSON) is rejected
         def _truncated_partial(conn):
             conn.sendall(sse_hdr)
             conn.sendall(b'data: {"choices":[{"delta":{"content":"half"}}]}\n')
@@ -936,6 +936,25 @@ class TestRunSuite(unittest.TestCase):
             with self.assertRaises(_hc.IncompleteRead):
                 run_suite._read_sse_response(r4, max_wait_s=10.0)
         th4.join(timeout=2.0)
+
+        def _truncated_mid_json(conn):
+            conn.sendall(sse_hdr)
+            conn.sendall(b'data: {"choices":[{"delta":{"content":"cut')  # EOF without newline
+        url4b, th4b = _serve_sse(_truncated_mid_json)
+        with _ur.urlopen(url4b, timeout=10.0) as r4b:
+            with self.assertRaises(_hc.IncompleteRead):
+                run_suite._read_sse_response(r4b, max_wait_s=10.0)
+        th4b.join(timeout=2.0)
+
+        # 4c. TLS shutdown ValueError race during cancellation translates cleanly to _HedgeCancelled
+        tls_cancel = threading.Event()
+        resp_tls = _FakeSSEResp([])
+        def _tls_race_readline():
+            tls_cancel.set()
+            raise ValueError("Read on closed or unwrapped SSL socket.")
+        resp_tls.readline = _tls_race_readline
+        with self.assertRaises(run_suite._HedgeCancelled):
+            run_suite._read_sse_response(resp_tls, cancel_event=tls_cancel, max_wait_s=10.0)
 
         # 5. Explicit stall_timeout_s > 0 aborts keepalive-only stalls on a real socket
         stop_srv5 = threading.Event()

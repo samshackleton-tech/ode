@@ -567,40 +567,56 @@ def _union_stack_qualifier(existing: str, added: str) -> str | None:
     return f"stack({next(iter(both))})"
 
 
-def _find_fn_param_span(text: str, start_line_idx: int) -> tuple[int, int] | None:
-    """Return `(open_paren_pos, close_paren_pos)` for the `fn ...(...)` header starting on
-    0-based `start_line_idx`, skipping `//` comments so edits never escape the signature."""
+def _find_fn_param_span(text: str, start_line_idx: int, fn_name: str | None = None) -> tuple[int, int] | None:
+    """Return `(open_paren_pos, close_paren_pos)` for the `fn <name>(...)` header starting on
+    0-based `start_line_idx`, skipping `//` comments inside `(...)` so edits never escape that
+    function's signature. Refuses comment-only lines or mismatched function names."""
     pos = 0
     for _ in range(start_line_idx):
         nl = text.find("\n", pos)
         if nl < 0:
             return None
         pos = nl + 1
+    nl_end = text.find("\n", pos)
+    first_line = text[pos:] if nl_end < 0 else text[pos:nl_end]
+    first_code = first_line.partition("//")[0]
+    m_fn = re.match(r"^\s*(?:inline\s+|export\s+|pub\s+)*fn\s+(\w+)\s*\(", first_code)
+    if not m_fn:
+        return None
+    if fn_name is not None and m_fn.group(1) != fn_name:
+        return None
     n = len(text)
-    i = pos
-    open_p = None
-    depth = 0
+    open_p = pos + m_fn.end() - 1
+    i = open_p + 1
+    depth = 1
     while i < n:
         ch = text[i]
         if ch == "/" and i + 1 < n and text[i + 1] == "/":
             nl = text.find("\n", i + 2)
             i = n if nl < 0 else nl + 1
             continue
-        if open_p is None:
-            if ch == "\n":
-                return None
-            if ch == "(":
-                open_p = i
-                depth = 1
-        else:
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    return (open_p, i)
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return (open_p, i)
         i += 1
     return None
+
+
+def _param_hits_with_fn(report: str) -> list[tuple[str | None, str, str, str]]:
+    """Extract `(fn_name_or_None, line_str, how, param_name)` for each checked param recipe line."""
+    cur_fn: str | None = None
+    out = []
+    for ln in report.splitlines():
+        m_fn = re.search(r"\bin fn `(\w+)`:", ln)
+        if m_fn:
+            cur_fn = m_fn.group(1)
+        m_p = _RECIPE_PARAM_LINE.match(ln)
+        if m_p:
+            out.append((cur_fn, m_p.group(1), m_p.group(2), m_p.group(3)))
+    return out
 
 
 def with_declarations_on_the_stack(text, report):
@@ -612,7 +628,7 @@ def with_declarations_on_the_stack(text, report):
     if "(checked by lowering it so):" not in report:
         return None
     local_hits = _RECIPE_LINE.findall(report)
-    param_hits = _RECIPE_PARAM_LINE.findall(report)
+    param_hits = _param_hits_with_fn(report)
     if not local_hits and not param_hits:
         return None
     lines = text.split("\n")
@@ -633,9 +649,9 @@ def with_declarations_on_the_stack(text, report):
                 return None
         lines[k] = code_part + sep + comment_part
     cur_text = "\n".join(lines)
-    for num, how, name in param_hits:
+    for fn_nm, num, how, name in param_hits:
         k = int(num) - 1
-        span = _find_fn_param_span(cur_text, k)
+        span = _find_fn_param_span(cur_text, k, fn_name=fn_nm)
         if span is None:
             return None
         open_p, close_p = span

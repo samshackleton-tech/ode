@@ -1800,14 +1800,16 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     fin_proof = p.best_last_proof if p.best_last is not None else p.last_proof
                     if preseeded and not (p.hard_refusal and "path returned to" in (fin_last or "")):
                         # Fallback in case a loop saved and restored a register across the loop body.
-                        # Save the rendered preseeded places so if batch `Unkept` converges back to the
-                        # exact same places we stop immediately without re-running the loop body.
-                        prev_place_lines = cur_place_lines
-                        prev_fail = (fin_last, fin_proof, list(p.lines), p.fast_fail, p.hard_refusal, set(p.fast_limit_reasons))
-                        keep, preseeded = {}, False
-                        runs += p.runs
-                        p.close()
-                        continue
+                        # If clearing `keep` already renders the exact same places (all excluded regs
+                        # were already named in `place`), skip launching a duplicate Prover session.
+                        fallback_place_lines = places(clean_places_text, {}, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame)
+                        if fallback_place_lines != cur_place_lines:
+                            prev_place_lines = cur_place_lines
+                            prev_fail = (fin_last, fin_proof, list(p.lines), p.fast_fail, p.hard_refusal, set(p.fast_limit_reasons))
+                            keep, preseeded = {}, False
+                            runs += p.runs
+                            p.close()
+                            continue
                     # Preserve partial proof at the deepest failure so callers can run `locate()` on the exact point.
                     tot_runs = runs + p.runs
                     _emit_fail(fin_last, fin_proof, p.lines, tot_runs, p.fast_fail, p.hard_refusal, p.fast_limit_reasons)

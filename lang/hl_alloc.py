@@ -1258,12 +1258,17 @@ def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers, self
             continue
         if s.startswith(("cmp ", "j", "b.", "push ", "pop ", "str ", "strb ", "st1 ", "stnp ", "prfm ", "prefetcht0 ", "prefetchnta ", "vmovdqu [", "vmovdqu32 [", "vmovntdq [", "mov byte ptr", "mov dword ptr", "mov qword ptr")):
             continue
-        # x86-64 one-operand multiply/divide writes implicit `rdx:rax`, never its explicit source operand.
-        if arch == "x86_64" and re.match(r"^(?:mul|imul|div|idiv)\s+[a-z0-9]+$", s):
-            for imp_r in ("rax", "rdx"):
-                if imp_r not in saved:
-                    clob.add(imp_r)
-            continue
+        # x86-64 one-operand multiply/divide writes implicit `rdx:rax` (or `ax` for 8-bit operands),
+        # never its explicit source operand (whether register or memory).
+        if arch == "x86_64" and "," not in s:
+            m_md = re.match(r"^(?:mul|imul|div|idiv)\s+(.+)$", s)
+            if m_md:
+                op_s = m_md.group(1).strip()
+                is_byte = op_s.startswith("byte ptr") or op_s in r8_to_64
+                for imp_r in (("rax",) if is_byte else ("rax", "rdx")):
+                    if imp_r not in saved:
+                        clob.add(imp_r)
+                continue
         # First operand of `op dst, ...` or `dst := ...`
         m_as = re.match(r"^([a-z0-9]+)\s*:=", s)
         if m_as:

@@ -313,7 +313,7 @@ def _read_sse_response(
             _check_limits(time.monotonic())
             try:
                 raw_line = resp.readline()
-            except (TimeoutError, OSError, http.client.HTTPException) as exc:
+            except (TimeoutError, OSError, http.client.HTTPException, ValueError) as exc:
                 now = time.monotonic()
                 if cancel_event is not None and cancel_event.is_set() or abort_reason[0] == "cancel":
                     raise _HedgeCancelled("losing hedge stream cancelled") from exc
@@ -325,6 +325,8 @@ def _read_sse_response(
                     raise TimeoutError(
                         f"OpenRouter SSE stream exceeded {max_wait_s:.0f}s wait limit"
                     ) from exc
+                if isinstance(exc, ValueError):
+                    raise
                 if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower():
                     if stall_timeout_s > 0 and (now - last_activity[0]) >= stall_timeout_s:
                         raise TimeoutError(
@@ -348,7 +350,12 @@ def _read_sse_response(
             if data_str == "[DONE]":
                 saw_done = True
                 break
-            chunk = json.loads(data_str)
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError as exc:
+                if not raw_line.endswith(b"\n"):
+                    raise http.client.IncompleteRead("".join(content_parts).encode("utf-8"), None) from exc
+                raise
             if isinstance(chunk.get("error"), dict):
                 err = chunk["error"]
                 raise RuntimeError(f"OpenRouter stream error: {err.get('message') or err}")

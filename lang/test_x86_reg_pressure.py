@@ -470,6 +470,12 @@ fn align_caller(stack(x86_64) a: n bytes, stack(x86_64) b: n bytes, n: number) -
         self.assertIsNotNone(out_cmt)
         self.assertIn("// p: u64 comment\n  stack(x86_64) p: u64", out_cmt)
 
+        # (d) Stale `in fn f` recipe pointing directly at `fn g(p: u64)` or a preceding comment line -> None!
+        src_wrong_fn = "fn g(p: u64) -> u64\n{\n  return p\n}\n"
+        self.assertIsNone(ode_tool.with_declarations_on_the_stack(src_wrong_fn, rep_stale))
+        src_cmt_before_g = "// header comment\nfn g(p: u64) -> u64\n{\n  return p\n}\n"
+        self.assertIsNone(ode_tool.with_declarations_on_the_stack(src_cmt_before_g, rep_stale))
+
     def test_07_spilled_ptr_addr_legalization_and_bounds(self):
         """Audit 16 #6: x86-64 never folds out-of-disp32 `+ 2147483648` into `lea`, and arm64
         rejects spilled pointer stack slot offsets > 32760 instead of emitting unencodable `ldr`."""
@@ -505,12 +511,14 @@ fn huge_frame(stack(arm64) p: n bytes, n: number) -> u64
         self.assertIn("32760", impl_a["hl_err"])
 
     def test_08_compute_clobbered_regs_one_op_mul_div(self):
-        """Audit 16 #7: one-operand x86-64 `mul`/`div` clobbers `rax` and `rdx`, NOT its source reg."""
+        """Audit 16 #7 + Audit 17: one-operand x86-64 `mul`/`div` (register or memory) clobbers
+        `rax` and `rdx` (or `rax` alone for 8-bit operands), NOT its explicit source."""
         import hl_alloc
-        c_mul = hl_alloc._compute_clobbered_regs(["mul rsi"], "x86_64", [], {})
-        self.assertEqual(c_mul, {"rax", "rdx"})
-        c_div = hl_alloc._compute_clobbered_regs(["div rcx"], "x86_64", [], {})
-        self.assertEqual(c_div, {"rax", "rdx"})
+        self.assertEqual(hl_alloc._compute_clobbered_regs(["mul rsi"], "x86_64", [], {}), {"rax", "rdx"})
+        self.assertEqual(hl_alloc._compute_clobbered_regs(["div rcx"], "x86_64", [], {}), {"rax", "rdx"})
+        self.assertEqual(hl_alloc._compute_clobbered_regs(["div qword ptr [rsi]"], "x86_64", [], {}), {"rax", "rdx"})
+        self.assertEqual(hl_alloc._compute_clobbered_regs(["mul bl"], "x86_64", [], {}), {"rax"})
+        self.assertEqual(hl_alloc._compute_clobbered_regs(["imul r8, r9, 3"], "x86_64", [], {}), {"rax", "r8"})
 
 
 if __name__ == "__main__":
