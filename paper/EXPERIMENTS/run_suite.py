@@ -791,7 +791,7 @@ def run_native_test(out_o: Path, task: dict, target: str, x86_exec_script: str |
 
 def parse_audit_metrics(audit_out: str) -> dict:
     m = {}
-    cov = re.search(r"COVERAGE:\s+.*?\((\d+) functions?.*?, (\d+) instructions?, (\d+) B", audit_out)
+    cov = re.search(r"COVERAGE:\s+.*?\((\d+) functions?.*?, (\d+) instructions?, (\d+)(?:/\d+)? B", audit_out)
     if cov:
         m["functions"] = int(cov.group(1))
         m["instructions"] = int(cov.group(2))

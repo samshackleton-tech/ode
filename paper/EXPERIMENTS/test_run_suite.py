@@ -13,14 +13,14 @@ import run_suite
 
 
 class TestRunSuite(unittest.TestCase):
-    def test_01_quickstart_leakage_guard_refuses_ct_eq_and_allows_unseen(self):
-        with (HERE / "tasks" / "ct_eq.json").open("r", encoding="utf-8") as f:
-            ct_eq = json.load(f)
+    def test_01_quickstart_leakage_guard_refuses_ct_count_and_allows_unseen(self):
+        with (HERE / "tasks" / "ct_count.json").open("r", encoding="utf-8") as f:
+            ct_count = json.load(f)
         with self.assertRaises(SystemExit) as ctx:
-            run_suite.check_quickstart_leakage([ct_eq])
+            run_suite.check_quickstart_leakage([ct_count])
         self.assertIn("overlaps docs/QUICKSTART.md", str(ctx.exception))
 
-        for tid in ("ebpf", "ct_count"):
+        for tid in ("ebpf", "aes128_gcm", "verifier_x86_decode"):
             with (HERE / "tasks" / f"{tid}.json").open("r", encoding="utf-8") as f:
                 task = json.load(f)
             run_suite.check_quickstart_leakage([task])
@@ -428,7 +428,7 @@ class TestRunSuite(unittest.TestCase):
         # the part of the Quickstart it speaks of is there, and its example is none of the suite's tasks
         with (run_suite.ROOT / "docs" / "QUICKSTART.md").open("r", encoding="utf-8") as f:
             quickstart = f.read()
-        self.assertIn("**A `fn` for each `def`.**", quickstart)
+        self.assertIn("**Checked helpers vs. `inline fn`:**", quickstart)
         tasks = []
         for tid in suite["tasks"]:
             with (run_suite.TASKS_DIR / f"{tid}.json").open("r", encoding="utf-8") as f:
@@ -1094,6 +1094,33 @@ class TestRunSuite(unittest.TestCase):
         app_b_ct = bytes.fromhex("3925841d02dc09fbdc118597196a0b32")
         got_app_b = bytes(sp_enc.call(kcheck_ode.Numbers(), "aes128_enc", app_b_pt, app_b_rk))
         self.assertEqual(got_app_b, app_b_ct)
+
+    def test_25_parse_audit_metrics_dot_text_and_legacy(self):
+        """parse_audit_metrics handles both Commit 87 `100% of .text (... code/total B)`
+        and legacy `100% of executable code (... code B)` COVERAGE lines."""
+        cid = "z74xjc4lqrzekgn5yikozjgtl5urlqasjamy3vm2r4la7avk3mla"
+        new_report = (
+            f"  BLAKE3(contract):  {cid}  (embedded .ode.ocl)\n"
+            "  COVERAGE:          100% of .text (18 functions (1 exported, 17 local), "
+            "1116 instructions, 3521/3521 B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)\n"
+            "  VERDICT:           shown\n"
+        )
+        m_new = run_suite.parse_audit_metrics(new_report)
+        self.assertEqual(m_new["functions"], 18)
+        self.assertEqual(m_new["instructions"], 1116)
+        self.assertEqual(m_new["code_bytes"], 3521)
+        self.assertEqual(m_new["contract_id"], cid)
+        self.assertEqual(m_new["verdict"], "shown")
+
+        legacy_report = (
+            f"  BLAKE3(contract):  {cid}\n"
+            "  COVERAGE:          100% of executable code (1 function, 25 instructions, 100 B; 0 hooks)\n"
+            "  VERDICT:           shown\n"
+        )
+        m_old = run_suite.parse_audit_metrics(legacy_report)
+        self.assertEqual(m_old["functions"], 1)
+        self.assertEqual(m_old["instructions"], 25)
+        self.assertEqual(m_old["code_bytes"], 100)
 
 
 if __name__ == "__main__":
