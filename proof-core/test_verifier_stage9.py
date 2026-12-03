@@ -104,11 +104,16 @@ def _build_farkas_cert(facts, goal_row):
     sys_lin = [klin.Facts.norm(_to_klin(v)) for v in sys_raw]
     pf = prove.refutation(sys_lin, seed=-1)
     assert pf is not None, f"prove.refutation failed for goal={goal_row[:6]} under {len(facts)} facts"
-    lines = prove.proof_text(pf, sys_lin)
-    assert lines[0].startswith("p "), f"unexpected proof_text: {lines}"
-    p_idxs = [int(x) for x in lines[0].split()[1:]]
+    lines = prove.proof_text(pf, sys_lin, raw_given=[str(i) for i in range(len(sys_lin))])
+    if lines[0].startswith("p "):
+        p_idxs = [int(x) for x in lines[0].split()[1:]]
+        step_lines = lines[1:]
+    else:
+        p_idxs = [int(ln.split()[1]) for ln in lines if ln.startswith("r ")]
+        step_lines = [ln for ln in lines if not ln.startswith("r ")]
+    assert p_idxs, f"unexpected proof_text: {lines}"
     raw_steps = []
-    for ln in lines[1:]:
+    for ln in step_lines:
         toks = ln.split()
         if toks[0] == "s":
             raw_steps.append((int(toks[1]), int(toks[2]), int(toks[3]), int(toks[4]), int(toks[5])))
