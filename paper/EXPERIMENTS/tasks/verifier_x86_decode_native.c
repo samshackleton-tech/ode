@@ -38,6 +38,10 @@ static decode_fn_t load_jit(const char *path, const char *entry_str) {
     if (fseek(f, 0, SEEK_SET) != 0) { perror("fseek"); exit(2); }
     size_t bsz = (size_t)sz;
     size_t entry_off = entry_str ? parse_entry_off(entry_str, bsz) : 0;
+    uint8_t *tmp = (uint8_t *)malloc(bsz);
+    if (!tmp) { perror("malloc"); exit(2); }
+    if (fread(tmp, 1, bsz, f) != bsz) { perror("fread"); exit(2); }
+    fclose(f);
     long ps_raw = sysconf(_SC_PAGESIZE);
     if (ps_raw <= 0) { fprintf(stderr, "bad pagesize\n"); exit(2); }
     size_t ps = (size_t)ps_raw;
@@ -48,20 +52,20 @@ static decode_fn_t load_jit(const char *path, const char *entry_str) {
                      MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
     if (mem == MAP_FAILED) { perror("mmap"); exit(2); }
     pthread_jit_write_protect_np(0);
-    if (fread(mem, 1, bsz, f) != bsz) { perror("fread"); exit(2); }
+    memcpy(mem, tmp, bsz);
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(mem, bsz);
 #else
     void *mem = mmap(NULL, psz, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mem == MAP_FAILED) { perror("mmap"); exit(2); }
-    if (fread(mem, 1, bsz, f) != bsz) { perror("fread"); exit(2); }
+    memcpy(mem, tmp, bsz);
     if (mprotect(mem, psz, PROT_READ | PROT_EXEC) != 0) { perror("mprotect"); exit(2); }
 #if defined(__GNUC__) || defined(__clang__)
     __builtin___clear_cache((char *)mem, (char *)mem + bsz);
 #endif
 #endif
-    fclose(f);
+    free(tmp);
     return (decode_fn_t)((uint8_t *)mem + entry_off);
 }
 #else
