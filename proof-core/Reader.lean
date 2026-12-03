@@ -1,3 +1,4 @@
+import Std.Data.HashSet
 import Core
 /-!
 The lines of a statement and of a proof, read (Main.lean says what the lines are). No theorem covers this
@@ -48,6 +49,7 @@ structure Job where
   starts : List Nat := []
   startRows : List Row := []
   steps : List Step := []
+  codePcs : Std.HashSet Nat := {}
 
 def words (line : String) : List String := (line.splitOn " ").filter (· ≠ "")
 
@@ -161,7 +163,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | [] => pure t
   | ["fn", name] =>
     if t.fns.any (fun g => g.name == name) then throw s!"refused: two functions are named {name}"
-    else pure { t with fns := t.fns ++ [{ name := name, features := table.features }] }
+    else pure { t with fns := t.fns ++ [{ name := name, features := table.features }], codePcs := {} }
   | ["machine", name] =>
     -- the machine the function is for: before its instructions and the lines of its contract
     match t.fns.reverse with
@@ -187,9 +189,10 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       let fdesc := match need with | some w => s!"`{w}`" | none => "none"
       throw s!"refused: instruction `{insText}` has feature {fdesc}, which no encoding of its row carries"
     let (some a, some b) := (a.toNat?, b.toNat?) | throw s!"cannot read {line}"
-    onLastE fun g =>
-      if g.code.any (fun p => p.1 == a) then throw s!"refused: duplicate instruction at pc {a}"
-      else pure { g with code := (a, ⟨row.effect, pieceBind g.piece bind, b, need⟩) :: g.code }
+    if t.codePcs.contains a then throw s!"refused: duplicate instruction at pc {a}"
+    else do
+      let t' ← onLast fun g => { g with code := (a, ⟨row.effect, pieceBind g.piece bind, b, need⟩) :: g.code }
+      pure { t' with codePcs := t.codePcs.insert a }
   | ["arg", name, "number"] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .number)] } }
   | ["arg", name, "bytes", len] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .bytes len)] } }
   | ["arg", name, "out", n] => match n.toNat? with

@@ -3270,6 +3270,40 @@ def rangeFor (s : Sym) : SExpr → Option (RangeF × SExpr)
     | none => none
   | _ => none
 
+/-- The list an `ensures` speaks of is a call to a definition whose body is `(each b x 0 hi)` (`0 ≤ hi`). -/
+def isEachCall (ctx : Ctx) : SExpr → Option (String × SExpr)
+  | .call f args =>
+    if f == "len" || own.contains f then none
+    else match findDef ctx.defs f with
+      | some d =>
+        match d.body with
+        | .each _ _ (.num 0) (.num hi) => if decide (0 ≤ hi) then some (f, args) else none
+        | _ => none
+      | none => none
+  | _ => none
+
+/-- `ensures RUN[lo .. hi] = f(args)` where `f` is a list made thing by thing from `0` to `hi`, checked
+directly against the bytes known written in `s.wrote` (e.g., straight-line `unroll` output stores without
+a runtime loop). -/
+def symEnsureFilled (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w n : Nat) (f : String) (args : SExpr) : V Sym := do
+  let (vs, s) ← seval ctx env s args
+  match vs with
+  | .list vs =>
+    match eachOf ctx f vs.length with
+    | none => refuse "an `ensures`: no list made thing by thing"
+    | some (params, x, b, hi) => do
+      let (lo, s) ← seval ctx env s e.lo
+      let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
+      let (top, s) ← seval ctx env s e.hi
+      let (top, s) ← numberV ctx (opener ctx DEEP) s top
+      entail s.facts lo
+      entail s.facts (Lin.scale (-1) lo)
+      entail s.facts (Lin.sub top (Lin.const hi))
+      entail s.facts (Lin.sub (Lin.const hi) top)
+      if hi > n then refuse "an `ensures`: list longer than the run"
+      else filled ctx (params.zip vs) x b w lo 0 hi s
+  | _ => refuse "an `ensures`: a definition used with what is no list of things"
+
 /-- One `ensures RUN[lo .. hi] = LIST`, at the return: the list thing by thing, `lo` no less than zero,
 `hi - lo` as many as the list's things, `hi` within the run, and each of the places known written with
 the list's thing. -/
@@ -3279,18 +3313,21 @@ def symEnsure (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) :
   | some (w, n) =>
     match rangeFor s e.value with
     | some (rg, args) => symEnsureRange ctx env s e w rg args
-    | none => do
-    let (rows, s) ← slist ctx LIST env s e.value
-    let (lo, s) ← seval ctx env s e.lo
-    let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
-    let (hi, s) ← seval ctx env s e.hi
-    let (hi, s) ← numberV ctx (opener ctx DEEP) s hi
-    entail s.facts lo
-    entail s.facts (Lin.sub (Lin.sub hi lo) (Lin.const (rows.length : Int)))
-    entail s.facts (Lin.sub (Lin.add lo (Lin.const (rows.length : Int))) hi)
-    entail s.facts (Lin.sub (Lin.const (n : Int)) hi)
-    written s.facts s.wrote w lo 0 rows
-    pure s
+    | none =>
+      match isEachCall ctx e.value with
+      | some (f, args) => symEnsureFilled ctx env s e w n f args
+      | none => do
+        let (rows, s) ← slist ctx LIST env s e.value
+        let (lo, s) ← seval ctx env s e.lo
+        let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
+        let (hi, s) ← seval ctx env s e.hi
+        let (hi, s) ← numberV ctx (opener ctx DEEP) s hi
+        entail s.facts lo
+        entail s.facts (Lin.sub (Lin.sub hi lo) (Lin.const (rows.length : Int)))
+        entail s.facts (Lin.sub (Lin.add lo (Lin.const (rows.length : Int))) hi)
+        entail s.facts (Lin.sub (Lin.const (n : Int)) hi)
+        written s.facts s.wrote w lo 0 rows
+        pure s
 
 /-! ## The specification, on words
 

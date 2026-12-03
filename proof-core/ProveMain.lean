@@ -42,6 +42,8 @@ inductive StepTask where
   | specFacts (p : Place) (env : List (String × SVal)) (s : Sym) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont)
   | specOne (fuel : Nat) (s : Sym) (goal : SFact) (p : Place) (env : List (String × SVal)) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont)
   | filledBytes (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (k : Nat) (count : Nat) (s : Sym) (after : Sym → StepTask)
+  | retEnsures (env : List (String × SVal)) (s : Sym) (rem : List Ensure) (arm64Ret : Bool)
+  | afterRetEnsures (s : Sym) (arm64Ret : Bool)
   | finishPlace (p : Place) (s : Sym) (cont : PlaceCont)
   | afterRange (p : Place) (s : Sym) (cont : PlaceCont)
   | pushJoin (p : Place) (first : Sym)
@@ -159,7 +161,7 @@ private def checkPlaceArrival (kind : String) (p : Place) (first s : Sym) (vecMs
           else none
 
 /-- Execute one pure step of the verifier driver, calling `Core` functions directly. -/
-def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool := false) : StepOut :=
+def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (arr : Array Item) (withPc : Bool := false) : StepOut :=
   match st.stack with
   | [] => .done
   | task :: tail =>
@@ -176,7 +178,7 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
       .next { st with jdone := saved, stack := tail }
     | .instr fuel base seen jstack s pc =>
       if fuel == 0 then .err "a path longer than the verifier goes"
-      else match ctx.code.lookup pc with
+      else match codeMap.get? pc with
       | none => .err s!"no instruction at {pc}"
       | some i =>
         match symClears ctx pc CLEARS s it with
@@ -191,6 +193,25 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
                 (checkEnv ctx c s') s' c.facts .checkDone
             .next { st with next := it'.next, stack := checkTasks ++ (.afterClears (fuel - 1) base seen jstack s' pc i :: tail) }
     | .afterClears fuel base seen jstack s pc i =>
+      let isSplitNext := match it.line it.next with | some (.tag "split" _) => true | _ => false
+      let canChunkRet :=
+        !isSplitNext && !ctx.contract.ensures.isEmpty &&
+        (match i.need with | none => true | some w => ctx.contract.needs.contains w) &&
+        (match shape i.effect with
+          | .ret => !ctx.contract.arm64
+          | .retLink r => ctx.contract.arm64 && regIndex r == some LINK && s.reg LINK == Lin.var LINK
+          | _ => false)
+      if canChunkRet then
+        let arm64Ret := ctx.contract.arm64
+        if s.sp != some 0 then .err "at the return the stack pointer is not where it was at entry"
+        else if !(ctx.contract.keeps.all fun r => s.reg r == Lin.var r) then .err (keptRegRefusal ctx.contract s)
+        else if !(ctx.contract.keepsVec.all fun r => s.vecIntact.contains r) then .err "at the return a callee-saved vector register was modified"
+        else
+          match each (symEnsureKnown ctx s) ctx.contract.ensuresW it with
+          | .error msg => .err msg
+          | .ok ((), it') =>
+            .next { st with next := it'.next, stack := .retEnsures (symEnvAfter ctx.contract s) s ctx.contract.ensures arm64Ret :: tail }
+      else
       match symNext ctx s i it with
       | .error msg => .err (if withPc && msg.startsWith "need entail\n" then s!"{msg}at {pc}\n" else msg)
       | .ok (nexts, it') =>
@@ -337,6 +358,64 @@ def stepOnce (ctx : Ctx) (st : DriverState) (arr : Array Item) (withPc : Bool :=
           | .error msg => .err msg
           | .ok (s1, it') =>
             .next { st with next := it'.next, stack := .filledBytes env x b w lo (k + 1) (count - 1) s1 after :: tail }
+    | .retEnsures env s rem arm64Ret =>
+      match rem with
+      | [] => .next { st with stack := .afterRetEnsures s arm64Ret :: tail }
+      | e :: more =>
+        match findOutNamed e.run ctx.contract.outs 0, rangeFor s e.value, isEachCall ctx e.value with
+        | some (w, n), none, some (f, args) =>
+          let pre : V (List (String × SVal) × String × SExpr × Row × Nat × Sym) := do
+            let (vs, s1) ← seval ctx env s args
+            match vs with
+            | .list vs =>
+              match eachOf ctx f vs.length with
+              | none => refuse "an `ensures`: no list made thing by thing"
+              | some (params, x, b, hi) => do
+                let (lo, s2) ← seval ctx env s1 e.lo
+                let (lo, s3) ← numberV ctx (opener ctx DEEP) s2 lo
+                let (top, s4) ← seval ctx env s3 e.hi
+                let (top, s5) ← numberV ctx (opener ctx DEEP) s4 top
+                entail s5.facts lo
+                entail s5.facts (Lin.scale (-1) lo)
+                entail s5.facts (Lin.sub top (Lin.const hi))
+                entail s5.facts (Lin.sub (Lin.const hi) top)
+                if hi > n then refuse "an `ensures`: list longer than the run"
+                else pure (params.zip vs, x, b, lo, hi, s5)
+            | _ => refuse "an `ensures`: a definition used with what is no list of things"
+          match pre it with
+          | .error msg => .err msg
+          | .ok ((fenv, x, b, lo, hi, s5), it') =>
+            .next { st with next := it'.next,
+                            stack := .filledBytes fenv x b w lo 0 hi s5 (fun s' => .retEnsures env s' more arm64Ret) :: tail }
+        | _, _, _ =>
+          match symEnsure ctx env s e it with
+          | .error msg => .err msg
+          | .ok (s', it') =>
+            .next { st with next := it'.next, stack := .retEnsures env s' more arm64Ret :: tail }
+    | .afterRetEnsures s arm64Ret =>
+      let fin : V Unit := do
+        symRetBelow ctx s
+        match ctx.contract.returns with
+        | none => pure ()
+        | some e => do
+          let (res, s1) ← seval ctx (symEnv ctx.contract) s e
+          let rr := ctx.contract.retReg
+          match res with
+          | .val (.lin v) => do
+            entail s1.facts (Lin.sub v (s1.reg rr))
+            entail s1.facts (Lin.sub (s1.reg rr) v)
+          | .tail c => do
+            let _ ← specGoal ctx 32 s1 (.value c (s1.reg rr))
+            pure ()
+          | _ => refuse "a function returns a number"
+      match fin it with
+      | .error msg => .err msg
+      | .ok ((), it') =>
+        let marksOk := if arm64Ret
+          then s.q.regq.contains RSP && s.q.regq.contains LINK && (!ctx.contract.resultFollowsTrace || s.q.regq.contains 0)
+          else s.q.regq.contains RSP && (!ctx.contract.resultFollowsTrace || s.q.regq.contains 0)
+        if !marksOk then .err (retMarkRefusal arm64Ret ctx.contract.resultFollowsTrace s.q.regq)
+        else .next { st with next := it'.next, stack := tail }
     | .finishPlace p s cont =>
       stepFinishPlace ctx st arr p s cont tail
     | .afterRange _p s cont =>
@@ -406,7 +485,7 @@ def curFactsPc (st : DriverState) : Nat × Option Nat :=
 (so every `items.line` read hit a present item and never observed end-of-proof).
 If `maxFacts > 0` and a single straight-line path exceeds `maxFacts` linear facts, stop deterministically
 (no wall-clock timeout) so huge unrolled functions with calls fail fast with an actionable hint. -/
-partial def advance (ctx : Ctx) (arr : Array Item) (ckpts : Array DriverState)
+partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array Item) (ckpts : Array DriverState)
     (withPc : Bool := false) (maxFacts : Nat := 800) : Except String Unit × Array DriverState :=
   let rec go (cur : DriverState) (cs : Array DriverState) (since : Nat) : Except String Unit × Array DriverState :=
     let (nf, mpc) := curFactsPc cur
@@ -414,7 +493,7 @@ partial def advance (ctx : Ctx) (arr : Array Item) (ckpts : Array DriverState)
       let pcPref := match withPc, mpc with | true, some pc => s!"at +{pc}\n" | _, _ => ""
       (.error s!"{pcPref}refused: prover resource limit reached ({nf} > {maxFacts} linear facts at one straight-line point; set ODE_PROVE_MAX_FACTS=0 for no cap, or replace a large unroll containing calls or bit-ops with a `for ... maintains ...` loop / `join maintains ...`)", cs)
     else
-      match stepOnce ctx cur arr withPc with
+      match stepOnce ctx codeMap cur arr withPc with
       | .done => (.ok (), cs)
       | .err msg =>
         let msg' := if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
@@ -569,6 +648,7 @@ def main (args : List String) : IO UInt32 := do
 
     let some ctx := targetCtx | return 2
     let some tf := targetFn | return 2
+    let codeMap : Std.HashMap Nat Instr := ctx.code.foldl (fun m (pc, i) => m.insert pc i) {}
     let doneAfter := (tf.name, tf.contract) :: done
 
     let s0 := entrySym ctx
@@ -583,7 +663,7 @@ def main (args : List String) : IO UInt32 := do
       | none => pure 800
 
     let evalCurrent (curItems : Array Item) (curCkpts : Array DriverState) : (String × Bool × Array DriverState) :=
-      let (res, ckpts') := advance ctx curItems curCkpts withPc maxFacts
+      let (res, ckpts') := advance ctx codeMap curItems curCkpts withPc maxFacts
       match res with
       | .error why => (s!"{why}\nin {name}", true, ckpts')
       | .ok () =>

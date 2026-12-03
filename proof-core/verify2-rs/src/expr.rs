@@ -2717,6 +2717,35 @@ fn wrote_at(wrote_list: &[(String, Row, Row)], run_nm: &str, place_row: &Row) ->
     None
 }
 
+/// Verify `count` consecutive output bytes in `run_name` starting at `start` against the body
+/// `body` of an `(each body x_var 0 hi)` list definition.
+pub fn filled_bytes(
+    ctx: &FnCtx<'_>,
+    run_name: &str,
+    params: &[String],
+    vs: &[SpecVal],
+    x_var: &str,
+    body: &SExpr,
+    start: &Row,
+    count: usize,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    for k_step in 0..count {
+        let here = r_add(start, &r_const_u64(k_step as u64));
+        let Some(b_val) = wrote_at(&st.wrote, run_name, &here) else {
+            return Err(format!("filled bytes: byte at offset +{k_step} not known written"));
+        };
+        let mut benv: HashMap<String, SpecVal> =
+            params.iter().cloned().zip(vs.iter().cloned()).collect();
+        benv.insert(x_var.to_string(), SpecVal::Row(here));
+        let ev_b = eval_sexpr(ctx, body, &benv, st, Some(stream))?;
+        let ev_row = as_num(ctx, ev_b, &benv, st, Some(stream))?;
+        entail_eq(&st.facts, &ev_row, &b_val, stream)?;
+    }
+    Ok(())
+}
+
 pub fn range_shown(
     ctx: &FnCtx<'_>,
     pl: &Place,
@@ -2762,19 +2791,7 @@ pub fn range_shown(
     }
     let count = diff.c.to_usize().unwrap();
     let start = if pw.from_start { base } else { lo_val };
-    for k_step in 0..count {
-        let here = r_add(&start, &r_const_u64(k_step as u64));
-        let Some(b_val) = wrote_at(&st.wrote, &pw.run_name, &here) else {
-            return Err(format!("place wrote: byte at offset +{k_step} not known written"));
-        };
-        let mut benv: HashMap<String, SpecVal> =
-            params.iter().cloned().zip(vs.iter().cloned()).collect();
-        benv.insert(x_var.to_string(), SpecVal::Row(here));
-        let ev_b = eval_sexpr(ctx, body, &benv, st, Some(stream))?;
-        let ev_row = as_num(ctx, ev_b, &benv, st, Some(stream))?;
-        entail_eq(&st.facts, &ev_row, &b_val, stream)?;
-    }
-    Ok(())
+    filled_bytes(ctx, &pw.run_name, params, &vs, x_var, body, &start, count, st, stream)
 }
 
 pub fn suppose_range(

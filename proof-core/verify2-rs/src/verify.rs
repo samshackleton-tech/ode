@@ -16,7 +16,7 @@ use crate::calls::{
 };
 use crate::expr::{
     as_num, assume_fact, cells_shown, check_ensuresw, check_fact, each_of, entail, entail_eq,
-    eval_sexpr, expand_eq, lanes_shown, linpre_row, quot_rem, range_shown,
+    eval_sexpr, expand_eq, filled_bytes, lanes_shown, linpre_row, quot_rem, range_shown,
     refute_dead, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg,
 };
 use crate::parser::{
@@ -407,30 +407,23 @@ fn check_return_body(
         check_ensuresw(ctx, st_r, run_nm, *part, val_e, stream)?;
     }
     for (run_nm, lo_e, hi_e, val_e) in &ctx.fn_decl.ensures {
-        if !ctx.out_len.contains_key(run_nm) {
+        let Some(&out_len) = ctx.out_len.get(run_nm) else {
             return Err(format!("ensures names unknown out buffer `{run_nm}`"));
-        }
-        let rg = st_r
-            .range
-            .clone()
-            .ok_or_else(|| format!("unsupported non-range ensures in verify2-rs: {val_e:?}"))?;
+        };
         let val_items = val_e
             .as_list()
             .ok_or_else(|| format!("unsupported non-range ensures in verify2-rs: {val_e:?}"))?;
-        if !(val_items.len() >= 2
-            && val_items[0].as_atom() == Some("call")
-            && val_items[1].as_atom() == Some(rg.f_name.as_str()))
-        {
+        if !(val_items.len() >= 2 && val_items[0].as_atom() == Some("call")) {
             return Err(format!("unsupported non-range ensures in verify2-rs: {val_e:?}"));
         }
+        let Some(f_name) = val_items[1].as_atom() else {
+            return Err(format!("unsupported non-range ensures in verify2-rs: {val_e:?}"));
+        };
         let mut vs = Vec::with_capacity(val_items.len() - 2);
         for ae in &val_items[2..] {
             vs.push(eval_sexpr(ctx, ae, &ctx.env, st_r, Some(stream))?);
         }
-        if vs != rg.args {
-            return Err("ensures range arguments do not match loop place".to_string());
-        }
-        let Some((_, _, _, hi_n)) = each_of(ctx, &rg.f_name, vs.len()) else {
+        let Some((params, x_var, body, hi_n)) = each_of(ctx, f_name, vs.len()) else {
             return Err("ensures range is not an `(each ... 0 hi)` list".to_string());
         };
         let lo_raw = eval_sexpr(ctx, lo_e, &ctx.env, st_r, Some(stream))?;
@@ -441,14 +434,24 @@ fn check_return_body(
         entail(&st_r.facts, &r_scale_i64(-1, &lo_v), stream)?;
         entail(&st_r.facts, &r_sub(&top_v, &r_const_u64(hi_n as u64)), stream)?;
         entail(&st_r.facts, &r_sub(&r_const_u64(hi_n as u64), &top_v), stream)?;
-        let done_goal = if rg.from_start {
-            r_sub(&rg.lo_row, &r_const_u64(hi_n as u64))
+        if let Some(rg) = st_r.range.clone().filter(|rg| rg.f_name == f_name) {
+            if vs != rg.args {
+                return Err("ensures range arguments do not match loop place".to_string());
+            }
+            let done_goal = if rg.from_start {
+                r_sub(&rg.lo_row, &r_const_u64(hi_n as u64))
+            } else {
+                r_scale_i64(-1, &rg.lo_row)
+            };
+            entail(&st_r.facts, &done_goal, stream)?;
+            if *run_nm != rg.run_name {
+                return Err("ensures names a different out buffer than loop place".to_string());
+            }
         } else {
-            r_scale_i64(-1, &rg.lo_row)
-        };
-        entail(&st_r.facts, &done_goal, stream)?;
-        if *run_nm != rg.run_name {
-            return Err("ensures names a different out buffer than loop place".to_string());
+            if hi_n > out_len {
+                return Err("ensures list longer than output buffer".to_string());
+            }
+            filled_bytes(ctx, run_nm, params, &vs, x_var, body, &lo_v, hi_n, st_r, stream)?;
         }
     }
     if let Some(ref rb) = ctx.fn_decl.ret_below {
