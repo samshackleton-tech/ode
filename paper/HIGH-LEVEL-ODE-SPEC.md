@@ -4,9 +4,9 @@
 
 Across 19 cold-room runs (372 cells, 136 failures), **87.2% of still-open failures (95 of 109 cells)** came from five low-level ceremonies: context-wiping `place` invariants (`W1`), manual pointer/offset wraparound (`W2`), manual `cmov`/`csel` and `sub`-underflow clamping (`W3`), manual ABI `preserves` lists and peeled recursion (`W4`), and opaque SIMD lane errors (`W5`).
 
-High-Level Ode replaces arbitrary unstructured assembly with a **single, small, structured Wirth-style language** that:
-1. **Keeps performance transparent and controllable:** every statement lowers 1-to-1 in exact written order to known instructions from `core/x86.tab` and `arm64/arm64.tab`. There is no instruction reordering, no hidden loop rewriting, and no best-effort optimizer.
-2. **Leaves Bob's reliance set unchanged:** the High-Level Ode compiler is relied on for nothing. It emits ordinary ELF64 `.o` machine code and a `.proof` file; Bob verifies only the compiled bytes against the `.ocl` contract using `odeverify` (Lean 4) or `ode-verify2` (Rust).
+High-Level Ode replaces free-form assembly with a **single, small, structured Wirth-style language** that:
+1. **Keeps performance transparent and controllable:** every statement lowers deterministically in exact written order to known instructions from `core/x86.tab` and `arm64/arm64.tab` with zero hidden spills, zero instruction reordering, and no best-effort optimizer (fixed multi-instruction lowerings such as `select` -> `cmp` + `cmov*`/`csel` or AVX epilogue `vzeroupper` are explicit and inspectable via `ode advise --asm`).
+2. **Leaves Bob's reliance set the same:** the High-Level Ode compiler is relied on for nothing. It emits ordinary ELF64 `.o` machine code and a `.proof` file; Bob verifies only the compiled bytes against the `.ode.ocl` contract via the shared Python ELF-to-statement front end and `odeverify` (Lean 4) and/or `ode-verify2` (Rust).
 3. **Supports both exact and wrapping 64-bit arithmetic explicitly:** `+`, `-`, `*` (by a constant: the tables have no multiply instruction) oblige the verifier to prove no overflow or underflow (catching index and length bugs immediately); `+%`, `-%` perform hardware modular wraparound mod $2^{64}$ (for hash mixers, modular differences, and speculative arms of `select`).
 
 ---
@@ -18,10 +18,11 @@ The table below lists every value type in High-Level Ode; each row gives the typ
 | Type | Machine Representation | Arithmetic Rule |
 | --- | --- | --- |
 | `u64` | 64-bit general register (`rax..r15` / `x0..x28`) | `+`, `-`, `*` (by a constant) checked no-wrap (`0..2^64-1`); `+%`, `-%` modular mod $2^{64}$ |
-| `u8` | Zero-extended byte (`0..255`) in a 64-bit register | Promotes cleanly to `u64`; narrows on `out[i] := e` (mod 256) |
-| `n bytes` / `K bytes` | Read-only or writable byte slice (`base + len < 2^64`) | Bounds-checked indexed loads `a[i]`, `a.u32(i)`, `a.u64(i)` and stores `out[i] := e` |
-| `u32x4` | 128-bit vector (`xmm0..15` / `v0..31`, 4 × 32-bit lanes) | `+`, `-` are always modular mod $2^{32}$ per lane (matching `paddd` / `add.4s`) |
-| `u32x16` | 512-bit vector (`zmm16..31` on `x86_64`, 16 × 32-bit lanes) | `+`, `-` are always modular mod $2^{32}$ per lane (matching `vpaddd`) |
+| `u32` | 32-bit unsigned value (`0..2^32-1`) in a 64-bit register or `stack var` | Permitted as parameter, return, local, and `stack var`; carries automatic `[0, 2^32 - 1]` bounds across loops and `join` |
+| `u8` | Zero-extended byte (`0..255`) in a 64-bit register or `stack var` | Promotes cleanly to `u64`; narrows on `out[i] := e` (mod 256); carries `[0, 255]` bounds across loops and `join` |
+| `n bytes` / `K bytes` | Read-only, read/write (`in-out`), or write-only byte slice (`base + len <= 2^64`) | Bounds-checked indexed loads `a[i]`, `a.u32(i)`, `a.u64(i)` and stores `out[i] := e` |
+| `u32x4` | 128-bit vector (`xmm1..14` / `v0..7, v16..29`, 4 × 32-bit lanes) | `+` / `+%` modular mod $2^{32}$ per lane (`vpaddd` / `add.4s`); preserved registers survive `join` and loops via `keep_vec` |
+| `u32x16` | 512-bit vector (`zmm1..30` on `x86_64`, 16 × 32-bit lanes) | `+` / `+%` modular mod $2^{32}$ per lane (`vpaddd`); preserved registers survive `join` and loops via `keep_vec` |
 
 ---
 
@@ -33,8 +34,10 @@ Specifications (`def`), content-addressed imports (`use alias = "<52-char-blake3
 file      := (use_decl | def_decl | fn_decl)*
 
 fn_decl   := ["inline"] "fn" ident "(" params ")" ["->" type] contract_clause*
-             ( block | target_block+ )
-target_block := "for" ("x86_64" | "arm64") [":" variant] ["needs" ident] block
+             [budget_block] ( block | target_block+ )
+target_block := "for" ("x86_64" | "arm64") [":" variant] ["asm"] ("needs" ident)*
+                ["calling" "{" calling_clause* "}"] ["stack" spec_expr]
+                ["requires" spec_expr ("," spec_expr)*] block
 
 block     := "{" stmt* "}"
 
@@ -43,13 +46,16 @@ stmt      := "let" ident [":" type] ":=" expr               -- immutable local
            | "stack" ["(" arch ")"] ("let" | "var") ident [":" type] ":=" expr
            | "buf" ident "[" int "]" ["align" int]          -- local stack array
            | lvalue assign_op expr                          -- in-place update or store
+           | qident "(" [expr ("," expr)*] ")"              -- void call / inline fn / prefetch / stream
+           | block                                          -- lexical block (frees regs at '}')
            | "if" cond block ["else" (if_stmt | block)]
            | "while" cond loop_clause* block
            | "for" ident "in" expr ".." expr ["step" int] loop_clause* block
-           | "for" ident "in" int ".." int "unroll" block   -- compile-time unroll
-           | "join" "maintains" spec_expr ("," spec_expr)*  -- acyclic branch merge
+           | "unroll" ident "in" int ".." int ["step" int] block   -- unified compile-time unroll
+           | "for" ident "in" int ".." int ["step" int] "unroll" block   -- legacy unroll alias
+           | "join" "maintains" spec_expr ("," spec_expr)*  -- acyclic branch merge (`keep_slot` + `keep_vec`)
            | "break" | "continue"
-           | "return" [expr]                                -- tail call if `return f(...)`
+           | "return" [expr]                                -- tail call to earlier callee; call+ret on self-recursion
 
 assign_op := ":=" | "+=" | "-=" | "+%=" | "-%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 lvalue    := ident | ident "[" expr "]"
@@ -82,7 +88,7 @@ cond      := expr ("==" | "!=" | "<" | "<=" | ">" | ">=") expr
 
 ### 4.1 Deterministic Register Assignment (Zero Hidden Magic)
 
-1. **Ode's fast calling convention is the default everywhere (including across `use`-imported files):** Every `fn` in `.ode` stays completely free of C-ABI syntax, takes parameters directly in caller-saved registers (`x86_64`: `rdi, rsi, rdx, rcx, r8, r9`; `arm64`: `x0..x7`), returns in `rax`/`x0`, and automatically derives `preserves` equal to every register untouched by its body. Only when packing a binary for a legacy C or Rust caller (`ode pack --c-abi`) does the exported entry point use System V AMD64 / AAPCS64; all internal and `use`-imported Ode-to-Ode calls keep Ode's fast calling convention.
+1. **Ode's fast calling convention is the default everywhere (including across `use`-imported files):** Every `fn` in `.ode` stays completely free of C-ABI syntax, takes parameters directly in caller-saved registers (`x86_64`: `rdi, rsi, rdx, rcx, r8, r9`; `arm64`: `x0..x7`), returns in `rax`/`x0`, and automatically derives `preserves` equal to every register left intact by its body. Only when packing a binary for a legacy C or Rust caller (`ode pack --c-abi`) does the exported entry point use System V AMD64 / AAPCS64; all internal and `use`-imported Ode-to-Ode calls keep Ode's fast calling convention.
 2. **Lexical variable placement:** Each live `let`/`var` is assigned the first free caller-saved register in this order (`x86_64`: `r9, r8, rcx, rdx, rsi, rdi` excluding live parameters; `arm64`: `x8..x11, x7..x1` excluding live parameters; vectors `xmm1..14` / `zmm16..30, zmm1..14` / `v0..v7, v16..v29`) using deterministic AST-interference coloring so disjoint branches and dead temporaries reuse registers immediately. When live variables exceed caller-saved registers, callee-saved registers are allocated next (`rbx, rbp, r12..r15` / `x19..x28`) and saved/restored deterministically at entry/exit. The compiler never puts a variable on the stack by itself. Where a function has more values alive at once than there are registers for them (`x86_64`: 12 scalars, 6 of them kept across any call, and 14 `u32x4`; `arm64`: 22, 10 and 22), it refuses. The refusal names, at once, every such variable of every function of the source, and gives the declarations to write `stack` before (the least used ones, checked by lowering the function with them there), or says that the contract's `stack` has no room for them, or that nothing of the function can be moved.
 3. **Full visibility (`< 50 ms` feedback):** `ode advise --asm` prints the exact `var -> register / spill` table, the side-by-side High-Level Ode source-to-instruction lowering, and the calibrated simulated cycles/iteration on the compiled `.o` bytes — without invoking Lean — so the coder sees every spill and instruction immediately and controls it directly from the source.
 
@@ -109,7 +115,7 @@ The table below gives the fixed instruction lowering of each High-Level Ode cons
 ### 4.3 Automatic Proof Emission (Zero Context-Wipe Surprises)
 
 - **Loop framing (`W1`):** Before emitting a `while` or `for` header, the compiler computes the lexical write-set of the loop body. Every outer variable and parameter not assigned in the loop is emitted automatically in `keep`, and `prove.py` carries forward every pre-loop linear inequality and specification equality mentioning only names not written in the loop. The coder writes only `maintains` clauses for what changes.
-- **Join points (`W3`, `W6`):** After `if/else` diamonds and chains of `select` expressions, the compiler emits acyclic join points automatically when helpful so verification stays linear rather than branching $2^k$ ways.
+- **Join points (`W3`, `W6`):** After `if/else` diamonds and chains of `select` expressions, `join maintains ...` merges sibling branches linearly (`2k` paths instead of $2^k$) while orthogonally preserving live scalar registers (`keep`), scalar stack slots (`keep_slot`), and vector registers (`keep_vec` for `u32x4`/`u32x16`) not assigned across the branches. Straight-line proof search uses a configurable prover guard `ODE_PROVE_MAX_FACTS` (default `800` linear facts per path; `=0` disables the cap).
 - **Scoped diagnostics (`W5`, `W6`):** Every emitted instruction carries its High-Level Ode source line; verifier refusals map back to the exact High-Level Ode expression, scope `matching spec condition(s)` strictly to `def`s reachable from the function's contract, and print the exact lane index on SIMD mismatches.
 
 ---

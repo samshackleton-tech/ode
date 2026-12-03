@@ -14,12 +14,24 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-for d in ("core", "arm64", "paper"):
+for d in ("core", "arm64", "paper", "lang"):
     if str(ROOT / d) not in sys.path:
         sys.path.insert(0, str(ROOT / d))
 
 # The Lean files that say what the machine does, what a contract means, and what the verifier accepts.
 MODEL = ["Machine", "Contract", "Trace", "Plain", "Reader", "Table", "Arithmetic", "Core"]
+
+# The shared Python front-end modules on Bob's `ode audit` ELF-to-statement path.
+FRONTEND = [
+    "lang/ode_audit.py",
+    "lang/ode_canon.py",
+    "proof-core/statement.py",
+    "kcheck/kdecode.py",
+    "kcheck/ode.py",
+    "arm64/obj.py",
+    "arm64/word.py",
+    "core/table.py",
+]
 
 
 def count_lines(path):
@@ -29,10 +41,14 @@ def count_lines(path):
 
 def facts():
     import make_figures
+    import ode_canon
     import table
     import word
 
     _, canon = make_figures.all_zero_example()
+    quad_path = str(HERE / "examples" / "quad.ode")
+    quad_x86 = ode_canon.canonicalize_file(quad_path, contract_name="quad", target="x86_64")
+    quad_arm = ode_canon.canonicalize_file(quad_path, contract_name="quad", target="arm64")
     x86_rows = table.read(str(ROOT / "core" / "x86.tab"))
     arm_rows = table.read(word.TABLE)
     agree_txt = (ROOT / "arm64" / "agree" / "CheckMain.lean").read_text(encoding="utf-8")
@@ -44,12 +60,20 @@ def facts():
             "id": canon["contract_id"],
             "canonical_lines": len(canon["canonical"].rstrip("\n").split("\n")),
         },
+        "quad": {
+            "x86_64_id": quad_x86["contract_id"],
+            "arm64_id": quad_arm["contract_id"],
+        },
         "tables": {
             "x86_rows": len(x86_rows),
             "x86_rows_run_on_a_processor": sum(1 for r in x86_rows if r.asm != "-"),
             "arm64_rows": len(arm_rows),
             "arm64_rows_proved_agree": arm_proved,
             "arm64_rows_run_on_a_processor": sum(1 for r in arm_rows if r.asm != "-"),
+        },
+        "frontend": {
+            "files": len(FRONTEND),
+            "lines": sum(count_lines(ROOT / rel) for rel in FRONTEND),
         },
         "lean": {
             "core_lines": count_lines(pc / "Core.lean"),

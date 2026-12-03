@@ -93,85 +93,95 @@ def _table_row_counts():
 
 
 def make_fig1():
-    """Figure 1: The Boundary Between Maker and Auditor (Reliance Sets)."""
+    """Figure 1: The Boundary Between Maker and Auditor (Reliance Sets, split AFTER decoding)."""
     x86_n, arm_n = _table_row_counts()
-    w, h = 680, 236
+    w, h = 680, 248
     parts = [
         # Left zone: Alice's workshop
-        rect(6, 12, 224, 210, fill=IVORY, stroke=RULE, sw=0.75),
-        text(18, 31, "ALICE'S WORKSHOP", size=8.4, fill=SLATE, weight="bold", spacing="1.0"),
-        text(18, 45, "Errors here cannot forge a valid proof", size=8.3, fill=SLATE, style="italic"),
+        rect(6, 12, 186, 224, fill=IVORY, stroke=RULE, sw=0.75),
+        text(16, 30, "ALICE'S WORKSHOP", size=8.2, fill=SLATE, weight="bold", spacing="0.8"),
+        text(16, 43, "Not in Bob's reliance set", size=8.0, fill=SLATE, style="italic"),
 
-        rect(18, 60, 90, 42, fill=WHITE, stroke=RULE, sw=0.75),
-        text(63, 78, "Source", size=8.8, anchor="middle", weight="bold"),
-        text(63, 93, "program.ode", font=MONO, size=7.8, fill=SLATE, anchor="middle"),
+        rect(16, 54, 166, 38, fill=WHITE, stroke=RULE, sw=0.75),
+        text(99, 70, "Source  (program.ode)", size=8.3, anchor="middle", weight="bold"),
+        text(99, 84, "ode pack -> .o + .proof", font=MONO, size=7.3, fill=SLATE, anchor="middle"),
 
-        rect(126, 60, 92, 42, fill=WHITE, stroke=RULE, sw=0.75),
-        text(172, 78, "Compile & prove", size=8.5, anchor="middle", weight="bold"),
-        text(172, 93, "ode pack", font=MONO, size=7.8, fill=SLATE, anchor="middle"),
-        line(108, 81, 124, 81, stroke=SLATE, sw=0.85, marker="arr-slate"),
+        rect(16, 106, 166, 118, fill=WHITE, stroke=RULE, sw=0.65, dash="2.5,2.5"),
+        text(26, 124, "Errors here cannot forge", size=8.2, fill=INK, weight="bold"),
+        text(26, 137, "a valid proof:", size=8.2, fill=INK, weight="bold"),
+        text(26, 155, "• Compiler & assembler", size=8.0, fill=SLATE),
+        text(26, 170, "• Prover search heuristics", size=8.0, fill=SLATE),
+        text(26, 185, "• Speed advice / budgets", size=8.0, fill=SLATE),
+        text(26, 200, "• Author names & comments", size=8.0, fill=SLATE),
+        text(26, 216, "(all outside Bob's check)", size=7.6, fill=MUTED, style="italic"),
 
-        rect(18, 122, 200, 86, fill=WHITE, stroke=RULE, sw=0.65, dash="2.5,2.5"),
-        text(28, 140, "Not in Bob's reliance set:", size=8.4, fill=INK, weight="bold"),
-        text(28, 156, "• Compiler & assembler bugs", size=8.3, fill=SLATE),
-        text(28, 171, "• Prover heuristics or search bugs", size=8.3, fill=SLATE),
-        text(28, 186, "• Hostile or mistaken author", size=8.3, fill=SLATE),
-        text(28, 201, "(cannot make verifier accept false code)", size=7.7, fill=MUTED, style="italic"),
+        # Boundary line & delivered artifacts
+        line(204, 8, 204, 238, stroke=SLATE, sw=0.8, dash="3,3"),
+        text(260, 25, "DELIVERED", size=7.8, fill=SLATE, anchor="middle", weight="bold", spacing="0.8"),
 
-        # Center boundary & delivered artifacts
-        line(248, 8, 248, 226, stroke=SLATE, sw=0.8, dash="3,3"),
-        text(314, 24, "DELIVERED TO BOB", size=8.0, fill=SLATE, anchor="middle", weight="bold", spacing="0.8"),
+        rect(214, 38, 92, 42, fill=WHITE, stroke=CHARCOAL, sw=0.9),
+        text(260, 56, "Object (.o)", font=MONO, size=8.0, fill=INK, anchor="middle", weight="bold"),
+        text(260, 70, "bytes + .ode.ocl", size=7.5, fill=SLATE, anchor="middle"),
+        line(182, 66, 212, 59, stroke=INK, sw=0.85, marker="arr-ink"),
+        line(306, 59, 326, 68, stroke=INK, sw=0.9, marker="arr-ink"),
 
-        rect(260, 42, 108, 40, fill=WHITE, stroke=CHARCOAL, sw=0.9),
-        text(314, 59, "Object (.o)", font=MONO, size=8.2, fill=INK, anchor="middle", weight="bold"),
-        text(314, 73, "bytes + .ode.ocl", size=7.9, fill=SLATE, anchor="middle"),
-        line(218, 70, 258, 62, stroke=INK, sw=0.85, marker="arr-ink"),
-        line(368, 62, 390, 62, stroke=INK, sw=0.9, marker="arr-ink"),
+        rect(214, 94, 92, 42, fill=WHITE, stroke=CHARCOAL, sw=0.8),
+        text(260, 112, "Proof (.proof)", font=MONO, size=7.9, fill=INK, anchor="middle"),
+        text(260, 126, "separate file", size=7.5, fill=SLATE, anchor="middle"),
+        line(182, 82, 212, 115, stroke=INK, sw=0.85, marker="arr-ink"),
+        line(306, 115, 326, 102, stroke=INK, sw=0.9, marker="arr-ink"),
 
-        rect(260, 96, 108, 40, fill=WHITE, stroke=CHARCOAL, sw=0.8),
-        text(314, 113, "Proof (.proof)", font=MONO, size=8.2, fill=INK, anchor="middle"),
-        text(314, 127, "separate file", size=7.9, fill=SLATE, anchor="middle"),
-        line(218, 90, 258, 116, stroke=INK, sw=0.85, marker="arr-ink"),
-        line(368, 116, 390, 116, stroke=INK, sw=0.9, marker="arr-ink"),
+        rect(214, 156, 92, 46, fill=WHITE, stroke=CHARCOAL, sw=0.9),
+        text(260, 173, "Expected ID", size=8.2, fill=INK, anchor="middle", weight="bold"),
+        text(260, 186, "<52-char>.ocl", font=MONO, size=7.2, fill=INK, anchor="middle"),
+        text(260, 197, "from Bob's spec", size=7.3, fill=SLATE, anchor="middle", style="italic"),
+        line(306, 178, 326, 124, stroke=ACCENT, sw=0.85, marker="arr-accent"),
 
-        rect(260, 152, 108, 40, fill=IVORY, stroke=SLATE, sw=0.75, dash="3,2.5"),
-        text(314, 169, "Glossary (.json)", font=MONO, size=7.8, fill=SLATE, anchor="middle"),
-        text(314, 183, "optional display", size=7.8, fill=SLATE, anchor="middle", style="italic"),
-        line(218, 98, 258, 172, stroke=SLATE, sw=0.75, dash="3,2.5", marker="arr-slate"),
-        path("M 368 172 L 380 172 L 380 212 L 605 212 L 605 204", stroke=SLATE, sw=0.8, dash="3,2.5", marker="arr-slate"),
+        # Right zone: Bob's Reliance Set (split AFTER decoding!)
+        rect(322, 12, 352, 224, fill=SAND, stroke=CHARCOAL, sw=1.0),
+        text(334, 30, "BOB'S AUDIT  —  THE RELIANCE SET  (SPLIT AFTER DECODING)", size=7.9, fill=INK, weight="bold", spacing="0.5"),
+        text(334, 43, "Shared Python front end decodes; independent verifiers check the statement", size=7.7, fill=SLATE, style="italic"),
 
-        # Right zone: Bob's Reliance Set
-        rect(392, 12, 282, 210, fill=SAND, stroke=CHARCOAL, sw=1.0),
-        text(406, 31, "BOB'S AUDIT  —  THE RELIANCE SET", size=8.3, fill=INK, weight="bold", spacing="0.8"),
-        text(406, 45, "What Bob relies on for a valid verdict", size=8.3, fill=SLATE, style="italic"),
+        # Stage 1: Shared Python Front End
+        rect(334, 54, 108, 92, fill=WHITE, stroke=CHARCOAL, sw=0.9),
+        text(388, 70, "Shared Front End", size=8.4, fill=INK, anchor="middle", weight="bold"),
+        text(388, 84, "ode audit (Python)", font=MONO, size=7.1, fill=INK, anchor="middle"),
+        text(388, 99, "• ELF & coverage", size=7.6, fill=SLATE, anchor="middle"),
+        text(388, 112, "• .ode.ocl BLAKE3", size=7.6, fill=SLATE, anchor="middle"),
+        text(388, 125, "• ISA byte decode", size=7.6, fill=SLATE, anchor="middle"),
+        text(388, 139, "-> .statement", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),
 
-        rect(406, 58, 120, 66, fill=WHITE, stroke=CHARCOAL, sw=0.9),
-        text(466, 75, "Audit & Verifier", size=9.0, fill=INK, anchor="middle", weight="bold"),
-        text(466, 90, "ode audit / odeverify", font=MONO, size=7.4, fill=INK, anchor="middle"),
-        text(466, 104, "checks bytes, proof,", size=7.9, fill=SLATE, anchor="middle"),
-        text(466, 116, "and expected ID", size=7.9, fill=SLATE, anchor="middle"),
+        # Arrows splitting to two independent verifiers
+        line(442, 82, 466, 74, stroke=INK, sw=0.9, marker="arr-ink"),
+        line(442, 114, 466, 124, stroke=INK, sw=0.9, marker="arr-ink"),
 
-        line(526, 91, 546, 91, stroke=ACCENT, sw=1.0, marker="arr-accent"),
+        # Stage 2A: Lean 4 odeverify
+        rect(468, 52, 106, 44, fill=WHITE, stroke=CHARCOAL, sw=0.9),
+        text(521, 68, "odeverify (Lean 4)", size=8.1, fill=INK, anchor="middle", weight="bold"),
+        text(521, 82, "11 soundness thms", size=7.4, fill=SLATE, anchor="middle"),
+        text(521, 92, "zero sorry", font=MONO, size=7.0, fill=MUTED, anchor="middle"),
 
-        rect(548, 58, 114, 66, fill=WHITE, stroke=CHARCOAL, sw=0.9),
-        text(605, 75, "Verdict", size=9.0, fill=INK, anchor="middle", weight="bold"),
-        text(605, 92, "shown", font=MONO, size=9.2, fill=ACCENT, anchor="middle", weight="bold"),
-        text(605, 106, "for symbol", size=7.8, fill=SLATE, anchor="middle"),
-        text(605, 117, "ode_<52-char-ID>", font=MONO, size=7.4, fill=INK, anchor="middle"),
+        # Stage 2B: Rust ode-verify2
+        rect(468, 104, 106, 44, fill=WHITE, stroke=CHARCOAL, sw=0.9),
+        text(521, 120, "ode-verify2 (Rust)", size=8.1, fill=INK, anchor="middle", weight="bold"),
+        text(521, 134, "independent check", size=7.4, fill=SLATE, anchor="middle"),
+        text(521, 144, "no Lean required", font=MONO, size=7.0, fill=MUTED, anchor="middle"),
 
-        rect(406, 138, 120, 66, fill=WHITE, stroke=SLATE, sw=0.8),
-        text(466, 155, "Instruction Tables", size=8.8, anchor="middle", weight="bold"),
-        text(466, 170, f"x86.tab ({x86_n} rows)", font=MONO, size=7.6, fill=INK, anchor="middle"),
-        text(466, 183, f"arm64.tab ({arm_n} rows)", font=MONO, size=7.6, fill=INK, anchor="middle"),
-        text(466, 197, "CPU + model checked", size=7.6, fill=SLATE, anchor="middle", style="italic"),
-        line(466, 138, 466, 126, stroke=INK, sw=0.85, marker="arr-ink"),
+        # Verdict box
+        line(574, 74, 594, 92, stroke=ACCENT, sw=0.95, marker="arr-accent"),
+        line(574, 126, 594, 108, stroke=ACCENT, sw=0.95, marker="arr-accent"),
+        rect(596, 68, 68, 64, fill=WHITE, stroke=CHARCOAL, sw=0.95),
+        text(630, 86, "Verdict", size=8.4, fill=INK, anchor="middle", weight="bold"),
+        text(630, 103, "shown", font=MONO, size=9.0, fill=ACCENT, anchor="middle", weight="bold"),
+        text(630, 117, "ode_<52>", font=MONO, size=7.1, fill=INK, anchor="middle"),
 
-        rect(548, 138, 114, 66, fill=WHITE, stroke=CHARCOAL, sw=0.9),
-        text(605, 155, "Expected Contract", size=8.8, fill=INK, anchor="middle", weight="bold"),
-        text(605, 170, "<52-char-ID>.ocl", font=MONO, size=7.5, fill=INK, anchor="middle"),
-        text(605, 184, "read by Bob;", size=7.9, fill=SLATE, anchor="middle"),
-        text(605, 196, "hash checked", size=7.9, fill=SLATE, anchor="middle"),
-        line(605, 138, 605, 126, stroke=INK, sw=0.85, marker="arr-ink"),
+        # Shared ISA Tables below
+        rect(334, 162, 330, 62, fill=WHITE, stroke=SLATE, sw=0.8),
+        text(499, 178, "Instruction Semantics Tables  (relied on by decoder & both verifiers)", size=8.2, fill=INK, anchor="middle", weight="bold"),
+        text(499, 194, f"core/x86.tab ({x86_n} rows)   ·   arm64/arm64.tab ({arm_n} rows)", font=MONO, size=7.7, fill=INK, anchor="middle"),
+        text(499, 210, "AArch64 74/74 proved vs arm64-semantics; both tables sampled on real CPUs", size=7.6, fill=SLATE, anchor="middle", style="italic"),
+        line(388, 162, 388, 148, stroke=INK, sw=0.8, marker="arr-ink"),
+        line(521, 162, 521, 150, stroke=INK, sw=0.8, marker="arr-ink"),
     ]
     (OUT / "fig1-boundary.svg").write_text(svg_wrap(w, h, "\n".join(parts)))
 
@@ -376,61 +386,63 @@ def make_fig4():
 
 
 def make_fig5():
-    """Figure 5: Anatomy of a Packed & Audited ELF Object Bundle."""
-    w, h = 680, 194
+    """Figure 5: Object -> Shared ELF/Decoder Front End -> Independent Verifiers Pipeline."""
+    w, h = 680, 188
     parts = [
-        # Left: ELF .o file cutaway
-        rect(8, 12, 408, 170, fill=WHITE, stroke=CHARCOAL, sw=0.95),
-        text(20, 30, "THE OBJECT FILE  (bundle.o)", size=8.0, fill=INK, weight="bold", spacing="1.0"),
-        text(404, 30, "all of it checked by ode audit", size=7.8, fill=SLATE, anchor="end", style="italic"),
+        # Column 1: Artifacts
+        rect(6, 12, 188, 164, fill=WHITE, stroke=CHARCOAL, sw=0.95),
+        text(18, 30, "1. DELIVERED ARTIFACTS", size=8.2, fill=INK, weight="bold", spacing="0.7"),
+        rect(16, 40, 168, 60, fill=SAND, stroke=CHARCOAL, sw=0.85),
+        text(26, 56, "bundle.o  (ELF64)", font=MONO, size=8.0, fill=INK, weight="bold"),
+        text(26, 70, ".text: ode_<52> + local helpers", size=7.7, fill=SLATE),
+        text(26, 82, ".ode.ocl: canonical contract", size=7.7, fill=SLATE),
+        text(26, 94, ".rodata: read-only data only", size=7.7, fill=SLATE),
 
-        # .text band
-        rect(20, 42, 384, 52, fill=SAND, stroke=CHARCOAL, sw=0.9),
-        text(30, 57, ".text", font=MONO, size=8.3, fill=INK, weight="bold"),
-        text(70, 57, "every byte of code is in a function the verifier checked", size=8.0, fill=SLATE),
-        rect(30, 64, 122, 22, fill=WHITE, stroke=CHARCOAL, sw=0.85),
-        text(91, 78, "visible:  ode_<52>", font=MONO, size=7.2, fill=INK, anchor="middle", weight="bold"),
-        rect(162, 64, 108, 22, fill=IVORY, stroke=SLATE, sw=0.7),
-        text(216, 78, "local:  helper 1", font=MONO, size=7.0, fill=INK, anchor="middle"),
-        rect(278, 64, 116, 22, fill=IVORY, stroke=SLATE, sw=0.7),
-        text(336, 78, "local:  helper k", font=MONO, size=7.0, fill=INK, anchor="middle"),
-        line(152, 75, 160, 75, stroke=ACCENT, sw=0.75, marker="arr-accent"),
-        line(270, 75, 276, 75, stroke=SLATE, sw=0.75, marker="arr-slate"),
+        rect(16, 108, 168, 58, fill=IVORY, stroke=SLATE, sw=0.8),
+        text(26, 124, "bundle.proof", font=MONO, size=8.0, fill=INK, weight="bold"),
+        text(26, 138, "bottom-up callee order", size=7.7, fill=SLATE),
+        text(26, 150, "local contracts + proof tags", size=7.7, fill=SLATE),
+        text(26, 161, "r ... arithmetic rows (unordered)", size=7.5, fill=SLATE, style="italic"),
 
-        # .rodata + .ode.ocl row
-        rect(20, 102, 136, 36, fill=IVORY, stroke=RULE, sw=0.75),
-        text(30, 117, ".rodata", font=MONO, size=8.0, fill=INK, weight="bold"),
-        text(30, 130, "read-only data", size=7.6, fill=SLATE),
+        line(194, 94, 218, 94, stroke=INK, sw=0.95, marker="arr-ink"),
 
-        rect(166, 102, 238, 36, fill=SAND, stroke=CHARCOAL, sw=0.85),
-        text(176, 117, ".ode.ocl", font=MONO, size=8.0, fill=INK, weight="bold"),
-        text(238, 117, "embedded canonical contract", size=7.8, fill=SLATE, style="italic"),
-        text(176, 130, "its BLAKE3 hash is the symbol's <52>", font=MONO, size=7.2, fill=INK),
+        # Column 2: Shared Python Front End
+        rect(220, 12, 212, 164, fill=SAND, stroke=CHARCOAL, sw=0.95),
+        text(232, 30, "2. SHARED FRONT END (PYTHON)", size=8.1, fill=INK, weight="bold", spacing="0.6"),
+        text(232, 43, "Relied on by both verifiers below", size=7.8, fill=ACCENT, style="italic"),
 
-        # Forbidden sections bar
-        rect(20, 146, 384, 24, fill=IVORY, stroke=RULE, sw=0.65, dash="2.5,2.5"),
-        text(30, 162, "Refused if present:  init/fini hooks · extra exported symbols · unresolved external calls", size=7.8, fill=SLATE),
+        rect(232, 52, 188, 34, fill=WHITE, stroke=RULE, sw=0.8),
+        text(242, 66, "ELF & coverage audit", size=8.1, fill=INK, weight="bold"),
+        text(242, 79, "100% .text · 0 hooks · 0 ext calls", size=7.6, fill=SLATE),
 
-        # Connecting arrow from .proof -> .o ("verifies")
-        line(448, 98, 419, 98, stroke=ACCENT, sw=1.0, marker="arr-accent"),
-        text(433, 91, "checks", size=7.6, fill=ACCENT, anchor="middle", style="italic"),
+        rect(232, 92, 188, 34, fill=WHITE, stroke=RULE, sw=0.8),
+        text(242, 106, "Contract ID & audit mode", size=8.1, fill=INK, weight="bold"),
+        text(242, 119, "BLAKE3(.ode.ocl) == expected ID", size=7.6, fill=SLATE),
 
-        # Right: Separate .proof file
-        rect(448, 12, 224, 170, fill=IVORY, stroke=SLATE, sw=0.8),
-        text(460, 30, "THE PROOF FILE  (bundle.proof)", size=7.9, fill=INK, weight="bold", spacing="0.8"),
-        text(460, 43, "required input; every step checked", size=7.8, fill=SLATE, style="italic"),
+        rect(232, 132, 188, 34, fill=WHITE, stroke=RULE, sw=0.8),
+        text(242, 146, "ISA byte decode -> .statement", size=8.1, fill=INK, weight="bold"),
+        text(242, 159, "x86-64 / AArch64 -> decoded rows", size=7.6, fill=SLATE),
 
-        rect(460, 54, 200, 36, fill=WHITE, stroke=RULE, sw=0.75),
-        text(470, 68, "order:  helper 1, ..., ode_<52>", font=MONO, size=7.1, fill=INK),
-        text(470, 81, "each function after those it calls", size=7.4, fill=SLATE, style="italic"),
+        # Split AFTER decoding!
+        line(432, 74, 458, 60, stroke=INK, sw=0.95, marker="arr-ink"),
+        line(432, 118, 458, 130, stroke=INK, sw=0.95, marker="arr-ink"),
 
-        rect(460, 98, 200, 34, fill=WHITE, stroke=RULE, sw=0.75),
-        text(470, 112, "contracts of the local functions", font=MONO, size=7.0, fill=INK),
-        text(470, 124, "and how each takes its arguments", size=7.4, fill=SLATE, style="italic"),
+        # Column 3: Independent Verifiers
+        rect(460, 12, 214, 164, fill=IVORY, stroke=CHARCOAL, sw=0.95),
+        text(472, 30, "3. INDEPENDENT VERIFIERS", size=8.1, fill=INK, weight="bold", spacing="0.6"),
+        text(472, 43, "Check identical .statement + .proof", size=7.8, fill=SLATE, style="italic"),
 
-        rect(460, 140, 200, 32, fill=WHITE, stroke=RULE, sw=0.75),
-        text(470, 154, "the steps of each proof", font=MONO, size=7.0, fill=INK),
-        text(470, 166, "checked against the bytes of code", size=7.4, fill=SLATE, style="italic"),
+        rect(472, 52, 190, 48, fill=WHITE, stroke=CHARCOAL, sw=0.9),
+        text(482, 68, "odeverify  (Lean 4)", font=MONO, size=8.0, fill=INK, weight="bold"),
+        text(482, 81, "proved sound by 11 Lean theorems", size=7.6, fill=SLATE),
+        text(482, 93, "standard axioms only · zero sorry", size=7.5, fill=MUTED, style="italic"),
+
+        rect(472, 108, 190, 48, fill=WHITE, stroke=CHARCOAL, sw=0.9),
+        text(482, 124, "ode-verify2  (Rust)", font=MONO, size=8.0, fill=INK, weight="bold"),
+        text(482, 137, "zero code shared with Lean/prover", size=7.6, fill=SLATE),
+        text(482, 149, "usable alone via --verifier verify2", size=7.5, fill=MUTED, style="italic"),
+
+        text(567, 170, "--verifier both requires both -> shown", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),
     ]
     (OUT / "fig5-bundle.svg").write_text(svg_wrap(w, h, "\n".join(parts)))
 

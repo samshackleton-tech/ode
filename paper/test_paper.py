@@ -68,9 +68,50 @@ class PaperTests(unittest.TestCase):
         named = set(re.findall(r"`ode ([a-z][a-z-]*)", typ))
         self.assertTrue(named, "no command found in the report")
         self.assertEqual(named - commands, set())
-        appendix = typ[typ.index("Appendix A"):]
+        appendix = typ[typ.index("Appendix A"):typ.index("Appendix B")]
         listed = set(re.findall(r"\[`([a-z][a-z-]*)[ `]", appendix))
         self.assertEqual(listed, commands)
+        # Also verify every CLI flag mentioned in Appendix A exists in ode_tool.py (allowing `--max-*` shorthand).
+        all_flags = set(re.findall(r'"(--[a-z0-9-]+)"', tool))
+        doc_flags = set(re.findall(r"(--[a-z][a-z0-9-]*)", appendix))
+        for fl in sorted(doc_flags):
+            if fl == "--max-":
+                continue
+            self.assertIn(fl, all_flags, f"Appendix A flag {fl} not in lang/ode_tool.py")
+
+    def test_quickstart_markdown_and_pdf_synced_and_listings_parse(self):
+        sys.path[:0] = [os.path.join(ROOT, "lang")]
+        import ode_unified
+
+        md = read("docs", "QUICKSTART.md")
+        qtyp = read("paper", "quickstart.typ")
+        # 1. Word budget & zero placeholders
+        self.assertLessEqual(len(md.split()), 3500, "docs/QUICKSTART.md exceeds 3,500-word budget")
+        self.assertNotIn("<52-char", md, "placeholder digest found in docs/QUICKSTART.md")
+        self.assertNotIn("<52-char", qtyp, "placeholder digest found in paper/quickstart.typ")
+        # 2. Same verified ct_count_spec digest in both editions
+        ct_hash = ode_unified.module_hash_file(os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks", "ct_count_spec.ode"))
+        self.assertIn(ct_hash, md)
+        # 3. Parse every complete ```ode block in docs/QUICKSTART.md against real ode_unified!
+        blocks = re.findall(r"```ode\n(.*?)\n```", md, re.S)
+        self.assertGreaterEqual(len(blocks), 5)
+        stores = [os.path.join(ROOT, "std"), os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks")]
+        for idx, blk in enumerate(blocks):
+            if "fn " not in blk:
+                # Pure spec module (`def ...`): attach a trivial wrapper fn to test parsing.
+                test_src = blk + "\nfn _probe(a: n bytes, b: n bytes, n: number) -> u64 returns 0 trace depends on nothing { return 0 }\n"
+                ode_unified.parse_unified(test_src, src=f"quickstart_blk_{idx}.ode", stores=stores)
+            elif "inline fn " in blk and "\nfn " not in blk:
+                test_src = blk + "\nfn _probe(out: 16 bytes, a: 16 bytes) ensures out = a trace depends on nothing { return }\n"
+                ode_unified.parse_unified(test_src, src=f"quickstart_blk_{idx}.ode", stores=stores)
+            else:
+                ode_unified.parse_unified(blk, src=f"quickstart_blk_{idx}.ode", stores=stores)
+
+    def test_facts_contains_frontend_and_unequal_quad_ids(self):
+        f = json.loads(read("paper", "facts.json"))
+        self.assertGreater(f["frontend"]["lines"], 0)
+        self.assertGreater(f["frontend"]["files"], 0)
+        self.assertNotEqual(f["quad"]["x86_64_id"], f["quad"]["arm64_id"])
 
     @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core odeverify) is not built here")
     def test_example_is_shown_for_both_processors(self):

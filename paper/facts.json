@@ -3,12 +3,20 @@
     "canonical_lines": 15,
     "id": "jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika"
   },
+  "frontend": {
+    "files": 8,
+    "lines": 5756
+  },
   "lean": {
-    "core_lines": 6809,
+    "core_lines": 6865,
     "model_files": 8,
-    "model_lines": 11813,
+    "model_lines": 11872,
     "sound_files": 20,
-    "sound_lines": 42952
+    "sound_lines": 43128
+  },
+  "quad": {
+    "arm64_id": "ppqa37qduz6nx4cnhvmzhasy6c7cufhpegvikdkcz5sjvik24oqq",
+    "x86_64_id": "g52mdinogoul2pksljhrk2igzmuimgmogafl6lf6mg2zdvprvm7a"
   },
   "tables": {
     "arm64_rows": 74,
@@ -19,6 +27,6 @@
   },
   "verify2": {
     "files": 10,
-    "lines": 12177
+    "lines": 12278
   }
 }

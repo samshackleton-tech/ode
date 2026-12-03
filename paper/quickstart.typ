@@ -1,6 +1,6 @@
-// The Ode Quickstart.
-// Companion to the Ode Language Report (paper/ODE.pdf) and paper/HIGH-LEVEL-ODE-SPEC.md.
-// Every code listing is read directly from a tested, dual-verified `.ode` file in this repository.
+// The Ode Quickstart (Revision 13 companion).
+// Synchronized with docs/QUICKSTART.md and paper/ODE.pdf (Revision 13).
+// Every complete code listing is read from a tested, dual-verified `.ode` file in this repository.
 // Build (from repository root):
 //   typst compile --root . paper/quickstart.typ paper/quickstart.pdf
 
@@ -29,7 +29,7 @@
 #set page(
   width: 8.5in,
   height: 11in,
-  margin: (top: 0.70in, bottom: 0.68in, left: 0.85in, right: 3.15in),
+  margin: (top: 0.64in, bottom: 0.62in, left: 0.85in, right: 3.15in),
   header: context {
     let pg = counter(page).get().first()
     if pg > 1 {
@@ -61,19 +61,19 @@
       #set text(font: "Palatino", size: 8.1pt, fill: slate)
       #grid(
         columns: (1fr, auto),
-        [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Companion to `paper/ODE.pdf`]],
+        [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Companion to `paper/ODE.pdf` (Rev 13)]],
         [#counter(page).display()],
       )
     ]
   },
 )
 
-#set text(font: "Palatino", size: 9.6pt, fill: ink, lang: "en")
-#set par(justify: true, leading: 0.59em, spacing: 0.72em, first-line-indent: 0pt)
+#set text(font: "Palatino", size: 9.5pt, fill: ink, lang: "en")
+#set par(justify: true, leading: 0.58em, spacing: 0.70em, first-line-indent: 0pt)
 #set heading(numbering: "1.1")
 
 #show heading.where(level: 1): it => {
-  block(breakable: false, sticky: true, above: 0.85em, below: 0.44em, width: 6.80in)[
+  block(breakable: false, sticky: true, above: 1.05em, below: 0.48em, width: 6.80in)[
     #set par(justify: false)
     #if it.numbering != none [
       #text(fill: accent, size: 11.2pt, weight: "bold")[§ #counter(heading).display()]
@@ -87,7 +87,7 @@
 #show raw.where(block: false): it => box(text(font: "Menlo", size: 0.88em, fill: charcoal)[#it.text])
 #show raw.where(block: true): set text(font: "Menlo", fill: ink)
 
-#let fullwidth(body) = block(width: 6.80in, breakable: false, above: 0.44em, below: 0.44em)[#body]
+#let fullwidth(body) = block(width: 6.80in, breakable: true, above: 0.50em, below: 0.52em)[#body]
 
 #let with_note(note, above: 0.56em, body) = block(width: 6.80in, breakable: false, above: above, below: 0.56em)[
   #grid(
@@ -96,282 +96,228 @@
     [#body],
     [],
     [
-      #set par(justify: false, leading: 0.50em, spacing: 0.36em)
-      #set text(size: 7.9pt, fill: slate)
+      #set par(justify: false, leading: 0.50em, spacing: 0.38em)
+      #set text(font: "Palatino", size: 7.8pt, fill: slate)
       #note
     ],
   )
 ]
 
-#let codebox(title, body, span: 4.50in, size: 7.25pt) = block(
-  width: span, breakable: false, above: 0.38em, below: 0.44em,
-  fill: ivory, stroke: 0.5pt + rulecol, radius: 2.5pt, inset: (x: 8pt, y: 5.5pt),
+#let codebox(label, content, span: 6.80in, size: 7.3pt) = block(
+  width: span,
+  breakable: false,
+  fill: ivory,
+  stroke: (left: 1.4pt + slate),
+  inset: (left: 9pt, right: 8pt, top: 5.5pt, bottom: 5.5pt),
+  above: 0.45em,
+  below: 0.55em,
 )[
-  #set par(justify: false, leading: 0.42em, spacing: 0pt)
-  #if title != none [
-    #text(font: "Palatino", size: 7.8pt, fill: slate, weight: "semibold")[#title]
-    #block(above: 2.5pt, below: 3.5pt, line(length: 100%, stroke: 0.35pt + rulecol))
-  ]
-  #text(font: "Menlo", size: size, fill: ink)[#raw(block: true, body)]
+  #text(font: "Palatino", size: 7.1pt, fill: slate, weight: "bold", tracking: 0.07em)[#upper(label)]
+  #v(2pt)
+  #set par(justify: false, leading: 0.44em)
+  #text(font: "Menlo", size: size, fill: ink)[#raw(content, block: true)]
 ]
 
-// --- Page 1: Title + Motivation + §1 A First Program ---
-#block(width: 6.80in, above: 0pt, below: 0.85em)[
+// ============================================================================
+// Title & §1 A First Program
+// ============================================================================
+
+#block(width: 6.80in, above: 0pt, below: 0.75em)[
   #text(font: "Palatino", size: 8.2pt, fill: accent, weight: "bold", tracking: 0.14em)[ODE · PRACTITIONER'S QUICKSTART]
   #v(3pt)
-  #text(font: "Palatino", size: 20.5pt, fill: ink, weight: "bold")[Writing Verified Machine Code in Ode]
+  #text(font: "Palatino", size: 20pt, fill: ink, weight: "bold")[Writing Verified Machine Code in Ode]
   #v(3pt)
-  #text(font: "Palatino", size: 10.2pt, fill: slate, style: "italic")[
+  #text(font: "Palatino", size: 10.0pt, fill: slate, style: "italic")[
     A hands-on guide to structured Ode contracts, deterministic lowering, dual verification, and static performance analysis on x86-64 and AArch64.
   ]
-  #v(7pt)
+  #v(6pt)
   #line(length: 100%, stroke: 0.9pt + charcoal)
 ]
 
 #with_note([
-  *Prover vs. verifier:* The prover searches for a `.proof` file and is relied on for nothing. Separate verifiers check the compiled ELF object bytes and `.proof` directly against the contract; if the compiler or prover errs, every verifier refuses the proof.
+  *Scope of `shown`:* A sound verifier accepts conforming bytes, not bug-free compilers. `shown` establishes no trace dependence outside `trace depends on`, no overflow of exact ops, and no violation of the stated result or memory permissions on the table semantics—not contract completeness, intentional `+%`/`-%`, post-link edits, or microarchitectural channels.
 ])[
-  When you write performance-critical code in C or assembly, you rely on an optimizing compiler or manual review not to introduce an out-of-bounds read, integer wraparound, missed edge case, or data-dependent branch. An Ode source file (`.ode`) pairs a short mathematical specification (`def`) with structured systems code (`fn`) that lowers 1-to-1 in written statement order to exact machine instructions—with zero hidden spills or silent instruction reordering.
+  An Ode file (`.ode`) pairs a short mathematical specification (`def`) with structured systems code (`fn`) that lowers deterministically in written statement order with zero hidden register spills. A prover (relied on for nothing) searches for a `.proof` file, and `ode audit` checks the compiled ELF64 object bytes against the canonical `.ode.ocl` contract using Lean 4 `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`.
 ]
 
-= A First Program
+= A First Program: `all_zero`
 
-Consider a function `all_zero` that tests whether every byte of an `n`-byte buffer is zero: on `[0, 0]` it returns `1`; on `[0, 7]` it returns `0`; on the empty buffer `[]` it returns `1`. One portable file, `paper/examples/all_zero_hl.ode`, states the mathematical specification (`def`), the contract (`fn`), and a single structured body that compiles and verifies for both `x86_64` (13 instructions, 48 B) and `arm64` (13 instructions, 52 B).
+Consider `all_zero`, which returns `1` when every byte of an `n`-byte buffer is zero (`[0, 0]` → `1`; `[0, 7]` → `0`; `[]` → `1`). One portable file (`paper/examples/all_zero_hl.ode`) compiles and dual-verifies for both `x86_64` (13 instructions, 48 B) and `arm64` (13 instructions, 52 B):
 
-#codebox("paper/examples/all_zero_hl.ode — portable specification, contract, and body", az_hl, span: 6.80in)
+#codebox("Authored .ode — paper/examples/all_zero_hl.ode", az_hl)
 
 #with_note([
-  *Read-only by default:* This contract names no `ensures` output buffer, so the machine code may read `a[0 .. n)` and may write no caller memory at all. Any write outside declared outputs and the local `stack N` workspace is refused.
+  *Read-only by default:* Because this contract names no `ensures` or `writes` output region, the machine code may read `[a, a + n)` and may write no caller memory at all.
 ])[
-  Every `def` is a pure mathematical definition evaluated over exact integers; `fn` binds that specification to native machine code. Here `a: n bytes` grants read-only access to `n` bytes (`n` is a `number`, an unsigned 64-bit integer; `u64` is a synonym, and `u8` adds `0 <= x <= 255`). The clause `returns zeros(a)` obliges the compiled instructions to return `zeros(a)` on every input, `trace depends on a, n` permits early exit on the first nonzero byte (§4 explains constant-time contracts), and `stack 0` promises zero stack workspace beyond the caller's return slot.
+  Every `def` is a pure mathematical definition over exact non-negative integers (`nat`), modular 32-bit `word`s / 64-bit `counter`s, lists, and records; `fn` binds that specification to machine code. Here `n: number` (legacy synonym for `u64`, injected into `nat` `[0, 2^64)`) pairs with `a: n bytes`; `returns zeros(a)` fixes the return value; `trace depends on a, n` permits early exit on any byte (§4 covers constant-time code); and `stack 0` caps stack use below the caller's return slot. Because both targets share identical caller obligations (`stack 0`, no `needs`), x86-64 and AArch64 yield the exact same 52-character canonical contract ID (`jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`). Whenever two targets impose *different* caller obligations (`stack 8` vs. `stack 16`, `needs avx`, or different alignment), those obligations enter `.ode.ocl` and produce distinct IDs.
 ]
 
-Inside the body, `for i in 0..n` automatically tracks `0 <= i <= n` and `decreases n - i`, so you state only the single semantic invariant `maintains zeros(a) == zero_from(a, i)`. The loop compiles cleanly with zero stack spills on both processors and yields the exact same 52-character canonical contract identifier on x86-64 and AArch64.
-
-// --- Page 2: §2 Checking, Packing, and Dual Auditing + Outcomes ---
 #pagebreak()
 
 = Checking, Packing, and Dual Auditing
 
-Run all commands from the repository root (`python3 lang/ode_tool.py ...`, abbreviated `ode ...`). During development, `ode check` compiles, proves, and verifies one target, while `ode advise --asm` prints the exact variable-to-register map, lowered instructions, and static cycle estimate in under 50 ms. For release, `ode pack` emits an ELF64 object file (`.o`, carrying the canonical contract in `.ode.ocl`) together with a separate `.proof` file.
+Run all commands from the repository root (`python3 lang/ode_tool.py ...`, abbreviated `ode ...`). `--target` selects the target ISA (`x86_64` or `arm64`); `--arch NAME` or `--all-archs` selects calibrated microarchitecture pipeline models for static speed advice.
 
-#codebox("Development, release, and dual-verifier audit commands (run from repository root)", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o --proof /tmp/all_zero.proof\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \\\n  --expect-contract jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika", span: 6.80in)
+#codebox("Development, release, and dual-verifier audit commands (run from repository root)", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o --proof /tmp/all_zero.proof\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \\\n  --expect-contract jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika", size: 7.0pt)
 
 #with_note([
-  *Independent contract ID:* Obtain `--expect-contract` from the reviewed specification or release record—never from the object file under audit. Every exported symbol is named `ode_<52-char-id>`, so a contract mismatch fails at link time as well as audit time.
+  *Three explicit audit modes:* `ode audit` always prints whether it ran in (1) *match independently expected contract* (`--expect-contract`, release-gate mode—never copy the ID from the object under audit), (2) *review embedded contract* (`--show-contract`), or (3) *validate embedded contract* (neither flag).
 ])[
-  Passing `--verifier both` requires agreement from both independent verifiers: Lean 4 `odeverify` (proved sound in Lean 4) and standalone Rust `ode-verify2` (`proof-core/verify2-rs`, which shares zero verification code with Lean or the prover). Auditors without Lean installed can pass `--verifier verify2` to verify the exact same `.o` and order-independent (`r ...`) `.proof` files with the Rust binary alone.
+  Passing `--verifier both` requires agreement from both independent verifiers: Lean 4 `odeverify` (proved sound in Lean 4) and standalone Rust `ode-verify2` (zero Lean code shared). Auditors without Lean installed can pass `--verifier verify2` to run the Rust verifier alone; both verifiers consume the decoded `.statement` produced by the shared Python ELF-to-statement front end and the same `.proof` file (where arithmetic rows `r ...` are order-independent, while control tags and bottom-up callee order remain ordered).
 ]
 
-#codebox("Live output of ode audit --verifier both on paper/examples/all_zero_hl.ode (arm64)", "BINARY:   /tmp/all_zero.o\n  BLAKE3(binary):    b5arocbrn77fgcizqhg24zj3w74b4f42kjt44nmhvwfe6c4ryi7a\n  BLAKE3(contract):  jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika  (embedded .ode.ocl)\n  SYMBOL:            ode_jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika\n  COVERAGE:          100% of executable code (1 function, 13 instructions, 52 B, 1 exported symbol, 0 hooks)\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown", span: 6.80in, size: 6.30pt)
+#codebox("Live output of ode audit --verifier both --expect-contract ... (arm64)", "BINARY:   /tmp/all_zero.o\n  AUDIT MODE:        match independently expected contract\n  TARGET:            arm64\n  BLAKE3(binary):    nxg2iozru6ui6jwlmahegzri5gkveo3e552ne4lyz2ijwp55yl6a\n  BLAKE3(contract):  jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika  (embedded .ode.ocl)\n  SYMBOL:            ode_jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika\n  OBLIGATIONS:       requires=0, needs=none, stack=0, trace=a0, a1\n  COVERAGE:          100% of executable code (1 function, 13 instructions, 52 B, 1 exported symbol, 0 hooks)\n  FRONT END:         ELF64 + decoder (Python)\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown", size: 6.5pt)
 
 #fullwidth[
-  #block(below: 0.36em)[The table below defines the four literal verdicts printed by Ode's tools and the action each verdict calls for.]
-  #set text(size: 8.5pt)
-  #set par(justify: false, leading: 0.46em)
+  #block(sticky: true, below: 0.32em)[The table below separates verifier verdicts, prover search outcomes, author-side budget gates, and test runs, with each tool's exit status.]
+  #set text(size: 8.1pt)
+  #set par(justify: false, leading: 0.44em)
+  #show table.cell: set block(breakable: false)
   #table(
-    columns: (1.58in, 2.67in, 2.55in),
-    inset: (x: 7pt, y: 4.6pt),
-    stroke: (x: none, y: 0.4pt + rulecol),
-    fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
-    [*Tool outcome*], [*Meaning*], [*Next action*],
-    [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: ink)[shown]], [Verified: the verifier checked every path of the compiled machine bytes against the contract.], [Ship the `.o` object file together with its `.proof` file.],
-    [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: accent)[refused with a proof]], [Counterexample: a concrete input demonstrates that the machine code violates the contract.], [Fix the code or contract using the printed failing input; vector code also gets a lane trace (where each input word went).],
-    [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: charcoal)[no proof found]], [Inconclusive: no counterexample was found, and the prover could not close an obligation.], [Strengthen `maintains`/`writes`/`join` facts; fix unintended branches rather than relaxing `trace depends on`.],
-    [#text(font: "Menlo", size: 8.0pt, weight: "bold", fill: slate)[run]], [Execution without a proof (concrete test or benchmark, never a verification verdict).], [Verify with `ode check` or `ode pack` before shipping.],
-  )
-]
-
-// --- Page 3: §3 Structured Language and Memory Model ---
-#pagebreak()
-
-= Structured Language and Memory Model
-
-High-Level Ode lowers statements deterministically in written order with lexical block scoping and explicit register/stack control. Memory contracts separate region roles and cache-line/page geometry (`aligned(x, A)`, granule-generic `disjoint(..., G)`, arena sub-region slicing, read-only vs. in-out vs. write-only) from scalar and vector transfer widths (`1`, `2`, `4`, `8`, `16`, or `64` bytes).
-
-#fullwidth[
-  #block(below: 0.36em)[The table below summarizes each core High-Level Ode construct, its concrete syntax, and its deterministic lowering and proof rule.]
-  #set text(size: 8.2pt)
-  #set par(justify: false, leading: 0.43em)
-  #table(
-    columns: (1.35in, 2.25in, 3.20in),
+    columns: (1.35in, 1.05in, 2.35in, 2.05in),
     inset: (x: 5.5pt, y: 4.0pt),
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
-    [*Construct*], [*Syntax*], [*Deterministic lowering & proof semantics*],
-    [Scalar variables], [`let x := e`, `var i: u64 := 0`, `var b: u8 := 0`, `{ ... }`], [Allocates one register (`u64`/`number` 64-bit, `u8` adds `0 <= b <= 255`; no `u32` local—use `u64` with `& 0xFFFFFFFF`); lexical `{ ... }` blocks and dead parameters release registers immediately.],
-    [Explicit stack slots], [`stack var x: u64 := 0`, `stack(x86_64) p: n bytes`, `stack(x86_64) k: u64`, `buf tmp[64] align 64`], [Explicit aligned frame slots—never hidden compiler spills (stripped from `.ocl` contracts on scalar or `bytes` params). Registers for variables: `x86_64` 12 scalar (6 kept across a call), 14 `u32x4`; `arm64` 22 (10), 22. More is refused, with the declarations to write `stack` before. Leaf frames with `align >= 16` or `u32x16` keep `rsp` 16-byte aligned.],
-    [Exact arithmetic], [`a + b`, `a - b`, `a * K` (`K` a constant), `x += k`, `x -= k`], [Default arithmetic; the verifier proves absence of 64-bit unsigned overflow or underflow.],
-    [Wrapping mod $2^64$], [`a +% b`, `a -% b`, `x +%= k`], [Explicit hardware wraparound (`wrap` proof tag); enables single-compare range tests such as `(c -% 65) <= 25`.],
-    [Bitwise & shifts], [`a & b`, `a | b`, `a ^ b`, `a << k`, `a >> k`], [Scalar `&`, `|`, `^` work on bytes and `u64` in code and specs (`0/1` flags, byte and affine-sum width bounds, `(a ^ b) ^ b = a`, constant contiguous `&` masks); shifts take constant `k`.],
-    [Branchless select], [`select(cmp, a, b)`], [Single comparison (`cmp` + `cmov*`/`csel`); use `(c -% lo) <= (hi - lo)` for ranges and explicit `-%`/`+%` in dead arms.],
-    [Scalar memory], [`a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`,\ `out.u64(i) := v`], [Variable-length `a: n bytes, n: number` allows byte/word loads at any `i` (16-bit: `std/bytes.ode` `load_u16_le`). Fixed-count `a: N bytes` requires constant 4-aligned offsets for vector/word loads; `.u32`/`.u64` stores also work at moving or any byte offset under `writes`.],
-    [Bounded returns], [`fn f(...) -> u32`, `-> u8`, `returns E below N`], [Proves `ret < 2^32` / `256` / `N` at every `ret` in the callee and supplies the exact upper bound to every caller automatically.],
-    [Cache-line & page contracts], [`requires aligned(x, A)`, `requires disjoint(a, b, G)`], [`aligned(x, A)` (power-of-two `A >= 2` on pointers or scalars) proves `x & (A-1) == 0`; `disjoint(..., G)` (`G >= 1`: byte, cache line, or VM page) prevents false sharing and propagates across runtime and constant arena sub-slices.],
-    [Prefetch & streaming stores], [`prefetch_l1`/`prefetch_nta`, `stream_u32x4`/`u32x16`, `stream_u64x2`/`u32x4x2`], [Explicit 1-to-1 `prefetcht0`/`prefetchnta`/`prfm` (trace-checked via `touch(...)`) and non-temporal `vmovntdq` (verified 16 B / 64 B aligned) / `stnp` pairs.],
-    [Counted loop], [`for i in lo..hi [step k] [maintains ...] [writes ...] { ... }`], [Auto-tracks `lo <= i <= hi`, step alignment, `decreases hi - i`, and invariant outer `if`-guards and `let` equalities.],
-    [Compile-time unroll], [`for i in 0..N [step k] unroll { ... }`], [Expands straight-line at compile time with constant folding on `i`. Keep expanded bodies short (Core caps one straight-line path at 800 linear facts; use a runtime `for` with `maintains` for large or branching loops).],
-    [General loop & join], [`while cond [maintains ...] decreases E`, `join maintains f1, f2`], [`while` proves termination via `decreases E`; `join` merges sequential `if/else` diamonds linearly (`2k` instead of `2^k` paths).],
-    [Calls & tail calls], [`let r := f(a, b)`, `return f(a, b)`], [Ode-to-Ode calls auto-derive exact `preserves` sets with zero C-ABI boilerplate; `return f(...)` lowers to a verified tail jump (`jmp`/`b`).],
+    table.header([*Outcome*], [*Tool(s) / exit*], [*Meaning*], [*Next action*]),
+    [#text(font: "Menlo", size: 7.7pt, weight: "bold")[shown]], [`audit`, `pack`, `check`, verifiers (`0`)], [Every selected verifier accepted every path of the decoded bytes under the stated contract and table semantics.], [Ship `.o` + `.proof`; preserve audited bytes through linking.],
+    [#text(font: "Menlo", size: 7.7pt, weight: "bold", fill: accent)[refused with a proof]], [`check`, `refute` (`1`)], [Concrete counterexample input proves the machine code violates the contract.], [Fix code or contract using the failing input (and SIMD lane trace).],
+    [#text(font: "Menlo", size: 7.7pt, weight: "bold", fill: charcoal)[no proof found] / `refused`], [`check`, `pack`, `audit`, verifiers (`1`)], [Prover could not close an obligation (or hit a resource cap), or verifier/audit rejected proof, ELF, or ID. Does not refute the code.], [Strengthen `maintains`/`writes`/`join`, check obligations, or adjust `ODE_PROVE_MAX_FACTS`.],
+    [#text(font: "Menlo", size: 7.7pt, weight: "bold", fill: charcoal)[budget FAIL] / syntax err], [`check`, `advise` (`2`)], [Syntax/register error, or author-side `budget`/`--max-*` limit exceeded (after `shown` on `check`). Never alters `ode audit`.], [Trim size/hazards or adjust `budget` / `stack` declarations.],
+    [#text(font: "Menlo", size: 7.7pt, weight: "bold", fill: slate)[run]], [`spec-test`, bench (`0`)], [Concrete execution without a proof (never a verification verdict).], [Verify with `ode check` or `ode pack` before shipping.],
+  )
+]
+
+= Structured Language and Memory Model
+
+High-Level Ode lowers statements deterministically in written order with lexical block scoping and explicit register/stack control (`ode advise --asm` prints each variable's register or explicit stack slot).
+
+#fullwidth[
+  #block(sticky: true, below: 0.32em)[The table below summarizes each High-Level Ode construct, its syntax, and its deterministic lowering and proof rule.]
+  #set text(size: 8.1pt)
+  #set par(justify: false, leading: 0.44em)
+  #show table.cell: set block(breakable: false)
+  #table(
+    columns: (1.32in, 2.28in, 3.20in),
+    inset: (x: 5.5pt, y: 4.0pt),
+    stroke: (x: none, y: 0.4pt + rulecol),
+    fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
+    table.header([*Construct*], [*Syntax*], [*Deterministic lowering & proof semantics*]),
+    [Scalar locals], [`let x := e`, `var i: u64 := 0`, `var w: u32 := 0`, `var b: u8 := 0`, `{ ... }`], [Allocates one register (`u64`/`number` $[0, 2^64)$, `u32` $[0, 2^32)$, `u8` $[0, 255]$). `u32` and `u8` carry automatic bounds across loops and `join`; `{ ... }` and dead params release registers immediately.],
+    [Explicit stack slots], [`stack var x: u64 := 0` (`u32`/`u8`/`u32x4`), `stack(x86_64) p: n bytes`, `buf tmp[64] align 64`], [Explicit aligned frame slots—zero hidden spills (`stack(arch)` placement is stripped from `.ocl`). Allocatable regs: `x86_64` 12 scalar (6 across calls), 14 `u32x4`; `arm64` 22 (10), 22. Overflow is refused with a stack plan.],
+    [Exact & wrapping arithmetic], [Exact: `+`, `-`, `* K`, `+=`, `-=`; Wrapping mod $2^64$: `+%`, `-%`, `+%=`, `-%=`], [Exact ops prove no 64-bit unsigned overflow/underflow. Wrapping ops emit hardware wraparound (`wrap` marker), e.g., `(c -% 65) <= 25`.],
+    [Bitwise & shifts], [`a & b`, `a | b`, `a ^ b`, `a << k`, `a >> k`], [Scalar `&`, `|`, `^` work on bytes and `u64` in code and specs (`0/1` flags, byte and affine-sum width bounds, `(a ^ b) ^ b == a`, constant contiguous `&` masks); shifts take constant `k`.],
+    [Branchless select], [`select(cmp, t, f)`], [Lowers deterministically to `cmp` + `cmov*`/`csel` (safe on values kept out of the trace). *Eager evaluation:* both `t` and `f` evaluate before selection, so use `-%`/`+%` in dead arms if exact `-` could underflow.],
+    [Scalar memory & modes], [`a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v`], [Read-only `a` reads `[a, a+n)`; write-only `out` cannot be read before writing; read/write `in-out` reads intact entry or `wroteW` words. Variable-length `a: n bytes` supports any in-bounds `i` (16-bit: `std/bytes.ode` `load_u16_le`); fixed-count `a: N bytes` requires constant 4-aligned offsets for word/vector loads (`unroll` folds `i`), while stores under `writes` accept moving offsets.],
+    [Bounded returns], [`fn f(...) -> u32`, `-> u8`, `returns E below N`], [Proves `ret < 2^32` / `256` / `N` at every `ret` and supplies that upper bound to every caller (`below N` refines any return type).],
+    [Alignment, disjointness, prefetch, streams], [`requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`nta`, `stream_u32x4`/`u32x16`/`u64x2`/`u32x4x2`], [`aligned(x, A)` (power-of-two `A >= 2`) proves `x & (A-1) == 0`; `disjoint(..., G)` (granule `1`, `64`/`128`, `4096`) propagates across arena sub-slices; prefetches are trace-checked; `vmovntdq` needs verified 16 B / 64 B alignment.],
+    [Runtime loops], [`for i in lo..hi [step k] [maintains ...] [writes ...]`, `while cond ... decreases E`], [Counted `for` auto-tracks `lo <= i <= hi`, `k > 0` step alignment, `decreases hi - i`, and invariant outer guards/aliases; `while` proves termination via `decreases E`.],
+    [Compile-time replication], [`unroll i in lo..hi [step k] { ... }` (legacy `for ... unroll` accepted)], [Expands straight-line at compile time with constant `i` in *both* High-Level Ode and raw `asm` blocks. Straight-line proof search uses configurable guard `ODE_PROVE_MAX_FACTS` (default `800` linear facts; `=0` for no cap).],
+    [Acyclic branch merge], [`join maintains fact1, fact2`], [Merges `k` sequential `if`/`else` diamonds linearly (`2k` instead of $2^k$ paths). Preserved scalar stack slots (`keep_slot`) and preserved `u32x4`/`u32x16` registers (`keep_vec`) both survive across `join` and loops.],
+    [Calls & tail calls], [`let r := helper(a, b)`, `return helper(a, b)`], [Private calls auto-derive exact `preserves` (up to 12 reg args; `--c-abi` entry takes 6 on `x86_64`, 8 on `arm64`). `return helper(...)` to an earlier callee lowers to a tail jump (`jmp`/`b`); direct self-recursion lowers to `call`/`bl` + `ret`.],
   )
 ]
 
 #with_note([
-  *Output-buffer loops:* With `ensures out = f(args)`, write `writes out[.. j] = f(args)` on a loop that counts up (bytes `[0, j)` already match) or `writes out[j ..] = f(args)` on one that counts down.
+  *Output-buffer loops:* With `ensures out = f(args)`, write `writes out[.. j] = f(args)` when counting up or `writes out[j ..] = f(args)` when counting down.
 ])[
-  When a loop maintains a specification invariant, write the specification `def` in direct tail-recursive form passing running accumulators as arguments (as in `count_from` on the next page). That lets the prover close each iteration in a single unfolding step.
+  Write inductive bounds that scale with `i` (`maintains acc <= K * i`, `s * g <= n`) and progress relations (`maintains pred(buf, 0, n) == pred(buf, i, n)`). Use `unroll r in 0..N { ... }` for fixed round loops over stack-buffered vector `buf`s so stack-buffer words stay known across rounds.
 ]
-
-// --- Page 4: §4 Multi-File Namespaces & Trace ---
-#pagebreak()
 
 = Multi-File Namespaces (`use`) and Trace Policies
 
-Unlike `all_zero` (which exits early on the first nonzero byte), cryptographic routines must keep key and message bytes out of control flow and memory addresses. In Ode, the *trace* of an execution is the sequence of instruction addresses executed and memory addresses accessed. Given fixed buffer addresses and lengths, `Ode.verify_all_trace` proves that any two runs agreeing on `trace depends on` follow the exact same trace. (Speculation, power draw, and variable arithmetic latency lie outside the architectural model.)
+The *trace* of an execution is the sequence of instruction addresses executed and memory addresses accessed (including prefetches). With entry buffer addresses and lengths fixed, `verify_all_trace` proves that any two valid runs agreeing on `trace depends on` follow the exact same trace. (Speculation, power draw, and variable instruction latency lie outside the architectural model.)
 
 #with_note([
-  *Default is constant-time:* Omitting `trace depends on` (or writing `trace depends on nothing`) keeps every argument and buffer byte out of the trace. Naming `trace depends on n` permits dependence on `n` only.
+  *Default is constant-time:* Omitting `trace depends on` (or writing `trace depends on nothing`) keeps every argument and buffer byte out of the trace. `trace depends on n` permits dependence on `n` only; computed disclosures like `same_ct(want, tag)` allow branching on one pure predicate.
 ], above: 0.42em)[
-  Every `.ode` file is a closed local namespace. Import a shared specification under a local alias by its 52-character BLAKE3-256 digest (`use cd = "<digest>"`, computed via `ode hash file.ode`) and qualify its names as `cd.name`. Below is a constant-time differing-byte counter split across two tested, dual-verified files:
+  Every `.ode` file is a closed local namespace. Import a shared module by its 52-character BLAKE3-256 digest (`ode hash file.ode`) with `--store DIR` and qualify its names as `alias.name`. Below is a tested, dual-verified constant-time differing-byte counter split across two files:
 ]
 
-#codebox("paper/EXPERIMENTS/tasks/ct_count_spec.ode — pure specification", ct_spec, span: 6.80in, size: 6.95pt)
+#codebox("Authored .ode — paper/EXPERIMENTS/tasks/ct_count_spec.ode (ode hash -> 4nm36...qgda)", ct_spec, size: 7.0pt)
+#codebox("Authored .ode — paper/EXPERIMENTS/tasks/ct_count_reference.ode", ct_ref, size: 7.0pt)
 
-#codebox("paper/EXPERIMENTS/tasks/ct_count_reference.ode — portable branchless implementation", ct_ref, span: 6.80in, size: 6.95pt)
+Neither `(a[i] + 256 - b[i]) & 255` nor `(diff + 255) >> 8` branches on input bytes (and `select(cond, t, f)` provides branchless conditional moves when needed), so both verifiers answer `shown` for `trace depends on n` on both `x86_64` and `arm64`.
 
-Because `(a[i] + 256 - b[i]) & 255` and `(diff + 255) >> 8` never branch on `a[i]` or `b[i]` (and `select(cond, a, b)` lowers directly to `cmov*`/`csel` when a conditional choice is needed), both verifiers approve `trace depends on n` on both `x86_64` and `arm64`.
+= Helper Functions, Calling Conventions, and Direct Recursion
 
-// --- Page 5: §5 Helpers: a `fn` for each `def`, calls, recursion ---
-#pagebreak()
-
-= Helper Functions, Calling Conventions, and Recursion
-
-*A `fn` for each `def`.* At every `return`, and at every loop's `maintains`, the verifier opens the `def`s named there; at each `if` of a `def` it must know which side holds from what the code tested on that path. So give each `def` a `fn` whose contract `returns` it, and branch in the caller where the specification branches. The example below (`paper/examples/weighted_sum.ode`, shown by both verifiers on both machines) sums the weights of the bytes of `a` up to the first byte of weight 255:
+Introduce a checked helper `fn` when its postcondition (`returns ... below N`) lets callers avoid repeatedly unfolding a branching `def` (`paper/examples/weighted_sum.ode`, dual-verified on both targets):
 
 #fullwidth[
   #grid(
     columns: (3.34in, 0.12in, 3.34in),
     align: (top, top, top),
-    codebox("weighted_sum.ode — the specification and its helper", ws_spec, span: 3.34in, size: 6.5pt),
+    codebox("weighted_sum.ode — specification & helper", ws_spec, span: 3.34in, size: 6.6pt),
     [],
-    codebox("weighted_sum.ode — the caller", ws_fn, span: 3.34in, size: 6.5pt),
+    codebox("weighted_sum.ode — caller", ws_fn, span: 3.34in, size: 6.6pt),
   )
 ]
 
 #with_note([
-  *What a contract hides:* the same bound, `acc <= 99 * i`, is shown where `weight_of` is an `inline fn`: its body is pasted into the caller and verified there. Keep `inline fn` for straight-line steps.
+  *What a contract hides:* `inline fn` pastes its body into the caller and verifies it there (so `acc <= 99 * i` is visible); keep `inline fn` for straight-line steps and `fn` for branching helpers.
 ])[
-  Of `w` the caller knows what the contract of `weight_of` says and no more: that it is `weight(a[i])`, and below 256 (hence `acc <= 255 * i`, not `99 * i`). So test `w`, not the byte again: the specification's `weight(a[i]) == 255` is the code's `w == 255`, with no `def` to open. Two calls with identical arguments are known equal, though binding `w` once avoids repeating the work. Every helper `fn` with `if`/`while` must declare `trace depends on <params>` (omitting `trace` means `trace depends on nothing`, forbidding branches on arguments); where bytes are kept out of the trace, the helper's body uses `select` in place of `if` under the same `returns`.
+  Of `w`, the caller sees only `weight_of`'s contract (`w == weight(a[i])` and `w < 256`, giving `acc <= 255 * i`), so testing `w == 255` matches `weight(a[i]) == 255` without unfolding `weight`. A helper's branch conditions must depend only on what its `trace depends on` names (if a helper branches on `c`, list `trace depends on c`; if `c` must stay out of the trace, use `select` instead of `if`). Between Ode functions (in any source order, verified bottom-up), the compiler derives exact `preserves` sets automatically; only `--c-abi` entry points follow System V AMD64 / AAPCS64.
 ]
 
-#fullwidth[
-  #grid(
-    columns: (3.34in, 0.16in, 3.30in),
-    align: (top, top, top),
-    [
-      #set par(justify: true, leading: 0.56em, spacing: 0.58em)
-      Exported entry points packed with `--c-abi` follow System V AMD64 (`rdi..r9`, return `rax`) on x86-64 and AAPCS64 (`x0..x7`, return `x0`) on AArch64. Between Ode functions inside one program (or across `use`-imported files, written in any order), the compiler automatically derives each helper's exact `preserves` set so caller registers survive calls without stack spills; on private non-recursive helpers you may omit `stack N`.
-
-      A directly recursive function declares a `decreases arg` clause (for a parameter in `trace depends on`) and a linear stack budget `stack C + D * arg` or a logarithmic budget `stack C + D * bits(arg / K)` (used by BLAKE3's recursive Merkle subtree hasher).
-    ],
-    [],
-    codebox("Direct self-recursion with linear stack bound", "fn rec_all_zero(a: n bytes, n: u64, d: u64)\n    requires d <= n, n <= 65536\n    returns zero_prefix(a, d)\n    decreases d\n    trace depends on a, n, d\n    stack 32 + 32 * d\n{\n    if d == 0 { return 1 }\n    if a[d - 1] != 0 { return 0 }\n    return rec_all_zero(a, n, d - 1)\n}", span: 3.30in, size: 6.5pt),
-  )
+#block(breakable: false)[
+  A directly self-recursive `fn` declares `decreases d` (a parameter in `trace depends on`) and a linear (`C + D * d`) or logarithmic (`C + D * bits(d / K)`) stack bound; `return rec_all_zero(...)` lowers to recursive `call`/`bl` + `ret` (never a tail jump):
+  #codebox("Authored .ode — complete runnable self-recursive example (dual-verified on both arches)", "def zero_prefix(a, d) {\n    if d == 0 then 1\n    else if a[d - 1] != 0 then 0\n    else zero_prefix(a, d - 1)\n}\n\nfn rec_all_zero(a: n bytes, n: u64, d: u64) -> u64\n    requires d <= n, n <= 65536\n    returns zero_prefix(a, d)\n    decreases d\n    trace depends on a, n, d\n    stack 32 + 32 * d\n{\n    if d == 0 { return 1 }\n    if a[d - 1] != 0 { return 0 }\n    return rec_all_zero(a, n, d - 1)\n}", size: 7.0pt)
 ]
 
-// --- Page 6: §6 Typed SIMD, inline fn, and std/ ---
 #pagebreak()
 
-= Typed SIMD (`u32x4`, `u32x16`), `inline fn`, and `std/`
+= Target Blocks, Raw `asm`, Typed SIMD, and `std/`
 
-Portable functions use a single `{ ... }` body. When a kernel benefits from explicit vector widths, CPU feature gates (`needs sse41`, `avx`, `avx2`, `avx512`, `sha` on `x86_64`; `needs sha2` on `arm64`), or hardware-specific cache-line and page preconditions (`requires aligned(rows, 64), disjoint(rows, steps, 64)` on `x86_64` vs. `requires aligned(rows, 128), disjoint(rows, steps, 128)` on `arm64`), write target blocks `for x86_64 [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] [needs ...] [stack ...] [requires ...] { ... }` using typed `u32x4` (128-bit SSE/AVX/NEON) and `u32x16` (512-bit AVX-512) variables.
-
-To factor repeated straight-line sequences (round functions, transposes, target-specialized rotates) with zero call overhead and without losing surrounding path facts, write a hygienic `inline fn` with by-value, `var` (pass-by-alias), or compile-time `const` parameters. Ordinary, auditable helper modules live in `std/` with zero special compiler privilege; import them by content hash (`use vec = "..."`) with `--store std`.
+Portable functions use one `{ ... }` body. For target SIMD widths, CPU gates (`needs avx`/`avx512`/`sha`, `arm64` `needs sha2`), or per-target obligations (`requires aligned(rows, 64)` on `x86_64`, `128` on `arm64`), write `for x86_64[:variant] [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] ... { ... }`. Mark hand-scheduled raw instruction blocks explicitly with *`for x86_64 asm { ... }`* or *`for arm64 asm { ... }`* (refusing HL statements cleanly; never mix both styles).
 
 #fullwidth[
   #grid(
     columns: (3.34in, 0.12in, 3.34in),
-    codebox("BLAKE3 half-G using std/vec.ode (u32x4)", b3_ghalf, span: 3.34in, size: 6.65pt),
+    align: (top, top, top),
+    codebox("BLAKE3 quarter-round (inline fn)", b3_ghalf, span: 3.34in, size: 6.7pt),
     [],
-    codebox("ChaCha20 4-way AVX-512 quarter-round (u32x16)", cc_qr16, span: 3.34in, size: 6.65pt),
+    codebox("ChaCha20 16-lane AVX-512 (inline fn)", cc_qr16, span: 3.34in, size: 6.7pt),
   )
 ]
 
 #fullwidth[
-  #block(below: 0.35em)[The table below maps each typed SIMD expression to its 1-to-1 machine instruction lowering on x86-64 and AArch64.]
-  #set text(size: 8.1pt)
-  #set par(justify: false, leading: 0.42em)
-  #table(
-    columns: (1.36in, 2.52in, 2.92in),
-    inset: (x: 5.5pt, y: 3.6pt),
-    stroke: (x: none, y: 0.4pt + rulecol),
-    fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
-    [*SIMD operation*], [*High-Level Ode syntax*], [*1-to-1 lowering (`x86_64` / `arm64`)*],
-    [Vector load / store], [`inp.u32x4(off)`, `out.u32x4(off) := v`, `inp.u32x16(off)`, `out.u32x16(off) := v`], [`vmovdqu` / `vmovdqu32` (`x86_64`); `ldr qN` / `str qN` (`arm64`).],
-    [Scalar & broadcast], [`u64_to_vec(x)`, `const_u32x4(lbl)`, `broadcast_u32x16(w)`], [`vmovq` / `fmov dN, r`; `vmovaps [rip + #lbl]`; `vpbroadcastd`.],
-    [Lane ALU (32-bit)], [`a +% b`, `a ^ b`, `a & b`, `a | b`], [`vpaddd`, `vpxord`, `vpand`, `vpor` / `add.4s`, `eor.16b`, `and.16b`, `orr.16b`.],
-    [Shift & 1-insn rotate], [`a >> k`, `a << k`, `vprord(a, k)`, `rev32_16(a)`], [`vpsrld`/`vpslld`, `vprord` (`avx512`); `ushr.4s`/`shl.4s`, `rev32.8h` (`arm64`).],
-    [Byte rotate / align], [`ext4(a, b)`, `ext8(a, b)`, `ext12(a, b)`], [`vpalignr` (`x86_64`) / `ext.16b` (`arm64`).],
-    [Lane shuffle & unpack], [`unpacklo32/hi32`, `unpacklo64/hi64`, `uzp1_32/uzp2_32`, `shuf32`, `shufps`, `blend32`, `shufi32x4`], [`vpunpck*`, `vshufps`, `vpshufd`, `vpblendd`, `vshufi32x4` / `zip1/2`, `uzp1/2` (`arm64`).],
-    [SHA-256 (`arm64`)], [`x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, `x := sha256su1(x, y, z)`], [`sha256h` / `sha256h2 qX, qY, vWK.4s`, `sha256su0` / `sha256su1` (`needs sha2`, auto-added in HL): each changes `x` in place, so the variable assigned is first.],
-  )
-]
-
-#fullwidth[
-  #block(below: 0.35em)[The table below lists the ordinary `std/` helper modules checked into this repository and their exact 52-character BLAKE3-256 import digests.]
+  #block(sticky: true, below: 0.30em)[Core typed SIMD operations (`u32x4` on `x86_64` `xmm1..14` and `arm64` `v0..7, v16..29`; `u32x16` on `x86_64 needs avx needs avx512` `zmm1..30` with automatic `vzeroupper` on exit):]
   #set text(size: 8.0pt)
-  #set par(justify: false, leading: 0.43em)
+  #set par(justify: false, leading: 0.42em)
+  #show table.cell: set block(breakable: false)
   #table(
-    columns: (1.02in, 2.52in, 3.26in),
-    inset: (x: 5pt, y: 3.8pt),
+    columns: (1.28in, 2.52in, 3.00in),
+    inset: (x: 5pt, y: 3.6pt),
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
-    [*Module*], [*BLAKE3-256 digest (`ode hash`)*], [*Exported helpers*],
-    [`std/vec.ode`], [#text(font: "Menlo", size: 6.55pt)[`7zpczpzr6tshzr6ew4fnhluakp3vs4q3xu4pndhflmztv6rdpqra`]], [`rotr32`, `rotl32`, `rotr32_x16`, `rotl32_x16`, `pack_u64x2`, `const_u32x4`, `rot_lanes`, `transpose_4x4`.],
-    [`std/bytes.ode`], [#text(font: "Menlo", size: 6.55pt)[`ozgki74ogmdvuzubstiqnse5xlh2guawnta5dmhrmaqokwp3dfqa`]], [`load_u16_le`, `load_u16_be`, `store_u16_le`, `store_u16_be`.],
-    [`std/int.ode`], [#text(font: "Menlo", size: 6.55pt)[`raeybpdavam7upiziaktzghulvfgv6er54pcn6xjgiq7uuoc6kvq`]], [`mul_const`, `min_u64`, `max_u64`, `clamp_u64`, plus spec defs `min2`, `max2`, `clamp`.],
+    table.header([*Operation*], [*Syntax*], [*Lowering (`x86_64` / `arm64`)*]),
+    [Load / store], [`inp.u32x4(off)`, `out.u32x4(off) := v` (and `.u32x16`)], [`vmovdqu`/`vmovdqu32`; `ldr qN`/`str qN` (unaligned on hardware; const 4-aligned on fixed-count bufs)],
+    [Lane ALU / shift], [`a +% b`, `a ^ b`, `a & b`, `a | b`, `a >> k`, `a << k`, `vprord(a, k)`, `rev32_16(a)`], [`vpaddd`/`vpxord`/`vpand`/`vpor`/`vpsrld`/`vpslld`/`vprord`; `add.4s`/`eor`/`and`/`orr`/`ushr`/`shl`/`rev32.8h`],
+    [Shuffles & align], [`ext4`/`ext8`/`ext12`, `unpacklo32/hi32/lo64/hi64`, `uzp1_32`/`uzp2_32`, `shuf32`/`shufps`/`blend32`/`shufi32x4`], [`vpalignr`, `vpunpck*`, `vpshufd`, `vshufps`, `vpblendd`, `vshufi32x4`; `ext.16b`, `zip1`/`zip2`, `uzp1`/`uzp2`],
+    [SHA-256 (`arm64`)], [`x := sha256h(x, y, wk)`, `sha256h2`, `sha256su0`, `sha256su1` (`needs sha2`)], [One instruction each (`x` first; copy `abcd` before `sha256h` for `sha256h2`); x86-64 `sha256rnds2` is raw `asm` (`needs sha`).],
   )
 ]
 
-#with_note([
-  *Zero hidden spills:* On `arm64`, `u32x4` uses up to 22 caller-saved NEON registers (`v0..v7, v16..v29`); on `x86_64`, `u32x16` uses `zmm1..zmm30` and emits `vzeroupper` automatically on exit.
-])[
-  The body of an `inline fn` is pasted into its caller and verified there: it hides nothing, so a helper that follows a `def` with `if`s belongs in a `fn` (§5).
+Standard `std/` modules have zero compiler privilege; import by 52-char BLAKE3-256 digest (`ode hash std/*.ode`) with `--store std`: `std/vec.ode` (`rotr32`, `rotl32`, `rotr32_x16`, `rotl32_x16`, `pack_u64x2`, `const_u32x4`, `rot_lanes`, `transpose_4x4`), `std/bytes.ode` (`load_u16_le`/`be`, `store_u16_le`/`be`), and `std/int.ode` (`mul_const`, `min_u64`, `max_u64`, `clamp_u64`). Exact digests live in `docs/QUICKSTART.md` and `ode hash std/*.ode`.
+
+= Static Performance Analysis (`ode advise`) and Release Checklist
+
+`ode advise --asm --target T --all-archs` (no Lean required) prints every variable's register or explicit stack slot, the lowered assembly, and calibrated microarchitecture pipeline estimates (`cyc/iter`, `cyc/B`, critical paths, hazard hints); `--lanes` traces SIMD word flow. Optional `budget { max_bytes N ... }` blocks or CLI `--max-*` limits act as author-side build gates (exit status `2` on `advise` or after `shown` on `check`) and never change emitted bytes or Bob's `ode audit` verdict. Once `shown`, keep hot state in caller-saved registers, eliminate explicit stack traffic on hot paths, and interleave 2–4 independent chains.
+
+#block(width: 6.80in, breakable: false, fill: ivory, stroke: (left: 1.8pt + accent), inset: (left: 10pt, right: 10pt, top: 7pt, bottom: 7pt), above: 0.65em, below: 0.65em)[
+  #text(font: "Palatino", size: 8.1pt, fill: accent, weight: "bold", tracking: 0.08em)[RELEASE AND AUDIT CHECKLIST]
+  #v(3pt)
+  #set text(size: 8.7pt)
+  #set par(justify: false, leading: 0.50em, spacing: 0.42em)
+  + *Contract & obligations:* Confirm every `def` terminates, `requires` states every bound and alignment/disjointness assumption, `trace depends on` lists only allowed dependencies, and `ode spec-test` matches concrete test vectors (`run`).
+  + *Pack with dual verification:* Run `ode pack SRC --c-abi --target T --verifier both --out OBJ --proof PROOF` (adding `--store DIR` for `use` imports) and confirm `VERDICT: shown`.
+  + *Independent-expectation audit (release gate):* Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` where `EXPECTED_ID` comes from the independently reviewed specification or registry (never from `OBJ`), and confirm `AUDIT MODE: match independently expected contract`, `OBLIGATIONS:`, `COVERAGE: 100%`, and `VERDICT: shown`. Preserve audited object bytes through linking without adding hooks that lack proofs.
+  + *Zero-Lean option:* Auditors without Lean installed can run `--verifier verify2` on the exact same `.o` and `.proof` files (via the shared Python ELF-to-statement front end).
 ]
 
-// --- Page 7: §7 Static Performance & Locality + §8 Release Checklist ---
-#pagebreak()
-
-= Static Performance and Locality Analysis
-
-Without executing the binary, `ode advise --asm --all-archs` prints the variable-to-register map, the exact lowered instructions alongside each source line, and a calibrated out-of-order pipeline simulation over every loop and straight-line function (while `ode advise --lanes` traces tagged `u32x4`/`u32x16` input lanes across shuffles and transposes). It reports cycles per iteration, cycles per byte (`cyc/B`), the active bottleneck (`frontend`, `dependency`, or execution ports), critical-path chains, instruction-cache footprint, per-loop `locality` (active memory streams, stride class, bytes/lines per iteration), function `memory_footprint` in cache lines and VM pages, and microarchitectural hazard warnings (`stlf-width`, `line-split`, `stream-count`, and `stride-4k-alias`).
-
-#codebox("Live output of ode advise on paper/examples/all_zero_hl.ode (no execution; runs in < 50 ms)", "python3 lang/ode_tool.py advise paper/examples/all_zero_hl.ode --target x86_64 --all-archs\n\n# code:   13 instructions, 48 bytes, 1 i-cache line(s) (64 B/line)\n# loop 0: +0x7..+0x28 — 10 ins, 33 B, 1 i-cache line | ~2.00 cyc/iter (dependency, 2 fused)\n#   locality: 1 stream(s) (1R/0W/0RW), 1 B read + 0 B write, ~1 line/iter [rdi(read,unit,+1B)]\n#   crit path (10.0 cyc, 4 ops): L26(lea_idx) -> L27(movzx8_rm) -> L28(cmp64_ri) -> L29(je)\n#   cross-CPU static estimate (no execution):\n#     zen5    : ~ 2.00 cyc/iter, 2.00 cyc/B [dependency  ] (2 fused, 0 elim)\n#     zen4    : ~ 2.00 cyc/iter, 2.00 cyc/B [frontend    ] (2 fused, 0 elim)\n#     zen3    : ~ 2.00 cyc/iter, 2.00 cyc/B [frontend    ] (2 fused, 0 elim)\n#     icelake : ~ 4.00 cyc/iter, 4.00 cyc/B [frontend    ] (2 fused, 0 elim)", span: 6.80in, size: 6.85pt)
-
-#with_note([
-  *Compile-time budgets:* Declare a `budget { max_bytes N ... }` block (one clause per line: `max_bytes`, `max_icache_lines`, `max_loop_cycles`) inside a target block so regressions fail during compilation.
-])[
-  Use `--arch NAME` to focus on one microarchitecture (`zen5`, `zen4`, `zen3`, `icelake`, `apple_m`, `ampere1`). The highest-payoff optimizations appear directly in `ode advise --asm`:
-  - *Eliminate spills:* inspect `variables:` and shorten live ranges or use `for ... unroll` so hot state stays in caller-saved registers (`stack 0 B`, zero spills).
-  - *Avoid cache and forwarding hazards:* watch for `stlf-width` (narrow stack write overlapping a wider stack read), `line-split`, `stream-count`, and `stride-4k-alias`; declare `requires aligned(buf, 64)` and `requires disjoint(a, b, 64)` on partitioned buffers.
-  - *Interleave independent chains:* process 2–4 lanes or blocks side by side (as in 4-way NEON or 512-bit AVX-512 ChaCha20 and BLAKE3) to hide ALU/vector latency and fill execution ports.
-  - *Keep hot loops branchless:* replace data-dependent branches with `select(cond, a, b)` and single-compare wrapping checks `(c -% lo) <= hi - lo`.
-]
-
-= Release and Dual-Audit Checklist
-
-#block(width: 6.80in)[
-  #set par(justify: false, leading: 0.56em, spacing: 0.55em)
-  1. *Review the contract:* Every `def` terminates; `requires` states every buffer bound, `aligned(x, A)`, and `disjoint(a, b, ..., G)` precondition; `trace depends on` names only inputs permitted to influence branches and memory addresses.
-  2. *Verify and pack with both verifiers:* Run `ode pack FILE.ode --c-abi --target TARGET --verifier both --out FILE.o --proof FILE.proof` and confirm `VERIFIERS: odeverify (shown), verify2 (shown)` and `VERDICT: shown`.
-  3. *Audit independently from the binary:* Run `ode audit FILE.o --proof FILE.proof --verifier both --expect-contract EXPECTED_ID`, where `EXPECTED_ID` comes from the independently reviewed specification rather than the binary under audit.
-  4. *Zero-Lean option:* Any auditor without Lean installed can verify the exact same `.o` and order-independent (`r ...`) `.proof` file using `--verifier verify2` alone.
-]
-
-#block(width: 6.80in, above: 0.85em)[
+#block(width: 6.80in, above: 0.65em)[
   #line(length: 100%, stroke: 0.45pt + rulecol)
-  #v(5pt)
-  #set par(justify: false, leading: 0.52em)
-  #set text(size: 8.6pt, fill: slate)
-  *Further reading:* `paper/ODE.pdf` (complete Ode Language Report and formal semantics), `paper/HIGH-LEVEL-ODE-SPEC.md` (complete High-Level Ode reference), `docs/ODE-FOR-AUDITORS.md` (security auditor's pocket guide and reliance-set inventory), and `CATALOG.md` (verified x86-64 and AArch64 library catalog).
+  #v(4pt)
+  #set par(justify: false, leading: 0.50em)
+  #set text(size: 8.4pt, fill: slate)
+  *Further reading:* `paper/ODE.pdf` (Language Report, Revision 13), `paper/HIGH-LEVEL-ODE-SPEC.md` (High-Level Ode reference), `docs/ODE-FOR-AUDITORS.md` (security auditor's pocket guide), and `CATALOG.md` (verified x86-64 and AArch64 library catalog).
 ]

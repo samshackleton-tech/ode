@@ -37,29 +37,36 @@ section (while the proof lives in a separate `.proof` file, or is regenerated on
 
 ```text
 BINARY:   utf8_decode_2byte_x86_64.o
+  AUDIT MODE:        match independently expected contract
+  TARGET:            x86-64
   BLAKE3(binary):    wc4msdb3bowibu5e2resxtx7hahku4byjec4isfro737ikjiulda
   BLAKE3(contract):  jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa  (embedded .ode.ocl)
   SYMBOL:            ode_jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa
+  OBLIGATIONS:       requires=0, needs=none, stack=0, trace=a0, a1
   COVERAGE:          100% of executable code (1 function, 24 instructions, 92 B, 1 exported symbol, 0 hooks)
+  FRONT END:         ELF64 + decoder (Python)
   VERIFIERS:         odeverify (shown)
   VERDICT:           shown
 ```
 
-To cross-check the exact same machine code and `.proof` file with **both** independent verifiers
-(Lean 4 `odeverify` and standalone Rust `proof-core/verify2-rs` / `ode-verify2`), or to verify with
-Rust alone without installing Lean, pass `--verifier`:
+`ode audit` always reports which of three distinct modes occurred:
+
+1. **`match independently expected contract`** (`--expect-contract ID` or `--contract FILE`): the release-gate mode. Confirms `.ode.ocl` hashes to the `ID` you obtained independently (never copied from the object under audit).
+2. **`review embedded contract`** (`--show-contract`, without an expected ID): prints the embedded canonical `.ode.ocl` text so you can inspect and judge the complete proposition yourself.
+3. **`validate embedded contract`** (neither flag): checks internal consistency of `.text`, `.ode.ocl`, and `.proof`, without checking against any external expectation.
+
+To cross-check the decoded `.statement` and `.proof` file with **both** independent verifiers (Lean 4 `odeverify` and standalone Rust `proof-core/verify2-rs` / `ode-verify2`), or to verify without installing Lean, pass `--verifier`:
 
 ```sh
 ode audit path/to/binary --proof path/to/binary.proof --verifier both
 ode audit path/to/binary --proof path/to/binary.proof --verifier verify2
 ```
 
-### Contracts Have No Names
+*(Passing `--verifier verify2` removes the Lean installation; both verifiers share the Python ELF-to-statement front end listed under `FRONT END:` and verify the exact same decoded `.statement`.)*
 
-An Ode contract has **no name**; its sole identifier is the 52-character base-32 BLAKE3 hash of its
-canonical `.ocl` form. Every exported linker symbol is derived directly from that hash
-(`ode_<52-character-hash>`), so swapping in a binary with a different contract fails at link time as
-well as during `ode audit`.
+### Canonical-Text Contract Identifiers
+
+An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical `.ocl` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including `requires`, `needs`, `stack`, `returns`, `ensures`, `writes`, `decreases`, and `trace depends on`—enters `.ode.ocl` and its digest, while author names, comments, register `calling` clauses, and local stack-slot placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their caller obligations match, and receive distinct identifiers whenever their caller obligations differ (such as `stack 8` vs. `stack 16`, `needs avx`, or different alignment). Every exported linker symbol is `ode_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
 
 When you already know the expected contract hash (for example, from a prior review or registry),
 pass it to `--expect-contract` so the tool checks it:
@@ -90,8 +97,7 @@ the prover.
 
 ## 2. Read and Test the Contract
 
-A security flaw or backdoor cannot exist in the binary code covered by this contract unless there is
-a mistake, a backdoor, or excess looseness in the contract itself.
+If a sound verifier answers `shown` on the decoded machine bytes, those bytes satisfy the contract for every input meeting its preconditions: no trace dependence outside `trace depends on`, no overflow of exact operations, and no violation of the stated result, memory permissions, or stack bound, on the instruction-table semantics. A sound verifier accepts conforming bytes rather than proving compilers bug-free; it does not rule out omissions in the contract itself, intentional wrapping (`+%`/`-%`), post-link modifications, or microarchitectural channels beyond the architectural trace.
 
 ### A complete canonical contract example
 
@@ -234,13 +240,12 @@ size, and how it is checked.
 
 | Component | Size | How it is checked today |
 |---|---|---|
-| **Lean 4 verifier (`proof-core/*.lean`)** | 11,533 lines across 8 files (`Core.lean`: 6,532 lines) | Formally proved sound in Lean 4 (`Sound*.lean`, zero `sorry`, standard axioms only). |
-| **Independent Rust verifier (`proof-core/verify2-rs`)** | 11,904 lines across 10 Rust files (`chumsky` + `num-bigint`, release `overflow-checks = true`) | Shares zero verification code with Lean or the prover; checks the exact same `.statement` and order-independent (`r ...`) `.proof` files across scalar, loop, word-memory, alignment/disjointness, record, value-array, logarithmic stack-budget, 128-bit NEON/SSE4.1, and 512-bit AVX-512 bundles—including all eight BLAKE3-Servil production bundles (`x86-64` and `arm64`: one-shot, `cv_finalize`, `compress_xof`, `ct_bytes_eq`) via `ode audit --verifier verify2` or `--verifier both`; covered by 28 adversarial soundness tests (`proof-core/test_verify2_soundness.py`). |
-| **Self-hosting Ode-in-Ode verifier (`proof-core/examples/verifier/verifier_stage10.ode`)** | 81 verified Ode functions (`7,530` x86-64 / `7,056` AArch64 insns, 0 hooks) | Dual-verified (`both`) with identical nameless contract ID `n7qx73kagghvlyq4cuz2luyt27uvbhrttofirzedqze4jmtegnkq` on x86-64 and AArch64; audits raw ELF64 `.o` files (W^X, `.text`, `.symtab`/`.strtab`, `.rela.text` zero-overlap, raw AArch64 decoding, 95-bit symbolic execution and Farkas/Gomory refutations) and natively self-verifies 100% of four functions (103 AArch64 insns) straight from its own compiled `s10_arm64.o` (`proof-core/test_verifier_stage10.py`). |
-| **Instruction tables (`core/x86.tab`, `arm64/arm64.tab`)** | 115 x86-64 rows; 73 AArch64 rows | Cross-checked against real x86-64 and AArch64 hardware (`0` diffs); all 73 of the 73 AArch64 rows are formally proved against Google DeepMind's `arm64-semantics` (`arm64/agree/`). |
-| **Statement builder (`proof-core/statement.py`)** | 930 lines of Python | Tested and audited, not yet formally proved. Translates ELF `.o` + canonical `.ocl` into `.statement`. |
-| **Auditor front-end (`lang/ode_canon.py`, `lang/ode_audit.py`)** | 2,937 lines of Python | Tested with positive and adversarial controls (`lang/test_ode_canon.py`, `proof-core/test_ode_audit.py`, `proof-core/test_verify2.py`); checks ELF structure, `.ode.ocl`, hashes, and invokes `odeverify`, `ode-verify2`, or both. |
-| **Lean 4 kernel / runtime** | External | Standard Lean 4 toolchain; optional when auditing with `--verifier verify2`, and independently cross-checked when auditing with `--verifier both`. |
+| **Shared Python ELF-to-statement front end** | 5,756 lines across 8 files (`ode_audit.py`, `ode_canon.py`, `statement.py`, ELF/ISA decoders) | Tested with positive and adversarial controls (`lang/test_ode_canon.py`, `proof-core/test_ode_audit.py`, `proof-core/test_verify2.py`, `lang/test_wirth_audit_fixes.py`); not yet formally proved in Lean. Relied on by both verifiers. |
+| **Lean 4 verifier & machine model (`proof-core/*.lean`)** | 11,872 lines across 8 files (`Core.lean`: 6,865 lines) | Formally proved sound by 11 theorems in Lean 4 (`Sound*.lean`: 43,128 lines across 20 files, zero `sorry`, standard axioms only). This is the verifier and machine model, not the Lean kernel itself. |
+| **Independent Rust verifier (`proof-core/verify2-rs`)** | 12,278 lines across 10 Rust files (`chumsky` + `num-bigint`, release `overflow-checks = true`) | Shares zero verification code with Lean or the prover; checks the exact same decoded `.statement` and `.proof` file (where arithmetic rows `r ...` are order-independent while control tags and bottom-up callee order remain ordered) via `--verifier verify2` or `--verifier both`; covered by 28 adversarial soundness tests (`proof-core/test_verify2_soundness.py`). |
+| **Self-hosting Ode-in-Ode verifier (`proof-core/examples/verifier/verifier_stage10.ode`)** | 81 verified Ode functions (`7,530` x86-64 / `7,056` AArch64 insns, 0 hooks) | Dual-verified (`both`) with identical canonical ID `n7qx73kagghvlyq4cuz2luyt27uvbhrttofirzedqze4jmtegnkq` on x86-64 and AArch64; audits raw ELF64 `.o` files and natively self-verifies 4 functions (103 AArch64 insns) from its own compiled `s10_arm64.o` (`proof-core/test_verifier_stage10.py`). Loops, memory, and calls remain work in progress. |
+| **Instruction tables (`core/x86.tab`, `arm64/arm64.tab`)** | 117 x86-64 rows (`114` sampled); 74 AArch64 rows (`65` sampled) | Sampled against real x86-64 and AArch64 CPUs (`0` diffs; omits calls, returns, jumps, data-address loads); all 74 of 74 AArch64 rows are formally proved against Google DeepMind's `arm64-semantics` (`arm64/agree/`). |
+| **Lean 4 kernel / Rust compiler** | External | Standard toolchain (`odeverify` relies on Lean's kernel + 3 standard axioms; `--verifier verify2` relies on Rust instead of Lean; `--verifier both` cross-checks both). |
 
 *(Where a specification was translated from an existing Lean 4 specification using `lean2ode/`, see
 `lean2ode/agree/` for machine-checked Lean 4 theorems proving the Ode specification agrees with the

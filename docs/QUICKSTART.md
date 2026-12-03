@@ -1,14 +1,14 @@
 # Ode Quickstart
 
-*The complete High-Level Ode design: [`paper/HIGH-LEVEL-ODE-SPEC.md`](../paper/HIGH-LEVEL-ODE-SPEC.md); the core language and its formal semantics: [`paper/ODE.pdf`](../paper/ODE.pdf).*
+*Full specification and formal model: [`paper/ODE.pdf`](../paper/ODE.pdf) (Language Report, Rev 13); High-Level Ode details: [`paper/HIGH-LEVEL-ODE-SPEC.md`](../paper/HIGH-LEVEL-ODE-SPEC.md); auditor guide: [`docs/ODE-FOR-AUDITORS.md`](ODE-FOR-AUDITORS.md).*
 
-An Ode file (`.ode`) pairs a mathematical specification (`def`) with structured code (`fn`) that lowers 1-to-1, in written order, to exact machine instructions. A prover finds a `.proof` file (relied on for nothing), and a standalone verifier checks the compiled ELF bytes against the contract — ruling out out-of-bounds memory access, integer overflow, wrong results, and data-dependent branches.
+An Ode file (`.ode`) pairs a short mathematical specification (`def`) with structured systems code (`fn`) that lowers deterministically in written statement order with zero hidden register spills. A prover (relied on for nothing) searches for a `.proof` file, and `ode audit` checks the compiled ELF64 object bytes against the canonical `.ode.ocl` contract using Lean 4 `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`. If a sound verifier answers **`shown`**, those bytes satisfy the contract for every input meeting its preconditions: no trace dependence outside `trace depends on`, no overflow of exact operations, and no violation of the stated result, memory permissions, or stack bound, on the instruction-table semantics. (A sound verifier accepts conforming bytes rather than proving compilers bug-free; it does not rule out omissions in the contract itself, intentional wrapping `+%`/`-%`, post-link edits, or microarchitectural channels beyond the architectural trace.)
 
 ---
 
 ## 1. A First Program: `all_zero`
 
-`all_zero` tests whether every byte of an `n`-byte buffer is zero: on `[0, 0]` it returns `1`; on `[0, 7]`, `0`; on `[]`, `1`. One portable `.ode` file holds the specification (`def`), the contract (`fn`), and a single body that compiles and verifies for both `x86_64` and `arm64`:
+`all_zero` tests whether every byte of an `n`-byte buffer is zero: on `[0, 0]` it returns `1`; on `[0, 7]`, `0`; on `[]`, `1`. One portable `.ode` file (`paper/examples/all_zero_hl.ode`) holds the specification (`def`), the contract (`fn`), and a single structured body that compiles and dual-verifies for both `x86_64` (13 instructions, 48 B) and `arm64` (13 instructions, 52 B):
 
 ```ode
 def zero_from(a, at) {
@@ -35,132 +35,134 @@ fn all_zero(a: n bytes, n: number)
 
 How to read it:
 
-- Every `def` is a pure definition over exact integers; `fn` binds that specification to machine code.
-- `a: n bytes` grants read-only access to `n` bytes at `a` (`n` is a `number`, an unsigned 64-bit integer, also written `u64`; `u8` adds `0 <= x <= 255`). Without an `out` buffer, any write to caller memory is refused.
-- `returns zeros(a)` obliges the machine code to return exactly `zeros(a)`.
-- `trace depends on a, n` lets branches and addresses depend on `n` and `a`'s bytes.
-- `stack 0` caps stack use (omitted on a non-recursive `fn`, the compiler computes it).
-- Inside the body, `for i in 0..n` tracks `0 <= i <= n` and `decreases n - i` by itself.
+- Every `def` is a pure mathematical definition over exact non-negative integers (`nat`), modular 32-bit `word`s / 64-bit `counter`s, lists, and records; `fn` binds that specification to native machine code.
+- `a: n bytes` grants read-only access to half-open `[a, a + n)` (`n: number` is a legacy synonym for `u64`, injected into `nat` with `0 <= n < 2^64`; `u32` carries `[0, 2^32)` and `u8` carries `[0, 255]`). Because this contract names no `ensures` or `writes` output region, any write to caller memory is refused.
+- `returns zeros(a)` obliges the compiled instructions to return `zeros(a)` on every input; `trace depends on a, n` permits early exit on the first nonzero byte (§4 shows constant-time code); `stack 0` caps stack use below the caller's return slot (omitted on a non-recursive `fn`, the compiler computes it).
+- Because both targets share identical caller obligations (`stack 0`, no `needs`), x86-64 and AArch64 yield the exact same 52-character canonical contract identifier (`jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`). Whenever two targets declare *different* caller obligations (such as `stack 8` vs. `stack 16`, `needs avx`, or different `requires aligned(...)`), those obligations enter `.ode.ocl` and produce distinct canonical IDs.
 
 ---
 
-## 2. Checking, Packing, and Auditing
+## 2. Checking, Packing, and Dual Auditing
 
-Run commands from the repository root (`python3 lang/ode_tool.py ...`, abbreviated `ode ...`):
+Run all commands from the repository root (`python3 lang/ode_tool.py ...`, abbreviated `ode ...`). `--target` selects the target ISA (`x86_64` or `arm64`); `--arch NAME` or `--all-archs` selects calibrated microarchitecture pipeline models for static advice:
 
 ```sh
 # Development: compile, prove, and verify one target
 python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64
 
-# Instant register map, lowered assembly, and static pipeline simulation
+# Instant variable-to-register map, lowered assembly, and static pipeline advice (no Lean)
 python3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs
 
 # Release: emit ELF64 object (.o with embedded .ode.ocl) + separate .proof
-# --c-abi: for a C or Rust caller; --verifier both: Lean odeverify and Rust ode-verify2
+# --fn defaults to the last fn in SRC; --c-abi exports the C ABI; --verifier both runs Lean + Rust
 python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
   --verifier both --out /tmp/all_zero.o --proof /tmp/all_zero.proof
 
-# Audit: verify 100% of .text against an independently expected contract ID
-# (--verifier verify2: Rust ode-verify2 alone, no Lean needed)
+# Audit (mode 1: match independently expected contract ID obtained from your spec/registry, never the .o)
 python3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \
   --expect-contract jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika
 ```
 
-`ode audit` takes `--expect-contract` from the published spec (never the object), checks 100% `.text` coverage, zero external relocations, the 52-char base-32 BLAKE3 `.ode.ocl` digest, and runs every requested verifier (`--verifier both`: Lean 4 `odeverify` and Rust `ode-verify2`).
+Live output of `ode audit --verifier both --expect-contract ...`:
 
-### The Four Outcomes
+```text
+BINARY:   /tmp/all_zero.o
+  AUDIT MODE:        match independently expected contract
+  TARGET:            arm64
+  BLAKE3(binary):    nxg2iozru6ui6jwlmahegzri5gkveo3e552ne4lyz2ijwp55yl6a
+  BLAKE3(contract):  jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika  (embedded .ode.ocl)
+  SYMBOL:            ode_jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika
+  OBLIGATIONS:       requires=0, needs=none, stack=0, trace=a0, a1
+  COVERAGE:          100% of executable code (1 function, 13 instructions, 52 B, 1 exported symbol, 0 hooks)
+  FRONT END:         ELF64 + decoder (Python)
+  VERIFIERS:         odeverify (shown), verify2 (shown)
+  VERDICT:           shown
+```
 
-| Tool outcome | Meaning | Next action |
-|---|---|---|
-| **`shown`** | Verified: every path of the compiled machine bytes meets the contract. | Ship the `.o` with its `.proof`. |
-| **`refused with a proof`** | Counterexample: a concrete input violates the contract. | Fix the code or contract using the printed failing input; vector code also gets a lane trace (where each input word went). |
-| **`no proof found`** | No counterexample, and the prover could not close an obligation. | Strengthen `maintains` / `writes` / `join`, or split helpers. |
-| **`run`** | Execution without a proof (a test or benchmark, not a verdict). | Verify with `ode check` or `ode pack` before shipping. |
+`ode audit` always names which of three modes ran: **match independently expected contract** (`--expect-contract ID` or `--contract FILE`, the release-gate mode), **review embedded contract** (`--show-contract`), or **validate embedded contract** (neither flag). Passing `--verifier verify2` runs standalone Rust `ode-verify2` without installing Lean; both verifiers check the same decoded `.statement` produced by the shared Python ELF-to-statement front end and the same `.proof` file (where arithmetic certificate rows `r ...` are order-independent, while control tags and bottom-up callee order remain ordered).
+
+### Verifier Verdicts, Tool Outcomes, and Exit Statuses
+
+| Outcome | Tool(s) & exit | Meaning | Next action |
+|---|---|---|---|
+| **`shown`** | `audit`, `pack`, `check`, verifiers (`0`) | Every selected verifier accepted every path of the decoded bytes under the stated contract and table semantics. | Ship `.o` + `.proof` (preserving audited bytes through linking). |
+| **`refused with a proof`** | `check`, `refute` (`1`) | Concrete counterexample input proves the machine code violates the contract. | Fix code or contract using the printed failing input (and SIMD lane trace). |
+| **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Prover could not close an obligation (or hit a resource cap), or verifier/audit rejected proof, ELF, or ID. Does not refute the code. | Strengthen `maintains`/`writes`/`join`, check obligations, or adjust `ODE_PROVE_MAX_FACTS`. |
+| **`budget FAIL`** / syntax error | `check`, `advise` (`2`) | Syntax/register error, or author-side `budget`/`--max-*` limit exceeded (after `shown` on `check`). Never alters `ode audit`. | Trim size/hazards or adjust author `budget` / `stack` declarations. |
+| **`run`** | `spec-test`, benchmarks (`0`) | Executed on concrete inputs without a proof (never a verification verdict). | Verify with `ode check` or `ode pack` before shipping. |
 
 ---
 
-## 3. Structured Language Summary
+## 3. Structured Language and Memory Model
 
-High-Level Ode lowers statements in written order, with lexical block scoping and deterministic register allocation (`ode advise --asm` shows each variable's register):
+High-Level Ode lowers statements deterministically in written order with lexical block scoping and explicit register/stack control (`ode advise --asm` prints each variable's assigned register or slot):
 
 | Construct | Syntax | Deterministic lowering & proof semantics |
 |---|---|---|
-| Immutable / mutable scalar | `let x := expr`, `var i: u64 := 0`, `var b: u8 := 0`, `{ ... }` | A register (`u64`/`number` 64-bit, `u8` 0..255; no `u32` local — use `u64` + `& 0xFFFFFFFF`); `{ ... }` and dead params free registers at once. |
-| Explicit stack variable / param | `stack var x: u64 := 0`, `stack(x86_64) p: n bytes`, `stack(x86_64) k: u64` | A stack slot, never picked by the compiler (stripped from `.ocl` contracts on scalar or `bytes` params). Registers: `x86_64` 12 scalar (6 kept across a call), 14 `u32x4`; `arm64` 22 (10), 22. More is refused, with the declarations to write `stack` before. |
-| Local stack buffer | `buf tmp[64] align 16` (or `align 64`) | Fixed aligned stack frame slot; no dynamic allocation. On `x86_64`, leaf frames using `align >= 16` or `u32x16` pad to keep `rsp` 16-byte aligned. |
-| Exact arithmetic (default) | `a + b`, `a - b`, `a * K` (`K` a constant), `x += k`, `x -= k` | Verifier proves no 64-bit unsigned overflow or underflow. |
-| Explicit wrapping mod $2^{64}$ | `a +% b`, `a -% b`, `x +%= k`, `x -%= k` | Emits hardware wraparound (`wrap` proof marker); enables single-compare unsigned range checks like `(c -% 65) <= 25`. |
-| Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k` | Scalar `&`, `\|`, `^` work on bytes and `u64` in code and specs (`0/1` flags, byte and affine-sum width bounds, `(a ^ b) ^ b = a`, constant contiguous `&` masks); shifts take constant `k`. |
-| Branchless select | `select(cmp, t, f)` | Single comparison (`a <= b`, ...); lowers 1-to-1 to `cmp` + `cmov*`/`csel`. Use `(c -% lo) <= (hi - lo)` for ranges and explicit `-%`/`+%` in dead arms; safe on data kept out of the trace. |
-| Scalar memory loads/stores | `a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v` | Variable-length `a: n bytes, n: number` allows byte reads `a[i]`, word loads at any `i`, and byte-indexed `def`s (16-bit: `a[i] + (a[i + 1] << 8)` or `std/bytes.ode` `load_u16_le`). Fixed-count `a: N bytes` requires constant 4-aligned offsets for vector ops and word loads (`for ... unroll` folds `i`); `.u32`/`.u64` stores also work at moving or any byte offset under `writes`. Write-only `out` cannot be read. |
-| Bounded scalar types | `v: u32`, `v: u8`, `fn f(...) -> u32`, `-> u8`, `returns E below N` | `u8` (`0..255`) and `u32` (`0..2^32-1`) parameters carry their bounds; a bounded return is proved at every `ret` of the callee (`ret < 2^32` / `256` / `N`) and gives every caller that bound (so exact `+` on a helper's result needs nothing more). |
-| Cache-line & page contracts | `requires aligned(x, A)`, `requires disjoint(a, b[, ...], G)` | `aligned(x, A)` (a power of two `A >= 2`; pointers or numbers) simplifies `x & (A-1) == 0` and `x & ~(A-1) == x`; `disjoint(..., G)` (granule `G`: `1` byte, `64`/`128` cache line, `4096`/`16384` page) rules out false sharing, also across sub-slices of one arena (`(arena, split)`, `(arena + split, n - split)`). |
-| Prefetch & streaming stores | `prefetch_l1(p, off)`, `prefetch_nta(p, off)`, `stream_u32x4` / `stream_u32x16` (`x86_64`), `stream_u64x2` / `stream_u32x4x2` (`arm64`) | One instruction each (`prefetcht0`/`prefetchnta`/`prfm`, `vmovntdq`/`stnp`); prefetch addresses are trace-checked, and x86-64 streaming stores need verified 16 B / 64 B alignment. |
-| Branches | `if cond { ... } else if cond2 { ... } else { ... }` | Exact comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) and short-circuit `&&`, `\|\|`, `!`. |
-| Counted loop | `for i in lo..hi [step k] [maintains ...] [writes ...] { ... }` | Tracks `lo <= i <= hi`, step alignment, and `decreases hi - i` by itself, and inherits outer `if`-guards and `let` equalities that still hold. |
-| Compile-time unroll | `for i in 0..N [step k] unroll { ... }` | Expanded straight-line at compile time, `i` folded as a constant. Keep expanded bodies short (Core caps one straight-line path at 800 linear facts; use a runtime `for` with `maintains` for large or branching loops). |
-| General loop | `while cond [maintains ...] [writes ...] decreases E { ... }` | Explicit termination measure `decreases E`; inherits invariant outer facts automatically. |
-| Acyclic branch merge | `join maintains fact1, fact2` | A `place` without `decreases`: merges `k` sequential `if/else` diamonds in `2k` steps instead of `2^k` paths, and inherits the enclosing loop's `maintains` and earlier `join` facts for variables not written since (put `join` before the update of a `while`'s `decreases` variable). |
-| Calls & tail calls | `let r := helper(a, b)`, `return helper(a, b)` | Ode's fast calling convention (exact `preserves`; up to 12 register parameters on private helpers; a C-ABI entry `fn` takes up to 6 on `x86_64`, 8 on `arm64`); `return helper(...)` is a verified tail jump (`jmp`/`b`). |
+| Scalar locals | `let x := e`, `var i: u64 := 0`, `var w: u32 := 0`, `var b: u8 := 0`, `{ ... }` | Allocates one hardware register (`u64`/`number` `[0, 2^64)`, `u32` `[0, 2^32)`, `u8` `[0, 255]`). `u32` and `u8` carry automatic bounds across loops and `join`; lexical `{ ... }` blocks and dead parameters free registers immediately. |
+| Explicit stack slots | `stack var x: u64 := 0` (or `u32`/`u8`/`u32x4`), `stack(x86_64) p: n bytes`, `buf tmp[64] align 64` | Explicit aligned frame slots — zero hidden spills (`stack(arch)` placement is stripped from `.ocl`). Allocatable registers: `x86_64` 12 scalar (6 across calls), 14 `u32x4`; `arm64` 22 (10), 22. Overflowing registers is refused with a concrete stack plan. Leaf `x86_64` frames with `align >= 16` or `u32x16` keep `rsp` 16 B aligned. |
+| Exact & wrapping arithmetic | Exact: `+`, `-`, `* K` (const `K`), `+=`, `-=`; Wrapping mod $2^{64}$: `+%`, `-%`, `+%=`, `-%=` | Exact operations prove no 64-bit unsigned overflow/underflow. Wrapping ops emit hardware wraparound (`wrap` proof marker), e.g., `(c -% 65) <= 25`. |
+| Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k` | Scalar `&`, `\|`, `^` work on bytes and `u64` in code and specs (`0/1` flags, byte and affine-sum width bounds, `(a ^ b) ^ b == a`, constant contiguous `&` masks); shifts take constant `k`. |
+| Branchless select | `select(cmp, t, f)` | Lowers deterministically to `cmp` + `cmov*`/`csel` (safe on values kept out of the trace). **Eager evaluation:** both `t` and `f` evaluate before selection, so use `-%`/`+%` in dead arms if exact subtraction could underflow. |
+| Scalar memory & region modes | `a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v` | Read-only `a` is readable on `[a, a+n)`; write-only `out` (in `ensures`/`writes`, not read-in) cannot be read before writing; read/write `in-out` pieces read intact entry words or `wroteW` words. Variable-length `a: n bytes` supports `a[i]`/`.u32`/`.u64` at any in-bounds `i` (16-bit: `std/bytes.ode` `load_u16_le`); fixed-count `a: N bytes` requires constant 4-aligned offsets for word/vector loads (`unroll` folds `i`), while stores under `writes` accept moving offsets. |
+| Bounded returns | `fn f(...) -> u32`, `-> u8`, `returns E below N` | Proves `ret < 2^32` / `256` / `N` at every `ret` of the callee and supplies that upper bound to every caller (`below N` refines any return type). |
+| Alignment, disjointness, prefetch, streams | `requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`prefetch_nta`, `stream_u32x4`/`u32x16`/`u64x2`/`u32x4x2` | `aligned(x, A)` (power-of-two `A >= 2`) proves `x & (A-1) == 0`; `disjoint(..., G)` (granule `G`: `1` byte, `64`/`128` cache line, `4096` page) propagates across arena sub-slices; prefetches are trace-checked (`touch`); `vmovntdq` streaming stores require verified 16 B / 64 B alignment. |
+| Runtime loops | `for i in lo..hi [step k] [maintains ...] [writes ...]`, `while cond [maintains ...] [writes ...] decreases E` | Counted `for` auto-tracks `lo <= i <= hi`, `k > 0` step alignment, `decreases hi - i`, and invariant outer guards/aliases; `while` proves termination via `decreases E`. |
+| Compile-time replication | `unroll i in lo..hi [step k] { ... }` (legacy `for i in lo..hi unroll` still accepted) | Expands straight-line at compile time with constant `i` in **both** High-Level Ode and raw `asm` blocks. Straight-line proof search uses configurable guard `ODE_PROVE_MAX_FACTS` (default `800` linear facts; `=0` for no cap). |
+| Acyclic branch merge | `join maintains fact1, fact2` | Merges `k` sequential `if`/`else` diamonds linearly (`2k` paths instead of $2^k$). Inherits enclosing invariants; preserved scalar stack slots (`keep_slot`) and preserved `u32x4`/`u32x16` registers (`keep_vec`) both survive across `join` and loops. |
+| Calls & tail calls | `let r := helper(a, b)`, `return helper(a, b)` | Private Ode-to-Ode calls auto-derive exact `preserves` sets (up to 12 register args; C-ABI `--c-abi` entry takes 6 on `x86_64`, 8 on `arm64`). `return helper(...)` to an earlier callee lowers to a verified tail jump (`jmp`/`b`); direct self-recursion lowers to `call`/`bl` + `ret`. |
 
-**Output-buffer loop invariants (`writes`):** For `out: N bytes` with `ensures out = f(args)`, declare `writes out[.. j] = f(args)` on a loop that counts up (the bytes before `j` are written) or `writes out[j ..] = f(args)` on one that counts down (the bytes from `j` on), where `def f(args) { [ E for k in 0..N ] }` makes the list byte by byte.
-
-**Loop invariants for scans, accumulators, and fixed rounds:**
-- **Inductive bounds (not fixed caps):** Write `maintains acc <= K * i` (scales with `i`, not a fixed cap `acc <= K * N` which fails on the back-edge), and `s * g <= n` for stride `s` (not `s * g + s <= n`, false at exit `s * g == n`).
-- **Progress relations:** Carry `maintains pred(buf, 0, n) == pred(buf, i, n)` so the return value follows at exit (never assert `pred(buf, i, n) == 1` before inspecting `i..n`).
-- **Fixed rounds over vector `buf`s:** Mark fixed-bound round loops `for r in 0..N unroll` so stack-buffered vector words stay known across iterations (runtime loop headers generalize the frame).
-- **Scalar stack variables are variables like any other:** a `u64`/`u8` `stack var` may be named in `maintains`/`writes`/`decreases`/`join`, may change inside a loop, and keeps its value across a `join`. A vector (`u32x4`) does not survive a `join`, in a stack slot or in a register: load or compute it after the `join`.
+**Loop invariant tips:** For `out: N bytes` with `ensures out = f(args)`, use `writes out[.. j] = f(args)` when counting up or `writes out[j ..] = f(args)` when counting down. Write inductive bounds that scale with `i` (`maintains acc <= K * i`, `s * g <= n`) and progress relations (`maintains pred(buf, 0, n) == pred(buf, i, n)`). Write `unroll r in 0..N { ... }` for fixed round loops over stack-buffered vector `buf`s so stack-buffer words stay known across iterations.
 
 ---
 
-## 4. Multi-File Namespaces (`use`) and Trace Policies (`trace depends on`)
+## 4. Multi-File Namespaces (`use`) and Trace Policies
 
-The **trace** of an execution is the sequence of instruction addresses executed and memory addresses accessed. With buffer addresses and lengths fixed, two executions whose inputs agree on everything listed in `trace depends on` are proved to follow the same trace. (Physical effects outside it—speculative execution, power draw, variable instruction latency—are not modeled.)
+The **trace** of an execution is the sequence of instruction addresses executed and memory addresses accessed (including prefetch addresses). With entry buffer addresses and lengths fixed, `verify_all_trace` proves that any two valid runs agreeing on `trace depends on` follow the exact same trace. (Microarchitectural speculation, power draw, and variable instruction latency lie outside the architectural model.)
 
-- Omitting `trace depends on` (or writing `trace depends on nothing`) keeps every input and every buffer byte out of the trace.
-- `trace depends on n` permits branches and memory addresses to depend only on `n`, never on any byte in memory.
-- `trace depends on a, n` permits dependence on both `n` and the bytes of `a`.
+- Omitting `trace depends on` (or writing `trace depends on nothing`) keeps every scalar argument and buffer byte out of the trace.
+- `trace depends on n` permits branches and memory addresses to depend only on `n` (never on buffer bytes); computed disclosures such as `trace depends on n, same_ct(want, tag)` permit branching only on the stated pure predicate.
 
-Import another `.ode` file under a closed local alias by its 52-character lowercase base-32 BLAKE3-256 digest (`ode hash eq_spec.ode`), and refer to its definitions and functions as `alias.name`. Here is a constant-time comparison of byte slices, where `select` leaves no branch that depends on input bytes:
+Every `.ode` file is a closed local namespace. Import another file by its 52-character BLAKE3-256 digest (`ode hash <file.ode>`) with `--store DIR` (repeatable), and qualify its names as `alias.name`. Below is a tested, dual-verified constant-time differing-byte counter split across two files (`paper/EXPERIMENTS/tasks/ct_count_spec.ode` and `ct_count_reference.ode`):
 
 ```ode
-// eq_spec.ode
-def eq_from(a, b, i, diff) {
-    if i >= len(a) then 1 - diff
-    else eq_from(a, b, i + 1, if a[i] != b[i] then 1 else diff)
+// ct_count_spec.ode  (ode hash -> 4nm36ybvfelwgkhw5up5nrtlzifjqmrgtkwzyype6baecjysqgda)
+def count_from(a, b, i, acc) {
+    if i >= len(a) then acc
+    else count_from(a, b, i + 1, acc + (((a[i] + 256 - b[i]) % 256) + 255) / 256)
 }
-def ct_bytes_eq(a, b) { eq_from(a, b, 0, 0) }
+def count_diff(a, b) { count_from(a, b, 0, 0) }
 ```
 
 ```ode
-// eq.ode  (run `ode hash eq_spec.ode` to obtain the 52-character digest)
-use eq = "<52-char-blake3-256-of-eq_spec.ode>"
+// ct_count_reference.ode
+use cd = "4nm36ybvfelwgkhw5up5nrtlzifjqmrgtkwzyype6baecjysqgda"  // ct_count_spec.ode
 
-fn ct_bytes_eq(a: n bytes, b: n bytes, n: number)
-    returns eq.ct_bytes_eq(a, b)
+fn ct_count_diff(a: n bytes, b: n bytes, n: number)
+    requires n < 4294967296
+    returns cd.count_diff(a, b)
     trace depends on n
     stack 0
 {
-    var diff: u64 := 0
+    var acc: u64 := 0
     for i in 0..n
-        maintains 0 <= diff, diff <= 1
-        maintains eq.ct_bytes_eq(a, b) == eq.eq_from(a, b, i, diff)
+        maintains acc <= i
+        maintains cd.count_diff(a, b) == cd.count_from(a, b, i, acc)
     {
-        let va := a[i]
-        let vb := b[i]
-        diff := select(va != vb, 1, diff)
+        let diff: u64 := (a[i] + 256 - b[i]) & 255
+        acc += (diff + 255) >> 8
     }
-    return 1 - diff
+    return acc
 }
 ```
 
-`select` lowers to `cmp` + `cmovne`/`csel` with no jump on `va` or `vb`, so both targets pass `trace depends on n`.
+Neither `(a[i] + 256 - b[i]) & 255` nor `(diff + 255) >> 8` branches on input bytes (and `select(cond, t, f)` provides branchless conditional moves when needed), so both verifiers answer `shown` for `trace depends on n` on `x86_64` and `arm64`.
 
 ---
 
-## 5. Helper Functions, Recursion, and Calling Conventions
+## 5. Helper Functions, Calling Conventions, and Direct Recursion
 
-**A `fn` for each `def`.** At every `return`, and at every loop's `maintains`, the verifier opens the `def`s named there; at each `if` of a `def` it must know which side holds from what the code tested on that path. So give each `def` a `fn` whose contract `returns` it, and branch in the caller where the specification branches:
+**Checked helpers vs. `inline fn`:** Introduce a checked helper `fn` when its postcondition (`returns ... below N`) lets callers avoid repeatedly unfolding a branching `def` (`paper/examples/weighted_sum.ode`, dual-verified on both targets):
 
 ```ode
 def weight(c) { if c < 100 then c else 255 }
@@ -199,13 +201,17 @@ fn weighted_sum(a: n bytes, n: number)
 }
 ```
 
-Of `w` the caller knows what the contract of `weight_of` says and no more: that it is `weight(a[i])`, and below 256 (hence `acc <= 255 * i`, not `99 * i`). So test `w`, not the byte again: the specification's `weight(a[i]) == 255` is the code's `w == 255`, with no `def` to open. Two calls with identical arguments are known equal, though binding `w` once avoids repeating the work. Every helper `fn` with `if`/`while` must declare `trace depends on <params>` (omitting `trace` means `trace depends on nothing`, forbidding branches on arguments); where bytes are kept out of the trace, the helper's body uses `select` in place of `if` under the same `returns`.
+Of `w`, the caller sees only `weight_of`'s contract (`w == weight(a[i])` and `w < 256`, giving `acc <= 255 * i`), so testing `w == 255` matches `weight(a[i]) == 255` without unfolding `weight`. A helper's branch conditions must depend only on what its `trace depends on` names (if a helper branches on argument `c`, list `trace depends on c`; if `c` must stay out of the trace, use `select` instead of `if`).
 
-**Calls.** A plain `fn` needs no C-ABI boilerplate: when one Ode function calls another (same file or a `use`d one, in any order), the compiler derives the callee's exact `preserves` set, so the caller's registers stay live across the call. Only the boundary packed with `ode pack --c-abi` follows System V AMD64 (`rdi..r9`, return `rax`) / AAPCS64 (`x0..x7`, return `x0`). On a private non-recursive helper omit `stack N`: the compiler computes the exact frame.
-
-**Direct self-recursion:** a recursive function declares `decreases arg` (a parameter listed in `trace depends on`) and a stack bound linear in it, `stack C + D * arg` (for example `stack 64 + 64 * depth`), or logarithmic, `stack C + D * bits(arg)`:
+**Calls and direct self-recursion:** Between Ode functions (in any source order, same file or `use`-imported), the compiler derives exact `preserves` sets automatically and verifies in bottom-up dependency order; only `--c-abi` entry points use System V AMD64 / AAPCS64. A directly self-recursive `fn` declares `decreases d` (a parameter in `trace depends on`) and a linear (`C + D * d`) or logarithmic (`C + D * bits(d / K)`) stack bound; `return rec_all_zero(...)` lowers to recursive `call`/`bl` + `ret` (never a tail jump):
 
 ```ode
+def zero_prefix(a, d) {
+    if d == 0 then 1
+    else if a[d - 1] != 0 then 0
+    else zero_prefix(a, d - 1)
+}
+
 fn rec_all_zero(a: n bytes, n: u64, d: u64) -> u64
     requires d <= n, n <= 65536
     returns zero_prefix(a, d)
@@ -221,31 +227,23 @@ fn rec_all_zero(a: n bytes, n: u64, d: u64) -> u64
 
 ---
 
-## 6. Target Blocks and Typed SIMD (`u32x4`, `u32x16`)
+## 6. Target Blocks, Raw `asm`, Typed SIMD, and `std/`
 
-Portable functions use a single `{ ... }` body. For target vector widths, CPU gates (`needs sse41`/`avx`/`avx2`/`avx512`/`sha`; `arm64` `needs sha2`), or per-machine preconditions (`requires aligned(rows, 64), disjoint(rows, steps, 64)` on `x86_64`, with `128` on `arm64`), write target blocks `for x86_64 [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] [needs ...] [stack ...] [requires ...] { ... }`:
+Portable functions use one `{ ... }` body. For target SIMD widths, CPU gates (`needs sse41`/`avx`/`avx2`/`avx512`/`sha`; `arm64` `needs sha2`), or per-target obligations (`requires aligned(rows, 64), disjoint(rows, steps, 64)` on `x86_64`, `128` on `arm64`), write `for x86_64[:variant] [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] ... { ... }`. To write hand-scheduled instructions from `core/x86.tab` or `arm64/arm64.tab`, mark the block explicitly with **`for x86_64 asm { ... }`** or **`for arm64 asm { ... }`** (which refuses High-Level Ode statements cleanly; never mix both styles in one block).
 
-| SIMD Operation | Syntax (`u32x4` on both arches; `u32x16` on `x86_64 needs avx needs avx512`) | Lowering (`x86_64` / `arm64`) |
+| SIMD Operation | Syntax (`u32x4` both arches; `u32x16` `x86_64 needs avx needs avx512`) | Lowering (`x86_64` / `arm64`) |
 |---|---|---|
-| Unaligned vector load | `let v: u32x4 := inp.u32x4(off)` / `inp.u32x16(off)` | `vmovdqu` / `vmovdqu32` (`x86_64`); `ldr qN, [base, off]` (`arm64`) |
-| Unaligned vector store | `out.u32x4(off) := v` / `out.u32x16(off) := v` | `vmovdqu` / `vmovdqu32` (`x86_64`); `str qN, [base, off]` (`arm64`) |
-| Vector scalar load / broadcast | `u64_to_vec(x)`, `const_u32x4(data_label)` (`x86_64`), `broadcast_u32x16(w)` (`x86_64`) | `vmovq` / `fmov dN, r`; `vmovaps [rip + #label]`; `vpbroadcastd` |
-| 32-bit lane add / xor / and / or | `a +% b` (or `a +%= b`), `a ^ b`, `a & b`, `a \| b` | `vpaddd`, `vpxord`, `vpand`, `vpor` / `add.4s`, `eor.16b`, `and.16b`, `orr.16b` |
-| 32-bit lane shift & 1-insn rotate | `a >> k`, `a << k`, `vprord(a, k)` (`x86_64 needs avx512`), `rev32_16(a)` (`arm64`) | `vpsrld`/`vpslld`, `vprord` (`x86_64`); `ushr.4s`/`shl.4s`, `rev32.8h` (`arm64`) |
-| 128-bit lane rotate / align | `ext4(a, b)`, `ext8(a, b)`, `ext12(a, b)` | `vpalignr` (`x86_64`) / `ext.16b` (`arm64`) |
-| 32-bit lane shuffle / unpack | `unpacklo32/hi32(a, b)`, `unpacklo64/hi64(a, b)`, `uzp1_32/uzp2_32(a, b)`; `x86_64` only: `shuf32(a, imm)`, `shufps(a, b, imm)`, `blend32(a, b, imm)`, `shufi32x4(a, b, imm)` | `vpunpckldq`/`hdq`/`lqdq`, `vshufps`, `vpshufd`, `vpblendd`, `vshufi32x4` / `zip1.4s`/`zip2.4s`/`zip1.2d`/`zip2.2d`/`uzp1.4s`/`uzp2.4s` (`arm64`) |
-| SHA-256 (`arm64`) | `x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, `x := sha256su1(x, y, z)` | `sha256h`/`sha256h2 qX, qY, vWK.4s`, `sha256su0`/`sha256su1 vX.4s, ...`: one instruction each; the variable assigned is the one given first |
+| Vector load / store | `inp.u32x4(off)` / `out.u32x4(off) := v` (and `.u32x16`) | `vmovdqu`/`vmovdqu32`; `ldr qN`/`str qN` (unaligned on hardware; constant 4-aligned offset on fixed-count buffers) |
+| Scalar/const/broadcast | `u64_to_vec(x)`, `const_u32x4(label)` (`x86_64`), `broadcast_u32x16(w)` (`x86_64`) | `vmovq`/`fmov dN, r`; `vmovaps [rip+#label]`; `vpbroadcastd` |
+| Lane ALU & shifts | `a +% b`, `a ^ b`, `a & b`, `a \| b`, `a >> k`, `a << k`, `vprord(a, k)` (`avx512`), `rev32_16(a)` (`arm64`) | `vpaddd`/`vpxord`/`vpand`/`vpor`/`vpsrld`/`vpslld`/`vprord`; `add.4s`/`eor.16b`/`and.16b`/`orr.16b`/`ushr.4s`/`shl.4s`/`rev32.8h` |
+| Shuffles & align | `ext4`/`ext8`/`ext12`, `unpacklo32/hi32/lo64/hi64`, `uzp1_32/uzp2_32`; `x86_64`: `shuf32`, `shufps`, `blend32`, `shufi32x4` | `vpalignr`, `vpunpck*`, `vpshufd`, `vshufps`, `vpblendd`, `vshufi32x4`; `ext.16b`, `zip1`/`zip2`, `uzp1`/`uzp2` |
+| SHA-256 (`arm64`) | `x := sha256h(x, y, wk)`, `sha256h2`, `sha256su0`, `sha256su1` (`needs sha2` auto-added) | One instruction each (`x` must be the first argument; copy `abcd` before `sha256h` for `sha256h2`) |
 
-On AArch64, `u32x4` uses 22 caller-saved NEON regs (`v0..v7, v16..v29`; `v8..v15` stay preserved). On x86-64, `u32x4` uses `xmm1..xmm14` and `u32x16` uses `zmm1..zmm30` (emitting `vzeroupper` automatically). A `for <target> { ... }` block may hold raw `x86.tab`/`arm64.tab` instructions instead (never both kinds).
+On `arm64`, `u32x4` uses 22 caller-saved NEON registers (`v0..v7, v16..v29`; `v8..v15` preserved). On `x86_64`, `u32x4` uses `xmm1..xmm14` and `u32x16` uses `zmm1..zmm30` (emitting `vzeroupper` automatically on exit). On `x86_64`, `sha256rnds2`/`sha256msg1`/`sha256msg2` are raw `asm` instructions (`needs sha`, consuming sums in `xmm0`).
 
-**SIMD lane semantics and hardware SHA-256 layouts:**
-- For `a = [a0,a1,a2,a3]`, `b = [b0,b1,b2,b3]` (lane 0 = low 32 bits): `unpacklo32 = [a0,b0,a1,b1]`, `unpackhi32 = [a2,b2,a3,b3]`, `unpacklo64 = [a0,a1,b0,b1]`, `unpackhi64 = [a2,a3,b2,b3]`, `uzp1_32 = [a0,a2,b0,b2]`, `uzp2_32 = [a1,a3,b1,b3]`, `ext4 = [a1,a2,a3,b0]`, `ext8 = [a2,a3,b0,b1]`, `ext12 = [a3,b0,b1,b2]`, `shuf32(a,imm) = [a[imm&3],a[(imm>>2)&3],a[(imm>>4)&3],a[(imm>>6)&3]]`, `shufps(a,b,imm) = [a[imm&3],a[(imm>>2)&3],b[(imm>>4)&3],b[(imm>>6)&3]]`, `blend32(a,b,m)` picks `b[i]` when bit `i` of `m` is 1.
-- **Permuted round schedules:** derive each round's gather indices from the previous round's (or factor into `inline fn` / `for r in 0..N unroll`), not by hand.
-- **Hardware SHA-256:** On **AArch64**, `abcd := sha256h(abcd, efgh, wk)` runs four rounds and gives the new `abcd`; `efgh := sha256h2(efgh, old, wk)` gives the new `efgh` from pre-`sha256h` `abcd` (copy first: `let old: u32x4 := abcd`); `w0 := sha256su0(w0, w1)` then `w0 := sha256su1(w0, w2, w3)` give the next four schedule words (`needs sha2`, auto-added in HL). On **x86-64**, `sha256rnds2`, `sha256msg1`, `sha256msg2` are raw instructions (`needs sha`); `sha256rnds2` packs `abef = [F,E,B,A]` and `cdgh = [H,G,D,C]` (consuming the two low 32-bit sums in `xmm0`).
+### `inline fn` Templates and the `std/` Library
 
-### `inline fn` and the `std/` Library
-
-To share repeated straight-line sequences (round functions, bit-packing steps, target-specialized rotates) with zero call overhead, define an `inline fn` with by-value, `var`, or compile-time `const` parameters, an optional return type (`-> ty`), optional contract clauses (`requires` is checked at every call site), and optional per-target `for <target>[:variant]` arms:
+An `inline fn` factors straight-line sequences with by-value, `var` (by-reference alias, zero copies), and compile-time `const` parameters, optional `requires` (checked at every call site), and optional per-target `for <arch>[:variant]` arms:
 
 ```ode
 use vec = "7zpczpzr6tshzr6ew4fnhluakp3vs4q3xu4pndhflmztv6rdpqra"  // std/vec.ode
@@ -257,25 +255,25 @@ inline fn mix_step(var a: u32x4, var b: u32x4, c: u32x4) {
 }
 ```
 
-At each call site `mix_step(v0, v1, m0)`, `var` params alias the caller's variables (zero copies), `const` params fold at compile time, and value params bind fresh locals. The body is pasted into the caller and verified there: it hides nothing, so a helper that follows a `def` with `if`s belongs in a `fn`.
+Standard modules in `std/` have zero compiler privilege; import by 52-char BLAKE3-256 digest (`ode hash std/*.ode`) with `--store std`:
 
-Helper modules in `std/` have no compiler privilege: import by 52-char BLAKE3-256 digest (`ode hash std/*.ode`) with `--store std`:
-
-| Module | BLAKE3-256 digest (`ode hash`) | Helpers (exact signatures) |
+| Module | BLAKE3-256 digest (`ode hash`) | Helpers |
 |---|---|---|
-| `std/vec.ode` | `7zpczpzr6tshzr6ew4fnhluakp3vs4q3xu4pndhflmztv6rdpqra` | `rotr32(v: u32x4, const k: u64) -> u32x4` (`vprord` on `x86_64:avx512`, `rev32_16` on `arm64` when `k == 16`, shift-or otherwise), `rotl32(v: u32x4, const k: u64) -> u32x4`, `rotr32_x16(v: u32x16, const k: u64) -> u32x16`, `rotl32_x16(v: u32x16, const k: u64) -> u32x16`, `pack_u64x2(lo: u64, hi: u64) -> u32x4`, `const_u32x4(const a, const b, const c, const d) -> u32x4`, `rot_lanes(v: u32x4, const k: u64) -> u32x4` (1-insn lane rotate left by `k` in `1..3`: `[v[1],v[2],v[3],v[0]]`, etc.), `transpose_4x4(var r0, var r1, var r2, var r3)` (in-place 8-insn transpose using only 2 temporary registers) |
-| `std/bytes.ode` | `ozgki74ogmdvuzubstiqnse5xlh2guawnta5dmhrmaqokwp3dfqa` | `load_u16_le(buf, i)`, `load_u16_be(buf, i)`, `store_u16_le(out, i, v)`, `store_u16_be(out, i, v)` |
-| `std/int.ode` | `raeybpdavam7upiziaktzghulvfgv6er54pcn6xjgiq7uuoc6kvq` | `mul_const(x, const k)`, `min_u64(a, b)`, `max_u64(a, b)`, `clamp_u64(x, lo, hi)` (`requires lo <= hi`; spec `def min2`, `max2`, `clamp`) |
+| `std/vec.ode` | `7zpczpzr6tshzr6ew4fnhluakp3vs4q3xu4pndhflmztv6rdpqra` | `rotr32`, `rotl32`, `rotr32_x16`, `rotl32_x16`, `pack_u64x2`, `const_u32x4`, `rot_lanes`, `transpose_4x4` |
+| `std/bytes.ode` | `ozgki74ogmdvuzubstiqnse5xlh2guawnta5dmhrmaqokwp3dfqa` | `load_u16_le`, `load_u16_be`, `store_u16_le`, `store_u16_be` |
+| `std/int.ode` | `raeybpdavam7upiziaktzghulvfgv6er54pcn6xjgiq7uuoc6kvq` | `mul_const`, `min_u64`, `max_u64`, `clamp_u64` (`def min2`, `max2`, `clamp`) |
 
 ---
 
-## 7. Static Performance Analysis (`ode advise --asm`)
+## 7. Static Performance Analysis (`ode advise`) and Budgets
 
-`ode advise --asm --all-archs` prints each variable's register/stack slot, lowered assembly, and pipeline simulation (`cyc/iter`, `cyc/B`, critical paths, hints); `--lanes` traces SIMD shuffles. Once `shown`: keep hot state in caller-saved regs, resolve hints, and run 2–4 independent chains.
+`ode advise --asm --target T --all-archs` (no Lean needed) prints every variable's register or explicit stack slot, the exact lowered assembly, and calibrated microarchitecture pipeline estimates (`cyc/iter`, `cyc/B`, critical paths, hazard hints); `--lanes` traces SIMD word flow. Optional `budget { max_bytes N ... }` blocks or CLI `--max-*` limits act as author-side build gates (exit status `2` on `advise` or after `shown` on `check`); they never change emitted bytes or Bob's `ode audit` verdict. Once `shown`, keep hot state in caller-saved registers, eliminate explicit stack traffic on hot paths, and interleave 2–4 independent chains.
 
 ---
 
 ## 8. Release and Audit Checklist
 
-1. **Contract:** every `def` terminates; `requires` states every bound; `trace depends on` lists only what branches/addresses may depend on.
-2. **Pack & audit:** `ode pack --c-abi` prints `VERDICT: shown`; `ode audit --expect-contract EXPECTED_ID` verifies 100% of `.text`.
+1. **Contract & obligations:** Confirm every `def` terminates, `requires` states every bound and alignment/disjointness assumption, `trace depends on` lists only allowed dependencies, and `ode spec-test` matches concrete test vectors (`run`).
+2. **Pack with dual verification:** Run `ode pack SRC --c-abi --target T --verifier both --out OBJ --proof PROOF` (adding `--store DIR` for `use` imports) and confirm `VERDICT: shown`.
+3. **Independent-expectation audit (release gate):** Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` where `EXPECTED_ID` comes from the independently reviewed specification or registry (never from `OBJ`), and confirm `AUDIT MODE: match independently expected contract`, `OBLIGATIONS:`, `COVERAGE: 100%`, and `VERDICT: shown`. Preserve audited object bytes through linking without adding hooks that lack proofs.
+4. **Zero-Lean option:** Auditors without Lean installed can run `--verifier verify2` on the exact same `.o` and `.proof` files (via the shared Python ELF-to-statement front end).
