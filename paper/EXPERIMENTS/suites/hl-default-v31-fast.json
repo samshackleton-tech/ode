@@ -1,0 +1,42 @@
+{
+  "name": "hl-default-v31-fast",
+  "description": "Fast 4-model frontier suite after x86-64 register-pressure levers (3.1 stack(arch) on bytes params, 3.2 parameter-aware stack plans, 3.3 leaf private helper register order), native scalar ^ upgrades in aes_sbox16 and aes128_encrypt (3.4), 38-60x prover replay and batch place-refinement speedup, and Audit 16/17 non-poisoning SSE watchdog with stall_timeout=0.",
+  "tasks": [
+    "aes128_ctr64",
+    "aes128_encrypt",
+    "aes_sbox16",
+    "verifier_arm64_decode",
+    "ct_base32_decode",
+    "ebpf",
+    "verifier_farkas_arena",
+    "ct_base64_decode",
+    "sha256_4way"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "anthropic/claude-haiku-5.5",
+    "meta/muse-wonder",
+    "moonshotai/kimi-k3.1-pro"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 5,
+  "opt_rounds": 0,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "max_tokens_by_model": {
+    "openai/gpt-6.2-astra": 65536,
+    "anthropic/claude-haiku-5.5": 65536,
+    "meta/muse-wonder": 65536,
+    "moonshotai/kimi-k3.1-pro": 65536
+  },
+  "effort": "medium",
+  "api_timeout": 240,
+  "hedge_after": 45,
+  "stall_timeout": 0,
+  "cell_timeout": 360,
+  "max_usd": 45.0
+}
