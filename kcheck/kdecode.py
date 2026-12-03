@@ -64,8 +64,13 @@ class Elf:
             return b[sec["off"] + at:end].decode()
         for s in self.sections: s["name"] = cstr(names, s["name"])
         self.symbols = []
-        for symtab in [s for s in self.sections if s["type"] in ((2,) if self.type == 1 else (2, 11))]:    # .symtab; in a linked file .dynsym too
+        symtab_secs = [idx for idx, s in enumerate(self.sections) if s["type"] in ((2,) if self.type == 1 else (2, 11))]
+        if self.type == 1 and len(symtab_secs) > 1:
+            raise Stop(f"multiple SHT_SYMTAB sections ({len(symtab_secs)})")
+        self.symtab_idx = symtab_secs[0] if symtab_secs else -1
+        for symtab in [self.sections[idx] for idx in symtab_secs]:    # .symtab; in a linked file .dynsym too
             if not 0 <= symtab["link"] < len(self.sections): raise Stop("a table of names that is not one")
+            if symtab["size"] % 24 != 0: raise Stop("a symbol table holding partial entries")
             strtab = self.sections[symtab["link"]]
             for i in range(symtab["size"] // 24):
                 name, info, other, shndx, value, size = struct.unpack_from("<IBBHQQ", b, symtab["off"] + 24 * i)
@@ -84,23 +89,40 @@ class Elf:
         return self.b[s["off"]:s["off"] + s["size"]]
 
     def relocations(self, name):
-        """offset in the section -> relocation record; refuses SHT_REL, duplicate sites, and unknown types."""
+        """offset in the section -> relocation record; refuses SHT_REL, bad sh_link/size, overlapping writes, and unknown types."""
         out = {}
         t_idx = self.index[name]
+        t_sz = self.sections[t_idx]["size"]
         for s in self.sections:
             if s["type"] == 9 and s["info"] == t_idx:
-                raise Stop(f"unsupported SHT_REL relocation section `{s['name']}` targeting `{name}`")
+                raise Stop(f"SHT_REL relocation section `{s['name']}` targeting `{name}` is refused")
             if s["type"] == 4 and s["info"] == t_idx:
+                if self.type == 1 and s["link"] != self.symtab_idx:
+                    raise Stop(f"relocation section `{s['name']}` links symtab {s['link']} != {self.symtab_idx}")
+                if s["size"] % 24 != 0:
+                    raise Stop(f"relocation section `{s['name']}` holds partial entries")
                 for i in range(s["size"] // 24):
                     off, info, addend = struct.unpack_from("<QQq", self.b, s["off"] + 24 * i)
+                    if off + 4 > t_sz:
+                        raise Stop(f"relocation at {name}+{off:#x} extends past section end ({t_sz:#x})")
                     if off in out:
                         raise Stop(f"duplicate relocation at {name}+{off:#x}")
-                    sym = self.symbols[info >> 32]
+                    r_sym = info >> 32
+                    if r_sym >= len(self.symbols):
+                        raise Stop(f"relocation symbol index {r_sym} out of range")
+                    sym = self.symbols[r_sym]
                     kind = info & 0xFFFFFFFF
                     if kind == 4 or kind == 2 and sym["shndx"] == 0:        # R_X86_64_PLT32, or PC32 to a name from elsewhere: a call
                         out[off] = ("call", sym["name"], addend)
-                    elif kind == 2: out[off] = (self.sections[sym["shndx"]]["name"], sym["value"] + addend)      # R_X86_64_PC32
+                    elif kind == 2:
+                        if sym["shndx"] >= len(self.sections):
+                            raise Stop(f"relocation symbol section {sym['shndx']} out of range")
+                        out[off] = ("data", self.sections[sym["shndx"]]["name"], sym["value"] + addend)      # R_X86_64_PC32
                     else: raise Stop(f"a relocation of type {kind}")
+        offs = sorted(out)
+        for i in range(len(offs) - 1):
+            if offs[i] + 4 > offs[i + 1]:
+                raise Stop(f"overlapping 4-byte relocation writes at {name}+{offs[i]:#x} and +{offs[i + 1]:#x}")
         return out
 
 
@@ -113,19 +135,22 @@ class Named:
     `align`: the boundary the read-only data starts on, wherever a linker puts it."""
     def __init__(self, e):
         self.table = e.relocations(".text")
+        self.consumed = set()
         self.align = e.sections[e.index[".rodata"]]["align"] if ".rodata" in e.index else 1
 
     def data(self, code, field, end):
         if field not in self.table: raise Stop("a RIP-relative operand with no relocation")
         rec = self.table[field]
-        if rec[0] != ".rodata": raise Stop(f"an operand in {rec[0]}")
-        return rec[1] + (end - field)
+        if rec[0] != "data" or rec[1] != ".rodata": raise Stop(f"an operand in {rec[1]}")
+        self.consumed.add(field)
+        return rec[2] + (end - field)
 
     def callee(self, code, field, end):
         rec = self.table.get(field)
         if not rec or rec[0] != "call": raise Stop("a call with no function named")
         if rec[2] != -(end - field):
             raise Stop(f"call relocation addend {rec[2]} != -{end - field} (does not target symbol entry)")
+        self.consumed.add(field)
         return rec[1]
 
 
@@ -250,10 +275,12 @@ def decode_with_need(code, at, relocs, rodata, rodata_at, base, start, sym_size=
     n, text, need = got
     if n == 5 and code[at] == 0xE9 and text.startswith(".jmp "):
         if isinstance(relocs, Named) and (at + 1) in relocs.table:
-            kind, target_name = relocs.table[at + 1]
-            if kind != "call": raise Stop("a jump with a relocation that names no function")
+            rec = relocs.table[at + 1]
+            if rec[0] != "call": raise Stop("a jump with a relocation that names no function")
+            if rec[2] != -4: raise Stop(f"tail jump relocation addend {rec[2]} != -4 (does not target symbol entry)")
             if code[at + 1:at + 5] != b"\x00\x00\x00\x00": raise Stop("a tail jump with a nonzero displacement beside its relocation")
-            return 5, f".jmp {target_name}", None
+            relocs.consumed.add(at + 1)
+            return 5, f".jmp {rec[1]}", None
         if isinstance(relocs, Settled):
             tgt = relocs.target(code, at + 1, at + 5)
             if sym_size and not (start <= tgt < start + sym_size) and tgt in relocs.names:
@@ -307,6 +334,10 @@ def read_with_needs(obj, symbol, base, rodata_at):
         is_tail = len(parts) == 2 and parts[0] == ".jmp" and not parts[1].startswith("0x")
         if (ins == ".ret" or is_tail) and nxt > farthest: break
         if at >= len(text): raise Stop("the code runs off the section")
+    if isinstance(relocs, Named):
+        for r_off in sorted(relocs.table):
+            if r_off + 4 > start and r_off < at and r_off not in relocs.consumed:
+                raise Stop(f"extra relocation at .text+{r_off:#x} intersecting `{symbol}` ({start:#x}..{at:#x})")
     return rows, rodata
 
 

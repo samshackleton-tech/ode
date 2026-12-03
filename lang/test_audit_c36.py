@@ -414,6 +414,60 @@ fn caller(x: u64) -> u64
             self.assertEqual(rep_b["verdict"], "refused")
             self.assertTrue(any("sht_rel" in e.lower() for e in rep_b["errors"]), rep_b["errors"])
 
+            # Attack C: tail-jump (`return helper(x)`) R_X86_64_PLT32 addend != -4 MUST be refused!
+            tail_src = """
+fn helper(x: u64) -> u64
+    requires x < 100
+    returns x + 1
+    trace depends on nothing
+{
+    return x + 1
+}
+
+fn tail_caller(x: u64) -> u64
+    requires x < 100
+    returns x + 1
+    trace depends on nothing
+{
+    return helper(x)
+}
+"""
+            tp = os.path.join(td, "tail2.ode")
+            tobj = os.path.join(td, "tail2.o")
+            tpf = os.path.join(td, "tail2.proof")
+            with open(tp, "w", encoding="utf-8") as f:
+                f.write(tail_src)
+            tres = ode_audit.pack_verified(tp, out_obj=tobj, out_proof=tpf, fn_name="tail_caller", target="x86_64", c_abi=True)
+            self.assertEqual(tres["verdict"], "shown")
+            with open(tobj, "rb") as rf:
+                torig = rf.read()
+            telf = ode_audit.parse_elf64(torig)
+            t_tidx = telf["by_name"][".text"][0]["idx"]
+            t_rela = [s for s in telf["sections"] if s["type"] == ode_audit.SHT_RELA and s["info"] == t_tidx][0]
+            raw_c = bytearray(torig)
+            struct.pack_into("<q", raw_c, t_rela["offset"] + 16, 8)
+            bad_tail = os.path.join(td, "bad_tail.o")
+            with open(bad_tail, "wb") as f:
+                f.write(raw_c)
+            rep_c = ode_audit.audit_binary(bad_tail, proof_path=tpf, verifier="odeverify")
+            self.assertEqual(rep_c["verdict"], "refused")
+            self.assertTrue(any("addend" in e.lower() for e in rep_c["errors"]), rep_c["errors"])
+
+            # Attack D: extra relocation targeting byte 0 of `helper` while keeping `caller`'s real call relocation!
+            raw_d = bytearray(orig)
+            _dro, dri, _dra = struct.unpack_from("<QQq", raw_d, rela_sec["offset"])
+            extra_rel = struct.pack("<QQq", 0, dri, -4)
+            new_off = len(raw_d)
+            raw_d.extend(raw_d[rela_sec["offset"]:rela_sec["offset"] + rela_sec["size"]] + extra_rel)
+            shoff_d = struct.unpack_from("<Q", raw_d, 40)[0]
+            struct.pack_into("<QQ", raw_d, shoff_d + rela_sec["idx"] * 64 + 24, new_off, rela_sec["size"] + 24)
+            bad_mid = os.path.join(td, "bad_mid.o")
+            with open(bad_mid, "wb") as f:
+                f.write(raw_d)
+            rep_d = ode_audit.audit_binary(bad_mid, proof_path=pf, verifier="odeverify")
+            self.assertEqual(rep_d["verdict"], "refused")
+            self.assertTrue(any("extra relocation" in e.lower() for e in rep_d["errors"]), rep_d["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()
