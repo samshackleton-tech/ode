@@ -1,0 +1,449 @@
+use spec = "eew4pt3l3i7hpa5hggoicv5xhat5hf3x3eriesiizapvllabaabq"  // aes128_gcm_spec.ode
+
+fn xtime_fn(a: u64) -> u64
+    requires a <= 255
+    returns spec.xtime(a) below 256
+    trace depends on nothing
+{
+    let sh: u64 := (a << 1) & 255
+    let x: u64 := sh ^ 27
+    return select(a >= 128, x, sh)
+}
+
+fn gf_mul_fn(a: u64, b: u64) -> u64
+    requires a <= 255, b <= 255
+    returns spec.gf_mul(a, b) below 256
+    trace depends on nothing
+{
+    var acc: u64 := 0
+    var aa: u64 := a
+    var bb: u64 := b
+    for k in 0..8
+        maintains acc <= 255, aa <= 255, bb <= 255
+        maintains spec.gf_mul(a, b) == spec.gfm_acc(acc, aa, bb, 8 - k)
+    {
+        acc := acc ^ select((bb & 1) == 1, aa, 0)
+        aa := xtime_fn(aa)
+        bb := bb >> 1
+    }
+    return acc
+}
+
+fn gf_inv_fn(a: u64) -> u64
+    requires a <= 255
+    returns spec.gf_inv(a) below 256
+    trace depends on nothing
+{
+    var acc: u64 := 1
+    var base: u64 := a
+    var ee: u64 := 254
+    while ee > 0
+        maintains acc <= 255, base <= 255, ee <= 254
+        maintains spec.gf_inv(a) == spec.gfp(acc, base, ee)
+        decreases ee
+    {
+        if (ee & 1) == 1 { acc := gf_mul_fn(acc, base) }
+        base := gf_mul_fn(base, base)
+        ee := ee >> 1
+    }
+    return acc
+}
+
+fn rotl1_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl1(y) below 256
+    trace depends on nothing
+{
+    return ((y & 127) << 1) + (y >> 7)
+}
+
+fn rotl2_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl2(y) below 256
+    trace depends on nothing
+{
+    return ((y & 63) << 2) + (y >> 6)
+}
+
+fn rotl3_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl3(y) below 256
+    trace depends on nothing
+{
+    return ((y & 31) << 3) + (y >> 5)
+}
+
+fn rotl4_fn(y: u64) -> u64
+    requires y <= 255
+    returns spec.rotl4(y) below 256
+    trace depends on nothing
+{
+    return ((y & 15) << 4) + (y >> 4)
+}
+
+fn sbox_fn(x: u64) -> u64
+    requires x <= 255
+    returns spec.sbox(x) below 256
+    trace depends on nothing
+{
+    let y: u64 := gf_inv_fn(x)
+    let r1: u64 := rotl1_fn(y)
+    let r2: u64 := rotl2_fn(y)
+    let r3: u64 := rotl3_fn(y)
+    let r4: u64 := rotl4_fn(y)
+    return ((((y ^ r1) ^ r2) ^ r3) ^ r4) ^ 99
+}
+
+fn bswap32_fn(w: u64) -> u64
+    requires w < 4294967296
+    returns spec.bswap32(w) below 4294967296
+    trace depends on nothing
+{
+    let b0: u64 := w & 255
+    let b1: u64 := (w >> 8) & 255
+    let b2: u64 := (w >> 16) & 255
+    let b3: u64 := (w >> 24) & 255
+    return (b0 << 24) + (b1 << 16) + (b2 << 8) + b3
+}
+
+fn key_g_fn(w: u64, rcon: u64) -> u64
+    requires w < 4294967296, rcon <= 255
+    returns spec.key_g(w, rcon) below 4294967296
+    trace depends on nothing
+{
+    let b0: u64 := sbox_fn((w >> 8) & 255) ^ rcon
+    let b1: u64 := sbox_fn((w >> 16) & 255)
+    let b2: u64 := sbox_fn((w >> 24) & 255)
+    let b3: u64 := sbox_fn(w & 255)
+    return b0 + (b1 << 8) + (b2 << 16) + (b3 << 24)
+}
+
+fn sr_col_fn(ca: u64, cb: u64, cc: u64, cd: u64) -> u64
+    requires ca < 4294967296, cb < 4294967296, cc < 4294967296, cd < 4294967296
+    returns spec.sr_col(ca, cb, cc, cd) below 4294967296
+    trace depends on nothing
+{
+    let b0: u64 := sbox_fn(ca & 255)
+    let b1: u64 := sbox_fn((cb >> 8) & 255)
+    let b2: u64 := sbox_fn((cc >> 16) & 255)
+    let b3: u64 := sbox_fn((cd >> 24) & 255)
+    return b0 + (b1 << 8) + (b2 << 16) + (b3 << 24)
+}
+
+fn mc_byte_fn(a: u64, b: u64, c: u64, d: u64) -> u64
+    requires a <= 255, b <= 255, c <= 255, d <= 255
+    returns spec.mc_byte(a, b, c, d) below 256
+    trace depends on nothing
+{
+    let xa: u64 := xtime_fn(a)
+    let xb: u64 := xtime_fn(b)
+    return (((xa ^ (xb ^ b)) ^ c) ^ d)
+}
+
+fn mix_col_fn(c: u64) -> u64
+    requires c < 4294967296
+    returns spec.mix_col(c) below 4294967296
+    trace depends on nothing
+{
+    let a0: u64 := c & 255
+    let a1: u64 := (c >> 8) & 255
+    let a2: u64 := (c >> 16) & 255
+    let a3: u64 := (c >> 24) & 255
+    let o0: u64 := mc_byte_fn(a0, a1, a2, a3)
+    let o1: u64 := mc_byte_fn(a1, a2, a3, a0)
+    let o2: u64 := mc_byte_fn(a2, a3, a0, a1)
+    let o3: u64 := mc_byte_fn(a3, a0, a1, a2)
+    return o0 + (o1 << 8) + (o2 << 16) + (o3 << 24)
+}
+
+fn round_col_fn(ca: u64, cb: u64, cc: u64, cd: u64, nk: u64) -> u64
+    requires ca < 4294967296, cb < 4294967296, cc < 4294967296, cd < 4294967296, nk < 4294967296
+    returns spec.round_col(ca, cb, cc, cd, nk) below 4294967296
+    trace depends on nothing
+{
+    let sr: u64 := sr_col_fn(ca, cb, cc, cd)
+    let mc: u64 := mix_col_fn(sr)
+    return mc ^ nk
+}
+
+fn final_col_fn(ca: u64, cb: u64, cc: u64, cd: u64, nk: u64) -> u64
+    requires ca < 4294967296, cb < 4294967296, cc < 4294967296, cd < 4294967296, nk < 4294967296
+    returns spec.final_col(ca, cb, cc, cd, nk) below 4294967296
+    trace depends on nothing
+{
+    let sr: u64 := sr_col_fn(ca, cb, cc, cd)
+    return sr ^ nk
+}
+
+fn load_col_fn(buf: bn bytes, bn: number, off: number) -> u64
+    requires bn >= 28, bn <= 48, off + 4 <= bn
+    returns spec.load_col(buf, off) below 4294967296
+    trace depends on bn, off
+{
+    return buf[off] + (buf[off + 1] << 8) + (buf[off + 2] << 16) + (buf[off + 3] << 24)
+}
+
+fn load_be4_fn(buf: bn bytes, bn: number, off: number) -> u64
+    requires bn >= 48, bn <= 48, off + 4 <= 48
+    returns spec.load_be4(buf, off) below 4294967296
+    trace depends on bn, off
+{
+    return buf[off + 3] + (buf[off + 2] << 8) + (buf[off + 1] << 16) + (buf[off] << 24)
+}
+
+fn aes_blk_col_fn(kiv: kivn bytes, kivn: number, p0: u64, p1: u64, p2: u64, p3: u64, which: number) -> u64
+    requires kivn >= 28, kivn <= 28
+    requires p0 < 4294967296, p1 < 4294967296, p2 < 4294967296, p3 < 4294967296
+    requires which <= 3
+    returns spec.aes_blk_col(kiv, p0, p1, p2, p3, which) below 4294967296
+    trace depends on kivn, which
+{
+    stack var k0: u64 := load_col_fn(kiv, kivn, 0)
+    stack var k1: u64 := load_col_fn(kiv, kivn, 4)
+    stack var k2: u64 := load_col_fn(kiv, kivn, 8)
+    stack var k3: u64 := load_col_fn(kiv, kivn, 12)
+    stack var c0: u64 := p0 ^ k0
+    stack var c1: u64 := p1 ^ k1
+    stack var c2: u64 := p2 ^ k2
+    stack var c3: u64 := p3 ^ k3
+    stack var rcon: u64 := 1
+
+    for r in 1..10
+        maintains c0 < 4294967296, c1 < 4294967296, c2 < 4294967296, c3 < 4294967296
+        maintains k0 < 4294967296, k1 < 4294967296, k2 < 4294967296, k3 < 4294967296
+        maintains rcon <= 255
+        maintains spec.aes_blk_col(kiv, p0, p1, p2, p3, which) == spec.aes_rounds(c0, c1, c2, c3, k0, k1, k2, k3, rcon, r, which)
+    {
+        let kg: u64 := key_g_fn(k3, rcon)
+        stack let nk0: u64 := k0 ^ kg
+        stack let nk1: u64 := k1 ^ nk0
+        stack let nk2: u64 := k2 ^ nk1
+        stack let nk3: u64 := k3 ^ nk2
+        stack let n0: u64 := round_col_fn(c0, c1, c2, c3, nk0)
+        stack let n1: u64 := round_col_fn(c1, c2, c3, c0, nk1)
+        stack let n2: u64 := round_col_fn(c2, c3, c0, c1, nk2)
+        let n3: u64 := round_col_fn(c3, c0, c1, c2, nk3)
+        c0 := n0
+        c1 := n1
+        c2 := n2
+        c3 := n3
+        k0 := nk0
+        k1 := nk1
+        k2 := nk2
+        k3 := nk3
+        rcon := xtime_fn(rcon)
+    }
+
+    let kg10: u64 := key_g_fn(k3, rcon)
+    let nk0: u64 := k0 ^ kg10
+    if which == 0 { return final_col_fn(c0, c1, c2, c3, nk0) }
+    let nk1: u64 := k1 ^ nk0
+    if which == 1 { return final_col_fn(c1, c2, c3, c0, nk1) }
+    let nk2: u64 := k2 ^ nk1
+    if which == 2 { return final_col_fn(c2, c3, c0, c1, nk2) }
+    let nk3: u64 := k3 ^ nk2
+    return final_col_fn(c3, c0, c1, c2, nk3)
+}
+
+fn gf128_mul_w_fn(
+    ix0: u64, ix1: u64, ix2: u64, ix3: u64,
+    ih0: u64, ih1: u64, ih2: u64, ih3: u64,
+    which: number
+) -> u64
+    requires ix0 < 4294967296, ix1 < 4294967296, ix2 < 4294967296, ix3 < 4294967296
+    requires ih0 < 4294967296, ih1 < 4294967296, ih2 < 4294967296, ih3 < 4294967296
+    requires which <= 3
+    returns spec.gf128_mul_w(ix0, ix1, ix2, ix3, ih0, ih1, ih2, ih3, which) below 4294967296
+    trace depends on which
+{
+    stack var x0: u64 := ix0
+    stack var x1: u64 := ix1
+    stack var x2: u64 := ix2
+    stack var x3: u64 := ix3
+    stack var v0: u64 := ih0
+    stack var v1: u64 := ih1
+    stack var v2: u64 := ih2
+    stack var v3: u64 := ih3
+    stack var z0: u64 := 0
+    stack var z1: u64 := 0
+    stack var z2: u64 := 0
+    stack var z3: u64 := 0
+
+    for k in 0..128
+        maintains x0 < 4294967296, x1 < 4294967296, x2 < 4294967296, x3 < 4294967296
+        maintains v0 < 4294967296, v1 < 4294967296, v2 < 4294967296, v3 < 4294967296
+        maintains z0 < 4294967296, z1 < 4294967296, z2 < 4294967296, z3 < 4294967296
+        maintains spec.gf128_mul_w(ix0, ix1, ix2, ix3, ih0, ih1, ih2, ih3, which) == spec.gf128_loop(x0, x1, x2, x3, v0, v1, v2, v3, z0, z1, z2, z3, 128 - k, which)
+    {
+        let lx0: u64 := x0
+        let lx1: u64 := x1
+        let lx2: u64 := x2
+        let lx3: u64 := x3
+        let lv0: u64 := v0
+        let lv1: u64 := v1
+        let lv2: u64 := v2
+        let lv3: u64 := v3
+
+        z0 := z0 ^ select(lx0 >= 2147483648, lv0, 0)
+        z1 := z1 ^ select(lx0 >= 2147483648, lv1, 0)
+        z2 := z2 ^ select(lx0 >= 2147483648, lv2, 0)
+        z3 := z3 ^ select(lx0 >= 2147483648, lv3, 0)
+
+        let lsb: u64 := lv3 & 1
+        let rmask: u64 := select(lsb == 1, 3774873600, 0)
+        v0 := (lv0 >> 1) ^ rmask
+        v1 := (lv1 >> 1) + ((lv0 & 1) << 31)
+        v2 := (lv2 >> 1) + ((lv1 & 1) << 31)
+        v3 := (lv3 >> 1) + ((lv2 & 1) << 31)
+
+        x0 := ((lx0 & 2147483647) << 1) + (lx1 >> 31)
+        x1 := ((lx1 & 2147483647) << 1) + (lx2 >> 31)
+        x2 := ((lx2 & 2147483647) << 1) + (lx3 >> 31)
+        x3 := (lx3 & 2147483647) << 1
+    }
+
+    if which == 0 { return z0 }
+    if which == 1 { return z1 }
+    if which == 2 { return z2 }
+    return z3
+}
+
+fn gcm_h_fn(kiv: kivn bytes, kivn: number, which: number) -> u64
+    requires kivn >= 28, kivn <= 28, which <= 3
+    returns spec.gcm_h(kiv, which) below 4294967296
+    trace depends on kivn, which
+{
+    return bswap32_fn(aes_blk_col_fn(kiv, kivn, 0, 0, 0, 0, which))
+}
+
+fn gctr_col_fn(kiv: kivn bytes, kivn: number, ctr: number, which: number) -> u64
+    requires kivn >= 28, kivn <= 28, ctr >= 1, ctr <= 3, which <= 3
+    returns spec.gctr_col(kiv, ctr, which) below 4294967296
+    trace depends on kivn, ctr, which
+{
+    let iv0: u64 := load_col_fn(kiv, kivn, 16)
+    let iv1: u64 := load_col_fn(kiv, kivn, 20)
+    let iv2: u64 := load_col_fn(kiv, kivn, 24)
+    return aes_blk_col_fn(kiv, kivn, iv0, iv1, iv2, ctr << 24, which)
+}
+
+fn ct_col_fn(msg: mn bytes, mn: number, kiv: kivn bytes, kivn: number, col: number) -> u64
+    requires mn >= 48, mn <= 48, kivn >= 28, kivn <= 28, col <= 7
+    returns spec.ct_col(msg, kiv, col) below 4294967296
+    trace depends on mn, kivn, col
+{
+    let pt: u64 := load_col_fn(msg, mn, 16 + (col << 2))
+    let ks: u64 := gctr_col_fn(kiv, kivn, 2 + (col >> 2), col & 3)
+    return pt ^ ks
+}
+
+fn gh1_fn(msg: mn bytes, mn: number, kiv: kivn bytes, kivn: number, which: number) -> u64
+    requires mn >= 48, mn <= 48, kivn >= 28, kivn <= 28, which <= 3
+    returns spec.gh1(msg, kiv, which) below 4294967296
+    trace depends on mn, kivn, which
+{
+    stack let a0: u64 := load_be4_fn(msg, mn, 0)
+    stack let a1: u64 := load_be4_fn(msg, mn, 4)
+    stack let a2: u64 := load_be4_fn(msg, mn, 8)
+    stack let a3: u64 := load_be4_fn(msg, mn, 12)
+    stack let h0: u64 := gcm_h_fn(kiv, kivn, 0)
+    stack let h1: u64 := gcm_h_fn(kiv, kivn, 1)
+    stack let h2: u64 := gcm_h_fn(kiv, kivn, 2)
+    let h3: u64 := gcm_h_fn(kiv, kivn, 3)
+    return gf128_mul_w_fn(a0, a1, a2, a3, h0, h1, h2, h3, which)
+}
+
+fn gh2_fn(msg: mn bytes, mn: number, kiv: kivn bytes, kivn: number, which: number) -> u64
+    requires mn >= 48, mn <= 48, kivn >= 28, kivn <= 28, which <= 3
+    returns spec.gh2(msg, kiv, which) below 4294967296
+    trace depends on mn, kivn, which
+{
+    stack let y0: u64 := gh1_fn(msg, mn, kiv, kivn, 0)
+    stack let x0: u64 := y0 ^ bswap32_fn(ct_col_fn(msg, mn, kiv, kivn, 0))
+    stack let y1: u64 := gh1_fn(msg, mn, kiv, kivn, 1)
+    stack let x1: u64 := y1 ^ bswap32_fn(ct_col_fn(msg, mn, kiv, kivn, 1))
+    stack let y2: u64 := gh1_fn(msg, mn, kiv, kivn, 2)
+    stack let x2: u64 := y2 ^ bswap32_fn(ct_col_fn(msg, mn, kiv, kivn, 2))
+    stack let y3: u64 := gh1_fn(msg, mn, kiv, kivn, 3)
+    stack let x3: u64 := y3 ^ bswap32_fn(ct_col_fn(msg, mn, kiv, kivn, 3))
+    stack let h0: u64 := gcm_h_fn(kiv, kivn, 0)
+    stack let h1: u64 := gcm_h_fn(kiv, kivn, 1)
+    stack let h2: u64 := gcm_h_fn(kiv, kivn, 2)
+    let h3: u64 := gcm_h_fn(kiv, kivn, 3)
+    return gf128_mul_w_fn(x0, x1, x2, x3, h0, h1, h2, h3, which)
+}
+
+fn gh3_fn(msg: mn bytes, mn: number, kiv: kivn bytes, kivn: number, which: number) -> u64
+    requires mn >= 48, mn <= 48, kivn >= 28, kivn <= 28, which <= 3
+    returns spec.gh3(msg, kiv, which) below 4294967296
+    trace depends on mn, kivn, which
+{
+    stack let y0: u64 := gh2_fn(msg, mn, kiv, kivn, 0)
+    stack let x0: u64 := y0 ^ bswap32_fn(ct_col_fn(msg, mn, kiv, kivn, 4))
+    stack let y1: u64 := gh2_fn(msg, mn, kiv, kivn, 1)
+    stack let x1: u64 := y1 ^ bswap32_fn(ct_col_fn(msg, mn, kiv, kivn, 5))
+    stack let y2: u64 := gh2_fn(msg, mn, kiv, kivn, 2)
+    stack let x2: u64 := y2 ^ bswap32_fn(ct_col_fn(msg, mn, kiv, kivn, 6))
+    stack let y3: u64 := gh2_fn(msg, mn, kiv, kivn, 3)
+    stack let x3: u64 := y3 ^ bswap32_fn(ct_col_fn(msg, mn, kiv, kivn, 7))
+    stack let h0: u64 := gcm_h_fn(kiv, kivn, 0)
+    stack let h1: u64 := gcm_h_fn(kiv, kivn, 1)
+    stack let h2: u64 := gcm_h_fn(kiv, kivn, 2)
+    let h3: u64 := gcm_h_fn(kiv, kivn, 3)
+    return gf128_mul_w_fn(x0, x1, x2, x3, h0, h1, h2, h3, which)
+}
+
+fn gh4_fn(msg: mn bytes, mn: number, kiv: kivn bytes, kivn: number, which: number) -> u64
+    requires mn >= 48, mn <= 48, kivn >= 28, kivn <= 28, which <= 3
+    returns spec.gh4(msg, kiv, which) below 4294967296
+    trace depends on mn, kivn, which
+{
+    stack let x0: u64 := gh3_fn(msg, mn, kiv, kivn, 0)
+    stack let x1: u64 := gh3_fn(msg, mn, kiv, kivn, 1) ^ 128
+    stack let x2: u64 := gh3_fn(msg, mn, kiv, kivn, 2)
+    stack let x3: u64 := gh3_fn(msg, mn, kiv, kivn, 3) ^ 256
+    stack let h0: u64 := gcm_h_fn(kiv, kivn, 0)
+    stack let h1: u64 := gcm_h_fn(kiv, kivn, 1)
+    stack let h2: u64 := gcm_h_fn(kiv, kivn, 2)
+    let h3: u64 := gcm_h_fn(kiv, kivn, 3)
+    return gf128_mul_w_fn(x0, x1, x2, x3, h0, h1, h2, h3, which)
+}
+
+fn gcm_tag_w_fn(msg: mn bytes, mn: number, kiv: kivn bytes, kivn: number, which: number) -> u64
+    requires mn >= 48, mn <= 48, kivn >= 28, kivn <= 28, which <= 3
+    returns spec.gcm_tag_w(msg, kiv, which) below 4294967296
+    trace depends on mn, kivn, which
+{
+    stack let y: u64 := gh4_fn(msg, mn, kiv, kivn, which)
+    let ej0: u64 := bswap32_fn(gctr_col_fn(kiv, kivn, 1, which))
+    return y ^ ej0
+}
+
+fn aes128_gcm(out: 48 bytes, msg: mn bytes, mn: number, kiv: kivn bytes, kivn: number)
+    requires disjoint(out, msg, 1), disjoint(out, kiv, 1)
+    requires mn >= 48, mn <= 48
+    requires kivn >= 28, kivn <= 28
+    ensures out = spec.aes128_gcm_spec(msg, kiv)
+    trace depends on mn, kivn
+    stack 1024
+{
+    for c in 0..12
+        writes out[.. 4 * c] = spec.aes128_gcm_spec(msg, kiv)
+    {
+        if c < 8 {
+            let w: u64 := ct_col_fn(msg, mn, kiv, kivn, c)
+            let off: u64 := c << 2
+            out[off] := w & 255
+            out[off + 1] := (w >> 8) & 255
+            out[off + 2] := (w >> 16) & 255
+            out[off + 3] := w >> 24
+        } else {
+            let w: u64 := gcm_tag_w_fn(msg, mn, kiv, kivn, c - 8)
+            let off: u64 := c << 2
+            out[off] := w >> 24
+            out[off + 1] := (w >> 16) & 255
+            out[off + 2] := (w >> 8) & 255
+            out[off + 3] := w & 255
+        }
+    }
+}
