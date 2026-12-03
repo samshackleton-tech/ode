@@ -332,6 +332,31 @@ fn f_vec_join(out: 16 bytes, b: 16 bytes, x: number) -> u64
             finally:
                 ode_canon.blake3_b32 = orig_b32
 
+    def test_spec_open_order_prefers_connected_recursive_frontier(self):
+        # At a recursive loop back-edge (`maintains target == loop(cur)`, goal `target == loop(next)`):
+        # - d 0: target `loop(init)` (in_goal=1, has_val=0, deg=1, is_rec=1)
+        # - d 1: hypothesis `loop(cur)` (in_goal=1, has_val=0, deg=1, is_rec=1)
+        # - d 10: isolated back-edge `loop(next)` (in_goal=1, has_val=0, deg=0, is_rec=1)
+        # - d 11: non-recursive wrapper (in_goal=1, has_val=0, deg=0, is_rec=0)
+        # When `prefer_chain=False` (`opened == 0`), non-recursive `d 11` still opens first,
+        # and among recursive calls connected hypothesis `d 1` (`deg == 1`) opens BEFORE
+        # isolated back-edge `d 10` (`deg == 0`), avoiding useless next-phase expansion.
+        meta_rec_only = [
+            (0, "f0", 1, 0, 1, 1),
+            (1, "f0", 1, 0, 1, 1),
+            (10, "f0", 1, 0, 0, 1),
+        ]
+        order = prove._spec_open_order(meta_rec_only, 11, prefer_chain=False)
+        self.assertEqual(order, [1, 0, 10])
+
+        meta_mixed = meta_rec_only + [(11, "f2", 1, 0, 0, 0), (12, "f3", 1, 0, 1, 0)]
+        # prefer_chain=False: non-recursive (deg==1 then deg==0) before recursive (deg==1 then deg==0)
+        order_mixed_f = prove._spec_open_order(meta_mixed, 13, prefer_chain=False)
+        self.assertEqual(order_mixed_f, [12, 11, 1, 0, 10])
+        # prefer_chain=True: active chain tips (deg==1, non-rec then rec) before degree-zero (non-rec then rec)
+        order_mixed_t = prove._spec_open_order(meta_mixed, 13, prefer_chain=True)
+        self.assertEqual(order_mixed_t, [12, 1, 0, 11, 10])
+
 
 if __name__ == "__main__":
     unittest.main()

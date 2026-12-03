@@ -1,0 +1,981 @@
+// RFC 7748 Section 5 X25519 constant-time elliptic-curve Diffie-Hellman scalar
+// multiplication (`x25519_scalarmult`) in 100% pure portable High-Level Ode
+// (`needs none`, `trace depends on sn, un`, identical nameless contract ID on
+// x86-64 and AArch64).
+//
+// Uses exact 5x51-bit carry-folding prime-field arithmetic modulo p = 2^255 - 19
+// packed externally into four little-endian 64-bit words, branchless `select`-based
+// Montgomery ladder `cswap_w_fn`, and Fermat inversion `z^(2^255 - 21) mod p`.
+
+use spec = "ncr5lva4csnkme76bik7evcbherv5wunk7gfql4laxkzbs4tbufa"
+
+fn r51_fn(x: u64) -> u64
+    requires x < 9007199254740992
+    returns spec.r51(x) below 2251799813685248
+    trace depends on nothing
+{
+    let m: u64 := 2251799813685247
+    return x & m
+}
+
+fn pack_w_fn(x0: u64, x1: u64, x2: u64, x3: u64, x4: u64, w: u64) -> u64
+    requires x0 < 2251799813685248, x1 < 2251799813685248, x2 < 2251799813685248
+    requires x3 < 2251799813685248, x4 < 2251799813685248, w <= 3
+    returns spec.pack_w(x0, x1, x2, x3, x4, w)
+    trace depends on w
+{
+    if w == 0 {
+        let t: u64 := x1 & 8191
+        return x0 + (t << 51)
+    }
+    if w == 1 {
+        let t: u64 := x2 & 67108863
+        return (x1 >> 13) + (t << 38)
+    }
+    if w == 2 {
+        let m39: u64 := 549755813887
+        let t: u64 := x3 & m39
+        return (x2 >> 26) + (t << 25)
+    }
+    return (x3 >> 39) + (x4 << 12)
+}
+
+fn fold1_w_fn(s0: u64, s1: u64, s2: u64, s3: u64, s4: u64, i: u64) -> u64
+    requires s0 < 6755399441055744, s1 < 6755399441055744, s2 < 6755399441055744
+    requires s3 < 6755399441055744, s4 < 6755399441055744, i <= 4
+    returns spec.fold1_w(s0, s1, s2, s3, s4, i) below 2251799813685248
+    trace depends on i
+{
+    let c0: u64 := s0 >> 51
+    if i == 0 { return r51_fn(s0) }
+    let t1: u64 := s1 + c0
+    let c1: u64 := t1 >> 51
+    if i == 1 { return r51_fn(t1) }
+    let t2: u64 := s2 + c1
+    let c2: u64 := t2 >> 51
+    if i == 2 { return r51_fn(t2) }
+    let t3: u64 := s3 + c2
+    let c3: u64 := t3 >> 51
+    if i == 3 { return r51_fn(t3) }
+    return r51_fn(s4 + c3)
+}
+
+fn fold1_c_fn(s0: u64, s1: u64, s2: u64, s3: u64, s4: u64) -> u64
+    requires s0 < 6755399441055744, s1 < 6755399441055744, s2 < 6755399441055744
+    requires s3 < 6755399441055744, s4 < 6755399441055744
+    returns spec.fold1_w(s0, s1, s2, s3, s4, 5) below 4
+    trace depends on nothing
+{
+    let c0: u64 := s0 >> 51
+    let c1: u64 := (s1 + c0) >> 51
+    let c2: u64 := (s2 + c1) >> 51
+    let c3: u64 := (s3 + c2) >> 51
+    return (s4 + c3) >> 51
+}
+
+fn fold2_w_fn(x0: u64, x1: u64, x2: u64, x3: u64, x4: u64, c4: u64, i: u64) -> u64
+    requires x0 < 2251799813685248, x1 < 2251799813685248, x2 < 2251799813685248
+    requires x3 < 2251799813685248, x4 < 2251799813685248, c4 < 4, i <= 4
+    returns spec.fold2_w(x0, x1, x2, x3, x4, c4, i) below 2251799813685248
+    trace depends on i
+{
+    let t0: u64 := x0 + 19 * c4
+    let c0: u64 := t0 >> 51
+    if i == 0 { return r51_fn(t0) }
+    let t1: u64 := x1 + c0
+    let c1: u64 := t1 >> 51
+    if i == 1 { return r51_fn(t1) }
+    let t2: u64 := x2 + c1
+    let c2: u64 := t2 >> 51
+    if i == 2 { return r51_fn(t2) }
+    let t3: u64 := x3 + c2
+    let c3: u64 := t3 >> 51
+    if i == 3 { return r51_fn(t3) }
+    return r51_fn(x4 + c3)
+}
+
+fn fold2_c_fn(x0: u64, x1: u64, x2: u64, x3: u64, x4: u64, c4: u64) -> u64
+    requires x0 < 2251799813685248, x1 < 2251799813685248, x2 < 2251799813685248
+    requires x3 < 2251799813685248, x4 < 2251799813685248, c4 < 4
+    returns spec.fold2_w(x0, x1, x2, x3, x4, c4, 5) below 2
+    trace depends on nothing
+{
+    let c0: u64 := (x0 + 19 * c4) >> 51
+    let c1: u64 := (x1 + c0) >> 51
+    let c2: u64 := (x2 + c1) >> 51
+    let c3: u64 := (x3 + c2) >> 51
+    return (x4 + c3) >> 51
+}
+
+fn red_pack_fn(
+    stack(x86_64) y0: u64, stack(x86_64) y1: u64, stack(x86_64) y2: u64,
+    stack(x86_64) y3: u64, stack(x86_64) y4: u64, w: u64
+) -> u64
+    requires y0 < 2251799813685248, y1 < 2251799813685248, y2 < 2251799813685248
+    requires y3 < 2251799813685248, y4 < 2251799813685248, w <= 3
+    returns spec.red_pack(y0, y1, y2, y3, y4, w)
+    trace depends on w
+{
+    let m: u64 := 2251799813685247
+    let t0: u64 := y0 + 19
+    let c0: u64 := t0 >> 51
+    stack let q0: u64 := t0 & m
+    let t1: u64 := y1 + c0
+    let c1: u64 := t1 >> 51
+    stack let q1: u64 := t1 & m
+    let t2: u64 := y2 + c1
+    let c2: u64 := t2 >> 51
+    stack let q2: u64 := t2 & m
+    let t3: u64 := y3 + c2
+    let c3: u64 := t3 >> 51
+    stack let q3: u64 := t3 & m
+    let t4: u64 := y4 + c3
+    let c4: u64 := t4 >> 51
+    let q4: u64 := t4 & m
+    let z0: u64 := select(c4 == 1, q0, y0)
+    let z1: u64 := select(c4 == 1, q1, y1)
+    let z2: u64 := select(c4 == 1, q2, y2)
+    let z3: u64 := select(c4 == 1, q3, y3)
+    let z4: u64 := select(c4 == 1, q4, y4)
+    return pack_w_fn(z0, z1, z2, z3, z4, w)
+}
+
+fn norm_step_fn(
+    stack(x86_64) x0: u64, stack(x86_64) x1: u64, stack(x86_64) x2: u64,
+    stack(x86_64) x3: u64, stack(x86_64) x4: u64, stack(x86_64) c4: u64, w: u64
+) -> u64
+    requires x0 < 2251799813685248, x1 < 2251799813685248, x2 < 2251799813685248
+    requires x3 < 2251799813685248, x4 < 2251799813685248, c4 < 4, w <= 3
+    returns spec.norm_step(x0, x1, x2, x3, x4, c4, w)
+    trace depends on w
+{
+    stack let a0: u64 := fold2_w_fn(x0, x1, x2, x3, x4, c4, 0)
+    stack let a1: u64 := fold2_w_fn(x0, x1, x2, x3, x4, c4, 1)
+    stack let a2: u64 := fold2_w_fn(x0, x1, x2, x3, x4, c4, 2)
+    stack let a3: u64 := fold2_w_fn(x0, x1, x2, x3, x4, c4, 3)
+    stack let a4: u64 := fold2_w_fn(x0, x1, x2, x3, x4, c4, 4)
+    stack let cy: u64 := fold2_c_fn(x0, x1, x2, x3, x4, c4)
+    stack let b0: u64 := fold2_w_fn(a0, a1, a2, a3, a4, cy, 0)
+    stack let b1: u64 := fold2_w_fn(a0, a1, a2, a3, a4, cy, 1)
+    stack let b2: u64 := fold2_w_fn(a0, a1, a2, a3, a4, cy, 2)
+    stack let b3: u64 := fold2_w_fn(a0, a1, a2, a3, a4, cy, 3)
+    let b4: u64 := fold2_w_fn(a0, a1, a2, a3, a4, cy, 4)
+    return red_pack_fn(b0, b1, b2, b3, b4, w)
+}
+
+fn norm5_pack_fn(
+    stack(x86_64) s0: u64, stack(x86_64) s1: u64, stack(x86_64) s2: u64,
+    stack(x86_64) s3: u64, stack(x86_64) s4: u64, w: u64
+) -> u64
+    requires s0 < 6755399441055744, s1 < 6755399441055744, s2 < 6755399441055744
+    requires s3 < 6755399441055744, s4 < 6755399441055744, w <= 3
+    returns spec.norm5_pack(s0, s1, s2, s3, s4, w)
+    trace depends on w
+{
+    stack let x0: u64 := fold1_w_fn(s0, s1, s2, s3, s4, 0)
+    stack let x1: u64 := fold1_w_fn(s0, s1, s2, s3, s4, 1)
+    stack let x2: u64 := fold1_w_fn(s0, s1, s2, s3, s4, 2)
+    stack let x3: u64 := fold1_w_fn(s0, s1, s2, s3, s4, 3)
+    stack let x4: u64 := fold1_w_fn(s0, s1, s2, s3, s4, 4)
+    let c4: u64 := fold1_c_fn(s0, s1, s2, s3, s4)
+    return norm_step_fn(x0, x1, x2, x3, x4, c4, w)
+}
+
+fn u51_0_fn(p0: u64, p1: u64, p2: u64, p3: u64) -> u64
+    returns spec.u51_0(p0, p1, p2, p3) below 2251799813685248
+    trace depends on nothing
+{
+    let m51: u64 := 2251799813685247
+    return p0 & m51
+}
+
+fn u51_1_fn(p0: u64, p1: u64, p2: u64, p3: u64) -> u64
+    returns spec.u51_1(p0, p1, p2, p3) below 2251799813685248
+    trace depends on nothing
+{
+    let m38: u64 := 274877906943
+    let lo: u64 := p0 >> 51
+    let hi: u64 := p1 & m38
+    return lo + (hi << 13)
+}
+
+fn u51_2_fn(p0: u64, p1: u64, p2: u64, p3: u64) -> u64
+    returns spec.u51_2(p0, p1, p2, p3) below 2251799813685248
+    trace depends on nothing
+{
+    let m25: u64 := 33554431
+    let lo: u64 := p1 >> 38
+    let hi: u64 := p2 & m25
+    return lo + (hi << 26)
+}
+
+fn u51_3_fn(p0: u64, p1: u64, p2: u64, p3: u64) -> u64
+    returns spec.u51_3(p0, p1, p2, p3) below 2251799813685248
+    trace depends on nothing
+{
+    let lo: u64 := p2 >> 25
+    let hi: u64 := p3 & 4095
+    return lo + (hi << 39)
+}
+
+fn u51_4_fn(p0: u64, p1: u64, p2: u64, p3: u64) -> u64
+    returns spec.u51_4(p0, p1, p2, p3) below 2251799813685248
+    trace depends on nothing
+{
+    let m51: u64 := 2251799813685247
+    return (p3 >> 12) & m51
+}
+
+fn fe_add_w_fn(
+    stack(x86_64) a0: u64, stack(x86_64) a1: u64, stack(x86_64) a2: u64, stack(x86_64) a3: u64,
+    stack(x86_64) b0: u64, stack(x86_64) b1: u64, stack(x86_64) b2: u64, stack(x86_64) b3: u64,
+    stack(x86_64) w: u64
+) -> u64
+    requires w <= 3
+    returns spec.fe_add_w(a0, a1, a2, a3, b0, b1, b2, b3, w)
+    trace depends on w
+{
+    stack let s0: u64 := u51_0_fn(a0, a1, a2, a3) + u51_0_fn(b0, b1, b2, b3)
+    stack let s1: u64 := u51_1_fn(a0, a1, a2, a3) + u51_1_fn(b0, b1, b2, b3)
+    stack let s2: u64 := u51_2_fn(a0, a1, a2, a3) + u51_2_fn(b0, b1, b2, b3)
+    stack let s3: u64 := u51_3_fn(a0, a1, a2, a3) + u51_3_fn(b0, b1, b2, b3)
+    let s4: u64 := u51_4_fn(a0, a1, a2, a3) + u51_4_fn(b0, b1, b2, b3)
+    return norm5_pack_fn(s0, s1, s2, s3, s4, w)
+}
+
+fn fe_sub_w_fn(
+    stack(x86_64) a0: u64, stack(x86_64) a1: u64, stack(x86_64) a2: u64, stack(x86_64) a3: u64,
+    stack(x86_64) b0: u64, stack(x86_64) b1: u64, stack(x86_64) b2: u64, stack(x86_64) b3: u64,
+    stack(x86_64) w: u64
+) -> u64
+    requires w <= 3
+    returns spec.fe_sub_w(a0, a1, a2, a3, b0, b1, b2, b3, w)
+    trace depends on w
+{
+    let k0: u64 := 4503599627370458
+    let k1: u64 := 4503599627370494
+    stack let s0: u64 := u51_0_fn(a0, a1, a2, a3) + k0 - u51_0_fn(b0, b1, b2, b3)
+    stack let s1: u64 := u51_1_fn(a0, a1, a2, a3) + k1 - u51_1_fn(b0, b1, b2, b3)
+    stack let s2: u64 := u51_2_fn(a0, a1, a2, a3) + k1 - u51_2_fn(b0, b1, b2, b3)
+    stack let s3: u64 := u51_3_fn(a0, a1, a2, a3) + k1 - u51_3_fn(b0, b1, b2, b3)
+    let s4: u64 := u51_4_fn(a0, a1, a2, a3) + k1 - u51_4_fn(b0, b1, b2, b3)
+    return norm5_pack_fn(s0, s1, s2, s3, s4, w)
+}
+
+fn cswap_w_fn(kt: u64, a: u64, b: u64) -> u64
+    requires kt <= 1
+    returns spec.cswap_w(kt, a, b)
+    trace depends on nothing
+{
+    return select(kt == 1, b, a)
+}
+
+fn cbit_fn(y: u64, bt: u64) -> u64
+    requires y <= 2251799813685248, bt <= 1
+    returns spec.cbit(y, bt) below 2251799813685249
+    trace depends on nothing
+{
+    return select(bt == 1, y, 0)
+}
+
+fn step51_lo_fn(s0: u64, s1: u64, s2: u64, s3: u64, s4: u64, i: u64) -> u64
+    requires s0 < 4503599627370496, s1 < 4503599627370496, s2 < 4503599627370496
+    requires s3 < 4503599627370496, s4 <= 4503599627370496, i <= 3
+    returns spec.step51_w(s0, s1, s2, s3, s4, i) below 2251799813685248
+    trace depends on i
+{
+    let x0: u64 := s0 & 2251799813685247
+    let t1: u64 := s1 + (s0 >> 51)
+    let x1: u64 := t1 & 2251799813685247
+    let t2: u64 := s2 + (t1 >> 51)
+    let x2: u64 := t2 & 2251799813685247
+    let t3: u64 := s3 + (t2 >> 51)
+    let x3: u64 := t3 & 2251799813685247
+    let t4: u64 := s4 + (t3 >> 51)
+    let c4: u64 := t4 >> 51
+    let u0: u64 := x0 + c4 * 19
+    if i == 0 { return u0 & 2251799813685247 }
+    let u1: u64 := x1 + (u0 >> 51)
+    if i == 1 { return u1 & 2251799813685247 }
+    let u2: u64 := x2 + (u1 >> 51)
+    if i == 2 { return u2 & 2251799813685247 }
+    let u3: u64 := x3 + (u2 >> 51)
+    return u3 & 2251799813685247
+}
+
+fn step51_hi_fn(s0: u64, s1: u64, s2: u64, s3: u64, s4: u64) -> u64
+    requires s0 < 4503599627370496, s1 < 4503599627370496, s2 < 4503599627370496
+    requires s3 < 4503599627370496, s4 <= 4503599627370496
+    returns spec.step51_w(s0, s1, s2, s3, s4, 4) below 2251799813685249
+    trace depends on nothing
+{
+    let x0: u64 := s0 & 2251799813685247
+    let t1: u64 := s1 + (s0 >> 51)
+    let x1: u64 := t1 & 2251799813685247
+    let t2: u64 := s2 + (t1 >> 51)
+    let x2: u64 := t2 & 2251799813685247
+    let t3: u64 := s3 + (t2 >> 51)
+    let x3: u64 := t3 & 2251799813685247
+    let t4: u64 := s4 + (t3 >> 51)
+    let x4: u64 := t4 & 2251799813685247
+    let c4: u64 := t4 >> 51
+    let u0: u64 := x0 + c4 * 19
+    let u1: u64 := x1 + (u0 >> 51)
+    let u2: u64 := x2 + (u1 >> 51)
+    let u3: u64 := x3 + (u2 >> 51)
+    return x4 + (u3 >> 51)
+}
+
+fn mul51_fn(
+    stack(x86_64) p0_in: u64, stack(x86_64) p1_in: u64, stack(x86_64) p2_in: u64,
+    stack(x86_64) p3_in: u64, stack(x86_64) p4_in: u64,
+    stack(x86_64) b0_in: u64, stack(x86_64) b1_in: u64,
+    stack(x86_64) b2_in: u64, stack(x86_64) b3_in: u64,
+    stack(x86_64) lim: u64, stack(x86_64) w: u64
+) -> u64
+    requires p0_in < 2251799813685248, p1_in < 2251799813685248, p2_in < 2251799813685248
+    requires p3_in < 2251799813685248, p4_in <= 2251799813685248, lim <= 255, w <= 3
+    returns spec.mul51_loop(0, 0, 0, 0, 0, p0_in, p1_in, p2_in, p3_in, p4_in, b0_in, b1_in, b2_in, b3_in, 0, lim, w)
+    trace depends on lim, w
+    stack 512
+{
+    stack var a0: u64 := 0
+    stack var a1: u64 := 0
+    stack var a2: u64 := 0
+    stack var a3: u64 := 0
+    stack var a4: u64 := 0
+    stack var p0: u64 := p0_in
+    stack var p1: u64 := p1_in
+    stack var p2: u64 := p2_in
+    stack var p3: u64 := p3_in
+    stack var p4: u64 := p4_in
+    stack var b0: u64 := b0_in
+    stack var b1: u64 := b1_in
+    stack var b2: u64 := b2_in
+    stack var b3: u64 := b3_in
+    stack var step: u64 := 0
+    while step < lim
+        maintains step <= lim
+        maintains a0 < 2251799813685248, a1 < 2251799813685248, a2 < 2251799813685248
+        maintains a3 < 2251799813685248, a4 <= 2251799813685248
+        maintains p0 < 2251799813685248, p1 < 2251799813685248, p2 < 2251799813685248
+        maintains p3 < 2251799813685248, p4 <= 2251799813685248
+        maintains spec.mul51_loop(0, 0, 0, 0, 0, p0_in, p1_in, p2_in, p3_in, p4_in, b0_in, b1_in, b2_in, b3_in, 0, lim, w)
+                  == spec.mul51_loop(a0, a1, a2, a3, a4, p0, p1, p2, p3, p4, b0, b1, b2, b3, step, lim, w)
+        decreases lim - step
+    {
+        stack var bt: u64 := 0
+        if step < 64 {
+            bt := b0 & 1
+            b0 := b0 >> 1
+        } else if step < 128 {
+            bt := b1 & 1
+            b1 := b1 >> 1
+        } else if step < 192 {
+            bt := b2 & 1
+            b2 := b2 >> 1
+        } else {
+            bt := b3 & 1
+            b3 := b3 >> 1
+        }
+        stack let s0: u64 := a0 + cbit_fn(p0, bt)
+        stack let s1: u64 := a1 + cbit_fn(p1, bt)
+        stack let s2: u64 := a2 + cbit_fn(p2, bt)
+        stack let s3: u64 := a3 + cbit_fn(p3, bt)
+        stack let s4: u64 := a4 + cbit_fn(p4, bt)
+        a0 := step51_lo_fn(s0, s1, s2, s3, s4, 0)
+        a1 := step51_lo_fn(s0, s1, s2, s3, s4, 1)
+        a2 := step51_lo_fn(s0, s1, s2, s3, s4, 2)
+        a3 := step51_lo_fn(s0, s1, s2, s3, s4, 3)
+        a4 := step51_hi_fn(s0, s1, s2, s3, s4)
+        stack let d0: u64 := p0 + p0
+        stack let d1: u64 := p1 + p1
+        stack let d2: u64 := p2 + p2
+        stack let d3: u64 := p3 + p3
+        stack let d4: u64 := p4 + p4
+        p0 := step51_lo_fn(d0, d1, d2, d3, d4, 0)
+        p1 := step51_lo_fn(d0, d1, d2, d3, d4, 1)
+        p2 := step51_lo_fn(d0, d1, d2, d3, d4, 2)
+        p3 := step51_lo_fn(d0, d1, d2, d3, d4, 3)
+        p4 := step51_hi_fn(d0, d1, d2, d3, d4)
+        step := step + 1
+    }
+    return norm5_pack_fn(a0, a1, a2, a3, a4, w)
+}
+
+fn fe_mul_w_fn(
+    stack(x86_64) a0: u64, stack(x86_64) a1: u64, stack(x86_64) a2: u64, stack(x86_64) a3: u64,
+    stack(x86_64) b0: u64, stack(x86_64) b1: u64, stack(x86_64) b2: u64, stack(x86_64) b3: u64,
+    w: u64
+) -> u64
+    requires w <= 3
+    returns spec.fe_mul_w(a0, a1, a2, a3, b0, b1, b2, b3, w)
+    trace depends on w
+    stack 768
+{
+    stack let p0: u64 := u51_0_fn(a0, a1, a2, a3)
+    stack let p1: u64 := u51_1_fn(a0, a1, a2, a3)
+    stack let p2: u64 := u51_2_fn(a0, a1, a2, a3)
+    stack let p3: u64 := u51_3_fn(a0, a1, a2, a3)
+    let p4: u64 := u51_4_fn(a0, a1, a2, a3)
+    return mul51_fn(p0, p1, p2, p3, p4, b0, b1, b2, b3, 255, w)
+}
+
+fn fe_sq_w_fn(a0: u64, a1: u64, a2: u64, a3: u64, w: u64) -> u64
+    requires w <= 3
+    returns spec.fe_sq_w(a0, a1, a2, a3, w)
+    trace depends on w
+    stack 896
+{
+    return fe_mul_w_fn(a0, a1, a2, a3, a0, a1, a2, a3, w)
+}
+
+fn fe_a24_w_fn(a0: u64, a1: u64, a2: u64, a3: u64, w: u64) -> u64
+    requires w <= 3
+    returns spec.fe_a24_w(a0, a1, a2, a3, w)
+    trace depends on w
+    stack 768
+{
+    stack let p0: u64 := u51_0_fn(a0, a1, a2, a3)
+    stack let p1: u64 := u51_1_fn(a0, a1, a2, a3)
+    stack let p2: u64 := u51_2_fn(a0, a1, a2, a3)
+    stack let p3: u64 := u51_3_fn(a0, a1, a2, a3)
+    let p4: u64 := u51_4_fn(a0, a1, a2, a3)
+    return mul51_fn(p0, p1, p2, p3, p4, 121665, 0, 0, 0, 17, w)
+}
+
+fn fe_inv_acc_fn(
+    stack(x86_64) a0: u64, stack(x86_64) a1: u64, stack(x86_64) a2: u64, stack(x86_64) a3: u64,
+    stack(x86_64) b0: u64, stack(x86_64) b1: u64, stack(x86_64) b2: u64, stack(x86_64) b3: u64,
+    bit: u64, w: u64
+) -> u64
+    requires bit < 255, w <= 3
+    returns spec.fe_inv_acc(a0, a1, a2, a3, b0, b1, b2, b3, bit, w)
+    trace depends on bit, w
+    stack 1024
+{
+    if bit != 2 && bit != 4 {
+        return fe_mul_w_fn(a0, a1, a2, a3, b0, b1, b2, b3, w)
+    }
+    if w == 0 { return a0 }
+    if w == 1 { return a1 }
+    if w == 2 { return a2 }
+    return a3
+}
+
+fn fe_inv_w_fn(z0: u64, z1: u64, z2: u64, z3: u64, w: u64) -> u64
+    requires w <= 3
+    returns spec.fe_inv_w(z0, z1, z2, z3, w)
+    trace depends on w
+    stack 1280
+{
+    stack var a0: u64 := 1
+    stack var a1: u64 := 0
+    stack var a2: u64 := 0
+    stack var a3: u64 := 0
+    stack var b0: u64 := z0
+    stack var b1: u64 := z1
+    stack var b2: u64 := z2
+    stack var b3: u64 := z3
+    for bit in 0..255
+        maintains spec.fe_inv_w(z0, z1, z2, z3, w) == spec.fe_inv_loop(a0, a1, a2, a3, b0, b1, b2, b3, bit, w)
+    {
+        stack let na0: u64 := fe_inv_acc_fn(a0, a1, a2, a3, b0, b1, b2, b3, bit, 0)
+        stack let na1: u64 := fe_inv_acc_fn(a0, a1, a2, a3, b0, b1, b2, b3, bit, 1)
+        stack let na2: u64 := fe_inv_acc_fn(a0, a1, a2, a3, b0, b1, b2, b3, bit, 2)
+        stack let na3: u64 := fe_inv_acc_fn(a0, a1, a2, a3, b0, b1, b2, b3, bit, 3)
+        stack let nb0: u64 := fe_sq_w_fn(b0, b1, b2, b3, 0)
+        stack let nb1: u64 := fe_sq_w_fn(b0, b1, b2, b3, 1)
+        stack let nb2: u64 := fe_sq_w_fn(b0, b1, b2, b3, 2)
+        let nb3: u64 := fe_sq_w_fn(b0, b1, b2, b3, 3)
+        a0 := na0
+        a1 := na1
+        a2 := na2
+        a3 := na3
+        b0 := nb0
+        b1 := nb1
+        b2 := nb2
+        b3 := nb3
+    }
+    if w == 0 { return a0 }
+    if w == 1 { return a1 }
+    if w == 2 { return a2 }
+    return a3
+}
+
+fn clamp_byte_fn(k: sn bytes, sn: number, i: u64) -> u64
+    requires sn >= 32, sn <= 32, i < 32
+    returns spec.clamp_byte(k, i) below 256
+    trace depends on sn, i
+{
+    if i == 0 {
+        let b0: u64 := k[0]
+        return (b0 >> 3) << 3
+    }
+    if i == 31 {
+        let b31: u64 := k[31]
+        return (b31 & 63) + 64
+    }
+    return k[i]
+}
+
+fn k_bit_fn(k: sn bytes, sn: number, t: u64) -> u64
+    requires sn >= 32, sn <= 32, t < 255
+    returns spec.k_bit(k, t) below 2
+    trace depends on sn, t
+{
+    let b: u64 := clamp_byte_fn(k, sn, t >> 3)
+    let sh: u64 := t & 7
+    if sh == 0 { return b & 1 }
+    if sh == 1 { return (b >> 1) & 1 }
+    if sh == 2 { return (b >> 2) & 1 }
+    if sh == 3 { return (b >> 3) & 1 }
+    if sh == 4 { return (b >> 4) & 1 }
+    if sh == 5 { return (b >> 5) & 1 }
+    if sh == 6 { return (b >> 6) & 1 }
+    return (b >> 7) & 1
+}
+
+fn u_byte_fn(u: un bytes, un: number, i: u64) -> u64
+    requires un >= 32, un <= 32, i < 32
+    returns spec.u_byte(u, i) below 256
+    trace depends on un, i
+{
+    if i == 31 {
+        let b31: u64 := u[31]
+        return b31 & 127
+    }
+    return u[i]
+}
+
+fn u_word_raw_fn(u: un bytes, un: number, w: u64) -> u64
+    requires un >= 32, un <= 32, w <= 3
+    returns spec.u_word_raw(u, w)
+    trace depends on un, w
+{
+    let base: u64 := w << 3
+    stack let b0: u64 := u_byte_fn(u, un, base)
+    stack let b1: u64 := u_byte_fn(u, un, base + 1)
+    stack let b2: u64 := u_byte_fn(u, un, base + 2)
+    stack let b3: u64 := u_byte_fn(u, un, base + 3)
+    stack let b4: u64 := u_byte_fn(u, un, base + 4)
+    stack let b5: u64 := u_byte_fn(u, un, base + 5)
+    stack let b6: u64 := u_byte_fn(u, un, base + 6)
+    let b7: u64 := u_byte_fn(u, un, base + 7)
+    return b0 + (b1 << 8) + (b2 << 16) + (b3 << 24) + (b4 << 32) + (b5 << 40) + (b6 << 48) + (b7 << 56)
+}
+
+fn decode_u_w_fn(u: un bytes, un: number, w: u64) -> u64
+    requires un >= 32, un <= 32, w <= 3
+    returns spec.decode_u_w(u, w)
+    trace depends on un, w
+{
+    stack let w0: u64 := u_word_raw_fn(u, un, 0)
+    stack let w1: u64 := u_word_raw_fn(u, un, 1)
+    stack let w2: u64 := u_word_raw_fn(u, un, 2)
+    let w3: u64 := u_word_raw_fn(u, un, 3)
+    return fe_add_w_fn(w0, w1, w2, w3, 0, 0, 0, 0, w)
+}
+
+fn mont_z2_rhs_fn(
+    stack(x86_64) aa0: u64, stack(x86_64) aa1: u64, stack(x86_64) aa2: u64, stack(x86_64) aa3: u64,
+    stack(x86_64) e0: u64, stack(x86_64) e1: u64, stack(x86_64) e2: u64, stack(x86_64) e3: u64,
+    w: u64
+) -> u64
+    requires w <= 3
+    returns spec.mont_z2_rhs(aa0, aa1, aa2, aa3, e0, e1, e2, e3, w)
+    trace depends on w
+    stack 1024
+{
+    stack let k0: u64 := fe_a24_w_fn(e0, e1, e2, e3, 0)
+    stack let k1: u64 := fe_a24_w_fn(e0, e1, e2, e3, 1)
+    stack let k2: u64 := fe_a24_w_fn(e0, e1, e2, e3, 2)
+    let k3: u64 := fe_a24_w_fn(e0, e1, e2, e3, 3)
+    return fe_add_w_fn(aa0, aa1, aa2, aa3, k0, k1, k2, k3, w)
+}
+
+fn mont_z2_from_ae_fn(
+    stack(x86_64) aa0: u64, stack(x86_64) aa1: u64, stack(x86_64) aa2: u64, stack(x86_64) aa3: u64,
+    stack(x86_64) e0: u64, stack(x86_64) e1: u64, stack(x86_64) e2: u64, stack(x86_64) e3: u64,
+    w: u64
+) -> u64
+    requires w <= 3
+    returns spec.mont_z2_from_ae(aa0, aa1, aa2, aa3, e0, e1, e2, e3, w)
+    trace depends on w
+    stack 1280
+{
+    stack let t0: u64 := mont_z2_rhs_fn(aa0, aa1, aa2, aa3, e0, e1, e2, e3, 0)
+    stack let t1: u64 := mont_z2_rhs_fn(aa0, aa1, aa2, aa3, e0, e1, e2, e3, 1)
+    stack let t2: u64 := mont_z2_rhs_fn(aa0, aa1, aa2, aa3, e0, e1, e2, e3, 2)
+    let t3: u64 := mont_z2_rhs_fn(aa0, aa1, aa2, aa3, e0, e1, e2, e3, 3)
+    return fe_mul_w_fn(e0, e1, e2, e3, t0, t1, t2, t3, w)
+}
+
+fn mont_z2_from_aabb_fn(
+    stack(x86_64) aa0: u64, stack(x86_64) aa1: u64, stack(x86_64) aa2: u64, stack(x86_64) aa3: u64,
+    stack(x86_64) bb0: u64, stack(x86_64) bb1: u64, stack(x86_64) bb2: u64, stack(x86_64) bb3: u64,
+    w: u64
+) -> u64
+    requires w <= 3
+    returns spec.mont_z2_from_aabb(aa0, aa1, aa2, aa3, bb0, bb1, bb2, bb3, w)
+    trace depends on w
+    stack 1536
+{
+    stack let e0: u64 := fe_sub_w_fn(aa0, aa1, aa2, aa3, bb0, bb1, bb2, bb3, 0)
+    stack let e1: u64 := fe_sub_w_fn(aa0, aa1, aa2, aa3, bb0, bb1, bb2, bb3, 1)
+    stack let e2: u64 := fe_sub_w_fn(aa0, aa1, aa2, aa3, bb0, bb1, bb2, bb3, 2)
+    let e3: u64 := fe_sub_w_fn(aa0, aa1, aa2, aa3, bb0, bb1, bb2, bb3, 3)
+    return mont_z2_from_ae_fn(aa0, aa1, aa2, aa3, e0, e1, e2, e3, w)
+}
+
+fn mont_add_sq_fn(
+    stack(x86_64) da0: u64, stack(x86_64) da1: u64, stack(x86_64) da2: u64, stack(x86_64) da3: u64,
+    stack(x86_64) cb0: u64, stack(x86_64) cb1: u64, stack(x86_64) cb2: u64, stack(x86_64) cb3: u64,
+    w: u64
+) -> u64
+    requires w <= 3
+    returns spec.mont_add_sq_w(da0, da1, da2, da3, cb0, cb1, cb2, cb3, w)
+    trace depends on w
+    stack 1152
+{
+    stack let s0: u64 := fe_add_w_fn(da0, da1, da2, da3, cb0, cb1, cb2, cb3, 0)
+    stack let s1: u64 := fe_add_w_fn(da0, da1, da2, da3, cb0, cb1, cb2, cb3, 1)
+    stack let s2: u64 := fe_add_w_fn(da0, da1, da2, da3, cb0, cb1, cb2, cb3, 2)
+    let s3: u64 := fe_add_w_fn(da0, da1, da2, da3, cb0, cb1, cb2, cb3, 3)
+    return fe_sq_w_fn(s0, s1, s2, s3, w)
+}
+
+fn mont_sub_sq_fn(
+    stack(x86_64) da0: u64, stack(x86_64) da1: u64, stack(x86_64) da2: u64, stack(x86_64) da3: u64,
+    stack(x86_64) cb0: u64, stack(x86_64) cb1: u64, stack(x86_64) cb2: u64, stack(x86_64) cb3: u64,
+    w: u64
+) -> u64
+    requires w <= 3
+    returns spec.mont_sub_sq_w(da0, da1, da2, da3, cb0, cb1, cb2, cb3, w)
+    trace depends on w
+    stack 1152
+{
+    stack let s0: u64 := fe_sub_w_fn(da0, da1, da2, da3, cb0, cb1, cb2, cb3, 0)
+    stack let s1: u64 := fe_sub_w_fn(da0, da1, da2, da3, cb0, cb1, cb2, cb3, 1)
+    stack let s2: u64 := fe_sub_w_fn(da0, da1, da2, da3, cb0, cb1, cb2, cb3, 2)
+    let s3: u64 := fe_sub_w_fn(da0, da1, da2, da3, cb0, cb1, cb2, cb3, 3)
+    return fe_sq_w_fn(s0, s1, s2, s3, w)
+}
+
+fn ladder_loop_fn(
+    stack(x86_64) x1_0: u64, stack(x86_64) x1_1: u64,
+    stack(x86_64) x1_2: u64, stack(x86_64) x1_3: u64,
+    stack(x86_64) scalar: sn bytes, stack(x86_64) sn: number,
+    stack(x86_64) out_slot: u64
+) -> u64
+    requires sn >= 32, sn <= 32, out_slot <= 7
+    returns spec.ladder_loop(
+        x1_0, x1_1, x1_2, x1_3, scalar,
+        1, 0, 0, 0, 0, 0, 0, 0,
+        x1_0, x1_1, x1_2, x1_3, 1, 0, 0, 0,
+        0, 0, out_slot)
+    trace depends on sn, out_slot
+    stack 2048
+{
+    stack var s0: u64 := 1
+    stack var s1: u64 := 0
+    stack var s2: u64 := 0
+    stack var s3: u64 := 0
+    stack var s4: u64 := 0
+    stack var s5: u64 := 0
+    stack var s6: u64 := 0
+    stack var s7: u64 := 0
+    stack var s8: u64 := x1_0
+    stack var s9: u64 := x1_1
+    stack var s10: u64 := x1_2
+    stack var s11: u64 := x1_3
+    stack var s12: u64 := 1
+    stack var s13: u64 := 0
+    stack var s14: u64 := 0
+    stack var s15: u64 := 0
+    stack var kt: u64 := 0
+
+    stack var st: u64 := 0
+    while st < 4080
+        maintains st <= 4080, kt <= 1
+        maintains spec.ladder_loop(
+                      x1_0, x1_1, x1_2, x1_3, scalar,
+                      1, 0, 0, 0, 0, 0, 0, 0,
+                      x1_0, x1_1, x1_2, x1_3, 1, 0, 0, 0,
+                      0, 0, out_slot)
+                  == spec.ladder_loop(
+                      x1_0, x1_1, x1_2, x1_3, scalar,
+                      s0, s1, s2, s3, s4, s5, s6, s7,
+                      s8, s9, s10, s11, s12, s13, s14, s15,
+                      kt, st, out_slot)
+        decreases 4080 - st
+    {
+        let phase: u64 := st & 15
+        if phase == 0 {
+            let bit_idx: u64 := 254 - (st >> 4)
+            kt := k_bit_fn(scalar, sn, bit_idx)
+            st := st + 1
+            continue
+        }
+        if phase == 1 || phase == 10 {
+            stack let n0: u64 := cswap_w_fn(kt, s0, s8)
+            stack let n1: u64 := cswap_w_fn(kt, s1, s9)
+            stack let n2: u64 := cswap_w_fn(kt, s2, s10)
+            stack let n3: u64 := cswap_w_fn(kt, s3, s11)
+            stack let n8: u64 := cswap_w_fn(kt, s8, s0)
+            stack let n9: u64 := cswap_w_fn(kt, s9, s1)
+            stack let n10: u64 := cswap_w_fn(kt, s10, s2)
+            let n11: u64 := cswap_w_fn(kt, s11, s3)
+            s0 := n0
+            s1 := n1
+            s2 := n2
+            s3 := n3
+            s8 := n8
+            s9 := n9
+            s10 := n10
+            s11 := n11
+            st := st + 1
+            continue
+        }
+        if phase == 2 || phase == 11 {
+            stack let n4: u64 := cswap_w_fn(kt, s4, s12)
+            stack let n5: u64 := cswap_w_fn(kt, s5, s13)
+            stack let n6: u64 := cswap_w_fn(kt, s6, s14)
+            stack let n7: u64 := cswap_w_fn(kt, s7, s15)
+            stack let n12: u64 := cswap_w_fn(kt, s12, s4)
+            stack let n13: u64 := cswap_w_fn(kt, s13, s5)
+            stack let n14: u64 := cswap_w_fn(kt, s14, s6)
+            let n15: u64 := cswap_w_fn(kt, s15, s7)
+            s4 := n4
+            s5 := n5
+            s6 := n6
+            s7 := n7
+            s12 := n12
+            s13 := n13
+            s14 := n14
+            s15 := n15
+            st := st + 1
+            continue
+        }
+        if phase == 3 {
+            stack let n0: u64 := fe_add_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 0)
+            stack let n1: u64 := fe_add_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 1)
+            stack let n2: u64 := fe_add_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 2)
+            stack let n3: u64 := fe_add_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 3)
+            stack let n4: u64 := fe_sub_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 0)
+            stack let n5: u64 := fe_sub_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 1)
+            stack let n6: u64 := fe_sub_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 2)
+            let n7: u64 := fe_sub_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 3)
+            s0 := n0
+            s1 := n1
+            s2 := n2
+            s3 := n3
+            s4 := n4
+            s5 := n5
+            s6 := n6
+            s7 := n7
+            st := st + 1
+            continue
+        }
+        if phase == 4 {
+            stack let n8: u64 := fe_add_w_fn(s8, s9, s10, s11, s12, s13, s14, s15, 0)
+            stack let n9: u64 := fe_add_w_fn(s8, s9, s10, s11, s12, s13, s14, s15, 1)
+            stack let n10: u64 := fe_add_w_fn(s8, s9, s10, s11, s12, s13, s14, s15, 2)
+            stack let n11: u64 := fe_add_w_fn(s8, s9, s10, s11, s12, s13, s14, s15, 3)
+            stack let n12: u64 := fe_sub_w_fn(s8, s9, s10, s11, s12, s13, s14, s15, 0)
+            stack let n13: u64 := fe_sub_w_fn(s8, s9, s10, s11, s12, s13, s14, s15, 1)
+            stack let n14: u64 := fe_sub_w_fn(s8, s9, s10, s11, s12, s13, s14, s15, 2)
+            let n15: u64 := fe_sub_w_fn(s8, s9, s10, s11, s12, s13, s14, s15, 3)
+            s8 := n8
+            s9 := n9
+            s10 := n10
+            s11 := n11
+            s12 := n12
+            s13 := n13
+            s14 := n14
+            s15 := n15
+            st := st + 1
+            continue
+        }
+        if phase == 5 {
+            stack let n8: u64 := fe_mul_w_fn(s12, s13, s14, s15, s0, s1, s2, s3, 0)
+            stack let n9: u64 := fe_mul_w_fn(s12, s13, s14, s15, s0, s1, s2, s3, 1)
+            stack let n10: u64 := fe_mul_w_fn(s12, s13, s14, s15, s0, s1, s2, s3, 2)
+            stack let n11: u64 := fe_mul_w_fn(s12, s13, s14, s15, s0, s1, s2, s3, 3)
+            stack let n12: u64 := fe_mul_w_fn(s8, s9, s10, s11, s4, s5, s6, s7, 0)
+            stack let n13: u64 := fe_mul_w_fn(s8, s9, s10, s11, s4, s5, s6, s7, 1)
+            stack let n14: u64 := fe_mul_w_fn(s8, s9, s10, s11, s4, s5, s6, s7, 2)
+            let n15: u64 := fe_mul_w_fn(s8, s9, s10, s11, s4, s5, s6, s7, 3)
+            s8 := n8
+            s9 := n9
+            s10 := n10
+            s11 := n11
+            s12 := n12
+            s13 := n13
+            s14 := n14
+            s15 := n15
+            st := st + 1
+            continue
+        }
+        if phase == 6 {
+            stack let n0: u64 := fe_sq_w_fn(s0, s1, s2, s3, 0)
+            stack let n1: u64 := fe_sq_w_fn(s0, s1, s2, s3, 1)
+            stack let n2: u64 := fe_sq_w_fn(s0, s1, s2, s3, 2)
+            stack let n3: u64 := fe_sq_w_fn(s0, s1, s2, s3, 3)
+            stack let n4: u64 := fe_sq_w_fn(s4, s5, s6, s7, 0)
+            stack let n5: u64 := fe_sq_w_fn(s4, s5, s6, s7, 1)
+            stack let n6: u64 := fe_sq_w_fn(s4, s5, s6, s7, 2)
+            let n7: u64 := fe_sq_w_fn(s4, s5, s6, s7, 3)
+            s0 := n0
+            s1 := n1
+            s2 := n2
+            s3 := n3
+            s4 := n4
+            s5 := n5
+            s6 := n6
+            s7 := n7
+            st := st + 1
+            continue
+        }
+        if phase == 7 {
+            stack let n0: u64 := fe_mul_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 0)
+            stack let n1: u64 := fe_mul_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 1)
+            stack let n2: u64 := fe_mul_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 2)
+            stack let n3: u64 := fe_mul_w_fn(s0, s1, s2, s3, s4, s5, s6, s7, 3)
+            stack let n4: u64 := mont_z2_from_aabb_fn(s0, s1, s2, s3, s4, s5, s6, s7, 0)
+            stack let n5: u64 := mont_z2_from_aabb_fn(s0, s1, s2, s3, s4, s5, s6, s7, 1)
+            stack let n6: u64 := mont_z2_from_aabb_fn(s0, s1, s2, s3, s4, s5, s6, s7, 2)
+            let n7: u64 := mont_z2_from_aabb_fn(s0, s1, s2, s3, s4, s5, s6, s7, 3)
+            s0 := n0
+            s1 := n1
+            s2 := n2
+            s3 := n3
+            s4 := n4
+            s5 := n5
+            s6 := n6
+            s7 := n7
+            st := st + 1
+            continue
+        }
+        if phase == 8 {
+            stack let n8: u64 := mont_add_sq_fn(s8, s9, s10, s11, s12, s13, s14, s15, 0)
+            stack let n9: u64 := mont_add_sq_fn(s8, s9, s10, s11, s12, s13, s14, s15, 1)
+            stack let n10: u64 := mont_add_sq_fn(s8, s9, s10, s11, s12, s13, s14, s15, 2)
+            stack let n11: u64 := mont_add_sq_fn(s8, s9, s10, s11, s12, s13, s14, s15, 3)
+            stack let n12: u64 := mont_sub_sq_fn(s8, s9, s10, s11, s12, s13, s14, s15, 0)
+            stack let n13: u64 := mont_sub_sq_fn(s8, s9, s10, s11, s12, s13, s14, s15, 1)
+            stack let n14: u64 := mont_sub_sq_fn(s8, s9, s10, s11, s12, s13, s14, s15, 2)
+            let n15: u64 := mont_sub_sq_fn(s8, s9, s10, s11, s12, s13, s14, s15, 3)
+            s8 := n8
+            s9 := n9
+            s10 := n10
+            s11 := n11
+            s12 := n12
+            s13 := n13
+            s14 := n14
+            s15 := n15
+            st := st + 1
+            continue
+        }
+        if phase == 9 {
+            stack let n12: u64 := fe_mul_w_fn(x1_0, x1_1, x1_2, x1_3, s12, s13, s14, s15, 0)
+            stack let n13: u64 := fe_mul_w_fn(x1_0, x1_1, x1_2, x1_3, s12, s13, s14, s15, 1)
+            stack let n14: u64 := fe_mul_w_fn(x1_0, x1_1, x1_2, x1_3, s12, s13, s14, s15, 2)
+            let n15: u64 := fe_mul_w_fn(x1_0, x1_1, x1_2, x1_3, s12, s13, s14, s15, 3)
+            s12 := n12
+            s13 := n13
+            s14 := n14
+            s15 := n15
+            st := st + 1
+            continue
+        }
+        st := st + 1
+    }
+    if out_slot == 0 { return s0 }
+    if out_slot == 1 { return s1 }
+    if out_slot == 2 { return s2 }
+    if out_slot == 3 { return s3 }
+    if out_slot == 4 { return s4 }
+    if out_slot == 5 { return s5 }
+    if out_slot == 6 { return s6 }
+    return s7
+}
+
+fn ladder_out_fn(
+    stack(x86_64) scalar: sn bytes, stack(x86_64) sn: number,
+    stack(x86_64) u_in: un bytes, stack(x86_64) un: number,
+    stack(x86_64) out_slot: u64
+) -> u64
+    requires sn >= 32, sn <= 32, un >= 32, un <= 32, out_slot <= 7
+    returns spec.ladder_out(scalar, u_in, out_slot)
+    trace depends on sn, un, out_slot
+    stack 2560
+{
+    stack let x1_0: u64 := decode_u_w_fn(u_in, un, 0)
+    stack let x1_1: u64 := decode_u_w_fn(u_in, un, 1)
+    stack let x1_2: u64 := decode_u_w_fn(u_in, un, 2)
+    let x1_3: u64 := decode_u_w_fn(u_in, un, 3)
+    return ladder_loop_fn(x1_0, x1_1, x1_2, x1_3, scalar, sn, out_slot)
+}
+
+fn byte_of_u64_fn(v: u64, j: u64) -> u64
+    requires j < 8
+    returns spec.byte_of_u64(v, j) below 256
+    trace depends on j
+{
+    if j == 0 { return v & 255 }
+    if j == 1 { return (v >> 8) & 255 }
+    if j == 2 { return (v >> 16) & 255 }
+    if j == 3 { return (v >> 24) & 255 }
+    if j == 4 { return (v >> 32) & 255 }
+    if j == 5 { return (v >> 40) & 255 }
+    if j == 6 { return (v >> 48) & 255 }
+    return v >> 56
+}
+
+fn x25519_scalarmult(
+    stack(x86_64) out: 32 bytes,
+    stack(x86_64) scalar: sn bytes, stack(x86_64) sn: number,
+    stack(x86_64) u_in: un bytes, stack(x86_64) un: number
+)
+    requires disjoint(out, scalar, 1), disjoint(out, u_in, 1)
+    requires sn >= 32, sn <= 32, un >= 32, un <= 32
+    ensures out = spec.x25519_spec(scalar, u_in)
+    trace depends on sn, un
+    stack 3072
+{
+    stack let x2_0: u64 := ladder_out_fn(scalar, sn, u_in, un, 0)
+    stack let x2_1: u64 := ladder_out_fn(scalar, sn, u_in, un, 1)
+    stack let x2_2: u64 := ladder_out_fn(scalar, sn, u_in, un, 2)
+    stack let x2_3: u64 := ladder_out_fn(scalar, sn, u_in, un, 3)
+    stack let z2_0: u64 := ladder_out_fn(scalar, sn, u_in, un, 4)
+    stack let z2_1: u64 := ladder_out_fn(scalar, sn, u_in, un, 5)
+    stack let z2_2: u64 := ladder_out_fn(scalar, sn, u_in, un, 6)
+    stack let z2_3: u64 := ladder_out_fn(scalar, sn, u_in, un, 7)
+
+    stack let iz0: u64 := fe_inv_w_fn(z2_0, z2_1, z2_2, z2_3, 0)
+    stack let iz1: u64 := fe_inv_w_fn(z2_0, z2_1, z2_2, z2_3, 1)
+    stack let iz2: u64 := fe_inv_w_fn(z2_0, z2_1, z2_2, z2_3, 2)
+    stack let iz3: u64 := fe_inv_w_fn(z2_0, z2_1, z2_2, z2_3, 3)
+
+    stack let r0: u64 := fe_mul_w_fn(x2_0, x2_1, x2_2, x2_3, iz0, iz1, iz2, iz3, 0)
+    stack let r1: u64 := fe_mul_w_fn(x2_0, x2_1, x2_2, x2_3, iz0, iz1, iz2, iz3, 1)
+    stack let r2: u64 := fe_mul_w_fn(x2_0, x2_1, x2_2, x2_3, iz0, iz1, iz2, iz3, 2)
+    stack let r3: u64 := fe_mul_w_fn(x2_0, x2_1, x2_2, x2_3, iz0, iz1, iz2, iz3, 3)
+
+    for i in 0..32
+        writes out[.. i] = spec.x25519_spec(scalar, u_in)
+    {
+        let w: u64 := i >> 3
+        let j: u64 := i & 7
+        if w == 0 {
+            out[i] := byte_of_u64_fn(r0, j)
+        } else if w == 1 {
+            out[i] := byte_of_u64_fn(r1, j)
+        } else if w == 2 {
+            out[i] := byte_of_u64_fn(r2, j)
+        } else {
+            out[i] := byte_of_u64_fn(r3, j)
+        }
+    }
+}

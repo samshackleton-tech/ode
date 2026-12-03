@@ -992,11 +992,15 @@ def _parse_spec_meta(lines):
 def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     """Structural candidate ordering for `need spec` opens:
     1. Skip calls that already have a known `.value` (`has_val == 1`).
-    2. Frontier calls (`deg <= 1`) in the goal's connected component (`in_goal == 1`),
-       non-recursive definitions first; when `prefer_chain=True` (`opened >= 1`), prefer active
-       chain tips (`deg == 1`) over untouched calls (`deg == 0`) so unrolling a recursive spec
-       proceeds linearly along one chain (`0->1->2->3->4`) instead of exponentially interleaving
-       both sides; tie-break newest (`highest idx`) first.
+    2. Frontier calls (`deg <= 1`) in the goal's connected component (`in_goal == 1`):
+       - when `prefer_chain=False` (`opened == 0`), sort by `(is_rec, deg != 1, -idx)`:
+         non-recursive definitions first, then connected frontier calls (`deg == 1`, such as
+         a loop-head hypothesis `loop(cur)`) before isolated degree-zero calls (`deg == 0`,
+         such as a back-edge `loop(next)`), tie-breaking newest (`highest idx`) first;
+       - when `prefer_chain=True` (`opened >= 1`), sort by `(deg != 1, is_rec, -idx)`:
+         prefer active chain tips (`deg == 1`) over degree-zero calls (`deg == 0`) so unrolling
+         a recursive spec proceeds linearly along one chain (`0->1->2->3->4`) instead of
+         interleaving both sides, tie-breaking non-recursive first, then newest (`highest idx`).
     3. Other frontier calls (`deg <= 1`, `in_goal == 0`), same priority.
     4. Interior calls (`deg >= 2`, `has_val == 0`) only if `include_interior` is True.
     Falls back to `reversed(range(count))` when call metadata is absent (`FROM_THE_START=1`)."""
@@ -1006,7 +1010,11 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     p1 = [r for r in live if r[2] == 1 and r[4] <= 1]
     p2 = [r for r in live if r[2] == 0 and r[4] <= 1]
     p3 = [r for r in live if r[4] >= 2] if include_interior else []
-    key = (lambda r: (0 if r[4] == 1 else 1, r[5], -r[0])) if prefer_chain else (lambda r: (r[5], -r[0]))
+    key = (
+        (lambda r: (0 if r[4] == 1 else 1, r[5], -r[0]))
+        if prefer_chain
+        else (lambda r: (r[5], 0 if r[4] == 1 else 1, -r[0]))
+    )
     p1.sort(key=key)
     p2.sort(key=key)
     p3.sort(key=lambda r: (-r[2], r[5], -r[0]))
