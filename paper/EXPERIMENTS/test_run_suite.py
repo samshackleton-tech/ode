@@ -835,56 +835,129 @@ class TestRunSuite(unittest.TestCase):
             run_suite._read_sse_response(resp_c, cancel_event=cancel, stall_timeout_s=5.0)
         self.assertTrue(resp_c.closed)
 
-        # Default stall_timeout_s=0.0 allows long silent thinking (>45s keepalives) without aborting
-        t_think = [100.0]
-        think_lines = [b": OPENROUTER PROCESSING\n"] * 6 + [
-            b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n',
-            b"data: [DONE]\n",
-        ]
-        def _think_readline():
-            if not think_lines:
-                return b""
-            t_think[0] += 10.0  # 60s of silent thinking before first token
-            return think_lines.pop(0)
-        resp_think = _FakeSSEResp([])
-        resp_think.readline = _think_readline
-        with mock.patch.object(run_suite.time, "monotonic", side_effect=lambda: t_think[0]):
-            c_th, u_th = run_suite._read_sse_response(resp_think, max_wait_s=240.0)
-        self.assertEqual(c_th, "ok")
-        self.assertEqual(u_th["finish_reason"], "stop")
+        # Real TCP socket tests against real CPython `http.client.HTTPResponse` / `SocketIO`
+        import http.client as _hc
+        import socket as _sock
+        import time
+        import urllib.request as _ur
 
-        # Short socket poll TimeoutError loops while waiting, then aborts promptly once cancel_event is set
-        poll_cancel = threading.Event()
-        t_poll = [100.0]
-        poll_calls = [0]
-        def _poll_readline():
-            poll_calls[0] += 1
-            t_poll[0] += 5.0
-            if poll_calls[0] == 2:
-                poll_cancel.set()
-            raise TimeoutError("timed out")
-        resp_poll = _FakeSSEResp([])
-        resp_poll.readline = _poll_readline
-        with mock.patch.object(run_suite.time, "monotonic", side_effect=lambda: t_poll[0]):
+        def _serve_sse(handler_fn):
+            srv = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+            srv.setsockopt(_sock.SOL_SOCKET, _sock.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", 0))
+            port = srv.getsockname()[1]
+            srv.listen(2)
+            def _run():
+                try:
+                    conn, _ = srv.accept()
+                    try:
+                        conn.settimeout(2.0)
+                        try:
+                            conn.recv(4096)
+                        except OSError:
+                            pass
+                        handler_fn(conn)
+                    finally:
+                        try:
+                            conn.close()
+                        except OSError:
+                            pass
+                finally:
+                    srv.close()
+            t = threading.Thread(target=_run, daemon=True)
+            t.start()
+            return f"http://127.0.0.1:{port}/sse", t
+
+        sse_hdr = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+
+        # 1. Slow TTFT > 5.0s (5.4s silence after headers) MUST succeed without poisoning SocketIO!
+        def _slow_ttft(conn):
+            conn.sendall(sse_hdr)
+            time.sleep(5.4)
+            conn.sendall(
+                b'data: {"choices":[{"delta":{"content":"survived_ttft"},"finish_reason":"stop"}]}\n'
+                b'data: {"usage":{"prompt_tokens":5,"completion_tokens":3,"cost":0.002}}\n'
+                b"data: [DONE]\n"
+            )
+        url1, th1 = _serve_sse(_slow_ttft)
+        with _ur.urlopen(url1, timeout=15.0) as r1:
+            c1, u1 = run_suite._read_sse_response(r1, max_wait_s=15.0, stall_timeout_s=0.0)
+        th1.join(timeout=2.0)
+        self.assertEqual(c1, "survived_ttft")
+        self.assertEqual(u1["finish_reason"], "stop")
+        self.assertAlmostEqual(u1["cost"], 0.002, places=6)
+
+        # 2. Mid-line cancellation aborts a blocked real socket immediately (< 0.8s)
+        stop_srv2 = threading.Event()
+        def _mid_line_hang(conn):
+            conn.sendall(sse_hdr)
+            conn.sendall(b'data: {"choices":[{"delta":{"content":"partial')  # no newline!
+            stop_srv2.wait(5.0)
+        url2, th2 = _serve_sse(_mid_line_hang)
+        cancel2 = threading.Event()
+        threading.Timer(0.15, cancel2.set).start()
+        t_c0 = time.monotonic()
+        with _ur.urlopen(url2, timeout=10.0) as r2:
             with self.assertRaises(run_suite._HedgeCancelled):
-                run_suite._read_sse_response(resp_poll, cancel_event=poll_cancel, max_wait_s=240.0)
-        self.assertEqual(poll_calls[0], 2)
-        self.assertTrue(resp_poll.closed)
+                run_suite._read_sse_response(r2, cancel_event=cancel2, max_wait_s=10.0)
+        dt_cancel = time.monotonic() - t_c0
+        stop_srv2.set()
+        th2.join(timeout=2.0)
+        self.assertLess(dt_cancel, 1.0, f"mid-line cancel took too long: {dt_cancel:.2f}s")
 
-        # Explicit stall_timeout_s > 0 still aborts keepalive-only stalls when opted in
-        t_clock = [100.0]
-        ka_left = [10]
-        def _keepalive_readline():
-            if ka_left[0] <= 0:
-                return b""
-            ka_left[0] -= 1
-            t_clock[0] += 10.0
-            return b": OPENROUTER PROCESSING\n"
-        resp_stall = _FakeSSEResp([])
-        resp_stall.readline = _keepalive_readline
-        with mock.patch.object(run_suite.time, "monotonic", side_effect=lambda: t_clock[0]):
+        # 3. Mid-line byte trickle exceeding `max_wait_s` aborts promptly on absolute deadline
+        stop_srv3 = threading.Event()
+        def _slow_trickle(conn):
+            conn.sendall(sse_hdr)
+            for b in b'data: {"choices":[{"delta":{"content":"slow_trickle"}}]}\n':
+                if stop_srv3.is_set():
+                    return
+                try:
+                    conn.sendall(bytes([b]))
+                except OSError:
+                    return
+                time.sleep(0.10)
+        url3, th3 = _serve_sse(_slow_trickle)
+        t_d0 = time.monotonic()
+        with _ur.urlopen(url3, timeout=10.0) as r3:
             with self.assertRaises(TimeoutError):
-                run_suite._read_sse_response(resp_stall, stall_timeout_s=25.0)
+                run_suite._read_sse_response(r3, max_wait_s=0.45, stall_timeout_s=0.0)
+        dt_dead = time.monotonic() - t_d0
+        stop_srv3.set()
+        th3.join(timeout=2.0)
+        self.assertLess(dt_dead, 1.2, f"mid-line deadline took too long: {dt_dead:.2f}s")
+
+        # 4. Truncated stream with partial content but neither [DONE] nor finish_reason is rejected
+        def _truncated_partial(conn):
+            conn.sendall(sse_hdr)
+            conn.sendall(b'data: {"choices":[{"delta":{"content":"half"}}]}\n')
+        url4, th4 = _serve_sse(_truncated_partial)
+        with _ur.urlopen(url4, timeout=10.0) as r4:
+            with self.assertRaises(_hc.IncompleteRead):
+                run_suite._read_sse_response(r4, max_wait_s=10.0)
+        th4.join(timeout=2.0)
+
+        # 5. Explicit stall_timeout_s > 0 aborts keepalive-only stalls on a real socket
+        stop_srv5 = threading.Event()
+        def _keepalive_only(conn):
+            conn.sendall(sse_hdr)
+            for _ in range(30):
+                if stop_srv5.is_set():
+                    return
+                try:
+                    conn.sendall(b": OPENROUTER PROCESSING\n")
+                except OSError:
+                    return
+                time.sleep(0.10)
+        url5, th5 = _serve_sse(_keepalive_only)
+        t_s0 = time.monotonic()
+        with _ur.urlopen(url5, timeout=10.0) as r5:
+            with self.assertRaises(TimeoutError):
+                run_suite._read_sse_response(r5, stall_timeout_s=0.35, max_wait_s=10.0)
+        dt_stall = time.monotonic() - t_s0
+        stop_srv5.set()
+        th5.join(timeout=2.0)
+        self.assertLess(dt_stall, 1.2, f"explicit stall_timeout_s took too long: {dt_stall:.2f}s")
 
     def test_22_aes128_ctr64_v30_fast_and_kcheck_memo(self):
         """aes128_ctr64 matches NIST SP 800-38A F.5.1, kcheck pure-int memo speeds evaluation, and v30-fast loads cleanly."""
@@ -983,6 +1056,25 @@ class TestRunSuite(unittest.TestCase):
         sp_sb = kcheck_ode.Spec((run_suite.TASKS_DIR / "aes_sbox16_spec.ode").read_text(encoding="utf-8"))
         self.assertEqual(sp_sb.call(kcheck_ode.Numbers(), "sbox", 0x53), 0xED)
         self.assertEqual(sp_sb.call(kcheck_ode.Numbers(), "sbox", 0x00), 0x63)
+        # Execute full FIPS 197 Appendix B encryption concretely on `aes128_encrypt_spec.ode`
+        sp_enc = kcheck_ode.Spec((run_suite.TASKS_DIR / "aes128_encrypt_spec.ode").read_text(encoding="utf-8"))
+        app_b_pt = list(bytes.fromhex("3243f6a8885a308d313198a2e0370734"))
+        app_b_rk = list(bytes.fromhex(
+            "2b7e151628aed2a6abf7158809cf4f3c"
+            "a0fafe1788542cb123a339392a6c7605"
+            "f2c295f27a96b9435935807a7359f67f"
+            "3d80477d4716fe3e1e237e446d7a883b"
+            "ef44a541a8525b7fb671253bdb0bad00"
+            "d4d1c6f87c839d87caf2b8bc11f915bc"
+            "6d88a37a110b3efddbf98641ca0093fd"
+            "4e54f70e5f5fc9f384a64fb24ea6dc4f"
+            "ead27321b58dbad2312bf5607f8d292f"
+            "ac7766f319fadc2128d12941575c006e"
+            "d014f9a8c9ee2589e13f0cc8b6630ca6"
+        ))
+        app_b_ct = bytes.fromhex("3925841d02dc09fbdc118597196a0b32")
+        got_app_b = bytes(sp_enc.call(kcheck_ode.Numbers(), "aes128_enc", app_b_pt, app_b_rk))
+        self.assertEqual(got_app_b, app_b_ct)
 
 
 if __name__ == "__main__":

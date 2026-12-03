@@ -24,6 +24,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -205,131 +206,179 @@ class _HedgeCancelled(Exception):
     """Raised internally when a losing hedged SSE stream is aborted after the winner arrives."""
 
 
-def _read_sse_response(
-    resp, *, cancel_event: "threading.Event | None" = None,
-    stall_timeout_s: float = 0.0, max_wait_s: float = 240.0,
-) -> tuple[str, dict]:
-    """Read an OpenRouter SSE chat-completions stream, assembling content, finish_reason,
-    and usage/cost while aborting promptly on cancellation (5s socket poll) without imposing
-    a short idle cut-off on silently thinking reasoning models. Overall duration is bounded
-    by `max_wait_s`; an optional explicit `stall_timeout_s > 0` enables idle-stall abort."""
-    # Short socket poll interval so losing hedges abort promptly on `cancel_event`.
+def _extract_response_socket(resp):
+    """Best-effort extraction of the underlying socket from a urllib/http.client response."""
     fp = getattr(resp, "fp", None)
     raw = getattr(fp, "raw", None)
     sock = getattr(raw, "_sock", None)
-    if sock is not None and hasattr(sock, "settimeout"):
-        poll_s = 5.0
-        if max_wait_s > 0:
-            poll_s = min(poll_s, float(max_wait_s))
-        if stall_timeout_s > 0:
-            poll_s = min(poll_s, float(stall_timeout_s))
+    if sock is None:
+        sock = getattr(raw, "sock", None)
+    if sock is None:
+        sock = getattr(fp, "_sock", None)
+    return sock
+
+
+def _abort_transport(resp, sock):
+    """Interrupt a blocked HTTP/TLS read by shutting down and closing the underlying socket."""
+    if sock is not None:
         try:
-            sock.settimeout(max(0.5, poll_s))
+            sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+    else:
+        try:
+            resp.close()
+        except Exception:
+            pass
+
+
+def _read_sse_response(
+    resp, *, cancel_event: "threading.Event | None" = None,
+    stall_timeout_s: float = 0.0, max_wait_s: float = 240.0,
+    deadline_monotonic: float | None = None,
+) -> tuple[str, dict]:
+    """Read an OpenRouter SSE chat-completions stream, assembling content, finish_reason,
+    and usage/cost. Uses a blocking read with an interrupt watchdog (never short retryable
+    socket timeouts, which poison CPython's `socket.SocketIO` on timeout) so silently
+    thinking models survive arbitrarily long TTFT pauses while losing hedges and absolute
+    deadlines still abort immediately even mid-line."""
+    t_start = time.monotonic()
+    abs_deadline = deadline_monotonic
+    if max_wait_s > 0:
+        cap = t_start + float(max_wait_s)
+        abs_deadline = cap if abs_deadline is None else min(abs_deadline, cap)
+
+    sock = _extract_response_socket(resp)
+    # Set the socket timeout strictly to the terminal wait bound (never a short poll).
+    if sock is not None and hasattr(sock, "settimeout"):
+        term_s = None
+        if abs_deadline is not None:
+            term_s = max(0.05, abs_deadline - t_start)
+        if stall_timeout_s > 0:
+            term_s = float(stall_timeout_s) if term_s is None else min(term_s, float(stall_timeout_s))
+        if term_s is not None:
+            try:
+                sock.settimeout(term_s)
+            except OSError:
+                pass
+
+    last_activity = [t_start]
+    abort_reason: list[str | None] = [None]
+    done_event = threading.Event()
+    wd_thread = None
+
+    if cancel_event is not None or abs_deadline is not None or stall_timeout_s > 0:
+        def _watchdog():
+            while not done_event.wait(0.05):
+                if cancel_event is not None and cancel_event.is_set():
+                    abort_reason[0] = "cancel"
+                    _abort_transport(resp, sock)
+                    return
+                now_w = time.monotonic()
+                if stall_timeout_s > 0 and (now_w - last_activity[0]) >= stall_timeout_s:
+                    abort_reason[0] = "stall"
+                    _abort_transport(resp, sock)
+                    return
+                if abs_deadline is not None and now_w >= abs_deadline:
+                    abort_reason[0] = "deadline"
+                    _abort_transport(resp, sock)
+                    return
+
+        wd_thread = threading.Thread(target=_watchdog, name="sse-watchdog", daemon=True)
+        wd_thread.start()
 
     content_parts: list[str] = []
     usage: dict = {}
     finish_reason: str | None = None
     saw_done = False
-    t_start = time.monotonic()
-    last_activity = t_start
 
-    while True:
-        if cancel_event is not None and cancel_event.is_set():
-            try:
-                resp.close()
-            except Exception:
-                pass
+    def _check_limits(now_t: float):
+        if cancel_event is not None and cancel_event.is_set() or abort_reason[0] == "cancel":
             raise _HedgeCancelled("losing hedge stream cancelled")
-        try:
-            raw_line = resp.readline()
-        except (TimeoutError, OSError) as exc:
-            now = time.monotonic()
-            if cancel_event is not None and cancel_event.is_set():
-                try:
-                    resp.close()
-                except Exception:
-                    pass
-                raise _HedgeCancelled("losing hedge stream cancelled") from exc
-            if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower():
-                if stall_timeout_s > 0 and (now - last_activity) >= stall_timeout_s:
-                    try:
-                        resp.close()
-                    except Exception:
-                        pass
+        if abort_reason[0] == "stall" or (stall_timeout_s > 0 and (now_t - last_activity[0]) >= stall_timeout_s):
+            raise TimeoutError(
+                f"OpenRouter SSE stream stalled for {now_t - last_activity[0]:.1f}s without token activity"
+            )
+        if abort_reason[0] == "deadline" or (abs_deadline is not None and now_t >= abs_deadline):
+            raise TimeoutError(
+                f"OpenRouter SSE stream exceeded {max_wait_s:.0f}s wait limit"
+            )
+
+    try:
+        while True:
+            _check_limits(time.monotonic())
+            try:
+                raw_line = resp.readline()
+            except (TimeoutError, OSError, http.client.HTTPException) as exc:
+                now = time.monotonic()
+                if cancel_event is not None and cancel_event.is_set() or abort_reason[0] == "cancel":
+                    raise _HedgeCancelled("losing hedge stream cancelled") from exc
+                if abort_reason[0] == "stall":
                     raise TimeoutError(
-                        f"OpenRouter SSE stream stalled for {now - last_activity:.1f}s without token activity"
+                        f"OpenRouter SSE stream stalled for {now - last_activity[0]:.1f}s without token activity"
                     ) from exc
-                if max_wait_s > 0 and (now - t_start) >= max_wait_s:
-                    try:
-                        resp.close()
-                    except Exception:
-                        pass
+                if abort_reason[0] == "deadline":
                     raise TimeoutError(
                         f"OpenRouter SSE stream exceeded {max_wait_s:.0f}s wait limit"
                     ) from exc
-                continue
-            raise
-        now = time.monotonic()
-        if not raw_line:
-            break
-        line = raw_line.decode("utf-8", "replace").strip()
-        if not line or line.startswith(":"):
-            if stall_timeout_s > 0 and (now - last_activity) >= stall_timeout_s:
-                try:
-                    resp.close()
-                except Exception:
-                    pass
-                raise TimeoutError(f"OpenRouter SSE stream stalled for {now - last_activity:.1f}s without token activity")
-            if max_wait_s > 0 and (now - t_start) >= max_wait_s:
-                try:
-                    resp.close()
-                except Exception:
-                    pass
-                raise TimeoutError(f"OpenRouter SSE stream exceeded {max_wait_s:.0f}s wait limit")
-            continue
-        if not line.startswith("data:"):
-            continue
-        data_str = line[5:].strip()
-        if data_str == "[DONE]":
-            saw_done = True
-            break
-        chunk = json.loads(data_str)
-        if isinstance(chunk.get("error"), dict):
-            err = chunk["error"]
-            raise RuntimeError(f"OpenRouter stream error: {err.get('message') or err}")
-        if isinstance(chunk.get("usage"), dict):
-            usage.update(chunk["usage"])
-            last_activity = now
-        choices = chunk.get("choices") or []
-        if choices:
-            ch = choices[0]
-            delta = ch.get("delta") or {}
-            piece = delta.get("content")
-            if piece:
-                content_parts.append(piece)
-                last_activity = now
-            elif delta.get("reasoning") or delta.get("reasoning_content") or delta.get("reasoning_details"):
-                last_activity = now
-            if ch.get("finish_reason"):
-                finish_reason = ch["finish_reason"]
-                last_activity = now
-        if stall_timeout_s > 0 and (now - last_activity) >= stall_timeout_s:
-            try:
-                resp.close()
-            except Exception:
-                pass
-            raise TimeoutError(f"OpenRouter SSE stream stalled for {now - last_activity:.1f}s without token activity")
-        if max_wait_s > 0 and (now - t_start) >= max_wait_s:
-            try:
-                resp.close()
-            except Exception:
-                pass
-            raise TimeoutError(f"OpenRouter SSE stream exceeded {max_wait_s:.0f}s wait limit")
+                if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower():
+                    if stall_timeout_s > 0 and (now - last_activity[0]) >= stall_timeout_s:
+                        raise TimeoutError(
+                            f"OpenRouter SSE stream stalled for {now - last_activity[0]:.1f}s without token activity"
+                        ) from exc
+                    raise TimeoutError(
+                        f"OpenRouter SSE stream exceeded {max_wait_s:.0f}s wait limit"
+                    ) from exc
+                raise
 
-    if not saw_done and finish_reason is None and not content_parts:
-        raise http.client.IncompleteRead(b"", None)
+            now = time.monotonic()
+            _check_limits(now)
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8", "replace").strip()
+            if not line or line.startswith(":"):
+                continue
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                saw_done = True
+                break
+            chunk = json.loads(data_str)
+            if isinstance(chunk.get("error"), dict):
+                err = chunk["error"]
+                raise RuntimeError(f"OpenRouter stream error: {err.get('message') or err}")
+            if isinstance(chunk.get("usage"), dict):
+                usage.update(chunk["usage"])
+                last_activity[0] = now
+            choices = chunk.get("choices") or []
+            if choices:
+                ch = choices[0]
+                delta = ch.get("delta") or {}
+                piece = delta.get("content")
+                if piece:
+                    content_parts.append(piece)
+                    last_activity[0] = now
+                elif delta.get("reasoning") or delta.get("reasoning_content") or delta.get("reasoning_details"):
+                    last_activity[0] = now
+                if ch.get("finish_reason"):
+                    finish_reason = ch["finish_reason"]
+                    last_activity[0] = now
+    finally:
+        done_event.set()
+        if wd_thread is not None:
+            wd_thread.join(timeout=1.0)
+        try:
+            resp.close()
+        except Exception:
+            pass
+
+    if not saw_done and finish_reason is None:
+        raise http.client.IncompleteRead("".join(content_parts).encode("utf-8"), None)
     usage["finish_reason"] = finish_reason
     return "".join(content_parts).strip(), usage
 
@@ -372,6 +421,9 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
             method="POST",
         )
         t0 = time.monotonic()
+        attempt_deadline = t0 + float(eff_timeout)
+        if deadline_monotonic is not None:
+            attempt_deadline = min(attempt_deadline, deadline_monotonic)
         try:
             with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
                 if stream:
@@ -379,6 +431,7 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
                         resp, cancel_event=cancel_event,
                         stall_timeout_s=stall_timeout_s,
                         max_wait_s=eff_timeout,
+                        deadline_monotonic=attempt_deadline,
                     )
                 else:
                     data = json.loads(resp.read().decode("utf-8"))
