@@ -84,12 +84,15 @@ def split_rows(rows, symbol):
     return keep, pos, neg
 
 
-def derive(system, limit=30000, last=frozenset(), order=None):
+def derive(system, limit=30000, last=frozenset(), order=None, stats=None):
     """A proof (rows to start from, steps) that `system` cannot hold, the goal's row last among the starts; or None."""
     # Visit given and derived rows in insertion order. Several pairs can prove the same
     # fact, and iteration over a set would let the Python runtime choose between them.
     how, rows = {}, {}                     # how maps a row to None (given) or (p, a, n, b)
+    real_work = len(system)
     def done(final):
+        if stats is not None:
+            stats[0] += real_work
         index = {}
         def visit(f):
             if f in index: return
@@ -117,6 +120,7 @@ def derive(system, limit=30000, last=frozenset(), order=None):
         else: rows[f] = None
     work = 0
     while rows:
+        real_work += len(rows)
         count = {}
         for f in rows:
             for s, a in f.c:
@@ -125,15 +129,21 @@ def derive(system, limit=30000, last=frozenset(), order=None):
         rows, pos, neg = split_rows(rows, s)
         pairs = len(pos) * len(neg)
         work += pairs
-        if len(rows) + pairs > limit or work > limit: return None
+        if len(rows) + pairs > limit or work > limit:
+            if stats is not None:
+                stats[0] += real_work
+            return None
         for p, a in pos:
             for n, b in neg:
+                real_work += 1
                 g = math.gcd(a, b)
                 r = Facts.norm(p.scale(b // g) + n.scale(a // g))
                 if r not in how: how[r] = (p, b // g, n, a // g)
                 if not r.c:
                     if r.k < 0: return done(r)
                 else: rows[r] = None
+    if stats is not None:
+        stats[0] += real_work
     return None
 
 

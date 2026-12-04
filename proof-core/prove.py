@@ -299,7 +299,7 @@ def bearing(system, seed):
     return [f for k, f in enumerate(system) if k in chosen]
 
 
-def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False):
+def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False, stats=None):
     """As kprove.derive (a proof that the rows cannot all hold, or None), with the equalities used first. An
     equality is a row given together with its opposite. Where it has an unknown once (multiple 1 or -1) that
     no row multiplies (`last`: the unknowns some row multiplies), that unknown is put out of every other row
@@ -307,9 +307,12 @@ def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False):
     elimination, the multiplied unknowns last."""
     norm = klin.Facts.norm
     how, live = {}, []
+    real_work = len(system)
     for f in system:
         if f not in how: how[f] = None; live.append(f)
     def done(final):
+        if stats is not None:
+            stats[0] += real_work
         index = {}
         def visit(f):
             if f in index: return
@@ -333,6 +336,7 @@ def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False):
     rows = [f for f in live if f.c]
     again = True
     while again:
+        real_work += len(rows)
         again = False
         have = set(rows)
         for p in rows:
@@ -347,6 +351,7 @@ def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False):
                 if r is p or r is n or r == p or r == n: continue
                 b = r.get(s, 0)
                 if b:
+                    real_work += 1
                     e = down if b > 0 else up
                     made = norm(r + e.scale(abs(b)))
                     if made not in how: how[made] = (r, 1, e, abs(b))
@@ -360,6 +365,7 @@ def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False):
     rows = dict.fromkeys(rows)
     work = 0
     while rows:
+        real_work += len(rows)
         if sub_unit:
             # Substitute any newly derived single-variable integer equality (`+s + k >= 0` and `-s - k >= 0`),
             # e.g. a quotient `q == 0` produced by `gcd` rounding in `norm`, before Fourier-Motzkin eliminates
@@ -377,6 +383,7 @@ def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False):
                     if r == p or r == n: continue
                     b = r.get(s, 0)
                     if b:
+                        real_work += 1
                         e = down if b > 0 else up
                         made = norm(r + e.scale(abs(b)))
                         if made not in how: how[made] = (r, 1, e, abs(b))
@@ -395,15 +402,21 @@ def derive_eq(system, limit=30000, last=frozenset(), sub_unit=False):
         rows, pos, neg = kprove.split_rows(rows, s)
         pairs = len(pos) * len(neg)
         work += pairs
-        if len(rows) + pairs > limit or work > limit: return None
+        if len(rows) + pairs > limit or work > limit:
+            if stats is not None:
+                stats[0] += real_work
+            return None
         for p, a in pos:
             for n, b in neg:
+                real_work += 1
                 g = gcd(a, b)
                 r = norm(p.scale(b // g) + n.scale(a // g))
                 if r not in how: how[r] = (p, b // g, n, a // g)
                 if not r.c:
                     if r.k < 0: return done(r)
                 else: rows[r] = None
+    if stats is not None:
+        stats[0] += real_work
     return None
 
 
@@ -459,15 +472,18 @@ def _strip_isolated_bounds(system):
     return [f for f in system if not (len(f.c) == 1 and f.c[0][0] in dead_vars)]
 
 
-def derive_divmod(system, limit=4000):
+def derive_divmod(system, limit=4000, stats=None):
     """Equality + bound-propagation + quotient-last elimination for packed bitfields and
     chained div/mod formulas (e.g. `(w >> 16) & 255` over `w = ((a0<<6|a1)<<6|a2)<<6|a3`).
     Relied on for nothing: every returned refutation is checked by the verifier."""
     norm = klin.Facts.norm
     how, live = {}, []
+    real_work = len(system)
     for f in system:
         if f not in how: how[f] = None; live.append(f)
     def done(final):
+        if stats is not None:
+            stats[0] += real_work
         index = {}
         def visit(f):
             if f in index: return
@@ -615,6 +631,7 @@ def derive_divmod(system, limit=4000):
                 new_rows[r] = None
             rows = new_rows; continue
         count = {}; cur_max = {}
+        real_work += len(rows)
         for f in rows:
             for s, a in f.c:
                 p = count.setdefault(s, [0, 0]); p[0 if a > 0 else 1] += 1
@@ -622,15 +639,21 @@ def derive_divmod(system, limit=4000):
         s = min(count, key=lambda s: (cur_max[s], count[s][0] * count[s][1], s))
         rows, pos, neg = kprove.split_rows(rows, s)
         pairs = len(pos) * len(neg); work += pairs
-        if len(rows) + pairs > limit or work > limit: return None
+        if len(rows) + pairs > limit or work > limit:
+            if stats is not None:
+                stats[0] += real_work
+            return None
         for p, a in pos:
             for n, b in neg:
+                real_work += 1
                 g = gcd(a, b)
                 r = norm(p.scale(b // g) + n.scale(a // g))
                 if r not in how: how[r] = (p, b // g, n, a // g)
                 if not r.c:
                     if r.k < 0: return done(r)
                 else: rows[r] = None
+    if stats is not None:
+        stats[0] += real_work
     return None
 
 
@@ -644,14 +667,12 @@ def refutation(system, seed=-1, quick=False):
     if not clean: return None
     key = (tuple(clean), seed_row, quick)
     if key not in FOUND:
-        cost = 0
+        st = [0]
         seed_i = clean.index(seed_row) if seed_row in clean else -1
         rows = bearing(clean, seed_i) if seed_i >= 0 else clean
-        found = kprove.derive(rows, 600)
-        cost += len(rows) if found is not None else 600
+        found = kprove.derive(rows, 600, stats=st)
         if not found and len(rows) < len(clean):
-            found = kprove.derive(clean, 600)
-            cost += len(clean) if found is not None else 600
+            found = kprove.derive(clean, 600, stats=st)
         if not found:
             if not quick and seed_i >= 0:                # the equalities first, on the rows near the one asked about
                 tried = None
@@ -660,14 +681,11 @@ def refutation(system, seed=-1, quick=False):
                     if close == tried: break
                     tried = close
                     last_q = frozenset(n for f in close if f != seed_row for n, c in f.c if abs(c) > 1)
-                    found = derive_eq(close, 12000, last=last_q)
-                    cost += len(close) if found is not None else 12000
+                    found = derive_eq(close, 12000, last=last_q, stats=st)
                     if not found:
-                        found = derive_eq(close, 12000, last=last_q, sub_unit=True)
-                        cost += len(close) if found is not None else 12000
+                        found = derive_eq(close, 12000, last=last_q, sub_unit=True, stats=st)
                     if not found and last_q and len(close) <= 45:
-                        found = derive_eq(close, 1200, last=frozenset())
-                        cost += len(close) if found is not None else 1200
+                        found = derive_eq(close, 1200, last=frozenset(), stats=st)
                     if found: break
             if not found and not quick and seed_i >= 0:
                 for room in (12000,):                  # the rows near the one asked about, the quotients left for last
@@ -677,27 +695,23 @@ def refutation(system, seed=-1, quick=False):
                         if close == tried or len(close) == len(rows): break
                         tried = close
                         last_q = frozenset(n for f in close if f != seed_row for n, c in f.c if abs(c) > 1)
-                        found = kprove.derive(close, room, last=last_q)
-                        cost += len(close) if found is not None else room
+                        found = kprove.derive(close, room, last=last_q, stats=st)
                         if found: break
                     if found: break
             if not found and not quick:
                 multiplied = frozenset(n for f in rows for n, c in f.c if abs(c) > 1)
                 if multiplied:
-                    found = kprove.derive(rows, 3000, last=multiplied)
-                    cost += len(rows) if found is not None else 3000
+                    found = kprove.derive(rows, 3000, last=multiplied, stats=st)
             if not found and not quick and len(rows) <= 80:
                 have_r = set(rows)
                 div_eqs = sum(1 for f in rows if len(f.c) >= 3 and (-f) in have_r and any(abs(c) >= 4 for _, c in f.c))
                 if div_eqs >= 4:
-                    found = derive_divmod(rows, 4000)
-                    cost += len(rows) if found is not None else 4000
+                    found = derive_divmod(rows, 4000, stats=st)
             if not found and not quick:
-                found = kprove.derive(rows, 12000)
-                cost += len(rows) if found is not None else 12000
+                found = kprove.derive(rows, 12000, stats=st)
         if len(FOUND) >= 8192:
             FOUND.clear()
-        FOUND[key] = (found, cost)
+        FOUND[key] = (found, st[0])
     res, cost = FOUND[key]
     _add_solver_work(cost)
     return res
@@ -1693,7 +1707,7 @@ def goes_on(stopped):
     try:
         rep = parse_reply(tail)
     except SystemExit:
-        return False
+        return "fast-fail:" in stopped
     return rep.kind == "need" or (rep.is_refused and rep.is_spec_local)
 
 
@@ -1773,7 +1787,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             max_lives = int(os.environ.get("ODE_PROVE_MAX_LIVES", "320" if fast_fail else "500"))
             max_churn = int(os.environ.get("ODE_PROVE_MAX_CHURN", "120" if fast_fail else "2500"))
             max_fact_work = int(os.environ.get("ODE_PROVE_MAX_WORK", "1200000" if fast_fail else "2000000"))
-            max_solver_work = int(os.environ.get("ODE_PROVE_MAX_SOLVER_WORK", "12000000" if fast_fail else "25000000"))
+            max_solver_work = int(os.environ.get("ODE_PROVE_MAX_SOLVER_WORK", "60000000" if fast_fail else "150000000"))
             timeout_s = float(os.environ.get("ODE_PROVE_TIMEOUT", "0"))
             fn_deadline = time.time() + timeout_s if timeout_s > 0 else None
             prev_place_lines = None

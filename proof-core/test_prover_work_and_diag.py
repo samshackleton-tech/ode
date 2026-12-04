@@ -186,34 +186,57 @@ class TestProverWorkAndDiag(unittest.TestCase):
         self.assertIn("writes", diag3)
 
     def test_05_deterministic_solver_work_cap(self):
-        """`refutation` tracks deterministic arithmetic solver work and `Prover.ask` enforces `max_solver_work`."""
-        sys_rows = [
+        """`refutation` tracks real deterministic arithmetic solver work (not max limit room) and `Prover.ask` enforces `max_solver_work`."""
+        tiny_rows = [
             klin.Lin([("v00001", 1), ("v00002", -1)], 5),
             klin.Lin([("v00002", 1), ("v00003", -1)], 5),
             klin.Lin([("v00003", 1), ("v00001", -1)], 5),
             klin.Lin([("v00001", 1)], 10),
         ]
+        # Dense satisfiable cyclic system that actually executes hundreds/thousands of elimination steps.
+        dense_rows = []
+        for i in range(1, 10):
+            vi, vj, vk = f"v{i:05d}", f"v{(i % 9) + 1:05d}", f"v{((i + 1) % 9) + 1:05d}"
+            dense_rows.append(klin.Lin([(vi, 2), (vj, -1), (vk, -1)], 100))
+            dense_rows.append(klin.Lin([(vi, -1), (vj, 2), (vk, -1)], 100))
+            dense_rows.append(klin.Lin([(vi, 1)], 0))
+            dense_rows.append(klin.Lin([(vi, -1)], 50))
         prove.FOUND.clear()
         w0 = prove.get_solver_work()
-        prove.refutation(sys_rows, quick=False)
+        prove.refutation(tiny_rows, quick=False)
         w1 = prove.get_solver_work()
         # Repeat on warm FOUND cache: deterministic work delta must match cold call!
-        prove.refutation(sys_rows, quick=False)
+        prove.refutation(tiny_rows, quick=False)
         w2 = prove.get_solver_work()
-        self.assertGreater(w1 - w0, 10000)
-        self.assertEqual(w2 - w1, w1 - w0, "solver work must be deterministic even on warm FOUND cache")
+        tiny_cost = w1 - w0
+        # Tiny 4-row satisfiable system must charge real elimination work (< 500), never fake limit room (12k+)!
+        self.assertGreater(tiny_cost, 0)
+        self.assertLess(tiny_cost, 500, f"tiny 4-row system inflated solver_work to {tiny_cost}")
+        self.assertEqual(w2 - w1, tiny_cost, "solver work must be deterministic even on warm FOUND cache")
+
+        # Direct kprove.derive limit-bailout must report real_work (> 0) via stats!
+        st_bail = [0]
+        self.assertIsNone(prove.kprove.derive(dense_rows, 200, stats=st_bail))
+        self.assertGreater(st_bail[0], 0)
+        self.assertLess(st_bail[0], 1000)
+
+        w3 = prove.get_solver_work()
+        prove.refutation(dense_rows, quick=False)
+        w4 = prove.get_solver_work()
+        dense_cost = w4 - w3
+        self.assertGreater(dense_cost, 1000, f"dense system real solver_work too small: {dense_cost}")
+        self.assertGreater(dense_cost, tiny_cost * 5)
 
         p = prove.Prover(
             "/dev/null", ["for h0"], "/dev/null",
-            budget=100, max_solver_work=5000,
+            budget=100, max_solver_work=dense_cost - 1,
         )
         p.session = _FakeSession("need entail\nfs 10 0:1\ngs 0 0:1\n")
         orig_exe = prove.session.EXE
         prove.session.EXE = __file__
         try:
             p.ask([])
-            # Simulate one expensive full refutation exceeding max_solver_work=5000
-            prove.refutation(sys_rows, quick=False)
+            prove.refutation(dense_rows, quick=False)
             with self.assertRaises(prove.GaveUp) as ctx:
                 p.ask(["r 0"])
             self.assertIn("arithmetic solver steps", str(ctx.exception))
