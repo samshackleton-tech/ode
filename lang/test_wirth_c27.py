@@ -26,7 +26,7 @@ import ode_tool
 import ode_unified
 
 
-def _pack_source(src_text, fn_name, target="arm64", effort="fast"):
+def _pack_source(src_text, fn_name, target="arm64"):
     """Run `ode pack` in a temp directory and return `(returncode, combined_output)`."""
     with tempfile.TemporaryDirectory(prefix="c27_") as td:
         src = os.path.join(td, "prog.ode")
@@ -34,15 +34,13 @@ def _pack_source(src_text, fn_name, target="arm64", effort="fast"):
             f.write(src_text)
         out_o = os.path.join(td, "out.o")
         out_p = os.path.join(td, "out.proof")
-        env = dict(os.environ)
-        env["ODE_PROVE_EFFORT"] = effort
         p = subprocess.run(
             [
                 sys.executable, os.path.join(ROOT, "lang", "ode_tool.py"),
                 "pack", src, "--target", target, "--fn", fn_name,
-                "--out", out_o, "--proof", out_p, "--effort", effort,
+                "--out", out_o, "--proof", out_p,
             ],
-            cwd=ROOT, env=env, capture_output=True, text=True,
+            cwd=ROOT, capture_output=True, text=True,
         )
         return p.returncode, (p.stdout or "") + (p.stderr or "")
 

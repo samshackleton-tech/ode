@@ -589,13 +589,6 @@ def extract_ode_source(reply: str, entry_fn: str) -> str:
     return reply.strip() + "\n"
 
 
-def is_try_harder_reply(reply: str, entry_fn: str) -> bool:
-    """Return True when the model asks the prover to retry the exact previous source with `--effort deep`."""
-    if not reply or f"fn {entry_fn}" in reply:
-        return False
-    return bool(re.search(r"\bTRY_HARDER\b", reply))
-
-
 def classify_failure(stage: str, out: str, rc: int) -> str:
     # Classify the primary failure only; ignore appended speculative lookahead (`with these declarations
     # written...`) and secondary modular helper summaries (`also, other functions...`).
@@ -661,37 +654,20 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
 
 
 ARM_ENV = {
-    "auto": {"ODE_HL_NO_SPILL": "0", "ODE_PROVE_FAST_FAIL": "0"},
-    "no_spill": {"ODE_HL_NO_SPILL": "1", "ODE_PROVE_FAST_FAIL": "0"},
-    "fast_fail": {"ODE_HL_NO_SPILL": "0", "ODE_PROVE_FAST_FAIL": "1"},
-    "ask_both": {"ODE_HL_NO_SPILL": "1", "ODE_PROVE_FAST_FAIL": "1"},
+    "auto": {"ODE_HL_NO_SPILL": "0"},
+    "no_spill": {"ODE_HL_NO_SPILL": "1"},
     "legacy": {
         "ODE_HL_AUTO_KEEPS": "0",
         "ODE_HL_RECLAIM_PARAMS": "0",
         "ODE_HL_NO_SPILL": "0",
-        "ODE_PROVE_EFFORT": "deep",
-        "ODE_PROVE_FAST_FAIL": "0",
     },
     "ode_reg": {
         "ODE_HL_AUTO_KEEPS": "1",
         "ODE_HL_RECLAIM_PARAMS": "1",
         "ODE_HL_NO_SPILL": "1",
-        "ODE_PROVE_EFFORT": "deep",
-        "ODE_PROVE_FAST_FAIL": "0",
     },
-    "ode": {
-        "ODE_PROVE_EFFORT": "auto",
-    },
-    "ode_reg_ask": {
-        "ODE_HL_AUTO_KEEPS": "1",
-        "ODE_HL_RECLAIM_PARAMS": "1",
-        "ODE_HL_NO_SPILL": "1",
-        "ODE_PROVE_EFFORT": "fast",
-        "ODE_PROVE_FAST_FAIL": "1",
-    },
+    "ode": {},
 }
-
-TRY_HARDER_ARMS = {None, "ode", "ode_reg_ask"}
 
 
 def run_tool(cmd: list[str], cwd: Path, extra_env: dict | None = None) -> tuple[int, str, float]:
@@ -1074,8 +1050,6 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
         "best_perf": None,
         "best_round": None,
         "stopped_reason": None,
-        "try_harder_used": 0,
-        "try_harder_rescued": 0,
         "final_metrics": {},
         "rounds": [],
     }
@@ -1176,13 +1150,8 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 continue
 
             consec_trunc = 0
-            use_try_harder = bool(arm in TRY_HARDER_ARMS and last_ode and is_try_harder_reply(reply, task["entry_fn"]))
-            if use_try_harder:
-                ode_src = last_ode
-                cell["try_harder_used"] += 1
-            else:
-                ode_src = extract_ode_source(reply, task["entry_fn"])
-                last_ode = ode_src
+            ode_src = extract_ode_source(reply, task["entry_fn"])
+            last_ode = ode_src
             src_b3 = blake3_bytes_hex(ode_src.encode("utf-8"))
             cand.write_text(ode_src, encoding="utf-8")
             (out_dir / f"{cell_id}.r{rnum}.ode").write_text(ode_src, encoding="utf-8")
@@ -1198,8 +1167,6 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 "--out", str(out_o), "--proof", str(out_p),
                 "--store", str(ROOT / "std"),
             ]
-            if use_try_harder:
-                pack_cmd.append("--try-harder")
             with prover_sem:
                 rc_p, out_p_txt, dt_p = run_tool(pack_cmd, work, extra_env=arm_env)
             cell["total_tool_s"] += dt_p
@@ -1215,9 +1182,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 "source_lines": len(ode_src.splitlines()),
                 "source_b3": src_b3,
                 "pack_rc": rc_p,
-                "try_harder": use_try_harder,
                 "prove_settings": {
-                    "effort": "deep" if use_try_harder else (arm_env or {}).get("ODE_PROVE_EFFORT", "auto"),
                     "arm_env": dict(arm_env) if arm_env else {},
                 },
             }
@@ -1293,13 +1258,9 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                         cell["strict_pass"] = True
                         cell["rounds_to_pass"] = rnum
                         cell["initial_perf"] = perf
-                        if use_try_harder:
-                            cell["try_harder_rescued"] += 1
                         if arm is not None:
                             shutil.copy2(cand, out_dir / f"{cell_id}.r{rnum}.ode")
                             shutil.copy2(out_o, out_dir / f"{cell_id}.r{rnum}.o")
-                    elif use_try_harder:
-                        cell["try_harder_rescued"] += 1
                     cell["passing_rounds"] += 1
                     if improved:
                         best_rank = cand_rank
@@ -1421,25 +1382,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
             # Truncate huge feedback cleanly while keeping start + end
             fb_send = fb if len(fb) <= 6000 else (fb[:4200] + "\n... [truncated] ...\n" + fb[-1500:])
             messages.append({"role": "assistant", "content": reply})
-            can_offer_try_harder = (
-                arm in TRY_HARDER_ARMS
-                and not use_try_harder
-                and rec["stage"] == "pack_failed"
-                and "TRY_HARDER" in fb
-            )
-            if can_offer_try_harder:
-                next_action = (
-                    "Either diagnose the root cause and return the complete updated `.ode` file in a single ```ode ... ``` block, "
-                    "OR if you believe your exact current `.ode` code is already correct, reply with just `TRY_HARDER` "
-                    "to re-run the prover with `--effort deep` on the same code without editing it."
-                )
-            elif use_try_harder:
-                next_action = (
-                    "Deep effort (`--effort deep`) still could not prove this code. "
-                    "Diagnose the root cause and return the complete updated `.ode` file in a single ```ode ... ``` block."
-                )
-            else:
-                next_action = "Diagnose the root cause and return the complete updated `.ode` file in a single ```ode ... ``` block."
+            next_action = "Diagnose the root cause and return the complete updated `.ode` file in a single ```ode ... ``` block."
             messages.append({
                 "role": "user",
                 "content": (
@@ -1589,8 +1532,6 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
                 "best_round": c.get("best_round"),
                 "initial_perf": c.get("initial_perf"),
                 "best_perf": c.get("best_perf"),
-                "try_harder_used": c.get("try_harder_used", 0),
-                "try_harder_rescued": c.get("try_harder_rescued", 0),
                 "stopped_reason": c.get("stopped_reason"),
                 "total_cost_usd": c["total_cost_usd"],
                 "total_api_s": round(c.get("total_api_s", 0.0), 2),
@@ -1631,8 +1572,8 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
             "",
             "Each row summarizes all cells assigned to one experimental arm: pass rate, rounds and time to pass, API cost, and efficiency of verified code.",
             "",
-            "| Arm | Passes | Mean rounds (pass) | Mean tool s | Mean total s | Cost (USD) | Mean insns | Mean `cyc/B` | Mean saved regs | Mean stack B | Spills / `stack var` | `TRY_HARDER` |",
-            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Arm | Passes | Mean rounds (pass) | Mean tool s | Mean total s | Cost (USD) | Mean insns | Mean `cyc/B` | Mean saved regs | Mean stack B | Spills / `stack var` |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for anm in distinct_arms:
             ac = [c for c in summary["cells"] if c.get("arm") == anm]
@@ -1654,11 +1595,8 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
             sp_vals = [(c.get("best_perf") or {}).get("spills") for c in ap_cells if (c.get("best_perf") or {}).get("spills") is not None]
             sv_vals = [(c.get("best_perf") or {}).get("stack_vars") for c in ap_cells if (c.get("best_perf") or {}).get("stack_vars") is not None]
             sp_s = f"{sum(sp_vals)} / {sum(sv_vals)}" if sp_vals else "—"
-            th_u = sum(c.get("try_harder_used", 0) for c in ac)
-            th_r = sum(c.get("try_harder_rescued", 0) for c in ac)
-            th_s = f"{th_r}/{th_u}" if th_u else "0"
             md_lines.append(
-                f"| `{anm}` | **{n_ap}/{n_ac}** | {mr} | {mt} | {mw} | ${mc:.2f} | {mi} | {mcpb} | {msav} | {mstk} | {sp_s} | {th_s} |"
+                f"| `{anm}` | **{n_ap}/{n_ac}** | {mr} | {mt} | {mw} | ${mc:.2f} | {mi} | {mcpb} | {msav} | {mstk} | {sp_s} |"
             )
         md_lines.append("")
 
@@ -1983,10 +1921,6 @@ def check_references(tasks: list[dict], targets: list[str], x86_exec_script: str
             rc_p, txt_p, _ = run_tool([
                 ODE_PYTHON, str(ODE_TOOL), "pack", str(cand), "--c-abi", "--fn", task["entry_fn"],
                 "--target", tgt, "--store", str(ROOT / "std"), "--out", str(out_o), "--proof", str(out_p)], td_p)
-            if (rc_p != 0 or not out_o.exists()) and "TRY_HARDER" in txt_p:
-                rc_p, txt_p, _ = run_tool([
-                    ODE_PYTHON, str(ODE_TOOL), "pack", str(cand), "--c-abi", "--try-harder", "--fn", task["entry_fn"],
-                    "--target", tgt, "--store", str(ROOT / "std"), "--out", str(out_o), "--proof", str(out_p)], td_p)
             if rc_p != 0 or not out_o.exists():
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode pack` ({tgt}): {txt_p[-800:]}")
             rc_a, txt_a, _ = run_tool([

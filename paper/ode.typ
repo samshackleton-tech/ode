@@ -529,7 +529,7 @@ Before linking a relocatable object file into an executable, Bob needs assurance
 
 == Accepted ELF64 Subset, Front-End Binding, and Three Audit Modes
 
-`ode pack` compiles `.ode` source into an ELF64 relocatable object file (`.o`, emitting `SHT_PROGBITS` `.text` with `SHF_ALLOC | SHF_EXECINSTR`, canonical `.ode.ocl` with `sh_flags = 0`, and one `STB_GLOBAL` `STT_FUNC` symbol `ode_<52-char-ID>`) and a separate `.proof` file. `ode audit` enforces the acceptance predicate in `lang/ode_audit.py` (BLAKE3 `mmz472toomogk5m5csl7k2yutwq6imw3f2dgffgovcpracemefyq`) together with the target decoders (`kcheck/kdecode.py`, `arm64/obj.py`), structured in five checks:
+`ode pack` compiles `.ode` source into an ELF64 relocatable object file (`.o`, emitting `SHT_PROGBITS` `.text` with `SHF_ALLOC | SHF_EXECINSTR`, canonical `.ode.ocl` with `sh_flags = 0`, and one `STB_GLOBAL` `STT_FUNC` symbol `ode_<52-char-ID>`) and a separate `.proof` file. `ode audit` enforces the acceptance predicate in `lang/ode_audit.py` (BLAKE3 `vh2axpyiudsun3uel34sxjycgjv4qciwrqry3gyfq73dbiypft7a`) together with the target decoders (`kcheck/kdecode.py`, `arm64/obj.py`), structured in five checks:
 
 1. *Container & sections:* little-endian ELF64 relocatable (`ET_REL=1`) for `EM_X86_64=62` or `EM_AARCH64=183`, `e_shentsize=64`, bounds-checked section headers, *exactly one* audited `SHT_SYMTAB` section (let its section index be `symtab_idx`, with `size % 24 == 0`), *exactly one* non-empty `.text` section (`sh_size > 0`, `SHF_WRITE` clear; `ode pack` emits `SHT_PROGBITS`, `SHF_ALLOC | SHF_EXECINSTR`), and *zero other sections with `SHF_EXECINSTR`*.
 2. *No startup/teardown hooks:* *zero* sections of type `SHT_INIT_ARRAY`/`FINI_ARRAY`/`PREINIT_ARRAY` or named `.init`/`.fini`/`.init_array*`/`.fini_array*`/`.preinit_array*`/`.ctors*`/`.dtors*`.
@@ -667,7 +667,7 @@ Bob's reliance set depends on which verifier mode he invokes. *All three modes* 
   Prints canonical `.ocl` and 52-char BLAKE3 ID (`--contract` is a CLI alias for `--fn` on `canon` only); `--out-dir` writes `<ID>.ocl`. Exit `0`.],
   [`hash FILE...`\
   Prints the 52-char lowercase base-32 BLAKE3-256 raw file digest of each `.ode` module (for `use` imports). Exit `0`.],
-  [`pack SRC [SPEC] --out OBJ --proof PROOF [--fn NAME] [--target T] [--c-abi] [--verifier V] [--effort auto|fast|deep] [--try-harder] [--store DIR]... [--glossary-out G] [--json]`\
+  [`pack SRC [SPEC] --out OBJ --proof PROOF [--fn NAME] [--target T] [--c-abi] [--verifier V] [--store DIR]... [--glossary-out G] [--json]`\
   Compiles (`--fn` defaults to last `fn` in `SRC`; `--c-abi` forces C ABI on exported entry), proves, packs `.o` + `.proof`, and audits with `V`. Exit `0` iff `shown`, `1` on refusal, `2` on syntax/CLI error.],
   [`check SRC [SPEC] [--fn NAME]... [--target T] [--out DIR] [--arch NAME] [--all-archs] [--trace] [--store DIR]... [--max-bytes N ...] [--json]`\
   Development loop: compiles, proves, verifies via `odeverify`, reports counterexamples when found (exit `1`), and evaluates `budget`/limit flags (exit `2` on syntax/CLI error or `budget FAIL` even after `shown`).],

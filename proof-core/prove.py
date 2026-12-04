@@ -1637,20 +1637,9 @@ class Prover:
             else: raise SystemExit(f"prove: the verifier needs what this prover does not know: {said}")
 
 
-def effort():
-    """How long the prover searches for one function's proof, by the environment: `fast` (the quick search
-    alone: it stops early at a goal it does not get past), `deep` (the long search alone), or, where
-    nothing is said, `auto`: the quick search, and where that finds no proof and the long one may, the long
-    one, before anything is said. (`ODE_PROVE_EFFORT`; the older `ODE_PROVE_FAST_FAIL=1`/`0` say `fast`/`deep`.)"""
-    said = os.environ.get("ODE_PROVE_EFFORT", "").strip().lower()
-    if said in ("fast", "deep", "auto"): return said
-    if "ODE_PROVE_FAST_FAIL" in os.environ: return "fast" if os.environ.get("ODE_PROVE_FAST_FAIL", "1") == "1" else "deep"
-    return "auto"
-
-
 # What the last message says where the quick search stopped early and the long search, made after it, found no
 # proof either and ended at a question of the verifier: the coder is then told how such a question is
-# answered, as after the quick search alone (`ode_audit._raise_pack_proof_error`).
+# answered (`ode_audit._raise_pack_proof_error`).
 BOTH_SEARCHES = "the quick search stopped early, and the long search found no proof either"
 
 
@@ -1765,8 +1754,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 if is_fast and not is_hard and limit_reasons:
                     why_s = ", ".join(sorted(limit_reasons))
                     raise SystemExit(
-                        f"prove: no proof of {symbol} found (fast-fail: stopped early at {why_s} after "
-                        f"{tot_runs_v} verifier queries; re-run with --effort deep to try harder on the same source code). "
+                        f"prove: no proof of {symbol} found (quick search stopped early at {why_s} after "
+                        f"{tot_runs_v} verifier queries). "
                         f"The verifier's last word:\n{fin_last_v}"
                     )
                 raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{fin_last_v}")
@@ -1904,23 +1893,26 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             if p is not None: p.close()
             # the quick search found no proof: the long one is made where it may find one
             if nth + 1 < len(efforts) and goes_on(str(stop)):
-                early = "fast-fail:" in str(stop)
+                s_msg = str(stop)
+                early = ("stopped early" in s_msg or "fast-fail:" in s_msg)
                 continue
             if early: raise SystemExit(after_both(str(stop))) from stop
             raise
 
 
-def prove(spec_text, targets, statement_out, out, *, collect_all=False):
+def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lines=None):
     """targets: [(object, symbol, the text of its places)]. Writes the statement and the proof; gives
     {symbol: (runs of the verifier, lines found)}. When `collect_all=True` and an earlier helper fails,
     also checks remaining functions modularly against callees' contracts and attaches their refusals."""
     functions = ordered([(obj, symbol) for obj, symbol, _ in targets])
     places_of = {symbol: text for _, symbol, text in targets}
-    efforts = {"fast": [True], "deep": [False], "auto": [True, False]}[effort()]
+    efforts = [True, False]
     spec = ode.Spec(spec_text)
     seqs = sequences(spec)
     counted = {name: m["state"] for name, m in ode.Parser(spec_text).file()[2].items()}
-    with open(statement_out, "w") as f: f.write("\n".join(statement(spec_text, functions)) + "\n")
+    if stmt_lines is None:
+        stmt_lines = statement(spec_text, functions)
+    with open(statement_out, "w") as f: f.write("\n".join(stmt_lines) + "\n")
     reg_list = REGISTERS_ARM if table_for(statement_out).endswith("arm64.tab") else REGISTERS
     done, numbers = [], {}
     for at, (obj, symbol) in enumerate(functions):

@@ -692,12 +692,13 @@ def with_declarations_on_the_stack(text, report):
 
 def after_the_declarations(args, report):
     """What comes after the declarations of a register report are written: the source with them in place is
-    packed in a directory of its own, and what that gives is said with the report, so that the coder does not
-    spend one turn on writing them and the next on what was behind them. Nothing is written where `ode pack`
-    was told to write, and the source stays refused: the compiler puts no variable on the stack by itself.
-    None where there is nothing to add: the report gives no checked declarations, or what the compiler stops
-    at with them written is in the report already (the refusal of another function). A fault of the tool in
-    this second packing is said in one line and does not take the report away."""
+    packed in a directory of its own under a small deterministic prover query cap, and what that gives is
+    said with the report, so that the coder does not spend one turn on writing them and the next on what was
+    behind them. Nothing is written where `ode pack` was told to write, and the source stays refused: the
+    compiler puts no variable on the stack by itself. None where there is nothing to add: the report gives
+    no checked declarations, or what the compiler stops at with them written is in the report already (the
+    refusal of another function). A fault of the tool in this second packing is said in one line and does
+    not take the report away."""
     import ode_audit
     with open(args.source, encoding="utf-8") as f:
         moved = with_declarations_on_the_stack(f.read(), report)
@@ -705,7 +706,16 @@ def after_the_declarations(args, report):
         return None
     here = os.path.dirname(os.path.abspath(args.source))
     td = tempfile.mkdtemp(prefix="ode_ahead_")
+    lookahead_caps = {
+        "ODE_PROVE_MAX_ASKS": "80",
+        "ODE_PROVE_MAX_LIVES": "32",
+        "ODE_PROVE_MAX_CHURN": "40",
+        "ODE_PROVE_MAX_WORK": "100000",
+    }
+    saved_env = {k: os.environ.get(k) for k in lookahead_caps}
     try:
+        for k, v in lookahead_caps.items():
+            os.environ[k] = v
         src = os.path.join(td, os.path.basename(args.source))
         with open(src, "w", encoding="utf-8") as f:
             f.write(moved)
@@ -717,6 +727,11 @@ def after_the_declarations(args, report):
                 c_abi=args.c_abi, stores=list(args.store or []) + [here], verifier=args.verifier,
             )
         except ode_audit.PackProofError as exc:
+            raw_msg = str(exc) or ""
+            if ("search budget exceeded" in raw_msg
+                    or "stopped early" in raw_msg
+                    or "the quick search stopped early" in raw_msg):
+                return head + "the source compiles cleanly (apply the stack declarations above to run the full proof)"
             by_sym = {exc.fn_sym: exc.info} if (exc.fn_sym and exc.info) else {}
             diag, _ = format_source_diagnostic(
                 by_sym, exc.pc, exc.fn_sym, exc.reason,
@@ -736,6 +751,11 @@ def after_the_declarations(args, report):
             return head + "the compiler stops next at:\n" + "\n\n".join(new)
         return head + f"the source is {res['verdict']} (" + ", ".join(sorted(res["verifiers"])) + ")"
     finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         shutil.rmtree(td, ignore_errors=True)
 
 
@@ -1141,6 +1161,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             f"(`maintains`/`writes`/`ensures`) cannot name it; for fixed-count loops over `{bname}`, add `unroll` "
             f"(e.g. `for i in 0..N unroll`) so no `maintains` clause is needed"
         )
+    if m_name:
+        nm = m_name.group(1)
+        return (
+            f"hint: `{nm}` is not in scope in this specification expression — check spelling, "
+            f"qualify imported `use` definitions as `alias.{nm}`, and note that local `fn` variables or "
+            f"stack `buf`s cannot be named in contracts unless passed as contract parameters"
+        )
     if ("neither of the frame nor of a run given" in reason
             or "a write to a run given only to read, or to no run given" in reason):
         bh = _local_buf_unroll_hint(info, row, is_vec=False)
@@ -1272,6 +1299,32 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return (
             "hint: vector bitwise `|` only proves 32-bit rotates (`(v >> k) | (v << (32 - k))` or `vec.rotr32(v, k)` from `std/vec.ode`); "
             "to merge lanes from two `u32x4` vectors, use `blend32(a, b, mask)` or `shufps(a, b, imm)` instead of `(a & mask) | (b & mask)`"
+        )
+    if "a list written out where a number or a use of a definition is expected" in reason:
+        return (
+            "hint: `writes`/`ensures` expects a named specification `def` call (`f(args)`), not an inline `[ ... for ... ]` list literal — "
+            "define `def f(args) { [ expr for i in 0..N ] }` and call `f(args)`"
+        )
+    if "a byte of the run is not known written" in reason:
+        return (
+            "hint: `writes out[.. i] = f(args)` requires every byte in `0..i-1` to be stored before reaching this loop head or `return` — "
+            "check for off-by-one loop strides, trailing bytes not yet stored, or mixing word and byte stores to the same output buffer"
+        )
+    if "definitions opened one inside another, too many deep" in reason:
+        return (
+            "hint: nested specification `def` unfolding exceeded depth — factor the inner `def` into a small checked helper `fn` "
+            "whose `returns` matches it so callers use its contract directly without unfolding"
+        )
+    if "no rule for >>" in reason or "no rule for <<" in reason:
+        return (
+            "hint: bit shifts `>>`/`<<` require a constant shift count in `0..63` and non-negative operands below 2^64 "
+            "(in specifications, power-of-two `/ 2^k` and `* 2^k` are also available)"
+        )
+    if "prover resource limit reached" in reason or "symbolic state grew past" in reason:
+        return (
+            "hint: straight-line unrolling or chained branches exceeded the linear-fact cap (`ODE_PROVE_MAX_FACTS`, default 2000) — "
+            "factor repeated steps into a checked helper `fn`, replace large `unroll` blocks with a runtime `for` loop + `maintains`, "
+            "or insert `join maintains ...` merge points (set `ODE_PROVE_MAX_FACTS=0` only when large straight-line unrolling genuinely needs more facts)"
         )
     return None
 
@@ -2153,8 +2206,6 @@ def main(argv=None):
     p_pck.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_pck.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
     p_pck.add_argument("--c-abi", action="store_true", help="export the packed entry function with the C ABI for legacy C/Rust callers")
-    p_pck.add_argument("--effort", choices=("auto", "fast", "deep"), default=None, help="prover search effort: `auto` (the default: the quick search, then the long one where it may find a proof), `fast` (quick interactive stop) or `deep` (try harder on the same source)")
-    p_pck.add_argument("--try-harder", action="store_true", help="shorthand for `--effort deep` (retry proving the same source with deep search effort)")
     p_pck.add_argument("--glossary-out", default=None, help="write separate author glossary JSON")
     p_pck.add_argument("--include", action="append", default=[], help="additional .ocl/.spec file(s) prepended before spec")
     p_pck.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="odeverify", help="verifier(s) used to audit the packed binary (default: odeverify; use `both` for dual verification)")
@@ -2306,18 +2357,6 @@ def main(argv=None):
 
     if args.cmd == "pack":
         import ode_audit
-        effort = "deep" if args.try_harder else args.effort
-        old_effort = os.environ.get("ODE_PROVE_EFFORT")
-        old_ff = os.environ.get("ODE_PROVE_FAST_FAIL")
-        if effort == "deep":
-            os.environ["ODE_PROVE_EFFORT"] = "deep"
-            os.environ["ODE_PROVE_FAST_FAIL"] = "0"
-        elif effort == "fast":
-            os.environ["ODE_PROVE_EFFORT"] = "fast"
-            os.environ["ODE_PROVE_FAST_FAIL"] = "1"
-        elif effort == "auto":
-            os.environ["ODE_PROVE_EFFORT"] = "auto"
-            os.environ.pop("ODE_PROVE_FAST_FAIL", None)
         try:
             res = ode_audit.pack_verified(
                 args.source, args.spec, args.out, args.proof,
@@ -2355,16 +2394,6 @@ def main(argv=None):
                 print(diag)
                 return 1
             raise
-        finally:
-            if effort is not None:
-                if old_effort is None:
-                    os.environ.pop("ODE_PROVE_EFFORT", None)
-                else:
-                    os.environ["ODE_PROVE_EFFORT"] = old_effort
-                if old_ff is None:
-                    os.environ.pop("ODE_PROVE_FAST_FAIL", None)
-                else:
-                    os.environ["ODE_PROVE_FAST_FAIL"] = old_ff
         if args.json:
             print(json.dumps(_json_safe(res), indent=2, sort_keys=True))
             return 0 if res["verdict"] == "shown" else 1

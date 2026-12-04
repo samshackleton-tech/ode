@@ -114,7 +114,7 @@ High-Level Ode lowers statements deterministically in written order with lexical
 | Acyclic branch merge | `join maintains fact1, fact2` | Merges `k` `if`/`else` diamonds into `2k` proof segments instead of $2^k$ paths. Preserved stack slots (`keep_slot`) and vector regs (`keep_vec`) survive across `join` and loops. |
 | Calls & tail calls | `let r := helper(a, b)`, `return helper(a, b)` | Private calls auto-derive `preserves` (up to 12 reg args; C-ABI export takes 6 on `x86_64`, 8 on `arm64`). `return helper(...)` to an earlier callee lowers to a tail jump (`jmp`/`b`) when frame/ABI/footprint match; direct self-recursion lowers to `call`/`bl` + `ret` (multi-fn cycles forbidden). |
 
-**Loop invariant tips:** With `ensures out = f(args)` on `out: N bytes`, write `writes out[.. j] = f(args)` counting up, `writes out[j ..] = f(args)` counting down, or straight-line `unroll` writing `out[0..N-1]` when `f` is `[e(i) for i in 0..N]`. State scaling bounds (`maintains acc <= K * i`) and progress equations (`maintains pred(buf, 0, n) == pred(buf, i, n)`). Use `unroll r in 0..N { ... }` for fixed rounds over stack `buf`s.
+**Loop invariant tips:** With `ensures out = f(args)` on `out: N bytes`, write `writes out[.. j] = f(args)` (no `0` before `..`), `writes out[j ..] = f(args)`, or `unroll` writing `out[0..N-1]` when `f` is `[e(i) for i in 0..N]`. State scaling bounds (`maintains acc <= K * i`) and progress equations (`maintains pred(buf, 0, n) == pred(buf, i, n)`). Use `unroll r in 0..N { ... }` for fixed rounds over stack `buf`s.
 
 ---
 
@@ -252,7 +252,7 @@ On `arm64`, `u32x4` uses 22 caller-saved NEON registers (`v0..v7, v16..v29`; AAP
 
 ### `inline fn` Templates and the `std/` Library
 
-An `inline fn` factors straight-line sequences with by-value, `var` (by-reference alias, zero copies), and compile-time `const` parameters, optional `requires` (checked at every call site), and optional per-target `for <arch>[:variant]` arms:
+An `inline fn` factors straight-line steps with by-value, `var` (by-reference), and `const` parameters, optional `requires`, and target arms; value-returning helpers declare `-> ty` (e.g. `inline fn add1(x: u64) -> u64 { return x + 1 }`):
 
 ```ode
 use vec = "7zpczpzr6tshzr6ew4fnhluakp3vs4q3xu4pndhflmztv6rdpqra"  // std/vec.ode

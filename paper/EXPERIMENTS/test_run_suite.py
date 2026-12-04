@@ -238,10 +238,9 @@ class TestRunSuite(unittest.TestCase):
 
     def test_07_ab_arm_env_and_advise_stack_spills(self):
         """ARM_ENV maps A/B arms to env flags; parse_advise_metrics extracts stack_bytes and spills."""
-        self.assertEqual(run_suite.ARM_ENV["auto"], {"ODE_HL_NO_SPILL": "0", "ODE_PROVE_FAST_FAIL": "0"})
-        self.assertEqual(run_suite.ARM_ENV["no_spill"], {"ODE_HL_NO_SPILL": "1", "ODE_PROVE_FAST_FAIL": "0"})
-        self.assertEqual(run_suite.ARM_ENV["fast_fail"], {"ODE_HL_NO_SPILL": "0", "ODE_PROVE_FAST_FAIL": "1"})
-        self.assertEqual(run_suite.ARM_ENV["ask_both"], {"ODE_HL_NO_SPILL": "1", "ODE_PROVE_FAST_FAIL": "1"})
+        self.assertEqual(run_suite.ARM_ENV["auto"], {"ODE_HL_NO_SPILL": "0"})
+        self.assertEqual(run_suite.ARM_ENV["no_spill"], {"ODE_HL_NO_SPILL": "1"})
+        self.assertEqual(run_suite.ARM_ENV["ode"], {})
         sample = (
             "High-Level Ode lowering (f, x86_64): stack 32 B, callee-saved: rbx, spills: 2\n"
             "  sim: pipeline sim ~128.0 cyc/call (bottleneck: vec, 0 fused)\n"
@@ -253,18 +252,17 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(m["stack_vars"], 0)
         self.assertAlmostEqual(m["cyc_per_b"], 2.0)
 
-    def test_08_regalloc_arms_try_harder_and_stack_vars(self):
-        """Verify `legacy`/`ode_reg`/`ode_reg_ask` envs, `stack var` + `callee-saved` parsing, and `TRY_HARDER` flow."""
+    def test_08_regalloc_arms_and_stack_vars(self):
+        """Verify `legacy`/`ode_reg`/`ode` envs (with zero effort/TRY_HARDER knobs) and `stack var` + `callee-saved` parsing."""
         self.assertEqual(run_suite.ARM_ENV["legacy"]["ODE_HL_AUTO_KEEPS"], "0")
         self.assertEqual(run_suite.ARM_ENV["legacy"]["ODE_HL_RECLAIM_PARAMS"], "0")
         self.assertEqual(run_suite.ARM_ENV["legacy"]["ODE_HL_NO_SPILL"], "0")
-        self.assertEqual(run_suite.ARM_ENV["legacy"]["ODE_PROVE_EFFORT"], "deep")
         self.assertEqual(run_suite.ARM_ENV["ode_reg"]["ODE_HL_AUTO_KEEPS"], "1")
         self.assertEqual(run_suite.ARM_ENV["ode_reg"]["ODE_HL_RECLAIM_PARAMS"], "1")
         self.assertEqual(run_suite.ARM_ENV["ode_reg"]["ODE_HL_NO_SPILL"], "1")
-        self.assertEqual(run_suite.ARM_ENV["ode_reg"]["ODE_PROVE_EFFORT"], "deep")
-        self.assertEqual(run_suite.ARM_ENV["ode_reg_ask"]["ODE_PROVE_EFFORT"], "fast")
-        self.assertIn("ode_reg_ask", run_suite.TRY_HARDER_ARMS)
+        self.assertEqual(run_suite.ARM_ENV["ode"], {})
+        self.assertFalse(hasattr(run_suite, "TRY_HARDER_ARMS"))
+        self.assertFalse(hasattr(run_suite, "is_try_harder_reply"))
 
         sample = (
             "High-Level Ode lowering (f, x86_64): stack 16 B, callee-saved: rbx, rbp, spills: 0\n"
@@ -278,11 +276,6 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(m["stack_vars"], 1)
         self.assertEqual(m["spills"], 0)
 
-        self.assertTrue(run_suite.is_try_harder_reply("TRY_HARDER", "foo"))
-        self.assertTrue(run_suite.is_try_harder_reply("I think it is correct.\nTRY_HARDER", "foo"))
-        self.assertFalse(run_suite.is_try_harder_reply("TRY_HARDER\n```ode\nfn foo() {}\n```", "foo"))
-
-        # End-to-end mock cell: R1 hits fast-fail recommending TRY_HARDER, R2 replies TRY_HARDER -> passes with --try-harder!
         import threading
         from types import SimpleNamespace
         orig_api = run_suite.call_openrouter
@@ -312,45 +305,6 @@ class TestRunSuite(unittest.TestCase):
             run_suite.run_native_test = lambda *a, **kw: ("pass", "NATIVE_PASS")
             run_suite.run_static_advise = lambda *a, **kw: ("ok", {"cyc_per_b": None, "stack_bytes": 0, "spills": 0, "callee_saved_regs": 0, "stack_vars": 0})
             rd_no = [0]
-            def fake_api(model, messages, key, **kw):
-                rd_no[0] += 1
-                seen_user_msgs.append(messages[-1]["content"])
-                if rd_no[0] == 1:
-                    return "```ode\nfn der_valid() { return 1 }\n```", {"cost": 0.01}, 0.1
-                return "TRY_HARDER", {"cost": 0.005}, 0.1
-            def fake_tool(cmd, work, extra_env=None):
-                if "pack" in cmd:
-                    seen_pack_cmds.append(list(cmd))
-                    seen_pack_envs.append(dict(extra_env or {}))
-                    if "--try-harder" in cmd:
-                        (work / "out.o").write_bytes(b"o")
-                        (work / "out.proof").write_bytes(b"p")
-                        return 0, "VERDICT:           shown\n", 0.02
-                    return 1, "NOTE: fast-fail prover stopped early; reply `TRY_HARDER`", 0.01
-                return 0, "VERDICT:           shown\nCOVERAGE: 100% (1 function, 5 instructions, 20 B)\n", 0.01
-            run_suite.call_openrouter = fake_api
-            run_suite.run_tool = fake_tool
-            with tempfile.TemporaryDirectory() as td:
-                c = run_suite.run_cell(
-                    task, "m1", "x86_64", args, "k",
-                    run_suite.BudgetGuard(10.0), Path(td), threading.BoundedSemaphore(2), arm="ode_reg_ask",
-                )
-                saved_ode = (Path(td) / "der_valid__m1__x86_64__ode_reg_ask.ode").read_text(encoding="utf-8")
-            self.assertTrue(c["strict_pass"])
-            self.assertEqual(c["rounds_to_pass"], 2)
-            self.assertEqual(c["try_harder_used"], 1)
-            self.assertEqual(c["try_harder_rescued"], 1)
-            self.assertIn("--try-harder", seen_pack_cmds[1])
-            self.assertNotIn("--try-harder", seen_pack_cmds[0])
-            self.assertIn("TRY_HARDER", seen_user_msgs[1])
-            self.assertIn("fn der_valid()", saved_ode)
-            # what is recorded of the prover's effort is what the arm says, and `deep` for the round that asked for it
-            self.assertEqual([r["prove_settings"]["effort"] for r in c["rounds"]], ["fast", "deep"])
-            self.assertEqual([e.get("ODE_PROVE_EFFORT") for e in seen_pack_envs], ["fast", "fast"])
-            # the arm `ode` leaves the effort to the prover (`auto`: the quick search, then the long one by itself): the
-            # tool then says nothing of `TRY_HARDER`, and the coder is not offered it
-            del seen_pack_cmds[:], seen_pack_envs[:], seen_user_msgs[:]
-            rd_no[0] = 0
             def tool_auto(cmd, work, extra_env=None):
                 if "pack" in cmd:
                     seen_pack_cmds.append(list(cmd))
@@ -372,9 +326,8 @@ class TestRunSuite(unittest.TestCase):
                     task, "m1", "x86_64", args, "k",
                     run_suite.BudgetGuard(10.0), Path(td), threading.BoundedSemaphore(2), arm="ode",
                 )
-            self.assertEqual((c["strict_pass"], c["rounds_to_pass"], c["try_harder_used"]), (True, 2, 0))
-            self.assertEqual([r["prove_settings"]["effort"] for r in c["rounds"]], ["auto", "auto"])
-            self.assertEqual(seen_pack_envs, [{"ODE_PROVE_EFFORT": "auto"}, {"ODE_PROVE_EFFORT": "auto"}])
+            self.assertEqual((c["strict_pass"], c["rounds_to_pass"]), (True, 2))
+            self.assertEqual(seen_pack_envs, [{}, {}])
             self.assertFalse([cmd for cmd in seen_pack_cmds if "--try-harder" in cmd or "--effort" in cmd])
             self.assertNotIn("TRY_HARDER", seen_user_msgs[1])
             self.assertIn("Diagnose the root cause and return the complete updated `.ode` file", seen_user_msgs[1])
@@ -471,8 +424,8 @@ class TestRunSuite(unittest.TestCase):
             v20 = json.load(f)
         cells = v20["cells"]
         self.assertEqual((sum(1 for c in cells if c.get("strict_pass")), len(cells)), (33, 48))
-        # the things it speaks of are in the tool: the arm's effort, and the words of what `ode pack` adds
-        self.assertEqual(run_suite.ARM_ENV[suite["perf_arms"]], {"ODE_PROVE_EFFORT": "auto"})
+        # the arm `ode` uses the single unified prover with no effort env knobs
+        self.assertEqual(run_suite.ARM_ENV[suite["perf_arms"]], {})
         with (run_suite.ROOT / "lang" / "ode_tool.py").open("r", encoding="utf-8") as f:
             tool = f.read()
         for words in ("with these declarations written, and nothing else changed, ", "the compiler stops next at:",

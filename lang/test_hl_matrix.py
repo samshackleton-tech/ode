@@ -565,7 +565,7 @@ fn sum4_unroll_join(pkt: n bytes, n: number) -> u64
           2. Immediate-taking intrinsics (`shuf32`) are uniform across all immediates (no partial
              magic-constant tables like 8/256 on arm64).
           3. Statement-order monotonicity: lowered line numbers never move backwards in straight-line code.
-          4. Prover-vs-compiler isolation: `--effort fast` and `--effort deep` emit identical `.text` bytes.
+          4. Prover-vs-compiler isolation: prover query budget settings emit identical `.text` bytes.
           5. ISA table row-count ratchet: `core/x86.tab` and `arm64/arm64.tab` never grow silently."""
         import odec
 
@@ -686,24 +686,25 @@ fn mono(a: u64, b: u64, c: u64) -> u64
                 f"Statement-order monotonicity violated on {arch}: {body_lns}",
             )
 
-        # 4. Prover-vs-compiler isolation: `--effort fast` and `--effort deep` produce identical ELF bytes
+        # 4. Prover-vs-compiler isolation: prover query-limit env settings produce identical ELF bytes
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "iso.ode"
             p.write_text(src_mono, encoding="utf-8")
             for arch in ("x86_64", "arm64"):
-                o_fast, p_fast = Path(td) / f"f_{arch}.o", Path(td) / f"f_{arch}.p"
-                o_deep, p_deep = Path(td) / f"d_{arch}.o", Path(td) / f"d_{arch}.p"
-                for eff, oo, op in (("fast", o_fast, p_fast), ("deep", o_deep, p_deep)):
+                o_a, p_a = Path(td) / f"a_{arch}.o", Path(td) / f"a_{arch}.p"
+                o_b, p_b = Path(td) / f"b_{arch}.o", Path(td) / f"b_{arch}.p"
+                for churn, oo, op in (("20", o_a, p_a), ("2500", o_b, p_b)):
+                    env_c = dict(os.environ, ODE_PROVE_MAX_CHURN=churn)
                     r = subprocess.run(
                         [sys.executable, os.path.join(HERE, "ode_tool.py"), "pack", str(p),
-                         "--fn", "mono", "--target", arch, "--c-abi", "--effort", eff,
+                         "--fn", "mono", "--target", arch, "--c-abi",
                          "--out", str(oo), "--proof", str(op)],
-                        capture_output=True, text=True,
+                        capture_output=True, text=True, env=env_c,
                     )
-                    self.assertEqual(r.returncode, 0, f"pack {eff}/{arch} failed: {r.stdout}\n{r.stderr}")
+                    self.assertEqual(r.returncode, 0, f"pack churn={churn}/{arch} failed: {r.stdout}\n{r.stderr}")
                 self.assertEqual(
-                    o_fast.read_bytes(), o_deep.read_bytes(),
-                    f"Prover effort changed emitted ELF bytes on {arch}!",
+                    o_a.read_bytes(), o_b.read_bytes(),
+                    f"Prover budget changed emitted ELF bytes on {arch}!",
                 )
 
         # 5. ISA table row-count ratchet (prevents gaming lowering counts by bloating ISA tables)
@@ -948,7 +949,7 @@ fn blowup(out: 64 bytes, src: n bytes, n: number)
             r = subprocess.run(
                 [sys.executable, os.path.join(ROOT, "lang", "ode_tool.py"),
                  "pack", p, "--fn", "blowup", "--target", "x86_64",
-                 "--effort", "fast", "--out", os.path.join(td, "b.o"),
+                 "--out", os.path.join(td, "b.o"),
                  "--proof", os.path.join(td, "b.proof")],
                 capture_output=True, text=True,
             )

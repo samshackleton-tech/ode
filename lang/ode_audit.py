@@ -1386,7 +1386,7 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, ori
     )
 
 
-def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_sym, full_spec_text, target):
+def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_sym, full_spec_text, target, def_rename=None):
     """Locate the exact failing function & PC while `stmt_path` is still on disk and raise `PackProofError`."""
     msg = str(exc)
     if "prover resource limit reached" in msg or "symbolic state grew past" in msg:
@@ -1395,22 +1395,29 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         pc = int(m_pc.group(1)) if m_pc else None
         can_sym = m_fn.group(1) if m_fn else None
         loc_msg = msg
-    else:
+    elif stmt_path and os.path.exists(stmt_path):
         pc, can_sym, loc_msg = prove.locate(stmt_path, proof_path)
+    else:
+        pc, can_sym, loc_msg = None, None, msg
     orig_sym = inv_rename.get(can_sym, can_sym)
     if orig_sym is None:
         m = re.search(r"no proof of (\S+) found", msg)
         if m:
             orig_sym = inv_rename.get(m.group(1), m.group(1))
     reason = loc_msg or msg
-    if inv_rename and reason:
+    sym_map = {}
+    if def_rename:
+        sym_map.update({k: v for k, v in def_rename.items() if k and v and k != v})
+    if inv_rename:
+        sym_map.update({k: v for k, v in inv_rename.items() if k and v and k != v})
+    if sym_map and reason:
         def _demangle_syms(txt):
-            # Replace canonical helper/export symbols (`h0`, `h1`, ..., `ode_<52>`) with source names.
-            keys = sorted((k for k, v in inv_rename.items() if k and v and k != v), key=len, reverse=True)
+            # Replace canonical helper/export symbols (`h0`, ..., `ode_<52>`) and spec `def` names (`f0`, `f7`, ...).
+            keys = sorted(sym_map.keys(), key=len, reverse=True)
             if not keys:
                 return txt
             pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in keys) + r")\b")
-            return pat.sub(lambda m: inv_rename[m.group(1)], txt)
+            return pat.sub(lambda m: sym_map[m.group(1)], txt)
         reason = _demangle_syms(reason)
     else:
         _demangle_syms = lambda txt: txt
@@ -1423,22 +1430,7 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         except Exception:
             contract = None
     extra_note = ""
-    if "fast-fail:" in msg:
-        mq = re.search(r"\((?:search budget exceeded|fast-fail:)[^)]*\)", msg)
-        q_str = mq.group(0) if mq else "(fast-fail early stop)"
-        q_str = re.sub(r";\s*set ODE_PROVE_MAX_ASKS/ODE_PROVE_MAX_LIVES to raise", "", q_str)
-        n_splits = _count_cond_splits(info)
-        split_msg = f" ({n_splits} branch/select splits in `{orig_sym}`)" if n_splits >= 6 else ""
-        extra_note = (
-            f"NOTE: fast-fail prover stopped early {q_str}{split_msg} instead of searching blindly.\n"
-            f"What did you mean here, and how should I prove this step?\n"
-            f"  1. If the code or loop invariant needs help: add the missing bound/equation to `maintains`, "
-            f"insert a `join maintains ...` merge point, or move repeated checks into a small helper `fn` "
-            f"whose contract `returns` the specification's `def`.\n"
-            f"  2. If you believe this exact source code is already correct, tell the prover to try harder "
-            f"without changing your code: run `ode pack --effort deep` (or `--try-harder`; in interactive sessions reply `TRY_HARDER`)."
-        )
-    elif "search budget exceeded" in msg:
+    if "search budget exceeded" in msg:
         mq = re.search(r"\(search budget exceeded[^)]*\)", msg)
         q_str = mq.group(0) if mq else "(search budget exceeded)"
         q_str = re.sub(r";\s*set ODE_PROVE_MAX_ASKS/ODE_PROVE_MAX_LIVES to raise", "", q_str)
@@ -1577,10 +1569,6 @@ def pack_bundle(
             orig_proof, rename_map, top_map, export_orig_sym, hash_sym, export_param_map,
         )
     else:
-        _prefilter_concrete(
-            compiled_by_sym, export_orig_sym, full_spec_text, target,
-            orig_order=(orig_order if len(orig_order) > 1 else None),
-        )
         places_by_sym = places_by_sym or {}
         prove_items = []
         for orig in orig_order:
@@ -1590,6 +1578,31 @@ def pack_bundle(
                 extra_top_map=top_map,
             )
             prove_items.append((out_obj, new_nm, pl))
+        inv_rename = {v: k for k, v in rename_map.items()}
+        def_rename = {
+            can: orig for can, orig in canon["glossary"].items()
+            if isinstance(orig, str) and can != "contract" and "." not in can and not re.fullmatch(r"a\d+", can)
+        }
+        for orig_d, can_d in (top_map or {}).items():
+            if isinstance(can_d, str) and can_d != orig_d:
+                def_rename.setdefault(can_d, orig_d)
+        # Validate every function's contract and ELF statement upfront BEFORE concrete simulation
+        # or proving helper #1 so invalid `requires`/`ensures`/`disjoint` fail immediately.
+        try:
+            ordered_fns = prove.ordered([(obj, sym) for obj, sym, _ in prove_items])
+            stmt_lines = prove.statement(combined_spec, ordered_fns)
+        except SystemExit as exc:
+            _raise_pack_proof_error(
+                exc, "", "", inv_rename, compiled_by_sym, full_spec_text, target, def_rename=def_rename,
+            )
+        except Exception as exc:
+            if type(exc).__name__ == "Stop":
+                raise SystemExit(f"ode: decode error in `{export_orig_sym}`: {exc} (missing `ret` or empty body?)") from exc
+            raise
+        _prefilter_concrete(
+            compiled_by_sym, export_orig_sym, full_spec_text, target,
+            orig_order=(orig_order if len(orig_order) > 1 else None),
+        )
         with tempfile.TemporaryDirectory(prefix="ode_bundle_") as tmp:
             stmt_path = os.path.join(tmp, "bundle.statement")
             raw_path = os.path.join(tmp, "bundle.raw.proof")
@@ -1597,10 +1610,13 @@ def pack_bundle(
                 prove.prove(
                     combined_spec, prove_items, stmt_path, raw_path,
                     collect_all=(len(orig_order) > 1),
+                    stmt_lines=stmt_lines,
                 )
             except SystemExit as exc:
-                inv_rename = {v: k for k, v in rename_map.items()}
-                _raise_pack_proof_error(exc, stmt_path, raw_path, inv_rename, compiled_by_sym, full_spec_text, target)
+                _raise_pack_proof_error(
+                    exc, stmt_path, raw_path, inv_rename, compiled_by_sym, full_spec_text, target,
+                    def_rename=def_rename,
+                )
             except Exception as exc:
                 if type(exc).__name__ == "Stop":
                     raise SystemExit(f"ode: decode error in `{export_orig_sym}`: {exc} (missing `ret` or empty body?)") from exc

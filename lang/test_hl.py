@@ -1080,7 +1080,7 @@ fn hl_missing_maintains(a: n bytes, n: u64) -> u64
         self.assertIn("`ipv4_sum` (1 open, 1 resolved)", diag2)
         self.assertIn("`ipv4_valid` (1 open)", diag2)
 
-        # 3. `ODE_PROVE_FAST_FAIL=1` stops promptly on churn and asks interactive question
+        # 3. Bounded `ODE_PROVE_MAX_CHURN=8` stops promptly and emits a helpful split note
         src_churn = """\
 def f_many(x) {
     if x == 0 then 0 else if x == 1 then 1 else if x == 2 then 2 else if x == 3 then 3
@@ -1102,13 +1102,9 @@ fn hl_fast_fail_demo(x: u8) -> u64
     return r
 }
 """
-        old_ef = os.environ.get("ODE_PROVE_EFFORT")
-        old_ff = os.environ.get("ODE_PROVE_FAST_FAIL")
         old_ch = os.environ.get("ODE_PROVE_MAX_CHURN")
         old_pf = os.environ.get("ODE_PREFILTER")
         try:
-            os.environ["ODE_PROVE_EFFORT"] = "fast"
-            os.environ["ODE_PROVE_FAST_FAIL"] = "1"
             os.environ["ODE_PROVE_MAX_CHURN"] = "8"
             os.environ["ODE_PREFILTER"] = "0"
             with tempfile.TemporaryDirectory() as d:
@@ -1118,10 +1114,11 @@ fn hl_fast_fail_demo(x: u8) -> u64
                 with self.assertRaises(ode_audit.PackProofError) as ctx:
                     ode_audit.pack_verified(p, None, os.path.join(d, "a.o"), os.path.join(d, "a.p"),
                                             fn_name="hl_fast_fail_demo", target="x86_64")
-                self.assertIn("fast-fail prover stopped early", ctx.exception.extra_note)
-                self.assertIn("What did you mean here", ctx.exception.extra_note)
+                self.assertIn("search budget exceeded", ctx.exception.extra_note)
+                self.assertIn("small helper `fn`", ctx.exception.extra_note)
+                self.assertNotIn("TRY_HARDER", ctx.exception.extra_note)
         finally:
-            for k, v in (("ODE_PROVE_EFFORT", old_ef), ("ODE_PROVE_FAST_FAIL", old_ff), ("ODE_PROVE_MAX_CHURN", old_ch), ("ODE_PREFILTER", old_pf)):
+            for k, v in (("ODE_PROVE_MAX_CHURN", old_ch), ("ODE_PREFILTER", old_pf)):
                 if v is None:
                     os.environ.pop(k, None)
                 else:
@@ -1294,7 +1291,7 @@ fn ok_u32(x: u64) -> u64
                 else:
                     os.environ[k] = v
 
-        # 3. `--effort fast` early stop reports `--effort deep` / `TRY_HARDER`, and `--try-harder` rescues the same source!
+        # 3. Single unified prover escalates automatically and proves `rescue_demo` without any effort flag
         src_rescue = """\
 def in_r(v) { if 10 <= v && v <= 20 then 1 else 0 }
 
@@ -1317,21 +1314,13 @@ fn rescue_demo(a: u64, b: u64, c: u64) -> u64
             p = os.path.join(d, "rescue.ode")
             with open(p, "w", encoding="utf-8") as f:
                 f.write(src_rescue)
-            r_fast = subprocess.run(
+            r_ok = subprocess.run(
                 [sys.executable, ode_cli, "pack", p, "--fn", "rescue_demo", "--target", "x86_64",
-                 "--effort", "fast", "--out", os.path.join(d, "f.o"), "--proof", os.path.join(d, "f.p")],
+                 "--out", os.path.join(d, "d.o"), "--proof", os.path.join(d, "d.p")],
                 capture_output=True, text=True,
             )
-            self.assertNotEqual(r_fast.returncode, 0, f"expected fast effort to stop at spec limit 8: {r_fast.stdout}")
-            self.assertIn("--effort deep", r_fast.stdout + r_fast.stderr)
-            self.assertIn("TRY_HARDER", r_fast.stdout + r_fast.stderr)
-            r_deep = subprocess.run(
-                [sys.executable, ode_cli, "pack", p, "--fn", "rescue_demo", "--target", "x86_64",
-                 "--try-harder", "--out", os.path.join(d, "d.o"), "--proof", os.path.join(d, "d.p")],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(r_deep.returncode, 0, f"--try-harder should prove same source: {r_deep.stdout}\n{r_deep.stderr}")
-            self.assertIn("shown", r_deep.stdout)
+            self.assertEqual(r_ok.returncode, 0, f"default pack should prove rescue_demo: {r_ok.stdout}\n{r_ok.stderr}")
+            self.assertIn("shown", r_ok.stdout)
 
     def test_29_x86_large_imm_arm64_no_v8_and_stack_var_maintains_diag(self):
         """Verify >2^31 x86-64 immediate synthesis, arm64 v8..v15 exclusion, and stack-var-in-maintains error."""
