@@ -24,7 +24,7 @@ until that function's part lacks nothing. How each kind of line is found:
 What comes out is a proof the verifier accepts by itself: `odeverify ../core/x86.tab OUT.statement OUT.proof`."""
 import contextlib
 from dataclasses import dataclass
-import os, re, subprocess, sys, time
+import os, re, subprocess, sys, threading, time
 from math import gcd
 HERE = os.path.dirname(os.path.abspath(__file__))
 KCHECK = os.path.join(HERE, "..", "kcheck")
@@ -418,7 +418,17 @@ def near(system, seed, steps):
     return [f for k, f in enumerate(system) if k in chosen]
 
 
-FOUND = {}                # (the rows, the seed) -> what was found: the same question comes again and again in a search
+FOUND = {}                # (the rows, the seed, quick) -> (what was found, deterministic solver cost)
+_SOLVER_TLS = threading.local()
+
+
+def get_solver_work():
+    """Return this thread's cumulative deterministic arithmetic solver work counter."""
+    return getattr(_SOLVER_TLS, "work", 0)
+
+
+def _add_solver_work(delta):
+    _SOLVER_TLS.work = getattr(_SOLVER_TLS, "work", 0) + delta
 
 
 def _strip_isolated_bounds(system):
@@ -634,11 +644,14 @@ def refutation(system, seed=-1, quick=False):
     if not clean: return None
     key = (tuple(clean), seed_row, quick)
     if key not in FOUND:
+        cost = 0
         seed_i = clean.index(seed_row) if seed_row in clean else -1
         rows = bearing(clean, seed_i) if seed_i >= 0 else clean
         found = kprove.derive(rows, 600)
+        cost += len(rows) if found is not None else 600
         if not found and len(rows) < len(clean):
             found = kprove.derive(clean, 600)
+            cost += len(clean) if found is not None else 600
         if not found:
             if not quick and seed_i >= 0:                # the equalities first, on the rows near the one asked about
                 tried = None
@@ -648,10 +661,13 @@ def refutation(system, seed=-1, quick=False):
                     tried = close
                     last_q = frozenset(n for f in close if f != seed_row for n, c in f.c if abs(c) > 1)
                     found = derive_eq(close, 12000, last=last_q)
+                    cost += len(close) if found is not None else 12000
                     if not found:
                         found = derive_eq(close, 12000, last=last_q, sub_unit=True)
+                        cost += len(close) if found is not None else 12000
                     if not found and last_q and len(close) <= 45:
                         found = derive_eq(close, 1200, last=frozenset())
+                        cost += len(close) if found is not None else 1200
                     if found: break
             if not found and not quick and seed_i >= 0:
                 for room in (12000,):                  # the rows near the one asked about, the quotients left for last
@@ -662,21 +678,29 @@ def refutation(system, seed=-1, quick=False):
                         tried = close
                         last_q = frozenset(n for f in close if f != seed_row for n, c in f.c if abs(c) > 1)
                         found = kprove.derive(close, room, last=last_q)
+                        cost += len(close) if found is not None else room
                         if found: break
                     if found: break
             if not found and not quick:
                 multiplied = frozenset(n for f in rows for n, c in f.c if abs(c) > 1)
-                if multiplied: found = kprove.derive(rows, 3000, last=multiplied)
+                if multiplied:
+                    found = kprove.derive(rows, 3000, last=multiplied)
+                    cost += len(rows) if found is not None else 3000
             if not found and not quick and len(rows) <= 80:
                 have_r = set(rows)
                 div_eqs = sum(1 for f in rows if len(f.c) >= 3 and (-f) in have_r and any(abs(c) >= 4 for _, c in f.c))
                 if div_eqs >= 4:
                     found = derive_divmod(rows, 4000)
-            found = found or kprove.derive(rows, 12000)
+                    cost += len(rows) if found is not None else 4000
+            if not found and not quick:
+                found = kprove.derive(rows, 12000)
+                cost += len(rows) if found is not None else 12000
         if len(FOUND) >= 8192:
             FOUND.clear()
-        FOUND[key] = found
-    return FOUND[key]
+        FOUND[key] = (found, cost)
+    res, cost = FOUND[key]
+    _add_solver_work(cost)
+    return res
 
 
 def negation(g): return klin.Lin([(n, -c) for n, c in g.c], -g.k - 1)
@@ -1024,14 +1048,16 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
 class Prover:
     """Finds the proof of one function. `head`: the proof's lines before what is to be found (the parts of the
     functions shown before, `for NAME`, the places); `later`: the names of the statement's functions after it."""
-    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, max_churn=None, max_fact_work=None):
+    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, max_churn=None, max_fact_work=None, max_solver_work=None):
         self.statement, self.lines, self.out, self.runs, self.later, self.budget = statement_path, head, out, 0, set(later), budget
         self.until = until                  # the time (time.time()) after which the search gives up
         self.max_lives = max_lives          # deterministic branch-split fuel per function (`t live` count)
         self.fast_fail = fast_fail
         self.max_churn = max_churn          # deterministic per-goal backtrack cap (resets whenever proof advances)
         self.max_fact_work = max_fact_work  # deterministic total fact-inspection work cap across all queries
+        self.max_solver_work = max_solver_work  # deterministic total arithmetic solver work cap across all queries
         self.fact_work = 0
+        self._solver_work_start = get_solver_work()
         self.max_proof_len = 0
         self.goal_churn = 0
         self.max_seen_churn = 0
@@ -1090,9 +1116,16 @@ class Prover:
         m = re.search(r"^in (\S+)$", said, re.M)
         return bool(m) and m.group(1) in self.later
 
+    @property
+    def solver_work(self):
+        return get_solver_work() - self._solver_work_start
+
     def ask(self, proof):
         if self.budget is not None and self.runs >= self.budget: raise GaveUp(self.runs)
         if self.until is not None and time.time() > self.until: raise GaveUp(self.runs)
+        if self.max_solver_work is not None and self.solver_work >= self.max_solver_work:
+            prefix = "fast-fail: " if self.fast_fail else ""
+            raise GaveUp(f"{prefix}{self.solver_work} arithmetic solver steps")
         if len(proof) > self.max_proof_len:
             self.max_proof_len = len(proof)
             self.goal_churn = 0
@@ -1115,7 +1148,7 @@ class Prover:
                 if not names: raise SystemExit("prove: the lines before the proof name no function (`for NAME`)")
                 self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=bool(self.wrap_pcs))
             ans = self.session.ask(proof)
-        self.fact_work += ans.count("\nf ") + 1
+        self.fact_work += ans.count("\nfs ") + ans.count("\nf ") + 1
         if self.max_fact_work is not None and self.fact_work >= self.max_fact_work:
             prefix = "fast-fail: " if self.fast_fail else ""
             raise GaveUp(f"{prefix}{self.fact_work} fact-inspection work steps")
@@ -1740,6 +1773,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             max_lives = int(os.environ.get("ODE_PROVE_MAX_LIVES", "320" if fast_fail else "500"))
             max_churn = int(os.environ.get("ODE_PROVE_MAX_CHURN", "120" if fast_fail else "2500"))
             max_fact_work = int(os.environ.get("ODE_PROVE_MAX_WORK", "1200000" if fast_fail else "2000000"))
+            max_solver_work = int(os.environ.get("ODE_PROVE_MAX_SOLVER_WORK", "12000000" if fast_fail else "25000000"))
             timeout_s = float(os.environ.get("ODE_PROVE_TIMEOUT", "0"))
             fn_deadline = time.time() + timeout_s if timeout_s > 0 else None
             prev_place_lines = None
@@ -1759,16 +1793,21 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         f"The verifier's last word:\n{fin_last_v}"
                     )
                 raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{fin_last_v}")
+            tot_fact_work = 0
+            tot_solver_work = 0
             while True:
                 kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
                 cur_place_lines = places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec)
+                rem_fact_work = max(1, max_fact_work - tot_fact_work) if max_fact_work > 0 else None
+                rem_solver_work = max(1, max_solver_work - tot_solver_work) if max_solver_work > 0 else None
                 p = Prover(statement_out, list(done_prefix) + [f"for {symbol}"] + cur_place_lines, out, later,
                            budget=max(1, max_asks - runs) if max_asks > 0 else None, until=fn_deadline,
                            trace_exprs=trace_exprs, instrs=instrs, reg_list=reg_list, wrap_pcs=wrap_pcs,
                            max_lives=max_lives if max_lives > 0 else None,
                            fast_fail=fast_fail,
                            max_churn=max_churn if max_churn > 0 else None,
-                           max_fact_work=max_fact_work if max_fact_work > 0 else None)
+                           max_fact_work=rem_fact_work,
+                           max_solver_work=rem_solver_work)
                 p.last = ""
                 p.last_proof = []
                 try:
@@ -1794,6 +1833,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     keep[e.args[0]] = new_keep
                     runs += p.runs
+                    tot_fact_work += p.fact_work
+                    tot_solver_work += p.solver_work
                     p.close()
                     if prev_place_lines is not None:
                         next_place_lines = places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec)
@@ -1816,6 +1857,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                             progressed = True
                     if not progressed: raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     runs += p.runs
+                    tot_fact_work += p.fact_work
+                    tot_solver_work += p.solver_work
                     p.close()
                     continue
                 except UnkeptVec as e:
@@ -1827,6 +1870,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     drop_vec[e.args[0]] = cur_dv + added
                     runs += p.runs
+                    tot_fact_work += p.fact_work
+                    tot_solver_work += p.solver_work
                     p.close()
                     continue
                 except Marked as e:
@@ -1835,6 +1880,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     if not new_rs: raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     marked[e.args[0]] = cur + new_rs
                     runs += p.runs
+                    tot_fact_work += p.fact_work
+                    tot_solver_work += p.solver_work
                     p.close()
                     continue
                 except MarkedResult as e:
@@ -1843,6 +1890,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     if not new_rs: raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     marked_result[e.args[0]] = cur + new_rs
                     runs += p.runs
+                    tot_fact_work += p.fact_work
+                    tot_solver_work += p.solver_work
                     p.close()
                     continue
                 except MarkedFrame as e:
@@ -1851,6 +1900,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     if not new_ss: raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     marked_frame[e.args[0]] = cur + new_ss
                     runs += p.runs
+                    tot_fact_work += p.fact_work
+                    tot_solver_work += p.solver_work
                     p.close()
                     continue
                 except MarkedFrameResult as e:
@@ -1859,6 +1910,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     if not new_ss: raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     marked_frame_result[e.args[0]] = cur + new_ss
                     runs += p.runs
+                    tot_fact_work += p.fact_work
+                    tot_solver_work += p.solver_work
                     p.close()
                     continue
                 except NoPlace:
@@ -1878,6 +1931,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                             prev_fail = (fin_last, fin_proof, list(p.lines), p.fast_fail, p.hard_refusal, set(p.fast_limit_reasons))
                             keep, preseeded = {}, False
                             runs += p.runs
+                            tot_fact_work += p.fact_work
+                            tot_solver_work += p.solver_work
                             p.close()
                             continue
                     # Preserve partial proof at the deepest failure so callers can run `locate()` on the exact point.

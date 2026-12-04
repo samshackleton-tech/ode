@@ -1142,6 +1142,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "to the spec `def`, that helper `fn` `returns` matches the exact spec call, or insert `join maintains ...`"
             )
         return "hint: the prover could not match symbolic register/memory values to the specification formula here; check the loop `place { ... }` invariant, guard bounds, or split multi-way dispatch into small `calling` helper functions"
+    if "where the written places begin is not known by a number from where they began before" in reason:
+        return (
+            "hint: a loop with `writes out[.. pos] = ...` must advance `pos` by a fixed constant stride "
+            "per iteration (matching `maintains pos == ...` and the bytes written in the loop body) — "
+            "check that the loop body writes every byte from the previous `pos` to the next `pos` without gaps"
+        )
     if "is not one expression" in reason and "wrote" in reason:
         return "hint: `wrote` syntax is `wrote out[.. i] = expr` (forward) or `wrote out[i ..] = expr` (countdown), naming the full output value"
     if "a read of a run given only to write" in reason or "bytes of a run given only to write" in reason:
@@ -1534,6 +1540,25 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
     return notes
 
 
+def _demangle_module_names(text, info=None):
+    """Replace internal module-flattening prefixes (`m1__foo`, `m2__bar`) in diagnostic output
+    with readable `alias.name` from `pretty_names` (or bare `name` if no alias table is attached)."""
+    if not text or not re.search(r"\bm\d+__", text):
+        return text
+    pretty = {}
+    if isinstance(info, dict):
+        if isinstance(info.get("pretty_names"), dict):
+            pretty.update(info["pretty_names"])
+        hm = info.get("hl_meta")
+        if isinstance(hm, dict) and isinstance(hm.get("pretty_names"), dict):
+            pretty.update(hm["pretty_names"])
+    if pretty:
+        keys = sorted(pretty.keys(), key=len, reverse=True)
+        pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in keys) + r")\b")
+        text = pat.sub(lambda m: pretty[m.group(1)], text)
+    return re.sub(r"\bm\d+__([A-Za-z_][A-Za-z0-9_]*)\b", r"\1", text)
+
+
 def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64", contract=None, spec_text=None):
     """Translate a verifier refusal `(fn_sym, pc, reason)` into source file, line, reg names, frame fields,
     decoded arithmetic inequalities, and an actionable hint."""
@@ -1633,7 +1658,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                             spec_text=spec_text)
     if hint:
         out.append(f"  {hint}")
-    return "\n".join(out), arith
+    return _demangle_module_names("\n".join(out), info), arith
 
 
 def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, max_chars=2200):
@@ -1686,8 +1711,9 @@ def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, m
                 group_key = first_ln if first_ln.startswith("refused:") else None
         hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith, contracts=contracts_map, spec_text=spec_text) or ""
         entries.append({
-            "fn_sym": fn_sym, "loc": loc, "src": src_line,
-            "why": short_why, "hint": hint, "group_key": group_key,
+            "fn_sym": _demangle_module_names(fn_sym, info), "loc": loc, "src": src_line,
+            "why": _demangle_module_names(short_why, info), "hint": _demangle_module_names(hint, info),
+            "group_key": group_key,
         })
 
     rendered = []

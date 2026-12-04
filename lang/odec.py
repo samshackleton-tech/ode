@@ -1012,6 +1012,7 @@ def compile_info(src, name, symbol=None, target=None, parsed=None, stores=()):
         "regs": meta["regs"],
         "frame": frame_info,
         "budget": meta["budget"],
+        "pretty_names": dict(parsed.get("pretty_names") or {}) if parsed else {},
         "places": places_by_entry,
         "code_bytes": code_bytes,
     }
