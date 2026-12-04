@@ -3,7 +3,7 @@
 import re
 from hl_ast import (
     HLErr, Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, Select, Call,
-    LetStmt, BufStmt, AssignStmt, StoreStmt, IfStmt, WhileStmt, ForStmt,
+    LetStmt, BufStmt, AssignStmt, StoreStmt, IfStmt, WhileStmt, ForStmt, StackDeclStmt,
     ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, BlockStmt,
     X86_ARGS, X86_PRIVATE_ARGS, X86_SCRATCH, X86_CALLER_POOL, X86_CALLEE_SAVED, X86_REG32, X86_REG8,
     ARM_ARGS, ARM_PRIVATE_ARGS, ARM_SCRATCH, ARM_CALLER_POOL, ARM_CALLEE_SAVED,
@@ -170,11 +170,12 @@ def _backward_liveness(
     walk_back(stmts, set())
 
 
-def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=None, written_vars=None):
+def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=None, written_vars=None, src=""):
     """Collect declared locals, inferred types, explicit stack vars, buffers, and exact per-variable crossed non-tail calls."""
     locals_order = []   # [(name, ty, mutable, line)]
     local_types = {}
-    stack_vars = set()  # names declared with explicit `stack var` / `stack let`
+    stack_vars = set()  # names declared with explicit `stack var` / `stack let` / `stack for` / `stack(...) a, b`
+    stack_decls = []    # [(names, on_stack, line)]
     bufs = []           # [(name, size, align, line)]
     has_non_tail_call = [False]
     live_across_call = set()
@@ -250,9 +251,13 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
                 if st.var not in local_types:
                     local_types[st.var] = "u64"
                     locals_order.append((st.var, "u64", True, st.line))
+                if _is_on_stack(st.on_stack, arch):
+                    stack_vars.add(st.var)
                 if _has_real_call_expr(st.lo, fn_names) or _has_real_call_expr(st.hi, fn_names):
                     has_non_tail_call[0] = True
                 walk(st.body)
+            elif isinstance(st, StackDeclStmt):
+                stack_decls.append((st.names, st.on_stack, st.line))
             elif isinstance(st, ReturnStmt):
                 if st.expr is not None and _has_real_call_expr(st.expr, fn_names):
                     if not _expr_is_tail_call(st.expr, fn_names, self_name):
@@ -262,8 +267,31 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
                     has_non_tail_call[0] = True
 
     walk(stmts)
+    param_set = set(param_names)
+    decl_stack_params = set()
+    for names, on_stack, line in stack_decls:
+        applies = _is_on_stack(on_stack, arch)
+        for nm in names:
+            if nm in param_set:
+                if applies:
+                    decl_stack_params.add(nm)
+                continue
+            matches = [k for k in local_types if k == nm or k.startswith(nm + "$")]
+            if not matches:
+                loc_pfx = f"{src}: line {line}: " if src else f"line {line}: "
+                raise HLErr(
+                    f"{loc_pfx}unknown variable `{nm}` in `stack` declaration "
+                    f"(must name a parameter, local `let`/`var`, or `for` counter of this function)"
+                )
+            if any(local_types[k] == "buf" for k in matches):
+                loc_pfx = f"{src}: line {line}: " if src else f"line {line}: "
+                raise HLErr(
+                    f"{loc_pfx}cannot list buffer `{nm}` in `stack` declaration "
+                    f"(`buf` arrays already live on the stack)"
+                )
+            if applies:
+                stack_vars.update(matches)
     if has_non_tail_call[0]:
-        param_set = set(param_names)
         wvars = set(written_vars) if written_vars is not None else set()
         # Local scalar/vector variables and mutated parameters are emitted by their machine register
         # in `place` clauses; read-only contract parameters stay bound to entry symbols in Core.lean.
@@ -275,7 +303,7 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
             self_name=self_name,
             on_calls=record_crossed,
         )
-    return locals_order, local_types, stack_vars, bufs, has_non_tail_call[0], live_across_call, var_crossed_calls
+    return locals_order, local_types, stack_vars, bufs, has_non_tail_call[0], live_across_call, var_crossed_calls, decl_stack_params
 
 
 def compute_interference(self):
@@ -1023,6 +1051,8 @@ def allocate_vars(self):
                     out |= _collect_stack_writes(st.then_body)
                     out |= _collect_stack_writes(st.else_body)
                 elif isinstance(st, (WhileStmt, ForStmt, BlockStmt)):
+                    if isinstance(st, ForStmt) and st.var in self.stack_vars:
+                        out.add(st.var)
                     out |= _collect_stack_writes(st.body)
             return out
 
@@ -1039,6 +1069,8 @@ def allocate_vars(self):
                     cur = t_out | e_out
                 elif isinstance(st, (WhileStmt, ForStmt)):
                     in_loop = _collect_stack_writes(st.body)
+                    if isinstance(st, ForStmt) and st.var in self.stack_vars:
+                        in_loop.add(st.var)
                     for pre_v in cur:
                         for lp_v in in_loop:
                             if pre_v != lp_v:
@@ -1182,6 +1214,7 @@ def allocate_vars(self):
 
     self.spills = 0
     self._alloc_scratch_regs = (used_regs & set(X86_SCRATCH)) if self.arch == "x86_64" else set()
+    self._free_caller_regs = [r for r in caller_pool_avail if r not in used_regs]
     all_named_scalar = set(caller_pool_all) | set(callee_pool_all)
     self._free_named_scalar_count = len(all_named_scalar - used_regs)
 

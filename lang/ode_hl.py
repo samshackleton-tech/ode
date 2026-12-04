@@ -79,13 +79,14 @@ class HLLower:
         self.proof_clause_vars, self.loop_mutated_pre_vars = self._collect_storage_constraints()
         self._live_temps = {}  # reg -> description of held temporary value
         self._alloc_scratch_regs = set()  # x86-64 scratch regs (`r11`/`r10`) allocated to variables
+        self._free_caller_regs = []       # unused caller-saved GPRs available as overflow expression scratch
         self._vec_scratch_held = set()  # live vector scratch registers (never silently clobbered)
         self.fn_written_vars = _written_vars(self.stmts)
         self.fn_mutated_vars = _mutated_vars(self.stmts)
         (self.locals_order, self.local_types, self.stack_vars, self.bufs,
-         self.has_calls, self.live_across_call, self.var_crossed_calls) = _analyze_calls_and_vars(
+         self.has_calls, self.live_across_call, self.var_crossed_calls, decl_stack_params) = _analyze_calls_and_vars(
             self.stmts, self.param_names, self.fn_names, self_name=fn_name, arch=self.arch,
-            written_vars=self.fn_written_vars,
+            written_vars=self.fn_written_vars, src=self.src,
         )
         # Param types (`u8` vs `u64` / `bytes`) and read-only variable-length `bytes` params
         # (fixed-size `N bytes` buffers are word-modeled in `Core.lean` and cannot be indexed as `buf[i]` in `place`).
@@ -105,7 +106,13 @@ class HLLower:
                 self.param_types[pname] = t
             else:
                 self.param_types[pname] = "u64"
-        self.stack_params = set()
+        for pname in sorted(decl_stack_params):
+            if self.param_types.get(pname) == "bytes":
+                raise HLErr(
+                    f"{self.src}: cannot list buffer parameter `{pname}` in `stack` declaration "
+                    f"(only scalar parameters can live in a stack slot)"
+                )
+        self.stack_params = set(decl_stack_params)
         for pname, _ in params:
             st_spec = self.param_storage.get(pname, False)
             if st_spec and _is_on_stack(st_spec, self.arch):
@@ -137,10 +144,11 @@ class HLLower:
                 self._auto_carried_writes = []
                 self.proof_clause_vars, self.loop_mutated_pre_vars = self._collect_storage_constraints()
                 (self.locals_order, self.local_types, self.stack_vars, self.bufs,
-                 self.has_calls, self.live_across_call, self.var_crossed_calls) = _analyze_calls_and_vars(
+                 self.has_calls, self.live_across_call, self.var_crossed_calls, _dsp2) = _analyze_calls_and_vars(
                     self.stmts, self.param_names, self.fn_names, self_name=fn_name, arch=self.arch,
-                    written_vars=self.fn_written_vars,
+                    written_vars=self.fn_written_vars, src=self.src,
                 )
+                self.stack_params |= _dsp2
                 self.var_loc, self.var_ty, self.copied_params, self.stack_param_spills, self.callee_saved, self.var_map = {}, {}, [], [], [], []
                 self.uses_zmm, self.frame_bytes, self.total_stack = False, 0, 0
                 allocate_vars(self)
@@ -368,10 +376,16 @@ class HLLower:
 
     def _scratch_pool(self):
         if self.arch == "arm64":
-            return ARM_SCRATCH
-        if not self._alloc_scratch_regs:
-            return X86_SCRATCH
-        return [r for r in X86_SCRATCH if r not in self._alloc_scratch_regs]
+            base = list(ARM_SCRATCH)
+        elif not self._alloc_scratch_regs:
+            base = list(X86_SCRATCH)
+        else:
+            base = [r for r in X86_SCRATCH if r not in self._alloc_scratch_regs]
+        if self._free_caller_regs:
+            for r in self._free_caller_regs:
+                if r not in base:
+                    base.append(r)
+        return base
 
     @contextlib.contextmanager
     def _temp_reg(self, line=0, avoid=(), why="intermediate value"):
@@ -1363,7 +1377,19 @@ class HLLower:
             pending.append([areg, ae, sregs])
 
         parked_temps = []
+        locked_arg_regs = []
+        # Protect all registers already holding pass-through args or about to hold marshaled args
+        # so borrowed caller-saved scratch registers cannot clobber call argument registers.
+        already_in_place = set()
+        for idx, ae in enumerate(call.args):
+            areg = arg_regs[idx]
+            if isinstance(ae, Var) and self.var_loc.get(ae.name) == ("reg", areg):
+                already_in_place.add(areg)
         try:
+            for areg in already_in_place:
+                if areg not in self._live_temps:
+                    self._live_temps[areg] = f"pass-through arg `{areg}` for call `{call.name}`"
+                    locked_arg_regs.append(areg)
             while pending:
                 progressed = False
                 for k in range(len(pending)):
@@ -1371,6 +1397,9 @@ class HLLower:
                     if not any(areg in pending[j][2] for j in range(len(pending)) if j != k):
                         self._eval_scalar(ae, areg)
                         pending.pop(k)
+                        if areg not in self._live_temps:
+                            self._live_temps[areg] = f"marshaled arg `{areg}` for call `{call.name}`"
+                            locked_arg_regs.append(areg)
                         progressed = True
                         break
                 if not progressed:
@@ -1394,9 +1423,14 @@ class HLLower:
                             pending[j][2].add(tmp)
                     areg, ae, _ = pending.pop(park_idx)
                     self._eval_scalar(ae, areg)
+                    if areg not in self._live_temps:
+                        self._live_temps[areg] = f"marshaled arg `{areg}` for call `{call.name}`"
+                        locked_arg_regs.append(areg)
         finally:
             for tmp in parked_temps:
                 self._live_temps.pop(tmp, None)
+            for areg in locked_arg_regs:
+                self._live_temps.pop(areg, None)
 
         if tail:
             self._emit_epilogue(call.line)
@@ -2564,6 +2598,9 @@ class HLLower:
             self.emit(st.line, f"{end_lbl}:")
             return
 
+        if isinstance(st, StackDeclStmt):
+            return
+
         if isinstance(st, ForStmt):
             head_lbl = self.fresh_label("for")
             step_lbl = self.fresh_label("for_step")
@@ -2613,6 +2650,8 @@ class HLLower:
             saved_slots = dict(self.slot_owner)
             if kind == "reg":
                 self.reg_owner[loc] = st.var
+            elif kind == "spill":
+                self.slot_owner[loc] = st.var
             # Loop guard: `i < hi` (or `i + step <= hi`? Standard: `i < hi` — matches `0..hi`)
             self._emit_branch(Cmp("<", Var(st.var, st.line), st.hi, st.line), end_lbl, jump_if_true=False)
             self.loop_stack.append((head_lbl, end_lbl, step_lbl))

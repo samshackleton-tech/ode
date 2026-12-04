@@ -320,6 +320,7 @@ def _subst_inline_stmts(stmts, vmap, emap, prefix, call_line, spec_emap=None):
                 _sub_clause(st.decreases, inner_vm, inner_sem) if st.decreases else None,
                 _subst_inline_stmts(st.body, inner_vm, emap, prefix, call_line, spec_emap=inner_sem),
                 call_line,
+                on_stack=st.on_stack,
             ))
         elif isinstance(st, JoinStmt):
             out.append(JoinStmt(
@@ -907,6 +908,7 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                 st.var, lo, hi, st.step, st.unroll, st.maintains, st.writes, st.decreases,
                 _expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk, under_nonlinear=False),
                 st.line,
+                on_stack=st.on_stack,
             ))
         elif isinstance(st, BlockStmt):
             out.append(BlockStmt(_expand_hl_inlines(st.body, hl_inlines, src, depth, seq, cur_cenv, multi_split_seen, arch=arch, stack_vars=cur_stk, under_nonlinear=under_nonlinear), st.line))
@@ -1073,6 +1075,7 @@ def _hoist_nested_calls(stmts, fn_names, src, seq=None):
                 st.var, nl, nh, st.step, st.unroll, st.maintains, st.writes, st.decreases,
                 _hoist_nested_calls(st.body, fn_names, src, seq),
                 st.line,
+                on_stack=st.on_stack,
             ))
         elif isinstance(st, BlockStmt):
             out.append(BlockStmt(_hoist_nested_calls(st.body, fn_names, src, seq), st.line))

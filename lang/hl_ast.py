@@ -403,6 +403,13 @@ class ForStmt:
     decreases: str
     body: list
     line: int
+    on_stack: object = False
+
+@dataclass
+class StackDeclStmt:
+    names: list       # [var_name, ...]
+    on_stack: object  # True or frozenset({"x86_64", ...})
+    line: int
 
 @dataclass
 class ReturnStmt:
@@ -590,11 +597,15 @@ class HLParser:
         if t.val in ("let", "var") or (
             t.val == "stack"
             and (
-                (self.i + 1 < len(self.toks) and self.toks[self.i + 1].val in ("let", "var"))
-                or (self.i + 1 < len(self.toks) and self.toks[self.i + 1].val == "(")
+                (self.i + 1 < len(self.toks) and (
+                    self.toks[self.i + 1].val in ("let", "var", "for")
+                    or self.toks[self.i + 1].val == "("
+                    or (self.toks[self.i + 1].kind == "id" and self.toks[self.i + 1].val not in (":=", "+=", "-="))
+                ))
             )
         ):
             on_stack = False
+            stack_line = t.line
             if t.val == "stack":
                 self.i += 1
                 if self.maybe("("):
@@ -614,8 +625,33 @@ class HLParser:
                 else:
                     on_stack = True
                 t = self.cur()
+                if t.val == "for":
+                    self.i += 1
+                    vname = self.take(kind="id").val
+                    self.take("in")
+                    lo = self.parse_expr()
+                    self.take("..")
+                    hi = self.parse_expr()
+                    step = 1
+                    if self.maybe("step"):
+                        step = int(self.take(kind="num").val, 0)
+                        if step <= 0:
+                            raise HLErr(f"{self.src}: line {t.line}: `step` must be positive")
+                    if self.maybe("unroll"):
+                        raise HLErr(f"{self.src}: line {t.line}: `stack` cannot be combined with `unroll`")
+                    maintains, writes, decreases = self.parse_loop_clauses()
+                    body = self.parse_block()
+                    return ForStmt(vname, lo, hi, step, False, maintains, writes, decreases, body, t.line, on_stack=on_stack)
                 if t.val not in ("let", "var"):
-                    raise HLErr(f"{self.src}: line {t.line}: expected `var` or `let` after `stack(...)`, got {t.val or t.kind!r}")
+                    if t.kind == "id":
+                        names = [self.take(kind="id").val]
+                        while self.maybe(","):
+                            names.append(self.take(kind="id").val)
+                        return StackDeclStmt(names, on_stack, stack_line)
+                    raise HLErr(
+                        f"{self.src}: line {t.line}: expected `var`, `let`, `for`, or variable name(s) after `stack(...)`, "
+                        f"got {t.val or t.kind!r}"
+                    )
             mutable = (t.val == "var")
             self.i += 1
             nm = self.take(kind="id").val
@@ -1167,7 +1203,7 @@ def _subst_stmts(stmts, vname, kval):
             lo2 = _subst_expr(st.lo, vname, kval)
             hi2 = _subst_expr(st.hi, vname, kval)
             if st.var == vname:
-                out.append(ForStmt(st.var, lo2, hi2, st.step, st.unroll, st.maintains, st.writes, st.decreases, st.body, st.line))
+                out.append(ForStmt(st.var, lo2, hi2, st.step, st.unroll, st.maintains, st.writes, st.decreases, st.body, st.line, on_stack=st.on_stack))
             else:
                 out.append(ForStmt(
                     st.var, lo2, hi2, st.step, st.unroll,
@@ -1176,6 +1212,7 @@ def _subst_stmts(stmts, vname, kval):
                     _subst_spec_var(st.decreases, vname, kval),
                     _subst_stmts(st.body, vname, kval),
                     st.line,
+                    on_stack=st.on_stack,
                 ))
         elif isinstance(st, ReturnStmt):
             out.append(ReturnStmt(_subst_expr(st.expr, vname, kval) if st.expr is not None else None, st.line))
@@ -1187,7 +1224,7 @@ def _subst_stmts(stmts, vname, kval):
             out.append(ExprStmt(_subst_expr(st.expr, vname, kval), st.line))
         elif isinstance(st, BlockStmt):
             out.append(BlockStmt(_subst_stmts(st.body, vname, kval), st.line))
-        elif isinstance(st, (BreakStmt, ContinueStmt)):
+        elif isinstance(st, (BreakStmt, ContinueStmt, StackDeclStmt)):
             out.append(st)
         else:
             raise HLErr(f"internal: unhandled statement {type(st).__name__} in _subst_stmts")
@@ -1264,6 +1301,7 @@ def _alpha_rename_blocks(stmts, param_names):
                     ren_spec(st.decreases, fenv),
                     ren_block(st.body, fenv),
                     st.line,
+                    on_stack=st.on_stack,
                 ))
             elif isinstance(st, ReturnStmt):
                 out.append(ReturnStmt(ren_expr(st.expr, env) if st.expr is not None else None, st.line))
@@ -1276,7 +1314,7 @@ def _alpha_rename_blocks(stmts, param_names):
             elif isinstance(st, BlockStmt):
                 # Flatten lexical `{ ... }` scope with its own alpha-renamed child env so locals stay disjoint!
                 out.extend(ren_block(st.body, env))
-            elif isinstance(st, (BreakStmt, ContinueStmt)):
+            elif isinstance(st, (BreakStmt, ContinueStmt, StackDeclStmt)):
                 out.append(st)
             else:
                 raise HLErr(f"internal: unhandled statement {type(st).__name__} in _alpha_rename_blocks")
@@ -1305,10 +1343,10 @@ def expand_unrolls(stmts, src):
         elif isinstance(st, WhileStmt):
             out.append(WhileStmt(st.cond, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src), st.line))
         elif isinstance(st, ForStmt):
-            out.append(ForStmt(st.var, st.lo, st.hi, st.step, False, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src), st.line))
+            out.append(ForStmt(st.var, st.lo, st.hi, st.step, False, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src), st.line, on_stack=st.on_stack))
         elif isinstance(st, BlockStmt):
             out.append(BlockStmt(expand_unrolls(st.body, src), st.line))
-        elif isinstance(st, (LetStmt, BufStmt, AssignStmt, StoreStmt, ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt)):
+        elif isinstance(st, (LetStmt, BufStmt, AssignStmt, StoreStmt, ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, StackDeclStmt)):
             out.append(st)
         else:
             raise HLErr(f"internal: unhandled statement {type(st).__name__} in expand_unrolls")
@@ -1600,14 +1638,14 @@ def _fold_const_lets(stmts, arch=None):
             elif isinstance(st, WhileStmt):
                 out.append(WhileStmt(_subst_consts_expr(st.cond, cur), st.maintains, st.writes, st.decreases, walk(st.body, cur), st.line))
             elif isinstance(st, ForStmt):
-                out.append(ForStmt(st.var, _subst_consts_expr(st.lo, cur), _subst_consts_expr(st.hi, cur), st.step, st.unroll, st.maintains, st.writes, st.decreases, walk(st.body, cur), st.line))
+                out.append(ForStmt(st.var, _subst_consts_expr(st.lo, cur), _subst_consts_expr(st.hi, cur), st.step, st.unroll, st.maintains, st.writes, st.decreases, walk(st.body, cur), st.line, on_stack=st.on_stack))
             elif isinstance(st, ReturnStmt):
                 out.append(ReturnStmt(_subst_consts_expr(st.expr, cur) if st.expr is not None else None, st.line))
             elif isinstance(st, ExprStmt):
                 out.append(ExprStmt(_subst_consts_expr(st.expr, cur), st.line))
             elif isinstance(st, (JoinStmt, CheckStmt)):
                 out.append(type(st)([_sub_cs(f, cur) for f in st.facts], st.line))
-            elif isinstance(st, (BufStmt, BreakStmt, ContinueStmt)):
+            elif isinstance(st, (BufStmt, BreakStmt, ContinueStmt, StackDeclStmt)):
                 out.append(st)
             else:
                 raise HLErr(f"internal: unhandled statement {type(st).__name__} in _fold_const_lets")
