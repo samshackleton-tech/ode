@@ -1,0 +1,45 @@
+{
+  "name": "hl-experienced-v1-fast",
+  "description": "Experiment B Phase 2 returning-coder evaluation (78 cells = exact same 13 held-out tasks x 3 fast models x 2 targets as hl-default-v37-fast) with each model receiving ONLY its own private self-distilled field notes and verified examples from the strictly disjoint 4-task warmup suite hl-experienced-warmup-v1 (utf8_valid, der_valid, blake3_compress_4way, sha512). Zero-leakage enforced and every experience pack BLAKE3-pinned in pre-registration. Paired head-to-head against fresh cold-room baseline hl-default-v37-fast.",
+  "tasks": [
+    "chacha20_poly1305",
+    "aes128_gcm",
+    "poly1305_mac",
+    "aes128_ctr64",
+    "aes128_encrypt",
+    "verifier_x86_decode",
+    "aes_sbox16",
+    "verifier_arm64_decode",
+    "ct_base32_decode",
+    "ebpf",
+    "verifier_farkas_arena",
+    "ct_base64_decode",
+    "sha256_4way"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "anthropic/claude-haiku-5.5",
+    "moonshotai/kimi-k3.1-pro"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 5,
+  "opt_rounds": 0,
+  "cell_timeout": 0,
+  "api_timeout": 360,
+  "hedge_after": 45,
+  "stall_timeout": 0,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "max_tokens_by_model": {
+    "openai/gpt-6.2-astra": 65536,
+    "anthropic/claude-haiku-5.5": 65536,
+    "moonshotai/kimi-k3.1-pro": 65536
+  },
+  "effort": "medium",
+  "max_usd": 45,
+  "experience_dir": "paper/EXPERIMENTS/experience/v1"
+}
