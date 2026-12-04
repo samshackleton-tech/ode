@@ -315,6 +315,7 @@ pub fn sym_store_words(
                     st.range = None;
                     st.stack_mem.retain(|&c, _| (c as i128) + 8 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
                     st.frame_w.retain(|&c, _| (c as i128) + 4 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
+                    st.frame_b.retain(|&c, _| (c as i128) + 1 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
                     for (k, &tid) in ids.iter().enumerate() {
                         st.frame_w.insert(o + 4 * k as i64, tid);
                     }
@@ -694,6 +695,7 @@ pub fn sym_spill_store(
     }
     st.range = None;
     st.frame_w.clear();
+    st.frame_b.clear();
     st.spill.retain(|k, _| cells_apart(k, &fo));
     st.spill.insert(fo, lanes);
     Ok(())
@@ -1705,7 +1707,13 @@ pub fn eval_table_expr(
                                         true,
                                     ));
                                 }
-                                return Err("a read of the frame that is not 4 or 8 bytes".to_string());
+                                if msz == 1 && -(ctx.fn_decl.stack as i128) <= (o as i128) {
+                                    if let Some(vr) = st.frame_b.get(&o) {
+                                        return Ok((TableVal::Row(vr.clone()), true));
+                                    }
+                                    return Err("a read of the frame where nothing was written".to_string());
+                                }
+                                return Err("a read of the frame that is not 1, 4, or 8 bytes".to_string());
                             }
                         }
                     }

@@ -1397,7 +1397,7 @@ theorem cellsOf_mem (c : Int) : ∀ (j : Nat) (rows : List Row) {o : Int} {v : R
 theorem afterCallL_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm : ct.regs = ctx.nreg) (sp cw : Int) (n : Nat) {rows : List Row} (hb : ∀ r ∈ rows, bounded s.nvars r) :
     WF ctx (Sym.afterCallL ct s sp cw n rows) := by
   have le : s.nvars ≤ s.nvars + ct.regs := Nat.le_add_right _ _
-  refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_,
+  refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), (fun x ids h => by simp [Sym.afterCallL] at h),
      wf.words.rotrs, wf.words.wrote, fun _ _ h => nomatch h⟩,
     fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m), fun _ h => nomatch h⟩
@@ -1417,6 +1417,8 @@ theorem afterCallL_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm 
     · exact bounded_mono le (wf.frame o v (List.mem_filter.mp mo).1)
   · intro o i mm
     exact wf.frameW o i (List.mem_filter.mp mm).1
+  · intro o v mm
+    exact bounded_mono le (wf.frameB o v (List.mem_filter.mp mm).1)
   · intro f m
     simp only [Sym.afterCallL, List.mem_append] at m
     rcases m with m | m
@@ -1455,7 +1457,7 @@ theorem afterCallL_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
   have hstack := E.stackAt
   have ag := afterRho_agree ct.regs s.nvars ρ s2
   have H' := H.agree wf ag
-  refine ⟨H'.entry, ⟨H'.data.1, hdata.trans H.data.2⟩, ?_, hsmall, trivial, trivial, ?_, ?_, ?_, H'.bytes, H'.spec, ?_, ?_,
+  refine ⟨H'.entry, ⟨H'.data.1, hdata.trans H.data.2⟩, ?_, hsmall, trivial, trivial, ?_, ?_, ?_, ?_, H'.bytes, H'.spec, ?_, ?_,
     ⟨(fun x ids h => by simp [Sym.afterCallL] at h), ?_, ?_, fun _ _ h => nomatch h⟩, H'.known, (fun _ h => nomatch h),
     fun r hr => by
       obtain ⟨hr1, hr2⟩ := List.mem_filter.mp hr
@@ -1499,6 +1501,14 @@ theorem afterCallL_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     obtain ⟨h1, h2, h3⟩ := H'.frameW o i m1
     refine ⟨h1, h2, ?_⟩
     have e : load s2.mem ((s0.reg RSP : Int) + o).toNat 4 = load st.mem ((s0.reg RSP : Int) + o).toNat 4 :=
+      load_congr _ _ _ _ (fun a hx1 hx2 => hmem a (Or.inr (by omega)) (by omega))
+    rw [e]; exact h3
+  · intro o v mm
+    obtain ⟨m1, m2⟩ := List.mem_filter.mp mm
+    have m2' : sp ≤ o ∧ (o + 1 ≤ c ∨ c + (n : Int) ≤ o) := by simpa using m2
+    obtain ⟨h1, h2, h3⟩ := H'.frameB o v m1
+    refine ⟨h1, h2, ?_⟩
+    have e : load s2.mem ((s0.reg RSP : Int) + o).toNat 1 = load st.mem ((s0.reg RSP : Int) + o).toNat 1 :=
       load_congr _ _ _ _ (fun a hx1 hx2 => hmem a (Or.inr (by omega)) (by omega))
     rw [e]; exact h3
   · intro f m

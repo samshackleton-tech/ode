@@ -32,13 +32,14 @@ theorem Holds.fields {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st s
     (hr : st'.reg = st.reg) (hz : st'.zf = st.zf) (hc : st'.cf = st.cf) (hm : st'.mem = st.mem) (hv : st'.vec = st.vec)
     (hd : st'.data = st.data) :
     Holds ctx s0 ρ s st' := by
-  refine ⟨H.entry, ⟨H.data.1, hd.trans H.data.2⟩, ?_, ?_, ?_, ?_, ?_, ?_, H.facts, H.bytes, H.spec, ?_, ?_, ?_, H.known, (by rw [hm]; exact H.range), by rw [hv]; exact H.vecIntact⟩
+  refine ⟨H.entry, ⟨H.data.1, hd.trans H.data.2⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, H.facts, H.bytes, H.spec, ?_, ?_, ?_, H.known, (by rw [hm]; exact H.range), by rw [hv]; exact H.vecIntact⟩
   · rw [hr]; exact H.reg
   · rw [hr]; exact H.small
   · rw [hz]; exact H.zf
   · rw [hc]; exact H.cf
   · rw [hm]; exact H.frame
   · rw [hm]; exact H.frameW
+  · rw [hm]; exact H.frameB
   · rw [hm]; exact H.mem
   · rw [hm]; exact H.wrote
   · have W := H.words
@@ -123,9 +124,9 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
       have hs := V.pure_ok h
       injection hs with heq _; subst s'
       exact ⟨Agree.refl _ _, Nat.le_refl _,
-        ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), H.facts,
+        ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), H.facts,
          H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩,
-        ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), wf.facts,
+        ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), wf.facts,
          wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩⟩
     rw [if_neg hsame] at h
     obtain ⟨q, _, hc, he⟩ := V.bind_ok h
@@ -133,10 +134,10 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
     have hs := V.pure_ok he
     injection hs with heq _; subst s'
     exact ⟨Agree.refl _ _, Nat.le_refl _,
-      ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m),
+      ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
        fun g m => (List.mem_append.mp m).elim (entails_sound H.facts hc g) (H.facts g),
        H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩,
-      ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m),
+      ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
        fun _ m => (List.mem_append.mp m).elim (fun mg => stackGoals_bounded wf (List.mem_filter.mp mg).1) (wf.facts _),
        wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩⟩
   | some sp =>
@@ -148,10 +149,10 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
       subst h1
       exact ⟨Agree.refl _ _, Nat.le_refl _,
         ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, fun o v m => H.frame o v (List.mem_filter.mp m).1,
-         fun o i m => H.frameW o i (List.mem_filter.mp m).1, H.facts, H.bytes, H.spec, H.mem, H.wrote,
+         fun o i m => H.frameW o i (List.mem_filter.mp m).1, fun o v m => H.frameB o v (List.mem_filter.mp m).1, H.facts, H.bytes, H.spec, H.mem, H.wrote,
          ⟨H.words.vec, H.words.intact, H.words.wrote, fun _ _ h => nomatch h⟩, H.known, H.range, H.vecIntact⟩,
         ⟨wf.base, wf.reg, wf.zf, wf.cf, fun o v m => wf.frame o v (List.mem_filter.mp m).1,
-         fun o i m => wf.frameW o i (List.mem_filter.mp m).1, wf.facts, wf.bytes, wf.spec, wf.wrote,
+         fun o i m => wf.frameW o i (List.mem_filter.mp m).1, fun o v m => wf.frameB o v (List.mem_filter.mp m).1, wf.facts, wf.bytes, wf.spec, wf.wrote,
          wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩⟩
     next => exact (refuse_ok h).elim
 
@@ -723,7 +724,7 @@ theorem setSelectReg_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
     (m' : Marks) (tr' : List (Nat × Nat)) (rip' : Nat) :
     Holds ctx s0 ρ (setSelectReg s d v q')
       { setReg st d (st.reg r) with marks := m', trace := tr', rip := rip' } := by
-  refine ⟨H.entry, H.data, ?_, ?_, H.zf, H.cf, H.frame, H.frameW, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
+  refine ⟨H.entry, H.data, ?_, ?_, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
   · intro x hx
     simp only [setSelectReg, setReg]
     by_cases hxd : x = d
@@ -737,7 +738,7 @@ theorem setSelectReg_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
 
 theorem setSelectReg_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) {d : Nat} {v : Row} (hv : bounded s.nvars v) (q' : SMarks) :
     WF ctx (setSelectReg s d v q') := by
-  refine ⟨wf.base, ?_, wf.zf, wf.cf, wf.frame, wf.frameW, wf.facts, wf.bytes, wf.spec, wf.wrote,
+  refine ⟨wf.base, ?_, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.facts, wf.bytes, wf.spec, wf.wrote,
     ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote, wf.words.spill⟩, wf.known, wf.range⟩
   intro x hx
   simp only [setSelectReg]
@@ -1933,7 +1934,7 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
   have H0 : Holds ctx s0 (entryRho ctx s0) s0sym s0 := by
     refine ⟨fun r hr => entryRho_reg ctx s0 hr, ⟨entryRho_data ctx s0, rfl⟩,
            (fun r hr => by show (s0.reg r : Int) = ev (entryRho ctx s0) (Lin.var r); rw [ev_var, entryRho_reg ctx s0 hr]),
-           E.small, trivial, trivial, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
+           E.small, trivial, trivial, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
            (fun f m => by
               rcases List.mem_append.mp m with m | m
               · rw [holds_iff, ← ev_agree (entryFacts_bounded ctx f m) agree]; exact entryFacts_hold E f m
@@ -1945,7 +1946,7 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
            (fun k m => by simp [s0sym] at m), (fun _ h => nomatch h), fun _ _ => rfl⟩
   have wf0 : WF ctx s0sym := by
     refine ⟨Nat.le_refl _, fun r hr => bounded_var (Nat.lt_succ_of_lt hr), trivial, trivial,
-           (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
+           (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
            (fun f m => by
               rcases List.mem_append.mp m with m | m
               · exact bounded_mono (show ctx.nreg ≤ ctx.nreg + 1 from Nat.le_succ _) (entryFacts_bounded ctx f m)
@@ -2335,7 +2336,10 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
               · split at hm
                 · have f4 := symStore4_flags hm
                   exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
-                · exact (refuse_ok hm).elim
+                · split at hm
+                  · obtain ⟨_, _, _, hm⟩ := V.bind_ok hm; obtain ⟨_, _, _, hm⟩ := V.bind_ok hm
+                    have := V.pure_ok hm; injection this with h _; subst h; exact f123
+                  · exact (refuse_ok hm).elim
             | out w o =>
               dsimp only at hm
               cases hg : ctx.contract.outs[w]? <;> simp only [hg] at hm

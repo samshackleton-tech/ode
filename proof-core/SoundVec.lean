@@ -563,6 +563,7 @@ theorem Holds.terms {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : 
    fun o i m => by
      obtain ⟨h1, h2, h3⟩ := H.frameW o i m
      exact ⟨h1, h2, h3.trans (den_ext wf.words.table e (wf.frameW o i m)).symm⟩,
+   H.frameB,
    H.facts, H.bytes, H.spec, H.mem, H.wrote,
    ⟨fun x ids hx k hk => by
       have lt := (wf.words.vec x ids hx).2
@@ -588,6 +589,7 @@ theorem Holds.terms {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : 
 theorem WF.terms {s : Sym} (wf : WF ctx s) {t' : Tab} (e : Ext s.terms t'.list) (ok : TableOk s.nvars t'.list) : WF ctx { s with tab := t' } :=
   ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame,
    fun o i m => Nat.lt_of_lt_of_le (wf.frameW o i m) e.le,
+   wf.frameB,
    wf.facts, wf.bytes, wf.spec, wf.wrote,
    ⟨ok.wf, ok.atoms, fun x ids h => ⟨(wf.words.vec x ids h).1, fun i mi => Nat.lt_of_lt_of_le ((wf.words.vec x ids h).2 i mi) e.le⟩,
     ok.rotrs, fun w j i h => Nat.lt_of_lt_of_le (wf.words.wrote w j i h) e.le,
@@ -1531,7 +1533,7 @@ theorem valOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
       have hd_ag : den (inpOf ctx s0) ρ' s.terms id = den (inpOf ctx s0) ρ s.terms id :=
         (den_agree wf.words.table (fun j r' hr' => ev_agree (wf.words.atoms j r' hr') ag) hid).symm
       have H1 : Holds ctx s0 ρ' { s with nvars := s.nvars + 1, known := .termVal s.nvars id :: .word32 s.nvars (s.nvars + 1) :: s.known } st :=
-        ⟨H'.entry, H'.data, H'.reg, H'.small, H'.zf, H'.cf, H'.frame, H'.frameW, H'.facts, H'.bytes, H'.spec,
+        ⟨H'.entry, H'.data, H'.reg, H'.small, H'.zf, H'.cf, H'.frame, H'.frameW, H'.frameB, H'.facts, H'.bytes, H'.spec,
          H'.mem, H'.wrote, H'.words, fun k mk => by
            rcases List.mem_cons.mp mk with rfl | mk
            · simp only [Known.holds]; rw [hnew, hd_ag]
@@ -1545,6 +1547,7 @@ theorem valOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
         ⟨Nat.le_succ_of_le wf.base, fun r hr => bounded_mono (Nat.le_succ _) (wf.reg r hr),
          Flag.bounded_mono (Nat.le_succ _) wf.zf, Flag.bounded_mono (Nat.le_succ _) wf.cf,
          fun o v m => bounded_mono (Nat.le_succ _) (wf.frame o v m), wf.frameW,
+         fun o v m => bounded_mono (Nat.le_succ _) (wf.frameB o v m),
          fun f mf => bounded_mono (Nat.le_succ _) (wf.facts f mf),
          fun v r o m => ⟨Nat.lt_succ_of_lt (wf.bytes v r o m).1, bounded_mono (Nat.le_succ _) (wf.bytes v r o m).2⟩,
          fun f mf => SFact.bounded_mono (Nat.le_succ _) (wf.spec f mf),
@@ -3203,6 +3206,15 @@ theorem Holds.storeRunWords {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
     have e : load (storeWords st.mem a lanes) ((s0.reg RSP : Int) + o').toNat 4 = load st.mem ((s0.reg RSP : Int) + o').toNat 4 :=
       load_congr _ _ _ _ (fun y h1 h2 => storeWords_other _ _ _ _ (by omega))
     rw [e]; exact g3
+  frameB o' v m := by
+    obtain ⟨g1, g2, g3⟩ := H.frameB o' v m
+    refine ⟨g1, g2, ?_⟩
+    have hs := E.stackAt
+    have ho := (E.outAt (List.mem_of_getElem? hw)).2
+    have e : load (storeWords st.mem a lanes) ((s0.reg RSP : Int) + o').toNat 1 = load st.mem ((s0.reg RSP : Int) + o').toNat 1 :=
+      load_congr _ _ _ _ (fun y h1 h2 => storeWords_other _ _ _ _ (by omega))
+    show ((load (storeWords st.mem a lanes) ((s0.reg RSP : Int) + o').toNat 1 : Nat) : Int) = ev ρ v
+    rw [e]; exact g3
   mem y hy ho' := by
     show storeWords st.mem a lanes y = s0.mem y
     have hne : y < a ∨ a + 4 * lanes.length ≤ y := by
@@ -3290,7 +3302,8 @@ theorem Holds.storeFrameWords {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
       spill := [], range := none,
       frame := s.frame.filter fun (c, _) => decide (c + 8 ≤ o) || decide (o + 4 * (width : Int) ≤ c),
       frameW := ((List.range width).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
-                s.frameW.filter fun (c, _) => decide (c + 4 ≤ o) || decide (o + 4 * (width : Int) ≤ c) }
+                s.frameW.filter fun (c, _) => decide (c + 4 ≤ o) || decide (o + 4 * (width : Int) ≤ c),
+      frameB := s.frameB.filter fun (c, _) => decide (c + 1 ≤ o) || decide (o + 4 * (width : Int) ≤ c) }
       { st with mem := storeWords st.mem a lanes } where
   range := fun _ h => nomatch h
   vecIntact := H.vecIntact
@@ -3331,6 +3344,16 @@ theorem Holds.storeFrameWords {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
       have e : load (storeWords st.mem a lanes) ((s0.reg RSP : Int) + c).toNat 4 = load st.mem ((s0.reg RSP : Int) + c).toNat 4 :=
         load_congr _ _ _ _ (fun y h1 h2 => storeWords_other _ _ _ _ (by omega))
       rw [e]; exact g3
+  frameB c v m := by
+    obtain ⟨m, hk⟩ := List.mem_filter.mp m
+    simp only [Bool.or_eq_true, decide_eq_true_eq] at hk
+    obtain ⟨g1, g2, g3⟩ := H.frameB c v m
+    have hs := E.stackAt
+    refine ⟨g1, g2, ?_⟩
+    have e : load (storeWords st.mem a lanes) ((s0.reg RSP : Int) + c).toNat 1 = load st.mem ((s0.reg RSP : Int) + c).toNat 1 :=
+      load_congr _ _ _ _ (fun y h1 h2 => storeWords_other _ _ _ _ (by omega))
+    show ((load (storeWords st.mem a lanes) ((s0.reg RSP : Int) + c).toNat 1 : Nat) : Int) = ev ρ v
+    rw [e]; exact g3
   mem y hy ho' := by
     have hs := E.stackAt
     have hle := Contract.stack_le_stackAt ctx.contract s0
@@ -3412,6 +3435,7 @@ theorem symStoreWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
                   rw [getD_index (by omega)]
                   exact hlt _ (List.getElem_mem (by omega))
                 · exact wf.frameW c i (List.mem_filter.mp m).1,
+              fun c v m => wf.frameB c v (List.mem_filter.mp m).1,
               wf.facts, wf.bytes, wf.spec, wf.wrote,
               wf.words.mono rfl rfl rfl (Nat.le_refl _) (Or.inr rfl), wf.known, fun _ h => nomatch h⟩
         next => exact (refuse_ok h).elim
@@ -3453,7 +3477,7 @@ theorem symStoreWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
               right
               unfold Contract.inOut
               exact List.any_eq_true.mpr ⟨(name, r, n), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-            · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.facts, wf.bytes, wf.spec, wf.wrote,
+            · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.facts, wf.bytes, wf.spec, wf.wrote,
                 ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs,
                  fun w' j i m => by
                    rcases List.mem_append.mp m with m | m
@@ -3544,7 +3568,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
         subst h1
         refine ⟨ρ, { st with vec := fun x k => if k < 4 ∨ 16 ≤ x then st.vec x k else u / W32 ^ (16 * x + k) % W32 },
           ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩, ?_, rfl⟩
-        · exact ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.facts, H.bytes, H.spec, H.mem, H.wrote,
+        · exact ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.facts, H.bytes, H.spec, H.mem, H.wrote,
             ⟨fun x ids hx k hk => by
                obtain ⟨old, ho, rfl⟩ := forgetHigh_lookup hx
                show (if k < 4 ∨ 16 ≤ x then st.vec x k else _) = _
@@ -3561,7 +3585,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
               have h16 : 16 ≤ x := by have := (List.mem_filter.mp hx).2; simpa using this
               funext k; simp only [ite_eq_left (Or.inr h16)]
               exact congrFun (H.vecIntact x (List.mem_filter.mp hx).1) k⟩
-        · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.facts, wf.bytes, wf.spec, wf.wrote,
+        · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.facts, wf.bytes, wf.spec, wf.wrote,
             ⟨wf.words.table, wf.words.atoms,
              fun x ids hx => by
                obtain ⟨old, ho, rfl⟩ := forgetHigh_lookup hx
@@ -3587,7 +3611,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           subst h1
           have len : l.length = 4 := by simpa using hlen
           refine ⟨ρ', setVec st r lanes u, ⟨c.agree, c.mono, ?_, ?_⟩, ?_, rfl⟩
-          · exact ⟨c.holds.entry, c.holds.data, c.holds.reg, c.holds.small, c.holds.zf, c.holds.cf, c.holds.frame, c.holds.frameW, c.holds.facts, c.holds.bytes,
+          · exact ⟨c.holds.entry, c.holds.data, c.holds.reg, c.holds.small, c.holds.zf, c.holds.cf, c.holds.frame, c.holds.frameW, c.holds.frameB, c.holds.facts, c.holds.bytes,
               c.holds.spec, c.holds.mem, c.holds.wrote,
               ⟨fun x ids hx k hk => by
                  show (if x = r then (if k < 4 then lanes.getD k 0 else _) else st.vec x k) = _
@@ -3600,7 +3624,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
                 have hne : x ≠ r := by have := (List.mem_filter.mp hx).2; simpa using this
                 funext k; simp only [setVec, ite_eq_right hne]
                 exact congrFun (c.holds.vecIntact x (List.mem_filter.mp hx).1) k⟩
-          · exact ⟨c.wf.base, c.wf.reg, c.wf.zf, c.wf.cf, c.wf.frame, c.wf.frameW, c.wf.facts, c.wf.bytes, c.wf.spec, c.wf.wrote,
+          · exact ⟨c.wf.base, c.wf.reg, c.wf.zf, c.wf.cf, c.wf.frame, c.wf.frameW, c.wf.frameB, c.wf.facts, c.wf.bytes, c.wf.spec, c.wf.wrote,
               ⟨c.wf.words.table, c.wf.words.atoms,
                fun x ids hx => by
                  rcases lookup_cons_cases hx with ⟨e, e2⟩ | ⟨ne, hx'⟩

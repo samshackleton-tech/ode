@@ -157,6 +157,7 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
   cf : s.cf.bounded s.nvars
   frame : ∀ o v, (o, v) ∈ s.frame → bounded s.nvars v
   frameW : ∀ o i, (o, i) ∈ s.frameW → i < s.terms.length
+  frameB : ∀ o v, (o, v) ∈ s.frameB → bounded s.nvars v
   facts : ∀ f ∈ s.facts, bounded s.nvars f
   bytes : ∀ v r o, (v, r, o) ∈ s.bytes → v < s.nvars ∧ bounded s.nvars o
   spec : ∀ f ∈ s.spec, f.bounded s.nvars
@@ -416,6 +417,8 @@ structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : Stat
   frameW : ∀ o i, (o, i) ∈ s.frameW →
     -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 4 ≤ 0 ∧
     load st.mem ((s0.reg RSP : Int) + o).toNat 4 = den (inpOf ctx s0) ρ s.terms i
+  frameB : ∀ o v, (o, v) ∈ s.frameB →
+    -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 1 ≤ 0 ∧ (load st.mem ((s0.reg RSP : Int) + o).toNat 1 : Int) = ev ρ v
   facts : ∀ f ∈ s.facts, f.holds ρ
   bytes : ∀ v r o, (v, r, o) ∈ s.bytes → ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧
     0 ≤ ev ρ o ∧ ev ρ o < s0.reg len ∧ ρ v = s0.mem (s0.reg base + (ev ρ o).toNat)
@@ -671,6 +674,9 @@ theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
   frameW o i m := by
     obtain ⟨h1, h2, h3⟩ := h.frameW o i m
     exact ⟨h1, h2, h3.trans (den_agree wf.words.table (fun j r hj => (ev_agree (wf.words.atoms j r hj) a).symm) (wf.frameW o i m)).symm⟩
+  frameB o v m := by
+    obtain ⟨h1, h2, h3⟩ := h.frameB o v m
+    exact ⟨h1, h2, h3.trans (ev_agree (wf.frameB o v m) a)⟩
   facts f m := by
     have := h.facts f m
     rw [holds_iff] at this ⊢

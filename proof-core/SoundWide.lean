@@ -952,7 +952,7 @@ theorem symSpillStore_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
         have ha' : (a : Int) = (s0.reg RSP : Int) + ev ρ (frameOffset addr) := by rw [off, ← ea]; omega
         generalize ((s0.reg RSP : Int) + ev ρ o).toNat = A at hA hy1 hy2
         omega
-    · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ h => nomatch h), wf.facts, wf.bytes, wf.spec, wf.wrote,
+    · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), wf.facts, wf.bytes, wf.spec, wf.wrote,
         ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote, fun o ids h => by
           rcases List.mem_cons.mp h with h | h
           · simp only [Prod.mk.injEq] at h
@@ -1034,7 +1034,7 @@ theorem symVset512_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     have he := V.pure_ok h
     injection he with h1 _; subst s'
     refine ⟨ρ', setVec512 st r lanes, ⟨c.agree, c.mono, ?_, ?_⟩, ?_, rfl⟩
-    · exact ⟨c.holds.entry, c.holds.data, c.holds.reg, c.holds.small, c.holds.zf, c.holds.cf, c.holds.frame, c.holds.frameW, c.holds.facts, c.holds.bytes,
+    · exact ⟨c.holds.entry, c.holds.data, c.holds.reg, c.holds.small, c.holds.zf, c.holds.cf, c.holds.frame, c.holds.frameW, c.holds.frameB, c.holds.facts, c.holds.bytes,
         c.holds.spec, c.holds.mem, c.holds.wrote,
         ⟨fun x ids hx k hk => by
           show (if x = r then lanes.getD k 0 else st.vec x k) = _
@@ -1047,7 +1047,7 @@ theorem symVset512_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
           have hne : x ≠ r := by have := (List.mem_filter.mp hx).2; simpa using this
           funext k; simp only [setVec512, ite_eq_right hne]
           exact congrFun (c.holds.vecIntact x (List.mem_filter.mp hx).1) k⟩
-    · exact ⟨c.wf.base, c.wf.reg, c.wf.zf, c.wf.cf, c.wf.frame, c.wf.frameW, c.wf.facts, c.wf.bytes, c.wf.spec, c.wf.wrote,
+    · exact ⟨c.wf.base, c.wf.reg, c.wf.zf, c.wf.cf, c.wf.frame, c.wf.frameW, c.wf.frameB, c.wf.facts, c.wf.bytes, c.wf.spec, c.wf.wrote,
         ⟨c.wf.words.table, c.wf.words.atoms,
          fun x ids hx => by
            rcases lookup_cons_cases hx with ⟨_, rfl⟩ | ⟨_, hx'⟩

@@ -2597,7 +2597,13 @@ theorem symLoad_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} 
       · rw [if_neg hfr] at h
         by_cases hsz4 : sz = 4
         · rw [if_pos hsz4] at h; exact symLoadWordScalar_lin h
-        · rw [if_neg hsz4] at h; exact (refuse_ok h).elim
+        · rw [if_neg hsz4] at h
+          by_cases hfrb : sz = 1 ∧ inFrameB ctx s c = true
+          · rw [if_pos hfrb] at h
+            cases hlu : s.frameB.lookup c with
+            | none => simp only [hlu] at h; exact (refuse_ok h).elim
+            | some v => simp only [hlu] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
+          · rw [if_neg hfrb] at h; exact (refuse_ok h).elim
     | region r o =>
       dsimp only at h
       by_cases hsz : sz = 1
@@ -3561,7 +3567,8 @@ theorem symStoreWords_flags {ctx : Ctx} {s s1 : Sym} {addr : Row} {l : List Nat}
              spill := [], range := none,
              frame := s.frame.filter fun (cell : Int × Row) => decide (cell.1 + 8 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
              frameW := ((List.range w).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
-                       s.frameW.filter fun (cell : Int × Nat) => decide (cell.1 + 4 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1) }
+                       s.frameW.filter fun (cell : Int × Nat) => decide (cell.1 + 4 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
+             frameB := s.frameB.filter fun (cell : Int × Row) => decide (cell.1 + 1 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1) }
          else refuse s!"{bytes} bytes written to what is no run given to write"
        | _, _ => refuse s!"{bytes} bytes written to what is no run given to write") items = .ok (s1, rest) →
       s1.zf = s.zf ∧ s1.cf = s.cf := by

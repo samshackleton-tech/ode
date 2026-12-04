@@ -505,6 +505,7 @@ structure Sym where
   vecIntact : List Nat := []      -- the callee-saved vector registers still holding their entry values
   wroteW : List (Nat × Nat × Nat) := []   -- (run given to write, which word of it, the term): that word of that run now holds that term
   frameW : List (Int × Nat) := [] -- (entry-relative offset, term id): 4 bytes of the frame holding that 32-bit word term
+  frameB : List (Int × Row) := [] -- (entry-relative offset, row in 0..255): 1 byte of the frame holding that scalar value
   spill : List (Row × List Nat) := []  -- the aligned vector spills still known: each one's entry-relative offset and lane terms
   known : List Known := []        -- what is known of numbers that are no rows
   q : SMarks := {}                -- what is known not to be marked
@@ -860,6 +861,13 @@ def inFrame (ctx : Ctx) (s : Sym) (c : Int) : Bool :=
   | some sp => decide (sp ≤ c) && decide (c + 8 ≤ 0) && decide (-(ctx.contract.stack : Int) ≤ c)
   | none => false
 
+/-- One byte of the frame at `c` may be touched: at or above the stack pointer, below the return
+address, within what the contract allows. -/
+def inFrameB (ctx : Ctx) (s : Sym) (c : Int) : Bool :=
+  match s.sp with
+  | some sp => decide (sp ≤ c) && decide (c + 1 ≤ 0) && decide (-(ctx.contract.stack : Int) ≤ c)
+  | none => false
+
 /-! ## An instruction's effect, on symbols -/
 
 /-- The value of an expression of an effect: a number from 0 to 2^64 - 1, or what a flag is to be. -/
@@ -1160,6 +1168,10 @@ def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
         if (frameWIds s.frameW c 2 0).isSome then symLoadWordScalar ctx s addr 8
         else refuse "a read of the frame where nothing was written"
     else if size = 4 then symLoadWordScalar ctx s addr 4
+    else if size = 1 ∧ inFrameB ctx s c = true then
+      match s.frameB.lookup c with
+      | some v => pure (.lin v, s)
+      | none => refuse "a read of the frame where nothing was written"
     else refuse "a read of the frame that is not eight bytes of the frame in use"
   | some (.region r o) =>
     if size = 1 then do
@@ -2116,7 +2128,7 @@ def aligned64 (a : Row) : Bool := a.coeff.all (fun x => x % 64 == 0) && a.consta
 def symTouchFrame (ctx : Ctx) (s : Sym) (a : Row) : V Sym := do
   each (entail s.facts) (frameSpanGoals ctx s a 1)
   each (entail s.facts) (savedWordGoals s a 1)
-  pure { s with spill := [], frameW := [], range := none }
+  pure { s with spill := [], frameW := [], frameB := [], range := none }
 
 /-- Two aligned 64-byte cells of the frame that are known not to overlap: their offsets differ by a
 number alone, of 64 or more. -/
@@ -2141,7 +2153,7 @@ def symSpillStore (ctx : Ctx) (bind : Bind) (s : Sym) (args : List Expr) (l : Li
     if aligned64 a then do
       each (entail s.facts) (frameSpanGoals ctx s a 64)
       each (entail s.facts) (savedWordGoals s a 64)
-      pure { s with range := none, frameW := [], spill := (frameOffset a, l) :: s.spill.filter fun (o, _) => cellsApart o (frameOffset a) }
+      pure { s with range := none, frameW := [], frameB := [], spill := (frameOffset a, l) :: s.spill.filter fun (o, _) => cellsApart o (frameOffset a) }
     else refuse "the vector store's address is not known to be 64-byte aligned"
   | none => refuse "the aligned vector store needs a known address"
 
@@ -2316,7 +2328,8 @@ def symStoreWords (ctx : Ctx) (s : Sym) (addr : Row) (l : List Nat) (width : Nat
           spill := [], range := none,
           frame := s.frame.filter fun (c, _) => decide (c + 8 ≤ o) || decide (o + 4 * (width : Int) ≤ c),
           frameW := ((List.range width).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
-                    s.frameW.filter fun (c, _) => decide (c + 4 ≤ o) || decide (o + 4 * (width : Int) ≤ c) }
+                    s.frameW.filter fun (c, _) => decide (c + 4 ≤ o) || decide (o + 4 * (width : Int) ≤ c),
+          frameB := s.frameB.filter fun (c, _) => decide (c + 1 ≤ o) || decide (o + 4 * (width : Int) ≤ c) }
       else refuse s!"{bytes} bytes written to what is no run given to write"
     | _, _ => refuse s!"{bytes} bytes written to what is no run given to write"
 
@@ -2403,8 +2416,16 @@ def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) : V Sym :=
     if memSize f = some 8 ∧ inFrame ctx s c = true then
       pure { s with spill := [],
                     frame := (c, x) :: s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 8 ≤ o),
-                    frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o) }
+                    frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o),
+                    frameB := s.frameB.filter fun (o, _) => decide (o + 1 ≤ c) || decide (c + 8 ≤ o) }
     else if memSize f = some 4 then symStore4 ctx s addr x
+    else if memSize f = some 1 ∧ inFrameB ctx s c = true then do
+      entail s.facts x
+      entail s.facts (Lin.sub (Lin.const 255) x)
+      pure { s with spill := [],
+                    frame := s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 1 ≤ o),
+                    frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 1 ≤ o),
+                    frameB := (c, x) :: s.frameB.filter fun (o, _) => o != c }
     else refuse "a write that is not eight bytes of the frame in use"
   | some (.out w o) =>
     match ctx.contract.outs[w]? with
@@ -2561,15 +2582,16 @@ def settle (ctx : Ctx) (s : Sym) : V Sym :=
   | some sp =>
     if sp ≤ 0 ∧ -(ctx.contract.stack : Int) ≤ sp then
       pure { s with spill := [], frame := s.frame.filter fun (o, _) => decide (sp ≤ o),
-                                 frameW := s.frameW.filter fun (o, _) => decide (sp ≤ o) }
+                                 frameW := s.frameW.filter fun (o, _) => decide (sp ≤ o),
+                                 frameB := s.frameB.filter fun (o, _) => decide (sp ≤ o) }
     else refuse "the stack pointer leaves the frame the contract allows"
   | none =>
-    if stackSame s then pure { s with frameW := [] } else do
+    if stackSame s then pure { s with frameW := [], frameB := [] } else do
     -- Every saved word must remain at or above the stack pointer. Remember these facts so
     -- instructions that leave the stack pointer in place do not need another copy of the proofs.
     let missing := (stackGoals ctx s).filter fun g => !plain s.facts g
     each (entail s.facts) missing
-    pure { s with facts := missing ++ s.facts, frameW := [], stackAt := some (s.reg RSP, s.frame, s.spill) }
+    pure { s with facts := missing ++ s.facts, frameW := [], frameB := [], stackAt := some (s.reg RSP, s.frame, s.spill) }
 
 def constBelowZero (r : Row) : Bool :=
   match Lin.isConst r with
@@ -4659,6 +4681,7 @@ def Sym.afterCall (c : Contract) (s : Sym) (sp : Int) : Sym :=
     zf := .unknown, cf := .unknown,
     frame := s.frame.filter fun cell => decide (sp ≤ cell.1),
     frameW := s.frameW.filter fun cell => decide (sp ≤ cell.1),
+    frameB := s.frameB.filter fun cell => decide (sp ≤ cell.1),
     facts := (c.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts,
     bytes := s.bytes, spec := s.spec, nvars := s.nvars + c.regs, wrote := s.wrote,
     tab := s.tab,         -- (and nothing is known of a vector register after a call, nor of the words of a run given to write)
@@ -5143,6 +5166,7 @@ def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String
     zf := .unknown, cf := .unknown,
     frame := s.frame.filter fun cell => decide (sp ≤ cell.1),
     frameW := s.frameW.filter fun cell => decide (sp ≤ cell.1),
+    frameB := s.frameB.filter fun cell => decide (sp ≤ cell.1),
     facts := (if isRec then recBoundFacts base 0 recFields else []) ++
              ((List.range m).map fun k => ranged32 (base + k)).flatten ++
              ((c.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts),
@@ -5170,6 +5194,7 @@ def Sym.afterCallF (ct : Contract) (s : Sym) (sp c : Int) (m : Nat) (g : String)
                 (c + 8 * (j : Int), Lin.add (Lin.var (base + 2 * j)) (Lin.scale W32i (Lin.var (base + 2 * j + 1))))) ++
              s.frame.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 8 ≤ c) || decide (c + 4 * (m : Int) ≤ cell.1)),
     frameW := s.frameW.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 4 ≤ c) || decide (c + 4 * (m : Int) ≤ cell.1)),
+    frameB := s.frameB.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 1 ≤ c) || decide (c + 4 * (m : Int) ≤ cell.1)),
     facts := (if isRec then recBoundFacts base 0 recFields else []) ++
              ((List.range m).map fun k => ranged32 (base + k)).flatten ++
              ((ct.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts),
@@ -5751,6 +5776,7 @@ def Sym.afterCallL (c : Contract) (s : Sym) (sp cw : Int) (n : Nat) (rows : List
     frame := cellsOf cw 0 rows ++
              s.frame.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 8 ≤ cw) || decide (cw + (n : Int) ≤ cell.1)),
     frameW := s.frameW.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 4 ≤ cw) || decide (cw + (n : Int) ≤ cell.1)),
+    frameB := s.frameB.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 1 ≤ cw) || decide (cw + (n : Int) ≤ cell.1)),
     facts := (c.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts,
     bytes := s.bytes, spec := s.spec, nvars := s.nvars + c.regs, wrote := s.wrote,
     tab := s.tab, intact := s.intact, vecIntact := s.vecIntact.filter c.keepsVec.contains, wroteW := s.wroteW, known := s.known }

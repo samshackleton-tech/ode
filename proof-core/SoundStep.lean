@@ -237,7 +237,7 @@ theorem Carried.fresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
   · exact {
       range := H'.range
       vecIntact := H'.vecIntact
-      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, bytes := H'.bytes,
+      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, bytes := H'.bytes,
       spec := H'.spec, mem := H'.mem, wrote := H'.wrote, words := H'.words,
       facts := fun f m => (List.mem_append.mp m).elim (hrows f) (H'.facts f),
       known := fun k' m => by
@@ -252,6 +252,7 @@ theorem Carried.fresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
       cf := Flag.bounded_mono le wf.cf
       frame := fun o v m => bounded_mono le (wf.frame o v m)
       frameW := wf.frameW
+      frameB := fun o v m => bounded_mono le (wf.frameB o v m)
       bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩
       spec := fun f m => SFact.bounded_mono le (wf.spec f m)
       wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
@@ -275,7 +276,7 @@ theorem Carried.more {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {
   · exact {
       range := H'.range
       vecIntact := H'.vecIntact
-      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, bytes := H'.bytes,
+      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, bytes := H'.bytes,
       spec := H'.spec, mem := H'.mem, wrote := H'.wrote, words := H'.words,
       facts := fun f m => (List.mem_append.mp m).elim (hrows f) (H'.facts f),
       known := fun k' m => by
@@ -290,6 +291,7 @@ theorem Carried.more {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {
       cf := Flag.bounded_mono le wf.cf
       frame := fun o v m => bounded_mono le (wf.frame o v m)
       frameW := wf.frameW
+      frameB := fun o v m => bounded_mono le (wf.frameB o v m)
       bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩
       spec := fun f m => SFact.bounded_mono le (wf.spec f m)
       wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
@@ -310,7 +312,7 @@ theorem Carried.unknowns {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sy
   · exact {
       range := H'.range
       vecIntact := H'.vecIntact
-      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, bytes := H'.bytes,
+      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, bytes := H'.bytes,
       spec := H'.spec, mem := H'.mem, wrote := H'.wrote, words := H'.words, facts := H'.facts, known := H'.known }
   · exact {
       range := fun rg hr => ⟨bounded_mono le (wf.range rg hr).1, fun v hv => SVal.bounded_mono le ((wf.range rg hr).2 v hv)⟩
@@ -320,6 +322,7 @@ theorem Carried.unknowns {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sy
       cf := Flag.bounded_mono le wf.cf
       frame := fun o v m => bounded_mono le (wf.frame o v m)
       frameW := wf.frameW
+      frameB := fun o v m => bounded_mono le (wf.frameB o v m)
       bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩
       spec := fun f m => SFact.bounded_mono le (wf.spec f m)
       wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
@@ -432,7 +435,7 @@ theorem readByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
       · exact {
           range := H'.range
           vecIntact := H'.vecIntact
-          entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW,
+          entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB,
           spec := H'.spec, mem := H'.mem, wrote := H'.wrote, words := H'.words, known := H'.known,
           facts := by
             intro f hf
@@ -460,6 +463,7 @@ theorem readByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
           cf := Flag.bounded_mono le wf.cf
           frame := fun o v m => bounded_mono le (wf.frame o v m)
           frameW := wf.frameW
+          frameB := fun o v m => bounded_mono le (wf.frameB o v m)
           spec := fun f m => SFact.bounded_mono le (wf.spec f m)
           wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
           words := wf.words.mono rfl rfl rfl le
@@ -705,7 +709,32 @@ theorem inFrame_spec {ctx : Ctx} {s : Sym} {c : Int} (h : inFrame ctx s c = true
     exact ⟨sp, hsp, h.1.1, h.1.2, h.2⟩
   next => contradiction
 
+theorem inFrameB_spec {ctx : Ctx} {s : Sym} {c : Int} (h : inFrameB ctx s c = true) :
+    ∃ sp, s.sp = some sp ∧ sp ≤ c ∧ c + 1 ≤ 0 ∧ -(ctx.contract.stack : Int) ≤ c := by
+  unfold inFrameB at h
+  split at h
+  next sp hsp =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact ⟨sp, hsp, h.1.1, h.1.2, h.2⟩
+  next => contradiction
+
 theorem pow8 : (256 : Nat) ^ 8 = M64 := by decide
+
+/-- One byte of the frame, at `c` from where the stack pointer was at entry: where it is, and that the
+function may read and write it. -/
+theorem frameB_address {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {c : Int}
+    (h1 : -(ctx.contract.stack : Int) ≤ c) (h2 : c + 1 ≤ 0) (a : Nat) (ha : (a : Int) = (s0.reg RSP : Int) + c) :
+    allowed (ctx.contract.perm ctx.pieces s0).read a 1 = true ∧ allowed (ctx.contract.perm ctx.pieces s0).write a 1 = true ∧
+    ((s0.reg RSP : Int) + c).toNat = a := by
+  have hs := E.stack
+  have hle := Contract.stack_le_stackAt ctx.contract s0
+  refine ⟨allowed_of _ _ _ ?_, allowed_of _ _ _ ?_, by omega⟩
+  · intro x hx1 hx2
+    simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+    left; left; left; left; left; left; omega
+  · intro x hx1 hx2
+    simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+    left; omega
 
 /-- Eight bytes of the frame, at `c` from where the stack pointer was at entry: where they are, and that the
 function may read and write them. -/
@@ -1204,7 +1233,31 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
         next h4 =>
           subst h4
           exact hlw a h H wf (by unfold M64; exact hlt) ha
-        next => exact (refuse_ok h).elim
+        next =>
+          split at h
+          next hb1 =>
+            obtain ⟨hsize1, hin1⟩ := hb1
+            subst hsize1
+            obtain ⟨sp, _, _, h1', hst⟩ := inFrameB_spec hin1
+            have e := ev_isConst (ρ := ρ) (locate_frame hl)
+            simp only [ev_sub, ev_var, hrsp] at e
+            have hadr : (a : Int) = (s0.reg RSP : Int) + c := by omega
+            obtain ⟨hr, _, hn⟩ := frameB_address E hst h1' a hadr
+            cases hf : s.frameB.lookup c with
+            | none => simp only [hf] at h; exact (refuse_ok h).elim
+            | some v0 =>
+              simp only [hf] at h
+              have := V.pure_ok h
+              injection this with hp _
+              injection hp with h1 h2
+              subst h1 h2
+              have m := lookup_mem hf
+              obtain ⟨_, _, hv⟩ := H.frameB c v0 m
+              rw [hn] at hv
+              have lt1 := load_lt st.mem a 1
+              have lt : load st.mem a 1 < M64 := by unfold M64; omega
+              exact ⟨ρ, Carried.here H wf, hr, lt, hv, wf.frameB c v0 m⟩
+          next => exact (refuse_ok h).elim
     | region r o =>
       simp only [symLoad, hl] at h
       obtain ⟨base, len, hreg, ho⟩ := locate_region hl
@@ -1350,7 +1403,7 @@ theorem divide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ 
   · exact {
       range := H'.range
       vecIntact := H'.vecIntact
-      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW,
+      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB,
       spec := H'.spec, mem := H'.mem, bytes := H'.bytes, wrote := H'.wrote, words := H'.words,
       known := by
         intro k hk
@@ -1378,6 +1431,7 @@ theorem divide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ 
       cf := Flag.bounded_mono le wf.cf
       frame := fun o v m => bounded_mono le (wf.frame o v m)
       frameW := wf.frameW
+      frameB := fun o v m => bounded_mono le (wf.frameB o v m)
       spec := fun f m => SFact.bounded_mono le (wf.spec f m)
       wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
       words := wf.words.mono rfl rfl rfl le
@@ -1423,7 +1477,7 @@ theorem symDivide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {
         range := c.holds.range
         vecIntact := c.holds.vecIntact
         entry := c.holds.entry, data := c.holds.data, reg := c.holds.reg, small := c.holds.small, zf := c.holds.zf, cf := c.holds.cf,
-        frame := c.holds.frame, frameW := c.holds.frameW, spec := c.holds.spec, mem := c.holds.mem, bytes := c.holds.bytes, wrote := c.holds.wrote, words := c.holds.words, known := c.holds.known,
+        frame := c.holds.frame, frameW := c.holds.frameW, frameB := c.holds.frameB, spec := c.holds.spec, mem := c.holds.mem, bytes := c.holds.bytes, wrote := c.holds.wrote, words := c.holds.words, known := c.holds.known,
         facts := by
           intro f hf
           rcases List.mem_append.mp hf with hb | hf
@@ -1442,7 +1496,7 @@ theorem symDivide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {
             · exact c.holds.facts f hf }
     · exact {
         range := c.wf.range
-        base := c.wf.base, reg := c.wf.reg, zf := c.wf.zf, cf := c.wf.cf, frame := c.wf.frame, frameW := c.wf.frameW, spec := c.wf.spec,
+        base := c.wf.base, reg := c.wf.reg, zf := c.wf.zf, cf := c.wf.cf, frame := c.wf.frame, frameW := c.wf.frameW, frameB := c.wf.frameB, spec := c.wf.spec,
         bytes := c.wf.bytes, wrote := c.wf.wrote, words := c.wf.words.mono rfl rfl rfl (Nat.le_refl _), known := c.wf.known,
         facts := by
           intro f hf
@@ -3875,17 +3929,17 @@ theorem symValue_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
 
 theorem Holds.setZf {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (f : Flag) (b : Bool) (hf : f.holds ρ b) : Holds ctx s0 ρ { s with zf := f } { st with zf := b } :=
-  ⟨H.entry, H.data, H.reg, H.small, hf, H.cf, H.frame, H.frameW, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
+  ⟨H.entry, H.data, H.reg, H.small, hf, H.cf, H.frame, H.frameW, H.frameB, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
 
 theorem Holds.setCf {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (f : Flag) (b : Bool) (hf : f.holds ρ b) : Holds ctx s0 ρ { s with cf := f } { st with cf := b } :=
-  ⟨H.entry, H.data, H.reg, H.small, H.zf, hf, H.frame, H.frameW, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
+  ⟨H.entry, H.data, H.reg, H.small, H.zf, hf, H.frame, H.frameW, H.frameB, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
 
 theorem WF.setZf {s : Sym} (wf : WF ctx s) (f : Flag) (hb : f.bounded s.nvars) : WF ctx { s with zf := f } :=
-  ⟨wf.base, wf.reg, hb, wf.cf, wf.frame, wf.frameW, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
+  ⟨wf.base, wf.reg, hb, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
 
 theorem WF.setCf {s : Sym} (wf : WF ctx s) (f : Flag) (hb : f.bounded s.nvars) : WF ctx { s with cf := f } :=
-  ⟨wf.base, wf.reg, wf.zf, hb, wf.frame, wf.frameW, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
+  ⟨wf.base, wf.reg, wf.zf, hb, wf.frame, wf.frameW, wf.frameB, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
 
 theorem Holds.put {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (r x : Nat) (xr : Row) (hx : x < M64) (hxr : (x : Int) = ev ρ xr) : Holds ctx s0 ρ (s.put r xr) (setReg st r x) where
@@ -3907,6 +3961,7 @@ theorem Holds.put {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : St
   cf := H.cf
   frame := H.frame
   frameW := H.frameW
+  frameB := H.frameB
   facts := H.facts
   bytes := H.bytes
   spec := H.spec
@@ -3927,6 +3982,7 @@ theorem WF.put {s : Sym} (wf : WF ctx s) (r : Nat) (xr : Row) (hb : bounded s.nv
   cf := wf.cf
   frame := wf.frame
   frameW := wf.frameW
+  frameB := wf.frameB
   facts := wf.facts
   bytes := wf.bytes
   spec := wf.spec
@@ -3950,7 +4006,8 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     (a : Nat) (ha : (a : Int) = (s0.reg RSP : Int) + c) (x : Nat) (xr : Row) (hx : x < M64) (hxr : (x : Int) = ev ρ xr) :
     Holds ctx s0 ρ { s with spill := [],
                             frame := (c, xr) :: s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 8 ≤ o),
-                            frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o) }
+                            frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o),
+                            frameB := s.frameB.filter fun (o, _) => decide (o + 1 ≤ c) || decide (c + 8 ≤ o) }
       { st with mem := store st.mem a x 8 } where
   range rg hrg := by
     obtain ⟨name, r, n, params, bx, bb, hi, g1, g2, g3, g4, g5⟩ := H.range rg hrg
@@ -3995,6 +4052,14 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     refine ⟨g1, g2, ?_⟩
     rw [load_store_other _ _ _ _ _ _ (by omega)]
     exact g3
+  frameB o v m := by
+    have hs := E.stackAt
+    obtain ⟨m, hk⟩ := List.mem_filter.mp m
+    simp only [Bool.or_eq_true, decide_eq_true_eq] at hk
+    obtain ⟨g1, g2, g3⟩ := H.frameB o v m
+    refine ⟨g1, g2, ?_⟩
+    rw [load_store_other _ _ _ _ _ _ (by omega)]
+    exact g3
   mem x' hx' ho := by
     have hs := E.stack
     have hle := Contract.stack_le_stackAt ctx.contract s0
@@ -4032,7 +4097,8 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
 theorem WF.write {s : Sym} (wf : WF ctx s) (c : Int) (xr : Row) (hb : bounded s.nvars xr) :
     WF ctx { s with spill := [],
                     frame := (c, xr) :: s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 8 ≤ o),
-                    frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o) } where
+                    frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o),
+                    frameB := s.frameB.filter fun (o, _) => decide (o + 1 ≤ c) || decide (c + 8 ≤ o) } where
   range := wf.range
   base := wf.base
   reg := wf.reg
@@ -4048,6 +4114,124 @@ theorem WF.write {s : Sym} (wf : WF ctx s) (c : Int) (xr : Row) (hb : bounded s.
     · injection heq with e1 e2; subst e2; exact hb
     · exact wf.frame o v (List.mem_filter.mp m).1
   frameW o i m := wf.frameW o i (List.mem_filter.mp m).1
+  frameB o v m := wf.frameB o v (List.mem_filter.mp m).1
+  words := wf.words.mono rfl rfl rfl (Nat.le_refl _)
+  known := wf.known
+
+theorem Holds.writeB {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
+    (H : Holds ctx s0 ρ s st) (c : Int) (h1 : -(ctx.contract.stack : Int) ≤ c) (h2 : c + 1 ≤ 0)
+    (a : Nat) (ha : (a : Int) = (s0.reg RSP : Int) + c) (x : Nat) (xr : Row) (hx : x < 256) (hxr : (x : Int) = ev ρ xr) :
+    Holds ctx s0 ρ { s with spill := [],
+                            frame := s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 1 ≤ o),
+                            frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 1 ≤ o),
+                            frameB := (c, xr) :: s.frameB.filter fun (o, _) => o != c }
+      { st with mem := store st.mem a x 1 } where
+  range rg hrg := by
+    obtain ⟨name, r, n, params, bx, bb, hi, g1, g2, g3, g4, g5⟩ := H.range rg hrg
+    refine ⟨name, r, n, params, bx, bb, hi, g1, g2, g3, g4, fun j hj1 hj2 => ?_⟩
+    have hs := E.stack
+    have ho := (E.out (List.mem_of_getElem? g1)).2
+    show Value ctx.defs _ bb (.int (store st.mem a x 1 (s0.reg r + j)))
+    rw [store_other _ _ _ _ _ (by omega)]
+    exact g5 j hj1 hj2
+  vecIntact := H.vecIntact
+  entry := H.entry
+  data := H.data
+  reg := H.reg
+  small := H.small
+  zf := H.zf
+  cf := H.cf
+  facts := H.facts
+  bytes := H.bytes
+  spec := H.spec
+  frame o v m := by
+    have hs := E.stackAt
+    obtain ⟨m, hk⟩ := List.mem_filter.mp m
+    simp only [Bool.or_eq_true, decide_eq_true_eq] at hk
+    obtain ⟨g1, g2, g3⟩ := H.frame o v m
+    refine ⟨g1, g2, ?_⟩
+    rw [load_store_other _ _ _ _ _ _ (by omega)]
+    exact g3
+  frameW o i m := by
+    have hs := E.stackAt
+    obtain ⟨m, hk⟩ := List.mem_filter.mp m
+    simp only [Bool.or_eq_true, decide_eq_true_eq] at hk
+    obtain ⟨g1, g2, g3⟩ := H.frameW o i m
+    refine ⟨g1, g2, ?_⟩
+    rw [load_store_other _ _ _ _ _ _ (by omega)]
+    exact g3
+  frameB o v m := by
+    have hs := E.stackAt
+    have hle := Contract.stack_le_stackAt ctx.contract s0
+    simp only [List.mem_cons] at m
+    rcases m with heq | m
+    · injection heq with e1 e2
+      subst e1 e2
+      refine ⟨by omega, h2, ?_⟩
+      have : ((s0.reg RSP : Int) + o).toNat = a := by omega
+      rw [this, load_store_same _ _ _ _ (by omega)]
+      exact hxr
+    · obtain ⟨m, hk⟩ := List.mem_filter.mp m
+      simp only [bne_iff_ne] at hk
+      obtain ⟨g1, g2, g3⟩ := H.frameB o v m
+      refine ⟨g1, g2, ?_⟩
+      rw [load_store_other _ _ _ _ _ _ (by omega)]
+      exact g3
+  mem x' hx' ho := by
+    have hs := E.stack
+    have hle := Contract.stack_le_stackAt ctx.contract s0
+    simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not] at hx'
+    show store st.mem a x 1 x' = s0.mem x'
+    rw [store_other _ _ _ _ _ (by omega)]
+    apply H.mem _ _ ho
+    simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+    exact hx'
+  wrote w o v m := by
+    obtain ⟨name, r, n, g1, g2, g3, g4⟩ := H.wrote w o v m
+    refine ⟨name, r, n, g1, g2, g3, ?_⟩
+    have hs := E.stack
+    have ho := (E.out (List.mem_of_getElem? g1)).2
+    show (store st.mem a x 1 (s0.reg r + (ev ρ o).toNat) : Int) = ev ρ v
+    rw [store_other _ _ _ _ _ (by omega)]
+    exact g4
+  words := by
+    have hs := E.stack
+    refine ⟨H.words.vec, ?_, ?_, (fun _ _ h => nomatch h)⟩
+    · intro w m x' r n g1 k hk
+      have ho := (E.out (List.mem_of_getElem? g1)).2
+      show store st.mem a x 1 (s0.reg r + k) = s0.mem (s0.reg r + k)
+      rw [store_other _ _ _ _ _ (by omega)]
+      exact H.words.intact w m x' r n g1 k hk
+    · intro w j i m x' r n g1
+      obtain ⟨g2, g3⟩ := H.words.wrote w j i m x' r n g1
+      have ho := (E.out (List.mem_of_getElem? g1)).2
+      refine ⟨g2, fun b hb => ?_⟩
+      show (store st.mem a x 1 (s0.reg r + 4 * j + b)).val = _
+      rw [store_other _ _ _ _ _ (by omega)]
+      exact g3 b hb
+  known := H.known
+
+theorem WF.writeB {s : Sym} (wf : WF ctx s) (c : Int) (xr : Row) (hb : bounded s.nvars xr) :
+    WF ctx { s with spill := [],
+                    frame := s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 1 ≤ o),
+                    frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 1 ≤ o),
+                    frameB := (c, xr) :: s.frameB.filter fun (o, _) => o != c } where
+  range := wf.range
+  base := wf.base
+  reg := wf.reg
+  zf := wf.zf
+  cf := wf.cf
+  facts := wf.facts
+  bytes := wf.bytes
+  spec := wf.spec
+  wrote := wf.wrote
+  frame o v m := wf.frame o v (List.mem_filter.mp m).1
+  frameW o i m := wf.frameW o i (List.mem_filter.mp m).1
+  frameB o v m := by
+    simp only [List.mem_cons] at m
+    rcases m with heq | m
+    · injection heq with e1 e2; subst e2; exact hb
+    · exact wf.frameB o v (List.mem_filter.mp m).1
   words := wf.words.mono rfl rfl rfl (Nat.le_refl _)
   known := wf.known
 
@@ -4170,6 +4354,13 @@ theorem Holds.writeOut {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     refine ⟨g1, g2, ?_⟩
     rw [load_store_other _ _ _ _ _ _ (by omega)]
     exact g3
+  frameB o v m := by
+    obtain ⟨g1, g2, g3⟩ := H.frameB o v m
+    have hs := E.stackAt
+    have ho := (E.outAt (List.mem_of_getElem? hw)).2
+    refine ⟨g1, g2, ?_⟩
+    rw [load_store_other _ _ _ _ _ _ (by omega)]
+    exact g3
   known := H.known
 
 theorem WF.writeOut {s : Sym} (wf : WF ctx s) {w : Nat} {o xr : Row} (ho : bounded s.nvars o) (hx : bounded s.nvars xr)
@@ -4182,6 +4373,7 @@ theorem WF.writeOut {s : Sym} (wf : WF ctx s) {w : Nat} {o xr : Row} (ho : bound
   cf := wf.cf
   frame := wf.frame
   frameW := wf.frameW
+  frameB := wf.frameB
   facts := wf.facts
   bytes := wf.bytes
   spec := wf.spec
@@ -4406,7 +4598,7 @@ theorem Holds.frameSpanWrite {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat
     (same : ∀ y, y < a ∨ a + n ≤ y → mem' y = st.mem y)
     (saved : ∀ o ids, (o, ids) ∈ spill → 0 ≤ (s0.reg RSP : Int) + ev ρ o ∧ ∀ k, k < ids.length →
       load mem' (((s0.reg RSP : Int) + ev ρ o).toNat + 4 * k) 4 = den (inpOf ctx s0) ρ s.terms (ids.getD k 0)) :
-    Holds ctx s0 ρ { s with spill := spill, frameW := [], range := none } { st with mem := mem' } where
+    Holds ctx s0 ρ { s with spill := spill, frameW := [], frameB := [], range := none } { st with mem := mem' } where
   range := fun _ h => nomatch h
   vecIntact := H.vecIntact
   entry := H.entry
@@ -4419,6 +4611,7 @@ theorem Holds.frameSpanWrite {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat
   bytes := H.bytes
   spec := H.spec
   frameW := fun _ _ h => nomatch h
+  frameB := fun _ _ h => nomatch h
   frame o v m := by
     obtain ⟨h1, h2, h3⟩ := H.frame o v m
     have space := apart o v m
@@ -4478,7 +4671,7 @@ theorem symTouchFrame_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
   refine ⟨(frameSpan_perm (ctx := ctx) lo hi).2, ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩⟩
   · exact H.frameSpanWrite E lo hi (savedWordSpan_sound H ea (entails_sound H.facts hd))
       (fun y hy => store_other _ _ _ _ _ hy) (fun _ _ h => nomatch h)
-  · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ h => nomatch h), wf.facts, wf.bytes, wf.spec, wf.wrote,
+  · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), wf.facts, wf.bytes, wf.spec, wf.wrote,
       wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, fun _ h => nomatch h⟩
 
 theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (hlw : LoadWordOk E) (h4 : Store4Ok E)
@@ -4747,7 +4940,33 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                   obtain ⟨perm, ρ4, c4⟩ := h4 a_nat x hmst c13.holds c13.wf ha_lt hmod sx3
                   refine ⟨ρ4, _, c13.then c4, ?_, rfl⟩
                   simp [execStmt, hu, vx, hsize4, hvs, hsum, perm]
-                next => exact (refuse_ok hmst).elim
+                next =>
+                  split at hmst
+                  next hb1 =>
+                    obtain ⟨hsize1, hin1⟩ := hb1
+                    obtain ⟨_, r4, g1, hmst⟩ := V.bind_ok hmst
+                    obtain ⟨_, r5, g2, hmst⟩ := V.bind_ok hmst
+                    have := V.pure_ok hmst
+                    injection this with h1 _
+                    subst h1
+                    have g1 := entail_sound g1 ρ3 c13.holds.facts
+                    have g2 := entail_sound g2 ρ3 c13.holds.facts
+                    simp only [ev_sub, ev_const] at g2
+                    obtain ⟨sp, _, _, h1', hst⟩ := inFrameB_spec hin1
+                    have hstack := E.stack
+                    have habove := E.above
+                    have hrsp : ρ3 RSP = s0.reg RSP := c13.holds.entry RSP ctx.rsp_lt
+                    have e := ev_isConst (ρ := ρ3) (locate_frame hl)
+                    simp only [ev_sub, ev_var, hrsp] at e
+                    unfold M64 at ha_lt habove
+                    have hadr : (a_nat : Int) = (s0.reg RSP : Int) + c := by omega
+                    have hx8 : x < 256 := by have := sx3.2.1; omega
+                    obtain ⟨_, hw', _⟩ := frameB_address E hst h1' _ hadr
+                    refine ⟨ρ3, { st with mem := store st.mem a_nat x 1 },
+                      ⟨c13.agree, c13.mono,
+                       c13.holds.writeB E c hst h1' _ hadr x xr hx8 sx3.2.1, c13.wf.writeB c xr sx3.2.2⟩, ?_, rfl⟩
+                    simp [execStmt, hu, vx, hsize1, hvs, hsum, hw']
+                  next => exact (refuse_ok hmst).elim
         cases args with
         | nil => exact (refuse_ok h).elim
         | cons a more =>

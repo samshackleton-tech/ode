@@ -283,6 +283,7 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     g.intact.clear();
     g.spill.clear();
     g.frame_w.clear();
+    g.frame_b.clear();
     g.range = None;
     g.clobber_flags();
     g.low_clean.clear();
@@ -562,9 +563,10 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
                 entail(&st.facts, g, stream)?;
             }
             st.facts.extend_rows(missing);
-            st.frame_w.clear();
             st.stack_at = Some(cur_sig);
         }
+        st.frame_w.clear();
+        st.frame_b.clear();
     } else {
         st.stack_at = None;
         let sp_c = sp_off_now
@@ -583,6 +585,7 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
         }
         st.stack_mem.retain(|&o, _| o >= sp_c);
         st.frame_w.retain(|&o, _| o >= sp_c);
+        st.frame_b.retain(|&o, _| o >= sp_c);
         st.spill.retain(|k, _| {
             if k.v.is_empty() {
                 k.c.to_i64().map_or(false, |o| o >= sp_c)
@@ -998,6 +1001,9 @@ fn explore(
                                 st.frame_w.retain(|&c, _| {
                                     c.checked_add(4).map_or(false, |ce| ce <= o) || o_end <= c
                                 });
+                                st.frame_b.retain(|&c, _| {
+                                    c.checked_add(1).map_or(false, |ce| ce <= o) || o_end <= c
+                                });
                             } else if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
                                 sym_store8_out(ctx, &mut st, w, cnt, &off, &val, stream)?;
                             } else {
@@ -1012,6 +1018,36 @@ fn explore(
                                 return Err("mem8 store address depends on values kept out of the trace".to_string());
                             }
                             let addr = r_add(&r_signed(&vb.into_row("mem8")?), &r_signed(&vd.into_row("mem8")?));
+                            let off_row = r_sub(&addr, &ctx.entry_regs[ctx.sp_reg]);
+                            if off_row.v.is_empty() {
+                                if let Some(o) = off_row.c.to_i64() {
+                                    let sp_c = ctx
+                                        .cur_sp_off(&st)
+                                        .ok_or("mem8 stack store with non-constant stack pointer")?;
+                                    let low = ctx
+                                        .fn_decl
+                                        .stack
+                                        .checked_neg()
+                                        .ok_or("stack budget overflow")?;
+                                    let o_end = o.checked_add(1).ok_or("mem8 stack offset overflow")?;
+                                    if !(low <= o && sp_c <= o && o_end <= 0) {
+                                        return Err(format!(
+                                            "mem8 stack store at [{o}, {o_end}) outside active frame [{sp_c}, 0] (budget {low})"
+                                        ));
+                                    }
+                                    entail(&st.facts, &val, stream)?;
+                                    entail(&st.facts, &r_sub(&r_const_i64(255), &val), stream)?;
+                                    st.spill.clear();
+                                    st.stack_mem.retain(|&c, _| {
+                                        c.checked_add(8).map_or(false, |ce| ce <= o) || o_end <= c
+                                    });
+                                    st.frame_w.retain(|&c, _| {
+                                        c.checked_add(4).map_or(false, |ce| ce <= o) || o_end <= c
+                                    });
+                                    st.frame_b.insert(o, val);
+                                    continue;
+                                }
+                            }
                             let mut matched_out: Option<(String, Row)> = None;
                             for (onm, obase) in &ctx.out_base {
                                 if counted_from(obase, &addr) {
@@ -1032,6 +1068,7 @@ fn explore(
                                     }
                                     st.spill.clear();
                                     st.frame_w.clear();
+                                    st.frame_b.clear();
                                     st.range = None;
                                     continue;
                                 }
@@ -1539,6 +1576,7 @@ fn verify_fn_pass(
         wrote_w: HashMap::new(),
         intact: (0..outs_list.len()).collect(),
         frame_w: HashMap::new(),
+        frame_b: HashMap::new(),
         spill: HashMap::new(),
         word32_vars: HashSet::new(),
         term_val_to_var: HashMap::new(),

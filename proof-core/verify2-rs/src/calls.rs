@@ -1169,6 +1169,7 @@ fn after_call(
         OutTarget::Run { w_idx, first_w, is_bytes } => {
             st.stack_mem.retain(|&o, _| o >= sp_c);
             st.frame_w.retain(|&o, _| o >= sp_c);
+            st.frame_b.retain(|&o, _| o >= sp_c);
             st.nvars = base_v + m_words + usize::from(is_rec);
             clobber_regs(ctx, c, c_keeps, st, old_nv, true);
             st.fresh_words(base_v, m_words);
@@ -1198,6 +1199,7 @@ fn after_call(
                 st.stack_mem.insert(cw + 8 * j as i64, (cell_r, true));
             }
             st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_bytes <= o));
+            st.frame_b.retain(|&o, _| o >= sp_c && (o + 1 <= cw || cw + n_bytes <= o));
             st.nvars = base_v + m_words + usize::from(is_rec);
             clobber_regs(ctx, c, c_keeps, st, old_nv, true);
             st.fresh_words(base_v, m_words);
@@ -1924,6 +1926,7 @@ pub fn do_sym_call(
             st.stack_mem.insert(cw + 8 * j as i64, (cell_r, true));
         }
         st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_o_i <= o));
+        st.frame_b.retain(|&o, _| o >= sp_c && (o + 1 <= cw || cw + n_o_i <= o));
         let old_nv = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, old_nv, true);
@@ -1960,6 +1963,7 @@ pub fn do_sym_call(
         }
         st.stack_mem.retain(|&o, _| o >= sp_c);
         st.frame_w.retain(|&o, _| o >= sp_c);
+        st.frame_b.retain(|&o, _| o >= sp_c);
         let base_v = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, base_v, false);

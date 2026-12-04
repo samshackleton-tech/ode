@@ -142,6 +142,7 @@ pub struct SymState {
     pub wrote_w: HashMap<(usize, usize), usize>,
     pub intact: HashSet<usize>,
     pub frame_w: HashMap<i64, usize>,
+    pub frame_b: HashMap<i64, Row>,
     pub spill: HashMap<Row, Vec<usize>>,
     pub word32_vars: HashSet<usize>,
     pub term_val_to_var: HashMap<usize, usize>,

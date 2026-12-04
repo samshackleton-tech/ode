@@ -2314,11 +2314,6 @@ class HLLower:
                 self.active_facts = [(fs, fv) for fs, fv in self.active_facts if st.buf not in fv]
                 self.pure_aliases = {k: v for k, v in self.pure_aliases.items() if st.buf not in v[1]}
                 return
-            if st.width == "u8" and self.var_loc.get(st.buf, (None,))[0] == "buf":
-                raise HLErr(
-                    f"{self.src}: line {st.line}: 1-byte store `{st.buf}[...] := ...` to a stack `buf` is not supported by the verifier's frame model; "
-                    f"use `{st.buf}.u64(off) := ...`, `{st.buf}.u32x4(off) := ...`, or `stack var`"
-                )
             # Fixed deterministic store order: evaluate value first, then address, then store.
             allow_sp = (self.arch != "arm64" or st.width == "u64")
             align_req = {"u32": 4, "u64": 8}.get(st.width, 1)

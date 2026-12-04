@@ -302,7 +302,7 @@ theorem Carried.vecKnown (H : Holds ctx s0 ρ g st) (wf : WF ctx g) (vec : List 
   refine ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩
   · exact {
       range := H.range
-      entry := H.entry, data := H.data, reg := H.reg, small := H.small, zf := H.zf, cf := H.cf, frame := H.frame, frameW := H.frameW, facts := H.facts,
+      entry := H.entry, data := H.data, reg := H.reg, small := H.small, zf := H.zf, cf := H.cf, frame := H.frame, frameW := H.frameW, frameB := H.frameB, facts := H.facts,
       bytes := H.bytes, spec := H.spec, mem := H.mem, wrote := H.wrote,
       words := ⟨fun x ids hx k hk' => (lookup_append_or hx).elim (fun h => (hv x ids h).2.2 k hk') (fun h => H.words.vec x ids h k hk'),
                 H.words.intact, H.words.wrote, H.words.spill⟩,
@@ -310,7 +310,7 @@ theorem Carried.vecKnown (H : Holds ctx s0 ρ g st) (wf : WF ctx g) (vec : List 
       vecIntact := H.vecIntact }
   · exact {
       range := wf.range
-      base := wf.base, reg := wf.reg, zf := wf.zf, cf := wf.cf, frame := wf.frame, frameW := wf.frameW, facts := wf.facts, bytes := wf.bytes,
+      base := wf.base, reg := wf.reg, zf := wf.zf, cf := wf.cf, frame := wf.frame, frameW := wf.frameW, frameB := wf.frameB, facts := wf.facts, bytes := wf.bytes,
       spec := wf.spec, wrote := wf.wrote,
       words := ⟨wf.words.table, wf.words.atoms,
                 fun x ids hx => (lookup_append_or hx).elim (fun h => ⟨Or.inr (hv x ids h).1, (hv x ids h).2.1⟩) (wf.words.vec x ids),
@@ -616,7 +616,7 @@ theorem supposeCell_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn 
     refine ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩
     · exact {
         range := H.range
-        entry := H.entry, data := H.data, reg := H.reg, small := H.small, zf := H.zf, cf := H.cf, frame := H.frame, frameW := H.frameW, facts := H.facts,
+        entry := H.entry, data := H.data, reg := H.reg, small := H.small, zf := H.zf, cf := H.cf, frame := H.frame, frameW := H.frameW, frameB := H.frameB, facts := H.facts,
         bytes := H.bytes, spec := H.spec, mem := H.mem, wrote := H.wrote, known := H.known,
         words := ⟨H.words.vec, H.words.intact, H.words.wrote, fun off ids' m =>
           (List.mem_cons.mp m).elim
@@ -628,7 +628,7 @@ theorem supposeCell_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn 
         vecIntact := H.vecIntact }
     · exact {
         range := wf.range
-        base := wf.base, reg := wf.reg, zf := wf.zf, cf := wf.cf, frame := wf.frame, frameW := wf.frameW, facts := wf.facts, bytes := wf.bytes,
+        base := wf.base, reg := wf.reg, zf := wf.zf, cf := wf.cf, frame := wf.frame, frameW := wf.frameW, frameB := wf.frameB, facts := wf.facts, bytes := wf.bytes,
         spec := wf.spec, wrote := wf.wrote, known := wf.known,
         words := ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote, fun off ids' m =>
           (List.mem_cons.mp m).elim
@@ -685,12 +685,12 @@ theorem rangeBase_bounded {ctx : Ctx} {s : Sym} (wf : WF ctx s) (w : Nat) (f : S
 
 theorem Holds.setRange (H : Holds ctx s0 ρ s st) (rg : RangeF) (h : RangeHolds ctx s0 ρ rg st.mem) :
     Holds ctx s0 ρ { s with range := some rg } st :=
-  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known,
+  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known,
    (fun rg' e => by injection e with e; subst e; exact h), H.vecIntact⟩
 
 theorem WF.setRange (wf : WF ctx s) (rg : RangeF) (bl : bounded s.nvars rg.lo) (ba : ∀ v ∈ rg.args, v.bounded s.nvars) :
     WF ctx { s with range := some rg } :=
-  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known,
+  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known,
    fun rg' e => by injection e with e; subst e; exact ⟨bl, ba⟩⟩
 
 /-- What the verifier has gone through of what a place says a loop has written is so of the machine's state. -/
@@ -1022,7 +1022,7 @@ private theorem genFrameVars_mem {pl : Place} {k : Nat} (hk : k < pl.genFrameVar
 
 theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (first.general ctx.nreg pl) := by
   have le : first.nvars ≤ first.nvars + ctx.nreg + pl.genFrameVars.length := by omega
-  refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, (fun _ _ m => nomatch m), ?_,
+  refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), ?_,
           (fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩),
           (fun f m => SFact.bounded_mono le (wf.spec f m)), (fun _ _ _ m => nomatch m),
           ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), wf.words.vec,
@@ -1087,7 +1087,7 @@ theorem general_holds {ctx : Ctx} {s0 : State} (pl : Place) {first : Sym} (wf : 
     rw [if_neg (by omega), if_neg (by omega)]
     exact A.data.1
   have Hg := Hf.agree wf (Agree.trans (Nat.le_refl _) A.outer ag)
-  refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), ?_, Hg.bytes, Hg.spec, A.mem, (fun _ _ _ m => nomatch m),
+  refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), ?_, Hg.bytes, Hg.spec, A.mem, (fun _ _ _ m => nomatch m),
     ⟨(fun x ids h j hj => by
         have hlt := (wf.words.vec x ids h).2 _ (List.getElem_mem hj)
         have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
@@ -1247,7 +1247,7 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       exact semEnv_placeEnv pl H.entry H.reg H.frame hnames hfr_init
     have wf_first0 : WF ctx first0 :=
       ⟨c1.wf.base, c1.wf.reg, c1.wf.zf, c1.wf.cf, fun o v m => c1.wf.frame o v (List.mem_filter.mp m).1,
-       c1.wf.frameW, c1.wf.facts, c1.wf.bytes, c1.wf.spec, c1.wf.wrote,
+       c1.wf.frameW, c1.wf.frameB, c1.wf.facts, c1.wf.bytes, c1.wf.spec, c1.wf.wrote,
        ⟨c1.wf.words.table, c1.wf.words.atoms,
         fun x ids hlk => by
           have ⟨_, hlen, hlt⟩ := keptVecOf_mem (frameLookup_mem hlk)
@@ -1256,7 +1256,7 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
        c1.wf.known, c1.wf.range⟩
     have H_first0 : Holds ctx s0 ρ1b first0 st :=
       ⟨c1.holds.entry, c1.holds.data, c1.holds.reg, c1.holds.small, c1.holds.zf, c1.holds.cf,
-       fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1, c1.holds.frameW, c1.holds.facts,
+       fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1, c1.holds.frameW, c1.holds.frameB, c1.holds.facts,
        c1.holds.bytes, c1.holds.spec, c1.holds.mem, c1.holds.wrote,
        ⟨fun x ids hlk => c1.holds.words.vec x ids (keptVecOf_mem (frameLookup_mem hlk)).1,
         c1.holds.words.intact, c1.holds.words.wrote, c1.holds.words.spill⟩,
@@ -1509,7 +1509,7 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
     obtain ⟨hext, hwft, hatoms, hrotrs⟩ := htabProps
     subst hf
     refine ⟨rfl, hnames, ?_, hcells_pv, rfl, rfl, rfl, hext, rfl⟩
-    refine ⟨wfb.base, ?_, wfb.zf, wfb.cf, ?_, fun o i m => Nat.lt_of_lt_of_le (wfb.frameW o i m) hext.le, wfb.facts, wfb.bytes, wfb.spec, wfb.wrote,
+    refine ⟨wfb.base, ?_, wfb.zf, wfb.cf, ?_, fun o i m => Nat.lt_of_lt_of_le (wfb.frameW o i m) hext.le, wfb.frameB, wfb.facts, wfb.bytes, wfb.spec, wfb.wrote,
       ⟨hwft, hatoms, ?_, hrotrs,
        fun w j i m => Nat.lt_of_lt_of_le (wfb.words.wrote w j i m) hext.le,
        fun off ids m => ⟨(wfb.words.spill off ids m).1, (wfb.words.spill off ids m).2.1,
@@ -1562,7 +1562,7 @@ theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : S
   have agb : Agree base.nvars ρb ρG := by
     rw [← hnv]; exact Agree.trans (Nat.le_refl _) A.outer ag
   have Hg := Hb.agree wfb agb
-  refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), ?_,
+  refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), ?_,
     (by simp only [Sym.general, hby]; exact Hg.bytes), (by simp only [Sym.general, hsp]; exact Hg.spec),
     A.mem, (fun _ _ _ m => nomatch m),
     ⟨(fun x ids h j hj => by
