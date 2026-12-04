@@ -1210,6 +1210,77 @@ class TestRunSuite(unittest.TestCase):
             run_suite.run_static_advise = orig_adv
             run_suite.expected_contract_id_for = orig_cid
 
+    def test_25_experience_dir_loads_per_model_context_and_injects_prompt(self):
+        with tempfile.TemporaryDirectory() as td:
+            exp_dir = Path(td)
+            pack = {
+                "model": "openai/gpt-6.2-astra",
+                "warmup_tasks": ["utf8_valid", "der_valid"],
+                "field_notes": "Keep loop invariants tight; use `aligned(x, 4)` in `requires`.",
+                "verified_examples": [
+                    {"task": "utf8_valid", "target": "x86_64", "code": "fn utf8_valid() { return 1 }\n"},
+                ],
+            }
+            (exp_dir / "gpt-6.2-astra.json").write_text(json.dumps(pack), encoding="utf-8")
+            task = {
+                "id": "ebpf", "entry_fn": "ebpf_run",
+                "spec_file": "paper/EXPERIMENTS/tasks/ebpf_reference.ode",
+                "spec_basename": "ebpf_spec.ode",
+                "expected_contract_id": "a" * 52,
+                "task_summary": "test ebpf", "contract_header": "fn ebpf_run()\n",
+            }
+            loaded = run_suite.load_experience_packs(exp_dir, ["openai/gpt-6.2-astra"], [task])
+            self.assertIn("openai/gpt-6.2-astra", loaded)
+            prompt = run_suite.build_initial_user_prompt(
+                task, "x86_64", experience_text=loaded["openai/gpt-6.2-astra"]["prompt_section"]
+            )
+            self.assertIn("Prior Ode Experience", prompt)
+            self.assertIn("Keep loop invariants tight", prompt)
+            self.assertIn("fn utf8_valid()", prompt)
+
+    def test_26_experience_dir_refuses_task_or_spec_leakage(self):
+        task = {
+            "id": "poly1305_mac", "entry_fn": "poly1305_mac",
+            "spec_file": "paper/EXPERIMENTS/tasks/poly1305_mac_spec.ode",
+            "spec_basename": "poly1305_mac_spec.ode",
+            "task_summary": "poly", "contract_header": "fn poly1305_mac()\n",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            exp_dir = Path(td)
+            # Case A: warmup task overlaps eval task id
+            bad_a = {
+                "model": "openai/gpt-6.2-astra",
+                "warmup_tasks": ["utf8_valid", "poly1305_mac"],
+                "field_notes": "notes",
+                "verified_examples": [],
+            }
+            (exp_dir / "gpt-6.2-astra.json").write_text(json.dumps(bad_a), encoding="utf-8")
+            with self.assertRaises(SystemExit) as ctx_a:
+                run_suite.load_experience_packs(exp_dir, ["openai/gpt-6.2-astra"], [task])
+            self.assertIn("leakage", str(ctx_a.exception).lower())
+
+            # Case B: eval entry_fn or spec_basename leaked into field notes
+            bad_b = {
+                "model": "openai/gpt-6.2-astra",
+                "warmup_tasks": ["utf8_valid"],
+                "field_notes": "When implementing poly1305_mac_spec.ode do X.",
+                "verified_examples": [],
+            }
+            (exp_dir / "gpt-6.2-astra.json").write_text(json.dumps(bad_b), encoding="utf-8")
+            with self.assertRaises(SystemExit) as ctx_b:
+                run_suite.load_experience_packs(exp_dir, ["openai/gpt-6.2-astra"], [task])
+            self.assertIn("leakage", str(ctx_b.exception).lower())
+
+    def test_27_v37_fast_and_warmup_presets_are_disjoint_and_valid(self):
+        _, v37 = run_suite.load_preset("hl-default-v37-fast")
+        _, warm = run_suite.load_preset("hl-experienced-warmup-v1")
+        self.assertEqual(v37["models"], list(run_suite.DEFAULT_FAST_MODELS))
+        self.assertEqual(warm["models"], list(run_suite.DEFAULT_FAST_MODELS))
+        self.assertEqual(len(v37["tasks"]), 13)
+        self.assertEqual(len(warm["tasks"]), 4)
+        self.assertEqual(set(v37["tasks"]) & set(warm["tasks"]), set())
+        self.assertNotIn("amazon/ergo-1.0", v37["models"])
+
 
 if __name__ == "__main__":
     unittest.main()

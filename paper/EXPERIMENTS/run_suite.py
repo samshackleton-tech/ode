@@ -799,7 +799,80 @@ def parse_audit_metrics(audit_out: str) -> dict:
     return m
 
 
-def build_initial_user_prompt(task: dict, target: str) -> str:
+def load_experience_packs(exp_dir: Path, models: list[str], eval_tasks: list[dict]) -> dict[str, dict]:
+    """Load per-model prior-task experience packs from `exp_dir` and enforce strict zero-leakage.
+
+    Each model `<provider>/<name>` reads `<exp_dir>/<slug(name)>.json`, containing:
+      - `model`: full model identifier
+      - `warmup_tasks`: list of warmup task IDs solved earlier (must be strictly disjoint from `eval_tasks`)
+      - `field_notes`: model's own concise Ode notes learned during warmup
+      - `verified_examples`: list of `{task, target, code}` verified snippets from warmup
+    """
+    eval_ids = {t["id"] for t in eval_tasks}
+    eval_specs = {t["spec_basename"] for t in eval_tasks if t.get("spec_basename")}
+    eval_fns = {t["entry_fn"] for t in eval_tasks if t.get("entry_fn")}
+    out: dict[str, dict] = {}
+    for m in models:
+        mslug = slug(m.split("/")[-1])
+        p = exp_dir / f"{mslug}.json"
+        if not p.is_file():
+            raise SystemExit(f"Experience pack missing for model `{m}`: expected `{p}`")
+        with p.open("r", encoding="utf-8") as f:
+            pack = json.load(f)
+        warm_ids = list(pack.get("warmup_tasks") or [])
+        overlap = sorted(set(warm_ids) & eval_ids)
+        if overlap:
+            raise SystemExit(
+                f"Experience leakage in `{p}` for `{m}`: warmup_tasks overlaps eval tasks {overlap}"
+            )
+        notes = str(pack.get("field_notes") or "").strip()
+        examples = list(pack.get("verified_examples") or [])
+        for ex in examples:
+            if ex.get("task") in eval_ids:
+                raise SystemExit(
+                    f"Experience leakage in `{p}` for `{m}`: verified_example task `{ex.get('task')}` is in eval tasks"
+                )
+        combined_text = notes + "\n" + "\n".join(str(ex.get("code") or "") for ex in examples)
+        for sp in sorted(eval_specs):
+            if sp in combined_text:
+                raise SystemExit(
+                    f"Experience leakage in `{p}` for `{m}`: eval spec `{sp}` appears in experience pack"
+                )
+        for fn in sorted(eval_fns):
+            if re.search(rf"\bfn\s+{re.escape(fn)}\b", combined_text):
+                raise SystemExit(
+                    f"Experience leakage in `{p}` for `{m}`: eval entry_fn `{fn}` appears in experience pack"
+                )
+        sec_lines = [
+            "## Prior Ode Experience (Your Own Earlier Verified Tasks & Notes)",
+            "",
+            f"You previously solved and verified these separate Ode tasks: {', '.join(f'`{w}`' for w in warm_ids)}.",
+            "Below are your own notes and verified examples from that prior work. Use them as reference",
+            "for Ode syntax, proof patterns, and diagnostics; the current task below is completely new.",
+            "",
+        ]
+        if notes:
+            sec_lines += ["### Your Prior Ode Field Notes", "", notes, ""]
+        if examples:
+            sec_lines += ["### Your Prior Verified Examples", ""]
+            for ex in examples:
+                sec_lines += [
+                    f"#### `{ex.get('task')}` (`{ex.get('target')}`)",
+                    "```ode",
+                    str(ex.get("code") or "").rstrip(),
+                    "```",
+                    "",
+                ]
+        out[m] = {
+            "path": p,
+            "blake3": blake3_hex(p),
+            "warmup_tasks": warm_ids,
+            "prompt_section": "\n".join(sec_lines).strip(),
+        }
+    return out
+
+
+def build_initial_user_prompt(task: dict, target: str, experience_text: str | None = None) -> str:
     quickstart = QUICKSTART_PATH.read_text(encoding="utf-8")
     tab_rel = "arm64/arm64.tab" if target == "arm64" else "core/x86.tab"
     tab_text = (ROOT / tab_rel).read_text(encoding="utf-8")
@@ -844,6 +917,7 @@ def build_initial_user_prompt(task: dict, target: str) -> str:
         f"---\n\n"
         f"## Complete Specification (`{task['spec_basename']}`)\n\n```ode\n{spec_text}\n```\n"
         f"{extra_spec_sections}"
+        + (f"\n---\n\n{experience_text}\n" if experience_text else "")
     )
 
 
@@ -1017,7 +1091,7 @@ def run_static_advise(cand: Path, entry_fn: str, target: str, work: Path, input_
 
 def run_cell(task: dict, model: str, target: str, args, api_key: str,
              budget: BudgetGuard, out_dir: Path, prover_sem: threading.BoundedSemaphore,
-             arm: str | None = None) -> dict:
+             arm: str | None = None, experience_text: str | None = None) -> dict:
     arm_tag = f"__{arm}" if arm else ""
     cell_id = f"{task['id']}__{slug(model.split('/')[-1])}__{target}{arm_tag}"
     print(f"[start] {cell_id}", flush=True)
@@ -1025,7 +1099,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
     consec_trunc = 0
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": build_initial_user_prompt(task, target)},
+        {"role": "user", "content": build_initial_user_prompt(task, target, experience_text=experience_text)},
     ]
     cell = {
         "cell_id": cell_id,
@@ -2023,6 +2097,7 @@ def main(argv=None) -> int:
     ap.add_argument("--max-usd", type=float, default=None, help="Cumulative API spend circuit breaker")
     ap.add_argument("--workers", type=int, default=0, help="Concurrent API workers (0 = launch all cells at once)")
     ap.add_argument("--baseline", default="", help="Optional baseline results JSON for before/after diff")
+    ap.add_argument("--experience-dir", default=None, help="Optional directory of per-model prior-task experience JSON packs (leakage-checked)")
     ap.add_argument("--out-dir", required=True, help="Private directory for full JSON transcripts and .o/.proof/.ode artifacts")
     ap.add_argument("--x86-exec-script", default="", help="Optional executable taking `<obj.o> <harness.c>` to run x86_64 native tests")
     ap.add_argument("--arm64-exec-script", default="", help="Optional executable taking `<obj.o> <harness.c> <contract_id>` to run arm64 native tests")
@@ -2054,6 +2129,8 @@ def main(argv=None) -> int:
     args.effort = _resolve_effort(args.effort, preset)
     args.api_timeout = _resolve_api_timeout(args.api_timeout, preset)
     args.max_usd = args.max_usd if args.max_usd is not None else float(preset.get("max_usd", 60.0))
+    exp_dir_val = args.experience_dir if args.experience_dir is not None else preset.get("experience_dir", "")
+    args.experience_dir = str(exp_dir_val or "").strip()
     if args.prover_slots is None:
         args.prover_slots = max(6, (os.cpu_count() or 8) * 3 // 4)
 
@@ -2093,6 +2170,16 @@ def main(argv=None) -> int:
             hashes[t["native_harness"]] = blake3_hex(ROOT / t["native_harness"])
 
     check_quickstart_leakage(tasks)
+
+    exp_packs: dict[str, dict] = {}
+    if args.experience_dir:
+        exp_p = Path(args.experience_dir)
+        if not exp_p.is_absolute():
+            exp_p = ROOT / exp_p
+        exp_packs = load_experience_packs(exp_p, models, tasks)
+        for m, info in sorted(exp_packs.items()):
+            rel_p = str(info["path"].relative_to(ROOT)) if info["path"].is_relative_to(ROOT) else str(info["path"])
+            hashes[rel_p] = info["blake3"]
 
     if args.dry_run:
         self_test_cli(targets)
@@ -2150,7 +2237,13 @@ def main(argv=None) -> int:
     t_run_start = time.monotonic()
     n_workers = _resolve_workers(args.workers, len(jobs))
     with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
-        futs = [ex.submit(run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm) for (t, m, tgt, arm) in jobs]
+        futs = [
+            ex.submit(
+                run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
+                (exp_packs[m]["prompt_section"] if m in exp_packs else None),
+            )
+            for (t, m, tgt, arm) in jobs
+        ]
         for fut in concurrent.futures.as_completed(futs):
             cells.append(fut.result())
             # Progressive atomic summary update so finished cells are readable immediately without waiting for stragglers.
