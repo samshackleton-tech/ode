@@ -1128,11 +1128,38 @@ pub fn known_and(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
         .cloned()
 }
 
+fn plain_eq(st: &SymState, a: &Row, b: &Row) -> bool {
+    a == b || (st.facts.plain(&r_sub(a, b)) && st.facts.plain(&r_sub(b, a)))
+}
+
+fn is_plain_zero(st: &SymState, r: &Row) -> bool {
+    (r.v.is_empty() && r.c.is_zero())
+        || st.facts.const_of(r).map_or(false, |k| k.is_zero())
+}
+
 pub fn known_xor(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
     st.xor_cache
         .get(&(x.clone(), y.clone()))
         .or_else(|| st.xor_cache.get(&(y.clone(), x.clone())))
         .cloned()
+}
+
+fn known_xor_eq(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+    if let Some(hit) = known_xor(st, x, y) {
+        return Some(hit);
+    }
+    let mut best: Option<usize> = None;
+    for (&idx, (a, b)) in &st.xor_parts {
+        if (plain_eq(st, a, x) && plain_eq(st, b, y))
+            || (plain_eq(st, a, y) && plain_eq(st, b, x))
+        {
+            best = Some(match best {
+                Some(prev) => prev.max(idx),
+                None => idx,
+            });
+        }
+    }
+    best.map(r_var)
 }
 
 fn known_xor_parts(st: &SymState, r: &Row) -> Option<(Row, Row)> {
@@ -1165,10 +1192,10 @@ fn xor_const_fold(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
 fn xor_cancel_one(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
     let m64 = r_const_u64(M64_U64);
     let (a, b) = known_xor_parts(st, x)?;
-    if b == *y && st.facts.plain(&r_sub(&m64, &a)) {
+    if plain_eq(st, &b, y) && st.facts.plain(&r_sub(&m64, &a)) {
         return Some(a);
     }
-    if a == *y && st.facts.plain(&r_sub(&m64, &b)) {
+    if plain_eq(st, &a, y) && st.facts.plain(&r_sub(&m64, &b)) {
         return Some(b);
     }
     None
@@ -1212,13 +1239,13 @@ fn sym_xor_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
 }
 
 pub fn sym_xor_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
-    if y.v.is_empty() && y.c.is_zero() {
+    if is_plain_zero(st, y) {
         return x.clone();
     }
-    if x.v.is_empty() && x.c.is_zero() {
+    if is_plain_zero(st, x) {
         return y.clone();
     }
-    if x == y {
+    if plain_eq(st, x, y) {
         return r_const_i64(0);
     }
     if let Some(r) = xor_const_fold(st, x, y) {
@@ -1230,7 +1257,7 @@ pub fn sym_xor_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     if is_bit(st, x) && is_bit(st, y) {
         return sym_xor_bit_known(st, x, y);
     }
-    if let Some(hit) = known_xor(st, x, y) {
+    if let Some(hit) = known_xor_eq(st, x, y) {
         return hit;
     }
     let idx = st.nvars;

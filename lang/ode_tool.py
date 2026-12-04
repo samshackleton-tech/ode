@@ -303,14 +303,139 @@ def format_inequality(nums, labels):
     return f"{lhs} >= {' + '.join(rhs_terms)}"
 
 
+def _parse_sparse_row_tokens(toks):
+    if not toks:
+        return None
+    try:
+        k = int(toks[0])
+        terms = []
+        top = -1
+        for tok in toks[1:]:
+            i_s, c_s = tok.split(":")
+            idx, c = int(i_s), int(c_s)
+            if c:
+                terms.append((idx, c))
+                if idx > top:
+                    top = idx
+        nums = [k] + [0] * (top + 1)
+        for idx, c in terms:
+            nums[idx + 1] = c
+        return nums
+    except ValueError:
+        return None
+
+
+def _short_var_name(lbl):
+    m = re.search(r"\(([^)]+)\)", lbl)
+    return m.group(1) if m else lbl
+
+
+def _fmt_lin_expr(nums, labels):
+    """Format a linear row `[k, c0, c1, ...]` as a readable expression `c0*v0 + c1*v1 + k`."""
+    if not nums:
+        return "0"
+    k = nums[0]
+    parts = []
+    for i, c in enumerate(nums[1:]):
+        if c == 0:
+            continue
+        nm = _short_var_name(labels[i]) if i < len(labels) else f"v{i}"
+        if not parts:
+            if c == 1:
+                parts.append(nm)
+            elif c == -1:
+                parts.append(f"-{nm}")
+            else:
+                parts.append(f"{c}*{nm}")
+        else:
+            sign = " + " if c > 0 else " - "
+            ac = abs(c)
+            parts.append(f"{sign}{nm}" if ac == 1 else f"{sign}{ac}*{nm}")
+    if not parts:
+        return str(k)
+    if k > 0:
+        parts.append(f" + {k}")
+    elif k < 0:
+        parts.append(f" - {-k}")
+    return "".join(parts)
+
+
+def _format_var_origins(vo_lines, labels, pretty_names=None):
+    """Format `vo <idx> <kind> ...` provenance lines from `odeprove --locate` into readable strings."""
+    out = []
+    seen = set()
+    pnames = pretty_names or {}
+    for ln in vo_lines:
+        body = ln[3:].strip()
+        parts = body.split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            vidx = int(parts[0])
+        except ValueError:
+            continue
+        if vidx in seen:
+            continue
+        kind, rest = parts[1], parts[2]
+        desc = None
+        if kind in ("xor", "and", "or"):
+            op_sym = {"xor": "^", "and": "&", "or": "|"}[kind]
+            sides = rest.split(" | ", 1)
+            if len(sides) == 2:
+                rx = _parse_sparse_row_tokens(sides[0].split())
+                ry = _parse_sparse_row_tokens(sides[1].split())
+                if rx is not None and ry is not None:
+                    desc = f"({_fmt_lin_expr(rx, labels)}) {op_sym} ({_fmt_lin_expr(ry, labels)})"
+        elif kind in ("div", "mod"):
+            op_sym = "/" if kind == "div" else "%"
+            sides = rest.split(" | ", 1)
+            if len(sides) == 2:
+                rx = _parse_sparse_row_tokens(sides[1].split())
+                if rx is not None:
+                    desc = f"({_fmt_lin_expr(rx, labels)}) {op_sym} {sides[0].strip()}"
+        elif kind == "byte":
+            sides = rest.split(" | ", 1)
+            if len(sides) == 2:
+                try:
+                    rb = int(sides[0].strip())
+                except ValueError:
+                    rb = -1
+                roff = _parse_sparse_row_tokens(sides[1].split())
+                if roff is not None:
+                    bnm = _short_var_name(labels[rb]) if 0 <= rb < len(labels) else f"buf{rb}"
+                    desc = f"{bnm}[{_fmt_lin_expr(roff, labels)}]"
+        elif kind == "load64":
+            toks = rest.split()
+            if len(toks) == 2:
+                try:
+                    rb, off_c = int(toks[0]), int(toks[1])
+                    bnm = _short_var_name(labels[rb]) if 0 <= rb < len(labels) else f"buf{rb}"
+                    desc = f"{bnm}.u64({off_c})"
+                except ValueError:
+                    pass
+        elif kind == "call":
+            fn_nm = rest.strip()
+            fn_nm = pnames.get(fn_nm, fn_nm)
+            desc = f"{fn_nm}(...)"
+        elif kind == "word32":
+            desc = f"u32 word term #{rest.strip()}"
+        if desc is not None:
+            seen.add(vidx)
+            out.append(f"v{vidx} = {desc}")
+    return out
+
+
 def parse_arithmetic_need(reason, target, info=None, contract=None):
     """Parse `need entail` / `need know` rows into structured readable goals and relevant facts."""
     raw_lines = reason.strip().splitlines()
     if not raw_lines or not raw_lines[0].startswith("need "):
         return None
     kind = raw_lines[0][5:].strip()
-    facts, goals = [], []
+    facts, goals, vo_lines = [], [], []
     for l in raw_lines[1:]:
+        if l.startswith("vo "):
+            vo_lines.append(l)
+            continue
         parts = l.split()
         if len(parts) >= 2 and parts[0] in ("f", "g"):
             try:
@@ -319,21 +444,8 @@ def parse_arithmetic_need(reason, target, info=None, contract=None):
                 continue
             (facts if parts[0] == "f" else goals).append(nums)
         elif len(parts) >= 2 and parts[0] in ("fs", "gs"):
-            try:
-                k = int(parts[1])
-                terms = []
-                top = -1
-                for tok in parts[2:]:
-                    i_s, c_s = tok.split(":")
-                    idx, c = int(i_s), int(c_s)
-                    if c:
-                        terms.append((idx, c))
-                        if idx > top:
-                            top = idx
-                nums = [k] + [0] * (top + 1)
-                for idx, c in terms:
-                    nums[idx + 1] = c
-            except ValueError:
+            nums = _parse_sparse_row_tokens(parts[1:])
+            if nums is None:
                 continue
             (facts if parts[0] == "fs" else goals).append(nums)
     if not facts and not goals:
@@ -365,7 +477,13 @@ def parse_arithmetic_need(reason, target, info=None, contract=None):
             rel_facts.append(txt)
         if len(rel_facts) >= 6:
             break
-    return {"kind": kind, "goals": fmt_goals, "raw_goals": goals[:4], "relevant_facts": rel_facts, "total_facts": len(facts)}
+    pretty_names = (info or {}).get("pretty_names") if isinstance(info, dict) else None
+    origins = _format_var_origins(vo_lines, labels, pretty_names=pretty_names)
+    return {
+        "kind": kind, "goals": fmt_goals, "raw_goals": goals[:4],
+        "relevant_facts": rel_facts, "total_facts": len(facts),
+        "var_origins": origins,
+    }
 
 
 def parse_spec_need(reason):
@@ -1630,6 +1748,10 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                     out.append("  matching spec condition(s):")
                     for sh in spec_hits:
                         out.append(f"    {sh}")
+        if arith.get("var_origins"):
+            out.append("  where:")
+            for vo in arith["var_origins"]:
+                out.append(f"    {vo}")
         if arith["relevant_facts"]:
             out.append("  relevant facts:")
             for f in arith["relevant_facts"]:

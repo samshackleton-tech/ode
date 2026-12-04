@@ -2718,6 +2718,40 @@ theorem symOrBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ :
               · rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey]; omega
           · exact ⟨by rw [ex]; exact hx0, by rw [ey]; exact hy0, by rw [new, ex, ey]⟩
 
+theorem plainEq_sound {facts : List Row} {a b : Row} (h : plainEq facts a b = true)
+    (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) : ev ρ a = ev ρ b := by
+  unfold plainEq at h
+  simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+  rcases h with hs | ⟨h1, h2⟩
+  · rw [Lin.same_iff.mp hs]
+  · have g1 := plain_sound h1 ρ hf
+    have g2 := plain_sound h2 ρ hf
+    simp only [ev_sub] at g1 g2
+    omega
+
+theorem knownXorEq_mem {facts : List Row} {x y : Row} :
+    ∀ {l : List Known} {v : Nat}, knownXorEq facts x y l = some v →
+      ∃ x' y', Known.xor v x' y' ∈ l ∧
+        ((plainEq facts x' x = true ∧ plainEq facts y' y = true) ∨
+         (plainEq facts x' y = true ∧ plainEq facts y' x = true))
+  | [], _, h => by simp [knownXorEq] at h
+  | .xor v' x' y' :: more, v, h => by
+    simp only [knownXorEq] at h
+    split at h
+    next eq =>
+      simp only [Option.some.injEq] at h; subst h
+      simp only [Bool.or_eq_true, Bool.and_eq_true] at eq
+      exact ⟨x', y', List.mem_cons_self .., eq⟩
+    next =>
+      obtain ⟨xa, ya, hm, heq⟩ := knownXorEq_mem h
+      exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
+  | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
+  | .div .. :: _, _, h | .block .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
+  | .word32 .. :: _, _, h | .termVal .. :: _, _, h => by
+    simp only [knownXorEq] at h
+    obtain ⟨xa, ya, hm, heq⟩ := knownXorEq_mem h
+    exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
+
 theorem knownXor_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownXor x y l = some v → Known.xor v x y ∈ l ∨ Known.xor v y x ∈ l
   | [], _, h => by simp [knownXor] at h
   | .xor v' x' y' :: more, v, h => by
@@ -2975,23 +3009,23 @@ private theorem xorCancelOne_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y r : R
     obtain ⟨v, hkm, hrv⟩ := knownXorParts_mem hpx
     obtain ⟨ha0, hb0, hv_eq⟩ := H.known _ hkm
     have hkw := wf.known _ hkm
-    by_cases h1 : (Lin.same b y && plain s.facts (Lin.sub (Lin.const (M64 - 1)) a)) = true
+    by_cases h1 : (plainEq s.facts b y && plain s.facts (Lin.sub (Lin.const (M64 - 1)) a)) = true
     · simp only [h1, ite_true, Option.some.injEq] at h
       simp only [Bool.and_eq_true] at h1
-      have hby : b = y := Lin.same_iff.mp h1.1
+      have hby : ev ρ b = ev ρ y := plainEq_sound h1.1 ρ H.facts
       have hxa_eq : xa = (ev ρ a).toNat ^^^ (ev ρ b).toNat := by have := hrv ρ; omega
-      have hxb_eq : xb = (ev ρ b).toNat := by rw [hby]; omega
+      have hxb_eq : xb = (ev ρ b).toNat := by omega
       rw [← h]
       refine ⟨hkw.2.1, ?_⟩
       rw [hxa_eq, hxb_eq, Nat.xor_assoc, Nat.xor_self, Nat.xor_zero]; omega
     · simp only [h1, ite_false] at h
-      by_cases h2 : (Lin.same a y && plain s.facts (Lin.sub (Lin.const (M64 - 1)) b)) = true
+      by_cases h2 : (plainEq s.facts a y && plain s.facts (Lin.sub (Lin.const (M64 - 1)) b)) = true
       · simp only [h2, ite_true] at h
         injection h with h
         simp only [Bool.and_eq_true] at h2
-        have hay : a = y := Lin.same_iff.mp h2.1
+        have hay : ev ρ a = ev ρ y := plainEq_sound h2.1 ρ H.facts
         have hxa_eq : xa = (ev ρ a).toNat ^^^ (ev ρ b).toNat := by have := hrv ρ; omega
-        have hxb_eq : xb = (ev ρ a).toNat := by rw [hay]; omega
+        have hxb_eq : xb = (ev ρ a).toNat := by omega
         rw [← h]
         refine ⟨hkw.2.2, ?_⟩
         have hcancel : ((ev ρ a).toNat ^^^ (ev ρ b).toNat) ^^^ (ev ρ a).toNat = (ev ρ b).toNat := by
@@ -3008,31 +3042,38 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
   obtain ⟨hy1, hy2, hy3⟩ := hy
   have hlt : xa ^^^ xb < M64 := by unfold M64 at *; exact Nat.xor_lt_two_pow hx1 hy1
   unfold symXorKnown
-  by_cases cy0 : Lin.isConst y = some 0
+  by_cases cy0 : (Lin.isConst y = some 0 || constOf s.facts y = some 0) = true
   · simp only [cy0, ite_true]
-    have ey : ev ρ y = 0 := ev_isConst cy0
+    have ey : ev ρ y = 0 := by
+      simp only [Bool.or_eq_true, decide_eq_true_eq] at cy0
+      rcases cy0 with h | h
+      · exact ev_isConst h
+      · exact constOf_sound h ρ H.facts
     have hxb0 : xb = 0 := by omega
     subst hxb0
     refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, hx3⟩
     rw [Nat.xor_zero]; exact hx2
   · simp only [cy0, ite_false]
-    by_cases cx0 : Lin.isConst x = some 0
+    by_cases cx0 : (Lin.isConst x = some 0 || constOf s.facts x = some 0) = true
     · simp only [cx0, ite_true]
-      have ex : ev ρ x = 0 := ev_isConst cx0
+      have ex : ev ρ x = 0 := by
+        simp only [Bool.or_eq_true, decide_eq_true_eq] at cx0
+        rcases cx0 with h | h
+        · exact ev_isConst h
+        · exact constOf_sound h ρ H.facts
       have hxa0 : xa = 0 := by omega
       subst hxa0
       refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, hy3⟩
       rw [Nat.zero_xor]; exact hy2
     · simp only [cx0, ite_false]
-      by_cases hsm : Lin.same x y = true
-      · simp only [hsm, ite_true]
-        have es : x = y := Lin.same_iff.mp hsm
-        subst es
+      by_cases hsm : plainEq s.facts x y = true
+      · simp only [cy0, cx0, hsm, Bool.false_eq_true, ite_true, ite_false]
+        have es : ev ρ x = ev ρ y := plainEq_sound hsm ρ H.facts
         have hab : xa = xb := by omega
         subst hab
         refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, bounded_const _ _⟩
         rw [Nat.xor_self, ev_const]; rfl
-      · simp only [hsm, ite_false]
+      · simp only [cy0, cx0, hsm, Bool.false_eq_true, ite_false]
         cases hcf : xorConstFold s.facts x y with
         | some r =>
           simp only [hcf]
@@ -3081,17 +3122,19 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
               show ((xa ^^^ xb : Nat) : Int) = ev ρ' (symXorBitKnown s x y).1
               rw [erv, ← hx2, ← hy2]; simp
             · simp only [hbit, ite_false]
-              cases hk : knownXor x y s.known with
+              cases hk : knownXorEq s.facts x y s.known with
               | some v =>
-                rcases knownXor_mem hk with m | m
-                · obtain ⟨_, _, g⟩ := H.known _ m
-                  refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, bounded_var (wf.known _ m).1⟩
-                  show ((xa ^^^ xb : Nat) : Int) = ev ρ (Lin.var v)
-                  rw [ev_var, g, ← hx2, ← hy2]; simp
-                · obtain ⟨_, _, g⟩ := H.known _ m
-                  refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, bounded_var (wf.known _ m).1⟩
-                  show ((xa ^^^ xb : Nat) : Int) = ev ρ (Lin.var v)
-                  rw [ev_var, g, ← hx2, ← hy2]; simp [Nat.xor_comm]
+                obtain ⟨x', y', m, heq⟩ := knownXorEq_mem hk
+                obtain ⟨_, _, g⟩ := H.known _ m
+                refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, bounded_var (wf.known _ m).1⟩
+                show ((xa ^^^ xb : Nat) : Int) = ev ρ (Lin.var v)
+                rcases heq with ⟨hx', hy'⟩ | ⟨hx', hy'⟩
+                · have ex' := plainEq_sound hx' ρ H.facts
+                  have ey' := plainEq_sound hy' ρ H.facts
+                  rw [ev_var, g, ex', ey', ← hx2, ← hy2]; simp
+                · have ex' := plainEq_sound hx' ρ H.facts
+                  have ey' := plainEq_sound hy' ρ H.facts
+                  rw [ev_var, g, ex', ey', ← hx2, ← hy2]; simp [Nat.xor_comm]
               | none =>
                 let z : Nat := xa ^^^ xb
                 have new := extend_new ρ s.nvars (z : Int)

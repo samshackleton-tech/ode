@@ -524,6 +524,13 @@ theorem bitCmp_sound {facts : List Row} {op : String} {x y r : Row} {ρ : Nat �
       rcases hop with rfl | rfl <;> simp only [binop, hxy, hne] at hb ⊢ <;> exact hb
     | none => simp only [hcx] at h; cases h
 
+theorem withMeta_ok {ctx : Ctx} {s : Sym} {m : V α} {st : Items} {r : α × Items}
+    (h : withMeta ctx s m st = .ok r) : m st = .ok r := by
+  unfold withMeta at h
+  cases hm : m st with
+  | ok v => rw [hm] at h; exact h
+  | error e => rw [hm] at h; cases h
+
 theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {n : Nat}
     (h : sbin op s x y items = .ok ((res, s'), rest)) (hf : ∀ g ∈ s.facts, g.holds ρ)
     (hs : ∀ f ∈ s.spec, f.holds ctx s0 ρ) (hx : bounded n x) (hy : bounded n y) :
@@ -1260,7 +1267,7 @@ theorem sameUse_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
     split at h
     next hf =>
       have ef : c'.f = c.f := by simpa using hf
-      have ea := sameArgs_sound ctx s0 H.facts H.entry c.args c'.args h
+      have ea := sameArgs_sound ctx s0 H.facts H.entry c.args c'.args (withMeta_ok h)
       intro x
       simp only [CallValue, ef, ea]
     next =>
@@ -1272,7 +1279,7 @@ theorem sameUse_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
         have hm_mem : m ∈ reach s.spec (s.spec.length + 1) [c] := List.mem_reverse.mp hm_rev
         have hcm : Eqv ctx s0 ρ c m :=
           reach_sound c s.spec H.spec _ [c] (fun x mx => by simp only [List.mem_singleton] at mx; subst mx; exact fun _ => Iff.rfl) m hm_mem
-        have ea := sameArgs_sound ctx s0 H.facts H.entry m.args c'.args h
+        have ea := sameArgs_sound ctx s0 H.facts H.entry m.args c'.args (withMeta_ok h)
         intro x
         rw [hcm x]
         simp only [CallValue, hm_f, ea]
@@ -1670,7 +1677,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               rw [← semEnv_agree hb4 c5.agree, eop]
               exact Value.bin vx4 vy4 hz
             next =>
-              obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 h c4.holds.facts c4.holds.spec bx4 by'
+              obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 (withMeta_ok h) c4.holds.facts c4.holds.spec bx4 by'
               subst hs
               rcases hres with ⟨v, rfl, hz⟩ | ⟨r, rfl, hr0, hr1, hz⟩
               · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres⟩
@@ -2364,8 +2371,8 @@ theorem carry_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : 
       simp only [hv] at h
       obtain ⟨_, r1, e1, h⟩ := V.bind_ok h
       obtain ⟨_, r2, e2, e3⟩ := V.bind_ok h
-      have g1 := entail_sound e2 ρ H.facts
-      have g2 := entail_sound e3 ρ H.facts
+      have g1 := entail_sound (withMeta_ok e2) ρ H.facts
+      have g2 := entail_sound (withMeta_ok e3) ρ H.facts
       rw [ev_sub] at g1 g2
       have e : ev ρ v = ev ρ v' := by omega
       have m := heldValues_mem (List.mem_of_getElem? hv)

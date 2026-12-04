@@ -466,8 +466,8 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
       | lin v =>
         simp only at h
         obtain ⟨_, r2, g1, h⟩ := V.bind_ok h
-        have g1 := entail_sound g1 ρ1 c1.holds.facts
-        have g2 := entail_sound h ρ1 c1.holds.facts
+        have g1 := entail_sound (withMeta_ok g1) ρ1 c1.holds.facts
+        have g2 := entail_sound (withMeta_ok h) ρ1 c1.holds.facts
         simp only [ev_sub] at g1 g2
         simp only [SRes.sem, semv] at sem
         have : ev ρ1 v = (st.reg ctx.contract.retReg : Int) := by omega

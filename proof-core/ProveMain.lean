@@ -569,7 +569,7 @@ def main (args : List String) : IO UInt32 := do
       if onlyOpt.isNone || onlyOpt == some f.name then
         let baseCtx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
                                selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
-        let ctx : Ctx := { baseCtx with advice := { specMeta := specMetaFor baseCtx } }
+        let ctx : Ctx := { baseCtx with advice := { specMeta := specMetaFor baseCtx, needMeta := varOrigins baseCtx } }
         match locateRefusal ctx f.proof with
         | some why => IO.println s!"{why}\nin {f.name}"; return 1
         | none =>

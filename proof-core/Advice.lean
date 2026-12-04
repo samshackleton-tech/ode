@@ -249,12 +249,96 @@ def adviceFor (ctx : Ctx) : Advice :=
         r' == r && !o'.coeff.isEmpty && !Lin.sameCoeff o.coeff o'.coeff,
     specMeta := specMetaFor ctx }
 
+/-- Extract variable indices (`>= 16`) mentioned in `gs ...` goal lines of a `need ...` refusal. -/
+private def goalVarsOf (msg : String) : List Nat := Id.run do
+  let mut out : List Nat := []
+  for ln in msg.splitOn "\n" do
+    if ln.startsWith "gs " then
+      for tok in (ln.splitOn " ").drop 2 do
+        match tok.splitOn ":" with
+        | [iS, cS] =>
+          match iS.toNat?, cS.toInt? with
+          | some i, some c =>
+            if i ≥ 16 && c != 0 && !out.contains i then out := out ++ [i]
+          | _, _ => pure ()
+        | _ => pure ()
+  return out
+
+private def rowVars (r : Row) : List Nat :=
+  r.coeff.zipIdx.filterMap fun (c, i) => if i ≥ 16 && c != 0 then some i else none
+
+private def originOfVar (ctx : Ctx) (s : Sym) (v : Nat) : Option (String × List Nat) :=
+  let fromKnown := s.known.findSome? fun
+    | .xor v' x y => if v' == v then some (s!"vo {v} xor {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
+    | .and v' x y => if v' == v then some (s!"vo {v} and {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
+    | .or v' x y => if v' == v then some (s!"vo {v} or {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
+    | .div x m q =>
+      if q == v then some (s!"vo {v} div {m} | {showRowSparse x}\n", rowVars x)
+      else if q + 1 == v then some (s!"vo {v} mod {m} | {showRowSparse x}\n", rowVars x)
+      else none
+    | .load v' j c =>
+      if v' == v then
+        let rbase := match ctx.contract.fixeds[j]? with | some (_, r, _) => r | none => j
+        some (s!"vo {v} load64 {rbase} {c}\n", [])
+      else none
+    | .termVal v' id => if v' == v then some (s!"vo {v} word32 {id}\n", []) else none
+    | _ => none
+  match fromKnown with
+  | some hit => some hit
+  | none =>
+    match s.bytes.find? fun (v', _, _) => v' == v with
+    | some (_, runIdx, off) =>
+      let rbase := match ctx.contract.regions[runIdx]? with | some (r, _) => r | none => runIdx
+      some (s!"vo {v} byte {rbase} | {showRowSparse off}\n", rowVars off)
+    | none =>
+      s.spec.findSome? fun
+        | .value c row =>
+          if row.constant == 0 && varIdx row.coeff 0 == some v then
+            some (s!"vo {v} call {c.f}\n", [])
+          else none
+        | _ => none
+
+/-- Emit compact `vo ...` variable provenance lines for opaque `vN` unknowns in a `need ...` refusal.
+Only called by `odeprove --locate` (`Advice.needMeta`); never used by `odeverify`. -/
+def varOrigins (ctx : Ctx) (s : Sym) (msg : String) : String := Id.run do
+  if !msg.startsWith "need " || (msg.splitOn "\nvo ").length > 1 then return ""
+  let seeds := goalVarsOf msg
+  if seeds.isEmpty then return ""
+  let mut queue : List (Nat × Nat) := seeds.map fun v => (v, 0)
+  let mut seen : List Nat := []
+  let mut lines : List String := []
+  while !queue.isEmpty && lines.length < 10 do
+    match queue with
+    | [] => break
+    | (v, depth) :: rest =>
+      queue := rest
+      if !seen.contains v then
+        seen := v :: seen
+        match originOfVar ctx s v with
+        | some (ln, deps) =>
+          lines := lines ++ [ln]
+          if depth < 2 then
+            for d in deps do
+              if !seen.contains d then queue := queue ++ [(d, depth + 1)]
+        | none => pure ()
+  return String.join lines
+
 private def tagPc (pc : Nat) (m : V α) : V α := fun st =>
   match m st with
   | .ok v => .ok v
   | .error why =>
     if why.startsWith "at +" then .error why
     else .error s!"at +{pc}\n{why}"
+
+private def tagPcSym (ctx : Ctx) (pc : Nat) (s : Sym) (m : V α) : V α := fun st =>
+  match m st with
+  | .ok v => .ok v
+  | .error why =>
+    if why.startsWith "at +" then .error why
+    else
+      let extra := varOrigins ctx s why
+      let body := if extra.isEmpty then why else why ++ extra
+      .error s!"at +{pc}\n{body}"
 
 /-- Mirror of `Core.onward` that records the exact `pc` of any refusal and reports a loop with no `place`
 as soon as a path returns to an instruction it already visited without passing a `place`.
@@ -310,9 +394,9 @@ def exploreAt (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (livePrefix : Array 
     match codeMap.get? pc with
     | none => fun _ => .error s!"at +{pc}\nrefused: no instruction at {pc}"
     | some i => do
-      let s ← tagPc pc (symClears ctx pc CLEARS s)
-      tagPc pc (runChecks ctx pc s)
-      let nexts ← tagPc pc (symNext ctx s i)
+      let s ← tagPcSym ctx pc s (symClears ctx pc CLEARS s)
+      tagPcSym ctx pc s (runChecks ctx pc s)
+      let nexts ← tagPcSym ctx pc s (symNext ctx s i)
       fold (onwardAt ctx livePrefix base seen jstack visited (exploreAt ctx codeMap livePrefix fuel)) jdone nexts
 
 /-- Diagnostic run of `verify` on one function: `none` if shown, else `at +PC\nWHY`. -/

@@ -576,6 +576,7 @@ structure Advice where
   call : Sym → Contract → List Row := fun _ _ => []
   sameByte : Sym → Nat → Row → Bool := fun _ _ _ => false
   specMeta : Sym → SFact → List SCall → String := fun _ _ _ => ""
+  needMeta : Sym → String → String := fun _ _ => ""
   deriving Inhabited
 
 structure Ctx where
@@ -600,6 +601,14 @@ def hasSelect (code : List (Nat × Instr)) : Bool :=
     match p.2.effect with
     | [.set (.name _) (.call "select" [.name _, _, _])] => true
     | _ => false
+
+/-- Append optional diagnostic provenance (`Advice.needMeta`) on error; identity when `needMeta` is empty. -/
+def withMeta (ctx : Ctx) (s : Sym) (m : V α) : V α := fun st =>
+  match m st with
+  | .ok r => .ok r
+  | .error msg =>
+    let extra := ctx.advice.needMeta s msg
+    .error (if extra.isEmpty then msg else msg ++ extra)
 
 /-- The bytes of the read-only data of the function's own file, where the function takes an address there. -/
 def Ctx.data (ctx : Ctx) : List Nat :=
@@ -1318,6 +1327,19 @@ def knownAnd (x y : Row) : List Known → Option Nat
   | .and v x' y' :: more => if (x' = x ∧ y' = y) ∨ (x' = y ∧ y' = x) then some v else knownAnd x y more
   | _ :: more => knownAnd x y more
 
+/-- Two rows are plainly equal in `facts` (syntactically identical, or both `a - b ≥ 0` and `b - a ≥ 0` plain). -/
+def plainEq (facts : List Row) (a b : Row) : Bool :=
+  Lin.same a b || (plain facts (Lin.sub a b) && plain facts (Lin.sub b a))
+
+/-- The unknown the state knows as the bitwise XOR of two non-negative values (in either order,
+modulo plain equalities in `facts`). -/
+def knownXorEq (facts : List Row) (x y : Row) : List Known → Option Nat
+  | [] => none
+  | .xor v x' y' :: more =>
+    if (plainEq facts x' x && plainEq facts y' y) || (plainEq facts x' y && plainEq facts y' x) then some v
+    else knownXorEq facts x y more
+  | _ :: more => knownXorEq facts x y more
+
 /-- The unknown the state knows as the bitwise XOR of two non-negative values (in either order). -/
 def knownXor (x y : Row) : List Known → Option Nat
   | [] => none
@@ -1379,8 +1401,8 @@ def xorConstFold (facts : List Row) (x y : Row) : Option Row :=
 def xorCancelOne (s : Sym) (x y : Row) : Option Row :=
   match knownXorParts x s.known with
   | some (a, b) =>
-    if Lin.same b y && plain s.facts (Lin.sub (Lin.const (M64 - 1)) a) then some a
-    else if Lin.same a y && plain s.facts (Lin.sub (Lin.const (M64 - 1)) b) then some b
+    if plainEq s.facts b y && plain s.facts (Lin.sub (Lin.const (M64 - 1)) a) then some a
+    else if plainEq s.facts a y && plain s.facts (Lin.sub (Lin.const (M64 - 1)) b) then some b
     else none
   | none => none
 
@@ -1392,12 +1414,12 @@ def xorCancel (s : Sym) (x y : Row) : Option Row :=
   | none => xorCancelOne s y x
 
 /-- Pure non-splitting bitwise XOR of two non-negative rows `< 2^64`, caching via `Known.xor`
-with identity (`x ^ 0 = x`, `x ^ x = 0`), constant folding, self-cancellation (`(a ^ b) ^ b = a`),
-exact `{0,1}²` hull on 1-bit values, and `bitWidthBound` (`k ∈ [1, 8, 16, 32]`). -/
+with identity (`x ^ 0 = x`, `x ^ x = 0`, modulo plain facts), constant folding, self-cancellation
+(`(a ^ b) ^ b = a`), exact `{0,1}²` hull on 1-bit values, and `bitWidthBound` (`k ∈ [1, 8, 16, 32]`). -/
 def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
-  if Lin.isConst y = some 0 then (x, s)
-  else if Lin.isConst x = some 0 then (y, s)
-  else if Lin.same x y then (Lin.const 0, s)
+  if Lin.isConst y = some 0 || constOf s.facts y = some 0 then (x, s)
+  else if Lin.isConst x = some 0 || constOf s.facts x = some 0 then (y, s)
+  else if plainEq s.facts x y then (Lin.const 0, s)
   else
     match xorConstFold s.facts x y with
     | some r => (r, s)
@@ -1408,7 +1430,7 @@ def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
         if isBit s.facts x && isBit s.facts y then
           symXorBitKnown s x y
         else
-          match knownXor x y s.known with
+          match knownXorEq s.facts x y s.known with
           | some v => (Lin.var v, s)
           | none =>
             let v := s.nvars
@@ -2831,9 +2853,9 @@ arguments shown equal by `s.facts`. -/
 def sameUse (ctx : Ctx) (s : Sym) (c c' : SCall) : V Unit :=
   let reachC := reach s.spec (s.spec.length + 1) [c]
   if reachC.contains c' then pure ()
-  else if c'.f == c.f then sameArgs ctx s.facts c.args c'.args
+  else if c'.f == c.f then withMeta ctx s (sameArgs ctx s.facts c.args c'.args)
   else match bestReachMatch c' reachC.reverse with
-    | some m => sameArgs ctx s.facts m.args c'.args
+    | some m => withMeta ctx s (sameArgs ctx s.facts m.args c'.args)
     | none => refuse "the value held is of another use"
 
 def DEEP : Nat := 8
@@ -2939,7 +2961,7 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
     else if op == "^" then sxor s x y
     else if op == "&" then sand s x y
     else if op == "|" then sor s x y
-    else sbin op s x y
+    else withMeta ctx s (sbin op s x y)
   | s, .ifx c a b => do
     let (c, s) ← sevalWith ctx deeper env s c
     match c with
@@ -3094,8 +3116,8 @@ def carry (ctx : Ctx) (s : Sym) (goal : SFact) (k : Nat) : V Unit :=
   match goal, (heldValues s.spec)[k]? with
   | .value c v, some (c', v') => do
     sameUse ctx s c c'
-    entail s.facts (Lin.sub v v')
-    entail s.facts (Lin.sub v' v)
+    withMeta ctx s (entail s.facts (Lin.sub v v'))
+    withMeta ctx s (entail s.facts (Lin.sub v' v))
   | _, _ => refuse "no such value is held, or the fact is not of a value"
 
 /-- Quick syntactic/linear filter: can two symbolic arguments possibly be shown equal by `sameUse`?
@@ -4232,8 +4254,8 @@ def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
     let rr := ctx.contract.retReg
     match res with
     | .val (.lin v) => do
-      entail s.facts (Lin.sub v (s.reg rr))
-      entail s.facts (Lin.sub (s.reg rr) v)
+      withMeta ctx s (entail s.facts (Lin.sub v (s.reg rr)))
+      withMeta ctx s (entail s.facts (Lin.sub (s.reg rr) v))
     | .tail c => do
       let _ ← specGoal ctx 32 s (.value c (s.reg rr))
       pure ()
