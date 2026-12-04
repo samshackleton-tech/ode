@@ -64,7 +64,7 @@ fn helper0(x: u64) -> u64
 }
 
 fn helper_bad_req(x: u64) -> u64
-    requires x % 4 == 0
+    requires x == 0 || x == 4
     requires x < 100
     returns h1_spec(x)
     trace depends on x

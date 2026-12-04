@@ -534,6 +534,76 @@ def _infer_fn_ret_below(hl_lines, first_line, raw_params, clauses_text, callee_b
     return (mx + 1) if (mx + 1 < (1 << 64)) else None
 
 
+_SCALAR_PARAM_TYPES = frozenset({"number", "u64", "u32", "u8", "word", "counter", "u32x4", "u32x16"})
+
+
+def _auto_private_disjoint_clauses(raw_params, clauses_text, extra_clauses, writable_bufs):
+    """Return missing `requires disjoint(w, o, 1)` clauses for a private helper's written buffers."""
+    if not writable_bufs:
+        return []
+    buf_params = [
+        nm for nm, pty in ode_hl.parse_param_list(raw_params)
+        if pty.strip() not in _SCALAR_PARAM_TYPES
+    ]
+    if len(buf_params) < 2:
+        return []
+    all_cl = (clauses_text or "") + "\n" + "\n".join(extra_clauses or ())
+    have_pairs = set()
+    for m in re.finditer(r"\bdisjoint\s*\(([^)]+)\)", all_cl):
+        items = [x.strip() for x in m.group(1).split(",") if x.strip()]
+        if len(items) >= 3 and re.fullmatch(r"\d+", items[-1]):
+            bufs = items[:-1]
+            for i in range(len(bufs)):
+                for j in range(i + 1, len(bufs)):
+                    a, b = bufs[i], bufs[j]
+                    have_pairs.add((a, b) if a < b else (b, a))
+    added = []
+    for w in buf_params:
+        if w not in writable_bufs:
+            continue
+        for o in buf_params:
+            if o == w:
+                continue
+            pair = (w, o) if w < o else (o, w)
+            if pair not in have_pairs:
+                have_pairs.add(pair)
+                added.append(f"requires disjoint({w}, {o}, 1)")
+    return added
+
+
+def _lint_requires_alignment(joined_clauses, fn_rec, src):
+    """TOOWTDI parse-time lint: suggest `requires aligned(x, A)` on `x % A == 0` or `(x & (A-1)) == 0`."""
+    expanded = _expand_comma_requires(joined_clauses)
+    for raw in expanded.splitlines():
+        s = _strip_line_comment(raw).strip()
+        if not s.startswith("requires "):
+            continue
+        cond = s[len("requires "):].strip()
+        m_mod = (
+            re.fullmatch(r"\(?\s*([A-Za-z_]\w*)\s*%\s*(0x[0-9a-fA-F]+|\d+)\s*\)?\s*==\s*0", cond)
+            or re.fullmatch(r"0\s*==\s*\(?\s*([A-Za-z_]\w*)\s*%\s*(0x[0-9a-fA-F]+|\d+)\s*\)?", cond)
+        )
+        if m_mod:
+            var, aval = m_mod.group(1), int(m_mod.group(2), 0)
+            if aval >= 2 and (aval & (aval - 1)) == 0:
+                raise UnifiedErr(
+                    f"{src}: line {fn_rec['line']}: in `fn {fn_rec['name']}`, write `requires aligned({var}, {aval})` "
+                    f"instead of `{cond}` (Ode uses `aligned(x, A)` for power-of-two alignment)"
+                )
+        m_and = (
+            re.fullmatch(r"\(?\s*([A-Za-z_]\w*)\s*&\s*(0x[0-9a-fA-F]+|\d+)\s*\)?\s*==\s*0", cond)
+            or re.fullmatch(r"0\s*==\s*\(?\s*([A-Za-z_]\w*)\s*&\s*(0x[0-9a-fA-F]+|\d+)\s*\)?", cond)
+        )
+        if m_and:
+            var, mval = m_and.group(1), int(m_and.group(2), 0)
+            aval = mval + 1
+            if aval >= 2 and (aval & (aval - 1)) == 0:
+                raise UnifiedErr(
+                    f"{src}: line {fn_rec['line']}: in `fn {fn_rec['name']}`, write `requires aligned({var}, {aval})` "
+                    f"instead of `{cond}` (Ode uses `aligned(x, A)` for power-of-two alignment)"
+                )
+
+
 def _expand_comma_requires(clauses_text):
     """Allow comma-separated `requires a <= b, b <= c` (splitting only at top-level commas, never inside `(...)`),
     and join continuation lines following a trailing comma on `requires`."""
@@ -824,6 +894,12 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
             for ec in im["extra_clauses"]:
                 impl_needs.update(re.findall(r"(?m)^\s*needs\s+([A-Za-z0-9_]+)", ec))
             is_priv_fn = _is_priv(fn_rec)
+            if is_priv_fn and impl_writable:
+                extra_dj = _auto_private_disjoint_clauses(
+                    raw_params, fn_rec["clauses_text"], im["extra_clauses"], impl_writable,
+                )
+                if extra_dj:
+                    im["extra_clauses"] = list(im["extra_clauses"]) + extra_dj
 
             def lower(on_stack=()):
                 return ode_hl.lower_hl_block(
@@ -2394,6 +2470,7 @@ def _contract_text_for(fn_rec, impl, include_calling=False, src="<ode>"):
         if include_calling and impl["calling_text"] is not None:
             parts.append(impl["calling_text"])
     joined_clauses = "\n".join(parts)
+    _lint_requires_alignment(joined_clauses, fn_rec, src)
     if not re.search(r"(?m)^\s*(?:returns|ensures|writes)\b", joined_clauses):
         raise UnifiedErr(
             f"{src}: line {fn_rec['line']}: `fn {fn_rec['name']}` contract must include a postcondition "

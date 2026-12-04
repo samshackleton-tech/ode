@@ -795,7 +795,24 @@ def allocate_vars(self):
     loop_mut_pre = set(getattr(self, "loop_mutated_pre_vars", ()))
     stack_budget = getattr(self, "stack_budget", None)
 
+    call_origin = {}
+    def _collect_call_origins(ss):
+        for st in ss:
+            if isinstance(st, LetStmt) and st.name.startswith("__call_") and isinstance(st.expr, Call):
+                call_origin[st.name] = (st.expr.name, st.line)
+            elif isinstance(st, IfStmt):
+                _collect_call_origins(st.then_body)
+                _collect_call_origins(st.else_body)
+            elif isinstance(st, (WhileStmt, ForStmt, BlockStmt)):
+                _collect_call_origins(st.body)
+    _collect_call_origins(self.stmts)
+
     def _pretty_var(v):
+        if v in call_origin:
+            cn, cl = call_origin[v]
+            return f"result of {cn}(...)"
+        if v.startswith("__call_"):
+            return "nested call result"
         base = re.sub(r"^__inl_\d+_", "", v)
         base = re.sub(r"\$\d+$", "", base)
         return base
@@ -848,15 +865,22 @@ def allocate_vars(self):
         disp = _pretty_var(nm)
         disp_tag = " (from inline fn)" if nm.startswith("__inl_") else ""
         slot_sz = 64 if ty == "u32x16" else (16 if ty == "u32x4" else 8)
-        what = f"the counter of `for {disp}`" if nm in for_counters else f"`{role} {disp}: {ty}`{disp_tag}"
+        if nm in for_counters:
+            what = f"the counter of `for {disp}`"
+        elif nm.startswith("__call_"):
+            cn = call_origin[nm][0] if nm in call_origin else None
+            what = f"the return value of nested call `{cn}(...)`" if cn else "a nested call result"
+        else:
+            what = f"`{role} {disp}: {ty}`{disp_tag}"
         lines = [
             f"{self.src}: line {line}: {what} has no free register in fn `{self.fn_name}` on {self.arch} "
             f"(all {len(eligible_pool)} eligible registers are occupied; silent stack spilling is disabled)"
         ]
         if nm.startswith("__call_"):
+            cn = call_origin[nm][0] if nm in call_origin else "f"
             lines.append(
-                f"  nested-call temporary: `{disp}` holds the return value of a nested call live across another call "
-                f"(e.g. `f(g(...), h(...))`); bind the first call's result in a `stack var` before evaluating the second call"
+                f"  nested-call temporary: the return value of `{cn}(...)` is live across another call "
+                f"(e.g. `outer({cn}(...), g(...))`); bind `stack({self.arch}) let t := {cn}(...)` in a separate statement before the outer call"
             )
         if across_call:
             callees = sorted({c.name for c in self.var_crossed_calls.get(nm, ())})
