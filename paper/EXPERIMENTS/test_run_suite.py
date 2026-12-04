@@ -66,13 +66,22 @@ class TestRunSuite(unittest.TestCase):
     def test_03_parse_advise_excludes_callees_and_arm_baseline(self):
         adv = (
             "  loop 0: +0x10..+0x50 lines 10..20 — 12 ins, 48 B, 1 i-cache line(s), >= 3.0 cyc/iter (ports) | "
+            "pipeline sim ~4.50 cyc/iter (ports:ALU0, 2 fused, across 4 load(s)/4 B, excludes 4 callee(s))\n"
+            "      zen5    : ~ 4.50 cyc/iter [ports:ALU0]\n"
+        )
+        m = run_suite.parse_advise_metrics(adv, "x86_64")
+        self.assertIsNone(m["cyc_per_b"])
+        self.assertEqual(m["loops"][0]["excludes_callees"], 4)
+
+        # Even if an older advise string printed a bogus `cyc/B` alongside `excludes 4 callee(s)`,
+        # `parse_advise_metrics` refuses to report `cyc/B` for a callee-calling loop.
+        adv_legacy = (
+            "  loop 0: +0x10..+0x50 lines 10..20 — 12 ins, 48 B, 1 i-cache line(s), >= 3.0 cyc/iter (ports) | "
             "pipeline sim ~4.50 cyc/iter (ports:ALU0, 2 fused, 1.12 cyc/B across 4 load(s)/4 B, excludes 4 callee(s))\n"
             "      zen5    : ~ 4.50 cyc/iter, 1.12 cyc/B [ports:ALU0]\n"
         )
-        m = run_suite.parse_advise_metrics(adv, "x86_64")
-        self.assertEqual(m["hot_loop"], 0)
-        self.assertAlmostEqual(m["cyc_per_b"], 1.12)
-        self.assertEqual(m["excludes_callees"], 4)
+        m_leg = run_suite.parse_advise_metrics(adv_legacy, "x86_64")
+        self.assertIsNone(m_leg["cyc_per_b"])
 
         adv_multi = (
             "  loop 0: +0x34..+0x74 lines 68..84 — 16 ins, 64 B, 1 i-cache line(s), >= 6.0 cyc/iter (critical_path) | "
@@ -639,13 +648,14 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(bad_calls[0], 1)
 
     def test_19_wall_clock_speedups_and_fast_panel(self):
-        """Fast 4-model panel keeps Astra, Haiku-5.5, Ergo-1.0, Kimi-K3.1-Pro; drops Muse-Wonder/Neon/Fable."""
+        """Fast 3-model panel keeps Astra, Haiku-5.5, Kimi-K3.1-Pro; drops Ergo/Muse-Wonder/Neon/Fable."""
         import http.client
         from unittest import mock
 
-        # 1. Fast default panel keeps 4 fast models and drops slow/weak ones
-        self.assertEqual(len(run_suite.DEFAULT_FAST_MODELS), 4)
+        # 1. Fast default panel keeps 3 fast models and drops slow/weak/truncating ones
+        self.assertEqual(len(run_suite.DEFAULT_FAST_MODELS), 3)
         for dropped in (
+            "amazon/ergo-1.0",
             "meta/muse-wonder",
             "google/gemini-4-neon",
             "anthropic/claude-fable-5.2",
@@ -655,7 +665,6 @@ class TestRunSuite(unittest.TestCase):
         for kept in (
             "openai/gpt-6.2-astra",
             "anthropic/claude-haiku-5.5",
-            "amazon/ergo-1.0",
             "moonshotai/kimi-k3.1-pro",
         ):
             self.assertIn(kept, run_suite.DEFAULT_FAST_MODELS)
@@ -1121,6 +1130,132 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(m_old["functions"], 1)
         self.assertEqual(m_old["instructions"], 25)
         self.assertEqual(m_old["code_bytes"], 100)
+
+    def test_26_metrics_classifier_stopped_reason_and_fast_models(self):
+        """Kick amazon/ergo-1.0 from DEFAULT_FAST_MODELS; classify fact-cap, compile-before-lookahead,
+        need-spec, and populate `stopped_reason` cleanly."""
+        self.assertNotIn("amazon/ergo-1.0", run_suite.DEFAULT_FAST_MODELS)
+        self.assertIn("openai/gpt-6.2-astra", run_suite.DEFAULT_FAST_MODELS)
+        self.assertIn("anthropic/claude-haiku-5.5", run_suite.DEFAULT_FAST_MODELS)
+        self.assertIn("moonshotai/kimi-k3.1-pro", run_suite.DEFAULT_FAST_MODELS)
+
+        # 1. Fact cap must classify as `prover_fact_cap` (never `compile_or_parse_error`)
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "refused in aes128_encrypt:\n  prove: no proof of aes128_encrypt found. The verifier's last word:\n"
+                "  prover resource limit reached (2048 > 2000; ODE_PROVE_MAX_FACTS)",
+                1,
+            ),
+            "prover_fact_cap",
+        )
+        # 2. Compile-time `reg_alloc_no_free_reg` must win over appended speculative lookahead proof text
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "ode: t.ode: line 106: parameter `split_b` (in `r8`) is live across call(s) (verify_block) "
+                "in fn `check_both` on x86_64, which clobber `r8`, and no free call-preserved register remains "
+                "(silent stack spilling is disabled)\n"
+                "  with these declarations written, the proof stops here:\n"
+                "  statement: the contract of h0 has a `requires` the verifier in Lean does not read yet",
+                2,
+            ),
+            "reg_alloc_no_free_reg",
+        )
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "ode: t.ode: line 40: `var x: u64` has no free register in fn `f` on x86_64\n"
+                "  with these declarations written, the proof stops here:\n"
+                "  refused with a proof in f: output disagrees",
+                2,
+            ),
+            "reg_alloc_no_free_reg",
+        )
+        # 3. `stack_budget_exceeded` must win even if `has no free register` appears elsewhere
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "ode: t.ode: line 20: fn `f` uses 128 B of stack, exceeding explicit `stack 64`\n"
+                "also, in fn `g`: `var y` has no free register",
+                2,
+            ),
+            "stack_budget_exceeded",
+        )
+        # 4. `need spec` must classify as `spec_need_open` (never `arith_need_entail`)
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "refused in rounds (t.ode:50, pc +0x58):\n  need spec\n  unproved specification goal: `f7(...) == f7(...)`",
+                1,
+            ),
+            "spec_need_open",
+        )
+        # 5. `need compare` must classify as `arith_need_compare`
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "refused in f (t.ode:12, pc +0x10):\n  need compare\n  cannot decide: is a equal to b, below it, or above it?",
+                1,
+            ),
+            "arith_need_compare",
+        )
+        # 6. `run_cell` sets `stopped_reason` to `"passed"` on pass and `"max_rounds"` on exhaustion
+        import threading
+        from types import SimpleNamespace
+        task = {
+            "id": "t_sr", "entry_fn": "f", "spec_file": "paper/EXPERIMENTS/tasks/ct_count_spec.ode",
+            "spec_basename": "ct_count_spec.ode", "task_summary": "s", "contract_header": "fn f()\n",
+            "expected_contract_id": "a" * 52, "native_c": None,
+        }
+        orig_api, orig_tool, orig_v2, orig_nat, orig_adv, orig_cid = (
+            run_suite.call_openrouter_hedged, run_suite.run_tool, run_suite.run_verify2_on_bundle,
+            run_suite.run_native_test, run_suite.run_static_advise, run_suite.expected_contract_id_for,
+        )
+        try:
+            args = SimpleNamespace(
+                max_rounds=2, opt_rounds=0, max_usd=10.0, cell_timeout=0, max_tokens=4000,
+                max_tokens_by_model={}, temperature=0.0, effort="low", api_timeout=30,
+                provider_sort="throughput", slow_drop=0.0, stream=False, stall_timeout=0.0,
+                hedge_after=0.0, max_truncations=2, run_id="ut_sr", x86_exec_script="", arm64_exec_script="",
+            )
+            run_suite.call_openrouter_hedged = lambda *a, **kw: ("```ode\nfn f() { return 0 }\n```", {"cost": 0.01, "finish_reason": "stop"}, 0.01)
+            run_suite.expected_contract_id_for = lambda t, tgt: "a" * 52
+            run_suite.run_verify2_on_bundle = lambda *a, **kw: (True, "shown", 0.01)
+            run_suite.run_native_test = lambda *a, **kw: ("pass", "NATIVE_PASS")
+            run_suite.run_static_advise = lambda *a, **kw: ("ok", {"cyc_per_b": None})
+
+            # Exhaustion -> stopped_reason == "max_rounds"
+            run_suite.run_tool = lambda cmd, work, extra_env=None: (1, "refused in f:\n  need spec", 0.01)
+            with tempfile.TemporaryDirectory() as td:
+                c_fail = run_suite.run_cell(
+                    task, "m1", "x86_64", args, "k",
+                    run_suite.BudgetGuard(10.0), Path(td), threading.BoundedSemaphore(2), arm="ode",
+                )
+            self.assertFalse(c_fail["strict_pass"])
+            self.assertEqual(c_fail["stopped_reason"], "max_rounds")
+
+            # Pass -> stopped_reason == "passed"
+            def fake_pass(cmd, work, extra_env=None):
+                if "pack" in cmd:
+                    (work / "out.o").write_bytes(b"o")
+                    (work / "out.proof").write_bytes(b"p")
+                return 0, "VERDICT:           shown\nFUNCTIONS: 1\nINSTRUCTIONS: 10\nCODE_BYTES: 40\n", 0.01
+            run_suite.run_tool = fake_pass
+            with tempfile.TemporaryDirectory() as td:
+                c_pass = run_suite.run_cell(
+                    task, "m1", "x86_64", args, "k",
+                    run_suite.BudgetGuard(10.0), Path(td), threading.BoundedSemaphore(2), arm="ode",
+                )
+            self.assertTrue(c_pass["strict_pass"])
+            self.assertEqual(c_pass["stopped_reason"], "passed")
+        finally:
+            run_suite.call_openrouter_hedged = orig_api
+            run_suite.run_tool = orig_tool
+            run_suite.run_verify2_on_bundle = orig_v2
+            run_suite.run_native_test = orig_nat
+            run_suite.run_static_advise = orig_adv
+            run_suite.expected_contract_id_for = orig_cid
 
 
 if __name__ == "__main__":

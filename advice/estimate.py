@@ -527,6 +527,19 @@ def _analyze_locality(seq, target, arch_key, line_bytes, page_bytes):
     }, hints
 
 
+def _is_frame_load(it, sp_reg):
+    """True when a decoded load instruction reloads from the local stack frame rather than a buffer."""
+    r = it.get("row") or ""
+    if r.endswith("_sp") or r == "pop":
+        return True
+    if any(op.startswith("frame:") for op in (it.get("reads") or ())):
+        return True
+    for op in (it.get("mem_ops") or ()):
+        if op.get("dir") == "load" and op.get("base") == sp_reg:
+            return True
+    return False
+
+
 def _insn_load_bytes(it):
     """Exact byte width read by a single decoded memory-load instruction, or 0."""
     r = it["row"]
@@ -784,9 +797,13 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
                 })
             crit_chain = uica_sim.critical_path_chain(body, arch_key, line_map=line_map) if arch_key in uica_sim.PIPELINES else None
             arch_table = uica_sim.compare_all_archs(body, target, line_map=line_map) if all_archs else None
-            load_widths = [_insn_load_bytes(x) for x in body]
+            sp_reg = "sp" if target == "arm64" else "rsp"
+            load_widths = [0 if _is_frame_load(x, sp_reg) else _insn_load_bytes(x) for x in body]
             load_count = sum(1 for w in load_widths if w > 0)
             load_bytes = sum(load_widths)
+            stack_load_widths = [_insn_load_bytes(x) if _is_frame_load(x, sp_reg) else 0 for x in body]
+            stack_load_count = sum(1 for w in stack_load_widths if w > 0)
+            stack_load_bytes = sum(stack_load_widths)
             locality, loc_hints = _analyze_locality(body, target, arch_key, line_bytes, arch["page_bytes"])
             lints.extend(loc_hints)
             loops.append({
@@ -799,6 +816,8 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
                 "source_lines": [src_start["line"], src_end["line"]] if (src_start and src_end) else None,
                 "load_count": load_count,
                 "load_bytes": load_bytes,
+                "stack_load_count": stack_load_count,
+                "stack_load_bytes": stack_load_bytes,
                 "call_count": call_count,
                 "secondary_backedge": secondary_backedge,
                 "locality": locality,
@@ -1389,11 +1408,21 @@ def format_report(symbol, static_rep, mem_rep=None):
         sim_rep = lp.get("pipeline_sim")
         lb_bytes = lp.get("load_bytes") or 0
         lb_cnt = lp.get("load_count") or 0
-        tp_note = f", {sim_rep['cycles_per_iter'] / lb_bytes:.2f} cyc/B across {lb_cnt} load(s)/{lb_bytes} B" if (sim_rep is not None and lb_bytes > 0) else ""
-        call_note = f", excludes {lp['call_count']} callee(s)" if lp.get("call_count") else ""
+        stk_bytes = lp.get("stack_load_bytes") or 0
+        stk_cnt = lp.get("stack_load_count") or 0
+        has_calls = bool(lp.get("call_count"))
+        if sim_rep is not None and lb_bytes > 0:
+            if has_calls:
+                tp_note = f", across {lb_cnt} load(s)/{lb_bytes} B"
+            else:
+                tp_note = f", {sim_rep['cycles_per_iter'] / lb_bytes:.2f} cyc/B across {lb_cnt} load(s)/{lb_bytes} B"
+        else:
+            tp_note = ""
+        stk_note = f", +{stk_cnt} stack reload(s)/{stk_bytes} B" if stk_bytes > 0 else ""
+        call_note = f", excludes {lp['call_count']} callee(s)" if has_calls else ""
         sim_note = (
             f" | pipeline sim ~{sim_rep['cycles_per_iter']:.2f} cyc/iter"
-            f" ({sim_rep['bottleneck']}, {sim_rep['fused_pairs']} fused{tp_note}{call_note})"
+            f" ({sim_rep['bottleneck']}, {sim_rep['fused_pairs']} fused{tp_note}{stk_note}{call_note})"
             if sim_rep is not None else ""
         )
         lines.append(
@@ -1432,7 +1461,7 @@ def format_report(symbol, static_rep, mem_rep=None):
         if aa:
             lines.append("    cross-CPU static estimate (no execution):")
             for row in aa:
-                cpb = f", {row['cycles_per_iter'] / lb_bytes:4.2f} cyc/B" if lb_bytes > 0 else ""
+                cpb = f", {row['cycles_per_iter'] / lb_bytes:4.2f} cyc/B" if (lb_bytes > 0 and not has_calls) else ""
                 lines.append(
                     f"      {row['arch']:8s}: ~{row['cycles_per_iter']:5.2f} cyc/iter{cpb} "
                     f"[{row['bottleneck']:12s}] ({row['fused_pairs']} fused, {row['eliminated_moves']} elim"

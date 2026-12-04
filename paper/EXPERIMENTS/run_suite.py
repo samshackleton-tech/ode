@@ -597,18 +597,36 @@ def is_try_harder_reply(reply: str, entry_fn: str) -> bool:
 
 
 def classify_failure(stage: str, out: str, rc: int) -> str:
-    low = out.lower()
+    # Classify the primary failure only; ignore appended speculative lookahead (`with these declarations
+    # written...`) and secondary modular helper summaries (`also, other functions...`).
+    primary = out
+    for sep in (
+        "\n  with these declarations written,",
+        "\nalso, other functions in this file also fail proof",
+    ):
+        idx = primary.find(sep)
+        if idx >= 0:
+            primary = primary[:idx]
+    low = primary.lower()
     if rc == 124 or "timeout after" in low:
         return "prover_timeout"
+    if ("exceeding explicit `stack" in low
+            or "more stack than this function's contract allows" in low
+            or "call/bl stack budget exhausted" in low
+            or "exceeds the contract's `stack` budget" in low):
+        return "stack_budget_exceeded"
+    if ("has no free register" in low
+            or "needs another temporary register" in low
+            or "no free call-preserved register" in low
+            or ("live across call(s)" in low and "silent stack spilling is disabled" in low)):
+        return "reg_alloc_no_free_reg"
+    if "prover resource limit reached" in low or "symbolic state grew past" in low:
+        return "prover_fact_cap"
     if "refused with a proof" in low or "false on probe #" in low:
         return "concrete_counterexample"
-    if "has no free register" in low or "needs another temporary register" in low:
-        return "reg_alloc_no_free_reg"
-    if "exceeding explicit `stack" in low or "more stack than this function's contract allows" in low or "call/bl stack budget exhausted" in low:
-        return "stack_budget_exceeded"
     if "fast-fail prover stopped" in low or "need branch" in low:
         return "prover_fast_fail"
-    if "cannot decide: is " in low:
+    if "cannot decide: is " in low or "need compare" in low:
         return "arith_need_compare"
     if ("ode does not use semicolons" in low or "calling {" in low or "calling `" in low
             or "in `calling`" in low or "expected `=`" in low or "expected '='" in low
@@ -624,12 +642,12 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "contract_id_mismatch"
     if "the specification's words are not followed" in low or "bytes of the frame that are not known words" in low or "no turn of each word" in low:
         return "word_vector_rule"
-    if "need entail" in low or "need compare" in low or "need below" in low or "need know" in low:
-        return "arith_need_entail"
     if ("need spec" in low or "need held" in low
             or "a use of a definition opened where a number is needed" in low
             or "a number is expected (or a use of a definition whose value is held)" in low):
         return "spec_need_open"
+    if "need entail" in low or "need below" in low or "need know" in low:
+        return "arith_need_entail"
     if ("place`" in low or "place {" in low or "at the place" in low or "does not drop" in low
             or "a read of the frame where nothing was written" in low
             or "the frame does not hold what it held on first coming there" in low):
@@ -914,20 +932,24 @@ def parse_advise_metrics(advise_txt: str, target: str, input_bytes_per_call: int
             in_whole_aa = False
         m_lp = re.search(
             r"loop\s+(\d+):.*pipeline sim ~([0-9.]+) cyc/iter \(([^,]+),\s*(\d+) fused"
-            r"(?:,\s*([0-9.]+) cyc/B across (\d+) load\(s\)/(\d+) B)?"
+            r"(?:,\s*(?:([0-9.]+) cyc/B\s+)?across (\d+) load\(s\)/(\d+) B)?"
+            r"(?:,\s*\+(\d+) stack reload\(s\)/(\d+) B)?"
             r"(?:,\s*excludes (\d+) callee\(s\))?\)",
             line,
         )
         if m_lp:
+            excl_c = int(m_lp.group(10)) if m_lp.group(10) else 0
             cur = {
                 "loop_idx": int(m_lp.group(1)),
                 "cycles_per_iter": float(m_lp.group(2)),
                 "bottleneck": m_lp.group(3).strip(),
                 "fused_pairs": int(m_lp.group(4)),
-                "cyc_per_b": float(m_lp.group(5)) if m_lp.group(5) else None,
+                "cyc_per_b": (float(m_lp.group(5)) if (m_lp.group(5) and excl_c == 0) else None),
                 "load_count": int(m_lp.group(6)) if m_lp.group(6) else 0,
                 "load_bytes": int(m_lp.group(7)) if m_lp.group(7) else 0,
-                "excludes_callees": int(m_lp.group(8)) if m_lp.group(8) else 0,
+                "stack_load_count": int(m_lp.group(8)) if m_lp.group(8) else 0,
+                "stack_load_bytes": int(m_lp.group(9)) if m_lp.group(9) else 0,
+                "excludes_callees": excl_c,
                 "secondary_backedge": "[secondary back-edge" in line,
                 "all_archs_cyc_per_b": {},
                 "all_archs_cyc_per_iter": {},
@@ -941,7 +963,7 @@ def parse_advise_metrics(advise_txt: str, target: str, input_bytes_per_call: int
             m_aa = re.match(r"^\s+(\w+)\s*:\s*~\s*([0-9.]+) cyc/iter(?:,\s*([0-9.]+) cyc/B)?", line)
             if m_aa:
                 cur["all_archs_cyc_per_iter"][m_aa.group(1)] = float(m_aa.group(2))
-                if m_aa.group(3):
+                if m_aa.group(3) and cur["excludes_callees"] == 0:
                     cur["all_archs_cyc_per_b"][m_aa.group(1)] = float(m_aa.group(3))
     hl_extra = (
         {
@@ -1051,6 +1073,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
         "initial_perf": None,
         "best_perf": None,
         "best_round": None,
+        "stopped_reason": None,
         "try_harder_used": 0,
         "try_harder_rescued": 0,
         "final_metrics": {},
@@ -1429,6 +1452,8 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
         if not cell["strict_pass"] and last_ode:
             (out_dir / f"{cell_id}.last.ode").write_text(last_ode, encoding="utf-8")
 
+    if cell["stopped_reason"] is None:
+        cell["stopped_reason"] = "passed" if cell["strict_pass"] else "max_rounds"
     cell["finished_utc"] = utc_now()
     cell["total_cost_usd"] = round(cell["total_cost_usd"], 4)
     cell["total_api_s"] = round(cell["total_api_s"], 2)
@@ -1816,7 +1841,6 @@ REF_CACHE_PATH = Path.home() / ".cache" / "ode-exp-ref-cache.json"
 DEFAULT_FAST_MODELS = [
     "openai/gpt-6.2-astra",
     "anthropic/claude-haiku-5.5",
-    "amazon/ergo-1.0",
     "moonshotai/kimi-k3.1-pro",
 ]
 

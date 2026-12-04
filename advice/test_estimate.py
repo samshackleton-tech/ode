@@ -604,6 +604,102 @@ fn top as "k_arm_top" {
         self.assertIsNone(ra["fault"])
         self.assertEqual(ra["final_regs"]["x0"], 20)
 
+    def test_15_stack_reloads_and_callee_loops_excluded_from_cyc_per_b(self):
+        """Loop `load_bytes` counts only non-stack buffer loads (never stack reloads),
+        and loops with `call`/`bl` omit misleading `cyc/B`."""
+        # 1. x86-64 loop: 1-byte buffer load `[rdi + rcx]` + two 8-byte stack reloads `[rsp]` / `[rsp + 8]`
+        src_x86 = """target x86_64
+fn mix_x86 as "k_mix_x86" {
+  sub rsp, 24
+  mov rax, 7
+  mov [rsp], rax
+  mov [rsp + 8], rax
+  xor rax, rax
+  xor rcx, rcx
+@lp:
+  movzx edx, byte ptr [rdi]
+  mov r8, [rsp]
+  mov r9, [rsp + 8]
+  add rax, rdx
+  add rax, r8
+  add rax, r9
+  add rdi, 1
+  add rcx, 1
+  cmp rcx, rsi
+  jb @lp
+  add rsp, 24
+  ret
+}
+"""
+        tx, px, lmx, fx = _compile_and_decode(src_x86, ["mix_x86"])
+        rx = estimate.static_analyze(px["k_mix_x86"], tx, "zen5", lmx["k_mix_x86"], fx["k_mix_x86"], all_archs=True)
+        self.assertEqual(len(rx["loops"]), 1)
+        lpx = rx["loops"][0]
+        self.assertEqual(lpx["load_count"], 1)
+        self.assertEqual(lpx["load_bytes"], 1)
+        self.assertEqual(lpx["stack_load_count"], 2)
+        self.assertEqual(lpx["stack_load_bytes"], 16)
+        rep_x = estimate.format_report("k_mix_x86", rx, None)
+        self.assertIn("across 1 load(s)/1 B", rep_x)
+        self.assertIn("stack reload", rep_x)
+
+        # 2. AArch64 loop: 4-byte buffer load `[x0]` + 8-byte stack reload `[sp, #8]`
+        src_arm = """target arm64
+fn mix_arm as "k_mix_arm" {
+  sub sp, sp, #16
+  str x1, [sp, #8]
+  mov x2, #0
+  mov x3, #0
+@lp:
+  ldr w4, [x0]
+  ldr x5, [sp, #8]
+  add x3, x3, x4
+  add x3, x3, x5
+  add x0, x0, #4
+  add x2, x2, #4
+  cmp x2, x1
+  b.lo @lp
+  mov x0, x3
+  add sp, sp, #16
+  ret
+}
+"""
+        ta, pa, lma, fa = _compile_and_decode(src_arm, ["mix_arm"])
+        ra = estimate.static_analyze(pa["k_mix_arm"], ta, "apple_m", lma["k_mix_arm"], fa["k_mix_arm"], all_archs=True)
+        self.assertEqual(len(ra["loops"]), 1)
+        lpa = ra["loops"][0]
+        self.assertEqual(lpa["load_count"], 1)
+        self.assertEqual(lpa["load_bytes"], 4)
+        self.assertEqual(lpa["stack_load_count"], 1)
+        self.assertEqual(lpa["stack_load_bytes"], 8)
+
+        # 3. Loop containing a `call`: pipeline sim excludes callees so `cyc/B` MUST be omitted!
+        src_call = """target x86_64
+fn helper as "k_helper" {
+  add rax, 1
+  ret
+}
+fn caller_lp as "k_caller_lp" {
+  xor rcx, rcx
+  xor rax, rax
+@lp:
+  movzx edx, byte ptr [rdi]
+  add rdi, 1
+  call k_helper
+  add rcx, 1
+  cmp rcx, rsi
+  jb @lp
+  ret
+}
+"""
+        tc, pc, lmc, fc = _compile_and_decode(src_call, ["helper", "caller_lp"])
+        rc = estimate.static_analyze(pc["k_caller_lp"], tc, "zen5", lmc["k_caller_lp"], fc["k_caller_lp"], all_archs=True)
+        self.assertEqual(len(rc["loops"]), 1)
+        self.assertEqual(rc["loops"][0]["call_count"], 1)
+        rep_c = estimate.format_report("k_caller_lp", rc, None)
+        self.assertIn("excludes 1 callee(s)", rep_c)
+        self.assertNotIn("cyc/B", rep_c)
+
 
 if __name__ == "__main__":
     unittest.main()
