@@ -569,10 +569,17 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     # `returns r`, r no name of the specification's (LANGUAGE.md): the number returned is called r in `ensures` lines.
     r = c["returns"]
     result = r[1] if r is not None and r[0] == "name" and r[1] not in names and r[1] not in consts else None
-    # A run an `ensures` speaks of is written. In the account in Lean the function may write it and never reads
-    # it (which is less than the contract lets it do), and nothing is said of what the run held before.
-    written = [leaf["name"] for leaf in c["leaves"]]
-    if len(set(written)) != len(written): raise SystemExit(f"statement: the contract of {name} has two `ensures` of one run: the verifier in Lean does not read that yet")
+    # A run an `ensures` or `writes` speaks of is written. In the account in Lean the function may write it
+    # and never reads it (unless `inout`), and nothing is said of what the run held before.
+    leaf_written = [leaf["name"] for leaf in c["leaves"]]
+    if len(set(leaf_written)) != len(leaf_written): raise SystemExit(f"statement: the contract of {name} has two `ensures` of one run: the verifier in Lean does not read that yet")
+    arg_kind_map = dict(c["args"])
+    for sp in c["spoils"]:
+        if sp not in arg_kind_map or arg_kind_map[sp] in ("number", "any") or sp in packed or (
+            arg_kind_map[sp] in KINDS and KINDS[arg_kind_map[sp]][0] is None
+        ):
+            raise SystemExit(f"statement: the contract of {name} has `writes {sp}`, which is not a writable buffer parameter")
+    written = list(dict.fromkeys(leaf_written + list(c["spoils"])))
     # A written `N bytes` (N % 4 == 0) whose ensures is `bytes_of(...)` is treated as word-level (`inout` + `ensuresw`),
     # matching `cv` and allowing callees like `compress_in_place` to read back bytes the function wrote to `out`.
     word_out_bytes = {
@@ -669,7 +676,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             pairs = " ".join(f"{a} {cs[a]}" for a, _ in c["args"] if cs.get(a, 0) != 0)
             out.append(f"linpre {k}" + (f" {pairs}" if pairs else ""))
         else: raise SystemExit(f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet")
-    for key in ("calls", "conditions", "spoils"):
+    for key in ("calls", "conditions"):
         if c[key]: raise SystemExit(f"statement: the contract of {name} has `{key}`, which the verifier in Lean does not read yet")
     if c["decreases"]:
         if c["decreases"][0] == "name" and c["decreases"][1] in num_args:

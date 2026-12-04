@@ -674,10 +674,10 @@ class HLParser:
                 if not (self.maybe(":=") or self.maybe("=")):
                     raise HLErr(f"{self.src}: line {self.cur().line}: expected `:=` or `=` after `let {nm}`")
             expr = self.parse_expr()
-            if self.cur().val in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+            if self.cur().val in ("&&", "||"):
                 raise HLErr(
-                    f"{self.src}: line {self.cur().line}: comparison `{self.cur().val}` cannot be used as a standalone "
-                    f"value expression; write `select(<cond>, 1, 0)` (or put `<cond>` directly inside `if` / `select`)"
+                    f"{self.src}: line {self.cur().line}: boolean `{self.cur().val}` cannot be used as a standalone "
+                    f"value expression; use it inside `if` / `while`, combine 0/1 comparisons with `&` / `|`, or write `select(...)`"
                 )
             return LetStmt(nm, ty, expr, mutable, t.line, on_stack=on_stack)
 
@@ -742,10 +742,10 @@ class HLParser:
             if self.peek("}") or self.peek(";") or self.peek(kind="eof"):
                 return ReturnStmt(None, t.line)
             ret_e = self.parse_expr()
-            if self.cur().val in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+            if self.cur().val in ("&&", "||"):
                 raise HLErr(
-                    f"{self.src}: line {self.cur().line}: comparison `{self.cur().val}` cannot be used as a standalone "
-                    f"value expression; write `select(<cond>, 1, 0)` (or put `<cond>` directly inside `if` / `select`)"
+                    f"{self.src}: line {self.cur().line}: boolean `{self.cur().val}` cannot be used as a standalone "
+                    f"value expression; use it inside `if` / `while`, combine 0/1 comparisons with `&` / `|`, or write `select(...)`"
                 )
             return ReturnStmt(ret_e, t.line)
 
@@ -827,10 +827,10 @@ class HLParser:
                 nm = self.take(kind="id").val
                 op = self.take().val
                 val_e = self.parse_expr()
-                if self.cur().val in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+                if self.cur().val in ("&&", "||"):
                     raise HLErr(
-                        f"{self.src}: line {self.cur().line}: comparison `{self.cur().val}` cannot be used as a standalone "
-                        f"value expression; write `select(<cond>, 1, 0)` (or put `<cond>` directly inside `if` / `select`)"
+                        f"{self.src}: line {self.cur().line}: boolean `{self.cur().val}` cannot be used as a standalone "
+                        f"value expression; use it inside `if` / `while`, combine 0/1 comparisons with `&` / `|`, or write `select(...)`"
                     )
                 return AssignStmt(nm, op, val_e, t.line)
             # 4. Bare function/intrinsic call statement
@@ -904,16 +904,28 @@ class HLParser:
             except HLErr:
                 pass
             self.i = save
-        left = self.parse_expr()
+        left = self._parse_arith()
         op_t = self.cur()
         if op_t.val not in ("==", "!=", "<", "<=", ">", ">="):
             raise HLErr(f"{self.src}: line {op_t.line}: expected comparison operator (==, !=, <, <=, >, >=), got {op_t.val!r}")
         self.i += 1
-        right = self.parse_expr()
+        right = self._parse_arith()
         return Cmp(op_t.val, left, right, op_t.line)
 
     # -- Expressions --
     def parse_expr(self):
+        return self._parse_cmp()
+
+    def _parse_cmp(self):
+        left = self._parse_arith()
+        op_t = self.cur()
+        if op_t.val in ("==", "!=", "<", "<=", ">", ">="):
+            self.i += 1
+            right = self._parse_arith()
+            return Select(Cmp(op_t.val, left, right, op_t.line), Num(1, op_t.line), Num(0, op_t.line), op_t.line)
+        return left
+
+    def _parse_arith(self):
         return self._parse_bitor()
 
     def _parse_bitor(self):
