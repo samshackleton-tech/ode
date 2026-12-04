@@ -1,0 +1,4771 @@
+{
+  "run_id": "hl-experienced-v1-fast",
+  "prereg_commit": "a7114f120c486034b8f3ca40fe3110a5aef28e5a",
+  "status": "complete",
+  "completed_cells": 78,
+  "finished_utc": "2026-12-04T10:35:04Z",
+  "tasks": [
+    "chacha20_poly1305",
+    "aes128_gcm",
+    "poly1305_mac",
+    "aes128_ctr64",
+    "aes128_encrypt",
+    "verifier_x86_decode",
+    "aes_sbox16",
+    "verifier_arm64_decode",
+    "ct_base32_decode",
+    "ebpf",
+    "verifier_farkas_arena",
+    "ct_base64_decode",
+    "sha256_4way"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "anthropic/claude-haiku-5.5",
+    "moonshotai/kimi-k3.1-pro"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "strict_passes": 42,
+  "total_cells": 78,
+  "verify2_passes": 42,
+  "native_passes": 35,
+  "dual_and_native_passes": 35,
+  "total_rounds": 288,
+  "total_cost_usd": 24.1431,
+  "failure_categories": {
+    "arith_need_entail": 87,
+    "reg_alloc_no_free_reg": 43,
+    "compile_or_parse_error": 41,
+    "spec_need_open": 20,
+    "other": 13,
+    "arith_need_compare": 11,
+    "concrete_counterexample": 10,
+    "stack_budget_exceeded": 6,
+    "unsupported_spec_or_hl": 6,
+    "prover_fact_cap": 4,
+    "prover_fast_fail": 3,
+    "place_error": 1,
+    "trace_refusal": 1
+  },
+  "cells": [
+    {
+      "task": "aes128_ctr64",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0445,
+      "total_api_s": 283.58,
+      "total_tool_s": 70.67,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "arith_need_entail",
+        "compile_or_parse_error",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "aes128_ctr64",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0436,
+      "total_api_s": 253.64,
+      "total_tool_s": 40.65,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "compile_or_parse_error",
+        "arith_need_entail",
+        "arith_need_entail",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "aes128_ctr64",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.4402,
+      "total_api_s": 186.56,
+      "total_tool_s": 71.76,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "spec_need_open",
+        "unsupported_spec_or_hl",
+        "arith_need_entail",
+        "reg_alloc_no_free_reg"
+      ]
+    },
+    {
+      "task": "aes128_ctr64",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.3312,
+      "total_api_s": 130.01,
+      "total_tool_s": 29.87,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "other",
+        "unsupported_spec_or_hl"
+      ]
+    },
+    {
+      "task": "aes128_ctr64",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.8916,
+      "total_api_s": 151.8,
+      "total_tool_s": 363.18,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "spec_need_open",
+        "prover_fact_cap",
+        "other",
+        "other",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "aes128_ctr64",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 4,
+      "rounds_to_pass": 4,
+      "passing_rounds": 1,
+      "best_round": 4,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 6.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 1,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 6.0,
+              "zen4": 6.67,
+              "zen3": 7.0,
+              "icelake": 8.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 400,
+        "spills": 0,
+        "callee_saved_regs": 4,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 6.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 1,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 6.0,
+              "zen4": 6.67,
+              "zen3": 7.0,
+              "icelake": 8.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 400,
+        "spills": 0,
+        "callee_saved_regs": 4,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.8005,
+      "total_api_s": 122.72,
+      "total_tool_s": 333.86,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 36/36",
+      "final_metrics": {
+        "functions": 22,
+        "instructions": 689,
+        "code_bytes": 2603,
+        "contract_id": "lmb4wi67pavbdlfp4buoulzluadwnysckpcjd33cozxr6fea2v6a",
+        "verdict": "shown",
+        "audit_s": 0.6,
+        "pack_s": 7.292,
+        "proof_bytes": 79101
+      },
+      "round_categories": [
+        "stack_budget_exceeded",
+        "arith_need_entail",
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "aes128_encrypt",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.04,
+      "total_api_s": 248.86,
+      "total_tool_s": 38.91,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail",
+        "arith_need_entail",
+        "arith_need_entail",
+        "compile_or_parse_error",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "aes128_encrypt",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0383,
+      "total_api_s": 188.32,
+      "total_tool_s": 561.91,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail",
+        "compile_or_parse_error",
+        "arith_need_entail",
+        "arith_need_entail",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "aes128_encrypt",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.3047,
+      "total_api_s": 74.45,
+      "total_tool_s": 32.07,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail",
+        "arith_need_entail",
+        "stack_budget_exceeded",
+        "arith_need_entail",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "aes128_encrypt",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.331,
+      "total_api_s": 83.21,
+      "total_tool_s": 26.64,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "other",
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "other"
+      ]
+    },
+    {
+      "task": "aes128_encrypt",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 6.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 3,
+            "stack_load_bytes": 24,
+            "excludes_callees": 4,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 6.0,
+              "ampere1": 12.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 224,
+        "spills": 0,
+        "callee_saved_regs": 8,
+        "stack_vars": 3
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 6.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 3,
+            "stack_load_bytes": 24,
+            "excludes_callees": 4,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 6.0,
+              "ampere1": 12.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 224,
+        "spills": 0,
+        "callee_saved_regs": 8,
+        "stack_vars": 3
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.4374,
+      "total_api_s": 55.91,
+      "total_tool_s": 25.64,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 68/68",
+      "final_metrics": {
+        "functions": 13,
+        "instructions": 509,
+        "code_bytes": 2112,
+        "contract_id": "ne7wrwn5nsub7xjm6nvutp3jrwb6x5u3p343rwmtr7mci4ux2byq",
+        "verdict": "shown",
+        "audit_s": 0.477,
+        "pack_s": 5.826,
+        "proof_bytes": 68164
+      },
+      "round_categories": [
+        "spec_need_open",
+        "passed"
+      ]
+    },
+    {
+      "task": "aes128_encrypt",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 9.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 19,
+            "stack_load_bytes": 152,
+            "excludes_callees": 4,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 9.0,
+              "zen4": 11.0,
+              "zen3": 11.0,
+              "icelake": 12.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 320,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 7
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 9.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 19,
+            "stack_load_bytes": 152,
+            "excludes_callees": 4,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 9.0,
+              "zen4": 11.0,
+              "zen3": 11.0,
+              "icelake": 12.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 320,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 7
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.4793,
+      "total_api_s": 55.62,
+      "total_tool_s": 17.78,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 68/68",
+      "final_metrics": {
+        "functions": 13,
+        "instructions": 546,
+        "code_bytes": 2082,
+        "contract_id": "ne7wrwn5nsub7xjm6nvutp3jrwb6x5u3p343rwmtr7mci4ux2byq",
+        "verdict": "shown",
+        "audit_s": 0.541,
+        "pack_s": 6.026,
+        "proof_bytes": 45894
+      },
+      "round_categories": [
+        "spec_need_open",
+        "passed"
+      ]
+    },
+    {
+      "task": "aes128_gcm",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0545,
+      "total_api_s": 335.78,
+      "total_tool_s": 34.05,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg",
+        "compile_or_parse_error",
+        "spec_need_open"
+      ]
+    },
+    {
+      "task": "aes128_gcm",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0867,
+      "total_api_s": 562.39,
+      "total_tool_s": 53.12,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "arith_need_entail",
+        "reg_alloc_no_free_reg"
+      ]
+    },
+    {
+      "task": "aes128_gcm",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.6126,
+      "total_api_s": 230.64,
+      "total_tool_s": 34.32,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "reg_alloc_no_free_reg"
+      ]
+    },
+    {
+      "task": "aes128_gcm",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.5934,
+      "total_api_s": 171.01,
+      "total_tool_s": 32.77,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "concrete_counterexample",
+        "arith_need_entail",
+        "arith_need_entail",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "aes128_gcm",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 3,
+      "rounds_to_pass": 3,
+      "passing_rounds": 1,
+      "best_round": 3,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 1.5771,
+        "cycles_per_iter": 75.7,
+        "load_bytes": 48,
+        "load_count": 0,
+        "bottleneck": "frontend",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 1.5771,
+          "ampere1": 3.1313
+        },
+        "loop_count": 0,
+        "stack_bytes": 416,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 20
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 1.5771,
+        "cycles_per_iter": 75.7,
+        "load_bytes": 48,
+        "load_count": 0,
+        "bottleneck": "frontend",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 1.5771,
+          "ampere1": 3.1313
+        },
+        "loop_count": 0,
+        "stack_bytes": 416,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 20
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.7512,
+      "total_api_s": 120.98,
+      "total_tool_s": 92.5,
+      "verify2_pass": true,
+      "native_status": "fail",
+      "native_detail": "Traceback (most recent call last):\n  File \"exec_arm64_relay_client.py\", line 38, in <module>\n    main()\n    ~~~~^^\n  File \"exec_arm64_relay_client.py\", line 31, in main\n    with urll",
+      "final_metrics": {
+        "functions": 20,
+        "instructions": 1252,
+        "code_bytes": 5136,
+        "contract_id": "ihr4vvkqncv7x2fagbzncqnvicwk3tog3iaglkxibju2g4jj5n6a",
+        "verdict": "shown",
+        "audit_s": 5.472,
+        "pack_s": 56.106,
+        "proof_bytes": 133718
+      },
+      "round_categories": [
+        "spec_need_open",
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "aes128_gcm",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 4,
+      "rounds_to_pass": 4,
+      "passing_rounds": 1,
+      "best_round": 4,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 2.0354,
+        "cycles_per_iter": 97.7,
+        "load_bytes": 48,
+        "load_count": 0,
+        "bottleneck": "frontend",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 2.0354,
+          "zen4": 2.7292,
+          "zen3": 2.5688,
+          "icelake": 2.9792
+        },
+        "loop_count": 0,
+        "stack_bytes": 688,
+        "spills": 0,
+        "callee_saved_regs": 6,
+        "stack_vars": 24
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 2.0354,
+        "cycles_per_iter": 97.7,
+        "load_bytes": 48,
+        "load_count": 0,
+        "bottleneck": "frontend",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 2.0354,
+          "zen4": 2.7292,
+          "zen3": 2.5688,
+          "icelake": 2.9792
+        },
+        "loop_count": 0,
+        "stack_bytes": 688,
+        "spills": 0,
+        "callee_saved_regs": 6,
+        "stack_vars": 24
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 1.0368,
+      "total_api_s": 171.95,
+      "total_tool_s": 51.86,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 39/39",
+      "final_metrics": {
+        "functions": 22,
+        "instructions": 1342,
+        "code_bytes": 5673,
+        "contract_id": "ihr4vvkqncv7x2fagbzncqnvicwk3tog3iaglkxibju2g4jj5n6a",
+        "verdict": "shown",
+        "audit_s": 2.16,
+        "pack_s": 20.546,
+        "proof_bytes": 83548
+      },
+      "round_categories": [
+        "spec_need_open",
+        "arith_need_entail",
+        "reg_alloc_no_free_reg",
+        "passed"
+      ]
+    },
+    {
+      "task": "aes_sbox16",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0222,
+      "total_api_s": 125.13,
+      "total_tool_s": 11.49,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "spec_need_open",
+        "spec_need_open",
+        "compile_or_parse_error",
+        "arith_need_entail",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "aes_sbox16",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0262,
+      "total_api_s": 154.31,
+      "total_tool_s": 16.62,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "spec_need_open",
+        "arith_need_entail",
+        "spec_need_open",
+        "spec_need_open",
+        "compile_or_parse_error"
+      ]
+    },
+    {
+      "task": "aes_sbox16",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 0.6687,
+        "cycles_per_iter": 10.7,
+        "load_bytes": 16,
+        "load_count": 0,
+        "bottleneck": "frontend",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 0.6687,
+          "ampere1": 1.2312
+        },
+        "loop_count": 0,
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 0.6687,
+        "cycles_per_iter": 10.7,
+        "load_bytes": 16,
+        "load_count": 0,
+        "bottleneck": "frontend",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 0.6687,
+          "ampere1": 1.2312
+        },
+        "loop_count": 0,
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1015,
+      "total_api_s": 31.85,
+      "total_tool_s": 7.41,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 320/320",
+      "final_metrics": {
+        "functions": 4,
+        "instructions": 246,
+        "code_bytes": 1016,
+        "contract_id": "oibdhx7go7ny7toxk3elnvhm644j6desox4vm7wdioep2qtpo2oa",
+        "verdict": "shown",
+        "audit_s": 0.29,
+        "pack_s": 3.622,
+        "proof_bytes": 27044
+      },
+      "round_categories": [
+        "spec_need_open",
+        "passed"
+      ]
+    },
+    {
+      "task": "aes_sbox16",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 4,
+      "rounds_to_pass": 4,
+      "passing_rounds": 1,
+      "best_round": 4,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 0.8562,
+        "cycles_per_iter": 13.7,
+        "load_bytes": 16,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 0.8562,
+          "zen4": 1.2312,
+          "zen3": 1.1687,
+          "icelake": 1.2937
+        },
+        "loop_count": 0,
+        "stack_bytes": 112,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 0.8562,
+        "cycles_per_iter": 13.7,
+        "load_bytes": 16,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 0.8562,
+          "zen4": 1.2312,
+          "zen3": 1.1687,
+          "icelake": 1.2937
+        },
+        "loop_count": 0,
+        "stack_bytes": 112,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1604,
+      "total_api_s": 52.93,
+      "total_tool_s": 13.18,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 320/320",
+      "final_metrics": {
+        "functions": 4,
+        "instructions": 168,
+        "code_bytes": 602,
+        "contract_id": "oibdhx7go7ny7toxk3elnvhm644j6desox4vm7wdioep2qtpo2oa",
+        "verdict": "shown",
+        "audit_s": 0.328,
+        "pack_s": 3.118,
+        "proof_bytes": 10642
+      },
+      "round_categories": [
+        "arith_need_entail",
+        "other",
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "aes_sbox16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 0.6687,
+        "cycles_per_iter": 10.7,
+        "load_bytes": 16,
+        "load_count": 0,
+        "bottleneck": "frontend",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 0.6687,
+          "ampere1": 1.2312
+        },
+        "loop_count": 0,
+        "stack_bytes": 64,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 0.6687,
+        "cycles_per_iter": 10.7,
+        "load_bytes": 16,
+        "load_count": 0,
+        "bottleneck": "frontend",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 0.6687,
+          "ampere1": 1.2312
+        },
+        "loop_count": 0,
+        "stack_bytes": 64,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.3124,
+      "total_api_s": 28.99,
+      "total_tool_s": 5.42,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 320/320",
+      "final_metrics": {
+        "functions": 5,
+        "instructions": 166,
+        "code_bytes": 696,
+        "contract_id": "oibdhx7go7ny7toxk3elnvhm644j6desox4vm7wdioep2qtpo2oa",
+        "verdict": "shown",
+        "audit_s": 0.26,
+        "pack_s": 1.878,
+        "proof_bytes": 16690
+      },
+      "round_categories": [
+        "spec_need_open",
+        "passed"
+      ]
+    },
+    {
+      "task": "aes_sbox16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 3,
+      "rounds_to_pass": 3,
+      "passing_rounds": 1,
+      "best_round": 3,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 0.8562,
+        "cycles_per_iter": 13.7,
+        "load_bytes": 16,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 0.8562,
+          "zen4": 1.2312,
+          "zen3": 1.1687,
+          "icelake": 1.2937
+        },
+        "loop_count": 0,
+        "stack_bytes": 96,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 0.8562,
+        "cycles_per_iter": 13.7,
+        "load_bytes": 16,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 0.8562,
+          "zen4": 1.2312,
+          "zen3": 1.1687,
+          "icelake": 1.2937
+        },
+        "loop_count": 0,
+        "stack_bytes": 96,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.4077,
+      "total_api_s": 39.66,
+      "total_tool_s": 11.58,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 320/320",
+      "final_metrics": {
+        "functions": 4,
+        "instructions": 183,
+        "code_bytes": 666,
+        "contract_id": "oibdhx7go7ny7toxk3elnvhm644j6desox4vm7wdioep2qtpo2oa",
+        "verdict": "shown",
+        "audit_s": 0.334,
+        "pack_s": 3.686,
+        "proof_bytes": 64611
+      },
+      "round_categories": [
+        "arith_need_entail",
+        "spec_need_open",
+        "passed"
+      ]
+    },
+    {
+      "task": "chacha20_poly1305",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0454,
+      "total_api_s": 270.62,
+      "total_tool_s": 285.26,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "compile_or_parse_error",
+        "arith_need_entail",
+        "compile_or_parse_error"
+      ]
+    },
+    {
+      "task": "chacha20_poly1305",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0387,
+      "total_api_s": 205.94,
+      "total_tool_s": 78.92,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "reg_alloc_no_free_reg",
+        "place_error",
+        "reg_alloc_no_free_reg",
+        "prover_fact_cap"
+      ]
+    },
+    {
+      "task": "chacha20_poly1305",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.3755,
+      "total_api_s": 125.62,
+      "total_tool_s": 13.35,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "stack_budget_exceeded",
+        "compile_or_parse_error",
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg",
+        "concrete_counterexample"
+      ]
+    },
+    {
+      "task": "chacha20_poly1305",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.4239,
+      "total_api_s": 149.86,
+      "total_tool_s": 9.45,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg",
+        "reg_alloc_no_free_reg",
+        "compile_or_parse_error",
+        "concrete_counterexample"
+      ]
+    },
+    {
+      "task": "chacha20_poly1305",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 5,
+      "rounds_to_pass": 5,
+      "passing_rounds": 1,
+      "best_round": 5,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 12.33,
+            "bottleneck": "ports:L0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 37,
+            "stack_load_bytes": 296,
+            "excludes_callees": 6,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 12.33,
+              "ampere1": 18.5
+            },
+            "lints": 1
+          },
+          {
+            "loop_idx": 1,
+            "cycles_per_iter": 12.67,
+            "bottleneck": "ports:L0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 38,
+            "stack_load_bytes": 304,
+            "excludes_callees": 6,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 12.67,
+              "ampere1": 19.5
+            },
+            "lints": 1
+          },
+          {
+            "loop_idx": 2,
+            "cycles_per_iter": 4.17,
+            "bottleneck": "ports:I4",
+            "fused_pairs": 3,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 7,
+            "stack_load_bytes": 56,
+            "excludes_callees": 2,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 4.17,
+              "ampere1": 8.17
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 528,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 26
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 12.33,
+            "bottleneck": "ports:L0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 37,
+            "stack_load_bytes": 296,
+            "excludes_callees": 6,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 12.33,
+              "ampere1": 18.5
+            },
+            "lints": 1
+          },
+          {
+            "loop_idx": 1,
+            "cycles_per_iter": 12.67,
+            "bottleneck": "ports:L0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 38,
+            "stack_load_bytes": 304,
+            "excludes_callees": 6,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 12.67,
+              "ampere1": 19.5
+            },
+            "lints": 1
+          },
+          {
+            "loop_idx": 2,
+            "cycles_per_iter": 4.17,
+            "bottleneck": "ports:I4",
+            "fused_pairs": 3,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 7,
+            "stack_load_bytes": 56,
+            "excludes_callees": 2,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 4.17,
+              "ampere1": 8.17
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 528,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 26
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 1.7173,
+      "total_api_s": 317.37,
+      "total_tool_s": 156.12,
+      "verify2_pass": true,
+      "native_status": "fail",
+      "native_detail": "Traceback (most recent call last):\n  File \"exec_arm64_relay_client.py\", line 38, in <module>\n    main()\n    ~~~~^^\n  File \"exec_arm64_relay_client.py\", line 31, in main\n    with urll",
+      "final_metrics": {
+        "functions": 42,
+        "instructions": 2826,
+        "code_bytes": 11532,
+        "contract_id": "ieesgafm626ueshdssk7gob2flkw7agbb6ay3hvfogjbp5ckau4q",
+        "verdict": "shown",
+        "audit_s": 1.001,
+        "pack_s": 18.56,
+        "proof_bytes": 282382
+      },
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "arith_need_entail",
+        "unsupported_spec_or_hl",
+        "passed"
+      ]
+    },
+    {
+      "task": "chacha20_poly1305",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 4,
+      "rounds_to_pass": 4,
+      "passing_rounds": 1,
+      "best_round": 4,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 16.0,
+            "bottleneck": "ports:AGU0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 51,
+            "stack_load_bytes": 408,
+            "excludes_callees": 9,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 16.0,
+              "zen4": 23.67,
+              "zen3": 20.33,
+              "icelake": 25.5
+            },
+            "lints": 1
+          },
+          {
+            "loop_idx": 1,
+            "cycles_per_iter": 17.0,
+            "bottleneck": "ports:AGU0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 57,
+            "stack_load_bytes": 456,
+            "excludes_callees": 9,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 17.0,
+              "zen4": 25.67,
+              "zen3": 22.33,
+              "icelake": 28.5
+            },
+            "lints": 1
+          },
+          {
+            "loop_idx": 2,
+            "cycles_per_iter": 6.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 3,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 14,
+            "stack_load_bytes": 112,
+            "excludes_callees": 2,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 6.0,
+              "zen4": 6.67,
+              "zen3": 7.0,
+              "icelake": 7.67
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 656,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 33
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 16.0,
+            "bottleneck": "ports:AGU0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 51,
+            "stack_load_bytes": 408,
+            "excludes_callees": 9,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 16.0,
+              "zen4": 23.67,
+              "zen3": 20.33,
+              "icelake": 25.5
+            },
+            "lints": 1
+          },
+          {
+            "loop_idx": 1,
+            "cycles_per_iter": 17.0,
+            "bottleneck": "ports:AGU0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 57,
+            "stack_load_bytes": 456,
+            "excludes_callees": 9,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 17.0,
+              "zen4": 25.67,
+              "zen3": 22.33,
+              "icelake": 28.5
+            },
+            "lints": 1
+          },
+          {
+            "loop_idx": 2,
+            "cycles_per_iter": 6.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 3,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 14,
+            "stack_load_bytes": 112,
+            "excludes_callees": 2,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 6.0,
+              "zen4": 6.67,
+              "zen3": 7.0,
+              "icelake": 7.67
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 656,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 33
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 1.3882,
+      "total_api_s": 232.07,
+      "total_tool_s": 515.3,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 54/54",
+      "final_metrics": {
+        "functions": 32,
+        "instructions": 2574,
+        "code_bytes": 10915,
+        "contract_id": "ieesgafm626ueshdssk7gob2flkw7agbb6ay3hvfogjbp5ckau4q",
+        "verdict": "shown",
+        "audit_s": 1.677,
+        "pack_s": 134.742,
+        "proof_bytes": 569251
+      },
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "spec_need_open",
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "ct_base32_decode",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 5,
+      "rounds_to_pass": 5,
+      "passing_rounds": 1,
+      "best_round": 5,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 17.17,
+            "bottleneck": "ports:I5",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 16,
+            "load_bytes": 16,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 16,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 17.17,
+              "ampere1": 34.17
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 4,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 17.17,
+            "bottleneck": "ports:I5",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 16,
+            "load_bytes": 16,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 16,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 17.17,
+              "ampere1": 34.17
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 4,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.0238,
+      "total_api_s": 142.63,
+      "total_tool_s": 19.57,
+      "verify2_pass": true,
+      "native_status": "fail",
+      "native_detail": "Traceback (most recent call last):\n  File \"exec_arm64_relay_client.py\", line 38, in <module>\n    main()\n    ~~~~^^\n  File \"exec_arm64_relay_client.py\", line 31, in main\n    with urll",
+      "final_metrics": {
+        "functions": 3,
+        "instructions": 201,
+        "code_bytes": 812,
+        "contract_id": "grcxet6ff7ld26fzbd7x2ckl3hfcn4bqp3piwsu4rbhatbzklr2a",
+        "verdict": "shown",
+        "audit_s": 0.427,
+        "pack_s": 4.952,
+        "proof_bytes": 376587
+      },
+      "round_categories": [
+        "arith_need_entail",
+        "other",
+        "arith_need_entail",
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "ct_base32_decode",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0306,
+      "total_api_s": 191.28,
+      "total_tool_s": 20.39,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail",
+        "compile_or_parse_error",
+        "arith_need_entail",
+        "stack_budget_exceeded",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "ct_base32_decode",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 5,
+      "rounds_to_pass": 5,
+      "passing_rounds": 1,
+      "best_round": 5,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 19.5,
+            "bottleneck": "ports:I4",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 16,
+            "load_bytes": 16,
+            "stack_load_count": 1,
+            "stack_load_bytes": 8,
+            "excludes_callees": 16,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 19.5,
+              "ampere1": 38.83
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 32,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 1
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 19.5,
+            "bottleneck": "ports:I4",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 16,
+            "load_bytes": 16,
+            "stack_load_count": 1,
+            "stack_load_bytes": 8,
+            "excludes_callees": 16,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 19.5,
+              "ampere1": 38.83
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 32,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 1
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1469,
+      "total_api_s": 49.06,
+      "total_tool_s": 38.79,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 370/370",
+      "final_metrics": {
+        "functions": 3,
+        "instructions": 188,
+        "code_bytes": 760,
+        "contract_id": "grcxet6ff7ld26fzbd7x2ckl3hfcn4bqp3piwsu4rbhatbzklr2a",
+        "verdict": "shown",
+        "audit_s": 0.512,
+        "pack_s": 9.465,
+        "proof_bytes": 424889
+      },
+      "round_categories": [
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "ct_base32_decode",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.2165,
+      "total_api_s": 77.22,
+      "total_tool_s": 16.64,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error",
+        "compile_or_parse_error",
+        "arith_need_entail",
+        "arith_need_entail",
+        "other"
+      ]
+    },
+    {
+      "task": "ct_base32_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 3,
+      "rounds_to_pass": 3,
+      "passing_rounds": 1,
+      "best_round": 3,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 9.33,
+            "bottleneck": "ports:I0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 8,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 9.33,
+              "ampere1": 18.67
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 32,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 9.33,
+            "bottleneck": "ports:I0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 8,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 9.33,
+              "ampere1": 18.67
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 32,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.3469,
+      "total_api_s": 36.16,
+      "total_tool_s": 11.43,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 370/370",
+      "final_metrics": {
+        "functions": 5,
+        "instructions": 137,
+        "code_bytes": 564,
+        "contract_id": "grcxet6ff7ld26fzbd7x2ckl3hfcn4bqp3piwsu4rbhatbzklr2a",
+        "verdict": "shown",
+        "audit_s": 0.3,
+        "pack_s": 2.692,
+        "proof_bytes": 211014
+      },
+      "round_categories": [
+        "compile_or_parse_error",
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "ct_base32_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 19.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 8,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 19.0,
+              "zen4": 24.5,
+              "zen3": 25.0,
+              "icelake": 29.33
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 2,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 19.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 8,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 19.0,
+              "zen4": 24.5,
+              "zen3": 25.0,
+              "icelake": 29.33
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 2,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.3201,
+      "total_api_s": 20.17,
+      "total_tool_s": 38.23,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 370/370",
+      "final_metrics": {
+        "functions": 3,
+        "instructions": 196,
+        "code_bytes": 722,
+        "contract_id": "grcxet6ff7ld26fzbd7x2ckl3hfcn4bqp3piwsu4rbhatbzklr2a",
+        "verdict": "shown",
+        "audit_s": 0.362,
+        "pack_s": 2.914,
+        "proof_bytes": 132706
+      },
+      "round_categories": [
+        "prover_fact_cap",
+        "passed"
+      ]
+    },
+    {
+      "task": "ct_base64_decode",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 4,
+      "rounds_to_pass": 4,
+      "passing_rounds": 1,
+      "best_round": 4,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 10.0,
+            "bottleneck": "ports:I0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 8,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 10.0,
+              "ampere1": 19.67
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 16,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 10.0,
+            "bottleneck": "ports:I0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 8,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 10.0,
+              "ampere1": 19.67
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 16,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.0203,
+      "total_api_s": 127.7,
+      "total_tool_s": 30.5,
+      "verify2_pass": true,
+      "native_status": "fail",
+      "native_detail": "Traceback (most recent call last):\n  File \"exec_arm64_relay_client.py\", line 38, in <module>\n    main()\n    ~~~~^^\n  File \"exec_arm64_relay_client.py\", line 31, in main\n    with urll",
+      "final_metrics": {
+        "functions": 3,
+        "instructions": 133,
+        "code_bytes": 548,
+        "contract_id": "p7imubcjipmu2ia4jclax4546fmorygfww2irf6yppjf333gyjmq",
+        "verdict": "shown",
+        "audit_s": 0.316,
+        "pack_s": 3.691,
+        "proof_bytes": 141747
+      },
+      "round_categories": [
+        "arith_need_entail",
+        "compile_or_parse_error",
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "ct_base64_decode",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 12.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 12.0,
+              "zen4": 16.0,
+              "zen3": 16.0,
+              "icelake": 19.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 12.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 12.0,
+              "zen4": 16.0,
+              "zen3": 16.0,
+              "icelake": 19.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.0114,
+      "total_api_s": 60.51,
+      "total_tool_s": 6.1,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 333/333",
+      "final_metrics": {
+        "functions": 3,
+        "instructions": 149,
+        "code_bytes": 596,
+        "contract_id": "p7imubcjipmu2ia4jclax4546fmorygfww2irf6yppjf333gyjmq",
+        "verdict": "shown",
+        "audit_s": 0.481,
+        "pack_s": 5.615,
+        "proof_bytes": 781201
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "ct_base64_decode",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.2257,
+      "total_api_s": 54.11,
+      "total_tool_s": 18.32,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "concrete_counterexample",
+        "arith_need_entail",
+        "arith_need_entail",
+        "compile_or_parse_error",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "ct_base64_decode",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1718,
+      "total_api_s": 55.6,
+      "total_tool_s": 56.63,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "other",
+        "trace_refusal",
+        "prover_fact_cap",
+        "arith_need_entail",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "ct_base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 8.33,
+            "bottleneck": "ports:I0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 4,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 8.33,
+              "ampere1": 16.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 16,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 8.33,
+            "bottleneck": "ports:I0",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 4,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 8.33,
+              "ampere1": 16.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 16,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.222,
+      "total_api_s": 8.92,
+      "total_tool_s": 8.28,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 333/333",
+      "final_metrics": {
+        "functions": 2,
+        "instructions": 96,
+        "code_bytes": 392,
+        "contract_id": "p7imubcjipmu2ia4jclax4546fmorygfww2irf6yppjf333gyjmq",
+        "verdict": "shown",
+        "audit_s": 0.604,
+        "pack_s": 7.675,
+        "proof_bytes": 1286744
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "ct_base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 11.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 4,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 11.0,
+              "zen4": 14.0,
+              "zen3": 15.0,
+              "icelake": 16.5
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 32,
+        "spills": 0,
+        "callee_saved_regs": 2,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 11.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 4,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 11.0,
+              "zen4": 14.0,
+              "zen3": 15.0,
+              "icelake": 16.5
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 32,
+        "spills": 0,
+        "callee_saved_regs": 2,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.2637,
+      "total_api_s": 9.25,
+      "total_tool_s": 5.98,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 333/333",
+      "final_metrics": {
+        "functions": 2,
+        "instructions": 118,
+        "code_bytes": 455,
+        "contract_id": "p7imubcjipmu2ia4jclax4546fmorygfww2irf6yppjf333gyjmq",
+        "verdict": "shown",
+        "audit_s": 0.463,
+        "pack_s": 5.518,
+        "proof_bytes": 751206
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "ebpf",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0334,
+      "total_api_s": 208.27,
+      "total_tool_s": 46.89,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail",
+        "prover_fast_fail",
+        "compile_or_parse_error",
+        "concrete_counterexample",
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "ebpf",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0397,
+      "total_api_s": 253.65,
+      "total_tool_s": 30.79,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "spec_need_open",
+        "reg_alloc_no_free_reg",
+        "arith_need_compare",
+        "reg_alloc_no_free_reg"
+      ]
+    },
+    {
+      "task": "ebpf",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 3,
+      "rounds_to_pass": 3,
+      "passing_rounds": 1,
+      "best_round": 3,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 32.17,
+            "bottleneck": "ports:L0",
+            "fused_pairs": 17,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 8,
+            "stack_load_count": 80,
+            "stack_load_bytes": 640,
+            "excludes_callees": 4,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 32.17,
+              "ampere1": 64.17
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 64,
+        "spills": 0,
+        "callee_saved_regs": 7,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 32.17,
+            "bottleneck": "ports:L0",
+            "fused_pairs": 17,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 8,
+            "stack_load_count": 80,
+            "stack_load_bytes": 640,
+            "excludes_callees": 4,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 32.17,
+              "ampere1": 64.17
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 64,
+        "spills": 0,
+        "callee_saved_regs": 7,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1508,
+      "total_api_s": 47.96,
+      "total_tool_s": 9.99,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 7/7",
+      "final_metrics": {
+        "functions": 4,
+        "instructions": 377,
+        "code_bytes": 1532,
+        "contract_id": "d7b6z5hr3w25whmsn56nvv3qcsq5ugtcxifauztdznaekaiiahfa",
+        "verdict": "shown",
+        "audit_s": 0.435,
+        "pack_s": 3.516,
+        "proof_bytes": 174596
+      },
+      "round_categories": [
+        "arith_need_entail",
+        "stack_budget_exceeded",
+        "passed"
+      ]
+    },
+    {
+      "task": "ebpf",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 4,
+      "rounds_to_pass": 4,
+      "passing_rounds": 1,
+      "best_round": 4,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 229.0,
+            "bottleneck": "dependency",
+            "fused_pairs": 23,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 11,
+            "stack_load_count": 67,
+            "stack_load_bytes": 536,
+            "excludes_callees": 6,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 229.0,
+              "zen4": 234.0,
+              "zen3": 235.0,
+              "icelake": 286.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 112,
+        "spills": 0,
+        "callee_saved_regs": 6,
+        "stack_vars": 6
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 229.0,
+            "bottleneck": "dependency",
+            "fused_pairs": 23,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 11,
+            "stack_load_count": 67,
+            "stack_load_bytes": 536,
+            "excludes_callees": 6,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 229.0,
+              "zen4": 234.0,
+              "zen3": 235.0,
+              "icelake": 286.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 112,
+        "spills": 0,
+        "callee_saved_regs": 6,
+        "stack_vars": 6
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.2085,
+      "total_api_s": 70.28,
+      "total_tool_s": 4.12,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 7/7",
+      "final_metrics": {
+        "functions": 4,
+        "instructions": 350,
+        "code_bytes": 1283,
+        "contract_id": "d7b6z5hr3w25whmsn56nvv3qcsq5ugtcxifauztdznaekaiiahfa",
+        "verdict": "shown",
+        "audit_s": 0.474,
+        "pack_s": 2.138,
+        "proof_bytes": 105024
+      },
+      "round_categories": [
+        "compile_or_parse_error",
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg",
+        "passed"
+      ]
+    },
+    {
+      "task": "ebpf",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 21.0,
+            "bottleneck": "ports:I4",
+            "fused_pairs": 16,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 8,
+            "stack_load_count": 34,
+            "stack_load_bytes": 272,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 21.0,
+              "ampere1": 41.83
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 64,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 6
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 21.0,
+            "bottleneck": "ports:I4",
+            "fused_pairs": 16,
+            "cyc_per_b": null,
+            "load_count": 8,
+            "load_bytes": 8,
+            "stack_load_count": 34,
+            "stack_load_bytes": 272,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 21.0,
+              "ampere1": 41.83
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 64,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 6
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.277,
+      "total_api_s": 18.8,
+      "total_tool_s": 2.45,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 7/7",
+      "final_metrics": {
+        "functions": 6,
+        "instructions": 306,
+        "code_bytes": 1264,
+        "contract_id": "d7b6z5hr3w25whmsn56nvv3qcsq5ugtcxifauztdznaekaiiahfa",
+        "verdict": "shown",
+        "audit_s": 0.344,
+        "pack_s": 2.101,
+        "proof_bytes": 88854
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "ebpf",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 105.0,
+            "bottleneck": "dependency",
+            "fused_pairs": 16,
+            "cyc_per_b": null,
+            "load_count": 10,
+            "load_bytes": 10,
+            "stack_load_count": 49,
+            "stack_load_bytes": 392,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 105.0,
+              "zen4": 110.0,
+              "zen3": 110.0,
+              "icelake": 133.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 112,
+        "spills": 0,
+        "callee_saved_regs": 3,
+        "stack_vars": 9
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 105.0,
+            "bottleneck": "dependency",
+            "fused_pairs": 16,
+            "cyc_per_b": null,
+            "load_count": 10,
+            "load_bytes": 10,
+            "stack_load_count": 49,
+            "stack_load_bytes": 392,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 105.0,
+              "zen4": 110.0,
+              "zen3": 110.0,
+              "icelake": 133.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 112,
+        "spills": 0,
+        "callee_saved_regs": 3,
+        "stack_vars": 9
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.3241,
+      "total_api_s": 19.62,
+      "total_tool_s": 2.23,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 7/7",
+      "final_metrics": {
+        "functions": 6,
+        "instructions": 320,
+        "code_bytes": 1210,
+        "contract_id": "d7b6z5hr3w25whmsn56nvv3qcsq5ugtcxifauztdznaekaiiahfa",
+        "verdict": "shown",
+        "audit_s": 0.409,
+        "pack_s": 1.817,
+        "proof_bytes": 64942
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "poly1305_mac",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0448,
+      "total_api_s": 283.57,
+      "total_tool_s": 26.23,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail",
+        "arith_need_entail",
+        "arith_need_entail",
+        "arith_need_entail",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "poly1305_mac",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0446,
+      "total_api_s": 248.12,
+      "total_tool_s": 146.26,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "arith_need_entail",
+        "arith_need_entail",
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "poly1305_mac",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.5607,
+      "total_api_s": 213.1,
+      "total_tool_s": 2.91,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "unsupported_spec_or_hl",
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg",
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg"
+      ]
+    },
+    {
+      "task": "poly1305_mac",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.448,
+      "total_api_s": 170.43,
+      "total_tool_s": 5.25,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error",
+        "compile_or_parse_error",
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg",
+        "reg_alloc_no_free_reg"
+      ]
+    },
+    {
+      "task": "poly1305_mac",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 3,
+      "rounds_to_pass": 3,
+      "passing_rounds": 1,
+      "best_round": 3,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 0.3641,
+        "cycles_per_iter": 23.3,
+        "load_bytes": 64,
+        "load_count": 0,
+        "bottleneck": "frontend",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 0.3641,
+          "ampere1": 0.6766
+        },
+        "loop_count": 0,
+        "stack_bytes": 544,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 6
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 0.3641,
+        "cycles_per_iter": 23.3,
+        "load_bytes": 64,
+        "load_count": 0,
+        "bottleneck": "frontend",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 0.3641,
+          "ampere1": 0.6766
+        },
+        "loop_count": 0,
+        "stack_bytes": 544,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 6
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.7197,
+      "total_api_s": 112.94,
+      "total_tool_s": 41.86,
+      "verify2_pass": true,
+      "native_status": "fail",
+      "native_detail": "Traceback (most recent call last):\n  File \"exec_arm64_relay_client.py\", line 38, in <module>\n    main()\n    ~~~~^^\n  File \"exec_arm64_relay_client.py\", line 31, in main\n    with urll",
+      "final_metrics": {
+        "functions": 13,
+        "instructions": 1050,
+        "code_bytes": 4256,
+        "contract_id": "zr4nje3clq3bhsm5sr74zh5hnhbpifsoiunvtachxo7amiinwhkq",
+        "verdict": "shown",
+        "audit_s": 0.647,
+        "pack_s": 6.37,
+        "proof_bytes": 138271
+      },
+      "round_categories": [
+        "arith_need_entail",
+        "spec_need_open",
+        "passed"
+      ]
+    },
+    {
+      "task": "poly1305_mac",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 1.1326,
+      "total_api_s": 190.94,
+      "total_tool_s": 387.91,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error",
+        "arith_need_entail",
+        "reg_alloc_no_free_reg",
+        "spec_need_open",
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "sha256_4way",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 1.0547,
+        "cycles_per_iter": 270.0,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "ports:V0",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 1.0547,
+          "ampere1": 1.0691
+        },
+        "loop_count": 0,
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 1.0547,
+        "cycles_per_iter": 270.0,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "ports:V0",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 1.0547,
+          "ampere1": 1.0691
+        },
+        "loop_count": 0,
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.014,
+      "total_api_s": 82.93,
+      "total_tool_s": 1.52,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 264/264",
+      "final_metrics": {
+        "functions": 1,
+        "instructions": 465,
+        "code_bytes": 1860,
+        "contract_id": "ohnm7pv5s3hc5leaoheto6c2md4piuijv2bk4g6nmzb3ftfxns6a",
+        "verdict": "shown",
+        "audit_s": 0.3,
+        "pack_s": 0.952,
+        "proof_bytes": 61
+      },
+      "round_categories": [
+        "compile_or_parse_error",
+        "passed"
+      ]
+    },
+    {
+      "task": "sha256_4way",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 4.3191,
+        "cycles_per_iter": 1105.7,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 4.3191,
+          "zen4": 3.4777,
+          "zen3": 3.5129,
+          "icelake": 4.6395
+        },
+        "loop_count": 0,
+        "stack_bytes": 392,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 4.3191,
+        "cycles_per_iter": 1105.7,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 4.3191,
+          "zen4": 3.4777,
+          "zen3": 3.5129,
+          "icelake": 4.6395
+        },
+        "loop_count": 0,
+        "stack_bytes": 392,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.029,
+      "total_api_s": 186.89,
+      "total_tool_s": 4.93,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 264/264",
+      "final_metrics": {
+        "functions": 1,
+        "instructions": 3899,
+        "code_bytes": 19237,
+        "contract_id": "6e65rybrrnfdedjk2i7aend5tzcya7y76qdpapkyolw34i7u4kjq",
+        "verdict": "shown",
+        "audit_s": 0.681,
+        "pack_s": 2.573,
+        "proof_bytes": 61
+      },
+      "round_categories": [
+        "concrete_counterexample",
+        "passed"
+      ]
+    },
+    {
+      "task": "sha256_4way",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1561,
+      "total_api_s": 42.94,
+      "total_tool_s": 4.45,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error",
+        "concrete_counterexample",
+        "concrete_counterexample",
+        "concrete_counterexample",
+        "concrete_counterexample"
+      ]
+    },
+    {
+      "task": "sha256_4way",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 4.3176,
+        "cycles_per_iter": 1105.3,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 4.3176,
+          "zen4": 3.423,
+          "zen3": 3.4531,
+          "icelake": 4.5625
+        },
+        "loop_count": 0,
+        "stack_bytes": 392,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 4.3176,
+        "cycles_per_iter": 1105.3,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 4.3176,
+          "zen4": 3.423,
+          "zen3": 3.4531,
+          "icelake": 4.5625
+        },
+        "loop_count": 0,
+        "stack_bytes": 392,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1393,
+      "total_api_s": 48.38,
+      "total_tool_s": 5.46,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 264/264",
+      "final_metrics": {
+        "functions": 1,
+        "instructions": 4219,
+        "code_bytes": 20769,
+        "contract_id": "6e65rybrrnfdedjk2i7aend5tzcya7y76qdpapkyolw34i7u4kjq",
+        "verdict": "shown",
+        "audit_s": 0.655,
+        "pack_s": 2.481,
+        "proof_bytes": 61
+      },
+      "round_categories": [
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "sha256_4way",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 1.0207,
+        "cycles_per_iter": 261.3,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "ports:V0",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 1.0207,
+          "ampere1": 1.0234
+        },
+        "loop_count": 0,
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 1.0207,
+        "cycles_per_iter": 261.3,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "ports:V0",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 1.0207,
+          "ampere1": 1.0234
+        },
+        "loop_count": 0,
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.2439,
+      "total_api_s": 14.18,
+      "total_tool_s": 1.27,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 264/264",
+      "final_metrics": {
+        "functions": 1,
+        "instructions": 433,
+        "code_bytes": 1732,
+        "contract_id": "ohnm7pv5s3hc5leaoheto6c2md4piuijv2bk4g6nmzb3ftfxns6a",
+        "verdict": "shown",
+        "audit_s": 0.289,
+        "pack_s": 0.986,
+        "proof_bytes": 61
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "sha256_4way",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 1.0535,
+        "cycles_per_iter": 269.7,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "ports:FP0",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 1.0535,
+          "zen4": 1.0508,
+          "zen3": 0.9402,
+          "icelake": 1.4543
+        },
+        "loop_count": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 1.0535,
+        "cycles_per_iter": 269.7,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "ports:FP0",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 1.0535,
+          "zen4": 1.0508,
+          "zen3": 0.9402,
+          "icelake": 1.4543
+        },
+        "loop_count": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.4835,
+      "total_api_s": 59.63,
+      "total_tool_s": 2.52,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 264/264",
+      "final_metrics": {
+        "functions": 1,
+        "instructions": 562,
+        "code_bytes": 2702,
+        "contract_id": "6e65rybrrnfdedjk2i7aend5tzcya7y76qdpapkyolw34i7u4kjq",
+        "verdict": "shown",
+        "audit_s": 0.392,
+        "pack_s": 1.115,
+        "proof_bytes": 61
+      },
+      "round_categories": [
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_arm64_decode",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 10.17,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 10.17,
+              "ampere1": 20.17
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 10.17,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 10.17,
+              "ampere1": 20.17
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.0181,
+      "total_api_s": 99.88,
+      "total_tool_s": 23.48,
+      "verify2_pass": true,
+      "native_status": "fail",
+      "native_detail": "Traceback (most recent call last):\n  File \"exec_arm64_relay_client.py\", line 38, in <module>\n    main()\n    ~~~~^^\n  File \"exec_arm64_relay_client.py\", line 31, in main\n    with urll",
+      "final_metrics": {
+        "functions": 14,
+        "instructions": 735,
+        "code_bytes": 3032,
+        "contract_id": "b4hg3gvremd464singif4wwavi7hdda3r7egai67dbykudaygigq",
+        "verdict": "shown",
+        "audit_s": 1.033,
+        "pack_s": 12.459,
+        "proof_bytes": 1688567
+      },
+      "round_categories": [
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_arm64_decode",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 4,
+      "rounds_to_pass": 4,
+      "passing_rounds": 1,
+      "best_round": 4,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 32.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 9,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 32.0,
+              "zen4": 40.33,
+              "zen3": 41.0,
+              "icelake": 48.67
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 96,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 32.0,
+            "bottleneck": "frontend",
+            "fused_pairs": 1,
+            "cyc_per_b": null,
+            "load_count": 4,
+            "load_bytes": 4,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 9,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 32.0,
+              "zen4": 40.33,
+              "zen3": 41.0,
+              "icelake": 48.67
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 96,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.03,
+      "total_api_s": 170.48,
+      "total_tool_s": 39.43,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 1426/1426",
+      "final_metrics": {
+        "functions": 14,
+        "instructions": 910,
+        "code_bytes": 3122,
+        "contract_id": "b4hg3gvremd464singif4wwavi7hdda3r7egai67dbykudaygigq",
+        "verdict": "shown",
+        "audit_s": 0.893,
+        "pack_s": 9.492,
+        "proof_bytes": 1107670
+      },
+      "round_categories": [
+        "compile_or_parse_error",
+        "stack_budget_exceeded",
+        "spec_need_open",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_arm64_decode",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.2896,
+      "total_api_s": 113.76,
+      "total_tool_s": 25.42,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare",
+        "arith_need_compare",
+        "arith_need_compare",
+        "compile_or_parse_error",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "verifier_arm64_decode",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.2546,
+      "total_api_s": 84.2,
+      "total_tool_s": 57.66,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg",
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "verifier_arm64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 4,
+      "rounds_to_pass": 4,
+      "passing_rounds": 1,
+      "best_round": 4,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 8.67,
+            "bottleneck": "frontend",
+            "fused_pairs": 2,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 8.67,
+              "ampere1": 17.33
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 8.67,
+            "bottleneck": "frontend",
+            "fused_pairs": 2,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 0,
+            "stack_load_bytes": 0,
+            "excludes_callees": 8,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 8.67,
+              "ampere1": 17.33
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 48,
+        "spills": 0,
+        "callee_saved_regs": 1,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.7522,
+      "total_api_s": 123.07,
+      "total_tool_s": 53.91,
+      "verify2_pass": true,
+      "native_status": "fail",
+      "native_detail": "Traceback (most recent call last):\n  File \"exec_arm64_relay_client.py\", line 38, in <module>\n    main()\n    ~~~~^^\n  File \"exec_arm64_relay_client.py\", line 31, in main\n    with urll",
+      "final_metrics": {
+        "functions": 12,
+        "instructions": 669,
+        "code_bytes": 2768,
+        "contract_id": "b4hg3gvremd464singif4wwavi7hdda3r7egai67dbykudaygigq",
+        "verdict": "shown",
+        "audit_s": 0.778,
+        "pack_s": 10.86,
+        "proof_bytes": 1187283
+      },
+      "round_categories": [
+        "unsupported_spec_or_hl",
+        "arith_need_compare",
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_arm64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.9199,
+      "total_api_s": 145.33,
+      "total_tool_s": 42.54,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "unsupported_spec_or_hl",
+        "arith_need_compare",
+        "compile_or_parse_error",
+        "arith_need_entail",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "verifier_farkas_arena",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 176,
+        "spills": 0,
+        "callee_saved_regs": 7,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 176,
+        "spills": 0,
+        "callee_saved_regs": 7,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.0138,
+      "total_api_s": 75.37,
+      "total_tool_s": 17.28,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS (104 tests)",
+      "final_metrics": {
+        "functions": 8,
+        "instructions": 568,
+        "code_bytes": 2336,
+        "contract_id": "rb2lbzmonnhz2kudeqrospnt4rqchknxg437fuxbblgx7x6qfmta",
+        "verdict": "shown",
+        "audit_s": 0.551,
+        "pack_s": 16.727,
+        "proof_bytes": 333905
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_farkas_arena",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0267,
+      "total_api_s": 141.13,
+      "total_tool_s": 51.91,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "reg_alloc_no_free_reg",
+        "prover_fast_fail",
+        "reg_alloc_no_free_reg"
+      ]
+    },
+    {
+      "task": "verifier_farkas_arena",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 3,
+      "rounds_to_pass": 3,
+      "passing_rounds": 1,
+      "best_round": 3,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 176,
+        "spills": 0,
+        "callee_saved_regs": 7,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 176,
+        "spills": 0,
+        "callee_saved_regs": 7,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.177,
+      "total_api_s": 60.74,
+      "total_tool_s": 11.12,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS (104 tests)",
+      "final_metrics": {
+        "functions": 7,
+        "instructions": 498,
+        "code_bytes": 2032,
+        "contract_id": "rb2lbzmonnhz2kudeqrospnt4rqchknxg437fuxbblgx7x6qfmta",
+        "verdict": "shown",
+        "audit_s": 0.323,
+        "pack_s": 4.044,
+        "proof_bytes": 79546
+      },
+      "round_categories": [
+        "other",
+        "arith_need_entail",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_farkas_arena",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 3,
+      "rounds_to_pass": 3,
+      "passing_rounds": 1,
+      "best_round": 3,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 144,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 144,
+        "spills": 0,
+        "callee_saved_regs": 5,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1825,
+      "total_api_s": 59.97,
+      "total_tool_s": 7.65,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS (105 tests)",
+      "final_metrics": {
+        "functions": 6,
+        "instructions": 455,
+        "code_bytes": 1419,
+        "contract_id": "uc5n73ihlnf5sn3rerxvhxdpnt5jvmk36mb25rfhalyohgu64leq",
+        "verdict": "shown",
+        "audit_s": 0.5,
+        "pack_s": 3.52,
+        "proof_bytes": 175014
+      },
+      "round_categories": [
+        "compile_or_parse_error",
+        "other",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_farkas_arena",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 208,
+        "spills": 0,
+        "callee_saved_regs": 7,
+        "stack_vars": 3
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 208,
+        "spills": 0,
+        "callee_saved_regs": 7,
+        "stack_vars": 3
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.4052,
+      "total_api_s": 47.19,
+      "total_tool_s": 29.86,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS (104 tests)",
+      "final_metrics": {
+        "functions": 8,
+        "instructions": 594,
+        "code_bytes": 2420,
+        "contract_id": "rb2lbzmonnhz2kudeqrospnt4rqchknxg437fuxbblgx7x6qfmta",
+        "verdict": "shown",
+        "audit_s": 0.567,
+        "pack_s": 15.144,
+        "proof_bytes": 320980
+      },
+      "round_categories": [
+        "other",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_farkas_arena",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 240,
+        "spills": 0,
+        "callee_saved_regs": 4,
+        "stack_vars": 3
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 240,
+        "spills": 0,
+        "callee_saved_regs": 4,
+        "stack_vars": 3
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.4278,
+      "total_api_s": 41.25,
+      "total_tool_s": 5.65,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS (105 tests)",
+      "final_metrics": {
+        "functions": 7,
+        "instructions": 460,
+        "code_bytes": 1410,
+        "contract_id": "uc5n73ihlnf5sn3rerxvhxdpnt5jvmk36mb25rfhalyohgu64leq",
+        "verdict": "shown",
+        "audit_s": 0.461,
+        "pack_s": 2.723,
+        "proof_bytes": 49617
+      },
+      "round_categories": [
+        "other",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_x86_decode",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0528,
+      "total_api_s": 308.73,
+      "total_tool_s": 28.04,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare",
+        "arith_need_entail",
+        "arith_need_entail",
+        "compile_or_parse_error",
+        "prover_fast_fail"
+      ]
+    },
+    {
+      "task": "verifier_x86_decode",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 75.0,
+            "bottleneck": "dependency",
+            "fused_pairs": 6,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 20,
+            "stack_load_bytes": 160,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 75.0,
+              "zen4": 75.0,
+              "zen3": 79.33,
+              "icelake": 93.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 192,
+        "spills": 0,
+        "callee_saved_regs": 6,
+        "stack_vars": 2
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 75.0,
+            "bottleneck": "dependency",
+            "fused_pairs": 6,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 20,
+            "stack_load_bytes": 160,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 75.0,
+              "zen4": 75.0,
+              "zen3": 79.33,
+              "icelake": 93.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 192,
+        "spills": 0,
+        "callee_saved_regs": 6,
+        "stack_vars": 2
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.0252,
+      "total_api_s": 142.83,
+      "total_tool_s": 7.42,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 127/127",
+      "final_metrics": {
+        "functions": 17,
+        "instructions": 1167,
+        "code_bytes": 3601,
+        "contract_id": "z74xjc4lqrzekgn5yikozjgtl5urlqasjamy3vm2r4la7avk3mla",
+        "verdict": "shown",
+        "audit_s": 0.652,
+        "pack_s": 3.753,
+        "proof_bytes": 51890
+      },
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_x86_decode",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 13.67,
+            "bottleneck": "frontend",
+            "fused_pairs": 6,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 30,
+            "stack_load_bytes": 240,
+            "excludes_callees": 6,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 13.67,
+              "ampere1": 27.33
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 112,
+        "spills": 0,
+        "callee_saved_regs": 9,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 13.67,
+            "bottleneck": "frontend",
+            "fused_pairs": 6,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 30,
+            "stack_load_bytes": 240,
+            "excludes_callees": 6,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 13.67,
+              "ampere1": 27.33
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 112,
+        "spills": 0,
+        "callee_saved_regs": 9,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1684,
+      "total_api_s": 58.38,
+      "total_tool_s": 5.38,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 127/127",
+      "final_metrics": {
+        "functions": 18,
+        "instructions": 954,
+        "code_bytes": 3904,
+        "contract_id": "z74xjc4lqrzekgn5yikozjgtl5urlqasjamy3vm2r4la7avk3mla",
+        "verdict": "shown",
+        "audit_s": 0.551,
+        "pack_s": 4.355,
+        "proof_bytes": 106596
+      },
+      "round_categories": [
+        "compile_or_parse_error",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_x86_decode",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 3,
+      "rounds_to_pass": 3,
+      "passing_rounds": 1,
+      "best_round": 3,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 34.0,
+            "bottleneck": "dependency",
+            "fused_pairs": 6,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 8,
+            "stack_load_bytes": 64,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 34.0,
+              "zen4": 34.0,
+              "zen3": 34.0,
+              "icelake": 42.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 160,
+        "spills": 0,
+        "callee_saved_regs": 4,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 34.0,
+            "bottleneck": "dependency",
+            "fused_pairs": 6,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 8,
+            "stack_load_bytes": 64,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 34.0,
+              "zen4": 34.0,
+              "zen3": 34.0,
+              "icelake": 42.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 160,
+        "spills": 0,
+        "callee_saved_regs": 4,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.2454,
+      "total_api_s": 83.73,
+      "total_tool_s": 7.86,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 127/127",
+      "final_metrics": {
+        "functions": 18,
+        "instructions": 1119,
+        "code_bytes": 3539,
+        "contract_id": "z74xjc4lqrzekgn5yikozjgtl5urlqasjamy3vm2r4la7avk3mla",
+        "verdict": "shown",
+        "audit_s": 0.58,
+        "pack_s": 3.462,
+        "proof_bytes": 76342
+      },
+      "round_categories": [
+        "compile_or_parse_error",
+        "arith_need_compare",
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_x86_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 15.17,
+            "bottleneck": "frontend",
+            "fused_pairs": 7,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 32,
+            "stack_load_bytes": 256,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 15.17,
+              "ampere1": 30.33
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 96,
+        "spills": 0,
+        "callee_saved_regs": 7,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 15.17,
+            "bottleneck": "frontend",
+            "fused_pairs": 7,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 32,
+            "stack_load_bytes": 256,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 15.17,
+              "ampere1": 30.33
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 96,
+        "spills": 0,
+        "callee_saved_regs": 7,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.3617,
+      "total_api_s": 38.52,
+      "total_tool_s": 4.81,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 127/127",
+      "final_metrics": {
+        "functions": 18,
+        "instructions": 1003,
+        "code_bytes": 4116,
+        "contract_id": "z74xjc4lqrzekgn5yikozjgtl5urlqasjamy3vm2r4la7avk3mla",
+        "verdict": "shown",
+        "audit_s": 0.525,
+        "pack_s": 4.282,
+        "proof_bytes": 114379
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "verifier_x86_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 63.0,
+            "bottleneck": "dependency",
+            "fused_pairs": 7,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 19,
+            "stack_load_bytes": 152,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 63.0,
+              "zen4": 65.0,
+              "zen3": 70.0,
+              "icelake": 77.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 176,
+        "spills": 0,
+        "callee_saved_regs": 3,
+        "stack_vars": 3
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 63.0,
+            "bottleneck": "dependency",
+            "fused_pairs": 7,
+            "cyc_per_b": null,
+            "load_count": 0,
+            "load_bytes": 0,
+            "stack_load_count": 19,
+            "stack_load_bytes": 152,
+            "excludes_callees": 7,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "zen5": 63.0,
+              "zen4": 65.0,
+              "zen3": 70.0,
+              "icelake": 77.0
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 176,
+        "spills": 0,
+        "callee_saved_regs": 3,
+        "stack_vars": 3
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.4059,
+      "total_api_s": 38.98,
+      "total_tool_s": 4.47,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 127/127",
+      "final_metrics": {
+        "functions": 17,
+        "instructions": 1240,
+        "code_bytes": 3864,
+        "contract_id": "z74xjc4lqrzekgn5yikozjgtl5urlqasjamy3vm2r4la7avk3mla",
+        "verdict": "shown",
+        "audit_s": 0.612,
+        "pack_s": 3.855,
+        "proof_bytes": 94737
+      },
+      "round_categories": [
+        "passed"
+      ]
+    }
+  ]
+}
