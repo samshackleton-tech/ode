@@ -85,10 +85,16 @@ class PaperTests(unittest.TestCase):
 
         md = read("docs", "QUICKSTART.md")
         qtyp = read("paper", "quickstart.typ")
-        # 1. Word budget & zero placeholders
+        # 1. Word budget, zero placeholders, and single-source-of-truth doc sync (no 3rd drifted HL draft)
         self.assertLessEqual(len(md.split()), 3500, "docs/QUICKSTART.md exceeds 3,500-word budget")
         self.assertNotIn("<52-char", md, "placeholder digest found in docs/QUICKSTART.md")
         self.assertNotIn("<52-char", qtyp, "placeholder digest found in paper/quickstart.typ")
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "paper", "HIGH-LEVEL-ODE-SPEC.md")),
+                         "superseded paper/HIGH-LEVEL-ODE-SPEC.md must stay deleted (two live docs only)")
+        typ = read("paper", "ode.typ")
+        for doc_name, txt in (("docs/QUICKSTART.md", md), ("paper/quickstart.typ", qtyp), ("paper/ode.typ", typ)):
+            self.assertIn("default `1600`", txt, f"stale ODE_PROVE_MAX_FACTS default in {doc_name}")
+            self.assertNotIn("default `2000`", txt, f"stale ODE_PROVE_MAX_FACTS=2000 in {doc_name}")
         # 2. Same verified ct_count_spec digest in both editions, and fenced block hashes byte-for-byte!
         import ode_canon
         ct_hash = ode_unified.module_hash_file(os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks", "ct_count_spec.ode"))

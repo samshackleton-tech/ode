@@ -549,7 +549,7 @@ class NoRegister(unittest.TestCase):
             self.assertIn(NO_REGISTER, again)
             self.assertEqual(len(recipes(again)["f"]), 1, again)
         # what the report says to write is what it gives, and it names no other declaration
-        self.assertIn("    - write `stack(x86_64) ` before each of them", report)
+        self.assertIn("    - add one line at the top of fn `f`: `stack(x86_64) a1, a2, a3, a4, a5`", report)
         named = set(re.findall(r"`stack\(x86_64\) (?:let|var) (\w+)", report))
         self.assertEqual(named, {d[3] for d in declarations}, report)
         # one that fits is lowered as it was: nothing is said, and nothing is on the stack that was not written so
@@ -924,12 +924,9 @@ fn h() -> u64
                                    f"More is refused, with the declarations to write `stack` before."),
             ("paper/quickstart.typ", f"Registers for variables: `x86_64` {xs} scalar ({xk} kept across a call), {xv} `u32x4`; `arm64` {as_} ({ak}), {av}. "
                                      f"More is refused, with the declarations to write `stack` before."),
-            ("paper/HIGH-LEVEL-ODE-SPEC.md", f"(`x86_64`: {xs} scalars, {xk} of them kept across any call, and {xv} `u32x4`; `arm64`: {as_}, {ak} and {av}), it refuses."),
         ):
             with open(os.path.join(ROOT, path), encoding="utf-8") as f:
                 self.assertIn(sentence, f.read(), path)
-        with open(os.path.join(ROOT, "paper/HIGH-LEVEL-ODE-SPEC.md"), encoding="utf-8") as f:
-            self.assertNotIn("does the compiler spill", f.read())
 
     def test_14_a_body_for_one_machine_comes_with_the_other_functions(self):
         times = "scalar `*` takes a constant factor"

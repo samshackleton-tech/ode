@@ -392,17 +392,17 @@ class WritesClauseTests(unittest.TestCase):
 
     def test_10_the_documents_teach_the_one_way(self):
         seen = 0
-        for name in ("docs/QUICKSTART.md", "paper/quickstart.typ", "paper/HIGH-LEVEL-ODE-SPEC.md"):
+        for name in ("docs/QUICKSTART.md", "paper/quickstart.typ"):
             with open(os.path.join(ROOT, name), encoding="utf-8") as f:
                 text = f.read()
             for said in re.findall(r"`writes \w+\[[^\]`]*\] = ([^`]*)`", text):
                 self.assertEqual(hl_ast.written_list(said), (said, ""), f"{name}: {said}")
                 seen += 1
-        self.assertGreaterEqual(seen, 4)                                           # counting up and down, in two documents
-        # the grammar of the specification has the use of a definition after `=`, and nothing wider
-        self.assertEqual(text.count('"]" "=" list_use'), 2)
-        self.assertEqual(text.count('"]" "=" spec_expr'), 0)
-        self.assertIn('\nlist_use  := ident ["." ident] "(" [spec_expr ("," spec_expr)*] ")"', text)
+        self.assertGreaterEqual(seen, 2)
+        # Authoritative grammar in paper/ode.typ Appendix B has `qident '(' sexpr_list? ')'` after `=`, never general `sexpr`.
+        with open(os.path.join(ROOT, "paper", "ode.typ"), encoding="utf-8") as f:
+            ode_typ = f.read()
+        self.assertIn("'writes' IDENT '[' ('..' sexpr | sexpr '..') ']' '=' qident '(' sexpr_list? ')'", ode_typ)
 
     @unittest.skipUnless(IS_LINUX_X86 and (shutil.which("cc") or shutil.which("gcc")), "runs the x86-64 code on Linux x86-64")
     def test_07_native_bytes_match_bytes_computed_here(self):

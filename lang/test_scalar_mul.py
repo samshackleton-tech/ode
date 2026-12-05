@@ -143,7 +143,7 @@ class ScalarMulTests(unittest.TestCase):
             self.assertGreater(len(rows), 60, target)
             self.assertFalse([r.name for r in rows if "mul" in r.name.lower() or "mul" in r.asm.lower() or r.name.lower().startswith("madd")], target)
         docs = {}
-        for name in ("docs/QUICKSTART.md", "paper/quickstart.typ", "paper/HIGH-LEVEL-ODE-SPEC.md"):
+        for name in ("docs/QUICKSTART.md", "paper/quickstart.typ"):
             with open(os.path.join(ROOT, name), encoding="utf-8") as f:
                 docs[name] = f.read()
             self.assertNotIn("*%", docs[name], name)
