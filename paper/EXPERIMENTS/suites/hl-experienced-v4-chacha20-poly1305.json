@@ -1,0 +1,28 @@
+{
+  "name": "hl-experienced-v4-chacha20-poly1305",
+  "description": "Targeted 6-cell causal validation on the sole remaining 0/6 frontier task (chacha20_poly1305) testing concise field-notes-only experience/v4 packs (removing 14 KB raw warmup code that caused qwen4-max R1 540s SSE timeouts), Commit 153 per-function proof cache, and Commit 155 callB-to-stack-buf diagnostic hint.",
+  "tasks": [
+    "chacha20_poly1305"
+  ],
+  "models": [
+    "openai/gpt-6.2-sol",
+    "qwen/qwen4-max",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "experience_dir": "paper/EXPERIMENTS/experience/v4",
+  "max_rounds": 5,
+  "opt_rounds": 0,
+  "api_timeout": 540,
+  "max_tokens": 32768,
+  "max_tokens_by_model": {
+    "openai/gpt-6.2-sol": 65536,
+    "qwen/qwen4-max": 65536,
+    "anthropic/claude-haiku-5.5": 65536
+  },
+  "max_usd": 6.0
+}
