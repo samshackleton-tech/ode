@@ -1433,9 +1433,9 @@ def xorCancel (s : Sym) (x y : Row) : Option Row :=
 with identity (`x ^ 0 = x`, `x ^ x = 0`, modulo plain facts), constant folding, self-cancellation
 (`(a ^ b) ^ b = a`), exact `{0,1}²` hull on 1-bit values, and `bitWidthBound` (`k ∈ [1, 8, 16, 32]`). -/
 def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
-  if Lin.isConst y = some 0 || constOf s.facts y = some 0 then (x, s)
+  if plainEq s.facts x y then (Lin.const 0, s)
+  else if Lin.isConst y = some 0 || constOf s.facts y = some 0 then (x, s)
   else if Lin.isConst x = some 0 || constOf s.facts x = some 0 then (y, s)
-  else if plainEq s.facts x y then (Lin.const 0, s)
   else
     match xorConstFold s.facts x y with
     | some r => (r, s)

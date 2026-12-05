@@ -218,14 +218,10 @@ fn span_row(
             let r = &c_regs[i];
             return match &a.kind {
                 ArgKind::Bytes(alen) => {
-                    if let Some(&rl) = reg_by_name.get(alen.as_str()) {
-                        Some((reg_map[r].clone(), reg_map[rl].clone()))
-                    } else if let Ok(cnt) = alen.parse::<u64>() {
-                        Some((reg_map[r].clone(), r_const_u64(cnt)))
-                    } else {
-                        None
-                    }
+                    let &rl = reg_by_name.get(alen.as_str())?;
+                    Some((reg_map[r].clone(), reg_map[rl].clone()))
                 }
+                ArgKind::BytesConst(cnt) => Some((reg_map[r].clone(), r_const(Int::from(*cnt)))),
                 ArgKind::Out(cnt_s) | ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
                     let cnt = cnt_s.parse::<u64>().ok()?;
                     Some((reg_map[r].clone(), r_const_u64(cnt)))
@@ -277,7 +273,7 @@ fn any_buf_sub_span(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row) -> bool {
     for a in &ctx.fn_decl.args {
         if matches!(
             a.kind,
-            ArgKind::Bytes(_) | ArgKind::Out(_) | ArgKind::Fixed(_) | ArgKind::Inout(_)
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Out(_) | ArgKind::Fixed(_) | ArgKind::Inout(_)
         ) && sub_span_of(ctx, st, b, l, &a.name)
         {
             return true;
@@ -509,11 +505,13 @@ fn c_runs(c: &FnDecl, c_arg_regs: &[String]) -> Result<CalleeRuns, String> {
                 fixeds.push((a.name.clone(), rn, cnt));
             }
             ArgKind::Bytes(alen) => {
-                if let Some(lrn) = rmap.get(alen) {
-                    regions.push((a.name.clone(), rn, Some(lrn.clone())));
-                } else if alen.parse::<usize>().is_ok() {
-                    regions.push((a.name.clone(), rn, None));
-                }
+                let Some(lrn) = rmap.get(alen) else {
+                    return Err(format!("callee `{}` bytes arg `{}` names unknown length arg `{alen}`", c.name, a.name));
+                };
+                regions.push((a.name.clone(), rn, Some(lrn.clone())));
+            }
+            ArgKind::BytesConst(_) => {
+                regions.push((a.name.clone(), rn, None));
             }
             ArgKind::ValArray { len_name, chunk, elem } => {
                 if let Some(lrn) = rmap.get(len_name) {
@@ -682,17 +680,42 @@ fn written_out_run(
 }
 
 fn bytes_len_row(
-    alen: &str,
+    kind: &ArgKind,
     rmap: &HashMap<String, String>,
     regs: &HashMap<String, Row>,
 ) -> Option<(Row, Option<String>)> {
-    if let Some(lrn) = rmap.get(alen) {
-        Some((regs[lrn].clone(), Some(lrn.clone())))
-    } else if let Ok(cnt) = alen.parse::<u64>() {
-        Some((r_const_u64(cnt), None))
-    } else {
-        None
+    match kind {
+        ArgKind::Bytes(alen) => rmap.get(alen).map(|lrn| (regs[lrn].clone(), Some(lrn.clone()))),
+        ArgKind::BytesConst(cnt) => Some((r_const(Int::from(*cnt)), None)),
+        _ => None,
     }
+}
+
+pub(crate) fn check_const_extent(
+    off: &Row,
+    span: &Int,
+    bound_row: &Row,
+    facts: &FactList,
+) -> Option<usize> {
+    if !off.v.is_empty() || off.c.is_negative() {
+        return None;
+    }
+    let end = &off.c + span;
+    if !facts.plain(&r_sub(bound_row, &r_const(end))) {
+        return None;
+    }
+    off.c.to_usize()
+}
+
+pub(crate) fn check_const_extent_usize(off: &Row, span: &Int, bound: usize) -> Option<usize> {
+    if !off.v.is_empty() || off.c.is_negative() {
+        return None;
+    }
+    let end = &off.c + span;
+    if end > Int::from(bound) {
+        return None;
+    }
+    off.c.to_usize()
 }
 
 pub fn find_run_slice(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lrow: &Row) -> Option<SpecVal> {
@@ -720,24 +743,17 @@ pub fn find_run_slice(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lrow: &Row) -
 
 fn fixed_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize, usize)> {
     let addr = &st.regs[rname];
+    let span = Int::from(n);
     if let Some((j, off, n0)) = find_in_runs(addr, &ctx.fixeds_list) {
-        if off.v.is_empty() {
-            if let Some(c) = off.c.to_usize() {
-                if c + n <= n0 {
-                    return Some((j, ctx.fixeds_list[j].1, c));
-                }
-            }
+        if let Some(c) = check_const_extent_usize(&off, &span, n0) {
+            return Some((j, ctx.fixeds_list[j].1, c));
         }
     }
     for (k, &(br, lr)) in ctx.regions_list.iter().enumerate() {
         if addr.coeff_is_one(br) {
             let off = r_sub(addr, &r_var(br));
-            if off.v.is_empty() {
-                if let Some(c) = off.c.to_usize() {
-                    if st.facts.plain(&r_sub(&lr.row(), &r_const_u64((c + n) as u64))) {
-                        return Some((ctx.fixeds_list.len() + ctx.inouts_list.len() + k, br, c));
-                    }
-                }
+            if let Some(c) = check_const_extent(&off, &span, &lr.row(), &st.facts) {
+                return Some((ctx.fixeds_list.len() + ctx.inouts_list.len() + k, br, c));
             }
         }
     }
@@ -1315,11 +1331,11 @@ fn call_arg_clean(
         let rn = &c_arg_regs[i];
         return match &a.kind {
             ArgKind::Number => !st.marks[rn],
-            ArgKind::Bytes(alen) => {
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
                 if st.marks[rn] {
                     return false;
                 }
-                let Some((lrow, lrn_opt)) = bytes_len_row(alen, rmap, &st.regs) else {
+                let Some((lrow, lrn_opt)) = bytes_len_row(&a.kind, rmap, &st.regs) else {
                     return false;
                 };
                 if let Some(ref lrn) = lrn_opt {
@@ -1471,8 +1487,8 @@ fn call_arg_expr(
                 }
                 None
             }
-            ArgKind::Bytes(alen) => {
-                let (lrow, _) = bytes_len_row(alen, rmap, &st.regs)?;
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
+                let (lrow, _) = bytes_len_row(&a.kind, rmap, &st.regs)?;
                 match find_run_slice(ctx, st, rn, &lrow)? {
                     SpecVal::Buf(b) => Some(SExpr::List(vec![
                         SExpr::Atom("name".to_string()),
@@ -1584,7 +1600,7 @@ fn check_call_quiet_with_hidden(
                     ));
                 }
             }
-            ArgKind::Bytes(alen) => {
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
                 if st.marks[rn] {
                     return Err(format!(
                         "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
@@ -1592,7 +1608,7 @@ fn check_call_quiet_with_hidden(
                     ));
                 }
                 if !hidden.contains(&a.name) {
-                    let Some((lrow, lrn_opt)) = bytes_len_row(alen, &cruns.rmap, &st.regs) else {
+                    let Some((lrow, lrn_opt)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) else {
                         return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
                     };
                     if let Some(ref lrn) = lrn_opt {
@@ -1708,8 +1724,8 @@ pub fn do_sym_call(
         let mut req_env: HashMap<String, SpecVal> = HashMap::new();
         for (i, a) in c.args.iter().enumerate() {
             let rn = &c_arg_regs[i];
-            if let ArgKind::Bytes(alen) = &a.kind {
-                if let Some((lrow, _)) = bytes_len_row(alen, &cruns.rmap, &st.regs) {
+            if matches!(a.kind, ArgKind::Bytes(_) | ArgKind::BytesConst(_)) {
+                if let Some((lrow, _)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) {
                     if let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) {
                         req_env.insert(a.name.clone(), match_b);
                         continue;
@@ -1812,16 +1828,15 @@ pub fn do_sym_call(
                 return Err("lane table cell missing in stack frame".to_string());
             };
             let mut lids: Option<Vec<usize>> = None;
+            let lane_span = Int::from(64u64) * Int::from(nb);
             if let Some((mf_j, mf_off, mf_cnt)) = find_in_runs(&a, &ctx.fixeds_list) {
-                if mf_off.v.is_empty() {
-                    if let Some(c0) = mf_off.c.to_usize() {
-                        if (c0 % 4) == 0 && c0 + 64 * nb <= mf_cnt {
-                            lids = Some(
-                                (0..(16 * nb))
-                                    .map(|k| st.tab.intern(WordNode::Input(mf_j, c0 / 4 + k)))
-                                    .collect(),
-                            );
-                        }
+                if let Some(c0) = check_const_extent_usize(&mf_off, &lane_span, mf_cnt) {
+                    if (c0 % 4) == 0 {
+                        lids = Some(
+                            (0..(16 * nb))
+                                .map(|k| st.tab.intern(WordNode::Input(mf_j, c0 / 4 + k)))
+                                .collect(),
+                        );
                     }
                 }
             }
@@ -1829,19 +1844,15 @@ pub fn do_sym_call(
                 for (kr, &(br, lr)) in ctx.regions_list.iter().enumerate() {
                     if a.coeff_is_one(br) {
                         let off = r_sub(&a, &r_var(br));
-                        if off.v.is_empty() {
-                            if let Some(c0) = off.c.to_usize() {
-                                if (c0 % 4) == 0
-                                    && st.facts.plain(&r_sub(&lr.row(), &r_const_u64((c0 + 64 * nb) as u64)))
-                                {
-                                    let j = ctx.fixeds_list.len() + ctx.inouts_list.len() + kr;
-                                    lids = Some(
-                                        (0..(16 * nb))
-                                            .map(|k| st.tab.intern(WordNode::Input(j, c0 / 4 + k)))
-                                            .collect(),
-                                    );
-                                    break;
-                                }
+                        if let Some(c0) = check_const_extent(&off, &lane_span, &lr.row(), &st.facts) {
+                            if (c0 % 4) == 0 {
+                                let j = ctx.fixeds_list.len() + ctx.inouts_list.len() + kr;
+                                lids = Some(
+                                    (0..(16 * nb))
+                                        .map(|k| st.tab.intern(WordNode::Input(j, c0 / 4 + k)))
+                                        .collect(),
+                                );
+                                break;
                             }
                         }
                     }
@@ -1971,8 +1982,10 @@ pub fn do_sym_call(
         let mut cenv: HashMap<String, SpecVal> = HashMap::new();
         for (i, a) in c.args.iter().enumerate() {
             let rn = &c_arg_regs[i];
-            if let ArgKind::Bytes(alen) = &a.kind {
-                let Some((lrow, _)) = bytes_len_row(alen, &cruns.rmap, &st.regs) else { continue };
+            if matches!(a.kind, ArgKind::Bytes(_) | ArgKind::BytesConst(_)) {
+                let Some((lrow, _)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) else {
+                    return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
+                };
                 let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) else {
                     return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
                 };
@@ -2053,16 +2066,17 @@ pub fn do_sym_call(
                 ArgKind::Number => {
                     wenv_b.insert(a.name.clone(), WVal::Num(st.regs[rn].clone()));
                 }
-                ArgKind::Bytes(alen) => {
-                    if let Some((lrow, _)) = bytes_len_row(alen, &cruns.rmap, &st.regs) {
-                        let Some((br, off, lrow)) = region_part(ctx, st, rn, &lrow) else {
-                            return Err(format!(
-                                "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
-                                a.name
-                            ));
-                        };
-                        wenv_b.insert(a.name.clone(), WVal::Span(br, off, lrow));
-                    }
+                ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
+                    let Some((lrow, _)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) else {
+                        return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
+                    };
+                    let Some((br, off, lrow)) = region_part(ctx, st, rn, &lrow) else {
+                        return Err(format!(
+                            "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
+                            a.name
+                        ));
+                    };
+                    wenv_b.insert(a.name.clone(), WVal::Span(br, off, lrow));
                 }
                 _ => {}
             }
@@ -2173,16 +2187,17 @@ pub fn do_sym_call(
                     return Err(format!("callee `{callee_nm}` fixed arg `{}` not in readable run or frame", a.name));
                 }
             }
-            ArgKind::Bytes(alen) => {
-                if let Some((lrow, _)) = bytes_len_row(alen, &cruns.rmap, &st.regs) {
-                    let Some((br, off, lrow)) = region_part(ctx, st, rn, &lrow) else {
-                        return Err(format!(
-                            "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
-                            a.name
-                        ));
-                    };
-                    wenv_w.insert(a.name.clone(), WVal::Span(br, off, lrow));
-                }
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
+                let Some((lrow, _)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) else {
+                    return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
+                };
+                let Some((br, off, lrow)) = region_part(ctx, st, rn, &lrow) else {
+                    return Err(format!(
+                        "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
+                        a.name
+                    ));
+                };
+                wenv_w.insert(a.name.clone(), WVal::Span(br, off, lrow));
             }
             ArgKind::Inout(_) => {
                 wenv_w.insert(a.name.clone(), WVal::WBytes(out_ids.clone()));

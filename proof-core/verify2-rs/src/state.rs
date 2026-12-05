@@ -127,7 +127,7 @@ pub struct RangeState {
     pub from_start: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SymState {
     pub nvars: usize,
     pub regs: HashMap<String, Row>,
@@ -308,10 +308,8 @@ impl<'a> FnCtx<'a> {
             if a.name == x {
                 return match &a.kind {
                     ArgKind::Number => true,
-                    ArgKind::Bytes(len_nm) => {
-                        self.arg_reg_idx_by_name.contains_key(len_nm)
-                            || len_nm.parse::<usize>().is_ok()
-                    }
+                    ArgKind::Bytes(len_nm) => self.arg_reg_idx_by_name.contains_key(len_nm),
+                    ArgKind::BytesConst(_) => true,
                     _ => false,
                 };
             }

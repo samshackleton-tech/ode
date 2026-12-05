@@ -260,8 +260,10 @@ def adviceFor (ctx : Ctx) : Advice :=
 private def goalVarsOf (msg : String) : List Nat := Id.run do
   let mut out : List Nat := []
   for ln in msg.splitOn "\n" do
+    if out.length >= 32 then break
     if ln.startsWith "gs " then
       for tok in (ln.splitOn " ").drop 2 do
+        if out.length >= 32 then break
         match tok.splitOn ":" with
         | [iS, cS] =>
           match iS.toNat?, cS.toInt? with
@@ -314,7 +316,7 @@ def varOrigins (ctx : Ctx) (s : Sym) (msg : String) : String := Id.run do
   let mut queue : List (Nat × Nat) := seeds.map fun v => (v, 0)
   let mut seen : List Nat := []
   let mut lines : List String := []
-  while !queue.isEmpty && lines.length < 10 do
+  while !queue.isEmpty && lines.length < 10 && seen.length < 64 do
     match queue with
     | [] => break
     | (v, depth) :: rest =>
@@ -326,7 +328,7 @@ def varOrigins (ctx : Ctx) (s : Sym) (msg : String) : String := Id.run do
           lines := lines ++ [ln]
           if depth < 2 then
             for d in deps do
-              if !seen.contains d then queue := queue ++ [(d, depth + 1)]
+              if !seen.contains d && queue.length < 64 then queue := queue ++ [(d, depth + 1)]
         | none => pure ()
   return String.join lines
 

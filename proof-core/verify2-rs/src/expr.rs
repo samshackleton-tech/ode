@@ -1252,9 +1252,10 @@ pub fn w_env(ctx: &FnCtx<'_>) -> HashMap<String, WVal> {
             ArgKind::Bytes(len_nm) => {
                 if let Some(&l_idx) = ctx.arg_reg_idx_by_name.get(len_nm) {
                     we.insert(a.name.clone(), WVal::Region(r_idx, RegionLen::Reg(l_idx)));
-                } else if let Ok(cnt) = len_nm.parse::<usize>() {
-                    we.insert(a.name.clone(), WVal::Run(r_idx, cnt));
                 }
+            }
+            ArgKind::BytesConst(cnt) => {
+                we.insert(a.name.clone(), WVal::Run(r_idx, *cnt));
             }
             ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
                 if let Ok(cnt) = cnt_s.parse::<usize>() {
@@ -1999,6 +2000,7 @@ pub fn flat_key(tab: &WordTab, v: &WVal) -> Option<FlatKey> {
         WVal::Use(h) => Some(FlatKey::Use(*h)),
         WVal::Span(r, o, l) => Some(FlatKey::Span(*r, o.clone(), l.clone())),
         WVal::Region(r, lr) => Some(FlatKey::Span(*r, r_const_i64(0), lr.row())),
+        WVal::Run(r, n) => Some(FlatKey::Span(*r, r_const_i64(0), r_const_u64(*n as u64))),
         WVal::Part(r, off, n) => {
             Some(FlatKey::Span(*r, r_const_u64(*off as u64), r_const_u64(*n as u64)))
         }

@@ -745,20 +745,27 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     out += [f"hidden {arg}" for arg, kind in c["args"] if not in_register(arg) and arg not in c["trace"] and arg not in written and arg not in tables]
     out += [f"hidden {arg}" for arg, kind in c["args"] if in_register(arg) and arg not in c["trace"]]
     if [arg for arg in written if arg in c["trace"] and arg not in kinds]: raise SystemExit(f"statement: the contract of {name}: the trace depends on a run it writes: the verifier in Lean does not read that yet")
-    def _expr_names(e):
+    def _free_names(e, bound=frozenset()):
         if not isinstance(e, tuple) or not e:
             return set()
-        if e[0] == "name":
-            return {e[1]}
+        tag = e[0]
+        if tag == "name":
+            return set() if e[1] in bound else {e[1]}
+        if tag == "each":
+            # ("each", body, var, lo, hi)
+            return _free_names(e[3], bound) | _free_names(e[4], bound) | _free_names(e[1], bound | {e[2]})
+        if tag == "the":
+            # ("the", which, var, among, cond)
+            return _free_names(e[3], bound) | _free_names(e[4], bound | {e[2]})
         out_n = set()
         for x in e[1:]:
             if isinstance(x, tuple):
-                out_n |= _expr_names(x)
+                out_n |= _free_names(x, bound)
             elif isinstance(x, list):
                 for y in x:
-                    out_n |= _expr_names(y)
+                    out_n |= _free_names(y, bound)
         return out_n
-    if r is not None and kinds and (_expr_names(r) & set(kinds)):
+    if r is not None and kinds and (_free_names(r) & set(kinds)):
         raise SystemExit(f"statement: the contract of {name} returns a number beside arguments of the kinds {', '.join(said)}: not read yet")
     # A name in an expression of the contract that is no argument's and is a constant of the specification is
     # that constant (as in a definition).

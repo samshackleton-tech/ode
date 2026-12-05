@@ -1165,9 +1165,6 @@ pub fn known_xor(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
 }
 
 fn known_xor_eq(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    if let Some(hit) = known_xor(st, x, y) {
-        return Some(hit);
-    }
     let mut best: Option<usize> = None;
     for (&idx, (a, b)) in &st.xor_parts {
         if (plain_eq(st, a, x) && plain_eq(st, b, y))
@@ -1259,14 +1256,14 @@ fn sym_xor_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
 }
 
 pub fn sym_xor_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
+    if plain_eq(st, x, y) {
+        return r_const_i64(0);
+    }
     if is_plain_zero(st, y) {
         return x.clone();
     }
     if is_plain_zero(st, x) {
         return y.clone();
-    }
-    if plain_eq(st, x, y) {
-        return r_const_i64(0);
     }
     if let Some(r) = xor_const_fold(st, x, y) {
         return r;

@@ -121,7 +121,8 @@ class TestEntailProvenanceAndXor(unittest.TestCase):
             out = r.stdout + "\n" + r.stderr
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("where:", out, f"missing `where:` provenance in:\n{out}")
-            self.assertIn("^", out, f"missing xor provenance in:\n{out}")
+            where_block = out.split("where:", 1)[1]
+            self.assertIn("^", where_block, f"missing xor provenance inside `where:` block:\n{where_block}")
 
     def test_04_need_compare_shows_byte_provenance(self):
         with tempfile.TemporaryDirectory(prefix="t2_cmp_") as td:
@@ -132,7 +133,15 @@ class TestEntailProvenanceAndXor(unittest.TestCase):
             out = r.stdout + "\n" + r.stderr
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("where:", out, f"missing `where:` provenance in:\n{out}")
-            self.assertIn("buf[", out, f"missing byte provenance `buf[...]` in:\n{out}")
+            where_block = out.split("where:", 1)[1]
+            self.assertIn("buf[", where_block, f"missing byte provenance inside `where:` block:\n{where_block}")
+
+    def test_05_sparse_row_parser_rejects_negative_indices(self):
+        sys.path.insert(0, os.path.join(ROOT, "lang"))
+        import ode_tool
+        self.assertIsNone(ode_tool._parse_sparse_row_tokens(["0", "-1:5"]))
+        self.assertIsNone(ode_tool._parse_sparse_row_tokens(["0", "-99:1"]))
+        self.assertEqual(ode_tool._parse_sparse_row_tokens(["7", "0:2", "2:-3"]), [7, 2, 0, -3])
 
 
 if __name__ == "__main__":

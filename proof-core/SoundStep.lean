@@ -3059,37 +3059,37 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
   obtain ⟨hy1, hy2, hy3⟩ := hy
   have hlt : xa ^^^ xb < M64 := by unfold M64 at *; exact Nat.xor_lt_two_pow hx1 hy1
   unfold symXorKnown
-  by_cases cy0 : (Lin.isConst y = some 0 || constOf s.facts y = some 0) = true
-  · simp only [cy0, ite_true]
-    have ey : ev ρ y = 0 := by
-      simp only [Bool.or_eq_true, decide_eq_true_eq] at cy0
-      rcases cy0 with h | h
-      · exact ev_isConst h
-      · exact constOf_sound h ρ H.facts
-    have hxb0 : xb = 0 := by omega
-    subst hxb0
-    refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, hx3⟩
-    rw [Nat.xor_zero]; exact hx2
-  · simp only [cy0, ite_false]
-    by_cases cx0 : (Lin.isConst x = some 0 || constOf s.facts x = some 0) = true
-    · simp only [cx0, ite_true]
-      have ex : ev ρ x = 0 := by
-        simp only [Bool.or_eq_true, decide_eq_true_eq] at cx0
-        rcases cx0 with h | h
+  by_cases hsm : plainEq s.facts x y = true
+  · simp only [hsm, ite_true]
+    have es : ev ρ x = ev ρ y := plainEq_sound hsm ρ H.facts
+    have hab : xa = xb := by omega
+    subst hab
+    refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, bounded_const _ _⟩
+    rw [Nat.xor_self, ev_const]; rfl
+  · simp only [hsm, ite_false]
+    by_cases cy0 : (Lin.isConst y = some 0 || constOf s.facts y = some 0) = true
+    · simp only [cy0, ite_true]
+      have ey : ev ρ y = 0 := by
+        simp only [Bool.or_eq_true, decide_eq_true_eq] at cy0
+        rcases cy0 with h | h
         · exact ev_isConst h
         · exact constOf_sound h ρ H.facts
-      have hxa0 : xa = 0 := by omega
-      subst hxa0
-      refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, hy3⟩
-      rw [Nat.zero_xor]; exact hy2
-    · simp only [cx0, ite_false]
-      by_cases hsm : plainEq s.facts x y = true
-      · simp only [cy0, cx0, hsm, Bool.false_eq_true, ite_true, ite_false]
-        have es : ev ρ x = ev ρ y := plainEq_sound hsm ρ H.facts
-        have hab : xa = xb := by omega
-        subst hab
-        refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, bounded_const _ _⟩
-        rw [Nat.xor_self, ev_const]; rfl
+      have hxb0 : xb = 0 := by omega
+      subst hxb0
+      refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, hx3⟩
+      rw [Nat.xor_zero]; exact hx2
+    · simp only [cy0, ite_false]
+      by_cases cx0 : (Lin.isConst x = some 0 || constOf s.facts x = some 0) = true
+      · simp only [cx0, ite_true]
+        have ex : ev ρ x = 0 := by
+          simp only [Bool.or_eq_true, decide_eq_true_eq] at cx0
+          rcases cx0 with h | h
+          · exact ev_isConst h
+          · exact constOf_sound h ρ H.facts
+        have hxa0 : xa = 0 := by omega
+        subst hxa0
+        refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, hy3⟩
+        rw [Nat.zero_xor]; exact hy2
       · simp only [cy0, cx0, hsm, Bool.false_eq_true, ite_false]
         cases hcf : xorConstFold s.facts x y with
         | some r =>

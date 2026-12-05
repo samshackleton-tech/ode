@@ -313,6 +313,8 @@ def _parse_sparse_row_tokens(toks):
         for tok in toks[1:]:
             i_s, c_s = tok.split(":")
             idx, c = int(i_s), int(c_s)
+            if idx < 0:
+                return None
             if c:
                 terms.append((idx, c))
                 if idx > top:

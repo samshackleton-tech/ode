@@ -35,6 +35,7 @@ impl SExpr {
 pub enum ArgKind {
     Number,
     Bytes(String),
+    BytesConst(usize),
     Out(String),
     Fixed(String),
     Inout(String),
@@ -456,7 +457,18 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
 
     let arg_kind = choice((
         kw("number").to(ArgKind::Number),
-        kw("bytes").ignore_then(s1.clone()).ignore_then(w.clone()).map(ArgKind::Bytes),
+        kw("bytes")
+            .ignore_then(s1.clone())
+            .ignore_then(w.clone())
+            .try_map(|tok: String, span| {
+                if !tok.is_empty() && tok.bytes().all(|b| b.is_ascii_digit()) {
+                    tok.parse::<usize>()
+                        .map(ArgKind::BytesConst)
+                        .map_err(|_| Rich::custom(span, "bytes constant length out of range"))
+                } else {
+                    Ok(ArgKind::Bytes(tok))
+                }
+            }),
         kw("out").ignore_then(s1.clone()).ignore_then(w.clone()).map(ArgKind::Out),
         kw("fixed").ignore_then(s1.clone()).ignore_then(w.clone()).map(ArgKind::Fixed),
         kw("inout").ignore_then(s1.clone()).ignore_then(w.clone()).map(ArgKind::Inout),
@@ -1456,5 +1468,29 @@ q
         assert_eq!(sec.items[0], ProofItem::Tag("step".to_string(), 2));
         assert!(matches!(sec.items[2], ProofItem::RefuteRows(ref rs, ref ss) if rs.len() == 2 && ss.len() == 3));
         assert!(matches!(sec.items[3], ProofItem::RefuteIdx(ref is, ref ss) if is == &[0, 1] && ss.len() == 1));
+    }
+
+    #[test]
+    fn bytes_const_decoded_once_and_rejects_overflow() {
+        let ok_stmt = "\
+fn f
+machine x86-64
+arg buf bytes 16
+arg n number
+arg dyn bytes n
+i 0 1 .ret
+";
+        let st = parse_statement_str(ok_stmt).unwrap();
+        assert_eq!(st.fns[0].args[0].kind, ArgKind::BytesConst(16));
+        assert_eq!(st.fns[0].args[2].kind, ArgKind::Bytes("n".to_string()));
+
+        let bad_stmt = "\
+fn g
+machine x86-64
+arg buf bytes 99999999999999999999999999999
+i 0 1 .ret
+";
+        let err = parse_statement_str(bad_stmt).unwrap_err();
+        assert!(err.contains("bytes constant length out of range"), "unexpected err: {err}");
     }
 }

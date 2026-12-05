@@ -1413,11 +1413,16 @@ fn verify_fn_pass(
                 env.insert(a.name.clone(), SpecVal::Buf(a.name.clone()));
                 buf_base.insert(a.name.clone(), regs[areg].clone());
                 buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
-                if let Some(&lidx) = arg_reg_idx_by_name.get(alen) {
-                    regions_list.push((ridx, RegionLen::Reg(lidx)));
-                } else if let Ok(cnt) = alen.parse::<usize>() {
-                    regions_list.push((ridx, RegionLen::Const(cnt)));
-                }
+                let Some(&lidx) = arg_reg_idx_by_name.get(alen) else {
+                    return Err(format!("bytes arg `{}` names unknown length arg `{alen}`", a.name));
+                };
+                regions_list.push((ridx, RegionLen::Reg(lidx)));
+            }
+            ArgKind::BytesConst(cnt) => {
+                env.insert(a.name.clone(), SpecVal::Buf(a.name.clone()));
+                buf_base.insert(a.name.clone(), regs[areg].clone());
+                buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
+                regions_list.push((ridx, RegionLen::Const(*cnt)));
             }
             ArgKind::Out(cnt_s) => {
                 let cnt: usize = cnt_s.parse().map_err(|e| format!("bad out len: {e}"))?;
@@ -1484,10 +1489,15 @@ fn verify_fn_pass(
     for a in &fn_decl.args {
         match &a.kind {
             ArgKind::Bytes(alen) => {
-                let len_row = match env.get(alen) {
-                    Some(SpecVal::Row(r)) => r.clone(),
-                    _ => r_const(parse_int(alen)?),
+                let Some(SpecVal::Row(len_row)) = env.get(alen) else {
+                    return Err(format!("bytes arg `{}` length `{alen}` is not a number argument", a.name));
                 };
+                let len_row = len_row.clone();
+                facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&buf_base[&a.name], &len_row)));
+                buf_len.insert(a.name.clone(), len_row);
+            }
+            ArgKind::BytesConst(cnt) => {
+                let len_row = r_const(Int::from(*cnt));
                 facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&buf_base[&a.name], &len_row)));
                 buf_len.insert(a.name.clone(), len_row);
             }
@@ -1976,6 +1986,70 @@ i 8 12 .ret
         let aligned_stmt = stmt_txt.replace("arg src fixed 16\n", "arg src fixed 16\nalign dst 16\n");
         let st_ok = parse_statement_str(&aligned_stmt).unwrap();
         assert_eq!(verify_statement(&tab, &st_ok, &pf).unwrap(), 1);
+    }
+
+    #[test]
+    fn check_const_extent_no_overflow() {
+        use crate::arith::{r_const, FactList, Int};
+        use crate::calls::{check_const_extent, check_const_extent_usize};
+
+        // Offset near usize::MAX with span 16 would wrap to 5 if added as usize.
+        let near_max = usize::MAX - 10;
+        let off = r_const(Int::from(near_max));
+        let span = Int::from(16u64);
+        let bound_row = r_const(Int::from(100u64));
+        let facts = FactList::default();
+        assert_eq!(check_const_extent(&off, &span, &bound_row, &facts), None);
+        assert_eq!(check_const_extent_usize(&off, &span, 100), None);
+        // Huge lane span (64 * nb) overflowing usize also returns None cleanly.
+        let huge_span = Int::from(64u64) * Int::from(usize::MAX / 32);
+        assert_eq!(check_const_extent(&r_const(Int::from(0u64)), &huge_span, &bound_row, &facts), None);
+        // Valid offset inside bound succeeds.
+        assert_eq!(check_const_extent(&r_const(Int::from(8u64)), &span, &bound_row, &facts), Some(8));
+        assert_eq!(check_const_extent_usize(&r_const(Int::from(8u64)), &span, 24), Some(8));
+    }
+
+    #[test]
+    fn xor_congruence_matches_lean_order_and_self_cancel_first() {
+        use crate::arith::{r_const_i64, r_sub, r_var};
+        use crate::state::SymState;
+        use crate::step::sym_xor_known;
+
+        let mut st = SymState::default();
+        let x = st.fresh_var_u64();
+        let a = st.fresh_var_u64();
+        let b = st.fresh_var_u64();
+        // Record v1 = x ^ a first, then v2 = x ^ b second (head of Lean s.known!).
+        let v1 = sym_xor_known(&mut st, &x, &a);
+        let v2 = sym_xor_known(&mut st, &x, &b);
+        assert_ne!(v1, v2);
+        // Now learn a == b.
+        st.facts.push(r_sub(&a, &b));
+        st.facts.push(r_sub(&b, &a));
+        // Lean's head-consed `knownXorEq` returns `v2` (most recent); Rust must match `v2`!
+        let got = sym_xor_known(&mut st, &x, &a);
+        assert_eq!(got, v2, "known_xor_eq must pick newest congruent entry like Lean");
+
+        // When z is known equal to 0, `z ^ z` must still return literal 0 (not row z).
+        let z = st.fresh_var_u64();
+        st.facts.push(r_sub(&r_const_i64(0), &z)); // with z >= 0, const_of(z) == Some(0)
+        assert_eq!(sym_xor_known(&mut st, &z, &z), r_const_i64(0));
+        // Suppress unused import warning on r_var if needed:
+        let _ = r_var(0);
+    }
+
+    #[test]
+    fn flat_key_handles_wval_run() {
+        use crate::arith::{r_const_i64, r_const_u64};
+        use crate::expr::flat_key;
+        use crate::state::{FlatKey, WVal};
+        use crate::word::WordTab;
+
+        let tab = WordTab::default();
+        assert_eq!(
+            flat_key(&tab, &WVal::Run(3, 16)),
+            Some(FlatKey::Span(3, r_const_i64(0), r_const_u64(16))),
+        );
     }
 }
 
