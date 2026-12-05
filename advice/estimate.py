@@ -901,6 +901,7 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
         whole = flat
     whole_sim = None
     whole_all_archs = None
+    whole_call_count = sum(1 for x in parsed if x["row"].startswith("call") or x["row"] == "bl")
     if not loops and len(dag_paths) <= 1 and parsed and arch_key in uica_sim.PIPELINES:
         whole_sim = uica_sim.simulate_loop(parsed, arch_key, iterations=3)
         if all_archs:
@@ -933,6 +934,7 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
         "memory_footprint": memory_footprint,
         "whole": whole,
         "whole_sim": whole_sim,
+        "whole_call_count": whole_call_count,
         "whole_all_archs": whole_all_archs,
         "hints": whole_hints,
         "paths": paths_summary,
@@ -1381,10 +1383,12 @@ def format_report(symbol, static_rep, mem_rep=None):
         pu = sorted((wsim.get("port_utilization") or {}).items(), key=lambda kv: -kv[1])[:4]
         pu_s = ", ".join(f"{p}={u*100:.0f}%" for p, u in pu)
         pu_note = f"; top ports: {pu_s}" if pu_s else ""
+        w_calls = int(static_rep.get("whole_call_count") or 0)
+        w_call_note = f", excludes {w_calls} callee(s)" if w_calls > 0 else ""
         lines.append(
             f"  sim:    pipeline sim ~{wsim['cycles_per_iter']:.1f} cyc/call "
             f"(bottleneck: {wsim['bottleneck']}, {wsim['fe_uops']} fe uops, "
-            f"{wsim['eliminated_moves']} elim{pu_note})"
+            f"{wsim['eliminated_moves']} elim{w_call_note}{pu_note})"
         )
         waa = static_rep.get("whole_all_archs")
         if waa:

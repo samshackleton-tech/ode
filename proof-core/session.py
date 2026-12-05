@@ -23,8 +23,8 @@ def whole(lines):
 
 
 class Session:
-    def __init__(self, statement_path, head, name, only=False, with_pc=False):
-        self.statement, self.head, self.name, self.only, self.with_pc, self.sent, self.begun, self.p, self.file = statement_path, list(head), name, only, with_pc, 0, 0, None, None
+    def __init__(self, statement_path, head, name, only=False, with_pc=False, max_facts=None):
+        self.statement, self.head, self.name, self.only, self.with_pc, self.max_facts, self.sent, self.begun, self.p, self.file = statement_path, list(head), name, only, with_pc, max_facts, 0, 0, None, None
         self.begin([])
 
     def begin(self, base):
@@ -35,7 +35,11 @@ class Session:
         self.file, self.base, self.batches, self.said = f.name, list(base), [], []      # said[k]: what was said after batch k
         self.begun += 1
         cmd = [EXE] + (["--only"] if self.only else []) + (["--with-pc"] if self.with_pc else []) + [statement.table_for(self.statement), self.statement, self.file, self.name]
-        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        env = None
+        if self.max_facts is not None:
+            env = dict(os.environ)
+            env["ODE_PROVE_MAX_FACTS"] = str(self.max_facts)
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
         self.first, more = self.read()
         if not more: self.end()                      # nothing waits: what it starts from is refused, or shows everything
 

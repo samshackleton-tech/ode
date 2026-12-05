@@ -429,7 +429,7 @@ class TestRunSuite(unittest.TestCase):
         with (run_suite.ROOT / "lang" / "ode_tool.py").open("r", encoding="utf-8") as f:
             tool = f.read()
         for words in ("with these declarations written, and nothing else changed, ", "the compiler stops next at:",
-                      "under a loop's `writes` clause", "is a run of words"):
+                      "a loop's `writes` clause", "is a word run"):
             self.assertIn(words, tool, words)
         with (run_suite.ROOT / "lang" / "ode_audit.py").open("r", encoding="utf-8") as f:
             self.assertIn("only `fn`s. Write a `fn` that computes it, with a contract that `returns {pretty}(...)`", f.read())
@@ -1280,6 +1280,72 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(len(warm["tasks"]), 4)
         self.assertEqual(set(v37["tasks"]) & set(warm["tasks"]), set())
         self.assertNotIn("amazon/ergo-1.0", v37["models"])
+
+    def test_28_straight_line_cyc_per_b_suppresses_callees_and_multi_fn(self):
+        """Straight-line `whole_sim / input_bytes_per_call` must NEVER be emitted when:
+        (a) `whole_sim` excludes callees, (b) `advise` reports multiple functions (a tiny helper
+        must never be divided by the entry function's input bytes), or (c) loops existed but were
+        filtered out because they call helpers."""
+        # Case A: single-fn whole_sim that excludes callees -> cyc_per_b must be None
+        adv_excl = (
+            "  code:   18 instructions, 72 bytes, 2 i-cache line(s) (64 B/line)\n"
+            "  sim:    pipeline sim ~10.3 cyc/call (bottleneck: alu, 18 fe uops, 0 elim, excludes 4 callee(s))\n"
+        )
+        m_a = run_suite.parse_advise_metrics(adv_excl, "arm64", input_bytes_per_call=16)
+        self.assertIsNone(m_a["cyc_per_b"])
+        self.assertIsNone(m_a["hot_loop"])
+
+        # Case B: multi-function advise report where a 2-insn helper has whole_sim (~0.7 cyc/call)
+        # and the entry function has a loop calling helpers -> must NOT produce 0.0027 cyc/B!
+        adv_multi = (
+            "  code:   2 instructions, 8 bytes, 1 i-cache line(s) (64 B/line)\n"
+            "  sim:    pipeline sim ~0.7 cyc/call (bottleneck: frontend, 2 fe uops, 0 elim)\n"
+            "  code:   80 instructions, 320 bytes, 5 i-cache line(s) (64 B/line)\n"
+            "  loop 0: +0x10..+0x90 — 40 ins, 160 B, 3 i-cache line(s), >= 12.0 cyc/iter (alu) | "
+            "pipeline sim ~15.00 cyc/iter (alu, 0 fused, across 1 load(s)/1 B, excludes 3 callee(s))\n"
+        )
+        m_b = run_suite.parse_advise_metrics(adv_multi, "arm64", input_bytes_per_call=256)
+        self.assertIsNone(m_b["cyc_per_b"])
+        self.assertIsNone(m_b["hot_loop"])
+
+        # Case C: advice.estimate.format_report prints `excludes N callee(s)` on whole_sim when calls exist
+        sys.path.insert(0, str(run_suite.ROOT / "advice"))
+        import estimate
+        rep = {
+            "target": "arm64", "arch": "apple_m", "arch_name": "Apple M", "line_bytes": 64,
+            "page_bytes": 16384, "code_bytes": 16, "icache_lines": 1, "frame_bytes": 0,
+            "memory_footprint": None,
+            "whole": {"instructions": 4, "compute_lower_bound": 2.0, "limiting": "alu",
+                      "critical_path": 2.0, "frontend_issue": 1.0, "uops": 4.0, "distinct_gpr": 2, "distinct_vec": 0},
+            "whole_sim": {"cycles_per_iter": 3.0, "bottleneck": "alu", "fe_uops": 4, "eliminated_moves": 0, "port_utilization": {}},
+            "whole_call_count": 2,
+            "whole_all_archs": None, "hints": [], "paths": None, "loops": [],
+        }
+        txt = estimate.format_report("wrapper", rep)
+        self.assertIn("excludes 2 callee(s)", txt)
+
+    def test_29_classify_failure_v38_forensic_buckets(self):
+        """`classify_failure` routes v38 forensic diagnostics out of `other` into exact buckets."""
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused in f (t.ode:10):\n  need shift\n  cannot show ...", 1),
+            "arith_need_entail",
+        )
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused in f (t.ode:10):\n  need same\n  cannot show ...", 1),
+            "arith_need_entail",
+        )
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused: a place: a byte of the run is not known written", 1),
+            "place_error",
+        )
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused: definitions opened one inside another, too many deep", 1),
+            "spec_depth_limit",
+        )
+        self.assertEqual(
+            run_suite.classify_failure("pack", "ode: t.ode: line 5: calls `spec.foo`, which is a specification `def`", 2),
+            "compile_or_parse_error",
+        )
 
 
 if __name__ == "__main__":

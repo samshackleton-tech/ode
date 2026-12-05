@@ -338,6 +338,30 @@ class TestTypedMemory(unittest.TestCase):
         with self.assertRaises(SystemExit):
             statement.contract_lines(c_fr, "free_ret")
 
+    def test_09_inline_fn_u32_run_param(self):
+        """`inline fn` accepts `N u32` typed-memory run parameters identically to `fn` contracts."""
+        src = (
+            "def add4(a, k) {\n"
+            "    [a[0] + k[0], a[1] + k[1], a[2] + k[2], a[3] + k[3]]\n"
+            "}\n\n"
+            "inline fn add_with_k(out: 4 u32, a: 4 u32, k: 4 u32) {\n"
+            "    let va: u32x4 := a.u32x4(0)\n"
+            "    let vk: u32x4 := k.u32x4(0)\n"
+            "    out.u32x4(0) := va + vk\n"
+            "}\n\n"
+            "fn sum_with_k(out: 4 u32, a: 4 u32, k: 4 u32)\n"
+            "    requires disjoint(out, a, k, 1)\n"
+            "    ensures out = add4(a, k)\n"
+            "    trace depends on nothing\n"
+            "    stack 0\n"
+            "{\n"
+            "    add_with_k(out, a, k)\n"
+            "}\n"
+        )
+        for target in ("x86_64", "arm64"):
+            r = _pack_both(src, target, fn="sum_with_k")
+            self.assertEqual(r.returncode, 0, f"pack --verifier both failed on {target}:\n{r.stdout}\n{r.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

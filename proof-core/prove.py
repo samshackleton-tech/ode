@@ -1062,7 +1062,7 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
 class Prover:
     """Finds the proof of one function. `head`: the proof's lines before what is to be found (the parts of the
     functions shown before, `for NAME`, the places); `later`: the names of the statement's functions after it."""
-    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, max_churn=None, max_fact_work=None, max_solver_work=None):
+    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, max_churn=None, max_fact_work=None, max_solver_work=None, max_facts=None):
         self.statement, self.lines, self.out, self.runs, self.later, self.budget = statement_path, head, out, 0, set(later), budget
         self.until = until                  # the time (time.time()) after which the search gives up
         self.max_lives = max_lives          # deterministic branch-split fuel per function (`t live` count)
@@ -1070,6 +1070,7 @@ class Prover:
         self.max_churn = max_churn          # deterministic per-goal backtrack cap (resets whenever proof advances)
         self.max_fact_work = max_fact_work  # deterministic total fact-inspection work cap across all queries
         self.max_solver_work = max_solver_work  # deterministic total arithmetic solver work cap across all queries
+        self.max_facts = max_facts          # optional per-session ODE_PROVE_MAX_FACTS override (e.g. secondary diagnostics)
         self.fact_work = 0
         self._solver_work_start = get_solver_work()
         self.max_proof_len = 0
@@ -1160,7 +1161,7 @@ class Prover:
             if self.session is None:
                 names = [l.split()[1] for l in self.lines if l.split()[:1] == ["for"]]
                 if not names: raise SystemExit("prove: the lines before the proof name no function (`for NAME`)")
-                self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=bool(self.wrap_pcs))
+                self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=bool(self.wrap_pcs), max_facts=self.max_facts)
             ans = self.session.ask(proof)
         self.fact_work += ans.count("\nfs ") + ans.count("\nf ") + 1
         if self.max_fact_work is not None and self.fact_work >= self.max_fact_work:
@@ -1743,7 +1744,8 @@ class ProofFailure(SystemExit):
         self.also = list(also)
 
 
-def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, later, efforts, spec, seqs, counted, reg_list):
+def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, later, efforts, spec, seqs, counted, reg_list, *,
+                        max_asks_cap=None, max_work_cap=None, max_solver_cap=None, max_facts_cap=None):
     """Find the proof of one function `symbol`; return `(done_lines, runs, n_items)` or raise `SystemExit`."""
     p, early = None, False
     for nth, fast_fail in enumerate(efforts):
@@ -1788,6 +1790,23 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             max_churn = int(os.environ.get("ODE_PROVE_MAX_CHURN", "120" if fast_fail else "2500"))
             max_fact_work = int(os.environ.get("ODE_PROVE_MAX_WORK", "1200000" if fast_fail else "2000000"))
             max_solver_work = int(os.environ.get("ODE_PROVE_MAX_SOLVER_WORK", "60000000" if fast_fail else "150000000"))
+            if max_asks_cap is not None:
+                max_asks = min(max_asks, max_asks_cap) if max_asks > 0 else max_asks_cap
+            if max_work_cap is not None:
+                max_fact_work = min(max_fact_work, max_work_cap) if max_fact_work > 0 else max_work_cap
+            if max_solver_cap is not None:
+                max_solver_work = min(max_solver_work, max_solver_cap) if max_solver_work > 0 else max_solver_cap
+            env_mf = os.environ.get("ODE_PROVE_MAX_FACTS")
+            eff_max_facts = None
+            if max_facts_cap is not None:
+                try:
+                    cur_mf = int(env_mf) if env_mf is not None else 2000
+                except ValueError:
+                    cur_mf = 2000
+                if cur_mf > 0:
+                    eff_max_facts = min(cur_mf, max_facts_cap)
+                elif env_mf is None:
+                    eff_max_facts = max_facts_cap
             timeout_s = float(os.environ.get("ODE_PROVE_TIMEOUT", "0"))
             fn_deadline = time.time() + timeout_s if timeout_s > 0 else None
             prev_place_lines = None
@@ -1821,7 +1840,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                            fast_fail=fast_fail,
                            max_churn=max_churn if max_churn > 0 else None,
                            max_fact_work=rem_fact_work,
-                           max_solver_work=rem_solver_work)
+                           max_solver_work=rem_solver_work,
+                           max_facts=eff_max_facts)
                 p.last = ""
                 p.last_proof = []
                 try:
@@ -1995,12 +2015,20 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             if not collect_all or not later:
                 raise
             from concurrent.futures import ThreadPoolExecutor
+            extra_asks = int(os.environ.get("ODE_PROVE_EXTRA_MAX_ASKS", "64"))
+            extra_work = int(os.environ.get("ODE_PROVE_EXTRA_MAX_WORK", "40000"))
+            extra_solver = int(os.environ.get("ODE_PROVE_EXTRA_MAX_SOLVER_WORK", "2000000"))
+            extra_facts = int(os.environ.get("ODE_PROVE_EXTRA_MAX_FACTS", "600"))
             def _check_extra(item):
                 idx_k, sym_k = item
                 tmp_pf = f"{out}.extra.{idx_k}"
                 try:
                     _prove_one_function(
-                        sym_k, places_of[sym_k], statement_out, tmp_pf, [], (), efforts, spec, seqs, counted, reg_list,
+                        sym_k, places_of[sym_k], statement_out, tmp_pf, [], (), [True], spec, seqs, counted, reg_list,
+                        max_asks_cap=extra_asks,
+                        max_work_cap=extra_work,
+                        max_solver_cap=extra_solver,
+                        max_facts_cap=extra_facts,
                     )
                     return None
                 except SystemExit as ex_stop:

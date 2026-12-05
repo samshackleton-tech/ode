@@ -41,7 +41,7 @@ def is_hl_inline(raw_text):
         params_s = hdr[p1 + 1:p2]
         if re.search(r"\b(?:var|const)\s+[A-Za-z_]\w*\s*:", params_s):
             return True
-        if re.search(r":\s*(?:(?:[A-Za-z0-9_]+\s+)?bytes|ptr|u64|u32|u8|u32x4|u32x16|number)\b", params_s):
+        if re.search(r":\s*(?:(?:[A-Za-z0-9_]+\s+)?(?:bytes|u32)|ptr|u64|u32|u8|u32x4|u32x16|number)\b", params_s):
             return True
         if "->" in hdr[p2 + 1:]:
             return True
@@ -59,7 +59,7 @@ def parse_hl_inline_params(name, pstr, first_line, src="<ode>"):
             if not ps:
                 continue
             pm = re.fullmatch(
-                r"(?:(var|const)\s+)?([A-Za-z_]\w*)\s*:\s*(?:([A-Za-z0-9_]+)\s+bytes|([A-Za-z0-9_]+))",
+                r"(?:(var|const)\s+)?([A-Za-z_]\w*)\s*:\s*(?:([A-Za-z0-9_]+)\s+(?:bytes|u32)|([A-Za-z0-9_]+))",
                 ps,
             )
             if not pm:

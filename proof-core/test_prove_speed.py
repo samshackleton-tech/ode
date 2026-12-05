@@ -403,6 +403,81 @@ fn named_loop_converge(buf: n bytes, n: u64) -> u64
             f"duplicate Prover session launched with identical rendered places ({len(headers_seen)} starts, {len(set(headers_seen))} unique)",
         )
 
+    def test_6_collect_all_extra_uses_bounded_quick_only_budget(self):
+        """Causal test for `_check_extra` secondary-diagnostic caps under `collect_all=True`:
+        When an early helper fails, secondary checks on downstream callers MUST run ONLY the single
+        quick pass (`fast_fail=True`, never the 6,000-ask long pass `fast_fail=False`) with tight
+        deterministic secondary caps (`budget <= 64`, `max_facts <= 600`), preventing multi-minute
+        stalls on unrolled callers just to print `also, other functions...` footnotes."""
+        import ode_audit
+        import prove
+
+        steps = "\n".join(
+            f"  let b{k}: u64 := (x >> {k % 16}) & 1\n"
+            f"  acc := acc ^ b{k}"
+            for k in range(64)
+        )
+        src = f"""fn bad_helper(x: u64) -> u64
+  requires x < 100
+  returns x
+  trace depends on x
+  stack 0
+{{
+  var acc: u64 := 0
+  for i in 0..x
+    maintains 0 <= i, i <= x
+  {{
+    acc := acc + 1
+  }}
+  return acc
+}}
+
+fn bloated_caller(x: u64) -> u64
+  requires x < 100
+  returns x
+  trace depends on x
+  stack 32
+{{
+  let h: u64 := bad_helper(x)
+  var acc: u64 := h
+{steps}
+  return acc
+}}
+"""
+        orig_init = prove.Prover.__init__
+        caller_calls = []
+
+        def _spy_init(self, *a, **kw):
+            orig_init(self, *a, **kw)
+            fn_names = [l.split()[1] for l in self.lines if l.split()[:1] == ["for"]]
+            caller_calls.append((fn_names[-1] if fn_names else "", self.fast_fail, self.budget, self.max_facts))
+
+        prove.Prover.__init__ = _spy_init
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "extra_cap.ode")
+                op = os.path.join(td, "extra_cap.o")
+                pp = os.path.join(td, "extra_cap.proof")
+                with open(sp, "w") as f:
+                    f.write(src)
+                with self.assertRaises(ode_audit.PackProofError):
+                    ode_audit.pack_verified(
+                        sp, None, op, pp,
+                        fn_name="bloated_caller", target="x86_64", c_abi=True,
+                        verifier="odeverify",
+                    )
+        finally:
+            prove.Prover.__init__ = orig_init
+
+        extra_starts = [c for c in caller_calls if c[0] != caller_calls[0][0]]
+        self.assertGreaterEqual(len(extra_starts), 1, f"expected secondary check on caller, got {caller_calls}")
+        for sym, fast_fail, budget, max_facts in extra_starts:
+            self.assertTrue(fast_fail, f"secondary check on {sym} ran slow pass (fast_fail=False): {extra_starts}")
+            self.assertIsNotNone(budget)
+            self.assertLessEqual(budget, 64, f"secondary check on {sym} budget too large: {budget}")
+            self.assertIsNotNone(max_facts)
+            self.assertLessEqual(max_facts, 600, f"secondary check on {sym} max_facts too large: {max_facts}")
+
 
 if __name__ == "__main__":
     unittest.main()

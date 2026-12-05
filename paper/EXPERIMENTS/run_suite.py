@@ -635,20 +635,27 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "contract_id_mismatch"
     if "the specification's words are not followed" in low or "bytes of the frame that are not known words" in low or "no turn of each word" in low:
         return "word_vector_rule"
+    if "definitions opened one inside another, too many deep" in low:
+        return "spec_depth_limit"
     if ("need spec" in low or "need held" in low
             or "a use of a definition opened where a number is needed" in low
             or "a number is expected (or a use of a definition whose value is held)" in low):
         return "spec_need_open"
-    if "need entail" in low or "need below" in low or "need know" in low:
+    if "need entail" in low or "need below" in low or "need know" in low or "need shift" in low or "need same" in low:
         return "arith_need_entail"
     if ("place`" in low or "place {" in low or "at the place" in low or "does not drop" in low
+            or "a byte of the run is not known written" in low
             or "a read of the frame where nothing was written" in low
             or "the frame does not hold what it held on first coming there" in low):
         return "place_error"
     if ("cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low
             or "does not read yet" in low or "a product of two unknowns" in low):
         return "unsupported_spec_or_hl"
-    if stage == "pack" and (("line " in low and ":" in low) or "every ode function must have a contract" in low):
+    if stage == "pack" and (
+        ("line " in low and ":" in low)
+        or "every ode function must have a contract" in low
+        or "which is a specification `def`" in low
+    ):
         return "compile_or_parse_error"
     return "other"
 
@@ -949,12 +956,16 @@ def parse_advise_metrics(advise_txt: str, target: str, input_bytes_per_call: int
     whole_sim = None
     whole_all_archs = {}
     in_whole_aa = False
+    fn_code_count = 0
     hl_stack_bytes = 0
     hl_spills = 0
     hl_callee_saved = 0
     hl_stack_vars = 0
     saw_hl = False
     for line in advise_txt.splitlines():
+        if re.match(r"^\s*code:\s+\d+\s+instructions\b", line):
+            fn_code_count += 1
+            continue
         m_hl = re.search(r"High-Level Ode lowering\s*\([^)]*\):\s*stack\s+(\d+)\s*B,\s*callee-saved:\s*(.+?),\s*spills:\s*(\d+)", line)
         if m_hl:
             saw_hl = True
@@ -968,7 +979,12 @@ def parse_advise_metrics(advise_txt: str, target: str, input_bytes_per_call: int
             hl_stack_vars += 1
         m_ws = re.search(r"^\s*sim:\s+pipeline sim ~([0-9.]+) cyc/call \(bottleneck:\s*([^,)]+)", line)
         if m_ws:
-            whole_sim = {"cycles_per_call": float(m_ws.group(1)), "bottleneck": m_ws.group(2).strip()}
+            m_wex = re.search(r"excludes (\d+) callee\(s\)", line)
+            whole_sim = {
+                "cycles_per_call": float(m_ws.group(1)),
+                "bottleneck": m_ws.group(2).strip(),
+                "excludes_callees": int(m_wex.group(1)) if m_wex else 0,
+            }
             in_whole_aa = False
             continue
         if "all-archs pipeline estimate (no execution):" in line and cur is None:
@@ -1026,7 +1042,13 @@ def parse_advise_metrics(advise_txt: str, target: str, input_bytes_per_call: int
     )
     load_loops = [lp for lp in loops if lp["load_bytes"] > 0 and lp["cyc_per_b"] is not None]
     if not load_loops:
-        if whole_sim is not None and input_bytes_per_call:
+        if (
+            whole_sim is not None
+            and input_bytes_per_call
+            and whole_sim.get("excludes_callees", 0) == 0
+            and fn_code_count <= 1
+            and not loops
+        ):
             cpb = whole_sim["cycles_per_call"] / float(input_bytes_per_call)
             aa_cpb = {k: round(v / float(input_bytes_per_call), 4) for k, v in whole_all_archs.items()}
             return {
