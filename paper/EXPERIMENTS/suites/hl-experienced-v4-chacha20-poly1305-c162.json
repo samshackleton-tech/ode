@@ -1,0 +1,26 @@
+{
+  "name": "hl-experienced-v4-chacha20-poly1305-c162",
+  "description": "Targeted 4-cell post-Commit-162 causal validation on chacha20_poly1305 (gpt-6.2-sol + qwen4-max across x86_64 & arm64, identical task contract and experience/v4 packs), measuring the combined impact of Commits 158-162 (hash-pinned contracted libraries + default std/ store, callB write-only out + symEnsureBytesW, disjoint AArch64 caller/leaf regs + one-line grouped stack plan + exact ODE_PROVE_MAX_FACTS source-line reporting, and synced QUICKSTART.md).",
+  "tasks": [
+    "chacha20_poly1305"
+  ],
+  "models": [
+    "openai/gpt-6.2-sol",
+    "qwen/qwen4-max"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "experience_dir": "paper/EXPERIMENTS/experience/v4",
+  "max_rounds": 5,
+  "opt_rounds": 0,
+  "perf_arms": "ode",
+  "max_tokens": 32768,
+  "max_tokens_by_model": {
+    "openai/gpt-6.2-sol": 65536,
+    "qwen/qwen4-max": 65536
+  },
+  "api_timeout": 540,
+  "max_usd": 4.0
+}
