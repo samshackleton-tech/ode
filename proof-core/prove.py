@@ -1681,6 +1681,25 @@ class Prover:
                 else:
                     self.last, self.last_proof = before, before_proof
                 if self.hard_refusal: return None
+                if in_spec:
+                    # Bound nested `t open` inside `need held` against the active iterative-deepening
+                    # `spec_max_open` budget so opening a wrapper `def` (e.g. `cc_block_w` -> `cc_state8`)
+                    # cannot unroll a recursive spec `def` for 20+ rounds before backtracking to open the
+                    # loop-exit invariant call first.
+                    tail_opens = 0
+                    for tok in reversed(proof):
+                        if tok == "t open":
+                            tail_opens += 1
+                        elif tok.startswith("t open "):
+                            tail_opens += 1
+                            break
+                        elif tok.startswith(("t held ", "t lt", "t ge", "t eq", "t gt", "r ", "s ", "p ", "q")):
+                            continue
+                        else:
+                            break
+                    if tail_opens >= max(4, 2 * self.spec_max_open):
+                        self.spec_fuel_hit = True
+                        return None
                 done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec) # no value held fits: the use is opened where it is met
                 if done is not None: return done
                 if self.hard_refusal: return None
@@ -2054,6 +2073,12 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             extra_facts = int(os.environ.get("ODE_PROVE_EXTRA_MAX_FACTS", "600"))
             def _check_extra(item):
                 idx_k, sym_k = item
+                if cdir:
+                    ck_k, _c2n_k, n2c_k = proof_cache.build_fn_key(stmt_lines, sym_k, places_of[sym_k], table_path)
+                    if ck_k and proof_cache.lookup_verified(
+                        cdir, ck_k, n2c_k, session.EXE, table_path, statement_out, sym_k,
+                    ) is not None:
+                        return None
                 tmp_pf = f"{out}.extra.{idx_k}"
                 try:
                     _prove_one_function(

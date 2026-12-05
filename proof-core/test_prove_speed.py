@@ -623,6 +623,77 @@ fn field_high(a0: u64, a1: u64, a2: u64, b0: u64, b1: u64, b2: u64) -> u64
                 )
                 self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
 
+    def test_9_wrapper_over_recursive_loop_invariant_bounds_held_open(self):
+        """Causal test for bounding nested `t open` inside `need held` while `in_spec`:
+        When a function returns a wrapper `def` (`wrap_res(x) = (loop_state(x) + init_w(x)) % 2^32`)
+        whose body calls a spec `def` (`loop_state`) proved by a 20-round loop invariant
+        (`loop_state(x) == loop_rec(acc, r)`), opening `wrap_res` first enters `need held` for
+        `loop_state` before `loop_rec(..., 20)` has collapsed. Bounding `t open` against
+        `spec_max_open` forces immediate backtracking to collapse `loop_rec(..., 20)` first,
+        closing the proof in <5s instead of unrolling 20 rounds into the solver-work budget."""
+        src = """def step_w(acc, par) {
+    if par == 0 then ((acc * 3 + 7) % 4294967296)
+    else ((acc * 5 + 11) % 4294967296)
+}
+
+def loop_rec(acc, r) {
+    if r >= 20 then acc
+    else loop_rec(step_w(acc, r % 2), r + 1)
+}
+
+def loop_state(x) { loop_rec(x, 0) }
+def init_w(x) { (x + 17) % 4294967296 }
+def wrap_res(x) { (loop_state(x) + init_w(x)) % 4294967296 }
+
+fn step_fn(acc: u64, par: u64) -> u64
+    requires acc < 4294967296, par <= 1
+    returns step_w(acc, par) below 4294967296
+    trace depends on par
+{
+    if par == 0 { return (acc * 3 + 7) & 4294967295 }
+    return (acc * 5 + 11) & 4294967295
+}
+
+fn init_fn(x: u64) -> u64
+    requires x < 4294967296
+    returns init_w(x) below 4294967296
+    trace depends on nothing
+{
+    return (x + 17) & 4294967295
+}
+
+fn wrapped_loop(x: u64) -> u64
+    requires x < 4294967296
+    returns wrap_res(x) below 4294967296
+    trace depends on nothing
+    stack 128
+{
+    var acc: u64 := x
+    for r in 0..20
+        maintains acc < 4294967296
+        maintains loop_state(x) == loop_rec(acc, r)
+    {
+        let par: u64 := r & 1
+        acc := step_fn(acc, par)
+    }
+    let y: u64 := init_fn(x)
+    return (acc + y) & 4294967295
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="t_held_wrap_") as td:
+            sp = os.path.join(td, "wrap.ode")
+            with open(sp, "w", encoding="utf-8") as f:
+                f.write(src)
+            for arch in ("x86_64", "arm64"):
+                res = ode_audit.pack_verified(
+                    sp, None,
+                    os.path.join(td, f"wrap_{arch}.o"),
+                    os.path.join(td, f"wrap_{arch}.proof"),
+                    fn_name="wrapped_loop", target=arch, c_abi=True,
+                    verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
+
 
 if __name__ == "__main__":
     unittest.main()

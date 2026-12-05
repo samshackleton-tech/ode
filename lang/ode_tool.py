@@ -1804,6 +1804,10 @@ def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, m
         reason = item.get("reason") or ""
         info = item.get("info")
         contract = item.get("contract")
+        # Secondary probing runs with a small fast-fail budget; never misreport non-hard
+        # fast-fail budget stops on already-imported `use` module functions as failures in this file.
+        if re.match(r"^m\d+__", fn_sym) and not reason.lstrip().startswith("refused:"):
+            continue
         row = None
         if info is not None and pc is not None:
             row = next((r for r in info["line_map"] if r["pc"] == pc), None)
@@ -1844,6 +1848,8 @@ def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, m
             "why": _demangle_module_names(short_why, info), "hint": _demangle_module_names(hint, info),
             "group_key": group_key,
         })
+    if not entries:
+        return ""
 
     rendered = []
     seen_groups = {}

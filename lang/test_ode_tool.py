@@ -265,6 +265,25 @@ fn f(a: n bytes, n: number)
             self.assertIn("bytes_of", h_callb)
             self.assertIn("local stack `buf`", h_callb)
 
+            # Secondary fast-fail `need ...` on imported `m\d+__` module fns is filtered,
+            # while user-file failures and hard `refused:` entries are preserved.
+            only_imp = ode_tool.format_also_proof_failures(
+                [{"fn_sym": "m3__mul_limb_fn", "pc": 16, "reason": "need spec\nc 4", "info": None, "contract": None}],
+                target="arm64",
+            )
+            self.assertEqual(only_imp, "")
+            mixed = ode_tool.format_also_proof_failures(
+                [
+                    {"fn_sym": "m3__mul_limb_fn", "pc": 16, "reason": "need spec\nc 4", "info": None, "contract": None},
+                    {"fn_sym": "user_helper", "pc": 24, "reason": "need entail\ng 0 1", "info": None, "contract": None},
+                    {"fn_sym": "m3__bad_hard", "pc": 32, "reason": "refused: bad stack", "info": None, "contract": None},
+                ],
+                target="arm64",
+            )
+            self.assertNotIn("mul_limb_fn", mixed)
+            self.assertIn("user_helper", mixed)
+            self.assertIn("bad_hard", mixed)
+
 
 if __name__ == "__main__":
     unittest.main()
