@@ -398,8 +398,9 @@ fn entry(x: u64) -> u64
         self.assertNotIn("`rows`", out)
         self.assertNotIn("`steps`", out)
         # Multiple overflowing scalar call-live params are reported together in one refusal!
-        self.assertIn("parameters ", out)
-        self.assertGreaterEqual(out.count("stack(x86_64) var saved_"), 2, out)
+        self.assertIn("stack(x86_64) c: u64", out)
+        self.assertIn("stack(x86_64) d: u64", out)
+        self.assertIn("stack(x86_64) c, d, r1", out)
 
     def test_06_private_7param_preserves_callee_passthrough_regs(self):
         # Mirror Stage 7 `v_match_r_cols95`: a 7-param private helper forwarding `(txt, tn)`
