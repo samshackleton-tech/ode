@@ -1,0 +1,45 @@
+{
+  "name": "hl-experienced-v3-fast",
+  "description": "Paired Experienced 3-model fast benchmark (78 cells = 13 held-out frontier tasks x [google/gemini-4-hydrogen, anthropic/claude-haiku-5.5, moonshotai/kimi-k3.1-pro] x 2 targets) on post-Commit-146 toolchain with private per-model self-distilled experience packs from strictly disjoint 4-task warmups.",
+  "tasks": [
+    "aes_sbox16",
+    "aes128_encrypt",
+    "aes128_ctr64",
+    "aes128_gcm",
+    "poly1305_mac",
+    "chacha20_poly1305",
+    "ct_base32_decode",
+    "ct_base64_decode",
+    "sha256_4way",
+    "ebpf",
+    "verifier_x86_decode",
+    "verifier_arm64_decode",
+    "verifier_farkas_arena"
+  ],
+  "models": [
+    "google/gemini-4-hydrogen",
+    "anthropic/claude-haiku-5.5",
+    "moonshotai/kimi-k3.1-pro"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "max_rounds": 5,
+  "opt_rounds": 0,
+  "max_tokens": 32768,
+  "max_tokens_by_model": {
+    "google/gemini-4-hydrogen": 65536,
+    "anthropic/claude-haiku-5.5": 65536,
+    "moonshotai/kimi-k3.1-pro": 65536
+  },
+  "max_truncations": 2,
+  "effort": "medium",
+  "api_timeout": 360,
+  "stall_timeout": 0,
+  "hedge_after": 45,
+  "cell_timeout": 0,
+  "max_usd": 25.0
+}

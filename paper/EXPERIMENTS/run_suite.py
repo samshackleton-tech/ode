@@ -1873,7 +1873,7 @@ def self_test_cli(targets: list[str]) -> None:
 REF_CACHE_PATH = Path.home() / ".cache" / "ode-exp-ref-cache.json"
 
 DEFAULT_FAST_MODELS = [
-    "openai/gpt-6.2-astra",
+    "google/gemini-4-hydrogen",
     "anthropic/claude-haiku-5.5",
     "moonshotai/kimi-k3.1-pro",
 ]
@@ -1912,6 +1912,7 @@ _LPT_MODEL_WEIGHT = {
     "amazon/ergo-1.0": 26,
     "meta/muse-spark-open": 26,
     "anthropic/claude-sonnet-5.5": 24,
+    "google/gemini-4-hydrogen": 20,
     "openai/gpt-6.2-astra": 16,
 }
 

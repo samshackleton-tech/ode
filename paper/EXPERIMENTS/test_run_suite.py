@@ -613,10 +613,11 @@ class TestRunSuite(unittest.TestCase):
             "google/gemini-4-neon",
             "anthropic/claude-fable-5.2",
             "meta/muse-spark-open",
+            "openai/gpt-6.2-astra",
         ):
             self.assertNotIn(dropped, run_suite.DEFAULT_FAST_MODELS)
         for kept in (
-            "openai/gpt-6.2-astra",
+            "google/gemini-4-hydrogen",
             "anthropic/claude-haiku-5.5",
             "moonshotai/kimi-k3.1-pro",
         ):
@@ -1088,7 +1089,8 @@ class TestRunSuite(unittest.TestCase):
         """Kick amazon/ergo-1.0 from DEFAULT_FAST_MODELS; classify fact-cap, compile-before-lookahead,
         need-spec, and populate `stopped_reason` cleanly."""
         self.assertNotIn("amazon/ergo-1.0", run_suite.DEFAULT_FAST_MODELS)
-        self.assertIn("openai/gpt-6.2-astra", run_suite.DEFAULT_FAST_MODELS)
+        self.assertNotIn("openai/gpt-6.2-astra", run_suite.DEFAULT_FAST_MODELS)
+        self.assertIn("google/gemini-4-hydrogen", run_suite.DEFAULT_FAST_MODELS)
         self.assertIn("anthropic/claude-haiku-5.5", run_suite.DEFAULT_FAST_MODELS)
         self.assertIn("moonshotai/kimi-k3.1-pro", run_suite.DEFAULT_FAST_MODELS)
 
@@ -1274,12 +1276,17 @@ class TestRunSuite(unittest.TestCase):
     def test_27_v37_fast_and_warmup_presets_are_disjoint_and_valid(self):
         _, v37 = run_suite.load_preset("hl-default-v37-fast")
         _, warm = run_suite.load_preset("hl-experienced-warmup-v1")
-        self.assertEqual(v37["models"], list(run_suite.DEFAULT_FAST_MODELS))
-        self.assertEqual(warm["models"], list(run_suite.DEFAULT_FAST_MODELS))
+        self.assertEqual(len(v37["models"]), 3)
+        self.assertEqual(v37["models"], warm["models"])
         self.assertEqual(len(v37["tasks"]), 13)
         self.assertEqual(len(warm["tasks"]), 4)
         self.assertEqual(set(v37["tasks"]) & set(warm["tasks"]), set())
         self.assertNotIn("amazon/ergo-1.0", v37["models"])
+        _, v39 = run_suite.load_preset("hl-default-v39-fast")
+        _, hw = run_suite.load_preset("hl-hydrogen-warmup-v1")
+        self.assertEqual(v39["models"], list(run_suite.DEFAULT_FAST_MODELS))
+        self.assertEqual(hw["models"], ["google/gemini-4-hydrogen"])
+        self.assertEqual(set(v39["tasks"]) & set(hw["tasks"]), set())
 
     def test_28_straight_line_cyc_per_b_suppresses_callees_and_multi_fn(self):
         """Straight-line `whole_sim / input_bytes_per_call` must NEVER be emitted when:
