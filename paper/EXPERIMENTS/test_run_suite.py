@@ -605,8 +605,8 @@ class TestRunSuite(unittest.TestCase):
         import http.client
         from unittest import mock
 
-        # 1. Fast default panel keeps 5 fast models and drops slow/weak/expensive ones
-        self.assertEqual(len(run_suite.DEFAULT_FAST_MODELS), 5)
+        # 1. Fast default panel keeps 3 proven fast models and drops slow/weak/expensive/non-emitting ones
+        self.assertEqual(len(run_suite.DEFAULT_FAST_MODELS), 3)
         for dropped in (
             "amazon/ergo-1.0",
             "meta/muse-wonder",
@@ -614,14 +614,13 @@ class TestRunSuite(unittest.TestCase):
             "anthropic/claude-fable-5.2",
             "meta/muse-spark-open",
             "openai/gpt-6.2-astra",
+            "x-ai/grok-4.7",
         ):
             self.assertNotIn(dropped, run_suite.DEFAULT_FAST_MODELS)
         for kept in (
             "openai/gpt-6.2-sol",
-            "x-ai/grok-4.7",
             "qwen/qwen4-max",
             "anthropic/claude-haiku-5.5",
-            "moonshotai/kimi-k3.1-pro",
         ):
             self.assertIn(kept, run_suite.DEFAULT_FAST_MODELS)
 
@@ -1092,11 +1091,10 @@ class TestRunSuite(unittest.TestCase):
         need-spec, and populate `stopped_reason` cleanly."""
         self.assertNotIn("amazon/ergo-1.0", run_suite.DEFAULT_FAST_MODELS)
         self.assertNotIn("openai/gpt-6.2-astra", run_suite.DEFAULT_FAST_MODELS)
+        self.assertNotIn("x-ai/grok-4.7", run_suite.DEFAULT_FAST_MODELS)
         self.assertIn("openai/gpt-6.2-sol", run_suite.DEFAULT_FAST_MODELS)
-        self.assertIn("x-ai/grok-4.7", run_suite.DEFAULT_FAST_MODELS)
         self.assertIn("qwen/qwen4-max", run_suite.DEFAULT_FAST_MODELS)
         self.assertIn("anthropic/claude-haiku-5.5", run_suite.DEFAULT_FAST_MODELS)
-        self.assertIn("moonshotai/kimi-k3.1-pro", run_suite.DEFAULT_FAST_MODELS)
 
         # 1. Fact cap must classify as `prover_fact_cap` (never `compile_or_parse_error`)
         self.assertEqual(
@@ -1286,13 +1284,13 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(len(warm["tasks"]), 4)
         self.assertEqual(set(v37["tasks"]) & set(warm["tasks"]), set())
         self.assertNotIn("amazon/ergo-1.0", v37["models"])
-        _, v39 = run_suite.load_preset("hl-default-v39-fast")
-        _, hw = run_suite.load_preset("hl-hydrogen-warmup-v1")
-        self.assertEqual(v39["models"], list(run_suite.DEFAULT_FAST_MODELS))
-        self.assertEqual(len(v39["tasks"]), 14)
-        self.assertIn("siphash24", v39["tasks"])
-        self.assertEqual(hw["models"], ["google/gemini-4-hydrogen"])
-        self.assertEqual(set(v39["tasks"]) & set(hw["tasks"]), set())
+        _, ev3 = run_suite.load_preset("hl-experienced-v3-fast")
+        _, wv3 = run_suite.load_preset("hl-experienced-warmup-v3")
+        self.assertEqual(ev3["models"], list(run_suite.DEFAULT_FAST_MODELS))
+        self.assertEqual(len(ev3["tasks"]), 14)
+        self.assertIn("siphash24", ev3["tasks"])
+        self.assertEqual(wv3["models"], ["openai/gpt-6.2-sol", "qwen/qwen4-max"])
+        self.assertEqual(set(ev3["tasks"]) & set(wv3["tasks"]), set())
 
     def test_28_straight_line_cyc_per_b_suppresses_callees_and_multi_fn(self):
         """Straight-line `whole_sim / input_bytes_per_call` must NEVER be emitted when:

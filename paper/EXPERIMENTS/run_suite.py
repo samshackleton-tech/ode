@@ -1874,10 +1874,8 @@ REF_CACHE_PATH = Path.home() / ".cache" / "ode-exp-ref-cache.json"
 
 DEFAULT_FAST_MODELS = [
     "openai/gpt-6.2-sol",
-    "x-ai/grok-4.7",
     "qwen/qwen4-max",
     "anthropic/claude-haiku-5.5",
-    "moonshotai/kimi-k3.1-pro",
 ]
 
 _LPT_TASK_WEIGHT = {
