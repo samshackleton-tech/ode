@@ -1,0 +1,35 @@
+{
+  "name": "hl-experienced-warmup-v2",
+  "description": "Phase 1 experience-building warmup suite (24 cells = 4 strictly disjoint Ode tasks x 3 models x 2 targets) on post-Audit-33 toolchain (Commits 139-143: typed memory regions N bytes vs N u32 with automatic 4-byte alignment, XOR congruence & vN provenance where:, overflow caller-saved scratch borrowing & stack(arch) for, value-producing comparisons & contract writes <buf>). Every task is strictly disjoint from all 13 held-out tasks in hl-default-v38-fast / hl-experienced-v2-fast. Each model's own passing solutions and self-distilled field notes form its private per-model experience pack in experience/v2/.",
+  "tasks": [
+    "utf8_valid",
+    "der_valid",
+    "blake3_compress_4way",
+    "sha512"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "anthropic/claude-haiku-5.5",
+    "moonshotai/kimi-k3.1-pro"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 5,
+  "opt_rounds": 0,
+  "max_tokens": 32768,
+  "max_tokens_by_model": {
+    "openai/gpt-6.2-astra": 65536,
+    "anthropic/claude-haiku-5.5": 65536,
+    "moonshotai/kimi-k3.1-pro": 65536
+  },
+  "max_truncations": 2,
+  "effort": "medium",
+  "api_timeout": 360,
+  "stall_timeout": 0,
+  "hedge_after": 45,
+  "cell_timeout": 0,
+  "max_usd": 20.0
+}

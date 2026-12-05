@@ -1,7 +1,7 @@
 /* Real-silicon correctness + optional throughput harness for `chacha20_4way`.
  * Contract IDs:
- *   x86_64 (`needs avx needs avx512`): 7n55vsi2oyuw2mmi77ei4konru6y5lv676dai52ho4l5ttxbnfbq
- *   arm64:                             o3rdhdtbpefcat7vhah5ueexnjrgj4zq6t3ezenmd3e4ql3df76a
+ *   x86_64 (`needs avx needs avx512`): ao4rynyrlhehda5z2f7grj3evftm3ctqrlvacpdnjtig62bvvf3q
+ *   arm64:                             4xsbwom33gj2uvqniiqahxxrloaiquaswu4sir47kiuqghfcdsqq
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -49,11 +49,11 @@ static chacha_fn load_jit(const char *path, size_t entry_off) {
 }
 #else
 #if defined(__aarch64__)
-extern void ode_o3rdhdtbpefcat7vhah5ueexnjrgj4zq6t3ezenmd3e4ql3df76a(uint8_t out[256], const uint8_t st[256]);
-#define NATIVE_SYM ode_o3rdhdtbpefcat7vhah5ueexnjrgj4zq6t3ezenmd3e4ql3df76a
+extern void ode_4xsbwom33gj2uvqniiqahxxrloaiquaswu4sir47kiuqghfcdsqq(uint8_t out[256], const uint8_t st[256]);
+#define NATIVE_SYM ode_4xsbwom33gj2uvqniiqahxxrloaiquaswu4sir47kiuqghfcdsqq
 #else
-extern void ode_7n55vsi2oyuw2mmi77ei4konru6y5lv676dai52ho4l5ttxbnfbq(uint8_t out[256], const uint8_t st[256]);
-#define NATIVE_SYM ode_7n55vsi2oyuw2mmi77ei4konru6y5lv676dai52ho4l5ttxbnfbq
+extern void ode_ao4rynyrlhehda5z2f7grj3evftm3ctqrlvacpdnjtig62bvvf3q(uint8_t out[256], const uint8_t st[256]);
+#define NATIVE_SYM ode_ao4rynyrlhehda5z2f7grj3evftm3ctqrlvacpdnjtig62bvvf3q
 #endif
 #endif
 
