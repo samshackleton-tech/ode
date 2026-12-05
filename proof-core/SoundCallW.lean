@@ -4407,7 +4407,7 @@ theorem callB_spec {ctx : Ctx} {s : Sym} {c : Contract} {plan : CallW} (h : call
     ∃ (run : String) (r n : Nat) (e : Ensure) (ids : List Nat) (env : List (String × WVal)) (args : SExpr) (vs : List WVal) (d : Def),
       c.mbounds = [] ∧ c.fixeds = [] ∧ c.inouts = [] ∧ c.returns = none ∧ c.result = none ∧
       c.outs = [(run, r, n)] ∧ c.ensures = [e] ∧ e.run = run ∧ e.lo = .num 0 ∧ e.hi = .num (n : Int) ∧
-      callRun ctx s r n = some (plan.w, plan.first, ids) ∧ calleeB ctx c s c.args c.argRegs = some env ∧
+      callRunWrite ctx s r n = some (plan.w, plan.first, ids) ∧ calleeB ctx c s c.args c.argRegs = some env ∧
       e.value = .call plan.g args ∧ own.contains plan.g = false ∧ plan.g ≠ "len" ∧
       wevalList (weval ctx s.tab.find s WFUEL env) args = some vs ∧
       findDef ctx.defs plan.g = some d ∧ flatKeys s.tab.find vs = some plan.keys ∧
@@ -4431,7 +4431,7 @@ theorem callB_spec {ctx : Ctx} {s : Sym} {c : Contract} {plan : CallW} (h : call
           next hsame =>
             have hs : (e.run = run ∧ a = 0) ∧ b = (n : Int) := by simpa using hsame
             obtain ⟨⟨erun, ha⟩, hb⟩ := hs
-            cases hcr : callRun ctx s r n with
+            cases hcr : callRunWrite ctx s r n with
             | none => simp only [hcr] at h; cases h
             | some wi =>
               obtain ⟨w, o, ids⟩ := wi
@@ -4538,7 +4538,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         subst hs'
         obtain ⟨run, r, n, e, ids, env, args, vs, d, hmb, hfx, hinouts, hret0, hres, houts, hens, erun, elo, ehi, hcr, hce, hv, hown, hglen,
           hwl, hfd, hfk, hkeys, hdl, hwords⟩ := callB_spec hplan
-        obtain ⟨xw, b, n0, how, hio, n4, hfit, hreg_r, hnow, hwi⟩ := callRun_spec hcr
+        obtain ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow⟩ := callRunWrite_spec hcr
         -- the machine at the call
         have esp := ev_isConst (ρ := ρ) hsp
         simp only [ev_sub, ev_var] at esp
@@ -4604,15 +4604,6 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               simp only [RegionLen.val, RegionLen.symRow, s1reg lr (F.arg la').2, H.reg lr (F.arg la').1]
             | const cnt => simp only [RegionLen.val, RegionLen.symRow, ev_const]
           exact ⟨b', off, nn, lb, hp, ra, g1, g3, g4, by rw [hlval]; exact g5⟩
-        -- the bytes of the part handed over to be written are bytes: its words are known written
-        obtain ⟨idlen, hwritten⟩ := writtenIds_spec (n / 4) plan.first hwi
-        have hcell : ∀ j, j < n → (st.mem (s0.reg b + 4 * plan.first + j)).val < 256 := by
-          intro j hj
-          have m := hwritten (j / 4) (by omega)
-          obtain ⟨g1, g2⟩ := H.words.wrote plan.w (plan.first + j / 4) (ids.getD (j / 4) 0) m xw b n0 how
-          have := g2 (j % 4) (by omega)
-          rw [show s0.reg b + 4 * plan.first + j = s0.reg b + 4 * (plan.first + j / 4) + j % 4 by omega, this]
-          exact Nat.mod_lt _ (by decide)
         have henv : EnvDen ctx s0 ρ s.terms env (c.env (afterCall p q i st)) :=
           calleeB_sound H c F.regs (fun r' m => s1reg r' (F.arg m).2) hspan c.args c.argRegs (fun _ m => m) hce
         have hpre : c.pre q (afterCall p q i st) := by
@@ -4722,12 +4713,8 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         rw [hfd] at hd2
         injection hd2 with hd2
         subst hd2
-        -- each byte of the part is a byte: it is as it was (the bytes of a word known), or a byte stored
-        have hcell2 : ∀ j, j < n → (s2.mem (s0.reg b + 4 * plan.first + j)).val < 256 := by
-          intro j hj
-          rcases hbytes2 (s0.reg b + 4 * plan.first + j) with hsame | hlt
-          · rw [hsame, s1mem _ (by omega)]; exact hcell j hj
-          · exact hlt
+        have hcell2 : ∀ j, j < n → (s2.mem (s0.reg b + 4 * plan.first + j)).val < 256 :=
+          fun _ _ => (s2.mem _).isLt
         -- the words the part holds
         have hnl : ((List.range (n / 4)).map fun k => load s2.mem (s0.reg b + 4 * (plan.first + k)) 4).length = n / 4 := by simp
         have hlt : ∀ v ∈ (List.range (n / 4)).map (fun k => load s2.mem (s0.reg b + 4 * (plan.first + k)) 4), v < W32 := by

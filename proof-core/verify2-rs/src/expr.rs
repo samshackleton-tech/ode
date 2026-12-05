@@ -2583,6 +2583,64 @@ pub fn check_ensuresw(
     Ok(())
 }
 
+/// Mirror of `Core.lean:symEnsureBytesW`: `ensures RUN[a .. b] = EXPR` satisfied directly by a
+/// `callB` result (`WVal::WBytes(ids)`) written as words of `RUN` at `[a/4 .. b/4)`.
+pub fn check_ensure_bytes_w(
+    ctx: &FnCtx<'_>,
+    st_r: &SymState,
+    run_nm: &str,
+    lo_e: &SExpr,
+    hi_e: &SExpr,
+    val_e: &SExpr,
+) -> bool {
+    if ctx.fn_decl.result.is_some()
+        || !ctx.fn_decl.lanes.is_empty()
+        || ctx
+            .fn_decl
+            .args
+            .iter()
+            .any(|a| matches!(a.kind, crate::parser::ArgKind::Fixed(_) | crate::parser::ArgKind::Inout(_)))
+    {
+        return false;
+    }
+    let Some((w_idx, &(_, _, out_n))) = ctx
+        .outs_list
+        .iter()
+        .enumerate()
+        .find(|(_, (onm, _, _))| onm == run_nm)
+    else {
+        return false;
+    };
+    let parse_num = |e: &SExpr| -> Option<i64> {
+        let items = e.as_list()?;
+        if items.len() == 2 && items[0].as_atom() == Some("num") {
+            items[1].as_atom()?.parse::<i64>().ok()
+        } else {
+            None
+        }
+    };
+    let (Some(a), Some(b)) = (parse_num(lo_e), parse_num(hi_e)) else {
+        return false;
+    };
+    if a < 0 || a % 4 != 0 || a > b || (b - a) % 4 != 0 || b > out_n as i64 {
+        return false;
+    }
+    let we = w_env(ctx);
+    let Some(WVal::WBytes(ids)) = weval(ctx, &st_r.tab, st_r, &we, val_e, 1000) else {
+        return false;
+    };
+    if ids.len() * 4 != (b - a) as usize {
+        return false;
+    }
+    let first_w = (a as usize) / 4;
+    for (k_w, &tid) in ids.iter().enumerate() {
+        if st_r.wrote_w.get(&(w_idx, first_w + k_w)) != Some(&tid) {
+            return false;
+        }
+    }
+    true
+}
+
 // ---------------------------------------------------------------------------
 // Place / loop invariant helpers (`lanes`, `cells`, `wrote` range)
 // ---------------------------------------------------------------------------

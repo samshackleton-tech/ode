@@ -547,7 +547,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         cases V.pure_ok h
         obtain ⟨run, r, n, e, ids, env, args, vs, d, hmb, hfx, _, hret0, hres, houts, hens, erun, elo, ehi, hcr, hce, hv, hown, hglen,
           hwl, hfd, hfk, hkeys, hdl, hwords⟩ := callB_spec hplan
-        obtain ⟨xw, b, n0, how, hio, n4, hfit, hreg_r, hnow, hwi⟩ := callRun_spec hcr
+        obtain ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow⟩ := callRunWrite_spec hcr
         have hwm := List.mem_of_getElem? how
         have hout := E.outAt hwm
         have rmem : (run, r, n) ∈ c.outs := by rw [houts]; exact List.mem_cons_self ..

@@ -2056,8 +2056,8 @@ pub fn do_sym_call(
         if !(erun == run_o && *elo == zero_e && *ehi == hi_e) {
             return Err("byte-output callee ensures must cover full out run".to_string());
         }
-        let Some((w_idx, first_w, _)) = call_run(ctx, st, ro, n_o) else {
-            return Err("byte-output callee out run not whole known words of caller inout".to_string());
+        let Some((w_idx, first_w, _)) = call_run_write(ctx, st, ro, n_o) else {
+            return Err("byte-output callee out run not whole words of caller writable output".to_string());
         };
         let mut wenv_b: HashMap<String, WVal> = HashMap::new();
         for (i, a) in c.args.iter().enumerate() {

@@ -3662,6 +3662,122 @@ theorem symEnsureW_sound {p : Program} (E : Setting ctx p s0) (hpv : ctx.contrac
     | _ => exact (refuse_ok h).elim
   | _ => simp only [hv] at h; exact (refuse_ok h).elim
 
+private theorem envIn_eq_envWIn (c : Contract) (s0 : State) :
+    ∀ (args : List (String × Kind)) (regs : List Nat),
+      args.all (fun (_, k) => match k with | .fixed _ | .inout _ => false | _ => true) = true →
+      envIn c s0 args regs = envWIn c s0 args regs
+  | [], _, _ => rfl
+  | (_, k) :: _, [], _ => by cases k <;> rfl
+  | (n, k) :: args, r :: regs, hall => by
+    simp only [List.all_cons, Bool.and_eq_true] at hall
+    cases k with
+    | fixed _ => simp at hall
+    | inout _ => simp at hall
+    | number => simp only [envIn, envWIn, envIn_eq_envWIn c s0 args regs hall.2]
+    | bytes _ => simp only [envIn, envWIn, envIn_eq_envWIn c s0 args regs hall.2]
+    | bytesConst _ => simp only [envIn, envWIn, envIn_eq_envWIn c s0 args regs hall.2]
+    | out _ => simp only [envIn, envWIn, envIn_eq_envWIn c s0 args regs hall.2]
+    | valArray _ _ _ => simp only [envIn, envWIn, envIn_eq_envWIn c s0 args regs hall.2]
+
+private theorem ofWords_wordBytes : ∀ (ws : List Nat), (∀ w ∈ ws, w < W32) →
+    ofWords (ws.map Val.word) = some (wordBytes ws)
+  | [], _ => rfl
+  | w :: rest, hlt => by
+    have hw : w < W32 := hlt w (List.mem_cons_self ..)
+    have hrest := ofWords_wordBytes rest (fun x hx => hlt x (List.mem_cons_of_mem _ hx))
+    simp only [List.map_cons, ofWords, wordBytes, hrest, Option.map_some]
+    rw [if_pos (by simp only [W32] at hw ⊢; omega)]
+
+private theorem wden_word_list (wf : WF ctx s) (ids : List Nat) :
+    WDen ctx s0 ρ s.terms (.list (ids.map fun i => WVal.word [(i, 1)]))
+      (.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i))) := by
+  induction ids with
+  | nil => exact WDen.nil
+  | cons i more ih =>
+    simp only [List.map_cons]
+    have h1 : WDen ctx s0 ρ s.terms (.word [(i, 1)]) (.word (den (inpOf ctx s0) ρ s.terms i)) := by
+      have := WDen.word (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) [(i, 1)]
+      simpa [sumTerms, Nat.one_mul, Nat.add_zero, Nat.mod_eq_of_lt (Holds.den_lt (ctx := ctx) (s0 := s0) (ρ := ρ) wf i)] using this
+    exact WDen.cons h1 ih
+
+/-- An `ensures RUN[a .. b] = EXPR` that `symEnsureBytesW` passed holds of the return state `st'`. -/
+theorem symEnsureBytesW_sound {p : Program} (E : Setting ctx p s0) (hpv : ctx.contract.preVals ctx.defs s0)
+    {e : Ensure} {st' : State}
+    (h : symEnsureBytesW ctx s e = true) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hmem : st'.mem = st.mem) :
+    e.holds ctx.contract ctx.defs s0 st' := by
+  unfold symEnsureBytesW at h
+  split at h
+  · contradiction
+  · next hguard =>
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hguard
+    have hres : ctx.contract.result = none := by
+      cases hr : ctx.contract.result with
+      | none => rfl
+      | some _ => simp [hr] at hguard
+    have htb : ctx.contract.tables = [] := by
+      cases ht : ctx.contract.tables with
+      | nil => rfl
+      | cons _ _ => simp [ht] at hguard
+    have hargs : ctx.contract.args.all (fun (_, k) => match k with | .fixed _ | .inout _ => false | _ => true) = true := by
+      cases ha : ctx.contract.args.all (fun (_, k) => match k with | .fixed _ | .inout _ => false | _ => true) with
+      | true => rfl
+      | false => exact absurd ha hguard.2
+    have henv_eq : ctx.contract.envAfter s0 st' = ctx.contract.envW s0 := by
+      simp only [Contract.envAfter, hres, Contract.env, Contract.envW, Contract.lanesEnv, htb, List.map_nil, List.nil_append]
+      exact envIn_eq_envWIn ctx.contract s0 ctx.contract.args ctx.contract.argRegs hargs
+    cases hfo : findOutNamed e.run ctx.contract.outs 0 with
+    | none => simp only [hfo] at h; contradiction
+    | some wn =>
+      obtain ⟨w, n⟩ := wn
+      cases hlo : e.lo with
+      | num a =>
+        cases hhi : e.hi with
+        | num b =>
+          simp only [hfo, hlo, hhi] at h
+          split at h
+          · next hrange =>
+            obtain ⟨ha0, ha4, hab, hba4, hbn⟩ := hrange
+            cases hwv : weval ctx s.tab.find s WFUEL (wenv ctx.contract) e.value with
+            | none => simp only [hwv] at h; contradiction
+            | some v =>
+              cases v with
+              | wbytes ids =>
+                simp only [hwv, Bool.and_eq_true, beq_iff_eq] at h
+                obtain ⟨hlen, hww⟩ := h
+                obtain ⟨rr, _, hw⟩ := findOutNamed_spec hfo
+                have hw' : ctx.contract.outs[w]? = some (e.run, rr, n) := by simpa using hw
+                obtain ⟨B, hB⟩ := held_bound H hpv
+                obtain ⟨val, eval_v, dval⟩ := weval_sound H wf hpv hB WFUEL _ _ e.value _ hwv (wenv_sound E H)
+                cases dval
+                have hdw := wden_word_list (ctx := ctx) (s0 := s0) (ρ := ρ) (s := s) wf ids
+                obtain ⟨bs, eo, blen, hm⟩ := written_words H wf hw' (ids.map fun i => WVal.word [(i, 1)])
+                  (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)) (a.toNat / 4) hww hdw
+                have how : ofWords (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)) =
+                    some (wordBytes (ids.map (den (inpOf ctx s0) ρ s.terms))) := by
+                  have em : (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)) =
+                      (ids.map (den (inpOf ctx s0) ρ s.terms)).map Val.word := by
+                    rw [List.map_map]; rfl
+                  rw [em]
+                  exact ofWords_wordBytes _ (fun x hx => by
+                    obtain ⟨i, _, rfl⟩ := List.mem_map.mp hx
+                    exact Holds.den_lt (ctx := ctx) (s0 := s0) (ρ := ρ) wf i)
+                rw [how] at eo
+                injection eo with hwb
+                refine ⟨rr, n, a, b, bs, List.mem_of_getElem? hw', ⟨1, by simp [hlo, evalSpec]; omega⟩,
+                  ⟨1, by simp [hhi, evalSpec]; omega⟩, ⟨WFUEL + B, ?_⟩, ha0, ?_, hbn, ?_⟩
+                · rw [henv_eq, eval_v, hwb]; rfl
+                · simp only [List.length_map] at blen; omega
+                · intro k hk
+                  have hk' := hm k hk
+                  have e4 : 4 * (a.toNat / 4) = a.toNat := by omega
+                  rw [e4] at hk'
+                  obtain ⟨_, e⟩ := List.getElem?_eq_some_iff.mp hk'
+                  rw [hmem]; exact e.symm
+              | _ => simp only [hwv] at h; contradiction
+          · contradiction
+        | _ => simp only [hfo, hlo, hhi] at h; contradiction
+      | _ => simp only [hfo, hlo] at h; contradiction
+
 end
 
 end Ode

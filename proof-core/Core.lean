@@ -4282,6 +4282,22 @@ def symEnsureW (ctx : Ctx) (s : Sym) (e : EnsureW) : V Unit :=
     else refuse "an `ensures` of a whole run that is not the bytes of words: not here yet"
   | _ => refuse "an `ensures` of a whole run that is not the bytes of words: not here yet"
 
+/-- `ensures RUN[a .. b] = EXPR` satisfied directly by a `callB` result (`WVal.wbytes ids`)
+written as words of `RUN` at `[a/4 .. b/4)`. -/
+def symEnsureBytesW (ctx : Ctx) (s : Sym) (e : Ensure) : Bool :=
+  if ctx.contract.result.isSome || !ctx.contract.tables.isEmpty ||
+     !ctx.contract.args.all (fun (_, k) => match k with | .fixed _ | .inout _ => false | _ => true) then false
+  else match findOutNamed e.run ctx.contract.outs 0, e.lo, e.hi with
+    | some (w, n), .num a, .num b =>
+      if 0 ≤ a ∧ a % 4 = 0 ∧ a ≤ b ∧ (b - a) % 4 = 0 ∧ b ≤ (n : Int) then
+        match weval ctx s.tab.find s WFUEL (wenv ctx.contract) e.value with
+        | some (.wbytes ids) =>
+          ids.length * 4 == (b - a).toNat &&
+          wordsWritten s.tab.find s.wroteW w (a.toNat / 4) (ids.map fun i => WVal.word [(i, 1)])
+        | _ => false
+      else false
+    | _, _, _ => false
+
 /-! ### Rows the proof file gives
 
 `weval` follows a comparison of two numbers only where one fact says it, and a call's rules look among
@@ -4346,7 +4362,8 @@ def symRetBelow (ctx : Ctx) (s : Sym) : V Unit :=
 
 def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
   each (symEnsureKnown ctx s) ctx.contract.ensuresW
-  let s ← fold (symEnsure ctx (symEnvAfter ctx.contract s)) s ctx.contract.ensures
+  let env := symEnvAfter ctx.contract s
+  let s ← fold (fun s e => if symEnsureBytesW ctx s e then pure s else symEnsure ctx env s e) s ctx.contract.ensures
   symRetBelow ctx s
   match ctx.contract.returns with
   | none => pure ()
@@ -5607,8 +5624,8 @@ def callB (ctx : Ctx) (s : Sym) (c : Contract) : Except String CallW :=
         if !(e.run == run && a == 0 && b == (n : Int)) then
           .error "a called function's `ensures` of a part of the run it writes: not here yet"
         else
-          match callRun ctx s r n with
-          | none => .error "a called function is given to write what is not whole words of a run this function may read and write, each of them known"
+          match callRunWrite ctx s r n with
+          | none => .error "a called function is given to write what is not whole words of a run this function may write"
           | some (w, o, _) =>
             match calleeB ctx c s c.args c.argRegs with
             | none => .error "a called function is given a run of bytes that is no part of a run of bytes this function was given"

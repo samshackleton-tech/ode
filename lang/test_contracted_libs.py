@@ -339,6 +339,73 @@ fn ks_xor_byte(kn: knn bytes, knn: number, ctr: u64, pos: u64, plain: u8) -> u64
                         f"{arch}: expected only outer caller proved (0 of 12 ChaCha20 fns), got {seen_proved}",
                     )
 
+    def test_05_real_crypto_std_chacha20_block_ensures_compiled_lib(self):
+        """Pure write-only `out: 64 bytes` caller invoking 13-fn `std/chacha20.ode`
+        (`chacha20_block`, `ensures out = ...`) purely by its 52-char contract ID via
+        `callB` -> `callRunWrite`, dual-verified by both Lean `odeverify` and Rust
+        `ode-verify2` on both x86-64 and AArch64 with zero prover re-runs on ChaCha20."""
+        cc_src = os.path.join(ROOT, "std", "chacha20.ode")
+        with tempfile.TemporaryDirectory(prefix="t_clib_ccb_") as td:
+            lib_dir = os.path.join(td, "libs")
+            app_dir = os.path.join(td, "app")
+            os.makedirs(lib_dir)
+            os.makedirs(app_dir)
+            for arch in ("x86_64", "arm64"):
+                with self.subTest(arch=arch):
+                    lib_o = os.path.join(lib_dir, f"ccb.{arch}.o")
+                    lib_p = os.path.join(lib_dir, f"ccb.{arch}.proof")
+                    r_lib = ode_audit.pack_verified(
+                        cc_src, None, lib_o, lib_p,
+                        fn_name="chacha20_block", target=arch, c_abi=True, verifier="both",
+                    )
+                    self.assertEqual(r_lib["verdict"], "shown")
+                    cid_cc = r_lib["contract_b32"]
+
+                    caller = os.path.join(app_dir, f"use_ccb_{arch}.ode")
+                    with open(caller, "w", encoding="utf-8") as f:
+                        f.write(f'''\
+use cc = "{cid_cc}"
+
+fn two_ctr_block(out: 64 bytes, kn: knn bytes, knn: number, ctr: u64)
+    requires disjoint(out, kn, 1), knn >= 44, knn <= 44, ctr < 4294967295
+    ensures out = cc.spec(kn, ctr + 1)
+    trace depends on knn, ctr
+{{
+    let c1: u64 := ctr + 1
+    return cc(out, kn, knn, c1)
+}}
+''')
+                    old_cache = os.environ.get("ODE_PROOF_CACHE")
+                    os.environ["ODE_PROOF_CACHE"] = "0"
+                    seen_proved = []
+                    orig_prove_one = prove._prove_one_function
+
+                    def spy_prove_one(sym, *a, **kw):
+                        seen_proved.append(sym)
+                        return orig_prove_one(sym, *a, **kw)
+
+                    prove._prove_one_function = spy_prove_one
+                    try:
+                        r_app = ode_audit.pack_verified(
+                            caller, None,
+                            os.path.join(app_dir, f"app.{arch}.o"),
+                            os.path.join(app_dir, f"app.{arch}.proof"),
+                            fn_name="two_ctr_block", target=arch, c_abi=True,
+                            stores=[lib_dir], verifier="both",
+                        )
+                    finally:
+                        prove._prove_one_function = orig_prove_one
+                        if old_cache is None:
+                            os.environ.pop("ODE_PROOF_CACHE", None)
+                        else:
+                            os.environ["ODE_PROOF_CACHE"] = old_cache
+
+                    self.assertEqual(r_app["verdict"], "shown")
+                    self.assertEqual(
+                        len(seen_proved), 1,
+                        f"{arch}: expected only outer caller proved (0 of 13 ChaCha20 fns), got {seen_proved}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

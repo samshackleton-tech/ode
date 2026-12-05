@@ -390,6 +390,42 @@ theorem symEnsureKnown_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
   have C := symKnow_sound (ctx := ctx) KNOWN e1 H wf
   exact symEnsureW_sound E hpv h C.holds C.wf hmem
 
+private theorem symEnsuresOrW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} :
+    ∀ {es : List Ensure} {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st st' : State},
+    fold (fun s e => if symEnsureBytesW ctx s e then pure s else symEnsure ctx env s e) s es items = .ok (s', rest) →
+    Holds ctx s0 ρ s st → WF ctx s → EnvB s.nvars env →
+    (∀ ρ', Agree s.nvars ρ ρ' → semEnv ctx s0 ρ' env = ctx.contract.envAfter s0 st') → st'.mem = st.mem →
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ (ctx.contract.preVals ctx.defs s0 → ∀ e ∈ es, e.holds ctx.contract ctx.defs s0 st')
+  | [], s, s', items, rest, ρ, st, st', h, H, wf, _, _, _ => by
+    simp only [fold] at h
+    have := V.pure_ok h
+    injection this with h1 _
+    subst h1
+    exact ⟨ρ, Carried.here H wf, (fun _ _ m => nomatch m)⟩
+  | e :: more, s, s', items, rest, ρ, st, st', h, H, wf, hb, henv, hmem => by
+    simp only [fold] at h
+    obtain ⟨s1, r1, e1, h2⟩ := V.bind_ok h
+    cases hbw : symEnsureBytesW ctx s e with
+    | true =>
+      simp only [hbw, ↓reduceIte] at e1
+      have := V.pure_ok e1
+      injection this with hs1 _
+      subst hs1
+      obtain ⟨ρ2, c2, hrest⟩ := symEnsuresOrW_sound E h2 H wf hb henv hmem
+      refine ⟨ρ2, c2, fun hpv e' m => ?_⟩
+      rcases List.mem_cons.mp m with rfl | m
+      · exact symEnsureBytesW_sound E hpv hbw H wf hmem
+      · exact hrest hpv e' m
+    | false =>
+      simp only [hbw, Bool.false_eq_true, ↓reduceIte] at e1
+      obtain ⟨ρ1, c1, he⟩ := symEnsure_sound E e1 H wf hb henv hmem
+      obtain ⟨ρ2, c2, hrest⟩ := symEnsuresOrW_sound E h2 c1.holds c1.wf (hb.mono c1.mono)
+        (fun ρ' a => henv ρ' (Agree.trans c1.mono c1.agree a)) hmem
+      refine ⟨ρ2, c1.then c2, fun hpv e' m => ?_⟩
+      rcases List.mem_cons.mp m with rfl | m
+      · exact he
+      · exact hrest hpv e' m
+
 private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {items : Items}
     {r : Unit × Items} {ρ : Nat → Int} {st : State}
     (hsp' : s.sp = some 0) (hcs' : ∀ r ∈ ctx.contract.keeps, s.reg r = Lin.var r)
@@ -438,10 +474,10 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
       show (name, semv ctx s0 ρ' (.lin (s.reg ctx.contract.retReg))) :: semEnv ctx s0 ρ' (symEnv ctx.contract) = _
       rw [hsym]
       simp only [semv, hrax, hrax']
-  obtain ⟨ρE, cE, hens⟩ := symEnsures_sound E en H wf henvB henv hmem
+  obtain ⟨ρE, cE, hens⟩ := symEnsuresOrW_sound E en H wf henvB henv hmem
   obtain ⟨_, rB, hrb, h⟩ := V.bind_ok h
   have habove := E.above
-  refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, ?_, ?_, (fun hpv => ⟨hens, hensW hpv⟩), fun r hr => by rw [hvec]; exact H.vecIntact r (hkv' r hr), ?_⟩
+  refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, ?_, ?_, (fun hpv => ⟨hens hpv, hensW hpv⟩), fun r hr => by rw [hvec]; exact H.vecIntact r (hkv' r hr), ?_⟩
   · intro r hr
     obtain ⟨lt, ne, _⟩ := keeps_spec hr
     rw [hreg r ne]

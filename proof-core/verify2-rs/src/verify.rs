@@ -15,7 +15,8 @@ use crate::calls::{
     do_sym_call, tail_frame_operands_ok, validate_calling_conv,
 };
 use crate::expr::{
-    as_num, assume_fact, cells_shown, check_ensuresw, check_fact, each_of, entail, entail_eq,
+    as_num, assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of,
+    entail, entail_eq,
     eval_sexpr, expand_eq, filled_bytes, lanes_shown, linpre_row, quot_rem, range_shown,
     refute_dead, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg,
 };
@@ -408,6 +409,9 @@ fn check_return_body(
         check_ensuresw(ctx, st_r, run_nm, *part, val_e, stream)?;
     }
     for (run_nm, lo_e, hi_e, val_e) in &ctx.fn_decl.ensures {
+        if check_ensure_bytes_w(ctx, st_r, run_nm, lo_e, hi_e, val_e) {
+            continue;
+        }
         let Some(&out_len) = ctx.out_len.get(run_nm) else {
             return Err(format!("ensures names unknown out buffer `{run_nm}`"));
         };
