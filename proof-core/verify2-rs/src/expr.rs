@@ -494,6 +494,11 @@ pub fn eval_sexpr(
                         };
                         return Ok(SpecVal::Row(r_const(val)));
                     }
+                    if !lv.v.is_empty() {
+                        if let Some((q, rem)) = sym_split(&st.facts, &lv, &rv.c, &st.word32_vars) {
+                            return Ok(SpecVal::Row(if bop == "%" { rem } else { q }));
+                        }
+                    }
                     let nn = (lv.v.is_empty() && !lv.c.is_negative()) || st.facts.contains_exact(&lv);
                     let (q, rem) = quot_rem(&lv, &rv.c, st, nn);
                     Ok(SpecVal::Row(if bop == "%" { rem } else { q }))

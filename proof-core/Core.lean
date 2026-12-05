@@ -2809,8 +2809,11 @@ def sdivMod (quot : Bool) (kind : String) (s : Sym) (x y : Row) : V (SRes × Sym
           let qr := s.quotRem x m
           pure (.val (.lin (if quot then qr.1 else qr.2.1)), qr.2.2)
       | none =>
-        let qr := s.quotRem x m
-        pure (.val (.lin (if quot then qr.1 else qr.2.1)), qr.2.2)
+        match symSplit s.facts s.known x m with
+        | some (q, r) => pure (.val (.lin (if quot then q else r)), s)
+        | none =>
+          let qr := s.quotRem x m
+          pure (.val (.lin (if quot then qr.1 else qr.2.1)), qr.2.2)
     else refuse s!"a {kind} by a number that is not above zero"
   | none => refuse s!"a {kind} by what is no number of the specification: not here yet"
 

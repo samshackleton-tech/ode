@@ -946,13 +946,26 @@ theorem smod_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
           simp [binop, semv, nr, ym, pos]
       | none =>
         simp only [hxk] at h
-        have := V.pure_ok h
-        injection this with hp _
-        injection hp with h1 h2
-        subst h1 h2
-        obtain ⟨ρ', c, _, nr, _, br⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
-        refine ⟨ρ', c, _, rfl, br, ?_⟩
-        simp [binop, semv, nr, ym, pos]
+        cases hs : symSplit s.facts s.known x m with
+        | some qr =>
+          obtain ⟨q, r⟩ := qr
+          simp only [hs] at h
+          have := V.pure_ok h
+          injection this with hp _
+          injection hp with h1 h2
+          subst h1 h2
+          obtain ⟨_, nr, _, br⟩ := symSplit_sound H.facts H.known hx pos hs
+          refine ⟨ρ, Carried.here H wf, _, rfl, br, ?_⟩
+          simp [binop, semv, nr, ym, pos]
+        | none =>
+          simp only [hs] at h
+          have := V.pure_ok h
+          injection this with hp _
+          injection hp with h1 h2
+          subst h1 h2
+          obtain ⟨ρ', c, _, nr, _, br⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
+          refine ⟨ρ', c, _, rfl, br, ?_⟩
+          simp [binop, semv, nr, ym, pos]
     next => exact (refuse_ok h).elim
 
 /-- A quotient: what `Sym.quotRem` gives is the quotient there is. -/
@@ -990,13 +1003,26 @@ theorem sdiv_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
           simp [binop, semv, nq, ym, pos]
       | none =>
         simp only [hxk] at h
-        have := V.pure_ok h
-        injection this with hp _
-        injection hp with h1 h2
-        subst h1 h2
-        obtain ⟨ρ', c, nq, _, bq, _⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
-        refine ⟨ρ', c, _, rfl, bq, ?_⟩
-        simp [binop, semv, nq, ym, pos]
+        cases hs : symSplit s.facts s.known x m with
+        | some qr =>
+          obtain ⟨q, r⟩ := qr
+          simp only [hs] at h
+          have := V.pure_ok h
+          injection this with hp _
+          injection hp with h1 h2
+          subst h1 h2
+          obtain ⟨nq, _, bq, _⟩ := symSplit_sound H.facts H.known hx pos hs
+          refine ⟨ρ, Carried.here H wf, _, rfl, bq, ?_⟩
+          simp [binop, semv, nq, ym, pos]
+        | none =>
+          simp only [hs] at h
+          have := V.pure_ok h
+          injection this with hp _
+          injection hp with h1 h2
+          subst h1 h2
+          obtain ⟨ρ', c, nq, _, bq, _⟩ := quotRem_sound (ctx := ctx) (s0 := s0) H wf hx pos
+          refine ⟨ρ', c, _, rfl, bq, ?_⟩
+          simp [binop, semv, nq, ym, pos]
     next => exact (refuse_ok h).elim
 
 theorem sxor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}

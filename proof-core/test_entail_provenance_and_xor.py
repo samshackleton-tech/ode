@@ -260,6 +260,44 @@ class TestEntailProvenanceAndXor(unittest.TestCase):
                 self.assertIn("shown", r.stdout + r.stderr)
                 self.assertLess(dt, 5.0, f"xor_chain_fast {arch} took {dt:.2f}s (expected < 5.0s)")
 
+    def test_09_sdiv_smod_sym_split_matches_packed_bytes(self):
+        """Spec `/` and `%` apply `symSplit` on packed byte sums, matching direct high-byte extracts."""
+        src = (
+            "def le32(buf, off) {\n"
+            "    buf[off] + 256 * buf[off + 1] + 65536 * buf[off + 2] + 16777216 * buf[off + 3]\n"
+            "}\n"
+            "fn hi16_mod32(buf: 4 bytes) -> u64\n"
+            "    returns (le32(buf, 0) / 65536) % 32\n"
+            "    trace depends on nothing\n"
+            "{\n"
+            "    let b2: u64 := buf[2]\n"
+            "    let b3: u64 := buf[3]\n"
+            "    return (b2 + 256 * b3) & 31\n"
+            "}\n"
+            "fn lo16_mod32(buf: 4 bytes) -> u64\n"
+            "    returns (le32(buf, 0) % 65536) % 32\n"
+            "    trace depends on nothing\n"
+            "{\n"
+            "    let b0: u64 := buf[0]\n"
+            "    let b1: u64 := buf[1]\n"
+            "    return (b0 + 256 * b1) & 31\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="t_sdiv_split_") as td:
+            p = os.path.join(td, "split.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src)
+            for fn in ("hi16_mod32", "lo16_mod32"):
+                for arch in ("x86_64", "arm64"):
+                    r = _run_tool("pack", [
+                        p, "--fn", fn, "--target", arch, "--c-abi",
+                        "--verifier", "both",
+                        "--out", os.path.join(td, f"{fn}_{arch}.o"),
+                        "--proof", os.path.join(td, f"{fn}_{arch}.proof"),
+                    ])
+                    self.assertEqual(r.returncode, 0, f"{fn}/{arch}:\n{r.stdout}\n{r.stderr}")
+                    self.assertIn("shown", r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
