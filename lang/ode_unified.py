@@ -2172,6 +2172,244 @@ def _rewrite_asm_lines(lines, first_line, fn_params, mod_prefix, mod_exports, us
     return out
 
 
+_DECL_HDR_RE = re.compile(r"^\s*(const|def|sequence|layout|kind|lemma|machine)\s+([A-Za-z_]\w*)\b")
+
+
+def _sub_code_lines(text, pat, repl):
+    """Apply regex `pat` -> `repl` to code portions only, leaving `//` line comments untouched."""
+    out = []
+    for ln in text.split("\n"):
+        code = _strip_line_comment(ln)
+        out.append(pat.sub(repl, code) + ln[len(code):])
+    return "\n".join(out)
+
+
+def _unify_identical_spec_defs(
+    merged_spec_defs, root_spec_names, merged_fns, merged_hl_inlines, merged_inlines, pretty_names
+):
+    """Unify alpha-equivalent imported `const`/`def` declarations across hash-pinned modules.
+
+    Pure front-end canonicalization: root declarations are never dropped or renamed, non-identical
+    declarations with the same name stay strictly isolated, and Bob's verifiers (`odeverify`,
+    `verify2`) check every resulting function and proof independently.
+    """
+    if not merged_spec_defs:
+        return merged_spec_defs
+    try:
+        consts, fns, _machines = ode.Parser("\n\n".join(merged_spec_defs) + "\n").file()
+    except Exception:
+        return merged_spec_defs
+
+    intern_tbl = {}
+    canon_id = {}
+    active = set()
+
+    def _ik(t):
+        cid = intern_tbl.get(t)
+        if cid is None:
+            cid = len(intern_tbl)
+            intern_tbl[t] = cid
+        return cid
+
+    def _norm_expr(e, env, own, saw_cycle):
+        tag = e[0]
+        if tag == "num":
+            return ("num", e[1])
+        if tag == "name":
+            x = e[1]
+            if x in env:
+                return ("bvar", env[x])
+            if x in consts:
+                if x in active:
+                    saw_cycle[0] = True
+                    return ("cycle_const", x)
+                return ("const_ref", _canon_const(x))
+            return ("free", x)
+        if tag == "bin":
+            return ("bin", e[1], _norm_expr(e[2], env, own, saw_cycle), _norm_expr(e[3], env, own, saw_cycle))
+        if tag == "not":
+            return ("not", _norm_expr(e[1], env, own, saw_cycle))
+        if tag == "ifx":
+            return ("ifx", _norm_expr(e[1], env, own, saw_cycle), _norm_expr(e[2], env, own, saw_cycle), _norm_expr(e[3], env, own, saw_cycle))
+        if tag == "index":
+            return ("index", _norm_expr(e[1], env, own, saw_cycle), _norm_expr(e[2], env, own, saw_cycle))
+        if tag == "slice":
+            return ("slice", _norm_expr(e[1], env, own, saw_cycle), _norm_expr(e[2], env, own, saw_cycle), _norm_expr(e[3], env, own, saw_cycle))
+        if tag == "field":
+            return ("field", _norm_expr(e[1], env, own, saw_cycle), e[2])
+        if tag == "with":
+            return ("with", _norm_expr(e[1], env, own, saw_cycle), tuple((_norm_expr(k, env, own, saw_cycle), _norm_expr(v, env, own, saw_cycle)) for k, v in e[2]))
+        if tag == "list":
+            return ("list", tuple(_norm_expr(a, env, own, saw_cycle) for a in e[1]))
+        if tag == "record":
+            return ("record", tuple((fn, _norm_expr(v, env, own, saw_cycle)) for fn, v in e[1]))
+        if tag == "each":
+            body_e, var, lo_e, hi_e = e[1], e[2], e[3], e[4]
+            inner = dict(env)
+            inner[var] = ("B", len(env))
+            return ("each", _norm_expr(body_e, inner, own, saw_cycle), _norm_expr(lo_e, env, own, saw_cycle), _norm_expr(hi_e, env, own, saw_cycle))
+        if tag == "the":
+            which, var, among, cond = e[1], e[2], e[3], e[4]
+            inner = dict(env)
+            inner[var] = ("B", len(env))
+            na = ("range", _norm_expr(among[1], env, own, saw_cycle), _norm_expr(among[2], env, own, saw_cycle)) if among[0] == "range" else ("powers",)
+            return ("the", which, na, _norm_expr(cond, inner, own, saw_cycle))
+        if tag == "call":
+            fn, args = e[1], e[2]
+            nargs = tuple(_norm_expr(a, env, own, saw_cycle) for a in args)
+            if fn == own:
+                return ("call_self", nargs)
+            if fn in fns:
+                if fn in active:
+                    saw_cycle[0] = True
+                    return ("cycle_def", fn, nargs)
+                return ("call_def", _canon_def(fn), nargs)
+            return ("call_ext", fn, nargs)
+        return ("other", repr(e))
+
+    def _canon_const(name):
+        if name in canon_id:
+            return canon_id[name]
+        active.add(name)
+        saw_cycle = [False]
+        ne = _norm_expr(consts[name], {}, None, saw_cycle)
+        active.remove(name)
+        cid = _ik(("opaque_const", name) if saw_cycle[0] else ("const", ne))
+        canon_id[name] = cid
+        return cid
+
+    def _canon_def(name):
+        if name in canon_id:
+            return canon_id[name]
+        params, body = fns[name]
+        if any(st[0] not in ("set", "expr") for st in body):
+            cid = _ik(("opaque_def", name))
+            canon_id[name] = cid
+            return cid
+        active.add(name)
+        saw_cycle = [False]
+        env = {p: ("P", i) for i, p in enumerate(params)}
+        nbody = []
+        for st in body:
+            if st[0] == "set":
+                ne = _norm_expr(st[2], env, name, saw_cycle)
+                nbody.append(("set", ne))
+                env = dict(env)
+                env[st[1]] = ("L", len(env))
+            else:
+                nbody.append(("expr", _norm_expr(st[1], env, name, saw_cycle)))
+        active.remove(name)
+        cid = _ik(("opaque_def", name) if saw_cycle[0] else ("def", len(params), tuple(nbody)))
+        canon_id[name] = cid
+        return cid
+
+    for cname in consts:
+        _canon_const(cname)
+    for fname in fns:
+        _canon_def(fname)
+
+    # Group declarations by (kind, canon_id); prefer root names, never drop or rename root decls.
+    parsed_blocks = []
+    groups = {}
+    for raw in merged_spec_defs:
+        m = _DECL_HDR_RE.match(raw)
+        kind, name = (m.group(1), m.group(2)) if m else (None, None)
+        parsed_blocks.append((kind, name, raw))
+        if kind in ("const", "def") and name in canon_id:
+            groups.setdefault((kind, canon_id[name]), []).append(name)
+
+    alias_map = {}
+    for (_kind, _cid), names in groups.items():
+        if len(names) < 2:
+            continue
+        roots = [nm for nm in names if nm in root_spec_names]
+        non_roots = [nm for nm in names if nm not in root_spec_names]
+        if roots:
+            root_set = set(roots)
+            for nm in non_roots:
+                base = re.sub(r"^[mb]\d+__", "", nm)
+                alias_map[nm] = base if base in root_set else roots[0]
+        elif len(non_roots) >= 2:
+            rep = non_roots[0]
+            for nm in non_roots[1:]:
+                alias_map[nm] = rep
+
+    if not alias_map:
+        return merged_spec_defs
+    assert all(re.match(r"^[mb]\d+__", k) for k in alias_map), f"non-imported alias key: {alias_map}"
+
+    pat = re.compile(r"(?<!\.)\b(" + "|".join(re.escape(k) for k in sorted(alias_map, key=len, reverse=True)) + r")\b")
+    repl = lambda m: alias_map[m.group(1)]
+
+    # Drop aliased decls, rewrite references, and topologically order `const` blocks.
+    kept_consts = {}
+    const_order = []
+    kept_other = []
+    for kind, name, raw in parsed_blocks:
+        if kind in ("const", "def") and name in alias_map:
+            continue
+        rew = _sub_code_lines(raw, pat, repl)
+        if kind == "const" and name:
+            kept_consts[name] = rew
+            const_order.append(name)
+        else:
+            kept_other.append(rew)
+
+    sorted_consts = []
+    if const_order:
+        const_set = set(const_order)
+        vis = set()
+
+        def _visit_const(cn):
+            if cn in vis:
+                return
+            vis.add(cn)
+            rhs = kept_consts[cn].split("=", 1)[1] if "=" in kept_consts[cn] else ""
+            for dep in re.findall(r"\b[A-Za-z_]\w*\b", rhs):
+                if dep != cn and dep in const_set:
+                    _visit_const(dep)
+            sorted_consts.append(kept_consts[cn])
+
+        for cn in const_order:
+            _visit_const(cn)
+
+    import ode_lib
+    const_alias_set = {k for k in alias_map if k in consts}
+    for fn_rec in merged_fns:
+        fn_rec["params_text"] = _sub_code_lines(fn_rec["params_text"], pat, repl)
+        fn_rec["clauses_text"] = _sub_code_lines(fn_rec["clauses_text"], pat, repl)
+        for im in fn_rec["impls"].values():
+            im["extra_clauses"] = [_sub_code_lines(ec, pat, repl) for ec in im["extra_clauses"]]
+            im["lines"] = [_sub_code_lines(ln, pat, repl) for ln in im["lines"]]
+        lib = fn_rec.get("compiled_lib")
+        if lib is not None:
+            lib_copy = dict(lib)
+            lib_copy["entry_params_text"] = _sub_code_lines(lib["entry_params_text"], pat, repl)
+            lib_copy["entry_clauses_text"] = _sub_code_lines(lib["entry_clauses_text"], pat, repl)
+            lib_copy["helper_contracts"] = [(s, _sub_code_lines(c, pat, repl)) for s, c in lib["helper_contracts"]]
+            lib_copy["const_names"] = {alias_map.get(c, c) for c in lib["const_names"]}
+            lib_copy["prebuilt_proofs"] = {
+                s: ode_lib.remap_proof_lines_for_top(lines, alias_map, const_names=const_alias_set)
+                for s, lines in lib["prebuilt_proofs"].items()
+            }
+            fn_rec["compiled_lib"] = lib_copy
+
+    for inl_rec in merged_hl_inlines:
+        inl_rec["params_text"] = _sub_code_lines(inl_rec["params_text"], pat, repl)
+        inl_rec["clauses_text"] = _sub_code_lines(inl_rec["clauses_text"], pat, repl)
+        for im in inl_rec["impls"].values():
+            im["extra_clauses"] = [_sub_code_lines(ec, pat, repl) for ec in im["extra_clauses"]]
+            im["lines"] = [_sub_code_lines(ln, pat, repl) for ln in im["lines"]]
+
+    for idx_i, (iarch, raw_inl, ilno) in enumerate(merged_inlines):
+        merged_inlines[idx_i] = (iarch, _sub_code_lines(raw_inl, pat, repl), ilno)
+
+    for k in alias_map:
+        pretty_names.pop(k, None)
+
+    return sorted_consts + kept_other
+
+
 def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=(), target=None, verifier="odeverify"):
     """Parse a unified `.ode` source file (closed local namespace) and resolve content-addressed `use` links.
 
@@ -2499,6 +2737,16 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
             merged_fns_by_name[new_name] = new_fn
             if mkey == ROOT_KEY:
                 root_fns.append(new_fn)
+
+    if len(order) > 1:
+        root_spec_names = {
+            name for kind, name, _, _ in root_mod["parsed"]["spec_defs"]
+            if kind in ("const", "def")
+        }
+        merged_spec_defs = _unify_identical_spec_defs(
+            merged_spec_defs, root_spec_names,
+            merged_fns, merged_hl_inlines, merged_inlines, pretty_names,
+        )
 
     _lower_all_hl(
         merged_fns, merged_data, src,

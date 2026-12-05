@@ -264,7 +264,7 @@ inline fn mix_step(var a: u32x4, var b: u32x4, c: u32x4) {
 }
 ```
 
-Standard modules in `std/` have zero compiler privilege; `std/` is in the default hash-matched store (no `--store std` needed; inspect digests with `ode hash std/*.ode`):
+`std/` modules have zero compiler privilege and sit in the default hash-matched store (`ode hash std/*.ode`); structurally identical spec `def`/`const` blocks unify across imported modules:
 
 | Module | BLAKE3-256 digest (`ode hash`) | Exports / helpers |
 |---|---|---|

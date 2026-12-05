@@ -293,7 +293,7 @@ Portable functions use one `{ ... }` body. For target SIMD widths, CPU gates (`n
   )
 ]
 
-Standard `std/` modules have zero compiler privilege and live in the default hash-matched store (no `--store std` needed): `std/vec.ode`, `std/bytes.ode`, `std/int.ode`, `std/chacha20.ode` (`chacha20_block`, `cc_ks_byte_fn`), and `std/poly1305.ode` (`poly1305_mac`). `use alias = "DIGEST"` resolves either a `.ode` file (`ode hash`) or a compiled audited contracted library (`.o` + `.proof` matching `.ode.ocl` digest, invoked as `alias(...)` with postcondition `alias.spec(...)` and zero prover re-runs). Exact digests live in `docs/QUICKSTART.md`.
+Standard `std/` modules have zero compiler privilege and live in the default hash-matched store (`std/vec.ode`, `std/bytes.ode`, `std/int.ode`, `std/chacha20.ode`, `std/poly1305.ode`); structurally identical spec `def`/`const` blocks unify across imported modules. `use alias = "DIGEST"` resolves either a `.ode` file (`ode hash`) or a compiled audited contracted library (`.o` + `.proof` matching `.ode.ocl` digest, invoked as `alias(...)` with postcondition `alias.spec(...)` and zero prover re-runs). Exact digests live in `docs/QUICKSTART.md`.
 
 = Static Performance Analysis (`ode advise`) and Release Checklist
 
