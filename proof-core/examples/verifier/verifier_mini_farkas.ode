@@ -1,0 +1,127 @@
+// Compact Self-Hosting Dual-ISA ELF64 + Farkas Verifier Kernel (`verifier_mini_farkas.ode`).
+//
+// Compiles cleanly into 100% Stage-18-decodable machine instructions on BOTH
+// x86-64 and AArch64 (`OP_LDRB_MEM`, `OP_LDR_U32_MEM`, `OP_SHL_IMM`,
+// `OP_AND_IMM`, `OP_SHR_IMM`, `OP_CALL` with buffer passing and range return)
+// so Stage 18 (`v_verify_selfhost18_elf64`) audits its real compiled ELF64
+// binaries natively on both Linux x86-64 and Apple Silicon.
+
+def u16_le(b, i) { b[i] + b[i + 1] * 256 }
+def u32_le(b, i) { b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216 }
+
+def mini_elf64_ok(elf, en) {
+    if en < 64 then 0
+    else if elf[0] != 127 || elf[1] != 69 || elf[2] != 76 || elf[3] != 70 then 0
+    else if elf[4] != 2 || elf[5] != 1 then 0
+    else if u16_le(elf, 16) != 1 then 0
+    else if u16_le(elf, 18) != 62 && u16_le(elf, 18) != 183 then 0
+    else if u32_le(elf, 44) != 0 then 0
+    else if u32_le(elf, 40) + u16_le(elf, 60) * 64 > en then 0
+    else 1
+}
+
+def mini_farkas_sum(cert, k, i, acc) {
+    if i >= k then acc
+    else (
+        if u32_le(cert, 8 + i * 4) == 1 then
+            mini_farkas_sum(cert, k, i + 1, acc + (u32_le(cert, 40 + i * 4) % 256))
+        else if u32_le(cert, 8 + i * 4) == 2 then
+            mini_farkas_sum(cert, k, i + 1, acc + (u32_le(cert, 40 + i * 4) % 256) * 2)
+        else if u32_le(cert, 8 + i * 4) == 4 then
+            mini_farkas_sum(cert, k, i + 1, acc + (u32_le(cert, 40 + i * 4) % 256) * 4)
+        else mini_farkas_sum(cert, k, i + 1, acc)
+    )
+}
+
+def mini_farkas_ok(cert, cn) {
+    if cn < 72 then 0
+    else if u32_le(cert, 0) < 1 || u32_le(cert, 0) > 8 then 0
+    else if mini_farkas_sum(cert, u32_le(cert, 0), 0, 0) == u32_le(cert, 4) then 1
+    else 0
+}
+
+def mini_verify_ok(elf, en, cert, cn) {
+    if mini_elf64_ok(elf, en) == 0 then 0
+    else mini_farkas_ok(cert, cn)
+}
+
+fn v_mini_elf64_hdr(elf: en bytes, en: number) -> u64
+    requires en <= 65536
+    returns mini_elf64_ok(elf, en) below 2
+    trace depends on elf, en
+{
+    if en < 64 { return 0 }
+    var pos: u64 := 0
+    if elf[pos] != 127 { return 0 }
+    pos := 1
+    if elf[pos] != 69 { return 0 }
+    pos := 2
+    if elf[pos] != 76 { return 0 }
+    pos := 3
+    if elf[pos] != 70 { return 0 }
+    pos := 4
+    if elf[pos] != 2 { return 0 }
+    pos := 5
+    if elf[pos] != 1 { return 0 }
+    pos := 16
+    var tmp: u64 := elf[pos]
+    pos := 17
+    if tmp + (elf[pos] << 8) != 1 { return 0 }
+    pos := 18
+    tmp := elf[pos]
+    pos := 19
+    tmp := tmp + (elf[pos] << 8)
+    if tmp != 62 {
+        if tmp != 183 { return 0 }
+    }
+    pos := 44
+    if elf.u32(pos) != 0 { return 0 }
+    pos := 60
+    tmp := elf[pos]
+    pos := 61
+    tmp := (tmp + (elf[pos] << 8)) << 6
+    pos := 40
+    if elf.u32(pos) + tmp > en { return 0 }
+    return 1
+}
+
+fn v_mini_farkas_check(cert: cn bytes, cn: number) -> u64
+    requires cn <= 4096
+    returns mini_farkas_ok(cert, cn) below 2
+    trace depends on cert, cn
+{
+    if cn < 72 { return 0 }
+    let k: u64 := cert.u32(0)
+    if k < 1 { return 0 }
+    if k > 8 { return 0 }
+    var acc: u64 := 0
+    var i: u64 := 0
+    while i < k
+        maintains i <= k, k >= 1, k <= 8, k == u32_le(cert, 0), acc <= i * 1020
+        maintains mini_farkas_sum(cert, k, i, acc) == mini_farkas_sum(cert, k, 0, 0)
+        decreases k - i
+    {
+        let off: u64 := i << 2
+        let w_pos: u64 := 8 + off
+        let w: u64 := cert.u32(w_pos)
+        let r_pos: u64 := 40 + off
+        let r: u64 := cert.u32(r_pos) & 255
+        if w == 1 { acc += r }
+        else if w == 2 { acc += (r << 1) }
+        else if w == 4 { acc += (r << 2) }
+        i += 1
+    }
+    var t_pos: u64 := 4
+    if acc == cert.u32(t_pos) { return 1 }
+    return 0
+}
+
+fn v_mini_verifier(elf: en bytes, en: number, cert: cn bytes, cn: number) -> u64
+    requires en <= 65536, cn <= 4096
+    returns mini_verify_ok(elf, en, cert, cn) below 2
+    trace depends on elf, en, cert, cn
+{
+    if v_mini_elf64_hdr(elf, en) == 0 { return 0 }
+    let ok: u64 := v_mini_farkas_check(cert, cn)
+    return ok
+}
