@@ -1,0 +1,44 @@
+# The Ode Crucible (10-Step Experiment Iteration Process)
+
+**Name:** *The Ode Crucible* (invoke as *"run an Ode Crucible on X"*).
+
+The Ode Crucible is a repeatable 10-step engineering cycle designed to turn every live cOder experiment into durable gains in Bob's soundness, toolchain simplicity, speed, ergonomics, and language design — without letting tool bugs, doc drift, or harness noise pollute the signal.
+
+---
+
+## The 10 Steps (Run in Exact Order)
+
+### Step 1 — Fresh-Context Tool Bug Audit & Fix
+Run independent, zero-history adversarial auditors (no chat history, no `AGENTS.md`) on recent commits and current production tools (verifiers, compiler, prover, adviser, libraries) specifically hunting for **bugs, soundness holes, Lean-vs-Rust parity mismatches, and edge-case failures**. Fix any real bugs discovered (with causal tests on both ISAs) before touching the experiment.
+
+### Step 2 — Fresh-Context Simplicity & Consistency Audit & Fix
+Run independent, zero-history auditors wearing the **Niklaus Wirth (WWWD / TOOWTDI) + Simplicity + Plain Technical English** lens over current tools and live docs (`docs/QUICKSTART.md`, `paper/quickstart.typ`, `paper/ode.typ`, `lang/ode_tool.py`, `lang/ode_lib.py`, and the experiment harness). Implement any genuinely good simplicity or consistency improvements discovered, keeping docs and code strictly synced.
+
+### Step 3 — Pre-Register & Run the Experiment (Including Self-Loaded Experience Files)
+1. Pre-register the exact suite JSON, prompt hashes, binary digests, experience pack digests, trial order, and spend ceiling in git **before** any paid model call.
+2. Verify `--dry-run` reference controls pass dual verification (`odeverify` + `ode-verify2`) and native execution on both Linux x86-64 and Apple Silicon.
+3. Include **self-loaded experience files** (`experience_mode: "self-load"` alongside/compared against `"prompt"` or `"none"`): each cOder sees a compact index of its own zero-leakage experience files (e.g., `field_notes.md` and per-task verified warmup `.ode` files) and decides via an explicit read tool which files to load on demand, rather than absorbing a monolithic prompt dump.
+4. Execute the pre-registered run cleanly with zero retries of failed proofs and zero post-hoc case edits.
+
+### Step 4 — Experiment Setup, Tools & Process Bug Audit & Fix
+Inspect the run's harness, relay, runner scripts, grading checks, tool schemas, and saved artifacts for any bugs in the experiment's own setup, tools, or processes. Fix every discovered harness/process bug with a test.
+
+### Step 5 — Experiment Setup, Tools & Process Speedup Audit & Fix
+Measure wall-clock time, concurrency, API latency, stragglers, tool-call overhead, and cache hit rates across the run. Identify and eliminate any unnecessary slowdowns in the experiment's own setup, tools, or processes (without adding wall-clock timeouts that create flakiness).
+
+### Step 6 — Ode Verifier Bug Audit & Fix
+Inspect every transcript, refusal, and dual-verification result for any bugs, soundness issues, completeness traps, or Lean 4 (`Core.lean` / `odeverify`) vs. standalone Rust (`verify2-rs` / `ode-verify2`) parity discrepancies. Fix them with formal Lean 4 proofs (0 `sorry`, standard axioms only, all 11 theorems in `proof-core/test_sound.py` unchanged), Rust twin parity, causal tests, and refreshed `paper/facts.json` + `paper/ODE.pdf`.
+
+### Step 7 — Ode Compiler, Prover & Adviser Bug Audit & Fix
+Inspect every transcript for bugs in the Ode compiler (`ode_unified`, `ode_hl`, `hl_alloc`, `ode_lib`), prover (`prove.py`, `ProveMain.lean`), or adviser (`ode_tool`). Fix them with causal tests (RED on parent, GREEN on head, isolated fault kills on both ISAs).
+
+### Step 8 — Ode Docs & Error Messages Audit & Fix
+Inspect every transcript for confusing diagnostics, missing hints, stale examples, or inconsistencies in `docs/QUICKSTART.md` (`<= 3,500` words), `paper/quickstart.typ`/`quickstart.pdf` (5 pages), `paper/ode.typ`/`ODE.pdf`, and `lang/ode_tool.py`. Fix them and re-verify `paper/test_paper.py`.
+
+### Step 9 — Residual Failure Root-Cause Analysis (RCA)
+After factoring out everything fixed in Steps 1–8, analyze every remaining failure transcript round-by-round:
+- What *residual* obstacles still prevented a pass?
+- Separate model limitations from concrete Ode language/spec/proof/library improvements that could turn those residual failures into future passes (ranked by impact vs. Meter 1 / Meter 2 cost).
+
+### Step 10 — Full 9-Step Report
+Deliver a structured report covering **all nine steps** in order, preserving the binding 3-layer experiment framing (**Meta -> Ode toolchain behavior -> Ode language learnings & residual RCA**), exact spend & remaining budgets, commit hashes, and recommended next Crucible target.

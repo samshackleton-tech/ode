@@ -2326,6 +2326,11 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
                         )
                     except ValueError as exc:
                         raise UnifiedErr(f"{path}: line {lno}: {exc}") from exc
+                    if lib is None:
+                        raise UnifiedErr(
+                            f"{path}: line {lno}: imported contracted library `{lib_digest}` "
+                            f"for target `{want_target}` disappeared before load"
+                        )
                     lib_exports = {k: {"kind": "def", "target": v} for k, v in lib["exports"].items()}
                     lrec = {
                         "path": lib["obj_path"],

@@ -406,6 +406,98 @@ fn two_ctr_block(out: 64 bytes, kn: knn bytes, knn: number, ctr: u64)
                         f"{arch}: expected only outer caller proved (0 of 13 ChaCha20 fns), got {seen_proved}",
                     )
 
+    def test_06_audit36_toctou_spec_alias_and_store_precedence(self):
+        """Crucible Step 1 (Audit 36) causal regressions:
+        (a) Compound/permuted `returns f0(y, x) + 1` synthesizes a faithful `alias.spec(x, y)`
+            wrapper rather than exporting bare `f0`.
+        (b) Directory precedence beats filename preference in `find_compiled_lib`.
+        (c) `load_compiled_lib` audits private snapshot copies of captured bytes, never the live
+            store path (eliminating TOCTOU between read and `audit_binary`)."""
+        import ode_lib
+
+        lib_src = """\
+def sub_scaled(a, b) { a * 3 + b }
+
+fn perm_plus_one(x: u64, y: u64) -> u64
+    requires x < 100, y < 100
+    returns sub_scaled(y, x) + 1 below 1000
+    trace depends on x, y
+{
+    return (y * 3 + x) + 1
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="t_clib_a36_") as td:
+            s1 = os.path.join(td, "store_first")
+            s2 = os.path.join(td, "store_second")
+            os.makedirs(s1)
+            os.makedirs(s2)
+            lsrc = os.path.join(td, "lib.ode")
+            with open(lsrc, "w", encoding="utf-8") as f:
+                f.write(lib_src)
+            # Pack library under an arbitrary name in s1, and canonical name in s2
+            o1 = os.path.join(s1, "custom_name.o")
+            p1 = os.path.join(s1, "custom_name.proof")
+            r_lib = ode_audit.pack_verified(
+                lsrc, None, o1, p1,
+                fn_name="perm_plus_one", target="x86_64", c_abi=True, verifier="both",
+            )
+            self.assertEqual(r_lib["verdict"], "shown")
+            cid = r_lib["contract_b32"]
+            # Copy identical files under canonical digest name into later store s2
+            o2 = os.path.join(s2, f"{cid}.x86_64.o")
+            p2 = os.path.join(s2, f"{cid}.x86_64.proof")
+            with open(o1, "rb") as fi, open(o2, "wb") as fo:
+                fo.write(fi.read())
+            with open(p1, "r", encoding="utf-8") as fi, open(p2, "w", encoding="utf-8") as fo:
+                fo.write(fi.read())
+
+            # (b) Earlier store directory MUST win over canonical filename in later store
+            found = ode_lib.find_compiled_lib(cid, [s1, s2], "x86_64")
+            self.assertIsNotNone(found)
+            self.assertEqual(found[0], o1)
+
+            # (c) `audit_binary` MUST be invoked on private snapshot paths, not live store paths
+            ode_lib._AUDIT_OK_CACHE.clear()
+            seen_audit_paths = []
+            orig_audit = ode_audit.audit_binary
+
+            def spy_audit(op, pp, *a, **kw):
+                seen_audit_paths.append((op, pp))
+                return orig_audit(op, pp, *a, **kw)
+
+            ode_audit.audit_binary = spy_audit
+            try:
+                lib = ode_lib.load_compiled_lib(cid, [s1], "x86_64", "b1__", verifier="both")
+            finally:
+                ode_audit.audit_binary = orig_audit
+            self.assertIsNotNone(lib)
+            self.assertEqual(len(seen_audit_paths), 1)
+            self.assertNotEqual(os.path.abspath(seen_audit_paths[0][0]), os.path.abspath(o1))
+            self.assertNotEqual(os.path.abspath(seen_audit_paths[0][1]), os.path.abspath(p1))
+
+            # (a) Caller using `alias.spec(x, y)` MUST verify against `(y * 3 + x) + 1`, NOT `x * 3 + y`!
+            caller = os.path.join(td, "caller.ode")
+            with open(caller, "w", encoding="utf-8") as f:
+                f.write(f"""\
+use p = "{cid}"
+
+fn check_perm(x: u64, y: u64) -> u64
+    requires x < 100, y < 100
+    returns p.spec(x, y) + 2 below 1005
+    trace depends on x, y
+{{
+    let v: u64 := p(x, y)
+    return v + 2
+}}
+""")
+            r_app = ode_audit.pack_verified(
+                caller, None,
+                os.path.join(td, "app.o"), os.path.join(td, "app.proof"),
+                fn_name="check_perm", target="x86_64", c_abi=True,
+                stores=[s1], verifier="both",
+            )
+            self.assertEqual(r_app["verdict"], "shown")
+
 
 if __name__ == "__main__":
     unittest.main()

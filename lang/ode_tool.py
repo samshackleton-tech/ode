@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
-"""ode_tool: integrated compiler, prover, verifier runner, and performance/memory advisor for Ode.
-Works on both x86-64 and AArch64. Relied on for nothing by the verifier: the final verdict of `check`
-is always the Lean verifier binary `odeverify` run on the generated object, statement, and proof.
+"""ode_tool: compiler, prover, verifier runner, and performance/memory advisor for Ode.
+Works on both x86-64 and AArch64. Relied on for nothing by Bob's verifiers: every final
+verdict is produced by running Lean `odeverify` and/or standalone Rust `ode-verify2` on
+the generated object, statement, and proof.
 
-Commands:
-    python3 lang/ode_tool.py check   SOURCE.ode SPEC.spec [--fn NAME ...] [--arch ARCH] [--out DIR]
-                                     [--trace] [--align N] [--arg REG=VAL ...] [--max-* N]
-    python3 lang/ode_tool.py advise  SOURCE.ode [--fn NAME] [--spec SPEC.spec] [--arch ARCH]
-                                     [--trace] [--align N] [--arg REG=VAL ...] [--max-* N]
-    python3 lang/ode_tool.py compare A.ode B.ode [--fn NAME] [--spec SPEC.spec] [--arch ARCH]
-                                     [--trace] [--align N] [--arg REG=VAL ...]
-    python3 lang/ode_tool.py canon   SPEC.ocl [--contract NAME] [--glossary-out FILE.json] [--json]
-    python3 lang/ode_tool.py pack    SOURCE.ode SPEC.ocl --out BIN.o --proof BIN.proof
-                                     [--fn NAME] [--glossary-out FILE.json] [--json]
-    python3 lang/ode_tool.py audit   BINARY --proof FILE.proof [--expect-contract B32] [--verifier {odeverify,verify2,both}]
-                                     [--contract FILE.ocl] [--glossary FILE.json] [--show-contract] [--json]
-    python3 lang/ode_tool.py spec-test FILE.ocl --call FN [--arg JSON ...] [--glossary FILE.json]
+Subcommands (run `python3 lang/ode_tool.py <cmd> --help` for full options):
+    check      Compile, prove, and verify an `.ode` file (`--target`, `--fn`, `--store`, `--verifier`).
+    pack       Compile, prove, and emit verified `.o` + `.proof` (`--out`, `--proof`, `--target`, `--c-abi`, `--verifier`).
+    audit      Independently verify `.o` + `.proof` without source (`--expect-contract`, `--verifier`).
+    advise     Inspect lowering, register/stack plan, and pipeline simulation (`--asm`, `--all-archs`).
+    compare    Compare pipeline estimates across two `.ode` implementations.
+    canon      Print canonical `.ocl` contract text and 52-char BLAKE3 contract ID.
+    hash       Print the 52-char BLAKE3 source digest of an `.ode` module (for `use alias = "..."`).
+    refute     Search for concrete counterexamples to a failing contract obligation.
+    spec-test  Execute a contract specification on concrete JSON arguments.
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
 

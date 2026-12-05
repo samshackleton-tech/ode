@@ -621,6 +621,7 @@ def allocate_vars(self):
             # `x10, x11` last (disjoint from callers' top-of-pool `x11, x10`) while still
             # keeping low arg regs (`x1..x5`) last for mixed leaf+non-leaf call graphs.
             base_caller_pool = ["x8", "x9", "x7", "x6", "x5", "x4", "x3", "x2", "x1", "x10", "x11"]
+            assert len(base_caller_pool) == len(ARM_CALLER_POOL) and set(base_caller_pool) == set(ARM_CALLER_POOL)
         else:
             base_caller_pool = list(ARM_CALLER_POOL)
     elif not self.has_calls and self.allow_private_args:

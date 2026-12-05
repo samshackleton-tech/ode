@@ -1700,7 +1700,7 @@ class Prover:
                     if tail_opens >= max(4, 2 * self.spec_max_open):
                         self.spec_fuel_hit = True
                         if len(proof) >= len(self.spec_fuel_proof):
-                            self.spec_fuel_proof = proof
+                            self.spec_fuel_proof = list(proof)
                         return None
                 done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec) # no value held fits: the use is opened where it is met
                 if done is not None: return done

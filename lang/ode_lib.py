@@ -13,6 +13,7 @@ before accepting anything, and extracts:
 import os
 import re
 import stat
+import tempfile
 
 import ode_audit
 import ode_canon
@@ -86,25 +87,28 @@ def _inspect_obj(fp):
 
 
 def find_compiled_lib(digest, search_dirs, target):
-    """Locate `(obj_path, proof_path)` matching `(norm_target(target), digest)` in `search_dirs`."""
+    """Locate `(obj_path, proof_path)` matching `(norm_target(target), digest)` in `search_dirs`.
+
+    Directory precedence always wins over filename preference: within each store directory,
+    canonical filenames (`<digest>.<arch>.o`, `<digest>.o`) are tried before scanning `*.o`.
+    """
     want_arch = norm_target(target)
     if not want_arch:
         return None
     for d in search_dirs:
         if not os.path.isdir(d):
             continue
+        tried = set()
         for cand_name in (f"{digest}.{want_arch}.o", f"{digest}.o"):
+            tried.add(cand_name)
             op = os.path.join(d, cand_name)
             pp = op[:-2] + ".proof"
             if os.path.isfile(op) and os.path.isfile(pp):
                 info = _inspect_obj(op)
                 if info is not None and info[0] == want_arch and info[1] == digest:
                     return op, pp
-    for d in search_dirs:
-        if not os.path.isdir(d):
-            continue
         for entry in sorted(os.listdir(d)):
-            if not entry.endswith(".o"):
+            if not entry.endswith(".o") or entry in tried:
                 continue
             op = os.path.join(d, entry)
             pp = op[:-2] + ".proof"
@@ -158,7 +162,7 @@ def _rewrite_words(text, name_map):
     if not name_map:
         return text
     keys = sorted(name_map.keys(), key=len, reverse=True)
-    pat = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(k) for k in keys) + r")(?![A-Za-z0-9_])")
+    pat = re.compile(r"(?<![A-Za-z0-9_.])(" + "|".join(re.escape(k) for k in keys) + r")(?![A-Za-z0-9_])")
     return pat.sub(lambda m: name_map[m.group(1)], text)
 
 
@@ -170,15 +174,34 @@ def _extract_contract_parts(raw_contract):
     return m.group(1).strip(), m.group(2).strip()
 
 
-def _detect_spec_alias(clauses_text, top_names):
-    """Find top-level postcondition `def` name (`returns f0(...)` or `ensures out = f0(...)`)."""
-    for pat in (
-        r"(?m)^\s*returns\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(",
-        r"(?m)^\s*ensures\s+[^=\n]+=\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(",
-    ):
-        m = re.search(pat, clauses_text)
-        if m and m.group(1) in top_names:
-            return m.group(1)
+def _detect_spec_alias(params_text, clauses_text, top_names):
+    """Return top-level postcondition `def` name ONLY when the entire postcondition
+    expression is a direct call `f(p_i, ...)` forwarding distinct parameters in strictly
+    increasing parameter order (allowing buffer-length / out params to be omitted).
+
+    Compound expressions (e.g. `f0(y, x) + 1`) or permuted arguments (`f0(y, x)`) return
+    `None` so `load_compiled_lib` synthesizes a faithful wrapper `def <prefix>spec(...)`.
+    """
+    pnames = [p.split(":", 1)[0].strip() for p in params_text.split(",") if ":" in p]
+
+    def _direct_callee(expr_str):
+        mc = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(([^()]*)\)", expr_str.strip())
+        if not (mc and mc.group(1) in top_names):
+            return None
+        args = [a.strip() for a in mc.group(2).split(",") if a.strip()]
+        if args and len(args) == len(set(args)) and all(a in pnames for a in args):
+            idxs = [pnames.index(a) for a in args]
+            if idxs == sorted(idxs):
+                return mc.group(1)
+        return None
+
+    m_ret = re.search(r"(?m)^\s*returns\s+(.+)$", clauses_text)
+    if m_ret:
+        ret_expr = re.sub(r"\s+below\s+\d+\s*$", "", m_ret.group(1).strip()).strip()
+        return _direct_callee(ret_expr)
+    m_ens = re.search(r"(?m)^\s*ensures\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$", clauses_text)
+    if m_ens:
+        return _direct_callee(m_ens.group(2))
     return None
 
 
@@ -242,29 +265,45 @@ def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify")
     with open(proof_path, "r", encoding="utf-8") as f:
         proof_text = f.read()
 
-    # Fail closed: audit the exact `.o` + `.proof` pair against `digest` before accepting.
+    # Fail closed on the EXACT captured byte snapshot (no TOCTOU re-read from store).
+    want_arch = norm_target(target)
+    elf = ode_audit.parse_elf64(obj_bytes)
+    elf_target = elf["target"]
+    if _elf_target_to_arch(elf_target) != want_arch:
+        raise ValueError(
+            f"contracted library `{obj_path}` target `{elf_target}` does not match `{target}`"
+        )
+    ocl_secs = elf["by_name"].get(".ode.ocl", [])
+    if len(ocl_secs) != 1:
+        raise ValueError(f"contracted library `{obj_path}` lacks a unique `.ode.ocl` section")
+    ocl_text = ocl_secs[0]["body"].decode("utf-8")
+    if ode_canon.blake3_b32(ocl_text.encode("utf-8")) != digest:
+        raise ValueError(f"contracted library `{obj_path}` `.ode.ocl` digest mismatch")
+
     audit_key = (
         ode_canon.blake3_b32(obj_bytes),
         ode_canon.blake3_b32(proof_text.encode("utf-8")),
+        want_arch,
         digest,
         verifier,
     )
     if audit_key not in _AUDIT_OK_CACHE:
-        res = ode_audit.audit_binary(
-            obj_path, proof_path, expect_contract=digest, verifier=verifier,
-        )
+        with tempfile.TemporaryDirectory(prefix="ode_lib_snap_") as snap_dir:
+            snap_obj = os.path.join(snap_dir, "lib.o")
+            snap_proof = os.path.join(snap_dir, "lib.proof")
+            with open(snap_obj, "wb") as f:
+                f.write(obj_bytes)
+            with open(snap_proof, "w", encoding="utf-8") as f:
+                f.write(proof_text)
+            res = ode_audit.audit_binary(
+                snap_obj, snap_proof, expect_contract=digest, verifier=verifier,
+            )
         if res.get("verdict") != "shown":
             errs = "; ".join(res.get("errors") or ("verdict != shown",))
             raise ValueError(
                 f"imported contracted library `{digest}` (`{obj_path}`) refused by audit: {errs}"
             )
         _AUDIT_OK_CACHE[audit_key] = True
-
-    elf = ode_audit.parse_elf64(obj_bytes)
-    elf_target = elf["target"]
-    ocl_text = elf["by_name"][".ode.ocl"][0]["body"].decode("utf-8")
-    if ode_canon.blake3_b32(ocl_text.encode("utf-8")) != digest:
-        raise ValueError(f"contracted library `{obj_path}` `.ode.ocl` digest mismatch")
 
     order, helper_spec, raw_proof = ode_audit.split_proof_bundle(proof_text)
     export_sym = f"ode_{digest}"
@@ -324,7 +363,7 @@ def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify")
             spec_defs.append(_rewrite_words(raw, top_map))
 
     params_raw, clauses_raw = _extract_contract_parts(entry_contract_raw)
-    spec_alias = _detect_spec_alias(clauses_raw, top_map)
+    spec_alias = _detect_spec_alias(params_raw, clauses_raw, top_map)
     params_text = _rewrite_words(params_raw, top_map)
     clauses_text = _rewrite_words(clauses_raw, top_map)
 
@@ -332,12 +371,13 @@ def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify")
     if spec_alias:
         exports["spec"] = top_map[spec_alias]
     else:
-        # Synthesize `alias.spec(a0, ...)` from any `returns <expr> [below N]` contract.
+        # Synthesize `alias.spec(a0, ...)` from any `returns <expr> [below N]` contract
+        # (including nullary returns, compound expressions, and permuted call arguments).
         m_ret = re.search(r"(?m)^\s*returns\s+(.+)$", clauses_text)
         if m_ret:
             ret_expr = re.sub(r"\s+below\s+\d+\s*$", "", m_ret.group(1).strip()).strip()
             pnames = [p.split(":", 1)[0].strip() for p in params_text.split(",") if ":" in p]
-            if pnames and ret_expr and not re.search(r"\bresult\b", ret_expr):
+            if ret_expr and not re.search(r"\bresult\b", ret_expr):
                 spec_fn_name = f"{prefix}spec"
                 spec_defs.append(f"def {spec_fn_name}({', '.join(pnames)}) {{\n    {ret_expr}\n}}")
                 exports["spec"] = spec_fn_name
