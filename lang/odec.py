@@ -257,7 +257,7 @@ def source(text, src="the source", target=None, parsed=None, stores=()):
     import ode_unified
     if parsed is not None or ode_unified.is_unified(text):
         if parsed is None:
-            parsed = ode_unified.parse_unified(text, src, stores=stores)
+            parsed = ode_unified.parse_unified(text, src, stores=stores, target=target)
         arch, u_data, u_inlines, u_fns = ode_unified.target_source_view(parsed, target, src)
         inlines = {}
         for raw_inl, lno in u_inlines:

@@ -2018,10 +2018,12 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             raise
 
 
-def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lines=None):
+def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lines=None, prebuilt_proofs=None):
     """targets: [(object, symbol, the text of its places)]. Writes the statement and the proof; gives
     {symbol: (runs of the verifier, lines found)}. When `collect_all=True` and an earlier helper fails,
-    also checks remaining functions modularly against callees' contracts and attaches their refusals."""
+    also checks remaining functions modularly against callees' contracts and attaches their refusals.
+    When `prebuilt_proofs` supplies verified proof lines for a symbol, those lines are spliced directly
+    without re-running the prover (full bundle audit still checks the final object and proof)."""
     functions = ordered([(obj, symbol) for obj, symbol, _ in targets])
     places_of = {symbol: text for _, symbol, text in targets}
     efforts = [True, False]
@@ -2041,6 +2043,11 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
     done, numbers = [], {}
     for at, (obj, symbol) in enumerate(functions):
         later = [s for _, s in functions[at + 1:]]
+        if prebuilt_proofs and symbol in prebuilt_proofs:
+            pb_lines = list(prebuilt_proofs[symbol])
+            done = list(done) + [f"for {symbol}"] + pb_lines
+            numbers[symbol] = (0, len(pb_lines))
+            continue
         ckey, cur_to_norm, norm_to_cur = (
             proof_cache.build_fn_key(stmt_lines, symbol, places_of[symbol], table_path)
             if cdir else (None, {}, {})
@@ -2073,6 +2080,8 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             extra_facts = int(os.environ.get("ODE_PROVE_EXTRA_MAX_FACTS", "600"))
             def _check_extra(item):
                 idx_k, sym_k = item
+                if prebuilt_proofs and sym_k in prebuilt_proofs:
+                    return None
                 if cdir:
                     ck_k, _c2n_k, n2c_k = proof_cache.build_fn_key(stmt_lines, sym_k, places_of[sym_k], table_path)
                     if ck_k and proof_cache.lookup_verified(

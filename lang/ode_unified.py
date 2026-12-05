@@ -671,11 +671,21 @@ def _rewrite_hl_lines(lines, first_line, mod_prefix, mod_exports, uses_map, src)
                     f"{src}: line {line_no}: `{alias}.{member}` not found in `{dep['rel']}` (exports: {avail})"
                 )
             exp = dep["exports"][member]
+            if "target" in exp:
+                return exp["target"]
             if exp["kind"] == "fn":
                 return dep["prefix"] + exp["symbol"]
             return dep["prefix"] + member
 
         code = re.sub(r"(?:(?<=\.\.)|(?<!\.))\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b", repl_qual, code)
+        # Bare `alias(...)` calls to imported compiled contracted libraries (`use alias = "<C52>"`).
+        for alias, dep in uses_map.items():
+            if dep.get("is_compiled_lib"):
+                code = re.sub(
+                    rf"(?:(?<=\.\.)|(?<!\.))\b{re.escape(alias)}(?=\s*\()",
+                    dep["entry_sym"],
+                    code,
+                )
         if mod_prefix:
             for nm, exp in mod_exports.items():
                 if exp["kind"] in ("fn", "def", "const", "data"):
@@ -871,6 +881,33 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
     # looked at, so that such a body's refusal too comes with those of the other functions.
     raised = []
     for fn_rec in lowering_order:
+        if fn_rec.get("compiled_lib") is not None:
+            # Already compiled & audited under standard C ABI: populate callee clobbers, stack, needs.
+            cl_txt = fn_rec["clauses_text"]
+            lib_needs = set(re.findall(r"(?m)^\s*needs\s+([A-Za-z0-9_]+)", cl_txt))
+            m_stk = re.search(r"(?m)^\s*stack\s+(.+)$", cl_txt)
+            stk_expr = m_stk.group(1).strip() if m_stk else "0"
+            lib_pnames = [nm for nm, _ in ode_hl.parse_param_list(fn_rec["params_text"])]
+            for a in TARGETS:
+                # C ABI callee preserves only standard callee-saved regs; all others may be clobbered.
+                c_pres = set(ode_hl.ARM_CALLEE_SAVED if a == "arm64" else ode_hl.X86_CALLEE_SAVED)
+                all_r = set(
+                    (ode_hl.ARM_ARGS + ode_hl.ARM_SCRATCH + ode_hl.ARM_CALLER_POOL + ode_hl.ARM_CALLEE_SAVED)
+                    if a == "arm64"
+                    else (ode_hl.X86_ARGS + ode_hl.X86_SCRATCH + ode_hl.X86_CALLER_POOL + ode_hl.X86_CALLEE_SAVED)
+                )
+                clob = all_r - c_pres
+                callee_clobbers[a][fn_rec["name"]] = clob
+                callee_clobbers[a][fn_rec["symbol"]] = clob
+                callee_needs[a][fn_rec["name"]] = set(lib_needs)
+                callee_needs[a][fn_rec["symbol"]] = set(lib_needs)
+                if re.fullmatch(r"\d+", stk_expr):
+                    callee_stack[a][fn_rec["name"]] = int(stk_expr)
+                    callee_stack[a][fn_rec["symbol"]] = int(stk_expr)
+                else:
+                    callee_sym_stack[a][fn_rec["name"]] = (lib_pnames, stk_expr)
+                    callee_sym_stack[a][fn_rec["symbol"]] = (lib_pnames, stk_expr)
+            continue
         has_fn_stack = bool(re.search(r"(?m)^\s*stack\b", fn_rec["clauses_text"]))
         has_fn_decreases = bool(re.search(r"(?m)^\s*decreases\b", fn_rec["clauses_text"]))
         raw_params = fn_rec.get("raw_params_text", fn_rec["params_text"])
@@ -1953,7 +1990,8 @@ def _rewrite_spec_text(text, mod_prefix, mod_exports, uses_map, local_binders, s
                         raise UnifiedErr(
                             f"{src}: line {line_no}: `{ident}.{member}` not found in `{dep['rel']}` (exports: {avail})"
                         )
-                    out.append(dep["prefix"] + member)
+                    exp = dep["exports"][member]
+                    out.append(exp["target"] if (isinstance(exp, dict) and "target" in exp) else dep["prefix"] + member)
                     i = k
                     prev_was_dot = False
                     continue
@@ -2059,11 +2097,17 @@ def _rewrite_asm_line(line, mod_prefix, mod_exports, uses_map, src, line_no):
                 f"{src}: line {line_no}: `{alias}.{member}` not found in `{dep['rel']}` (exports: {avail})"
             )
         exp = dep["exports"][member]
+        if "target" in exp:
+            return exp["target"]
         if exp["kind"] == "fn":
             return dep["prefix"] + exp["symbol"]
         return dep["prefix"] + member
 
     code = re.sub(r"(?<!\.)\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b", repl_qual, code)
+    # Bare `call alias` / `bl alias` / `jmp alias` / `b alias` to compiled contracted libraries.
+    m_lib_call = re.match(r"^(\s*(?:call|bl|jmp|b)\s+)([A-Za-z_]\w*)(\s*)$", code)
+    if m_lib_call and m_lib_call.group(2) in uses_map and uses_map[m_lib_call.group(2)].get("is_compiled_lib"):
+        code = m_lib_call.group(1) + uses_map[m_lib_call.group(2)]["entry_sym"] + m_lib_call.group(3)
 
     # 2. For non-root modules, mangle local `fn` call/tail-call targets, local `inline fn` calls,
     #    and local `data` symbol references without ever touching mnemonics or registers.
@@ -2128,7 +2172,7 @@ def _rewrite_asm_lines(lines, first_line, fn_params, mod_prefix, mod_exports, us
     return out
 
 
-def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()):
+def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=(), target=None, verifier="odeverify"):
     """Parse a unified `.ode` source file (closed local namespace) and resolve content-addressed `use` links.
 
     Returns a dict:
@@ -2142,6 +2186,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
       - `root_fns`: list of function dicts declared directly in the root file
       - `pretty_names`: {mangled_name: "alias.name"} for human-readable glossaries
     """
+    import ode_lib
     root_parsed = _parse_single_unified(text, src)
     if not resolve_uses or not root_parsed["uses"]:
         all_inlines = [(arch, raw, lno) for arch, _, raw, lno in root_parsed["inlines"]]
@@ -2161,8 +2206,19 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
             "pretty_names": {},
         }
 
-    store_dirs = [os.path.abspath(d) for d in (stores or ()) if d]
+    store_dirs = ode_lib.default_stores(stores)
+    want_target = ode_lib.norm_target(target)
+    if want_target is None:
+        # Infer target if root implements a single explicit arch, else host arch.
+        arches = sorted({im["arch"] for f in root_parsed["fns"] for im in f["impls"].values() if not im.get("portable")})
+        if len(arches) == 1:
+            want_target = arches[0]
+        else:
+            import platform as _plat
+            m = _plat.machine().lower()
+            want_target = "arm64" if m in ("arm64", "aarch64") else "x86_64"
     dir_index_cache = {}  # abs_dir -> {digest: (full_path, raw_bytes)}
+    compiled_lib_counter = [0]
 
     def _index_dir(d):
         if d in dir_index_cache:
@@ -2215,16 +2271,19 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
                         f"{cur_path}: line {lno}: integrity mismatch for `{cand}`: "
                         f"BLAKE3-256 is `{got}`, expected `{digest}`"
                     )
-                return cand, raw_b.decode("utf-8")
+                return ("source", cand, raw_b.decode("utf-8"))
         # 2. Content-indexed lookup across `*.ode` files in each searched directory.
         avail = []
         for d in search_dirs:
             idx = _index_dir(d)
             if digest in idx:
                 fp, raw_b = idx[digest]
-                return fp, raw_b.decode("utf-8")
+                return ("source", fp, raw_b.decode("utf-8"))
             for h, (fp, _) in sorted(idx.items(), key=lambda kv: os.path.basename(kv[1][0])):
                 avail.append(f"{os.path.basename(fp)} = {h}")
+        # 3. Hash-pinned compiled contracted library lookup (`<C52>.o` + `.proof` for `want_target`).
+        if ode_lib.find_compiled_lib(digest, search_dirs, want_target) is not None:
+            return ("compiled_lib", search_dirs, digest)
         dirs_s = ", ".join(search_dirs) if search_dirs else "(none)"
         avail_s = ""
         if avail:
@@ -2232,8 +2291,9 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
             more = f" (+{len(avail) - 10} more)" if len(avail) > 10 else ""
             avail_s = "\n  available modules: " + ", ".join(shown) + more
         raise UnifiedErr(
-            f'{cur_path}: line {lno}: `use {alias} = "{digest}"`: module digest not found in [{dirs_s}]; '
-            f'pass `--store DIR` or place the module beside the importing file{avail_s}'
+            f'{cur_path}: line {lno}: `use {alias} = "{digest}"`: module or contracted library digest not found '
+            f'for target `{want_target}` in [{dirs_s}]; pass `--store DIR` or place the `.ode` or `.o`/`.proof` '
+            f'beside the importing file{avail_s}'
         )
 
     ROOT_KEY = "__root__"
@@ -2251,9 +2311,40 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         parsed = _parse_single_unified(raw_text, path)
         dep_map = {}
         for alias, digest, lno in parsed["uses"]:
-            dep_path, dep_text = _resolve_digest(digest, path, alias, lno)
-            dep_mod = load_mod(digest, dep_path, raw_text=dep_text)
-            dep_map[alias] = dep_mod
+            resolved = _resolve_digest(digest, path, alias, lno)
+            if resolved[0] == "compiled_lib":
+                _, sdirs, lib_digest = resolved
+                lib_key = f"__lib__{lib_digest}"
+                if lib_key in mods:
+                    dep_map[alias] = mods[lib_key]
+                else:
+                    compiled_lib_counter[0] += 1
+                    pref = f"b{compiled_lib_counter[0]}__"
+                    try:
+                        lib = ode_lib.load_compiled_lib(
+                            lib_digest, sdirs, want_target, pref, verifier=verifier,
+                        )
+                    except ValueError as exc:
+                        raise UnifiedErr(f"{path}: line {lno}: {exc}") from exc
+                    lib_exports = {k: {"kind": "def", "target": v} for k, v in lib["exports"].items()}
+                    lrec = {
+                        "path": lib["obj_path"],
+                        "key": lib_key,
+                        "rel": os.path.basename(lib["obj_path"]),
+                        "is_compiled_lib": True,
+                        "compiled_lib": lib,
+                        "entry_sym": lib["entry_sym"],
+                        "exports": lib_exports,
+                        "dep_map": {},
+                        "prefix": pref,
+                    }
+                    mods[lib_key] = lrec
+                    order.append(lib_key)
+                    dep_map[alias] = lrec
+            else:
+                _, dep_path, dep_text = resolved
+                dep_mod = load_mod(digest, dep_path, raw_text=dep_text)
+                dep_map[alias] = dep_mod
         visiting.pop()
         rec = {
             "path": path,
@@ -2270,19 +2361,24 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
 
     load_mod(ROOT_KEY, src, raw_text=text)
 
-    # Assign deterministic prefixes: imported modules get `m1__`, `m2__`, ...; root gets `""`.
+    # Assign deterministic prefixes: imported source modules get `m1__`, `m2__`, ...; root gets `""`.
     idx = 1
     for mkey in order:
-        if mkey != ROOT_KEY:
+        if mkey != ROOT_KEY and not mods[mkey].get("is_compiled_lib"):
             mods[mkey]["prefix"] = f"m{idx}__"
             idx += 1
 
-    # Record readable glossary names (`m1__foo` -> `alias.foo`) for root's direct uses.
+    # Record readable glossary names (`m1__foo` -> `alias.foo`, `b1__entry` -> `alias`) for root's direct uses.
     pretty_names = {}
     root_mod = mods[ROOT_KEY]
     for alias, dep in root_mod["dep_map"].items():
-        for exp_name in dep["exports"]:
-            pretty_names[dep["prefix"] + exp_name] = f"{alias}.{exp_name}"
+        if dep.get("is_compiled_lib"):
+            pretty_names[dep["entry_sym"]] = alias
+            for exp_name, exp_info in dep["exports"].items():
+                pretty_names[exp_info["target"]] = f"{alias}.{exp_name}"
+        else:
+            for exp_name in dep["exports"]:
+                pretty_names[dep["prefix"] + exp_name] = f"{alias}.{exp_name}"
 
     merged_spec_defs = []
     merged_data = []
@@ -2294,6 +2390,22 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
 
     for mkey in order:
         mod = mods[mkey]
+        if mod.get("is_compiled_lib"):
+            lib = mod["compiled_lib"]
+            merged_spec_defs.extend(lib["spec_defs"])
+            lib_fn = {
+                "name": lib["entry_sym"],
+                "symbol": lib["entry_sym"],
+                "params_text": lib["entry_params_text"],
+                "raw_params_text": lib["entry_params_text"],
+                "clauses_text": lib["entry_clauses_text"],
+                "line": 1,
+                "impls": {},
+                "compiled_lib": lib,
+            }
+            merged_fns.append(lib_fn)
+            merged_fns_by_name[lib["entry_sym"]] = lib_fn
+            continue
         p = mod["parsed"]
         pref = mod["prefix"]
         exps = mod["exports"]
@@ -2514,6 +2626,13 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
     keep_set = set(fn_names) if fn_names is not None else None
     for fn_rec in parsed["fns"]:
         if keep_set is not None and fn_rec["name"] not in keep_set and fn_rec["symbol"] not in keep_set:
+            continue
+        if fn_rec.get("compiled_lib") is not None:
+            lib = fn_rec["compiled_lib"]
+            if include_calling:
+                for _, h_contract in lib["helper_contracts"]:
+                    blocks.append(h_contract)
+            blocks.append(_contract_text_for(fn_rec, None, include_calling=False, src=src))
             continue
         impl = _select_impl(fn_rec, target_key, src)
         if target_key is not None and fn_rec["impls"] and impl is None:

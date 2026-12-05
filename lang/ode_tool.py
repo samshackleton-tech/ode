@@ -45,7 +45,7 @@ def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None)
     text = odec.read_source(src_path)
     src_lines_raw = text.splitlines()
     if parsed is None and ode_unified.is_unified(text):
-        parsed = ode_unified.parse_unified(text, src_path, stores=stores)
+        parsed = ode_unified.parse_unified(text, src_path, stores=stores, target=target)
     arch, _, _, fns = odec.source(text, src_path, target=target, stores=stores, parsed=parsed)
     want = fn_names if fn_names else [name for name, _, _, _ in fns]
     if not want:
@@ -1975,7 +1975,7 @@ def run_check(src_path, spec_path=None, fn_names=None, out_dir=None, arch=None,
     t0 = time.time()
     src_text = odec.read_source(src_path)
     unified = ode_unified.is_unified(src_text)
-    parsed = ode_unified.parse_unified(src_text, src_path, stores=stores) if unified else None
+    parsed = ode_unified.parse_unified(src_text, src_path, stores=stores, target=target) if unified else None
     resolved_target, compiled = compile_source(src_path, fn_names, target=target, stores=stores, parsed=parsed)
     t_compile = time.time() - t0
     by_sym = {info["symbol"]: info for info in compiled}
@@ -2157,7 +2157,7 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
             raw_src = f.read()
     if show_asm:
         if ode_unified.is_unified(raw_src):
-            parsed = ode_unified.parse_unified(raw_src, src_path, stores=stores)
+            parsed = ode_unified.parse_unified(raw_src, src_path, stores=stores, target=target)
             fn_rec = parsed["fns_by_name"].get(top["name"])
             if fn_rec is not None:
                 im = ode_unified._select_impl(fn_rec, target, src_path)
@@ -2168,7 +2168,7 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
             asm_text = f"emitted assembly ({top['name']}, {target}):\n" + "\n".join(rows)
     spec_text = load_spec_text(spec_path, includes) if spec_path else None
     if spec_text is None and show_lanes and raw_src is not None and ode_unified.is_unified(raw_src):
-        parsed_u = ode_unified.parse_unified(raw_src, src_path, stores=stores)
+        parsed_u = ode_unified.parse_unified(raw_src, src_path, stores=stores, target=target)
         spec_text, _ = ode_unified.extract_spec(parsed_u, target_key=target, fn_name=top["name"], include_calling=True, src=src_path)
     with tempfile.TemporaryDirectory() as td:
         progs, lmaps = {}, {}

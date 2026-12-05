@@ -1514,6 +1514,8 @@ def pack_bundle(
     verifier="odeverify",
     verify2_script=None,
     contract_name=_UNSET,
+    prebuilt_proofs=None,
+    prebuilt_const_names=(),
 ):
     """Pack a pre-compiled single- or multi-function set of relocatable ELF64 `.o` blobs into one
     hash-bound `.o` + self-contained `.proof`, and run Bob's full `audit_binary`.
@@ -1603,6 +1605,15 @@ def pack_bundle(
             compiled_by_sym, export_orig_sym, full_spec_text, target,
             orig_order=(orig_order if len(orig_order) > 1 else None),
         )
+        mapped_prebuilt = None
+        if prebuilt_proofs:
+            import ode_lib
+            mapped_prebuilt = {}
+            for orig_s, pb_lines in prebuilt_proofs.items():
+                if orig_s in rename_map:
+                    mapped_prebuilt[rename_map[orig_s]] = ode_lib.remap_proof_lines_for_top(
+                        pb_lines, top_map, const_names=prebuilt_const_names,
+                    )
         with tempfile.TemporaryDirectory(prefix="ode_bundle_") as tmp:
             stmt_path = os.path.join(tmp, "bundle.statement")
             raw_path = os.path.join(tmp, "bundle.raw.proof")
@@ -1611,6 +1622,7 @@ def pack_bundle(
                     combined_spec, prove_items, stmt_path, raw_path,
                     collect_all=(len(orig_order) > 1),
                     stmt_lines=stmt_lines,
+                    prebuilt_proofs=mapped_prebuilt,
                 )
             except SystemExit as exc:
                 _raise_pack_proof_error(
@@ -1680,7 +1692,8 @@ def pack_verified(
 
     if unified:
         parsed = parsed_override if parsed_override is not None else ode_unified.parse_unified(
-            src_text, source_path, c_abi_fn=(fn_name if c_abi else None), stores=stores,
+            src_text, source_path, c_abi_fn=(fn_name if c_abi else None),
+            stores=stores, target=target, verifier=verifier,
         )
         arch, _, _, fns = odec.source(src_text, source_path, target=target, parsed=parsed, stores=stores)
         if not fns:
@@ -1699,6 +1712,7 @@ def pack_verified(
         # Build symbol -> unified fn_name map and compile reachable local callees in topological order.
         sym_to_fn = {f["symbol"]: f["name"] for f in parsed["fns"]}
         compiled = {}
+        compiled_libs = {}
         topo_fns = []
         visiting = set()
         visited = set()
@@ -1709,8 +1723,14 @@ def pack_verified(
             if name in visited or name in visiting:
                 return
             visiting.add(name)
-            inf = odec.compile_info(source_path, name, target=use_target, parsed=parsed)
             rec_n = parsed["fns_by_name"].get(name)
+            if rec_n is not None and rec_n.get("compiled_lib") is not None:
+                compiled_libs[name] = rec_n["compiled_lib"]
+                visiting.remove(name)
+                visited.add(name)
+                topo_fns.append(name)
+                return
+            inf = odec.compile_info(source_path, name, target=use_target, parsed=parsed)
             impl_n = ode_unified._select_impl(rec_n, use_target, source_path) if rec_n else None
             if impl_n and impl_n.get("hl_meta"):
                 hm = impl_n["hl_meta"]
@@ -1756,8 +1776,28 @@ def pack_verified(
                 parsed, target_key=use_target, fn_name=None, include_calling=True,
                 src=source_path, fn_names=topo_fns,
             )
-            unit_elfs = [compiled[n]["elf"] for n in topo_fns]
-            orig_order = [compiled[n]["symbol"] for n in topo_fns]
+            unit_elfs = []
+            orig_order = []
+            places_by_sym = {}
+            compiled_by_sym = {}
+            prebuilt_proofs = {}
+            prebuilt_consts = set()
+            for n in topo_fns:
+                if n in compiled_libs:
+                    lib = compiled_libs[n]
+                    unit_elfs.append(lib["prefixed_elf"])
+                    orig_order.extend(lib["sym_order"])
+                    prebuilt_proofs.update(lib["prebuilt_proofs"])
+                    prebuilt_consts.update(lib["const_names"])
+                    for ls in lib["sym_order"]:
+                        places_by_sym[ls] = ""
+                        compiled_by_sym[ls] = {"elf": lib["prefixed_elf"], "line_map": []}
+                else:
+                    unit_elfs.append(compiled[n]["elf"])
+                    sym_n = compiled[n]["symbol"]
+                    orig_order.append(sym_n)
+                    places_by_sym[sym_n] = compiled[n].get("places", {}).get(sym_n, "")
+                    compiled_by_sym[sym_n] = compiled[n]
             if existing_bundle_proof is not None:
                 canon = ode_canon.canonicalize(full_spec_text, contract_name=orig_order[-1])
                 cid = canon["contract_id"]
@@ -1779,11 +1819,6 @@ def pack_verified(
                 audit_res["proof_bytes"] = os.path.getsize(existing_bundle_proof)
                 audit_res["glossary"] = canon["glossary"]
                 return audit_res
-            places_by_sym = {
-                compiled[n]["symbol"]: compiled[n].get("places", {}).get(compiled[n]["symbol"], "")
-                for n in topo_fns
-            }
-            compiled_by_sym = {compiled[n]["symbol"]: compiled[n] for n in topo_fns}
             return pack_bundle(
                 unit_elfs,
                 orig_order,
@@ -1797,6 +1832,8 @@ def pack_verified(
                 compiled_by_sym=compiled_by_sym,
                 verifier=verifier,
                 verify2_script=verify2_script,
+                prebuilt_proofs=(prebuilt_proofs or None),
+                prebuilt_const_names=prebuilt_consts,
             )
 
         info = compiled[chosen_fn]
