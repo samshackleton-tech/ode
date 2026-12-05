@@ -1184,21 +1184,8 @@ fn known_xor_parts(st: &SymState, r: &Row) -> Option<(Row, Row)> {
     st.xor_parts.get(&v).cloned()
 }
 
-fn xor_atoms(st: &SymState, fuel: usize, r: &Row, out: &mut Vec<Row>) {
-    if fuel == 0 {
-        out.push(r.clone());
-        return;
-    }
-    if let Some((a, b)) = known_xor_parts(st, r) {
-        xor_atoms(st, fuel - 1, &a, out);
-        xor_atoms(st, fuel - 1, &b, out);
-    } else {
-        out.push(r.clone());
-    }
-}
-
-fn erase_plain_eq(st: &SymState, r: &Row, bag: &mut Vec<Row>) -> bool {
-    if let Some(pos) = bag.iter().position(|a| plain_eq(st, a, r)) {
+fn erase_same(r: &Row, bag: &mut Vec<Row>) -> bool {
+    if let Some(pos) = bag.iter().position(|a| a == r) {
         bag.remove(pos);
         true
     } else {
@@ -1206,49 +1193,70 @@ fn erase_plain_eq(st: &SymState, r: &Row, bag: &mut Vec<Row>) -> bool {
     }
 }
 
-fn xor_bag_cancel(st: &SymState, atoms: Vec<Row>) -> Vec<Row> {
-    let zero = r_const_i64(0);
-    let mut acc: Vec<Row> = Vec::new();
-    for r in atoms {
-        if plain_eq(st, &r, &zero) {
-            continue;
-        }
-        if !erase_plain_eq(st, &r, &mut acc) {
-            acc.insert(0, r);
-        }
+fn xor_insert(r: Row, bag: &mut Vec<Row>) {
+    if r.v.is_empty() && r.c.is_zero() {
+        return;
     }
-    acc
+    if !erase_same(&r, bag) {
+        bag.insert(0, r);
+    }
 }
 
-fn xor_bags_eq(st: &SymState, b1: &[Row], b2: &[Row]) -> bool {
-    if b1.len() != b2.len() {
-        return false;
-    }
-    let mut rem = b2.to_vec();
-    for a in b1 {
-        if !erase_plain_eq(st, a, &mut rem) {
-            return false;
+fn xor_pick_max(st: &SymState, bag: &[Row]) -> Option<(usize, Row, Row)> {
+    let mut best: Option<(usize, Row, Row)> = None;
+    for r in bag {
+        if let Some(v) = r_var_idx(r) {
+            if let Some((a, b)) = st.xor_parts.get(&v) {
+                let take = match &best {
+                    Some((v0, _, _)) => v > *v0,
+                    None => true,
+                };
+                if take {
+                    best = Some((v, a.clone(), b.clone()));
+                }
+            }
         }
     }
-    rem.is_empty()
+    best
+}
+
+fn xor_reduce(st: &SymState, mut fuel: usize, mut bag: Vec<Row>) -> Vec<Row> {
+    while fuel > 0 && bag.len() > 1 {
+        if bag.len() > 3 * fuel + 1 {
+            break;
+        }
+        let Some((v, a, b)) = xor_pick_max(st, &bag) else {
+            break;
+        };
+        if !erase_same(&r_var(v), &mut bag) {
+            break;
+        }
+        xor_insert(a, &mut bag);
+        xor_insert(b, &mut bag);
+        fuel -= 1;
+    }
+    bag
 }
 
 fn known_xor_flat(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    let mut atoms = Vec::new();
-    xor_atoms(st, 4, x, &mut atoms);
-    xor_atoms(st, 4, y, &mut atoms);
-    let bag = xor_bag_cancel(st, atoms);
-    match bag.len() {
+    let is_known = |r: &Row| r_var_idx(r).is_some_and(|v| st.xor_parts.contains_key(&v));
+    if !is_known(x) && !is_known(y) {
+        return None;
+    }
+    let mut init = Vec::new();
+    xor_insert(x.clone(), &mut init);
+    xor_insert(y.clone(), &mut init);
+    let reduced = xor_reduce(st, 12, init);
+    match reduced.len() {
         0 => Some(r_const_i64(0)),
-        1 => Some(bag.into_iter().next().unwrap()),
+        1 => Some(reduced.into_iter().next().unwrap()),
         _ => {
             let mut best: Option<usize> = None;
-            for (&idx, (a, b)) in &st.xor_parts {
-                let mut cand_atoms = Vec::new();
-                xor_atoms(st, 4, a, &mut cand_atoms);
-                xor_atoms(st, 4, b, &mut cand_atoms);
-                let cand_bag = xor_bag_cancel(st, cand_atoms);
-                if xor_bags_eq(st, &cand_bag, &bag) {
+            for &idx in st.xor_parts.keys() {
+                let mut bag = vec![r_var(idx)];
+                xor_insert(x.clone(), &mut bag);
+                xor_insert(y.clone(), &mut bag);
+                if xor_reduce(st, 12, bag).is_empty() {
                     best = Some(match best {
                         Some(prev) => prev.max(idx),
                         None => idx,

@@ -1429,56 +1429,81 @@ def xorCancel (s : Sym) (x y : Row) : Option Row :=
   | some r => some r
   | none => xorCancelOne s y x
 
-/-- Flatten a known XOR expression tree up to depth `fuel` into leaf rows. -/
-def xorAtoms (known : List Known) : Nat → Row → List Row
-  | 0, r => [r]
-  | fuel + 1, r =>
-    match knownXorParts r known with
-    | some (a, b) => xorAtoms known fuel a ++ xorAtoms known fuel b
-    | none => [r]
-
-/-- Remove one element plainly equal to `r` from `l` if present. -/
-def erasePlainEq (facts : List Row) (r : Row) : List Row → Option (List Row)
+/-- Remove one element syntactically equal (`Lin.same`) to `r` from `l` if present. -/
+def eraseSame (r : Row) : List Row → Option (List Row)
   | [] => none
   | a :: more =>
-    if plainEq facts a r then some more
-    else (erasePlainEq facts r more).map (a :: ·)
+    if Lin.same a r then some more
+    else (eraseSame r more).map (a :: ·)
 
-/-- Cancel `0` leaves and pairs of plainly equal leaves in a flat XOR bag. -/
-def xorBagCancel (facts : List Row) (l : List Row) : List Row :=
-  l.foldl (fun acc r =>
-    if plainEq facts r (Lin.const 0) then acc
-    else match erasePlainEq facts r acc with
-      | some acc' => acc'
-      | none => r :: acc) []
+/-- Insert `r` into an XOR bag modulo `Lin.same`, dropping `0` and cancelling duplicate pairs. -/
+def xorInsert (r : Row) (acc : List Row) : List Row :=
+  if Lin.isConst r == some 0 then acc
+  else match eraseSame r acc with
+    | some acc' => acc'
+    | none => r :: acc
 
-/-- True when two cancelled XOR bags are plainly-equal multisets. -/
-def xorBagsEq (facts : List Row) : List Row → List Row → Bool
-  | [], [] => true
-  | a :: more, bs =>
-    match erasePlainEq facts a bs with
-    | some bs' => xorBagsEq facts more bs'
-    | none => false
-  | _, _ => false
+/-- Lookup `Known.xor v a b` in a pre-filtered list of `(v, a, b)` triples. -/
+def xorLookup (xors : List (Nat × Row × Row)) (v : Nat) : Option (Row × Row) :=
+  xors.findSome? fun (v', a, b) => if v' == v then some (a, b) else none
 
-/-- Find an existing `Known.xor v x' y'` whose flattened, cancelled XOR bag matches `target`
-(modulo `plainEq` in `facts`), scanning newest-first. -/
-def knownXorFlatLoop (facts : List Row) (allKnown : List Known) (target : List Row) : List Known → Option Nat
+/-- If `r` is a plain single variable `Lin.var v`, return `some v`. -/
+def rowVarIdx (r : Row) : Option Nat :=
+  if r.constant == 0 then varIdx r.coeff 0 else none
+
+/-- Pick the largest variable `v` in `bag` that is defined as `Known.xor v a b` in `xors`. -/
+def xorPickMax (xors : List (Nat × Row × Row)) (bag : List Row) : Option (Nat × Row × Row) :=
+  bag.foldl (fun best r =>
+    match rowVarIdx r with
+    | some v =>
+      match xorLookup xors v with
+      | some (a, b) =>
+        match best with
+        | some (v0, _, _) => if v > v0 then some (v, a, b) else best
+        | none => some (v, a, b)
+      | none => best
+    | none => best) none
+
+/-- Perform up to `fuel` highest-var-first XOR expansions, stopping as soon as `bag` has `≤ 1` element.
+Confluent modulo AC + self-cancellation on any DAG in topological order (`v > vars(a), vars(b)`),
+cancelling at the highest common subexpression without descending into shared subtrees. -/
+def xorReduce (xors : List (Nat × Row × Row)) : Nat → List Row → List Row
+  | 0, bag => bag
+  | _, [] => []
+  | _, [r] => [r]
+  | fuel + 1, bag =>
+    if bag.length > 3 * (fuel + 1) + 1 then bag
+    else match xorPickMax xors bag with
+      | none => bag
+      | some (v, a, b) =>
+        match eraseSame (Lin.var v) bag with
+        | some bag' => xorReduce xors fuel (xorInsert b (xorInsert a bag'))
+        | none => bag
+
+/-- Find an existing `Known.xor v _ _` in `xors` such that `[Lin.var v, x, y]` reduces to `[]`. -/
+def knownXorFlatLoop (xors : List (Nat × Row × Row)) (x y : Row) : List (Nat × Row × Row) → Option Nat
   | [] => none
-  | .xor v x' y' :: more =>
-    let b' := xorBagCancel facts (xorAtoms allKnown 4 x' ++ xorAtoms allKnown 4 y')
-    if xorBagsEq facts b' target then some v
-    else knownXorFlatLoop facts allKnown target more
-  | _ :: more => knownXorFlatLoop facts allKnown target more
+  | (v, _, _) :: more =>
+    if (xorReduce xors 12 (xorInsert y (xorInsert x [Lin.var v]))).isEmpty then some v
+    else knownXorFlatLoop xors x y more
+
+/-- Extract all `Known.xor v a b` entries from `known` once per `knownXorFlat` call. -/
+def knownXors (known : List Known) : List (Nat × Row × Row) :=
+  known.filterMap fun
+    | .xor v a b => some (v, a, b)
+    | _ => none
 
 /-- Flat associative/commutative/self-cancelling XOR lookup (`((a^b)^c)^d = a^(b^(c^d))`,
-`((a^b)^c)^b = a^c`, `((a^b)^c)^(c^(b^a)) = 0`). -/
+`((a^b)^c)^b = a^c`, `((a^b)^c)^(c^(b^a)) = 0`) at arbitrary DAG depth via highest-var-first
+confluent reduction (zero Simplex calls). Fast-skips when neither operand is a known XOR. -/
 def knownXorFlat (s : Sym) (x y : Row) : Option Row :=
-  let bag := xorBagCancel s.facts (xorAtoms s.known 4 x ++ xorAtoms s.known 4 y)
-  match bag with
-  | [] => some (Lin.const 0)
-  | [r] => some r
-  | _ => (knownXorFlatLoop s.facts s.known bag s.known).map Lin.var
+  let xors := knownXors s.known
+  if (rowVarIdx x |>.bind (xorLookup xors)).isNone && (rowVarIdx y |>.bind (xorLookup xors)).isNone then none
+  else
+    match xorReduce xors 12 (xorInsert y (xorInsert x [])) with
+    | [] => some (Lin.const 0)
+    | [r] => some r
+    | _ => (knownXorFlatLoop xors x y xors).map Lin.var
 
 /-- Pure non-splitting bitwise XOR of two non-negative rows `< 2^64`, caching via `Known.xor`
 with identity (`x ^ 0 = x`, `x ^ x = 0`, modulo plain facts), constant folding, self-cancellation

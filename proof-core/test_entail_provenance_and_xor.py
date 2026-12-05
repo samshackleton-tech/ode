@@ -209,6 +209,57 @@ class TestEntailProvenanceAndXor(unittest.TestCase):
             r = _run_tool("check", [p, "--fn", "xor_bad_4", "--target", "x86_64"])
             self.assertNotEqual(r.returncode, 0, f"expected refusal, got:\n{r.stdout}\n{r.stderr}")
 
+    def test_08_xor_flat_deep_chain_and_confluent_reassoc(self):
+        """Highest-var-first confluent XOR reduction matches re-associated deep XOR trees
+        (where fixed-depth expansion mismatches frontiers) and stays sub-second without Simplex blowup."""
+        import time
+        src = (
+            "def arx_step0(a, b, c, d) { ((a + b) % 18446744073709551616) ^ c }\n"
+            "def arx_step1(a, b, c, d) { ((b + c) % 18446744073709551616) ^ d }\n"
+            "def arx_step2(a, b, c, d) { ((c + d) % 18446744073709551616) ^ a }\n"
+            "def arx_step3(a, b, c, d) { ((d + a) % 18446744073709551616) ^ b }\n"
+            "def arx_n(a, b, c, d, n) {\n"
+            "    if n <= 0 then (a ^ b) ^ (c ^ d)\n"
+            "    else arx_n(arx_step0(a, b, c, d), arx_step1(a, b, c, d), arx_step2(a, b, c, d), arx_step3(a, b, c, d), n - 1)\n"
+            "}\n"
+            "fn xor_chain_fast(a: u64, b: u64, c: u64, d: u64) -> u64\n"
+            "    returns arx_n(a, b, c, d, 3)\n"
+            "    trace depends on nothing\n"
+            "{\n"
+            "    var v0: u64 := a\n"
+            "    var v1: u64 := b\n"
+            "    var v2: u64 := c\n"
+            "    var v3: u64 := d\n"
+            "    unroll r in 0..3 {\n"
+            "        let n0: u64 := (v0 +% v1) ^ v2\n"
+            "        let n1: u64 := (v1 +% v2) ^ v3\n"
+            "        let n2: u64 := (v2 +% v3) ^ v0\n"
+            "        let n3: u64 := (v3 +% v0) ^ v1\n"
+            "        v0 := n0\n"
+            "        v1 := n1\n"
+            "        v2 := n2\n"
+            "        v3 := n3\n"
+            "    }\n"
+            "    return ((v3 ^ v1) ^ v0) ^ v2\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="t_flat_xor_fast_") as td:
+            p = os.path.join(td, "fast.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src)
+            for arch in ("x86_64", "arm64"):
+                t0 = time.monotonic()
+                r = _run_tool("pack", [
+                    p, "--fn", "xor_chain_fast", "--target", arch, "--c-abi",
+                    "--verifier", "both",
+                    "--out", os.path.join(td, f"{arch}.o"),
+                    "--proof", os.path.join(td, f"{arch}.proof"),
+                ])
+                dt = time.monotonic() - t0
+                self.assertEqual(r.returncode, 0, f"{arch} ({dt:.2f}s):\n{r.stdout}\n{r.stderr}")
+                self.assertIn("shown", r.stdout + r.stderr)
+                self.assertLess(dt, 5.0, f"xor_chain_fast {arch} took {dt:.2f}s (expected < 5.0s)")
+
 
 if __name__ == "__main__":
     unittest.main()
