@@ -41,6 +41,14 @@ class SelfLoadExperienceTests(unittest.TestCase):
             [],
         )
 
+        self.assertEqual(
+            run_suite.parse_experience_load_requests(
+                "Before writing `fn solve`, I need the notes.\nLOAD field_notes.md\n",
+                "solve",
+            ),
+            ["field_notes.md"],
+        )
+
     def test_03_extract_ode_source_exact_entry_word_boundary_and_canonical_unroll(self):
         reply = (
             "```ode\nfn seal(x: u64) -> u64 { return x }\n```\n"

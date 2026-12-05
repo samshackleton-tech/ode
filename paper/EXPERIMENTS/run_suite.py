@@ -956,8 +956,8 @@ def load_experience_packs(exp_dir: Path, models: list[str], eval_tasks: list[dic
 
 def parse_experience_load_requests(reply: str, entry_fn: str) -> list[str]:
     """If a reply asks to load experience files (`LOAD <path>` lines) and does NOT submit
-    an implementation containing `fn <entry_fn>`, return the ordered deduplicated filenames."""
-    if re.search(rf"\bfn\s+{re.escape(entry_fn)}\b", reply):
+    an implementation defining `fn <entry_fn>(...)`, return the ordered deduplicated filenames."""
+    if re.search(rf"(?m)^\s*fn\s+{re.escape(entry_fn)}\s*\(", reply):
         return []
     reqs: list[str] = []
     seen: set[str] = set()
@@ -2322,8 +2322,14 @@ def main(argv=None) -> int:
     args.experience_dir = str(exp_dir_val or "").strip()
     exp_mode_val = args.experience_mode if args.experience_mode is not None else preset.get("experience_mode", "prompt")
     args.experience_mode = str(exp_mode_val or "prompt").strip()
-    if args.experience_dir and args.experience_mode == "both" and arms == [None]:
-        arms = ["exp_prompt", "exp_selfload"]
+    if args.experience_dir and args.experience_mode == "both":
+        if arms == [None]:
+            arms = ["exp_prompt", "exp_selfload"]
+        elif not set(arms).issubset({"exp_prompt", "exp_selfload"}):
+            raise SystemExit(
+                f"--experience-mode both cannot be combined with explicit arms {arms}; "
+                "use `--experience-mode prompt` or `--experience-mode self-load`."
+            )
     if args.prover_slots is None:
         args.prover_slots = max(6, (os.cpu_count() or 8) * 3 // 4)
 

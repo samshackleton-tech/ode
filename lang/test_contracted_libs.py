@@ -498,6 +498,23 @@ fn check_perm(x: u64, y: u64) -> u64
             )
             self.assertEqual(r_app["verdict"], "shown")
 
+            # (e) Audit 38 regressions: compact range bounds `0..N` vs member `.N`, and
+            # rejecting omitted non-length parameters (`fn g(x: u64, n: u64) returns f0(n)`).
+            self.assertEqual(
+                ode_lib._rewrite_words("0..N + rec.N", {"N": "b1__N"}),
+                "0..b1__N + rec.N",
+            )
+            self.assertIsNone(
+                ode_lib._detect_spec_alias("x: u64, n: u64", "returns f0(n)", {"f0"})
+            )
+            self.assertEqual(
+                ode_lib._detect_spec_alias("kn: knn bytes, knn: number, ctr: u64", "returns f0(kn, ctr)", {"f0"}),
+                "f0",
+            )
+            self.assertIsNone(
+                ode_lib._detect_spec_alias("out: out 64 bytes, x: u64, y: u64", "ensures out = f0(y, x)", {"f0"})
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

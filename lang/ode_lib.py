@@ -162,7 +162,10 @@ def _rewrite_words(text, name_map):
     if not name_map:
         return text
     keys = sorted(name_map.keys(), key=len, reverse=True)
-    pat = re.compile(r"(?<![A-Za-z0-9_.])(" + "|".join(re.escape(k) for k in keys) + r")(?![A-Za-z0-9_])")
+    # Skip member access `.N` while still rewriting compact range upper bounds `0..N`.
+    pat = re.compile(
+        r"(?<![A-Za-z0-9_])(?<!(?<!\.)\.)(" + "|".join(re.escape(k) for k in keys) + r")(?![A-Za-z0-9_])"
+    )
     return pat.sub(lambda m: name_map[m.group(1)], text)
 
 
@@ -174,34 +177,48 @@ def _extract_contract_parts(raw_contract):
     return m.group(1).strip(), m.group(2).strip()
 
 
+def _semantic_param_names(params_text, drop_names=()):
+    """Return ordered parameter names omitting buffer-length params (`L` in `buf: L bytes`)
+    and any explicitly dropped parameter names (such as an `ensures <out> = ...` target)."""
+    drop_set = set(drop_names)
+    parsed = []
+    len_params = set()
+    for p in params_text.split(","):
+        if ":" not in p:
+            continue
+        nm, ty = p.split(":", 1)
+        nm, ty = nm.strip(), ty.strip()
+        is_out = bool(re.match(r"^out\b", ty))
+        m_len = re.match(r"^(?:out\s+|inout\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+bytes\b", ty)
+        if m_len:
+            len_params.add(m_len.group(1))
+        parsed.append((nm, is_out))
+    return [nm for nm, is_out in parsed if nm not in len_params and nm not in drop_set and not is_out]
+
+
 def _detect_spec_alias(params_text, clauses_text, top_names):
     """Return top-level postcondition `def` name ONLY when the entire postcondition
-    expression is a direct call `f(p_i, ...)` forwarding distinct parameters in strictly
-    increasing parameter order (allowing buffer-length / out params to be omitted).
+    expression is a direct call `f(p0, ..., pk)` forwarding ALL semantic input parameters
+    in exact order (omitting only buffer-length parameters and, for `ensures`, output buffers).
 
-    Compound expressions (e.g. `f0(y, x) + 1`) or permuted arguments (`f0(y, x)`) return
-    `None` so `load_compiled_lib` synthesizes a faithful wrapper `def <prefix>spec(...)`.
+    Otherwise returns `None` so `load_compiled_lib` synthesizes a faithful wrapper `def <prefix>spec`.
     """
-    pnames = [p.split(":", 1)[0].strip() for p in params_text.split(",") if ":" in p]
-
-    def _direct_callee(expr_str):
+    def _direct_callee(expr_str, expected_args):
         mc = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(([^()]*)\)", expr_str.strip())
         if not (mc and mc.group(1) in top_names):
             return None
         args = [a.strip() for a in mc.group(2).split(",") if a.strip()]
-        if args and len(args) == len(set(args)) and all(a in pnames for a in args):
-            idxs = [pnames.index(a) for a in args]
-            if idxs == sorted(idxs):
-                return mc.group(1)
+        if args and args == expected_args:
+            return mc.group(1)
         return None
 
     m_ret = re.search(r"(?m)^\s*returns\s+(.+)$", clauses_text)
     if m_ret:
         ret_expr = re.sub(r"\s+below\s+\d+\s*$", "", m_ret.group(1).strip()).strip()
-        return _direct_callee(ret_expr)
+        return _direct_callee(ret_expr, _semantic_param_names(params_text))
     m_ens = re.search(r"(?m)^\s*ensures\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$", clauses_text)
     if m_ens:
-        return _direct_callee(m_ens.group(2))
+        return _direct_callee(m_ens.group(2), _semantic_param_names(params_text, drop_names=(m_ens.group(1),)))
     return None
 
 
@@ -371,15 +388,23 @@ def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify")
     if spec_alias:
         exports["spec"] = top_map[spec_alias]
     else:
-        # Synthesize `alias.spec(a0, ...)` from any `returns <expr> [below N]` contract
-        # (including nullary returns, compound expressions, and permuted call arguments).
+        # Synthesize `alias.spec(a0, ...)` from `returns <expr> [below N]` or `ensures out = <expr>`
+        # (including nullary returns, compound expressions, omitted params, and permuted args).
         m_ret = re.search(r"(?m)^\s*returns\s+(.+)$", clauses_text)
+        m_ens = None if m_ret else re.search(r"(?m)^\s*ensures\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$", clauses_text)
         if m_ret:
             ret_expr = re.sub(r"\s+below\s+\d+\s*$", "", m_ret.group(1).strip()).strip()
             pnames = [p.split(":", 1)[0].strip() for p in params_text.split(",") if ":" in p]
             if ret_expr and not re.search(r"\bresult\b", ret_expr):
                 spec_fn_name = f"{prefix}spec"
                 spec_defs.append(f"def {spec_fn_name}({', '.join(pnames)}) {{\n    {ret_expr}\n}}")
+                exports["spec"] = spec_fn_name
+        elif m_ens:
+            ens_expr = m_ens.group(2).strip()
+            pnames = _semantic_param_names(params_text, drop_names=(m_ens.group(1),))
+            if ens_expr and not re.search(r"\bresult\b", ens_expr):
+                spec_fn_name = f"{prefix}spec"
+                spec_defs.append(f"def {spec_fn_name}({', '.join(pnames)}) {{\n    {ens_expr}\n}}")
                 exports["spec"] = spec_fn_name
 
     # Pre-prefix ELF64 symbols so multiple imported libraries never collide on `h0..hN`.

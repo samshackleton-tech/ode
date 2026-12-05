@@ -2201,7 +2201,8 @@ def _unify_identical_spec_defs(
         return merged_spec_defs
 
     intern_tbl = {}
-    canon_id = {}
+    canon_const_id = {}
+    canon_def_id = {}
     active = set()
 
     def _ik(t):
@@ -2211,7 +2212,7 @@ def _unify_identical_spec_defs(
             intern_tbl[t] = cid
         return cid
 
-    def _norm_expr(e, env, own, saw_cycle):
+    def _norm_expr(e, env, own, saw_cycle, next_bid):
         tag = e[0]
         if tag == "num":
             return ("num", e[1])
@@ -2226,37 +2227,41 @@ def _unify_identical_spec_defs(
                 return ("const_ref", _canon_const(x))
             return ("free", x)
         if tag == "bin":
-            return ("bin", e[1], _norm_expr(e[2], env, own, saw_cycle), _norm_expr(e[3], env, own, saw_cycle))
+            return ("bin", e[1], _norm_expr(e[2], env, own, saw_cycle, next_bid), _norm_expr(e[3], env, own, saw_cycle, next_bid))
         if tag == "not":
-            return ("not", _norm_expr(e[1], env, own, saw_cycle))
+            return ("not", _norm_expr(e[1], env, own, saw_cycle, next_bid))
         if tag == "ifx":
-            return ("ifx", _norm_expr(e[1], env, own, saw_cycle), _norm_expr(e[2], env, own, saw_cycle), _norm_expr(e[3], env, own, saw_cycle))
+            return ("ifx", _norm_expr(e[1], env, own, saw_cycle, next_bid), _norm_expr(e[2], env, own, saw_cycle, next_bid), _norm_expr(e[3], env, own, saw_cycle, next_bid))
         if tag == "index":
-            return ("index", _norm_expr(e[1], env, own, saw_cycle), _norm_expr(e[2], env, own, saw_cycle))
+            return ("index", _norm_expr(e[1], env, own, saw_cycle, next_bid), _norm_expr(e[2], env, own, saw_cycle, next_bid))
         if tag == "slice":
-            return ("slice", _norm_expr(e[1], env, own, saw_cycle), _norm_expr(e[2], env, own, saw_cycle), _norm_expr(e[3], env, own, saw_cycle))
+            return ("slice", _norm_expr(e[1], env, own, saw_cycle, next_bid), _norm_expr(e[2], env, own, saw_cycle, next_bid), _norm_expr(e[3], env, own, saw_cycle, next_bid))
         if tag == "field":
-            return ("field", _norm_expr(e[1], env, own, saw_cycle), e[2])
+            return ("field", _norm_expr(e[1], env, own, saw_cycle, next_bid), e[2])
         if tag == "with":
-            return ("with", _norm_expr(e[1], env, own, saw_cycle), tuple((_norm_expr(k, env, own, saw_cycle), _norm_expr(v, env, own, saw_cycle)) for k, v in e[2]))
+            return ("with", _norm_expr(e[1], env, own, saw_cycle, next_bid), tuple((_norm_expr(k, env, own, saw_cycle, next_bid), _norm_expr(v, env, own, saw_cycle, next_bid)) for k, v in e[2]))
         if tag == "list":
-            return ("list", tuple(_norm_expr(a, env, own, saw_cycle) for a in e[1]))
+            return ("list", tuple(_norm_expr(a, env, own, saw_cycle, next_bid) for a in e[1]))
         if tag == "record":
-            return ("record", tuple((fn, _norm_expr(v, env, own, saw_cycle)) for fn, v in e[1]))
+            return ("record", tuple((fn, _norm_expr(v, env, own, saw_cycle, next_bid)) for fn, v in e[1]))
         if tag == "each":
             body_e, var, lo_e, hi_e = e[1], e[2], e[3], e[4]
             inner = dict(env)
-            inner[var] = ("B", len(env))
-            return ("each", _norm_expr(body_e, inner, own, saw_cycle), _norm_expr(lo_e, env, own, saw_cycle), _norm_expr(hi_e, env, own, saw_cycle))
+            bid = next_bid[0]
+            next_bid[0] += 1
+            inner[var] = ("B", bid)
+            return ("each", _norm_expr(body_e, inner, own, saw_cycle, next_bid), _norm_expr(lo_e, env, own, saw_cycle, next_bid), _norm_expr(hi_e, env, own, saw_cycle, next_bid))
         if tag == "the":
             which, var, among, cond = e[1], e[2], e[3], e[4]
             inner = dict(env)
-            inner[var] = ("B", len(env))
-            na = ("range", _norm_expr(among[1], env, own, saw_cycle), _norm_expr(among[2], env, own, saw_cycle)) if among[0] == "range" else ("powers",)
-            return ("the", which, na, _norm_expr(cond, inner, own, saw_cycle))
+            bid = next_bid[0]
+            next_bid[0] += 1
+            inner[var] = ("B", bid)
+            na = ("range", _norm_expr(among[1], env, own, saw_cycle, next_bid), _norm_expr(among[2], env, own, saw_cycle, next_bid)) if among[0] == "range" else ("powers",)
+            return ("the", which, na, _norm_expr(cond, inner, own, saw_cycle, next_bid))
         if tag == "call":
             fn, args = e[1], e[2]
-            nargs = tuple(_norm_expr(a, env, own, saw_cycle) for a in args)
+            nargs = tuple(_norm_expr(a, env, own, saw_cycle, next_bid) for a in args)
             if fn == own:
                 return ("call_self", nargs)
             if fn in fns:
@@ -2268,45 +2273,101 @@ def _unify_identical_spec_defs(
         return ("other", repr(e))
 
     def _canon_const(name):
-        if name in canon_id:
-            return canon_id[name]
+        if name in canon_const_id:
+            return canon_const_id[name]
         active.add(name)
         saw_cycle = [False]
-        ne = _norm_expr(consts[name], {}, None, saw_cycle)
-        active.remove(name)
+        try:
+            ne = _norm_expr(consts[name], {}, None, saw_cycle, [0])
+        finally:
+            active.discard(name)
         cid = _ik(("opaque_const", name) if saw_cycle[0] else ("const", ne))
-        canon_id[name] = cid
+        canon_const_id[name] = cid
         return cid
 
     def _canon_def(name):
-        if name in canon_id:
-            return canon_id[name]
+        if name in canon_def_id:
+            return canon_def_id[name]
         params, body = fns[name]
         if any(st[0] not in ("set", "expr") for st in body):
             cid = _ik(("opaque_def", name))
-            canon_id[name] = cid
+            canon_def_id[name] = cid
             return cid
         active.add(name)
         saw_cycle = [False]
+        next_bid = [len(params)]
         env = {p: ("P", i) for i, p in enumerate(params)}
         nbody = []
-        for st in body:
-            if st[0] == "set":
-                ne = _norm_expr(st[2], env, name, saw_cycle)
-                nbody.append(("set", ne))
-                env = dict(env)
-                env[st[1]] = ("L", len(env))
-            else:
-                nbody.append(("expr", _norm_expr(st[1], env, name, saw_cycle)))
-        active.remove(name)
+        try:
+            for st in body:
+                if st[0] == "set":
+                    ne = _norm_expr(st[2], env, name, saw_cycle, next_bid)
+                    nbody.append(("set", ne))
+                    env = dict(env)
+                    bid = next_bid[0]
+                    next_bid[0] += 1
+                    env[st[1]] = ("L", bid)
+                else:
+                    nbody.append(("expr", _norm_expr(st[1], env, name, saw_cycle, next_bid)))
+        finally:
+            active.discard(name)
         cid = _ik(("opaque_def", name) if saw_cycle[0] else ("def", len(params), tuple(nbody)))
-        canon_id[name] = cid
+        canon_def_id[name] = cid
         return cid
 
-    for cname in consts:
-        _canon_const(cname)
-    for fname in fns:
-        _canon_def(fname)
+    try:
+        for cname in consts:
+            _canon_const(cname)
+        for fname in fns:
+            _canon_def(fname)
+    except RecursionError:
+        return merged_spec_defs
+
+    # Collect all local binder names so rewriting an imported symbol to a root name can never be captured.
+    all_binders = set()
+
+    def _collect_expr_binders(e):
+        if not isinstance(e, tuple) or not e:
+            return
+        tag = e[0]
+        if tag == "each":
+            all_binders.add(e[2])
+            _collect_expr_binders(e[1]); _collect_expr_binders(e[3]); _collect_expr_binders(e[4])
+        elif tag == "the":
+            all_binders.add(e[2])
+            if e[3][0] == "range":
+                _collect_expr_binders(e[3][1]); _collect_expr_binders(e[3][2])
+            _collect_expr_binders(e[4])
+        elif tag in ("bin", "index"):
+            _collect_expr_binders(e[2]); _collect_expr_binders(e[3]) if tag == "bin" else _collect_expr_binders(e[1])
+        elif tag in ("ifx", "slice"):
+            _collect_expr_binders(e[1]); _collect_expr_binders(e[2]); _collect_expr_binders(e[3])
+        elif tag in ("not", "field"):
+            _collect_expr_binders(e[1])
+        elif tag == "list":
+            for a in e[1]: _collect_expr_binders(a)
+        elif tag == "call":
+            for a in e[2]: _collect_expr_binders(a)
+        elif tag == "record":
+            for _fn, v in e[1]: _collect_expr_binders(v)
+        elif tag == "with":
+            _collect_expr_binders(e[1])
+            for k, v in e[2]: _collect_expr_binders(k); _collect_expr_binders(v)
+
+    for _fn, (ps, body) in fns.items():
+        all_binders.update(ps)
+        for st in body:
+            if st[0] == "set":
+                all_binders.add(st[1])
+                _collect_expr_binders(st[2])
+            elif st[0] == "expr":
+                _collect_expr_binders(st[1])
+    for fn_rec in merged_fns:
+        all_binders.update(_collect_param_names(fn_rec["params_text"]))
+        all_binders.update(_collect_local_binders(fn_rec["clauses_text"]))
+    for inl_rec in merged_hl_inlines:
+        all_binders.update(_collect_param_names(inl_rec["params_text"]))
+        all_binders.update(_collect_local_binders(inl_rec["clauses_text"]))
 
     # Group declarations by (kind, canon_id); prefer root names, never drop or rename root decls.
     parsed_blocks = []
@@ -2315,8 +2376,9 @@ def _unify_identical_spec_defs(
         m = _DECL_HDR_RE.match(raw)
         kind, name = (m.group(1), m.group(2)) if m else (None, None)
         parsed_blocks.append((kind, name, raw))
-        if kind in ("const", "def") and name in canon_id:
-            groups.setdefault((kind, canon_id[name]), []).append(name)
+        cid = canon_const_id.get(name) if kind == "const" else (canon_def_id.get(name) if kind == "def" else None)
+        if cid is not None:
+            groups.setdefault((kind, cid), []).append(name)
 
     alias_map = {}
     for (_kind, _cid), names in groups.items():
@@ -2324,11 +2386,13 @@ def _unify_identical_spec_defs(
             continue
         roots = [nm for nm in names if nm in root_spec_names]
         non_roots = [nm for nm in names if nm not in root_spec_names]
-        if roots:
-            root_set = set(roots)
+        # Only alias into a root name when it cannot be captured by any local binder.
+        safe_roots = [nm for nm in roots if nm not in all_binders]
+        if safe_roots:
+            safe_root_set = set(safe_roots)
             for nm in non_roots:
                 base = re.sub(r"^[mb]\d+__", "", nm)
-                alias_map[nm] = base if base in root_set else roots[0]
+                alias_map[nm] = base if base in safe_root_set else safe_roots[0]
         elif len(non_roots) >= 2:
             rep = non_roots[0]
             for nm in non_roots[1:]:
@@ -2338,7 +2402,12 @@ def _unify_identical_spec_defs(
         return merged_spec_defs
     assert all(re.match(r"^[mb]\d+__", k) for k in alias_map), f"non-imported alias key: {alias_map}"
 
-    pat = re.compile(r"(?<!\.)\b(" + "|".join(re.escape(k) for k in sorted(alias_map, key=len, reverse=True)) + r")\b")
+    # Allow `0..m1__N` range bounds while still skipping member access `.m1__N`.
+    pat = re.compile(
+        r"(?<![A-Za-z0-9_])(?<!(?<!\.)\.)("
+        + "|".join(re.escape(k) for k in sorted(alias_map, key=len, reverse=True))
+        + r")(?![A-Za-z0-9_])"
+    )
     repl = lambda m: alias_map[m.group(1)]
 
     # Drop aliased decls, rewrite references, and topologically order `const` blocks.
@@ -2364,7 +2433,8 @@ def _unify_identical_spec_defs(
             if cn in vis:
                 return
             vis.add(cn)
-            rhs = kept_consts[cn].split("=", 1)[1] if "=" in kept_consts[cn] else ""
+            code_lines = "\n".join(_strip_line_comment(l) for l in kept_consts[cn].split("\n"))
+            rhs = code_lines.split("=", 1)[1] if "=" in code_lines else ""
             for dep in re.findall(r"\b[A-Za-z_]\w*\b", rhs):
                 if dep != cn and dep in const_set:
                     _visit_const(dep)

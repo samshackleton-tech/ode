@@ -233,6 +233,37 @@ fn add_limb_via_std(
                     self.assertTrue(res["verifiers"]["odeverify"]["ok"], arch)
                     self.assertTrue(res["verifiers"]["verify2"]["ok"], arch)
 
+    def test_05_audit38_binder_capture_shadowing_and_range_bounds(self):
+        """Crucible Audit 38 causal regressions for `_unify_identical_spec_defs`:
+        (a) Never capture imported references under a local binder sharing a root name (`def g(K) { m1__K }`).
+        (b) Monotonic binder IDs prevent shadowing collisions (`set x = 10; set y = 20; x` vs `y`).
+        (c) Range upper bounds (`0..m1__N`) are rewritten while member access (`.m1__N`) is untouched.
+        """
+        # (a) Binder capture guard: `def g(K) { m1__K }` MUST keep `m1__K` un-captured.
+        blocks_a = ["const K = 7", "const m1__K = 7", "def g(K) {\n    m1__K\n}"]
+        out_a = ode_unified._unify_identical_spec_defs(blocks_a, {"K", "g"}, [], [], [], {})
+        joined_a = "\n".join(out_a)
+        self.assertIn("m1__K", joined_a, f"binder capture rewrote m1__K -> K: {out_a}")
+
+        # (b) Shadowing binder-ID distinctness: rebinding param `x` then binding `y` MUST NOT unify.
+        blocks_b = [
+            "def m1__f(x) {\n    let x = 10\n    let y = 20\n    x\n}",
+            "def m2__f(x) {\n    let x = 10\n    let y = 20\n    y\n}",
+        ]
+        out_b = ode_unified._unify_identical_spec_defs(blocks_b, set(), [], [], [], {})
+        self.assertEqual(len(out_b), 2, f"shadowed locals falsely unified: {out_b}")
+
+        # (c) Compact range bound `0..m1__N` IS rewritten while `.m1__N` stays untouched.
+        blocks_c = [
+            "const N = 8",
+            "const m1__N = 8",
+            "def m1__rng(b) {\n    [b[i] for i in 0..m1__N]\n}",
+        ]
+        out_c = ode_unified._unify_identical_spec_defs(blocks_c, {"N"}, [], [], [], {})
+        joined_c = "\n".join(out_c)
+        self.assertIn("0..N]", joined_c, f"range upper bound 0..m1__N missed: {out_c}")
+        self.assertNotIn("0..m1__N", joined_c)
+
 
 if __name__ == "__main__":
     unittest.main()
