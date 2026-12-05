@@ -155,8 +155,33 @@ class TestHeldListWrites(unittest.TestCase):
         self.assertIn("a number is expected", msg)
 
     def test_05_tampered_held_proof_record_refused_both_verifiers(self):
+        # Use a zero-valued parameter `delta` (`requires delta == 0`) so the spec call argument
+        # `u32_le(...) + delta` is provably equal to `w` via `sameUse` (`t held K`) rather than
+        # syntactically identical after `symSplit` simplifies `(2 * i) / 2` to `i`.
+        held_tamper_src = BARE_HELD_SRC.replace(
+            "def decode(text) {\n"
+            "    [ if j % 2 == 0 then op(u32_le(text, 4 * (j / 2))) else dst(u32_le(text, 4 * (j / 2))) for j in 0..8 ]\n"
+            "}",
+            "def decode(text, delta) {\n"
+            "    [ if j % 2 == 0 then op(u32_le(text, 4 * (j / 2)) + delta) else dst(u32_le(text, 4 * (j / 2)) + delta) for j in 0..8 ]\n"
+            "}",
+        ).replace(
+            "fn decode_entry(out: 8 bytes, text: n bytes, n: number)\n"
+            "    requires disjoint(out, text, 1)\n"
+            "    requires n == 16\n"
+            "    ensures out = decode(text)\n"
+            "    trace depends on text, n",
+            "fn decode_entry(out: 8 bytes, text: n bytes, n: number, delta: number)\n"
+            "    requires disjoint(out, text, 1)\n"
+            "    requires n == 16, delta == 0\n"
+            "    ensures out = decode(text, delta)\n"
+            "    trace depends on text, n, delta",
+        ).replace(
+            "writes out[.. 2 * i] = decode(text)",
+            "writes out[.. 2 * i] = decode(text, delta)",
+        )
         with tempfile.TemporaryDirectory() as td:
-            res = _pack(BARE_HELD_SRC, "decode_entry", target="x86_64", out_dir=td)
+            res = _pack(held_tamper_src, "decode_entry", target="x86_64", out_dir=td)
             self.assertEqual(res["verdict"], "shown")
             proof_path = Path(td) / "a.p"
             obj_path = Path(td) / "a.o"

@@ -539,6 +539,90 @@ fn bloated_caller(x: u64) -> u64
         self.assertIn("(maxFacts : Nat := 1600)", pm_src)
         self.assertIn("pure 1600", pm_src)
 
+    def test_8_diamond_spec_held_commit_avoids_exponential_backtracking(self):
+        """Committed `t held k` match must not fall back to `t open` and trigger 2^K backtracking."""
+        src = """def c44(x) { x / 17592186044416 }
+def r44(x) { x % 17592186044416 }
+def c42(x) { x / 4398046511104 }
+def r42(x) { x % 4398046511104 }
+
+def add_raw_w(a0, a1, a2, b0, b1, b2, which) {
+    if which == 0 then r44(a0 + b0)
+    else if which == 1 then r44(a1 + b1 + c44(a0 + b0))
+    else a2 + b2 + c44(a1 + b1 + c44(a0 + b0))
+}
+def add_fold_w(s0, s1, s2, which) {
+    if which == 0 then r44(s0 + 5 * c42(s2))
+    else if which == 1 then r44(s1 + c44(s0 + 5 * c42(s2)))
+    else r42(s2) + c44(s1 + c44(s0 + 5 * c42(s2)))
+}
+def add_red_w(w0, w1, w2, which) {
+    if c42(w2 + c44(w1 + c44(w0 + 5))) == 1 then (
+        if which == 0 then r44(w0 + 5)
+        else if which == 1 then r44(w1 + c44(w0 + 5))
+        else r42(w2 + c44(w1 + c44(w0 + 5)))
+    ) else (
+        if which == 0 then w0
+        else if which == 1 then w1
+        else r42(w2)
+    )
+}
+def add_mod_p_w(a0, a1, a2, b0, b1, b2, which) {
+    add_red_w(
+        add_fold_w(
+            add_raw_w(a0, a1, a2, b0, b1, b2, 0),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 1),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 2),
+            0
+        ),
+        add_fold_w(
+            add_raw_w(a0, a1, a2, b0, b1, b2, 0),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 1),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 2),
+            1
+        ),
+        add_fold_w(
+            add_raw_w(a0, a1, a2, b0, b1, b2, 0),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 1),
+            add_raw_w(a0, a1, a2, b0, b1, b2, 2),
+            2
+        ),
+        which
+    )
+}
+
+fn field_high(a0: u64, a1: u64, a2: u64, b0: u64, b1: u64, b2: u64) -> u64
+    requires a0 < 17592186044416, a1 < 17592186044416, a2 < 4398046511104
+    requires b0 < 17592186044416, b1 < 17592186044416, b2 < 4398046511104
+    returns add_mod_p_w(a0, a1, a2, b0, b1, b2, 2) below 4398046511104
+    trace depends on nothing
+{
+    let t0 := a0 + b0
+    let t1 := a1 + b1 + (t0 >> 44)
+    let t2 := a2 + b2 + (t1 >> 44)
+    let v0 := (t0 & 17592186044415) + 5 * (t2 >> 42)
+    let v1 := (t1 & 17592186044415) + (v0 >> 44)
+    let v2 := (t2 & 4398046511103) + (v1 >> 44)
+    let y0 := (v0 & 17592186044415) + 5
+    let y1 := (v1 & 17592186044415) + (y0 >> 44)
+    let y2 := v2 + (y1 >> 44)
+    return select((y2 >> 42) == 1, y2 & 4398046511103, v2 & 4398046511103)
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="t_held_dag_") as td:
+            sp = os.path.join(td, "dag.ode")
+            with open(sp, "w", encoding="utf-8") as f:
+                f.write(src)
+            for arch in ("x86_64", "arm64"):
+                res = ode_audit.pack_verified(
+                    sp, None,
+                    os.path.join(td, f"dag_{arch}.o"),
+                    os.path.join(td, f"dag_{arch}.proof"),
+                    fn_name="field_high", target=arch, c_abi=True,
+                    verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
+
 
 if __name__ == "__main__":
     unittest.main()

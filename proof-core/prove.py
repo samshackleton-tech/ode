@@ -1670,10 +1670,10 @@ class Prover:
                     matched_any = True
                     done = self.solve(trial, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                     if done is not None: return done
-                    if self.hard_refusal or self.furthest_root > start_len:
-                        return None
-                if not matched_any:
-                    self.last, self.last_proof = before, before_proof
+                    break                                      # commit to proven `t held k` match (avoids 2^K backtracking into `t open`)
+                if matched_any:
+                    return None
+                self.last, self.last_proof = before, before_proof
                 if self.hard_refusal: return None
                 done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec) # no value held fits: the use is opened where it is met
                 if done is not None: return done
