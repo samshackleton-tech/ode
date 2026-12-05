@@ -1335,34 +1335,65 @@ def _alpha_rename_blocks(stmts, param_names):
     return ren_block(stmts, {p: p for p in param_names})
 
 
-def expand_unrolls(stmts, src):
-    """Expand `for i in lo..hi unroll { ... }` and fold compile-time constant `if`s."""
+MAX_EXPANDED_STMTS = 8192
+
+
+def expand_unrolls(stmts, src, _budget=None, _owner=None):
+    """Expand `for i in lo..hi unroll { ... }` and fold compile-time constant `if`s,
+    enforcing a deterministic `MAX_EXPANDED_STMTS` cap against combinatorial blowup."""
+    if _budget is None:
+        _budget = [0]
     out = []
     for st in stmts:
         if isinstance(st, ForStmt) and st.unroll:
             if not (isinstance(st.lo, Num) and isinstance(st.hi, Num)):
                 raise HLErr(f"{src}: line {st.line}: `unroll` requires constant bounds")
             for k in range(st.lo.val, st.hi.val, st.step):
-                out.extend(expand_unrolls(_subst_stmts(st.body, st.var, k), src))
+                out.extend(expand_unrolls(_subst_stmts(st.body, st.var, k), src, _budget=_budget, _owner=_owner))
         elif isinstance(st, IfStmt):
             cv = _const_eval_cond(st.cond)
             if cv is True:
-                out.extend(expand_unrolls(st.then_body, src))
+                out.extend(expand_unrolls(st.then_body, src, _budget=_budget, _owner=_owner))
             elif cv is False:
-                out.extend(expand_unrolls(st.else_body, src))
+                out.extend(expand_unrolls(st.else_body, src, _budget=_budget, _owner=_owner))
             else:
-                out.append(IfStmt(st.cond, expand_unrolls(st.then_body, src), expand_unrolls(st.else_body, src), st.line))
+                _budget[0] += 1
+                if _budget[0] > MAX_EXPANDED_STMTS:
+                    raise _expansion_cap_err(src, st.line, _owner)
+                out.append(IfStmt(st.cond, expand_unrolls(st.then_body, src, _budget=_budget, _owner=_owner), expand_unrolls(st.else_body, src, _budget=_budget, _owner=_owner), st.line))
         elif isinstance(st, WhileStmt):
-            out.append(WhileStmt(st.cond, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src), st.line))
+            _budget[0] += 1
+            if _budget[0] > MAX_EXPANDED_STMTS:
+                raise _expansion_cap_err(src, st.line, _owner)
+            out.append(WhileStmt(st.cond, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src, _budget=_budget, _owner=_owner), st.line))
         elif isinstance(st, ForStmt):
-            out.append(ForStmt(st.var, st.lo, st.hi, st.step, False, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src), st.line, on_stack=st.on_stack))
+            _budget[0] += 1
+            if _budget[0] > MAX_EXPANDED_STMTS:
+                raise _expansion_cap_err(src, st.line, _owner)
+            out.append(ForStmt(st.var, st.lo, st.hi, st.step, False, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src, _budget=_budget, _owner=_owner), st.line, on_stack=st.on_stack))
         elif isinstance(st, BlockStmt):
-            out.append(BlockStmt(expand_unrolls(st.body, src), st.line))
+            out.append(BlockStmt(expand_unrolls(st.body, src, _budget=_budget, _owner=_owner), st.line))
         elif isinstance(st, (LetStmt, BufStmt, AssignStmt, StoreStmt, ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, StackDeclStmt)):
+            _budget[0] += 1
+            if _budget[0] > MAX_EXPANDED_STMTS:
+                raise _expansion_cap_err(src, getattr(st, "line", 0), _owner)
             out.append(st)
         else:
             raise HLErr(f"internal: unhandled statement {type(st).__name__} in expand_unrolls")
     return out
+
+
+def _expansion_cap_err(src, line, owner):
+    if owner:
+        return HLErr(
+            f"{src}: line {line}: inline expansion of `{owner}` exceeded {MAX_EXPANDED_STMTS} statements "
+            f"(combinatorial `inline fn` / `unroll` expansion); make large or heavily-reused helpers "
+            f"(`{owner}`) plain `fn`s with contracts instead of `inline fn`s"
+        )
+    return HLErr(
+        f"{src}: line {line}: `unroll` expansion exceeded {MAX_EXPANDED_STMTS} statements; "
+        f"use a runtime `for`/`while` loop or factor repeated work into a contracted plain `fn`"
+    )
 
 
 _INTRINSICS = frozenset({

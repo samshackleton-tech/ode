@@ -564,7 +564,9 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         const_env = {}
     top_expand = (multi_split_seen is None)
     if multi_split_seen is None:
-        multi_split_seen = {"__errs__": []}
+        multi_split_seen = {"__errs__": [], "__budget__": [0]}
+    elif "__budget__" not in multi_split_seen:
+        multi_split_seen["__budget__"] = [0]
     if stack_vars is None:
         stack_vars = set()
     if depth > 16:
@@ -672,7 +674,7 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             pre_stmts.append(CheckStmt(chk_facts, call_line))
 
         body = _subst_inline_stmts(inl.stmts, vmap, emap, pfx, call_line, spec_emap=spec_emap)
-        body = expand_unrolls(body, src)
+        body = expand_unrolls(body, src, _budget=multi_split_seen["__budget__"], _owner=inl.name)
         body = _expand_hl_inlines(body, hl_inlines, src, depth + 1, seq, cenv, multi_split_seen, arch=arch, stack_vars=stk_vars)
 
         if dst_info is None:

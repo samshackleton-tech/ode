@@ -316,6 +316,87 @@ fn bad_slice(out: 8 u32, v: u64)
         loop_only = [ForStmt("i", Num(0, 1), Num(4, 1), 1, False, [], [], None, [AssignStmt("t", ":=", x, 1)], 1)]
         self.assertGreaterEqual(hl_inline._count_var_uses_stmts(loop_only, "x"), 2)
 
+    def test_07_inline_statement_cap_stops_combinatorial_bomb(self):
+        """Combinatorial `inline fn` + `unroll` expansion must fail fast with a plain `fn` hint."""
+        import time
+        src = """
+inline fn step1(x: u64) -> u64 {
+    let hi: u64 := x >> 7
+    return ((x << 1) & 255) ^ (hi * 27)
+}
+
+inline fn step2(a: u64, b: u64) -> u64 {
+    var acc: u64 := 0
+    var x: u64 := a
+    var y: u64 := b
+    unroll k in 0..8 {
+        acc := acc ^ (x & ((y & 1) * 255))
+        x := step1(x)
+        y := y >> 1
+    }
+    return acc
+}
+
+inline fn step3(a: u64) -> u64 {
+    var s: u64 := a
+    var r: u64 := 1
+    unroll k in 0..7 {
+        s := step2(s, s)
+        r := step2(r, s)
+    }
+    return r
+}
+
+fn bomb(x: u64) -> u64
+    requires x < 256
+    returns x
+    stack 256
+{
+    var acc: u64 := 0
+    unroll i in 0..40 {
+        acc := acc ^ step3(x ^ i)
+    }
+    return acc
+}
+"""
+        t0 = time.monotonic()
+        with self.assertRaises(ode_unified.UnifiedErr) as cm:
+            parsed = ode_unified.parse_unified(src, "bomb.ode", c_abi_fn="bomb")
+            ode_unified.target_source_view(parsed, "x86_64", "bomb.ode")
+        dt = time.monotonic() - t0
+        err = str(cm.exception)
+        self.assertLess(dt, 2.0, f"expected fast rejection (<2s), took {dt:.2f}s")
+        self.assertIn("exceeded", err)
+        self.assertIn("plain `fn`", err)
+
+    def test_08_unroll_statement_cap_stops_nested_unroll_bomb(self):
+        """Nested `unroll` exceeding MAX_EXPANDED_STMTS must fail fast with a loop hint."""
+        import time
+        src = """
+fn unroll_bomb(x: u64) -> u64
+    requires x < 256
+    returns x
+    stack 0
+{
+    var acc: u64 := x
+    unroll i in 0..100 {
+        unroll j in 0..100 {
+            acc := acc ^ 1
+        }
+    }
+    return acc
+}
+"""
+        t0 = time.monotonic()
+        with self.assertRaises(ode_unified.UnifiedErr) as cm:
+            parsed = ode_unified.parse_unified(src, "ubomb.ode", c_abi_fn="unroll_bomb")
+            ode_unified.target_source_view(parsed, "x86_64", "ubomb.ode")
+        dt = time.monotonic() - t0
+        err = str(cm.exception)
+        self.assertLess(dt, 2.0, f"expected fast rejection (<2s), took {dt:.2f}s")
+        self.assertIn("exceeded", err)
+        self.assertIn("`unroll`", err)
+
 
 if __name__ == "__main__":
     unittest.main()
