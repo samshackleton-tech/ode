@@ -107,12 +107,6 @@ class HLLower:
                 self.param_types[pname] = t
             else:
                 self.param_types[pname] = "u64"
-        for pname in sorted(decl_stack_params):
-            if self.param_types.get(pname) == "bytes":
-                raise HLErr(
-                    f"{self.src}: cannot list buffer parameter `{pname}` in `stack` declaration "
-                    f"(only scalar parameters can live in a stack slot)"
-                )
         self.stack_params = set(decl_stack_params)
         for pname, _ in params:
             st_spec = self.param_storage.get(pname, False)
