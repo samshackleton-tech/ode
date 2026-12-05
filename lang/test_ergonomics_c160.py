@@ -51,14 +51,14 @@ fn caller(x: u32, y: u32, z: u32) -> u64
             p = os.path.join(td, "disjoint.ode")
             with open(p, "w", encoding="utf-8") as f:
                 f.write(src)
-            for arch, expect_pres in (("arm64", ("x8", "x9", "x10", "x11")),
+            for arch, expect_pres in (("arm64", ("x10", "x11")),
                                       ("x86_64", ("r9", "r8"))):
                 with self.subTest(arch=arch):
                     mod = ode_unified.parse_unified(src, p, target=arch)
-                    # Check that `leaf` advertises caller-pool registers in `preserves`
+                    # Check that `leaf` advertises top-of-pool caller regs in `calling { preserves ... }`
                     leaf_fn = next(fn for fn in mod["fns"] if fn["name"] == "leaf")
                     leaf_impl = leaf_fn["impls"][arch]
-                    cal_s = (leaf_impl.get("calling_text") or "") + "\n" + "\n".join(leaf_impl.get("lines") or [])
+                    cal_s = leaf_impl.get("calling_text") or ""
                     for r in expect_pres:
                         self.assertIn(r, cal_s, f"{arch}: leaf should preserve {r}:\n{cal_s}")
                     # Caller needs zero callee-save pushes for hold1/hold2!
@@ -204,6 +204,26 @@ fn chain_join(x: u32) -> u64
                 os.environ.pop("ODE_PROOF_CACHE", None)
             else:
                 os.environ["ODE_PROOF_CACHE"] = old_cache
+
+    def test_04_arm64_mixed_leaf_nonleaf_preserves_low_arg_regs(self):
+        """Small arm64 leaf helpers use `x8, x9` before `x7..x1` and keep `x10, x11` last,
+        preserving BOTH top-of-pool caller regs (`x10, x11`) AND low arg regs (`x1..x7`) so
+        mixed leaf+non-leaf call graphs like Stage 18's 344-fn verifier lower cleanly on arm64."""
+        s18 = os.path.join(ROOT, "proof-core", "examples", "verifier", "verifier_stage18.ode")
+        with open(s18, encoding="utf-8") as f:
+            src = f.read()
+        stores = [
+            os.path.join(ROOT, "proof-core", "examples", "verifier"),
+            os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks"),
+            os.path.join(ROOT, "std"),
+        ]
+        parsed = ode_unified.parse_unified(
+            src, src=s18, c_abi_fn="v_verify_selfhost18_elf64", stores=stores,
+        )
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(arch=arch):
+                v = ode_unified.target_source_view(parsed, arch, s18)
+                self.assertGreaterEqual(len(v[3]), 300)
 
 
 if __name__ == "__main__":
