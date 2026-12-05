@@ -2893,7 +2893,9 @@ theorem symXorKnown_flags (s : Sym) (x y : Row) :
           · exact ⟨rfl, rfl⟩
           · split
             · exact symXorBitKnown_flags s x y
-            · split <;> exact ⟨rfl, rfl⟩
+            · split
+              · exact ⟨rfl, rfl⟩
+              · split <;> exact ⟨rfl, rfl⟩
 
 theorem symXor_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symXor s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by

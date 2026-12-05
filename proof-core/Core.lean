@@ -1429,9 +1429,61 @@ def xorCancel (s : Sym) (x y : Row) : Option Row :=
   | some r => some r
   | none => xorCancelOne s y x
 
+/-- Flatten a known XOR expression tree up to depth `fuel` into leaf rows. -/
+def xorAtoms (known : List Known) : Nat → Row → List Row
+  | 0, r => [r]
+  | fuel + 1, r =>
+    match knownXorParts r known with
+    | some (a, b) => xorAtoms known fuel a ++ xorAtoms known fuel b
+    | none => [r]
+
+/-- Remove one element plainly equal to `r` from `l` if present. -/
+def erasePlainEq (facts : List Row) (r : Row) : List Row → Option (List Row)
+  | [] => none
+  | a :: more =>
+    if plainEq facts a r then some more
+    else (erasePlainEq facts r more).map (a :: ·)
+
+/-- Cancel `0` leaves and pairs of plainly equal leaves in a flat XOR bag. -/
+def xorBagCancel (facts : List Row) (l : List Row) : List Row :=
+  l.foldl (fun acc r =>
+    if plainEq facts r (Lin.const 0) then acc
+    else match erasePlainEq facts r acc with
+      | some acc' => acc'
+      | none => r :: acc) []
+
+/-- True when two cancelled XOR bags are plainly-equal multisets. -/
+def xorBagsEq (facts : List Row) : List Row → List Row → Bool
+  | [], [] => true
+  | a :: more, bs =>
+    match erasePlainEq facts a bs with
+    | some bs' => xorBagsEq facts more bs'
+    | none => false
+  | _, _ => false
+
+/-- Find an existing `Known.xor v x' y'` whose flattened, cancelled XOR bag matches `target`
+(modulo `plainEq` in `facts`), scanning newest-first. -/
+def knownXorFlatLoop (facts : List Row) (allKnown : List Known) (target : List Row) : List Known → Option Nat
+  | [] => none
+  | .xor v x' y' :: more =>
+    let b' := xorBagCancel facts (xorAtoms allKnown 4 x' ++ xorAtoms allKnown 4 y')
+    if xorBagsEq facts b' target then some v
+    else knownXorFlatLoop facts allKnown target more
+  | _ :: more => knownXorFlatLoop facts allKnown target more
+
+/-- Flat associative/commutative/self-cancelling XOR lookup (`((a^b)^c)^d = a^(b^(c^d))`,
+`((a^b)^c)^b = a^c`, `((a^b)^c)^(c^(b^a)) = 0`). -/
+def knownXorFlat (s : Sym) (x y : Row) : Option Row :=
+  let bag := xorBagCancel s.facts (xorAtoms s.known 4 x ++ xorAtoms s.known 4 y)
+  match bag with
+  | [] => some (Lin.const 0)
+  | [r] => some r
+  | _ => (knownXorFlatLoop s.facts s.known bag s.known).map Lin.var
+
 /-- Pure non-splitting bitwise XOR of two non-negative rows `< 2^64`, caching via `Known.xor`
 with identity (`x ^ 0 = x`, `x ^ x = 0`, modulo plain facts), constant folding, self-cancellation
-(`(a ^ b) ^ b = a`), exact `{0,1}²` hull on 1-bit values, and `bitWidthBound` (`k ∈ [1, 8, 16, 32]`). -/
+(`(a ^ b) ^ b = a`), flat associative/commutative/multi-cancelling XOR matching, exact `{0,1}²`
+hull on 1-bit values, and `bitWidthBound` (`k ∈ [1, 8, 16, 32]`). -/
 def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
   if plainEq s.facts x y then (Lin.const 0, s)
   else if Lin.isConst y = some 0 || constOf s.facts y = some 0 then (x, s)
@@ -1449,13 +1501,16 @@ def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
           match knownXorEq s.facts x y s.known with
           | some v => (Lin.var v, s)
           | none =>
-            let v := s.nvars
-            let rv := Lin.var v
-            (rv,
-              { s with
-                nvars := v + 1,
-                known := .xor v x y :: s.known,
-                facts := ranged v ++ [Lin.sub (Lin.add x y) rv] ++ bitWidthBound s.facts x y v ++ s.facts })
+            match knownXorFlat s x y with
+            | some r => (r, s)
+            | none =>
+              let v := s.nvars
+              let rv := Lin.var v
+              (rv,
+                { s with
+                  nvars := v + 1,
+                  known := .xor v x y :: s.known,
+                  facts := ranged v ++ [Lin.sub (Lin.add x y) rv] ++ bitWidthBound s.facts x y v ++ s.facts })
 
 /-- Symbolic 64-bit bitwise XOR (`xor64(x, y)`). -/
 def symXor (s : Sym) (x y : Row) : V (EV × Sym) := do

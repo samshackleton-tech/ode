@@ -1184,6 +1184,82 @@ fn known_xor_parts(st: &SymState, r: &Row) -> Option<(Row, Row)> {
     st.xor_parts.get(&v).cloned()
 }
 
+fn xor_atoms(st: &SymState, fuel: usize, r: &Row, out: &mut Vec<Row>) {
+    if fuel == 0 {
+        out.push(r.clone());
+        return;
+    }
+    if let Some((a, b)) = known_xor_parts(st, r) {
+        xor_atoms(st, fuel - 1, &a, out);
+        xor_atoms(st, fuel - 1, &b, out);
+    } else {
+        out.push(r.clone());
+    }
+}
+
+fn erase_plain_eq(st: &SymState, r: &Row, bag: &mut Vec<Row>) -> bool {
+    if let Some(pos) = bag.iter().position(|a| plain_eq(st, a, r)) {
+        bag.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+fn xor_bag_cancel(st: &SymState, atoms: Vec<Row>) -> Vec<Row> {
+    let zero = r_const_i64(0);
+    let mut acc: Vec<Row> = Vec::new();
+    for r in atoms {
+        if plain_eq(st, &r, &zero) {
+            continue;
+        }
+        if !erase_plain_eq(st, &r, &mut acc) {
+            acc.insert(0, r);
+        }
+    }
+    acc
+}
+
+fn xor_bags_eq(st: &SymState, b1: &[Row], b2: &[Row]) -> bool {
+    if b1.len() != b2.len() {
+        return false;
+    }
+    let mut rem = b2.to_vec();
+    for a in b1 {
+        if !erase_plain_eq(st, a, &mut rem) {
+            return false;
+        }
+    }
+    rem.is_empty()
+}
+
+fn known_xor_flat(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+    let mut atoms = Vec::new();
+    xor_atoms(st, 4, x, &mut atoms);
+    xor_atoms(st, 4, y, &mut atoms);
+    let bag = xor_bag_cancel(st, atoms);
+    match bag.len() {
+        0 => Some(r_const_i64(0)),
+        1 => Some(bag.into_iter().next().unwrap()),
+        _ => {
+            let mut best: Option<usize> = None;
+            for (&idx, (a, b)) in &st.xor_parts {
+                let mut cand_atoms = Vec::new();
+                xor_atoms(st, 4, a, &mut cand_atoms);
+                xor_atoms(st, 4, b, &mut cand_atoms);
+                let cand_bag = xor_bag_cancel(st, cand_atoms);
+                if xor_bags_eq(st, &cand_bag, &bag) {
+                    best = Some(match best {
+                        Some(prev) => prev.max(idx),
+                        None => idx,
+                    });
+                }
+            }
+            best.map(r_var)
+        }
+    }
+}
+
 fn bit_width_bound(st: &mut SymState, x: &Row, y: &Row, v: &Row) {
     for kbits in [1u32, 8, 16, 32] {
         let hi = pow2(kbits) - Int::one();
@@ -1275,6 +1351,9 @@ pub fn sym_xor_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
         return sym_xor_bit_known(st, x, y);
     }
     if let Some(hit) = known_xor_eq(st, x, y) {
+        return hit;
+    }
+    if let Some(hit) = known_xor_flat(st, x, y) {
         return hit;
     }
     let idx = st.nvars;
@@ -1866,5 +1945,44 @@ pub fn eval_table_expr(
             }
         },
         EffExpr::Lane(_, _) => Err(format!("unsupported scalar lane expr {ex:?}")),
+    }
+}
+
+#[cfg(test)]
+mod flat_xor_tests {
+    use super::*;
+
+    fn fresh_state() -> SymState {
+        SymState {
+            nvars: 4,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn xor_flat_assoc_comm_and_cancel_matches_lean() {
+        let mut st = fresh_state();
+        let (a, b, c, d) = (r_var(0), r_var(1), r_var(2), r_var(3));
+        for v in [&a, &b, &c, &d] {
+            st.facts.push(v.clone());
+            st.facts.push(r_sub(&r_const_i64(255), v));
+        }
+        // Build (((a ^ b) ^ c) ^ d)
+        let ab = sym_xor_known(&mut st, &a, &b);
+        let abc = sym_xor_known(&mut st, &ab, &c);
+        let abcd = sym_xor_known(&mut st, &abc, &d);
+        // Re-associated & permuted ((d ^ b) ^ (a ^ c)) must reuse exact same variable!
+        let db = sym_xor_known(&mut st, &d, &b);
+        let ac = sym_xor_known(&mut st, &a, &c);
+        let perm = sym_xor_known(&mut st, &db, &ac);
+        assert_eq!(perm, abcd);
+        // Multi-level cancellation: ((a ^ b) ^ c) ^ (b ^ a) == c
+        let ba = sym_xor_known(&mut st, &b, &a);
+        let rem = sym_xor_known(&mut st, &abc, &ba);
+        assert_eq!(rem, c);
+        // Complete cancellation: ((a ^ b) ^ c) ^ (c ^ (b ^ a)) == 0
+        let cba = sym_xor_known(&mut st, &c, &ba);
+        let z = sym_xor_known(&mut st, &abc, &cba);
+        assert_eq!(z, r_const_i64(0));
     }
 }

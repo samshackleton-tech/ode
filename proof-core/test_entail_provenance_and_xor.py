@@ -143,6 +143,72 @@ class TestEntailProvenanceAndXor(unittest.TestCase):
         self.assertIsNone(ode_tool._parse_sparse_row_tokens(["0", "-99:1"]))
         self.assertEqual(ode_tool._parse_sparse_row_tokens(["7", "0:2", "2:-3"]), [7, 2, 0, -3])
 
+    def test_06_xor_flat_assoc_comm_and_multi_cancel_dual_verified(self):
+        """Flat associative/commutative/multi-cancelling XOR normalization matches re-associated
+        and permuted XOR trees (as in AES MixColumns) across both `odeverify` and `ode-verify2`."""
+        src = (
+            "fn xor_assoc_4(a: u64, b: u64, c: u64, d: u64) -> u64\n"
+            "    requires a < 256, b < 256, c < 256, d < 256\n"
+            "    returns ((d ^ b) ^ (a ^ c)) below 256\n"
+            "    trace depends on nothing\n"
+            "{\n"
+            "    let t1: u64 := a ^ b\n"
+            "    let t2: u64 := t1 ^ c\n"
+            "    return t2 ^ d\n"
+            "}\n\n"
+            "fn xor_multi_cancel(a: u64, b: u64, c: u64) -> u64\n"
+            "    requires a < 256, b < 256, c < 256\n"
+            "    returns c below 256\n"
+            "    trace depends on nothing\n"
+            "{\n"
+            "    let t1: u64 := (a ^ b) ^ c\n"
+            "    let t2: u64 := b ^ a\n"
+            "    return t1 ^ t2\n"
+            "}\n\n"
+            "fn xor_all_cancel(a: u64, b: u64, c: u64) -> u64\n"
+            "    requires a < 256, b < 256, c < 256\n"
+            "    returns 0 below 2\n"
+            "    trace depends on nothing\n"
+            "{\n"
+            "    let t1: u64 := (a ^ b) ^ c\n"
+            "    let t2: u64 := c ^ (b ^ a)\n"
+            "    return t1 ^ t2\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="t_flat_xor_") as td:
+            p = os.path.join(td, "flat_xor.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src)
+            for fn in ("xor_assoc_4", "xor_multi_cancel", "xor_all_cancel"):
+                for arch in ("x86_64", "arm64"):
+                    out_o = os.path.join(td, f"{fn}_{arch}.o")
+                    out_p = out_o + ".proof"
+                    r = _run_tool("pack", [
+                        p, "--fn", fn, "--target", arch, "--c-abi",
+                        "--verifier", "both",
+                        "--out", out_o, "--proof", out_p,
+                    ])
+                    self.assertEqual(r.returncode, 0, f"{fn}/{arch}:\n{r.stdout}\n{r.stderr}")
+                    self.assertIn("shown", r.stdout + r.stderr)
+
+    def test_07_xor_flat_negative_unequal_refused(self):
+        """Distinct XOR bags must still be refused."""
+        src = (
+            "fn xor_bad_4(a: u64, b: u64, c: u64, d: u64) -> u64\n"
+            "    requires a < 256, b < 256, c < 256, d < 256\n"
+            "    returns ((a ^ b) ^ d) below 256\n"
+            "    trace depends on nothing\n"
+            "{\n"
+            "    return (a ^ b) ^ c\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="t_flat_xor_neg_") as td:
+            p = os.path.join(td, "bad.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src)
+            r = _run_tool("check", [p, "--fn", "xor_bad_4", "--target", "x86_64"])
+            self.assertNotEqual(r.returncode, 0, f"expected refusal, got:\n{r.stdout}\n{r.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

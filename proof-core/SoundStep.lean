@@ -3050,6 +3050,207 @@ private theorem xorCancelOne_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y r : R
         rw [hxa_eq, hxb_eq, hcancel]; omega
       · simp only [h2, ite_false] at h; cases h
 
+private def xorFold (ρ : Nat → Int) : List Row → Nat
+  | [] => 0
+  | r :: more => (ev ρ r).toNat ^^^ xorFold ρ more
+
+private theorem xorFold_append (ρ : Nat → Int) :
+    ∀ (l1 l2 : List Row), xorFold ρ (l1 ++ l2) = xorFold ρ l1 ^^^ xorFold ρ l2
+  | [], l2 => by simp [xorFold]
+  | a :: l1, l2 => by simp [xorFold, xorFold_append ρ l1 l2, Nat.xor_assoc]
+
+private theorem xorAtoms_sound {ctx : Ctx} {s0 : State} {s : Sym} {ρ : Nat → Int} {st : State}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
+    ∀ (n : Nat) (r : Row), 0 ≤ ev ρ r → bounded s.nvars r →
+      xorFold ρ (xorAtoms s.known n r) = (ev ρ r).toNat ∧
+      ∀ a ∈ xorAtoms s.known n r, 0 ≤ ev ρ a ∧ bounded s.nvars a
+  | 0, r, hr0, hbr => by
+    refine ⟨by simp [xorAtoms, xorFold], ?_⟩
+    intro a ha; simp [xorAtoms] at ha; subst ha; exact ⟨hr0, hbr⟩
+  | n + 1, r, hr0, hbr => by
+    unfold xorAtoms
+    cases hp : knownXorParts r s.known with
+    | none =>
+      refine ⟨by simp [xorFold], ?_⟩
+      intro a ha; simp at ha; subst ha; exact ⟨hr0, hbr⟩
+    | some ab =>
+      obtain ⟨a, b⟩ := ab
+      obtain ⟨v, hm, hev⟩ := knownXorParts_mem hp
+      obtain ⟨ha0, hb0, hv_eq⟩ := H.known _ hm
+      have hkw := wf.known _ hm
+      have ihA := xorAtoms_sound H wf n a ha0 hkw.2.1
+      have ihB := xorAtoms_sound H wf n b hb0 hkw.2.2
+      refine ⟨?_, ?_⟩
+      · rw [xorFold_append, ihA.1, ihB.1, hev ρ, hv_eq]; simp
+      · intro x hx
+        rcases List.mem_append.mp hx with hx | hx
+        · exact ihA.2 x hx
+        · exact ihB.2 x hx
+
+private theorem erasePlainEq_sound {facts : List Row} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) {r : Row} :
+    ∀ {l l' : List Row}, erasePlainEq facts r l = some l' →
+      xorFold ρ l = xorFold ρ l' ^^^ (ev ρ r).toNat ∧ ∀ x ∈ l', x ∈ l
+  | [], _, h => by simp [erasePlainEq] at h
+  | a :: more, l', h => by
+    unfold erasePlainEq at h
+    by_cases he : plainEq facts a r = true
+    · simp only [he, ite_true, Option.some.injEq] at h; subst h
+      have eeq := plainEq_sound he ρ hf
+      refine ⟨?_, fun x hx => List.mem_cons_of_mem _ hx⟩
+      simp only [xorFold, eeq, Nat.xor_comm]
+    · simp only [he, Bool.false_eq_true, ite_false] at h
+      cases hsub : erasePlainEq facts r more with
+      | none => simp [hsub] at h
+      | some m' =>
+        simp only [hsub, Option.map_some, Option.some.injEq] at h; subst h
+        obtain ⟨hx, hmem⟩ := erasePlainEq_sound hf hsub
+        refine ⟨?_, ?_⟩
+        · simp only [xorFold, hx, Nat.xor_assoc]
+        · intro x xm
+          rcases List.mem_cons.mp xm with rfl | xm
+          · exact List.mem_cons_self ..
+          · exact List.mem_cons_of_mem _ (hmem x xm)
+
+private theorem xorBagCancel_fold_sound {facts : List Row} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) :
+    ∀ (l acc : List Row),
+      xorFold ρ (l.foldl (fun acc r =>
+        if plainEq facts r (Lin.const 0) then acc
+        else match erasePlainEq facts r acc with
+          | some acc' => acc'
+          | none => r :: acc) acc) = xorFold ρ acc ^^^ xorFold ρ l ∧
+      ∀ x ∈ l.foldl (fun acc r =>
+        if plainEq facts r (Lin.const 0) then acc
+        else match erasePlainEq facts r acc with
+          | some acc' => acc'
+          | none => r :: acc) acc, x ∈ acc ∨ x ∈ l
+  | [], acc => by
+    refine ⟨by simp [xorFold], fun x hx => Or.inl hx⟩
+  | r :: more, acc => by
+    simp only [List.foldl_cons]
+    by_cases hz : plainEq facts r (Lin.const 0) = true
+    · simp only [hz, ite_true]
+      have er0 : ev ρ r = 0 := by rw [plainEq_sound hz ρ hf, ev_const]
+      obtain ⟨hx, hmem⟩ := xorBagCancel_fold_sound hf more acc
+      refine ⟨?_, fun x xm => match hmem x xm with | Or.inl h => Or.inl h | Or.inr h => Or.inr (List.mem_cons_of_mem _ h)⟩
+      rw [hx]; simp [xorFold, er0]
+    · simp only [hz, Bool.false_eq_true, ite_false]
+      cases he : erasePlainEq facts r acc with
+      | some acc' =>
+        simp only [he]
+        obtain ⟨hx_er, hmem_er⟩ := erasePlainEq_sound hf he
+        obtain ⟨hx, hmem⟩ := xorBagCancel_fold_sound hf more acc'
+        refine ⟨?_, fun x xm => match hmem x xm with | Or.inl h => Or.inl (hmem_er x h) | Or.inr h => Or.inr (List.mem_cons_of_mem _ h)⟩
+        rw [hx, hx_er]; simp only [xorFold]
+        rw [Nat.xor_assoc (xorFold ρ acc'), ← Nat.xor_assoc (ev ρ r).toNat, Nat.xor_self, Nat.zero_xor]
+      | none =>
+        simp only [he]
+        obtain ⟨hx, hmem⟩ := xorBagCancel_fold_sound hf more (r :: acc)
+        refine ⟨?_, ?_⟩
+        · rw [hx]; simp only [xorFold]
+          rw [Nat.xor_comm (ev ρ r).toNat (xorFold ρ acc), Nat.xor_assoc]
+        · intro x xm
+          rcases hmem x xm with h | h
+          · rcases List.mem_cons.mp h with rfl | h
+            · exact Or.inr (List.mem_cons_self ..)
+            · exact Or.inl h
+          · exact Or.inr (List.mem_cons_of_mem _ h)
+
+private theorem xorBagCancel_sound {facts : List Row} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) (l : List Row) :
+    xorFold ρ (xorBagCancel facts l) = xorFold ρ l ∧
+    ∀ x ∈ xorBagCancel facts l, x ∈ l := by
+  obtain ⟨hx, hmem⟩ := xorBagCancel_fold_sound hf l []
+  unfold xorBagCancel
+  refine ⟨?_, ?_⟩
+  · have h0 : xorFold ρ [] = 0 := rfl
+    rw [h0, Nat.zero_xor] at hx
+    exact hx
+  · intro x xm
+    rcases hmem x xm with h | h
+    · cases h
+    · exact h
+
+private theorem xorBagsEq_sound {facts : List Row} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) :
+    ∀ {b1 b2 : List Row}, xorBagsEq facts b1 b2 = true → xorFold ρ b1 = xorFold ρ b2
+  | [], [], _ => rfl
+  | [], _ :: _, h => by simp [xorBagsEq] at h
+  | a :: more, bs, h => by
+    unfold xorBagsEq at h
+    cases he : erasePlainEq facts a bs with
+    | none => simp [he] at h
+    | some bs' =>
+      simp only [he] at h
+      obtain ⟨hx_er, _⟩ := erasePlainEq_sound hf he
+      have ih := xorBagsEq_sound hf h
+      simp only [xorFold, ih, hx_er, Nat.xor_comm]
+
+private theorem knownXorFlatLoop_mem {facts : List Row} {allKnown : List Known} {target : List Row} :
+    ∀ {l : List Known} {v : Nat}, knownXorFlatLoop facts allKnown target l = some v →
+      ∃ x' y', Known.xor v x' y' ∈ l ∧
+        xorBagsEq facts (xorBagCancel facts (xorAtoms allKnown 4 x' ++ xorAtoms allKnown 4 y')) target = true
+  | [], _, h => by simp [knownXorFlatLoop] at h
+  | .xor v' x' y' :: more, v, h => by
+    unfold knownXorFlatLoop at h
+    by_cases he : xorBagsEq facts (xorBagCancel facts (xorAtoms allKnown 4 x' ++ xorAtoms allKnown 4 y')) target = true
+    · simp only [he, ite_true, Option.some.injEq] at h; subst h
+      exact ⟨x', y', List.mem_cons_self .., he⟩
+    · simp only [he, ite_false] at h
+      obtain ⟨xa, ya, hm, hbe⟩ := knownXorFlatLoop_mem h
+      exact ⟨xa, ya, List.mem_cons_of_mem _ hm, hbe⟩
+  | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
+  | .div .. :: _, _, h | .block .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
+  | .word32 .. :: _, _, h | .termVal .. :: _, _, h => by
+    unfold knownXorFlatLoop at h
+    obtain ⟨xa, ya, hm, hbe⟩ := knownXorFlatLoop_mem h
+    exact ⟨xa, ya, List.mem_cons_of_mem _ hm, hbe⟩
+
+private theorem knownXorFlat_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y r : Row} {ρ : Nat → Int} {st : State}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {xa xb : Nat}
+    (hx2 : (xa : Int) = ev ρ x) (hx3 : bounded s.nvars x)
+    (hy2 : (xb : Int) = ev ρ y) (hy3 : bounded s.nvars y)
+    (h : knownXorFlat s x y = some r) :
+    bounded s.nvars r ∧ ((xa ^^^ xb : Nat) : Int) = ev ρ r := by
+  have hx0 : 0 ≤ ev ρ x := by omega
+  have hy0 : 0 ≤ ev ρ y := by omega
+  obtain ⟨hax, hax_m⟩ := xorAtoms_sound H wf 4 x hx0 hx3
+  obtain ⟨hay, hay_m⟩ := xorAtoms_sound H wf 4 y hy0 hy3
+  have hbag_all := xorBagCancel_sound H.facts (xorAtoms s.known 4 x ++ xorAtoms s.known 4 y)
+  have hbag_val : xorFold ρ (xorBagCancel s.facts (xorAtoms s.known 4 x ++ xorAtoms s.known 4 y)) = xa ^^^ xb := by
+    rw [hbag_all.1, xorFold_append, hax, hay, ← hx2, ← hy2]; simp
+  unfold knownXorFlat at h
+  generalize hbg : xorBagCancel s.facts (xorAtoms s.known 4 x ++ xorAtoms s.known 4 y) = bag at h hbag_val hbag_all
+  match bag with
+  | [] =>
+    simp only [Option.some.injEq] at h; subst h
+    simp only [xorFold] at hbag_val
+    refine ⟨bounded_const _ _, ?_⟩
+    rw [← hbag_val, ev_const]; rfl
+  | [a] =>
+    simp only [Option.some.injEq] at h; subst h
+    simp only [xorFold, Nat.xor_zero] at hbag_val
+    have ha_in := hbag_all.2 a (List.mem_cons_self ..)
+    have ⟨ha0, hab⟩ : 0 ≤ ev ρ a ∧ bounded s.nvars a := by
+      rcases List.mem_append.mp ha_in with hm | hm
+      · exact hax_m a hm
+      · exact hay_m a hm
+    refine ⟨hab, ?_⟩
+    rw [← hbag_val]; omega
+  | a :: b :: more =>
+    simp only [Option.map_eq_some_iff] at h
+    obtain ⟨v, hloop, rfl⟩ := h
+    obtain ⟨x', y', hm, hbe⟩ := knownXorFlatLoop_mem hloop
+    obtain ⟨hx'0, hy'0, hv_eq⟩ := H.known _ hm
+    have hkw := wf.known _ hm
+    obtain ⟨hax', _⟩ := xorAtoms_sound H wf 4 x' hx'0 hkw.2.1
+    obtain ⟨hay', _⟩ := xorAtoms_sound H wf 4 y' hy'0 hkw.2.2
+    have hbc' := xorBagCancel_sound H.facts (xorAtoms s.known 4 x' ++ xorAtoms s.known 4 y')
+    have hfeq := xorBagsEq_sound H.facts hbe
+    refine ⟨bounded_var hkw.1, ?_⟩
+    rw [ev_var, hv_eq, ← hbag_val, ← hfeq, hbc'.1, xorFold_append, hax', hay']
+
 theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
@@ -3153,42 +3354,47 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
                   have ey' := plainEq_sound hy' ρ H.facts
                   rw [ev_var, g, ex', ey', ← hx2, ← hy2]; simp [Nat.xor_comm]
               | none =>
-                let z : Nat := xa ^^^ xb
-                have new := extend_new ρ s.nvars (z : Int)
-                have ag := extend_agree ρ s.nvars (z : Int)
-                have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
-                have bv : bounded (s.nvars + 1) (Lin.var s.nvars) := bounded_var (Nat.lt_succ_self _)
-                have bx1 := bounded_mono le hx3
-                have by1 := bounded_mono le hy3
-                have ex : ev (extend ρ s.nvars (z : Int)) x = xa := by rw [← ev_agree hx3 ag]; exact hx2.symm
-                have ey : ev (extend ρ s.nvars (z : Int)) y = xb := by rw [← ev_agree hy3 ag]; exact hy2.symm
-                have hle_add : z ≤ xa + xb := nat_xor_le_add xa xb
-                refine ⟨_, Carried.fresh H wf (z : Int) _ (.xor s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, hlt, ?_, bv⟩
-                · intro f m
-                  rcases List.mem_append.mp m with m | m
-                  · rcases List.mem_append.mp m with m | m
-                    · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
-                      rcases m with rfl | rfl
-                      · exact bv
-                      · exact bounded_sub (bounded_const _ _) bv
-                    · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
-                      exact bounded_sub (bounded_add bx1 by1) bv
-                  · exact bitWidthBound_wf (Nat.lt_succ_self _) f m
-                · intro f m
-                  rcases List.mem_append.mp m with m | m
-                  · rcases List.mem_append.mp m with m | m
-                    · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
-                      rcases m with rfl | rfl
-                      · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
-                      · rw [holds_iff, ev_sub, ev_const, ev_var, new]; unfold top M64 at *; omega
-                    · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
-                      rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey]; omega
-                  · exact bitWidthBound_holds
-                      (fun g mg => by rw [holds_iff, ← ev_agree (wf.facts g mg) ag, ← holds_iff]; exact H.facts g mg)
-                      ex.symm ey.symm new (fun k h1 h2 => Nat.xor_lt_two_pow h1 h2) f m
-                · exact ⟨by rw [ex]; exact Int.natCast_nonneg _, by rw [ey]; exact Int.natCast_nonneg _, by rw [new, ex, ey]; simp [z]⟩
-                · show ((xa ^^^ xb : Nat) : Int) = ev (extend ρ s.nvars (z : Int)) (Lin.var s.nvars)
-                  rw [ev_var, new]
+                cases hfl : knownXorFlat s x y with
+                | some r =>
+                  obtain ⟨hbr, her⟩ := knownXorFlat_sound H wf hx2 hx3 hy2 hy3 hfl
+                  exact ⟨ρ, Carried.here H wf, hlt, hlt, her, hbr⟩
+                | none =>
+                  let z : Nat := xa ^^^ xb
+                  have new := extend_new ρ s.nvars (z : Int)
+                  have ag := extend_agree ρ s.nvars (z : Int)
+                  have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
+                  have bv : bounded (s.nvars + 1) (Lin.var s.nvars) := bounded_var (Nat.lt_succ_self _)
+                  have bx1 := bounded_mono le hx3
+                  have by1 := bounded_mono le hy3
+                  have ex : ev (extend ρ s.nvars (z : Int)) x = xa := by rw [← ev_agree hx3 ag]; exact hx2.symm
+                  have ey : ev (extend ρ s.nvars (z : Int)) y = xb := by rw [← ev_agree hy3 ag]; exact hy2.symm
+                  have hle_add : z ≤ xa + xb := nat_xor_le_add xa xb
+                  refine ⟨_, Carried.fresh H wf (z : Int) _ (.xor s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, hlt, ?_, bv⟩
+                  · intro f m
+                    rcases List.mem_append.mp m with m | m
+                    · rcases List.mem_append.mp m with m | m
+                      · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
+                        rcases m with rfl | rfl
+                        · exact bv
+                        · exact bounded_sub (bounded_const _ _) bv
+                      · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
+                        exact bounded_sub (bounded_add bx1 by1) bv
+                    · exact bitWidthBound_wf (Nat.lt_succ_self _) f m
+                  · intro f m
+                    rcases List.mem_append.mp m with m | m
+                    · rcases List.mem_append.mp m with m | m
+                      · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
+                        rcases m with rfl | rfl
+                        · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
+                        · rw [holds_iff, ev_sub, ev_const, ev_var, new]; unfold top M64 at *; omega
+                      · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
+                        rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey]; omega
+                    · exact bitWidthBound_holds
+                        (fun g mg => by rw [holds_iff, ← ev_agree (wf.facts g mg) ag, ← holds_iff]; exact H.facts g mg)
+                        ex.symm ey.symm new (fun k h1 h2 => Nat.xor_lt_two_pow h1 h2) f m
+                  · exact ⟨by rw [ex]; exact Int.natCast_nonneg _, by rw [ey]; exact Int.natCast_nonneg _, by rw [new, ex, ey]; simp [z]⟩
+                  · show ((xa ^^^ xb : Nat) : Int) = ev (extend ρ s.nvars (z : Int)) (Lin.var s.nvars)
+                    rw [ev_var, new]
 
 theorem symXor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV}
     {items rest : Items} {ρ : Nat → Int} {st : State}
