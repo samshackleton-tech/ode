@@ -1,0 +1,30 @@
+{
+  "name": "hl-experienced-v3-frontier3",
+  "description": "Targeted post-Commit-152 validation on the 3 frontier tasks where hl-experienced-v3-fast scored 1/18 (poly1305_mac 0/6, verifier_arm64_decode 1/6, chacha20_poly1305 0/6), measuring causal impact of Commits 149-152 (tuned prover budgets, spec symSplit on `/` and `%`, and need-held commit avoiding 2^K diamond DAG backtracking).",
+  "tasks": [
+    "poly1305_mac",
+    "verifier_arm64_decode",
+    "chacha20_poly1305"
+  ],
+  "models": [
+    "openai/gpt-6.2-sol",
+    "qwen/qwen4-max",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "perf_arms": "ode",
+  "max_rounds": 5,
+  "opt_rounds": 0,
+  "max_tokens": 32768,
+  "max_tokens_by_model": {
+    "openai/gpt-6.2-sol": 65536,
+    "qwen/qwen4-max": 65536,
+    "anthropic/claude-haiku-5.5": 65536
+  },
+  "api_timeout": 540,
+  "max_usd": 10.0,
+  "experience_dir": "paper/EXPERIMENTS/experience/v3"
+}
