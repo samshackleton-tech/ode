@@ -12,7 +12,7 @@
     "model_files": 8,
     "model_lines": 12174,
     "sound_files": 20,
-    "sound_lines": 44848
+    "sound_lines": 44860
   },
   "quad": {
     "arm64_id": "ppqa37qduz6nx4cnhvmzhasy6c7cufhpegvikdkcz5sjvik24oqq",
@@ -27,6 +27,6 @@
   },
   "verify2": {
     "files": 10,
-    "lines": 12789
+    "lines": 12790
   }
 }

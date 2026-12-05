@@ -1241,8 +1241,9 @@ fn explore(
                         return Err("non-constant stack pointer at call".to_string());
                     }
                     let sp_c = sp_off.c.to_i64().ok_or("stack pointer offset out of i64")?;
-                    if ctx.is_arm && (sp_c.rem_euclid(16) != 0) {
-                        return Err("stack pointer is not 16-byte aligned at AArch64 call".to_string());
+                    let req_al: i64 = if ctx.is_arm { 16 } else { 8 };
+                    if sp_c.rem_euclid(req_al) != 0 {
+                        return Err(format!("stack pointer is not {req_al}-byte aligned at call"));
                     }
                     do_sym_call(
                         ctx,
@@ -1555,9 +1556,9 @@ fn verify_fn_pass(
             align_vars.entry(ridx).or_default().push(al.clone());
         }
     }
-    if is_arm {
+    {
         let sp_idx = reg_to_idx[sp_reg];
-        align_vars.entry(sp_idx).or_default().push(Int::from(16));
+        align_vars.entry(sp_idx).or_default().push(Int::from(if is_arm { 16 } else { 8 }));
     }
 
     for (k, terms) in &fn_decl.linpre {

@@ -321,8 +321,8 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   have habove := E.above
   have hslot := T.slot
   have hcst := EX.stack
-  have harm_align : c.arm64 = true → st.reg RSP % 16 = 0 := fun ha => by
-    rw [hrsp_eq]; exact E.aligned (T.machine ▸ ha)
+  have harm_align : st.reg RSP % (if c.arm64 then 16 else 8) = 0 := by
+    rw [hrsp_eq, T.machine]; exact E.alignedSp
   have hnoFrameOut : c.outs.any (fun x => (frameAt s x.2.1).isSome) = false := by
     rw [List.any_eq_false]; intro x hx; simp [T.noFrameOut x hx]
   have hl : c.lanes = [] := T.noLanes

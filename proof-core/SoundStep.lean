@@ -821,7 +821,8 @@ theorem lane {j : Nat} {x : String} {r count l : Nat} (h : ctx.contract.tableAt 
 theorem atLeast {x : String} {k r : Nat} (h : (x, k) ∈ ctx.contract.atLeast) (hr : ctx.contract.regOf x = some r) : k ≤ s0.reg r :=
   E.pre.2.2.2.2.2.2.2.2.2.2.2.2.1 x k h r hr
 /-- On AArch64 the stack pointer is a multiple of 16 at entry. -/
-theorem aligned (h : ctx.contract.arm64 = true) : s0.reg RSP % 16 = 0 := E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.1 h
+theorem alignedSp : s0.reg RSP % (if ctx.contract.arm64 then 16 else 8) = 0 := E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+theorem aligned (h : ctx.contract.arm64 = true) : s0.reg RSP % 16 = 0 := by simpa [h] using E.alignedSp
 /-- Each multi-variable linear entry precondition holds at entry. -/
 theorem preLine {k : Int} {ts : List (String × Int)} (h : (k, ts) ∈ ctx.contract.preLines) :
     0 ≤ preLineVal ctx.contract s0 k ts := E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 k ts h
@@ -2382,7 +2383,7 @@ private theorem dot_emod_zero {al : Nat} {ρ : Nat → Int} :
 
 theorem isAligned_sound_of {c : Contract} {ρ : Nat → Int} {addr : Row} {al : Nat}
     (halign : ∀ x a0, (x, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x = some r → ρ r % (a0 : Int) = 0)
-    (harm : c.arm64 = true → ρ RSP % 16 = 0)
+    (hsp : ρ RSP % ((if c.arm64 then 16 else 8 : Nat) : Int) = 0)
     (h : isAligned c addr al = true) :
     0 < al ∧ ev ρ addr % (al : Int) = 0 := by
   unfold isAligned at h
@@ -2392,7 +2393,7 @@ theorem isAligned_sound_of {c : Contract} {ρ : Nat → Int} {addr : Row} {al : 
   have hdot := dot_emod_zero (al := al) (ρ := ρ) addr.coeff 0 fun i hi => by
     have hi' := hall i hi
     simp only [Bool.or_eq_true, beq_iff_eq, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hi'
-    rcases hi' with (hc | ⟨⟨x, a0⟩, hmem, ⟨ha0, hdvd⟩, hreg⟩) | ⟨⟨ha, hrsp⟩, h16⟩
+    rcases hi' with (hc | ⟨⟨x, a0⟩, hmem, ⟨ha0, hdvd⟩, hreg⟩) | ⟨hrsp, hsp_dvd⟩
     · exact Or.inl hc
     · right
       have hρ := halign x a0 hmem ha0 i hreg
@@ -2402,10 +2403,9 @@ theorem isAligned_sound_of {c : Contract} {ρ : Nat → Int} {addr : Row} {al : 
       simpa using Int.emod_eq_zero_of_dvd (Int.dvd_trans hd hd2)
     · right
       subst hrsp
-      have hρ := harm ha
-      have hm : (16 : Int) % (al : Int) = 0 := by exact_mod_cast h16
-      have hd : (al : Int) ∣ (16 : Int) := Int.dvd_of_emod_eq_zero hm
-      have hd2 : (16 : Int) ∣ ρ RSP := Int.dvd_of_emod_eq_zero hρ
+      have hm : ((if c.arm64 then 16 else 8 : Nat) : Int) % (al : Int) = 0 := by exact_mod_cast hsp_dvd
+      have hd : (al : Int) ∣ ((if c.arm64 then 16 else 8 : Nat) : Int) := Int.dvd_of_emod_eq_zero hm
+      have hd2 : ((if c.arm64 then 16 else 8 : Nat) : Int) ∣ ρ RSP := Int.dvd_of_emod_eq_zero hsp
       simpa using Int.emod_eq_zero_of_dvd (Int.dvd_trans hd hd2)
   have hfn : (fun k => ρ (0 + k)) = ρ := by funext k; simp
   rw [hfn] at hdot
@@ -2420,16 +2420,16 @@ theorem isAligned_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       have hrlt : r < ctx.nreg := argRegs_lt (regOfIn_mem x ctx.contract.args ctx.contract.argRegs r hr)
       rw [H.entry r hrlt]
       exact_mod_cast E.align hm ha0 hr)
-    (fun ha => by
+    (by
       rw [H.entry RSP ctx.rsp_lt]
-      exact_mod_cast E.aligned ha)
+      exact_mod_cast E.alignedSp)
     h
 
-theorem symAndConst_sound {ctx : Ctx} {s0 : State} {c : Contract} {s s' : Sym} {x : Row} {m : Int} {v : EV}
+theorem symAndConst_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x : Row} {m : Int} {v : EV}
     {items rest : Items} {ρ : Nat → Int} {st : State}
-    (halign : ∀ x0 a0, (x0, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x0 = some r → ρ r % (a0 : Int) = 0)
-    (harm : c.arm64 = true → ρ RSP % 16 = 0)
-    (h : symAndConst c s x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (halign : ∀ c, oc = some c → ∀ x0 a0, (x0, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x0 = some r → ρ r % (a0 : Int) = 0)
+    (harm : ∀ c, oc = some c → ρ RSP % ((if c.arm64 then 16 else 8 : Nat) : Int) = 0)
+    (h : symAndConst oc s x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hxb : (xb : Int) = m) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars ((xa &&& xb) % M64) v := by
   obtain ⟨hx1, hx2, hx3⟩ := hx
@@ -2471,7 +2471,11 @@ theorem symAndConst_sound {ctx : Ctx} {s0 : State} {c : Contract} {s s' : Sym} {
           injection this with hp _
           injection hp with h1 h2
           subst h1 h2
-          have ⟨_, hmod0⟩ := isAligned_sound_of halign harm hal
+          have ⟨c, hoc, hal'⟩ : ∃ c, oc = some c ∧ isAligned c x (2 ^ w) = true := by
+            cases oc with
+            | none => simp at hal
+            | some c => exact ⟨c, rfl, by simpa using hal⟩
+          have ⟨_, hmod0⟩ := isAligned_sound_of (halign c hoc) (harm c hoc) hal'
           rw [← hx2] at hmod0
           have hna : xa % 2 ^ w = 0 := by exact_mod_cast hmod0
           refine ⟨ρ, Carried.here H wf, Nat.mod_lt _ (by decide), ?_, bounded_const _ _⟩
@@ -2498,7 +2502,11 @@ theorem symAndConst_sound {ctx : Ctx} {s0 : State} {c : Contract} {s s' : Sym} {
             injection this with hp _
             injection hp with h1 h2
             subst h1 h2
-            have ⟨_, hmod0⟩ := isAligned_sound_of halign harm hal
+            have ⟨c, hoc, hal'⟩ : ∃ c, oc = some c ∧ isAligned c x (2 ^ (k' + 1)) = true := by
+              cases oc with
+              | none => simp at hal
+              | some c => exact ⟨c, rfl, by simpa using hal⟩
+            have ⟨_, hmod0⟩ := isAligned_sound_of (halign c hoc) (harm c hoc) hal'
             rw [← hx2] at hmod0
             have hna : xa % 2 ^ (k' + 1) = 0 := by exact_mod_cast hmod0
             have hdiv_lt : xa / 2 ^ (k' + 1) < 2 ^ w := by
@@ -3552,11 +3560,11 @@ theorem symAndVar_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : E
               ex.symm ey.symm new (fun k _ h2 => Nat.and_lt_two_pow xa h2) f m
         · exact ⟨by rw [ex]; exact Int.natCast_nonneg _, by rw [ey]; exact Int.natCast_nonneg _, by rw [new, ex, ey]; simp [z]⟩
 
-theorem symAnd_sound {ctx : Ctx} {s0 : State} {c : Contract} {s s' : Sym} {x y : Row} {v : EV}
+theorem symAnd_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x y : Row} {v : EV}
     {items rest : Items} {ρ : Nat → Int} {st : State}
-    (halign : ∀ x0 a0, (x0, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x0 = some r → ρ r % (a0 : Int) = 0)
-    (harm : c.arm64 = true → ρ RSP % 16 = 0)
-    (h : symAnd c s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (halign : ∀ c, oc = some c → ∀ x0 a0, (x0, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x0 = some r → ρ r % (a0 : Int) = 0)
+    (harm : ∀ c, oc = some c → ρ RSP % ((if c.arm64 then 16 else 8 : Nat) : Int) = 0)
+    (h : symAnd oc s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars ((xa &&& xb) % M64) v := by
   unfold symAnd at h
@@ -3883,7 +3891,7 @@ theorem symPrim_sound {ctx : Ctx} {s0 : State} {f : String} {s s' : Sym} {x y : 
               next hc7 =>
                 have fe : f = "and64" := by simpa using hc7
                 subst fe
-                obtain ⟨ρ', c, hsem⟩ := symAnd_sound (fun _ _ m => by cases m) (fun h => by cases h) h H wf xa xb ⟨hx1, hx2, hx3⟩ ⟨hy1, hy2, hy3⟩
+                obtain ⟨ρ', c, hsem⟩ := symAnd_sound (fun _ hc => by cases hc) (fun _ hc => by cases hc) h H wf xa xb ⟨hx1, hx2, hx3⟩ ⟨hy1, hy2, hy3⟩
                 exact ⟨ρ', c, (xa &&& xb) % M64, by simp [prim], hsem⟩
               next =>
                 split at h
@@ -4099,8 +4107,8 @@ theorem symValue_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
             next hand =>
               have fe : f = "and64" := by simpa using hand
               obtain ⟨ρ3, c3, sem⟩ := symAnd_sound
-                (fun x0 a0 hm0 ha0 r hr => by rw [c2.holds.entry r (argRegs_lt (regOfIn_mem x0 ctx.contract.args ctx.contract.argRegs r hr))]; exact_mod_cast E.align hm0 ha0 hr)
-                (fun ha => by rw [c2.holds.entry RSP ctx.rsp_lt]; exact_mod_cast E.aligned ha)
+                (fun c hc x0 a0 hm0 ha0 r hr => by injection hc with hc; subst hc; rw [c2.holds.entry r (argRegs_lt (regOfIn_mem x0 ctx.contract.args ctx.contract.argRegs r hr))]; exact_mod_cast E.align hm0 ha0 hr)
+                (fun c hc => by injection hc with hc; subst hc; rw [c2.holds.entry RSP ctx.rsp_lt]; exact_mod_cast E.alignedSp)
                 h c2.holds c2.wf xa xb sa2 sb
               have hz : prim f [xa, xb] = some ((xa &&& xb) % M64) := by rw [fe]; simp [prim]
               have hnd : (f == "data") = false := by rw [fe]; decide

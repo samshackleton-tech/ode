@@ -217,29 +217,28 @@ a multiple of 16. -/
 structure Fits (ctx : Ctx) (st : State) (i : Instr) (c : Contract) : Prop where
   machine : c.arm64 = ctx.contract.arm64
   link : callLink i = c.link
-  aligned : c.arm64 = true → st.reg RSP % 16 = 0
+  aligned : st.reg RSP % (if c.arm64 then 16 else 8) = 0
 
-/-- On AArch64 the stack pointer is a multiple of 16 at a call: it is a multiple of 16 away from where it
-was at this function's entry, where it was one. -/
+/-- At a call the stack pointer is aligned to the ABI requirement (`16` on AArch64, `8` on x86-64):
+it has moved by a multiple of that alignment from entry, where it was already aligned. -/
 theorem callFits_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) {i : Instr} {c : Contract} (h : callFits ctx s i c = true) : Fits ctx st i c := by
   unfold callFits at h
-  simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, Bool.not_eq_true'] at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨h1, h2, h3⟩ := h
-  refine ⟨h1, h2, fun ha => ?_⟩
-  rcases h3 with h3 | h3
-  · rw [ha] at h3; cases h3
-  · cases hs : s.sp with
-    | none => rw [hs] at h3; cases h3
-    | some sp =>
-      rw [hs] at h3
-      have h16 : sp % 16 = 0 := by simpa using h3
-      have e := ev_isConst (ρ := ρ) hs
-      simp only [ev_sub, ev_var] at e
-      have r1 := H.reg RSP ctx.rsp_lt
-      have r2 := H.entry RSP ctx.rsp_lt
-      have al := E.aligned (h1 ▸ ha)
-      omega
+  refine ⟨h1, h2, ?_⟩
+  cases hs : s.sp with
+  | none => rw [hs] at h3; cases h3
+  | some sp =>
+    rw [hs] at h3
+    have hal_sp : sp % (if c.arm64 then 16 else 8) = 0 := by simpa using h3
+    have e := ev_isConst (ρ := ρ) hs
+    simp only [ev_sub, ev_var] at e
+    have r1 := H.reg RSP ctx.rsp_lt
+    have r2 := H.entry RSP ctx.rsp_lt
+    have al := E.alignedSp
+    rw [← h1] at al
+    cases ha : c.arm64 <;> simp only [ha, Bool.false_eq_true, ↓reduceIte] at hal_sp al ⊢ <;> omega
 
 namespace Fits
 variable {ctx : Ctx} {st : State} {i : Instr} {c : Contract} (F : Fits ctx st i c)
@@ -307,12 +306,17 @@ theorem afterCall_mem {c : Contract} {p q : Program} {i : Instr} {st : State} (h
     exact store_other _ _ _ _ _ (by omega)
   | some l => rw [afterCall_link (hl.trans h)]
 
-/-- On AArch64 the stack pointer the called function starts with is a multiple of 16, as its contract asks. -/
-theorem afterCall_aligned {ctx : Ctx} {st : State} {i : Instr} {c : Contract} (F : Fits ctx st i c) (p q : Program)
-    (ha : c.arm64 = true) : (afterCall p q i st).reg RSP % 16 = 0 := by
-  have hs : c.slot = 0 := by simp only [Contract.slot, ha, ↓reduceIte]
-  rw [afterCall_rsp F.link, hs]
-  exact F.aligned ha
+/-- The stack pointer the called function starts with satisfies the ABI stack alignment (`16` on AArch64,
+`8` on x86-64, where `call` subtracts `slot = 8`). -/
+theorem afterCall_aligned {ctx : Ctx} {st : State} {i : Instr} {c : Contract} (F : Fits ctx st i c) (p q : Program) :
+    (afterCall p q i st).reg RSP % (if c.arm64 then 16 else 8) = 0 := by
+  rw [afterCall_rsp F.link]
+  have hal := F.aligned
+  cases ha : c.arm64
+  · simp only [Contract.slot, ha, Bool.false_eq_true, ↓reduceIte] at hal ⊢
+    omega
+  · simp only [Contract.slot, ha, ↓reduceIte] at hal ⊢
+    simpa using hal
 
 /-- The registers hold numbers below 2^64 in the state the called function starts in. -/
 theorem afterCall_small {c : Contract} {p q : Program} {i : Instr} {st : State} (hl : callLink i = c.link)

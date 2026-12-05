@@ -1671,29 +1671,30 @@ def maskSpan (m : Int) : Option (Nat × Nat) :=
       else none
 
 /-- Is `ev ρ addr` provably a multiple of `al` (`al > 0`) from entry alignment preconditions (`c.aligns`)
-and AArch64's 16-byte stack alignment? Every variable `i` with coefficient not divisible by `al` must be
-an aligned entry register (`a0 % al = 0`) or `RSP` on AArch64 (`16 % al = 0`), and `addr.constant % al = 0`. -/
+and ABI stack alignment (`16` on AArch64, `8` on x86-64)? Every variable `i` with coefficient not divisible
+by `al` must be an aligned entry register (`a0 % al = 0`) or `RSP` (`(if c.arm64 then 16 else 8) % al = 0`),
+and `addr.constant % al = 0`. -/
 def isAligned (c : Contract) (addr : Row) (al : Nat) : Bool :=
   decide (0 < al) && (addr.constant % (al : Int) == 0) &&
   (List.range addr.coeff.length).all fun i =>
     let ci := addr.coeff.getD i 0
     (ci % (al : Int) == 0) ||
     c.aligns.any (fun (x, a0) => decide (0 < a0) && (a0 % al == 0) && (c.regOf x == some i)) ||
-    (c.arm64 && i == RSP && 16 % al == 0)
+    (i == RSP && (if c.arm64 then 16 else 8) % al == 0)
 
-/-- Bitwise AND of a symbolic 64-bit value `x` with a known constant mask `m`, using `c.aligns` to simplify
-low-bit alignment checks (`x & (2^w - 1) == 0`) and align-down masks (`x & ~(2^k - 1) == x`). -/
-def symAndConst (c : Contract) (s : Sym) (x : Row) (m : Int) : V (EV × Sym) :=
+/-- Bitwise AND of a symbolic 64-bit value `x` with a known constant mask `m`, using `oc` alignment context
+when present to simplify low-bit alignment checks (`x & (2^w - 1) == 0`) and align-down masks (`x & ~(2^k - 1) == x`). -/
+def symAndConst (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (EV × Sym) :=
   if m == 0 then pure (.lin (Lin.const 0), s)
   else match maskSpan m with
   | some (0, w) =>
-    if isAligned c x (2 ^ w) then pure (.lin (Lin.const 0), s)
+    if oc.any (fun c => isAligned c x (2 ^ w)) then pure (.lin (Lin.const 0), s)
     else
       let d := symLow s x ((2 : Int) ^ w)
       pure (.lin d.1, d.2)
   | some (k, w) =>
     if k + w == 64 then
-      if isAligned c x (2 ^ k) then pure (.lin x, s)
+      if oc.any (fun c => isAligned c x (2 ^ k)) then pure (.lin x, s)
       else
         let d := symQuot s x ((2 : Int) ^ k)
         pure (.lin (Lin.scale ((2 : Int) ^ k) d.1), d.2)
@@ -1728,13 +1729,13 @@ def symAndVar (s : Sym) (x y : Row) : V (EV × Sym) := do
           known := .and v x y :: s.known,
           facts := ranged v ++ [Lin.sub x rv, Lin.sub y rv] ++ bitWidthBound s.facts x y v ++ s.facts })
 
-def symAnd (c : Contract) (s : Sym) (x y : Row) : V (EV × Sym) :=
+def symAnd (oc : Option Contract) (s : Sym) (x y : Row) : V (EV × Sym) :=
   match constOf s.facts x, constOf s.facts y with
   | some cx, some cy =>
     if 0 ≤ cx ∧ 0 ≤ cy then pure (.lin (Lin.const (((cx.toNat &&& cy.toNat) % M64 : Nat) : Int)), s)
-    else symAndConst c s x cy
-  | _, some m => symAndConst c s x m
-  | some m, none => symAndConst c s y m
+    else symAndConst oc s x cy
+  | _, some m => symAndConst oc s x m
+  | some m, none => symAndConst oc s y m
   | none, none => symAndVar s x y
 
 /-- Optional wrapping tag in a proof: consumes `.tag "wrap" _` when present (signaling exact modular
@@ -1812,7 +1813,7 @@ def symPrim (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
       else refuse "a shift by 64 or more"
     | none => refuse "a shift by what is no number of the table: not here yet"
   else if f == "and64" then
-    symAnd { args := [], returns := none, stack := 0 } s x y
+    symAnd none s x y
   else if f == "sub8" then
     -- a byte less a byte, wrapping: the remainder by 256 of the one, and 256, less the other's low byte
     let y' := symLow s y 256
@@ -1878,7 +1879,7 @@ def symValue (ctx : Ctx) (bind : Bind) : Sym → Expr → V (EV × Sym)
       | some size => symLoad ctx s (Lin.add (signed x) (signed y)) size
       | none =>
         if f == "or64" then symOr s x y
-        else if f == "and64" then symAnd ctx.contract s x y
+        else if f == "and64" then symAnd (some ctx.contract) s x y
         else if f == "xor64" then symXor s x y
         else symPrim f s x y
     | _, _ => refuse "a flag's value where a number is expected"
@@ -2836,7 +2837,7 @@ def sand (s : Sym) (x y : Row) : V (SRes × Sym) := do
   entail s.facts (Lin.sub (Lin.const (M64 - 1)) x)
   entail s.facts y
   entail s.facts (Lin.sub (Lin.const (M64 - 1)) y)
-  let (v, s') ← symAnd { args := [], returns := none, stack := 0 } s x y
+  let (v, s') ← symAnd none s x y
   match v with
   | .lin r => pure (.val (.lin r), s')
   | _ => refuse "bitwise AND produced no number"
@@ -6426,14 +6427,13 @@ def quietAtCall (s : Sym) (c : Contract) : Sym :=
   { s with q := { s.q with fq := s.q.fq.filter apart } }
 
 /-- The call is one this function's machine makes, of a function for the same machine: the instruction puts
-the address to come back to where the called function's contract has it. On AArch64 the stack pointer is
-then a multiple of 16 away from where it was at entry (the called function's contract asks that it be a
-multiple of 16, as this function's does of its own entry). -/
+the address to come back to where the called function's contract has it, and the stack pointer has moved by
+a multiple of the ABI stack alignment (`16` on AArch64, `8` on x86-64). -/
 def callFits (ctx : Ctx) (s : Sym) (i : Instr) (c : Contract) : Bool :=
   c.arm64 == ctx.contract.arm64 && (callLink i == c.link &&
-    (!c.arm64 || match s.sp with
-      | some sp => decide (sp % 16 = 0)
-      | none => false))
+    match s.sp with
+    | some sp => decide (sp % (if c.arm64 then 16 else 8) = 0)
+    | none => false)
 
 /-- Check whether a tail call to `c` is valid at state `s`: non-self target, same architecture, stack pointer
 restored to entry (`sp = 0`) and clean, AArch64 link register restored and clean, every register and

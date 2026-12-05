@@ -2806,8 +2806,8 @@ theorem symOrSmall_lin {s s1 : Sym} {x : Row} {k : Int} {j : Nat} {val : EV} {it
     | lin ur => have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, hsf⟩
     | equal _ _ | below _ _ => exact (refuse_ok hp).elim
 
-theorem symAndConst_lin {c : Contract} {s s1 : Sym} {x : Row} {m : Int} {val : EV} {items rest : Items}
-    (h : symAndConst c s x m items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
+theorem symAndConst_lin {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : EV} {items rest : Items}
+    (h : symAndConst oc s x m items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symAndConst at h
   by_cases hm0 : (m == 0) = true
   · simp only [hm0, ite_true] at h
@@ -2820,7 +2820,7 @@ theorem symAndConst_lin {c : Contract} {s s1 : Sym} {x : Row} {m : Int} {val : E
       cases k with
       | zero =>
         simp only [hms] at h
-        by_cases hal : isAligned c x (2 ^ w) = true
+        by_cases hal : oc.any (fun c => isAligned c x (2 ^ w)) = true
         · simp only [hal, ite_true] at h
           have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
         · simp only [hal, ite_false] at h
@@ -2829,7 +2829,7 @@ theorem symAndConst_lin {c : Contract} {s s1 : Sym} {x : Row} {m : Int} {val : E
         simp only [hms] at h
         by_cases h64 : (k' + 1 + w == 64) = true
         · simp only [h64, ite_true] at h
-          by_cases hal : isAligned c x (2 ^ (k' + 1)) = true
+          by_cases hal : oc.any (fun c => isAligned c x (2 ^ (k' + 1))) = true
           · simp only [hal, ite_true] at h
             have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
           · simp only [hal, ite_false] at h
@@ -2840,8 +2840,8 @@ theorem symAndConst_lin {c : Contract} {s s1 : Sym} {x : Row} {m : Int} {val : E
           have f2 := symLow_flags (symQuot s x ((2 : Int) ^ (k' + 1))).2 (symQuot s x ((2 : Int) ^ (k' + 1))).1 ((2 : Int) ^ w)
           exact ⟨⟨_, rfl⟩, f2.1.trans f1.1, f2.2.trans f1.2⟩
 
-theorem symAnd_lin {c : Contract} {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
-    (h : symAnd c s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
+theorem symAnd_lin {oc : Option Contract} {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
+    (h : symAnd oc s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symAnd at h
   cases hcx : constOf s.facts x with
   | some cx =>

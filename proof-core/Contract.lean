@@ -688,7 +688,7 @@ def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
     (lanePtr s r i + 64 * s.reg l ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ lanePtr s r i) ∧
     ∀ x' r' n', (x', r', n') ∈ c.outs → lanePtr s r i + 64 * s.reg l ≤ s.reg r' ∨ s.reg r' + n' ≤ lanePtr s r i) ∧
   (∀ x k, (x, k) ∈ c.atLeast → ∀ r, c.regOf x = some r → k ≤ s.reg r) ∧
-  (c.arm64 = true → s.reg RSP % 16 = 0) ∧
+  (s.reg RSP % (if c.arm64 then 16 else 8) = 0) ∧
   (∀ k ts, (k, ts) ∈ c.preLines → 0 ≤ preLineVal c s k ts) ∧
   (∀ x r l ch el, (x, r, l, ch, el) ∈ c.valArrays →
     s.reg r + el * (s.reg l / ch) < M64 ∧

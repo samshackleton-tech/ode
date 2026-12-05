@@ -1071,7 +1071,7 @@ theorem sand_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
   unfold M64 at gx1 gy1
   have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by unfold M64; omega, by omega, hx⟩
   have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by unfold M64; omega, by omega, hy⟩
-  obtain ⟨ρ', c, hsem⟩ := symAnd_sound (fun _ _ m => by cases m) (fun h => by cases h) ha H wf _ _ hxa hyb
+  obtain ⟨ρ', c, hsem⟩ := symAnd_sound (fun _ hc => by cases hc) (fun _ hc => by cases hc) ha H wf _ _ hxa hyb
   cases v with
   | lin r =>
     have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
