@@ -1349,6 +1349,9 @@ def expand_unrolls(stmts, src, _budget=None, _owner=None):
             if not (isinstance(st.lo, Num) and isinstance(st.hi, Num)):
                 raise HLErr(f"{src}: line {st.line}: `unroll` requires constant bounds")
             for k in range(st.lo.val, st.hi.val, st.step):
+                _budget[0] += 1
+                if _budget[0] > MAX_EXPANDED_STMTS:
+                    raise _expansion_cap_err(src, st.line, _owner)
                 out.extend(expand_unrolls(_subst_stmts(st.body, st.var, k), src, _budget=_budget, _owner=_owner))
         elif isinstance(st, IfStmt):
             cv = _const_eval_cond(st.cond)
@@ -1372,6 +1375,9 @@ def expand_unrolls(stmts, src, _budget=None, _owner=None):
                 raise _expansion_cap_err(src, st.line, _owner)
             out.append(ForStmt(st.var, st.lo, st.hi, st.step, False, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src, _budget=_budget, _owner=_owner), st.line, on_stack=st.on_stack))
         elif isinstance(st, BlockStmt):
+            _budget[0] += 1
+            if _budget[0] > MAX_EXPANDED_STMTS:
+                raise _expansion_cap_err(src, st.line, _owner)
             out.append(BlockStmt(expand_unrolls(st.body, src, _budget=_budget, _owner=_owner), st.line))
         elif isinstance(st, (LetStmt, BufStmt, AssignStmt, StoreStmt, ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, StackDeclStmt)):
             _budget[0] += 1

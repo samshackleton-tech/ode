@@ -19,9 +19,13 @@ static sip_fn g_fn = NULL;
 static sip_fn load_jit(const char *path, size_t entry_off) {
     FILE *f = fopen(path, "rb");
     if (!f) { perror("fopen"); exit(2); }
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { perror("fseek"); exit(2); }
     long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || entry_off >= (size_t)sz) {
+        fprintf(stderr, "load_jit: invalid size=%ld or entry_off=%zu\n", sz, entry_off);
+        exit(2);
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) { perror("fseek"); exit(2); }
     uint8_t *tmp = (uint8_t *)malloc((size_t)sz);
     if (!tmp) { perror("malloc"); exit(2); }
     if (fread(tmp, 1, (size_t)sz, f) != (size_t)sz) { perror("fread"); exit(2); }
@@ -139,7 +143,7 @@ int main(int argc, char **argv) {
             key[i] = (uint8_t)((rng * 0x2545F4914F6CDD1DULL) >> 56);
         }
         rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
-        size_t ln = (size_t)((rng * 0x2545F4914F6CDD1DULL) >> 56) % 257;
+        size_t ln = (t == 63) ? 256 : (size_t)((rng * 0x2545F4914F6CDD1DULL) >> 48) % 257;
         for (size_t i = 0; i < ln; i++) {
             rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
             msg[i] = (uint8_t)((rng * 0x2545F4914F6CDD1DULL) >> 56);

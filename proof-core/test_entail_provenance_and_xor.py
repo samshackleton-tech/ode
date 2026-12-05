@@ -282,12 +282,28 @@ class TestEntailProvenanceAndXor(unittest.TestCase):
             "    let b1: u64 := buf[1]\n"
             "    return (b0 + 256 * b1) & 31\n"
             "}\n"
+            "fn hi16_full(buf: 4 bytes) -> u64\n"
+            "    returns le32(buf, 0) / 65536\n"
+            "    trace depends on nothing\n"
+            "{\n"
+            "    let b2: u64 := buf[2]\n"
+            "    let b3: u64 := buf[3]\n"
+            "    return b2 + 256 * b3\n"
+            "}\n"
+            "fn lo16_full(buf: 4 bytes) -> u64\n"
+            "    returns le32(buf, 0) % 65536\n"
+            "    trace depends on nothing\n"
+            "{\n"
+            "    let b0: u64 := buf[0]\n"
+            "    let b1: u64 := buf[1]\n"
+            "    return b0 + 256 * b1\n"
+            "}\n"
         )
         with tempfile.TemporaryDirectory(prefix="t_sdiv_split_") as td:
             p = os.path.join(td, "split.ode")
             with open(p, "w", encoding="utf-8") as f:
                 f.write(src)
-            for fn in ("hi16_mod32", "lo16_mod32"):
+            for fn in ("hi16_mod32", "lo16_mod32", "hi16_full", "lo16_full"):
                 for arch in ("x86_64", "arm64"):
                     r = _run_tool("pack", [
                         p, "--fn", fn, "--target", arch, "--c-abi",

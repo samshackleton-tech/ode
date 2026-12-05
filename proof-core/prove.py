@@ -1088,6 +1088,7 @@ class Prover:
         self.furthest_root = 0
         self.spec_fuel_hit = False
         self.spec_fuel_proof = []
+        self.held_fallback_left = 2
         self.spec_max_open = 8 if fast_fail else 14
         self.hard_refusal = False
         self.trace_exprs = list(trace_exprs)
@@ -1672,8 +1673,11 @@ class Prover:
                     if done is not None: return done
                     break                                      # commit to proven `t held k` match (avoids 2^K backtracking into `t open`)
                 if matched_any:
-                    return None
-                self.last, self.last_proof = before, before_proof
+                    if self.spec_fuel_hit or in_spec or self.hard_refusal or self.furthest_root > start_len or self.held_fallback_left <= 0:
+                        return None
+                    self.held_fallback_left -= 1               # bounded non-fuel fallback when an outer held value needs unfolding
+                else:
+                    self.last, self.last_proof = before, before_proof
                 if self.hard_refusal: return None
                 done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec) # no value held fits: the use is opened where it is met
                 if done is not None: return done

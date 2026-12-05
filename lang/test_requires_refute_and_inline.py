@@ -397,6 +397,35 @@ fn unroll_bomb(x: u64) -> u64
         self.assertIn("exceeded", err)
         self.assertIn("`unroll`", err)
 
+    def test_09_empty_body_unroll_bomb_caught_by_statement_cap(self):
+        """Nested `unroll` whose body folds to empty must still charge work against MAX_EXPANDED_STMTS."""
+        import time
+        src = """
+fn empty_unroll_bomb(x: u64) -> u64
+    requires x < 256
+    returns x
+    stack 0
+{
+    unroll i in 0..100 {
+        unroll j in 0..100 {
+            if 0 == 1 {
+                let dead: u64 := x
+            }
+        }
+    }
+    return x
+}
+"""
+        t0 = time.monotonic()
+        with self.assertRaises(ode_unified.UnifiedErr) as cm:
+            parsed = ode_unified.parse_unified(src, "ebomb.ode", c_abi_fn="empty_unroll_bomb")
+            ode_unified.target_source_view(parsed, "x86_64", "ebomb.ode")
+        dt = time.monotonic() - t0
+        err = str(cm.exception)
+        self.assertLess(dt, 2.0, f"expected fast rejection (<2s), took {dt:.2f}s")
+        self.assertIn("exceeded", err)
+        self.assertIn("`unroll`", err)
+
 
 if __name__ == "__main__":
     unittest.main()
