@@ -76,7 +76,7 @@ Rules:
   (` ```ode ... ``` `).
 - Correctness first, compact code always: write a clean, verified implementation
   first, and factor repeated rounds/blocks into `inline fn` helpers or
-  `for k in 0..N unroll` loops rather than copy-pasting hundreds of lines so your
+  `unroll k in 0..N { ... }` loops rather than copy-pasting hundreds of lines so your
   entire `.ode` file stays compact and never hits the output token limit.
 - Do NOT modify the specification file; reference its definitions through the
   `use` alias shown in the task prompt.
@@ -582,8 +582,9 @@ def extract_ode_source(reply: str, entry_fn: str) -> str:
     if cur:
         blocks.append("\n".join(cur))
     if blocks:
+        fn_re = re.compile(rf"\bfn\s+{re.escape(entry_fn)}\b")
         for b in reversed(blocks):
-            if f"fn {entry_fn}" in b:
+            if fn_re.search(b):
                 return b.strip() + "\n"
         return blocks[-1].strip() + "\n"
     return reply.strip() + "\n"
@@ -870,13 +871,68 @@ def load_experience_packs(exp_dir: Path, models: list[str], eval_tasks: list[dic
                     "```",
                     "",
                 ]
+        exp_files: dict[str, str] = {}
+        if notes:
+            exp_files["field_notes.md"] = notes + "\n"
+        seen_ex_names: dict[str, int] = {}
+        for ex in examples:
+            t_slug = slug(str(ex.get("task") or "task"))
+            tgt_slug = slug(str(ex.get("target") or "any"))
+            base_nm = f"examples/{t_slug}__{tgt_slug}.ode"
+            if base_nm in seen_ex_names:
+                seen_ex_names[base_nm] += 1
+                base_nm = f"examples/{t_slug}__{tgt_slug}_{seen_ex_names[base_nm]}.ode"
+            else:
+                seen_ex_names[base_nm] = 1
+            exp_files[base_nm] = str(ex.get("code") or "").rstrip() + "\n"
+
+        idx_lines = [
+            "## Prior Ode Experience Library (Self-Loadable On Demand)",
+            "",
+            f"You previously solved and verified these separate Ode tasks: {', '.join(f'`{w}`' for w in warm_ids)}.",
+            "Your own notes and verified `.ode` files from that prior work are available to load on demand:",
+            "",
+        ]
+        for fname, content in exp_files.items():
+            idx_lines.append(f"- `{fname}` ({len(content)} bytes, {len(content.splitlines())} lines)")
+        idx_lines += [
+            "",
+            "To inspect one or more files before or between implementation attempts, reply with lines of the form:",
+            "```",
+            "LOAD field_notes.md",
+            "```",
+            "(one filename per `LOAD` line, with no ```ode implementation block). Load turns do NOT consume",
+            "your compilation/proof rounds (up to 3 load turns per cell). You may also skip loading and go",
+            "straight to emitting a single ```ode ... ``` implementation block.",
+        ]
+
         out[m] = {
             "path": p,
             "blake3": blake3_hex(p),
             "warmup_tasks": warm_ids,
             "prompt_section": "\n".join(sec_lines).strip(),
+            "self_load_section": "\n".join(idx_lines).strip(),
+            "files": exp_files,
         }
     return out
+
+
+def parse_experience_load_requests(reply: str, entry_fn: str) -> list[str]:
+    """If a reply asks to load experience files (`LOAD <path>` lines) and does NOT submit
+    an implementation containing `fn <entry_fn>`, return the ordered deduplicated filenames."""
+    if re.search(rf"\bfn\s+{re.escape(entry_fn)}\b", reply):
+        return []
+    reqs: list[str] = []
+    seen: set[str] = set()
+    for raw_ln in reply.splitlines():
+        s = raw_ln.strip().strip("`")
+        m = re.match(r"^LOAD\s+([A-Za-z0-9_./-]+)\s*$", s)
+        if m:
+            nm = m.group(1)
+            if nm not in seen:
+                seen.add(nm)
+                reqs.append(nm)
+    return reqs
 
 
 def build_initial_user_prompt(task: dict, target: str, experience_text: str | None = None) -> str:
@@ -1113,12 +1169,15 @@ def run_static_advise(cand: Path, entry_fn: str, target: str, work: Path, input_
 
 def run_cell(task: dict, model: str, target: str, args, api_key: str,
              budget: BudgetGuard, out_dir: Path, prover_sem: threading.BoundedSemaphore,
-             arm: str | None = None, experience_text: str | None = None) -> dict:
+             arm: str | None = None, experience_text: str | None = None,
+             experience_files: dict[str, str] | None = None,
+             experience_mode: str = "prompt", max_exp_loads: int = 3) -> dict:
     arm_tag = f"__{arm}" if arm else ""
     cell_id = f"{task['id']}__{slug(model.split('/')[-1])}__{target}{arm_tag}"
     print(f"[start] {cell_id}", flush=True)
     t_cell_start = time.monotonic()
     consec_trunc = 0
+    exp_load_turns = 0
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": build_initial_user_prompt(task, target, experience_text=experience_text)},
@@ -1129,6 +1188,8 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
         "model": model,
         "target": target,
         "arm": arm,
+        "experience_mode": experience_mode if (experience_text or experience_files) else "none",
+        "experience_loads": [],
         "expected_contract_id": expected_contract_id_for(task, target),
         "started_utc": utc_now(),
         "strict_pass": False,
@@ -1149,7 +1210,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
         "final_metrics": {},
         "rounds": [],
     }
-    opt_rounds_left = args.opt_rounds if arm else 0
+    opt_rounds_left = args.opt_rounds if (arm and arm in ARM_ENV) else 0
     best_rank = None
 
     spec_src = ROOT / task["spec_file"]
@@ -1179,33 +1240,88 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 break
             eff_max_tokens = _resolve_max_tokens(model, args.max_tokens, getattr(args, "max_tokens_by_model", None))
             cell_dl = (t_cell_start + args.cell_timeout) if args.cell_timeout > 0 else None
-            try:
-                reply, usage, api_s = call_openrouter_hedged(
-                    model, messages, api_key,
-                    hedge_after_s=float(getattr(args, "hedge_after", 0.0) or 0.0),
-                    budget=budget,
-                    temperature=args.temperature, max_tokens=eff_max_tokens,
-                    effort=args.effort, timeout=args.api_timeout,
-                    run_title=f"Ode Suite {args.run_id}",
-                    provider_sort=getattr(args, "provider_sort", "throughput"),
-                    deadline_monotonic=cell_dl,
-                    stream=bool(getattr(args, "stream", True)),
-                    stall_timeout_s=float(getattr(args, "stall_timeout", 0.0) or 0.0),
-                )
-            except Exception as exc:
-                cell["rounds"].append({"round": rnum, "stage": "api_error", "category": "api_error",
-                                       "error": str(exc)[:400]})
-                print(f"[err]   {cell_id} R{rnum}: API error: {exc}", flush=True)
-                break
+            # Allow up to `max_exp_loads` non-consuming `LOAD <filename>` turns when self-load mode is active.
+            api_failed = False
+            while True:
+                if budget.exceeded():
+                    cell["stopped_reason"] = f"budget_cap_{args.max_usd}"
+                    api_failed = True
+                    break
+                if args.cell_timeout > 0 and (time.monotonic() - t_cell_start) >= args.cell_timeout:
+                    cell["stopped_reason"] = f"cell_timeout_{args.cell_timeout}s"
+                    api_failed = True
+                    break
+                try:
+                    reply, usage, api_s = call_openrouter_hedged(
+                        model, messages, api_key,
+                        hedge_after_s=float(getattr(args, "hedge_after", 0.0) or 0.0),
+                        budget=budget,
+                        temperature=args.temperature, max_tokens=eff_max_tokens,
+                        effort=args.effort, timeout=args.api_timeout,
+                        run_title=f"Ode Suite {args.run_id}",
+                        provider_sort=getattr(args, "provider_sort", "throughput"),
+                        deadline_monotonic=cell_dl,
+                        stream=bool(getattr(args, "stream", True)),
+                        stall_timeout_s=float(getattr(args, "stall_timeout", 0.0) or 0.0),
+                    )
+                except Exception as exc:
+                    cell["rounds"].append({"round": rnum, "stage": "api_error", "category": "api_error",
+                                           "error": str(exc)[:400]})
+                    print(f"[err]   {cell_id} R{rnum}: API error: {exc}", flush=True)
+                    api_failed = True
+                    break
 
-            cost = float(usage.get("cost") or 0.0)
-            cell["total_cost_usd"] += cost
-            cell["total_api_s"] += api_s
-            total_spent = budget.add(cost)
+                cost = float(usage.get("cost") or 0.0)
+                cell["total_cost_usd"] += cost
+                cell["total_api_s"] += api_s
+                total_spent = budget.add(cost)
+
+                if experience_files and exp_load_turns < max_exp_loads:
+                    load_reqs = parse_experience_load_requests(reply, task["entry_fn"])
+                    if load_reqs:
+                        exp_load_turns += 1
+                        loaded_names: list[str] = []
+                        missing_names: list[str] = []
+                        loaded_bytes = 0
+                        resp_parts = [f"Experience load turn {exp_load_turns}/{max_exp_loads} (does not consume a compilation round):"]
+                        for req_nm in load_reqs:
+                            if req_nm in experience_files:
+                                txt = experience_files[req_nm]
+                                loaded_names.append(req_nm)
+                                loaded_bytes += len(txt)
+                                fence = "ode" if req_nm.endswith(".ode") else "markdown"
+                                resp_parts.append(f"\n### `{req_nm}`\n```{fence}\n{txt.rstrip()}\n```")
+                            else:
+                                missing_names.append(req_nm)
+                        if missing_names:
+                            avail = ", ".join(f"`{k}`" for k in experience_files)
+                            resp_parts.append(f"\nUnknown file(s): {', '.join(missing_names)}. Available: {avail}.")
+                        rem_loads = max_exp_loads - exp_load_turns
+                        if rem_loads > 0:
+                            resp_parts.append(f"\nYou may `LOAD` more files ({rem_loads} load turn(s) remaining) or emit your complete ```ode ... ``` implementation now.")
+                        else:
+                            resp_parts.append("\nNo load turns remaining; emit your complete ```ode ... ``` implementation now.")
+                        cell["experience_loads"].append({
+                            "before_round": rnum,
+                            "load_turn": exp_load_turns,
+                            "requested": load_reqs,
+                            "loaded": loaded_names,
+                            "missing": missing_names,
+                            "loaded_bytes": loaded_bytes,
+                            "api_s": round(api_s, 2),
+                            "cost_usd": round(cost, 4),
+                        })
+                        print(f"[load]  {cell_id} R{rnum} L{exp_load_turns}: loaded={loaded_names} ({loaded_bytes} B, {api_s:.1f}s, ${cost:.3f})", flush=True)
+                        messages.append({"role": "assistant", "content": reply})
+                        messages.append({"role": "user", "content": "\n".join(resp_parts)})
+                        continue
+                break
+            if api_failed:
+                break
 
             # A reply cut off by the token limit before it holds the function (or mid-function with
             # unclosed fence/braces) is an output-length truncation, NOT a syntax error.
-            has_entry = f"fn {task['entry_fn']}" in reply
+            has_entry = bool(re.search(rf"\bfn\s+{re.escape(task['entry_fn'])}\b", reply))
             cand_preview = extract_ode_source(reply, task["entry_fn"]) if has_entry else ""
             is_partial_trunc = has_entry and is_partial_ode_truncation(reply, cand_preview, usage.get("finish_reason"))
             if usage.get("finish_reason") == "length" and (not has_entry or is_partial_trunc):
@@ -1234,13 +1350,13 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                         f"Round {rnum}: your reply hit the output limit of {eff_max_tokens} tokens mid-function "
                         f"and was cut off before closing the `.ode` file (NOT a syntax error in Ode). "
                         f"Reason concisely and factor repeated rounds/blocks into `inline fn` helpers or "
-                        f"`for k in 0..N unroll` loops so the complete `.ode` file fits cleanly in one ```ode ... ``` block."
+                        f"`unroll k in 0..N {{ ... }}` loops so the complete `.ode` file fits cleanly in one ```ode ... ``` block."
                     )
                 else:
                     trunc_msg = (
                         f"Round {rnum}: your reply reached the output limit of {eff_max_tokens} tokens before it "
                         f"contained the `.ode` file, so nothing was compiled. Reason more briefly and factor "
-                        f"repeated code into `inline fn` / `for ... unroll` so the complete `.ode` file fits in one ```ode ... ``` block."
+                        f"repeated code into `inline fn` / `unroll k in 0..N {{ ... }}` so the complete `.ode` file fits in one ```ode ... ``` block."
                     )
                 messages.append({"role": "user", "content": trunc_msg})
                 continue
@@ -2125,6 +2241,7 @@ def main(argv=None) -> int:
     ap.add_argument("--workers", type=int, default=0, help="Concurrent API workers (0 = launch all cells at once)")
     ap.add_argument("--baseline", default="", help="Optional baseline results JSON for before/after diff")
     ap.add_argument("--experience-dir", default=None, help="Optional directory of per-model prior-task experience JSON packs (leakage-checked)")
+    ap.add_argument("--experience-mode", default=None, choices=["prompt", "self-load", "both"], help="How to deliver experience packs: upfront prompt, on-demand self-load, or both arms paired")
     ap.add_argument("--out-dir", required=True, help="Private directory for full JSON transcripts and .o/.proof/.ode artifacts")
     ap.add_argument("--x86-exec-script", default="", help="Optional executable taking `<obj.o> <harness.c>` to run x86_64 native tests")
     ap.add_argument("--arm64-exec-script", default="", help="Optional executable taking `<obj.o> <harness.c> <contract_id>` to run arm64 native tests")
@@ -2158,6 +2275,10 @@ def main(argv=None) -> int:
     args.max_usd = args.max_usd if args.max_usd is not None else float(preset.get("max_usd", 60.0))
     exp_dir_val = args.experience_dir if args.experience_dir is not None else preset.get("experience_dir", "")
     args.experience_dir = str(exp_dir_val or "").strip()
+    exp_mode_val = args.experience_mode if args.experience_mode is not None else preset.get("experience_mode", "prompt")
+    args.experience_mode = str(exp_mode_val or "prompt").strip()
+    if args.experience_dir and args.experience_mode == "both" and arms == [None]:
+        arms = ["exp_prompt", "exp_selfload"]
     if args.prover_slots is None:
         args.prover_slots = max(6, (os.cpu_count() or 8) * 3 // 4)
 
@@ -2263,14 +2384,28 @@ def main(argv=None) -> int:
     cells = []
     t_run_start = time.monotonic()
     n_workers = _resolve_workers(args.workers, len(jobs))
+    def _exp_for_cell(m: str, arm: str | None) -> tuple[str | None, dict[str, str] | None, str]:
+        if m not in exp_packs:
+            return None, None, "none"
+        mode = (
+            "self-load"
+            if (args.experience_mode == "self-load" or arm == "exp_selfload")
+            else "prompt"
+        )
+        if mode == "self-load":
+            return exp_packs[m]["self_load_section"], exp_packs[m]["files"], "self-load"
+        return exp_packs[m]["prompt_section"], None, "prompt"
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
-        futs = [
-            ex.submit(
-                run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
-                (exp_packs[m]["prompt_section"] if m in exp_packs else None),
+        futs = []
+        for (t, m, tgt, arm) in jobs:
+            exp_txt, exp_files, exp_m = _exp_for_cell(m, arm)
+            futs.append(
+                ex.submit(
+                    run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
+                    exp_txt, exp_files, exp_m,
+                )
             )
-            for (t, m, tgt, arm) in jobs
-        ]
         for fut in concurrent.futures.as_completed(futs):
             cells.append(fut.result())
             # Progressive atomic summary update so finished cells are readable immediately without waiting for stragglers.

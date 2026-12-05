@@ -1,0 +1,26 @@
+{
+  "name": "crucible1-chacha20-poly1305-selfload-c166",
+  "description": "Ode Crucible Run 1: Post-Commits-163..166 paired comparison on chacha20_poly1305 (8 cells: 2 fast frontier models x 2 ISAs x 2 experience delivery arms: upfront v3 prompt dump vs on-demand self-loaded v3 experience files).",
+  "tasks": [
+    "chacha20_poly1305"
+  ],
+  "models": [
+    "openai/gpt-6.2-sol",
+    "qwen/qwen4-max"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "experience_mode": "both",
+  "max_rounds": 5,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "effort": "medium",
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "max_usd": 10.0,
+  "workers": 8,
+  "baseline": "paper/EXPERIMENTS/results-hl-experienced-v4-chacha20-poly1305-c162.json"
+}
