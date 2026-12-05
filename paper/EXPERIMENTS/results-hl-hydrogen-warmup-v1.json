@@ -1,0 +1,529 @@
+{
+  "run_id": "hl-hydrogen-warmup-v1",
+  "prereg_commit": "ab2be1a1757505cffbd07a0bfb0187da764f62c8",
+  "status": "complete",
+  "completed_cells": 8,
+  "finished_utc": "2026-12-05T05:15:10Z",
+  "tasks": [
+    "utf8_valid",
+    "der_valid",
+    "blake3_compress_4way",
+    "sha512"
+  ],
+  "models": [
+    "google/gemini-4-hydrogen"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "strict_passes": 6,
+  "total_cells": 8,
+  "verify2_passes": 6,
+  "native_passes": 6,
+  "dual_and_native_passes": 6,
+  "total_rounds": 17,
+  "total_cost_usd": 2.5574,
+  "failure_categories": {
+    "arith_need_entail": 3,
+    "reg_alloc_no_free_reg": 2,
+    "stack_budget_exceeded": 2,
+    "compile_or_parse_error": 1,
+    "concrete_counterexample": 1,
+    "other": 1,
+    "unsupported_spec_or_hl": 1
+  },
+  "cells": [
+    {
+      "task": "blake3_compress_4way",
+      "model": "google/gemini-4-hydrogen",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 1.9219,
+        "cycles_per_iter": 492.0,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 1.9219,
+          "ampere1": 2.4285
+        },
+        "loop_count": 0,
+        "stack_bytes": 256,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "apple_m",
+        "cyc_per_b": 1.9219,
+        "cycles_per_iter": 492.0,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 1.9219,
+          "ampere1": 2.4285
+        },
+        "loop_count": 0,
+        "stack_bytes": 256,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1807,
+      "total_api_s": 130.53,
+      "total_tool_s": 1.45,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 121/121",
+      "final_metrics": {
+        "functions": 1,
+        "instructions": 1391,
+        "code_bytes": 5564,
+        "contract_id": "rdvdnqnbjcqksanj4w5wjidgmghxldb42igldf4xrhdrhfbs6g4q",
+        "verdict": "shown",
+        "audit_s": 0.265,
+        "pack_s": 1.188,
+        "proof_bytes": 61
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "blake3_compress_4way",
+      "model": "google/gemini-4-hydrogen",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 2,
+      "rounds_to_pass": 2,
+      "passing_rounds": 1,
+      "best_round": 2,
+      "initial_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 1.8504,
+        "cycles_per_iter": 473.7,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 1.8504,
+          "zen4": 1.75,
+          "zen3": 0.9246,
+          "icelake": 1.8008
+        },
+        "loop_count": 0,
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": "straight",
+        "primary_arch": "zen5",
+        "cyc_per_b": 1.8504,
+        "cycles_per_iter": 473.7,
+        "load_bytes": 256,
+        "load_count": 0,
+        "bottleneck": "dependency",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 1.8504,
+          "zen4": 1.75,
+          "zen3": 0.9246,
+          "icelake": 1.8008
+        },
+        "loop_count": 0,
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.3283,
+      "total_api_s": 136.4,
+      "total_tool_s": 1.94,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 121/121",
+      "final_metrics": {
+        "functions": 1,
+        "instructions": 698,
+        "code_bytes": 4265,
+        "contract_id": "sldxfnmq5xsnxscycitzbxmerha3dlnahgiqpxs7rqn6rnbf2osa",
+        "verdict": "shown",
+        "audit_s": 0.362,
+        "pack_s": 0.916,
+        "proof_bytes": 61
+      },
+      "round_categories": [
+        "concrete_counterexample",
+        "passed"
+      ]
+    },
+    {
+      "task": "der_valid",
+      "model": "google/gemini-4-hydrogen",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 15.17,
+            "bottleneck": "ports:I4",
+            "fused_pairs": 13,
+            "cyc_per_b": null,
+            "load_count": 5,
+            "load_bytes": 5,
+            "stack_load_count": 36,
+            "stack_load_bytes": 288,
+            "excludes_callees": 2,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 15.17,
+              "ampere1": 30.33
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 144,
+        "spills": 0,
+        "callee_saved_regs": 3,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "apple_m",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [
+          {
+            "loop_idx": 0,
+            "cycles_per_iter": 15.17,
+            "bottleneck": "ports:I4",
+            "fused_pairs": 13,
+            "cyc_per_b": null,
+            "load_count": 5,
+            "load_bytes": 5,
+            "stack_load_count": 36,
+            "stack_load_bytes": 288,
+            "excludes_callees": 2,
+            "secondary_backedge": false,
+            "all_archs_cyc_per_b": {},
+            "all_archs_cyc_per_iter": {
+              "apple_m": 15.17,
+              "ampere1": 30.33
+            },
+            "lints": 1
+          }
+        ],
+        "stack_bytes": 144,
+        "spills": 0,
+        "callee_saved_regs": 3,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1324,
+      "total_api_s": 60.82,
+      "total_tool_s": 2.85,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 257/257",
+      "final_metrics": {
+        "functions": 7,
+        "instructions": 776,
+        "code_bytes": 3144,
+        "contract_id": "pyqksm2d6u3quuwvpwjwr4j4kgmgy7zlqjixoqobp2gr24sggfma",
+        "verdict": "shown",
+        "audit_s": 0.317,
+        "pack_s": 2.533,
+        "proof_bytes": 110849
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "der_valid",
+      "model": "google/gemini-4-hydrogen",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": null,
+        "primary_arch": "zen5",
+        "cyc_per_b": null,
+        "load_bytes": 0,
+        "loops": [],
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1361,
+      "total_api_s": 86.16,
+      "total_tool_s": 1.99,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 257/257",
+      "final_metrics": {
+        "functions": 7,
+        "instructions": 391,
+        "code_bytes": 1380,
+        "contract_id": "pyqksm2d6u3quuwvpwjwr4j4kgmgy7zlqjixoqobp2gr24sggfma",
+        "verdict": "shown",
+        "audit_s": 0.377,
+        "pack_s": 1.61,
+        "proof_bytes": 33130
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "sha512",
+      "model": "google/gemini-4-hydrogen",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.6513,
+      "total_api_s": 332.1,
+      "total_tool_s": 209.69,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "other",
+        "arith_need_entail",
+        "compile_or_parse_error",
+        "unsupported_spec_or_hl",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "sha512",
+      "model": "google/gemini-4-hydrogen",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.9827,
+      "total_api_s": 565.74,
+      "total_tool_s": 73.45,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "reg_alloc_no_free_reg",
+        "reg_alloc_no_free_reg",
+        "arith_need_entail",
+        "stack_budget_exceeded",
+        "stack_budget_exceeded"
+      ]
+    },
+    {
+      "task": "utf8_valid",
+      "model": "google/gemini-4-hydrogen",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": 0,
+        "primary_arch": "apple_m",
+        "cyc_per_b": 4.79,
+        "cycles_per_iter": 33.5,
+        "load_bytes": 7,
+        "load_count": 7,
+        "excludes_callees": 0,
+        "bottleneck": "ports:I4",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 4.79,
+          "ampere1": 4.79
+        },
+        "loop_count": 1,
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": 0,
+        "primary_arch": "apple_m",
+        "cyc_per_b": 4.79,
+        "cycles_per_iter": 33.5,
+        "load_bytes": 7,
+        "load_count": 7,
+        "excludes_callees": 0,
+        "bottleneck": "ports:I4",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "apple_m": 4.79,
+          "ampere1": 4.79
+        },
+        "loop_count": 1,
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.0766,
+      "total_api_s": 24.87,
+      "total_tool_s": 0.94,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 680/680",
+      "final_metrics": {
+        "functions": 1,
+        "instructions": 149,
+        "code_bytes": 596,
+        "contract_id": "ykps3cug73fjveiyq2i3t55756kxodpe5l6x4gexcdnvjmyhcrna",
+        "verdict": "shown",
+        "audit_s": 0.217,
+        "pack_s": 0.726,
+        "proof_bytes": 9626
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "utf8_valid",
+      "model": "google/gemini-4-hydrogen",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": {
+        "hot_loop": 0,
+        "primary_arch": "zen5",
+        "cyc_per_b": 3.19,
+        "cycles_per_iter": 22.33,
+        "load_bytes": 7,
+        "load_count": 7,
+        "excludes_callees": 0,
+        "bottleneck": "ports:ALU1",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 3.19,
+          "zen4": 4.79,
+          "zen3": 4.79,
+          "icelake": 11.14
+        },
+        "loop_count": 1,
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "best_perf": {
+        "hot_loop": 0,
+        "primary_arch": "zen5",
+        "cyc_per_b": 3.19,
+        "cycles_per_iter": 22.33,
+        "load_bytes": 7,
+        "load_count": 7,
+        "excludes_callees": 0,
+        "bottleneck": "ports:ALU1",
+        "lints": 0,
+        "all_archs_cyc_per_b": {
+          "zen5": 3.19,
+          "zen4": 4.79,
+          "zen3": 4.79,
+          "icelake": 11.14
+        },
+        "loop_count": 1,
+        "stack_bytes": 0,
+        "spills": 0,
+        "callee_saved_regs": 0,
+        "stack_vars": 0
+      },
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.0693,
+      "total_api_s": 31.84,
+      "total_tool_s": 1.1,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 680/680",
+      "final_metrics": {
+        "functions": 1,
+        "instructions": 152,
+        "code_bytes": 637,
+        "contract_id": "ykps3cug73fjveiyq2i3t55756kxodpe5l6x4gexcdnvjmyhcrna",
+        "verdict": "shown",
+        "audit_s": 0.27,
+        "pack_s": 0.828,
+        "proof_bytes": 10569
+      },
+      "round_categories": [
+        "passed"
+      ]
+    }
+  ]
+}
