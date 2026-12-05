@@ -472,12 +472,20 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                   stack := .instr fuel g0' (⟨p', d, { first with q := q0 }⟩ :: seen) [] g0' p'.pc
                            :: .restoreJdone savedJdone :: tail }
 
-/-- Number of linear facts (and optional PC) in the active symbolic state of `st`. -/
+/-- Nearest enclosing instruction PC on the driver stack (used for exact source-line reporting). -/
+def nearestPc : List StepTask → Option Nat
+  | [] => none
+  | .instr _ _ _ _ _ pc :: _ => some pc
+  | .afterClears _ _ _ _ _ pc _ :: _ => some pc
+  | _ :: more => nearestPc more
+
+/-- Number of linear facts (and nearest PC) in the active symbolic state of `st`. -/
 def curFactsPc (st : DriverState) : Nat × Option Nat :=
   match st.stack with
   | .instr _ _ _ _ s pc :: _ => (s.facts.length, some pc)
   | .afterClears _ _ _ _ s pc _ :: _ => (s.facts.length, some pc)
-  | .onward _ _ _ _ (s, _) :: _ => (s.facts.length, none)
+  | .onward _ _ _ _ (s, .at pc) :: _ => (s.facts.length, some pc)
+  | .onward _ _ _ _ (s, .returned) :: more => (s.facts.length, nearestPc more)
   | _ => (0, none)
 
 /-- Advance from the latest checkpoint as far as `.next` steps succeed, committing a checkpoint whenever
@@ -490,7 +498,7 @@ partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array I
   let rec go (cur : DriverState) (cs : Array DriverState) (since : Nat) : Except String Unit × Array DriverState :=
     let (nf, mpc) := curFactsPc cur
     if maxFacts > 0 && nf > maxFacts then
-      let pcPref := match withPc, mpc with | true, some pc => s!"at +{pc}\n" | _, _ => ""
+      let pcPref := match mpc with | some pc => s!"at +{pc}\n" | none => ""
       (.error s!"{pcPref}refused: prover resource limit reached ({nf} > {maxFacts} linear facts at one straight-line point; set ODE_PROVE_MAX_FACTS=0 for no cap, or replace a large unroll containing calls or bit-ops with a `for ... maintains ...` loop / `join maintains ...`)", cs)
     else
       match stepOnce ctx codeMap cur arr withPc with

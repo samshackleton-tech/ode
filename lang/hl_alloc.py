@@ -616,7 +616,15 @@ def allocate_vars(self):
         if x86_max_need < 2:
             x86_scratch_extra.append("r10")
     if self.arch == "arm64":
-        base_caller_pool = list(ARM_CALLER_POOL)
+        if not self.has_calls and self.allow_private_args:
+            # Leaf private helpers on AArch64 allocate entry arg regs and low caller regs
+            # (`x1..x7`) first, leaving `x8, x9, x10, x11` preserved for callers (`2 >> 1` mirror of x86-64).
+            base_caller_pool = (
+                [r for r in self.fn_arg_regs if r in ARM_CALLER_POOL]
+                + [r for r in reversed(ARM_CALLER_POOL) if r not in self.fn_arg_regs]
+            )
+        else:
+            base_caller_pool = list(ARM_CALLER_POOL)
     elif not self.has_calls and self.allow_private_args:
         # Leaf private helpers on x86-64 allocate scratch regs (`r11`, `r10`) and low/entry arg regs
         # (`rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`) first, leaving `r9, r8, rcx, rdx` preserved for callers.

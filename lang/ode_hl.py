@@ -2810,6 +2810,11 @@ def say_without_a_register(first, moved, then=None, over_stack=None):
          else f"    line {line}: `stack({arch}) {role} {name}`")
         for name, line, role in sorted(moved, key=lambda m: (m[1], m[0]))
     ]
+    grouped_names = []
+    for name, _line, _role in sorted(moved, key=lambda m: (m[1], m[0])):
+        if name not in grouped_names:
+            grouped_names.append(name)
+    grouped_decl = f"stack({arch}) " + ", ".join(grouped_names) if grouped_names else ""
     fix = info["fix"]
     if over_stack is not None:
         need, has = over_stack
@@ -2822,8 +2827,8 @@ def say_without_a_register(first, moved, then=None, over_stack=None):
         out.append(f"  {n} declaration{'s' if n != 1 else ''} on the stack make{'' if n != 1 else 's'} every variable of fn `{fn}` fit "
                    f"(checked by lowering it so):")
         out += listed
-        fix = [("write", f"    - write `stack({arch}) ` before each of them (the least used of what can be moved; any others that "
-                         f"make as much room do as well)")] + _or([f for f in fix if f[0] != "example"])
+        fix = [("write", f"    - add one line at the top of fn `{fn}`: `{grouped_decl}` "
+                         f"(or write `stack({arch}) ` before each declaration above)")] + _or([f for f in fix if f[0] != "example"])
     elif getattr(then, "no_register", None) is not None and any(c not in moved for c in then.no_register["movable"]):
         out.append(f"  with {n} declarations on the stack there are still variables of fn `{fn}` without a register: "
                    f"it has to hold fewer values at a time")
@@ -2841,7 +2846,8 @@ def say_without_a_register(first, moved, then=None, over_stack=None):
         out += listed
         out.append("  with them there, the compiler stops at:")
         out += ["    " + line for line in str(then).split("\n")]
-        fix = [("write", f"    - write `stack({arch}) ` before each of them, and see to what the compiler then stops at")] \
+        fix = [("write", f"    - add `{grouped_decl}` at the top of fn `{fn}` (or write `stack({arch}) ` before each declaration above), "
+                         f"and see to what the compiler then stops at")] \
             + _or([f for f in fix if f[0] != "example"])
     return "\n".join(out + ["  how to fix:"] + [text for _, text in fix])
 
