@@ -486,7 +486,7 @@ def curFactsPc (st : DriverState) : Nat × Option Nat :=
 If `maxFacts > 0` and a single straight-line path exceeds `maxFacts` linear facts, stop deterministically
 (no wall-clock timeout) so huge unrolled functions with calls fail fast with an actionable hint. -/
 partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array Item) (ckpts : Array DriverState)
-    (withPc : Bool := false) (maxFacts : Nat := 2000) : Except String Unit × Array DriverState :=
+    (withPc : Bool := false) (maxFacts : Nat := 1600) : Except String Unit × Array DriverState :=
   let rec go (cur : DriverState) (cs : Array DriverState) (since : Nat) : Except String Unit × Array DriverState :=
     let (nf, mpc) := curFactsPc cur
     if maxFacts > 0 && nf > maxFacts then
@@ -659,8 +659,8 @@ def main (args : List String) : IO UInt32 := do
 
     let maxFacts : Nat ← do
       match (← IO.getEnv "ODE_PROVE_MAX_FACTS") with
-      | some s => pure (s.trimAscii.toString.toNat?.getD 2000)
-      | none => pure 2000
+      | some s => pure (s.trimAscii.toString.toNat?.getD 1600)
+      | none => pure 1600
 
     let evalCurrent (curItems : Array Item) (curCkpts : Array DriverState) : (String × Bool × Array DriverState) :=
       let (res, ckpts') := advance ctx codeMap curItems curCkpts withPc maxFacts

@@ -1446,7 +1446,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "prover resource limit reached" in reason or "symbolic state grew past" in reason:
         return (
-            "hint: straight-line unrolling or chained branches exceeded the linear-fact cap (`ODE_PROVE_MAX_FACTS`, default 2000) — "
+            "hint: straight-line unrolling or chained branches exceeded the linear-fact cap (`ODE_PROVE_MAX_FACTS`, default 1600) — "
             "factor repeated steps into a checked helper `fn`, replace large `unroll` blocks with a runtime `for` loop + `maintains`, "
             "or insert `join maintains ...` merge points (set `ODE_PROVE_MAX_FACTS=0` only when large straight-line unrolling genuinely needs more facts)"
         )

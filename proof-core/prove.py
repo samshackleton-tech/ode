@@ -1789,7 +1789,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             max_lives = int(os.environ.get("ODE_PROVE_MAX_LIVES", "320" if fast_fail else "500"))
             max_churn = int(os.environ.get("ODE_PROVE_MAX_CHURN", "120" if fast_fail else "2500"))
             max_fact_work = int(os.environ.get("ODE_PROVE_MAX_WORK", "1200000" if fast_fail else "2000000"))
-            max_solver_work = int(os.environ.get("ODE_PROVE_MAX_SOLVER_WORK", "60000000" if fast_fail else "150000000"))
+            max_solver_work = int(os.environ.get("ODE_PROVE_MAX_SOLVER_WORK", "20000000" if fast_fail else "40000000"))
             if max_asks_cap is not None:
                 max_asks = min(max_asks, max_asks_cap) if max_asks > 0 else max_asks_cap
             if max_work_cap is not None:
@@ -1800,9 +1800,9 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             eff_max_facts = None
             if max_facts_cap is not None:
                 try:
-                    cur_mf = int(env_mf) if env_mf is not None else 2000
+                    cur_mf = int(env_mf) if env_mf is not None else 1600
                 except ValueError:
-                    cur_mf = 2000
+                    cur_mf = 1600
                 if cur_mf > 0:
                     eff_max_facts = min(cur_mf, max_facts_cap)
                 elif env_mf is None:

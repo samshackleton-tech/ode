@@ -478,6 +478,67 @@ fn bloated_caller(x: u64) -> u64
             self.assertIsNotNone(max_facts)
             self.assertLessEqual(max_facts, 600, f"secondary check on {sym} max_facts too large: {max_facts}")
 
+    def test_7_primary_prover_budgets_are_empirically_bounded(self):
+        """Primary prover default solver-work (40M full / 20M fast) and fact cap (1600) are bounded."""
+        src = """fn sym_fail(x: u64) -> u64
+  requires x < 100
+  returns x
+  trace depends on x
+  stack 0
+{
+  var acc: u64 := 0
+  for i in 0..x
+    maintains 0 <= i, i <= x
+  {
+    acc := acc + 1
+  }
+  return acc
+}
+"""
+        seen = []
+        orig_init = prove.Prover.__init__
+
+        def _spy_init(self, *a, **kw):
+            orig_init(self, *a, **kw)
+            seen.append((self.fast_fail, self.max_solver_work, self.max_facts))
+
+        saved_sw = os.environ.pop("ODE_PROVE_MAX_SOLVER_WORK", None)
+        saved_mf = os.environ.pop("ODE_PROVE_MAX_FACTS", None)
+        prove.Prover.__init__ = _spy_init
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                sp = os.path.join(td, "cap_check.ode")
+                op = os.path.join(td, "cap_check.o")
+                pp = os.path.join(td, "cap_check.proof")
+                with open(sp, "w") as f:
+                    f.write(src)
+                with self.assertRaises(ode_audit.PackProofError):
+                    ode_audit.pack_verified(
+                        sp, None, op, pp,
+                        fn_name="sym_fail", target="x86_64", c_abi=True,
+                        verifier="odeverify",
+                    )
+        finally:
+            prove.Prover.__init__ = orig_init
+            if saved_sw is not None:
+                os.environ["ODE_PROVE_MAX_SOLVER_WORK"] = saved_sw
+            if saved_mf is not None:
+                os.environ["ODE_PROVE_MAX_FACTS"] = saved_mf
+
+        self.assertGreaterEqual(len(seen), 1)
+        for fast_fail, max_sw, _ in seen:
+            self.assertIsNotNone(max_sw)
+            if fast_fail:
+                self.assertLessEqual(max_sw, 20_000_000, f"fast_fail max_solver_work too high: {max_sw}")
+            else:
+                self.assertLessEqual(max_sw, 40_000_000, f"full max_solver_work too high: {max_sw}")
+
+        # Verify ProveMain default ODE_PROVE_MAX_FACTS is 1600 (not 2000).
+        with open(os.path.join(ROOT, "proof-core", "ProveMain.lean"), encoding="utf-8") as f:
+            pm_src = f.read()
+        self.assertIn("(maxFacts : Nat := 1600)", pm_src)
+        self.assertIn("pure 1600", pm_src)
+
 
 if __name__ == "__main__":
     unittest.main()
