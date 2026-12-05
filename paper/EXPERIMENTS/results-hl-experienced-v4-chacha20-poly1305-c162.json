@@ -1,0 +1,147 @@
+{
+  "run_id": "hl-experienced-v4-chacha20-poly1305-c162",
+  "prereg_commit": "3a9c47a5ba070cdd97c4304aef79babd8ff5d75d",
+  "status": "complete",
+  "completed_cells": 4,
+  "finished_utc": "2026-12-05T20:20:09Z",
+  "tasks": [
+    "chacha20_poly1305"
+  ],
+  "models": [
+    "openai/gpt-6.2-sol",
+    "qwen/qwen4-max"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "strict_passes": 0,
+  "total_cells": 4,
+  "verify2_passes": 0,
+  "native_passes": 0,
+  "dual_and_native_passes": 0,
+  "total_rounds": 17,
+  "total_cost_usd": 2.2476,
+  "failure_categories": {
+    "arith_need_entail": 5,
+    "spec_need_open": 3,
+    "compile_or_parse_error": 2,
+    "reg_alloc_no_free_reg": 2,
+    "arith_need_compare": 1,
+    "concrete_counterexample": 1,
+    "other": 1,
+    "output_token_limit": 1,
+    "output_token_limit_partial": 1
+  },
+  "cells": [
+    {
+      "task": "chacha20_poly1305",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.5279,
+      "total_api_s": 247.3,
+      "total_tool_s": 56.18,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "other",
+        "spec_need_open",
+        "arith_need_entail",
+        "arith_need_entail",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "chacha20_poly1305",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.4968,
+      "total_api_s": 242.45,
+      "total_tool_s": 52.98,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error",
+        "reg_alloc_no_free_reg",
+        "spec_need_open",
+        "spec_need_open",
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "chacha20_poly1305",
+      "model": "qwen/qwen4-max",
+      "target": "arm64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 5,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.6123,
+      "total_api_s": 1042.67,
+      "total_tool_s": 20.58,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error",
+        "concrete_counterexample",
+        "arith_need_entail",
+        "reg_alloc_no_free_reg",
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "chacha20_poly1305",
+      "model": "qwen/qwen4-max",
+      "target": "x86_64",
+      "arm": "ode",
+      "strict_pass": false,
+      "rounds_used": 2,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "consecutive_truncations_2",
+      "total_cost_usd": 0.6106,
+      "total_api_s": 970.12,
+      "total_tool_s": 0.0,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "output_token_limit",
+        "output_token_limit_partial"
+      ]
+    }
+  ]
+}
