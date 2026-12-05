@@ -1,0 +1,106 @@
+// Constant-time portable High-Level Ode reference implementation of SipHash-2-4
+// (`siphash24`, Aumasson & Bernstein, INDOCRYPT 2012) over 0..256 byte messages.
+
+use spec = "k45xhq2tdj4zxkynyiarsuza2awvor2ugaw743uajiuyqwbkszzq"  // siphash24_spec.ode
+
+inline fn sipround(var v0: u64, var v1: u64, var v2: u64, var v3: u64) {
+    v0 := v0 +% v1
+    v1 := ((v1 >> 51) | (v1 << 13)) ^ v0
+    v0 := (v0 >> 32) | (v0 << 32)
+    v2 := v2 +% v3
+    v3 := ((v3 >> 48) | (v3 << 16)) ^ v2
+    v0 := v0 +% v3
+    v3 := ((v3 >> 43) | (v3 << 21)) ^ v0
+    v2 := v2 +% v1
+    v1 := ((v1 >> 47) | (v1 << 17)) ^ v2
+    v2 := (v2 >> 32) | (v2 << 32)
+}
+
+fn load_tail_byte(msg: mn bytes, mn: number, off: u64, k: u64) -> u64
+    requires mn <= 256, off <= mn, k < 7
+    returns spec.tail_byte(msg, mn, off, k) below 256
+    trace depends on mn, off, k
+{
+    if off + k < mn {
+        return msg[off + k]
+    }
+    return 0
+}
+
+fn load_tail(msg: mn bytes, mn: number, off: u64) -> u64
+    requires mn <= 256, off <= mn
+    returns spec.tail_word(msg, mn, off)
+    trace depends on mn, off
+{
+    var b: u64 := (mn & 255) << 56
+    b := b + load_tail_byte(msg, mn, off, 0)
+    b := b + (load_tail_byte(msg, mn, off, 1) << 8)
+    b := b + (load_tail_byte(msg, mn, off, 2) << 16)
+    b := b + (load_tail_byte(msg, mn, off, 3) << 24)
+    b := b + (load_tail_byte(msg, mn, off, 4) << 32)
+    b := b + (load_tail_byte(msg, mn, off, 5) << 40)
+    b := b + (load_tail_byte(msg, mn, off, 6) << 48)
+    return b
+}
+
+fn finalize4(v0: u64, v1: u64, v2: u64, v3: u64) -> u64
+    returns spec.sip_finalize(v0, v1, v2, v3, 4)
+    trace depends on nothing
+{
+    var a0: u64 := v0
+    var a1: u64 := v1
+    var a2: u64 := v2
+    var a3: u64 := v3
+    for r in 0..4
+        maintains spec.sip_finalize(v0, v1, v2, v3, 4) == spec.sip_finalize(a0, a1, a2, a3, 4 - r)
+    {
+        sipround(a0, a1, a2, a3)
+    }
+    return (a0 ^ a1) ^ (a2 ^ a3)
+}
+
+fn siphash24(msg: mn bytes, mn: number, key: 16 bytes) -> u64
+    requires mn <= 256
+    returns spec.siphash24(msg, mn, key)
+    trace depends on mn
+    stack 256
+{
+    let k0: u64 := key.u64(0)
+    let k1: u64 := key.u64(8)
+    let c0: u64 := 8317987319222330741
+    let c1: u64 := 7237128888997146477
+    let c2: u64 := 7816392313619706465
+    let c3: u64 := 8387220255154660723
+    var v0: u64 := k0 ^ c0
+    var v1: u64 := k1 ^ c1
+    var v2: u64 := k0 ^ c2
+    var v3: u64 := k1 ^ c3
+
+    var off: u64 := 0
+    while off + 8 <= mn
+        decreases mn - off
+        maintains off <= mn
+        maintains spec.siphash24(msg, mn, key) == spec.sip_from(msg, mn, off, v0, v1, v2, v3)
+    {
+        let m: u64 := msg.u64(off)
+        v3 := v3 ^ m
+        for r in 0..2
+            maintains spec.siphash24(msg, mn, key) == spec.sip_block_rounds(msg, mn, off, v0, v1, v2, v3, m, 2 - r)
+        {
+            sipround(v0, v1, v2, v3)
+        }
+        v0 := v0 ^ m
+        off := off + 8
+    }
+
+    let b: u64 := load_tail(msg, mn, off)
+    v3 := v3 ^ b
+    for r in 0..2
+        maintains spec.siphash24(msg, mn, key) == spec.sip_tail_rounds(v0, v1, v2, v3, b, 2 - r)
+    {
+        sipround(v0, v1, v2, v3)
+    }
+    v0 := v0 ^ b
+    v2 := v2 ^ 255
+    return finalize4(v0, v1, v2, v3)
+}

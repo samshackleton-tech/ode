@@ -605,8 +605,8 @@ class TestRunSuite(unittest.TestCase):
         import http.client
         from unittest import mock
 
-        # 1. Fast default panel keeps 3 fast models and drops slow/weak/truncating ones
-        self.assertEqual(len(run_suite.DEFAULT_FAST_MODELS), 3)
+        # 1. Fast default panel keeps 5 fast models and drops slow/weak/expensive ones
+        self.assertEqual(len(run_suite.DEFAULT_FAST_MODELS), 5)
         for dropped in (
             "amazon/ergo-1.0",
             "meta/muse-wonder",
@@ -617,7 +617,9 @@ class TestRunSuite(unittest.TestCase):
         ):
             self.assertNotIn(dropped, run_suite.DEFAULT_FAST_MODELS)
         for kept in (
-            "google/gemini-4-hydrogen",
+            "openai/gpt-6.2-sol",
+            "x-ai/grok-4.7",
+            "qwen/qwen4-max",
             "anthropic/claude-haiku-5.5",
             "moonshotai/kimi-k3.1-pro",
         ):
@@ -1090,7 +1092,9 @@ class TestRunSuite(unittest.TestCase):
         need-spec, and populate `stopped_reason` cleanly."""
         self.assertNotIn("amazon/ergo-1.0", run_suite.DEFAULT_FAST_MODELS)
         self.assertNotIn("openai/gpt-6.2-astra", run_suite.DEFAULT_FAST_MODELS)
-        self.assertIn("google/gemini-4-hydrogen", run_suite.DEFAULT_FAST_MODELS)
+        self.assertIn("openai/gpt-6.2-sol", run_suite.DEFAULT_FAST_MODELS)
+        self.assertIn("x-ai/grok-4.7", run_suite.DEFAULT_FAST_MODELS)
+        self.assertIn("qwen/qwen4-max", run_suite.DEFAULT_FAST_MODELS)
         self.assertIn("anthropic/claude-haiku-5.5", run_suite.DEFAULT_FAST_MODELS)
         self.assertIn("moonshotai/kimi-k3.1-pro", run_suite.DEFAULT_FAST_MODELS)
 
@@ -1285,6 +1289,8 @@ class TestRunSuite(unittest.TestCase):
         _, v39 = run_suite.load_preset("hl-default-v39-fast")
         _, hw = run_suite.load_preset("hl-hydrogen-warmup-v1")
         self.assertEqual(v39["models"], list(run_suite.DEFAULT_FAST_MODELS))
+        self.assertEqual(len(v39["tasks"]), 14)
+        self.assertIn("siphash24", v39["tasks"])
         self.assertEqual(hw["models"], ["google/gemini-4-hydrogen"])
         self.assertEqual(set(v39["tasks"]) & set(hw["tasks"]), set())
 

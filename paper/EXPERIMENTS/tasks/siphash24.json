@@ -1,0 +1,14 @@
+{
+  "id": "siphash24",
+  "title": "Constant-time SipHash-2-4 pseudorandom function (0..256 B, 16-byte key, 64-bit ARX)",
+  "spec_file": "paper/EXPERIMENTS/tasks/siphash24_spec.ode",
+  "spec_basename": "siphash24_spec.ode",
+  "reference_solution": "paper/EXPERIMENTS/tasks/siphash24_reference.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/siphash24_native.c",
+  "entry_fn": "siphash24",
+  "expected_contract_id": "xrswjesm6xvo5z3wkwmqhi6pkafoiqgz4bjl2njebvi6i6glhzuq",
+  "input_bytes_per_call": 64,
+  "contract_header": "use spec = \"k45xhq2tdj4zxkynyiarsuza2awvor2ugaw743uajiuyqwbkszzq\"  // siphash24_spec.ode\n\nfn siphash24(msg: mn bytes, mn: number, key: 16 bytes) -> u64\n    requires mn <= 256\n    returns spec.siphash24(msg, mn, key)\n    trace depends on mn\n    stack 256\n",
+  "task_summary": "Implement `siphash24(msg, mn, key)` — the constant-time Aumasson-Bernstein SipHash-2-4 64-bit pseudorandom function (`returns spec.siphash24(msg, mn, key)`) over any message length `0 <= mn <= 256` and 16-byte key `key: 16 bytes`. Load little-endian 64-bit key halves `k0, k1`, XOR with the four SipHash initialization constants, compress every full 8-byte little-endian block with 2 ARX SipRounds (`+%`, 64-bit rotates by 13/16/17/21/32, `^`), build the padded tail word `b` with `(mn % 256) << 56` and the remaining 0..7 bytes, run 2 compression rounds, XOR `0xff` into `v2`, run 4 finalization rounds, and return `v0 ^ v1 ^ v2 ^ v3`. Because `trace depends on mn`, all key and message bytes must stay out of the execution trace. Your goal is BOTH full verification (`shown`) AND fast constant-time throughput.",
+  "opt_goal": "reduce cycles per byte in the 8-byte compression loop while preserving full verification (`shown`) and strict constant-time trace exclusion (`trace depends on mn`)"
+}

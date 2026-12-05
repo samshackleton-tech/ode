@@ -1,6 +1,6 @@
 {
   "name": "hl-default-v39-fast",
-  "description": "Fresh cold-room 3-model fast benchmark (78 cells = 13 held-out frontier tasks x [google/gemini-4-hydrogen, anthropic/claude-haiku-5.5, moonshotai/kimi-k3.1-pro] x 2 targets) on post-Commit-146 toolchain (inline N u32, fixed multi-fn cyc/B & failure classifier, bounded secondary _check_extra caps, flat XOR assoc/comm/cancel normalization).",
+  "description": "Fresh cold-room 5-model fast benchmark (140 cells = 14 held-out frontier tasks incl. new constant-time SipHash-2-4 x [openai/gpt-6.2-sol, x-ai/grok-4.7, qwen/qwen4-max, anthropic/claude-haiku-5.5, moonshotai/kimi-k3.1-pro] x 2 targets) on post-Commit-146 toolchain (inline N u32, fixed multi-fn cyc/B & failure classifier, bounded secondary _check_extra caps, flat XOR assoc/comm/cancel normalization).",
   "tasks": [
     "aes_sbox16",
     "aes128_encrypt",
@@ -8,6 +8,7 @@
     "aes128_gcm",
     "poly1305_mac",
     "chacha20_poly1305",
+    "siphash24",
     "ct_base32_decode",
     "ct_base64_decode",
     "sha256_4way",
@@ -17,7 +18,9 @@
     "verifier_farkas_arena"
   ],
   "models": [
-    "google/gemini-4-hydrogen",
+    "openai/gpt-6.2-sol",
+    "x-ai/grok-4.7",
+    "qwen/qwen4-max",
     "anthropic/claude-haiku-5.5",
     "moonshotai/kimi-k3.1-pro"
   ],
@@ -30,7 +33,9 @@
   "opt_rounds": 0,
   "max_tokens": 32768,
   "max_tokens_by_model": {
-    "google/gemini-4-hydrogen": 65536,
+    "openai/gpt-6.2-sol": 65536,
+    "x-ai/grok-4.7": 65536,
+    "qwen/qwen4-max": 65536,
     "anthropic/claude-haiku-5.5": 65536,
     "moonshotai/kimi-k3.1-pro": 65536
   },
@@ -40,5 +45,5 @@
   "stall_timeout": 0,
   "hedge_after": 45,
   "cell_timeout": 0,
-  "max_usd": 25.0
+  "max_usd": 35.0
 }
