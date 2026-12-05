@@ -406,9 +406,9 @@ def vectors(n=16):
     stores = "".join(f"    out.u32x4({16 * (k - 1)}) := v{k}\n" for k in range(1, n + 1))
     words = ", ".join(f"w[{j}]" for j in range(4 * n))
     return f"""def idw(w) {{ [ {words} ] }}
-fn v(out: {16 * n} bytes, inp: {16 * n} bytes)
+fn v(out: {4 * n} u32, inp: {4 * n} u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(idw(words(inp)))
+    ensures out = idw(inp)
 {{
 {decl}{stores}}}
 """
@@ -418,9 +418,9 @@ def vector_callee(n_b=9):
     """`one` has sixteen vectors and next to no scalars; `top` has ten scalars alive across its call of `one`."""
     decl = "".join(f"    var b{k} := x + {k}\n" for k in range(1, n_b + 1))
     ret = " + ".join(f"(b{k} - b{k})" for k in range(1, n_b + 1))
-    return vectors().replace("fn v(", "fn one(") + f"""fn top(out: 256 bytes, inp: 256 bytes, x: u64) -> u64
+    return vectors().replace("fn v(", "fn one(") + f"""fn top(out: 64 u32, inp: 64 u32, x: u64) -> u64
     requires disjoint(out, inp, 1), x <= 10
-    ensures out = bytes_of(idw(words(inp)))
+    ensures out = idw(inp)
     returns x
     trace depends on x
 {{

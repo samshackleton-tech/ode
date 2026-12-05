@@ -273,7 +273,7 @@ theorem wordRuns_of {c : Contract} {j : Nat} {x : String × Nat × Nat} (h : (c.
   rw [List.getElem?_append_left hj]
   exact h
 
-theorem wordRuns_of_region {c : Contract} {k : Nat} {r l : Nat} (h : c.regions[k]? = some (r, l)) :
+theorem wordRuns_of_region {c : Contract} {k r : Nat} {l : RegionLen} (h : c.regions[k]? = some (r, l)) :
     c.wordRuns[c.fixeds.length + c.inouts.length + k]? = some ("", r, 0) := by
   unfold Contract.wordRuns
   have hk := (List.getElem?_eq_some_iff.mp h).1
@@ -341,7 +341,19 @@ def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Kn
   | .termVal v id => ρ v = (den (inpOf ctx s0) ρ T id : Int)
 
 /-- The bytes of a run given, as memory held them at entry. -/
-def runBytes (s0 : State) (base len : Nat) : List Nat := (List.range (s0.reg len)).map fun k => s0.mem (s0.reg base + k)
+def runBytes (s0 : State) (base : Nat) (len : RegionLen) : List Nat :=
+  (List.range (len.val s0)).map fun k => s0.mem (s0.reg base + k)
+
+theorem RegionLen.ev_row {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
+    (he : ∀ r, r < ctx.nreg → ρ r = s0.reg r) (l : RegionLen)
+    (hr : ∀ r, l = .reg r → r < ctx.nreg) : ev ρ l.row = (l.val s0 : Int) := by
+  cases l with
+  | reg r => simp only [RegionLen.row, RegionLen.val, ev_var, he r (hr r rfl)]
+  | const n => simp only [RegionLen.row, RegionLen.val, ev_const]
+
+def RegionLen.symRow (s : Sym) : RegionLen → Row
+  | .reg lr => s.reg lr
+  | .const cnt => Lin.const cnt
 
 /-- A contiguous sub-slice of bytes from memory starting at `base + off`, of length `len`. -/
 def sliceBytes (mem : Nat → Byte) (base off len : Nat) : List Nat :=
@@ -421,7 +433,7 @@ structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : Stat
     -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 1 ≤ 0 ∧ (load st.mem ((s0.reg RSP : Int) + o).toNat 1 : Int) = ev ρ v
   facts : ∀ f ∈ s.facts, f.holds ρ
   bytes : ∀ v r o, (v, r, o) ∈ s.bytes → ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧
-    0 ≤ ev ρ o ∧ ev ρ o < s0.reg len ∧ ρ v = s0.mem (s0.reg base + (ev ρ o).toNat)
+    0 ≤ ev ρ o ∧ ev ρ o < len.val s0 ∧ ρ v = s0.mem (s0.reg base + (ev ρ o).toNat)
   spec : ∀ f ∈ s.spec, f.holds ctx s0 ρ
   mem : ∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false → st.mem a = s0.mem a
   wrote : ∀ w o x, (w, o, x) ∈ s.wrote → ∃ name r n, ctx.contract.outs[w]? = some (name, r, n) ∧

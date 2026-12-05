@@ -1742,8 +1742,9 @@ theorem entryFacts_hold {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     · rw [holds_iff, ev_sub, ev_const, ev_var]; omega
   · obtain ⟨⟨b, l⟩, hm, rfl⟩ := List.mem_map.mp m
     have := (E.region hm).1
+    have hlv : ev (fun k => (s0.reg k : Int)) l.row = l.val s0 := by cases l <;> simp [RegionLen.row, RegionLen.val, ev_var, ev_const]
     unfold M64 at this
-    rw [holds_iff]; simp only [ev_sub, ev_const, ev_var]; omega
+    rw [holds_iff]; simp only [ev_sub, ev_const, ev_var, hlv]; omega
   · obtain ⟨⟨x, b, n⟩, hm, rfl⟩ := List.mem_map.mp m
     have := (E.out hm).1
     unfold M64 at this
@@ -1806,7 +1807,11 @@ theorem entryFacts_bounded (ctx : Ctx) : ∀ f ∈ entryFacts ctx, bounded ctx.n
     · exact bounded_sub (bounded_const _ _) (bounded_var ctx.rsp_lt)
   · obtain ⟨⟨b, l⟩, hm, rfl⟩ := List.mem_map.mp m
     have := regions_lt hm
-    exact bounded_sub (bounded_sub (bounded_const _ _) (bounded_var this.1)) (bounded_var this.2)
+    have hbl : bounded ctx.nreg l.row := by
+      cases l with
+      | reg lr => exact bounded_var (this.2 lr rfl)
+      | const n => exact bounded_const _ _
+    exact bounded_sub (bounded_sub (bounded_const _ _) (bounded_var this.1)) hbl
   · obtain ⟨⟨x, b, n⟩, hm, rfl⟩ := List.mem_map.mp m
     exact bounded_sub (bounded_const _ _) (bounded_var (outs_lt hm))
   · obtain ⟨⟨x, b⟩, hm, hf⟩ := List.mem_filterMap.mp m
@@ -1978,6 +1983,7 @@ theorem envIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
   | (_, k) :: _, [] => by cases k <;> rfl
   | (x, .number) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
   | (x, .bytes len) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
+  | (x, .bytesConst cnt) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
   | (x, .out n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
   | (x, .fixed n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
   | (x, .inout n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
@@ -1989,6 +1995,7 @@ theorem envWIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
   | (_, k) :: _, [] => by cases k <;> rfl
   | (x, .number) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
   | (x, .bytes len) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
+  | (x, .bytesConst cnt) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
   | (x, .out n) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
   | (x, .fixed n) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
   | (x, .inout n) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
@@ -3596,7 +3603,7 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
                              cases kd with
                              | valArray len ch el =>
                                simp only [valArraysIn, show (c.forResult rh).regOf len = c.regOf len from rfl, ih]
-                             | number | bytes _ | out _ | fixed _ | inout _ => simp only [valArraysIn, ih]
+                             | number | bytes _ | bytesConst _ | out _ | fixed _ | inout _ => simp only [valArraysIn, ih]
                        exact (hgo c.args c.argRegs).trans T1q.noValArrays),
                      by intro x hx; rw [show (c.forResult rh).outs = c.outs from rfl] at hx; exact T1q.noFrameOut x hx,
                      by intro x hx; rw [show (c.forResult rh).fixeds = c.fixeds from rfl] at hx; exact T1q.noFrameFix x hx⟩
@@ -3800,7 +3807,7 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
                         rcases h with h1 | h2
                         · injection h1 with _ h1; injection h1 with h1 _; exact Or.inl h1
                         · exact Or.inr (ih rs h2)
-                      | number | bytes _ | fixed _ | valArray _ _ =>
+                      | number | bytes _ | bytesConst _ | fixed _ | valArray _ _ =>
                         simp only [outsIn] at h
                         simp only [cleanIn, List.mem_append]
                         exact Or.inr (ih rs h)
@@ -4241,7 +4248,7 @@ theorem backFrom_postCallMarks_alike {p q : Program} {i : Instr} {c : Contract} 
                     rcases h with h1 | h2
                     · injection h1 with _ h1; injection h1 with h1 _; exact Or.inl h1
                     · exact Or.inr (ih rs h2)
-                  | number | bytes _ | fixed _ | valArray _ _ =>
+                  | number | bytes _ | bytesConst _ | fixed _ | valArray _ _ =>
                     simp only [outsIn] at h
                     simp only [cleanIn, List.mem_append]
                     exact Or.inr (ih rs h)
@@ -4723,7 +4730,7 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
                              cases kd with
                              | valArray len ch el =>
                                simp only [valArraysIn, show (c.forResult rh).regOf len = c.regOf len from rfl, ih]
-                             | number | bytes _ | out _ | fixed _ | inout _ => simp only [valArraysIn, ih]
+                             | number | bytes _ | bytesConst _ | out _ | fixed _ | inout _ => simp only [valArraysIn, ih]
                        exact (hgo c.args c.argRegs).trans T1q.noValArrays),
                      by intro x hx; rw [show (c.forResult rh).outs = c.outs from rfl] at hx; exact T1q.noFrameOut x hx,
                      by intro x hx; rw [show (c.forResult rh).fixeds = c.fixeds from rfl] at hx; exact T1q.noFrameFix x hx⟩

@@ -43,10 +43,10 @@ PORTABLE_CONTRACTS = {
     "gzip_header_skip":          "lmxtmrpxd4trvvvdzcaefuwc6nuqjzxkgxz44yj5qb6dq6cbqawa",
 }
 SIMD_CONTRACTS = {
-    ("crc32_byte_4way", "x86_64"): "k5co2qs6p2znsyf6xycf5bqa6nghykachs56vjmrcy7zctwrlboa",
-    ("crc32_byte_4way", "arm64"):  "ckz6wq74t7li2oscw5acjjegutnqwqawsaxnylkjeb6xgn5ewdea",
-    ("crc32_word_4way", "x86_64"): "lhwf2bvvkjkojyef3pa6rsyn222up3c6darz3akignkzuqzcz6ca",
-    ("crc32_word_4way", "arm64"):  "ae6d3xdov7oftoimgdpm5yhfpolodp3yy52to2ia262bvr6our5q",
+    ("crc32_byte_4way", "x86_64"): "sucfscdepwgo3esabgf7zozisq767n7rcyqi7gpbgzhx4v34skua",
+    ("crc32_byte_4way", "arm64"):  "4zyptgww4dxzeov2fivm7re7u5hqa3dw6fbbqxgthfxvot235xra",
+    ("crc32_word_4way", "x86_64"): "ikhzduxrrncnt42gcz7np6xzitwhzrfdd2xlce6oxp66z5ukrozq",
+    ("crc32_word_4way", "arm64"):  "m2lkqxgltl42wzayvo67uji2uyizdkczuvpeco3uemccjmqbi4qa",
 }
 ALL_FNS = [
     "crc32_byte_4way", "crc32_word_4way",

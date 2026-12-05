@@ -446,7 +446,10 @@ def allocate_vars(self):
 
             def _prio(i):
                 pn, pty = self.params[i]
-                is_buf = (pty == "bytes" or (isinstance(pty, str) and pty.endswith("bytes")))
+                is_buf = (
+                    pty == "bytes"
+                    or (isinstance(pty, str) and (pty.endswith("bytes") or bool(re.fullmatch(r"\d+\s+u32", pty.strip()))))
+                )
                 return (0 if is_buf else (1 if pn in p_proof else 2), i)
 
             unsafe_live = [i for i in sorted(call_live_idxs, key=_prio) if not _reg_safe_for_param(i, chosen[i])]

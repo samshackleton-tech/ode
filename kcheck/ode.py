@@ -611,6 +611,7 @@ class Spec:
         if kind in ("number", "byte"): return 8
         parts = kind.split()
         if len(parts) == 2 and parts[1] == "bytes" and parts[0].isdigit(): return int(parts[0])
+        if len(parts) == 2 and parts[1] == "u32" and parts[0].isdigit(): return 4 * int(parts[0])
         if kind in self.kinds and kind not in seen: return self.size_of_kind(self.kinds[kind], seen | {kind})
         if kind in self.layouts and kind not in seen: return self.layouts[kind]["size"]
         raise Err(f"a kind whose size is not a plain number: {kind}")

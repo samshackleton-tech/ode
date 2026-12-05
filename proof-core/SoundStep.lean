@@ -25,15 +25,15 @@ theorem stackAt : ctx.contract.stackAt s0 ≤ s0.reg RSP := E.pre.2.2.1
 theorem stack : ctx.contract.stack ≤ s0.reg RSP := Nat.le_trans (Contract.stack_le_stackAt _ _) E.stackAt
 theorem above : s0.reg RSP + ctx.contract.slot < M64 := E.pre.2.2.2.1
 theorem fits {o : Nat} {i : Instr} (h : (o, i) ∈ p.code) : p.base + i.next < M64 := E.pre.2.2.2.2.1 (o, i) h
-theorem regionAt {r l : Nat} (h : (r, l) ∈ ctx.contract.regions) :
-    s0.reg r + s0.reg l ≤ M64 ∧ (s0.reg r + s0.reg l ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) :=
+theorem regionAt {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) :
+    s0.reg r + l.val s0 ≤ M64 ∧ (s0.reg r + l.val s0 ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) :=
   E.pre.2.2.2.2.2.1 r l h
-theorem region {r l : Nat} (h : (r, l) ∈ ctx.contract.regions) :
-    s0.reg r + s0.reg l ≤ M64 ∧ (s0.reg r + s0.reg l ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
+theorem region {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) :
+    s0.reg r + l.val s0 ≤ M64 ∧ (s0.reg r + l.val s0 ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) := by
   obtain ⟨h1, h2⟩ := E.regionAt h
   have hle := Contract.stack_le_stackAt ctx.contract s0
   exact ⟨h1, h2.elim (fun ha => Or.inl (by omega)) Or.inr⟩
-theorem byte {r l : Nat} (h : (r, l) ∈ ctx.contract.regions) (k : Nat) (hk : k < s0.reg l) : (s0.mem (s0.reg r + k)).val < 256 :=
+theorem byte {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) (k : Nat) (hk : k < l.val s0) : (s0.mem (s0.reg r + k)).val < 256 :=
   (s0.mem _).isLt
 /-- A run given to write: in memory, and apart from the frame and the address to return to. -/
 theorem outAt {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.outs) :
@@ -44,8 +44,8 @@ theorem out {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.outs) :
   obtain ⟨h1, h2⟩ := E.outAt h
   have hle := Contract.stack_le_stackAt ctx.contract s0
   exact ⟨h1, h2.elim (fun ha => Or.inl (by omega)) Or.inr⟩
-theorem outRegion {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.outs) {r' l : Nat} (h' : (r', l) ∈ ctx.contract.regions) :
-    s0.reg r + n ≤ s0.reg r' ∨ s0.reg r' + s0.reg l ≤ s0.reg r := (E.pre.2.2.2.2.2.2.1 x r n h).2.2 r' l h'
+theorem outRegion {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.outs) {r' : Nat} {l : RegionLen} (h' : (r', l) ∈ ctx.contract.regions) :
+    s0.reg r + n ≤ s0.reg r' ∨ s0.reg r' + l.val s0 ≤ s0.reg r := (E.pre.2.2.2.2.2.2.1 x r n h).2.2 r' l h'
 /-- Two runs given to write, not the same one, lie apart. -/
 theorem outOut {i j : Nat} {x x' : String} {r n r' n' : Nat} (hi : ctx.contract.outs[i]? = some (x, r, n))
     (hj : ctx.contract.outs[j]? = some (x', r', n')) (ne : i ≠ j) :
@@ -61,7 +61,7 @@ theorem outOut {i j : Nat} {x x' : String} {r n r' n' : Nat} (hi : ctx.contract.
     rw [ei, ej] at this
     exact this.symm
 /-- An address in a run given to read is in no run given to write. -/
-theorem region_notOut {r l : Nat} (h : (r, l) ∈ ctx.contract.regions) {a : Nat} (h1 : s0.reg r ≤ a) (h2 : a < s0.reg r + s0.reg l) :
+theorem region_notOut {r : Nat} {l : RegionLen} (h : (r, l) ∈ ctx.contract.regions) {a : Nat} (h1 : s0.reg r ≤ a) (h2 : a < s0.reg r + l.val s0) :
     ctx.contract.inOut s0 a = false := by
   unfold Contract.inOut
   rw [List.any_eq_false]
@@ -138,8 +138,8 @@ theorem regOfIn_mem (name : String) : ∀ (args : List (String × Kind)) (regs :
     · injection h with h; subst h; exact List.mem_cons_self ..
     · exact List.mem_cons_of_mem _ (regOfIn_mem name args regs r h)
 
-theorem regionsIn_mem (c : Contract) : ∀ (args : List (String × Kind)) (regs : List Nat) (b l : Nat),
-    (b, l) ∈ regionsIn c args regs → b ∈ regs ∧ ∃ len, c.regOf len = some l
+theorem regionsIn_mem (c : Contract) : ∀ (args : List (String × Kind)) (regs : List Nat) (b : Nat) (l : RegionLen),
+    (b, l) ∈ regionsIn c args regs → b ∈ regs ∧ ∀ lr, l = .reg lr → ∃ len, c.regOf len = some lr
   | [], _, _, _, h => by simp [regionsIn] at h
   | _ :: _, [], _, _, h => by simp [regionsIn] at h
   | (_, .number) :: args, x :: regs, b, l, h => by
@@ -162,12 +162,19 @@ theorem regionsIn_mem (c : Contract) : ∀ (args : List (String × Kind)) (regs 
     simp only [regionsIn] at h
     have := regionsIn_mem c args regs b l h
     exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
+  | (_, .bytesConst cnt) :: args, x :: regs, b, l, h => by
+    simp only [regionsIn] at h
+    cases h with
+    | head => exact ⟨List.mem_cons_self .., fun _ hlr => nomatch hlr⟩
+    | tail _ h =>
+      have := regionsIn_mem c args regs b l h
+      exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
   | (_, .bytes len) :: args, x :: regs, b, l, h => by
     simp only [regionsIn] at h
     split at h
     next l' hl =>
       cases h with
-      | head => exact ⟨List.mem_cons_self .., len, hl⟩
+      | head => exact ⟨List.mem_cons_self .., fun lr hlr => by injection hlr with hlr; subst hlr; exact ⟨len, hl⟩⟩
       | tail _ h =>
         have := regionsIn_mem c args regs b l h
         exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
@@ -178,9 +185,12 @@ theorem regionsIn_mem (c : Contract) : ∀ (args : List (String × Kind)) (regs 
 /-- A register an argument is in is a register of the function's machine. -/
 theorem argRegs_lt {c : Contract} {r : Nat} (h : r ∈ c.argRegs) : r < c.regs := (argRegs_spec h).1
 
-theorem regions_lt {c : Contract} {b l : Nat} (h : (b, l) ∈ c.regions) : b < c.regs ∧ l < c.regs := by
-  obtain ⟨hb, len, hl⟩ := regionsIn_mem c c.args c.argRegs b l h
-  exact ⟨argRegs_lt hb, argRegs_lt (regOfIn_mem len c.args c.argRegs l hl)⟩
+theorem regions_lt {c : Contract} {b : Nat} {l : RegionLen} (h : (b, l) ∈ c.regions) :
+    b < c.regs ∧ ∀ lr, l = .reg lr → lr < c.regs := by
+  obtain ⟨hb, hl⟩ := regionsIn_mem c c.args c.argRegs b l h
+  refine ⟨argRegs_lt hb, fun lr hlr => ?_⟩
+  obtain ⟨len, hlen⟩ := hl lr hlr
+  exact argRegs_lt (regOfIn_mem len c.args c.argRegs lr hlen)
 
 theorem signed_ev (ρ : Nat → Int) (r : Row) : ev ρ (signed r) = ev ρ r ∨ ev ρ (signed r) = ev ρ r - 2 ^ 64 := by
   unfold signed
@@ -366,7 +376,7 @@ theorem readByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : readByte ctx s r o items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hb : bounded s.nvars o) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars v ∧
-      ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧ 0 ≤ ev ρ' o ∧ ev ρ' o < s0.reg len ∧
+      ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧ 0 ≤ ev ρ' o ∧ ev ρ' o < len.val s0 ∧
         ev ρ' v = s0.mem (s0.reg base + (ev ρ' o).toNat) := by
   cases hreg : ctx.contract.regions[r]? with
   | none => simp only [readByte, hreg] at h; exact (refuse_ok h).elim
@@ -377,9 +387,9 @@ theorem readByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
     have g1 := entail_sound e1 ρ H.facts
     have g2 := entail_sound e2 ρ H.facts
-    have hlen : len < ctx.nreg := (regions_lt (List.mem_of_getElem? hreg)).2
-    simp only [ev_sub, ev_var, ev_const] at g2
-    rw [H.entry len hlen] at g2
+    have hlen := (regions_lt (List.mem_of_getElem? hreg)).2
+    simp only [ev_sub, ev_const] at g2
+    rw [RegionLen.ev_row H.entry len hlen] at g2
     cases hv : lookupByte r o s.bytes with
     | some v0 =>
       simp only [hv] at h
@@ -512,7 +522,7 @@ theorem lookup_mem {α β : Type} [BEq α] [LawfulBEq α] : ∀ {l : List (α ×
       exact List.mem_cons_self ..
     next => exact List.mem_cons_of_mem _ (lookup_mem h)
 
-theorem findRegion_spec {addr : Row} : ∀ {l : List (Nat × Nat)} {k : Nat} {w : Where}, findRegion addr l k = some w →
+theorem findRegion_spec {addr : Row} : ∀ {l : List (Nat × RegionLen)} {k : Nat} {w : Where}, findRegion addr l k = some w →
     ∃ r o base len, w = .region r o ∧ k ≤ r ∧ l[r - k]? = some (base, len) ∧ o = Lin.sub addr (Lin.var base)
   | [], _, _, h => by simp [findRegion] at h
   | (base, len) :: more, k, w, h => by
@@ -555,6 +565,9 @@ theorem outsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x : S
     simp only [outsIn] at h
     exact List.mem_cons_of_mem _ (outsIn_mem args regs x r n h)
   | (name, .bytes _) :: args, reg :: regs, x, r, n, h => by
+    simp only [outsIn] at h
+    exact List.mem_cons_of_mem _ (outsIn_mem args regs x r n h)
+  | (name, .bytesConst _) :: args, reg :: regs, x, r, n, h => by
     simp only [outsIn] at h
     exact List.mem_cons_of_mem _ (outsIn_mem args regs x r n h)
   | (name, .fixed _) :: args, reg :: regs, x, r, n, h => by
@@ -876,6 +889,9 @@ theorem fixedsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x :
   | (name, .bytes _) :: args, reg :: regs, x, r, n, h => by
     simp only [fixedsIn] at h
     exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
+  | (name, .bytesConst _) :: args, reg :: regs, x, r, n, h => by
+    simp only [fixedsIn] at h
+    exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
   | (name, .out _) :: args, reg :: regs, x, r, n, h => by
     simp only [fixedsIn] at h
     exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
@@ -908,6 +924,7 @@ theorem valArraysIn_mem (c : Contract) : ∀ (args : List (String × Kind)) (reg
       next => have := valArraysIn_mem c args regs x r l ch el h; exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
   | (_, .number) :: args, _ :: regs, x, r, l, ch, el, h
   | (_, .bytes _) :: args, _ :: regs, x, r, l, ch, el, h
+  | (_, .bytesConst _) :: args, _ :: regs, x, r, l, ch, el, h
   | (_, .out _) :: args, _ :: regs, x, r, l, ch, el, h
   | (_, .fixed _) :: args, _ :: regs, x, r, l, ch, el, h
   | (_, .inout _) :: args, _ :: regs, x, r, l, ch, el, h => by
@@ -1095,13 +1112,13 @@ theorem dataAddr {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {
   refine ⟨hd, ?_⟩
   omega
 
-theorem readBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {r base len : Nat}
+theorem readBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {r base : Nat} {len : RegionLen}
     (hreg : ctx.contract.regions[r]? = some (base, len)) :
     ∀ (n : Nat) {s s' : Sym} {o v : Row} {items rest : Items} {ρ : Nat → Int} {st : State},
     readBytes ctx s r o n items = .ok ((v, s'), rest) →
     Holds ctx s0 ρ s st → WF ctx s → bounded s.nvars o →
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars v ∧
-      (∀ k, k < n → 0 ≤ ev ρ' o + k ∧ ev ρ' o + k < s0.reg len) ∧
+      (∀ k, k < n → 0 ≤ ev ρ' o + k ∧ ev ρ' o + k < len.val s0) ∧
       (0 < n → ev ρ' v = load s0.mem (s0.reg base + (ev ρ' o).toNat) n) ∧
       (n = 0 → ev ρ' v = 0)
   | 0, s, s', o, v, items, rest, ρ, st, h, H, wf, _ => by
@@ -1313,7 +1330,7 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           unfold M64 at hfit
           have hadr : a = s0.reg base + (ev ρ' o).toNat := by omega
           have hmem_eq : load st.mem a size = load s0.mem a size := by
-            have hstep : ∀ (n : Nat) (k : Nat), (∀ j, j < n → a + k + j < s0.reg base + s0.reg len ∧ s0.reg base ≤ a + k + j) →
+            have hstep : ∀ (n : Nat) (k : Nat), (∀ j, j < n → a + k + j < s0.reg base + len.val s0 ∧ s0.reg base ≤ a + k + j) →
                 load st.mem (a + k) n = load s0.mem (a + k) n := by
               intro n
               induction n with

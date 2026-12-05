@@ -143,24 +143,23 @@ def xor4(a, b) {
     [a[0] ^ b[0], a[1] ^ b[1], a[2] ^ b[2], a[3] ^ b[3]]
 }
 
-fn xor_line(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn xor_line(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 64)
     requires aligned(out, 64), aligned(a, 64), aligned(b, 64)
-    ensures out = bytes_of(xor4(words(a), words(b)))
+    ensures out = xor4(a, b)
     trace depends on nothing
 {
     out.u32x4(0) := a.u32x4(0) ^ b.u32x4(0)
 }
 
-fn xor_two_lines(out_arena: 128 bytes, src_arena: 256 bytes)
+fn xor_two_lines(out_arena: 32 u32, src_arena: 64 u32)
     requires disjoint(out_arena, src_arena, 64)
     requires aligned(out_arena, 64), aligned(src_arena, 64)
-    ensures out_arena = bytes_of(
-        xor4(words(src_arena[0 .. 16]), words(src_arena[64 .. 80])) ++
-        words(out_arena[16 .. 64]) ++
-        xor4(words(src_arena[128 .. 144]), words(src_arena[192 .. 208])) ++
-        words(out_arena[80 .. 128])
-    )
+    ensures out_arena =
+        xor4(src_arena[0 .. 4], src_arena[16 .. 20]) ++
+        out_arena[4 .. 16] ++
+        xor4(src_arena[32 .. 36], src_arena[48 .. 52]) ++
+        out_arena[20 .. 32]
     trace depends on nothing
 {
     xor_line(out_arena, src_arena, src_arena + 64)
@@ -172,7 +171,7 @@ fn xor_two_lines(out_arena: 128 bytes, src_arena: 256 bytes)
             self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
 
         # Negative control 3b: false sharing on input slices at +32 instead of +64 -> REFUSED
-        src_fs = src.replace("src_arena + 64", "src_arena + 32").replace("src_arena[64 .. 80]", "src_arena[32 .. 48]")
+        src_fs = src.replace("src_arena + 64", "src_arena + 32").replace("src_arena[16 .. 20]", "src_arena[8 .. 12]")
         with self.assertRaises(ode_audit.PackProofError) as ctx_fs:
             self._pack(src_fs, "xor_two_lines", "x86_64", verifier="odeverify")
         self.assertIn("64-byte", str(ctx_fs.exception))
@@ -184,24 +183,23 @@ def xor4(a, b) {
     [a[0] ^ b[0], a[1] ^ b[1], a[2] ^ b[2], a[3] ^ b[3]]
 }
 
-fn xor_line(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn xor_line(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 64)
     requires aligned(out, 64), aligned(a, 64), aligned(b, 64)
-    ensures out = bytes_of(xor4(words(a), words(b)))
+    ensures out = xor4(a, b)
     trace depends on nothing
 {
     out.u32x4(0) := a.u32x4(0) ^ b.u32x4(0)
 }
 
-fn pipeline_in_arena(arena: 128 bytes, k0: 16 bytes, k1: 16 bytes)
+fn pipeline_in_arena(arena: 32 u32, k0: 4 u32, k1: 4 u32)
     requires disjoint(arena, k0, k1, 64)
     requires aligned(arena, 64), aligned(k0, 64), aligned(k1, 64)
-    ensures arena = bytes_of(
-        xor4(words(k0), words(k1)) ++
-        words(arena[16 .. 64]) ++
-        xor4(xor4(words(k0), words(k1)), words(k1)) ++
-        words(arena[80 .. 128])
-    )
+    ensures arena =
+        xor4(k0, k1) ++
+        arena[4 .. 16] ++
+        xor4(xor4(k0, k1), k1) ++
+        arena[20 .. 32]
     trace depends on nothing
 {
     xor_line(arena, k0, k1)

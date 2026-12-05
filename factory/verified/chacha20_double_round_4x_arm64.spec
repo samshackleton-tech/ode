@@ -33,7 +33,7 @@ def diag_round(s) {
 
 def chacha20_dround(s) { diag_round(col_round(s)) }
 
-contract ode_chacha20_double_round_4x(state: 64 bytes) {
-    ensures state = bytes_of(chacha20_dround(words(state)))
+contract ode_chacha20_double_round_4x(state: 16 u32) {
+    ensures state = chacha20_dround(state)
     stack 0
 }

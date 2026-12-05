@@ -216,9 +216,9 @@ def vec_test(ws) {
     [s1[i] ^ s2[i] ^ hi[i] ^ rot[i] ^ e2[i] for i in 0..4]
 }
 
-fn vec_ops(out: 16 bytes, src: 32 bytes)
+fn vec_ops(out: 4 u32, src: 8 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(vec_test(words(src)))
+    ensures out = vec_test(src)
     trace depends on nothing
 {
     let x: u32x4 := src.u32x4(0)
@@ -237,9 +237,9 @@ fn vec_ops(out: 16 bytes, src: 32 bytes)
         # `shuf32` is strictly x86-64 (`vpshufd`): verifies on x86_64, crisp error on arm64
         src_shuf = """\
 def rot1(ws) { [ws[1], ws[2], ws[3], ws[0]] }
-fn shuf_only_x86(out: 16 bytes, src: 16 bytes)
+fn shuf_only_x86(out: 4 u32, src: 4 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(rot1(words(src)))
+    ensures out = rot1(src)
     trace depends on nothing
 {
     let x: u32x4 := src.u32x4(0)
@@ -274,9 +274,9 @@ fn load_u64_unaligned(buf: n bytes, n: number) -> u64
         src_v = """\
 def copy_off4(ws) { [ws[1], ws[2], ws[3], ws[4]] }
 
-fn load_v_off4(out: 16 bytes, src: 32 bytes)
+fn load_v_off4(out: 4 u32, src: 8 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(copy_off4(words(src)))
+    ensures out = copy_off4(src)
     trace depends on nothing
 {
     let v: u32x4 := src.u32x4(4)
@@ -723,9 +723,9 @@ def vsum(a, b) {
     [a[i] + b[i] for i in 0..4]
 }
 
-fn sp_vec_add(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn sp_vec_add(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(vsum(words(a), words(b)))
+    ensures out = vsum(a, b)
     stack 64
 {
     buf tmp[32] align 16
@@ -1083,8 +1083,8 @@ fn read_off(buf: 256 bytes, b: number)
         h1 = ode_tool._diagnostic_hint("refused: a read of a run given only to write", "x86_64", info={"hl_meta": True})
         self.assertIn("write-only", h1)
         h2 = ode_tool._diagnostic_hint("refused: a read of a run of a fixed count that is not eight bytes within it: not here yet", "arm64", info={"hl_meta": True})
-        self.assertIn("`buf: N bytes` (a count that is a number) is a run of words: it is read with `.u32`/`.u64`/vector loads", h2)
-        self.assertIn("give its length as a parameter: `buf: m bytes, m: number`, with `requires m >= N, m <= N`", h2)
+        self.assertIn("`buf: K u32` is a word run (4-byte aligned 32-bit words)", h2)
+        self.assertIn("declare a byte run: `buf: N bytes` (fixed) or `buf: n bytes, n: number`", h2)
         h3 = ode_tool._diagnostic_hint("refused: a read of the frame where nothing was written", "arm64", info={"hl_meta": True})
         self.assertIn("stack slots", h3)
 
@@ -1104,9 +1104,9 @@ def mix_u64(m, t) {
     [m[0] ^ lo(t), m[1] ^ hi(t), m[2] + m[0], m[3] + m[1]]
 }
 
-fn run_mix(out: 16 bytes, m: 16 bytes, t: counter)
+fn run_mix(out: 4 u32, m: 4 u32, t: counter)
     requires disjoint(out, m, 1)
-    ensures out = bytes_of(mix_u64(words(m), t))
+    ensures out = mix_u64(m, t)
     stack 64
 {
     let q0: u64 := m.u64(0)
@@ -1214,9 +1214,9 @@ def mask_hi(m) {
     [m[0] ^ word(4294967295), m[1] ^ word(4294967295), m[2] ^ word(1), m[3] ^ word(2)]
 }
 
-fn f_mask(out: 16 bytes, m: 16 bytes)
+fn f_mask(out: 4 u32, m: 4 u32)
     requires disjoint(out, m, 1)
-    ensures out = bytes_of(mask_hi(words(m)))
+    ensures out = mask_hi(m)
     stack 64
 {
     let v: u32x4 := m.u32x4(0)
@@ -1652,9 +1652,9 @@ inline fn my_rotl32(v: u32x4, const k: u64) -> u32x4 {
     return my_rotr32(v, 32 - k)
 }
 
-fn f_rot_vec(src: 16 bytes, out: 16 bytes)
+fn f_rot_vec(src: 4 u32, out: 4 u32)
     requires disjoint(src, out, 1)
-    ensures out = bytes_of(rot_block(words(src)))
+    ensures out = rot_block(src)
     trace depends on nothing
     stack 0
 {
@@ -1898,10 +1898,10 @@ def sum17(a, b) {
     [a[i] + p16[i] for i in 0..16]
 }
 
-fn f_mixed_zmm_xmm(out: 64 bytes, out4: 16 bytes, a: 64 bytes, b: 64 bytes)
+fn f_mixed_zmm_xmm(out: 16 u32, out4: 4 u32, a: 16 u32, b: 16 u32)
     requires disjoint(out, out4, a, b, 1)
-    ensures out = bytes_of(sum17(words(a), words(b)))
-    ensures out4 = bytes_of([words(a)[0] ^ words(b)[0], words(a)[1] ^ words(b)[1], words(a)[2] ^ words(b)[2], words(a)[3] ^ words(b)[3]])
+    ensures out = sum17(a, b)
+    ensures out4 = [a[0] ^ b[0], a[1] ^ b[1], a[2] ^ b[2], a[3] ^ b[3]]
     trace depends on nothing
 for x86_64 needs avx needs avx512 {
     let z0: u32x16 := a.u32x16(0)
@@ -2079,9 +2079,9 @@ def sum_pairs(ws) {
     [ws[0] + ws[1], ws[1] + ws[2], ws[2] + ws[3], ws[3] + ws[0]]
 }
 
-fn f_fixed_u32(out: 16 bytes, a: 16 bytes)
+fn f_fixed_u32(out: 4 u32, a: 4 u32)
     requires disjoint(out, a, 1)
-    ensures out = bytes_of(sum_pairs(words(a)))
+    ensures out = sum_pairs(a)
     trace depends on nothing
 {
     let w0: u64 := a.u32(0)
@@ -2105,8 +2105,8 @@ def inout_spec(ws) {
     [ws[0] + ws[2], ws[1] + ws[3], (ws[0] + ws[2]) + ws[2], (ws[1] + ws[3]) + ws[3]]
 }
 
-fn f_inout_rw(h: 16 bytes)
-    ensures h = bytes_of(inout_spec(words(h)))
+fn f_inout_rw(h: 4 u32)
+    ensures h = inout_spec(h)
     trace depends on nothing
 {
     let h01: u64 := h.u64(0)
@@ -2132,9 +2132,9 @@ fn f_inout_rw(h: 16 bytes)
         src_framew_scalar = """\
 def copy4(ws) { [ws[0], ws[1], ws[2], ws[3]] }
 
-fn f_framew_scalar(out: 16 bytes, src: 16 bytes)
+fn f_framew_scalar(out: 4 u32, src: 4 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(copy4(words(src)))
+    ensures out = copy4(src)
     trace depends on nothing
 {
     buf tmp[16]
@@ -2154,9 +2154,9 @@ fn f_framew_scalar(out: 16 bytes, src: 16 bytes)
         src_store4 = """\
 def rev4(ws) { [ws[3], ws[2], ws[1], ws[0]] }
 
-fn f_store4(out: 16 bytes, src: 16 bytes)
+fn f_store4(out: 4 u32, src: 4 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(rev4(words(src)))
+    ensures out = rev4(src)
     trace depends on nothing
 {
     buf tmp[16]
@@ -2200,9 +2200,9 @@ fn f_wo_read(out: 16 bytes, src: 16 bytes)
         src_stlf = """\
 def id4(ws) { [ws[0], ws[1], ws[2], ws[3]] }
 
-fn f_stlf(out: 16 bytes, src: 16 bytes)
+fn f_stlf(out: 4 u32, src: 4 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(id4(words(src)))
+    ensures out = id4(src)
     trace depends on nothing
 {
     buf tmp[16]
@@ -2401,12 +2401,12 @@ def sum_ab(h, a, b) {
     [h[0] + a[0] + b[0], h[1] + a[1] + b[1], h[2] + a[2] + b[2], h[3] + a[3] + b[3]]
 }
 
-fn worker(out: 16 bytes, a: 64 bytes, b: 64 bytes)
+fn worker(out: 4 u32, a: 16 u32, b: 16 u32)
     requires disjoint(out, a, b, 1)
     requires aligned(a, 64)
     requires aligned(b, 64)
     requires disjoint(a, b, 64)
-    ensures out = bytes_of(sum_ab(words(out), words(a[0 .. 16]), words(b[0 .. 16])))
+    ensures out = sum_ab(out, a[0 .. 4], b[0 .. 4])
     trace depends on nothing
 {
     let vh: u32x4 := out.u32x4(0)
@@ -2415,10 +2415,10 @@ fn worker(out: 16 bytes, a: 64 bytes, b: 64 bytes)
     out.u32x4(0) := (vh +% va) +% vb
 }
 
-fn split_ok(out: 16 bytes, arena: 128 bytes)
+fn split_ok(out: 4 u32, arena: 32 u32)
     requires disjoint(out, arena, 1)
     requires aligned(arena, 64)
-    ensures out = bytes_of(sum_ab(words(out), words(arena[0 .. 16]), words(arena[64 .. 80])))
+    ensures out = sum_ab(out, arena[0 .. 4], arena[16 .. 20])
     stack 16
     trace depends on nothing
 for x86_64 needs avx {
@@ -2450,11 +2450,11 @@ def sum_ab(h, a, b) {
     [h[0] + a[0] + b[0], h[1] + a[1] + b[1], h[2] + a[2] + b[2], h[3] + a[3] + b[3]]
 }
 
-fn worker(out: 16 bytes, a: 32 bytes, b: 32 bytes)
+fn worker(out: 4 u32, a: 8 u32, b: 8 u32)
     requires disjoint(out, a, b, 1)
     requires aligned(a, 64)
     requires disjoint(a, b, 64)
-    ensures out = bytes_of(sum_ab(words(out), words(a[0 .. 16]), words(b[0 .. 16])))
+    ensures out = sum_ab(out, a[0 .. 4], b[0 .. 4])
     trace depends on nothing
 {
     let vh: u32x4 := out.u32x4(0)
@@ -2463,10 +2463,10 @@ fn worker(out: 16 bytes, a: 32 bytes, b: 32 bytes)
     out.u32x4(0) := (vh +% va) +% vb
 }
 
-fn split_fs(out: 16 bytes, arena: 128 bytes)
+fn split_fs(out: 4 u32, arena: 32 u32)
     requires disjoint(out, arena, 1)
     requires aligned(arena, 64)
-    ensures out = bytes_of(sum_ab(words(out), words(arena[0 .. 16]), words(arena[32 .. 48])))
+    ensures out = sum_ab(out, arena[0 .. 4], arena[8 .. 12])
     stack 16
     trace depends on nothing
 for x86_64 needs avx {

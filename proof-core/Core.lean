@@ -619,12 +619,17 @@ def Ctx.data (ctx : Ctx) : List Nat :=
     | none => []
   | none => []
 
+def RegionLen.row : RegionLen → Row
+  | .reg r => Lin.var r
+  | .const n => Lin.const n
+
 def symEnvIn (c : Contract) : List (String × Kind) → List Nat → Nat → List (String × SVal)
   | (n, .number) :: args, r :: regs, k => (n, .lin (Lin.var r)) :: symEnvIn c args regs k
   | (n, .bytes len) :: args, _ :: regs, k =>
     match c.regOf len with
     | some _ => (n, .region k) :: symEnvIn c args regs (k + 1)
     | none => symEnvIn c args regs k
+  | (n, .bytesConst _) :: args, _ :: regs, k => (n, .region k) :: symEnvIn c args regs (k + 1)
   | (_, .out _) :: args, _ :: regs, k => symEnvIn c args regs k
   | (_, .fixed _) :: args, _ :: regs, k => symEnvIn c args regs k
   | (_, .inout _) :: args, _ :: regs, k => symEnvIn c args regs k
@@ -765,7 +770,7 @@ def readByte (ctx : Ctx) (s : Sym) (r : Nat) (o : Row) : V (Row × Sym) :=
   | none => refuse "no such run of bytes"
   | some (_, len) => do
     entail s.facts o
-    entail s.facts (Lin.sub (Lin.sub (Lin.var len) o) (Lin.const 1))
+    entail s.facts (Lin.sub (Lin.sub len.row o) (Lin.const 1))
     match lookupByte r o s.bytes with
     | some v => pure (Lin.var v, s)
     | none => do
@@ -815,7 +820,7 @@ def dataOff (ctx : Ctx) (addr : Row) : Option Int :=
 /-- The number that `size` bytes of the file's data make, from byte `c` on, the lowest byte first. -/
 def dataWord (data : List Nat) (c size : Nat) : Nat := load (fun x => ⟨data.getD x 0 % 256, Nat.mod_lt _ (by decide)⟩) c size
 
-def findRegion (addr : Row) : List (Nat × Nat) → Nat → Option Where
+def findRegion (addr : Row) : List (Nat × RegionLen) → Nat → Option Where
   | [], _ => none
   | (base, _) :: more, k =>
     if Lin.coeffOf addr base == 1 then some (.region k (Lin.sub addr (Lin.var base))) else findRegion addr more (k + 1)
@@ -1118,7 +1123,18 @@ def symLoadWords (ctx : Ctx) (s : Sym) (addr : Row) (width : Nat) : V (List Nat 
             let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + ctx.contract.regions.length + k
             withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
           else refuse badSize
-        | none => refuse s!"{bytes} bytes that are of no run of words given to read"
+        | none =>
+          match findRegion addr ctx.contract.regions 0 with
+          | some (.region k off) =>
+            match Lin.isConst off, ctx.contract.regions[k]? with
+            | some c, some (_, l) =>
+              if 0 ≤ c ∧ c % 4 = 0 then do
+                entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
+                let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
+                withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
+              else refuse badSize
+            | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
+          | _ => refuse s!"{bytes} bytes that are of no run of words given to read"
 
 /-- Scalar 4-byte or 8-byte load backed by `symLoadWords` and `Known.termVal`:
 yields `r0` (for 4 bytes) or `r0 + 2^32 * r1` (for 8 bytes) uniformly across fixed buffers,
@@ -2788,8 +2804,8 @@ def sameRegionSlice (ctx : Ctx) (facts : List Row) (k1 k2 : Nat) (o l : Row) : V
     | some (_, lenR) => do
       entailAs "same" facts o
       entailAs "same" facts (Lin.sub (Lin.const 0) o)
-      entailAs "same" facts (Lin.sub l (Lin.var lenR))
-      entailAs "same" facts (Lin.sub (Lin.var lenR) l)
+      entailAs "same" facts (Lin.sub l lenR.row)
+      entailAs "same" facts (Lin.sub lenR.row l)
     | none => refuse "two uses of a definition with other things"
   else refuse "two uses of a definition with other things"
 
@@ -2926,7 +2942,7 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
     match vs with
     | [.region r] =>
       match ctx.contract.regions[r]? with
-      | some (_, len) => pure (.val (.lin (Lin.var len)), s)
+      | some (_, len) => pure (.val (.lin len.row), s)
       | none => refuse "no such run of bytes"
     | [.slice r _ slen] =>
       match ctx.contract.regions[r]? with
@@ -3055,7 +3071,7 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
       | some (_, lenR) => do
         entail s.facts lo
         entail s.facts (Lin.sub hi lo)
-        entail s.facts (Lin.sub (Lin.var lenR) hi)
+        entail s.facts (Lin.sub lenR.row hi)
         pure (.val (.slice r lo (Lin.sub hi lo)), s)
       | none => refuse "no such run of bytes"
     | .val (.slice r off slen) =>
@@ -3781,6 +3797,7 @@ def flatKey (look : Node → Option Nat) : WVal → Option Key
   | .use h => some (.use h)
   | .span r off len => some (.span r off len)
   | .region r l => some (.span r (Lin.const 0) (Lin.var l))      -- (a whole run of bytes is the part of it from 0 on, as long as it is)
+  | .run r n => some (.span r (Lin.const 0) (Lin.const n))
   | .part r off n => some (.span r (Lin.const off) (Lin.const n))
   | _ => none
 
@@ -4046,6 +4063,7 @@ def wenvIn (c : Contract) : List (String × Kind) → List Nat → List (String 
     match c.regOf len with
     | some l => (n, .region r l) :: wenvIn c args regs
     | none => wenvIn c args regs
+  | (n, .bytesConst count) :: args, r :: regs => (n, .run r count) :: wenvIn c args regs
   | (_, .out _) :: args, _ :: regs => wenvIn c args regs
   | (n, .fixed count) :: args, r :: regs => (n, .run r count) :: wenvIn c args regs
   | (n, .inout count) :: args, r :: regs => (n, .run r count) :: wenvIn c args regs
@@ -4654,21 +4672,21 @@ def Contract.scratch (c : Contract) : List Nat :=
   (List.range c.regs).filter fun r => r != RSP && !c.keeps.contains r
 
 /-- Among the runs of bytes this function was given: the one whose address register `b` holds and whose
-length register `l` holds, both as they were at entry. -/
-def findRun (s : Sym) (b l : Nat) : List (Nat × Nat) → Nat → Option Nat
+length `lenRow` holds, both as they were at entry. -/
+def findRun (s : Sym) (b : Nat) (lenRow : Row) : List (Nat × RegionLen) → Nat → Option Nat
   | [], _ => none
-  | (b0, l0) :: more, k => if s.reg b == Lin.var b0 && s.reg l == Lin.var l0 then some k else findRun s b l more (k + 1)
+  | (b0, l0) :: more, k => if s.reg b == Lin.var b0 && lenRow == l0.row then some k else findRun s b lenRow more (k + 1)
 
-/-- Locate `(b, l)` as a sub-slice `[off, off + l)` of some caller read-only region `k` (`(b0, l0)`),
-when `s.facts` immediately shows `0 ≤ off`, `0 ≤ l`, and `off + l ≤ l0`. -/
-def findRunSlice (ctx : Ctx) (s : Sym) (b l : Nat) : Option (Nat × Row × Row) :=
+/-- Locate `(b, lenRow)` as a sub-slice `[off, off + lenRow)` of some caller read-only region `k` (`(b0, l0)`),
+when `s.facts` immediately shows `0 ≤ off`, `0 ≤ lenRow`, and `off + lenRow ≤ l0`. -/
+def findRunSlice (ctx : Ctx) (s : Sym) (b : Nat) (lenRow : Row) : Option (Nat × Row × Row) :=
   match findRegion (s.reg b) ctx.contract.regions 0 with
   | some (.region k off) =>
     match ctx.contract.regions[k]? with
     | some (_, l0) =>
-      if plain s.facts off && plain s.facts (s.reg l) &&
-         plain s.facts (Lin.sub (Lin.var l0) (Lin.add off (s.reg l))) then
-        some (k, off, s.reg l)
+      if plain s.facts off && plain s.facts lenRow &&
+         plain s.facts (Lin.sub l0.row (Lin.add off lenRow)) then
+        some (k, off, lenRow)
       else none
     | none => none
   | _ => none
@@ -4680,14 +4698,23 @@ def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → L
   | (n, .bytes len) :: args, r :: regs =>
     match c.regOf len with
     | some l =>
-      match findRun s r l ctx.contract.regions 0, calleeEnv ctx c s args regs with
+      match findRun s r (s.reg l) ctx.contract.regions 0, calleeEnv ctx c s args regs with
       | some j, some env => some ((n, SVal.region j) :: env)
       | none, some env =>
-        match findRunSlice ctx s r l with
+        match findRunSlice ctx s r (s.reg l) with
         | some (j, off, slen) => some ((n, SVal.slice j off slen) :: env)
         | none => none
       | _, _ => none
     | none => calleeEnv ctx c s args regs
+  | (n, .bytesConst cnt) :: args, r :: regs =>
+    let lrow := Lin.const cnt
+    match findRun s r lrow ctx.contract.regions 0, calleeEnv ctx c s args regs with
+    | some j, some env => some ((n, SVal.region j) :: env)
+    | none, some env =>
+      match findRunSlice ctx s r lrow with
+      | some (j, off, slen) => some ((n, SVal.slice j off slen) :: env)
+      | none => none
+    | _, _ => none
   | (_, .out _) :: _, _ :: _ => none            -- (a called function that writes for its caller: not here yet)
   | (_, .fixed _) :: _, _ :: _ => none          -- (a called function given a run of a fixed count: not here yet)
   | (_, .inout _) :: _, _ :: _ => none
@@ -5073,7 +5100,7 @@ def fixedPart (ctx : Ctx) (s : Sym) (r n : Nat) : Option (Nat × Nat × Nat) :=
     | some (.region k off) =>
       match Lin.isConst off, ctx.contract.regions[k]? with
       | some c, some (b, l) =>
-        if 0 ≤ c ∧ plain s.facts (Lin.sub (Lin.var l) (Lin.const (c + n))) = true then
+        if 0 ≤ c ∧ plain s.facts (Lin.sub l.row (Lin.const (c + n))) = true then
           some (ctx.contract.fixeds.length + ctx.contract.inouts.length + k, b, c.toNat)
         else none
       | _, _ => none
@@ -5125,15 +5152,15 @@ def recBoundFacts (base : Nat) : Nat → List RecField → List Row
     recBoundFacts base (off + 2) rest
 
 /-- The part of a run of bytes with a length that a called function is given as such a run: the register
-`r` holds an address so far from where a run of this function's begins, the register `l` a length, and the
+`r` holds an address so far from where a run of this function's begins, `lenRow` holds the length, and the
 facts say at once that the place is no less than zero and that the part ends within the run. (The register
 the run's address was in at entry, the place and the length.) -/
-def regionPart (ctx : Ctx) (s : Sym) (r l : Nat) : Option (Nat × Row × Row) :=
+def regionPart (ctx : Ctx) (s : Sym) (r : Nat) (lenRow : Row) : Option (Nat × Row × Row) :=
   match findRegion (s.reg r) ctx.contract.regions 0 with
   | some (.region k off) =>
     match ctx.contract.regions[k]? with
     | some (b, lb) =>
-      if plain s.facts off = true ∧ plain s.facts (Lin.sub (Lin.var lb) (Lin.add off (s.reg l))) = true then some (b, off, s.reg l)
+      if plain s.facts off = true ∧ plain s.facts (Lin.sub lb.row (Lin.add off lenRow)) = true then some (b, off, lenRow)
       else none
     | none => none
   | _ => none
@@ -5155,10 +5182,14 @@ def calleeW (ctx : Ctx) (c : Contract) (s : Sym) (ids : List Nat) (outSpan : Opt
   | (x, .bytes len) :: args, r :: regs =>
     match c.regOf len with
     | some l =>
-      match regionPart ctx s r l, calleeW ctx c s ids outSpan args regs with
+      match regionPart ctx s r (s.reg l), calleeW ctx c s ids outSpan args regs with
       | some (b, off, rlen), some env => some ((x, WVal.span b off rlen) :: env)
       | _, _ => none
     | none => none
+  | (x, .bytesConst cnt) :: args, r :: regs =>
+    match regionPart ctx s r (Lin.const cnt), calleeW ctx c s ids outSpan args regs with
+    | some (b, off, rlen), some env => some ((x, WVal.span b off rlen) :: env)
+    | _, _ => none
   | (x, .inout _) :: args, _ :: regs => (calleeW ctx c s ids outSpan args regs).map fun env => (x, WVal.wbytes ids) :: env
   | (_, .valArray _ _ _) :: args, _ :: regs => calleeW ctx c s ids outSpan args regs
   | (_, .out _) :: args, _ :: regs => calleeW ctx c s ids outSpan args regs
@@ -5467,10 +5498,14 @@ def calleeB (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → Lis
   | (x, .bytes len) :: args, r :: regs =>
     match c.regOf len with
     | some l =>
-      match regionPart ctx s r l, calleeB ctx c s args regs with
+      match regionPart ctx s r (s.reg l), calleeB ctx c s args regs with
       | some (b, off, n), some env => some ((x, WVal.span b off n) :: env)
       | _, _ => none
     | none => calleeB ctx c s args regs
+  | (x, .bytesConst cnt) :: args, r :: regs =>
+    match regionPart ctx s r (Lin.const cnt), calleeB ctx c s args regs with
+    | some (b, off, n), some env => some ((x, WVal.span b off n) :: env)
+    | _, _ => none
   | (_, .out _) :: args, _ :: regs => calleeB ctx c s args regs
   | (_, .fixed _) :: _, _ :: _ => none
   | (_, .inout _) :: _, _ :: _ => none
@@ -5696,7 +5731,7 @@ def laneWords (ctx : Ctx) (s : Sym) (a : Row) (nb : Nat) (cw : Int) (nout : Nat)
     | some (.region k off) =>
       match Lin.isConst off, ctx.contract.regions[k]? with
       | some c, some (_, l) =>
-        if 0 ≤ c ∧ c % 4 = 0 ∧ plain s.facts (Lin.sub (Lin.var l) (Lin.const (c + 64 * (nb : Int)))) = true then
+        if 0 ≤ c ∧ c % 4 = 0 ∧ plain s.facts (Lin.sub l.row (Lin.const (c + 64 * (nb : Int)))) = true then
           let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
           some (termsOf intern ((List.range (16 * nb)).map fun i => Node.input j (c.toNat / 4 + i)) s.tab)
         else none
@@ -5741,6 +5776,7 @@ def calleeL (ctx : Ctx) (s : Sym) (tx : String) (tr nt : Nat) : List (String × 
   | (_, .out _) :: args, _ :: regs => calleeL ctx s tx tr nt args regs
   | (_, .inout _) :: _, _ :: _ => none
   | (_, .bytes _) :: _, _ :: _ => none
+  | (_, .bytesConst _) :: _, _ :: _ => none
   | (_, .valArray _ _ _) :: _, _ :: _ => none
   | _, _ => some []
 
@@ -5887,7 +5923,7 @@ def spanRowIn (c : Contract) (reg : Nat → Row) (name : String) : List (String 
     if n == name then
       match k with
       | .bytes len => (c.regOf len).map fun l => (reg r, reg l)
-      | .out cnt | .fixed cnt | .inout cnt => some (reg r, Lin.const cnt)
+      | .bytesConst cnt | .out cnt | .fixed cnt | .inout cnt => some (reg r, Lin.const cnt)
       | .valArray _ _ _ => none
       | .number => none
     else spanRowIn c reg name args regs
@@ -5913,7 +5949,7 @@ def inFrameSpan (s : Sym) (b l : Row) : Bool :=
 def anyBufSubSpan (ctx : Ctx) (s : Sym) (b l : Row) : Bool :=
   ctx.contract.args.any fun (nm, k) =>
     match k with
-    | .bytes _ | .out _ | .fixed _ | .inout _ => subSpanOf ctx s b l nm
+    | .bytes _ | .bytesConst _ | .out _ | .fixed _ | .inout _ => subSpanOf ctx s b l nm
     | _ => false
 
 /-- Check that two symbolic extents `[bx, bx + lx)` and `[by_, by_ + ly)` are `L`-byte granule-disjoint
@@ -6093,15 +6129,17 @@ def needsOf (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
   else refuse "a called function needs of the processor what this function's contract does not say it needs"
 
 /-- Is `(r, l)` a clean whole region or clean sub-slice of a clean caller read-only region? -/
-def runClean (ctx : Ctx) (s : Sym) (r l : Nat) : Bool :=
-  s.q.regq.contains r && s.q.regq.contains l &&
-  match findRun s r l ctx.contract.regions 0 with
+def runClean (ctx : Ctx) (s : Sym) (r : Nat) (l : RegionLen) : Bool :=
+  let lenClean := match l with | .reg lr => s.q.regq.contains lr | .const _ => true
+  let lenRow := match l with | .reg lr => s.reg lr | .const n => Lin.const n
+  s.q.regq.contains r && lenClean &&
+  match findRun s r lenRow ctx.contract.regions 0 with
   | some j =>
     match ctx.contract.regions[j]? with
     | some (base, _) => !ctx.contract.hiddenAt base
     | none => false
   | none =>
-    match findRunSlice ctx s r l with
+    match findRunSlice ctx s r lenRow with
     | some (j, _, _) =>
       match ctx.contract.regions[j]? with
       | some (base, _) => !ctx.contract.hiddenAt base
@@ -6115,9 +6153,11 @@ def callArgClean (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Bool :=
     | (n, .bytes len) :: args, r :: regs =>
       if n == x then
         match c.regOf len with
-        | some l => runClean ctx s r l
+        | some l => runClean ctx s r (.reg l)
         | none => false
       else go args regs
+    | (n, .bytesConst cnt) :: args, r :: regs =>
+      if n == x then runClean ctx s r (.const cnt) else go args regs
     | _ :: args, _ :: regs => go args regs
     | _, _ => false
   go c.args c.argRegs
@@ -6150,13 +6190,15 @@ def callerNumName (c : Contract) (r0 : Nat) : Option String :=
     | _, _ => none
   go [] c.args c.argRegs
 
-/-- Name of the `j`-th `.bytes` region in `c.regions` (provided no earlier argument shares its name). -/
+/-- Name of the `j`-th `.bytes`/`.bytesConst` region in `c.regions` (provided no earlier argument shares its name). -/
 def callerRegionName (c : Contract) (j : Nat) : Option String :=
   let rec go (seen : List String) : List (String × Kind) → List Nat → Nat → Option String
     | (x, .bytes len) :: args, _ :: regs, k =>
       match c.regOf len with
       | some _ => if k == j && !seen.contains x then some x else go (x :: seen) args regs (k + 1)
       | none => go (x :: seen) args regs k
+    | (x, .bytesConst _) :: args, _ :: regs, k =>
+      if k == j && !seen.contains x then some x else go (x :: seen) args regs (k + 1)
     | (x, _) :: args, _ :: regs, k => go (x :: seen) args regs k
     | _, _, _ => none
   go [] c.args c.argRegs 0
@@ -6176,9 +6218,15 @@ def callArgExpr (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Option SExpr
       if n == x then
         match c.regOf len with
         | some l =>
-          match findRun s r l ctx.contract.regions 0 with
+          match findRun s r (s.reg l) ctx.contract.regions 0 with
           | some j => (callerRegionName ctx.contract j).map .name
           | none => none
+        | none => none
+      else go args regs
+    | (n, .bytesConst cnt) :: args, r :: regs =>
+      if n == x then
+        match findRun s r (Lin.const cnt) ctx.contract.regions 0 with
+        | some j => (callerRegionName ctx.contract j).map .name
         | none => none
       else go args regs
     | _ :: args, _ :: regs => go args regs
@@ -6400,7 +6448,7 @@ address to return to: so they do where there is such a byte, as there always is 
 def entryFacts (ctx : Ctx) : List Row :=
   ((List.range ctx.nreg).map ranged).flatten ++
   [Lin.sub (Lin.var RSP) (Lin.const ctx.contract.stack), Lin.sub (Lin.const (2 ^ 64 - 1 - (ctx.contract.slot : Int))) (Lin.var RSP)] ++
-  (ctx.contract.regions.map fun (base, len) => Lin.sub (Lin.sub (Lin.const (2 ^ 64)) (Lin.var base)) (Lin.var len)) ++
+  (ctx.contract.regions.map fun (base, len) => Lin.sub (Lin.sub (Lin.const (2 ^ 64)) (Lin.var base)) len.row) ++
   (ctx.contract.outs.map fun (_, base, n) => Lin.sub (Lin.const (2 ^ 64 - (n : Int))) (Lin.var base)) ++
   (ctx.contract.bounds.filterMap fun (name, b) => (ctx.contract.regOf name).map fun r => Lin.sub (Lin.const ((b : Int) - 1)) (Lin.var r)) ++
   (ctx.contract.fixeds.map fun (_, base, n) => Lin.sub (Lin.const (2 ^ 64 - (n : Int))) (Lin.var base)) ++

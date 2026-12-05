@@ -32,20 +32,20 @@ contract blake3_servil_avx512_k16(inputs: 16 inputs, n: number, key: cv, t: coun
     needs avx512
 }
 
-contract b3l_hashr_k16(out: 32 bytes, input: len bytes, len: number, key: 32 bytes, flags: byte) {
+contract b3l_hashr_k16(out: cv, input: len bytes, len: number, key: cv, flags: byte) {
     requires disjoint(out, input, key, 1)
     requires len >= 1025
     requires len <= 16384
-    ensures out = bytes_of(hash_words(words(key), flags, input))
+    ensures out = hash_words(key, flags, input)
     trace depends on len, flags
     stack 6000
     needs sse41
     needs avx512
 }
 
-contract b3l_hashr_long(out: 32 bytes, input: len bytes, len: number, key: 32 bytes, flags: byte, plat: any) {
+contract b3l_hashr_long(out: cv, input: len bytes, len: number, key: cv, flags: byte, plat: any) {
     requires disjoint(out, input, key, 1)
-    ensures out = bytes_of(hash_words(words(key), flags, input))
+    ensures out = hash_words(key, flags, input)
     trace depends on len, flags, plat
     stack 18672 + 384 * bits(len / 1024)
     needs sse41

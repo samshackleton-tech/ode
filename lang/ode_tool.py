@@ -878,8 +878,8 @@ def after_the_declarations(args, report):
 
 
 def _fixed_count_args(contract, name=None):
-    """The arguments of the contract that are runs of a fixed count (`step: 16 bytes`), as (name, count); only
-    the one called `name`, where a name is given."""
+    """The arguments of the contract that are fixed 32-bit word runs (`step: 4 u32`, `cv`, `block`), as (name, kind);
+    only the one called `name`, where a name is given."""
     args = _cget(contract, "args") or []
     args = [arg for arg in args if isinstance(arg, (tuple, list)) and len(arg) == 2]
     # (in the statement of an exported function the arguments are `a0`, `a1`, ... in their order)
@@ -888,21 +888,20 @@ def _fixed_count_args(contract, name=None):
         name = args[int(m_nth.group(1))][0]
     found = []
     for arg in args:
-        m = re.fullmatch(r"(\d+) bytes", str(arg[1]).strip())
-        if m and (name is None or arg[0] == name):
-            found.append((arg[0], int(m.group(1))))
+        k = str(arg[1]).strip()
+        if (re.fullmatch(r"\d+ u32", k) or k in ("cv", "block")) and (name is None or arg[0] == name):
+            found.append((arg[0], k))
     return found
 
 
 def _fixed_count_hint(contract, name):
-    """A run of a fixed count is a run of words; bytes are read of a run whose length is a parameter."""
+    """A fixed word run (`K u32`, `cv`, `block`) is read as aligned 32-bit words; arbitrary byte reads use `N bytes` or `n bytes`."""
     found = _fixed_count_args(contract, name)
-    nm, count = found[0] if len(found) == 1 else ("buf", "N")
+    nm, kind = found[0] if len(found) == 1 else ("buf", "K u32")
     return (
-        f"hint: `{nm}: {count} bytes` (a count that is a number) is a run of words: it is read with `.u32`/`.u64`/vector loads at "
-        f"constant offsets divisible by four, and a specification speaks of its words. To read its bytes, or to name it in a "
-        f"specification that reads bytes (`{nm}[i]`), give its length as a parameter: `{nm}: m bytes, m: number`, "
-        f"with `requires m >= {count}, m <= {count}`"
+        f"hint: `{nm}: {kind}` is a word run (4-byte aligned 32-bit words): it is read with `.u32`/`.u64`/vector loads at "
+        f"constant offsets divisible by four, and a specification speaks of its words (`{nm}[0..K]`). To read individual bytes "
+        f"or unaligned offsets (`{nm}[i]`, `{nm}.u32(off)`), declare a byte run: `{nm}: N bytes` (fixed) or `{nm}: n bytes, n: number`"
     )
 
 
@@ -1377,10 +1376,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "bytes at a place of a run that is no number" in reason or re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
         return (
-            "hint: on a buffer of a fixed count (`out: 192 bytes`), vector loads/stores (`.u32x4`, `.u32x16`) and word loads (`.u32`, `.u64`) "
+            "hint: on a word run (`out: 48 u32`, `cv`, `block`), vector loads/stores (`.u32x4`, `.u32x16`) and word loads (`.u32`, `.u64`) "
             "require a constant offset divisible by four (inside `for i in 0..N unroll` an offset in `i` folds to one). "
-            "Scalar `.u32`/`.u64` stores also work at moving or any byte offset under a loop's `writes` clause; to read at any place, "
-            "declare the buffer with its length as a parameter (`a: n bytes, n: number`)"
+            "For arbitrary byte or unaligned access, declare a byte run (`a: N bytes` or `a: n bytes, n: number`)"
         )
     if "no proof rule for this AND mask" in reason:
         return (

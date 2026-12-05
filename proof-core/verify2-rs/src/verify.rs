@@ -23,7 +23,7 @@ use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
     ProofStream, Statement,
 };
-use crate::state::{FlagRel, FnCtx, LoopSeen, SpecVal, SymState, ARM_REGS, X86_REGS};
+use crate::state::{FlagRel, FnCtx, LoopSeen, RegionLen, SpecVal, SymState, ARM_REGS, X86_REGS};
 use crate::step::{
     aligned64, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
     frame_span_goals, is_aligned, reg_name_from_bind, sym_spill_store, sym_store4, sym_store8_out,
@@ -1402,7 +1402,7 @@ fn verify_fn_pass(
     let mut outs_list: Vec<(String, usize, usize)> = Vec::new();
     let mut fixeds_list: Vec<(String, usize, usize)> = Vec::new();
     let mut inouts_list: Vec<(String, usize, usize)> = Vec::new();
-    let mut regions_list: Vec<(usize, usize)> = Vec::new();
+    let mut regions_list: Vec<(usize, RegionLen)> = Vec::new();
     let mut val_arrays_list: Vec<(String, usize, usize, usize, usize)> = Vec::new();
 
     for (idx, a) in fn_decl.args.iter().enumerate() {
@@ -1414,7 +1414,9 @@ fn verify_fn_pass(
                 buf_base.insert(a.name.clone(), regs[areg].clone());
                 buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
                 if let Some(&lidx) = arg_reg_idx_by_name.get(alen) {
-                    regions_list.push((ridx, lidx));
+                    regions_list.push((ridx, RegionLen::Reg(lidx)));
+                } else if let Ok(cnt) = alen.parse::<usize>() {
+                    regions_list.push((ridx, RegionLen::Const(cnt)));
                 }
             }
             ArgKind::Out(cnt_s) => {

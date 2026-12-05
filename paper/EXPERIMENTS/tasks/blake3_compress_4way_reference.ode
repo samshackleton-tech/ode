@@ -109,9 +109,9 @@ inline fn round_arm(
            i8, i9, i10, i11, i12, i13, i14, i15)
 }
 
-fn blake3_compress_4way(out: 128 bytes, cvs: 128 bytes, blocks: 256 bytes, metas: 64 bytes)
+fn blake3_compress_4way(out: 32 u32, cvs: 32 u32, blocks: 64 u32, metas: 16 u32)
     requires disjoint(out, cvs, blocks, metas, 1)
-    ensures out = bytes_of(spec.compress_4way(words(cvs), words(blocks), words(metas)))
+    ensures out = spec.compress_4way(cvs, blocks, metas)
     stack 256
 for x86_64 needs avx needs avx512 {
     let c01: u32x16 := cvs.u32x16(0)

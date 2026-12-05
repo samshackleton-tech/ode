@@ -253,12 +253,23 @@ def evalSpec (defs : List Def) : Nat → List (String × Val) → SExpr → Opti
 def Value (defs : List Def) (env : List (String × Val)) (e : SExpr) (v : Val) : Prop :=
   ∃ fuel, evalSpec defs fuel env e = some v
 
+/-- Length of a read-only byte run: held in a register (`reg r`) or a fixed byte count (`const n`). -/
+inductive RegionLen where
+  | reg (r : Nat)
+  | const (n : Nat)
+  deriving BEq, DecidableEq, Repr, Inhabited
+
+def RegionLen.val (s : State) : RegionLen → Nat
+  | .reg r => s.reg r
+  | .const n => n
+
 inductive Kind where
   | number                      -- a whole number, in the argument's register
   | bytes (len : String)        -- the address, in the argument's register, of as many bytes as the number argument `len` says
+  | bytesConst (count : Nat)    -- the address, in the argument's register, of a fixed count of read-only bytes
   | out (count : Nat)           -- the address of so many bytes that the function may write, and does not read
-  | fixed (count : Nat)         -- the address of so many bytes that the function may read, and does not write
-  | inout (count : Nat)         -- the address of so many bytes that the function may read and may write
+  | fixed (count : Nat)         -- the address of so many bytes (word-modeled, 4-byte aligned) that the function may read
+  | inout (count : Nat)         -- the address of so many bytes (word-modeled, 4-byte aligned) that the function may read and write
   | valArray (len : String) (chunk elem : Nat) -- read-only array of `len / chunk` entries, each `elem` bytes (`chunk > 0`, `elem % 4 = 0`)
   deriving Repr, Inhabited
 
@@ -442,11 +453,12 @@ def regOfIn (name : String) : List (String × Kind) → List Nat → Option Nat
 /-- The register of the argument of that name. -/
 def Contract.regOf (c : Contract) (name : String) : Option Nat := regOfIn name c.args c.argRegs
 
-def regionsIn (c : Contract) : List (String × Kind) → List Nat → List (Nat × Nat)
+def regionsIn (c : Contract) : List (String × Kind) → List Nat → List (Nat × RegionLen)
   | (_, .bytes len) :: args, r :: regs =>
     match c.regOf len with
-    | some l => (r, l) :: regionsIn c args regs
+    | some l => (r, .reg l) :: regionsIn c args regs
     | none => regionsIn c args regs
+  | (_, .bytesConst n) :: args, r :: regs => (r, .const n) :: regionsIn c args regs
   | (_, .number) :: args, _ :: regs => regionsIn c args regs
   | (_, .out _) :: args, _ :: regs => regionsIn c args regs
   | (_, .fixed _) :: args, _ :: regs => regionsIn c args regs
@@ -460,7 +472,7 @@ def bufSpanIn (c : Contract) (reg : Nat → Nat) (name : String) : List (String 
     if n == name then
       match k with
       | .bytes len => (c.regOf len).map fun l => (reg r, reg l)
-      | .out cnt | .fixed cnt | .inout cnt => some (reg r, cnt)
+      | .bytesConst cnt | .out cnt | .fixed cnt | .inout cnt => some (reg r, cnt)
       | .valArray len ch el => (c.regOf len).map fun l => (reg r, el * (reg l / ch))
       | .number => none
     else bufSpanIn c reg name args regs
@@ -469,8 +481,8 @@ def bufSpanIn (c : Contract) (reg : Nat → Nat) (name : String) : List (String 
 def Contract.bufSpan (c : Contract) (s : State) (name : String) : Option (Nat × Nat) :=
   bufSpanIn c s.reg name c.args c.argRegs
 
-/-- The runs of bytes the function is given to read: (the register with the address, the register with the length). -/
-def Contract.regions (c : Contract) : List (Nat × Nat) := regionsIn c c.args c.argRegs
+/-- The runs of bytes the function is given to read: (the register with the address, its length). -/
+def Contract.regions (c : Contract) : List (Nat × RegionLen) := regionsIn c c.args c.argRegs
 
 def outsIn : List (String × Kind) → List Nat → List (String × Nat × Nat)
   | (name, .out n) :: args, r :: regs => (name, r, n) :: outsIn args regs
@@ -561,6 +573,8 @@ def envIn (c : Contract) (s : State) : List (String × Kind) → List Nat → Li
     match c.regOf len with
     | some l => (n, .bytes ((List.range (s.reg l)).map fun k => (s.mem (s.reg r + k)).val)) :: envIn c s args regs
     | none => envIn c s args regs
+  | (n, .bytesConst count) :: args, r :: regs =>
+    (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envIn c s args regs
   | (_, .out _) :: args, _ :: regs => envIn c s args regs        -- (a run only written has no value at entry)
   | (_, .fixed _) :: args, _ :: regs => envIn c s args regs      -- (a run of a fixed count has its value in `envW`)
   | (_, .inout _) :: args, _ :: regs => envIn c s args regs
@@ -573,6 +587,8 @@ def envWIn (c : Contract) (s : State) : List (String × Kind) → List Nat → L
     match c.regOf len with
     | some l => (n, .bytes ((List.range (s.reg l)).map fun k => (s.mem (s.reg r + k)).val)) :: envWIn c s args regs
     | none => envWIn c s args regs
+  | (n, .bytesConst count) :: args, r :: regs =>
+    (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envWIn c s args regs
   | (_, .out _) :: args, _ :: regs => envWIn c s args regs
   | (n, .fixed count) :: args, r :: regs => (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envWIn c s args regs
   | (n, .inout count) :: args, r :: regs => (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envWIn c s args regs
@@ -636,7 +652,7 @@ read, its own frame and the return address above it (where that is in memory: `s
 of addresses points to, and the read-only data of every object file of the program; it may write its own
 frame and the runs given to write. -/
 def Contract.perm (c : Contract) (pieces : List Piece) (s : State) : Perm where
-  read a := (((((c.inFrame s a || s.reg RSP ≤ a && a < s.reg RSP + c.slot) || c.regions.any fun (r, l) => s.reg r ≤ a && a < s.reg r + s.reg l) || c.inFixed s a) || c.inLane s a) || c.inValArray s a) || inPieces pieces s a
+  read a := (((((c.inFrame s a || s.reg RSP ≤ a && a < s.reg RSP + c.slot) || c.regions.any fun (r, l) => s.reg r ≤ a && a < s.reg r + l.val s) || c.inFixed s a) || c.inLane s a) || c.inValArray s a) || inPieces pieces s a
   write a := c.inFrame s a || c.inOut s a
 
 /-- The function's code lies in memory below 2^64. -/
@@ -657,10 +673,10 @@ def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
   s.rip = p.base ∧ (∀ r, s.reg r < M64) ∧
   c.stackAt s ≤ s.reg RSP ∧ s.reg RSP + c.slot < M64 ∧ p.fits ∧
   (∀ r l, (r, l) ∈ c.regions →
-    s.reg r + s.reg l ≤ M64 ∧ (s.reg r + s.reg l ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ s.reg r)) ∧
+    s.reg r + l.val s ≤ M64 ∧ (s.reg r + l.val s ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ s.reg r)) ∧
   (∀ x r n, (x, r, n) ∈ c.outs →
     s.reg r + n ≤ M64 ∧ (s.reg r + n ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ s.reg r) ∧
-    ∀ r' l, (r', l) ∈ c.regions → s.reg r + n ≤ s.reg r' ∨ s.reg r' + s.reg l ≤ s.reg r) ∧
+    ∀ r' l, (r', l) ∈ c.regions → s.reg r + n ≤ s.reg r' ∨ s.reg r' + l.val s ≤ s.reg r) ∧
   (c.outs.Pairwise fun (_, r, n) (_, r', n') => s.reg r + n ≤ s.reg r' ∨ s.reg r' + n' ≤ s.reg r) ∧
   (∀ x r n, (x, r, n) ∈ c.fixeds →
     s.reg r + n ≤ M64 ∧ (s.reg r + n ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ s.reg r) ∧
@@ -778,10 +794,11 @@ and `resultHidden` is cleared so `resultFollowsTrace` holds and the return regis
 def Contract.forResult (c : Contract) (rh : List String) : Contract :=
   { c with hidden := rh, resultHidden := none }
 
-/-- Is `x` bound as a readable argument (`.number` or `.bytes` with a length register) in `c.env`? -/
+/-- Is `x` bound as a readable argument (`.number`, `.bytes`, or `.bytesConst`) in `c.env`? -/
 def envArgIn (c : Contract) (x : String) : List (String × Kind) → List Nat → Bool
   | (n, .number) :: args, _ :: regs => if n == x then true else envArgIn c x args regs
   | (n, .bytes len) :: args, _ :: regs => if n == x then (c.regOf len).isSome else envArgIn c x args regs
+  | (n, .bytesConst _) :: args, _ :: regs => if n == x then true else envArgIn c x args regs
   | _ :: args, _ :: regs => envArgIn c x args regs
   | _, _ => false
 
@@ -831,7 +848,7 @@ def Contract.traceAgree (c : Contract) (defs : List Def) (a b : State) : Prop :=
   c.backTo a = c.backTo b ∧
   (∀ r ∈ c.cleanAtEntry, a.reg r = b.reg r) ∧
   (∀ r l, (r, l) ∈ c.regions → c.hiddenAt r = false →
-    a.reg l = b.reg l ∧ ∀ k, k < a.reg l → a.mem (a.reg r + k) = b.mem (b.reg r + k)) ∧
+    l.val a = l.val b ∧ ∀ k, k < l.val a → a.mem (a.reg r + k) = b.mem (b.reg r + k)) ∧
   (∀ x r n, (x, r, n) ∈ c.fixeds → x ∉ c.hidden → ∀ k, k < n → a.mem (a.reg r + k) = b.mem (b.reg r + k)) ∧
   (∀ e ∈ c.traceExprs, ∀ v, Value defs (c.env a) e v ↔ Value defs (c.env b) e v)
 
@@ -842,7 +859,7 @@ given to read is marked, but for the runs the contract says are hidden. -/
 def Contract.quietAt (c : Contract) (s : State) : Prop :=
   (∀ r ∈ c.cleanAtEntry, s.marks.reg r = false) ∧
   c.backQuiet s ∧
-  (∀ r l, (r, l) ∈ c.regions → c.hiddenAt r = false → ∀ k, k < s.reg l → s.marks.mem (s.reg r + k) = false) ∧
+  (∀ r l, (r, l) ∈ c.regions → c.hiddenAt r = false → ∀ k, k < l.val s → s.marks.mem (s.reg r + k) = false) ∧
   ∀ x r n, (x, r, n) ∈ c.fixeds → x ∉ c.hidden → ∀ k, k < n → s.marks.mem (s.reg r + k) = false
 
 /-- What the function leaves of the marks, `s` being the state at entry: the stack pointer is not marked;

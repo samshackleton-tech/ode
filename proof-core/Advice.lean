@@ -151,7 +151,7 @@ def callNeeds (ctx : Ctx) (s : Sym) (c : Contract) : List (String × Kind) → L
        match findRegion (s.reg r) ctx.contract.regions 0 with
        | some (.region k off) =>
          match Lin.isConst off, ctx.contract.regions[k]? with
-         | some c0, some (_, l) => [Lin.sub (Lin.var l) (Lin.const (c0 + n))]
+         | some c0, some (_, l) => [Lin.sub l.row (Lin.const (c0 + n))]
          | _, _ => []
        | _ => []) ++ callNeeds ctx s c args regs
   | (_, .bytes len) :: args, r :: regs =>
@@ -160,10 +160,17 @@ def callNeeds (ctx : Ctx) (s : Sym) (c : Contract) : List (String × Kind) → L
        match findRegion (s.reg r) ctx.contract.regions 0 with
        | some (.region k off) =>
          match ctx.contract.regions[k]? with
-         | some (_, lb) => [off, s.reg l, Lin.sub (Lin.var lb) (Lin.add off (s.reg l))]
+         | some (_, lb) => [off, s.reg l, Lin.sub lb.row (Lin.add off (s.reg l))]
          | none => []
        | _ => []
      | none => []) ++ callNeeds ctx s c args regs
+  | (_, .bytesConst cnt) :: args, r :: regs =>
+    (match findRegion (s.reg r) ctx.contract.regions 0 with
+     | some (.region k off) =>
+       match ctx.contract.regions[k]? with
+       | some (_, lb) => [off, Lin.sub lb.row (Lin.add off (Lin.const cnt))]
+       | none => []
+     | _ => []) ++ callNeeds ctx s c args regs
   | _ :: args, _ :: regs => callNeeds ctx s c args regs
   | _, _ => []
 
@@ -177,7 +184,7 @@ def laneRegionNeeds (ctx : Ctx) (s : Sym) (ct : Int) (nb : Nat) : Nat → Nat �
        match findRegion a ctx.contract.regions 0 with
        | some (.region k off) =>
          match Lin.isConst off, ctx.contract.regions[k]? with
-         | some c0, some (_, l) => [Lin.sub (Lin.var l) (Lin.const (c0 + 64 * (nb : Int)))]
+         | some c0, some (_, l) => [Lin.sub l.row (Lin.const (c0 + 64 * (nb : Int)))]
          | _, _ => []
        | _ => []
      | none => []) ++ laneRegionNeeds ctx s ct nb count (i + 1)

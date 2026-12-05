@@ -161,13 +161,12 @@ STORE    }
 """
 WORD_STORE = "        out.u32(4 * g) := src.u32(4 * g)\n"
 WORDS_HINT = (
-    "hint: on a buffer of a fixed count (`out: 192 bytes`), vector loads/stores (`.u32x4`, `.u32x16`) and word loads (`.u32`, `.u64`) "
+    "hint: on a word run (`out: 48 u32`, `cv`, `block`), vector loads/stores (`.u32x4`, `.u32x16`) and word loads (`.u32`, `.u64`) "
     "require a constant offset divisible by four (inside `for i in 0..N unroll` an offset in `i` folds to one). "
-    "Scalar `.u32`/`.u64` stores also work at moving or any byte offset under a loop's `writes` clause; to read at any place, "
-    "declare the buffer with its length as a parameter (`a: n bytes, n: number`)")
+    "For arbitrary byte or unaligned access, declare a byte run (`a: N bytes` or `a: n bytes, n: number`)")
 
 FIXED_LOAD_MOVING = """\
-fn f(a: 64 bytes) -> u64
+fn f(a: 16 u32) -> u64
     returns 0
     trace depends on a
 {
@@ -181,20 +180,20 @@ fn f(a: 64 bytes) -> u64
 }
 """
 
-# ---- a run of a fixed count, read by bytes or named in a specification of bytes ----
+# ---- a fixed byte run (`N bytes`) vs a word run (`K u32`) ----
 FIRST2 = "def first2(a) { a[0] + a[1] }\n\n"
 LOW = "def low(a) { a[0] + 256 * a[1] + 65536 * a[2] + 16777216 * a[3] }\n\n"
-FIXED = "fn f(a: 16 bytes) -> u64\n"
+WORD_RUN = "fn f(a: 4 u32) -> u64\n"
+FIXED_BYTES = "fn f(a: 16 bytes) -> u64\n"
 GIVEN = "fn f(a: m bytes, m: number) -> u64\n    requires m >= 16, m <= 16\n"
 BYTES_READ = "    returns first2(a) below 511\n    trace depends on TRACE\n{\n    return a[0] + a[1]\n}\n"
 NAMED = "    returns low(a)\n    trace depends on TRACE\n{\n    return a.u32(0)\n}\n"
 
 
-def fixed_hint(name, count):
-    return (f"hint: `{name}: {count} bytes` (a count that is a number) is a run of words: it is read with `.u32`/`.u64`/vector loads at "
-            f"constant offsets divisible by four, and a specification speaks of its words. To read its bytes, or to name it in a "
-            f"specification that reads bytes (`{name}[i]`), give its length as a parameter: `{name}: m bytes, m: number`, "
-            f"with `requires m >= {count}, m <= {count}`")
+def fixed_hint(name, kind):
+    return (f"hint: `{name}: {kind}` is a word run (4-byte aligned 32-bit words): it is read with `.u32`/`.u64`/vector loads at "
+            f"constant offsets divisible by four, and a specification speaks of its words (`{name}[0..K]`). To read individual bytes "
+            f"or unaligned offsets (`{name}[i]`, `{name}.u32(off)`), declare a byte run: `{name}: N bytes` (fixed) or `{name}: n bytes, n: number`")
 
 
 def sources():
@@ -211,13 +210,14 @@ def sources():
         "two bytes and no loop": ("copy2", TWO.replace("BODY", "    out[0] := src[0]\n    out[1] := src[1]\n")),
         "two bytes in a loop that says so": ("copy2", TWO.replace("BODY", "    for j in 0..2\n        writes out[.. j] = two(src)\n    {\n        out[j] := src[j]\n    }\n")),
         "a word stored at a moving place": ("copy64", COPY.replace("STORE", WORD_STORE)),
-        "a fixed-count word loaded at a moving place": ("f", FIXED_LOAD_MOVING),
+        "a word run loaded at a moving place": ("f", FIXED_LOAD_MOVING),
         "the bytes of the word, as the hint has them": ("copy64", COPY.replace(
             "STORE", "        let v := src.u32(4 * g)\n        out[4 * g] := v % 256\n        out[4 * g + 1] := (v >> 8) % 256\n"
                      "        out[4 * g + 2] := (v >> 16) % 256\n        out[4 * g + 3] := (v >> 24) % 256\n")),
-        "a fixed count read by bytes": ("f", FIRST2 + FIXED + BYTES_READ.replace("TRACE", "a")),
+        "a word run read by bytes": ("f", "fn f(a: 4 u32) -> u64\n    returns 0\n    trace depends on a\n{\n    let b := a[0]\n    return b - b\n}\n"),
+        "a fixed byte run read by bytes": ("f", FIRST2 + FIXED_BYTES + BYTES_READ.replace("TRACE", "a")),
         "its length a parameter, read by bytes": ("f", FIRST2 + GIVEN + BYTES_READ.replace("TRACE", "a, m")),
-        "a fixed count named in returns": ("f", LOW + FIXED + NAMED.replace("TRACE", "a")),
+        "a fixed byte run named in returns": ("f", LOW + FIXED_BYTES + NAMED.replace("TRACE", "a")),
         "its length a parameter, named in returns": ("f", LOW + GIVEN + NAMED.replace("TRACE", "a, m")),
     }
 
@@ -311,9 +311,9 @@ class RunHintTests(unittest.TestCase):
     def test_03_under_a_writes_clause_word_stores_work_and_fixed_load_hints(self):
         # Scalar `.u32` stores at moving offsets under `writes` now verify directly (`shown`)!
         self.assert_shown("a word stored at a moving place")
-        # Fixed-count word loads at moving offsets still refuse with the exact `WORDS_HINT`.
+        # Word-run loads at moving offsets refuse with the exact `WORDS_HINT`.
         for arch in ARCHES:
-            reason, diag = self.refusal("a fixed-count word loaded at a moving place", arch)
+            reason, diag = self.refusal("a word run loaded at a moving place", arch)
             self.assertEqual(reason, "refused: four bytes at a place of a run that is no number", arch)
             self.assertIn("  " + WORDS_HINT, diag, arch)
             self.assertFalse([l for l in diag if "unroll the loop" in l], arch)
@@ -331,30 +331,29 @@ class RunHintTests(unittest.TestCase):
         # another refusal gets another hint, or none
         self.assertNotEqual(ode_tool._diagnostic_hint("refused: four bytes of a run given only to write", "x86_64", info={"hl_meta": {}}), WORDS_HINT)
 
-    def test_04_a_run_of_a_fixed_count_is_a_run_of_words(self):
+    def test_04_word_runs_vs_fixed_byte_runs(self):
+        # `a: 4 u32` refuses byte reads with the word-run hint; `a: 16 bytes` verifies directly as true bytes!
         for arch in ARCHES:
-            reason, diag = self.refusal("a fixed count read by bytes", arch)
+            reason, diag = self.refusal("a word run read by bytes", arch)
             self.assertEqual(reason, "refused: a read of a run of a fixed count that is not eight bytes within it: not here yet", arch)
-            self.assertIn("  " + fixed_hint("a", 16), diag, arch)
-            reason, diag = self.refusal("a fixed count named in returns", arch)
-            # (in the statement of an exported function the arguments are `a0`, `a1`, ...: the hint has the name the coder wrote)
-            self.assertEqual(reason, "refused: the name a0 stands for nothing here", arch)
-            self.assertIn("  " + fixed_hint("a", 16), diag, arch)
+            self.assertIn("  " + fixed_hint("a", "4 u32"), diag, arch)
+        self.assert_shown("a fixed byte run read by bytes")
         self.assert_shown("its length a parameter, read by bytes")
+        self.assert_shown("a fixed byte run named in returns")
         self.assert_shown("its length a parameter, named in returns")
-        # a name that is no run of a fixed count gets no such hint
-        contract = {"args": [("rows", "n bytes"), ("n", "number"), ("step", "16 bytes"), ("cur", "number")]}
-        self.assertEqual(ode_tool._diagnostic_hint("refused: the name step stands for nothing here", "arm64", contract=contract), fixed_hint("step", 16))
-        self.assertEqual(ode_tool._diagnostic_hint("refused: the name a2 stands for nothing here", "arm64", contract=contract), fixed_hint("step", 16))
+        # a name that is no word run gets no such hint
+        contract = {"args": [("rows", "n bytes"), ("n", "number"), ("step", "4 u32"), ("cur", "number")]}
+        self.assertEqual(ode_tool._diagnostic_hint("refused: the name step stands for nothing here", "arm64", contract=contract), fixed_hint("step", "4 u32"))
+        self.assertEqual(ode_tool._diagnostic_hint("refused: the name a2 stands for nothing here", "arm64", contract=contract), fixed_hint("step", "4 u32"))
         for other in ("rows", "cur", "a0", "a3", "a4", "a9", "nothing"):
             self.assertIsNone(ode_tool._diagnostic_hint(f"refused: the name {other} stands for nothing here", "arm64", contract=contract), other)
         self.assertIsNone(ode_tool._diagnostic_hint("refused: the name step stands for nothing here", "arm64", contract={"args": []}))
         # where the contract is not at hand, or has two such runs, the hint names none of them
-        two = {"args": [("a", "16 bytes"), ("b", "32 bytes")]}
+        two = {"args": [("a", "4 u32"), ("b", "8 u32")]}
         for contract in (None, two):
             self.assertEqual(ode_tool._diagnostic_hint("refused: a read of a run of a fixed count at a place that is no number: not here yet", "x86_64", contract=contract),
-                             fixed_hint("buf", "N"))
-        self.assertEqual(ode_tool._diagnostic_hint("refused: the name b stands for nothing here", "x86_64", contract=two), fixed_hint("b", 32))
+                             fixed_hint("buf", "K u32"))
+        self.assertEqual(ode_tool._diagnostic_hint("refused: the name b stands for nothing here", "x86_64", contract=two), fixed_hint("b", "8 u32"))
         with open(os.path.join(ROOT, "proof-core", "Core.lean"), encoding="utf-8") as f:
             core = f.read()
         for said in ("a read of a run of a fixed count that is not eight bytes within it: not here yet",

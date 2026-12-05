@@ -348,10 +348,10 @@ fn subtree_fast(out: cv, input: len bytes, len: number, kf: b3.keyed, t: number)
     }
 }
 
-fn hashr_long(out: 32 bytes, input: len bytes, len: number, key: 32 bytes, flags: byte)
+fn hashr_long(out: cv, input: len bytes, len: number, key: cv, flags: byte)
     requires disjoint(out, input, key, 1)
     requires len >= 1025
-    ensures out = bytes_of(b3.hash_words(words(key), flags, input))
+    ensures out = b3.hash_words(key, flags, input)
     trace depends on len
     stack 1120 + 272 * bits(len / 1024)
 {
@@ -461,9 +461,9 @@ fn hashr_long(out: 32 bytes, input: len bytes, len: number, key: 32 bytes, flags
     }
 }
 
-fn hashr_arm64(out: 32 bytes, input: len bytes, len: number, key: 32 bytes, flags: byte)
+fn hashr_arm64(out: cv, input: len bytes, len: number, key: cv, flags: byte)
     requires disjoint(out, input, key, 1)
-    ensures out = bytes_of(b3.hash_words(words(key), flags, input))
+    ensures out = b3.hash_words(key, flags, input)
     trace depends on len
     stack 1120 + 272 * bits(len / 1024)
 {

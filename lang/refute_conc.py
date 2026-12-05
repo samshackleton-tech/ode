@@ -48,6 +48,9 @@ def _parse_arg_kind(ptype):
         return ("counter",)
     if t in FIXED_WORDS:
         return ("words", FIXED_WORDS[t])
+    m_u32 = re.fullmatch(r"(\d+)\s+u32", t)
+    if m_u32:
+        return ("words", int(m_u32.group(1)))
     m = re.fullmatch(r"(in-out\s+)?(\w+)\s+bytes", t)
     if m:
         is_inout = bool(m.group(1))

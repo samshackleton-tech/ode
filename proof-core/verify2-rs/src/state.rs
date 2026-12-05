@@ -44,6 +44,21 @@ impl SpecVal {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionLen {
+    Reg(usize),
+    Const(usize),
+}
+
+impl RegionLen {
+    pub fn row(self) -> Row {
+        match self {
+            RegionLen::Reg(r) => r_var(r),
+            RegionLen::Const(n) => r_const_u64(n as u64),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WVal {
     Int(Int),
@@ -54,7 +69,7 @@ pub enum WVal {
     List(Vec<WVal>),
     Run(usize, usize),
     Part(usize, usize, usize),
-    Region(usize, usize),
+    Region(usize, RegionLen),
     Span(usize, Row, Row),
     PByte(usize, usize),
     Lanes(usize, usize, usize),
@@ -240,7 +255,7 @@ pub struct FnCtx<'a> {
     pub outs_list: Vec<(String, usize, usize)>,
     pub fixeds_list: Vec<(String, usize, usize)>,
     pub inouts_list: Vec<(String, usize, usize)>,
-    pub regions_list: Vec<(usize, usize)>,
+    pub regions_list: Vec<(usize, RegionLen)>,
     pub val_arrays_list: Vec<(String, usize, usize, usize, usize)>,
     pub word_runs: Vec<(String, usize, usize)>,
     pub tables_by_j: HashMap<usize, (String, usize, usize)>,
@@ -293,7 +308,10 @@ impl<'a> FnCtx<'a> {
             if a.name == x {
                 return match &a.kind {
                     ArgKind::Number => true,
-                    ArgKind::Bytes(len_nm) => self.arg_reg_idx_by_name.contains_key(len_nm),
+                    ArgKind::Bytes(len_nm) => {
+                        self.arg_reg_idx_by_name.contains_key(len_nm)
+                            || len_nm.parse::<usize>().is_ok()
+                    }
                     _ => false,
                 };
             }

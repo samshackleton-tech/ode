@@ -1114,7 +1114,7 @@ theorem findValArray_spec {addr : Row} : ∀ (vas : List (String × Nat × Nat �
 
 private theorem symLoadValArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s1 : Sym}
     {addr : Row} {l : List Nat} {width : Nat} {items rest : Items} {ρ : Nat → Int} {st : State}
-    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (a : Nat)
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (nonempty : 0 < width) (a : Nat)
     (ha : ∀ A : Nat, (A : Int) = ev ρ addr → A < M64 → a = A)
     (h : (match findValArray addr ctx.contract.valArrays 0 with
       | some (k, _, _, lenR, ch, el, c) =>
@@ -1128,12 +1128,79 @@ private theorem symLoadValArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E 
                      else if width = 1 then "four bytes that are not a word of the run"
                      else if width = 2 then "eight bytes that are not two words of the run"
                      else "sixty-four bytes that are not sixteen words of the run")
-      | none => refuse s!"{if width = 4 then "sixteen" else if width = 1 then "four" else if width = 2 then "eight" else "sixty-four"} bytes that are of no run of words given to read") items = .ok ((l, s1), rest)) :
+      | none =>
+        match findRegion addr ctx.contract.regions 0 with
+        | some (.region k off) =>
+          match Lin.isConst off, ctx.contract.regions[k]? with
+          | some c, some (_, l) =>
+            if 0 ≤ c ∧ c % 4 = 0 then do
+              entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
+              let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
+              let made := termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
+              pure (made.1, { s with tab := made.2 })
+            else refuse (if width = 4 then "sixteen bytes that are not four words of the run"
+                         else if width = 1 then "four bytes that are not a word of the run"
+                         else if width = 2 then "eight bytes that are not two words of the run"
+                         else "sixty-four bytes that are not sixteen words of the run")
+          | _, _ => refuse s!"{if width = 4 then "sixteen" else if width = 1 then "four" else if width = 2 then "eight" else "sixty-four"} bytes at a place of a run that is no number"
+        | _ => refuse s!"{if width = 4 then "sixteen" else if width = 1 then "four" else if width = 2 then "eight" else "sixty-four"} bytes that are of no run of words given to read") items = .ok ((l, s1), rest)) :
     allowed (ctx.contract.perm ctx.pieces s0).read a (4 * width) = true ∧ Carried ctx s0 ρ s ρ s1 st ∧ l.length = width ∧
     (∀ i ∈ l, i < s1.terms.length) ∧
     ∀ k, k < width → load st.mem (a + 4 * k) 4 = den (inpOf ctx s0) ρ s1.terms (l.getD k 0) := by
   cases hva : findValArray addr ctx.contract.valArrays 0 with
-  | none => simp only [hva] at h; exact (refuse_ok h).elim
+  | none =>
+    simp only [hva] at h
+    cases hfr : findRegion addr ctx.contract.regions 0 with
+    | none => simp only [hfr] at h; exact (refuse_ok h).elim
+    | some w =>
+      cases w with
+      | out _ _ | frame _ | data _ => simp only [hfr] at h; exact (refuse_ok h).elim
+      | region k off =>
+        simp only [hfr] at h
+        cases hc : Lin.isConst off with
+        | none => simp only [hc] at h; exact (refuse_ok h).elim
+        | some c =>
+          cases hrg : ctx.contract.regions[k]? with
+          | none => simp only [hc, hrg] at h; exact (refuse_ok h).elim
+          | some rl =>
+            obtain ⟨r, lr⟩ := rl
+            simp only [hc, hrg] at h
+            split at h
+            next hcond =>
+              obtain ⟨hc0, hc4⟩ := hcond
+              obtain ⟨r_, o_, b0, l0, hw, _, hk, hsub⟩ := findRegion_spec hfr
+              injection hw with er eo; subst er eo
+              have hk' : ctx.contract.regions[k]? = some (b0, l0) := by simpa using hk
+              rw [hk'] at hrg; injection hrg with hpair; injection hpair with eb el; subst eb el
+              have hm := List.mem_of_getElem? hk'
+              obtain ⟨hr_lt, hl_lt⟩ := regions_lt hm
+              obtain ⟨rfit, rapart⟩ := E.regionAt hm
+              obtain ⟨_, _, he, hp⟩ := V.bind_ok h
+              have hlen_ge := entail_sound he ρ H.facts
+              have hlr_ev : ev ρ l0.row = l0.val s0 := l0.ev_row (fun l' hl' => H.entry l' hl') (fun l' hl' => hl_lt l' hl')
+              rw [ev_sub, ev_const, hlr_ev] at hlen_ge
+              have := V.pure_ok hp
+              injection this with h1 _
+              injection h1 with h1 h2
+              subst h1 h2
+              have hr : ρ b0 = s0.reg b0 := H.entry b0 hr_lt
+              have eoff := ev_isConst (ρ := ρ) hc
+              rw [hsub, ev_sub, ev_var, hr] at eoff
+              have hA : a = s0.reg b0 + c.toNat := ha (s0.reg b0 + c.toNat) (by omega) (by unfold M64 at rfit ⊢; omega)
+              have hmem : ∀ m, m < 4 * width → st.mem (s0.reg b0 + c.toNat + m) = s0.mem (s0.reg b0 + c.toNat + m) := by
+                intro m hm'
+                apply H.mem
+                · simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
+                · exact E.region_notOut hm (by omega) (by omega)
+              obtain ⟨cr, len, lt, dn⟩ := loadWords_terms (ρ := ρ) H wf (wordRuns_of_region hk') hmem (by omega)
+              refine ⟨allowed_of _ _ _ ?_, cr, len, lt, ?_⟩
+              · intro y hy1 hy2
+                simp only [Contract.perm, Bool.or_eq_true]
+                left; left; left; left; right
+                exact List.any_eq_true.mpr ⟨(b0, l0), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+              · intro m hm'
+                rw [hA]; exact dn m hm'
+            next => exact (refuse_ok h).elim
   | some va =>
     obtain ⟨k, x, r, lenR, ch, el, c⟩ := va
     simp only [hva] at h
@@ -1294,10 +1361,10 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     | none =>
       simp only [hf2] at h
       cases hc : Lin.isConst (Lin.sub addr (Lin.var RSP)) with
-      | none => simp only [hc] at h; exact symLoadValArray_sound E H wf a ha h
+      | none => simp only [hc] at h; exact symLoadValArray_sound E H wf nonempty a ha h
       | some o =>
         cases hsp : s.sp with
-        | none => simp only [hc, hsp] at h; exact symLoadValArray_sound E H wf a ha h
+        | none => simp only [hc, hsp] at h; exact symLoadValArray_sound E H wf nonempty a ha h
         | some sp =>
           simp only [hc, hsp] at h
           split at h

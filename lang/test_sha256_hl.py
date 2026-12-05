@@ -65,9 +65,9 @@ def rounds4(s, m, k) {
 }
 """
 ROUNDS4_HEAD = """\
-fn f(out: 32 bytes, state: 32 bytes, m: 16 bytes, k: 16 bytes)
+fn f(out: 8 u32, state: 8 u32, m: 4 u32, k: 4 u32)
     requires disjoint(out, state, m, k, 1)
-    ensures out = bytes_of(rounds4(words(state), words(m), words(k)))
+    ensures out = rounds4(state, m, k)
 """
 ROUNDS4 = ROUNDS4_DEF + ROUNDS4_HEAD + """\
 for arm64 {
@@ -117,9 +117,9 @@ def next4(w) {
 }
 """
 NEXT4_HEAD = """\
-fn f(out: 16 bytes, m: 64 bytes)
+fn f(out: 4 u32, m: 16 u32)
     requires disjoint(out, m, 1)
-    ensures out = bytes_of(next4(words(m)))
+    ensures out = next4(m)
 """
 NEXT4 = NEXT4_DEF + NEXT4_HEAD + """\
 for arm64 {
@@ -159,9 +159,9 @@ inline fn rounds(var abcd: u32x4, var efgh: u32x4, wk: u32x4) {
     abcd := sha256h(abcd, efgh, wk)
     efgh := sha256h2(efgh, old, wk)
 }
-fn f(out: 32 bytes, state: 32 bytes, block: 64 bytes, k: 256 bytes)
+fn f(out: 8 u32, state: 8 u32, block: 16 u32, k: 64 u32)
     requires disjoint(out, state, block, k, 1)
-    ensures out = bytes_of(spec.sha256_compress(words(state), words(block), words(k)))
+    ensures out = spec.sha256_compress(state, block, k)
 for arm64 {
     let h0: u32x4 := state.u32x4(0)
     let h1: u32x4 := state.u32x4(16)
@@ -197,9 +197,9 @@ for arm64 {
 # The step of the schedule on x86-64, as instructions (`sha256msg1` is what `sha256su0` is on AArch64).
 SU0_DEF = USE + "def su0(x, y) { [x[0] + spec.sm_s0(x[1]), x[1] + spec.sm_s0(x[2]), x[2] + spec.sm_s0(x[3]), x[3] + spec.sm_s0(y[0])] }\n"
 SU0_HEAD = """\
-fn f(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn f(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(su0(words(a), words(b)))
+    ensures out = su0(a, b)
 """
 SU0_X86_BY_HAND = SU0_DEF + SU0_HEAD + """\
     stack 0
@@ -259,9 +259,9 @@ def left(w) {
     let z = w[8..12]
     f_sha256su0(x, f_xor(y, z))
 }
-fn f(out: 16 bytes, inp: 48 bytes)
+fn f(out: 4 u32, inp: 12 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(left(words(inp)))
+    ensures out = left(inp)
 for arm64 {
     stack var x: u32x4 := inp.u32x4(0)
     let y: u32x4 := inp.u32x4(16)
@@ -308,8 +308,8 @@ def gen_program(seed):
         for i in range(N_VARS):
             body.append(f"    out.u32x4({16 * i}) := v{i}")
         return (OPS_DEF + "def left(w) {\n" + "\n".join(spec) + "\n    " + " ++ ".join(cur) + "\n}\n"
-                + f"fn f(out: {16 * N_VARS} bytes, inp: {16 * N_VARS} bytes)\n    requires disjoint(out, inp, 1)\n"
-                + "    ensures out = bytes_of(left(words(inp)))\nfor arm64 {\n" + "\n".join(body) + "\n}\n")
+                + f"fn f(out: {4 * N_VARS} u32, inp: {4 * N_VARS} u32)\n    requires disjoint(out, inp, 1)\n"
+                + "    ensures out = left(inp)\nfor arm64 {\n" + "\n".join(body) + "\n}\n")
 
     def changed():
         """The code with one operand another variable, against the definition as it was."""
@@ -452,7 +452,7 @@ class Sha256HlTests(unittest.TestCase):
 
     def spec_of_compress(self):
         head = COMPRESS[COMPRESS.index("fn f("):COMPRESS.index("for arm64 {")]
-        self.assertIn("ensures out = bytes_of(spec.sha256_compress(words(state), words(block), words(k)))", head)
+        self.assertIn("ensures out = spec.sha256_compress(state, block, k)", head)
         contract_alone = USE + head + "    stack 0\n{\n    for arm64 {\n        ret\n    }\n}\n"
         parsed = ode_unified.parse_unified(contract_alone, src="<sha>", c_abi_fn="f", stores=(TASKS,))
         spec_text, _ = ode_unified.extract_spec(parsed, target_key="arm64", src="<sha>")
@@ -462,21 +462,22 @@ class Sha256HlTests(unittest.TestCase):
     def test_03_the_specification_shown_against_gives_the_digests_of_hashlib(self):
         self.assertEqual((K[0], K[1], K[63], IV[0], IV[7]), (0x428A2F98, 0x71374491, 0xC67178F2, 0x6A09E667, 0x5BE0CD19))
         spec, expr = self.spec_of_compress()
-        k_bytes = list(struct.pack("<64I", *K))
+        k_words = [ode.Word(w) for w in K]
         seen = set()
         for msg in MESSAGES:
-            state = list(struct.pack("<8I", *IV))
+            state = [ode.Word(w) for w in IV]
             blocks = blocks_of(msg)
             seen.add(len(blocks))
             for block in blocks:
-                state = list(spec.eval(ode.Numbers(), expr, {"out": [0] * 32, "state": state, "block": list(block), "k": k_bytes}))
-            self.assertEqual(bytes(state), digest_words(msg), f"a message of {len(msg)} bytes")
+                b_words = [ode.Word(w) for w in struct.unpack("<16I", bytes(block))]
+                state = list(spec.eval(ode.Numbers(), expr, {"out": [ode.Word(0)] * 8, "state": state, "block": b_words, "k": k_words}))
+            self.assertEqual(struct.pack("<8I", *(w.v for w in state)), digest_words(msg), f"a message of {len(msg)} bytes")
         self.assertEqual(seen, {1, 2})                                      # the state of a second block is not the first one's
 
     def test_04_a_wrong_operand_is_refused_with_a_proof(self):
         for tag, good, old, new, where in (
-            ("new_abcd", ROUNDS4, "efgh := sha256h2(efgh, old, wk)", "efgh := sha256h2(efgh, abcd, wk)", "output `out[16]` (word 4, 4/8 words differ)"),
-            ("su1_swapped", NEXT4, "w0 := sha256su1(w0, w2, w3)", "w0 := sha256su1(w0, w3, w2)", "output `out[0]` (word 0, 4/4 words differ)"),
+            ("new_abcd", ROUNDS4, "efgh := sha256h2(efgh, old, wk)", "efgh := sha256h2(efgh, abcd, wk)", "output `out[4]` disagrees with contract (4/8 words differ)"),
+            ("su1_swapped", NEXT4, "w0 := sha256su1(w0, w2, w3)", "w0 := sha256su1(w0, w3, w2)", "output `out[0]` disagrees with contract (4/4 words differ)"),
         ):
             with self.subTest(tag):
                 self.assertEqual(good.count(old), 1)
@@ -569,7 +570,7 @@ class Sha256HlTests(unittest.TestCase):
     def test_07_a_function_of_the_source_with_such_a_name_is_the_one_used(self):
         mine = SU0_DEF.replace("def su0(x, y) {", "def xor4(x, y) { [x[0] ^ y[0], x[1] ^ y[1], x[2] ^ y[2], x[3] ^ y[3]] }\ndef su0(x, y) {")
         inline = ("inline fn sha256su0(p: u32x4, q: u32x4) -> u32x4 {\n    return p ^ q\n}\n"
-                  + SU0_HEAD.replace("su0(words(a), words(b))", "xor4(words(a), words(b))") + SU0_HL.split(SU0_HEAD)[1].replace("TARGET", "arm64"))
+                  + SU0_HEAD.replace("su0(a, b)", "xor4(a, b)") + SU0_HL.split(SU0_HEAD)[1].replace("TARGET", "arm64"))
         got, _, err = lowered(mine + inline)
         self.assertIsNone(err)
         # (the function takes `p` by value and `x` is assigned: dead-copy reuse lowers straight to `eor`)

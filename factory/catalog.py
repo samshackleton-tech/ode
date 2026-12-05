@@ -399,9 +399,9 @@ def big_sigma0(a) { (a >>> 2) ^ (a >>> 13) ^ (a >>> 22) }
 def big_sigma1(e) { (e >>> 6) ^ (e >>> 11) ^ (e >>> 25) }
 def big_sigma_sum4(a, e) { [big_sigma0(a[i]) + big_sigma1(e[i]) for i in 0..4] }
 
-contract ode_sha256_big_sigma_4x(out: 16 bytes, a: 16 bytes, e: 16 bytes) {
+contract ode_sha256_big_sigma_4x(out: 4 u32, a: 4 u32, e: 4 u32) {
     requires disjoint(out, a, e, 1)
-    ensures out = bytes_of(big_sigma_sum4(words(a), words(e)))
+    ensures out = big_sigma_sum4(a, e)
     stack 0
 }
 """,
@@ -552,8 +552,8 @@ def diag_round(s) {
 
 def chacha20_dround(s) { diag_round(col_round(s)) }
 
-contract ode_chacha20_double_round_4x(state: 64 bytes) {
-    ensures state = bytes_of(chacha20_dround(words(state)))
+contract ode_chacha20_double_round_4x(state: 16 u32) {
+    ensures state = chacha20_dround(state)
     stack 0
 }
 """,
@@ -758,9 +758,9 @@ def chacha20_block(s) {
     [s[i] + s10[i] for i in 0..16]
 }
 
-contract ode_chacha20_block(out: 64 bytes, state: 64 bytes) {
+contract ode_chacha20_block(out: 16 u32, state: 16 u32) {
     requires disjoint(out, state, 1)
-    ensures out = bytes_of(chacha20_block(words(state)))
+    ensures out = chacha20_block(state)
     stack 0
 }
 """,

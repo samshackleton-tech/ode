@@ -64,9 +64,9 @@ def chacha20_blocks16(s) {
     chacha20_blocks4(s, 8) ++ chacha20_blocks4(s, 12)
 }
 
-contract ode_chacha20_blocks16(out: 1024 bytes, state: 64 bytes) {
+contract ode_chacha20_blocks16(out: 256 u32, state: 16 u32) {
     requires disjoint(out, state, 1)
-    ensures out = bytes_of(chacha20_blocks16(words(state)))
+    ensures out = chacha20_blocks16(state)
     needs avx512
     stack 0
 }

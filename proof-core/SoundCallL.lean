@@ -801,7 +801,7 @@ read, in a variable-length region this function was given to read, or in its fra
 pointer, apart from the part the called function writes. -/
 def LaneAt (ctx : Ctx) (s0 : State) (s : Sym) (P nb : Nat) (cw : Int) (nout : Nat) : Prop :=
   (∃ x0 b n0 c, (x0, b, n0) ∈ ctx.contract.fixeds ∧ P = s0.reg b + c ∧ c + 64 * nb ≤ n0) ∨
-  (∃ b len c, (b, len) ∈ ctx.contract.regions ∧ P = s0.reg b + c ∧ c + 64 * nb ≤ s0.reg len) ∨
+  (∃ b len c, (b, len) ∈ ctx.contract.regions ∧ P = s0.reg b + c ∧ c + 64 * nb ≤ len.val s0) ∨
   (∃ o sp, s.sp = some sp ∧ (P : Int) = s0.reg RSP + o ∧ sp ≤ o ∧ o + 64 * (nb : Int) ≤ 0 ∧
      (o + 64 * (nb : Int) ≤ cw ∨ cw + (nout : Int) ≤ o))
 
@@ -912,7 +912,7 @@ theorem laneWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           rw [ho, ev_sub, ev_var, H.entry base (regions_lt hm0).1] at ec
           have hPc : P = s0.reg base + c.toNat := by omega
           have hple := plain_sound hpl ρ H.facts
-          rw [ev_sub, ev_var, ev_const, H.entry len (regions_lt hm0).2] at hple
+          rw [ev_sub, ev_const, RegionLen.ev_row H.entry len (regions_lt hm0).2] at hple
           let j' := ctx.contract.fixeds.length + ctx.contract.inouts.length + k'
           obtain ⟨e, ok, len', lt, dn⟩ := termsOf_step (mk := intern)
             (val := fun nd => match nd with | .input j k => inpOf ctx s0 j k | _ => 0)
@@ -1255,6 +1255,7 @@ theorem calleeL_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
     exact calleeL_sound (T := T) H c hm hreg hfix hfr args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m)) h
   | (x, .inout n) :: args, r :: regs, env, _, h => by simp [calleeL] at h
   | (x, .bytes len) :: args, r :: regs, env, _, h => by simp [calleeL] at h
+  | (x, .bytesConst _) :: args, r :: regs, env, _, h => by simp [calleeL] at h
 
 /-- The called function's names on words speak only of unknowns in use and terms of the table. -/
 theorem calleeL_ok {ctx : Ctx} {s : Sym} (wf : WF ctx s) {tx : String} {tr nt : Nat} :
@@ -1310,6 +1311,7 @@ theorem calleeL_ok {ctx : Ctx} {s : Sym} (wf : WF ctx s) {tx : String} {tr nt : 
     exact calleeL_ok wf args regs (fun r' m => hr r' (List.mem_cons_of_mem _ m)) h
   | (x, .inout n) :: args, r :: regs, env, _, h => by simp [calleeL] at h
   | (x, .bytes len) :: args, r :: regs, env, _, h => by simp [calleeL] at h
+  | (x, .bytesConst _) :: args, r :: regs, env, _, h => by simp [calleeL] at h
 
 /-- Each run of a fixed count the called function is given is the table itself, in its register and of its
 count of bytes, or a part of one of this function's runs, or a part of this function's frame. -/
@@ -1375,6 +1377,7 @@ theorem calleeL_fixeds {ctx : Ctx} {s : Sym} {tx : String} {tr nt : Nat} :
     exact calleeL_fixeds args regs h x r n m
   | (y, .inout n') :: args, r' :: regs, env, h, _, _, _, _ => by simp [calleeL] at h
   | (y, .bytes len) :: args, r' :: regs, env, h, _, _, _, _ => by simp [calleeL] at h
+  | (y, .bytesConst _) :: args, r' :: regs, env, h, _, _, _, _ => by simp [calleeL] at h
 
 /-! ## The state after the call -/
 

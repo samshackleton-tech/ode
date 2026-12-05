@@ -212,22 +212,22 @@ inline fn mix_round(
     a := t1 +% maj
 }
 
-fn mix_test(out: 16 bytes, inp: 128 bytes, wbuf: 16 bytes, kbuf: 16 bytes)
+fn mix_test(out: 4 u32, inp: 32 u32, wbuf: 4 u32, kbuf: 4 u32)
     requires disjoint(out, inp, wbuf, kbuf, 1)
-    ensures out = bytes_of([
-        lane_mix(words(inp)[0], words(inp)[4], words(inp)[8], words(inp)[12],
-                 words(inp)[16], words(inp)[20], words(inp)[24], words(inp)[28],
-                 words(wbuf)[0], words(kbuf)[0]),
-        lane_mix(words(inp)[1], words(inp)[5], words(inp)[9], words(inp)[13],
-                 words(inp)[17], words(inp)[21], words(inp)[25], words(inp)[29],
-                 words(wbuf)[1], words(kbuf)[1]),
-        lane_mix(words(inp)[2], words(inp)[6], words(inp)[10], words(inp)[14],
-                 words(inp)[18], words(inp)[22], words(inp)[26], words(inp)[30],
-                 words(wbuf)[2], words(kbuf)[2]),
-        lane_mix(words(inp)[3], words(inp)[7], words(inp)[11], words(inp)[15],
-                 words(inp)[19], words(inp)[23], words(inp)[27], words(inp)[31],
-                 words(wbuf)[3], words(kbuf)[3])
-    ])
+    ensures out = [
+        lane_mix(inp[0], inp[4], inp[8], inp[12],
+                 inp[16], inp[20], inp[24], inp[28],
+                 wbuf[0], kbuf[0]),
+        lane_mix(inp[1], inp[5], inp[9], inp[13],
+                 inp[17], inp[21], inp[25], inp[29],
+                 wbuf[1], kbuf[1]),
+        lane_mix(inp[2], inp[6], inp[10], inp[14],
+                 inp[18], inp[22], inp[26], inp[30],
+                 wbuf[2], kbuf[2]),
+        lane_mix(inp[3], inp[7], inp[11], inp[15],
+                 inp[19], inp[23], inp[27], inp[31],
+                 wbuf[3], kbuf[3])
+    ]
     stack 128
 {
     var a: u32x4 := inp.u32x4(0)
@@ -278,8 +278,8 @@ inline fn wr(out: 16 bytes, v: u64) {
     out.u64(0) := v
 }
 
-fn bad_slice(out: 32 bytes, v: u64)
-    ensures out = bytes_of([0, 0, 0, 0, 0, 0, 0, 0])
+fn bad_slice(out: 8 u32, v: u64)
+    ensures out = [0, 0, 0, 0, 0, 0, 0, 0]
     stack 0
 {
     wr(out + 16, v)

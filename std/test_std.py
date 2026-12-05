@@ -71,9 +71,9 @@ def vec_spec(ws, c0, c1) {
     [r1[i] ^ p[i] ^ iv[i] for i in 0..4]
 }
 
-fn f_vec_all(out: 16 bytes, src: 16 bytes, c0: counter, c1: counter)
+fn f_vec_all(out: 4 u32, src: 4 u32, c0: counter, c1: counter)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(vec_spec(words(src), c0, c1))
+    ensures out = vec_spec(src, c0, c1)
     trace depends on nothing
 {
     let v: u32x4 := src.u32x4(0)
@@ -104,9 +104,9 @@ def tr4(ws) {
     ]
 }
 
-fn f_transpose(out: 64 bytes, src: 64 bytes)
+fn f_transpose(out: 16 u32, src: 16 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(tr4(words(src)))
+    ensures out = tr4(src)
     trace depends on nothing
 {
     var r0: u32x4 := src.u32x4(0)
@@ -134,9 +134,9 @@ def rot_spec(ws) {
     [a[i] ^ b[i] ^ c[i] for i in 0..4]
 }
 
-fn f_rot_lanes(out: 16 bytes, src: 16 bytes)
+fn f_rot_lanes(out: 4 u32, src: 4 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(rot_spec(words(src)))
+    ensures out = rot_spec(src)
     trace depends on nothing
 {
     let v: u32x4 := src.u32x4(0)
@@ -161,9 +161,9 @@ def sum12_tr(ws) {
     [base[i] ^ e0[i] ^ e1[i] for i in 0..4]
 }
 
-fn f_tr_12live(out: 16 bytes, src: 192 bytes)
+fn f_tr_12live(out: 4 u32, src: 48 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(sum12_tr(words(src)))
+    ensures out = sum12_tr(src)
     trace depends on nothing
 {
     var r0: u32x4 := src.u32x4(0)
@@ -191,9 +191,9 @@ use vec = "__H_VEC__"  // std/vec.ode
 
 def r12(ws) { [ws[i] >>> 12 for i in 0..4] }
 
-fn f_rotr_avx512(out: 16 bytes, src: 16 bytes)
+fn f_rotr_avx512(out: 4 u32, src: 4 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(r12(words(src)))
+    ensures out = r12(src)
     trace depends on nothing
     for x86_64 needs avx512 {
         out.u32x4(0) := vec.rotr32(src.u32x4(0), 12)

@@ -205,10 +205,10 @@ theorem frameAddr {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) 
 /-- A load the verifier takes as one of memory given to read only: its bytes are not marked. -/
 theorem hasBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ ρ1 : Nat → Int}
     {s s1 : Sym} {st st1 : State} (M : MarksOk ctx s0 s.q st) (C : Carried ctx s0 ρ s ρ1 s1 st1)
-    {r base len : Nat} (hreg : ctx.contract.regions[r]? = some (base, len))
+    {r base : Nat} {len : RegionLen} (hreg : ctx.contract.regions[r]? = some (base, len))
     (hnh : ctx.contract.hiddenAt base = false) :
     ∀ (n : Nat) {o : Row}, hasBytes r o s1.bytes n = true → 0 < n →
-      0 ≤ ev ρ1 o ∧ ev ρ1 o < s0.reg len ∧
+      0 ≤ ev ρ1 o ∧ ev ρ1 o < len.val s0 ∧
       anyMarked st.marks.mem (s0.reg base + (ev ρ1 o).toNat) n = false
   | 0, _, _, hpos => by omega
   | n + 1, o, h, _ => by
@@ -223,7 +223,7 @@ theorem hasBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
       subst hb1 hb2
       have hmem : (base, len) ∈ ctx.contract.regions := List.mem_of_getElem? hreg
       obtain ⟨r1, r2⟩ := E.regionAt hmem
-      have hk : (ev ρ1 o).toNat < s0.reg len := by omega
+      have hk : (ev ρ1 o).toNat < len.val s0 := by omega
       have hcur : st.marks.mem (s0.reg base + (ev ρ1 o).toNat) = false := by
         rw [M.stable _ (notFrame (by omega)) (E.region_notOut hmem (by omega) (by omega))]
         exact E.quiet.2.2.1 base len hmem hnh _ hk
@@ -1175,53 +1175,75 @@ theorem afterCall_marks_mem {c : Contract} {p q : Program} {i : Instr} {st : Sta
 /-- A call the verifier has let through, of the marks: the stack pointer is not marked; what the called
 function's contract asks about marks is so in the state it starts in; and in the state the caller goes on
 in, what the verifier has as not marked after the call is not marked. -/
-theorem runClean_spec {ctx : Ctx} {s : Sym} {r l : Nat} (h : runClean ctx s r l = true) :
-    s.q.regq.contains r = true ∧ s.q.regq.contains l = true ∧
+theorem runClean_spec {ctx : Ctx} {s : Sym} {r : Nat} {l : RegionLen} (h : runClean ctx s r l = true) :
+    s.q.regq.contains r = true ∧ (∀ lr, l = .reg lr → s.q.regq.contains lr = true) ∧
     ∃ b0 l0, (b0, l0) ∈ ctx.contract.regions ∧ ctx.contract.hiddenAt b0 = false ∧
-      ∀ {s0 st : State} {ρ : Nat → Int}, Holds ctx s0 ρ s st → r < ctx.nreg → l < ctx.nreg →
-        s0.reg b0 ≤ st.reg r ∧ st.reg r + st.reg l ≤ s0.reg b0 + s0.reg l0 := by
+      ∀ {s0 st : State} {ρ : Nat → Int}, Holds ctx s0 ρ s st → r < ctx.nreg → (∀ lr, l = .reg lr → lr < ctx.nreg) →
+        s0.reg b0 ≤ st.reg r ∧ st.reg r + l.val st ≤ s0.reg b0 + l0.val s0 := by
   unfold runClean at h
   simp only [Bool.and_eq_true] at h
   obtain ⟨⟨hqr, hql⟩, hmatch⟩ := h
-  refine ⟨hqr, hql, ?_⟩
-  cases hf : findRun s r l ctx.contract.regions 0 with
-  | some j =>
+  have hql' : ∀ lr, l = .reg lr → s.q.regq.contains lr = true := by
+    intro lr hlr; subst hlr; exact hql
+  refine ⟨hqr, hql', ?_⟩
+  split at hmatch
+  next j hf =>
     obtain ⟨b0, l0, _, hget, er, el⟩ := findRun_spec hf
     have hget' : ctx.contract.regions[j]? = some (b0, l0) := by simpa using hget
-    simp only [hf, hget'] at hmatch
+    simp only [hget'] at hmatch
     have hnh0 : ctx.contract.hiddenAt b0 = false := by simpa using hmatch
     have hmem : (b0, l0) ∈ ctx.contract.regions := List.mem_of_getElem? hget'
     obtain ⟨hb0, hl0⟩ := regions_lt hmem
-    refine ⟨b0, l0, hmem, hnh0, fun H hr hl => ?_⟩
-    have vr := H.reg r hr; have vl := H.reg l hl
+    refine ⟨b0, l0, hmem, hnh0, fun {s0 st} {ρ} H hr hl => ?_⟩
+    have vr := H.reg r hr
     rw [er, ev_var, H.entry b0 hb0] at vr
-    rw [el, ev_var, H.entry l0 hl0] at vl
-    exact ⟨by omega, by omega⟩
-  | none =>
-    simp only [hf] at hmatch
-    cases hfs : findRunSlice ctx s r l with
-    | none => simp [hfs] at hmatch
-    | some joo =>
-      obtain ⟨j, off, slen⟩ := joo
+    have el0 := RegionLen.ev_row H.entry l0 hl0
+    cases l with
+    | reg lr =>
+      have vl := H.reg lr (hl lr rfl)
+      dsimp only at el
+      rw [el, el0] at vl
+      show s0.reg b0 ≤ st.reg r ∧ st.reg r + st.reg lr ≤ s0.reg b0 + l0.val s0
+      exact ⟨by omega, by omega⟩
+    | const n =>
+      dsimp only at el
+      rw [← el, ev_const] at el0
+      show s0.reg b0 ≤ st.reg r ∧ st.reg r + n ≤ s0.reg b0 + l0.val s0
+      exact ⟨by omega, by omega⟩
+  next hf =>
+    split at hmatch
+    next j off slen hfs =>
       obtain ⟨b0, l0, hget, hoff, _, hp1, _, hp3⟩ := findRunSlice_spec hfs
-      simp only [hfs, hget] at hmatch
+      simp only [hget] at hmatch
       have hnh0 : ctx.contract.hiddenAt b0 = false := by simpa using hmatch
       have hmem : (b0, l0) ∈ ctx.contract.regions := List.mem_of_getElem? hget
       obtain ⟨hb0, hl0⟩ := regions_lt hmem
-      refine ⟨b0, l0, hmem, hnh0, fun H hr hl => ?_⟩
+      refine ⟨b0, l0, hmem, hnh0, fun {s0 st} {ρ} H hr hl => ?_⟩
       have p1 := plain_sound hp1 _ H.facts
       have p3 := plain_sound hp3 _ H.facts
       simp only [Row.holds, hoff, ev_sub, ev_add, ev_var] at p1 p3
-      have vr := H.reg r hr; have vl := H.reg l hl
-      have eb0 := H.entry b0 hb0; have el0 := H.entry l0 hl0
-      exact ⟨by omega, by omega⟩
+      have vr := H.reg r hr
+      have eb0 := H.entry b0 hb0; have el0 := RegionLen.ev_row H.entry l0 hl0
+      rw [el0] at p3
+      cases l with
+      | reg lr =>
+        dsimp only at p3
+        have vl := H.reg lr (hl lr rfl)
+        show s0.reg b0 ≤ st.reg r ∧ st.reg r + st.reg lr ≤ s0.reg b0 + l0.val s0
+        exact ⟨by omega, by omega⟩
+      | const n =>
+        dsimp only at p3
+        simp only [ev_const] at p3
+        show s0.reg b0 ≤ st.reg r ∧ st.reg r + n ≤ s0.reg b0 + l0.val s0
+        exact ⟨by omega, by omega⟩
+    next => simp at hmatch
 
 theorem runClean_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
-    (H : Holds ctx s0 ρ s st) {r l : Nat} (hr : r < ctx.nreg) (hl : l < ctx.nreg)
+    (H : Holds ctx s0 ρ s st) {r : Nat} {l : RegionLen} (hr : r < ctx.nreg) (hl : ∀ lr, l = .reg lr → lr < ctx.nreg)
     (h : runClean ctx s r l = true) :
-    s.q.regq.contains r = true ∧ s.q.regq.contains l = true ∧
+    s.q.regq.contains r = true ∧ (∀ lr, l = .reg lr → s.q.regq.contains lr = true) ∧
     ∃ b0 l0, (b0, l0) ∈ ctx.contract.regions ∧ ctx.contract.hiddenAt b0 = false ∧
-      s0.reg b0 ≤ st.reg r ∧ st.reg r + st.reg l ≤ s0.reg b0 + s0.reg l0 := by
+      s0.reg b0 ≤ st.reg r ∧ st.reg r + l.val st ≤ s0.reg b0 + l0.val s0 := by
   obtain ⟨h1, h2, b0, l0, hm, hn, hsp⟩ := runClean_spec h
   obtain ⟨hlo, hhi⟩ := hsp H hr hl
   exact ⟨h1, h2, b0, l0, hm, hn, hlo, hhi⟩
@@ -1267,9 +1289,12 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     simp only [hnh, Bool.false_or] at hfound
     obtain ⟨ra, la⟩ := regions_args hm
     obtain ⟨r16, rk⟩ := F.arg ra
-    obtain ⟨l16, lk⟩ := F.arg la
-    obtain ⟨_, _, b0, l0, hmem, hnh0, hlo, hhi⟩ := runClean_sound H r16 l16 hfound
-    rw [afterCall_reg F.link lk] at hk
+    obtain ⟨_, _, b0, l0, hmem, hnh0, hlo, hhi⟩ := runClean_sound H r16 (fun lr hlr => (F.arg (la lr hlr)).1) hfound
+    have hlval : l.val (afterCall p q i st) = l.val st := by
+      cases l with
+      | reg lr => simp only [RegionLen.val, afterCall_reg F.link (F.arg (la lr rfl)).2]
+      | const _ => rfl
+    rw [hlval] at hk
     rw [hmarks, afterCall_reg F.link rk]
     unfold markBytes
     split

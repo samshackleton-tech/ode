@@ -1,8 +1,8 @@
 use spec = "wcnemo3me6sc6h3bhpmf643xiljll7sxguyi3eyguff6p36gx6yq"  // sha256_4way_spec.ode
 
-fn sha256_4way(out: 128 bytes, state: 128 bytes, blocks: 256 bytes, k: 256 bytes)
+fn sha256_4way(out: 32 u32, state: 32 u32, blocks: 64 u32, k: 64 u32)
     requires disjoint(out, state, blocks, k, 1)
-    ensures out = bytes_of(spec.sha256_4way(words(state), words(blocks), words(k)))
+    ensures out = spec.sha256_4way(state, blocks, k)
     stack 512
 {
     for arm64 needs sha2 {

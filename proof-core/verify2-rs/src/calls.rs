@@ -218,8 +218,13 @@ fn span_row(
             let r = &c_regs[i];
             return match &a.kind {
                 ArgKind::Bytes(alen) => {
-                    let rl = *reg_by_name.get(alen.as_str())?;
-                    Some((reg_map[r].clone(), reg_map[rl].clone()))
+                    if let Some(&rl) = reg_by_name.get(alen.as_str()) {
+                        Some((reg_map[r].clone(), reg_map[rl].clone()))
+                    } else if let Ok(cnt) = alen.parse::<u64>() {
+                        Some((reg_map[r].clone(), r_const_u64(cnt)))
+                    } else {
+                        None
+                    }
                 }
                 ArgKind::Out(cnt_s) | ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
                     let cnt = cnt_s.parse::<u64>().ok()?;
@@ -467,7 +472,7 @@ struct CalleeRuns {
     outs: Vec<(String, String, usize)>,
     fixeds: Vec<(String, String, usize)>,
     inouts: Vec<(String, String, usize)>,
-    regions: Vec<(String, String, String)>,
+    regions: Vec<(String, String, Option<String>)>,
     vas: Vec<(String, String, String, usize, usize)>,
     tables: Vec<(String, String, usize, String)>,
 }
@@ -505,7 +510,9 @@ fn c_runs(c: &FnDecl, c_arg_regs: &[String]) -> Result<CalleeRuns, String> {
             }
             ArgKind::Bytes(alen) => {
                 if let Some(lrn) = rmap.get(alen) {
-                    regions.push((a.name.clone(), rn, lrn.clone()));
+                    regions.push((a.name.clone(), rn, Some(lrn.clone())));
+                } else if alen.parse::<usize>().is_ok() {
+                    regions.push((a.name.clone(), rn, None));
                 }
             }
             ArgKind::ValArray { len_name, chunk, elem } => {
@@ -674,9 +681,22 @@ fn written_out_run(
     known_words(st, w, first, n / 4)
 }
 
-pub fn find_run_slice(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lname: &str) -> Option<SpecVal> {
+fn bytes_len_row(
+    alen: &str,
+    rmap: &HashMap<String, String>,
+    regs: &HashMap<String, Row>,
+) -> Option<(Row, Option<String>)> {
+    if let Some(lrn) = rmap.get(alen) {
+        Some((regs[lrn].clone(), Some(lrn.clone())))
+    } else if let Ok(cnt) = alen.parse::<u64>() {
+        Some((r_const_u64(cnt), None))
+    } else {
+        None
+    }
+}
+
+pub fn find_run_slice(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lrow: &Row) -> Option<SpecVal> {
     let addr = &st.regs[rname];
-    let lrow = &st.regs[lname];
     for (bnm, bbase) in &ctx.buf_base {
         if addr == bbase && lrow == &ctx.buf_len[bnm] {
             return Some(SpecVal::Buf(bnm.clone()));
@@ -714,7 +734,7 @@ fn fixed_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(
             let off = r_sub(addr, &r_var(br));
             if off.v.is_empty() {
                 if let Some(c) = off.c.to_usize() {
-                    if st.facts.plain(&r_sub(&r_var(lr), &r_const_u64((c + n) as u64))) {
+                    if st.facts.plain(&r_sub(&lr.row(), &r_const_u64((c + n) as u64))) {
                         return Some((ctx.fixeds_list.len() + ctx.inouts_list.len() + k, br, c));
                     }
                 }
@@ -724,13 +744,12 @@ fn fixed_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(
     None
 }
 
-fn region_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lname: &str) -> Option<(usize, Row, Row)> {
+fn region_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lrow: &Row) -> Option<(usize, Row, Row)> {
     let addr = &st.regs[rname];
-    let lrow = &st.regs[lname];
     for &(br, lr) in &ctx.regions_list {
         if addr.coeff_is_one(br) {
             let off = r_sub(addr, &r_var(br));
-            if st.facts.plain(&off) && st.facts.plain(&r_sub(&r_var(lr), &r_add(&off, lrow))) {
+            if st.facts.plain(&off) && st.facts.plain(&r_sub(&lr.row(), &r_add(&off, lrow))) {
                 return Some((br, off, lrow.clone()));
             }
         }
@@ -1300,11 +1319,15 @@ fn call_arg_clean(
                 if st.marks[rn] {
                     return false;
                 }
-                let Some(lrn) = rmap.get(alen) else { return false };
-                if st.marks[lrn] {
+                let Some((lrow, lrn_opt)) = bytes_len_row(alen, rmap, &st.regs) else {
                     return false;
+                };
+                if let Some(ref lrn) = lrn_opt {
+                    if st.marks[lrn] {
+                        return false;
+                    }
                 }
-                let Some(match_b) = find_run_slice(ctx, st, rn, lrn) else {
+                let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) else {
                     return false;
                 };
                 match match_b {
@@ -1449,8 +1472,8 @@ fn call_arg_expr(
                 None
             }
             ArgKind::Bytes(alen) => {
-                let lrn = rmap.get(alen)?;
-                match find_run_slice(ctx, st, rn, lrn)? {
+                let (lrow, _) = bytes_len_row(alen, rmap, &st.regs)?;
+                match find_run_slice(ctx, st, rn, &lrow)? {
                     SpecVal::Buf(b) => Some(SExpr::List(vec![
                         SExpr::Atom("name".to_string()),
                         SExpr::Atom(b),
@@ -1569,13 +1592,15 @@ fn check_call_quiet_with_hidden(
                     ));
                 }
                 if !hidden.contains(&a.name) {
-                    let Some(lrn) = cruns.rmap.get(alen) else {
+                    let Some((lrow, lrn_opt)) = bytes_len_row(alen, &cruns.rmap, &st.regs) else {
                         return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
                     };
-                    if st.marks[lrn] {
-                        return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
+                    if let Some(ref lrn) = lrn_opt {
+                        if st.marks[lrn] {
+                            return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
+                        }
                     }
-                    let Some(match_b) = find_run_slice(ctx, st, rn, lrn) else {
+                    let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) else {
                         return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
                     };
                     let bnm = match &match_b {
@@ -1684,8 +1709,8 @@ pub fn do_sym_call(
         for (i, a) in c.args.iter().enumerate() {
             let rn = &c_arg_regs[i];
             if let ArgKind::Bytes(alen) = &a.kind {
-                if let Some(lrn) = cruns.rmap.get(alen) {
-                    if let Some(match_b) = find_run_slice(ctx, st, rn, lrn) {
+                if let Some((lrow, _)) = bytes_len_row(alen, &cruns.rmap, &st.regs) {
+                    if let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) {
                         req_env.insert(a.name.clone(), match_b);
                         continue;
                     }
@@ -1807,7 +1832,7 @@ pub fn do_sym_call(
                         if off.v.is_empty() {
                             if let Some(c0) = off.c.to_usize() {
                                 if (c0 % 4) == 0
-                                    && st.facts.plain(&r_sub(&r_var(lr), &r_const_u64((c0 + 64 * nb) as u64)))
+                                    && st.facts.plain(&r_sub(&lr.row(), &r_const_u64((c0 + 64 * nb) as u64)))
                                 {
                                     let j = ctx.fixeds_list.len() + ctx.inouts_list.len() + kr;
                                     lids = Some(
@@ -1947,8 +1972,8 @@ pub fn do_sym_call(
         for (i, a) in c.args.iter().enumerate() {
             let rn = &c_arg_regs[i];
             if let ArgKind::Bytes(alen) = &a.kind {
-                let Some(lrn) = cruns.rmap.get(alen) else { continue };
-                let Some(match_b) = find_run_slice(ctx, st, rn, lrn) else {
+                let Some((lrow, _)) = bytes_len_row(alen, &cruns.rmap, &st.regs) else { continue };
+                let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) else {
                     return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
                 };
                 cenv.insert(a.name.clone(), match_b);
@@ -2029,8 +2054,8 @@ pub fn do_sym_call(
                     wenv_b.insert(a.name.clone(), WVal::Num(st.regs[rn].clone()));
                 }
                 ArgKind::Bytes(alen) => {
-                    if let Some(lrn) = cruns.rmap.get(alen) {
-                        let Some((br, off, lrow)) = region_part(ctx, st, rn, lrn) else {
+                    if let Some((lrow, _)) = bytes_len_row(alen, &cruns.rmap, &st.regs) {
+                        let Some((br, off, lrow)) = region_part(ctx, st, rn, &lrow) else {
                             return Err(format!(
                                 "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
                                 a.name
@@ -2149,8 +2174,8 @@ pub fn do_sym_call(
                 }
             }
             ArgKind::Bytes(alen) => {
-                if let Some(lrn) = cruns.rmap.get(alen) {
-                    let Some((br, off, lrow)) = region_part(ctx, st, rn, lrn) else {
+                if let Some((lrow, _)) = bytes_len_row(alen, &cruns.rmap, &st.regs) {
+                    let Some((br, off, lrow)) = region_part(ctx, st, rn, &lrow) else {
                         return Err(format!(
                             "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
                             a.name

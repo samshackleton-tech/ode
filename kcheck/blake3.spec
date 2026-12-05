@@ -176,9 +176,9 @@ def iv_words() { [word(IV[i]) for i in 0..8] }
 // them is in proofs/: the inner contracts, of the functions this one calls, and for a few loops a place. A
 // reader of this contract need not read those: if one were wrong, the verifier would refuse the function it
 // is of, or the function that relies on it.
-contract b3l_hashr(out: 32 bytes, input: len bytes, len: number, key: 32 bytes, flags: byte, plat: any) {
+contract b3l_hashr(out: cv, input: len bytes, len: number, key: cv, flags: byte, plat: any) {
     requires disjoint(out, input, key, 1)
-    ensures out = bytes_of(hash_words(words(key), flags, input))
+    ensures out = hash_words(key, flags, input)
     trace depends on len, flags, plat
     stack 18688 + 384 * bits(len / 1024)
     needs sse41

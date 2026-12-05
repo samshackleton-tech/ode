@@ -195,8 +195,8 @@ class TestTableFeaturesAndOracle(unittest.TestCase):
     def test_01_table_feature_order_and_locked_row_counts(self):
         x86_rows = table.read(X86_TAB)
         arm_rows = table.read(ARM_TAB)
-        self.assertEqual(len(x86_rows), 115)
-        self.assertEqual(len(arm_rows), 73)
+        self.assertEqual(len(x86_rows), 117)
+        self.assertEqual(len(arm_rows), 74)
 
         xf = table.features(X86_TAB)
         self.assertEqual(set(xf.keys()), {"sse41", "avx", "avx2", "avx512", "sha"})
@@ -684,9 +684,9 @@ fn f(x: u64, plat: u64) -> u64
         src_blend = """\
 def b(a, c) { [c[0], a[1], c[2], a[3]] }
 
-fn f(out: 16 bytes, a: 16 bytes, c: 16 bytes)
+fn f(out: 4 u32, a: 4 u32, c: 4 u32)
     requires disjoint(out, a, c, 1)
-    ensures out = bytes_of(b(words(a), words(c)))
+    ensures out = b(a, c)
     trace depends on nothing
 for x86_64 {
     let va: u32x4 := a.u32x4(0)
@@ -707,9 +707,9 @@ for x86_64 {
 use spec = "wcnemo3me6sc6h3bhpmf643xiljll7sxguyi3eyguff6p36gx6yq"
 def su0(x, y) { [x[0] + spec.sm_s0(x[1]), x[1] + spec.sm_s0(x[2]), x[2] + spec.sm_s0(x[3]), x[3] + spec.sm_s0(y[0])] }
 
-fn f(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn f(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(su0(words(a), words(b)))
+    ensures out = su0(a, b)
     trace depends on nothing
 for arm64 {
     var x: u32x4 := a.u32x4(0)
@@ -782,9 +782,9 @@ for arm64 {
         src_prop = """\
 def add4_w(a, b) { [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]] }
 
-fn h(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn h(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(add4_w(words(a), words(b)))
+    ensures out = add4_w(a, b)
     trace depends on nothing
 for x86_64 {
     let va: u32x4 := a.u32x4(0)
@@ -792,9 +792,9 @@ for x86_64 {
     out.u32x4(0) := va +% vb
 }
 
-fn caller(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn caller(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(add4_w(words(a), words(b)))
+    ensures out = add4_w(a, b)
     trace depends on nothing
 for x86_64 {
     h(out, a, b)

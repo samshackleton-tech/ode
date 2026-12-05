@@ -278,10 +278,12 @@ def layout_kind(arg, kind, lay):
     part = lambda at, n: ("slice", ("name", arg), ("num", at), ("num", at + n))
     for field, f in lay["fields"].items():
         m = re.fullmatch(r"(\d+) bytes", f["kind"])
+        m_u32 = re.fullmatch(r"(\d+) u32", f["kind"])
         if f["count"] is not None: raise SystemExit(f"statement: the layout {kind} has a field that is several things ({field}): the verifier in Lean does not read that yet")
         if f["below"] is not None and f["kind"] not in ("number", "byte"):
             raise SystemExit(f"statement: the layout {kind} says `below` of a field that is no number ({field})")
         if f["kind"] == "cv": x = ("call", "words", [part(f["at"], 32)])
+        elif m_u32: x = ("call", "words", [part(f["at"], 4 * int(m_u32.group(1)))])
         elif m: x = part(f["at"], int(m.group(1)))
         elif f["kind"] in ("number", "byte"):
             x = ("call", "number.le", [part(f["at"], 8)])
@@ -308,6 +310,7 @@ def record_words(kind, lay, e, name):
     at, parts = 0, []
     for field, f in sorted(lay["fields"].items(), key=lambda item: item[1]["at"]):
         m = re.fullmatch(r"(\d+) bytes", f["kind"])
+        m_u32 = re.fullmatch(r"(\d+) u32", f["kind"])
         if f["count"] is not None or f["at"] != at:
             raise SystemExit(f"statement: the contract of {name} writes a record of the layout {kind}, whose fields do not lie one after another, each one thing: not read yet")
         if f["below"] is not None and f["kind"] not in ("number", "byte"):
@@ -316,6 +319,10 @@ def record_words(kind, lay, e, name):
         if f["kind"] == "cv":
             x = ("field", e, field)
             parts.append(("ifx", ("bin", "==", ("call", "len", [x]), ("num", 8)), x, none)); at += 32
+        elif m_u32:
+            nwords = int(m_u32.group(1))
+            x = ("field", e, field)
+            parts.append(("ifx", ("bin", "==", ("call", "len", [x]), ("num", nwords)), x, none)); at += 4 * nwords
         elif m and int(m.group(1)) % 4 == 0:
             nbytes = int(m.group(1))
             x = ("field", e, field)
@@ -366,7 +373,12 @@ def by_kind(e, kinds, name):
     if e[0] == "call": return ("call", e[1], [by_kind(a, kinds, name) for a in e[2]])
     if e[0] == "list": return ("list", [by_kind(a, kinds, name) for a in e[1]])
     if e[0] == "index": return ("index", by_kind(e[1], kinds, name), by_kind(e[2], kinds, name))
-    if e[0] == "slice": return ("slice", by_kind(e[1], kinds, name), by_kind(e[2], kinds, name), by_kind(e[3], kinds, name))
+    if e[0] == "slice":
+        if e[1][0] == "name" and e[1][1] in kinds and kinds[e[1][1]] is WORDS:
+            lo = ("bin", "*", ("num", 4), by_kind(e[2], kinds, name))
+            hi = ("bin", "*", ("num", 4), by_kind(e[3], kinds, name))
+            return ("call", "words", [("slice", e[1], lo, hi)])
+        return ("slice", by_kind(e[1], kinds, name), by_kind(e[2], kinds, name), by_kind(e[3], kinds, name))
     if e[0] == "field":
         # (a field of an argument that is a record: that field's own expression, so that the record's other
         # fields are not worked out; each field of such a record has a value, so nothing is lost)
@@ -387,6 +399,12 @@ def kinds_of(c, name, layouts={}):
     (a layout); the four bytes an argument of the kind `bytes a b c d` names."""
     laid = {arg: layout_kind(arg, kind, layouts[kind]) for arg, kind in c["args"] if kind in layouts}
     kinds = {arg: KINDS[kind][1] for arg, kind in c["args"] if kind in KINDS}
+    for arg, kind in c["args"]:
+        m_u32 = re.fullmatch(r"(\d+) u32", kind)
+        if m_u32:
+            if int(m_u32.group(1)) < 1:
+                raise SystemExit(f"statement: the contract of {name} has `{arg}: {kind}`, which holds no words")
+            kinds[arg] = WORDS
     kinds.update({arg: laid[arg][1] for arg in laid})
     kinds.update({arg: no_value(arg) for arg, kind in c["args"] if kind == "any"})
     names = [arg for arg, _ in c["args"]]
@@ -559,10 +577,12 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     # `bytes a b c d`: a number in a register whose four low bytes those names stand for.
     tables = {arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ inputs", kind)}
     values = {arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ cvs", kind)}
+    u32_runs = {arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ u32", kind)}
     packed = {arg: kind.split()[1:] for arg, kind in c["args"] if re.fullmatch(r"bytes( \w+)+", kind)}
     if tables and dict(c["args"]).get("n") != "number": raise SystemExit(f"statement: the contract of {name} has a table of inputs and no number n of their blocks")
     sizes.update({arg: 8 * count for arg, count in tables.items()})
     sizes.update({arg: 32 * count for arg, count in values.items()})
+    sizes.update({arg: 4 * count for arg, count in u32_runs.items()})
     sizes.update({arg: None for arg in packed})
     sizes.update({arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ bytes", kind)})
     said = sorted({kind for arg, kind in c["args"] if arg in kinds})     # (for messages)
@@ -580,16 +600,6 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         ):
             raise SystemExit(f"statement: the contract of {name} has `writes {sp}`, which is not a writable buffer parameter")
     written = list(dict.fromkeys(leaf_written + list(c["spoils"])))
-    # A written `N bytes` (N % 4 == 0) whose ensures is `bytes_of(...)` is treated as word-level (`inout` + `ensuresw`),
-    # matching `cv` and allowing callees like `compress_in_place` to read back bytes the function wrote to `out`.
-    word_out_bytes = {
-        leaf["name"] for leaf in c["leaves"]
-        if leaf["index"] is None and leaf["each"] is None and leaf["cond"] is None and leaf["part"] is None
-        and leaf["name"] not in kinds and leaf["name"] not in laid and leaf["name"] not in values
-        and leaf["expr"][0] == "call" and leaf["expr"][1] == "bytes_of"
-        and any(arg == leaf["name"] and re.fullmatch(r"\d+ bytes", kind) and int(kind.split()[0]) % 4 == 0
-                for arg, kind in c["args"])
-    }
     num_args = {arg for arg, kind in c["args"] if kind == "number"}
     given_map = {}
     for g in c["given"]:
@@ -609,9 +619,9 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         m = re.fullmatch(r"(\w+) bytes", kind)
         if kind == "number" and arg not in written: out.append(f"arg {arg} number")
         elif m and not m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} bytes {m.group(1)}")
-        elif m and m.group(1).isdigit() and arg in word_out_bytes: out.append(f"arg {arg} inout {int(m.group(1))}")
         elif m and m.group(1).isdigit() and arg in written: out.append(f"arg {arg} out {int(m.group(1))}")
-        elif m and m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} fixed {int(m.group(1))}")
+        elif m and m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} bytes {int(m.group(1))}")
+        elif arg in u32_runs: out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {4 * u32_runs[arg]}")
         elif arg in tables and arg not in written: out += [f"arg {arg} fixed {8 * tables[arg]}", f"lanes {arg} n"]
         elif arg in values and arg in written: out.append(f"arg {arg} out {32 * values[arg]}")
         elif kind == "cvs" and arg not in written:
@@ -693,12 +703,19 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         missing = [(w, o) for w in written for o in addresses if o != w and ((w, o) if w < o else (o, w)) not in dj_pairs]
         if missing:
             raise SystemExit(f"statement: the contract of {name} does not say `requires disjoint({', '.join(addresses)}, 1)`: what it writes is taken to overlap nothing else it is given")
+    seen_aligns = set()
     for aname, al in (c.get("aligns") or []):
         if aname not in all_params:
             raise SystemExit(f"statement: the contract of {name} has `requires aligned({aname}, {al})`, but `{aname}` is not a parameter")
         if al < 2 or (al & (al - 1)) != 0:
             raise SystemExit(f"statement: the contract of {name} has invalid alignment {al} for `{aname}` (must be a power of two >= 2)")
-        out.append(f"align {aname} {al}")
+        if (aname, al) not in seen_aligns:
+            seen_aligns.add((aname, al))
+            out.append(f"align {aname} {al}")
+    for aname in u32_runs:
+        if (aname, 4) not in seen_aligns:
+            seen_aligns.add((aname, 4))
+            out.append(f"align {aname} 4")
     seen_dj = set()
     for bufs, gran in dj_clauses:
         if gran < 1 or (gran & (gran - 1)) != 0:
@@ -728,7 +745,21 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     out += [f"hidden {arg}" for arg, kind in c["args"] if not in_register(arg) and arg not in c["trace"] and arg not in written and arg not in tables]
     out += [f"hidden {arg}" for arg, kind in c["args"] if in_register(arg) and arg not in c["trace"]]
     if [arg for arg in written if arg in c["trace"] and arg not in kinds]: raise SystemExit(f"statement: the contract of {name}: the trace depends on a run it writes: the verifier in Lean does not read that yet")
-    if r is not None and kinds: raise SystemExit(f"statement: the contract of {name} returns a number beside arguments of the kinds {', '.join(said)}: not read yet")
+    def _expr_names(e):
+        if not isinstance(e, tuple) or not e:
+            return set()
+        if e[0] == "name":
+            return {e[1]}
+        out_n = set()
+        for x in e[1:]:
+            if isinstance(x, tuple):
+                out_n |= _expr_names(x)
+            elif isinstance(x, list):
+                for y in x:
+                    out_n |= _expr_names(y)
+        return out_n
+    if r is not None and kinds and (_expr_names(r) & set(kinds)):
+        raise SystemExit(f"statement: the contract of {name} returns a number beside arguments of the kinds {', '.join(said)}: not read yet")
     # A name in an expression of the contract that is no argument's and is a constant of the specification is
     # that constant (as in a definition).
     scope = Scope(consts, frozenset(names) | frozenset(kinds))
@@ -776,9 +807,6 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             # a whole run of words: its bytes are those of the words said, the lowest byte of each first
             if leaf["part"] is not None: raise SystemExit(f"statement: the contract of {name} has an `ensures` of a part of a run of words, which the verifier in Lean does not read yet")
             out.append(f"ensuresw {leaf['name']} " + sexp(("call", "bytes_of", [by_kind(leaf["expr"], kinds, name)]), seqs, scope))
-            continue
-        if leaf["name"] in word_out_bytes:
-            out.append(f"ensuresw {leaf['name']} " + sexp(by_kind(leaf["expr"], kinds, name), seqs, scope))
             continue
         if kinds: raise SystemExit(f"statement: the contract of {name} has an `ensures` of bytes beside arguments of the kinds {', '.join(said)}: not read yet")
         arg_kind = dict(c["args"]).get(leaf["name"])

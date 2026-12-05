@@ -101,9 +101,9 @@ def xor_mix(x) {
     [x[0] ^ x[1] ^ x[2], x[1], x[2], x[3]]
 }
 
-fn tight_vec(out: 16 bytes, inp: 16 bytes)
+fn tight_vec(out: 4 u32, inp: 4 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(xor_mix(words(inp)))
+    ensures out = xor_mix(inp)
 for x86_64 needs avx {
     let v1: u32x4 := inp.u32x4(0)
     let v2: u32x4 := inp.u32x4(0)

@@ -232,8 +232,8 @@ class FullHashr(unittest.TestCase):
             # Functional postcondition
             ("b3l_hashr wrong ensures (flags + 1)",
              "b3l_hashr", ORDER,
-             once("ensures out = bytes_of(hash_words(words(key), flags, input))",
-                  "ensures out = bytes_of(hash_words(words(key), flags + 1, input))")),
+             once("ensures out = hash_words(key, flags, input)",
+                  "ensures out = hash_words(key, flags + 1, input)")),
         ]
         for label, target, deps, edit in cases:
             with self.subTest(label):

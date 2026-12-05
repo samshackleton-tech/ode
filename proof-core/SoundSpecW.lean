@@ -788,6 +788,11 @@ theorem flatKey_den (wf : WF ctx s) {v : WVal} {a : Val} {k : Key}
       simp only [flatKey, Option.some.injEq] at h; subst h
       have e1 : (ρ l).toNat = s0.reg l := by rw [hl]; omega
       simp only [Key.val, ev_var, ev_const, e1, Int.toNat_zero, Nat.add_zero]
+  | run r n =>
+    cases hd with
+    | run _ _ hb =>
+      simp only [flatKey, Option.some.injEq] at h; subst h
+      simp only [Key.val, ev_const, Int.toNat_zero, Nat.add_zero, Int.toNat_natCast]
   | part r off n =>
     cases hd with
     | part _ _ _ hb =>
@@ -3006,7 +3011,7 @@ theorem inoutsIn_tail {y : String × Nat × Nat} (a : String × Kind) (r : Nat) 
   obtain ⟨n, k⟩ := a
   cases k <;> simp [inoutsIn, m]
 
-theorem regionsIn_tail (c : Contract) {y : Nat × Nat} (a : String × Kind) (r : Nat) {args : List (String × Kind)} {regs : List Nat}
+theorem regionsIn_tail (c : Contract) {y : Nat × RegionLen} (a : String × Kind) (r : Nat) {args : List (String × Kind)} {regs : List Nat}
     (m : y ∈ regionsIn c args regs) : y ∈ regionsIn c (a :: args) (r :: regs) := by
   obtain ⟨n, k⟩ := a
   cases k with
@@ -3015,6 +3020,7 @@ theorem regionsIn_tail (c : Contract) {y : Nat × Nat} (a : String × Kind) (r :
     cases c.regOf len with
     | none => exact m
     | some l => exact List.mem_cons_of_mem _ m
+  | bytesConst _ => exact List.mem_cons_of_mem _ m
   | number => simpa [regionsIn] using m
   | out _ => simpa [regionsIn] using m
   | fixed _ => simpa [regionsIn] using m
@@ -3032,7 +3038,7 @@ theorem wenvIn_sound (H : Holds ctx s0 ρ s st) {T : List Node} (c : Contract) (
     ∀ (args : List (String × Kind)) (regs : List Nat), (∀ r ∈ regs, r < ctx.nreg) →
       (∀ x r n, (x, r, n) ∈ fixedsIn args regs → ∀ k, k < n → (s0.mem (s0.reg r + k)).val < 256) →
       (∀ x r n, (x, r, n) ∈ inoutsIn args regs → ∀ k, k < n → (s0.mem (s0.reg r + k)).val < 256) →
-      (∀ r l, (r, l) ∈ regionsIn c args regs → ∀ k, k < s0.reg l → (s0.mem (s0.reg r + k)).val < 256) →
+      (∀ r l, (r, l) ∈ regionsIn c args regs → ∀ k, k < l.val s0 → (s0.mem (s0.reg r + k)).val < 256) →
       EnvDen ctx s0 ρ T (wenvIn c args regs) (envWIn c s0 args regs)
   | [], _, _, _, _, _ => by simp [wenvIn, envWIn, EnvDen]
   | _ :: _, [], _, _, _, _ => by simp [wenvIn, envWIn, EnvDen]
@@ -3055,7 +3061,12 @@ theorem wenvIn_sound (H : Holds ctx s0 ρ s st) {T : List Node} (c : Contract) (
         refine ⟨rfl, ?_, ih⟩
         simp only [Val.bytes, List.map_map]
         exact WDen.region r l (H.entry l (Nat.lt_of_lt_of_le (argRegs_lt (regOfIn_mem len c.args c.argRegs l hlen)) hc))
-          (hrg r l (by simp [regionsIn, hlen]))
+          (hrg r (.reg l) (by simp [regionsIn, hlen]))
+    | bytesConst count =>
+      simp only [wenvIn, envWIn]
+      refine ⟨rfl, ?_, ih⟩
+      simp only [Val.bytes, List.map_map]
+      exact WDen.run r count (hrg r (.const count) (by simp [regionsIn]))
     | out k =>
       simp only [wenvIn, envWIn]
       exact ih

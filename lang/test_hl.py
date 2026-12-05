@@ -335,9 +335,9 @@ def arx1(w) {
     [ s1, s2, s3, s0 ]
 }
 
-fn hl_vec_add(out: 16 bytes, inp: 32 bytes)
+fn hl_vec_add(out: 4 u32, inp: 8 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(arx1(words(inp)))
+    ensures out = arx1(inp)
     stack 0
 {
     for x86_64 needs avx needs avx512 {
@@ -375,9 +375,9 @@ def arx12(w) {
     [ s0, s1, s2, s3 ]
 }
 
-fn hl_rotl_nested(out: 16 bytes, inp: 32 bytes)
+fn hl_rotl_nested(out: 4 u32, inp: 8 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(arx12(words(inp)))
+    ensures out = arx12(inp)
 {
     for x86_64 needs avx {
         let u8: u32x4 := inp.u32x4(0)
@@ -475,9 +475,9 @@ def zip32_words(w) {
     [ w[0], w[4], w[1], w[5], w[2], w[6], w[3], w[7] ]
 }
 
-fn hl_zip_demo(out: 32 bytes, src: 32 bytes)
+fn hl_zip_demo(out: 8 u32, src: 8 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(zip32_words(words(src)))
+    ensures out = zip32_words(src)
     stack 0
 for x86_64 needs avx {
     let a: u32x4 := src.u32x4(0)
@@ -665,9 +665,9 @@ inline fn add_sig1(var acc: u32x4, e: u32x4) {
     acc +%= s1
 }
 
-fn hl_sha256_big_sigma_4x(out: 16 bytes, a: 16 bytes, e: 16 bytes)
+fn hl_sha256_big_sigma_4x(out: 4 u32, a: 4 u32, e: 4 u32)
     requires disjoint(out, a, e, 1)
-    ensures out = bytes_of(big_sigma_4x(words(a), words(e)))
+    ensures out = big_sigma_4x(a, e)
     stack 0
 for x86_64 needs avx {
     let va: u32x4 := a.u32x4(0)
@@ -940,9 +940,9 @@ def add4_w(a, b) {
     [ a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3] ]
 }
 
-fn add_vec4(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn add_vec4(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(add4_w(words(a), words(b)))
+    ensures out = add4_w(a, b)
     trace depends on nothing
 {
     let va: u32x4 := a.u32x4(0)

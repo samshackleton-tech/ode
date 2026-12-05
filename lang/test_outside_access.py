@@ -78,7 +78,7 @@ def writing(arch, size, times, last):
     words = ", ".join(f"w[{i}]" for i in range(size // 4))
     body = [TAKE[size][arch]] + [PUT[size][arch].replace("OFF", str(k * size)) for k in range(times)] + [PUT[size][arch].replace("OFF", str(last))]
     return (f"def over(w) {{ [{', '.join([words] * times)}] }}\n"
-            f"fn f(out: {size * times} bytes, a: {size} bytes)\n    requires disjoint(out, a, 1)\n    ensures out = bytes_of(over(words(a)))\n"
+            f"fn f(out: {(size * times) // 4} u32, a: {size // 4} u32)\n    requires disjoint(out, a, 1)\n    ensures out = over(a)\n"
             f"    trace depends on nothing\n    stack 0\n{HEAD[arch]}\n" + "".join(f"    {insn}\n" for insn in body) + "    ret\n}\n")
 
 
@@ -166,9 +166,9 @@ class OutsideAccessTests(unittest.TestCase):
         # in the high-level language the statement is given
         hl = """\
 def same(w) { w[0..4] }
-fn f(out: 16 bytes, a: 32 bytes)
+fn f(out: 4 u32, a: 8 u32)
     requires disjoint(out, a, 1)
-    ensures out = bytes_of(same(words(a)))
+    ensures out = same(a)
 {
     let x: u32x4 := a.u32x4(0)
     let y: u32x4 := a.u32x4(16)
@@ -244,9 +244,9 @@ fn f(a: 16 bytes) -> u64
     def test_04_stores_laid_closer_than_they_are_long_run_past_a_buffer_of_the_stack(self):
         src = """\
 def same(w) { w }
-fn f(out: 16 bytes, a: 16 bytes)
+fn f(out: 4 u32, a: 4 u32)
     requires disjoint(out, a, 1)
-    ensures out = bytes_of(same(words(a)))
+    ensures out = same(a)
 {
     buf s[32] align 16
     let x: u32x4 := a.u32x4(0)
@@ -271,15 +271,15 @@ fn f(out: 16 bytes, a: 16 bytes)
     def test_06_an_access_of_a_called_function_is_its_caller_s(self):
         src = """\
 def same(w) { w }
-fn h(out: 16 bytes, q: 16 bytes)
+fn h(out: 4 u32, q: 4 u32)
     requires disjoint(out, q, 1)
-    ensures out = bytes_of(same(words(q)))
+    ensures out = same(q)
 {
     out.u32x4(0) := q.u32x4(0)
 }
-fn f(out: 16 bytes, p: 16 bytes)
+fn f(out: 4 u32, p: 4 u32)
     requires disjoint(out, p, 1)
-    ensures out = bytes_of(same(words(p)))
+    ensures out = same(p)
 {
     h(out, p)
 }
@@ -351,9 +351,9 @@ fn f(out: 16 bytes, p: 16 bytes)
     def test_09_the_lane_trace_has_no_word_of_the_next_argument(self):
         src = """\
 def same(w) { w[0..4] }
-fn f(out: 16 bytes, a: 64 bytes, b: 64 bytes)
+fn f(out: 4 u32, a: 16 u32, b: 16 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(same(words(a)))
+    ensures out = same(a)
 {
     out.u32x4(0) := a.u32x4(56)
 }

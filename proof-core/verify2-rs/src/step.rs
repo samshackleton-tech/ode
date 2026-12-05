@@ -252,6 +252,26 @@ pub fn sym_load_words(
             }
         }
     }
+    for (k_reg, &(br, lr)) in ctx.regions_list.iter().enumerate() {
+        if addr.coeff_is_one(br) {
+            let off = r_sub(addr, &r_var(br));
+            if !off.v.is_empty() {
+                return Err("word load at non-constant region offset".to_string());
+            }
+            if let Some(c) = off.c.to_usize() {
+                if (c % 4) == 0 {
+                    if let Some(end) = width.checked_mul(4).and_then(|w| c.checked_add(w)) {
+                        entail(&st.facts, &r_sub(&lr.row(), &r_const_u64(end as u64)), stream)?;
+                        let j = ctx.fixeds_list.len() + ctx.inouts_list.len() + k_reg;
+                        return Ok((0..width)
+                            .map(|m| st.tab.intern(WordNode::Input(j, c / 4 + m)))
+                            .collect());
+                    }
+                }
+            }
+            return Err("word load outside byte region or misaligned".to_string());
+        }
+    }
     Err("word load address does not fall in any readable word buffer or stack frame".to_string())
 }
 

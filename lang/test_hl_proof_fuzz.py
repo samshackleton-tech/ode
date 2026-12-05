@@ -187,9 +187,9 @@ inline fn mix_pair(var dst: u32x4, b: u32x4, const kr: u64, const ks: u64) {{
     let m: u32x4 := dst & b
     dst := (rot ^ s2) {op_mid} m
 }}
-fn fuzz_simd_{seed}(out: 32 bytes, inp: 48 bytes)
+fn fuzz_simd_{seed}(out: 8 u32, inp: 12 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(simd_spec(words(inp)))
+    ensures out = simd_spec(inp)
     stack 256
 {{
     buf scratch[32] align 16
@@ -467,9 +467,9 @@ fn fuzz_u64_{seed}(arr: n bytes, n: number, hdr: m bytes, m: number) -> u64
 def rot_copy(w) {{
     [(w[i] >>> {rot}) for i in 0..8]
 }}
-fn fuzz_stream_{seed}(out: 32 bytes, inp: 32 bytes)
+fn fuzz_stream_{seed}(out: 8 u32, inp: 8 u32)
     requires disjoint(out, inp, 64), aligned(out, 16)
-    ensures out = bytes_of(rot_copy(words(inp)))
+    ensures out = rot_copy(inp)
     stack 0
 for x86_64 {{
     let v0: u32x4 := inp.u32x4(0)

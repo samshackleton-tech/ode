@@ -140,9 +140,9 @@ fn top_mid(a: n bytes, n: u64) -> u64
 
 # A callee with vectors: on x86-64 it needs AVX, and so does whoever calls it.
 VLEAF = """\
-fn vleaf(out: 16 bytes, inp: 32 bytes)
+fn vleaf(out: 4 u32, inp: 8 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(vx(words(inp)))
+    ensures out = vx(inp)
 {
     var a: u32x4 := inp.u32x4(0)
     let b: u32x4 := inp.u32x4(16)
@@ -151,9 +151,9 @@ fn vleaf(out: 16 bytes, inp: 32 bytes)
 }
 """
 VTOP = """\
-fn vtop(out: 16 bytes, inp: 32 bytes)
+fn vtop(out: 4 u32, inp: 8 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(vx(words(inp)))
+    ensures out = vx(inp)
 {
     vleaf(out, inp)
 }

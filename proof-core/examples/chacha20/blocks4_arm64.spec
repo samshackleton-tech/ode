@@ -60,8 +60,8 @@ def chacha20_blocks4(s) {
     chacha20_block(with_ctr(s, 2)) ++ chacha20_block(with_ctr(s, 3))
 }
 
-contract ode_chacha20_blocks4_arm64(out: 256 bytes, state: 64 bytes) {
+contract ode_chacha20_blocks4_arm64(out: 64 u32, state: 16 u32) {
     requires disjoint(out, state, 1)
-    ensures out = bytes_of(chacha20_blocks4(words(state)))
+    ensures out = chacha20_blocks4(state)
     stack 48
 }

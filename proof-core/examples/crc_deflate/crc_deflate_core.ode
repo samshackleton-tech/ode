@@ -48,9 +48,9 @@ def crc_word_4(cs, ds, ps) {
     [crc_word_w(cs[i], ds[i], ps[i], ps[4 + i], ps[8 + i]) for i in 0..4]
 }
 
-fn crc32_byte_4way(out: 16 bytes, crc_in: 16 bytes, data_in: 16 bytes, params: 48 bytes)
+fn crc32_byte_4way(out: 4 u32, crc_in: 4 u32, data_in: 4 u32, params: 12 u32)
     requires disjoint(out, crc_in, data_in, params, 1)
-    ensures out = bytes_of(crc_byte_4(words(crc_in), words(data_in), words(params)))
+    ensures out = crc_byte_4(crc_in, data_in, params)
     trace depends on nothing
     stack 0
 {
@@ -68,9 +68,9 @@ fn crc32_byte_4way(out: 16 bytes, crc_in: 16 bytes, data_in: 16 bytes, params: 4
     out.u32x4(0) := c
 }
 
-fn crc32_word_4way(out: 16 bytes, crc_in: 16 bytes, data_in: 16 bytes, params: 48 bytes)
+fn crc32_word_4way(out: 4 u32, crc_in: 4 u32, data_in: 4 u32, params: 12 u32)
     requires disjoint(out, crc_in, data_in, params, 1)
-    ensures out = bytes_of(crc_word_4(words(crc_in), words(data_in), words(params)))
+    ensures out = crc_word_4(crc_in, data_in, params)
     trace depends on nothing
     stack 0
 {

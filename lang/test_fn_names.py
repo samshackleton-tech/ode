@@ -192,9 +192,9 @@ class FnNameTests(unittest.TestCase):
 
     VEC = """\
 def rot(w) { [ w[1], w[2], w[3], w[4] ] }
-fn f(out: 16 bytes, inp: 32 bytes)
+fn f(out: 4 u32, inp: 8 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(rot(words(inp)))
+    ensures out = rot(inp)
 {
     let x: u32x4 := inp.u32x4(0)
     let y: u32x4 := inp.u32x4(16)
@@ -205,9 +205,9 @@ fn f(out: 16 bytes, inp: 32 bytes)
     BOTH = """\
 use lib = "HASH"
 def rot(w) { [ w[1], w[2], w[3], w[4] ] }
-fn f(out: 16 bytes, inp: 32 bytes, buf: n bytes, n: number) -> u64
+fn f(out: 4 u32, inp: 8 u32, buf: n bytes, n: number) -> u64
     requires disjoint(out, inp, buf, 1), 256 <= n, n <= 4096
-    ensures out = bytes_of(rot(words(inp)))
+    ensures out = rot(inp)
     returns buf[7]
     trace depends on n
 {
@@ -247,16 +247,16 @@ fn f(out: 16 bytes, inp: 32 bytes, buf: n bytes, n: number) -> u64
 
     VPAIR = """\
 def vx(w) { [ w[0] ^ w[4], w[1] ^ w[5], w[2] ^ w[6], w[3] ^ w[7] ] }
-fn NAME(out: 16 bytes, inp: 32 bytes)
+fn NAME(out: 4 u32, inp: 8 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(vx(words(inp)))
+    ensures out = vx(inp)
 {
     let a: u32x4 := inp.u32x4(0) ^ inp.u32x4(16)
     out.u32x4(0) := a
 }
-fn f(out: 16 bytes, inp: 32 bytes)
+fn f(out: 4 u32, inp: 8 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(vx(words(inp)))
+    ensures out = vx(inp)
 {
     NAME(out, inp)
 }
@@ -264,9 +264,9 @@ fn f(out: 16 bytes, inp: 32 bytes)
     DATA = """\
 data NAME = 1, 2, 3, 4
 def mixed(w) { [ w[0] ^ word(1), w[1] ^ word(2), w[2] ^ word(3), w[3] ^ word(4) ] }
-fn f(out: 16 bytes, inp: 16 bytes)
+fn f(out: 4 u32, inp: 4 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(mixed(words(inp)))
+    ensures out = mixed(inp)
 for x86_64 {
     let x: u32x4 := inp.u32x4(0)
     out.u32x4(0) := x ^ const_u32x4(NAME)

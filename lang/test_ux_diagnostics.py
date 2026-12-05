@@ -141,9 +141,9 @@ fn sum_noprog(a: n bytes, n: u64) -> u64
         # hint MUST explain loop frame generalization + `unroll`, NOT scalar-vs-vector.
         src_loop_buf = """\
 def add7(w) { [w[i] + w[i] + w[i] + w[i] + w[i] + w[i] + w[i] for i in 0..4] }
-fn vec_loop_buf(out: 16 bytes, inp: 16 bytes)
+fn vec_loop_buf(out: 4 u32, inp: 4 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(add7(words(inp)))
+    ensures out = add7(inp)
     trace depends on nothing
     stack 64
 {
@@ -433,9 +433,9 @@ fn over_stk(x: u64) -> u64
     def test_07_advise_lanes_both_targets_and_zero_quickstart_leakage(self):
         src_vec = """\
 def mix4(a, b) { [a[0] + b[0], a[2] + b[2], a[1] + b[1], a[3] + b[3]] }
-fn lane_demo(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn lane_demo(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, 1), disjoint(out, b, 1)
-    ensures out = bytes_of(mix4(words(a), words(b)))
+    ensures out = mix4(a, b)
     trace depends on nothing
 {
     let va: u32x4 := a.u32x4(0)
@@ -530,9 +530,9 @@ fn early_ret(b: n bytes, n: number) -> u64
         # 2. Vector shift-XOR `(t << 12) ^ (t >> 20)` pinpoints `|` vs `^` on word-verifier refusal
         src_sxor = """\
 def rot12(xs) { [xs[0] >>> 20, xs[1] >>> 20, xs[2] >>> 20, xs[3] >>> 20] }
-fn bad_rot(out: 16 bytes, src: 16 bytes)
+fn bad_rot(out: 4 u32, src: 4 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(rot12(words(src)))
+    ensures out = rot12(src)
     trace depends on nothing
 {
     let t: u32x4 := src.u32x4(0)
@@ -634,9 +634,9 @@ fn nested_spill(a: number, b: number, c: number, d: number, e: number, f: number
         #    (never emit broken `vmovdqu [0], xmm*` or `str q*, [v*, 0]` assembly).
         src_stk_zmm = """\
 def id16(xs) { [xs[0], xs[1], xs[2], xs[3]] }
-fn bad_stk_zmm(out: 16 bytes, blocks: 64 bytes)
+fn bad_stk_zmm(out: 4 u32, blocks: 16 u32)
     requires disjoint(out, blocks, 1)
-    ensures out = bytes_of(id16(words(blocks)))
+    ensures out = id16(blocks)
     trace depends on nothing
     stack 128
 for x86_64 needs avx needs avx512 {
@@ -653,9 +653,9 @@ for x86_64 needs avx needs avx512 {
 
         src_reg_vec = """\
 def id4(xs) { [xs[0], xs[1], xs[2], xs[3]] }
-fn bad_reg_vec(out: 16 bytes, src: 16 bytes)
+fn bad_reg_vec(out: 4 u32, src: 4 u32)
     requires disjoint(out, src, 1)
-    ensures out = bytes_of(id4(words(src)))
+    ensures out = id4(src)
     trace depends on nothing
 {
     var v: u32x4 := src.u32x4(0)
@@ -754,9 +754,9 @@ fn body_local_named(n: number) -> u64
 
         src_join_vec = """\
 def cp4(w) { [w[i] for i in 0..4] }
-fn bad_join_vec(out: 16 bytes, b: 16 bytes, x: number) -> u64
+fn bad_join_vec(out: 4 u32, b: 4 u32, x: number) -> u64
     requires disjoint(out, b, 1), x <= 100
-    ensures out = bytes_of(cp4(words(b)))
+    ensures out = cp4(b)
     returns x
     trace depends on x
     stack 96

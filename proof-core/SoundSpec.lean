@@ -688,7 +688,8 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
                     exact ⟨rfl, trivial, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, h4, h5, h6, h7, h8, h9, semv, ht, hd]⟩⟩
                   next => exact (refuse_ok h).elim
 
-theorem runBytes_get (s0 : State) (base len k : Nat) (h : k < s0.reg len) : (runBytes s0 base len)[k]? = some (s0.mem (s0.reg base + k)).val := by
+theorem runBytes_get (s0 : State) (base : Nat) (len : RegionLen) (k : Nat) (h : k < len.val s0) :
+    (runBytes s0 base len)[k]? = some (s0.mem (s0.reg base + k)).val := by
   simp [runBytes, h]
 
 theorem sliceBytes_get (mem : Nat → Byte) (base off len k : Nat) (h : k < len) :
@@ -704,7 +705,7 @@ theorem range_map_drop_take {α : Type} (f : Nat → α) (n i d : Nat) (h : i + 
       List.getElem?_range hk, List.getElem?_range (show i + k < n by omega)]
   · rw [List.getElem?_eq_none (by simp; omega), List.getElem?_eq_none (by simp; omega)]
 
-theorem runBytes_slice (s0 : State) (base len i d : Nat) (h : i + d ≤ s0.reg len) :
+theorem runBytes_slice (s0 : State) (base : Nat) (len : RegionLen) (i d : Nat) (h : i + d ≤ len.val s0) :
     ((runBytes s0 base len).drop i).take d = sliceBytes s0.mem (s0.reg base) i d := by
   unfold runBytes sliceBytes
   rw [range_map_drop_take _ _ _ _ h]
@@ -718,8 +719,8 @@ theorem sliceBytes_slice (mem : Nat → Byte) (base off len i d : Nat) (h : i + 
   apply List.map_congr_left
   intro k _; simp only [Nat.add_assoc]
 
-theorem runBytes_eq_sliceBytes (s0 : State) (base len : Nat) :
-    runBytes s0 base len = sliceBytes s0.mem (s0.reg base) 0 (s0.reg len) := by
+theorem runBytes_eq_sliceBytes (s0 : State) (base : Nat) (len : RegionLen) :
+    runBytes s0 base len = sliceBytes s0.mem (s0.reg base) 0 (len.val s0) := by
   unfold runBytes sliceBytes
   apply List.map_congr_left
   intro k _; simp only [Nat.add_zero]
@@ -776,10 +777,14 @@ theorem scall_sound {ctx : Ctx} {s0 : State} {f : String} {vs : List SVal} {s s'
             injection hp with e1 e2
             subst e1 e2
             have hlt := (regions_lt (List.mem_of_getElem? hreg)).2
-            refine ⟨rfl, ?_, bounded_var (Nat.lt_of_lt_of_le hlt wf.regs)⟩
+            have hbd : bounded s'.nvars len.row := by
+              cases len with
+              | reg lr => exact bounded_var (Nat.lt_of_lt_of_le (hlt lr rfl) wf.regs)
+              | const n => exact bounded_const _ _
+            refine ⟨rfl, ?_, hbd⟩
             simp only [List.map, semv, hreg] at ha
             have := Value.len ha
-            simp only [SRes.sem, semv, ev_var, H.entry len hlt]
+            simp only [SRes.sem, semv, RegionLen.ev_row H.entry len hlt]
             simpa [runBytes] using this
         | slice r off slen =>
           simp only at h
@@ -1134,11 +1139,11 @@ theorem sameRegionSlice_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : 
       obtain ⟨_, _, e3, e4⟩ := V.bind_ok h
       have g1 := entailAs_sound e1 ρ hf; have g2 := entailAs_sound e2 ρ hf
       have g3 := entailAs_sound e3 ρ hf; have g4 := entailAs_sound e4 ρ hf
-      simp only [ev_sub, ev_const, ev_var] at g2 g3 g4
+      simp only [ev_sub, ev_const] at g2 g3 g4
       have hlt := (regions_lt (List.mem_of_getElem? hreg)).2
-      have hl := hentry lenR hlt
+      have hl := RegionLen.ev_row hentry lenR hlt
       have eo : (ev ρ o).toNat = 0 := by omega
-      have el : (ev ρ l).toNat = s0.reg lenR := by omega
+      have el : (ev ρ l).toNat = lenR.val s0 := by omega
       simp only [semv, hreg, eo, el, ← runBytes_eq_sliceBytes]
   next => exact (refuse_ok h).elim
 
@@ -1503,9 +1508,9 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           have p1 := entail_sound g1 ρ5 c5.holds.facts
           have p2 := entail_sound g2 ρ5 c5.holds.facts
           have p3 := entail_sound g3 ρ5 c5.holds.facts
-          simp only [Row.holds, ev_sub, ev_var] at p1 p2 p3
+          simp only [Row.holds, ev_sub] at p1 p2 p3
           have hlt := (regions_lt (List.mem_of_getElem? hreg)).2
-          have hl := c5.holds.entry lenR hlt
+          have hl := RegionLen.ev_row c5.holds.entry lenR hlt
           simp only [SRes.sem, semv, hreg] at sa5 ⊢
           have hval := Value.slice sa5 v_lo5 v_hi5 p1 (by omega) (by simp only [runBytes, List.length_map, List.length_range]; omega)
           rw [runBytes_slice s0 base lenR (ev ρ5 loR).toNat (ev ρ5 hiR - ev ρ5 loR).toNat (by omega)] at hval
@@ -2478,6 +2483,12 @@ theorem symEnvIn_bounded (c : Contract) {N : Nat} : ∀ (args : List (String × 
     intro nv m
     simp only [symEnvIn] at m
     exact symEnvIn_bounded c args regs k (fun r' m' => hr r' (List.mem_cons_of_mem _ m')) nv m
+  | (n, .bytesConst _) :: args, r :: regs, k, hr => by
+    intro nv m
+    simp only [symEnvIn, List.mem_cons] at m
+    rcases m with rfl | m
+    · trivial
+    · exact symEnvIn_bounded c args regs (k + 1) (fun r' m' => hr r' (List.mem_cons_of_mem _ m')) nv m
   | (n, .bytes len) :: args, r :: regs, k, hr => by
     intro nv m
     simp only [symEnvIn] at m
@@ -2522,6 +2533,16 @@ theorem semEnv_symEnvIn (ctx : Ctx) (s0 : State) (ρ : Nat → Int) {N : Nat} (h
       (by intro j; have := hj j; simpa only [regionsIn] using this)
     simp only [symEnvIn, envIn]
     exact ih
+  | (n, .bytesConst cnt) :: args, r :: regs, k, hr, hj => by
+    have ih := semEnv_symEnvIn ctx s0 ρ hρ args regs (k + 1) (fun r' m' => hr r' (List.mem_cons_of_mem _ m'))
+      (by intro j
+          have := hj (j + 1)
+          simp only [regionsIn, List.getElem?_cons_succ] at this
+          rw [this]; congr 1; omega)
+    have h0 := hj 0
+    simp only [regionsIn, List.getElem?_cons_zero, Nat.add_zero] at h0
+    simp only [symEnvIn, envIn, semEnv, List.map_cons, semv, ← h0, runBytes, RegionLen.val] at ih ⊢
+    rw [ih]
   | (n, .bytes len) :: args, r :: regs, k, hr, hj => by
     cases hl : ctx.contract.regOf len with
     | none =>
@@ -2537,7 +2558,7 @@ theorem semEnv_symEnvIn (ctx : Ctx) (s0 : State) (ρ : Nat → Int) {N : Nat} (h
             rw [this]; congr 1; omega)
       have h0 := hj 0
       simp only [regionsIn, hl, List.getElem?_cons_zero, Nat.add_zero] at h0
-      simp only [symEnvIn, envIn, hl, semEnv, List.map_cons, semv, ← h0, runBytes] at ih ⊢
+      simp only [symEnvIn, envIn, hl, semEnv, List.map_cons, semv, ← h0, runBytes, RegionLen.val] at ih ⊢
       rw [ih]
 
 /-- The contract's names on symbols mean the contract's names in the state at entry. -/

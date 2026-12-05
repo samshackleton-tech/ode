@@ -264,10 +264,10 @@ fn leak_prefetch(a: n bytes, n: u64, off: u64) -> u64
     def test_02_x86_streaming_stores_128_and_512_alignment_boundaries(self):
         """x86-64 16B and 64B `vmovntdq` enforce exact alignment boundaries and execute natively."""
         src_16_ok = """\
-fn stream_copy32(src: 32 bytes, dst: 32 bytes)
+fn stream_copy32(src: 8 u32, dst: 8 u32)
     requires aligned(dst, 16)
     requires disjoint(src, dst, 64)
-    ensures dst = bytes_of(words(src))
+    ensures dst = src
     trace depends on nothing
 {
     let v0: u32x4 := src.u32x4(0)
@@ -293,10 +293,10 @@ fn stream_copy32(src: 32 bytes, dst: 32 bytes)
 
         # Negative control 2: `aligned(dst, 16)` present, but offset = 4 (misaligned!) -> refused!
         src_16_bad_off = """\
-fn stream_bad_off(src: 16 bytes, dst: 32 bytes)
+fn stream_bad_off(src: 4 u32, dst: 8 u32)
     requires aligned(dst, 16)
     requires disjoint(src, dst, 64)
-    ensures dst = bytes_of(words(dst[0..4]) ++ words(src) ++ words(dst[20..32]))
+    ensures dst = dst[0..1] ++ src ++ dst[5..8]
     trace depends on nothing
 {
     let v0: u32x4 := src.u32x4(0)
@@ -310,10 +310,10 @@ fn stream_bad_off(src: 16 bytes, dst: 32 bytes)
 
         # 64-byte AVX-512 `vmovntdq [dst + N], zmm` at exact boundary 0 and 64
         src_64_ok = """\
-fn stream_copy128(src: 128 bytes, dst: 128 bytes)
+fn stream_copy128(src: 32 u32, dst: 32 u32)
     requires aligned(dst, 64)
     requires disjoint(src, dst, 64)
-    ensures dst = bytes_of(words(src))
+    ensures dst = src
     trace depends on nothing
 {
     let v0: u32x16 := src.u32x16(0)
@@ -370,9 +370,9 @@ fn stream_copy128(src: 128 bytes, dst: 128 bytes)
     def test_03_arm64_streaming_pair_stores_stnp64_and_stnp128_boundaries(self):
         """AArch64 `stnp` 16B scalar pair and 32B NEON pair verify and catch OOB on the 2nd half."""
         src_pair64 = """\
-fn stream_pair_u64(src: 32 bytes, dst: 32 bytes)
+fn stream_pair_u64(src: 8 u32, dst: 8 u32)
     requires disjoint(src, dst, 64)
-    ensures dst = bytes_of(words(src))
+    ensures dst = src
     trace depends on nothing
 {
     let w0: u64 := src.u64(0)
@@ -389,9 +389,9 @@ fn stream_pair_u64(src: 32 bytes, dst: 32 bytes)
 
         # Negative control: 2nd half of `stnp64` at offset 24 overflows 32-byte `dst` (`[24..40)`)!
         src_pair64_oob = """\
-fn stream_pair_u64_oob(src: 16 bytes, dst: 32 bytes)
+fn stream_pair_u64_oob(src: 4 u32, dst: 8 u32)
     requires disjoint(src, dst, 64)
-    ensures dst = bytes_of(words(src) ++ words(src))
+    ensures dst = src ++ src
     trace depends on nothing
 {
     let w0: u64 := src.u64(0)
@@ -406,9 +406,9 @@ fn stream_pair_u64_oob(src: 16 bytes, dst: 32 bytes)
                                          "stnp64 second 8B half past end of 32B dst")
 
         src_pair128 = """\
-fn stream_pair_u32x4(src: 64 bytes, dst: 64 bytes)
+fn stream_pair_u32x4(src: 16 u32, dst: 16 u32)
     requires disjoint(src, dst, 64)
-    ensures dst = bytes_of(words(src))
+    ensures dst = src
     trace depends on nothing
 {
     let v0: u32x4 := src.u32x4(0)
@@ -425,9 +425,9 @@ fn stream_pair_u32x4(src: 64 bytes, dst: 64 bytes)
 
         # Negative control: 2nd half of `stnp128` at offset 48 overflows 64-byte `dst` (`[48..80)`)!
         src_pair128_oob = """\
-fn stream_pair_u32x4_oob(src: 32 bytes, dst: 64 bytes)
+fn stream_pair_u32x4_oob(src: 8 u32, dst: 16 u32)
     requires disjoint(src, dst, 64)
-    ensures dst = bytes_of(words(src) ++ words(src))
+    ensures dst = src ++ src
     trace depends on nothing
 {
     let v0: u32x4 := src.u32x4(0)

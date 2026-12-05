@@ -11,7 +11,7 @@ use crate::arith::{
     r_sub, r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
-use crate::state::{FlatKey, FnCtx, RangeState, RecField, SpecVal, SymState, WVal};
+use crate::state::{FlatKey, FnCtx, RangeState, RecField, RegionLen, SpecVal, SymState, WVal};
 use crate::step::{
     and_bit_known, is_bit, known_and, known_xor, or_bit_known, sym_and_scalar, sym_or_scalar,
     sym_xor_known,
@@ -1251,7 +1251,9 @@ pub fn w_env(ctx: &FnCtx<'_>) -> HashMap<String, WVal> {
             }
             ArgKind::Bytes(len_nm) => {
                 if let Some(&l_idx) = ctx.arg_reg_idx_by_name.get(len_nm) {
-                    we.insert(a.name.clone(), WVal::Region(r_idx, l_idx));
+                    we.insert(a.name.clone(), WVal::Region(r_idx, RegionLen::Reg(l_idx)));
+                } else if let Ok(cnt) = len_nm.parse::<usize>() {
+                    we.insert(a.name.clone(), WVal::Run(r_idx, cnt));
                 }
             }
             ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
@@ -1613,7 +1615,7 @@ pub fn weval(
             }
             if fn_nm == "len" && vs.len() == 1 {
                 return match &vs[0] {
-                    WVal::Region(_, lr) => Some(WVal::Num(r_var(*lr))),
+                    WVal::Region(_, lr) => Some(WVal::Num(lr.row())),
                     WVal::Span(_, _, sl) => Some(WVal::Num(sl.clone())),
                     WVal::Run(_, n) | WVal::Part(_, _, n) => Some(WVal::Int(Int::from(*n))),
                     WVal::List(xs) => Some(WVal::Int(Int::from(xs.len()))),
@@ -1841,7 +1843,7 @@ pub fn weval(
                     match av {
                         WVal::Run(r, n) if j <= n => Some(WVal::Part(r, i, j - i)),
                         WVal::Part(r, off, n) if j <= n => Some(WVal::Part(r, off + i, j - i)),
-                        WVal::Region(r, lr) if st.facts.plain(&r_sub(&r_var(lr), &r_const_u64(j as u64))) => {
+                        WVal::Region(r, lr) if st.facts.plain(&r_sub(&lr.row(), &r_const_u64(j as u64))) => {
                             Some(WVal::Part(r, i, j - i))
                         }
                         WVal::Span(r, off_r, slen_r)
@@ -1873,7 +1875,7 @@ pub fn weval(
                     }
                     let ir = r_const(i_bi.clone());
                     if let WVal::Region(r, lr) = av {
-                        if st.facts.plain(&r_sub(jr, &ir)) && st.facts.plain(&r_sub(&r_var(lr), jr)) {
+                        if st.facts.plain(&r_sub(jr, &ir)) && st.facts.plain(&r_sub(&lr.row(), jr)) {
                             return Some(WVal::Span(r, ir.clone(), r_sub(jr, &ir)));
                         }
                     }
@@ -1883,7 +1885,7 @@ pub fn weval(
                     WVal::Region(r, lr)
                         if st.facts.plain(ir)
                             && st.facts.plain(&r_sub(jr, ir))
-                            && st.facts.plain(&r_sub(&r_var(lr), jr)) =>
+                            && st.facts.plain(&r_sub(&lr.row(), jr)) =>
                     {
                         Some(WVal::Span(r, ir.clone(), r_sub(jr, ir)))
                     }
@@ -1996,7 +1998,7 @@ pub fn flat_key(tab: &WordTab, v: &WVal) -> Option<FlatKey> {
         WVal::Lane(a, b, c) => Some(FlatKey::Lane(*a, *b, *c)),
         WVal::Use(h) => Some(FlatKey::Use(*h)),
         WVal::Span(r, o, l) => Some(FlatKey::Span(*r, o.clone(), l.clone())),
-        WVal::Region(r, lr) => Some(FlatKey::Span(*r, r_const_i64(0), r_var(*lr))),
+        WVal::Region(r, lr) => Some(FlatKey::Span(*r, r_const_i64(0), lr.row())),
         WVal::Part(r, off, n) => {
             Some(FlatKey::Span(*r, r_const_u64(*off as u64), r_const_u64(*n as u64)))
         }

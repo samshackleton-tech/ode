@@ -264,9 +264,9 @@ def pick(c) {
     if c == 0 then 1 else 2
 }
 
-fn vec_across_join(out: 16 bytes, a: 16 bytes, b: 16 bytes, cond: u64) -> u64
+fn vec_across_join(out: 4 u32, a: 4 u32, b: 4 u32, cond: u64) -> u64
     requires disjoint(out, a, 1), disjoint(out, b, 1)
-    ensures out = bytes_of(xor4(words(a), words(b)))
+    ensures out = xor4(a, b)
     returns pick(cond)
     trace depends on cond
     stack 64

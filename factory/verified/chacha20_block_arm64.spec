@@ -49,8 +49,8 @@ def chacha20_block(s) {
     [s[i] + s10[i] for i in 0..16]
 }
 
-contract ode_chacha20_block(out: 64 bytes, state: 64 bytes) {
+contract ode_chacha20_block(out: 16 u32, state: 16 u32) {
     requires disjoint(out, state, 1)
-    ensures out = bytes_of(chacha20_block(words(state)))
+    ensures out = chacha20_block(state)
     stack 0
 }

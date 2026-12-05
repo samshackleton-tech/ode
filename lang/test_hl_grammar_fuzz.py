@@ -182,13 +182,24 @@ def _eval_ode_spec(src_text, fn_name, args_dict):
     sp = ode.Spec(spec_txt)
     ct = sp.contracts[fn_name]
     env = {}
-    for pname, _ in ct["args"]:
-        env[pname] = args_dict[pname]
+    out_is_u32 = False
+    for pname, pkind in ct["args"]:
+        val = args_dict[pname]
+        if re.fullmatch(r"\d+ u32", pkind):
+            val = [ode.Word(val[4 * i] | (val[4 * i + 1] << 8) | (val[4 * i + 2] << 16) | (val[4 * i + 3] << 24)) for i in range(len(val) // 4)]
+        env[pname] = val
     if ct.get("returns") is not None:
         return sp.eval(ode.Numbers(), ct["returns"], env)
     if ct.get("leaves"):
-        expr = ct["leaves"][0]["expr"]
-        return list(sp.eval(ode.Numbers(), expr, env))
+        lv = ct["leaves"][0]
+        res = list(sp.eval(ode.Numbers(), lv["expr"], env))
+        if re.fullmatch(r"\d+ u32", dict(ct["args"]).get(lv["name"], "")):
+            out_b = []
+            for w in res:
+                wv = w.v if hasattr(w, "v") else int(w)
+                out_b.extend([wv & 255, (wv >> 8) & 255, (wv >> 16) & 255, (wv >> 24) & 255])
+            return out_b
+        return res
     raise AssertionError(f"No returns/ensures in {fn_name}")
 
 
@@ -724,8 +735,8 @@ def gen_compositional_program(seed, callers_first=None, writes_form=""):
                 f"}}"
             )
             entry_src = (
-                f"fn {entry_fn}(h: 16 bytes)\n"
-                f"    ensures h = bytes_of(vec_spec_{seed}(words(h)))\n"
+                f"fn {entry_fn}(h: 4 u32)\n"
+                f"    ensures h = vec_spec_{seed}(h)\n"
                 f"    trace depends on nothing\n"
                 f"    stack 32\n"
                 f"{{\n"
@@ -770,9 +781,9 @@ def gen_compositional_program(seed, callers_first=None, writes_form=""):
                 f"}}"
             )
             entry_src = (
-                f"fn {entry_fn}(out: 16 bytes, a: 16 bytes, b: 16 bytes)\n"
+                f"fn {entry_fn}(out: 4 u32, a: 4 u32, b: 4 u32)\n"
                 f"    requires disjoint(out, a, 1), disjoint(out, b, 1)\n"
-                f"    ensures out = bytes_of(vec_spec_{seed}(words(a), words(b)))\n"
+                f"    ensures out = vec_spec_{seed}(a, b)\n"
                 f"    trace depends on nothing\n"
                 f"    stack 32\n"
                 f"{{\n"

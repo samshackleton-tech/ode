@@ -55,8 +55,8 @@ def xor_w(w) {
     [ w[0] ^ w[4], w[1] ^ w[5], w[2] ^ w[6], w[3] ^ w[7] ]
 }
 
-fn xor_helper(src: 32 bytes, dst: 16 bytes)
-    ensures dst = bytes_of(xor_w(words(src)))
+fn xor_helper(src: 8 u32, dst: 4 u32)
+    ensures dst = xor_w(src)
     trace depends on nothing
 {
     let v0: u32x4 := src.u32x4(0)
@@ -64,9 +64,9 @@ fn xor_helper(src: 32 bytes, dst: 16 bytes)
     dst.u32x4(0) := v0 ^ v1
 }
 
-fn xor_entry(a: 32 bytes, out: 16 bytes)
+fn xor_entry(a: 8 u32, out: 4 u32)
     requires disjoint(a, out, 1)
-    ensures out = bytes_of(xor_w(words(a)))
+    ensures out = xor_w(a)
     trace depends on nothing
 {
     xor_helper(a, out)

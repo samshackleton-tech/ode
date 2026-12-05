@@ -197,7 +197,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       let t' ← onLast fun g => { g with code := (a, ⟨row.effect, pieceBind g.piece bind, b, need⟩) :: g.code }
       pure { t' with codePcs := t.codePcs.insert a }
   | ["arg", name, "number"] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .number)] } }
-  | ["arg", name, "bytes", len] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .bytes len)] } }
+  | ["arg", name, "bytes", len] =>
+    let k := match len.toNat? with | some n => .bytesConst n | none => .bytes len
+    onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, k)] } }
   | ["arg", name, "out", n] => match n.toNat? with
     | some n => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .out n)] } }
     | none => throw s!"cannot read {line}"

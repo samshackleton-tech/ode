@@ -76,9 +76,9 @@ def ch4(w) { [spec.ch(w[i], w[i + 4], w[i + 8]) for i in 0..4] }
 inline fn ch(e: u32x4, f: u32x4, g: u32x4) -> u32x4 {
     BODY
 }
-fn f(out: 16 bytes, inp: 48 bytes)
+fn f(out: 4 u32, inp: 12 u32)
     requires disjoint(out, inp, 1)
-    ensures out = bytes_of(ch4(words(inp)))
+    ensures out = ch4(inp)
 {
     let e: u32x4 := inp.u32x4(0)
     let f2: u32x4 := inp.u32x4(16)

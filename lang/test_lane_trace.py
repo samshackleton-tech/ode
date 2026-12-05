@@ -108,9 +108,9 @@ def layout_source(builtins, wrong=None):
         f"    out.u32x4({16 * k}) := {call.replace('(x, y)', '(y, x)') if k == wrong else call}\n"
         for k, (call, _) in enumerate(builtins))
     return (f"def lay(a, b) {{ [{spec}] }}\n"
-            f"fn f(out: {16 * len(builtins)} bytes, a: 16 bytes, b: 16 bytes)\n"
+            f"fn f(out: {4 * len(builtins)} u32, a: 4 u32, b: 4 u32)\n"
             "    requires disjoint(out, a, b, 1)\n"
-            "    ensures out = bytes_of(lay(words(a), words(b)))\n"
+            "    ensures out = lay(a, b)\n"
             "{\n"
             "    let x: u32x4 := a.u32x4(0)\n"
             "    let y: u32x4 := b.u32x4(0)\n" + body + "}\n")
@@ -298,9 +298,9 @@ for x86_64 needs avx512 {
     # one statement of two is run, by a number among the arguments; the contract wants the other's words
     BY_NUMBER = """\
 def pick(a, k) { if k == 2 then [a[1], a[2], a[3], a[4]] else a[0..4] }
-fn f(out: 16 bytes, a: 32 bytes, k: u64)
+fn f(out: 4 u32, a: 8 u32, k: u64)
     requires k <= 3, disjoint(out, a, 1)
-    ensures out = bytes_of(pick(words(a), k))
+    ensures out = pick(a, k)
     trace depends on k
 {
     let x: u32x4 := a.u32x4(0)
@@ -348,9 +348,9 @@ fn f(a: u64) -> u64
 """
     ONLY_COMPUTES = """\
 def twice(a) { [a[0] + a[0], a[1] + a[1], a[2] + a[2], a[3] + a[3]] }
-fn f(out: 16 bytes, a: 16 bytes)
+fn f(out: 4 u32, a: 4 u32)
     requires disjoint(out, a, 1)
-    ensures out = bytes_of(twice(words(a)))
+    ensures out = twice(a)
 {
     out.u32x4(0) := a.u32x4(0) +% a.u32x4(0)
 }
@@ -376,17 +376,17 @@ fn f(out: 16 bytes, a: 16 bytes)
 
     CALLED = """\
 def lay(a, b) { [a[1], a[2], a[3], b[0]] }
-fn mix(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn mix(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(lay(words(a), words(b)))
+    ensures out = lay(a, b)
 {
     let x: u32x4 := a.u32x4(0)
     let y: u32x4 := b.u32x4(0)
     out.u32x4(0) := ext4(y, x)
 }
-fn f(out: 16 bytes, p: 16 bytes, q: 16 bytes)
+fn f(out: 4 u32, p: 4 u32, q: 4 u32)
     requires disjoint(out, p, q, 1)
-    ensures out = bytes_of(lay(words(p), words(q)))
+    ensures out = lay(p, q)
 {
     mix(out, p, q)
 }
@@ -493,9 +493,9 @@ HEAD
 
     OWN_CALLING = """\
 def lay(a, b) { [a[1], a[2], a[3], b[0]] }
-fn f(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn f(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(lay(words(a), words(b)))
+    ensures out = lay(a, b)
     stack 0
 {
     for x86_64 needs avx calling {
@@ -519,9 +519,9 @@ fn f(out: 16 bytes, a: 16 bytes, b: 16 bytes)
         ret
     }
 }
-fn g(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn g(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(lay(words(a), words(b)))
+    ensures out = lay(a, b)
 {
     for x86_64 needs avx stack 8 {
         mov r8, rdi
@@ -563,23 +563,23 @@ fn g(out: 16 bytes, a: 16 bytes, b: 16 bytes)
             self.assertEqual(self.OWN_CALLING.count(move), 1)
             trace, found = self.advise(self.OWN_CALLING.replace(move, other_way), arch)
             self.assertRegex(found[0], r"^counterexample \(f, FALSE on probe #\d+\):$")
-            self.assertEqual(found[1], "  why:      output `out[0]` (word 0, 4/4 words differ) disagrees with contract")
+            self.assertEqual(found[1], "  why:      output `out[0]` disagrees with contract (4/4 words differ)")
             self.assertEqual(self.events(trace, arch)[2], (line + 2, other_way, names("b1 b2 b3 a0")))
 
     # eight parameters: on x86-64 the C ABI has registers for six
     EIGHT = """\
 def lay(a, b) { [a[1], a[2], a[3], b[0]] }
-fn h(out: 16 bytes, a: 16 bytes, n0: u64, n1: u64, n2: u64, n3: u64, n4: u64, b: 16 bytes)
+fn h(out: 4 u32, a: 4 u32, n0: u64, n1: u64, n2: u64, n3: u64, n4: u64, b: 4 u32)
     requires disjoint(out, a, b, 1), n0 <= 1, n1 <= 1, n2 <= 1, n3 <= 1, n4 <= 1
-    ensures out = bytes_of(lay(words(a), words(b)))
+    ensures out = lay(a, b)
 {
     let x: u32x4 := a.u32x4(0)
     let y: u32x4 := b.u32x4(0)
     out.u32x4(0) := ext4(x, y)
 }
-fn f(out: 16 bytes, a: 16 bytes, b: 16 bytes)
+fn f(out: 4 u32, a: 4 u32, b: 4 u32)
     requires disjoint(out, a, b, 1)
-    ensures out = bytes_of(lay(words(a), words(b)))
+    ensures out = lay(a, b)
 {
     h(out, a, 0, 0, 0, 0, 0, b)
 }

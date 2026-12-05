@@ -1,6 +1,7 @@
 # Proposal: Typed Memory Regions for Ode (`bytes` vs. `u32` Words)
 
-**Status:** Draft for review (no Lean, contract, or syntax changes yet).  
+**Status:** Implemented (Lean kernel `Contract.lean`/`Reader.lean`/`Core.lean`, full 29/29 Lean soundness proof `Sound*.lean`, independent Rust verifier `verify2-rs`, statement generator `statement.py`, High-Level Ode compiler/diagnostics, and repo-wide migration to `N bytes` vs. `N u32`).  
+**Adopted Syntax:** `n bytes` (dynamic byte run), `N bytes` (fixed byte run: 1 register, true bytes `a[i]`, unaligned `.u32(off)`, `len(a) == N`), and `N u32` (fixed 32-bit word run: `4 * N` bytes, automatic `align <name> 4`, word-modeled `fixed`/`inout`, direct word specs `a[0..N]` with zero `words()`/`bytes_of()` wrappers). Legacy `word_out_bytes` (`N bytes` as words) has been completely removed.  
 **Motivation:** Across suites `v32`–`v36`, coders repeatedly hit the silent split between `a: 16 bytes` (a fixed-count word-run whose reads must be constant 4-byte-aligned word/vector loads and whose identifier cannot be indexed by byte `a[i]`) and `a: n bytes` (a variable-length byte-run whose reads are byte-addressed `a[i]` and `.u32(off)`). Writing the same word `bytes` for two different memory models causes surprise errors (`the name step stands for nothing here`, `a read of a run of a fixed count`).
 
 ---

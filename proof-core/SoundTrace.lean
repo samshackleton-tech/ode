@@ -751,7 +751,7 @@ theorem envIn_lookup_agree {c : Contract} {defs : List Def} {a b : State} (ta : 
         | true =>
           have e : x = n := beq_iff_eq.mp hxn
           subst e
-          have hrl : (r, l) ∈ c.regions := hreg r l (by simp [regionsIn, hl])
+          have hrl : (r, .reg l) ∈ c.regions := hreg r (.reg l) (by simp [regionsIn, hl])
           have hnhr : c.hiddenAt r = false := by
             unfold Contract.hiddenAt
             rw [List.any_eq_false]
@@ -767,7 +767,8 @@ theorem envIn_lookup_agree {c : Contract} {defs : List Def} {a b : State} (ta : 
               have h2 := regOfIn_eq_head hnd h1
               rw [h2] at hy
               exact hnh hy
-          obtain ⟨hlen, hbytes⟩ := ta.2.2.2.2.2.2.1 r l hrl hnhr
+          obtain ⟨hlen, hbytes⟩ := ta.2.2.2.2.2.2.1 r (.reg l) hrl hnhr
+          simp only [RegionLen.val] at hlen hbytes
           simp only [hxn]
           congr 2
           rw [hlen]
@@ -778,6 +779,38 @@ theorem envIn_lookup_agree {c : Contract} {defs : List Def} {a b : State} (ta : 
         | false =>
           simp only [envArgIn, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at he
           exact envIn_lookup_agree ta args regs x hnd' hcl' hreg' hro' he hnh
+    | bytesConst cnt =>
+      simp only [envIn, List.lookup_cons]
+      cases hxn : (x == n) with
+      | true =>
+        have e : x = n := beq_iff_eq.mp hxn
+        subst e
+        have hrl : (r, .const cnt) ∈ c.regions := hreg r (.const cnt) (by simp [regionsIn])
+        have hnhr : c.hiddenAt r = false := by
+          unfold Contract.hiddenAt
+          rw [List.any_eq_false]
+          intro y hy
+          cases hry : c.regOf y with
+          | none => simp [hry]
+          | some r' =>
+            simp only [hry, beq_iff_eq]
+            intro er
+            injection er with er
+            subst r'
+            have h1 := hro y r (List.mem_cons_self ..) hry
+            have h2 := regOfIn_eq_head hnd h1
+            rw [h2] at hy
+            exact hnh hy
+        obtain ⟨_, hbytes⟩ := ta.2.2.2.2.2.2.1 r (.const cnt) hrl hnhr
+        simp only [RegionLen.val] at hbytes
+        simp only [hxn]
+        congr 2
+        apply List.map_congr_left
+        intro k hk
+        rw [hbytes k (List.mem_range.mp hk)]
+      | false =>
+        simp only [envArgIn, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at he
+        exact envIn_lookup_agree ta args regs x hnd' hcl' hreg' hro' he hnh
     | out _ | fixed _ | inout _ | valArray _ _ =>
       simp only [envIn]
       simp only [envArgIn] at he
@@ -981,7 +1014,7 @@ theorem afterCall_region_byte {ctx : Ctx} {p q : Program} {s0 st : State} (E : S
     {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st) {c : Contract} {i : Instr}
     (hl : callLink i = c.link) (h8 : c.slot ≤ st.reg RSP)
     (hw : allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true)
-    {b0 l0 k : Nat} (hm : (b0, l0) ∈ ctx.contract.regions) (hk : k < s0.reg l0) :
+    {b0 : Nat} {l0 : RegionLen} {k : Nat} (hm : (b0, l0) ∈ ctx.contract.regions) (hk : k < l0.val s0) :
     (afterCall p q i st).mem (s0.reg b0 + k) = s0.mem (s0.reg b0 + k) := by
   obtain ⟨_, r2⟩ := E.regionAt hm
   have hnf : ctx.contract.inFrame s0 (s0.reg b0 + k) = false := notFrame (by omega)
@@ -996,7 +1029,7 @@ theorem afterCall_region_byte {ctx : Ctx} {p q : Program} {s0 st : State} (E : S
         simp [Contract.perm, hnf, hno] at this
   rw [afterCall_mem hl h8 hnot, H.mem _ hnf hno]
 
-private theorem region_base_clean (c : Contract) {r l : Nat} (hm : (r, l) ∈ c.regions) : r ∈ c.cleanAtEntry :=
+private theorem region_base_clean (c : Contract) {r : Nat} {l : RegionLen} (hm : (r, l) ∈ c.regions) : r ∈ c.cleanAtEntry :=
   List.mem_cons_of_mem _ (by
     suffices ∀ args regs, (r, l) ∈ regionsIn c args regs → r ∈ cleanIn c args regs from this c.args c.argRegs hm
     intro args
@@ -1018,6 +1051,11 @@ private theorem region_base_clean (c : Contract) {r l : Nat} (hm : (r, l) ∈ c.
             rcases List.mem_cons.mp h with he | ht
             · injection he with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
             · exact List.mem_append_right _ (ih rs ht)
+        | bytesConst cnt =>
+          simp only [regionsIn] at h
+          rcases List.mem_cons.mp h with he | ht
+          · injection he with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
+          · exact List.mem_append_right _ (ih rs ht)
         | number | out _ | fixed _ | inout _ | valArray _ _ =>
           simp only [regionsIn] at h
           exact List.mem_append_right _ (ih rs h))
@@ -1072,10 +1110,11 @@ theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
           obtain ⟨la16, lak⟩ := Fa.arg hl_in
           obtain ⟨lb16, lbk⟩ := Fb.arg hl_in
           obtain ⟨hrq, hlq, b0r, l0r, hmem, hnh0, hspan⟩ := runClean_spec h
-          obtain ⟨hloa, hhia⟩ := hspan Ha ra16 la16
-          obtain ⟨hlob, hhib⟩ := hspan Hb rb16 lb16
+          obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact la16)
+          obtain ⟨hlob, hhib⟩ := hspan Hb rb16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact lb16)
+          have hhia' : sta.reg r + sta.reg l ≤ a0.reg b0r + l0r.val a0 := hhia
           have hreq : sta.reg r = stb.reg r := A.reg r (Ma.reg r (List.contains_iff_mem.mp hrq))
-          have hleq : sta.reg l = stb.reg l := A.reg l (Ma.reg l (List.contains_iff_mem.mp hlq))
+          have hleq : sta.reg l = stb.reg l := A.reg l (Ma.reg l (List.contains_iff_mem.mp (hlq l rfl)))
           have hb0eq : a0.reg b0r = b0.reg b0r := ta.2.2.2.2.2.1 b0r (region_base_clean ctx.contract hmem)
           obtain ⟨hlen, hbytes⟩ := ta.2.2.2.2.2.2.1 b0r l0r hmem hnh0
           simp only [hxn]
@@ -1084,7 +1123,7 @@ theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
           apply List.map_congr_left
           intro k hk
           have hk' : k < stb.reg l := List.mem_range.mp hk
-          have hoff : sta.reg r - a0.reg b0r + k < a0.reg l0r := by omega
+          have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
           have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
           have hb_eq : stb.reg r + k = b0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
           rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk, ha_eq, hb_eq]
@@ -1093,6 +1132,32 @@ theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
         | false =>
           simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
           exact callArgClean_agree Ea Eb ta Ha Hb Ma A Fa Fb h8a h8b hwa hwb args regs x hregs' h
+    | bytesConst cnt =>
+      simp only [envIn, List.lookup_cons]
+      cases hxn : (x == n) with
+      | true =>
+        simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true] at h
+        obtain ⟨hrq, _, b0r, l0r, hmem, hnh0, hspan⟩ := runClean_spec h
+        obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun _ hlr => nomatch hlr)
+        obtain ⟨hlob, hhib⟩ := hspan Hb rb16 (fun _ hlr => nomatch hlr)
+        have hhia' : sta.reg r + cnt ≤ a0.reg b0r + l0r.val a0 := hhia
+        have hreq : sta.reg r = stb.reg r := A.reg r (Ma.reg r (List.contains_iff_mem.mp hrq))
+        have hb0eq : a0.reg b0r = b0.reg b0r := ta.2.2.2.2.2.1 b0r (region_base_clean ctx.contract hmem)
+        obtain ⟨hlen, hbytes⟩ := ta.2.2.2.2.2.2.1 b0r l0r hmem hnh0
+        simp only [hxn]
+        congr 2
+        apply List.map_congr_left
+        intro k hk
+        have hk' : k < cnt := List.mem_range.mp hk
+        have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
+        have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
+        have hb_eq : stb.reg r + k = b0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
+        rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk, ha_eq, hb_eq]
+        rw [afterCall_region_byte Ea Ha Fa.link h8a hwa hmem hoff,
+            afterCall_region_byte Eb Hb Fb.link h8b hwb hmem (hlen ▸ hoff), hbytes _ hoff]
+      | false =>
+        simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
+        exact callArgClean_agree Ea Eb ta Ha Hb Ma A Fa Fb h8a h8b hwa hwb args regs x hregs' h
     | out _ | fixed _ | inout _ | valArray _ _ =>
       simp only [envIn]
       simp only [callArgClean.go] at h
@@ -1212,6 +1277,11 @@ theorem callerNumName_spec {c : Contract} {s0 : State} {r0 : Nat} :
       cases c.regOf len with
       | none => exact hl
       | some _ => simp only [List.lookup_cons, beq_false_of_ne hs.1]; exact hl
+    | bytesConst _ =>
+      simp only [callerNumName.go] at h
+      obtain ⟨hs, hl⟩ := callerNumName_spec (x :: seen) args regs y h
+      simp only [List.contains_cons, Bool.or_eq_false_iff, beq_eq_false_iff_ne] at hs
+      exact ⟨hs.2, by simp only [envIn, List.lookup_cons, beq_false_of_ne hs.1]; exact hl⟩
     | out _ | fixed _ | inout _ | valArray _ _ =>
       simp only [callerNumName.go] at h
       obtain ⟨hs, hl⟩ := callerNumName_spec (x :: seen) args regs y h
@@ -1224,7 +1294,7 @@ theorem callerRegionName_spec {c : Contract} {s0 : State} {j : Nat} :
     callerRegionName.go c j seen args regs k = some y →
     seen.contains y = false ∧
     ∃ b0 l0, (regionsIn c args regs)[j - k]? = some (b0, l0) ∧ k ≤ j ∧
-      (envIn c s0 args regs).lookup y = some (.bytes ((List.range (s0.reg l0)).map fun t => (s0.mem (s0.reg b0 + t)).val))
+      (envIn c s0 args regs).lookup y = some (.bytes ((List.range (l0.val s0)).map fun t => (s0.mem (s0.reg b0 + t)).val))
   | _, [], _, _, _, h => by simp [callerRegionName.go] at h
   | _, _ :: _, [], _, _, h => by simp [callerRegionName.go] at h
   | seen, (x, kind) :: args, r :: regs, k, y, h => by
@@ -1244,7 +1314,7 @@ theorem callerRegionName_spec {c : Contract} {s0 : State} {j : Nat} :
           simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hc
           injection h with h; subst h
           have hjk : j - k = 0 := by omega
-          refine ⟨hc.2, r, l, ?_, by omega, by simp [envIn, hrl]⟩
+          refine ⟨hc.2, r, .reg l, ?_, by omega, by simp [envIn, hrl, RegionLen.val]⟩
           simp [regionsIn, hrl, hjk]
         next hc =>
           obtain ⟨hs, b0, l0, hget, hle, hl⟩ := callerRegionName_spec (x :: seen) args regs (k + 1) y h
@@ -1255,6 +1325,24 @@ theorem callerRegionName_spec {c : Contract} {s0 : State} {j : Nat} :
             exact hget
           · simp only [envIn, hrl, List.lookup_cons, beq_false_of_ne hs.1]
             exact hl
+    | bytesConst cnt =>
+      simp only [callerRegionName.go] at h
+      split at h
+      next hc =>
+        simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hc
+        injection h with h; subst h
+        have hjk : j - k = 0 := by omega
+        refine ⟨hc.2, r, .const cnt, ?_, by omega, by simp [envIn, RegionLen.val]⟩
+        simp [regionsIn, hjk]
+      next hc =>
+        obtain ⟨hs, b0, l0, hget, hle, hl⟩ := callerRegionName_spec (x :: seen) args regs (k + 1) y h
+        simp only [List.contains_cons, Bool.or_eq_false_iff, beq_eq_false_iff_ne] at hs
+        refine ⟨hs.2, b0, l0, ?_, by omega, ?_⟩
+        · have hsub : j - k = (j - (k + 1)) + 1 := by omega
+          simp only [regionsIn, hsub, List.getElem?_cons_succ]
+          exact hget
+        · simp only [envIn, List.lookup_cons, beq_false_of_ne hs.1]
+          exact hl
     | number =>
       simp only [callerRegionName.go] at h
       obtain ⟨hs, b0, l0, hget, hle, hl⟩ := callerRegionName_spec (x :: seen) args regs k y h
@@ -1340,7 +1428,7 @@ theorem callArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Settin
         cases hxn : (x == n) with
         | true =>
           simp only [callArgExpr.go, str_beq_comm n x, hxn, ite_true, hrl] at h
-          cases hf : findRun s r l ctx.contract.regions 0 with
+          cases hf : findRun s r (s.reg l) ctx.contract.regions 0 with
           | none => simp [hf] at h
           | some j =>
             rw [hf] at h
@@ -1363,10 +1451,10 @@ theorem callArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Settin
               obtain ⟨l16, lk⟩ := F.arg hl_in
               have vr : (afterCall p q i st).reg r = s0.reg b0 := by
                 rw [afterCall_reg F.link rk]; have := H.reg r r16; rw [er, ev_var, H.entry b0 hb0] at this; omega
-              have vl : (afterCall p q i st).reg l = s0.reg l0 := by
-                rw [afterCall_reg F.link lk]; have := H.reg l l16; rw [el, ev_var, H.entry l0 hl0] at this; omega
+              have vl : (afterCall p q i st).reg l = l0.val s0 := by
+                rw [afterCall_reg F.link lk]; have := H.reg l l16; rw [el, RegionLen.ev_row H.entry l0 hl0] at this; omega
               have hbytes : ((List.range ((afterCall p q i st).reg l)).map fun t => ((afterCall p q i st).mem ((afterCall p q i st).reg r + t)).val) =
-                  (List.range (s0.reg l0)).map fun t => (s0.mem (s0.reg b0 + t)).val := by
+                  (List.range (l0.val s0)).map fun t => (s0.mem (s0.reg b0 + t)).val := by
                 rw [vr, vl]
                 apply List.map_congr_left
                 intro t ht
@@ -1376,6 +1464,45 @@ theorem callArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Settin
         | false =>
           simp only [callArgExpr.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
           exact callArgExpr_spec E H F h8 hw args regs x e' hregs' h
+    | bytesConst cnt =>
+      simp only [envIn, List.lookup_cons]
+      cases hxn : (x == n) with
+      | true =>
+        simp only [callArgExpr.go, str_beq_comm n x, hxn, ite_true] at h
+        cases hf : findRun s r (Lin.const cnt) ctx.contract.regions 0 with
+        | none => simp [hf] at h
+        | some j =>
+          rw [hf] at h
+          obtain ⟨b0, l0, _, hget, er, el⟩ := findRun_spec hf
+          cases hn : callerRegionName ctx.contract j with
+          | none => simp [hn] at h
+          | some y =>
+            simp only [hn, Option.map_some, Option.some.injEq] at h
+            subst h
+            obtain ⟨_, b0', l0', hget', _, hl⟩ := callerRegionName_spec [] ctx.contract.args ctx.contract.argRegs 0 y hn
+            have hget0 : ctx.contract.regions[j]? = some (b0', l0') := by simpa [Contract.regions] using hget'
+            have heq_bl : (b0, l0) = (b0', l0') := by
+              have h1 : ctx.contract.regions[j]? = some (b0, l0) := by simpa using hget
+              rw [h1] at hget0; exact Option.some.inj hget0
+            injection heq_bl with eb0 el0
+            subst eb0 el0
+            have hmem : (b0, l0) ∈ ctx.contract.regions := List.mem_of_getElem? hget
+            obtain ⟨hb0, hl0⟩ := regions_lt hmem
+            have vr : (afterCall p q i st).reg r = s0.reg b0 := by
+              rw [afterCall_reg F.link rk]; have := H.reg r r16; rw [er, ev_var, H.entry b0 hb0] at this; omega
+            have vl : cnt = l0.val s0 := by
+              have := RegionLen.ev_row H.entry l0 hl0; rw [← el, ev_const] at this; omega
+            have hbytes : ((List.range cnt).map fun t => ((afterCall p q i st).mem ((afterCall p q i st).reg r + t)).val) =
+                (List.range (l0.val s0)).map fun t => (s0.mem (s0.reg b0 + t)).val := by
+              rw [vr, vl]
+              apply List.map_congr_left
+              intro t ht
+              rw [afterCall_region_byte E H F.link h8 hw hmem (List.mem_range.mp ht)]
+            exact ⟨.bytes ((List.range cnt).map fun t => ((afterCall p q i st).mem ((afterCall p q i st).reg r + t)).val),
+              by simp [hxn], Or.inr ⟨y, rfl, by rw [hbytes]; exact hl⟩⟩
+      | false =>
+        simp only [callArgExpr.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
+        exact callArgExpr_spec E H F h8 hw args regs x e' hregs' h
     | out _ | fixed _ | inout _ | valArray _ _ =>
       simp only [envIn]
       simp only [callArgExpr.go] at h
@@ -1610,9 +1737,10 @@ theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
           have hl_in : l ∈ c.argRegs := regOfIn_mem len c.args c.argRegs l hl
           obtain ⟨la16, lak⟩ := Fa.arg hl_in
           obtain ⟨hrq, hlq, b0r, l0r, hmem, hnh0, hspan⟩ := runClean_spec h
-          obtain ⟨hloa, hhia⟩ := hspan Ha ra16 la16
+          obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact la16)
+          have hhia' : sta.reg r + sta.reg l ≤ a0.reg b0r + l0r.val a0 := hhia
           have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
-          have hlmk : sta.marks.reg l = false := Ma.reg l (List.contains_iff_mem.mp hlq)
+          have hlmk : sta.marks.reg l = false := Ma.reg l (List.contains_iff_mem.mp (hlq l rfl))
           have hreq : sta.reg r = stb.reg r := A.reg r hrmk
           have hleq : sta.reg l = stb.reg l := A.reg l hlmk
           simp only [hxn]
@@ -1621,7 +1749,7 @@ theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
           apply List.map_congr_left
           intro k hk
           have hk' : k < stb.reg l := List.mem_range.mp hk
-          have hoff : sta.reg r - a0.reg b0r + k < a0.reg l0r := by omega
+          have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
           have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
           obtain ⟨_, r2⟩ := Ea.regionAt hmem
           have hnf : ctx.contract.inFrame a0 (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := notFrame (by omega)
@@ -1642,6 +1770,42 @@ theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
         | false =>
           simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
           exact callArgClean_alike Ea hq0 Ha Ma A Fa h8a hwa hclean args regs x hregs' hcin' h
+    | bytesConst cnt =>
+      simp only [envIn, List.lookup_cons]
+      cases hxn : (x == n) with
+      | true =>
+        simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true] at h
+        obtain ⟨hrq, _, b0r, l0r, hmem, hnh0, hspan⟩ := runClean_spec h
+        obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun _ hlr => nomatch hlr)
+        have hhia' : sta.reg r + cnt ≤ a0.reg b0r + l0r.val a0 := hhia
+        have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
+        have hreq : sta.reg r = stb.reg r := A.reg r hrmk
+        simp only [hxn]
+        congr 2
+        apply List.map_congr_left
+        intro k hk
+        have hk' : k < cnt := List.mem_range.mp hk
+        have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
+        have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
+        obtain ⟨_, r2⟩ := Ea.regionAt hmem
+        have hnf : ctx.contract.inFrame a0 (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := notFrame (by omega)
+        have hno : ctx.contract.inOut a0 (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := Ea.region_notOut hmem (by omega) (by omega)
+        have hnot : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by
+          by_cases h1 : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < sta.reg RSP - c.slot
+          · exact Or.inl h1
+          · by_cases h2 : sta.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k)
+            · exact Or.inr h2
+            · exfalso
+              have := allowed_at hwa (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) (by omega) (by omega)
+              simp [Contract.perm, hnf, hno] at this
+        have hnotb : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k) := hrsp_eq ▸ hnot
+        have hmk_mem : sta.marks.mem (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := by
+          rw [Ma.stable _ hnf hno]; exact hq0.2.2.1 b0r l0r hmem hnh0 _ hoff
+        rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq, ha_eq,
+            afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
+      | false =>
+        simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
+        exact callArgClean_alike Ea hq0 Ha Ma A Fa h8a hwa hclean args regs x hregs' hcin' h
     | out _ | fixed _ | inout _ | valArray _ _ =>
       simp only [envIn]
       simp only [callArgClean.go] at h
@@ -1869,21 +2033,23 @@ theorem callQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
       exact Ac.mem x hmx
   · have hfound := List.all_eq_true.mp hrun (r, l) hm
     simp only [hnh, Bool.false_or] at hfound
-    obtain ⟨ra, len, hlen⟩ := regionsIn_mem c c.args c.argRegs r l hm
-    have la : l ∈ c.argRegs := regOfIn_mem len c.args c.argRegs l hlen
+    obtain ⟨ra, la⟩ := regions_args hm
     obtain ⟨ra16, rak⟩ := Fa.arg ra
-    obtain ⟨la16, lak⟩ := Fa.arg la
     obtain ⟨hrq, hlq', b0r, l0r, hmem, hnh0, hspan⟩ := runClean_spec hfound
-    obtain ⟨hloa, hhia⟩ := hspan Ha ra16 la16
-    have hlq : sta.marks.reg l = false := Ma.reg l (List.contains_iff_mem.mp hlq')
+    obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => (Fa.arg (la lr hlr)).1)
     have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
     have hreq : sta.reg r = stb.reg r := A.reg r hrmk
-    have hleq : sta.reg l = stb.reg l := A.reg l hlq
-    have hlen_eq : (afterCall p q i sta).reg l = (afterCall p q i stb).reg l := by
-      rw [afterCall_reg Fa.link lak, afterCall_reg Fa.link lak, hleq]
-    refine ⟨hlen_eq, fun k hk => ?_⟩
-    rw [afterCall_reg Fa.link lak] at hk
-    have hoff : sta.reg r - a0.reg b0r + k < a0.reg l0r := by omega
+    have hlen_eq : l.val (afterCall p q i sta) = l.val (afterCall p q i stb) ∧ l.val (afterCall p q i sta) = l.val sta := by
+      cases l with
+      | reg lr =>
+        have hlq : sta.marks.reg lr = false := Ma.reg lr (List.contains_iff_mem.mp (hlq' lr rfl))
+        have hleq : sta.reg lr = stb.reg lr := A.reg lr hlq
+        obtain ⟨_, lak⟩ := Fa.arg (la lr rfl)
+        simp only [RegionLen.val, afterCall_reg Fa.link lak, hleq, true_and]
+      | const _ => exact ⟨rfl, rfl⟩
+    refine ⟨hlen_eq.1, fun k hk => ?_⟩
+    rw [hlen_eq.2] at hk
+    have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
     have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
     obtain ⟨_, r2⟩ := Ea.regionAt hmem
     have hnf : ctx.contract.inFrame a0 (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := notFrame (by omega)
@@ -1913,7 +2079,7 @@ theorem callQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
           simp only [fixedsIn] at h; rcases List.mem_cons.mp h with he | ht
           · injection he with _ he2; injection he2 with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
           · exact List.mem_append_right _ (ih rs ht)
-        | number | bytes _ | out _ | inout _ | valArray _ _ => simp only [fixedsIn] at h; exact List.mem_append_right _ (ih rs h))
+        | number | bytes _ | bytesConst _ | out _ | inout _ | valArray _ _ => simp only [fixedsIn] at h; exact List.mem_append_right _ (ih rs h))
     rw [← Ac.reg r (hqa.1 r hr_in)]
     exact Ac.mem _ hfa
 
@@ -1961,39 +2127,14 @@ theorem callQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     have hfound := List.all_eq_true.mp hrun (r, l) hm
     simp only [hnh, Bool.false_or] at hfound
     obtain ⟨_, hlq', _, _, _, _, _⟩ := runClean_spec hfound
-    have hlq : sta.marks.reg l = false := Ma.reg l (List.contains_iff_mem.mp hlq')
-    have hlen : (afterCall p q i sta).reg l = (afterCall p q i stb).reg l :=
-      Ac.reg l (afterCall_marks_reg hlq)
+    have hlen : l.val (afterCall p q i sta) = l.val (afterCall p q i stb) := by
+      cases l with
+      | reg lr =>
+        have hlq : sta.marks.reg lr = false := Ma.reg lr (List.contains_iff_mem.mp (hlq' lr rfl))
+        exact Ac.reg lr (afterCall_marks_reg hlq)
+      | const _ => rfl
     have hbase : (afterCall p q i sta).reg r = (afterCall p q i stb).reg r :=
-      Ac.reg r (hqa.1 r (by
-        -- Every region base `r` is in `c.cleanAtEntry`
-        have hmem := regions_args hm
-        exact List.mem_cons_of_mem _ (by
-          -- Direct from `regionsIn` -> `cleanIn`
-          clear hfound hlen hlq hrun htexpr hqa Ac hrsp hwa hwb h8a h8b Fa Fb Ma Mb Ha Hb ta Ea Eb
-          suffices ∀ args regs, (r, l) ∈ regionsIn c args regs → r ∈ cleanIn c args regs from this c.args c.argRegs hm
-          intro args
-          induction args with
-          | nil => intro regs h; simp [regionsIn] at h
-          | cons ak more ih =>
-            intro regs h
-            cases regs with
-            | nil => simp [regionsIn] at h
-            | cons r0 rs =>
-              obtain ⟨nm, kd⟩ := ak
-              cases kd with
-              | bytes ln =>
-                simp only [regionsIn] at h
-                cases hrl : c.regOf ln with
-                | none => rw [hrl] at h; exact List.mem_append_right _ (ih rs h)
-                | some l0 =>
-                  rw [hrl] at h
-                  rcases List.mem_cons.mp h with he | ht
-                  · injection he with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
-                  · exact List.mem_append_right _ (ih rs ht)
-              | number | out _ | fixed _ | inout _ | valArray _ _ =>
-                simp only [regionsIn] at h
-                exact List.mem_append_right _ (ih rs h))))
+      Ac.reg r (hqa.1 r (region_base_clean c hm))
     refine ⟨hlen, fun k hk => ?_⟩
     rw [← hbase]
     exact Ac.mem _ (hqa.2.2.1 r l hm hnh k hk)
@@ -2018,7 +2159,7 @@ theorem callQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
               · injection he with _ he2; injection he2 with er _; subst er
                 exact List.mem_append_left _ (List.mem_cons_self ..)
               · exact List.mem_append_right _ (ih rs ht)
-            | number | bytes _ | out _ | inout _ | valArray _ _ =>
+            | number | bytes _ | bytesConst _ | out _ | inout _ | valArray _ _ =>
               simp only [fixedsIn] at h
               exact List.mem_append_right _ (ih rs h))))
     rw [← hbase]
@@ -2036,7 +2177,7 @@ def initMarks (c : Contract) (pieces : List Piece) (a0 : State) : Marks where
   cf := true
   mem a := !(inPieces pieces a0 a ||
     (!c.arm64 && decide (a0.reg RSP ≤ a) && decide (a < a0.reg RSP + 8)) ||
-    c.regions.any (fun (r, l) => !c.hiddenAt r && decide (a0.reg r ≤ a) && decide (a < a0.reg r + a0.reg l)) ||
+    c.regions.any (fun (r, l) => !c.hiddenAt r && decide (a0.reg r ≤ a) && decide (a < a0.reg r + l.val a0)) ||
     c.fixeds.any (fun (x, r, n) => !c.hidden.contains x && decide (a0.reg r ≤ a) && decide (a < a0.reg r + n)))
 
 theorem initMarks_alike {c : Contract} {pieces : List Piece} {defs : List Def} {a0 b0 : State}
@@ -2074,21 +2215,7 @@ theorem initMarks_alike {c : Contract} {pieces : List Piece} {defs : List Def} {
     · obtain ⟨⟨r, l⟩, hm, hb⟩ := List.any_eq_true.mp hrg
       simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hb
       obtain ⟨⟨hnh, h1⟩, h2⟩ := hb
-      have hbase : a0.reg r = b0.reg r := hclean r (List.mem_cons_of_mem _ (by
-        suffices ∀ args regs, (r, l) ∈ regionsIn c args regs → r ∈ cleanIn c args regs from this c.args c.argRegs hm
-        intro args; induction args with
-        | nil => intro regs h; simp [regionsIn] at h
-        | cons ak more ih =>
-          intro regs h; cases regs with | nil => simp [regionsIn] at h | cons r0 rs =>
-          obtain ⟨nm, kd⟩ := ak; cases kd with
-          | bytes ln =>
-            simp only [regionsIn] at h; cases hrl : c.regOf ln with
-            | none => rw [hrl] at h; exact List.mem_append_right _ (ih rs h)
-            | some l0 =>
-              rw [hrl] at h; rcases List.mem_cons.mp h with he | ht
-              · injection he with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
-              · exact List.mem_append_right _ (ih rs ht)
-          | number | out _ | fixed _ | inout _ | valArray _ _ => simp only [regionsIn] at h; exact List.mem_append_right _ (ih rs h)))
+      have hbase : a0.reg r = b0.reg r := hclean r (region_base_clean c hm)
       have hk := (hreg r l hm hnh).2 (a - a0.reg r) (by omega)
       have heq : a0.reg r + (a - a0.reg r) = a := by omega
       rw [← hbase, heq] at hk; exact hk
@@ -2109,7 +2236,7 @@ theorem initMarks_alike {c : Contract} {pieces : List Piece} {defs : List Def} {
             simp only [fixedsIn] at h; rcases List.mem_cons.mp h with he | ht
             · injection he with _ he2; injection he2 with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
             · exact List.mem_append_right _ (ih rs ht)
-          | number | bytes _ | out _ | inout _ | valArray _ _ => simp only [fixedsIn] at h; exact List.mem_append_right _ (ih rs h)))
+          | number | bytes _ | bytesConst _ | out _ | inout _ | valArray _ _ => simp only [fixedsIn] at h; exact List.mem_append_right _ (ih rs h)))
       have hk := hfix x r n hm hnot (a - a0.reg r) (by omega)
       have heq : a0.reg r + (a - a0.reg r) = a := by omega
       rw [← hbase, heq] at hk; exact hk
@@ -2153,23 +2280,9 @@ theorem initMarks_quiet {c : Contract} {pieces : List Piece} {defs : List Def} {
     | false =>
       simp only [ha, Bool.false_eq_true, ite_false] at hq ⊢
       intro k hk; rw [← hrsp]; exact hq k hk
-  · have hbase : a0.reg r = b0.reg r := hclean r (List.mem_cons_of_mem _ (by
-      suffices ∀ args regs, (r, l) ∈ regionsIn c args regs → r ∈ cleanIn c args regs from this c.args c.argRegs hm
-      intro args; induction args with
-      | nil => intro regs h; simp [regionsIn] at h
-      | cons ak more ih =>
-        intro regs h; cases regs with | nil => simp [regionsIn] at h | cons r0 rs =>
-        obtain ⟨nm, kd⟩ := ak; cases kd with
-        | bytes ln =>
-          simp only [regionsIn] at h; cases hrl : c.regOf ln with
-          | none => rw [hrl] at h; exact List.mem_append_right _ (ih rs h)
-          | some l0 =>
-            rw [hrl] at h; rcases List.mem_cons.mp h with he | ht
-            · injection he with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
-            · exact List.mem_append_right _ (ih rs ht)
-        | number | out _ | fixed _ | inout _ | valArray _ _ => simp only [regionsIn] at h; exact List.mem_append_right _ (ih rs h)))
-    have hlen : a0.reg l = b0.reg l := (hreg r l hm hnh).1
-    have hka : k < a0.reg l := hlen ▸ hk
+  · have hbase : a0.reg r = b0.reg r := hclean r (region_base_clean c hm)
+    have hlen : l.val a0 = l.val b0 := (hreg r l hm hnh).1
+    have hka : k < l.val a0 := hlen ▸ hk
     rw [← hbase]; exact q_a.2.2.1 r l hm hnh k hka
   · have hbase : a0.reg r = b0.reg r := hclean r (List.mem_cons_of_mem _ (by
       suffices ∀ args regs, (x, r, n) ∈ fixedsIn args regs → r ∈ cleanIn c args regs from this c.args c.argRegs hm
@@ -2182,7 +2295,7 @@ theorem initMarks_quiet {c : Contract} {pieces : List Piece} {defs : List Def} {
           simp only [fixedsIn] at h; rcases List.mem_cons.mp h with he | ht
           · injection he with _ he2; injection he2 with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
           · exact List.mem_append_right _ (ih rs ht)
-        | number | bytes _ | out _ | inout _ | valArray _ _ => simp only [fixedsIn] at h; exact List.mem_append_right _ (ih rs h)))
+        | number | bytes _ | bytesConst _ | out _ | inout _ | valArray _ _ => simp only [fixedsIn] at h; exact List.mem_append_right _ (ih rs h)))
     rw [← hbase]; exact q_a.2.2.2 x r n hm hnot k hk
 
 theorem initMarks_dataQuiet {c : Contract} {pieces : List Piece} {a0 : State} :
@@ -2361,11 +2474,42 @@ theorem symLoadWords_flags {ctx : Ctx} {s s1 : Sym} {addr : Row} {w : Nat} {l : 
            let made := termsOf intern ((List.range w).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
            pure (made.1, { s with tab := made.2 })
          else refuse badSize
-       | none => refuse s!"{bytes} bytes that are of no run of words given to read") items = .ok ((l, s1), rest) →
+       | none =>
+         match findRegion addr ctx.contract.regions 0 with
+         | some (.region k off) =>
+           match Lin.isConst off, ctx.contract.regions[k]? with
+           | some c, some (_, l0) =>
+             if 0 ≤ c ∧ c % 4 = 0 then do
+               entail s.facts (Lin.sub l0.row (Lin.const (c + 4 * w)))
+               let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
+               let made := termsOf intern ((List.range w).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
+               pure (made.1, { s with tab := made.2 })
+             else refuse badSize
+           | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
+         | _ => refuse s!"{bytes} bytes that are of no run of words given to read") items = .ok ((l, s1), rest) →
       s1.zf = s.zf ∧ s1.cf = s.cf := by
     intro bytes badSize h'
     cases hfv : findValArray addr ctx.contract.valArrays 0 with
-    | none => simp only [hfv] at h'; exact (refuse_ok (items := items) h').elim
+    | none =>
+      simp only [hfv] at h'
+      cases hfr : findRegion addr ctx.contract.regions 0 with
+      | none => simp only [hfr] at h'; exact (refuse_ok (items := items) h').elim
+      | some w0 =>
+        cases w0 with
+        | out _ _ | frame _ | data _ => simp only [hfr] at h'; exact (refuse_ok (items := items) h').elim
+        | region k off =>
+          simp only [hfr] at h'
+          cases hc : Lin.isConst off with
+          | none => simp only [hc] at h'; exact (refuse_ok (items := items) h').elim
+          | some c =>
+            cases hrg : ctx.contract.regions[k]? with
+            | none => simp only [hc, hrg] at h'; exact (refuse_ok (items := items) h').elim
+            | some rl =>
+              simp only [hc, hrg] at h'
+              split at h'
+              · obtain ⟨_, _, _, h'⟩ := V.bind_ok h'
+                have := V.pure_ok h'; injection this with h' _; injection h' with _ h'; subst h'; exact ⟨rfl, rfl⟩
+              · exact (refuse_ok (items := items) h').elim
     | some found =>
       obtain ⟨k, _, _, l0, ch, el, c⟩ := found
       simp only [hfv] at h'
@@ -2397,7 +2541,19 @@ theorem symLoadWords_flags {ctx : Ctx} {s s1 : Sym} {addr : Row} {w : Nat} {l : 
              let made := termsOf intern ((List.range w).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
              pure (made.1, { s with tab := made.2 })
            else refuse badSize
-         | none => refuse s!"{bytes} bytes that are of no run of words given to read") items = .ok ((l, s1), rest) →
+         | none =>
+           match findRegion addr ctx.contract.regions 0 with
+           | some (.region k off) =>
+             match Lin.isConst off, ctx.contract.regions[k]? with
+             | some c, some (_, l0) =>
+               if 0 ≤ c ∧ c % 4 = 0 then do
+                 entail s.facts (Lin.sub l0.row (Lin.const (c + 4 * w)))
+                 let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
+                 let made := termsOf intern ((List.range w).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
+                 pure (made.1, { s with tab := made.2 })
+               else refuse badSize
+             | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
+           | _ => refuse s!"{bytes} bytes that are of no run of words given to read") items = .ok ((l, s1), rest) →
       s1.zf = s.zf ∧ s1.cf = s.cf := by
     intro bytes badSize h'
     cases hc : Lin.isConst (Lin.sub addr (Lin.var RSP)) with

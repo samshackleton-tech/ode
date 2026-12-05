@@ -153,8 +153,8 @@ fn f_wrap(a: number, b: number) -> u64
                 "vec.pack_u64x2",
                 """\
 def lo_words(x, y) { [lo(x), hi(x), lo(y), hi(y)] }
-fn f_pun(out: 16 bytes, x: counter, y: counter)
-    ensures out = bytes_of(lo_words(x, y))
+fn f_pun(out: 4 u32, x: counter, y: counter)
+    ensures out = lo_words(x, y)
     trace depends on nothing
     stack 64
 {
@@ -168,8 +168,8 @@ fn f_pun(out: 16 bytes, x: counter, y: counter)
                 """\
 use vec = "7zpczpzr6tshzr6ew4fnhluakp3vs4q3xu4pndhflmztv6rdpqra"
 def lo_words(x, y) { [lo(x), hi(x), lo(y), hi(y)] }
-fn f_pun(out: 16 bytes, x: counter, y: counter)
-    ensures out = bytes_of(lo_words(x, y))
+fn f_pun(out: 4 u32, x: counter, y: counter)
+    ensures out = lo_words(x, y)
     trace depends on nothing
     stack 64
 {
@@ -211,9 +211,9 @@ fn f_stk(x: number) -> u64
                 "forgotten at the `join`",
                 """\
 def cp4(w) { [w[i] for i in 0..4] }
-fn f_vec_join(out: 16 bytes, b: 16 bytes, x: number) -> u64
+fn f_vec_join(out: 4 u32, b: 4 u32, x: number) -> u64
     requires disjoint(out, b, 1), x <= 100
-    ensures out = bytes_of(cp4(words(b)))
+    ensures out = cp4(b)
     returns x
     trace depends on x
     stack 96
@@ -228,9 +228,9 @@ fn f_vec_join(out: 16 bytes, b: 16 bytes, x: number) -> u64
 """,
                 """\
 def cp4(w) { [w[i] for i in 0..4] }
-fn f_vec_join(out: 16 bytes, b: 16 bytes, x: number) -> u64
+fn f_vec_join(out: 4 u32, b: 4 u32, x: number) -> u64
     requires disjoint(out, b, 1), x <= 100
-    ensures out = bytes_of(cp4(words(b)))
+    ensures out = cp4(b)
     returns x
     trace depends on x
     stack 96

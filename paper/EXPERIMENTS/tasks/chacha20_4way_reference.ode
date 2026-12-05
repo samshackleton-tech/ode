@@ -77,9 +77,9 @@ inline fn qr4_quad(
     b3 := vec.rotl32(b3 ^ c3, 7)
 }
 
-fn chacha20_4way(out: 256 bytes, st: 256 bytes)
+fn chacha20_4way(out: 64 u32, st: 64 u32)
     requires disjoint(out, st, 1)
-    ensures out = bytes_of(spec.chacha20_4way(words(st)))
+    ensures out = spec.chacha20_4way(st)
     stack 256
 for x86_64 needs avx needs avx512 {
     var a: u32x16 := st.u32x16(0)
