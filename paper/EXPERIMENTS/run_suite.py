@@ -206,6 +206,28 @@ class _HedgeCancelled(Exception):
     """Raised internally when a losing hedged SSE stream is aborted after the winner arrives."""
 
 
+class _TransientStreamError(RuntimeError):
+    """Retryable mid-stream server/rate-limit error emitted inside an OpenRouter SSE chunk."""
+
+
+def _is_transient_stream_error(err: dict) -> bool:
+    code = err.get("code")
+    if isinstance(code, int) and (code >= 500 or code in (408, 429)):
+        return True
+    msg = str(err.get("message") or "").lower()
+    return any(tok in msg for tok in (
+        "server had an error",
+        "internal server error",
+        "overloaded",
+        "rate limit",
+        "temporarily unavailable",
+        "bad gateway",
+        "service unavailable",
+        "gateway timeout",
+        "upstream",
+    ))
+
+
 def _extract_response_socket(resp):
     """Best-effort extraction of the underlying socket from a urllib/http.client response."""
     fp = getattr(resp, "fp", None)
@@ -358,7 +380,10 @@ def _read_sse_response(
                 raise
             if isinstance(chunk.get("error"), dict):
                 err = chunk["error"]
-                raise RuntimeError(f"OpenRouter stream error: {err.get('message') or err}")
+                msg = f"OpenRouter stream error: {err.get('message') or err}"
+                if _is_transient_stream_error(err):
+                    raise _TransientStreamError(msg)
+                raise RuntimeError(msg)
             if isinstance(chunk.get("usage"), dict):
                 usage.update(chunk["usage"])
                 last_activity[0] = now
@@ -415,7 +440,7 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
             rem = deadline_monotonic - time.monotonic()
             if rem <= 0:
                 raise RuntimeError(f"OpenRouter request deadline exceeded before attempt {attempt + 1}: {last_err}")
-            eff_timeout = min(eff_timeout, max(5.0, rem))
+            eff_timeout = min(eff_timeout, rem)
         req = urllib.request.Request(
             "https://openrouter.ai/api/v1/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
@@ -457,6 +482,7 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
             json.JSONDecodeError,
             TimeoutError,
             OSError,
+            _TransientStreamError,
         ) as exc:
             dt = time.monotonic() - t0
             last_err = exc
@@ -471,11 +497,21 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
                     raise RuntimeError(
                         f"OpenRouter request failed after {attempt + 1} slow attempts ({dt:.0f}s): {last_err}"
                     ) from last_err
-            if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
-                raise RuntimeError(
-                    f"OpenRouter request deadline exceeded after attempt {attempt + 1}: {last_err}"
-                ) from last_err
-            time.sleep(min(16.0, 1.5 * (2 ** attempt)))
+            if attempt + 1 >= max_attempts:
+                break
+            backoff = min(16.0, 1.5 * (2 ** attempt))
+            if deadline_monotonic is not None:
+                rem_after = deadline_monotonic - time.monotonic()
+                if rem_after <= 0:
+                    raise RuntimeError(
+                        f"OpenRouter request deadline exceeded after attempt {attempt + 1}: {last_err}"
+                    ) from last_err
+                backoff = min(backoff, rem_after)
+            if cancel_event is not None:
+                if cancel_event.wait(backoff):
+                    raise _HedgeCancelled("cancelled during retry backoff") from exc
+            else:
+                time.sleep(backoff)
     raise RuntimeError(f"OpenRouter request failed after {max_attempts} attempts: {last_err}") from last_err
 
 
@@ -901,9 +937,10 @@ def load_experience_packs(exp_dir: Path, models: list[str], eval_tasks: list[dic
             "```",
             "LOAD field_notes.md",
             "```",
-            "(one filename per `LOAD` line, with no ```ode implementation block). Load turns do NOT consume",
-            "your compilation/proof rounds (up to 3 load turns per cell). You may also skip loading and go",
-            "straight to emitting a single ```ode ... ``` implementation block.",
+            "(list ALL files you want to inspect in ONE turn — one filename per `LOAD` line, with no ```ode",
+            "implementation block — to minimize round-trips). Load turns do NOT consume your compilation/proof",
+            "rounds (up to 3 load turns per cell). You may also skip loading and go straight to emitting a",
+            "single ```ode ... ``` implementation block.",
         ]
 
         out[m] = {
@@ -1239,6 +1276,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 print(f"[stop]  {cell_id}: cell wall-clock cap {args.cell_timeout}s reached before R{rnum}", flush=True)
                 break
             eff_max_tokens = _resolve_max_tokens(model, args.max_tokens, getattr(args, "max_tokens_by_model", None))
+            eff_effort = _resolve_effort_for_model(model, args.effort, getattr(args, "effort_by_model", None))
             cell_dl = (t_cell_start + args.cell_timeout) if args.cell_timeout > 0 else None
             # Allow up to `max_exp_loads` non-consuming `LOAD <filename>` turns when self-load mode is active.
             api_failed = False
@@ -1257,7 +1295,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                         hedge_after_s=float(getattr(args, "hedge_after", 0.0) or 0.0),
                         budget=budget,
                         temperature=args.temperature, max_tokens=eff_max_tokens,
-                        effort=args.effort, timeout=args.api_timeout,
+                        effort=eff_effort, timeout=args.api_timeout,
                         run_title=f"Ode Suite {args.run_id}",
                         provider_sort=getattr(args, "provider_sort", "throughput"),
                         deadline_monotonic=cell_dl,
@@ -2206,6 +2244,12 @@ def _resolve_effort(cli_effort: str | None, preset: dict) -> str:
     return cli_effort if cli_effort is not None else str(preset.get("effort", "medium"))
 
 
+def _resolve_effort_for_model(model: str, default_effort: str, by_model: dict | None = None) -> str:
+    if by_model and model in by_model:
+        return str(by_model[model])
+    return str(default_effort)
+
+
 def _resolve_api_timeout(cli_timeout: int | None, preset: dict) -> int:
     return cli_timeout if cli_timeout is not None else int(preset.get("api_timeout", 360))
 
@@ -2270,6 +2314,7 @@ def main(argv=None) -> int:
     args.max_truncations = args.max_truncations if args.max_truncations is not None else int(preset.get("max_truncations", 2))
     args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 32768))
     args.max_tokens_by_model = dict(preset.get("max_tokens_by_model") or {})
+    args.effort_by_model = dict(preset.get("effort_by_model") or {})
     args.effort = _resolve_effort(args.effort, preset)
     args.api_timeout = _resolve_api_timeout(args.api_timeout, preset)
     args.max_usd = args.max_usd if args.max_usd is not None else float(preset.get("max_usd", 60.0))

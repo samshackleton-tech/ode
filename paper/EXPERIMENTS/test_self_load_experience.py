@@ -52,6 +52,22 @@ class SelfLoadExperienceTests(unittest.TestCase):
         self.assertIn("unroll k in 0..N", run_suite.SYSTEM_PROMPT)
         self.assertNotIn("for k in 0..N unroll", run_suite.SYSTEM_PROMPT)
 
+    def test_04_transient_stream_error_detection_and_effort_by_model(self):
+        self.assertTrue(run_suite._is_transient_stream_error(
+            {"message": "The server had an error while processing your request. Sorry about that!"}
+        ))
+        self.assertTrue(run_suite._is_transient_stream_error({"code": 503, "message": "upstream"}))
+        self.assertTrue(run_suite._is_transient_stream_error({"code": 429, "message": "rate limit"}))
+        self.assertFalse(run_suite._is_transient_stream_error({"code": 400, "message": "invalid parameter"}))
+        self.assertEqual(
+            run_suite._resolve_effort_for_model("qwen/qwen4-max", "medium", {"qwen/qwen4-max": "low"}),
+            "low",
+        )
+        self.assertEqual(
+            run_suite._resolve_effort_for_model("openai/gpt-6.2-sol", "medium", {"qwen/qwen4-max": "low"}),
+            "medium",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

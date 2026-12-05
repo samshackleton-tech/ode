@@ -651,7 +651,7 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                     isinstance(a, Num) or (
                         isinstance(a, Var)
                         and not uses_mut
-                        and (not uses_stack or (not inl.requires and not inl.returns and _count_var_uses_stmts(inl.stmts, pname) <= 1))
+                        and (not uses_stack or (not inl.requires and not inl.returns))
                     )
                 ):
                     emap[pname] = a
@@ -659,7 +659,10 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
                 else:
                     tmp_nm = f"{pfx}arg_{pname}"
                     loc_ty = "u64" if pty in ("u32", "number", "word", "counter") else pty
-                    pre_stmts.append(LetStmt(tmp_nm, loc_ty, a, pname in body_mut, call_line))
+                    # Preserve explicit stack storage when binding a read-only `stack` variable
+                    # so `inline fn` never silently un-spills a coder's `stack var` into a register.
+                    keep_on_stack = bool(isinstance(a, Var) and uses_stack and pname not in body_mut)
+                    pre_stmts.append(LetStmt(tmp_nm, loc_ty, a, pname in body_mut, call_line, on_stack=keep_on_stack))
                     vmap[pname] = tmp_nm
                     # For postcondition `join` (after body), prefer the caller's pure spec expr (e.g. `src[4*g]`)
                     # when none of its variables are mutated or on stack, so `tmp_nm`'s register can be freely recycled!

@@ -1325,7 +1325,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in loops}))
             return (
                 f"hint: a stack `buf` written before runtime loop (line {lp_lns}) is forgotten when the loop header generalizes its frame; "
-                f"add `unroll` on fixed-count loops (e.g. `for r in 0..7 unroll`) so frame words stay known across iterations, "
+                f"use `unroll` on fixed-count loops (e.g. `unroll r in 0..7 {{ ... }}`) so frame words stay known across iterations, "
                 f"or initialize/reload the `buf` inside the loop"
             )
         if is_hl and _fn_has_join(info):
