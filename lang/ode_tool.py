@@ -1274,6 +1274,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: a pure write-only output buffer (`out`) cannot be read (preserving exclusive streaming / no-RFO safety); "
             "keep intermediate values in registers or stack `buf`s, or mark the buffer in-out if the contract specifies reading it"
         )
+    if "a called function is given to write what is not whole words of a run" in reason:
+        return (
+            "hint: a callee writing `bytes` (`ensures dst = f(...)`) can only write whole 4-byte words of a caller's "
+            "writable buffer parameter (not a local stack `buf`); to write into a local stack `buf`, declare the callee's "
+            "output as `u32` words with `ensures dst = bytes_of(f(...))` (after initializing the `buf` as words), "
+            "or return scalar word(s) from a pure helper `fn`"
+        )
     if "a read of a run of a fixed count" in reason:
         return _fixed_count_hint(contract, None)
     m_name = re.search(r"the name (\w+) stands for nothing here", reason)

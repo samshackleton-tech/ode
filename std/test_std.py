@@ -276,6 +276,125 @@ fn f_bad_clamp(x: number, lo: number, hi: number)
             with self.assertRaises(ode_audit.PackProofError):
                 _pack_and_verify(src_bad, "f_bad_clamp", arch, check_v2=False)
 
+    def test_04_std_chacha20_and_poly1305_dual_isa_and_composition(self):
+        cc_path = os.path.join(HERE, "chacha20.ode")
+        poly_path = os.path.join(HERE, "poly1305.ode")
+        h_cc = ode_unified.module_hash_file(cc_path)
+        h_poly = ode_unified.module_hash_file(poly_path)
+
+        with tempfile.TemporaryDirectory(prefix="ode_std_crypto_") as td:
+            cache_dir = os.path.join(td, "fn_cache")
+            old_cache = os.environ.get("ODE_PROOF_CACHE")
+            os.environ["ODE_PROOF_CACHE"] = cache_dir
+            try:
+                # 1. Verify standalone std/chacha20.ode (`chacha20_block`) on both ISAs (identical contract ID)
+                cc_cids = {}
+                for arch in ("x86_64", "arm64"):
+                    out_o = os.path.join(td, f"cc_{arch}.o")
+                    out_p = os.path.join(td, f"cc_{arch}.proof")
+                    res = ode_audit.pack_verified(
+                        cc_path, None, out_o, out_p,
+                        fn_name="chacha20_block", target=arch, c_abi=True, stores=STORES,
+                    )
+                    self.assertEqual(res["verdict"], "shown")
+                    aud = ode_audit.audit_binary(out_o, out_p, verifier="both")
+                    self.assertEqual(aud["verdict"], "shown")
+                    cc_cids[arch] = res["symbol"]
+                self.assertEqual(cc_cids["x86_64"], cc_cids["arm64"])
+
+                # 2. Verify standalone std/poly1305.ode (`poly1305_mac`) on both ISAs (identical contract ID)
+                poly_cids = {}
+                for arch in ("x86_64", "arm64"):
+                    out_o = os.path.join(td, f"poly_{arch}.o")
+                    out_p = os.path.join(td, f"poly_{arch}.proof")
+                    res = ode_audit.pack_verified(
+                        poly_path, None, out_o, out_p,
+                        fn_name="poly1305_mac", target=arch, c_abi=True, stores=STORES,
+                    )
+                    self.assertEqual(res["verdict"], "shown")
+                    aud = ode_audit.audit_binary(out_o, out_p, verifier="both")
+                    self.assertEqual(aud["verdict"], "shown")
+                    poly_cids[arch] = res["symbol"]
+                self.assertEqual(poly_cids["x86_64"], poly_cids["arm64"])
+
+                # 3. Compose BOTH `std/chacha20.ode` and `std/poly1305.ode` in one caller via `use`
+                #    (zero namespace collision + automatic proof-cache reuse across modules)
+                comp_src = ("""\
+use cc = "__H_CC__"      // std/chacha20.ode
+use poly = "__H_POLY__"  // std/poly1305.ode
+
+def one_step_tag0(kn, a0, r0, s0) {
+    poly.tag_byte_of(
+        poly.fin_limb(
+            poly.mul_mod_p_w(
+                poly.add_mod_p_w(a0, 0, 0, cc.cc_ks_byte(kn, 1, 0), 0, 0, 0),
+                poly.add_mod_p_w(a0, 0, 0, cc.cc_ks_byte(kn, 1, 0), 0, 0, 1),
+                poly.add_mod_p_w(a0, 0, 0, cc.cc_ks_byte(kn, 1, 0), 0, 0, 2),
+                r0, 0, 0, 0),
+            poly.mul_mod_p_w(
+                poly.add_mod_p_w(a0, 0, 0, cc.cc_ks_byte(kn, 1, 0), 0, 0, 0),
+                poly.add_mod_p_w(a0, 0, 0, cc.cc_ks_byte(kn, 1, 0), 0, 0, 1),
+                poly.add_mod_p_w(a0, 0, 0, cc.cc_ks_byte(kn, 1, 0), 0, 0, 2),
+                r0, 0, 0, 1),
+            poly.mul_mod_p_w(
+                poly.add_mod_p_w(a0, 0, 0, cc.cc_ks_byte(kn, 1, 0), 0, 0, 0),
+                poly.add_mod_p_w(a0, 0, 0, cc.cc_ks_byte(kn, 1, 0), 0, 0, 1),
+                poly.add_mod_p_w(a0, 0, 0, cc.cc_ks_byte(kn, 1, 0), 0, 0, 2),
+                r0, 0, 0, 2),
+            s0, 0, 0, 0),
+        0, 0, 0)
+}
+
+fn cc_poly_compose(
+    stack(x86_64) kn: knn bytes, stack(x86_64) knn: number,
+    a0: u64, r0: u64, s0: u64
+) -> u64
+    requires knn >= 44, knn <= 44
+    requires a0 < 17592186044416, r0 < 17592186044416, s0 < 17592186044416
+    returns one_step_tag0(kn, a0, r0, s0) below 256
+    trace depends on knn
+    stack 1024
+{
+    stack let k0: u64 := cc.cc_ks_byte_fn(kn, knn, 1, 0)
+    stack let t0: u64 := poly.add_mod_p_w_fn(a0, 0, 0, k0, 0, 0, 0)
+    stack let t1: u64 := poly.add_mod_p_w_fn(a0, 0, 0, k0, 0, 0, 1)
+    stack let t2: u64 := poly.add_mod_p_w2_fn(a0, 0, 0, k0, 0, 0)
+    stack let m0: u64 := poly.mul_mod_p_w_fn(t0, t1, t2, r0, 0, 0, 0)
+    stack let m1: u64 := poly.mul_mod_p_w_fn(t0, t1, t2, r0, 0, 0, 1)
+    let m2: u64 := poly.mul_mod_p_w2_fn(t0, t1, t2, r0, 0, 0)
+    let f0: u64 := poly.fin_limb_fn(m0, m1, m2, s0, 0, 0, 0)
+    return poly.tag_byte_fn(f0, 0, 0, 0)
+}
+""").replace("__H_CC__", h_cc).replace("__H_POLY__", h_poly)
+                comp_cids = {}
+                comp_p = os.path.join(td, "cc_poly_compose.ode")
+                with open(comp_p, "w", encoding="utf-8") as f:
+                    f.write(comp_src)
+                for arch in ("x86_64", "arm64"):
+                    out_o = os.path.join(td, f"comp_{arch}.o")
+                    out_p = os.path.join(td, f"comp_{arch}.proof")
+                    res = ode_audit.pack_verified(
+                        comp_p, None, out_o, out_p,
+                        fn_name="cc_poly_compose", target=arch, c_abi=True, stores=STORES,
+                    )
+                    self.assertEqual(res["verdict"], "shown")
+                    aud = ode_audit.audit_binary(out_o, out_p, verifier="both")
+                    self.assertEqual(aud["verdict"], "shown")
+                    comp_cids[arch] = res["symbol"]
+                self.assertEqual(comp_cids["x86_64"], comp_cids["arm64"])
+                # Confirm Commit 153 proof cache actually populated reusable entries!
+                cached_files = [
+                    os.path.join(dp, fn)
+                    for dp, _, fns in os.walk(cache_dir)
+                    for fn in fns
+                ]
+                self.assertGreaterEqual(len(cached_files), 30)
+            finally:
+                if old_cache is None:
+                    os.environ.pop("ODE_PROOF_CACHE", None)
+                else:
+                    os.environ["ODE_PROOF_CACHE"] = old_cache
+
 
 if __name__ == "__main__":
     unittest.main()

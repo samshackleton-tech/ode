@@ -1,0 +1,374 @@
+// std/chacha20.ode — Reusable constant-time RFC 8439 20-round ChaCha20 block module.
+//
+// Imported via its 52-char BLAKE3-256 digest (`ode hash std/chacha20.ode`) with `--store std`.
+// Self-contained: exports both the exact RFC 8439 ChaCha20 specification `def`s and the
+// dual-verified constant-time functions (`u32_le_fn`, `u64_le_fn`, `qr_w_fn`, `qr2_fn`,
+// `cc_step_w_fn`, `cc_init_w_fn`, `cc_state8_fn`, `cc_block_w_fn`, `cc_ks_byte_fn`,
+// and `chacha20_block`).
+
+def u32_le(b, off) {
+    b[off] + 256 * b[off + 1] + 65536 * b[off + 2] + 16777216 * b[off + 3]
+}
+
+def u64_le(b, off) {
+    u32_le(b, off) + u32_le(b, off + 4) * 4294967296
+}
+
+// ---------------------------------------------------------------------------
+// 1. RFC 8439 ChaCha20 20-round block function (8 packed u64 word pairs)
+// ---------------------------------------------------------------------------
+
+def rotl32_16(x) { ((x * 65536) % 4294967296) | (x / 65536) }
+def rotl32_12(x) { ((x * 4096) % 4294967296) | (x / 1048576) }
+def rotl32_8(x)  { ((x * 256) % 4294967296) | (x / 16777216) }
+def rotl32_7(x)  { ((x * 128) % 4294967296) | (x / 33554432) }
+
+def qr_h1_a(a, b) { (a + b) % 4294967296 }
+def qr_h1_d(a, b, d) { rotl32_16(d ^ qr_h1_a(a, b)) }
+def qr_h1_c(a, b, c, d) { (c + qr_h1_d(a, b, d)) % 4294967296 }
+def qr_h1_b(a, b, c, d) { rotl32_12(b ^ qr_h1_c(a, b, c, d)) }
+
+def qr_h2_a(a, b, c, d) { (qr_h1_a(a, b) + qr_h1_b(a, b, c, d)) % 4294967296 }
+def qr_h2_d(a, b, c, d) { rotl32_8(qr_h1_d(a, b, d) ^ qr_h2_a(a, b, c, d)) }
+def qr_h2_c(a, b, c, d) { (qr_h1_c(a, b, c, d) + qr_h2_d(a, b, c, d)) % 4294967296 }
+def qr_h2_b(a, b, c, d) { rotl32_7(qr_h1_b(a, b, c, d) ^ qr_h2_c(a, b, c, d)) }
+
+def qr_w(a, b, c, d, lane) {
+    if lane == 0 then qr_h2_a(a, b, c, d)
+    else if lane == 1 then qr_h2_b(a, b, c, d)
+    else if lane == 2 then qr_h2_c(a, b, c, d)
+    else qr_h2_d(a, b, c, d)
+}
+
+def lo32(x) { x % 4294967296 }
+def hi32(x) { x / 4294967296 }
+def pack2(lo, hi) { lo + hi * 4294967296 }
+
+def qr2(a, b, c, d, lane) {
+    pack2(
+        qr_w(lo32(a), lo32(b), lo32(c), lo32(d), lane),
+        qr_w(hi32(a), hi32(b), hi32(c), hi32(d), lane))
+}
+
+def rot1_lo(x, y) { pack2(hi32(x), lo32(y)) }
+def rot1_hi(x, y) { pack2(hi32(y), lo32(x)) }
+
+def cc_step_w(p0, p1, p2, p3, p4, p5, p6, p7, par, slot) {
+    if slot == 0 then qr2(p0, p2, p4, p6, 0)
+    else if slot == 1 then qr2(p1, p3, p5, p7, 0)
+    else if slot == 2 then (if par == 0 then rot1_lo(qr2(p0, p2, p4, p6, 1), qr2(p1, p3, p5, p7, 1)) else rot1_hi(qr2(p0, p2, p4, p6, 1), qr2(p1, p3, p5, p7, 1)))
+    else if slot == 3 then (if par == 0 then rot1_hi(qr2(p0, p2, p4, p6, 1), qr2(p1, p3, p5, p7, 1)) else rot1_lo(qr2(p0, p2, p4, p6, 1), qr2(p1, p3, p5, p7, 1)))
+    else if slot == 4 then qr2(p1, p3, p5, p7, 2)
+    else if slot == 5 then qr2(p0, p2, p4, p6, 2)
+    else if slot == 6 then (if par == 0 then rot1_hi(qr2(p0, p2, p4, p6, 3), qr2(p1, p3, p5, p7, 3)) else rot1_lo(qr2(p0, p2, p4, p6, 3), qr2(p1, p3, p5, p7, 3)))
+    else (if par == 0 then rot1_lo(qr2(p0, p2, p4, p6, 3), qr2(p1, p3, p5, p7, 3)) else rot1_hi(qr2(p0, p2, p4, p6, 3), qr2(p1, p3, p5, p7, 3)))
+}
+
+def pick_w16(p0, p1, p2, p3, p4, p5, p6, p7, i) {
+    if i == 0 then lo32(p0)
+    else if i == 1 then hi32(p0)
+    else if i == 2 then lo32(p1)
+    else if i == 3 then hi32(p1)
+    else if i == 4 then lo32(p2)
+    else if i == 5 then hi32(p2)
+    else if i == 6 then lo32(p3)
+    else if i == 7 then hi32(p3)
+    else if i == 8 then lo32(p4)
+    else if i == 9 then hi32(p4)
+    else if i == 10 then lo32(p5)
+    else if i == 11 then hi32(p5)
+    else if i == 12 then lo32(p6)
+    else if i == 13 then hi32(p6)
+    else if i == 14 then lo32(p7)
+    else hi32(p7)
+}
+
+def cc_rounds8(p0, p1, p2, p3, p4, p5, p6, p7, r, which) {
+    if r >= 20 then pick_w16(p0, p1, p2, p3, p4, p5, p6, p7, which)
+    else cc_rounds8(
+        cc_step_w(p0, p1, p2, p3, p4, p5, p6, p7, r % 2, 0),
+        cc_step_w(p0, p1, p2, p3, p4, p5, p6, p7, r % 2, 1),
+        cc_step_w(p0, p1, p2, p3, p4, p5, p6, p7, r % 2, 2),
+        cc_step_w(p0, p1, p2, p3, p4, p5, p6, p7, r % 2, 3),
+        cc_step_w(p0, p1, p2, p3, p4, p5, p6, p7, r % 2, 4),
+        cc_step_w(p0, p1, p2, p3, p4, p5, p6, p7, r % 2, 5),
+        cc_step_w(p0, p1, p2, p3, p4, p5, p6, p7, r % 2, 6),
+        cc_step_w(p0, p1, p2, p3, p4, p5, p6, p7, r % 2, 7),
+        r + 1, which)
+}
+
+def cc_init_w(kn, ctr, i) {
+    if i == 0 then 1634760805
+    else if i == 1 then 857760878
+    else if i == 2 then 2036477234
+    else if i == 3 then 1797285236
+    else if i < 12 then u32_le(kn, (i - 4) * 4)
+    else if i == 12 then ctr
+    else u32_le(kn, (i - 5) * 4)
+}
+
+def cc_state8(kn, ctr, which) {
+    cc_rounds8(
+        1634760805 + 857760878 * 4294967296,
+        2036477234 + 1797285236 * 4294967296,
+        u64_le(kn, 0), u64_le(kn, 8), u64_le(kn, 16), u64_le(kn, 24),
+        ctr + u32_le(kn, 32) * 4294967296,
+        u64_le(kn, 36), 0, which)
+}
+
+def cc_block_w(kn, ctr, which) {
+    (cc_state8(kn, ctr, which) + cc_init_w(kn, ctr, which)) % 4294967296
+}
+
+def byte_of_u32(w, k) {
+    if k == 0 then w % 256
+    else if k == 1 then (w / 256) % 256
+    else if k == 2 then (w / 65536) % 256
+    else w / 16777216
+}
+
+def cc_ks_byte(kn, ctr, pos) {
+    byte_of_u32(cc_block_w(kn, ctr, pos / 4), pos % 4)
+}
+
+// ---------------------------------------------------------------------------
+
+def chacha20_block_spec(kn, ctr) {
+    [cc_ks_byte(kn, ctr, i) for i in 0..64]
+}
+
+fn u32_le_fn(kn: knn bytes, knn: number, off: u64) -> u64
+    requires knn >= 44, knn <= 44, off + 4 <= 44
+    returns u32_le(kn, off) below 4294967296
+    trace depends on knn, off
+{
+    return kn[off] + (kn[off + 1] << 8) + (kn[off + 2] << 16) + (kn[off + 3] << 24)
+}
+
+fn u64_le_fn(kn: knn bytes, knn: number, off: u64) -> u64
+    requires knn >= 44, knn <= 44, off + 8 <= 44
+    returns u64_le(kn, off)
+    trace depends on knn, off
+{
+    stack let lo: u64 := u32_le_fn(kn, knn, off)
+    let hi: u64 := u32_le_fn(kn, knn, off + 4)
+    return lo + (hi << 32)
+}
+
+fn qr_w_fn(a: u64, b: u64, c: u64, d: u64, lane: u64) -> u64
+    requires a < 4294967296, b < 4294967296, c < 4294967296, d < 4294967296, lane <= 3
+    returns qr_w(a, b, c, d, lane) below 4294967296
+    trace depends on lane
+{
+    let m: u64 := 4294967295
+    let a1: u64 := (a + b) & m
+    let x1: u64 := d ^ a1
+    let d1: u64 := ((x1 << 16) & m) | (x1 >> 16)
+    let c1: u64 := (c + d1) & m
+    let x2: u64 := b ^ c1
+    let b1: u64 := ((x2 << 12) & m) | (x2 >> 20)
+    let a2: u64 := (a1 + b1) & m
+    let x3: u64 := d1 ^ a2
+    let d2: u64 := ((x3 << 8) & m) | (x3 >> 24)
+    let c2: u64 := (c1 + d2) & m
+    let x4: u64 := b1 ^ c2
+    let b2: u64 := ((x4 << 7) & m) | (x4 >> 25)
+    if lane == 0 { return a2 }
+    if lane == 1 { return b2 }
+    if lane == 2 { return c2 }
+    return d2
+}
+
+fn qr2_fn(a: u64, b: u64, c: u64, d: u64, lane: u64) -> u64
+    requires lane <= 3
+    returns qr2(a, b, c, d, lane)
+    trace depends on lane
+{
+    let m: u64 := 4294967295
+    stack let lo: u64 := qr_w_fn(a & m, b & m, c & m, d & m, lane)
+    let hi: u64 := qr_w_fn(a >> 32, b >> 32, c >> 32, d >> 32, lane)
+    return lo + (hi << 32)
+}
+
+fn rot1_lo_fn(x: u64, y: u64) -> u64
+    returns rot1_lo(x, y)
+    trace depends on nothing
+{
+    let m: u64 := 4294967295
+    return (x >> 32) + ((y & m) << 32)
+}
+
+fn rot1_hi_fn(x: u64, y: u64) -> u64
+    returns rot1_hi(x, y)
+    trace depends on nothing
+{
+    let m: u64 := 4294967295
+    return (y >> 32) + ((x & m) << 32)
+}
+
+fn cc_step_w_fn(
+    stack(x86_64) p0: u64, stack(x86_64) p1: u64, stack(x86_64) p2: u64, stack(x86_64) p3: u64,
+    stack(x86_64) p4: u64, stack(x86_64) p5: u64, stack(x86_64) p6: u64, stack(x86_64) p7: u64,
+    stack(x86_64) par: u64, slot: u64
+) -> u64
+    requires par <= 1, slot <= 7
+    returns cc_step_w(p0, p1, p2, p3, p4, p5, p6, p7, par, slot)
+    trace depends on par, slot
+{
+    if slot == 0 { return qr2_fn(p0, p2, p4, p6, 0) }
+    if slot == 1 { return qr2_fn(p1, p3, p5, p7, 0) }
+    if slot == 2 {
+        stack let a: u64 := qr2_fn(p0, p2, p4, p6, 1)
+        let b: u64 := qr2_fn(p1, p3, p5, p7, 1)
+        if par == 0 { return rot1_lo_fn(a, b) }
+        return rot1_hi_fn(a, b)
+    }
+    if slot == 3 {
+        stack let a: u64 := qr2_fn(p0, p2, p4, p6, 1)
+        let b: u64 := qr2_fn(p1, p3, p5, p7, 1)
+        if par == 0 { return rot1_hi_fn(a, b) }
+        return rot1_lo_fn(a, b)
+    }
+    if slot == 4 { return qr2_fn(p1, p3, p5, p7, 2) }
+    if slot == 5 { return qr2_fn(p0, p2, p4, p6, 2) }
+    if slot == 6 {
+        stack let a: u64 := qr2_fn(p0, p2, p4, p6, 3)
+        let b: u64 := qr2_fn(p1, p3, p5, p7, 3)
+        if par == 0 { return rot1_hi_fn(a, b) }
+        return rot1_lo_fn(a, b)
+    }
+    stack let a: u64 := qr2_fn(p0, p2, p4, p6, 3)
+    let b: u64 := qr2_fn(p1, p3, p5, p7, 3)
+    if par == 0 { return rot1_lo_fn(a, b) }
+    return rot1_hi_fn(a, b)
+}
+
+fn pick_w16_fn(p0: u64, p1: u64, p2: u64, p3: u64, p4: u64, p5: u64, p6: u64, p7: u64, i: u64) -> u64
+    requires i <= 15
+    returns pick_w16(p0, p1, p2, p3, p4, p5, p6, p7, i) below 4294967296
+    trace depends on i
+{
+    let m: u64 := 4294967295
+    if i == 0 { return p0 & m }
+    if i == 1 { return p0 >> 32 }
+    if i == 2 { return p1 & m }
+    if i == 3 { return p1 >> 32 }
+    if i == 4 { return p2 & m }
+    if i == 5 { return p2 >> 32 }
+    if i == 6 { return p3 & m }
+    if i == 7 { return p3 >> 32 }
+    if i == 8 { return p4 & m }
+    if i == 9 { return p4 >> 32 }
+    if i == 10 { return p5 & m }
+    if i == 11 { return p5 >> 32 }
+    if i == 12 { return p6 & m }
+    if i == 13 { return p6 >> 32 }
+    if i == 14 { return p7 & m }
+    return p7 >> 32
+}
+
+fn cc_init_w_fn(kn: knn bytes, knn: number, ctr: u64, i: u64) -> u64
+    requires knn >= 44, knn <= 44, ctr < 4294967296, i <= 15
+    returns cc_init_w(kn, ctr, i) below 4294967296
+    trace depends on knn, ctr, i
+{
+    if i == 0 { return 1634760805 }
+    if i == 1 { return 857760878 }
+    if i == 2 { return 2036477234 }
+    if i == 3 { return 1797285236 }
+    if i == 4 { return u32_le_fn(kn, knn, 0) }
+    if i == 5 { return u32_le_fn(kn, knn, 4) }
+    if i == 6 { return u32_le_fn(kn, knn, 8) }
+    if i == 7 { return u32_le_fn(kn, knn, 12) }
+    if i == 8 { return u32_le_fn(kn, knn, 16) }
+    if i == 9 { return u32_le_fn(kn, knn, 20) }
+    if i == 10 { return u32_le_fn(kn, knn, 24) }
+    if i == 11 { return u32_le_fn(kn, knn, 28) }
+    if i == 12 { return ctr }
+    if i == 13 { return u32_le_fn(kn, knn, 32) }
+    if i == 14 { return u32_le_fn(kn, knn, 36) }
+    return u32_le_fn(kn, knn, 40)
+}
+
+fn cc_state8_fn(kn: knn bytes, knn: number, ctr: u64, which: u64) -> u64
+    requires knn >= 44, knn <= 44, ctr < 4294967296, which <= 15
+    returns cc_state8(kn, ctr, which) below 4294967296
+    trace depends on knn, ctr, which
+    stack 512
+{
+    let c0: u64 := 1634760805
+    let c1: u64 := 857760878
+    let c2: u64 := 2036477234
+    let c3: u64 := 1797285236
+    stack var p0: u64 := c0 + (c1 << 32)
+    stack var p1: u64 := c2 + (c3 << 32)
+    stack var p2: u64 := u64_le_fn(kn, knn, 0)
+    stack var p3: u64 := u64_le_fn(kn, knn, 8)
+    stack var p4: u64 := u64_le_fn(kn, knn, 16)
+    stack var p5: u64 := u64_le_fn(kn, knn, 24)
+    let n0: u64 := u32_le_fn(kn, knn, 32)
+    stack var p6: u64 := ctr + (n0 << 32)
+    stack var p7: u64 := u64_le_fn(kn, knn, 36)
+
+    for r in 0..20
+        maintains cc_state8(kn, ctr, which) == cc_rounds8(p0, p1, p2, p3, p4, p5, p6, p7, r, which)
+    {
+        stack(x86_64) let par: u64 := r & 1
+        stack let n0: u64 := cc_step_w_fn(p0, p1, p2, p3, p4, p5, p6, p7, par, 0)
+        stack let n1: u64 := cc_step_w_fn(p0, p1, p2, p3, p4, p5, p6, p7, par, 1)
+        stack let n2: u64 := cc_step_w_fn(p0, p1, p2, p3, p4, p5, p6, p7, par, 2)
+        stack let n3: u64 := cc_step_w_fn(p0, p1, p2, p3, p4, p5, p6, p7, par, 3)
+        stack let n4: u64 := cc_step_w_fn(p0, p1, p2, p3, p4, p5, p6, p7, par, 4)
+        stack let n5: u64 := cc_step_w_fn(p0, p1, p2, p3, p4, p5, p6, p7, par, 5)
+        stack let n6: u64 := cc_step_w_fn(p0, p1, p2, p3, p4, p5, p6, p7, par, 6)
+        let n7: u64 := cc_step_w_fn(p0, p1, p2, p3, p4, p5, p6, p7, par, 7)
+        p0 := n0
+        p1 := n1
+        p2 := n2
+        p3 := n3
+        p4 := n4
+        p5 := n5
+        p6 := n6
+        p7 := n7
+    }
+    return pick_w16_fn(p0, p1, p2, p3, p4, p5, p6, p7, which)
+}
+
+fn cc_block_w_fn(kn: knn bytes, knn: number, ctr: u64, which: u64) -> u64
+    requires knn >= 44, knn <= 44, ctr < 4294967296, which <= 15
+    returns cc_block_w(kn, ctr, which) below 4294967296
+    trace depends on knn, ctr, which
+{
+    let m: u64 := 4294967295
+    stack let s: u64 := cc_state8_fn(kn, knn, ctr, which)
+    let w: u64 := cc_init_w_fn(kn, knn, ctr, which)
+    return (s + w) & m
+}
+
+fn cc_ks_byte_fn(kn: knn bytes, knn: number, ctr: u64, pos: u64) -> u64
+    requires knn >= 44, knn <= 44, ctr < 4294967296, pos <= 63
+    returns cc_ks_byte(kn, ctr, pos) below 256
+    trace depends on knn, ctr, pos
+{
+    let w: u64 := cc_block_w_fn(kn, knn, ctr, pos >> 2)
+    let k: u64 := pos & 3
+    if k == 0 { return w & 255 }
+    if k == 1 { return (w >> 8) & 255 }
+    if k == 2 { return (w >> 16) & 255 }
+    return w >> 24
+}
+
+fn chacha20_block(out: 64 bytes, kn: knn bytes, knn: number, ctr: u64)
+    requires disjoint(out, kn, 1), knn >= 44, knn <= 44, ctr < 4294967296
+    ensures out = chacha20_block_spec(kn, ctr)
+    trace depends on knn, ctr
+    stack 1024
+{
+    for i in 0..64
+        maintains i <= 64
+        writes out[.. i] = chacha20_block_spec(kn, ctr)
+    {
+        out[i] := cc_ks_byte_fn(kn, knn, ctr, i)
+    }
+    return
+}

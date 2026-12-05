@@ -256,6 +256,15 @@ fn f(a: n bytes, n: number)
             self.assertIn("mid-loop join point", h_spec)
             self.assertIn("without `decreases`", h_spec)
 
+            # `bytes`-writing callee passed a local stack `buf` explains `bytes_of` / `u32` or scalar return
+            h_callb = ode_tool._diagnostic_hint(
+                "refused: a called function is given to write what is not whole words of a run this function may read and write, each of them known",
+                target="x86_64", info={"frame": None}, contract=None, row=None,
+            )
+            self.assertIsNotNone(h_callb)
+            self.assertIn("bytes_of", h_callb)
+            self.assertIn("local stack `buf`", h_callb)
+
 
 if __name__ == "__main__":
     unittest.main()
