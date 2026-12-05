@@ -13,6 +13,7 @@ for _p in (HERE, os.path.join(ROOT, "lang"), os.path.join(ROOT, "kcheck")):
 
 import ode_audit
 import ode_canon
+import proof_cache
 import prove
 
 
@@ -244,6 +245,50 @@ fn entry_c(x: u64, n: u64) -> u64
                     os.environ.pop("ODE_PROOF_CACHE", None)
                 else:
                     os.environ["ODE_PROOF_CACHE"] = old_env
+
+    def test_04_audit35_symlink_utf8_size_and_atomic_store(self):
+        """Audit 35: symlinked, invalid-UTF-8, or oversized cache entries must miss cleanly
+        without raising or invoking `odeprove`; `store` uses private 0700/0600 modes and leaves no temp debris."""
+        with tempfile.TemporaryDirectory(prefix="t_pcache_a35_") as td:
+            cdir = os.path.join(td, "cache")
+            fake_bin = os.path.join(td, "fake_odeprove.sh")
+            with open(fake_bin, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\necho shown\n")
+            os.chmod(fake_bin, 0o700)
+
+            proof_cache.store(cdir, "k_ok", {}, ["t done"])
+            st_dir = os.stat(cdir).st_mode & 0o777
+            st_file = os.stat(os.path.join(cdir, "k_ok.proof")).st_mode & 0o777
+            self.assertEqual(st_dir, 0o700)
+            self.assertEqual(st_file, 0o600)
+            self.assertEqual(os.listdir(cdir), ["k_ok.proof"])
+            self.assertEqual(
+                proof_cache.lookup_verified(cdir, "k_ok", {}, fake_bin, "/no/tab", "/no/stmt", "f"),
+                ["t done"],
+            )
+
+            # 1. Symlink entry must be rejected by O_NOFOLLOW before spawning odeprove.
+            target = os.path.join(td, "outside.txt")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("t done\n")
+            os.symlink(target, os.path.join(cdir, "k_sym.proof"))
+            self.assertIsNone(
+                proof_cache.lookup_verified(cdir, "k_sym", {}, fake_bin, "/no/tab", "/no/stmt", "f")
+            )
+
+            # 2. Invalid UTF-8 bytes must return None (clean miss), never UnicodeDecodeError.
+            with open(os.path.join(cdir, "k_badutf8.proof"), "wb") as f:
+                f.write(b"\xff\xfe\xfd\n")
+            self.assertIsNone(
+                proof_cache.lookup_verified(cdir, "k_badutf8", {}, fake_bin, "/no/tab", "/no/stmt", "f")
+            )
+
+            # 3. Oversized entry (> _MAX_CACHE_ENTRY_BYTES) must miss cleanly without reading.
+            with open(os.path.join(cdir, "k_big.proof"), "wb") as f:
+                f.write(b"a" * (proof_cache._MAX_CACHE_ENTRY_BYTES + 16))
+            self.assertIsNone(
+                proof_cache.lookup_verified(cdir, "k_big", {}, fake_bin, "/no/tab", "/no/stmt", "f")
+            )
 
 
 if __name__ == "__main__":

@@ -10,11 +10,13 @@ Bob's reliance set is UNCHANGED:
 import hashlib
 import os
 import re
+import stat
 import subprocess
 import tempfile
 
 _IDENT_RE = re.compile(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_.]*(?![A-Za-z0-9_.])")
 _PLACE_EXPR_PREFIXES = ("fact ", "decreases ", "wrote_pre ", "wrote ", "lane ", "cell ")
+_MAX_CACHE_ENTRY_BYTES = 2 * 1024 * 1024
 
 
 def cache_dir():
@@ -165,13 +167,24 @@ def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_
     if not cdir or not key:
         return None
     path = os.path.join(cdir, f"{key}.proof")
-    if not os.path.isfile(path):
-        return None
+    fd = None
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > _MAX_CACHE_ENTRY_BYTES:
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            fd = None
             norm_lines = [ln.rstrip("\r\n") for ln in f]
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     if not norm_lines:
         return None
     fn_lines = _remap_proof_lines(norm_lines, norm_to_cur)
@@ -184,7 +197,7 @@ def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_
                 tf.write(ln + "\n")
         res = subprocess.run(
             [odeprove_bin, "--locate", "--only", symbol, table_path, statement_out, tmp_path],
-            capture_output=True, text=True,
+            capture_output=True, text=True, errors="replace",
         )
         if res.returncode == 0 and res.stdout.strip() == "shown":
             return fn_lines
@@ -203,14 +216,25 @@ def store(cdir, key, cur_to_norm, fn_lines):
     """Atomically store alpha-normalized proof lines for one function."""
     if not cdir or not key or not fn_lines:
         return
+    tmp_path = None
     try:
-        os.makedirs(cdir, exist_ok=True)
+        os.makedirs(cdir, mode=0o700, exist_ok=True)
         norm_lines = _remap_proof_lines(fn_lines, cur_to_norm)
-        tmp_path = os.path.join(cdir, f".{key}.{os.getpid()}.tmp")
         dst_path = os.path.join(cdir, f"{key}.proof")
-        with open(tmp_path, "w", encoding="utf-8") as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=cdir, prefix=f".{key}.", suffix=".tmp", delete=False
+        ) as tf:
+            tmp_path = tf.name
             for ln in norm_lines:
-                f.write(ln + "\n")
+                tf.write(ln + "\n")
+        os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, dst_path)
+        tmp_path = None
     except OSError:
         pass
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
