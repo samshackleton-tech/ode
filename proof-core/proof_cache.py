@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Content-addressed per-function proof cache for Alice (`prove.py`).
+
+Bob's reliance set is UNCHANGED:
+  1. Every cache hit is immediately verified by `odeprove --locate --only <sym>`
+     before Alice accepts it.
+  2. `pack_bundle` still runs full end-to-end verification (`odeverify` and/or
+     independent Rust `ode-verify2`) on the complete self-contained ELF64 + `.proof`.
+"""
+import hashlib
+import os
+import re
+import subprocess
+import tempfile
+
+_IDENT_RE = re.compile(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_.]*(?![A-Za-z0-9_.])")
+_PLACE_EXPR_PREFIXES = ("fact ", "decreases ", "wrote_pre ", "wrote ", "lane ", "cell ")
+
+
+def cache_dir():
+    """Return active cache directory path, or None if disabled (`ODE_PROOF_CACHE=0` or empty)."""
+    env = os.environ.get("ODE_PROOF_CACHE")
+    if env is not None:
+        v = env.strip()
+        return None if (not v or v == "0") else os.path.abspath(v)
+    return os.path.join(os.path.expanduser("~"), ".cache", "ode", "fn_proofs")
+
+
+def _parse_stmt_blocks(stmt_lines):
+    pieces, fn_blocks, def_lines = [], {}, {}
+    cur_fn = None
+    for raw in stmt_lines:
+        if raw.startswith("piece "):
+            pieces.append(raw)
+        elif raw.startswith("fn "):
+            cur_fn = raw[3:].strip()
+            fn_blocks[cur_fn] = {"instr": [], "contract": []}
+        elif raw.startswith("def "):
+            cur_fn = None
+            name = raw[4:].split(" ", 1)[0].strip()
+            def_lines[name] = raw
+        elif cur_fn is not None:
+            if raw.startswith(("machine ", "data ", "i ")):
+                fn_blocks[cur_fn]["instr"].append(raw)
+            else:
+                fn_blocks[cur_fn]["contract"].append(raw)
+    return pieces, fn_blocks, def_lines
+
+
+def _subst_idents(text, mapping):
+    if not mapping:
+        return text
+    return _IDENT_RE.sub(lambda m: mapping.get(m.group(0), m.group(0)), text)
+
+
+def _extract_params(contract_lines):
+    params = []
+    for ln in contract_lines:
+        if ln.startswith("arg "):
+            parts = ln.split()
+            if len(parts) >= 2 and parts[1] not in params:
+                params.append(parts[1])
+    return params
+
+
+def build_fn_key(stmt_lines, symbol, places_text, table_path):
+    """Compute canonical content-addressed key + def/param maps for one function."""
+    pieces, fn_blocks, def_lines = _parse_stmt_blocks(stmt_lines)
+    blk = fn_blocks.get(symbol)
+    if blk is None:
+        return None, {}, {}
+
+    # 1. Callees referenced by `symbol`'s instructions in order of first appearance.
+    callees = []
+    callee_set = set()
+    for ln in blk["instr"]:
+        if not ln.startswith("i "):
+            continue
+        for tok in _IDENT_RE.findall(ln):
+            if tok != symbol and tok in fn_blocks and tok not in callee_set:
+                callee_set.add(tok)
+                callees.append(tok)
+
+    # 2. Transitive reachable `def`s in deterministic order of first appearance.
+    def_order = []
+    def_seen = set()
+    queue = []
+
+    def _scan_defs(txt):
+        for tok in _IDENT_RE.findall(txt):
+            if tok in def_lines and tok not in def_seen:
+                def_seen.add(tok)
+                def_order.append(tok)
+                queue.append(tok)
+
+    for ln in blk["contract"]:
+        _scan_defs(ln)
+    _scan_defs(places_text or "")
+    for c in callees:
+        for ln in fn_blocks[c]["contract"]:
+            _scan_defs(ln)
+    while queue:
+        dname = queue.pop(0)
+        _scan_defs(def_lines[dname][4 + len(dname):])
+
+    # 3. Deterministic alpha-renaming for symbols, defs, and `symbol`'s own params.
+    sym_map = {symbol: "__SELF__"}
+    for idx, c in enumerate(callees):
+        sym_map[c] = f"__C{idx}__"
+    def_map = {d: f"__D{idx}__" for idx, d in enumerate(def_order)}
+    param_list = _extract_params(blk["contract"])
+    param_map = {p: f"__P{idx}__" for idx, p in enumerate(param_list)}
+
+    canon_map = {}
+    canon_map.update(def_map)
+    canon_map.update(sym_map)
+    self_contract_map = dict(canon_map)
+    self_contract_map.update(param_map)
+
+    parts = [f"v1", f"table:{os.path.basename(table_path)}"]
+    if any(ln.startswith("data ") for ln in blk["instr"]):
+        parts.extend(pieces)
+    parts.append("SELF_INSTR:")
+    for ln in blk["instr"]:
+        parts.append(_subst_idents(ln, sym_map))
+    parts.append("SELF_CONTRACT:")
+    for ln in blk["contract"]:
+        parts.append(_subst_idents(ln, self_contract_map))
+    parts.append("SELF_PLACES:")
+    parts.append(_subst_idents(places_text or "", self_contract_map))
+    for idx, c in enumerate(callees):
+        c_params = _extract_params(fn_blocks[c]["contract"])
+        c_map = dict(canon_map)
+        for pidx, cp in enumerate(c_params):
+            c_map[cp] = f"__CP{pidx}__"
+        parts.append(f"CALLEE_{idx}:")
+        for ln in fn_blocks[c]["contract"]:
+            parts.append(_subst_idents(ln, c_map))
+    parts.append("DEFS:")
+    for d in def_order:
+        parts.append(_subst_idents(def_lines[d], def_map))
+
+    key = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:48]
+    cur_to_norm = {}
+    cur_to_norm.update(def_map)
+    cur_to_norm.update(param_map)
+    norm_to_cur = {v: k for k, v in cur_to_norm.items()}
+    return key, cur_to_norm, norm_to_cur
+
+
+def _remap_proof_lines(lines, mapping):
+    if not mapping:
+        return list(lines)
+    out = []
+    for ln in lines:
+        if ln.startswith(_PLACE_EXPR_PREFIXES):
+            out.append(_subst_idents(ln, mapping))
+        else:
+            out.append(ln)
+    return out
+
+
+def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_out, symbol):
+    """Return verified proof lines (excluding `for <symbol>`) on verified hit, else None."""
+    if not cdir or not key:
+        return None
+    path = os.path.join(cdir, f"{key}.proof")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            norm_lines = [ln.rstrip("\r\n") for ln in f]
+    except OSError:
+        return None
+    if not norm_lines:
+        return None
+    fn_lines = _remap_proof_lines(norm_lines, norm_to_cur)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".proof", delete=False) as tf:
+            tmp_path = tf.name
+            tf.write(f"for {symbol}\n")
+            for ln in fn_lines:
+                tf.write(ln + "\n")
+        res = subprocess.run(
+            [odeprove_bin, "--locate", "--only", symbol, table_path, statement_out, tmp_path],
+            capture_output=True, text=True,
+        )
+        if res.returncode == 0 and res.stdout.strip() == "shown":
+            return fn_lines
+    except OSError:
+        return None
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return None
+
+
+def store(cdir, key, cur_to_norm, fn_lines):
+    """Atomically store alpha-normalized proof lines for one function."""
+    if not cdir or not key or not fn_lines:
+        return
+    try:
+        os.makedirs(cdir, exist_ok=True)
+        norm_lines = _remap_proof_lines(fn_lines, cur_to_norm)
+        tmp_path = os.path.join(cdir, f".{key}.{os.getpid()}.tmp")
+        dst_path = os.path.join(cdir, f"{key}.proof")
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            for ln in norm_lines:
+                f.write(ln + "\n")
+        os.replace(tmp_path, dst_path)
+    except OSError:
+        pass

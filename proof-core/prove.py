@@ -32,7 +32,9 @@ sys.path.insert(0, KCHECK)
 import kbyte, klin, kprove, varith
 sys.path.insert(0, HERE)
 from statement import sexp, statement, ordered, sequences, kinds_of, by_kind, table_for
-import built, ode, session
+import built, ode, proof_cache, session
+
+CACHE_STATS = {"hits": 0, "misses": 0}
 
 TABLE = os.path.join(HERE, "..", "core", "x86.tab")
 EXE = os.path.join(HERE, ".lake", "build", "bin", "odeverify")
@@ -1689,6 +1691,10 @@ class Prover:
             else: raise SystemExit(f"prove: the verifier needs what this prover does not know: {said}")
 
 
+_ORIG_PROVER_INIT = Prover.__init__
+_ORIG_PROVER_ASK = Prover.ask
+
+
 # What the last message says where the quick search stopped early and the long search, made after it, found no
 # proof either and ended at a question of the verifier: the coder is then told how such a question is
 # answered (`ode_audit._raise_pack_proof_error`).
@@ -2006,15 +2012,38 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
     if stmt_lines is None:
         stmt_lines = statement(spec_text, functions)
     with open(statement_out, "w") as f: f.write("\n".join(stmt_lines) + "\n")
-    reg_list = REGISTERS_ARM if table_for(statement_out).endswith("arm64.tab") else REGISTERS
+    table_path = table_for(statement_out)
+    reg_list = REGISTERS_ARM if table_path.endswith("arm64.tab") else REGISTERS
+    cdir = (
+        proof_cache.cache_dir()
+        if (Prover.__init__ is _ORIG_PROVER_INIT and Prover.ask is _ORIG_PROVER_ASK and os.path.exists(session.EXE))
+        else None
+    )
     done, numbers = [], {}
     for at, (obj, symbol) in enumerate(functions):
         later = [s for _, s in functions[at + 1:]]
+        ckey, cur_to_norm, norm_to_cur = (
+            proof_cache.build_fn_key(stmt_lines, symbol, places_of[symbol], table_path)
+            if cdir else (None, {}, {})
+        )
+        if cdir and ckey:
+            cached_lines = proof_cache.lookup_verified(
+                cdir, ckey, norm_to_cur, session.EXE, table_path, statement_out, symbol,
+            )
+            if cached_lines is not None:
+                CACHE_STATS["hits"] += 1
+                done = list(done) + [f"for {symbol}"] + cached_lines
+                numbers[symbol] = (0, len(cached_lines))
+                continue
+            CACHE_STATS["misses"] += 1
+        prev_done_len = len(done)
         try:
             done, fn_runs, fn_len = _prove_one_function(
                 symbol, places_of[symbol], statement_out, out, done, later, efforts, spec, seqs, counted, reg_list,
             )
             numbers[symbol] = (fn_runs, fn_len)
+            if cdir and ckey and len(done) > prev_done_len and done[prev_done_len] == f"for {symbol}":
+                proof_cache.store(cdir, ckey, cur_to_norm, done[prev_done_len + 1:])
         except SystemExit as primary_stop:
             if not collect_all or not later:
                 raise
