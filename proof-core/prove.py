@@ -2110,7 +2110,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
                         or "stopped early" in ex_msg
                         or "prover resource limit reached" in ex_msg
                         or "symbolic state grew past" in ex_msg
-                    ) and "\nrefused:" not in ex_msg:
+                    ) and not re.search(r"(?m)^refused:", ex_msg):
                         return None
                     if is_fact_cap_msg(ex_msg):
                         m_pc = re.search(r"(?m)^at \+(\d+)\b", ex_msg)
