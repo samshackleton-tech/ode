@@ -1228,7 +1228,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return (
             "hint: a loop with `writes out[.. pos] = ...` must advance `pos` by a fixed constant stride "
             "per iteration (matching `maintains pos == ...` and the bytes written in the loop body) — "
-            "check that the loop body writes every byte from the previous `pos` to the next `pos` without gaps"
+            "check that the loop body writes every byte from the previous `pos` to the next `pos` without gaps; "
+            "when chaining a second sequential `writes` loop right after `for j in 0..end`, start the second loop "
+            "at `end` (not a `select` input like `rem`) or state `maintains end == rem` so `start - prev_end == 0` is provable"
         )
     if "is not one expression" in reason and "wrote" in reason:
         return "hint: `wrote` syntax is `wrote out[.. i] = expr` (forward) or `wrote out[i ..] = expr` (countdown), naming the full output value"
@@ -1418,8 +1420,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "definitions opened one inside another, too many deep" in reason:
         return (
-            "hint: nested specification `def` unfolding exceeded depth — factor the inner `def` into a small checked helper `fn` "
-            "whose `returns` matches it so callers use its contract directly without unfolding"
+            "hint: nested specification `def` opening exceeded depth — factor the inner `def` into a small checked helper `fn` "
+            "whose `returns` matches it so callers use its contract directly, or state `maintains v == spec_fn(...)` "
+            "on a loop so the loop keeps pre-computed values abstract instead of opening outer `def`s"
         )
     if "no rule for >>" in reason or "no rule for <<" in reason:
         return (

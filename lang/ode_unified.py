@@ -1835,6 +1835,15 @@ def _parse_single_unified(text, src="<ode>"):
                                 f"or rewrite the recursion as a `while` loop where `decreases {dec_expr}` is supported)"
                             )
                             break
+                    m_req_eq = re.match(r"^requires\s+([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*(.+)$", cs)
+                    if m_req_eq:
+                        lhs_nm = m_req_eq.group(1)
+                        fn_cerr = (
+                            f"{src}: line {line_no}: `fn {fname}`: `{cs}` uses single `=` in `requires`; "
+                            f"use `==` for numeric equality in `requires` (`=` buffer-image clauses belong in `ensures`, "
+                            f"not `requires` — pass the source inputs or fill `{lhs_nm}` via a helper with `ensures {lhs_nm} = ...`)"
+                        )
+                        break
                     m_er = re.match(r"^ensures\s+(ret|result|r)\s*==\s*(.+)$", cs)
                     if m_er and not has_returns:
                         fn_cerr = (

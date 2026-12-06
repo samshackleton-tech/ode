@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from hl_ast import (
     HLErr, HLParser, RawReg, Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, Select, Call,
-    LetStmt, BufStmt, AssignStmt, StoreStmt, IfStmt, WhileStmt, ForStmt,
+    LetStmt, BufStmt, AssignStmt, StoreStmt, IfStmt, WhileStmt, ForStmt, StackDeclStmt,
     ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, BlockStmt,
     _calls_a_fn, _const_eval_expr, _const_eval_binop, _const_eval_cond, _has_real_call_expr,
     _is_on_stack, _mutated_vars, _negate_cond, _used_vars_expr, expand_unrolls, expr_children, is_hl_body,
@@ -83,7 +83,27 @@ def parse_hl_inline_params(name, pstr, first_line, src="<ode>"):
     return params
 
 
-def extract_inline_contract_clauses(clauses_text):
+def _split_top_level_commas(text):
+    parts, cur, depth = [], [], 0
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth > 0:
+            depth -= 1
+        if ch == "," and depth == 0:
+            p = "".join(cur).strip()
+            if p:
+                parts.append(p)
+            cur = []
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def extract_inline_contract_clauses(clauses_text, name="", first_line=0, src="<ode>"):
     """Extract `(requires_list, returns_expr_or_None, ensures_list)` from a unified `inline fn` contract header."""
     reqs = []
     ret_expr = None
@@ -96,7 +116,15 @@ def extract_inline_contract_clauses(clauses_text):
             continue
         m_req = re.match(r"^requires\s+(.+)$", s)
         if m_req:
-            reqs.append(m_req.group(1).strip())
+            for item in _split_top_level_commas(m_req.group(1).strip()):
+                if re.match(r"^disjoint\s*\(", item):
+                    who = f"inline fn `{name}`" if name else "`inline fn`"
+                    raise HLErr(
+                        f"{src}: line {first_line}: {who}: `requires {item}` is not allowed on an `inline fn` "
+                        f"(`disjoint(...)` belongs on a checked `fn` contract; inline functions expand into the caller "
+                        f"and inherit its disjointness clauses)"
+                    )
+                reqs.append(item)
             continue
         m_ret = re.match(r"^returns\s+(.+)$", s)
         if m_ret:
@@ -104,7 +132,7 @@ def extract_inline_contract_clauses(clauses_text):
             continue
         m_ens = re.match(r"^ensures\s+(.+)$", s)
         if m_ens:
-            ens.append(m_ens.group(1).strip())
+            ens.extend(_split_top_level_commas(m_ens.group(1).strip()))
             continue
     return tuple(reqs), ret_expr, tuple(ens)
 
@@ -122,7 +150,7 @@ def build_hl_inline(name, raw_params_text, ret_ty, clauses_text, body_lines, bod
         ret_ty = "u64"
     elif ret_ty == "void":
         ret_ty = None
-    reqs, ret_expr, ens = extract_inline_contract_clauses(clauses_text)
+    reqs, ret_expr, ens = extract_inline_contract_clauses(clauses_text, name=name, first_line=first_line, src=src)
     if ret_expr is not None:
         m_bel = re.match(r"^(.*)\s+below\s+(0x[0-9a-fA-F]+|\d+)\s*$", ret_expr)
         if m_bel:
@@ -341,6 +369,16 @@ def _subst_inline_stmts(stmts, vmap, emap, prefix, call_line, spec_emap=None):
             cur_vmap[st.name] = new_nm
             cur_spec_em.pop(st.name, None)
             out.append(BufStmt(new_nm, st.size, st.align, call_line))
+        elif isinstance(st, StackDeclStmt):
+            mapped_names = []
+            for nm in st.names:
+                if nm in cur_vmap:
+                    mapped_names.append(cur_vmap[nm])
+                elif nm in emap and isinstance(emap[nm], Var):
+                    mapped_names.append(emap[nm].name)
+                else:
+                    mapped_names.append(nm)
+            out.append(StackDeclStmt(mapped_names, st.on_stack, call_line))
         elif isinstance(st, BlockStmt):
             out.append(BlockStmt(_subst_inline_stmts(st.body, cur_vmap, emap, prefix, call_line, spec_emap=cur_spec_em), call_line))
         elif isinstance(st, (BreakStmt, ContinueStmt)):
@@ -863,6 +901,10 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         elif isinstance(st, LetStmt):
             if _is_on_stack(st.on_stack, arch):
                 cur_stk.add(st.name)
+            out.append(st)
+        elif isinstance(st, StackDeclStmt):
+            if _is_on_stack(st.on_stack, arch):
+                cur_stk.update(st.names)
             out.append(st)
         elif isinstance(st, AssignStmt) and st.op == ":=" and isinstance(st.expr, Call) and st.expr.name in hl_inlines:
             out.extend(_expand_call(st.expr, ("assign", st.target), st.line, cur_cenv, cur_stk))
