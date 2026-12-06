@@ -8,9 +8,9 @@
     "lines": 5966
   },
   "lean": {
-    "core_lines": 7408,
+    "core_lines": 7403,
     "model_files": 8,
-    "model_lines": 12440,
+    "model_lines": 12443,
     "sound_files": 20,
     "sound_lines": 47622
   },
@@ -27,6 +27,6 @@
   },
   "verify2": {
     "files": 10,
-    "lines": 13345
+    "lines": 13355
   }
 }

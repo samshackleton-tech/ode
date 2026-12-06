@@ -765,12 +765,20 @@ def Contract.post (c : Contract) (defs : List Def) (s s' : State) : Prop :=
   (∀ r ∈ c.keepsVec, s'.vec r = s.vec r) ∧
   (∀ n, c.retBelow = some n → s'.reg c.retReg < n)
 
+/-- Does scalar parameter `x` name the length of a declared region (`a: x bytes` or `valArray`)? -/
+def Contract.isRegionLen (c : Contract) (x : String) : Bool :=
+  c.args.any fun
+    | (_, .bytes l) => l == x
+    | (_, .valArray l _ _) => l == x
+    | _ => false
+
 /-- The registers of the arguments that hold nothing hidden: each argument's register, but for a number the
-contract says is hidden. (An address is never hidden: the function reads or writes there, so it shows.) -/
+contract says is hidden (and not a declared region's length). (An address is never hidden: the function
+reads or writes there, so it shows.) -/
 def cleanIn (c : Contract) : List (String × Kind) → List Nat → List Nat
   | (x, k) :: args, r :: regs =>
     (match k with
-     | .number => if c.hidden.contains x then [] else [r]
+     | .number => if c.hidden.contains x && !c.isRegionLen x then [] else [r]
      | _ => [r]) ++ cleanIn c args regs
   | _, _ => []
 

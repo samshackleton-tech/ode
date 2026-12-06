@@ -1736,7 +1736,7 @@ fn check_call_quiet_with_hidden(
         let rn = &c_arg_regs[i];
         match &a.kind {
             ArgKind::Number => {
-                if !hidden.contains(&a.name) && st.marks[rn] {
+                if (!hidden.contains(&a.name) || c.is_region_len(&a.name)) && st.marks[rn] {
                     return Err(format!(
                         "callee `{callee_nm}` trace arg `{}` may depend on values kept out of trace",
                         a.name

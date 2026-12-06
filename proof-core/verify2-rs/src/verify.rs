@@ -1488,7 +1488,7 @@ fn verify_fn_pass(
                 env.insert(a.name.clone(), SpecVal::Row(regs[areg].clone()));
             }
         }
-        if !hidden.contains(&a.name) || !matches!(a.kind, ArgKind::Number) {
+        if !hidden.contains(&a.name) || !matches!(a.kind, ArgKind::Number) || fn_decl.is_region_len(&a.name) {
             marks.insert(areg.clone(), false);
         }
     }

@@ -92,6 +92,16 @@ pub struct FnDecl {
     pub piece: Option<usize>,
 }
 
+impl FnDecl {
+    /// Does scalar parameter `name` name the length of a declared region (`a: name bytes` or `valArray`)?
+    pub fn is_region_len(&self, name: &str) -> bool {
+        self.args.iter().any(|a| match &a.kind {
+            ArgKind::Bytes(l) | ArgKind::ValArray { len_name: l, .. } => l == name,
+            _ => false,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DefDecl {
     pub params: Vec<String>,
