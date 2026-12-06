@@ -341,6 +341,52 @@ fn top(x: number) -> u64
             self.assertEqual(fn_bad, "no_such_fn")
             self.assertIn("is no function of the statement", msg_bad)
 
+    def test_07_secondary_budget_stop_not_reported_as_false_failure(self):
+        """When a valid function hits the secondary probe's small ask cap (`ODE_PROVE_EXTRA_MAX_ASKS=1`),
+        `_check_extra` must not misreport its mid-proof partial `need entail` as a failure in `also`."""
+        valid_caller = """
+def inc(x) { x + 1 }
+
+fn h_bad(x: number) -> u64
+    requires x <= 100
+    returns inc(x) below 200
+    trace depends on x
+{
+    return x + 2
+}
+
+fn top_valid(x: number) -> u64
+    requires x <= 100
+    returns inc(x) + inc(x) + inc(x) + inc(x)
+    trace depends on x
+{
+    let a := h_bad(x)
+    let b := h_bad(x)
+    let c := h_bad(x)
+    let d := h_bad(x)
+    return (a + b) + (c + d)
+}
+"""
+        old_pf = os.environ.get("ODE_PREFILTER")
+        old_asks = os.environ.get("ODE_PROVE_EXTRA_MAX_ASKS")
+        os.environ["ODE_PREFILTER"] = "0"
+        os.environ["ODE_PROVE_EXTRA_MAX_ASKS"] = "1"
+        try:
+            rc, out = _run_pack_cli(valid_caller, "top_valid", target="x86_64")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("refused in h_bad (", out)
+            self.assertNotIn("fn `top_valid`", out, f"false-positive secondary budget failure:\n{out}")
+            self.assertNotIn(ALSO_HDR, out, f"unexpected also section:\n{out}")
+        finally:
+            if old_pf is None:
+                os.environ.pop("ODE_PREFILTER", None)
+            else:
+                os.environ["ODE_PREFILTER"] = old_pf
+            if old_asks is None:
+                os.environ.pop("ODE_PROVE_EXTRA_MAX_ASKS", None)
+            else:
+                os.environ["ODE_PROVE_EXTRA_MAX_ASKS"] = old_asks
+
 
 if __name__ == "__main__":
     unittest.main()

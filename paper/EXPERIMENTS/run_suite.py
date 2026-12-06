@@ -179,9 +179,7 @@ def _build_openrouter_payload(
     max_tokens: int = 16000, effort: str = "medium", provider_sort: str = "throughput",
     stream: bool = False,
 ) -> dict:
-    if model.startswith("qwen/"):
-        reasoning_cfg = {"max_tokens": 8192}
-    elif model.startswith("z-ai/"):
+    if model.startswith("z-ai/"):
         reasoning_cfg = {"max_tokens": 12288}
     else:
         reasoning_cfg = {"effort": effort}

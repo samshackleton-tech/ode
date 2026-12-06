@@ -1358,6 +1358,14 @@ class TestRunSuite(unittest.TestCase):
             "compile_or_parse_error",
         )
 
+    def test_30_qwen_payload_honors_effort(self):
+        """`qwen/*` honors `effort` / `effort_by_model` (including `"none"`) instead of hardcoding `max_tokens: 8192`."""
+        msgs = [{"role": "user", "content": "hi"}]
+        p_none = run_suite._build_openrouter_payload("qwen/qwen4-max", msgs, max_tokens=32768, effort="none")
+        self.assertEqual(p_none["reasoning"], {"effort": "none"})
+        p_low = run_suite._build_openrouter_payload("qwen/qwen4-max", msgs, max_tokens=32768, effort="low")
+        self.assertEqual(p_low["reasoning"], {"effort": "low"})
+
 
 if __name__ == "__main__":
     unittest.main()

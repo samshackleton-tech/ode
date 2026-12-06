@@ -2102,6 +2102,16 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
                     return None
                 except SystemExit as ex_stop:
                     ex_msg = str(ex_stop)
+                    # Secondary probing runs under tiny ask/work/solver/fact caps; never misreport
+                    # a secondary budget or fast-fail stop on a valid function as a proof refusal.
+                    if (
+                        "search budget exceeded" in ex_msg
+                        or "fast-fail:" in ex_msg
+                        or "stopped early" in ex_msg
+                        or "prover resource limit reached" in ex_msg
+                        or "symbolic state grew past" in ex_msg
+                    ) and "\nrefused:" not in ex_msg:
+                        return None
                     if is_fact_cap_msg(ex_msg):
                         m_pc = re.search(r"(?m)^at \+(\d+)\b", ex_msg)
                         ex_pc = int(m_pc.group(1)) if m_pc else None
