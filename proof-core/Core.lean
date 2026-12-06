@@ -249,19 +249,63 @@ inductive SVal where
   | region (k : Nat)
   | slice (k : Nat) (off len : Row)
   | bool (b : Bool)
-  deriving DecidableEq, Repr, Inhabited
+  | seq (len : Nat) (f : String) (args : List (Option SVal))
+  deriving Inhabited
+
+mutual
+  def SVal.decEq : (a b : SVal) → Decidable (a = b)
+    | .lin r1, .lin r2 => if h : r1 = r2 then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+    | .region k1, .region k2 => if h : k1 = k2 then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+    | .slice k1 o1 l1, .slice k2 o2 l2 =>
+      if h1 : k1 = k2 then if h2 : o1 = o2 then if h3 : l1 = l2 then isTrue (by subst h1 h2 h3; rfl)
+        else isFalse (by intro e; cases e; exact h3 rfl)
+        else isFalse (by intro e; cases e; exact h2 rfl)
+        else isFalse (by intro e; cases e; exact h1 rfl)
+    | .bool b1, .bool b2 => if h : b1 = b2 then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+    | .seq n1 f1 a1, .seq n2 f2 a2 =>
+      if h1 : n1 = n2 then if h2 : f1 = f2 then
+        match SVal.decEqArgs a1 a2 with
+        | isTrue h3 => isTrue (by subst h1 h2 h3; rfl)
+        | isFalse h3 => isFalse (by intro e; cases e; exact h3 rfl)
+        else isFalse (by intro e; cases e; exact h2 rfl)
+        else isFalse (by intro e; cases e; exact h1 rfl)
+    | .lin _, .region _ | .lin _, .slice _ _ _ | .lin _, .bool _ | .lin _, .seq _ _ _
+    | .region _, .lin _ | .region _, .slice _ _ _ | .region _, .bool _ | .region _, .seq _ _ _
+    | .slice _ _ _, .lin _ | .slice _ _ _, .region _ | .slice _ _ _, .bool _ | .slice _ _ _, .seq _ _ _
+    | .bool _, .lin _ | .bool _, .region _ | .bool _, .slice _ _ _ | .bool _, .seq _ _ _
+    | .seq _ _ _, .lin _ | .seq _ _ _, .region _ | .seq _ _ _, .slice _ _ _ | .seq _ _ _, .bool _ =>
+      isFalse (by intro e; cases e)
+
+  def SVal.decEqOpt : (a b : Option SVal) → Decidable (a = b)
+    | none, none => isTrue rfl
+    | some x, some y => match SVal.decEq x y with
+      | isTrue h => isTrue (by rw [h])
+      | isFalse h => isFalse (by intro e; cases e; exact h rfl)
+    | none, some _ | some _, none => isFalse (by intro e; cases e)
+
+  def SVal.decEqArgs : (a b : List (Option SVal)) → Decidable (a = b)
+    | [], [] => isTrue rfl
+    | x :: xs, y :: ys =>
+      match SVal.decEqOpt x y, SVal.decEqArgs xs ys with
+      | isTrue h1, isTrue h2 => isTrue (by rw [h1, h2])
+      | isFalse h1, _ => isFalse (by intro e; cases e; exact h1 rfl)
+      | _, isFalse h2 => isFalse (by intro e; cases e; exact h2 rfl)
+    | [], _ :: _ | _ :: _, [] => isFalse (by intro e; cases e)
+end
+
+instance : DecidableEq SVal := SVal.decEq
 
 /-- A use of a definition. -/
 structure SCall where
   f : String
   args : List SVal
-  deriving DecidableEq, Repr, Inhabited
+  deriving DecidableEq, Inhabited
 
 inductive SFact where
   | same (a b : SCall)          -- the two have the same value, or neither has one
   | value (c : SCall) (v : Row) -- the use has this value
   | neq (r : Row)               -- this linear expression is not zero (`ev ρ r ≠ 0`)
-  deriving DecidableEq, Repr, Inhabited
+  deriving DecidableEq, Inhabited
 
 /-! ## Words
 
@@ -425,6 +469,7 @@ inductive Key where
   | num (r : Row)
   | counter (r : Row)
   | words (ids : List Nat)
+  | wbytes (ids : List Nat)       -- the bytes of the words of these terms, four a word, the lowest first
   | lane (j c l : Nat)            -- the blocks that the address at place `c` of the table `j` points to (as many as register `l` held at entry)
   | span (r : Nat) (off len : Row)    -- `len` bytes from place `off` on of the run of bytes at the address register `r` held at entry, as they were at entry
   | use (h : Nat)                 -- what the use of a definition that has the number `h` gives (`Known.use`)
@@ -489,20 +534,13 @@ structure RangeF where
   fromStart : Bool := false
   deriving Inhabited
 
-/-- An argument to the element-wise byte definition of a local frame byte run: either a constant
-specification value (`val`), or the byte index `0 ≤ k < len` (`idx`). -/
-inductive FrameArg where
-  | val (v : SVal)
-  | idx
-  deriving DecidableEq, Inhabited
-
 /-- A byte run stored in the caller's stack frame by a byte-ensuring call: for every `0 ≤ k < len`,
-the byte at `s0.reg RSP + off + k` equals `f(args[idx := k])`. -/
+the byte at `s0.reg RSP + off + k` equals `f(args[none := k])`. -/
 structure FrameRun where
   off : Int
   len : Nat
   f : String
-  args : List FrameArg
+  args : List (Option SVal)
   deriving DecidableEq, Inhabited
 
 structure Sym where
@@ -1176,9 +1214,7 @@ def symLoadWordScalar (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV ×
 
 /-- Instantiate a `FrameRun`'s element definition call at byte index `idx`. -/
 def FrameRun.callAt (fr : FrameRun) (idx : Row) : SCall :=
-  ⟨fr.f, fr.args.map fun
-    | .val v => v
-    | .idx => .lin idx⟩
+  ⟨fr.f, fr.args.map fun a => a.getD (.lin idx)⟩
 
 /-- Pick the `FrameRun` covering entry-relative offset `off`: prefer one whose bounds hold plainly,
 then one whose lower bound holds plainly, else the most recently written run. -/
@@ -3093,6 +3129,7 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
         entail s.facts slen
         pure (.val (.lin slen), s)
       | none => refuse "no such run of bytes"
+    | [.seq len _ _] => pure (.val (.lin (Lin.const len)), s)
     | _ => refuse "the length of what is no run of bytes"
   else if own.contains f then refuse s!"{f}, of the language's own: not here yet"
   else match findDef ctx.defs f with
@@ -3185,6 +3222,10 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
       entail s.facts (Lin.sub (Lin.sub slen (Lin.const 1)) o)
       let (v, s) ← readByte ctx s r (Lin.add off o)
       pure (.val (.lin v), s)
+    | .val (.seq len f args) => do
+      entail s.facts o
+      entail s.facts (Lin.sub (Lin.const ((len : Int) - 1)) o)
+      pure (.tail ⟨f, args.map fun a => a.getD (.lin o)⟩, s)
     | _ => refuse "a byte of what is no run of bytes"
   | s, .call f args => do
     let (vs, s) ← sevalWith ctx deeper env s args
@@ -3242,7 +3283,11 @@ def openCallWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) (c : S
       let (res, s) ← sevalWith ctx deeper (d.params.zip c.args) s d.body
       match res with
       | .tail c' => pure { s with spec := .same c c' :: s.spec }
-      | .val (.lin v) => pure { s with spec := .value c v :: s.spec }
+      | .val (.lin v) =>
+        let eqs := match knownValue s.spec c with
+          | some v0 => [Lin.sub v0 v, Lin.sub v v0]
+          | none => []
+        pure { s with spec := .value c v :: s.spec, facts := eqs ++ s.facts }
       | _ => refuse "a definition whose value is no number: not here yet"
 
 /-- Opening a use of a definition, the uses met inside it opened in turn where the proof says so, to so
@@ -3294,6 +3339,7 @@ def svalCouldMatch (linFacts : List Row) : SVal → SVal → Bool
   | .region k1, .slice k2 _ _ => k1 == k2
   | .slice k1 _ _, .region k2 => k1 == k2
   | .bool b1, .bool b2 => b1 == b2
+  | .seq n1 f1 a1, .seq n2 f2 a2 => n1 == n2 && f1 == f2 && a1 == a2
   | _, _ => false
 
 def callArgsCouldMatch (linFacts : List Row) : List SVal → List SVal → Bool
@@ -3936,6 +3982,7 @@ def flatKey (look : Node → Option Nat) : WVal → Option Key
   | .num r => some (.num r)
   | .counter r => some (.counter r)
   | .list l => (wordIds look l).map .words
+  | .wbytes ids => some (.wbytes ids)
   | .lane j c l => some (.lane j c l)
   | .use h => some (.use h)
   | .span r off len => some (.span r off len)
@@ -3956,6 +4003,7 @@ def Key.ok (n t : Nat) : Key → Bool
   | .num r => decide (r.coeff.length ≤ n)
   | .counter r => decide (r.coeff.length ≤ n)
   | .words ids => ids.all (· < t)
+  | .wbytes ids => ids.all (· < t)
   | .lane _ _ _ => true
   | .span _ off len => decide (off.coeff.length ≤ n) && decide (len.coeff.length ≤ n)
   | .use h => decide (h < n)
@@ -4873,7 +4921,15 @@ def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → L
     | none, some env =>
       match findRunSlice ctx s r lrow with
       | some (j, off, slen) => some ((n, SVal.slice j off slen) :: env)
-      | none => none
+      | none =>
+        match Lin.isConst (Lin.sub (s.reg r) (Lin.var RSP)), s.sp with
+        | some cw, some sp =>
+          if sp ≤ cw ∧ cw + (cnt : Int) ≤ 0 ∧ 0 < cnt then
+            match s.frameRuns.find? (fun fr => fr.off == cw && fr.len == cnt) with
+            | some fr => some ((n, SVal.seq fr.len fr.f fr.args) :: env)
+            | none => none
+          else none
+        | _, _ => none
     | _, _ => none
   | (_, .out _) :: _, _ :: _ => none            -- (a called function that writes for its caller: not here yet)
   | (_, .fixed _) :: _, _ :: _ => none          -- (a called function given a run of a fixed count: not here yet)
@@ -5160,6 +5216,17 @@ def callFrameTouch (s : Sym) (c : Contract) : Sym :=
     match frameAt s x.2.1 with
     | some k => { s with tab := touchFrameRange s k (x.2.2 / 4) 0 }
     | none => s) s
+
+/-- Intern frame words for read-only fixed-size `bytes` arguments passed from the local stack frame
+to a byte-ensuring callee (`symCallB`). -/
+def callFrameTouchB (s : Sym) (c : Contract) : Sym :=
+  (c.args.zip c.argRegs).foldl (fun s p =>
+    match p.1.2 with
+    | .bytesConst cnt =>
+      match frameAt s p.2 with
+      | some k => if cnt % 8 = 0 then { s with tab := touchFrameRange s k (cnt / 4) 0 } else s
+      | none => s
+    | _ => s) s
 
 /-- The part of the frame a called function is given: the register `r` holds an address at or above the
 stack pointer, `n` bytes from there (whole cells) lie below the address to return to, and every word of
@@ -5656,28 +5723,41 @@ call each word of the part written is a new unknown, and the definition, used wi
 given, is known to be the bytes of those words. -/
 
 /-- A called function's names on words, where its arguments are numbers, parts of runs of bytes with a
-length that this function was given, and a run it only writes (which has no name there). -/
-def calleeB (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → List Nat → Option (List (String × WVal))
-  | (x, .number) :: args, r :: regs => (calleeB ctx c s args regs).map fun env => (x, WVal.num (s.reg r)) :: env
+length that this function was given (or a disjoint local frame buffer for fixed-size `bytes`), and a
+run it only writes (which has no name there). -/
+def calleeB (ctx : Ctx) (c : Contract) (s : Sym) (outFrame : Option (Int × Nat)) :
+    List (String × Kind) → List Nat → Option (List (String × WVal))
+  | (x, .number) :: args, r :: regs => (calleeB ctx c s outFrame args regs).map fun env => (x, WVal.num (s.reg r)) :: env
   | (x, .bytes len) :: args, r :: regs =>
     match c.regOf len with
     | some l =>
-      match regionPart ctx s r (s.reg l), calleeB ctx c s args regs with
+      match regionPart ctx s r (s.reg l), calleeB ctx c s outFrame args regs with
       | some (b, off, n), some env => some ((x, WVal.span b off n) :: env)
       | _, _ => none
-    | none => calleeB ctx c s args regs
+    | none => calleeB ctx c s outFrame args regs
   | (x, .bytesConst cnt) :: args, r :: regs =>
-    match regionPart ctx s r (Lin.const cnt), calleeB ctx c s args regs with
+    match regionPart ctx s r (Lin.const cnt), calleeB ctx c s outFrame args regs with
     | some (b, off, n), some env => some ((x, WVal.span b off n) :: env)
+    | none, some env =>
+      if 0 < cnt then
+        match frameRun s r cnt with
+        | some (cf, fids) =>
+          let disj := match outFrame with
+            | none => true
+            | some (cwOut, nOut) => decide (cf + (cnt : Int) ≤ cwOut ∨ cwOut + (nOut : Int) ≤ cf)
+          if disj then some ((x, WVal.wbytes fids) :: env) else none
+        | none => none
+      else none
     | _, _ => none
-  | (_, .out _) :: args, _ :: regs => calleeB ctx c s args regs
+  | (_, .out _) :: args, _ :: regs => calleeB ctx c s outFrame args regs
   | (_, .fixed _) :: _, _ :: _ => none
   | (_, .inout _) :: _, _ :: _ => none
   | (_, .valArray _ _ _) :: _, _ :: _ => none
   | _, _ => some []
 
-/-- Convert a scalar or input-region `Key` into the equivalent `SVal` for byte-level `FrameRun` tracking. -/
-def keyToSVal (ctx : Ctx) : Key → Option SVal
+/-- Convert a scalar, input-region, or tracked local frame `Key` into the equivalent `SVal` for
+byte-level `FrameRun` tracking. -/
+def keyToSVal (ctx : Ctx) (s : Sym) : Key → Option SVal
   | .num r => some (.lin r)
   | .span b off len =>
     match ctx.contract.regions.findIdx? (fun p => p.1 == b) with
@@ -5688,16 +5768,20 @@ def keyToSVal (ctx : Ctx) : Key → Option SVal
         else some (.slice k off len)
       | none => none
     | none => none
+  | .wbytes ids =>
+    match s.frameRuns.find? (fun fr => fr.len == 4 * ids.length && frameRunIds s fr.off (fr.len / 4) 0 == some ids) with
+    | some fr => some (.seq fr.len fr.f fr.args)
+    | none => none
   | _ => none
 
-def frameArgOf (x : String) (env : List (String × SVal)) : SExpr → Option FrameArg
+def frameArgOf (x : String) (env : List (String × SVal)) : SExpr → Option (Option SVal)
   | .name y =>
-    if y == x then some .idx
-    else (env.lookup y).map FrameArg.val
-  | .num k => some (.val (.lin (Lin.const k)))
+    if y == x then some none
+    else (env.lookup y).map some
+  | .num k => some (some (.lin (Lin.const k)))
   | _ => none
 
-def frameArgsOf (x : String) (env : List (String × SVal)) : SExpr → Option (List FrameArg)
+def frameArgsOf (x : String) (env : List (String × SVal)) : SExpr → Option (List (Option SVal))
   | .nil => some []
   | .cons a rest =>
     match frameArgOf x env a, frameArgsOf x env rest with
@@ -5714,10 +5798,10 @@ def listMapOption {α β : Type} (f : α → Option β) : List α → Option (Li
 
 /-- When `g(keys)` is an indexed byte comprehension `[h(hargs) for x in 0..n]`, build a `FrameRun`
 so subsequent constant or dynamic 1-byte loads from `[cw, cw + n)` resolve directly to `SFact.value`. -/
-def frameRunOf (ctx : Ctx) (cw : Int) (n : Nat) (g : String) (keys : List Key) : Option FrameRun :=
+def frameRunOf (ctx : Ctx) (s : Sym) (cw : Int) (n : Nat) (g : String) (keys : List Key) : Option FrameRun :=
   if !ctx.contract.valArrays.isEmpty then none
   else
-    match listMapOption (keyToSVal ctx) keys with
+    match listMapOption (keyToSVal ctx s) keys with
     | none => none
     | some svals =>
       match eachOf ctx g svals.length with
@@ -5760,7 +5844,8 @@ def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBP
           match target with
           | none => .error "a called function is given to write what is not whole words of a run this function may write"
           | some tgt =>
-            match calleeB ctx c s c.args c.argRegs with
+            let outFrame : Option (Int × Nat) := match tgt with | .inl _ => none | .inr cw => some (cw, n)
+            match calleeB ctx c s outFrame c.args c.argRegs with
             | none => .error "a called function is given a run of bytes that is no part of a run of bytes this function was given"
             | some env =>
               -- its promise: the run is the list a definition gives of its arguments
@@ -5775,7 +5860,7 @@ def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBP
                       else if d.params.length == keys.length then
                         match tgt with
                         | .inl (w, o) => .ok (.out ⟨w, o, n / 4, g, keys, {}, [], []⟩)
-                        | .inr cw => .ok (.frame cw (n / 4) g keys (frameRunOf ctx cw n g keys))
+                        | .inr cw => .ok (.frame cw (n / 4) g keys (frameRunOf ctx s cw n g keys))
                       else .error "a called function's contract uses a definition with another number of things"
                     | none => .error "what a called function's contract says of its arguments is not followed"
                   | _, _ => .error "what a called function's contract says of its arguments is not followed"
@@ -5799,8 +5884,9 @@ def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
         pure (Sym.afterCallF c s sp cw words g keys [] true fr)
 
 /-- A call of a function that writes a run of bytes: the run of this function that it is given a part of is
-first taken as written with the words it held at entry, where nothing was written to it yet. -/
-def symCallB (ctx : Ctx) (s : Sym) (c : Contract) : V Sym := symCallB' ctx (callTouch ctx s c) c
+first taken as written with the words it held at entry, where nothing was written to it yet, and any local
+frame words read by fixed-size `bytes` arguments are interned in the term table. -/
+def symCallB (ctx : Ctx) (s : Sym) (c : Contract) : V Sym := symCallB' ctx (callFrameTouchB (callTouch ctx s c) c) c
 
 /-! ## A call of a function that is given a table of addresses
 

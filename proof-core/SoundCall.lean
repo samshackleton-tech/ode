@@ -380,9 +380,12 @@ theorem findRunSlice_spec {ctx : Ctx} {s : Sym} {b j : Nat} {lenRow off slen : R
 /-- Each run of bytes a called function is given lies inside one of this function's own runs. -/
 theorem calleeEnv_regions {ctx : Ctx} {c : Contract} {s : Sym} : ∀ (args : List (String × Kind)) (regs : List Nat) {env : List (String × SVal)},
     calleeEnv ctx c s args regs = some env → ∀ (r : Nat) (l : RegionLen), (r, l) ∈ regionsIn c args regs →
-    ∃ (j b0 : Nat) (l0 : RegionLen), ctx.contract.regions[j]? = some (b0, l0) ∧
+    (∃ (j b0 : Nat) (l0 : RegionLen), ctx.contract.regions[j]? = some (b0, l0) ∧
       ∀ ρ, (∀ g ∈ s.facts, g.holds ρ) →
-        ρ b0 ≤ ev ρ (s.reg r) ∧ ev ρ (s.reg r) + ev ρ (match l with | .reg lr => s.reg lr | .const n => Lin.const n) ≤ ρ b0 + ev ρ l0.row
+        ρ b0 ≤ ev ρ (s.reg r) ∧ ev ρ (s.reg r) + ev ρ (match l with | .reg lr => s.reg lr | .const n => Lin.const n) ≤ ρ b0 + ev ρ l0.row) ∨
+    (∃ (cnt : Nat) (cw sp : Int) (fr : FrameRun), l = .const cnt ∧ s.sp = some sp ∧
+      sp ≤ cw ∧ cw + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ fr ∈ s.frameRuns ∧ fr.off = cw ∧ fr.len = cnt ∧
+      Lin.isConst (Lin.sub (s.reg r) (Lin.var RSP)) = some cw)
   | [], _, _, _, r, l, m => by simp [regionsIn] at m
   | _ :: _, [], _, _, r, l, m => by simp [regionsIn] at m
   | (n, .number) :: args, x :: regs, env, h, r, l, m => by
@@ -405,20 +408,38 @@ theorem calleeEnv_regions {ctx : Ctx} {c : Contract} {s : Sym} : ∀ (args : Lis
         cases hf : findRun s r (Lin.const cnt) ctx.contract.regions 0 with
         | some j =>
           obtain ⟨b0, l0, _, hr, e1, e2⟩ := findRun_spec hf
-          refine ⟨j, b0, l0, by simpa using hr, fun ρ _ => ?_⟩
+          refine Or.inl ⟨j, b0, l0, by simpa using hr, fun ρ _ => ?_⟩
           dsimp only; rw [e1, ← e2, ev_var]; omega
         | none =>
           simp only [hf, hrec] at h
           cases hfs : findRunSlice ctx s r (Lin.const cnt) with
-          | none => simp [hfs] at h
           | some joo =>
             obtain ⟨j, off, slen⟩ := joo
             obtain ⟨b0, l0, hr, hoff, _, hp1, _, hp3⟩ := findRunSlice_spec hfs
-            refine ⟨j, b0, l0, hr, fun ρ hfacts => ?_⟩
+            refine Or.inl ⟨j, b0, l0, hr, fun ρ hfacts => ?_⟩
             have p1 := plain_sound hp1 ρ hfacts
             have p3 := plain_sound hp3 ρ hfacts
             simp only [Row.holds, hoff, ev_sub, ev_add, ev_var] at p1 p3
             dsimp only; omega
+          | none =>
+            simp only [hfs] at h
+            cases hcw : Lin.isConst (Lin.sub (s.reg r) (Lin.var RSP)) with
+            | none => simp [hcw] at h
+            | some cw =>
+              cases hsp : s.sp with
+              | none => simp [hcw, hsp] at h
+              | some sp =>
+                simp only [hcw, hsp] at h
+                split at h
+                next hbd =>
+                  cases hfr : s.frameRuns.find? (fun fr => fr.off == cw && fr.len == cnt) with
+                  | none => simp [hfr] at h
+                  | some fr =>
+                    have hmem := List.mem_of_find?_eq_some hfr
+                    have hpred := List.find?_some hfr
+                    simp only [Bool.and_eq_true, beq_iff_eq] at hpred
+                    exact Or.inr ⟨cnt, cw, sp, fr, rfl, rfl, hbd.1, hbd.2.1, hbd.2.2, hmem, hpred.1, hpred.2, rfl⟩
+                next => simp at h
       · exact calleeEnv_regions args regs hrec r l m
   | (n, .bytes len) :: args, x :: regs, env, h, r, l, m => by
     simp only [calleeEnv] at h
@@ -440,7 +461,7 @@ theorem calleeEnv_regions {ctx : Ctx} {c : Contract} {s : Sym} : ∀ (args : Lis
           cases hf : findRun s r (s.reg l1) ctx.contract.regions 0 with
           | some j =>
             obtain ⟨b0, l0, _, hr, e1, e2⟩ := findRun_spec hf
-            refine ⟨j, b0, l0, by simpa using hr, fun ρ _ => ?_⟩
+            refine Or.inl ⟨j, b0, l0, by simpa using hr, fun ρ _ => ?_⟩
             dsimp only; rw [e1, e2, ev_var]; omega
           | none =>
             simp only [hf, hrec] at h
@@ -449,7 +470,7 @@ theorem calleeEnv_regions {ctx : Ctx} {c : Contract} {s : Sym} : ∀ (args : Lis
             | some joo =>
               obtain ⟨j, off, slen⟩ := joo
               obtain ⟨b0, l0, hr, hoff, _, hp1, _, hp3⟩ := findRunSlice_spec hfs
-              refine ⟨j, b0, l0, hr, fun ρ hfacts => ?_⟩
+              refine Or.inl ⟨j, b0, l0, hr, fun ρ hfacts => ?_⟩
               have p1 := plain_sound hp1 ρ hfacts
               have p3 := plain_sound hp3 ρ hfacts
               simp only [Row.holds, hoff, ev_sub, ev_add, ev_var] at p1 p3
@@ -494,7 +515,6 @@ theorem calleeEnv_bounded {ctx : Ctx} {c : Contract} {s : Sym} (wf : WF ctx s)
       | none =>
         simp only [hf, hrec] at h
         cases hfs : findRunSlice ctx s x (Lin.const cnt) with
-        | none => simp [hfs] at h
         | some joo =>
           obtain ⟨j, off, slen⟩ := joo
           simp only [hfs] at h
@@ -510,6 +530,29 @@ theorem calleeEnv_bounded {ctx : Ctx} {c : Contract} {s : Sym} (wf : WF ctx s)
                      (bounded_var (Nat.lt_of_lt_of_le hlt.1 wf.regs)),
                    bounded_const _ _⟩
           | tail _ m => exact calleeEnv_bounded wf hargs args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) hrec nv m
+        | none =>
+          simp only [hfs] at h
+          cases hcw : Lin.isConst (Lin.sub (s.reg x) (Lin.var RSP)) with
+          | none => simp [hcw] at h
+          | some cw =>
+            cases hsp : s.sp with
+            | none => simp [hcw, hsp] at h
+            | some sp =>
+              simp only [hcw, hsp] at h
+              split at h
+              next =>
+                cases hfr : s.frameRuns.find? (fun fr => fr.off == cw && fr.len == cnt) with
+                | none => simp [hfr] at h
+                | some fr =>
+                  simp only [hfr] at h
+                  injection h with h
+                  subst h
+                  have hmem := List.mem_of_find?_eq_some hfr
+                  intro nv m
+                  cases m with
+                  | head => exact SVal.boundedArgs_iff.mpr (wf.frameRuns fr hmem)
+                  | tail _ m => exact calleeEnv_bounded wf hargs args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) hrec nv m
+              next => simp at h
   | (n, .bytes len) :: args, x :: regs, env, hr, h => by
     simp only [calleeEnv] at h
     cases hl : c.regOf len with
@@ -551,12 +594,134 @@ theorem calleeEnv_bounded {ctx : Ctx} {c : Contract} {s : Sym} (wf : WF ctx s)
                      wf.reg l1 (hargs l1 (regOfIn_mem len c.args c.argRegs l1 hl))⟩
             | tail _ m => exact calleeEnv_bounded wf hargs args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) hrec nv m
 
+theorem seqByteVal_eq {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {f : String} {args : List (Option SVal)} {k b : Nat}
+    (h : CallValue ctx s0 ρ ⟨f, args.map (fun a => a.getD (.lin (Lin.const (k : Int))))⟩ (.int b)) :
+    seqByteVal ctx.defs f (semvArgs ctx s0 ρ args) k = b := by
+  have hevaled : (args.map (fun a => a.getD (.lin (Lin.const (k : Int))))).map (semv ctx s0 ρ) =
+      (semvArgs ctx s0 ρ args).map (·.getD (.int k)) := by
+    rw [semvArgs_eq, List.map_map, List.map_map]
+    refine List.map_congr_left fun oa _ => by cases oa <;> simp [semv]
+  unfold CallValue at h
+  cases hfd : findDef ctx.defs f with
+  | none => rw [hfd] at h; cases h
+  | some d =>
+    simp only [hfd, hevaled] at h
+    have hex : ∃ b' : Nat, Value ctx.defs (d.params.zip ((semvArgs ctx s0 ρ args).map (·.getD (.int k)))) d.body (.int b') := ⟨b, h⟩
+    have hseq : seqByteVal ctx.defs f (semvArgs ctx s0 ρ args) k = hex.choose := by
+      unfold seqByteVal; simp only [hfd, hex, ↓reduceDIte]
+    have heq := Value.unique hex.choose_spec h
+    injection heq with heq
+    omega
+
+theorem calleeEnv_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {c : Contract} {st : State}
+    (H : Holds ctx s0 ρ s st) :
+    ∀ (args : List (String × Kind)) (regs : List Nat) {env : List (String × SVal)},
+    calleeEnv ctx c s args regs = some env → EnvV ctx s0 ρ env
+  | [], _, env, h => by
+    simp only [calleeEnv] at h; injection h with h; subst h; exact fun _ m => nomatch m
+  | _ :: _, [], env, h => by
+    simp only [calleeEnv] at h; injection h with h; subst h; exact fun _ m => nomatch m
+  | (n, .number) :: args, x :: regs, env, h => by
+    simp only [calleeEnv] at h
+    cases hrec : calleeEnv ctx c s args regs with
+    | none => simp [hrec] at h
+    | some env' =>
+      simp only [hrec, Option.map] at h
+      injection h with h; subst h
+      intro nv m
+      cases m with
+      | head => trivial
+      | tail _ m => exact calleeEnv_valid H args regs hrec nv m
+  | (n, .bytesConst cnt) :: args, x :: regs, env, h => by
+    simp only [calleeEnv] at h
+    cases hrec : calleeEnv ctx c s args regs with
+    | none => cases hf : findRun s x (Lin.const cnt) ctx.contract.regions 0 <;> simp [hf, hrec] at h
+    | some env' =>
+      cases hf : findRun s x (Lin.const cnt) ctx.contract.regions 0 with
+      | some j =>
+        simp only [hf, hrec] at h; injection h with h; subst h
+        intro nv m
+        cases m with
+        | head => trivial
+        | tail _ m => exact calleeEnv_valid H args regs hrec nv m
+      | none =>
+        simp only [hf, hrec] at h
+        cases hfs : findRunSlice ctx s x (Lin.const cnt) with
+        | some joo =>
+          simp only [hfs] at h; injection h with h; subst h
+          intro nv m
+          cases m with
+          | head => trivial
+          | tail _ m => exact calleeEnv_valid H args regs hrec nv m
+        | none =>
+          simp only [hfs] at h
+          cases hcw : Lin.isConst (Lin.sub (s.reg x) (Lin.var RSP)) with
+          | none => simp [hcw] at h
+          | some cw =>
+            cases hsp : s.sp with
+            | none => simp [hcw, hsp] at h
+            | some sp =>
+              simp only [hcw, hsp] at h
+              split at h
+              next =>
+                cases hfr : s.frameRuns.find? (fun fr => fr.off == cw && fr.len == cnt) with
+                | none => simp [hfr] at h
+                | some fr =>
+                  simp only [hfr] at h; injection h with h; subst h
+                  have hmem := List.mem_of_find?_eq_some hfr
+                  obtain ⟨_, _, hfr_valid, hfr_val⟩ := H.frameRuns fr hmem
+                  intro nv m
+                  cases m with
+                  | head =>
+                    refine ⟨SVal.validArgs_iff.mpr hfr_valid, fun k hk => ⟨(st.mem ((s0.reg RSP : Int) + fr.off + k).toNat).val, ?_⟩⟩
+                    have hv := hfr_val k hk
+                    unfold CallValue FrameRun.callAt at hv
+                    cases hfd : findDef ctx.defs fr.f with
+                    | none => rw [hfd] at hv; exact hv
+                    | some d =>
+                      simp only [hfd] at hv ⊢
+                      refine Eq.mp ?_ hv
+                      congr 2
+                      rw [List.map_map]
+                      exact List.map_congr_left fun oa _ => by cases oa <;> simp [semv]
+                  | tail _ m => exact calleeEnv_valid H args regs hrec nv m
+              next => simp at h
+  | (n, .bytes len) :: args, x :: regs, env, h => by
+    simp only [calleeEnv] at h
+    cases hl : c.regOf len with
+    | none => simp only [hl] at h; exact calleeEnv_valid H args regs h
+    | some l1 =>
+      simp only [hl] at h
+      cases hrec : calleeEnv ctx c s args regs with
+      | none => cases hf : findRun s x (s.reg l1) ctx.contract.regions 0 <;> simp [hf, hrec] at h
+      | some env' =>
+        cases hf : findRun s x (s.reg l1) ctx.contract.regions 0 with
+        | some j =>
+          simp only [hf, hrec] at h; injection h with h; subst h
+          intro nv m
+          cases m with
+          | head => trivial
+          | tail _ m => exact calleeEnv_valid H args regs hrec nv m
+        | none =>
+          simp only [hf, hrec] at h
+          cases hfs : findRunSlice ctx s x (s.reg l1) with
+          | none => simp [hfs] at h
+          | some joo =>
+            simp only [hfs] at h; injection h with h; subst h
+            intro nv m
+            cases m with
+            | head => trivial
+            | tail _ m => exact calleeEnv_valid H args regs hrec nv m
+
 /-- A called function's names on symbols mean its names in the state it starts in. -/
-theorem semEnv_calleeEnv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {c : Contract} {s1 : State}
+theorem semEnv_calleeEnv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {c : Contract} {st s1 : State}
     (hentry : ∀ r, r < ctx.nreg → ρ r = s0.reg r)
     (hfacts : ∀ g ∈ s.facts, g.holds ρ)
     (hreg : ∀ r ∈ c.argRegs, (s1.reg r : Int) = ev ρ (s.reg r))
-    (hmem : ∀ b0 l0, (b0, l0) ∈ ctx.contract.regions → ∀ k, k < l0.val s0 → s1.mem (s0.reg b0 + k) = s0.mem (s0.reg b0 + k)) :
+    (hmem : ∀ b0 l0, (b0, l0) ∈ ctx.contract.regions → ∀ k, k < l0.val s0 → s1.mem (s0.reg b0 + k) = s0.mem (s0.reg b0 + k))
+    (hfr : ∀ fr ∈ s.frameRuns, fr.holds ctx s0 ρ st.mem)
+    (hmemF : ∀ sp cw (cnt : Nat), s.sp = some sp → sp ≤ cw → cw + (cnt : Int) ≤ 0 → 0 < cnt →
+      ∀ k, k < cnt → s1.mem ((s0.reg RSP : Int) + cw + k).toNat = st.mem ((s0.reg RSP : Int) + cw + k).toNat) :
     ∀ (args : List (String × Kind)) (regs : List Nat) {env : List (String × SVal)}, (∀ r ∈ regs, r ∈ c.argRegs) →
     calleeEnv ctx c s args regs = some env → semEnv ctx s0 ρ env = envIn c s1 args regs
   | [], _, env, _, h => by
@@ -571,7 +736,7 @@ theorem semEnv_calleeEnv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
       simp only [hrec, Option.map] at h
       injection h with h
       subst h
-      have ih := semEnv_calleeEnv hentry hfacts hreg hmem args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) hrec
+      have ih := semEnv_calleeEnv hentry hfacts hreg hmem hfr hmemF args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) hrec
       simp only [semEnv, List.map_cons, envIn, semv] at ih ⊢
       rw [ih, hreg x (hr x (List.mem_cons_self ..))]
   | (n, .bytesConst cnt) :: args, x :: regs, env, hr, h => by
@@ -580,7 +745,7 @@ theorem semEnv_calleeEnv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
     | none =>
       cases hf : findRun s x (Lin.const cnt) ctx.contract.regions 0 <;> simp [hf, hrec] at h
     | some env' =>
-      have ih := semEnv_calleeEnv hentry hfacts hreg hmem args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) hrec
+      have ih := semEnv_calleeEnv hentry hfacts hreg hmem hfr hmemF args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) hrec
       cases hf : findRun s x (Lin.const cnt) ctx.contract.regions 0 with
       | some j =>
         simp only [hf, hrec] at h
@@ -605,7 +770,6 @@ theorem semEnv_calleeEnv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
       | none =>
         simp only [hf, hrec] at h
         cases hfs : findRunSlice ctx s x (Lin.const cnt) with
-        | none => simp [hfs] at h
         | some joo =>
           obtain ⟨j, off, slen⟩ := joo
           simp only [hfs] at h
@@ -637,12 +801,52 @@ theorem semEnv_calleeEnv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
             exact congrArg Fin.val hmemk.symm
           simp only [semEnv, List.map_cons, envIn, semv, hreg0] at ih ⊢
           rw [ih, hbytes]
+        | none =>
+          simp only [hfs] at h
+          cases hcw : Lin.isConst (Lin.sub (s.reg x) (Lin.var RSP)) with
+          | none => simp [hcw] at h
+          | some cw =>
+            cases hsp : s.sp with
+            | none => simp [hcw, hsp] at h
+            | some sp =>
+              simp only [hcw, hsp] at h
+              split at h
+              next hbd =>
+                cases hfrf : s.frameRuns.find? (fun fr => fr.off == cw && fr.len == cnt) with
+                | none => simp [hfrf] at h
+                | some fr =>
+                  simp only [hfrf] at h
+                  injection h with h
+                  subst h
+                  have hmemfr := List.mem_of_find?_eq_some hfrf
+                  have hpred := List.find?_some hfrf
+                  simp only [Bool.and_eq_true, beq_iff_eq] at hpred
+                  obtain ⟨hoff, hlen⟩ := hpred
+                  obtain ⟨hfr1, _, _, hfr_val⟩ := hfr fr hmemfr
+                  have hx := hreg x (hr x (List.mem_cons_self ..))
+                  have ecw := ev_isConst (ρ := ρ) hcw
+                  simp only [ev_sub, ev_var] at ecw
+                  have hrsp := hentry RSP ctx.rsp_lt
+                  have hbytes : (List.range fr.len).map (fun k => seqByteVal ctx.defs fr.f (semvArgs ctx s0 ρ fr.args) k) =
+                      (List.range cnt).map (fun k => (s1.mem (s1.reg x + k)).val) := by
+                    rw [hlen]
+                    apply List.map_congr_left
+                    intro k hk
+                    have hk' := List.mem_range.mp hk
+                    have hvalk := hfr_val k (hlen ▸ hk')
+                    rw [seqByteVal_eq hvalk, hoff]
+                    have hm' := hmemF sp cw cnt hsp hbd.1 hbd.2.1 hbd.2.2 k hk'
+                    have haddr : s1.reg x + k = ((s0.reg RSP : Int) + cw + k).toNat := by omega
+                    rw [haddr, hm']
+                  simp only [semEnv, List.map_cons, envIn, semv] at ih ⊢
+                  rw [ih, hbytes]
+              next => simp at h
   | (n, .bytes len) :: args, x :: regs, env, hr, h => by
     simp only [calleeEnv] at h
     cases hl : c.regOf len with
     | none =>
       simp only [hl] at h
-      have ih := semEnv_calleeEnv hentry hfacts hreg hmem args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) h
+      have ih := semEnv_calleeEnv hentry hfacts hreg hmem hfr hmemF args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) h
       simp only [envIn, hl]
       exact ih
     | some l1 =>
@@ -651,7 +855,7 @@ theorem semEnv_calleeEnv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
       | none =>
         cases hf : findRun s x (s.reg l1) ctx.contract.regions 0 <;> simp [hf, hrec] at h
       | some env' =>
-        have ih := semEnv_calleeEnv hentry hfacts hreg hmem args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) hrec
+        have ih := semEnv_calleeEnv hentry hfacts hreg hmem hfr hmemF args regs (fun r m => hr r (List.mem_cons_of_mem _ m)) hrec
         have hl1 : l1 ∈ c.argRegs := regOfIn_mem len c.args c.argRegs l1 hl
         cases hf : findRun s x (s.reg l1) ctx.contract.regions 0 with
         | some j =>
@@ -2202,9 +2406,9 @@ theorem afterCall_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
   refine ⟨H'.entry, ⟨H'.data.1, hdata.trans H.data.2⟩, ?_, hsmall, trivial, trivial, ?_, ?_, ?_,
     (fun fr m => by
       obtain ⟨m1, m2⟩ := List.mem_filter.mp m
-      obtain ⟨hfr1, hfr2, hfrv⟩ := H'.frameRuns fr m1
+      obtain ⟨hfr1, hfr2, hfr_valid, hfrv⟩ := H'.frameRuns fr m1
       have hge : sp ≤ fr.off := by simpa using m2
-      refine ⟨hfr1, hfr2, fun k hk => ?_⟩
+      refine ⟨hfr1, hfr2, hfr_valid, fun k hk => ?_⟩
       show CallValue ctx s0 _ _ (.int (s2.mem _))
       rw [hmem _ (by omega)]
       exact hfrv k hk),
@@ -2341,32 +2545,40 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
         have s1reg : ∀ r, CallKeeps r → (afterCall p q i st).reg r = st.reg r := fun r hr => afterCall_reg F.link hr
         have s1mem : ∀ x, x < st.reg RSP - c.slot ∨ st.reg RSP ≤ x → (afterCall p q i st).mem x = st.mem x :=
           fun x hx => afterCall_mem F.link h8 hx
-        have hregion : ∀ r l, (r, l) ∈ c.regions → ∃ b0 l0, (b0, l0) ∈ ctx.contract.regions ∧
-            s0.reg b0 ≤ (afterCall p q i st).reg r ∧
-            (afterCall p q i st).reg r + l.val (afterCall p q i st) ≤ s0.reg b0 + l0.val s0 := by
+        have hregion : ∀ r l, (r, l) ∈ c.regions →
+            (∃ b0 l0, (b0, l0) ∈ ctx.contract.regions ∧
+              s0.reg b0 ≤ (afterCall p q i st).reg r ∧
+              (afterCall p q i st).reg r + l.val (afterCall p q i st) ≤ s0.reg b0 + l0.val s0) ∨
+            (∃ (cnt : Nat) (cw : Int), l = .const cnt ∧ sp ≤ cw ∧ cw + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧
+              ((afterCall p q i st).reg r : Int) = s0.reg RSP + cw) := by
           intro r l m
-          obtain ⟨j, b0, l0, hj, hle⟩ := calleeEnv_regions c.args c.argRegs henv r l m
-          have hm := List.mem_of_getElem? hj
-          have lt := regions_lt hm
           obtain ⟨ar, al⟩ := regions_args m
           obtain ⟨r16, rne⟩ := F.arg ar
-          obtain ⟨hlo, hhi⟩ := hle ρ H.facts
           have hr1 := H.reg r r16
-          have hb0 := H.entry b0 lt.1
-          have hl0 := RegionLen.ev_row H.entry l0 lt.2
-          cases l with
-          | reg lr =>
-            dsimp only at hhi
-            obtain ⟨l16, lne⟩ := F.arg (al lr rfl)
-            have hlr1 := H.reg lr l16
-            refine ⟨b0, l0, hm, ?_, ?_⟩
-            · rw [s1reg r rne]; omega
-            · rw [s1reg r rne, RegionLen.val, s1reg lr lne]; omega
-          | const n =>
-            simp only [ev_const] at hhi
-            refine ⟨b0, l0, hm, ?_, ?_⟩
-            · rw [s1reg r rne]; omega
-            · rw [s1reg r rne, RegionLen.val]; omega
+          rcases calleeEnv_regions c.args c.argRegs henv r l m with ⟨j, b0, l0, hj, hle⟩ | ⟨cnt, cw, sp', fr, hl', hsp', hge, hle0, hpos, _, _, _, hcw⟩
+          · have hm := List.mem_of_getElem? hj
+            have lt := regions_lt hm
+            obtain ⟨hlo, hhi⟩ := hle ρ H.facts
+            have hb0 := H.entry b0 lt.1
+            have hl0 := RegionLen.ev_row H.entry l0 lt.2
+            cases l with
+            | reg lr =>
+              dsimp only at hhi
+              obtain ⟨l16, lne⟩ := F.arg (al lr rfl)
+              have hlr1 := H.reg lr l16
+              refine Or.inl ⟨b0, l0, hm, ?_, ?_⟩
+              · rw [s1reg r rne]; omega
+              · rw [s1reg r rne, RegionLen.val, s1reg lr lne]; omega
+            | const n =>
+              simp only [ev_const] at hhi
+              refine Or.inl ⟨b0, l0, hm, ?_, ?_⟩
+              · rw [s1reg r rne]; omega
+              · rw [s1reg r rne, RegionLen.val]; omega
+          · rw [hsp] at hsp'; injection hsp' with hsp'; subst hsp'
+            have ecw := ev_isConst (ρ := ρ) hcw
+            simp only [ev_sub, ev_var] at ecw
+            refine Or.inr ⟨cnt, cw, hl', hge, hle0, hpos, ?_⟩
+            rw [s1reg r rne]; omega
         have hpre : c.pre q (afterCall p q i st) := by
           refine ⟨afterCall_rip p q i st, ?_, ?_, ?_, hq, ?_, (fun x r n m => by rw [hout.1] at m; cases m), (by rw [hout.1]; exact List.Pairwise.nil),
             (fun x r n m => by rw [hfx] at m; cases m),
@@ -2377,10 +2589,14 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           · rw [s1rsp]; omega
           · rw [s1rsp]; omega
           · intro r l m
-            obtain ⟨b0, l0, hm, hlo, hhi⟩ := hregion r l m
-            obtain ⟨fit, apart⟩ := E.regionAt hm
-            rw [s1rsp]
-            exact ⟨by omega, by omega⟩
+            rcases hregion r l m with ⟨b0, l0, hm, hlo, hhi⟩ | ⟨cnt, cw, hl', hge, hle0, hpos, hr_eq⟩
+            · obtain ⟨fit, apart⟩ := E.regionAt hm
+              rw [s1rsp]
+              exact ⟨by omega, by omega⟩
+            · subst hl'
+              simp only [RegionLen.val]
+              rw [s1rsp]
+              exact ⟨by omega, by omega⟩
         have hread : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true := by
           intro a ha
           rw [perm_read_split, Bool.or_eq_true] at ha
@@ -2391,11 +2607,14 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           rcases ha with (ha | ha) | ha
           · left; left; left; omega
           · left; left; left; omega
-          · left; right
-            obtain ⟨⟨r, l⟩, m, hin⟩ := List.any_eq_true.mp ha
-            obtain ⟨b0, l0, hm, hlo, hhi⟩ := hregion r l m
+          · obtain ⟨⟨r, l⟩, m, hin⟩ := List.any_eq_true.mp ha
             simp only [Bool.and_eq_true, decide_eq_true_eq] at hin
-            exact List.any_eq_true.mpr ⟨(b0, l0), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+            rcases hregion r l m with ⟨b0, l0, hm, hlo, hhi⟩ | ⟨cnt, cw, hl', hge, hle0, hpos, hr_eq⟩
+            · left; right
+              exact List.any_eq_true.mpr ⟨(b0, l0), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+            · subst hl'
+              simp only [RegionLen.val] at hin
+              left; left; left; omega
         have hwrite : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
           intro a ha
           simp only [Contract.perm, hno, Bool.or_false, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
@@ -2456,7 +2675,9 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           simp only [hret'] at h
           obtain ⟨⟨res, s3⟩, r1, e1, h⟩ := V.bind_ok h
           have envb : EnvB s.nvars env := calleeEnv_bounded wf (fun r m => (F.arg m).1) c.args c.argRegs (fun r m => m) henv
-          obtain ⟨ρ3, c3, sem, bd⟩ := seval_sound E env e e1 Hafter1 wafter1 (envb.mono (Nat.le_add_right _ _))
+          have envv : EnvV ctx s0 (afterRho c.regs s.nvars ρ s2) env :=
+            (calleeEnv_valid H c.args c.argRegs henv).agree envb ag
+          obtain ⟨ρ3, c3, sem, bd, rv⟩ := seval_sound_v E env e e1 Hafter1 wafter1 (envb.mono (Nat.le_add_right _ _)) envv
           have ag3 : Agree s.nvars ρ ρ3 := Agree.trans (Nat.le_add_right _ _) ag c3.agree
           have henv3 : semEnv ctx s0 ρ3 env = c.env (afterCall p q i st) := by
             rw [← semEnv_agree envb ag3]
@@ -2467,6 +2688,11 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
                 rw [s1mem _ (by omega)]
                 exact H.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega)
                   (E.region_notOut hm (Nat.le_add_right _ _) (by omega)))
+              H.frameRuns
+              (fun sp' cw cnt hsp' hge hle0 hpos k hk => by
+                have hsp_eq : sp = sp' := Option.some.inj (hsp.symm.trans hsp')
+                subst hsp_eq
+                exact s1mem _ (by omega))
               c.args c.argRegs (fun r m => m) henv
           rw [henv3] at sem
           have val := pret e hret'
@@ -2484,6 +2710,7 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
             injection this with h1 _
             subst h1
             have hv : SFact.holds ctx s0 ρ3 (.value call (Lin.var (s.nvars + c.retReg))) := by
+              refine ⟨rv, ?_⟩
               show CallValue ctx s0 ρ3 call (.int (ev ρ3 (Lin.var (s.nvars + c.retReg))))
               rw [hnew]
               exact (sem _).mp val
@@ -2494,16 +2721,16 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
             | some v0 =>
               simp only [hk]
               have hm := knownValue_mem hk
-              have hv0 : CallValue ctx s0 ρ3 call (.int (ev ρ3 v0)) := c3.holds.spec _ hm
+              have hv0 : CallValue ctx s0 ρ3 call (.int (ev ρ3 v0)) := (c3.holds.spec _ hm).2
               have bv0 : bounded s3.nvars v0 := (c3.wf.spec _ hm).2
-              have heq := CallValue.unique hv0 hv
+              have heq := CallValue.unique hv0 hv.2
               injection heq with heq
               exact ⟨hrip, ρ3, ag3, Nat.le_trans (Nat.le_add_right _ _) c3.mono,
                 (c3.holds.more _ (all_two (by rw [holds_iff, ev_sub]; omega) (by rw [holds_iff, ev_sub]; omega))).withSpec _ hv,
                 (c3.wf.more _ (all_two (bounded_sub bv0 bvar) (bounded_sub bvar bv0))).withSpec _ ⟨bd, bvar⟩⟩
           | val v =>
             cases v with
-            | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
+            | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
             | lin v =>
               simp only at h
               have := V.pure_ok h

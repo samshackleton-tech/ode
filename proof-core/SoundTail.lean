@@ -364,20 +364,22 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       have hregion : ∀ r l, (r, l) ∈ c.regions → ∃ b0 l0, (b0, l0) ∈ ctx.contract.regions ∧
           s0.reg b0 ≤ st.reg r ∧ st.reg r + l.val st ≤ s0.reg b0 + l0.val s0 := by
         intro r l m
-        obtain ⟨_, b0, l0, hget, hle⟩ := calleeEnv_regions c.args c.argRegs henv r l m
-        have hm : (b0, l0) ∈ ctx.contract.regions := List.mem_of_getElem? hget
-        obtain ⟨ra, la⟩ := regions_args m
-        have hr := H.reg r (T.arg_lt ra)
-        have hl' : ev ρ (l.symRow s) = l.val st := by
-          cases l with
-          | reg lr => exact (H.reg lr (T.arg_lt (la lr rfl))).symm
-          | const n => exact ev_const ρ n
-        obtain ⟨hb0, hl0⟩ := regions_lt hm
-        obtain ⟨hlo, hhi⟩ := hle ρ H.facts
-        change ev ρ (s.reg r) + ev ρ (l.symRow s) ≤ ρ b0 + ev ρ l0.row at hhi
-        have eb0 := H.entry b0 hb0
-        have el0 : ev ρ l0.row = l0.val s0 := l0.ev_row (fun lr hlr => H.entry lr hlr) (fun lr hlr => hl0 lr hlr)
-        exact ⟨b0, l0, hm, by omega, by omega⟩
+        rcases calleeEnv_regions c.args c.argRegs henv r l m with ⟨_, b0, l0, hget, hle⟩ | ⟨cnt, cw, sp', fr, _, hsp', hge, hle0, hpos, _, _, _, _⟩
+        · have hm : (b0, l0) ∈ ctx.contract.regions := List.mem_of_getElem? hget
+          obtain ⟨ra, la⟩ := regions_args m
+          have hr := H.reg r (T.arg_lt ra)
+          have hl' : ev ρ (l.symRow s) = l.val st := by
+            cases l with
+            | reg lr => exact (H.reg lr (T.arg_lt (la lr rfl))).symm
+            | const n => exact ev_const ρ n
+          obtain ⟨hb0, hl0⟩ := regions_lt hm
+          obtain ⟨hlo, hhi⟩ := hle ρ H.facts
+          change ev ρ (s.reg r) + ev ρ (l.symRow s) ≤ ρ b0 + ev ρ l0.row at hhi
+          have eb0 := H.entry b0 hb0
+          have el0 : ev ρ l0.row = l0.val s0 := l0.ev_row (fun lr hlr => H.entry lr hlr) (fun lr hlr => hl0 lr hlr)
+          exact ⟨b0, l0, hm, by omega, by omega⟩
+        · have hsp0 := Option.some.inj (T.sp0.symm.trans hsp')
+          omega
       have hno : ∀ s1 a, c.inOut s1 a = false := fun s1 a => by simp [Contract.inOut, houts]
       have hnf : ∀ s1 a, c.inFixed s1 a = false := fun s1 a => by simp [Contract.inFixed, hfix, hinouts]
       have hpre : c.pre q (afterTail q st) := by
@@ -469,7 +471,9 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         simp only [hret'] at h
         obtain ⟨⟨res, s3⟩, r1, e1, h⟩ := V.bind_ok h
         have envb : EnvB s.nvars env := calleeEnv_bounded wf (fun r m => T.arg_lt m) c.args c.argRegs (fun r m => m) henv
-        obtain ⟨ρ3, c3, sem, bd⟩ := seval_sound E env e e1 Hafter1 wafter1 (envb.mono (Nat.le_add_right _ _))
+        have envv : EnvV ctx s0 (afterRho c.regs s.nvars ρ s2p) env :=
+          (calleeEnv_valid H c.args c.argRegs henv).agree envb ag
+        obtain ⟨ρ3, c3, sem, bd, rv⟩ := seval_sound_v E env e e1 Hafter1 wafter1 (envb.mono (Nat.le_add_right _ _)) envv
         have ag3 : Agree s.nvars ρ ρ3 := Agree.trans (Nat.le_add_right _ _) ag c3.agree
         have henv3 : semEnv ctx s0 ρ3 env = c.env (afterTail q st) := by
           rw [← semEnv_agree envb ag3]
@@ -478,6 +482,8 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               obtain ⟨fit, apart⟩ := E.regionAt hm
               exact H.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega)
                 (E.region_notOut hm (Nat.le_add_right _ _) (by omega)))
+            H.frameRuns
+            (fun _ _ _ _ _ _ _ _ _ => rfl)
             c.args c.argRegs (fun r m => m) henv
         rw [henv3] at sem
         have val := pret e hret'
@@ -493,6 +499,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         | tail call =>
           simp only at h; cases V.pure_ok h
           have hv : SFact.holds ctx s0 ρ3 (.value call (Lin.var (s.nvars + c.retReg))) := by
+            refine ⟨rv, ?_⟩
             show CallValue ctx s0 ρ3 call (.int (ev ρ3 (Lin.var (s.nvars + c.retReg))))
             rw [hnew]; exact (sem _).mp val
           cases hk : knownValue s3.spec call with
@@ -502,16 +509,16 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           | some v0 =>
             simp only [hk]
             have hm := knownValue_mem hk
-            have hv0 : CallValue ctx s0 ρ3 call (.int (ev ρ3 v0)) := c3.holds.spec _ hm
+            have hv0 : CallValue ctx s0 ρ3 call (.int (ev ρ3 v0)) := (c3.holds.spec _ hm).2
             have bv0 : bounded s3.nvars v0 := (c3.wf.spec _ hm).2
-            have heq := CallValue.unique hv0 hv
+            have heq := CallValue.unique hv0 hv.2
             injection heq with heq
             exact ⟨ρ3, ag3, Nat.le_trans (Nat.le_add_right _ _) c3.mono,
               (c3.holds.more _ (all_two (by rw [holds_iff, ev_sub]; omega) (by rw [holds_iff, ev_sub]; omega))).withSpec _ hv,
               (c3.wf.more _ (all_two (bounded_sub bv0 bvar) (bounded_sub bvar bv0))).withSpec _ ⟨bd, bvar⟩⟩
         | val v =>
           cases v with
-          | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
+          | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
           | lin v =>
             simp only at h; cases V.pure_ok h
             have same := Value.unique sem val
@@ -526,30 +533,53 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       simp only [Bool.and_eq_true, List.isEmpty_iff] at hbyte
       obtain ⟨hinouts, hensW⟩ := hbyte
       have hct := callTouch_carried E H wf c
-      have H0 := hct.holds; have wf0 := hct.wf
-      have hsp0 : (callTouch ctx s c).sp = some 0 := by
-        unfold callTouch; split
-        · split
-          · unfold Sym.touch; split
-            · split
-              · split <;> exact T.sp0
+      have hft := callFrameTouchB_carried (ctx := ctx) (s0 := s0) (ρ := ρ) (st := st) (c.args.zip c.argRegs) hct.holds hct.wf
+      let s1 := callFrameTouchB (callTouch ctx s c) c
+      have H0 : Holds ctx s0 ρ s1 st := hft.holds
+      have wf0 : WF ctx s1 := hft.wf
+      have hsp0 : s1.sp = some 0 := by
+        have hreg1 : s1.reg = (callTouch ctx s c).reg := by
+          unfold s1 callFrameTouchB
+          have go : ∀ (l : List ((String × Kind) × Nat)) (stx : Sym),
+              (l.foldl (fun s p => match p.1.2 with
+                | .bytesConst cnt => match frameAt s p.2 with | some k => if cnt % 8 = 0 then { s with tab := touchFrameRange s k (cnt / 4) 0 } else s | none => s
+                | _ => s) stx).reg = stx.reg := by
+            intro l; induction l with
+            | nil => intro _; rfl
+            | cons p rest ih =>
+              intro stx; simp only [List.foldl_cons]; rw [ih]
+              cases p.1.2 with
+              | bytesConst cnt =>
+                cases frameAt stx p.2 with
+                | none => rfl
+                | some k => by_cases h8 : cnt % 8 = 0 <;> simp [h8]
+              | _ => rfl
+          exact go _ _
+        have hsp_ct : (callTouch ctx s c).sp = some 0 := by
+          unfold callTouch; split
+          · split
+            · unfold Sym.touch; split
+              · split
+                · split <;> exact T.sp0
+                · exact T.sp0
               · exact T.sp0
             · exact T.sp0
           · exact T.sp0
-        · exact T.sp0
-      unfold symCallB symCallB' at h
-      simp only [hsp0] at h
-      cases hplan : callB ctx (callTouch ctx s c) 0 c with
-      | error _ => simp [hplan] at h; exact (refuse_ok h).elim
+        unfold Sym.sp at hsp_ct ⊢; rw [hreg1]; exact hsp_ct
+      have h' : symCallB' ctx s1 c items = .ok (s', rest) := h
+      unfold symCallB' at h'
+      simp only [hsp0] at h'
+      cases hplan : callB ctx s1 0 c with
+      | error _ => simp [hplan] at h'; exact (refuse_ok h').elim
       | ok plan =>
-        simp only [hplan] at h
-        obtain ⟨run, r, n, e, env, args, vs, d, g, keys, hmb, hfx, _, hret0, hres, houts, hens, erun, elo, ehi, hce, hv, hown, hglen,
+        simp only [hplan] at h'
+        obtain ⟨run, r, n, e, outFrame, env, args, vs, d, g, keys, hmb, hfx, _, hret0, hres, houts, hens, erun, elo, ehi, hce, hv, hown, hglen,
           hwl, hfd, hfk, hkeys, hdl, hbranch⟩ := callB_spec hplan
-        obtain ⟨plan, ids, rfl, hcr, hwords, rfl, rfl⟩ :=
-          hbranch.resolve_right (fun ⟨cw, _, _, _, h1, h2, _, _, hn0, _⟩ => by omega)
-        simp only at h
-        obtain ⟨_, r1, hbounds, h⟩ := V.bind_ok h
-        cases V.pure_ok h
+        obtain ⟨plan, ids, houtF, rfl, hcr, hwords, rfl, rfl⟩ :=
+          hbranch.resolve_right (fun ⟨cw, _, _, _, _, h1, h2, _, _, hn0, _⟩ => by omega)
+        simp only at h'
+        obtain ⟨_, r1, hbounds, h'⟩ := V.bind_ok h'
+        cases V.pure_ok h'
         obtain ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow⟩ := callRunWrite_spec hcr
         have hwm := List.mem_of_getElem? how
         have hout := E.outAt hwm
@@ -559,24 +589,27 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         have hrb : st.reg r = s0.reg b + 4 * plan.first := by
           have := H0.reg r (T.arg_lt rarg); rw [hreg_r ρ, H0.entry b b16] at this; omega
         have hregpart : ∀ r' l', (r', l') ∈ c.regions → ∃ b' off nn lb,
-            regionPart ctx (callTouch ctx s c) r' (l'.symRow (callTouch ctx s c)) = some (b', off, nn) ∧
+            regionPart ctx s1 r' (l'.symRow s1) = some (b', off, nn) ∧
             r' ∈ c.argRegs ∧ (∀ lr, l' = .reg lr → lr ∈ c.argRegs) ∧ (b', lb) ∈ ctx.contract.regions ∧ 0 ≤ ev ρ off ∧
             (st.reg r' : Int) = s0.reg b' + ev ρ off ∧ ev ρ off + l'.val st ≤ lb.val s0 := by
           intro r' l' m
-          obtain ⟨b', off, nn, hp⟩ := calleeB_regions c c.args c.argRegs hce r' l' m
           obtain ⟨ra, la⟩ := regions_args m
-          have hlv : ev ρ (l'.symRow (callTouch ctx s c)) = l'.val st := by
-            cases l' with
-            | reg lr => exact (H0.reg lr (T.arg_lt (la lr rfl))).symm
-            | const n => exact ev_const ρ n
-          obtain ⟨lb, g1, _, g3, g4, g5⟩ := regionPart_sound E H0 (T.arg_lt ra) hp
-          exact ⟨b', off, nn, lb, hp, ra, la, g1, g3, g4, by omega⟩
+          rcases calleeB_regions c outFrame c.args c.argRegs hce r' l' m with ⟨b', off, nn, hp⟩ | ⟨cnt, cf, fids, _, hpos, hfr, _⟩
+          · have hlv : ev ρ (l'.symRow s1) = l'.val st := by
+              cases l' with
+              | reg lr => exact (H0.reg lr (T.arg_lt (la lr rfl))).symm
+              | const n => exact ev_const ρ n
+            obtain ⟨lb, g1, _, g3, g4, g5⟩ := regionPart_sound E H0 (T.arg_lt ra) hp
+            exact ⟨b', off, nn, lb, hp, ra, la, g1, g3, g4, by omega⟩
+          · obtain ⟨⟨sp', hsp', hle⟩, hn0, _, _, _, _⟩ := frameRun_sound E H0 wf0 (T.arg_lt ra) hfr
+            have := Option.some.inj (hsp0.symm.trans hsp')
+            omega
         have hspan : ∀ r' (l' : RegionLen) b' off nn, r' ∈ c.argRegs → (∀ lr, l' = .reg lr → lr ∈ c.argRegs) →
-            regionPart ctx (callTouch ctx s c) r' (l'.symRow (callTouch ctx s c)) = some (b', off, nn) →
+            regionPart ctx s1 r' (l'.symRow s1) = some (b', off, nn) →
             0 ≤ ev ρ off ∧ (ev ρ nn).toNat = l'.val st ∧ 0 ≤ ev ρ nn ∧
             ∀ k, k < l'.val st → st.mem (st.reg r' + k) = s0.mem (s0.reg b' + (ev ρ off).toNat + k) := by
           intro r' l' b' off nn ra la hp
-          have hlv : ev ρ (l'.symRow (callTouch ctx s c)) = l'.val st := by
+          have hlv : ev ρ (l'.symRow s1) = l'.val st := by
             cases l' with
             | reg lr => exact (H0.reg lr (T.arg_lt (la lr rfl))).symm
             | const n => exact ev_const ρ n
@@ -587,8 +620,19 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           rw [ea]
           exact H0.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega)
             (E.region_notOut g1 (by omega) (by omega))
-        have henv : EnvDen ctx s0 ρ (callTouch ctx s c).terms env (c.env (afterTail q st)) :=
-          calleeB_sound (T := (callTouch ctx s c).terms) (s1 := afterTail q st) H0 c hregs (fun _ _ => rfl) hspan c.args c.argRegs (fun _ m => m) hce
+        have hframe_tail : ∀ r' n' cf fids, r' ∈ c.argRegs → frameRun s1 r' n' = some (cf, fids) →
+            (List.range n').map (fun k => Val.int ((afterTail q st).mem ((afterTail q st).reg r' + k))) =
+              wordBytes (fids.map (den (inpOf ctx s0) ρ s1.terms)) := by
+          intro r' n' cf fids ra hfr
+          obtain ⟨⟨sp', hsp', hle⟩, hn0, _, _, hlen, _⟩ := frameRun_sound E H0 wf0 (T.arg_lt ra) hfr
+          have hsp0' := Option.some.inj (hsp0.symm.trans hsp')
+          have hn_eq : n' = 0 := by omega
+          subst hn_eq
+          have hnil : fids = [] := List.eq_nil_of_length_eq_zero (by simpa using hlen)
+          subst hnil
+          rfl
+        have henv : EnvDen ctx s0 ρ s1.terms env (c.env (afterTail q st)) :=
+          calleeB_sound (T := s1.terms) (s1 := afterTail q st) H0 c outFrame hregs (fun _ _ => rfl) hspan hframe_tail c.args c.argRegs (fun _ m => m) hce
         have hpre : c.pre q (afterTail q st) := by
           refine ⟨rfl, H0.small, by show c.stackAt st ≤ st.reg RSP; omega, by show st.reg RSP + c.slot < M64; omega, hq,
             fun r' l' m => ?_, fun x' r' n' m => ?_, (by rw [houts]; exact List.Pairwise.cons (fun _ m => nomatch m) List.Pairwise.nil),
@@ -689,7 +733,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           · intro k h1 _; have hk : k < l.length := by simpa using h1
             have := hlm k hk; simp only [afterTail, hrb] at this; simp only [List.getElem_map, List.getElem_range]; rw [← this]; simp
         have hheld : ctx.contract.preVals ctx.defs s0 → ∃ d', findDef ctx.defs plan.g = some d' ∧ d'.params.length = plan.keys.length ∧
-            Value ctx.defs (d'.params.zip (plan.keys.map (Key.val ctx s0 ρ (callTouch ctx s c).terms))) d'.body
+            Value ctx.defs (d'.params.zip (plan.keys.map (Key.val ctx s0 ρ s1.terms))) d'.body
               (if true then .list (wordBytes nums) else .list (nums.map Val.word)) := by
           intro hpv
           obtain ⟨B, hB⟩ := held_bound H0 hpv
@@ -702,14 +746,14 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               (fun a v hh => evalSpec_mono ctx.defs (WFUEL + B) hh _ (Nat.le_max_right _ _)) args eas
             rw [a1] at a2; injection a2
           subst same
-          have ekeys : as2 = plan.keys.map (Key.val ctx s0 ρ (callTouch ctx s c).terms) := flatKeys_den wf0 das hfk
+          have ekeys : as2 = plan.keys.map (Key.val ctx s0 ρ s1.terms) := flatKeys_den wf0 das hfk
           exact ⟨d, hfd, hdl, f2, by rw [← ekeys, if_pos rfl, ← hlb]; exact hev2⟩
         have Hafter := afterCallW_holds E c (c.stackAt st) hregs H0 wf0 hrsp (by omega) (by omega) hkeep psmall how
           (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnl hlt hrun hkeys (bytes := true) (rfs := []) (recVal := none) (Or.inl ⟨rfl, hheld⟩) hvec2
         have wafter := afterCallW_wf wf0 c hregs 0 plan.w plan.first (n / 4) plan.g hkeys true [] (fun h => by simp at h)
         rw [hwords]
-        exact ⟨_, hct.then ⟨afterRhoW_agree c.regs (callTouch ctx s c).nvars ρ s2p nums none,
-          by rw [afterCallW_nvars]; show (callTouch ctx s c).nvars ≤ (callTouch ctx s c).nvars + c.regs + n / 4 + _; omega, Hafter, wafter⟩⟩
+        exact ⟨_, hct.then (hft.then ⟨afterRhoW_agree c.regs s1.nvars ρ s2p nums none,
+          by rw [afterCallW_nvars]; show s1.nvars ≤ s1.nvars + c.regs + n / 4 + _; omega, Hafter, wafter⟩)⟩
     · -- Branch 3: `symCallW`
       have hct := callTouch_carried E H wf c
       have hft := callFrameTouch_carried (ctx := ctx) (s0 := s0) (ρ := ρ) (st := st) c (c.fixeds ++ c.inouts) hct.holds hct.wf

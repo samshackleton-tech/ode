@@ -1050,6 +1050,7 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     p1 = [r for r in live if r[2] == 1 and r[4] <= 1]
     p2 = [r for r in live if r[2] == 0 and r[4] <= 1]
     p3 = [r for r in live if r[4] >= 2] if include_interior else []
+    p4 = [r for r in meta if r[3] == 1 and r[2] == 0 and r[4] == 0 and r[5] == 0] if (include_interior and not (p1 or p2 or p3)) else []
     key = (
         (lambda r: (0 if r[4] == 1 else 1, r[5], -r[0]))
         if prefer_chain
@@ -1058,7 +1059,8 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     p1.sort(key=key)
     p2.sort(key=key)
     p3.sort(key=lambda r: (-r[2], r[5], -r[0]))
-    return [r[0] for r in (p1 + p2 + p3)]
+    p4.sort(key=lambda r: -r[0])
+    return [r[0] for r in (p1 + p2 + p3 + p4)]
 
 
 class Prover:

@@ -3247,10 +3247,10 @@ theorem Holds.storeRunWords {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
     (a : Nat) (ha : a = s0.reg r + c) :
     Holds ctx s0 ρ (rememberStore s w (c / 4) l) { st with mem := storeWords st.mem a lanes } where
   frameRuns fr m := by
-    obtain ⟨hfr1, hfr2, hfrv⟩ := H.frameRuns fr m
+    obtain ⟨hfr1, hfr2, hfr_valid, hfrv⟩ := H.frameRuns fr m
     have hs := E.stackAt
     have ho := (E.outAt (List.mem_of_getElem? hw)).2
-    refine ⟨hfr1, hfr2, fun k hk => ?_⟩
+    refine ⟨hfr1, hfr2, hfr_valid, fun k hk => ?_⟩
     show CallValue ctx s0 ρ _ (.int (storeWords st.mem a lanes _))
     rw [storeWords_other _ _ _ _ (by omega)]
     exact hfrv k hk
@@ -3385,9 +3385,9 @@ theorem Holds.storeFrameWords {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
   frameRuns fr m := by
     obtain ⟨m, hk⟩ := List.mem_filter.mp m
     simp only [Bool.or_eq_true, decide_eq_true_eq] at hk
-    obtain ⟨hfr1, hfr2, hfrv⟩ := H.frameRuns fr m
+    obtain ⟨hfr1, hfr2, hfr_valid, hfrv⟩ := H.frameRuns fr m
     have hs := E.stackAt
-    refine ⟨hfr1, hfr2, fun k hk2 => ?_⟩
+    refine ⟨hfr1, hfr2, hfr_valid, fun k hk2 => ?_⟩
     show CallValue ctx s0 ρ _ (.int (storeWords st.mem a lanes _))
     rw [storeWords_other _ _ _ _ (by omega)]
     exact hfrv k hk2

@@ -80,6 +80,16 @@ theorem placeEnv_bounded {ctx : Ctx} (pl : Place) {s : Sym} (wf : WF ctx s)
         exact wf.frame o v (frameLookup_mem hl)
   · exact (symEnv_bounded ctx.contract).mono wf.regs nv m
 
+theorem placeEnv_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} (pl : Place) (s : Sym) :
+    EnvV ctx s0 ρ (placeEnv ctx pl s) := by
+  intro nv m
+  unfold placeEnv at m
+  rcases List.mem_append.mp m with m | m
+  · rcases List.mem_append.mp m with m | m
+    · obtain ⟨⟨_, _⟩, _, rfl⟩ := List.mem_map.mp m; trivial
+    · obtain ⟨⟨_, _⟩, _, rfl⟩ := List.mem_map.mp m; trivial
+  · exact symEnv_valid ctx s0 ρ ctx.contract nv m
+
 /-! ## What a place says of vector registers -/
 
 /-- The names of a place as values, for what it says of vector registers: a name the place gives is what its
@@ -723,10 +733,10 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
       obtain ⟨⟨rlo, s1⟩, r1, e1, h⟩ := V.bind_ok h
       obtain ⟨⟨L, s2⟩, r2, e2, h⟩ := V.bind_ok h
       obtain ⟨⟨res, s3⟩, r3, e3, h⟩ := V.bind_ok h
-      obtain ⟨ρ1, c1, sem1, bd1⟩ := seval_sound E _ lo e1 H wf envb
-      obtain ⟨ρ2, c2, vlo, bL⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1
+      obtain ⟨ρ1, c1, sem1, bd1, rv1⟩ := seval_sound_v E _ lo e1 H wf envb (placeEnv_valid pl s)
+      obtain ⟨ρ2, c2, vlo, bL⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1 rv1
       have c12 := c1.then c2
-      obtain ⟨ρ3, c3, sem3, bd3⟩ := seval_sound E _ args e3 c2.holds c2.wf (envb.mono c12.mono)
+      obtain ⟨ρ3, c3, sem3, bd3, rv3⟩ := seval_sound_v E _ args e3 c2.holds c2.wf (envb.mono c12.mono) (placeEnv_valid pl s)
       have c13 := c12.then c3
       cases res with
       | val _ | tail _ | bit _ => exact (refuse_ok h).elim
@@ -764,7 +774,7 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
             obtain ⟨s4, r5, e5, h⟩ := V.bind_ok h
             obtain ⟨_, rfl⟩ := pure_pair h
             have bvs : ∀ v ∈ vs, v.bounded s3.nvars := bd3
-            obtain ⟨ρ4, c4, fill⟩ := filled_sound E hw k.toNat 0 e5 c3.holds c3.wf (EnvB.zip params vs bvs) bstart
+            obtain ⟨ρ4, c4, fill⟩ := filled_sound E hw k.toNat 0 e5 c3.holds c3.wf (EnvB.zip params vs bvs) (EnvV.zip params vs rv3) bstart
             refine ⟨ρ4, c13.then c4, ?_⟩
             intro run' lo' f' args' fs' e
             rw [hpw] at e
@@ -889,10 +899,10 @@ theorem supposeRange_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
       obtain ⟨⟨rlo, g1⟩, r1, e1, h⟩ := V.bind_ok h
       obtain ⟨⟨L, g2⟩, r2, e2, h⟩ := V.bind_ok h
       obtain ⟨⟨res, g3⟩, r3, e3, h⟩ := V.bind_ok h
-      obtain ⟨ρ1, c1, sem1, bd1⟩ := seval_sound E _ lo e1 H wf envb
-      obtain ⟨ρ2, c2, vlo, bL⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1
+      obtain ⟨ρ1, c1, sem1, bd1, rv1⟩ := seval_sound_v E _ lo e1 H wf envb (placeEnv_valid pl g)
+      obtain ⟨ρ2, c2, vlo, bL⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1 rv1
       have c12 := c1.then c2
-      obtain ⟨ρ3, c3, sem3, bd3⟩ := seval_sound E _ args e3 c2.holds c2.wf (envb.mono c12.mono)
+      obtain ⟨ρ3, c3, sem3, bd3⟩ := seval_sound E _ args e3 c2.holds c2.wf (envb.mono c12.mono) (placeEnv_valid pl g)
       have c13 := c12.then c3
       cases res with
       | val _ | tail _ | bit _ => exact (refuse_ok h).elim
@@ -1244,7 +1254,7 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     subst hg0eq hgreq
     obtain ⟨⟨dres, g2⟩, r3, e3, h⟩ := V.bind_ok h
     have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hnames hfr_init
-    obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
+    obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb (placeEnv_valid pl s)
     obtain ⟨ρ1b, c1b, says⟩ := rangeShown_sound E pl hnames eb c1'.holds c1'.wf
     have c1 := c1'.then c1b
     have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
@@ -1279,7 +1289,7 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     | list _ | tail _ | bit _ => exact (refuse_ok h).elim
     | val v =>
       cases v with
-      | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
+      | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
       | lin d' =>
         simp only at h
         obtain ⟨_, r4, e4, h⟩ := V.bind_ok h
@@ -1301,12 +1311,12 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
           have w0 := general_wf pl wf_first0
           have envb0 : EnvB g0.nvars (placeEnv ctx pl g0) := placeEnv_bounded pl w0 hnames hfr0
           have env0 := semEnv_placeEnv (ctx := ctx) pl H0.entry H0.reg H0.frame hnames hfr0
-          obtain ⟨ρa, ca⟩ := suppose_all E _ pl.facts e2 H0 w0 envb0 (fun e m => by rw [env0]; exact A.facts e m)
+          obtain ⟨ρa, ca⟩ := suppose_all E _ pl.facts e2 H0 w0 envb0 (placeEnv_valid pl g0) (fun e m => by rw [env0]; exact A.facts e m)
           obtain ⟨ρl, cl0⟩ := supposeLanes_all E pl hnames pl.lanes el ca.holds ca.wf A.lanes
           have cl' := cl0.then (supposeCells_all E pl hnames pl.cells ec cl0.holds cl0.wf hcells_pv A.cells)
           obtain ⟨ρr, cr⟩ := supposeRange_sound E pl hnames er cl'.holds cl'.wf A.wrote
           have cl := cl'.then cr
-          obtain ⟨ρb, cb, sem, bd⟩ := seval_sound E _ pl.decreases e3 cl.holds cl.wf (envb0.mono (ca.then cl).mono)
+          obtain ⟨ρb, cb, sem, bd⟩ := seval_sound E _ pl.decreases e3 cl.holds cl.wf (envb0.mono (ca.then cl).mono) (placeEnv_valid pl g0)
           have env2 : semEnv ctx s0 ρb (placeEnv ctx pl g0) = placeVals ctx pl s0 st' := by
             rw [← semEnv_agree envb0 (ca.then (cl.then cb)).agree]; exact env0
           rw [env2] at sem
@@ -1427,10 +1437,10 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
   obtain ⟨⟨dres, s2⟩, r2, e2, h⟩ := V.bind_ok h
   have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
   have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
-  obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
+  obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb (placeEnv_valid pl s)
   obtain ⟨ρ1b, c1b, says⟩ := rangeShown_sound E pl hn eb c1'.holds c1'.wf
   have c1 := c1'.then c1b
-  obtain ⟨ρ2, c2, sem, bd⟩ := seval_sound E _ pl.decreases e2 c1.holds c1.wf (envb.mono c1.mono)
+  obtain ⟨ρ2, c2, sem, bd⟩ := seval_sound E _ pl.decreases e2 c1.holds c1.wf (envb.mono c1.mono) (placeEnv_valid pl s)
   have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
     rw [← semEnv_agree envb c1'.agree]; exact env0
   have env2 : semEnv ctx s0 ρ2 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
@@ -1444,7 +1454,7 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
   | list _ | tail _ | bit _ => exact (refuse_ok h).elim
   | val v =>
     cases v with
-    | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
+    | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
     | lin d' =>
       simp only at h
       have g := entail_sound h ρ2 c2.holds.facts
@@ -1693,7 +1703,7 @@ theorem generalizeJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
   have w0 := general_wf pl wff
   have envb0 : EnvB g0.nvars (placeEnv ctx pl g0) := placeEnv_bounded pl w0 hnames hfr0
   have env0 := semEnv_placeEnv (ctx := ctx) pl H0.entry H0.reg H0.frame hnames hfr0
-  obtain ⟨ρa, ca⟩ := suppose_all E _ pl.facts e2 H0 w0 envb0 (fun e m => by rw [env0]; exact A.facts e m)
+  obtain ⟨ρa, ca⟩ := suppose_all E _ pl.facts e2 H0 w0 envb0 (placeEnv_valid pl g0) (fun e m => by rw [env0]; exact A.facts e m)
   obtain ⟨ρl, cl0⟩ := supposeLanes_all E pl hnames pl.lanes el ca.holds ca.wf A.lanes
   have cl' := cl0.then (supposeCells_all E pl hnames pl.cells ec cl0.holds cl0.wf (fun hne => hcells_pv hne s0) A.cells)
   obtain ⟨ρr, cr⟩ := supposeRange_sound E pl hnames er cl'.holds cl'.wf A.wrote
@@ -1731,7 +1741,7 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     exact den_ext wff.words.table hext hlt
   have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
   have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
-  obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
+  obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb (placeEnv_valid pl s)
   obtain ⟨_, _, says⟩ := rangeShown_sound E pl hn eb c1'.holds c1'.wf
   have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
     rw [← semEnv_agree envb c1'.agree]; exact env0

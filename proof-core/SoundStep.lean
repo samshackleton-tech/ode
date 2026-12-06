@@ -1021,7 +1021,7 @@ theorem symLoadFrameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
     injection hpair with hv hs'
     subst hv hs'
     have hmem := pickFrameRun_mem hp
-    obtain ⟨hfr1, hfr2, hfrval⟩ := H.frameRuns fr hmem
+    obtain ⟨hfr1, hfr2, hfr_valid, hfrval⟩ := H.frameRuns fr hmem
     have g1 := entail_sound e1 ρ H.facts
     have g2 := entail_sound e2 ρ H.facts
     simp only [ev_sub, ev_const, ev_var, H.entry RSP ctx.rsp_lt] at g1 g2
@@ -1065,8 +1065,8 @@ theorem symLoadFrameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
           apply List.map_congr_left
           intro fa _
           cases fa with
-          | val sv => rfl
-          | idx =>
+          | some sv => rfl
+          | none =>
             show semv ctx s0 ρ' (.lin _) = semv ctx s0 ρ' (.lin (Lin.const k))
             simp only [semv, ev_const]
             rw [← ev_agree hidx_b ag]
@@ -1089,8 +1089,14 @@ theorem symLoadFrameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
           · exact H'.facts f hf,
         spec := fun f hf => by
           rcases List.mem_cons.mp hf with rfl | hf
-          · show CallValue ctx s0 ρ' _ (.int (ev ρ' (Lin.var s.nvars)))
-            rw [ev_var, new]; exact hcv_idx
+          · refine ⟨?_, ?_⟩
+            · intro v hv
+              obtain ⟨oa, moa, rfl⟩ := List.mem_map.mp hv
+              cases oa with
+              | some sv => exact (SVal.valid_agree (wf.frameRuns fr hmem sv moa) ag).mp (hfr_valid sv moa)
+              | none => trivial
+            · show CallValue ctx s0 ρ' _ (.int (ev ρ' (Lin.var s.nvars)))
+              rw [ev_var, new]; exact hcv_idx
           · exact H'.spec f hf }
     · exact {
         range := fun rg hr => ⟨bounded_mono le (wf.range rg hr).1, fun v hv => SVal.bounded_mono le ((wf.range rg hr).2 v hv)⟩,
@@ -4485,10 +4491,10 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
       { st with mem := store st.mem a x 8 } where
   frameRuns fr m := by
     obtain ⟨m, apart⟩ := List.mem_filter.mp m
-    obtain ⟨hfr1, hfr2, hfrv⟩ := H.frameRuns fr m
+    obtain ⟨hfr1, hfr2, hfr_valid, hfrv⟩ := H.frameRuns fr m
     have hst := E.stackAt
     simp only [Bool.or_eq_true, decide_eq_true_eq] at apart
-    refine ⟨hfr1, hfr2, fun k hk => ?_⟩
+    refine ⟨hfr1, hfr2, hfr_valid, fun k hk => ?_⟩
     show CallValue ctx s0 ρ _ (.int (store st.mem a x 8 _))
     rw [store_other _ _ _ _ _ (by omega)]
     exact hfrv k hk
@@ -4614,10 +4620,10 @@ theorem Holds.writeB {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
       { st with mem := store st.mem a x 1 } where
   frameRuns fr m := by
     obtain ⟨m, apart⟩ := List.mem_filter.mp m
-    obtain ⟨hfr1, hfr2, hfrv⟩ := H.frameRuns fr m
+    obtain ⟨hfr1, hfr2, hfr_valid, hfrv⟩ := H.frameRuns fr m
     have hst := E.stackAt
     simp only [Bool.or_eq_true, decide_eq_true_eq] at apart
-    refine ⟨hfr1, hfr2, fun k hk => ?_⟩
+    refine ⟨hfr1, hfr2, hfr_valid, fun k hk => ?_⟩
     show CallValue ctx s0 ρ _ (.int (store st.mem a x 1 _))
     rw [store_other _ _ _ _ _ (by omega)]
     exact hfrv k hk
@@ -4758,10 +4764,10 @@ theorem Holds.writeOut {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     Holds ctx s0 ρ { s with wrote := (w, o, xr) :: rest, intact := s.intact.filter (· != w), spill := [] }
       { st with mem := store st.mem a x 1 } where
   frameRuns fr m := by
-    obtain ⟨hfr1, hfr2, hfrv⟩ := H.frameRuns fr m
+    obtain ⟨hfr1, hfr2, hfr_valid, hfrv⟩ := H.frameRuns fr m
     have ho := (E.outAt (List.mem_of_getElem? hw)).2
     have hst := E.stackAt
-    refine ⟨hfr1, hfr2, fun k hk => ?_⟩
+    refine ⟨hfr1, hfr2, hfr_valid, fun k hk => ?_⟩
     show CallValue ctx s0 ρ _ (.int (store st.mem a x 1 _))
     rw [store_other _ _ _ _ _ (by omega)]
     exact hfrv k hk

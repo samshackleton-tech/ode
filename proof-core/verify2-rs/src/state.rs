@@ -32,6 +32,7 @@ pub enum SpecVal {
     Buf(String),
     Out(String),
     Slice(String, Row, Row),
+    Seq(usize, String, Vec<Option<SpecVal>>),
     Call(String, Vec<SpecVal>),
 }
 
@@ -84,6 +85,7 @@ pub enum FlatKey {
     Num(Row),
     Counter(Row),
     Words(Vec<usize>),
+    WBytes(Vec<usize>),
     Lane(usize, usize, usize),
     Use(usize),
     Span(usize, Row, Row),
@@ -119,17 +121,11 @@ pub enum FlagRel {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FrameArg {
-    Val(SpecVal),
-    Idx,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameRun {
     pub off: i64,
     pub len: usize,
     pub f: String,
-    pub args: Vec<FrameArg>,
+    pub args: Vec<Option<SpecVal>>,
 }
 
 impl FrameRun {
@@ -137,10 +133,7 @@ impl FrameRun {
         let sargs = self
             .args
             .iter()
-            .map(|a| match a {
-                FrameArg::Val(v) => v.clone(),
-                FrameArg::Idx => SpecVal::Row(idx.clone()),
-            })
+            .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(idx.clone())))
             .collect();
         SpecVal::Call(self.f.clone(), sargs)
     }

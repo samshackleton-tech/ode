@@ -798,6 +798,10 @@ theorem flatKey_den (wf : WF ctx s) {v : WVal} {a : Val} {k : Key}
     | part _ _ _ hb =>
       simp only [flatKey, Option.some.injEq] at h; subst h
       simp only [Key.val, ev_const, Int.toNat_natCast]
+  | wbytes ids =>
+    cases hd
+    simp only [flatKey, Option.some.injEq] at h; subst h
+    rfl
   | _ => simp [flatKey] at h
 
 theorem flatKeys_den (wf : WF ctx s) : ∀ {vs : List WVal} {as : List Val} {keys : List Key},
@@ -3163,6 +3167,7 @@ private theorem keyOk_wf {n t : Nat} {k : Key} (h : k.ok n t = true) : k.wf n t 
   | num r => simpa [Key.ok, Key.wf, bounded] using h
   | counter r => simpa [Key.ok, Key.wf, bounded] using h
   | words ids => intro i hi; exact of_decide_eq_true (List.all_eq_true.mp h i hi)
+  | wbytes ids => intro i hi; exact of_decide_eq_true (List.all_eq_true.mp h i hi)
   | lane _ _ _ => trivial
   | span _ off len =>
     simp only [Key.ok, Bool.and_eq_true, decide_eq_true_eq] at h

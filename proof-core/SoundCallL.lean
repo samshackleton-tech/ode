@@ -1466,8 +1466,8 @@ theorem afterCallL_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     (fun fr mm => by
       obtain ⟨m1, m2⟩ := List.mem_filter.mp mm
       have m2' : sp ≤ fr.off ∧ (fr.off + (fr.len : Int) ≤ c ∨ c + (n : Int) ≤ fr.off) := by simpa using m2
-      obtain ⟨hfr1, hfr2, hfrv⟩ := H'.frameRuns fr m1
-      refine ⟨hfr1, hfr2, fun k hk => ?_⟩
+      obtain ⟨hfr1, hfr2, hfr_valid, hfrv⟩ := H'.frameRuns fr m1
+      refine ⟨hfr1, hfr2, hfr_valid, fun k hk => ?_⟩
       show CallValue ctx s0 _ _ (.int (s2.mem _))
       rw [hmem _ (Or.inr (by omega)) (by omega)]
       exact hfrv k hk),

@@ -291,6 +291,46 @@ pub fn held_values(st: &SymState) -> Vec<(SpecVal, Row)> {
     out
 }
 
+fn same_spec_val(
+    ctx: &FnCtx<'_>,
+    a1: &SpecVal,
+    a2: &SpecVal,
+    st: &SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    if a1 == a2 {
+        return Ok(());
+    }
+    match (a1, a2) {
+        (SpecVal::Row(r1), SpecVal::Row(r2)) => entail_eq(&st.facts, r1, r2, stream),
+        (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 => {
+            entail_eq(&st.facts, o1, o2, stream)?;
+            entail_eq(&st.facts, l1, l2, stream)
+        }
+        (SpecVal::Slice(b1, o1, l1), SpecVal::Buf(b2)) if b1 == b2 && ctx.buf_len.contains_key(b1) => {
+            entail_eq(&st.facts, o1, &r_const_i64(0), stream)?;
+            entail_eq(&st.facts, l1, &ctx.buf_len[b1], stream)
+        }
+        (SpecVal::Buf(b1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 && ctx.buf_len.contains_key(b1) => {
+            entail_eq(&st.facts, &r_const_i64(0), o2, stream)?;
+            entail_eq(&st.facts, &ctx.buf_len[b1], l2, stream)
+        }
+        (SpecVal::Seq(n1, f1, xs1), SpecVal::Seq(n2, f2, xs2))
+            if n1 == n2 && f1 == f2 && xs1.len() == xs2.len() =>
+        {
+            for (x1, x2) in xs1.iter().zip(xs2.iter()) {
+                match (x1, x2) {
+                    (None, None) => {}
+                    (Some(v1), Some(v2)) => same_spec_val(ctx, v1, v2, st, stream)?,
+                    _ => return Err(format!("mismatched seq arg `{x1:?}` vs `{x2:?}`")),
+                }
+            }
+            Ok(())
+        }
+        _ => Err(format!("mismatched non-scalar call arg `{a1:?}` vs `{a2:?}`")),
+    }
+}
+
 pub fn same_call(
     ctx: &FnCtx<'_>,
     c1: &SpecVal,
@@ -298,7 +338,7 @@ pub fn same_call(
     st: &SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let eq_c1 = equiv_vals(&st.eqs, c1);
+    let eq_c1 = equiv_calls(&st.eqs, c1);
     if c1 == c2 || eq_c1.contains(c2) {
         return Ok(());
     }
@@ -328,25 +368,7 @@ pub fn same_call(
         return Err(format!("mismatched call arity for `{n2}`"));
     }
     for (a1, a2) in cmp_args.iter().zip(args2.iter()) {
-        if a1 == a2 {
-            continue;
-        }
-        match (a1, a2) {
-            (SpecVal::Row(r1), SpecVal::Row(r2)) => entail_eq(&st.facts, r1, r2, stream)?,
-            (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 => {
-                entail_eq(&st.facts, o1, o2, stream)?;
-                entail_eq(&st.facts, l1, l2, stream)?;
-            }
-            (SpecVal::Slice(b1, o1, l1), SpecVal::Buf(b2)) if b1 == b2 && ctx.buf_len.contains_key(b1) => {
-                entail_eq(&st.facts, o1, &r_const_i64(0), stream)?;
-                entail_eq(&st.facts, l1, &ctx.buf_len[b1], stream)?;
-            }
-            (SpecVal::Buf(b1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 && ctx.buf_len.contains_key(b1) => {
-                entail_eq(&st.facts, &r_const_i64(0), o2, stream)?;
-                entail_eq(&st.facts, &ctx.buf_len[b1], l2, stream)?;
-            }
-            _ => return Err(format!("mismatched non-scalar call arg `{a1:?}` vs `{a2:?}`")),
-        }
+        same_spec_val(ctx, a1, a2, st, stream)?;
     }
     Ok(())
 }
@@ -403,6 +425,13 @@ fn as_num_with(
                 let val = eval_sexpr(ctx, &def.body, &sub_env, st, Some(strm))?;
                 return match val {
                     SpecVal::Row(r) => {
+                        for (c0, r0) in held_values(st) {
+                            if c0 == v {
+                                st.facts.push(r_sub(&r0, &r));
+                                st.facts.push(r_sub(&r, &r0));
+                                break;
+                            }
+                        }
                         st.eqs.insert(0, (v, SpecVal::Row(r.clone())));
                         Ok(r)
                     }
@@ -563,6 +592,9 @@ pub fn eval_sexpr(
                             }
                             return Ok(SpecVal::Row(slen.clone()));
                         }
+                        SpecVal::Seq(len, _, _) => {
+                            return Ok(SpecVal::Row(r_const_u64(*len as u64)));
+                        }
                         _ => {}
                     }
                 }
@@ -604,6 +636,17 @@ pub fn eval_sexpr(
             let bv = eval_sexpr(ctx, &items[1], env, st, stream.as_deref_mut())?;
             let idx_raw = eval_sexpr(ctx, &items[2], env, st, stream.as_deref_mut())?;
             let idx = as_num(ctx, idx_raw, env, st, stream.as_deref_mut())?;
+            if let SpecVal::Seq(len, f_nm, sargs) = &bv {
+                if let Some(ref mut strm) = stream {
+                    entail(&st.facts, &idx, strm)?;
+                    entail(&st.facts, &r_sub(&r_const_i64(*len as i64 - 1), &idx), strm)?;
+                }
+                let args: Vec<SpecVal> = sargs
+                    .iter()
+                    .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(idx.clone())))
+                    .collect();
+                return Ok(SpecVal::Call(f_nm.clone(), args));
+            }
             if let SpecVal::Slice(buf, off, slen) = &bv {
                 if let Some(bl) = ctx.buf_len.get(buf) {
                     if let Some(ref mut strm) = stream {
@@ -886,21 +929,59 @@ pub fn eval_cond_val(
     }
 }
 
-fn equiv_vals(eqs: &[(SpecVal, SpecVal)], v: &SpecVal) -> Vec<SpecVal> {
-    let mut seen = vec![v.clone()];
+fn equiv_calls(eqs: &[(SpecVal, SpecVal)], c: &SpecVal) -> Vec<SpecVal> {
+    let mut seen = vec![c.clone()];
     let mut i = 0;
     while i < seen.len() {
         let cur = seen[i].clone();
         i += 1;
         for (a, b) in eqs {
-            if cur == *a && !seen.contains(b) {
-                seen.push(b.clone());
-            } else if cur == *b && !seen.contains(a) {
-                seen.push(a.clone());
+            if matches!(a, SpecVal::Call(_, _)) && matches!(b, SpecVal::Call(_, _)) {
+                if cur == *a && !seen.contains(b) {
+                    seen.push(b.clone());
+                } else if cur == *b && !seen.contains(a) {
+                    seen.push(a.clone());
+                }
             }
         }
     }
     seen
+}
+
+fn holds_spec(eqs: &[(SpecVal, SpecVal)], lhs: &SpecVal, rhs: &SpecVal) -> bool {
+    match (lhs, rhs) {
+        (SpecVal::Call(_, _), SpecVal::Call(_, _)) => equiv_calls(eqs, lhs).contains(rhs),
+        (SpecVal::Call(_, _), SpecVal::Row(_)) => {
+            let cs = equiv_calls(eqs, lhs);
+            cs.iter()
+                .any(|c| eqs.iter().any(|(a, b)| (a == c && b == rhs) || (a == rhs && b == c)))
+        }
+        (SpecVal::Row(_), SpecVal::Call(_, _)) => {
+            let cs = equiv_calls(eqs, rhs);
+            cs.iter()
+                .any(|c| eqs.iter().any(|(a, b)| (a == c && b == lhs) || (a == lhs && b == c)))
+        }
+        _ => lhs == rhs,
+    }
+}
+
+fn direct_rows<'a>(eqs: &'a [(SpecVal, SpecVal)], v: &'a SpecVal) -> Vec<&'a Row> {
+    match v {
+        SpecVal::Row(r) => vec![r],
+        SpecVal::Call(_, _) => {
+            let cs = equiv_calls(eqs, v);
+            let mut out = Vec::new();
+            for (a, b) in eqs {
+                if let (SpecVal::Row(r), c) | (c, SpecVal::Row(r)) = (a, b) {
+                    if cs.contains(c) {
+                        out.push(r);
+                    }
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn push_call_if_absent(v: &SpecVal, out: &mut Vec<SpecVal>) {
@@ -917,9 +998,7 @@ pub fn expand_eq(
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     for _ in 0..64 {
-        let l_eq = equiv_vals(&st.eqs, lhs);
-        let r_eq = equiv_vals(&st.eqs, rhs);
-        if l_eq.iter().any(|x| r_eq.contains(x)) {
+        if holds_spec(&st.eqs, lhs, rhs) {
             return Ok(());
         }
         if let (SpecVal::Row(lr), SpecVal::Row(rr)) = (lhs, rhs) {
@@ -931,8 +1010,8 @@ pub fn expand_eq(
             Some(ProofItem::Tag(t, _)) if t == "open" || t == "carry" || t == "same"
         );
         if !next_is_spec_tag {
-            let l_rows: Vec<&Row> = l_eq.iter().filter_map(|x| x.as_row()).collect();
-            let r_rows: Vec<&Row> = r_eq.iter().filter_map(|x| x.as_row()).collect();
+            let l_rows = direct_rows(&st.eqs, lhs);
+            let r_rows = direct_rows(&st.eqs, rhs);
             if !l_rows.is_empty() && !r_rows.is_empty() {
                 for lr in &l_rows {
                     for rr in &r_rows {
@@ -996,6 +1075,15 @@ pub fn expand_eq(
         let sub_env: HashMap<String, SpecVal> =
             def.params.iter().cloned().zip(args.iter().cloned()).collect();
         let val = eval_sexpr(ctx, &def.body, &sub_env, st, Some(stream))?;
+        if let SpecVal::Row(ref r) = val {
+            for (c0, r0) in held_values(st) {
+                if c0 == c {
+                    st.facts.push(r_sub(&r0, r));
+                    st.facts.push(r_sub(r, &r0));
+                    break;
+                }
+            }
+        }
         st.eqs.insert(0, (c, val));
     }
     Err("spec equality exceeded open limit".to_string())
@@ -2009,6 +2097,7 @@ pub fn flat_key(tab: &WordTab, v: &WVal) -> Option<FlatKey> {
         WVal::Part(r, off, n) => {
             Some(FlatKey::Span(*r, r_const_u64(*off as u64), r_const_u64(*n as u64)))
         }
+        WVal::WBytes(ids) => Some(FlatKey::WBytes(ids.clone())),
         _ => None,
     }
 }
@@ -2020,7 +2109,7 @@ pub fn flat_keys(tab: &WordTab, vs: &[WVal]) -> Option<Vec<FlatKey>> {
 pub fn key_ok(k: &FlatKey, nvars: usize, ntab: usize) -> bool {
     match k {
         FlatKey::Num(r) | FlatKey::Counter(r) => r.max_var() <= nvars,
-        FlatKey::Words(ids) => ids.iter().all(|&i| i < ntab),
+        FlatKey::Words(ids) | FlatKey::WBytes(ids) => ids.iter().all(|&i| i < ntab),
         FlatKey::Lane(_, _, _) => true,
         FlatKey::Span(_, o, l) => o.max_var() <= nvars && l.max_var() <= nvars,
         FlatKey::Use(h) => *h < nvars,

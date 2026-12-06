@@ -396,16 +396,16 @@ theorem symEnsureKnown_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
 private theorem symEnsuresOrW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} :
     ∀ {es : List Ensure} {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st st' : State},
     fold (fun s e => if symEnsureBytesW ctx s e then pure s else symEnsure ctx env s e) s es items = .ok (s', rest) →
-    Holds ctx s0 ρ s st → WF ctx s → EnvB s.nvars env →
+    Holds ctx s0 ρ s st → WF ctx s → EnvB s.nvars env → EnvV ctx s0 ρ env →
     (∀ ρ', Agree s.nvars ρ ρ' → semEnv ctx s0 ρ' env = ctx.contract.envAfter s0 st') → st'.mem = st.mem →
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ (ctx.contract.preVals ctx.defs s0 → ∀ e ∈ es, e.holds ctx.contract ctx.defs s0 st')
-  | [], s, s', items, rest, ρ, st, st', h, H, wf, _, _, _ => by
+  | [], s, s', items, rest, ρ, st, st', h, H, wf, _, _, _, _ => by
     simp only [fold] at h
     have := V.pure_ok h
     injection this with h1 _
     subst h1
     exact ⟨ρ, Carried.here H wf, (fun _ _ m => nomatch m)⟩
-  | e :: more, s, s', items, rest, ρ, st, st', h, H, wf, hb, henv, hmem => by
+  | e :: more, s, s', items, rest, ρ, st, st', h, H, wf, hb, hv, henv, hmem => by
     simp only [fold] at h
     obtain ⟨s1, r1, e1, h2⟩ := V.bind_ok h
     cases hbw : symEnsureBytesW ctx s e with
@@ -414,15 +414,15 @@ private theorem symEnsuresOrW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
       have := V.pure_ok e1
       injection this with hs1 _
       subst hs1
-      obtain ⟨ρ2, c2, hrest⟩ := symEnsuresOrW_sound E h2 H wf hb henv hmem
+      obtain ⟨ρ2, c2, hrest⟩ := symEnsuresOrW_sound E h2 H wf hb hv henv hmem
       refine ⟨ρ2, c2, fun hpv e' m => ?_⟩
       rcases List.mem_cons.mp m with rfl | m
       · exact symEnsureBytesW_sound E hpv hbw H wf hmem
       · exact hrest hpv e' m
     | false =>
       simp only [hbw, Bool.false_eq_true, ↓reduceIte] at e1
-      obtain ⟨ρ1, c1, he⟩ := symEnsure_sound E e1 H wf hb henv hmem
-      obtain ⟨ρ2, c2, hrest⟩ := symEnsuresOrW_sound E h2 c1.holds c1.wf (hb.mono c1.mono)
+      obtain ⟨ρ1, c1, he⟩ := symEnsure_sound E e1 H wf hb hv henv hmem
+      obtain ⟨ρ2, c2, hrest⟩ := symEnsuresOrW_sound E h2 c1.holds c1.wf (hb.mono c1.mono) (hv.agree hb c1.agree)
         (fun ρ' a => henv ρ' (Agree.trans c1.mono c1.agree a)) hmem
       refine ⟨ρ2, c1.then c2, fun hpv e' m => ?_⟩
       rcases List.mem_cons.mp m with rfl | m
@@ -477,7 +477,15 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
       show (name, semv ctx s0 ρ' (.lin (s.reg ctx.contract.retReg))) :: semEnv ctx s0 ρ' (symEnv ctx.contract) = _
       rw [hsym]
       simp only [semv, hrax, hrax']
-  obtain ⟨ρE, cE, hens⟩ := symEnsuresOrW_sound E en H wf henvB henv hmem
+  have henvV : EnvV ctx s0 ρ (symEnvAfter ctx.contract s) := by
+    unfold symEnvAfter
+    split
+    · intro nv m
+      rcases List.mem_cons.mp m with rfl | m
+      · trivial
+      · exact symEnv_valid ctx s0 ρ ctx.contract nv m
+    · exact symEnv_valid ctx s0 ρ ctx.contract
+  obtain ⟨ρE, cE, hens⟩ := symEnsuresOrW_sound E en H wf henvB henvV henv hmem
   obtain ⟨_, rB, hrb, h⟩ := V.bind_ok h
   have habove := E.above
   refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, ?_, ?_, (fun hpv => ⟨hens hpv, hensW hpv⟩), fun r hr => by rw [hvec]; exact H.vecIntact r (hkv' r hr), ?_⟩
@@ -493,7 +501,7 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
   · intro e he
     simp only [he] at h
     obtain ⟨⟨res, s1⟩, r1, e1, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, sem, bd⟩ := seval_sound E _ e e1 cE.holds cE.wf ((symEnv_bounded ctx.contract).mono cE.wf.regs)
+    obtain ⟨ρ1, c1, sem, bd, rv⟩ := seval_sound_v E _ e e1 cE.holds cE.wf ((symEnv_bounded ctx.contract).mono cE.wf.regs) (symEnv_valid ctx s0 ρE ctx.contract)
     rw [semEnv_symEnv ctx s0 ρ1 c1.holds.entry] at sem
     rw [hrax']
     have hrax := c1.holds.reg ctx.contract.retReg lt0
@@ -501,7 +509,7 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
     | list _ | bit _ => exact (refuse_ok h).elim
     | val v =>
       cases v with
-      | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
+      | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
       | lin v =>
         simp only at h
         obtain ⟨_, r2, g1, h⟩ := V.bind_ok h
@@ -515,10 +523,11 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
     | tail c =>
       simp only at h
       obtain ⟨s2, r2, g1, h⟩ := V.bind_ok h
-      obtain ⟨ρ2, c2, gh⟩ := specGoal_sound E 32 g1 c1.holds c1.wf ⟨bd, c1.wf.reg ctx.contract.retReg lt0⟩
+      obtain ⟨ρ2, c2, gh⟩ := specGoal_sound E 32 g1 c1.holds c1.wf ⟨bd, c1.wf.reg ctx.contract.retReg lt0⟩ rv
       simp only [SFact.holds] at gh
-      rw [← ev_agree (c1.wf.reg ctx.contract.retReg lt0) c2.agree, ← hrax] at gh
-      exact (sem _).mpr ((CallValue_agree bd c2.agree _).mpr gh)
+      have gh2 := gh.2
+      rw [← ev_agree (c1.wf.reg ctx.contract.retReg lt0) c2.agree, ← hrax] at gh2
+      exact (sem _).mpr ((CallValue_agree bd c2.agree _).mpr gh2)
   · intro r
     by_cases hr : r = RSP
     · subst hr; rw [hsp1, hrsp]; exact habove
@@ -1258,14 +1267,14 @@ theorem symRevealReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       next hcl =>
       have hcl : ctx.contract.traceClean e = true := by simpa using hcl
       obtain ⟨⟨res, s1⟩, r1, e1, h⟩ := V.bind_ok h
-      obtain ⟨ρ1, c1, sem, bd⟩ := seval_sound E _ e e1 H wf ((symEnv_bounded ctx.contract).mono wf.regs)
+      obtain ⟨ρ1, c1, sem, bd, rv⟩ := seval_sound_v E _ e e1 H wf ((symEnv_bounded ctx.contract).mono wf.regs) (symEnv_valid ctx s0 ρ ctx.contract)
       rw [semEnv_symEnv ctx s0 ρ1 c1.holds.entry] at sem
       have hreg := c1.holds.reg r hr
       cases res with
       | list _ | bit _ => exact (refuse_ok h).elim
       | val v =>
         cases v with
-        | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
         | lin v =>
           simp only at h
           obtain ⟨_, r2, g1, h⟩ := V.bind_ok h
@@ -1282,10 +1291,11 @@ theorem symRevealReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
         simp only at h
         obtain ⟨s2, r2, g1, h⟩ := V.bind_ok h
         have hp := V.pure_ok h; injection hp with hs' _; subst hs'
-        obtain ⟨ρ2, c2, gh⟩ := specGoal_sound E 32 g1 c1.holds c1.wf ⟨bd, c1.wf.reg r hr⟩
+        obtain ⟨ρ2, c2, gh⟩ := specGoal_sound E 32 g1 c1.holds c1.wf ⟨bd, c1.wf.reg r hr⟩ rv
         simp only [SFact.holds] at gh
-        rw [← ev_agree (c1.wf.reg r hr) c2.agree, ← hreg] at gh
-        exact ⟨hr, hcl, rfl, (sem _).mpr ((CallValue_agree bd c2.agree _).mpr gh)⟩
+        have gh2 := gh.2
+        rw [← ev_agree (c1.wf.reg r hr) c2.agree, ← hreg] at gh2
+        exact ⟨hr, hcl, rfl, (sem _).mpr ((CallValue_agree bd c2.agree _).mpr gh2)⟩
 
 theorem symClears_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) :
     ∀ (fuel : Nat) {pc : Nat} {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State},

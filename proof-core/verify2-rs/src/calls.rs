@@ -17,7 +17,7 @@ use crate::expr::{
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, SExpr};
 use crate::state::{
-    FlatKey, FnCtx, FrameArg, FrameRun, RecField, SpecVal, SymState, WVal, ARM_ARGS,
+    FlatKey, FnCtx, FrameRun, RecField, SpecVal, SymState, WVal, ARM_ARGS,
     ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
@@ -559,15 +559,20 @@ fn frame_word_id(st: &SymState, off: i64) -> Option<usize> {
     st.tab.find(&WordNode::Atom(r_word(&fw)))
 }
 
-fn frame_run(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize, sp_c: i64) -> Option<(i64, Vec<usize>)> {
-    let c_off = frame_at_reg(ctx, st, rname)?;
-    if !(sp_c <= c_off && c_off + (n as i64) <= 0 && (n % 8) == 0) {
-        return None;
-    }
-    let mut ids = Vec::with_capacity(n / 4);
-    for k in 0..(n / 4) {
+fn frame_run_ids(st: &SymState, c_off: i64, nw: usize) -> Option<Vec<usize>> {
+    let mut ids = Vec::with_capacity(nw);
+    for k in 0..nw {
         ids.push(frame_word_id(st, c_off + 4 * k as i64)?);
     }
+    Some(ids)
+}
+
+fn frame_run(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize, sp_c: i64) -> Option<(i64, Vec<usize>)> {
+    let c_off = frame_at_reg(ctx, st, rname)?;
+    if !(sp_c <= c_off && (c_off as i128) + (n as i128) <= 0 && (n % 8) == 0) {
+        return None;
+    }
+    let ids = frame_run_ids(st, c_off, n / 4)?;
     Some((c_off, ids))
 }
 
@@ -598,6 +603,26 @@ fn call_frame_touch(
                 if !st.frame_w.contains_key(&off) {
                     if let Some(fw) = frame_word_row(st, off) {
                         st.tab.w_atom(&fw);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn call_frame_touch_b(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, c_arg_regs: &[String]) {
+    for (i, a) in c.args.iter().enumerate() {
+        if let ArgKind::BytesConst(cnt) = &a.kind {
+            let cnt = *cnt;
+            if (cnt % 8) == 0 {
+                if let Some(c_off) = frame_at_reg(ctx, st, &c_arg_regs[i]) {
+                    for k in 0..(cnt / 4) {
+                        let off = c_off + 4 * k as i64;
+                        if !st.frame_w.contains_key(&off) {
+                            if let Some(fw) = frame_word_row(st, off) {
+                                st.tab.w_atom(&fw);
+                            }
+                        }
                     }
                 }
             }
@@ -1180,7 +1205,7 @@ fn clobber_regs(
     st.vec_intact.retain(|vr| c_kv.contains(vr));
 }
 
-fn key_to_spec_val(ctx: &FnCtx<'_>, k: &FlatKey) -> Option<SpecVal> {
+fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVal> {
     match k {
         FlatKey::Num(r) => Some(SpecVal::Row(r.clone())),
         FlatKey::Span(b_reg, off, len) => {
@@ -1192,34 +1217,49 @@ fn key_to_spec_val(ctx: &FnCtx<'_>, k: &FlatKey) -> Option<SpecVal> {
                 Some(SpecVal::Slice(bnm.clone(), off.clone(), len.clone()))
             }
         }
+        FlatKey::WBytes(ids) => st
+            .frame_runs
+            .iter()
+            .find(|fr| {
+                fr.len == 4 * ids.len()
+                    && frame_run_ids(st, fr.off, fr.len / 4).as_deref() == Some(ids.as_slice())
+            })
+            .map(|fr| SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone())),
         _ => None,
     }
 }
 
-fn frame_arg_of(x: &str, env: &HashMap<String, SpecVal>, e: &SExpr) -> Option<FrameArg> {
+fn frame_arg_of(x: &str, env: &HashMap<String, SpecVal>, e: &SExpr) -> Option<Option<SpecVal>> {
     let items = e.as_list()?;
     match items.first().and_then(|t| t.as_atom())? {
         "name" if items.len() == 2 => {
             let y = items[1].as_atom()?;
             if y == x {
-                Some(FrameArg::Idx)
+                Some(None)
             } else {
-                env.get(y).cloned().map(FrameArg::Val)
+                env.get(y).cloned().map(Some)
             }
         }
         "num" if items.len() == 2 => {
             let k = parse_int(items[1].as_atom()?).ok()?;
-            Some(FrameArg::Val(SpecVal::Row(r_const(k))))
+            Some(Some(SpecVal::Row(r_const(k))))
         }
         _ => None,
     }
 }
 
-fn frame_run_of(ctx: &FnCtx<'_>, cw: i64, n: usize, g_nm: &str, keys: &[FlatKey]) -> Option<FrameRun> {
+fn frame_run_of(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    cw: i64,
+    n: usize,
+    g_nm: &str,
+    keys: &[FlatKey],
+) -> Option<FrameRun> {
     if !ctx.val_arrays_list.is_empty() {
         return None;
     }
-    let svals: Option<Vec<SpecVal>> = keys.iter().map(|k| key_to_spec_val(ctx, k)).collect();
+    let svals: Option<Vec<SpecVal>> = keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect();
     let svals = svals?;
     let (params, x, body, hi) = each_of(ctx, g_nm, svals.len())?;
     if hi != n {
@@ -1239,7 +1279,7 @@ fn frame_run_of(ctx: &FnCtx<'_>, cw: i64, n: usize, g_nm: &str, keys: &[FlatKey]
         .cloned()
         .zip(svals.into_iter())
         .collect();
-    let fargs: Option<Vec<FrameArg>> = bitems[2..]
+    let fargs: Option<Vec<Option<SpecVal>>> = bitems[2..]
         .iter()
         .map(|a| frame_arg_of(x, &env, a))
         .collect();
@@ -1817,6 +1857,20 @@ pub fn do_sym_call(
                         req_env.insert(a.name.clone(), match_b);
                         continue;
                     }
+                    if let ArgKind::BytesConst(cnt) = &a.kind {
+                        let cnt = *cnt;
+                        if let Some(cw) = frame_at_reg(ctx, st, rn) {
+                            if sp_c <= cw && (cw as i128) + (cnt as i128) <= 0 && cnt > 0 {
+                                if let Some(fr) = st.frame_runs.iter().find(|fr| fr.off == cw && fr.len == cnt) {
+                                    req_env.insert(
+                                        a.name.clone(),
+                                        SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone()),
+                                    );
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                 }
             }
             req_env.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
@@ -2078,10 +2132,26 @@ pub fn do_sym_call(
                 let Some((lrow, _)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) else {
                     return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
                 };
-                let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) else {
+                if let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) {
+                    cenv.insert(a.name.clone(), match_b);
+                } else if let ArgKind::BytesConst(cnt) = &a.kind {
+                    let cnt = *cnt;
+                    let Some(cw) = frame_at_reg(ctx, st, rn) else {
+                        return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
+                    };
+                    if !(sp_c <= cw && (cw as i128) + (cnt as i128) <= 0 && cnt > 0) {
+                        return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
+                    }
+                    let Some(fr) = st.frame_runs.iter().find(|fr| fr.off == cw && fr.len == cnt) else {
+                        return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
+                    };
+                    cenv.insert(
+                        a.name.clone(),
+                        SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone()),
+                    );
+                } else {
                     return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
-                };
-                cenv.insert(a.name.clone(), match_b);
+                }
             } else {
                 cenv.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
             }
@@ -2139,6 +2209,7 @@ pub fn do_sym_call(
             return Err("byte-output callee with extra clauses not handled".to_string());
         }
         call_touch(ctx, st, &cruns.outs);
+        call_frame_touch_b(ctx, st, c, &c_arg_regs);
         if cruns.outs.len() != 1 || c.ensures.len() != 1 {
             return Err("byte-output callee must have one out and one ensures".to_string());
         }
@@ -2179,13 +2250,41 @@ pub fn do_sym_call(
                     let Some((lrow, _)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) else {
                         return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
                     };
-                    let Some((br, off, lrow)) = region_part(ctx, st, rn, &lrow) else {
+                    if let Some((br, off, lrow)) = region_part(ctx, st, rn, &lrow) {
+                        wenv_b.insert(a.name.clone(), WVal::Span(br, off, lrow));
+                    } else if let ArgKind::BytesConst(cnt) = &a.kind {
+                        let cnt = *cnt;
+                        if cnt == 0 {
+                            return Err(format!(
+                                "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
+                                a.name
+                            ));
+                        }
+                        let Some((cf, fids)) = frame_run(ctx, st, rn, cnt, sp_c) else {
+                            return Err(format!(
+                                "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
+                                a.name
+                            ));
+                        };
+                        let disj = if is_run {
+                            true
+                        } else {
+                            (cf as i128) + (cnt as i128) <= (cw as i128)
+                                || (cw as i128) + (n_o as i128) <= (cf as i128)
+                        };
+                        if !disj {
+                            return Err(format!(
+                                "callee `{callee_nm}` bytes arg `{}` aliases output buffer in caller frame",
+                                a.name
+                            ));
+                        }
+                        wenv_b.insert(a.name.clone(), WVal::WBytes(fids));
+                    } else {
                         return Err(format!(
                             "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
                             a.name
                         ));
-                    };
-                    wenv_b.insert(a.name.clone(), WVal::Span(br, off, lrow));
+                    }
                 }
                 _ => {}
             }
@@ -2214,7 +2313,7 @@ pub fn do_sym_call(
         let out_tgt = if is_run {
             OutTarget::Run { w_idx, first_w, is_bytes: true }
         } else {
-            let fr = frame_run_of(ctx, cw, n_o, g_nm, &ks);
+            let fr = frame_run_of(ctx, st, cw, n_o, g_nm, &ks);
             OutTarget::Frame { cw, is_bytes: true, frame_run: fr }
         };
         after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, g_nm, ks, Vec::new());

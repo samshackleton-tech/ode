@@ -256,7 +256,7 @@ fn f(a: n bytes, n: number)
             self.assertIn("mid-loop join point", h_spec)
             self.assertIn("without `decreases`", h_spec)
 
-            # `bytes`-writing callee passed a local stack `buf` explains `bytes_of` / `u32` or scalar return
+            # `bytes`-writing callee passed a local stack `buf` explains alignment/multiple-of-8 & `bytes_of`
             h_callb = ode_tool._diagnostic_hint(
                 "refused: a called function is given to write what is not whole words of a run this function may read and write, each of them known",
                 target="x86_64", info={"frame": None}, contract=None, row=None,
@@ -264,6 +264,15 @@ fn f(a: n bytes, n: number)
             self.assertIsNotNone(h_callb)
             self.assertIn("bytes_of", h_callb)
             self.assertIn("local stack `buf`", h_callb)
+
+            # Read-only `bytes` refusal explains fixed-size `N bytes` local `buf` rule (disjoint & byte-ensuring)
+            h_readb = ode_tool._diagnostic_hint(
+                "refused: a called function is given a run of bytes that is no part of a run of bytes this function was given",
+                target="x86_64", info={"frame": None}, contract=None, row=None,
+            )
+            self.assertIsNotNone(h_readb)
+            self.assertIn("fixed-size `N bytes`", h_readb)
+            self.assertIn("disjoint", h_readb)
 
             # Secondary fast-fail `need ...` on imported `m\d+__` module fns is filtered,
             # while user-file failures and hard `refused:` entries are preserved.

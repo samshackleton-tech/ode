@@ -1283,10 +1283,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "a called function is given to write what is not whole words of a run" in reason:
         return (
-            "hint: a callee writing `bytes` (`ensures dst = f(...)`) can only write whole 4-byte words of a caller's "
-            "writable buffer parameter (not a local stack `buf`); to write into a local stack `buf`, declare the callee's "
-            "output as `u32` words with `ensures dst = bytes_of(f(...))` (after initializing the `buf` as words), "
-            "or return scalar word(s) from a pure helper `fn`"
+            "hint: a callee writing `bytes` (`ensures dst = f(...)`) requires `dst` to be whole 4-byte words of a caller's "
+            "writable buffer parameter or an 8-byte-aligned local stack `buf` whose length is a positive multiple of 8 bytes "
+            "(for other local `buf` layouts, declare `u32` words with `ensures dst = bytes_of(f(...))` or return scalars)"
         )
     if "a read of a run of a fixed count" in reason:
         return _fixed_count_hint(contract, None)
@@ -1328,8 +1327,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason:
         return (
-            "hint: a local stack `buf` cannot be passed as a read-only `bytes` input argument to a checked `fn`; "
-            "read `buf[i]` directly in this function, pass an entry input buffer, or use an `inline fn`"
+            "hint: a read-only `bytes` input argument must be a slice of an entry input buffer, or a local stack `buf` "
+            "filled by a byte-ensuring call and passed to a fixed-size `N bytes` parameter of the same length "
+            "(disjoint from any local `buf` output); for variable-length `n bytes` or manually filled `buf`s, "
+            "read `buf[i]` directly or use an `inline fn`"
         )
     if "a place says what is written of what is no run given to write" in reason:
         return (
