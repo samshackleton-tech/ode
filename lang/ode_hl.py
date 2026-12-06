@@ -1590,8 +1590,12 @@ class HLLower:
                     self.emit(line, f"{mn} {dst}.4s, {sr}.4s, {k}")
                 return
             def _emit_vec_binop(lr, rr):
+                if e.op == "+":
+                    raise HLErr(
+                        f"{self.src}: line {line}: vector addition wraps per lane; write `+%` instead of `+`"
+                    )
                 if ty == "u32x16":
-                    if e.op in ("+", "+%"):
+                    if e.op == "+%":
                         self.emit(line, f"vpaddd {dst}, {lr}, {rr}")
                     elif e.op == "^":
                         self.emit(line, f"vpxord {dst}, {lr}, {rr}")
@@ -1599,12 +1603,12 @@ class HLLower:
                         raise HLErr(f"{self.src}: line {line}: unsupported u32x16 op `{e.op}`")
                 elif self.arch == "x86_64":
                     xor_mn = "vpxord" if "avx512" in self.needs else "vpxor"
-                    op_map = {"+": "vpaddd", "+%": "vpaddd", "^": xor_mn, "&": "vpand", "|": "vpor"}
+                    op_map = {"+%": "vpaddd", "^": xor_mn, "&": "vpand", "|": "vpor"}
                     if e.op not in op_map:
                         raise HLErr(f"{self.src}: line {line}: unsupported u32x4 op `{e.op}`")
                     self.emit(line, f"{op_map[e.op]} {dst}, {lr}, {rr}")
                 else:
-                    if e.op in ("+", "+%"):
+                    if e.op == "+%":
                         self.emit(line, f"add {dst}.4s, {lr}.4s, {rr}.4s")
                     elif e.op == "^":
                         self.emit(line, f"eor {dst}.16b, {lr}.16b, {rr}.16b")

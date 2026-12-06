@@ -576,7 +576,7 @@ fn sum4_unroll_join(pkt: n bytes, n: number) -> u64
         EXPLICIT_MULTI_INSN_OPS = {}
 
         vec_probes = [
-            ("add", "x + y", ("x86_64", "arm64")),
+            ("add", "x +% y", ("x86_64", "arm64")),
             ("xor", "x ^ y", ("x86_64", "arm64")),
             ("and", "x & y", ("x86_64", "arm64")),
             ("or", "x | y", ("x86_64", "arm64")),

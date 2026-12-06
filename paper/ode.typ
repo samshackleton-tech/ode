@@ -314,7 +314,7 @@ Table 1 separates mathematical specification carriers (`def`) from machine-code 
   [`word` / `counter` (spec)], [Modular 32-bit ($Z / 2^32$) / 64-bit ($Z / 2^64$)], [`+` wraps modulo $2^32$ (`word`) or $2^64$ (`counter`); `word` supports `&`, `|`, `^`, right-rotate `x >>> k`; `lo(c)`, `hi(c)` split `counter`.], [Explicit modular carriers—never silently confused with unbounded `nat` or machine `u32`/`u64`.],
   [`list`, `bytes`, `record` (spec)], [Finite 0-indexed sequences; `bytes` = `list` of `byte`; named fields + `layout`], [`len(xs)`, `xs[i]`, half-open `xs[a..b]` ($a <= i < b$), `xs ++ ys`, `[e for i in a..b]`, `words(bs)`, `bytes_of(ws)`, `{f: e}`, `r.f`.], [In contracts, a region name `a` denotes its entry byte contents in `requires`/`returns`/`ensures` RHS and its address in `aligned`/`disjoint`.],
   [`u64`, `u32`, `u8` (code)], [`u64` (`number` legacy param alias): $[0, 2^64)$; `u32`: $[0, 2^32)$; `u8`: $[0, 255]$], [Straight-line ops run on 64-bit registers: exact `+`, `-`, `* K` (const `K`) prove no 64-bit overflow; `+%`, `-%` wrap mod $2^64$; `&`, `|`, `^`, const `<< k`/`>> k` ($0 <= k < 64$).], [Permitted as params, returns, `let`/`var`, and `stack var`. Narrow `u32`/`u8` locals emit automatic range invariants (`0 <= x <= 2^w - 1`) at loops/joins and checks at calls/returns (refusing e.g. `b: u8 := 255; b += 1` at any loop, join, or `-> u8` return).],
-  [`u32x4`, `u32x16` (code)], [4 or 16 lanes of 32-bit unsigned `word`], [Per-lane modular `+%` (also `+` alias; prefer `+%`), `^`, `&`, `|`, const `<< k`/`>> k` ($0 <= k < 32$), shuffles and crypto intrinsics.], [`u32x4` on `xmm`/`v` and `stack var`; `u32x16` on x86-64 `zmm` (not `stack var`; use `buf align 64`). Live vector registers survive `join` and loops via `keep_vec`.],
+  [`u32x4`, `u32x16` (code)], [4 or 16 lanes of 32-bit unsigned `word`], [Per-lane modular `+%`, `^`, `&`, `|`, const `<< k`/`>> k` ($0 <= k < 32$), shuffles and crypto intrinsics.], [`u32x4` on `xmm`/`v` and `stack var`; `u32x16` on x86-64 `zmm` (not `stack var`; use `buf align 64`). Live vector registers survive `join` and loops via `keep_vec`.],
   [`select(cmp, t, f)` (code)], [Branchless scalar selection (`cmp` is one comparison)], [*Eager evaluation:* both `t` and `f` evaluate before selection—both arms must meet their ordinary obligations (permitted in-bounds accesses, valid shift counts, callee preconditions, exact arithmetic bounds, and trace policy; register-only values kept out of the trace may be computed and selected freely).], [Lowers to `cmp` + `cmov*` (`x86_64`) or `csel` (`arm64`). Intended for branchless selection between values kept out of the trace.],
 )
 
@@ -411,7 +411,7 @@ Table 4 defines region permission modes purely from the contract text, implicit 
 
 == Trace Equivalence Theorem vs. Sufficient Checking Rule
 
-Ode models the architectural _trace_ of a run: the exact sequence of instruction addresses executed and memory addresses accessed (including software prefetch addresses via `touch(...)`) as defined by the instruction tables.
+Ode models the architectural _trace_ of a run: the exact sequence of instruction addresses executed and memory addresses accessed (including software prefetch addresses via `prefetch_l1`/`prefetch_nta`) as defined by the instruction tables.
 
 #with_rubric(
   "Model boundary",
