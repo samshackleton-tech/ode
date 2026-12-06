@@ -66,6 +66,38 @@ fn stale_after_write(kn: knn bytes, knn: number) -> u64
 """
 
 
+SRC_STALE_CONTROL = SRC_STALE_OVERWRITE.replace("    block[0] := 7\n", "")
+
+SRC_BIGINT_LITERAL = """
+def elem(k, i) { (k + i) % 256 }
+def fill8(x) { [elem(9223372036854775808, i) for i in 0..8] }
+def one_elem(x) { [elem(9223372036854775808, i) for i in 0..1] }
+
+fn make_eight(out: 8 bytes, x: number)
+  ensures out = fill8(x)
+{
+  out[0] := 0
+  out[1] := 1
+  out[2] := 2
+  out[3] := 3
+  out[4] := 4
+  out[5] := 5
+  out[6] := 6
+  out[7] := 7
+}
+
+fn read_bigint_frame(dst: 1 bytes, x: number)
+  ensures dst = one_elem(x)
+  stack 128
+{
+  buf b[8] align 8
+  make_eight(b, x)
+  var v: u64 := b[0]
+  dst[0] := v
+}
+"""
+
+
 class FrameCallBTests(unittest.TestCase):
     def test_01_callb_local_buf_const_and_loop_reads_both_isas(self):
         std_dir = os.path.join(ROOT, "std")
@@ -87,19 +119,51 @@ class FrameCallBTests(unittest.TestCase):
     def test_02_callb_local_buf_invalidation_rejects_stale_read(self):
         std_dir = os.path.join(ROOT, "std")
         with tempfile.TemporaryDirectory() as td:
-            ode_p = os.path.join(td, "stale.ode")
-            with open(ode_p, "w", encoding="utf-8") as f:
+            stale_p = os.path.join(td, "stale.ode")
+            ctrl_p = os.path.join(td, "ctrl.ode")
+            with open(stale_p, "w", encoding="utf-8") as f:
                 f.write(SRC_STALE_OVERWRITE)
+            with open(ctrl_p, "w", encoding="utf-8") as f:
+                f.write(SRC_STALE_CONTROL)
             for arch in ("x86_64", "arm64"):
                 with self.subTest(arch=arch):
-                    with self.assertRaises((Exception, SystemExit)):
+                    ctrl = ode_audit.pack_verified(
+                        ctrl_p, None,
+                        os.path.join(td, f"ctrl_{arch}.o"),
+                        os.path.join(td, f"ctrl_{arch}.proof"),
+                        fn_name="stale_after_write", target=arch, c_abi=True,
+                        verifier="both", stores=[std_dir],
+                    )
+                    self.assertEqual(ctrl.get("verdict"), "shown", f"control failed on {arch}: {ctrl}")
+                    with self.assertRaises(ode_audit.PackProofError) as cm:
                         ode_audit.pack_verified(
-                            ode_p, None,
+                            stale_p, None,
                             os.path.join(td, f"stale_{arch}.o"),
                             os.path.join(td, f"stale_{arch}.proof"),
                             fn_name="stale_after_write", target=arch, c_abi=True,
                             verifier="both", stores=[std_dir],
                         )
+                    self.assertIn(
+                        "a read of the frame where nothing was written",
+                        str(cm.exception),
+                        f"unexpected refusal on {arch}: {cm.exception}",
+                    )
+
+    def test_03_bigint_comprehension_literal_lean_rust_parity(self):
+        with tempfile.TemporaryDirectory() as td:
+            ode_p = os.path.join(td, "bigint.ode")
+            with open(ode_p, "w", encoding="utf-8") as f:
+                f.write(SRC_BIGINT_LITERAL)
+            for arch in ("x86_64", "arm64"):
+                with self.subTest(arch=arch):
+                    res = ode_audit.pack_verified(
+                        ode_p, None,
+                        os.path.join(td, f"bigint_{arch}.o"),
+                        os.path.join(td, f"bigint_{arch}.proof"),
+                        fn_name="read_bigint_frame", target=arch, c_abi=True,
+                        verifier="both",
+                    )
+                    self.assertEqual(res.get("verdict"), "shown", f"{arch} bigint parity failed: {res}")
 
 
 if __name__ == "__main__":

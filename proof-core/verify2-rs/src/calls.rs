@@ -6,8 +6,9 @@ use std::collections::{HashMap, HashSet};
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    div_floor_pos, r_add, r_const, r_const_i64, r_const_u64, r_high, r_scale, r_scale_i64, r_sub,
-    r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
+    div_floor_pos, parse_int, r_add, r_const, r_const_i64, r_const_u64, r_high, r_scale,
+    r_scale_i64, r_sub, r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64,
+    W32_U64,
 };
 use crate::expr::{
     check_fact, each_of, entail, eval_sexpr, flat_key, flat_keys, held_values, is_word32_row,
@@ -1207,8 +1208,8 @@ fn frame_arg_of(x: &str, env: &HashMap<String, SpecVal>, e: &SExpr) -> Option<Fr
             }
         }
         "num" if items.len() == 2 => {
-            let k: i64 = items[1].as_atom()?.parse().ok()?;
-            Some(FrameArg::Val(SpecVal::Row(r_const_i64(k))))
+            let k = parse_int(items[1].as_atom()?).ok()?;
+            Some(FrameArg::Val(SpecVal::Row(r_const(k))))
         }
         _ => None,
     }
