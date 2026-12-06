@@ -361,16 +361,6 @@ pub fn same_call(
     Ok(())
 }
 
-pub fn as_num(
-    ctx: &FnCtx<'_>,
-    v: SpecVal,
-    env: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    stream: Option<&mut ProofStream<'_>>,
-) -> Result<Row, String> {
-    as_num_with(ctx, v, false, env, st, stream, 8, false)
-}
-
 fn as_num_with(
     ctx: &FnCtx<'_>,
     v: SpecVal,
@@ -426,7 +416,7 @@ fn as_num_with(
                 }
                 let sub_env: HashMap<String, SpecVal> =
                     def.params.iter().cloned().zip(args.iter().cloned()).collect();
-                let (val, _) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), false)?;
+                let (val, ib2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), false)?;
                 return match val {
                     SpecVal::Row(r) => {
                         for (c0, r0) in held_values(st) {
@@ -441,7 +431,7 @@ fn as_num_with(
                     }
                     SpecVal::Call(_, _) => {
                         st.eqs.insert(0, (v, val.clone()));
-                        as_num_with(ctx, val, is_byte, env, st, Some(strm), fuel - 1, hold_ok)
+                        as_num_with(ctx, val, is_byte || ib2, env, st, Some(strm), fuel - 1, hold_ok)
                     }
                     other => Err(format!(
                         "a use of a definition opened where a number is needed, and its value is still no number ({other:?})"
@@ -661,17 +651,17 @@ fn eval_sexpr_mode(
                 }
                 return Err(format!("cannot take `len` of {:?}", items.get(2)));
             }
+            let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("no definition {fn_nm}"))?;
+            if def.params.len() != args.len() {
+                return Err(format!("{fn_nm} takes another number of things"));
+            }
             if args.is_empty() {
-                if let Some(def) = ctx.defs.get(fn_nm) {
-                    if def.params.is_empty() {
-                        if let Some(bl) = def.body.as_list() {
-                            if bl.len() == 2 && bl[0].as_atom() == Some("num") {
-                                if let Some(ns) = bl[1].as_atom() {
-                                    let kval = parse_int(ns)?;
-                                    if !kval.is_negative() {
-                                        return Ok((SpecVal::Row(r_const(kval)), false));
-                                    }
-                                }
+                if let Some(bl) = def.body.as_list() {
+                    if bl.len() == 2 && bl[0].as_atom() == Some("num") {
+                        if let Some(ns) = bl[1].as_atom() {
+                            let kval = parse_int(ns)?;
+                            if !kval.is_negative() {
+                                return Ok((SpecVal::Row(r_const(kval)), false));
                             }
                         }
                     }

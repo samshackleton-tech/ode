@@ -1103,10 +1103,11 @@ theorem sameUse_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
         simp only [CallValue, hm_f, ea]
 
 /-- What is asked of a way to open a use of a definition: what the verifier holds after it is so. -/
-def DeeperSound (ctx : Ctx) (s0 : State) (deeper : Sym → SCall → V Sym) : Prop :=
-  ∀ {s s' : Sym} {c : SCall} {items rest : Items} {ρ : Nat → Int} {st : State},
-    deeper s c items = .ok (s', rest) → Holds ctx s0 ρ s st → WF ctx s → c.bounded s.nvars → c.valid ctx s0 ρ →
-    ∃ ρ', Carried ctx s0 ρ s ρ' s' st
+def DeeperSound (ctx : Ctx) (s0 : State) (deeper : Sym → SCall → V (Sym × Bool)) : Prop :=
+  ∀ {s s' : Sym} {ib : Bool} {c : SCall} {items rest : Items} {ρ : Nat → Int} {st : State},
+    deeper s c items = .ok ((s', ib), rest) → Holds ctx s0 ρ s st → WF ctx s → c.bounded s.nvars → c.valid ctx s0 ρ →
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧
+      (ib = true → ∃ b : Nat, b < 256 ∧ CallValue ctx s0 ρ' c (.int b))
 
 /-- A specification value is a scalar (integer or boolean). -/
 def Val.isScalar : Val → Prop
@@ -1831,7 +1832,7 @@ theorem Sym.hold_carry {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
   exact ⟨ρ', ⟨ag, hmono, hH, hW⟩, by rw [hv_ev]; exact hcv', bounded_var (Nat.lt_succ_self v)⟩
 
 /-- The value the verifier takes a use of a definition to have is its value (following chained tail-calls). -/
-theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
+theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Bool)} (D : DeeperSound ctx s0 deeper)
     {holdOk isByte : Bool} :
     ∀ {fuel : Nat} {seenF : List String} {ρ : Nat → Int} {s : Sym} {st : State},
     Holds ctx s0 ρ s st → WF ctx s →
@@ -1904,8 +1905,8 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
             next =>
               split at h
               next =>
-                obtain ⟨s1, r2, e2, h2⟩ := V.bind_ok h
-                obtain ⟨ρ1, c1⟩ := D e2 H wf hc hcv
+                obtain ⟨⟨s1, ib2⟩, r2, e2, h2⟩ := V.bind_ok h
+                obtain ⟨ρ1, c1, hib2⟩ := D e2 H wf hc hcv
                 cases hk1 : knownValue s1.spec c with
                 | some v =>
                   simp only [hk1] at h2
@@ -1935,14 +1936,17 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
                         have hbd2 : cb.bounded s1.nvars := (c1.wf.spec _ hmem).2
                         have hbd1 : ca.bounded s1.nvars := SCall.bounded_mono c1.mono hc
                         have hdef2 : (holdOk = true → ∃ n : Nat, CallValue ctx s0 ρ1 cb (.int n)) ∧
-                            (isByte = true → ∃ b : Nat, b < 256 ∧ CallValue ctx s0 ρ1 cb (.int b)) := by
+                            ((isByte || ib2) = true → ∃ b : Nat, b < 256 ∧ CallValue ctx s0 ρ1 cb (.int b)) := by
                           constructor
                           · intro hh
                             obtain ⟨n, hn⟩ := hdef.1 hh
                             exact ⟨n, (hsame.2.2 _).mp ((CallValue_agree hc c1.agree _).mp hn)⟩
                           · intro hb
-                            obtain ⟨b, hblt, hbv⟩ := hdef.2 hb
-                            exact ⟨b, hblt, (hsame.2.2 _).mp ((CallValue_agree hc c1.agree _).mp hbv)⟩
+                            rcases Bool.or_eq_true_iff.mp hb with hb1 | hb2
+                            · obtain ⟨b, hblt, hbv⟩ := hdef.2 hb1
+                              exact ⟨b, hblt, (hsame.2.2 _).mp ((CallValue_agree hc c1.agree _).mp hbv)⟩
+                            · obtain ⟨b, hblt, hbv⟩ := hib2 hb2
+                              exact ⟨b, hblt, (hsame.2.2 _).mp hbv⟩
                         obtain ⟨ρ2, c2, cv2, b2⟩ := heldForWith_sound D c1.holds c1.wf hbd2 hsame.2.1 hdef2 h2
                         have cv2_at_1 := (CallValue_agree hbd2 c2.agree _).mpr cv2
                         have cv1_at_1 := (hsame.2.2 _).mpr cv2_at_1
@@ -1952,7 +1956,7 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
               next => exact (refuse_ok h).elim
 
 /-- The value the verifier takes a use of a definition to have is its value. -/
-theorem heldFor_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
+theorem heldFor_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Bool)} (D : DeeperSound ctx s0 deeper)
     {holdOk isByte : Bool}
     {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {c : SCall} (hc : c.bounded s.nvars) (hcv : c.valid ctx s0 ρ)
@@ -1965,7 +1969,7 @@ theorem heldFor_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym
 
 /-- A result taken where a number is needed (optionally permitting lazy `hold` when defined): the expression
 has that number as its value. -/
-theorem numberVWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
+theorem numberVWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Bool)} (D : DeeperSound ctx s0 deeper)
     {holdOk : Bool} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {env : List (String × Val)} {e : SExpr} {res : SRes} {x : Row} {s' : Sym} {items rest : Items}
     (h : numberVWith ctx deeper holdOk s res items = .ok ((x, s'), rest)) (sem : res.sem ctx s0 ρ env e)
@@ -1993,7 +1997,7 @@ theorem numberVWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
     exact ⟨ρ1, c1, (sem.1 _).mpr ((CallValue_agree bd c1.agree _).mpr cv), b⟩
 
 /-- A result taken where a number is needed: the expression has that number as its value. -/
-theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
+theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Bool)} (D : DeeperSound ctx s0 deeper)
     {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {env : List (String × Val)} {e : SExpr} {res : SRes} {x : Row} {s' : Sym} {items rest : Items}
     (h : numberV ctx deeper s res items = .ok ((x, s'), rest)) (sem : res.sem ctx s0 ρ env e) (bd : res.bounded s.nvars)
@@ -2002,7 +2006,7 @@ theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym
   numberVWith_sound D H wf h sem bd rv (fun hf => by cases hf)
 
 /-- A result taken as one of the things a definition is used with: the expression has that value. -/
-theorem argumentV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
+theorem argumentV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Bool)} (D : DeeperSound ctx s0 deeper)
     {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {env : List (String × Val)} {e : SExpr} {res : SRes} {v : SVal} {s' : Sym} {items rest : Items}
     (h : argumentV ctx deeper s res items = .ok ((v, s'), rest)) (sem : res.sem ctx s0 ρ env e) (bd : res.bounded s.nvars)
@@ -2045,7 +2049,7 @@ theorem evalBin_sval_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {op : Str
   | _ => trivial
 
 /-- An expression of the specification worked out on symbols: what comes out is what the expression means. -/
-theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Sym → SCall → V Sym}
+theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Sym → SCall → V (Sym × Bool)}
     (D : DeeperSound ctx s0 deeper) (env : List (String × SVal)) :
     ∀ (e : SExpr) {holdOk : Bool} {s s' : Sym} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State},
     sevalWith ctx deeper holdOk env s e items = .ok ((res, s'), rest) → Holds ctx s0 ρ s st → WF ctx s →
@@ -2984,9 +2988,9 @@ theorem WF.withSpec {s : Sym} (wf : WF ctx s) (f : SFact) (hf : f.bounded s.nvar
      | tail _ m => exact wf.spec g m),
    wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
 
-theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Sym → SCall → V Sym}
+theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Sym → SCall → V (Sym × Bool)}
     (D : DeeperSound ctx s0 deeper) : DeeperSound ctx s0 (openCallWith ctx deeper) := by
-  intro s s' c items rest ρ st h H wf hc hcv
+  intro s s' ib c items rest ρ st h H wf hc hcv
   cases hd : findDef ctx.defs c.f with
   | none => simp only [openCallWith, hd] at h; exact (refuse_ok h).elim
   | some d =>
@@ -3003,15 +3007,19 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       have hcv1 := (SCall.valid_agree hc c1.agree).mp hcv
       cases res with
       | list _ | bit _ => exact (refuse_ok h).elim
-      | tail c' _ =>
+      | tail c' ib' =>
         simp only at h
         have := V.pure_ok h
         injection this with h1 _
-        subst h1
-        refine ⟨ρ1, c1.agree, c1.mono, c1.holds.withSpec _ ⟨hcv1, rv, ?_⟩, c1.wf.withSpec _ ⟨hc1, bd⟩⟩
-        intro x
-        simp only [CallValue, hd]
-        exact sem.1 x
+        injection h1 with h1 h2
+        subst h1 h2
+        refine ⟨ρ1, ⟨c1.agree, c1.mono, c1.holds.withSpec _ ⟨hcv1, rv, ?_⟩, c1.wf.withSpec _ ⟨hc1, bd⟩⟩, ?_⟩
+        · intro x
+          simp only [CallValue, hd]
+          exact sem.1 x
+        · intro hib
+          obtain ⟨b, hblt, hbv⟩ := sem.2 hib
+          exact ⟨b, hblt, by simp only [CallValue, hd]; exact (sem.1 _).mpr hbv⟩
       | val v =>
         cases v with
         | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
@@ -3022,15 +3030,17 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
             simp only [hk0, List.nil_append] at h
             have := V.pure_ok h
             injection this with h1 _
-            subst h1
-            refine ⟨ρ1, c1.agree, c1.mono, c1.holds.withSpec _ ⟨hcv1, ?_⟩, c1.wf.withSpec _ ⟨hc1, bd⟩⟩
+            injection h1 with h1 h2
+            subst h1 h2
+            refine ⟨ρ1, ⟨c1.agree, c1.mono, c1.holds.withSpec _ ⟨hcv1, ?_⟩, c1.wf.withSpec _ ⟨hc1, bd⟩⟩, fun hf => by cases hf⟩
             simp only [CallValue, hd]
             exact sem
           | some v0 =>
             simp only [hk0, List.cons_append, List.nil_append] at h
             have := V.pure_ok h
             injection this with h1 _
-            subst h1
+            injection h1 with h1 h2
+            subst h1 h2
             have hm0 := knownValue_mem hk0
             have hv0_cv : CallValue ctx s0 ρ1 c (.int (ev ρ1 v0)) := (c1.holds.spec _ hm0).2
             have hv0_bd : bounded s1.nvars v0 := (c1.wf.spec _ hm0).2
@@ -3063,7 +3073,7 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
                   · exact ⟨hc1, bd⟩
                   · exact c1.wf.spec f mf,
                 words := c1.wf.words.mono rfl rfl rfl (Nat.le_refl _) }
-            exact ⟨ρ1, ⟨c1.agree, c1.mono, hH, hW⟩⟩
+            exact ⟨ρ1, ⟨c1.agree, c1.mono, hH, hW⟩, fun hf => by cases hf⟩
 
 /-- Opening a use of a definition, to any depth: what the verifier holds after it is so. -/
 theorem opener_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) : ∀ n, DeeperSound ctx s0 (opener ctx n)
@@ -3110,8 +3120,14 @@ theorem openCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : openCall ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (hc : c.bounded s.nvars) (hcv : c.valid ctx s0 ρ) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s' st :=
-  openCallWith_sound E (opener_sound E DEEP) h H wf hc hcv
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st := by
+  unfold openCall at h
+  obtain ⟨⟨s1, ib⟩, r1, e1, h2⟩ := V.bind_ok h
+  have := V.pure_ok h2
+  injection this with hs _
+  subst hs
+  obtain ⟨ρ', c', _⟩ := openCallWith_sound E (opener_sound E DEEP) e1 H wf hc hcv
+  exact ⟨ρ', c'⟩
 
 theorem holdsSpec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List SFact} {goal : SFact}
     (h : holdsSpec facts goal = true) (hf : ∀ f ∈ facts, f.holds ctx s0 ρ) (hgv : goal.valid ctx s0 ρ) :

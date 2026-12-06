@@ -3065,7 +3065,7 @@ says which (`held K`), the K-th value held, shown to be of a use with the same v
 and the proof says `hold`, a fresh non-negative (or 0..255 byte) symbol held for it without unfolding; or,
 where the proof says to open it (`open`), the value its definition then gives it (`deeper` opens it),
 following chained tail-calls up to `fuel` deep. -/
-def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (isByte : Bool)
+def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Bool)) (holdOk : Bool) (isByte : Bool)
     : Nat → List String → Sym → SCall → V (Row × Sym)
   | 0, _, _, _ => refuse "definitions opened one inside another, too many deep"
   | fuel + 1, seenF, s, c =>
@@ -3087,13 +3087,13 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (
             pure (Lin.var v, { s with nvars := v + 1, facts := bds ++ s.facts, spec := .value c (Lin.var v) :: s.spec })
           else refuse "cannot hold a use of a definition here"
         else if name == "open" then do
-          let s' ← deeper s c
+          let (s', ib2) ← deeper s c
           match knownValue s'.spec c with
           | some v => pure (v, s')
           | none =>
             match s'.spec with
             | .same c1 c2 :: _ =>
-              if c1 == c then heldForWith ctx deeper holdOk isByte fuel (c.f :: seenF) s' c2
+              if c1 == c then heldForWith ctx deeper holdOk (isByte || ib2) fuel (c.f :: seenF) s' c2
               else refuse "a use of a definition opened where a number is needed, and its value is still no number"
             | _ => refuse "a use of a definition opened where a number is needed, and its value is still no number"
         else refuse "a number is expected (or a use of a definition whose value is held)"
@@ -3106,20 +3106,20 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (
         let holdLine := if holdOk || isByte then "h 1\n" else ""
         fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n{holdLine}"
 
-def heldFor (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (isByte : Bool) (s : Sym) (c : SCall) : V (Row × Sym) :=
+def heldFor (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Bool)) (holdOk : Bool) (isByte : Bool) (s : Sym) (c : SCall) : V (Row × Sym) :=
   heldForWith ctx deeper holdOk isByte DEEP [] s c
 
 /-- A result where a number is needed: a number, or a use of a definition whose value is held or found. -/
-def numberVWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (s : Sym) : SRes → V (Row × Sym)
+def numberVWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Bool)) (holdOk : Bool) (s : Sym) : SRes → V (Row × Sym)
   | .val (.lin x) => pure (x, s)
   | .tail c isByte => heldFor ctx deeper holdOk isByte s c
   | _ => refuse "a number is expected (or a use of a definition whose value is held)"
 
-def numberV (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (Row × Sym) :=
+def numberV (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Bool)) (s : Sym) : SRes → V (Row × Sym) :=
   numberVWith ctx deeper false s
 
 /-- A result as one of the things a definition is used with: a value, or a use whose value is held or found. -/
-def argumentV (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (SVal × Sym)
+def argumentV (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Bool)) (s : Sym) : SRes → V (SVal × Sym)
   | .val v => pure (v, s)
   | .tail c isByte => do
     let (v, s) ← heldFor ctx deeper false isByte s c
@@ -3159,7 +3159,7 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
 /-- An expression of the specification, on symbols. `deeper`: how a use of a definition whose value is
 needed and not held is opened. `holdOk`: true only on the unconditionally evaluated scalar spine of a
 verified callee's `returns` expression, where sub-calls are known defined and non-negative. -/
-def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (env : List (String × SVal)) : Sym → SExpr → V (SRes × Sym)
+def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Bool)) (holdOk : Bool) (env : List (String × SVal)) : Sym → SExpr → V (SRes × Sym)
   | s, .num n => if n < 0 then refuse "a number below zero" else pure (.val (.lin (Lin.const n)), s)
   | s, .name x =>
     match env.lookup x with
@@ -3292,25 +3292,26 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (en
   | _, .theNumber _ _ _ _ _ => refuse "`the least number`: not here yet"
   | _, .thePower _ _ _ => refuse "`the greatest power of two`: not here yet"
 
-/-- A use of a definition, opened once: a fact of what it is the same as, or of its value. -/
-def openCallWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) (c : SCall) : V Sym :=
+/-- A use of a definition, opened once: a fact of what it is the same as, or of its value, plus whether a
+tail-call result is certified as a byte (`0 ≤ b < 256`). -/
+def openCallWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Bool)) (s : Sym) (c : SCall) : V (Sym × Bool) :=
   match findDef ctx.defs c.f with
   | none => refuse s!"no definition {c.f}"
   | some d =>
     if d.params.length != c.args.length then refuse s!"{c.f} takes another number of things" else do
       let (res, s) ← sevalWith ctx deeper false (d.params.zip c.args) s d.body
       match res with
-      | .tail c' _ => pure { s with spec := .same c c' :: s.spec }
+      | .tail c' ib => pure ({ s with spec := .same c c' :: s.spec }, ib)
       | .val (.lin v) =>
         let eqs := match knownValue s.spec c with
           | some v0 => [Lin.sub v0 v, Lin.sub v v0]
           | none => []
-        pure { s with spec := .value c v :: s.spec, facts := eqs ++ s.facts }
+        pure ({ s with spec := .value c v :: s.spec, facts := eqs ++ s.facts }, false)
       | _ => refuse "a definition whose value is no number: not here yet"
 
 /-- Opening a use of a definition, the uses met inside it opened in turn where the proof says so, to so
 many deep. -/
-def opener (ctx : Ctx) : Nat → Sym → SCall → V Sym
+def opener (ctx : Ctx) : Nat → Sym → SCall → V (Sym × Bool)
   | 0 => fun _ _ => refuse "definitions opened one inside another, too many deep"
   | n + 1 => openCallWith ctx (opener ctx n)
 
@@ -3320,7 +3321,9 @@ def seval (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V (S
 def sevalAssume (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V (SRes × Sym) :=
   sevalWith ctx (opener ctx DEEP) true env s e
 
-def openCall (ctx : Ctx) (s : Sym) (c : SCall) : V Sym := openCallWith ctx (opener ctx DEEP) s c
+def openCall (ctx : Ctx) (s : Sym) (c : SCall) : V Sym := do
+  let (s', _) ← openCallWith ctx (opener ctx DEEP) s c
+  pure s'
 
 def holdsSpec (facts : List SFact) : SFact → Bool
   | .same a b => (reach facts (facts.length + 1) [a]).contains b

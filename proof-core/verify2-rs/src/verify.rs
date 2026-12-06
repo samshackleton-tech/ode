@@ -15,7 +15,7 @@ use crate::calls::{
     do_sym_call, tail_frame_operands_ok, validate_calling_conv,
 };
 use crate::expr::{
-    as_num, assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of,
+    assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of,
     entail, entail_eq,
     eval_sexpr, eval_sexpr_num, expand_eq, filled_bytes, lanes_shown, linpre_row, quot_rem, range_shown,
     refute_dead, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg,
@@ -337,8 +337,7 @@ fn arrive_loop(
     let (Some(ref dec_e), Some(ref orig_dec)) = (&pl.decreases, &seen.dec) else {
         return Err(format!("at place {} a loop back-edge requires a `decreases` measure", pl.pc));
     };
-    let new_dec_v = eval_sexpr(ctx, dec_e, &penv, st, Some(stream))?;
-    let new_dec = as_num(ctx, new_dec_v, &penv, st, Some(stream))?;
+    let new_dec = eval_sexpr_num(ctx, dec_e, &penv, st, Some(stream))?;
     entail(&st.facts, &r_sub(&r_sub(orig_dec, &new_dec), &r_const_i64(1)), stream)
 }
 
@@ -699,8 +698,7 @@ fn onward(
         suppose_range(ctx, pl, &penv2, &mut pst, stream)?;
 
         let dec_val = if let Some(ref dec_e) = pl.decreases {
-            let dv = eval_sexpr(ctx, dec_e, &penv2, &mut pst, Some(stream))?;
-            let dr = as_num(ctx, dv, &penv2, &mut pst, Some(stream))?;
+            let dr = eval_sexpr_num(ctx, dec_e, &penv2, &mut pst, Some(stream))?;
             entail(&pst.facts, &dr, stream)?;
             Some(dr)
         } else {
@@ -2083,6 +2081,83 @@ i 8 12 .ret
             flat_key(&tab, &WVal::Run(3, 16)),
             Some(FlatKey::Span(3, r_const_i64(0), r_const_u64(16))),
         );
+    }
+
+    #[test]
+    fn lazy_hold_refuses_unknown_or_wrong_arity_def() {
+        use crate::expr::eval_sexpr_assume;
+        use crate::parser::{parse_sexpr, parse_statement_str, ProofItem, ProofSection, ProofStream};
+        use crate::state::SymState;
+
+        let table = x86_table();
+        let stmt = parse_statement_str(
+            "def f x = (num 1)\nfn dummy\ni 0 1 .ret\narg x number\nstack 0\n",
+        )
+        .expect("parse stmt");
+        let fdecl = &stmt.fns[0];
+        let proven = HashMap::new();
+        let empty_proof = ProofSection {
+            places: HashMap::new(),
+            checks: HashMap::new(),
+            items: Vec::new(),
+        };
+        let ctx = FnCtx {
+            table: &table,
+            defs: &stmt.defs,
+            proven: &proven,
+            fn_decl: fdecl,
+            proof: &empty_proof,
+            is_arm: false,
+            reg_names: X86_REGS,
+            arg_regs: vec!["rdi".to_string()],
+            callee_saved: HashSet::new(),
+            callee_saved_vec: Vec::new(),
+            sp_reg: "rsp",
+            ret_reg: "rax".to_string(),
+            reg_to_idx: HashMap::new(),
+            entry_regs: HashMap::new(),
+            data_var_row: r_const_i64(0),
+            data_bytes: &[],
+            env: HashMap::new(),
+            buf_base: HashMap::new(),
+            buf_len: HashMap::new(),
+            buf_clean: HashMap::new(),
+            out_base: HashMap::new(),
+            out_len: HashMap::new(),
+            outs_list: Vec::new(),
+            fixeds_list: Vec::new(),
+            inouts_list: Vec::new(),
+            regions_list: Vec::new(),
+            val_arrays_list: Vec::new(),
+            word_runs: Vec::new(),
+            tables_by_j: HashMap::new(),
+            arg_reg_idx_by_name: HashMap::new(),
+            align_vars: HashMap::new(),
+            hidden: HashSet::new(),
+            result_pass: false,
+            has_select: false,
+        };
+        let env = HashMap::new();
+
+        // Unknown def `missing(1) + 1` with `t hold` must be refused before consuming `t hold`.
+        let e_unk = parse_sexpr("(bin + (call missing (num 1)) (num 1))").expect("sexpr");
+        let mut st1 = SymState::default();
+        let items1 = vec![ProofItem::Tag("hold".to_string(), 0)];
+        let mut s1 = ProofStream::new(&items1);
+        let r1 = eval_sexpr_assume(&ctx, &e_unk, &env, &mut st1, Some(&mut s1));
+        assert!(r1.is_err(), "expected unknown def to be refused, got {r1:?}");
+        assert!(r1.unwrap_err().contains("no definition missing"));
+        assert_eq!(s1.pos, 0, "must fail before popping `t hold`");
+
+        // Wrong-arity call `f() + 1` with `t hold` must also be refused before consuming `t hold`.
+        let e_ar = parse_sexpr("(bin + (call f) (num 1))").expect("sexpr");
+        let mut st2 = SymState::default();
+        let items2 = vec![ProofItem::Tag("hold".to_string(), 0)];
+        let mut s2 = ProofStream::new(&items2);
+        let r2 = eval_sexpr_assume(&ctx, &e_ar, &env, &mut st2, Some(&mut s2));
+        assert!(r2.is_err(), "expected wrong arity to be refused, got {r2:?}");
+        assert!(r2.unwrap_err().contains("takes another number of things"));
+        assert_eq!(s2.pos, 0, "must fail before popping `t hold`");
     }
 }
 

@@ -1100,7 +1100,7 @@ class Prover:
         self.spec_fuel_hit = False
         self.spec_fuel_proof = []
         self.held_fallback_left = 2
-        self.hold_fallback_left = 4
+        self.hold_fallback_left = 16
         self.spec_max_open = 8 if fast_fail else 14
         self.hard_refusal = False
         self.trace_exprs = list(trace_exprs)
@@ -1552,70 +1552,82 @@ class Prover:
                     any_cands_fuel = False
                     deferred = []
                     for k in cands:
-                        p_try = proof + [f"t open {k}"]
-                        # Step through deterministic inner checks of `openCall` (`below`/`entail`/`same`/`compare`/`held`)
-                        # until we either close the `spec` goal, hit the next `need spec`, or fail.
-                        ok_step, nxt_rep = True, parse_reply(self.ask(p_try))
-                        for _ in range(24):
-                            if not nxt_rep.is_need(): break
-                            nw = nxt_rep.need_kind
-                            if nw == "spec": break
-                            if nw == "held":
-                                has_m = any(l.startswith("m") for l in nxt_rep.lines)
-                                hks = list(nxt_rep.held_matches) if has_m else list(range(nxt_rep.count))
-                                first_match = next(self._iter_held_matches(p_try, hks), None)
-                                if first_match is not None:
-                                    p_try, nxt_rep = first_match
-                                elif nxt_rep.can_hold:
-                                    p_try = p_try + ["t hold"]
-                                    nxt_rep = parse_reply(self.ask(p_try))
-                                else:
-                                    p_try = p_try + ["t open"]
-                                    nxt_rep = parse_reply(self.ask(p_try))
-                                continue
-                            if nw not in ("below", "entail", "same", "compare"):
-                                break
-                            nf = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_facts]
-                            ng = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_goals]
-                            if nw in ("entail", "same"):
-                                if nw == "entail" and self.wrap_pcs and nxt_rep.at_pc in self.wrap_pcs:
+                        pending_tries = [(proof + [f"t open {k}"], False)]
+                        while pending_tries:
+                            p_try, open_first_hold = pending_tries.pop(0)
+                            # Step through deterministic inner checks of `openCall` (`below`/`entail`/`same`/`compare`/`held`)
+                            # until we either close the `spec` goal, hit the next `need spec`, or fail.
+                            # If `t hold` stalls a downstream check (e.g. `if b[0] < 10`), retry once from the
+                            # first `t hold` point using `t open`.
+                            ok_step, nxt_rep = True, parse_reply(self.ask(p_try))
+                            first_hold_prefix = None
+                            for _ in range(24):
+                                if not nxt_rep.is_need(): break
+                                nw = nxt_rep.need_kind
+                                if nw == "spec": break
+                                if nw == "held":
+                                    has_m = any(l.startswith("m") for l in nxt_rep.lines)
+                                    hks = list(nxt_rep.held_matches) if has_m else list(range(nxt_rep.count))
+                                    first_match = next(self._iter_held_matches(p_try, hks), None)
+                                    if first_match is not None:
+                                        p_try, nxt_rep = first_match
+                                    elif nxt_rep.can_hold and not open_first_hold:
+                                        if first_hold_prefix is None:
+                                            first_hold_prefix = p_try
+                                        p_try = p_try + ["t hold"]
+                                        nxt_rep = parse_reply(self.ask(p_try))
+                                    else:
+                                        open_first_hold = False
+                                        p_try = p_try + ["t open"]
+                                        nxt_rep = parse_reply(self.ask(p_try))
+                                    continue
+                                if nw not in ("below", "entail", "same", "compare"):
                                     break
-                                rp = refutation(nf + [negation(ng[0])], quick=nw == "same")
-                                if rp is None and nw == "same":
-                                    rp = refutation(nf + [negation(ng[0])], quick=False)
-                                if rp is None:
-                                    if nw == "entail":
+                                nf = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_facts]
+                                ng = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_goals]
+                                if nw in ("entail", "same"):
+                                    if nw == "entail" and self.wrap_pcs and nxt_rep.at_pc in self.wrap_pcs:
                                         break
-                                    ok_step = False; break
-                                p_try = p_try + proof_text(rp, [negation(ng[0])] + nf)
-                            elif nw == "below":
-                                if refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
-                                elif refutation(nf + [negation(ng[0])]): p_try = p_try + ["t ge"]
-                                else: ok_step = False; break
-                            elif nw == "compare":
-                                if refutation(nf + [negation(ng[0])]) and refutation(nf + [negation(-ng[0])]): p_try = p_try + ["t eq"]
-                                elif refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
-                                elif refutation(nf + [-ng[0]]): p_try = p_try + ["t gt"]
-                                else: ok_step = False; break
-                            nxt_rep = parse_reply(self.ask(p_try))
-                        if not ok_step:
-                            continue
-                        if nxt_rep.is_need("spec"):
-                            if nxt_rep.opened > 0:
-                                if nxt_rep.count <= count and nxt_rep.held <= held:
-                                    continue                       # already-opened call with no new held value; skip without branching
-                                deferred.append(p_try)
+                                    rp = refutation(nf + [negation(ng[0])], quick=nw == "same")
+                                    if rp is None and nw == "same":
+                                        rp = refutation(nf + [negation(ng[0])], quick=False)
+                                    if rp is None:
+                                        if nw == "entail":
+                                            break
+                                        ok_step = False; break
+                                    p_try = p_try + proof_text(rp, [negation(ng[0])] + nf)
+                                elif nw == "below":
+                                    if refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
+                                    elif refutation(nf + [negation(ng[0])]): p_try = p_try + ["t ge"]
+                                    else: ok_step = False; break
+                                elif nw == "compare":
+                                    if refutation(nf + [negation(ng[0])]) and refutation(nf + [negation(-ng[0])]): p_try = p_try + ["t eq"]
+                                    elif refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
+                                    elif refutation(nf + [-ng[0]]): p_try = p_try + ["t gt"]
+                                    else: ok_step = False; break
+                                nxt_rep = parse_reply(self.ask(p_try))
+                            if not ok_step:
+                                if first_hold_prefix is not None:
+                                    pending_tries.append((first_hold_prefix, True))
                                 continue
-                        # Spec goal closed (or moved past `spec` to next instruction)!
-                        self.spec_fuel_hit = False
-                        closed_spec = not (nxt_rep.is_need("spec") or nxt_rep.is_need("held") or nxt_rep.is_need("samebyte"))
-                        done = self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=(not closed_spec))
-                        if done is not None: return done
-                        if self.spec_fuel_hit:
-                            any_cands_fuel = True
-                        if self.hard_refusal or self.furthest_root > start_len:
-                            if any_cands_fuel: self.spec_fuel_hit = True
-                            return None
+                            if nxt_rep.is_need("spec"):
+                                if nxt_rep.opened > 0:
+                                    if nxt_rep.count <= count and nxt_rep.held <= held:
+                                        continue                   # already-opened call with no new held value; skip without branching
+                                    deferred.append(p_try)
+                                    continue
+                            # Spec goal closed (or moved past `spec` to next instruction)!
+                            self.spec_fuel_hit = False
+                            closed_spec = not (nxt_rep.is_need("spec") or nxt_rep.is_need("held") or nxt_rep.is_need("samebyte"))
+                            done = self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=(not closed_spec))
+                            if done is not None: return done
+                            if self.spec_fuel_hit:
+                                any_cands_fuel = True
+                            if self.hard_refusal or self.furthest_root > start_len:
+                                if any_cands_fuel: self.spec_fuel_hit = True
+                                return None
+                            if first_hold_prefix is not None and not self.spec_fuel_hit:
+                                pending_tries.append((first_hold_prefix, True))
                     for p_try in deferred:
                         self.spec_fuel_hit = False
                         done = self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=True) # brand-new call or next path (`no == 0`)
@@ -1695,14 +1707,12 @@ class Prover:
                     self.last, self.last_proof = before, before_proof
                 if self.hard_refusal: return None
                 if rep.can_hold:
-                    progressed = False
                     with self.speculative() as ok_h:
                         done = self.solve(proof + ["t hold"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                         if done is not None:
                             ok_h[0] = True
                             return done
-                        progressed = self.furthest_root > start_len
-                    if progressed or self.hold_fallback_left <= 0:
+                    if self.spec_fuel_hit or self.hold_fallback_left <= 0:
                         return None
                     self.hold_fallback_left -= 1               # bounded fallback to `t open` when a held symbol needs unfolding
                 if in_spec:

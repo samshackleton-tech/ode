@@ -1027,6 +1027,149 @@ fn top_c(x: u64) -> u64
             helper_pf_c = raw_pf_c.split(f"\nfor {sym_c}")[0].splitlines()
             _assert_t_hold_refused(td, "neg_c", stmt_c, helper_pf_c + [f"for {sym_c}", "t hold"])
 
+    def test_14_step1_audit_fixes_both_isas(self):
+        """Step-1 audit regressions: (a) wrapper `def wrap_b(b, i) { b[i] }` preserves `isByte`
+        across `t open` for `t hold` even inside a symbolic `if` (`holdOk = false`);
+        (b) `need spec` retries `t hold` with `t open` when `b[0] < 10` needs unfolding;
+        (c) 5 sequential outer `t hold -> t open` fallbacks succeed."""
+        src_wrap = r"""
+def d1(k, i) { (k[i] + 1) % 256 }
+def d2(k, i) { d1(k, i) }
+def d3(k, i) { d2(k, i) }
+def d4(k, i) { d3(k, i) }
+def d5(k, i) { d4(k, i) }
+def d6(k, i) { d5(k, i) }
+def d7(k, i) { d6(k, i) }
+def mk_b(k) { [d7(k, i) for i in 0..16] }
+def wrap_b(b, i) { b[i] }
+def wrap_b2(b, i) { wrap_b(b, i) }
+
+fn fill_b(dst: 16 bytes, k: 16 bytes)
+    requires disjoint(dst, k, 1)
+    ensures dst = mk_b(k)
+{
+    for i in 0..16
+        writes dst[.. i] = mk_b(k)
+    {
+        dst[i] := (k[i] + 1) & 255
+    }
+}
+
+fn cal_wrap(b: 16 bytes, x: u64) -> u64
+    requires x <= 1
+    returns if x == 0 then (wrap_b2(b, 2) + 1) - (wrap_b2(b, 2) + 1) else 0
+    trace depends on x
+{
+    if x == 0 {
+        let v: u64 := b[2]
+        return (v + 1) - (v + 1)
+    }
+    return 0
+}
+
+fn top_wrap(k: 16 bytes, x: u64) -> u64
+    requires x <= 1
+    returns 0
+    trace depends on x
+    stack 256
+{
+    buf b[16]
+    fill_b(b, k)
+    let r: u64 := cal_wrap(b, x)
+    return r
+}
+"""
+        src_inner_fb = r"""
+def const2(i) { 2 }
+def mk_c() { [const2(i) for i in 0..8] }
+def pick_c(b) { if b[0] < 10 then 1 else 2 }
+def want1(x) { if x == 0 then 1 else 1 }
+
+fn fill_c(dst: 8 bytes)
+    ensures dst = mk_c()
+{
+    for i in 0..8
+        writes dst[.. i] = mk_c()
+    {
+        dst[i] := 2
+    }
+}
+
+fn cal_pick(b: 8 bytes) -> u64
+    returns pick_c(b)
+{
+    let v: u64 := b[0]
+    return select(v < 10, 1, 2)
+}
+
+fn top_inner_fb() -> u64
+    returns want1(0)
+    stack 256
+{
+    buf b[8]
+    fill_c(b)
+    let r: u64 := cal_pick(b)
+    return r
+}
+"""
+        src_five_fb = r"""
+def flg(x) { if x < 2 then 1 else 2 }
+
+fn cal_f(x: u64) -> u64
+    requires x < 10
+    returns flg(x) + 1
+    trace depends on x
+{
+    if x < 2 { return 2 }
+    return 3
+}
+
+fn top_five_fb(x: u64) -> u64
+    requires x == 0
+    returns 13
+    trace depends on x
+    stack 256
+{
+    let s: u64 := 0
+    let a1: u64 := cal_f(x)
+    if a1 >= 3 { return 999 }
+    s := s + 2
+    let a2: u64 := cal_f(x + 1)
+    if a2 >= 3 { return 999 }
+    s := s + 2
+    let a3: u64 := cal_f(x + 2)
+    if a3 < 3 { return 999 }
+    s := s + 3
+    let a4: u64 := cal_f(x + 3)
+    if a4 < 3 { return 999 }
+    s := s + 3
+    let a5: u64 := cal_f(x + 4)
+    if a5 < 3 { return 999 }
+    s := s + 3
+    return s
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            for label, src, fn_name in (
+                ("wrap_b", src_wrap, "top_wrap"),
+                ("inner_fb", src_inner_fb, "top_inner_fb"),
+                ("five_fb", src_five_fb, "top_five_fb"),
+            ):
+                with self.subTest(arch=arch, case=label):
+                    with tempfile.TemporaryDirectory() as td:
+                        od = os.path.join(td, f"{label}_{arch}.ode")
+                        with open(od, "w", encoding="utf-8") as f:
+                            f.write(src)
+                        out_obj = os.path.join(td, f"{label}_{arch}.o")
+                        out_pf = os.path.join(td, f"{label}_{arch}.proof")
+                        res = ode_audit.pack_verified(
+                            od, fn_name, out_obj, out_pf, target=arch, verifier="both"
+                        )
+                        self.assertEqual(res["verdict"], "shown")
+                        if label == "wrap_b":
+                            with open(out_pf, encoding="utf-8") as f:
+                                self.assertIn("t hold", f.read())
+
 
 if __name__ == "__main__":
     unittest.main()
