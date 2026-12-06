@@ -5,7 +5,7 @@
 The Ode Crucible is a repeatable 11-step engineering cycle designed to turn every live cOder experiment into durable gains in Bob's soundness, toolchain simplicity, speed, ergonomics, and language design — without letting tool bugs, doc drift, or harness noise pollute the signal.
 
 **Automation CLI (`paper/EXPERIMENTS/crucible.py`):**
-- `crucible.py audit BASE..HEAD --out-dir DIR` — runs Steps 1 & 2 (4 parallel zero-history bug & Wirth simplicity audits).
+- `crucible.py audit BASE..HEAD --out-dir DIR [--mode all|bugs|wirth] [--proposal FILE] [--dry-run]` — runs Step 1 (2 zero-history bug audits) and Step 2 (4 zero-history Two-Way Wirth audits: 2A Delta-Aware + 2B Fresh-Whole-Language cold-room).
 - `crucible.py prereg SUITE.json --out PREREG.md` — generates Step 3 pre-registration with exact BLAKE3 digests.
 - `crucible.py triage RUN_DIR --results RESULTS.json` — runs Steps 4–8 deterministic Meta / Verifier / Compiler+Docs triage & automated smell detection.
 - `crucible.py report RUN_ID --results RESULTS.json --run-dir RUN_DIR` — scaffolds the Step 9–10 3-layer report with counted numbers.
@@ -19,8 +19,15 @@ The Ode Crucible is a repeatable 11-step engineering cycle designed to turn ever
 ### Step 1 — Fresh-Context Tool Bug Audit & Fix
 Run independent, zero-history adversarial auditors (no chat history, no `AGENTS.md`) on recent commits and current production tools (verifiers, compiler, prover, adviser, libraries) specifically hunting for **bugs, soundness holes, Lean-vs-Rust parity mismatches, and edge-case failures**. Fix any real bugs discovered (with causal tests on both ISAs) before touching the experiment.
 
-### Step 2 — Fresh-Context Simplicity & Consistency Audit & Fix
-Run independent, zero-history auditors wearing the **Niklaus Wirth (WWWD / TOOWTDI) + Simplicity + Plain Technical English** lens over current tools and live docs (`docs/QUICKSTART.md`, `paper/quickstart.typ`, `paper/ode.typ`, `lang/ode_tool.py`, `lang/ode_lib.py`, and the experiment harness). Implement any genuinely good simplicity or consistency improvements discovered, keeping docs and code strictly synced.
+### Step 2 — Two-Way Fresh-Context Simplicity & Consistency Audit (2A Delta-Aware + 2B Fresh-Whole-Language) & Fix
+Run **two independent zero-history Wirth audit arms in parallel** (no chat history, no `AGENTS.md`), wearing the **Niklaus Wirth (WWWD / TOOWTDI) + Simplicity + Plain Technical English** lens, using `crucible.py audit BASE..HEAD --mode wirth --out-dir DIR [--proposal FILE]`:
+
+- **Arm 2A — Delta-Aware Wirth Audit** (`wirth_2a_delta_*`): receives the recent `git diff BASE..HEAD` (plus any proposal file) alongside current `docs/QUICKSTART.md` and `paper/ode.typ`. Catches local design friction, contextual-flag plumbing, doc-vs-code drift, and duplicated mechanics introduced by the recent change.
+- **Arm 2B — Fresh-Whole-Language Cold-Room Wirth Audit** (`wirth_2b_cold_*`): receives **only** the current live language specification (`docs/QUICKSTART.md` and `paper/ode.typ`) with **zero diff, zero proposal, and zero mention of recent changes**. Catches accumulated legacy cruft, whole-language orthogonality gaps, and first-impression complexity that delta-aware reviewers miss.
+
+Synthesize 2A and 2B together before coding:
+1. Prioritize overlapping findings (flagged independently by both arms) and high-leverage simplicity/generality/consistency wins.
+2. Clean up accumulated legacy cruft surfaced by 2B alongside local simplifications from 2A, keeping docs and code strictly synced.
 
 ### Step 3 — Pre-Register & Run the Experiment (Including Self-Loaded Experience Files)
 1. Pre-register the exact suite JSON, prompt hashes, binary digests, experience pack digests, trial order, and spend ceiling in git **before** any paid model call.

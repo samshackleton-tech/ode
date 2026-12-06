@@ -221,43 +221,103 @@ def format_triage_markdown(summary: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def cmd_audit(rev_range: str, out_dir: pathlib.Path, paths: list[str] | None = None) -> int:
-    """Steps 1-2: run 4 parallel zero-history OpenRouter bug + Wirth simplicity audits."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    cmd = ["git", "-C", str(ROOT), "diff", rev_range, "--"] + (paths or [
-        "proof-core/Core.lean", "proof-core/SoundStep.lean", "proof-core/SoundCallW.lean",
-        "proof-core/verify2-rs/src/", "lang/ode_unified.py", "lang/ode_hl.py",
-        "lang/hl_inline.py", "lang/ode_lib.py", "lang/ode_tool.py",
-        "paper/EXPERIMENTS/run_suite.py", "docs/QUICKSTART.md",
-    ])
-    diff_text = subprocess.check_output(cmd, text=True)
-    if not diff_text.strip():
-        print(f"No diff for `{rev_range}` across audited paths.")
-        return 0
+def _build_audit_jobs(
+    rev_range: str,
+    paths: list[str] | None = None,
+    mode: str = "all",
+    proposal: pathlib.Path | None = None,
+) -> list[tuple[str, str, str, str]]:
+    """Build zero-history audit jobs for Step 1 (bugs) and Step 2 (2A Delta-Aware + 2B Cold-Room Wirth)."""
+    need_diff = mode in ("all", "bugs", "wirth")
+    diff_text = ""
+    if need_diff:
+        cmd = ["git", "-C", str(ROOT), "diff", rev_range, "--"] + (paths or [
+            "proof-core/Core.lean", "proof-core/SoundSpec.lean", "proof-core/SoundStep.lean",
+            "proof-core/SoundCallW.lean", "proof-core/SoundTrace.lean",
+            "proof-core/verify2-rs/src/", "proof-core/prove.py",
+            "lang/ode_unified.py", "lang/ode_hl.py", "lang/hl_inline.py",
+            "lang/ode_lib.py", "lang/ode_tool.py",
+            "paper/EXPERIMENTS/run_suite.py", "docs/QUICKSTART.md", "paper/ode.typ",
+        ])
+        diff_text = subprocess.check_output(cmd, text=True)
+
+    qs_text = (ROOT / "docs" / "QUICKSTART.md").read_text(encoding="utf-8")
+    ode_typ = (ROOT / "paper" / "ode.typ").read_text(encoding="utf-8")
+    prop_text = proposal.read_text(encoding="utf-8") if proposal else ""
+
     bug_sys = (
         "You are an independent, zero-context adversarial security and compiler/formal-methods auditor. "
         "Review this git diff and report ONLY real bugs, soundness holes, Lean-vs-Rust parity mismatches, "
         "aliasing/capture hazards, or security flaws, rated CRITICAL/HIGH/MEDIUM/LOW with file:line and repro."
     )
-    simp_sys = (
+    wirth_2a_sys = (
         "You are an independent, zero-context software designer applying Niklaus Wirth's principles "
         "(simplicity, orthogonality, TOOWTDI, no documented gotchas where the tool can be fixed instead) "
-        "and plain technical English. Identify redundant mechanisms, doc-vs-tool drift, and high-leverage simplifications."
+        "and plain technical English. Review the recent diff alongside the live language docs and identify "
+        "redundant mechanisms, contextual-flag plumbing, doc-vs-code drift, and high-leverage simplifications."
     )
-    usr = f"## Git Diff (`{rev_range}`, {len(diff_text)} chars)\n\n```diff\n{diff_text[:120000]}\n```\n"
-    api_key = run_suite.load_openrouter_key()
-    jobs = [
-        ("bugs_gpt62sol", "openai/gpt-6.2-sol", bug_sys),
-        ("bugs_sonnet55", "anthropic/claude-sonnet-5.5", bug_sys),
-        ("simplicity_sonnet55", "anthropic/claude-sonnet-5.5", simp_sys),
-        ("simplicity_gpt62sol", "openai/gpt-6.2-sol", simp_sys),
-    ]
+    wirth_2b_sys = (
+        "You are an independent, zero-context language designer seeing Ode for the first time with no history "
+        "of recent changes. Apply Niklaus Wirth's principles (simplicity, orthogonality, TOOWTDI, minimal "
+        "concepts, plain technical English) to the whole language as documented here. Report accumulated "
+        "legacy cruft, redundant forms, orthogonality gaps, and the highest-leverage simplifications."
+    )
 
-    def _run(tag, model, sys_p):
+    jobs: list[tuple[str, str, str, str]] = []
+    if mode in ("all", "bugs"):
+        if not diff_text.strip():
+            return []
+        bug_usr = f"## Git Diff (`{rev_range}`, {len(diff_text)} chars)\n\n```diff\n{diff_text[:120000]}\n```\n"
+        jobs.extend([
+            ("bugs_gpt62sol", "openai/gpt-6.2-sol", bug_sys, bug_usr),
+            ("bugs_sonnet55", "anthropic/claude-sonnet-5.5", bug_sys, bug_usr),
+        ])
+    if mode in ("all", "wirth"):
+        prop_sec = f"## Proposal (`{proposal.name}`)\n\n{prop_text[:30000]}\n\n" if prop_text else ""
+        delta_usr = (
+            f"{prop_sec}"
+            f"## Git Diff (`{rev_range}`, {len(diff_text)} chars)\n\n```diff\n{diff_text[:90000]}\n```\n\n"
+            f"## Current `docs/QUICKSTART.md`\n\n{qs_text[:30000]}\n\n"
+            f"## Current `paper/ode.typ` (excerpt)\n\n{ode_typ[:40000]}\n"
+        )
+        cold_usr = (
+            f"## Current `docs/QUICKSTART.md`\n\n{qs_text[:35000]}\n\n"
+            f"## Current `paper/ode.typ` (excerpt)\n\n{ode_typ[:55000]}\n"
+        )
+        jobs.extend([
+            ("wirth_2a_delta_sonnet55", "anthropic/claude-sonnet-5.5", wirth_2a_sys, delta_usr),
+            ("wirth_2a_delta_gpt62sol", "openai/gpt-6.2-sol", wirth_2a_sys, delta_usr),
+            ("wirth_2b_cold_sonnet55", "anthropic/claude-sonnet-5.5", wirth_2b_sys, cold_usr),
+            ("wirth_2b_cold_gpt62sol", "openai/gpt-6.2-sol", wirth_2b_sys, cold_usr),
+        ])
+    return jobs
+
+
+def cmd_audit(
+    rev_range: str,
+    out_dir: pathlib.Path,
+    paths: list[str] | None = None,
+    mode: str = "all",
+    proposal: pathlib.Path | None = None,
+    dry_run: bool = False,
+) -> int:
+    """Steps 1-2: run parallel zero-history bug + Two-Way Wirth (2A Delta-Aware + 2B Cold-Room) audits."""
+    jobs = _build_audit_jobs(rev_range, paths=paths, mode=mode, proposal=proposal)
+    if not jobs:
+        print(f"No diff for `{rev_range}` across audited paths.")
+        return 0
+    if dry_run:
+        for tag, model, sys_p, usr_p in jobs:
+            print(f"DRY_RUN {tag:26s} {model:30s} sys={len(sys_p):4d}c usr={len(usr_p):6d}c")
+        return 0
+    out_dir.mkdir(parents=True, exist_ok=True)
+    api_key = run_suite.load_openrouter_key()
+
+    def _run(tag, model, sys_p, usr_p):
         content, usage, dt = run_suite.call_openrouter(
             model=model,
-            messages=[{"role": "system", "content": sys_p}, {"role": "user", "content": usr}],
-            api_key=api_key, max_tokens=8192, effort="medium", run_title=f"crucible-audit-{tag}",
+            messages=[{"role": "system", "content": sys_p}, {"role": "user", "content": usr_p}],
+            api_key=api_key, max_tokens=24000, effort="medium", run_title=f"crucible-audit-{tag}",
         )
         cost = float((usage or {}).get("cost") or 0.0)
         fp = out_dir / f"{tag}.md"
@@ -265,11 +325,11 @@ def cmd_audit(rev_range: str, out_dir: pathlib.Path, paths: list[str] | None = N
         return tag, model, dt, cost, fp
 
     total = 0.0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as ex:
         for fut in concurrent.futures.as_completed([ex.submit(_run, *j) for j in jobs]):
             tag, model, dt, cost, fp = fut.result()
             total += cost
-            print(f"{tag:22s} {model:30s} {dt:5.1f}s ${cost:.4f} -> {fp}", flush=True)
+            print(f"{tag:26s} {model:30s} {dt:5.1f}s ${cost:.4f} -> {fp}", flush=True)
     print(f"TOTAL_AUDIT_USD={total:.4f}")
     return 0
 
@@ -494,9 +554,12 @@ def main(argv=None) -> int:
     p_tri.add_argument("--results", default=None)
     p_tri.add_argument("--json", action="store_true")
 
-    p_aud = sub.add_parser("audit", help="Run 4 parallel zero-history bug + Wirth simplicity audits")
+    p_aud = sub.add_parser("audit", help="Run zero-history Step 1 bug + Step 2 Two-Way Wirth (2A+2B) audits")
     p_aud.add_argument("rev_range")
     p_aud.add_argument("--out-dir", required=True)
+    p_aud.add_argument("--mode", choices=["all", "bugs", "wirth"], default="all")
+    p_aud.add_argument("--proposal", default=None)
+    p_aud.add_argument("--dry-run", action="store_true")
     p_aud.add_argument("paths", nargs="*")
 
     p_rep = sub.add_parser("report", help="Scaffold 3-layer + 9-step report from results JSON")
@@ -524,7 +587,11 @@ def main(argv=None) -> int:
         print(json.dumps(s, indent=2) if args.json else format_triage_markdown(s), end="")
         return 0
     if args.cmd == "audit":
-        return cmd_audit(args.rev_range, pathlib.Path(args.out_dir), paths=args.paths or None)
+        prop_p = pathlib.Path(args.proposal) if args.proposal else None
+        return cmd_audit(
+            args.rev_range, pathlib.Path(args.out_dir),
+            paths=args.paths or None, mode=args.mode, proposal=prop_p, dry_run=args.dry_run,
+        )
     if args.cmd == "report":
         tri = triage_run(pathlib.Path(args.run_dir)) if args.run_dir else None
         print(build_report_scaffold(args.run_id, pathlib.Path(args.results), tri), end="")
