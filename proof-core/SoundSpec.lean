@@ -5,257 +5,6 @@ import SoundStep
 namespace Ode
 open Arithmetic
 
-/-! ## A value, once had, is had with more fuel; so an expression has at most one value -/
-
-theorem evalList_mono {ev ev' : SExpr → Option Val} (h : ∀ a v, ev a = some v → ev' a = some v) :
-    ∀ (l : SExpr) {vs : List Val}, evalList ev l = some vs → evalList ev' l = some vs := by
-  intro l
-  induction l with
-  | nil => intro vs h1; simpa [evalList] using h1
-  | cons a rest _ ih =>
-    intro vs h1
-    simp only [evalList] at h1 ⊢
-    cases hv : ev a with
-    | none => simp [hv] at h1
-    | some v =>
-      cases hr : evalList ev rest with
-      | none => simp [hv, hr] at h1
-      | some vs' =>
-        rw [h a v hv, ih hr]
-        simpa [hv, hr] using h1
-  | num _ => intro vs h1; simp [evalList] at h1
-  | list _ _ => intro vs h1; simp [evalList] at h1
-  | name _ => intro vs h1; simp [evalList] at h1
-  | bin _ _ _ _ _ => intro vs h1; simp [evalList] at h1
-  | ifx _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
-  | index _ _ _ _ => intro vs h1; simp [evalList] at h1
-  | call _ _ _ => intro vs h1; simp [evalList] at h1
-  | letx _ _ _ _ _ => intro vs h1; simp [evalList] at h1
-  | each _ _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
-  | slice _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
-  | withx _ _ _ _ => intro vs h1; simp [evalList] at h1
-  | record _ _ _ => intro vs h1; simp [evalList] at h1
-  | field _ _ _ => intro vs h1; simp [evalList] at h1
-  | theNumber _ _ _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
-  | thePower _ _ _ _ => intro vs h1; simp [evalList] at h1
-
-theorem evalEach_mono {ev ev' : Int → Option Val} (h : ∀ i v, ev i = some v → ev' i = some v) :
-    ∀ (n : Nat) (i : Int) {vs : List Val}, evalEach ev n i = some vs → evalEach ev' n i = some vs := by
-  intro n
-  induction n with
-  | zero => intro i vs h1; simpa [evalEach] using h1
-  | succ n ih =>
-    intro i vs h1
-    simp only [evalEach] at h1 ⊢
-    cases hv : ev i with
-    | none => simp [hv] at h1
-    | some v =>
-      cases hr : evalEach ev n (i + 1) with
-      | none => simp [hv, hr] at h1
-      | some vs' =>
-        rw [h i v hv, ih (i + 1) hr]
-        simpa [hv, hr] using h1
-
-theorem firstWith_mono {ev ev' : Int → Option Val} (h : ∀ i v, ev i = some v → ev' i = some v) :
-    ∀ (l : List Int) {v : Val}, firstWith ev l = some v → firstWith ev' l = some v := by
-  intro l
-  induction l with
-  | nil => intro v h1; simp [firstWith] at h1
-  | cons n rest ih =>
-    intro v h1
-    simp only [firstWith] at h1 ⊢
-    cases hv : ev n with
-    | none => simp [hv] at h1
-    | some c =>
-      rw [h n c hv]
-      simp only [hv] at h1
-      cases c with
-      | bool t =>
-        cases t with
-        | true => simpa using h1
-        | false => simp only at h1 ⊢; exact ih h1
-      | _ => simp at h1
-
-theorem evalSpec_mono (defs : List Def) : ∀ (fuel : Nat) {env : List (String × Val)} {e : SExpr} {v : Val},
-    evalSpec defs fuel env e = some v → ∀ fuel', fuel ≤ fuel' → evalSpec defs fuel' env e = some v
-  | 0, _, _, _, h, _, _ => by simp [evalSpec] at h
-  | fuel + 1, env, e, v, h, fuel', le => by
-    cases fuel' with
-    | zero => omega
-    | succ f' =>
-      have ih : ∀ {env : List (String × Val)} {e : SExpr} {v : Val}, evalSpec defs fuel env e = some v → evalSpec defs f' env e = some v :=
-        fun h => evalSpec_mono defs fuel h f' (by omega)
-      cases e with
-      | num n => simpa [evalSpec] using h
-      | name x => simpa [evalSpec] using h
-      | nil => simp [evalSpec] at h
-      | cons _ _ => simp [evalSpec] at h
-      | list items =>
-        simp only [evalSpec] at h ⊢
-        cases hl : evalList (evalSpec defs fuel env) items with
-        | none => simp [hl] at h
-        | some vs =>
-          rw [evalList_mono (fun a v h => ih h) items hl]
-          simpa [hl] using h
-      | bin op a b =>
-        simp only [evalSpec] at h ⊢
-        cases ha : evalSpec defs fuel env a with
-        | none => simp [ha] at h
-        | some x =>
-          cases hb : evalSpec defs fuel env b with
-          | none => simp [ha, hb] at h
-          | some y => rw [ih ha, ih hb]; simpa [ha, hb] using h
-      | index a i =>
-        simp only [evalSpec] at h ⊢
-        cases ha : evalSpec defs fuel env a with
-        | none => simp [ha] at h
-        | some x =>
-          cases hb : evalSpec defs fuel env i with
-          | none => simp [ha, hb] at h
-          | some y => rw [ih ha, ih hb]; simpa [ha, hb] using h
-      | ifx c a b =>
-        simp only [evalSpec] at h ⊢
-        cases hc : evalSpec defs fuel env c with
-        | none => simp [hc] at h
-        | some cv =>
-          rw [ih hc]
-          simp only [hc] at h
-          cases cv with
-          | bool t =>
-            cases t with
-            | true => simp only at h ⊢; exact ih h
-            | false => simp only at h ⊢; exact ih h
-          | _ => simp at h
-      | letx x e rest =>
-        simp only [evalSpec] at h ⊢
-        cases he : evalSpec defs fuel env e with
-        | none => simp [he] at h
-        | some v1 => rw [ih he]; simp only [he] at h; exact ih h
-      | each e x a b =>
-        simp only [evalSpec] at h ⊢
-        cases ha : evalSpec defs fuel env a with
-        | none => simp [ha] at h
-        | some va =>
-          cases hb : evalSpec defs fuel env b with
-          | none => simp [ha, hb] at h
-          | some vb =>
-            rw [ih ha, ih hb]
-            simp only [ha, hb] at h
-            cases va with
-            | int lo =>
-              cases vb with
-              | int hi =>
-                simp only at h ⊢
-                cases hl : evalEach (fun i => evalSpec defs fuel ((x, .int i) :: env) e) (hi - lo).toNat lo with
-                | none => simp [hl] at h
-                | some vs => rw [evalEach_mono (fun i v h => ih h) _ _ hl]; simpa [hl] using h
-              | _ => simp at h
-            | _ => simp at h
-      | slice a lo hi =>
-        simp only [evalSpec] at h ⊢
-        cases ha : evalSpec defs fuel env a with
-        | none => simp [ha] at h
-        | some va =>
-          cases hl : evalSpec defs fuel env lo with
-          | none => simp [ha, hl] at h
-          | some vl =>
-            cases hh : evalSpec defs fuel env hi with
-            | none => simp [ha, hl, hh] at h
-            | some vh => rw [ih ha, ih hl, ih hh]; simpa [ha, hl, hh] using h
-      | withx a puts =>
-        simp only [evalSpec] at h ⊢
-        cases ha : evalSpec defs fuel env a with
-        | none => simp [ha] at h
-        | some va =>
-          cases hp : evalList (evalSpec defs fuel env) puts with
-          | none => simp [ha, hp] at h
-          | some ps => rw [ih ha, evalList_mono (fun a v h => ih h) puts hp]; simpa [ha, hp] using h
-      | record names items =>
-        simp only [evalSpec] at h ⊢
-        cases hl : evalList (evalSpec defs fuel env) items with
-        | none => simp [hl] at h
-        | some vs => rw [evalList_mono (fun a v h => ih h) items hl]; simpa [hl] using h
-      | field e x =>
-        simp only [evalSpec] at h ⊢
-        cases he : evalSpec defs fuel env e with
-        | none => simp [he] at h
-        | some ve => rw [ih he]; simpa [he] using h
-      | theNumber greatest x a b cond =>
-        simp only [evalSpec] at h ⊢
-        cases ha : evalSpec defs fuel env a with
-        | none => simp [ha] at h
-        | some va =>
-          cases hb : evalSpec defs fuel env b with
-          | none => simp [ha, hb] at h
-          | some vb =>
-            rw [ih ha, ih hb]
-            simp only [ha, hb] at h
-            cases va with
-            | int lo =>
-              cases vb with
-              | int hi => simp only at h ⊢; exact firstWith_mono (fun i v h => ih h) _ h
-              | _ => simp at h
-            | _ => simp at h
-      | thePower greatest x cond =>
-        simp only [evalSpec] at h ⊢
-        exact firstWith_mono (fun i v h => ih h) _ h
-      | call f args =>
-        simp only [evalSpec] at h ⊢
-        cases hl : evalList (evalSpec defs fuel env) args with
-        | none => simp [hl] at h
-        | some vs =>
-          rw [evalList_mono (fun a v h => ih h) args hl]
-          simp only [hl] at h
-          simp only
-          split at h
-          next hlen => rw [if_pos hlen]; exact h
-          next hlen =>
-            rw [if_neg hlen]
-            split at h
-            next ho => rw [if_pos ho]; exact h
-            next ho =>
-              rw [if_neg ho]
-              cases hd : findDef defs f with
-              | none => simp [hd] at h
-              | some d =>
-                simp only [hd] at h ⊢
-                split at h
-                next hp => rw [if_pos hp]; exact ih h
-                next => contradiction
-
-theorem Value.unique {defs : List Def} {env : List (String × Val)} {e : SExpr} {v v' : Val}
-    (h : Value defs env e v) (h' : Value defs env e v') : v = v' := by
-  obtain ⟨f, hf⟩ := h
-  obtain ⟨f', hf'⟩ := h'
-  have a := evalSpec_mono defs f hf (max f f') (Nat.le_max_left _ _)
-  have b := evalSpec_mono defs f' hf' (max f f') (Nat.le_max_right _ _)
-  rw [a] at b
-  injection b
-
-theorem CallValue.unique {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {c : SCall} {x y : Val}
-    (hx : CallValue ctx s0 ρ c x) (hy : CallValue ctx s0 ρ c y) : x = y := by
-  unfold CallValue at hx hy
-  cases h : findDef ctx.defs c.f with
-  | none => simp [h] at hx
-  | some d => simp [h] at hx hy; exact Value.unique hx hy
-
-/-- The things a definition is used with have these values. -/
-def Values (defs : List Def) (env : List (String × Val)) (l : SExpr) (vs : List Val) : Prop :=
-  ∃ fuel, evalList (evalSpec defs fuel env) l = some vs
-
-theorem Values.at_least {defs : List Def} {env : List (String × Val)} {l : SExpr} {vs : List Val} {fuel fuel' : Nat}
-    (h : evalList (evalSpec defs fuel env) l = some vs) (le : fuel ≤ fuel') : evalList (evalSpec defs fuel' env) l = some vs :=
-  evalList_mono (fun _ _ h => evalSpec_mono defs fuel h fuel' le) l h
-
-theorem Values.unique {defs : List Def} {env : List (String × Val)} {l : SExpr} {vs vs' : List Val}
-    (h : Values defs env l vs) (h' : Values defs env l vs') : vs = vs' := by
-  obtain ⟨f, hf⟩ := h
-  obtain ⟨f', hf'⟩ := h'
-  have a := Values.at_least hf (Nat.le_max_left f f')
-  have b := Values.at_least hf' (Nat.le_max_right f f')
-  rw [a] at b
-  injection b
-
 /-! ## The value of an expression from the values of its parts -/
 
 section
@@ -403,19 +152,20 @@ theorem semEnv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {
 /-- What a result on symbols says of the expression it is the result of. -/
 def SRes.sem (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (env : List (String × Val)) (e : SExpr) : SRes → Prop
   | .val v => Value ctx.defs env e (semv ctx s0 ρ v)
-  | .tail c => ∀ x, Value ctx.defs env e x ↔ CallValue ctx s0 ρ c x
+  | .tail c isByte => (∀ x, Value ctx.defs env e x ↔ CallValue ctx s0 ρ c x) ∧
+                      (isByte = true → ∃ b : Nat, b < 256 ∧ CallValue ctx s0 ρ c (.int b))
   | .list vs => Values ctx.defs env e (vs.map (semv ctx s0 ρ))
   | .bit r => 0 ≤ ev ρ r ∧ ev ρ r ≤ 1 ∧ Value ctx.defs env e (.bool (decide (ev ρ r = 1)))
 
 def SRes.bounded (n : Nat) : SRes → Prop
   | .val v => v.bounded n
-  | .tail c => c.bounded n
+  | .tail c _ => c.bounded n
   | .list vs => ∀ v ∈ vs, v.bounded n
   | .bit r => Ode.bounded n r
 
 def SRes.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SRes → Prop
   | .val v => v.valid ctx s0 ρ
-  | .tail c => c.valid ctx s0 ρ
+  | .tail c _ => c.valid ctx s0 ρ
   | .list vs => ∀ v ∈ vs, v.valid ctx s0 ρ
   | .bit _ => True
 
@@ -428,7 +178,7 @@ theorem SRes.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
     (hb : res.bounded n) (a : Agree n ρ ρ') (hv : res.valid ctx s0 ρ) : res.valid ctx s0 ρ' := by
   cases res with
   | val v => exact (SVal.valid_agree hb a).mp hv
-  | tail c => exact (SCall.valid_agree hb a).mp hv
+  | tail c _ => exact (SCall.valid_agree hb a).mp hv
   | list vs => exact fun v m => (SVal.valid_agree (hb v m) a).mp (hv v m)
   | bit _ => trivial
 
@@ -442,7 +192,7 @@ theorem SFact.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → I
 theorem SRes.bounded_mono {n m : Nat} {res : SRes} (h : n ≤ m) (hb : res.bounded n) : res.bounded m := by
   cases res with
   | val v => exact SVal.bounded_mono h hb
-  | tail c => exact SCall.bounded_mono h hb
+  | tail c _ => exact SCall.bounded_mono h hb
   | list vs => exact fun v mem => SVal.bounded_mono h (hb v mem)
   | bit r => exact Ode.bounded_mono h hb
 
@@ -452,7 +202,10 @@ theorem SRes.sem_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int}
   rw [← semEnv_agree he a]
   cases res with
   | val v => simp only [SRes.sem] at h ⊢; rw [← semv_agree hb a]; exact h
-  | tail c => intro x; rw [← CallValue_agree hb a x]; exact h x
+  | tail c isByte =>
+    refine ⟨fun x => by rw [← CallValue_agree hb a x]; exact h.1 x, fun hib => ?_⟩
+    obtain ⟨b, hblt, hcv⟩ := h.2 hib
+    exact ⟨b, hblt, (CallValue_agree hb a _).mp hcv⟩
   | list vs =>
     simp only [SRes.sem] at h ⊢
     rw [← List.map_congr_left (fun v m => semv_agree (hb v m) a)]; exact h
@@ -879,7 +632,7 @@ theorem scall_sound {ctx : Ctx} {s0 : State} {f : String} {vs : List SVal} {s s'
             injection hp' with e1 e2
             subst e1 e2
             refine ⟨rfl, ?_, hb, hv⟩
-            intro x
+            refine ⟨fun x => ?_, fun h => by cases h⟩
             simp only [CallValue, hd]
             exact Value.call (by simpa using hlen) (by simpa using ho) hd (by simpa using hp) ha x
           next => exact (refuse_ok h).elim
@@ -896,7 +649,7 @@ theorem ifx_finish {r res : SRes} {s2 s' : Sym} {r2 rest : Items}
     injection this with hp _
     injection hp with e1 e2
     exact ⟨e1.symm, e2.symm, fun vs h => by cases h⟩
-  | tail c =>
+  | tail c _ =>
     have := V.pure_ok h
     injection this with hp _
     injection hp with e1 e2
@@ -1155,24 +908,6 @@ theorem sor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes}
     rw [if_pos ⟨gx0, gy0⟩, er]
   | equal _ _ | below _ _ => exact (refuse_ok h).elim
 
-theorem knownValue_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownValue facts c = some v → SFact.value c v ∈ facts
-  | [], _, _, h => by simp [knownValue] at h
-  | .same _ _ :: more, c, v, h => by
-    simp only [knownValue] at h
-    exact List.mem_cons_of_mem _ (knownValue_mem h)
-  | .neq _ :: more, c, v, h => by
-    simp only [knownValue] at h
-    exact List.mem_cons_of_mem _ (knownValue_mem h)
-  | .value c' v' :: more, c, v, h => by
-    simp only [knownValue] at h
-    split at h
-    next e =>
-      injection h with h
-      have e' : c' = c := by simpa using e
-      subst e' h
-      exact List.mem_cons_self ..
-    next => exact List.mem_cons_of_mem _ (knownValue_mem h)
-
 theorem heldValues_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, (c, v) ∈ heldValues facts → SFact.value c v ∈ facts
   | [], _, _, h => by simp [heldValues] at h
   | .same _ _ :: more, c, v, h => by
@@ -1373,17 +1108,743 @@ def DeeperSound (ctx : Ctx) (s0 : State) (deeper : Sym → SCall → V Sym) : Pr
     deeper s c items = .ok (s', rest) → Holds ctx s0 ρ s st → WF ctx s → c.bounded s.nvars → c.valid ctx s0 ρ →
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st
 
+/-- A specification value is a scalar (integer or boolean). -/
+def Val.isScalar : Val → Prop
+  | .int _ => True
+  | .bool _ => True
+  | _ => False
+
+mutual
+/-- Every integer anywhere inside a specification value is non-negative. -/
+def Val.nonneg : Val → Prop
+  | .int n => 0 ≤ n
+  | .list l => Val.nonnegList l
+  | .record fs => Val.nonnegFields fs
+  | _ => True
+
+def Val.nonnegList : List Val → Prop
+  | [] => True
+  | x :: xs => x.nonneg ∧ Val.nonnegList xs
+
+def Val.nonnegFields : List (String × Val) → Prop
+  | [] => True
+  | p :: ps => p.2.nonneg ∧ Val.nonnegFields ps
+end
+
+theorem Val.nonnegList_iff : ∀ {l : List Val}, Val.nonnegList l ↔ ∀ x ∈ l, x.nonneg
+  | [] => ⟨(fun _ _ h => nomatch h), fun _ => trivial⟩
+  | x :: xs => by
+    constructor
+    · intro ⟨h1, h2⟩ y hy
+      rcases List.mem_cons.mp hy with rfl | hy
+      · exact h1
+      · exact Val.nonnegList_iff.mp h2 y hy
+    · intro h
+      exact ⟨h x List.mem_cons_self, Val.nonnegList_iff.mpr fun y hy => h y (List.mem_cons_of_mem _ hy)⟩
+
+theorem Val.nonnegFields_iff : ∀ {fs : List (String × Val)}, Val.nonnegFields fs ↔ ∀ p ∈ fs, p.2.nonneg
+  | [] => ⟨(fun _ _ h => nomatch h), fun _ => trivial⟩
+  | p :: ps => by
+    constructor
+    · intro ⟨h1, h2⟩ q hq
+      rcases List.mem_cons.mp hq with rfl | hq
+      · exact h1
+      · exact Val.nonnegFields_iff.mp h2 q hq
+    · intro h
+      exact ⟨h p List.mem_cons_self, Val.nonnegFields_iff.mpr fun q hq => h q (List.mem_cons_of_mem _ hq)⟩
+
+def EnvNonneg (env : List (String × Val)) : Prop := ∀ kv ∈ env, kv.2.nonneg
+
+theorem Val.nonneg_bytes (bs : List Nat) : (Val.bytes bs).nonneg := by
+  simp only [Val.bytes, Val.nonneg, Val.nonnegList_iff]
+  intro x hx
+  obtain ⟨b, _, rfl⟩ := List.mem_map.mp hx
+  exact Int.natCast_nonneg b
+
+theorem Val.nonneg_append {a b : List Val} (ha : Val.nonnegList a) (hb : Val.nonnegList b) :
+    Val.nonnegList (a ++ b) := by
+  rw [Val.nonnegList_iff] at ha hb ⊢
+  intro x hx
+  rcases List.mem_append.mp hx with h | h
+  · exact ha x h
+  · exact hb x h
+
+theorem wordop_word {op : String} {a b : Nat} {v : Val} (h : wordop op a b = some v) : ∃ w, v = .word w := by
+  unfold wordop at h
+  repeat (first | cases h | (split at h <;> try (injection h with h; subst h; exact ⟨_, rfl⟩)))
+
+theorem binop_scalar_args {op : String} {x y v : Val}
+    (h : binop op x y = some v) (hs : v.isScalar) :
+    ∃ a b : Int, x = .int a ∧ y = .int b := by
+  match x, y with
+  | .int a, .int b => exact ⟨a, b, rfl, rfl⟩
+  | .word a, .word b =>
+    simp only [binop] at h
+    obtain ⟨w, rfl⟩ := wordop_word h; cases hs
+  | .word a, .int b =>
+    simp only [binop] at h
+    split at h
+    · split at h
+      · injection h with h; subst h; cases hs
+      · cases h
+    · split at h
+      · split at h
+        · injection h with h; subst h; cases hs
+        · cases h
+      · split at h
+        · obtain ⟨w, rfl⟩ := wordop_word h; cases hs
+        · cases h
+  | .int a, .word b =>
+    simp only [binop] at h
+    split at h
+    · obtain ⟨w, rfl⟩ := wordop_word h; cases hs
+    · cases h
+  | .counter c, .int n =>
+    simp only [binop] at h
+    split at h
+    · injection h with h; subst h; cases hs
+    · cases h
+  | .list a, .list b =>
+    simp only [binop] at h
+    split at h
+    · injection h with h; subst h; cases hs
+    · cases h
+  | .int _, .bool _ | .int _, .counter _ | .int _, .list _ | .int _, .record _
+  | .bool _, _
+  | .word _, .bool _ | .word _, .counter _ | .word _, .list _ | .word _, .record _
+  | .counter _, .bool _ | .counter _, .word _ | .counter _, .counter _ | .counter _, .list _ | .counter _, .record _
+  | .list _, .int _ | .list _, .bool _ | .list _, .word _ | .list _, .counter _ | .list _, .record _
+  | .record _, _ => simp [binop] at h
+
+theorem binop_nonneg {op : String} {x y v : Val}
+    (hx : x.nonneg) (hy : y.nonneg) (h : binop op x y = some v) : v.nonneg := by
+  match x, y with
+  | .int a, .int b =>
+    change 0 ≤ a at hx
+    change 0 ≤ b at hy
+    rw [binop] at h
+    by_cases h1 : (op == "+") = true
+    · rw [if_pos h1] at h; injection h with h; subst h; change 0 ≤ a + b; omega
+    rw [if_neg h1] at h
+    by_cases h2 : (op == "-") = true
+    · rw [if_pos h2] at h; by_cases hle : b ≤ a
+      · rw [if_pos hle] at h; injection h with h; subst h; change 0 ≤ a - b; omega
+      · rw [if_neg hle] at h; cases h
+    rw [if_neg h2] at h
+    by_cases h3 : (op == "*") = true
+    · rw [if_pos h3] at h; injection h with h; subst h; exact Int.mul_nonneg hx hy
+    rw [if_neg h3] at h
+    by_cases h4 : (op == "==") = true
+    · rw [if_pos h4] at h; injection h with h; subst h; trivial
+    rw [if_neg h4] at h
+    by_cases h5 : (op == "!=") = true
+    · rw [if_pos h5] at h; injection h with h; subst h; trivial
+    rw [if_neg h5] at h
+    by_cases h6 : (op == "<") = true
+    · rw [if_pos h6] at h; injection h with h; subst h; trivial
+    rw [if_neg h6] at h
+    by_cases h7 : (op == "<=") = true
+    · rw [if_pos h7] at h; injection h with h; subst h; trivial
+    rw [if_neg h7] at h
+    by_cases h8 : (op == ">") = true
+    · rw [if_pos h8] at h; injection h with h; subst h; trivial
+    rw [if_neg h8] at h
+    by_cases h9 : (op == ">=") = true
+    · rw [if_pos h9] at h; injection h with h; subst h; trivial
+    rw [if_neg h9] at h
+    by_cases h10 : (op == "%") = true
+    · rw [if_pos h10] at h; by_cases hp : 0 < b
+      · rw [if_pos hp] at h; injection h with h; subst h; exact Int.emod_nonneg a (by omega)
+      · rw [if_neg hp] at h; cases h
+    rw [if_neg h10] at h
+    by_cases h11 : (op == "/") = true
+    · rw [if_pos h11] at h; by_cases hp : 0 < b
+      · rw [if_pos hp] at h; injection h with h; subst h; exact Int.ediv_nonneg hx (by omega)
+      · rw [if_neg hp] at h; cases h
+    rw [if_neg h11] at h
+    by_cases h12 : (op == "|") = true
+    · rw [if_pos h12] at h; by_cases hp : 0 ≤ a ∧ 0 ≤ b
+      · rw [if_pos hp] at h; injection h with h; subst h; exact Int.natCast_nonneg _
+      · rw [if_neg hp] at h; cases h
+    rw [if_neg h12] at h
+    by_cases h13 : (op == "&") = true
+    · rw [if_pos h13] at h; by_cases hp : 0 ≤ a ∧ 0 ≤ b
+      · rw [if_pos hp] at h; injection h with h; subst h; exact Int.natCast_nonneg _
+      · rw [if_neg hp] at h; cases h
+    rw [if_neg h13] at h
+    by_cases h14 : (op == "^") = true
+    · rw [if_pos h14] at h; by_cases hp : 0 ≤ a ∧ 0 ≤ b
+      · rw [if_pos hp] at h; injection h with h; subst h; exact Int.natCast_nonneg _
+      · rw [if_neg hp] at h; cases h
+    rw [if_neg h14] at h; cases h
+  | .word a, .word b =>
+    simp only [binop] at h
+    obtain ⟨w, rfl⟩ := wordop_word h; trivial
+  | .word a, .int b =>
+    simp only [binop] at h
+    split at h
+    · split at h
+      · injection h with h; subst h; trivial
+      · cases h
+    · split at h
+      · split at h
+        · injection h with h; subst h; trivial
+        · cases h
+      · split at h
+        · obtain ⟨w, rfl⟩ := wordop_word h; trivial
+        · cases h
+  | .int a, .word b =>
+    simp only [binop] at h
+    split at h
+    · obtain ⟨w, rfl⟩ := wordop_word h; trivial
+    · cases h
+  | .counter c, .int n =>
+    simp only [binop] at h
+    split at h
+    · injection h with h; subst h; trivial
+    · cases h
+  | .list a, .list b =>
+    simp only [binop] at h
+    split at h
+    · injection h with h; subst h; exact Val.nonneg_append hx hy
+    · cases h
+  | .int _, .bool _ | .int _, .counter _ | .int _, .list _ | .int _, .record _
+  | .bool _, _
+  | .word _, .bool _ | .word _, .counter _ | .word _, .list _ | .word _, .record _
+  | .counter _, .bool _ | .counter _, .word _ | .counter _, .counter _ | .counter _, .list _ | .counter _, .record _
+  | .list _, .int _ | .list _, .bool _ | .list _, .word _ | .list _, .counter _ | .list _, .record _
+  | .record _, _ => simp [binop] at h
+
+theorem ofWords_nonneg : ∀ {l res : List Val}, ofWords l = some res → Val.nonnegList res
+  | [], _, h => by simp only [ofWords, Option.some.injEq] at h; subst h; trivial
+  | .word w :: rest, res, h => by
+    simp only [ofWords] at h
+    split at h
+    · cases hr : ofWords rest with
+      | none => simp [hr] at h
+      | some bs =>
+        simp only [hr, Option.map_some, Option.some.injEq] at h; subst h
+        exact ⟨Int.natCast_nonneg _, Int.natCast_nonneg _, Int.natCast_nonneg _, Int.natCast_nonneg _, ofWords_nonneg hr⟩
+    · cases h
+  | .int _ :: _, _, h | .bool _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h | .record _ :: _, _, h => by
+    simp [ofWords] at h
+
+theorem toWords_nonneg : ∀ {l res : List Val}, toWords l = some res → Val.nonnegList res
+  | [], _, h => by simp only [toWords, Option.some.injEq] at h; subst h; trivial
+  | .int _ :: .int _ :: .int _ :: .int _ :: rest, res, h => by
+    simp only [toWords] at h
+    split at h
+    · cases hr : toWords rest with
+      | none => simp [hr] at h
+      | some ws =>
+        simp only [hr, Option.map_some, Option.some.injEq] at h; subst h
+        exact ⟨trivial, toWords_nonneg hr⟩
+    · cases h
+  | [_], _, h | [_, _], _, h | [_, _, _], _, h
+  | .bool _ :: _ :: _ :: _ :: _, _, h | .word _ :: _ :: _ :: _ :: _, _, h | .counter _ :: _ :: _ :: _ :: _, _, h
+  | .list _ :: _ :: _ :: _ :: _, _, h | .record _ :: _ :: _ :: _ :: _, _, h
+  | .int _ :: .bool _ :: _ :: _ :: _, _, h | .int _ :: .word _ :: _ :: _ :: _, _, h | .int _ :: .counter _ :: _ :: _ :: _, _, h
+  | .int _ :: .list _ :: _ :: _ :: _, _, h | .int _ :: .record _ :: _ :: _ :: _, _, h
+  | .int _ :: .int _ :: .bool _ :: _ :: _, _, h | .int _ :: .int _ :: .word _ :: _ :: _, _, h
+  | .int _ :: .int _ :: .counter _ :: _ :: _, _, h | .int _ :: .int _ :: .list _ :: _ :: _, _, h
+  | .int _ :: .int _ :: .record _ :: _ :: _, _, h | .int _ :: .int _ :: .int _ :: .bool _ :: _, _, h
+  | .int _ :: .int _ :: .int _ :: .word _ :: _, _, h | .int _ :: .int _ :: .int _ :: .counter _ :: _, _, h
+  | .int _ :: .int _ :: .int _ :: .list _ :: _, _, h | .int _ :: .int _ :: .int _ :: .record _ :: _, _, h => by
+    simp [toWords] at h
+
+theorem builtin_nonneg {f : String} {vs : List Val} {v : Val} (h : builtin f vs = some v) : v.nonneg := by
+  cases vs with
+  | nil => simp [builtin] at h
+  | cons a rest =>
+    cases rest with
+    | cons _ _ => simp [builtin] at h
+    | nil =>
+      cases a <;> simp only [builtin] at h
+      · repeat (first | cases h | (split at h <;> try (injection h with h; subst h; trivial)))
+      · cases h
+      · split at h; · injection h with h; subst h; trivial
+        cases h
+      · repeat (first | cases h | (split at h <;> try (injection h with h; subst h; trivial)))
+      · rename_i l
+        split at h
+        · cases hr : toWords l with
+          | none => simp [hr] at h
+          | some ws => simp only [hr, Option.map_some, Option.some.injEq] at h; subst h; exact toWords_nonneg hr
+        split at h
+        · cases hr : ofWords l with
+          | none => simp [hr] at h
+          | some bs => simp only [hr, Option.map_some, Option.some.injEq] at h; subst h; exact ofWords_nonneg hr
+        split at h
+        · cases hr : numberLE l with
+          | none => simp [hr] at h
+          | some n => simp only [hr, Option.map_some, Option.some.injEq] at h; subst h; exact Int.natCast_nonneg n
+        cases h
+      · cases h
+
+theorem mem_set_of {α : Type} : ∀ {l : List α} {k : Nat} {x y : α}, y ∈ l.set k x → y = x ∨ y ∈ l
+  | [], _, _, _, h => by simp at h
+  | _ :: xs, 0, x, y, h => by
+    rcases List.mem_cons.mp h with rfl | h
+    · exact Or.inl rfl
+    · exact Or.inr (List.mem_cons_of_mem _ h)
+  | a :: xs, k + 1, x, y, h => by
+    rcases List.mem_cons.mp h with rfl | h
+    · exact Or.inr List.mem_cons_self
+    · exact (mem_set_of h).imp id (List.mem_cons_of_mem _)
+
+theorem putAll_nonneg : ∀ {l puts res : List Val},
+    Val.nonnegList l → Val.nonnegList puts → putAll l puts = some res → Val.nonnegList res
+  | l, [], res, hl, _, h => by simp only [putAll, Option.some.injEq] at h; subst h; exact hl
+  | l, .int i :: x :: rest, res, hl, hp, h => by
+    simp only [putAll] at h
+    split at h
+    · apply putAll_nonneg _ hp.2.2 h
+      rw [Val.nonnegList_iff] at hl ⊢
+      intro y hy
+      rcases mem_set_of hy with rfl | hy
+      · exact hp.2.1
+      · exact hl y hy
+    · cases h
+  | _, [_], _, _, _, h | _, .bool _ :: _ :: _, _, _, _, h | _, .word _ :: _ :: _, _, _, _, h
+  | _, .counter _ :: _ :: _, _, _, _, h | _, .list _ :: _ :: _, _, _, _, h | _, .record _ :: _ :: _, _, _, _, h => by
+    simp [putAll] at h
+
+theorem firstWith_nonneg {ev : Int → Option Val} : ∀ {ns : List Int} {v : Val},
+    (∀ n ∈ ns, 0 ≤ n) → firstWith ev ns = some v → v.nonneg
+  | [], _, _, h => by simp [firstWith] at h
+  | n :: rest, v, hn, h => by
+    simp only [firstWith] at h
+    cases hc : ev n with
+    | none => simp [hc] at h
+    | some c =>
+      simp only [hc] at h
+      cases c with
+      | bool t =>
+        cases t with
+        | true => simp only [Option.some.injEq] at h; subst h; exact hn n List.mem_cons_self
+        | false => exact firstWith_nonneg (fun m hm => hn m (List.mem_cons_of_mem _ hm)) h
+      | _ => simp at h
+
+theorem evalList_nonneg {ev : SExpr → Option Val} (hev : ∀ e v, ev e = some v → v.nonneg) :
+    ∀ {e : SExpr} {vs : List Val}, evalList ev e = some vs → Val.nonnegList vs
+  | .nil, _, h => by simp only [evalList, Option.some.injEq] at h; subst h; trivial
+  | .cons a rest, _, h => by
+    simp only [evalList] at h
+    cases ha : ev a with
+    | none => simp [ha] at h
+    | some v =>
+      cases hr : evalList ev rest with
+      | none => simp [ha, hr] at h
+      | some vs =>
+        simp only [ha, hr, Option.some.injEq] at h; subst h
+        exact ⟨hev a v ha, evalList_nonneg hev hr⟩
+  | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h | .index _ _, _, h
+  | .call _ _, _, h | .list _, _, h | .letx _ _ _, _, h | .each _ _ _ _, _, h | .slice _ _ _, _, h
+  | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h | .theNumber _ _ _ _ _, _, h | .thePower _ _ _, _, h => by
+    simp [evalList] at h
+
+theorem evalEach_nonneg {ev : Int → Option Val} (hev : ∀ i v, ev i = some v → v.nonneg) :
+    ∀ (n : Nat) (i : Int) {vs : List Val}, evalEach ev n i = some vs → Val.nonnegList vs
+  | 0, _, _, h => by simp only [evalEach, Option.some.injEq] at h; subst h; trivial
+  | n + 1, i, _, h => by
+    simp only [evalEach] at h
+    cases ha : ev i with
+    | none => simp [ha] at h
+    | some v =>
+      cases hr : evalEach ev n (i + 1) with
+      | none => simp [ha, hr] at h
+      | some vs =>
+        simp only [ha, hr, Option.some.injEq] at h; subst h
+        exact ⟨hev i v ha, evalEach_nonneg hev n (i + 1) hr⟩
+
+theorem evalSpec_nonneg (defs : List Def) : ∀ (fuel : Nat) {env : List (String × Val)} {e : SExpr} {v : Val},
+    EnvNonneg env → evalSpec defs fuel env e = some v → v.nonneg
+  | 0, _, _, _, _, h => by simp [evalSpec] at h
+  | fuel + 1, env, e, v, henv, h => by
+    cases e with
+    | num n =>
+      simp only [evalSpec] at h
+      split at h
+      · injection h with h; subst h; assumption
+      · cases h
+    | name x =>
+      simp only [evalSpec] at h
+      exact henv (x, v) (lookup_mem h)
+    | nil | cons _ _ => simp [evalSpec] at h
+    | bin op a b =>
+      simp only [evalSpec] at h
+      cases ha : evalSpec defs fuel env a with
+      | none => simp [ha] at h
+      | some va =>
+        cases hb : evalSpec defs fuel env b with
+        | none => simp [ha, hb] at h
+        | some vb =>
+          simp only [ha, hb] at h
+          exact binop_nonneg (evalSpec_nonneg defs fuel henv ha) (evalSpec_nonneg defs fuel henv hb) h
+    | ifx c a b =>
+      simp only [evalSpec] at h
+      cases hc : evalSpec defs fuel env c with
+      | none => simp [hc] at h
+      | some vc =>
+        simp only [hc] at h
+        cases vc with
+        | bool t =>
+          cases t <;> exact evalSpec_nonneg defs fuel henv h
+        | _ => cases h
+    | index a i =>
+      simp only [evalSpec] at h
+      cases ha : evalSpec defs fuel env a with
+      | none => simp [ha] at h
+      | some va =>
+        cases hi : evalSpec defs fuel env i with
+        | none => simp [ha, hi] at h
+        | some vi =>
+          simp only [ha, hi] at h
+          cases va with
+          | list l =>
+            cases vi with
+            | int k =>
+              by_cases hk : 0 ≤ k
+              · simp only [hk, ↓reduceIte] at h
+                have hl : Val.nonnegList l := evalSpec_nonneg defs fuel henv ha
+                exact Val.nonnegList_iff.mp hl v (List.mem_of_getElem? h)
+              · simp only [hk, ↓reduceIte] at h; cases h
+            | _ => simp at h
+          | _ => simp at h
+    | call f args =>
+      simp only [evalSpec] at h
+      cases hl : evalList (evalSpec defs fuel env) args with
+      | none => simp [hl] at h
+      | some vs =>
+        simp only [hl] at h
+        have hvs := evalList_nonneg (fun e' v' h' => evalSpec_nonneg defs fuel henv h') hl
+        split at h
+        · cases vs with
+          | cons a rest =>
+            cases rest with
+            | nil =>
+              cases a with
+              | list l => simp only [Option.some.injEq] at h; subst h; exact Int.natCast_nonneg _
+              | _ => simp at h
+            | cons _ _ => simp at h
+          | nil => simp at h
+        · split at h
+          · exact builtin_nonneg h
+          · cases hfd : findDef defs f with
+            | none => simp [hfd] at h
+            | some d =>
+              simp only [hfd] at h
+              split at h
+              · apply evalSpec_nonneg defs fuel _ h
+                intro kv hkv
+                exact Val.nonnegList_iff.mp hvs kv.2 (List.of_mem_zip hkv).2
+              · cases h
+    | list items =>
+      simp only [evalSpec] at h
+      cases hl : evalList (evalSpec defs fuel env) items with
+      | none => simp [hl] at h
+      | some vs =>
+        simp only [hl, Option.map_some, Option.some.injEq] at h; subst h
+        exact evalList_nonneg (fun e' v' h' => evalSpec_nonneg defs fuel henv h') hl
+    | letx x ex rest =>
+      simp only [evalSpec] at h
+      cases hex : evalSpec defs fuel env ex with
+      | none => simp [hex] at h
+      | some vx =>
+        simp only [hex] at h
+        apply evalSpec_nonneg defs fuel _ h
+        intro kv hkv
+        rcases List.mem_cons.mp hkv with rfl | hkv
+        · exact evalSpec_nonneg defs fuel henv hex
+        · exact henv kv hkv
+    | each body x a b =>
+      simp only [evalSpec] at h
+      cases ha : evalSpec defs fuel env a with
+      | none => simp [ha] at h
+      | some va =>
+        cases hb : evalSpec defs fuel env b with
+        | none => simp [ha, hb] at h
+        | some vb =>
+          simp only [ha, hb] at h
+          cases va with
+          | int lo =>
+            cases vb with
+            | int hi =>
+              have hlo : 0 ≤ lo := evalSpec_nonneg defs fuel henv ha
+              cases he : evalEach (fun i => evalSpec defs fuel ((x, .int i) :: env) body) (hi - lo).toNat lo with
+              | none => simp [he] at h
+              | some vs =>
+                simp only [he, Option.map_some, Option.some.injEq] at h; subst h
+                have : ∀ (k : Nat) (lo' : Int) (vs' : List Val), 0 ≤ lo' →
+                    evalEach (fun i => evalSpec defs fuel ((x, .int i) :: env) body) k lo' = some vs' → Val.nonnegList vs' := by
+                  intro k
+                  induction k with
+                  | zero => intro lo' vs' _ h1; simp only [evalEach, Option.some.injEq] at h1; subst h1; trivial
+                  | succ k ih =>
+                    intro lo' vs' hlo' h1
+                    simp only [evalEach] at h1
+                    cases h1a : evalSpec defs fuel ((x, .int lo') :: env) body with
+                    | none => simp [h1a] at h1
+                    | some v1 =>
+                      cases h1r : evalEach (fun i => evalSpec defs fuel ((x, .int i) :: env) body) k (lo' + 1) with
+                      | none => simp [h1a, h1r] at h1
+                      | some vs1 =>
+                        simp only [h1a, h1r, Option.some.injEq] at h1; subst h1
+                        refine ⟨evalSpec_nonneg defs fuel (fun kv hkv => ?_) h1a, ih (lo' + 1) vs1 (by omega) h1r⟩
+                        rcases List.mem_cons.mp hkv with rfl | hkv
+                        · exact hlo'
+                        · exact henv kv hkv
+                exact this (hi - lo).toNat lo vs hlo he
+            | _ => cases h
+          | _ => cases h
+    | slice a lo hi =>
+      simp only [evalSpec] at h
+      cases ha : evalSpec defs fuel env a with
+      | none => simp [ha] at h
+      | some va =>
+        cases hlo : evalSpec defs fuel env lo with
+        | none => simp [ha, hlo] at h
+        | some vlo =>
+          cases hhi : evalSpec defs fuel env hi with
+          | none => simp [ha, hlo, hhi] at h
+          | some vhi =>
+            simp only [ha, hlo, hhi] at h
+            cases va with
+            | list l =>
+              cases vlo with
+              | int i =>
+                cases vhi with
+                | int j =>
+                  dsimp only at h
+                  by_cases hc : 0 ≤ i ∧ i ≤ j ∧ j ≤ l.length
+                  · rw [if_pos hc] at h
+                    injection h with h; subst h
+                    change Val.nonnegList ((l.drop i.toNat).take (j - i).toNat)
+                    rw [Val.nonnegList_iff]
+                    intro y hy
+                    exact Val.nonnegList_iff.mp (evalSpec_nonneg defs fuel henv ha) y
+                      (List.mem_of_mem_drop (List.mem_of_mem_take hy))
+                  · rw [if_neg hc] at h; cases h
+                | _ => simp at h
+              | _ => simp at h
+            | _ => simp at h
+    | withx a puts =>
+      simp only [evalSpec] at h
+      cases ha : evalSpec defs fuel env a with
+      | none => simp [ha] at h
+      | some va =>
+        cases hp : evalList (evalSpec defs fuel env) puts with
+        | none => simp [ha, hp] at h
+        | some ps =>
+          simp only [ha, hp] at h
+          cases va with
+          | list l =>
+            cases hpa : putAll l ps with
+            | none => simp [hpa] at h
+            | some res =>
+              simp only [hpa, Option.map_some, Option.some.injEq] at h; subst h
+              exact putAll_nonneg (evalSpec_nonneg defs fuel henv ha)
+                (evalList_nonneg (fun e' v' h' => evalSpec_nonneg defs fuel henv h') hp) hpa
+          | _ => cases h
+    | record names items =>
+      simp only [evalSpec] at h
+      cases hl : evalList (evalSpec defs fuel env) items with
+      | none => simp [hl] at h
+      | some vs =>
+        simp only [hl] at h
+        split at h
+        · injection h with h; subst h
+          rw [Val.nonneg, Val.nonnegFields_iff]
+          intro p hp
+          exact Val.nonnegList_iff.mp (evalList_nonneg (fun e' v' h' => evalSpec_nonneg defs fuel henv h') hl) p.2
+            (List.of_mem_zip hp).2
+        · cases h
+    | field r nm =>
+      simp only [evalSpec] at h
+      cases hr : evalSpec defs fuel env r with
+      | none => simp [hr] at h
+      | some vr =>
+        simp only [hr] at h
+        cases vr with
+        | record fs =>
+          exact Val.nonnegFields_iff.mp (evalSpec_nonneg defs fuel henv hr) (nm, v) (lookup_mem h)
+        | _ => cases h
+    | theNumber greatest x a b cond =>
+      simp only [evalSpec] at h
+      cases ha : evalSpec defs fuel env a with
+      | none => simp [ha] at h
+      | some va =>
+        cases hb : evalSpec defs fuel env b with
+        | none => simp [ha, hb] at h
+        | some vb =>
+          simp only [ha, hb] at h
+          cases va with
+          | int lo =>
+            cases vb with
+            | int hi =>
+              have hlo : 0 ≤ lo := evalSpec_nonneg defs fuel henv ha
+              apply firstWith_nonneg _ h
+              intro n hn
+              have hmem : n ∈ (List.range (hi - lo).toNat).map fun (k : Nat) => lo + (k : Int) := by
+                cases greatest
+                · simpa using hn
+                · exact List.mem_reverse.mp (by simpa using hn)
+              obtain ⟨k, _, rfl⟩ := List.mem_map.mp hmem
+              omega
+            | _ => simp at h
+          | _ => simp at h
+    | thePower greatest x cond =>
+      simp only [evalSpec] at h
+      apply firstWith_nonneg _ h
+      intro n hn
+      have hmem : n ∈ (List.range 64).map fun (k : Nat) => (2 : Int) ^ k := by
+        cases greatest
+        · simpa using hn
+        · exact List.mem_reverse.mp (by simpa using hn)
+      obtain ⟨k, _, rfl⟩ := List.mem_map.mp hmem
+      exact Int.pow_nonneg (by omega)
+
+theorem Value.nonneg {defs : List Def} {env : List (String × Val)} {e : SExpr} {v : Val}
+    (henv : EnvNonneg env) (hv : Value defs env e v) : v.nonneg := by
+  obtain ⟨f, hf⟩ := hv
+  exact evalSpec_nonneg defs f henv hf
+
+theorem Value.bin_inv {defs : List Def} {env : List (String × Val)} {op : String} {a b : SExpr} {v : Val}
+    (hv : Value defs env (.bin op a b) v) (hs : v.isScalar) :
+    ∃ xa xb : Int, Value defs env a (.int xa) ∧ Value defs env b (.int xb) := by
+  obtain ⟨f, hf⟩ := hv
+  cases f with
+  | zero => simp [evalSpec] at hf
+  | succ f =>
+    simp only [evalSpec] at hf
+    cases ha : evalSpec defs f env a with
+    | none => simp [ha] at hf
+    | some va =>
+      cases hb : evalSpec defs f env b with
+      | none => simp [ha, hb] at hf
+      | some vb =>
+        simp only [ha, hb] at hf
+        obtain ⟨xa, xb, rfl, rfl⟩ := binop_scalar_args hf hs
+        exact ⟨xa, xb, ⟨f, ha⟩, ⟨f, hb⟩⟩
+
+theorem Value.index_inv {defs : List Def} {env : List (String × Val)} {a i : SExpr} {v : Val}
+    (hv : Value defs env (.index a i) v) :
+    ∃ k : Int, Value defs env i (.int k) := by
+  obtain ⟨f, hf⟩ := hv
+  cases f with
+  | zero => simp [evalSpec] at hf
+  | succ f =>
+    simp only [evalSpec] at hf
+    cases ha : evalSpec defs f env a with
+    | none => simp [ha] at hf
+    | some va =>
+      cases hi : evalSpec defs f env i with
+      | none => simp [ha, hi] at hf
+      | some vi =>
+        simp only [ha, hi] at hf
+        cases va with
+        | list l =>
+          cases vi with
+          | int k => exact ⟨k, f, hi⟩
+          | _ => cases hf
+        | _ => cases hf
+
+theorem Value.ifx_cond_inv {defs : List Def} {env : List (String × Val)} {c a b : SExpr} {v : Val}
+    (hv : Value defs env (.ifx c a b) v) :
+    ∃ t : Bool, Value defs env c (.bool t) := by
+  obtain ⟨f, hf⟩ := hv
+  cases f with
+  | zero => simp [evalSpec] at hf
+  | succ f =>
+    simp only [evalSpec] at hf
+    cases hc : evalSpec defs f env c with
+    | none => simp [hc] at hf
+    | some vc =>
+      simp only [hc] at hf
+      cases vc with
+      | bool t => exact ⟨t, f, hc⟩
+      | _ => cases hf
+
+theorem Sym.hold_carry {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {c : SCall} (hc : c.bounded s.nvars) (hcv : c.valid ctx s0 ρ)
+    {isByte : Bool} {n : Nat} (hval : CallValue ctx s0 ρ c (.int n)) (hbyte : isByte = true → n < 256) :
+    let v := s.nvars
+    let bds := if isByte then [Lin.var v, Lin.sub (Lin.const 255) (Lin.var v)] else [Lin.var v]
+    let s' := { s with nvars := v + 1, facts := bds ++ s.facts, spec := .value c (Lin.var v) :: s.spec }
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' (Lin.var v))) ∧ bounded s'.nvars (Lin.var v) := by
+  intro v bds s'
+  let ρ' : Nat → Int := fun i => if i = v then (n : Int) else ρ i
+  have ag : Agree s.nvars ρ ρ' := fun i hi => by simp only [ρ', v]; rw [if_neg (by omega)]
+  have hmono : s.nvars ≤ s'.nvars := Nat.le_succ _
+  have hv_ev : ev ρ' (Lin.var v) = (n : Int) := by simp [ev_var, ρ']
+  have hcv' : CallValue ctx s0 ρ' c (.int (n : Int)) := (CallValue_agree hc ag _).mp hval
+  have hcv_v : c.valid ctx s0 ρ' := (SCall.valid_agree hc ag).mp hcv
+  have hAg := H.agree wf ag
+  have hH : Holds ctx s0 ρ' s' st :=
+    { hAg with
+      facts := fun f mf => by
+        rcases List.mem_append.mp mf with hb' | mf
+        · cases isByte with
+          | false =>
+            simp only [bds, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hb'; rw [hb']
+            rw [holds_iff, hv_ev]; exact Int.natCast_nonneg n
+          | true =>
+            simp only [bds, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hb'
+            rcases hb' with h1 | h2
+            · rw [h1, holds_iff, hv_ev]; exact Int.natCast_nonneg n
+            · have hlt := hbyte rfl; rw [h2, holds_iff, ev_sub, ev_const, hv_ev]; omega
+        · exact hAg.facts f mf,
+      spec := fun f mf => by
+        rcases List.mem_cons.mp mf with rfl | mf
+        · exact ⟨hcv_v, by rw [hv_ev]; exact hcv'⟩
+        · exact hAg.spec f mf }
+  have hW : WF ctx s' :=
+    { base := Nat.le_trans wf.base hmono,
+      reg := fun r hr => bounded_mono hmono (wf.reg r hr),
+      zf := Flag.bounded_mono hmono wf.zf,
+      cf := Flag.bounded_mono hmono wf.cf,
+      frame := fun o x m => bounded_mono hmono (wf.frame o x m),
+      frameW := wf.frameW,
+      frameB := fun o x m => bounded_mono hmono (wf.frameB o x m),
+      frameRuns := fun fr m => FrameRun.bounded_mono hmono (wf.frameRuns fr m),
+      facts := fun f mf => by
+        rcases List.mem_append.mp mf with hb' | mf
+        · cases isByte with
+          | false =>
+            simp only [bds, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hb'; rw [hb']
+            exact bounded_var (Nat.lt_succ_self v)
+          | true =>
+            simp only [bds, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hb'
+            rcases hb' with h1 | h2
+            · rw [h1]; exact bounded_var (Nat.lt_succ_self v)
+            · rw [h2]; exact bounded_sub (bounded_const _ _) (bounded_var (Nat.lt_succ_self v))
+        · exact bounded_mono hmono (wf.facts f mf),
+      bytes := fun bv r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes bv r o m).1 hmono, bounded_mono hmono (wf.bytes bv r o m).2⟩,
+      spec := fun f mf => by
+        rcases List.mem_cons.mp mf with rfl | mf
+        · exact ⟨SCall.bounded_mono hmono hc, bounded_var (Nat.lt_succ_self v)⟩
+        · exact SFact.bounded_mono hmono (wf.spec f mf),
+      wrote := fun w o x m => ⟨bounded_mono hmono (wf.wrote w o x m).1, bounded_mono hmono (wf.wrote w o x m).2⟩,
+      words := wf.words.mono rfl rfl rfl hmono,
+      known := fun k m => Known.wf_mono hmono (Nat.le_refl _) (wf.known k m),
+      range := fun rg hr => ⟨bounded_mono hmono (wf.range rg hr).1, fun w hw => SVal.bounded_mono hmono ((wf.range rg hr).2 w hw)⟩ }
+  exact ⟨ρ', ⟨ag, hmono, hH, hW⟩, by rw [hv_ev]; exact hcv', bounded_var (Nat.lt_succ_self v)⟩
+
 /-- The value the verifier takes a use of a definition to have is its value (following chained tail-calls). -/
-theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper) :
+theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
+    {holdOk isByte : Bool} :
     ∀ {fuel : Nat} {seenF : List String} {ρ : Nat → Int} {s : Sym} {st : State},
     Holds ctx s0 ρ s st → WF ctx s →
-    ∀ {c : SCall}, c.bounded s.nvars → c.valid ctx s0 ρ → ∀ {x : Row} {s' : Sym} {items rest : Items},
-    heldForWith ctx deeper fuel seenF s c items = .ok ((x, s'), rest) →
+    ∀ {c : SCall}, c.bounded s.nvars → c.valid ctx s0 ρ →
+    ((holdOk = true → ∃ n : Nat, CallValue ctx s0 ρ c (.int n)) ∧
+     (isByte = true → ∃ b : Nat, b < 256 ∧ CallValue ctx s0 ρ c (.int b))) →
+    ∀ {x : Row} {s' : Sym} {items rest : Items},
+    heldForWith ctx deeper holdOk isByte fuel seenF s c items = .ok ((x, s'), rest) →
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' x)) ∧ bounded s'.nvars x
-  | 0, _, _, _, _, _, _, _, _, _, _, _, _, _, h => by
+  | 0, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h => by
     unfold heldForWith at h
     exact (refuse_ok h).elim
-  | fuel + 1, seenF, ρ, s, st, H, wf, c, hc, hcv, x, s', items, rest, h => by
+  | fuel + 1, seenF, ρ, s, st, H, wf, c, hc, hcv, hdef, x, s', items, rest, h => by
     unfold heldForWith at h
     cases hk : knownValue s.spec c with
     | some v =>
@@ -1425,51 +1886,111 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
           next =>
             split at h
             next =>
-              obtain ⟨s1, r2, e2, h2⟩ := V.bind_ok h
-              obtain ⟨ρ1, c1⟩ := D e2 H wf hc hcv
-              cases hk1 : knownValue s1.spec c with
-              | some v =>
-                simp only [hk1] at h2
-                have := V.pure_ok h2
+              split at h
+              next hok =>
+                have := V.pure_ok h
                 injection this with h1 _
-                injection h1 with h1 h2'
-                subst h1 h2'
-                have m := knownValue_mem hk1
-                exact ⟨ρ1, c1, (c1.holds.spec _ m).2, (c1.wf.spec _ m).2⟩
-              | none =>
-                simp only [hk1] at h2
-                cases hsp : s1.spec with
-                | nil => simp only [hsp] at h2; exact (refuse_ok h2).elim
-                | cons sf more =>
-                  simp only [hsp] at h2
-                  cases sf with
-                  | value _ _ => exact (refuse_ok h2).elim
-                  | neq _ => exact (refuse_ok h2).elim
-                  | same ca cb =>
-                    simp only at h2
-                    split at h2
-                    next hbeq =>
-                      have hca : ca = c := beq_iff_eq.mp hbeq
-                      subst hca
-                      have hmem : SFact.same ca cb ∈ s1.spec := by rw [hsp]; exact List.mem_cons_self
-                      have hsame := c1.holds.spec _ hmem
-                      have hbd2 : cb.bounded s1.nvars := (c1.wf.spec _ hmem).2
-                      have hbd1 : ca.bounded s1.nvars := SCall.bounded_mono c1.mono hc
-                      obtain ⟨ρ2, c2, cv2, b2⟩ := heldForWith_sound D c1.holds c1.wf hbd2 hsame.2.1 h2
-                      have cv2_at_1 := (CallValue_agree hbd2 c2.agree _).mpr cv2
-                      have cv1_at_1 := (hsame.2.2 _).mpr cv2_at_1
-                      have cv1_at_2 := (CallValue_agree hbd1 c2.agree _).mp cv1_at_1
-                      exact ⟨ρ2, c1.then c2, cv1_at_2, b2⟩
-                    next => exact (refuse_ok h2).elim
-            next => exact (refuse_ok h).elim
+                injection h1 with h1 h2
+                subst h1 h2
+                cases isByte with
+                | true =>
+                  obtain ⟨b, hblt, hbval⟩ := hdef.2 rfl
+                  exact Sym.hold_carry H wf hc hcv hbval (fun _ => hblt)
+                | false =>
+                  have hhok : holdOk = true := by simpa using hok
+                  obtain ⟨n, hnval⟩ := hdef.1 hhok
+                  exact Sym.hold_carry H wf hc hcv hnval (fun hf => by cases hf)
+              next => exact (refuse_ok h).elim
+            next =>
+              split at h
+              next =>
+                obtain ⟨s1, r2, e2, h2⟩ := V.bind_ok h
+                obtain ⟨ρ1, c1⟩ := D e2 H wf hc hcv
+                cases hk1 : knownValue s1.spec c with
+                | some v =>
+                  simp only [hk1] at h2
+                  have := V.pure_ok h2
+                  injection this with h1 _
+                  injection h1 with h1 h2'
+                  subst h1 h2'
+                  have m := knownValue_mem hk1
+                  exact ⟨ρ1, c1, (c1.holds.spec _ m).2, (c1.wf.spec _ m).2⟩
+                | none =>
+                  simp only [hk1] at h2
+                  cases hsp : s1.spec with
+                  | nil => simp only [hsp] at h2; exact (refuse_ok h2).elim
+                  | cons sf more =>
+                    simp only [hsp] at h2
+                    cases sf with
+                    | value _ _ => exact (refuse_ok h2).elim
+                    | neq _ => exact (refuse_ok h2).elim
+                    | same ca cb =>
+                      simp only at h2
+                      split at h2
+                      next hbeq =>
+                        have hca : ca = c := beq_iff_eq.mp hbeq
+                        subst hca
+                        have hmem : SFact.same ca cb ∈ s1.spec := by rw [hsp]; exact List.mem_cons_self
+                        have hsame := c1.holds.spec _ hmem
+                        have hbd2 : cb.bounded s1.nvars := (c1.wf.spec _ hmem).2
+                        have hbd1 : ca.bounded s1.nvars := SCall.bounded_mono c1.mono hc
+                        have hdef2 : (holdOk = true → ∃ n : Nat, CallValue ctx s0 ρ1 cb (.int n)) ∧
+                            (isByte = true → ∃ b : Nat, b < 256 ∧ CallValue ctx s0 ρ1 cb (.int b)) := by
+                          constructor
+                          · intro hh
+                            obtain ⟨n, hn⟩ := hdef.1 hh
+                            exact ⟨n, (hsame.2.2 _).mp ((CallValue_agree hc c1.agree _).mp hn)⟩
+                          · intro hb
+                            obtain ⟨b, hblt, hbv⟩ := hdef.2 hb
+                            exact ⟨b, hblt, (hsame.2.2 _).mp ((CallValue_agree hc c1.agree _).mp hbv)⟩
+                        obtain ⟨ρ2, c2, cv2, b2⟩ := heldForWith_sound D c1.holds c1.wf hbd2 hsame.2.1 hdef2 h2
+                        have cv2_at_1 := (CallValue_agree hbd2 c2.agree _).mpr cv2
+                        have cv1_at_1 := (hsame.2.2 _).mpr cv2_at_1
+                        have cv1_at_2 := (CallValue_agree hbd1 c2.agree _).mp cv1_at_1
+                        exact ⟨ρ2, c1.then c2, cv1_at_2, b2⟩
+                      next => exact (refuse_ok h2).elim
+              next => exact (refuse_ok h).elim
 
 /-- The value the verifier takes a use of a definition to have is its value. -/
 theorem heldFor_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
+    {holdOk isByte : Bool}
     {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    {c : SCall} (hc : c.bounded s.nvars) (hcv : c.valid ctx s0 ρ) {x : Row} {s' : Sym} {items rest : Items}
-    (h : heldFor ctx deeper s c items = .ok ((x, s'), rest)) :
+    {c : SCall} (hc : c.bounded s.nvars) (hcv : c.valid ctx s0 ρ)
+    (hdef : (holdOk = true → ∃ n : Nat, CallValue ctx s0 ρ c (.int n)) ∧
+            (isByte = true → ∃ b : Nat, b < 256 ∧ CallValue ctx s0 ρ c (.int b)))
+    {x : Row} {s' : Sym} {items rest : Items}
+    (h : heldFor ctx deeper holdOk isByte s c items = .ok ((x, s'), rest)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' x)) ∧ bounded s'.nvars x :=
-  heldForWith_sound D H wf hc hcv h
+  heldForWith_sound D H wf hc hcv hdef h
+
+/-- A result taken where a number is needed (optionally permitting lazy `hold` when defined): the expression
+has that number as its value. -/
+theorem numberVWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
+    {holdOk : Bool} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    {env : List (String × Val)} {e : SExpr} {res : SRes} {x : Row} {s' : Sym} {items rest : Items}
+    (h : numberVWith ctx deeper holdOk s res items = .ok ((x, s'), rest)) (sem : res.sem ctx s0 ρ env e)
+    (bd : res.bounded s.nvars) (rv : res.valid ctx s0 ρ)
+    (hdef : holdOk = true → ∃ n : Nat, Value ctx.defs env e (.int n)) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Value ctx.defs env e (.int (ev ρ' x)) ∧ bounded s'.nvars x := by
+  cases res with
+  | list _ | bit _ => simp only [numberVWith] at h; exact (refuse_ok h).elim
+  | val v =>
+    cases v with
+    | region _ | slice _ _ _ | bool _ | seq _ _ _ => simp only [numberVWith] at h; exact (refuse_ok h).elim
+    | lin y =>
+      simp only [numberVWith] at h
+      have := V.pure_ok h
+      injection this with h1 _
+      injection h1 with h1 h2
+      subst h1 h2
+      exact ⟨ρ, Carried.here H wf, sem, bd⟩
+  | tail c isByte =>
+    simp only [numberVWith] at h
+    have hcdef : (holdOk = true → ∃ n : Nat, CallValue ctx s0 ρ c (.int n)) ∧
+        (isByte = true → ∃ b : Nat, b < 256 ∧ CallValue ctx s0 ρ c (.int b)) :=
+      ⟨fun hh => let ⟨n, hn⟩ := hdef hh; ⟨n, (sem.1 _).mp hn⟩, sem.2⟩
+    obtain ⟨ρ1, c1, cv, b⟩ := heldFor_sound D H wf bd rv hcdef h
+    exact ⟨ρ1, c1, (sem.1 _).mpr ((CallValue_agree bd c1.agree _).mpr cv), b⟩
 
 /-- A result taken where a number is needed: the expression has that number as its value. -/
 theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
@@ -1477,23 +1998,8 @@ theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym
     {env : List (String × Val)} {e : SExpr} {res : SRes} {x : Row} {s' : Sym} {items rest : Items}
     (h : numberV ctx deeper s res items = .ok ((x, s'), rest)) (sem : res.sem ctx s0 ρ env e) (bd : res.bounded s.nvars)
     (rv : res.valid ctx s0 ρ) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Value ctx.defs env e (.int (ev ρ' x)) ∧ bounded s'.nvars x := by
-  cases res with
-  | list _ | bit _ => simp only [numberV] at h; exact (refuse_ok h).elim
-  | val v =>
-    cases v with
-    | region _ | slice _ _ _ | bool _ | seq _ _ _ => simp only [numberV] at h; exact (refuse_ok h).elim
-    | lin y =>
-      simp only [numberV] at h
-      have := V.pure_ok h
-      injection this with h1 _
-      injection h1 with h1 h2
-      subst h1 h2
-      exact ⟨ρ, Carried.here H wf, sem, bd⟩
-  | tail c =>
-    simp only [numberV] at h
-    obtain ⟨ρ1, c1, cv, b⟩ := heldFor_sound D H wf bd rv h
-    exact ⟨ρ1, c1, (sem _).mpr ((CallValue_agree bd c1.agree _).mpr cv), b⟩
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Value ctx.defs env e (.int (ev ρ' x)) ∧ bounded s'.nvars x :=
+  numberVWith_sound D H wf h sem bd rv (fun hf => by cases hf)
 
 /-- A result taken as one of the things a definition is used with: the expression has that value. -/
 theorem argumentV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V Sym} (D : DeeperSound ctx s0 deeper)
@@ -1511,15 +2017,15 @@ theorem argumentV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V S
     injection h1 with h1 h2
     subst h1 h2
     exact ⟨ρ, Carried.here H wf, sem, bd, rv⟩
-  | tail c =>
+  | tail c isByte =>
     simp only [argumentV] at h
     obtain ⟨⟨x, s1⟩, r1, e1, h⟩ := V.bind_ok h
     have := V.pure_ok h
     injection this with h1 _
     injection h1 with h1 h2
     subst h1 h2
-    obtain ⟨ρ1, c1, cv, b⟩ := heldFor_sound D H wf bd rv e1
-    exact ⟨ρ1, c1, (sem _).mpr ((CallValue_agree bd c1.agree _).mpr cv), b, trivial⟩
+    obtain ⟨ρ1, c1, cv, b⟩ := heldFor_sound D H wf bd rv ⟨(fun hf => by cases hf), sem.2⟩ e1
+    exact ⟨ρ1, c1, (sem.1 _).mpr ((CallValue_agree bd c1.agree _).mpr cv), b, trivial⟩
 
 theorem binop_not_list (op : String) (a b : Int) (ls : List Val) :
     binop op (.int a) (.int b) ≠ some (.list ls) := by
@@ -1541,34 +2047,35 @@ theorem evalBin_sval_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {op : Str
 /-- An expression of the specification worked out on symbols: what comes out is what the expression means. -/
 theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Sym → SCall → V Sym}
     (D : DeeperSound ctx s0 deeper) (env : List (String × SVal)) :
-    ∀ (e : SExpr) {s s' : Sym} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State},
-    sevalWith ctx deeper env s e items = .ok ((res, s'), rest) → Holds ctx s0 ρ s st → WF ctx s →
+    ∀ (e : SExpr) {holdOk : Bool} {s s' : Sym} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State},
+    sevalWith ctx deeper holdOk env s e items = .ok ((res, s'), rest) → Holds ctx s0 ρ s st → WF ctx s →
     EnvB s.nvars env → EnvV ctx s0 ρ env →
+    (holdOk = true → EnvNonneg (semEnv ctx s0 ρ env) ∧ ∃ v, Value ctx.defs (semEnv ctx s0 ρ env) e v ∧ v.isScalar) →
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ res.sem ctx s0 ρ' (semEnv ctx s0 ρ' env) e ∧
       res.bounded s'.nvars ∧ res.valid ctx s0 ρ' := by
   intro e
   induction e with
   | list _ _ =>
-    intro s s' res items rest ρ st h H wf hb hv
+    intro holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     exact (refuse_ok h).elim
-  | letx _ _ _ _ _ => intro s s' res items rest ρ st h H wf hb hv; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | each _ _ _ _ _ _ _ => intro s s' res items rest ρ st h H wf hb hv; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | letx _ _ _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | each _ _ _ _ _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
   | slice a lo hi iha ihlo ihhi =>
-    intro s s' res items rest ρ st h H wf hb hv
+    intro holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     obtain ⟨⟨va, s1⟩, _, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨vlo, s2⟩, _, e2, h⟩ := V.bind_ok h
     obtain ⟨⟨vhi, s3⟩, _, e3, h⟩ := V.bind_ok h
     obtain ⟨⟨loR, s4⟩, _, e4, h⟩ := V.bind_ok h
     obtain ⟨⟨hiR, s5⟩, _, e5, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, sa, ba, _⟩ := iha e1 H wf hb hv
+    obtain ⟨ρ1, c1, sa, ba, _⟩ := iha e1 H wf hb hv (fun hf => by cases hf)
     have hb1 := hb.mono c1.mono
     have hv1 := hv.agree hb c1.agree
-    obtain ⟨ρ2, c2, slo, blo, vlo_v⟩ := ihlo e2 c1.holds c1.wf hb1 hv1
+    obtain ⟨ρ2, c2, slo, blo, vlo_v⟩ := ihlo e2 c1.holds c1.wf hb1 hv1 (fun hf => by cases hf)
     have hb2 := hb1.mono c2.mono
     have hv2 := hv1.agree hb1 c2.agree
-    obtain ⟨ρ3, c3, shi, bhi, vhi_v⟩ := ihhi e3 c2.holds c2.wf hb2 hv2
+    obtain ⟨ρ3, c3, shi, bhi, vhi_v⟩ := ihhi e3 c2.holds c2.wf hb2 hv2 (fun hf => by cases hf)
     have hb3 := hb2.mono c3.mono
     have sa2 := SRes.sem_agree sa ba hb1 c2.agree
     have sa3 := SRes.sem_agree sa2 (SRes.bounded_mono c2.mono ba) hb2 c3.agree
@@ -1591,7 +2098,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     have blo5 := bounded_mono c5.mono blo4
     have c15 := (((c1.then c2).then c3).then c4).then c5
     cases va with
-    | tail _ | list _ | bit _ => exact (refuse_ok h).elim
+    | tail _ _ | list _ | bit _ => exact (refuse_ok h).elim
     | val va =>
       cases va with
       | lin _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
@@ -1650,13 +2157,13 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [ev_add]; omega
           rw [haddNat, ← ev_sub] at hval
           exact ⟨ρ5, c15, hval, ⟨bounded_add ba5.1 blo5, bounded_sub bhi5 blo5⟩, trivial⟩
-  | withx _ _ _ _ => intro s s' res items rest ρ st h H wf hb hv; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | record _ _ _ => intro s s' res items rest ρ st h H wf hb hv; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | field _ _ _ => intro s s' res items rest ρ st h H wf hb hv; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | theNumber _ _ _ _ _ _ _ _ => intro s s' res items rest ρ st h H wf hb hv; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | thePower _ _ _ _ => intro s s' res items rest ρ st h H wf hb hv; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | withx _ _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | record _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | field _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | theNumber _ _ _ _ _ _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | thePower _ _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
   | num n =>
-    intro s s' res items rest ρ st h H wf hb hv
+    intro holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     split at h
     next => exact (refuse_ok h).elim
@@ -1667,7 +2174,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       subst e1 e2
       exact ⟨ρ, Carried.here H wf, by simpa [SRes.sem, semv] using Value.num (Int.not_lt.mp hn), bounded_const _ _, trivial⟩
   | name x =>
-    intro s s' res items rest ρ st h H wf hb hv
+    intro holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     cases hl : env.lookup x with
     | none => simp only [hl] at h; exact (refuse_ok h).elim
@@ -1679,7 +2186,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       subst e1 e2
       exact ⟨ρ, Carried.here H wf, Value.name (by rw [lookup_semEnv, hl]; rfl), hb _ (lookup_mem hl), hv _ (lookup_mem hl)⟩
   | nil =>
-    intro s s' res items rest ρ st h H wf hb hv
+    intro holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     have := V.pure_ok h
     injection this with hp _
@@ -1687,14 +2194,14 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     subst e1 e2
     exact ⟨ρ, Carried.here H wf, Values.nil, (fun _ m => by cases m), (fun _ m => by cases m)⟩
   | cons a more iha ihm =>
-    intro s s' res items rest ρ st h H wf hb hv
+    intro holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     obtain ⟨⟨v, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨vs, s2⟩, r2, e2, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, sa, ba, va_v⟩ := iha e1 H wf hb hv
+    obtain ⟨ρ1, c1, sa, ba, va_v⟩ := iha e1 H wf hb hv (fun hf => by cases hf)
     have hb1 := hb.mono c1.mono
     have hv1 := hv.agree hb c1.agree
-    obtain ⟨ρ2, c2, sm, bm, vm_v⟩ := ihm e2 c1.holds c1.wf hb1 hv1
+    obtain ⟨ρ2, c2, sm, bm, vm_v⟩ := ihm e2 c1.holds c1.wf hb1 hv1 (fun hf => by cases hf)
     have hb2 := hb1.mono c2.mono
     have sa2 := SRes.sem_agree sa ba hb1 c2.agree
     have va2 := SRes.valid_agree ba c2.agree va_v
@@ -1703,7 +2210,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     have sm3 := SRes.sem_agree sm bm hb2 c3.agree
     have vm3 := SRes.valid_agree bm c3.agree vm_v
     cases vs with
-    | tail _ | bit _ => exact (refuse_ok h).elim
+    | tail _ _ | bit _ => exact (refuse_ok h).elim
     | val _ => exact (refuse_ok h).elim
     | list vs =>
       simp only at h
@@ -1722,24 +2229,40 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         | head => exact vav
         | tail _ m => exact vm3 w m
   | bin op a b iha ihb =>
-    intro s s' res items rest ρ st h H wf hb hv
+    intro holdOk s s' res items rest ρ st h H wf hb hv hdef
     simp only [sevalWith] at h
     obtain ⟨⟨x, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨y, s2⟩, r2, e2, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, sa, ba, va_v⟩ := iha e1 H wf hb hv
+    have hdef_ab : holdOk = true → EnvNonneg (semEnv ctx s0 ρ env) ∧
+        ∃ xa xb : Int, Value ctx.defs (semEnv ctx s0 ρ env) a (.int xa) ∧ Value ctx.defs (semEnv ctx s0 ρ env) b (.int xb) := by
+      intro hh
+      obtain ⟨hnn, v, hvv, hsc⟩ := hdef hh
+      exact ⟨hnn, Value.bin_inv hvv hsc⟩
+    obtain ⟨ρ1, c1, sa, ba, va_v⟩ := iha e1 H wf hb hv (fun hh => by
+      obtain ⟨hnn, xa, _, hva, _⟩ := hdef_ab hh; exact ⟨hnn, .int xa, hva, trivial⟩)
     have hb1 := hb.mono c1.mono
     have hv1 := hv.agree hb c1.agree
-    obtain ⟨ρ2, c2, sb, bb, vb_v⟩ := ihb e2 c1.holds c1.wf hb1 hv1
+    have heq1 := semEnv_agree (ctx := ctx) (s0 := s0) hb c1.agree
+    obtain ⟨ρ2, c2, sb, bb, vb_v⟩ := ihb e2 c1.holds c1.wf hb1 hv1 (fun hh => by
+      obtain ⟨hnn, _, xb, _, hvb⟩ := hdef_ab hh; rw [← heq1]; exact ⟨hnn, .int xb, hvb, trivial⟩)
     have hb2 := hb1.mono c2.mono
+    have heq2 := heq1.trans (semEnv_agree (ctx := ctx) (s0 := s0) hb1 c2.agree)
     have sa2 := SRes.sem_agree sa ba hb1 c2.agree
     have va2 := SRes.valid_agree ba c2.agree va_v
     obtain ⟨⟨xr, s3⟩, r3, e3, h⟩ := V.bind_ok h
     obtain ⟨⟨yr, s4⟩, r4, e4, h⟩ := V.bind_ok h
-    obtain ⟨ρ3, c3, vx, bx⟩ := numberV_sound D c2.holds c2.wf e3 sa2 (SRes.bounded_mono c2.mono ba) va2
+    obtain ⟨ρ3, c3, vx, bx⟩ := numberVWith_sound D c2.holds c2.wf e3 sa2 (SRes.bounded_mono c2.mono ba) va2 (fun hh => by
+      obtain ⟨hnn, xa, _, hva, _⟩ := hdef_ab hh
+      have hnnxa : 0 ≤ xa := Value.nonneg hnn hva
+      rw [← heq2]; exact ⟨xa.toNat, by rw [Int.toNat_of_nonneg hnnxa]; exact hva⟩)
     have hb3 := hb2.mono c3.mono
+    have heq3 := heq2.trans (semEnv_agree (ctx := ctx) (s0 := s0) hb2 c3.agree)
     have sb3 := SRes.sem_agree sb bb hb2 c3.agree
     have vb3 := SRes.valid_agree bb c3.agree vb_v
-    obtain ⟨ρ4, c4, vy, by'⟩ := numberV_sound D c3.holds c3.wf e4 sb3 (SRes.bounded_mono c3.mono bb) vb3
+    obtain ⟨ρ4, c4, vy, by'⟩ := numberVWith_sound D c3.holds c3.wf e4 sb3 (SRes.bounded_mono c3.mono bb) vb3 (fun hh => by
+      obtain ⟨hnn, _, xb, _, hvb⟩ := hdef_ab hh
+      have hnnxb : 0 ≤ xb := Value.nonneg hnn hvb
+      rw [← heq3]; exact ⟨xb.toNat, by rw [Int.toNat_of_nonneg hnnxb]; exact hvb⟩)
     have hb4 := hb3.mono c4.mono
     have vx4 : Value ctx.defs (semEnv ctx s0 ρ4 env) a (.int (ev ρ4 xr)) := by
       rw [← semEnv_agree hb3 c4.agree, ← semEnv_agree hb2 c3.agree, ← ev_agree bx c4.agree]; exact vx
@@ -1802,25 +2325,35 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres, evalBin_sval_valid hz⟩
               · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres, trivial⟩
   | index a i iha ihi =>
-    intro s s' res items rest ρ st h H wf hb hv
+    intro holdOk s s' res items rest ρ st h H wf hb hv hdef
     simp only [sevalWith] at h
     obtain ⟨⟨x, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨y, s2⟩, r2, e2, h⟩ := V.bind_ok h
     obtain ⟨⟨o, s2b⟩, r2b, e2b, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, sa, ba, va_v⟩ := iha e1 H wf hb hv
+    obtain ⟨ρ1, c1, sa, ba, va_v⟩ := iha e1 H wf hb hv (fun hf => by cases hf)
     have hb1 := hb.mono c1.mono
     have hv1 := hv.agree hb c1.agree
-    obtain ⟨ρ2, c2, sb, bb, vb_v⟩ := ihi e2 c1.holds c1.wf hb1 hv1
+    have heq1 := semEnv_agree (ctx := ctx) (s0 := s0) hb c1.agree
+    have hdef_i : holdOk = true → EnvNonneg (semEnv ctx s0 ρ env) ∧ ∃ k : Int, Value ctx.defs (semEnv ctx s0 ρ env) i (.int k) := by
+      intro hh
+      obtain ⟨hnn, _, hvv, _⟩ := hdef hh
+      exact ⟨hnn, Value.index_inv hvv⟩
+    obtain ⟨ρ2, c2, sb, bb, vb_v⟩ := ihi e2 c1.holds c1.wf hb1 hv1 (fun hh => by
+      obtain ⟨hnn, k, hvk⟩ := hdef_i hh; rw [← heq1]; exact ⟨hnn, .int k, hvk, trivial⟩)
     have hb2 := hb1.mono c2.mono
+    have heq2 := heq1.trans (semEnv_agree (ctx := ctx) (s0 := s0) hb1 c2.agree)
     have sa2 := SRes.sem_agree sa ba hb1 c2.agree
     have va2 := SRes.valid_agree ba c2.agree va_v
-    obtain ⟨ρ2b, c2b, v_o, bo⟩ := numberV_sound D c2.holds c2.wf e2b sb bb vb_v
+    obtain ⟨ρ2b, c2b, v_o, bo⟩ := numberVWith_sound D c2.holds c2.wf e2b sb bb vb_v (fun hh => by
+      obtain ⟨hnn, k, hvk⟩ := hdef_i hh
+      have hnnk : 0 ≤ k := Value.nonneg hnn hvk
+      rw [← heq2]; exact ⟨k.toNat, by rw [Int.toNat_of_nonneg hnnk]; exact hvk⟩)
     have hb2b := hb2.mono c2b.mono
     have sa2b := SRes.sem_agree sa2 (SRes.bounded_mono c2.mono ba) hb2 c2b.agree
     have ba2b := SRes.bounded_mono (Nat.le_trans c2.mono c2b.mono) ba
     have va2b := SRes.valid_agree (SRes.bounded_mono c2.mono ba) c2b.agree va2
     cases x with
-    | tail _ | list _ | bit _ => exact (refuse_ok h).elim
+    | tail _ _ | list _ | bit _ => exact (refuse_ok h).elim
     | val x =>
       cases x with
       | lin _ | bool _ => exact (refuse_ok h).elim
@@ -1872,7 +2405,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           rw [semvArgs_eq, List.map_map]
           refine List.map_congr_left fun oa _ => ?_
           cases oa <;> rfl
-        obtain ⟨b_ex, hb_ex⟩ := hva_k (ev ρ2b o).toNat hk_lt
+        obtain ⟨b_ex, hb_lt, hb_ex⟩ := hva_k (ev ρ2b o).toNat hk_lt
         cases hfd : findDef ctx.defs f with
         | none => rw [hfd] at hb_ex; cases hb_ex
         | some d =>
@@ -1883,7 +2416,9 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             unfold seqByteVal; simp only [hfd, hex, ↓reduceDIte]
           have hcall_choose : CallValue ctx s0 ρ2b ⟨f, args.map (·.getD (.lin o))⟩ (.int hex.choose) := by
             unfold CallValue; simp only [hfd, hevaled]; exact hex.choose_spec
-          intro x_val
+          have hcall_bex : CallValue ctx s0 ρ2b ⟨f, args.map (·.getD (.lin o))⟩ (.int b_ex) := by
+            unfold CallValue; simp only [hfd, hevaled, ← hmap_k]; exact hb_ex
+          refine ⟨fun x_val => ?_, fun _ => ⟨b_ex, hb_lt, hcall_bex⟩⟩
           constructor
           · intro hv_idx
             have heq := Value.unique hv_idx hval_idx
@@ -1940,12 +2475,12 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         rw [hidx, ← Nat.add_assoc]
         exact Value.index sa3 vo3 p_o0 (sliceBytes_get s0.mem (s0.reg base) (ev ρ3 off).toNat (ev ρ3 slen).toNat (ev ρ3 o).toNat (by omega))
   | call f args iha =>
-    intro s s' res items rest ρ st h H wf hb hv
+    intro holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     obtain ⟨⟨vs, s1⟩, r1, e1, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, sa, ba, va_v⟩ := iha e1 H wf hb hv
+    obtain ⟨ρ1, c1, sa, ba, va_v⟩ := iha e1 H wf hb hv (fun hf => by cases hf)
     cases vs with
-    | tail _ | bit _ => exact (refuse_ok h).elim
+    | tail _ _ | bit _ => exact (refuse_ok h).elim
     | val _ => exact (refuse_ok h).elim
     | list vs =>
       simp only at h
@@ -1953,23 +2488,27 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       subst hs
       exact ⟨ρ1, c1, sem, bd, rv⟩
   | ifx c a b ihc iha ihb =>
-    intro s s' res items rest ρ st h H wf hb hv
+    intro holdOk s s' res items rest ρ st h H wf hb hv hdef
     simp only [sevalWith] at h
     obtain ⟨⟨cv, s1⟩, r1, e1, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, sc, bc, _⟩ := ihc e1 H wf hb hv
+    obtain ⟨ρ1, c1, sc, bc, _⟩ := ihc e1 H wf hb hv (fun hh => by
+      obtain ⟨hnn, _, hvv, _⟩ := hdef hh
+      obtain ⟨t, htc⟩ := Value.ifx_cond_inv hvv
+      exact ⟨hnn, .bool t, htc, trivial⟩)
     have hb1 := hb.mono c1.mono
     have hv1 := hv.agree hb c1.agree
+    have heq1 := semEnv_agree (ctx := ctx) (s0 := s0) hb c1.agree
     cases cv with
-    | tail _ => exact (refuse_ok h).elim
+    | tail _ _ => exact (refuse_ok h).elim
     | list _ => exact (refuse_ok h).elim
     | bit r =>
       simp only at h
       obtain ⟨⟨ra, s2⟩, r2, e2, h⟩ := V.bind_ok h
       obtain ⟨⟨rb, s3⟩, r3, e3, h⟩ := V.bind_ok h
-      obtain ⟨ρ2, c2, sra, bra, vra⟩ := iha e2 c1.holds c1.wf hb1 hv1
+      obtain ⟨ρ2, c2, sra, bra, vra⟩ := iha e2 c1.holds c1.wf hb1 hv1 (fun hf => by cases hf)
       have hb2 := hb1.mono c2.mono
       have hv2 := hv1.agree hb1 c2.agree
-      obtain ⟨ρ3, c3, srb, brb, vrb⟩ := ihb e3 c2.holds c2.wf hb2 hv2
+      obtain ⟨ρ3, c3, srb, brb, vrb⟩ := ihb e3 c2.holds c2.wf hb2 hv2 (fun hf => by cases hf)
       have hb3 := hb2.mono c3.mono
       have sc3 := SRes.sem_agree (SRes.sem_agree sc bc hb1 c2.agree) (SRes.bounded_mono c2.mono bc) hb2 c3.agree
       have sra3 := SRes.sem_agree sra bra hb2 c3.agree
@@ -2266,7 +2805,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             refine ⟨ρ3, c13, ⟨ha0, ha1, ?_⟩, bra3, trivial⟩
             rw [hr1'] at hvc
             exact (Value.ifx hvc _).mpr hva
-        | tail _ | list _ => simp only at h; exact bit_num h
+        | tail _ _ | list _ => simp only at h; exact bit_num h
       | val va =>
         cases va with
         | bool ta =>
@@ -2362,9 +2901,9 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 · rw [h0] at hvc; exact (Value.ifx hvc _).mpr srb
                 · rw [h1] at hvc; exact (Value.ifx hvc _).mpr sra3
             | lin _ | region _ | slice _ _ _ | seq _ _ _ => simp only at h; exact bit_num h
-          | tail _ | list _ => simp only at h; exact bit_num h
+          | tail _ _ | list _ => simp only at h; exact bit_num h
         | lin _ | region _ | slice _ _ _ | seq _ _ _ => simp only at h; exact bit_num h
-      | tail _ | list _ => simp only at h; exact bit_num h
+      | tail _ _ | list _ => simp only at h; exact bit_num h
     | val cv =>
       cases cv with
       | lin _ | region _ | slice _ _ _ | seq _ _ _ => exact (refuse_ok h).elim
@@ -2374,7 +2913,11 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         | true =>
           simp only [if_true] at h
           obtain ⟨⟨r, s2⟩, r2, e2, h⟩ := V.bind_ok h
-          obtain ⟨ρ2, c2, sr, br, vr⟩ := iha e2 c1.holds c1.wf hb1 hv1
+          obtain ⟨ρ2, c2, sr, br, vr⟩ := iha e2 c1.holds c1.wf hb1 hv1 (fun hh => by
+            obtain ⟨hnn, v, hvv, hsc⟩ := hdef hh
+            rw [← heq1]
+            have hvc : Value ctx.defs (semEnv ctx s0 ρ env) c (.bool true) := by rw [heq1]; exact sc
+            exact ⟨hnn, v, (Value.ifx hvc v).mp hvv, hsc⟩)
           have sc2 := SRes.sem_agree sc bc hb1 c2.agree
           simp only [SRes.sem, semv] at sc2
           obtain ⟨hres, hs, nl⟩ := ifx_finish h
@@ -2383,12 +2926,16 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           cases r with
           | list vs => exact (nl vs rfl).elim
           | val v => exact (Value.ifx sc2 _).mpr sr
-          | tail c' => exact fun x => (Value.ifx sc2 x).trans (sr x)
+          | tail c' isByte => exact ⟨fun x => (Value.ifx sc2 x).trans (sr.1 x), sr.2⟩
           | bit r' => exact ⟨sr.1, sr.2.1, (Value.ifx sc2 _).mpr sr.2.2⟩
         | false =>
           simp only [Bool.false_eq_true, if_false] at h
           obtain ⟨⟨r, s2⟩, r2, e2, h⟩ := V.bind_ok h
-          obtain ⟨ρ2, c2, sr, br, vr⟩ := ihb e2 c1.holds c1.wf hb1 hv1
+          obtain ⟨ρ2, c2, sr, br, vr⟩ := ihb e2 c1.holds c1.wf hb1 hv1 (fun hh => by
+            obtain ⟨hnn, v, hvv, hsc⟩ := hdef hh
+            rw [← heq1]
+            have hvc : Value ctx.defs (semEnv ctx s0 ρ env) c (.bool false) := by rw [heq1]; exact sc
+            exact ⟨hnn, v, (Value.ifx hvc v).mp hvv, hsc⟩)
           have sc2 := SRes.sem_agree sc bc hb1 c2.agree
           simp only [SRes.sem, semv] at sc2
           obtain ⟨hres, hs, nl⟩ := ifx_finish h
@@ -2397,7 +2944,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           cases r with
           | list vs => exact (nl vs rfl).elim
           | val v => exact (Value.ifx sc2 _).mpr sr
-          | tail c' => exact fun x => (Value.ifx sc2 x).trans (sr x)
+          | tail c' isByte => exact ⟨fun x => (Value.ifx sc2 x).trans (sr.1 x), sr.2⟩
           | bit r' => exact ⟨sr.1, sr.2.1, (Value.ifx sc2 _).mpr sr.2.2⟩
 
 /-! ## Uses of definitions: opening one, and which are the same -/
@@ -2450,13 +2997,13 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       obtain ⟨⟨res, s1⟩, r1, e1, h⟩ := V.bind_ok h
       have hbenv : EnvB s.nvars (d.params.zip c.args) := fun nv m => hc nv.2 (mem_zip_right m)
       have hvenv : EnvV ctx s0 ρ (d.params.zip c.args) := fun nv m => hcv nv.2 (mem_zip_right m)
-      obtain ⟨ρ1, c1, sem, bd, rv⟩ := sevalWith_sound E D _ d.body e1 H wf hbenv hvenv
+      obtain ⟨ρ1, c1, sem, bd, rv⟩ := sevalWith_sound E D _ d.body e1 H wf hbenv hvenv (fun hf => by cases hf)
       rw [semEnv_zip] at sem
       have hc1 := SCall.bounded_mono c1.mono hc
       have hcv1 := (SCall.valid_agree hc c1.agree).mp hcv
       cases res with
       | list _ | bit _ => exact (refuse_ok h).elim
-      | tail c' =>
+      | tail c' _ =>
         simp only at h
         have := V.pure_ok h
         injection this with h1 _
@@ -2464,7 +3011,7 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
         refine ⟨ρ1, c1.agree, c1.mono, c1.holds.withSpec _ ⟨hcv1, rv, ?_⟩, c1.wf.withSpec _ ⟨hc1, bd⟩⟩
         intro x
         simp only [CallValue, hd]
-        exact sem x
+        exact sem.1 x
       | val v =>
         cases v with
         | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
@@ -2535,8 +3082,20 @@ theorem seval_sound_v {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     seval ctx env s e items = .ok ((res, s'), rest) → Holds ctx s0 ρ s st → WF ctx s →
     EnvB s.nvars env → EnvV ctx s0 ρ env →
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ res.sem ctx s0 ρ' (semEnv ctx s0 ρ' env) e ∧
-      res.bounded s'.nvars ∧ res.valid ctx s0 ρ' :=
-  fun e => sevalWith_sound E (opener_sound E DEEP) env e
+      res.bounded s'.nvars ∧ res.valid ctx s0 ρ' := by
+  intro e s s' res items rest ρ st h H wf hb hv
+  exact sevalWith_sound E (opener_sound E DEEP) env e (holdOk := false) h H wf hb hv (fun hf => by cases hf)
+
+/-- An expression of a verified callee's `returns` postcondition worked out on symbols with lazy `t hold`. -/
+theorem sevalAssume_sound_v {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (env : List (String × SVal)) :
+    ∀ (e : SExpr) {s s' : Sym} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State},
+    sevalAssume ctx env s e items = .ok ((res, s'), rest) → Holds ctx s0 ρ s st → WF ctx s →
+    EnvB s.nvars env → EnvV ctx s0 ρ env →
+    EnvNonneg (semEnv ctx s0 ρ env) → (∃ v, Value ctx.defs (semEnv ctx s0 ρ env) e v ∧ v.isScalar) →
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ res.sem ctx s0 ρ' (semEnv ctx s0 ρ' env) e ∧
+      res.bounded s'.nvars ∧ res.valid ctx s0 ρ' := by
+  intro e s s' res items rest ρ st h H wf hb hv hnn hval
+  exact sevalWith_sound E (opener_sound E DEEP) env e (holdOk := true) h H wf hb hv (fun _ => ⟨hnn, hval⟩)
 
 theorem seval_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (env : List (String × SVal)) :
     ∀ (e : SExpr) {s s' : Sym} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State},

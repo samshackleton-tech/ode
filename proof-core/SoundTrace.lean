@@ -2687,8 +2687,10 @@ theorem symLoadFrameRun_lin {s s1 : Sym} {addr : Row} {val : EV} {items rest : I
     simp only [hp] at h
     obtain ⟨_, _, _, h⟩ := V.bind_ok h
     obtain ⟨_, _, _, h⟩ := V.bind_ok h
-    have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2
-    exact ⟨⟨_, rfl⟩, rfl, rfl⟩
+    cases hkv : knownValue s.spec (fr.callAt (Lin.sub (Lin.sub addr (Lin.var RSP)) (Lin.const fr.off))) <;> (
+      rw [hkv] at h
+      have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2
+      exact ⟨⟨_, rfl⟩, rfl, rfl⟩)
 
 theorem symLoadFixed_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} {items rest : Items}
     (h : symLoadFixed ctx s addr sz items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by

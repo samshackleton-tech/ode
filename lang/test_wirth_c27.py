@@ -3,7 +3,7 @@
 1. Preserve pure local helper `fn` `returns` & `below` contracts across `place` (`inline fn`, `join`, loops).
 2. Do not emit auto-`JoinStmt` for `inline fn` inside non-linear branch guards (`||`, `!= K`, `else` of `== K`).
 3. Six targeted live diagnostics:
-   (3a) call-site compound `returns` wrapping `def` calls inside arithmetic (`+`, `*`, `%`),
+   (3a) call-site compound `returns` wrapping `def` calls inside arithmetic (`+`, `*`, `%`) now proves directly via lazy `t hold`,
    (3b) translate internal helper symbols (`h0`, `h1`, ...) back to source `fn` names in refusals,
    (3c) pinpoint `returns ... below K` postcondition mismatch at `ret` / tail-call,
    (3d) name the heaviest callee in stack-budget breakdown (`callees N B (via `fn`: N B)`),
@@ -166,8 +166,8 @@ fn check_ok_fn(w: u64) -> u64
         rc, out = _pack_source(src, "check_ok_fn", target="arm64")
         self.assertEqual(rc, 0, f"expected check_ok_fn to prove (got rc={rc}):\n{out}")
 
-    def test_3a_compound_returns_call_site_hint(self):
-        """Calling a helper whose `returns` combines def calls inside arithmetic gives a direct hint."""
+    def test_3a_compound_returns_call_site_proves(self):
+        """Calling a helper whose `returns` combines def calls inside arithmetic proves via lazy `t hold`."""
         src = """
 def f1(w) { if w == 7 then 2 else 0 }
 def f2(w) { if w == 7 then 3 else 0 }
@@ -193,10 +193,7 @@ fn caller_fn(w: u64) -> u64
 }
 """
         rc, out = _pack_source(src, "caller_fn", target="arm64")
-        self.assertNotEqual(rc, 0, "expected compound returns call site to refuse")
-        self.assertIn("packed_pair", out)
-        self.assertIn("compound `returns`", out)
-        self.assertIn("one bare", out)
+        self.assertEqual(rc, 0, f"expected compound returns call site to prove (got rc={rc}):\n{out}")
 
     def test_3b_internal_helper_symbol_translated_in_disjoint_refusal(self):
         """Refusals naming internal canonical helper symbols (`h0`, `h1`, ...) show the source `fn` name."""

@@ -10,8 +10,8 @@ use crate::arith::{
     r_word, rem_floor_pos, FactList, Int, Row, M32_U64, M64_U64, W32_U64,
 };
 use crate::expr::{
-    entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at, sym_low,
-    sym_quot, sym_split, w_known_or,
+    entail, get_byte, held_values, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at,
+    sym_low, sym_quot, sym_split, w_known_or,
 };
 use crate::parser::ProofStream;
 use crate::state::{FlagRel, FnCtx, FrameRun, SpecVal, SymState};
@@ -308,12 +308,18 @@ fn sym_load_frame_run(
         &r_sub(&r_const_i64(fr.off + fr.len as i64 - 1), &off),
         stream,
     )?;
+    let call_val = fr.call_at(&idx);
+    if let Some((_, rv)) = held_values(st).into_iter().find(|(c0, _)| *c0 == call_val) {
+        st.facts.push(rv.clone());
+        st.facts.push(r_sub(&r_const_i64(255), &rv));
+        return Ok((TableVal::Row(rv), true));
+    }
     let v = st.nvars;
     st.nvars += 1;
     let vr = r_var(v);
     st.facts.push(vr.clone());
     st.facts.push(r_sub(&r_const_i64(255), &vr));
-    st.eqs.insert(0, (fr.call_at(&idx), SpecVal::Row(vr.clone())));
+    st.eqs.insert(0, (call_val, SpecVal::Row(vr.clone())));
     Ok((TableVal::Row(vr), true))
 }
 

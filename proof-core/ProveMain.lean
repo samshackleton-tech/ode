@@ -407,7 +407,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           | .val (.lin v) => do
             entail s1.facts (Lin.sub v (s1.reg rr))
             entail s1.facts (Lin.sub (s1.reg rr) v)
-          | .tail c => do
+          | .tail c _ => do
             let _ ← specGoal ctx 32 s1 (.value c (s1.reg rr))
             pure ()
           | _ => refuse "a function returns a number"

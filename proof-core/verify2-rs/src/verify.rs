@@ -17,7 +17,7 @@ use crate::calls::{
 use crate::expr::{
     as_num, assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of,
     entail, entail_eq,
-    eval_sexpr, expand_eq, filled_bytes, lanes_shown, linpre_row, quot_rem, range_shown,
+    eval_sexpr, eval_sexpr_num, expand_eq, filled_bytes, lanes_shown, linpre_row, quot_rem, range_shown,
     refute_dead, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg,
 };
 use crate::parser::{
@@ -455,10 +455,8 @@ fn check_return_body(
                 return Err("ensures range arguments do not match loop place".to_string());
             }
         }
-        let lo_raw = eval_sexpr(ctx, lo_e, &ctx.env, st_r, Some(stream))?;
-        let top_raw = eval_sexpr(ctx, hi_e, &ctx.env, st_r, Some(stream))?;
-        let lo_v = as_num(ctx, lo_raw, &ctx.env, st_r, Some(stream))?;
-        let top_v = as_num(ctx, top_raw, &ctx.env, st_r, Some(stream))?;
+        let lo_v = eval_sexpr_num(ctx, lo_e, &ctx.env, st_r, Some(stream))?;
+        let top_v = eval_sexpr_num(ctx, hi_e, &ctx.env, st_r, Some(stream))?;
         entail(&st_r.facts, &lo_v, stream)?;
         entail(&st_r.facts, &r_scale_i64(-1, &lo_v), stream)?;
         entail(&st_r.facts, &r_sub(&top_v, &r_const_u64(hi_n as u64)), stream)?;

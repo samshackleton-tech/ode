@@ -116,7 +116,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       | lin x =>
         cases y with
         | list _ | bit _ => exact (refuse_ok h).elim
-        | tail c =>
+        | tail c _ =>
           simp only at h
           split at h
           next hop =>
@@ -128,7 +128,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             have fe : op = "==" := by simpa using hop
             subst fe
             refine ⟨ρ2, c1.then c2, all_nil, all_one ⟨bb, ba2⟩, all_one vb, ?_⟩
-            rw [asserts_symm, asserts_call sb sa2]
+            rw [asserts_symm, asserts_call sb.1 sa2]
             exact ⟨fun hh => (hh.2 _ (List.mem_singleton.mpr rfl)).2, fun hh => ⟨norow, all_one ⟨vb, hh⟩⟩⟩
           next => exact (refuse_ok h).elim
         | val vy =>
@@ -246,10 +246,10 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                         simp only [List.mem_singleton] at m; subst m
                         rw [holds_iff]; simp only [ev_sub, ev_const]; omega
                     next => exact (refuse_ok h).elim
-    | tail c =>
+    | tail c _ =>
       cases y with
       | list _ | bit _ => exact (refuse_ok h).elim
-      | tail c' =>
+      | tail c' _ =>
         simp only at h
         split at h
         next hop =>
@@ -265,11 +265,11 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           constructor
           · intro hh v
             have := (hh.2 _ (List.mem_singleton.mpr rfl)).2.2 v
-            exact (sa2 v).trans (this.trans (sb v).symm)
+            exact (sa2.1 v).trans (this.trans (sb.1 v).symm)
           · intro hh
             refine ⟨norow, fun f m => ?_⟩
             simp only [List.mem_singleton] at m; subst m
-            exact ⟨va2, vb, fun v => (sa2 v).symm.trans ((hh v).trans (sb v))⟩
+            exact ⟨va2, vb, fun v => (sa2.1 v).symm.trans ((hh v).trans (sb.1 v))⟩
         next => exact (refuse_ok h).elim
       | val vy =>
         cases vy with
@@ -286,7 +286,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             have fe : op = "==" := by simpa using hop
             subst fe
             refine ⟨ρ2, c1.then c2, all_nil, all_one ⟨ba2, bb⟩, all_one va2, ?_⟩
-            rw [asserts_call sa2 sb]
+            rw [asserts_call sa2.1 sb]
             exact ⟨fun hh => (hh.2 _ (List.mem_singleton.mpr rfl)).2, fun hh => ⟨norow, all_one ⟨va2, hh⟩⟩⟩
           next => exact (refuse_ok h).elim
 

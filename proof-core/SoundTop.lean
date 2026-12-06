@@ -520,14 +520,14 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
         have : ev ρ1 v = (st.reg ctx.contract.retReg : Int) := by omega
         rw [this] at sem
         exact sem
-    | tail c =>
+    | tail c _ =>
       simp only at h
       obtain ⟨s2, r2, g1, h⟩ := V.bind_ok h
       obtain ⟨ρ2, c2, gh⟩ := specGoal_sound E 32 g1 c1.holds c1.wf ⟨bd, c1.wf.reg ctx.contract.retReg lt0⟩ rv
       simp only [SFact.holds] at gh
       have gh2 := gh.2
       rw [← ev_agree (c1.wf.reg ctx.contract.retReg lt0) c2.agree, ← hrax] at gh2
-      exact (sem _).mpr ((CallValue_agree bd c2.agree _).mpr gh2)
+      exact (sem.1 _).mpr ((CallValue_agree bd c2.agree _).mpr gh2)
   · intro r
     by_cases hr : r = RSP
     · subst hr; rw [hsp1, hrsp]; exact habove
@@ -1287,7 +1287,7 @@ theorem symRevealReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           have : ev ρ1 v = (st.reg r : Int) := by omega
           rw [this] at sem
           exact ⟨hr, hcl, rfl, sem⟩
-      | tail c =>
+      | tail c _ =>
         simp only at h
         obtain ⟨s2, r2, g1, h⟩ := V.bind_ok h
         have hp := V.pure_ok h; injection hp with hs' _; subst hs'
@@ -1295,7 +1295,7 @@ theorem symRevealReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
         simp only [SFact.holds] at gh
         have gh2 := gh.2
         rw [← ev_agree (c1.wf.reg r hr) c2.agree, ← hreg] at gh2
-        exact ⟨hr, hcl, rfl, (sem _).mpr ((CallValue_agree bd c2.agree _).mpr gh2)⟩
+        exact ⟨hr, hcl, rfl, (sem.1 _).mpr ((CallValue_agree bd c2.agree _).mpr gh2)⟩
 
 theorem symClears_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) :
     ∀ (fuel : Nat) {pc : Nat} {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State},

@@ -735,6 +735,298 @@ fn three_phase(out: 32 bytes, src: 32 bytes, n: number)
                     )
                     self.assertEqual(res.get("verdict"), "shown", f"{arch} sequential writes failed: {res}")
 
+    def test_11_lazy_hold_seq_compound_returns_both_isas(self):
+        """Two-layer `SVal.seq` byte reads (depth > DEEP=8) plus compound `returns` (`u32_le(b, 11)
+        + 2^32 * (b[15] % 16)`) verify via lazy `t hold` on BOTH ISAs and BOTH verifiers."""
+        src_clean = r"""
+def d0(a, i) { (a[i] + 1) % 256 }
+def d1(a, i) { d0(a, i) }
+def d2(a, i) { d1(a, i) }
+def d3(a, i) { d2(a, i) }
+def d4(a, i) { d3(a, i) }
+def d5(a, i) { d4(a, i) }
+def l1_bytes(a) { [d5(a, i) for i in 0..16] }
+def e0(b, i) { if i == 15 then b[i] % 16 else b[i] }
+def e1(b, i) { e0(b, i) }
+def e2(b, i) { e1(b, i) }
+def e3(b, i) { e2(b, i) }
+def e4(b, i) { e3(b, i) }
+def l2_bytes(b) { [e4(b, i) for i in 0..16] }
+def u32_le(b, o) { b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3] }
+def r2_of(b) { u32_le(b, 11) + 4294967296 * (b[15] % 16) }
+
+fn make_l1(dst: 16 bytes, src: 16 bytes)
+    requires disjoint(dst, src, 1)
+    ensures dst = l1_bytes(src)
+{
+    for i in 0..16
+        writes dst[.. i] = l1_bytes(src)
+    {
+        dst[i] := (src[i] + 1) & 255
+    }
+}
+
+fn make_l2(dst: 16 bytes, k: 16 bytes)
+    requires disjoint(dst, k, 1)
+    ensures dst = l2_bytes(k)
+{
+    for i in 0..16
+        writes dst[.. i] = l2_bytes(k)
+    {
+        let b: u64 := k[i]
+        if i == 15 {
+            dst[i] := b & 15
+        } else {
+            dst[i] := b
+        }
+    }
+}
+
+fn read_r2(b: 16 bytes) -> u64
+    returns u32_le(b, 11) + 4294967296 * (b[15] % 16)
+{
+    let w: u64 := b[11] + 256 * b[12] + 65536 * b[13] + 16777216 * b[14]
+    let hi: u64 := b[15] & 15
+    return w + 4294967296 * hi
+}
+
+fn read_u32(b: 16 bytes) -> u64
+    returns u32_le(b, 11) below 4294967296
+{
+    return b[11] + 256 * b[12] + 65536 * b[13] + 16777216 * b[14]
+}
+
+fn top_r2(src: 16 bytes) -> u64
+    returns 0
+    stack 256
+{
+    buf b1[16] align 16
+    buf b2[16] align 16
+    make_l1(b1, src)
+    make_l2(b2, b1)
+    let r: u64 := read_r2(b2)
+    let w: u64 := read_u32(b2)
+    let b15: u64 := b2[15]
+    let expect: u64 := w + 4294967296 * (b15 & 15)
+    return r - expect
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ode_p = os.path.join(td, "lazy_r2.ode")
+            with open(ode_p, "w", encoding="utf-8") as f:
+                f.write(src_clean)
+            for arch in ("x86_64", "arm64"):
+                with self.subTest(arch=arch):
+                    pf_p = os.path.join(td, f"r2_{arch}.proof")
+                    res = ode_audit.pack_verified(
+                        ode_p, None,
+                        os.path.join(td, f"r2_{arch}.o"),
+                        pf_p,
+                        fn_name="top_r2", target=arch, c_abi=True,
+                        verifier="both",
+                    )
+                    self.assertEqual(res.get("verdict"), "shown", f"{arch} lazy_r2 failed: {res}")
+                    with open(pf_p, encoding="utf-8") as pf:
+                        self.assertIn("t hold", pf.read(), f"{arch} expected `t hold` in proof")
+
+    def test_12_lazy_hold_deep_scalar_returns_and_fallback_both_isas(self):
+        """Compound `returns` over deep non-`.seq` scalar defs (> DEEP=8) proves via `t hold`,
+        and `if small_flag(x) < 10` falls back cleanly from `t hold` to `t open` on BOTH ISAs."""
+        src_deep = r"""
+def s0(x) { (x + 3) % 128 }
+def s1(x) { s0(x) }
+def s2(x) { s1(x) }
+def s3(x) { s2(x) }
+def s4(x) { s3(x) }
+def s5(x) { s4(x) }
+def s6(x) { s5(x) }
+def s7(x) { s6(x) }
+def s8(x) { s7(x) }
+def s9(x) { s8(x) }
+def s10(x) { s9(x) }
+def small_flag(x) { x % 8 }
+def deep_comb(x) { s10(x) + 2 * s10(x + 1) }
+
+fn calc_s(x: u64) -> u64
+    requires x < 1000
+    returns s10(x) below 128
+{
+    return (x + 3) & 127
+}
+
+fn calc_pair(x: u64) -> u64
+    requires x < 900
+    returns s10(x) + 2 * s10(x + 1) below 400
+    stack 128
+{
+    let a: u64 := calc_s(x)
+    let b: u64 := calc_s(x + 1)
+    return a + 2 * b
+}
+
+fn top_deep(x: u64) -> u64
+    requires x < 900
+    returns deep_comb(x)
+    stack 256
+{
+    let p: u64 := calc_pair(x)
+    return p
+}
+
+fn calc_fb(x: u64) -> u64
+    requires x < 900
+    returns (if small_flag(x) < 10 then 1 else 2) + s10(x) below 200
+    stack 128
+{
+    let a: u64 := calc_s(x)
+    return 1 + a
+}
+
+fn top_fb(x: u64) -> u64
+    requires x < 900
+    returns 1 + s10(x)
+    stack 256
+{
+    let v: u64 := calc_fb(x)
+    return v
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ode_p = os.path.join(td, "deep_scalar.ode")
+            with open(ode_p, "w", encoding="utf-8") as f:
+                f.write(src_deep)
+            for arch in ("x86_64", "arm64"):
+                for fn_nm in ("top_deep", "top_fb"):
+                    with self.subTest(arch=arch, fn=fn_nm):
+                        pf_p = os.path.join(td, f"{fn_nm}_{arch}.proof")
+                        res = ode_audit.pack_verified(
+                            ode_p, None,
+                            os.path.join(td, f"{fn_nm}_{arch}.o"),
+                            pf_p,
+                            fn_name=fn_nm, target=arch, c_abi=True,
+                            verifier="both",
+                        )
+                        self.assertEqual(res.get("verdict"), "shown", f"{arch} {fn_nm} failed: {res}")
+                        with open(pf_p, encoding="utf-8") as pf:
+                            self.assertIn("t hold", pf.read(), f"{arch} {fn_nm} expected `t hold` in proof")
+
+    def test_13_lazy_hold_soundness_refused_both_verifiers(self):
+        """`t hold` MUST be refused by BOTH `odeverify` and `ode-verify2` in all three forbidden
+        positions: (a) outside `symCallPlain` on a non-byte def, (b) inside a symbolic `.bit` `ifx`
+        branch of a callee `returns`, and (c) in a non-byte `argumentV` position of a callee `returns`."""
+        import subprocess
+        sys.path.insert(0, os.path.join(ROOT, "proof-core"))
+        import prove as _prove
+
+        def _assert_t_hold_refused(td, tag, stmt_lines, pf_lines):
+            st_p = os.path.join(td, f"{tag}.statement")
+            pf_p = os.path.join(td, f"{tag}.proof")
+            with open(st_p, "w", encoding="utf-8") as sf:
+                sf.write("\n".join(stmt_lines) + "\n")
+            with open(pf_p, "w", encoding="utf-8") as pf:
+                pf.write("\n".join(pf_lines) + "\n")
+            tbl_p = _prove.table_for(st_p)
+            r1 = subprocess.run([ode_audit._find_odeverify(), tbl_p, st_p, pf_p], capture_output=True, text=True)
+            self.assertNotEqual(r1.returncode, 0, f"{tag}: odeverify MUST refuse `t hold`")
+            self.assertIn(
+                "cannot hold a use of a definition here",
+                r1.stdout + r1.stderr,
+                f"{tag}: odeverify refused for wrong reason: {r1.stdout}{r1.stderr}",
+            )
+            with self.assertRaises(ode_audit.Verify2Refuse) as cm2:
+                ode_audit.verify2_files(tbl_p, st_p, pf_p)
+            self.assertIn(
+                "cannot hold a use of a definition here",
+                str(cm2.exception),
+                f"{tag}: verify2 refused for wrong reason: {cm2.exception}",
+            )
+
+        def _extract_stmt_and_helper_pf(td, tag, src, fn_name):
+            ode_p = os.path.join(td, f"{tag}.ode")
+            with open(ode_p, "w", encoding="utf-8") as f:
+                f.write(src)
+            o_p = os.path.join(td, f"{tag}.o")
+            p_p = os.path.join(td, f"{tag}.proof")
+            res = ode_audit.pack_verified(
+                ode_p, None, o_p, p_p,
+                fn_name=fn_name, target="x86_64", c_abi=True,
+                verifier="both",
+            )
+            self.assertEqual(res.get("verdict"), "shown", f"{tag} baseline failed: {res}")
+            with open(p_p, encoding="utf-8") as pf:
+                order, helper_spec, raw_pf = ode_audit.split_proof_bundle(pf.read())
+            sym = res["symbol"]
+            bound_spec = res["canonical_ocl"].replace("\ncontract (", f"\ncontract {sym}(", 1)
+            if bound_spec.startswith("contract ("):
+                bound_spec = f"contract {sym}(" + bound_spec[len("contract ("):]
+            comb_spec = (bound_spec + "\n" + helper_spec) if helper_spec.strip() else bound_spec
+            ord_fns = _prove.ordered([(o_p, s) for s in (order or [sym])])
+            stmt_lines = _prove.statement(comb_spec, ord_fns)
+            return sym, stmt_lines, raw_pf
+
+        with tempfile.TemporaryDirectory() as td:
+            # (a) Outside `symCallPlain`: caller's own `returns f(x) + 1` hits `heldFor` with `holdOk = false`
+            src_a = r"""
+def f(x) { x }
+fn top_a(x: u64) -> u64
+    requires x < 100
+    returns f(x) + 1
+{
+    return x + 1
+}
+"""
+            sym_a, stmt_a, _ = _extract_stmt_and_helper_pf(td, "neg_a", src_a, "top_a")
+            _assert_t_hold_refused(td, "neg_a", stmt_a, [f"for {sym_a}", "t hold"])
+
+            # (b) Inside a symbolic `.bit` `ifx` branch of a callee `returns` (`holdOk := false` reset)
+            src_b = r"""
+def fa(x) { 1 }
+def fb(x) { 2 }
+fn cal_b(b: u64) -> u64
+    requires b <= 1
+    returns if b == 1 then fa(b) + 1 else fb(b) + 1
+    trace depends on b
+{
+    if b == 1 { return 2 }
+    return 3
+}
+fn top_b(b: u64) -> u64
+    requires b <= 1
+    returns if b == 1 then 2 else 3
+    trace depends on b
+    stack 128
+{
+    let v: u64 := cal_b(b)
+    return v
+}
+"""
+            sym_b, stmt_b, raw_pf_b = _extract_stmt_and_helper_pf(td, "neg_b", src_b, "top_b")
+            helper_pf_b = raw_pf_b.split(f"\nfor {sym_b}")[0].splitlines()
+            _assert_t_hold_refused(td, "neg_b", stmt_b, helper_pf_b + [f"for {sym_b}", "t hold"])
+
+            # (c) Inside a non-byte `argumentV` position of a callee `returns` (`holdOk := false` reset)
+            src_c = r"""
+def inner(x) { x }
+def outer(y) { y + 1 }
+fn cal_c(x: u64) -> u64
+    requires x < 100
+    returns outer(inner(x)) + 1
+{
+    return x + 2
+}
+fn top_c(x: u64) -> u64
+    requires x < 100
+    returns x + 2
+    stack 128
+{
+    let v: u64 := cal_c(x)
+    return v
+}
+"""
+            sym_c, stmt_c, raw_pf_c = _extract_stmt_and_helper_pf(td, "neg_c", src_c, "top_c")
+            helper_pf_c = raw_pf_c.split(f"\nfor {sym_c}")[0].splitlines()
+            _assert_t_hold_refused(td, "neg_c", stmt_c, helper_pf_c + [f"for {sym_c}", "t hold"])
+
 
 if __name__ == "__main__":
     unittest.main()

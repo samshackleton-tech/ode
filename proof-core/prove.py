@@ -906,6 +906,7 @@ class Reply:
     carry_ks: tuple = ()
     same_pairs: tuple = ()
     held_matches: tuple = ()
+    can_hold: bool = False
     spec_meta: tuple = ()
     meta_tail: str = ""
 
@@ -951,6 +952,7 @@ def parse_reply(said):
     carry_ks = ()
     same_pairs = ()
     held_matches = ()
+    can_hold = False
     meta_tail = ""
     spec_meta = ()
     for l in lines[1:]:
@@ -964,7 +966,11 @@ def parse_reply(said):
         elif l.startswith("o "):
             opened = int(l.split()[1])
         elif l.startswith("h "):
-            held = int(l.split()[1])
+            h_val = int(l.split()[1])
+            if what == "held":
+                can_hold = (h_val == 1)
+            else:
+                held = h_val
         elif what == "spec" and l.startswith("y"):
             carry_ks = tuple(int(x) for x in l[1:].split())
         elif what == "spec" and l.startswith("p "):
@@ -990,6 +996,7 @@ def parse_reply(said):
         carry_ks=carry_ks,
         same_pairs=same_pairs,
         held_matches=held_matches,
+        can_hold=can_hold,
         spec_meta=spec_meta,
         meta_tail=meta_tail,
     )
@@ -1093,6 +1100,7 @@ class Prover:
         self.spec_fuel_hit = False
         self.spec_fuel_proof = []
         self.held_fallback_left = 2
+        self.hold_fallback_left = 4
         self.spec_max_open = 8 if fast_fail else 14
         self.hard_refusal = False
         self.trace_exprs = list(trace_exprs)
@@ -1558,6 +1566,9 @@ class Prover:
                                 first_match = next(self._iter_held_matches(p_try, hks), None)
                                 if first_match is not None:
                                     p_try, nxt_rep = first_match
+                                elif nxt_rep.can_hold:
+                                    p_try = p_try + ["t hold"]
+                                    nxt_rep = parse_reply(self.ask(p_try))
                                 else:
                                     p_try = p_try + ["t open"]
                                     nxt_rep = parse_reply(self.ask(p_try))
@@ -1683,6 +1694,17 @@ class Prover:
                 else:
                     self.last, self.last_proof = before, before_proof
                 if self.hard_refusal: return None
+                if rep.can_hold:
+                    progressed = False
+                    with self.speculative() as ok_h:
+                        done = self.solve(proof + ["t hold"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                        if done is not None:
+                            ok_h[0] = True
+                            return done
+                        progressed = self.furthest_root > start_len
+                    if progressed or self.hold_fallback_left <= 0:
+                        return None
+                    self.hold_fallback_left -= 1               # bounded fallback to `t open` when a held symbol needs unfolding
                 if in_spec:
                     # Bound nested `t open` inside `need held` against the active iterative-deepening
                     # `spec_max_open` budget so opening a wrapper `def` (e.g. `cc_block_w` -> `cc_state8`)

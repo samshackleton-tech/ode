@@ -11,7 +11,7 @@ use crate::arith::{
     W32_U64,
 };
 use crate::expr::{
-    check_fact, each_of, entail, eval_sexpr, flat_key, flat_keys, held_values, is_word32_row,
+    check_fact, each_of, entail, eval_sexpr_assume, flat_key, flat_keys, held_values, is_word32_row,
     is_wown, key_ok, linpre_row, nameval, parse_rec_body, r_same_row, rec_bound_facts,
     returns_record, run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
 };
@@ -2177,7 +2177,7 @@ pub fn do_sym_call(
             st.facts.push(r_sub(&r_const(rb - Int::one()), &ret_r));
         }
         if let Some(ref ret_e) = c.returns {
-            let ret_val = eval_sexpr(ctx, ret_e, &cenv, st, Some(stream))?;
+            let ret_val = eval_sexpr_assume(ctx, ret_e, &cenv, st, Some(stream))?;
             let rv = st.regs[&c_ret_reg].clone();
             match ret_val {
                 SpecVal::Row(r) => {

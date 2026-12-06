@@ -428,11 +428,11 @@ def CallValue (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (c : SCall) (x : Val) 
   | none => False
 
 mutual
-/-- Every `.seq` inside an `SVal` has a non-negative integer byte value at every in-bounds index. -/
+/-- Every `.seq` inside an `SVal` has a byte value (`0 ≤ b < 256`) at every in-bounds index. -/
 def SVal.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Prop
   | .seq len f args =>
     SVal.validArgs ctx s0 ρ args ∧
-    ∀ k : Nat, k < len → ∃ b : Nat,
+    ∀ k : Nat, k < len → ∃ b : Nat, b < 256 ∧
       match findDef ctx.defs f with
       | some d => Value ctx.defs (d.params.zip (args.map (fun a => match a with | some v => semv ctx s0 ρ v | none => .int k))) d.body (.int b)
       | none => False
@@ -585,12 +585,12 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
     constructor
     · intro ⟨hva, hkb⟩
       refine ⟨h1.mp hva, fun k hk => ?_⟩
-      obtain ⟨b, hb'⟩ := hkb k hk
-      exact ⟨b, by rw [← hmap k]; exact hb'⟩
+      obtain ⟨b, hblt, hb'⟩ := hkb k hk
+      exact ⟨b, hblt, by rw [← hmap k]; exact hb'⟩
     · intro ⟨hva, hkb⟩
       refine ⟨h1.mpr hva, fun k hk => ?_⟩
-      obtain ⟨b, hb'⟩ := hkb k hk
-      exact ⟨b, by rw [hmap k]; exact hb'⟩
+      obtain ⟨b, hblt, hb'⟩ := hkb k hk
+      exact ⟨b, hblt, by rw [hmap k]; exact hb'⟩
 
 theorem SVal.validArgs_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List (Option SVal)},
     SVal.boundedArgs n args → Agree n ρ ρ' → (SVal.validArgs ctx s0 ρ args ↔ SVal.validArgs ctx s0 ρ' args)
@@ -1086,5 +1086,274 @@ theorem kept_of_not_scratch {c : Contract} {r : Nat} (hr : r < c.regs) (h4 : r �
 theorem afterCall_vec (p q : Program) (i : Instr) (st : State) : (afterCall p q i st).vec = st.vec := by
   unfold afterCall
   cases callLink i <;> rfl
+
+/-! ## A value, once had, is had with more fuel; so an expression has at most one value -/
+
+theorem evalList_mono {ev ev' : SExpr → Option Val} (h : ∀ a v, ev a = some v → ev' a = some v) :
+    ∀ (l : SExpr) {vs : List Val}, evalList ev l = some vs → evalList ev' l = some vs := by
+  intro l
+  induction l with
+  | nil => intro vs h1; simpa [evalList] using h1
+  | cons a rest _ ih =>
+    intro vs h1
+    simp only [evalList] at h1 ⊢
+    cases hv : ev a with
+    | none => simp [hv] at h1
+    | some v =>
+      cases hr : evalList ev rest with
+      | none => simp [hv, hr] at h1
+      | some vs' =>
+        rw [h a v hv, ih hr]
+        simpa [hv, hr] using h1
+  | num _ => intro vs h1; simp [evalList] at h1
+  | list _ _ => intro vs h1; simp [evalList] at h1
+  | name _ => intro vs h1; simp [evalList] at h1
+  | bin _ _ _ _ _ => intro vs h1; simp [evalList] at h1
+  | ifx _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
+  | index _ _ _ _ => intro vs h1; simp [evalList] at h1
+  | call _ _ _ => intro vs h1; simp [evalList] at h1
+  | letx _ _ _ _ _ => intro vs h1; simp [evalList] at h1
+  | each _ _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
+  | slice _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
+  | withx _ _ _ _ => intro vs h1; simp [evalList] at h1
+  | record _ _ _ => intro vs h1; simp [evalList] at h1
+  | field _ _ _ => intro vs h1; simp [evalList] at h1
+  | theNumber _ _ _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
+  | thePower _ _ _ _ => intro vs h1; simp [evalList] at h1
+
+theorem evalEach_mono {ev ev' : Int → Option Val} (h : ∀ i v, ev i = some v → ev' i = some v) :
+    ∀ (n : Nat) (i : Int) {vs : List Val}, evalEach ev n i = some vs → evalEach ev' n i = some vs := by
+  intro n
+  induction n with
+  | zero => intro i vs h1; simpa [evalEach] using h1
+  | succ n ih =>
+    intro i vs h1
+    simp only [evalEach] at h1 ⊢
+    cases hv : ev i with
+    | none => simp [hv] at h1
+    | some v =>
+      cases hr : evalEach ev n (i + 1) with
+      | none => simp [hv, hr] at h1
+      | some vs' =>
+        rw [h i v hv, ih (i + 1) hr]
+        simpa [hv, hr] using h1
+
+theorem firstWith_mono {ev ev' : Int → Option Val} (h : ∀ i v, ev i = some v → ev' i = some v) :
+    ∀ (l : List Int) {v : Val}, firstWith ev l = some v → firstWith ev' l = some v := by
+  intro l
+  induction l with
+  | nil => intro v h1; simp [firstWith] at h1
+  | cons n rest ih =>
+    intro v h1
+    simp only [firstWith] at h1 ⊢
+    cases hv : ev n with
+    | none => simp [hv] at h1
+    | some c =>
+      rw [h n c hv]
+      simp only [hv] at h1
+      cases c with
+      | bool t =>
+        cases t with
+        | true => simpa using h1
+        | false => simp only at h1 ⊢; exact ih h1
+      | _ => simp at h1
+
+theorem evalSpec_mono (defs : List Def) : ∀ (fuel : Nat) {env : List (String × Val)} {e : SExpr} {v : Val},
+    evalSpec defs fuel env e = some v → ∀ fuel', fuel ≤ fuel' → evalSpec defs fuel' env e = some v
+  | 0, _, _, _, h, _, _ => by simp [evalSpec] at h
+  | fuel + 1, env, e, v, h, fuel', le => by
+    cases fuel' with
+    | zero => omega
+    | succ f' =>
+      have ih : ∀ {env : List (String × Val)} {e : SExpr} {v : Val}, evalSpec defs fuel env e = some v → evalSpec defs f' env e = some v :=
+        fun h => evalSpec_mono defs fuel h f' (by omega)
+      cases e with
+      | num n => simpa [evalSpec] using h
+      | name x => simpa [evalSpec] using h
+      | nil => simp [evalSpec] at h
+      | cons _ _ => simp [evalSpec] at h
+      | list items =>
+        simp only [evalSpec] at h ⊢
+        cases hl : evalList (evalSpec defs fuel env) items with
+        | none => simp [hl] at h
+        | some vs =>
+          rw [evalList_mono (fun a v h => ih h) items hl]
+          simpa [hl] using h
+      | bin op a b =>
+        simp only [evalSpec] at h ⊢
+        cases ha : evalSpec defs fuel env a with
+        | none => simp [ha] at h
+        | some x =>
+          cases hb : evalSpec defs fuel env b with
+          | none => simp [ha, hb] at h
+          | some y => rw [ih ha, ih hb]; simpa [ha, hb] using h
+      | index a i =>
+        simp only [evalSpec] at h ⊢
+        cases ha : evalSpec defs fuel env a with
+        | none => simp [ha] at h
+        | some x =>
+          cases hb : evalSpec defs fuel env i with
+          | none => simp [ha, hb] at h
+          | some y => rw [ih ha, ih hb]; simpa [ha, hb] using h
+      | ifx c a b =>
+        simp only [evalSpec] at h ⊢
+        cases hc : evalSpec defs fuel env c with
+        | none => simp [hc] at h
+        | some cv =>
+          rw [ih hc]
+          simp only [hc] at h
+          cases cv with
+          | bool t =>
+            cases t with
+            | true => simp only at h ⊢; exact ih h
+            | false => simp only at h ⊢; exact ih h
+          | _ => simp at h
+      | letx x e rest =>
+        simp only [evalSpec] at h ⊢
+        cases he : evalSpec defs fuel env e with
+        | none => simp [he] at h
+        | some v1 => rw [ih he]; simp only [he] at h; exact ih h
+      | each e x a b =>
+        simp only [evalSpec] at h ⊢
+        cases ha : evalSpec defs fuel env a with
+        | none => simp [ha] at h
+        | some va =>
+          cases hb : evalSpec defs fuel env b with
+          | none => simp [ha, hb] at h
+          | some vb =>
+            rw [ih ha, ih hb]
+            simp only [ha, hb] at h
+            cases va with
+            | int lo =>
+              cases vb with
+              | int hi =>
+                simp only at h ⊢
+                cases hl : evalEach (fun i => evalSpec defs fuel ((x, .int i) :: env) e) (hi - lo).toNat lo with
+                | none => simp [hl] at h
+                | some vs => rw [evalEach_mono (fun i v h => ih h) _ _ hl]; simpa [hl] using h
+              | _ => simp at h
+            | _ => simp at h
+      | slice a lo hi =>
+        simp only [evalSpec] at h ⊢
+        cases ha : evalSpec defs fuel env a with
+        | none => simp [ha] at h
+        | some va =>
+          cases hl : evalSpec defs fuel env lo with
+          | none => simp [ha, hl] at h
+          | some vl =>
+            cases hh : evalSpec defs fuel env hi with
+            | none => simp [ha, hl, hh] at h
+            | some vh => rw [ih ha, ih hl, ih hh]; simpa [ha, hl, hh] using h
+      | withx a puts =>
+        simp only [evalSpec] at h ⊢
+        cases ha : evalSpec defs fuel env a with
+        | none => simp [ha] at h
+        | some va =>
+          cases hp : evalList (evalSpec defs fuel env) puts with
+          | none => simp [ha, hp] at h
+          | some ps => rw [ih ha, evalList_mono (fun a v h => ih h) puts hp]; simpa [ha, hp] using h
+      | record names items =>
+        simp only [evalSpec] at h ⊢
+        cases hl : evalList (evalSpec defs fuel env) items with
+        | none => simp [hl] at h
+        | some vs => rw [evalList_mono (fun a v h => ih h) items hl]; simpa [hl] using h
+      | field e x =>
+        simp only [evalSpec] at h ⊢
+        cases he : evalSpec defs fuel env e with
+        | none => simp [he] at h
+        | some ve => rw [ih he]; simpa [he] using h
+      | theNumber greatest x a b cond =>
+        simp only [evalSpec] at h ⊢
+        cases ha : evalSpec defs fuel env a with
+        | none => simp [ha] at h
+        | some va =>
+          cases hb : evalSpec defs fuel env b with
+          | none => simp [ha, hb] at h
+          | some vb =>
+            rw [ih ha, ih hb]
+            simp only [ha, hb] at h
+            cases va with
+            | int lo =>
+              cases vb with
+              | int hi => simp only at h ⊢; exact firstWith_mono (fun i v h => ih h) _ h
+              | _ => simp at h
+            | _ => simp at h
+      | thePower greatest x cond =>
+        simp only [evalSpec] at h ⊢
+        exact firstWith_mono (fun i v h => ih h) _ h
+      | call f args =>
+        simp only [evalSpec] at h ⊢
+        cases hl : evalList (evalSpec defs fuel env) args with
+        | none => simp [hl] at h
+        | some vs =>
+          rw [evalList_mono (fun a v h => ih h) args hl]
+          simp only [hl] at h
+          simp only
+          split at h
+          next hlen => rw [if_pos hlen]; exact h
+          next hlen =>
+            rw [if_neg hlen]
+            split at h
+            next ho => rw [if_pos ho]; exact h
+            next ho =>
+              rw [if_neg ho]
+              cases hd : findDef defs f with
+              | none => simp [hd] at h
+              | some d =>
+                simp only [hd] at h ⊢
+                split at h
+                next hp => rw [if_pos hp]; exact ih h
+                next => contradiction
+
+theorem Value.unique {defs : List Def} {env : List (String × Val)} {e : SExpr} {v v' : Val}
+    (h : Value defs env e v) (h' : Value defs env e v') : v = v' := by
+  obtain ⟨f, hf⟩ := h
+  obtain ⟨f', hf'⟩ := h'
+  have a := evalSpec_mono defs f hf (max f f') (Nat.le_max_left _ _)
+  have b := evalSpec_mono defs f' hf' (max f f') (Nat.le_max_right _ _)
+  rw [a] at b
+  injection b
+
+theorem CallValue.unique {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {c : SCall} {x y : Val}
+    (hx : CallValue ctx s0 ρ c x) (hy : CallValue ctx s0 ρ c y) : x = y := by
+  unfold CallValue at hx hy
+  cases h : findDef ctx.defs c.f with
+  | none => simp [h] at hx
+  | some d => simp [h] at hx hy; exact Value.unique hx hy
+
+/-- The things a definition is used with have these values. -/
+def Values (defs : List Def) (env : List (String × Val)) (l : SExpr) (vs : List Val) : Prop :=
+  ∃ fuel, evalList (evalSpec defs fuel env) l = some vs
+
+theorem Values.at_least {defs : List Def} {env : List (String × Val)} {l : SExpr} {vs : List Val} {fuel fuel' : Nat}
+    (h : evalList (evalSpec defs fuel env) l = some vs) (le : fuel ≤ fuel') : evalList (evalSpec defs fuel' env) l = some vs :=
+  evalList_mono (fun _ _ h => evalSpec_mono defs fuel h fuel' le) l h
+
+theorem Values.unique {defs : List Def} {env : List (String × Val)} {l : SExpr} {vs vs' : List Val}
+    (h : Values defs env l vs) (h' : Values defs env l vs') : vs = vs' := by
+  obtain ⟨f, hf⟩ := h
+  obtain ⟨f', hf'⟩ := h'
+  have a := Values.at_least hf (Nat.le_max_left f f')
+  have b := Values.at_least hf' (Nat.le_max_right f f')
+  rw [a] at b
+  injection b
+
+theorem knownValue_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownValue facts c = some v → SFact.value c v ∈ facts
+  | [], _, _, h => by simp [knownValue] at h
+  | .same _ _ :: more, c, v, h => by
+    simp only [knownValue] at h
+    exact List.mem_cons_of_mem _ (knownValue_mem h)
+  | .neq _ :: more, c, v, h => by
+    simp only [knownValue] at h
+    exact List.mem_cons_of_mem _ (knownValue_mem h)
+  | .value c' v' :: more, c, v, h => by
+    simp only [knownValue] at h
+    split at h
+    next e =>
+      injection h with h
+      have e' : c' = c := by simpa using e
+      subst e' h
+      exact List.mem_cons_self ..
+    next => exact List.mem_cons_of_mem _ (knownValue_mem h)
 
 end Ode

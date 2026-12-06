@@ -1228,8 +1228,15 @@ def pickFrameRun (facts : List Row) (off : Row) (runs : List FrameRun) : Option 
     | some fr => some fr
     | none => runs.head?
 
-/-- Read 1 byte at a constant or dynamic offset inside a tracked local stack `FrameRun`, returning a fresh
-byte unknown `0 ≤ v ≤ 255` linked to `fr.f(args[idx := off - fr.off])` in `s.spec`. -/
+/-- The value of a use of a definition, where the verifier holds one. -/
+def knownValue : List SFact → SCall → Option Row
+  | [], _ => none
+  | .value c' v :: more, c => if c' == c then some v else knownValue more c
+  | .same _ _ :: more, c => knownValue more c
+  | .neq _ :: more, c => knownValue more c
+
+/-- Read 1 byte at a constant or dynamic offset inside a tracked local stack `FrameRun`, reusing any
+already-held row for `fr.callAt idx` or returning a fresh byte unknown `0 ≤ v ≤ 255` linked in `s.spec`. -/
 def symLoadFrameRun (s : Sym) (addr : Row) : V (EV × Sym) :=
   let off := Lin.sub addr (Lin.var RSP)
   match pickFrameRun s.facts off s.frameRuns with
@@ -1238,12 +1245,17 @@ def symLoadFrameRun (s : Sym) (addr : Row) : V (EV × Sym) :=
     let idx := Lin.sub off (Lin.const fr.off)
     entail s.facts idx
     entail s.facts (Lin.sub (Lin.const ((fr.len : Int) - 1)) idx)
-    let v := s.nvars
-    pure (.lin (Lin.var v),
-      { s with
-        nvars := v + 1,
-        facts := Lin.var v :: Lin.sub (Lin.const 255) (Lin.var v) :: s.facts,
-        spec := SFact.value (fr.callAt idx) (Lin.var v) :: s.spec })
+    let c := fr.callAt idx
+    match knownValue s.spec c with
+    | some rv =>
+      pure (.lin rv, { s with facts := rv :: Lin.sub (Lin.const 255) rv :: s.facts })
+    | none =>
+      let v := s.nvars
+      pure (.lin (Lin.var v),
+        { s with
+          nvars := v + 1,
+          facts := Lin.var v :: Lin.sub (Lin.const 255) (Lin.var v) :: s.facts,
+          spec := SFact.value c (Lin.var v) :: s.spec })
 
 /-- Eight bytes of a run of a fixed count given to read, at a place that is a number: one number, the
 lowest byte first. One unknown stands for one place of one run. It is a number below 2^64, and below what
@@ -2837,7 +2849,7 @@ def assume (s : Sym) (rows : List Row) : V (Option Sym) :=
 
 inductive SRes where
   | val (v : SVal)
-  | tail (c : SCall)      -- the value is that of this use of a definition, which is not opened here
+  | tail (c : SCall) (isByte : Bool := false) -- the value is that of this use of a definition (`isByte` = in-bounds `.seq` byte in 0..255)
   | list (vs : List SVal) -- the things a definition is used with
   | bit (r : Row)         -- a specification boolean whose truth value is `(r == 1)` for a 0/1 row `r`
 
@@ -2962,13 +2974,6 @@ def reach (facts : List SFact) : Nat → List SCall → List SCall
     let next := facts.foldl reachStep seen
     if next.length == seen.length then seen else reach facts fuel next
 
-/-- The value of a use of a definition, where the verifier holds one. -/
-def knownValue : List SFact → SCall → Option Row
-  | [], _ => none
-  | .value c' v :: more, c => if c' == c then some v else knownValue more c
-  | .same _ _ :: more, c => knownValue more c
-  | .neq _ :: more, c => knownValue more c
-
 /-- The values held, each with the use it is of. -/
 def heldValues : List SFact → List (SCall × Row)
   | [] => []
@@ -3056,10 +3061,12 @@ def sameUse (ctx : Ctx) (s : Sym) (c c' : SCall) : V Unit :=
 def DEEP : Nat := 8
 
 /-- The value of a use of a definition, where a number is needed: the one held for it; or, where the proof
-says which (`held K`), the K-th value held, shown to be of a use with the same value; or, where the proof
-says to open it (`open`), the value its definition then gives it (`deeper` opens it), following chained
-tail-calls up to `fuel` deep. -/
-def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → List String → Sym → SCall → V (Row × Sym)
+says which (`held K`), the K-th value held, shown to be of a use with the same value; or, where permitted
+and the proof says `hold`, a fresh non-negative (or 0..255 byte) symbol held for it without unfolding; or,
+where the proof says to open it (`open`), the value its definition then gives it (`deeper` opens it),
+following chained tail-calls up to `fuel` deep. -/
+def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (isByte : Bool)
+    : Nat → List String → Sym → SCall → V (Row × Sym)
   | 0, _, _, _ => refuse "definitions opened one inside another, too many deep"
   | fuel + 1, seenF, s, c =>
     match knownValue s.spec c with
@@ -3073,6 +3080,12 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → List St
             sameUse ctx s c c'
             pure (v, s)
           | none => refuse "no such value is held"
+        else if name == "hold" then
+          if holdOk || isByte then
+            let v := s.nvars
+            let bds := if isByte then [Lin.var v, Lin.sub (Lin.const 255) (Lin.var v)] else [Lin.var v]
+            pure (Lin.var v, { s with nvars := v + 1, facts := bds ++ s.facts, spec := .value c (Lin.var v) :: s.spec })
+          else refuse "cannot hold a use of a definition here"
         else if name == "open" then do
           let s' ← deeper s c
           match knownValue s'.spec c with
@@ -3080,7 +3093,7 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → List St
           | none =>
             match s'.spec with
             | .same c1 c2 :: _ =>
-              if c1 == c then heldForWith ctx deeper fuel (c.f :: seenF) s' c2
+              if c1 == c then heldForWith ctx deeper holdOk isByte fuel (c.f :: seenF) s' c2
               else refuse "a use of a definition opened where a number is needed, and its value is still no number"
             | _ => refuse "a use of a definition opened where a number is needed, and its value is still no number"
         else refuse "a number is expected (or a use of a definition whose value is held)"
@@ -3090,22 +3103,26 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) : Nat → List St
         let ms := (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
           if !seenF.contains c'.f && reachC.any (fun m => m.f == c'.f && argsCouldMatch m.args c'.args)
           then some (toString k) else none
-        fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n"
+        let holdLine := if holdOk || isByte then "h 1\n" else ""
+        fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n{holdLine}"
 
-def heldFor (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) (c : SCall) : V (Row × Sym) :=
-  heldForWith ctx deeper DEEP [] s c
+def heldFor (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (isByte : Bool) (s : Sym) (c : SCall) : V (Row × Sym) :=
+  heldForWith ctx deeper holdOk isByte DEEP [] s c
 
 /-- A result where a number is needed: a number, or a use of a definition whose value is held or found. -/
-def numberV (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (Row × Sym)
+def numberVWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (s : Sym) : SRes → V (Row × Sym)
   | .val (.lin x) => pure (x, s)
-  | .tail c => heldFor ctx deeper s c
+  | .tail c isByte => heldFor ctx deeper holdOk isByte s c
   | _ => refuse "a number is expected (or a use of a definition whose value is held)"
+
+def numberV (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (Row × Sym) :=
+  numberVWith ctx deeper false s
 
 /-- A result as one of the things a definition is used with: a value, or a use whose value is held or found. -/
 def argumentV (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) : SRes → V (SVal × Sym)
   | .val v => pure (v, s)
-  | .tail c => do
-    let (v, s) ← heldFor ctx deeper s c
+  | .tail c isByte => do
+    let (v, s) ← heldFor ctx deeper false isByte s c
     pure (.lin v, s)
   | .list _ => refuse "a use of a definition inside another, whose value is not held"
   | .bit _ => refuse "a bit condition where a value is expected"
@@ -3136,22 +3153,23 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
     | some d =>
       match constDefNum d vs with
       | some n => pure (.val (.lin (Lin.const n)), s)
-      | none => if d.params.length == vs.length then pure (.tail ⟨f, vs⟩, s) else refuse s!"{f} takes another number of things"
+      | none => if d.params.length == vs.length then pure (.tail ⟨f, vs⟩ false, s) else refuse s!"{f} takes another number of things"
     | none => refuse s!"no definition {f}"
 
 /-- An expression of the specification, on symbols. `deeper`: how a use of a definition whose value is
-needed and not held is opened. -/
-def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String × SVal)) : Sym → SExpr → V (SRes × Sym)
+needed and not held is opened. `holdOk`: true only on the unconditionally evaluated scalar spine of a
+verified callee's `returns` expression, where sub-calls are known defined and non-negative. -/
+def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (holdOk : Bool) (env : List (String × SVal)) : Sym → SExpr → V (SRes × Sym)
   | s, .num n => if n < 0 then refuse "a number below zero" else pure (.val (.lin (Lin.const n)), s)
   | s, .name x =>
     match env.lookup x with
     | some v => pure (.val v, s)
     | none => refuse s!"the name {x} stands for nothing here"
   | s, .bin op a b => do
-    let (x, s) ← sevalWith ctx deeper env s a
-    let (y, s) ← sevalWith ctx deeper env s b
-    let (x, s) ← numberV ctx deeper s x
-    let (y, s) ← numberV ctx deeper s y
+    let (x, s) ← sevalWith ctx deeper holdOk env s a
+    let (y, s) ← sevalWith ctx deeper holdOk env s b
+    let (x, s) ← numberVWith ctx deeper holdOk s x
+    let (y, s) ← numberVWith ctx deeper holdOk s y
     if op == "%" then smod s x y
     else if op == "/" then sdiv s x y
     else if op == "^" then sxor s x y
@@ -3159,16 +3177,16 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
     else if op == "|" then sor s x y
     else withMeta ctx s (sbin op s x y)
   | s, .ifx c a b => do
-    let (c, s) ← sevalWith ctx deeper env s c
+    let (c, s) ← sevalWith ctx deeper holdOk env s c
     match c with
     | .val (.bool t) => do
-      let (r, s) ← if t then sevalWith ctx deeper env s a else sevalWith ctx deeper env s b
+      let (r, s) ← if t then sevalWith ctx deeper holdOk env s a else sevalWith ctx deeper holdOk env s b
       match r with
       | .list _ => refuse "a list of things where a value is expected"
       | _ => pure (r, s)
     | .bit r => do
-      let (ra, s) ← sevalWith ctx deeper env s a
-      let (rb, s) ← sevalWith ctx deeper env s b
+      let (ra, s) ← sevalWith ctx deeper false env s a
+      let (rb, s) ← sevalWith ctx deeper false env s b
       match ra, rb with
       | .bit xa, .val (.bool false) =>
         let (rv, s') := symAndBitKnown s r xa; pure (.bit rv, s')
@@ -3209,9 +3227,9 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
             pure (.val (.lin (if lt then xb else xa)), s)
     | _ => refuse "a condition that is not true or false"
   | s, .index a i => do
-    let (a, s) ← sevalWith ctx deeper env s a
-    let (i, s) ← sevalWith ctx deeper env s i
-    let (o, s) ← numberV ctx deeper s i
+    let (a, s) ← sevalWith ctx deeper false env s a
+    let (i, s) ← sevalWith ctx deeper holdOk env s i
+    let (o, s) ← numberVWith ctx deeper holdOk s i
     match a with
     | .val (.region r) => do
       let (v, s) ← readByte ctx s r o
@@ -3225,18 +3243,18 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
     | .val (.seq len f args) => do
       entail s.facts o
       entail s.facts (Lin.sub (Lin.const ((len : Int) - 1)) o)
-      pure (.tail ⟨f, args.map fun a => a.getD (.lin o)⟩, s)
+      pure (.tail ⟨f, args.map fun a => a.getD (.lin o)⟩ true, s)
     | _ => refuse "a byte of what is no run of bytes"
   | s, .call f args => do
-    let (vs, s) ← sevalWith ctx deeper env s args
+    let (vs, s) ← sevalWith ctx deeper false env s args
     match vs with
     | .list vs => scall ctx f vs s
     | _ => refuse "a definition used with what is no list of things"
   | _, .list _ => refuse "a list written out where a number or a use of a definition is expected"
   | s, .nil => pure (.list [], s)
   | s, .cons a rest => do
-    let (v, s) ← sevalWith ctx deeper env s a
-    let (vs, s) ← sevalWith ctx deeper env s rest
+    let (v, s) ← sevalWith ctx deeper false env s a
+    let (vs, s) ← sevalWith ctx deeper false env s rest
     let (v, s) ← argumentV ctx deeper s v
     match vs with
     | .list vs => pure (.list (v :: vs), s)
@@ -3244,9 +3262,9 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (env : List (String
   | _, .letx _ _ _ => refuse "a `let`: not here yet"
   | _, .each _ _ _ _ => refuse "a list made thing by thing: not here yet"
   | s, .slice a lo hi => do
-    let (a, s) ← sevalWith ctx deeper env s a
-    let (lo, s) ← sevalWith ctx deeper env s lo
-    let (hi, s) ← sevalWith ctx deeper env s hi
+    let (a, s) ← sevalWith ctx deeper false env s a
+    let (lo, s) ← sevalWith ctx deeper false env s lo
+    let (hi, s) ← sevalWith ctx deeper false env s hi
     let (lo, s) ← numberV ctx deeper s lo
     let (hi, s) ← numberV ctx deeper s hi
     match a with
@@ -3280,9 +3298,9 @@ def openCallWith (ctx : Ctx) (deeper : Sym → SCall → V Sym) (s : Sym) (c : S
   | none => refuse s!"no definition {c.f}"
   | some d =>
     if d.params.length != c.args.length then refuse s!"{c.f} takes another number of things" else do
-      let (res, s) ← sevalWith ctx deeper (d.params.zip c.args) s d.body
+      let (res, s) ← sevalWith ctx deeper false (d.params.zip c.args) s d.body
       match res with
-      | .tail c' => pure { s with spec := .same c c' :: s.spec }
+      | .tail c' _ => pure { s with spec := .same c c' :: s.spec }
       | .val (.lin v) =>
         let eqs := match knownValue s.spec c with
           | some v0 => [Lin.sub v0 v, Lin.sub v v0]
@@ -3297,7 +3315,10 @@ def opener (ctx : Ctx) : Nat → Sym → SCall → V Sym
   | n + 1 => openCallWith ctx (opener ctx n)
 
 def seval (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V (SRes × Sym) :=
-  sevalWith ctx (opener ctx DEEP) env s e
+  sevalWith ctx (opener ctx DEEP) false env s e
+
+def sevalAssume (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V (SRes × Sym) :=
+  sevalWith ctx (opener ctx DEEP) true env s e
 
 def openCall (ctx : Ctx) (s : Sym) (c : SCall) : V Sym := openCallWith ctx (opener ctx DEEP) s c
 
@@ -3411,9 +3432,9 @@ def assertion (ctx : Ctx) (env : List (String × SVal)) (s : Sym) : SExpr → V 
       else if op == ">=" then pure ([Lin.sub x y], [], s)
       else if op == ">" then pure ([Lin.sub (Lin.sub x y) (Lin.const 1)], [], s)
       else refuse s!"a fact with {op}: not here yet"
-    | .tail c, .tail c' => if op == "==" then pure ([], [.same c c'], s) else refuse "two uses of definitions can only be said to be equal"
-    | .tail c, .val (.lin v) => if op == "==" then pure ([], [.value c v], s) else refuse "a use of a definition can only be said to be equal to a number"
-    | .val (.lin v), .tail c => if op == "==" then pure ([], [.value c v], s) else refuse "a use of a definition can only be said to be equal to a number"
+    | .tail c _, .tail c' _ => if op == "==" then pure ([], [.same c c'], s) else refuse "two uses of definitions can only be said to be equal"
+    | .tail c _, .val (.lin v) => if op == "==" then pure ([], [.value c v], s) else refuse "a use of a definition can only be said to be equal to a number"
+    | .val (.lin v), .tail c _ => if op == "==" then pure ([], [.value c v], s) else refuse "a use of a definition can only be said to be equal to a number"
     | _, _ => refuse "a fact about what is no number"
   | _ => refuse "a fact that is no comparison"
 
@@ -4482,7 +4503,7 @@ def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
     | .val (.lin v) => do
       withMeta ctx s (entail s.facts (Lin.sub v (s.reg rr)))
       withMeta ctx s (entail s.facts (Lin.sub (s.reg rr) v))
-    | .tail c => do
+    | .tail c _ => do
       let _ ← specGoal ctx 32 s (.value c (s.reg rr))
       pure ()
     | _ => refuse "a function returns a number"
@@ -5134,10 +5155,10 @@ def symCallPlain (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
         match c.returns with
         | none => pure s1
         | some e => do
-          let (res, s2) ← seval ctx env s1 e
+          let (res, s2) ← sevalAssume ctx env s1 e
           match res with
           | .val (.lin v) => pure { s2 with facts := [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v] ++ s2.facts }
-          | .tail call =>
+          | .tail call _ =>
             let eqs := match knownValue s2.spec call with
               | some v => [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v]
               | none => []
@@ -7195,7 +7216,7 @@ def symRevealReg (ctx : Ctx) (s : Sym) (r : Nat) (e : SExpr) : V Sym :=
       entail s1.facts (Lin.sub v (s1.reg r))
       entail s1.facts (Lin.sub (s1.reg r) v)
       pure { s with q := { s.q with regq := r :: s.q.regq } }
-    | .tail c => do
+    | .tail c _ => do
       let _ ← specGoal ctx 32 s1 (.value c (s1.reg r))
       pure { s with q := { s.q with regq := r :: s.q.regq } }
     | _ => refuse "a trace-clear step names an expression that is not a number"

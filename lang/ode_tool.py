@@ -567,43 +567,11 @@ def _called(asm_s, tail=False):
     return m.group(1) if m else None
 
 
-def _ast_has_call(node):
-    if not isinstance(node, tuple) or not node:
-        return False
-    if node[0] == "call":
-        return True
-    for item in node[1:]:
-        if isinstance(item, tuple) and _ast_has_call(item):
-            return True
-        if isinstance(item, list) and any(_ast_has_call(x) for x in item):
-            return True
-    return False
-
-
 def _below_int(rb):
     if isinstance(rb, int):
         return rb
     if isinstance(rb, tuple) and len(rb) == 2 and rb[0] == "num" and isinstance(rb[1], int):
         return rb[1]
-    return None
-
-
-def _compound_returns_call_hint(row, contracts):
-    """If the failing instruction is a `call`/`bl` to a helper whose `returns` wraps `def` call(s)
-    inside arithmetic (`+`, `*`, `%`, `/`), explain why the verifier had to open those `def`s here."""
-    if not row or not contracts:
-        return None
-    called = _called(row.get("asm", ""))
-    if not called or called not in contracts:
-        return None
-    cal_c = contracts[called]
-    ret = cal_c.get("returns") if isinstance(cal_c, dict) else None
-    if isinstance(ret, tuple) and ret and ret[0] != "call" and _ast_has_call(ret):
-        return (
-            f"hint: callee `{called}` has a compound `returns` expression wrapping specification `def` call(s) "
-            f"inside arithmetic; the verifier must open those `def`s right at every call site unless already held — "
-            f"return one bare `def` call per helper (`returns spec.f(...) below K`) and combine results in the caller"
-        )
     return None
 
 
@@ -1136,9 +1104,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return "hint: prover hit branch-path explosion; insert a `place { ... }` join point or split into helper functions"
     if "need entail" in reason:
         asm_s = (row.get("asm", "") if row else "").strip()
-        ch = _compound_returns_call_hint(row, contracts)
-        if ch:
-            return ch
         bh = _returns_below_mismatch_hint(row, contract, arith, contracts)
         if bh:
             return bh
@@ -1201,9 +1166,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `place { ... }` invariant"
     if "need below" in reason:
-        ch = _compound_returns_call_hint(row, contracts)
-        if ch:
-            return ch
         wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
         if wh:
             return wh
@@ -1228,9 +1190,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "need know" in reason:
         return "hint: split on the missing comparison or add an explicit branch/invariant establishing the condition"
     if "need compare" in reason:
-        ch = _compound_returns_call_hint(row, contracts)
-        if ch:
-            return ch
         wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
         if wh:
             return wh
@@ -1256,9 +1215,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "(without `decreases`) every 8 steps to split the unfolding into 8 + 8"
         )
     if "need spec" in reason:
-        ch = _compound_returns_call_hint(row, contracts)
-        if ch:
-            return ch
         wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
         if wh:
             return wh
@@ -1461,9 +1417,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "check for off-by-one loop strides, trailing bytes not yet stored, or mixing word and byte stores to the same output buffer"
         )
     if "definitions opened one inside another, too many deep" in reason:
-        ch = _compound_returns_call_hint(row, contracts)
-        if ch:
-            return ch
         return (
             "hint: nested specification `def` unfolding exceeded depth — factor the inner `def` into a small checked helper `fn` "
             "whose `returns` matches it so callers use its contract directly without unfolding"

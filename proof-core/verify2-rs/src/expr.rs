@@ -368,16 +368,18 @@ pub fn as_num(
     st: &mut SymState,
     stream: Option<&mut ProofStream<'_>>,
 ) -> Result<Row, String> {
-    as_num_with(ctx, v, env, st, stream, 8)
+    as_num_with(ctx, v, false, env, st, stream, 8, false)
 }
 
 fn as_num_with(
     ctx: &FnCtx<'_>,
     v: SpecVal,
+    is_byte: bool,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
     mut stream: Option<&mut ProofStream<'_>>,
     fuel: usize,
+    hold_ok: bool,
 ) -> Result<Row, String> {
     match v {
         SpecVal::Row(r) => Ok(r),
@@ -403,6 +405,20 @@ fn as_num_with(
                 same_call(ctx, &v, c0, st, strm)?;
                 return Ok(r0.clone());
             }
+            if tag == "hold" {
+                if !(hold_ok || is_byte) {
+                    return Err("cannot hold a use of a definition here".to_string());
+                }
+                let vi = st.nvars;
+                st.nvars += 1;
+                let vr = r_var(vi);
+                st.facts.push(vr.clone());
+                if is_byte {
+                    st.facts.push(r_sub(&r_const_u64(255), &vr));
+                }
+                st.eqs.insert(0, (v, SpecVal::Row(vr.clone())));
+                return Ok(vr);
+            }
             if tag == "open" {
                 let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("unknown def `{fn_nm}`"))?;
                 if def.params.len() != args.len() {
@@ -410,7 +426,7 @@ fn as_num_with(
                 }
                 let sub_env: HashMap<String, SpecVal> =
                     def.params.iter().cloned().zip(args.iter().cloned()).collect();
-                let val = eval_sexpr(ctx, &def.body, &sub_env, st, Some(strm))?;
+                let (val, _) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), false)?;
                 return match val {
                     SpecVal::Row(r) => {
                         for (c0, r0) in held_values(st) {
@@ -425,14 +441,14 @@ fn as_num_with(
                     }
                     SpecVal::Call(_, _) => {
                         st.eqs.insert(0, (v, val.clone()));
-                        as_num_with(ctx, val, env, st, Some(strm), fuel - 1)
+                        as_num_with(ctx, val, is_byte, env, st, Some(strm), fuel - 1, hold_ok)
                     }
                     other => Err(format!(
                         "a use of a definition opened where a number is needed, and its value is still no number ({other:?})"
                     )),
                 };
             }
-            Err(format!("expected `held` or `open` for `{v:?}`, got `{tag}`"))
+            Err(format!("expected `held`, `hold`, or `open` for `{v:?}`, got `{tag}`"))
         }
         other => Err(format!("expected scalar number, got `{other:?}`")),
     }
@@ -443,8 +459,40 @@ pub fn eval_sexpr(
     e: &SExpr,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
-    mut stream: Option<&mut ProofStream<'_>>,
+    stream: Option<&mut ProofStream<'_>>,
 ) -> Result<SpecVal, String> {
+    eval_sexpr_mode(ctx, e, env, st, stream, false).map(|(v, _)| v)
+}
+
+pub fn eval_sexpr_assume(
+    ctx: &FnCtx<'_>,
+    e: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: Option<&mut ProofStream<'_>>,
+) -> Result<SpecVal, String> {
+    eval_sexpr_mode(ctx, e, env, st, stream, true).map(|(v, _)| v)
+}
+
+pub fn eval_sexpr_num(
+    ctx: &FnCtx<'_>,
+    e: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    mut stream: Option<&mut ProofStream<'_>>,
+) -> Result<Row, String> {
+    let (v, is_byte) = eval_sexpr_mode(ctx, e, env, st, stream.as_deref_mut(), false)?;
+    as_num_with(ctx, v, is_byte, env, st, stream, 8, false)
+}
+
+fn eval_sexpr_mode(
+    ctx: &FnCtx<'_>,
+    e: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    mut stream: Option<&mut ProofStream<'_>>,
+    hold_ok: bool,
+) -> Result<(SpecVal, bool), String> {
     let items = e.as_list().ok_or_else(|| format!("unsupported spec expr {e:?}"))?;
     let op = items
         .first()
@@ -461,42 +509,46 @@ pub fn eval_sexpr(
             if n.is_negative() {
                 return Err(format!("negative specification number `{s}`"));
             }
-            Ok(SpecVal::Row(r_const(n)))
+            Ok((SpecVal::Row(r_const(n)), false))
         }
         "name" => {
             if items.len() != 2 {
                 return Err("malformed name".to_string());
             }
             let nm = items[1].as_atom().ok_or("malformed name")?;
-            env.get(nm)
+            let v = env
+                .get(nm)
                 .cloned()
-                .ok_or_else(|| format!("unknown spec name `{nm}`"))
+                .ok_or_else(|| format!("unknown spec name `{nm}`"))?;
+            Ok((v, false))
         }
         "bin" => {
             if items.len() != 4 {
                 return Err(format!("malformed bin expr {e:?}"));
             }
             let bop = items[1].as_atom().ok_or("malformed bin op")?;
-            let raw_l = eval_sexpr(ctx, &items[2], env, st, stream.as_deref_mut())?;
-            let raw_r = eval_sexpr(ctx, &items[3], env, st, stream.as_deref_mut())?;
-            let lv = as_num(ctx, raw_l, env, st, stream.as_deref_mut())?;
-            let rv = as_num(ctx, raw_r, env, st, stream.as_deref_mut())?;
-            match bop {
-                "+" => Ok(SpecVal::Row(r_add(&lv, &rv))),
+            let (raw_l, l_byte) =
+                eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
+            let (raw_r, r_byte) =
+                eval_sexpr_mode(ctx, &items[3], env, st, stream.as_deref_mut(), hold_ok)?;
+            let lv = as_num_with(ctx, raw_l, l_byte, env, st, stream.as_deref_mut(), 8, hold_ok)?;
+            let rv = as_num_with(ctx, raw_r, r_byte, env, st, stream.as_deref_mut(), 8, hold_ok)?;
+            let out = match bop {
+                "+" => SpecVal::Row(r_add(&lv, &rv)),
                 "-" => {
                     let res = r_sub(&lv, &rv);
                     if let Some(ref mut strm) = stream {
                         entail(&st.facts, &res, strm)?;
                     }
-                    Ok(SpecVal::Row(res))
+                    SpecVal::Row(res)
                 }
                 "*" => {
                     if lv.v.is_empty() {
-                        Ok(SpecVal::Row(r_scale(&lv.c, &rv)))
+                        SpecVal::Row(r_scale(&lv.c, &rv))
                     } else if rv.v.is_empty() {
-                        Ok(SpecVal::Row(r_scale(&rv.c, &lv)))
+                        SpecVal::Row(r_scale(&rv.c, &lv))
                     } else {
-                        Err(format!("nonlinear multiply in spec: {e:?}"))
+                        return Err(format!("nonlinear multiply in spec: {e:?}"));
                     }
                 }
                 "%" | "/" => {
@@ -509,16 +561,16 @@ pub fn eval_sexpr(
                         } else {
                             div_floor_pos(&lv.c, &rv.c)
                         };
-                        return Ok(SpecVal::Row(r_const(val)));
+                        return Ok((SpecVal::Row(r_const(val)), false));
                     }
                     if !lv.v.is_empty() {
                         if let Some((q, rem)) = sym_split(&st.facts, &lv, &rv.c, &st.word32_vars) {
-                            return Ok(SpecVal::Row(if bop == "%" { rem } else { q }));
+                            return Ok((SpecVal::Row(if bop == "%" { rem } else { q }), false));
                         }
                     }
                     let nn = (lv.v.is_empty() && !lv.c.is_negative()) || st.facts.contains_exact(&lv);
                     let (q, rem) = quot_rem(&lv, &rv.c, st, nn);
-                    Ok(SpecVal::Row(if bop == "%" { rem } else { q }))
+                    SpecVal::Row(if bop == "%" { rem } else { q })
                 }
                 "^" | "&" | "|" => {
                     let m64 = r_const_u64(M64_U64);
@@ -542,10 +594,11 @@ pub fn eval_sexpr(
                         "|" => sym_or_scalar(st, &lv, &rv),
                         _ => unreachable!(),
                     };
-                    Ok(SpecVal::Row(res))
+                    SpecVal::Row(res)
                 }
-                _ => Err(format!("unsupported binary spec op `{bop}`")),
-            }
+                _ => return Err(format!("unsupported binary spec op `{bop}`")),
+            };
+            Ok((out, false))
         }
         "call" => {
             if items.len() < 2 {
@@ -554,14 +607,23 @@ pub fn eval_sexpr(
             let fn_nm = items[1].as_atom().ok_or("malformed call name")?;
             let mut raw_args = Vec::with_capacity(items.len() - 2);
             for a in &items[2..] {
-                raw_args.push(eval_sexpr(ctx, a, env, st, stream.as_deref_mut())?);
+                raw_args.push(eval_sexpr_mode(ctx, a, env, st, stream.as_deref_mut(), false)?);
             }
             // Match Core.lean `.cons`: evaluate args left-to-right, resolve `argumentV` right-to-left
             let mut args = vec![SpecVal::Row(r_const_i64(0)); raw_args.len()];
             for idx in (0..raw_args.len()).rev() {
-                let a = raw_args[idx].clone();
+                let (a, a_byte) = raw_args[idx].clone();
                 if matches!(a, SpecVal::Call(_, _)) {
-                    args[idx] = SpecVal::Row(as_num(ctx, a, env, st, stream.as_deref_mut())?);
+                    args[idx] = SpecVal::Row(as_num_with(
+                        ctx,
+                        a,
+                        a_byte,
+                        env,
+                        st,
+                        stream.as_deref_mut(),
+                        8,
+                        false,
+                    )?);
                 } else {
                     args[idx] = a;
                 }
@@ -571,17 +633,17 @@ pub fn eval_sexpr(
                     match &args[0] {
                         SpecVal::Buf(b) => {
                             if let Some(bl) = ctx.buf_len.get(b) {
-                                return Ok(SpecVal::Row(bl.clone()));
+                                return Ok((SpecVal::Row(bl.clone()), false));
                             }
                         }
                         SpecVal::Slice(b, _, slen) if ctx.buf_len.contains_key(b) => {
                             if let Some(ref mut strm) = stream {
                                 entail(&st.facts, slen, strm)?;
                             }
-                            return Ok(SpecVal::Row(slen.clone()));
+                            return Ok((SpecVal::Row(slen.clone()), false));
                         }
                         SpecVal::Seq(len, _, _) => {
-                            return Ok(SpecVal::Row(r_const_u64(*len as u64)));
+                            return Ok((SpecVal::Row(r_const_u64(*len as u64)), false));
                         }
                         _ => {}
                     }
@@ -591,7 +653,7 @@ pub fn eval_sexpr(
                         if a_list.len() == 2 && a_list[0].as_atom() == Some("name") {
                             if let Some(nm) = a_list[1].as_atom() {
                                 if let Some(bl) = ctx.buf_len.get(nm) {
-                                    return Ok(SpecVal::Row(bl.clone()));
+                                    return Ok((SpecVal::Row(bl.clone()), false));
                                 }
                             }
                         }
@@ -607,7 +669,7 @@ pub fn eval_sexpr(
                                 if let Some(ns) = bl[1].as_atom() {
                                     let kval = parse_int(ns)?;
                                     if !kval.is_negative() {
-                                        return Ok(SpecVal::Row(r_const(kval)));
+                                        return Ok((SpecVal::Row(r_const(kval)), false));
                                     }
                                 }
                             }
@@ -615,15 +677,16 @@ pub fn eval_sexpr(
                     }
                 }
             }
-            Ok(SpecVal::Call(fn_nm.to_string(), args))
+            Ok((SpecVal::Call(fn_nm.to_string(), args), false))
         }
         "index" => {
             if items.len() != 3 {
                 return Err(format!("malformed index expr {e:?}"));
             }
-            let bv = eval_sexpr(ctx, &items[1], env, st, stream.as_deref_mut())?;
-            let idx_raw = eval_sexpr(ctx, &items[2], env, st, stream.as_deref_mut())?;
-            let idx = as_num(ctx, idx_raw, env, st, stream.as_deref_mut())?;
+            let (bv, _) = eval_sexpr_mode(ctx, &items[1], env, st, stream.as_deref_mut(), false)?;
+            let (idx_raw, idx_byte) =
+                eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
+            let idx = as_num_with(ctx, idx_raw, idx_byte, env, st, stream.as_deref_mut(), 8, hold_ok)?;
             if let SpecVal::Seq(len, f_nm, sargs) = &bv {
                 if let Some(ref mut strm) = stream {
                     entail(&st.facts, &idx, strm)?;
@@ -633,7 +696,7 @@ pub fn eval_sexpr(
                     .iter()
                     .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(idx.clone())))
                     .collect();
-                return Ok(SpecVal::Call(f_nm.clone(), args));
+                return Ok((SpecVal::Call(f_nm.clone(), args), true));
             }
             if let SpecVal::Slice(buf, off, slen) = &bv {
                 if let Some(bl) = ctx.buf_len.get(buf) {
@@ -647,7 +710,7 @@ pub fn eval_sexpr(
                         entail(&st.facts, &total, strm)?;
                         entail(&st.facts, &r_sub(&r_sub(bl, &r_const_i64(1)), &total), strm)?;
                     }
-                    return Ok(SpecVal::Row(get_byte(buf, &total, st, stream)?));
+                    return Ok((SpecVal::Row(get_byte(buf, &total, st, stream)?), false));
                 }
             }
             let buf = match &bv {
@@ -671,17 +734,19 @@ pub fn eval_sexpr(
                 let bl = ctx.buf_len.get(buf).ok_or_else(|| format!("unknown buf `{buf}`"))?;
                 entail(&st.facts, &r_sub(&r_sub(bl, &idx), &r_const_i64(1)), strm)?;
             }
-            Ok(SpecVal::Row(get_byte(buf, &idx, st, stream)?))
+            Ok((SpecVal::Row(get_byte(buf, &idx, st, stream)?), false))
         }
         "slice" => {
             if items.len() != 4 {
                 return Err(format!("malformed slice expr {e:?}"));
             }
-            let bv = eval_sexpr(ctx, &items[1], env, st, stream.as_deref_mut())?;
-            let lo_raw = eval_sexpr(ctx, &items[2], env, st, stream.as_deref_mut())?;
-            let hi_raw = eval_sexpr(ctx, &items[3], env, st, stream.as_deref_mut())?;
-            let lo = as_num(ctx, lo_raw, env, st, stream.as_deref_mut())?;
-            let hi = as_num(ctx, hi_raw, env, st, stream.as_deref_mut())?;
+            let (bv, _) = eval_sexpr_mode(ctx, &items[1], env, st, stream.as_deref_mut(), false)?;
+            let (lo_raw, lo_byte) =
+                eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), false)?;
+            let (hi_raw, hi_byte) =
+                eval_sexpr_mode(ctx, &items[3], env, st, stream.as_deref_mut(), false)?;
+            let lo = as_num_with(ctx, lo_raw, lo_byte, env, st, stream.as_deref_mut(), 8, false)?;
+            let hi = as_num_with(ctx, hi_raw, hi_byte, env, st, stream.as_deref_mut(), 8, false)?;
             match bv {
                 SpecVal::Buf(buf) if ctx.buf_len.contains_key(&buf) => {
                     if let Some(ref mut strm) = stream {
@@ -690,7 +755,7 @@ pub fn eval_sexpr(
                         entail(&st.facts, &r_sub(&ctx.buf_len[&buf], &hi), strm)?;
                     }
                     let slen = r_sub(&hi, &lo);
-                    Ok(SpecVal::Slice(buf, lo, slen))
+                    Ok((SpecVal::Slice(buf, lo, slen), false))
                 }
                 SpecVal::Slice(buf, off, slen) if ctx.buf_len.contains_key(&buf) => {
                     if let Some(ref mut strm) = stream {
@@ -699,7 +764,7 @@ pub fn eval_sexpr(
                         entail(&st.facts, &r_sub(&hi, &lo), strm)?;
                         entail(&st.facts, &r_sub(&slen, &hi), strm)?;
                     }
-                    Ok(SpecVal::Slice(buf, r_add(&off, &lo), r_sub(&hi, &lo)))
+                    Ok((SpecVal::Slice(buf, r_add(&off, &lo), r_sub(&hi, &lo)), false))
                 }
                 _ => Err(format!("slice on non-buffer {:?}", items[1])),
             }
@@ -709,32 +774,38 @@ pub fn eval_sexpr(
                 return Err(format!("malformed ifx expr {e:?}"));
             }
             let strm = stream.ok_or("ifx evaluation requires proof stream")?;
-            match eval_cond_val(ctx, &items[1], env, st, strm)? {
-                CondVal::Bool(taken) => {
-                    eval_sexpr(ctx, if taken { &items[2] } else { &items[3] }, env, st, Some(strm))
-                }
+            match eval_cond_val_mode(ctx, &items[1], env, st, strm, hold_ok)? {
+                CondVal::Bool(taken) => eval_sexpr_mode(
+                    ctx,
+                    if taken { &items[2] } else { &items[3] },
+                    env,
+                    st,
+                    Some(strm),
+                    hold_ok,
+                ),
                 CondVal::Bit(r) => {
-                    let raw_a = eval_sexpr(ctx, &items[2], env, st, Some(strm))?;
-                    let raw_b = eval_sexpr(ctx, &items[3], env, st, Some(strm))?;
-                    let xa = as_num(ctx, raw_a, env, st, Some(strm))?;
-                    let xb = as_num(ctx, raw_b, env, st, Some(strm))?;
+                    let (raw_a, a_byte) = eval_sexpr_mode(ctx, &items[2], env, st, Some(strm), false)?;
+                    let (raw_b, b_byte) = eval_sexpr_mode(ctx, &items[3], env, st, Some(strm), false)?;
+                    let xa = as_num_with(ctx, raw_a, a_byte, env, st, Some(strm), 8, false)?;
+                    let xb = as_num_with(ctx, raw_b, b_byte, env, st, Some(strm), 8, false)?;
                     let one = r_const_i64(1);
                     let is_const = |row: &Row, k: i64| row.v.is_empty() && row.c == Int::from(k);
-                    if xa.v.is_empty() && xb.v.is_empty() {
+                    let out = if xa.v.is_empty() && xb.v.is_empty() {
                         let diff = &xa.c - &xb.c;
-                        Ok(SpecVal::Row(r_add(&r_const(xb.c), &r_scale(&diff, &r))))
+                        SpecVal::Row(r_add(&r_const(xb.c), &r_scale(&diff, &r)))
                     } else if is_const(&xa, 0) && is_bit(st, &xb) {
-                        Ok(SpecVal::Row(and_bit_known(st, &r_sub(&one, &r), &xb)))
+                        SpecVal::Row(and_bit_known(st, &r_sub(&one, &r), &xb))
                     } else if is_const(&xb, 0) && is_bit(st, &xa) {
-                        Ok(SpecVal::Row(and_bit_known(st, &r, &xa)))
+                        SpecVal::Row(and_bit_known(st, &r, &xa))
                     } else if is_const(&xa, 1) && is_bit(st, &xb) {
-                        Ok(SpecVal::Row(or_bit_known(st, &r, &xb)))
+                        SpecVal::Row(or_bit_known(st, &r, &xb))
                     } else if is_const(&xb, 1) && is_bit(st, &xa) {
-                        Ok(SpecVal::Row(or_bit_known(st, &r_sub(&one, &r), &xa)))
+                        SpecVal::Row(or_bit_known(st, &r_sub(&one, &r), &xa))
                     } else {
                         let lt = is_below(&st.facts, &r, &one, strm)?;
-                        Ok(SpecVal::Row(if lt { xb } else { xa }))
-                    }
+                        SpecVal::Row(if lt { xb } else { xa })
+                    };
+                    Ok((out, false))
                 }
             }
         }
@@ -799,12 +870,13 @@ fn is_below(
     }
 }
 
-pub fn eval_cond_val(
+fn eval_cond_val_mode(
     ctx: &FnCtx<'_>,
     cond: &SExpr,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
+    hold_ok: bool,
 ) -> Result<CondVal, String> {
     let items = cond.as_list().ok_or_else(|| format!("unsupported ifx condition {cond:?}"))?;
     let op = items.first().and_then(|x| x.as_atom()).ok_or("malformed condition")?;
@@ -812,13 +884,18 @@ pub fn eval_cond_val(
         if items.len() != 4 {
             return Err(format!("malformed ifx cond {cond:?}"));
         }
-        return match eval_cond_val(ctx, &items[1], env, st, stream)? {
-            CondVal::Bool(c_taken) => {
-                eval_cond_val(ctx, if c_taken { &items[2] } else { &items[3] }, env, st, stream)
-            }
+        return match eval_cond_val_mode(ctx, &items[1], env, st, stream, hold_ok)? {
+            CondVal::Bool(c_taken) => eval_cond_val_mode(
+                ctx,
+                if c_taken { &items[2] } else { &items[3] },
+                env,
+                st,
+                stream,
+                hold_ok,
+            ),
             CondVal::Bit(r) => {
-                let ra = eval_cond_val(ctx, &items[2], env, st, stream)?;
-                let rb = eval_cond_val(ctx, &items[3], env, st, stream)?;
+                let ra = eval_cond_val_mode(ctx, &items[2], env, st, stream, false)?;
+                let rb = eval_cond_val_mode(ctx, &items[3], env, st, stream, false)?;
                 let one = r_const_i64(1);
                 match (ra, rb) {
                     (CondVal::Bit(xa), CondVal::Bool(false)) => {
@@ -849,10 +926,10 @@ pub fn eval_cond_val(
         return Err(format!("unsupported ifx condition {cond:?}"));
     }
     let cop = items[1].as_atom().ok_or("malformed cond op")?;
-    let raw_l = eval_sexpr(ctx, &items[2], env, st, Some(stream))?;
-    let raw_r = eval_sexpr(ctx, &items[3], env, st, Some(stream))?;
-    let lv = as_num(ctx, raw_l, env, st, Some(stream))?;
-    let rv = as_num(ctx, raw_r, env, st, Some(stream))?;
+    let (raw_l, l_byte) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), hold_ok)?;
+    let (raw_r, r_byte) = eval_sexpr_mode(ctx, &items[3], env, st, Some(stream), hold_ok)?;
+    let lv = as_num_with(ctx, raw_l, l_byte, env, st, Some(stream), 8, hold_ok)?;
+    let rv = as_num_with(ctx, raw_r, r_byte, env, st, Some(stream), 8, hold_ok)?;
     let diff = r_sub(&lv, &rv);
     let rdiff = r_sub(&rv, &lv);
     if (cop == "==" || cop == "!=") && (st.neq.contains(&diff) || st.neq.contains(&rdiff)) {
@@ -2911,8 +2988,7 @@ pub fn filled_bytes(
         let mut benv: HashMap<String, SpecVal> =
             params.iter().cloned().zip(vs.iter().cloned()).collect();
         benv.insert(x_var.to_string(), SpecVal::Row(here));
-        let ev_b = eval_sexpr(ctx, body, &benv, st, Some(stream))?;
-        let ev_row = as_num(ctx, ev_b, &benv, st, Some(stream))?;
+        let ev_row = eval_sexpr_num(ctx, body, &benv, st, Some(stream))?;
         entail_eq(&st.facts, &ev_row, &b_val, stream)?;
     }
     Ok(())
@@ -2929,8 +3005,7 @@ pub fn range_shown(
     let Some(&out_len) = ctx.out_len.get(&pw.run_name) else {
         return Err(format!("place wrote names unknown out buffer `{}`", pw.run_name));
     };
-    let lo_raw = eval_sexpr(ctx, &pw.lo_expr, penv, st, Some(stream))?;
-    let lo_val = as_num(ctx, lo_raw, penv, st, Some(stream))?;
+    let lo_val = eval_sexpr_num(ctx, &pw.lo_expr, penv, st, Some(stream))?;
     let mut vs = Vec::with_capacity(pw.arg_exprs.len());
     for ae in &pw.arg_exprs {
         vs.push(eval_sexpr(ctx, ae, penv, st, Some(stream))?);
@@ -2980,8 +3055,7 @@ pub fn suppose_range(
     if !ctx.out_len.contains_key(&pw.run_name) {
         return Err(format!("place wrote names unknown out buffer `{}`", pw.run_name));
     }
-    let lo_raw = eval_sexpr(ctx, &pw.lo_expr, penv, st, Some(stream))?;
-    let lo_val = as_num(ctx, lo_raw, penv, st, Some(stream))?;
+    let lo_val = eval_sexpr_num(ctx, &pw.lo_expr, penv, st, Some(stream))?;
     let mut vs = Vec::with_capacity(pw.arg_exprs.len());
     for ae in &pw.arg_exprs {
         vs.push(eval_sexpr(ctx, ae, penv, st, Some(stream))?);

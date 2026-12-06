@@ -473,10 +473,8 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         have envb : EnvB s.nvars env := calleeEnv_bounded wf (fun r m => T.arg_lt m) c.args c.argRegs (fun r m => m) henv
         have envv : EnvV ctx s0 (afterRho c.regs s.nvars ρ s2p) env :=
           (calleeEnv_valid H c.args c.argRegs henv).agree envb ag
-        obtain ⟨ρ3, c3, sem, bd, rv⟩ := seval_sound_v E env e e1 Hafter1 wafter1 (envb.mono (Nat.le_add_right _ _)) envv
-        have ag3 : Agree s.nvars ρ ρ3 := Agree.trans (Nat.le_add_right _ _) ag c3.agree
-        have henv3 : semEnv ctx s0 ρ3 env = c.env (afterTail q st) := by
-          rw [← semEnv_agree envb ag3]
+        have henv1 : semEnv ctx s0 (afterRho c.regs s.nvars ρ s2p) env = c.env (afterTail q st) := by
+          rw [← semEnv_agree envb ag]
           exact semEnv_calleeEnv (s1 := afterTail q st) H.entry H.facts (fun r m => H.reg r (T.arg_lt m))
             (fun b0 l0 hm k hk => by
               obtain ⟨fit, apart⟩ := E.regionAt hm
@@ -485,8 +483,15 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             H.frameRuns
             (fun _ _ _ _ _ _ _ _ _ => rfl)
             c.args c.argRegs (fun r m => m) henv
-        rw [henv3] at sem
         have val := pret e hret'
+        obtain ⟨ρ3, c3, sem, bd, rv⟩ := sevalAssume_sound_v E env e e1 Hafter1 wafter1
+          (envb.mono (Nat.le_add_right _ _)) envv
+          (by rw [henv1]; exact Contract.env_nonneg c (afterTail q st))
+          (by rw [henv1]; exact ⟨.int (s2.reg c.retReg), val, trivial⟩)
+        have ag3 : Agree s.nvars ρ ρ3 := Agree.trans (Nat.le_add_right _ _) ag c3.agree
+        have henv3 : semEnv ctx s0 ρ3 env = c.env (afterTail q st) := by
+          rw [← semEnv_agree (envb.mono (Nat.le_add_right _ _)) c3.agree, henv1]
+        rw [henv3] at sem
         have pos : c.retReg < c.regs := (retReg_spec c).1
         have hret_ne : c.retReg ≠ RSP := (retReg_spec c).2.1
         have hs2p_ret : s2p.reg c.retReg = s2.reg c.retReg := by simp [s2p, setReg, hret_ne]
@@ -496,12 +501,12 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           bounded_var (Nat.lt_of_lt_of_le (show s.nvars + c.retReg < s.nvars + c.regs by omega) c3.mono)
         cases res with
         | list _ | bit _ => exact (refuse_ok h).elim
-        | tail call =>
+        | tail call _ =>
           simp only at h; cases V.pure_ok h
           have hv : SFact.holds ctx s0 ρ3 (.value call (Lin.var (s.nvars + c.retReg))) := by
             refine ⟨rv, ?_⟩
             show CallValue ctx s0 ρ3 call (.int (ev ρ3 (Lin.var (s.nvars + c.retReg))))
-            rw [hnew]; exact (sem _).mp val
+            rw [hnew]; exact (sem.1 _).mp val
           cases hk : knownValue s3.spec call with
           | none =>
             simp only [hk, List.nil_append]

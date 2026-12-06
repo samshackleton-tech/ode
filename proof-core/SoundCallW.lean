@@ -4783,7 +4783,7 @@ private theorem keyToSVal_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s :
       obtain ⟨hlen, hfri⟩ := hpred
       obtain ⟨hfr1, hfr2, hfr_valid, hfr_val⟩ := H.frameRuns fr hmem
       have hvalid : SVal.valid ctx s0 ρ (.seq fr.len fr.f fr.args) := by
-        refine ⟨SVal.validArgs_iff.mpr hfr_valid, fun k hk => ⟨(st.mem ((s0.reg RSP : Int) + fr.off + k).toNat).val, ?_⟩⟩
+        refine ⟨SVal.validArgs_iff.mpr hfr_valid, fun k hk => ⟨(st.mem ((s0.reg RSP : Int) + fr.off + k).toNat).val, (st.mem _).isLt, ?_⟩⟩
         have hv := hfr_val k hk
         unfold CallValue FrameRun.callAt at hv
         cases hfd : findDef ctx.defs fr.f with

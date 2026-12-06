@@ -673,7 +673,7 @@ theorem calleeEnv_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {c
                   intro nv m
                   cases m with
                   | head =>
-                    refine ⟨SVal.validArgs_iff.mpr hfr_valid, fun k hk => ⟨(st.mem ((s0.reg RSP : Int) + fr.off + k).toNat).val, ?_⟩⟩
+                    refine ⟨SVal.validArgs_iff.mpr hfr_valid, fun k hk => ⟨(st.mem ((s0.reg RSP : Int) + fr.off + k).toNat).val, (st.mem _).isLt, ?_⟩⟩
                     have hv := hfr_val k hk
                     unfold CallValue FrameRun.callAt at hv
                     cases hfd : findDef ctx.defs fr.f with
@@ -2485,6 +2485,35 @@ theorem afterCall_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
     rw [hmem _ (by omega)]
     exact g4
 
+theorem envIn_nonneg (c : Contract) (s : State) : ∀ args regs, EnvNonneg (envIn c s args regs)
+  | (_, .number) :: args, r :: regs => by
+    intro kv hkv
+    rcases List.mem_cons.mp hkv with rfl | hkv
+    · exact Int.natCast_nonneg _
+    · exact envIn_nonneg c s args regs kv hkv
+  | (_, .bytes len) :: args, r :: regs => by
+    simp only [envIn]
+    cases c.regOf len with
+    | none => exact envIn_nonneg c s args regs
+    | some l =>
+      intro kv hkv
+      rcases List.mem_cons.mp hkv with rfl | hkv
+      · exact Val.nonneg_bytes _
+      · exact envIn_nonneg c s args regs kv hkv
+  | (_, .bytesConst _) :: args, r :: regs => by
+    intro kv hkv
+    rcases List.mem_cons.mp hkv with rfl | hkv
+    · exact Val.nonneg_bytes _
+    · exact envIn_nonneg c s args regs kv hkv
+  | (_, .out _) :: args, _ :: regs => envIn_nonneg c s args regs
+  | (_, .fixed _) :: args, _ :: regs => envIn_nonneg c s args regs
+  | (_, .inout _) :: args, _ :: regs => envIn_nonneg c s args regs
+  | (_, .valArray _ _ _) :: args, _ :: regs => envIn_nonneg c s args regs
+  | [], [] | [], _ :: _ | _ :: _, [] => by simp [EnvNonneg, envIn]
+
+theorem Contract.env_nonneg (c : Contract) (s : State) : EnvNonneg (c.env s) :=
+  envIn_nonneg c s c.args c.argRegs
+
 /-- **A call, by contract, of a function that writes nothing for its caller.** If the verifier has gone
 through such a call, then of the machine at the call: the
 address to come back to can be written; the state the called function starts in is one its contract's
@@ -2677,10 +2706,8 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           have envb : EnvB s.nvars env := calleeEnv_bounded wf (fun r m => (F.arg m).1) c.args c.argRegs (fun r m => m) henv
           have envv : EnvV ctx s0 (afterRho c.regs s.nvars ρ s2) env :=
             (calleeEnv_valid H c.args c.argRegs henv).agree envb ag
-          obtain ⟨ρ3, c3, sem, bd, rv⟩ := seval_sound_v E env e e1 Hafter1 wafter1 (envb.mono (Nat.le_add_right _ _)) envv
-          have ag3 : Agree s.nvars ρ ρ3 := Agree.trans (Nat.le_add_right _ _) ag c3.agree
-          have henv3 : semEnv ctx s0 ρ3 env = c.env (afterCall p q i st) := by
-            rw [← semEnv_agree envb ag3]
+          have henv1 : semEnv ctx s0 (afterRho c.regs s.nvars ρ s2) env = c.env (afterCall p q i st) := by
+            rw [← semEnv_agree envb ag]
             exact semEnv_calleeEnv H.entry H.facts
               (fun r m => by rw [s1reg r (F.arg m).2]; exact H.reg r (F.arg m).1)
               (fun b0 l0 hm k hk => by
@@ -2694,8 +2721,15 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
                 subst hsp_eq
                 exact s1mem _ (by omega))
               c.args c.argRegs (fun r m => m) henv
-          rw [henv3] at sem
           have val := pret e hret'
+          obtain ⟨ρ3, c3, sem, bd, rv⟩ := sevalAssume_sound_v E env e e1 Hafter1 wafter1
+            (envb.mono (Nat.le_add_right _ _)) envv
+            (by rw [henv1]; exact Contract.env_nonneg c (afterCall p q i st))
+            (by rw [henv1]; exact ⟨.int (s2.reg c.retReg), val, trivial⟩)
+          have ag3 : Agree s.nvars ρ ρ3 := Agree.trans (Nat.le_add_right _ _) ag c3.agree
+          have henv3 : semEnv ctx s0 ρ3 env = c.env (afterCall p q i st) := by
+            rw [← semEnv_agree (envb.mono (Nat.le_add_right _ _)) c3.agree, henv1]
+          rw [henv3] at sem
           have pos : c.retReg < c.regs := (retReg_spec c).1
           have hnew : ev ρ3 (Lin.var (s.nvars + c.retReg)) = s2.reg c.retReg := by
             rw [ev_var, ← c3.agree (s.nvars + c.retReg) (by simp only [Sym.afterCall]; omega)]
@@ -2704,7 +2738,7 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
             bounded_var (Nat.lt_of_lt_of_le (show s.nvars + c.retReg < s.nvars + c.regs by omega) c3.mono)
           cases res with
           | list _ | bit _ => exact (refuse_ok h).elim
-          | tail call =>
+          | tail call _ =>
             simp only at h
             have := V.pure_ok h
             injection this with h1 _
@@ -2713,7 +2747,7 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
               refine ⟨rv, ?_⟩
               show CallValue ctx s0 ρ3 call (.int (ev ρ3 (Lin.var (s.nvars + c.retReg))))
               rw [hnew]
-              exact (sem _).mp val
+              exact (sem.1 _).mp val
             cases hk : knownValue s3.spec call with
             | none =>
               simp only [hk, List.nil_append]
