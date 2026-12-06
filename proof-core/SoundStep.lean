@@ -247,7 +247,7 @@ theorem Carried.fresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
   · exact {
       range := H'.range
       vecIntact := H'.vecIntact
-      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, bytes := H'.bytes,
+      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, frameRuns := H'.frameRuns, bytes := H'.bytes,
       spec := H'.spec, mem := H'.mem, wrote := H'.wrote, words := H'.words,
       facts := fun f m => (List.mem_append.mp m).elim (hrows f) (H'.facts f),
       known := fun k' m => by
@@ -263,6 +263,7 @@ theorem Carried.fresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
       frame := fun o v m => bounded_mono le (wf.frame o v m)
       frameW := wf.frameW
       frameB := fun o v m => bounded_mono le (wf.frameB o v m)
+      frameRuns := fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m)
       bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩
       spec := fun f m => SFact.bounded_mono le (wf.spec f m)
       wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
@@ -286,7 +287,7 @@ theorem Carried.more {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {
   · exact {
       range := H'.range
       vecIntact := H'.vecIntact
-      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, bytes := H'.bytes,
+      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, frameRuns := H'.frameRuns, bytes := H'.bytes,
       spec := H'.spec, mem := H'.mem, wrote := H'.wrote, words := H'.words,
       facts := fun f m => (List.mem_append.mp m).elim (hrows f) (H'.facts f),
       known := fun k' m => by
@@ -302,6 +303,7 @@ theorem Carried.more {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {
       frame := fun o v m => bounded_mono le (wf.frame o v m)
       frameW := wf.frameW
       frameB := fun o v m => bounded_mono le (wf.frameB o v m)
+      frameRuns := fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m)
       bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩
       spec := fun f m => SFact.bounded_mono le (wf.spec f m)
       wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
@@ -322,7 +324,7 @@ theorem Carried.unknowns {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sy
   · exact {
       range := H'.range
       vecIntact := H'.vecIntact
-      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, bytes := H'.bytes,
+      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, frameRuns := H'.frameRuns, bytes := H'.bytes,
       spec := H'.spec, mem := H'.mem, wrote := H'.wrote, words := H'.words, facts := H'.facts, known := H'.known }
   · exact {
       range := fun rg hr => ⟨bounded_mono le (wf.range rg hr).1, fun v hv => SVal.bounded_mono le ((wf.range rg hr).2 v hv)⟩
@@ -333,6 +335,7 @@ theorem Carried.unknowns {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sy
       frame := fun o v m => bounded_mono le (wf.frame o v m)
       frameW := wf.frameW
       frameB := fun o v m => bounded_mono le (wf.frameB o v m)
+      frameRuns := fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m)
       bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩
       spec := fun f m => SFact.bounded_mono le (wf.spec f m)
       wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
@@ -445,7 +448,7 @@ theorem readByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
       · exact {
           range := H'.range
           vecIntact := H'.vecIntact
-          entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB,
+          entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, frameRuns := H'.frameRuns,
           spec := H'.spec, mem := H'.mem, wrote := H'.wrote, words := H'.words, known := H'.known,
           facts := by
             intro f hf
@@ -474,6 +477,7 @@ theorem readByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
           frame := fun o v m => bounded_mono le (wf.frame o v m)
           frameW := wf.frameW
           frameB := fun o v m => bounded_mono le (wf.frameB o v m)
+          frameRuns := fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m)
           spec := fun f m => SFact.bounded_mono le (wf.spec f m)
           wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
           words := wf.words.mono rfl rfl rfl le
@@ -982,11 +986,144 @@ abbrev Store4Ok {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting ctx p s0) :
 
 /-- Eight bytes read of a run of a fixed count given to read: the number the state knows there. The run is
 as it was at entry (the function may not write it), so the number is what `load` reads there at entry. -/
+theorem pickFrameRun_mem {facts : List Row} {off : Row} {runs : List FrameRun} {fr : FrameRun}
+    (h : pickFrameRun facts off runs = some fr) : fr ∈ runs := by
+  unfold pickFrameRun at h
+  cases h1 : runs.find? _ with
+  | some fr1 =>
+    rw [h1] at h; injection h with h; subst h
+    exact List.mem_of_find?_eq_some h1
+  | none =>
+    rw [h1] at h
+    cases h2 : runs.find? _ with
+    | some fr2 =>
+      rw [h2] at h; injection h with h; subst h
+      exact List.mem_of_find?_eq_some h2
+    | none =>
+      rw [h2] at h
+      exact List.mem_of_head? h
+
+theorem symLoadFrameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
+    {s s' : Sym} {addr : Row} {v : EV} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : symLoadFrameRun s addr items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (hba : bounded s.nvars addr) (a : Nat) (hlt : a < M64) (ha : (a : Int) % 2 ^ 64 = ev ρ addr % 2 ^ 64) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ allowed (ctx.contract.perm ctx.pieces s0).read a 1 = true ∧
+      EV.sem ρ' s'.nvars (load st.mem a 1) v := by
+  unfold symLoadFrameRun at h
+  cases hp : pickFrameRun s.facts (Lin.sub addr (Lin.var RSP)) s.frameRuns with
+  | none => simp only [hp] at h; exact (refuse_ok h).elim
+  | some fr =>
+    simp only [hp] at h
+    obtain ⟨_, r1, e1, h⟩ := V.bind_ok h
+    obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
+    have hpure := V.pure_ok h
+    injection hpure with hpair _
+    injection hpair with hv hs'
+    subst hv hs'
+    have hmem := pickFrameRun_mem hp
+    obtain ⟨hfr1, hfr2, hfrval⟩ := H.frameRuns fr hmem
+    have g1 := entail_sound e1 ρ H.facts
+    have g2 := entail_sound e2 ρ H.facts
+    simp only [ev_sub, ev_const, ev_var, H.entry RSP ctx.rsp_lt] at g1 g2
+    have hstack := E.stackAt
+    have habove := E.above
+    have haddr : (a : Int) = ev ρ addr := by unfold M64 at hlt habove; omega
+    let k : Nat := (ev ρ (Lin.sub (Lin.sub addr (Lin.var RSP)) (Lin.const fr.off))).toNat
+    have hk_eq : (k : Int) = ev ρ addr - s0.reg RSP - fr.off := by
+      simp only [k, ev_sub, ev_const, ev_var, H.entry RSP ctx.rsp_lt]; omega
+    have hk_lt : k < fr.len := by omega
+    have ha_eq : a = ((s0.reg RSP : Int) + fr.off + k).toNat := by omega
+    have hread : allowed (ctx.contract.perm ctx.pieces s0).read a 1 = true := by
+      apply allowed_of
+      intro x hx1 hx2
+      simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+      left; left; left; left; omega
+    have hload1 : load st.mem a 1 = (st.mem a).val := by simp [load]
+    let x : Nat := (st.mem a).val
+    let ρ' := extend ρ s.nvars x
+    have ag := extend_agree ρ s.nvars x
+    have new : ρ' s.nvars = x := extend_new ρ s.nvars x
+    have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
+    have H' := H.agree wf ag
+    have hidx_b : bounded s.nvars (Lin.sub (Lin.sub addr (Lin.var RSP)) (Lin.const fr.off)) :=
+      bounded_sub (bounded_sub hba (bounded_var (Nat.lt_of_lt_of_le ctx.rsp_lt wf.regs))) (bounded_const _ _)
+    have hcv_k := hfrval k hk_lt
+    rw [← ha_eq] at hcv_k
+    have hcv_idx : CallValue ctx s0 ρ' (fr.callAt (Lin.sub (Lin.sub addr (Lin.var RSP)) (Lin.const fr.off))) (.int x) := by
+      have hcv_k' := (CallValue_agree (FrameRun.callAt_bounded (wf.frameRuns fr hmem) (bounded_const _ k)) ag _).mp hcv_k
+      unfold CallValue at hcv_k' ⊢
+      have hf1 : (fr.callAt (Lin.sub (Lin.sub addr (Lin.var RSP)) (Lin.const fr.off))).f = fr.f := rfl
+      have hf2 : (fr.callAt (Lin.const k)).f = fr.f := rfl
+      rw [hf1]; rw [hf2] at hcv_k'
+      cases hfd : findDef ctx.defs fr.f with
+      | none => rw [hfd] at hcv_k'; exact hcv_k'
+      | some d =>
+        rw [hfd] at hcv_k'
+        have hmap : (fr.callAt (Lin.sub (Lin.sub addr (Lin.var RSP)) (Lin.const fr.off))).args.map (semv ctx s0 ρ') =
+            (fr.callAt (Lin.const k)).args.map (semv ctx s0 ρ') := by
+          simp only [FrameRun.callAt, List.map_map]
+          apply List.map_congr_left
+          intro fa _
+          cases fa with
+          | val sv => rfl
+          | idx =>
+            show semv ctx s0 ρ' (.lin _) = semv ctx s0 ρ' (.lin (Lin.const k))
+            simp only [semv, ev_const]
+            rw [← ev_agree hidx_b ag]
+            simp only [ev_sub, ev_const, ev_var, H.entry RSP ctx.rsp_lt]
+            exact congrArg Val.int hk_eq.symm
+        rw [hmap]
+        exact hcv_k'
+    have hlt64 : load st.mem a 1 < M64 := by rw [hload1]; unfold M64; have := (st.mem a).isLt; omega
+    refine ⟨ρ', ⟨ag, le, ?_, ?_⟩, hread, ?_⟩
+    · exact {
+        range := H'.range, vecIntact := H'.vecIntact,
+        entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf,
+        frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, frameRuns := H'.frameRuns,
+        bytes := H'.bytes, mem := H'.mem, wrote := H'.wrote, words := H'.words, known := H'.known,
+        facts := fun f hf => by
+          simp only [List.mem_cons] at hf
+          rcases hf with rfl | rfl | hf
+          · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
+          · rw [holds_iff, ev_sub, ev_const, ev_var, new]; have := (st.mem a).isLt; omega
+          · exact H'.facts f hf,
+        spec := fun f hf => by
+          rcases List.mem_cons.mp hf with rfl | hf
+          · show CallValue ctx s0 ρ' _ (.int (ev ρ' (Lin.var s.nvars)))
+            rw [ev_var, new]; exact hcv_idx
+          · exact H'.spec f hf }
+    · exact {
+        range := fun rg hr => ⟨bounded_mono le (wf.range rg hr).1, fun v hv => SVal.bounded_mono le ((wf.range rg hr).2 v hv)⟩,
+        base := Nat.le_trans wf.base le,
+        reg := fun r hr => bounded_mono le (wf.reg r hr),
+        zf := Flag.bounded_mono le wf.zf,
+        cf := Flag.bounded_mono le wf.cf,
+        frame := fun o v m => bounded_mono le (wf.frame o v m),
+        frameW := wf.frameW,
+        frameB := fun o v m => bounded_mono le (wf.frameB o v m),
+        frameRuns := fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m),
+        bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩,
+        wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩,
+        words := wf.words.mono rfl rfl rfl le,
+        known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
+        facts := fun f hf => by
+          simp only [List.mem_cons] at hf
+          rcases hf with rfl | rfl | hf
+          · exact bounded_var (Nat.lt_succ_self _)
+          · exact bounded_sub (bounded_const _ _) (bounded_var (Nat.lt_succ_self _))
+          · exact bounded_mono le (wf.facts f hf),
+        spec := fun f hf => by
+          rcases List.mem_cons.mp hf with rfl | hf
+          · exact ⟨FrameRun.callAt_bounded (FrameRun.bounded_mono le (wf.frameRuns fr hmem)) (bounded_mono le hidx_b),
+                   bounded_var (Nat.lt_succ_self _)⟩
+          · exact SFact.bounded_mono le (wf.spec f hf) }
+    · exact ⟨hlt64, by rw [hload1, ev_var, new], bounded_var (Nat.lt_succ_self _)⟩
+
 theorem symLoadFixed_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (hlw : LoadWordOk E)
     {s s' : Sym} {addr : Row} {size : Nat} {v : EV}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symLoadFixed ctx s addr size items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (a : Nat) (hlt : a < M64) (ha : (a : Int) % 2 ^ 64 = ev ρ addr % 2 ^ 64) :
+    (hba : bounded s.nvars addr) (a : Nat) (hlt : a < M64) (ha : (a : Int) % 2 ^ 64 = ev ρ addr % 2 ^ 64) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ allowed (ctx.contract.perm ctx.pieces s0).read a size = true ∧ EV.sem ρ' s'.nvars (load st.mem a size) v := by
   unfold symLoadFixed at h
   cases hf : findOut addr ctx.contract.fixeds 0 with
@@ -994,7 +1131,11 @@ theorem symLoadFixed_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     simp only [hf] at h
     split at h
     · exact hlw a h H wf hlt ha
-    · exact (refuse_ok h).elim
+    · split at h
+      next h1 =>
+        obtain ⟨rfl, _⟩ := h1
+        exact symLoadFrameRun_sound E h H wf hba a hlt ha
+      next => exact (refuse_ok h).elim
   | some w =>
     obtain ⟨j, off, name, base, count, hw, _, hj, ho⟩ := findOut_spec hf
     subst hw
@@ -1179,7 +1320,7 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   cases hl : locate ctx addr with
   | none =>
     simp only [symLoad, hl] at h
-    exact symLoadFixed_sound E hlw h H wf a (by unfold M64; exact hlt) ha
+    exact symLoadFixed_sound E hlw h H wf hb a (by unfold M64; exact hlt) ha
   | some w =>
     cases w with
     | out _ _ =>
@@ -1262,7 +1403,11 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
             have hadr : (a : Int) = (s0.reg RSP : Int) + c := by omega
             obtain ⟨hr, _, hn⟩ := frameB_address E hst h1' a hadr
             cases hf : s.frameB.lookup c with
-            | none => simp only [hf] at h; exact (refuse_ok h).elim
+            | none =>
+              simp only [hf] at h
+              split at h
+              · exact symLoadFrameRun_sound E h H wf hb a (by unfold M64; exact hlt) ha
+              · exact (refuse_ok h).elim
             | some v0 =>
               simp only [hf] at h
               have := V.pure_ok h
@@ -1421,7 +1566,7 @@ theorem divide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ 
   · exact {
       range := H'.range
       vecIntact := H'.vecIntact
-      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB,
+      entry := H'.entry, data := H'.data, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, frameRuns := H'.frameRuns,
       spec := H'.spec, mem := H'.mem, bytes := H'.bytes, wrote := H'.wrote, words := H'.words,
       known := by
         intro k hk
@@ -1450,6 +1595,7 @@ theorem divide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ 
       frame := fun o v m => bounded_mono le (wf.frame o v m)
       frameW := wf.frameW
       frameB := fun o v m => bounded_mono le (wf.frameB o v m)
+      frameRuns := fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m)
       spec := fun f m => SFact.bounded_mono le (wf.spec f m)
       wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
       words := wf.words.mono rfl rfl rfl le
@@ -1495,7 +1641,7 @@ theorem symDivide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {
         range := c.holds.range
         vecIntact := c.holds.vecIntact
         entry := c.holds.entry, data := c.holds.data, reg := c.holds.reg, small := c.holds.small, zf := c.holds.zf, cf := c.holds.cf,
-        frame := c.holds.frame, frameW := c.holds.frameW, frameB := c.holds.frameB, spec := c.holds.spec, mem := c.holds.mem, bytes := c.holds.bytes, wrote := c.holds.wrote, words := c.holds.words, known := c.holds.known,
+        frame := c.holds.frame, frameW := c.holds.frameW, frameB := c.holds.frameB, frameRuns := c.holds.frameRuns, spec := c.holds.spec, mem := c.holds.mem, bytes := c.holds.bytes, wrote := c.holds.wrote, words := c.holds.words, known := c.holds.known,
         facts := by
           intro f hf
           rcases List.mem_append.mp hf with hb | hf
@@ -1514,7 +1660,7 @@ theorem symDivide_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {
             · exact c.holds.facts f hf }
     · exact {
         range := c.wf.range
-        base := c.wf.base, reg := c.wf.reg, zf := c.wf.zf, cf := c.wf.cf, frame := c.wf.frame, frameW := c.wf.frameW, frameB := c.wf.frameB, spec := c.wf.spec,
+        base := c.wf.base, reg := c.wf.reg, zf := c.wf.zf, cf := c.wf.cf, frame := c.wf.frame, frameW := c.wf.frameW, frameB := c.wf.frameB, frameRuns := c.wf.frameRuns, spec := c.wf.spec,
         bytes := c.wf.bytes, wrote := c.wf.wrote, words := c.wf.words.mono rfl rfl rfl (Nat.le_refl _), known := c.wf.known,
         facts := by
           intro f hf
@@ -4254,17 +4400,17 @@ theorem symValue_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
 
 theorem Holds.setZf {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (f : Flag) (b : Bool) (hf : f.holds ρ b) : Holds ctx s0 ρ { s with zf := f } { st with zf := b } :=
-  ⟨H.entry, H.data, H.reg, H.small, hf, H.cf, H.frame, H.frameW, H.frameB, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
+  ⟨H.entry, H.data, H.reg, H.small, hf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
 
 theorem Holds.setCf {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (f : Flag) (b : Bool) (hf : f.holds ρ b) : Holds ctx s0 ρ { s with cf := f } { st with cf := b } :=
-  ⟨H.entry, H.data, H.reg, H.small, H.zf, hf, H.frame, H.frameW, H.frameB, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
+  ⟨H.entry, H.data, H.reg, H.small, H.zf, hf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
 
 theorem WF.setZf {s : Sym} (wf : WF ctx s) (f : Flag) (hb : f.bounded s.nvars) : WF ctx { s with zf := f } :=
-  ⟨wf.base, wf.reg, hb, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
+  ⟨wf.base, wf.reg, hb, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
 
 theorem WF.setCf {s : Sym} (wf : WF ctx s) (f : Flag) (hb : f.bounded s.nvars) : WF ctx { s with cf := f } :=
-  ⟨wf.base, wf.reg, wf.zf, hb, wf.frame, wf.frameW, wf.frameB, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
+  ⟨wf.base, wf.reg, wf.zf, hb, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
 
 theorem Holds.put {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (r x : Nat) (xr : Row) (hx : x < M64) (hxr : (x : Int) = ev ρ xr) : Holds ctx s0 ρ (s.put r xr) (setReg st r x) where
@@ -4287,6 +4433,7 @@ theorem Holds.put {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : St
   frame := H.frame
   frameW := H.frameW
   frameB := H.frameB
+  frameRuns := H.frameRuns
   facts := H.facts
   bytes := H.bytes
   spec := H.spec
@@ -4308,6 +4455,7 @@ theorem WF.put {s : Sym} (wf : WF ctx s) (r : Nat) (xr : Row) (hb : bounded s.nv
   frame := wf.frame
   frameW := wf.frameW
   frameB := wf.frameB
+  frameRuns := wf.frameRuns
   facts := wf.facts
   bytes := wf.bytes
   spec := wf.spec
@@ -4332,8 +4480,18 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     Holds ctx s0 ρ { s with spill := [],
                             frame := (c, xr) :: s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 8 ≤ o),
                             frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o),
-                            frameB := s.frameB.filter fun (o, _) => decide (o + 1 ≤ c) || decide (c + 8 ≤ o) }
+                            frameB := s.frameB.filter fun (o, _) => decide (o + 1 ≤ c) || decide (c + 8 ≤ o),
+                            frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.len : Int) ≤ c) || decide (c + 8 ≤ fr.off) }
       { st with mem := store st.mem a x 8 } where
+  frameRuns fr m := by
+    obtain ⟨m, apart⟩ := List.mem_filter.mp m
+    obtain ⟨hfr1, hfr2, hfrv⟩ := H.frameRuns fr m
+    have hst := E.stackAt
+    simp only [Bool.or_eq_true, decide_eq_true_eq] at apart
+    refine ⟨hfr1, hfr2, fun k hk => ?_⟩
+    show CallValue ctx s0 ρ _ (.int (store st.mem a x 8 _))
+    rw [store_other _ _ _ _ _ (by omega)]
+    exact hfrv k hk
   range rg hrg := by
     obtain ⟨name, r, n, params, bx, bb, hi, g1, g2, g3, g4, g5⟩ := H.range rg hrg
     refine ⟨name, r, n, params, bx, bb, hi, g1, g2, g3, g4, fun j hj1 hj2 => ?_⟩
@@ -4423,7 +4581,9 @@ theorem WF.write {s : Sym} (wf : WF ctx s) (c : Int) (xr : Row) (hb : bounded s.
     WF ctx { s with spill := [],
                     frame := (c, xr) :: s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 8 ≤ o),
                     frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o),
-                    frameB := s.frameB.filter fun (o, _) => decide (o + 1 ≤ c) || decide (c + 8 ≤ o) } where
+                    frameB := s.frameB.filter fun (o, _) => decide (o + 1 ≤ c) || decide (c + 8 ≤ o),
+                    frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.len : Int) ≤ c) || decide (c + 8 ≤ fr.off) } where
+  frameRuns fr m := wf.frameRuns fr (List.mem_filter.mp m).1
   range := wf.range
   base := wf.base
   reg := wf.reg
@@ -4449,8 +4609,18 @@ theorem Holds.writeB {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
     Holds ctx s0 ρ { s with spill := [],
                             frame := s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 1 ≤ o),
                             frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 1 ≤ o),
-                            frameB := (c, xr) :: s.frameB.filter fun (o, _) => o != c }
+                            frameB := (c, xr) :: s.frameB.filter fun (o, _) => o != c,
+                            frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.len : Int) ≤ c) || decide (c + 1 ≤ fr.off) }
       { st with mem := store st.mem a x 1 } where
+  frameRuns fr m := by
+    obtain ⟨m, apart⟩ := List.mem_filter.mp m
+    obtain ⟨hfr1, hfr2, hfrv⟩ := H.frameRuns fr m
+    have hst := E.stackAt
+    simp only [Bool.or_eq_true, decide_eq_true_eq] at apart
+    refine ⟨hfr1, hfr2, fun k hk => ?_⟩
+    show CallValue ctx s0 ρ _ (.int (store st.mem a x 1 _))
+    rw [store_other _ _ _ _ _ (by omega)]
+    exact hfrv k hk
   range rg hrg := by
     obtain ⟨name, r, n, params, bx, bb, hi, g1, g2, g3, g4, g5⟩ := H.range rg hrg
     refine ⟨name, r, n, params, bx, bb, hi, g1, g2, g3, g4, fun j hj1 hj2 => ?_⟩
@@ -4540,7 +4710,9 @@ theorem WF.writeB {s : Sym} (wf : WF ctx s) (c : Int) (xr : Row) (hb : bounded s
     WF ctx { s with spill := [],
                     frame := s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 1 ≤ o),
                     frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 1 ≤ o),
-                    frameB := (c, xr) :: s.frameB.filter fun (o, _) => o != c } where
+                    frameB := (c, xr) :: s.frameB.filter fun (o, _) => o != c,
+                    frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.len : Int) ≤ c) || decide (c + 1 ≤ fr.off) } where
+  frameRuns fr m := wf.frameRuns fr (List.mem_filter.mp m).1
   range := wf.range
   base := wf.base
   reg := wf.reg
@@ -4585,6 +4757,14 @@ theorem Holds.writeOut {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
       if rg.fromStart then ev ρ rg.lo ≤ ev ρ o else ev ρ o + 1 ≤ ev ρ rg.lo) :
     Holds ctx s0 ρ { s with wrote := (w, o, xr) :: rest, intact := s.intact.filter (· != w), spill := [] }
       { st with mem := store st.mem a x 1 } where
+  frameRuns fr m := by
+    obtain ⟨hfr1, hfr2, hfrv⟩ := H.frameRuns fr m
+    have ho := (E.outAt (List.mem_of_getElem? hw)).2
+    have hst := E.stackAt
+    refine ⟨hfr1, hfr2, fun k hk => ?_⟩
+    show CallValue ctx s0 ρ _ (.int (store st.mem a x 1 _))
+    rw [store_other _ _ _ _ _ (by omega)]
+    exact hfrv k hk
   vecIntact := H.vecIntact
   range rg hr := by
     obtain ⟨name', r', n', params, y, b, hi, g1, g2, g3, g4, g5⟩ := H.range rg hr
@@ -4699,6 +4879,7 @@ theorem WF.writeOut {s : Sym} (wf : WF ctx s) {w : Nat} {o xr : Row} (ho : bound
   frame := wf.frame
   frameW := wf.frameW
   frameB := wf.frameB
+  frameRuns := wf.frameRuns
   facts := wf.facts
   bytes := wf.bytes
   spec := wf.spec
@@ -4923,7 +5104,8 @@ theorem Holds.frameSpanWrite {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat
     (same : ∀ y, y < a ∨ a + n ≤ y → mem' y = st.mem y)
     (saved : ∀ o ids, (o, ids) ∈ spill → 0 ≤ (s0.reg RSP : Int) + ev ρ o ∧ ∀ k, k < ids.length →
       load mem' (((s0.reg RSP : Int) + ev ρ o).toNat + 4 * k) 4 = den (inpOf ctx s0) ρ s.terms (ids.getD k 0)) :
-    Holds ctx s0 ρ { s with spill := spill, frameW := [], frameB := [], range := none } { st with mem := mem' } where
+    Holds ctx s0 ρ { s with spill := spill, frameW := [], frameB := [], frameRuns := [], range := none } { st with mem := mem' } where
+  frameRuns := fun _ h => nomatch h
   range := fun _ h => nomatch h
   vecIntact := H.vecIntact
   entry := H.entry
@@ -4996,7 +5178,7 @@ theorem symTouchFrame_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
   refine ⟨(frameSpan_perm (ctx := ctx) lo hi).2, ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩⟩
   · exact H.frameSpanWrite E lo hi (savedWordSpan_sound H ea (entails_sound H.facts hd))
       (fun y hy => store_other _ _ _ _ _ hy) (fun _ _ h => nomatch h)
-  · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), wf.facts, wf.bytes, wf.spec, wf.wrote,
+  · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), (fun _ h => nomatch h), wf.facts, wf.bytes, wf.spec, wf.wrote,
       wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, fun _ h => nomatch h⟩
 
 theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (hlw : LoadWordOk E) (h4 : Store4Ok E)

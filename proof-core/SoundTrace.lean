@@ -2678,6 +2678,18 @@ theorem symLoadWordScalar_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {
             exact ⟨⟨_, rfl⟩, f3.1.trans (f2.1.trans f1.1), f3.2.trans (f2.2.trans f1.2)⟩
     · exact (refuse_ok h).elim
 
+theorem symLoadFrameRun_lin {s s1 : Sym} {addr : Row} {val : EV} {items rest : Items}
+    (h : symLoadFrameRun s addr items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
+  unfold symLoadFrameRun at h
+  cases hp : pickFrameRun s.facts (Lin.sub addr (Lin.var RSP)) s.frameRuns with
+  | none => simp only [hp] at h; exact (refuse_ok h).elim
+  | some fr =>
+    simp only [hp] at h
+    obtain ⟨_, _, _, h⟩ := V.bind_ok h
+    obtain ⟨_, _, _, h⟩ := V.bind_ok h
+    have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2
+    exact ⟨⟨_, rfl⟩, rfl, rfl⟩
+
 theorem symLoadFixed_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} {items rest : Items}
     (h : symLoadFixed ctx s addr sz items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symLoadFixed at h
@@ -2686,7 +2698,9 @@ theorem symLoadFixed_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val :
     simp only [hf] at h
     split at h
     · exact symLoadWordScalar_lin h
-    · exact (refuse_ok h).elim
+    · split at h
+      · exact symLoadFrameRun_lin h
+      · exact (refuse_ok h).elim
   | some loc =>
     simp only [hf] at h
     cases loc with
@@ -2694,7 +2708,9 @@ theorem symLoadFixed_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val :
       dsimp only at h
       split at h
       · exact symLoadWordScalar_lin h
-      · exact (refuse_ok h).elim
+      · split at h
+        · exact symLoadFrameRun_lin h
+        · exact (refuse_ok h).elim
     | out j off =>
       dsimp only at h
       by_cases hsz4 : sz = 4
@@ -2757,7 +2773,11 @@ theorem symLoad_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} 
           by_cases hfrb : sz = 1 ∧ inFrameB ctx s c = true
           · rw [if_pos hfrb] at h
             cases hlu : s.frameB.lookup c with
-            | none => simp only [hlu] at h; exact (refuse_ok h).elim
+            | none =>
+              simp only [hlu] at h
+              split at h
+              · exact symLoadFrameRun_lin h
+              · exact (refuse_ok h).elim
             | some v => simp only [hlu] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
           · rw [if_neg hfrb] at h; exact (refuse_ok h).elim
     | region r o =>
@@ -3726,7 +3746,8 @@ theorem symStoreWords_flags {ctx : Ctx} {s s1 : Sym} {addr : Row} {l : List Nat}
              frame := s.frame.filter fun (cell : Int × Row) => decide (cell.1 + 8 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
              frameW := ((List.range w).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
                        s.frameW.filter fun (cell : Int × Nat) => decide (cell.1 + 4 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
-             frameB := s.frameB.filter fun (cell : Int × Row) => decide (cell.1 + 1 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1) }
+             frameB := s.frameB.filter fun (cell : Int × Row) => decide (cell.1 + 1 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
+             frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.len : Int) ≤ o) || decide (o + 4 * (w : Int) ≤ fr.off) }
          else refuse s!"{bytes} bytes written to what is no run given to write"
        | _, _ => refuse s!"{bytes} bytes written to what is no run given to write") items = .ok (s1, rest) →
       s1.zf = s.zf ∧ s1.cf = s.cf := by

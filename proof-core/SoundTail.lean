@@ -539,14 +539,17 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         · exact T.sp0
       unfold symCallB symCallB' at h
       simp only [hsp0] at h
-      cases hplan : callB ctx (callTouch ctx s c) c with
+      cases hplan : callB ctx (callTouch ctx s c) 0 c with
       | error _ => simp [hplan] at h; exact (refuse_ok h).elim
       | ok plan =>
         simp only [hplan] at h
+        obtain ⟨run, r, n, e, env, args, vs, d, g, keys, hmb, hfx, _, hret0, hres, houts, hens, erun, elo, ehi, hce, hv, hown, hglen,
+          hwl, hfd, hfk, hkeys, hdl, hbranch⟩ := callB_spec hplan
+        obtain ⟨plan, ids, rfl, hcr, hwords, rfl, rfl⟩ :=
+          hbranch.resolve_right (fun ⟨cw, _, _, _, h1, h2, _, _, hn0, _⟩ => by omega)
+        simp only at h
         obtain ⟨_, r1, hbounds, h⟩ := V.bind_ok h
         cases V.pure_ok h
-        obtain ⟨run, r, n, e, ids, env, args, vs, d, hmb, hfx, _, hret0, hres, houts, hens, erun, elo, ehi, hcr, hce, hv, hown, hglen,
-          hwl, hfd, hfk, hkeys, hdl, hwords⟩ := callB_spec hplan
         obtain ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow⟩ := callRunWrite_spec hcr
         have hwm := List.mem_of_getElem? how
         have hout := E.outAt hwm

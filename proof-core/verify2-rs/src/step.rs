@@ -7,14 +7,14 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use crate::arith::{
     div_exact_pos, div_floor_pos, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
     r_const_u64, r_has_high, r_high, r_scale, r_scale_i64, r_signed, r_sub, r_var, r_var_idx,
-    r_word, rem_floor_pos, Int, Row, M32_U64, M64_U64, W32_U64,
+    r_word, rem_floor_pos, FactList, Int, Row, M32_U64, M64_U64, W32_U64,
 };
 use crate::expr::{
     entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at, sym_low,
     sym_quot, sym_split, w_known_or,
 };
 use crate::parser::ProofStream;
-use crate::state::{FlagRel, FnCtx, SymState};
+use crate::state::{FlagRel, FnCtx, FrameRun, SpecVal, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
 };
@@ -275,6 +275,48 @@ pub fn sym_load_words(
     Err("word load address does not fall in any readable word buffer or stack frame".to_string())
 }
 
+fn pick_frame_run<'a>(facts: &FactList, off: &Row, runs: &'a [FrameRun]) -> Option<&'a FrameRun> {
+    if let Some(fr) = runs.iter().find(|fr| {
+        facts.plain(&r_sub(off, &r_const_i64(fr.off)))
+            && facts.plain(&r_sub(&r_const_i64(fr.off + fr.len as i64 - 1), off))
+    }) {
+        return Some(fr);
+    }
+    if let Some(fr) = runs
+        .iter()
+        .find(|fr| facts.plain(&r_sub(off, &r_const_i64(fr.off))))
+    {
+        return Some(fr);
+    }
+    runs.first()
+}
+
+fn sym_load_frame_run(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    addr: &Row,
+    stream: &mut ProofStream<'_>,
+) -> Result<(TableVal, bool), String> {
+    let off = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
+    let Some(fr) = pick_frame_run(&st.facts, &off, &st.frame_runs).cloned() else {
+        return Err("a read of the frame where nothing was written".to_string());
+    };
+    let idx = r_sub(&off, &r_const_i64(fr.off));
+    entail(&st.facts, &idx, stream)?;
+    entail(
+        &st.facts,
+        &r_sub(&r_const_i64(fr.off + fr.len as i64 - 1), &off),
+        stream,
+    )?;
+    let v = st.nvars;
+    st.nvars += 1;
+    let vr = r_var(v);
+    st.facts.push(vr.clone());
+    st.facts.push(r_sub(&r_const_i64(255), &vr));
+    st.eqs.insert(0, (fr.call_at(&idx), SpecVal::Row(vr.clone())));
+    Ok((TableVal::Row(vr), true))
+}
+
 pub fn sym_load_word_scalar(
     ctx: &FnCtx<'_>,
     st: &mut SymState,
@@ -336,6 +378,10 @@ pub fn sym_store_words(
                     st.stack_mem.retain(|&c, _| (c as i128) + 8 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
                     st.frame_w.retain(|&c, _| (c as i128) + 4 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
                     st.frame_b.retain(|&c, _| (c as i128) + 1 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
+                    st.frame_runs.retain(|fr| {
+                        (fr.off as i128) + (fr.len as i128) <= (o as i128)
+                            || (o as i128) + (w_bytes as i128) <= (fr.off as i128)
+                    });
                     for (k, &tid) in ids.iter().enumerate() {
                         st.frame_w.insert(o + 4 * k as i64, tid);
                     }
@@ -716,6 +762,7 @@ pub fn sym_spill_store(
     st.range = None;
     st.frame_w.clear();
     st.frame_b.clear();
+    st.frame_runs.clear();
     st.spill.retain(|k, _| cells_apart(k, &fo));
     st.spill.insert(fo, lanes);
     Ok(())
@@ -1842,6 +1889,9 @@ pub fn eval_table_expr(
                                     if let Some(vr) = st.frame_b.get(&o) {
                                         return Ok((TableVal::Row(vr.clone()), true));
                                     }
+                                    if !st.frame_runs.is_empty() {
+                                        return sym_load_frame_run(ctx, st, &addr, stream);
+                                    }
                                     return Err("a read of the frame where nothing was written".to_string());
                                 }
                                 return Err("a read of the frame that is not 1, 4, or 8 bytes".to_string());
@@ -1940,6 +1990,10 @@ pub fn eval_table_expr(
                             ));
                         }
                     }
+                }
+                // 7. Dynamic 1-byte load from a byte-output call's local stack buffer (`frameRuns`)
+                if msz == 1 && !st.frame_runs.is_empty() {
+                    return sym_load_frame_run(ctx, st, &addr, stream);
                 }
                 Err(format!("{op} address does not fall in any contract buffer or stack slot"))
             }

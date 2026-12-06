@@ -119,6 +119,34 @@ pub enum FlagRel {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FrameArg {
+    Val(SpecVal),
+    Idx,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameRun {
+    pub off: i64,
+    pub len: usize,
+    pub f: String,
+    pub args: Vec<FrameArg>,
+}
+
+impl FrameRun {
+    pub fn call_at(&self, idx: &Row) -> SpecVal {
+        let sargs = self
+            .args
+            .iter()
+            .map(|a| match a {
+                FrameArg::Val(v) => v.clone(),
+                FrameArg::Idx => SpecVal::Row(idx.clone()),
+            })
+            .collect();
+        SpecVal::Call(self.f.clone(), sargs)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RangeState {
     pub run_name: String,
     pub lo_row: Row,
@@ -158,6 +186,7 @@ pub struct SymState {
     pub intact: HashSet<usize>,
     pub frame_w: HashMap<i64, usize>,
     pub frame_b: HashMap<i64, Row>,
+    pub frame_runs: Vec<FrameRun>,
     pub spill: HashMap<Row, Vec<usize>>,
     pub word32_vars: HashSet<usize>,
     pub term_val_to_var: HashMap<usize, usize>,

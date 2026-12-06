@@ -10,14 +10,14 @@ use crate::arith::{
     r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    check_fact, entail, eval_sexpr, flat_key, flat_keys, held_values, is_word32_row, is_wown,
-    key_ok, linpre_row, nameval, parse_rec_body, r_same_row, rec_bound_facts, returns_record,
-    run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
+    check_fact, each_of, entail, eval_sexpr, flat_key, flat_keys, held_values, is_word32_row,
+    is_wown, key_ok, linpre_row, nameval, parse_rec_body, r_same_row, rec_bound_facts,
+    returns_record, run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, SExpr};
 use crate::state::{
-    FlatKey, FnCtx, RecField, SpecVal, SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS,
-    X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
+    FlatKey, FnCtx, FrameArg, FrameRun, RecField, SpecVal, SymState, WVal, ARM_ARGS,
+    ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
 use crate::table::vec_reg_index;
@@ -1179,9 +1179,84 @@ fn clobber_regs(
     st.vec_intact.retain(|vr| c_kv.contains(vr));
 }
 
+fn key_to_spec_val(ctx: &FnCtx<'_>, k: &FlatKey) -> Option<SpecVal> {
+    match k {
+        FlatKey::Num(r) => Some(SpecVal::Row(r.clone())),
+        FlatKey::Span(b_reg, off, len) => {
+            let bvar = r_var(*b_reg);
+            let (bnm, _) = ctx.buf_base.iter().find(|(_, base)| **base == bvar)?;
+            if *off == r_const_i64(0) && *len == ctx.buf_len[bnm] {
+                Some(SpecVal::Buf(bnm.clone()))
+            } else {
+                Some(SpecVal::Slice(bnm.clone(), off.clone(), len.clone()))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn frame_arg_of(x: &str, env: &HashMap<String, SpecVal>, e: &SExpr) -> Option<FrameArg> {
+    let items = e.as_list()?;
+    match items.first().and_then(|t| t.as_atom())? {
+        "name" if items.len() == 2 => {
+            let y = items[1].as_atom()?;
+            if y == x {
+                Some(FrameArg::Idx)
+            } else {
+                env.get(y).cloned().map(FrameArg::Val)
+            }
+        }
+        "num" if items.len() == 2 => {
+            let k: i64 = items[1].as_atom()?.parse().ok()?;
+            Some(FrameArg::Val(SpecVal::Row(r_const_i64(k))))
+        }
+        _ => None,
+    }
+}
+
+fn frame_run_of(ctx: &FnCtx<'_>, cw: i64, n: usize, g_nm: &str, keys: &[FlatKey]) -> Option<FrameRun> {
+    if !ctx.val_arrays_list.is_empty() {
+        return None;
+    }
+    let svals: Option<Vec<SpecVal>> = keys.iter().map(|k| key_to_spec_val(ctx, k)).collect();
+    let svals = svals?;
+    let (params, x, body, hi) = each_of(ctx, g_nm, svals.len())?;
+    if hi != n {
+        return None;
+    }
+    let bitems = body.as_list()?;
+    if bitems.len() < 2 || bitems[0].as_atom() != Some("call") {
+        return None;
+    }
+    let h_nm = bitems[1].as_atom()?;
+    if is_wown(h_nm) || h_nm == "len" {
+        return None;
+    }
+    let dh = ctx.defs.get(h_nm)?;
+    let env: HashMap<String, SpecVal> = params
+        .iter()
+        .cloned()
+        .zip(svals.into_iter())
+        .collect();
+    let fargs: Option<Vec<FrameArg>> = bitems[2..]
+        .iter()
+        .map(|a| frame_arg_of(x, &env, a))
+        .collect();
+    let fargs = fargs?;
+    if dh.params.len() != fargs.len() {
+        return None;
+    }
+    Some(FrameRun {
+        off: cw,
+        len: n,
+        f: h_nm.to_string(),
+        args: fargs,
+    })
+}
+
 enum OutTarget {
     Run { w_idx: usize, first_w: usize, is_bytes: bool },
-    Frame { cw: i64 },
+    Frame { cw: i64, is_bytes: bool, frame_run: Option<FrameRun> },
 }
 
 fn after_call(
@@ -1205,6 +1280,7 @@ fn after_call(
             st.stack_mem.retain(|&o, _| o >= sp_c);
             st.frame_w.retain(|&o, _| o >= sp_c);
             st.frame_b.retain(|&o, _| o >= sp_c);
+            st.frame_runs.retain(|fr| fr.off >= sp_c);
             st.nvars = base_v + m_words + usize::from(is_rec);
             clobber_regs(ctx, c, c_keeps, st, old_nv, true);
             st.fresh_words(base_v, m_words);
@@ -1225,7 +1301,7 @@ fn after_call(
                 st.known_held.add(g_nm, keys, ids);
             }
         }
-        OutTarget::Frame { cw } => {
+        OutTarget::Frame { cw, is_bytes, frame_run } => {
             let n_bytes = (4 * m_words) as i64;
             st.stack_mem.retain(|&o, _| o >= sp_c && (o + 8 <= cw || cw + n_bytes <= o));
             let w32 = Int::from(W32_U64);
@@ -1235,6 +1311,14 @@ fn after_call(
             }
             st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_bytes <= o));
             st.frame_b.retain(|&o, _| o >= sp_c && (o + 1 <= cw || cw + n_bytes <= o));
+            st.frame_runs.retain(|fr| {
+                fr.off >= sp_c
+                    && ((fr.off as i128) + (fr.len as i128) <= (cw as i128)
+                        || (cw as i128) + (n_bytes as i128) <= (fr.off as i128))
+            });
+            if let Some(fr) = frame_run {
+                st.frame_runs.insert(0, fr);
+            }
             st.nvars = base_v + m_words + usize::from(is_rec);
             clobber_regs(ctx, c, c_keeps, st, old_nv, true);
             st.fresh_words(base_v, m_words);
@@ -1243,6 +1327,8 @@ fn after_call(
                 let u = base_v + m_words;
                 st.known_use.add(g_nm, keys, u);
                 st.known_record.insert(0, (u, rec_fields, ids));
+            } else if is_bytes {
+                st.known_held_b.add(g_nm, keys, ids);
             } else {
                 st.known_held.add(g_nm, keys, ids);
             }
@@ -1963,6 +2049,11 @@ pub fn do_sym_call(
         }
         st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_o_i <= o));
         st.frame_b.retain(|&o, _| o >= sp_c && (o + 1 <= cw || cw + n_o_i <= o));
+        st.frame_runs.retain(|fr| {
+            fr.off >= sp_c
+                && ((fr.off as i128) + (fr.len as i128) <= (cw as i128)
+                    || (cw as i128) + (n_o_i as i128) <= (fr.off as i128))
+        });
         let old_nv = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, old_nv, true);
@@ -2002,6 +2093,7 @@ pub fn do_sym_call(
         st.stack_mem.retain(|&o, _| o >= sp_c);
         st.frame_w.retain(|&o, _| o >= sp_c);
         st.frame_b.retain(|&o, _| o >= sp_c);
+        st.frame_runs.retain(|fr| fr.off >= sp_c);
         let base_v = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, base_v, false);
@@ -2056,7 +2148,23 @@ pub fn do_sym_call(
         if !(erun == run_o && *elo == zero_e && *ehi == hi_e) {
             return Err("byte-output callee ensures must cover full out run".to_string());
         }
-        let Some((w_idx, first_w, _)) = call_run_write(ctx, st, ro, n_o) else {
+        let call_b_tgt = if let Some((w_idx, first_w, _)) = call_run_write(ctx, st, ro, n_o) {
+            Some((true, w_idx, first_w, 0i64))
+        } else if let Some(cw) = frame_at_reg(ctx, st, ro) {
+            if sp_c <= cw
+                && (cw as i128) + (n_o as i128) <= 0
+                && cw.rem_euclid(8) == 0
+                && (n_o % 8) == 0
+                && n_o > 0
+            {
+                Some((false, 0, 0, cw))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some((is_run, w_idx, first_w, cw)) = call_b_tgt else {
             return Err("byte-output callee out run not whole words of caller writable output".to_string());
         };
         let mut wenv_b: HashMap<String, WVal> = HashMap::new();
@@ -2102,7 +2210,13 @@ pub fn do_sym_call(
             return Err("byte-output callee ensures keys invalid".to_string());
         }
         entail_below(c, &cenv_num, st, stream)?;
-        after_call(ctx, c, &c_keeps, st, sp_c, OutTarget::Run { w_idx, first_w, is_bytes: true }, n_o / 4, g_nm, ks, Vec::new());
+        let out_tgt = if is_run {
+            OutTarget::Run { w_idx, first_w, is_bytes: true }
+        } else {
+            let fr = frame_run_of(ctx, cw, n_o, g_nm, &ks);
+            OutTarget::Frame { cw, is_bytes: true, frame_run: fr }
+        };
+        after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, g_nm, ks, Vec::new());
         return Ok(());
     }
 
@@ -2256,7 +2370,7 @@ pub fn do_sym_call(
     call_val_arrays_ok(ctx, c, &cruns.vas, sp_c, cw_opt, &wenv_w, st, stream)?;
 
     let tgt = match cw_opt {
-        Some((cw, _)) => OutTarget::Frame { cw },
+        Some((cw, _)) => OutTarget::Frame { cw, is_bytes: false, frame_run: None },
         None => OutTarget::Run { w_idx, first_w, is_bytes: false },
     };
     after_call(ctx, c, &c_keeps, st, sp_c, tgt, n_o / 4, g_nm, ks, rec_fields);

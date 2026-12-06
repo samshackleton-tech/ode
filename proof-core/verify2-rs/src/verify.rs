@@ -162,6 +162,14 @@ fn check_arrival(
             }
         }
     }
+    for fr in &first.frame_runs {
+        if !arr_st.frame_runs.contains(fr) {
+            return Err(format!(
+                "at {kind} {} a local buffer written before the {kind} was modified",
+                pl.pc
+            ));
+        }
+    }
     for &(_, o) in &pl.frame_vars {
         match arr_st.stack_mem.get(&o) {
             Some((_, amk)) => {
@@ -266,6 +274,12 @@ fn build_join_first(
         }
         kept_vec.insert(vr, ids.clone());
     }
+    first_j.frame_runs = base_st
+        .frame_runs
+        .iter()
+        .filter(|fr| st.frame_runs.contains(fr) && !pl.is_dropped_frame_run(fr.off, fr.len))
+        .cloned()
+        .collect();
     first_j.tab = first_tab;
     first_j.vec = kept_vec;
     first_j.vec_intact = base_st
@@ -301,6 +315,7 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
         }
     }
     g.stack_mem.retain(|&o, _| !pl.is_dropped_frame(o));
+    g.frame_runs.retain(|fr| !pl.is_dropped_frame_run(fr.off, fr.len));
     for (k, &o) in gslots.iter().enumerate() {
         let v = r_var(f_base + k);
         g.facts.push(v.clone());
@@ -571,6 +586,7 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
         }
         st.frame_w.clear();
         st.frame_b.clear();
+        st.frame_runs.clear();
     } else {
         st.stack_at = None;
         let sp_c = sp_off_now
@@ -590,6 +606,7 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
         st.stack_mem.retain(|&o, _| o >= sp_c);
         st.frame_w.retain(|&o, _| o >= sp_c);
         st.frame_b.retain(|&o, _| o >= sp_c);
+        st.frame_runs.retain(|fr| fr.off >= sp_c);
         st.spill.retain(|k, _| {
             if k.v.is_empty() {
                 k.c.to_i64().map_or(false, |o| o >= sp_c)
@@ -657,6 +674,9 @@ fn onward(
 
         let mut first_snap = st.clone();
         snapshot_marks(ctx, pl, &st, &mut first_snap, |_, _| true);
+        first_snap
+            .frame_runs
+            .retain(|fr| !pl.is_dropped_frame_run(fr.off, fr.len));
         let mut kept_vec = HashMap::new();
         for &vr in &pl.keep_vec {
             let ids = st.vec.get(&vr).ok_or_else(|| {
@@ -1008,6 +1028,10 @@ fn explore(
                                 st.frame_b.retain(|&c, _| {
                                     c.checked_add(1).map_or(false, |ce| ce <= o) || o_end <= c
                                 });
+                                st.frame_runs.retain(|fr| {
+                                    fr.off.checked_add(fr.len as i64).map_or(false, |ce| ce <= o)
+                                        || o_end <= fr.off
+                                });
                             } else if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
                                 sym_store8_out(ctx, &mut st, w, cnt, &off, &val, stream)?;
                             } else {
@@ -1048,6 +1072,10 @@ fn explore(
                                     st.frame_w.retain(|&c, _| {
                                         c.checked_add(4).map_or(false, |ce| ce <= o) || o_end <= c
                                     });
+                                    st.frame_runs.retain(|fr| {
+                                        fr.off.checked_add(fr.len as i64).map_or(false, |ce| ce <= o)
+                                            || o_end <= fr.off
+                                    });
                                     st.frame_b.insert(o, val);
                                     continue;
                                 }
@@ -1073,6 +1101,7 @@ fn explore(
                                     st.spill.clear();
                                     st.frame_w.clear();
                                     st.frame_b.clear();
+                                    st.frame_runs.clear();
                                     st.range = None;
                                     continue;
                                 }
@@ -1594,6 +1623,7 @@ fn verify_fn_pass(
         intact: (0..outs_list.len()).collect(),
         frame_w: HashMap::new(),
         frame_b: HashMap::new(),
+        frame_runs: Vec::new(),
         spill: HashMap::new(),
         word32_vars: HashSet::new(),
         term_val_to_var: HashMap::new(),

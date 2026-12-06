@@ -1012,10 +1012,10 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
 
 theorem Holds.q {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (x : SMarks) :
     Holds ctx s0 ρ { s with q := x } st :=
-  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
+  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
 
 theorem WF.q {s : Sym} (wf : WF ctx s) (x : SMarks) : WF ctx { s with q := x } :=
-  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
+  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
 
 theorem Carried.q {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} {st : State} (c : Carried ctx s0 ρ s ρ' s' st) (x : SMarks) :
     Carried ctx s0 ρ s ρ' { s' with q := x } st := ⟨c.agree, c.mono, c.holds.q x, c.wf.q x⟩
@@ -1063,16 +1063,18 @@ theorem return_quiet {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
 theorem arriveCommon_q {ctx : Ctx} {kind again vecMsg : String} {pl : Place} {first s : Sym} {items : Items} {r : Sym × Items}
     (h : arriveCommon ctx kind again vecMsg pl first s items = .ok r) :
     first.q.regq.all s.q.regq.contains = true ∧ first.q.fq.all s.q.fq.contains = true := by
+  unfold arriveCommon at h
   cases hfind : pl.keep.find? (fun r => s.reg r != first.reg r) with
-  | some _ => simp only [arriveCommon, hfind] at h; exact (refuse_ok h).elim
+  | some _ => simp only [hfind] at h; exact (refuse_ok h).elim
   | none =>
-    simp only [arriveCommon, hfind] at h
-    split at h
-    next => exact (refuse_ok h).elim
-    next h1 =>
-      split at h
-      next => exact (refuse_ok h).elim
-      next h2 => exact ⟨by simpa using h1, by simpa using h2⟩
+    simp only [hfind] at h
+    cases h1 : (first.q.regq.all s.q.regq.contains) with
+    | false => simp only [h1, Bool.not_false, ↓reduceIte] at h; exact (refuse_ok h).elim
+    | true =>
+      simp only [h1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+      cases h2 : (first.q.fq.all s.q.fq.contains) with
+      | false => simp only [h2, Bool.not_false, ↓reduceIte] at h; exact (refuse_ok h).elim
+      | true => exact ⟨rfl, rfl⟩
 
 theorem arriveJoin_q {ctx : Ctx} {pl : Place} {first s : Sym} {items : Items} {r : Unit × Items}
     (h : arriveJoin ctx pl first s items = .ok r) :

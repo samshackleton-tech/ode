@@ -3353,6 +3353,7 @@ private theorem registerValArg_sound {p : Program} (E : Setting ctx p s0)
                       Flag.bounded_mono hle cm.wf.zf, Flag.bounded_mono hle cm.wf.cf,
                       fun o w m => bounded_mono hle (cm.wf.frame o w m), cm.wf.frameW,
                       fun o w m => bounded_mono hle (cm.wf.frameB o w m),
+                      fun fr m => FrameRun.bounded_mono hle (cm.wf.frameRuns fr m),
                       fun f m => bounded_mono hle (cm.wf.facts f m),
                       fun u r o m => ⟨Nat.lt_of_lt_of_le (cm.wf.bytes u r o m).1 hle, bounded_mono hle (cm.wf.bytes u r o m).2⟩,
                       fun f m => SFact.bounded_mono hle (cm.wf.spec f m),
@@ -3485,7 +3486,7 @@ private theorem registerValEntry_sound {p : Program} (E : Setting ctx p s0)
             have hH_final : Holds ctx s0 ρm { sm with known := .held f keys ids :: sm.known } st :=
               { cm.holds with known := hkn_final }
             have hwf_final : WF ctx { sm with known := .held f keys ids :: sm.known } :=
-              ⟨cm.wf.base, cm.wf.reg, cm.wf.zf, cm.wf.cf, cm.wf.frame, cm.wf.frameW, cm.wf.frameB,
+              ⟨cm.wf.base, cm.wf.reg, cm.wf.zf, cm.wf.cf, cm.wf.frame, cm.wf.frameW, cm.wf.frameB, cm.wf.frameRuns,
                cm.wf.facts, cm.wf.bytes, cm.wf.spec, cm.wf.wrote,
                ⟨cm.wf.words.table, cm.wf.words.atoms, cm.wf.words.vec, cm.wf.words.rotrs, cm.wf.words.wrote, cm.wf.words.spill⟩,
                hwf_kn, cm.wf.range⟩

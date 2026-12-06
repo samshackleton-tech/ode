@@ -157,6 +157,14 @@ impl Place {
     pub fn is_dropped_frame(&self, o: i64) -> bool {
         (self.has_frame_off(o) && !self.frame_keep.contains(&o)) || self.frame_drop.contains(&o)
     }
+    pub fn is_dropped_frame_run(&self, off: i64, len: usize) -> bool {
+        let end = (off as i128) + (len as i128);
+        let overlaps = |o: i64| (off as i128) < (o as i128) + 8 && (o as i128) < end;
+        self.frame_vars
+            .iter()
+            .any(|(_, o)| !self.frame_keep.contains(o) && overlaps(*o))
+            || self.frame_drop.iter().any(|&o| overlaps(o))
+    }
     pub fn gen_frame_vars(&self) -> Vec<i64> {
         self.frame_vars
             .iter()

@@ -80,6 +80,12 @@ def SVal.bounded (n : Nat) : SVal → Prop
 
 def SCall.bounded (n : Nat) (c : SCall) : Prop := ∀ v ∈ c.args, v.bounded n
 
+def FrameArg.bounded (n : Nat) : FrameArg → Prop
+  | .val v => v.bounded n
+  | .idx => True
+
+def FrameRun.bounded (n : Nat) (fr : FrameRun) : Prop := ∀ a ∈ fr.args, a.bounded n
+
 def SFact.bounded (n : Nat) : SFact → Prop
   | .same a b => a.bounded n ∧ b.bounded n
   | .value c v => c.bounded n ∧ Ode.bounded n v
@@ -158,6 +164,7 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
   frame : ∀ o v, (o, v) ∈ s.frame → bounded s.nvars v
   frameW : ∀ o i, (o, i) ∈ s.frameW → i < s.terms.length
   frameB : ∀ o v, (o, v) ∈ s.frameB → bounded s.nvars v
+  frameRuns : ∀ fr ∈ s.frameRuns, fr.bounded s.nvars
   facts : ∀ f ∈ s.facts, bounded s.nvars f
   bytes : ∀ v r o, (v, r, o) ∈ s.bytes → v < s.nvars ∧ bounded s.nvars o
   spec : ∀ f ∈ s.spec, f.bounded s.nvars
@@ -383,6 +390,11 @@ def SFact.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SFact → Prop
   | .value c v => CallValue ctx s0 ρ c (.int (ev ρ v))
   | .neq r => ev ρ r ≠ 0
 
+def FrameRun.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (fr : FrameRun) (mem : Nat → Byte) : Prop :=
+  -(ctx.contract.stackAt s0 : Int) ≤ fr.off ∧ fr.off + (fr.len : Int) ≤ 0 ∧
+  ∀ k : Nat, k < fr.len →
+    CallValue ctx s0 ρ (fr.callAt (Lin.const k)) (.int (mem ((s0.reg RSP : Int) + fr.off + k).toNat))
+
 def Flag.holds (ρ : Nat → Int) (set : Bool) : Flag → Prop
   | .unknown => True
   | .equal a b => set = decide (ev ρ a = ev ρ b)
@@ -431,6 +443,7 @@ structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : Stat
     load st.mem ((s0.reg RSP : Int) + o).toNat 4 = den (inpOf ctx s0) ρ s.terms i
   frameB : ∀ o v, (o, v) ∈ s.frameB →
     -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 1 ≤ 0 ∧ (load st.mem ((s0.reg RSP : Int) + o).toNat 1 : Int) = ev ρ v
+  frameRuns : ∀ fr ∈ s.frameRuns, fr.holds ctx s0 ρ st.mem
   facts : ∀ f ∈ s.facts, f.holds ρ
   bytes : ∀ v r o, (v, r, o) ∈ s.bytes → ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧
     0 ≤ ev ρ o ∧ ev ρ o < len.val s0 ∧ ρ v = s0.mem (s0.reg base + (ev ρ o).toNat)
@@ -660,6 +673,29 @@ theorem Known.wf_mono {n n' t t' : Nat} {k : Known} (hn : n ≤ n') (ht : t ≤ 
   | word32 _ _ => exact Nat.le_trans wk hn
   | termVal _ _ => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, Nat.lt_of_lt_of_le wk.2 ht⟩
 
+theorem FrameArg.bounded_mono {n m : Nat} (h : n ≤ m) : ∀ {a : FrameArg}, a.bounded n → a.bounded m
+  | .val (.lin _), hv => Ode.bounded_mono h hv
+  | .val (.slice _ _ _), hv => ⟨Ode.bounded_mono h hv.1, Ode.bounded_mono h hv.2⟩
+  | .val (.region _), _ => trivial
+  | .val (.bool _), _ => trivial
+  | .idx, _ => trivial
+
+theorem FrameRun.bounded_mono {n m : Nat} (h : n ≤ m) {fr : FrameRun} (hf : fr.bounded n) : fr.bounded m :=
+  fun a ma => FrameArg.bounded_mono h (hf a ma)
+
+theorem FrameRun.callAt_bounded {n : Nat} {fr : FrameRun} {idx : Row}
+    (hfr : fr.bounded n) (hi : Ode.bounded n idx) : (fr.callAt idx).bounded n := by
+  intro v mv
+  obtain ⟨a, ma, rfl⟩ := List.mem_map.mp mv
+  cases a with
+  | val sv => exact hfr (.val sv) ma
+  | idx => exact hi
+
+theorem FrameRun.holds_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {fr : FrameRun} {mem : Nat → Byte}
+    (hb : fr.bounded n) (a : Agree n ρ ρ') (h : fr.holds ctx s0 ρ mem) : fr.holds ctx s0 ρ' mem :=
+  ⟨h.1, h.2.1, fun k hk =>
+    (CallValue_agree (FrameRun.callAt_bounded hb (bounded_const n k)) a _).mp (h.2.2 k hk)⟩
+
 /-- What holds, holds whatever values the unknowns not yet in use are given. -/
 theorem RangeHolds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {rg : RangeF} {mem : Nat → Byte} {n : Nat}
     (bl : bounded n rg.lo) (ba : ∀ v ∈ rg.args, v.bounded n) (a : Agree n ρ ρ') (h : RangeHolds ctx s0 ρ rg mem) :
@@ -689,6 +725,7 @@ theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
   frameB o v m := by
     obtain ⟨h1, h2, h3⟩ := h.frameB o v m
     exact ⟨h1, h2, h3.trans (ev_agree (wf.frameB o v m) a)⟩
+  frameRuns fr m := FrameRun.holds_agree (wf.frameRuns fr m) a (h.frameRuns fr m)
   facts f m := by
     have := h.facts f m
     rw [holds_iff] at this ⊢

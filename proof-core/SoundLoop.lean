@@ -302,7 +302,7 @@ theorem Carried.vecKnown (H : Holds ctx s0 ρ g st) (wf : WF ctx g) (vec : List 
   refine ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩
   · exact {
       range := H.range
-      entry := H.entry, data := H.data, reg := H.reg, small := H.small, zf := H.zf, cf := H.cf, frame := H.frame, frameW := H.frameW, frameB := H.frameB, facts := H.facts,
+      entry := H.entry, data := H.data, reg := H.reg, small := H.small, zf := H.zf, cf := H.cf, frame := H.frame, frameW := H.frameW, frameB := H.frameB, frameRuns := H.frameRuns, facts := H.facts,
       bytes := H.bytes, spec := H.spec, mem := H.mem, wrote := H.wrote,
       words := ⟨fun x ids hx k hk' => (lookup_append_or hx).elim (fun h => (hv x ids h).2.2 k hk') (fun h => H.words.vec x ids h k hk'),
                 H.words.intact, H.words.wrote, H.words.spill⟩,
@@ -310,7 +310,7 @@ theorem Carried.vecKnown (H : Holds ctx s0 ρ g st) (wf : WF ctx g) (vec : List 
       vecIntact := H.vecIntact }
   · exact {
       range := wf.range
-      base := wf.base, reg := wf.reg, zf := wf.zf, cf := wf.cf, frame := wf.frame, frameW := wf.frameW, frameB := wf.frameB, facts := wf.facts, bytes := wf.bytes,
+      base := wf.base, reg := wf.reg, zf := wf.zf, cf := wf.cf, frame := wf.frame, frameW := wf.frameW, frameB := wf.frameB, frameRuns := wf.frameRuns, facts := wf.facts, bytes := wf.bytes,
       spec := wf.spec, wrote := wf.wrote,
       words := ⟨wf.words.table, wf.words.atoms,
                 fun x ids hx => (lookup_append_or hx).elim (fun h => ⟨Or.inr (hv x ids h).1, (hv x ids h).2.1⟩) (wf.words.vec x ids),
@@ -616,7 +616,7 @@ theorem supposeCell_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn 
     refine ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩
     · exact {
         range := H.range
-        entry := H.entry, data := H.data, reg := H.reg, small := H.small, zf := H.zf, cf := H.cf, frame := H.frame, frameW := H.frameW, frameB := H.frameB, facts := H.facts,
+        entry := H.entry, data := H.data, reg := H.reg, small := H.small, zf := H.zf, cf := H.cf, frame := H.frame, frameW := H.frameW, frameB := H.frameB, frameRuns := H.frameRuns, facts := H.facts,
         bytes := H.bytes, spec := H.spec, mem := H.mem, wrote := H.wrote, known := H.known,
         words := ⟨H.words.vec, H.words.intact, H.words.wrote, fun off ids' m =>
           (List.mem_cons.mp m).elim
@@ -628,7 +628,7 @@ theorem supposeCell_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn 
         vecIntact := H.vecIntact }
     · exact {
         range := wf.range
-        base := wf.base, reg := wf.reg, zf := wf.zf, cf := wf.cf, frame := wf.frame, frameW := wf.frameW, frameB := wf.frameB, facts := wf.facts, bytes := wf.bytes,
+        base := wf.base, reg := wf.reg, zf := wf.zf, cf := wf.cf, frame := wf.frame, frameW := wf.frameW, frameB := wf.frameB, frameRuns := wf.frameRuns, facts := wf.facts, bytes := wf.bytes,
         spec := wf.spec, wrote := wf.wrote, known := wf.known,
         words := ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote, fun off ids' m =>
           (List.mem_cons.mp m).elim
@@ -685,12 +685,12 @@ theorem rangeBase_bounded {ctx : Ctx} {s : Sym} (wf : WF ctx s) (w : Nat) (f : S
 
 theorem Holds.setRange (H : Holds ctx s0 ρ s st) (rg : RangeF) (h : RangeHolds ctx s0 ρ rg st.mem) :
     Holds ctx s0 ρ { s with range := some rg } st :=
-  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known,
+  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known,
    (fun rg' e => by injection e with e; subst e; exact h), H.vecIntact⟩
 
 theorem WF.setRange (wf : WF ctx s) (rg : RangeF) (bl : bounded s.nvars rg.lo) (ba : ∀ v ∈ rg.args, v.bounded s.nvars) :
     WF ctx { s with range := some rg } :=
-  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known,
+  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known,
    fun rg' e => by injection e with e; subst e; exact ⟨bl, ba⟩⟩
 
 /-- What the verifier has gone through of what a place says a loop has written is so of the machine's state. -/
@@ -994,6 +994,7 @@ structure AtPlace (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρs ρ : 
   small : ∀ r, st.reg r < M64
   frame : ∀ o v, (o, v) ∈ first.frame →
     -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 ∧ (load st.mem ((s0.reg RSP : Int) + o).toNat 8 : Int) = ev ρ v
+  frameRuns : ∀ fr ∈ first.frameRuns, fr.holds ctx s0 ρ st.mem
   frameSlots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0
   mem : ∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false → st.mem a = s0.mem a
   facts : ∀ e ∈ pl.facts, Asserts ctx.defs (placeVals ctx pl s0 st) e
@@ -1022,7 +1023,8 @@ private theorem genFrameVars_mem {pl : Place} {k : Nat} (hk : k < pl.genFrameVar
 
 theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (first.general ctx.nreg pl) := by
   have le : first.nvars ≤ first.nvars + ctx.nreg + pl.genFrameVars.length := by omega
-  refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), ?_,
+  refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
+          (fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m)), ?_,
           (fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩),
           (fun f m => SFact.bounded_mono le (wf.spec f m)), (fun _ _ _ m => nomatch m),
           ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), wf.words.vec,
@@ -1087,7 +1089,8 @@ theorem general_holds {ctx : Ctx} {s0 : State} (pl : Place) {first : Sym} (wf : 
     rw [if_neg (by omega), if_neg (by omega)]
     exact A.data.1
   have Hg := Hf.agree wf (Agree.trans (Nat.le_refl _) A.outer ag)
-  refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), ?_, Hg.bytes, Hg.spec, A.mem, (fun _ _ _ m => nomatch m),
+  refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
+    (fun fr m => FrameRun.holds_agree (wf.frameRuns fr m) ag (A.frameRuns fr m)), ?_, Hg.bytes, Hg.spec, A.mem, (fun _ _ _ m => nomatch m),
     ⟨(fun x ids h j hj => by
         have hlt := (wf.words.vec x ids h).2 _ (List.getElem_mem hj)
         have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
@@ -1221,7 +1224,9 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     next => exact (refuse_ok h).elim
     next =>
     let keptVec := keptVecOf pl.keepVec s1b.tab.arr.size s1b.vec
-    let first0 : Sym := { s1b with frame := s1b.frame.filter fun c => !pl.isDroppedFrame c.1, vec := keptVec }
+    let first0 : Sym := { s1b with frame := s1b.frame.filter fun c => !pl.isDroppedFrame c.1,
+                                   frameRuns := s1b.frameRuns.filter fun fr => !pl.isDroppedFrameRun fr,
+                                   vec := keptVec }
     obtain ⟨⟨g0', gr⟩, rr, hbg, h⟩ := V.bind_ok h
     unfold buildGeneralPlace at hbg
     let g0 := first0.general ctx.nreg pl
@@ -1247,7 +1252,7 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       exact semEnv_placeEnv pl H.entry H.reg H.frame hnames hfr_init
     have wf_first0 : WF ctx first0 :=
       ⟨c1.wf.base, c1.wf.reg, c1.wf.zf, c1.wf.cf, fun o v m => c1.wf.frame o v (List.mem_filter.mp m).1,
-       c1.wf.frameW, c1.wf.frameB, c1.wf.facts, c1.wf.bytes, c1.wf.spec, c1.wf.wrote,
+       c1.wf.frameW, c1.wf.frameB, (fun fr m => c1.wf.frameRuns fr (List.mem_filter.mp m).1), c1.wf.facts, c1.wf.bytes, c1.wf.spec, c1.wf.wrote,
        ⟨c1.wf.words.table, c1.wf.words.atoms,
         fun x ids hlk => by
           have ⟨_, hlen, hlt⟩ := keptVecOf_mem (frameLookup_mem hlk)
@@ -1256,14 +1261,16 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
        c1.wf.known, c1.wf.range⟩
     have H_first0 : Holds ctx s0 ρ1b first0 st :=
       ⟨c1.holds.entry, c1.holds.data, c1.holds.reg, c1.holds.small, c1.holds.zf, c1.holds.cf,
-       fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1, c1.holds.frameW, c1.holds.frameB, c1.holds.facts,
+       fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1, c1.holds.frameW, c1.holds.frameB,
+       (fun fr m => c1.holds.frameRuns fr (List.mem_filter.mp m).1), c1.holds.facts,
        c1.holds.bytes, c1.holds.spec, c1.holds.mem, c1.holds.wrote,
        ⟨fun x ids hlk => c1.holds.words.vec x ids (keptVecOf_mem (frameLookup_mem hlk)).1,
         c1.holds.words.intact, c1.holds.words.wrote, c1.holds.words.spill⟩,
        c1.holds.known, c1.holds.range, c1.holds.vecIntact⟩
     have first_at : AtPlace ctx pl s0 first0 ρ1b ρ1b st :=
       ⟨Agree.refl _ _, c1.holds.entry, c1.holds.data, fun r hr _ => c1.holds.reg r hr, c1.holds.small,
-       fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1, hslots, c1.holds.mem,
+       fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1,
+       (fun fr m => c1.holds.frameRuns fr (List.mem_filter.mp m).1), hslots, c1.holds.mem,
        fun e m => by rw [← env1]; exact a1 e m,
        fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hnames (shown L mL),
        fun C mC => cellShown_sound E pl c1'.holds c1'.wf hnames (cshown C mC), says, c1.holds.vecIntact,
@@ -1312,6 +1319,84 @@ theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         obtain ⟨ρ'', Hh, _, _, agx, _, pos, val⟩ := G ρ' st' A
         exact ⟨ρ'', Hh, agx, pos, val⟩
 
+private theorem arriveCommon_checks {ctx : Ctx} {kind again vecMsg : String} {pl : Place} {first s s1b : Sym} {items rb : Items}
+    (hc : arriveCommon ctx kind again vecMsg pl first s items = .ok (s1b, rb)) :
+    (∀ r, pl.keep.contains r = true → s.reg r = first.reg r) ∧
+    (∀ o v, (o, v) ∈ first.frame → (o, v) ∈ s.frame) ∧
+    (∀ fr ∈ first.frameRuns, fr ∈ s.frameRuns) ∧
+    frameVarsPresent pl.frameVars s = true ∧
+    (∀ r ∈ first.vecIntact, r ∈ s.vecIntact) ∧
+    (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) = true ∧
+    (first.vec.isEmpty = false → tabExtCheck first.tab s.tab = true) ∧
+    ∃ (s1 : Sym) (r1 : Items), fold (establish ctx (placeEnv ctx pl s)) s pl.facts items = .ok (s1, r1) ∧
+      (∀ L ∈ pl.lanes, lanesShown ctx pl s1 L = true) ∧
+      (∀ C ∈ pl.cells, cellShown ctx pl s1 C = true) ∧
+      ∃ (got : Option RangeF), rangeShown ctx pl s1 r1 = .ok ((got, s1b), rb) := by
+  unfold arriveCommon at hc
+  cases hfind : pl.keep.find? (fun r => s.reg r != first.reg r) with
+  | some _ => simp only [hfind] at hc; exact (refuse_ok hc).elim
+  | none =>
+    simp only [hfind] at hc
+    cases h1 : (first.q.regq.all s.q.regq.contains) with
+    | false => simp only [h1, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h2 : (first.q.fq.all s.q.fq.contains) with
+    | false => simp only [h2, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h3 : (first.frame.all fun cell => s.frame.contains cell) with
+    | false => simp only [h3, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h3, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h4 : (first.frameRuns.all fun fr => s.frameRuns.contains fr) with
+    | false => simp only [h4, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h4, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h5 : frameVarsPresent pl.frameVars s with
+    | false => simp only [h5, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h5, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h6 : (first.vecIntact.all s.vecIntact.contains) with
+    | false => simp only [h6, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h6, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h7 : (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) with
+    | false => simp only [h7, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h7, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h8 : (!first.vec.isEmpty && !tabExtCheck first.tab s.tab) with
+    | true => simp only [h8, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | false =>
+    simp only [h8, Bool.false_eq_true, ↓reduceIte] at hc
+    obtain ⟨s1, r1, e1, hc⟩ := V.bind_ok hc
+    cases h9 : (pl.lanes.all (lanesShown ctx pl s1)) with
+    | false => simp only [h9, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h9, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h10 : (pl.cells.all (cellShown ctx pl s1)) with
+    | false => simp only [h10, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h10, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    obtain ⟨⟨got, s1b'⟩, rb', eb, hc⟩ := V.bind_ok hc
+    have hpc := V.pure_ok hc
+    injection hpc with hs1eq hreq; subst hs1eq hreq
+    refine ⟨?_, ?_, ?_, rfl, ?_, rfl, ?_, s1, r1, e1, ?_, ?_, got, eb⟩
+    · intro r hr
+      have := List.find?_eq_none.mp hfind r (List.contains_iff_mem.mp hr)
+      by_cases c : s.reg r = first.reg r
+      · exact c
+      · exact absurd (bne_iff_ne.mpr c) this
+    · exact fun o v m => List.contains_iff_mem.mp (List.all_eq_true.mp h3 (o, v) m)
+    · exact fun fr m => List.contains_iff_mem.mp (List.all_eq_true.mp h4 fr m)
+    · exact fun r m => List.contains_iff_mem.mp (List.all_eq_true.mp h6 r m)
+    · intro hne
+      cases hx : tabExtCheck first.tab s.tab with
+      | true => rfl
+      | false => simp [hne, hx] at h8
+    · exact fun L mL => List.all_eq_true.mp h9 L mL
+    · exact fun C mC => List.all_eq_true.mp h10 C mC
+
 /-- The verifier's work when a path comes again to a place: of the state of the machine there the place
 says what it says, and the place's number there is less than `d` was. -/
 theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
@@ -1321,121 +1406,53 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
     ∃ n : Int, Value ctx.defs (placeVals ctx pl s0 st) pl.decreases (.int n) ∧ n + 1 ≤ ev ρ d := by
   unfold arrive at h
   obtain ⟨s1b, rb, hc, h⟩ := V.bind_ok h
-  cases hfind : pl.keep.find? (fun r => s.reg r != first.reg r) with
-  | some _ => simp only [arriveCommon, hfind] at hc; exact (refuse_ok hc).elim
-  | none =>
-    simp only [arriveCommon, hfind] at hc
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next hframe =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next hfr =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next hvec =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next hkeptvec =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next htabext =>
-      have hkeep : ∀ r, pl.keep.contains r = true → s.reg r = first.reg r := by
-        intro r hr
-        have hm : r ∈ pl.keep := List.contains_iff_mem.mp hr
-        have := List.find?_eq_none.mp hfind r hm
-        by_cases c : s.reg r = first.reg r
-        · exact c
-        · exact absurd (bne_iff_ne.mpr c) this
-      have hall : (first.frame.all fun cell => s.frame.contains cell) = true := by
-        cases hx : (first.frame.all fun cell => s.frame.contains cell) with
-        | true => rfl
-        | false => rw [hx] at hframe; exact (hframe rfl).elim
-      have hfr_mem : ∀ o v, (o, v) ∈ first.frame → (o, v) ∈ s.frame := fun o v m =>
-        List.contains_iff_mem.mp (List.all_eq_true.mp hall (o, v) m)
-      have hfr_pres : frameVarsPresent pl.frameVars s = true := by simpa using hfr
-      have hslots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
-        intro n o hm
-        have hsome := List.all_eq_true.mp hfr_pres (n, o) hm
-        cases hl : s.frame.lookup o with
-        | none => simp [hl] at hsome
-        | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
-      have hvall : (first.vecIntact.all s.vecIntact.contains) = true := by
-        cases hx : (first.vecIntact.all s.vecIntact.contains) with
-        | true => rfl
-        | false => rw [hx] at hvec; exact (hvec rfl).elim
-      have hvi : ∀ r ∈ first.vecIntact, r ∈ s.vecIntact := fun r m =>
-        List.contains_iff_mem.mp (List.all_eq_true.mp hvall r m)
-      have hkv : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
-          st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0) := by
-        intro r ids hlf j hj
-        have hmem := frameLookup_mem hlf
-        have hveq : (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) = true := by simpa using hkeptvec
-        have hslk : s.vec.lookup r = some ids := beq_iff_eq.mp (List.all_eq_true.mp hveq (r, ids) hmem)
-        have hne : first.vec.isEmpty = false := by cases hv : first.vec with | nil => rw [hv] at hmem; cases hmem | cons _ _ => rfl
-        have hte : tabExtCheck first.tab s.tab = true := by
-          cases hx : tabExtCheck first.tab s.tab with
-          | true => rfl
-          | false => exfalso; apply htabext; simp [hne, hx]
-        have hext : Ext first.terms s.terms := tabExtCheck_sound hte
-        have hlt := (wff.words.vec r ids hlf).2 _ (List.getElem_mem hj)
-        have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
-        rw [H.words.vec r ids hslk j hj, heq]
-        exact den_ext wff.words.table hext hlt
-      obtain ⟨s1, r1, e1, hc⟩ := V.bind_ok hc
-      split at hc
-      next => exact (refuse_ok hc).elim
-      next hshown =>
-      have shown : ∀ L ∈ pl.lanes, lanesShown ctx pl s1 L = true := by
-        intro L mL
-        have all : pl.lanes.all (lanesShown ctx pl s1) = true := by simpa using hshown
-        exact List.all_eq_true.mp all L mL
-      split at hc
-      next => exact (refuse_ok hc).elim
-      next hcells =>
-      have cshown : ∀ C ∈ pl.cells, cellShown ctx pl s1 C = true := by
-        intro C mC
-        have all : pl.cells.all (cellShown ctx pl s1) = true := by simpa using hcells
-        exact List.all_eq_true.mp all C mC
-      obtain ⟨⟨got, s1b'⟩, rb', eb, hc⟩ := V.bind_ok hc
-      have hpc := V.pure_ok hc
-      injection hpc with hs1eq _
-      subst hs1eq
-      obtain ⟨⟨dres, s2⟩, r2, e2, h⟩ := V.bind_ok h
-      have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
-      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
-      obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
-      obtain ⟨ρ1b, c1b, says⟩ := rangeShown_sound E pl hn eb c1'.holds c1'.wf
-      have c1 := c1'.then c1b
-      obtain ⟨ρ2, c2, sem, bd⟩ := seval_sound E _ pl.decreases e2 c1.holds c1.wf (envb.mono c1.mono)
-      have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
-        rw [← semEnv_agree envb c1'.agree]; exact env0
-      have env2 : semEnv ctx s0 ρ2 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
-        rw [← semEnv_agree envb (c1.then c2).agree]; exact env0
-      refine ⟨⟨Agree.refl _ _, H.entry, H.data, (fun r hr hk => by rw [← hkeep r hk]; exact H.reg r hr), H.small,
-               (fun o v m => H.frame o v (hfr_mem o v m)), hslots, H.mem, (fun e m => by rw [← env1]; exact a1 e m),
-               fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hn (shown L mL),
-               fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says,
-               fun r hr => H.vecIntact r (hvi r hr), hkv⟩, ?_⟩
-      cases dres with
-      | list _ | tail _ | bit _ => exact (refuse_ok h).elim
-      | val v =>
-        cases v with
-        | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
-        | lin d' =>
-          simp only at h
-          have g := entail_sound h ρ2 c2.holds.facts
-          simp only [ev_sub, ev_const] at g
-          rw [env2] at sem
-          refine ⟨ev ρ2 d', sem, ?_⟩
-          rw [ev_agree hd (c1.then c2).agree]
-          omega
+  obtain ⟨hkeep, hfr_mem, hfrun_mem, hfr_pres, hvi, hveq, htabext, s1, r1, e1, shown, cshown, got, eb⟩ := arriveCommon_checks hc
+  have hslots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
+    intro n o hm
+    have hsome := List.all_eq_true.mp hfr_pres (n, o) hm
+    cases hl : s.frame.lookup o with
+    | none => simp [hl] at hsome
+    | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
+  have hkv : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
+      st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0) := by
+    intro r ids hlf j hj
+    have hmem := frameLookup_mem hlf
+    have hslk : s.vec.lookup r = some ids := beq_iff_eq.mp (List.all_eq_true.mp hveq (r, ids) hmem)
+    have hne : first.vec.isEmpty = false := by cases hv : first.vec with | nil => rw [hv] at hmem; cases hmem | cons _ _ => rfl
+    have hext : Ext first.terms s.terms := tabExtCheck_sound (htabext hne)
+    have hlt := (wff.words.vec r ids hlf).2 _ (List.getElem_mem hj)
+    have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
+    rw [H.words.vec r ids hslk j hj, heq]
+    exact den_ext wff.words.table hext hlt
+  obtain ⟨⟨dres, s2⟩, r2, e2, h⟩ := V.bind_ok h
+  have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
+  have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
+  obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
+  obtain ⟨ρ1b, c1b, says⟩ := rangeShown_sound E pl hn eb c1'.holds c1'.wf
+  have c1 := c1'.then c1b
+  obtain ⟨ρ2, c2, sem, bd⟩ := seval_sound E _ pl.decreases e2 c1.holds c1.wf (envb.mono c1.mono)
+  have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
+    rw [← semEnv_agree envb c1'.agree]; exact env0
+  have env2 : semEnv ctx s0 ρ2 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
+    rw [← semEnv_agree envb (c1.then c2).agree]; exact env0
+  refine ⟨⟨Agree.refl _ _, H.entry, H.data, (fun r hr hk => by rw [← hkeep r hk]; exact H.reg r hr), H.small,
+           (fun o v m => H.frame o v (hfr_mem o v m)), (fun fr m => H.frameRuns fr (hfrun_mem fr m)), hslots, H.mem, (fun e m => by rw [← env1]; exact a1 e m),
+           fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hn (shown L mL),
+           fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says,
+           fun r hr => H.vecIntact r (hvi r hr), hkv⟩, ?_⟩
+  cases dres with
+  | list _ | tail _ | bit _ => exact (refuse_ok h).elim
+  | val v =>
+    cases v with
+    | region _ | slice _ _ _ | bool _ => exact (refuse_ok h).elim
+    | lin d' =>
+      simp only at h
+      have g := entail_sound h ρ2 c2.holds.facts
+      simp only [ev_sub, ev_const] at g
+      rw [env2] at sem
+      refine ⟨ev ρ2 d', sem, ?_⟩
+      rw [ev_agree hd (c1.then c2).agree]
+      omega
 
 /-! ## Acyclic mid-function join places -/
 
@@ -1457,6 +1474,7 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
     else some { base with
       reg := fun r => if pl.keep.contains r then s.reg r else base.reg r,
       frame := s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars),
+      frameRuns := base.frameRuns.filter fun r => s.frameRuns.contains r && !pl.isDroppedFrameRun r,
       tab := firstTab,
       vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,
@@ -1509,7 +1527,8 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
     obtain ⟨hext, hwft, hatoms, hrotrs⟩ := htabProps
     subst hf
     refine ⟨rfl, hnames, ?_, hcells_pv, rfl, rfl, rfl, hext, rfl⟩
-    refine ⟨wfb.base, ?_, wfb.zf, wfb.cf, ?_, fun o i m => Nat.lt_of_lt_of_le (wfb.frameW o i m) hext.le, wfb.frameB, wfb.facts, wfb.bytes, wfb.spec, wfb.wrote,
+    refine ⟨wfb.base, ?_, wfb.zf, wfb.cf, ?_, fun o i m => Nat.lt_of_lt_of_le (wfb.frameW o i m) hext.le, wfb.frameB,
+      (fun fr m => wfb.frameRuns fr (List.mem_filter.mp m).1), wfb.facts, wfb.bytes, wfb.spec, wfb.wrote,
       ⟨hwft, hatoms, ?_, hrotrs,
        fun w j i m => Nat.lt_of_lt_of_le (wfb.words.wrote w j i m) hext.le,
        fun off ids m => ⟨(wfb.words.spill off ids m).1, (wfb.words.spill off ids m).2.1,
@@ -1562,7 +1581,8 @@ theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : S
   have agb : Agree base.nvars ρb ρG := by
     rw [← hnv]; exact Agree.trans (Nat.le_refl _) A.outer ag
   have Hg := Hb.agree wfb agb
-  refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), ?_,
+  refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
+    (fun fr m => FrameRun.holds_agree (wff.frameRuns fr m) ag (A.frameRuns fr m)), ?_,
     (by simp only [Sym.general, hby]; exact Hg.bytes), (by simp only [Sym.general, hsp]; exact Hg.spec),
     A.mem, (fun _ _ _ m => nomatch m),
     ⟨(fun x ids h j hj => by
@@ -1691,99 +1711,34 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     AtPlace ctx pl s0 first ρb ρ st := by
   unfold arriveJoin at h
   obtain ⟨s1b, rb, hc, _⟩ := V.bind_ok h
-  cases hfind : pl.keep.find? (fun r => s.reg r != first.reg r) with
-  | some _ => simp only [arriveCommon, hfind] at hc; exact (refuse_ok hc).elim
-  | none =>
-    simp only [arriveCommon, hfind] at hc
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next hframe =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next hfr =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next hvec =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next hkeptvec =>
-    split at hc
-    next => exact (refuse_ok hc).elim
-    next htabext =>
-      have hkeep : ∀ r, pl.keep.contains r = true → s.reg r = first.reg r := by
-        intro r hr
-        have hm : r ∈ pl.keep := List.contains_iff_mem.mp hr
-        have := List.find?_eq_none.mp hfind r hm
-        by_cases c : s.reg r = first.reg r
-        · exact c
-        · exact absurd (bne_iff_ne.mpr c) this
-      have hall : (first.frame.all fun cell => s.frame.contains cell) = true := by
-        cases hx : (first.frame.all fun cell => s.frame.contains cell) with
-        | true => rfl
-        | false => rw [hx] at hframe; exact (hframe rfl).elim
-      have hfr_mem : ∀ o v, (o, v) ∈ first.frame → (o, v) ∈ s.frame := fun o v m =>
-        List.contains_iff_mem.mp (List.all_eq_true.mp hall (o, v) m)
-      have hfr_pres : frameVarsPresent pl.frameVars s = true := by simpa using hfr
-      have hslots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
-        intro n o hm
-        have hsome := List.all_eq_true.mp hfr_pres (n, o) hm
-        cases hl : s.frame.lookup o with
-        | none => simp [hl] at hsome
-        | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
-      have hvall : (first.vecIntact.all s.vecIntact.contains) = true := by
-        cases hx : (first.vecIntact.all s.vecIntact.contains) with
-        | true => rfl
-        | false => rw [hx] at hvec; exact (hvec rfl).elim
-      have hvi : ∀ r ∈ first.vecIntact, r ∈ s.vecIntact := fun r m =>
-        List.contains_iff_mem.mp (List.all_eq_true.mp hvall r m)
-      have hkv : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
-          st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0) := by
-        intro r ids hlf j hj
-        have hmem := frameLookup_mem hlf
-        have hveq : (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) = true := by simpa using hkeptvec
-        have hslk : s.vec.lookup r = some ids := beq_iff_eq.mp (List.all_eq_true.mp hveq (r, ids) hmem)
-        have hne : first.vec.isEmpty = false := by cases hv : first.vec with | nil => rw [hv] at hmem; cases hmem | cons _ _ => rfl
-        have hte : tabExtCheck first.tab s.tab = true := by
-          cases hx : tabExtCheck first.tab s.tab with
-          | true => rfl
-          | false => exfalso; apply htabext; simp [hne, hx]
-        have hext : Ext first.terms s.terms := tabExtCheck_sound hte
-        have hlt := (wff.words.vec r ids hlf).2 _ (List.getElem_mem hj)
-        have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
-        rw [H.words.vec r ids hslk j hj, heq]
-        exact den_ext wff.words.table hext hlt
-      obtain ⟨s1, r1, e1, hc⟩ := V.bind_ok hc
-      split at hc
-      next => exact (refuse_ok hc).elim
-      next hshown =>
-      have shown : ∀ L ∈ pl.lanes, lanesShown ctx pl s1 L = true := by
-        intro L mL
-        have all : pl.lanes.all (lanesShown ctx pl s1) = true := by simpa using hshown
-        exact List.all_eq_true.mp all L mL
-      split at hc
-      next => exact (refuse_ok hc).elim
-      next hcells =>
-      have cshown : ∀ C ∈ pl.cells, cellShown ctx pl s1 C = true := by
-        intro C mC
-        have all : pl.cells.all (cellShown ctx pl s1) = true := by simpa using hcells
-        exact List.all_eq_true.mp all C mC
-      obtain ⟨⟨got, s1b'⟩, rb', eb, _⟩ := V.bind_ok hc
-      have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
-      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
-      obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
-      obtain ⟨_, _, says⟩ := rangeShown_sound E pl hn eb c1'.holds c1'.wf
-      have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
-        rw [← semEnv_agree envb c1'.agree]; exact env0
-      exact ⟨ha, H.entry, H.data, (fun r hr hk => by rw [← hkeep r hk]; exact H.reg r hr), H.small,
-             (fun o v m => H.frame o v (hfr_mem o v m)), hslots, H.mem, (fun e m => by rw [← env1]; exact a1 e m),
-             fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hn (shown L mL),
-             fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says,
-             fun r hr => H.vecIntact r (hvi r hr), hkv⟩
+  obtain ⟨hkeep, hfr_mem, hfrun_mem, hfr_pres, hvi, hveq, htabext, s1, r1, e1, shown, cshown, got, eb⟩ := arriveCommon_checks hc
+  have hslots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
+    intro n o hm
+    have hsome := List.all_eq_true.mp hfr_pres (n, o) hm
+    cases hl : s.frame.lookup o with
+    | none => simp [hl] at hsome
+    | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
+  have hkv : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
+      st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0) := by
+    intro r ids hlf j hj
+    have hmem := frameLookup_mem hlf
+    have hslk : s.vec.lookup r = some ids := beq_iff_eq.mp (List.all_eq_true.mp hveq (r, ids) hmem)
+    have hne : first.vec.isEmpty = false := by cases hv : first.vec with | nil => rw [hv] at hmem; cases hmem | cons _ _ => rfl
+    have hext : Ext first.terms s.terms := tabExtCheck_sound (htabext hne)
+    have hlt := (wff.words.vec r ids hlf).2 _ (List.getElem_mem hj)
+    have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
+    rw [H.words.vec r ids hslk j hj, heq]
+    exact den_ext wff.words.table hext hlt
+  have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
+  have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
+  obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb
+  obtain ⟨_, _, says⟩ := rangeShown_sound E pl hn eb c1'.holds c1'.wf
+  have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
+    rw [← semEnv_agree envb c1'.agree]; exact env0
+  exact ⟨ha, H.entry, H.data, (fun r hr hk => by rw [← hkeep r hk]; exact H.reg r hr), H.small,
+         (fun o v m => H.frame o v (hfr_mem o v m)), (fun fr m => H.frameRuns fr (hfrun_mem fr m)), hslots, H.mem, (fun e m => by rw [← env1]; exact a1 e m),
+         fun L mL => lanesShown_sound E pl c1'.holds c1'.wf hn (shown L mL),
+         fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says,
+         fun r hr => H.vecIntact r (hvi r hr), hkv⟩
 
 end Ode
