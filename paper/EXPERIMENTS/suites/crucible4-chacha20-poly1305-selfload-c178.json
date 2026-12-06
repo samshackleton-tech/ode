@@ -1,0 +1,24 @@
+{
+  "name": "crucible4-chacha20-poly1305-selfload-c178",
+  "description": "Ode Crucible Run 4: Paired apple-to-apple causal comparison on chacha20_poly1305 after Commit 177/178 (run_suite.py honoring effort_by_model='none' for qwen/qwen4-max, prove.py suppressing secondary-probe budget false positives, and docs/QUICKSTART.md documenting local-buf byte-ensuring calls plus std/chacha20.ode and std/poly1305.ode signatures).",
+  "baseline": "paper/EXPERIMENTS/results-crucible3-chacha20-poly1305-selfload-c175.json",
+  "tasks": ["chacha20_poly1305"],
+  "models": [
+    "openai/gpt-6.2-sol",
+    "qwen/qwen4-max"
+  ],
+  "targets": ["x86_64", "arm64"],
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "experience_mode": "both",
+  "max_rounds": 5,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "effort": "medium",
+  "effort_by_model": {
+    "qwen/qwen4-max": "none"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 8,
+  "max_usd": 10.0
+}
