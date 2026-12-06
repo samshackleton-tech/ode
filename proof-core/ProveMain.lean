@@ -362,6 +362,9 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
       match rem with
       | [] => .next { st with stack := .afterRetEnsures s arm64Ret :: tail }
       | e :: more =>
+        if symEnsureBytesW ctx s e then
+          .next { st with stack := .retEnsures env s more arm64Ret :: tail }
+        else
         match findOutNamed e.run ctx.contract.outs 0, rangeFor s e.value, isEachCall ctx e.value with
         | some (w, n), none, some (f, args) =>
           let pre : V (List (String × SVal) × String × SExpr × Row × Nat × Sym) := do

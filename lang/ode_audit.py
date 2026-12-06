@@ -1396,7 +1396,11 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         can_sym = m_fn.group(1) if m_fn else None
         loc_msg = msg
     elif stmt_path and os.path.exists(stmt_path):
-        pc, can_sym, loc_msg = prove.locate(stmt_path, proof_path)
+        m_fail = re.search(r"no proof of (\S+) found", msg)
+        only_sym = m_fail.group(1) if m_fail else None
+        pc, can_sym, loc_msg = prove.locate(stmt_path, proof_path, only_fn=only_sym)
+        if only_sym and (can_sym is None or (loc_msg or "").strip().startswith("shown")):
+            pc, can_sym, loc_msg = None, only_sym, msg
     else:
         pc, can_sym, loc_msg = None, None, msg
     orig_sym = inv_rename.get(can_sym, can_sym)

@@ -98,6 +98,38 @@ fn read_bigint_frame(dst: 1 bytes, x: number)
 """
 
 
+SRC_PASSTHROUGH_WRAPPER = f"""\
+use cc = "{STD_CHACHA20_HASH}"
+
+def stream_block(kn, ctr) {{
+    [cc.cc_ks_byte(kn, ctr, i) for i in 0..64]
+}}
+
+fn keystream_wrap(out: 64 bytes, kn: knn bytes, knn: number, ctr: number)
+    requires disjoint(out, kn, 1), knn >= 44, knn <= 44, ctr < 4
+    ensures out = stream_block(kn, ctr)
+    trace depends on knn, ctr
+{{
+    cc.chacha20_block(out, kn, knn, ctr)
+}}
+
+fn use_wrap(out: 64 bytes, kn: knn bytes, knn: number)
+    requires disjoint(out, kn, 1), knn >= 44, knn <= 44
+    ensures out = stream_block(kn, 0)
+    trace depends on knn
+    stack 1536
+{{
+    buf blk[64] align 16
+    keystream_wrap(blk, kn, knn, 0)
+    for i in 0..64
+        writes out[.. i] = stream_block(kn, 0)
+    {{
+        out[i] := blk[i]
+    }}
+}}
+"""
+
+
 class FrameCallBTests(unittest.TestCase):
     def test_01_callb_local_buf_const_and_loop_reads_both_isas(self):
         std_dir = os.path.join(ROOT, "std")
@@ -164,6 +196,25 @@ class FrameCallBTests(unittest.TestCase):
                         verifier="both",
                     )
                     self.assertEqual(res.get("verdict"), "shown", f"{arch} bigint parity failed: {res}")
+
+    def test_04_callb_passthrough_wrapper_both_isas(self):
+        """A wrapper calling a byte-ensuring callee into its own `out` parameter satisfies `ensures`
+        via `symEnsureBytesW` in BOTH `odeprove` (`ProveMain.lean`) and `odeverify`/`ode-verify2`."""
+        std_dir = os.path.join(ROOT, "std")
+        with tempfile.TemporaryDirectory() as td:
+            ode_p = os.path.join(td, "wrap.ode")
+            with open(ode_p, "w", encoding="utf-8") as f:
+                f.write(SRC_PASSTHROUGH_WRAPPER)
+            for arch in ("x86_64", "arm64"):
+                with self.subTest(arch=arch):
+                    res = ode_audit.pack_verified(
+                        ode_p, None,
+                        os.path.join(td, f"wrap_{arch}.o"),
+                        os.path.join(td, f"wrap_{arch}.proof"),
+                        fn_name="use_wrap", target=arch, c_abi=True,
+                        verifier="both", stores=[std_dir],
+                    )
+                    self.assertEqual(res.get("verdict"), "shown", f"{arch} wrapper failed: {res}")
 
 
 if __name__ == "__main__":

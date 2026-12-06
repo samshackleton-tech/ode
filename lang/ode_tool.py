@@ -1326,6 +1326,16 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: vector loads/stores (`.u32x4`, `.u32x16`) require a constant byte offset into a local stack `buf` "
             "or a fixed-count contract buffer parameter (add `unroll` to fixed-count `for` loops so `i * 16` folds to a constant)"
         )
+    if "a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason:
+        return (
+            "hint: a local stack `buf` cannot be passed as a read-only `bytes` input argument to a checked `fn`; "
+            "read `buf[i]` directly in this function, pass an entry input buffer, or use an `inline fn`"
+        )
+    if "a place says what is written of what is no run given to write" in reason:
+        return (
+            "hint: `writes out[.. i] = ...` applies only to a writable contract `out` parameter, not a local stack `buf`; "
+            "fill a local `buf` via a byte-ensuring helper call (`ensures out = f(...)`) or `unroll`"
+        )
     if "a list is expected" in reason:
         return _unwritten_list_hint(info, contract, row, is_hl)
     if "bytes of the frame that are not known words" in reason:

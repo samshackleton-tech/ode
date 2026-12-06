@@ -387,6 +387,38 @@ fn top_valid(x: number) -> u64
             else:
                 os.environ["ODE_PROVE_EXTRA_MAX_ASKS"] = old_asks
 
+    def test_08_raise_pack_proof_error_pins_failing_fn_never_blames_next(self):
+        """`_raise_pack_proof_error` must pass `only_fn` from `no proof of <sym> found` so a
+        prover/verifier mismatch on `h0` never jumps ahead and blames unproved `h1`."""
+        import ode_audit
+        from unittest import mock
+
+        captured = {}
+        def fake_locate(stmt_path, proof_path, only_fn=None):
+            captured["only_fn"] = only_fn
+            if only_fn == "h0":
+                return None, None, "shown"
+            return 4, "h1", "need branch\n"
+
+        with tempfile.TemporaryDirectory() as td:
+            sp = os.path.join(td, "s.stmt")
+            pp = os.path.join(td, "s.proof")
+            with open(sp, "w") as f:
+                f.write("")
+            with open(pp, "w") as f:
+                f.write("")
+            exc = SystemExit("prove: no proof of h0 found. The verifier's last word:\nrefused: test mismatch\nin h0")
+            with mock.patch.object(ode_audit.prove, "locate", side_effect=fake_locate):
+                with self.assertRaises(ode_audit.PackProofError) as cm:
+                    ode_audit._raise_pack_proof_error(
+                        exc, sp, pp, {"h0": "wrapper_fn", "h1": "unrelated_next_fn"},
+                        {}, "", "x86_64",
+                    )
+        self.assertEqual(captured.get("only_fn"), "h0")
+        self.assertEqual(cm.exception.fn_sym, "wrapper_fn")
+        self.assertIn("refused: test mismatch", cm.exception.reason)
+        self.assertNotIn("need branch", cm.exception.reason)
+
 
 if __name__ == "__main__":
     unittest.main()
