@@ -23,13 +23,13 @@ inline fn transpose_4x4_zmm(var r0: u32x16, var r1: u32x16, var r2: u32x16, var 
 }
 
 inline fn g_half_zmm(var v0: u32x16, var v1: u32x16, var v2: u32x16, var v3: u32x16, mx: u32x16, my: u32x16) {
-    v0 := (v0 + mx) + v1
+    v0 := (v0 +% mx) +% v1
     v3 := vec.rotr32_x16(v3 ^ v0, 16)
-    v2 := v2 + v3
+    v2 := v2 +% v3
     v1 := vec.rotr32_x16(v1 ^ v2, 12)
-    v0 := (v0 + my) + v1
+    v0 := (v0 +% my) +% v1
     v3 := vec.rotr32_x16(v3 ^ v0, 8)
-    v2 := v2 + v3
+    v2 := v2 +% v3
     v1 := vec.rotr32_x16(v1 ^ v2, 7)
 }
 
@@ -58,34 +58,34 @@ inline fn g4_arm(
     const x0: u64, const y0: u64, const x1: u64, const y1: u64,
     const x2: u64, const y2: u64, const x3: u64, const y3: u64,
 ) {
-    a0 := (a0 + mbuf.u32x4(x0 * 16)) + b0
-    a1 := (a1 + mbuf.u32x4(x1 * 16)) + b1
-    a2 := (a2 + mbuf.u32x4(x2 * 16)) + b2
-    a3 := (a3 + mbuf.u32x4(x3 * 16)) + b3
+    a0 := (a0 +% mbuf.u32x4(x0 * 16)) +% b0
+    a1 := (a1 +% mbuf.u32x4(x1 * 16)) +% b1
+    a2 := (a2 +% mbuf.u32x4(x2 * 16)) +% b2
+    a3 := (a3 +% mbuf.u32x4(x3 * 16)) +% b3
     d0 := rev32_16(d0 ^ a0)
     d1 := rev32_16(d1 ^ a1)
     d2 := rev32_16(d2 ^ a2)
     d3 := rev32_16(d3 ^ a3)
-    c0 := c0 + d0
-    c1 := c1 + d1
-    c2 := c2 + d2
-    c3 := c3 + d3
+    c0 := c0 +% d0
+    c1 := c1 +% d1
+    c2 := c2 +% d2
+    c3 := c3 +% d3
     b0 := vec.rotr32(b0 ^ c0, 12)
     b1 := vec.rotr32(b1 ^ c1, 12)
     b2 := vec.rotr32(b2 ^ c2, 12)
     b3 := vec.rotr32(b3 ^ c3, 12)
-    a0 := (a0 + mbuf.u32x4(y0 * 16)) + b0
-    a1 := (a1 + mbuf.u32x4(y1 * 16)) + b1
-    a2 := (a2 + mbuf.u32x4(y2 * 16)) + b2
-    a3 := (a3 + mbuf.u32x4(y3 * 16)) + b3
+    a0 := (a0 +% mbuf.u32x4(y0 * 16)) +% b0
+    a1 := (a1 +% mbuf.u32x4(y1 * 16)) +% b1
+    a2 := (a2 +% mbuf.u32x4(y2 * 16)) +% b2
+    a3 := (a3 +% mbuf.u32x4(y3 * 16)) +% b3
     d0 := vec.rotr32(d0 ^ a0, 8)
     d1 := vec.rotr32(d1 ^ a1, 8)
     d2 := vec.rotr32(d2 ^ a2, 8)
     d3 := vec.rotr32(d3 ^ a3, 8)
-    c0 := c0 + d0
-    c1 := c1 + d1
-    c2 := c2 + d2
-    c3 := c3 + d3
+    c0 := c0 +% d0
+    c1 := c1 +% d1
+    c2 := c2 +% d2
+    c3 := c3 +% d3
     b0 := vec.rotr32(b0 ^ c0, 7)
     b1 := vec.rotr32(b1 ^ c1, 7)
     b2 := vec.rotr32(b2 ^ c2, 7)

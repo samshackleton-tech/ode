@@ -281,7 +281,7 @@ fn entry(out: 256 bytes, text: n bytes, n: u64) -> u64
     {
         let w := word_at(text, n, i)
         out[32 * i] := tag_fn(w)
-        for k in 1..32 unroll {
+        unroll k in 1..32 {
             out[32 * i + k] := 0
         }
     }
