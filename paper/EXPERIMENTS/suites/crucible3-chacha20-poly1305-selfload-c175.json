@@ -1,0 +1,24 @@
+{
+  "name": "crucible3-chacha20-poly1305-selfload-c175",
+  "description": "Ode Crucible Run 3: Paired apple-to-apple causal comparison on chacha20_poly1305 after Commit 172 (exact call-arity check & false stack-budget hint fix), Commit 174 (callB local stack buf symmetry + FrameRun dynamic byte reads in Lean + full soundness + verify2-rs), and Commit 175 (Crucible Run 3 Audit 40/41 fixes: verify2-rs arbitrary-precision FrameRun literal parity).",
+  "baseline": "paper/EXPERIMENTS/results-crucible2-chacha20-poly1305-selfload-c170.json",
+  "tasks": ["chacha20_poly1305"],
+  "models": [
+    "openai/gpt-6.2-sol",
+    "qwen/qwen4-max"
+  ],
+  "targets": ["x86_64", "arm64"],
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "experience_mode": "both",
+  "max_rounds": 5,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "effort": "medium",
+  "effort_by_model": {
+    "qwen/qwen4-max": "low"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 8,
+  "max_usd": 10.0
+}
