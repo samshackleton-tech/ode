@@ -4,6 +4,13 @@
 
 The Ode Crucible is a repeatable 10-step engineering cycle designed to turn every live cOder experiment into durable gains in Bob's soundness, toolchain simplicity, speed, ergonomics, and language design — without letting tool bugs, doc drift, or harness noise pollute the signal.
 
+**Automation CLI (`paper/EXPERIMENTS/crucible.py`):**
+- `crucible.py audit BASE..HEAD --out-dir DIR` — runs Steps 1 & 2 (4 parallel zero-history bug & Wirth simplicity audits).
+- `crucible.py prereg SUITE.json --out PREREG.md` — generates Step 3 pre-registration with exact BLAKE3 digests.
+- `crucible.py triage RUN_DIR --results RESULTS.json` — runs Steps 4–8 deterministic Meta / Verifier / Compiler+Docs triage & automated smell detection.
+- `crucible.py report RUN_ID --results RESULTS.json --run-dir RUN_DIR` — scaffolds the Step 9–10 3-layer report with counted numbers.
+- `crucible.py hygiene FILE... [--commit-msg MSG]` — enforces publication hygiene & `<= 74`-char commit-message lines.
+
 ---
 
 ## The 10 Steps (Run in Exact Order)

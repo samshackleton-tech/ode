@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Offline unit tests for `paper/EXPERIMENTS/crucible.py`."""
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import crucible
+
+
+class CrucibleCliTests(unittest.TestCase):
+    def test_01_hygiene_accepts_clean_and_rejects_banned_and_long_commit_lines(self):
+        with tempfile.TemporaryDirectory() as td:
+            clean = os.path.join(td, "clean.md")
+            bad = os.path.join(td, "bad.md")
+            long_msg = os.path.join(td, "long.msg")
+            with open(clean, "w") as f:
+                f.write("Bob verifies the native instructions directly with a small reliance set.\n")
+            with open(bad, "w") as f:
+                f.write("The checker relies on a secret key.\n")
+            with open(long_msg, "w") as f:
+                f.write("A" * 75 + "\n")
+            self.assertEqual(crucible.cmd_hygiene([clean]), 0)
+            self.assertEqual(crucible.cmd_hygiene([bad]), 1)
+            self.assertEqual(crucible.cmd_hygiene([clean], commit_msg=long_msg), 1)
+
+    def test_02_triage_detects_smells_uses_and_parity_mismatches(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            (p / "cell1.json").write_text(json.dumps({
+                "strict_pass": False,
+                "cost_usd": 0.42,
+                "rounds": [
+                    {"round": 1, "failure_kind": "stack_budget_exceeded", "api_s": 10.0, "tool_s": 2.0,
+                     "odeverify_ok": True, "verify2_ok": False},
+                ],
+            }), encoding="utf-8")
+            (p / "cell1.r1.ode").write_text(
+                'use cc = "24yyo5fjzzn5ysgcjqi657ngrneqwmksb7strghbztbeharly4qa"\nfn f() {}\n',
+                encoding="utf-8",
+            )
+            (p / "cell1.r1.diag.txt").write_text(
+                "cannot show: -44 >= 0\nhint: call/bl stack budget exhausted\n",
+                encoding="utf-8",
+            )
+            s = crucible.triage_run(p)
+            self.assertEqual(s["use_hashes"]["24yyo5fjzzn5ysgcjqi657ngrneqwmksb7strghbztbeharly4qa"], 1)
+            self.assertIn("false_stack_budget_hint", s["smell_hits"])
+            self.assertEqual(len(s["parity_mismatches"]), 1)
+            md = crucible.format_triage_markdown(s)
+            self.assertIn("false_stack_budget_hint", md)
+            self.assertIn("MISMATCH", md)
+
+    def test_03_prereg_and_report_scaffold(self):
+        suite_p = HERE / "suites" / "crucible2-chacha20-poly1305-selfload-c170.json"
+        md = crucible.build_prereg_markdown(suite_p)
+        self.assertIn("crucible2-chacha20-poly1305-selfload-c170", md)
+        self.assertIn("docs/QUICKSTART.md", md)
+        res_p = HERE / "results-crucible2-chacha20-poly1305-selfload-c170.json"
+        rep = crucible.build_report_scaffold("crucible2-chacha20-poly1305-selfload-c170", res_p)
+        self.assertIn("## 1. Meta", rep)
+        self.assertIn("## 2. Ode Toolchain Behavior", rep)
+        self.assertIn("## 3. Ode Language Learnings", rep)
+
+
+if __name__ == "__main__":
+    unittest.main()
