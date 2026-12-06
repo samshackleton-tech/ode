@@ -1325,7 +1325,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: vector loads/stores (`.u32x4`, `.u32x16`) require a constant byte offset into a local stack `buf` "
             "or a fixed-count contract buffer parameter (add `unroll` to fixed-count `for` loops so `i * 16` folds to a constant)"
         )
-    if "a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason:
+    if ("a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason
+            or "a called function is given a run of bytes that is not one this function was given" in reason):
         return (
             "hint: a read-only `bytes` input argument must be a slice of an entry input buffer, or a local stack `buf` "
             "filled by a byte-ensuring call and passed to a fixed-size `N bytes` parameter of the same length "

@@ -5565,9 +5565,12 @@ theorem callFrameTouchB_carried {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {st 
       Carried ctx s0 ρ s ρ (ps.foldl (fun s p =>
         match p.1.2 with
         | .bytesConst cnt =>
-          match frameAt s p.2 with
-          | some k => if cnt % 8 = 0 then { s with tab := touchFrameRange s k (cnt / 4) 0 } else s
-          | none => s
+          match frameAt s p.2, s.sp with
+          | some k, some sp =>
+            if sp ≤ k ∧ k + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ cnt % 8 = 0 then
+              { s with tab := touchFrameRange s k (cnt / 4) 0 }
+            else s
+          | _, _ => s
         | _ => s) s) st
   | [], s, H, wf => Carried.here H wf
   | p :: ps, s, H, wf => by
@@ -5577,13 +5580,16 @@ theorem callFrameTouchB_carried {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {st 
       cases hf : frameAt s p.2 with
       | none => exact callFrameTouchB_carried ps H wf
       | some k =>
-        by_cases h8 : cnt % 8 = 0
-        · simp only [h8, ↓reduceIte]
-          have C1 := touchFrameRange_carried k (cnt / 4) 0 H wf
-          have C2 := callFrameTouchB_carried ps C1.holds C1.wf
-          exact ⟨C2.agree, C2.mono, C2.holds, C2.wf⟩
-        · simp only [h8, ↓reduceIte]
-          exact callFrameTouchB_carried ps H wf
+        cases hsp : s.sp with
+        | none => exact callFrameTouchB_carried ps H wf
+        | some sp =>
+          by_cases hok : sp ≤ k ∧ k + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ cnt % 8 = 0
+          · simp only [hok, ↓reduceIte]
+            have C1 := touchFrameRange_carried k (cnt / 4) 0 H wf
+            have C2 := callFrameTouchB_carried ps C1.holds C1.wf
+            exact ⟨C2.agree, C2.mono, C2.holds, C2.wf⟩
+          · simp only [hok, ↓reduceIte]
+            exact callFrameTouchB_carried ps H wf
     | number | bytes _ | out _ | fixed _ | inout _ | valArray _ _ _ =>
       exact callFrameTouchB_carried ps H wf
 

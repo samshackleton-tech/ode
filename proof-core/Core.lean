@@ -5223,9 +5223,12 @@ def callFrameTouchB (s : Sym) (c : Contract) : Sym :=
   (c.args.zip c.argRegs).foldl (fun s p =>
     match p.1.2 with
     | .bytesConst cnt =>
-      match frameAt s p.2 with
-      | some k => if cnt % 8 = 0 then { s with tab := touchFrameRange s k (cnt / 4) 0 } else s
-      | none => s
+      match frameAt s p.2, s.sp with
+      | some k, some sp =>
+        if sp ≤ k ∧ k + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ cnt % 8 = 0 then
+          { s with tab := touchFrameRange s k (cnt / 4) 0 }
+        else s
+      | _, _ => s
     | _ => s) s
 
 /-- The part of the frame a called function is given: the register `r` holds an address at or above the

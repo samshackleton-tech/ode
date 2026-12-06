@@ -542,7 +542,12 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           unfold s1 callFrameTouchB
           have go : ∀ (l : List ((String × Kind) × Nat)) (stx : Sym),
               (l.foldl (fun s p => match p.1.2 with
-                | .bytesConst cnt => match frameAt s p.2 with | some k => if cnt % 8 = 0 then { s with tab := touchFrameRange s k (cnt / 4) 0 } else s | none => s
+                | .bytesConst cnt => match frameAt s p.2, s.sp with
+                  | some k, some sp =>
+                    if sp ≤ k ∧ k + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ cnt % 8 = 0 then
+                      { s with tab := touchFrameRange s k (cnt / 4) 0 }
+                    else s
+                  | _, _ => s
                 | _ => s) stx).reg = stx.reg := by
             intro l; induction l with
             | nil => intro _; rfl
@@ -552,7 +557,11 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               | bytesConst cnt =>
                 cases frameAt stx p.2 with
                 | none => rfl
-                | some k => by_cases h8 : cnt % 8 = 0 <;> simp [h8]
+                | some k =>
+                  cases stx.sp with
+                  | none => rfl
+                  | some sp =>
+                    by_cases hok : sp ≤ k ∧ k + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ cnt % 8 = 0 <;> simp [hok]
               | _ => rfl
           exact go _ _
         have hsp_ct : (callTouch ctx s c).sp = some 0 := by

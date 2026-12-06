@@ -610,17 +610,33 @@ fn call_frame_touch(
     }
 }
 
-fn call_frame_touch_b(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, c_arg_regs: &[String]) {
+fn find_frame_run<'a>(
+    ctx: &FnCtx<'_>,
+    st: &'a SymState,
+    rname: &str,
+    cnt: usize,
+    sp_c: i64,
+) -> Option<&'a FrameRun> {
+    let cw = frame_at_reg(ctx, st, rname)?;
+    if !(sp_c <= cw && (cw as i128) + (cnt as i128) <= 0 && cnt > 0) {
+        return None;
+    }
+    st.frame_runs.iter().find(|fr| fr.off == cw && fr.len == cnt)
+}
+
+fn call_frame_touch_b(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, c_arg_regs: &[String], sp_c: i64) {
     for (i, a) in c.args.iter().enumerate() {
         if let ArgKind::BytesConst(cnt) = &a.kind {
             let cnt = *cnt;
-            if (cnt % 8) == 0 {
+            if cnt > 0 && (cnt % 8) == 0 {
                 if let Some(c_off) = frame_at_reg(ctx, st, &c_arg_regs[i]) {
-                    for k in 0..(cnt / 4) {
-                        let off = c_off + 4 * k as i64;
-                        if !st.frame_w.contains_key(&off) {
-                            if let Some(fw) = frame_word_row(st, off) {
-                                st.tab.w_atom(&fw);
+                    if sp_c <= c_off && (c_off as i128) + (cnt as i128) <= 0 {
+                        for k in 0..(cnt / 4) {
+                            let off = c_off + 4 * k as i64;
+                            if !st.frame_w.contains_key(&off) {
+                                if let Some(fw) = frame_word_row(st, off) {
+                                    st.tab.w_atom(&fw);
+                                }
                             }
                         }
                     }
@@ -1858,17 +1874,12 @@ pub fn do_sym_call(
                         continue;
                     }
                     if let ArgKind::BytesConst(cnt) = &a.kind {
-                        let cnt = *cnt;
-                        if let Some(cw) = frame_at_reg(ctx, st, rn) {
-                            if sp_c <= cw && (cw as i128) + (cnt as i128) <= 0 && cnt > 0 {
-                                if let Some(fr) = st.frame_runs.iter().find(|fr| fr.off == cw && fr.len == cnt) {
-                                    req_env.insert(
-                                        a.name.clone(),
-                                        SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone()),
-                                    );
-                                    continue;
-                                }
-                            }
+                        if let Some(fr) = find_frame_run(ctx, st, rn, *cnt, sp_c) {
+                            req_env.insert(
+                                a.name.clone(),
+                                SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone()),
+                            );
+                            continue;
                         }
                     }
                 }
@@ -2135,14 +2146,7 @@ pub fn do_sym_call(
                 if let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) {
                     cenv.insert(a.name.clone(), match_b);
                 } else if let ArgKind::BytesConst(cnt) = &a.kind {
-                    let cnt = *cnt;
-                    let Some(cw) = frame_at_reg(ctx, st, rn) else {
-                        return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
-                    };
-                    if !(sp_c <= cw && (cw as i128) + (cnt as i128) <= 0 && cnt > 0) {
-                        return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
-                    }
-                    let Some(fr) = st.frame_runs.iter().find(|fr| fr.off == cw && fr.len == cnt) else {
+                    let Some(fr) = find_frame_run(ctx, st, rn, *cnt, sp_c) else {
                         return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
                     };
                     cenv.insert(
@@ -2209,7 +2213,7 @@ pub fn do_sym_call(
             return Err("byte-output callee with extra clauses not handled".to_string());
         }
         call_touch(ctx, st, &cruns.outs);
-        call_frame_touch_b(ctx, st, c, &c_arg_regs);
+        call_frame_touch_b(ctx, st, c, &c_arg_regs, sp_c);
         if cruns.outs.len() != 1 || c.ensures.len() != 1 {
             return Err("byte-output callee must have one out and one ensures".to_string());
         }

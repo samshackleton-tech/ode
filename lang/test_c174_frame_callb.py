@@ -173,6 +173,9 @@ def xor_byte(msg, ks, i) { msg[i] ^ ks[i] }
 def xor_bytes(msg, ks) { [xor_byte(msg, ks, i) for i in 0..16] }
 def first_two(b) { b[0] + 256 * b[1] + len(b) }
 def expected_chain(msg, src) { (msg[0] ^ step_byte(src, 0)) + 256 * (msg[1] ^ step_byte(src, 1)) + 16 }
+def chain_sum(msg, src, n) {
+    if n == 0 then 0 else chain_sum(msg, src, n - 1) + (msg[n - 1] ^ step_byte(src, n - 1))
+}
 
 fn fill_blk(out: 16 bytes, src: 16 bytes)
     requires disjoint(out, src, 1)
@@ -214,6 +217,67 @@ fn chain_caller(msg: 16 bytes, src: 16 bytes) -> u64
     scratch[0] := 0
     ct[0] := 0
     return res
+}
+
+fn chain_loop_caller(msg: 16 bytes, src: 16 bytes) -> u64
+    returns chain_sum(msg, src, 16)
+    stack 512
+{
+    buf scratch[16] align 16
+    buf ct[16] align 16
+    fill_blk(scratch, src)
+    xor_blk(ct, msg, scratch)
+    var acc: u64 := 0
+    for i in 0..16
+        maintains acc <= i * 255
+        maintains acc == chain_sum(msg, src, i)
+    {
+        acc += ct[i]
+    }
+    return acc
+}
+"""
+
+SRC_STALE_PLAIN_CALL = r"""
+def step_byte(src, i) { (src[i % 16] + i) % 256 }
+def fill_bytes(src) { [step_byte(src, i) for i in 0..16] }
+def two_bytes(b) { b[0] + 256 * b[1] }
+def expected_two(src) { step_byte(src, 0) + 256 * step_byte(src, 1) }
+
+fn fill_blk(out: 16 bytes, src: 16 bytes)
+    requires disjoint(out, src, 1)
+    ensures out = fill_bytes(src)
+{
+    for i in 0..16
+        writes out[.. i] = fill_bytes(src)
+    {
+        out[i] := (src[i] + i) & 255
+    }
+}
+
+fn read_two(b: 16 bytes) -> u64
+    returns two_bytes(b)
+{
+    return b[0] + (b[1] << 8)
+}
+
+fn good_plain_caller(src: 16 bytes) -> u64
+    returns expected_two(src)
+    stack 256
+{
+    buf scratch[16] align 16
+    fill_blk(scratch, src)
+    return read_two(scratch)
+}
+
+fn stale_plain_caller(src: 16 bytes) -> u64
+    returns expected_two(src)
+    stack 256
+{
+    buf scratch[16] align 16
+    fill_blk(scratch, src)
+    scratch[3] := 0
+    return read_two(scratch)
 }
 """
 
@@ -391,6 +455,14 @@ class FrameCallBTests(unittest.TestCase):
                         verifier="both",
                     )
                     self.assertEqual(res.get("verdict"), "shown", f"{arch} chained callB frame read failed: {res}")
+                    res_lp = ode_audit.pack_verified(
+                        ode_p, None,
+                        os.path.join(td, f"chain_loop_{arch}.o"),
+                        os.path.join(td, f"chain_loop_{arch}.proof"),
+                        fn_name="chain_loop_caller", target=arch, c_abi=True,
+                        verifier="both",
+                    )
+                    self.assertEqual(res_lp.get("verdict"), "shown", f"{arch} chained callB loop read failed: {res_lp}")
 
     def test_07_callb_overlapping_frame_arg_refused(self):
         """Passing the same local `buf` as BOTH writable output and read-only `bytes` input to `callB`
@@ -464,6 +536,155 @@ class FrameCallBTests(unittest.TestCase):
                     with self.assertRaises(ode_audit.Verify2Refuse) as cm2:
                         ode_audit.verify2_files(tbl_p, st_p, pf_p)
                     self.assertIn("aliases output buffer in caller frame", str(cm2.exception))
+
+    def test_08_stale_plain_frame_read_after_partial_overwrite_refused(self):
+        """Overwriting a byte of a local `buf` between `callB` and a plain `bytesConst` call must
+        invalidate the tracked `FrameRun` so BOTH `odeverify` and `ode-verify2` refuse the call."""
+        with tempfile.TemporaryDirectory() as td:
+            ode_p = os.path.join(td, "stale_plain.ode")
+            with open(ode_p, "w", encoding="utf-8") as f:
+                f.write(SRC_STALE_PLAIN_CALL)
+            for arch in ("x86_64", "arm64"):
+                with self.subTest(arch=arch):
+                    good_o = os.path.join(td, f"good_{arch}.o")
+                    good_p = os.path.join(td, f"good_{arch}.proof")
+                    good_res = ode_audit.pack_verified(
+                        ode_p, None, good_o, good_p,
+                        fn_name="good_plain_caller", target=arch, c_abi=True,
+                        verifier="both",
+                    )
+                    self.assertEqual(good_res.get("verdict"), "shown", f"{arch} control failed: {good_res}")
+
+                    stale_o = os.path.join(td, f"stale_{arch}.o")
+                    stale_p = os.path.join(td, f"stale_{arch}.proof")
+                    with self.assertRaises(ode_audit.PackProofError) as cm:
+                        ode_audit.pack_verified(
+                            ode_p, None, stale_o, stale_p,
+                            fn_name="stale_plain_caller", target=arch, c_abi=True,
+                            verifier="both",
+                        )
+                    self.assertIn(
+                        "a called function is given a run of bytes that is not one this function was given, whole",
+                        str(cm.exception),
+                    )
+                    audit = ode_audit.audit_binary(stale_o, good_p, verifier="both")
+                    self.assertEqual(audit.get("verdict"), "refused")
+                    v_lean = (audit.get("verifiers") or {}).get("odeverify") or {}
+                    v_rust = (audit.get("verifiers") or {}).get("verify2") or {}
+                    self.assertFalse(v_lean.get("ok"), f"{arch} odeverify accepted stale frame read: {v_lean}")
+                    self.assertFalse(v_rust.get("ok"), f"{arch} verify2 accepted stale frame read: {v_rust}")
+
+    def test_09_oversized_bytes_const_rejected_fast_both_verifiers(self):
+        """A `callB` callee declaring a huge `bytesConst` length (2^40 bytes) called with a 16-byte
+        local frame `buf` must pass helper verification and then be rejected promptly at the call
+        site by BOTH `odeverify` and `ode-verify2` without iterating `cnt / 4`."""
+        import subprocess
+        import time
+        sys.path.insert(0, os.path.join(ROOT, "proof-core"))
+        import prove as _prove
+        src_huge = r"""
+def zero_byte(i) { 0 }
+def zeros16() { [zero_byte(i) for i in 0..16] }
+
+fn fill_ignore_ks(dst: 16 bytes, ks: 16 bytes)
+    ensures dst = zeros16()
+{
+    for i in 0..16
+        writes dst[.. i] = zeros16()
+    {
+        dst[i] := 0
+    }
+}
+
+fn good_caller(src: 16 bytes)
+    returns 0
+    stack 256
+{
+    buf out[16] align 16
+    fill_ignore_ks(out, src)
+    return 0
+}
+
+fn bad_huge_frame_caller(src: 16 bytes)
+    returns 0
+    stack 256
+{
+    buf out[16] align 16
+    buf small[16] align 16
+    small[0] := 0
+    fill_ignore_ks(out, small)
+    return 0
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ode_p = os.path.join(td, "huge_len.ode")
+            with open(ode_p, "w", encoding="utf-8") as f:
+                f.write(src_huge)
+            # Compile & prove `good_caller` first so `h0` (`fill_ignore_ks`) has a valid proof.
+            good_o = os.path.join(td, "good_x86.o")
+            good_p = os.path.join(td, "good_x86.proof")
+            good_res = ode_audit.pack_verified(
+                ode_p, None, good_o, good_p,
+                fn_name="good_caller", target="x86_64", c_abi=True,
+                verifier="both",
+            )
+            self.assertEqual(good_res.get("verdict"), "shown", f"control failed: {good_res}")
+
+            # Compile `bad_huge_frame_caller` to obtain `bad_x86.o` (calling `h0` with `buf small`).
+            bad_o = os.path.join(td, "bad_x86.o")
+            bad_p = os.path.join(td, "bad_x86.proof")
+            with self.assertRaises(ode_audit.PackProofError):
+                ode_audit.pack_verified(
+                    ode_p, None, bad_o, bad_p,
+                    fn_name="bad_huge_frame_caller", target="x86_64", c_abi=True,
+                    verifier="both",
+                )
+
+            # Mutate `h0`'s unused `ks` parameter to 2^40 bytes in the direct `.statement` and
+            # strip `disjoint`: `h0` still verifies cleanly, so BOTH verifiers reach `callFrameTouchB`
+            # / `call_frame_touch_b` in `bad_huge_frame_caller` with `cnt = 2^40` on `small`!
+            with open(good_p, encoding="utf-8") as gf:
+                _, helper_spec, raw_pf = ode_audit.split_proof_bundle(gf.read())
+            h0_pf = raw_pf.split("\nfor ode_")[0] + "\n"
+            bad_sym = good_res["symbol"]
+            bound_spec = good_res["canonical_ocl"].replace("\ncontract (", f"\ncontract {bad_sym}(", 1)
+            if bound_spec.startswith("contract ("):
+                bound_spec = f"contract {bad_sym}(" + bound_spec[len("contract ("):]
+            comb_spec = bound_spec + "\n" + helper_spec
+            ord_fns = _prove.ordered([(bad_o, "h0"), (bad_o, bad_sym)])
+            raw_stmt = _prove.statement(comb_spec, ord_fns)
+            stmt_lines = []
+            changed = 0
+            for ln in raw_stmt:
+                if ln.lstrip().startswith("disjoint "):
+                    continue
+                if ln.strip() == "arg ks bytes 16":
+                    stmt_lines.append("  arg ks bytes 1099511627776")
+                    changed += 1
+                else:
+                    stmt_lines.append(ln)
+            self.assertEqual(changed, 1, "expected exactly one `arg ks bytes 16` in statement")
+            st_p = os.path.join(td, "huge.statement")
+            pf_p = os.path.join(td, "huge.proof")
+            with open(st_p, "w", encoding="utf-8") as sf:
+                sf.write("\n".join(stmt_lines) + "\n")
+            with open(pf_p, "w", encoding="utf-8") as pf:
+                pf.write(h0_pf + f"for {bad_sym}\n")
+            tbl_p = _prove.table_for(st_p)
+
+            t1 = time.monotonic()
+            r1 = subprocess.run([ode_audit._find_odeverify(), tbl_p, st_p, pf_p], capture_output=True, text=True)
+            dt1 = time.monotonic() - t1
+            self.assertNotEqual(r1.returncode, 0, "odeverify accepted 2^40 bytesConst frame arg")
+            self.assertIn(bad_sym, r1.stdout + r1.stderr, f"odeverify did not reach caller: {r1.stdout}{r1.stderr}")
+            self.assertLess(dt1, 2.0, f"odeverify took too long ({dt1:.2f}s) on oversized bytesConst")
+
+            t2 = time.monotonic()
+            with self.assertRaises(ode_audit.Verify2Refuse) as cm2:
+                ode_audit.verify2_files(tbl_p, st_p, pf_p)
+            dt2 = time.monotonic() - t2
+            self.assertIn(bad_sym, str(cm2.exception), f"verify2 did not reach caller: {cm2.exception}")
+            self.assertLess(dt2, 2.0, f"verify2 took too long ({dt2:.2f}s) on oversized bytesConst")
 
 
 if __name__ == "__main__":

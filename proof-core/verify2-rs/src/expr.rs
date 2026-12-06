@@ -315,18 +315,6 @@ fn same_spec_val(
             entail_eq(&st.facts, &r_const_i64(0), o2, stream)?;
             entail_eq(&st.facts, &ctx.buf_len[b1], l2, stream)
         }
-        (SpecVal::Seq(n1, f1, xs1), SpecVal::Seq(n2, f2, xs2))
-            if n1 == n2 && f1 == f2 && xs1.len() == xs2.len() =>
-        {
-            for (x1, x2) in xs1.iter().zip(xs2.iter()) {
-                match (x1, x2) {
-                    (None, None) => {}
-                    (Some(v1), Some(v2)) => same_spec_val(ctx, v1, v2, st, stream)?,
-                    _ => return Err(format!("mismatched seq arg `{x1:?}` vs `{x2:?}`")),
-                }
-            }
-            Ok(())
-        }
         _ => Err(format!("mismatched non-scalar call arg `{a1:?}` vs `{a2:?}`")),
     }
 }
