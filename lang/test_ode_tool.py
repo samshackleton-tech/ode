@@ -274,6 +274,19 @@ fn f(a: n bytes, n: number)
             self.assertIn("fixed-size `N bytes`", h_readb)
             self.assertIn("disjoint", h_readb)
 
+            # Deep unfolding at a `call` to a compound-`returns` callee points directly to that callee
+            h_deep_cmp = ode_tool._diagnostic_hint(
+                "refused: definitions opened one inside another, too many deep",
+                target="x86_64",
+                info={"frame": None},
+                contract=None,
+                row={"asm": "call read_r2"},
+                contracts={"read_r2": {"returns": ("bin", "+", ("call", "u32_le", ()), ("num", 1))}},
+            )
+            self.assertIsNotNone(h_deep_cmp)
+            self.assertIn("read_r2", h_deep_cmp)
+            self.assertIn("compound `returns`", h_deep_cmp)
+
             # Secondary fast-fail `need ...` on imported `m\d+__` module fns is filtered,
             # while user-file failures and hard `refused:` entries are preserved.
             only_imp = ode_tool.format_also_proof_failures(

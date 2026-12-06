@@ -760,12 +760,12 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
             cases fromStart
             · exact bounded_mono c3.mono bL
             · exact bbase
-          cases hk : Lin.isConst diff with
+          cases hk : constOf s3.facts diff with
           | none =>
-            have hk' : Lin.isConst (if fromStart = true then Lin.sub L (rangeBase s3 w f vs hi fromStart) else Lin.sub (rangeBase s3 w f vs hi fromStart) L) = none := hk
+            have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w f vs hi fromStart) else Lin.sub (rangeBase s3 w f vs hi fromStart) L) = none := hk
             simp only [hk'] at h; exact (refuse_ok h).elim
           | some k =>
-            have hk' : Lin.isConst (if fromStart = true then Lin.sub L (rangeBase s3 w f vs hi fromStart) else Lin.sub (rangeBase s3 w f vs hi fromStart) L) = some k := hk
+            have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w f vs hi fromStart) else Lin.sub (rangeBase s3 w f vs hi fromStart) L) = some k := hk
             simp only [hk'] at h
             split at h
             next => exact (refuse_ok h).elim
@@ -792,7 +792,13 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
             refine ⟨w, r, n, ev ρ4 L, vs.map (semv ctx s0 ρ4), params, x, b, hi, hfo, hw, vlo', g1', vargs,
               by rw [List.length_map]; exact heach, by omega, ?_⟩
             intro j lej hj
-            have ek := ev_isConst (ρ := ρ4) hk
+            have bdiff : bounded s3.nvars diff := by
+              cases fromStart
+              · exact bounded_sub bbase (bounded_mono c3.mono bL)
+              · exact bounded_sub (bounded_mono c3.mono bL) bbase
+            have ek : ev ρ4 diff = k := by
+              rw [← ev_agree bdiff c4.agree]
+              exact constOf_sound hk ρ3 c3.holds.facts
             cases fromStart
             · -- suffix: lo <= j < hi
               simp only [Bool.false_eq_true, ↓reduceIte] at lej

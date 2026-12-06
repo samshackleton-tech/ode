@@ -1461,6 +1461,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "check for off-by-one loop strides, trailing bytes not yet stored, or mixing word and byte stores to the same output buffer"
         )
     if "definitions opened one inside another, too many deep" in reason:
+        ch = _compound_returns_call_hint(row, contracts)
+        if ch:
+            return ch
         return (
             "hint: nested specification `def` unfolding exceeded depth — factor the inner `def` into a small checked helper `fn` "
             "whose `returns` matches it so callers use its contract directly without unfolding"

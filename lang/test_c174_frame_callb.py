@@ -686,6 +686,55 @@ fn bad_huge_frame_caller(src: 16 bytes)
             self.assertIn(bad_sym, str(cm2.exception), f"verify2 did not reach caller: {cm2.exception}")
             self.assertLess(dt2, 2.0, f"verify2 took too long ({dt2:.2f}s) on oversized bytesConst")
 
+    def test_10_sequential_symbolic_writes_loops_both_isas(self):
+        """Sequential multi-phase `for` loops (`0..n`, `n..n+8`, `n+8..32`) sharing `writes out[.. i]`
+        connect seamlessly via `constOf s.facts diff` across BOTH ISAs and BOTH verifiers."""
+        src_tp = r"""
+def out_byte(src, n, i) {
+    if i < n then src[i] else if i < n + 8 then 1 else 0
+}
+def out_bytes(src, n) {
+    [out_byte(src, n, i) for i in 0..32]
+}
+
+fn three_phase(out: 32 bytes, src: 32 bytes, n: number)
+    requires n <= 24
+    requires disjoint(out, src, 1)
+    ensures out = out_bytes(src, n)
+    trace depends on n
+{
+    for i in 0..n
+        writes out[.. i] = out_bytes(src, n)
+    {
+        out[i] := src[i]
+    }
+    for i in n..n + 8
+        writes out[.. i] = out_bytes(src, n)
+    {
+        out[i] := 1
+    }
+    for i in n + 8..32
+        writes out[.. i] = out_bytes(src, n)
+    {
+        out[i] := 0
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ode_p = os.path.join(td, "three_phase.ode")
+            with open(ode_p, "w", encoding="utf-8") as f:
+                f.write(src_tp)
+            for arch in ("x86_64", "arm64"):
+                with self.subTest(arch=arch):
+                    res = ode_audit.pack_verified(
+                        ode_p, None,
+                        os.path.join(td, f"tp_{arch}.o"),
+                        os.path.join(td, f"tp_{arch}.proof"),
+                        fn_name="three_phase", target=arch, c_abi=True,
+                        verifier="both",
+                    )
+                    self.assertEqual(res.get("verdict"), "shown", f"{arch} sequential writes failed: {res}")
+
 
 if __name__ == "__main__":
     unittest.main()

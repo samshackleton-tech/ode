@@ -109,7 +109,7 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
                 let base := rangeBase s3 w f vs hi fromStart
                 let diff := if fromStart then Lin.sub lo base else Lin.sub base lo
                 let start := if fromStart then base else lo
-                match Lin.isConst diff with
+                match constOf s3.facts diff with
                 | some k =>
                   if k < 0 || GROW < k then refuse "a place: what is written does not reach from where the place says"
                   else pure (params.zip vs, x, b, start, k.toNat, s3)

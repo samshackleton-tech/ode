@@ -271,8 +271,8 @@ inline fn mix_step(var a: u32x4, var b: u32x4, c: u32x4) {
 | `std/vec.ode` | `7zpczpzr6tshzr6ew4fnhluakp3vs4q3xu4pndhflmztv6rdpqra` | `rotr32`, `rotl32`, `rotr32_x16`, `rotl32_x16`, `pack_u64x2`, `const_u32x4`, `rot_lanes`, `transpose_4x4` |
 | `std/bytes.ode` | `ozgki74ogmdvuzubstiqnse5xlh2guawnta5dmhrmaqokwp3dfqa` | `load_u16_le`, `load_u16_be`, `store_u16_le`, `store_u16_be` |
 | `std/int.ode` | `raeybpdavam7upiziaktzghulvfgv6er54pcn6xjgiq7uuoc6kvq` | `mul_const`, `min_u64`, `max_u64`, `clamp_u64` (`def min2`, `max2`, `clamp`) |
-| `std/chacha20.ode` | `24yyo5fjzzn5ysgcjqi657ngrneqwmksb7strghbztbeharly4qa` | `chacha20_block(out: 64 bytes, kn: knn bytes, knn: number, ctr: u64)` (`knn==44, ctr<2^32`, `ensures chacha20_block_spec(kn, ctr)`), `cc_ks_byte_fn(kn, knn, ctr, pos) -> u64` (`pos<=63`) |
-| `std/poly1305.ode` | `o63rx4375dfyn2t5iap6xph772nhb22woenpxwdj36r65nlxsxoa` | `poly1305_mac(tag: 16 bytes, msg: mn bytes, mn: number, key: kn bytes, kn: number)` (`mn<=256, kn==32`), plus mod `2^130-5` limb helpers |
+| `std/chacha20.ode` | `24yyo5fjzzn5ysgcjqi657ngrneqwmksb7strghbztbeharly4qa` | `chacha20_block(out: 64 bytes, kn: knn bytes, knn: number, ctr: u64)` (`knn==44, ctr<2^32`, `stack 1024`, `ensures chacha20_block_spec`), `cc_ks_byte_fn(kn, knn, ctr, pos) -> u64` (`pos<=63`, `stack 512`) |
+| `std/poly1305.ode` | `o63rx4375dfyn2t5iap6xph772nhb22woenpxwdj36r65nlxsxoa` | `poly1305_mac(tag: 16 bytes, msg: mn bytes, mn: number, key: kn bytes, kn: number)` (`mn<=256, kn==32`, `stack 1024`), plus mod `2^130-5` limb helpers |
 
 ---
 

@@ -7004,7 +7004,7 @@ def rangeShown (ctx : Ctx) (p : Place) (s : Sym) : V (Option RangeF × Sym) :=
             let base := rangeBase s w f vs hi fromStart
             let diff := if fromStart then Lin.sub lo base else Lin.sub base lo
             let start := if fromStart then base else lo
-            match Lin.isConst diff with
+            match constOf s.facts diff with
             | some k =>
               if k < 0 || GROW < k then refuse "a place: what is written does not reach from where the place says"
               else do

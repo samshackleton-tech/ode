@@ -2958,10 +2958,13 @@ pub fn range_shown(
     } else {
         r_sub(&base, &lo_val)
     };
-    if !diff.v.is_empty() || diff.c.is_negative() || diff.c > Int::from(64) {
+    let Some(k) = st.facts.const_of(&diff) else {
+        return Err("place wrote step is not a constant in 0..64".to_string());
+    };
+    if k.is_negative() || k > Int::from(64) {
         return Err("place wrote step is not a constant in 0..64".to_string());
     }
-    let count = diff.c.to_usize().unwrap();
+    let count = k.to_usize().unwrap();
     let start = if pw.from_start { base } else { lo_val };
     filled_bytes(ctx, &pw.run_name, params, &vs, x_var, body, &start, count, st, stream)
 }
