@@ -1237,6 +1237,22 @@ def knownValue : List SFact → SCall → Option Row
 
 /-- Read 1 byte at a constant or dynamic offset inside a tracked local stack `FrameRun`, reusing any
 already-held row for `fr.callAt idx` or returning a fresh byte unknown `0 ≤ v ≤ 255` linked in `s.spec`. -/
+/-- Reuse a known held row for `c`, or allocate a fresh non-negative (and byte-bounded if `isByte`)
+row and record `SFact.value c (Lin.var v)`. Shared by frame-run loads and `t hold`. -/
+def holdCallRow (s : Sym) (c : SCall) (isByte : Bool) : Row × Sym :=
+  match knownValue s.spec c with
+  | some rv =>
+    let bds := if isByte then [rv, Lin.sub (Lin.const 255) rv] else []
+    (rv, { s with facts := bds ++ s.facts })
+  | none =>
+    let v := s.nvars
+    let bds := if isByte then [Lin.var v, Lin.sub (Lin.const 255) (Lin.var v)] else [Lin.var v]
+    (Lin.var v,
+      { s with
+        nvars := v + 1,
+        facts := bds ++ s.facts,
+        spec := SFact.value c (Lin.var v) :: s.spec })
+
 def symLoadFrameRun (s : Sym) (addr : Row) : V (EV × Sym) :=
   let off := Lin.sub addr (Lin.var RSP)
   match pickFrameRun s.facts off s.frameRuns with
@@ -1245,17 +1261,8 @@ def symLoadFrameRun (s : Sym) (addr : Row) : V (EV × Sym) :=
     let idx := Lin.sub off (Lin.const fr.off)
     entail s.facts idx
     entail s.facts (Lin.sub (Lin.const ((fr.len : Int) - 1)) idx)
-    let c := fr.callAt idx
-    match knownValue s.spec c with
-    | some rv =>
-      pure (.lin rv, { s with facts := rv :: Lin.sub (Lin.const 255) rv :: s.facts })
-    | none =>
-      let v := s.nvars
-      pure (.lin (Lin.var v),
-        { s with
-          nvars := v + 1,
-          facts := Lin.var v :: Lin.sub (Lin.const 255) (Lin.var v) :: s.facts,
-          spec := SFact.value c (Lin.var v) :: s.spec })
+    let (rv, s') := holdCallRow s (fr.callAt idx) true
+    pure (.lin rv, s')
 
 /-- Eight bytes of a run of a fixed count given to read, at a place that is a number: one number, the
 lowest byte first. One unknown stands for one place of one run. It is a number below 2^64, and below what
@@ -3066,12 +3073,13 @@ and the proof says `hold`, a fresh non-negative (or 0..255 byte) symbol held for
 where the proof says to open it (`open`), the value its definition then gives it (`deeper` opens it),
 following chained tail-calls up to `fuel` deep. -/
 def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Bool)) (holdOk : Bool) (isByte : Bool)
-    : Nat → List String → Sym → SCall → V (Row × Sym)
-  | 0, _, _, _ => refuse "definitions opened one inside another, too many deep"
-  | fuel + 1, seenF, s, c =>
-    match knownValue s.spec c with
-    | some v => pure (v, s)
-    | none => do
+    (fuel : Nat) (seenF : List String) (s : Sym) (c : SCall) : V (Row × Sym) :=
+  match knownValue s.spec c with
+  | some v => pure (v, s)
+  | none =>
+    match fuel with
+    | 0 => refuse "definitions opened one inside another, too many deep"
+    | fuel + 1 => do
       match ← pop with
       | some (.tag name k) =>
         if name == "held" then
@@ -3081,10 +3089,7 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Bool)) (holdOk
             pure (v, s)
           | none => refuse "no such value is held"
         else if name == "hold" then
-          if holdOk || isByte then
-            let v := s.nvars
-            let bds := if isByte then [Lin.var v, Lin.sub (Lin.const 255) (Lin.var v)] else [Lin.var v]
-            pure (Lin.var v, { s with nvars := v + 1, facts := bds ++ s.facts, spec := .value c (Lin.var v) :: s.spec })
+          if holdOk || isByte then pure (holdCallRow s c isByte)
           else refuse "cannot hold a use of a definition here"
         else if name == "open" then do
           let (s', ib2) ← deeper s c

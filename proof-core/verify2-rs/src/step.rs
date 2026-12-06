@@ -308,19 +308,8 @@ fn sym_load_frame_run(
         &r_sub(&r_const_i64(fr.off + fr.len as i64 - 1), &off),
         stream,
     )?;
-    let call_val = fr.call_at(&idx);
-    if let Some((_, rv)) = held_values(st).into_iter().find(|(c0, _)| *c0 == call_val) {
-        st.facts.push(rv.clone());
-        st.facts.push(r_sub(&r_const_i64(255), &rv));
-        return Ok((TableVal::Row(rv), true));
-    }
-    let v = st.nvars;
-    st.nvars += 1;
-    let vr = r_var(v);
-    st.facts.push(vr.clone());
-    st.facts.push(r_sub(&r_const_i64(255), &vr));
-    st.eqs.insert(0, (call_val, SpecVal::Row(vr.clone())));
-    Ok((TableVal::Row(vr), true))
+    let rv = crate::expr::hold_call_row(st, fr.call_at(&idx), true);
+    Ok((TableVal::Row(rv), true))
 }
 
 pub fn sym_load_word_scalar(

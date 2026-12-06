@@ -361,6 +361,25 @@ pub fn same_call(
     Ok(())
 }
 
+pub(crate) fn hold_call_row(st: &mut SymState, call_val: SpecVal, is_byte: bool) -> Row {
+    if let Some((_, rv)) = held_values(st).into_iter().find(|(c0, _)| *c0 == call_val) {
+        if is_byte {
+            st.facts.push(rv.clone());
+            st.facts.push(r_sub(&r_const_u64(255), &rv));
+        }
+        return rv;
+    }
+    let vi = st.nvars;
+    st.nvars += 1;
+    let vr = r_var(vi);
+    st.facts.push(vr.clone());
+    if is_byte {
+        st.facts.push(r_sub(&r_const_u64(255), &vr));
+    }
+    st.eqs.insert(0, (call_val, SpecVal::Row(vr.clone())));
+    vr
+}
+
 fn as_num_with(
     ctx: &FnCtx<'_>,
     v: SpecVal,
@@ -374,13 +393,13 @@ fn as_num_with(
     match v {
         SpecVal::Row(r) => Ok(r),
         SpecVal::Call(ref fn_nm, ref args) => {
-            if fuel == 0 {
-                return Err("definitions opened one inside another, too many deep".to_string());
-            }
             for (c0, r0) in held_values(st) {
                 if c0 == v {
                     return Ok(r0);
                 }
+            }
+            if fuel == 0 {
+                return Err("definitions opened one inside another, too many deep".to_string());
             }
             let Some(ref mut strm) = stream else {
                 return Err(format!("expected scalar number, got `{v:?}`"));
@@ -399,15 +418,7 @@ fn as_num_with(
                 if !(hold_ok || is_byte) {
                     return Err("cannot hold a use of a definition here".to_string());
                 }
-                let vi = st.nvars;
-                st.nvars += 1;
-                let vr = r_var(vi);
-                st.facts.push(vr.clone());
-                if is_byte {
-                    st.facts.push(r_sub(&r_const_u64(255), &vr));
-                }
-                st.eqs.insert(0, (v, SpecVal::Row(vr.clone())));
-                return Ok(vr);
+                return Ok(hold_call_row(st, v, is_byte));
             }
             if tag == "open" {
                 let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("unknown def `{fn_nm}`"))?;
