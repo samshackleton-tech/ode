@@ -767,7 +767,7 @@ for x86_64 needs avx needs avx512 {
     let b3: u32x4 := m.u32x4(48)
     var m2: u32x4 := shuf32(uzp1_32(b2, b3), 0x93)
     var m3: u32x4 := shuf32(uzp2_32(b2, b3), 0x93)
-    for r in 0..6 unroll {
+    unroll r in 0..6 {
         g_half(v0, v1, v2, v3, m0, m1)
         v0 := shuf32(v0, 0x93)
         v3 := shuf32(v3, 0x4E)
@@ -804,7 +804,7 @@ for arm64 {
     let p3: u32x4 := uzp2_32(b2, b3)
     var m2: u32x4 := ext12(p2, p2)
     var m3: u32x4 := ext12(p3, p3)
-    for r in 0..6 unroll {
+    unroll r in 0..6 {
         g_half(v0, v1, v2, v3, m0, m1)
         v0 := ext12(v0, v0)
         v3 := ext8(v3, v3)

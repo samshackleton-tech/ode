@@ -186,7 +186,7 @@ fn unpack4to3(out: 12 bytes, src: n bytes, n: number)
         writes out[.. 3 * g] = pack3(src)
     {
         var w: u64 := 0
-        for k in 0..4 unroll {
+        unroll k in 0..4 {
             let d: u64 := src[4 * g + k]
             w := (w << 6) | (d & 63)
         }

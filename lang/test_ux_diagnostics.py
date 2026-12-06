@@ -163,7 +163,7 @@ fn vec_loop_buf(out: 4 u32, inp: 4 u32)
         self.assertIn("unroll", diag_lb)
 
         # Positive control: adding `unroll` makes the exact same loop verify `shown` on both verifiers!
-        src_unrolled = src_loop_buf.replace("for r in 0..6 {", "for r in 0..6 unroll {")
+        src_unrolled = src_loop_buf.replace("for r in 0..6 {", "unroll r in 0..6 {")
         with tempfile.TemporaryDirectory(prefix="ode_ux_vok_") as td:
             d = Path(td)
             sp = d / "u.ode"

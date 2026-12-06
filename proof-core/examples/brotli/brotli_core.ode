@@ -49,7 +49,7 @@ fn brotli_huffman_complete(counts: n bytes, n: number)
     stack 0
 {
     var acc: u64 := 0
-    for k in 1..15 unroll {
+    unroll k in 1..15 {
         let c: u64 := counts[k]
         acc += c << (15 - k)
     }

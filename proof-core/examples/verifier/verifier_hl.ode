@@ -190,7 +190,7 @@ fn v_row_sum16(out: 16 u32, a: 16 u32, b: 16 u32)
         out.u32x16(0) := a.u32x16(0) +% b.u32x16(0)
     }
     for arm64 {
-        for k in 0..4 unroll {
+        unroll k in 0..4 {
             out.u32x4(k * 16) := a.u32x4(k * 16) +% b.u32x4(k * 16)
         }
     }

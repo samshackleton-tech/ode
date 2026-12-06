@@ -1015,7 +1015,7 @@ def _local_buf_unroll_hint(info, row, *, is_vec=False):
     kind = "vector load/store on local stack `buf`" if is_vec else "local stack `buf`"
     return (
         f"hint: {kind} {shown} requires a constant byte offset at verification time{lp_note} — "
-        f"add `unroll` to fixed-count `for` loops indexing it (e.g. `for i in 0..N unroll`), "
+        f"use `unroll` on fixed-count loops indexing it (e.g. `unroll i in 0..N`), "
         f"or pass a caller-supplied buffer parameter"
     )
 
@@ -1253,7 +1253,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return (
             f"hint: `{bname}` is a local stack `buf`, not a contract buffer parameter, so specification clauses "
             f"(`maintains`/`writes`/`ensures`) cannot name it; for fixed-count loops over `{bname}`, add `unroll` "
-            f"(e.g. `for i in 0..N unroll`) so no `maintains` clause is needed"
+            f"(e.g. `unroll i in 0..N`) so no `maintains` clause is needed"
         )
     if m_name:
         nm = m_name.group(1)
@@ -1361,7 +1361,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "bytes at a place of a run that is no number" in reason or re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
         return (
             "hint: on a word run (`out: 48 u32`, `cv`, `block`), vector loads/stores (`.u32x4`, `.u32x16`) and word loads (`.u32`, `.u64`) "
-            "require a constant offset divisible by four (inside `for i in 0..N unroll` an offset in `i` folds to one). "
+            "require a constant offset divisible by four (inside `unroll i in 0..N` an offset in `i` folds to one). "
             "For arbitrary byte or unaligned access, declare a byte run (`a: N bytes` or `a: n bytes, n: number`)"
         )
     if "no proof rule for this AND mask" in reason:

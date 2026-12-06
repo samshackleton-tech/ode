@@ -162,7 +162,7 @@ STORE    }
 WORD_STORE = "        out.u32(4 * g) := src.u32(4 * g)\n"
 WORDS_HINT = (
     "hint: on a word run (`out: 48 u32`, `cv`, `block`), vector loads/stores (`.u32x4`, `.u32x16`) and word loads (`.u32`, `.u64`) "
-    "require a constant offset divisible by four (inside `for i in 0..N unroll` an offset in `i` folds to one). "
+    "require a constant offset divisible by four (inside `unroll i in 0..N` an offset in `i` folds to one). "
     "For arbitrary byte or unaligned access, declare a byte run (`a: N bytes` or `a: n bytes, n: number`)")
 
 FIXED_LOAD_MOVING = """\

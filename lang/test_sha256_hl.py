@@ -175,7 +175,7 @@ for arm64 {
     rounds(abcd, efgh, w1 +% k.u32x4(16))
     rounds(abcd, efgh, w2 +% k.u32x4(32))
     rounds(abcd, efgh, w3 +% k.u32x4(48))
-    for g in 0..3 unroll {
+    unroll g in 0..3 {
         w0 := sha256su0(w0, w1)
         w0 := sha256su1(w0, w2, w3)
         rounds(abcd, efgh, w0 +% k.u32x4(64 + 64 * g))

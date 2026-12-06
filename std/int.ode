@@ -9,7 +9,7 @@ def clamp(x, lo, hi) { if x < lo then lo else if x > hi then hi else x }
 
 inline fn mul_const(x: u64, const k: u64) -> u64 {
     var acc: u64 := 0
-    for bit in 0..64 unroll {
+    unroll bit in 0..64 {
         if ((k >> bit) & 1) == 1 {
             if bit == 0 {
                 acc += x

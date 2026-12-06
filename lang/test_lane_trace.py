@@ -423,7 +423,7 @@ fn f(out: 4 u32, p: 4 u32, q: 4 u32)
         def loads(n):
             return ("fn f(out: 16 bytes, a: 1024 bytes)\n    requires disjoint(out, a, 1)\n    ensures out = a[0..16]\n{\n"
                     "    var acc: u32x4 := a.u32x4(0)\n"
-                    f"    for i in 1..{n} unroll {{\n        acc := a.u32x4(16 * i)\n    }}\n"
+                    f"    unroll i in 1..{n} {{\n        acc := a.u32x4(16 * i)\n    }}\n"
                     "    out.u32x4(0) := acc\n}\n")
         for arch in ARCHES:
             trace, _ = self.advise(loads(48), arch)

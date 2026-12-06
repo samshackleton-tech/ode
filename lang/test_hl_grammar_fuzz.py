@@ -685,7 +685,7 @@ def gen_compositional_program(seed, callers_first=None, writes_form=""):
 
     elif pattern == "nested_while_and_unroll_join":
         # Pattern 7: Nested `while` loops exiting inner loop back to enclosing outer loop header
-        # (Scope Defect #1) composed with `for k in 0..N unroll { ... join maintains ... k ... }`
+        # (Scope Defect #1) composed with `unroll k in 0..N { ... join maintains ... k ... }`
         # (Scope Defect #2), verified on both x86_64 and arm64 by BOTH `odeverify` and `ode-verify2`!
         unroll_n = rng.choice([1, 2, 3])
         step_k = rng.choice([1, 2, 3])
@@ -1486,7 +1486,7 @@ fn reg_ct_join_inl(src: n bytes, out: 8 bytes, n: number)
         for arch in ("x86_64", "arm64"):
             _dual_verify(src_ct_join_inl, "reg_ct_join_inl", arch, "reg_ct_join_inl")
 
-        # 6. Causal regression for Scope Defect #2: `for k in 0..N unroll` must substitute `k`
+        # 6. Causal regression for Scope Defect #2: `unroll k in 0..N` must substitute `k`
         #    inside `join maintains`, inner `while maintains`/`decreases`, and `CheckStmt`
         #    while respecting shadowing and rejecting false invariants.
         for n_unroll in (1, 3):
@@ -1514,7 +1514,7 @@ fn reg_unroll_while(x: u64) -> u64
     trace depends on x
 {
     var i: u64 := x
-    for k in 0..2 unroll {
+    unroll k in 0..2 {
         var j: u64 := 0
         while j < 2
             maintains j <= 2, i == x + k * 2 + j
@@ -1538,7 +1538,7 @@ fn reg_unroll_bad(x: u64) -> u64
     trace depends on x
 {
     var i: u64 := x
-    for k in 0..2 unroll {
+    unroll k in 0..2 {
         i := i + 1
         join maintains i == x + k + 2
     }

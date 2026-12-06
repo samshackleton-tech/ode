@@ -1598,7 +1598,7 @@ fn run_tail(pkt: n bytes, n: number) -> u64
     stack 0
 {
     var acc: u64 := 0
-    for k in 0..4 unroll {
+    unroll k in 0..4 {
         acc += pkt[2 * k] * 256 + pkt[2 * k + 1]
     }
     return check_tail(acc)

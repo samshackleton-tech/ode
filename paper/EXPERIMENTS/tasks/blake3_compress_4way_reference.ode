@@ -147,7 +147,7 @@ for x86_64 needs avx needs avx512 {
     let r13: u32x16 := shufi32x4(x1, x3, 0xEE)
     var p3: u32x16 := shufi32x4(r13, r13, 0xD8)
 
-    for r in 0..6 unroll {
+    unroll r in 0..6 {
         g_half_zmm(s0, s1, s2, s3, p0, p1)
         s1 := shufi32x4(s1, s1, 0x39)
         s2 := shufi32x4(s2, s2, 0x4E)
@@ -186,7 +186,7 @@ for x86_64 needs avx needs avx512 {
 }
 for arm64 {
     buf mbuf[256] align 16
-    for k in 0..4 unroll {
+    unroll k in 0..4 {
         var b0: u32x4 := blocks.u32x4(k * 16)
         var b1: u32x4 := blocks.u32x4(64 + k * 16)
         var b2: u32x4 := blocks.u32x4(128 + k * 16)

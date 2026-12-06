@@ -331,8 +331,8 @@ class HLLower:
                         kind = "for" if isinstance(st, ForStmt) else "while"
                         raise HLErr(
                             f"{self.src}: line {st.line}: `{kind}` loop without `unroll` in function `{self.fn_name}` "
-                            f"with a `counter` parameter is not supported (add `unroll` on fixed-bound `for` loops, "
-                            f"e.g. `for i in 0..N unroll`)"
+                            f"with a `counter` parameter is not supported (use `unroll` on fixed-bound loops, "
+                            f"e.g. `unroll i in 0..N`)"
                         )
                     body_written = _written_vars(st.body)
                     if isinstance(st, WhileStmt) and st.decreases:

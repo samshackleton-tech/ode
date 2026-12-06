@@ -336,7 +336,7 @@ fn lz4_copy_lit64(out: 16 u32, src: 16 u32)
         out.u32x16(0) := v
     }
     for arm64 {
-        for k in 0..4 unroll {
+        unroll k in 0..4 {
             let v: u32x4 := src.u32x4(k * 16)
             out.u32x4(k * 16) := v
         }

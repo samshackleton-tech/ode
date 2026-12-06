@@ -250,7 +250,7 @@ fn f(out: 4 u32, a: 4 u32)
 {
     buf s[32] align 16
     let x: u32x4 := a.u32x4(0)
-    for t in 0..8 unroll {
+    unroll t in 0..8 {
         s.u32x4(t * 4) := x
     }
     out.u32x4(0) := s.u32x4(0)

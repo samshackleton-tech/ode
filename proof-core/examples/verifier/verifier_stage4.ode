@@ -356,7 +356,7 @@ fn v_row_2a_plus_2b16(out: 16 u32, a: 16 u32, b: 16 u32)
         out.u32x16(0) := s + s
     }
     for arm64 {
-        for k in 0..4 unroll {
+        unroll k in 0..4 {
             let va: u32x4 := a.u32x4(k * 16)
             let vb: u32x4 := b.u32x4(k * 16)
             let s: u32x4 := va + vb

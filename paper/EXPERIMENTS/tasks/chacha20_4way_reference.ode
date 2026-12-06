@@ -92,7 +92,7 @@ for x86_64 needs avx needs avx512 {
     let b0: u32x16 := b
     let c0: u32x16 := c
     let d0: u32x16 := d
-    for r in 0..10 unroll {
+    unroll r in 0..10 {
         qr16(a, b, c, d)
         b := shufi32x4(b, b, 0x39)
         c := shufi32x4(c, c, 0x4E)
@@ -130,7 +130,7 @@ for arm64 {
     var b3: u32x4 := st.u32x4(208)
     var c3: u32x4 := st.u32x4(224)
     var d3: u32x4 := st.u32x4(240)
-    for r in 0..10 unroll {
+    unroll r in 0..10 {
         qr4_quad(a0, b0, c0, d0, a1, b1, c1, d1, a2, b2, c2, d2, a3, b3, c3, d3)
         b0 := ext4(b0, b0)
         b1 := ext4(b1, b1)

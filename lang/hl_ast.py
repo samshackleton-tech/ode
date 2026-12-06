@@ -732,7 +732,10 @@ class HLParser:
                 if step <= 0:
                     raise HLErr(f"{self.src}: line {t.line}: `step` must be positive")
             if not is_unroll_kw and self.maybe("unroll"):
-                unroll = True
+                raise HLErr(
+                    f"{self.src}: line {t.line}: use `unroll {vname} in ...` "
+                    f"instead of `for {vname} in ... unroll`"
+                )
             maintains, writes, decreases = self.parse_loop_clauses()
             body = self.parse_block()
             return ForStmt(vname, lo, hi, step, unroll, maintains, writes, decreases, body, t.line)

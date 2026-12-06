@@ -465,7 +465,7 @@ fn checksum4_tail(pkt: n bytes, n: number) -> u64
     stack 0
 {{
     var acc: u64 := 0
-    for k in 0..4 unroll {{
+    unroll k in 0..4 {{
         acc += pkt[2 * k] * 256 + pkt[2 * k + 1]
     }}
     return fold_ok(acc)
@@ -811,7 +811,7 @@ fn unroll_vars(x: number)
     stack 0
 {
     var acc: u64 := x
-    for i in 0..20 unroll {
+    unroll i in 0..20 {
         let step_tmp: u64 := acc + 1
         acc := step_tmp
     }
@@ -930,7 +930,7 @@ fn blowup(out: 64 bytes, src: n bytes, n: number)
     stack 64
 {
     var acc: u64 := 0
-    for i in 0..64 unroll {
+    unroll i in 0..64 {
         let a := helper(src[4 * i])
         let b := helper(src[4 * i + 1])
         let c := helper(src[4 * i + 2])
@@ -1115,7 +1115,7 @@ fn run_mix(out: 4 u32, m: 4 u32, t: counter)
     let t_hi: u64 := t >> 32
     var acc_lo: u64 := 0
     var acc_hi: u64 := 0
-    for j in 0..2 unroll {
+    unroll j in 0..2 {
         let pick: u64 := select(j % 2 == 0, q0 & 4294967295, q0 >> 32)
         if j == 0 {
             acc_lo := pick
@@ -1239,7 +1239,7 @@ fn f_stack_reuse(x: number)
     stack 32
 {
     var acc: u64 := x
-    for t in 0..16 unroll {
+    unroll t in 0..16 {
         stack let tmp1: u64 := acc + 1
         acc := tmp1
     }
@@ -1606,7 +1606,7 @@ fn f_neq_zero(n: number)
         5. Early `return` inside `if` inside contracted `inline fn` (`clamp_hi`) verifies both targets.
         6. `stack(x86_64) var` places on stack on x86_64 and keeps 0-stack register on arm64.
         """
-        # 1a. Pure-Ode `mul_const(x, const k)` via `for bit in 0..64 unroll` + compile-time `if`!
+        # 1a. Pure-Ode `mul_const(x, const k)` via `unroll bit in 0..64` + compile-time `if`!
         src_mul_const = """\
 def times25(x) {
     25 * x
@@ -1614,7 +1614,7 @@ def times25(x) {
 
 inline fn mul_const(x: u64, const k: u64) -> u64 {
     var acc: u64 := 0
-    for bit in 0..64 unroll {
+    unroll bit in 0..64 {
         if ((k >> bit) & 1) == 1 {
             if bit == 0 {
                 acc += x

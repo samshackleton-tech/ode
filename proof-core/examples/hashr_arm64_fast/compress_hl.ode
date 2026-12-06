@@ -60,7 +60,7 @@ fn compress1(h: cv, m: block, length: word, t: counter, flags: low word)
     let p3: u32x4 := uzp2_32(b2, b3_v)
     var m3: u32x4 := ext12(p3, p3)
 
-    for r in 0..7 unroll {
+    unroll r in 0..7 {
         g_half(v0, v1, v2, v3, m0, m1)
         v0 := vec.rot_lanes(v0, 3)
         v3 := vec.rot_lanes(v3, 2)

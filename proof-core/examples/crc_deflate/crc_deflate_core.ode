@@ -60,7 +60,7 @@ fn crc32_byte_4way(out: 4 u32, crc_in: 4 u32, data_in: 4 u32, params: 12 u32)
     let all1: u32x4 := params.u32x4(16)
     let poly: u32x4 := params.u32x4(32)
     c := c ^ d
-    for t in 0..8 unroll {
+    unroll t in 0..8 {
         let bit: u32x4 := c & ones
         let m: u32x4 := (bit +% all1) ^ all1
         c := (c >> 1) ^ (m & poly)
@@ -80,7 +80,7 @@ fn crc32_word_4way(out: 4 u32, crc_in: 4 u32, data_in: 4 u32, params: 12 u32)
     let all1: u32x4 := params.u32x4(16)
     let poly: u32x4 := params.u32x4(32)
     c := c ^ d
-    for t in 0..32 unroll {
+    unroll t in 0..32 {
         let bit: u32x4 := c & ones
         let m: u32x4 := (bit +% all1) ^ all1
         c := (c >> 1) ^ (m & poly)

@@ -340,7 +340,7 @@ fn sum_with_reused_bufs(x: number) -> u64
     stack 64
 {
     var acc: u64 := 0
-    for k in 0..16 unroll {
+    unroll k in 0..16 {
         let t := bump_via_buf(x)
         acc := acc + t
     }
