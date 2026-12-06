@@ -794,10 +794,15 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
 
     callee_clobbers = {a: {} for a in TARGETS}
     callee_arg_regs = {a: {} for a in TARGETS}
+    callee_param_names = {}
     for fn_rec in fns:
         is_priv = _is_priv(fn_rec)
         raw_p = fn_rec.get("raw_params_text", fn_rec["params_text"])
-        nparams = len(ode_hl.parse_param_list(raw_p))
+        plist = ode_hl.parse_param_list(raw_p)
+        pnames = [p[0] for p in plist]
+        callee_param_names[fn_rec["name"]] = pnames
+        callee_param_names[fn_rec["symbol"]] = pnames
+        nparams = len(plist)
         for a in TARGETS:
             c_regs = ode_hl.ARM_ARGS if a == "arm64" else ode_hl.X86_ARGS
             p_regs = ode_hl.ARM_PRIVATE_ARGS if a == "arm64" else ode_hl.X86_PRIVATE_ARGS
@@ -949,6 +954,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                     writable_bufs=impl_writable,
                     allow_private_args=is_priv_fn,
                     callee_arg_regs=callee_arg_regs.get(arch),
+                    callee_param_names=callee_param_names,
                     callee_ret_specs=callee_ret_specs,
                     stack_budget=const_stk_budget,
                     on_stack=on_stack,

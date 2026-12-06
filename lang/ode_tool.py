@@ -1149,13 +1149,22 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         if re.match(r"^(?:call|bl)\s+", asm_s):
             fsz = _local_frame_bytes(info)
+            slot_b = 8 if target != "arm64" else 0
             slot_note = "8 B return address + " if target != "arm64" else ""
             raw_g = (arith or {}).get("raw_goals") or []
             neg_const = any(g and len(g) >= 1 and g[0] < 0 and all(a == 0 for a in g[1:]) for g in raw_g)
+            called = _called(asm_s)
+            my_stk = contract.get("stack") if isinstance(contract, dict) else None
+            cal_stk = contracts[called].get("stack") if (called and contracts and isinstance(contracts.get(called), dict)) else None
+            if isinstance(my_stk, int) and isinstance(cal_stk, int) and fsz + slot_b + cal_stk > my_stk:
+                return (
+                    f"hint: call/bl stack budget exhausted (local frame {fsz} B + {slot_note}callee `{called}` stack {cal_stk} B "
+                    f"= {fsz + slot_b + cal_stk} B > caller contract `stack {my_stk}`)"
+                )
             if neg_const:
                 return (
-                    f"hint: call/bl stack budget exhausted (goal reduced to a negative constant; local frame is {fsz} B + {slot_note}callee stack exceeds contract `stack` — "
-                    f"if calling a recursive helper with unchanged depth, iterate instead of recursing or raise a private helper's stack)"
+                    f"hint: call/bl precondition (or symbolic stack budget) failed at `{asm_s}` — goal reduced to a negative constant "
+                    f"(check argument values/order against callee `requires`, and verify caller `stack` covers local frame {fsz} B + {slot_note}callee stack)"
                 )
             return (
                 f"hint: call/bl precondition or stack budget failed at `{asm_s}` (local frame is {fsz} B + {slot_note}callee stack); "
