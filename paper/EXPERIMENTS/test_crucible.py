@@ -66,6 +66,38 @@ class CrucibleCliTests(unittest.TestCase):
         self.assertIn("## 2. Ode Toolchain Behavior", rep)
         self.assertIn("## 3. Ode Language Learnings", rep)
 
+    def test_04_summary_per_task_dollars_api_tool_and_emoji(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            r1 = p / "results-crucible1-demo.json"
+            r1.write_text(json.dumps({
+                "run_id": "crucible1-demo",
+                "cells": [
+                    {"task": "t1", "model": "openai/gpt-6.2-sol", "target": "x86_64", "arm": "exp_prompt",
+                     "strict_pass": True, "rounds_used": 3, "total_cost_usd": 0.60, "total_api_s": 90.0, "total_tool_s": 30.0},
+                    {"task": "t1", "model": "openai/gpt-6.2-sol", "target": "arm64", "arm": "exp_prompt",
+                     "strict_pass": False, "rounds_used": 5, "total_cost_usd": 0.40, "total_api_s": 110.0, "total_tool_s": 10.0},
+                    {"task": "t2", "model": "openai/gpt-6.2-sol", "target": "x86_64", "arm": "exp_prompt",
+                     "strict_pass": True, "rounds_used": 1, "total_cost_usd": 0.20, "total_api_s": 20.0, "total_tool_s": 4.0},
+                    {"task": "t2", "model": "openai/gpt-6.2-sol", "target": "arm64", "arm": "exp_prompt",
+                     "strict_pass": True, "rounds_used": 2, "total_cost_usd": 0.20, "total_api_s": 24.0, "total_tool_s": 6.0},
+                ],
+            }), encoding="utf-8")
+            md = crucible.build_summary_markdown(
+                crucible_paths=[("Run 1", r1)],
+                suite_specs=[("Demo Suite", [r1])],
+            )
+            # Per-task dollars (NOT per-round): total $1.40 / 4 tasks = $0.350/task
+            self.assertIn("$0.350", md)
+            # API wait + Tool time broken out: API (90+110+20+24)/4 = 61.0s, Tool (30+10+4+6)/4 = 12.5s, Total 73.5s
+            self.assertIn("61.0 s", md)
+            self.assertIn("12.5 s", md)
+            self.assertIn("73.5 s", md)
+            # Colored emoji + success percentage (3/4 = 75.0%)
+            self.assertIn("🟩🟥", md)
+            self.assertIn("🟩🟩", md)
+            self.assertIn("3/4 (75.0%)", md)
+
 
 if __name__ == "__main__":
     unittest.main()

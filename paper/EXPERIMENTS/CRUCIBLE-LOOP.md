@@ -1,19 +1,20 @@
-# The Ode Crucible (10-Step Experiment Iteration Process)
+# The Ode Crucible (11-Step Experiment Iteration Process)
 
 **Name:** *The Ode Crucible* (invoke as *"run an Ode Crucible on X"*).
 
-The Ode Crucible is a repeatable 10-step engineering cycle designed to turn every live cOder experiment into durable gains in Bob's soundness, toolchain simplicity, speed, ergonomics, and language design — without letting tool bugs, doc drift, or harness noise pollute the signal.
+The Ode Crucible is a repeatable 11-step engineering cycle designed to turn every live cOder experiment into durable gains in Bob's soundness, toolchain simplicity, speed, ergonomics, and language design — without letting tool bugs, doc drift, or harness noise pollute the signal.
 
 **Automation CLI (`paper/EXPERIMENTS/crucible.py`):**
 - `crucible.py audit BASE..HEAD --out-dir DIR` — runs Steps 1 & 2 (4 parallel zero-history bug & Wirth simplicity audits).
 - `crucible.py prereg SUITE.json --out PREREG.md` — generates Step 3 pre-registration with exact BLAKE3 digests.
 - `crucible.py triage RUN_DIR --results RESULTS.json` — runs Steps 4–8 deterministic Meta / Verifier / Compiler+Docs triage & automated smell detection.
 - `crucible.py report RUN_ID --results RESULTS.json --run-dir RUN_DIR` — scaffolds the Step 9–10 3-layer report with counted numbers.
+- `crucible.py summary --crucible LABEL=RESULTS.json ... [--suite LABEL=BASE.json[+OVERLAY.json] ...]` — runs Step 11 (fully automated, pure Python) to extract per-model, per-crucible `$/task`, `API s + Tool s = Total s / task`, and colored-emoji task scoreboards.
 - `crucible.py hygiene FILE... [--commit-msg MSG]` — enforces publication hygiene & `<= 74`-char commit-message lines.
 
 ---
 
-## The 10 Steps (Run in Exact Order)
+## The 11 Steps (Run in Exact Order)
 
 ### Step 1 — Fresh-Context Tool Bug Audit & Fix
 Run independent, zero-history adversarial auditors (no chat history, no `AGENTS.md`) on recent commits and current production tools (verifiers, compiler, prover, adviser, libraries) specifically hunting for **bugs, soundness holes, Lean-vs-Rust parity mismatches, and edge-case failures**. Fix any real bugs discovered (with causal tests on both ISAs) before touching the experiment.
@@ -34,7 +35,7 @@ Inspect the run's harness, relay, runner scripts, grading checks, tool schemas, 
 Measure wall-clock time, concurrency, API latency, stragglers, tool-call overhead, and cache hit rates across the run. Identify and eliminate any unnecessary slowdowns in the experiment's own setup, tools, or processes (without adding wall-clock timeouts that create flakiness).
 
 ### Step 6 — Ode Verifier Bug Audit & Fix
-Inspect every transcript, refusal, and dual-verification result for any bugs, soundness issues, completeness traps, or Lean 4 (`Core.lean` / `odeverify`) vs. standalone Rust (`verify2-rs` / `ode-verify2`) parity discrepancies. Fix them with formal Lean 4 proofs (0 `sorry`, standard axioms only, all 11 theorems in `proof-core/test_sound.py` unchanged), Rust twin parity, causal tests, and refreshed `paper/facts.json` + `paper/ODE.pdf`.
+Inspect every transcript, refusal, and dual-verification result for any bugs, soundness issues, completeness traps, or Lean 4 (`Core.lean` / `odeverify`) vs. standalone Rust (`verify2-rs` / `ode-verify2`) parity discrepancies. Fix them with complete formal Lean 4 proofs (standard axioms only, all 11 theorems in `proof-core/test_sound.py` preserved verbatim), Rust twin parity, causal tests, and refreshed `paper/facts.json` + `paper/ODE.pdf`.
 
 ### Step 7 — Ode Compiler, Prover & Adviser Bug Audit & Fix
 Inspect every transcript for bugs in the Ode compiler (`ode_unified`, `ode_hl`, `hl_alloc`, `ode_lib`), prover (`prove.py`, `ProveMain.lean`), or adviser (`ode_tool`). Fix them with causal tests (RED on parent, GREEN on head, isolated fault kills on both ISAs).
@@ -49,3 +50,8 @@ After factoring out everything fixed in Steps 1–8, analyze every remaining fai
 
 ### Step 10 — Full 9-Step Report
 Deliver a structured report covering **all nine steps** in order, preserving the binding 3-layer experiment framing (**Meta -> Ode toolchain behavior -> Ode language learnings & residual RCA**), exact spend & remaining budgets, commit hashes, and recommended next Crucible target.
+
+### Step 11 — Automated Per-Task Scoreboard Extraction (Zero-LLM)
+Run `pypy3 paper/EXPERIMENTS/crucible.py summary` mechanically over the Crucible `results-*.json` files and current benchmark suite JSONs and include its exact output tables in the report:
+- Per-model, per-crucible **dollars per task** (regardless of rounds), **API wait seconds + tool seconds = total seconds per task**, colored-emoji outcomes (`🟩` pass / `🟥` fail), and success percentages.
+- Per-task × per-model colored-emoji matrix (`x86_64` then `arm64`) with per-task and per-model `$/task`, `$/pass`, and `API s + Tool s = Total s / task`.

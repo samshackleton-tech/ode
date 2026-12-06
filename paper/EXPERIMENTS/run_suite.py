@@ -2025,6 +2025,7 @@ def self_test_cli(targets: list[str]) -> None:
 REF_CACHE_PATH = Path.home() / ".cache" / "ode-exp-ref-cache.json"
 
 DEFAULT_FAST_MODELS = [
+    "openai/gpt-6.2-astra",
     "openai/gpt-6.2-sol",
     "qwen/qwen4-max",
     "anthropic/claude-haiku-5.5",

@@ -274,6 +274,178 @@ def cmd_audit(rev_range: str, out_dir: pathlib.Path, paths: list[str] | None = N
     return 0
 
 
+def _summarize_task_cells(cells: list[dict]) -> dict:
+    n = len(cells)
+    p = sum(1 for c in cells if c.get("strict_pass"))
+    cost = sum(float(c.get("total_cost_usd") or 0.0) for c in cells)
+    api = sum(float(c.get("total_api_s") or 0.0) for c in cells)
+    tool = sum(float(c.get("total_tool_s") or 0.0) for c in cells)
+    return {
+        "n": n, "p": p, "pct": (100.0 * p / n) if n else 0.0,
+        "cost": cost,
+        "cost_per_task": (cost / n) if n else 0.0,
+        "cost_per_pass": (cost / p) if p else None,
+        "api_per_task": (api / n) if n else 0.0,
+        "tool_per_task": (tool / n) if n else 0.0,
+        "tot_per_task": ((api + tool) / n) if n else 0.0,
+    }
+
+
+def _load_merged_cells(paths: list[pathlib.Path]) -> list[dict]:
+    """Load cells from one or more results JSONs; later files override matching (task, model, target, arm)."""
+    merged: dict[tuple, dict] = {}
+    order: list[tuple] = []
+    for fp in paths:
+        with fp.open("r", encoding="utf-8") as f:
+            rj = json.load(f)
+        for c in rj.get("cells") or []:
+            key = (c.get("task"), c.get("model"), c.get("target"), c.get("arm", ""))
+            if key not in merged:
+                order.append(key)
+            merged[key] = c
+    return [merged[k] for k in order]
+
+
+def _short_model(m: str) -> str:
+    return m.split("/", 1)[-1]
+
+
+def build_summary_markdown(
+    crucible_paths: list[tuple[str, pathlib.Path]] | None = None,
+    suite_specs: list[tuple[str, list[pathlib.Path]]] | None = None,
+) -> str:
+    """Deterministically build per-task dollar, API-wait + tool-time, and colored-emoji outcome tables."""
+    lines: list[str] = []
+    if crucible_paths:
+        lines += [
+            "## Per-Crucible × Per-Model Summary (per task attempt, regardless of rounds)",
+            "",
+            "Each row summarizes all task attempts for one model in one Crucible run: pass/fail emoji, succeeded %, $/task, and API wait + tool = total seconds per task.",
+            "",
+            "| Crucible | Model | Outcomes | Succeeded | $/task | API s / task | Tool s / task | Total s / task | Total $ |",
+            "| --- | --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        last_label, last_cells = "", []
+        for label, fp in crucible_paths:
+            cells = _load_merged_cells([fp])
+            last_label, last_cells = label, cells
+            models = sorted({c.get("model", "?") for c in cells})
+            for m in models:
+                mc = [c for c in cells if c.get("model") == m]
+                s = _summarize_task_cells(mc)
+                em = "".join("🟩" if c.get("strict_pass") else "🟥"
+                             for c in sorted(mc, key=lambda x: (x.get("target", ""), x.get("arm", ""))))
+                lines.append(
+                    f"| {label} | `{_short_model(m)}` | {em} | {s['p']}/{s['n']} ({s['pct']:.1f}%) | "
+                    f"${s['cost_per_task']:.3f} | {s['api_per_task']:.1f} s | {s['tool_per_task']:.1f} s | "
+                    f"**{s['tot_per_task']:.1f} s** | ${s['cost']:.2f} |"
+                )
+            sa = _summarize_task_cells(cells)
+            lines.append(
+                f"| **{label}** | **All models** | — | **{sa['p']}/{sa['n']} ({sa['pct']:.1f}%)** | "
+                f"**${sa['cost_per_task']:.3f}** | **{sa['api_per_task']:.1f} s** | **{sa['tool_per_task']:.1f} s** | "
+                f"**{sa['tot_per_task']:.1f} s** | **${sa['cost']:.2f}** |"
+            )
+        if last_cells:
+            lines += [
+                "",
+                f"### {last_label} — Cell-by-Cell Outcomes",
+                "",
+                "Each row shows one task attempt in the latest Crucible run with its final verdict, $/task, and API wait + tool time.",
+                "",
+                "| Model | Target | Arm | Outcome | $/task | API s | Tool s | Total s |",
+                "| --- | --- | --- | :---: | ---: | ---: | ---: | ---: |",
+            ]
+            for c in last_cells:
+                api_s = float(c.get("total_api_s") or 0.0)
+                tool_s = float(c.get("total_tool_s") or 0.0)
+                cost = float(c.get("total_cost_usd") or 0.0)
+                v = "🟩 PASS" if c.get("strict_pass") else "🟥 FAIL"
+                lines.append(
+                    f"| `{_short_model(c.get('model', '?'))}` | `{c.get('target', '?')}` | `{c.get('arm', '')}` | "
+                    f"{v} | ${cost:.3f} | {api_s:.1f} s | {tool_s:.1f} s | **{api_s + tool_s:.1f} s** |"
+                )
+
+    for label, paths in (suite_specs or []):
+        cells = _load_merged_cells(paths)
+        models_seen = sorted({c.get("model", "?") for c in cells})
+        # Order models by pass rate desc, then name
+        models = sorted(
+            models_seen,
+            key=lambda m: (-_summarize_task_cells([c for c in cells if c.get("model") == m])["pct"], m),
+        )
+        tasks = sorted({c.get("task", "?") for c in cells})
+        by_key = {(c.get("task"), c.get("model"), c.get("target")): c for c in cells}
+        if lines:
+            lines.append("")
+        lines += [
+            f"## {label}",
+            "",
+            "Each model column shows `x86_64` then `arm64` (`🟩` = strict dual-verified + native pass, `🟥` = fail, `⬜` = not run); time and cost are mean per task attempt regardless of rounds.",
+            "",
+            "| Task | " + " | ".join(f"`{_short_model(m)}`" for m in models) + " | Succeeded | $/task | API s / task | Tool s / task | Total s / task |",
+            "| --- | " + " | ".join(":---:" for _ in models) + " | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        # Order tasks by pass rate desc, then name
+        ordered_tasks = sorted(
+            tasks,
+            key=lambda t: (-_summarize_task_cells([c for c in cells if c.get("task") == t])["pct"], t),
+        )
+        for t in ordered_tasks:
+            tc = [c for c in cells if c.get("task") == t]
+            st = _summarize_task_cells(tc)
+            em_cols = []
+            for m in models:
+                cx = by_key.get((t, m, "x86_64"))
+                ca = by_key.get((t, m, "arm64"))
+                sx = "⬜" if cx is None else ("🟩" if cx.get("strict_pass") else "🟥")
+                sa = "⬜" if ca is None else ("🟩" if ca.get("strict_pass") else "🟥")
+                em_cols.append(sx + sa)
+            lines.append(
+                f"| `{t}` | " + " | ".join(em_cols) +
+                f" | {st['p']}/{st['n']} ({st['pct']:.1f}%) | ${st['cost_per_task']:.3f} | "
+                f"{st['api_per_task']:.1f} s | {st['tool_per_task']:.1f} s | **{st['tot_per_task']:.1f} s** |"
+            )
+        lines += [
+            "",
+            f"### {label} — Per-Model Totals (per task attempt)",
+            "",
+            "Each row totals one model across all task attempts in this suite.",
+            "",
+            "| Model | Succeeded | Total $ | $/task | $/pass | API s / task | Tool s / task | Total s / task |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for m in models:
+            sm = _summarize_task_cells([c for c in cells if c.get("model") == m])
+            cp = f"${sm['cost_per_pass']:.2f}" if sm["cost_per_pass"] is not None else "—"
+            lines.append(
+                f"| `{m}` | **{sm['p']}/{sm['n']} ({sm['pct']:.1f}%)** | ${sm['cost']:.2f} | "
+                f"${sm['cost_per_task']:.3f} | {cp} | {sm['api_per_task']:.1f} s | "
+                f"{sm['tool_per_task']:.1f} s | **{sm['tot_per_task']:.1f} s** |"
+            )
+        sall = _summarize_task_cells(cells)
+        cp_all = f"${sall['cost_per_pass']:.2f}" if sall["cost_per_pass"] is not None else "—"
+        lines.append(
+            f"| **All {len(models)} models** | **{sall['p']}/{sall['n']} ({sall['pct']:.1f}%)** | "
+            f"**${sall['cost']:.2f}** | **${sall['cost_per_task']:.3f}** | **{cp_all}** | "
+            f"**{sall['api_per_task']:.1f} s** | **{sall['tool_per_task']:.1f} s** | **{sall['tot_per_task']:.1f} s** |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _parse_labeled_paths(specs: list[str]) -> list[tuple[str, list[pathlib.Path]]]:
+    out = []
+    for raw in specs:
+        if "=" in raw:
+            label, rhs = raw.split("=", 1)
+        else:
+            p0 = pathlib.Path(raw)
+            label, rhs = p0.stem.replace("results-", ""), raw
+        paths = [pathlib.Path(x) for x in rhs.split("+") if x]
+        out.append((label, paths))
+    return out
+
+
 def build_report_scaffold(run_id: str, results_json: pathlib.Path, triage_summary: dict | None = None) -> str:
     with results_json.open("r", encoding="utf-8") as f:
         rj = json.load(f)
@@ -287,6 +459,8 @@ def build_report_scaffold(run_id: str, results_json: pathlib.Path, triage_summar
         f"- **Cells:** {len(cells)} | **Strict passes:** {passes}/{len(cells)} | "
         f"**Verify2:** {rj.get('verify2_passes', 0)} | **Native:** {rj.get('native_passes', 0)} | "
         f"**Spend:** `${cost:.4f}`",
+        "",
+        build_summary_markdown(crucible_paths=[(run_id, results_json)]).rstrip(),
         "",
         "## 2. Ode Toolchain Behavior (Steps 1–8)",
         "- **Steps 1–2 (Fresh-Context Audits):** <fill commit hashes & audit cost>",
@@ -330,6 +504,10 @@ def main(argv=None) -> int:
     p_rep.add_argument("--results", required=True)
     p_rep.add_argument("--run-dir", default=None)
 
+    p_sum = sub.add_parser("summary", help="Deterministically extract per-task $/task, API+tool time, and emoji scoreboards")
+    p_sum.add_argument("--crucible", action="append", default=[], help="LABEL=RESULTS.json (repeatable)")
+    p_sum.add_argument("--suite", action="append", default=[], help="LABEL=BASE.json[+OVERLAY.json] (repeatable)")
+
     args = ap.parse_args(argv)
     if args.cmd == "hygiene":
         return cmd_hygiene(args.files, commit_msg=args.commit_msg)
@@ -350,6 +528,11 @@ def main(argv=None) -> int:
     if args.cmd == "report":
         tri = triage_run(pathlib.Path(args.run_dir)) if args.run_dir else None
         print(build_report_scaffold(args.run_id, pathlib.Path(args.results), tri), end="")
+        return 0
+    if args.cmd == "summary":
+        crucibles = [(lbl, ps[0]) for lbl, ps in _parse_labeled_paths(args.crucible)]
+        suites = _parse_labeled_paths(args.suite)
+        print(build_summary_markdown(crucible_paths=crucibles, suite_specs=suites), end="")
         return 0
     return 1
 
