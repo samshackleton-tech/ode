@@ -2192,6 +2192,7 @@ pub fn do_sym_call(
                             break;
                         }
                     }
+                    st.defined_nat.insert(0, (other.clone(), c.ret_below.clone()));
                     st.eqs.insert(0, (other, SpecVal::Row(rv)));
                 }
             }

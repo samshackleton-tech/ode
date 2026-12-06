@@ -1064,6 +1064,7 @@ theorem symLoadFrameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
         rw [hmap]
         exact hcv_k
     have hlt64 : load st.mem a 1 < M64 := by rw [hload1]; unfold M64; have := (st.mem a).isLt; omega
+    unfold holdCallRow at h
     cases hkv : knownValue s.spec (fr.callAt idx) with
     | some rv =>
       dsimp only [idx] at hkv
@@ -1080,7 +1081,7 @@ theorem symLoadFrameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
       refine ⟨ρ, ⟨fun _ _ => rfl, Nat.le_refl _, ?_, ?_⟩, hread, ?_⟩
       · exact { H with
           facts := fun f hf => by
-            simp only [List.mem_cons] at hf
+            simp only [List.cons_append, List.nil_append, List.mem_cons] at hf
             rcases hf with rfl | rfl | hf
             · rw [holds_iff, heq]; exact Int.natCast_nonneg _
             · rw [holds_iff, ev_sub, ev_const, heq]; have := (st.mem a).isLt; omega
@@ -1088,7 +1089,7 @@ theorem symLoadFrameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
       · exact { wf with
           words := wf.words.mono rfl rfl rfl (Nat.le_refl _),
           facts := fun f hf => by
-            simp only [List.mem_cons] at hf
+            simp only [List.cons_append, List.nil_append, List.mem_cons] at hf
             rcases hf with rfl | rfl | hf
             · exact hrv_b
             · exact bounded_sub (bounded_const _ _) hrv_b
@@ -1115,7 +1116,7 @@ theorem symLoadFrameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
           frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, frameRuns := H'.frameRuns,
           bytes := H'.bytes, mem := H'.mem, wrote := H'.wrote, words := H'.words, known := H'.known,
           facts := fun f hf => by
-            simp only [List.mem_cons] at hf
+            simp only [holdBds, List.cons_append, List.nil_append, List.mem_cons] at hf
             rcases hf with rfl | rfl | hf
             · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
             · rw [holds_iff, ev_sub, ev_const, ev_var, new]; have := (st.mem a).isLt; omega
@@ -1146,7 +1147,7 @@ theorem symLoadFrameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
           words := wf.words.mono rfl rfl rfl le,
           known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
           facts := fun f hf => by
-            simp only [List.mem_cons] at hf
+            simp only [holdBds, List.cons_append, List.nil_append, List.mem_cons] at hf
             rcases hf with rfl | rfl | hf
             · exact bounded_var (Nat.lt_succ_self _)
             · exact bounded_sub (bounded_const _ _) (bounded_var (Nat.lt_succ_self _))

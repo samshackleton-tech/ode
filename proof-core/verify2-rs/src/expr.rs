@@ -361,11 +361,34 @@ pub fn same_call(
     Ok(())
 }
 
-pub(crate) fn hold_call_row(st: &mut SymState, call_val: SpecVal, is_byte: bool) -> Row {
+pub(crate) fn merge_hi(a: Option<Int>, b: Option<Int>) -> Option<Int> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if x <= y { x } else { y }),
+        (Some(x), None) => Some(x),
+        (None, y) => y,
+    }
+}
+
+pub(crate) fn known_defined_nat(st: &SymState, c: &SpecVal) -> Option<Option<Int>> {
+    let mut found: Option<Option<Int>> = None;
+    for (c0, hi) in &st.defined_nat {
+        if c0 == c {
+            found = Some(match found {
+                Some(prev) => merge_hi(prev, hi.clone()),
+                None => hi.clone(),
+            });
+        }
+    }
+    found
+}
+
+pub(crate) fn hold_call_row(st: &mut SymState, call_val: SpecVal, hi: Option<Int>) -> Row {
     if let Some((_, rv)) = held_values(st).into_iter().find(|(c0, _)| *c0 == call_val) {
-        if is_byte {
-            st.facts.push(rv.clone());
-            st.facts.push(r_sub(&r_const_u64(255), &rv));
+        if let Some(ref b) = hi {
+            if b.is_positive() {
+                st.facts.push(rv.clone());
+                st.facts.push(r_sub(&r_const(b - Int::one()), &rv));
+            }
         }
         return rv;
     }
@@ -373,8 +396,10 @@ pub(crate) fn hold_call_row(st: &mut SymState, call_val: SpecVal, is_byte: bool)
     st.nvars += 1;
     let vr = r_var(vi);
     st.facts.push(vr.clone());
-    if is_byte {
-        st.facts.push(r_sub(&r_const_u64(255), &vr));
+    if let Some(ref b) = hi {
+        if b.is_positive() {
+            st.facts.push(r_sub(&r_const(b - Int::one()), &vr));
+        }
     }
     st.eqs.insert(0, (call_val, SpecVal::Row(vr.clone())));
     vr
@@ -383,7 +408,7 @@ pub(crate) fn hold_call_row(st: &mut SymState, call_val: SpecVal, is_byte: bool)
 fn as_num_with(
     ctx: &FnCtx<'_>,
     v: SpecVal,
-    is_byte: bool,
+    hi: Option<Int>,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
     mut stream: Option<&mut ProofStream<'_>>,
@@ -415,10 +440,15 @@ fn as_num_with(
                 return Ok(r0.clone());
             }
             if tag == "hold" {
-                if !(hold_ok || is_byte) {
+                let kd = known_defined_nat(st, &v);
+                if !(hold_ok || hi.is_some() || kd.is_some()) {
                     return Err("cannot hold a use of a definition here".to_string());
                 }
-                return Ok(hold_call_row(st, v, is_byte));
+                let eff_hi = match kd {
+                    Some(hi2) => merge_hi(hi, hi2),
+                    None => hi,
+                };
+                return Ok(hold_call_row(st, v, eff_hi));
             }
             if tag == "open" {
                 let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("unknown def `{fn_nm}`"))?;
@@ -427,7 +457,7 @@ fn as_num_with(
                 }
                 let sub_env: HashMap<String, SpecVal> =
                     def.params.iter().cloned().zip(args.iter().cloned()).collect();
-                let (val, ib2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), false)?;
+                let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), false)?;
                 return match val {
                     SpecVal::Row(r) => {
                         for (c0, r0) in held_values(st) {
@@ -441,8 +471,15 @@ fn as_num_with(
                         Ok(r)
                     }
                     SpecVal::Call(_, _) => {
+                        let eff_dn = match known_defined_nat(st, &v) {
+                            Some(hi0) => Some(merge_hi(hi0, hi2.clone())),
+                            None => if hi2.is_some() { Some(hi2.clone()) } else { None },
+                        };
+                        if let Some(hi_dn) = eff_dn {
+                            st.defined_nat.insert(0, (val.clone(), hi_dn));
+                        }
                         st.eqs.insert(0, (v, val.clone()));
-                        as_num_with(ctx, val, is_byte || ib2, env, st, Some(strm), fuel - 1, hold_ok)
+                        as_num_with(ctx, val, merge_hi(hi, hi2), env, st, Some(strm), fuel - 1, hold_ok)
                     }
                     other => Err(format!(
                         "a use of a definition opened where a number is needed, and its value is still no number ({other:?})"
@@ -493,7 +530,7 @@ fn eval_sexpr_mode(
     st: &mut SymState,
     mut stream: Option<&mut ProofStream<'_>>,
     hold_ok: bool,
-) -> Result<(SpecVal, bool), String> {
+) -> Result<(SpecVal, Option<Int>), String> {
     let items = e.as_list().ok_or_else(|| format!("unsupported spec expr {e:?}"))?;
     let op = items
         .first()
@@ -510,7 +547,7 @@ fn eval_sexpr_mode(
             if n.is_negative() {
                 return Err(format!("negative specification number `{s}`"));
             }
-            Ok((SpecVal::Row(r_const(n)), false))
+            Ok((SpecVal::Row(r_const(n)), None))
         }
         "name" => {
             if items.len() != 2 {
@@ -521,7 +558,7 @@ fn eval_sexpr_mode(
                 .get(nm)
                 .cloned()
                 .ok_or_else(|| format!("unknown spec name `{nm}`"))?;
-            Ok((v, false))
+            Ok((v, None))
         }
         "bin" => {
             if items.len() != 4 {
@@ -562,11 +599,11 @@ fn eval_sexpr_mode(
                         } else {
                             div_floor_pos(&lv.c, &rv.c)
                         };
-                        return Ok((SpecVal::Row(r_const(val)), false));
+                        return Ok((SpecVal::Row(r_const(val)), None));
                     }
                     if !lv.v.is_empty() {
                         if let Some((q, rem)) = sym_split(&st.facts, &lv, &rv.c, &st.word32_vars) {
-                            return Ok((SpecVal::Row(if bop == "%" { rem } else { q }), false));
+                            return Ok((SpecVal::Row(if bop == "%" { rem } else { q }), None));
                         }
                     }
                     let nn = (lv.v.is_empty() && !lv.c.is_negative()) || st.facts.contains_exact(&lv);
@@ -599,7 +636,7 @@ fn eval_sexpr_mode(
                 }
                 _ => return Err(format!("unsupported binary spec op `{bop}`")),
             };
-            Ok((out, false))
+            Ok((out, None))
         }
         "call" => {
             if items.len() < 2 {
@@ -634,17 +671,17 @@ fn eval_sexpr_mode(
                     match &args[0] {
                         SpecVal::Buf(b) => {
                             if let Some(bl) = ctx.buf_len.get(b) {
-                                return Ok((SpecVal::Row(bl.clone()), false));
+                                return Ok((SpecVal::Row(bl.clone()), None));
                             }
                         }
                         SpecVal::Slice(b, _, slen) if ctx.buf_len.contains_key(b) => {
                             if let Some(ref mut strm) = stream {
                                 entail(&st.facts, slen, strm)?;
                             }
-                            return Ok((SpecVal::Row(slen.clone()), false));
+                            return Ok((SpecVal::Row(slen.clone()), None));
                         }
                         SpecVal::Seq(len, _, _) => {
-                            return Ok((SpecVal::Row(r_const_u64(*len as u64)), false));
+                            return Ok((SpecVal::Row(r_const_u64(*len as u64)), None));
                         }
                         _ => {}
                     }
@@ -654,7 +691,7 @@ fn eval_sexpr_mode(
                         if a_list.len() == 2 && a_list[0].as_atom() == Some("name") {
                             if let Some(nm) = a_list[1].as_atom() {
                                 if let Some(bl) = ctx.buf_len.get(nm) {
-                                    return Ok((SpecVal::Row(bl.clone()), false));
+                                    return Ok((SpecVal::Row(bl.clone()), None));
                                 }
                             }
                         }
@@ -672,13 +709,13 @@ fn eval_sexpr_mode(
                         if let Some(ns) = bl[1].as_atom() {
                             let kval = parse_int(ns)?;
                             if !kval.is_negative() {
-                                return Ok((SpecVal::Row(r_const(kval)), false));
+                                return Ok((SpecVal::Row(r_const(kval)), None));
                             }
                         }
                     }
                 }
             }
-            Ok((SpecVal::Call(fn_nm.to_string(), args), false))
+            Ok((SpecVal::Call(fn_nm.to_string(), args), None))
         }
         "index" => {
             if items.len() != 3 {
@@ -697,7 +734,7 @@ fn eval_sexpr_mode(
                     .iter()
                     .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(idx.clone())))
                     .collect();
-                return Ok((SpecVal::Call(f_nm.clone(), args), true));
+                return Ok((SpecVal::Call(f_nm.clone(), args), Some(Int::from(256u32))));
             }
             if let SpecVal::Slice(buf, off, slen) = &bv {
                 if let Some(bl) = ctx.buf_len.get(buf) {
@@ -711,7 +748,7 @@ fn eval_sexpr_mode(
                         entail(&st.facts, &total, strm)?;
                         entail(&st.facts, &r_sub(&r_sub(bl, &r_const_i64(1)), &total), strm)?;
                     }
-                    return Ok((SpecVal::Row(get_byte(buf, &total, st, stream)?), false));
+                    return Ok((SpecVal::Row(get_byte(buf, &total, st, stream)?), None));
                 }
             }
             let buf = match &bv {
@@ -735,7 +772,7 @@ fn eval_sexpr_mode(
                 let bl = ctx.buf_len.get(buf).ok_or_else(|| format!("unknown buf `{buf}`"))?;
                 entail(&st.facts, &r_sub(&r_sub(bl, &idx), &r_const_i64(1)), strm)?;
             }
-            Ok((SpecVal::Row(get_byte(buf, &idx, st, stream)?), false))
+            Ok((SpecVal::Row(get_byte(buf, &idx, st, stream)?), None))
         }
         "slice" => {
             if items.len() != 4 {
@@ -756,7 +793,7 @@ fn eval_sexpr_mode(
                         entail(&st.facts, &r_sub(&ctx.buf_len[&buf], &hi), strm)?;
                     }
                     let slen = r_sub(&hi, &lo);
-                    Ok((SpecVal::Slice(buf, lo, slen), false))
+                    Ok((SpecVal::Slice(buf, lo, slen), None))
                 }
                 SpecVal::Slice(buf, off, slen) if ctx.buf_len.contains_key(&buf) => {
                     if let Some(ref mut strm) = stream {
@@ -765,7 +802,7 @@ fn eval_sexpr_mode(
                         entail(&st.facts, &r_sub(&hi, &lo), strm)?;
                         entail(&st.facts, &r_sub(&slen, &hi), strm)?;
                     }
-                    Ok((SpecVal::Slice(buf, r_add(&off, &lo), r_sub(&hi, &lo)), false))
+                    Ok((SpecVal::Slice(buf, r_add(&off, &lo), r_sub(&hi, &lo)), None))
                 }
                 _ => Err(format!("slice on non-buffer {:?}", items[1])),
             }
@@ -806,7 +843,7 @@ fn eval_sexpr_mode(
                         let lt = is_below(&st.facts, &r, &one, strm)?;
                         SpecVal::Row(if lt { xb } else { xa })
                     };
-                    Ok((out, false))
+                    Ok((out, None))
                 }
             }
         }
@@ -1140,7 +1177,7 @@ pub fn expand_eq(
         }
         let sub_env: HashMap<String, SpecVal> =
             def.params.iter().cloned().zip(args.iter().cloned()).collect();
-        let val = eval_sexpr(ctx, &def.body, &sub_env, st, Some(stream))?;
+        let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(stream), false)?;
         if let SpecVal::Row(ref r) = val {
             for (c0, r0) in held_values(st) {
                 if c0 == c {
@@ -1148,6 +1185,14 @@ pub fn expand_eq(
                     st.facts.push(r_sub(r, &r0));
                     break;
                 }
+            }
+        } else if matches!(val, SpecVal::Call(_, _)) {
+            let eff_dn = match known_defined_nat(st, &c) {
+                Some(hi0) => Some(merge_hi(hi0, hi2.clone())),
+                None => if hi2.is_some() { Some(hi2) } else { None },
+            };
+            if let Some(hi_dn) = eff_dn {
+                st.defined_nat.insert(0, (val.clone(), hi_dn));
             }
         }
         st.eqs.insert(0, (c, val));

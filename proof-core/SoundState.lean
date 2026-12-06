@@ -105,6 +105,7 @@ def SFact.bounded (n : Nat) : SFact → Prop
   | .same a b => a.bounded n ∧ b.bounded n
   | .value c v => c.bounded n ∧ Ode.bounded n v
   | .neq r => Ode.bounded n r
+  | .definedNat c _ => c.bounded n
 
 def Key.wf (n t : Nat) : Key → Prop
   | .num r => bounded n r
@@ -462,6 +463,8 @@ def SFact.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SFact → Prop
   | .same a b => a.valid ctx s0 ρ ∧ b.valid ctx s0 ρ ∧ ∀ x, CallValue ctx s0 ρ a x ↔ CallValue ctx s0 ρ b x
   | .value c v => c.valid ctx s0 ρ ∧ CallValue ctx s0 ρ c (.int (ev ρ v))
   | .neq r => ev ρ r ≠ 0
+  | .definedNat c hi =>
+    c.valid ctx s0 ρ ∧ ∃ n : Nat, (∀ b, hi = some b → n < b) ∧ CallValue ctx s0 ρ c (.int (n : Int))
 
 def FrameRun.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (fr : FrameRun) (mem : Nat → Byte) : Prop :=
   -(ctx.contract.stackAt s0 : Int) ≤ fr.off ∧ fr.off + (fr.len : Int) ≤ 0 ∧
@@ -627,6 +630,9 @@ theorem SFact.holds_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → I
     simp only [SFact.holds] at h ⊢
     rw [← ev_agree hb a]
     exact h
+  | definedNat c hi =>
+    obtain ⟨hv, n, hlt, hcv⟩ := h
+    exact ⟨(SCall.valid_agree hb a).mp hv, n, hlt, (CallValue_agree hb a _).mp hcv⟩
 
 theorem Flag.holds_agree {n : Nat} {ρ ρ' : Nat → Int} {f : Flag} {set : Bool} (hb : f.bounded n) (a : Agree n ρ ρ')
     (h : f.holds ρ set) : f.holds ρ' set := by
@@ -901,6 +907,7 @@ theorem SFact.bounded_mono {n m : Nat} {f : SFact} (h : n ≤ m) (hb : f.bounded
   | same a b => exact ⟨SCall.bounded_mono h hb.1, SCall.bounded_mono h hb.2⟩
   | value c v => exact ⟨SCall.bounded_mono h hb.1, Ode.bounded_mono h hb.2⟩
   | neq r => exact Ode.bounded_mono h hb
+  | definedNat c _ => exact SCall.bounded_mono h hb
 
 /-! ## Memory -/
 
@@ -1344,6 +1351,9 @@ theorem knownValue_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownVa
     simp only [knownValue] at h
     exact List.mem_cons_of_mem _ (knownValue_mem h)
   | .neq _ :: more, c, v, h => by
+    simp only [knownValue] at h
+    exact List.mem_cons_of_mem _ (knownValue_mem h)
+  | .definedNat _ _ :: more, c, v, h => by
     simp only [knownValue] at h
     exact List.mem_cons_of_mem _ (knownValue_mem h)
   | .value c' v' :: more, c, v, h => by

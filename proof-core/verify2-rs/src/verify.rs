@@ -1601,6 +1601,7 @@ fn verify_fn_pass(
         flag_mark_cf: true,
         facts,
         eqs: Vec::new(),
+        defined_nat: Vec::new(),
         neq: Vec::new(),
         wrote: Vec::new(),
         range: None,

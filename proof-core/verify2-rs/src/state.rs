@@ -160,6 +160,7 @@ pub struct SymState {
     pub flag_mark_cf: bool,
     pub facts: FactList,
     pub eqs: Vec<(SpecVal, SpecVal)>,
+    pub defined_nat: Vec<(SpecVal, Option<Int>)>,
     pub neq: Vec<Row>,
     pub wrote: Vec<(String, Row, Row)>,
     pub range: Option<RangeState>,

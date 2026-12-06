@@ -10,11 +10,11 @@ use crate::arith::{
     r_word, rem_floor_pos, FactList, Int, Row, M32_U64, M64_U64, W32_U64,
 };
 use crate::expr::{
-    entail, get_byte, held_values, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at,
+    entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at,
     sym_low, sym_quot, sym_split, w_known_or,
 };
 use crate::parser::ProofStream;
-use crate::state::{FlagRel, FnCtx, FrameRun, SpecVal, SymState};
+use crate::state::{FlagRel, FnCtx, FrameRun, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
 };
@@ -308,7 +308,7 @@ fn sym_load_frame_run(
         &r_sub(&r_const_i64(fr.off + fr.len as i64 - 1), &off),
         stream,
     )?;
-    let rv = crate::expr::hold_call_row(st, fr.call_at(&idx), true);
+    let rv = crate::expr::hold_call_row(st, fr.call_at(&idx), Some(Int::from(256u32)));
     Ok((TableVal::Row(rv), true))
 }
 

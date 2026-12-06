@@ -236,6 +236,7 @@ def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : Stri
     | .value c _ => s!"m goal value {c.f} {idxOf c}\n"
     | .same a b => s!"m goal same {a.f} {idxOf a} {b.f} {idxOf b}\n"
     | .neq _ => ""
+    | .definedNat _ _ => ""
   let callLines := calls.zipIdx.map fun (c, idx) =>
     let inGoal := if goalComp.contains c then 1 else 0
     let hasVal := if s.spec.any (fun | .value c' _ => c' == c | _ => false) then 1 else 0
