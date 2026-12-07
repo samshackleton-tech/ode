@@ -1,0 +1,32 @@
+{
+  "name": "crucible9-zstd-x25519-c214",
+  "description": "Ode Crucible Run 9: Paired apple-to-apple causal validation on zstd_compressed_block and zstd_frame_decode after Commit 211 (a6507c23: prover primary inner blocker fidelity, open_eq inner parity, lookup-table demotion, scoped loop/wrapper hints, maintains != and inline fn diagnostics) and Commit 214 (c433c838: Steps 1-2 fresh-context bug + Two-Way Wirth audit fixes: open_first_hold reset, seen_open_eq cycle guard, spec_fuel_hit propagation, centered comparison windows, QUICKSTART maintains docs), PLUS first-ever Crucible evaluation on constant-time RFC 7748 X25519 elliptic-curve scalar multiplication (x25519).",
+  "baseline": "paper/EXPERIMENTS/results-crucible8-chacha20-zstd-c209.json",
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "qwen/qwen4-max"
+  ],
+  "tasks": [
+    "zstd_compressed_block",
+    "zstd_frame_decode",
+    "x25519"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "experience_mode": "both",
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "effort": "medium",
+  "effort_by_model": {
+    "qwen/qwen4-max": "none"
+  },
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 35
+}
