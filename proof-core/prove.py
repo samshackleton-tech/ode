@@ -1102,6 +1102,8 @@ class Prover:
         self.best_last_proof = []
         self.best_last_in_spec = True
         self.first_inner_arith_fail = None
+        self.deepest_proof = []
+        self.deepest_said = None
         self.furthest_root = 0
         self.spec_fuel_hit = False
         self.spec_fuel_proof = []
@@ -1189,6 +1191,9 @@ class Prover:
                 if not names: raise SystemExit("prove: the lines before the proof name no function (`for NAME`)")
                 self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=bool(self.wrap_pcs), max_facts=self.max_facts)
             ans = self.session.ask(proof)
+        if ans.startswith(("need ", "refused")) and len(proof) >= len(self.deepest_proof):
+            self.deepest_proof = list(proof)
+            self.deepest_said = ans
         self.fact_work += ans.count("\nfs ") + ans.count("\nf ") + 1
         if self.max_fact_work is not None and self.fact_work >= self.max_fact_work:
             prefix = "fast-fail: " if self.fast_fail else ""
@@ -2019,6 +2024,13 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     else:
                         fin_last = p.best_last or p.last or "prover search budget exceeded"
                         fin_proof = p.best_last_proof if p.best_last is not None else p.last_proof
+                        if (
+                            p.deepest_said is not None
+                            and not p.hard_refusal
+                            and (p.best_last is None or len(p.deepest_proof) > len(fin_proof))
+                        ):
+                            fin_last = p.deepest_said
+                            fin_proof = p.deepest_proof
                     tot_runs = runs + p.runs
                     p.close()
                     with open(out, "w") as f: f.write("\n".join(p.lines + fin_proof) + "\n")

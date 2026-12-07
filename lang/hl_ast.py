@@ -84,6 +84,8 @@ def instruction_word(s):
     if not m or any(op in s for op in _ASSIGN_OPS):
         return None
     word, flag, rest = m.group(1), m.group(2), m.group(3)
+    if rest is not None and re.match(r"^(?:==|!=|<=|>=|<|>|&&|\|\|)", rest):
+        return None
     if flag:
         return word if (word == "b" and rest is not None) else None
     if word not in _ASM_FORMS:
@@ -647,6 +649,13 @@ class HLParser:
                         names = [self.take(kind="id").val]
                         while self.maybe(","):
                             names.append(self.take(kind="id").val)
+                        if self.cur().val == ":":
+                            arch_s = f"({','.join(sorted(on_stack))})" if isinstance(on_stack, frozenset) else ""
+                            raise HLErr(
+                                f"{self.src}: line {stack_line}: grouped `stack{arch_s} ...` inside a function body "
+                                f"lists parameter/variable names without `: type` (write `stack{arch_s} {', '.join(names)}` "
+                                f"inside the body, or put `stack{arch_s} {names[-1]}: <type>` in the `fn(...)` parameter list)"
+                            )
                         return StackDeclStmt(names, on_stack, stack_line)
                     raise HLErr(
                         f"{self.src}: line {t.line}: expected `var`, `let`, `for`, or variable name(s) after `stack(...)`, "

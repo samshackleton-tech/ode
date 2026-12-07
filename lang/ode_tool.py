@@ -1320,6 +1320,16 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: vector loads/stores (`.u32x4`, `.u32x16`) require a constant byte offset into a local stack `buf` "
             "or a fixed-count contract buffer parameter (add `unroll` to fixed-count `for` loops so `i * 16` folds to a constant)"
         )
+    if "a called function that writes a run of bytes for its caller and does more" in reason:
+        return (
+            "hint: a helper `fn` with `ensures out = ...` cannot also return a value (`-> u64` / `returns ...`); "
+            "make the byte-writing helper return `void` (omit `->` and `returns`) and have the caller return the status value after calling it"
+        )
+    if "a use of a definition can only be said to be equal to a number" in reason:
+        return (
+            "hint: `maintains` and `join maintains` can only equate a `spec.def(...)` call (`v == spec.f(...)` or `spec.f(...) == K`), "
+            "not compare it with `<`, `<=`, `>`, or `>=` — bind a local variable `let v := ...` and maintain `v == spec.f(...)` plus `v < bound`"
+        )
     if ("a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason
             or "a called function is given a run of bytes that is not one this function was given" in reason):
         return (
