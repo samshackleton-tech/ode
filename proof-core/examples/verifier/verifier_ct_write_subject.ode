@@ -1,0 +1,78 @@
+// Dual-ISA Constant-Time Buffer-Writing + Branchless Select Subject (`verifier_ct_write_subject.ode`).
+//
+// Real High-Level Ode module compiled to native ELF64 binaries on BOTH x86-64 and
+// AArch64, verified by both Lean 4 (`odeverify`) and Rust (`ode-verify2`), and
+// audited end-to-end as raw ELF64 binaries by Stage 19 (`v_verify_selfhost19_elf64`).
+// Exercises every Stage 19 capability in live compiled machine code:
+//   - `OP_STRB_MEM`    (26): byte stores into writable output buffer `out` (`brw = 1`)
+//   - `OP_STR_U32_MEM` (27): 32-bit LE stores into writable output buffer `out` (`brw = 1`)
+//   - `OP_CSEL`        (28): constant-time branchless `select` on kept-out-of-trace values (`fp = 0`)
+//   - `OP_CALL`        (18): internal calls forwarding writable `out` + disjoint read-only `src`
+
+def ct_clamp(b, cap) {
+    if b < cap then b else cap
+}
+
+def ct_clamp_bytes(src, n, cap) {
+    [if i < n then ct_clamp(src[i], cap) else 0 for i in 0..64]
+}
+
+def ct_pick(a, b, key) {
+    if key < b then a else b
+}
+
+fn v_ct_clamp_copy(out: 64 bytes, out_len: number, src: n bytes, n: number, cap: number)
+    requires disjoint(out, src, 1)
+    requires out_len >= 64, out_len <= 64, n >= 8, n <= 63, cap <= 255
+    ensures out = ct_clamp_bytes(src, n, cap)
+    trace depends on out_len, n
+{
+    var i: u64 := 63
+    out[i] := 0
+    i := 0
+    while i < out_len
+        maintains i <= out_len, out_len >= 64, out_len <= 64, n >= 8, n <= 63, cap <= 255
+        writes out[.. i] = ct_clamp_bytes(src, n, cap)
+        decreases out_len - i
+    {
+        if i < n {
+            var v: u64 := src[i]
+            v := select(v < cap, v, cap)
+            out[i] := v
+        } else {
+            var z: u64 := 0
+            out[i] := z
+        }
+        i += 1
+    }
+}
+
+fn v_ct_select_u32(a: number, b: number, key: number) -> u64
+    requires a <= 65535, b <= 65535, key <= 65535
+    returns ct_pick(a, b, key) below 65536
+{
+    return select(key < b, a, b)
+}
+
+fn v_ct_transform(out: 64 bytes, out_len: number, src: n bytes, n: number, cap: number) -> u64
+    writes out
+    requires disjoint(out, src, 1)
+    requires out_len >= 64, out_len <= 64, n >= 8, n <= 63, cap <= 255
+    returns ct_pick(src[0], src[1], cap) below 65536
+    trace depends on out_len, n
+    stack 32
+{
+    v_ct_clamp_copy(out, out_len, src, n, cap)
+    var p0: u64 := 0
+    let lo: u64 := src[p0]
+    p0 := 1
+    let hi: u64 := src[p0]
+    let w0: u64 := select(cap < hi, lo, hi)
+    let w1: u64 := select(lo < cap, hi, lo)
+    var pos: u64 := 0
+    out.u32(pos) := w0
+    pos := 4
+    out.u32(pos) := w1
+    let ans: u64 := v_ct_select_u32(lo, hi, cap)
+    return ans
+}

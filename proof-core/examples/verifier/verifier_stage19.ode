@@ -1,0 +1,2224 @@
+// Verifier-in-Ode Stage 19: Self-Hosting Dual-ISA ELF64 Auditor with Writable
+// Output-Buffer Store Safety (`OP_STRB_MEM = 26`, `OP_STR_U32_MEM = 27`),
+// Sound Writable/Disjoint Buffer `OP_CALL`, and Branchless Constant-Time Select
+// (`OP_CSEL = 28`: `csel xD, xN, xM, cond` / `cmovCC r64, r64`)
+// (`v_verify_selfhost19_elf64`).
+//
+// Composes Stage 18 (`s18`), Stage 17 (`s17`), Stage 16 (`s16`), Stage 14
+// (`s14`), and Stage 8 (`s8`) by BLAKE3 digest. Extends each 8-byte buffer
+// descriptor `(bl, ll, bp, brw)` with `brw in {0, 1}` (already byte-bound by
+// `s16.v_expect16_ok` against Bob's `ExpectedContract` manifest):
+//   1. `OP_STRB_MEM` (26) & `OP_STR_U32_MEM` (27): AArch64 `strb`/`str wS,
+//      [xAddr, #0]` and x86-64 `mov [r64], r8/r32` (with non-REX `r8` restricted
+//      to `al/cl/dl/bl`). Requires `brw == 1`, in-trace store address, exact
+//      Farkas `[addr, addr + width) <= [base, base + len)`, and `bp == 1 =>
+//      pub[val] == 1` (preventing trace laundering into in-trace buffers).
+//   2. Writable `OP_CALL` (18): adds `c_brw <= p_brw`, `c_brw == 1 => c_bp ==
+//      p_bp`, and pairwise caller-buffer distinctness for every callee writable
+//      buffer (`p_bi[j] != p_bi[k]` for `k != j`), inductively preserving
+//      writable-buffer disjointness across internal calls.
+//   3. `OP_CSEL` (28): AArch64 `csel` and x86-64 `cmovCC`. Requires valid flags
+//      (WITHOUT requiring `flags_pub == 1`), proves Farkas `[lo_row, hi_row]`
+//      containment of BOTH operands (`lo_row, hi_row` lane-scoped `<= nv`),
+//      introduces fresh `v_new = nv + 1` in `[lo_row, hi_row]`, preserves flags,
+//      and sets `pub[dst] = fp & pub[r_true] & pub[r_false]`.
+
+use s8 = "i3u3mzahv6aisu3pwkr5mqzlyedhy27alfscqc6nusqludjngf2q"
+use s14 = "gbz56tejia6xkdhg3z2sk2ttczua7gpz6muicherttrjshojsn7q"
+use s16 = "udwlze4vskflofumwyriu66fqxuhweky6csnlc4k4biknspbguva"
+use s17 = "kaxs6tk3eobwhxp5ndoibifkmee5dkymjwg3fnrwxxmype6mu5kq"
+use s18 = "46b7jhx7g2yfd3z45aujdyx5lpdyp7tdpeyt2w7djpwojmceupva"
+
+def u16_le(b, i) { b[i] + b[i + 1] * 256 }
+def u32_le(b, i) { b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216 }
+
+// ---------------------------------------------------------------------------
+// 1. Extended AArch64 Decoder (`op = 26` STRB, `op = 27` STR_U32, `op = 28` CSEL)
+// ---------------------------------------------------------------------------
+def arm64_cond19(c) {
+    if c == 3 then 0
+    else if c == 2 then 1
+    else if c == 9 then 2
+    else if c == 8 then 3
+    else if c == 0 then 4
+    else if c == 1 then 5
+    else 6
+}
+
+def arm64_word_ext19(w, prog, r0) {
+    if w / 1024 == 933888 then (
+        // `strb wS, [xAddr, #0]` (0x39000000 | Rn<<5 | Rt)
+        if w % 32 >= 16 || (w / 32) % 32 >= 16 then 0
+        else if s14.rec4_eq(prog, r0, 26, (w / 32) % 32, w % 32, 0) == 0 then 0
+        else s14.rec4_eq(prog, r0 + 16, 13, 0, 0, 0)
+    ) else if w / 1024 == 3031040 then (
+        // `str wS, [xAddr, #0]` (0xb9000000 | Rn<<5 | Rt)
+        if w % 32 >= 16 || (w / 32) % 32 >= 16 then 0
+        else if s14.rec4_eq(prog, r0, 27, (w / 32) % 32, w % 32, 0) == 0 then 0
+        else s14.rec4_eq(prog, r0 + 16, 13, 0, 0, 0)
+    ) else if w / 2097152 == 1236 && (w / 1024) % 4 == 0 then (
+        // `csel xD, xN, xM, cond` (0x9a800000 | Rm<<16 | cond<<12 | Rn<<5 | Rd)
+        if w % 32 >= 16 || (w / 32) % 32 >= 16 || (w / 65536) % 32 >= 16 then 0
+        else if arm64_cond19((w / 4096) % 16) >= 6 then 0
+        else if s14.rec4_eq(prog, r0, 28, w % 32, (w / 32) % 32,
+                            ((w / 65536) % 32) * 16 + arm64_cond19((w / 4096) % 16)) == 0 then 0
+        else s14.rec4_eq(prog, r0 + 16, 13, 0, 0, 0)
+    ) else 0
+}
+
+def arm64_word_matches19_b(elf, en, text_off, roff, rsz, bundle, bn, fi, wi) {
+    if s18.arm64_word_matches18_b(elf, en, text_off, roff, rsz, bundle, bn, fi, wi) == 1 then 1
+    else if u32_le(bundle, 16) + (fi + 1) * 64 > bn then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) < 4
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) > 512
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) % 4 != 0
+         || wi >= u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) / 4
+         || text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) > en then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > 262144
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > bn
+         || 32 + (u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) / 4) * 32 > u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) then 0
+    else arm64_word_ext19(
+        u32_le(elf, text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + wi * 4),
+        bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)
+            .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)],
+        32 + wi * 32)
+}
+
+def arm64_code_matches19_from(elf, en, text_off, fn_off, roff, rsz, bundle, bn, fi, n_words, n_calls, wi, seen_calls) {
+    if wi >= n_words then (if seen_calls == n_calls then 1 else 0)
+    else if arm64_word_matches19_b(elf, en, text_off, roff, rsz, bundle, bn, fi, wi) == 0 then 0
+    else arm64_code_matches19_from(elf, en, text_off, fn_off, roff, rsz, bundle, bn, fi, n_words, n_calls, wi + 1,
+        if u32_le(elf, text_off + fn_off + wi * 4) == 2483027968 then seen_calls + 1 else seen_calls)
+}
+
+def arm64_code_matches19_b(elf, en, text_off, roff, rsz, bundle, bn, fi) {
+    if u32_le(bundle, 16) + (fi + 1) * 64 > bn then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) < 4
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) > 512
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) % 4 != 0 then 0
+    else if text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) > en then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > 262144
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > bn
+         || 32 + (u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) / 4) * 32 > u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)
+         || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)) != (u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) / 4) * 2 then 0
+    else arm64_code_matches19_from(elf, en, text_off,
+        u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12), roff, rsz, bundle, bn, fi,
+        u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) / 4,
+        u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 48), 0, 0)
+}
+
+fn v_arm64_word_matches19(
+    elf: en bytes, stack(x86_64) en: number,
+    stack(x86_64) text_off: number, stack(x86_64) roff: number, stack(x86_64) rsz: number,
+    bundle: bn bytes, stack(x86_64) bn: number,
+    stack(x86_64) fi: number, stack(x86_64) wi: number
+) -> u64
+    requires en <= 1048576, text_off <= en, bn <= 16777216, bn >= 32, fi < 16, wi < 128, roff + rsz <= en
+    returns arm64_word_matches19_b(elf, en, text_off, roff, rsz, bundle, bn, fi, wi) below 2
+    trace depends on elf, en, text_off, roff, rsz, bundle, bn, fi, wi
+{
+    if s18.v_arm64_word_matches18(elf, en, text_off, roff, rsz, bundle, bn, fi, wi) == 1 { return 1 }
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    let d: u64 := tbl_off + (fi << 6)
+    let fn_off: u64 := bundle.u32(d + 12)
+    let fn_sz: u64 := bundle.u32(d + 16)
+    if fn_sz < 4 { return 0 }
+    if fn_sz > 512 { return 0 }
+    if (fn_sz & 3) != 0 { return 0 }
+    let n_words: u64 := fn_sz >> 2
+    if wi >= n_words { return 0 }
+    if text_off + fn_off + fn_sz > en { return 0 }
+    let p_off: u64 := bundle.u32(d + 20)
+    let p_len: u64 := bundle.u32(d + 24)
+    if p_len > 262144 { return 0 }
+    if p_off + p_len > bn { return 0 }
+    if 32 + (n_words << 5) > p_len { return 0 }
+    let w: u64 := elf.u32(text_off + fn_off + (wi << 2))
+    let r0: u64 := 32 + (wi << 5)
+    let hi22: u64 := w >> 10
+    if hi22 == 933888 {
+        let rt: u64 := w & 31
+        let rn: u64 := (w >> 5) & 31
+        if rt >= 16 { return 0 }
+        if rn >= 16 { return 0 }
+        if s14.v_rec4_eq(bundle + p_off, p_len, r0, 26, rn, rt, 0) == 0 { return 0 }
+        return s14.v_rec4_eq(bundle + p_off, p_len, r0 + 16, 13, 0, 0, 0)
+    }
+    if hi22 == 3031040 {
+        let rt: u64 := w & 31
+        let rn: u64 := (w >> 5) & 31
+        if rt >= 16 { return 0 }
+        if rn >= 16 { return 0 }
+        if s14.v_rec4_eq(bundle + p_off, p_len, r0, 27, rn, rt, 0) == 0 { return 0 }
+        return s14.v_rec4_eq(bundle + p_off, p_len, r0 + 16, 13, 0, 0, 0)
+    }
+    if (w >> 21) == 1236 {
+        if ((w >> 10) & 3) != 0 { return 0 }
+        let rd: u64 := w & 31
+        let rn: u64 := (w >> 5) & 31
+        let rm: u64 := (w >> 16) & 31
+        if rd >= 16 { return 0 }
+        if rn >= 16 { return 0 }
+        if rm >= 16 { return 0 }
+        let raw_c: u64 := (w >> 12) & 15
+        var c: u64 := 6
+        if raw_c == 3 { c := 0 }
+        else if raw_c == 2 { c := 1 }
+        else if raw_c == 9 { c := 2 }
+        else if raw_c == 8 { c := 3 }
+        else if raw_c == 0 { c := 4 }
+        else if raw_c == 1 { c := 5 }
+        if c >= 6 { return 0 }
+        if s14.v_rec4_eq(bundle + p_off, p_len, r0, 28, rd, rn, (rm << 4) + c) == 0 { return 0 }
+        return s14.v_rec4_eq(bundle + p_off, p_len, r0 + 16, 13, 0, 0, 0)
+    }
+    return 0
+}
+
+fn v_arm64_code_loop19(
+    elf: en bytes, stack(x86_64) en: number,
+    stack(x86_64) text_off: number, stack(x86_64) fn_off: number,
+    stack(x86_64) roff: number, stack(x86_64) rsz: number,
+    bundle: bn bytes, stack(x86_64) bn: number,
+    stack(x86_64) fi: number, stack n_words: number, stack n_calls: number
+) -> u64
+    requires en <= 1048576, text_off <= en, bn <= 16777216, bn >= 32, fi < 16, roff + rsz <= en
+    requires n_words >= 1, n_words <= 128, text_off + fn_off + n_words * 4 <= en
+    returns arm64_code_matches19_from(elf, en, text_off, fn_off, roff, rsz, bundle, bn, fi, n_words, n_calls, 0, 0) below 2
+    trace depends on elf, en, text_off, fn_off, roff, rsz, bundle, bn, fi, n_words, n_calls
+{
+    stack var wi: u64 := 0
+    stack var seen: u64 := 0
+    while wi < n_words
+        maintains wi <= n_words, seen <= wi
+        maintains arm64_code_matches19_from(elf, en, text_off, fn_off, roff, rsz, bundle, bn, fi, n_words, n_calls, wi, seen)
+                  == arm64_code_matches19_from(elf, en, text_off, fn_off, roff, rsz, bundle, bn, fi, n_words, n_calls, 0, 0)
+        decreases n_words - wi
+    {
+        if v_arm64_word_matches19(elf, en, text_off, roff, rsz, bundle, bn, fi, wi) == 0 { return 0 }
+        if elf.u32(text_off + fn_off + (wi << 2)) == 2483027968 { seen += 1 }
+        wi += 1
+    }
+    if seen == n_calls { return 1 }
+    return 0
+}
+
+fn v_arm64_code_matches19(
+    elf: en bytes, stack(x86_64) en: number,
+    stack(x86_64) text_off: number, stack(x86_64) roff: number, stack(x86_64) rsz: number,
+    bundle: bn bytes, stack(x86_64) bn: number, stack(x86_64) fi: number
+) -> u64
+    requires en <= 1048576, text_off <= en, bn <= 16777216, bn >= 32, fi < 16, roff + rsz <= en
+    returns arm64_code_matches19_b(elf, en, text_off, roff, rsz, bundle, bn, fi) below 2
+    trace depends on elf, en, text_off, roff, rsz, bundle, bn, fi
+{
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    let d: u64 := tbl_off + (fi << 6)
+    let fn_off: u64 := bundle.u32(d + 12)
+    let fn_sz: u64 := bundle.u32(d + 16)
+    if fn_sz < 4 { return 0 }
+    if fn_sz > 512 { return 0 }
+    if (fn_sz & 3) != 0 { return 0 }
+    let n_words: u64 := fn_sz >> 2
+    if text_off + fn_off + fn_sz > en { return 0 }
+    let p_off: u64 := bundle.u32(d + 20)
+    let p_len: u64 := bundle.u32(d + 24)
+    if p_len > 262144 { return 0 }
+    if p_off + p_len > bn { return 0 }
+    if 32 + (n_words << 5) > p_len { return 0 }
+    if bundle.u32(p_off) != (n_words << 1) { return 0 }
+    let n_calls: u64 := bundle.u32(d + 48)
+    return v_arm64_code_loop19(elf, en, text_off, fn_off, roff, rsz, bundle, bn, fi, n_words, n_calls)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Extended x86-64 Decoder (`op = 26` STRB, `op = 27` STR_U32, `op = 28` CMOV)
+// ---------------------------------------------------------------------------
+def x86_cmov_cond19(b2) {
+    if b2 == 66 then 0
+    else if b2 == 67 then 1
+    else if b2 == 70 then 2
+    else if b2 == 71 then 3
+    else if b2 == 68 then 4
+    else if b2 == 69 then 5
+    else 6
+}
+
+def x86_rex_store19(b0) {
+    if b0 == 64 || b0 == 65 || b0 == 68 || b0 == 69 then 1 else 0
+}
+
+def x86_rex_cmov19(b0) {
+    if b0 == 72 || b0 == 73 || b0 == 76 || b0 == 77 then 1 else 0
+}
+
+def x86_ilen19(code, n, pc) {
+    if pc >= n then 0
+    else if s18.x86_ilen18(code, n, pc) != 0 then s18.x86_ilen18(code, n, pc)
+    else if code[pc] == 136 && pc + 2 <= n && code[pc + 1] < 64
+         && code[pc + 1] % 8 != 4 && code[pc + 1] % 8 != 5
+         && (code[pc + 1] / 8) % 8 < 4 then 2
+    else if code[pc] == 137 && pc + 2 <= n && code[pc + 1] < 64
+         && code[pc + 1] % 8 != 4 && code[pc + 1] % 8 != 5 then 2
+    else if x86_rex_store19(code[pc]) == 1 && pc + 3 <= n
+         && (code[pc + 1] == 136 || code[pc + 1] == 137)
+         && code[pc + 2] < 64 && code[pc + 2] % 8 != 4 && code[pc + 2] % 8 != 5 then 3
+    else if x86_rex_cmov19(code[pc]) == 1 && pc + 4 <= n
+         && code[pc + 1] == 15 && code[pc + 2] >= 66 && code[pc + 2] <= 71
+         && code[pc + 3] >= 192 then 4
+    else 0
+}
+
+def x86_insn_ext19(code, n, pc, l, prog, idx) {
+    if l == 2 && code[pc] == 136 && code[pc + 1] < 64
+       && code[pc + 1] % 8 != 4 && code[pc + 1] % 8 != 5
+       && (code[pc + 1] / 8) % 8 < 4 then (
+        if s14.x86_to_reg16(code[pc + 1] % 8) >= 16
+           || s14.x86_to_reg16((code[pc + 1] / 8) % 8) >= 16 then 0
+        else s14.rec4_eq(prog, 32 + idx * 16, 26,
+            s14.x86_to_reg16(code[pc + 1] % 8),
+            s14.x86_to_reg16((code[pc + 1] / 8) % 8), 0)
+    ) else if l == 2 && code[pc] == 137 && code[pc + 1] < 64
+       && code[pc + 1] % 8 != 4 && code[pc + 1] % 8 != 5 then (
+        if s14.x86_to_reg16(code[pc + 1] % 8) >= 16
+           || s14.x86_to_reg16((code[pc + 1] / 8) % 8) >= 16 then 0
+        else s14.rec4_eq(prog, 32 + idx * 16, 27,
+            s14.x86_to_reg16(code[pc + 1] % 8),
+            s14.x86_to_reg16((code[pc + 1] / 8) % 8), 0)
+    ) else if l == 3 && x86_rex_store19(code[pc]) == 1
+       && (code[pc + 1] == 136 || code[pc + 1] == 137)
+       && code[pc + 2] < 64 && code[pc + 2] % 8 != 4 && code[pc + 2] % 8 != 5 then (
+        if s14.x86_to_reg16((code[pc] % 2) * 8 + code[pc + 2] % 8) >= 16
+           || s14.x86_to_reg16(((code[pc] / 4) % 2) * 8 + (code[pc + 2] / 8) % 8) >= 16 then 0
+        else s14.rec4_eq(prog, 32 + idx * 16,
+            if code[pc + 1] == 136 then 26 else 27,
+            s14.x86_to_reg16((code[pc] % 2) * 8 + code[pc + 2] % 8),
+            s14.x86_to_reg16(((code[pc] / 4) % 2) * 8 + (code[pc + 2] / 8) % 8), 0)
+    ) else if l == 4 && x86_rex_cmov19(code[pc]) == 1
+       && code[pc + 1] == 15 && code[pc + 2] >= 66 && code[pc + 2] <= 71
+       && code[pc + 3] >= 192 then (
+        if s14.x86_to_reg16(((code[pc] / 4) % 2) * 8 + (code[pc + 3] / 8) % 8) >= 16
+           || s14.x86_to_reg16((code[pc] % 2) * 8 + code[pc + 3] % 8) >= 16 then 0
+        else s14.rec4_eq(prog, 32 + idx * 16, 28,
+            s14.x86_to_reg16(((code[pc] / 4) % 2) * 8 + (code[pc + 3] / 8) % 8),
+            s14.x86_to_reg16((code[pc] % 2) * 8 + code[pc + 3] % 8),
+            s14.x86_to_reg16(((code[pc] / 4) % 2) * 8 + (code[pc + 3] / 8) % 8) * 16
+                + x86_cmov_cond19(code[pc + 2]))
+    ) else 0
+}
+
+def x86_off_to_idx19(code, n, target, pos, idx) {
+    if pos == target then (if idx < 256 then idx else 256)
+    else if pos > target || pos >= n || idx >= 256 then 256
+    else if x86_ilen19(code, n, pos) == 0 || pos + x86_ilen19(code, n, pos) > n then 256
+    else x86_off_to_idx19(code, n, target, pos + x86_ilen19(code, n, pos), idx + 1)
+}
+
+def x86_jmp8_19(code, n, prog, idx, pc) {
+    if code[pc] == 235 then (
+        if s14.x86_rel8_tgt(pc, code[pc + 1], n) >= n then 0
+        else if x86_off_to_idx19(code, n, s14.x86_rel8_tgt(pc, code[pc + 1], n), 0, 0) >= 256 then 0
+        else s14.rec4_eq(prog, 32 + idx * 16, 11, 0, 0,
+            x86_off_to_idx19(code, n, s14.x86_rel8_tgt(pc, code[pc + 1], n), 0, 0))
+    ) else if s14.x86_jcc8_cond(code[pc]) < 6 then (
+        if s14.x86_rel8_tgt(pc, code[pc + 1], n) >= n then 0
+        else if x86_off_to_idx19(code, n, s14.x86_rel8_tgt(pc, code[pc + 1], n), 0, 0) >= 256 then 0
+        else s14.rec4_eq(prog, 32 + idx * 16, 10, s14.x86_jcc8_cond(code[pc]), 0,
+            x86_off_to_idx19(code, n, s14.x86_rel8_tgt(pc, code[pc + 1], n), 0, 0))
+    ) else 0
+}
+
+def x86_jmp32_19(code, n, prog, idx, pc, l) {
+    if l == 5 && code[pc] == 233 then (
+        if s14.x86_rel32_tgt(pc, 5, u32_le(code, pc + 1), n) >= n then 0
+        else if x86_off_to_idx19(code, n, s14.x86_rel32_tgt(pc, 5, u32_le(code, pc + 1), n), 0, 0) >= 256 then 0
+        else s14.rec4_eq(prog, 32 + idx * 16, 11, 0, 0,
+            x86_off_to_idx19(code, n, s14.x86_rel32_tgt(pc, 5, u32_le(code, pc + 1), n), 0, 0))
+    ) else if l == 6 && code[pc] == 15 && s14.x86_jcc32_cond(code[pc + 1]) < 6 then (
+        if s14.x86_rel32_tgt(pc, 6, u32_le(code, pc + 2), n) >= n then 0
+        else if x86_off_to_idx19(code, n, s14.x86_rel32_tgt(pc, 6, u32_le(code, pc + 2), n), 0, 0) >= 256 then 0
+        else s14.rec4_eq(prog, 32 + idx * 16, 10, s14.x86_jcc32_cond(code[pc + 1]), 0,
+            x86_off_to_idx19(code, n, s14.x86_rel32_tgt(pc, 6, u32_le(code, pc + 2), n), 0, 0))
+    ) else 0
+}
+
+def x86_insn_jmp19(code, n, prog, idx, pc, l) {
+    if l == 2 then x86_jmp8_19(code, n, prog, idx, pc)
+    else x86_jmp32_19(code, n, prog, idx, pc, l)
+}
+
+def x86_insn_matches19_b(elf, en, text_off, roff, rsz, bundle, bn, fi, idx, pc, l) {
+    if u32_le(bundle, 16) + (fi + 1) * 64 > bn then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) < 1
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) > 512
+         || text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) > en
+         || pc + l > u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > 262144
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > bn
+         || 32 + (idx + 1) * 16 > u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) then 0
+    else if (l == 2 && (elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc] == 235
+                     || elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc] == 114
+                     || elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc] == 115
+                     || elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc] == 118
+                     || elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc] == 119
+                     || elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc] == 116
+                     || elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc] == 117))
+         || (l == 5 && elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc] == 233)
+         || (l == 6 && elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc] == 15
+                    && elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc + 1] >= 130
+                    && elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + pc + 1] <= 135) then
+        x86_insn_jmp19(
+            elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12)
+                .. text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16)],
+            u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16),
+            bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)
+                .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)],
+            idx, pc, l)
+    else if x86_insn_ext19(
+            elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12)
+                .. text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16)],
+            u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16), pc, l,
+            bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)
+                .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)],
+            idx) == 1 then 1
+    else if s18.x86_insn_ext18(
+            elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12)
+                .. text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16)],
+            u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16), pc, l,
+            bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)
+                .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)],
+            idx) == 1 then 1
+    else if s17.x86_insn_ext17(
+            elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12)
+                .. text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16)],
+            u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16), pc, l,
+            bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)
+                .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)],
+            idx) == 1 then 1
+    else if s16.x86_insn_ext16(
+            elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12)
+                .. text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16)],
+            u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16),
+            bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)
+                .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)],
+            idx, pc, l) == 1 then 1
+    else s14.x86_insn_matches14_b(elf, en, text_off, roff, rsz, bundle, bn, fi, idx, pc, l)
+}
+
+def x86_code_matches19_from(code, fn_sz, elf, en, text_off, roff, rsz, bundle, bn, fi, n_insns, n_calls, pc, idx, seen_calls) {
+    if pc >= fn_sz then (if idx == n_insns && seen_calls == n_calls then 1 else 0)
+    else if idx >= n_insns then 0
+    else if x86_ilen19(code, fn_sz, pc) == 0 || pc + x86_ilen19(code, fn_sz, pc) > fn_sz then 0
+    else if x86_insn_matches19_b(elf, en, text_off, roff, rsz, bundle, bn, fi, idx, pc, x86_ilen19(code, fn_sz, pc)) == 0 then 0
+    else x86_code_matches19_from(code, fn_sz, elf, en, text_off, roff, rsz, bundle, bn, fi, n_insns, n_calls,
+            pc + x86_ilen19(code, fn_sz, pc), idx + 1,
+            if x86_ilen19(code, fn_sz, pc) == 5 && code[pc] == 232 then seen_calls + 1 else seen_calls)
+}
+
+def x86_code_matches19_b(elf, en, text_off, roff, rsz, bundle, bn, fi) {
+    if u32_le(bundle, 16) + (fi + 1) * 64 > bn then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) < 1
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) > 512
+         || text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16) > en then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) < 32
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > 262144
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > bn then 0
+    else if u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)) < 1
+         || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)) > 256
+         || 32 + u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)) * 16 > u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) then 0
+    else x86_code_matches19_from(
+        elf[text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12)
+            .. text_off + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16)],
+        u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 16),
+        elf, en, text_off, roff, rsz, bundle, bn, fi,
+        u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)),
+        u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 48), 0, 0, 0)
+}
+
+fn v_x86_ilen19(code: n bytes, n: number, pc: number) -> u64
+    requires n <= 512, pc <= n
+    returns x86_ilen19(code, n, pc) below 8
+    trace depends on code, n, pc
+{
+    if pc >= n { return 0 }
+    let l18: u64 := s18.v_x86_ilen18(code, n, pc)
+    if l18 != 0 { return l18 }
+    let b0: u64 := code[pc]
+    if b0 == 136 {
+        if pc + 2 <= n {
+            let b1: u64 := code[pc + 1]
+            if b1 < 64 {
+                let rm: u64 := b1 & 7
+                if rm != 4 {
+                    if rm != 5 {
+                        if ((b1 >> 3) & 7) < 4 { return 2 }
+                    }
+                }
+            }
+        }
+        return 0
+    }
+    if b0 == 137 {
+        if pc + 2 <= n {
+            let b1: u64 := code[pc + 1]
+            if b1 < 64 {
+                let rm: u64 := b1 & 7
+                if rm != 4 {
+                    if rm != 5 { return 2 }
+                }
+            }
+        }
+        return 0
+    }
+    if b0 == 64 || b0 == 65 || b0 == 68 || b0 == 69 {
+        if pc + 3 <= n {
+            let b1: u64 := code[pc + 1]
+            if b1 == 136 || b1 == 137 {
+                let b2: u64 := code[pc + 2]
+                if b2 < 64 {
+                    let rm: u64 := b2 & 7
+                    if rm != 4 {
+                        if rm != 5 { return 3 }
+                    }
+                }
+            }
+        }
+        return 0
+    }
+    if b0 == 72 || b0 == 73 || b0 == 76 || b0 == 77 {
+        if pc + 4 <= n {
+            if code[pc + 1] == 15 {
+                let b2: u64 := code[pc + 2]
+                if b2 >= 66 {
+                    if b2 <= 71 {
+                        if code[pc + 3] >= 192 { return 4 }
+                    }
+                }
+            }
+        }
+    }
+    return 0
+}
+
+fn v_x86_insn_ext19(code: n bytes, n: number, pc: number, l: number, prog: pn bytes, pn: number, idx: number) -> u64
+    requires n <= 512, pn <= 262144, idx < 256, pc + l <= n, l >= 1, l <= 7, 32 + (idx + 1) * 16 <= pn
+    returns x86_insn_ext19(code, n, pc, l, prog, idx) below 2
+    trace depends on code, n, pc, l, prog, pn, idx
+{
+    let b0: u64 := code[pc]
+    if l == 2 {
+        if b0 == 136 || b0 == 137 {
+            let b1: u64 := code[pc + 1]
+            if b1 < 64 {
+                let rm: u64 := b1 & 7
+                let rg: u64 := (b1 >> 3) & 7
+                if rm != 4 {
+                    if rm != 5 {
+                        if b0 == 136 {
+                            if rg >= 4 { return 0 }
+                        }
+                        let addr: u64 := s14.v_x86_to_reg16(rm)
+                        let val: u64 := s14.v_x86_to_reg16(rg)
+                        if addr >= 16 { return 0 }
+                        if val >= 16 { return 0 }
+                        let op: u64 := select(b0 == 136, 26, 27)
+                        return s14.v_rec4_eq(prog, pn, 32 + (idx << 4), op, addr, val, 0)
+                    }
+                }
+            }
+        }
+        return 0
+    }
+    if l == 3 {
+        if b0 == 64 || b0 == 65 || b0 == 68 || b0 == 69 {
+            let b1: u64 := code[pc + 1]
+            if b1 == 136 || b1 == 137 {
+                let b2: u64 := code[pc + 2]
+                if b2 < 64 {
+                    let rm: u64 := b2 & 7
+                    if rm != 4 {
+                        if rm != 5 {
+                            let addr: u64 := s14.v_x86_to_reg16(((b0 & 1) << 3) + rm)
+                            let val: u64 := s14.v_x86_to_reg16((((b0 >> 2) & 1) << 3) + ((b2 >> 3) & 7))
+                            if addr >= 16 { return 0 }
+                            if val >= 16 { return 0 }
+                            let op: u64 := select(b1 == 136, 26, 27)
+                            return s14.v_rec4_eq(prog, pn, 32 + (idx << 4), op, addr, val, 0)
+                        }
+                    }
+                }
+            }
+        }
+        return 0
+    }
+    if l == 4 {
+        if b0 == 72 || b0 == 73 || b0 == 76 || b0 == 77 {
+            if code[pc + 1] == 15 {
+                let b2: u64 := code[pc + 2]
+                if b2 >= 66 {
+                    if b2 <= 71 {
+                        let b3: u64 := code[pc + 3]
+                        if b3 >= 192 {
+                            let dst: u64 := s14.v_x86_to_reg16((((b0 >> 2) & 1) << 3) + ((b3 >> 3) & 7))
+                            let src: u64 := s14.v_x86_to_reg16(((b0 & 1) << 3) + (b3 & 7))
+                            if dst >= 16 { return 0 }
+                            if src >= 16 { return 0 }
+                            var c: u64 := 6
+                            if b2 == 66 { c := 0 }
+                            else if b2 == 67 { c := 1 }
+                            else if b2 == 70 { c := 2 }
+                            else if b2 == 71 { c := 3 }
+                            else if b2 == 68 { c := 4 }
+                            else if b2 == 69 { c := 5 }
+                            return s14.v_rec4_eq(prog, pn, 32 + (idx << 4), 28, dst, src, (dst << 4) + c)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0
+}
+
+fn v_x86_off_to_idx19(code: n bytes, n: number, target: number) -> u64
+    requires n <= 512, target <= n
+    returns x86_off_to_idx19(code, n, target, 0, 0) below 257
+    trace depends on code, n, target
+{
+    var pos: u64 := 0
+    var idx: u64 := 0
+    while pos < n
+        maintains pos <= n, idx <= 256
+        maintains x86_off_to_idx19(code, n, target, pos, idx) == x86_off_to_idx19(code, n, target, 0, 0)
+        decreases n - pos
+    {
+        if pos == target {
+            if idx < 256 { return idx }
+            return 256
+        }
+        if pos > target { return 256 }
+        if idx >= 256 { return 256 }
+        let l: u64 := v_x86_ilen19(code, n, pos)
+        if l == 0 { return 256 }
+        if pos + l > n { return 256 }
+        pos += l
+        idx += 1
+    }
+    if pos == target {
+        if idx < 256 { return idx }
+    }
+    return 256
+}
+
+fn v_x86_jmp8_19(code: n bytes, n: number, prog: pn bytes, pn: number, idx: number, pc: number) -> u64
+    requires n <= 512, pn <= 262144, idx < 256, pc + 2 <= n, 32 + (idx + 1) * 16 <= pn
+    returns x86_jmp8_19(code, n, prog, idx, pc) below 2
+    trace depends on code, n, prog, pn, idx, pc
+{
+    let b0: u64 := code[pc]
+    let roff: u64 := 32 + (idx << 4)
+    if b0 == 235 {
+        let rel8: u64 := code[pc + 1]
+        var tgt: u64 := 0
+        if rel8 < 128 { tgt := pc + 2 + rel8 }
+        else {
+            if pc + 2 + rel8 < 256 { return 0 }
+            tgt := pc + 2 + rel8 - 256
+        }
+        if tgt >= n { return 0 }
+        let ti: u64 := v_x86_off_to_idx19(code, n, tgt)
+        if ti >= 256 { return 0 }
+        return s14.v_rec4_eq(prog, pn, roff, 11, 0, 0, ti)
+    }
+    var c8: u64 := 6
+    if b0 == 114 { c8 := 0 }
+    else if b0 == 115 { c8 := 1 }
+    else if b0 == 118 { c8 := 2 }
+    else if b0 == 119 { c8 := 3 }
+    else if b0 == 116 { c8 := 4 }
+    else if b0 == 117 { c8 := 5 }
+    if c8 < 6 {
+        let rel8: u64 := code[pc + 1]
+        var tgt: u64 := 0
+        if rel8 < 128 { tgt := pc + 2 + rel8 }
+        else {
+            if pc + 2 + rel8 < 256 { return 0 }
+            tgt := pc + 2 + rel8 - 256
+        }
+        if tgt >= n { return 0 }
+        let ti: u64 := v_x86_off_to_idx19(code, n, tgt)
+        if ti >= 256 { return 0 }
+        return s14.v_rec4_eq(prog, pn, roff, 10, c8, 0, ti)
+    }
+    return 0
+}
+
+fn v_x86_jmp32_19(code: n bytes, n: number, prog: pn bytes, pn: number, idx: number, pc: number, l: number) -> u64
+    requires n <= 512, pn <= 262144, idx < 256, pc + l <= n, l >= 1, l <= 7, 32 + (idx + 1) * 16 <= pn
+    returns x86_jmp32_19(code, n, prog, idx, pc, l) below 2
+    trace depends on code, n, prog, pn, idx, pc, l
+{
+    let b0: u64 := code[pc]
+    let roff: u64 := 32 + (idx << 4)
+    if l == 5 {
+        if b0 == 233 {
+            let rel32: u64 := code.u32(pc + 1)
+            var tgt: u64 := 0
+            if rel32 < 2147483648 { tgt := pc + 5 + rel32 }
+            else {
+                if pc + 5 + rel32 < 4294967296 { return 0 }
+                tgt := pc + 5 + rel32 - 4294967296
+            }
+            if tgt >= n { return 0 }
+            let ti: u64 := v_x86_off_to_idx19(code, n, tgt)
+            if ti >= 256 { return 0 }
+            return s14.v_rec4_eq(prog, pn, roff, 11, 0, 0, ti)
+        }
+        return 0
+    }
+    if l == 6 {
+        if b0 == 15 {
+            let b1: u64 := code[pc + 1]
+            var c32: u64 := 6
+            if b1 == 130 { c32 := 0 }
+            else if b1 == 131 { c32 := 1 }
+            else if b1 == 134 { c32 := 2 }
+            else if b1 == 135 { c32 := 3 }
+            else if b1 == 132 { c32 := 4 }
+            else if b1 == 133 { c32 := 5 }
+            if c32 < 6 {
+                let rel32: u64 := code.u32(pc + 2)
+                var tgt: u64 := 0
+                if rel32 < 2147483648 { tgt := pc + 6 + rel32 }
+                else {
+                    if pc + 6 + rel32 < 4294967296 { return 0 }
+                    tgt := pc + 6 + rel32 - 4294967296
+                }
+                if tgt >= n { return 0 }
+                let ti: u64 := v_x86_off_to_idx19(code, n, tgt)
+                if ti >= 256 { return 0 }
+                return s14.v_rec4_eq(prog, pn, roff, 10, c32, 0, ti)
+            }
+        }
+        return 0
+    }
+    return 0
+}
+
+fn v_x86_insn_jmp19(code: n bytes, stack(x86_64) n: number, prog: pn bytes, stack(x86_64) pn: number, stack(x86_64) idx: number, pc: number, l: number) -> u64
+    requires n <= 512, pn <= 262144, idx < 256, pc + l <= n, l >= 1, l <= 7, 32 + (idx + 1) * 16 <= pn
+    returns x86_insn_jmp19(code, n, prog, idx, pc, l) below 2
+    trace depends on code, n, prog, pn, idx, pc, l
+{
+    if l == 2 { return v_x86_jmp8_19(code, n, prog, pn, idx, pc) }
+    return v_x86_jmp32_19(code, n, prog, pn, idx, pc, l)
+}
+
+fn v_x86_insn_matches19(
+    elf: en bytes, stack(x86_64) en: number,
+    stack(x86_64) text_off: number, stack roff: number, stack(x86_64) rsz: number,
+    bundle: bn bytes, stack(x86_64) bn: number,
+    stack(x86_64) fi: number, stack(x86_64) idx: number, stack(x86_64) pc: number, stack(x86_64) l: number
+) -> u64
+    requires en <= 1048576, text_off <= en, bn <= 16777216, bn >= 32, fi < 16, idx < 256, pc <= 512, l >= 1, l <= 7, roff + rsz <= en
+    returns x86_insn_matches19_b(elf, en, text_off, roff, rsz, bundle, bn, fi, idx, pc, l) below 2
+    trace depends on elf, en, text_off, roff, rsz, bundle, bn, fi, idx, pc, l
+{
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    let d: u64 := tbl_off + (fi << 6)
+    stack let fn_off: u64 := bundle.u32(d + 12)
+    stack let fn_sz: u64 := bundle.u32(d + 16)
+    if fn_sz < 1 { return 0 }
+    if fn_sz > 512 { return 0 }
+    if text_off + fn_off + fn_sz > en { return 0 }
+    if pc + l > fn_sz { return 0 }
+    stack let p_off: u64 := bundle.u32(d + 20)
+    stack let p_len: u64 := bundle.u32(d + 24)
+    if p_len > 262144 { return 0 }
+    if p_off + p_len > bn { return 0 }
+    if 32 + ((idx + 1) << 4) > p_len { return 0 }
+    let b0: u64 := elf[text_off + fn_off + pc]
+    if l == 2 {
+        if b0 == 235 || b0 == 114 || b0 == 115 || b0 == 118 || b0 == 119 || b0 == 116 || b0 == 117 {
+            return v_x86_insn_jmp19(elf + text_off + fn_off, fn_sz, bundle + p_off, p_len, idx, pc, l)
+        }
+    }
+    if l == 5 {
+        if b0 == 233 { return v_x86_insn_jmp19(elf + text_off + fn_off, fn_sz, bundle + p_off, p_len, idx, pc, l) }
+    }
+    if l == 6 {
+        if b0 == 15 {
+            let b1: u64 := elf[text_off + fn_off + pc + 1]
+            if b1 >= 130 {
+                if b1 <= 135 {
+                    return v_x86_insn_jmp19(elf + text_off + fn_off, fn_sz, bundle + p_off, p_len, idx, pc, l)
+                }
+            }
+        }
+    }
+    if v_x86_insn_ext19(elf + text_off + fn_off, fn_sz, pc, l, bundle + p_off, p_len, idx) == 1 { return 1 }
+    if s18.v_x86_insn_ext18(elf + text_off + fn_off, fn_sz, pc, l, bundle + p_off, p_len, idx) == 1 { return 1 }
+    if s17.v_x86_insn_ext17(elf + text_off + fn_off, fn_sz, pc, l, bundle + p_off, p_len, idx) == 1 { return 1 }
+    if s16.v_x86_insn_ext16(elf + text_off + fn_off, fn_sz, bundle + p_off, p_len, idx, pc, l) == 1 { return 1 }
+    return s14.v_x86_insn_matches14(elf, en, text_off, roff, rsz, bundle, bn, fi, idx, pc, l)
+}
+
+fn v_x86_code_loop19(
+    elf: en bytes, stack(x86_64) en: number,
+    stack(x86_64) text_off: number, stack(x86_64) fn_off: number, stack(x86_64) fn_sz: number,
+    stack(x86_64) roff: number, stack(x86_64) rsz: number,
+    stack(x86_64) bundle: bn bytes, stack(x86_64) bn: number,
+    stack(x86_64) fi: number, stack n_insns: number, stack n_calls: number
+) -> u64
+    requires en <= 1048576, text_off <= en, fn_sz >= 1, fn_sz <= 512, text_off + fn_off + fn_sz <= en
+    requires roff + rsz <= en, bn <= 16777216, bn >= 32, fi < 16, n_insns >= 1, n_insns <= 256
+    returns x86_code_matches19_from(
+        elf[text_off + fn_off .. text_off + fn_off + fn_sz], fn_sz,
+        elf, en, text_off, roff, rsz, bundle, bn, fi, n_insns, n_calls, 0, 0, 0) below 2
+    trace depends on elf, en, text_off, fn_off, fn_sz, roff, rsz, bundle, bn, fi, n_insns, n_calls
+{
+    stack var pc: u64 := 0
+    stack var idx: u64 := 0
+    stack var seen: u64 := 0
+    while pc < fn_sz
+        maintains pc <= fn_sz, idx <= n_insns, seen <= idx
+        maintains x86_code_matches19_from(
+            elf[text_off + fn_off .. text_off + fn_off + fn_sz], fn_sz,
+            elf, en, text_off, roff, rsz, bundle, bn, fi, n_insns, n_calls, pc, idx, seen)
+            == x86_code_matches19_from(
+            elf[text_off + fn_off .. text_off + fn_off + fn_sz], fn_sz,
+            elf, en, text_off, roff, rsz, bundle, bn, fi, n_insns, n_calls, 0, 0, 0)
+        decreases fn_sz - pc
+    {
+        if idx >= n_insns { return 0 }
+        stack let l: u64 := v_x86_ilen19(elf + text_off + fn_off, fn_sz, pc)
+        if l == 0 { return 0 }
+        if pc + l > fn_sz { return 0 }
+        if v_x86_insn_matches19(elf, en, text_off, roff, rsz, bundle, bn, fi, idx, pc, l) == 0 { return 0 }
+        if l == 5 {
+            if elf[text_off + fn_off + pc] == 232 { seen += 1 }
+        }
+        pc += l
+        idx += 1
+    }
+    if idx != n_insns { return 0 }
+    if seen != n_calls { return 0 }
+    return 1
+}
+
+fn v_x86_code_matches19(
+    elf: en bytes, stack(x86_64) en: number,
+    stack(x86_64) text_off: number, stack(x86_64) roff: number, stack(x86_64) rsz: number,
+    stack(x86_64) bundle: bn bytes, stack(x86_64) bn: number, stack(x86_64) fi: number
+) -> u64
+    requires en <= 1048576, text_off <= en, bn <= 16777216, bn >= 32, fi < 16, roff + rsz <= en
+    returns x86_code_matches19_b(elf, en, text_off, roff, rsz, bundle, bn, fi) below 2
+    trace depends on elf, en, text_off, roff, rsz, bundle, bn, fi
+{
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    let d: u64 := tbl_off + (fi << 6)
+    let fn_off: u64 := bundle.u32(d + 12)
+    let fn_sz: u64 := bundle.u32(d + 16)
+    if fn_sz < 1 { return 0 }
+    if fn_sz > 512 { return 0 }
+    if text_off + fn_off + fn_sz > en { return 0 }
+    let p_off: u64 := bundle.u32(d + 20)
+    let p_len: u64 := bundle.u32(d + 24)
+    if p_len < 32 { return 0 }
+    if p_len > 262144 { return 0 }
+    if p_off + p_len > bn { return 0 }
+    let n_insns: u64 := bundle.u32(p_off)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > p_len { return 0 }
+    let n_calls: u64 := bundle.u32(d + 48)
+    return v_x86_code_loop19(elf, en, text_off, fn_off, fn_sz, roff, rsz, bundle, bn, fi, n_insns, n_calls)
+}
+
+// ---------------------------------------------------------------------------
+// 3. Writable Buffer Header, `OP_STRB_MEM`/`OP_STR_U32_MEM`, `OP_CSEL`, & CALL
+// ---------------------------------------------------------------------------
+def buf_desc19_ok(tbuf, off, n_args, is_x86, ipm) {
+    if s16.arg_lane_ok(u16_le(tbuf, off), n_args, is_x86) == 0 then 0
+    else if s16.arg_lane_ok(u16_le(tbuf, off + 2), n_args, is_x86) == 0 then 0
+    else if u16_le(tbuf, off) == u16_le(tbuf, off + 2) then 0
+    else if u16_le(tbuf, off + 4) > 1 || u16_le(tbuf, off + 6) > 1 then 0
+    else if u16_le(tbuf, off + 4) == 1 && s14.bit16(ipm, u16_le(tbuf, off) - 1) == 0 then 0
+    else 1
+}
+
+def bufs_desc19_ok_from(tbuf, base, n_bufs, n_args, is_x86, ipm, i) {
+    if i >= n_bufs then 1
+    else if buf_desc19_ok(tbuf, base + i * 8, n_args, is_x86, ipm) == 0 then 0
+    else if s16.buf_bl_unique_from(tbuf, base, i, u16_le(tbuf, base + i * 8), 0) == 0 then 0
+    else bufs_desc19_ok_from(tbuf, base, n_bufs, n_args, is_x86, ipm, i + 1)
+}
+
+def verify_fn_cfg19_hdr_b(bundle, bn, states, sn, tbuf, tn, fi, is_x86) {
+    if bn < 32 || sn < 64 || tn < 16 || fi >= 16 || is_x86 > 1
+       || u32_le(bundle, 16) + (fi + 1) * 64 > bn
+       || u32_le(tbuf, 8) + (fi + 1) * 64 > tn then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > 262144
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > bn
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) < 32 then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 36) < 1
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 36) + is_x86 > 8
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 44) >= 65536 then 0
+    else if s14.verify_fn_entry16_ok(
+            bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)
+                .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)],
+            u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24),
+            states, sn, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 44),
+            u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 36), is_x86) == 0 then 0
+    else if u32_le(tbuf, u32_le(tbuf, 8) + fi * 64) >= 65536
+         || s14.mask_subset16(u32_le(tbuf, u32_le(tbuf, 8) + fi * 64),
+                              s14.entry_reg_valid_spec(u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 36), is_x86)) == 0
+         || u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 4) > 1
+         || u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 8) > 4
+         || bufs_desc19_ok_from(tbuf, u32_le(tbuf, 8) + fi * 64 + 32,
+                                u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 8),
+                                u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 36), is_x86,
+                                u32_le(tbuf, u32_le(tbuf, 8) + fi * 64), 0) == 0
+         || u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 16) > 1
+         || u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 20) > u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 24)
+         || u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 24) >= 268435456
+         || u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 28) != 0 then 0
+    else if u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) < 1
+         || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) > 256
+         || u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 12)
+            + u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) * 16 > tn then 0
+    else if u32_le(tbuf, u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 12)) != u32_le(tbuf, u32_le(tbuf, 8) + fi * 64)
+         || u32_le(tbuf, u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 12) + 4) != 0
+         || u32_le(tbuf, u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 12) + 8) != 16 then 0
+    else 1
+}
+
+fn v_bufs_desc19(
+    tbuf: tn bytes, tn: number, base: number, n_bufs: number, n_args: number, is_x86: number, ipm: number
+) -> u64
+    requires tn <= 4194304, n_bufs <= 4, base + n_bufs * 8 <= tn, n_args >= 1, n_args + is_x86 <= 8, is_x86 <= 1, ipm < 65536
+    returns bufs_desc19_ok_from(tbuf, base, n_bufs, n_args, is_x86, ipm, 0) below 2
+    trace depends on tbuf, tn, base, n_bufs, n_args, is_x86, ipm
+{
+    stack(x86_64) var i: u64 := 0
+    while i < n_bufs
+        maintains i <= n_bufs
+        maintains bufs_desc19_ok_from(tbuf, base, n_bufs, n_args, is_x86, ipm, i)
+                  == bufs_desc19_ok_from(tbuf, base, n_bufs, n_args, is_x86, ipm, 0)
+        decreases n_bufs - i
+    {
+        let off: u64 := base + (i << 3)
+        let bl: u64 := tbuf[off] + (tbuf[off + 1] << 8)
+        let ll: u64 := tbuf[off + 2] + (tbuf[off + 3] << 8)
+        let bp: u64 := tbuf[off + 4] + (tbuf[off + 5] << 8)
+        let brw: u64 := tbuf[off + 6] + (tbuf[off + 7] << 8)
+        if is_x86 == 0 {
+            if bl < 1 { return 0 }
+            if bl > n_args { return 0 }
+            if ll < 1 { return 0 }
+            if ll > n_args { return 0 }
+        } else {
+            if bl < 2 { return 0 }
+            if bl > n_args + 1 { return 0 }
+            if ll < 2 { return 0 }
+            if ll > n_args + 1 { return 0 }
+        }
+        if bl == ll { return 0 }
+        if bp > 1 { return 0 }
+        if brw > 1 { return 0 }
+        if bp == 1 {
+            if s14.v_bit16(ipm, bl - 1) == 0 { return 0 }
+        }
+        if s16.v_buf_bl_unique(tbuf, tn, base, i, bl) == 0 { return 0 }
+        i += 1
+    }
+    return 1
+}
+
+fn v_verify_fn_cfg19_hdr(
+    stack(x86_64) bundle: bn bytes, stack(x86_64) bn: number, stack(x86_64) states: sn bytes, stack(x86_64) sn: number,
+    tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) fi: number, stack(x86_64) is_x86: number
+) -> u64
+    requires bn <= 16777216, sn <= 16777216, tn <= 4194304
+    returns verify_fn_cfg19_hdr_b(bundle, bn, states, sn, tbuf, tn, fi, is_x86) below 2
+    trace depends on bundle, bn, states, sn, tbuf, tn, fi, is_x86
+{
+    if bn < 32 { return 0 }
+    if sn < 64 { return 0 }
+    if tn < 16 { return 0 }
+    if fi >= 16 { return 0 }
+    if is_x86 > 1 { return 0 }
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    let t_tbl: u64 := tbuf.u32(8)
+    if t_tbl + ((fi + 1) << 6) > tn { return 0 }
+    let d: u64 := tbl_off + (fi << 6)
+    let p_off: u64 := bundle.u32(d + 20)
+    let p_len: u64 := bundle.u32(d + 24)
+    if p_len > 262144 { return 0 }
+    if p_off + p_len > bn { return 0 }
+    if p_len < 32 { return 0 }
+    stack let n_args: u64 := bundle.u32(d + 36)
+    if n_args < 1 { return 0 }
+    if n_args + is_x86 > 8 { return 0 }
+    let fi_cm: u64 := bundle.u32(d + 44)
+    if fi_cm >= 65536 { return 0 }
+    if s14.v_verify_fn_entry16(bundle + p_off, p_len, states, sn, fi_cm, n_args, is_x86) == 0 { return 0 }
+    stack let td: u64 := t_tbl + (fi << 6)
+    stack let ipm: u64 := tbuf.u32(td)
+    if ipm >= 65536 { return 0 }
+    let erv: u64 := s14.v_entry_reg_valid(n_args, is_x86)
+    if s14.v_mask_subset16(ipm, erv) == 0 { return 0 }
+    if tbuf.u32(td + 4) > 1 { return 0 }
+    let nb: u64 := tbuf.u32(td + 8)
+    if nb > 4 { return 0 }
+    if v_bufs_desc19(tbuf, tn, td + 32, nb, n_args, is_x86, ipm) == 0 { return 0 }
+    if tbuf.u32(td + 16) > 1 { return 0 }
+    let wlo: u64 := tbuf.u32(td + 20)
+    let whi: u64 := tbuf.u32(td + 24)
+    if wlo > whi { return 0 }
+    if whi >= 268435456 { return 0 }
+    if tbuf.u32(td + 28) != 0 { return 0 }
+    let n_states: u64 := bundle.u32(p_off + 12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    let st_off: u64 := tbuf.u32(td + 12)
+    if st_off + (n_states << 4) > tn { return 0 }
+    if tbuf.u32(st_off) != ipm { return 0 }
+    if tbuf.u32(st_off + 4) != 0 { return 0 }
+    if tbuf.u32(st_off + 8) != 16 { return 0 }
+    return 1
+}
+
+// 3a. Memory Store Bounds & Step (`OP_STRB_MEM = 26`, `OP_STR_U32_MEM = 27`)
+def fp_preserve19(s_fv, fp, s_fp) {
+    if s_fp == (if s_fv == 0 then 0 else fp) then 1 else 0
+}
+
+def str_pub_ok19(bp, pm, val) {
+    if bp > 1 then 0
+    else if bp == 1 && s14.bit16(pm, val) == 0 then 0
+    else 1
+}
+
+def str_bias19(op) {
+    if op == 26 then 0 else 3
+}
+
+fn v_fp_preserve19(s_fv: number, fp: number, s_fp: number) -> u64
+    requires fp <= 1
+    returns fp_preserve19(s_fv, fp, s_fp) below 2
+    trace depends on s_fv, fp, s_fp
+{
+    if s_fv == 0 {
+        if s_fp == 0 { return 1 }
+        return 0
+    }
+    if s_fp == fp { return 1 }
+    return 0
+}
+
+fn v_str_pub_ok19(bp: number, pm: number, val: number) -> u64
+    requires pm < 65536, val < 16
+    returns str_pub_ok19(bp, pm, val) below 2
+    trace depends on bp, pm, val
+{
+    if bp > 1 { return 0 }
+    if bp == 1 {
+        if s14.v_bit16(pm, val) == 0 { return 0 }
+    }
+    return 1
+}
+
+fn v_str_bias19(op: number) -> u64
+    returns str_bias19(op) below 4
+    trace depends on op
+{
+    if op == 26 { return 0 }
+    return 3
+}
+
+def step_str19_ok(states, sn, certs, cn, rows_off, si, addr, bl, ll, bias) {
+    if bl < 1 || bl > 16 || ll < 1 || ll > 16 || bias > 3 then 0
+    else if u32_le(states, si * 64 + 4) > 64 then 0
+    else if rows_off + (u32_le(states, 8) + 16) * 512 > sn
+         || rows_off + (u32_le(states, si * 64 + 8) + 16) * 512 > sn
+         || rows_off + (u32_le(states, si * 64 + 16) + u32_le(states, si * 64 + 4)) * 512 > sn then 0
+    else if u32_le(states, si * 64 + 32) > cn || u32_le(states, si * 64 + 36) + 512 > cn then 0
+    else if s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4),
+                                certs, cn, u32_le(states, si * 64 + 32)) == 0
+         || s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4),
+                                certs, cn, u32_le(states, si * 64 + 32)) + 512 > cn then 0
+    else if s8.row_lin95_ok(
+                certs[s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4),
+                                          certs, cn, u32_le(states, si * 64 + 32))
+                   .. s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4),
+                                          certs, cn, u32_le(states, si * 64 + 32)) + 512],
+                states[rows_off + (u32_le(states, 8) + bl - 1) * 512 .. rows_off + (u32_le(states, 8) + bl) * 512],
+                states[rows_off + (u32_le(states, si * 64 + 8) + addr) * 512 .. rows_off + (u32_le(states, si * 64 + 8) + addr + 1) * 512],
+                25, 1) == 0 then 0
+    else if s8.row_lin95_ok(
+                certs[u32_le(states, si * 64 + 36) .. u32_le(states, si * 64 + 36) + 512],
+                states[rows_off + (u32_le(states, si * 64 + 8) + addr) * 512 .. rows_off + (u32_le(states, si * 64 + 8) + addr + 1) * 512],
+                states[rows_off + (u32_le(states, 8) + bl - 1) * 512 .. rows_off + (u32_le(states, 8) + bl) * 512],
+                9, 0) == 0 then 0
+    else if s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4),
+                                certs, cn, u32_le(states, si * 64 + 36) + 512) == 0
+         || s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4),
+                                certs, cn, u32_le(states, si * 64 + 36) + 512) + 512 > cn then 0
+    else s8.row_lin95_ok(
+                certs[s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4),
+                                          certs, cn, u32_le(states, si * 64 + 36) + 512)
+                   .. s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4),
+                                          certs, cn, u32_le(states, si * 64 + 36) + 512) + 512],
+                certs[u32_le(states, si * 64 + 36) .. u32_le(states, si * 64 + 36) + 512],
+                states[rows_off + (u32_le(states, 8) + ll - 1) * 512 .. rows_off + (u32_le(states, 8) + ll) * 512],
+                9, bias)
+}
+
+def str_tbuf_hdr19(tbuf, tn, td_off, n_states, si, succ, s_fv) {
+    if td_off + 64 > tn || u32_le(tbuf, td_off + 8) > 4
+       || u32_le(tbuf, td_off + 12) + n_states * 16 > tn then 0
+    else if u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16) >= 65536
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 4) > 1
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 8) < 16
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 8) > 31
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 12) >= u32_le(tbuf, td_off + 8)
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + succ * 16)
+            != u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16)
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + succ * 16 + 8)
+            != u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 8) then 0
+    else fp_preserve19(s_fv, u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 4),
+                       u32_le(tbuf, u32_le(tbuf, td_off + 12) + succ * 16 + 4))
+}
+
+fn v_str_tbuf_hdr19(
+    tbuf: tn bytes, tn: number, td_off: number, n_states: number, si: number, succ: number, s_fv: number
+) -> u64
+    requires tn <= 4194304, td_off <= 4194304, n_states >= 1, n_states <= 256, si < n_states, succ < n_states
+    returns str_tbuf_hdr19(tbuf, tn, td_off, n_states, si, succ, s_fv) below 2
+    trace depends on tbuf, tn, td_off, n_states, si, succ, s_fv
+{
+    if td_off + 64 > tn { return 0 }
+    let nb: u64 := tbuf.u32(td_off + 8)
+    if nb > 4 { return 0 }
+    let st_off: u64 := tbuf.u32(td_off + 12)
+    if st_off + (n_states << 4) > tn { return 0 }
+    let pm: u64 := tbuf.u32(st_off + (si << 4))
+    if pm >= 65536 { return 0 }
+    let fp: u64 := tbuf.u32(st_off + (si << 4) + 4)
+    if fp > 1 { return 0 }
+    let nv: u64 := tbuf.u32(st_off + (si << 4) + 8)
+    if nv < 16 { return 0 }
+    if nv > 31 { return 0 }
+    if tbuf.u32(st_off + (si << 4) + 12) >= nb { return 0 }
+    if tbuf.u32(st_off + (succ << 4)) != pm { return 0 }
+    if tbuf.u32(st_off + (succ << 4) + 8) != nv { return 0 }
+    return v_fp_preserve19(s_fv, fp, tbuf.u32(st_off + (succ << 4) + 4))
+}
+
+def check_ext_str19_hdr(prog, pn, states, sn, tbuf, tn, td_off, si) {
+    if pn < 32 || sn < 64 || td_off + 64 > tn then 0
+    else if u32_le(prog, 0) < 1 || u32_le(prog, 0) > 256
+         || 32 + u32_le(prog, 0) * 16 > pn
+         || u32_le(prog, 12) < 1 || u32_le(prog, 12) > 256 || si >= u32_le(prog, 12)
+         || u32_le(prog, 12) * 64 > sn || u32_le(prog, 24) > sn then 0
+    else if u32_le(states, si * 64) >= u32_le(prog, 0)
+         || u32_le(states, si * 64 + 24) <= si || u32_le(states, si * 64 + 24) >= u32_le(prog, 12)
+         || u32_le(states, si * 64 + 56) >= 65536 || u32_le(states, si * 64 + 60) >= 268435456 then 0
+    else if str_tbuf_hdr19(tbuf, tn, td_off, u32_le(prog, 12), si, u32_le(states, si * 64 + 24),
+                           u32_le(states, u32_le(states, si * 64 + 24) * 64 + 20)) == 0 then 0
+    else if u32_le(prog, 32 + u32_le(states, si * 64) * 16) < 26
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16) > 27
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4) >= 16
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 8) >= 16 then 0
+    else if s14.bit16(u32_le(states, si * 64 + 56), u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4)) == 0
+         || s14.bit16(u32_le(states, si * 64 + 56), u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 8)) == 0 then 0
+    else if s14.step_hdr_ok(states, si, u32_le(states, si * 64 + 24), u32_le(states, si * 64),
+                            u32_le(states, si * 64 + 56), u32_le(states, si * 64 + 60)) == 0
+         || u32_le(states, u32_le(states, si * 64 + 24) * 64 + 8) != u32_le(states, si * 64 + 8) then 0
+    else s14.flag_edge_preserve(states, si, u32_le(states, si * 64 + 24))
+}
+
+def check_ext_str19(prog, pn, states, sn, certs, cn, tbuf, tn, td_off, si) {
+    if pn < 32 || sn < 64 || td_off + 64 > tn then 0
+    else if u32_le(prog, 0) < 1 || u32_le(prog, 0) > 256
+         || 32 + u32_le(prog, 0) * 16 > pn
+         || u32_le(prog, 12) < 1 || u32_le(prog, 12) > 256 || si >= u32_le(prog, 12)
+         || u32_le(prog, 12) * 64 > sn || u32_le(prog, 24) > sn
+         || u32_le(states, si * 64) >= u32_le(prog, 0)
+         || u32_le(tbuf, td_off + 12) + u32_le(prog, 12) * 16 > tn
+         || u32_le(tbuf, td_off + 8) > 4
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16) >= 65536
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 12) >= u32_le(tbuf, td_off + 8)
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4) >= 16
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 8) >= 16 then 0
+    else if check_ext_str19_hdr(prog, pn, states, sn, tbuf, tn, td_off, si) == 0 then 0
+    else if s14.bit16(u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16),
+                      u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4)) == 0 then 0
+    else if u16_le(tbuf, td_off + 32 + u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 12) * 8 + 6) != 1
+         || str_pub_ok19(u16_le(tbuf, td_off + 32 + u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 12) * 8 + 4),
+                         u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16),
+                         u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 8)) == 0 then 0
+    else step_str19_ok(states, sn, certs, cn, u32_le(prog, 24), si,
+            u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4),
+            u16_le(tbuf, td_off + 32 + u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 12) * 8),
+            u16_le(tbuf, td_off + 32 + u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 12) * 8 + 2),
+            str_bias19(u32_le(prog, 32 + u32_le(states, si * 64) * 16)))
+}
+
+fn v_step_str19(
+    states: sn bytes, stack(x86_64) sn: number, certs: cn bytes, stack(x86_64) cn: number,
+    stack(x86_64) rows_off: number, stack(x86_64) si: number, stack(x86_64) addr: number,
+    stack(x86_64) bl: number, stack(x86_64) ll: number, stack bias: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, rows_off <= sn, si < 256, addr < 16, (si + 1) * 64 <= sn
+    returns step_str19_ok(states, sn, certs, cn, rows_off, si, addr, bl, ll, bias) below 2
+    trace depends on states, sn, certs, cn, rows_off, si, addr, bl, ll, bias
+{
+    if bl < 1 { return 0 }
+    if bl > 16 { return 0 }
+    if ll < 1 { return 0 }
+    if ll > 16 { return 0 }
+    if bias > 3 { return 0 }
+    stack(arm64) let nf: u64 := states.u32((si << 6) + 4)
+    if nf > 64 { return 0 }
+    stack let e_rb: u64 := rows_off + (states.u32(8) << 9)
+    stack let rb: u64 := rows_off + (states.u32((si << 6) + 8) << 9)
+    stack(arm64) let fb: u64 := rows_off + (states.u32((si << 6) + 16) << 9)
+    if e_rb + 8192 > sn { return 0 }
+    if rb + 8192 > sn { return 0 }
+    if fb + (nf << 9) > sn { return 0 }
+    let c0: u64 := states.u32((si << 6) + 32)
+    stack(arm64) let c1: u64 := states.u32((si << 6) + 36)
+    if c0 > cn { return 0 }
+    if c1 + 512 > cn { return 0 }
+    let g0: u64 := s8.v_cert_sound95(states, sn, fb, nf, certs, cn, c0)
+    if g0 == 0 { return 0 }
+    if g0 + 512 > cn { return 0 }
+    stack let base_off: u64 := e_rb + ((bl - 1) << 9)
+    stack(x86_64) let addr_off: u64 := rb + (addr << 9)
+    if s8.v_row_lin95(certs + g0, states + base_off, states + addr_off, 512, 25, 1, 0) == 0 { return 0 }
+    if s8.v_row_lin95(certs + c1, states + addr_off, states + base_off, 512, 9, 0, 0) == 0 { return 0 }
+    let g1: u64 := s8.v_cert_sound95(states, sn, fb, nf, certs, cn, c1 + 512)
+    if g1 == 0 { return 0 }
+    if g1 + 512 > cn { return 0 }
+    let len_off: u64 := e_rb + ((ll - 1) << 9)
+    return s8.v_row_lin95(certs + g1, certs + c1, states + len_off, 512, 9, bias, 0)
+}
+
+fn v_ext_op_str19_hdr(
+    prog: pn bytes, stack(x86_64) pn: number,
+    stack(x86_64) states: sn bytes, stack(x86_64) sn: number,
+    tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) td_off: number, stack(x86_64) si: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, tn <= 4194304, td_off <= 4194304, si < 256
+    returns check_ext_str19_hdr(prog, pn, states, sn, tbuf, tn, td_off, si) below 2
+    trace depends on prog, pn, states, sn, tbuf, tn, td_off, si
+{
+    if pn < 32 { return 0 }
+    if sn < 64 { return 0 }
+    if td_off + 64 > tn { return 0 }
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    if (n_states << 6) > sn { return 0 }
+    if prog.u32(24) > sn { return 0 }
+    let sh: u64 := si << 6
+    stack(x86_64) let pc: u64 := states.u32(sh)
+    if pc >= n_insns { return 0 }
+    let succ: u64 := states.u32(sh + 24)
+    if succ <= si { return 0 }
+    if succ >= n_states { return 0 }
+    let rv: u64 := states.u32(sh + 56)
+    if rv >= 65536 { return 0 }
+    let fm: u64 := states.u32(sh + 60)
+    if fm >= 268435456 { return 0 }
+    if v_str_tbuf_hdr19(tbuf, tn, td_off, n_states, si, succ, states.u32((succ << 6) + 20)) == 0 { return 0 }
+    let io: u64 := 32 + (pc << 4)
+    let op: u64 := prog.u32(io)
+    if op < 26 { return 0 }
+    if op > 27 { return 0 }
+    let addr: u64 := prog.u32(io + 4)
+    let val: u64 := prog.u32(io + 8)
+    if addr >= 16 { return 0 }
+    if val >= 16 { return 0 }
+    if s14.v_bit16(rv, addr) == 0 { return 0 }
+    if s14.v_bit16(rv, val) == 0 { return 0 }
+    if s14.v_step_hdr_ok(states, sn, si, succ, pc, rv, fm) == 0 { return 0 }
+    if states.u32((succ << 6) + 8) != states.u32(sh + 8) { return 0 }
+    return s14.v_flag_edge_preserve(states, sn, si, succ)
+}
+
+fn v_ext_op_str19(
+    prog: pn bytes, stack(x86_64) pn: number,
+    stack(x86_64) states: sn bytes, stack(x86_64) sn: number,
+    stack(x86_64) certs: cn bytes, stack(x86_64) cn: number,
+    tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) td_off: number, stack(x86_64) si: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, cn <= 16777216, tn <= 4194304, td_off <= 4194304, si < 256
+    returns check_ext_str19(prog, pn, states, sn, certs, cn, tbuf, tn, td_off, si) below 2
+    trace depends on prog, pn, states, sn, certs, cn, tbuf, tn, td_off, si
+{
+    if pn < 32 { return 0 }
+    if sn < 64 { return 0 }
+    if td_off + 64 > tn { return 0 }
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    if (n_states << 6) > sn { return 0 }
+    stack let rows_off: u64 := prog.u32(24)
+    if rows_off > sn { return 0 }
+    let pc: u64 := states.u32(si << 6)
+    if pc >= n_insns { return 0 }
+    let st_off: u64 := tbuf.u32(td_off + 12)
+    if st_off + (n_states << 4) > tn { return 0 }
+    let nb: u64 := tbuf.u32(td_off + 8)
+    if nb > 4 { return 0 }
+    stack(x86_64) let pm: u64 := tbuf.u32(st_off + (si << 4))
+    if pm >= 65536 { return 0 }
+    stack let aux: u64 := tbuf.u32(st_off + (si << 4) + 12)
+    if aux >= nb { return 0 }
+    let io: u64 := 32 + (pc << 4)
+    stack let addr: u64 := prog.u32(io + 4)
+    stack let val: u64 := prog.u32(io + 8)
+    if addr >= 16 { return 0 }
+    if val >= 16 { return 0 }
+    if v_ext_op_str19_hdr(prog, pn, states, sn, tbuf, tn, td_off, si) == 0 { return 0 }
+    if s14.v_bit16(pm, addr) == 0 { return 0 }
+    let boff: u64 := td_off + 32 + (aux << 3)
+    let brw: u64 := tbuf[boff + 6] + (tbuf[boff + 7] << 8)
+    if brw != 1 { return 0 }
+    let bp: u64 := tbuf[boff + 4] + (tbuf[boff + 5] << 8)
+    if v_str_pub_ok19(bp, pm, val) == 0 { return 0 }
+    let bl: u64 := tbuf[boff] + (tbuf[boff + 1] << 8)
+    let ll: u64 := tbuf[boff + 2] + (tbuf[boff + 3] << 8)
+    let bias: u64 := v_str_bias19(prog.u32(io))
+    return v_step_str19(states, sn, certs, cn, rows_off, si, addr, bl, ll, bias)
+}
+
+// 3b. Constant-Time Branchless Select (`OP_CSEL = 28`)
+def step_csel_bounds19_ok(states, sn, certs, cn, rows_off, si, rt, rf, nv, lo_off, hi_off, c_tlo, c_flo, c_thi, c_fhi) {
+    if u32_le(states, si * 64 + 4) > 62
+       || rows_off + (u32_le(states, si * 64 + 8) + 16) * 512 > sn
+       || rows_off + (u32_le(states, si * 64 + 16) + u32_le(states, si * 64 + 4)) * 512 > sn
+       || lo_off + 512 > cn || hi_off + 512 > cn
+       || c_tlo > cn || c_flo > cn || c_thi > cn || c_fhi > cn then 0
+    else if s16.row_lanes_le_from(certs[lo_off .. lo_off + 512], nv, 1) == 0
+         || s16.row_lanes_le_from(certs[hi_off .. hi_off + 512], nv, 1) == 0 then 0
+    else if s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_tlo) == 0
+         || s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_tlo) + 512 > cn
+         || s8.row_lin95_ok(
+                certs[s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_tlo)
+                   .. s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_tlo) + 512],
+                certs[lo_off .. lo_off + 512],
+                states[rows_off + (u32_le(states, si * 64 + 8) + rt) * 512 .. rows_off + (u32_le(states, si * 64 + 8) + rt + 1) * 512],
+                25, 1) == 0 then 0
+    else if s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_flo) == 0
+         || s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_flo) + 512 > cn
+         || s8.row_lin95_ok(
+                certs[s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_flo)
+                   .. s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_flo) + 512],
+                certs[lo_off .. lo_off + 512],
+                states[rows_off + (u32_le(states, si * 64 + 8) + rf) * 512 .. rows_off + (u32_le(states, si * 64 + 8) + rf + 1) * 512],
+                25, 1) == 0 then 0
+    else if s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_thi) == 0
+         || s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_thi) + 512 > cn
+         || s8.row_lin95_ok(
+                certs[s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_thi)
+                   .. s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_thi) + 512],
+                states[rows_off + (u32_le(states, si * 64 + 8) + rt) * 512 .. rows_off + (u32_le(states, si * 64 + 8) + rt + 1) * 512],
+                certs[hi_off .. hi_off + 512],
+                25, 1) == 0 then 0
+    else if s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_fhi) == 0
+         || s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_fhi) + 512 > cn then 0
+    else s8.row_lin95_ok(
+            certs[s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_fhi)
+               .. s8.cert_sound95(states, rows_off + u32_le(states, si * 64 + 16) * 512, u32_le(states, si * 64 + 4), certs, cn, c_fhi) + 512],
+            states[rows_off + (u32_le(states, si * 64 + 8) + rf) * 512 .. rows_off + (u32_le(states, si * 64 + 8) + rf + 1) * 512],
+            certs[hi_off .. hi_off + 512],
+            25, 1)
+}
+
+def step_csel19_ok(states, sn, certs, cn, rows_off, si, succ, dst, rt, rf, nv) {
+    if u32_le(states, si * 64 + 4) > 62
+       || u32_le(states, succ * 64 + 4) != u32_le(states, si * 64 + 4) + 2 then 0
+    else if rows_off + (u32_le(states, si * 64 + 8) + 16) * 512 > sn
+         || rows_off + (u32_le(states, succ * 64 + 8) + 16) * 512 > sn
+         || rows_off + (u32_le(states, si * 64 + 16) + u32_le(states, si * 64 + 4)) * 512 > sn
+         || rows_off + (u32_le(states, succ * 64 + 16) + u32_le(states, succ * 64 + 4)) * 512 > sn then 0
+    else if u32_le(states, si * 64 + 44) > cn || u32_le(states, si * 64 + 44) + 24 > cn then 0
+    else if u32_le(certs, u32_le(states, si * 64 + 44)) + 512 > cn
+         || u32_le(certs, u32_le(states, si * 64 + 44) + 4) + 512 > cn then 0
+    else if step_csel_bounds19_ok(states, sn, certs, cn, rows_off, si, rt, rf, nv,
+                u32_le(certs, u32_le(states, si * 64 + 44)),
+                u32_le(certs, u32_le(states, si * 64 + 44) + 4),
+                u32_le(certs, u32_le(states, si * 64 + 44) + 8),
+                u32_le(certs, u32_le(states, si * 64 + 44) + 12),
+                u32_le(certs, u32_le(states, si * 64 + 44) + 16),
+                u32_le(certs, u32_le(states, si * 64 + 44) + 20)) == 0 then 0
+    else if s14.regs_frame16_from(states, rows_off + u32_le(states, si * 64 + 8) * 512,
+                                  rows_off + u32_le(states, succ * 64 + 8) * 512, dst, 0) == 0
+         || s8.unit_var_row_from(states[rows_off + (u32_le(states, succ * 64 + 8) + dst) * 512
+                                     .. rows_off + (u32_le(states, succ * 64 + 8) + dst + 1) * 512], nv + 1, 0) == 0
+         || s8.facts_eq95_from(states, rows_off + u32_le(states, si * 64 + 16) * 512,
+                               states, rows_off + u32_le(states, succ * 64 + 16) * 512,
+                               u32_le(states, si * 64 + 4), 0) == 0
+         || s8.row_lin95_ok(
+                states[rows_off + (u32_le(states, succ * 64 + 16) + u32_le(states, si * 64 + 4)) * 512
+                    .. rows_off + (u32_le(states, succ * 64 + 16) + u32_le(states, si * 64 + 4) + 1) * 512],
+                states[rows_off + (u32_le(states, succ * 64 + 8) + dst) * 512
+                    .. rows_off + (u32_le(states, succ * 64 + 8) + dst + 1) * 512],
+                certs[u32_le(certs, u32_le(states, si * 64 + 44)) .. u32_le(certs, u32_le(states, si * 64 + 44)) + 512],
+                9, 0) == 0 then 0
+    else s8.row_lin95_ok(
+            states[rows_off + (u32_le(states, succ * 64 + 16) + u32_le(states, si * 64 + 4) + 1) * 512
+                .. rows_off + (u32_le(states, succ * 64 + 16) + u32_le(states, si * 64 + 4) + 2) * 512],
+            certs[u32_le(certs, u32_le(states, si * 64 + 44) + 4) .. u32_le(certs, u32_le(states, si * 64 + 44) + 4) + 512],
+            states[rows_off + (u32_le(states, succ * 64 + 8) + dst) * 512
+                .. rows_off + (u32_le(states, succ * 64 + 8) + dst + 1) * 512],
+            9, 0)
+}
+
+def csel_pub19(fp, pm, rt, rf) {
+    if fp == 1 && s14.bit16(pm, rt) == 1 && s14.bit16(pm, rf) == 1 then 1 else 0
+}
+
+fn v_csel_pub19(fp: number, pm: number, rt: number, rf: number) -> u64
+    requires fp <= 1, pm < 65536, rt < 16, rf < 16
+    returns csel_pub19(fp, pm, rt, rf) below 2
+    trace depends on fp, pm, rt, rf
+{
+    if fp == 0 { return 0 }
+    if s14.v_bit16(pm, rt) == 0 { return 0 }
+    if s14.v_bit16(pm, rf) == 0 { return 0 }
+    return 1
+}
+
+def csel_tbuf_hdr19(tbuf, tn, td_off, n_states, si, succ, s_fv) {
+    if td_off + 64 > tn || u32_le(tbuf, td_off + 12) + n_states * 16 > tn then 0
+    else if u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16) >= 65536
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 4) > 1
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 8) < 16
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 8) >= 31
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + succ * 16) >= 65536
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + succ * 16 + 8)
+            != u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 8) + 1 then 0
+    else fp_preserve19(s_fv, u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 4),
+                       u32_le(tbuf, u32_le(tbuf, td_off + 12) + succ * 16 + 4))
+}
+
+fn v_csel_tbuf_hdr19(
+    tbuf: tn bytes, tn: number, td_off: number, n_states: number, si: number, succ: number, s_fv: number
+) -> u64
+    requires tn <= 4194304, td_off <= 4194304, n_states >= 1, n_states <= 256, si < n_states, succ < n_states
+    returns csel_tbuf_hdr19(tbuf, tn, td_off, n_states, si, succ, s_fv) below 2
+    trace depends on tbuf, tn, td_off, n_states, si, succ, s_fv
+{
+    if td_off + 64 > tn { return 0 }
+    let st_off: u64 := tbuf.u32(td_off + 12)
+    if st_off + (n_states << 4) > tn { return 0 }
+    if tbuf.u32(st_off + (si << 4)) >= 65536 { return 0 }
+    let fp: u64 := tbuf.u32(st_off + (si << 4) + 4)
+    if fp > 1 { return 0 }
+    let nv: u64 := tbuf.u32(st_off + (si << 4) + 8)
+    if nv < 16 { return 0 }
+    if nv >= 31 { return 0 }
+    if tbuf.u32(st_off + (succ << 4)) >= 65536 { return 0 }
+    if tbuf.u32(st_off + (succ << 4) + 8) != nv + 1 { return 0 }
+    return v_fp_preserve19(s_fv, fp, tbuf.u32(st_off + (succ << 4) + 4))
+}
+
+def check_ext_csel19_hdr(prog, pn, states, sn, tbuf, tn, fi_cm, td_off, si) {
+    if pn < 32 || sn < 64 || td_off + 64 > tn then 0
+    else if fi_cm >= 65536 || u32_le(prog, 0) < 1 || u32_le(prog, 0) > 256
+         || 32 + u32_le(prog, 0) * 16 > pn
+         || u32_le(prog, 12) < 1 || u32_le(prog, 12) > 256 || si >= u32_le(prog, 12)
+         || u32_le(prog, 12) * 64 > sn || u32_le(prog, 24) > sn then 0
+    else if u32_le(states, si * 64) >= u32_le(prog, 0)
+         || u32_le(states, si * 64 + 20) != 1
+         || u32_le(states, si * 64 + 24) <= si || u32_le(states, si * 64 + 24) >= u32_le(prog, 12)
+         || u32_le(states, si * 64 + 56) >= 65536 || u32_le(states, si * 64 + 60) >= 268435456 then 0
+    else if csel_tbuf_hdr19(tbuf, tn, td_off, u32_le(prog, 12), si, u32_le(states, si * 64 + 24),
+                            u32_le(states, u32_le(states, si * 64 + 24) * 64 + 20)) == 0 then 0
+    else if u32_le(prog, 32 + u32_le(states, si * 64) * 16) != 28
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4) >= 16
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 8) >= 16
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 12) >= 256
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 12) % 16 >= 6 then 0
+    else if s14.bit16(u32_le(states, si * 64 + 56), u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 8)) == 0
+         || s14.bit16(u32_le(states, si * 64 + 56), u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 12) / 16) == 0
+         || s14.bit16(fi_cm, u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4)) == 0 then 0
+    else if s16.fresh_hdr_ok(states, si, u32_le(states, si * 64 + 24), u32_le(states, si * 64),
+            s14.set_bit16(u32_le(states, si * 64 + 56), u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4)),
+            u32_le(states, si * 64 + 60)) == 0 then 0
+    else s14.flag_edge_preserve(states, si, u32_le(states, si * 64 + 24))
+}
+
+def check_ext_csel19(prog, pn, states, sn, certs, cn, tbuf, tn, fi_cm, td_off, si) {
+    if pn < 32 || sn < 64 || td_off + 64 > tn then 0
+    else if fi_cm >= 65536 || u32_le(prog, 0) < 1 || u32_le(prog, 0) > 256
+         || 32 + u32_le(prog, 0) * 16 > pn
+         || u32_le(prog, 12) < 1 || u32_le(prog, 12) > 256 || si >= u32_le(prog, 12)
+         || u32_le(prog, 12) * 64 > sn || u32_le(prog, 24) > sn
+         || u32_le(states, si * 64) >= u32_le(prog, 0)
+         || u32_le(states, si * 64 + 24) <= si || u32_le(states, si * 64 + 24) >= u32_le(prog, 12)
+         || u32_le(tbuf, td_off + 12) + u32_le(prog, 12) * 16 > tn
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16) >= 65536
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 4) > 1
+         || u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 8) >= 31
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4) >= 16
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 8) >= 16
+         || u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 12) >= 256 then 0
+    else if check_ext_csel19_hdr(prog, pn, states, sn, tbuf, tn, fi_cm, td_off, si) == 0 then 0
+    else if u32_le(tbuf, u32_le(tbuf, td_off + 12) + u32_le(states, si * 64 + 24) * 16)
+            != s16.pub_set_bit(u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16),
+                u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4),
+                csel_pub19(u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 4),
+                           u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16),
+                           u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 8),
+                           u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 12) / 16)) then 0
+    else step_csel19_ok(states, sn, certs, cn, u32_le(prog, 24), si, u32_le(states, si * 64 + 24),
+            u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 4),
+            u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 8),
+            u32_le(prog, 32 + u32_le(states, si * 64) * 16 + 12) / 16,
+            u32_le(tbuf, u32_le(tbuf, td_off + 12) + si * 16 + 8))
+}
+
+fn v_step_csel_bounds19(
+    states: sn bytes, stack(x86_64) sn: number,
+    certs: cn bytes, stack(x86_64) cn: number,
+    stack(x86_64) rows_off: number, stack(x86_64) si: number,
+    stack(x86_64) rt: number, stack(x86_64) rf: number,
+    stack(x86_64) nv: number, stack(x86_64) co: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, rows_off <= sn, si < 256, rt < 16, rf < 16, nv < 31
+    requires (si + 1) * 64 <= sn, co + 24 <= cn
+    returns step_csel_bounds19_ok(states, sn, certs, cn, rows_off, si, rt, rf, nv,
+                u32_le(certs, co), u32_le(certs, co + 4), u32_le(certs, co + 8),
+                u32_le(certs, co + 12), u32_le(certs, co + 16), u32_le(certs, co + 20)) below 2
+    trace depends on states, sn, certs, cn, rows_off, si, rt, rf, nv, co
+{
+    stack let nf: u64 := states.u32((si << 6) + 4)
+    if nf > 62 { return 0 }
+    stack let rb: u64 := rows_off + (states.u32((si << 6) + 8) << 9)
+    stack let fb: u64 := rows_off + (states.u32((si << 6) + 16) << 9)
+    if rb + 8192 > sn { return 0 }
+    if fb + (nf << 9) > sn { return 0 }
+    stack let lo_off: u64 := certs.u32(co)
+    stack let hi_off: u64 := certs.u32(co + 4)
+    let c_tlo: u64 := certs.u32(co + 8)
+    stack let c_flo: u64 := certs.u32(co + 12)
+    stack let c_thi: u64 := certs.u32(co + 16)
+    stack let c_fhi: u64 := certs.u32(co + 20)
+    if lo_off + 512 > cn { return 0 }
+    if hi_off + 512 > cn { return 0 }
+    if c_tlo > cn { return 0 }
+    if c_flo > cn { return 0 }
+    if c_thi > cn { return 0 }
+    if c_fhi > cn { return 0 }
+    if s16.v_row_lanes_le(certs + lo_off, 512, nv) == 0 { return 0 }
+    if s16.v_row_lanes_le(certs + hi_off, 512, nv) == 0 { return 0 }
+    let g0: u64 := s8.v_cert_sound95(states, sn, fb, nf, certs, cn, c_tlo)
+    if g0 == 0 { return 0 }
+    if g0 + 512 > cn { return 0 }
+    if s8.v_row_lin95(certs + g0, certs + lo_off, states + rb + (rt << 9), 512, 25, 1, 0) == 0 { return 0 }
+    let g1: u64 := s8.v_cert_sound95(states, sn, fb, nf, certs, cn, c_flo)
+    if g1 == 0 { return 0 }
+    if g1 + 512 > cn { return 0 }
+    if s8.v_row_lin95(certs + g1, certs + lo_off, states + rb + (rf << 9), 512, 25, 1, 0) == 0 { return 0 }
+    let g2: u64 := s8.v_cert_sound95(states, sn, fb, nf, certs, cn, c_thi)
+    if g2 == 0 { return 0 }
+    if g2 + 512 > cn { return 0 }
+    if s8.v_row_lin95(certs + g2, states + rb + (rt << 9), certs + hi_off, 512, 25, 1, 0) == 0 { return 0 }
+    let g3: u64 := s8.v_cert_sound95(states, sn, fb, nf, certs, cn, c_fhi)
+    if g3 == 0 { return 0 }
+    if g3 + 512 > cn { return 0 }
+    return s8.v_row_lin95(certs + g3, states + rb + (rf << 9), certs + hi_off, 512, 25, 1, 0)
+}
+
+fn v_step_csel19(
+    states: sn bytes, stack(x86_64) sn: number,
+    certs: cn bytes, stack(x86_64) cn: number,
+    stack(x86_64) rows_off: number, stack(x86_64) si: number, stack(x86_64) succ: number,
+    stack dst: number, stack(x86_64) rt: number, stack(x86_64) rf: number, stack(x86_64) nv: number
+) -> u64
+    requires sn <= 16777216, cn <= 16777216, rows_off <= sn, si < 256, succ < 256, dst < 16, rt < 16, rf < 16, nv < 31
+    requires (si + 1) * 64 <= sn, (succ + 1) * 64 <= sn
+    returns step_csel19_ok(states, sn, certs, cn, rows_off, si, succ, dst, rt, rf, nv) below 2
+    trace depends on states, sn, certs, cn, rows_off, si, succ, dst, rt, rf, nv
+{
+    let sh: u64 := si << 6
+    let s_sh: u64 := succ << 6
+    stack let nf: u64 := states.u32(sh + 4)
+    if nf > 62 { return 0 }
+    if states.u32(s_sh + 4) != nf + 2 { return 0 }
+    stack let rb: u64 := rows_off + (states.u32(sh + 8) << 9)
+    stack let srb: u64 := rows_off + (states.u32(s_sh + 8) << 9)
+    stack let fb: u64 := rows_off + (states.u32(sh + 16) << 9)
+    stack let sfb: u64 := rows_off + (states.u32(s_sh + 16) << 9)
+    if rb + 8192 > sn { return 0 }
+    if srb + 8192 > sn { return 0 }
+    if fb + (nf << 9) > sn { return 0 }
+    if sfb + ((nf + 2) << 9) > sn { return 0 }
+    stack let co: u64 := states.u32(sh + 44)
+    if co > cn { return 0 }
+    if co + 24 > cn { return 0 }
+    stack let lo_off: u64 := certs.u32(co)
+    stack let hi_off: u64 := certs.u32(co + 4)
+    if lo_off + 512 > cn { return 0 }
+    if hi_off + 512 > cn { return 0 }
+    if v_step_csel_bounds19(states, sn, certs, cn, rows_off, si, rt, rf, nv, co) == 0 { return 0 }
+    if s14.v_regs_frame16(states, sn, rb, srb, dst) == 0 { return 0 }
+    let d_off: u64 := srb + (dst << 9)
+    if s8.v_unit_var_row95(states + d_off, 512, nv + 1) == 0 { return 0 }
+    if s8.v_facts_eq95(states, sn, fb, states, sn, sfb, nf) == 0 { return 0 }
+    let f0: u64 := sfb + (nf << 9)
+    if s8.v_row_lin95(states + f0, states + d_off, certs + lo_off, 512, 9, 0, 0) == 0 { return 0 }
+    return s8.v_row_lin95(states + f0 + 512, certs + hi_off, states + d_off, 512, 9, 0, 0)
+}
+
+fn v_ext_op_csel19_hdr(
+    prog: pn bytes, stack(x86_64) pn: number,
+    stack(x86_64) states: sn bytes, stack(x86_64) sn: number,
+    tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) fi_cm: number, stack(x86_64) td_off: number, stack(x86_64) si: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, tn <= 4194304, fi_cm < 65536, td_off <= 4194304, si < 256
+    returns check_ext_csel19_hdr(prog, pn, states, sn, tbuf, tn, fi_cm, td_off, si) below 2
+    trace depends on prog, pn, states, sn, tbuf, tn, fi_cm, td_off, si
+{
+    if pn < 32 { return 0 }
+    if sn < 64 { return 0 }
+    if td_off + 64 > tn { return 0 }
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    if (n_states << 6) > sn { return 0 }
+    if prog.u32(24) > sn { return 0 }
+    let sh: u64 := si << 6
+    stack(x86_64) let pc: u64 := states.u32(sh)
+    if pc >= n_insns { return 0 }
+    if states.u32(sh + 20) != 1 { return 0 }
+    stack(x86_64) let succ: u64 := states.u32(sh + 24)
+    if succ <= si { return 0 }
+    if succ >= n_states { return 0 }
+    let rv: u64 := states.u32(sh + 56)
+    if rv >= 65536 { return 0 }
+    let fm: u64 := states.u32(sh + 60)
+    if fm >= 268435456 { return 0 }
+    if v_csel_tbuf_hdr19(tbuf, tn, td_off, n_states, si, succ, states.u32((succ << 6) + 20)) == 0 { return 0 }
+    let io: u64 := 32 + (pc << 4)
+    if prog.u32(io) != 28 { return 0 }
+    stack(x86_64) let dst: u64 := prog.u32(io + 4)
+    let rt: u64 := prog.u32(io + 8)
+    let imm: u64 := prog.u32(io + 12)
+    if dst >= 16 { return 0 }
+    if rt >= 16 { return 0 }
+    if imm >= 256 { return 0 }
+    if (imm & 15) >= 6 { return 0 }
+    let rf: u64 := imm >> 4
+    if s14.v_bit16(rv, rt) == 0 { return 0 }
+    if s14.v_bit16(rv, rf) == 0 { return 0 }
+    if s14.v_bit16(fi_cm, dst) == 0 { return 0 }
+    let nrv: u64 := s14.v_set_bit16(rv, dst)
+    if s16.v_fresh_hdr_ok(states, sn, si, succ, pc, nrv, fm) == 0 { return 0 }
+    return s14.v_flag_edge_preserve(states, sn, si, succ)
+}
+
+fn v_ext_op_csel19(
+    prog: pn bytes, stack(x86_64) pn: number,
+    stack(x86_64) states: sn bytes, stack(x86_64) sn: number,
+    stack(x86_64) certs: cn bytes, stack(x86_64) cn: number,
+    tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) fi_cm: number, stack(x86_64) td_off: number, stack(x86_64) si: number
+) -> u64
+    requires pn <= 262144, sn <= 16777216, cn <= 16777216, tn <= 4194304, fi_cm < 65536, td_off <= 4194304, si < 256
+    returns check_ext_csel19(prog, pn, states, sn, certs, cn, tbuf, tn, fi_cm, td_off, si) below 2
+    trace depends on prog, pn, states, sn, certs, cn, tbuf, tn, fi_cm, td_off, si
+{
+    if pn < 32 { return 0 }
+    if sn < 64 { return 0 }
+    if td_off + 64 > tn { return 0 }
+    let n_insns: u64 := prog.u32(0)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > pn { return 0 }
+    let n_states: u64 := prog.u32(12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    if (n_states << 6) > sn { return 0 }
+    stack let rows_off: u64 := prog.u32(24)
+    if rows_off > sn { return 0 }
+    let sh: u64 := si << 6
+    let pc: u64 := states.u32(sh)
+    if pc >= n_insns { return 0 }
+    stack let succ: u64 := states.u32(sh + 24)
+    if succ <= si { return 0 }
+    if succ >= n_states { return 0 }
+    let st_off: u64 := tbuf.u32(td_off + 12)
+    if st_off + (n_states << 4) > tn { return 0 }
+    stack let pm: u64 := tbuf.u32(st_off + (si << 4))
+    stack let fp: u64 := tbuf.u32(st_off + (si << 4) + 4)
+    stack let nv: u64 := tbuf.u32(st_off + (si << 4) + 8)
+    if pm >= 65536 { return 0 }
+    if fp > 1 { return 0 }
+    if nv >= 31 { return 0 }
+    let io: u64 := 32 + (pc << 4)
+    stack let dst: u64 := prog.u32(io + 4)
+    stack let rt: u64 := prog.u32(io + 8)
+    let imm: u64 := prog.u32(io + 12)
+    if dst >= 16 { return 0 }
+    if rt >= 16 { return 0 }
+    if imm >= 256 { return 0 }
+    stack let rf: u64 := imm >> 4
+    if v_ext_op_csel19_hdr(prog, pn, states, sn, tbuf, tn, fi_cm, td_off, si) == 0 { return 0 }
+    let s_pm: u64 := tbuf.u32(st_off + (succ << 4))
+    let dst_p: u64 := v_csel_pub19(fp, pm, rt, rf)
+    if s_pm != s16.v_pub_set_bit(pm, dst, dst_p) { return 0 }
+    return v_step_csel19(states, sn, certs, cn, rows_off, si, succ, dst, rt, rf, nv)
+}
+
+// 3c. Writable-Buffer Permission & Disjointness Check on `OP_CALL` (op = 18)
+def call_buf_rw_disj19_from(certs, cbuf_off, c_nb, j, p_bi, k) {
+    if k >= c_nb then 1
+    else if k != j && u32_le(certs, cbuf_off + k * 32) == p_bi then 0
+    else call_buf_rw_disj19_from(certs, cbuf_off, c_nb, j, p_bi, k + 1)
+}
+
+def call_buf_rw_one19_ok(certs, cn, tbuf, tn, td_off, c_td, cbuf_off, c_nb, j) {
+    if td_off + 64 > tn || c_td + 64 > tn then 0
+    else if u32_le(tbuf, td_off + 8) > 4 || c_nb > 4 || j >= c_nb then 0
+    else if cbuf_off > cn || cbuf_off + c_nb * 32 > cn then 0
+    else if u32_le(certs, cbuf_off + j * 32) >= u32_le(tbuf, td_off + 8) then 0
+    else if u16_le(tbuf, c_td + 32 + j * 8 + 6) > 1
+         || u16_le(tbuf, td_off + 32 + u32_le(certs, cbuf_off + j * 32) * 8 + 6) > 1
+         || u16_le(tbuf, c_td + 32 + j * 8 + 6)
+            > u16_le(tbuf, td_off + 32 + u32_le(certs, cbuf_off + j * 32) * 8 + 6) then 0
+    else if u16_le(tbuf, c_td + 32 + j * 8 + 6) == 1
+         && (u16_le(tbuf, c_td + 32 + j * 8 + 4)
+             != u16_le(tbuf, td_off + 32 + u32_le(certs, cbuf_off + j * 32) * 8 + 4)
+             || call_buf_rw_disj19_from(certs, cbuf_off, c_nb, j, u32_le(certs, cbuf_off + j * 32), 0) == 0) then 0
+    else 1
+}
+
+def call_bufs_rw19_from(certs, cn, tbuf, tn, td_off, c_td, cbuf_off, c_nb, j) {
+    if j >= c_nb then 1
+    else if call_buf_rw_one19_ok(certs, cn, tbuf, tn, td_off, c_td, cbuf_off, c_nb, j) == 0 then 0
+    else call_bufs_rw19_from(certs, cn, tbuf, tn, td_off, c_td, cbuf_off, c_nb, j + 1)
+}
+
+def call_bufs_rw19_ok(certs, cn, tbuf, tn, td_off, c_td, cbuf_off) {
+    if td_off + 64 > tn || c_td + 64 > tn then 0
+    else if u32_le(tbuf, td_off + 8) > 4 || u32_le(tbuf, c_td + 8) > 4 then 0
+    else call_bufs_rw19_from(certs, cn, tbuf, tn, td_off, c_td, cbuf_off, u32_le(tbuf, c_td + 8), 0)
+}
+
+fn v_call_buf_rw_disj19(
+    certs: cn bytes, cn: number, cbuf_off: number, c_nb: number, j: number, p_bi: number
+) -> u64
+    requires cn <= 16777216, c_nb <= 4, cbuf_off <= cn, cbuf_off + c_nb * 32 <= cn, j < c_nb
+    returns call_buf_rw_disj19_from(certs, cbuf_off, c_nb, j, p_bi, 0) below 2
+    trace depends on certs, cn, cbuf_off, c_nb, j, p_bi
+{
+    var k: u64 := 0
+    while k < c_nb
+        maintains k <= c_nb
+        maintains call_buf_rw_disj19_from(certs, cbuf_off, c_nb, j, p_bi, k)
+                  == call_buf_rw_disj19_from(certs, cbuf_off, c_nb, j, p_bi, 0)
+        decreases c_nb - k
+    {
+        if k != j {
+            if certs.u32(cbuf_off + (k << 5)) == p_bi { return 0 }
+        }
+        k += 1
+    }
+    return 1
+}
+
+fn v_call_bufs_rw19(
+    certs: cn bytes, stack(x86_64) cn: number,
+    tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) td_off: number, stack(x86_64) c_td: number, stack(x86_64) cbuf_off: number
+) -> u64
+    requires cn <= 16777216, tn <= 4194304, td_off <= 4194304, c_td <= 4194304, cbuf_off <= 16777216
+    returns call_bufs_rw19_ok(certs, cn, tbuf, tn, td_off, c_td, cbuf_off) below 2
+    trace depends on certs, cn, tbuf, tn, td_off, c_td, cbuf_off
+{
+    if td_off + 64 > tn { return 0 }
+    if c_td + 64 > tn { return 0 }
+    let p_nb: u64 := tbuf.u32(td_off + 8)
+    let c_nb: u64 := tbuf.u32(c_td + 8)
+    if p_nb > 4 { return 0 }
+    if c_nb > 4 { return 0 }
+    var j: u64 := 0
+    while j < c_nb
+        maintains j <= c_nb
+        maintains call_bufs_rw19_from(certs, cn, tbuf, tn, td_off, c_td, cbuf_off, c_nb, j)
+                  == call_bufs_rw19_from(certs, cn, tbuf, tn, td_off, c_td, cbuf_off, c_nb, 0)
+        decreases c_nb - j
+    {
+        if cbuf_off > cn { return 0 }
+        if cbuf_off + (c_nb << 5) > cn { return 0 }
+        let p_bi: u64 := certs.u32(cbuf_off + (j << 5))
+        if p_bi >= p_nb { return 0 }
+        let c_bo: u64 := c_td + 32 + (j << 3)
+        let p_bo: u64 := td_off + 32 + (p_bi << 3)
+        let c_bp: u64 := tbuf[c_bo + 4] + (tbuf[c_bo + 5] << 8)
+        let c_brw: u64 := tbuf[c_bo + 6] + (tbuf[c_bo + 7] << 8)
+        let p_bp: u64 := tbuf[p_bo + 4] + (tbuf[p_bo + 5] << 8)
+        let p_brw: u64 := tbuf[p_bo + 6] + (tbuf[p_bo + 7] << 8)
+        if c_brw > 1 { return 0 }
+        if p_brw > 1 { return 0 }
+        if c_brw > p_brw { return 0 }
+        if c_brw == 1 {
+            if c_bp != p_bp { return 0 }
+            if v_call_buf_rw_disj19(certs, cn, cbuf_off, c_nb, j, p_bi) == 0 { return 0 }
+        }
+        j += 1
+    }
+    return 1
+}
+
+def cfg_call19_ct_b(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si) {
+    if bn < 32 || sn < 64 || tn < 16 || fi >= 16 || is_x86 > 1
+       || u32_le(bundle, 16) + (fi + 1) * 64 > bn
+       || u32_le(tbuf, 8) + (fi + 1) * 64 > tn then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) < 32
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > 262144
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > bn then 0
+    else if u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)) < 1
+         || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)) > 256
+         || 32 + u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)) * 16 > u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)
+         || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) < 1
+         || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) > 256
+         || si >= u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12)
+         || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) * 64 > sn
+         || u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 12) + u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) * 16 > tn
+         || u32_le(states, si * 64) >= u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20))
+         || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 32 + u32_le(states, si * 64) * 16 + 12) >= fi then 0
+    else if s17.cfg_call17_ct_b(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si) == 0 then 0
+    else if u32_le(tbuf, u32_le(tbuf, 8) + u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 32 + u32_le(states, si * 64) * 16 + 12) * 64 + 8) == 0 then 1
+    else if u32_le(tbuf, u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 12) + si * 16 + 12) > 16777216 then 0
+    else call_bufs_rw19_ok(certs, cn, tbuf, tn,
+            u32_le(tbuf, 8) + fi * 64,
+            u32_le(tbuf, 8) + u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 32 + u32_le(states, si * 64) * 16 + 12) * 64,
+            u32_le(tbuf, u32_le(tbuf, u32_le(tbuf, 8) + fi * 64 + 12) + si * 16 + 12))
+}
+
+fn v_cfg_call19_ct(
+    stack(x86_64) bundle: bn bytes, stack(x86_64) bn: number, stack(x86_64) states: sn bytes, stack(x86_64) sn: number,
+    stack(x86_64) certs: cn bytes, stack(x86_64) cn: number, tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) fi: number, stack(x86_64) is_x86: number, stack(x86_64) si: number
+) -> u64
+    requires bn <= 16777216, sn <= 16777216, cn <= 16777216, tn <= 4194304, si < 256
+    returns cfg_call19_ct_b(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si) below 2
+    trace depends on bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si
+{
+    if bn < 32 { return 0 }
+    if sn < 64 { return 0 }
+    if tn < 16 { return 0 }
+    if fi >= 16 { return 0 }
+    if is_x86 > 1 { return 0 }
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    stack(x86_64) let t_tbl: u64 := tbuf.u32(8)
+    if t_tbl + ((fi + 1) << 6) > tn { return 0 }
+    let d: u64 := tbl_off + (fi << 6)
+    let p_off: u64 := bundle.u32(d + 20)
+    let p_len: u64 := bundle.u32(d + 24)
+    if p_len < 32 { return 0 }
+    if p_len > 262144 { return 0 }
+    if p_off + p_len > bn { return 0 }
+    let n_insns: u64 := bundle.u32(p_off)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > p_len { return 0 }
+    let n_states: u64 := bundle.u32(p_off + 12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    if (n_states << 6) > sn { return 0 }
+    stack let td_off: u64 := t_tbl + (fi << 6)
+    stack let st_off: u64 := tbuf.u32(td_off + 12)
+    if st_off + (n_states << 4) > tn { return 0 }
+    let pc: u64 := states.u32(si << 6)
+    if pc >= n_insns { return 0 }
+    stack let callee: u64 := bundle.u32(p_off + 32 + (pc << 4) + 12)
+    if callee >= fi { return 0 }
+    if s17.v_cfg_call17_ct(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si) == 0 { return 0 }
+    let c_td: u64 := t_tbl + (callee << 6)
+    if tbuf.u32(c_td + 8) == 0 { return 1 }
+    let cbuf_off: u64 := tbuf.u32(st_off + (si << 4) + 12)
+    if cbuf_off > 16777216 { return 0 }
+    return v_call_bufs_rw19(certs, cn, tbuf, tn, td_off, c_td, cbuf_off)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Top-Level Stage 19 Dual-ISA ELF64 Auditor (`v_verify_selfhost19_elf64`)
+// ---------------------------------------------------------------------------
+def check_cfg_state19_ct_b(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si) {
+    if bn < 32 || sn < 64 || tn < 16 || fi >= 16 || is_x86 > 1
+       || u32_le(bundle, 16) + (fi + 1) * 64 > bn
+       || u32_le(tbuf, 8) + (fi + 1) * 64 > tn
+       || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > 262144
+       || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > bn
+       || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) < 32
+       || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)) < 1
+       || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)) > 256
+       || 32 + u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)) * 16 > u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)
+       || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) < 1
+       || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) > 256
+       || si >= u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12)
+       || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) * 64 > sn
+       || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 24) > sn then 0
+    else if u32_le(states, si * 64 + 40) == 0
+         && u32_le(states, si * 64) < u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20))
+         && (u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 32 + u32_le(states, si * 64) * 16) == 26
+             || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 32 + u32_le(states, si * 64) * 16) == 27) then
+        check_ext_str19(
+            bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)
+                .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)],
+            u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24),
+            states, sn, certs, cn, tbuf, tn, u32_le(tbuf, 8) + fi * 64, si)
+    else if u32_le(states, si * 64 + 40) == 0
+         && u32_le(states, si * 64) < u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20))
+         && u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 32 + u32_le(states, si * 64) * 16) == 28 then
+        check_ext_csel19(
+            bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20)
+                .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24)],
+            u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24),
+            states, sn, certs, cn, tbuf, tn,
+            u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 44), u32_le(tbuf, 8) + fi * 64, si)
+    else if u32_le(states, si * 64 + 40) == 0
+         && u32_le(states, si * 64) < u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20))
+         && u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 32 + u32_le(states, si * 64) * 16) == 18 then
+        cfg_call19_ct_b(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si)
+    else s18.check_cfg_state18_ct_b(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si)
+}
+
+fn v_check_cfg_state19_ct(
+    stack(x86_64) bundle: bn bytes, stack(x86_64) bn: number, stack(x86_64) states: sn bytes, stack(x86_64) sn: number,
+    stack(x86_64) certs: cn bytes, stack(x86_64) cn: number, tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) fi: number, stack is_x86: number, stack(x86_64) si: number
+) -> u64
+    requires bn <= 16777216, sn <= 16777216, cn <= 16777216, tn <= 4194304, si < 256
+    returns check_cfg_state19_ct_b(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si) below 2
+    trace depends on bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si
+{
+    if bn < 32 { return 0 }
+    if sn < 64 { return 0 }
+    if tn < 16 { return 0 }
+    if fi >= 16 { return 0 }
+    if is_x86 > 1 { return 0 }
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    let t_tbl: u64 := tbuf.u32(8)
+    if t_tbl + ((fi + 1) << 6) > tn { return 0 }
+    let d: u64 := tbl_off + (fi << 6)
+    let p_off: u64 := bundle.u32(d + 20)
+    let p_len: u64 := bundle.u32(d + 24)
+    if p_len > 262144 { return 0 }
+    if p_off + p_len > bn { return 0 }
+    if p_len < 32 { return 0 }
+    let n_insns: u64 := bundle.u32(p_off)
+    if n_insns < 1 { return 0 }
+    if n_insns > 256 { return 0 }
+    if 32 + (n_insns << 4) > p_len { return 0 }
+    let n_states: u64 := bundle.u32(p_off + 12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if si >= n_states { return 0 }
+    if (n_states << 6) > sn { return 0 }
+    if bundle.u32(p_off + 24) > sn { return 0 }
+    if states.u32((si << 6) + 40) == 0 {
+        let pc: u64 := states.u32(si << 6)
+        if pc < n_insns {
+            let op: u64 := bundle.u32(p_off + 32 + (pc << 4))
+            if op == 26 || op == 27 {
+                return v_ext_op_str19(bundle + p_off, p_len, states, sn, certs, cn, tbuf, tn, t_tbl + (fi << 6), si)
+            }
+            if op == 28 {
+                let fi_cm: u64 := bundle.u32(d + 44)
+                if fi_cm >= 65536 { return 0 }
+                return v_ext_op_csel19(bundle + p_off, p_len, states, sn, certs, cn, tbuf, tn, fi_cm, t_tbl + (fi << 6), si)
+            }
+            if op == 18 {
+                return v_cfg_call19_ct(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si)
+            }
+        }
+    }
+    return s18.v_check_cfg_state18_ct(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si)
+}
+
+def check_cfg_states19_ct_from(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, n_states, si) {
+    if si >= n_states then 1
+    else if check_cfg_state19_ct_b(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si) == 0 then 0
+    else check_cfg_states19_ct_from(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, n_states, si + 1)
+}
+
+def verify_fn_cfg19_ct_b(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86) {
+    if bn < 32 || sn < 64 || tn < 16 || fi >= 16 || is_x86 > 1
+       || u32_le(bundle, 16) + (fi + 1) * 64 > bn
+       || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > 262144
+       || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) > bn
+       || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 24) < 32
+       || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) < 1
+       || u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12) > 256 then 0
+    else if verify_fn_cfg19_hdr_b(bundle, bn, states, sn, tbuf, tn, fi, is_x86) == 0 then 0
+    else check_cfg_states19_ct_from(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86,
+            u32_le(bundle, u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 20) + 12), 0)
+}
+
+fn v_verify_fn_cfg19_ct(
+    stack(x86_64) bundle: bn bytes, stack(x86_64) bn: number, stack(x86_64) states: sn bytes, stack(x86_64) sn: number,
+    stack(x86_64) certs: cn bytes, stack(x86_64) cn: number, tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) fi: number, stack(x86_64) is_x86: number
+) -> u64
+    requires bn <= 16777216, sn <= 16777216, cn <= 16777216, tn <= 4194304
+    returns verify_fn_cfg19_ct_b(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86) below 2
+    trace depends on bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86
+{
+    if bn < 32 { return 0 }
+    if sn < 64 { return 0 }
+    if tn < 16 { return 0 }
+    if fi >= 16 { return 0 }
+    if is_x86 > 1 { return 0 }
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    let d: u64 := tbl_off + (fi << 6)
+    let p_off: u64 := bundle.u32(d + 20)
+    let p_len: u64 := bundle.u32(d + 24)
+    if p_len > 262144 { return 0 }
+    if p_off + p_len > bn { return 0 }
+    if p_len < 32 { return 0 }
+    stack let n_states: u64 := bundle.u32(p_off + 12)
+    if n_states < 1 { return 0 }
+    if n_states > 256 { return 0 }
+    if v_verify_fn_cfg19_hdr(bundle, bn, states, sn, tbuf, tn, fi, is_x86) == 0 { return 0 }
+    stack var si: u64 := 0
+    while si < n_states
+        maintains si <= n_states, n_states >= 1, n_states <= 256
+        maintains check_cfg_states19_ct_from(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, n_states, si)
+                  == check_cfg_states19_ct_from(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, n_states, 0)
+        decreases n_states - si
+    {
+        if v_check_cfg_state19_ct(bundle, bn, states, sn, certs, cn, tbuf, tn, fi, is_x86, si) == 0 { return 0 }
+        si += 1
+    }
+    return 1
+}
+
+def verify_mod_fn19_code(elf, en, toff, roff, rsz, bundle, bn, certs, cn, tbuf, tn, fi, is_x86, d) {
+    if (if is_x86 == 0 then arm64_code_matches19_b(elf, en, toff, roff, rsz, bundle, bn, fi)
+        else x86_code_matches19_b(elf, en, toff, roff, rsz, bundle, bn, fi)) == 0 then 0
+    else if u32_le(bundle, d + 32) < 64
+         || u32_le(bundle, d + 28) + u32_le(bundle, d + 32) > bn then 0
+    else verify_fn_cfg19_ct_b(bundle, bn,
+            bundle[u32_le(bundle, d + 28) .. u32_le(bundle, d + 28) + u32_le(bundle, d + 32)],
+            u32_le(bundle, d + 32), certs, cn, tbuf, tn, fi, is_x86)
+}
+
+def verify_mod_fn19_b(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, fi) {
+    if s14.verify_mod_fn_desc_b(bundle, bn, is_x86, fi) == 0 then 0
+    else if s14.verify_mod_fn_sym_b(elf, en, bundle, bn, fi) == 0 then 0
+    else if en < 64 || u32_le(elf, 44) != 0 || u32_le(elf, 40) + u16_le(elf, 60) * 64 > en
+         || u32_le(bundle, 16) + (fi + 1) * 64 > bn
+         || u32_le(bundle, 4) >= u16_le(elf, 60)
+         || u32_le(bundle, 12) >= u16_le(elf, 60) then 0
+    else if u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 4) * 64 + 28) != 0
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 4) * 64 + 24) > en
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 28) != 0
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 36) != 0
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 24)
+            + u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 32) > en then 0
+    else verify_mod_fn19_code(elf, en,
+            u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 4) * 64 + 24),
+            u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 24),
+            u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 32),
+            bundle, bn, certs, cn, tbuf, tn, fi, is_x86, u32_le(bundle, 16) + fi * 64)
+}
+
+def verify_mod_fns19_from(elf, en, bundle, bn, certs, cn, tbuf, tn, n_fns, is_x86, fi) {
+    if fi >= n_fns then 1
+    else if verify_mod_fn19_b(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, fi) == 0 then 0
+    else verify_mod_fns19_from(elf, en, bundle, bn, certs, cn, tbuf, tn, n_fns, is_x86, fi + 1)
+}
+
+def verify_mod19_arch(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86) {
+    if bn < 32 || tn < 16 || is_x86 > 1
+       || u32_le(bundle, 0) < 1 || u32_le(bundle, 0) > 16
+       || u32_le(tbuf, 0) != 909199444
+       || u32_le(tbuf, 4) != u32_le(bundle, 0)
+       || u32_le(tbuf, 8) < 16
+       || u32_le(tbuf, 8) + u32_le(bundle, 0) * 64 > tn
+       || u32_le(tbuf, 12) != 0 then 0
+    else if s14.elf_hdr_ok(elf, en, is_x86) == 0 then 0
+    else if s14.elf_sections_ok(elf, en, u32_le(bundle, 4), u32_le(bundle, 8), u32_le(bundle, 12)) == 0 then 0
+    else if s14.elf_mod_cov_b(elf, en, bundle, bn, is_x86) == 0 then 0
+    else verify_mod_fns19_from(elf, en, bundle, bn, certs, cn, tbuf, tn, u32_le(bundle, 0), is_x86, 0)
+}
+
+fn v_verify_mod_fn19(
+    elf: en bytes, stack(x86_64) en: number,
+    bundle: bn bytes, stack(x86_64) bn: number,
+    stack(x86_64) certs: cn bytes, stack(x86_64) cn: number,
+    stack(x86_64) tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) is_x86: number, stack(x86_64) fi: number
+) -> u64
+    requires en <= 1048576, bn >= 32, bn <= 16777216, cn <= 16777216, tn <= 4194304, is_x86 <= 1, fi < 16
+    returns verify_mod_fn19_b(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, fi) below 2
+    trace depends on elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, fi
+{
+    if s14.v_verify_mod_fn_desc(bundle, bn, is_x86, fi) == 0 { return 0 }
+    if s14.v_verify_mod_fn_sym(elf, en, bundle, bn, fi) == 0 { return 0 }
+    if en < 64 { return 0 }
+    if elf.u32(44) != 0 { return 0 }
+    let shoff: u64 := elf.u32(40)
+    let shnum: u64 := elf[60] + (elf[61] << 8)
+    if shoff + (shnum << 6) > en { return 0 }
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    let text_sh: u64 := bundle.u32(4)
+    let rela_sh: u64 := bundle.u32(12)
+    if text_sh >= shnum { return 0 }
+    if rela_sh >= shnum { return 0 }
+    let t_s: u64 := shoff + (text_sh << 6)
+    let r_s: u64 := shoff + (rela_sh << 6)
+    if elf.u32(t_s + 28) != 0 { return 0 }
+    let toff: u64 := elf.u32(t_s + 24)
+    if toff > en { return 0 }
+    if elf.u32(r_s + 28) != 0 { return 0 }
+    if elf.u32(r_s + 36) != 0 { return 0 }
+    let roff: u64 := elf.u32(r_s + 24)
+    let rsz: u64 := elf.u32(r_s + 32)
+    if roff + rsz > en { return 0 }
+    stack let d: u64 := tbl_off + (fi << 6)
+    if is_x86 == 0 {
+        if v_arm64_code_matches19(elf, en, toff, roff, rsz, bundle, bn, fi) == 0 { return 0 }
+    } else {
+        if v_x86_code_matches19(elf, en, toff, roff, rsz, bundle, bn, fi) == 0 { return 0 }
+    }
+    let s_off: u64 := bundle.u32(d + 28)
+    let s_len: u64 := bundle.u32(d + 32)
+    if s_len < 64 { return 0 }
+    if s_off + s_len > bn { return 0 }
+    return v_verify_fn_cfg19_ct(bundle, bn, bundle + s_off, s_len, certs, cn, tbuf, tn, fi, is_x86)
+}
+
+fn v_verify_mod19_arch(
+    stack(x86_64) elf: en bytes, stack(x86_64) en: number,
+    bundle: bn bytes, stack(x86_64) bn: number,
+    stack(x86_64) certs: cn bytes, stack(x86_64) cn: number,
+    tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) is_x86: number
+) -> u64
+    requires en <= 1048576, bn <= 16777216, cn <= 16777216, tn <= 4194304, is_x86 <= 1
+    returns verify_mod19_arch(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86) below 2
+    trace depends on elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86
+{
+    if bn < 32 { return 0 }
+    if tn < 16 { return 0 }
+    if is_x86 > 1 { return 0 }
+    stack let n_fns: u64 := bundle.u32(0)
+    if n_fns < 1 { return 0 }
+    if n_fns > 16 { return 0 }
+    if tbuf.u32(0) != 909199444 { return 0 }
+    if tbuf.u32(4) != n_fns { return 0 }
+    let t_tbl: u64 := tbuf.u32(8)
+    if t_tbl < 16 { return 0 }
+    if t_tbl + (n_fns << 6) > tn { return 0 }
+    if tbuf.u32(12) != 0 { return 0 }
+    if s14.v_elf_hdr_ok(elf, en, is_x86) == 0 { return 0 }
+    if s14.v_elf_sections_ok(elf, en, bundle.u32(4), bundle.u32(8), bundle.u32(12)) == 0 { return 0 }
+    if s14.v_elf_mod_cov(elf, en, bundle, bn, is_x86) == 0 { return 0 }
+    stack(x86_64) var fi: u64 := 0
+    while fi < n_fns
+        maintains fi <= n_fns
+        maintains verify_mod_fns19_from(elf, en, bundle, bn, certs, cn, tbuf, tn, n_fns, is_x86, fi)
+                  == verify_mod_fns19_from(elf, en, bundle, bn, certs, cn, tbuf, tn, n_fns, is_x86, 0)
+        decreases n_fns - fi
+    {
+        if v_verify_mod_fn19(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, fi) == 0 { return 0 }
+        fi += 1
+    }
+    return 1
+}
+
+def verify_selfhost19_elf64_b(elf, en, proof, pn, expect, xn) {
+    if pn < 24 || xn < 96 then 0
+    else if u32_le(proof, 0) < 24 || u32_le(proof, 4) < 32 || u32_le(proof, 4) > 16777216
+         || u32_le(proof, 0) + u32_le(proof, 4) > pn
+         || u32_le(proof, 8) < 24 || u32_le(proof, 12) < 1 || u32_le(proof, 12) > 16777216
+         || u32_le(proof, 8) + u32_le(proof, 12) > pn
+         || u32_le(proof, 16) < 24 || u32_le(proof, 20) < 16 || u32_le(proof, 20) > 4194304
+         || u32_le(proof, 16) + u32_le(proof, 20) > pn then 0
+    else if u32_le(expect, 4) > 1 then 0
+    else if verify_mod19_arch(elf, en,
+            proof[u32_le(proof, 0) .. u32_le(proof, 0) + u32_le(proof, 4)], u32_le(proof, 4),
+            proof[u32_le(proof, 8) .. u32_le(proof, 8) + u32_le(proof, 12)], u32_le(proof, 12),
+            proof[u32_le(proof, 16) .. u32_le(proof, 16) + u32_le(proof, 20)], u32_le(proof, 20),
+            u32_le(expect, 4)) == 0 then 0
+    else s16.expect16_ok(
+            proof[u32_le(proof, 0) .. u32_le(proof, 0) + u32_le(proof, 4)], u32_le(proof, 4),
+            proof[u32_le(proof, 16) .. u32_le(proof, 16) + u32_le(proof, 20)], u32_le(proof, 20), expect, xn)
+}
+
+fn v_verify_selfhost19_elf64(
+    elf: en bytes, en: number,
+    proof: pn bytes, pn: number,
+    expect: xn bytes, xn: number
+) -> u64
+    requires en <= 1048576, pn <= 16777216, xn <= 262144
+    returns verify_selfhost19_elf64_b(elf, en, proof, pn, expect, xn) below 2
+    trace depends on elf, en, proof, pn, expect, xn
+    stack 1536
+{
+    if pn < 24 { return 0 }
+    if xn < 96 { return 0 }
+    stack let b_off: u64 := proof.u32(0)
+    stack let b_len: u64 := proof.u32(4)
+    let c_off: u64 := proof.u32(8)
+    let c_len: u64 := proof.u32(12)
+    stack let t_off: u64 := proof.u32(16)
+    stack let t_len: u64 := proof.u32(20)
+    if b_off < 24 { return 0 }
+    if b_len < 32 { return 0 }
+    if b_len > 16777216 { return 0 }
+    if b_off + b_len > pn { return 0 }
+    if c_off < 24 { return 0 }
+    if c_len < 1 { return 0 }
+    if c_len > 16777216 { return 0 }
+    if c_off + c_len > pn { return 0 }
+    if t_off < 24 { return 0 }
+    if t_len < 16 { return 0 }
+    if t_len > 4194304 { return 0 }
+    if t_off + t_len > pn { return 0 }
+    let is_x86: u64 := expect.u32(4)
+    if is_x86 > 1 { return 0 }
+    if v_verify_mod19_arch(elf, en, proof + b_off, b_len, proof + c_off, c_len, proof + t_off, t_len, is_x86) == 0 { return 0 }
+    return s16.v_expect16_ok(proof + b_off, b_len, proof + t_off, t_len, expect, xn)
+}
