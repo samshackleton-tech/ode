@@ -1,0 +1,77 @@
+// Dual-ISA Stack-Spill + Displaced-Buffer + Constant-Time Subject (`verifier_stack_subject.ode`).
+//
+// Real High-Level Ode module compiled to native ELF64 binaries on BOTH x86-64
+// and AArch64, dual-verified by Lean 4 (`odeverify`) and Rust (`ode-verify2`),
+// and audited end-to-end as raw ELF64 binaries by Stage 20
+// (`v_verify_selfhost20_elf64`). Exercises every Stage 20 capability in live
+// compiled machine code:
+//   - `OP_STACK_STR` (29) & `OP_STACK_LDR` (30): explicit `stack` parameter,
+//     `stack let`, and loop-carried `stack var` spills & reloads at
+//     `[rsp + k*8]` / `[sp, #k*8]` surviving internal `OP_CALL` and loop
+//     back-edges with exact 95-bit linear and `slot_pub` tracking
+//   - Displaced buffer loads & stores (`disp > 0`) on `OP_LDRB_MEM`,
+//     `OP_LDR_U32_MEM`, `OP_STRB_MEM`, and `OP_STR_U32_MEM` (`src[1]`,
+//     `src.u32(4)`, `out[1] := ...`, `out.u32(4) := ...`)
+//   - Constant-time non-interference (`trace depends on out_len, n`): kept-out-of-trace
+//     values (`cap`, loaded bytes, loop `acc`) spilled to local stack slots preserve
+//     `slot_pub = 0`
+
+def u32_le(b, i) {
+    b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216
+}
+
+def ct_min2(a, b) {
+    if a < b then a else b
+}
+
+def pair_mix_spec(src, n, cap) {
+    ct_min2(src[0], cap) + ct_min2(src[1], cap) + (u32_le(src, 4) % 256)
+}
+
+def loop_sum_spec(src, n, i, acc) {
+    if i >= n then acc
+    else loop_sum_spec(src, n, i + 1, acc + ct_min2(src[i], 200))
+}
+
+fn v_ct_min_u64(a: number, b: number) -> u64
+    requires a <= 255, b <= 255
+    returns ct_min2(a, b) below 256
+{
+    return select(a < b, a, b)
+}
+
+fn v_stack_disp_mix(
+    stack out: 64 bytes, out_len: number,
+    stack src: n bytes, stack n: number, stack cap: number
+) -> u64
+    writes out
+    requires disjoint(out, src, 1)
+    requires out_len >= 64, out_len <= 64, n >= 8, n <= 32, cap <= 255
+    returns loop_sum_spec(src, n, 0, pair_mix_spec(src, n, cap)) below 16384
+    trace depends on out_len, n
+    stack 64
+{
+    let b0: u64 := src[0]
+    let m0: u64 := v_ct_min_u64(b0, cap)
+    stack let s_m0: u64 := m0
+    let b1: u64 := src[1]
+    let m1: u64 := v_ct_min_u64(b1, cap)
+    let low4: u64 := src.u32(4) & 255
+    out[0] := s_m0
+    out[1] := m1
+    out.u32(4) := low4
+    stack var acc: u64 := s_m0 + m1 + low4
+    var i: u64 := 0
+    while i < n
+        maintains i <= n, n >= 8, n <= 32, out_len == 64, cap <= 255
+        maintains acc <= 765 + i * 200
+        maintains loop_sum_spec(src, n, i, acc) == loop_sum_spec(src, n, 0, pair_mix_spec(src, n, cap))
+        decreases n - i
+    {
+        let xi: u64 := src[i]
+        let clamped: u64 := select(xi < 200, xi, 200)
+        acc := acc + clamped
+        i += 1
+    }
+    return acc
+}
