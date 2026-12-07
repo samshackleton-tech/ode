@@ -1261,17 +1261,22 @@ def symLoadWordScalar (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV ×
 def FrameRun.callAt (fr : FrameRun) (idx : Row) : SCall :=
   ⟨fr.f, fr.args.map fun a => a.getD (.lin idx)⟩
 
-/-- Pick the `FrameRun` covering entry-relative offset `off`: prefer one whose bounds hold plainly,
-then one whose lower bound holds plainly, else the most recently written run. -/
-def pickFrameRun (facts : List Row) (off : Row) (runs : List FrameRun) : Option FrameRun :=
+/-- Pick the `FrameRun` covering entry-relative span `[off, off + size)`: prefer one whose full span
+holds plainly, then one whose lower bound holds plainly, else the most recently written run. -/
+def pickFrameRun (facts : List Row) (off : Row) (size : Nat) (runs : List FrameRun) : Option FrameRun :=
   match runs.find? fun fr =>
+      decide (size ≤ fr.len) &&
       plain facts (Lin.sub off (Lin.const fr.off)) &&
-      plain facts (Lin.sub (Lin.const (fr.off + (fr.len : Int) - 1)) off) with
+      plain facts (Lin.sub (Lin.const (fr.off + (fr.len : Int) - (size : Int))) off) with
   | some fr => some fr
   | none =>
     match runs.find? fun fr => plain facts (Lin.sub off (Lin.const fr.off)) with
     | some fr => some fr
     | none => runs.head?
+
+/-- True when some retained `FrameRun` covers the constant frame span `[c, c + size)`. -/
+def coversFrameRun (s : Sym) (c : Int) (size : Nat) : Bool :=
+  s.frameRuns.any fun fr => decide (fr.off ≤ c) && decide (c + (size : Int) ≤ fr.off + (fr.len : Int))
 
 /-- The value of a use of a definition, where the verifier holds one. -/
 def knownValue : List SFact → SCall → Option Row
@@ -1316,7 +1321,7 @@ def symLoadFrameRun (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
     refuse "a read of the frame that is not one, two, four or eight bytes"
   else
     let off := Lin.sub addr (Lin.var RSP)
-    match pickFrameRun s.facts off s.frameRuns with
+    match pickFrameRun s.facts off size s.frameRuns with
     | none => refuse "a read of the frame where nothing was written"
     | some fr => do
       let idx := Lin.sub off (Lin.const fr.off)
@@ -1357,26 +1362,25 @@ def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
   match locate ctx addr with
   | some (.frame c) =>
     if size = 8 ∧ inFrame ctx s c = true then
-      if s.frameRuns.any (fun fr => decide (fr.off ≤ c) && decide (c + 8 ≤ fr.off + (fr.len : Int))) then
+      if coversFrameRun s c 8 then
         symLoadFrameRun s addr 8
       else
       match s.frame.lookup c with
       | some v => pure (.lin v, s)
       | none =>
         if (frameWIds s.frameW c 2 0).isSome then symLoadWordScalar ctx s addr 8
-        else if !s.frameRuns.isEmpty then symLoadFrameRun s addr 8
         else refuse "a read of the frame where nothing was written"
     else if size = 4 then
       if (frameWIds s.frameW c 1 0).isSome then symLoadWordScalar ctx s addr 4
-      else if !s.frameRuns.isEmpty then symLoadFrameRun s addr 4
+      else if coversFrameRun s c 4 then symLoadFrameRun s addr 4
       else symLoadWordScalar ctx s addr 4
     else if size = 1 ∧ inFrameB ctx s c = true then
       match s.frameB.lookup c with
       | some v => pure (.lin v, s)
       | none =>
-        if !s.frameRuns.isEmpty then symLoadFrameRun s addr 1
+        if coversFrameRun s c 1 then symLoadFrameRun s addr 1
         else refuse "a read of the frame where nothing was written"
-    else if (size = 2 ∨ size = 4 ∨ size = 8) ∧ !s.frameRuns.isEmpty then
+    else if (size = 2 ∨ size = 4 ∨ size = 8) ∧ coversFrameRun s c size then
       symLoadFrameRun s addr size
     else refuse "a read of the frame that is not eight bytes of the frame in use"
   | some (.region r o) =>
@@ -3166,18 +3170,11 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (
         else if name == "hold" then
           if canHold then pure (holdCallRow s c effHi)
           else refuse "cannot hold a use of a definition here"
-        else if name == "open" then do
-          let (s', hi2) ← deeper s c
-          match knownValue s'.spec c with
-          | some v => pure (v, s')
-          | none =>
-            match s'.spec with
-            | .same c1 c2 :: _ =>
-              if c1 == c then heldForWith ctx deeper holdOk (mergeHi hi hi2) fuel (c.f :: seenF) s' c2
-              else refuse "a use of a definition opened where a number is needed, and its value is still no number"
-            | _ => refuse "a use of a definition opened where a number is needed, and its value is still no number"
-        else if name == "open_eq" then
-          match (reach s.spec (s.spec.length + 1) [c])[k]? with
+        else if name == "open" || name == "open_eq" then
+          let target : Option SCall :=
+            if name == "open" then some c
+            else (reach s.spec (s.spec.length + 1) [c])[k]?
+          match target with
           | some c' => do
             let (s', hi2) ← deeper s c'
             match knownValue s'.spec c' with
@@ -7299,9 +7296,10 @@ def placeQuietFrq (p : Place) (frq : List (Int × Nat)) : List (Int × Nat) :=
 mutual
 def svalScoped (nvars : Nat) : SVal → Bool
   | .lin r => decide (r.coeff.length ≤ nvars)
+  | .region _ => true
   | .slice _ o l => decide (o.coeff.length ≤ nvars) && decide (l.coeff.length ≤ nvars)
+  | .bool _ => true
   | .seq _ _ args => svalArgsScoped nvars args
-  | _ => true
 
 def svalArgsScoped (nvars : Nat) : List (Option SVal) → Bool
   | [] => true
@@ -7315,7 +7313,8 @@ def frameRunScoped (nvars : Nat) (fr : FrameRun) : Bool :=
 /-- Build the scope-bounded snapshot `first` for a join place `p` from the enclosing scope's `base` state and
 the first arriving path state `s`. All kept registers, retained frame cells, and retained `frameRuns` are
 checked to refer solely to unknowns already in `base` (`< base.nvars`), so `first` never leaks branch-specific
-facts or variables from the first arriving path to sibling paths. -/
+facts or variables from the first arriving path to sibling paths. Every sibling arrival is then checked by
+`arriveCommon` to hold every retained `FrameRun` and `q.frq` entry. -/
 def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
   let keptOk := p.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)
   let fr := s.frame.filter fun c => !p.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)

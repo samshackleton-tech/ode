@@ -47,4 +47,4 @@ Three verifier limitations surfaced independently across multiple coders during 
 ## 3. Meter Impact & Verification Plan
 - **Meter 1 (`paper/ODE.pdf`):** No new user-facing syntax; removes three implicit restrictions (shrinking caveats in `docs/QUICKSTART.md` and `lang/ode_tool.py`).
 - **Meter 2 (`Core.lean`):** Estimated `+35` lines across `Core.lean`, standard axioms only (`[propext, Classical.choice, Quot.sound]`), zero proof gaps or heartbeat overrides, all 11 top-level theorems in `proof-core/test_sound.py` preserved verbatim, full Rust `verify2-rs` parity, and causal fault-kill tests across `x86_64` and `arm64`.
-- **Status:** Proposed — awaiting explicit approval before modifying `proof-core/Core.lean`.
+- **Status:** Implemented (`dc8b68ae`, with Wirth and audit refinements in the follow-up commit).

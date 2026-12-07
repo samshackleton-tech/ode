@@ -2942,7 +2942,7 @@ theorem symLoadFrameRun_lin {s s1 : Sym} {addr : Row} {size : Nat} {val : EV} {i
   unfold symLoadFrameRun at h
   split at h
   · exact (refuse_ok h).elim
-  · cases hp : pickFrameRun s.facts (Lin.sub addr (Lin.var RSP)) s.frameRuns with
+  · cases hp : pickFrameRun s.facts (Lin.sub addr (Lin.var RSP)) size s.frameRuns with
     | none => simp only [hp] at h; exact (refuse_ok h).elim
     | some fr =>
       simp only [hp] at h
@@ -3030,9 +3030,7 @@ theorem symLoad_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} 
           simp only [hlu] at h
           split at h
           · exact symLoadWordScalar_lin h
-          · split at h
-            · exact symLoadFrameRun_lin h
-            · exact (refuse_ok h).elim
+          · exact (refuse_ok h).elim
         | some v => simp only [hlu] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
       · rw [if_neg hfr] at h
         by_cases hsz4 : sz = 4

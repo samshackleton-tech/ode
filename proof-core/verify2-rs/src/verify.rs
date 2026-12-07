@@ -231,11 +231,12 @@ fn check_arrival(
 fn spec_val_scoped(nvars: usize, sv: &SpecVal) -> bool {
     match sv {
         SpecVal::Row(r) => r.max_var() <= nvars,
+        SpecVal::Buf(_) | SpecVal::Out(_) => true,
         SpecVal::Slice(_, o, l) => o.max_var() <= nvars && l.max_var() <= nvars,
         SpecVal::Seq(_, _, args) => args
             .iter()
             .all(|a| a.as_ref().map_or(true, |v| spec_val_scoped(nvars, v))),
-        _ => true,
+        SpecVal::Call(_, args) => args.iter().all(|v| spec_val_scoped(nvars, v)),
     }
 }
 

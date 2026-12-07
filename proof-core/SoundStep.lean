@@ -986,8 +986,8 @@ abbrev Store4Ok {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting ctx p s0) :
 
 /-- Eight bytes read of a run of a fixed count given to read: the number the state knows there. The run is
 as it was at entry (the function may not write it), so the number is what `load` reads there at entry. -/
-theorem pickFrameRun_mem {facts : List Row} {off : Row} {runs : List FrameRun} {fr : FrameRun}
-    (h : pickFrameRun facts off runs = some fr) : fr ∈ runs := by
+theorem pickFrameRun_mem {facts : List Row} {off : Row} {size : Nat} {runs : List FrameRun} {fr : FrameRun}
+    (h : pickFrameRun facts off size runs = some fr) : fr ∈ runs := by
   unfold pickFrameRun at h
   cases h1 : runs.find? _ with
   | some fr1 =>
@@ -1171,7 +1171,7 @@ theorem symLoadFrameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
         · simp [hb] at hsz
         · exact of_decide_eq_true hb
       omega
-    cases hp : pickFrameRun s.facts (Lin.sub addr (Lin.var RSP)) s.frameRuns with
+    cases hp : pickFrameRun s.facts (Lin.sub addr (Lin.var RSP)) size s.frameRuns with
     | none => simp only [hp] at h; exact (refuse_ok h).elim
     | some fr =>
       simp only [hp] at h
@@ -1492,9 +1492,7 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           simp only [hf] at h
           split at h
           · exact hlw a h H wf (by unfold M64; exact hlt) ha
-          · split at h
-            · exact symLoadFrameRun_sound E h H wf hb a (by unfold M64; exact hlt) ha
-            · exact (refuse_ok h).elim
+          · exact (refuse_ok h).elim
         | some v0 =>
           simp only [hf] at h
           have := V.pure_ok h

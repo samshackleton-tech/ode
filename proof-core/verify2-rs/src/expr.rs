@@ -326,7 +326,7 @@ pub fn same_call(
     st: &SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let eq_c1 = equiv_calls(&st.eqs, c1);
+    let eq_c1 = reach_calls(&st.eqs, c1);
     if c1 == c2 || eq_c1.contains(c2) {
         return Ok(());
     }
@@ -1067,35 +1067,16 @@ fn reach_calls(eqs: &[(SpecVal, SpecVal)], c: &SpecVal) -> Vec<SpecVal> {
     seen
 }
 
-fn equiv_calls(eqs: &[(SpecVal, SpecVal)], c: &SpecVal) -> Vec<SpecVal> {
-    let mut seen = vec![c.clone()];
-    let mut i = 0;
-    while i < seen.len() {
-        let cur = seen[i].clone();
-        i += 1;
-        for (a, b) in eqs {
-            if matches!(a, SpecVal::Call(_, _)) && matches!(b, SpecVal::Call(_, _)) {
-                if cur == *a && !seen.contains(b) {
-                    seen.push(b.clone());
-                } else if cur == *b && !seen.contains(a) {
-                    seen.push(a.clone());
-                }
-            }
-        }
-    }
-    seen
-}
-
 fn holds_spec(eqs: &[(SpecVal, SpecVal)], lhs: &SpecVal, rhs: &SpecVal) -> bool {
     match (lhs, rhs) {
-        (SpecVal::Call(_, _), SpecVal::Call(_, _)) => equiv_calls(eqs, lhs).contains(rhs),
+        (SpecVal::Call(_, _), SpecVal::Call(_, _)) => reach_calls(eqs, lhs).contains(rhs),
         (SpecVal::Call(_, _), SpecVal::Row(_)) => {
-            let cs = equiv_calls(eqs, lhs);
+            let cs = reach_calls(eqs, lhs);
             cs.iter()
                 .any(|c| eqs.iter().any(|(a, b)| (a == c && b == rhs) || (a == rhs && b == c)))
         }
         (SpecVal::Row(_), SpecVal::Call(_, _)) => {
-            let cs = equiv_calls(eqs, rhs);
+            let cs = reach_calls(eqs, rhs);
             cs.iter()
                 .any(|c| eqs.iter().any(|(a, b)| (a == c && b == lhs) || (a == lhs && b == c)))
         }
@@ -1107,7 +1088,7 @@ fn direct_rows<'a>(eqs: &'a [(SpecVal, SpecVal)], v: &'a SpecVal) -> Vec<&'a Row
     match v {
         SpecVal::Row(r) => vec![r],
         SpecVal::Call(_, _) => {
-            let cs = equiv_calls(eqs, v);
+            let cs = reach_calls(eqs, v);
             let mut out = Vec::new();
             for (a, b) in eqs {
                 if let (SpecVal::Row(r), c) | (c, SpecVal::Row(r)) = (a, b) {
