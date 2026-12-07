@@ -1,0 +1,697 @@
+use spec  = "ymz7iaiqqhmiimcjah5gzmrtmgbcddb62xcnjsgqid7p45qqasga"  // zstd_compressed_block_spec.ode
+use tspec = "mmj2n36otdh2vgehhrsjn2dhjiify24azxbvcqi5g5auw636qhkq"  // zstd_seq_tables_spec.ode
+use tbl   = "dceys34uzxyjaytebhxmsgfophp5qaxu6twyqbr7lkoy7jyez3aq"  // zstd_seq_tables.ode
+
+// =========================================================================
+// 1. Literals Section helpers (Raw / RLE)
+// =========================================================================
+
+fn lit_hdr_sz_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.lit_hdr_sz(src, sn) below 4
+    trace depends on src, sn
+    stack 0
+{
+    var sf: u64 := 0
+    if sn >= 1 { sf := (src[0] >> 2) & 3 }
+    if sf == 0 { return 1 }
+    if sf == 2 { return 1 }
+    if sf == 1 { return 2 }
+    return 3
+}
+
+fn lit_len_raw_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.lit_len_raw(src, sn) below 514
+    trace depends on src, sn
+    stack 0
+{
+    if sn < 1 { return 513 }
+    let sf: u64 := (src[0] >> 2) & 3
+    if sf == 0 { return src[0] >> 3 }
+    if sf == 2 { return src[0] >> 3 }
+    if sf == 1 {
+        if sn < 2 { return 513 }
+        let v: u64 := (src[0] >> 4) + (src[1] << 4)
+        if v > 512 { return 513 }
+        return v
+    }
+    if sn < 3 { return 513 }
+    let v: u64 := (src[0] >> 4) + (src[1] << 4) + (src[2] << 12)
+    if v > 512 { return 513 }
+    return v
+}
+
+fn seq_pos_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.seq_pos(src, sn) below 1048580
+    trace depends on src, sn
+    stack 128
+{
+    let hsz: u64 := lit_hdr_sz_fn(src, sn)
+    var lt: u64 := 3
+    if sn >= 1 { lt := src[0] & 3 }
+    if lt == 0 {
+        let ll: u64 := lit_len_raw_fn(src, sn)
+        return hsz + ll
+    }
+    return hsz + 1
+}
+
+fn lit_ok_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.lit_ok(src, sn) below 2
+    trace depends on src, sn
+    stack 192
+{
+    if sn < 2 { return 0 }
+    if (src[0] & 3) > 1 { return 0 }
+    if lit_hdr_sz_fn(src, sn) > sn { return 0 }
+    if lit_len_raw_fn(src, sn) > 512 { return 0 }
+    if seq_pos_fn(src, sn) >= sn { return 0 }
+    return 1
+}
+
+fn lit_byte_fn(src: sn bytes, sn: number, idx: number) -> u64
+    requires sn <= 512, idx < 512
+    returns spec.lit_byte(src, sn, idx) below 256
+    trace depends on src, sn, idx
+    stack 64
+{
+    let hsz: u64 := lit_hdr_sz_fn(src, sn)
+    var lt: u64 := 3
+    if sn >= 1 { lt := src[0] & 3 }
+    if lt == 0 {
+        if hsz + idx < sn { return src[hsz + idx] }
+        return 0
+    }
+    if hsz < sn { return src[hsz] }
+    return 0
+}
+
+// =========================================================================
+// 2. Sequences Section Header helpers
+// =========================================================================
+
+fn seq_nseq_raw_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.seq_nseq_raw(src, sn) below 32768
+    trace depends on src, sn
+    stack 256
+{
+    if lit_ok_fn(src, sn) == 0 { return 513 }
+    let sp: u64 := seq_pos_fn(src, sn)
+    if sp >= sn { return 513 }
+    let b0: u64 := src[sp]
+    if b0 == 0 { return 0 }
+    if b0 < 128 { return b0 }
+    if b0 < 255 {
+        if sp + 1 < sn { return ((b0 - 128) << 8) + src[sp + 1] }
+        return 513
+    }
+    return 513
+}
+
+fn seq_mode_pos_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.seq_mode_pos(src, sn) below 515
+    trace depends on src, sn
+    stack 256
+{
+    if lit_ok_fn(src, sn) == 0 { return sn }
+    let sp: u64 := seq_pos_fn(src, sn)
+    if sp >= sn { return sn }
+    if src[sp] < 128 { return sp + 1 }
+    return sp + 2
+}
+
+fn seq_bs_pos_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.seq_bs_pos(src, sn) below 525
+    trace depends on src, sn
+    stack 320
+{
+    let mp: u64 := seq_mode_pos_fn(src, sn)
+    if mp >= sn { return mp + 10 }
+    let mb: u64 := src[mp]
+    let llm: u64 := mb >> 6
+    let ofm: u64 := (mb >> 4) & 3
+    let mlm: u64 := (mb >> 2) & 3
+    return mp + 1 + llm + ofm + mlm
+}
+
+fn seq_ll_rle_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.seq_ll_rle(src, sn) below 256
+    trace depends on src, sn
+    stack 320
+{
+    let mp: u64 := seq_mode_pos_fn(src, sn)
+    if mp >= sn { return 0 }
+    if (src[mp] >> 6) != 1 { return 0 }
+    if mp + 1 >= sn { return 0 }
+    return src[mp + 1]
+}
+
+fn seq_of_rle_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.seq_of_rle(src, sn) below 256
+    trace depends on src, sn
+    stack 320
+{
+    let mp: u64 := seq_mode_pos_fn(src, sn)
+    if mp >= sn { return 0 }
+    let mb: u64 := src[mp]
+    if ((mb >> 4) & 3) != 1 { return 0 }
+    let p: u64 := mp + 1 + (mb >> 6)
+    if p >= sn { return 0 }
+    return src[p]
+}
+
+fn seq_ml_rle_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.seq_ml_rle(src, sn) below 256
+    trace depends on src, sn
+    stack 320
+{
+    let mp: u64 := seq_mode_pos_fn(src, sn)
+    if mp >= sn { return 0 }
+    let mb: u64 := src[mp]
+    if ((mb >> 2) & 3) != 1 { return 0 }
+    let p: u64 := mp + 1 + (mb >> 6) + ((mb >> 4) & 3)
+    if p >= sn { return 0 }
+    return src[p]
+}
+
+fn seq_hdr_ok_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.seq_hdr_ok(src, sn) below 2
+    trace depends on src, sn
+    stack 384
+{
+    if lit_ok_fn(src, sn) == 0 { return 0 }
+    let nseq: u64 := seq_nseq_raw_fn(src, sn)
+    if nseq == 0 {
+        if seq_pos_fn(src, sn) + 1 == sn { return 1 }
+        return 0
+    }
+    if nseq > 171 { return 0 }
+    let mp: u64 := seq_mode_pos_fn(src, sn)
+    if mp >= sn { return 0 }
+    let mb: u64 := src[mp]
+    if (mb & 3) != 0 { return 0 }
+    let llm: u64 := mb >> 6
+    let ofm: u64 := (mb >> 4) & 3
+    let mlm: u64 := (mb >> 2) & 3
+    if llm > 1 { return 0 }
+    if ofm > 1 { return 0 }
+    if mlm > 1 { return 0 }
+    let bsp: u64 := seq_bs_pos_fn(src, sn)
+    if bsp >= sn { return 0 }
+    if llm == 1 {
+        if seq_ll_rle_fn(src, sn) >= 36 { return 0 }
+    }
+    if ofm == 1 {
+        if seq_of_rle_fn(src, sn) >= 32 { return 0 }
+    }
+    if mlm == 1 {
+        if seq_ml_rle_fn(src, sn) >= 53 { return 0 }
+    }
+    let need: u64 := 1 + select(llm == 0, 6, 0) + select(ofm == 0, 5, 0) + select(mlm == 0, 6, 0)
+    let ri: u64 := tbl.rev_init_fn(src, sn, bsp, sn)
+    if ri < need { return 0 }
+    return 1
+}
+
+fn init_fs_3_fn(src: sn bytes, sn: number, bsp: number, bl2: number, ll_st: number, of_st: number, mlm: number) -> u64
+    requires sn <= 512, bsp <= sn, bl2 <= 4096, ll_st < 256, of_st < 256, mlm <= 1
+    requires bl2 + mlm * 6 >= 6
+    returns spec.init_fs_3(src, sn, bsp, bl2, ll_st, of_st, mlm) below 2147483648
+    trace depends on src, sn, bsp, bl2, ll_st, of_st, mlm
+    stack 384
+{
+    stack(x86_64) bsp, bl2, ll_st, of_st, mlm
+    if mlm == 0 {
+        let ml_st: u64 := tbl.rev_read_fse_fn(src, sn, bsp, sn, bl2, 6)
+        return ll_st + (of_st << 6) + (ml_st << 11) + ((bl2 - 6) << 17) + 1073741824
+    }
+    let ml_st: u64 := seq_ml_rle_fn(src, sn)
+    return ll_st + (of_st << 6) + (ml_st << 11) + (bl2 << 17) + 1073741824
+}
+
+fn init_fs_2_fn(src: sn bytes, sn: number, bsp: number, bl1: number, ll_st: number, ofm: number, mlm: number) -> u64
+    requires sn <= 512, bsp <= sn, bl1 <= 4096, ll_st < 256, ofm <= 1, mlm <= 1
+    requires bl1 + ofm * 5 + mlm * 6 >= 11
+    returns spec.init_fs_2(src, sn, bsp, bl1, ll_st, ofm, mlm) below 2147483648
+    trace depends on src, sn, bsp, bl1, ll_st, ofm, mlm
+    stack 512
+{
+    stack(x86_64) bsp, bl1, ll_st, ofm, mlm
+    if ofm == 0 {
+        let of_st: u64 := tbl.rev_read_fse_fn(src, sn, bsp, sn, bl1, 5)
+        return init_fs_3_fn(src, sn, bsp, bl1 - 5, ll_st, of_st, mlm)
+    }
+    let of_st: u64 := seq_of_rle_fn(src, sn)
+    return init_fs_3_fn(src, sn, bsp, bl1, ll_st, of_st, mlm)
+}
+
+fn init_fs_fn(src: sn bytes, sn: number) -> u64
+    requires sn <= 512
+    returns spec.init_fs(src, sn) below 2147483648
+    trace depends on src, sn
+    stack 640
+{
+    stack(x86_64) bsp, llm, ofm, mlm, bl0
+    if seq_hdr_ok_fn(src, sn) == 0 { return 0 }
+    if seq_nseq_raw_fn(src, sn) == 0 { return 1073741824 }
+    let mp: u64 := seq_mode_pos_fn(src, sn)
+    if mp >= sn { return 0 }
+    let bsp: u64 := seq_bs_pos_fn(src, sn)
+    if bsp >= sn { return 0 }
+    let mb: u64 := src[mp]
+    let llm: u64 := mb >> 6
+    let ofm: u64 := (mb >> 4) & 3
+    let mlm: u64 := (mb >> 2) & 3
+    if llm > 1 { return 0 }
+    if ofm > 1 { return 0 }
+    if mlm > 1 { return 0 }
+    let ri: u64 := tbl.rev_init_fn(src, sn, bsp, sn)
+    let need: u64 := 18 - llm * 6 - ofm * 5 - mlm * 6
+    if ri < need { return 0 }
+    let bl0: u64 := ri - 1
+    if llm == 0 {
+        let ll_st: u64 := tbl.rev_read_fse_fn(src, sn, bsp, sn, bl0, 6)
+        return init_fs_2_fn(src, sn, bsp, bl0 - 6, ll_st, ofm, mlm)
+    }
+    let ll_st: u64 := seq_ll_rle_fn(src, sn)
+    return init_fs_2_fn(src, sn, bsp, bl0, ll_st, ofm, mlm)
+}
+
+// =========================================================================
+// 3. FSE Entry, Repeat-Offset, and Single-Sequence Step helpers
+// =========================================================================
+
+fn cur_ll_ent_fn(src: sn bytes, sn: number, fs: u64) -> u64
+    requires sn <= 512, fs < 2147483648
+    returns spec.cur_ll_ent(src, sn, fs) below 65536
+    trace depends on src, sn, fs
+    stack 384
+{
+    let mp: u64 := seq_mode_pos_fn(src, sn)
+    if mp < sn {
+        if (src[mp] >> 6) == 0 { return tbl.ll_predef_fn(fs & 63) }
+    }
+    return seq_ll_rle_fn(src, sn)
+}
+
+fn cur_of_ent_fn(src: sn bytes, sn: number, fs: u64) -> u64
+    requires sn <= 512, fs < 2147483648
+    returns spec.cur_of_ent(src, sn, fs) below 65536
+    trace depends on src, sn, fs
+    stack 384
+{
+    let mp: u64 := seq_mode_pos_fn(src, sn)
+    if mp < sn {
+        if ((src[mp] >> 4) & 3) == 0 { return tbl.of_predef_fn((fs >> 6) & 31) }
+    }
+    return seq_of_rle_fn(src, sn)
+}
+
+fn cur_ml_ent_fn(src: sn bytes, sn: number, fs: u64) -> u64
+    requires sn <= 512, fs < 2147483648
+    returns spec.cur_ml_ent(src, sn, fs) below 65536
+    trace depends on src, sn, fs
+    stack 384
+{
+    let mp: u64 := seq_mode_pos_fn(src, sn)
+    if mp < sn {
+        if ((src[mp] >> 2) & 3) == 0 { return tbl.ml_predef_fn((fs >> 11) & 63) }
+    }
+    return seq_ml_rle_fn(src, sn)
+}
+
+fn resolve_off_fn(of_val: number, ll: number, rs: u64) -> u64
+    requires of_val < 4320000000, ll < 20000000, rs < 8589934592
+    returns spec.resolve_off(of_val, ll, rs) below 4320000000
+    trace depends on of_val, ll, rs
+    stack 0
+{
+    if of_val > 3 { return of_val - 3 }
+    let r1: u64 := rs & 2047
+    let r2: u64 := (rs >> 11) & 2047
+    let r3: u64 := (rs >> 22) & 2047
+    if ll == 0 {
+        if of_val == 1 { return r2 }
+        if of_val == 2 { return r3 }
+        if r1 >= 1 { return r1 - 1 }
+        return 0
+    }
+    if of_val == 1 { return r1 }
+    if of_val == 2 { return r2 }
+    return r3
+}
+
+fn update_rs_fn(of_val: number, ll: number, rs: u64) -> u64
+    requires of_val <= 2050, ll < 20000000, rs < 8589934592
+    returns spec.update_rs(of_val, ll, rs) below 8589934592
+    trace depends on of_val, ll, rs
+    stack 0
+{
+    let r1: u64 := rs & 2047
+    let r2: u64 := (rs >> 11) & 2047
+    let r3: u64 := (rs >> 22) & 2047
+    if of_val > 3 { return (of_val - 3) + (r1 << 11) + (r2 << 22) }
+    if ll == 0 {
+        if of_val == 1 { return r2 + (r1 << 11) + (r3 << 22) }
+        if of_val == 2 { return r3 + (r1 << 11) + (r2 << 22) }
+        var nr: u64 := 0
+        if r1 >= 1 { nr := r1 - 1 }
+        return nr + (r1 << 11) + (r2 << 22)
+    }
+    if of_val == 1 { return rs }
+    if of_val == 2 { return r2 + (r1 << 11) + (r3 << 22) }
+    return r3 + (r1 << 11) + (r2 << 22)
+}
+
+fn step_decode_vals_fn(
+    src: sn bytes, sn: number, hn: number,
+    bsp: number, bl0: number,
+    ll_c: number, of_c: number, ml_c: number, ml_b: number, ll_b: number,
+    rs: u64, pos: u64
+) -> u64
+    requires sn <= 512, hn <= 512, bsp <= sn, bl0 <= 4096
+    requires ll_c < 36, of_c < 24, ml_c < 53, ml_b <= 16, ll_b <= 16
+    requires of_c + ml_b + ll_b <= bl0
+    requires rs < 8589934592, pos < 1048576
+    returns spec.step_decode_vals(src, sn, hn, bsp, bl0, ll_c, of_c, ml_c, ml_b, ll_b, rs, pos) below 4294967296
+    trace depends on src, sn, hn, bsp, bl0, ll_c, of_c, ml_c, ml_b, ll_b, rs, pos
+    stack 512
+{
+    stack(x86_64) hn, bsp, bl0, ll_c, of_c, ml_c, ml_b, ll_b, rs, pos, of_v, ml_v, ll_v, bl1, bl2
+    stack(arm64) hn, bsp, bl0, rs, pos
+    let p2: u64 := tbl.pow2_fn(of_c)
+    let of_v: u64 := p2 + tbl.rev_read_fn(src, sn, bsp, sn, bl0, of_c)
+    let bl1: u64 := bl0 - of_c
+    let mb: u64 := tbl.ml_code_base_fn(ml_c)
+    let ml_v: u64 := mb + tbl.rev_read_fn(src, sn, bsp, sn, bl1, ml_b)
+    let bl2: u64 := bl1 - ml_b
+    let lb: u64 := tbl.ll_code_base_fn(ll_c)
+    let ll_v: u64 := lb + tbl.rev_read_fn(src, sn, bsp, sn, bl2, ll_b)
+    let l0: u64 := pos & 1023
+    let o0: u64 := (pos >> 10) & 1023
+    if l0 + ll_v > lit_len_raw_fn(src, sn) { return 0 }
+    if o0 + ll_v + ml_v > 512 { return 0 }
+    let off: u64 := resolve_off_fn(of_v, ll_v, rs)
+    if off < 1 { return 0 }
+    if off > hn + o0 + ll_v { return 0 }
+    return 1 + (ll_v << 1) + (ml_v << 11) + (off << 21)
+}
+
+fn step_decode_fn(src: sn bytes, sn: number, hn: number, fs: u64, rs: u64, pos: u64, not_last: number) -> u64
+    requires sn <= 512, hn <= 512, fs < 2147483648
+    requires rs < 8589934592, pos < 1048576, not_last <= 1
+    returns spec.step_decode(src, sn, hn, fs, rs, pos, not_last) below 4294967296
+    trace depends on src, sn, hn, fs, rs, pos, not_last
+    stack 768
+{
+    stack(x86_64) hn, rs, pos, not_last, ll_e, of_e, ml_e, bsp, bl0, ll_c, of_c, ml_c, ml_b, ll_b
+    if ((fs >> 30) & 1) == 0 { return 0 }
+    let bsp: u64 := seq_bs_pos_fn(src, sn)
+    if bsp > sn { return 0 }
+    let bl0: u64 := (fs >> 17) & 8191
+    if bl0 > 4096 { return 0 }
+    let ll_e: u64 := cur_ll_ent_fn(src, sn, fs)
+    let of_e: u64 := cur_of_ent_fn(src, sn, fs)
+    let ml_e: u64 := cur_ml_ent_fn(src, sn, fs)
+    let ll_c: u64 := ll_e & 63
+    let of_c: u64 := of_e & 63
+    let ml_c: u64 := ml_e & 63
+    if ll_c >= 36 { return 0 }
+    if of_c >= 24 { return 0 }
+    if ml_c >= 53 { return 0 }
+    let ml_b: u64 := tbl.ml_code_bits_fn(ml_c)
+    let ll_b: u64 := tbl.ll_code_bits_fn(ll_c)
+    if not_last == 0 {
+        if bl0 < of_c + ml_b + ll_b { return 0 }
+        return step_decode_vals_fn(src, sn, hn, bsp, bl0, ll_c, of_c, ml_c, ml_b, ll_b, rs, pos)
+    }
+    let upd_b: u64 := ((ll_e >> 6) & 15) + ((ml_e >> 6) & 15) + ((of_e >> 6) & 15)
+    if bl0 < of_c + ml_b + ll_b + upd_b { return 0 }
+    return step_decode_vals_fn(src, sn, hn, bsp, bl0, ll_c, of_c, ml_c, ml_b, ll_b, rs, pos)
+}
+
+fn step_next_fs_fn(src: sn bytes, sn: number, fs: u64, not_last: number) -> u64
+    requires sn <= 512, fs < 2147483648, not_last <= 1
+    returns spec.step_next_fs(src, sn, fs, not_last) below 2147483648
+    trace depends on src, sn, fs, not_last
+    stack 640
+{
+    stack(x86_64) bsp, ll_e, of_e, ml_e, bl0, ll_nb, ml_b, ll_b, bl3, n_ll, n_ml, bl4, bl5
+    let bsp: u64 := seq_bs_pos_fn(src, sn)
+    if bsp > sn { return 0 }
+    let bl0: u64 := (fs >> 17) & 8191
+    if bl0 > 4096 { return 0 }
+    let ll_e: u64 := cur_ll_ent_fn(src, sn, fs)
+    let of_e: u64 := cur_of_ent_fn(src, sn, fs)
+    let ml_e: u64 := cur_ml_ent_fn(src, sn, fs)
+    let ll_c: u64 := ll_e & 63
+    let of_c: u64 := of_e & 63
+    let ml_c: u64 := ml_e & 63
+    if ll_c >= 36 { return 0 }
+    if of_c >= 24 { return 0 }
+    if ml_c >= 53 { return 0 }
+    let ll_nb: u64 := (ll_e >> 6) & 15
+    let ml_nb: u64 := (ml_e >> 6) & 15
+    let of_nb: u64 := (of_e >> 6) & 15
+    if ll_nb > 6 { return 0 }
+    if ml_nb > 6 { return 0 }
+    if of_nb > 6 { return 0 }
+    let ml_b: u64 := tbl.ml_code_bits_fn(ml_c)
+    let ll_b: u64 := tbl.ll_code_bits_fn(ll_c)
+    if not_last == 0 {
+        if bl0 < of_c + ml_b + ll_b { return 0 }
+        let bl3: u64 := bl0 - of_c - ml_b - ll_b
+        return (fs & 63) + (((fs >> 6) & 31) << 6) + (((fs >> 11) & 63) << 11) + (bl3 << 17) + 1073741824
+    }
+    if bl0 < of_c + ml_b + ll_b + ll_nb + ml_nb + of_nb { return 0 }
+    let bl3: u64 := bl0 - of_c - ml_b - ll_b
+    let n_ll: u64 := (ll_e >> 10) + tbl.rev_read_fse_fn(src, sn, bsp, sn, bl3, ll_nb)
+    let bl4: u64 := bl3 - ll_nb
+    let n_ml: u64 := (ml_e >> 10) + tbl.rev_read_fse_fn(src, sn, bsp, sn, bl4, ml_nb)
+    let bl5: u64 := bl4 - ml_nb
+    let n_of: u64 := (of_e >> 10) + tbl.rev_read_fse_fn(src, sn, bsp, sn, bl5, of_nb)
+    let bl6: u64 := bl5 - of_nb
+    return n_ll + (n_of << 6) + (n_ml << 11) + (bl6 << 17) + 1073741824
+}
+
+fn step_next_rs_fn(src: sn bytes, sn: number, fs: u64, rs: u64) -> u64
+    requires sn <= 512, fs < 2147483648, rs < 8589934592
+    returns spec.step_next_rs(src, sn, fs, rs) below 8589934592
+    trace depends on src, sn, fs, rs
+    stack 640
+{
+    stack(x86_64) bsp, bl0, of_c, ml_c, ll_c, ml_b, ll_b, of_v
+    let bsp: u64 := seq_bs_pos_fn(src, sn)
+    if bsp > sn { return 0 }
+    let bl0: u64 := (fs >> 17) & 8191
+    if bl0 > 4096 { return 0 }
+    let ll_c: u64 := cur_ll_ent_fn(src, sn, fs) & 63
+    let of_c: u64 := cur_of_ent_fn(src, sn, fs) & 63
+    let ml_c: u64 := cur_ml_ent_fn(src, sn, fs) & 63
+    if ll_c >= 36 { return 0 }
+    if of_c >= 24 { return 0 }
+    if ml_c >= 53 { return 0 }
+    let ml_b: u64 := tbl.ml_code_bits_fn(ml_c)
+    let ll_b: u64 := tbl.ll_code_bits_fn(ll_c)
+    if bl0 < of_c + ml_b + ll_b { return 0 }
+    let of_v: u64 := tbl.pow2_fn(of_c) + tbl.rev_read_fn(src, sn, bsp, sn, bl0, of_c)
+    let bl2: u64 := bl0 - of_c - ml_b
+    let ll_v: u64 := tbl.ll_code_base_fn(ll_c) + tbl.rev_read_fn(src, sn, bsp, sn, bl2, ll_b)
+    if of_v > 2050 { return 0 }
+    return update_rs_fn(of_v, ll_v, rs)
+}
+
+// =========================================================================
+// 4. Block Length Walker, One-Step LZ77 Mapper, and Entry Point
+// =========================================================================
+
+fn zcb_len_fn(src: sn bytes, sn: number, hn: number) -> u64
+    requires sn <= 512, hn <= 512
+    returns spec.zcb_len(src, sn, hn) below 514
+    trace depends on src, sn, hn
+    stack 1024
+{
+    stack(x86_64) nseq, i, fs, rs, pos, nl, sd, ml, l0
+    stack(arm64) nseq, nl, ml
+    if seq_hdr_ok_fn(src, sn) == 0 { return 513 }
+    let nseq: u64 := seq_nseq_raw_fn(src, sn)
+    if nseq == 0 { return lit_len_raw_fn(src, sn) }
+    var fs: u64 := init_fs_fn(src, sn)
+    var rs: u64 := 33562625
+    var pos: u64 := 0
+    var i: u64 := 0
+    while i < nseq
+        maintains i <= nseq, nseq == spec.seq_nseq_raw(src, sn), nseq < 32768
+        maintains spec.seq_hdr_ok(src, sn) == 1
+        maintains fs < 2147483648
+        maintains rs < 8589934592
+        maintains pos < 1048576
+        maintains spec.run_seqs_len(src, sn, hn, i, fs, rs, pos) == spec.run_seqs_len(src, sn, hn, 0, spec.init_fs(src, sn), spec.init_rs(), 0)
+        decreases nseq - i
+    {
+        if ((fs >> 30) & 1) == 0 { return 513 }
+        let nl: u64 := select(i + 1 < nseq, 1, 0)
+        let sd: u64 := step_decode_fn(src, sn, hn, fs, rs, pos, nl)
+        if (sd & 1) == 0 { return 513 }
+        let ll: u64 := (sd >> 1) & 1023
+        let ml: u64 := (sd >> 11) & 1023
+        let l0: u64 := pos & 1023
+        let o0: u64 := (pos >> 10) & 1023
+        if l0 + ll > 512 { return 513 }
+        if o0 + ll + ml > 512 { return 513 }
+        let nfs: u64 := step_next_fs_fn(src, sn, fs, nl)
+        let nrs: u64 := step_next_rs_fn(src, sn, fs, rs)
+        fs := nfs
+        rs := nrs
+        pos := (l0 + ll) + ((o0 + ll + ml) << 10)
+        i += 1
+    }
+    if ((fs >> 30) & 1) == 0 { return 513 }
+    if ((fs >> 17) & 8191) != 0 { return 513 }
+    let lr: u64 := lit_len_raw_fn(src, sn)
+    let l0: u64 := pos & 1023
+    if l0 > lr { return 513 }
+    let fin: u64 := ((pos >> 10) & 1023) + (lr - l0)
+    if fin > 512 { return 513 }
+    return fin
+}
+
+fn map_seq_byte_fn(src: sn bytes, sn: number, hist: hn bytes, hn: number, j: number, fs0: u64, rs0: u64) -> u64
+    requires sn <= 512, hn <= 512, j < 512
+    requires fs0 < 2147483648, rs0 < 8589934592
+    returns spec.map_seq_byte(src, sn, hist, hn, j, 0, fs0, rs0, 0) below 768
+    trace depends on src, sn, hist, hn, j, fs0, rs0
+    stack 1152
+{
+    stack(x86_64) hn, j, fs0, nseq, i, fs, rs, pos, nl, sd, l0, o0, ll, ml, nfs
+    stack(arm64) nseq, rs, i, nl, l0
+    if seq_hdr_ok_fn(src, sn) == 0 { return 0 }
+    let nseq: u64 := seq_nseq_raw_fn(src, sn)
+    var fs: u64 := fs0
+    var rs: u64 := rs0
+    var pos: u64 := 0
+    var i: u64 := 0
+    while i < nseq
+        maintains i <= nseq, nseq == spec.seq_nseq_raw(src, sn), nseq < 32768
+        maintains spec.seq_hdr_ok(src, sn) == 1
+        maintains fs < 2147483648
+        maintains rs < 8589934592
+        maintains pos < 1048576
+        maintains spec.map_seq_byte(src, sn, hist, hn, j, i, fs, rs, pos) == spec.map_seq_byte(src, sn, hist, hn, j, 0, fs0, rs0, 0)
+        decreases nseq - i
+    {
+        if ((fs >> 30) & 1) == 0 { return 0 }
+        let nl: u64 := select(i + 1 < nseq, 1, 0)
+        let sd: u64 := step_decode_fn(src, sn, hn, fs, rs, pos, nl)
+        if (sd & 1) == 0 { return 0 }
+        let l0: u64 := pos & 1023
+        let o0: u64 := (pos >> 10) & 1023
+        if j < o0 { return 0 }
+        let ll: u64 := (sd >> 1) & 1023
+        let ml: u64 := (sd >> 11) & 1023
+        let off: u64 := sd >> 21
+        if j < o0 + ll {
+            let lidx: u64 := l0 + (j - o0)
+            if lidx >= 512 { return 0 }
+            return lit_byte_fn(src, sn, lidx)
+        }
+        if j < o0 + ll + ml {
+            if j < off {
+                if off > hn + j { return 0 }
+                return hist[hn + j - off]
+            }
+            if off >= 1 { return 256 + (j - off) }
+            return 0
+        }
+        if l0 + ll > 512 { return 0 }
+        if o0 + ll + ml > 512 { return 0 }
+        let nfs: u64 := step_next_fs_fn(src, sn, fs, nl)
+        let nrs: u64 := step_next_rs_fn(src, sn, fs, rs)
+        fs := nfs
+        rs := nrs
+        pos := (l0 + ll) + ((o0 + ll + ml) << 10)
+        i += 1
+    }
+    if ((fs >> 30) & 1) == 0 { return 0 }
+    let l0: u64 := pos & 1023
+    let o0: u64 := (pos >> 10) & 1023
+    if j < o0 { return 0 }
+    let lidx: u64 := l0 + (j - o0)
+    if lidx >= lit_len_raw_fn(src, sn) { return 0 }
+    if lidx >= 512 { return 0 }
+    return lit_byte_fn(src, sn, lidx)
+}
+
+fn resolve_byte_fn(src: sn bytes, sn: number, hist: hn bytes, hn: number, j: number, fs0: u64, rs0: u64) -> u64
+    requires sn <= 512, hn <= 512, j < 512, fs0 < 2147483648, rs0 < 8589934592
+    returns spec.resolve_byte(src, sn, hist, hn, j, fs0, rs0) below 256
+    trace depends on src, sn, hist, hn, j, fs0, rs0
+    stack 1280
+{
+    stack(x86_64) hist, hn, fs0, rs0, cur
+    var cur: u64 := j
+    while cur < 512
+        maintains cur < 512
+        maintains spec.resolve_byte(src, sn, hist, hn, cur, fs0, rs0) == spec.resolve_byte(src, sn, hist, hn, j, fs0, rs0)
+        decreases cur
+    {
+        let r: u64 := map_seq_byte_fn(src, sn, hist, hn, cur, fs0, rs0)
+        if r < 256 { return r }
+        if r < 256 + cur {
+            cur := r - 256
+        } else {
+            return 0
+        }
+    }
+    return 0
+}
+
+fn zstd_compressed_block(
+    out: 512 bytes,
+    src: sn bytes, sn: number,
+    hist: hn bytes, hn: number
+) -> u64
+    requires sn <= 512, hn <= 512
+    requires disjoint(out, src, 1), disjoint(out, hist, 1)
+    ensures out = spec.zcb_out(src, sn, hist, hn)
+    returns spec.zcb_len(src, sn, hn) below 514
+    trace depends on src, sn, hist, hn
+    stack 1536
+{
+    stack(x86_64) hist, total, fs0, rs0
+    let total: u64 := zcb_len_fn(src, sn, hn)
+    if total > 512 {
+        for idx in 0..512
+            maintains total == spec.zcb_len(src, sn, hn), total > 512
+            writes out[.. idx] = spec.zcb_out(src, sn, hist, hn)
+        {
+            out[idx] := 0
+        }
+        return 513
+    }
+    let fs0: u64 := init_fs_fn(src, sn)
+    var rs0: u64 := 33562625
+    for idx in 0..512
+        maintains total == spec.zcb_len(src, sn, hn), total <= 512
+        maintains fs0 == spec.init_fs(src, sn), fs0 < 2147483648
+        maintains rs0 == spec.init_rs(), rs0 < 8589934592
+        writes out[.. idx] = spec.zcb_out(src, sn, hist, hn)
+    {
+        if idx >= total {
+            out[idx] := 0
+        } else {
+            out[idx] := resolve_byte_fn(src, sn, hist, hn, idx, fs0, rs0)
+        }
+    }
+    return total
+}

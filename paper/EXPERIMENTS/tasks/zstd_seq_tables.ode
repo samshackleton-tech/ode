@@ -1,0 +1,809 @@
+// Verified RFC 8878 Predefined FSE Sequence Tables & Backward Bitstream library.
+use spec = "mmj2n36otdh2vgehhrsjn2dhjiify24azxbvcqi5g5auw636qhkq"  // zstd_seq_tables_spec.ode
+
+fn ll_predef_q0_fn(st: number) -> u64
+    requires st >= 0, st < 16
+    returns spec.ll_predef_q0(st) below 65536
+    trace depends on st
+    stack 0
+{
+    if st < 8 {
+        if st < 4 {
+            if st < 2 {
+                if st < 1 {
+                    return 256
+                }
+                return 16640
+            }
+            if st < 3 {
+                return 33089
+            }
+            return 323
+        }
+        if st < 6 {
+            if st < 5 {
+                return 324
+            }
+            return 326
+        }
+        if st < 7 {
+            return 327
+        }
+        return 329
+    }
+    if st < 12 {
+        if st < 10 {
+            if st < 9 {
+                return 330
+            }
+            return 332
+        }
+        if st < 11 {
+            return 398
+        }
+        return 336
+    }
+    if st < 14 {
+        if st < 13 {
+            return 338
+        }
+        return 339
+    }
+    if st < 15 {
+        return 341
+    }
+    return 342
+}
+
+fn ll_predef_q1_fn(st: number) -> u64
+    requires st >= 16, st < 32
+    returns spec.ll_predef_q1(st) below 65536
+    trace depends on st
+    stack 0
+{
+    if st < 24 {
+        if st < 20 {
+            if st < 18 {
+                if st < 17 {
+                    return 344
+                }
+                return 33113
+            }
+            if st < 19 {
+                return 346
+            }
+            return 411
+        }
+        if st < 22 {
+            if st < 21 {
+                return 413
+            }
+            return 415
+        }
+        if st < 23 {
+            return 33024
+        }
+        return 257
+    }
+    if st < 28 {
+        if st < 26 {
+            if st < 25 {
+                return 322
+            }
+            return 33092
+        }
+        if st < 27 {
+            return 325
+        }
+        return 33095
+    }
+    if st < 30 {
+        if st < 29 {
+            return 328
+        }
+        return 33098
+    }
+    if st < 31 {
+        return 331
+    }
+    return 397
+}
+
+fn ll_predef_q2_fn(st: number) -> u64
+    requires st >= 32, st < 48
+    returns spec.ll_predef_q2(st) below 65536
+    trace depends on st
+    stack 0
+{
+    if st < 40 {
+        if st < 36 {
+            if st < 34 {
+                if st < 33 {
+                    return 33104
+                }
+                return 337
+            }
+            if st < 35 {
+                return 33107
+            }
+            return 340
+        }
+        if st < 38 {
+            if st < 37 {
+                return 33110
+            }
+            return 343
+        }
+        if st < 39 {
+            return 281
+        }
+        return 16665
+    }
+    if st < 44 {
+        if st < 42 {
+            if st < 41 {
+                return 33114
+            }
+            return 412
+        }
+        if st < 43 {
+            return 414
+        }
+        return 49408
+    }
+    if st < 46 {
+        if st < 45 {
+            return 16641
+        }
+        return 33090
+    }
+    if st < 47 {
+        return 33091
+    }
+    return 33093
+}
+
+fn ll_predef_q3_fn(st: number) -> u64
+    requires st >= 48, st < 64
+    returns spec.ll_predef_q3(st) below 65536
+    trace depends on st
+    stack 0
+{
+    if st < 56 {
+        if st < 52 {
+            if st < 50 {
+                if st < 49 {
+                    return 33094
+                }
+                return 33096
+            }
+            if st < 51 {
+                return 33097
+            }
+            return 33099
+        }
+        if st < 54 {
+            if st < 53 {
+                return 33100
+            }
+            return 399
+        }
+        if st < 55 {
+            return 33105
+        }
+        return 33106
+    }
+    if st < 60 {
+        if st < 58 {
+            if st < 57 {
+                return 33108
+            }
+            return 33109
+        }
+        if st < 59 {
+            return 33111
+        }
+        return 33112
+    }
+    if st < 62 {
+        if st < 61 {
+            return 419
+        }
+        return 418
+    }
+    if st < 63 {
+        return 417
+    }
+    return 416
+}
+
+fn ll_predef_fn(st: number) -> u64
+    requires st < 64
+    returns spec.ll_predef(st) below 65536
+    trace depends on st
+    stack 64
+{
+    if st < 32 {
+        if st < 16 { return ll_predef_q0_fn(st) }
+        return ll_predef_q1_fn(st)
+    }
+    if st < 48 { return ll_predef_q2_fn(st) }
+    return ll_predef_q3_fn(st)
+}
+
+fn of_predef_q0_fn(st: number) -> u64
+    requires st >= 0, st < 16
+    returns spec.of_predef_q0(st) below 65536
+    trace depends on st
+    stack 0
+{
+    if st < 8 {
+        if st < 4 {
+            if st < 2 {
+                if st < 1 {
+                    return 320
+                }
+                return 262
+            }
+            if st < 3 {
+                return 329
+            }
+            return 335
+        }
+        if st < 6 {
+            if st < 5 {
+                return 341
+            }
+            return 323
+        }
+        if st < 7 {
+            return 263
+        }
+        return 332
+    }
+    if st < 12 {
+        if st < 10 {
+            if st < 9 {
+                return 338
+            }
+            return 343
+        }
+        if st < 11 {
+            return 325
+        }
+        return 264
+    }
+    if st < 14 {
+        if st < 13 {
+            return 334
+        }
+        return 340
+    }
+    if st < 15 {
+        return 322
+    }
+    return 16647
+}
+
+fn of_predef_q1_fn(st: number) -> u64
+    requires st >= 16, st < 32
+    returns spec.of_predef_q1(st) below 65536
+    trace depends on st
+    stack 0
+{
+    if st < 24 {
+        if st < 20 {
+            if st < 18 {
+                if st < 17 {
+                    return 331
+                }
+                return 337
+            }
+            if st < 19 {
+                return 342
+            }
+            return 324
+        }
+        if st < 22 {
+            if st < 21 {
+                return 16648
+            }
+            return 333
+        }
+        if st < 23 {
+            return 339
+        }
+        return 321
+    }
+    if st < 28 {
+        if st < 26 {
+            if st < 25 {
+                return 16646
+            }
+            return 330
+        }
+        if st < 27 {
+            return 336
+        }
+        return 348
+    }
+    if st < 30 {
+        if st < 29 {
+            return 347
+        }
+        return 346
+    }
+    if st < 31 {
+        return 345
+    }
+    return 344
+}
+
+fn of_predef_fn(st: number) -> u64
+    requires st < 32
+    returns spec.of_predef(st) below 65536
+    trace depends on st
+    stack 64
+{
+    if st < 16 { return of_predef_q0_fn(st) }
+    return of_predef_q1_fn(st)
+}
+
+fn ml_predef_q0_fn(st: number) -> u64
+    requires st >= 0, st < 16
+    returns spec.ml_predef_q0(st) below 65536
+    trace depends on st
+    stack 0
+{
+    if st < 8 {
+        if st < 4 {
+            if st < 2 {
+                if st < 1 {
+                    return 384
+                }
+                return 257
+            }
+            if st < 3 {
+                return 33090
+            }
+            return 323
+        }
+        if st < 6 {
+            if st < 5 {
+                return 325
+            }
+            return 326
+        }
+        if st < 7 {
+            return 328
+        }
+        return 394
+    }
+    if st < 12 {
+        if st < 10 {
+            if st < 9 {
+                return 397
+            }
+            return 400
+        }
+        if st < 11 {
+            return 403
+        }
+        return 406
+    }
+    if st < 14 {
+        if st < 13 {
+            return 409
+        }
+        return 412
+    }
+    if st < 15 {
+        return 415
+    }
+    return 417
+}
+
+fn ml_predef_q1_fn(st: number) -> u64
+    requires st >= 16, st < 32
+    returns spec.ml_predef_q1(st) below 65536
+    trace depends on st
+    stack 0
+{
+    if st < 24 {
+        if st < 20 {
+            if st < 18 {
+                if st < 17 {
+                    return 419
+                }
+                return 421
+            }
+            if st < 19 {
+                return 423
+            }
+            return 425
+        }
+        if st < 22 {
+            if st < 21 {
+                return 427
+            }
+            return 429
+        }
+        if st < 23 {
+            return 16641
+        }
+        return 258
+    }
+    if st < 28 {
+        if st < 26 {
+            if st < 25 {
+                return 33091
+            }
+            return 324
+        }
+        if st < 27 {
+            return 33094
+        }
+        return 327
+    }
+    if st < 30 {
+        if st < 29 {
+            return 393
+        }
+        return 396
+    }
+    if st < 31 {
+        return 399
+    }
+    return 402
+}
+
+fn ml_predef_q2_fn(st: number) -> u64
+    requires st >= 32, st < 48
+    returns spec.ml_predef_q2(st) below 65536
+    trace depends on st
+    stack 0
+{
+    if st < 40 {
+        if st < 36 {
+            if st < 34 {
+                if st < 33 {
+                    return 405
+                }
+                return 408
+            }
+            if st < 35 {
+                return 411
+            }
+            return 414
+        }
+        if st < 38 {
+            if st < 37 {
+                return 416
+            }
+            return 418
+        }
+        if st < 39 {
+            return 420
+        }
+        return 422
+    }
+    if st < 44 {
+        if st < 42 {
+            if st < 41 {
+                return 424
+            }
+            return 426
+        }
+        if st < 43 {
+            return 428
+        }
+        return 33025
+    }
+    if st < 46 {
+        if st < 45 {
+            return 49409
+        }
+        return 16642
+    }
+    if st < 47 {
+        return 33092
+    }
+    return 33093
+}
+
+fn ml_predef_q3_fn(st: number) -> u64
+    requires st >= 48, st < 64
+    returns spec.ml_predef_q3(st) below 65536
+    trace depends on st
+    stack 0
+{
+    if st < 56 {
+        if st < 52 {
+            if st < 50 {
+                if st < 49 {
+                    return 33095
+                }
+                return 33096
+            }
+            if st < 51 {
+                return 395
+            }
+            return 398
+        }
+        if st < 54 {
+            if st < 53 {
+                return 401
+            }
+            return 404
+        }
+        if st < 55 {
+            return 407
+        }
+        return 410
+    }
+    if st < 60 {
+        if st < 58 {
+            if st < 57 {
+                return 413
+            }
+            return 436
+        }
+        if st < 59 {
+            return 435
+        }
+        return 434
+    }
+    if st < 62 {
+        if st < 61 {
+            return 433
+        }
+        return 432
+    }
+    if st < 63 {
+        return 431
+    }
+    return 430
+}
+
+fn ml_predef_fn(st: number) -> u64
+    requires st < 64
+    returns spec.ml_predef(st) below 65536
+    trace depends on st
+    stack 64
+{
+    if st < 32 {
+        if st < 16 { return ml_predef_q0_fn(st) }
+        return ml_predef_q1_fn(st)
+    }
+    if st < 48 { return ml_predef_q2_fn(st) }
+    return ml_predef_q3_fn(st)
+}
+
+fn ll_code_base_fn(code: number) -> u64
+    requires code < 36
+    returns spec.ll_code_base(code) below 65537
+    trace depends on code
+    stack 0
+{
+    if code < 16 { return code }
+    if code == 16 { return 16 }
+    if code == 17 { return 18 }
+    if code == 18 { return 20 }
+    if code == 19 { return 22 }
+    if code == 20 { return 24 }
+    if code == 21 { return 28 }
+    if code == 22 { return 32 }
+    if code == 23 { return 40 }
+    if code == 24 { return 48 }
+    if code == 25 { return 64 }
+    if code == 26 { return 128 }
+    if code == 27 { return 256 }
+    if code == 28 { return 512 }
+    if code == 29 { return 1024 }
+    if code == 30 { return 2048 }
+    if code == 31 { return 4096 }
+    if code == 32 { return 8192 }
+    if code == 33 { return 16384 }
+    if code == 34 { return 32768 }
+    return 65536
+}
+
+fn ll_code_bits_fn(code: number) -> u64
+    requires code < 36
+    returns spec.ll_code_bits(code) below 17
+    trace depends on code
+    stack 0
+{
+    if code < 16 { return 0 }
+    if code < 20 { return 1 }
+    if code < 22 { return 2 }
+    if code < 24 { return 3 }
+    if code == 24 { return 4 }
+    return code - 19
+}
+
+fn ml_code_base_fn(code: number) -> u64
+    requires code < 53
+    returns spec.ml_code_base(code) below 65540
+    trace depends on code
+    stack 0
+{
+    if code < 32 { return 3 + code }
+    if code == 32 { return 35 }
+    if code == 33 { return 37 }
+    if code == 34 { return 39 }
+    if code == 35 { return 41 }
+    if code == 36 { return 43 }
+    if code == 37 { return 47 }
+    if code == 38 { return 51 }
+    if code == 39 { return 59 }
+    if code == 40 { return 67 }
+    if code == 41 { return 83 }
+    if code == 42 { return 99 }
+    if code == 43 { return 131 }
+    if code == 44 { return 259 }
+    if code == 45 { return 515 }
+    if code == 46 { return 1027 }
+    if code == 47 { return 2051 }
+    if code == 48 { return 4099 }
+    if code == 49 { return 8195 }
+    if code == 50 { return 16387 }
+    if code == 51 { return 32771 }
+    return 65539
+}
+
+fn ml_code_bits_fn(code: number) -> u64
+    requires code < 53
+    returns spec.ml_code_bits(code) below 17
+    trace depends on code
+    stack 0
+{
+    if code < 32 { return 0 }
+    if code < 36 { return 1 }
+    if code < 38 { return 2 }
+    if code < 40 { return 3 }
+    if code < 42 { return 4 }
+    if code == 42 { return 5 }
+    return code - 36
+}
+
+fn pow2_fn(k: number) -> u64
+    requires k <= 31
+    returns spec.pow2_k(k) below 4294967296
+    trace depends on k
+    stack 0
+{
+    var r: u64 := 1
+    if (k & 1) != 0 { r := r << 1 }
+    join maintains r <= 2, r == spec.pow2_1(k)
+    if ((k >> 1) & 1) != 0 { r := r << 2 }
+    join maintains r <= 8, r == spec.pow2_2(k)
+    if ((k >> 2) & 1) != 0 { r := r << 4 }
+    join maintains r <= 128, r == spec.pow2_3(k)
+    if ((k >> 3) & 1) != 0 { r := r << 8 }
+    join maintains r <= 32768, r == spec.pow2_4(k)
+    if ((k >> 4) & 1) != 0 { r := r << 16 }
+    join maintains r <= 2147483648, r == spec.pow2_k(k)
+    return r
+}
+
+fn low_bits_fn(x: number, nb: number) -> u64
+    requires x < 4294967296, nb <= 24
+    returns spec.low_bits(x, nb) below 16777216
+    trace depends on x, nb
+    stack 0
+{
+    if nb == 0 { return 0 }
+    if nb == 1 { return x & 1 }
+    if nb == 2 { return x & 3 }
+    if nb == 3 { return x & 7 }
+    if nb == 4 { return x & 15 }
+    if nb == 5 { return x & 31 }
+    if nb == 6 { return x & 63 }
+    if nb == 7 { return x & 127 }
+    if nb == 8 { return x & 255 }
+    if nb == 9 { return x & 511 }
+    if nb == 10 { return x & 1023 }
+    if nb == 11 { return x & 2047 }
+    if nb == 12 { return x & 4095 }
+    if nb == 13 { return x & 8191 }
+    if nb == 14 { return x & 16383 }
+    if nb == 15 { return x & 32767 }
+    if nb == 16 { return x & 65535 }
+    if nb == 17 { return x & 131071 }
+    if nb == 18 { return x & 262143 }
+    if nb == 19 { return x & 524287 }
+    if nb == 20 { return x & 1048575 }
+    if nb == 21 { return x & 2097151 }
+    if nb == 22 { return x & 4194303 }
+    if nb == 23 { return x & 8388607 }
+    return x & 16777215
+}
+
+fn rev_init_fn(buf: bn bytes, bn: number, start: number, end: number) -> u64
+    requires end <= bn, bn <= 512, start <= bn
+    returns spec.rev_init(buf, start, end) below 4097
+    trace depends on buf, bn, start, end
+    stack 0
+{
+    if start >= end { return 0 }
+    let last: u64 := buf[end - 1]
+    if last == 0 { return 0 }
+    var hb: u64 := 7
+    if last < 2 { hb := 0 }
+    else if last < 4 { hb := 1 }
+    else if last < 8 { hb := 2 }
+    else if last < 16 { hb := 3 }
+    else if last < 32 { hb := 4 }
+    else if last < 64 { hb := 5 }
+    else if last < 128 { hb := 6 }
+    join maintains hb <= 7, hb == spec.high_bit8(last)
+    return ((end - start - 1) << 3) + hb + 1
+}
+
+fn rev_read_fn(buf: bn bytes, bn: number, start: number, end: number, bl: number, nb: number) -> u64
+    requires end <= bn, bn <= 512, start <= end, bl <= 4096, nb <= bl, nb <= 24
+    returns spec.rev_read(buf, start, end, bl, nb) below 16777216
+    trace depends on buf, bn, start, end, bl, nb
+    stack 64
+{
+    if nb == 0 { return 0 }
+    let bit_off: u64 := bl - nb
+    let p: u64 := start + (bit_off >> 3)
+    let sh: u64 := bit_off & 7
+    var b0: u64 := 0
+    if p < end { b0 := buf[p] }
+    var b1: u64 := 0
+    if p + 1 < end { b1 := buf[p + 1] }
+    var b2: u64 := 0
+    if p + 2 < end { b2 := buf[p + 2] }
+    var b3: u64 := 0
+    if p + 3 < end { b3 := buf[p + 3] }
+    join
+        maintains b0 < 256, b1 < 256, b2 < 256, b3 < 256
+        maintains b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 == spec.win32_at(buf, end, p)
+    var w: u64 := b0 + (b1 << 8) + (b2 << 16) + (b3 << 24)
+    if (sh & 1) != 0 { w := w >> 1 }
+    join maintains w < 4294967296, w == spec.shr_1(spec.win32_at(buf, end, p), sh)
+    if ((sh >> 1) & 1) != 0 { w := w >> 2 }
+    join maintains w < 4294967296, w == spec.shr_2(spec.win32_at(buf, end, p), sh)
+    if ((sh >> 2) & 1) != 0 { w := w >> 4 }
+    join maintains w < 4294967296, w == spec.shr_k(spec.win32_at(buf, end, p), sh)
+    return low_bits_fn(w, nb)
+}
+
+fn rev_read_fse_fn(buf: bn bytes, bn: number, start: number, end: number, bl: number, nb: number) -> u64
+    requires end <= bn, bn <= 512, start <= end, bl <= 4096, nb <= bl, nb <= 6
+    returns spec.rev_read(buf, start, end, bl, nb) below 64
+    trace depends on buf, bn, start, end, bl, nb
+    stack 64
+{
+    if nb == 0 { return 0 }
+    let bit_off: u64 := bl - nb
+    let p: u64 := start + (bit_off >> 3)
+    let sh: u64 := bit_off & 7
+    var b0: u64 := 0
+    if p < end { b0 := buf[p] }
+    var b1: u64 := 0
+    if p + 1 < end { b1 := buf[p + 1] }
+    var b2: u64 := 0
+    if p + 2 < end { b2 := buf[p + 2] }
+    var b3: u64 := 0
+    if p + 3 < end { b3 := buf[p + 3] }
+    join
+        maintains b0 < 256, b1 < 256, b2 < 256, b3 < 256
+        maintains b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 == spec.win32_at(buf, end, p)
+    var w: u64 := b0 + (b1 << 8) + (b2 << 16) + (b3 << 24)
+    if (sh & 1) != 0 { w := w >> 1 }
+    join maintains w < 4294967296, w == spec.shr_1(spec.win32_at(buf, end, p), sh)
+    if ((sh >> 1) & 1) != 0 { w := w >> 2 }
+    join maintains w < 4294967296, w == spec.shr_2(spec.win32_at(buf, end, p), sh)
+    if ((sh >> 2) & 1) != 0 { w := w >> 4 }
+    join maintains w < 4294967296, w == spec.shr_k(spec.win32_at(buf, end, p), sh)
+    if nb == 1 { return w & 1 }
+    if nb == 2 { return w & 3 }
+    if nb == 3 { return w & 7 }
+    if nb == 4 { return w & 15 }
+    if nb == 5 { return w & 31 }
+    return w & 63
+}
