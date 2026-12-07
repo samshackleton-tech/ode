@@ -1522,6 +1522,56 @@ class Prover:
                         if opened == 0 and self.spec_max_open < self.spec_budgets[-1]:
                             self.spec_max_open = self.spec_budgets[-1]
                         continue
+                collapsed_n = 0
+                if opened == 0 and spec_meta:
+                    # Deterministically collapse hypothesis calls (`in_goal == 0, has_val == 0`) whose
+                    # `if`-guard is already entailed and whose body evaluates directly to a scalar value
+                    # (`count` fixed, `held` increases, zero new spec calls). This resolves multi-limb
+                    # loop-exit hypotheses (e.g. `poly_aad_from(..., p, ...) -> a0/a1/a2`) without branching
+                    # behind stale non-recursive calls.
+                    for _pass in range(12):
+                        hyps = sorted((r[0] for r in spec_meta if r[2] == 0 and r[3] == 0), reverse=True)
+                        did_one = False
+                        for hk in hyps:
+                            p_try = proof + [f"t open {hk}"]
+                            nxt = parse_reply(self.ask(p_try))
+                            ok_h = True
+                            for _ in range(12):
+                                if not nxt.is_need(): break
+                                nw = nxt.need_kind
+                                if nw == "spec": break
+                                if nw not in ("below", "entail", "same", "compare"):
+                                    ok_h = False; break
+                                nf = [parse_row(s, nxt.sparse_rows) for s in nxt.raw_facts]
+                                ng = [parse_row(s, nxt.sparse_rows) for s in nxt.raw_goals]
+                                if nw in ("entail", "same"):
+                                    rp = refutation(nf + [negation(ng[0])], quick=True)
+                                    if rp is None: ok_h = False; break
+                                    p_try = p_try + proof_text(rp, [negation(ng[0])] + nf)
+                                elif nw == "below":
+                                    if refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
+                                    elif refutation(nf + [negation(ng[0])]): p_try = p_try + ["t ge"]
+                                    else: ok_h = False; break
+                                elif nw == "compare":
+                                    if refutation(nf + [negation(ng[0])]) and refutation(nf + [negation(-ng[0])]): p_try = p_try + ["t eq"]
+                                    elif refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
+                                    elif refutation(nf + [-ng[0]]): p_try = p_try + ["t gt"]
+                                    else: ok_h = False; break
+                                nxt = parse_reply(self.ask(p_try))
+                            if ok_h and nxt.is_need("spec") and nxt.count == count and nxt.held > held:
+                                proof = p_try
+                                rep = nxt
+                                lines = rep.lines
+                                count = rep.count
+                                held = rep.held
+                                spec_meta = _parse_spec_meta(lines)
+                                collapsed_n += 1
+                                did_one = True
+                                break
+                            if ok_h and not nxt.is_need("spec") and not nxt.is_refused:
+                                return self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=False)
+                        if not did_one:
+                            break
                 has_y = any(l.startswith("y") for l in lines)
                 carry_ks = list(rep.carry_ks) if has_y else list(range(held))
                 for k in reversed(carry_ks):                   # a value held, carried over to the fact asked for
@@ -1656,7 +1706,7 @@ class Prover:
                     self.fast_limit_reasons.add("shallow spec frontier (interior defs skipped)")
                 if not open_order:
                     open_order = list(reversed(range(count)))
-                budgets = self.spec_budgets if opened == 0 else (prev_max,)
+                budgets = tuple(b + collapsed_n for b in self.spec_budgets) if opened == 0 else (prev_max,)
                 for bud in budgets:
                     self.spec_max_open = bud
                     any_fuel_hit = False
@@ -1721,17 +1771,20 @@ class Prover:
                     # cannot unroll a recursive spec `def` for 20+ rounds before backtracking to open the
                     # loop-exit invariant call first.
                     tail_opens = 0
+                    tail_branches = 0
                     for tok in reversed(proof):
                         if tok == "t open":
                             tail_opens += 1
                         elif tok.startswith("t open "):
                             tail_opens += 1
                             break
-                        elif tok.startswith(("t held ", "t lt", "t ge", "t eq", "t gt", "r ", "s ", "p ", "q")):
+                        elif tok in ("t lt", "t ge"):
+                            tail_branches += 1
+                        elif tok.startswith(("t eq", "t gt", "r ", "s ", "p ", "q")):
                             continue
                         else:
                             break
-                    if tail_opens >= max(4, 2 * self.spec_max_open):
+                    if tail_branches >= max(4, 2 * self.spec_max_open) or tail_opens >= max(12, 8 * self.spec_max_open):
                         self.spec_fuel_hit = True
                         if len(proof) >= len(self.spec_fuel_proof):
                             self.spec_fuel_proof = list(proof)

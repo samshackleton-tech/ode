@@ -39,6 +39,8 @@ SMELL_PATTERNS = [
     ("midstream_sse_error", re.compile(r"OpenRouter stream error:")),
     ("spec_depth_limit", re.compile(r"definitions opened one inside another, too many deep")),
     ("call_buf_not_words", re.compile(r"not whole words of a run this function may write")),
+    ("raw_need_held", re.compile(r"(?m)^\s*need held\s*\n\s*c\s+\d+")),
+    ("framerun_join_or_multibyte", re.compile(r"a read that is neither of the frame nor of a run given")),
 ]
 
 
@@ -129,6 +131,38 @@ def triage_run(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) 
     fail_kinds = collections.Counter()
     parity_mismatches = []
     cells_meta = []
+
+    if run_dir.is_file() and run_dir.suffix == ".json":
+        results_json = run_dir
+        with results_json.open("r", encoding="utf-8") as f:
+            rj = json.load(f)
+        for k, v in (rj.get("failure_categories") or {}).items():
+            fail_kinds[k] += int(v)
+        for c in (rj.get("cells") or []):
+            cid = f"{c.get('task', '?')}__{_short_model(c.get('model', '?'))}__{c.get('target', '?')}__{c.get('arm', '')}"
+            cells_meta.append({
+                "cell": cid,
+                "strict_pass": bool(c.get("strict_pass")),
+                "cost_usd": round(float(c.get("total_cost_usd") or 0.0), 4),
+                "rounds": int(c.get("rounds_used") or 0),
+                "loads": 0,
+                "api_s": round(float(c.get("total_api_s") or 0.0), 1),
+                "tool_s": round(float(c.get("total_tool_s") or 0.0), 1),
+            })
+            if c.get("strict_pass") and c.get("verify2_pass") is False:
+                parity_mismatches.append((cid, "cell", True, False))
+        return {
+            "run_dir": str(run_dir),
+            "cells": cells_meta,
+            "fail_kinds": dict(fail_kinds.most_common()),
+            "use_hashes": {},
+            "smell_hits": {},
+            "parity_mismatches": parity_mismatches,
+            "results_total_cost_usd": rj.get("total_cost_usd"),
+            "results_strict_passes": rj.get("strict_passes"),
+            "results_verify2_passes": rj.get("verify2_passes"),
+            "results_native_passes": rj.get("native_passes"),
+        }
 
     for jp in sorted(run_dir.glob("*.json")):
         if jp.name.startswith("results-"):
@@ -407,22 +441,34 @@ def build_summary_markdown(
                 f"**{sa['tot_per_task']:.1f} s** | **${sa['cost']:.2f}** |"
             )
         if last_cells:
+            multi_task = len({c.get("task", "?") for c in last_cells}) > 1
+            hdr = (
+                "| Task | Model | Target | Arm | Outcome | $/task | API s | Tool s | Total s |"
+                if multi_task else
+                "| Model | Target | Arm | Outcome | $/task | API s | Tool s | Total s |"
+            )
+            sep = (
+                "| --- | --- | --- | --- | :---: | ---: | ---: | ---: | ---: |"
+                if multi_task else
+                "| --- | --- | --- | :---: | ---: | ---: | ---: | ---: |"
+            )
             lines += [
                 "",
                 f"### {last_label} — Cell-by-Cell Outcomes",
                 "",
                 "Each row shows one task attempt in the latest Crucible run with its final verdict, $/task, and API wait + tool time.",
                 "",
-                "| Model | Target | Arm | Outcome | $/task | API s | Tool s | Total s |",
-                "| --- | --- | --- | :---: | ---: | ---: | ---: | ---: |",
+                hdr,
+                sep,
             ]
             for c in last_cells:
                 api_s = float(c.get("total_api_s") or 0.0)
                 tool_s = float(c.get("total_tool_s") or 0.0)
                 cost = float(c.get("total_cost_usd") or 0.0)
                 v = "🟩 PASS" if c.get("strict_pass") else "🟥 FAIL"
+                tcol = f"`{c.get('task', '?')}` | " if multi_task else ""
                 lines.append(
-                    f"| `{_short_model(c.get('model', '?'))}` | `{c.get('target', '?')}` | `{c.get('arm', '')}` | "
+                    f"| {tcol}`{_short_model(c.get('model', '?'))}` | `{c.get('target', '?')}` | `{c.get('arm', '')}` | "
                     f"{v} | ${cost:.3f} | {api_s:.1f} s | {tool_s:.1f} s | **{api_s + tool_s:.1f} s** |"
                 )
 

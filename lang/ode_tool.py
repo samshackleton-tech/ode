@@ -1012,11 +1012,22 @@ def _local_buf_unroll_hint(info, row, *, is_vec=False):
     if loops:
         lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in loops}))
         lp_note = f" (enclosing loop line {lp_lns})"
+    if not is_vec and any(re.search(rf"\b{re.escape(b)}\.u(?:16|32|64)\s*\(", src_line) for b in (used or bufs)):
+        b0 = (used or bufs)[0]
+        return (
+            f"hint: multi-byte loads (`.u16`/`.u32`/`.u64`) on local stack `buf` {shown} require a constant byte offset at verification time{lp_note} — "
+            f"for a callee-filled `buf`, read individual bytes `{b0}[i]` (or assemble words from bytes, or pass a caller-supplied buffer parameter); "
+            f"for fixed-count loops, use `unroll`"
+        )
     kind = "vector load/store on local stack `buf`" if is_vec else "local stack `buf`"
+    join_note = (
+        " (note: a `join` currently clears callee-filled local `buf` facts; merge at the following `while`/`for` loop instead of placing `join` after filling a local `buf`)"
+        if not is_vec else ""
+    )
     return (
         f"hint: {kind} {shown} requires a constant byte offset at verification time{lp_note} — "
         f"use `unroll` on fixed-count loops indexing it (e.g. `unroll i in 0..N`), "
-        f"or pass a caller-supplied buffer parameter"
+        f"or pass a caller-supplied buffer parameter{join_note}"
     )
 
 
@@ -1196,7 +1207,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         if is_hl:
             return (
                 "hint: the specification tests these two for equality (`==`/`!=`) here; "
-                "branch on them with `if ... { ... } else { ... }` "
+                "follow the specification's `if` branch order (branch explicitly on finite tag values `0/1/2/3` before combined error guards), "
+                "use `if ... { ... } else { ... }` "
                 "(branchless `select(...)` merges paths and does not split facts for a spec `if`), "
                 "merge paths with `join maintains ...`, or add the relation to `maintains`"
             )
@@ -1397,11 +1409,17 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: a 32-bit word required by `bytes_of(...)` was not found in the verifier's word table "
             "(check that every input word is extracted from `u32x4`/`u64`/`word`/`counter` inputs and combined in the same order as the specification)"
         )
+    if reason.lstrip().startswith("need held"):
+        return (
+            "hint: the specification evaluates a nested `def` call whose value is not held in context — "
+            "factor that inner `def` into a checked helper `fn` whose `returns` names it, "
+            "or state `maintains v == spec_fn(...)` on the loop"
+        )
     if "has a `requires` the verifier in Lean does not read yet" in reason:
         return (
             "hint: contract `requires` accepts linear bounds/equalities on numeric parameters (`a <= b`, `a + k <= n`), "
             "`aligned(x, A)` (use `aligned(x, 4)` instead of `x % 4 == 0`), and `disjoint(a, b, G)` — "
-            "it does not accept `||` disjunctions, `%`, or non-linear expressions (make private helpers total over inputs)"
+            "it does not accept `spec.f(...)` calls, `||` disjunctions, `%`, or non-linear expressions (make private helpers total over inputs)"
         )
     if "an or of two vector registers that is no turn of each word" in reason:
         return (
@@ -1757,6 +1775,9 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                         bits.append(f"{n_res} resolved")
                     parts.append(f"`{fn_nm}` ({', '.join(bits)})")
                 out.append("  specification calls in context: " + ", ".join(parts))
+        elif raw_lines and raw_lines[0].strip() == "need held":
+            n_held = next((l.split()[1] for l in raw_lines[1:] if l.startswith("c ") and len(l.split()) >= 2), "?")
+            out.append(f"  need held: specification call value not matched by any of {n_held} held value(s) in context")
         else:
             for line in raw_lines:
                 out.append(f"  {line}")
