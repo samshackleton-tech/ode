@@ -417,7 +417,7 @@ fn as_num_with(
 ) -> Result<Row, String> {
     match v {
         SpecVal::Row(r) => Ok(r),
-        SpecVal::Call(ref fn_nm, ref args) => {
+        SpecVal::Call(_, _) => {
             for (c0, r0) in held_values(st) {
                 if c0 == v {
                     return Ok(r0);
@@ -450,35 +450,46 @@ fn as_num_with(
                 };
                 return Ok(hold_call_row(st, v, eff_hi));
             }
-            if tag == "open" {
-                let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("unknown def `{fn_nm}`"))?;
-                if def.params.len() != args.len() {
-                    return Err(format!("wrong arity for def `{fn_nm}`"));
+            if tag == "open" || tag == "open_eq" {
+                let target_call = if tag == "open" {
+                    v.clone()
+                } else {
+                    let rc = reach_calls(&st.eqs, &v);
+                    rc.get(idx).cloned().ok_or_else(|| {
+                        format!("`t open_eq {idx}` out of range for {} equal call(s)", rc.len())
+                    })?
+                };
+                let SpecVal::Call(ref t_fn, ref t_args) = target_call else {
+                    return Err(format!("`t open_eq {idx}` target is not a call"));
+                };
+                let def = ctx.defs.get(t_fn).ok_or_else(|| format!("unknown def `{t_fn}`"))?;
+                if def.params.len() != t_args.len() {
+                    return Err(format!("wrong arity for def `{t_fn}`"));
                 }
                 let sub_env: HashMap<String, SpecVal> =
-                    def.params.iter().cloned().zip(args.iter().cloned()).collect();
+                    def.params.iter().cloned().zip(t_args.iter().cloned()).collect();
                 let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), false)?;
                 return match val {
                     SpecVal::Row(r) => {
                         for (c0, r0) in held_values(st) {
-                            if c0 == v {
+                            if c0 == target_call {
                                 st.facts.push(r_sub(&r0, &r));
                                 st.facts.push(r_sub(&r, &r0));
                                 break;
                             }
                         }
-                        st.eqs.insert(0, (v, SpecVal::Row(r.clone())));
+                        st.eqs.insert(0, (target_call, SpecVal::Row(r.clone())));
                         Ok(r)
                     }
                     SpecVal::Call(_, _) => {
-                        let eff_dn = match known_defined_nat(st, &v) {
+                        let eff_dn = match known_defined_nat(st, &target_call) {
                             Some(hi0) => Some(merge_hi(hi0, hi2.clone())),
                             None => if hi2.is_some() { Some(hi2.clone()) } else { None },
                         };
                         if let Some(hi_dn) = eff_dn {
                             st.defined_nat.insert(0, (val.clone(), hi_dn));
                         }
-                        st.eqs.insert(0, (v, val.clone()));
+                        st.eqs.insert(0, (target_call, val.clone()));
                         as_num_with(ctx, val, merge_hi(hi, hi2), env, st, Some(strm), fuel - 1, hold_ok)
                     }
                     other => Err(format!(
@@ -486,7 +497,7 @@ fn as_num_with(
                     )),
                 };
             }
-            Err(format!("expected `held`, `hold`, or `open` for `{v:?}`, got `{tag}`"))
+            Err(format!("expected `held`, `hold`, `open`, or `open_eq` for `{v:?}`, got `{tag}`"))
         }
         other => Err(format!("expected scalar number, got `{other:?}`")),
     }
@@ -1030,6 +1041,30 @@ fn eval_cond_val_mode(
         },
         _ => Err(format!("unsupported ifx op `{cop}`")),
     }
+}
+
+/// Exact fixed-point pass matching Lean `Core.lean`'s `reach s.spec (s.spec.length + 1) [c]`
+/// so `t open_eq K` indexes the identical call in both verifiers.
+fn reach_calls(eqs: &[(SpecVal, SpecVal)], c: &SpecVal) -> Vec<SpecVal> {
+    let mut seen = vec![c.clone()];
+    for _ in 0..=eqs.len() {
+        let prev_len = seen.len();
+        for (a, b) in eqs {
+            if matches!(a, SpecVal::Call(_, _)) && matches!(b, SpecVal::Call(_, _)) {
+                if seen.contains(a) {
+                    if !seen.contains(b) {
+                        seen.push(b.clone());
+                    }
+                } else if seen.contains(b) && !seen.contains(a) {
+                    seen.push(a.clone());
+                }
+            }
+        }
+        if seen.len() == prev_len {
+            break;
+        }
+    }
+    seen
 }
 
 fn equiv_calls(eqs: &[(SpecVal, SpecVal)], c: &SpecVal) -> Vec<SpecVal> {

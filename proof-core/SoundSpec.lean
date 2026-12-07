@@ -712,6 +712,42 @@ theorem reach_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} (a : SCall) (fac
     · exact hs c hc
     · exact reach_sound a facts hf fuel _ (foldl_reach a facts seen hf hs) c hc
 
+theorem reachStep_inv {P : SCall → Prop} {f : SFact} {seen : List SCall}
+    (hf : ∀ a b, f = .same a b → P a ∧ P b) (hs : ∀ c ∈ seen, P c) : ∀ c ∈ reachStep seen f, P c := by
+  cases f with
+  | value _ _ => exact hs
+  | neq _ => exact hs
+  | definedNat _ _ => exact hs
+  | same x y =>
+    intro c m
+    simp only [reachStep] at m
+    split at m
+    · rcases mem_insert m with m | rfl
+      · exact hs c m
+      · exact (hf x c rfl).2
+    · split at m
+      · rcases mem_insert m with m | rfl
+        · exact hs c m
+        · exact (hf c y rfl).1
+      · exact hs c m
+
+theorem foldl_reach_inv {P : SCall → Prop} : ∀ (facts : List SFact) (seen : List SCall),
+    (∀ a b, SFact.same a b ∈ facts → P a ∧ P b) → (∀ c ∈ seen, P c) → ∀ c ∈ facts.foldl reachStep seen, P c
+  | [], _, _, hs => hs
+  | f :: more, seen, hf, hs =>
+    foldl_reach_inv more (reachStep seen f) (fun a b m => hf a b (List.mem_cons_of_mem _ m))
+      (reachStep_inv (fun a b e => hf a b (e ▸ List.mem_cons_self ..)) hs)
+
+theorem reach_inv {P : SCall → Prop} (facts : List SFact)
+    (hf : ∀ a b, SFact.same a b ∈ facts → P a ∧ P b) :
+    ∀ (fuel : Nat) (seen : List SCall), (∀ c ∈ seen, P c) → ∀ c ∈ reach facts fuel seen, P c
+  | 0, _, hs => hs
+  | fuel + 1, seen, hs => fun c hc => by
+    simp only [reach] at hc
+    split at hc
+    · exact hs c hc
+    · exact reach_inv facts hf fuel _ (foldl_reach_inv facts seen hf hs) c hc
+
 /-- A remainder: what `Sym.quotRem` gives is the remainder there is. -/
 theorem smod_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : smod s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -2063,7 +2099,93 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
                         have cv1_at_2 := (CallValue_agree hbd1 c2.agree _).mp cv1_at_1
                         exact ⟨ρ2, c1.then c2, cv1_at_2, b2⟩
                       next => exact (refuse_ok h2).elim
-              next => exact (refuse_ok h).elim
+              next =>
+                split at h
+                next =>
+                  cases hget : (reach s.spec (s.spec.length + 1) [c])[k]? with
+                  | none => simp only [hget] at h; exact (refuse_ok h).elim
+                  | some c' =>
+                    simp only [hget] at h
+                    have hmem_r : c' ∈ reach s.spec (s.spec.length + 1) [c] := List.mem_of_getElem? hget
+                    have hreq : Eqv ctx s0 ρ c c' :=
+                      reach_sound c s.spec H.spec _ [c] (fun x mx => by simp only [List.mem_singleton] at mx; subst mx; exact fun _ => Iff.rfl) c' hmem_r
+                    have hbv : c'.bounded s.nvars ∧ c'.valid ctx s0 ρ :=
+                      reach_inv (P := fun x => x.bounded s.nvars ∧ x.valid ctx s0 ρ) s.spec
+                        (fun a b m => ⟨⟨(wf.spec _ m).1, (H.spec _ m).1⟩, ⟨(wf.spec _ m).2, (H.spec _ m).2.1⟩⟩)
+                        _ [c] (fun x mx => by simp only [List.mem_singleton] at mx; subst mx; exact ⟨hc, hcv⟩) c' hmem_r
+                    obtain ⟨⟨s1, hi2⟩, r2, e2, h2⟩ := V.bind_ok h
+                    obtain ⟨ρ1, c1, hhi2⟩ := D e2 H wf hbv.1 hbv.2
+                    have hbd_c1 : c.bounded s1.nvars := SCall.bounded_mono c1.mono hc
+                    have hbd_c'1 : c'.bounded s1.nvars := SCall.bounded_mono c1.mono hbv.1
+                    cases hk1 : knownValue s1.spec c' with
+                    | some v =>
+                      simp only [hk1] at h2
+                      have := V.pure_ok h2
+                      injection this with h1 _
+                      injection h1 with h1 h2'
+                      subst h1 h2'
+                      have m := knownValue_mem hk1
+                      have hcv_c'1 : CallValue ctx s0 ρ1 c' (.int (ev ρ1 x)) := (c1.holds.spec _ m).2
+                      have hcv_c'0 : CallValue ctx s0 ρ c' (.int (ev ρ1 x)) := (CallValue_agree hbv.1 c1.agree _).mpr hcv_c'1
+                      have hcv_c0 : CallValue ctx s0 ρ c (.int (ev ρ1 x)) := (hreq _).mpr hcv_c'0
+                      have hcv_c1 : CallValue ctx s0 ρ1 c (.int (ev ρ1 x)) := (CallValue_agree hc c1.agree _).mp hcv_c0
+                      exact ⟨ρ1, c1, hcv_c1, (c1.wf.spec _ m).2⟩
+                    | none =>
+                      simp only [hk1] at h2
+                      cases hsp : s1.spec with
+                      | nil => simp only [hsp] at h2; exact (refuse_ok h2).elim
+                      | cons sf more =>
+                        simp only [hsp] at h2
+                        cases sf with
+                        | value _ _ => exact (refuse_ok h2).elim
+                        | neq _ => exact (refuse_ok h2).elim
+                        | definedNat _ _ => exact (refuse_ok h2).elim
+                        | same ca cb =>
+                          simp only at h2
+                          split at h2
+                          next hbeq =>
+                            have hca : ca = c' := beq_iff_eq.mp hbeq
+                            subst hca
+                            have hmem : SFact.same ca cb ∈ s1.spec := by rw [hsp]; exact List.mem_cons_self
+                            have hsame := c1.holds.spec _ hmem
+                            have hbd2 : cb.bounded s1.nvars := (c1.wf.spec _ hmem).2
+                            have hdef2 : (holdOk = true → ∃ n : Nat, CallValue ctx s0 ρ1 cb (.int n)) ∧
+                                (∀ b, mergeHi hi hi2 = some b → ∃ n : Nat, n < b ∧ CallValue ctx s0 ρ1 cb (.int n)) := by
+                              constructor
+                              · intro hh
+                                obtain ⟨n, hn⟩ := hdef.1 hh
+                                exact ⟨n, (hsame.2.2 _).mp ((CallValue_agree hbv.1 c1.agree _).mp ((hreq _).mp hn))⟩
+                              · intro b hb
+                                cases hi with
+                                | none =>
+                                  obtain ⟨n, hlt, hbv2⟩ := hhi2 b (by simpa [mergeHi] using hb)
+                                  exact ⟨n, hlt, (hsame.2.2 _).mp hbv2⟩
+                                | some bx =>
+                                  obtain ⟨n1, hlt1, hbv1⟩ := hdef.2 bx rfl
+                                  have hbv1' := (hsame.2.2 _).mp ((CallValue_agree hbv.1 c1.agree _).mp ((hreq _).mp hbv1))
+                                  cases hi2 with
+                                  | none =>
+                                    simp only [mergeHi] at hb; injection hb with h; subst h
+                                    exact ⟨n1, hlt1, hbv1'⟩
+                                  | some by_ =>
+                                    obtain ⟨n2, hlt2, hbv2⟩ := hhi2 by_ rfl
+                                    have hbv2' := (hsame.2.2 _).mp hbv2
+                                    have huniq := CallValue.unique hbv1' hbv2'
+                                    injection huniq with hni
+                                    have hne : n1 = n2 := by omega
+                                    subst hne
+                                    simp only [mergeHi] at hb; injection hb with h; subst h
+                                    exact ⟨n1, Nat.lt_min.mpr ⟨hlt1, hlt2⟩, hbv1'⟩
+                            obtain ⟨ρ2, c2, cv2, b2⟩ := heldForWith_sound D c1.holds c1.wf hbd2 hsame.2.1 hdef2 h2
+                            have cv2_at_1 := (CallValue_agree hbd2 c2.agree _).mpr cv2
+                            have cv'_at_1 := (hsame.2.2 _).mpr cv2_at_1
+                            have cv'_at_0 := (CallValue_agree hbv.1 c1.agree _).mpr cv'_at_1
+                            have cv_at_0 := (hreq _).mpr cv'_at_0
+                            have cv_at_1 := (CallValue_agree hc c1.agree _).mp cv_at_0
+                            have cv_at_2 := (CallValue_agree hbd_c1 c2.agree _).mp cv_at_1
+                            exact ⟨ρ2, c1.then c2, cv_at_2, b2⟩
+                          next => exact (refuse_ok h2).elim
+                next => exact (refuse_ok h).elim
 
 /-- The value the verifier takes a use of a definition to have is its value. -/
 theorem heldFor_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Option Nat)} (D : DeeperSound ctx s0 deeper)

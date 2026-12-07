@@ -1015,13 +1015,12 @@ def _local_buf_unroll_hint(info, row, *, is_vec=False):
     if not is_vec and any(re.search(rf"\b{re.escape(b)}\.u(?:16|32|64)\s*\(", src_line) for b in (used or bufs)):
         b0 = (used or bufs)[0]
         return (
-            f"hint: multi-byte loads (`.u16`/`.u32`/`.u64`) on local stack `buf` {shown} require a constant byte offset at verification time{lp_note} — "
-            f"for a callee-filled `buf`, read individual bytes `{b0}[i]` (or assemble words from bytes, or pass a caller-supplied buffer parameter); "
-            f"for fixed-count loops, use `unroll`"
+            f"hint: dynamic multi-byte loads (`.u32`/`.u64`) on local stack `buf` {shown} require {shown} to be filled by a byte-ensuring call on every path reaching this load{lp_note} — "
+            f"if `{b0}` was filled manually or only on one branch before a `join`, fill it via a byte-ensuring helper on every branch, use `unroll` for constant offsets, or pass a caller-supplied buffer parameter"
         )
     kind = "vector load/store on local stack `buf`" if is_vec else "local stack `buf`"
     join_note = (
-        " (note: a `join` currently clears callee-filled local `buf` facts; merge at the following `while`/`for` loop instead of placing `join` after filling a local `buf`)"
+        " (callee-filled `buf` reads work dynamically, including across `join` when every branch fills the `buf`; manually filled `buf`s require constant offsets)"
         if not is_vec else ""
     )
     return (

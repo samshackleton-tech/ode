@@ -309,20 +309,39 @@ fn sym_load_frame_run(
     ctx: &FnCtx<'_>,
     st: &mut SymState,
     addr: &Row,
+    size: usize,
     stream: &mut ProofStream<'_>,
 ) -> Result<(TableVal, bool), String> {
+    if !matches!(size, 1 | 2 | 4 | 8) {
+        return Err("a read of the frame that is not one, two, four or eight bytes".to_string());
+    }
     let off = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
     let Some(fr) = pick_frame_run(&st.facts, &off, &st.frame_runs).cloned() else {
         return Err("a read of the frame where nothing was written".to_string());
     };
-    let idx = r_sub(&off, &r_const_i64(fr.off));
-    let hi = r_sub(&r_const_i64(fr.off + fr.len as i64 - 1), &off);
-    entail(&st.facts, &idx, stream)?;
+    let idx0 = r_sub(&off, &r_const_i64(fr.off));
+    let hi = r_sub(&r_const_i64(fr.off + fr.len as i64 - size as i64), &off);
+    entail(&st.facts, &idx0, stream)?;
     entail(&st.facts, &hi, stream)?;
-    st.facts.push(idx.clone());
+    let rv = if size == 1 {
+        crate::expr::hold_call_row(st, fr.call_at(&idx0), Some(Int::from(256u32)))
+    } else {
+        let mut acc = r_const_i64(0);
+        let mut mul = Int::one();
+        let mut cur_idx = idx0.clone();
+        for k in 0..size {
+            if k > 0 {
+                cur_idx = r_add(&cur_idx, &r_const_i64(1));
+            }
+            let b = crate::expr::hold_call_row(st, fr.call_at(&cur_idx), Some(Int::from(256u32)));
+            acc = r_add(&acc, &r_scale(&mul, &b));
+            mul *= 256u32;
+        }
+        acc
+    };
+    st.facts.push(idx0);
     st.facts.push(hi);
-    let rv = crate::expr::hold_call_row(st, fr.call_at(&idx), Some(Int::from(256u32)));
-    let mk = !frq_hit(ctx, st, addr, 1);
+    let mk = !frq_hit(ctx, st, addr, size);
     Ok((TableVal::Row(rv), mk))
 }
 
@@ -1882,6 +1901,13 @@ pub fn eval_table_expr(
                         if let Some(o) = off_row.c.to_i64() {
                             if sp_c <= o && o + (msz as i64) <= 0 {
                                 if msz == 8 {
+                                    if st
+                                        .frame_runs
+                                        .iter()
+                                        .any(|fr| fr.off <= o && o + 8 <= fr.off + fr.len as i64)
+                                    {
+                                        return sym_load_frame_run(ctx, st, &addr, 8, stream);
+                                    }
                                     if let Some((vr, vmk)) = st.stack_mem.get(&o) {
                                         let mk = *vmk && !frq_hit(ctx, st, &addr, 8);
                                         return Ok((TableVal::Row(vr.clone()), mk));
@@ -1893,9 +1919,15 @@ pub fn eval_table_expr(
                                             mk,
                                         ));
                                     }
+                                    if !st.frame_runs.is_empty() {
+                                        return sym_load_frame_run(ctx, st, &addr, 8, stream);
+                                    }
                                     return Err("a read of the frame where nothing was written".to_string());
                                 }
                                 if msz == 4 {
+                                    if !st.frame_w.contains_key(&o) && !st.frame_runs.is_empty() {
+                                        return sym_load_frame_run(ctx, st, &addr, 4, stream);
+                                    }
                                     let mk = !frq_hit(ctx, st, &addr, 4);
                                     return Ok((
                                         TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 4, stream)?),
@@ -1908,11 +1940,14 @@ pub fn eval_table_expr(
                                         return Ok((TableVal::Row(vr.clone()), mk));
                                     }
                                     if !st.frame_runs.is_empty() {
-                                        return sym_load_frame_run(ctx, st, &addr, stream);
+                                        return sym_load_frame_run(ctx, st, &addr, 1, stream);
                                     }
                                     return Err("a read of the frame where nothing was written".to_string());
                                 }
-                                return Err("a read of the frame that is not 1, 4, or 8 bytes".to_string());
+                                if matches!(msz, 2 | 4 | 8) && !st.frame_runs.is_empty() {
+                                    return sym_load_frame_run(ctx, st, &addr, msz, stream);
+                                }
+                                return Err("a read of the frame that is not 1, 2, 4, or 8 bytes".to_string());
                             }
                         }
                     }
@@ -2009,9 +2044,9 @@ pub fn eval_table_expr(
                         }
                     }
                 }
-                // 7. Dynamic 1-byte load from a byte-output call's local stack buffer (`frameRuns`)
-                if msz == 1 && !st.frame_runs.is_empty() {
-                    return sym_load_frame_run(ctx, st, &addr, stream);
+                // 7. Dynamic 1/2/4/8-byte load from a byte-output call's local stack buffer (`frameRuns`)
+                if matches!(msz, 1 | 2 | 4 | 8) && !st.frame_runs.is_empty() {
+                    return sym_load_frame_run(ctx, st, &addr, msz, stream);
                 }
                 Err(format!("{op} address does not fall in any contract buffer or stack slot"))
             }

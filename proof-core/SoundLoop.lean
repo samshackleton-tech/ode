@@ -1469,6 +1469,27 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
 
 /-! ## Acyclic mid-function join places -/
 
+mutual
+theorem svalScoped_bounded {n : Nat} : ∀ (v : SVal), svalScoped n v = true → v.bounded n
+  | .lin r, h => by simpa [svalScoped, SVal.bounded, bounded] using h
+  | .region _, _ => trivial
+  | .slice _ o l, h => by
+    simp only [svalScoped, Bool.and_eq_true, decide_eq_true_eq] at h
+    exact h
+  | .bool _, _ => trivial
+  | .seq _ _ args, h => svalArgsScoped_bounded args h
+
+theorem svalArgsScoped_bounded {n : Nat} : ∀ (args : List (Option SVal)), svalArgsScoped n args = true → SVal.boundedArgs n args
+  | [], _ => trivial
+  | none :: rest, h => svalArgsScoped_bounded rest h
+  | some v :: rest, h => by
+    simp only [svalArgsScoped, Bool.and_eq_true] at h
+    exact ⟨svalScoped_bounded v h.1, svalArgsScoped_bounded rest h.2⟩
+end
+
+theorem frameRunScoped_bounded {n : Nat} {fr : FrameRun} (h : frameRunScoped n fr = true) : fr.bounded n :=
+  SVal.boundedArgs_iff.mp (svalArgsScoped_bounded fr.args h)
+
 theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
     (hj : joinFirst ctx base s pl = some first) (wfb : WF ctx base) :
     first.nvars = base.nvars ∧ (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ WF ctx first ∧
@@ -1478,6 +1499,7 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
   unfold joinFirst at hj
   let firstTab := if pl.keepVec.isEmpty then base.tab else tabPrefixBounded base.nvars s.tab
   let keptVec := if pl.keepVec.isEmpty then [] else keptVecOf pl.keepVec firstTab.arr.size s.vec
+  let frRuns := s.frameRuns.filter fun r => !pl.isDroppedFrameRun r && frameRunScoped base.nvars r
   change (if !(pl.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)) ||
       !(pl.frameKeep.all fun o => (s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)).any fun c => c.1 == o) ||
       !(pl.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)) ||
@@ -1487,13 +1509,13 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
     else some { base with
       reg := fun r => if pl.keep.contains r then s.reg r else base.reg r,
       frame := s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars),
-      frameRuns := base.frameRuns.filter fun r => s.frameRuns.contains r && !pl.isDroppedFrameRun r,
+      frameRuns := frRuns,
       tab := firstTab,
       vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,
       q := { regq := placeQuiet ctx pl s.q.regq,
              fq := (placeQuietFrame ctx pl s.q.fq).filter fun o => (s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)).any (fun c => c.1 == o) || pl.hasFrameOff o,
-             frq := base.q.frq.filter fun r => s.q.frq.contains r && !pl.isDroppedRun r.1 r.2 } }) = some first at hj
+             frq := (placeQuietFrq pl s.q.frq).filter fun r => frRuns.any fun fr => fr.off == r.1 && fr.len == r.2 } }) = some first at hj
   split at hj
   · cases hj
   · next hguard =>
@@ -1542,7 +1564,10 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
     subst hf
     refine ⟨rfl, hnames, ?_, hcells_pv, rfl, rfl, rfl, hext, rfl⟩
     refine ⟨wfb.base, ?_, wfb.zf, wfb.cf, ?_, fun o i m => Nat.lt_of_lt_of_le (wfb.frameW o i m) hext.le, wfb.frameB,
-      (fun fr m => wfb.frameRuns fr (List.mem_filter.mp m).1), wfb.facts, wfb.bytes, wfb.spec, wfb.wrote,
+      (fun fr m => frameRunScoped_bounded (by
+        have h1 := (List.mem_filter.mp m).2
+        simp only [Bool.and_eq_true] at h1
+        exact h1.2)), wfb.facts, wfb.bytes, wfb.spec, wfb.wrote,
       ⟨hwft, hatoms, ?_, hrotrs,
        fun w j i m => Nat.lt_of_lt_of_le (wfb.words.wrote w j i m) hext.le,
        fun off ids m => ⟨(wfb.words.spill off ids m).1, (wfb.words.spill off ids m).2.1,

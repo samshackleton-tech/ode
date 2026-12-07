@@ -206,8 +206,8 @@ fn chained_acc(n1: u64, n2: u64, z: u64) -> u64
             info=info_buf,
             row={"src": "let w := tmp.u32(p)"},
         )
-        self.assertIn(".u16", h_u32)
-        self.assertIn("tmp[i]", h_u32)
+        self.assertIn(".u32", h_u32)
+        self.assertIn("byte-ensuring", h_u32)
 
         h_b = ode_tool._diagnostic_hint(
             "refused: a read that is neither of the frame nor of a run given",

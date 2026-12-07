@@ -906,6 +906,7 @@ class Reply:
     carry_ks: tuple = ()
     same_pairs: tuple = ()
     held_matches: tuple = ()
+    held_eqs: tuple = ()
     can_hold: bool = False
     spec_meta: tuple = ()
     meta_tail: str = ""
@@ -952,6 +953,7 @@ def parse_reply(said):
     carry_ks = ()
     same_pairs = ()
     held_matches = ()
+    held_eqs = ()
     can_hold = False
     meta_tail = ""
     spec_meta = ()
@@ -978,6 +980,8 @@ def parse_reply(said):
             same_pairs = tuple((nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2))
         elif what == "held" and l.startswith("m"):
             held_matches = tuple(int(x) for x in l[1:].split())
+        elif what == "held" and l.startswith("e"):
+            held_eqs = tuple(int(x) for x in l[1:].split())
     if what == "spec":
         spec_meta = tuple(_parse_spec_meta(lines))
         meta_tail = "\n".join(l for l in lines if l.startswith(("m ", "d ")))
@@ -996,6 +1000,7 @@ def parse_reply(said):
         carry_ks=carry_ks,
         same_pairs=same_pairs,
         held_matches=held_matches,
+        held_eqs=held_eqs,
         can_hold=can_hold,
         spec_meta=spec_meta,
         meta_tail=meta_tail,
@@ -1568,8 +1573,8 @@ class Prover:
                                 collapsed_n += 1
                                 did_one = True
                                 break
-                            if ok_h and not nxt.is_need("spec") and not nxt.is_refused:
-                                return self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=False)
+                            if ok_h and nxt.is_shown:
+                                return p_try
                         if not did_one:
                             break
                 has_y = any(l.startswith("y") for l in lines)
@@ -1773,7 +1778,7 @@ class Prover:
                     tail_opens = 0
                     tail_branches = 0
                     for tok in reversed(proof):
-                        if tok == "t open":
+                        if tok == "t open" or tok.startswith("t open_eq "):
                             tail_opens += 1
                         elif tok.startswith("t open "):
                             tail_opens += 1
@@ -1789,6 +1794,14 @@ class Prover:
                         if len(proof) >= len(self.spec_fuel_proof):
                             self.spec_fuel_proof = list(proof)
                         return None
+                for eq_k in rep.held_eqs:
+                    saved_fuel_hit = self.spec_fuel_hit
+                    with self.speculative(restore_diag=True, fallback_last=before, fallback_proof=before_proof) as ok_e:
+                        done = self.solve(proof + [f"t open_eq {eq_k}"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                        if done is not None:
+                            ok_e[0] = True
+                            return done
+                    self.spec_fuel_hit = saved_fuel_hit
                 done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec) # no value held fits: the use is opened where it is met
                 if done is not None: return done
                 if self.hard_refusal: return None

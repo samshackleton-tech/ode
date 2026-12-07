@@ -2922,20 +2922,37 @@ theorem symLoadWordScalar_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {
             exact ⟨⟨_, rfl⟩, f3.1.trans (f2.1.trans f1.1), f3.2.trans (f2.2.trans f1.2)⟩
     · exact (refuse_ok h).elim
 
-theorem symLoadFrameRun_lin {s s1 : Sym} {addr : Row} {val : EV} {items rest : Items}
-    (h : symLoadFrameRun s addr items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
+theorem holdCallRow_flags (s : Sym) (c : SCall) (hi : Option Nat) :
+    (holdCallRow s c hi).2.zf = s.zf ∧ (holdCallRow s c hi).2.cf = s.cf := by
+  unfold holdCallRow
+  cases knownValue s.spec c <;> exact ⟨rfl, rfl⟩
+
+theorem holdFrameRunBytes_flags (fr : FrameRun) : ∀ (n : Nat) (idx : Row) (s : Sym),
+    (holdFrameRunBytes fr idx s n).2.zf = s.zf ∧ (holdFrameRunBytes fr idx s n).2.cf = s.cf
+  | 0, _, _ => ⟨rfl, rfl⟩
+  | 1, idx, s => holdCallRow_flags s (fr.callAt idx) (some 256)
+  | n + 2, idx, s => by
+    simp only [holdFrameRunBytes]
+    have f1 := holdCallRow_flags s (fr.callAt idx) (some 256)
+    have f2 := holdFrameRunBytes_flags fr (n + 1) (Lin.add idx (Lin.const 1)) (holdCallRow s (fr.callAt idx) (some 256)).2
+    exact ⟨f2.1.trans f1.1, f2.2.trans f1.2⟩
+
+theorem symLoadFrameRun_lin {s s1 : Sym} {addr : Row} {size : Nat} {val : EV} {items rest : Items}
+    (h : symLoadFrameRun s addr size items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symLoadFrameRun at h
-  cases hp : pickFrameRun s.facts (Lin.sub addr (Lin.var RSP)) s.frameRuns with
-  | none => simp only [hp] at h; exact (refuse_ok h).elim
-  | some fr =>
-    simp only [hp] at h
-    obtain ⟨_, _, _, h⟩ := V.bind_ok h
-    obtain ⟨_, _, _, h⟩ := V.bind_ok h
-    unfold holdCallRow at h
-    cases hkv : knownValue s.spec (fr.callAt (Lin.sub (Lin.sub addr (Lin.var RSP)) (Lin.const fr.off))) <;> (
-      rw [hkv] at h
-      have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2
-      exact ⟨⟨_, rfl⟩, rfl, rfl⟩)
+  split at h
+  · exact (refuse_ok h).elim
+  · cases hp : pickFrameRun s.facts (Lin.sub addr (Lin.var RSP)) s.frameRuns with
+    | none => simp only [hp] at h; exact (refuse_ok h).elim
+    | some fr =>
+      simp only [hp] at h
+      obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      have := V.pure_ok h
+      injection this with h _
+      injection h with h1 h2
+      subst h1 h2
+      exact ⟨⟨_, rfl⟩, holdFrameRunBytes_flags fr size _ s⟩
 
 theorem symLoadFixed_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} {items rest : Items}
     (h : symLoadFixed ctx s addr sz items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
@@ -3006,16 +3023,25 @@ theorem symLoad_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} 
       dsimp only at h
       by_cases hfr : sz = 8 ∧ inFrame ctx s c = true
       · rw [if_pos hfr] at h
-        cases hlu : s.frame.lookup c with
+        split at h
+        · exact symLoadFrameRun_lin h
+        · cases hlu : s.frame.lookup c with
         | none =>
           simp only [hlu] at h
           split at h
           · exact symLoadWordScalar_lin h
-          · exact (refuse_ok h).elim
+          · split at h
+            · exact symLoadFrameRun_lin h
+            · exact (refuse_ok h).elim
         | some v => simp only [hlu] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
       · rw [if_neg hfr] at h
         by_cases hsz4 : sz = 4
-        · rw [if_pos hsz4] at h; exact symLoadWordScalar_lin h
+        · rw [if_pos hsz4] at h
+          split at h
+          · exact symLoadWordScalar_lin h
+          · split at h
+            · exact symLoadFrameRun_lin h
+            · exact symLoadWordScalar_lin h
         · rw [if_neg hsz4] at h
           by_cases hfrb : sz = 1 ∧ inFrameB ctx s c = true
           · rw [if_pos hfrb] at h
@@ -3026,7 +3052,10 @@ theorem symLoad_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} 
               · exact symLoadFrameRun_lin h
               · exact (refuse_ok h).elim
             | some v => simp only [hlu] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-          · rw [if_neg hfrb] at h; exact (refuse_ok h).elim
+          · rw [if_neg hfrb] at h
+            split at h
+            · exact symLoadFrameRun_lin h
+            · exact (refuse_ok h).elim
     | region r o =>
       dsimp only at h
       by_cases hsz : sz = 1

@@ -24,7 +24,7 @@ use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
     ProofStream, Statement,
 };
-use crate::state::{FlagRel, FnCtx, LoopSeen, RegionLen, SpecVal, SymState, ARM_REGS, X86_REGS};
+use crate::state::{FlagRel, FnCtx, FrameRun, LoopSeen, RegionLen, SpecVal, SymState, ARM_REGS, X86_REGS};
 use crate::step::{
     aligned64, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
     frame_span_goals, is_aligned, reg_name_from_bind, sym_spill_store, sym_store4, sym_store8_out,
@@ -228,6 +228,23 @@ fn check_arrival(
     Ok(penv)
 }
 
+fn spec_val_scoped(nvars: usize, sv: &SpecVal) -> bool {
+    match sv {
+        SpecVal::Row(r) => r.max_var() <= nvars,
+        SpecVal::Slice(_, o, l) => o.max_var() <= nvars && l.max_var() <= nvars,
+        SpecVal::Seq(_, _, args) => args
+            .iter()
+            .all(|a| a.as_ref().map_or(true, |v| spec_val_scoped(nvars, v))),
+        _ => true,
+    }
+}
+
+fn frame_run_scoped(nvars: usize, fr: &FrameRun) -> bool {
+    fr.args
+        .iter()
+        .all(|a| a.as_ref().map_or(true, |v| spec_val_scoped(nvars, v)))
+}
+
 fn build_join_first(
     ctx: &FnCtx<'_>,
     base_st: &SymState,
@@ -288,17 +305,20 @@ fn build_join_first(
         }
         kept_vec.insert(vr, ids.clone());
     }
-    first_j.frame_runs = base_st
+    first_j.frame_runs = st
         .frame_runs
         .iter()
-        .filter(|fr| st.frame_runs.contains(fr) && !pl.is_dropped_frame_run(fr.off, fr.len))
+        .filter(|fr| !pl.is_dropped_frame_run(fr.off, fr.len) && frame_run_scoped(bn, fr))
         .cloned()
         .collect();
-    first_j.frame_runs_clean = base_st
+    first_j.frame_runs_clean = st
         .frame_runs_clean
         .iter()
         .copied()
-        .filter(|iv| st.frame_runs_clean.contains(iv) && !pl.is_dropped_frame_run(iv.0, iv.1))
+        .filter(|&(o, len)| {
+            !pl.is_dropped_frame_run(o, len)
+                && first_j.frame_runs.iter().any(|fr| fr.off == o && fr.len == len)
+        })
         .collect();
     first_j.tab = first_tab;
     first_j.vec = kept_vec;
