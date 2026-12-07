@@ -1101,6 +1101,7 @@ class Prover:
         self.best_last = None
         self.best_last_proof = []
         self.best_last_in_spec = True
+        self.first_inner_arith_fail = None
         self.furthest_root = 0
         self.spec_fuel_hit = False
         self.spec_fuel_proof = []
@@ -1626,13 +1627,15 @@ class Prover:
                                     first_match = next(self._iter_held_matches(p_try, hks), None)
                                     if first_match is not None:
                                         p_try, nxt_rep = first_match
+                                    elif nxt_rep.held_eqs:
+                                        p_try = p_try + [f"t open_eq {nxt_rep.held_eqs[0]}"]
+                                        nxt_rep = parse_reply(self.ask(p_try))
                                     elif nxt_rep.can_hold and not open_first_hold:
                                         if first_hold_prefix is None:
                                             first_hold_prefix = p_try
                                         p_try = p_try + ["t hold"]
                                         nxt_rep = parse_reply(self.ask(p_try))
                                     else:
-                                        open_first_hold = False
                                         p_try = p_try + ["t open"]
                                         nxt_rep = parse_reply(self.ask(p_try))
                                     continue
@@ -1654,12 +1657,24 @@ class Prover:
                                 elif nw == "below":
                                     if refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
                                     elif refutation(nf + [negation(ng[0])]): p_try = p_try + ["t ge"]
-                                    else: ok_step = False; break
+                                    else:
+                                        if first_hold_prefix is None and (
+                                            self.first_inner_arith_fail is None
+                                            or self.first_inner_arith_fail[0] < self.furthest_root
+                                        ):
+                                            self.first_inner_arith_fail = (self.furthest_root, nxt_rep.raw, p_try)
+                                        ok_step = False; break
                                 elif nw == "compare":
                                     if refutation(nf + [negation(ng[0])]) and refutation(nf + [negation(-ng[0])]): p_try = p_try + ["t eq"]
                                     elif refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
                                     elif refutation(nf + [-ng[0]]): p_try = p_try + ["t gt"]
-                                    else: ok_step = False; break
+                                    else:
+                                        if first_hold_prefix is None and (
+                                            self.first_inner_arith_fail is None
+                                            or self.first_inner_arith_fail[0] < self.furthest_root
+                                        ):
+                                            self.first_inner_arith_fail = (self.furthest_root, nxt_rep.raw, p_try)
+                                        ok_step = False; break
                                 nxt_rep = parse_reply(self.ask(p_try))
                             if not ok_step:
                                 if first_hold_prefix is not None:
@@ -1732,6 +1747,14 @@ class Prover:
                     if not any_fuel_hit:
                         break
                 self.spec_max_open = prev_max
+                if (
+                    opened == 0
+                    and self.first_inner_arith_fail is not None
+                    and self.first_inner_arith_fail[0] == start_len
+                    and not self.hard_refusal
+                ):
+                    self.fail(self.first_inner_arith_fail[2], self.first_inner_arith_fail[1], force=True, in_spec=True)
+                    return None
                 if any_fuel_hit:
                     self.spec_fuel_hit = True
                     if self.fast_fail:
@@ -1982,8 +2005,17 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         p.spec_fuel_hit = False
                         proof = p.solve([], allow_split=True)
                 except GaveUp as ge:
-                    fin_last = p.best_last or p.last or "prover search budget exceeded"
-                    fin_proof = p.best_last_proof if p.best_last is not None else p.last_proof
+                    if (
+                        p.first_inner_arith_fail is not None
+                        and p.first_inner_arith_fail[0] == p.furthest_root
+                        and p.best_last_in_spec
+                        and not p.hard_refusal
+                    ):
+                        fin_last = p.first_inner_arith_fail[1]
+                        fin_proof = p.first_inner_arith_fail[2]
+                    else:
+                        fin_last = p.best_last or p.last or "prover search budget exceeded"
+                        fin_proof = p.best_last_proof if p.best_last is not None else p.last_proof
                     tot_runs = runs + p.runs
                     p.close()
                     with open(out, "w") as f: f.write("\n".join(p.lines + fin_proof) + "\n")

@@ -2065,7 +2065,8 @@ class HLLower:
                 if _has_top_level_op(part, "!="):
                     raise HLErr(
                         f"{self.src}: line {line}: `maintains` cannot state `!=` (`{part}`); "
-                        f"note that `join` and loops already inherit `!=` facts automatically from earlier `if x == c {{ return ... }}` guards, so you do not need to repeat `!=` in `maintains`"
+                        f"for 0/1 flags write `== 0` (instead of `!= 1`) or `>= 1` (instead of `!= 0`); "
+                        f"`maintains` accepts `==`, `<=`, `<`, `>=`, `>` (and `join`/loops already inherit `!=` facts automatically from earlier `if x == c {{ return ... }}` guards)"
                     )
                 if _has_top_level_single_eq(part):
                     raise HLErr(

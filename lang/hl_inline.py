@@ -65,7 +65,7 @@ def parse_hl_inline_params(name, pstr, first_line, src="<ode>"):
             if not pm:
                 raise HLErr(
                     f"{src}: line {first_line}: inline fn `{name}`: invalid parameter `{ps}` "
-                    f"(expected `[var|const] name: type`)"
+                    f"(expected `[var|const] name: type`, e.g. `const k: number`)"
                 )
             mode = pm.group(1) or "val"
             pname = pm.group(2)

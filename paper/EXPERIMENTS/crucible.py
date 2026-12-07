@@ -126,6 +126,8 @@ def build_prereg_markdown(suite_path: pathlib.Path, dry_run_summary: str = "") -
 
 def triage_run(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) -> dict:
     """Deterministically analyze fetched experiment artifacts for Steps 4-8."""
+    if not run_dir.exists():
+        raise FileNotFoundError(f"crucible triage path not found: {run_dir}")
     use_counts = collections.Counter()
     smell_hits = collections.defaultdict(list)
     fail_kinds = collections.Counter()
@@ -134,35 +136,40 @@ def triage_run(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) 
 
     if run_dir.is_file() and run_dir.suffix == ".json":
         results_json = run_dir
-        with results_json.open("r", encoding="utf-8") as f:
-            rj = json.load(f)
-        for k, v in (rj.get("failure_categories") or {}).items():
-            fail_kinds[k] += int(v)
-        for c in (rj.get("cells") or []):
-            cid = f"{c.get('task', '?')}__{_short_model(c.get('model', '?'))}__{c.get('target', '?')}__{c.get('arm', '')}"
-            cells_meta.append({
-                "cell": cid,
-                "strict_pass": bool(c.get("strict_pass")),
-                "cost_usd": round(float(c.get("total_cost_usd") or 0.0), 4),
-                "rounds": int(c.get("rounds_used") or 0),
-                "loads": 0,
-                "api_s": round(float(c.get("total_api_s") or 0.0), 1),
-                "tool_s": round(float(c.get("total_tool_s") or 0.0), 1),
-            })
-            if c.get("strict_pass") and c.get("verify2_pass") is False:
-                parity_mismatches.append((cid, "cell", True, False))
-        return {
-            "run_dir": str(run_dir),
-            "cells": cells_meta,
-            "fail_kinds": dict(fail_kinds.most_common()),
-            "use_hashes": {},
-            "smell_hits": {},
-            "parity_mismatches": parity_mismatches,
-            "results_total_cost_usd": rj.get("total_cost_usd"),
-            "results_strict_passes": rj.get("strict_passes"),
-            "results_verify2_passes": rj.get("verify2_passes"),
-            "results_native_passes": rj.get("native_passes"),
-        }
+        sibling_dir = run_dir.parent
+        sibling_cells = [jp for jp in sorted(sibling_dir.glob("*.json")) if not jp.name.startswith("results-")]
+        if sibling_cells:
+            run_dir = sibling_dir
+        else:
+            with results_json.open("r", encoding="utf-8") as f:
+                rj = json.load(f)
+            for k, v in (rj.get("failure_categories") or {}).items():
+                fail_kinds[k] += int(v)
+            for c in (rj.get("cells") or []):
+                cid = f"{c.get('task', '?')}__{_short_model(c.get('model', '?'))}__{c.get('target', '?')}__{c.get('arm', '')}"
+                cells_meta.append({
+                    "cell": cid,
+                    "strict_pass": bool(c.get("strict_pass")),
+                    "cost_usd": round(float(c.get("total_cost_usd") or 0.0), 4),
+                    "rounds": int(c.get("rounds_used") or 0),
+                    "loads": 0,
+                    "api_s": round(float(c.get("total_api_s") or 0.0), 1),
+                    "tool_s": round(float(c.get("total_tool_s") or 0.0), 1),
+                })
+                if c.get("strict_pass") and c.get("verify2_pass") is False:
+                    parity_mismatches.append((cid, "cell", True, False))
+            return {
+                "run_dir": str(run_dir),
+                "cells": cells_meta,
+                "fail_kinds": dict(fail_kinds.most_common()),
+                "use_hashes": {},
+                "smell_hits": {},
+                "parity_mismatches": parity_mismatches,
+                "results_total_cost_usd": rj.get("total_cost_usd"),
+                "results_strict_passes": rj.get("strict_passes"),
+                "results_verify2_passes": rj.get("verify2_passes"),
+                "results_native_passes": rj.get("native_passes"),
+            }
 
     for jp in sorted(run_dir.glob("*.json")):
         if jp.name.startswith("results-"):

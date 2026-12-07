@@ -239,7 +239,8 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None):
                 val_to_consts.setdefault(int(cm.group(2), 0), []).append(cm.group(1))
             except ValueError:
                 pass
-    matches = []
+    normal_matches = []
+    table_matches = []
     cur_def = None
     for raw_line in spec_text.splitlines():
         s = raw_line.split("//")[0].strip()
@@ -263,13 +264,15 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None):
                     break
             if hit_tok is not None:
                 note = f"  ({hit_tok} = {k})" if hit_tok != str(k) else ""
-                entry = f"def {cur_def}: {s}{note}"
-                if entry not in matches:
-                    matches.append(entry)
-                if len(matches) >= 3:
-                    return matches
+                disp = s if len(s) <= 110 else s[:107] + "..."
+                entry = f"def {cur_def}: {disp}{note}"
+                # Demote dense single-line lookup-table decision trees (>= 6 `if ` on one line)
+                # behind normal control-flow branches so real spec guards are not drowned out.
+                bucket = table_matches if len(re.findall(r"\bif\s+", s)) >= 6 else normal_matches
+                if entry not in bucket:
+                    bucket.append(entry)
                 break
-    return matches
+    return (normal_matches + table_matches)[:3]
 
 
 def format_inequality(nums, labels):
@@ -912,7 +915,7 @@ def _unwritten_list_hint(info, contract, row, is_hl):
     return f"hint: {rule}. Let the loop that writes `{run}` be the last one before the `return`, with that clause"
 
 
-def _local_wrapper_def_hint(info, contract, contracts, spec_text):
+def _local_wrapper_def_hint(info, contract, contracts, spec_text, row=None):
     """If the refused function calls a local helper whose `returns` names a local `def d(...)`
     not called anywhere in the caller's contract `def` graph, explain that `Core` matches held
     helper returns by exact `def` name — have the helper return a `def` called by the spec, or
@@ -965,8 +968,11 @@ def _local_wrapper_def_hint(info, contract, contracts, spec_text):
             if nxt in defs and nxt not in reach:
                 reach.add(nxt)
                 q.append(nxt)
+    row_pc = row.get("pc") if isinstance(row, dict) else None
     called = []
     for r in (info.get("line_map") or ()):
+        if row_pc is not None and r.get("pc") is not None and r["pc"] > row_pc:
+            continue
         c_name = _called(r.get("asm") or "", tail=True)
         if c_name and c_name not in called:
             called.append(c_name)
@@ -1004,13 +1010,19 @@ def _local_buf_unroll_hint(info, row, *, is_vec=False):
     hm = info.get("hl_meta") or {}
     loops = hm.get("loops") or []
     src_line = (row.get("src") or "") if isinstance(row, dict) else ""
+    row_line = row.get("line") if isinstance(row, dict) else None
     used = [b for b in bufs if re.search(rf"\b{re.escape(b)}\b", src_line)]
     if not used and not loops:
         return None
     shown = ", ".join(f"`{b}`" for b in (used or bufs))
     lp_note = ""
     if loops:
-        lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in loops}))
+        encl = [
+            lp for lp in loops
+            if row_line is not None and lp["line"] <= row_line <= lp.get("end_line", lp["line"])
+        ]
+        target_loops = encl if encl else loops
+        lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in target_loops}))
         lp_note = f" (enclosing loop line {lp_lns})"
     if not is_vec and any(re.search(rf"\b{re.escape(b)}\.u(?:16|32|64)\s*\(", src_line) for b in (used or bufs)):
         b0 = (used or bufs)[0]
@@ -1167,7 +1179,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "hint: pointer address could pass buffer end or 2^64 - 1; for a W-byte load (`.u32` = 4 B, `.u64` = 8 B) "
                 "at `off + stride * k`, maintain `off + max_idx + W <= len` (e.g. `ab + 64 <= rn` for 16 `u32` lanes, not `ab + 60 <= rn`)"
             )
-        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
+        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row)
         if wh:
             return wh
         if is_hl:
@@ -1177,7 +1189,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `place { ... }` invariant"
     if "need below" in reason:
-        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
+        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row)
         if wh:
             return wh
         fact_blob = "\n".join(arith.get("facts") or ()) if isinstance(arith, dict) else ""
@@ -1201,7 +1213,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "need know" in reason:
         return "hint: split on the missing comparison or add an explicit branch/invariant establishing the condition"
     if "need compare" in reason:
-        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
+        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row)
         if wh:
             return wh
         if is_hl:
@@ -1227,7 +1239,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "(without `decreases`) every 8 steps to split the unfolding into 8 + 8"
         )
     if "need spec" in reason:
-        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text)
+        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row)
         if wh:
             return wh
         if is_hl:
@@ -1612,12 +1624,19 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
                 notes.append(f"  loop clauses (line {lp_in['line']}): {cl}")
             src_txt = (row.get("hl_src") or "").strip()
             if re.search(r"\breturn\b", src_txt):
-                notes.append(
-                    f"  early-return check: at this early `{src_txt}`, the specification may step onward "
-                    f"to the next loop state rather than return the same value — check whether the guard "
-                    f"on this return rejects inputs the specification still steps through "
-                    f"(for example, a bound on the next index that the contract's `requires` still allows)"
-                )
+                ak = (arith or {}).get("kind") if isinstance(arith, dict) else None
+                if ak in ("compare", "below"):
+                    notes.append(
+                        f"  early-return check: at this early `{src_txt}`, branch on the matching specification condition first "
+                        f"(or move this guard inside each branch) — the specification evaluates that condition before checking this guard"
+                    )
+                else:
+                    notes.append(
+                        f"  early-return check: at this early `{src_txt}`, the specification may step onward "
+                        f"to the next loop state rather than return the same value — check whether the guard "
+                        f"on this return rejects inputs the specification still steps through "
+                        f"(for example, a bound on the next index that the contract's `requires` still allows)"
+                    )
             if contract is not None:
                 ret_txt = str(_cget(contract, "returns") or "")
                 if "(" in ret_txt and not any("(" in m for m in (lp_in.get("maintains") or ())):
