@@ -703,6 +703,50 @@ theorem WF.setRange (wf : WF ctx s) (rg : RangeF) (bl : bounded s.nvars rg.lo) (
   ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known,
    fun rg' e => by injection e with e; subst e; exact ⟨bl, ba⟩⟩
 
+theorem evalRangeHeader_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
+    {run : String} {lo args : SExpr} {w n : Nat} {L : Row} {vs : List SVal} {s3 : Sym} {items rest : Items}
+    (h : evalRangeHeader ctx pl s run lo args items = .ok ((w, n, L, vs, s3), rest))
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
+    ∃ ρ3, Carried ctx s0 ρ s ρ3 s3 st ∧
+      findOutNamed run ctx.contract.outs 0 = some (w, n) ∧
+      bounded s3.nvars L ∧ (∀ v ∈ vs, v.bounded s3.nvars) ∧ (∀ v ∈ vs, v.valid ctx s0 ρ3) ∧
+      Value ctx.defs (placeVals ctx pl s0 st) lo (.int (ev ρ3 L)) ∧
+      Values ctx.defs (placeVals ctx pl s0 st) args (vs.map (semv ctx s0 ρ3)) := by
+  unfold evalRangeHeader at h
+  split at h
+  next => exact (refuse_ok h).elim
+  next hfr =>
+  have hfr : frameVarsPresent pl.frameVars s = true := by simpa using hfr
+  cases hfo : findOutNamed run ctx.contract.outs 0 with
+  | none => simp only [hfo] at h; exact (refuse_ok h).elim
+  | some wn =>
+    obtain ⟨w0, n0⟩ := wn
+    simp only [hfo] at h
+    have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr
+    have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr
+    obtain ⟨⟨rlo, s1⟩, _, e1, h⟩ := V.bind_ok h
+    obtain ⟨⟨L0, s2⟩, _, e2, h⟩ := V.bind_ok h
+    obtain ⟨⟨res, s3'⟩, _, e3, h⟩ := V.bind_ok h
+    obtain ⟨ρ1, c1, sem1, bd1, rv1⟩ := seval_sound_v E _ lo e1 H wf envb (placeEnv_valid pl s)
+    obtain ⟨ρ2, c2, vlo, bL⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1 rv1
+    have c12 := c1.then c2
+    obtain ⟨ρ3, c3, sem3, bd3, rv3⟩ := seval_sound_v E _ args e3 c2.holds c2.wf (envb.mono c12.mono) (placeEnv_valid pl s)
+    have c13 := c12.then c3
+    cases res with
+    | val _ | tail _ _ | bit _ => exact (refuse_ok h).elim
+    | list vs0 =>
+      simp only at h
+      have hp := V.pure_ok h
+      injection hp with hp _
+      injection hp with hw hp; injection hp with hn0 hp; injection hp with hL hp; injection hp with hvs hs3
+      subst hw hn0 hL hvs hs3
+      have eL : ev ρ2 L = ev ρ3 L := ev_agree bL c3.agree
+      have vlo' : Value ctx.defs (placeVals ctx pl s0 st) lo (.int (ev ρ3 L)) := by
+        rw [← eL, ← env0, semEnv_agree envb c1.agree]; exact vlo
+      have vargs : Values ctx.defs (placeVals ctx pl s0 st) args (vs.map (semv ctx s0 ρ3)) := by
+        rw [← env0, semEnv_agree envb c13.agree]; exact sem3
+      exact ⟨ρ3, c13, rfl, bounded_mono c3.mono bL, bd3, rv3, vlo', vargs⟩
+
 /-- What the verifier has gone through of what a place says a loop has written is so of the machine's state. -/
 theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
     {s' : Sym} {got : Option RangeF} {items rest : Items}
@@ -717,162 +761,138 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
   | some q =>
     obtain ⟨run, lo, f, args, fromStart⟩ := q
     simp only [hpw] at h
-    split at h
-    next => exact (refuse_ok h).elim
-    next hfr =>
-    have hfr : frameVarsPresent pl.frameVars s = true := by simpa using hfr
-    cases hfo : findOutNamed run ctx.contract.outs 0 with
-    | none => simp only [hfo] at h; exact (refuse_ok h).elim
-    | some wn =>
-      obtain ⟨w, n⟩ := wn
-      simp only [hfo] at h
-      obtain ⟨r, _, hw⟩ := findOutNamed_spec hfo
-      simp only [Nat.sub_zero] at hw
-      have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr
-      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr
-      obtain ⟨⟨rlo, s1⟩, r1, e1, h⟩ := V.bind_ok h
-      obtain ⟨⟨L, s2⟩, r2, e2, h⟩ := V.bind_ok h
-      obtain ⟨⟨res, s3⟩, r3, e3, h⟩ := V.bind_ok h
-      obtain ⟨ρ1, c1, sem1, bd1, rv1⟩ := seval_sound_v E _ lo e1 H wf envb (placeEnv_valid pl s)
-      obtain ⟨ρ2, c2, vlo, bL⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1 rv1
-      have c12 := c1.then c2
-      obtain ⟨ρ3, c3, sem3, bd3, rv3⟩ := seval_sound_v E _ args e3 c2.holds c2.wf (envb.mono c12.mono) (placeEnv_valid pl s)
-      have c13 := c12.then c3
-      cases res with
-      | val _ | tail _ _ | bit _ => exact (refuse_ok h).elim
-      | list vs =>
-        simp only at h
-        cases heach : eachOf ctx f vs.length with
-        | none => simp only [heach] at h; exact (refuse_ok h).elim
-        | some q =>
-          obtain ⟨params, x, b, hi⟩ := q
-          simp only [heach] at h
-          split at h
-          next => exact (refuse_ok h).elim
-          next hnhi =>
-          obtain ⟨_, r4, g1, h⟩ := V.bind_ok h
-          have g1 : 0 ≤ ev ρ3 L := entail_sound g1 ρ3 c3.holds.facts
-          let base := rangeBase s3 w f vs hi fromStart
-          let diff := if fromStart = true then Lin.sub L base else Lin.sub base L
-          let start := if fromStart = true then base else L
-          have bbase : bounded s3.nvars base := rangeBase_bounded c3.wf w f vs hi fromStart
-          have bstart : bounded s3.nvars start := by
-            cases fromStart
-            · exact bounded_mono c3.mono bL
-            · exact bbase
-          cases hk : constOf s3.facts diff with
-          | none =>
-            have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w f vs hi fromStart) else Lin.sub (rangeBase s3 w f vs hi fromStart) L) = none := hk
-            simp only [hk'] at h; exact (refuse_ok h).elim
-          | some k =>
-            have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w f vs hi fromStart) else Lin.sub (rangeBase s3 w f vs hi fromStart) L) = some k := hk
-            simp only [hk'] at h
-            split at h
-            next => exact (refuse_ok h).elim
-            next hkk =>
-            simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Int.not_lt] at hkk
-            obtain ⟨s4, r5, e5, h⟩ := V.bind_ok h
-            obtain ⟨_, rfl⟩ := pure_pair h
-            have bvs : ∀ v ∈ vs, v.bounded s3.nvars := bd3
-            obtain ⟨ρ4, c4, fill⟩ := filled_sound E hw k.toNat 0 e5 c3.holds c3.wf (EnvB.zip params vs bvs) (EnvV.zip params vs rv3) bstart
-            refine ⟨ρ4, c13.then c4, ?_⟩
-            intro run' lo' f' args' fs' e
-            rw [hpw] at e
-            injection e with e
-            injection e with e1 e; injection e with e2 e; injection e with e3 e; injection e with e4 e5'
-            subst e1 e2 e3 e4 e5'
-            have eL : ev ρ2 L = ev ρ4 L := ev_agree bL (c3.then c4).agree
-            have same : vs.map (semv ctx s0 ρ3) = vs.map (semv ctx s0 ρ4) :=
-              List.map_congr_left fun v hv => semv_agree (bvs v hv) c4.agree
-            have vlo' : Value ctx.defs (placeVals ctx pl s0 st) lo (.int (ev ρ4 L)) := by
-              rw [← eL, ← env0, semEnv_agree envb c1.agree]; exact vlo
-            have vargs : Values ctx.defs (placeVals ctx pl s0 st) args (vs.map (semv ctx s0 ρ4)) := by
-              rw [← same, ← env0, semEnv_agree envb c13.agree]; exact sem3
-            have g1' : 0 ≤ ev ρ4 L := by rw [← ev_agree (bounded_mono c3.mono bL) c4.agree]; exact g1
-            refine ⟨w, r, n, ev ρ4 L, vs.map (semv ctx s0 ρ4), params, x, b, hi, hfo, hw, vlo', g1', vargs,
-              by rw [List.length_map]; exact heach, by omega, ?_⟩
-            intro j lej hj
-            have bdiff : bounded s3.nvars diff := by
-              cases fromStart
-              · exact bounded_sub bbase (bounded_mono c3.mono bL)
-              · exact bounded_sub (bounded_mono c3.mono bL) bbase
-            have ek : ev ρ4 diff = k := by
-              rw [← ev_agree bdiff c4.agree]
-              exact constOf_sound hk ρ3 c3.holds.facts
-            cases fromStart
-            · -- suffix: lo <= j < hi
-              simp only [Bool.false_eq_true, ↓reduceIte] at lej
-              simp only [diff, start, Bool.false_eq_true, ↓reduceIte, ev_sub] at ek fill
-              by_cases near : (j : Int) < ev ρ4 L + k
-              · have := fill (j - (ev ρ4 L).toNat) (by omega)
-                have e1 : ev ρ4 L + ((0 + (j - (ev ρ4 L).toNat) : Nat) : Int) = (j : Int) := by omega
-                rw [e1, semEnv_zip] at this
-                simpa using this
-              · simp only [base, rangeBase] at ek
-                cases hr : s3.range with
-                | none => rw [hr] at ek; simp only [Bool.false_eq_true, ↓reduceIte, ev_const] at ek; omega
-                | some rg =>
-                  rw [hr] at ek
-                  dsimp only at ek
-                  split at ek
-                  next hsame =>
-                    simp only [Bool.and_eq_true, beq_iff_eq] at hsame
-                    obtain ⟨⟨⟨hw', hf'⟩, hargs⟩, hfs'⟩ := hsame
-                    obtain ⟨name', r', n', params', x', b', hi', q1, q2, q3, q4, q5⟩ :=
-                      RangeHolds.agree (c3.wf.range rg hr).1 (c3.wf.range rg hr).2 c4.agree (c3.holds.range rg hr)
-                    rw [hw', hw] at q1
-                    injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
-                    subst q1 qn
-                    rw [hf', hargs, heach] at q2
-                    injection q2 with q2
-                    injection q2 with p1 q2; injection q2 with p2 q2; injection q2 with p3 p4
-                    subst p1 p2 p3 p4
-                    have := q5 j (by rw [hfs']; simp only [Bool.false_eq_true, ↓reduceIte]; omega) hj
-                    rw [hargs] at this
-                    exact this
-                  next => simp only [Bool.false_eq_true, ↓reduceIte, ev_const] at ek; omega
-            · -- prefix: 0 <= j < lo (and j < hi)
-              simp only [↓reduceIte] at lej
-              simp only [diff, start, ↓reduceIte, ev_sub] at ek fill
-              have hbase0 : 0 ≤ ev ρ4 base := by
-                simp only [base, rangeBase]
-                cases hr : s3.range with
-                | none => simp only [↓reduceIte, ev_const]; omega
-                | some rg =>
-                  dsimp only
-                  split
-                  · obtain ⟨_, _, _, _, _, _, _, _, _, _, q4, _⟩ :=
-                      RangeHolds.agree (c3.wf.range rg hr).1 (c3.wf.range rg hr).2 c4.agree (c3.holds.range rg hr)
-                    exact q4
-                  · simp only [↓reduceIte, ev_const]; omega
-              by_cases near : ev ρ4 base ≤ (j : Int)
-              · have := fill (j - (ev ρ4 base).toNat) (by omega)
-                have e1 : ev ρ4 base + ((0 + (j - (ev ρ4 base).toNat) : Nat) : Int) = (j : Int) := by omega
-                rw [e1, semEnv_zip] at this
-                simpa using this
-              · simp only [base, rangeBase] at near
-                cases hr : s3.range with
-                | none => rw [hr] at near; simp only [↓reduceIte, ev_const] at near; omega
-                | some rg =>
-                  rw [hr] at near
-                  dsimp only at near
-                  split at near
-                  next hsame =>
-                    simp only [Bool.and_eq_true, beq_iff_eq] at hsame
-                    obtain ⟨⟨⟨hw', hf'⟩, hargs⟩, hfs'⟩ := hsame
-                    obtain ⟨name', r', n', params', x', b', hi', q1, q2, q3, q4, q5⟩ :=
-                      RangeHolds.agree (c3.wf.range rg hr).1 (c3.wf.range rg hr).2 c4.agree (c3.holds.range rg hr)
-                    rw [hw', hw] at q1
-                    injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
-                    subst q1 qn
-                    rw [hf', hargs, heach] at q2
-                    injection q2 with q2
-                    injection q2 with p1 q2; injection q2 with p2 q2; injection q2 with p3 p4
-                    subst p1 p2 p3 p4
-                    have := q5 j (by rw [hfs']; simp only [↓reduceIte]; omega) hj
-                    rw [hargs] at this
-                    exact this
-                  next => simp only [↓reduceIte, ev_const] at near; omega
+    obtain ⟨⟨w, n, L, vs, s3⟩, _, eh, h⟩ := V.bind_ok h
+    obtain ⟨ρ3, c13, hfo, bL, bvs, rv3, vlo3, vargs3⟩ := evalRangeHeader_sound E pl hn eh H wf
+    obtain ⟨r, _, hw⟩ := findOutNamed_spec hfo
+    simp only [Nat.sub_zero] at hw
+    cases heach : eachOf ctx f vs.length with
+    | none => simp only [heach] at h; exact (refuse_ok h).elim
+    | some q =>
+      obtain ⟨params, x, b, hi⟩ := q
+      simp only [heach] at h
+      split at h
+      next => exact (refuse_ok h).elim
+      next hnhi =>
+      obtain ⟨_, r4, g1, h⟩ := V.bind_ok h
+      have g1 : 0 ≤ ev ρ3 L := entail_sound g1 ρ3 c13.holds.facts
+      let base := rangeBase s3 w f vs hi fromStart
+      let diff := if fromStart = true then Lin.sub L base else Lin.sub base L
+      let start := if fromStart = true then base else L
+      have bbase : bounded s3.nvars base := rangeBase_bounded c13.wf w f vs hi fromStart
+      have bstart : bounded s3.nvars start := by
+        cases fromStart
+        · exact bL
+        · exact bbase
+      cases hk : constOf s3.facts diff with
+      | none =>
+        have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w f vs hi fromStart) else Lin.sub (rangeBase s3 w f vs hi fromStart) L) = none := hk
+        simp only [hk'] at h; exact (refuse_ok h).elim
+      | some k =>
+        have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w f vs hi fromStart) else Lin.sub (rangeBase s3 w f vs hi fromStart) L) = some k := hk
+        simp only [hk'] at h
+        split at h
+        next => exact (refuse_ok h).elim
+        next hkk =>
+        simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Int.not_lt] at hkk
+        obtain ⟨s4, r5, e5, h⟩ := V.bind_ok h
+        obtain ⟨_, rfl⟩ := pure_pair h
+        obtain ⟨ρ4, c4, fill⟩ := filled_sound E hw k.toNat 0 e5 c13.holds c13.wf (EnvB.zip params vs bvs) (EnvV.zip params vs rv3) bstart
+        refine ⟨ρ4, c13.then c4, ?_⟩
+        intro run' lo' f' args' fs' e
+        rw [hpw] at e
+        injection e with e
+        injection e with e1 e; injection e with e2 e; injection e with e3 e; injection e with e4 e5'
+        subst e1 e2 e3 e4 e5'
+        have eL : ev ρ3 L = ev ρ4 L := ev_agree bL c4.agree
+        have same : vs.map (semv ctx s0 ρ3) = vs.map (semv ctx s0 ρ4) :=
+          List.map_congr_left fun v hv => semv_agree (bvs v hv) c4.agree
+        have vlo' : Value ctx.defs (placeVals ctx pl s0 st) lo (.int (ev ρ4 L)) := by rw [← eL]; exact vlo3
+        have vargs : Values ctx.defs (placeVals ctx pl s0 st) args (vs.map (semv ctx s0 ρ4)) := by rw [← same]; exact vargs3
+        have g1' : 0 ≤ ev ρ4 L := by rw [← eL]; exact g1
+        refine ⟨w, r, n, ev ρ4 L, vs.map (semv ctx s0 ρ4), params, x, b, hi, hfo, hw, vlo', g1', vargs,
+          by rw [List.length_map]; exact heach, by omega, ?_⟩
+        intro j lej hj
+        have bdiff : bounded s3.nvars diff := by
+          cases fromStart
+          · exact bounded_sub bbase bL
+          · exact bounded_sub bL bbase
+        have ek : ev ρ4 diff = k := by
+          rw [← ev_agree bdiff c4.agree]
+          exact constOf_sound hk ρ3 c13.holds.facts
+        cases fromStart
+        · -- suffix: lo <= j < hi
+          simp only [Bool.false_eq_true, ↓reduceIte] at lej
+          simp only [diff, start, Bool.false_eq_true, ↓reduceIte, ev_sub] at ek fill
+          by_cases near : (j : Int) < ev ρ4 L + k
+          · have := fill (j - (ev ρ4 L).toNat) (by omega)
+            have e1 : ev ρ4 L + ((0 + (j - (ev ρ4 L).toNat) : Nat) : Int) = (j : Int) := by omega
+            rw [e1, semEnv_zip] at this
+            simpa using this
+          · simp only [base, rangeBase] at ek
+            cases hr : s3.range with
+            | none => rw [hr] at ek; simp only [Bool.false_eq_true, ↓reduceIte, ev_const] at ek; omega
+            | some rg =>
+              rw [hr] at ek
+              dsimp only at ek
+              split at ek
+              next hsame =>
+                simp only [Bool.and_eq_true, beq_iff_eq] at hsame
+                obtain ⟨⟨⟨hw', hf'⟩, hargs⟩, hfs'⟩ := hsame
+                obtain ⟨name', r', n', params', x', b', hi', q1, q2, q3, q4, q5⟩ :=
+                  RangeHolds.agree (c13.wf.range rg hr).1 (c13.wf.range rg hr).2 c4.agree (c13.holds.range rg hr)
+                rw [hw', hw] at q1
+                injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
+                subst q1 qn
+                rw [hf', hargs, heach] at q2
+                injection q2 with q2
+                injection q2 with p1 q2; injection q2 with p2 q2; injection q2 with p3 p4
+                subst p1 p2 p3 p4
+                have := q5 j (by rw [hfs']; simp only [Bool.false_eq_true, ↓reduceIte]; omega) hj
+                rw [hargs] at this
+                exact this
+              next => simp only [Bool.false_eq_true, ↓reduceIte, ev_const] at ek; omega
+        · -- prefix: 0 <= j < lo (and j < hi)
+          simp only [↓reduceIte] at lej
+          simp only [diff, start, ↓reduceIte, ev_sub] at ek fill
+          have hbase0 : 0 ≤ ev ρ4 base := by
+            simp only [base, rangeBase]
+            cases hr : s3.range with
+            | none => simp only [↓reduceIte, ev_const]; omega
+            | some rg =>
+              dsimp only
+              split
+              · obtain ⟨_, _, _, _, _, _, _, _, _, _, q4, _⟩ :=
+                  RangeHolds.agree (c13.wf.range rg hr).1 (c13.wf.range rg hr).2 c4.agree (c13.holds.range rg hr)
+                exact q4
+              · simp only [↓reduceIte, ev_const]; omega
+          by_cases near : ev ρ4 base ≤ (j : Int)
+          · have := fill (j - (ev ρ4 base).toNat) (by omega)
+            have e1 : ev ρ4 base + ((0 + (j - (ev ρ4 base).toNat) : Nat) : Int) = (j : Int) := by omega
+            rw [e1, semEnv_zip] at this
+            simpa using this
+          · simp only [base, rangeBase] at near
+            cases hr : s3.range with
+            | none => rw [hr] at near; simp only [↓reduceIte, ev_const] at near; omega
+            | some rg =>
+              rw [hr] at near
+              dsimp only at near
+              split at near
+              next hsame =>
+                simp only [Bool.and_eq_true, beq_iff_eq] at hsame
+                obtain ⟨⟨⟨hw', hf'⟩, hargs⟩, hfs'⟩ := hsame
+                obtain ⟨name', r', n', params', x', b', hi', q1, q2, q3, q4, q5⟩ :=
+                  RangeHolds.agree (c13.wf.range rg hr).1 (c13.wf.range rg hr).2 c4.agree (c13.holds.range rg hr)
+                rw [hw', hw] at q1
+                injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
+                subst q1 qn
+                rw [hf', hargs, heach] at q2
+                injection q2 with q2
+                injection q2 with p1 q2; injection q2 with p2 q2; injection q2 with p3 p4
+                subst p1 p2 p3 p4
+                have := q5 j (by rw [hfs']; simp only [↓reduceIte]; omega) hj
+                rw [hargs] at this
+                exact this
+              next => simp only [↓reduceIte, ev_const] at near; omega
 
 
 /-- What a place says a loop has written, taken as known in the place's general state: it is so there. -/
@@ -891,51 +911,24 @@ theorem supposeRange_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
   | some q =>
     obtain ⟨run, lo, f, args, fromStart⟩ := q
     simp only [hpw] at h
-    split at h
-    next => exact (refuse_ok h).elim
-    next hfr =>
-    have hfr : frameVarsPresent pl.frameVars g = true := by simpa using hfr
-    cases hfo : findOutNamed run ctx.contract.outs 0 with
-    | none => simp only [hfo] at h; exact (refuse_ok h).elim
-    | some wn =>
-      obtain ⟨w, n⟩ := wn
-      simp only [hfo] at h
-      have envb : EnvB g.nvars (placeEnv ctx pl g) := placeEnv_bounded pl wf hn hfr
-      have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr
-      obtain ⟨⟨rlo, g1⟩, r1, e1, h⟩ := V.bind_ok h
-      obtain ⟨⟨L, g2⟩, r2, e2, h⟩ := V.bind_ok h
-      obtain ⟨⟨res, g3⟩, r3, e3, h⟩ := V.bind_ok h
-      obtain ⟨ρ1, c1, sem1, bd1, rv1⟩ := seval_sound_v E _ lo e1 H wf envb (placeEnv_valid pl g)
-      obtain ⟨ρ2, c2, vlo, bL⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1 rv1
-      have c12 := c1.then c2
-      obtain ⟨ρ3, c3, sem3, bd3⟩ := seval_sound E _ args e3 c2.holds c2.wf (envb.mono c12.mono) (placeEnv_valid pl g)
-      have c13 := c12.then c3
-      cases res with
-      | val _ | tail _ _ | bit _ => exact (refuse_ok h).elim
-      | list vs =>
-        simp only at h
-        have := V.pure_ok h
-        injection this with h1 _
-        subst h1
-        have bvs : ∀ v ∈ vs, v.bounded g3.nvars := bd3
-        obtain ⟨w', r, n', a, vsem, params, x, b, hi, hfo', hw, va, a0, vargs, heach, hin, hall⟩ := says run lo f args fromStart hpw
-        rw [hfo] at hfo'
-        injection hfo' with hfo'
-        injection hfo' with hw' hn'
-        subst hw' hn'
-        have eL : ev ρ2 L = ev ρ3 L := ev_agree bL c3.agree
-        have vlo' : Value ctx.defs (placeVals ctx pl s0 st) lo (.int (ev ρ3 L)) := by
-          rw [← eL, ← env0, semEnv_agree envb c1.agree]; exact vlo
-        have ea : a = ev ρ3 L := by
-          have := Value.unique va vlo'
-          injection this
-        have vargs' : Values ctx.defs (placeVals ctx pl s0 st) args (vs.map (semv ctx s0 ρ3)) := by
-          rw [← env0, semEnv_agree envb c13.agree]; exact sem3
-        have evs : vsem = vs.map (semv ctx s0 ρ3) := Values.unique vargs vargs'
-        subst evs
-        rw [List.length_map] at heach
-        refine ⟨ρ3, c13.agree, c13.mono, c3.holds.setRange ⟨w, L, f, vs, fromStart⟩ ?_, c3.wf.setRange ⟨w, L, f, vs, fromStart⟩ (bounded_mono c3.mono bL) bvs⟩
-        exact ⟨run, r, n, params, x, b, hi, hw, heach, hin, by rw [← ea]; exact a0, fun j lej hj => hall j (by rw [ea]; exact lej) hj⟩
+    obtain ⟨⟨w, n, L, vs, g3⟩, _, eh, h⟩ := V.bind_ok h
+    obtain ⟨ρ3, c13, hfo, bL, bvs, _, vlo', vargs'⟩ := evalRangeHeader_sound E pl hn eh H wf
+    have := V.pure_ok h
+    injection this with h1 _
+    subst h1
+    obtain ⟨w', r, n', a, vsem, params, x, b, hi, hfo', hw, va, a0, vargs, heach, hin, hall⟩ := says run lo f args fromStart hpw
+    rw [hfo] at hfo'
+    injection hfo' with hfo'
+    injection hfo' with hw' hn'
+    subst hw' hn'
+    have ea : a = ev ρ3 L := by
+      have := Value.unique va vlo'
+      injection this
+    have evs : vsem = vs.map (semv ctx s0 ρ3) := Values.unique vargs vargs'
+    subst evs
+    rw [List.length_map] at heach
+    refine ⟨ρ3, c13.agree, c13.mono, c13.holds.setRange ⟨w, L, f, vs, fromStart⟩ ?_, c13.wf.setRange ⟨w, L, f, vs, fromStart⟩ bL bvs⟩
+    exact ⟨run, r, n, params, x, b, hi, hw, heach, hin, by rw [← ea]; exact a0, fun j lej hj => hall j (by rw [ea]; exact lej) hj⟩
 
 /-- What a place says of a state of the machine there, `first` being what the verifier held when a path
 first came there and `ρs` what its unknowns then were: those unknowns are still what they were, the

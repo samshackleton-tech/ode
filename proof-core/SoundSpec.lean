@@ -826,24 +826,30 @@ theorem sdiv_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
           simp [binop, semv, nq, ym, pos]
     next => exact (refuse_ok h).elim
 
+theorem checkU64Pair_sound {facts : List Row} {x y : Row} {items rest : Items} {ρ : Nat → Int}
+    (h : checkU64Pair facts x y items = .ok ((), rest)) (hf : ∀ f ∈ facts, f.holds ρ) :
+    0 ≤ ev ρ x ∧ ev ρ x < M64 ∧ 0 ≤ ev ρ y ∧ ev ρ y < M64 := by
+  unfold checkU64Pair at h
+  obtain ⟨_, _, he1, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he2, h⟩ := V.bind_ok h
+  obtain ⟨_, _, he3, he4⟩ := V.bind_ok h
+  have gx0 := entail_sound he1 ρ hf
+  have gx1 := entail_sound he2 ρ hf
+  have gy0 := entail_sound he3 ρ hf
+  have gy1 := entail_sound he4 ρ hf
+  simp only [ev_sub, ev_const] at gx1 gy1
+  unfold M64 at *; omega
+
 theorem sxor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : sxor s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (hx : bounded s.nvars x) (hy : bounded s.nvars y) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ v, res = .val v ∧ v.bounded s'.nvars ∧
       binop "^" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
   unfold sxor at h
-  obtain ⟨_, _, he1, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he2, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he3, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he4, h⟩ := V.bind_ok h
-  have gx0 := entail_sound he1 ρ H.facts
-  have gx1 := entail_sound he2 ρ H.facts
-  have gy0 := entail_sound he3 ρ H.facts
-  have gy1 := entail_sound he4 ρ H.facts
-  simp only [ev_sub, ev_const] at gx1 gy1
-  unfold M64 at gx1 gy1
-  have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by unfold M64; omega, by omega, hx⟩
-  have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by unfold M64; omega, by omega, hy⟩
+  obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨gx0, gx1, gy0, gy1⟩ := checkU64Pair_sound hc H.facts
+  have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by omega, by omega, hx⟩
+  have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by omega, by omega, hy⟩
   obtain ⟨ρ', c, _, _, erv, brv⟩ := symXorKnown_sound H wf (ev ρ x).toNat (ev ρ y).toNat hxa hyb
   cases hxk : symXorKnown s x y with
   | mk rv s1 =>
@@ -859,25 +865,17 @@ theorem sand_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ v, res = .val v ∧ v.bounded s'.nvars ∧
       binop "&" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
   unfold sand at h
-  obtain ⟨_, _, he1, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he2, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he3, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he4, h⟩ := V.bind_ok h
+  obtain ⟨_, _, hc, h⟩ := V.bind_ok h
   obtain ⟨⟨v, s1⟩, _, ha, h⟩ := V.bind_ok h
-  have gx0 := entail_sound he1 ρ H.facts
-  have gx1 := entail_sound he2 ρ H.facts
-  have gy0 := entail_sound he3 ρ H.facts
-  have gy1 := entail_sound he4 ρ H.facts
-  simp only [ev_sub, ev_const] at gx1 gy1
-  unfold M64 at gx1 gy1
-  have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by unfold M64; omega, by omega, hx⟩
-  have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by unfold M64; omega, by omega, hy⟩
+  obtain ⟨gx0, gx1, gy0, gy1⟩ := checkU64Pair_sound hc H.facts
+  have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by omega, by omega, hx⟩
+  have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by omega, by omega, hy⟩
   obtain ⟨ρ', c, hsem⟩ := symAnd_sound (fun _ hc => by cases hc) (fun _ hc => by cases hc) ha H wf _ _ hxa hyb
   cases v with
   | lin r =>
     have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
     obtain ⟨_, er, br⟩ := hsem
-    have hlt : (ev ρ x).toNat &&& (ev ρ y).toNat < M64 := by unfold M64; exact Nat.and_lt_two_pow _ (by omega)
+    have hlt : (ev ρ x).toNat &&& (ev ρ y).toNat < M64 := by unfold M64 at *; exact Nat.and_lt_two_pow _ (by omega)
     refine ⟨ρ', c, _, rfl, br, ?_⟩
     simp only [binop, semv, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
     rw [if_pos ⟨gx0, gy0⟩, ← Nat.mod_eq_of_lt hlt, er]
@@ -889,19 +887,11 @@ theorem sor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes}
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ v, res = .val v ∧ v.bounded s'.nvars ∧
       binop "|" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
   unfold sor at h
-  obtain ⟨_, _, he1, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he2, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he3, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he4, h⟩ := V.bind_ok h
+  obtain ⟨_, _, hc, h⟩ := V.bind_ok h
   obtain ⟨⟨v, s1⟩, _, ho, h⟩ := V.bind_ok h
-  have gx0 := entail_sound he1 ρ H.facts
-  have gx1 := entail_sound he2 ρ H.facts
-  have gy0 := entail_sound he3 ρ H.facts
-  have gy1 := entail_sound he4 ρ H.facts
-  simp only [ev_sub, ev_const] at gx1 gy1
-  unfold M64 at gx1 gy1
-  have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by unfold M64; omega, by omega, hx⟩
-  have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by unfold M64; omega, by omega, hy⟩
+  obtain ⟨gx0, gx1, gy0, gy1⟩ := checkU64Pair_sound hc H.facts
+  have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by omega, by omega, hx⟩
+  have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by omega, by omega, hy⟩
   obtain ⟨ρ', c, _, hsem⟩ := symOr_sound ho H wf _ _ hxa hyb
   cases v with
   | lin r =>

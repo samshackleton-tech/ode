@@ -25,14 +25,20 @@ theorem ev_agree {n : Nat} {r : Row} {ρ ρ' : Nat → Int} (hb : bounded n r) (
   unfold ev
   rw [dot_agree r.coeff ρ ρ' (fun k hk => h k (Nat.lt_of_lt_of_le hk hb))]
 
-theorem strip_length (cs : List Int) : (Lin.strip cs).length ≤ cs.length := by
+theorem stripGo_length (cs : List Int) : (Lin.stripGo cs).length ≤ cs.length := by
   induction cs with
-  | nil => simp [Lin.strip]
+  | nil => simp [Lin.stripGo]
   | cons c cs ih =>
-    unfold Lin.strip
+    unfold Lin.stripGo
     split
     next => split <;> simp
     next d ds h => rw [h] at ih; simp at ih ⊢; omega
+
+theorem strip_length (cs : List Int) : (Lin.strip cs).length ≤ cs.length := by
+  unfold Lin.strip
+  split
+  · exact stripGo_length cs
+  · exact Nat.le_refl _
 
 theorem sum_length (xs ys : List Int) (n : Nat) (hx : xs.length ≤ n) (hy : ys.length ≤ n) : (sum xs ys).length ≤ n := by
   induction xs generalizing ys n with
@@ -50,14 +56,40 @@ theorem scale_length (k : Int) (cs : List Int) : (scale k cs).length = cs.length
   | nil => rfl
   | cons c cs ih => simp [scale, ih]
 
+theorem diffCoeff_length (xs ys : List Int) (n : Nat) (hx : xs.length ≤ n) (hy : ys.length ≤ n) : (Lin.diffCoeff xs ys).length ≤ n := by
+  induction xs generalizing ys n with
+  | nil => simp only [Lin.diffCoeff, scale_length]; exact hy
+  | cons x xs ih =>
+    cases ys with
+    | nil => simpa [Lin.diffCoeff] using hx
+    | cons y ys =>
+      simp only [Lin.diffCoeff, List.length_cons] at hx hy ⊢
+      have := ih ys (n - 1) (by omega) (by omega)
+      omega
+
 theorem bounded_const (n : Nat) (k : Int) : bounded n (Lin.const k) := by simp [bounded, Lin.const]
 theorem bounded_var {n x : Nat} (h : x < n) : bounded n (Lin.var x) := by simp [bounded, Lin.var]; omega
-theorem bounded_add {n : Nat} {a b : Row} (ha : bounded n a) (hb : bounded n b) : bounded n (Lin.add a b) :=
-  Nat.le_trans (strip_length _) (sum_length _ _ n ha hb)
-theorem bounded_scale {n : Nat} {a : Row} (k : Int) (ha : bounded n a) : bounded n (Lin.scale k a) :=
-  Nat.le_trans (strip_length _) (by rw [scale_length]; exact ha)
-theorem bounded_sub {n : Nat} {a b : Row} (ha : bounded n a) (hb : bounded n b) : bounded n (Lin.sub a b) :=
-  bounded_add ha (bounded_scale _ hb)
+theorem bounded_add {n : Nat} {a b : Row} (ha : bounded n a) (hb : bounded n b) : bounded n (Lin.add a b) := by
+  unfold Lin.add
+  split
+  · exact hb
+  · split
+    · exact ha
+    · exact Nat.le_trans (strip_length _) (sum_length _ _ n ha hb)
+theorem bounded_scale {n : Nat} {a : Row} (k : Int) (ha : bounded n a) : bounded n (Lin.scale k a) := by
+  unfold Lin.scale
+  split
+  · exact bounded_const n 0
+  · split
+    · exact ha
+    · split
+      · simp [bounded]
+      · exact Nat.le_trans (strip_length _) (by rw [scale_length]; exact ha)
+theorem bounded_sub {n : Nat} {a b : Row} (ha : bounded n a) (hb : bounded n b) : bounded n (Lin.sub a b) := by
+  unfold Lin.sub
+  split
+  · exact ha
+  · exact Nat.le_trans (strip_length _) (diffCoeff_length _ _ n ha hb)
 theorem bounded_mono {n m : Nat} {a : Row} (h : n ≤ m) (ha : bounded n a) : bounded m a := Nat.le_trans ha h
 
 theorem bounded_signed {n : Nat} {a : Row} (ha : bounded n a) : bounded n (signed a) := by

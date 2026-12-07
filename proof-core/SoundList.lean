@@ -452,6 +452,47 @@ theorem rangeFor_spec {s : Sym} {v : SExpr} {rg : RangeF} {args : SExpr} (h : ra
       next => cases h
   | _ => simp [rangeFor] at h
 
+theorem evalEnsureBounds_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
+    (env : List (String × SVal)) {s s' : Sym} {e : Ensure} {hi : Int} {lo : Row} {items rest : Items}
+    {ρ : Nat → Int} {st : State}
+    (h : evalEnsureBounds ctx env s e hi items = .ok ((lo, s'), rest))
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hb : EnvB s.nvars env) (hv : EnvV ctx s0 ρ env) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars lo ∧ ev ρ' lo = 0 ∧
+      Value ctx.defs (semEnv ctx s0 ρ' env) e.lo (.int 0) ∧
+      Value ctx.defs (semEnv ctx s0 ρ' env) e.hi (.int hi) := by
+  unfold evalEnsureBounds at h
+  obtain ⟨⟨rlo, s2⟩, _, e2, h⟩ := V.bind_ok h
+  obtain ⟨⟨lo0, s3⟩, _, e3, h⟩ := V.bind_ok h
+  obtain ⟨⟨rhi, s4⟩, _, e4, h⟩ := V.bind_ok h
+  obtain ⟨⟨top, s5⟩, _, e5, h⟩ := V.bind_ok h
+  obtain ⟨_, _, g1, h⟩ := V.bind_ok h
+  obtain ⟨_, _, g2, h⟩ := V.bind_ok h
+  obtain ⟨_, _, g3, h⟩ := V.bind_ok h
+  obtain ⟨_, _, g4, h⟩ := V.bind_ok h
+  have hp := V.pure_ok h; injection hp with hp _; injection hp with hlo hs5; subst hlo hs5
+  obtain ⟨ρ2, c2, sem2, bd2, rv2⟩ := seval_sound_v E env e.lo e2 H wf hb hv
+  obtain ⟨ρ3, c3, vlo, blo⟩ := numberV_sound (opener_sound E DEEP) c2.holds c2.wf e3 sem2 bd2 rv2
+  have hb3 : EnvB s3.nvars env := hb.mono (Nat.le_trans c2.mono c3.mono)
+  have hv3 : EnvV ctx s0 ρ3 env := hv.agree hb (c2.then c3).agree
+  obtain ⟨ρ4, c4, sem4, bd4, rv4⟩ := seval_sound_v E env e.hi e4 c3.holds c3.wf hb3 hv3
+  obtain ⟨ρ5, c5, vhi, bhi⟩ := numberV_sound (opener_sound E DEEP) c4.holds c4.wf e5 sem4 bd4 rv4
+  have c25 := c2.then (c3.then (c4.then c5))
+  have ag35 : Agree s3.nvars ρ3 ρ5 := Agree.trans c4.mono c4.agree c5.agree
+  have ag25 : Agree s2.nvars ρ2 ρ5 := Agree.trans c3.mono c3.agree ag35
+  have h1 := entail_sound g1 ρ5 c5.holds.facts
+  have h2 := entail_sound g2 ρ5 c5.holds.facts
+  have h3 := entail_sound g3 ρ5 c5.holds.facts
+  have h4 := entail_sound g4 ρ5 c5.holds.facts
+  simp only [ev_sub, ev_const, ev_scale] at h2 h3 h4
+  have elo : ev ρ5 lo = 0 := by omega
+  have etop : ev ρ5 top = hi := by omega
+  have blo5 : bounded s'.nvars lo := bounded_mono (Nat.le_trans c4.mono c5.mono) blo
+  rw [ev_agree blo ag35, elo] at vlo
+  rw [etop] at vhi
+  rw [semEnv_agree (hb.mono c2.mono) ag25] at vlo
+  rw [semEnv_agree (hb3.mono c4.mono) c5.agree] at vhi
+  exact ⟨ρ5, c25, blo5, elo, vlo, vhi⟩
+
 theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} {s s' : Sym}
     {e : Ensure} {items rest : Items} {ρ : Nat → Int} {st st' : State} {w : Nat} {r n : Nat} {rg : RangeF} {args : SExpr}
     (hw : ctx.contract.outs[w]? = some (e.run, r, n)) (hrf : rangeFor s e.value = some (rg, args))
@@ -476,15 +517,8 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
     | some q =>
       obtain ⟨params, x, b, hi⟩ := q
       simp only [heach] at h
-      obtain ⟨⟨rlo, s2⟩, r2, e2, h⟩ := V.bind_ok h
-      obtain ⟨⟨lo, s3⟩, r3, e3, h⟩ := V.bind_ok h
-      obtain ⟨⟨rhi, s4⟩, r4, e4, h⟩ := V.bind_ok h
-      obtain ⟨⟨top, s5⟩, r5, e5, h⟩ := V.bind_ok h
-      obtain ⟨_, r6, g1, h⟩ := V.bind_ok h
-      obtain ⟨_, r7, g2, h⟩ := V.bind_ok h
-      obtain ⟨_, r8, g3, h⟩ := V.bind_ok h
-      obtain ⟨_, r9, g4, h⟩ := V.bind_ok h
-      obtain ⟨_, r10, g5, h⟩ := V.bind_ok h
+      obtain ⟨⟨lo, s5⟩, _, eb, h⟩ := V.bind_ok h
+      obtain ⟨_, _, g5, h⟩ := V.bind_ok h
       split at h
       next => exact (refuse_ok h).elim
       next hww =>
@@ -494,38 +528,18 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
       subst h1
       have hb1 : EnvB s1.nvars env := hb.mono c1.mono
       have hv1 : EnvV ctx s0 ρ1 env := hv.agree hb c1.agree
-      obtain ⟨ρ2, c2, sem2, bd2, rv2⟩ := seval_sound_v E env e.lo e2 c1.holds c1.wf hb1 hv1
-      obtain ⟨ρ3, c3, vlo, blo⟩ := numberV_sound (opener_sound E DEEP) c2.holds c2.wf e3 sem2 bd2 rv2
-      have hb3 : EnvB s3.nvars env := hb1.mono (Nat.le_trans c2.mono c3.mono)
-      have hv3 : EnvV ctx s0 ρ3 env := hv1.agree hb1 (c2.then c3).agree
-      obtain ⟨ρ4, c4, sem4, bd4, rv4⟩ := seval_sound_v E env e.hi e4 c3.holds c3.wf hb3 hv3
-      obtain ⟨ρ5, c5, vhi, bhi⟩ := numberV_sound (opener_sound E DEEP) c4.holds c4.wf e5 sem4 bd4 rv4
-      have a1 : Agree s.nvars ρ ρ1 := c1.agree
-      have a2 : Agree s.nvars ρ ρ2 := Agree.trans c1.mono a1 c2.agree
-      have a3 : Agree s.nvars ρ ρ3 := Agree.trans (Nat.le_trans c1.mono c2.mono) a2 c3.agree
-      have a4 : Agree s.nvars ρ ρ4 := Agree.trans (Nat.le_trans (Nat.le_trans c1.mono c2.mono) c3.mono) a3 c4.agree
-      have all := c1.then (c2.then (c3.then (c4.then c5)))
-      rw [henv ρ1 a1] at sem1
-      rw [henv ρ2 a2] at vlo
-      rw [henv ρ4 a4] at vhi
-      have ag35 : Agree s3.nvars ρ3 ρ5 := Agree.trans c4.mono c4.agree c5.agree
-      have ag15 : Agree s1.nvars ρ1 ρ5 := Agree.trans c2.mono c2.agree (Agree.trans c3.mono c3.agree ag35)
-      rw [ev_agree blo ag35] at vlo
-      have g1 : 0 ≤ ev ρ5 lo := entail_sound g1 ρ5 c5.holds.facts
-      have g2 : 0 ≤ ev ρ5 (Lin.scale (-1) lo) := entail_sound g2 ρ5 c5.holds.facts
-      have g3 : 0 ≤ ev ρ5 (Lin.sub top (Lin.const hi)) := entail_sound g3 ρ5 c5.holds.facts
-      have g4 : 0 ≤ ev ρ5 (Lin.sub (Lin.const hi) top) := entail_sound g4 ρ5 c5.holds.facts
+      obtain ⟨ρ5, c25, _, _, vlo, vhi⟩ := evalEnsureBounds_sound E env eb c1.holds c1.wf hb1 hv1
+      have all := c1.then c25
+      rw [henv ρ1 c1.agree] at sem1
+      rw [henv ρ5 all.agree] at vlo vhi
       have g5 : if rg.fromStart then (hi : Int) ≤ ev ρ5 rg.lo else ev ρ5 rg.lo ≤ 0 := by
         cases hfs : rg.fromStart <;> simp only [hfs, Bool.false_eq_true, ↓reduceIte] at g5 ⊢
-        · have := entail_sound g5 ρ5 c5.holds.facts
+        · have := entail_sound g5 ρ5 c25.holds.facts
           simp only [ev_scale] at this
           omega
-        · have := entail_sound g5 ρ5 c5.holds.facts
+        · have := entail_sound g5 ρ5 c25.holds.facts
           simp only [ev_sub, ev_const] at this
           omega
-      simp only [ev_sub, ev_const, ev_scale] at g2 g3 g4
-      have lo0 : ev ρ5 lo = 0 := by omega
-      have tophi : ev ρ5 top = (hi : Int) := by omega
       -- what the place said, under the unknowns as they are now
       obtain ⟨name', r', n', params', x', b', hi', q1, q2, q3, q4, q5⟩ :=
         RangeHolds.agree (wf.range _ hrange).1 (wf.range _ hrange).2 all.agree (H.range _ hrange)
@@ -539,7 +553,7 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
       subst p1 p2 p3 p4
       obtain ⟨hlen, hown, d, hd, hparams, hbody, hplen⟩ := eachOf_spec heach
       have same : vs.map (semv ctx s0 ρ1) = vs.map (semv ctx s0 ρ5) :=
-        List.map_congr_left fun v hv => semv_agree (bd1 v hv) ag15
+        List.map_congr_left fun v hv => semv_agree (bd1 v hv) c25.agree
       have body : Value ctx.defs (d.params.zip (vs.map (semv ctx s0 ρ1))) d.body
           (.bytes ((List.range hi).map fun j => (st.mem (s0.reg r + j)).val)) := by
         rw [hbody, hparams, same]
@@ -551,10 +565,10 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
         exact (Value.call hlen hown hd (by simp [hplen]) sem1 _).mpr body
       refine ⟨ρ5, all, ?_⟩
       unfold Ensure.holds
-      refine ⟨r, n, ev ρ5 lo, ev ρ5 top, (List.range hi).map fun j => st.mem (s0.reg r + j), List.mem_of_getElem? hw,
+      refine ⟨r, n, 0, (hi : Int), (List.range hi).map fun j => st.mem (s0.reg r + j), List.mem_of_getElem? hw,
         vlo, vhi, val, by omega, by simp only [List.length_map, List.length_range]; omega, by omega, ?_⟩
       intro k hk
-      rw [hmem, lo0]
+      rw [hmem]
       simp
 
 theorem isEachCall_eq {ctx : Ctx} {e : SExpr} {f : String} {args : SExpr}
@@ -597,53 +611,22 @@ theorem symEnsureFilled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
     | some pxbh =>
       obtain ⟨params, x, b, hi⟩ := pxbh
       simp only [heach] at h
-      obtain ⟨⟨rlo, s2⟩, r2, e2, h⟩ := V.bind_ok h
-      obtain ⟨⟨lo, s3⟩, r3, e3, h⟩ := V.bind_ok h
-      obtain ⟨⟨rtop, s4⟩, r4, e4, h⟩ := V.bind_ok h
-      obtain ⟨⟨top, s5⟩, r5, e5, h⟩ := V.bind_ok h
-      obtain ⟨_, r6, g1, h⟩ := V.bind_ok h
-      obtain ⟨_, r7, g2, h⟩ := V.bind_ok h
-      obtain ⟨_, r8, g3, h⟩ := V.bind_ok h
-      obtain ⟨_, r9, g4, h⟩ := V.bind_ok h
+      obtain ⟨⟨lo, s5⟩, _, eb, h⟩ := V.bind_ok h
       split at h
       next => exact (refuse_ok h).elim
       next hhin =>
         have hhi_le : hi ≤ n := Nat.le_of_not_lt hhin
-        obtain ⟨ρ2, c2, sem2, bd2, rv2⟩ := seval_sound_v E env e.lo e2 c1.holds c1.wf hb1 hv1
-        obtain ⟨ρ3, c3, vlo, blo⟩ := numberV_sound (opener_sound E DEEP) c2.holds c2.wf e3 sem2 bd2 rv2
-        have hb3 : EnvB s3.nvars env := hb1.mono (Nat.le_trans c2.mono c3.mono)
-        have hv3 : EnvV ctx s0 ρ3 env := hv1.agree hb1 (c2.then c3).agree
-        obtain ⟨ρ4, c4, sem4, bd4, rv4⟩ := seval_sound_v E env e.hi e4 c3.holds c3.wf hb3 hv3
-        obtain ⟨ρ5, c5, vhi, bhi⟩ := numberV_sound (opener_sound E DEEP) c4.holds c4.wf e5 sem4 bd4 rv4
-        have c15 := c1.then (c2.then (c3.then (c4.then c5)))
-        have m15 : s1.nvars ≤ s5.nvars := Nat.le_trans c2.mono (Nat.le_trans c3.mono (Nat.le_trans c4.mono c5.mono))
-        have m35 : s3.nvars ≤ s5.nvars := Nat.le_trans c4.mono c5.mono
-        have bvs5 : EnvB s5.nvars (params.zip vs) := (EnvB.zip params vs bd1).mono m15
+        obtain ⟨ρ5, c25, blo5, lo0_5, vlo, vhi⟩ := evalEnsureBounds_sound E env eb c1.holds c1.wf hb1 hv1
+        have c15 := c1.then c25
+        have bvs5 : EnvB s5.nvars (params.zip vs) := (EnvB.zip params vs bd1).mono c25.mono
         have vvs5 : EnvV ctx s0 ρ5 (params.zip vs) :=
-          (EnvV.zip params vs rv1).agree (EnvB.zip params vs bd1) (c2.then (c3.then (c4.then c5))).agree
-        have blo5 : bounded s5.nvars lo := bounded_mono m35 blo
-        obtain ⟨ρ6, c6, hfill⟩ := filled_sound E hw hi 0 h c5.holds c5.wf bvs5 vvs5 blo5
+          (EnvV.zip params vs rv1).agree (EnvB.zip params vs bd1) c25.agree
+        obtain ⟨ρ6, c6, hfill⟩ := filled_sound E hw hi 0 h c25.holds c25.wf bvs5 vvs5 blo5
         have all := c15.then c6
-        have a1 : Agree s.nvars ρ ρ1 := c1.agree
-        have a2 : Agree s.nvars ρ ρ2 := Agree.trans c1.mono a1 c2.agree
-        have a4 : Agree s.nvars ρ ρ4 := Agree.trans (Nat.le_trans (Nat.le_trans c1.mono c2.mono) c3.mono) (Agree.trans (Nat.le_trans c1.mono c2.mono) (Agree.trans c1.mono a1 c2.agree) c3.agree) c4.agree
-        rw [henv ρ1 a1] at sem1
-        rw [henv ρ2 a2] at vlo
-        rw [henv ρ4 a4] at vhi
-        have ag35 : Agree s3.nvars ρ3 ρ5 := Agree.trans c4.mono c4.agree c5.agree
-        have ag36 : Agree s3.nvars ρ3 ρ6 := Agree.trans m35 ag35 c6.agree
-        have ag16 : Agree s1.nvars ρ1 ρ6 := Agree.trans m15 (Agree.trans c2.mono c2.agree (Agree.trans c3.mono c3.agree ag35)) c6.agree
-        have g1 : 0 ≤ ev ρ5 lo := entail_sound g1 ρ5 c5.holds.facts
-        have g2 : 0 ≤ ev ρ5 (Lin.scale (-1) lo) := entail_sound g2 ρ5 c5.holds.facts
-        have g3 : 0 ≤ ev ρ5 (Lin.sub top (Lin.const hi)) := entail_sound g3 ρ5 c5.holds.facts
-        have g4 : 0 ≤ ev ρ5 (Lin.sub (Lin.const hi) top) := entail_sound g4 ρ5 c5.holds.facts
-        simp only [ev_sub, ev_const, ev_scale] at g2 g3 g4
-        have lo0_5 : ev ρ5 lo = 0 := by omega
-        have tophi_5 : ev ρ5 top = (hi : Int) := by omega
+        rw [henv ρ1 c1.agree] at sem1
+        rw [henv ρ5 c15.agree] at vlo vhi
+        have ag16 : Agree s1.nvars ρ1 ρ6 := Agree.trans c25.mono c25.agree c6.agree
         have lo0 : ev ρ6 lo = 0 := by rw [← ev_agree blo5 c6.agree]; exact lo0_5
-        have tophi : ev ρ6 top = (hi : Int) := by rw [← ev_agree bhi c6.agree]; exact tophi_5
-        rw [ev_agree blo ag36] at vlo
-        rw [ev_agree bhi c6.agree] at vhi
         obtain ⟨hlen, hown, d, hd, hparams, hbody, hplen⟩ := eachOf_spec heach
         have same : vs.map (semv ctx s0 ρ1) = vs.map (semv ctx s0 ρ6) :=
           List.map_congr_left fun v hv => semv_agree (bd1 v hv) ag16
@@ -660,10 +643,10 @@ theorem symEnsureFilled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
           exact (Value.call hlen hown hd (by simp [hplen]) sem1 _).mpr body
         refine ⟨ρ6, all, ?_⟩
         unfold Ensure.holds
-        refine ⟨r, n, ev ρ6 lo, ev ρ6 top, (List.range hi).map fun j => st.mem (s0.reg r + j), List.mem_of_getElem? hw,
+        refine ⟨r, n, 0, (hi : Int), (List.range hi).map fun j => st.mem (s0.reg r + j), List.mem_of_getElem? hw,
           vlo, vhi, val, by omega, by simp only [List.length_map, List.length_range]; omega, by omega, ?_⟩
         intro k hk
-        rw [hmem, lo0]
+        rw [hmem]
         simp
 
 /-- **One `ensures`.** Where the verifier has passed it, it holds of the state at the return (`st'`, whose

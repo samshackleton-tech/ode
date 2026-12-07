@@ -625,6 +625,137 @@ theorem marksAfter_same {bind : Bind} {st : State} {stmt : Stmt} {place v : Expr
     | lane _ _ => exact ⟨rfl, rfl, rfl, rfl⟩
     | call f args => simp only [marksAfter, stmtParts]; split <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Soundness of `storeTarget`: an in-frame target gives exact stack offset `c` in bounds;
+an output-run target gives an address disjoint from the entire stack frame. -/
+theorem storeTarget_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ ρ1 : Nat → Int} {s s1 : Sym} {st st1 : State}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (C : Carried ctx s0 ρ s ρ1 s1 st1) {bind : Bind} {args : List Expr} {size : Nat}
+    (hpos : 0 < size) :
+    (∀ c, storeTarget ctx bind s s1 size args = some (some c) →
+      -(ctx.contract.stack : Int) ≤ c ∧ c + size ≤ 0 ∧
+      ∃ ad, addrOf bind st args = some ad ∧ ad = ((s0.reg RSP : Int) + c).toNat) ∧
+    (storeTarget ctx bind s s1 size args = some none →
+      ∃ ad, addrOf bind st args = some ad ∧
+      (ad + size ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP ≤ ad)) := by
+  constructor
+  · intro c ht
+    unfold storeTarget at ht
+    match args with
+    | [] | [_] | _ :: _ :: _ :: _ => cases ht
+    | [a, b0] =>
+      simp only at ht
+      cases hx : plainRow ctx bind s a with
+      | none => simp [hx] at ht
+      | some x =>
+        cases hy : plainRow ctx bind s b0 with
+        | none => simp [hx, hy] at ht
+        | some y =>
+          simp only [hx, hy] at ht
+          cases hl : locate ctx (Lin.add (signed x) (signed y)) with
+          | none => simp [hl] at ht
+          | some w =>
+            cases w with
+            | region _ _ | data _ => simp [hl] at ht
+            | out w o =>
+              simp only [hl] at ht
+              cases hw : ctx.contract.outs[w]? with
+              | none => simp [hw] at ht
+              | some e =>
+                rcases e with ⟨_, _, n⟩
+                simp only [hw] at ht
+                by_cases hok : ((match Lin.isConst o with
+                  | some c => decide (0 ≤ c) && decide (c + size ≤ n)
+                  | none => false) ||
+                  (s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
+                   s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1)))))) = true
+                · simp [hok] at ht
+                · simp [hok] at ht
+            | frame c0 =>
+              simp only [hl] at ht
+              split at ht
+              next hb =>
+                injection ht with ht; injection ht with ht; subst ht
+                simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
+                obtain ⟨ad, e1, e2⟩ := frameAddr E H wf hx hy hl
+                exact ⟨hb.1, hb.2, ad, e1, e2 hb.1 (by omega)⟩
+              next => cases ht
+  · intro ht
+    unfold storeTarget at ht
+    match args with
+    | [] | [_] | _ :: _ :: _ :: _ => cases ht
+    | [a, b0] =>
+      simp only at ht
+      cases hx : plainRow ctx bind s a with
+      | none => simp [hx] at ht
+      | some x =>
+        cases hy : plainRow ctx bind s b0 with
+        | none => simp [hx, hy] at ht
+        | some y =>
+          simp only [hx, hy] at ht
+          cases hl : locate ctx (Lin.add (signed x) (signed y)) with
+          | none => simp [hl] at ht
+          | some w =>
+            cases w with
+            | region _ _ | data _ => simp [hl] at ht
+            | frame _ => simp only [hl] at ht; split at ht <;> cases ht
+            | out w o =>
+              simp only [hl] at ht
+              obtain ⟨name, base, n, hw, ho⟩ := locate_out hl
+              simp only [hw] at ht
+              by_cases hok : ((match Lin.isConst o with
+                | some c => decide (0 ≤ c) && decide (c + size ≤ n)
+                | none => false) ||
+                (s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
+                 s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1)))))) = true
+              · obtain ⟨va, ea, xa, la, ba⟩ := plainRow_value E H wf hx
+                obtain ⟨vb, eb, xb, lb, bb⟩ := plainRow_value E H wf hy
+                have sx := signed_ev ρ x
+                have sy := signed_ev ρ y
+                have hm := List.mem_of_getElem? hw
+                have hbase : ρ base = s0.reg base := H.entry base (outs_lt hm)
+                have hfit := (E.out hm).1
+                have hfr := (E.out hm).2
+                have hbounds : 0 ≤ ev ρ o ∧ ev ρ o + (size : Int) ≤ n := by
+                  rcases Bool.or_eq_true _ _ |>.mp hok with hconst | hwrote
+                  · cases hc : Lin.isConst o with
+                    | none => simp [hc] at hconst
+                    | some c =>
+                      simp only [hc, Bool.and_eq_true, decide_eq_true_eq] at hconst
+                      have hcv := ev_isConst (ρ := ρ) hc
+                      omega
+                  · simp only [Bool.and_eq_true, List.any_eq_true] at hwrote
+                    obtain ⟨⟨⟨w1, o1, x1⟩, hmem1, hweq1⟩, ⟨⟨w2, o2, x2⟩, hmem2, hweq2⟩⟩ := hwrote
+                    simp only [Bool.and_eq_true, beq_iff_eq, Lin.same_iff] at hweq1 hweq2
+                    obtain ⟨hw1, ho1⟩ := hweq1
+                    obtain ⟨hw2, ho2⟩ := hweq2
+                    obtain ⟨_, _, _, hw1', hlo1, _, _⟩ := C.holds.wrote w1 o1 x1 hmem1
+                    obtain ⟨_, _, _, hw2', _, hhi2, _⟩ := C.holds.wrote w2 o2 x2 hmem2
+                    rw [hw1, hw] at hw1'; injection hw1' with hw1'; injection hw1' with _ hw1'; injection hw1' with _ rfl
+                    rw [hw2, hw] at hw2'; injection hw2' with hw2'; injection hw2' with _ hw2'; injection hw2' with _ rfl
+                    have hbo : bounded s.nvars o := by
+                      have bs : ∀ r, bounded s.nvars r → bounded s.nvars (signed r) := fun r hr => by
+                        unfold signed; split; split; exact bounded_const _ _; exact hr; exact hr
+                      rw [ho]
+                      exact bounded_sub (bounded_add (bs x ba) (bs y bb))
+                        (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) (Nat.le_trans (Nat.le_succ _) wf.base)))
+                    have hev1 : ev ρ1 o1 = ev ρ o := by rw [ho1]; exact (ev_agree hbo C.agree).symm
+                    have hev2 : ev ρ1 o2 = ev ρ o + ((size : Int) - 1) := by
+                      rw [ho2, ev_add, ev_const]; have := (ev_agree hbo C.agree).symm; omega
+                    omega
+                obtain ⟨hlo, hhi⟩ := hbounds
+                have hov : ev ρ o = ev ρ (signed x) + ev ρ (signed y) - (s0.reg base : Int) := by
+                  rw [ho, ev_sub, ev_add, ev_var, hbase]
+                have hs := E.stack
+                have had : (va + (vb + 0)) % M64 = s0.reg base + (ev ρ o).toNat := by unfold M64 at *; omega
+                have e1 : addrOf bind st [a, b0] = some ((va + (vb + 0)) % M64) := by
+                  simp only [addrOf, values, ea, eb, Option.map, sumList]
+                exact ⟨_, e1, by omega⟩
+              · have h' : (if ((match Lin.isConst o with
+                  | some c => decide (0 ≤ c) && decide (c + size ≤ n)
+                  | none => false) ||
+                  (s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
+                   s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1)))))) = true then some (none : Option Int) else none) = some none := ht
+                rw [if_neg hok] at h'; cases h'
+
 /-- A store to memory of `size` bytes: the cells of the frame the verifier has as not marked after it are not marked. -/
 theorem cellsAfterSize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ ρ1 : Nat → Int} {s s1 : Sym} {st st1 : State}
     (M : MarksOk ctx s0 s.q st) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (C : Carried ctx s0 ρ s ρ1 s1 st1) {bind : Bind} {stmt : Stmt} {f : String}
@@ -633,120 +764,44 @@ theorem cellsAfterSize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
     (mv : m = false → b = false) :
     CellsOk ctx s0 (cellsAfterSize ctx bind s s1 size args m) (marksAfter bind st stmt).mem := by
   unfold cellsAfterSize
-  match args with
-  | [] => exact CellsOk.nil
-  | [_] => exact CellsOk.nil
-  | _ :: _ :: _ :: _ => exact CellsOk.nil
-  | [a, b0] =>
-    simp only
-    cases hx : plainRow ctx bind s a with
-    | none => exact CellsOk.nil
-    | some x =>
-      cases hy : plainRow ctx bind s b0 with
-      | none => exact CellsOk.nil
-      | some y =>
-        simp only
-        cases hl : locate ctx (Lin.add (signed x) (signed y)) with
-        | none => exact CellsOk.nil
-        | some w =>
-          cases w with
-          | region _ _ => exact CellsOk.nil
-          | out w o =>
-            simp only
-            obtain ⟨name, base, n, hw, ho⟩ := locate_out hl
-            simp only [hw]
-            change CellsOk ctx s0 (if ((match Lin.isConst o with
-              | some c => decide (0 ≤ c) && decide (c + size ≤ n)
-              | none => false) ||
-              (s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
-               s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1)))))) = true then s.q.fq else []) _
-            by_cases hok : ((match Lin.isConst o with
-              | some c => decide (0 ≤ c) && decide (c + size ≤ n)
-              | none => false) ||
-              (s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
-               s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1)))))) = true
-            · rw [if_pos hok]
-              obtain ⟨va, ea, xa, la, ba⟩ := plainRow_value E H wf hx
-              obtain ⟨vb, eb, xb, lb, bb⟩ := plainRow_value E H wf hy
-              have sx := signed_ev ρ x
-              have sy := signed_ev ρ y
-              have hm := List.mem_of_getElem? hw
-              have hbase : ρ base = s0.reg base := H.entry base (outs_lt hm)
-              have hfit := (E.out hm).1
-              have hfr := (E.out hm).2
-              have hbounds : 0 ≤ ev ρ o ∧ ev ρ o + (size : Int) ≤ n := by
-                rcases Bool.or_eq_true _ _ |>.mp hok with hconst | hwrote
-                · cases hc : Lin.isConst o with
-                  | none => simp [hc] at hconst
-                  | some c =>
-                    simp only [hc, Bool.and_eq_true, decide_eq_true_eq] at hconst
-                    have hcv := ev_isConst (ρ := ρ) hc
-                    omega
-                · simp only [Bool.and_eq_true, List.any_eq_true] at hwrote
-                  obtain ⟨⟨⟨w1, o1, x1⟩, hmem1, hweq1⟩, ⟨⟨w2, o2, x2⟩, hmem2, hweq2⟩⟩ := hwrote
-                  simp only [Bool.and_eq_true, beq_iff_eq, Lin.same_iff] at hweq1 hweq2
-                  obtain ⟨hw1, ho1⟩ := hweq1
-                  obtain ⟨hw2, ho2⟩ := hweq2
-                  obtain ⟨_, _, _, hw1', hlo1, _, _⟩ := C.holds.wrote w1 o1 x1 hmem1
-                  obtain ⟨_, _, _, hw2', _, hhi2, _⟩ := C.holds.wrote w2 o2 x2 hmem2
-                  rw [hw1, hw] at hw1'; injection hw1' with hw1'; injection hw1' with _ hw1'; injection hw1' with _ rfl
-                  rw [hw2, hw] at hw2'; injection hw2' with hw2'; injection hw2' with _ hw2'; injection hw2' with _ rfl
-                  have hbo : bounded s.nvars o := by
-                    have bs : ∀ r, bounded s.nvars r → bounded s.nvars (signed r) := fun r hr => by
-                      unfold signed; split; split; exact bounded_const _ _; exact hr; exact hr
-                    rw [ho]
-                    exact bounded_sub (bounded_add (bs x ba) (bs y bb))
-                      (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) (Nat.le_trans (Nat.le_succ _) wf.base)))
-                  have hev1 : ev ρ1 o1 = ev ρ o := by rw [ho1]; exact (ev_agree hbo C.agree).symm
-                  have hev2 : ev ρ1 o2 = ev ρ o + ((size : Int) - 1) := by
-                    rw [ho2, ev_add, ev_const]; have := (ev_agree hbo C.agree).symm; omega
-                  omega
-              obtain ⟨hlo, hhi⟩ := hbounds
-              have hov : ev ρ o = ev ρ (signed x) + ev ρ (signed y) - (s0.reg base : Int) := by
-                rw [ho, ev_sub, ev_add, ev_var, hbase]
-              have hs := E.stack
-              have had : (va + (vb + 0)) % M64 = s0.reg base + (ev ρ o).toNat := by unfold M64 at *; omega
-              have e1 : addrOf bind st [a, b0] = some ((va + (vb + 0)) % M64) := by
-                simp only [addrOf, values, ea, eb, Option.map, sumList]
-              rw [hmemEq _ e1, had]
-              intro o' ho'
-              obtain ⟨o1, o2, o3⟩ := M.frame o' ho'
-              refine ⟨o1, o2, fun k hk => ?_⟩
-              unfold markBytes
-              rw [if_neg (by omega)]
-              exact o3 k hk
-            · rw [if_neg hok]
-              exact CellsOk.nil
-          | data _ => exact CellsOk.nil
-          | frame c =>
-            simp only
-            split
-            next hb =>
-              simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
-              obtain ⟨ad, e1, e2⟩ := frameAddr E H wf hx hy hl
-              have e2 := e2 hb.1 (by omega)
-              have hs := E.stack
-              rw [hmemEq _ e1]
-              intro o ho
-              rcases List.mem_append.mp ho with h1 | h2
-              · split at h1
-                next h8 =>
-                  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h8
-                  have : o = c := by simpa using h1
-                  subst this
-                  refine ⟨hb.1, by omega, fun k hk => ?_⟩
-                  unfold markBytes
-                  rw [if_pos ⟨by omega, by omega⟩]
-                  exact mv h8.2
-                next => cases h1
-              · obtain ⟨hin, hap⟩ := List.mem_filter.mp h2
-                simp only [Bool.or_eq_true, decide_eq_true_eq] at hap
-                obtain ⟨o1, o2, o3⟩ := M.frame o hin
-                refine ⟨o1, o2, fun k hk => ?_⟩
-                unfold markBytes
-                rw [if_neg (by omega)]
-                exact o3 k hk
-            next => exact CellsOk.nil
+  have hst := storeTarget_sound E H wf C (bind := bind) (args := args) hpos
+  cases ht : storeTarget ctx bind s s1 size args with
+  | none => exact CellsOk.nil
+  | some t =>
+    cases t with
+    | none =>
+      obtain ⟨ad, e1, hdisj⟩ := hst.2 ht
+      have hs := E.stack
+      rw [hmemEq _ e1]
+      intro o' ho'
+      obtain ⟨o1, o2, o3⟩ := M.frame o' ho'
+      refine ⟨o1, o2, fun k hk => ?_⟩
+      unfold markBytes
+      rw [if_neg (by omega)]
+      exact o3 k hk
+    | some c =>
+      obtain ⟨hc1, hc2, ad, e1, e2⟩ := hst.1 c ht
+      have hs := E.stack
+      rw [hmemEq _ e1]
+      intro o ho
+      rcases List.mem_append.mp ho with h1 | h2
+      · split at h1
+        next h8 =>
+          simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h8
+          have : o = c := by simpa using h1
+          subst this
+          refine ⟨hc1, by omega, fun k hk => ?_⟩
+          unfold markBytes
+          rw [if_pos ⟨by omega, by omega⟩]
+          exact mv h8.2
+        next => cases h1
+      · obtain ⟨hin, hap⟩ := List.mem_filter.mp h2
+        simp only [Bool.or_eq_true, decide_eq_true_eq] at hap
+        obtain ⟨o1, o2, o3⟩ := M.frame o hin
+        refine ⟨o1, o2, fun k hk => ?_⟩
+        unfold markBytes
+        rw [if_neg (by omega)]
+        exact o3 k hk
 
 /-- A store to memory: the cells of the frame the verifier has as not marked after it are not marked. -/
 theorem cellsAfter_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ ρ1 : Nat → Int} {s s1 : Sym} {st st1 : State}
@@ -778,109 +833,33 @@ theorem frqAfterSize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     (hpos : 0 < size) (hmemEq : ∀ ad, addrOf bind st args = some ad → (marksAfter bind st stmt).mem = markBytes st.marks.mem ad size b) :
     FrunsOk ctx s0 (frqAfterSize ctx bind s s1 size args) (marksAfter bind st stmt).mem := by
   unfold frqAfterSize
-  match args with
-  | [] => exact FrunsOk.nil
-  | [_] => exact FrunsOk.nil
-  | _ :: _ :: _ :: _ => exact FrunsOk.nil
-  | [a, b0] =>
-    simp only
-    cases hx : plainRow ctx bind s a with
-    | none => exact FrunsOk.nil
-    | some x =>
-      cases hy : plainRow ctx bind s b0 with
-      | none => exact FrunsOk.nil
-      | some y =>
-        simp only
-        cases hl : locate ctx (Lin.add (signed x) (signed y)) with
-        | none => exact FrunsOk.nil
-        | some w =>
-          cases w with
-          | region _ _ => exact FrunsOk.nil
-          | data _ => exact FrunsOk.nil
-          | out w o =>
-            simp only
-            obtain ⟨name, base, n, hw, ho⟩ := locate_out hl
-            simp only [hw]
-            change FrunsOk ctx s0 (if ((match Lin.isConst o with
-              | some c => decide (0 ≤ c) && decide (c + size ≤ n)
-              | none => false) ||
-              (s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
-               s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1)))))) = true then s.q.frq else []) _
-            by_cases hok : ((match Lin.isConst o with
-              | some c => decide (0 ≤ c) && decide (c + size ≤ n)
-              | none => false) ||
-              (s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
-               s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1)))))) = true
-            · rw [if_pos hok]
-              obtain ⟨va, ea, xa, la, ba⟩ := plainRow_value E H wf hx
-              obtain ⟨vb, eb, xb, lb, bb⟩ := plainRow_value E H wf hy
-              have sx := signed_ev ρ x
-              have sy := signed_ev ρ y
-              have hm := List.mem_of_getElem? hw
-              have hbase : ρ base = s0.reg base := H.entry base (outs_lt hm)
-              have hfit := (E.out hm).1
-              have hfr := (E.out hm).2
-              have hbounds : 0 ≤ ev ρ o ∧ ev ρ o + (size : Int) ≤ n := by
-                rcases Bool.or_eq_true _ _ |>.mp hok with hconst | hwrote
-                · cases hc : Lin.isConst o with
-                  | none => simp [hc] at hconst
-                  | some c =>
-                    simp only [hc, Bool.and_eq_true, decide_eq_true_eq] at hconst
-                    have hcv := ev_isConst (ρ := ρ) hc
-                    omega
-                · simp only [Bool.and_eq_true, List.any_eq_true] at hwrote
-                  obtain ⟨⟨⟨w1, o1, x1⟩, hmem1, hweq1⟩, ⟨⟨w2, o2, x2⟩, hmem2, hweq2⟩⟩ := hwrote
-                  simp only [Bool.and_eq_true, beq_iff_eq, Lin.same_iff] at hweq1 hweq2
-                  obtain ⟨hw1, ho1⟩ := hweq1
-                  obtain ⟨hw2, ho2⟩ := hweq2
-                  obtain ⟨_, _, _, hw1', hlo1, _, _⟩ := C.holds.wrote w1 o1 x1 hmem1
-                  obtain ⟨_, _, _, hw2', _, hhi2, _⟩ := C.holds.wrote w2 o2 x2 hmem2
-                  rw [hw1, hw] at hw1'; injection hw1' with hw1'; injection hw1' with _ hw1'; injection hw1' with _ rfl
-                  rw [hw2, hw] at hw2'; injection hw2' with hw2'; injection hw2' with _ hw2'; injection hw2' with _ rfl
-                  have hbo : bounded s.nvars o := by
-                    have bs : ∀ r, bounded s.nvars r → bounded s.nvars (signed r) := fun r hr => by
-                      unfold signed; split; split; exact bounded_const _ _; exact hr; exact hr
-                    rw [ho]
-                    exact bounded_sub (bounded_add (bs x ba) (bs y bb))
-                      (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) (Nat.le_trans (Nat.le_succ _) wf.base)))
-                  have hev1 : ev ρ1 o1 = ev ρ o := by rw [ho1]; exact (ev_agree hbo C.agree).symm
-                  have hev2 : ev ρ1 o2 = ev ρ o + ((size : Int) - 1) := by
-                    rw [ho2, ev_add, ev_const]; have := (ev_agree hbo C.agree).symm; omega
-                  omega
-              obtain ⟨hlo, hhi⟩ := hbounds
-              have hov : ev ρ o = ev ρ (signed x) + ev ρ (signed y) - (s0.reg base : Int) := by
-                rw [ho, ev_sub, ev_add, ev_var, hbase]
-              have hs := E.stack
-              have had : (va + (vb + 0)) % M64 = s0.reg base + (ev ρ o).toNat := by unfold M64 at *; omega
-              have e1 : addrOf bind st [a, b0] = some ((va + (vb + 0)) % M64) := by
-                simp only [addrOf, values, ea, eb, Option.map, sumList]
-              rw [hmemEq _ e1, had]
-              intro ⟨o', len'⟩ ho'
-              obtain ⟨o1, o2, o3⟩ := M.fruns (o', len') ho'
-              refine ⟨o1, o2, fun k hk => ?_⟩
-              unfold markBytes
-              rw [if_neg (by omega)]
-              exact o3 k hk
-            · rw [if_neg hok]
-              exact FrunsOk.nil
-          | frame c =>
-            simp only
-            split
-            next hb =>
-              simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
-              obtain ⟨ad, e1, e2⟩ := frameAddr E H wf hx hy hl
-              have e2 := e2 hb.1 (by omega)
-              have hs := E.stack
-              rw [hmemEq _ e1]
-              intro ⟨o, len⟩ ho
-              obtain ⟨hin, hap⟩ := List.mem_filter.mp ho
-              simp only [Bool.or_eq_true, decide_eq_true_eq] at hap
-              obtain ⟨o1, o2, o3⟩ := M.fruns (o, len) hin
-              refine ⟨o1, o2, fun k hk => ?_⟩
-              unfold markBytes
-              rw [if_neg (by omega)]
-              exact o3 k hk
-            next => exact FrunsOk.nil
+  have hst := storeTarget_sound E H wf C (bind := bind) (args := args) hpos
+  cases ht : storeTarget ctx bind s s1 size args with
+  | none => exact FrunsOk.nil
+  | some t =>
+    cases t with
+    | none =>
+      obtain ⟨ad, e1, hdisj⟩ := hst.2 ht
+      have hs := E.stack
+      rw [hmemEq _ e1]
+      intro ⟨o', len'⟩ ho'
+      obtain ⟨o1, o2, o3⟩ := M.fruns (o', len') ho'
+      refine ⟨o1, o2, fun k hk => ?_⟩
+      unfold markBytes
+      rw [if_neg (by omega)]
+      exact o3 k hk
+    | some c =>
+      obtain ⟨hc1, hc2, ad, e1, e2⟩ := hst.1 c ht
+      have hs := E.stack
+      rw [hmemEq _ e1]
+      intro ⟨o, len⟩ ho
+      obtain ⟨hin, hap⟩ := List.mem_filter.mp ho
+      simp only [Bool.or_eq_true, decide_eq_true_eq] at hap
+      obtain ⟨o1, o2, o3⟩ := M.fruns (o, len) hin
+      refine ⟨o1, o2, fun k hk => ?_⟩
+      unfold markBytes
+      rw [if_neg (by omega)]
+      exact o3 k hk
 
 theorem frqAfter_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ ρ1 : Nat → Int} {s s1 : Sym} {st st1 : State}
     (M : MarksOk ctx s0 s.q st) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (C : Carried ctx s0 ρ s ρ1 s1 st1) {bind : Bind} {f : String} {args : List Expr} {v : Expr} :
@@ -909,9 +888,9 @@ not to be marked there, and from nothing else of it. -/
 theorem plainRow_light (bind : Bind) (s : Sym) (e : Expr) : plainRow ctx bind s.light e = plainRow ctx bind s e := by
   cases e <;> rfl
 
-theorem cellsAfterSize_light (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (args : List Expr) (m : Bool) :
-    cellsAfterSize ctx bind s.light s1 size args m = cellsAfterSize ctx bind s s1 size args m := by
-  unfold cellsAfterSize
+theorem storeTarget_light (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (args : List Expr) :
+    storeTarget ctx bind s.light s1 size args = storeTarget ctx bind s s1 size args := by
+  unfold storeTarget
   cases args with
   | nil => rfl
   | cons a rest =>
@@ -920,7 +899,11 @@ theorem cellsAfterSize_light (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat)
     | cons b rest2 =>
       cases rest2 with
       | cons _ _ => rfl
-      | nil => simp only [plainRow_light]; rfl
+      | nil => simp only [plainRow_light]
+
+theorem cellsAfterSize_light (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (args : List Expr) (m : Bool) :
+    cellsAfterSize ctx bind s.light s1 size args m = cellsAfterSize ctx bind s s1 size args m := by
+  unfold cellsAfterSize; rw [storeTarget_light]; rfl
 
 theorem cellsAfter_light (ctx : Ctx) (bind : Bind) (s s1 : Sym) (f : String) (args : List Expr) (m : Bool) :
     cellsAfter ctx bind s.light s1 f args m = cellsAfter ctx bind s s1 f args m := by
@@ -929,16 +912,7 @@ theorem cellsAfter_light (ctx : Ctx) (bind : Bind) (s s1 : Sym) (f : String) (ar
 
 theorem frqAfterSize_light (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (args : List Expr) :
     frqAfterSize ctx bind s.light s1 size args = frqAfterSize ctx bind s s1 size args := by
-  unfold frqAfterSize
-  cases args with
-  | nil => rfl
-  | cons a rest =>
-    cases rest with
-    | nil => rfl
-    | cons b rest2 =>
-      cases rest2 with
-      | cons _ _ => rfl
-      | nil => simp only [plainRow_light]; rfl
+  unfold frqAfterSize; rw [storeTarget_light]; rfl
 
 theorem frqAfter_light (ctx : Ctx) (bind : Bind) (s s1 : Sym) (f : String) (args : List Expr) :
     frqAfter ctx bind s.light s1 f args = frqAfter ctx bind s s1 f args := by

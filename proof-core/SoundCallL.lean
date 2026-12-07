@@ -1401,7 +1401,7 @@ theorem afterCallL_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm 
     WF ctx (Sym.afterCallL ct s sp cw n rows) := by
   have le : s.nvars ≤ s.nvars + ct.regs := Nat.le_add_right _ _
   refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), (fun x ids h => by simp [Sym.afterCallL] at h),
+    ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), (fun x ids h => by simp [Sym.afterCallL, Sym.afterCall] at h),
      wf.words.rotrs, wf.words.wrote, fun _ _ h => nomatch h⟩,
     fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m), fun _ h => nomatch h⟩
   · intro r hr
@@ -1425,7 +1425,7 @@ theorem afterCallL_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm 
   · intro fr mm
     exact FrameRun.bounded_mono le (wf.frameRuns fr (List.mem_filter.mp mm).1)
   · intro f m
-    simp only [Sym.afterCallL, List.mem_append] at m
+    simp only [Sym.afterCallL, Sym.afterCall, List.mem_append] at m
     rcases m with m | m
     · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
       obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl
@@ -1472,7 +1472,7 @@ theorem afterCallL_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       rw [hmem _ (Or.inr (by omega)) (by omega)]
       exact hfrv k hk),
     ?_, H'.bytes, H'.spec, ?_, ?_,
-    ⟨(fun x ids h => by simp [Sym.afterCallL] at h), ?_, ?_, fun _ _ h => nomatch h⟩, H'.known, (fun _ h => nomatch h),
+    ⟨(fun x ids h => by simp [Sym.afterCallL, Sym.afterCall] at h), ?_, ?_, fun _ _ h => nomatch h⟩, H'.known, (fun _ h => nomatch h),
     fun r hr => by
       obtain ⟨hr1, hr2⟩ := List.mem_filter.mp hr
       rw [hvec r (List.contains_iff_mem.mp hr2)]
@@ -1526,7 +1526,7 @@ theorem afterCallL_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       load_congr _ _ _ _ (fun a hx1 hx2 => hmem a (Or.inr (by omega)) (by omega))
     rw [e]; exact h3
   · intro f m
-    simp only [Sym.afterCallL, List.mem_append] at m
+    simp only [Sym.afterCallL, Sym.afterCall, List.mem_append] at m
     rcases m with m | m
     · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
       obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl

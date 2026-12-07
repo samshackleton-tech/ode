@@ -59,11 +59,12 @@ def allZero : List Int → Bool
   | c :: cs => c == 0 && allZero cs
 
 def combine (a : Int) (p : Row) (b : Int) (q : Row) : Row :=
-  ⟨sum (scale a p.coeff) (scale b q.coeff), a * p.constant + b * q.constant⟩
+  ⟨sum (if a == 1 then p.coeff else scale a p.coeff) (if b == 1 then q.coeff else scale b q.coeff), a * p.constant + b * q.constant⟩
 
 /-- The row divided by `d`, where `d` divides every multiple. -/
 def divide (d : Int) (r : Row) : Option Row :=
-  if scale d (quotient d r.coeff) = r.coeff then some ⟨quotient d r.coeff, r.constant / d⟩ else none
+  if d == 1 then some r
+  else if scale d (quotient d r.coeff) = r.coeff then some ⟨quotient d r.coeff, r.constant / d⟩ else none
 
 def derive (rows : Array Row) (s : Step) : Option Row :=
   match rows[s.i]?, rows[s.j]? with
@@ -82,7 +83,7 @@ def verify (rows : Array Row) : List Step → Bool
 
 def among (r : Row) : List Row → Bool
   | [] => false
-  | g :: gs => decide (r = g) || among r gs
+  | g :: gs => (r.constant == g.constant && decide (r.coeff = g.coeff)) || among r gs
 
 def allAmong (given : List Row) : List Row → Bool
   | [] => true
@@ -121,25 +122,36 @@ theorem combine_holds (v : Nat → Int) (a b : Int) (p q : Row) (ha : 0 ≤ a) (
   have h1 := Int.mul_nonneg ha hp
   have h2 := Int.mul_nonneg hb hq
   rw [Int.mul_add] at h1 h2
-  simp only [combine, dot_sum, dot_scale]
+  have ha' : dot (if a == 1 then p.coeff else scale a p.coeff) v = a * dot p.coeff v := by
+    split
+    · next h => rw [beq_iff_eq.mp h]; omega
+    · exact dot_scale a p.coeff v
+  have hb' : dot (if b == 1 then q.coeff else scale b q.coeff) v = b * dot q.coeff v := by
+    split
+    · next h => rw [beq_iff_eq.mp h]; omega
+    · exact dot_scale b q.coeff v
+  simp only [combine, dot_sum, ha', hb']
   omega
 
 theorem divide_holds (v : Nat → Int) (d : Int) (r r' : Row) (hd : 0 < d) (hr : r.holds v)
     (h : divide d r = some r') : r'.holds v := by
   unfold divide at h
   split at h
-  next exact =>
-    injection h with h
-    subst h
-    unfold Row.holds at *
-    have e : dot r.coeff v = d * dot (quotient d r.coeff) v := by rw [← dot_scale, exact]
-    rw [e] at hr
-    have le : -dot (quotient d r.coeff) v * d ≤ r.constant := by
-      rw [Int.neg_mul, Int.mul_comm]; omega
-    have := Int.le_ediv_of_mul_le hd le
-    show 0 ≤ dot (quotient d r.coeff) v + r.constant / d
-    omega
-  next => contradiction
+  next => injection h with h; subst h; exact hr
+  next =>
+    split at h
+    next exact =>
+      injection h with h
+      subst h
+      unfold Row.holds at *
+      have e : dot r.coeff v = d * dot (quotient d r.coeff) v := by rw [← dot_scale, exact]
+      rw [e] at hr
+      have le : -dot (quotient d r.coeff) v * d ≤ r.constant := by
+        rw [Int.neg_mul, Int.mul_comm]; omega
+      have := Int.le_ediv_of_mul_le hd le
+      show 0 ≤ dot (quotient d r.coeff) v + r.constant / d
+      omega
+    next => contradiction
 
 theorem indexed {rows : Array Row} {i : Nat} {r : Row} (h : rows[i]? = some r) : r ∈ rows.toList := by
   apply List.mem_of_getElem? (i := i)
@@ -187,9 +199,11 @@ theorem among_mem (r : Row) (given : List Row) (h : among r given = true) : r �
   induction given with
   | nil => contradiction
   | cons g gs ih =>
-    simp only [among, Bool.or_eq_true, decide_eq_true_eq] at h
+    simp only [among, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
     cases h with
-    | inl e => rw [e]; exact List.mem_cons_self ..
+    | inl e =>
+      have eq : r = g := by cases r; cases g; simp at e; rw [e.1, e.2]
+      rw [eq]; exact List.mem_cons_self ..
     | inr e => exact List.mem_cons_of_mem _ (ih e)
 
 theorem allAmong_mem (given starts : List Row) (h : allAmong given starts = true) :

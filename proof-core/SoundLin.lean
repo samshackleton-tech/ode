@@ -10,11 +10,11 @@ def ev (ρ : Nat → Int) (r : Row) : Int := dot r.coeff ρ + r.constant
 
 theorem holds_iff {ρ : Nat → Int} {r : Row} : r.holds ρ ↔ 0 ≤ ev ρ r := Iff.rfl
 
-theorem dot_strip (cs : List Int) (ρ : Nat → Int) : dot (Lin.strip cs) ρ = dot cs ρ := by
+theorem dot_stripGo (cs : List Int) (ρ : Nat → Int) : dot (Lin.stripGo cs) ρ = dot cs ρ := by
   induction cs generalizing ρ with
   | nil => rfl
   | cons c cs ih =>
-    unfold Lin.strip
+    unfold Lin.stripGo
     split
     next h =>
       have := ih (fun n => ρ (n + 1))
@@ -28,6 +28,22 @@ theorem dot_strip (cs : List Int) (ρ : Nat → Int) : dot (Lin.strip cs) ρ = d
       simp only [dot] at this ⊢
       omega
 
+theorem dot_strip (cs : List Int) (ρ : Nat → Int) : dot (Lin.strip cs) ρ = dot cs ρ := by
+  unfold Lin.strip
+  split
+  · exact dot_stripGo cs ρ
+  · rfl
+
+theorem dot_diffCoeff (xs ys : List Int) (ρ : Nat → Int) : dot (Lin.diffCoeff xs ys) ρ = dot xs ρ - dot ys ρ := by
+  induction xs generalizing ys ρ with
+  | nil => simp [Lin.diffCoeff, dot_scale, dot]
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [Lin.diffCoeff, dot]
+    | cons y ys =>
+      simp only [Lin.diffCoeff, dot, ih, Int.sub_mul]
+      omega
+
 theorem dot_var (x : Nat) (ρ : Nat → Int) : dot (List.replicate x 0 ++ [1]) ρ = ρ x := by
   induction x generalizing ρ with
   | zero => simp [dot]
@@ -36,11 +52,29 @@ theorem dot_var (x : Nat) (ρ : Nat → Int) : dot (List.replicate x 0 ++ [1]) �
 @[simp] theorem ev_const (ρ : Nat → Int) (k : Int) : ev ρ (Lin.const k) = k := by simp [ev, Lin.const, dot]
 @[simp] theorem ev_var (ρ : Nat → Int) (x : Nat) : ev ρ (Lin.var x) = ρ x := by simp [ev, Lin.var, dot_var]
 @[simp] theorem ev_add (ρ : Nat → Int) (a b : Row) : ev ρ (Lin.add a b) = ev ρ a + ev ρ b := by
-  simp only [ev, Lin.add, dot_strip, dot_sum]; omega
+  unfold Lin.add
+  split
+  next ha => simp [ev, List.isEmpty_iff.mp ha, dot]; omega
+  next =>
+    split
+    next hb => simp [ev, List.isEmpty_iff.mp hb, dot]; omega
+    next => simp only [ev, dot_strip, dot_sum]; omega
 @[simp] theorem ev_scale (ρ : Nat → Int) (n : Int) (a : Row) : ev ρ (Lin.scale n a) = n * ev ρ a := by
-  simp only [ev, Lin.scale, dot_strip, dot_scale, Int.mul_add]
+  unfold Lin.scale
+  split
+  next hn => simp [beq_iff_eq.mp hn, ev_const]
+  next =>
+    split
+    next hn => simp [beq_iff_eq.mp hn]
+    next =>
+      split
+      next ha => simp [ev, List.isEmpty_iff.mp ha, dot]
+      next => simp only [ev, dot_strip, dot_scale, Int.mul_add]
 @[simp] theorem ev_sub (ρ : Nat → Int) (a b : Row) : ev ρ (Lin.sub a b) = ev ρ a - ev ρ b := by
-  simp only [Lin.sub, ev_add, ev_scale]; omega
+  unfold Lin.sub
+  split
+  next hb => simp [ev, List.isEmpty_iff.mp hb, dot]; omega
+  next => simp only [ev, dot_strip, dot_diffCoeff]; omega
 
 theorem ev_isConst {ρ : Nat → Int} {a : Row} {k : Int} (h : Lin.isConst a = some k) : ev ρ a = k := by
   unfold Lin.isConst at h
@@ -212,6 +246,7 @@ theorem plainTimes_sound {facts : List Row} {g : Row} (h : plainTimes facts g = 
   · split at h
     next => contradiction
     next b _ =>
+      have h := (Bool.and_eq_true _ _ |>.mp h).2
       obtain ⟨f, fin, hfk⟩ := List.any_eq_true.mp h
       split at hfk
       next a _ =>
@@ -241,15 +276,31 @@ theorem least_mem : ∀ {l : List Int} {c : Int}, least l = some c → c ∈ l
       next => subst h; exact List.mem_cons_self ..
       next => subst h; exact List.mem_cons_of_mem _ (least_mem hl)
 
+/-- Two lists of multiples that sum to zero everywhere have opposite dot products. -/
+theorem dot_negCoeff : ∀ (xs ys : List Int) (ρ : Nat → Int), Lin.negCoeff xs ys = true → dot xs ρ + dot ys ρ = 0
+  | [], ys, ρ, h => by simp only [Lin.negCoeff] at h; simp [dot, dot_allZero ys ρ h]
+  | x :: xs, [], ρ, h => by simp only [Lin.negCoeff] at h; rw [dot_allZero (x :: xs) ρ h]; simp [dot]
+  | x :: xs, y :: ys, ρ, h => by
+    simp only [Lin.negCoeff, Bool.and_eq_true, beq_iff_eq] at h
+    have ih := dot_negCoeff xs ys (fun n => ρ (n + 1)) h.2
+    simp only [dot]
+    have : x * ρ 0 + y * ρ 0 = (x + y) * ρ 0 := by rw [Int.add_mul]
+    rw [h.1, Int.zero_mul] at this
+    omega
+
 /-- A number the facts say at once that a row is no more than: it is no more than that. -/
 theorem boundOf_sound {facts : List Row} {x : Row} {c : Int} (h : boundOf facts x = some c) (ρ : Nat → Int)
     (hf : ∀ f ∈ facts, f.holds ρ) : ev ρ x ≤ c := by
   obtain ⟨f, fin, hk⟩ := List.mem_filterMap.mp (least_mem h)
-  have e := ev_isConst (ρ := ρ) hk
-  have f0 := hf f fin
-  rw [holds_iff] at f0
-  rw [ev_add] at e
-  omega
+  split at hk
+  next hneg =>
+    injection hk with hk
+    have ed := dot_negCoeff f.coeff x.coeff ρ hneg
+    have f0 := hf f fin
+    rw [holds_iff] at f0
+    simp only [ev] at f0 ⊢
+    omega
+  next => cases hk
 
 theorem entailAs_sound {what : String} {facts : List Row} {g : Row} {items : Items} {r : Unit × Items}
     (h : entailAs what facts g items = .ok r) (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ g := by
@@ -334,17 +385,17 @@ theorem staysBelow_sound {facts : List Row} {x : Row} {m : Int} {items rest : It
 theorem isBelow_sound {facts : List Row} {a b : Row} {items : Items} {t : Bool} {rest : Items}
     (h : isBelow facts a b items = .ok (t, rest)) (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) :
     t = decide (ev ρ a < ev ρ b) := by
-  cases hk : Lin.isConst (Lin.sub a b) with
-  | some k =>
-    simp only [isBelow, hk] at h
-    have e := ev_isConst (ρ := ρ) hk
-    simp only [ev_sub] at e
+  cases hk : Lin.sameCoeff a.coeff b.coeff with
+  | true =>
+    simp only [isBelow, hk, ↓reduceIte] at h
+    have ed := dot_sameCoeff a.coeff b.coeff ρ hk
     have := V.pure_ok h
     injection this with hc _
     subst hc
-    by_cases h1 : k < 0 <;> simp [h1] <;> omega
-  | none =>
-    simp only [isBelow, hk] at h
+    simp only [ev, ed]
+    by_cases h1 : a.constant - b.constant < 0 <;> simp [h1] <;> omega
+  | false =>
+    simp only [isBelow, hk, Bool.false_eq_true, ↓reduceIte] at h
     obtain ⟨item, rest1, _, h2⟩ := V.bind_ok h
     split at h2
     next name n =>
@@ -374,17 +425,17 @@ theorem isBelow_sound {facts : List Row} {a b : Row} {items : Items} {t : Bool} 
 theorem compare_sound {facts : List Row} {a b : Row} {items : Items} {c : Cmp} {rest : Items}
     (h : compare facts a b items = .ok (c, rest)) (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) :
     (c = .lt → ev ρ a < ev ρ b) ∧ (c = .eq → ev ρ a = ev ρ b) ∧ (c = .gt → ev ρ b < ev ρ a) := by
-  cases hk : Lin.isConst (Lin.sub a b) with
-  | some k =>
-    simp only [compare, hk] at h
-    have e := ev_isConst (ρ := ρ) hk
-    simp only [ev_sub] at e
+  cases hk : Lin.sameCoeff a.coeff b.coeff with
+  | true =>
+    simp only [compare, hk, ↓reduceIte] at h
+    have ed := dot_sameCoeff a.coeff b.coeff ρ hk
     have := V.pure_ok h
     injection this with hc _
     subst hc
-    by_cases h1 : k < 0 <;> by_cases h2 : k = 0 <;> simp [h1, h2] <;> omega
-  | none =>
-    simp only [compare, hk] at h
+    simp only [ev, ed]
+    by_cases h1 : a.constant - b.constant < 0 <;> by_cases h2 : a.constant - b.constant = 0 <;> simp [h1, h2] <;> omega
+  | false =>
+    simp only [compare, hk, Bool.false_eq_true, ↓reduceIte] at h
     obtain ⟨item, rest1, _, h2⟩ := V.bind_ok h
     split at h2
     next name n =>
