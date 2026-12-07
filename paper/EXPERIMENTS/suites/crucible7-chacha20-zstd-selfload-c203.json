@@ -1,0 +1,31 @@
+{
+  "name": "crucible7-chacha20-zstd-selfload-c203",
+  "description": "Ode Crucible Run 7: Paired apple-to-apple causal validation on chacha20_poly1305 after Commit 198 (3c35c10d: StackDeclStmt inside inline fn, inline fn requires comma-split & disjoint diagnostic, requires buf = spec diagnostic, expanded too-many-deep & writes alignment hints), Commit 199 (SMarks.frq trace-clean local stack buffers), Commit 201 (2.5x faster odeverify + Core.lean shrink), and Commit 203 (Step 1-2 audit fixes: isolated refuter Spec + Table 5/QUICKSTART sync), PLUS first live Crucible evaluation on RFC 8878 Zstandard frame decoding (zstd_frame_decode).",
+  "baseline": "paper/EXPERIMENTS/results-crucible6-chacha20-poly1305-selfload-c196.json",
+  "tasks": [
+    "chacha20_poly1305",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "qwen/qwen4-max"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "experience_mode": "both",
+  "max_rounds": 5,
+  "max_truncations": 2,
+  "max_tokens": 32768,
+  "effort": "medium",
+  "effort_by_model": {
+    "qwen/qwen4-max": "none"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 22.0
+}
