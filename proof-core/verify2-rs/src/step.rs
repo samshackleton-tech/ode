@@ -291,6 +291,20 @@ fn pick_frame_run<'a>(facts: &FactList, off: &Row, runs: &'a [FrameRun]) -> Opti
     runs.first()
 }
 
+fn frq_hit(ctx: &FnCtx<'_>, st: &SymState, addr: &Row, size: usize) -> bool {
+    if !matches!(size, 1 | 2 | 4 | 8) {
+        return false;
+    }
+    let off = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
+    st.frame_runs_clean.iter().any(|&(o, len)| {
+        size <= len
+            && st.facts.plain(&r_sub(&off, &r_const_i64(o)))
+            && st
+                .facts
+                .plain(&r_sub(&r_const_i64(o + (len - size) as i64), &off))
+    })
+}
+
 fn sym_load_frame_run(
     ctx: &FnCtx<'_>,
     st: &mut SymState,
@@ -302,14 +316,14 @@ fn sym_load_frame_run(
         return Err("a read of the frame where nothing was written".to_string());
     };
     let idx = r_sub(&off, &r_const_i64(fr.off));
+    let hi = r_sub(&r_const_i64(fr.off + fr.len as i64 - 1), &off);
     entail(&st.facts, &idx, stream)?;
-    entail(
-        &st.facts,
-        &r_sub(&r_const_i64(fr.off + fr.len as i64 - 1), &off),
-        stream,
-    )?;
+    entail(&st.facts, &hi, stream)?;
+    st.facts.push(idx.clone());
+    st.facts.push(hi);
     let rv = crate::expr::hold_call_row(st, fr.call_at(&idx), Some(Int::from(256u32)));
-    Ok((TableVal::Row(rv), true))
+    let mk = !frq_hit(ctx, st, addr, 1);
+    Ok((TableVal::Row(rv), mk))
 }
 
 pub fn sym_load_word_scalar(
@@ -376,6 +390,10 @@ pub fn sym_store_words(
                     st.frame_runs.retain(|fr| {
                         (fr.off as i128) + (fr.len as i128) <= (o as i128)
                             || (o as i128) + (w_bytes as i128) <= (fr.off as i128)
+                    });
+                    st.frame_runs_clean.retain(|&(fo, fl)| {
+                        (fo as i128) + (fl as i128) <= (o as i128)
+                            || (o as i128) + (w_bytes as i128) <= (fo as i128)
                     });
                     for (k, &tid) in ids.iter().enumerate() {
                         st.frame_w.insert(o + 4 * k as i64, tid);
@@ -758,6 +776,7 @@ pub fn sym_spill_store(
     st.frame_w.clear();
     st.frame_b.clear();
     st.frame_runs.clear();
+    st.frame_runs_clean.clear();
     st.spill.retain(|k, _| cells_apart(k, &fo));
     st.spill.insert(fo, lanes);
     Ok(())
@@ -1864,25 +1883,29 @@ pub fn eval_table_expr(
                             if sp_c <= o && o + (msz as i64) <= 0 {
                                 if msz == 8 {
                                     if let Some((vr, vmk)) = st.stack_mem.get(&o) {
-                                        return Ok((TableVal::Row(vr.clone()), *vmk));
+                                        let mk = *vmk && !frq_hit(ctx, st, &addr, 8);
+                                        return Ok((TableVal::Row(vr.clone()), mk));
                                     }
                                     if st.frame_w.contains_key(&o) && st.frame_w.contains_key(&(o + 4)) {
+                                        let mk = !frq_hit(ctx, st, &addr, 8);
                                         return Ok((
                                             TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 8, stream)?),
-                                            true,
+                                            mk,
                                         ));
                                     }
                                     return Err("a read of the frame where nothing was written".to_string());
                                 }
                                 if msz == 4 {
+                                    let mk = !frq_hit(ctx, st, &addr, 4);
                                     return Ok((
                                         TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 4, stream)?),
-                                        true,
+                                        mk,
                                     ));
                                 }
                                 if msz == 1 && -(ctx.fn_decl.stack as i128) <= (o as i128) {
                                     if let Some(vr) = st.frame_b.get(&o) {
-                                        return Ok((TableVal::Row(vr.clone()), true));
+                                        let mk = !frq_hit(ctx, st, &addr, 1);
+                                        return Ok((TableVal::Row(vr.clone()), mk));
                                     }
                                     if !st.frame_runs.is_empty() {
                                         return sym_load_frame_run(ctx, st, &addr, stream);

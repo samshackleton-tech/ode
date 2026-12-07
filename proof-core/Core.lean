@@ -537,6 +537,7 @@ structure SMarks where
   zq : Bool := false
   cq : Bool := false
   fq : List Int := []
+  frq : List (Int × Nat) := []
   lowq : List Nat := []
   deriving Inhabited
 
@@ -1282,10 +1283,11 @@ def symLoadFrameRun (s : Sym) (addr : Row) : V (EV × Sym) :=
   | none => refuse "a read of the frame where nothing was written"
   | some fr => do
     let idx := Lin.sub off (Lin.const fr.off)
+    let hi := Lin.sub (Lin.const ((fr.len : Int) - 1)) idx
     entail s.facts idx
-    entail s.facts (Lin.sub (Lin.const ((fr.len : Int) - 1)) idx)
+    entail s.facts hi
     let (rv, s') := holdCallRow s (fr.callAt idx) (some 256)
-    pure (.lin rv, s')
+    pure (.lin rv, { s' with facts := idx :: hi :: s'.facts })
 
 /-- Eight bytes of a run of a fixed count given to read, at a place that is a number: one number, the
 lowest byte first. One unknown stands for one place of one run. It is a number below 2^64, and below what
@@ -4642,8 +4644,14 @@ def publicLoad (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (a b : Expr) 
   match plainRow ctx bind s a, plainRow ctx bind s b with
   | some x, some y =>
     let addr := Lin.add (signed x) (signed y)
+    let frqHit :=
+      (size == 1 || size == 2 || size == 4 || size == 8) &&
+      let off := Lin.sub addr (Lin.var RSP)
+      s.q.frq.any fun (o, n) =>
+        plain s1.facts (Lin.sub off (Lin.const o)) &&
+        plain s1.facts (Lin.sub (Lin.const (o + (n : Int) - (size : Int))) off)
     match locate ctx addr with
-    | some (.frame c) => size == 8 && s.q.fq.contains c       -- (a cell of the frame known not to be marked)
+    | some (.frame c) => (size == 8 && s.q.fq.contains c) || frqHit
     | some (.region r o) =>
       (size == 1 || size == 2 || size == 4 || size == 8) && hasBytes r o s1.bytes size &&
         match ctx.contract.regions[r]? with
@@ -4652,6 +4660,7 @@ def publicLoad (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (a b : Expr) 
     | some (.out _ _) => false
     | some (.data c) => decide (0 ≤ c) && decide (c + size ≤ ctx.data.length)     -- (the file's data is not marked)
     | none =>
+      frqHit ||
       match findOut addr ctx.contract.fixeds 0 with
       | some (.out j off) =>
         match Lin.isConst off, ctx.contract.fixeds[j]? with
@@ -4723,6 +4732,37 @@ def cellsAfter (ctx : Ctx) (bind : Bind) (s s1 : Sym) (f : String) (args : List 
   | some size => cellsAfterSize ctx bind s s1 size args m
   | none => []
 
+/-- Clean frame byte intervals surviving a store of `size` bytes at `args`. -/
+def frqAfterSize (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (args : List Expr) : List (Int × Nat) :=
+  match args with
+  | [a, b] =>
+    match plainRow ctx bind s a, plainRow ctx bind s b with
+    | some x, some y =>
+      match locate ctx (Lin.add (signed x) (signed y)) with
+      | some (.frame c) =>
+        if decide (-(ctx.contract.stack : Int) ≤ c) && decide (c + size ≤ 0) then
+          s.q.frq.filter fun (o, len) => decide (o + (len : Int) ≤ c) || decide (c + size ≤ o)
+        else []
+      | some (.out w o) =>
+        match ctx.contract.outs[w]? with
+        | some (_, _, n) =>
+          let constOk := match Lin.isConst o with
+            | some c => decide (0 ≤ c) && decide (c + size ≤ n)
+            | none => false
+          let wroteOk :=
+            s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
+            s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1))))
+          if constOk || wroteOk then s.q.frq else []
+        | none => []
+      | _ => []
+    | _, _ => []
+  | _ => []
+
+def frqAfter (ctx : Ctx) (bind : Bind) (s s1 : Sym) (f : String) (args : List Expr) : List (Int × Nat) :=
+  match memSize f with
+  | some size => frqAfterSize ctx bind s s1 size args
+  | none => []
+
 /-- Is the lowest byte of what the expression stands for known not to be marked? Only of `setlow8(x, w)`,
 whose lowest byte is `w`'s, with `w` known not to be marked. -/
 def lowClean (ctx : Ctx) (bind : Bind) (s s1 : Sym) : Expr → Bool
@@ -4746,18 +4786,18 @@ def stmtMarks (ctx : Ctx) (bind : Bind) (s s1 : Sym) : Stmt → Option SMarks
           | some r => some { s.q with regq := if m then s.q.regq.filter (· != r) else r :: s.q.regq.filter (· != r),     -- (once in the list)
                                       lowq := if lowClean ctx bind s s1 v then r :: s.q.lowq.filter (· != r) else s.q.lowq.filter (· != r) }
           | none => none
-      | .call f args => if cleanAll bind s.q.regq args then some { s.q with fq := cellsAfter ctx bind s s1 f args m } else none
+      | .call f args => if cleanAll bind s.q.regq args then some { s.q with fq := cellsAfter ctx bind s s1 f args m, frq := frqAfter ctx bind s s1 f args } else none
       | _ => none
   | .vset place v =>
     if quietExprS bind s.q.regq v then
       match place with
-      | .call _ args => if cleanAll bind s.q.regq args then some { s.q with fq := cellsAfterSize ctx bind s s1 16 args true } else none
+      | .call _ args => if cleanAll bind s.q.regq args then some { s.q with fq := cellsAfterSize ctx bind s s1 16 args true, frq := frqAfterSize ctx bind s s1 16 args } else none
       | _ => some s.q
     else none
   | .vset512 place v =>
     if quietExprS bind s.q.regq v then
       match place with
-      | .call _ args => if cleanAll bind s.q.regq args then some { s.q with fq := [] } else none
+      | .call _ args => if cleanAll bind s.q.regq args then some { s.q with fq := [], frq := [] } else none
       | _ => some s.q
     else none
   | _ => none
@@ -6524,7 +6564,8 @@ def needsOf (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
   if c.needs.all covers && c.needsIf.all ifOk then pure ()
   else refuse "a called function needs of the processor what this function's contract does not say it needs"
 
-/-- Is `(r, l)` a clean whole region or clean sub-slice of a clean caller read-only region? -/
+/-- Is `(r, l)` a clean whole region, a clean sub-slice of a clean caller read-only region,
+or a fixed-size slice inside an unmarked frame byte interval above the live stack pointer? -/
 def runClean (ctx : Ctx) (s : Sym) (r : Nat) (l : RegionLen) : Bool :=
   let lenClean := match l with | .reg lr => s.q.regq.contains lr | .const _ => true
   let lenRow := match l with | .reg lr => s.reg lr | .const n => Lin.const n
@@ -6540,7 +6581,12 @@ def runClean (ctx : Ctx) (s : Sym) (r : Nat) (l : RegionLen) : Bool :=
       match ctx.contract.regions[j]? with
       | some (base, _) => !ctx.contract.hiddenAt base
       | none => false
-    | none => false
+    | none =>
+      match l, frameAt s r, s.sp with
+      | .const n, some cw, some sp =>
+        decide (sp ≤ cw) &&
+        s.q.frq.any fun (o, len) => decide (o ≤ cw) && decide (cw + (n : Int) ≤ o + (len : Int))
+      | _, _, _ => false
 
 /-- Is `x` a callee argument whose value at the call is already unmarked in `s`? -/
 def callArgClean (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Bool :=
@@ -6675,16 +6721,33 @@ def callQuiet (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
     match frameAt s x.2.1 with
     | some o => decide (x.2.2 % 8 = 0) && (List.range (x.2.2 / 8)).all fun (i : Nat) => s.q.fq.contains (o + 8 * (i : Int))
     | none => false) &&
-  (s.q.fq.isEmpty || c.outs.all fun (_, r, n) => decide (r ≠ RSP) && decide (r < ctx.nreg) &&
+  ((s.q.fq.isEmpty && s.q.frq.isEmpty) || c.outs.all fun (_, r, n) => decide (r ≠ RSP) && decide (r < ctx.nreg) &&
     ((ctx.contract.outs.any fun (_, b, n0) =>
       match Lin.isConst (Lin.sub (s.reg r) (Lin.var b)) with
       | some k => decide (0 ≤ k) && decide (b < ctx.nreg) && decide (k + n ≤ n0)
       | none => false) ||
      (match frameAt s r with
-      | some o => s.q.fq.all fun cell => decide (cell + 8 ≤ o) || decide (o + (n : Int) ≤ cell)
+      | some o =>
+        s.q.fq.all (fun cell => decide (cell + 8 ≤ o) || decide (o + (n : Int) ≤ cell)) &&
+        s.q.frq.all (fun (fo, flen) => decide (fo + (flen : Int) ≤ o) || decide (o + (n : Int) ≤ fo))
       | none => false))) &&
   c.regions.all (fun (r, l) => c.hiddenAt r || runClean ctx s r l) &&
   c.traceExprs.all (callExprClean ctx s c)
+
+/-- When a single-output byte-ensuring callee writes `[0, n)` of a local stack buffer `[cw, cw + n)`
+with an `ensures` expression clean in the callee's own `trace depends on`, return `some (cw, n)` so the
+written bytes remain unmarked after the call. -/
+def callCleanFrameOut (ctx : Ctx) (s : Sym) (c : Contract) : Option (Int × Nat) :=
+  match c.outs, c.ensures, s.sp with
+  | [(run, r, n)], [e], some sp =>
+    if c.valArrays.isEmpty && c.result.isNone && decide (r ≠ RSP) && decide (r < ctx.nreg) &&
+       e.run == run && e.lo == .num 0 && e.hi == .num (n : Int) &&
+       decide (0 < n) && c.traceClean e.value then
+      match frameAt s r with
+      | some cw => if decide (-(ctx.contract.stack : Int) ≤ cw) && decide (sp ≤ cw) && decide (cw + (n : Int) ≤ 0) then some (cw, n) else none
+      | none => none
+    else none
+  | _, _, _ => none
 
 /-- Is the returned number (register 0) known to depend only on what this caller's `trace depends on` line
 lists after calling `c`?
@@ -6703,23 +6766,32 @@ def callReturnsClean (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
     else false
 
 /-- What is known not to be marked after a call: the stack pointer; the number returned, where
-`cleanRet` holds; each register a callee keeps that was not marked before; and each cell of the frame
-not marked before that is not below the stack pointer. -/
-def afterCallQ (cleanRet : Bool) (c : Contract) (s : Sym) : SMarks :=
+`cleanRet` holds; each register a callee keeps that was not marked before; each cell of the frame
+not marked before that is not below the stack pointer; and each unmarked frame byte interval above `sp`
+(plus `cleanOut` when the call itself ensured a trace-clean local buffer). -/
+def afterCallQ (cleanRet : Bool) (c : Contract) (s : Sym) (cleanOut : Option (Int × Nat)) : SMarks :=
   { regq := (if cleanRet then [c.retReg, RSP] else [RSP]) ++ s.q.regq.filter c.keeps.contains,
     fq := match s.sp with
       | some sp => s.q.fq.filter fun c => decide (sp ≤ c)
+      | none => [],
+    frq := (match cleanOut with | some r => [r] | none => []) ++
+      match s.sp with
+      | some sp => s.q.frq.filter fun (o, _) => decide (sp ≤ o)
       | none => [] }
 
 /-- The state whose marks a call is judged by: where the called function is given a part of the frame to
-write, the cells of the frame that do not lie apart from that part are no longer known not to be marked
-(the called function may write marked bytes there). A cell that lies apart from every such part stays. -/
+write, the cells and intervals of the frame that do not lie apart from that part are no longer known not to be marked
+(the called function may write marked bytes there). Those that lie apart from every such part stay. -/
 def quietAtCall (s : Sym) (c : Contract) : Sym :=
   let apart (cell : Int) : Bool := c.outs.all fun x =>
     match frameAt s x.2.1 with
     | some o => decide (cell + 8 ≤ o) || decide (o + (x.2.2 : Int) ≤ cell)
     | none => true
-  { s with q := { s.q with fq := s.q.fq.filter apart } }
+  let apartR (iv : Int × Nat) : Bool := c.outs.all fun x =>
+    match frameAt s x.2.1 with
+    | some o => decide (iv.1 + (iv.2 : Int) ≤ o) || decide (o + (x.2.2 : Int) ≤ iv.1)
+    | none => true
+  { s with q := { s.q with fq := s.q.fq.filter apart, frq := s.q.frq.filter apartR } }
 
 /-- The call is one this function's machine makes, of a function for the same machine: the instruction puts
 the address to come back to where the called function's contract has it, and the stack pointer has moved by
@@ -6769,7 +6841,7 @@ def symTail (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := do
       refuse "at a tail call, something the called function's contract requires to stay out of the trace may depend on values kept out of the trace"
     else
       let cleanRet := callReturnsClean ctx (quietAtCall s c) c
-      let q' := afterCallQ cleanRet c (quietAtCall s c)
+      let q' := afterCallQ cleanRet c (quietAtCall s c) none
       if ctx.contract.resultFollowsTrace && !q'.regq.contains ctx.contract.retReg then
         refuse "at a tail call, the returned value may depend on data kept out of the trace"
       else
@@ -6791,7 +6863,8 @@ def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
         refuse "at a call, something the called function's contract requires to stay out of the trace may depend on values kept out of the trace"
       else
         let cleanRet := callReturnsClean ctx (quietAtCall s c) c
-        pure [({ s' with q := afterCallQ cleanRet c (quietAtCall s c) }, .at i.next)]
+        let cleanOut := callCleanFrameOut ctx (quietAtCall s c) c
+        pure [({ s' with q := afterCallQ cleanRet c (quietAtCall s c) cleanOut }, .at i.next)]
   | none =>
     match tailTarget i with
     | some name =>
@@ -6820,9 +6893,12 @@ def Place.isGenFrame (p : Place) (o : Int) : Bool :=
 def Place.isDroppedFrame (p : Place) (o : Int) : Bool :=
   p.isGenFrame o || p.frameDrop.contains o
 
+def Place.isDroppedRun (p : Place) (off : Int) (len : Nat) : Bool :=
+  p.frameDrop.any (fun c => decide (c < off + (len : Int)) && decide (off < c + 8)) ||
+  p.frameVars.any (fun no => !p.frameKeep.contains no.2 && decide (no.2 < off + (len : Int)) && decide (off < no.2 + 8))
+
 def Place.isDroppedFrameRun (p : Place) (fr : FrameRun) : Bool :=
-  p.frameDrop.any (fun c => decide (c < fr.off + (fr.len : Int)) && decide (fr.off < c + 8)) ||
-  p.frameVars.any (fun no => !p.frameKeep.contains no.2 && decide (no.2 < fr.off + (fr.len : Int)) && decide (fr.off < no.2 + 8))
+  p.isDroppedRun fr.off fr.len
 
 def Place.genFrameVars (p : Place) : List Int :=
   (p.frameVars.filter fun no => !p.frameKeep.contains no.2).map Prod.snd
@@ -7121,6 +7197,8 @@ def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s :
   else
   if !(first.q.fq.all s.q.fq.contains) then refuse s!"at the {kind} {p.pc} stack slot {(first.q.fq.find? fun c => !s.q.fq.contains c).getD 0} may depend on values kept out of the trace, which it did not on first coming there"
   else
+  if !(first.q.frq.all s.q.frq.contains) then refuse s!"at the {kind} {p.pc} a local buffer may depend on values kept out of the trace, which it did not on first coming there"
+  else
   if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the {kind} {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
   else if !(first.frameRuns.all fun fr => s.frameRuns.contains fr) then refuse s!"at the {kind} {p.pc} a local buffer written before the {kind} was modified"
   else if !(frameVarsPresent p.frameVars s) then refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
@@ -7201,6 +7279,10 @@ def placeQuietFrame (ctx : Ctx) (p : Place) (fq : List Int) : List Int :=
   let m := if ctx.resultPass then p.markedFrameResult else p.markedFrame
   fq.filter fun o => !m.contains o
 
+/-- Of the clean frame byte intervals on first coming to a place, those not overlapping dropped frame slots. -/
+def placeQuietFrq (p : Place) (frq : List (Int × Nat)) : List (Int × Nat) :=
+  frq.filter fun r => !p.isDroppedRun r.1 r.2
+
 /-- Build the scope-bounded snapshot `first` for a join place `p` from the enclosing scope's `base` state and
 the first arriving path state `s`. All kept registers and retained frame cells are checked to refer solely to
 unknowns already in `base` (`< base.nvars`), so `first` never leaks branch-specific facts or variables from
@@ -7218,6 +7300,7 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
   else
     let regq := placeQuiet ctx p s.q.regq
     let fq := (placeQuietFrame ctx p s.q.fq).filter fun o => fr.any (fun c => c.1 == o) || p.hasFrameOff o
+    let frq := base.q.frq.filter fun r => s.q.frq.contains r && !p.isDroppedRun r.1 r.2
     some { base with
       reg := fun r => if p.keep.contains r then s.reg r else base.reg r,
       frame := fr,
@@ -7225,7 +7308,7 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
       tab := firstTab,
       vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,
-      q := { regq := regq, fq := fq } }
+      q := { regq := regq, fq := fq, frq := frq } }
 
 /-- Check that an arriving state `s` at join place `p` satisfies the shared snapshot `first` and every
 assertion of `p` (no `decreases` check: join places are acyclic). -/
@@ -7309,7 +7392,7 @@ def onward (ctx : Ctx) (base : Sym) (seen : List Seen) (jstack : List Nat)
             | some first => do
               arriveJoin ctx p first next.1
               let g ← generalizeJoin ctx p first
-              let jdone' ← go base seen (pc' :: jstack) jdone { g with q := { regq := first.q.regq, fq := first.q.fq } } pc'
+              let jdone' ← go base seen (pc' :: jstack) jdone { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } pc'
               pure (⟨p, first⟩ :: jdone')
       else
         match seen.find? (fun e => e.place.pc == pc') with
@@ -7318,9 +7401,9 @@ def onward (ctx : Ctx) (base : Sym) (seen : List Seen) (jstack : List Nat)
           pure jdone
         | none => do
           let (g, d, first) ← generalize ctx p next.1
-          -- (what is known not to be marked at the place: the registers and stack slots that are not on this
-          -- first coming, minus those the place says may be on a later one)
-          let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq }
+          -- (what is known not to be marked at the place: the registers, stack slots, and clean buffers
+          -- that are not on this first coming, minus those the place says may be on a later one)
+          let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq, frq := placeQuietFrq p next.1.q.frq }
           let g0 := { g with q := q0 }
           let _ ← go g0 (⟨p, d, { first with q := q0 }⟩ :: seen) [] [] g0 pc'
           pure jdone

@@ -17,7 +17,7 @@ use crate::expr::{
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, SExpr};
 use crate::state::{
-    FlatKey, FnCtx, FrameRun, RecField, SpecVal, SymState, WVal, ARM_ARGS,
+    fn_trace_clean, FlatKey, FnCtx, FrameRun, RecField, SpecVal, SymState, WVal, ARM_ARGS,
     ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
@@ -1327,6 +1327,7 @@ fn after_call(
     g_nm: &str,
     keys: Vec<FlatKey>,
     rec_fields: Vec<RecField>,
+    clean_out: Option<(i64, usize)>,
 ) {
     let old_nv = st.nvars;
     let base_v = old_nv + ctx.reg_names.len();
@@ -1338,6 +1339,10 @@ fn after_call(
             st.frame_w.retain(|&o, _| o >= sp_c);
             st.frame_b.retain(|&o, _| o >= sp_c);
             st.frame_runs.retain(|fr| fr.off >= sp_c);
+            st.frame_runs_clean.retain(|&(o, _)| o >= sp_c);
+            if let Some(iv) = clean_out {
+                st.frame_runs_clean.insert(0, iv);
+            }
             st.nvars = base_v + m_words + usize::from(is_rec);
             clobber_regs(ctx, c, c_keeps, st, old_nv, true);
             st.fresh_words(base_v, m_words);
@@ -1375,6 +1380,14 @@ fn after_call(
             });
             if let Some(fr) = frame_run {
                 st.frame_runs.insert(0, fr);
+            }
+            st.frame_runs_clean.retain(|&(o, len)| {
+                o >= sp_c
+                    && ((o as i128) + (len as i128) <= (cw as i128)
+                        || (cw as i128) + (n_bytes as i128) <= (o as i128))
+            });
+            if let Some(iv) = clean_out {
+                st.frame_runs_clean.insert(0, iv);
             }
             st.nvars = base_v + m_words + usize::from(is_rec);
             clobber_regs(ctx, c, c_keeps, st, old_nv, true);
@@ -1459,6 +1472,76 @@ pub fn tail_frame_operands_ok(ctx: &FnCtx<'_>, c: &FnDecl, st: &SymState) -> Res
     Ok(())
 }
 
+fn run_clean_bytes(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    rn: &str,
+    kind: &ArgKind,
+    rmap: &HashMap<String, String>,
+) -> bool {
+    if st.marks[rn] {
+        return false;
+    }
+    let Some((lrow, lrn_opt)) = bytes_len_row(kind, rmap, &st.regs) else {
+        return false;
+    };
+    if let Some(ref lrn) = lrn_opt {
+        if st.marks[lrn] {
+            return false;
+        }
+    }
+    if let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) {
+        return match match_b {
+            SpecVal::Buf(b) | SpecVal::Slice(b, _, _) => ctx.buf_clean.get(&b).copied().unwrap_or(false),
+            _ => false,
+        };
+    }
+    if let ArgKind::BytesConst(cnt) = kind {
+        if let (Some(cw), Some(sp_c)) = (frame_at_reg(ctx, st, rn), ctx.cur_sp_off(st)) {
+            if sp_c <= cw {
+                return st.frame_runs_clean.iter().any(|&(o, len)| {
+                    o <= cw && (cw as i128) + (*cnt as i128) <= (o as i128) + (len as i128)
+                });
+            }
+        }
+    }
+    false
+}
+
+fn call_clean_frame_out(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    c: &FnDecl,
+    cruns: &CalleeRuns,
+    sp_c: i64,
+) -> Option<(i64, usize)> {
+    if !(cruns.vas.is_empty() && c.result.is_none() && cruns.outs.len() == 1 && c.ensures.len() == 1) {
+        return None;
+    }
+    let (ref run_o, ref ro, n_o) = cruns.outs[0];
+    let (ref erun, ref elo, ref ehi, ref eval_e) = c.ensures[0];
+    let zero_e = SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom("0".to_string())]);
+    let hi_e = SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom(n_o.to_string())]);
+    if !(ro != ctx.sp_reg
+        && erun == run_o
+        && *elo == zero_e
+        && *ehi == hi_e
+        && n_o > 0
+        && fn_trace_clean(c, eval_e))
+    {
+        return None;
+    }
+    let cw = frame_at_reg(ctx, st, ro)?;
+    if -(ctx.fn_decl.stack as i128) <= (cw as i128)
+        && sp_c <= cw
+        && (cw as i128) + (n_o as i128) <= 0
+    {
+        Some((cw, n_o))
+    } else {
+        None
+    }
+}
+
 fn call_arg_clean(
     ctx: &FnCtx<'_>,
     st: &SymState,
@@ -1474,26 +1557,7 @@ fn call_arg_clean(
         let rn = &c_arg_regs[i];
         return match &a.kind {
             ArgKind::Number => !st.marks[rn],
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
-                if st.marks[rn] {
-                    return false;
-                }
-                let Some((lrow, lrn_opt)) = bytes_len_row(&a.kind, rmap, &st.regs) else {
-                    return false;
-                };
-                if let Some(ref lrn) = lrn_opt {
-                    if st.marks[lrn] {
-                        return false;
-                    }
-                }
-                let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) else {
-                    return false;
-                };
-                match match_b {
-                    SpecVal::Buf(b) | SpecVal::Slice(b, _, _) => ctx.buf_clean.get(&b).copied().unwrap_or(false),
-                    _ => false,
-                }
-            }
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => run_clean_bytes(ctx, st, rn, &a.kind, rmap),
             _ => false,
         };
     }
@@ -1750,25 +1814,8 @@ fn check_call_quiet_with_hidden(
                         a.name
                     ));
                 }
-                if !hidden.contains(&a.name) {
-                    let Some((lrow, lrn_opt)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) else {
-                        return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
-                    };
-                    if let Some(ref lrn) = lrn_opt {
-                        if st.marks[lrn] {
-                            return Err(format!("callee `{callee_nm}` exposes buffer length kept out of caller trace"));
-                        }
-                    }
-                    let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) else {
-                        return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
-                    };
-                    let bnm = match &match_b {
-                        SpecVal::Buf(b) | SpecVal::Slice(b, _, _) => b.as_str(),
-                        _ => return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace")),
-                    };
-                    if !ctx.buf_clean[bnm] {
-                        return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
-                    }
+                if !hidden.contains(&a.name) && !run_clean_bytes(ctx, st, rn, &a.kind, &cruns.rmap) {
+                    return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
                 }
             }
             ArgKind::Fixed(cnt_s) => {
@@ -1913,6 +1960,23 @@ pub fn do_sym_call(
     }
 
     // Trace cleanliness check on callee arguments (`Core.lean:callQuiet` & `callReturnsClean`)
+    // Mirror `quietAtCall`: drop any `frame_runs_clean` interval overlapping a frame `out` of `c`.
+    let out_frame_spans: Vec<(i64, usize)> = cruns
+        .outs
+        .iter()
+        .filter_map(|(_, rn, n)| frame_at_reg(ctx, st, rn).map(|o| (o, *n)))
+        .collect();
+    st.frame_runs_clean.retain(|&(o, len)| {
+        out_frame_spans.iter().all(|&(co, cn)| {
+            (o as i128) + (len as i128) <= (co as i128)
+                || (co as i128) + (cn as i128) <= (o as i128)
+        })
+    });
+    let clean_out = if is_tail {
+        None
+    } else {
+        call_clean_frame_out(ctx, st, c, &cruns, sp_c)
+    };
     check_call_quiet_with_hidden(ctx, st, c, &c_arg_regs, &cruns, &c.hidden, callee_nm)?;
     let clean_ret = call_returns_clean(ctx, st, c, &c_arg_regs, &cruns, callee_nm);
 
@@ -2120,6 +2184,11 @@ pub fn do_sym_call(
                 && ((fr.off as i128) + (fr.len as i128) <= (cw as i128)
                     || (cw as i128) + (n_o_i as i128) <= (fr.off as i128))
         });
+        st.frame_runs_clean.retain(|&(o, len)| {
+            o >= sp_c
+                && ((o as i128) + (len as i128) <= (cw as i128)
+                    || (cw as i128) + (n_o_i as i128) <= (o as i128))
+        });
         let old_nv = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, old_nv, true);
@@ -2169,6 +2238,7 @@ pub fn do_sym_call(
         st.frame_w.retain(|&o, _| o >= sp_c);
         st.frame_b.retain(|&o, _| o >= sp_c);
         st.frame_runs.retain(|fr| fr.off >= sp_c);
+        st.frame_runs_clean.retain(|&(o, _)| o >= sp_c);
         let base_v = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, base_v, false);
@@ -2321,7 +2391,7 @@ pub fn do_sym_call(
             let fr = frame_run_of(ctx, st, cw, n_o, g_nm, &ks);
             OutTarget::Frame { cw, is_bytes: true, frame_run: fr }
         };
-        after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, g_nm, ks, Vec::new());
+        after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, g_nm, ks, Vec::new(), clean_out);
         return Ok(());
     }
 
@@ -2478,6 +2548,6 @@ pub fn do_sym_call(
         Some((cw, _)) => OutTarget::Frame { cw, is_bytes: false, frame_run: None },
         None => OutTarget::Run { w_idx, first_w, is_bytes: false },
     };
-    after_call(ctx, c, &c_keeps, st, sp_c, tgt, n_o / 4, g_nm, ks, rec_fields);
+    after_call(ctx, c, &c_keeps, st, sp_c, tgt, n_o / 4, g_nm, ks, rec_fields, clean_out);
     Ok(())
 }

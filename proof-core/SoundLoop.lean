@@ -1361,6 +1361,10 @@ private theorem arriveCommon_checks {ctx : Ctx} {kind again vecMsg : String} {pl
     | false => simp only [h2, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
     | true =>
     simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h2b : (first.q.frq.all s.q.frq.contains) with
+    | false => simp only [h2b, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h2b, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
     cases h3 : (first.frame.all fun cell => s.frame.contains cell) with
     | false => simp only [h3, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
     | true =>
@@ -1495,7 +1499,8 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
       vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,
       q := { regq := placeQuiet ctx pl s.q.regq,
-             fq := (placeQuietFrame ctx pl s.q.fq).filter fun o => (s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)).any (fun c => c.1 == o) || pl.hasFrameOff o } }) = some first at hj
+             fq := (placeQuietFrame ctx pl s.q.fq).filter fun o => (s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)).any (fun c => c.1 == o) || pl.hasFrameOff o,
+             frq := base.q.frq.filter fun r => s.q.frq.contains r && !pl.isDroppedRun r.1 r.2 } }) = some first at hj
   split at hj
   · cases hj
   · next hguard =>

@@ -181,6 +181,7 @@ pub struct SymState {
     pub frame_w: HashMap<i64, usize>,
     pub frame_b: HashMap<i64, Row>,
     pub frame_runs: Vec<FrameRun>,
+    pub frame_runs_clean: Vec<(i64, usize)>,
     pub spill: HashMap<Row, Vec<usize>>,
     pub word32_vars: HashSet<usize>,
     pub term_val_to_var: HashMap<usize, usize>,
@@ -322,119 +323,124 @@ impl<'a> FnCtx<'a> {
     }
 
     pub fn trace_clean(&self, e: &SExpr) -> bool {
-        self.trace_clean_with(&[], e)
+        fn_trace_clean(self.fn_decl, e)
     }
+}
 
-    fn env_arg(&self, x: &str) -> bool {
-        use crate::parser::ArgKind;
-        for a in &self.fn_decl.args {
-            if a.name == x {
-                return match &a.kind {
-                    ArgKind::Number => true,
-                    ArgKind::Bytes(len_nm) => self.arg_reg_idx_by_name.contains_key(len_nm),
-                    ArgKind::BytesConst(_) => true,
-                    _ => false,
-                };
-            }
+fn fn_env_arg(c: &FnDecl, x: &str) -> bool {
+    use crate::parser::ArgKind;
+    let reg_names_ok = |len_nm: &str| c.args.iter().any(|b| b.name == len_nm);
+    for a in &c.args {
+        if a.name == x {
+            return match &a.kind {
+                ArgKind::Number => true,
+                ArgKind::Bytes(len_nm) => reg_names_ok(len_nm),
+                ArgKind::BytesConst(_) => true,
+                _ => false,
+            };
         }
-        false
     }
+    false
+}
 
-    fn trace_clean_with(&self, bound: &[&str], e: &SExpr) -> bool {
-        if bound.is_empty() && self.fn_decl.trace_exprs.iter().any(|te| te == e) {
-            return true;
-        }
-        let Some(items) = e.as_list() else {
-            return false;
-        };
-        let Some(tag) = items.first().and_then(|x| x.as_atom()) else {
-            return false;
-        };
-        match tag {
-            "num" => items.len() == 2 && items[1].as_atom().is_some(),
-            "name" => {
-                if items.len() != 2 {
-                    return false;
-                }
-                let Some(x) = items.get(1).and_then(|v| v.as_atom()) else { return false };
-                bound.contains(&x) || (self.env_arg(x) && !self.hidden.contains(x))
-            }
-            "bin" => {
-                items.len() == 4
-                    && self.trace_clean_with(bound, &items[2])
-                    && self.trace_clean_with(bound, &items[3])
-            }
-            "ifx" => {
-                items.len() == 4
-                    && self.trace_clean_with(bound, &items[1])
-                    && self.trace_clean_with(bound, &items[2])
-                    && self.trace_clean_with(bound, &items[3])
-            }
-            "index" => {
-                items.len() == 3
-                    && self.trace_clean_with(bound, &items[1])
-                    && self.trace_clean_with(bound, &items[2])
-            }
-            "call" => items.len() >= 2 && items[2..].iter().all(|a| self.trace_clean_with(bound, a)),
-            "list" => items[1..].iter().all(|a| self.trace_clean_with(bound, a)),
-            "let" => {
-                if items.len() != 4 {
-                    return false;
-                }
-                let Some(x) = items[1].as_atom() else { return false };
-                if !self.trace_clean_with(bound, &items[2]) {
-                    return false;
-                }
-                let mut nb = bound.to_vec();
-                nb.push(x);
-                self.trace_clean_with(&nb, &items[3])
-            }
-            "each" => {
-                if items.len() != 5 {
-                    return false;
-                }
-                let Some(x) = items[2].as_atom() else { return false };
-                if !self.trace_clean_with(bound, &items[3]) || !self.trace_clean_with(bound, &items[4]) {
-                    return false;
-                }
-                let mut nb = bound.to_vec();
-                nb.push(x);
-                self.trace_clean_with(&nb, &items[1])
-            }
-            "slice" => {
-                items.len() == 4
-                    && self.trace_clean_with(bound, &items[1])
-                    && self.trace_clean_with(bound, &items[2])
-                    && self.trace_clean_with(bound, &items[3])
-            }
-            "with" => items.len() >= 2 && items[1..].iter().all(|a| self.trace_clean_with(bound, a)),
-            "record" => items[1..].iter().all(|pair| {
-                pair.as_list()
-                    .map_or(false, |ps| ps.len() == 2 && self.trace_clean_with(bound, &ps[1]))
-            }),
-            "field" => items.len() == 3 && self.trace_clean_with(bound, &items[1]),
-            "thenumber" => {
-                if items.len() != 6 {
-                    return false;
-                }
-                let Some(x) = items[2].as_atom() else { return false };
-                if !self.trace_clean_with(bound, &items[3]) || !self.trace_clean_with(bound, &items[4]) {
-                    return false;
-                }
-                let mut nb = bound.to_vec();
-                nb.push(x);
-                self.trace_clean_with(&nb, &items[5])
-            }
-            "thepower" => {
-                if items.len() != 4 {
-                    return false;
-                }
-                let Some(x) = items[2].as_atom() else { return false };
-                let mut nb = bound.to_vec();
-                nb.push(x);
-                self.trace_clean_with(&nb, &items[3])
-            }
-            _ => false,
-        }
+fn fn_trace_clean_with(c: &FnDecl, bound: &[&str], e: &SExpr) -> bool {
+    if bound.is_empty() && c.trace_exprs.iter().any(|te| te == e) {
+        return true;
     }
+    let Some(items) = e.as_list() else {
+        return false;
+    };
+    let Some(tag) = items.first().and_then(|x| x.as_atom()) else {
+        return false;
+    };
+    match tag {
+        "num" => items.len() == 2 && items[1].as_atom().is_some(),
+        "name" => {
+            if items.len() != 2 {
+                return false;
+            }
+            let Some(x) = items.get(1).and_then(|v| v.as_atom()) else { return false };
+            bound.contains(&x) || (fn_env_arg(c, x) && !c.hidden.contains(x))
+        }
+        "bin" => {
+            items.len() == 4
+                && fn_trace_clean_with(c, bound, &items[2])
+                && fn_trace_clean_with(c, bound, &items[3])
+        }
+        "ifx" => {
+            items.len() == 4
+                && fn_trace_clean_with(c, bound, &items[1])
+                && fn_trace_clean_with(c, bound, &items[2])
+                && fn_trace_clean_with(c, bound, &items[3])
+        }
+        "index" => {
+            items.len() == 3
+                && fn_trace_clean_with(c, bound, &items[1])
+                && fn_trace_clean_with(c, bound, &items[2])
+        }
+        "call" => items.len() >= 2 && items[2..].iter().all(|a| fn_trace_clean_with(c, bound, a)),
+        "list" => items[1..].iter().all(|a| fn_trace_clean_with(c, bound, a)),
+        "let" => {
+            if items.len() != 4 {
+                return false;
+            }
+            let Some(x) = items[1].as_atom() else { return false };
+            if !fn_trace_clean_with(c, bound, &items[2]) {
+                return false;
+            }
+            let mut nb = bound.to_vec();
+            nb.push(x);
+            fn_trace_clean_with(c, &nb, &items[3])
+        }
+        "each" => {
+            if items.len() != 5 {
+                return false;
+            }
+            let Some(x) = items[2].as_atom() else { return false };
+            if !fn_trace_clean_with(c, bound, &items[3]) || !fn_trace_clean_with(c, bound, &items[4]) {
+                return false;
+            }
+            let mut nb = bound.to_vec();
+            nb.push(x);
+            fn_trace_clean_with(c, &nb, &items[1])
+        }
+        "slice" => {
+            items.len() == 4
+                && fn_trace_clean_with(c, bound, &items[1])
+                && fn_trace_clean_with(c, bound, &items[2])
+                && fn_trace_clean_with(c, bound, &items[3])
+        }
+        "with" => items.len() >= 2 && items[1..].iter().all(|a| fn_trace_clean_with(c, bound, a)),
+        "record" => items[1..].iter().all(|pair| {
+            pair.as_list()
+                .map_or(false, |ps| ps.len() == 2 && fn_trace_clean_with(c, bound, &ps[1]))
+        }),
+        "field" => items.len() == 3 && fn_trace_clean_with(c, bound, &items[1]),
+        "thenumber" => {
+            if items.len() != 6 {
+                return false;
+            }
+            let Some(x) = items[2].as_atom() else { return false };
+            if !fn_trace_clean_with(c, bound, &items[3]) || !fn_trace_clean_with(c, bound, &items[4]) {
+                return false;
+            }
+            let mut nb = bound.to_vec();
+            nb.push(x);
+            fn_trace_clean_with(c, &nb, &items[5])
+        }
+        "thepower" => {
+            if items.len() != 4 {
+                return false;
+            }
+            let Some(x) = items[2].as_atom() else { return false };
+            let mut nb = bound.to_vec();
+            nb.push(x);
+            fn_trace_clean_with(c, &nb, &items[3])
+        }
+        _ => false,
+    }
+}
+
+pub fn fn_trace_clean(c: &FnDecl, e: &SExpr) -> bool {
+    fn_trace_clean_with(c, &[], e)
 }

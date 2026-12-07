@@ -121,6 +121,12 @@ fn snapshot_marks(
         .filter(|(&o, (v, _))| !pl.is_dropped_frame(o) && stack_filter(o, v))
         .map(|(&o, (v, mk))| (o, (v.clone(), *mk || marked_frame.contains(&o))))
         .collect();
+    into.frame_runs_clean = src
+        .frame_runs_clean
+        .iter()
+        .copied()
+        .filter(|&(o, len)| !pl.is_dropped_frame_run(o, len))
+        .collect();
 }
 
 fn check_arrival(
@@ -166,6 +172,14 @@ fn check_arrival(
         if !arr_st.frame_runs.contains(fr) {
             return Err(format!(
                 "at {kind} {} a local buffer written before the {kind} was modified",
+                pl.pc
+            ));
+        }
+    }
+    for iv in &first.frame_runs_clean {
+        if !arr_st.frame_runs_clean.contains(iv) {
+            return Err(format!(
+                "at {kind} {} a trace-clean local buffer may depend on values kept out of the trace",
                 pl.pc
             ));
         }
@@ -280,6 +294,12 @@ fn build_join_first(
         .filter(|fr| st.frame_runs.contains(fr) && !pl.is_dropped_frame_run(fr.off, fr.len))
         .cloned()
         .collect();
+    first_j.frame_runs_clean = base_st
+        .frame_runs_clean
+        .iter()
+        .copied()
+        .filter(|iv| st.frame_runs_clean.contains(iv) && !pl.is_dropped_frame_run(iv.0, iv.1))
+        .collect();
     first_j.tab = first_tab;
     first_j.vec = kept_vec;
     first_j.vec_intact = base_st
@@ -316,6 +336,7 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     }
     g.stack_mem.retain(|&o, _| !pl.is_dropped_frame(o));
     g.frame_runs.retain(|fr| !pl.is_dropped_frame_run(fr.off, fr.len));
+    g.frame_runs_clean.retain(|&(o, len)| !pl.is_dropped_frame_run(o, len));
     for (k, &o) in gslots.iter().enumerate() {
         let v = r_var(f_base + k);
         g.facts.push(v.clone());
@@ -584,6 +605,7 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
         st.frame_w.clear();
         st.frame_b.clear();
         st.frame_runs.clear();
+        st.frame_runs_clean.clear();
     } else {
         st.stack_at = None;
         let sp_c = sp_off_now
@@ -604,6 +626,7 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
         st.frame_w.retain(|&o, _| o >= sp_c);
         st.frame_b.retain(|&o, _| o >= sp_c);
         st.frame_runs.retain(|fr| fr.off >= sp_c);
+        st.frame_runs_clean.retain(|&(o, _)| o >= sp_c);
         st.spill.retain(|k, _| {
             if k.v.is_empty() {
                 k.c.to_i64().map_or(false, |o| o >= sp_c)
@@ -1028,6 +1051,10 @@ fn explore(
                                     fr.off.checked_add(fr.len as i64).map_or(false, |ce| ce <= o)
                                         || o_end <= fr.off
                                 });
+                                st.frame_runs_clean.retain(|&(fo, fl)| {
+                                    fo.checked_add(fl as i64).map_or(false, |ce| ce <= o)
+                                        || o_end <= fo
+                                });
                             } else if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
                                 sym_store8_out(ctx, &mut st, w, cnt, &off, &val, stream)?;
                             } else {
@@ -1072,6 +1099,10 @@ fn explore(
                                         fr.off.checked_add(fr.len as i64).map_or(false, |ce| ce <= o)
                                             || o_end <= fr.off
                                     });
+                                    st.frame_runs_clean.retain(|&(fo, fl)| {
+                                        fo.checked_add(fl as i64).map_or(false, |ce| ce <= o)
+                                            || o_end <= fo
+                                    });
                                     st.frame_b.insert(o, val);
                                     continue;
                                 }
@@ -1098,6 +1129,7 @@ fn explore(
                                     st.frame_w.clear();
                                     st.frame_b.clear();
                                     st.frame_runs.clear();
+                                    st.frame_runs_clean.clear();
                                     st.range = None;
                                     continue;
                                 }
@@ -1621,6 +1653,7 @@ fn verify_fn_pass(
         frame_w: HashMap::new(),
         frame_b: HashMap::new(),
         frame_runs: Vec::new(),
+        frame_runs_clean: Vec::new(),
         spill: HashMap::new(),
         word32_vars: HashSet::new(),
         term_val_to_var: HashMap::new(),

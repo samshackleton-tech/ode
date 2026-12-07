@@ -385,14 +385,14 @@ def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (base : Sym) (seen : List Seen
             | some first => do
               tagPc pc' (arriveJoin ctx p first next.1)
               let g ← tagPc pc' (generalizeJoin ctx p first)
-              let jdone' ← go base seen (pc' :: jstack) jdone (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) { g with q := { regq := first.q.regq, fq := first.q.fq } } pc'
+              let jdone' ← go base seen (pc' :: jstack) jdone (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } pc'
               pure (⟨p, first⟩ :: jdone')
       else
         match seen.find? (fun e => e.place.pc == pc') with
         | some e => do tagPc pc' (arrive ctx e.place e.first e.d next.1); pure jdone
         | none => do
           let (g, d, first) ← tagPc pc' (generalize ctx p next.1)
-          let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq }
+          let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq, frq := placeQuietFrq p next.1.q.frq }
           let g' := { g with q := q0 }
           let _ ← go g' (⟨p, d, { first with q := q0 }⟩ :: seen)
                        [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) g' pc'

@@ -141,6 +141,8 @@ private def checkPlaceArrival (kind : String) (p : Place) (first s : Sym) (vecMs
       if let c :: _ := badMarkF then
         let cs := String.intercalate " " (badMarkF.map toString)
         some s!"at the {kind} {p.pc} stack slot {c} may depend on values kept out of the trace, which it did not on first coming there\nall-marked-frame {cs}"
+      else if !(first.q.frq.all s.q.frq.contains) then
+        some s!"at the {kind} {p.pc} a local buffer may depend on values kept out of the trace, which it did not on first coming there"
       else
         let badFrame := first.frame.filter fun cell => !s.frame.contains cell
         if let cell :: _ := badFrame then
@@ -431,7 +433,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         | .ok (g, it') =>
           .next { st with
             next := it'.next
-            stack := .instr fuel base seen (p'.pc :: jstack) { g with q := { regq := first.q.regq, fq := first.q.fq } } p'.pc
+            stack := .instr fuel base seen (p'.pc :: jstack) { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } p'.pc
                      :: .pushJoin p' first :: tail }
       | .arriveLoop p' d =>
         let fin : V Unit := do
@@ -468,7 +470,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         match fin it with
         | .error msg => .err msg
         | .ok ((g, d), it') =>
-          let q0 : SMarks := { regq := placeQuiet ctx p' origNext.q.regq, fq := placeQuietFrame ctx p' origNext.q.fq }
+          let q0 : SMarks := { regq := placeQuiet ctx p' origNext.q.regq, fq := placeQuietFrame ctx p' origNext.q.fq, frq := placeQuietFrq p' origNext.q.frq }
           let g0' := { g with q := q0 }
           let savedJdone := st.jdone
           .next { next := it'.next, jdone := [],
