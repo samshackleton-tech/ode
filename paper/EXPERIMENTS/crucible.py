@@ -137,7 +137,18 @@ def triage_run(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) 
     if run_dir.is_file() and run_dir.suffix == ".json":
         results_json = run_dir
         sibling_dir = run_dir.parent
-        sibling_cells = [jp for jp in sorted(sibling_dir.glob("*.json")) if not jp.name.startswith("results-")]
+        resolved_self = run_dir.resolve()
+        sibling_cells = []
+        for jp in sorted(sibling_dir.glob("*.json")):
+            if jp.resolve() == resolved_self or jp.name.startswith("results-"):
+                continue
+            try:
+                with jp.open("r", encoding="utf-8") as f:
+                    cand = json.load(f)
+            except Exception:
+                continue
+            if isinstance(cand, dict) and "rounds" in cand:
+                sibling_cells.append(jp)
         if sibling_cells:
             run_dir = sibling_dir
         else:

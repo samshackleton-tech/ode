@@ -204,7 +204,7 @@ def other_spec(n) { n + 2 }
 
 
 def test_6_maintains_neq_and_inline_const_param_diagnostics_clear():
-    """Step 8: `maintains !=` suggests `== 0`/`>= 1` for 0/1 flags; `inline fn const k` shows `const k: number`."""
+    """Step 8: `maintains !=` suggests `== 0`/`>= 1` for 0/1 flags; `inline fn const k` shows `const k: u64`."""
     src_neq = """\
 def flag(x) { if x == 0 then 0 else 1 }
 fn f(x: number) -> u64
@@ -249,7 +249,7 @@ fn f(x: u64) -> u64
             capture_output=True, text=True,
         )
         msg_inl = r2.stdout + "\n" + r2.stderr
-    assert "const k: number" in msg_inl, f"inline fn const param error missing example `const k: number`: {msg_inl}"
+    assert "const k: u64" in msg_inl, f"inline fn const param error missing example `const k: u64`: {msg_inl}"
     print("PASS test_6_maintains_neq_and_inline_const_param_diagnostics_clear")
 
 

@@ -258,13 +258,23 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None):
         for k in sorted(consts):
             tokens = [str(k)] + val_to_consts.get(k, [])
             hit_tok = None
+            hit_m = None
             for tok in tokens:
-                if re.search(rf"(?:==|!=|<=|>=|<|>)\s*{re.escape(tok)}\b|\b{re.escape(tok)}\s*(?:==|!=|<=|>=|<|>)", s):
+                m_cmp = re.search(rf"(?:==|!=|<=|>=|<|>)\s*{re.escape(tok)}\b|\b{re.escape(tok)}\s*(?:==|!=|<=|>=|<|>)", s)
+                if m_cmp:
                     hit_tok = tok
+                    hit_m = m_cmp
                     break
             if hit_tok is not None:
                 note = f"  ({hit_tok} = {k})" if hit_tok != str(k) else ""
-                disp = s if len(s) <= 110 else s[:107] + "..."
+                if len(s) <= 110:
+                    disp = s
+                elif hit_m.end() <= 107:
+                    disp = s[:107] + "..."
+                else:
+                    win_lo = max(0, hit_m.start() - 50)
+                    win_hi = min(len(s), win_lo + 104)
+                    disp = ("..." if win_lo > 0 else "") + s[win_lo:win_hi] + ("..." if win_hi < len(s) else "")
                 entry = f"def {cur_def}: {disp}{note}"
                 # Demote dense single-line lookup-table decision trees (>= 6 `if ` on one line)
                 # behind normal control-flow branches so real spec guards are not drowned out.
@@ -915,7 +925,7 @@ def _unwritten_list_hint(info, contract, row, is_hl):
     return f"hint: {rule}. Let the loop that writes `{run}` be the last one before the `return`, with that clause"
 
 
-def _local_wrapper_def_hint(info, contract, contracts, spec_text, row=None):
+def _local_wrapper_def_hint(info, contract, contracts, spec_text, row):
     """If the refused function calls a local helper whose `returns` names a local `def d(...)`
     not called anywhere in the caller's contract `def` graph, explain that `Core` matches held
     helper returns by exact `def` name — have the helper return a `def` called by the spec, or
@@ -1021,9 +1031,12 @@ def _local_buf_unroll_hint(info, row, *, is_vec=False):
             lp for lp in loops
             if row_line is not None and lp["line"] <= row_line <= lp.get("end_line", lp["line"])
         ]
-        target_loops = encl if encl else loops
-        lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in target_loops}))
-        lp_note = f" (enclosing loop line {lp_lns})"
+        if encl:
+            lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in encl}))
+            lp_note = f" (enclosing loop line {lp_lns})"
+        elif row_line is None:
+            lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in loops}))
+            lp_note = f" (loop line {lp_lns})"
     if not is_vec and any(re.search(rf"\b{re.escape(b)}\.u(?:16|32|64)\s*\(", src_line) for b in (used or bufs)):
         b0 = (used or bufs)[0]
         return (
