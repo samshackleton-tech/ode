@@ -69,11 +69,39 @@ def _expr_mentions(e, target):
     return False
 
 
+_SPEC_CACHE = {}
+_SPEC_CACHE_MAX = 8
+
+
+def _get_spec_cached(spec_text):
+    """Parse `spec_text` once and reuse both the parsed `ode.Spec` and its byte constants."""
+    hit = _SPEC_CACHE.get(spec_text)
+    if hit is None:
+        spec = ode.Spec(spec_text)
+        bconsts = _spec_byte_constants_from_spec(spec, spec_text)
+        if len(_SPEC_CACHE) >= _SPEC_CACHE_MAX:
+            _SPEC_CACHE.clear()
+        _SPEC_CACHE[spec_text] = (spec, bconsts)
+        return spec, bconsts
+    return hit
+
+
+def _default_spec_fuel():
+    raw = os.environ.get("ODE_PREFILTER_MAX_STEPS", "200000")
+    try:
+        v = int(raw)
+        return v if v > 0 else None
+    except ValueError:
+        return 200000
+
+
 def _eval_requires(spec, contract, env):
     N = ode.Numbers()
     for cond in contract.get("asks", ()) or ():
         try:
             v = spec.eval(N, cond, env)
+        except ode.FuelExhausted:
+            raise
         except Exception:
             return False
         if not v:
@@ -115,8 +143,8 @@ def _extract_num_bounds(contract):
     return lo, hi
 
 
-def _spec_byte_constants(spec_text):
-    """Byte constants (0..255) named in the specification, in first-written order."""
+def _spec_byte_constants_from_spec(spec, spec_text=""):
+    """Byte constants (0..255) named in a parsed specification, in first-written order."""
     vals = []
     seen = set()
 
@@ -125,11 +153,7 @@ def _spec_byte_constants(spec_text):
             seen.add(v)
             vals.append(v)
 
-    try:
-        spec = ode.Spec(spec_text)
-        sources = list((spec.fns or {}).values()) + list((spec.consts or {}).values())
-    except Exception:
-        sources = []
+    sources = list((spec.fns or {}).values()) + list((spec.consts or {}).values())
 
     def walk(x):
         if isinstance(x, tuple):
@@ -150,6 +174,22 @@ def _spec_byte_constants(spec_text):
         for tok in re.findall(r"\b(\d{1,3})\b", spec_text or ""):
             add(int(tok))
     return vals
+
+
+def _spec_byte_constants(spec_text):
+    """Byte constants (0..255) named in the specification, in first-written order."""
+    try:
+        _, vals = _get_spec_cached(spec_text)
+        return vals
+    except Exception:
+        vals = []
+        seen = set()
+        for tok in re.findall(r"\b(\d{1,3})\b", spec_text or ""):
+            v = int(tok)
+            if 0 <= v <= 255 and v not in seen:
+                seen.add(v)
+                vals.append(v)
+        return vals
 
 
 def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
@@ -420,21 +460,23 @@ def _param_regs(contract, kinds, target):
     return None if None in regs else regs
 
 
-def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_steps=50000, line_maps=None):
+def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_steps=50000, line_maps=None, spec_fuel=None):
     """Run concrete probe inputs on `symbol` through core/conc.py and compare against `spec_text`.
     Returns dict with status in {'FALSE', 'not refuted', 'skipped'}; with 'FALSE' also `numbers`, the
     numbers among the arguments of the probe it was found on. A run is judged first by each read and
     write (inside an argument or the frame in use), then by what it leaves behind. `line_maps`, where
     given, lets an access be said by its source line and statement."""
     probes = []
-    res = _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes, line_maps)
+    if spec_fuel is None:
+        spec_fuel = _default_spec_fuel()
+    res = _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes, line_maps, spec_fuel)
     if res["status"] == "FALSE":
         res["numbers"] = probes[-1]
     return res
 
 
-def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes, line_maps):
-    spec = ode.Spec(spec_text)
+def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes, line_maps, spec_fuel):
+    spec, bconsts = _get_spec_cached(spec_text)
     if symbol not in spec.contracts:
         return {"status": "skipped", "reason": f"no contract for {symbol}", "cases_run": 0}
     contract = spec.contracts[symbol]
@@ -443,7 +485,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
     if any(lv.get("each") or lv.get("part") or lv.get("cond") or lv.get("index") is not None for lv in leaves):
         return {"status": "skipped", "reason": "indexed/conditional ensures not supported by quick refuter", "cases_run": 0}
 
-    generated, kinds = _make_cases(contract, n_cases=cases, seed=seed, byte_consts=_spec_byte_constants(spec_text))
+    generated, kinds = _make_cases(contract, n_cases=cases, seed=seed, byte_consts=bconsts)
     if generated is None:
         return {"status": "skipped", "reason": "contract argument kind not supported by quick refuter", "cases_run": 0}
 
@@ -462,9 +504,19 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
     stack_lim = contract.get("stack") or 0
     N = ode.Numbers()
     ran = 0
+    spec.turns = 0
+    spec.deep = 0
+    spec.fn_cache.clear()
+    spec.seq_cache.clear()
+    spec.fuel = spec_fuel
 
-    for env in generated:
-        if not _eval_requires(spec, contract, env):
+    try:
+      for env in generated:
+        try:
+            req_ok = _eval_requires(spec, contract, env)
+        except ode.FuelExhausted:
+            return {"status": "skipped", "reason": "spec evaluation reached deterministic step budget", "cases_run": ran}
+        if not req_ok:
             continue
         ran += 1
         probes.append({name: env[name] for name, k in kinds if k[0] == "number"})
@@ -638,7 +690,9 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
                         "expected": str(init_mem.get(addr + i, 0)), "actual": str(fmem.get(addr + i, 0)),
                     }
 
-    return {"status": "not refuted", "cases_run": ran}
+      return {"status": "not refuted", "cases_run": ran}
+    finally:
+        spec.fuel = None
 
 
 def _diagnose_word_mismatch(w_want, w_got):

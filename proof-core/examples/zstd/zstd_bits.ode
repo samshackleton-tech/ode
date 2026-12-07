@@ -1,0 +1,466 @@
+// RFC 8878 Zstandard Bitstream & Code-Table Primitives in pure High-Level Ode.
+// Portable across x86-64 and AArch64; dual-verified (`odeverify` + `ode-verify2`).
+
+// ---------------------------------------------------------------------------
+// 1. Exact integer bit primitives: high_bit (floor log2), pow2, shr, shl
+// ---------------------------------------------------------------------------
+def high_bit_of(x) {
+    if x < 2 then 0
+    else if x < 4 then 1
+    else if x < 8 then 2
+    else if x < 16 then 3
+    else if x < 32 then 4
+    else if x < 64 then 5
+    else if x < 128 then 6
+    else if x < 256 then 7
+    else if x < 512 then 8
+    else if x < 1024 then 9
+    else if x < 2048 then 10
+    else if x < 4096 then 11
+    else if x < 8192 then 12
+    else if x < 16384 then 13
+    else if x < 32768 then 14
+    else 15
+}
+
+fn zstd_high_bit(x: number) -> u64
+    requires x >= 1, x < 65536
+    returns high_bit_of(x) below 16
+    trace depends on x
+    stack 0
+{
+    if x < 2 { return 0 }
+    if x < 4 { return 1 }
+    if x < 8 { return 2 }
+    if x < 16 { return 3 }
+    if x < 32 { return 4 }
+    if x < 64 { return 5 }
+    if x < 128 { return 6 }
+    if x < 256 { return 7 }
+    if x < 512 { return 8 }
+    if x < 1024 { return 9 }
+    if x < 2048 { return 10 }
+    if x < 4096 { return 11 }
+    if x < 8192 { return 12 }
+    if x < 16384 { return 13 }
+    if x < 32768 { return 14 }
+    return 15
+}
+
+def pow2_1(k) { if k % 2 == 1 then 2 else 1 }
+def pow2_2(k) { if (k / 2) % 2 == 1 then pow2_1(k) * 4 else pow2_1(k) }
+def pow2_3(k) { if (k / 4) % 2 == 1 then pow2_2(k) * 16 else pow2_2(k) }
+def pow2_4(k) { if (k / 8) % 2 == 1 then pow2_3(k) * 256 else pow2_3(k) }
+def pow2_of(k) { if (k / 16) % 2 == 1 then pow2_4(k) * 65536 else pow2_4(k) }
+
+fn zstd_pow2(k: number) -> u64
+    requires k <= 31
+    returns pow2_of(k) below 4294967296
+    trace depends on k
+    stack 0
+{
+    var r: u64 := 1
+    if (k & 1) != 0 { r := r << 1 }
+    join
+        maintains r <= 2
+        maintains r == pow2_1(k)
+    if ((k >> 1) & 1) != 0 { r := r << 2 }
+    join
+        maintains r <= 8
+        maintains r == pow2_2(k)
+    if ((k >> 2) & 1) != 0 { r := r << 4 }
+    join
+        maintains r <= 128
+        maintains r == pow2_3(k)
+    if ((k >> 3) & 1) != 0 { r := r << 8 }
+    join
+        maintains r <= 32768
+        maintains r == pow2_4(k)
+    if ((k >> 4) & 1) != 0 { r := r << 16 }
+    return r
+}
+
+def shr_1(x, n) { if n % 2 == 1 then x / 2 else x }
+def shr_2(x, n) { if (n / 2) % 2 == 1 then shr_1(x, n) / 4 else shr_1(x, n) }
+def shr_3(x, n) { if (n / 4) % 2 == 1 then shr_2(x, n) / 16 else shr_2(x, n) }
+def shr_4(x, n) { if (n / 8) % 2 == 1 then shr_3(x, n) / 256 else shr_3(x, n) }
+def shr_of(x, n) { if (n / 16) % 2 == 1 then shr_4(x, n) / 65536 else shr_4(x, n) }
+
+fn zstd_shr(x: u64, n: number) -> u64
+    requires n <= 31
+    returns shr_of(x, n)
+    trace depends on n
+    stack 0
+{
+    var r: u64 := select((n & 1) != 0, x >> 1, x)
+    r := select(((n >> 1) & 1) != 0, r >> 2, r)
+    r := select(((n >> 2) & 1) != 0, r >> 4, r)
+    r := select(((n >> 3) & 1) != 0, r >> 8, r)
+    r := select(((n >> 4) & 1) != 0, r >> 16, r)
+    return r
+}
+
+def shl_1(x, n) { if n % 2 == 1 then x * 2 else x }
+def shl_2(x, n) { if (n / 2) % 2 == 1 then shl_1(x, n) * 4 else shl_1(x, n) }
+def shl_3(x, n) { if (n / 4) % 2 == 1 then shl_2(x, n) * 16 else shl_2(x, n) }
+def shl_4(x, n) { if (n / 8) % 2 == 1 then shl_3(x, n) * 256 else shl_3(x, n) }
+def shl_of(x, n) { if (n / 16) % 2 == 1 then shl_4(x, n) * 65536 else shl_4(x, n) }
+
+fn zstd_shl(x: number, n: number) -> u64
+    requires x < 4294967296, n <= 31
+    returns shl_of(x, n)
+    trace depends on x, n
+    stack 0
+{
+    var r: u64 := x
+    if (n & 1) != 0 { r := r << 1 }
+    join
+        maintains r <= 8589934590
+        maintains r == shl_1(x, n)
+    if ((n >> 1) & 1) != 0 { r := r << 2 }
+    join
+        maintains r <= 34359738360
+        maintains r == shl_2(x, n)
+    if ((n >> 2) & 1) != 0 { r := r << 4 }
+    join
+        maintains r <= 549755813760
+        maintains r == shl_3(x, n)
+    if ((n >> 3) & 1) != 0 { r := r << 8 }
+    join
+        maintains r <= 140737488322560
+        maintains r == shl_4(x, n)
+    if ((n >> 4) & 1) != 0 { r := r << 16 }
+    return r
+}
+
+def mask_of(nb) { pow2_of(nb) - 1 }
+
+def low_bits_of(x, nb) {
+    x & mask_of(nb)
+}
+
+fn zstd_mask(k: number) -> u64
+    requires k <= 31
+    returns mask_of(k) below 4294967296
+    trace depends on k
+    stack 0
+{
+    var r: u64 := 1
+    if (k & 1) != 0 { r := r << 1 }
+    join
+        maintains r >= 1
+        maintains r <= 2
+        maintains r == pow2_1(k)
+    if ((k >> 1) & 1) != 0 { r := r << 2 }
+    join
+        maintains r >= 1
+        maintains r <= 8
+        maintains r == pow2_2(k)
+    if ((k >> 2) & 1) != 0 { r := r << 4 }
+    join
+        maintains r >= 1
+        maintains r <= 128
+        maintains r == pow2_3(k)
+    if ((k >> 3) & 1) != 0 { r := r << 8 }
+    join
+        maintains r >= 1
+        maintains r <= 32768
+        maintains r == pow2_4(k)
+    if ((k >> 4) & 1) != 0 { r := r << 16 }
+    join
+        maintains r >= 1
+        maintains r <= 2147483648
+        maintains r == pow2_of(k)
+    return r - 1
+}
+
+fn zstd_low_bits(x: u64, nb: number) -> u64
+    requires nb <= 31
+    returns low_bits_of(x, nb) below 4294967296
+    trace depends on nb
+    stack 64
+{
+    stack let sx: u64 := x
+    let m: u64 := zstd_mask(nb)
+    return sx & m
+}
+
+// ---------------------------------------------------------------------------
+// 2. Safe 4-byte zero-padded LE window read & Forward / Reverse Bitstreams
+// ---------------------------------------------------------------------------
+def byte_or0(buf, end, p) {
+    if p < end then buf[p] else 0
+}
+
+def win32_1(buf, end, p) { byte_or0(buf, end, p) }
+def win32_2(buf, end, p) { win32_1(buf, end, p) + byte_or0(buf, end, p + 1) * 256 }
+def win32_3(buf, end, p) { win32_2(buf, end, p) + byte_or0(buf, end, p + 2) * 65536 }
+def win32_at(buf, end, p) { win32_3(buf, end, p) + byte_or0(buf, end, p + 3) * 16777216 }
+
+fn zstd_win32(buf: bn bytes, bn: number, end: number, p: number) -> u64
+    requires end <= bn, bn <= 1048576, p <= bn
+    returns win32_at(buf, end, p) below 4294967296
+    trace depends on buf, bn, end, p
+    stack 0
+{
+    var v: u64 := 0
+    if p < end { v := buf[p] }
+    join
+        maintains v <= 255
+        maintains v == win32_1(buf, end, p)
+    if p + 1 < end { v := v + (buf[p + 1] << 8) }
+    join
+        maintains v <= 65535
+        maintains v == win32_2(buf, end, p)
+    if p + 2 < end { v := v + (buf[p + 2] << 16) }
+    join
+        maintains v <= 16777215
+        maintains v == win32_3(buf, end, p)
+    if p + 3 < end { v := v + (buf[p + 3] << 24) }
+    return v
+}
+
+def win32_safe(buf, end, p) {
+    if p < end then win32_at(buf, end, p) else 0
+}
+
+fn zstd_win32_safe(buf: bn bytes, bn: number, end: number, p: number) -> u64
+    requires end <= bn, bn <= 1048576, p <= bn + 65536
+    returns win32_safe(buf, end, p) below 4294967296
+    trace depends on buf, bn, end, p
+    stack 64
+{
+    if p >= end { return 0 }
+    return zstd_win32(buf, bn, end, p)
+}
+
+def fwd_peek_of(buf, pos, end, bit_pos, nb) {
+    low_bits_of(shr_of(win32_safe(buf, end, pos + bit_pos / 8), bit_pos % 8), nb)
+}
+
+fn zstd_fwd_peek(buf: bn bytes, bn: number, pos: number, end: number, bit_pos: number, nb: number) -> u64
+    requires end <= bn, bn <= 1048576, pos <= end, bit_pos <= 65536, nb <= 24
+    returns fwd_peek_of(buf, pos, end, bit_pos, nb) below 4294967296
+    trace depends on buf, bn, pos, end, bit_pos, nb
+    stack 128
+{
+    stack let s_bo: u64 := bit_pos & 7
+    stack let s_nb: u64 := nb
+    let bp: u64 := pos + (bit_pos >> 3)
+    let w: u64 := zstd_win32_safe(buf, bn, end, bp)
+    let sh: u64 := zstd_shr(w, s_bo)
+    return zstd_low_bits(sh, s_nb)
+}
+
+def rev_init_of(buf, start, end) {
+    if start >= end then 0
+    else if buf[end - 1] == 0 then 0
+    else (end - start - 1) * 8 + high_bit_of(buf[end - 1]) + 1
+}
+
+fn zstd_rev_init(buf: bn bytes, bn: number, start: number, end: number) -> u64
+    requires end <= bn, bn <= 1048576, start <= bn
+    returns rev_init_of(buf, start, end)
+    trace depends on buf, bn, start, end
+    stack 64
+{
+    if start >= end { return 0 }
+    let last: u64 := buf[end - 1]
+    if last == 0 { return 0 }
+    stack let base_bits: u64 := (end - start - 1) << 3
+    let hb: u64 := zstd_high_bit(last)
+    return base_bits + hb + 1
+}
+
+def rev_read_of(buf, start, end, bits_left, nb) {
+    if nb == 0 then 0
+    else low_bits_of(
+        shr_of(win32_at(buf, end, start + (bits_left - nb) / 8), (bits_left - nb) % 8),
+        nb)
+}
+
+fn zstd_rev_read(buf: bn bytes, bn: number, start: number, end: number, bits_left: number, nb: number) -> u64
+    requires end <= bn, bn <= 1048576, start <= end, bits_left <= (end - start) * 8, nb <= bits_left, nb <= 24
+    returns rev_read_of(buf, start, end, bits_left, nb) below 4294967296
+    trace depends on buf, bn, start, end, bits_left, nb
+    stack 128
+{
+    if nb == 0 { return 0 }
+    let nbl: u64 := bits_left - nb
+    stack let s_bo: u64 := nbl & 7
+    stack let s_nb: u64 := nb
+    let bp: u64 := start + (nbl >> 3)
+    let w: u64 := zstd_win32(buf, bn, end, bp)
+    let sh: u64 := zstd_shr(w, s_bo)
+    return zstd_low_bits(sh, s_nb)
+}
+
+def rev_peek_pad_of(buf, start, end, bits_left, nb) {
+    if bits_left >= nb then
+        low_bits_of(
+            shr_of(win32_at(buf, end, start + (bits_left - nb) / 8), (bits_left - nb) % 8),
+            nb)
+    else
+        shl_of(low_bits_of(win32_at(buf, end, start), bits_left), nb - bits_left)
+}
+
+fn zstd_rev_peek_pad(buf: bn bytes, bn: number, start: number, end: number, bits_left: number, nb: number) -> u64
+    requires end <= bn, bn <= 1048576, start <= end, bits_left >= 1, bits_left <= (end - start) * 8, nb >= 1, nb <= 11
+    returns rev_peek_pad_of(buf, start, end, bits_left, nb)
+    trace depends on buf, bn, start, end, bits_left, nb
+    stack 128
+{
+    if bits_left >= nb {
+        let nbl: u64 := bits_left - nb
+        stack let s_bo: u64 := nbl & 7
+        stack let s_nb: u64 := nb
+        let bp: u64 := start + (nbl >> 3)
+        let w: u64 := zstd_win32(buf, bn, end, bp)
+        let sh: u64 := zstd_shr(w, s_bo)
+        return zstd_low_bits(sh, s_nb)
+    }
+    stack let s_bl: u64 := bits_left
+    stack let s_pad: u64 := nb - bits_left
+    let w0: u64 := zstd_win32(buf, bn, end, start)
+    let lo: u64 := zstd_low_bits(w0, s_bl)
+    return zstd_shl(lo, s_pad)
+}
+
+// ---------------------------------------------------------------------------
+// 3. RFC 8878 §3.1.1.3.2.1.1 Literals-Length & Match-Length Base / Bits Tables
+// ---------------------------------------------------------------------------
+def ll_base_of(code) {
+    if code < 16 then code
+    else if code == 16 then 16 else if code == 17 then 18
+    else if code == 18 then 20 else if code == 19 then 22
+    else if code == 20 then 24 else if code == 21 then 28
+    else if code == 22 then 32 else if code == 23 then 40
+    else if code == 24 then 48 else if code == 25 then 64
+    else if code == 26 then 128 else if code == 27 then 256
+    else if code == 28 then 512 else if code == 29 then 1024
+    else if code == 30 then 2048 else if code == 31 then 4096
+    else if code == 32 then 8192 else if code == 33 then 16384
+    else if code == 34 then 32768 else 65536
+}
+
+def ll_bits_of(code) {
+    if code < 16 then 0
+    else if code < 20 then 1
+    else if code < 22 then 2
+    else if code < 24 then 3
+    else if code == 24 then 4
+    else code - 19
+}
+
+fn zstd_ll_base(code: number) -> u64
+    requires code < 36
+    returns ll_base_of(code) below 65537
+    trace depends on code
+    stack 0
+{
+    if code < 16 { return code }
+    if code == 16 { return 16 }
+    if code == 17 { return 18 }
+    if code == 18 { return 20 }
+    if code == 19 { return 22 }
+    if code == 20 { return 24 }
+    if code == 21 { return 28 }
+    if code == 22 { return 32 }
+    if code == 23 { return 40 }
+    if code == 24 { return 48 }
+    if code == 25 { return 64 }
+    if code == 26 { return 128 }
+    if code == 27 { return 256 }
+    if code == 28 { return 512 }
+    if code == 29 { return 1024 }
+    if code == 30 { return 2048 }
+    if code == 31 { return 4096 }
+    if code == 32 { return 8192 }
+    if code == 33 { return 16384 }
+    if code == 34 { return 32768 }
+    return 65536
+}
+
+fn zstd_ll_bits(code: number) -> u64
+    requires code < 36
+    returns ll_bits_of(code) below 17
+    trace depends on code
+    stack 0
+{
+    if code < 16 { return 0 }
+    if code < 20 { return 1 }
+    if code < 22 { return 2 }
+    if code < 24 { return 3 }
+    if code == 24 { return 4 }
+    return code - 19
+}
+
+def ml_base_of(code) {
+    if code < 32 then 3 + code
+    else if code == 32 then 35 else if code == 33 then 37
+    else if code == 34 then 39 else if code == 35 then 41
+    else if code == 36 then 43 else if code == 37 then 47
+    else if code == 38 then 51 else if code == 39 then 59
+    else if code == 40 then 67 else if code == 41 then 83
+    else if code == 42 then 99 else if code == 43 then 131
+    else if code == 44 then 259 else if code == 45 then 515
+    else if code == 46 then 1027 else if code == 47 then 2051
+    else if code == 48 then 4099 else if code == 49 then 8195
+    else if code == 50 then 16387 else if code == 51 then 32771
+    else 65539
+}
+
+def ml_bits_of(code) {
+    if code < 32 then 0
+    else if code < 36 then 1
+    else if code < 38 then 2
+    else if code < 40 then 3
+    else if code < 42 then 4
+    else if code == 42 then 5
+    else code - 36
+}
+
+fn zstd_ml_base(code: number) -> u64
+    requires code < 53
+    returns ml_base_of(code) below 65540
+    trace depends on code
+    stack 0
+{
+    if code < 32 { return 3 + code }
+    if code == 32 { return 35 }
+    if code == 33 { return 37 }
+    if code == 34 { return 39 }
+    if code == 35 { return 41 }
+    if code == 36 { return 43 }
+    if code == 37 { return 47 }
+    if code == 38 { return 51 }
+    if code == 39 { return 59 }
+    if code == 40 { return 67 }
+    if code == 41 { return 83 }
+    if code == 42 { return 99 }
+    if code == 43 { return 131 }
+    if code == 44 { return 259 }
+    if code == 45 { return 515 }
+    if code == 46 { return 1027 }
+    if code == 47 { return 2051 }
+    if code == 48 { return 4099 }
+    if code == 49 { return 8195 }
+    if code == 50 { return 16387 }
+    if code == 51 { return 32771 }
+    return 65539
+}
+
+fn zstd_ml_bits(code: number) -> u64
+    requires code < 53
+    returns ml_bits_of(code) below 17
+    trace depends on code
+    stack 0
+{
+    if code < 32 { return 0 }
+    if code < 36 { return 1 }
+    if code < 38 { return 2 }
+    if code < 40 { return 3 }
+    if code < 42 { return 4 }
+    if code == 42 { return 5 }
+    return code - 36
+}

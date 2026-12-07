@@ -33,6 +33,10 @@ class Err(Exception):
     pass
 
 
+class FuelExhausted(Err):
+    pass
+
+
 # ---------------------------------------------------------------------------------------------------------
 # Text to tree.
 TOKEN = re.compile(r"\s*(?:(//[^\n]*)|(0x[0-9A-Fa-f]+|\d+)|([A-Za-z_][A-Za-z_0-9]*)|(>>>|>>|\+\+|\.\.|==|!=|<=|>=|&&|\|\||[-+*/%^|&<>=!(){}\[\],:.]))")
@@ -646,7 +650,7 @@ class Spec:
     def spend(self):
         if self.fuel is not None:
             self.fuel -= 1
-            if self.fuel < 0: raise Err("too much to follow here")
+            if self.fuel < 0: raise FuelExhausted("too much to follow here")
 
     # -- what the verifiers ask
     def call(self, A, name, *args): return self.apply(A, name, list(args))
@@ -672,7 +676,7 @@ class Spec:
             params, body = self.fns[name]
             if len(params) != len(args): raise Err(f"{name}: {len(params)} arguments expected")
             ckey = None
-            if type(A) is Numbers and self.fuel is None and all(type(a) is int for a in args):
+            if type(A) is Numbers and all(type(a) is int for a in args):
                 ckey = (name, tuple(args))
                 if ckey in self.fn_cache: return self.fn_cache[ckey]
             env = dict(zip(params, args))
@@ -826,6 +830,7 @@ class Spec:
         if kind == "each":
             out = []
             for i in self.span(A, e[3], e[4], env):
+                self.spend()
                 inner = dict(env); inner[e[2]] = i; out.append(self.eval(A, e[1], inner))
             return out
         if kind == "ifx":
