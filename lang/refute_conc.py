@@ -7,7 +7,7 @@ edge-case and random concrete inputs against the specification to separate:
   - FALSE (concrete counterexample found: code or contract is wrong), from
   - not refuted (all probe inputs matched: likely a missing loop place, trace clause, or proof step).
 """
-import os, random, re, struct, sys
+import copy, os, random, re, struct, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -74,16 +74,23 @@ _SPEC_CACHE_MAX = 8
 
 
 def _get_spec_cached(spec_text):
-    """Parse `spec_text` once and reuse both the parsed `ode.Spec` and its byte constants."""
+    """Parse `spec_text` once and return an isolated per-call `ode.Spec` plus byte constants."""
     hit = _SPEC_CACHE.get(spec_text)
     if hit is None:
-        spec = ode.Spec(spec_text)
-        bconsts = _spec_byte_constants_from_spec(spec, spec_text)
+        base = ode.Spec(spec_text)
+        bconsts = _spec_byte_constants_from_spec(base, spec_text)
         if len(_SPEC_CACHE) >= _SPEC_CACHE_MAX:
             _SPEC_CACHE.clear()
-        _SPEC_CACHE[spec_text] = (spec, bconsts)
-        return spec, bconsts
-    return hit
+        _SPEC_CACHE[spec_text] = (base, bconsts)
+    else:
+        base, bconsts = hit
+    spec = copy.copy(base)
+    spec.turns = 0
+    spec.deep = 0
+    spec.fn_cache = {}
+    spec.seq_cache = {}
+    spec.fuel = None
+    return spec, bconsts
 
 
 def _default_spec_fuel():
@@ -605,6 +612,8 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
         if contract.get("returns") is not None:
             try:
                 want = _to_int(spec.eval(N, contract["returns"], env))
+            except ode.FuelExhausted:
+                return {"status": "skipped", "reason": "spec evaluation reached deterministic step budget", "cases_run": ran}
             except Exception as exc:
                 return {"status": "skipped", "reason": f"spec eval failed: {exc}", "cases_run": ran}
             got = tr["final_regs"].get(ret_reg, 0)
@@ -631,6 +640,8 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             addr, blen, bkind = buf_info[oname]
             try:
                 want_val = spec.eval(N, lv["expr"], env)
+            except ode.FuelExhausted:
+                return {"status": "skipped", "reason": "spec evaluation reached deterministic step budget", "cases_run": ran}
             except Exception as exc:
                 return {"status": "skipped", "reason": f"spec eval failed: {exc}", "cases_run": ran}
             want_list = _to_int_list(want_val)
