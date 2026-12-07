@@ -9,7 +9,7 @@ The Ode Crucible is a repeatable 11-step engineering cycle designed to turn ever
 - `crucible.py prereg SUITE.json --out PREREG.md` — generates Step 3 pre-registration with exact BLAKE3 digests.
 - `crucible.py triage RUN_DIR --results RESULTS.json` — runs Steps 4–8 deterministic Meta / Verifier / Compiler+Docs triage & automated smell detection.
 - `crucible.py report RUN_ID --results RESULTS.json --run-dir RUN_DIR` — scaffolds the Step 9–10 3-layer report with counted numbers.
-- `crucible.py summary --crucible LABEL=RESULTS.json ... [--suite LABEL=BASE.json[+OVERLAY.json] ...]` — runs Step 11 (fully automated, pure Python) to extract per-model, per-crucible `$/task`, `API s + Tool s = Total s / task`, and colored-emoji task scoreboards.
+- `crucible.py summary --all-crucibles [--crucible LABEL=RESULTS.json ...] [--suite LABEL=BASE.json[+OVERLAY.json] ...]` — runs Step 11 (fully automated, pure Python) to emit 2D `Models × Tasks` matrices with colored-emoji pass/fail marks and per-(model, task) `$/task`, API wait seconds, and Ode tool seconds (per task attempt, regardless of rounds).
 - `crucible.py hygiene FILE... [--commit-msg MSG]` — enforces publication hygiene & `<= 74`-char commit-message lines.
 
 ---
@@ -58,7 +58,7 @@ After factoring out everything fixed in Steps 1–8, analyze every remaining fai
 ### Step 10 — Full 9-Step Report
 Deliver a structured report covering **all nine steps** in order, preserving the binding 3-layer experiment framing (**Meta -> Ode toolchain behavior -> Ode language learnings & residual RCA**), exact spend & remaining budgets, commit hashes, and recommended next Crucible target.
 
-### Step 11 — Automated Per-Task Scoreboard Extraction (Zero-LLM)
-Run `pypy3 paper/EXPERIMENTS/crucible.py summary` mechanically over the Crucible `results-*.json` files and current benchmark suite JSONs and include its exact output tables in the report:
-- Per-model, per-crucible **dollars per task** (regardless of rounds), **API wait seconds + tool seconds = total seconds per task**, colored-emoji outcomes (`🟩` pass / `🟥` fail), and success percentages.
-- Per-task × per-model colored-emoji matrix (`x86_64` then `arm64`) with per-task and per-model `$/task`, `$/pass`, and `API s + Tool s = Total s / task`.
+### Step 11 — Automated 2D Models × Tasks Scoreboard Extraction (Zero-LLM)
+Run `pypy3 paper/EXPERIMENTS/crucible.py summary --all-crucibles` (and optionally `--suite ...`) mechanically over the Crucible `results-*.json` files and benchmark suite JSONs and include its exact output tables in the report:
+- **2D Matrix (`(Crucible, Task) × Model` and `Task × Model`):** every `(task, model)` cell shows colored-emoji pass/fail marks (`🟩` pass / `🟥` fail) together with that model's exact mean **dollars per task**, **API wait seconds per task**, and **Ode tool seconds per task** (per task attempt, regardless of rounds).
+- Per-model totals (`$/task`, `$/pass`, `API s / task`, `Tool s / task`, `Total s / task`) and per-cell breakdown for the latest Crucible run.

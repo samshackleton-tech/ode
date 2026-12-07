@@ -404,14 +404,84 @@ def _short_model(m: str) -> str:
     return m.split("/", 1)[-1]
 
 
+def discover_crucible_results(exp_dir: pathlib.Path | None = None) -> list[tuple[str, pathlib.Path]]:
+    """Auto-discover results-crucible*.json in natural numeric order."""
+    base = exp_dir or (ROOT / "paper" / "EXPERIMENTS")
+    found: list[tuple[int, str, pathlib.Path]] = []
+    for fp in base.glob("results-crucible*.json"):
+        m = re.match(r"results-crucible(\d+)-(.+)\.json$", fp.name)
+        if not m:
+            continue
+        num = int(m.group(1))
+        rest = m.group(2)
+        cm = re.search(r"-(c\d+)$", rest)
+        lbl = f"Crucible {num} ({cm.group(1)})" if cm else f"Crucible {num}"
+        found.append((num, lbl, fp))
+    found.sort(key=lambda t: (t[0], t[2].name))
+    return [(lbl, fp) for _, lbl, fp in found]
+
+
+def _fmt_cell_2d(cells: list[dict], *, pair_targets: tuple[str, str] | None = None) -> str:
+    """Format one (row, model) cell: success marks plus mean $, API s, and Ode-tool s per task."""
+    if not cells:
+        return "—"
+    if pair_targets is not None:
+        by_t = {c.get("target"): c for c in cells}
+        em = "".join(
+            "⬜" if by_t.get(t) is None else ("🟩" if by_t[t].get("strict_pass") else "🟥")
+            for t in pair_targets
+        )
+    else:
+        ordered = sorted(cells, key=lambda x: (x.get("target", ""), x.get("arm", "")))
+        em = "".join("🟩" if c.get("strict_pass") else "🟥" for c in ordered)
+    s = _summarize_task_cells(cells)
+    return f"{em} (${s['cost_per_task']:.3f} · {s['api_per_task']:.1f}s api · {s['tool_per_task']:.1f}s ode)"
+
+
 def build_summary_markdown(
     crucible_paths: list[tuple[str, pathlib.Path]] | None = None,
     suite_specs: list[tuple[str, list[pathlib.Path]]] | None = None,
 ) -> str:
-    """Deterministically build per-task dollar, API-wait + tool-time, and colored-emoji outcome tables."""
+    """Deterministically build 2D Models x Tasks matrices and per-task dollar / API / Ode-tool tables."""
     lines: list[str] = []
     if crucible_paths:
+        loaded: list[tuple[str, list[dict]]] = [(lbl, _load_merged_cells([fp])) for lbl, fp in crucible_paths]
+        all_cells = [c for _, cs in loaded for c in cs]
+        all_models = sorted({c.get("model", "?") for c in all_cells})
         lines += [
+            "## 2D Matrix: Crucible × Task × Model (per task attempt, regardless of rounds)",
+            "",
+            "Each `(Crucible, Task) × Model` cell shows pass/fail marks (`🟩` = strict dual-verified + native pass, `🟥` = fail, sorted by target & arm) followed by that model's mean `$`, API wait seconds, and Ode tool seconds per task attempt (not per round).",
+            "",
+            "| Crucible | Task | " + " | ".join(f"`{_short_model(m)}`" for m in all_models) + " | All models |",
+            "| --- | --- | " + " | ".join(":---:" for _ in all_models) + " | ---: |",
+        ]
+        for label, cells in loaded:
+            tasks = sorted({c.get("task", "?") for c in cells})
+            for t in tasks:
+                tc = [c for c in cells if c.get("task") == t]
+                cols = [_fmt_cell_2d([c for c in tc if c.get("model") == m]) for m in all_models]
+                st = _summarize_task_cells(tc)
+                all_col = (
+                    f"**{st['p']}/{st['n']}** (${st['cost_per_task']:.3f} · "
+                    f"{st['api_per_task']:.1f}s api · {st['tool_per_task']:.1f}s ode)"
+                )
+                lines.append(f"| {label} | `{t}` | " + " | ".join(cols) + f" | {all_col} |")
+        tot_cols = []
+        for m in all_models:
+            mc = [c for c in all_cells if c.get("model") == m]
+            sm = _summarize_task_cells(mc)
+            tot_cols.append(
+                f"**{sm['p']}/{sm['n']}** (${sm['cost_per_task']:.3f} · "
+                f"{sm['api_per_task']:.1f}s api · {sm['tool_per_task']:.1f}s ode; tot ${sm['cost']:.2f})"
+            )
+        sa_all = _summarize_task_cells(all_cells)
+        lines.append(
+            f"| **All Crucibles** | **All tasks** | " + " | ".join(tot_cols) +
+            f" | **{sa_all['p']}/{sa_all['n']}** (${sa_all['cost_per_task']:.3f}; tot ${sa_all['cost']:.2f}) |"
+        )
+        lines += [
+            "",
             "## Per-Crucible × Per-Model Summary (per task attempt, regardless of rounds)",
             "",
             "Each row summarizes all task attempts for one model in one Crucible run: pass/fail emoji, succeeded %, $/task, and API wait + tool = total seconds per task.",
@@ -420,8 +490,7 @@ def build_summary_markdown(
             "| --- | --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         last_label, last_cells = "", []
-        for label, fp in crucible_paths:
-            cells = _load_merged_cells([fp])
+        for label, cells in loaded:
             last_label, last_cells = label, cells
             models = sorted({c.get("model", "?") for c in cells})
             for m in models:
@@ -481,13 +550,12 @@ def build_summary_markdown(
             key=lambda m: (-_summarize_task_cells([c for c in cells if c.get("model") == m])["pct"], m),
         )
         tasks = sorted({c.get("task", "?") for c in cells})
-        by_key = {(c.get("task"), c.get("model"), c.get("target")): c for c in cells}
         if lines:
             lines.append("")
         lines += [
             f"## {label}",
             "",
-            "Each model column shows `x86_64` then `arm64` (`🟩` = strict dual-verified + native pass, `🟥` = fail, `⬜` = not run); time and cost are mean per task attempt regardless of rounds.",
+            "Each `(Task, Model)` cell shows `x86_64` then `arm64` (`🟩` = strict dual-verified + native pass, `🟥` = fail, `⬜` = not run) plus that model's mean `$`, API wait seconds, and Ode tool seconds per task attempt (regardless of rounds).",
             "",
             "| Task | " + " | ".join(f"`{_short_model(m)}`" for m in models) + " | Succeeded | $/task | API s / task | Tool s / task | Total s / task |",
             "| --- | " + " | ".join(":---:" for _ in models) + " | ---: | ---: | ---: | ---: | ---: |",
@@ -500,13 +568,10 @@ def build_summary_markdown(
         for t in ordered_tasks:
             tc = [c for c in cells if c.get("task") == t]
             st = _summarize_task_cells(tc)
-            em_cols = []
-            for m in models:
-                cx = by_key.get((t, m, "x86_64"))
-                ca = by_key.get((t, m, "arm64"))
-                sx = "⬜" if cx is None else ("🟩" if cx.get("strict_pass") else "🟥")
-                sa = "⬜" if ca is None else ("🟩" if ca.get("strict_pass") else "🟥")
-                em_cols.append(sx + sa)
+            em_cols = [
+                _fmt_cell_2d([c for c in tc if c.get("model") == m], pair_targets=("x86_64", "arm64"))
+                for m in models
+            ]
             lines.append(
                 f"| `{t}` | " + " | ".join(em_cols) +
                 f" | {st['p']}/{st['n']} ({st['pct']:.1f}%) | ${st['cost_per_task']:.3f} | "
@@ -613,7 +678,8 @@ def main(argv=None) -> int:
     p_rep.add_argument("--results", required=True)
     p_rep.add_argument("--run-dir", default=None)
 
-    p_sum = sub.add_parser("summary", help="Deterministically extract per-task $/task, API+tool time, and emoji scoreboards")
+    p_sum = sub.add_parser("summary", help="Deterministically extract 2D Models x Tasks matrices and per-task $/API/Ode-tool scoreboards")
+    p_sum.add_argument("--all-crucibles", action="store_true", help="Auto-discover paper/EXPERIMENTS/results-crucible*.json in natural order")
     p_sum.add_argument("--crucible", action="append", default=[], help="LABEL=RESULTS.json (repeatable)")
     p_sum.add_argument("--suite", action="append", default=[], help="LABEL=BASE.json[+OVERLAY.json] (repeatable)")
 
@@ -643,7 +709,8 @@ def main(argv=None) -> int:
         print(build_report_scaffold(args.run_id, pathlib.Path(args.results), tri), end="")
         return 0
     if args.cmd == "summary":
-        crucibles = [(lbl, ps[0]) for lbl, ps in _parse_labeled_paths(args.crucible)]
+        crucibles = discover_crucible_results() if args.all_crucibles else []
+        crucibles += [(lbl, ps[0]) for lbl, ps in _parse_labeled_paths(args.crucible)]
         suites = _parse_labeled_paths(args.suite)
         print(build_summary_markdown(crucible_paths=crucibles, suite_specs=suites), end="")
         return 0
