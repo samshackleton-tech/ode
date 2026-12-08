@@ -1,0 +1,439 @@
+// Fast single-threaded BLAKE3 for AArch64 with FEAT_SHA3 (`xar.2d`) dispatch + baseline NEON fallback.
+use b3 = "2foz4xsr64wppbos355toq2edgzfhdhbtzyfj4lkgx62cvcfbrpq"     // blake3_spec.ode
+use base = "gplafy6syrsbginwhm2f5ezqze5bc5dj2cpqkhwqrobrd6ikogwa"   // hash_fast_arm64.ode
+use comp3 = "mqhgdkictjaluffo5r3slbw3hrnvptmt4ykct5o2emfkmn4n2ewa"  // compress_sha3_arm64.ode
+use w43 = "rwbpidpitvgoy3rxyqyugvxxqcp3besdaonvmzjtlbzhfrrjww3a"    // wide4_sha3_arm64.ode
+
+fn node_out_sha3(out: cv, nd: b3.node120, root: byte)
+    requires disjoint(out, nd, 1)
+    ensures out = b3.node_value(nd, root)
+    needs sha3
+    stack 0
+{
+    for arm64 {
+        ldr q0, [x1, 0]
+        ldr q1, [x1, 16]
+        str q0, [x0, 0]
+        str q1, [x0, 16]
+        ldr x4, [x1, 112]
+        orr x4, x4, x2
+        ldr x2, [x1, 104]
+        ldr x3, [x1, 96]
+        add x1, x1, 32
+        b comp3.compress1_sha3
+    }
+}
+
+fn chunk_node_sha3(nd: b3.node120, input: len bytes, len: number, t: number, flags: byte)
+    requires disjoint(nd, input, 1)
+    requires len <= 1024
+    ensures nd = b3.chunk_node(nd.h, t, flags, input)
+    needs sha3
+    trace depends on len
+    stack 64
+{
+    for arm64 {
+          cmp x2, 65
+          b.hs @multi
+          str x3, [x0, 96]
+          str x2, [x0, 104]
+          x9 := 1
+          orr x4, x4, x9
+          x9 := 2
+          orr x4, x4, x9
+          str x4, [x0, 112]
+          add x0, x0, 32
+          b base.pad_fast
+
+        @multi:
+          frame {
+            saved: 7 * u64
+            pad: 8
+          }
+          reg nd = x19
+          reg p = x20
+          reg rem = x21
+          reg counter = x22
+          reg flags = x23
+          reg first = x24
+
+          sub sp, sp, frame.size
+          saved[0] := x30
+          saved[1] := x19
+          saved[2] := x20
+          saved[3] := x21
+          saved[4] := x22
+          saved[5] := x23
+          saved[6] := x24
+
+          nd := x0
+          p := x1
+          rem := x2
+          counter := x3
+          flags := x4
+          first := 1
+
+          loop {
+            cmp rem, 65
+            break if ult
+            x0 := nd
+            x1 := p
+            x2 := 64
+            x3 := counter
+            orr x4, flags, first
+            bl comp3.compress1_sha3
+            first := 0
+            add p, p, 64
+            sub rem, rem, 64
+          }
+
+          add x0, nd, 32
+          x1 := p
+          x2 := rem
+          bl base.pad_fast
+
+          str counter, [nd, 96]
+          str rem, [nd, 104]
+          orr x9, flags, first
+          x10 := 2
+          orr x9, x9, x10
+          str x9, [nd, 112]
+
+          x24 := saved[6]
+          x23 := saved[5]
+          x22 := saved[4]
+          x21 := saved[3]
+          x20 := saved[2]
+          x19 := saved[1]
+          x30 := saved[0]
+          add sp, sp, frame.size
+          ret
+    }
+}
+
+fn subtree_sha3(out: cv, input: len bytes, len: number, kf: b3.keyed, t: number)
+    requires disjoint(out, input, kf, 1)
+    requires len >= 1
+    requires 1024 * t + len <= 18446744073709551615
+    ensures out = b3.subtree(kf.key, kf.flags, t, input)
+    needs sha3
+    trace depends on len
+    decreases len
+    stack 1120 + 272 * bits((len - 1) / 1024)
+{
+    for arm64 {
+        frame {
+          nd: 16 * u64
+          blk: 1 * block
+          saved: 9 * u64
+          pad: 8
+        }
+        reg out = x19
+        reg inp = x20
+        reg length = x21
+        reg kf = x22
+        reg counter = x23
+        reg k = x24
+        reg n = x25
+        reg flags = x26
+
+        sub sp, sp, frame.size
+        saved[0] := x30
+        saved[1] := x19
+        saved[2] := x20
+        saved[3] := x21
+        saved[4] := x22
+        saved[5] := x23
+        saved[6] := x24
+        saved[7] := x25
+        saved[8] := x26
+
+        out := x0
+        inp := x1
+        length := x2
+        kf := x3
+        counter := x4
+        ldr flags, [kf, 32]
+
+        x9 := 4096
+        cmp length, x9
+        if eq {
+          x0 := &blk
+          x1 := inp
+          x2 := kf
+          x3 := counter
+          bl w43.wide4_sha3
+
+          ldr q0, [kf, 0]
+          ldr q1, [kf, 16]
+          str q0, [out, 0]
+          str q1, [out, 16]
+          x0 := out
+          x1 := &blk
+          x2 := 64
+          x3 := 0
+          x9 := 4
+          orr x4, flags, x9
+          bl comp3.compress1_sha3
+        } else {
+          cmp length, 1025
+          if uge {
+            sub x9, length, 1
+            lsr x9, x9, 10
+            add x9, x9, 1
+            k := 1
+            x10 := 2
+            loop {
+              cmp x10, x9
+              break if uge
+              k := x10
+              lsl x10, x10, 1
+            }
+            lsl n, k, 10
+
+            x0 := &blk
+            x1 := inp
+            x2 := n
+            x3 := kf
+            x4 := counter
+            bl subtree_sha3
+
+            x0 := &blk
+            add x0, x0, 32
+            add x1, inp, n
+            sub x2, length, n
+            x3 := kf
+            add x4, counter, k
+            bl subtree_sha3
+
+            ldr q0, [kf, 0]
+            ldr q1, [kf, 16]
+            str q0, [out, 0]
+            str q1, [out, 16]
+            x0 := out
+            x1 := &blk
+            x2 := 64
+            x3 := 0
+            x9 := 4
+            orr x4, flags, x9
+            bl comp3.compress1_sha3
+          } else {
+            x9 := &nd
+            ldr q0, [kf, 0]
+            ldr q1, [kf, 16]
+            str q0, [x9, 0]
+            str q1, [x9, 16]
+            x0 := &nd
+            x1 := inp
+            x2 := length
+            x3 := counter
+            x4 := flags
+            bl chunk_node_sha3
+
+            x0 := out
+            x1 := &nd
+            x2 := 0
+            bl node_out_sha3
+          }
+        }
+
+        x26 := saved[8]
+        x25 := saved[7]
+        x24 := saved[6]
+        x23 := saved[5]
+        x22 := saved[4]
+        x21 := saved[3]
+        x20 := saved[2]
+        x19 := saved[1]
+        x30 := saved[0]
+        add sp, sp, frame.size
+        ret
+    }
+}
+
+fn hashr_long_sha3(out: cv, input: len bytes, len: number, key: cv, flags: byte)
+    requires disjoint(out, input, key, 1)
+    requires len >= 1025
+    ensures out = b3.hash_words(key, flags, input)
+    needs sha3
+    trace depends on len
+    stack 1440 + 272 * bits(len / 1024)
+{
+    for arm64 {
+        frame {
+          kf: 6 * u64
+          nd: 16 * u64
+          blk: 1 * block
+          saved: 8 * u64
+        }
+        reg out = x19
+        reg inp = x20
+        reg length = x21
+        reg key = x22
+        reg flags = x23
+        reg k = x24
+        reg n = x25
+
+        sub sp, sp, frame.size
+        saved[0] := x30
+        saved[1] := x19
+        saved[2] := x20
+        saved[3] := x21
+        saved[4] := x22
+        saved[5] := x23
+        saved[6] := x24
+        saved[7] := x25
+
+        out := x0
+        inp := x1
+        length := x2
+        key := x3
+        flags := x4
+
+        x9 := &kf
+        ldr q0, [key, 0]
+        ldr q1, [key, 16]
+        str q0, [x9, 0]
+        str q1, [x9, 16]
+        str flags, [x9, 32]
+
+        x9 := 4096
+        cmp length, x9
+        if eq {
+          x0 := &blk
+          x1 := inp
+          x2 := &kf
+          x3 := 0
+          bl w43.wide4_sha3
+        } else {
+          sub x9, length, 1
+          lsr x9, x9, 10
+          add x9, x9, 1
+          k := 1
+          x10 := 2
+          loop {
+            cmp x10, x9
+            break if uge
+            k := x10
+            lsl x10, x10, 1
+          }
+          lsl n, k, 10
+
+          x0 := &blk
+          x1 := inp
+          x2 := n
+          x3 := &kf
+          x4 := 0
+          bl subtree_sha3
+
+          x0 := &blk
+          add x0, x0, 32
+          add x1, inp, n
+          sub x2, length, n
+          x3 := &kf
+          x4 := k
+          bl subtree_sha3
+        }
+
+        ldr q0, [key, 0]
+        ldr q1, [key, 16]
+        str q0, [out, 0]
+        str q1, [out, 16]
+        x0 := out
+        x1 := &blk
+        x2 := 64
+        x3 := 0
+        x9 := 4
+        orr x4, flags, x9
+        x9 := 8
+        orr x4, x4, x9
+        bl comp3.compress1_sha3
+
+        x25 := saved[7]
+        x24 := saved[6]
+        x23 := saved[5]
+        x22 := saved[4]
+        x21 := saved[3]
+        x20 := saved[2]
+        x19 := saved[1]
+        x30 := saved[0]
+        add sp, sp, frame.size
+        ret
+    }
+}
+
+fn hashr_arm64_sha3(out: cv, input: len bytes, len: number, key: cv, flags: byte)
+    requires disjoint(out, input, key, 1)
+    ensures out = b3.hash_words(key, flags, input)
+    needs sha3
+    trace depends on len
+    stack 1440 + 272 * bits(len / 1024)
+{
+    for arm64 {
+          cmp x2, 64
+          b.ne @not64
+          ldr q0, [x3, 0]
+          ldr q1, [x3, 16]
+          str q0, [x0, 0]
+          str q1, [x0, 16]
+          x3 := 0
+          x9 := 1
+          orr x4, x4, x9
+          x9 := 2
+          orr x4, x4, x9
+          x9 := 8
+          orr x4, x4, x9
+          b comp3.compress1_sha3
+
+        @not64:
+          cmp x2, 1025
+          b.hs @over1024
+
+          frame {
+            nd: 16 * u64
+            saved_out: 1 * u64
+            saved_lr: 1 * u64
+          }
+          sub sp, sp, frame.size
+          saved_lr[0] := x30
+          saved_out[0] := x0
+
+          x9 := &nd
+          ldr q0, [x3, 0]
+          ldr q1, [x3, 16]
+          str q0, [x9, 0]
+          str q1, [x9, 16]
+
+          x0 := &nd
+          x3 := 0
+          bl chunk_node_sha3
+
+          x0 := saved_out[0]
+          x1 := &nd
+          x2 := 8
+          bl node_out_sha3
+
+          x30 := saved_lr[0]
+          add sp, sp, frame.size
+          ret
+
+        @over1024:
+          b hashr_long_sha3
+    }
+}
+
+fn hashr_arm64_dispatch(out: cv, input: len bytes, len: number, key: cv, flags: byte, plat: number)
+    requires disjoint(out, input, key, 1)
+    ensures out = b3.hash_words(key, flags, input)
+    needs sha3 if plat == 1
+    trace depends on len, plat
+    stack 1440 + 272 * bits(len / 1024)
+{
+    for arm64 {
+          cmp x5, 1
+          b.ne @fallback
+          b hashr_arm64_sha3
+        @fallback:
+          b base.hashr_arm64
+    }
+}
