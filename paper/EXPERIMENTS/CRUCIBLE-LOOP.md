@@ -7,8 +7,9 @@ The Ode Crucible is a repeatable 11-step engineering cycle designed to turn ever
 **Automation CLI (`paper/EXPERIMENTS/crucible.py`):**
 - `crucible.py audit BASE..HEAD --out-dir DIR [--mode all|bugs|wirth] [--proposal FILE] [--dry-run]` — runs Step 1 (2 zero-history bug audits) and Step 2 (4 zero-history Two-Way Wirth audits: 2A Delta-Aware + 2B Fresh-Whole-Language cold-room).
 - `crucible.py prereg SUITE.json --out PREREG.md` — generates Step 3 pre-registration with exact BLAKE3 digests.
-- `crucible.py triage RUN_DIR --results RESULTS.json` — runs Steps 4–8 deterministic Meta / Verifier / Compiler+Docs triage & automated smell detection.
-- `crucible.py report RUN_ID --results RESULTS.json --run-dir RUN_DIR` — scaffolds the Step 9–10 3-layer report with counted numbers.
+- `crucible.py triage RUN_DIR --results RESULTS.json` — runs deterministic full-coverage dossier extraction (100% failing-round diagnostic clustering, Step 5 latency/token/prompt-growth/straggler profile, passing-code anomalies, and required disposition items).
+- `crucible.py postmortem RUN_DIR --out-dir DIR [--results RESULTS.json] [--max-turns 14] [--dry-run]` — runs Steps 4–9 automated Option B post-mortem: spins up **4 parallel zero-history tool-using read-only sub-agents** (`pm_step45_meta_speedup`, `pm_step7_prover_compiler`, `pm_step8_docs_diagnostics`, `pm_step9_language_design`) with path-jailed read/grep and live `ode_tool.py` repro tools over `repo` and `run_dir`, writing structured reports, traces, and `dispositions.json`.
+- `crucible.py postmortem --check-gate DIR` / `crucible.py report RUN_ID --results RESULTS.json --postmortem-dir DIR` — enforces the mechanical Step 10 gate (all 4 sub-agent reports exist and 100% of required failure clusters / anomalies in `dispositions.json` are explicitly resolved as `fixed`, `proposal`, `deferred`, or `model_limit`) and embeds the disposition table into the Step 10 report.
 - `crucible.py summary --all-crucibles [--crucible LABEL=RESULTS.json ...] [--suite LABEL=BASE.json[+OVERLAY.json] ...]` — runs Step 11 (fully automated, pure Python) to emit 2D `Models × Tasks` matrices with colored-emoji pass/fail marks and per-(model, task) `$/task`, API wait seconds, and Ode tool seconds (per task attempt, regardless of rounds).
 - `crucible.py hygiene FILE... [--commit-msg MSG]` — enforces publication hygiene & `<= 74`-char commit-message lines.
 
@@ -34,6 +35,9 @@ Synthesize 2A and 2B together before coding:
 2. Verify `--dry-run` reference controls pass dual verification (`odeverify` + `ode-verify2`) and native execution on both Linux x86-64 and Apple Silicon.
 3. Include **self-loaded experience files** (`experience_mode: "self-load"` alongside/compared against `"prompt"` or `"none"`): each cOder sees a compact index of its own zero-leakage experience files (e.g., `field_notes.md` and per-task verified warmup `.ode` files) and decides via an explicit read tool which files to load on demand, rather than absorbing a monolithic prompt dump.
 4. Execute the pre-registered run cleanly with zero retries of failed proofs and zero post-hoc case edits.
+
+### Automated Steps 4–9 Sub-Agent Post-Mortem & Step 10 Gate (`crucible.py postmortem`)
+Immediately after Step 3 fetches the run directory, run `crucible.py postmortem RUN_DIR --out-dir DIR` (after verifying `--dry-run`). It extracts the 100%-coverage failure-cluster and latency/token dossier, runs 4 parallel zero-history read-only tool-using sub-agents covering Steps 4–5 (harness bugs & meta-speedup), Step 7 (prover/compiler/lowering), Step 8 (diagnostics & docs via WWWD), and Step 9 (passing-code workarounds & residual language design), and writes `dispositions.json` listing every required cluster, native/parity anomaly, and straggler. Every Step 10 report must pass `crucible.py postmortem --check-gate DIR` (and `crucible.py report ... --postmortem-dir DIR`) with zero `"open"` dispositions remaining.
 
 ### Step 4 — Experiment Setup, Tools & Process Bug Audit & Fix
 Inspect the run's harness, relay, runner scripts, grading checks, tool schemas, and saved artifacts for any bugs in the experiment's own setup, tools, or processes. Fix every discovered harness/process bug with a test.

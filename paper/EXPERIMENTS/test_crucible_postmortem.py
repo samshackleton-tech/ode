@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Offline unit & causal tests for `crucible_postmortem.py` and `crucible.py` Option B postmortem & gate."""
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import crucible
+import crucible_postmortem as pm
+
+
+def _make_sample_run(run_dir: pathlib.Path) -> pathlib.Path:
+    """Create a minimal synthetic Crucible run directory with failures, stragglers, and native anomaly."""
+    c1 = {
+        "cell_id": "t1__gpt-6.2-sol__arm64__exp_prompt",
+        "task": "t1", "model": "openai/gpt-6.2-sol", "target": "arm64", "arm": "exp_prompt",
+        "strict_pass": False, "passing_rounds": 0, "verify2_pass": None,
+        "native_status": "not_run", "native_detail": "", "total_cost_usd": 0.60,
+        "total_api_s": 500.0, "total_tool_s": 30.0, "experience_loads": [],
+        "rounds": [
+            {"round": 1, "api_s": 250.0, "tool_s": 10.0, "cost_usd": 0.30,
+             "prompt_tokens": 30000, "completion_tokens": 8000, "finish_reason": "stop",
+             "category": "arith_need_entail", "stage": "pack_failed",
+             "diagnostic_head": "refused in f1 (/tmp/ode_cell_x/t1.ode:42, pc +0x10):\nneed entail (arithmetic fact not shown from 91 inequalities in context)\ncannot show: 18*v51 <= 2^64 - 1"},
+            {"round": 2, "api_s": 250.0, "tool_s": 20.0, "cost_usd": 0.30,
+             "prompt_tokens": 42000, "completion_tokens": 32768, "finish_reason": "length",
+             "category": "output_token_limit", "stage": "api_truncated", "diagnostic_head": ""},
+        ],
+    }
+    c2 = {
+        "cell_id": "t1__gpt-6.2-astra__arm64__exp_prompt",
+        "task": "t1", "model": "openai/gpt-6.2-astra", "target": "arm64", "arm": "exp_prompt",
+        "strict_pass": True, "passing_rounds": 1, "best_round": 2, "verify2_pass": True,
+        "native_status": "fail", "native_detail": "TimeoutError: timed out",
+        "total_cost_usd": 1.20, "total_api_s": 100.0, "total_tool_s": 20.0,
+        "final_metrics": {"functions": 10, "instructions": 900, "code_bytes": 3600, "proof_bytes": 50000, "pack_s": 4.2, "audit_s": 0.9},
+        "rounds": [
+            {"round": 1, "api_s": 50.0, "tool_s": 10.0, "cost_usd": 0.60,
+             "prompt_tokens": 28000, "completion_tokens": 5000, "finish_reason": "stop",
+             "category": "arith_need_entail", "stage": "pack_failed",
+             "diagnostic_head": "refused in f2 (/tmp/ode_cell_y/t1.ode:88, pc +0x24):\nneed entail (arithmetic fact not shown from 120 inequalities in context)\ncannot show: 18*v19 <= 2^64 - 1"},
+            {"round": 2, "api_s": 50.0, "tool_s": 10.0, "cost_usd": 0.60,
+             "prompt_tokens": 33000, "completion_tokens": 5100, "finish_reason": "stop",
+             "category": "pass", "stage": "passed", "diagnostic_head": ""},
+        ],
+    }
+    c3 = {
+        "cell_id": "t1__gpt-6.2-sol__x86_64__exp_selfload",
+        "task": "t1", "model": "openai/gpt-6.2-sol", "target": "x86_64", "arm": "exp_selfload",
+        "strict_pass": False, "passing_rounds": 0, "verify2_pass": None,
+        "native_status": "not_run", "native_detail": "", "total_cost_usd": 0.20,
+        "total_api_s": 60.0, "total_tool_s": 10.0,
+        "experience_loads": [{"file": "field_notes.md"}],
+        "rounds": [
+            {"round": 1, "api_s": 60.0, "tool_s": 10.0, "cost_usd": 0.20,
+             "prompt_tokens": 22000, "completion_tokens": 4000, "finish_reason": "stop",
+             "category": "other", "stage": "pack_failed",
+             "diagnostic_head": "refused in helper (/tmp/ode_cell_z/t1.ode:12, pc +0x8):\nrefused: no rule for >>"},
+        ],
+    }
+    c4 = {
+        "cell_id": "t1__gpt-6.2-astra__x86_64__exp_selfload",
+        "task": "t1", "model": "openai/gpt-6.2-astra", "target": "x86_64", "arm": "exp_selfload",
+        "strict_pass": True, "passing_rounds": 1, "best_round": 1, "verify2_pass": True,
+        "native_status": "pass", "native_detail": "NATIVE_PASS 10/10",
+        "total_cost_usd": 0.40, "total_api_s": 70.0, "total_tool_s": 15.0,
+        "final_metrics": {"functions": 8, "instructions": 700, "code_bytes": 2800, "proof_bytes": 40000, "pack_s": 3.1, "audit_s": 0.7},
+        "rounds": [
+            {"round": 1, "api_s": 70.0, "tool_s": 15.0, "cost_usd": 0.40,
+             "prompt_tokens": 25000, "completion_tokens": 4500, "finish_reason": "stop",
+             "category": "pass", "stage": "passed", "diagnostic_head": ""},
+        ],
+    }
+    for c in (c1, c2, c3, c4):
+        (run_dir / f"{c['cell_id']}.json").write_text(json.dumps(c), encoding="utf-8")
+    (run_dir / "t1__gpt-6.2-sol__arm64__exp_prompt.r1.ode").write_text("fn demo() -> u64 { return 0 }\n", encoding="utf-8")
+    (run_dir / "t1__gpt-6.2-sol__arm64__exp_prompt.r1.diag.txt").write_text(c1["rounds"][0]["diagnostic_head"], encoding="utf-8")
+    (run_dir / "t1__gpt-6.2-astra__arm64__exp_prompt.r2.ode").write_text("fn demo() -> u64 { return 1 }\n", encoding="utf-8")
+    res_p = run_dir / "results-demo.json"
+    res_p.write_text(json.dumps({
+        "run_id": "demo", "total_cost_usd": 2.40, "strict_passes": 2,
+        "verify2_passes": 2, "native_passes": 1,
+        "cells": [
+            {"task": c["task"], "model": c["model"], "target": c["target"], "arm": c["arm"],
+             "strict_pass": c["strict_pass"], "rounds_used": len(c["rounds"]),
+             "total_cost_usd": c["total_cost_usd"], "total_api_s": c["total_api_s"], "total_tool_s": c["total_tool_s"]}
+            for c in (c1, c2, c3, c4)
+        ],
+    }), encoding="utf-8")
+    return res_p
+
+
+class TestCruciblePostmortem(unittest.TestCase):
+    def test_01_dossier_clustering_meta_anomalies_and_required_dispositions(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            _make_sample_run(p)
+            d = pm.extract_postmortem_dossier(p)
+            self.assertEqual(d["n_cells"], 4)
+            self.assertEqual(d["n_rounds"], 6)
+            self.assertEqual(d["n_failing_rounds"], 4)
+            # Both `18*v51 <= 2^64 - 1` and `18*v19 <= 2^64 - 1` MUST merge into ONE cluster of count=2
+            # via bijective variable normalization (`v0`, `v1`, ...), while keeping distinct operands apart!
+            merged = [cl for cl in d["failure_clusters"] if "18*v0 <= 2^64 - 1" in cl["signature"]]
+            self.assertEqual(len(merged), 1)
+            self.assertEqual(merged[0]["count"], 2)
+            # Bijective variable check + lowered: skip
+            s_diff = pm.normalize_diag_signature("arith_need_entail", "lowered: add v1, v2\ncannot show: v60 + v65 >= v68 + v91")
+            s_refl = pm.normalize_diag_signature("arith_need_entail", "cannot show: v60 + v65 >= v60 + v65")
+            self.assertNotIn("lowered:", s_diff)
+            self.assertIn("v0 + v1 >= v2 + v3", s_diff)
+            self.assertIn("v0 + v1 >= v0 + v1", s_refl)
+            self.assertNotEqual(s_diff, s_refl)
+            # Wall-clock elapsed time parses started_utc/finished_utc
+            self.assertEqual(
+                pm._wall_elapsed_s({"started_utc": "2026-12-08T06:26:25Z", "finished_utc": "2026-12-08T06:54:05Z"}),
+                1660.0,
+            )
+            # Native anomaly detected (verify2=True, native=fail)
+            self.assertEqual(len(d["native_anomalies"]), 1)
+            self.assertEqual(d["native_anomalies"][0]["cell_id"], "t1__gpt-6.2-astra__arm64__exp_prompt")
+            # Length truncation detected
+            self.assertEqual(len(d["meta_profile"]["length_truncations"]), 1)
+            # Straggler detected (530s >> 1.8 * median ~102.5s)
+            disp_ids = {it["id"] for it in d["required_dispositions"]}
+            self.assertTrue(any(i.startswith("straggler:t1__gpt-6.2-sol__arm64__exp_prompt") for i in disp_ids))
+            self.assertTrue(any(i.startswith("native:t1__gpt-6.2-astra__arm64__exp_prompt") for i in disp_ids))
+            self.assertTrue(any(i.startswith("cluster:other_") for i in disp_ids))
+            md = pm.format_dossier_markdown(d)
+            self.assertIn("18*v0 <= 2^64 - 1", md)
+            self.assertIn("Native / Relay Anomalies", md)
+            # Default sub-agent jobs all use openai/gpt-6.2-sol
+            jobs = pm.build_postmortem_jobs(d)
+            self.assertEqual(len(jobs), 4)
+            self.assertTrue(all(j[1] == "openai/gpt-6.2-sol" for j in jobs))
+
+    def test_02_toolset_readonly_sandbox_and_credential_refusal(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td) / "repo"
+            rdir = pathlib.Path(td) / "run"
+            repo.mkdir(); rdir.mkdir()
+            (repo / "alpha.py").write_text("line1\nNEEDLE = 42\nline3\n", encoding="utf-8")
+            (repo / "auth.json").write_text('{"key": "nope"}\n', encoding="utf-8")
+            (rdir / "cell.r1.ode").write_text("fn f() {}\n", encoding="utf-8")
+            ts = pm.PostmortemToolset(repo, rdir, allow_repro=False)
+            # Valid list, read, grep
+            self.assertIn("alpha.py", ts.dispatch("list_files", {"root": "repo", "glob_pattern": "*.py"}))
+            self.assertNotIn("auth.json", ts.dispatch("list_files", {"root": "repo", "glob_pattern": "*"}))
+            r_out = ts.dispatch("read_file", {"root": "repo", "rel_path": "alpha.py", "start_line": 2, "max_lines": 2})
+            self.assertIn("2: NEEDLE = 42", r_out)
+            g_out = ts.dispatch("grep_files", {"root": "repo", "pattern": "NEEDLE"})
+            self.assertIn("alpha.py:2:", g_out)
+            # Path traversal and credential file refused
+            esc = ts.dispatch("read_file", {"root": "repo", "rel_path": "../run/cell.r1.ode"})
+            self.assertIn("ERROR: path escapes", esc)
+            sec = ts.dispatch("read_file", {"root": "repo", "rel_path": "auth.json"})
+            self.assertIn("ERROR: refused access", sec)
+            # Repro disabled cleanly reported
+            rep = ts.dispatch("run_ode_repro", {"ode_rel_path": "cell.r1.ode", "target": "x86_64", "mode": "advise"})
+            self.assertIn("REPRO_DISABLED", rep)
+
+    def test_03_option_b_tool_loop_postmortem_and_report_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            root_d = pathlib.Path(td)
+            run_dir = root_d / "run"
+            out_dir = root_d / "pm_out"
+            run_dir.mkdir()
+            res_p = _make_sample_run(run_dir)
+            seen_tools = []
+
+            def fake_chat(model, messages, api_key, *, tools=None, tool_choice="auto", **kw):
+                # Turn 1: call read_file tool; Turn 2: emit full report (> 200 chars)
+                has_tool_resp = any(m.get("role") == "tool" for m in messages)
+                if not has_tool_resp and tools:
+                    return (
+                        {
+                            "role": "assistant", "content": None,
+                            "tool_calls": [{
+                                "id": "call_1", "type": "function",
+                                "function": {
+                                    "name": "read_file",
+                                    "arguments": json.dumps({"root": "run_dir", "rel_path": "t1__gpt-6.2-sol__arm64__exp_prompt.r1.diag.txt"}),
+                                },
+                            }],
+                        },
+                        {"cost": 0.05, "prompt_tokens": 1000, "completion_tokens": 80},
+                        0.2,
+                    )
+                tool_msgs = [m["content"] for m in messages if m.get("role") == "tool"]
+                seen_tools.extend(tool_msgs)
+                body = (
+                    "## Findings\n"
+                    "- HIGH: Verified `18*v51 <= 2^64 - 1` directly from `t1__gpt-6.2-sol__arm64__exp_prompt.r1.diag.txt`.\n"
+                    "- Concrete fix: tighten carry bound propagation in prover with zero Meter 2 change.\n"
+                    + ("Evidence verified against repo and run_dir artifacts. " * 6)
+                )
+                return {"role": "assistant", "content": body}, {"cost": 0.07, "prompt_tokens": 1400, "completion_tokens": 200}, 0.3
+
+            res = pm.run_postmortem(
+                run_dir, out_dir, repo_root=HERE.parent.parent, results_json=res_p,
+                max_turns=4, allow_repro=False, chat_fn=fake_chat,
+            )
+            self.assertEqual(len(res["agents"]), 4)
+            self.assertTrue(any("18*v51 <= 2^64 - 1" in t for t in seen_tools))
+            self.assertAlmostEqual(res["total_cost_usd"], 0.48, places=2)
+            for tag in pm.REQUIRED_SUBAGENTS:
+                self.assertTrue((out_dir / f"{tag}.md").is_file())
+                self.assertTrue((out_dir / f"{tag}.trace.json").is_file())
+            self.assertTrue((out_dir / "POSTMORTEM-SUMMARY.md").is_file())
+
+            # Gate MUST FAIL initially because dispositions.json items are all `open`!
+            ok0, errs0, _ = pm.validate_postmortem_gate(out_dir)
+            self.assertFalse(ok0)
+            self.assertTrue(any("open disposition" in e for e in errs0))
+            self.assertEqual(crucible.main(["postmortem", "--check-gate", str(out_dir)]), 1)
+            self.assertEqual(crucible.main(["report", "demo", "--results", str(res_p), "--postmortem-dir", str(out_dir)]), 1)
+
+            # Status `fixed` without `commit` MUST STILL FAIL!
+            disp_p = out_dir / "dispositions.json"
+            disp = json.loads(disp_p.read_text(encoding="utf-8"))
+            for it in disp["items"]:
+                it["status"] = "fixed"
+                it["note"] = "resolved"
+                it["commit"] = ""
+            disp_p.write_text(json.dumps(disp, indent=2), encoding="utf-8")
+            ok1, errs1, _ = pm.validate_postmortem_gate(out_dir)
+            self.assertFalse(ok1)
+            self.assertTrue(any("empty `commit`" in e for e in errs1))
+
+            # Properly resolve all items -> gate PASSES and embeds disposition table!
+            for idx, it in enumerate(disp["items"]):
+                if idx == 0:
+                    it["status"] = "fixed"; it["commit"] = "4098ac13"; it["note"] = "fixed in prover"
+                elif idx == 1:
+                    it["status"] = "proposal"; it["proposal_path"] = "paper/PROPOSALS/x.md"; it["note"] = "proposed"
+                else:
+                    it["status"] = "deferred"; it["note"] = "deferred to next run"
+            disp_p.write_text(json.dumps(disp, indent=2), encoding="utf-8")
+            ok2, errs2, disp2 = pm.validate_postmortem_gate(out_dir)
+            self.assertTrue(ok2, f"gate errors: {errs2}")
+            self.assertEqual(crucible.main(["postmortem", "--check-gate", str(out_dir)]), 0)
+            rep_md = crucible.build_report_scaffold("demo", res_p, disp_data=disp2)
+            self.assertIn("Post-Mortem Disposition Gate", rep_md)
+            self.assertIn("4098ac13", rep_md)
+
+            # Selective --only re-run updates only chosen sub-agent and preserves all 4 in POSTMORTEM-SUMMARY.md
+            res_only = pm.run_postmortem(
+                run_dir, out_dir, repo_root=HERE.parent.parent, results_json=res_p,
+                only_tags=["pm_step7_prover_compiler"], max_turns=4, allow_repro=False, chat_fn=fake_chat,
+            )
+            self.assertEqual([a["tag"] for a in res_only["agents"]], ["pm_step7_prover_compiler"])
+            sum_txt = (out_dir / "POSTMORTEM-SUMMARY.md").read_text(encoding="utf-8")
+            for tag in pm.REQUIRED_SUBAGENTS:
+                self.assertIn(tag, sum_txt)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

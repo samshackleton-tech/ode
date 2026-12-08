@@ -1,0 +1,1015 @@
+#!/usr/bin/env python3
+"""Automated Steps 4-9 Crucible post-mortem: deterministic dossier, read-only
+tool-using sub-agents (Option B), and Step 10 disposition gate.
+
+Pure Python stdlib (no third-party dependencies). Designed to be invoked via
+`paper/EXPERIMENTS/crucible.py postmortem` and `crucible.py triage`.
+"""
+from __future__ import annotations
+
+import collections
+import concurrent.futures
+import datetime
+import hashlib
+import http.client
+import json
+import os
+import pathlib
+import re
+import statistics
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import warnings
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import run_suite  # noqa: E402
+
+REQUIRED_SUBAGENTS = (
+    "pm_step45_meta_speedup",
+    "pm_step7_prover_compiler",
+    "pm_step8_docs_diagnostics",
+    "pm_step9_language_design",
+)
+VALID_DISPOSITION_STATUSES = ("fixed", "proposal", "deferred", "model_limit")
+SKIP_DIRS = {".git", ".lake", "target", "__pycache__", ".pytest_cache", "node_modules"}
+CREDENTIAL_NAME_RE = re.compile(r"(auth\.json|\.env|secret|token|id_rsa|\.pem$|\.key$)", re.I)
+
+
+def _short_model(m: str) -> str:
+    return m.split("/")[-1] if "/" in m else m
+
+
+def _percentile(vals: list[float], p: float) -> float:
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    idx = min(len(s) - 1, max(0, int(round((p / 100.0) * (len(s) - 1)))))
+    return round(s[idx], 2)
+
+
+def _bijective_vnorm(sig: str) -> str:
+    """Rename SSA temps `vNN` bijectively (`v0`, `v1`, ...) in first-seen order."""
+    seen: dict[str, str] = {}
+    def _repl(m: re.Match) -> str:
+        tok = m.group(0)
+        if tok not in seen:
+            seen[tok] = f"v{len(seen)}"
+        return seen[tok]
+    return re.sub(r"\bv\d+\b", _repl, sig)
+
+
+def _wall_elapsed_s(cell: dict) -> float | None:
+    """Parse cell `started_utc` and `finished_utc` into monotonic wall seconds if present."""
+    s0 = cell.get("started_utc")
+    s1 = cell.get("finished_utc")
+    if not s0 or not s1:
+        return None
+    try:
+        t0 = datetime.datetime.fromisoformat(str(s0).replace("Z", "+00:00"))
+        t1 = datetime.datetime.fromisoformat(str(s1).replace("Z", "+00:00"))
+        dt = (t1 - t0).total_seconds()
+        return round(dt, 2) if dt >= 0 else None
+    except Exception:
+        return None
+
+
+def normalize_diag_signature(category: str, diag_text: str) -> str:
+    """Distill a failing round's diagnostic into a stable clustering signature."""
+    txt = (diag_text or "").strip()
+    if not txt:
+        return f"{category}: <empty diagnostic>"
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    picked = []
+    key_pats = (
+        "statement:", "need entail", "need compare", "need spec", "need below", "need same",
+        "cannot show:", "where the written places begin", "what a called function",
+        "definitions opened one inside another", "does not fit the 12 bits",
+        "no free ", "clobber", "not supported", "unexpected ", "expected",
+        "HLErr", "UnifiedErr", "SpecErr", "error:", "output limit", "token limit",
+        "more stack than", "a byte of the run is not known written",
+        "a write to a run given only to read", "no `fn` implementation found",
+        "no rule for", "every ode function must have a contract",
+        "must include a postcondition", "invalid parameter", "branch/select splits",
+    )
+    for ln in lines:
+        low = ln.lower()
+        if low == "refused:" or re.match(r"^refused in [a-z0-9_]+ \(", low) or low.startswith("lowered:"):
+            continue
+        if any(k.lower() in low for k in key_pats) or (low.startswith("refused:") and len(low) > 9):
+            picked.append(ln)
+            if len(picked) >= 2:
+                break
+    if not picked:
+        non_hdr = [
+            ln for ln in lines
+            if ln.lower() != "refused:" and not re.match(r"^refused in ", ln.lower()) and not ln.lower().startswith("lowered:")
+        ]
+        picked = (non_hdr or lines)[:2]
+    sig = " | ".join(picked)
+    sig = re.sub(r"/tmp/[^\s:)]+", "<tmp>", sig)
+    sig = re.sub(r"the contract of [A-Za-z0-9_]+", "the contract of <fn>", sig)
+    sig = re.sub(r"in fn `[A-Za-z0-9_]+`", "in fn `<fn>`", sig)
+    sig = re.sub(r"(?:inline )?fn `[A-Za-z0-9_]+`", "fn `<fn>`", sig)
+    sig = re.sub(r"has \d+ branch/select splits", "has N branch/select splits", sig)
+    sig = re.sub(r"from \d+ inequalities", "from N inequalities", sig)
+    sig = re.sub(r"line \d+", "line N", sig)
+    sig = re.sub(r":\d+\b", ":N", sig)
+    sig = re.sub(r"pc \+0x[0-9a-fA-F]+", "pc +0xN", sig)
+    sig = _bijective_vnorm(sig)
+    sig = re.sub(r"\b\d{5,}\b", "BIG", sig)
+    sig = re.sub(r"\s+", " ", sig).strip()
+    return sig[:220]
+
+
+def _cluster_id(category: str, signature: str) -> str:
+    h = hashlib.sha256(f"{category}\n{signature}".encode("utf-8")).hexdigest()[:8]
+    cat_slug = re.sub(r"[^a-z0-9]+", "_", (category or "other").lower()).strip("_")[:24]
+    return f"{cat_slug}_{h}"
+
+
+def _load_cell_files(run_dir: pathlib.Path) -> list[tuple[pathlib.Path, dict]]:
+    out = []
+    for jp in sorted(run_dir.glob("*.json")):
+        if jp.name.startswith("results-") or jp.name in ("triage_dossier.json", "dispositions.json"):
+            continue
+        try:
+            with jp.open("r", encoding="utf-8") as f:
+                j = json.load(f)
+        except Exception:
+            continue
+        if isinstance(j, dict) and isinstance(j.get("rounds"), list):
+            out.append((jp, j))
+    return out
+
+
+def _read_text_limited(path: pathlib.Path, limit: int = 2400) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as f:
+            return f.read(limit)
+    except Exception:
+        return ""
+
+
+def extract_postmortem_dossier(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) -> dict:
+    """Deterministically build 100%-coverage failure clusters, Step 5 meta/latency
+    profiles, Step 9 passing-code anomalies, and required disposition items."""
+    cell_files = _load_cell_files(run_dir)
+    clusters_map: dict[tuple[str, str], dict] = {}
+    mt_buckets: dict[tuple[str, str], dict] = {}
+    all_cells_meta: list[dict] = []
+    all_round_rows: list[dict] = []
+    native_anomalies: list[dict] = []
+    passing_anomalies: list[dict] = []
+    parity_mismatches: list[dict] = []
+    length_truncations: list[dict] = []
+
+    for jp, j in cell_files:
+        cid = j.get("cell_id") or jp.stem
+        task = j.get("task") or cid.split("__")[0]
+        model = j.get("model") or (cid.split("__")[1] if "__" in cid else "unknown")
+        target = j.get("target") or (cid.split("__")[2] if len(cid.split("__")) > 2 else "unknown")
+        arm = j.get("arm") or (cid.split("__")[3] if len(cid.split("__")) > 3 else "")
+        rounds = j.get("rounds") or []
+        strict_pass = bool(j.get("strict_pass"))
+        raw_pr = j.get("passing_rounds")
+        if isinstance(raw_pr, list):
+            passing_rounds = [int(x) for x in raw_pr]
+        elif raw_pr:
+            br = j.get("best_round") or j.get("rounds_to_pass")
+            passing_rounds = [int(br)] if br else [int(r.get("round") or (i + 1)) for i, r in enumerate(rounds) if r.get("stage") == "passed" or r.get("category") == "pass"]
+        else:
+            passing_rounds = []
+        verify2_pass = j.get("verify2_pass")
+        native_status = j.get("native_status") or "not_run"
+        native_detail = str(j.get("native_detail") or "")
+        total_api = float(j.get("total_api_s") or sum(float(r.get("api_s") or 0.0) for r in rounds))
+        total_tool = float(j.get("total_tool_s") or sum(float(r.get("tool_s") or 0.0) for r in rounds))
+        total_cost = float(j.get("total_cost_usd") or j.get("cost_usd") or sum(float(r.get("cost_usd") or 0.0) for r in rounds))
+        loads = list(j.get("experience_loads") or [])
+
+        wall_s = _wall_elapsed_s(j)
+        acct_s = round(total_api + total_tool, 2)
+        cmeta = {
+            "cell_id": cid, "task": task, "model": model, "target": target, "arm": arm,
+            "strict_pass": strict_pass, "passing_rounds": passing_rounds,
+            "verify2_pass": verify2_pass, "native_status": native_status,
+            "native_detail": native_detail[:200], "stopped_reason": j.get("stopped_reason") or "",
+            "rounds": len(rounds), "loads": len(loads),
+            "api_s": round(total_api, 2), "tool_s": round(total_tool, 2),
+            "accounted_s": acct_s, "wall_elapsed_s": wall_s,
+            "total_s": round(max(acct_s, wall_s or 0.0), 2), "cost_usd": round(total_cost, 4),
+        }
+        all_cells_meta.append(cmeta)
+
+        if (strict_pass or passing_rounds) and verify2_pass is False:
+            parity_mismatches.append({"cell_id": cid, "round": "cell", "odeverify_ok": True, "verify2_ok": False})
+        if (strict_pass or passing_rounds or verify2_pass is True) and native_status != "pass":
+            native_anomalies.append({
+                "cell_id": cid, "task": task, "model": _short_model(model), "target": target, "arm": arm,
+                "passing_rounds": passing_rounds, "verify2_pass": verify2_pass,
+                "native_status": native_status, "native_detail": native_detail[:240],
+            })
+        if strict_pass or passing_rounds:
+            fm = j.get("final_metrics") or {}
+            best_r = j.get("best_round") or (passing_rounds[-1] if passing_rounds else len(rounds))
+            passing_anomalies.append({
+                "cell_id": cid, "task": task, "model": _short_model(model), "target": target, "arm": arm,
+                "pass_round": best_r, "cost_usd": round(total_cost, 4),
+                "functions": fm.get("functions"), "instructions": fm.get("instructions"),
+                "code_bytes": fm.get("code_bytes"), "proof_bytes": fm.get("proof_bytes"),
+                "audit_s": fm.get("audit_s"), "pack_s": fm.get("pack_s"),
+                "native_status": native_status, "native_detail": native_detail[:180],
+                "ode_file": f"{jp.stem}.r{best_r}.ode",
+            })
+
+        bkey = (_short_model(model), task)
+        bk = mt_buckets.setdefault(bkey, {
+            "model": _short_model(model), "task": task, "n_cells": 0, "n_rounds": 0, "passes": 0,
+            "cost_usd": 0.0, "cell_api": [], "cell_tool": [], "round_api": [], "round_tool": [],
+            "prompt_by_r": collections.defaultdict(list), "comp_toks": [],
+            "finish_reasons": collections.Counter(), "loads_by_file": collections.Counter(),
+        })
+        bk["n_cells"] += 1
+        bk["n_rounds"] += len(rounds)
+        bk["passes"] += 1 if strict_pass else 0
+        bk["cost_usd"] += total_cost
+        bk["cell_api"].append(total_api)
+        bk["cell_tool"].append(total_tool)
+        for ld in loads:
+            fname = ld.get("file") or ld.get("name") or str(ld) if isinstance(ld, dict) else str(ld)
+            bk["loads_by_file"][fname] += 1
+
+        for idx, r in enumerate(rounds):
+            rnum = int(r.get("round") or (idx + 1))
+            r_api = float(r.get("api_s") or 0.0)
+            r_tool = float(r.get("tool_s") or 0.0)
+            ptok = int(r.get("prompt_tokens") or 0)
+            ctok = int(r.get("completion_tokens") or 0)
+            frea = str(r.get("finish_reason") or "unknown")
+            cat = str(r.get("category") or r.get("failure_kind") or ("pass" if r.get("strict_pass") else "unknown"))
+            if r.get("odeverify_ok") != r.get("verify2_ok") and r.get("odeverify_ok") is not None and r.get("verify2_ok") is not None:
+                parity_mismatches.append({"cell_id": cid, "round": rnum, "odeverify_ok": r.get("odeverify_ok"), "verify2_ok": r.get("verify2_ok")})
+            bk["round_api"].append(r_api)
+            bk["round_tool"].append(r_tool)
+            if ptok > 0:
+                bk["prompt_by_r"][rnum].append(ptok)
+            if ctok > 0:
+                bk["comp_toks"].append(ctok)
+            bk["finish_reasons"][frea] += 1
+            all_round_rows.append({
+                "cell_id": cid, "round": rnum, "api_s": round(r_api, 2), "tool_s": round(r_tool, 2),
+                "prompt_tokens": ptok, "completion_tokens": ctok, "finish_reason": frea, "category": cat,
+            })
+            if frea == "length" or cat.startswith("output_token_limit"):
+                length_truncations.append({
+                    "cell_id": cid, "round": rnum, "category": cat,
+                    "prompt_tokens": ptok, "completion_tokens": ctok, "api_s": round(r_api, 2),
+                })
+            is_pass_round = (cat == "pass" or r.get("stage") == "passed" or rnum in passing_rounds)
+            if is_pass_round:
+                continue
+            diag_file = run_dir / f"{jp.stem}.r{rnum}.diag.txt"
+            ode_file = run_dir / f"{jp.stem}.r{rnum}.ode"
+            diag_txt = str(r.get("diagnostic_head") or "") or _read_text_limited(diag_file, 1800)
+            sig = normalize_diag_signature(cat, diag_txt)
+            ckey = (cat, sig)
+            cl = clusters_map.get(ckey)
+            if cl is None:
+                cl = {
+                    "cluster_id": _cluster_id(cat, sig), "category": cat, "signature": sig,
+                    "count": 0, "final_round_count": 0,
+                    "tasks": collections.Counter(), "models": collections.Counter(),
+                    "targets": collections.Counter(), "examples": [],
+                }
+                clusters_map[ckey] = cl
+            cl["count"] += 1
+            is_final = (idx == len(rounds) - 1) and not strict_pass
+            if is_final:
+                cl["final_round_count"] += 1
+            cl["tasks"][task] += 1
+            cl["models"][_short_model(model)] += 1
+            cl["targets"][target] += 1
+            if len(cl["examples"]) < 3 or (is_final and len(cl["examples"]) < 4):
+                cl["examples"].append({
+                    "cell_id": cid, "round": rnum, "is_final": is_final,
+                    "ode_file": ode_file.name if ode_file.is_file() else "",
+                    "diag_file": diag_file.name if diag_file.is_file() else "",
+                    "head": diag_txt.strip()[:360],
+                })
+
+    clusters = []
+    for cl in clusters_map.values():
+        clusters.append({
+            "cluster_id": cl["cluster_id"], "category": cl["category"], "signature": cl["signature"],
+            "count": cl["count"], "final_round_count": cl["final_round_count"],
+            "tasks": dict(cl["tasks"].most_common()), "models": dict(cl["models"].most_common()),
+            "targets": dict(cl["targets"].most_common()), "examples": cl["examples"][:3],
+        })
+    clusters.sort(key=lambda c: (-c["final_round_count"], -c["count"], c["cluster_id"]))
+
+    by_mt = []
+    for (_m, _t), bk in sorted(mt_buckets.items()):
+        by_mt.append({
+            "model": bk["model"], "task": bk["task"], "n_cells": bk["n_cells"],
+            "n_rounds": bk["n_rounds"], "passes": bk["passes"], "cost_usd": round(bk["cost_usd"], 4),
+            "api_s_mean_cell": round(statistics.mean(bk["cell_api"]), 1) if bk["cell_api"] else 0.0,
+            "api_s_p50_round": _percentile(bk["round_api"], 50),
+            "api_s_p95_round": _percentile(bk["round_api"], 95),
+            "api_s_max_round": round(max(bk["round_api"]), 1) if bk["round_api"] else 0.0,
+            "tool_s_mean_cell": round(statistics.mean(bk["cell_tool"]), 1) if bk["cell_tool"] else 0.0,
+            "tool_s_max_round": round(max(bk["round_tool"]), 1) if bk["round_tool"] else 0.0,
+            "prompt_tokens_by_round": {
+                f"R{rn}": int(round(statistics.mean(vs))) for rn, vs in sorted(bk["prompt_by_r"].items())
+            },
+            "completion_tokens_mean": int(round(statistics.mean(bk["comp_toks"]))) if bk["comp_toks"] else 0,
+            "completion_tokens_max": max(bk["comp_toks"]) if bk["comp_toks"] else 0,
+            "finish_reasons": dict(bk["finish_reasons"]),
+            "selfload_files": dict(bk["loads_by_file"].most_common(10)),
+        })
+
+    stragglers_cells = sorted(all_cells_meta, key=lambda x: -x["total_s"])[:8]
+    stragglers_rounds = sorted(all_round_rows, key=lambda x: -(x["api_s"] + x["tool_s"]))[:8]
+    median_cell_s = statistics.median([c["total_s"] for c in all_cells_meta]) if all_cells_meta else 0.0
+
+    required_dispositions = []
+    for cl in clusters:
+        if cl["count"] >= 2 or cl["final_round_count"] >= 1 or cl["category"] in (
+            "other", "output_token_limit", "output_token_limit_partial"
+        ):
+            required_dispositions.append({
+                "id": f"cluster:{cl['cluster_id']}",
+                "kind": "failure_cluster",
+                "category": cl["category"],
+                "count": cl["count"],
+                "final_round_count": cl["final_round_count"],
+                "summary": cl["signature"],
+                "examples": [f"{e['cell_id']}.r{e['round']}" for e in cl["examples"]],
+                "status": "open", "note": "", "commit": "", "proposal_path": "",
+            })
+    for na in native_anomalies:
+        required_dispositions.append({
+            "id": f"native:{na['cell_id']}", "kind": "native_anomaly", "category": "native_anomaly",
+            "count": 1, "final_round_count": 1,
+            "summary": f"{na['cell_id']} verify2={na['verify2_pass']} native={na['native_status']}: {na['native_detail'][:120]}",
+            "examples": [na["cell_id"]], "status": "open", "note": "", "commit": "", "proposal_path": "",
+        })
+    for pm in parity_mismatches:
+        required_dispositions.append({
+            "id": f"parity:{pm['cell_id']}_r{pm['round']}", "kind": "parity_mismatch", "category": "parity_mismatch",
+            "count": 1, "final_round_count": 1, "summary": json.dumps(pm),
+            "examples": [pm["cell_id"]], "status": "open", "note": "", "commit": "", "proposal_path": "",
+        })
+    if len(all_cells_meta) >= 4 and median_cell_s > 0:
+        for sc in stragglers_cells:
+            if sc["total_s"] >= 1.8 * median_cell_s:
+                required_dispositions.append({
+                    "id": f"straggler:{sc['cell_id']}", "kind": "straggler", "category": "meta_speedup",
+                    "count": sc["rounds"], "final_round_count": 0,
+                    "summary": f"{sc['cell_id']} total={sc['total_s']}s (api={sc['api_s']}s, tool={sc['tool_s']}s; median={median_cell_s:.1f}s)",
+                    "examples": [sc["cell_id"]], "status": "open", "note": "", "commit": "", "proposal_path": "",
+                })
+
+    return {
+        "run_dir": str(run_dir),
+        "n_cells": len(all_cells_meta),
+        "n_rounds": len(all_round_rows),
+        "n_failing_rounds": sum(cl["count"] for cl in clusters),
+        "n_clusters": len(clusters),
+        "median_cell_total_s": round(median_cell_s, 1),
+        "failure_clusters": clusters,
+        "meta_profile": {
+            "by_model_task": by_mt,
+            "stragglers_cells": stragglers_cells,
+            "stragglers_rounds": stragglers_rounds,
+            "length_truncations": length_truncations,
+        },
+        "native_anomalies": native_anomalies,
+        "parity_mismatches": parity_mismatches,
+        "passing_anomalies": passing_anomalies,
+        "required_dispositions": required_dispositions,
+    }
+
+
+def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
+    """Format the deterministic full-coverage dossier as compact markdown for sub-agents."""
+    lines = [
+        f"# Crucible Post-Mortem Dossier: `{pathlib.Path(dossier['run_dir']).name}`",
+        "",
+        f"- **Cells:** {dossier['n_cells']} | **Total rounds:** {dossier['n_rounds']} | "
+        f"**Failing rounds:** {dossier['n_failing_rounds']} across **{dossier['n_clusters']}** clusters | "
+        f"**Median cell total:** {dossier['median_cell_total_s']} s | "
+        f"**Required dispositions:** {len(dossier['required_dispositions'])}",
+        "",
+        "## A. Step 5 Meta / Latency / Token Profile (by Model x Task)",
+        "| Model | Task | Pass | $ | API/cell | API p50/p95/max (r) | Tool/cell (max r) | Prompt R1->R5 | Comp mean/max | Finish |",
+        "| --- | --- | ---: | ---: | ---: | --- | --- | --- | --- | --- |",
+    ]
+    for mt in dossier["meta_profile"]["by_model_task"]:
+        pr = mt["prompt_tokens_by_round"]
+        p_s = "->".join(str(pr[k]) for k in sorted(pr.keys(), key=lambda x: int(x[1:]))) if pr else "-"
+        fr_s = ", ".join(f"{k}:{v}" for k, v in sorted(mt["finish_reasons"].items()))
+        lines.append(
+            f"| `{mt['model']}` | `{mt['task']}` | {mt['passes']}/{mt['n_cells']} | ${mt['cost_usd']:.2f} | "
+            f"{mt['api_s_mean_cell']}s | {mt['api_s_p50_round']}/{mt['api_s_p95_round']}/{mt['api_s_max_round']}s | "
+            f"{mt['tool_s_mean_cell']}s ({mt['tool_s_max_round']}s) | {p_s} | "
+            f"{mt['completion_tokens_mean']}/{mt['completion_tokens_max']} | {fr_s} |"
+        )
+    lines += ["", "### Slowest Cells (Stragglers — ranked by max(wall_elapsed, api+tool))"]
+    for sc in dossier["meta_profile"]["stragglers_cells"]:
+        w_s = f"wall={sc['wall_elapsed_s']}s, " if sc.get("wall_elapsed_s") is not None else ""
+        lines.append(
+            f"- `{sc['cell_id']}`: {w_s}accounted={sc['accounted_s']}s (api={sc['api_s']}s, tool={sc['tool_s']}s), "
+            f"cost=${sc['cost_usd']:.3f}, rounds={sc['rounds']}, pass={sc['strict_pass']}, native={sc['native_status']}"
+        )
+    if dossier["meta_profile"]["length_truncations"]:
+        lines += ["", f"### Length / Token-Limit Truncations ({len(dossier['meta_profile']['length_truncations'])})"]
+        for lt in dossier["meta_profile"]["length_truncations"]:
+            lines.append(
+                f"- `{lt['cell_id']}.r{lt['round']}`: cat=`{lt['category']}`, "
+                f"ptok={lt['prompt_tokens']}, ctok={lt['completion_tokens']}, api={lt['api_s']}s"
+            )
+    if dossier["native_anomalies"]:
+        lines += ["", "### Native / Relay Anomalies"]
+        for na in dossier["native_anomalies"]:
+            lines.append(f"- `{na['cell_id']}`: verify2={na['verify2_pass']}, native={na['native_status']} ({na['native_detail']})")
+    lines += ["", "## B. Passing Cells & Code Size / Efficiency (Step 9)"]
+    for pa in dossier["passing_anomalies"]:
+        lines.append(
+            f"- `{pa['cell_id']}` (R{pa['pass_round']}, `{pa['ode_file']}`): "
+            f"{pa['functions']} fns, {pa['instructions']} insns, {pa['code_bytes']} B, "
+            f"proof={pa['proof_bytes']} B, pack={pa['pack_s']}s, audit={pa['audit_s']}s, "
+            f"native=`{pa['native_status']}` ({pa['native_detail']})"
+        )
+    lines += ["", f"## C. Ranked Failure Clusters (showing top {min(max_clusters, len(dossier['failure_clusters']))} of {len(dossier['failure_clusters'])})"]
+    for cl in dossier["failure_clusters"][:max_clusters]:
+        exs = ", ".join(f"`{e['ode_file'] or e['cell_id']}` (R{e['round']}{'*' if e['is_final'] else ''})" for e in cl["examples"])
+        lines.append(
+            f"- **`{cl['cluster_id']}`** [`{cl['category']}`] count={cl['count']} (final={cl['final_round_count']}) "
+            f"tasks={cl['tasks']} models={cl['models']} targets={cl['targets']}\n"
+            f"  - sig: `{cl['signature']}`\n"
+            f"  - examples: {exs}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_files",
+            "description": "List files under 'repo' (Ode codebase) or 'run_dir' (fetched Crucible artifacts) matching a glob pattern.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "root": {"type": "string", "enum": ["repo", "run_dir"]},
+                    "glob_pattern": {"type": "string", "description": "Glob pattern like '*.ode', 'proof-core/*.py', '*zstd*diag.txt'"},
+                    "limit": {"type": "integer", "description": "Max files to return (default 60, max 120)"},
+                },
+                "required": ["root", "glob_pattern"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read a line slice of a text file inside 'repo' or 'run_dir' (strictly read-only).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "root": {"type": "string", "enum": ["repo", "run_dir"]},
+                    "rel_path": {"type": "string", "description": "Relative path from root"},
+                    "start_line": {"type": "integer", "description": "1-indexed start line (default 1)"},
+                    "max_lines": {"type": "integer", "description": "Max lines to read (default 160, max 300)"},
+                },
+                "required": ["root", "rel_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "grep_files",
+            "description": "Regex search across UTF-8 text files inside 'repo' or 'run_dir'.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "root": {"type": "string", "enum": ["repo", "run_dir"]},
+                    "pattern": {"type": "string", "description": "Python regex pattern"},
+                    "rel_dir": {"type": "string", "description": "Optional subdirectory under root (default '.')"},
+                    "max_hits": {"type": "integer", "description": "Max matching lines (default 50, max 100)"},
+                },
+                "required": ["root", "pattern"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_ode_repro",
+            "description": "Run read-only `ode_tool.py advise`, `check`, or `pack` (temp dir) on a failing `.ode` file from `run_dir` against current repo HEAD to verify whether a bug still reproduces.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ode_rel_path": {"type": "string", "description": "Relative path to a `.ode` file inside `run_dir`"},
+                    "target": {"type": "string", "enum": ["x86_64", "arm64"]},
+                    "fn_name": {"type": "string", "description": "Optional `--fn` name (for `check` of one helper or `pack` of entry fn; omit on `check` to check all fns)"},
+                    "mode": {"type": "string", "enum": ["advise", "check", "pack"], "description": "advise (fast compiler/alloc), check (single helper or whole file), pack (full multi-fn bottom-up proof)"},
+                },
+                "required": ["ode_rel_path", "target", "mode"],
+            },
+        },
+    },
+]
+
+
+class PostmortemToolset:
+    """Strict path-jailed read-only tool sandbox for Option B post-mortem sub-agents."""
+
+    def __init__(self, repo_root: pathlib.Path, run_dir: pathlib.Path, *, allow_repro: bool = True, python_exe: str | None = None):
+        self.roots = {"repo": repo_root.resolve(), "run_dir": run_dir.resolve()}
+        self.allow_repro = allow_repro
+        self.python_exe = python_exe or sys.executable
+
+    def _safe_path(self, root_name: str, rel_path: str) -> pathlib.Path:
+        if root_name not in self.roots:
+            raise ValueError(f"invalid root: {root_name}")
+        base = self.roots[root_name]
+        p = (base / rel_path).resolve()
+        if p != base and not p.is_relative_to(base):
+            raise ValueError(f"path escapes {root_name}: {rel_path}")
+        if CREDENTIAL_NAME_RE.search(p.name):
+            raise ValueError(f"refused access to restricted file: {p.name}")
+        return p
+
+    def dispatch(self, name: str, args: dict) -> str:
+        try:
+            if name == "list_files":
+                return self._list_files(args.get("root", "repo"), args.get("glob_pattern", "*"), int(args.get("limit", 60)))
+            if name == "read_file":
+                return self._read_file(args.get("root", "repo"), args["rel_path"], int(args.get("start_line", 1)), int(args.get("max_lines", 160)))
+            if name == "grep_files":
+                return self._grep_files(args.get("root", "repo"), args["pattern"], args.get("rel_dir", "."), int(args.get("max_hits", 50)))
+            if name == "run_ode_repro":
+                return self._run_ode_repro(args["ode_rel_path"], args["target"], args.get("fn_name"), args.get("mode", "advise"))
+            return f"ERROR: unknown tool `{name}`"
+        except Exception as exc:
+            return f"ERROR: {exc}"
+
+    def _list_files(self, root_name: str, pattern: str, limit: int) -> str:
+        base = self.roots[root_name]
+        limit = max(1, min(limit, 120))
+        hits = []
+        for p in sorted(base.rglob(pattern)):
+            if any(part in SKIP_DIRS for part in p.parts) or CREDENTIAL_NAME_RE.search(p.name):
+                continue
+            if p.is_file():
+                hits.append(str(p.relative_to(base)))
+                if len(hits) >= limit:
+                    break
+        return "\n".join(hits) if hits else "(no matching files)"
+
+    def _read_file(self, root_name: str, rel_path: str, start_line: int, max_lines: int) -> str:
+        p = self._safe_path(root_name, rel_path)
+        if not p.is_file():
+            return f"ERROR: file not found: {rel_path}"
+        start_line = max(1, start_line)
+        max_lines = max(1, min(max_lines, 300))
+        with p.open("r", encoding="utf-8", errors="replace") as f:
+            all_lines = f.readlines()
+        end_line = min(len(all_lines), start_line - 1 + max_lines)
+        body = "".join(f"{i}: {all_lines[i - 1]}" for i in range(start_line, end_line + 1))
+        header = f"[{root_name}:{rel_path} lines {start_line}-{end_line} of {len(all_lines)}]\n"
+        return (header + body)[:20000]
+
+    def _grep_files(self, root_name: str, pattern: str, rel_dir: str, max_hits: int) -> str:
+        target_dir = self._safe_path(root_name, rel_dir or ".")
+        base = self.roots[root_name]
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", FutureWarning)
+                rx = re.compile(pattern)
+        except re.error as exc:
+            return f"ERROR: invalid regex `{pattern}`: {exc}"
+        max_hits = max(1, min(max_hits, 100))
+        hits = []
+        candidates = [target_dir] if target_dir.is_file() else sorted(target_dir.rglob("*"))
+        for p in candidates:
+            if not p.is_file() or any(part in SKIP_DIRS for part in p.parts) or CREDENTIAL_NAME_RE.search(p.name):
+                continue
+            if p.suffix.lower() in (".o", ".proof", ".pdf", ".png", ".jpg", ".gz", ".tar", ".bin"):
+                continue
+            if p.stat().st_size > 2_000_000:
+                continue
+            try:
+                with p.open("r", encoding="utf-8", errors="replace") as f:
+                    for ln_no, ln in enumerate(f, 1):
+                        if rx.search(ln):
+                            hits.append(f"{p.relative_to(base)}:{ln_no}: {ln.rstrip()[:180]}")
+                            if len(hits) >= max_hits:
+                                return "\n".join(hits) + f"\n... (capped at {max_hits} hits)"
+            except Exception:
+                continue
+        return "\n".join(hits) if hits else "(no grep matches)"
+
+    def _run_ode_repro(self, ode_rel_path: str, target: str, fn_name: str | None, mode: str) -> str:
+        if not self.allow_repro:
+            return "REPRO_DISABLED: run_ode_repro is turned off for this run."
+        if mode not in ("advise", "check", "pack") or target not in ("x86_64", "arm64"):
+            return f"ERROR: invalid mode={mode} or target={target}"
+        p = self._safe_path("run_dir", ode_rel_path)
+        if not p.is_file() or p.suffix != ".ode":
+            return f"ERROR: `.ode` file not found in run_dir: {ode_rel_path}"
+        repo = self.roots["repo"]
+        stores = [repo / "paper" / "EXPERIMENTS" / "tasks", repo / "std"]
+        task_prefix = ode_rel_path.split("__", 1)[0]
+        task_json = repo / "paper" / "EXPERIMENTS" / "tasks" / f"{task_prefix}.json"
+        if task_json.is_file():
+            try:
+                tj = json.loads(task_json.read_text(encoding="utf-8"))
+                for em in (tj.get("extra_modules") or []):
+                    d = (repo / em).parent
+                    if d.is_dir() and d not in stores:
+                        stores.append(d)
+            except Exception:
+                pass
+        env = dict(os.environ)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # Match run_suite.py's exact default prover budgets (never starve imported modules)
+        env.pop("ODE_PROVE_MAX_ASKS", None)
+        env.pop("ODE_PROVE_MAX_WORK", None)
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            cmd = [self.python_exe, str(repo / "lang" / "ode_tool.py"), mode, str(p), "--target", target]
+            for sd in stores:
+                cmd.extend(["--store", str(sd)])
+            if fn_name:
+                cmd.extend(["--fn", fn_name])
+            if mode == "pack":
+                cmd.extend(["--out", os.path.join(td, "repro.o"), "--proof", os.path.join(td, "repro.proof"), "--verifier", "odeverify"])
+            r = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True)
+        out = (r.stdout + ("\n--- STDERR ---\n" + r.stderr if r.stderr else "")).strip()
+        return f"exit_code={r.returncode}\n{out[:12000]}"
+
+
+def call_openrouter_tools(
+    model: str, messages: list[dict], api_key: str, *,
+    tools: list[dict] | None = None, tool_choice: str = "auto",
+    max_tokens: int = 12000, effort: str = "medium",
+    run_title: str = "crucible-postmortem", timeout: int = 240,
+) -> tuple[dict, dict, float]:
+    """Single OpenRouter chat/completions turn supporting OpenAI-compatible tool calls."""
+    payload = run_suite._build_openrouter_payload(
+        model, messages, temperature=0.2, max_tokens=max_tokens, effort=effort,
+    )
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = tool_choice
+    last_err = None
+    for attempt in range(4):
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://github.com/samshackleton-tech/ode",
+                "X-Title": run_title,
+            },
+            method="POST",
+        )
+        t0 = time.monotonic()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            ch = data["choices"][0]
+            msg = ch["message"]
+            usage = data.get("usage") or {}
+            usage["finish_reason"] = ch.get("finish_reason")
+            return msg, usage, time.monotonic() - t0
+        except (urllib.error.HTTPError, urllib.error.URLError, http.client.HTTPException,
+                json.JSONDecodeError, TimeoutError, OSError) as exc:
+            last_err = exc
+            if isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code != 429:
+                body = exc.read().decode("utf-8", "replace")[:400]
+                raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
+            time.sleep(min(12.0, 1.5 * (2 ** attempt)))
+    raise RuntimeError(f"OpenRouter tool call failed after 4 attempts: {last_err}")
+
+
+def run_tool_subagent(
+    tag: str, model: str, system_prompt: str, user_prompt: str,
+    toolset: PostmortemToolset, api_key: str, *,
+    max_turns: int = 14, max_cost_usd: float = 2.50, effort: str = "medium",
+    chat_fn=None,
+) -> dict:
+    """Execute one zero-history read-only tool-using sub-agent until completion or budget limit."""
+    chat = chat_fn or call_openrouter_tools
+    messages: list[dict] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    trace_steps: list[dict] = []
+    tot_cost = 0.0
+    tot_api_s = 0.0
+    tot_ptok = 0
+    tot_ctok = 0
+    final_content = ""
+
+    for turn in range(1, max_turns + 1):
+        is_last = (turn == max_turns) or (tot_cost >= max_cost_usd)
+        if is_last and turn > 1:
+            messages.append({
+                "role": "user",
+                "content": "You have reached the tool-turn limit. Emit your complete final structured report now without calling more tools.",
+            })
+        msg, usage, dt = chat(
+            model, messages, api_key,
+            tools=(None if is_last else TOOL_SCHEMAS),
+            tool_choice=("none" if is_last else "auto"),
+            max_tokens=12000, effort=effort, run_title=f"crucible-pm-{tag}",
+        )
+        cost = float((usage or {}).get("cost") or 0.0)
+        tot_cost += cost
+        tot_api_s += dt
+        tot_ptok += int((usage or {}).get("prompt_tokens") or 0)
+        tot_ctok += int((usage or {}).get("completion_tokens") or 0)
+        tcalls = msg.get("tool_calls") or []
+        content = (msg.get("content") or "").strip()
+
+        if not tcalls or is_last:
+            final_content = content
+            trace_steps.append({"turn": turn, "api_s": round(dt, 2), "cost_usd": round(cost, 4), "tool_calls": [], "final": True})
+            break
+
+        messages.append({
+            "role": "assistant",
+            "content": content or None,
+            "tool_calls": tcalls,
+        })
+        step_calls = []
+        for tc in tcalls:
+            fn = tc.get("function") or {}
+            fname = fn.get("name") or ""
+            raw_args = fn.get("arguments") or "{}"
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            except Exception:
+                args = {}
+            t0 = time.monotonic()
+            result = toolset.dispatch(fname, args)
+            tool_dt = time.monotonic() - t0
+            step_calls.append({"name": fname, "args": args, "tool_s": round(tool_dt, 2), "result_chars": len(result)})
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tc.get("id") or f"call_{turn}_{len(step_calls)}",
+                "content": result,
+            })
+        trace_steps.append({"turn": turn, "api_s": round(dt, 2), "cost_usd": round(cost, 4), "tool_calls": step_calls, "final": False})
+
+    return {
+        "tag": tag, "model": model, "content": final_content,
+        "turns": len(trace_steps), "cost_usd": round(tot_cost, 4),
+        "api_s": round(tot_api_s, 2), "prompt_tokens": tot_ptok, "completion_tokens": tot_ctok,
+        "trace": trace_steps,
+    }
+
+
+def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None) -> list[tuple[str, str, str, str]]:
+    """Build the 4 zero-history Step 4-9 post-mortem sub-agent jobs."""
+    md_dossier = format_dossier_markdown(dossier)
+    common_rules = (
+        "You have read-only tools over `repo` (current Ode HEAD) and `run_dir` (all saved Crucible "
+        "cell JSONs, `.rN.ode`, `.rN.diag.txt`, and `run.log`). Always verify claims by reading the "
+        "actual files before proposing fixes — distinguish defects ALREADY fixed on current `repo` HEAD "
+        "from defects STILL OPEN on `repo` HEAD. Use plain technical English (never write 'trust', "
+        "'checker', 'secret'/'public' of data, or rare 'un-' adjectives). Rate every finding CRITICAL / "
+        "HIGH / MEDIUM / LOW with exact `file:line`, `cluster_id` or `cell.rN` evidence, root cause, "
+        "concrete fix, and Meter 1 (language complexity) / Meter 2 (verifier size) impact."
+    )
+    m_default = model_override or "openai/gpt-6.2-sol"
+    return [
+        (
+            "pm_step45_meta_speedup", m_default,
+            f"You are a zero-history Steps 4 & 5 Crucible harness, meta-optimization, and speedup auditor. {common_rules}",
+            f"{md_dossier}\n\n## Mission (Steps 4 & 5)\n"
+            "1. Inspect `run.log`, straggler cells/rounds, `length` truncations, native anomalies, and "
+            "`paper/EXPERIMENTS/run_suite.py` + `crucible.py`.\n"
+            "2. Explain WHY API latency, prompt token growth (`R1->R5`), and `output_token_limit` rounds happened "
+            "(including why cheap or mid-tier models took >250 s/task and whether `exp_selfload` helped or hurt).\n"
+            "3. Check `classify_failure` on every `other` cluster in `run_dir`.\n"
+            "4. Propose ranked harness/prompt/panel speedups & bug fixes (never suggest adding wall-clock timeouts on local tools!).\n",
+        ),
+        (
+            "pm_step7_prover_compiler", m_default,
+            f"You are a zero-history Step 7 Ode prover, compiler, and lowering auditor. {common_rules}",
+            f"{md_dossier}\n\n## Mission (Step 7)\n"
+            "1. Read actual failing `.rN.ode` and `.rN.diag.txt` files for the top `arith_need_entail`, "
+            "`arith_need_compare`, `place_error`, `reg_alloc_no_free_reg`, `compile_or_parse_error`, "
+            "`spec_depth_limit`, `spec_need_open`, and `other` clusters.\n"
+            "2. Inspect actual source code in `proof-core/prove.py`, `proof-core/ProveMain.lean`, `proof-core/Core.lean`, "
+            "`lang/ode_hl.py`, `lang/ode_unified.py`, and `lang/hl_alloc.py` — AND use `run_ode_repro` (with `mode=pack` "
+            "or `check`) to test whether top failures STILL reproduce on current `repo` HEAD!\n"
+            "3. Separate already-fixed bugs from STILL-OPEN prover completeness gaps and compiler bugs. Never guess root causes without reading the responsible source lines.\n"
+            "4. Propose concrete, minimal, Wirth-clean fixes ranked by (Crucible cells lifted / complexity cost).\n",
+        ),
+        (
+            "pm_step8_docs_diagnostics", m_default,
+            f"You are a zero-history Step 8 Ode diagnostics and documentation auditor applying What Would Wirth Do (WWWD). {common_rules}",
+            f"{md_dossier}\n\n## Mission (Step 8)\n"
+            "1. Trace multi-round stalls (`R1->R5` on the same cells) in `run_dir` `.rN.diag.txt` files to find "
+            "misleading, noisy, or missing diagnostics, plus every `unsupported_spec_or_hl` and `compile_or_parse_error` cluster.\n"
+            "2. Cross-check against current `lang/ode_tool.py`, `lang/ode_hl.py`, `lang/ode_unified.py`, and `docs/QUICKSTART.md`.\n"
+            "3. Apply WWWD: whenever a documented 'gotcha' can be fixed directly in the parser/compiler/diagnostic instead, say so first.\n"
+            "4. Rank concrete error-message & doc improvements (respecting `docs/QUICKSTART.md <= 3,500` words).\n",
+        ),
+        (
+            "pm_step9_language_design", m_default,
+            f"You are a zero-history Step 9 Ode language-design and residual-RCA auditor. {common_rules}",
+            f"{md_dossier}\n\n## Mission (Step 9)\n"
+            "1. Read ALL passing `.rN.ode` solutions listed in Section B and identify ugly workarounds or performance cliffs "
+            "(e.g. redundant calls, awkward scalar-indexed helpers, byte-split hacks).\n"
+            "2. Read the deepest R4-R5 failing `.rN.ode` solutions across ALL tasks (especially 0-pass `zstd_huffman_literals`, "
+            "`zstd_frame_decode`, and `x25519`) alongside the task spec files in `paper/EXPERIMENTS/tasks/` and `proof-core/Core.lean`.\n"
+            "3. Verify top claims against current `repo` HEAD using `read_file` and `run_ode_repro`.\n"
+            "4. Separate genuine model capability limits from structural Ode language/spec/contract friction, and rank top 3-5 "
+            "Ode language or proof-rule proposals by (expected Crucible lift) vs (Meter 1 + Meter 2 cost).\n",
+        ),
+    ]
+
+
+def run_postmortem(
+    run_dir: pathlib.Path,
+    out_dir: pathlib.Path,
+    *,
+    repo_root: pathlib.Path | None = None,
+    results_json: pathlib.Path | None = None,
+    model_override: str | None = None,
+    only_tags: list[str] | None = None,
+    max_turns: int = 14,
+    max_cost_per_agent: float = 2.50,
+    allow_repro: bool = True,
+    dry_run: bool = False,
+    chat_fn=None,
+) -> dict:
+    """Run deterministic dossier extraction + parallel Option B tool-using sub-agents."""
+    repo = (repo_root or ROOT).resolve()
+    dossier = extract_postmortem_dossier(run_dir, results_json=results_json)
+    jobs = build_postmortem_jobs(dossier, model_override=model_override)
+    if only_tags:
+        want = set(only_tags)
+        unknown = sorted(want - set(REQUIRED_SUBAGENTS))
+        if unknown:
+            raise ValueError(f"unknown sub-agent tag(s): {unknown} (valid: {list(REQUIRED_SUBAGENTS)})")
+        jobs = [j for j in jobs if j[0] in want]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "triage_dossier.json").write_text(json.dumps(dossier, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "triage_dossier.md").write_text(format_dossier_markdown(dossier), encoding="utf-8")
+
+    disp_path = out_dir / "dispositions.json"
+    if not disp_path.exists():
+        disp_payload = {
+            "run_dir": str(run_dir),
+            "valid_statuses": list(VALID_DISPOSITION_STATUSES),
+            "items": dossier["required_dispositions"],
+        }
+        disp_path.write_text(json.dumps(disp_payload, indent=2) + "\n", encoding="utf-8")
+
+    if dry_run:
+        for tag, model, sys_p, usr_p in jobs:
+            print(f"DRY_RUN {tag:26s} {model:30s} sys={len(sys_p):4d}c usr={len(usr_p):6d}c clusters={dossier['n_clusters']} req_disp={len(dossier['required_dispositions'])}")
+        return {"dossier": dossier, "agents": [], "total_cost_usd": 0.0, "out_dir": str(out_dir)}
+
+    api_key = "" if chat_fn is not None else run_suite.load_openrouter_key()
+    toolset = PostmortemToolset(repo, run_dir, allow_repro=allow_repro)
+
+    def _exec(job):
+        tag, model, sys_p, usr_p = job
+        res = run_tool_subagent(
+            tag, model, sys_p, usr_p, toolset, api_key,
+            max_turns=max_turns, max_cost_usd=max_cost_per_agent, chat_fn=chat_fn,
+        )
+        header = (
+            f"# {tag} ({model}, {res['turns']} turns, {res['api_s']:.1f}s API, "
+            f"{sum(len(s['tool_calls']) for s in res['trace'])} tool calls, ${res['cost_usd']:.4f})\n\n"
+        )
+        (out_dir / f"{tag}.md").write_text(header + res["content"] + "\n", encoding="utf-8")
+        (out_dir / f"{tag}.trace.json").write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+        return res
+
+    agents = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+        futs = [ex.submit(_exec, j) for j in jobs]
+        for fut in concurrent.futures.as_completed(futs):
+            res = fut.result()
+            agents.append(res)
+            n_tc = sum(len(s["tool_calls"]) for s in res["trace"])
+            print(
+                f"{res['tag']:26s} {res['model']:30s} turns={res['turns']:2d} tools={n_tc:2d} "
+                f"api={res['api_s']:5.1f}s ${res['cost_usd']:.4f} -> {out_dir / (res['tag'] + '.md')}",
+                flush=True,
+            )
+
+    all_agents_by_tag: dict[str, dict] = {}
+    for tag in REQUIRED_SUBAGENTS:
+        tp = out_dir / f"{tag}.trace.json"
+        if tp.is_file():
+            try:
+                all_agents_by_tag[tag] = json.loads(tp.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+    for a in agents:
+        all_agents_by_tag[a["tag"]] = a
+    merged_agents = [all_agents_by_tag[t] for t in sorted(all_agents_by_tag.keys())]
+    tot_cost = round(sum(float(a.get("cost_usd") or 0.0) for a in merged_agents), 4)
+    run_cost = round(sum(a["cost_usd"] for a in agents), 4)
+    sum_lines = [
+        f"# Crucible Post-Mortem Summary: `{run_dir.name}`",
+        "",
+        f"- **Failing rounds / clusters:** {dossier['n_failing_rounds']} / {dossier['n_clusters']}",
+        f"- **Required dispositions:** {len(dossier['required_dispositions'])} (edit `{disp_path.name}` before finalizing Step 10 report)",
+        f"- **Sub-agent spend (all active reports):** `${tot_cost:.4f}` (this invocation: `${run_cost:.4f}`)",
+        "",
+        "| Sub-Agent | Model | Turns | Tool Calls | API s | Cost | Report |",
+        "| --- | --- | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for a in merged_agents:
+        n_tc = sum(len(s.get("tool_calls") or []) for s in (a.get("trace") or []))
+        sum_lines.append(
+            f"| `{a['tag']}` | `{a['model']}` | {a['turns']} | {n_tc} | {a['api_s']}s | ${a['cost_usd']:.4f} | `{a['tag']}.md` |"
+        )
+    (out_dir / "POSTMORTEM-SUMMARY.md").write_text("\n".join(sum_lines) + "\n", encoding="utf-8")
+    print(f"TOTAL_POSTMORTEM_USD={run_cost:.4f} (ALL_REPORTS_USD={tot_cost:.4f})")
+    return {"dossier": dossier, "agents": agents, "total_cost_usd": run_cost, "out_dir": str(out_dir)}
+
+
+def validate_postmortem_gate(postmortem_dir: pathlib.Path) -> tuple[bool, list[str], dict]:
+    """Verify all 4 sub-agent reports exist and 100% of required dispositions are resolved."""
+    errors: list[str] = []
+    if not postmortem_dir.is_dir():
+        return False, [f"postmortem directory not found: {postmortem_dir}"], {}
+    for tag in REQUIRED_SUBAGENTS:
+        fp = postmortem_dir / f"{tag}.md"
+        if not fp.is_file():
+            errors.append(f"missing sub-agent report: {fp.name}")
+        elif len(fp.read_text(encoding="utf-8", errors="replace").strip()) < 200:
+            errors.append(f"sub-agent report too short (<200 chars): {fp.name}")
+    disp_path = postmortem_dir / "dispositions.json"
+    disp_data: dict = {}
+    if not disp_path.is_file():
+        errors.append("missing dispositions.json")
+    else:
+        try:
+            disp_data = json.loads(disp_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"invalid dispositions.json: {exc}")
+        items = disp_data.get("items") if isinstance(disp_data, dict) else None
+        if not isinstance(items, list):
+            errors.append("dispositions.json missing `items` list")
+        else:
+            for item in items:
+                iid = item.get("id", "<missing id>")
+                st = item.get("status", "open")
+                note = str(item.get("note") or "").strip()
+                if st not in VALID_DISPOSITION_STATUSES:
+                    errors.append(f"open disposition `{iid}`: status=`{st}` (must be one of {VALID_DISPOSITION_STATUSES})")
+                elif not note:
+                    errors.append(f"disposition `{iid}` has status=`{st}` but empty `note`")
+                elif st == "fixed" and not str(item.get("commit") or "").strip():
+                    errors.append(f"disposition `{iid}` has status=`fixed` but empty `commit`")
+                elif st == "proposal" and not str(item.get("proposal_path") or "").strip():
+                    errors.append(f"disposition `{iid}` has status=`proposal` but empty `proposal_path`")
+    return (len(errors) == 0), errors, disp_data
+
+
+def format_dispositions_markdown(disp_data: dict) -> str:
+    items = (disp_data or {}).get("items") or []
+    if not items:
+        return ""
+    lines = [
+        "### Post-Mortem Disposition Gate (100% of Required Clusters & Anomalies)",
+        "| ID | Category | Count (Final) | Status | Ref / Note |",
+        "| --- | --- | ---: | --- | --- |",
+    ]
+    for it in items:
+        ref = it.get("commit") or it.get("proposal_path") or ""
+        note = str(it.get("note") or "").replace("|", "/")[:120]
+        ref_note = f"`{ref}` — {note}" if ref else note
+        lines.append(
+            f"| `{it.get('id')}` | `{it.get('category')}` | {it.get('count', 0)} ({it.get('final_round_count', 0)}) | "
+            f"`{it.get('status')}` | {ref_note} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+
+
+

@@ -2,11 +2,12 @@
 """Deterministic automation CLI for The Ode Crucible (`paper/EXPERIMENTS/CRUCIBLE-LOOP.md`).
 
 Subcommands:
-  audit   BASE..HEAD --out DIR      Steps 1-2: 4 parallel zero-history bug & Wirth simplicity audits
-  prereg  SUITE_JSON [--out MD]     Step 3: generate pre-registration markdown with exact BLAKE3 digests
-  triage  RUN_DIR [--results JSON]  Steps 4-8: deterministic Meta / Verifier / Compiler+Docs triage
-  report  RUN_ID --results JSON     Steps 9-10: scaffold 3-layer + 9-step report with counted metrics
-  hygiene FILE [FILE ...]           Cross-cutting: public hygiene regex + commit-msg <=74-char check
+  audit      BASE..HEAD --out DIR      Steps 1-2: 4 parallel zero-history bug & Wirth simplicity audits
+  prereg     SUITE_JSON [--out MD]     Step 3: generate pre-registration markdown with exact BLAKE3 digests
+  triage     RUN_DIR [--results JSON]  Steps 4-9: deterministic full-coverage dossier & failure clustering
+  postmortem RUN_DIR --out-dir DIR     Steps 4-9: 4 parallel zero-history tool-using read-only sub-agents + gate
+  report     RUN_ID --results JSON     Step 10: scaffold 3-layer report (enforces postmortem gate when --postmortem-dir given)
+  hygiene    FILE [FILE ...]           Cross-cutting: public hygiene regex + commit-msg <=74-char check
 """
 import argparse
 import collections
@@ -23,6 +24,7 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
+import crucible_postmortem
 import run_suite
 
 HYGIENE_RE = re.compile(
@@ -224,6 +226,7 @@ def triage_run(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) 
             if pat.search(txt):
                 smell_hits[sname].append(dp.name)
 
+    dossier = crucible_postmortem.extract_postmortem_dossier(run_dir, results_json=results_json)
     summary = {
         "run_dir": str(run_dir),
         "cells": cells_meta,
@@ -231,6 +234,11 @@ def triage_run(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) 
         "use_hashes": dict(use_counts.most_common()),
         "smell_hits": {k: sorted(v) for k, v in sorted(smell_hits.items())},
         "parity_mismatches": parity_mismatches,
+        "failure_clusters": dossier["failure_clusters"],
+        "meta_profile": dossier["meta_profile"],
+        "native_anomalies": dossier["native_anomalies"],
+        "passing_anomalies": dossier["passing_anomalies"],
+        "required_dispositions": dossier["required_dispositions"],
     }
     if results_json and results_json.exists():
         with results_json.open("r", encoding="utf-8") as f:
@@ -270,6 +278,12 @@ def format_triage_markdown(summary: dict) -> str:
             lines.append(f"- **`{sname}`** ({len(files)}): {', '.join(files[:6])}")
     else:
         lines.append("- Zero known smell patterns triggered.")
+    if summary.get("failure_clusters"):
+        lines += ["", f"## 4. Full Failure Clusters ({len(summary['failure_clusters'])} clusters, {len(summary.get('required_dispositions') or [])} required dispositions)"]
+        for cl in summary["failure_clusters"][:20]:
+            lines.append(
+                f"- `{cl['cluster_id']}` [`{cl['category']}`] count={cl['count']} (final={cl['final_round_count']}): `{cl['signature']}`"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -635,7 +649,12 @@ def _parse_labeled_paths(specs: list[str]) -> list[tuple[str, list[pathlib.Path]
     return out
 
 
-def build_report_scaffold(run_id: str, results_json: pathlib.Path, triage_summary: dict | None = None) -> str:
+def build_report_scaffold(
+    run_id: str,
+    results_json: pathlib.Path,
+    triage_summary: dict | None = None,
+    disp_data: dict | None = None,
+) -> str:
     with results_json.open("r", encoding="utf-8") as f:
         rj = json.load(f)
     cells = rj.get("cells") or []
@@ -661,6 +680,10 @@ def build_report_scaffold(run_id: str, results_json: pathlib.Path, triage_summar
         "## 3. Ode Language Learnings & Step 9 Residual Failure RCA",
         "- <fill root causes of surviving failures>",
     ]
+    if disp_data:
+        lines += ["", crucible_postmortem.format_dispositions_markdown(disp_data).rstrip()]
+    else:
+        lines += ["", "> NOTE: Draft scaffold only — run `crucible.py postmortem RUN_DIR --out-dir DIR`, resolve `dispositions.json`, and re-run `crucible.py report ... --postmortem-dir DIR` before finalizing."]
     if triage_summary and triage_summary.get("smell_hits"):
         lines += ["", "### Automated Smell Hits", *(f"- `{k}`: {len(v)} files" for k, v in triage_summary["smell_hits"].items())]
     return "\n".join(lines) + "\n"
@@ -691,10 +714,23 @@ def main(argv=None) -> int:
     p_aud.add_argument("--dry-run", action="store_true")
     p_aud.add_argument("paths", nargs="*")
 
+    p_pm = sub.add_parser("postmortem", help="Steps 4-9: run 4 parallel read-only tool-using sub-agents + disposition checklist")
+    p_pm.add_argument("run_dir", nargs="?", default=None, help="Fetched Crucible run directory")
+    p_pm.add_argument("--out-dir", default=None, help="Output directory for dossier, sub-agent reports, and dispositions.json")
+    p_pm.add_argument("--results", default=None)
+    p_pm.add_argument("--model", default=None, help="Override model for selected sub-agents")
+    p_pm.add_argument("--only", default=None, help="Comma-separated subset of sub-agent tags to run")
+    p_pm.add_argument("--max-turns", type=int, default=14)
+    p_pm.add_argument("--max-cost-per-agent", type=float, default=2.50)
+    p_pm.add_argument("--no-repro", action="store_true", help="Disable live ode_tool.py repro tool")
+    p_pm.add_argument("--dry-run", action="store_true", help="Write dossier & dispositions template and print planned jobs without API calls")
+    p_pm.add_argument("--check-gate", default=None, help="Validate completed postmortem directory (4 reports + 0 open dispositions)")
+
     p_rep = sub.add_parser("report", help="Scaffold 3-layer + 9-step report from results JSON")
     p_rep.add_argument("run_id")
     p_rep.add_argument("--results", required=True)
     p_rep.add_argument("--run-dir", default=None)
+    p_rep.add_argument("--postmortem-dir", default=None, help="Enforce Steps 4-9 postmortem gate and embed dispositions table")
 
     p_sum = sub.add_parser("summary", help="Deterministically extract 2D Models x Tasks matrices and per-task $/API/Ode-tool scoreboards")
     p_sum.add_argument("--all-crucibles", action="store_true", help="Auto-discover paper/EXPERIMENTS/results-crucible*.json in natural order")
@@ -722,9 +758,41 @@ def main(argv=None) -> int:
             args.rev_range, pathlib.Path(args.out_dir),
             paths=args.paths or None, mode=args.mode, proposal=prop_p, dry_run=args.dry_run,
         )
+    if args.cmd == "postmortem":
+        if args.check_gate:
+            ok, errs, disp = crucible_postmortem.validate_postmortem_gate(pathlib.Path(args.check_gate))
+            if ok:
+                n_it = len((disp or {}).get("items") or [])
+                print(f"POSTMORTEM_GATE_OK ({n_it} required items resolved)")
+                return 0
+            for e in errs:
+                print(f"GATE_FAIL: {e}", file=sys.stderr)
+            return 1
+        if not args.run_dir or not args.out_dir:
+            ap.error("postmortem requires RUN_DIR and --out-dir DIR (or --check-gate DIR)")
+        only_tags = [t.strip() for t in args.only.split(",") if t.strip()] if args.only else None
+        crucible_postmortem.run_postmortem(
+            pathlib.Path(args.run_dir),
+            pathlib.Path(args.out_dir),
+            results_json=pathlib.Path(args.results) if args.results else None,
+            model_override=args.model,
+            only_tags=only_tags,
+            max_turns=args.max_turns,
+            max_cost_per_agent=args.max_cost_per_agent,
+            allow_repro=not args.no_repro,
+            dry_run=args.dry_run,
+        )
+        return 0
     if args.cmd == "report":
+        disp_data = None
+        if args.postmortem_dir:
+            ok, errs, disp_data = crucible_postmortem.validate_postmortem_gate(pathlib.Path(args.postmortem_dir))
+            if not ok:
+                for e in errs:
+                    print(f"GATE_FAIL: {e}", file=sys.stderr)
+                return 1
         tri = triage_run(pathlib.Path(args.run_dir)) if args.run_dir else None
-        print(build_report_scaffold(args.run_id, pathlib.Path(args.results), tri), end="")
+        print(build_report_scaffold(args.run_id, pathlib.Path(args.results), tri, disp_data=disp_data), end="")
         return 0
     if args.cmd == "summary":
         crucibles = discover_crucible_results() if args.all_crucibles else []
