@@ -1,0 +1,80 @@
+// Verifier-in-Ode Stage 22 real-world dual-ISA audit subject:
+// Compiled to native ELF64 on BOTH x86-64 and AArch64, dual-verified by Lean 4
+// (`odeverify`) and Rust (`ode-verify2`), and audited as raw ELF64 binaries by
+// Stage 22 (`v_verify_selfhost22_elf64`). Exercises in real compiled code:
+//   - AArch64 AAPCS64 callee-saved registers (`x19..x22`) saved/restored via
+//     `str/ldr x19..x22, [sp, #8..32]` around a direct `bl` helper call with
+//     multiple early-return and main-return epilogues, plus System V AMD64
+//     callee-saved frames (`push`/`pop`) on x86-64
+//   - High-register `ldrb`/`ldr32`/`ldr64`, ALU, compares, and wide left shift
+//     `<< 20` (`lsl xD, xS, #20`, `OP_SHL_IMM = 25` with `sh = 20 > 15`)
+//   - Local stack slots coexisting safely above protected callee-save slots.
+
+def u32_le(b, i) {
+    b[i] + 256 * b[i + 1] + 65536 * b[i + 2] + 16777216 * b[i + 3]
+}
+
+def u64_le(b, i) {
+    u32_le(b, i) + 4294967296 * u32_le(b, i + 4)
+}
+
+def mix_hi_spec(a, b, c, d) {
+    if a + b < c + d then a + b + d else c + d + a
+}
+
+def probe22_spec(hdr, n, off) {
+    if n < 32 || off > 8 then 0
+    else if hdr[0] + hdr[1] > 300 then 2
+    else mix_hi_spec(hdr[0], hdr[1], u32_le(hdr, off + 4) & 255, hdr[3])
+         + hdr[2] * 1048576
+         + (u64_le(hdr, 16) & 255)
+         + (hdr[2] + hdr[4])
+         + (hdr[0] + hdr[4] + 3)
+         + (hdr[1] + hdr[4] + 5)
+         + (hdr[3] + hdr[4] + 7)
+}
+
+fn mix_hi22(a: u64, b: u64, c: u64, d: u64) -> u64
+    requires a < 256, b < 256, c < 256, d < 256
+    returns mix_hi_spec(a, b, c, d) below 1024
+    trace depends on a, b, c, d
+    stack 0
+{
+    let t0: u64 := a + b
+    let t1: u64 := c + d
+    let t2: u64 := t0 + d
+    let t3: u64 := t1 + a
+    let t4: u64 := t0 & 255
+    let t5: u64 := t1 & 255
+    let t6: u64 := t4 + t5
+    if t6 > 9999 { return 0 }
+    if t0 < t1 { return t2 }
+    return t3
+}
+
+fn selfhost_probe22(
+    hdr: n bytes, n: number, off: number
+) -> u64
+    requires n <= 4096, off <= 64
+    returns probe22_spec(hdr, n, off)
+    trace depends on hdr, n, off
+    stack 160
+{
+    if n < 32 { return 0 }
+    if off > 8 { return 0 }
+    let b0: u64 := hdr[0]
+    let b1: u64 := hdr[1]
+    let b2: u64 := hdr[2]
+    let b3: u64 := hdr[3]
+    let b4: u64 := hdr[4]
+    let w1: u64 := hdr.u32(off + 4) & 255
+    stack let s_tail: u64 := hdr.u64(16) & 255
+    let d0: u64 := b2 + b4
+    let d1: u64 := b0 + b4 + 3
+    let d2: u64 := b1 + b4 + 5
+    let d3: u64 := b3 + b4 + 7
+    if b0 + b1 > 300 { return 2 }
+    let m: u64 := mix_hi22(b0, b1, w1, b3)
+    let hi: u64 := b2 << 20
+    return m + hi + s_tail + d0 + d1 + d2 + d3
+}
