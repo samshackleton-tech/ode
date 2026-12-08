@@ -2278,7 +2278,167 @@ theorem symShuffle_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {ar
         · rw [dn 3 (by show _ < 4; omega), hdx 3 (by omega)]; rfl
   · exact (refuse_ok h).elim
 
-/-- `pick4`, `blend4`, `blend_halves`: what the verifier takes the four words to be, the machine sets. -/
+private theorem shr_or_shl_eq_xor {l h s : Nat} (hl : l < W32) (hs2 : s < 32) :
+    (l >>> s) ||| ((h <<< (32 - s)) % W32) = (l >>> s) ^^^ ((h <<< (32 - s)) % W32) := by
+  apply Nat.eq_of_testBit_eq
+  intro j
+  rw [Nat.testBit_or, Nat.testBit_xor]
+  by_cases hj : j < 32 - s
+  · have hsh : ((h <<< (32 - s)) % W32).testBit j = false := by
+      have : (h <<< (32 - s)) % (2 ^ 32) = (h <<< (32 - s)) % W32 := rfl
+      rw [← this, Nat.testBit_mod_two_pow, Nat.testBit_shiftLeft]
+      simp [show ¬(32 - s ≤ j) by omega]
+    rw [hsh]; simp
+  · have hsr : (l >>> s).testBit j = false := by
+      rw [Nat.testBit_shiftRight]
+      exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hl (Nat.pow_le_pow_right (by omega) (by omega)))
+    rw [hsr]; simp
+
+private theorem wXar64Pair_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab}
+    {a0 a1 b0 b1 k : Nat}
+    (ok : TableOk nv t.list) (hinp : ∀ j o, inp j o < W32)
+    (ha0 : a0 < t.list.length) (ha1 : a1 < t.list.length)
+    (hb0 : b0 < t.list.length) (hb1 : b1 < t.list.length) :
+    let res := wXar64Pair a0 a1 b0 b1 k t
+    let want := xar64Pair (den inp ρ t.list a0) (den inp ρ t.list a1) (den inp ρ t.list b0) (den inp ρ t.list b1) k
+    Ext t.list res.2.list ∧ TableOk nv res.2.list ∧
+    res.1.1 < res.2.list.length ∧ res.1.2 < res.2.list.length ∧
+    den inp ρ res.2.list res.1.1 = want.1 ∧ den inp ρ res.2.list res.1.2 = want.2 := by
+  unfold wXar64Pair xar64Pair
+  dsimp only
+  have sl := wXor_step (inp := inp) (ρ := ρ) ok ha0 hb0
+  have sh := wXor_step (inp := inp) (ρ := ρ) sl.ok (Nat.lt_of_lt_of_le ha1 sl.ext.le) (Nat.lt_of_lt_of_le hb1 sl.ext.le)
+  have e02 : Ext t.list (wXor a1 b1 (wXor a0 b0 t).2).2.list := Ext.trans sl.ext sh.ext
+  have hl_lt : (wXor a0 b0 t).1 < (wXor a1 b1 (wXor a0 b0 t).2).2.list.length := Nat.lt_of_lt_of_le sl.lt sh.ext.le
+  have hl_den : den inp ρ (wXor a1 b1 (wXor a0 b0 t).2).2.list (wXor a0 b0 t).1 =
+      den inp ρ t.list a0 ^^^ den inp ρ t.list b0 := by
+    rw [den_ext sl.ok.wf sh.ext sl.lt, sl.den]
+  have hh_den : den inp ρ (wXor a1 b1 (wXor a0 b0 t).2).2.list (wXor a1 b1 (wXor a0 b0 t).2).1 =
+      den inp ρ t.list a1 ^^^ den inp ρ t.list b1 := by
+    rw [sh.den, den_ext ok.wf sl.ext ha1, den_ext ok.wf sl.ext hb1]
+  have hl_w32 : den inp ρ t.list a0 ^^^ den inp ρ t.list b0 < W32 := by
+    rw [← hl_den]; exact den_lt sh.ok.wf hinp sh.ok.rotrs _
+  have hh_w32 : den inp ρ t.list a1 ^^^ den inp ρ t.list b1 < W32 := by
+    rw [← hh_den]; exact den_lt sh.ok.wf hinp sh.ok.rotrs _
+  by_cases hs0 : k % 64 = 0
+  · simp only [hs0, beq_self_eq_true, ↓reduceIte]
+    exact ⟨e02, sh.ok, hl_lt, sh.lt, hl_den, hh_den⟩
+  · simp only [hs0, beq_iff_eq, ↓reduceIte]
+    by_cases hs32 : k % 64 = 32
+    · simp only [hs32, ↓reduceIte]
+      exact ⟨e02, sh.ok, sh.lt, hl_lt, hh_den, hl_den⟩
+    · simp only [hs32, ↓reduceIte]
+      by_cases hslt : k % 64 < 32
+      · simp only [hslt, ↓reduceIte]
+        by_cases heq : (wXor a0 b0 t).1 = (wXor a1 b1 (wXor a0 b0 t).2).1
+        · simp only [heq, ↓reduceIte]
+          have hval : den inp ρ t.list a0 ^^^ den inp ρ t.list b0 = den inp ρ t.list a1 ^^^ den inp ρ t.list b1 := by
+            rw [← hl_den, ← hh_den, heq]
+          have sr := wRotr_step (inp := inp) (ρ := ρ) sh.ok sh.lt (by omega : k % 64 ≤ 32)
+          have hrot : (den inp ρ t.list a1 ^^^ den inp ρ t.list b1) >>> (k % 64) |||
+              ((den inp ρ t.list a1 ^^^ den inp ρ t.list b1) <<< (32 - k % 64)) % W32 =
+              rotr (den inp ρ t.list a1 ^^^ den inp ρ t.list b1) (k % 64) := by
+            rw [Nat.or_comm, shl_or_shr hh_w32 (by omega)]
+          refine ⟨Ext.trans e02 sr.ext, sr.ok, sr.lt, sr.lt, ?_, ?_⟩
+          · rw [sr.den, hh_den, hval, hrot]
+          · rw [sr.den, hh_den, hval, hrot]
+        · simp only [heq, ↓reduceIte]
+          have s1 := wShr_step (inp := inp) (ρ := ρ) (n := k % 64) sh.ok hl_lt
+          have s2 := wShl_step (inp := inp) (ρ := ρ) (n := 32 - k % 64) s1.ok (Nat.lt_of_lt_of_le sh.lt s1.ext.le)
+          have s3 := wXor_step (inp := inp) (ρ := ρ) s2.ok (Nat.lt_of_lt_of_le s1.lt s2.ext.le) s2.lt
+          have e25 := Ext.trans s1.ext (Ext.trans s2.ext s3.ext)
+          have s4 := wShr_step (inp := inp) (ρ := ρ) (n := k % 64) s3.ok (Nat.lt_of_lt_of_le sh.lt e25.le)
+          have s5 := wShl_step (inp := inp) (ρ := ρ) (n := 32 - k % 64) s4.ok (Nat.lt_of_lt_of_le hl_lt (Ext.trans e25 s4.ext).le)
+          have s6 := wXor_step (inp := inp) (ρ := ρ) s5.ok (Nat.lt_of_lt_of_le s4.lt s5.ext.le) s5.lt
+          have e58 := Ext.trans s4.ext (Ext.trans s5.ext s6.ext)
+          refine ⟨Ext.trans e02 (Ext.trans e25 e58), s6.ok, Nat.lt_of_lt_of_le s3.lt e58.le, s6.lt, ?_, ?_⟩
+          · rw [den_ext s3.ok.wf e58 s3.lt, s3.den, den_ext s1.ok.wf s2.ext s1.lt, s1.den, s2.den,
+                den_ext sh.ok.wf s1.ext sh.lt, hl_den, hh_den, shr_or_shl_eq_xor hl_w32 hslt]
+          · rw [s6.den, den_ext s4.ok.wf s5.ext s4.lt, s4.den, s5.den,
+                den_ext sh.ok.wf e25 sh.lt, den_ext sh.ok.wf (Ext.trans e25 s4.ext) hl_lt,
+                hl_den, hh_den, shr_or_shl_eq_xor hh_w32 hslt]
+      · simp only [hslt, ↓reduceIte]
+        have hr_lt : k % 64 - 32 < 32 := by omega
+        by_cases heq : (wXor a0 b0 t).1 = (wXor a1 b1 (wXor a0 b0 t).2).1
+        · simp only [heq, ↓reduceIte]
+          have hval : den inp ρ t.list a0 ^^^ den inp ρ t.list b0 = den inp ρ t.list a1 ^^^ den inp ρ t.list b1 := by
+            rw [← hl_den, ← hh_den, heq]
+          have sr := wRotr_step (inp := inp) (ρ := ρ) sh.ok sh.lt (by omega : k % 64 - 32 ≤ 32)
+          have hrot : (den inp ρ t.list a1 ^^^ den inp ρ t.list b1) >>> (k % 64 - 32) |||
+              ((den inp ρ t.list a1 ^^^ den inp ρ t.list b1) <<< (32 - (k % 64 - 32))) % W32 =
+              rotr (den inp ρ t.list a1 ^^^ den inp ρ t.list b1) (k % 64 - 32) := by
+            rw [Nat.or_comm, shl_or_shr hh_w32 (by omega)]
+          refine ⟨Ext.trans e02 sr.ext, sr.ok, sr.lt, sr.lt, ?_, ?_⟩
+          · rw [sr.den, hh_den, hval, hrot]
+          · rw [sr.den, hh_den, hval, hrot]
+        · simp only [heq, ↓reduceIte]
+          have s1 := wShr_step (inp := inp) (ρ := ρ) (n := k % 64 - 32) sh.ok sh.lt
+          have s2 := wShl_step (inp := inp) (ρ := ρ) (n := 32 - (k % 64 - 32)) s1.ok (Nat.lt_of_lt_of_le hl_lt s1.ext.le)
+          have s3 := wXor_step (inp := inp) (ρ := ρ) s2.ok (Nat.lt_of_lt_of_le s1.lt s2.ext.le) s2.lt
+          have e25 := Ext.trans s1.ext (Ext.trans s2.ext s3.ext)
+          have s4 := wShr_step (inp := inp) (ρ := ρ) (n := k % 64 - 32) s3.ok (Nat.lt_of_lt_of_le hl_lt e25.le)
+          have s5 := wShl_step (inp := inp) (ρ := ρ) (n := 32 - (k % 64 - 32)) s4.ok (Nat.lt_of_lt_of_le sh.lt (Ext.trans e25 s4.ext).le)
+          have s6 := wXor_step (inp := inp) (ρ := ρ) s5.ok (Nat.lt_of_lt_of_le s4.lt s5.ext.le) s5.lt
+          have e58 := Ext.trans s4.ext (Ext.trans s5.ext s6.ext)
+          refine ⟨Ext.trans e02 (Ext.trans e25 e58), s6.ok, Nat.lt_of_lt_of_le s3.lt e58.le, s6.lt, ?_, ?_⟩
+          · rw [den_ext s3.ok.wf e58 s3.lt, s3.den, den_ext s1.ok.wf s2.ext s1.lt, s1.den, s2.den,
+                den_ext sh.ok.wf s1.ext hl_lt, hl_den, hh_den, shr_or_shl_eq_xor hh_w32 hr_lt]
+          · rw [s6.den, den_ext s4.ok.wf s5.ext s4.lt, s4.den, s5.den,
+                den_ext sh.ok.wf e25 hl_lt, den_ext sh.ok.wf (Ext.trans e25 s4.ext) sh.lt,
+                hl_den, hh_den, shr_or_shl_eq_xor hl_w32 hr_lt]
+
+private theorem wXar64_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab}
+    {x y : List Nat} {k : Nat}
+    (ok : TableOk nv t.list) (hinp : ∀ j o, inp j o < W32)
+    (hx : ∀ i ∈ x, i < t.list.length) (hy : ∀ i ∈ y, i < t.list.length)
+    (lx : x.length = 4) (ly : y.length = 4) :
+    let res := wXar64 x y k t
+    let want := xar64 (x.map (den inp ρ t.list)) (y.map (den inp ρ t.list)) k
+    Ext t.list res.2.list ∧ TableOk nv res.2.list ∧
+    (∀ i ∈ res.1, i < res.2.list.length) ∧
+    ∀ j, j < 4 → want.getD j 0 = den inp ρ res.2.list (res.1.getD j 0) := by
+  unfold wXar64 xar64
+  dsimp only
+  have hx0 : x.getD 0 0 < t.list.length := hx _ (getD4_mem lx (by omega))
+  have hx1 : x.getD 1 0 < t.list.length := hx _ (getD4_mem lx (by omega))
+  have hx2 : x.getD 2 0 < t.list.length := hx _ (getD4_mem lx (by omega))
+  have hx3 : x.getD 3 0 < t.list.length := hx _ (getD4_mem lx (by omega))
+  have hy0 : y.getD 0 0 < t.list.length := hy _ (getD4_mem ly (by omega))
+  have hy1 : y.getD 1 0 < t.list.length := hy _ (getD4_mem ly (by omega))
+  have hy2 : y.getD 2 0 < t.list.length := hy _ (getD4_mem ly (by omega))
+  have hy3 : y.getD 3 0 < t.list.length := hy _ (getD4_mem ly (by omega))
+  obtain ⟨e1, ok1, lt0, lt1, d0, d1⟩ := wXar64Pair_step (inp := inp) (ρ := ρ) (k := k) ok hinp hx0 hx1 hy0 hy1
+  obtain ⟨e2, ok2, lt2, lt3, d2, d3⟩ := wXar64Pair_step (inp := inp) (ρ := ρ) (k := k) ok1 hinp
+    (Nat.lt_of_lt_of_le hx2 e1.le) (Nat.lt_of_lt_of_le hx3 e1.le)
+    (Nat.lt_of_lt_of_le hy2 e1.le) (Nat.lt_of_lt_of_le hy3 e1.le)
+  have hxm : ∀ j, j < 4 → (x.map (den inp ρ t.list)).getD j 0 = den inp ρ t.list (x.getD j 0) := by
+    intro j hj; simp [List.getD, show j < x.length by omega]
+  have hym : ∀ j, j < 4 → (y.map (den inp ρ t.list)).getD j 0 = den inp ρ t.list (y.getD j 0) := by
+    intro j hj; simp [List.getD, show j < y.length by omega]
+  refine ⟨Ext.trans e1 e2, ok2, ?_, ?_⟩
+  · intro i mi
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at mi
+    rcases mi with rfl | rfl | rfl | rfl
+    · exact Nat.lt_of_lt_of_le lt0 e2.le
+    · exact Nat.lt_of_lt_of_le lt1 e2.le
+    · exact lt2
+    · exact lt3
+  · intro j hj
+    rcases lt4 hj with rfl | rfl | rfl | rfl
+    · have g0 : ∀ a b c d : Nat, [a, b, c, d].getD 0 0 = a := fun _ _ _ _ => rfl
+      rw [g0, g0, hxm 0 (by omega), hxm 1 (by omega), hym 0 (by omega), hym 1 (by omega),
+          den_ext ok1.wf e2 lt0, d0]
+    · have g1 : ∀ a b c d : Nat, [a, b, c, d].getD 1 0 = b := fun _ _ _ _ => rfl
+      rw [g1, g1, hxm 0 (by omega), hxm 1 (by omega), hym 0 (by omega), hym 1 (by omega),
+          den_ext ok1.wf e2 lt1, d1]
+    · have g2 : ∀ a b c d : Nat, [a, b, c, d].getD 2 0 = c := fun _ _ _ _ => rfl
+      rw [g2, g2, hxm 2 (by omega), hxm 3 (by omega), hym 2 (by omega), hym 3 (by omega),
+          d2, den_ext ok.wf e1 hx2, den_ext ok.wf e1 hx3, den_ext ok.wf e1 hy2, den_ext ok.wf e1 hy3]
+    · have g3 : ∀ a b c d : Nat, [a, b, c, d].getD 3 0 = d := fun _ _ _ _ => rfl
+      rw [g3, g3, hxm 2 (by omega), hxm 3 (by omega), hym 2 (by omega), hym 3 (by omega),
+          d3, den_ext ok.wf e1 hx2, den_ext ok.wf e1 hx3, den_ext ok.wf e1 hy2, den_ext ok.wf e1 hy3]
+
+/-- `pick4`, `blend4`, `blend_halves`, `xar64`: what the verifier takes the four words to be, the machine sets. -/
 theorem symMoved_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f : String} {args : List Expr} {l : List Nat}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symMoved bind s f args items = .ok ((l, s1), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
@@ -2402,7 +2562,27 @@ theorem symMoved_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f : 
                 · exact hdy 3 (by omega)
                 · exact hdx 3 (by omega)
           next => exact (refuse_ok h).elim
-        next => exact (refuse_ok h).elim
+        next hh =>
+          split at h
+          next hxar =>
+            have fe : f = "xar64" := by simpa using hxar
+            subst fe
+            obtain ⟨rfl, rfl⟩ := pure_pair h
+            obtain ⟨e, ok, lt, dn⟩ := wXar64_step (inp := inpOf ctx s0) (ρ := ρ) (k := iv.toNat) wf.words.ok (inpOf_lt ctx s0) ltx lty lenx leny
+            have hxmap : x.map (den (inpOf ctx s0) ρ s.terms) = [st.vec rx 0, st.vec rx 1, st.vec rx 2, st.vec rx 3] := by
+              rcases x with _ | ⟨x0, _ | ⟨x1, _ | ⟨x2, _ | ⟨x3, _ | _⟩⟩⟩⟩ <;> simp at lenx
+              simp only [List.map_cons, List.map_nil]
+              rw [hdx 0 (by omega), hdx 1 (by omega), hdx 2 (by omega), hdx 3 (by omega)]; rfl
+            have hymap : y.map (den (inpOf ctx s0) ρ s.terms) = [st.vec ry 0, st.vec ry 1, st.vec ry 2, st.vec ry 3] := by
+              rcases y with _ | ⟨y0, _ | ⟨y1, _ | ⟨y2, _ | ⟨y3, _ | _⟩⟩⟩⟩ <;> simp at leny
+              simp only [List.map_cons, List.map_nil]
+              rw [hdy 0 (by omega), hdy 1 (by omega), hdy 2 (by omega), hdy 3 (by omega)]; rfl
+            refine ⟨ρ, Carried.terms H wf e ok,
+              xar64 [st.vec rx 0, st.vec rx 1, st.vec rx 2, st.vec rx 3]
+                    [st.vec ry 0, st.vec ry 1, st.vec ry 2, st.vec ry 3] iv.toNat, ?_, lt, ?_⟩
+            · simp [lanesOf, hvx, hvy, vi]
+            · rw [← hxmap, ← hymap]; exact dn
+          next => exact (refuse_ok h).elim
   · exact (refuse_ok h).elim
 
 /-- Soundness of symbolic SHA-256 combinators (`sha256msg1/2`, `sha256su1`, `sha256rnds2`, `sha256h/h2`). -/

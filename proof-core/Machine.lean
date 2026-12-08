@@ -328,6 +328,24 @@ def sha256H2 (x y wk : List Nat) : List Nat :=
   let (_, _, _, _, e4, f4, g4, h4) := sha256Round a3 b3 c3 d3 e3 f3 g3 h3 (wk.getD 3 0)
   [e4, f4, g4, h4]
 
+/-- One 64-bit lane pair `(a0, a1) ^^^ (b0, b1)` rotated right by `k % 64` bits, split into two 32-bit words. -/
+def xar64Pair (a0 a1 b0 b1 k : Nat) : Nat × Nat :=
+  let l := a0 ^^^ b0
+  let h := a1 ^^^ b1
+  let s := k % 64
+  if s = 0 then (l, h)
+  else if s = 32 then (h, l)
+  else if s < 32 then
+    ((l >>> s) ||| ((h <<< (32 - s)) % W32), (h >>> s) ||| ((l <<< (32 - s)) % W32))
+  else
+    let r := s - 32
+    ((h >>> r) ||| ((l <<< (32 - r)) % W32), (l >>> r) ||| ((h <<< (32 - r)) % W32))
+
+def xar64 (x y : List Nat) (k : Nat) : List Nat :=
+  let (r0, r1) := xar64Pair (x.getD 0 0) (x.getD 1 0) (y.getD 0 0) (y.getD 1 0) k
+  let (r2, r3) := xar64Pair (x.getD 2 0) (x.getD 3 0) (y.getD 2 0) (y.getD 3 0) k
+  [r0, r1, r2, r3]
+
 /-- Four lanes: what a vector register is set to, or what sixteen bytes of memory are (conc.py). -/
 def lanesOf (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List Nat)
   | .name n => vecArg bind s (.name n)
@@ -385,6 +403,7 @@ def lanesOf (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List Nat)
             if f == "pick4" then some [x.getD (i % 4) 0, x.getD (i / 4 % 4) 0, y.getD (i / 16 % 4) 0, y.getD (i / 64 % 4) 0]
             else if f == "blend4" then some ((List.range 4).map fun k => if i / 2 ^ k % 2 = 1 then y.getD k 0 else x.getD k 0)
             else if f == "blend_halves" then some (blendHalves x y i)
+            else if f == "xar64" then some (xar64 x y i)
             else none
           | _, _, _ => none
       | _ => none

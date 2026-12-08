@@ -179,7 +179,7 @@ def main():
         f.write("#ifdef __APPLE__\n#define SYM(x) _##x\n#else\n#define SYM(x) x\n#endif\n.text\n.p2align 2\n" + "\n".join(bodies)
                 + "\n.data\n.p2align 3\n.globl SYM(cases)\nSYM(cases):\n" + "\n".join(f"    .quad SYM(case_{n})" for n in range(len(todo))) + "\n")
     with open(os.path.join(work, "driver.c"), "w") as f: f.write(DRIVER)
-    subprocess.run(["clang", "-O1", "-o", os.path.join(work, "cross"), os.path.join(work, "driver.c"), os.path.join(work, "cases.S")], check=True)
+    subprocess.run(["clang", "-O1", "-march=armv8.2-a+sha2+sha3", "-o", os.path.join(work, "cross"), os.path.join(work, "driver.c"), os.path.join(work, "cases.S")], check=True)
     subprocess.run([os.path.join(work, "cross"), os.path.join(work, "cases.in"), os.path.join(work, "cases.out")], check=True)
     # the words clang wrote for the instances it assembled: each must be the word the table writes
     listing = subprocess.run(["objdump", "-d", os.path.join(work, "cross")], capture_output=True, text=True, check=True).stdout

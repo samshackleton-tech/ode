@@ -389,6 +389,50 @@ impl WordTab {
         let r4 = self.w_sha256_round(r3[0], r3[1], r3[2], r3[3], r3[4], r3[5], r3[6], r3[7], wk[3]);
         [r4[4], r4[5], r4[6], r4[7]]
     }
+
+    pub fn w_xar64_pair(&mut self, a0: usize, a1: usize, b0: usize, b1: usize, k: u64) -> (usize, usize) {
+        let l = self.w_xor(a0, b0);
+        let h = self.w_xor(a1, b1);
+        let s = (k % 64) as u32;
+        if s == 0 {
+            (l, h)
+        } else if s == 32 {
+            (h, l)
+        } else if s < 32 {
+            if l == h {
+                let r = self.w_rotr(l, s);
+                (r, r)
+            } else {
+                let lo1 = self.w_shr(l, s);
+                let lo2 = self.w_shl(h, 32 - s);
+                let lo = self.w_xor(lo1, lo2);
+                let hi1 = self.w_shr(h, s);
+                let hi2 = self.w_shl(l, 32 - s);
+                let hi = self.w_xor(hi1, hi2);
+                (lo, hi)
+            }
+        } else {
+            let r = s - 32;
+            if l == h {
+                let rot = self.w_rotr(l, r);
+                (rot, rot)
+            } else {
+                let lo1 = self.w_shr(h, r);
+                let lo2 = self.w_shl(l, 32 - r);
+                let lo = self.w_xor(lo1, lo2);
+                let hi1 = self.w_shr(l, r);
+                let hi2 = self.w_shl(h, 32 - r);
+                let hi = self.w_xor(hi1, hi2);
+                (lo, hi)
+            }
+        }
+    }
+
+    pub fn w_xar64(&mut self, x: &[usize], y: &[usize], k: u64) -> [usize; 4] {
+        let (r0, r1) = self.w_xar64_pair(x[0], x[1], y[0], y[1], k);
+        let (r2, r3) = self.w_xar64_pair(x[2], x[3], y[2], y[3], k);
+        [r0, r1, r2, r3]
+    }
 }
 
 /// Ordered map of `(fn_nm, keys) -> val`, newest-first, with `O(1)` exact and per-fn lookup.

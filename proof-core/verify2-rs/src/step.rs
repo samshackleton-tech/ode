@@ -1068,13 +1068,14 @@ pub fn eval_vec128(
             };
             Ok(arr.to_vec())
         }
-        "pick4" | "blend4" | "blend_halves" if args.len() == 3 => {
+        "pick4" | "blend4" | "blend_halves" | "xar64" if args.len() == 3 => {
             let x = sym_vec4(bind, st, &args[0]).ok_or_else(|| format!("`{f}` needs two known vectors and an immediate"))?;
             let y = sym_vec4(bind, st, &args[1]).ok_or_else(|| format!("`{f}` needs two known vectors and an immediate"))?;
             let imm = sym_number(bind, &args[2]).ok_or_else(|| format!("`{f}` needs two known vectors and an immediate"))?;
             match f.as_str() {
                 "pick4" => Ok(move_pick4(&x, &y, imm)),
                 "blend4" => Ok(move_blend4(&x, &y, imm)),
+                "xar64" => Ok(st.tab.w_xar64(&x, &y, imm).to_vec()),
                 _ => {
                     let mut out = Vec::with_capacity(4);
                     for k in 0..4u32 {

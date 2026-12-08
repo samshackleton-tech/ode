@@ -45,9 +45,10 @@ def main (args : List String) : IO Unit := do
     | .ok t => pure t.rows
     | .error e => throw (IO.userError s!"readTable failed: {e}")
 
-  -- 1. Check that ALL 74 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
-  if table.size != 74 then
-    throw (IO.userError s!"expected 74 rows in arm64.tab, found {table.size}")
+  -- 1. Check that ALL 75 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
+  if table.size != 75 then
+    throw (IO.userError s!"expected 75 rows in arm64.tab, found {table.size}")
+  checkRow table "xar_2d" ArmAgree.effectXar2d
   checkRow table "add_rrr" ArmAgree.effectAddRrr
   checkRow table "ldr64_sp" ArmAgree.effectLdr64Sp
   checkRow table "eor_v" ArmAgree.effectEorV
@@ -693,5 +694,22 @@ def main (args : List String) : IO Unit := do
                 IO.println s!"stnp64 {hex32 (ArmAgree.encodeStnp64 ⟨s, hs⟩ ⟨p, hp⟩ ⟨b, hb⟩ imm7)} {ins64}"
                 IO.println s!"stnp128 {hex32 (ArmAgree.encodeStnp128 ⟨i, hx⟩ ⟨(i + 5) % 32, Nat.mod_lt _ (by decide)⟩ ⟨b, hb⟩ imm7)} {ins128}"
 
+  for x in [0, 3, 15, 31] do
+    let y := (x + 5) % 32
+    let z := (x + 11) % 32
+    for imm in ([0, 7, 8, 12, 16, 32, 45, 63] : List Nat) do
+      let ins := s!"(.xar_2d {x} {y} {z} {imm})"
+      checkInstance table "xar_2d" ins (fun bd =>
+        Ode.vecOf bd "X" == some x &&
+        Ode.vecOf bd "Y" == some y &&
+        Ode.vecOf bd "Z" == some z &&
+        (bd.lookup "I").bind Ode.readInt == some (imm : Int))
+      if hx : x < 32 then
+        if hy : y < 32 then
+          if hz : z < 32 then
+            if hi : imm < 64 then
+              if wordsOnly then
+                IO.println s!"xar_2d {hex32 (ArmAgree.encodeXar2d ⟨x, hx⟩ ⟨y, hy⟩ ⟨z, hz⟩ ⟨imm, hi⟩)} {ins}"
+
   if !wordsOnly then
-    IO.println "agree-check: all 74 rows match arm64.tab"
+    IO.println "agree-check: all 75 rows match arm64.tab"

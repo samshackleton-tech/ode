@@ -3726,7 +3726,11 @@ theorem symLanes_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {v : Expr} {l : Li
                     cases hb : (f == "blend4")
                     · simp only [hb, Bool.false_eq_true, ↓reduceIte] at h
                       cases hh : (f == "blend_halves")
-                      · simp only [hh, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok (items := items) h).elim
+                      · simp only [hh, Bool.false_eq_true, ↓reduceIte] at h
+                        cases hxar : (f == "xar64")
+                        · simp only [hxar, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok (items := items) h).elim
+                        · simp only [hxar, ↓reduceIte] at h
+                          have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
                       · simp only [hh, ↓reduceIte] at h
                         split at h
                         · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩

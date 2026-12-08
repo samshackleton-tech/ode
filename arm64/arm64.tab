@@ -42,6 +42,7 @@
 #
 # What a processor may lack, by the word a contract says after `needs`. A way with `needs=WORD` requires that feature.
 + sha2               # the SHA2 instructions (`sha256h`, `sha256h2`, `sha256su0`, `sha256su1`)
++ sha3               # the SHA3 instructions (`xar` 64-bit lane XOR-and-rotate)
 
 # -- general registers
 mov_rr       | mov D64, S64                 | .mov .D .S           | D = S
@@ -202,3 +203,5 @@ sha256su0    | sha256su0 vX.4s, vY.4s       | .sha256su0 X Y        | X = sha256
              = 0 1 0 11110 00 10100 0 0010 10 YYYYY XXXXX ; needs=sha2
 sha256su1    | sha256su1 vX.4s, vY.4s, vZ.4s | .sha256su1 X Y Z     | X = sha256su1(X, Y, Z)
              = 0 1 0 11110 00 0 ZZZZZ 0 110 00 YYYYY XXXXX ; needs=sha2
+xar_2d       | xar vX.2d, vY.2d, vZ.2d, I   | .xar_2d X Y Z I      | X = xar64(Y, Z, I)
+             = 11001110 100 ZZZZZ IIIIII YYYYY XXXXX ; needs=sha3

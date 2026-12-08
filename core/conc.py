@@ -86,6 +86,18 @@ def sha256h2(x, y, wk):
     return (e, f, g, h)
 
 
+def xar64(y, z, n):
+    """Two 64-bit lanes (stored as four 32-bit lanes): XOR then rotate each 64-bit lane right by n % 64."""
+    s = n % 64
+    out = []
+    for k in (0, 2):
+        u = ((y[k] ^ z[k]) & M32) | (((y[k + 1] ^ z[k + 1]) & M32) << 32)
+        r = u if s == 0 else ((u >> s) | (u << (64 - s))) & M64
+        out.append(r & M32)
+        out.append((r >> 32) & M32)
+    return tuple(out)
+
+
 # The primitives: what each means on numbers. Lanes are tuples of 32-bit numbers, lane 0 the lowest.
 CONC = {
     "add64": lambda a, b: (a + b) & M64, "sub64": lambda a, b: (a - b) & M64,
@@ -105,6 +117,7 @@ CONC = {
     "shuffle_bytes": shuffle_bytes, "blend_halves": blend_halves,
     "sha256msg1": sha256msg1, "sha256msg2": sha256msg2, "sha256su1": sha256su1,
     "sha256rnds2": sha256rnds2, "sha256h": sha256h, "sha256h2": sha256h2,
+    "xar64": xar64,
     # sixteen lanes
     "lane32": lambda a: a & M32, "spread16": lambda a: (a,) * 16, "zeros16": lambda: (0,) * 16,
     "words16": lambda n: tuple((n >> (32 * k)) & M32 for k in range(16)),

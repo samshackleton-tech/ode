@@ -47,6 +47,7 @@ CHANGED = [("add is sub", "| D = add64(S, P)", "| D = sub64(S, P)", "differs"),
            ("fmov_d puts S in wrong lanes", "| X = lanes_of64(S)", "| X = words(S, 0, 0, 0)", "differs"),
            ("uzp1 swaps with uzp2", "| X = lanes(Y.0, Y.2, Z.0, Z.2)", "| X = lanes(Y.1, Y.3, Z.1, Z.3)", "differs"),
            ("zip1_4s swaps middle lanes", "| X = lanes(Y.0, Z.0, Y.1, Z.1)", "| X = lanes(Y.0, Y.1, Z.0, Z.1)", "differs"),
+           ("xar_2d drops rotation", "| X = xar64(Y, Z, I)", "| X = each32(xor32, Y, Z)", "differs"),
            ("ext_4 shifts by 8", "| X = lanes(Y.1, Y.2, Y.3, Z.0)", "| X = lanes(Y.2, Y.3, Z.0, Z.1)", "differs"),
            ("mov32_rr copies all 64 bits", "| D = low32(S)", "| D = S", "differs"),
            ("movk_ri overwrites instead of set16", "| D = set16(D, I, K)", "| D = I", "differs")]
@@ -76,8 +77,8 @@ class Words(unittest.TestCase):
         cls.ways = word.ways(cls.rows)
 
     def test_the_table_is_read(self):
-        self.assertEqual(len(self.rows), 74)
-        self.assertEqual(len(self.ways), 74)
+        self.assertEqual(len(self.rows), 75)
+        self.assertEqual(len(self.ways), 75)
 
     def test_standalone_package_has_no_ode_verifier_dependencies(self):
         """`arm64/` is an independent AArch64 ISA package: no code file here may import
@@ -181,7 +182,7 @@ class Words(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             src, obj = Path(d) / "words.s", Path(d) / "words.o"
             src.write_text(".text\n" + "".join(f"    {line}\n" for line in lines))
-            subprocess.run(["clang", "--target=aarch64-unknown-linux-gnu", "-march=armv8-a+sha2", "-c", "-o", str(obj), str(src)], check=True, capture_output=True)
+            subprocess.run(["clang", "--target=aarch64-unknown-linux-gnu", "-march=armv8.2-a+sha2+sha3", "-c", "-o", str(obj), str(src)], check=True, capture_output=True)
             code = text_of(obj.read_bytes())
         self.assertEqual(len(code), 4 * len(lines))
         for k, (line, w) in enumerate(zip(lines, want)):
@@ -212,7 +213,7 @@ class Processor(unittest.TestCase):
     def test_every_row_is_what_the_processor_does(self):
         code, last = self.cross(Path(word.TABLE).read_text(), 100)
         self.assertEqual(code, 0, last)
-        self.assertIn("65 rows, each as the assembler writes it and as the table writes it, 13000 instances: 0 differ from this processor", last)
+        self.assertIn("66 rows, each as the assembler writes it and as the table writes it, 13200 instances: 0 differ from this processor", last)
         self.assertIn("0 of the assembler's words are not the table's; 9 rows are not run: b, b_eq, b_ne, b_hs, b_lo, b_hi, b_ls, bl, ret", last)
         faults = int(re.search(r"; (\d+) are faults, as the row says", last).group(1))
         self.assertGreater(faults, 50)            # (the two rows whose base is the stack pointer, where it is no multiple of 16)

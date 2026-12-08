@@ -2196,7 +2196,46 @@ def symShuffle (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) 
     | _, _ => refuse "a vector register whose words are not known"
   | _ => refuse "a row over a vector register of a form that is not read"
 
-/-- `pick4`, `blend4`, `blend_halves`: words of two registers, moved. -/
+/-- One 64-bit lane pair of `xar64(X, Y, k)` as two 32-bit word-table terms: folds dup-layout `[w, w]`
+directly to `wRotr` and handles general non-duplicated 64-bit lanes via disjoint `wXor (wShr ..) (wShl ..)`. -/
+def wXar64Pair (a0 a1 b0 b1 k : Nat) (t : Tab) : (Nat × Nat) × Tab :=
+  let (l, t) := wXor a0 b0 t
+  let (h, t) := wXor a1 b1 t
+  let s := k % 64
+  if s == 0 then ((l, h), t)
+  else if s == 32 then ((h, l), t)
+  else if s < 32 then
+    if l == h then
+      let (r, t) := wRotr l s t
+      ((r, r), t)
+    else
+      let (lo1, t) := wShr l s t
+      let (lo2, t) := wShl h (32 - s) t
+      let (lo, t) := wXor lo1 lo2 t
+      let (hi1, t) := wShr h s t
+      let (hi2, t) := wShl l (32 - s) t
+      let (hi, t) := wXor hi1 hi2 t
+      ((lo, hi), t)
+  else
+    let r := s - 32
+    if l == h then
+      let (rot, t) := wRotr l r t
+      ((rot, rot), t)
+    else
+      let (lo1, t) := wShr h r t
+      let (lo2, t) := wShl l (32 - r) t
+      let (lo, t) := wXor lo1 lo2 t
+      let (hi1, t) := wShr l r t
+      let (hi2, t) := wShl h (32 - r) t
+      let (hi, t) := wXor hi1 hi2 t
+      ((lo, hi), t)
+
+def wXar64 (x y : List Nat) (k : Nat) (t : Tab) : List Nat × Tab :=
+  let ((r0, r1), t) := wXar64Pair (x.getD 0 0) (x.getD 1 0) (y.getD 0 0) (y.getD 1 0) k t
+  let ((r2, r3), t) := wXar64Pair (x.getD 2 0) (x.getD 3 0) (y.getD 2 0) (y.getD 3 0) k t
+  ([r0, r1, r2, r3], t)
+
+/-- `pick4`, `blend4`, `blend_halves`, `xar64`: words of two registers, moved or XOR-rotated in 64-bit lanes. -/
 def symMoved (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
   match args with
   | [a, b, i] =>
@@ -2210,6 +2249,7 @@ def symMoved (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List N
         if (List.range 4).all (fun k => i / 4 ^ k % 4 == 0 || i / 4 ^ k % 4 == 3) then
           pure ((List.range 4).map (fun k => if i / 4 ^ k % 4 = 3 then y.getD k 0 else x.getD k 0), s)
         else refuse "a blend of halves that splits a word: not here yet"
+      else if f == "xar64" then withTab s (wXar64 x y i)
       else refuse s!"no rule for {f}: not here yet"
     | _, _, _ => refuse "a vector register whose words are not known"
   | _ => refuse s!"no rule for {f}: not here yet"
