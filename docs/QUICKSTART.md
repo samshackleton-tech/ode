@@ -36,9 +36,9 @@ fn all_zero(a: n bytes, n: number)
 How to read it:
 
 - Every `def` is pure mathematics over `nat`, modular 32-bit `word`s / 64-bit `counter`s, lists, and records; `fn` binds that specification to machine code.
-- `a: n bytes` grants read-only access to `[a, a + n)` (`n: number` is a legacy alias for `u64`, `[0, 2^64)`; `u32` is `[0, 2^32)`, `u8` is `[0, 255]`). With no `ensures`/`writes` output region, any write to caller memory is refused.
+- `a: n bytes` grants read-only access to `[a, a + n)` (`u64`/`number` `[0, 2^64)`, `u32` `[0, 2^32)`, `u8` `[0, 255]`). With no `ensures`/`writes` output region, any write to caller memory is refused.
 - `returns zeros(a)` fixes the return value; `trace depends on a, n` permits early exit (§4 covers trace-equal code); `stack 0` caps stack use below the caller's return slot (computed automatically when omitted on non-recursive `fn`).
-- With identical canonical contracts (`stack 0`, no `needs`), x86-64 and AArch64 share the exact same 52-char contract ID (`jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`). When two targets change any emitted clause, signature, or reachable definition (`stack 8` vs. `16`, `needs avx`, alignment), their canonical bytes—and, subject to BLAKE3 collision resistance, their IDs—differ.
+- With identical canonical contracts (`stack 0`, no `needs`), x86-64 and AArch64 share the exact same 52-char contract ID (`jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`). Any change to an emitted clause, signature, or reachable definition changes the canonical bytes and ID.
 
 ---
 
@@ -114,7 +114,7 @@ High-Level Ode lowers statements deterministically in written order with lexical
 | Acyclic branch merge | `join maintains fact1, fact2` | Merges `k` `if`/`else` diamonds into `2k` proof segments instead of `2^k` paths and resets accumulated linear facts. Preserved stack slots (`keep_slot`) and vector regs (`keep_vec`) survive across `join` and loops. |
 | Calls & tail calls | `let r := helper(a, b)`, `return helper(a, b)` | Private calls derive `preserves` (up to 12 reg args; C ABI: 6 on `x86_64`, 8 on `arm64`); write-only `out: N bytes` callers compose `ensures out = f(...)` callees. `return helper(...)` to an earlier callee emits a tail jump (`jmp`/`b`) when frame/ABI/footprint match; direct self-recursion emits `call`/`bl` + `ret`. |
 
-**Loop invariant tips:** With `ensures out = f(args)` on `out: N bytes`, write `writes out[.. j] = f(args)` (no `0` before `..`), `writes out[j ..] = f(args)`, or `unroll` writing `out[0..N-1]` when `f` is `[e(i) for i in 0..N]`. State scaling bounds (`maintains acc <= K * i`) and progress equations (`maintains pred(buf, 0, n) == pred(buf, i, n)`). Use `unroll r in 0..N { ... }` for fixed rounds over stack `buf`s.
+**Loop invariant tips:** With `ensures out = f(args)` on `out: N bytes`, write `writes out[.. j] = f(args)` (no `0` before `..`), `writes out[j ..] = f(args)`, or `unroll` over `0..N`. State scaling bounds (`maintains acc <= K * i`) and progress equations (`maintains pred(buf, 0, n) == pred(buf, i, n)`). For local `buf`s filled by a helper (`N` a positive multiple of 8 bytes), write `ensures dst = f(args)` where `f` is a single `def` call `[g(..., i) for i in 0..N]` (split 16-bit tables into lo/hi byte helpers). Use `unroll r in 0..N { ... }` for fixed rounds over stack `buf`s.
 
 ---
 
@@ -165,7 +165,7 @@ fn ct_count_diff(a: n bytes, b: n bytes, n: number)
 }
 ```
 
-The loop bound depends on `n`. For fixed entry pointers and `n`, the instruction sequence and accessed addresses are independent of the input bytes (`diff`, the increment, and the returned count may depend on those bytes). Thus byte contents need not be disclosed to the trace; both verifiers accepted this example on both targets for `trace depends on n`.
+The loop bound depends on `n`. For fixed pointers and `n`, the instruction and address trace is independent of the input bytes (`diff`, increment, and return count may depend on them); both verifiers accept this example on both targets.
 
 ---
 
@@ -238,7 +238,7 @@ fn rec_all_zero(a: n bytes, n: u64, d: u64) -> u64
 
 ## 6. Target Blocks, Raw `asm`, Typed SIMD, and `std/`
 
-Portable functions use one `{ ... }` body. For target SIMD widths, CPU gates (`needs sse41`/`avx`/`avx2`/`avx512`/`sha`; `arm64` `needs sha2`), or per-target obligations (`requires aligned(rows, 64), disjoint(rows, steps, 64)` on `x86_64`, `128` on `arm64`), write `for x86_64[:variant] [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] ... { ... }`. Mark hand-scheduled blocks **`for x86_64 asm { ... }`** or **`for arm64 asm { ... }`** (refusing HL statements).
+Portable functions use one `{ ... }` body. For target SIMD widths, CPU gates (`needs sse41`/`avx`/`avx2`/`avx512`/`sha`; `arm64` `needs sha2`/`sha3`), or per-target obligations (`requires aligned(rows, 64), disjoint(rows, steps, 64)` on `x86_64`, `128` on `arm64`), write `for x86_64[:variant] [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] ... { ... }`. Mark hand-scheduled blocks **`for x86_64 asm { ... }`** or **`for arm64 asm { ... }`** (refusing HL statements).
 
 | SIMD Operation | Syntax (`u32x4` both arches; `u32x16` `x86_64 needs avx needs avx512`) | Representative lowering (`x86_64` / `arm64`) |
 |---|---|---|
@@ -286,4 +286,4 @@ inline fn mix_step(var a: u32x4, var b: u32x4, c: u32x4) {
 
 1. **Contract:** Confirm each reachable `def` is mathematically well-defined and terminating on admissible contract inputs, explicit `requires` bounds/alignment/disjointness (alongside implicit region validity and ABI duties), `trace depends on`, and `ode spec-test` (`run`).
 2. **Dual pack:** Run `ode pack SRC --c-abi --target T --verifier both --out OBJ --proof PROOF` (`--store DIR` for `use`) and confirm `VERDICT: shown`.
-3. **Release audit:** Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` (`EXPECTED_ID` from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown` on `.o`. Linking relies on the linker/loader (mapped spans, applying audited relocations targeting `.text` with direct in-range destinations, resolving the audited entry—`ode_<52>` for packed objects—and W^X). *(Lean-free alternative: use `--verifier verify2` via the shared Python front end.)*
+3. **Release audit:** Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` (`EXPECTED_ID` from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown` on `.o` (linking relies on the linker/loader as stated in the preamble; `--verifier verify2` provides the Lean-free path via the shared Python front end).

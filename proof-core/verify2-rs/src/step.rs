@@ -415,17 +415,7 @@ pub fn sym_store_words(
                 {
                     st.spill.clear();
                     st.range = None;
-                    st.stack_mem.retain(|&c, _| (c as i128) + 8 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
-                    st.frame_w.retain(|&c, _| (c as i128) + 4 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
-                    st.frame_b.retain(|&c, _| (c as i128) + 1 <= (o as i128) || (o as i128) + (w_bytes as i128) <= (c as i128));
-                    st.frame_runs.retain(|fr| {
-                        (fr.off as i128) + (fr.len as i128) <= (o as i128)
-                            || (o as i128) + (w_bytes as i128) <= (fr.off as i128)
-                    });
-                    st.frame_runs_clean.retain(|&(fo, fl)| {
-                        (fo as i128) + (fl as i128) <= (o as i128)
-                            || (o as i128) + (w_bytes as i128) <= (fo as i128)
-                    });
+                    st.invalidate_frame_range(o, w_bytes);
                     for (k, &tid) in ids.iter().enumerate() {
                         st.frame_w.insert(o + 4 * k as i64, tid);
                     }

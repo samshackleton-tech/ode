@@ -2294,6 +2294,43 @@ private theorem shr_or_shl_eq_xor {l h s : Nat} (hl : l < W32) (hs2 : s < 32) :
       exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hl (Nat.pow_le_pow_right (by omega) (by omega)))
     rw [hsr]; simp
 
+private theorem wXar64Rot_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab}
+    {lo hi r : Nat}
+    (ok : TableOk nv t.list) (hinp : ∀ j o, inp j o < W32)
+    (hlo : lo < t.list.length) (hhi : hi < t.list.length) (hr1 : 0 < r) (hr2 : r < 32) :
+    let res := wXar64Rot lo hi r t
+    let want := xar64Rot (den inp ρ t.list lo) (den inp ρ t.list hi) r
+    Ext t.list res.2.list ∧ TableOk nv res.2.list ∧
+    res.1.1 < res.2.list.length ∧ res.1.2 < res.2.list.length ∧
+    den inp ρ res.2.list res.1.1 = want.1 ∧ den inp ρ res.2.list res.1.2 = want.2 := by
+  unfold wXar64Rot xar64Rot
+  dsimp only
+  have dlo_lt : den inp ρ t.list lo < W32 := den_lt ok.wf hinp ok.rotrs _
+  have dhi_lt : den inp ρ t.list hi < W32 := den_lt ok.wf hinp ok.rotrs _
+  by_cases heq : lo = hi
+  · subst heq
+    simp only [beq_self_eq_true, ↓reduceIte]
+    have sr := wRotr_step (inp := inp) (ρ := ρ) ok hlo (by omega : r ≤ 32)
+    have hrot : den inp ρ t.list lo >>> r ||| (den inp ρ t.list lo <<< (32 - r)) % W32 =
+        rotr (den inp ρ t.list lo) r := by
+      rw [Nat.or_comm, shl_or_shr dlo_lt (by omega)]
+    exact ⟨sr.ext, sr.ok, sr.lt, sr.lt, by rw [sr.den, hrot], by rw [sr.den, hrot]⟩
+  · simp only [heq, beq_iff_eq, ↓reduceIte]
+    have s1 := wShr_step (inp := inp) (ρ := ρ) (n := r) ok hlo
+    have s2 := wShl_step (inp := inp) (ρ := ρ) (n := 32 - r) s1.ok (Nat.lt_of_lt_of_le hhi s1.ext.le)
+    have s3 := wXor_step (inp := inp) (ρ := ρ) s2.ok (Nat.lt_of_lt_of_le s1.lt s2.ext.le) s2.lt
+    have e03 := Ext.trans s1.ext (Ext.trans s2.ext s3.ext)
+    have s4 := wShr_step (inp := inp) (ρ := ρ) (n := r) s3.ok (Nat.lt_of_lt_of_le hhi e03.le)
+    have s5 := wShl_step (inp := inp) (ρ := ρ) (n := 32 - r) s4.ok (Nat.lt_of_lt_of_le hlo (Ext.trans e03 s4.ext).le)
+    have s6 := wXor_step (inp := inp) (ρ := ρ) s5.ok (Nat.lt_of_lt_of_le s4.lt s5.ext.le) s5.lt
+    have e36 := Ext.trans s4.ext (Ext.trans s5.ext s6.ext)
+    refine ⟨Ext.trans e03 e36, s6.ok, Nat.lt_of_lt_of_le s3.lt e36.le, s6.lt, ?_, ?_⟩
+    · rw [den_ext s3.ok.wf e36 s3.lt, s3.den, den_ext s1.ok.wf s2.ext s1.lt, s1.den, s2.den,
+          den_ext ok.wf s1.ext hhi, shr_or_shl_eq_xor dlo_lt hr2]
+    · rw [s6.den, den_ext s4.ok.wf s5.ext s4.lt, s4.den, s5.den,
+          den_ext ok.wf e03 hhi, den_ext ok.wf (Ext.trans e03 s4.ext) hlo,
+          shr_or_shl_eq_xor dhi_lt hr2]
+
 private theorem wXar64Pair_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab}
     {a0 a1 b0 b1 k : Nat}
     (ok : TableOk nv t.list) (hinp : ∀ j o, inp j o < W32)
@@ -2316,10 +2353,6 @@ private theorem wXar64Pair_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {
   have hh_den : den inp ρ (wXor a1 b1 (wXor a0 b0 t).2).2.list (wXor a1 b1 (wXor a0 b0 t).2).1 =
       den inp ρ t.list a1 ^^^ den inp ρ t.list b1 := by
     rw [sh.den, den_ext ok.wf sl.ext ha1, den_ext ok.wf sl.ext hb1]
-  have hl_w32 : den inp ρ t.list a0 ^^^ den inp ρ t.list b0 < W32 := by
-    rw [← hl_den]; exact den_lt sh.ok.wf hinp sh.ok.rotrs _
-  have hh_w32 : den inp ρ t.list a1 ^^^ den inp ρ t.list b1 < W32 := by
-    rw [← hh_den]; exact den_lt sh.ok.wf hinp sh.ok.rotrs _
   by_cases hs0 : k % 64 = 0
   · simp only [hs0, beq_self_eq_true, ↓reduceIte]
     exact ⟨e02, sh.ok, hl_lt, sh.lt, hl_den, hh_den⟩
@@ -2330,62 +2363,14 @@ private theorem wXar64Pair_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {
     · simp only [hs32, ↓reduceIte]
       by_cases hslt : k % 64 < 32
       · simp only [hslt, ↓reduceIte]
-        by_cases heq : (wXor a0 b0 t).1 = (wXor a1 b1 (wXor a0 b0 t).2).1
-        · simp only [heq, ↓reduceIte]
-          have hval : den inp ρ t.list a0 ^^^ den inp ρ t.list b0 = den inp ρ t.list a1 ^^^ den inp ρ t.list b1 := by
-            rw [← hl_den, ← hh_den, heq]
-          have sr := wRotr_step (inp := inp) (ρ := ρ) sh.ok sh.lt (by omega : k % 64 ≤ 32)
-          have hrot : (den inp ρ t.list a1 ^^^ den inp ρ t.list b1) >>> (k % 64) |||
-              ((den inp ρ t.list a1 ^^^ den inp ρ t.list b1) <<< (32 - k % 64)) % W32 =
-              rotr (den inp ρ t.list a1 ^^^ den inp ρ t.list b1) (k % 64) := by
-            rw [Nat.or_comm, shl_or_shr hh_w32 (by omega)]
-          refine ⟨Ext.trans e02 sr.ext, sr.ok, sr.lt, sr.lt, ?_, ?_⟩
-          · rw [sr.den, hh_den, hval, hrot]
-          · rw [sr.den, hh_den, hval, hrot]
-        · simp only [heq, ↓reduceIte]
-          have s1 := wShr_step (inp := inp) (ρ := ρ) (n := k % 64) sh.ok hl_lt
-          have s2 := wShl_step (inp := inp) (ρ := ρ) (n := 32 - k % 64) s1.ok (Nat.lt_of_lt_of_le sh.lt s1.ext.le)
-          have s3 := wXor_step (inp := inp) (ρ := ρ) s2.ok (Nat.lt_of_lt_of_le s1.lt s2.ext.le) s2.lt
-          have e25 := Ext.trans s1.ext (Ext.trans s2.ext s3.ext)
-          have s4 := wShr_step (inp := inp) (ρ := ρ) (n := k % 64) s3.ok (Nat.lt_of_lt_of_le sh.lt e25.le)
-          have s5 := wShl_step (inp := inp) (ρ := ρ) (n := 32 - k % 64) s4.ok (Nat.lt_of_lt_of_le hl_lt (Ext.trans e25 s4.ext).le)
-          have s6 := wXor_step (inp := inp) (ρ := ρ) s5.ok (Nat.lt_of_lt_of_le s4.lt s5.ext.le) s5.lt
-          have e58 := Ext.trans s4.ext (Ext.trans s5.ext s6.ext)
-          refine ⟨Ext.trans e02 (Ext.trans e25 e58), s6.ok, Nat.lt_of_lt_of_le s3.lt e58.le, s6.lt, ?_, ?_⟩
-          · rw [den_ext s3.ok.wf e58 s3.lt, s3.den, den_ext s1.ok.wf s2.ext s1.lt, s1.den, s2.den,
-                den_ext sh.ok.wf s1.ext sh.lt, hl_den, hh_den, shr_or_shl_eq_xor hl_w32 hslt]
-          · rw [s6.den, den_ext s4.ok.wf s5.ext s4.lt, s4.den, s5.den,
-                den_ext sh.ok.wf e25 sh.lt, den_ext sh.ok.wf (Ext.trans e25 s4.ext) hl_lt,
-                hl_den, hh_den, shr_or_shl_eq_xor hh_w32 hslt]
+        obtain ⟨er, okr, l0, l1, d0, d1⟩ := wXar64Rot_step (inp := inp) (ρ := ρ) (r := k % 64) sh.ok hinp hl_lt sh.lt (by omega) hslt
+        rw [hl_den, hh_den] at d0 d1
+        exact ⟨Ext.trans e02 er, okr, l0, l1, d0, d1⟩
       · simp only [hslt, ↓reduceIte]
-        have hr_lt : k % 64 - 32 < 32 := by omega
-        by_cases heq : (wXor a0 b0 t).1 = (wXor a1 b1 (wXor a0 b0 t).2).1
-        · simp only [heq, ↓reduceIte]
-          have hval : den inp ρ t.list a0 ^^^ den inp ρ t.list b0 = den inp ρ t.list a1 ^^^ den inp ρ t.list b1 := by
-            rw [← hl_den, ← hh_den, heq]
-          have sr := wRotr_step (inp := inp) (ρ := ρ) sh.ok sh.lt (by omega : k % 64 - 32 ≤ 32)
-          have hrot : (den inp ρ t.list a1 ^^^ den inp ρ t.list b1) >>> (k % 64 - 32) |||
-              ((den inp ρ t.list a1 ^^^ den inp ρ t.list b1) <<< (32 - (k % 64 - 32))) % W32 =
-              rotr (den inp ρ t.list a1 ^^^ den inp ρ t.list b1) (k % 64 - 32) := by
-            rw [Nat.or_comm, shl_or_shr hh_w32 (by omega)]
-          refine ⟨Ext.trans e02 sr.ext, sr.ok, sr.lt, sr.lt, ?_, ?_⟩
-          · rw [sr.den, hh_den, hval, hrot]
-          · rw [sr.den, hh_den, hval, hrot]
-        · simp only [heq, ↓reduceIte]
-          have s1 := wShr_step (inp := inp) (ρ := ρ) (n := k % 64 - 32) sh.ok sh.lt
-          have s2 := wShl_step (inp := inp) (ρ := ρ) (n := 32 - (k % 64 - 32)) s1.ok (Nat.lt_of_lt_of_le hl_lt s1.ext.le)
-          have s3 := wXor_step (inp := inp) (ρ := ρ) s2.ok (Nat.lt_of_lt_of_le s1.lt s2.ext.le) s2.lt
-          have e25 := Ext.trans s1.ext (Ext.trans s2.ext s3.ext)
-          have s4 := wShr_step (inp := inp) (ρ := ρ) (n := k % 64 - 32) s3.ok (Nat.lt_of_lt_of_le hl_lt e25.le)
-          have s5 := wShl_step (inp := inp) (ρ := ρ) (n := 32 - (k % 64 - 32)) s4.ok (Nat.lt_of_lt_of_le sh.lt (Ext.trans e25 s4.ext).le)
-          have s6 := wXor_step (inp := inp) (ρ := ρ) s5.ok (Nat.lt_of_lt_of_le s4.lt s5.ext.le) s5.lt
-          have e58 := Ext.trans s4.ext (Ext.trans s5.ext s6.ext)
-          refine ⟨Ext.trans e02 (Ext.trans e25 e58), s6.ok, Nat.lt_of_lt_of_le s3.lt e58.le, s6.lt, ?_, ?_⟩
-          · rw [den_ext s3.ok.wf e58 s3.lt, s3.den, den_ext s1.ok.wf s2.ext s1.lt, s1.den, s2.den,
-                den_ext sh.ok.wf s1.ext hl_lt, hl_den, hh_den, shr_or_shl_eq_xor hh_w32 hr_lt]
-          · rw [s6.den, den_ext s4.ok.wf s5.ext s4.lt, s4.den, s5.den,
-                den_ext sh.ok.wf e25 hl_lt, den_ext sh.ok.wf (Ext.trans e25 s4.ext) sh.lt,
-                hl_den, hh_den, shr_or_shl_eq_xor hl_w32 hr_lt]
+        have hm64 : k % 64 < 64 := Nat.mod_lt _ (by decide)
+        obtain ⟨er, okr, l0, l1, d0, d1⟩ := wXar64Rot_step (inp := inp) (ρ := ρ) (r := k % 64 - 32) sh.ok hinp sh.lt hl_lt (by omega) (by omega)
+        rw [hl_den, hh_den] at d0 d1
+        exact ⟨Ext.trans e02 er, okr, l0, l1, d0, d1⟩
 
 private theorem wXar64_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab}
     {x y : List Nat} {k : Nat}

@@ -2196,39 +2196,30 @@ def symShuffle (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) 
     | _, _ => refuse "a vector register whose words are not known"
   | _ => refuse "a row over a vector register of a form that is not read"
 
-/-- One 64-bit lane pair of `xar64(X, Y, k)` as two 32-bit word-table terms: folds dup-layout `[w, w]`
-directly to `wRotr` and handles general non-duplicated 64-bit lanes via disjoint `wXor (wShr ..) (wShl ..)`. -/
+/-- Symbolic 64-bit lane rotation by `0 < r < 32`: folds dup-layout `(lo == hi)` directly to `wRotr`
+and handles distinct 32-bit halves via disjoint `wXor (wShr ..) (wShl ..)`. -/
+def wXar64Rot (lo hi r : Nat) (t : Tab) : (Nat × Nat) × Tab :=
+  if lo == hi then
+    let (rot, t) := wRotr lo r t
+    ((rot, rot), t)
+  else
+    let (lo1, t) := wShr lo r t
+    let (lo2, t) := wShl hi (32 - r) t
+    let (r0, t) := wXor lo1 lo2 t
+    let (hi1, t) := wShr hi r t
+    let (hi2, t) := wShl lo (32 - r) t
+    let (r1, t) := wXor hi1 hi2 t
+    ((r0, r1), t)
+
+/-- One 64-bit lane pair of `xar64(X, Y, k)` as two 32-bit word-table terms. -/
 def wXar64Pair (a0 a1 b0 b1 k : Nat) (t : Tab) : (Nat × Nat) × Tab :=
   let (l, t) := wXor a0 b0 t
   let (h, t) := wXor a1 b1 t
   let s := k % 64
   if s == 0 then ((l, h), t)
   else if s == 32 then ((h, l), t)
-  else if s < 32 then
-    if l == h then
-      let (r, t) := wRotr l s t
-      ((r, r), t)
-    else
-      let (lo1, t) := wShr l s t
-      let (lo2, t) := wShl h (32 - s) t
-      let (lo, t) := wXor lo1 lo2 t
-      let (hi1, t) := wShr h s t
-      let (hi2, t) := wShl l (32 - s) t
-      let (hi, t) := wXor hi1 hi2 t
-      ((lo, hi), t)
-  else
-    let r := s - 32
-    if l == h then
-      let (rot, t) := wRotr l r t
-      ((rot, rot), t)
-    else
-      let (lo1, t) := wShr h r t
-      let (lo2, t) := wShl l (32 - r) t
-      let (lo, t) := wXor lo1 lo2 t
-      let (hi1, t) := wShr l r t
-      let (hi2, t) := wShl h (32 - r) t
-      let (hi, t) := wXor hi1 hi2 t
-      ((lo, hi), t)
+  else if s < 32 then wXar64Rot l h s t
+  else wXar64Rot h l (s - 32) t
 
 def wXar64 (x y : List Nat) (k : Nat) (t : Tab) : List Nat × Tab :=
   let ((r0, r1), t) := wXar64Pair (x.getD 0 0) (x.getD 1 0) (y.getD 0 0) (y.getD 1 0) k t

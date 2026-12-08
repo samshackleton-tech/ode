@@ -390,6 +390,21 @@ impl WordTab {
         [r4[4], r4[5], r4[6], r4[7]]
     }
 
+    fn w_xar64_rot(&mut self, lo: usize, hi: usize, r: u32) -> (usize, usize) {
+        if lo == hi {
+            let rot = self.w_rotr(lo, r);
+            (rot, rot)
+        } else {
+            let lo1 = self.w_shr(lo, r);
+            let lo2 = self.w_shl(hi, 32 - r);
+            let r0 = self.w_xor(lo1, lo2);
+            let hi1 = self.w_shr(hi, r);
+            let hi2 = self.w_shl(lo, 32 - r);
+            let r1 = self.w_xor(hi1, hi2);
+            (r0, r1)
+        }
+    }
+
     pub fn w_xar64_pair(&mut self, a0: usize, a1: usize, b0: usize, b1: usize, k: u64) -> (usize, usize) {
         let l = self.w_xor(a0, b0);
         let h = self.w_xor(a1, b1);
@@ -399,32 +414,9 @@ impl WordTab {
         } else if s == 32 {
             (h, l)
         } else if s < 32 {
-            if l == h {
-                let r = self.w_rotr(l, s);
-                (r, r)
-            } else {
-                let lo1 = self.w_shr(l, s);
-                let lo2 = self.w_shl(h, 32 - s);
-                let lo = self.w_xor(lo1, lo2);
-                let hi1 = self.w_shr(h, s);
-                let hi2 = self.w_shl(l, 32 - s);
-                let hi = self.w_xor(hi1, hi2);
-                (lo, hi)
-            }
+            self.w_xar64_rot(l, h, s)
         } else {
-            let r = s - 32;
-            if l == h {
-                let rot = self.w_rotr(l, r);
-                (rot, rot)
-            } else {
-                let lo1 = self.w_shr(h, r);
-                let lo2 = self.w_shl(l, 32 - r);
-                let lo = self.w_xor(lo1, lo2);
-                let hi1 = self.w_shr(l, r);
-                let hi2 = self.w_shl(h, 32 - r);
-                let hi = self.w_xor(hi1, hi2);
-                (lo, hi)
-            }
+            self.w_xar64_rot(h, l, s - 32)
         }
     }
 

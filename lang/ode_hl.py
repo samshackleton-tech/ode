@@ -2398,10 +2398,7 @@ class HLLower:
                         f"{self.src}: line {st.line}: `{c.name}(base, offset)` requires a constant immediate offset "
                         f"(compute dynamic pointer `let p: u64 := base +% idx` explicitly before `{c.name}(p, 0)`)"
                     )
-                base_e = c.args[0]
-                if isinstance(base_e, Var) and base_e.name in self.var_loc and self.var_loc[base_e.name][0] == "buf":
-                    base_r = "sp" if self.arch == "arm64" else "rsp"
-                    disp = self.var_loc[base_e.name][1] + off_v
+                def _emit_prfm(base_r, disp):
                     if self.arch == "x86_64":
                         if not (-(1 << 31) <= disp < (1 << 31)):
                             raise HLErr(f"{self.src}: line {st.line}: `{c.name}` offset {disp} out of signed 32-bit range")
@@ -2416,23 +2413,13 @@ class HLLower:
                             )
                         hint = "pldl1keep" if c.name == "prefetch_l1" else "pldl1strm"
                         self.emit(st.line, f"prfm {hint}, [{base_r}, {disp}]")
+
+                base_e = c.args[0]
+                if isinstance(base_e, Var) and base_e.name in self.var_loc and self.var_loc[base_e.name][0] == "buf":
+                    _emit_prfm("sp" if self.arch == "arm64" else "rsp", self.var_loc[base_e.name][1] + off_v)
                 else:
                     with self._hold_expr(base_e, why=f"address for `{c.name}`") as base_r:
-                        disp = off_v
-                        if self.arch == "x86_64":
-                            if not (-(1 << 31) <= disp < (1 << 31)):
-                                raise HLErr(f"{self.src}: line {st.line}: `{c.name}` offset {disp} out of signed 32-bit range")
-                            mn = "prefetcht0" if c.name == "prefetch_l1" else "prefetchnta"
-                            d_str = f" + {disp}" if disp > 0 else (f" - {-disp}" if disp < 0 else "")
-                            self.emit(st.line, f"{mn} [{base_r}{d_str}]")
-                        else:
-                            if not (0 <= disp <= 32760 and disp % 8 == 0):
-                                raise HLErr(
-                                    f"{self.src}: line {st.line}: AArch64 `{c.name}` (`prfm`) immediate offset {disp} "
-                                    f"must be in 0..32760 and a multiple of 8"
-                                )
-                            hint = "pldl1keep" if c.name == "prefetch_l1" else "pldl1strm"
-                            self.emit(st.line, f"prfm {hint}, [{base_r}, {disp}]")
+                        _emit_prfm(base_r, off_v)
                 return
             if isinstance(c, Call) and c.name in ("stream_u32x4", "stream_u32x16"):
                 if len(c.args) != 3 or not isinstance(c.args[0], Var):

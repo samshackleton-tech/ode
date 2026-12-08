@@ -643,11 +643,7 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
                 "stack pointer offset {sp_c} outside declared frame [{low}, 0]"
             ));
         }
-        st.stack_mem.retain(|&o, _| o >= sp_c);
-        st.frame_w.retain(|&o, _| o >= sp_c);
-        st.frame_b.retain(|&o, _| o >= sp_c);
-        st.frame_runs.retain(|fr| fr.off >= sp_c);
-        st.frame_runs_clean.retain(|&(o, _)| o >= sp_c);
+        st.prune_below_sp(sp_c);
         st.spill.retain(|k, _| {
             if k.v.is_empty() {
                 k.c.to_i64().map_or(false, |o| o >= sp_c)
@@ -1058,24 +1054,8 @@ fn explore(
                                     ));
                                 }
                                 st.spill.clear();
-                                st.stack_mem.retain(|&c, _| {
-                                    c.checked_add(8).map_or(false, |ce| ce <= o) || o_end <= c
-                                });
+                                st.invalidate_frame_range(o, 8);
                                 st.stack_mem.insert(o, (val, mk));
-                                st.frame_w.retain(|&c, _| {
-                                    c.checked_add(4).map_or(false, |ce| ce <= o) || o_end <= c
-                                });
-                                st.frame_b.retain(|&c, _| {
-                                    c.checked_add(1).map_or(false, |ce| ce <= o) || o_end <= c
-                                });
-                                st.frame_runs.retain(|fr| {
-                                    fr.off.checked_add(fr.len as i64).map_or(false, |ce| ce <= o)
-                                        || o_end <= fr.off
-                                });
-                                st.frame_runs_clean.retain(|&(fo, fl)| {
-                                    fo.checked_add(fl as i64).map_or(false, |ce| ce <= o)
-                                        || o_end <= fo
-                                });
                             } else if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
                                 sym_store8_out(ctx, &mut st, w, cnt, &off, &val, stream)?;
                             } else {
@@ -1110,20 +1090,7 @@ fn explore(
                                     entail(&st.facts, &val, stream)?;
                                     entail(&st.facts, &r_sub(&r_const_i64(255), &val), stream)?;
                                     st.spill.clear();
-                                    st.stack_mem.retain(|&c, _| {
-                                        c.checked_add(8).map_or(false, |ce| ce <= o) || o_end <= c
-                                    });
-                                    st.frame_w.retain(|&c, _| {
-                                        c.checked_add(4).map_or(false, |ce| ce <= o) || o_end <= c
-                                    });
-                                    st.frame_runs.retain(|fr| {
-                                        fr.off.checked_add(fr.len as i64).map_or(false, |ce| ce <= o)
-                                            || o_end <= fr.off
-                                    });
-                                    st.frame_runs_clean.retain(|&(fo, fl)| {
-                                        fo.checked_add(fl as i64).map_or(false, |ce| ce <= o)
-                                            || o_end <= fo
-                                    });
+                                    st.invalidate_frame_range(o, 1);
                                     st.frame_b.insert(o, val);
                                     continue;
                                 }

@@ -1333,76 +1333,45 @@ fn after_call(
     let base_v = old_nv + ctx.reg_names.len();
     let is_rec = !rec_fields.is_empty();
     let ids: Vec<usize> = (0..m_words).map(|k| st.tab.w_atom(&r_var(base_v + k))).collect();
-    match tgt {
+    let is_bytes = match tgt {
         OutTarget::Run { w_idx, first_w, is_bytes } => {
-            st.stack_mem.retain(|&o, _| o >= sp_c);
-            st.frame_w.retain(|&o, _| o >= sp_c);
-            st.frame_b.retain(|&o, _| o >= sp_c);
-            st.frame_runs.retain(|fr| fr.off >= sp_c);
-            st.frame_runs_clean.retain(|&(o, _)| o >= sp_c);
-            if let Some(iv) = clean_out {
-                st.frame_runs_clean.insert(0, iv);
-            }
-            st.nvars = base_v + m_words + usize::from(is_rec);
-            clobber_regs(ctx, c, c_keeps, st, old_nv, true);
-            st.fresh_words(base_v, m_words);
-            if is_rec {
-                st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
-            }
+            st.prune_below_sp(sp_c);
             st.intact.remove(&w_idx);
             for (k, &tid) in ids.iter().enumerate() {
                 st.wrote_w.insert((w_idx, first_w + k), tid);
             }
-            if is_rec {
-                let u = base_v + m_words;
-                st.known_use.add(g_nm, keys, u);
-                st.known_record.insert(0, (u, rec_fields, ids));
-            } else if is_bytes {
-                st.known_held_b.add(g_nm, keys, ids);
-            } else {
-                st.known_held.add(g_nm, keys, ids);
-            }
+            is_bytes
         }
         OutTarget::Frame { cw, is_bytes, frame_run } => {
             let n_bytes = (4 * m_words) as i64;
-            st.stack_mem.retain(|&o, _| o >= sp_c && (o + 8 <= cw || cw + n_bytes <= o));
+            st.prune_below_sp(sp_c);
+            st.invalidate_frame_range(cw, n_bytes);
             let w32 = Int::from(W32_U64);
             for j in 0..(m_words / 2) {
                 let cell_r = r_add(&r_var(base_v + 2 * j), &r_scale(&w32, &r_var(base_v + 2 * j + 1)));
                 st.stack_mem.insert(cw + 8 * j as i64, (cell_r, true));
             }
-            st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_bytes <= o));
-            st.frame_b.retain(|&o, _| o >= sp_c && (o + 1 <= cw || cw + n_bytes <= o));
-            st.frame_runs.retain(|fr| {
-                fr.off >= sp_c
-                    && ((fr.off as i128) + (fr.len as i128) <= (cw as i128)
-                        || (cw as i128) + (n_bytes as i128) <= (fr.off as i128))
-            });
             if let Some(fr) = frame_run {
                 st.frame_runs.insert(0, fr);
             }
-            st.frame_runs_clean.retain(|&(o, len)| {
-                o >= sp_c
-                    && ((o as i128) + (len as i128) <= (cw as i128)
-                        || (cw as i128) + (n_bytes as i128) <= (o as i128))
-            });
-            if let Some(iv) = clean_out {
-                st.frame_runs_clean.insert(0, iv);
-            }
-            st.nvars = base_v + m_words + usize::from(is_rec);
-            clobber_regs(ctx, c, c_keeps, st, old_nv, true);
-            st.fresh_words(base_v, m_words);
-            if is_rec {
-                st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
-                let u = base_v + m_words;
-                st.known_use.add(g_nm, keys, u);
-                st.known_record.insert(0, (u, rec_fields, ids));
-            } else if is_bytes {
-                st.known_held_b.add(g_nm, keys, ids);
-            } else {
-                st.known_held.add(g_nm, keys, ids);
-            }
+            is_bytes
         }
+    };
+    if let Some(iv) = clean_out {
+        st.frame_runs_clean.insert(0, iv);
+    }
+    st.nvars = base_v + m_words + usize::from(is_rec);
+    clobber_regs(ctx, c, c_keeps, st, old_nv, true);
+    st.fresh_words(base_v, m_words);
+    if is_rec {
+        st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
+        let u = base_v + m_words;
+        st.known_use.add(g_nm, keys, u);
+        st.known_record.insert(0, (u, rec_fields, ids));
+    } else if is_bytes {
+        st.known_held_b.add(g_nm, keys, ids);
+    } else {
+        st.known_held.add(g_nm, keys, ids);
     }
 }
 
@@ -2171,24 +2140,13 @@ pub fn do_sym_call(
             return Err("lane-table callee ensuresw word count mismatch".to_string());
         }
         entail_below(c, &cenv_num, st, stream)?;
-        st.stack_mem.retain(|&o, _| o >= sp_c && (o + 8 <= cw || cw + n_o_i <= o));
+        st.prune_below_sp(sp_c);
+        st.invalidate_frame_range(cw, n_o_i);
         let w32 = Int::from(W32_U64);
         for j in 0..(out_rows.len() / 2) {
             let cell_r = r_add(&out_rows[2 * j], &r_scale(&w32, &out_rows[2 * j + 1]));
             st.stack_mem.insert(cw + 8 * j as i64, (cell_r, true));
         }
-        st.frame_w.retain(|&o, _| o >= sp_c && (o + 4 <= cw || cw + n_o_i <= o));
-        st.frame_b.retain(|&o, _| o >= sp_c && (o + 1 <= cw || cw + n_o_i <= o));
-        st.frame_runs.retain(|fr| {
-            fr.off >= sp_c
-                && ((fr.off as i128) + (fr.len as i128) <= (cw as i128)
-                    || (cw as i128) + (n_o_i as i128) <= (fr.off as i128))
-        });
-        st.frame_runs_clean.retain(|&(o, len)| {
-            o >= sp_c
-                && ((o as i128) + (len as i128) <= (cw as i128)
-                    || (cw as i128) + (n_o_i as i128) <= (o as i128))
-        });
         let old_nv = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, old_nv, true);
@@ -2234,11 +2192,7 @@ pub fn do_sym_call(
                 entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
             }
         }
-        st.stack_mem.retain(|&o, _| o >= sp_c);
-        st.frame_w.retain(|&o, _| o >= sp_c);
-        st.frame_b.retain(|&o, _| o >= sp_c);
-        st.frame_runs.retain(|fr| fr.off >= sp_c);
-        st.frame_runs_clean.retain(|&(o, _)| o >= sp_c);
+        st.prune_below_sp(sp_c);
         let base_v = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, base_v, false);

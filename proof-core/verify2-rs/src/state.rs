@@ -218,6 +218,30 @@ impl SymState {
         self.flag_mark_cf = true;
     }
 
+    /// Discard all tracked frame entries strictly below the active stack pointer `sp_c`.
+    pub fn prune_below_sp(&mut self, sp_c: i64) {
+        self.stack_mem.retain(|&o, _| o >= sp_c);
+        self.frame_w.retain(|&o, _| o >= sp_c);
+        self.frame_b.retain(|&o, _| o >= sp_c);
+        self.frame_runs.retain(|fr| fr.off >= sp_c);
+        self.frame_runs_clean.retain(|&(o, _)| o >= sp_c);
+    }
+
+    /// Discard all tracked frame entries overlapping `[lo, lo + len)` using exact `i128` bounds.
+    pub fn invalidate_frame_range(&mut self, lo: i64, len: i64) {
+        let lo128 = lo as i128;
+        let hi128 = lo128 + (len as i128);
+        let disjoint = |o: i64, sz: i128| -> bool {
+            let o128 = o as i128;
+            o128 + sz <= lo128 || hi128 <= o128
+        };
+        self.stack_mem.retain(|&o, _| disjoint(o, 8));
+        self.frame_w.retain(|&o, _| disjoint(o, 4));
+        self.frame_b.retain(|&o, _| disjoint(o, 1));
+        self.frame_runs.retain(|fr| disjoint(fr.off, fr.len as i128));
+        self.frame_runs_clean.retain(|&(o, fl)| disjoint(o, fl as i128));
+    }
+
     pub fn fresh_words(&mut self, base: usize, n: usize) {
         for k in 0..n {
             let vk = r_var(base + k);

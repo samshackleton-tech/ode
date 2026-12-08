@@ -8716,7 +8716,7 @@ private theorem bv64_rot_split (a b : BitVec 64) (s : Fin 64) :
     let p := Ode.xar64Pair (a.extractLsb' 0 32).toNat (a.extractLsb' 32 32).toNat
                            (b.extractLsb' 0 32).toNat (b.extractLsb' 32 32).toNat s.val
     (r.extractLsb' 0 32).toNat = p.1 ∧ (r.extractLsb' 32 32).toNat = p.2 := by
-  dsimp only [Ode.xar64Pair]
+  dsimp only [Ode.xar64Pair, Ode.xar64Rot]
   have hs : s.val % 64 = s.val := Nat.mod_eq_of_lt s.isLt
   rw [hs]
   have hlo : (a.extractLsb' 0 32).toNat ^^^ (b.extractLsb' 0 32).toNat = ((a ^^^ b).extractLsb' 0 32).toNat := by
