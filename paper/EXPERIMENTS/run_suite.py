@@ -681,20 +681,60 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
     if ("place`" in low or "place {" in low or "at the place" in low or "does not drop" in low
             or "a byte of the run is not known written" in low
             or "where the written places begin is not known" in low
+            or "a place says what is written" in low
+            or "local buffer" in low
             or "a read of the frame where nothing was written" in low
             or "the frame does not hold what it held on first coming there" in low):
         return "place_error"
+    if "is not one run" in low or ("writes " in low and "not one run" in low):
+        return "call_write_contract"
+    if "what a called function" in low:
+        return "call_contract_args"
+    if ("no rule for >>" in low or "no rule for <<" in low
+            or "a list is expected" in low or "lt or ge is expected" in low):
+        return "spec_unsupported_op"
     if ("cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low
             or "does not read yet" in low or "a product of two unknowns" in low):
         return "unsupported_spec_or_hl"
-    if stage == "pack" and (
+    if re.search(r"\bfunction\s+\S+\s+not found\b", low):
+        return "entry_missing"
+    if stage == "pack" and not (
+        "refused in " in low or "\nrefused:" in low or low.startswith("refused:")
+        or "need entail" in low or "need compare" in low or "need spec" in low
+        or "need held" in low or "need below" in low
+    ) and (
         ("line " in low and ":" in low)
         or "every ode function must have a contract" in low
         or "which is a specification `def`" in low
         or "no `fn` implementation found for target" in low
+        or "does not fit" in low
+        or "hlerr" in low or "unifiederr" in low or "specerr" in low
     ):
         return "compile_or_parse_error"
     return "other"
+
+
+CORRECTNESS_ONLY_ARMS = frozenset({"exp_prompt", "exp_selfload"})
+
+
+def _extract_usage_details(usage: dict | None) -> tuple[int | None, int | None]:
+    """Extract (reasoning_tokens, cached_tokens) from OpenRouter usage payloads."""
+    if not isinstance(usage, dict):
+        return None, None
+    cdet = usage.get("completion_tokens_details") or {}
+    pdet = usage.get("prompt_tokens_details") or {}
+    rtok = cdet.get("reasoning_tokens") if isinstance(cdet, dict) else None
+    ctok = pdet.get("cached_tokens") if isinstance(pdet, dict) else None
+    return (int(rtok) if rtok is not None else None), (int(ctok) if ctok is not None else None)
+
+
+def _is_native_transport_error(out: str) -> bool:
+    low = (out or "").lower()
+    return any(tok in low for tok in (
+        "timed out", "timeout", "connection refused", "connection reset",
+        "broken pipe", "relay error", "urlerror", "ssh:", "remote closed",
+        "could not connect", "name or service not known",
+    ))
 
 
 ARM_ENV = {
@@ -804,7 +844,8 @@ def run_native_test(out_o: Path, task: dict, target: str, x86_exec_script: str |
             rc_r, out_r, _ = run_tool([arm64_exec_script, str(out_o), str(harness), cid], out_o.parent)
             if rc_r == 0 and "NATIVE_PASS" in out_r:
                 return "pass", [l for l in out_r.splitlines() if "NATIVE_PASS" in l][-1].strip()
-            return "fail", out_r[:200]
+            st = "transport_error" if _is_native_transport_error(out_r) else "fail"
+            return st, out_r[:200]
         return "skipped", f"local host is {platform.system()}/{platform.machine()}"
     if target == "x86_64":
         if platform.system() == "Linux" and platform.machine() == "x86_64":
@@ -822,7 +863,8 @@ def run_native_test(out_o: Path, task: dict, target: str, x86_exec_script: str |
             rc_r, out_r, _ = run_tool([x86_exec_script, str(out_o), str(harness)], out_o.parent)
             if rc_r == 0 and "NATIVE_PASS" in out_r:
                 return "pass", [l for l in out_r.splitlines() if "NATIVE_PASS" in l][-1].strip()
-            return "fail", out_r[:200]
+            st = "transport_error" if _is_native_transport_error(out_r) else "fail"
+            return st, out_r[:200]
         return "skipped", "no x86_64 native runner configured"
     return "skipped", f"unknown target {target}"
 
@@ -1208,7 +1250,32 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
              budget: BudgetGuard, out_dir: Path, prover_sem: threading.BoundedSemaphore,
              arm: str | None = None, experience_text: str | None = None,
              experience_files: dict[str, str] | None = None,
-             experience_mode: str = "prompt", max_exp_loads: int = 3) -> dict:
+             experience_mode: str = "prompt", max_exp_loads: int = 3,
+             gen_sem: threading.BoundedSemaphore | None = None) -> dict:
+    gen_sem_box = [False]
+    if gen_sem is not None:
+        gen_sem.acquire()
+        gen_sem_box[0] = True
+    try:
+        return _run_cell_inner(
+            task, model, target, args, api_key, budget, out_dir, prover_sem,
+            arm=arm, experience_text=experience_text, experience_files=experience_files,
+            experience_mode=experience_mode, max_exp_loads=max_exp_loads,
+            gen_sem=gen_sem, gen_sem_box=gen_sem_box,
+        )
+    finally:
+        if gen_sem is not None and gen_sem_box[0]:
+            gen_sem.release()
+            gen_sem_box[0] = False
+
+
+def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
+                    budget: BudgetGuard, out_dir: Path, prover_sem: threading.BoundedSemaphore,
+                    arm: str | None = None, experience_text: str | None = None,
+                    experience_files: dict[str, str] | None = None,
+                    experience_mode: str = "prompt", max_exp_loads: int = 3,
+                    gen_sem: threading.BoundedSemaphore | None = None,
+                    gen_sem_box: list[bool] | None = None) -> dict:
     arm_tag = f"__{arm}" if arm else ""
     cell_id = f"{task['id']}__{slug(model.split('/')[-1])}__{target}{arm_tag}"
     print(f"[start] {cell_id}", flush=True)
@@ -1229,17 +1296,21 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
         "experience_loads": [],
         "expected_contract_id": expected_contract_id_for(task, target),
         "started_utc": utc_now(),
+        "dual_verified": False,
         "strict_pass": False,
         "rounds_to_pass": None,
         "passing_rounds": 0,
         "total_cost_usd": 0.0,
         "total_api_s": 0.0,
         "total_tool_s": 0.0,
+        "wall_elapsed_s": 0.0,
         "verify2_pass": None,
         "verify2_detail": None,
         "verify2_s": None,
         "native_status": "not_run",
         "native_detail": None,
+        "native_s": None,
+        "advise_s": 0.0,
         "initial_perf": None,
         "best_perf": None,
         "best_round": None,
@@ -1247,8 +1318,12 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
         "final_metrics": {},
         "rounds": [],
     }
-    opt_rounds_left = args.opt_rounds if (arm and arm in ARM_ENV) else 0
+    is_perf_arm = bool(arm) and (arm not in CORRECTNESS_ONLY_ARMS)
+    opt_rounds_left = args.opt_rounds if is_perf_arm else 0
     best_rank = None
+    history_mode = str(getattr(args, "history_mode", "full") or "full")
+    base_prefix_len = len(messages)
+    prior_round_notes: list[str] = []
 
     spec_src = ROOT / task["spec_file"]
     last_ode = ""
@@ -1352,11 +1427,13 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                         print(f"[load]  {cell_id} R{rnum} L{exp_load_turns}: loaded={loaded_names} ({loaded_bytes} B, {api_s:.1f}s, ${cost:.3f})", flush=True)
                         messages.append({"role": "assistant", "content": reply})
                         messages.append({"role": "user", "content": "\n".join(resp_parts)})
+                        base_prefix_len = len(messages)
                         continue
                 break
             if api_failed:
                 break
 
+            rtok, ctok_cached = _extract_usage_details(usage)
             # A reply cut off by the token limit before it holds the function (or mid-function with
             # unclosed fence/braces) is an output-length truncation, NOT a syntax error.
             has_entry = bool(re.search(rf"\bfn\s+{re.escape(task['entry_fn'])}\b", reply))
@@ -1371,6 +1448,8 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                     "round": rnum, "api_s": round(api_s, 2), "tool_s": 0.0, "cost_usd": round(cost, 4),
                     "prompt_tokens": usage.get("prompt_tokens"),
                     "completion_tokens": usage.get("completion_tokens"),
+                    "reasoning_tokens": rtok,
+                    "cached_tokens": ctok_cached,
                     "finish_reason": "length",
                     "source_lines": len(cand_preview.splitlines()) if cand_preview else 0,
                     "source_b3": blake3_bytes_hex(cand_preview.encode("utf-8")) if cand_preview else None,
@@ -1382,7 +1461,9 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                     cell["stopped_reason"] = f"consecutive_truncations_{consec_trunc}"
                     print(f"[stop]  {cell_id}: {consec_trunc} consecutive truncation replies", flush=True)
                     break
-                messages.append({"role": "assistant", "content": reply or "(no visible output)"})
+                # Do NOT carry the bloated cut-off reply verbatim into subsequent rounds.
+                stub = f"[Round {rnum} output truncated at {usage.get('completion_tokens') or eff_max_tokens} tokens ({cat_t})]"
+                messages.append({"role": "assistant", "content": stub})
                 if is_partial_trunc:
                     trunc_msg = (
                         f"Round {rnum}: your reply hit the output limit of {eff_max_tokens} tokens mid-function "
@@ -1397,6 +1478,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                         f"repeated code into `inline fn` / `unroll k in 0..N {{ ... }}` so the complete `.ode` file fits in one ```ode ... ``` block."
                     )
                 messages.append({"role": "user", "content": trunc_msg})
+                prior_round_notes.append(f"R{rnum}: {cat_t}")
                 continue
 
             consec_trunc = 0
@@ -1428,6 +1510,8 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                 "cost_usd": round(cost, 4),
                 "prompt_tokens": usage.get("prompt_tokens"),
                 "completion_tokens": usage.get("completion_tokens"),
+                "reasoning_tokens": rtok,
+                "cached_tokens": ctok_cached,
                 "finish_reason": usage.get("finish_reason"),
                 "source_lines": len(ode_src.splitlines()),
                 "source_b3": src_b3,
@@ -1439,7 +1523,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
 
             if rc_p == 0 and out_o.exists() and out_p.exists():
                 # Steps B+C+D in parallel: independent `ode audit`, `verify2.py`, real-silicon native test,
-                # and static `ode advise --asm --all-archs` all read immutable `(cand, out_o, out_p)`.
+                # and (on perf arms only) static `ode advise --asm --all-archs` read immutable `(cand, out_o, out_p)`.
                 audit_cmd = [
                     ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o),
                     "--proof", str(out_p),
@@ -1454,18 +1538,22 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                     with prover_sem:
                         return run_verify2_on_bundle(out_o, out_p, target)
                 def _do_native():
-                    return run_native_test(
+                    t_n0 = time.monotonic()
+                    st_n, det_n = run_native_test(
                         out_o, task, target, args.x86_exec_script or None,
                         getattr(args, "arm64_exec_script", None) or None,
                     )
+                    return st_n, det_n, round(time.monotonic() - t_n0, 3)
                 def _do_advise():
-                    if arm is None:
-                        return "", None
-                    return run_static_advise(
+                    if not is_perf_arm:
+                        return "", None, 0.0
+                    t_a0 = time.monotonic()
+                    txt_a, perf_a = run_static_advise(
                         cand, task["entry_fn"], target, work,
                         input_bytes_per_call=task.get("input_bytes_per_call"),
                         extra_env=arm_env,
                     )
+                    return txt_a, perf_a, round(time.monotonic() - t_a0, 3)
                 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pex:
                     f_aud = pex.submit(_do_audit)
                     f_v2 = pex.submit(_do_verify2)
@@ -1473,68 +1561,90 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
                     f_adv = pex.submit(_do_advise)
                     rc_a, out_a_txt, dt_a = f_aud.result()
                     v2_ok, v2_msg, v2_s = f_v2.result()
-                    nat_st, nat_det = f_nat.result()
-                    adv_txt, perf = f_adv.result()
+                    adv_txt, perf, dt_adv = f_adv.result()
+                    # Release generation worker slot before waiting on remote native execution when done.
+                    if gen_sem is not None and gen_sem_box and gen_sem_box[0] and not is_perf_arm:
+                        gen_sem.release()
+                        gen_sem_box[0] = False
+                    nat_st, nat_det, dt_nat = f_nat.result()
                 cell["total_tool_s"] += dt_a
+                cell["advise_s"] = round(cell["advise_s"] + dt_adv, 3)
                 rec["audit_rc"] = rc_a
                 rec["audit_s"] = round(dt_a, 3)
+                rec["verify2_s"] = round(v2_s, 3)
+                rec["native_s"] = dt_nat
+                rec["advise_s"] = dt_adv
                 if rc_a == 0 and "VERDICT:           shown" in out_a_txt:
                     metrics = parse_audit_metrics(out_a_txt)
                     metrics["audit_s"] = round(dt_a, 3)
                     metrics["pack_s"] = round(dt_p, 3)
+                    metrics["native_s"] = dt_nat
                     metrics["proof_bytes"] = out_p.stat().st_size
-                    rec["stage"] = "passed"
-                    rec["category"] = "passed"
+                    dual_ok = (v2_ok is not False)
+                    full_gate_ok = dual_ok and (nat_st in ("pass", "skipped"))
+                    rec["stage"] = "passed" if full_gate_ok else ("native_transport_error" if nat_st == "transport_error" else "native_or_verify2_failed")
+                    rec["category"] = "passed" if full_gate_ok else rec["stage"]
+                    rec["dual_verified"] = dual_ok
                     rec["verify2_pass"] = v2_ok
                     rec["verify2_detail"] = v2_msg
                     rec["native_status"] = nat_st
                     rec["native_detail"] = nat_det
-                    if arm is not None:
+                    if is_perf_arm:
                         rec["perf"] = perf
 
                     cpb = perf.get("cyc_per_b") if perf else None
                     excl = int(perf.get("excludes_callees", 0)) if perf else 0
-                    # Rank passing candidates: prefer zero-callee inlined loops, then lower static cyc/B,
-                    # then smaller total instruction count / code bytes (captures callee optimizations too).
                     cand_rank = (
                         1 if excl > 0 else 0,
                         round(cpb, 4) if cpb is not None else 1e9,
                         int(metrics.get("instructions") or 10**9),
                         int(metrics.get("code_bytes") or 10**9),
                     )
-                    first_pass = not cell["strict_pass"]
-                    improved = first_pass or (best_rank is None) or (cand_rank < best_rank)
+                    if dual_ok:
+                        cell["dual_verified"] = True
+                    first_pass = full_gate_ok and not cell["strict_pass"]
+                    improved = (full_gate_ok and (first_pass or (best_rank is None) or (cand_rank < best_rank))) or (
+                        dual_ok and not cell["strict_pass"] and cell["final_metrics"] == {}
+                    )
                     if first_pass:
                         cell["strict_pass"] = True
                         cell["rounds_to_pass"] = rnum
                         cell["initial_perf"] = perf
-                        if arm is not None:
+                        if is_perf_arm:
                             shutil.copy2(cand, out_dir / f"{cell_id}.r{rnum}.ode")
                             shutil.copy2(out_o, out_dir / f"{cell_id}.r{rnum}.o")
-                    cell["passing_rounds"] += 1
+                    if full_gate_ok:
+                        cell["passing_rounds"] += 1
                     if improved:
-                        best_rank = cand_rank
-                        cell["best_perf"] = perf
-                        cell["best_round"] = rnum
+                        if full_gate_ok:
+                            best_rank = cand_rank
+                            cell["best_perf"] = perf
+                            cell["best_round"] = rnum
                         cell["final_metrics"] = metrics
                         cell["verify2_pass"] = v2_ok
                         cell["verify2_detail"] = v2_msg
                         cell["verify2_s"] = round(v2_s, 3)
                         cell["native_status"] = nat_st
                         cell["native_detail"] = nat_det
+                        cell["native_s"] = dt_nat
                         shutil.copy2(cand, out_dir / f"{cell_id}.ode")
                         shutil.copy2(out_o, out_dir / f"{cell_id}.o")
                         shutil.copy2(out_p, out_dir / f"{cell_id}.proof")
 
                     cell["rounds"].append(rec)
                     perf_tag = f" hot={cpb:.2f}cyc/B({perf.get('load_bytes')}B/it)" if cpb is not None else ""
+                    tag_lbl = "[PASS]" if full_gate_ok else ("[PEND]" if nat_st == "transport_error" else "[FAIL]")
                     print(
-                        f"[PASS]  {cell_id} R{rnum} (${cell['total_cost_usd']:.2f}, suite=${total_spent:.2f}) "
+                        f"{tag_lbl:7s} {cell_id} R{rnum} (${cell['total_cost_usd']:.2f}, suite=${total_spent:.2f}) "
                         f"{metrics.get('functions')}fns {metrics.get('instructions')}insns "
                         f"{metrics.get('code_bytes')}B verify2={v2_ok} native={nat_st}{perf_tag}",
                         flush=True,
                     )
-                    if arm is None or opt_rounds_left <= 0 or rnum >= args.max_rounds or cpb is None:
+                    if not full_gate_ok:
+                        if nat_st == "transport_error":
+                            cell["stopped_reason"] = "native_transport_error"
+                        break
+                    if not is_perf_arm or opt_rounds_left <= 0 or rnum >= args.max_rounds or cpb is None:
                         break
                     messages.append({"role": "assistant", "content": reply})
                     opt_goal = task.get("opt_goal", "reduce loop cycles per byte (`cyc/B`) further for large `n`")
@@ -1631,8 +1741,19 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
 
             # Truncate huge feedback cleanly while keeping start + end
             fb_send = fb if len(fb) <= 6000 else (fb[:4200] + "\n... [truncated] ...\n" + fb[-1500:])
-            messages.append({"role": "assistant", "content": reply})
+            prior_round_notes.append(f"R{rnum}: {cat} ({rec['stage']})")
             next_action = "Diagnose the root cause and return the complete updated `.ode` file in a single ```ode ... ``` block."
+            if history_mode == "latest" and len(messages) > base_prefix_len:
+                # Compact sliding window: keep stable prefix + 1-line summary of earlier rounds + latest candidate & diag.
+                messages = list(messages[:base_prefix_len])
+                if len(prior_round_notes) > 1:
+                    messages.append({
+                        "role": "user",
+                        "content": "Prior attempt summary: " + "; ".join(prior_round_notes[:-1]),
+                    })
+                messages.append({"role": "assistant", "content": f"```ode\n{ode_src}\n```"})
+            else:
+                messages.append({"role": "assistant", "content": reply})
             messages.append({
                 "role": "user",
                 "content": (
@@ -1645,9 +1766,13 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
         if not cell["strict_pass"] and last_ode:
             (out_dir / f"{cell_id}.last.ode").write_text(last_ode, encoding="utf-8")
 
+    if gen_sem is not None and gen_sem_box and gen_sem_box[0]:
+        gen_sem.release()
+        gen_sem_box[0] = False
     if cell["stopped_reason"] is None:
         cell["stopped_reason"] = "passed" if cell["strict_pass"] else "max_rounds"
     cell["finished_utc"] = utc_now()
+    cell["wall_elapsed_s"] = round(time.monotonic() - t_cell_start, 2)
     cell["total_cost_usd"] = round(cell["total_cost_usd"], 4)
     cell["total_api_s"] = round(cell["total_api_s"], 2)
     cell["total_tool_s"] = round(cell["total_tool_s"], 2)
@@ -1742,6 +1867,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
     total_expected = expected_total if expected_total is not None else len(cells_sorted)
     in_progress = len(cells_sorted) < total_expected
     strict_passes = sum(1 for c in cells_sorted if c["strict_pass"])
+    dual_verified_passes = sum(1 for c in cells_sorted if c.get("dual_verified", c["strict_pass"]))
     v2_passes = sum(1 for c in cells_sorted if c["verify2_pass"] is True)
     nat_passes = sum(1 for c in cells_sorted if c["native_status"] == "pass")
     dual_and_nat = sum(
@@ -1762,6 +1888,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         "models": models,
         "targets": targets,
         "strict_passes": strict_passes,
+        "dual_verified_passes": dual_verified_passes,
         "total_cells": total_expected,
         "verify2_passes": v2_passes,
         "native_passes": nat_passes,
@@ -1775,6 +1902,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
                 "model": c["model"],
                 "target": c["target"],
                 "arm": c.get("arm"),
+                "dual_verified": c.get("dual_verified", c["strict_pass"]),
                 "strict_pass": c["strict_pass"],
                 "rounds_used": len(c["rounds"]),
                 "rounds_to_pass": c["rounds_to_pass"],
@@ -1786,6 +1914,8 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
                 "total_cost_usd": c["total_cost_usd"],
                 "total_api_s": round(c.get("total_api_s", 0.0), 2),
                 "total_tool_s": round(c.get("total_tool_s", 0.0), 2),
+                "wall_elapsed_s": c.get("wall_elapsed_s"),
+                "native_s": c.get("native_s"),
                 "verify2_pass": c["verify2_pass"],
                 "native_status": c["native_status"],
                 "native_detail": c["native_detail"],
@@ -2034,9 +2164,13 @@ DEFAULT_FAST_MODELS = [
 ]
 
 _LPT_TASK_WEIGHT = {
+    "zstd_huffman_literals": 95,
+    "x25519": 90,
     "chacha20_poly1305": 80,
+    "zstd_compressed_block": 75,
     "aes128_gcm": 72,
     "poly1305_mac": 68,
+    "zstd_frame_decode": 65,
     "aes128_ctr64": 64,
     "aes128_encrypt": 60,
     "verifier_x86_decode": 56,
@@ -2071,9 +2205,18 @@ _LPT_MODEL_WEIGHT = {
     "anthropic/claude-sonnet-5.5": 24,
     "x-ai/grok-4.7": 24,
     "google/gemini-4-hydrogen": 20,
-    "openai/gpt-6.2-sol": 18,
-    "openai/gpt-6.2-astra": 16,
+    "openai/gpt-6.2-sol": 44,
+    "openai/gpt-6.2-astra": 38,
 }
+
+
+def _resolve_workers_arg(cli_workers: int | None, preset: dict | None) -> int:
+    """Resolve explicit CLI --workers > preset['workers'] > 0 (all-at-once)."""
+    if cli_workers is not None:
+        return int(cli_workers)
+    if preset and preset.get("workers") is not None:
+        return int(preset["workers"])
+    return 0
 
 
 def _resolve_workers(requested: int, total_jobs: int) -> int:
@@ -2283,7 +2426,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-stream", dest="stream", action="store_false", default=True, help="Disable OpenRouter SSE streaming (streaming is on by default)")
     ap.add_argument("--stall-timeout", type=float, default=None, help="Optional seconds of zero SSE token activity before aborting a stalled stream (0 = off, default)")
     ap.add_argument("--max-usd", type=float, default=None, help="Cumulative API spend circuit breaker")
-    ap.add_argument("--workers", type=int, default=0, help="Concurrent API workers (0 = launch all cells at once)")
+    ap.add_argument("--workers", type=int, default=None, help="Concurrent generation workers (0 = all at once; omitted = preset or 0)")
+    ap.add_argument("--history-mode", default=None, choices=["full", "latest"], help="Repair conversation history mode (full or compact latest)")
     ap.add_argument("--baseline", default="", help="Optional baseline results JSON for before/after diff")
     ap.add_argument("--experience-dir", default=None, help="Optional directory of per-model prior-task experience JSON packs (leakage-checked)")
     ap.add_argument("--experience-mode", default=None, choices=["prompt", "self-load", "both"], help="How to deliver experience packs: upfront prompt, on-demand self-load, or both arms paired")
@@ -2319,6 +2463,8 @@ def main(argv=None) -> int:
     args.effort = _resolve_effort(args.effort, preset)
     args.api_timeout = _resolve_api_timeout(args.api_timeout, preset)
     args.max_usd = args.max_usd if args.max_usd is not None else float(preset.get("max_usd", 60.0))
+    args.workers = _resolve_workers_arg(args.workers, preset)
+    args.history_mode = str((args.history_mode if args.history_mode is not None else preset.get("history_mode", "full")) or "full")
     exp_dir_val = args.experience_dir if args.experience_dir is not None else preset.get("experience_dir", "")
     args.experience_dir = str(exp_dir_val or "").strip()
     exp_mode_val = args.experience_mode if args.experience_mode is not None else preset.get("experience_mode", "prompt")
@@ -2436,6 +2582,9 @@ def main(argv=None) -> int:
     cells = []
     t_run_start = time.monotonic()
     n_workers = _resolve_workers(args.workers, len(jobs))
+    # Decouple generation concurrency (`gen_sem`) from remote native relay waits so a slow native run
+    # never starves queued LLM generation cells.
+    gen_sem = threading.BoundedSemaphore(n_workers) if n_workers < len(jobs) else None
     def _exp_for_cell(m: str, arm: str | None) -> tuple[str | None, dict[str, str] | None, str]:
         if m not in exp_packs:
             return None, None, "none"
@@ -2448,14 +2597,14 @@ def main(argv=None) -> int:
             return exp_packs[m]["self_load_section"], exp_packs[m]["files"], "self-load"
         return exp_packs[m]["prompt_section"], None, "prompt"
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(len(jobs), 1)) as ex:
         futs = []
         for (t, m, tgt, arm) in jobs:
             exp_txt, exp_files, exp_m = _exp_for_cell(m, arm)
             futs.append(
                 ex.submit(
                     run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
-                    exp_txt, exp_files, exp_m,
+                    exp_txt, exp_files, exp_m, 3, gen_sem,
                 )
             )
         for fut in concurrent.futures.as_completed(futs):

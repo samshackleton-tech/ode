@@ -1366,6 +1366,108 @@ class TestRunSuite(unittest.TestCase):
         p_low = run_suite._build_openrouter_payload("qwen/qwen4-max", msgs, max_tokens=32768, effort="low")
         self.assertEqual(p_low["reasoning"], {"effort": "low"})
 
+    def test_31_crucible10_step45_classifiers_gate_workers_and_history(self):
+        """Crucible 10 Steps 4-5 fixes: classifiers, strict native gate, worker preset, LPT, and compact history."""
+        cf = run_suite.classify_failure
+        self.assertEqual(cf("pack", "ode: function `x25519` not found in x.ode", 2), "entry_missing")
+        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  a list is expected", 1), "spec_unsupported_op")
+        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  lt or ge is expected", 1), "spec_unsupported_op")
+        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  no rule for >>", 1), "spec_unsupported_op")
+        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  a place says what is written, not ...", 1), "place_error")
+        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  local buffer store at non-const idx", 1), "place_error")
+        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  writes dst is not one run", 1), "call_write_contract")
+        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  what a called function ensures...", 1), "call_contract_args")
+        # Proof refusal containing `line N:` MUST NOT fall through to compile_or_parse_error!
+        self.assertNotEqual(
+            cf("pack", "refused in validate_frame (f.ode:434, line 434: bl payload_checksum):\n  a called function is given a run", 1),
+            "compile_or_parse_error",
+        )
+        # Worker preset resolution & LPT weights
+        self.assertEqual(run_suite._resolve_workers_arg(None, {"workers": 12}), 12)
+        self.assertEqual(run_suite._resolve_workers_arg(0, {"workers": 12}), 0)
+        self.assertEqual(run_suite._resolve_workers_arg(4, {"workers": 12}), 4)
+        self.assertEqual(run_suite._resolve_workers_arg(None, {}), 0)
+        self.assertGreater(run_suite._LPT_TASK_WEIGHT["zstd_huffman_literals"], 80)
+        self.assertGreater(run_suite._LPT_TASK_WEIGHT["x25519"], 80)
+        # Usage details & transport error classifier
+        self.assertEqual(
+            run_suite._extract_usage_details({
+                "completion_tokens_details": {"reasoning_tokens": 1234},
+                "prompt_tokens_details": {"cached_tokens": 9000},
+            }),
+            (1234, 9000),
+        )
+        self.assertTrue(run_suite._is_native_transport_error("relay timed out after 10 attempts"))
+        self.assertFalse(run_suite._is_native_transport_error("NATIVE_FAIL vector 3 mismatch"))
+
+        import threading, time, types
+        # Strict native gate: dual-verified + transport_error MUST NOT set strict_pass, MUST persist .o/.proof,
+        # and MUST release gen_sem before waiting on slow native execution!
+        orig_api, orig_tool = run_suite.call_openrouter, run_suite.run_tool
+        orig_v2, orig_nat = run_suite.run_verify2_on_bundle, run_suite.run_native_test
+        orig_exp, orig_adv = run_suite.expected_contract_id_for, run_suite.run_static_advise
+        adv_calls = [0]
+        sem_released_before_native = [False]
+        gen_sem = threading.BoundedSemaphore(1)
+        try:
+            task = json.loads((run_suite.TASKS_DIR / "der_valid.json").read_text(encoding="utf-8"))
+            args = types.SimpleNamespace(
+                run_id="t31", max_rounds=3, opt_rounds=0, max_truncations=2, cell_timeout=0,
+                max_tokens=4096, effort="medium", api_timeout=30, temperature=0.2,
+                max_usd=10.0, x86_exec_script="", arm64_exec_script="",
+                history_mode="latest",
+            )
+            run_suite.expected_contract_id_for = lambda t, tgt: "a" * 52
+            run_suite.call_openrouter = lambda *a, **kw: (
+                "```ode\nfn der_valid() {}\n```",
+                {"cost": 0.01, "prompt_tokens": 100, "completion_tokens": 50,
+                 "completion_tokens_details": {"reasoning_tokens": 10},
+                 "prompt_tokens_details": {"cached_tokens": 80}},
+                0.05,
+            )
+            def fake_tool(cmd, work, extra_env=None):
+                if "pack" in cmd:
+                    (work / "out.o").write_bytes(b"OBJ")
+                    (work / "out.proof").write_bytes(b"PRF")
+                    return 0, "ok", 0.01
+                return 0, "VERDICT:           shown\nCOVERAGE: 100% (1 functions, 5 instructions, 20/20 B)\n", 0.01
+            run_suite.run_tool = fake_tool
+            run_suite.run_verify2_on_bundle = lambda *a, **kw: (True, "shown", 0.01)
+            def fake_nat(*a, **kw):
+                # Wait briefly so audit+v2 finish and release gen_sem
+                time.sleep(0.05)
+                if gen_sem.acquire(blocking=False):
+                    sem_released_before_native[0] = True
+                    gen_sem.release()
+                return "transport_error", "relay timed out"
+            run_suite.run_native_test = fake_nat
+            def fake_adv(*a, **kw):
+                adv_calls[0] += 1
+                return "adv", {"cyc_per_b": 1.0}
+            run_suite.run_static_advise = fake_adv
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                c = run_suite.run_cell(
+                    task, "m1", "arm64", args, "k",
+                    run_suite.BudgetGuard(10.0), td_p, threading.BoundedSemaphore(2),
+                    arm="exp_prompt", gen_sem=gen_sem,
+                )
+                self.assertTrue(c["dual_verified"])
+                self.assertFalse(c["strict_pass"])
+                self.assertEqual(c["native_status"], "transport_error")
+                self.assertEqual(c["stopped_reason"], "native_transport_error")
+                self.assertEqual(adv_calls[0], 0)
+                self.assertTrue(sem_released_before_native[0])
+                self.assertEqual(c["rounds"][0]["reasoning_tokens"], 10)
+                self.assertEqual(c["rounds"][0]["cached_tokens"], 80)
+                self.assertGreaterEqual(c["wall_elapsed_s"], 0.0)
+                self.assertTrue((td_p / f"{c['cell_id']}.o").is_file())
+                self.assertTrue((td_p / f"{c['cell_id']}.proof").is_file())
+        finally:
+            run_suite.call_openrouter, run_suite.run_tool = orig_api, orig_tool
+            run_suite.run_verify2_on_bundle, run_suite.run_native_test = orig_v2, orig_nat
+            run_suite.expected_contract_id_for, run_suite.run_static_advise = orig_exp, orig_adv
+
 
 if __name__ == "__main__":
     unittest.main()

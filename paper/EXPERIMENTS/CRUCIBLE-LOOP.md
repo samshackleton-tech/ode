@@ -4,6 +4,8 @@
 
 The Ode Crucible is a repeatable 11-step engineering cycle designed to turn every live cOder experiment into durable gains in Bob's soundness, toolchain simplicity, speed, ergonomics, and language design — without letting tool bugs, doc drift, or harness noise pollute the signal.
 
+**Binding SOP — Close the Learning Loop Before Moving On:** After every Crucible run, **all** actionable learnings discovered in Steps 4–9 — harness/process bugs and speedups, verifier/prover/compiler bugs, diagnostic and documentation improvements, and language-design fixes or written proposals — **must be landed (with causal tests and zero `"open"` items left in `dispositions.json`) before starting other roadmap work or launching the next Crucible.** Never park a Crucible's learnings as a report-only memo.
+
 **Automation CLI (`paper/EXPERIMENTS/crucible.py`):**
 - `crucible.py audit BASE..HEAD --out-dir DIR [--mode all|bugs|wirth] [--proposal FILE] [--dry-run]` — runs Step 1 (2 zero-history bug audits) and Step 2 (4 zero-history Two-Way Wirth audits: 2A Delta-Aware + 2B Fresh-Whole-Language cold-room).
 - `crucible.py prereg SUITE.json --out PREREG.md` — generates Step 3 pre-registration with exact BLAKE3 digests.
@@ -59,8 +61,10 @@ After factoring out everything fixed in Steps 1–8, analyze every remaining fai
 - What *residual* obstacles still prevented a pass?
 - Separate model limitations from concrete Ode language/spec/proof/library improvements that could turn those residual failures into future passes (ranked by impact vs. Meter 1 / Meter 2 cost).
 
-### Step 10 — Full 9-Step Report
-Deliver a structured report covering **all nine steps** in order, preserving the binding 3-layer experiment framing (**Meta -> Ode toolchain behavior -> Ode language learnings & residual RCA**), exact spend & remaining budgets, commit hashes, and recommended next Crucible target.
+### Step 10 — Land All Learnings & Deliver the Full 9-Step Report
+1. **Land every actionable fix from Steps 4–9 first** (harness bugs & speedups, verifier/prover/compiler fixes, diagnostic & doc improvements, and language-design fixes or written proposals under `paper/PROPOSALS/`), verifying each batch with causal tests and dual verification on both ISAs.
+2. Fill every entry in `dispositions.json` (`fixed` with exact commit hash, `proposal` with `paper/PROPOSALS/...` path, `deferred`, or `model_limit`) and verify `crucible.py postmortem --check-gate DIR` returns `POSTMORTEM_GATE_OK`.
+3. Deliver the structured report covering **all nine steps** in order, preserving the binding 3-layer experiment framing (**Meta -> Ode toolchain behavior -> Ode language learnings & residual RCA**), exact spend & remaining budgets, landed commit hashes, embedded disposition table, and recommended next Crucible target. Do not move on to other roadmap work or the next Crucible until this learning loop is closed.
 
 ### Step 11 — Automated 2D Models × Tasks Scoreboard Extraction (Zero-LLM)
 Run `pypy3 paper/EXPERIMENTS/crucible.py summary --all-crucibles` (and optionally `--suite ...`) mechanically over the Crucible `results-*.json` files and benchmark suite JSONs and include its exact output tables in the report:
