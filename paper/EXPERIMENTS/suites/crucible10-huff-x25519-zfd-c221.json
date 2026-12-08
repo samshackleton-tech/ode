@@ -1,0 +1,29 @@
+{
+  "name": "crucible10-huff-x25519-zfd-c221",
+  "description": "Ode Crucible Run 10: Paired causal validation on x25519 and zstd_frame_decode after Commits 216 (33de0bbc: GaveUp deepest proof, HL sniffer, hints), 219 (70573814: samebyte unification, decision-depth churn, zstd_frame_decode.json cleanup), and 221 (ffa0185c: Steps 1-2 audit fixes: samebyte contradictory facts, _solve_from, FIFO open), PLUS first-ever Crucible evaluation on RFC 8878 Zstandard Huffman Compressed Literals (zstd_huffman_literals) and upgraded informative model panel replacing qwen/qwen4-max (0/56) with anthropic/claude-haiku-5.5 (effort=medium).",
+  "baseline": "paper/EXPERIMENTS/results-crucible9-zstd-x25519-c214.json",
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "experience_mode": "both",
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "effort": "medium",
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45
+}
