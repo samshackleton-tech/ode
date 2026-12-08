@@ -382,6 +382,20 @@ pub(crate) fn known_defined_nat(st: &SymState, c: &SpecVal) -> Option<Option<Int
     found
 }
 
+fn open_hold_ok(st: &SymState, c: &SpecVal, args: &[SpecVal]) -> bool {
+    let defined = known_defined_nat(st, c).is_some()
+        || held_values(st).into_iter().any(|(c0, _)| c0 == *c);
+    if !defined {
+        return false;
+    }
+    args.iter().all(|a| match a {
+        SpecVal::Row(r) => {
+            r_var_idx(r).is_some_and(|vi| st.word32_vars.contains(&vi)) || st.facts.plain(r)
+        }
+        _ => true,
+    })
+}
+
 pub(crate) fn hold_call_row(st: &mut SymState, call_val: SpecVal, hi: Option<Int>) -> Row {
     if let Some((_, rv)) = held_values(st).into_iter().find(|(c0, _)| *c0 == call_val) {
         if let Some(ref b) = hi {
@@ -468,7 +482,8 @@ fn as_num_with(
                 }
                 let sub_env: HashMap<String, SpecVal> =
                     def.params.iter().cloned().zip(t_args.iter().cloned()).collect();
-                let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), false)?;
+                let open_hok = open_hold_ok(st, &target_call, t_args);
+                let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), open_hok)?;
                 return match val {
                     SpecVal::Row(r) => {
                         for (c0, r0) in held_values(st) {
@@ -1193,7 +1208,8 @@ pub fn expand_eq(
         }
         let sub_env: HashMap<String, SpecVal> =
             def.params.iter().cloned().zip(args.iter().cloned()).collect();
-        let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(stream), false)?;
+        let open_hok = open_hold_ok(st, &c, args);
+        let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(stream), open_hok)?;
         if let SpecVal::Row(ref r) = val {
             for (c0, r0) in held_values(st) {
                 if c0 == c {

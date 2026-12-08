@@ -3171,7 +3171,48 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       obtain ⟨⟨res, s1⟩, r1, e1, h⟩ := V.bind_ok h
       have hbenv : EnvB s.nvars (d.params.zip c.args) := fun nv m => hc nv.2 (mem_zip_right m)
       have hvenv : EnvV ctx s0 ρ (d.params.zip c.args) := fun nv m => hcv nv.2 (mem_zip_right m)
-      obtain ⟨ρ1, c1, sem, bd, rv⟩ := sevalWith_sound E D _ d.body e1 H wf hbenv hvenv (fun hf => by cases hf)
+      have hhold : (((knownDefinedNat s.spec c).isSome || (knownValue s.spec c).isSome) &&
+          c.args.all (fun | .lin r => knownNonneg s r || plain s.facts r | _ => true)) = true →
+          EnvNonneg (semEnv ctx s0 ρ (d.params.zip c.args)) ∧
+          ∃ v, Value ctx.defs (semEnv ctx s0 ρ (d.params.zip c.args)) d.body v ∧ v.isScalar := by
+        intro hh
+        simp only [Bool.and_eq_true, Bool.or_eq_true, List.all_eq_true] at hh
+        obtain ⟨hdef, hargs⟩ := hh
+        refine ⟨?_, ?_⟩
+        · intro kv hkv
+          rw [semEnv_zip] at hkv
+          have hmem := mem_zip_right hkv
+          obtain ⟨a, ha, heq⟩ := List.mem_map.mp hmem
+          rw [← heq]
+          have hnn := hargs a ha
+          cases a with
+          | lin r =>
+            simp only [Bool.or_eq_true] at hnn
+            simp only [semv, Val.nonneg]
+            rcases hnn with h1 | h2
+            · exact knownNonneg_sound H h1
+            · exact holds_iff.mp (plain_sound h2 ρ H.facts)
+          | region k =>
+            simp only [semv]; split <;> exact Val.nonneg_bytes _
+          | slice k off len =>
+            simp only [semv]; split <;> exact Val.nonneg_bytes _
+          | bool b => trivial
+          | seq len f args => exact Val.nonneg_bytes _
+        · rw [semEnv_zip]
+          rcases hdef with hdn | hkv
+          · cases hkd : knownDefinedNat s.spec c with
+            | none => simp [hkd] at hdn
+            | some hi0 =>
+              obtain ⟨n0, _, hcv0⟩ := knownDefinedNat_sound hkd H.spec
+              simp only [CallValue, hd] at hcv0
+              exact ⟨.int n0, hcv0, trivial⟩
+          · cases hkv0 : knownValue s.spec c with
+            | none => simp [hkv0] at hkv
+            | some v0 =>
+              have hm0 := H.spec _ (knownValue_mem hkv0)
+              simp only [SFact.holds, CallValue, hd] at hm0
+              exact ⟨.int (ev ρ v0), hm0.2, trivial⟩
+      obtain ⟨ρ1, c1, sem, bd, rv⟩ := sevalWith_sound E D _ d.body e1 H wf hbenv hvenv hhold
       rw [semEnv_zip] at sem
       have hc1 := SCall.bounded_mono c1.mono hc
       have hcv1 := (SCall.valid_agree hc c1.agree).mp hcv

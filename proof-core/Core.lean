@@ -3423,7 +3423,9 @@ def openCallWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) 
   | none => refuse s!"no definition {c.f}"
   | some d =>
     if d.params.length != c.args.length then refuse s!"{c.f} takes another number of things" else do
-      let (res, s) ← sevalWith ctx deeper false (d.params.zip c.args) s d.body
+      let holdOk := ((knownDefinedNat s.spec c).isSome || (knownValue s.spec c).isSome) &&
+        c.args.all (fun | .lin r => knownNonneg s r || plain s.facts r | _ => true)
+      let (res, s) ← sevalWith ctx deeper holdOk (d.params.zip c.args) s d.body
       match res with
       | .tail c' hi =>
         let eff := match knownDefinedNat s.spec c with
