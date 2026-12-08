@@ -837,32 +837,6 @@ def loop_written_regs(raw_ins, at, reg_list):
     return [r for r in reg_list if r not in written]
 
 
-def join_written_regs(raw_ins, at, stop_pcs, reg_list):
-    """For an acyclic join point at `at`, registers NOT modified on any path reaching `at` since
-    entry or a preceding `place` in `stop_pcs` (always keeping sp/rsp)."""
-    preds = {}
-    for pc, nxt, op, target, _ in raw_ins:
-        if op not in _UNCOND_EXIT_OPS:
-            preds.setdefault(nxt, []).append(pc)
-        if target is not None:
-            preds.setdefault(target, []).append(pc)
-    seen, stack = set(), [p for p in preds.get(at, ()) if p < at]
-    while stack:
-        u = stack.pop()
-        if u in seen: continue
-        seen.add(u)
-        if u in stop_pcs: continue
-        for p in preds.get(u, ()):
-            if p < at and p not in seen:
-                stack.append(p)
-    written = set()
-    for pc, _, _, _, dests in raw_ins:
-        if pc in seen:
-            written |= dests
-    written.discard("rsp"); written.discard("sp")
-    return [r for r in reg_list if r not in written]
-
-
 # Closed verifier protocol vocabulary (`Core.lean` / `odeprove`).
 # Every `odeprove` reply is parsed ONCE at the boundary by `parse_reply()`.
 NEED_KINDS = frozenset({
@@ -1967,9 +1941,9 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 if cur_has_dec:
                     keep[cur_pat] = loop_written_regs(raw_ins, cur_pat, reg_list)
                     preseeded = True
-                else:
-                    keep[cur_pat] = join_written_regs(raw_ins, cur_pat, place_pcs - {cur_pat}, reg_list)
-                    preseeded = True
+                # Acyclic `join` points intentionally leave `keep` un-preseeded so
+                # prologue-saved parameter registers stay kept and `odeprove`'s 1-shot
+                # `all-unkept` batch drops only registers that genuinely differ across branches.
             max_asks = int(os.environ.get("ODE_PROVE_MAX_ASKS", "4000" if fast_fail else "6000"))
             max_lives = int(os.environ.get("ODE_PROVE_MAX_LIVES", "320" if fast_fail else "500"))
             max_churn = int(os.environ.get("ODE_PROVE_MAX_CHURN", "120" if fast_fail else "2500"))

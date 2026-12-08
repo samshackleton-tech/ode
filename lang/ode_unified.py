@@ -1783,9 +1783,12 @@ def _parse_single_unified(text, src="<ode>"):
                 bclose = _find_matching_brace(text, bopen, src)
                 body_start_line = text.count("\n", 0, bopen + 1) + 1
                 body_text = text[bopen + 1:bclose]
+            clauses_span_end = direct_for_pos if direct_for_pos != -1 else bopen
+            clauses_span = text[pclose + 1:clauses_span_end]
+            clauses_base_line = text.count("\n", 0, pclose + 1) + 1
             fn_ret_ty = None
             fn_cerr = None
-            m_frt = re.match(r"^->\s*([A-Za-z0-9_]+)\s*", clauses_raw)
+            m_frt = re.match(r"^\s*->\s*([A-Za-z0-9_]+)\s*", clauses_span)
             if m_frt:
                 fn_ret_ty = m_frt.group(1)
                 if fn_ret_ty not in ("u64", "u32", "u8", "number", "void"):
@@ -1793,7 +1796,41 @@ def _parse_single_unified(text, src="<ode>"):
                         f"{src}: line {line_no}: `fn {fname}`: unsupported return type `{fn_ret_ty}` "
                         f"(expected u64, u32, u8, number, or void)"
                     )
-                clauses_raw = clauses_raw[m_frt.end():]
+                clauses_base_line += clauses_span[:m_frt.end()].count("\n")
+                clauses_span = clauses_span[m_frt.end():]
+                clauses_raw = clauses_span.strip()
+            if fn_cerr is None:
+                c_depth = 0
+                prev_cont = False
+                for cl_off, raw_cl in enumerate(clauses_span.splitlines()):
+                    cs = _strip_line_comment(raw_cl).strip()
+                    cl_ln = clauses_base_line + cl_off
+                    if not cs:
+                        continue
+                    if c_depth == 0 and not prev_cont and not _CONTRACT_CLAUSE_RE.match(cs):
+                        if not re.match(r"^(?:below|then|else|&&|\|\||[+\-*/%,)\]}]|==|!=|<=|>=|<|>)", cs):
+                            if re.fullmatch(r"\d+", cs):
+                                fn_cerr = (
+                                    f"{src}: line {cl_ln}: `fn {fname}`: unexpected bare integer `{cs}` "
+                                    f"in contract header (did you mean `stack {cs}`?)"
+                                )
+                            else:
+                                fn_cerr = (
+                                    f"{src}: line {cl_ln}: `fn {fname}`: unknown contract clause `{cs}` "
+                                    f"(expected `requires`, `ensures`, `returns`, `writes`, `trace`, `stack`, `needs`, or `decreases`)"
+                                )
+                            break
+                    for ch in cs:
+                        if ch in "([{":
+                            c_depth += 1
+                        elif ch in ")]}":
+                            c_depth = max(0, c_depth - 1)
+                    prev_cont = bool(
+                        re.search(
+                            r"(?:[(,[=+\-*/%]|&&|\|\||==|!=|<=|>=|<|>|\b(?:then|else|in|on|of|below|requires|ensures|returns|writes|stack|needs|decreases))\s*$",
+                            cs,
+                        )
+                    )
             clauses_text = _expand_comma_requires(clauses_raw)
             has_returns = bool(re.search(r"(?m)^\s*returns\b", clauses_text))
             if fn_cerr is None and fn_ret_ty in ("u8", "u32"):

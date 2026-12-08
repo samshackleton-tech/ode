@@ -1483,10 +1483,16 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "whose `returns` matches it so callers use its contract directly, or state `maintains v == spec_fn(...)` "
             "on a loop so the loop keeps pre-computed values abstract instead of opening outer `def`s"
         )
+    if "what a called function's contract says of its arguments is not followed" in reason:
+        return (
+            "hint: a callee's `ensures out = g(args...)` requires every argument of `g` to be a plain parameter "
+            "or linear expression (not a nested `def` call like `g(f(...), ...)`); wrap the composition in one "
+            "top-level `def` so `ensures out = combined(a, b, ...)` passes simple arguments"
+        )
     if "no rule for >>" in reason or "no rule for <<" in reason:
         return (
-            "hint: bit shifts `>>`/`<<` require a constant shift count in `0..63` and non-negative operands below 2^64 "
-            "(in specifications, power-of-two `/ 2^k` and `* 2^k` are also available)"
+            "hint: bit shifts `>>`/`<<` are not supported in specification expressions (`def`, `requires`, `maintains`, `ensures`) "
+            "— use power-of-two `/ 2^k` and `* 2^k` (e.g. `/ 16`, `* 16`) in specs; in runtime code, `>>`/`<<` require a constant shift count in `0..63`"
         )
     if "prover resource limit reached" in reason or "symbolic state grew past" in reason:
         return (

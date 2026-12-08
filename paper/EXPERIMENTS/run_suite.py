@@ -680,6 +680,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "arith_need_entail"
     if ("place`" in low or "place {" in low or "at the place" in low or "does not drop" in low
             or "a byte of the run is not known written" in low
+            or "where the written places begin is not known" in low
             or "a read of the frame where nothing was written" in low
             or "the frame does not hold what it held on first coming there" in low):
         return "place_error"
@@ -690,6 +691,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         ("line " in low and ":" in low)
         or "every ode function must have a contract" in low
         or "which is a specification `def`" in low
+        or "no `fn` implementation found for target" in low
     ):
         return "compile_or_parse_error"
     return "other"

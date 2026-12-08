@@ -479,6 +479,12 @@ class HLLower:
             for _, areg, cs in self.copied_params:
                 self.emit(line, f"mov {cs}, {areg}")
         else:
+            if self.frame_bytes > 4095:
+                raise HLErr(
+                    f"{self.src}: line {line}: `fn {self.fn_name}` local stack frame is {self.frame_bytes} bytes, "
+                    f"exceeding AArch64's 4095-byte immediate limit for `sub sp, sp, #imm12` "
+                    f"(split local `buf`s across helper `fn`s so each function's own frame stays <= 4080 bytes)"
+                )
             if self.frame_bytes > 0:
                 self.emit(line, f"sub sp, sp, {self.frame_bytes}")
             slot = 0
