@@ -203,6 +203,155 @@ class TestCrucible10Step8Fixes(unittest.TestCase):
             "compile_or_parse_error",
         )
 
+    def test_7_requires_clause_and_buffer_image_and_empty_body_exact_lines(self):
+        """`requires` def-calls, buffer-image `=`, and empty bodies report exact source lines."""
+        src_req = (
+            "def ok(a, n) { 1 }\n"
+            "fn f(a: n bytes, n: number) -> u64\n"
+            "    requires ok(a, n) == 1\n"
+            "    returns ok(a, n) below 2\n"
+            "{ return 1 }\n"
+        )
+        with self.assertRaises(ode_unified.UnifiedErr) as ctx:
+            ode_unified.parse_unified(src_req, src="req.ode", target="x86_64")
+        msg = str(ctx.exception)
+        self.assertIn("req.ode: line 2:", msg)
+        self.assertIn("ok(a, n) == 1", msg)
+        self.assertIn("not allowed in `requires`", msg)
+
+        src_buf_eq = (
+            "def zeros(n) { [0 for i in 0..32] }\n"
+            "fn g(wt: 32 bytes, n: number) -> u64\n"
+            "    requires wt = zeros(n)\n"
+            "    returns 0 below 1\n"
+            "{ return 0 }\n"
+        )
+        with self.assertRaises(ode_unified.UnifiedErr) as ctx2:
+            ode_unified.parse_unified(src_buf_eq, src="bufeq.ode", target="x86_64")
+        self.assertIn("cannot assert a buffer image in `requires`", str(ctx2.exception))
+
+        src_empty = (
+            "def z(x) { 0 }\n"
+            "fn empty_fn(x: u64) -> u64\n"
+            "    returns z(x) below 1\n"
+            "{\n    // TODO\n}\n"
+        )
+        with self.assertRaises(ode_unified.UnifiedErr) as ctx3:
+            ode_unified.parse_unified(src_empty, src="empty.ode", target="arm64")
+        self.assertIn("has an empty body", str(ctx3.exception))
+
+    def test_8_select_vs_short_circuit_calls_writes_slice_and_named_args(self):
+        """Distinct `select` vs `&&`/`||` call errors, fixed `writes` slice, and named call args."""
+        src_sel = (
+            "def id0(x) { x }\n"
+            "fn h(x: u64) -> u64\n    requires x <= 10\n    returns id0(x) below 11\n{ return x }\n"
+            "fn f(x: u64) -> u64\n    requires x <= 10\n    returns id0(x) below 11\n"
+            "    trace depends on x\n"
+            "{\n    return select(x < 5, h(x), 0)\n}\n"
+        )
+        def _compile_x86(src_txt, nm):
+            p = ode_unified.parse_unified(src_txt, src=nm, target="x86_64")
+            return ode_unified.target_source_view(p, "x86_64", src=nm)
+
+        with self.assertRaises((ode_hl.HLErr, ode_unified.UnifiedErr)) as c_sel:
+            _compile_x86(src_sel, "sel.ode")
+        self.assertIn("ONLY if `h`'s preconditions hold on both paths", str(c_sel.exception))
+
+        src_sc = (
+            "def id0(x) { x }\n"
+            "fn h(x: u64) -> u64\n    requires x <= 10\n    returns id0(x) below 11\n{ return x }\n"
+            "fn f(x: u64) -> u64\n    requires x <= 10\n    returns id0(x) below 11\n"
+            "    trace depends on x\n"
+            "{\n    if x < 5 && h(x) == 0 { return 0 }\n    return x\n}\n"
+        )
+        with self.assertRaises((ode_hl.HLErr, ode_unified.UnifiedErr)) as c_sc:
+            _compile_x86(src_sc, "sc.ode")
+        self.assertIn("do not hoist it ahead of short-circuit", str(c_sc.exception))
+
+        src_slice = (
+            "def zeros() { [0 for i in 0..32] }\n"
+            "fn f(out: 32 bytes)\n    ensures out = zeros()\n"
+            "{\n    for i in 0..32 writes out[0..32] = zeros() { out[i] := 0 }\n}\n"
+        )
+        with self.assertRaises((ode_hl.HLErr, ode_unified.UnifiedErr)) as c_sl:
+            _compile_x86(src_slice, "sl.ode")
+        self.assertIn("fixed slice `out[0..32]` is not supported", str(c_sl.exception))
+
+        src_named = (
+            "def id0(x) { x }\n"
+            "fn h(x: u64) -> u64\n    requires x <= 10\n    returns id0(x) below 11\n{ return x }\n"
+            "fn f(x: u64) -> u64\n    requires x <= 10\n    returns id0(x) below 11\n"
+            "{\n    return h(out = x)\n}\n"
+        )
+        with self.assertRaises((ode_hl.HLErr, ode_unified.UnifiedErr)) as c_nm:
+            _compile_x86(src_named, "nm.ode")
+        self.assertIn("calls in Ode are positional", str(c_nm.exception))
+
+    def test_9_written_byte_offset_phase_and_implicit_ret_and_runtime_loop_hint(self):
+        """`ProveMain` prints run/offset/phase; implicit `ret` is not called an early loop return."""
+        # Runtime-loop unfolding depth hint does NOT advise `unroll` `join maintains`
+        hint_rt = ode_tool._diagnostic_hint(
+            "need spec\nc 2\no 14\nh 1",
+            "x86_64",
+            info={"hl_meta": {"loops": [{"kind": "for", "line": 10, "end_line": 20}]}},
+            row={"line": 15},
+        )
+        self.assertIn("inside this loop", hint_rt)
+        self.assertNotIn("long replicated", hint_rt)
+
+        # Live written-byte refusal on missing loop `writes` prints run, offset, phase, and function return site
+        bad_out = (
+            "def zeros() { [0 for i in 0..8] }\n"
+            "fn fill_bad(out: 8 bytes)\n"
+            "    ensures out = zeros()\n"
+            "    stack 0\n"
+            "{\n"
+            "    for i in 0..8 {\n"
+            "        out[i] := 0\n"
+            "    }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="ode_c10_wb_") as td:
+            p = Path(td) / "fill_bad.ode"
+            p.write_text(bad_out, encoding="utf-8")
+            import subprocess
+            for target in ("x86_64", "arm64"):
+                r = subprocess.run(
+                    [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "pack", str(p),
+                     "--fn", "fill_bad", "--target", target,
+                     "--out", str(Path(td) / f"b_{target}.o"),
+                     "--proof", str(Path(td) / f"b_{target}.proof")],
+                    capture_output=True, text=True,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                comb = r.stdout + r.stderr
+                self.assertIn("offset 0, phase ensures-return", comb, comb)
+                self.assertIn("obligation site: function return (after loop", comb, comb)
+                self.assertNotIn("early return inside", comb, comb)
+
+    def test_10_writable_varlen_bytes_and_statement_requires_detail(self):
+        """Writable variable-length `dst: n bytes` reports fixed-size requirement clearly."""
+        bad_varlen = (
+            "def z(n) { [0 for i in 0..8] }\n"
+            "fn bad_out(dst: n bytes, n: number)\n"
+            "    requires n == 8\n"
+            "    ensures dst = z(n)\n"
+            "    stack 0\n"
+            "{\n    dst[0] := 0\n}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="ode_c10_vl_") as td:
+            p = Path(td) / "vl.ode"
+            p.write_text(bad_varlen, encoding="utf-8")
+            import subprocess
+            r = subprocess.run(
+                [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "pack", str(p),
+                 "--fn", "bad_out", "--target", "x86_64",
+                 "--out", str(Path(td) / "v.o"), "--proof", str(Path(td) / "v.proof")],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("fixed literal byte count", r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

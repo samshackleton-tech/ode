@@ -855,8 +855,8 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         if isinstance(e, BoolOp):
             if _expr_has_inline(e.right):
                 raise HLErr(
-                    f"{src}: line {call_line}: bind `inline fn` result to a `let` before `{e.op}` "
-                    f"(to keep short-circuit evaluation order explicit)"
+                    f"{src}: line {call_line}: use an explicit `if` to keep the `inline fn` call on the "
+                    f"right of `{e.op}` guarded (do not hoist it before `{e.op}` if it relies on the left guard)"
                 )
             lp, l = _lift_expr(e.left, call_line, cenv, stk_vars)
             return lp, BoolOp(e.op, l, e.right, e.line)
@@ -995,9 +995,15 @@ def _hoist_nested_calls(stmts, fn_names, src, seq=None):
             new_call = Call(e.name, new_args, e.line)
             if _is_real_call(e):
                 if in_cond:
+                    if cond_ctx == "select":
+                        raise HLErr(
+                            f"{src}: line {e.line}: cannot call function `{e.name}` inside `select` "
+                            f"(bind `let t := {e.name}(...)` before `select` ONLY if `{e.name}`'s preconditions "
+                            f"hold on both paths; otherwise use an explicit `if`)"
+                        )
                     raise HLErr(
-                        f"{src}: line {e.line}: cannot call function `{e.name}` inside `{cond_ctx}` "
-                        f"(bind `let t := {e.name}(...)` in a statement before the expression)"
+                        f"{src}: line {e.line}: cannot call function `{e.name}` inside {cond_ctx} "
+                        f"(use an explicit `if` to keep the call guarded; do not hoist it ahead of {cond_ctx})"
                     )
                 tmp = f"__call_{seq[0]}"
                 seq[0] += 1

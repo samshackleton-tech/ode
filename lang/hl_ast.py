@@ -579,6 +579,13 @@ class HLParser:
                 else:
                     idx_s = self._raw_spec_until({".."})
                     self.take("..")
+                    if not self.peek("]"):
+                        bad_hi = self._raw_spec_until({"BRANCH_END", "]"})
+                        raise HLErr(
+                            f"{self.src}: line {head.line}: `writes` accepts prefix `{buf_nm}[.. hi]` "
+                            f"(omit leading `0`) or suffix `{buf_nm}[lo ..]`; fixed slice `{buf_nm}[{idx_s}..{bad_hi}]` "
+                            f"is not supported"
+                        )
                     self.take("]")
                     mode, where = "suffix", f"{idx_s} .."
                 self.take("=")
@@ -1023,7 +1030,14 @@ class HLParser:
                 args = []
                 if not self.peek(")"):
                     while True:
-                        args.append(self.parse_expr())
+                        arg_e = self.parse_expr()
+                        if self.peek("="):
+                            anm = arg_e.name if isinstance(arg_e, Var) else "arg"
+                            raise HLErr(
+                                f"{self.src}: line {self.cur().line}: calls in Ode are positional — "
+                                f"named argument `{anm} = ...` in `{nm}(...)` is not supported (pass the value directly)"
+                            )
+                        args.append(arg_e)
                         if not self.maybe(",") or self.peek(")"):
                             break
                 self.take(")")

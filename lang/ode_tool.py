@@ -1248,13 +1248,28 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         "need spec" in reason and re.search(r"(?m)^o\s+(1[2-9]|[2-9]\d)\b", reason)
     ):
         if is_hl:
+            # Only advise `join maintains` for replicated/unrolled code, NOT ordinary runtime `for`/`while` loops!
+            in_runtime_loop = False
+            if isinstance(info, dict) and isinstance(row, dict) and row.get("line") is not None:
+                hm = info.get("hl_meta") or {}
+                rl = row["line"]
+                for lp in (hm.get("loops") or ()):
+                    if lp.get("line") is not None and lp["line"] <= rl <= lp.get("end_line", lp["line"]):
+                        in_runtime_loop = True
+                        break
+            if in_runtime_loop:
+                return (
+                    "hint: reached the specification unfolding depth limit inside this loop — "
+                    "factor the inner specification `def` into a checked helper `fn` whose `returns` names it, "
+                    "or state `maintains v == inner_spec(...)` on the loop so the outer `def` need not unfold here"
+                )
             return (
                 "hint: reached the unfolding depth limit for a single step — "
-                "for long unrolled loops, insert `join maintains ...` every 8 steps to split the unfolding"
+                "for long replicated (`unroll`) loops, insert `join maintains ...` every 8 steps to split the unfolding"
             )
         return (
             "hint: reached the verifier's unfolding depth limit for a single step — "
-            "for >12x unrolled loops, insert a zero-instruction mid-loop join point `place { ... }` "
+            "for >12x replicated loops, insert a zero-instruction mid-loop join point `place { ... }` "
             "(without `decreases`) every 8 steps to split the unfolding into 8 + 8"
         )
     if "need spec" in reason:
@@ -1486,8 +1501,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "what a called function's contract says of its arguments is not followed" in reason:
         return (
             "hint: a callee's `ensures out = g(args...)` requires every argument of `g` to be a plain parameter "
-            "or linear expression (not a nested `def` call like `g(f(...), ...)`); wrap the composition in one "
-            "top-level `def` so `ensures out = combined(a, b, ...)` passes simple arguments"
+            "or linear expression (not a nested `def` call like `g(f(...), ...)`) and all callee preconditions to match; "
+            "if `g` takes nested `def` calls, wrap the composition in one top-level `def` passing simple arguments"
         )
     if "no rule for >>" in reason or "no rule for <<" in reason:
         return (
@@ -1641,12 +1656,15 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
                             break
                 return notes
 
-    # 3. Return site: distinguish early `return` inside a loop body from `return` after a loop
+    # 3. Return site: distinguish explicit early `return` inside a loop body from function return after a loop
+    # (an implicit epilogue `ret` inherits the last statement's line number inside the loop body, NOT an early return!)
     if asm_s == "ret" and loops:
         ret_line = row.get("line")
+        src_txt = (row.get("hl_src") or "").strip()
+        is_explicit_ret = bool(re.search(r"\breturn\b", src_txt))
         enclosing = [
             lp for lp in loops
-            if ret_line is not None and lp["line"] <= ret_line <= lp.get("end_line", lp["line"])
+            if is_explicit_ret and ret_line is not None and lp["line"] <= ret_line <= lp.get("end_line", lp["line"])
         ]
         if enclosing:
             lp_in = max(enclosing, key=lambda lp: lp["line"])
@@ -1657,8 +1675,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
             cl = _fmt_loop_clauses(lp_in)
             if cl:
                 notes.append(f"  loop clauses (line {lp_in['line']}): {cl}")
-            src_txt = (row.get("hl_src") or "").strip()
-            if re.search(r"\breturn\b", src_txt):
+            if is_explicit_ret:
                 ak = (arith or {}).get("kind") if isinstance(arith, dict) else None
                 if ak in ("compare", "below"):
                     notes.append(
@@ -1683,7 +1700,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
             return notes
         prior = [
             lp for lp in loops
-            if ret_line is None or ret_line > lp.get("end_line", lp["line"])
+            if ret_line is None or ret_line > lp.get("end_line", lp["line"]) or not is_explicit_ret
         ]
         if prior:
             lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in prior}))

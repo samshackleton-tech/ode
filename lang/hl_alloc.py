@@ -934,8 +934,9 @@ def allocate_vars(self):
             lines.append(f"  loop-frame constraint: vector `{disp}` is declared before a runtime loop and written inside it")
         safe_live = []
         safe_param = []
+        live_lines = []
         if live_pairs:
-            lines.append("  simultaneously live variables:")
+            live_lines.append("  simultaneously live variables:")
             for vnm, vreg in live_pairs:
                 tags = []
                 if vnm in self.live_across_call:
@@ -961,7 +962,7 @@ def allocate_vars(self):
                     safe_live.append((_pretty_var(vnm), vty))
                 vdisp = _pretty_var(vnm) + (" (inlined)" if vnm.startswith("__inl_") else "")
                 t_str = f" [{'; '.join(tags)}]" if tags else ""
-                lines.append(f"    {vdisp} = {vreg}{t_str}")
+                live_lines.append(f"    {vdisp} = {vreg}{t_str}")
         cur_stk = _est_local_stack(0, 1)
         next_stk = _est_local_stack(slot_sz, slot_sz)
         delta_stk = next_stk - cur_stk
@@ -1036,9 +1037,9 @@ def allocate_vars(self):
             else (_pretty_var(v), declared[v][1], "var" if declared[v][2] else "let")
             for v in movable_names
         ]
-        err = HLErr("\n".join(lines + ["  how to fix:"] + [text for _, text in fix]))
+        err = HLErr("\n".join(lines + ["  how to fix:"] + [text for _, text in fix] + live_lines))
         err.no_register = {
-            "fn": self.fn_name, "arch": self.arch, "head": lines, "fix": fix,
+            "fn": self.fn_name, "arch": self.arch, "head": lines + live_lines, "fix": fix,
             "param_types": param_raw_ty,
             "movable": movable,
         }

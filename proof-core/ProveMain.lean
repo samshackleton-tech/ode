@@ -41,7 +41,7 @@ inductive StepTask where
   | placeFacts (p : Place) (env : List (String × SVal)) (s : Sym) (rem : List SExpr) (cont : PlaceCont)
   | specFacts (p : Place) (env : List (String × SVal)) (s : Sym) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont)
   | specOne (fuel : Nat) (s : Sym) (goal : SFact) (p : Place) (env : List (String × SVal)) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont)
-  | filledBytes (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (k : Nat) (count : Nat) (s : Sym) (after : Sym → StepTask)
+  | filledBytes (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (k : Nat) (count : Nat) (s : Sym) (runName : String) (phase : String) (after : Sym → StepTask)
   | retEnsures (env : List (String × SVal)) (s : Sym) (rem : List Ensure) (arm64Ret : Bool)
   | afterRetEnsures (s : Sym) (arm64Ret : Bool)
   | finishPlace (p : Place) (s : Sym) (cont : PlaceCont)
@@ -113,14 +113,19 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
                 | some k =>
                   if k < 0 || GROW < k then refuse "a place: what is written does not reach from where the place says"
                   else pure (params.zip vs, x, b, start, k.toNat, s3)
-                | none => refuse "a place: where the written places begin is not known by a number from where they began before"
+                | none => refuse s!"a place: where the written places begin is not known by a number from where they began before (run {run}, prev={showRowSparse base}, now={showRowSparse lo})"
           | _ => refuse "a place: a definition used with what is no list of things"
         match prep (itemsAt arr st.next) with
         | .error msg => .err msg
         | .ok ((fenv, x, b, start, cnt, s3), it') =>
+          let ph := match cont with
+            | .arriveLoop _ _ => "loop-back-edge"
+            | .genLoop _ _ _ _ => "loop-entry"
+            | .arriveJoin _ | .genJoin _ _ _ _ _ _ => "join"
+            | .checkDone => "place"
           .next { st with
             next := it'.next
-            stack := .filledBytes fenv x b w start 0 cnt s3 (fun s' => .afterRange p s' cont) :: tail }
+            stack := .filledBytes fenv x b w start 0 cnt s3 run ph (fun s' => .afterRange p s' cont) :: tail }
 
 /-- Check place arrival invariants (kept registers, trace-clean registers/slots, kept frame slots,
 initialized frame vars, callee-saved vectors). Emits all failing registers or slots on a second
@@ -342,13 +347,13 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             | _ => []
           let mline := ctx.advice.specMeta s goal calls
           .err s!"need spec\nc {calls.length}\no {31 - (fuel - 1)}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
-    | .filledBytes env x b w lo k count s after =>
+    | .filledBytes env x b w lo k count s runName phase after =>
       if count == 0 then
         .next { st with stack := after s :: tail }
       else
         let here := Lin.add lo (Lin.const (k : Int))
         match wroteAt w here s.wrote with
-        | none => .err "a place: a byte of the run is not known written"
+        | none => .err s!"a place: a byte of the run is not known written (run {runName}, offset {showRowSparse here}, phase {phase})"
         | some byte =>
           let oneByte : V Sym := do
             let (v, s1) ← seval ctx ((x, .lin here) :: env) s b
@@ -359,7 +364,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           match oneByte it with
           | .error msg => .err msg
           | .ok (s1, it') =>
-            .next { st with next := it'.next, stack := .filledBytes env x b w lo (k + 1) (count - 1) s1 after :: tail }
+            .next { st with next := it'.next, stack := .filledBytes env x b w lo (k + 1) (count - 1) s1 runName phase after :: tail }
     | .retEnsures env s rem arm64Ret =>
       match rem with
       | [] => .next { st with stack := .afterRetEnsures s arm64Ret :: tail }
@@ -391,7 +396,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           | .error msg => .err msg
           | .ok ((fenv, x, b, lo, hi, s5), it') =>
             .next { st with next := it'.next,
-                            stack := .filledBytes fenv x b w lo 0 hi s5 (fun s' => .retEnsures env s' more arm64Ret) :: tail }
+                            stack := .filledBytes fenv x b w lo 0 hi s5 e.run "ensures-return" (fun s' => .retEnsures env s' more arm64Ret) :: tail }
         | _, _, _ =>
           match symEnsure ctx env s e it with
           | .error msg => .err msg
@@ -584,7 +589,20 @@ def main (args : List String) : IO UInt32 := do
                                selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
         let ctx : Ctx := { baseCtx with advice := { specMeta := specMetaFor baseCtx, needMeta := varOrigins baseCtx } }
         match locateRefusal ctx f.proof with
-        | some why => IO.println s!"{why}\nin {f.name}"; return 1
+        | some why =>
+          let why' :=
+            if (why.splitOn "a byte of the run is not known written").length > 1
+               || (why.splitOn "where the written places begin is not known").length > 1 then
+              let codeMap : Std.HashMap Nat Instr := ctx.code.foldl (fun m (pc, i) => m.insert pc i) {}
+              let s0 := entrySym ctx
+              let initSt : DriverState := { next := 0, jdone := [], stack := [.instr PATH s0 [] [] s0 0, .checkFinished] }
+              match (advance ctx codeMap f.proof.toArray #[initSt] true 0).1 with
+              | .error w2 =>
+                let pcHdr := match (why.splitOn "\n") with | h :: _ => if h.startsWith "at +" then h ++ "\n" else "" | _ => ""
+                if w2.startsWith "at +" then w2 else pcHdr ++ w2
+              | .ok () => why
+            else why
+          IO.println s!"{why'}\nin {f.name}"; return 1
         | none =>
           if onlyOpt.isSome then
             IO.println "shown"

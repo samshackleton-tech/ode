@@ -104,11 +104,11 @@ High-Level Ode lowers statements deterministically in written order with lexical
 | Scalar locals | `let x := e`, `var i: u64 := 0`, `var w: u32 := 0`, `var b: u8 := 0`, `{ ... }` | Allocates one hardware register (`u64`/`number` `[0, 2^64)`, `u32` `[0, 2^32)`, `u8` `[0, 255]`). `u32` and `u8` carry automatic bounds across loops and `join`; lexical `{ ... }` blocks and dead parameters free registers immediately. |
 | Explicit stack slots | `stack(x86_64) a, b`, `stack var x: u64 := 0` (`u32`/`u8`/`u32x4`), `stack(x86_64) p: n bytes`, `buf tmp[64] align 64` | Explicit frame slots—zero hidden spills (`stack(arch)` stripped from `.ocl`). Grouped `stack(arch) a, b` moves params/locals in one line. Regs: `x86_64` 12 scalar (6 callee-saved), 14 `u32x4`; `arm64` 22 (10), 22. `buf align A` aligns to the 16 B frame base; byte-ensuring calls fill local `buf`s (`buf[i]`/`buf.u32(i)`/`buf.u64(i)` reads—including across `join`—& fixed-size read-only args; trace-clean `ensures` bytes may drive branches, indices, and trace-visible slices). |
 | Exact & wrapping arithmetic | Exact: `+`, `-`, `a * K` (`K` a constant), `+=`, `-=`; Wrapping mod `2^64`: `+%`, `-%`, `+%=`, `-%=` | Exact ops prove no 64-bit unsigned overflow/underflow. Wrapping ops emit hardware wraparound (`wrap` marker), e.g., `(c -% 65) <= 25`. |
-| Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k` | Scalar `&`, `\|`, `^` work on bytes and `u64` in code and specs (`0/1` flags, byte and affine-sum width bounds, `(a ^ b) ^ b == a`, constant contiguous `&` masks); shifts take constant `k`. |
+| Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k` | Scalar `&`, `\|`, `^` work on bytes and `u64` in code and specs (`0/1` flags, byte and affine-sum bounds, `(a ^ b) ^ b == a`, constant contiguous `&` masks). Shifts are runtime-only with constant `k`; use `/ 2^k` or `* 2^k` in specs. |
 | Branchless select | `select(cmp, t, f)` | Lowers to `cmp` + `cmov*`/`csel`. **Eager evaluation:** both arms evaluate before selection and must meet all obligations (bounds, shift, preconditions, exact arithmetic, trace policy; register values kept out of the trace may be selected freely; use `-%`/`+%` in dead arms if exact `-` could underflow). |
 | Scalar memory & modes | `a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v` | Read-only `a` reads `[a, a+n)`; write-only `out` forbids reads (`in-out` allows `wroteW` read-back). Byte runs `a: n bytes` / `N bytes` support `a[i]`, unaligned `.u32(i)`, `len(a) == N` (16-bit: `std/bytes.ode`). Word runs `a: K u32` require 4-byte alignment, direct word specs `a[0..K]`, and const 4-aligned loads (`unroll` folds `i`). |
 | Bounded returns | `fn f(...) -> u32`, `-> u8`, `returns E below N` | Proves `ret < 2^32` / `256` / `N` at every `ret` and supplies that bound to callers (`below N` refines any return type). |
-| Alignment, disjointness, prefetch, streams | `requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`prefetch_nta`, `stream_u32x4`/`u32x16`/`u64x2`/`u32x4x2` | `aligned(x, A)` (power-of-two `A >= 2`) proves `x & (A-1) == 0`; `disjoint(..., G)` (`G > 0`, e.g., `1`/`64`/`128`/`4096`) propagates across slices; prefetches are trace-checked; `vmovntdq` requires 16/64 B alignment. |
+| Preconditions, prefetch, streams | `requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`prefetch_nta`, `stream_u32x4`/`u32x16`/`u64x2`/`u32x4x2` | `requires` accepts linear numeric comparisons, `aligned(x, A)` (power-of-two `A >= 2`), and `disjoint(a, b, G)` (`G > 0`, propagates across slices)—no `def` calls. Prefetches are trace-checked; `vmovntdq` requires 16/64 B alignment. |
 | Runtime loops | `for i in lo..hi [step k] [maintains ...] [writes ...]`, `while cond [maintains ...] [writes ...] decreases E` | Counted `for` requires `lo <= hi`, `(hi - lo) % k == 0` when nonempty (`k > 0`), reaches `i == hi` unless exited early, tracks `lo <= i <= hi` and `decreases hi - i`; `while` uses `decreases E`. `maintains` accepts `< <= == > >=` (not `!=`). |
 | Compile-time replication | `unroll i in lo..hi [step k] { ... }` | Expands straight-line in **both** High-Level Ode and raw `asm`. Proof search uses `ODE_PROVE_MAX_FACTS` (default `1600`; `=0` disables cap) and reports the `.ode` line when hit so you can insert `join maintains ...` or factor a helper. |
 | Acyclic branch merge | `join maintains fact1, fact2` | Merges `k` `if`/`else` diamonds into `2k` proof segments instead of `2^k` paths and resets accumulated linear facts. Preserved stack slots (`keep_slot`) and vector regs (`keep_vec`) survive across `join` and loops. |
@@ -252,14 +252,14 @@ On `arm64`, `u32x4` uses 22 caller-saved NEON registers (`v0..v7, v16..v29`; AAP
 
 ### `inline fn` Templates and the `std/` Library
 
-An `inline fn` factors straight-line steps with by-value, `var` (by-reference), and `const` parameters, optional `requires`, and target arms; value-returning helpers declare `-> ty` (e.g. `inline fn add1(x: u64) -> u64 { return x + 1 }`):
+An `inline fn` factors straight-line steps with by-value, `var`, and typed `const` (`const k: u64`) parameters, optional `requires`, and target arms; value-returning helpers declare `-> ty` (no `return` inside an `inline fn` loop—use `var` + `break` or a contracted `fn`):
 
 ```ode
 use vec = "7zpczpzr6tshzr6ew4fnhluakp3vs4q3xu4pndhflmztv6rdpqra"  // std/vec.ode
 
-inline fn mix_step(var a: u32x4, var b: u32x4, c: u32x4) {
+inline fn mix_step(var a: u32x4, var b: u32x4, c: u32x4, const r: u64) {
     a +%= b
-    b := vec.rotr32(b ^ a, 8)
+    b := vec.rotr32(b ^ a, r)
     a +%= c
 }
 ```

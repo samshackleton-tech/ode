@@ -619,6 +619,11 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         m = re.fullmatch(r"(\w+) bytes", kind)
         if kind == "number" and arg not in written: out.append(f"arg {arg} number")
         elif m and not m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} bytes {m.group(1)}")
+        elif m and not m.group(1).isdigit() and arg in written:
+            raise SystemExit(
+                f"statement: {name}: writable byte output `{arg}: {kind}` must have a fixed literal byte count "
+                f"(e.g. `{arg}: 512 bytes`), not a variable length `{m.group(1)}`"
+            )
         elif m and m.group(1).isdigit() and arg in written: out.append(f"arg {arg} out {int(m.group(1))}")
         elif m and m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} bytes {int(m.group(1))}")
         elif arg in u32_runs: out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {4 * u32_runs[arg]}")
@@ -649,6 +654,37 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         elif (more[0] == "bin" and more[1] == "==" and more[2][0] == "name" and more[2][1] in names and in_register(more[2][1])
               and more[3][0] == "num" and 0 <= more[3][1] < 2 ** 64): out.append(f"needsif {what} {more[2][1]} {more[3][1]}")
         else: raise SystemExit(f"statement: the contract of {name} has a `needs` line with a condition the verifier in Lean does not read yet")
+    def _fmt_req_expr(ex):
+        if not isinstance(ex, tuple) or not ex:
+            return str(ex)
+        k = ex[0]
+        if k == "num": return str(ex[1])
+        if k == "name": return str(ex[1])
+        if k == "bin": return f"{_fmt_req_expr(ex[2])} {ex[1]} {_fmt_req_expr(ex[3])}"
+        if k == "call": return f"{ex[1]}({', '.join(_fmt_req_expr(a) for a in ex[2])})"
+        if k == "index": return f"{_fmt_req_expr(ex[1])}[{_fmt_req_expr(ex[2])}]"
+        if k == "un": return f"{ex[1]}{_fmt_req_expr(ex[2])}"
+        return str(ex)
+
+    def _req_why(ex):
+        if not isinstance(ex, tuple) or not ex:
+            return "not a linear comparison over numeric parameters"
+        k = ex[0]
+        if k == "call":
+            return f"call to `{ex[1]}(...)` is not allowed in `requires`"
+        if k == "index":
+            return "buffer indexing is not allowed in `requires`"
+        if k == "bin":
+            if ex[1] in ("||", "&&"):
+                return f"boolean `{ex[1]}` is not allowed in `requires` (write separate `requires` clauses)"
+            if ex[1] in ("%", "/", "&", "|", "^", "<<", ">>"):
+                return f"operator `{ex[1]}` is not linear in `requires` (use `aligned(x, A)` for alignment)"
+            for sub in (ex[2], ex[3]):
+                w = _req_why(sub)
+                if "is not allowed" in w or "is not linear" in w:
+                    return w
+        return "not a linear expression over numeric parameters"
+
     for e in c["asks"]:
         # `requires NAME >= K`, `requires NAME < K`: what the caller sees to, of a number in a register
         # (`NAME <= K` is `NAME < K + 1`)
@@ -666,7 +702,10 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         elif e[0] == "bin" and e[1] == "==":
             la, lb = linear_expr(e[2], num_args), linear_expr(e[3], num_args)
             if la is None or lb is None:
-                raise SystemExit(f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet")
+                raise SystemExit(
+                    f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet: "
+                    f"`requires {_fmt_req_expr(e)}` ({_req_why(e)})"
+                )
             for k, cs in (
                 (lb[0] - la[0], {a: lb[1].get(a, 0) - la[1].get(a, 0) for a in set(la[1]) | set(lb[1])}),
                 (la[0] - lb[0], {a: la[1].get(a, 0) - lb[1].get(a, 0) for a in set(la[1]) | set(lb[1])}),
@@ -676,7 +715,10 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         elif e[0] == "bin" and e[1] in ("<=", "<", ">=", ">"):
             la, lb = linear_expr(e[2], num_args), linear_expr(e[3], num_args)
             if la is None or lb is None:
-                raise SystemExit(f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet")
+                raise SystemExit(
+                    f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet: "
+                    f"`requires {_fmt_req_expr(e)}` ({_req_why(e)})"
+                )
             if e[1] in ("<=", "<"):
                 k = lb[0] - la[0] - (1 if e[1] == "<" else 0)
                 cs = {a: lb[1].get(a, 0) - la[1].get(a, 0) for a in set(la[1]) | set(lb[1])}
@@ -685,7 +727,11 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
                 cs = {a: la[1].get(a, 0) - lb[1].get(a, 0) for a in set(la[1]) | set(lb[1])}
             pairs = " ".join(f"{a} {cs[a]}" for a, _ in c["args"] if cs.get(a, 0) != 0)
             out.append(f"linpre {k}" + (f" {pairs}" if pairs else ""))
-        else: raise SystemExit(f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet")
+        else:
+            raise SystemExit(
+                f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet: "
+                f"`requires {_fmt_req_expr(e)}` ({_req_why(e)})"
+            )
     for key in ("calls", "conditions"):
         if c[key]: raise SystemExit(f"statement: the contract of {name} has `{key}`, which the verifier in Lean does not read yet")
     if c["decreases"]:

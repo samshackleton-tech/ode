@@ -1266,6 +1266,11 @@ def _parse_for_blocks(body_text, fn_name, body_start_line, src, force_hl=False):
     """Parse zero or more `for <arch>[:variant] ... { ... }` blocks OR a portable High-Level Ode body `{ ... }`."""
     pos = _skip_ws_and_comments(body_text, 0)
     n = len(body_text)
+    if pos >= n:
+        raise UnifiedErr(
+            f"{src}: line {body_start_line}: `fn {fn_name}` has an empty body "
+            f"(add statements or target `for x86_64` / `for arm64` blocks)"
+        )
     if pos < n and not re.match(r"for\s+(?:x86_64|arm64)(?::[A-Za-z0-9_+.-]+)?\b", body_text[pos:]):
         dedented, start_line = _dedent_body(body_text, body_start_line)
         # (a body for both machines with no line that only a block of instructions holds is read as
@@ -1860,6 +1865,10 @@ def _parse_single_unified(text, src="<ode>"):
                         )
                         break
             if fn_cerr is None:
+                buf_params_set = {
+                    nm for nm, ty in parsed_fn_params
+                    if re.search(r"\b(?:bytes|cvs|words)\b|\d+\s+u32\b", ty)
+                }
                 for cl_line in clauses_text.splitlines():
                     cs = _strip_line_comment(cl_line).strip()
                     m_dec = re.match(r"^decreases\s+(.+)$", cs)
@@ -1875,12 +1884,51 @@ def _parse_single_unified(text, src="<ode>"):
                     m_req_eq = re.match(r"^requires\s+([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*(.+)$", cs)
                     if m_req_eq:
                         lhs_nm = m_req_eq.group(1)
-                        fn_cerr = (
-                            f"{src}: line {line_no}: `fn {fname}`: `{cs}` uses single `=` in `requires`; "
-                            f"use `==` for numeric equality in `requires` (`=` buffer-image clauses belong in `ensures`, "
-                            f"not `requires` — pass the source inputs or fill `{lhs_nm}` via a helper with `ensures {lhs_nm} = ...`)"
-                        )
+                        if lhs_nm in buf_params_set:
+                            fn_cerr = (
+                                f"{src}: line {line_no}: `fn {fname}`: `{cs}` cannot assert a buffer image in `requires` "
+                                f"(`=` buffer-image clauses belong in `ensures`, not `requires` — pass the source inputs "
+                                f"or fill `{lhs_nm}` via a helper with `ensures {lhs_nm} = ...`)"
+                            )
+                        else:
+                            fn_cerr = (
+                                f"{src}: line {line_no}: `fn {fname}`: `{cs}` uses single `=` in `requires`; "
+                                f"use `==` for numeric equality in `requires` (`=` buffer-image clauses belong in `ensures`)"
+                            )
                         break
+                    m_req = re.match(r"^requires\s+(.+)$", cs)
+                    if m_req:
+                        req_body = m_req.group(1).strip()
+                        # Skip `cvs` elementwise quantifier `requires buf[i] == ...`
+                        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*\[", req_body):
+                            # Check each top-level call in `requires` (allow only aligned/disjoint)
+                            bad_call = None
+                            for mc in re.finditer(r"([A-Za-z_][A-Za-z0-9_.]*)\s*\(", req_body):
+                                cn = mc.group(1)
+                                if cn not in ("aligned", "disjoint"):
+                                    bad_call = cn
+                                    break
+                            if bad_call is not None:
+                                fn_cerr = (
+                                    f"{src}: line {line_no}: `fn {fname}`: unsupported `requires` clause `{cs}` — "
+                                    f"specification call `{bad_call}(...)` is not allowed in `requires` "
+                                    f"(only linear numeric comparisons, `aligned(x, A)`, and `disjoint(a, b, G)` are supported; "
+                                    f"make private helpers total over inputs)"
+                                )
+                                break
+                            if "||" in req_body:
+                                fn_cerr = (
+                                    f"{src}: line {line_no}: `fn {fname}`: unsupported `requires` clause `{cs}` — "
+                                    f"`||` disjunctions are not supported in `requires` "
+                                    f"(only linear numeric comparisons, `aligned`, and `disjoint`)"
+                                )
+                                break
+                            if "%" in req_body:
+                                fn_cerr = (
+                                    f"{src}: line {line_no}: `fn {fname}`: unsupported `requires` clause `{cs}` — "
+                                    f"`%` is not linear in `requires` (use `aligned(x, A)` for power-of-two alignment)"
+                                )
+                                break
                     m_er = re.match(r"^ensures\s+(ret|result|r)\s*==\s*(.+)$", cs)
                     if m_er and not has_returns:
                         fn_cerr = (
