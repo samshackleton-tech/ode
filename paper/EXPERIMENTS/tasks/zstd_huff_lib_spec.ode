@@ -1,0 +1,109 @@
+// RFC 8878 Zstandard Huffman Literals — Helper Specification Module.
+// Pure declarative specification for the reverse-bitstream primitives and
+// RFC 8878 §4.2.1.2 FSE-compressed Huffman weight parser exported by
+// `zstd_huff_lib.ode`.
+
+use bits = "fsxysjzmpk4whzgchf7nc5sv42ilrmtxvc6d4ncypfopv5nzsvsa"  // zstd_bits.ode
+use fse  = "icbwvbwhm5xmrmtluvlkgs7p6c3oi2ia6hghbwd5bolomnlilbiq"  // zstd_fse.ode
+
+def high_bit(x) { bits.high_bit_of(x) }
+def pow2_k(k)   { bits.pow2_of(k) }
+
+def rev_init(src, start, end) {
+    bits.rev_init_of(src, start, end)
+}
+
+def rev_read(src, start, end, bl, nb) {
+    bits.rev_read_of(src, start, end, bl, nb) % 2048
+}
+
+// Packed 2-state reverse FSE weight decoder state (RFC 8878 §4.2.1.2).
+def pack_hw_st(st1, st2, bl, done, side, nw, w) {
+    st1 + st2 * 64 + bl * 4096 + done * 4194304 + side * 16777216 + nw * 33554432 + w * 17179869184
+}
+
+def hw_st1(st)  { st % 64 }
+def hw_st2(st)  { (st / 64) % 64 }
+def hw_bl(st)   { (st / 4096) % 1024 }
+def hw_done(st) { (st / 4194304) % 4 }
+def hw_side(st) { (st / 16777216) % 2 }
+def hw_nw(st)   { (st / 33554432) % 512 }
+def hw_w(st)    { (st / 17179869184) % 256 }
+
+def hw_init_st(src, bs, we, al) {
+    if bs >= we || we - bs > 127 || al < 5 || al > 6 then pack_hw_st(0, 0, 0, 2, 0, 0, 0)
+    else if bits.rev_init_of(src, bs, we) == 0 then pack_hw_st(0, 0, 0, 2, 0, 0, 0)
+    else if bits.rev_init_of(src, bs, we) - 1 < 2 * al then pack_hw_st(0, 0, 0, 2, 0, 0, 0)
+    else if bits.rev_init_of(src, bs, we) - 1 > (we - bs) * 8 then pack_hw_st(0, 0, 0, 2, 0, 0, 0)
+    else pack_hw_st(
+        bits.rev_read_of(src, bs, we, bits.rev_init_of(src, bs, we) - 1, al) % 64,
+        bits.rev_read_of(src, bs, we, bits.rev_init_of(src, bs, we) - 1 - al, al) % 64,
+        bits.rev_init_of(src, bs, we) - 1 - 2 * al,
+        0, 0, 0, 0)
+}
+
+def hw_step_entry(src, bs, we, st, sym, b1_raw, b2_raw) {
+    if hw_done(st) == 1 then pack_hw_st(hw_st1(st), hw_st2(st), hw_bl(st), 1, hw_side(st), hw_nw(st), 0)
+    else if hw_done(st) == 2 then pack_hw_st(0, 0, 0, 2, 0, 0, 0)
+    else if hw_nw(st) >= 255 then pack_hw_st(0, 0, 0, 2, 0, 0, 0)
+    else if hw_done(st) == 3 then
+        pack_hw_st(hw_st1(st), hw_st2(st), hw_bl(st), 1, hw_side(st), hw_nw(st) + 1, sym)
+    else if hw_bl(st) > (we - bs) * 8 then pack_hw_st(0, 0, 0, 2, 0, 0, 0)
+    else if hw_bl(st) < b1_raw % 16 then
+        pack_hw_st(
+            hw_st1(st), hw_st2(st), hw_bl(st), 3,
+            if hw_side(st) == 0 then 1 else 0,
+            hw_nw(st) + 1, sym)
+    else if b1_raw % 16 > 6 then pack_hw_st(0, 0, 0, 2, 0, 0, 0)
+    else if b2_raw + (b1_raw / 16) * 256 + bits.rev_read_of(src, bs, we, hw_bl(st), b1_raw % 16) >= 64 then
+        pack_hw_st(0, 0, 0, 2, 0, 0, 0)
+    else if hw_side(st) == 0 then
+        pack_hw_st(
+            b2_raw + (b1_raw / 16) * 256 + bits.rev_read_of(src, bs, we, hw_bl(st), b1_raw % 16),
+            hw_st2(st), hw_bl(st) - (b1_raw % 16), 0, 1, hw_nw(st) + 1, sym)
+    else
+        pack_hw_st(
+            hw_st1(st),
+            b2_raw + (b1_raw / 16) * 256 + bits.rev_read_of(src, bs, we, hw_bl(st), b1_raw % 16),
+            hw_bl(st) - (b1_raw % 16), 0, 0, hw_nw(st) + 1, sym)
+}
+
+def hw_d_step(src, ws, we, bs, st) {
+    hw_step_entry(
+        src, bs, we, st,
+        fse.fse_desc_tbl_byte(src, ws, we, 256, 3 * (if hw_side(st) == 0 then hw_st1(st) else hw_st2(st))),
+        fse.fse_desc_tbl_byte(src, ws, we, 256, 3 * (if hw_side(st) == 0 then hw_st1(st) else hw_st2(st)) + 1),
+        fse.fse_desc_tbl_byte(src, ws, we, 256, 3 * (if hw_side(st) == 0 then hw_st1(st) else hw_st2(st)) + 2))
+}
+
+def hw_d_st_at(src, ws, we, bs, al, k) {
+    if k == 0 then hw_init_st(src, bs, we, al)
+    else hw_d_step(src, ws, we, bs, hw_d_st_at(src, ws, we, bs, al, k - 1))
+}
+
+def hw_d_fse_byte(src, ws, we, bs, al, k) {
+    if k < 255 then hw_w(hw_d_st_at(src, ws, we, bs, al, k + 1))
+    else if hw_done(hw_d_st_at(src, ws, we, bs, al, 256)) != 1 then 0
+    else if hw_nw(hw_d_st_at(src, ws, we, bs, al, 256)) > 255 then 0
+    else hw_nw(hw_d_st_at(src, ws, we, bs, al, 256))
+}
+
+// FSE-compressed Huffman weights (`1 <= src[pos] < 128`):
+// Output `w[0..254]` = weights for symbols `0..nw-1` (0 beyond `nw`),
+// `w[255]` = `nw` (`1..255`), or all zeros if invalid / not FSE-encoded.
+def fse_w_byte(src, pos, end, k) {
+    if pos >= end || src[pos] == 0 || src[pos] >= 128 || pos + 1 + src[pos] > end then 0
+    else if fse.fse_hdr_res_k(src, pos + 1, pos + 1 + src[pos], 0) == 0 then 0
+    else if fse.fse_hdr_res_k(src, pos + 1, pos + 1 + src[pos], 0) % 256 < 5
+         || fse.fse_hdr_res_k(src, pos + 1, pos + 1 + src[pos], 0) % 256 > 6 then 0
+    else if pos + 1 + fse.fse_hdr_res_k(src, pos + 1, pos + 1 + src[pos], 0) / 256 >= pos + 1 + src[pos] then 0
+    else hw_d_fse_byte(
+        src, pos + 1, pos + 1 + src[pos],
+        pos + 1 + fse.fse_hdr_res_k(src, pos + 1, pos + 1 + src[pos], 0) / 256,
+        fse.fse_hdr_res_k(src, pos + 1, pos + 1 + src[pos], 0) % 256,
+        k)
+}
+
+def fse_weights_bytes(src, pos, end) {
+    [fse_w_byte(src, pos, end, k) for k in 0..256]
+}
