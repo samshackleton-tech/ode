@@ -3754,6 +3754,60 @@ def symEnsureFilled (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ens
       else filled ctx (params.zip vs) x b w lo 0 hi s
   | _ => refuse "an `ensures`: a definition used with what is no list of things"
 
+/-- Check every written-range argument is non-sequence and every linear argument is known `≥ 0`
+(directly as a 32-bit word or via `entail`). -/
+def checkRangeArgsNonneg (s : Sym) : List SVal → V Unit
+  | [] => pure ()
+  | a :: rest => do
+    match a with
+    | .lin r => if !isWord32 s r then entail s.facts r
+    | .seq _ _ _ => refuse "an `ensures`: written range sequence argument not supported"
+    | _ => pure ()
+    checkRangeArgsNonneg s rest
+
+/-- `ensures RUN[0 .. hi] = f(args)` shown by pointwise equivalence against a completed written range `rg`
+(`rg.w == w`, `rg.fromStart`, `rg.lo ≥ hi`) under one fresh universal byte index `0 ≤ idx < hi`. -/
+def symEnsureRangeEquiv (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure)
+    (_w n : Nat) (rg : RangeF) (f : String) (args : SExpr) : V Sym := do
+  let (vs, s) ← seval ctx env s args
+  match vs with
+  | .list vs =>
+    match eachOf ctx f vs.length, eachOf ctx rg.f rg.args.length with
+    | some (paramsE, xE, bE, hiE), some (paramsR, xR, bR, hiR) =>
+      if hiE != hiR || hiE > n then refuse "an `ensures`: list length disagrees with the written range"
+      else do
+        checkRangeArgsNonneg s rg.args
+        let (_, s) ← evalEnsureBounds ctx env s e hiE
+        entail s.facts (Lin.sub rg.lo (Lin.const (hiE : Int)))
+        if hiE == 0 then pure s
+        else do
+          let idx := Lin.var s.nvars
+          let s1 : Sym := { s with
+            nvars := s.nvars + 1,
+            facts := idx :: Lin.sub (Lin.const ((hiE : Int) - 1)) idx :: s.facts }
+          let (resR, s2) ← sevalAssume ctx ((xR, .lin idx) :: paramsR.zip rg.args) s1 bR
+          let (vR, s3) ← match resR with
+            | .val (.lin r) => pure (r, s2)
+            | .tail c _ =>
+              let bv := Lin.var s2.nvars
+              pure (bv, { s2 with
+                nvars := s2.nvars + 1,
+                facts := bv :: Lin.sub (Lin.const 255) bv :: s2.facts,
+                spec := .value c bv :: .definedNat c (some 256) :: s2.spec })
+            | _ => refuse "an `ensures`: written range element is no number"
+          let (resE, s4) ← seval ctx ((xE, .lin idx) :: paramsE.zip vs) s3 bE
+          match resE with
+          | .val (.lin vE) => do
+            entail s4.facts (Lin.sub vR vE)
+            entail s4.facts (Lin.sub vE vR)
+            pure s
+          | .tail cE _ => do
+            let _ ← specGoal ctx 32 s4 (.value cE vR)
+            pure s
+          | _ => refuse "an `ensures`: list element is no number"
+    | _, _ => refuse "an `ensures`: no list made thing by thing"
+  | _ => refuse "an `ensures`: a definition used with what is no list of things"
+
 /-- One `ensures RUN[lo .. hi] = LIST`, at the return: the list thing by thing, `lo` no less than zero,
 `hi - lo` as many as the list's things, `hi` within the run, and each of the places known written with
 the list's thing. -/
@@ -3765,7 +3819,13 @@ def symEnsure (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) :
     | some (rg, args) => symEnsureRange ctx env s e w rg args
     | none =>
       match isEachCall ctx e.value with
-      | some (f, args) => symEnsureFilled ctx env s e w n f args
+      | some (f, args) =>
+        match s.range with
+        | some rg =>
+          if rg.w == w && rg.fromStart && s.wrote.isEmpty then
+            symEnsureRangeEquiv ctx env s e w n rg f args
+          else symEnsureFilled ctx env s e w n f args
+        | none => symEnsureFilled ctx env s e w n f args
       | none => do
         let (rows, s) ← slist ctx LIST env s e.value
         let (lo, s) ← seval ctx env s e.lo
@@ -5630,12 +5690,13 @@ abbrev Sym.afterCallWords (c : Contract) (s : Sym) (sp : Int) (m : Nat) (g : Str
       range := none })
 
 /-- The state after a call of a function that has written `m` words of the run `w`, from word `o` on. -/
-def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (bytes : Bool := false) (recFields : List RecField := []) : Sym :=
+def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (bytes : Bool := false) (recFields : List RecField := []) (rg : Option RangeF := none) : Sym :=
   let (ids, st) := s.afterCallWords c sp m g keys bytes recFields
   { st with
     intact := s.intact.filter (· != w),
     wroteW := ((List.range m).map fun k => (w, o + k, ids.getD k 0)) ++
-              s.wroteW.filter fun e => e.1 != w || decide (e.2.1 < o) || decide (o + m ≤ e.2.1) }
+              s.wroteW.filter fun e => e.1 != w || decide (e.2.1 < o) || decide (o + m ≤ e.2.1),
+    range := rg }
 
 /-- The state after a call of a function that has written `m` words (an even count) of the frame, from `c` bytes from entry SP. -/
 def Sym.afterCallF (ct : Contract) (s : Sym) (sp c : Int) (m : Nat) (g : String) (keys : List Key) (recFields : List RecField := []) (bytes : Bool := false) (fr : Option FrameRun := none) : Sym :=
@@ -5977,10 +6038,22 @@ def frameRunOf (ctx : Ctx) (s : Sym) (cw : Int) (n : Nat) (g : String) (keys : L
         else none
       | _ => none
 
+/-- Build a `RangeF` for a full-run byte-output call writing `n` bytes of caller output run `w` from offset 0
+when `g` is an `(each ... 0 n)` comprehension over convertible arguments. -/
+def outRangeOf (ctx : Ctx) (s : Sym) (w first n : Nat) (g : String) (keys : List Key) : Option RangeF :=
+  if first != 0 || !ctx.contract.valArrays.isEmpty then none
+  else
+    match listMapOption (keyToSVal ctx s) keys with
+    | none => none
+    | some svals =>
+      match eachOf ctx g svals.length with
+      | some (_, _, _, hi) => if hi == n then some ⟨w, Lin.const (n : Int), g, svals, true⟩ else none
+      | none => none
+
 /-- Plan for a byte-output call: either writing whole words of a caller output run (`out`), or writing
 whole 8-byte cells of the caller's local stack frame (`frame`). -/
 inductive CallBPlan where
-  | out (plan : CallW)
+  | out (plan : CallW) (rg : Option RangeF)
   | frame (cw : Int) (words : Nat) (g : String) (keys : List Key) (fr : Option FrameRun)
 
 /-- That, where the call can be taken so; else why not. (No proof is read here.) -/
@@ -6022,7 +6095,7 @@ def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBP
                       if !(keys.all (Key.ok s.nvars s.tab.size)) then .error "what a called function's contract says of its arguments is not followed"
                       else if d.params.length == keys.length then
                         match tgt with
-                        | .inl (w, o) => .ok (.out ⟨w, o, n / 4, g, keys, {}, [], []⟩)
+                        | .inl (w, o) => .ok (.out ⟨w, o, n / 4, g, keys, {}, [], []⟩ (outRangeOf ctx s w o n g keys))
                         | .inr cw => .ok (.frame cw (n / 4) g keys (frameRunOf ctx s cw n g keys))
                       else .error "a called function's contract uses a definition with another number of things"
                     | none => .error "what a called function's contract says of its arguments is not followed"
@@ -6038,10 +6111,10 @@ def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   | some sp =>
     match callB ctx s sp c with
       | .error what => refuse what
-      | .ok (.out plan) => do
+      | .ok (.out plan rg) => do
         -- what its contract asks of the numbers it is given
         callBoundsOk s c
-        pure (Sym.afterCallW c s sp plan.w plan.first plan.words plan.g plan.keys true)
+        pure (Sym.afterCallW c s sp plan.w plan.first plan.words plan.g plan.keys true [] rg)
       | .ok (.frame cw words g keys fr) => do
         callBoundsOk s c
         pure (Sym.afterCallF c s sp cw words g keys [] true fr)

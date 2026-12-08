@@ -593,7 +593,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         simp only [hplan] at h'
         obtain ⟨run, r, n, e, outFrame, env, args, vs, d, g, keys, hmb, hfx, _, hret0, hres, houts, hens, erun, elo, ehi, hce, hv, hown, hglen,
           hwl, hfd, hfk, hkeys, hdl, hbranch⟩ := callB_spec hplan
-        obtain ⟨plan, ids, houtF, rfl, hcr, hwords, rfl, rfl⟩ :=
+        obtain ⟨plan, rg, ids, houtF, rfl, hcr, hwords, rfl, rfl, hrg_eq⟩ :=
           hbranch.resolve_right (fun ⟨cw, _, _, _, _, h1, h2, _, _, hn0, _⟩ => by omega)
         simp only at h'
         obtain ⟨_, r1, hbounds, h'⟩ := V.bind_ok h'
@@ -766,9 +766,29 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           subst same
           have ekeys : as2 = plan.keys.map (Key.val ctx s0 ρ s1.terms) := flatKeys_den wf0 das hfk
           exact ⟨d, hfd, hdl, f2, by rw [← ekeys, if_pos rfl, ← hlb]; exact hev2⟩
+        have hrg_h : ∀ r0, rg = some r0 → bounded s1.nvars r0.lo ∧ (∀ v ∈ r0.args, v.bounded s1.nvars) ∧ RangeHolds ctx s0 ρ r0 s2p.mem := by
+          intro r0 hr0
+          rw [hrg_eq] at hr0
+          refine outRangeOf_sound H0 wf0 how (by omega)
+            (fun b0 l0 m0 => by cases l0 with | reg lr => exact (regions_lt m0).2 lr rfl | const _ => trivial)
+            hkeys hr0 (by have := E.stackAt; omega) (fun hpv => ?_)
+          obtain ⟨d', hd', hdl', hval'⟩ := hheld hpv
+          refine ⟨d', hd', hdl', ?_⟩
+          rw [if_pos rfl, ← hlb] at hval'
+          have hl_eq : l.map (fun (x : Nat) => Val.int x) =
+              (List.range n).map fun k => Val.int (s2p.mem (s0.reg b + 4 * plan.first + k)) := by
+            apply List.ext_getElem
+            · simp [hll]
+            · intro k h1 _
+              have hk : k < l.length := by simpa using h1
+              have := hlm k hk
+              simp only [afterTail, hrb] at this
+              simp only [List.getElem_map, List.getElem_range]
+              rw [← this]; rfl
+          rw [← hl_eq]; exact hval'
         have Hafter := afterCallW_holds E c (c.stackAt st) hregs H0 wf0 hrsp (by omega) (by omega) hkeep psmall how
-          (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnl hlt hrun hkeys (bytes := true) (rfs := []) (recVal := none) (Or.inl ⟨rfl, hheld⟩) hvec2
-        have wafter := afterCallW_wf wf0 c hregs 0 plan.w plan.first (n / 4) plan.g hkeys true [] (fun h => by simp at h)
+          (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnl hlt hrun hkeys (bytes := true) (rfs := []) (recVal := none) (Or.inl ⟨rfl, hheld⟩) hvec2 rg hrg_h
+        have wafter := afterCallW_wf wf0 c hregs 0 plan.w plan.first (n / 4) plan.g hkeys true [] (fun h => by simp at h) rg (fun r0 hr0 => let ⟨h1, h2, _⟩ := hrg_h r0 hr0; ⟨h1, h2⟩)
         rw [hwords]
         exact ⟨_, hct.then (hft.then ⟨afterRhoW_agree c.regs s1.nvars ρ s2p nums none,
           by rw [afterCallW_nvars]; show s1.nvars ≤ s1.nvars + c.regs + n / 4 + _; omega, Hafter, wafter⟩)⟩
@@ -1114,8 +1134,8 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 exact (hlget k (by omega) bb hbb).trans (by rw [getD_of_lt nums' 0 h1])
             subst heqn; exact ⟨d, hfd, hdl, hv'⟩
           have Hafter := afterCallW_holds E c (c.stackAt st) hregs HT wfT hrsp (by omega) (by omega) hkeep psmall how
-            (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := none) hheld hvec2
-          have wafter := afterCallW_wf wfT c hregs 0 plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun h => by simp [hnoRec] at h)
+            (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := none) hheld hvec2 none (fun _ h => nomatch h)
+          have wafter := afterCallW_wf wfT c hregs 0 plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun h => by simp [hnoRec] at h) none (fun _ h => nomatch h)
           rw [hwords]
           exact ⟨_, hct.then (hft.then (CT.then ⟨afterRhoW_agree c.regs s1.nvars ρ s2p nums none,
             by rw [afterCallW_nvars]; show s1.nvars ≤ s1.nvars + c.regs + n / 4 + _; omega, Hafter, wafter⟩))⟩
@@ -1133,8 +1153,8 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [show s0.reg b + 4 * (plan.first + k) + bb = s0.reg b + 4 * plan.first + (4 * k + bb) by omega, this, ← getD_of_lt l 0 lt']
             exact hlget k (by omega) bb hbb
           have Hafter := afterCallW_holds E c (c.stackAt st) hregs HT wfT hrsp (by omega) (by omega) hkeep psmall how
-            (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := some (.record fvs)) (Or.inr ⟨hne, d, fvs, rfl, hrf, hv⟩) hvec2
-          have wafter := afterCallW_wf wfT c hregs 0 plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun _ => by omega)
+            (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := some (.record fvs)) (Or.inr ⟨hne, d, fvs, rfl, hrf, hv⟩) hvec2 none (fun _ h => nomatch h)
+          have wafter := afterCallW_wf wfT c hregs 0 plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun _ => by omega) none (fun _ h => nomatch h)
           rw [hwords]
           exact ⟨_, hct.then (hft.then (CT.then ⟨afterRhoW_agree c.regs s1.nvars ρ s2p nums (some (.record fvs)),
             by rw [afterCallW_nvars]; show s1.nvars ≤ s1.nvars + c.regs + n / 4 + _; omega, Hafter, wafter⟩))⟩

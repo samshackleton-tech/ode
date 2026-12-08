@@ -686,24 +686,24 @@ def madeW (R : Nat) (s : Sym) (m : Nat) : List Nat × List Node :=
   ((termsOf wAtom ((List.range m).map fun k => Lin.var (s.nvars + R + k)) s.tab).1,
    (termsOf wAtom ((List.range m).map fun k => Lin.var (s.nvars + R + k)) s.tab).2.list)
 
-theorem afterCallW_facts (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) :
-    (s.afterCallW ct sp w o m g keys b rfs).facts =
+theorem afterCallW_facts (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) {rg : Option RangeF} :
+    (s.afterCallW ct sp w o m g keys b rfs rg).facts =
       (if !rfs.isEmpty then recBoundFacts (s.nvars + ct.regs) 0 rfs else []) ++
       ((List.range m).map fun k => ranged32 (s.nvars + ct.regs + k)).flatten ++
       ((ct.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts) := rfl
-theorem afterCallW_wroteW (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) :
-    (s.afterCallW ct sp w o m g keys b rfs).wroteW = ((List.range m).map fun k => (w, o + k, (madeW ct.regs s m).1.getD k 0)) ++
+theorem afterCallW_wroteW (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) {rg : Option RangeF} :
+    (s.afterCallW ct sp w o m g keys b rfs rg).wroteW = ((List.range m).map fun k => (w, o + k, (madeW ct.regs s m).1.getD k 0)) ++
       s.wroteW.filter fun e => e.1 != w || decide (e.2.1 < o) || decide (o + m ≤ e.2.1) := rfl
-theorem afterCallW_intact (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) :
-    (s.afterCallW ct sp w o m g keys b rfs).intact = s.intact.filter (· != w) := rfl
-theorem afterCallW_known (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) :
-    (s.afterCallW ct sp w o m g keys b rfs).known =
+theorem afterCallW_intact (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) {rg : Option RangeF} :
+    (s.afterCallW ct sp w o m g keys b rfs rg).intact = s.intact.filter (· != w) := rfl
+theorem afterCallW_known (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) {rg : Option RangeF} :
+    (s.afterCallW ct sp w o m g keys b rfs rg).known =
       (if !rfs.isEmpty then [Known.use g keys (s.nvars + ct.regs + m), Known.record (s.nvars + ct.regs + m) rfs (madeW ct.regs s m).1]
        else [if b then Known.heldB g keys (madeW ct.regs s m).1 else Known.held g keys (madeW ct.regs s m).1]) ++ s.known := rfl
-theorem afterCallW_terms (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) :
-    (s.afterCallW ct sp w o m g keys b rfs).terms = (madeW ct.regs s m).2 := rfl
-theorem afterCallW_nvars (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) :
-    (s.afterCallW ct sp w o m g keys b rfs).nvars = s.nvars + ct.regs + m + (if !rfs.isEmpty then 1 else 0) := rfl
+theorem afterCallW_terms (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) {rg : Option RangeF} :
+    (s.afterCallW ct sp w o m g keys b rfs rg).terms = (madeW ct.regs s m).2 := rfl
+theorem afterCallW_nvars (ct : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (b : Bool) (rfs : List RecField) {rg : Option RangeF} :
+    (s.afterCallW ct sp w o m g keys b rfs rg).nvars = s.nvars + ct.regs + m + (if !rfs.isEmpty then 1 else 0) := rfl
 
 theorem recBoundFacts_wf (base nv : Nat) : ∀ (off : Nat) (rfs : List RecField),
     base + off + (rfs.map RecField.nwords).sum ≤ nv → ∀ f ∈ recBoundFacts base off rfs, bounded nv f
@@ -808,14 +808,18 @@ theorem madeW_table {ctx : Ctx} {s : Sym} (wf : WF ctx s) (R m : Nat) (inp : Nat
 
 theorem afterCallW_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm : ct.regs = ctx.nreg) (sp : Int) (w o m : Nat) (g : String) {keys : List Key}
     (hkeys : ∀ k ∈ keys, k.wf s.nvars s.terms.length) (b : Bool) (rfs : List RecField := [])
-    (hsum : !rfs.isEmpty → (rfs.map RecField.nwords).sum ≤ m) : WF ctx (s.afterCallW ct sp w o m g keys b rfs) := by
+    (hsum : !rfs.isEmpty → (rfs.map RecField.nwords).sum ≤ m)
+    (rg : Option RangeF := none)
+    (hrg : ∀ r0, rg = some r0 → bounded s.nvars r0.lo ∧ ∀ v ∈ r0.args, v.bounded s.nvars) :
+    WF ctx (s.afterCallW ct sp w o m g keys b rfs rg) := by
   let nv := s.nvars + ct.regs + m + (if !rfs.isEmpty then 1 else 0)
   have le : s.nvars ≤ nv := by omega
   have lem : s.nvars + ct.regs + m ≤ nv := by omega
   obtain ⟨ext, ok, len, lt, _⟩ := madeW_table wf ct.regs m (fun _ _ => 0) (fun _ => 0)
   have ok' := ok.mono lem
   refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    ⟨ok'.wf, ok'.atoms, (fun x ids h => by simp [Sym.afterCallW, Sym.afterCall] at h), ok'.rotrs, ?_, fun _ _ h => nomatch h⟩, ?_, fun _ h => nomatch h⟩
+    ⟨ok'.wf, ok'.atoms, (fun x ids h => by simp [Sym.afterCallW, Sym.afterCall] at h), ok'.rotrs, ?_, fun _ _ h => nomatch h⟩, ?_,
+    fun r0 hr0 => let ⟨h1, h2⟩ := hrg r0 hr0; ⟨bounded_mono le h1, fun v mv => SVal.bounded_mono le (h2 v mv)⟩⟩
   · intro r hr
     show bounded nv (if ct.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
     split
@@ -957,8 +961,10 @@ theorem afterCallW_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       (!rfs.isEmpty ∧ ∃ d fvs, recVal = some (.record fvs) ∧ RecFieldsHolds rfs nums fvs ∧
         (ctx.contract.preVals ctx.defs s0 → findDef ctx.defs g = some d ∧ d.params.length = keys.length ∧
           Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ s.terms))) d.body (.record fvs))))
-    (hvec : ∀ r ∈ ct.keepsVec, s2.vec r = st.vec r) :
-    Holds ctx s0 (afterRhoW ct.regs s.nvars ρ s2 nums recVal) (s.afterCallW ct sp w o m g keys bytes rfs) s2 := by
+    (hvec : ∀ r ∈ ct.keepsVec, s2.vec r = st.vec r)
+    (rg : Option RangeF := none)
+    (hrg : ∀ r0, rg = some r0 → bounded s.nvars r0.lo ∧ (∀ v ∈ r0.args, v.bounded s.nvars) ∧ RangeHolds ctx s0 ρ r0 s2.mem) :
+    Holds ctx s0 (afterRhoW ct.regs s.nvars ρ s2 nums recVal) (s.afterCallW ct sp w o m g keys bytes rfs rg) s2 := by
   let ρ' := afterRhoW ct.regs s.nvars ρ s2 nums recVal
   have hstack := E.stackAt
   have hwm := List.mem_of_getElem? hw
@@ -990,7 +996,8 @@ theorem afterCallW_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       rw [hmem _ (Or.inr (by omega)) (by omega)]
       exact hfrv k hk),
     ?_, H'.bytes, H'.spec, ?_, ?_,
-    ⟨(fun x ids h => by simp [Sym.afterCallW, Sym.afterCall] at h), ?_, ?_, fun _ _ h => nomatch h⟩, ?_, (fun _ h => nomatch h),
+    ⟨(fun x ids h => by simp [Sym.afterCallW, Sym.afterCall] at h), ?_, ?_, fun _ _ h => nomatch h⟩, ?_,
+    (fun r0 hr0 => let ⟨h1, h2, h3⟩ := hrg r0 hr0; RangeHolds.agree h1 h2 ag h3),
     fun r hr => by
       obtain ⟨hr1, hr2⟩ := List.mem_filter.mp hr
       rw [hvec r (List.contains_iff_mem.mp hr2)]
@@ -3520,8 +3527,8 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             subst heqn
             exact ⟨d, hfd, hdl, hv'⟩
           have Hafter := afterCallW_holds E c (c.slot + c.stackAt (afterCall p q i st)) F.regs HT wfT hrsp (by omega) hg.1 hkeep psmall how (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow (fun a ha hb => hmem2 a (by omega) hb) hdata2
-            hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := none) hheld hvec2
-          have wafter := afterCallW_wf wfT c F.regs sp plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun h => by simp [hnoRec] at h)
+            hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := none) hheld hvec2 none (fun _ h => nomatch h)
+          have wafter := afterCallW_wf wfT c F.regs sp plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun h => by simp [hnoRec] at h) none (fun _ h => nomatch h)
           rw [hwords]
           exact ⟨hrip, _, afterRhoW_agree c.regs s.nvars ρ s2 nums none,
             by rw [afterCallW_nvars]; show s.nvars ≤ s.nvars + c.regs + n / 4 + _; omega, Hafter, wafter⟩
@@ -3541,8 +3548,8 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [show s0.reg b + 4 * (plan.first + k) + bb = s0.reg b + 4 * plan.first + 4 * k + bb by omega, this, ← getD_of_lt l 0 lt']
             exact hlget k (by omega) bb hbb
           have Hafter := afterCallW_holds E c (c.slot + c.stackAt (afterCall p q i st)) F.regs HT wfT hrsp (by omega) hg.1 hkeep psmall how (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow (fun a ha hb => hmem2 a (by omega) hb) hdata2
-            hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := some (.record fvs)) (Or.inr ⟨hne, d, fvs, rfl, hrf, hv⟩) hvec2
-          have wafter := afterCallW_wf wfT c F.regs sp plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun _ => by omega)
+            hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := some (.record fvs)) (Or.inr ⟨hne, d, fvs, rfl, hrf, hv⟩) hvec2 none (fun _ h => nomatch h)
+          have wafter := afterCallW_wf wfT c F.regs sp plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun _ => by omega) none (fun _ h => nomatch h)
           rw [hwords]
           exact ⟨hrip, _, afterRhoW_agree c.regs s.nvars ρ s2 nums (some (.record fvs)),
             by rw [afterCallW_nvars]; show s.nvars ≤ s.nvars + c.regs + n / 4 + _; omega, Hafter, wafter⟩
@@ -4543,7 +4550,7 @@ theorem callB_spec {ctx : Ctx} {s : Sym} {sp : Int} {c : Contract} {plan : CallB
       wevalList (weval ctx s.tab.find s WFUEL env) args = some vs ∧
       findDef ctx.defs g = some d ∧ flatKeys s.tab.find vs = some keys ∧
       (∀ k ∈ keys, k.wf s.nvars s.terms.length) ∧ d.params.length = keys.length ∧
-      ((∃ p ids, outFrame = none ∧ plan = .out p ∧ callRunWrite ctx s r n = some (p.w, p.first, ids) ∧ p.words = n / 4 ∧ p.g = g ∧ p.keys = keys) ∨
+      ((∃ p rg ids, outFrame = none ∧ plan = .out p rg ∧ callRunWrite ctx s r n = some (p.w, p.first, ids) ∧ p.words = n / 4 ∧ p.g = g ∧ p.keys = keys ∧ rg = outRangeOf ctx s p.w p.first n g keys) ∨
        (∃ cw fr, outFrame = some (cw, n) ∧ plan = .frame cw (n / 4) g keys fr ∧ frameAt s r = some cw ∧ sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ cw % 8 = 0 ∧ n % 8 = 0 ∧ 0 < n ∧ fr = frameRunOf ctx s cw n g keys)) := by
   unfold callB at h
   split at h
@@ -4578,7 +4585,7 @@ theorem callB_spec {ctx : Ctx} {s : Sym} {sp : Int} {c : Contract} {plan : CallB
                           if !(keys.all (Key.ok s.nvars s.tab.size)) then Except.error "what a called function's contract says of its arguments is not followed"
                           else if d.params.length == keys.length then
                             match tgt with
-                            | Sum.inl (w, o) => Except.ok (CallBPlan.out ⟨w, o, n / 4, g, keys, {}, [], []⟩)
+                            | Sum.inl (w, o) => Except.ok (CallBPlan.out ⟨w, o, n / 4, g, keys, {}, [], []⟩ (outRangeOf ctx s w o n g keys))
                             | Sum.inr cw => Except.ok (CallBPlan.frame cw (n / 4) g keys (frameRunOf ctx s cw n g keys))
                           else Except.error "a called function's contract uses a definition with another number of things"
                         | none => Except.error "what a called function's contract says of its arguments is not followed"
@@ -4592,7 +4599,7 @@ theorem callB_spec {ctx : Ctx} {s : Sym} {sp : Int} {c : Contract} {plan : CallB
                   findDef ctx.defs g = some d ∧ flatKeys s.tab.find vs = some keys ∧
                   (∀ k ∈ keys, k.wf s.nvars s.terms.length) ∧ d.params.length = keys.length ∧
                   match tgt with
-                  | Sum.inl (w, o) => plan = CallBPlan.out ⟨w, o, n / 4, g, keys, {}, [], []⟩
+                  | Sum.inl (w, o) => plan = CallBPlan.out ⟨w, o, n / 4, g, keys, {}, [], []⟩ (outRangeOf ctx s w o n g keys)
                   | Sum.inr cw => plan = CallBPlan.frame cw (n / 4) g keys (frameRunOf ctx s cw n g keys) := by
               intro tgt outFrame ht
               cases hce : calleeB ctx c s outFrame c.args c.argRegs with
@@ -4633,7 +4640,7 @@ theorem callB_spec {ctx : Ctx} {s : Sym} {sp : Int} {c : Contract} {plan : CallB
               obtain ⟨env, args, vs, d, g, keys, hce, hv, hown, hgl, hwl, hfd, hfk, hkeys, hdl, hp⟩ := hce_wrap (.inl (w, o)) none h
               exact ⟨run, r, n, e, none, env, args, vs, d, g, keys, g1, g2, g3, by simpa using g5, by simpa using g6, rfl, rfl, erun,
                 by rw [hlo, ha], by rw [hhi, hb], hce, hv, hown, hgl, hwl, hfd, hfk, hkeys, hdl,
-                Or.inl ⟨⟨w, o, n / 4, g, keys, {}, [], []⟩, ids, rfl, hp, hcr, rfl, rfl, rfl⟩⟩
+                Or.inl ⟨⟨w, o, n / 4, g, keys, {}, [], []⟩, outRangeOf ctx s w o n g keys, ids, rfl, hp, hcr, rfl, rfl, rfl, rfl⟩⟩
             | none =>
               simp only [hcr] at h
               cases hfa : frameAt s r with
@@ -5072,6 +5079,72 @@ private theorem frameRunOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s 
           next => cases hfr
         | _ => simp at hfr
 
+theorem outRangeOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    {w first n : Nat} {x0 : String} {b n0 : Nat} {g : String} {keys : List Key} {rg : RangeF} {mem : Nat → Byte}
+    (hw : ctx.contract.outs[w]? = some (x0, b, n0)) (hn : n ≤ n0)
+    (hreglt : ∀ b0 l0, (b0, l0) ∈ ctx.contract.regions → match l0 with | .reg r => r < ctx.nreg | .const _ => True)
+    (hkeys : ∀ k ∈ keys, k.wf s.nvars s.terms.length)
+    (hrg : outRangeOf ctx s w first n g keys = some rg)
+    (hsp_ge : (ctx.contract.stackAt s0 : Int) ≤ s0.reg RSP)
+    (hval : ctx.contract.preVals ctx.defs s0 → ∃ d, findDef ctx.defs g = some d ∧ d.params.length = keys.length ∧
+      Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ s.terms))) d.body
+        (.list ((List.range n).map fun k => Val.int (mem (s0.reg b + 4 * first + k))))) :
+    bounded s.nvars rg.lo ∧ (∀ v ∈ rg.args, v.bounded s.nvars) ∧ RangeHolds ctx s0 ρ rg mem := by
+  unfold outRangeOf at hrg
+  split at hrg
+  · cases hrg
+  next hcond =>
+    have hc' : first = 0 ∧ ctx.contract.valArrays = [] := by simpa using hcond
+    obtain ⟨rfl, hva⟩ := hc'
+    have hpv : ctx.contract.preVals ctx.defs s0 := fun _ _ _ _ _ m => by rw [hva] at m; cases m
+    cases hlm : listMapOption (keyToSVal ctx s) keys with
+    | none => simp only [hlm] at hrg; cases hrg
+    | some svals =>
+      simp only [hlm] at hrg
+      have hst : ctx.contract.stackAt s0 ≤ s0.reg RSP := by omega
+      obtain ⟨_, hsb, _, hsem⟩ := listMapOption_keyToSVal H wf hst hreglt keys svals hkeys hlm
+      cases heach : eachOf ctx g svals.length with
+      | none => simp only [heach] at hrg; cases hrg
+      | some body =>
+        obtain ⟨params, x, eb, hi⟩ := body
+        simp only [heach] at hrg
+        split at hrg
+        next hhi =>
+          have hhi' : hi = n := by simpa using hhi
+          subst hhi'
+          injection hrg with hrg; subst hrg
+          obtain ⟨_, _, d, hd, hparams, hbody, _⟩ := eachOf_spec heach
+          obtain ⟨d', hd', _, ⟨fuel, hfev⟩⟩ := hval hpv
+          rw [hd] at hd'; injection hd' with hd'; subst hd'
+          rw [hparams, ← hsem, hbody] at hfev
+          cases fuel with
+          | zero => simp [evalSpec] at hfev
+          | succ f1 =>
+            simp only [evalSpec] at hfev
+            have hz : evalSpec ctx.defs f1 (params.zip (svals.map (semv ctx s0 ρ))) (.num 0) = some (.int 0) := by
+              cases f1 with | zero => simp [evalSpec] at hfev | succ f2 => simp [evalSpec]
+            have hne : evalSpec ctx.defs f1 (params.zip (svals.map (semv ctx s0 ρ))) (.num (hi : Int)) = some (.int (hi : Int)) := by
+              cases f1 with | zero => simp [evalSpec] at hfev | succ f2 => simp [evalSpec]
+            rw [hz, hne] at hfev
+            simp only [Int.sub_zero, Int.toNat_natCast] at hfev
+            cases hev : evalEach (fun i => evalSpec ctx.defs f1 ((x, .int i) :: params.zip (svals.map (semv ctx s0 ρ))) eb) hi 0 with
+            | none => simp only [hev] at hfev; cases hfev
+            | some xs =>
+              simp only [hev, Option.map_some, Option.some.injEq, Val.list.injEq] at hfev
+              obtain ⟨hxlen, hxget⟩ := evalEach_inv hi 0 xs hev
+              refine ⟨by simp [bounded, Lin.const], hsb, x0, b, n0, params, x, eb, hi, hw, heach, hn,
+                by simp [ev_const], fun j _ hj => ?_⟩
+              have hxk := hxget j hj
+              rw [Int.zero_add] at hxk
+              have hxval : xs.get ⟨j, by omega⟩ = Val.int (mem (s0.reg b + j)) := by
+                have hget_eq : xs[j]'(by omega) = ((List.range hi).map fun k => Val.int (mem (s0.reg b + 4 * 0 + k)))[j]'(by simp [hj]) := by
+                  simp only [hfev]
+                simpa [List.getElem_map, List.getElem_range] using hget_eq
+              rw [hxval] at hxk
+              exact ⟨f1, hxk⟩
+        next => cases hrg
+
 /-- **A call, by contract, of a function that writes a run of bytes for its caller.** If the verifier has
 gone through such a call, then of the machine at the call: the address to come back to can be written; the
 state the called function starts in is one its contract's caller has seen to; what the called function may
@@ -5216,7 +5289,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           intro x hx1 hx2
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
           left; omega
-        rcases hbranch with ⟨p0, ids, houtF, rfl, hcr, hwords, rfl, rfl⟩ | ⟨cw, fr, houtF, rfl, hfa, hsp_cw, hcw_hi, hcw8, hn8, hn0, rfl⟩
+        rcases hbranch with ⟨p0, rg, ids, houtF, rfl, hcr, hwords, rfl, rfl, hrg_eq⟩ | ⟨cw, fr, houtF, rfl, hfa, hsp_cw, hcw_hi, hcw8, hn8, hn0, rfl⟩
         · -- Branch 1: writing whole words of a caller output run
           simp only at h
           obtain ⟨⟨u, items1⟩, r1, hbounds, h⟩ := V.bind_ok h
@@ -5378,9 +5451,29 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             subst same
             have ekeys : as2 = p0.keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf das hfk
             exact ⟨d, hfd, hdl, f2, by rw [← ekeys, if_pos rfl, ← hlb]; exact hev2⟩
+          have hrg_h : ∀ r0, rg = some r0 → bounded s.nvars r0.lo ∧ (∀ v ∈ r0.args, v.bounded s.nvars) ∧ RangeHolds ctx s0 ρ r0 s2.mem := by
+            intro r0 hr0
+            rw [hrg_eq] at hr0
+            refine outRangeOf_sound H wf how (by omega)
+              (fun b0 l0 m0 => by cases l0 with | reg lr => exact (regions_lt m0).2 lr rfl | const _ => trivial)
+              hkeys hr0 (by omega) (fun hpv => ?_)
+            obtain ⟨d', hd', hdl', hval'⟩ := hheld hpv
+            refine ⟨d', hd', hdl', ?_⟩
+            rw [if_pos rfl, ← hlb] at hval'
+            have hl_eq : l.map (fun (x : Nat) => Val.int x) =
+                (List.range n).map fun k => Val.int (s2.mem (s0.reg b + 4 * p0.first + k)) := by
+              apply List.ext_getElem
+              · simp [hll]
+              · intro k h1 h2
+                have hk : k < l.length := by simpa using h1
+                have := hlm k hk
+                rw [s1r] at this
+                simp only [List.getElem_map, List.getElem_range]
+                rw [← this]; simp
+            rw [← hl_eq]; exact hval'
           have Hafter := afterCallW_holds E c (c.slot + c.stackAt (afterCall p q i st)) F.regs H wf hrsp (by omega) hg.1 hkeep psmall how (show 4 * (p0.first + n / 4) ≤ n0 by omega) hnow (fun a ha hb => hmem2 a (by omega) hb) hdata2
-            hnl hlt hrun hkeys (bytes := true) (rfs := []) (recVal := none) (Or.inl ⟨rfl, hheld⟩) hvec2
-          have wafter := afterCallW_wf wf c F.regs sp p0.w p0.first (n / 4) p0.g hkeys true [] (fun h => by simp at h)
+            hnl hlt hrun hkeys (bytes := true) (rfs := []) (recVal := none) (Or.inl ⟨rfl, hheld⟩) hvec2 rg hrg_h
+          have wafter := afterCallW_wf wf c F.regs sp p0.w p0.first (n / 4) p0.g hkeys true [] (fun h => by simp at h) rg (fun r0 hr0 => let ⟨h1, h2, _⟩ := hrg_h r0 hr0; ⟨h1, h2⟩)
           rw [hwords]
           exact ⟨hrip, _, afterRhoW_agree c.regs s.nvars ρ s2 _, by rw [afterCallW_nvars]; show s.nvars ≤ s.nvars + c.regs + n / 4 + _; omega, Hafter, wafter⟩
         · -- Branch 2: writing whole 8-byte cells of the caller's local stack frame

@@ -8,7 +8,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
     parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_scale_i64, r_signed,
-    r_sub, r_var, FactList, Int, Row, M64_U64,
+    r_sub, r_var, r_var_idx, FactList, Int, Row, M64_U64,
 };
 use crate::calls::{
     callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
@@ -17,7 +17,7 @@ use crate::calls::{
 use crate::expr::{
     assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of,
     entail, entail_eq,
-    eval_sexpr, eval_sexpr_num, expand_eq, filled_bytes, lanes_shown, linpre_row, quot_rem, range_shown,
+    eval_sexpr, eval_sexpr_assume, eval_sexpr_num, expand_eq, filled_bytes, lanes_shown, linpre_row, quot_rem, range_shown,
     refute_dead, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg,
 };
 use crate::parser::{
@@ -495,6 +495,85 @@ fn check_return_body(
             if vs != rg.args {
                 return Err("ensures range arguments do not match loop place".to_string());
             }
+        }
+        let equiv_range = if matched_range.is_none() && st_r.wrote.is_empty() {
+            st_r.range.clone().filter(|rg| rg.run_name == *run_nm && rg.from_start)
+        } else {
+            None
+        };
+        if let Some(rg) = equiv_range {
+            let Some((params_r, x_r, body_r, hi_r)) = each_of(ctx, &rg.f_name, rg.args.len()) else {
+                return Err("ensures written range is not an `(each ... 0 hi)` list".to_string());
+            };
+            if hi_n != hi_r || hi_n > out_len {
+                return Err("ensures list length disagrees with written range".to_string());
+            }
+            for a in &rg.args {
+                match a {
+                    SpecVal::Row(r) => {
+                        if !r_var_idx(r).is_some_and(|vi| st_r.word32_vars.contains(&vi)) {
+                            entail(&st_r.facts, r, stream)?;
+                        }
+                    }
+                    SpecVal::Seq(..) => {
+                        return Err("ensures written range sequence argument not supported".to_string());
+                    }
+                    _ => {}
+                }
+            }
+            let lo_v = eval_sexpr_num(ctx, lo_e, &ctx.env, st_r, Some(stream))?;
+            let top_v = eval_sexpr_num(ctx, hi_e, &ctx.env, st_r, Some(stream))?;
+            entail(&st_r.facts, &lo_v, stream)?;
+            entail(&st_r.facts, &r_scale_i64(-1, &lo_v), stream)?;
+            entail(&st_r.facts, &r_sub(&top_v, &r_const_u64(hi_n as u64)), stream)?;
+            entail(&st_r.facts, &r_sub(&r_const_u64(hi_n as u64), &top_v), stream)?;
+            entail(&st_r.facts, &r_sub(&rg.lo_row, &r_const_u64(hi_n as u64)), stream)?;
+            if hi_n > 0 {
+                let mut st_eq = st_r.clone();
+                let idx_v = r_var(st_eq.nvars);
+                st_eq.nvars += 1;
+                st_eq.facts.push(idx_v.clone());
+                st_eq.facts.push(r_sub(&r_const_u64((hi_n - 1) as u64), &idx_v));
+                let mut env_r: HashMap<String, SpecVal> = params_r
+                    .iter()
+                    .cloned()
+                    .zip(rg.args.iter().cloned())
+                    .collect();
+                env_r.insert(x_r.to_string(), SpecVal::Row(idx_v.clone()));
+                let res_r = eval_sexpr_assume(ctx, body_r, &env_r, &mut st_eq, Some(stream))?;
+                let v_r = match res_r {
+                    SpecVal::Row(r) => r,
+                    c_r @ SpecVal::Call(_, _) => {
+                        let bv = r_var(st_eq.nvars);
+                        st_eq.nvars += 1;
+                        st_eq.facts.push(bv.clone());
+                        st_eq.facts.push(r_sub(&r_const_u64(255), &bv));
+                        st_eq.eqs.insert(0, (c_r.clone(), SpecVal::Row(bv.clone())));
+                        st_eq.defined_nat.insert(0, (c_r, Some(Int::from(256u64))));
+                        bv
+                    }
+                    other => {
+                        return Err(format!("ensures written range element is no number ({other:?})"));
+                    }
+                };
+                let mut env_e: HashMap<String, SpecVal> = params
+                    .iter()
+                    .cloned()
+                    .zip(vs.iter().cloned())
+                    .collect();
+                env_e.insert(x_var.to_string(), SpecVal::Row(idx_v));
+                let res_e = eval_sexpr(ctx, body, &env_e, &mut st_eq, Some(stream))?;
+                match res_e {
+                    SpecVal::Row(v_e) => entail_eq(&st_eq.facts, &v_r, &v_e, stream)?,
+                    c_e @ SpecVal::Call(_, _) => {
+                        expand_eq(ctx, &c_e, &SpecVal::Row(v_r), &mut st_eq, stream)?;
+                    }
+                    other => {
+                        return Err(format!("ensures list element is no number ({other:?})"));
+                    }
+                }
+            }
+            continue;
         }
         let lo_v = eval_sexpr_num(ctx, lo_e, &ctx.env, st_r, Some(stream))?;
         let top_v = eval_sexpr_num(ctx, hi_e, &ctx.env, st_r, Some(stream))?;

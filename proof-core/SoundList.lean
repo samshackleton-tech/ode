@@ -649,6 +649,404 @@ theorem symEnsureFilled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
         rw [hmem]
         simp
 
+private theorem bumpFresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (x : Int) (fs : List Row) (sp : List SFact)
+    (hfb : ∀ r ∈ fs, bounded (s.nvars + 1) r) (hsb : ∀ f ∈ sp, f.bounded (s.nvars + 1))
+    (hfh : ∀ r ∈ fs, r.holds (fun k => if k = s.nvars then x else ρ k))
+    (hsh : ∀ f ∈ sp, f.holds ctx s0 (fun k => if k = s.nvars then x else ρ k)) :
+    let ρ' := fun k => if k = s.nvars then x else ρ k
+    let s' : Sym := { s with nvars := s.nvars + 1, facts := fs ++ s.facts, spec := sp ++ s.spec }
+    Agree s.nvars ρ ρ' ∧ Holds ctx s0 ρ' s' st ∧ WF ctx s' := by
+  intro ρ' s'
+  have ag : Agree s.nvars ρ ρ' := fun k hk => by simp [ρ', Nat.ne_of_lt hk]
+  have H' := H.agree wf ag
+  have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
+  refine ⟨ag, ?_, ?_⟩
+  · refine ⟨H'.entry, H'.data, H'.reg, H'.small, H'.zf, H'.cf, H'.frame, H'.frameW, H'.frameB, H'.frameRuns,
+      ?_, H'.bytes, ?_, H'.mem, H'.wrote, H'.words, H'.known, H'.range, H'.vecIntact⟩
+    · intro r hr
+      rcases List.mem_append.mp hr with hr | hr
+      · exact hfh r hr
+      · exact H'.facts r hr
+    · intro f hf
+      rcases List.mem_append.mp hf with hf | hf
+      · exact hsh f hf
+      · exact H'.spec f hf
+  · refine ⟨Nat.le_trans wf.base le, fun r hr => bounded_mono le (wf.reg r hr),
+      Flag.bounded_mono le wf.zf, Flag.bounded_mono le wf.cf,
+      fun o v m => bounded_mono le (wf.frame o v m),
+      wf.frameW,
+      fun o v m => bounded_mono le (wf.frameB o v m),
+      fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m),
+      ?_, fun k o v m => ⟨Nat.lt_of_lt_of_le (wf.bytes k o v m).1 le, bounded_mono le (wf.bytes k o v m).2⟩,
+      ?_, fun w o v m => ⟨bounded_mono le (wf.wrote w o v m).1, bounded_mono le (wf.wrote w o v m).2⟩,
+      wf.words.mono rfl rfl rfl le,
+      fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
+      fun r0 hr0 => ⟨bounded_mono le (wf.range r0 hr0).1, fun v mv => SVal.bounded_mono le ((wf.range r0 hr0).2 v mv)⟩⟩
+    · intro r hr
+      rcases List.mem_append.mp hr with hr | hr
+      · exact hfb r hr
+      · exact bounded_mono le (wf.facts r hr)
+    · intro f hf
+      rcases List.mem_append.mp hf with hf | hf
+      · exact hsb f hf
+      · exact SFact.bounded_mono le (wf.spec f hf)
+
+private theorem checkRangeArgsNonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
+    (H : Holds ctx s0 ρ s st) :
+    ∀ {args : List SVal} {it rest : Items}, checkRangeArgsNonneg s args it = .ok ((), rest) →
+      ∀ a ∈ args, match a with | .lin r => 0 ≤ ev ρ r | .seq _ _ _ => False | _ => True
+  | [], _, _, _, _, hm => nomatch hm
+  | a :: restArgs, it, rest, h, x, hx => by
+    unfold checkRangeArgsNonneg at h
+    cases a with
+    | lin r =>
+      simp only at h
+      split at h
+      next hnw =>
+        obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact holds_iff.mp (entail_sound h1 ρ H.facts)
+        · exact checkRangeArgsNonneg_sound H h2 x hx
+      next hw32 =>
+        rcases List.mem_cons.mp hx with rfl | hx
+        · have h32 : isWord32 s r = true := by revert hw32; cases isWord32 s r <;> simp
+          exact (isWord32_sound H h32).1
+        · exact checkRangeArgsNonneg_sound H h x hx
+    | seq _ _ _ =>
+      simp only at h
+      obtain ⟨_, _, h1, _⟩ := V.bind_ok h
+      exact (refuse_ok h1).elim
+    | region _ | slice _ _ _ | bool _ =>
+      simp only at h
+      rcases List.mem_cons.mp hx with rfl | hx
+      · trivial
+      · exact checkRangeArgsNonneg_sound H h x hx
+
+/-- `symEnsureRangeEquiv` is sound: if a completed written range `rg` covers `[0..hiE)` of output run `w`
+and the written comprehension body equals the required comprehension body for a fresh universal byte index
+`0 ≤ idx < hiE`, then `e.holds` at return. -/
+theorem symEnsureRangeEquiv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
+    {env : List (String × SVal)} {s s' : Sym} {e : Ensure} {w n : Nat} {r : Nat}
+    {rg : RangeF} {f : String} {args : SExpr} {items rest : Items} {ρ : Nat → Int} {st st' : State}
+    (hw : ctx.contract.outs[w]? = some (e.run, r, n)) (hcall : e.value = .call f args)
+    (hrange : s.range = some rg) (hrgw : rg.w = w) (hrgfs : rg.fromStart = true)
+    (h : symEnsureRangeEquiv ctx env s e w n rg f args items = .ok (s', rest))
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hb : EnvB s.nvars env) (hv : EnvV ctx s0 ρ env)
+    (henv : ∀ ρ', Agree s.nvars ρ ρ' → semEnv ctx s0 ρ' env = ctx.contract.envAfter s0 st')
+    (hmem : st'.mem = st.mem) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ e.holds ctx.contract ctx.defs s0 st' := by
+  unfold symEnsureRangeEquiv at h
+  obtain ⟨⟨vs, s1⟩, _, e1, h⟩ := V.bind_ok h
+  obtain ⟨ρ1, c1, sem1, bd1, rv1⟩ := seval_sound_v E env args e1 H wf hb hv
+  have hb1 : EnvB s1.nvars env := hb.mono c1.mono
+  have hv1 : EnvV ctx s0 ρ1 env := hv.agree hb c1.agree
+  cases vs with
+  | val _ | tail _ _ | bit _ => exact (refuse_ok h).elim
+  | list vs =>
+    simp only at h
+    cases heachE : eachOf ctx f vs.length with
+    | none => simp only [heachE] at h; exact (refuse_ok h).elim
+    | some qE =>
+      cases heachR : eachOf ctx rg.f rg.args.length with
+      | none => simp only [heachE, heachR] at h; exact (refuse_ok h).elim
+      | some qR =>
+        obtain ⟨paramsE, xE, bE, hiE⟩ := qE
+        obtain ⟨paramsR, xR, bR, hiR⟩ := qR
+        simp only [heachE, heachR] at h
+        split at h
+        · exact (refuse_ok h).elim
+        next hlenOk =>
+          have hlenOk' : hiE = hiR ∧ hiE ≤ n := by
+            simp only [Bool.or_eq_true, bne_iff_ne, decide_eq_true_eq, not_or] at hlenOk
+            omega
+          obtain ⟨hEqHi, hHiLe⟩ := hlenOk'
+          subst hEqHi
+          obtain ⟨_, _, hnnV, h⟩ := V.bind_ok h
+          have hnnAll := checkRangeArgsNonneg_sound c1.holds hnnV
+          obtain ⟨⟨_, s2⟩, _, eb, h⟩ := V.bind_ok h
+          obtain ⟨_, _, hloGe, h⟩ := V.bind_ok h
+          obtain ⟨ρ2, c2, _, _, vlo, vhi⟩ := evalEnsureBounds_sound E env eb c1.holds c1.wf hb1 hv1
+          have c12 := c1.then c2
+          rw [henv ρ1 c1.agree] at sem1
+          rw [henv ρ2 c12.agree] at vlo vhi
+          have hlo_ge_hi : (hiE : Int) ≤ ev ρ2 rg.lo := by
+            have := entail_sound hloGe ρ2 c2.holds.facts
+            simp only [ev_sub, ev_const] at this; omega
+          have hrg_b := wf.range rg hrange
+          have hrg2 := RangeHolds.agree hrg_b.1 hrg_b.2 c12.agree (H.range rg hrange)
+          obtain ⟨name', r', n', paramsR', xR', bR', hiR', q1, q2, q3, q4, q5⟩ := hrg2
+          rw [hrgw, hw] at q1
+          injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
+          subst q1 qn
+          rw [heachR] at q2
+          injection q2 with q2; injection q2 with p1 q2; injection q2 with p2 q2; injection q2 with p3 p4
+          subst p1 p2 p3 p4
+          have hEachPt : ∀ j : Nat, j < hiE →
+              Value ctx.defs ((xE, .int j) :: paramsE.zip (vs.map (semv ctx s0 ρ1))) bE (.int (st.mem (s0.reg r + j))) := by
+            intro j hj
+            split at h
+            next h0 =>
+              have : hiE = 0 := by simpa using h0
+              omega
+            next hne0 =>
+              have hidx_b : bounded (s2.nvars + 1) (Lin.var s2.nvars) := bounded_var (Nat.lt_succ_self _)
+              have hhi_b : bounded (s2.nvars + 1) (Lin.sub (Lin.const ((hiE : Int) - 1)) (Lin.var s2.nvars)) :=
+                bounded_sub (by simp [bounded, Lin.const]) hidx_b
+              obtain ⟨ag1, H1, wf1⟩ := bumpFresh c2.holds c2.wf (j : Int)
+                [Lin.var s2.nvars, Lin.sub (Lin.const ((hiE : Int) - 1)) (Lin.var s2.nvars)] []
+                (fun _ hm => by simp only [List.mem_cons, List.not_mem_nil, or_false] at hm; rcases hm with rfl | rfl <;> assumption)
+                (fun _ hm => nomatch hm)
+                (fun _ hm => by
+                  simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+                  rcases hm with rfl | rfl
+                  · simp [holds_iff, ev_var]
+                  · simp [holds_iff, ev_sub, ev_const, ev_var]; omega)
+                (fun _ hm => nomatch hm)
+              let ρ3 : Nat → Int := fun k => if k = s2.nvars then (j : Int) else ρ2 k
+              obtain ⟨⟨resR, s3⟩, _, erR, h⟩ := V.bind_ok h
+              have hbR : EnvB (s2.nvars + 1) ((xR, .lin (Lin.var s2.nvars)) :: paramsR.zip rg.args) := by
+                intro kv hkv
+                rcases List.mem_cons.mp hkv with rfl | hkv
+                · exact hidx_b
+                · exact SVal.bounded_mono (Nat.le_trans c12.mono (Nat.le_succ _)) (hrg_b.2 kv.2 (mem_zip_right hkv))
+              have hvR : EnvV ctx s0 ρ3 ((xR, .lin (Lin.var s2.nvars)) :: paramsR.zip rg.args) := by
+                intro kv hkv
+                rcases List.mem_cons.mp hkv with rfl | hkv
+                · trivial
+                · have ha := hnnAll kv.2 (mem_zip_right hkv)
+                  cases hkv2 : kv.2 with
+                  | seq _ _ _ => simp [hkv2] at ha
+                  | _ => simp [SVal.valid]
+              have hnnR : EnvNonneg (semEnv ctx s0 ρ3 ((xR, .lin (Lin.var s2.nvars)) :: paramsR.zip rg.args)) := by
+                intro kv hkv
+                simp only [semEnv, List.map, List.mem_cons] at hkv
+                rcases hkv with rfl | hkv
+                · simp [semv, Val.nonneg, ev_var, ρ3]
+                · rw [← semEnv, semEnv_zip] at hkv
+                  obtain ⟨a, ha, heq⟩ := List.mem_map.mp (mem_zip_right hkv)
+                  rw [← heq]
+                  have hnn := hnnAll a ha
+                  have hab : a.bounded s1.nvars := SVal.bounded_mono c1.mono (hrg_b.2 a ha)
+                  have ag13 : Agree s1.nvars ρ1 ρ3 := Agree.trans c2.mono c2.agree ag1
+                  rw [← semv_agree hab ag13]
+                  cases a with
+                  | lin r0 => exact hnn
+                  | region _ => simp only [semv]; split <;> exact Val.nonneg_bytes _
+                  | slice _ _ _ => simp only [semv]; split <;> exact Val.nonneg_bytes _
+                  | bool _ => trivial
+                  | seq _ _ _ => exact hnn.elim
+              have hsemR_eq : semEnv ctx s0 ρ3 ((xR, .lin (Lin.var s2.nvars)) :: paramsR.zip rg.args) =
+                  (xR, .int j) :: paramsR.zip (rg.args.map (semv ctx s0 ρ2)) := by
+                simp only [semEnv, List.map, semv, ev_var, ρ3, ↓reduceIte]
+                congr 1
+                rw [← semEnv, semEnv_zip]
+                congr 1
+                exact List.map_congr_left fun a ha => (semv_agree (SVal.bounded_mono c12.mono (hrg_b.2 a ha)) ag1).symm
+              have hvalR : ∃ v, Value ctx.defs (semEnv ctx s0 ρ3 ((xR, .lin (Lin.var s2.nvars)) :: paramsR.zip rg.args)) bR v ∧ v.isScalar := by
+                rw [hsemR_eq]
+                exact ⟨.int (st.mem (s0.reg r + j)), q5 j (by simp only [hrgfs, ↓reduceIte]; omega) hj, trivial⟩
+              obtain ⟨ρ4, c4, semR, bdR, rvR⟩ := sevalAssume_sound_v E _ bR erR H1 wf1 hbR hvR hnnR hvalR
+              have hsemR4 : semEnv ctx s0 ρ4 ((xR, .lin (Lin.var s2.nvars)) :: paramsR.zip rg.args) =
+                  (xR, .int j) :: paramsR.zip (rg.args.map (semv ctx s0 ρ2)) := by
+                rw [← semEnv_agree hbR c4.agree, hsemR_eq]
+              rw [hsemR4] at semR
+              have hq5j : Value ctx.defs ((xR, .int j) :: paramsR.zip (rg.args.map (semv ctx s0 ρ2))) bR (.int (st.mem (s0.reg r + j))) :=
+                q5 j (by simp only [hrgfs, ↓reduceIte]; omega) hj
+              have finishE : ∀ (vR : Row) (s4 : Sym) (ρ5 : Nat → Int) (it4 : Items),
+                  Carried ctx s0 ρ4 s3 ρ5 s4 st → bounded s4.nvars vR →
+                  ev ρ5 vR = (st.mem (s0.reg r + j) : Int) →
+                  (do
+                    let (resE, s5) ← seval ctx ((xE, .lin (Lin.var s2.nvars)) :: paramsE.zip vs) s4 bE
+                    match resE with
+                    | .val (.lin vE) => do
+                      entail s5.facts (Lin.sub vR vE)
+                      entail s5.facts (Lin.sub vE vR)
+                      pure s2
+                    | .tail cE _ => do
+                      let _ ← specGoal ctx 32 s5 (.value cE vR)
+                      pure s2
+                    | _ => refuse "an `ensures`: list element is no number") it4 = .ok (s', rest) →
+                  Value ctx.defs ((xE, .int j) :: paramsE.zip (vs.map (semv ctx s0 ρ1))) bE (.int (st.mem (s0.reg r + j))) := by
+                intro vR s4 ρ5 it4 c5 bvR hevVR hcont
+                have ag25 : Agree s2.nvars ρ2 ρ5 := Agree.trans (Nat.le_succ _) ag1 (Agree.trans c4.mono c4.agree c5.agree)
+                have ag15 : Agree s1.nvars ρ1 ρ5 := Agree.trans c2.mono c2.agree ag25
+                have c45_mono : s2.nvars + 1 ≤ s4.nvars := Nat.le_trans c4.mono c5.mono
+                have hidx5 : ev ρ5 (Lin.var s2.nvars) = (j : Int) := by
+                  rw [← ev_agree hidx_b (Agree.trans c4.mono c4.agree c5.agree)]
+                  simp [ev_var]
+                obtain ⟨⟨resE, s5⟩, _, erE, hcont⟩ := V.bind_ok hcont
+                have hbE : EnvB s4.nvars ((xE, .lin (Lin.var s2.nvars)) :: paramsE.zip vs) := by
+                  intro kv hkv
+                  rcases List.mem_cons.mp hkv with rfl | hkv
+                  · exact bounded_mono c45_mono hidx_b
+                  · exact SVal.bounded_mono (Nat.le_trans c2.mono (Nat.le_trans (Nat.le_succ _) c45_mono)) (bd1 kv.2 (mem_zip_right hkv))
+                have hvE : EnvV ctx s0 ρ5 ((xE, .lin (Lin.var s2.nvars)) :: paramsE.zip vs) := by
+                  intro kv hkv
+                  rcases List.mem_cons.mp hkv with rfl | hkv
+                  · trivial
+                  · exact (SVal.valid_agree (bd1 kv.2 (mem_zip_right hkv)) ag15).mp (rv1 kv.2 (mem_zip_right hkv))
+                obtain ⟨ρ6, c6, semE, bdE, rvE⟩ := seval_sound_v E _ bE erE c5.holds c5.wf hbE hvE
+                have ag16 : Agree s1.nvars ρ1 ρ6 := Agree.trans (Nat.le_trans c2.mono (Nat.le_trans (Nat.le_succ _) c45_mono)) ag15 c6.agree
+                have hsemE6 : semEnv ctx s0 ρ6 ((xE, .lin (Lin.var s2.nvars)) :: paramsE.zip vs) =
+                    (xE, .int j) :: paramsE.zip (vs.map (semv ctx s0 ρ1)) := by
+                  simp only [semEnv, List.map, semv]
+                  rw [← ev_agree (bounded_mono c45_mono hidx_b) c6.agree, hidx5]
+                  congr 1
+                  rw [← semEnv, semEnv_zip]
+                  congr 1
+                  exact List.map_congr_left fun a ha => (semv_agree (bd1 a ha) ag16).symm
+                rw [hsemE6] at semE
+                cases resE with
+                | val svE =>
+                  cases svE with
+                  | lin vE =>
+                    simp only at hcont
+                    obtain ⟨_, _, ge1, hcont⟩ := V.bind_ok hcont
+                    obtain ⟨_, _, ge2, hcont⟩ := V.bind_ok hcont
+                    have h1 := entail_sound ge1 ρ6 c6.holds.facts
+                    have h2 := entail_sound ge2 ρ6 c6.holds.facts
+                    simp only [ev_sub] at h1 h2
+                    have heqE : ev ρ6 vE = (st.mem (s0.reg r + j) : Int) := by
+                      rw [← ev_agree bvR c6.agree, hevVR] at h1 h2; omega
+                    simp only [SRes.sem, semv] at semE
+                    rw [heqE] at semE
+                    exact semE
+                  | _ => simp only at hcont; exact (refuse_ok hcont).elim
+                | tail cE _ =>
+                  simp only at hcont
+                  obtain ⟨_, _, hsg, _⟩ := V.bind_ok hcont
+                  have bvR6 : bounded s5.nvars vR := bounded_mono c6.mono bvR
+                  obtain ⟨ρ7, c7, hgc⟩ := specGoal_sound E 32 hsg c6.holds c6.wf ⟨bdE, bvR6⟩ rvE
+                  simp only [SFact.holds] at hgc
+                  have hev7 : ev ρ7 vR = (st.mem (s0.reg r + j) : Int) := by
+                    rw [← ev_agree bvR6 c7.agree, ← ev_agree bvR c6.agree, hevVR]
+                  rw [hev7] at hgc
+                  have hcv6 : CallValue ctx s0 ρ6 cE (.int (st.mem (s0.reg r + j))) := (CallValue_agree bdE c7.agree _).mpr hgc.2
+                  exact (semE.1 _).mpr hcv6
+                | list _ | bit _ => simp only at hcont; exact (refuse_ok hcont).elim
+              cases resR with
+              | val sv =>
+                cases sv with
+                | lin rv =>
+                  simp only at h
+                  obtain ⟨⟨vR, s4⟩, _, erVR, h⟩ := V.bind_ok h
+                  have := V.pure_ok erVR; injection this with h1 _; injection h1 with h1 h2; subst h1 h2
+                  have huniq := Value.unique semR hq5j
+                  injection huniq with hv_eq
+                  exact finishE vR s4 ρ4 _ (Carried.here c4.holds c4.wf) bdR hv_eq h
+                | _ =>
+                  simp only at h
+                  obtain ⟨⟨_, _⟩, _, erVR, _⟩ := V.bind_ok h
+                  exact (refuse_ok erVR).elim
+              | tail cR hiR' =>
+                simp only at h
+                obtain ⟨⟨vR, s4⟩, _, erVR, h⟩ := V.bind_ok h
+                have := V.pure_ok erVR; injection this with h1 _; injection h1 with h1 h2; subst h1 h2
+                have hbv_b : bounded (s3.nvars + 1) (Lin.var s3.nvars) := bounded_var (Nat.lt_succ_self _)
+                have h255_b : bounded (s3.nvars + 1) (Lin.sub (Lin.const 255) (Lin.var s3.nvars)) :=
+                  bounded_sub (by simp [bounded, Lin.const]) hbv_b
+                have hcvR : CallValue ctx s0 ρ4 cR (.int (st.mem (s0.reg r + j))) := (semR.1 _).mp hq5j
+                have hblt : (st.mem (s0.reg r + j)).val < 256 := (st.mem (s0.reg r + j)).isLt
+                have ag5' : Agree s3.nvars ρ4 (fun k => if k = s3.nvars then ((st.mem (s0.reg r + j)).val : Int) else ρ4 k) :=
+                  fun k hk => by simp [Nat.ne_of_lt hk]
+                obtain ⟨ag5, H5, wf5⟩ := bumpFresh c4.holds c4.wf ((st.mem (s0.reg r + j)).val : Int)
+                  [Lin.var s3.nvars, Lin.sub (Lin.const 255) (Lin.var s3.nvars)]
+                  [.value cR (Lin.var s3.nvars), .definedNat cR (some 256)]
+                  (fun _ hm => by simp only [List.mem_cons, List.not_mem_nil, or_false] at hm; rcases hm with rfl | rfl <;> assumption)
+                  (fun _ hm => by
+                    simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+                    rcases hm with rfl | rfl
+                    · exact ⟨SCall.bounded_mono (Nat.le_succ _) bdR, hbv_b⟩
+                    · exact SCall.bounded_mono (Nat.le_succ _) bdR)
+                  (fun _ hm => by
+                    simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+                    rcases hm with rfl | rfl
+                    · simp [holds_iff, ev_var]
+                    · simp [holds_iff, ev_sub, ev_const, ev_var]; omega)
+                  (fun _ hm => by
+                    simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+                    rcases hm with rfl | rfl
+                    · refine ⟨(SCall.valid_agree bdR ag5').mp rvR, ?_⟩
+                      simp only [ev_var, ↓reduceIte]
+                      exact (CallValue_agree bdR ag5' _).mp hcvR
+                    · refine ⟨(SCall.valid_agree bdR ag5').mp rvR, (st.mem (s0.reg r + j)).val, fun b hb => ?_, (CallValue_agree bdR ag5' _).mp hcvR⟩
+                      injection hb with hb; subst hb; exact hblt)
+                exact finishE (Lin.var s3.nvars) _ _ _ ⟨ag5, Nat.le_succ _, H5, wf5⟩ hbv_b (by simp [ev_var]) h
+              | list _ | bit _ =>
+                simp only at h
+                obtain ⟨⟨_, _⟩, _, erVR, _⟩ := V.bind_ok h
+                exact (refuse_ok erVR).elim
+          have hs'_eq : s' = s2 := by
+            have finishS : ∀ (vR : Row) (s4 : Sym) (it4 : Items),
+                (do
+                  let (resE, s5) ← seval ctx ((xE, .lin (Lin.var s2.nvars)) :: paramsE.zip vs) s4 bE
+                  match resE with
+                  | .val (.lin vE) => do
+                    entail s5.facts (Lin.sub vR vE)
+                    entail s5.facts (Lin.sub vE vR)
+                    pure s2
+                  | .tail cE _ => do
+                    let _ ← specGoal ctx 32 s5 (.value cE vR)
+                    pure s2
+                  | _ => refuse "an `ensures`: list element is no number") it4 = .ok (s', rest) →
+                s' = s2 := by
+              intro vR s4 it4 hcont
+              obtain ⟨⟨resE, s5⟩, _, _, hcont⟩ := V.bind_ok hcont
+              cases resE with
+              | val svE =>
+                cases svE with
+                | lin vE =>
+                  simp only at hcont
+                  obtain ⟨_, _, _, hcont⟩ := V.bind_ok hcont
+                  obtain ⟨_, _, _, hcont⟩ := V.bind_ok hcont
+                  cases V.pure_ok hcont; rfl
+                | _ => simp only at hcont; exact (refuse_ok hcont).elim
+              | tail cE _ =>
+                simp only at hcont
+                obtain ⟨_, _, _, hcont⟩ := V.bind_ok hcont
+                cases V.pure_ok hcont; rfl
+              | list _ | bit _ => simp only at hcont; exact (refuse_ok hcont).elim
+            split at h
+            · cases V.pure_ok h; rfl
+            · obtain ⟨⟨resR, s3⟩, _, _, h⟩ := V.bind_ok h
+              cases resR with
+              | val sv =>
+                cases sv with
+                | lin rv =>
+                  simp only at h
+                  obtain ⟨⟨vR, s4⟩, _, _, h⟩ := V.bind_ok h
+                  exact finishS vR s4 _ h
+                | _ =>
+                  simp only at h
+                  obtain ⟨⟨_, _⟩, _, erVR, _⟩ := V.bind_ok h
+                  exact (refuse_ok erVR).elim
+              | tail cR _ =>
+                simp only at h
+                obtain ⟨⟨vR, s4⟩, _, _, h⟩ := V.bind_ok h
+                exact finishS vR s4 _ h
+              | list _ | bit _ =>
+                simp only at h
+                obtain ⟨⟨_, _⟩, _, erVR, _⟩ := V.bind_ok h
+                exact (refuse_ok erVR).elim
+          subst hs'_eq
+          obtain ⟨hlen, hown, d, hd, hparams, hbody, hplen⟩ := eachOf_spec heachE
+          have body : Value ctx.defs (d.params.zip (vs.map (semv ctx s0 ρ1))) d.body
+              (.bytes ((List.range hiE).map fun j => (st.mem (s0.reg r + j)).val)) := by
+            rw [hbody, hparams]
+            exact Value.each_bytes (fun j => (st.mem (s0.reg r + j)).val) hiE hEachPt
+          have val : Value ctx.defs (ctx.contract.envAfter s0 st') e.value
+              (.bytes ((List.range hiE).map fun j => (st.mem (s0.reg r + j)).val)) := by
+            rw [hcall]
+            exact (Value.call hlen hown hd (by simp [hplen]) sem1 _).mpr body
+          refine ⟨ρ2, c12, ?_⟩
+          unfold Ensure.holds
+          refine ⟨r, n, 0, (hiE : Int), (List.range hiE).map fun j => st.mem (s0.reg r + j), List.mem_of_getElem? hw,
+            vlo, vhi, val, by omega, by simp only [List.length_map, List.length_range]; omega, by omega, ?_⟩
+          intro k hk
+          rw [hmem]
+          simp
+
 /-- **One `ensures`.** Where the verifier has passed it, it holds of the state at the return (`st'`, whose
 memory is that of the state `st` the verifier is at). -/
 theorem symEnsure_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} {s s' : Sym}
@@ -676,7 +1074,18 @@ theorem symEnsure_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     | some fa =>
       obtain ⟨f, args⟩ := fa
       simp only [hec] at h
-      exact symEnsureFilled_sound E hw (isEachCall_eq hec) h H wf hb hv henv hmem
+      cases hrg : s.range with
+      | none =>
+        simp only [hrg] at h
+        exact symEnsureFilled_sound E hw (isEachCall_eq hec) h H wf hb hv henv hmem
+      | some rg =>
+        simp only [hrg] at h
+        split at h
+        next hcond =>
+          have hc' : (rg.w = w ∧ rg.fromStart = true) ∧ s.wrote = [] := by simpa using hcond
+          exact symEnsureRangeEquiv_sound E hw (isEachCall_eq hec) hrg hc'.1.1 hc'.1.2 h H wf hb hv henv hmem
+        next =>
+          exact symEnsureFilled_sound E hw (isEachCall_eq hec) h H wf hb hv henv hmem
     | none =>
     simp only [hec] at h
     obtain ⟨⟨rows, s1⟩, r1, e1, h⟩ := V.bind_ok h

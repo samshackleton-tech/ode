@@ -17,8 +17,8 @@ use crate::expr::{
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, SExpr};
 use crate::state::{
-    fn_trace_clean, FlatKey, FnCtx, FrameRun, RecField, SpecVal, SymState, WVal, ARM_ARGS,
-    ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
+    fn_trace_clean, FlatKey, FnCtx, FrameRun, RangeState, RecField, SpecVal, SymState, WVal,
+    ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
 use crate::table::vec_reg_index;
@@ -1264,6 +1264,34 @@ fn frame_arg_of(x: &str, env: &HashMap<String, SpecVal>, e: &SExpr) -> Option<Op
     }
 }
 
+fn out_range_of(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    w_idx: usize,
+    first_w: usize,
+    n: usize,
+    g_nm: &str,
+    keys: &[FlatKey],
+) -> Option<RangeState> {
+    if first_w != 0 || !ctx.val_arrays_list.is_empty() {
+        return None;
+    }
+    let run_name = ctx.outs_list.get(w_idx)?.0.clone();
+    let svals: Option<Vec<SpecVal>> = keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect();
+    let svals = svals?;
+    let (_, _, _, hi) = each_of(ctx, g_nm, svals.len())?;
+    if hi != n {
+        return None;
+    }
+    Some(RangeState {
+        run_name,
+        lo_row: r_const_u64(n as u64),
+        f_name: g_nm.to_string(),
+        args: svals,
+        from_start: true,
+    })
+}
+
 fn frame_run_of(
     ctx: &FnCtx<'_>,
     st: &SymState,
@@ -2339,6 +2367,11 @@ pub fn do_sym_call(
             return Err("byte-output callee ensures keys invalid".to_string());
         }
         entail_below(c, &cenv_num, st, stream)?;
+        let out_rg = if is_run {
+            out_range_of(ctx, st, w_idx, first_w, n_o, g_nm, &ks)
+        } else {
+            None
+        };
         let out_tgt = if is_run {
             OutTarget::Run { w_idx, first_w, is_bytes: true }
         } else {
@@ -2346,6 +2379,9 @@ pub fn do_sym_call(
             OutTarget::Frame { cw, is_bytes: true, frame_run: fr }
         };
         after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, g_nm, ks, Vec::new(), clean_out);
+        if is_run {
+            st.range = out_rg;
+        }
         return Ok(());
     }
 
