@@ -799,10 +799,14 @@ def after_the_declarations(args, report):
     refusal of another function). A fault of the tool in this second packing is said in one line and does
     not take the report away."""
     import ode_audit
-    if not args.source or not os.path.isfile(args.source):
+    if not args.source:
         return None
-    with open(args.source, encoding="utf-8") as f:
-        moved = with_declarations_on_the_stack(f.read(), report)
+    try:
+        with open(args.source, encoding="utf-8") as f:
+            src_text = f.read()
+    except OSError:
+        return None
+    moved = with_declarations_on_the_stack(src_text, report)
     if moved is None:
         return None
     here = os.path.dirname(os.path.abspath(args.source))

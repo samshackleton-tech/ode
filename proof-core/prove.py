@@ -1075,13 +1075,20 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     return [r[0] for r in (p1 + p2 + p3 + p4)]
 
 
+def _step_depth(proof):
+    """Count semantic proof decisions (excludes pure arithmetic Farkas witness lines)."""
+    return sum(1 for l in proof if l == "q" or l.startswith(("t ", "k ", "clear ")))
+
+
 def _answer_samebyte(facts, goals):
-    """Pick the first `(v_k, o - o'_k)` pair provably equal to 0, or `t newbyte 0`."""
+    """Pick the first `(v_k, o - o'_k)` pair provably equal to 0 under `facts`, or `t newbyte 0`.
+
+    Note: `t newbyte 0` is always sound (creates a fresh byte symbol) though it forfeits
+    byte identity when no candidate difference is provably zero.
+    """
     for k in range(0, len(goals) - 1, 2):
         v_id = goals[k].k
         diff = goals[k + 1]
-        if not diff.c and diff.k != 0:
-            continue
         if refutation(facts + [negation(diff)]) and refutation(facts + [negation(-diff)]):
             return f"t samebyte {v_id}"
     return "t newbyte 0"
@@ -1101,7 +1108,7 @@ class Prover:
         self.max_facts = max_facts          # optional per-session ODE_PROVE_MAX_FACTS override (e.g. secondary diagnostics)
         self.fact_work = 0
         self._solver_work_start = get_solver_work()
-        self.max_proof_len = 0
+        self.max_step_depth = 0
         self.goal_churn = 0
         self.max_seen_churn = 0
         self.spec_budgets = (1, 2, 4, 14) if fast_fail else (1, 2, 5, 14, 20, 30)
@@ -1181,9 +1188,9 @@ class Prover:
         if self.max_solver_work is not None and self.solver_work >= self.max_solver_work:
             prefix = "fast-fail: " if self.fast_fail else ""
             raise GaveUp(f"{prefix}{self.solver_work} arithmetic solver steps")
-        step_depth = sum(1 for l in proof if l == "q" or l.startswith(("t ", "k ", "clear ")))
-        if step_depth > self.max_proof_len:
-            self.max_proof_len = step_depth
+        step_depth = _step_depth(proof)
+        if step_depth > self.max_step_depth:
+            self.max_step_depth = step_depth
             self.goal_churn = 0
         else:
             self.goal_churn += 1
@@ -1301,8 +1308,12 @@ class Prover:
                 if res is not None:
                     yield res
 
-    def solve(self, proof, allow_split=False, split_depth=0, in_spec=False, init_said=None):
+    def solve(self, proof, allow_split=False, split_depth=0, in_spec=False):
         """The proof extended until the verifier says shown; None if this way does not get there."""
+        return self._solve_from(proof, parse_reply(self.ask(proof)), allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+
+    def _solve_from(self, proof, next_rep, allow_split=False, split_depth=0, in_spec=False):
+        """Continue proof search from `(proof, next_rep)` where `next_rep` is the verifier's Reply for `proof`."""
         last_entail_pc = None
         last_entail_pos = None
         def _batch_ints(tag, fallback):
@@ -1310,11 +1321,11 @@ class Prover:
             raw = [int(x) for x in bm.group(1).split()] if bm else [fallback]
             return list(dict.fromkeys(raw))
         while True:
-            if init_said is not None:
-                said, init_said = init_said, None
+            if next_rep is not None:
+                rep, next_rep = next_rep, None
             else:
-                said = self.ask(proof)
-            rep = parse_reply(said)
+                rep = parse_reply(self.ask(proof))
+            said = rep.raw
             if rep.is_shown or self.finished(said): return proof
             m = re.search(r"at the (?:join )?place (\d+) register (\d+) (?:does not hold|depends on a value not in scope)", said)
             if m: raise Unkept(int(m.group(1)), _batch_ints("all-unkept", int(m.group(2))))
@@ -1794,7 +1805,7 @@ class Prover:
                     if self.hard_refusal or self.furthest_root > start_len:
                         return None
                     matched_any = True
-                    done = self.solve(trial, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec, init_said=trial_rep.raw)
+                    done = self._solve_from(trial, trial_rep, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                     if done is not None: return done
                     break                                      # commit to proven `t held k` match (avoids 2^K backtracking into `t open`)
                 if matched_any:

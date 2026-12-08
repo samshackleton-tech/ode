@@ -94,7 +94,7 @@ class TestCrucible9Step9Fixes(unittest.TestCase):
         # Spike with 40 raw `r ` lines + 1 `q` (only 2 decisions: `t held 0` + `q`)
         spike = ["t open 0", "t held 0"] + [f"r {i}" for i in range(40)] + ["q"]
         p.ask(spike)
-        self.assertEqual(p.max_proof_len, 3)
+        self.assertEqual(p.max_step_depth, 3)
         self.assertEqual(p.goal_churn, 0)
         # Advancing by decision tokens (`t held 1`, `t held 2`, `t held 3`) MUST keep resetting churn
         # even though raw len(proof) = 4..6 is far below len(spike) = 43!
