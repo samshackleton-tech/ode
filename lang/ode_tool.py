@@ -1001,8 +1001,10 @@ def _local_wrapper_def_hint(info, contract, contracts, spec_text, row):
         if dname and dname in defs and dname not in reach:
             return (
                 f"hint: helper `{callee}` returns local `def {dname}`, which is not called by this contract's "
-                f"specification — the verifier matches held helper results by exact `def` name; "
-                f"have `{callee}` return a `def` the specification actually calls, or make `{callee}` an `inline fn`"
+                f"specification — the prover can unfold a constant-selector forwarding `def` (e.g. "
+                f"`if mode == 0 then spec.f(...) else spec.g(...)`), but cannot invert arbitrary local formulas "
+                f"back into the specification; have `{callee}` return a `def` the specification actually calls, "
+                f"or make `{callee}` an `inline fn`"
             )
     return None
 

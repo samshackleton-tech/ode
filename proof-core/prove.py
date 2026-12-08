@@ -1036,7 +1036,7 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     p1 = [r for r in live if r[2] == 1 and r[4] <= 1]
     p2 = [r for r in live if r[2] == 0 and r[4] <= 1]
     p3 = [r for r in live if r[4] >= 2] if include_interior else []
-    p4 = [r for r in meta if r[3] == 1 and r[2] == 0 and r[4] == 0 and r[5] == 0] if (include_interior and not (p1 or p2 or p3)) else []
+    p4_all = [r for r in meta if r[3] == 1 and r[2] == 0 and r[4] == 0 and r[5] == 0] if include_interior else []
     key = (
         (lambda r: (0 if r[4] == 1 else 1, r[5], -r[0]))
         if prefer_chain
@@ -1045,7 +1045,8 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     p1.sort(key=key)
     p2.sort(key=key)
     p3.sort(key=lambda r: (-r[2], r[5], -r[0]))
-    p4.sort(key=lambda r: -r[0])
+    p4_all.sort(key=lambda r: -r[0])
+    p4 = p4_all if not (p1 or p2 or p3) else p4_all[:2]
     return [r[0] for r in (p1 + p2 + p3 + p4)]
 
 
@@ -1536,15 +1537,21 @@ class Prover:
                         continue
                 collapsed_n = 0
                 if opened == 0 and spec_meta:
-                    # Deterministically collapse hypothesis calls (`in_goal == 0, has_val == 0`) whose
-                    # `if`-guard is already entailed and whose body evaluates directly to a scalar value
-                    # (`count` fixed, `held` increases, zero new spec calls). This resolves multi-limb
-                    # loop-exit hypotheses (e.g. `poly_aad_from(..., p, ...) -> a0/a1/a2`) without branching
-                    # behind stale non-recursive calls.
+                    # Deterministically collapse off-goal calls at `opened == 0` with zero branching:
+                    # (a) hypothesis calls (`has_val == 0`) whose guard is entailed and body evaluates to a scalar
+                    #     (`count` fixed, `held` increases, zero new spec calls);
+                    # (b) held non-recursive forwarding wrappers (`has_val == 1, deg == 0, is_rec == 0`,
+                    #     e.g. `if mode == 0 then spec.f else spec.g`) when `carry_ks` is empty and opening
+                    #     immediately unlocks a `t carry` match for the goal or closes the goal.
                     for _pass in range(12):
-                        hyps = sorted((r[0] for r in spec_meta if r[2] == 0 and r[3] == 0), reverse=True)
+                        hyps = [(r[0], False) for r in sorted(spec_meta, key=lambda r: -r[0]) if r[2] == 0 and r[3] == 0]
+                        wraps = (
+                            [(r[0], True) for r in sorted(spec_meta, key=lambda r: -r[0])
+                             if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0][:4]
+                            if not rep.carry_ks else []
+                        )
                         did_one = False
-                        for hk in hyps:
+                        for hk, is_wrap in hyps + wraps:
                             p_try = proof + [f"t open {hk}"]
                             nxt = parse_reply(self.ask(p_try))
                             ok_h = True
@@ -1570,7 +1577,14 @@ class Prover:
                                     elif refutation(nf + [-ng[0]]): p_try = p_try + ["t gt"]
                                     else: ok_h = False; break
                                 nxt = parse_reply(self.ask(p_try))
-                            if ok_h and nxt.is_need("spec") and nxt.count == count and nxt.held > held:
+                            if ok_h and nxt.is_shown:
+                                return p_try
+                            keep_collapse = (
+                                ok_h and nxt.is_need("spec") and (
+                                    bool(nxt.carry_ks) if is_wrap else (nxt.count == count and nxt.held > held)
+                                )
+                            )
+                            if keep_collapse:
                                 proof = p_try
                                 rep = nxt
                                 lines = rep.lines
@@ -1580,8 +1594,6 @@ class Prover:
                                 collapsed_n += 1
                                 did_one = True
                                 break
-                            if ok_h and nxt.is_shown:
-                                return p_try
                         if not did_one:
                             break
                 has_y = any(l.startswith("y") for l in lines)
