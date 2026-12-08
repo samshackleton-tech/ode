@@ -253,8 +253,8 @@ def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : Stri
 def adviceFor (ctx : Ctx) : Advice :=
   { ensures := ensureRows ctx, call := callRows ctx,
     sameByte := fun s r o =>
-      !o.coeff.isEmpty && s.bytes.any fun (_, r', o') =>
-        r' == r && !o'.coeff.isEmpty && !Lin.sameCoeff o.coeff o'.coeff,
+      s.bytes.any fun (_, r', o') =>
+        r' == r && !Lin.sameCoeff o.coeff o'.coeff,
     specMeta := specMetaFor ctx }
 
 /-- Extract variable indices (`>= 16`) mentioned in `gs ...` goal lines of a `need ...` refusal. -/

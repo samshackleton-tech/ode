@@ -1075,6 +1075,18 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     return [r[0] for r in (p1 + p2 + p3 + p4)]
 
 
+def _answer_samebyte(facts, goals):
+    """Pick the first `(v_k, o - o'_k)` pair provably equal to 0, or `t newbyte 0`."""
+    for k in range(0, len(goals) - 1, 2):
+        v_id = goals[k].k
+        diff = goals[k + 1]
+        if not diff.c and diff.k != 0:
+            continue
+        if refutation(facts + [negation(diff)]) and refutation(facts + [negation(-diff)]):
+            return f"t samebyte {v_id}"
+    return "t newbyte 0"
+
+
 class Prover:
     """Finds the proof of one function. `head`: the proof's lines before what is to be found (the parts of the
     functions shown before, `for NAME`, the places); `later`: the names of the statement's functions after it."""
@@ -1169,8 +1181,9 @@ class Prover:
         if self.max_solver_work is not None and self.solver_work >= self.max_solver_work:
             prefix = "fast-fail: " if self.fast_fail else ""
             raise GaveUp(f"{prefix}{self.solver_work} arithmetic solver steps")
-        if len(proof) > self.max_proof_len:
-            self.max_proof_len = len(proof)
+        step_depth = sum(1 for l in proof if l == "q" or l.startswith(("t ", "k ", "clear ")))
+        if step_depth > self.max_proof_len:
+            self.max_proof_len = step_depth
             self.goal_churn = 0
         else:
             self.goal_churn += 1
@@ -1288,7 +1301,7 @@ class Prover:
                 if res is not None:
                     yield res
 
-    def solve(self, proof, allow_split=False, split_depth=0, in_spec=False):
+    def solve(self, proof, allow_split=False, split_depth=0, in_spec=False, init_said=None):
         """The proof extended until the verifier says shown; None if this way does not get there."""
         last_entail_pc = None
         last_entail_pos = None
@@ -1297,7 +1310,10 @@ class Prover:
             raw = [int(x) for x in bm.group(1).split()] if bm else [fallback]
             return list(dict.fromkeys(raw))
         while True:
-            said = self.ask(proof)
+            if init_said is not None:
+                said, init_said = init_said, None
+            else:
+                said = self.ask(proof)
             rep = parse_reply(said)
             if rep.is_shown or self.finished(said): return proof
             m = re.search(r"at the (?:join )?place (\d+) register (\d+) (?:does not hold|depends on a value not in scope)", said)
@@ -1482,14 +1498,7 @@ class Prover:
                 if found is None: self.fail(proof, said); return None
                 proof = found
             elif what == "samebyte":                           # pairs (v_k, o - o'_k): unify readByte with an already-read byte at equal offset
-                chosen = None
-                for k in range(0, len(goals) - 1, 2):
-                    v_id = goals[k].k
-                    diff = goals[k + 1]
-                    if refutation(facts + [negation(diff)]) and refutation(facts + [negation(-diff)]):
-                        chosen = v_id
-                        break
-                proof = proof + ([f"t samebyte {chosen}"] if chosen is not None else ["t newbyte 0"])
+                proof = proof + [_answer_samebyte(facts, goals)]
             elif what == "shift":                              # a shift to the left: is the number shown to lose no bit, or is only its low part kept
                 proof = proof + (["t exact"] if refutation(facts + [negation(goals[0])]) else ["t wrap"])
             elif what == "compare":
@@ -1655,10 +1664,14 @@ class Prover:
                                         p_try = p_try + ["t open"]
                                         nxt_rep = parse_reply(self.ask(p_try))
                                     continue
-                                if nw not in ("below", "entail", "same", "compare"):
+                                if nw not in ("below", "entail", "same", "compare", "samebyte"):
                                     break
                                 nf = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_facts]
                                 ng = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_goals]
+                                if nw == "samebyte":
+                                    p_try = p_try + [_answer_samebyte(nf, ng)]
+                                    nxt_rep = parse_reply(self.ask(p_try))
+                                    continue
                                 if nw in ("entail", "same"):
                                     if nw == "entail" and self.wrap_pcs and nxt_rep.at_pc in self.wrap_pcs:
                                         break
@@ -1777,11 +1790,11 @@ class Prover:
                 start_len = len(proof)
                 before, before_proof = self.last, self.last_proof
                 matched_any = False
-                for trial, _ in self._iter_held_matches(proof, held_ks):
+                for trial, trial_rep in self._iter_held_matches(proof, held_ks):
                     if self.hard_refusal or self.furthest_root > start_len:
                         return None
                     matched_any = True
-                    done = self.solve(trial, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                    done = self.solve(trial, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec, init_said=trial_rep.raw)
                     if done is not None: return done
                     break                                      # commit to proven `t held k` match (avoids 2^K backtracking into `t open`)
                 if matched_any:

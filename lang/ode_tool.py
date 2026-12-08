@@ -799,6 +799,8 @@ def after_the_declarations(args, report):
     refusal of another function). A fault of the tool in this second packing is said in one line and does
     not take the report away."""
     import ode_audit
+    if not args.source or not os.path.isfile(args.source):
+        return None
     with open(args.source, encoding="utf-8") as f:
         moved = with_declarations_on_the_stack(f.read(), report)
     if moved is None:
@@ -2645,7 +2647,7 @@ def _cli():
             return 2
         raise
     except Exception as exc:
-        if isinstance(exc, ValueError) or type(exc).__name__ in ("UnifiedErr", "Err"):
+        if isinstance(exc, (ValueError, FileNotFoundError)) or type(exc).__name__ in ("UnifiedErr", "Err"):
             print(f"ode: {exc}", file=sys.stderr)
             hint = _compile_error_hint(str(exc))
             if hint:

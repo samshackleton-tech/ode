@@ -1021,7 +1021,8 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
     while steps < max_steps:
         by_pc = _get_by_pc(cur_sym)
         if by_pc is None or pc not in by_pc:
-            fault = f"no instruction at {cur_sym}+{pc:#x}"
+            pc_s = f"{cur_sym}+{pc:#x}" if isinstance(pc, int) else f"{cur_sym}:{pc}"
+            fault = f"no instruction at {pc_s}"
             break
         end_pc, row, bind, text = by_pc[pc]
         st.to, st.called, st.returned = None, None, False
