@@ -1562,8 +1562,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     rc_a, out_a_txt, dt_a = f_aud.result()
                     v2_ok, v2_msg, v2_s = f_v2.result()
                     adv_txt, perf, dt_adv = f_adv.result()
-                    # Release generation worker slot before waiting on remote native execution when done.
-                    if gen_sem is not None and gen_sem_box and gen_sem_box[0] and not is_perf_arm:
+                    audit_shown = (rc_a == 0 and "VERDICT:           shown" in out_a_txt)
+                    # Release generation worker slot before waiting on remote native execution ONLY when
+                    # audit passed on a correctness arm (so repair rounds on audit refusal still obey --workers).
+                    if audit_shown and gen_sem is not None and gen_sem_box and gen_sem_box[0] and not is_perf_arm:
                         gen_sem.release()
                         gen_sem_box[0] = False
                     nat_st, nat_det, dt_nat = f_nat.result()
@@ -1574,13 +1576,13 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 rec["verify2_s"] = round(v2_s, 3)
                 rec["native_s"] = dt_nat
                 rec["advise_s"] = dt_adv
-                if rc_a == 0 and "VERDICT:           shown" in out_a_txt:
+                if audit_shown:
                     metrics = parse_audit_metrics(out_a_txt)
                     metrics["audit_s"] = round(dt_a, 3)
                     metrics["pack_s"] = round(dt_p, 3)
                     metrics["native_s"] = dt_nat
                     metrics["proof_bytes"] = out_p.stat().st_size
-                    dual_ok = (v2_ok is not False)
+                    dual_ok = (v2_ok is True)
                     full_gate_ok = dual_ok and (nat_st in ("pass", "skipped"))
                     rec["stage"] = "passed" if full_gate_ok else ("native_transport_error" if nat_st == "transport_error" else "native_or_verify2_failed")
                     rec["category"] = "passed" if full_gate_ok else rec["stage"]
@@ -2597,7 +2599,8 @@ def main(argv=None) -> int:
             return exp_packs[m]["self_load_section"], exp_packs[m]["files"], "self-load"
         return exp_packs[m]["prompt_section"], None, "prompt"
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(len(jobs), 1)) as ex:
+    pool_cap = min(max(len(jobs), 1), max(n_workers * 2, 1))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=pool_cap) as ex:
         futs = []
         for (t, m, tgt, arm) in jobs:
             exp_txt, exp_files, exp_m = _exp_for_cell(m, arm)

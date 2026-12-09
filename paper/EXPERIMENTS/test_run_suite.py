@@ -1468,6 +1468,65 @@ class TestRunSuite(unittest.TestCase):
             run_suite.run_verify2_on_bundle, run_suite.run_native_test = orig_v2, orig_nat
             run_suite.expected_contract_id_for, run_suite.run_static_advise = orig_exp, orig_adv
 
+    def test_32_audit_refusal_keeps_gen_sem_and_none_verify2_not_dual_ok(self):
+        """Audit refusal MUST keep gen_sem for repair rounds, and verify2=None MUST NOT count as dual_ok."""
+        import threading, types
+        orig_api, orig_tool = run_suite.call_openrouter, run_suite.run_tool
+        orig_v2, orig_nat = run_suite.run_verify2_on_bundle, run_suite.run_native_test
+        orig_exp, orig_adv = run_suite.expected_contract_id_for, run_suite.run_static_advise
+        sem_held_on_round2 = [False]
+        call_n = [0]
+        gen_sem = threading.BoundedSemaphore(1)
+        try:
+            task = json.loads((run_suite.TASKS_DIR / "der_valid.json").read_text(encoding="utf-8"))
+            args = types.SimpleNamespace(
+                run_id="t32", max_rounds=2, opt_rounds=0, max_truncations=2, cell_timeout=0,
+                max_tokens=4096, effort="medium", api_timeout=30, temperature=0.2,
+                x86_exec_script="", arm64_exec_script="", no_verify2=False,
+                experience_mode="none", hedge_after=0,
+            )
+            run_suite.expected_contract_id_for = lambda t, tgt: "a" * 52
+            def fake_api(*a, **kw):
+                call_n[0] += 1
+                if call_n[0] == 2:
+                    # Must NOT be able to acquire gen_sem because round 1 audit refused and kept the permit!
+                    if not gen_sem.acquire(blocking=False):
+                        sem_held_on_round2[0] = True
+                    else:
+                        gen_sem.release()
+                return (
+                    "```ode\nfn der_valid(a: n bytes, n: u64) -> u64\n  returns 0\n{\n  return 0\n}\n```",
+                    {"prompt_tokens": 50, "completion_tokens": 20, "cost_usd": 0.001, "finish_reason": "stop"},
+                    0.01,
+                )
+            run_suite.call_openrouter = fake_api
+            def fake_tool(cmd, work, extra_env=None):
+                if "pack" in cmd:
+                    (work / "out.o").write_bytes(b"OBJ")
+                    (work / "out.proof").write_bytes(b"PRF")
+                    return 0, "ok", 0.01
+                if call_n[0] == 1:
+                    return 1, "VERDICT:           refused\ncontract mismatch\n", 0.01
+                return 0, "VERDICT:           shown\nCOVERAGE: 100% (1 functions, 5 instructions, 20/20 B)\n", 0.01
+            run_suite.run_tool = fake_tool
+            # Return None (verify2 failed to produce True) on round 2: must NOT set dual_verified or strict_pass!
+            run_suite.run_verify2_on_bundle = lambda *a, **kw: (None, "unavailable", 0.01)
+            run_suite.run_native_test = lambda *a, **kw: ("pass", "NATIVE_PASS 1/1")
+            run_suite.run_static_advise = lambda *a, **kw: ("", None)
+            with tempfile.TemporaryDirectory() as td:
+                c = run_suite.run_cell(
+                    task, "m1", "x86_64", args, "k",
+                    run_suite.BudgetGuard(10.0), Path(td), threading.BoundedSemaphore(2),
+                    arm="exp_prompt", gen_sem=gen_sem,
+                )
+                self.assertTrue(sem_held_on_round2[0], "gen_sem was leaked before round-2 repair after audit refusal")
+                self.assertFalse(c["dual_verified"], "verify2_pass=None must NOT count as dual_verified")
+                self.assertFalse(c["strict_pass"], "verify2_pass=None must NOT pass strict gate")
+        finally:
+            run_suite.call_openrouter, run_suite.run_tool = orig_api, orig_tool
+            run_suite.run_verify2_on_bundle, run_suite.run_native_test = orig_v2, orig_nat
+            run_suite.expected_contract_id_for, run_suite.run_static_advise = orig_exp, orig_adv
+
 
 if __name__ == "__main__":
     unittest.main()

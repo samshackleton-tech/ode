@@ -293,6 +293,24 @@ fn f(a: n bytes, n: number)
             self.assertIn("user_helper", mixed)
             self.assertIn("bad_hard", mixed)
 
+    def test_multiline_bitwise_contract_header(self):
+        """Multiline bitwise (`&`, `|`, `^`) contract expressions must parse without false clause errors."""
+        import ode_unified
+        src = (
+            "fn mask_or(x: u64, y: u64) -> u64\n"
+            "  returns (x\n"
+            "    & 255)\n"
+            "    | (y\n"
+            "    ^ 0)\n"
+            "{\n"
+            "  var a: u64 := x & 255\n"
+            "  var b: u64 := y ^ 0\n"
+            "  return a | b\n"
+            "}\n"
+        )
+        mod = ode_unified.parse_unified(src, src="bit.ode")
+        self.assertEqual([f["name"] for f in mod["fns"]], ["mask_or"])
+
 
 if __name__ == "__main__":
     unittest.main()

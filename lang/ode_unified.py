@@ -1813,7 +1813,7 @@ def _parse_single_unified(text, src="<ode>"):
                     if not cs:
                         continue
                     if c_depth == 0 and not prev_cont and not _CONTRACT_CLAUSE_RE.match(cs):
-                        if not re.match(r"^(?:below|then|else|&&|\|\||[+\-*/%,)\]}]|==|!=|<=|>=|<|>)", cs):
+                        if not re.match(r"^(?:below|then|else|&&|\|\||[+\-*/%&|^,)\]}]|==|!=|<=|>=|<|>)", cs):
                             if re.fullmatch(r"\d+", cs):
                                 fn_cerr = (
                                     f"{src}: line {cl_ln}: `fn {fname}`: unexpected bare integer `{cs}` "
@@ -1832,7 +1832,7 @@ def _parse_single_unified(text, src="<ode>"):
                             c_depth = max(0, c_depth - 1)
                     prev_cont = bool(
                         re.search(
-                            r"(?:[(,[=+\-*/%]|&&|\|\||==|!=|<=|>=|<|>|\b(?:then|else|in|on|of|below|requires|ensures|returns|writes|stack|needs|decreases))\s*$",
+                            r"(?:[(,[=+\-*/%&|^]|&&|\|\||==|!=|<=|>=|<|>|\b(?:then|else|in|on|of|below|requires|ensures|returns|writes|stack|needs|decreases))\s*$",
                             cs,
                         )
                     )
