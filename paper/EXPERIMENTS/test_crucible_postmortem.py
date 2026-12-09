@@ -256,6 +256,40 @@ class TestCruciblePostmortem(unittest.TestCase):
             for tag in pm.REQUIRED_SUBAGENTS:
                 self.assertIn(tag, sum_txt)
 
+    def test_full_diag_preferred_loaded_field_wall_elapsed_and_parity(self):
+        """Dossier MUST prefer full `.diag.txt` over clipped `diagnostic_head`, unpack `loaded` lists, prefer `wall_elapsed_s`, and detect `audit_rc`/`verify2_pass` parity mismatches."""
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = pathlib.Path(td) / "run"
+            run_dir.mkdir()
+            cid = "zstd_frame_decode__gpt-6.2-sol__x86_64__exp_selfload"
+            (run_dir / f"{cid}.r1.diag.txt").write_text(
+                "refused: definitions opened one inside another, too many deep\n", encoding="utf-8"
+            )
+            (run_dir / f"{cid}.json").write_text(json.dumps({
+                "cell_id": cid, "task": "zstd_frame_decode", "model": "openai/gpt-6.2-sol",
+                "target": "x86_64", "arm": "exp_selfload", "strict_pass": False,
+                "total_cost_usd": 0.4, "total_api_s": 100.0, "total_tool_s": 5.0,
+                "wall_elapsed_s": 111.25,
+                "started_utc": "2026-12-09T00:00:00Z", "finished_utc": "2026-12-09T00:05:00Z",
+                "experience_loads": [{"round": 1, "loaded": ["field_notes.md", "examples/der_valid__x86_64.ode"]}],
+                "rounds": [
+                    {
+                        "round": 1, "api_s": 50.0, "tool_s": 2.0, "category": "spec_depth_limit",
+                        "diagnostic_head": "refused: de",
+                        "audit_rc": 0, "verify2_pass": False,
+                    }
+                ],
+            }), encoding="utf-8")
+            dossier = pm.extract_postmortem_dossier(run_dir)
+            self.assertEqual(pm._wall_elapsed_s(json.loads((run_dir / f"{cid}.json").read_text(encoding="utf-8"))), 111.25)
+            self.assertEqual(len(dossier["parity_mismatches"]), 1)
+            sig = dossier["failure_clusters"][0]["signature"]
+            self.assertIn("definitions opened one inside another", sig)
+            self.assertNotEqual(sig, "refused: de")
+            loads_map = dossier["meta_profile"]["by_model_task"][0]["selfload_files"]
+            self.assertEqual(loads_map.get("field_notes.md"), 1)
+            self.assertEqual(loads_map.get("examples/der_valid__x86_64.ode"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

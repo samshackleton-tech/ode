@@ -65,7 +65,10 @@ def _bijective_vnorm(sig: str) -> str:
 
 
 def _wall_elapsed_s(cell: dict) -> float | None:
-    """Parse cell `started_utc` and `finished_utc` into monotonic wall seconds if present."""
+    """Return saved monotonic `wall_elapsed_s`, or fall back to UTC timestamps."""
+    saved = cell.get("wall_elapsed_s")
+    if isinstance(saved, (int, float)) and saved >= 0:
+        return round(float(saved), 2)
     s0 = cell.get("started_utc")
     s1 = cell.get("finished_utc")
     if not s0 or not s1:
@@ -244,8 +247,14 @@ def extract_postmortem_dossier(run_dir: pathlib.Path, results_json: pathlib.Path
         bk["cell_api"].append(total_api)
         bk["cell_tool"].append(total_tool)
         for ld in loads:
-            fname = ld.get("file") or ld.get("name") or str(ld) if isinstance(ld, dict) else str(ld)
-            bk["loads_by_file"][fname] += 1
+            if isinstance(ld, dict) and isinstance(ld.get("loaded"), list):
+                for fnm in ld["loaded"]:
+                    bk["loads_by_file"][str(fnm)] += 1
+            elif isinstance(ld, dict):
+                fname = ld.get("file") or ld.get("name") or str(ld)
+                bk["loads_by_file"][str(fname)] += 1
+            else:
+                bk["loads_by_file"][str(ld)] += 1
 
         for idx, r in enumerate(rounds):
             rnum = int(r.get("round") or (idx + 1))
@@ -255,8 +264,12 @@ def extract_postmortem_dossier(run_dir: pathlib.Path, results_json: pathlib.Path
             ctok = int(r.get("completion_tokens") or 0)
             frea = str(r.get("finish_reason") or "unknown")
             cat = str(r.get("category") or r.get("failure_kind") or ("pass" if r.get("strict_pass") else "unknown"))
-            if r.get("odeverify_ok") != r.get("verify2_ok") and r.get("odeverify_ok") is not None and r.get("verify2_ok") is not None:
-                parity_mismatches.append({"cell_id": cid, "round": rnum, "odeverify_ok": r.get("odeverify_ok"), "verify2_ok": r.get("verify2_ok")})
+            v1_ok = r.get("odeverify_ok")
+            if v1_ok is None and r.get("audit_rc") is not None:
+                v1_ok = (r.get("audit_rc") == 0)
+            v2_ok = r.get("verify2_ok") if r.get("verify2_ok") is not None else r.get("verify2_pass")
+            if v1_ok is not None and v2_ok is not None and bool(v1_ok) != bool(v2_ok):
+                parity_mismatches.append({"cell_id": cid, "round": rnum, "odeverify_ok": v1_ok, "verify2_ok": v2_ok})
             bk["round_api"].append(r_api)
             bk["round_tool"].append(r_tool)
             if ptok > 0:
@@ -278,7 +291,8 @@ def extract_postmortem_dossier(run_dir: pathlib.Path, results_json: pathlib.Path
                 continue
             diag_file = run_dir / f"{jp.stem}.r{rnum}.diag.txt"
             ode_file = run_dir / f"{jp.stem}.r{rnum}.ode"
-            diag_txt = str(r.get("diagnostic_head") or "") or _read_text_limited(diag_file, 1800)
+            # Prefer full saved `.diag.txt` over 600-char truncated JSON `diagnostic_head` so signatures never clip mid-line.
+            diag_txt = _read_text_limited(diag_file, 4000) or str(r.get("diagnostic_head") or "")
             sig = normalize_diag_signature(cat, diag_txt)
             ckey = (cat, sig)
             cl = clusters_map.get(ckey)
@@ -632,9 +646,12 @@ class PostmortemToolset:
         stores = [repo / "paper" / "EXPERIMENTS" / "tasks", repo / "std"]
         task_prefix = ode_rel_path.split("__", 1)[0]
         task_json = repo / "paper" / "EXPERIMENTS" / "tasks" / f"{task_prefix}.json"
+        entry_fn = fn_name
         if task_json.is_file():
             try:
                 tj = json.loads(task_json.read_text(encoding="utf-8"))
+                if not entry_fn and tj.get("entry_fn"):
+                    entry_fn = str(tj["entry_fn"])
                 for em in (tj.get("extra_modules") or []):
                     d = (repo / em).parent
                     if d.is_dir() and d not in stores:
@@ -651,8 +668,10 @@ class PostmortemToolset:
             cmd = [self.python_exe, str(repo / "lang" / "ode_tool.py"), mode, str(p), "--target", target]
             for sd in stores:
                 cmd.extend(["--store", str(sd)])
-            if fn_name:
-                cmd.extend(["--fn", fn_name])
+            if mode == "pack":
+                cmd.append("--c-abi")
+            if entry_fn:
+                cmd.extend(["--fn", entry_fn])
             if mode == "pack":
                 cmd.extend(["--out", os.path.join(td, "repro.o"), "--proof", os.path.join(td, "repro.proof"), "--verifier", "odeverify"])
             r = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True)

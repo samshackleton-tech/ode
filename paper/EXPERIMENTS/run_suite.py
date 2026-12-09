@@ -586,6 +586,11 @@ def preflight_ping(models: list[str], api_key: str, effort: str,
     return out
 
 
+def has_ode_declaration(src: str) -> bool:
+    """Return True iff `src` contains at least one top-level Ode declaration (not pure prose)."""
+    return bool(re.search(r"^\s*(?:use|def|fn|inline\s+fn|const|layout)\b", src or "", re.M))
+
+
 def extract_ode_source(reply: str, entry_fn: str) -> str:
     """Extract the `.ode` source from fenced markdown blocks cleanly (line-based parser).
     Handles prose containing earlier backticks, nested/repeated fences, inline fences after
@@ -690,6 +695,11 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "call_write_contract"
     if "what a called function" in low:
         return "call_contract_args"
+    if ("can only say a definition equals" in low
+            or "is not a comparison" in low):
+        return "spec_fact_form"
+    if "no such name" in low:
+        return "spec_name_scope"
     if ("no rule for >>" in low or "no rule for <<" in low
             or "a list is expected" in low or "lt or ge is expected" in low):
         return "spec_unsupported_op"
@@ -698,17 +708,22 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "unsupported_spec_or_hl"
     if re.search(r"\bfunction\s+\S+\s+not found\b", low):
         return "entry_missing"
-    if stage == "pack" and not (
-        "refused in " in low or "\nrefused:" in low or low.startswith("refused:")
-        or "need entail" in low or "need compare" in low or "need spec" in low
-        or "need held" in low or "need below" in low
-    ) and (
-        ("line " in low and ":" in low)
-        or "every ode function must have a contract" in low
-        or "which is a specification `def`" in low
-        or "no `fn` implementation found for target" in low
-        or "does not fit" in low
-        or "hlerr" in low or "unifiederr" in low or "specerr" in low
+    if stage == "pack" and (
+        "statement:" in low
+        or (
+            not (
+                "refused in " in low or "\nrefused:" in low or low.startswith("refused:")
+                or "need entail" in low or "need compare" in low or "need spec" in low
+                or "need held" in low or "need below" in low
+            ) and (
+                ("line " in low and ":" in low)
+                or "every ode function must have a contract" in low
+                or "which is a specification `def`" in low
+                or "no `fn` implementation found for target" in low
+                or "does not fit" in low
+                or "hlerr" in low or "unifiederr" in low or "specerr" in low
+            )
+        )
     ):
         return "compile_or_parse_error"
     return "other"
@@ -1468,14 +1483,14 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     trunc_msg = (
                         f"Round {rnum}: your reply hit the output limit of {eff_max_tokens} tokens mid-function "
                         f"and was cut off before closing the `.ode` file (NOT a syntax error in Ode). "
-                        f"Reason concisely and factor repeated rounds/blocks into `inline fn` helpers or "
-                        f"`unroll k in 0..N {{ ... }}` loops so the complete `.ode` file fits cleanly in one ```ode ... ``` block."
+                        f"Reason concisely and factor repeated work into small contracted `fn` helpers "
+                        f"(reserve `inline fn`/`unroll` for tiny fixed bodies) so the complete `.ode` file fits cleanly in one ```ode ... ``` block."
                     )
                 else:
                     trunc_msg = (
                         f"Round {rnum}: your reply reached the output limit of {eff_max_tokens} tokens before it "
                         f"contained the `.ode` file, so nothing was compiled. Reason more briefly and factor "
-                        f"repeated code into `inline fn` / `unroll k in 0..N {{ ... }}` so the complete `.ode` file fits in one ```ode ... ``` block."
+                        f"repeated code into small contracted `fn` helpers so the complete `.ode` file fits in one ```ode ... ``` block."
                     )
                 messages.append({"role": "user", "content": trunc_msg})
                 prior_round_notes.append(f"R{rnum}: {cat_t}")
@@ -1483,6 +1498,32 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
 
             consec_trunc = 0
             ode_src = extract_ode_source(reply, task["entry_fn"])
+            if not has_ode_declaration(ode_src):
+                (out_dir / f"{cell_id}.r{rnum}.raw.txt").write_text(reply, encoding="utf-8")
+                diag_nc = "no `.ode` source code found in reply (prose-only response; nothing compiled)"
+                (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(diag_nc + "\n", encoding="utf-8")
+                cell["rounds"].append({
+                    "round": rnum, "api_s": round(api_s, 2), "tool_s": 0.0, "cost_usd": round(cost, 4),
+                    "prompt_tokens": usage.get("prompt_tokens"),
+                    "completion_tokens": usage.get("completion_tokens"),
+                    "reasoning_tokens": rtok,
+                    "cached_tokens": ctok_cached,
+                    "finish_reason": usage.get("finish_reason"),
+                    "source_lines": 0, "source_b3": None,
+                    "stage": "no_candidate", "category": "no_candidate",
+                    "diagnostic_head": diag_nc,
+                })
+                print(f"[fail]  {cell_id} R{rnum} (no_candidate, ${cost:.2f}, suite=${total_spent:.2f})", flush=True)
+                messages.append({"role": "assistant", "content": reply[:1500]})
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        f"Round {rnum}: your reply contained no complete `.ode` file (nothing reached the compiler). "
+                        f"Reply with the complete `.ode` file defining `fn {task['entry_fn']}` inside one ```ode ... ``` block."
+                    ),
+                })
+                prior_round_notes.append(f"R{rnum}: no_candidate")
+                continue
             last_ode = ode_src
             src_b3 = blake3_bytes_hex(ode_src.encode("utf-8"))
             cand.write_text(ode_src, encoding="utf-8")
@@ -1583,7 +1624,9 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     metrics["native_s"] = dt_nat
                     metrics["proof_bytes"] = out_p.stat().st_size
                     dual_ok = (v2_ok is True)
-                    full_gate_ok = dual_ok and (nat_st in ("pass", "skipped"))
+                    has_native_harness = bool(task.get("native_harness")) and (ROOT / task["native_harness"]).exists()
+                    native_ok = (nat_st == "pass") or (nat_st == "skipped" and not has_native_harness)
+                    full_gate_ok = dual_ok and native_ok
                     rec["stage"] = "passed" if full_gate_ok else ("native_transport_error" if nat_st == "transport_error" else "native_or_verify2_failed")
                     rec["category"] = "passed" if full_gate_ok else rec["stage"]
                     rec["dual_verified"] = dual_ok

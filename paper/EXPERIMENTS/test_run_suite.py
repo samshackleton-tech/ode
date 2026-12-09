@@ -1527,6 +1527,72 @@ class TestRunSuite(unittest.TestCase):
             run_suite.run_verify2_on_bundle, run_suite.run_native_test = orig_v2, orig_nat
             run_suite.expected_contract_id_for, run_suite.run_static_advise = orig_exp, orig_adv
 
+    def test_33_prose_no_candidate_skipped_native_and_other_classifiers(self):
+        """Prose-only replies MUST record `no_candidate` without calling pack; skipped native MUST NOT pass when harness exists; `other` classifiers cover all 4 patterns."""
+        import threading, types
+        self.assertEqual(run_suite.classify_failure("pack", "refused: can only say a definition equals a value", 1), "spec_fact_form")
+        self.assertEqual(run_suite.classify_failure("pack", "refused: true is not a comparison", 1), "spec_fact_form")
+        self.assertEqual(run_suite.classify_failure("pack", "refused: no such name `scalar`", 1), "spec_name_scope")
+        self.assertEqual(run_suite.classify_failure("pack", "statement: variable-length out buffer not supported", 1), "compile_or_parse_error")
+        self.assertFalse(run_suite.has_ode_declaration("I cannot submit valid code right now.\nHere is my diagnosis."))
+        self.assertTrue(run_suite.has_ode_declaration("fn der_valid(a: n bytes, n: u64) -> u64\n  returns 0\n{\n  return 0\n}\n"))
+
+        orig_api, orig_tool = run_suite.call_openrouter, run_suite.run_tool
+        orig_v2, orig_nat = run_suite.run_verify2_on_bundle, run_suite.run_native_test
+        orig_exp, orig_adv = run_suite.expected_contract_id_for, run_suite.run_static_advise
+        pack_calls = [0]
+        call_n = [0]
+        try:
+            task = json.loads((run_suite.TASKS_DIR / "der_valid.json").read_text(encoding="utf-8"))
+            args = types.SimpleNamespace(
+                run_id="t33", max_rounds=2, opt_rounds=0, max_truncations=2, cell_timeout=0,
+                max_tokens=4096, effort="medium", api_timeout=30, temperature=0.2,
+                x86_exec_script="", arm64_exec_script="", no_verify2=False,
+                experience_mode="none", hedge_after=0,
+            )
+            run_suite.expected_contract_id_for = lambda t, tgt: "a" * 52
+            def fake_api(*a, **kw):
+                call_n[0] += 1
+                if call_n[0] == 1:
+                    return (
+                        "I cannot fix this right now. Here is why the proof failed.",
+                        {"prompt_tokens": 50, "completion_tokens": 20, "cost_usd": 0.001, "finish_reason": "stop"},
+                        0.01,
+                    )
+                return (
+                    "```ode\nfn der_valid(a: n bytes, n: u64) -> u64\n  returns 0\n{\n  return 0\n}\n```",
+                    {"prompt_tokens": 50, "completion_tokens": 20, "cost_usd": 0.001, "finish_reason": "stop"},
+                    0.01,
+                )
+            run_suite.call_openrouter = fake_api
+            def fake_tool(cmd, work, extra_env=None):
+                if "pack" in cmd:
+                    pack_calls[0] += 1
+                    (work / "out.o").write_bytes(b"OBJ")
+                    (work / "out.proof").write_bytes(b"PRF")
+                    return 0, "ok", 0.01
+                return 0, "VERDICT:           shown\nCOVERAGE: 100% (1 functions, 5 instructions, 20/20 B)\n", 0.01
+            run_suite.run_tool = fake_tool
+            run_suite.run_verify2_on_bundle = lambda *a, **kw: (True, "shown", 0.01)
+            run_suite.run_native_test = lambda *a, **kw: ("skipped", "no x86_64 native runner configured")
+            run_suite.run_static_advise = lambda *a, **kw: ("", None)
+            with tempfile.TemporaryDirectory() as td:
+                c = run_suite.run_cell(
+                    task, "m1", "x86_64", args, "k",
+                    run_suite.BudgetGuard(10.0), Path(td), threading.BoundedSemaphore(2),
+                    arm="exp_prompt",
+                )
+                self.assertEqual(pack_calls[0], 1, "prose-only R1 must not invoke pack")
+                self.assertEqual(c["rounds"][0]["category"], "no_candidate")
+                self.assertTrue((Path(td) / f"{c['cell_id']}.r1.raw.txt").is_file())
+                # R2 had native_status='skipped' even though der_valid has a native_harness -> MUST NOT pass strict gate!
+                self.assertTrue(c["dual_verified"])
+                self.assertFalse(c["strict_pass"], "native_status='skipped' must not pass strict gate when harness exists")
+        finally:
+            run_suite.call_openrouter, run_suite.run_tool = orig_api, orig_tool
+            run_suite.run_verify2_on_bundle, run_suite.run_native_test = orig_v2, orig_nat
+            run_suite.expected_contract_id_for, run_suite.run_static_advise = orig_exp, orig_adv
+
 
 if __name__ == "__main__":
     unittest.main()
