@@ -696,41 +696,37 @@ pub fn sym_word_addr(
     st: &SymState,
     args: &[EffExpr],
 ) -> Result<Row, String> {
+    if args.len() != 2 && args.len() != 3 {
+        return Err("word address needs 2 or 3 operands".to_string());
+    }
+    let msg = if args.len() == 2 {
+        "word address needs a base register and displacement"
+    } else {
+        "indexed word address needs base, displacement, and index/offset"
+    };
+    let Some((rv, rmk)) = sym_reg_val(ctx, bind, st, &args[0])? else {
+        return Err(msg.to_string());
+    };
+    let Some(k) = sym_number(bind, &args[1]) else {
+        return Err(msg.to_string());
+    };
+    if rmk {
+        return Err("word memory address depends on values kept out of the trace".to_string());
+    }
+    let base_disp = r_add(&r_signed(&rv), &r_signed(&r_const_u64(k)));
     if args.len() == 2 {
-        let Some((rv, rmk)) = sym_reg_val(ctx, bind, st, &args[0])? else {
-            return Err("word address needs a base register and displacement".to_string());
-        };
-        let Some(k) = sym_number(bind, &args[1]) else {
-            return Err("word address needs a base register and displacement".to_string());
-        };
-        if rmk {
-            return Err("word memory address depends on values kept out of the trace".to_string());
-        }
-        return Ok(r_add(&r_signed(&rv), &r_signed(&r_const_u64(k))));
+        return Ok(base_disp);
     }
-    if args.len() == 3 {
-        let Some((rv, rmk)) = sym_reg_val(ctx, bind, st, &args[0])? else {
-            return Err("indexed word address needs base, displacement, and index/offset".to_string());
-        };
-        let Some(k) = sym_number(bind, &args[1]) else {
-            return Err("indexed word address needs base, displacement, and index/offset".to_string());
-        };
-        if rmk {
-            return Err("word memory address depends on values kept out of the trace".to_string());
-        }
-        let base_disp = r_add(&r_signed(&rv), &r_signed(&r_const_u64(k)));
-        if let EffExpr::Number(n) = args[2] {
-            return Ok(r_add(&base_disp, &r_const_u64(n)));
-        }
-        let Some((iv, imk)) = sym_reg_val(ctx, bind, st, &args[2])? else {
-            return Err("indexed word address needs base, displacement, and index".to_string());
-        };
-        if imk {
-            return Err("word memory address depends on values kept out of the trace".to_string());
-        }
-        return Ok(r_add(&base_disp, &r_signed(&iv)));
+    if let EffExpr::Number(n) = args[2] {
+        return Ok(r_add(&base_disp, &r_const_u64(n)));
     }
-    Err("word address needs 2 or 3 operands".to_string())
+    let Some((iv, imk)) = sym_reg_val(ctx, bind, st, &args[2])? else {
+        return Err("indexed word address needs base, displacement, and index".to_string());
+    };
+    if imk {
+        return Err("word memory address depends on values kept out of the trace".to_string());
+    }
+    Ok(r_add(&base_disp, &r_signed(&iv)))
 }
 
 pub fn frame_span_goals(ctx: &FnCtx<'_>, st: &SymState, a: &Row, size: i64) -> [Row; 3] {
@@ -1121,21 +1117,18 @@ pub fn eval_vec512(
             if inner_f != "lane32" || inner_args.len() != 1 {
                 return Err("malformed `spread16`".to_string());
             }
-            let src = &inner_args[0];
-            if let EffExpr::Call(sf, sargs) = src {
+            let mut scalar_src = &inner_args[0];
+            if let EffExpr::Call(sf, sargs) = scalar_src {
                 if sf == "mem32" {
                     let a = sym_word_addr(ctx, bind, st, sargs)?;
                     let ids = sym_load_words(ctx, st, &a, 1, stream)?;
                     return Ok(vec![ids[0]; 16]);
                 }
                 if sf == "low32" && sargs.len() == 1 {
-                    let (tv, _) = eval_table_expr(ctx, &sargs[0], bind, st, stream)?;
-                    let val = tv.into_row("spread16")?;
-                    let w = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &val);
-                    return Ok(vec![w; 16]);
+                    scalar_src = &sargs[0];
                 }
             }
-            let (tv, _) = eval_table_expr(ctx, src, bind, st, stream)?;
+            let (tv, _) = eval_table_expr(ctx, scalar_src, bind, st, stream)?;
             let val = tv.into_row("spread16")?;
             let w = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &val);
             Ok(vec![w; 16])

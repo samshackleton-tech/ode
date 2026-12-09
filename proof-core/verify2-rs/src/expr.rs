@@ -1646,6 +1646,46 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
     }
 }
 
+fn lookup_known_block(tab: &WordTab, st: &SymState, jf: usize, p: usize, off_r: &Row) -> Option<WVal> {
+    for (bj, bc, boff, bvs) in &st.known_block {
+        if *bj == jf && *bc == p && r_same_row(&st.facts, boff, off_r) {
+            let mut ws = Vec::with_capacity(bvs.len());
+            for &bvi in bvs {
+                let tid = tab.find(&WordNode::Atom(r_word(&r_var(bvi))))?;
+                ws.push(WVal::Word(vec![(tid, 1)]));
+            }
+            return Some(WVal::List(ws));
+        }
+    }
+    None
+}
+
+fn search_the_val(
+    ctx: &FnCtx<'_>,
+    tab: &WordTab,
+    st: &SymState,
+    wenv: &HashMap<String, WVal>,
+    xnm: &str,
+    which: &str,
+    mut vals: Vec<Int>,
+    body: &SExpr,
+    fuel: usize,
+) -> Option<WVal> {
+    if which == "greatest" {
+        vals.reverse();
+    }
+    for n in vals {
+        let mut ne = wenv.clone();
+        ne.insert(xnm.to_string(), WVal::Int(n.clone()));
+        match weval(ctx, tab, st, &ne, body, fuel)? {
+            WVal::Bool(true) => return Some(WVal::Int(n)),
+            WVal::Bool(false) => continue,
+            _ => return None,
+        }
+    }
+    None
+}
+
 pub fn weval(
     ctx: &FnCtx<'_>,
     tab: &WordTab,
@@ -1811,32 +1851,10 @@ pub fn weval(
                     if k.is_negative() {
                         return None;
                     }
-                    let off_r = r_const(Int::from(64) * k);
-                    for (bj, bc, boff, bvs) in &st.known_block {
-                        if *bj == *jf && *bc == *p && r_same_row(&st.facts, boff, &off_r) {
-                            let mut ws = Vec::with_capacity(bvs.len());
-                            for &bvi in bvs {
-                                let tid = tab.find(&WordNode::Atom(r_word(&r_var(bvi))))?;
-                                ws.push(WVal::Word(vec![(tid, 1)]));
-                            }
-                            return Some(WVal::List(ws));
-                        }
-                    }
-                    None
+                    lookup_known_block(tab, st, *jf, *p, &r_const(Int::from(64) * k))
                 }
                 (WVal::Lane(jf, p, _), WVal::Num(kr)) => {
-                    let off_r = r_scale_i64(64, kr);
-                    for (bj, bc, boff, bvs) in &st.known_block {
-                        if *bj == *jf && *bc == *p && r_same_row(&st.facts, boff, &off_r) {
-                            let mut ws = Vec::with_capacity(bvs.len());
-                            for &bvi in bvs {
-                                let tid = tab.find(&WordNode::Atom(r_word(&r_var(bvi))))?;
-                                ws.push(WVal::Word(vec![(tid, 1)]));
-                            }
-                            return Some(WVal::List(ws));
-                        }
-                    }
-                    None
+                    lookup_known_block(tab, st, *jf, *p, &r_scale_i64(64, kr))
                 }
                 _ => None,
             }
@@ -2174,25 +2192,12 @@ pub fn weval(
             let xnm = items[2].as_atom()?;
             let WVal::Int(lo) = weval(ctx, tab, st, wenv, &items[3], fuel - 1)? else { return None };
             let WVal::Int(hi) = weval(ctx, tab, st, wenv, &items[4], fuel - 1)? else { return None };
-            let lo_i = lo.to_i64()?;
-            let hi_i = hi.to_i64()?;
+            let (lo_i, hi_i) = (lo.to_i64()?, hi.to_i64()?);
             if hi_i < lo_i || (hi_i as i128) - (lo_i as i128) > 65536 {
                 return None;
             }
-            let mut rng: Vec<i64> = (lo_i..hi_i).collect();
-            if which == "greatest" {
-                rng.reverse();
-            }
-            for n in rng {
-                let mut ne = wenv.clone();
-                ne.insert(xnm.to_string(), WVal::Int(Int::from(n)));
-                match weval(ctx, tab, st, &ne, &items[5], fuel - 1)? {
-                    WVal::Bool(true) => return Some(WVal::Int(Int::from(n))),
-                    WVal::Bool(false) => continue,
-                    _ => return None,
-                }
-            }
-            None
+            let vals = (lo_i..hi_i).map(Int::from).collect();
+            search_the_val(ctx, tab, st, wenv, xnm, which, vals, &items[5], fuel - 1)
         }
         "thepower" => {
             if items.len() != 4 {
@@ -2200,20 +2205,8 @@ pub fn weval(
             }
             let which = items[1].as_atom()?;
             let xnm = items[2].as_atom()?;
-            let mut rng: Vec<u64> = (0u32..64).map(|k| 1u64 << k).collect();
-            if which == "greatest" {
-                rng.reverse();
-            }
-            for n in rng {
-                let mut ne = wenv.clone();
-                ne.insert(xnm.to_string(), WVal::Int(Int::from(n)));
-                match weval(ctx, tab, st, &ne, &items[3], fuel - 1)? {
-                    WVal::Bool(true) => return Some(WVal::Int(Int::from(n))),
-                    WVal::Bool(false) => continue,
-                    _ => return None,
-                }
-            }
-            None
+            let vals = (0u32..64).map(|k| Int::from(1u64 << k)).collect();
+            search_the_val(ctx, tab, st, wenv, xnm, which, vals, &items[3], fuel - 1)
         }
         _ => None,
     }
@@ -2771,6 +2764,14 @@ pub fn attach_val_arrays(ctx: &FnCtx<'_>, st_r: &mut SymState) {
     }
 }
 
+fn find_out_run(ctx: &FnCtx<'_>, run_nm: &str) -> Option<(usize, usize)> {
+    ctx.outs_list
+        .iter()
+        .enumerate()
+        .find(|(_, (onm, _, _))| onm == run_nm)
+        .map(|(idx, &(_, _, out_n))| (idx, out_n))
+}
+
 pub fn check_ensuresw(
     ctx: &FnCtx<'_>,
     st_r: &mut SymState,
@@ -2785,12 +2786,7 @@ pub fn check_ensuresw(
     if items.len() != 3 || items[0].as_atom() != Some("call") || items[1].as_atom() != Some("bytes_of") {
         return Err("`ensuresw` value must be `(call bytes_of ...)`".to_string());
     }
-    let Some((w_idx, &(_, _, out_n))) = ctx
-        .outs_list
-        .iter()
-        .enumerate()
-        .find(|(_, (onm, _, _))| onm == run_nm)
-    else {
+    let Some((w_idx, out_n)) = find_out_run(ctx, run_nm) else {
         return Err(format!("`ensuresw` names unknown output run `{run_nm}`"));
     };
     let (first, size) = part.unwrap_or((0, out_n));
@@ -2835,12 +2831,7 @@ pub fn check_ensure_bytes_w(
     {
         return false;
     }
-    let Some((w_idx, &(_, _, out_n))) = ctx
-        .outs_list
-        .iter()
-        .enumerate()
-        .find(|(_, (onm, _, _))| onm == run_nm)
-    else {
+    let Some((w_idx, out_n)) = find_out_run(ctx, run_nm) else {
         return false;
     };
     let parse_num = |e: &SExpr| -> Option<i64> {
@@ -3072,14 +3063,13 @@ pub fn filled_bytes(
     Ok(())
 }
 
-pub fn range_shown(
+fn eval_place_wrote_args(
     ctx: &FnCtx<'_>,
-    pl: &Place,
+    pw: &crate::parser::PlaceWrote,
     penv: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let Some(pw) = &pl.wrote else { return Ok(()) };
+) -> Result<(usize, Row, Vec<SpecVal>), String> {
     let Some(&out_len) = ctx.out_len.get(&pw.run_name) else {
         return Err(format!("place wrote names unknown out buffer `{}`", pw.run_name));
     };
@@ -3088,6 +3078,18 @@ pub fn range_shown(
     for ae in &pw.arg_exprs {
         vs.push(eval_sexpr(ctx, ae, penv, st, Some(stream))?);
     }
+    Ok((out_len, lo_val, vs))
+}
+
+pub fn range_shown(
+    ctx: &FnCtx<'_>,
+    pl: &Place,
+    penv: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let Some(pw) = &pl.wrote else { return Ok(()) };
+    let (out_len, lo_val, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
     let Some((params, x_var, body, hi)) = each_of(ctx, &pw.f_name, vs.len()) else {
         return Err(format!("place wrote `{}` is not an `(each ... 0 hi)` list definition", pw.f_name));
     };
@@ -3130,14 +3132,7 @@ pub fn suppose_range(
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     let Some(pw) = &pl.wrote else { return Ok(()) };
-    if !ctx.out_len.contains_key(&pw.run_name) {
-        return Err(format!("place wrote names unknown out buffer `{}`", pw.run_name));
-    }
-    let lo_val = eval_sexpr_num(ctx, &pw.lo_expr, penv, st, Some(stream))?;
-    let mut vs = Vec::with_capacity(pw.arg_exprs.len());
-    for ae in &pw.arg_exprs {
-        vs.push(eval_sexpr(ctx, ae, penv, st, Some(stream))?);
-    }
+    let (_, lo_val, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
     st.range = Some(RangeState {
         run_name: pw.run_name.clone(),
         lo_row: lo_val,

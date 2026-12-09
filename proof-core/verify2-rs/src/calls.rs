@@ -17,8 +17,8 @@ use crate::expr::{
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, SExpr};
 use crate::state::{
-    fn_trace_clean, FlatKey, FnCtx, FrameRun, RangeState, RecField, SpecVal, SymState, WVal,
-    ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
+    fn_trace_clean, sexpr_all_clean, FlatKey, FnCtx, FrameRun, RangeState, RecField, SpecVal,
+    SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
 use crate::table::vec_reg_index;
@@ -202,18 +202,22 @@ pub fn check_call_stack(
 // Alignment and granule disjointness checks at calls
 // ---------------------------------------------------------------------------
 
+fn arg_reg_map<'a>(contract: &'a FnDecl, c_regs: &'a [String]) -> HashMap<&'a str, &'a str> {
+    contract
+        .args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.name.as_str(), c_regs[i].as_str()))
+        .collect()
+}
+
 fn span_row(
     contract: &FnDecl,
     c_regs: &[String],
     reg_map: &HashMap<String, Row>,
     nm: &str,
 ) -> Option<(Row, Row)> {
-    let reg_by_name: HashMap<&str, &str> = contract
-        .args
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (a.name.as_str(), c_regs[i].as_str()))
-        .collect();
+    let reg_by_name = arg_reg_map(contract, c_regs);
     for (i, a) in contract.args.iter().enumerate() {
         if a.name == nm {
             let r = &c_regs[i];
@@ -235,12 +239,7 @@ fn span_row(
 }
 
 fn valarray_at(contract: &FnDecl, c_regs: &[String], nm: &str) -> Option<(String, String, usize, usize)> {
-    let reg_by_name: HashMap<&str, &str> = contract
-        .args
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (a.name.as_str(), c_regs[i].as_str()))
-        .collect();
+    let reg_by_name = arg_reg_map(contract, c_regs);
     for (i, a) in contract.args.iter().enumerate() {
         if a.name == nm {
             if let ArgKind::ValArray { len_name, chunk, elem } = &a.kind {
@@ -404,12 +403,7 @@ pub fn check_call_align_ld(
     c_arg_regs: &[String],
     st: &SymState,
 ) -> Result<(), String> {
-    let c_reg_by_name: HashMap<&str, &str> = c
-        .args
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (a.name.as_str(), c_arg_regs[i].as_str()))
-        .collect();
+    let c_reg_by_name = arg_reg_map(c, c_arg_regs);
     for (x, al) in &c.aligns {
         if !al.is_positive() {
             continue;
@@ -590,6 +584,17 @@ fn frame_fill(st: &mut SymState, cw: i64, nw: usize) -> Vec<usize> {
     ids
 }
 
+fn frame_touch_span(st: &mut SymState, c_off: i64, cnt: usize) {
+    for k in 0..(cnt / 4) {
+        let off = c_off + 4 * k as i64;
+        if !st.frame_w.contains_key(&off) {
+            if let Some(fw) = frame_word_row(st, off) {
+                st.tab.w_atom(&fw);
+            }
+        }
+    }
+}
+
 fn call_frame_touch(
     ctx: &FnCtx<'_>,
     st: &mut SymState,
@@ -598,14 +603,7 @@ fn call_frame_touch(
 ) {
     for (_, rn, cnt) in c_fixeds.iter().chain(c_inouts.iter()) {
         if let Some(c_off) = frame_at_reg(ctx, st, rn) {
-            for k in 0..(cnt / 4) {
-                let off = c_off + 4 * k as i64;
-                if !st.frame_w.contains_key(&off) {
-                    if let Some(fw) = frame_word_row(st, off) {
-                        st.tab.w_atom(&fw);
-                    }
-                }
-            }
+            frame_touch_span(st, c_off, *cnt);
         }
     }
 }
@@ -631,14 +629,7 @@ fn call_frame_touch_b(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, c_arg_regs
             if cnt > 0 && (cnt % 8) == 0 {
                 if let Some(c_off) = frame_at_reg(ctx, st, &c_arg_regs[i]) {
                     if sp_c <= c_off && (c_off as i128) + (cnt as i128) <= 0 {
-                        for k in 0..(cnt / 4) {
-                            let off = c_off + 4 * k as i64;
-                            if !st.frame_w.contains_key(&off) {
-                                if let Some(fw) = frame_word_row(st, off) {
-                                    st.tab.w_atom(&fw);
-                                }
-                            }
-                        }
+                        frame_touch_span(st, c_off, cnt);
                     }
                 }
             }
@@ -1570,91 +1561,13 @@ fn call_all_clean(
     bound: &[&str],
     e: &SExpr,
 ) -> bool {
-    let Some(items) = e.as_list() else {
-        return e.as_atom() == Some("nil");
-    };
-    let Some(tag) = items.first().and_then(|v| v.as_atom()) else {
-        return false;
-    };
-    match tag {
-        "num" | "nil" => true,
-        "name" => {
-            let Some(x) = items.get(1).and_then(|v| v.as_atom()) else { return false };
-            bound.contains(&x) || call_arg_clean(ctx, st, c, c_arg_regs, rmap, x)
-        }
-        "bin" => {
-            items.len() == 4
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2])
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[3])
-        }
-        "ifx" => {
-            items.len() == 4
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[1])
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2])
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[3])
-        }
-        "index" => {
-            items.len() == 3
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[1])
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2])
-        }
-        "call" => {
-            items.len() >= 2
-                && items[2..]
-                    .iter()
-                    .all(|a| call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, a))
-        }
-        "list" => items[1..]
-            .iter()
-            .all(|a| call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, a)),
-        "cons" => {
-            items.len() == 3
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[1])
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2])
-        }
-        "let" => {
-            if items.len() != 4 {
-                return false;
-            }
-            let Some(x) = items[1].as_atom() else { return false };
-            if !call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2]) {
-                return false;
-            }
-            let mut b2 = bound.to_vec();
-            b2.push(x);
-            call_all_clean(ctx, st, c, c_arg_regs, rmap, &b2, &items[3])
-        }
-        "each" => {
-            if items.len() != 5 {
-                return false;
-            }
-            let Some(x) = items[2].as_atom() else { return false };
-            if !call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[3])
-                || !call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[4])
-            {
-                return false;
-            }
-            let mut b2 = bound.to_vec();
-            b2.push(x);
-            call_all_clean(ctx, st, c, c_arg_regs, rmap, &b2, &items[1])
-        }
-        "slice" => {
-            items.len() == 4
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[1])
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[2])
-                && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[3])
-        }
-        "record" => {
-            items.len() >= 2
-                && items[2..]
-                    .iter()
-                    .all(|a| call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, a))
-        }
-        "field" => {
-            items.len() == 3 && call_all_clean(ctx, st, c, c_arg_regs, rmap, bound, &items[1])
-        }
-        _ => false,
-    }
+    sexpr_all_clean(
+        e,
+        bound,
+        true,
+        &|_, _| false,
+        &|x| call_arg_clean(ctx, st, c, c_arg_regs, rmap, x),
+    )
 }
 
 fn call_arg_expr(
@@ -1795,6 +1708,12 @@ fn check_call_quiet_with_hidden(
 ) -> Result<(), String> {
     for (i, a) in c.args.iter().enumerate() {
         let rn = &c_arg_regs[i];
+        if !matches!(a.kind, ArgKind::Number) && st.marks[rn] {
+            return Err(format!(
+                "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
+                a.name
+            ));
+        }
         match &a.kind {
             ArgKind::Number => {
                 if (!hidden.contains(&a.name) || c.is_region_len(&a.name)) && st.marks[rn] {
@@ -1805,23 +1724,11 @@ fn check_call_quiet_with_hidden(
                 }
             }
             ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
-                if st.marks[rn] {
-                    return Err(format!(
-                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
-                        a.name
-                    ));
-                }
                 if !hidden.contains(&a.name) && !run_clean_bytes(ctx, st, rn, &a.kind, &cruns.rmap) {
                     return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
                 }
             }
             ArgKind::Fixed(cnt_s) => {
-                if st.marks[rn] {
-                    return Err(format!(
-                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
-                        a.name
-                    ));
-                }
                 if !hidden.contains(&a.name) {
                     let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
                     let Some(cf) = frame_at_reg(ctx, st, rn) else {
@@ -1838,14 +1745,7 @@ fn check_call_quiet_with_hidden(
                     }
                 }
             }
-            _ => {
-                if st.marks[rn] {
-                    return Err(format!(
-                        "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
-                        a.name
-                    ));
-                }
-            }
+            _ => {}
         }
     }
     for te in &c.trace_exprs {
@@ -1880,6 +1780,64 @@ fn call_returns_clean(
     false
 }
 
+fn bind_bytes_arg_spec(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    kind: &ArgKind,
+    rn: &str,
+    rmap: &HashMap<String, String>,
+    sp_c: i64,
+) -> Option<SpecVal> {
+    let (lrow, _) = bytes_len_row(kind, rmap, &st.regs)?;
+    if let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) {
+        return Some(match_b);
+    }
+    if let ArgKind::BytesConst(cnt) = kind {
+        let fr = find_frame_run(ctx, st, rn, *cnt, sp_c)?;
+        return Some(SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone()));
+    }
+    None
+}
+
+fn check_frame_fixed_no_overlap(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    fixeds: &[(String, String, usize)],
+    cw: i64,
+    n_o_i: i64,
+    err_msg: &str,
+) -> Result<(), String> {
+    for (_, frn, fcnt) in fixeds {
+        if let Some(cf) = frame_at_reg(ctx, st, frn) {
+            if !(cf + (*fcnt as i64) <= cw || cw + n_o_i <= cf) {
+                return Err(err_msg.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn intern_fixed_inputs(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+) -> Result<(), String> {
+    for (i, a) in c.args.iter().enumerate() {
+        if let ArgKind::Fixed(cnt_s) = &a.kind {
+            let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
+            if let Some((fp_j, _, fp_off)) = fixed_part(ctx, st, &c_arg_regs[i], cnt) {
+                if (fp_off % 4) == 0 {
+                    for kw in 0..(cnt / 4) {
+                        st.tab.intern(WordNode::Input(fp_j, fp_off / 4 + kw));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn do_sym_call(
     ctx: &FnCtx<'_>,
     c: &FnDecl,
@@ -1912,20 +1870,9 @@ pub fn do_sym_call(
         for (i, a) in c.args.iter().enumerate() {
             let rn = &c_arg_regs[i];
             if matches!(a.kind, ArgKind::Bytes(_) | ArgKind::BytesConst(_)) {
-                if let Some((lrow, _)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) {
-                    if let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) {
-                        req_env.insert(a.name.clone(), match_b);
-                        continue;
-                    }
-                    if let ArgKind::BytesConst(cnt) = &a.kind {
-                        if let Some(fr) = find_frame_run(ctx, st, rn, *cnt, sp_c) {
-                            req_env.insert(
-                                a.name.clone(),
-                                SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone()),
-                            );
-                            continue;
-                        }
-                    }
+                if let Some(sv) = bind_bytes_arg_spec(ctx, st, &a.kind, rn, &cruns.rmap, sp_c) {
+                    req_env.insert(a.name.clone(), sv);
+                    continue;
                 }
             }
             req_env.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
@@ -2016,25 +1963,15 @@ pub fn do_sym_call(
         {
             return Err("lane-table callee table/output outside frame or overlapping".to_string());
         }
-        for (_, frn, fcnt) in &cruns.fixeds {
-            if let Some(cf) = frame_at_reg(ctx, st, frn) {
-                if !(cf + (*fcnt as i64) <= cw || cw + n_o_i <= cf) {
-                    return Err("lane-table callee fixed input overlaps output in frame".to_string());
-                }
-            }
-        }
-        for (i, a) in c.args.iter().enumerate() {
-            if let ArgKind::Fixed(cnt_s) = &a.kind {
-                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
-                if let Some((fp_j, _, fp_off)) = fixed_part(ctx, st, &c_arg_regs[i], cnt) {
-                    if (fp_off % 4) == 0 {
-                        for kw in 0..(cnt / 4) {
-                            st.tab.intern(WordNode::Input(fp_j, fp_off / 4 + kw));
-                        }
-                    }
-                }
-            }
-        }
+        check_frame_fixed_no_overlap(
+            ctx,
+            st,
+            &cruns.fixeds,
+            cw,
+            n_o_i,
+            "lane-table callee fixed input overlaps output in frame",
+        )?;
+        intern_fixed_inputs(ctx, st, c, &c_arg_regs)?;
         let mut lanes_val = Vec::with_capacity(cnt_t);
         for li in 0..cnt_t {
             let Some((a, _)) = st.stack_mem.get(&(ct + 8 * li as i64)).cloned() else {
@@ -2195,22 +2132,13 @@ pub fn do_sym_call(
         for (i, a) in c.args.iter().enumerate() {
             let rn = &c_arg_regs[i];
             if matches!(a.kind, ArgKind::Bytes(_) | ArgKind::BytesConst(_)) {
-                let Some((lrow, _)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) else {
+                if bytes_len_row(&a.kind, &cruns.rmap, &st.regs).is_none() {
                     return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
-                };
-                if let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) {
-                    cenv.insert(a.name.clone(), match_b);
-                } else if let ArgKind::BytesConst(cnt) = &a.kind {
-                    let Some(fr) = find_frame_run(ctx, st, rn, *cnt, sp_c) else {
-                        return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
-                    };
-                    cenv.insert(
-                        a.name.clone(),
-                        SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone()),
-                    );
-                } else {
-                    return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
                 }
+                let Some(sv) = bind_bytes_arg_spec(ctx, st, &a.kind, rn, &cruns.rmap, sp_c) else {
+                    return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
+                };
+                cenv.insert(a.name.clone(), sv);
             } else {
                 cenv.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
             }
@@ -2405,18 +2333,7 @@ pub fn do_sym_call(
     if erun != run_o || epart.is_some() {
         return Err("word-output callee ensuresw mismatch".to_string());
     }
-    for (i, a) in c.args.iter().enumerate() {
-        if let ArgKind::Fixed(cnt_s) = &a.kind {
-            let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
-            if let Some((fp_j, _, fp_off)) = fixed_part(ctx, st, &c_arg_regs[i], cnt) {
-                if (fp_off % 4) == 0 {
-                    for kw in 0..(cnt / 4) {
-                        st.tab.intern(WordNode::Input(fp_j, fp_off / 4 + kw));
-                    }
-                }
-            }
-        }
-    }
+    intern_fixed_inputs(ctx, st, c, &c_arg_regs)?;
 
     let (cw_opt, w_idx, first_w, out_ids) = if in_frame {
         let Some(cw) = frame_at_reg(ctx, st, ro) else {
@@ -2425,13 +2342,14 @@ pub fn do_sym_call(
         if !(sp_c <= cw && cw + (n_o as i64) <= 0 && (n_o % 8) == 0) {
             return Err("word-output callee frame buffer outside frame or misaligned".to_string());
         }
-        for (_, frn, fcnt) in &cruns.fixeds {
-            if let Some(cf) = frame_at_reg(ctx, st, frn) {
-                if !(cf + (*fcnt as i64) <= cw || cw + (n_o as i64) <= cf) {
-                    return Err("word-output callee fixed input overlaps output in frame".to_string());
-                }
-            }
-        }
+        check_frame_fixed_no_overlap(
+            ctx,
+            st,
+            &cruns.fixeds,
+            cw,
+            n_o as i64,
+            "word-output callee fixed input overlaps output in frame",
+        )?;
         let ids = frame_fill(st, cw, n_o / 4);
         (Some((cw, n_o)), 0usize, 0usize, ids)
     } else {

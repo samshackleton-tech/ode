@@ -367,104 +367,83 @@ fn fn_env_arg(c: &FnDecl, x: &str) -> bool {
     false
 }
 
-fn fn_trace_clean_with(c: &FnDecl, bound: &[&str], e: &SExpr) -> bool {
-    if bound.is_empty() && c.trace_exprs.iter().any(|te| te == e) {
+pub fn sexpr_all_clean(
+    e: &SExpr,
+    bound: &[&str],
+    call_mode: bool,
+    top_ok: &impl Fn(&[&str], &SExpr) -> bool,
+    name_ok: &impl Fn(&str) -> bool,
+) -> bool {
+    if top_ok(bound, e) {
         return true;
     }
     let Some(items) = e.as_list() else {
-        return false;
+        return call_mode && e.as_atom() == Some("nil");
     };
     let Some(tag) = items.first().and_then(|x| x.as_atom()) else {
         return false;
     };
+    let rec = |sub: &SExpr, b: &[&str]| sexpr_all_clean(sub, b, call_mode, top_ok, name_ok);
+    let rec_bind = |x_expr: &SExpr, body: &SExpr| -> bool {
+        let Some(x) = x_expr.as_atom() else { return false };
+        let mut nb = bound.to_vec();
+        nb.push(x);
+        rec(body, &nb)
+    };
     match tag {
-        "num" => items.len() == 2 && items[1].as_atom().is_some(),
+        "num" => call_mode || (items.len() == 2 && items[1].as_atom().is_some()),
+        "nil" => call_mode,
         "name" => {
-            if items.len() != 2 {
+            if !call_mode && items.len() != 2 {
                 return false;
             }
             let Some(x) = items.get(1).and_then(|v| v.as_atom()) else { return false };
-            bound.contains(&x) || (fn_env_arg(c, x) && !c.hidden.contains(x))
+            bound.contains(&x) || name_ok(x)
         }
-        "bin" => {
-            items.len() == 4
-                && fn_trace_clean_with(c, bound, &items[2])
-                && fn_trace_clean_with(c, bound, &items[3])
+        "bin" => items.len() == 4 && rec(&items[2], bound) && rec(&items[3], bound),
+        "ifx" | "slice" => {
+            items.len() == 4 && rec(&items[1], bound) && rec(&items[2], bound) && rec(&items[3], bound)
         }
-        "ifx" => {
-            items.len() == 4
-                && fn_trace_clean_with(c, bound, &items[1])
-                && fn_trace_clean_with(c, bound, &items[2])
-                && fn_trace_clean_with(c, bound, &items[3])
-        }
-        "index" => {
-            items.len() == 3
-                && fn_trace_clean_with(c, bound, &items[1])
-                && fn_trace_clean_with(c, bound, &items[2])
-        }
-        "call" => items.len() >= 2 && items[2..].iter().all(|a| fn_trace_clean_with(c, bound, a)),
-        "list" => items[1..].iter().all(|a| fn_trace_clean_with(c, bound, a)),
-        "let" => {
-            if items.len() != 4 {
-                return false;
-            }
-            let Some(x) = items[1].as_atom() else { return false };
-            if !fn_trace_clean_with(c, bound, &items[2]) {
-                return false;
-            }
-            let mut nb = bound.to_vec();
-            nb.push(x);
-            fn_trace_clean_with(c, &nb, &items[3])
-        }
+        "index" => items.len() == 3 && rec(&items[1], bound) && rec(&items[2], bound),
+        "cons" => call_mode && items.len() == 3 && rec(&items[1], bound) && rec(&items[2], bound),
+        "call" => items.len() >= 2 && items[2..].iter().all(|a| rec(a, bound)),
+        "list" => items[1..].iter().all(|a| rec(a, bound)),
+        "let" => items.len() == 4 && rec(&items[2], bound) && rec_bind(&items[1], &items[3]),
         "each" => {
-            if items.len() != 5 {
-                return false;
-            }
-            let Some(x) = items[2].as_atom() else { return false };
-            if !fn_trace_clean_with(c, bound, &items[3]) || !fn_trace_clean_with(c, bound, &items[4]) {
-                return false;
-            }
-            let mut nb = bound.to_vec();
-            nb.push(x);
-            fn_trace_clean_with(c, &nb, &items[1])
+            items.len() == 5
+                && rec(&items[3], bound)
+                && rec(&items[4], bound)
+                && rec_bind(&items[2], &items[1])
         }
-        "slice" => {
-            items.len() == 4
-                && fn_trace_clean_with(c, bound, &items[1])
-                && fn_trace_clean_with(c, bound, &items[2])
-                && fn_trace_clean_with(c, bound, &items[3])
+        "with" => !call_mode && items.len() >= 2 && items[1..].iter().all(|a| rec(a, bound)),
+        "record" => {
+            if call_mode {
+                items.len() >= 2 && items[2..].iter().all(|a| rec(a, bound))
+            } else {
+                items[1..].iter().all(|pair| {
+                    pair.as_list().map_or(false, |ps| ps.len() == 2 && rec(&ps[1], bound))
+                })
+            }
         }
-        "with" => items.len() >= 2 && items[1..].iter().all(|a| fn_trace_clean_with(c, bound, a)),
-        "record" => items[1..].iter().all(|pair| {
-            pair.as_list()
-                .map_or(false, |ps| ps.len() == 2 && fn_trace_clean_with(c, bound, &ps[1]))
-        }),
-        "field" => items.len() == 3 && fn_trace_clean_with(c, bound, &items[1]),
+        "field" => items.len() == 3 && rec(&items[1], bound),
         "thenumber" => {
-            if items.len() != 6 {
-                return false;
-            }
-            let Some(x) = items[2].as_atom() else { return false };
-            if !fn_trace_clean_with(c, bound, &items[3]) || !fn_trace_clean_with(c, bound, &items[4]) {
-                return false;
-            }
-            let mut nb = bound.to_vec();
-            nb.push(x);
-            fn_trace_clean_with(c, &nb, &items[5])
+            !call_mode
+                && items.len() == 6
+                && rec(&items[3], bound)
+                && rec(&items[4], bound)
+                && rec_bind(&items[2], &items[5])
         }
-        "thepower" => {
-            if items.len() != 4 {
-                return false;
-            }
-            let Some(x) = items[2].as_atom() else { return false };
-            let mut nb = bound.to_vec();
-            nb.push(x);
-            fn_trace_clean_with(c, &nb, &items[3])
-        }
+        "thepower" => !call_mode && items.len() == 4 && rec_bind(&items[2], &items[3]),
         _ => false,
     }
 }
 
 pub fn fn_trace_clean(c: &FnDecl, e: &SExpr) -> bool {
-    fn_trace_clean_with(c, &[], e)
+    sexpr_all_clean(
+        e,
+        &[],
+        false,
+        &|b, ex| b.is_empty() && c.trace_exprs.iter().any(|te| te == ex),
+        &|x| fn_env_arg(c, x) && !c.hidden.contains(x),
+    )
 }

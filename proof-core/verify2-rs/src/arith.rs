@@ -145,7 +145,7 @@ pub fn r_new(c: Int, dense: Vec<Int>) -> Row {
     Row { c, v }
 }
 
-pub fn r_add(a: &Row, b: &Row) -> Row {
+fn r_comb(a: &Row, b: &Row, sub: bool) -> Row {
     let mut v = Vec::with_capacity(a.v.len() + b.v.len());
     let (mut i, mut j) = (0, 0);
     while i < a.v.len() && j < b.v.len() {
@@ -155,10 +155,10 @@ pub fn r_add(a: &Row, b: &Row) -> Row {
             v.push((ia, ca.clone()));
             i += 1;
         } else if ib < ia {
-            v.push((ib, cb.clone()));
+            v.push((ib, if sub { -cb } else { cb.clone() }));
             j += 1;
         } else {
-            let s = ca + cb;
+            let s = if sub { ca - cb } else { ca + cb };
             if !s.is_zero() {
                 v.push((ia, s));
             }
@@ -169,10 +169,16 @@ pub fn r_add(a: &Row, b: &Row) -> Row {
     if i < a.v.len() {
         v.extend_from_slice(&a.v[i..]);
     }
-    if j < b.v.len() {
-        v.extend_from_slice(&b.v[j..]);
+    while j < b.v.len() {
+        let (ib, ref cb) = b.v[j];
+        v.push((ib, if sub { -cb } else { cb.clone() }));
+        j += 1;
     }
-    Row { c: &a.c + &b.c, v }
+    Row { c: if sub { &a.c - &b.c } else { &a.c + &b.c }, v }
+}
+
+pub fn r_add(a: &Row, b: &Row) -> Row {
+    r_comb(a, b, false)
 }
 
 pub fn r_scale(k: &Int, a: &Row) -> Row {
@@ -191,35 +197,7 @@ pub fn r_scale_i64(k: i64, a: &Row) -> Row {
 }
 
 pub fn r_sub(a: &Row, b: &Row) -> Row {
-    let mut v = Vec::with_capacity(a.v.len() + b.v.len());
-    let (mut i, mut j) = (0, 0);
-    while i < a.v.len() && j < b.v.len() {
-        let (ia, ref ca) = a.v[i];
-        let (ib, ref cb) = b.v[j];
-        if ia < ib {
-            v.push((ia, ca.clone()));
-            i += 1;
-        } else if ib < ia {
-            v.push((ib, -cb));
-            j += 1;
-        } else {
-            let d = ca - cb;
-            if !d.is_zero() {
-                v.push((ia, d));
-            }
-            i += 1;
-            j += 1;
-        }
-    }
-    if i < a.v.len() {
-        v.extend_from_slice(&a.v[i..]);
-    }
-    while j < b.v.len() {
-        let (ib, ref cb) = b.v[j];
-        v.push((ib, -cb));
-        j += 1;
-    }
-    Row { c: &a.c - &b.c, v }
+    r_comb(a, b, true)
 }
 
 /// Negation of integer inequality `g >= 0` is `-g - 1 >= 0` (i.e. `g < 0`).

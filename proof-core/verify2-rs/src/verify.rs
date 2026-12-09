@@ -456,6 +456,78 @@ fn split_on_flag(
     Ok(ways)
 }
 
+fn entail_range_bounds(
+    ctx: &FnCtx<'_>,
+    lo_e: &crate::parser::SExpr,
+    hi_e: &crate::parser::SExpr,
+    hi_n: usize,
+    st_r: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<Row, String> {
+    let lo_v = eval_sexpr_num(ctx, lo_e, &ctx.env, st_r, Some(stream))?;
+    let top_v = eval_sexpr_num(ctx, hi_e, &ctx.env, st_r, Some(stream))?;
+    entail(&st_r.facts, &lo_v, stream)?;
+    entail(&st_r.facts, &r_scale_i64(-1, &lo_v), stream)?;
+    entail(&st_r.facts, &r_sub(&top_v, &r_const_u64(hi_n as u64)), stream)?;
+    entail(&st_r.facts, &r_sub(&r_const_u64(hi_n as u64), &top_v), stream)?;
+    Ok(lo_v)
+}
+
+fn assign_flag(val_tv: TableVal, flag_nm: &str) -> Result<Option<FlagRel>, String> {
+    match val_tv {
+        TableVal::Flag(f) => Ok(Some(f)),
+        TableVal::Unknown => Ok(None),
+        _ => Err(format!("non-flag value assigned to {flag_nm}")),
+    }
+}
+
+fn eval_store_addr(
+    ctx: &FnCtx<'_>,
+    largs: &[EffExpr],
+    bind: &HashMap<String, BindVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+    op_nm: &str,
+) -> Result<Row, String> {
+    let (vb, mb) = eval_table_expr(ctx, &largs[0], bind, st, stream)?;
+    let (vd, md) = eval_table_expr(ctx, &largs[1], bind, st, stream)?;
+    if mb || md {
+        return Err(format!("{op_nm} store address depends on values kept out of the trace"));
+    }
+    let mut addr = r_add(&r_signed(&vb.into_row(op_nm)?), &r_signed(&vd.into_row(op_nm)?));
+    if largs.len() == 3 {
+        let EffExpr::Number(n) = largs[2] else {
+            return Err(format!("{op_nm} 3-arg store expects constant offset"));
+        };
+        addr = r_add(&addr, &r_const_u64(n));
+    }
+    Ok(addr)
+}
+
+fn check_frame_store_bounds(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    o: i64,
+    width: i64,
+    op_nm: &str,
+) -> Result<(), String> {
+    let sp_c = ctx
+        .cur_sp_off(st)
+        .ok_or_else(|| format!("{op_nm} stack store with non-constant stack pointer"))?;
+    let low = ctx
+        .fn_decl
+        .stack
+        .checked_neg()
+        .ok_or("stack budget overflow")?;
+    let o_end = o.checked_add(width).ok_or_else(|| format!("{op_nm} stack offset overflow"))?;
+    if !(low <= o && sp_c <= o && o_end <= 0) {
+        return Err(format!(
+            "{op_nm} stack store at [{o}, {o_end}) outside active frame [{sp_c}, 0] (budget {low})"
+        ));
+    }
+    Ok(())
+}
+
 fn check_return_body(
     ctx: &FnCtx<'_>,
     st_r: &mut SymState,
@@ -521,12 +593,7 @@ fn check_return_body(
                     _ => {}
                 }
             }
-            let lo_v = eval_sexpr_num(ctx, lo_e, &ctx.env, st_r, Some(stream))?;
-            let top_v = eval_sexpr_num(ctx, hi_e, &ctx.env, st_r, Some(stream))?;
-            entail(&st_r.facts, &lo_v, stream)?;
-            entail(&st_r.facts, &r_scale_i64(-1, &lo_v), stream)?;
-            entail(&st_r.facts, &r_sub(&top_v, &r_const_u64(hi_n as u64)), stream)?;
-            entail(&st_r.facts, &r_sub(&r_const_u64(hi_n as u64), &top_v), stream)?;
+            let _ = entail_range_bounds(ctx, lo_e, hi_e, hi_n, st_r, stream)?;
             entail(&st_r.facts, &r_sub(&rg.lo_row, &r_const_u64(hi_n as u64)), stream)?;
             if hi_n > 0 {
                 let mut st_eq = st_r.clone();
@@ -575,12 +642,7 @@ fn check_return_body(
             }
             continue;
         }
-        let lo_v = eval_sexpr_num(ctx, lo_e, &ctx.env, st_r, Some(stream))?;
-        let top_v = eval_sexpr_num(ctx, hi_e, &ctx.env, st_r, Some(stream))?;
-        entail(&st_r.facts, &lo_v, stream)?;
-        entail(&st_r.facts, &r_scale_i64(-1, &lo_v), stream)?;
-        entail(&st_r.facts, &r_sub(&top_v, &r_const_u64(hi_n as u64)), stream)?;
-        entail(&st_r.facts, &r_sub(&r_const_u64(hi_n as u64), &top_v), stream)?;
+        let lo_v = entail_range_bounds(ctx, lo_e, hi_e, hi_n, st_r, stream)?;
         if let Some(rg) = matched_range {
             let done_goal = if rg.from_start {
                 r_sub(&rg.lo_row, &r_const_u64(hi_n as u64))
@@ -1067,18 +1129,10 @@ fn explore(
                         EffExpr::Name(lhs_nm) => {
                             let rname = reg_name_from_bind(&bind, lhs_nm);
                             if rname == "zf" {
-                                st.flags_zf = match val_tv {
-                                    TableVal::Flag(f) => Some(f),
-                                    TableVal::Unknown => None,
-                                    _ => return Err("non-flag value assigned to zf".to_string()),
-                                };
+                                st.flags_zf = assign_flag(val_tv, "zf")?;
                                 st.flag_mark_zf = mk;
                             } else if rname == "cf" {
-                                st.flags_cf = match val_tv {
-                                    TableVal::Flag(f) => Some(f),
-                                    TableVal::Unknown => None,
-                                    _ => return Err("non-flag value assigned to cf".to_string()),
-                                };
+                                st.flags_cf = assign_flag(val_tv, "cf")?;
                                 st.flag_mark_cf = mk;
                             } else {
                                 let val = val_tv.into_row("register set")?;
@@ -1093,45 +1147,16 @@ fn explore(
                         }
                         EffExpr::Call(lf, largs) if lf == "mem32" => {
                             let val = val_tv.into_row("mem32 store")?;
-                            let (vb, mb) = eval_table_expr(ctx, &largs[0], &bind, &mut st, stream)?;
-                            let (vd, md) = eval_table_expr(ctx, &largs[1], &bind, &mut st, stream)?;
-                            if mb || md {
-                                return Err("mem32 store address depends on values kept out of the trace".to_string());
-                            }
-                            let addr = r_add(&r_signed(&vb.into_row("mem32")?), &r_signed(&vd.into_row("mem32")?));
+                            let addr = eval_store_addr(ctx, largs, &bind, &mut st, stream, "mem32")?;
                             sym_store4(ctx, &mut st, &addr, &val, stream)?;
                         }
                         EffExpr::Call(lf, largs) if lf == "mem64" => {
                             let val = val_tv.into_row("mem64 store")?;
-                            let (vb, mb) = eval_table_expr(ctx, &largs[0], &bind, &mut st, stream)?;
-                            let (vd, md) = eval_table_expr(ctx, &largs[1], &bind, &mut st, stream)?;
-                            if mb || md {
-                                return Err("mem64 store address depends on values kept out of the trace".to_string());
-                            }
-                            let mut addr = r_add(&r_signed(&vb.into_row("mem64")?), &r_signed(&vd.into_row("mem64")?));
-                            if largs.len() == 3 {
-                                let EffExpr::Number(n) = largs[2] else {
-                                    return Err("mem64 3-arg store expects constant offset".to_string());
-                                };
-                                addr = r_add(&addr, &r_const_u64(n));
-                            }
+                            let addr = eval_store_addr(ctx, largs, &bind, &mut st, stream, "mem64")?;
                             let off_row = r_sub(&addr, &ctx.entry_regs[ctx.sp_reg]);
                             if off_row.v.is_empty() {
                                 let o = off_row.c.to_i64().ok_or("mem64 stack offset out of i64")?;
-                                let sp_c = ctx
-                                    .cur_sp_off(&st)
-                                    .ok_or("mem64 stack store with non-constant stack pointer")?;
-                                let low = ctx
-                                    .fn_decl
-                                    .stack
-                                    .checked_neg()
-                                    .ok_or("stack budget overflow")?;
-                                let o_end = o.checked_add(8).ok_or("mem64 stack offset overflow")?;
-                                if !(low <= o && sp_c <= o && o_end <= 0) {
-                                    return Err(format!(
-                                        "mem64 stack store at [{o}, {o_end}) outside active frame [{sp_c}, 0] (budget {low})"
-                                    ));
-                                }
+                                check_frame_store_bounds(ctx, &st, o, 8, "mem64")?;
                                 st.spill.clear();
                                 st.invalidate_frame_range(o, 8);
                                 st.stack_mem.insert(o, (val, mk));
@@ -1143,29 +1168,11 @@ fn explore(
                         }
                         EffExpr::Call(lf, largs) if lf == "mem8" => {
                             let val = val_tv.into_row("mem8 store")?;
-                            let (vb, mb) = eval_table_expr(ctx, &largs[0], &bind, &mut st, stream)?;
-                            let (vd, md) = eval_table_expr(ctx, &largs[1], &bind, &mut st, stream)?;
-                            if mb || md {
-                                return Err("mem8 store address depends on values kept out of the trace".to_string());
-                            }
-                            let addr = r_add(&r_signed(&vb.into_row("mem8")?), &r_signed(&vd.into_row("mem8")?));
+                            let addr = eval_store_addr(ctx, largs, &bind, &mut st, stream, "mem8")?;
                             let off_row = r_sub(&addr, &ctx.entry_regs[ctx.sp_reg]);
                             if off_row.v.is_empty() {
                                 if let Some(o) = off_row.c.to_i64() {
-                                    let sp_c = ctx
-                                        .cur_sp_off(&st)
-                                        .ok_or("mem8 stack store with non-constant stack pointer")?;
-                                    let low = ctx
-                                        .fn_decl
-                                        .stack
-                                        .checked_neg()
-                                        .ok_or("stack budget overflow")?;
-                                    let o_end = o.checked_add(1).ok_or("mem8 stack offset overflow")?;
-                                    if !(low <= o && sp_c <= o && o_end <= 0) {
-                                        return Err(format!(
-                                            "mem8 stack store at [{o}, {o_end}) outside active frame [{sp_c}, 0] (budget {low})"
-                                        ));
-                                    }
+                                    check_frame_store_bounds(ctx, &st, o, 1, "mem8")?;
                                     entail(&st.facts, &val, stream)?;
                                     entail(&st.facts, &r_sub(&r_const_i64(255), &val), stream)?;
                                     st.spill.clear();

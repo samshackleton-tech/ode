@@ -812,6 +812,31 @@ stack 0
         self.assertNotEqual(rc_l, 0, f"odeverify accepted wraparound store offset: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted wraparound store offset: {out_v}")
 
+    def test_29_marked_pointer_arg_to_callee_refused(self):
+        """Passing a pointer register marked by a hidden value to a callee MUST be refused."""
+        st_ptr = (
+            "fn sink_ptr\n"
+            "arg p bytes 4\n"
+            "hidden p\n"
+            "i 0 1 .ret\n"
+            "stack 0\n"
+            "fn leak_ptr\n"
+            "arg p bytes 4\n"
+            "arg s number\n"
+            "hidden p\n"
+            "hidden s\n"
+            "i 0 4 .cmp 64 (.reg .rsi) (.imm 0)\n"
+            "i 4 8 .cmove .rdi .rdi\n"
+            "i 8 13 .call sink_ptr\n"
+            "i 13 14 .ret\n"
+            "stack 8\n"
+        )
+        pr_ptr = "for sink_ptr\nfor leak_ptr\nt live\nt neq\n"
+        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_ptr, pr_ptr)
+        self.assertNotEqual(rc_l, 0, f"odeverify accepted marked pointer arg to callee: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted marked pointer arg to callee: {out_v}")
+        self.assertIn("pointer arg", out_v)
+
 
 if __name__ == "__main__":
     unittest.main()
