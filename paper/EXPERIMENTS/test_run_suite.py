@@ -1530,10 +1530,10 @@ class TestRunSuite(unittest.TestCase):
     def test_33_prose_no_candidate_skipped_native_and_other_classifiers(self):
         """Prose-only replies MUST record `no_candidate` without calling pack; skipped native MUST NOT pass when harness exists; `other` classifiers cover all 4 patterns."""
         import threading, types
-        self.assertEqual(run_suite.classify_failure("pack", "refused: can only say a definition equals a value", 1), "spec_fact_form")
-        self.assertEqual(run_suite.classify_failure("pack", "refused: true is not a comparison", 1), "spec_fact_form")
-        self.assertEqual(run_suite.classify_failure("pack", "refused: no such name `scalar`", 1), "spec_name_scope")
-        self.assertEqual(run_suite.classify_failure("pack", "statement: variable-length out buffer not supported", 1), "compile_or_parse_error")
+        self.assertEqual(run_suite.classify_failure("pack", "refused: a use of a definition can only be said to be equal to a number", 1), "spec_fact_form")
+        self.assertEqual(run_suite.classify_failure("pack", "refused: a fact that is no comparison", 1), "spec_fact_form")
+        self.assertEqual(run_suite.classify_failure("pack", "refused: the name scalar stands for nothing here", 1), "spec_name_scope")
+        self.assertEqual(run_suite.classify_failure("pack", "statement: clear_bytes: writable byte output `dst: n bytes` must have a fixed literal byte count", 1), "compile_or_parse_error")
         self.assertFalse(run_suite.has_ode_declaration("I cannot submit valid code right now.\nHere is my diagnosis."))
         self.assertTrue(run_suite.has_ode_declaration("fn der_valid(a: n bytes, n: u64) -> u64\n  returns 0\n{\n  return 0\n}\n"))
 

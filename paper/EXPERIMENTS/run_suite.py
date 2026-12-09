@@ -695,10 +695,12 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "call_write_contract"
     if "what a called function" in low:
         return "call_contract_args"
-    if ("can only say a definition equals" in low
+    if ("a use of a definition can only be said to be equal to a number" in low
+            or "can only say a definition equals" in low
+            or "a fact that is no comparison" in low
             or "is not a comparison" in low):
         return "spec_fact_form"
-    if "no such name" in low:
+    if "stands for nothing here" in low or "no such name" in low:
         return "spec_name_scope"
     if ("no rule for >>" in low or "no rule for <<" in low
             or "a list is expected" in low or "lt or ge is expected" in low):
