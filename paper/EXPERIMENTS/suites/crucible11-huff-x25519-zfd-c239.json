@@ -1,0 +1,29 @@
+{
+  "name": "crucible11-huff-x25519-zfd-c239",
+  "description": "Ode Crucible Run 11: Paired causal validation on zstd_huffman_literals, x25519, and zstd_frame_decode after Crucible 10 learning-loop fixes (Commits 229-233: Steps 4-5 harness fixes, Step 8 diagnostics/Quickstart, constant-selector unfolding, openCallWith definedness preservation, composable byte-output range equivalence), Commit 236 (cold-room PDF/Quickstart pass), Commit 238 (verify2-rs shrink), and Commit 239 (Steps 1-2 audit fixes).",
+  "baseline": "paper/EXPERIMENTS/results-crucible10-huff-x25519-zfd-c221.json",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "experience_mode": "both",
+  "effort": "medium",
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45
+}
