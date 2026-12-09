@@ -572,6 +572,54 @@ def derive_divmod(system, limit=4000, stats=None):
                 if not cur.c and cur.k < 0: return done(cur)
                 if record(cur): rows.append(cur); changed = True
 
+    # Step 1.5: nested Euclidean division quotient-matching (`X = d*q1 + r1`, `X = (k*d)*q2 + r2`,
+    # `q1 = k*q1p + r1p` with `0 <= r1 < d`, `0 <= r2 < k*d`, `0 <= r1p < k` => `q1p == q2` via 2 GCD cuts).
+    have_s = set(rows)
+    divs_by_x = {}
+    for f in rows:
+        if f.k != 0 or len(f.c) != 3 or (-f) not in have_s:
+            continue
+        pos1 = [v for v, a in f.c if a == 1]
+        neg1 = [v for v, a in f.c if a == -1]
+        big = [(v, -a) for v, a in f.c if a <= -2]
+        if len(pos1) == 1 and len(neg1) == 1 and len(big) == 1:
+            x, r, (q, d) = pos1[0], neg1[0], big[0]
+            if r in lb and r in ub and lb[r][0] >= 0 and ub[r][0] <= d - 1:
+                divs_by_x.setdefault(x, []).append((d, q, r, f, -f))
+
+    def _comb(p, a, q_row, b):
+        res = norm(p.scale(a) + q_row.scale(b))
+        if res not in how:
+            how[res] = (p, a, q_row, b)
+        return res
+
+    for x, dlist in divs_by_x.items():
+        if len(dlist) < 2:
+            continue
+        for d, q1, r1, p1, n1 in dlist:
+            sub = divs_by_x.get(q1)
+            if not sub:
+                continue
+            for D, q2, r2, p2, n2 in dlist:
+                if D <= d or D % d != 0:
+                    continue
+                k = D // d
+                for dk, q1p, r1p, p3, n3 in sub:
+                    if dk != k:
+                        continue
+                    t1 = _comb(_comb(n1, 1, p2, 1), 1, n3, d)
+                    t1 = _comb(_comb(_comb(t1, 1, ub[r1p][1], d), 1, ub[r1][1], 1), 1, lb[r2][1], 1)
+                    if not t1.c and t1.k < 0:
+                        return done(t1)
+                    if t1.c:
+                        rows.append(t1)
+                    t2 = _comb(_comb(p1, 1, n2, 1), 1, p3, d)
+                    t2 = _comb(_comb(_comb(t2, 1, lb[r1p][1], d), 1, lb[r1][1], 1), 1, ub[r2][1], 1)
+                    if not t2.c and t2.k < 0:
+                        return done(t2)
+                    if t2.c:
+                        rows.append(t2)
+
     # Step 2: substitute exact unit-coeff equalities (single-var `q == 0` first, then defining `x = D*q + r`).
     again = True
     while again:
@@ -607,6 +655,61 @@ def derive_divmod(system, limit=4000, stats=None):
                     r = made
                 new.append(r)
             rows, again = list(dict.fromkeys(new)), True
+
+    # Step 2.5: matching-linear-form quotient cuts (`+S - D*q1 + k1 >= 0` and `-S + D*q2 + k2 >= 0`
+    # => `D*(q2 - q1) + (k1 + k2) >= 0` => `q2 >= q1` via `norm()` without expanding `S`).
+    lo_s, hi_s = {}, {}
+    for f in rows:
+        if len(f.c) < 3:
+            continue
+        max_a = max(abs(a) for _, a in f.c)
+        big = [(v, a) for v, a in f.c if abs(a) == max_a]
+        if len(big) != 1 or max_a < 2:
+            continue
+        qv, qa = big[0]
+        rest = tuple((v, a) for v, a in f.c if v != qv)
+        if qa < 0:
+            lo_s.setdefault((rest, max_a), []).append((f, qv))
+        else:
+            neg_rest = tuple((v, -a) for v, a in rest)
+            hi_s.setdefault((neg_rest, max_a), []).append((f, qv))
+    cut_added = []
+    for key, los in lo_s.items():
+        his = hi_s.get(key)
+        if not his:
+            continue
+        for f_lo, q1 in los:
+            for f_hi, q2 in his:
+                if q1 == q2:
+                    continue
+                r = _comb(f_lo, 1, f_hi, 1)
+                if not r.c and r.k < 0:
+                    return done(r)
+                if r.c:
+                    cut_added.append(r)
+    if cut_added:
+        rows = list(dict.fromkeys(rows + cut_added))
+        have_c = set(rows)
+        for p in list(rows):
+            if len(p.c) == 2 and (-p) in have_c and abs(p.c[0][1]) == 1 and abs(p.c[1][1]) == 1:
+                s = p.c[0][0]
+                up, down = (p, -p) if p.c[0][1] > 0 else (-p, p)
+                new = []
+                for r in rows:
+                    if r == p or r == -p:
+                        continue
+                    b = dict(r.c).get(s, 0)
+                    if b:
+                        e = down if b > 0 else up
+                        made = _comb(r, 1, e, abs(b))
+                        if not made.c:
+                            if made.k < 0:
+                                return done(made)
+                            continue
+                        r = made
+                    new.append(r)
+                rows = list(dict.fromkeys(new))
+                have_c = set(rows)
 
     # Step 3: Fourier-Motzkin keeping largest-coefficient quotients last so `norm()` triggers exact cuts.
     rows = dict.fromkeys(rows); work = 0
@@ -704,7 +807,7 @@ def refutation(system, seed=-1, quick=False):
                 multiplied = frozenset(n for f in rows for n, c in f.c if abs(c) > 1)
                 if multiplied:
                     found = kprove.derive(rows, 3000, last=multiplied, stats=st)
-            if not found and not quick and len(rows) <= 80:
+            if not found and not quick and len(rows) <= 450:
                 have_r = set(rows)
                 div_eqs = sum(1 for f in rows if len(f.c) >= 3 and (-f) in have_r and any(abs(c) >= 4 for _, c in f.c))
                 if div_eqs >= 4:
@@ -1013,6 +1116,20 @@ def _parse_spec_meta(lines):
                 except ValueError:
                     pass
     return meta
+
+
+def _parse_spec_near_goal(lines):
+    """Return call indices marked `nearGoal == 1` (7th column of `d ...`) in `odeprove` `need spec` output."""
+    near = set()
+    for l in lines:
+        if l.startswith("d "):
+            parts = l.split()
+            if len(parts) >= 8 and parts[7] == "1":
+                try:
+                    near.add(int(parts[1]))
+                except ValueError:
+                    pass
+    return near
 
 
 def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
@@ -1546,22 +1663,46 @@ class Prover:
                     # (b) held non-recursive forwarding wrappers (`has_val == 1, deg == 0, is_rec == 0`,
                     #     e.g. `if mode == 0 then spec.f else spec.g`) when `carry_ks` is empty and opening
                     #     immediately unlocks a `t carry` match for the goal or closes the goal.
-                    for _pass in range(12):
-                        hyps = [(r[0], False) for r in sorted(spec_meta, key=lambda r: -r[0]) if r[2] == 0 and r[3] == 0]
-                        wraps = (
-                            [(r[0], True) for r in sorted(spec_meta, key=lambda r: -r[0])
-                             if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0][:4]
+                    opened_wraps = set()
+                    near_goal_idxs = _parse_spec_near_goal(lines)
+                    for _pass in range(28):
+                        hyps = [(r[0], False, False) for r in sorted(spec_meta, key=lambda r: -r[0]) if r[2] == 0 and r[3] == 0]
+                        near_wraps = [
+                            (r[0], True, True) for r in sorted(spec_meta, key=lambda r: -r[0])
+                            if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
+                            and r[0] in near_goal_idxs and (count - 1 - r[0]) not in opened_wraps
+                        ][:24]
+                        other_wraps = (
+                            [(r[0], True, False) for r in sorted(spec_meta, key=lambda r: -r[0])
+                             if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
+                             and r[0] not in near_goal_idxs and (count - 1 - r[0]) not in opened_wraps][:4]
                             if not rep.carry_ks else []
                         )
+                        wraps = near_wraps if near_wraps else other_wraps
                         did_one = False
-                        for hk, is_wrap in hyps + wraps:
+                        for hk, is_wrap, is_near in hyps + wraps:
                             p_try = proof + [f"t open {hk}"]
                             nxt = parse_reply(self.ask(p_try))
                             ok_h = True
-                            for _ in range(12):
+                            for _ in range(20):
                                 if not nxt.is_need(): break
                                 nw = nxt.need_kind
                                 if nw == "spec": break
+                                if nw == "held" and is_near:
+                                    has_m = any(l.startswith("m") for l in nxt.lines)
+                                    hks = list(nxt.held_matches) if has_m else list(range(nxt.count))
+                                    fm = next(self._iter_held_matches(p_try, hks), None)
+                                    if fm is not None:
+                                        p_try, nxt = fm
+                                        continue
+                                    elif nxt.can_hold:
+                                        p_try = p_try + ["t hold"]
+                                        nxt = parse_reply(self.ask(p_try))
+                                        continue
+                                    else:
+                                        p_try = p_try + ["t open"]
+                                        nxt = parse_reply(self.ask(p_try))
+                                        continue
                                 if nw not in ("below", "entail", "same", "compare"):
                                     ok_h = False; break
                                 nf = [parse_row(s, nxt.sparse_rows) for s in nxt.raw_facts]
@@ -1584,16 +1725,20 @@ class Prover:
                                 return p_try
                             keep_collapse = (
                                 ok_h and nxt.is_need("spec") and (
-                                    bool(nxt.carry_ks) if is_wrap else (nxt.count == count and nxt.held > held)
+                                    (bool(nxt.carry_ks) or nxt.held > held) if is_near
+                                    else (bool(nxt.carry_ks) if is_wrap else (nxt.count == count and nxt.held > held))
                                 )
                             )
                             if keep_collapse:
+                                if is_wrap:
+                                    opened_wraps.add(count - 1 - hk)
                                 proof = p_try
                                 rep = nxt
                                 lines = rep.lines
                                 count = rep.count
                                 held = rep.held
                                 spec_meta = _parse_spec_meta(lines)
+                                near_goal_idxs = _parse_spec_near_goal(lines)
                                 collapsed_n += 1
                                 did_one = True
                                 break
@@ -1614,7 +1759,8 @@ class Prover:
                     if self.hard_refusal or self.furthest_root > start_len: return None
                 self.last, self.last_proof = (before, before_proof) if before else (said, proof)    # (a value that does not carry over is not why no proof is found)
                 meta_tail = rep.meta_tail
-                if opened >= self.spec_max_open or (opened >= 16 and count >= 34):
+                opened_now = rep.opened
+                if (opened_now - collapsed_n) >= self.spec_max_open or opened_now >= 30 or ((opened_now - collapsed_n) >= 16 and count >= 34):
                     self.spec_fuel_hit = True
                     self.spec_fuel_proof = proof
                     self.last = f"need spec (reached {opened} specification definition opens without closing goal)" + (f"\n{meta_tail}" if meta_tail else "")

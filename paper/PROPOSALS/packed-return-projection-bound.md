@@ -1,7 +1,7 @@
 # Proposal: Checked Projection Bounds and Fixed-Layout Proof Reuse
 
-**Status:** Proposal (surfaced by Crucible 11 Step 9 post-mortem, clusters `arith_need_entail_5bc0dff8` and passing-code recomputation analysis).
-**Target modules:** `proof-core/Core.lean` (`FnDecl`, `symCallPlain`), `proof-core/verify2-rs/src/calls.rs`, `lang/ode_unified.py`.
+**Status:** Option A implemented in prover & advice (`M1 = 0, M2 = 0`; zero changes to `Core.lean` or `verify2-rs`). Option B remains deferred pending need for scalar-only return projections.
+**Target modules (Option A):** `proof-core/Advice.lean` (`specMetaFor`), `proof-core/prove.py` (`derive_divmod`, `Prover.solve`), `lang/test_buf_word_reuse.py`.
 
 ## Motivation
 
@@ -26,3 +26,17 @@ Allow a helper contract to attach one checked linear postcondition on its return
 ## Recommendation
 
 Execute Option A first on `x25519` and `zstd_frame_decode` to establish a zero-Meter baseline. Only open a formal `Core.lean` PR for Option B if Option A exposes a concrete missing buffer-view or projection rule that cannot be expressed cleanly via existing fixed-size `buf` contracts.
+
+## Option A Empirical Outcome (Zero Verifier Changes: M1 = 0, M2 = 0)
+
+Piloting fixed-size local stack-buffer reuse (`buf tmp[N] align 8` passed to a byte-ensuring helper `ensures out[0..N] = words_bytes(...)` and read back via native `tmp.u64(...)` / `tmp.u32(...)` loads) revealed that `Core.lean` and `verify2-rs` **already** support full multi-word proof reuse without a single verifier change. Three prover-side bottlenecks blocked automatic proof discovery and were fixed solely in `proof-core/Advice.lean` (prover advice, outside Bob's reliance set) and `proof-core/prove.py`:
+
+1. **Goal-relevant wrapper filtering (`Advice.lean` + `prove.py`):** On `need spec`, `odeprove` now emits a 7th column (`nearGoal`, 1 if a held wrapper's value shares a symbolic variable with the current goal row or within one linear-fact hop). `Prover.solve` prioritizes `nearGoal == 1` wrappers, steps through `need held` matches, and tracks opened wrappers by reverse index so a 64-byte (`8`-limb) buffer only opens the exact 8 byte facts relevant to the active word goal.
+2. **Nested Euclidean division equivalence (`prove.py` `derive_divmod` Step 1.5):** Matches nested divisions `X = d*q1 + r1`, `X = (k*d)*q2 + r2`, and `q1 = k*q1' + r1'` (`0 <= r1 < d`, `0 <= r2 < k*d`, `0 <= r1' < k`) and emits two standard GCD floor cuts proving `q1' == q2`. Chaining across `2^56 -> 2^48 -> ... -> 2^8` proves `sum(256^j * byte_j) == X` for 32-bit and 64-bit words in milliseconds using existing verifier cut rules.
+3. **Matching-linear-form quotient cuts (`prove.py` `derive_divmod` Step 2.5):** Pairs opposite-sign bounds `+S - D*q1 + k1 >= 0` and `-S + D*q2 + k2 >= 0` directly to derive `q2 >= q1` without expanding multi-byte linear forms `S`, closing multi-word modular arithmetic (`w0 +% w1 == (rec_w(10) + rec_w(11)) % 2^64`).
+
+**Verified pattern (`lang/test_buf_word_reuse.py`):**
+- Define the byte extractor as a direct 1-level `def` whose top byte omits redundant `% 256` (e.g. `v / 72057594037927936` for `u64`, `v / 16777216` for `u32`).
+- Write the words into `out[0..N]` in one helper call (`ensures out[0..N] = bytes_fn(...)`).
+- Read back `w0 := tmp.u64(0)`, `w1 := tmp.u64(8)`, ...; for 3+ words, bind each limb once via `place { w0 == f(0); w1 == f(1); ... }` so every limb uses at most 8 of the 32 per-fact spec opens.
+- Tested across `x86_64` and `arm64` and verified by both `odeverify` (Lean) and `ode-verify2` (Rust): 2-word direct sum (`0.77 s`), 4-word `u32` reuse (`0.22 s`), full 8-limb (64-byte) `u64` reuse (`3.07 s`), plus negative refusal when claiming a wrong limb index.

@@ -228,6 +228,19 @@ frontier calls in the goal's connected component and report exact specification 
 Never called by `odeverify` (Bob's reliance set is unchanged). -/
 def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : String :=
   let goalComp := reach s.spec (s.spec.length + 1) (callsIn goal)
+  let rVars (r : Row) : List Nat :=
+    r.coeff.zipIdx.filterMap fun (c, i) => if i ≥ 16 && c != 0 then some i else none
+  let goalVars0 : List Nat := match goal with
+    | .value _ g => rVars g
+    | _ => []
+  let goalVars : List Nat :=
+    if goalVars0.isEmpty then []
+    else
+      s.facts.foldl (fun acc r =>
+        let vs := rVars r
+        if vs.length >= 2 && vs.length <= 24 && vs.any goalVars0.contains then
+          vs.foldl (fun a v => if a.contains v then a else v :: a) acc
+        else acc) goalVars0
   let idxOf (c : SCall) : Int :=
     match calls.zipIdx.find? (fun (c', _) => c' == c) with
     | some (_, i) => i
@@ -246,7 +259,10 @@ def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : Stri
     let isRec := match findDef ctx.defs c.f with
       | some d => if exprCallsFn c.f d.body then 1 else 0
       | none => 0
-    s!"d {idx} {c.f} {inGoal} {hasVal} {deg} {isRec}\n"
+    let nearGoal := if goalVars.isEmpty then 0 else
+      if s.spec.any (fun | .value c' v => c' == c && (rVars v).any goalVars.contains | _ => false)
+      then 1 else 0
+    s!"d {idx} {c.f} {inGoal} {hasVal} {deg} {isRec} {nearGoal}\n"
   goalLine ++ String.join callLines
 
 /-- The advice `odeprove` gives the verifier's rules to print. -/
