@@ -23,7 +23,23 @@ Both strict passes came from `openai/gpt-6.2-astra` on round 5 under `exp_prompt
 - `x25519` (`arm64`): dual-verified (`odeverify` + `ode-verify2`) + `NATIVE_PASS 26/26` on Apple Silicon `MAP_JIT` (`$2.09`).
 - `zstd_frame_decode` (`x86_64`): dual-verified (`odeverify` + `ode-verify2`) + `NATIVE_PASS 50/50` on Linux x86-64 (`$1.42`).
 
-Why did pass count drop from 5/36 to 2/36 despite all 6 reference controls passing dual verification + native silicon cleanly? Transcript inspection shows high run-to-run stochastic variance on 5-round frontier tasks rather than a toolchain regression: `x25519` (`gpt-6.2-astra` arm64/x86_64) reached deep round-5 carry/limb obligations (522 inequalities) without exhausting a single verifier parity check, `zstd_frame_decode` (`gpt-6.2-sol`) repeatedly nested XXH64 stripe/final definitions past `DEEP=8` instead of factoring lane/stripe helpers, and `zstd_huffman_literals` reached genuine structural boundaries (nested inner counting loop dropping outer `writes` frontier, and 255-byte prefix + explicit byte 255 tail).
+Why did pass count drop from 5/36 to 2/36 despite all 6 reference controls passing dual verification + native silicon cleanly? The paired Crucible 10 -> Crucible 11 round-category shift shows three concrete effects rather than a toolchain regression:
+
+| Failure / Round Category | Crucible 10 (`c221`) | Crucible 11 (`c239`) | Delta | Interpretation |
+| --- | ---: | ---: | ---: | --- |
+| `unsupported_spec_or_hl` | 12 | **0** | **-12** | All Crucible 10 surface/feature blockers stayed closed. |
+| `spec_depth_limit` | 1 | **11** | **+10** | Clearing early rejections exposed inline XXH64 `DEEP=8` nesting on `zstd_frame_decode`. |
+| `arith_need_entail` | 61 | **68** | **+7** | More cells reached deep round-5 limb/carry obligations. |
+| `other` | 11 | **6** | **-5** | Reclassified to 0 remaining after Commit 241/243 literal sync. |
+| `concrete_counterexample` | 0 | **4** | **+4** | Real algorithmic bugs caught immediately (missing RFC 7748 clamping, false shift bound). |
+| `reg_alloc_no_free_reg` | 18 | **14** | **-4** | Lower register-pressure friction. |
+| `output_token_limit_partial` | 3 | **0** | **-3** | Partial truncation artifacts eliminated. |
+| `place_error` | 17 | **15** | **-2** | Nested read-only loop `writes` loss fixed in Commit 242. |
+
+Matched `PASS -> FAIL` flips (`Crucible 10 -> Crucible 11`):
+- `x25519` (`gpt-6.2-astra`, `arm64`, `exp_selfload`): loaded **0 experience files (`[]`)**, hit a round-4 parse typo and round-5 carry `arith_need_entail` (its matched `exp_prompt` twin passed).
+- `x25519` (`gpt-6.2-astra`, `x86_64`, `exp_prompt`): 5 consecutive `arith_need_entail` rounds on 51-bit limb reduction.
+- `zstd_frame_decode` (`gpt-6.2-sol`, `x86_64`, `exp_selfload`): cleared Crucible 10's early `unsupported_spec_or_hl` and hit `spec_depth_limit` (`DEEP=8`) on rounds 4 and 5 by proving XXH64 inline instead of factoring lane/stripe helpers.
 
 ---
 
@@ -39,7 +55,9 @@ Why did pass count drop from 5/36 to 2/36 despite all 6 reference controls passi
 - **Step 5 (Speedup & `exp_selfload` A/B Analysis):**
   - Wall-clock suite time dropped **34.1%** (`29.0 min -> 19.1 min`) with zero native transport stalls.
   - All 7 slowest cells were `gpt-6.2-sol` API generation (86–94% of cell time; R1–R5 full-history prompts grew to 65k tokens). Compact repair history (`history_mode: latest`) and Haiku lower-effort truncation tuning are queued for the next preset.
-  - `exp_selfload` was faster on **13/18** matched pairs (`264.7 s/cell` vs `294.4 s/cell` including 17 `LOAD` turns across 14 cells), but trailed in strict passes (`0/18` vs `2/18`).
+  - **`exp_selfload` audit (18 matched pairs):** `exp_selfload` was faster on **12/18** pairs by `api+tool` time (`312.3 s` vs `341.6 s` mean; **13/18** by API-only time), yet scored `0/18` vs `2/18` strict passes. File-load auditing revealed two concrete harness/prompt defects:
+    1. **4/18 `exp_selfload` cells loaded ZERO files (`[]`, skipping `field_notes.md` completely)** — including **both exact `gpt-6.2-astra` twins whose `exp_prompt` counterparts passed** (`x25519` `arm64` and `zstd_frame_decode` `x86_64`)!
+    2. **6/18 `exp_selfload` cells loaded opposite-ISA examples** (e.g., `gpt-6.2-sol` and `gpt-6.2-astra` loading `__x86_64.ode` examples on `arm64`, and Haiku loading `__arm64.ode` on `x86_64`). Filtering the `exp_selfload` manifest to the cell's active target ISA and requiring/pre-loading `field_notes.md` is a direct, clean next-preset fix.
 
 ---
 

@@ -126,7 +126,11 @@ def build_prereg_markdown(suite_path: pathlib.Path, dry_run_summary: str = "") -
     return "\n".join(lines) + "\n"
 
 
-def triage_run(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) -> dict:
+def triage_run(
+    run_dir: pathlib.Path,
+    results_json: pathlib.Path | None = None,
+    baseline_json: pathlib.Path | None = None,
+) -> dict:
     """Deterministically analyze fetched experiment artifacts for Steps 4-8."""
     if not run_dir.exists():
         raise FileNotFoundError(f"crucible triage path not found: {run_dir}")
@@ -226,7 +230,9 @@ def triage_run(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) 
             if pat.search(txt):
                 smell_hits[sname].append(dp.name)
 
-    dossier = crucible_postmortem.extract_postmortem_dossier(run_dir, results_json=results_json)
+    dossier = crucible_postmortem.extract_postmortem_dossier(
+        run_dir, results_json=results_json, baseline_json=baseline_json,
+    )
     summary = {
         "run_dir": str(run_dir),
         "cells": cells_meta,
@@ -234,6 +240,8 @@ def triage_run(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) 
         "use_hashes": dict(use_counts.most_common()),
         "smell_hits": {k: sorted(v) for k, v in sorted(smell_hits.items())},
         "parity_mismatches": parity_mismatches,
+        "baseline_delta": dossier["baseline_delta"],
+        "selfload_audit": dossier["selfload_audit"],
         "failure_clusters": dossier["failure_clusters"],
         "meta_profile": dossier["meta_profile"],
         "native_anomalies": dossier["native_anomalies"],
@@ -266,6 +274,10 @@ def format_triage_markdown(summary: dict) -> str:
         )
     lines.append(f"- **Failure kinds:** `{json.dumps(summary['fail_kinds'])}`")
     lines.append(f"- **Hash-pinned `use` imports across rounds:** `{json.dumps(summary['use_hashes'])}`")
+    if summary.get("baseline_delta"):
+        lines += ["", crucible_postmortem.format_baseline_delta_markdown(summary["baseline_delta"]).rstrip()]
+    if summary.get("selfload_audit"):
+        lines += ["", crucible_postmortem.format_selfload_audit_markdown(summary["selfload_audit"]).rstrip()]
     lines += ["", "## 2. Verifier Parity (Step 6)"]
     if summary["parity_mismatches"]:
         for m in summary["parity_mismatches"]:
@@ -654,6 +666,7 @@ def build_report_scaffold(
     results_json: pathlib.Path,
     triage_summary: dict | None = None,
     disp_data: dict | None = None,
+    baseline_json: pathlib.Path | None = None,
 ) -> str:
     with results_json.open("r", encoding="utf-8") as f:
         rj = json.load(f)
@@ -669,6 +682,13 @@ def build_report_scaffold(
         f"**Spend:** `${cost:.4f}`",
         "",
         build_summary_markdown(crucible_paths=[(run_id, results_json)]).rstrip(),
+    ]
+    if baseline_json is not None and baseline_json.is_file():
+        bd = crucible_postmortem.compute_baseline_delta(results_json, baseline_json)
+        lines += ["", crucible_postmortem.format_baseline_delta_markdown(bd).rstrip()]
+    if triage_summary and triage_summary.get("selfload_audit"):
+        lines += ["", crucible_postmortem.format_selfload_audit_markdown(triage_summary["selfload_audit"]).rstrip()]
+    lines += [
         "",
         "## 2. Ode Toolchain Behavior (Steps 1–8)",
         "- **Steps 1–2 (Fresh-Context Audits):** <fill commit hashes & audit cost>",
@@ -704,6 +724,7 @@ def main(argv=None) -> int:
     p_tri = sub.add_parser("triage", help="Deterministically triage fetched experiment artifacts")
     p_tri.add_argument("run_dir")
     p_tri.add_argument("--results", default=None)
+    p_tri.add_argument("--baseline", default=None, help="Prior Crucible results JSON for paired cell-flip and category-delta analysis")
     p_tri.add_argument("--json", action="store_true")
 
     p_aud = sub.add_parser("audit", help="Run zero-history Step 1 bug + Step 2 Two-Way Wirth (2A+2B) audits")
@@ -718,6 +739,7 @@ def main(argv=None) -> int:
     p_pm.add_argument("run_dir", nargs="?", default=None, help="Fetched Crucible run directory")
     p_pm.add_argument("--out-dir", default=None, help="Output directory for dossier, sub-agent reports, and dispositions.json")
     p_pm.add_argument("--results", default=None)
+    p_pm.add_argument("--baseline", default=None, help="Prior Crucible results JSON for paired delta injection into dossier & sub-agents")
     p_pm.add_argument("--model", default=None, help="Override model for selected sub-agents")
     p_pm.add_argument("--only", default=None, help="Comma-separated subset of sub-agent tags to run")
     p_pm.add_argument("--max-turns", type=int, default=14)
@@ -726,11 +748,14 @@ def main(argv=None) -> int:
     p_pm.add_argument("--dry-run", action="store_true", help="Write dossier & dispositions template and print planned jobs without API calls")
     p_pm.add_argument("--check-gate", default=None, help="Validate completed postmortem directory (4 reports + 0 open dispositions)")
 
-    p_rep = sub.add_parser("report", help="Scaffold 3-layer + 9-step report from results JSON")
+    p_rep = sub.add_parser("report", help="Scaffold, brief, or mechanically verify a 3-layer Step 10 report")
     p_rep.add_argument("run_id")
     p_rep.add_argument("--results", required=True)
+    p_rep.add_argument("--baseline", default=None, help="Prior Crucible results JSON for paired baseline delta & surge verification")
     p_rep.add_argument("--run-dir", default=None)
     p_rep.add_argument("--postmortem-dir", default=None, help="Enforce Steps 4-9 postmortem gate and embed dispositions table")
+    p_rep.add_argument("--brief", action="store_true", help="Print a concise ready-to-deliver 3-layer empirical brief to stdout")
+    p_rep.add_argument("--check-report", default=None, help="Mechanically verify completed Step 10 report markdown + postmortem gate + hygiene")
 
     p_sum = sub.add_parser("summary", help="Deterministically extract 2D Models x Tasks matrices and per-task $/API/Ode-tool scoreboards")
     p_sum.add_argument("--all-crucibles", action="store_true", help="Auto-discover paper/EXPERIMENTS/results-crucible*.json in natural order")
@@ -749,7 +774,8 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "triage":
         res_p = pathlib.Path(args.results) if args.results else None
-        s = triage_run(pathlib.Path(args.run_dir), results_json=res_p)
+        base_p = pathlib.Path(args.baseline) if args.baseline else None
+        s = triage_run(pathlib.Path(args.run_dir), results_json=res_p, baseline_json=base_p)
         print(json.dumps(s, indent=2) if args.json else format_triage_markdown(s), end="")
         return 0
     if args.cmd == "audit":
@@ -775,6 +801,7 @@ def main(argv=None) -> int:
             pathlib.Path(args.run_dir),
             pathlib.Path(args.out_dir),
             results_json=pathlib.Path(args.results) if args.results else None,
+            baseline_json=pathlib.Path(args.baseline) if args.baseline else None,
             model_override=args.model,
             only_tags=only_tags,
             max_turns=args.max_turns,
@@ -784,15 +811,36 @@ def main(argv=None) -> int:
         )
         return 0
     if args.cmd == "report":
+        res_p = pathlib.Path(args.results)
+        base_p = pathlib.Path(args.baseline) if args.baseline else None
+        pm_p = pathlib.Path(args.postmortem_dir) if args.postmortem_dir else None
+        run_p = pathlib.Path(args.run_dir) if args.run_dir else None
+        if args.check_report:
+            rep_p = pathlib.Path(args.check_report)
+            ok, errs = crucible_postmortem.validate_report_markdown(
+                rep_p, postmortem_dir=pm_p, results_json=res_p, baseline_json=base_p,
+            )
+            hyg_rc = cmd_hygiene([str(rep_p)])
+            if ok and hyg_rc == 0:
+                print(f"REPORT_GATE_OK ({rep_p.name})")
+                return 0
+            for e in errs:
+                print(f"REPORT_FAIL: {e}", file=sys.stderr)
+            return 1
         disp_data = None
-        if args.postmortem_dir:
-            ok, errs, disp_data = crucible_postmortem.validate_postmortem_gate(pathlib.Path(args.postmortem_dir))
+        if pm_p:
+            ok, errs, disp_data = crucible_postmortem.validate_postmortem_gate(pm_p)
             if not ok:
                 for e in errs:
                     print(f"GATE_FAIL: {e}", file=sys.stderr)
                 return 1
-        tri = triage_run(pathlib.Path(args.run_dir)) if args.run_dir else None
-        print(build_report_scaffold(args.run_id, pathlib.Path(args.results), tri, disp_data=disp_data), end="")
+        if args.brief:
+            print(crucible_postmortem.format_empirical_brief(
+                args.run_id, res_p, baseline_json=base_p, run_dir=run_p, disp_data=disp_data,
+            ), end="")
+            return 0
+        tri = triage_run(run_p, results_json=res_p, baseline_json=base_p) if run_p else None
+        print(build_report_scaffold(args.run_id, res_p, tri, disp_data=disp_data, baseline_json=base_p), end="")
         return 0
     if args.cmd == "summary":
         crucibles = discover_crucible_results() if args.all_crucibles else []

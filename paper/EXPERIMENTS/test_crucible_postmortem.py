@@ -290,6 +290,97 @@ class TestCruciblePostmortem(unittest.TestCase):
             self.assertEqual(loads_map.get("field_notes.md"), 1)
             self.assertEqual(loads_map.get("examples/der_valid__x86_64.ode"), 1)
 
+    def test_baseline_delta_selfload_audit_brief_and_report_gate(self):
+        """Paired baseline delta, exp_selfload audit, surge dispositions, --brief, and --check-report gate."""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            run_dir = root / "run"
+            run_dir.mkdir()
+            # Two matched arm pairs: x86_64 prompt passed while selfload loaded 0 files; arm64 selfload loaded x86_64 example
+            (run_dir / "zfd__astra__x86_64__exp_prompt.json").write_text(json.dumps({
+                "cell_id": "zfd__astra__x86_64__exp_prompt", "task": "zfd", "model": "openai/astra",
+                "target": "x86_64", "arm": "exp_prompt", "strict_pass": True, "total_api_s": 40.0, "total_tool_s": 5.0,
+                "rounds": [{"round": 1, "category": "passed", "stage": "passed"}],
+            }), encoding="utf-8")
+            (run_dir / "zfd__astra__x86_64__exp_selfload.json").write_text(json.dumps({
+                "cell_id": "zfd__astra__x86_64__exp_selfload", "task": "zfd", "model": "openai/astra",
+                "target": "x86_64", "arm": "exp_selfload", "strict_pass": False, "total_api_s": 30.0, "total_tool_s": 2.0,
+                "experience_loads": [],
+                "rounds": [{"round": 1, "category": "spec_depth_limit", "diagnostic_head": "refused: deep"}],
+            }), encoding="utf-8")
+            (run_dir / "zfd__sol__arm64__exp_selfload.json").write_text(json.dumps({
+                "cell_id": "zfd__sol__arm64__exp_selfload", "task": "zfd", "model": "openai/sol",
+                "target": "arm64", "arm": "exp_selfload", "strict_pass": False, "total_api_s": 50.0, "total_tool_s": 4.0,
+                "experience_loads": [{"round": 1, "loaded": ["field_notes.md", "examples/der_valid__x86_64.ode"]}],
+                "rounds": [{"round": 1, "category": "spec_depth_limit", "diagnostic_head": "refused: deep"}],
+            }), encoding="utf-8")
+
+            base_res = root / "results-prev.json"
+            cur_res = root / "results-cur.json"
+            base_res.write_text(json.dumps({
+                "total_cost_usd": 10.0, "strict_passes": 2, "verify2_passes": 2, "native_passes": 2,
+                "cells": [
+                    {"task": "zfd", "model": "openai/astra", "target": "x86_64", "arm": "exp_prompt",
+                     "strict_pass": True, "round_categories": ["unsupported_spec_or_hl", "passed"]},
+                    {"task": "zfd", "model": "openai/astra", "target": "x86_64", "arm": "exp_selfload",
+                     "strict_pass": True, "round_categories": ["unsupported_spec_or_hl", "passed"]},
+                    {"task": "zfd", "model": "openai/sol", "target": "arm64", "arm": "exp_selfload",
+                     "strict_pass": False, "round_categories": ["unsupported_spec_or_hl"] * 4},
+                ],
+            }), encoding="utf-8")
+            cur_res.write_text(json.dumps({
+                "total_cost_usd": 9.5, "strict_passes": 1, "verify2_passes": 1, "native_passes": 1,
+                "cells": [
+                    {"task": "zfd", "model": "openai/astra", "target": "x86_64", "arm": "exp_prompt",
+                     "strict_pass": True, "round_categories": ["passed"]},
+                    {"task": "zfd", "model": "openai/astra", "target": "x86_64", "arm": "exp_selfload",
+                     "strict_pass": False, "round_categories": ["spec_depth_limit"] * 3},
+                    {"task": "zfd", "model": "openai/sol", "target": "arm64", "arm": "exp_selfload",
+                     "strict_pass": False, "round_categories": ["spec_depth_limit"] * 3},
+                ],
+            }), encoding="utf-8")
+
+            dossier = pm.extract_postmortem_dossier(run_dir, results_json=cur_res, baseline_json=base_res)
+            bd = dossier["baseline_delta"]
+            self.assertEqual(bd["baseline_passes"], 2)
+            self.assertEqual(bd["current_passes"], 1)
+            self.assertEqual(len(bd["pass_to_fail"]), 1)
+            deltas = {c["category"]: c["delta"] for c in bd["category_deltas"]}
+            self.assertEqual(deltas["unsupported_spec_or_hl"], -6)
+            self.assertEqual(deltas["spec_depth_limit"], 6)
+
+            sa = dossier["selfload_audit"]
+            self.assertEqual(sa["zero_load_where_prompt_passed"], ["zfd__astra__x86_64__exp_selfload"])
+            self.assertEqual(len(sa["wrong_target_loads"]), 1)
+            self.assertEqual(sa["wrong_target_loads"][0]["target"], "arm64")
+
+            req_ids = {it["id"] for it in dossier["required_dispositions"]}
+            self.assertIn("surge:spec_depth_limit", req_ids)
+            self.assertIn("selfload_zero:zfd__astra__x86_64__exp_selfload", req_ids)
+
+            brief = pm.format_empirical_brief("run-test", cur_res, baseline_json=base_res, run_dir=run_dir)
+            self.assertIn("unsupported_spec_or_hl", brief)
+            self.assertIn("spec_depth_limit", brief)
+            self.assertIn("Zero-load where `exp_prompt` twin PASSED", brief)
+
+            # Report validation gate: reject incomplete report, accept complete report
+            bad_rep = root / "bad.md"
+            bad_rep.write_text("# Report\n## Layer 1\n<fill me>\n## Layer 2\n## Layer 3\n", encoding="utf-8")
+            ok_bad, errs_bad = pm.validate_report_markdown(bad_rep, results_json=cur_res, baseline_json=base_res)
+            self.assertFalse(ok_bad)
+            self.assertTrue(any("<fill" in e for e in errs_bad))
+            self.assertTrue(any("Post-Mortem Disposition Gate" in e for e in errs_bad))
+            self.assertTrue(any("unsupported_spec_or_hl" in e for e in errs_bad))
+
+            good_rep = root / "good.md"
+            good_rep.write_text(
+                "# Report\n## Layer 1\nzfd astra unsupported_spec_or_hl spec_depth_limit\n"
+                "## Layer 2\nClean.\n## Layer 3\nDone.\n### Post-Mortem Disposition Gate\n",
+                encoding="utf-8",
+            )
+            ok_good, errs_good = pm.validate_report_markdown(good_rep, results_json=cur_res, baseline_json=base_res)
+            self.assertTrue(ok_good, errs_good)
+
 
 if __name__ == "__main__":
     unittest.main()

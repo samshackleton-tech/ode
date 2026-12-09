@@ -161,7 +161,153 @@ def _read_text_limited(path: pathlib.Path, limit: int = 2400) -> str:
         return ""
 
 
-def extract_postmortem_dossier(run_dir: pathlib.Path, results_json: pathlib.Path | None = None) -> dict:
+def _extract_loaded_files(cell: dict) -> list[str]:
+    out: list[str] = []
+    for ld in cell.get("experience_loads") or []:
+        if isinstance(ld, dict) and isinstance(ld.get("loaded"), list):
+            out.extend(str(x) for x in ld["loaded"])
+        elif isinstance(ld, dict):
+            fnm = ld.get("file") or ld.get("name")
+            if fnm:
+                out.append(str(fnm))
+        elif ld:
+            out.append(str(ld))
+    return out
+
+
+def compute_baseline_delta(results_json: pathlib.Path, baseline_json: pathlib.Path) -> dict:
+    """Compute paired cell-flip and round-category deltas between two Crucible results JSONs."""
+    with results_json.open("r", encoding="utf-8") as f:
+        cur = json.load(f)
+    with baseline_json.open("r", encoding="utf-8") as f:
+        base = json.load(f)
+
+    def _cell_map(rj: dict) -> dict[tuple[str, str, str, str], dict]:
+        return {
+            (str(c.get("task", "")), str(c.get("model", "")), str(c.get("target", "")), str(c.get("arm", ""))): c
+            for c in (rj.get("cells") or [])
+        }
+
+    bm, cm = _cell_map(base), _cell_map(cur)
+    shared = sorted(set(bm) & set(cm))
+    pass_to_fail, fail_to_pass, both_pass = [], [], []
+    base_cats: collections.Counter = collections.Counter()
+    cur_cats: collections.Counter = collections.Counter()
+
+    for key in shared:
+        bc, cc = bm[key], cm[key]
+        bok, cok = bool(bc.get("strict_pass")), bool(cc.get("strict_pass"))
+        br = list(bc.get("round_categories") or [])
+        cr = list(cc.get("round_categories") or [])
+        for cat in br:
+            base_cats[str(cat)] += 1
+        for cat in cr:
+            cur_cats[str(cat)] += 1
+        rec = {
+            "task": key[0], "model": _short_model(key[1]), "target": key[2], "arm": key[3],
+            "baseline_rounds": br, "current_rounds": cr,
+        }
+        if bok and not cok:
+            pass_to_fail.append(rec)
+        elif not bok and cok:
+            fail_to_pass.append(rec)
+        elif bok and cok:
+            both_pass.append(rec)
+
+    cat_deltas = []
+    for cat in sorted(set(base_cats) | set(cur_cats)):
+        b_n, c_n = int(base_cats[cat]), int(cur_cats[cat])
+        if b_n or c_n:
+            cat_deltas.append({"category": cat, "baseline": b_n, "current": c_n, "delta": c_n - b_n})
+    cat_deltas.sort(key=lambda x: (-abs(x["delta"]), x["category"]))
+
+    return {
+        "baseline_file": baseline_json.name,
+        "current_file": results_json.name,
+        "matched_cells": len(shared),
+        "baseline_passes": sum(1 for k in shared if bm[k].get("strict_pass")),
+        "current_passes": sum(1 for k in shared if cm[k].get("strict_pass")),
+        "baseline_cost_usd": round(float(base.get("total_cost_usd") or 0.0), 4),
+        "current_cost_usd": round(float(cur.get("total_cost_usd") or 0.0), 4),
+        "baseline_wall_s": round(float(base.get("wall_s") or base.get("elapsed_s") or 0.0), 1),
+        "current_wall_s": round(float(cur.get("wall_s") or cur.get("elapsed_s") or 0.0), 1),
+        "pass_to_fail": pass_to_fail,
+        "fail_to_pass": fail_to_pass,
+        "both_pass": both_pass,
+        "category_deltas": cat_deltas,
+    }
+
+
+def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
+    """Audit exp_selfload file-loading behavior against matched exp_prompt cells."""
+    by_arm_key: dict[tuple[str, str, str, str], dict] = {}
+    for jp, j in cell_files:
+        cid = j.get("cell_id") or jp.stem
+        task = j.get("task") or cid.split("__")[0]
+        model = j.get("model") or (cid.split("__")[1] if "__" in cid else "unknown")
+        target = j.get("target") or (cid.split("__")[2] if len(cid.split("__")) > 2 else "unknown")
+        arm = j.get("arm") or (cid.split("__")[3] if len(cid.split("__")) > 3 else "")
+        by_arm_key[(task, model, target, arm)] = {
+            "cell_id": cid, "task": task, "model": _short_model(model), "target": target, "arm": arm,
+            "strict_pass": bool(j.get("strict_pass")), "loaded": _extract_loaded_files(j),
+            "total_s": round(float(j.get("total_api_s") or 0.0) + float(j.get("total_tool_s") or 0.0), 1),
+        }
+
+    sl_cells = [v for k, v in sorted(by_arm_key.items()) if k[3] == "exp_selfload"]
+    if not sl_cells:
+        return {}
+    zero_load, wrong_target, skipped_notes, zero_load_prompt_passed = [], [], [], []
+    faster_pairs, matched_pairs, prompt_passes, sl_passes = 0, 0, 0, 0
+    prompt_s_list, sl_s_list = [], []
+
+    for c in sl_cells:
+        loaded = c["loaded"]
+        other_tgt = "x86_64" if c["target"] == "arm64" else ("arm64" if c["target"] == "x86_64" else "")
+        if not loaded:
+            zero_load.append(c["cell_id"])
+        if "field_notes.md" not in loaded:
+            skipped_notes.append(c["cell_id"])
+        if other_tgt:
+            bad = [f for f in loaded if f"__{other_tgt}." in f]
+            if bad:
+                wrong_target.append({"cell_id": c["cell_id"], "target": c["target"], "loaded": bad})
+        sl_passes += 1 if c["strict_pass"] else 0
+        # Match against exp_prompt twin
+        twin = next(
+            (v for (t, _m, tg, a), v in by_arm_key.items()
+             if a == "exp_prompt" and t == c["task"] and tg == c["target"] and v["model"] == c["model"]),
+            None,
+        )
+        if twin is not None:
+            matched_pairs += 1
+            prompt_passes += 1 if twin["strict_pass"] else 0
+            prompt_s_list.append(twin["total_s"])
+            sl_s_list.append(c["total_s"])
+            if c["total_s"] < twin["total_s"]:
+                faster_pairs += 1
+            if twin["strict_pass"] and not c["strict_pass"] and not loaded:
+                zero_load_prompt_passed.append(c["cell_id"])
+
+    return {
+        "n_selfload_cells": len(sl_cells),
+        "selfload_passes": sl_passes,
+        "matched_prompt_pairs": matched_pairs,
+        "prompt_passes": prompt_passes,
+        "selfload_faster_pairs": faster_pairs,
+        "selfload_mean_s": round(statistics.mean(sl_s_list), 1) if sl_s_list else 0.0,
+        "prompt_mean_s": round(statistics.mean(prompt_s_list), 1) if prompt_s_list else 0.0,
+        "zero_load_cells": zero_load,
+        "skipped_field_notes": skipped_notes,
+        "wrong_target_loads": wrong_target,
+        "zero_load_where_prompt_passed": zero_load_prompt_passed,
+    }
+
+
+def extract_postmortem_dossier(
+    run_dir: pathlib.Path,
+    results_json: pathlib.Path | None = None,
+    baseline_json: pathlib.Path | None = None,
+) -> dict:
     """Deterministically build 100%-coverage failure clusters, Step 5 meta/latency
     profiles, Step 9 passing-code anomalies, and required disposition items."""
     cell_files = _load_cell_files(run_dir)
@@ -391,6 +537,33 @@ def extract_postmortem_dossier(run_dir: pathlib.Path, results_json: pathlib.Path
                     "examples": [sc["cell_id"]], "status": "open", "note": "", "commit": "", "proposal_path": "",
                 })
 
+    selfload_audit = extract_selfload_audit(cell_files)
+    res_p = results_json
+    if res_p is None:
+        cands = sorted(run_dir.glob("results-*.json"))
+        res_p = cands[0] if cands else None
+    baseline_delta = (
+        compute_baseline_delta(res_p, baseline_json)
+        if (baseline_json is not None and res_p is not None and baseline_json.is_file() and res_p.is_file())
+        else None
+    )
+    if baseline_delta:
+        for cd in baseline_delta["category_deltas"]:
+            if cd["category"] not in ("passed", "pass") and cd["delta"] >= 5:
+                required_dispositions.append({
+                    "id": f"surge:{cd['category']}", "kind": "category_surge", "category": cd["category"],
+                    "count": cd["current"], "final_round_count": 0,
+                    "summary": f"{cd['category']} jumped {cd['baseline']} -> {cd['current']} ({cd['delta']:+d}) vs {baseline_delta['baseline_file']}",
+                    "examples": [baseline_delta["baseline_file"]], "status": "open", "note": "", "commit": "", "proposal_path": "",
+                })
+    for cid in (selfload_audit.get("zero_load_where_prompt_passed") or []):
+        required_dispositions.append({
+            "id": f"selfload_zero:{cid}", "kind": "selfload_zero_load", "category": "meta_selfload",
+            "count": 1, "final_round_count": 1,
+            "summary": f"{cid} loaded 0 experience files while its matched exp_prompt twin passed",
+            "examples": [cid], "status": "open", "note": "", "commit": "", "proposal_path": "",
+        })
+
     return {
         "run_dir": str(run_dir),
         "n_cells": len(all_cells_meta),
@@ -398,6 +571,8 @@ def extract_postmortem_dossier(run_dir: pathlib.Path, results_json: pathlib.Path
         "n_failing_rounds": sum(cl["count"] for cl in clusters),
         "n_clusters": len(clusters),
         "median_cell_total_s": round(median_cell_s, 1),
+        "baseline_delta": baseline_delta,
+        "selfload_audit": selfload_audit,
         "failure_clusters": clusters,
         "meta_profile": {
             "by_model_task": by_mt,
@@ -412,6 +587,67 @@ def extract_postmortem_dossier(run_dir: pathlib.Path, results_json: pathlib.Path
     }
 
 
+def format_baseline_delta_markdown(bd: dict) -> str:
+    if not bd:
+        return ""
+    lines = [
+        f"### Paired Baseline Delta (`{bd['baseline_file']}` -> `{bd['current_file']}`)",
+        f"- **Matched cells:** {bd['matched_cells']} | **Strict passes:** {bd['baseline_passes']} -> **{bd['current_passes']}** "
+        f"({bd['current_passes'] - bd['baseline_passes']:+d}) | "
+        f"**Spend:** `${bd['baseline_cost_usd']:.2f}` -> `${bd['current_cost_usd']:.2f}`",
+    ]
+    if bd["fail_to_pass"]:
+        lines.append("- **FAIL -> PASS flips:** " + ", ".join(
+            f"`{r['task']}`/{r['model']}/{r['target']}/{r['arm']}" for r in bd["fail_to_pass"]
+        ))
+    if bd["pass_to_fail"]:
+        lines.append("- **PASS -> FAIL flips:**")
+        for r in bd["pass_to_fail"]:
+            lines.append(
+                f"  - `{r['task']}` `{r['model']}` `{r['target']}` `{r['arm']}`: "
+                f"`{r['baseline_rounds']}` -> `{r['current_rounds']}`"
+            )
+    if bd["both_pass"]:
+        lines.append("- **Passing in both:** " + ", ".join(
+            f"`{r['task']}`/{r['model']}/{r['target']}/{r['arm']}" for r in bd["both_pass"]
+        ))
+    lines += [
+        "",
+        "| Failure / Round Category | Baseline | Current | Delta |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for cd in bd["category_deltas"]:
+        if cd["delta"] != 0 or cd["current"] >= 4:
+            lines.append(f"| `{cd['category']}` | {cd['baseline']} | {cd['current']} | **{cd['delta']:+d}** |")
+    return "\n".join(lines) + "\n"
+
+
+def format_selfload_audit_markdown(sa: dict) -> str:
+    if not sa:
+        return ""
+    lines = [
+        "### Self-Load Experience Audit (`exp_selfload` vs `exp_prompt`)",
+        f"- **Matched pairs:** {sa['matched_prompt_pairs']} | "
+        f"**Passes:** `exp_selfload` {sa['selfload_passes']}/{sa['n_selfload_cells']} vs `exp_prompt` {sa['prompt_passes']}/{sa['matched_prompt_pairs']} | "
+        f"**Latency:** `exp_selfload` faster on {sa['selfload_faster_pairs']}/{sa['matched_prompt_pairs']} pairs "
+        f"({sa['selfload_mean_s']}s vs {sa['prompt_mean_s']}s mean)",
+        f"- **Zero-file loads (`[]`):** {len(sa['zero_load_cells'])}/{sa['n_selfload_cells']}"
+        + (f" ({', '.join(f'`{c}`' for c in sa['zero_load_cells'])})" if sa["zero_load_cells"] else ""),
+        f"- **Skipped `field_notes.md`:** {len(sa['skipped_field_notes'])}/{sa['n_selfload_cells']}",
+    ]
+    if sa["zero_load_where_prompt_passed"]:
+        lines.append(
+            "- **Zero-load where `exp_prompt` twin PASSED:** "
+            + ", ".join(f"`{c}`" for c in sa["zero_load_where_prompt_passed"])
+        )
+    if sa["wrong_target_loads"]:
+        lines.append(
+            f"- **Opposite-ISA example loads ({len(sa['wrong_target_loads'])}):** "
+            + ", ".join(f"`{w['cell_id']}` loaded {w['loaded']}" for w in sa["wrong_target_loads"][:6])
+        )
+    return "\n".join(lines) + "\n"
+
+
 def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
     """Format the deterministic full-coverage dossier as compact markdown for sub-agents."""
     lines = [
@@ -422,6 +658,12 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
         f"**Median cell total:** {dossier['median_cell_total_s']} s | "
         f"**Required dispositions:** {len(dossier['required_dispositions'])}",
         "",
+    ]
+    if dossier.get("baseline_delta"):
+        lines += [format_baseline_delta_markdown(dossier["baseline_delta"]).rstrip(), ""]
+    if dossier.get("selfload_audit"):
+        lines += [format_selfload_audit_markdown(dossier["selfload_audit"]).rstrip(), ""]
+    lines += [
         "## A. Step 5 Meta / Latency / Token Profile (by Model x Task)",
         "| Model | Task | Pass | $ | API/cell | API p50/p95/max (r) | Tool/cell (max r) | Prompt R1->R5 | Comp mean/max | Finish |",
         "| --- | --- | ---: | ---: | ---: | --- | --- | --- | --- | --- |",
@@ -871,6 +1113,7 @@ def run_postmortem(
     *,
     repo_root: pathlib.Path | None = None,
     results_json: pathlib.Path | None = None,
+    baseline_json: pathlib.Path | None = None,
     model_override: str | None = None,
     only_tags: list[str] | None = None,
     max_turns: int = 14,
@@ -881,7 +1124,7 @@ def run_postmortem(
 ) -> dict:
     """Run deterministic dossier extraction + parallel Option B tool-using sub-agents."""
     repo = (repo_root or ROOT).resolve()
-    dossier = extract_postmortem_dossier(run_dir, results_json=results_json)
+    dossier = extract_postmortem_dossier(run_dir, results_json=results_json, baseline_json=baseline_json)
     jobs = build_postmortem_jobs(dossier, model_override=model_override)
     if only_tags:
         want = set(only_tags)
@@ -1027,6 +1270,95 @@ def format_dispositions_markdown(disp_data: dict) -> str:
             f"`{it.get('status')}` | {ref_note} |"
         )
     return "\n".join(lines) + "\n"
+
+
+def format_empirical_brief(
+    run_id: str,
+    results_json: pathlib.Path,
+    *,
+    baseline_json: pathlib.Path | None = None,
+    run_dir: pathlib.Path | None = None,
+    disp_data: dict | None = None,
+) -> str:
+    """Emit a concise, ready-to-deliver 3-layer empirical synthesis from run artifacts."""
+    with results_json.open("r", encoding="utf-8") as f:
+        rj = json.load(f)
+    cells = rj.get("cells") or []
+    passes = sum(1 for c in cells if c.get("strict_pass"))
+    cost = float(rj.get("total_cost_usd") or 0.0)
+    lines = [
+        f"## Empirical Learning Brief: `{run_id}`",
+        f"- **Strict passes:** {passes}/{len(cells)} | **Verify2:** {rj.get('verify2_passes', 0)} | "
+        f"**Native:** {rj.get('native_passes', 0)} | **Spend:** `${cost:.2f}`",
+    ]
+    if baseline_json is not None and baseline_json.is_file():
+        bd = compute_baseline_delta(results_json, baseline_json)
+        lines += ["", format_baseline_delta_markdown(bd).rstrip()]
+    if run_dir is not None and run_dir.is_dir():
+        sa = extract_selfload_audit(_load_cell_files(run_dir))
+        if sa:
+            lines += ["", format_selfload_audit_markdown(sa).rstrip()]
+    if disp_data and disp_data.get("items"):
+        items = disp_data["items"]
+        counts = collections.Counter(str(it.get("status") or "open") for it in items)
+        lines += [
+            "",
+            "### Learning-Loop Closure Breakdown",
+            f"- **Dispositions ({len(items)} total):** "
+            + ", ".join(f"`{k}`={v}" for k, v in sorted(counts.items())),
+        ]
+        for st, hdr in (("fixed", "Landed fixes"), ("proposal", "Written proposals"), ("deferred", "Deferred meta items")):
+            sub = [it for it in items if it.get("status") == st]
+            if sub:
+                lines.append(f"- **{hdr} ({len(sub)}):**")
+                for it in sub[:8]:
+                    ref = it.get("commit") or it.get("proposal_path") or ""
+                    ref_s = f" [`{ref}`]" if ref else ""
+                    lines.append(f"  - `{it['id']}`{ref_s}: {str(it.get('note') or '')[:140]}")
+    return "\n".join(lines) + "\n"
+
+
+def validate_report_markdown(
+    report_path: pathlib.Path,
+    *,
+    postmortem_dir: pathlib.Path | None = None,
+    results_json: pathlib.Path | None = None,
+    baseline_json: pathlib.Path | None = None,
+) -> tuple[bool, list[str]]:
+    """Mechanically verify a completed Step 10 Crucible report before publication or user delivery."""
+    errors: list[str] = []
+    if not report_path.is_file():
+        return False, [f"report not found: {report_path}"]
+    txt = report_path.read_text(encoding="utf-8")
+    if re.search(r"<fill\b", txt, re.I):
+        errors.append("report still contains open `<fill ...>` scaffold placeholder(s)")
+    for label, pat in (
+        ("Layer 1 / Meta", r"(Layer\s*1|##\s*1\.\s*Meta)"),
+        ("Layer 2 / Toolchain", r"(Layer\s*2|##\s*2\.\s*Ode Toolchain)"),
+        ("Layer 3 / Language & RCA", r"(Layer\s*3|##\s*3\.\s*Ode Language)"),
+        ("Post-Mortem Disposition Gate", r"Post-Mortem Disposition Gate"),
+    ):
+        if not re.search(pat, txt, re.I):
+            errors.append(f"report missing required section: {label}")
+    if postmortem_dir is not None:
+        ok, pm_errs, _ = validate_postmortem_gate(postmortem_dir)
+        if not ok:
+            errors.extend(pm_errs)
+    if baseline_json is not None and results_json is not None:
+        bd = compute_baseline_delta(results_json, baseline_json)
+        for cd in bd["category_deltas"]:
+            if cd["category"] not in ("passed", "pass") and abs(cd["delta"]) >= 5:
+                if cd["category"] not in txt:
+                    errors.append(
+                        f"report omits major paired category shift `{cd['category']}` "
+                        f"({cd['baseline']} -> {cd['current']}, {cd['delta']:+d})"
+                    )
+        for flip in bd["pass_to_fail"]:
+            if flip["task"] not in txt or flip["model"] not in txt:
+                errors.append(
+                    f"report omits PASS->FAIL flip `{flip['task']}` / `{flip['model']}`"
+                )
+    return (len(errors) == 0), errors
 
 
 
