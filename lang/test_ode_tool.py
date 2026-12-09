@@ -387,6 +387,128 @@ fn f(a: n bytes, n: number)
         self.assertIn("tail byte stores", h_loop)
         self.assertIn("writes out[j ..]", h_loop)
 
+    def test_c13_step78_diagnostics_and_parser_fixes(self):
+        import ode_hl, ode_tool, ode_unified
+        # 1. `kind` works as a runtime/spec parameter & variable name while top-level `kind NAME: cv` still works
+        src_kind = (
+            "def f_list(kind) { [kind % 256 for i in 0..4] }\n"
+            "fn write_k(out: 4 bytes, kind: u64)\n"
+            "  requires kind < 256\n"
+            "  ensures out = f_list(kind)\n"
+            "{\n"
+            "  for i in 0..4\n"
+            "    writes out[.. i] = f_list(kind)\n"
+            "  {\n"
+            "    out[i] := kind\n"
+            "  }\n"
+            "}\n"
+        )
+        p_kind = ode_unified.parse_unified(src_kind, src="<kind>")
+        ode_unified.target_source_view(p_kind, "x86_64", "<kind>")
+        # 2. Misplaced `writes` keyword in parameter list rejected at signature line
+        src_bad_param = (
+            "def z() { [0 for i in 0..8] }\n"
+            "fn bad_p(writes r: 8 bytes)\n"
+            "  ensures r = z()\n"
+            "{\n"
+            "  return\n"
+            "}\n"
+        )
+        with self.assertRaises(ode_unified.UnifiedErr) as c_bp:
+            ode_unified.parse_unified(src_bad_param, src="<bp>")
+        self.assertIn("cannot start with `writes`", str(c_bp.exception))
+        self.assertIn("line 2", str(c_bp.exception))
+        # 3. Variable-length writable byte output rejected at fn signature with source line
+        src_dyn_out = (
+            "def z(n) { [0 for i in 0..4] }\n"
+            "fn clear_bytes(dst: n bytes, n: number)\n"
+            "  ensures dst = z(n)\n"
+            "{\n"
+            "  return\n"
+            "}\n"
+        )
+        with self.assertRaises(ode_unified.UnifiedErr) as c_do:
+            ode_unified.parse_unified(src_dyn_out, src="<do>")
+        self.assertIn("fixed literal byte count", str(c_do.exception))
+        self.assertIn("line 2", str(c_do.exception))
+        # 4. Phase-aware `a byte of the run is not known written` hints
+        h_wide = ode_tool._diagnostic_hint(
+            "refused: a place: a byte of the run is not known written (run out, offset 0, phase ensures-return)",
+            target="arm64",
+            info={"hl_meta": {"loops": []}, "line_map": [{"hl_src": "out.u64(0) := v"}]},
+            contract={"leaves": [{"name": "out"}]},
+            row={"line": 10, "hl_src": "out.u64(0) := v"},
+        )
+        self.assertIn("word mode", h_wide)
+        self.assertNotIn("off-by-one loop strides", h_wide)
+        h_empty = ode_tool._diagnostic_hint(
+            "refused: a place: a byte of the run is not known written (run out, offset 0, phase ensures-return)",
+            target="x86_64",
+            info={"hl_meta": {"loops": []}, "line_map": [{"hl_src": "return"}]},
+            contract={"leaves": [{"name": "out"}]},
+            row={"line": 5, "hl_src": "return"},
+        )
+        self.assertIn("no store or byte-ensuring call", h_empty)
+        h_loop_cl = ode_tool._diagnostic_hint(
+            "refused: a place: a byte of the run is not known written (run dst, offset 0, phase ensures-return)",
+            target="x86_64",
+            info={"hl_meta": {"loops": [{"line": 3, "end_line": 6, "writes": []}]}, "line_map": [{"hl_src": "dst[0] := 1"}]},
+            contract={"leaves": [{"name": "dst"}]},
+            row={"line": 8, "hl_src": "dst[2] := 0"},
+        )
+        self.assertIn("runtime loops clear earlier individual byte writes", h_loop_cl)
+        # 5. `_matching_spec_comparisons(..., require_var_overlap=True)` suppresses other constant-only hits
+        spec_txt = "def header_sz(fcs_sz) {\n  if fcs_sz == 8 then 10 else 2\n}\ndef check_sn(sn) {\n  if sn < 8 then 0 else 1\n}\n"
+        hits = ode_tool._matching_spec_comparisons(spec_txt, [[-8, 1]], goal_vars=["sn"], require_var_overlap=True)
+        self.assertTrue(any("sn < 8" in h for h in hits), hits)
+        self.assertFalse(any("fcs_sz == 8" in h for h in hits), hits)
+        # 6. Implicit epilogue `ret` without loops emits function-exit site note
+        notes = ode_tool._obligation_site_notes(
+            "need same", "arm64",
+            {"hl_meta": {"loops": []}},
+            {"asm": "ret", "hl_src": "out[31] := 0", "line": 46},
+            {"kind": "same", "goals": ["v0 >= v1"]},
+        )
+        self.assertTrue(any("function exit" in n for n in notes), notes)
+        # 7. `spec_fact_form` names exact offending `maintains` clause
+        h_sf = ode_tool._diagnostic_hint(
+            "refused: a use of a definition can only be said to be equal to a number",
+            target="arm64",
+            info={"hl_meta": {"loops": [{"line": 30, "maintains": ["i <= 256", "i >= spec.zhl_sym_off(i)"]}]}},
+            contract=None,
+            row={"line": 30},
+        )
+        self.assertIn("i >= spec.zhl_sym_off(i)", h_sf)
+        # 8. `a list is expected` on inline comprehension gives named-def repair
+        h_list = ode_tool._diagnostic_hint(
+            "refused: a list is expected",
+            target="x86_64",
+            info={"hl_meta": {"loops": []}},
+            contract={"leaves": [{"name": "dst", "expr": ("each", ("num", 0), "i", ("num", 0), ("num", 32))}]},
+            row={"line": 20},
+        )
+        self.assertIn("named list-producing specification `def`", h_list)
+        # 9. Allocator never suggests invalid `var result of ...` for `__call_` temporaries, and trial wording is honest
+        src_nest = (
+            "def f(a) { a }\n"
+            "fn g(x: u64) -> u64\n  returns f(x)\n  trace depends on x\n{\n  return x\n}\n"
+            "fn h(a: u64, b: u64, c: u64, d: u64, e: u64, p: u64, q: u64, r: u64) -> u64\n"
+            "  returns a\n  trace depends on a, b, c, d, e, p, q, r\n{\n  return a\n}\n"
+            "fn caller(a: u64) -> u64\n"
+            "  returns f(a)\n"
+            "  requires a < 10\n"
+            "  trace depends on a\n"
+            "{\n"
+            "  return h(g(a), g(a + 1), g(a + 2), g(a + 3), g(a + 4), g(a + 5), g(a + 6), g(a + 7))\n"
+            "}\n"
+        )
+        with self.assertRaises(ode_unified.UnifiedErr) as c_al:
+            ode_unified.target_source_view(ode_unified.parse_unified(src_nest, src="<al>", c_abi_fn="g"), "x86_64", "<al>")
+        al_msg = str(c_al.exception)
+        self.assertNotIn("var result of g(", al_msg)
+        self.assertNotIn("make room for it", al_msg)
+        self.assertIn("trial:", al_msg)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -213,9 +213,10 @@ def _reachable_defs_for_contract(spec_text, contract):
     return reach
 
 
-def _matching_spec_comparisons(spec_text, raw_goals, contract=None):
+def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=None, require_var_overlap=False):
     """Find up to 3 `def` comparisons in `spec_text` testing the same integer constant as a `need compare` goal,
-    scoped to `def`s reachable from `contract` when known."""
+    scoped to `def`s reachable from `contract` when known. When `require_var_overlap` is set (for `need below`),
+    omit other spec conditions that only share a bare integer constant."""
     if not spec_text or not raw_goals:
         return []
     reachable = _reachable_defs_for_contract(spec_text, contract)
@@ -227,6 +228,9 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None):
         if len(nz) == 1 and abs(nz[0]) == 1:
             consts.add(abs(row[0]))
     if not consts:
+        return []
+    gvars = {v for v in (goal_vars or ()) if v and not re.fullmatch(r"v\d+", v)}
+    if require_var_overlap and not gvars:
         return []
     # Resolve `const NAME = INT` declarations in `spec_text` so comparisons like `op == OP_EXIT`
     # match goal constant `149` even when the spec uses symbolic constants.
@@ -266,6 +270,8 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None):
                     hit_m = m_cmp
                     break
             if hit_tok is not None:
+                if require_var_overlap and not any(re.search(rf"\b{re.escape(gv)}\b", s) for gv in gvars):
+                    continue
                 note = f"  ({hit_tok} = {k})" if hit_tok != str(k) else ""
                 if len(s) <= 110:
                     disp = s
@@ -1228,8 +1234,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         if is_hl:
             return (
-                "hint: the prover cannot tell which branch of the spec's `if` holds here; add an explicit `if` guard or `select(...)`, "
-                "or state the distinguishing bound in `maintains` / `join maintains ...`"
+                "hint: this bound or specification condition is not entailed here; add an explicit `if` guard establishing it "
+                "or state the bound in `maintains` / `join maintains ...`"
             )
         return (
             "hint: if a specification `if` condition tests this inequality, test it with a branch or conditional select "
@@ -1353,10 +1359,23 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: a helper `fn` with `ensures out = ...` cannot also return a value (`-> u64` / `returns ...`); "
             "make the byte-writing helper return `void` (omit `->` and `returns`) and have the caller return the status value after calling it"
         )
-    if "a use of a definition can only be said to be equal to a number" in reason:
+    if ("a use of a definition can only be said to be equal to a number" in reason
+            or "two uses of definitions can only be said to be equal" in reason):
+        bad_cl = None
+        if isinstance(info, dict) and isinstance(row, dict):
+            rl = row.get("line")
+            for lp in ((info.get("hl_meta") or {}).get("loops") or ()):
+                if rl is None or lp.get("line") == rl:
+                    for mc in (lp.get("maintains") or ()):
+                        if re.search(r"(?:<=|>=|<|>)", mc) and "(" in mc:
+                            bad_cl = mc.strip()
+                            break
+                if bad_cl:
+                    break
+        cl_note = f" (offending clause: `{bad_cl}`)" if bad_cl else ""
         return (
-            "hint: `maintains` and `join maintains` can only equate a `spec.def(...)` call (`v == spec.f(...)` or `spec.f(...) == K`), "
-            "not compare it with `<`, `<=`, `>`, or `>=` — bind a local variable `let v := ...` and maintain `v == spec.f(...)` plus `v < bound`"
+            f"hint: `maintains` and `join maintains` can only equate a `spec.def(...)` call (`v == spec.f(...)` or `spec.f(...) == K`), "
+            f"not compare it with `<`, `<=`, `>`, or `>=`{cl_note} — bind a local variable `let v := ...` and maintain `v == spec.f(...)` plus `v < bound`"
         )
     if "lt or ge is expected" in reason:
         return (
@@ -1377,6 +1396,17 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "fill a local `buf` via a byte-ensuring helper call (`ensures out = f(...)`) or `unroll`"
         )
     if "a list is expected" in reason:
+        leaves = _cget(contract, "leaves") or []
+        for lv in leaves:
+            ex = lv.get("expr") if isinstance(lv, dict) else None
+            if (isinstance(ex, (tuple, list)) and len(ex) >= 1 and ex[0] in ("each", "list")) or (
+                isinstance(ex, str) and "[" in ex and "for" in ex
+            ):
+                rnm = lv.get("name") or "out"
+                return (
+                    f"hint: `ensures {rnm} = ...` requires a named list-producing specification `def` call (`f(args)`), "
+                    f"not an inline `[ ... for ... ]` list literal — define `def f(args) {{ [ expr for i in 0..N ] }}` and write `ensures {rnm} = f(args)`"
+                )
         return _unwritten_list_hint(info, contract, row, is_hl)
     if "bytes of the frame that are not known words" in reason:
         loops = (info.get("hl_meta") or {}).get("loops") if (info and isinstance(info.get("hl_meta"), dict)) else []
@@ -1500,9 +1530,38 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "define `def f(args) { [ expr for i in 0..N ] }` and call `f(args)`"
         )
     if "a byte of the run is not known written" in reason:
+        m_run = re.search(r"\(run\s+([A-Za-z_]\w*),\s*offset\s+(\d+),\s*phase\s+([^)]+)\)", reason)
+        rnm = m_run.group(1) if m_run else "out"
+        off_s = m_run.group(2) if m_run else "0"
+        phase_s = m_run.group(3).strip() if m_run else ""
+        if is_hl and phase_s == "ensures-return":
+            srcs = [str(r.get("hl_src") or "") for r in (info.get("line_map") or ()) if r.get("hl_src")]
+            has_wide = any(re.search(rf"\b{re.escape(rnm)}\.u(?:32|64)\s*\(", s) and ":=" in s for s in srcs)
+            has_byte = any(re.search(rf"\b{re.escape(rnm)}\s*\[", s) and ":=" in s for s in srcs)
+            has_call_out = any(re.search(rf"\([^)]*\b{re.escape(rnm)}\b", s) for s in srcs)
+            loops = (info.get("hl_meta") or {}).get("loops") or []
+            has_writes_lp = any(lp.get("writes") for lp in loops)
+            if has_wide and not has_byte and not has_writes_lp:
+                return (
+                    f"hint: at `ensures {rnm} = ...` return (offset {off_s}), aligned `{rnm}.u32(...)` / `{rnm}.u64(...)` "
+                    f"stores without prior byte stores or a `writes` loop record in word mode rather than byte mode — "
+                    f"store individual bytes (`{rnm}[i] := ...`), write `{rnm}` via a runtime loop with `writes {rnm}[.. j] = ...`, "
+                    f"or use a `words32` word-array contract"
+                )
+            if not has_wide and not has_byte and not has_call_out:
+                return (
+                    f"hint: at `ensures {rnm} = ...` return (offset {off_s}), no store or byte-ensuring call writes `{rnm}` on this path — "
+                    f"store every required byte of `{rnm}` before returning"
+                )
+            if loops and not has_writes_lp:
+                return (
+                    f"hint: at `ensures {rnm} = ...` return (offset {off_s}), runtime loops clear earlier individual byte writes unless carried by `writes` — "
+                    f"add `writes {rnm}[.. j] = ...` to the loop writing `{rnm}`, or store fixed bytes of `{rnm}` after the loop"
+                )
         return (
-            "hint: `writes out[.. i] = f(args)` requires every byte in `0..i-1` to be stored before reaching this loop head or `return` — "
-            "check for off-by-one loop strides, trailing bytes not yet stored, or mixing word and byte stores to the same output buffer"
+            f"hint: `{rnm}` offset {off_s} is not known written at this `{phase_s or 'place'}` — "
+            f"every required byte must be stored before reaching the loop head or `return` "
+            f"(check for off-by-one loop strides, missing trailing bytes, or a loop without `writes` clearing earlier stores)"
         )
     if "definitions opened one inside another, too many deep" in reason:
         return (
@@ -1732,6 +1791,15 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
                 )
             return notes
 
+    # 3b. Implicit function exit `ret` when there are no loops (lowered `ret` inherits the final statement's line)
+    if asm_s == "ret" and not loops:
+        src_txt = (row.get("hl_src") or "").strip()
+        if src_txt and not re.search(r"\breturn\b", src_txt):
+            notes.append(
+                "  obligation site: function exit (checking contract `ensures`/`returns`; implicit `ret` is attached to the final statement above)"
+            )
+            return notes
+
     # 4. Call-site obligation (`call`/`bl`)
     called = _called(asm_s)
     if called and arith and arith.get("kind") == "entail":
@@ -1829,7 +1897,15 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             for g in arith["goals"]:
                 out.append(f"  cannot show: {g}")
             if arith["kind"] == "below":
-                spec_hits = _matching_spec_comparisons(spec_text, arith.get("raw_goals"), contract)
+                gvars = []
+                for g in arith["goals"]:
+                    gvars.extend(re.findall(r"\(([A-Za-z_]\w*)\)", g))
+                    for tok in re.findall(r"\b([A-Za-z_]\w*)\b", g):
+                        if not re.fullmatch(r"(?:v\d+|r\d+[a-z]*|x\d+|w\d+|rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp)", tok):
+                            gvars.append(tok)
+                spec_hits = _matching_spec_comparisons(
+                    spec_text, arith.get("raw_goals"), contract, goal_vars=gvars, require_var_overlap=True
+                )
                 if spec_hits:
                     out.append("  matching spec condition(s):")
                     for sh in spec_hits:

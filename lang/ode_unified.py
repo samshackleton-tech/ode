@@ -1850,11 +1850,31 @@ def _parse_single_unified(text, src="<ode>"):
             parsed_fn_params = ode_hl.parse_param_list(raw_params_text)
             pnames_set = {nm for nm, _ in parsed_fn_params}
             if fn_cerr is None:
+                for pname_i, pty_i in parsed_fn_params:
+                    m_kw = re.match(r"^(writes|ensures|requires|returns|mut|in|inout)\s+([A-Za-z_][A-Za-z0-9_]*)$", pname_i.strip())
+                    if m_kw:
+                        kw_bad, real_nm = m_kw.group(1), m_kw.group(2)
+                        fn_cerr = (
+                            f"{src}: line {line_no}: `fn {fname}`: parameter `{pname_i}: {pty_i}` cannot start with `{kw_bad}` "
+                            f"(only `stack` / `stack(arch)` is allowed before a parameter name; write `{real_nm}: {pty_i}` "
+                            f"and declare output behavior in `ensures {real_nm} = ...` or `writes {real_nm}`)"
+                        )
+                        break
+            if fn_cerr is None:
                 try:
                     ode_hl.parse_param_storage(raw_params_text, src=f"{src}: line {line_no}")
                 except ode_hl.HLErr as exc:
                     fn_cerr = str(exc)
             if fn_cerr is None:
+                written_param_nms = set()
+                for cl_l in clauses_text.splitlines():
+                    cs_w = _strip_line_comment(cl_l).strip()
+                    m_ew = re.match(r"^ensures\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]]*\])?\s*=(?!=)", cs_w)
+                    if m_ew:
+                        written_param_nms.add(m_ew.group(1))
+                    m_sw = re.match(r"^writes\s+([A-Za-z_][A-Za-z0-9_]*)\b", cs_w)
+                    if m_sw:
+                        written_param_nms.add(m_sw.group(1))
                 for pname_i, pty_i in parsed_fn_params:
                     m_blen = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s+bytes$", pty_i.strip())
                     if m_blen and m_blen.group(1) not in pnames_set:
@@ -1862,6 +1882,13 @@ def _parse_single_unified(text, src="<ode>"):
                         fn_cerr = (
                             f"{src}: line {line_no}: `fn {fname}`: buffer length `{len_id}` in `{pname_i}: {len_id} bytes` "
                             f"must also be declared as a numeric parameter (e.g. `{pname_i}: {len_id} bytes, {len_id}: number`)"
+                        )
+                        break
+                    if m_blen and pname_i in written_param_nms:
+                        len_id = m_blen.group(1)
+                        fn_cerr = (
+                            f"{src}: line {line_no}: `fn {fname}`: writable byte output `{pname_i}: {len_id} bytes` "
+                            f"must have a fixed literal byte count (e.g. `{pname_i}: 512 bytes`), not a variable length `{len_id}`"
                         )
                         break
             if fn_cerr is None:

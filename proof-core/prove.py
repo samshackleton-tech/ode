@@ -540,6 +540,12 @@ def derive_divmod(system, limit=4000, stats=None):
     def record(f):
         if len(f.c) == 1:
             v, a = f.c[0]
+            if abs(a) > 1:
+                nf = norm(f + f)
+                if nf not in how: how[nf] = (f, 1, f, 1)
+                f = nf
+                if not f.c: return False
+                v, a = f.c[0]
             if a == 1:
                 val = -f.k
                 if v not in lb or val > lb[v][0]: lb[v] = (val, f); return True
@@ -547,7 +553,16 @@ def derive_divmod(system, limit=4000, stats=None):
                 val = f.k
                 if v not in ub or val < ub[v][0]: ub[v] = (val, f); return True
         return False
-    for f in rows: record(f)
+    def check_contra(v):
+        if v in lb and v in ub and lb[v][0] > ub[v][0]:
+            cc = norm(lb[v][1] + ub[v][1])
+            if cc not in how: how[cc] = (lb[v][1], 1, ub[v][1], 1)
+            return cc
+        return None
+    for f in list(rows):
+        if record(f):
+            cc = check_contra(f.c[0][0])
+            if cc is not None: return done(cc)
     changed, iters = True, 0
     while changed and iters < 16:
         changed = False; iters += 1
@@ -570,7 +585,10 @@ def derive_divmod(system, limit=4000, stats=None):
                     if nxt not in how: how[nxt] = (cur, 1, b_row, m)
                     cur = nxt
                 if not cur.c and cur.k < 0: return done(cur)
-                if record(cur): rows.append(cur); changed = True
+                if record(cur):
+                    rows.append(cur); changed = True
+                    cc = check_contra(cur.c[0][0])
+                    if cc is not None: return done(cc)
 
     # Step 1.5: nested Euclidean division quotient-matching (`X = d*q1 + r1`, `X = (k*d)*q2 + r2`,
     # `q1 = k*q1p + r1p` with `0 <= r1 < d`, `0 <= r2 < k*d`, `0 <= r1p < k` => `q1p == q2` via 2 GCD cuts).

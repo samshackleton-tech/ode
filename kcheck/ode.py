@@ -40,7 +40,7 @@ class FuelExhausted(Err):
 # ---------------------------------------------------------------------------------------------------------
 # Text to tree.
 TOKEN = re.compile(r"\s*(?:(//[^\n]*)|(0x[0-9A-Fa-f]+|\d+)|([A-Za-z_][A-Za-z_0-9]*)|(>>>|>>|\+\+|\.\.|==|!=|<=|>=|&&|\|\||[-+*/%^|&<>=!(){}\[\],:.]))")
-KEYWORDS = {"const", "def", "sequence", "the", "machine", "contract", "layout", "kind", "on", "while", "for", "in", "turn", "if", "then", "else", "let", "fails", "lemma"}
+KEYWORDS = {"const", "def", "sequence", "the", "machine", "contract", "layout", "on", "while", "for", "in", "turn", "if", "then", "else", "let", "fails", "lemma"}
 LEVELS = [["||"], ["&&"], ["==", "!=", "<", "<=", ">", ">="], ["++"], ["|"], ["^"], ["&"], ["+", "-"], ["*", "/", "%"], [">>>", ">>"]]
 
 
@@ -145,7 +145,8 @@ class Parser:
                                       turn=[("set", h, self.before(nxt, h, b, name))])
             elif self.maybe("layout"):
                 name = once("layout", self.take(kind="name")); self.layouts[name] = self.layout()
-            elif self.maybe("kind"):
+            elif self.t[self.i][:2] == ("name", "kind"):
+                self.i += 1
                 name = once("kind", self.take(kind="name")); self.take(":"); self.kinds[name] = self.kind()
             elif self.maybe("machine"):
                 name = once("value", self.take(kind="name")); params = self.params(); self.take("on"); state = [self.take(kind="name")]
@@ -226,7 +227,11 @@ class Parser:
 
     def kind(self):
         kind = []
-        while self.peek(kind="name") or self.peek(kind="num"): kind.append(str(self.take()))
+        start_line = self.t[self.i][2]
+        while (self.peek(kind="name") or self.peek(kind="num")) and not (
+            kind and self.t[self.i][:2] == ("name", "kind") and self.t[self.i][2] > start_line
+        ):
+            kind.append(str(self.take()))
         if not kind: raise Err(f"line {self.t[self.i][2]}: a kind expected")
         return " ".join(kind)
 

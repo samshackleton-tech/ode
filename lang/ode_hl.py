@@ -2840,11 +2840,11 @@ def say_without_a_register(first, moved, then=None, over_stack=None):
         fix = [f for f in fix if f[0] in ("narrow", "split")]
     elif getattr(then, "no_register", None) is not None:
         if moved:
-            out.append(f"  {n} declaration{'s' if n != 1 else ''} on the stack make{'' if n != 1 else 's'} room for it:")
+            out.append(f"  trial: moving {n} declaration{'s' if n != 1 else ''} to the stack clears the first overflow, but lowering still fails later:")
             out += listed
-            out.append("  with them there:")
+            out.append("  next blocker with that trial:")
             out += ["    " + line for line in then.no_register["head"]]
-        out.append(f"  no variable of fn `{fn}` can be moved to the stack to make room for it")
+        out.append(f"  no further variable of fn `{fn}` can be moved to the stack to clear that blocker")
         fix = then.no_register["fix"]
     else:
         out.append(f"  {n} declaration{'s' if n != 1 else ''} on the stack give{'' if n != 1 else 's'} every variable of fn `{fn}` a register:")

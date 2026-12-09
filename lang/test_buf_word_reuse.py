@@ -383,6 +383,40 @@ class BufWordReuseTest(unittest.TestCase):
         p.ask(["t live", "t split"])
         self.assertTrue(p.deepest_said.startswith("need entail"))
 
+    def test_derive_divmod_multi_coeff_bound_and_immediate_contra(self):
+        import klin
+        # 10-step 5-limb carry+fold chain matching X25519 normalize: s_i <= 3*2^51 => chained q_k <= 1 => 18*q10 <= 2^64 - 1.
+        # Negated goal `18*q10 - 2^64 >= 0` has non-unit coeff 18; Step 1 must normalize & refute immediately before FM.
+        M = 1 << 51
+        U = 3 * M
+        def L(terms, k=0):
+            return klin.Lin(terms, k)
+        rows = []
+        for idx in range(5):
+            rows.extend([L([(f"s{idx}", 1)], 0), L([(f"s{idx}", -1)], U)])
+        def add_dm(terms, q, r):
+            rows.extend([L([(q, 1)], 0), L([(r, 1)], 0), L([(r, -1)], M - 1)])
+            rows.append(L(terms + [(q, -M), (r, -1)], 0))
+            rows.append(L([(v, -c) for v, c in terms] + [(q, M), (r, 1)], 0))
+        add_dm([("s0", 1)], "q0", "r0")
+        add_dm([("s1", 1), ("q0", 1)], "q1", "r1")
+        add_dm([("s2", 1), ("q1", 1)], "q2", "r2")
+        add_dm([("s3", 1), ("q2", 1)], "q3", "r3")
+        add_dm([("s4", 1), ("q3", 1)], "q4", "r4")
+        add_dm([("r0", 1), ("q4", 19)], "q5", "r5")
+        add_dm([("r1", 1), ("q5", 1)], "q6", "r6")
+        add_dm([("r2", 1), ("q6", 1)], "q7", "r7")
+        add_dm([("r3", 1), ("q7", 1)], "q8", "r8")
+        add_dm([("r4", 1), ("q8", 1)], "q9", "r9")
+        rows.append(L([("q9", 18)], -(1 << 64)))  # negated goal: 18*q9 >= 2^64
+        st = [0]
+        ref = prove.derive_divmod(rows, 4000, stats=st)
+        self.assertIsNotNone(ref, "derive_divmod must refute 18*q9 >= 2^64 from 10-step carry chain")
+        self.assertLess(st[0], 500, f"Step 1 should refute immediately without FM blowup (work={st[0]})")
+        # Satisfiable system (goal: 18*q9 >= 18, holds when q9 == 1) must NOT be refuted.
+        sat_rows = rows[:-1] + [L([("q9", 18)], -18)]
+        self.assertIsNone(prove.derive_divmod(sat_rows, 4000), "derive_divmod must not refute satisfiable 18*q9 >= 18")
+
     def test_wrong_limb_refused(self):
         for tgt in TARGETS:
             with self.assertRaises(BaseException, msg=f"wrong limb should fail on {tgt}"):

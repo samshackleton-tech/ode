@@ -988,7 +988,7 @@ def allocate_vars(self):
             ("split", "    - reuse an existing `var` or split a sub-computation into a private helper `fn` (with its own register pool)"),
         ]
         can_spill_self = ((not is_vec or (nm not in proof_vars and nm not in loop_mut_pre))
-                          and not nm.startswith("__inl_") and nm not in for_counters)
+                          and not nm.startswith(("__inl_", "__call_")) and nm not in for_counters)
         if not can_use_stack:
             fix.append(("no-room",
                 f"    - do NOT add another `stack var` here (the fixed `stack {stack_budget}` budget has only {max(0, stack_budget - cur_stk)} B left); "
