@@ -237,7 +237,7 @@ class TestCruciblePostmortem(unittest.TestCase):
                 elif idx == 1:
                     it["status"] = "proposal"; it["proposal_path"] = "paper/PROPOSALS/x.md"; it["note"] = "proposed"
                 else:
-                    it["status"] = "deferred"; it["note"] = "deferred to next run"
+                    it["status"] = "deferred"; it["note"] = "External provider latency spike; evaluate compact history_mode in next preset."
             disp_p.write_text(json.dumps(disp, indent=2), encoding="utf-8")
             ok2, errs2, disp2 = pm.validate_postmortem_gate(out_dir)
             self.assertTrue(ok2, f"gate errors: {errs2}")
@@ -379,6 +379,61 @@ class TestCruciblePostmortem(unittest.TestCase):
                 encoding="utf-8",
             )
             ok_good, errs_good = pm.validate_report_markdown(good_rep, results_json=cur_res, baseline_json=base_res)
+            self.assertTrue(ok_good, errs_good)
+
+    def test_subagent_turn_cap_tool_errors_and_terse_deferred_gate(self):
+        """Sub-agent loop tracks hit_turn_cap, tool_errors, penultimate-turn nudge; gate rejects terse deferred notes."""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            repo = root / "repo"
+            run_dir = root / "run"
+            pm_dir = root / "pm"
+            repo.mkdir(); run_dir.mkdir(); pm_dir.mkdir()
+            toolset = pm.PostmortemToolset(repo, run_dir, allow_repro=False)
+            seen_prompts = []
+
+            def fake_chat(model, messages, api_key, **kw):
+                seen_prompts.append([m.get("content") or "" for m in messages])
+                if kw.get("tools"):
+                    return (
+                        {
+                            "content": "",
+                            "tool_calls": [{
+                                "id": f"c{len(seen_prompts)}",
+                                "function": {"name": "read_file", "arguments": json.dumps({"root": "repo", "rel_path": "missing.txt"})},
+                            }],
+                        },
+                        {"cost": 0.01, "prompt_tokens": 20, "completion_tokens": 10},
+                        0.05,
+                    )
+                return (
+                    {"content": "FINAL REPORT " + ("x" * 220), "tool_calls": []},
+                    {"cost": 0.01, "prompt_tokens": 20, "completion_tokens": 30},
+                    0.05,
+                )
+
+            res = pm.run_tool_subagent(
+                "pm_step45_meta_speedup", "m1", "sys", "usr", toolset, "k", max_turns=4, chat_fn=fake_chat,
+            )
+            self.assertTrue(res["hit_turn_cap"])
+            self.assertEqual(res["max_turns"], 4)
+            self.assertEqual(res["tool_errors"], 3)
+            self.assertTrue(any("final tool-call turn before synthesis" in c for c in seen_prompts[2]))
+
+            # Gate rejects terse deferred note (<30 chars), accepts concrete deferred note (>=30 chars)
+            for tag in pm.REQUIRED_SUBAGENTS:
+                (pm_dir / f"{tag}.md").write_text("x" * 240, encoding="utf-8")
+            (pm_dir / "dispositions.json").write_text(json.dumps({
+                "items": [{"id": "straggler:c1", "status": "deferred", "note": "later"}],
+            }), encoding="utf-8")
+            ok_bad, errs_bad, _ = pm.validate_postmortem_gate(pm_dir)
+            self.assertFalse(ok_bad)
+            self.assertTrue(any("terse note" in e for e in errs_bad))
+
+            (pm_dir / "dispositions.json").write_text(json.dumps({
+                "items": [{"id": "straggler:c1", "status": "deferred", "note": "Provider API queuing dominates 92% of wait; evaluate compact history_mode in next run."}],
+            }), encoding="utf-8")
+            ok_good, errs_good, _ = pm.validate_postmortem_gate(pm_dir)
             self.assertTrue(ok_good, errs_good)
 
 

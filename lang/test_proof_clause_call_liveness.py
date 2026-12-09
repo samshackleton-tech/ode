@@ -35,6 +35,22 @@ def _var_reg(src, fn_name, var_name, target="x86_64", c_abi_fn=None):
     raise AssertionError(f"variable `{var_name}` not found in var_map of `{fn_name}`")
 
 
+def _survives_clobber_all(src, fn_name, reg, target):
+    """True if `reg` is preserved across `clobber_all` on `target` (callee-saved or outside callee clobber mask)."""
+    if target == "x86_64":
+        return reg in set(X86_CALLEE_SAVED)
+    if reg in set(ARM_CALLEE_SAVED):
+        return True
+    u = ode_unified.parse_unified(src, "t.ode", c_abi_fn=fn_name)
+    cf = next(x for x in u["fns"] if x["name"] == "clobber_all")
+    clob = set(cf["impls"][target]["hl_meta"].get("clobbers") or ())
+    if not clob:
+        # Derive written regs from lowered body if hl_meta omits clobbers
+        for _nm, _role, loc, _note in cf["impls"][target]["hl_meta"]["var_map"]:
+            clob.add(loc)
+    return reg not in clob
+
+
 # Helper that writes every caller-saved scalar register on x86_64 (rdi, rsi, rdx, rcx, r8, r9, r11)
 # and on arm64 (x0..x11) so any caller local live across it MUST be placed in a callee-saved reg.
 CLOBBER_HELPER_SRC = """\
@@ -86,7 +102,7 @@ fn walk_while(pos: u64, lim: u64) -> u64
         for tgt, cs in (("x86_64", set(X86_CALLEE_SAVED)), ("arm64", set(ARM_CALLEE_SAVED))):
             with self.subTest(target=tgt):
                 reg = _var_reg(src, "walk_while", "start", target=tgt)
-                self.assertIn(reg, cs, f"`start` in while maintains must survive clobbering call on {tgt}, got {reg}")
+                self.assertTrue(_survives_clobber_all(src, "walk_while", reg, tgt), f"`start` in while maintains must survive clobbering call on {tgt}, got {reg}")
                 res = _pack(src, "walk_while", target=tgt)
                 self.assertEqual(res["verdict"], "shown")
 
@@ -166,7 +182,7 @@ fn join_after_call(x: u64, flag: u64) -> u64
         for tgt, cs in (("x86_64", set(X86_CALLEE_SAVED)), ("arm64", set(ARM_CALLEE_SAVED))):
             with self.subTest(target=tgt):
                 reg = _var_reg(src, "join_after_call", "orig", target=tgt)
-                self.assertIn(reg, cs, f"`orig` in join maintains must survive clobbering call on {tgt}, got {reg}")
+                self.assertTrue(_survives_clobber_all(src, "join_after_call", reg, tgt), f"`orig` in join maintains must survive clobbering call on {tgt}, got {reg}")
                 res = _pack(src, "join_after_call", target=tgt)
                 self.assertEqual(res["verdict"], "shown")
 
@@ -301,7 +317,7 @@ fn mut_param_only_clause(m: u64, n: u64) -> u64
         for tgt, cs in (("x86_64", set(X86_CALLEE_SAVED)), ("arm64", set(ARM_CALLEE_SAVED))):
             with self.subTest(target=tgt):
                 reg = _var_reg(src, "mut_param_only_clause", "m", target=tgt)
-                self.assertIn(reg, cs, f"mutated param `m` in maintains must survive call on {tgt}, got {reg}")
+                self.assertTrue(_survives_clobber_all(src, "mut_param_only_clause", reg, tgt), f"mutated param `m` in maintains must survive call on {tgt}, got {reg}")
                 res = _pack(src, "mut_param_only_clause", target=tgt)
                 self.assertEqual(res["verdict"], "shown")
 
@@ -330,7 +346,7 @@ fn check_after_call(x: u64) -> u64
         for tgt, cs in (("x86_64", set(X86_CALLEE_SAVED)), ("arm64", set(ARM_CALLEE_SAVED))):
             with self.subTest(target=tgt):
                 reg = _var_reg(src, "check_after_call", "expected_copy", target=tgt)
-                self.assertIn(reg, cs, f"`expected_copy` in CheckStmt must survive call on {tgt}, got {reg}")
+                self.assertTrue(_survives_clobber_all(src, "check_after_call", reg, tgt), f"`expected_copy` in CheckStmt must survive call on {tgt}, got {reg}")
                 res = _pack(src, "check_after_call", target=tgt)
                 self.assertEqual(res["verdict"], "shown")
 

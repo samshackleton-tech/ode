@@ -1593,6 +1593,74 @@ class TestRunSuite(unittest.TestCase):
             run_suite.run_verify2_on_bundle, run_suite.run_native_test = orig_v2, orig_nat
             run_suite.expected_contract_id_for, run_suite.run_static_advise = orig_exp, orig_adv
 
+    def test_34_target_filtered_experience_and_latest_history_compaction(self):
+        """Target-filtered experience views must exclude opposite-ISA examples, encourage batched LOAD,
+        and `history_mode='latest'` must compact R1 prose + truncation turns cleanly."""
+        pack = {
+            "warmup_tasks": ["der_valid", "blake3_compress_4way"],
+            "notes": "Always put below N on helper returns.",
+            "examples": [
+                {"task": "der_valid", "target": "x86_64", "code": "fn der_x() -> u64 { return 0 }"},
+                {"task": "der_valid", "target": "arm64", "code": "fn der_a() -> u64 { return 0 }"},
+            ],
+        }
+        p_arm, sl_arm, files_arm = run_suite.build_target_experience_views(pack, "arm64")
+        self.assertIn("examples/der_valid__arm64.ode", files_arm)
+        self.assertNotIn("examples/der_valid__x86_64.ode", files_arm)
+        self.assertIn("field_notes.md", files_arm)
+        self.assertIn("der_a", p_arm)
+        self.assertNotIn("der_x", p_arm)
+        self.assertNotIn("You may also skip loading", sl_arm)
+        self.assertIn("LOAD field_notes.md", sl_arm)
+
+        p_x86, _sl_x86, files_x86 = run_suite.build_target_experience_views(pack, "x86_64")
+        self.assertIn("examples/der_valid__x86_64.ode", files_x86)
+        self.assertNotIn("examples/der_valid__arm64.ode", files_x86)
+        self.assertIn("der_x", p_x86)
+        self.assertNotIn("der_a", p_x86)
+
+        # Verify history_mode='latest' compacts R1 raw prose AND keeps message count bounded across R1..R3
+        import threading, types
+        seen_msg_lens = []
+        seen_r2_msgs = []
+        orig_api, orig_tool = run_suite.call_openrouter, run_suite.run_tool
+        orig_exp, orig_adv = run_suite.expected_contract_id_for, run_suite.run_static_advise
+        try:
+            task = json.loads((run_suite.TASKS_DIR / "der_valid.json").read_text(encoding="utf-8"))
+            args = types.SimpleNamespace(
+                run_id="t34", max_rounds=3, opt_rounds=0, max_truncations=2, cell_timeout=0,
+                max_tokens=4096, effort="low", api_timeout=60, temperature=0.2,
+                provider_sort="throughput", hedge_after=0.0, stream=False, stall_timeout=0.0,
+                history_mode="latest", verifier="odeverify", x86_exec_script="", arm64_exec_script="",
+                no_verify2=False, experience_mode="none", max_tokens_by_model={}, effort_by_model={},
+            )
+            run_suite.expected_contract_id_for = lambda *a, **kw: "a" * 52
+            run_suite.run_static_advise = lambda *a, **kw: ("", None)
+            def fake_api(model, messages, api_key, **kw):
+                seen_msg_lens.append(len(messages))
+                if len(seen_msg_lens) == 2:
+                    seen_r2_msgs.extend(m["content"] for m in messages)
+                prose_pad = "VERY_LONG_PROSE_FILLER " * 40
+                return (
+                    f"{prose_pad}\n```ode\nfn der_valid(a: n bytes, n: u64) -> u64\n  returns 0\n{{\n  return 0\n}}\n```",
+                    {"prompt_tokens": 50, "completion_tokens": 20, "cost_usd": 0.001, "finish_reason": "stop"},
+                    0.01,
+                )
+            run_suite.call_openrouter = fake_api
+            run_suite.run_tool = lambda cmd, work, extra_env=None: (1, "refused: arith: need entail: 1 <= 0", 0.01)
+            with tempfile.TemporaryDirectory() as td:
+                run_suite.run_cell(
+                    task, "m1", "x86_64", args, "k",
+                    run_suite.BudgetGuard(10.0), Path(td), threading.BoundedSemaphore(2),
+                    arm="exp_prompt",
+                )
+            # R1=2 msgs (sys+user), R2=4 msgs (sys+user+clean_ode+diag), R3=5 msgs (+1-line summary) — never grows linearly!
+            self.assertEqual(seen_msg_lens, [2, 4, 5])
+            self.assertFalse(any("VERY_LONG_PROSE_FILLER" in m for m in seen_r2_msgs), "R1 raw prose must be stripped in latest mode")
+        finally:
+            run_suite.call_openrouter, run_suite.run_tool = orig_api, orig_tool
+            run_suite.expected_contract_id_for, run_suite.run_static_advise = orig_exp, orig_adv
+
 
 if __name__ == "__main__":
     unittest.main()

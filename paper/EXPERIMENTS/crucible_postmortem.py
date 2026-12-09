@@ -981,13 +981,23 @@ def run_tool_subagent(
     trace_steps: list[dict] = []
     tot_cost = 0.0
     tot_api_s = 0.0
+    tot_tool_s = 0.0
+    tot_tool_errs = 0
     tot_ptok = 0
     tot_ctok = 0
+    hit_turn_cap = False
     final_content = ""
+    t_agent_start = time.monotonic()
 
     for turn in range(1, max_turns + 1):
         is_last = (turn == max_turns) or (tot_cost >= max_cost_usd)
-        if is_last and turn > 1:
+        if turn == max_turns - 1 and max_turns >= 4 and turn > 1:
+            messages.append({
+                "role": "user",
+                "content": f"Turn {turn}/{max_turns}: this is your final tool-call turn before synthesis. Finish any last file checks now so you can emit your complete report on the next turn.",
+            })
+        elif is_last and turn > 1:
+            hit_turn_cap = True
             messages.append({
                 "role": "user",
                 "content": "You have reached the tool-turn limit. Emit your complete final structured report now without calling more tools.",
@@ -1028,7 +1038,14 @@ def run_tool_subagent(
             t0 = time.monotonic()
             result = toolset.dispatch(fname, args)
             tool_dt = time.monotonic() - t0
-            step_calls.append({"name": fname, "args": args, "tool_s": round(tool_dt, 2), "result_chars": len(result)})
+            tot_tool_s += tool_dt
+            is_err = result.startswith(("ERROR:", "REFUSED:", "REPRO_DISABLED:"))
+            if is_err:
+                tot_tool_errs += 1
+            step_calls.append({
+                "name": fname, "args": args, "tool_s": round(tool_dt, 2),
+                "result_chars": len(result), "error": is_err,
+            })
             messages.append({
                 "role": "tool",
                 "tool_call_id": tc.get("id") or f"call_{turn}_{len(step_calls)}",
@@ -1038,7 +1055,10 @@ def run_tool_subagent(
 
     return {
         "tag": tag, "model": model, "content": final_content,
-        "turns": len(trace_steps), "cost_usd": round(tot_cost, 4),
+        "turns": len(trace_steps), "max_turns": max_turns, "hit_turn_cap": hit_turn_cap,
+        "tool_errors": tot_tool_errs, "tool_s": round(tot_tool_s, 2),
+        "wall_s": round(time.monotonic() - t_agent_start, 2),
+        "cost_usd": round(tot_cost, 4),
         "api_s": round(tot_api_s, 2), "prompt_tokens": tot_ptok, "completion_tokens": tot_ctok,
         "trace": trace_steps,
     }
@@ -1200,13 +1220,17 @@ def run_postmortem(
         f"- **Required dispositions:** {len(dossier['required_dispositions'])} (edit `{disp_path.name}` before finalizing Step 10 report)",
         f"- **Sub-agent spend (all active reports):** `${tot_cost:.4f}` (this invocation: `${run_cost:.4f}`)",
         "",
-        "| Sub-Agent | Model | Turns | Tool Calls | API s | Cost | Report |",
-        "| --- | --- | ---: | ---: | ---: | ---: | --- |",
+        "| Sub-Agent | Model | Turns | Cap? | Tool Calls (Errs) | API s | Tool s | Wall s | Cost | Report |",
+        "| --- | --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for a in merged_agents:
         n_tc = sum(len(s.get("tool_calls") or []) for s in (a.get("trace") or []))
+        n_err = int(a.get("tool_errors") or 0)
+        cap_s = "HIT_TURN_CAP" if a.get("hit_turn_cap") else "ok"
+        mt_s = f"{a['turns']}/{a.get('max_turns', '?')}"
         sum_lines.append(
-            f"| `{a['tag']}` | `{a['model']}` | {a['turns']} | {n_tc} | {a['api_s']}s | ${a['cost_usd']:.4f} | `{a['tag']}.md` |"
+            f"| `{a['tag']}` | `{a['model']}` | {mt_s} | {cap_s} | {n_tc} ({n_err}) | "
+            f"{a['api_s']}s | {a.get('tool_s', 0.0)}s | {a.get('wall_s', a['api_s'])}s | ${a['cost_usd']:.4f} | `{a['tag']}.md` |"
         )
     (out_dir / "POSTMORTEM-SUMMARY.md").write_text("\n".join(sum_lines) + "\n", encoding="utf-8")
     print(f"TOTAL_POSTMORTEM_USD={run_cost:.4f} (ALL_REPORTS_USD={tot_cost:.4f})")
@@ -1249,6 +1273,11 @@ def validate_postmortem_gate(postmortem_dir: pathlib.Path) -> tuple[bool, list[s
                     errors.append(f"disposition `{iid}` has status=`fixed` but empty `commit`")
                 elif st == "proposal" and not str(item.get("proposal_path") or "").strip():
                     errors.append(f"disposition `{iid}` has status=`proposal` but empty `proposal_path`")
+                elif st == "deferred" and len(note) < 30:
+                    errors.append(
+                        f"disposition `{iid}` has status=`deferred` with terse note (<30 chars); "
+                        "state concrete blocking cause or fix it before closing"
+                    )
     return (len(errors) == 0), errors, disp_data
 
 
@@ -1307,7 +1336,7 @@ def format_empirical_brief(
             f"- **Dispositions ({len(items)} total):** "
             + ", ".join(f"`{k}`={v}" for k, v in sorted(counts.items())),
         ]
-        for st, hdr in (("fixed", "Landed fixes"), ("proposal", "Written proposals"), ("deferred", "Deferred meta items")):
+        for st, hdr in (("fixed", "Landed fixes"), ("proposal", "Written proposals"), ("deferred", "Deferred items (REVIEW BEFORE MOVING ON)")):
             sub = [it for it in items if it.get("status") == st]
             if sub:
                 lines.append(f"- **{hdr} ({len(sub)}):**")

@@ -1006,11 +1006,87 @@ def load_experience_packs(exp_dir: Path, models: list[str], eval_tasks: list[dic
             "path": p,
             "blake3": blake3_hex(p),
             "warmup_tasks": warm_ids,
+            "notes": notes,
+            "examples": examples,
             "prompt_section": "\n".join(sec_lines).strip(),
             "self_load_section": "\n".join(idx_lines).strip(),
             "files": exp_files,
         }
     return out
+
+
+def build_target_experience_views(pack: dict, target: str) -> tuple[str, str, dict[str, str]]:
+    """Build target-filtered (prompt_section, self_load_section, files) for one cell target.
+
+    Keeps target-neutral files (`field_notes.md`) and examples matching `target` while excluding
+    opposite-ISA examples so `arm64` cells never load `__x86_64.ode` (and vice versa).
+    """
+    warm_ids = list(pack.get("warmup_tasks") or [])
+    notes = str(pack.get("notes") or "")
+    examples = list(pack.get("examples") or [])
+    tgt_slug = slug(target)
+    other_slug = "x86_64" if tgt_slug == "arm64" else ("arm64" if tgt_slug == "x86_64" else "")
+
+    matched_ex = [
+        ex for ex in examples
+        if not other_slug or slug(str(ex.get("target") or "")) != other_slug
+    ]
+    sec_lines = [
+        "## Prior Ode Experience (Your Own Earlier Verified Tasks & Notes)",
+        "",
+        f"You previously solved and verified these separate Ode tasks: {', '.join(f'`{w}`' for w in warm_ids)}.",
+        f"Below are your own notes and verified `{target}` examples from that prior work. Use them as reference",
+        "for Ode syntax, proof patterns, and diagnostics; the current task below is completely new.",
+        "",
+    ]
+    if notes:
+        sec_lines += ["### Your Prior Ode Field Notes", "", notes, ""]
+    if matched_ex:
+        sec_lines += [f"### Your Prior Verified `{target}` Examples", ""]
+        for ex in matched_ex:
+            sec_lines += [
+                f"#### `{ex.get('task')}` (`{ex.get('target')}`)",
+                "```ode",
+                str(ex.get("code") or "").rstrip(),
+                "```",
+                "",
+            ]
+
+    exp_files: dict[str, str] = {}
+    if notes:
+        exp_files["field_notes.md"] = notes + "\n"
+    seen_ex_names: dict[str, int] = {}
+    for ex in matched_ex:
+        t_slug = slug(str(ex.get("task") or "task"))
+        ex_tgt = slug(str(ex.get("target") or tgt_slug))
+        base_nm = f"examples/{t_slug}__{ex_tgt}.ode"
+        if base_nm in seen_ex_names:
+            seen_ex_names[base_nm] += 1
+            base_nm = f"examples/{t_slug}__{ex_tgt}_{seen_ex_names[base_nm]}.ode"
+        else:
+            seen_ex_names[base_nm] = 1
+        exp_files[base_nm] = str(ex.get("code") or "").rstrip() + "\n"
+
+    idx_lines = [
+        f"## Prior Ode Experience Library (`{target}`, Self-Loadable On Demand)",
+        "",
+        f"You previously solved and verified these separate Ode tasks: {', '.join(f'`{w}`' for w in warm_ids)}.",
+        f"Your own notes and verified `{target}` `.ode` files from that prior work are available to load on demand:",
+        "",
+    ]
+    for fname, content in exp_files.items():
+        idx_lines.append(f"- `{fname}` ({len(content)} bytes, {len(content.splitlines())} lines)")
+    idx_lines += [
+        "",
+        "Recommended before Round 1: load `field_notes.md` (and any relevant matching example) in ONE single",
+        "batched turn by replying ONLY with `LOAD <filename>` lines (one per line, no ```ode block), e.g.:",
+        "```",
+        "LOAD field_notes.md",
+        "```",
+        "Load turns do NOT consume your compilation/proof rounds (up to 3 load turns per cell; batch all files",
+        "you need into one turn to avoid extra round-trips).",
+    ]
+    return "\n".join(sec_lines).strip(), "\n".join(idx_lines).strip(), exp_files
 
 
 def parse_experience_load_requests(reply: str, entry_fn: str) -> list[str]:
@@ -1480,6 +1556,14 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     break
                 # Do NOT carry the bloated cut-off reply verbatim into subsequent rounds.
                 stub = f"[Round {rnum} output truncated at {usage.get('completion_tokens') or eff_max_tokens} tokens ({cat_t})]"
+                prior_round_notes.append(f"R{rnum}: {cat_t}")
+                if history_mode == "latest":
+                    messages = list(messages[:base_prefix_len])
+                    if len(prior_round_notes) > 1:
+                        messages.append({
+                            "role": "user",
+                            "content": "Prior attempt summary: " + "; ".join(prior_round_notes[:-1]),
+                        })
                 messages.append({"role": "assistant", "content": stub})
                 if is_partial_trunc:
                     trunc_msg = (
@@ -1495,7 +1579,6 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         f"repeated code into small contracted `fn` helpers so the complete `.ode` file fits in one ```ode ... ``` block."
                     )
                 messages.append({"role": "user", "content": trunc_msg})
-                prior_round_notes.append(f"R{rnum}: {cat_t}")
                 continue
 
             consec_trunc = 0
@@ -1516,6 +1599,14 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     "diagnostic_head": diag_nc,
                 })
                 print(f"[fail]  {cell_id} R{rnum} (no_candidate, ${cost:.2f}, suite=${total_spent:.2f})", flush=True)
+                prior_round_notes.append(f"R{rnum}: no_candidate")
+                if history_mode == "latest":
+                    messages = list(messages[:base_prefix_len])
+                    if len(prior_round_notes) > 1:
+                        messages.append({
+                            "role": "user",
+                            "content": "Prior attempt summary: " + "; ".join(prior_round_notes[:-1]),
+                        })
                 messages.append({"role": "assistant", "content": reply[:1500]})
                 messages.append({
                     "role": "user",
@@ -1524,7 +1615,6 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         f"Reply with the complete `.ode` file defining `fn {task['entry_fn']}` inside one ```ode ... ``` block."
                     ),
                 })
-                prior_round_notes.append(f"R{rnum}: no_candidate")
                 continue
             last_ode = ode_src
             src_b3 = blake3_bytes_hex(ode_src.encode("utf-8"))
@@ -1790,8 +1880,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             fb_send = fb if len(fb) <= 6000 else (fb[:4200] + "\n... [truncated] ...\n" + fb[-1500:])
             prior_round_notes.append(f"R{rnum}: {cat} ({rec['stage']})")
             next_action = "Diagnose the root cause and return the complete updated `.ode` file in a single ```ode ... ``` block."
-            if history_mode == "latest" and len(messages) > base_prefix_len:
-                # Compact sliding window: keep stable prefix + 1-line summary of earlier rounds + latest candidate & diag.
+            if history_mode == "latest":
+                # Compact sliding window on EVERY round: keep stable prefix + 1-line summary of earlier rounds + clean latest code.
                 messages = list(messages[:base_prefix_len])
                 if len(prior_round_notes) > 1:
                     messages.append({
@@ -2632,23 +2722,24 @@ def main(argv=None) -> int:
     # Decouple generation concurrency (`gen_sem`) from remote native relay waits so a slow native run
     # never starves queued LLM generation cells.
     gen_sem = threading.BoundedSemaphore(n_workers) if n_workers < len(jobs) else None
-    def _exp_for_cell(m: str, arm: str | None) -> tuple[str | None, dict[str, str] | None, str]:
+    def _exp_for_cell(m: str, arm: str | None, tgt: str) -> tuple[str | None, dict[str, str] | None, str]:
         if m not in exp_packs:
             return None, None, "none"
+        prompt_sec, self_sec, tgt_files = build_target_experience_views(exp_packs[m], tgt)
         mode = (
             "self-load"
             if (args.experience_mode == "self-load" or arm == "exp_selfload")
             else "prompt"
         )
         if mode == "self-load":
-            return exp_packs[m]["self_load_section"], exp_packs[m]["files"], "self-load"
-        return exp_packs[m]["prompt_section"], None, "prompt"
+            return self_sec, tgt_files, "self-load"
+        return prompt_sec, None, "prompt"
 
     pool_cap = min(max(len(jobs), 1), max(n_workers * 2, 1))
     with concurrent.futures.ThreadPoolExecutor(max_workers=pool_cap) as ex:
         futs = []
         for (t, m, tgt, arm) in jobs:
-            exp_txt, exp_files, exp_m = _exp_for_cell(m, arm)
+            exp_txt, exp_files, exp_m = _exp_for_cell(m, arm, tgt)
             futs.append(
                 ex.submit(
                     run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,

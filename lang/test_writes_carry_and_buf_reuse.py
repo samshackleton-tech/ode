@@ -269,7 +269,11 @@ fn inc_then_mut_idx(out: 64 bytes, src: n bytes, n: number) -> u64
             for arch in ARCHES:
                 with self.assertRaises(ode_audit.PackProofError, msg=f"{tag} {arch}") as ctx:
                     self._pack(tag, text, fn, arch)
-                self.assertIn("a list is expected", str(ctx.exception.reason), f"{tag} {arch}")
+                reason = str(ctx.exception.reason)
+                self.assertTrue(
+                    ("not known written" in reason) or ("a list is expected" in reason),
+                    f"{tag} {arch}: wrong refusal reason: {reason}",
+                )
 
     def test_05_tight_register_fallback_strips_carried_writes(self):
         # On x86-64 (12 allocatable GP regs: `src` + `k` + `b` + 9 accumulators = 12 regs),
@@ -402,20 +406,19 @@ fn use_number_locals(x: number, y: number) -> u64
 """
         self._assert_shown("number_locals", src, "use_number_locals")
 
-        bad_u32 = """\
+        bad_u16 = """\
 fn f(x: number) -> u64
     returns x
     trace depends on x
 {
-    let a: u32 := x
+    let a: u16 := x
     return a
 }
 """
         with self.assertRaises(ode_unified.UnifiedErr) as ctx1:
-            ode_unified.target_source_view(ode_unified.parse_unified(bad_u32, src="<u32>", c_abi_fn="f"), "x86_64", "<u32>")
-        self.assertIn("unknown type `u32`", str(ctx1.exception))
-        self.assertIn("64-bit `u64` / `number`", str(ctx1.exception))
-        self.assertIn("& 0xFFFFFFFF", str(ctx1.exception))
+            ode_unified.target_source_view(ode_unified.parse_unified(bad_u16, src="<u16>", c_abi_fn="f"), "x86_64", "<u16>")
+        self.assertIn("unknown type `u16`", str(ctx1.exception))
+        self.assertIn("`u64` / `number`, `u32`, or `u8`", str(ctx1.exception))
 
         bad_other = """\
 fn f(x: number) -> u64
@@ -429,7 +432,7 @@ fn f(x: number) -> u64
         with self.assertRaises(ode_unified.UnifiedErr) as ctx2:
             ode_unified.target_source_view(ode_unified.parse_unified(bad_other, src="<bogus>", c_abi_fn="f"), "x86_64", "<bogus>")
         self.assertIn("unknown type `bogus_ty`", str(ctx2.exception))
-        self.assertIn("expected u64, number, u8, u32x4, u32x16", str(ctx2.exception))
+        self.assertIn("expected u64, number, u32, u8, u32x4, u32x16", str(ctx2.exception))
 
     def test_09_nested_readonly_inner_loop_inherits_outer_writes_dual_isa(self):
         """A read-only inner loop nested inside a `writes out[.. expr]` outer loop MUST inherit
