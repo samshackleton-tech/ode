@@ -1,0 +1,717 @@
+// Verifier-in-Ode Stage 23: Closed-Call-Graph Self-Audit Slice Mode for True
+// Dual-ISA Self-Verification (`v_verify_selfhost23_elf64`).
+//
+// Composes Stages 14, 16, 21, and 22 by BLAKE3-256 digest:
+//   - Bob controls the audit mode via `expect[60..63]` (`audit_mode in {0, 1}`):
+//     * `audit_mode == 0`: whole-module ELF64 verification delegating verbatim
+//       to Stage 22 (`s22.v_verify_selfhost22_elf64`, covering 100% of `.text`).
+//     * `audit_mode == 1`: closed-call-graph slice self-audit enabling Stage 23's
+//       own compiled dual-ISA binaries (`s23_{x86_64,arm64}.o`, ~415 fns each)
+//       to verify real compiled Verifier-in-Ode closures directly inside their
+//       own exact compiled ELF64 `.o` files.
+//   - In slice mode (`audit_mode == 1`), Stage 23 enforces:
+//     1. Strict ELF64 header and section allowlist on the entire binary
+//        (`s14.v_elf_hdr_ok`, `s14.v_elf_sections_ok`: zero extra exec sections).
+//     2. Strictly ascending, pairwise-disjoint `.text` ranges in slice `S`
+//        (`1 <= n_fns <= 16`, `fn_sz <= 512`, `fn_off + fn_sz <= tsz`).
+//     3. Closed-call-graph `.rela.text` closure over the ENTIRE `.rela.text`
+//        section: every relocation inside any function `fi` of slice `S` MUST
+//        have a valid direct-call relocation type and target a strictly
+//        lower-index function `cj < fi` inside `S` (zero calls escape `S`).
+//     4. Strict `.symtab`/`.strtab` symbol binding (accepting `STB_LOCAL` or
+//        `STB_GLOBAL` functions), full Stage 21/22 machine-code decoding, and
+//        symbolic CFG + Farkas + memory + stack + callee-save + trace checks.
+//     5. Exact ExpectedContract binding on slice top function `S[n_fns - 1]`.
+
+use s14 = "gbz56tejia6xkdhg3z2sk2ttczua7gpz6muicherttrjshojsn7q"
+use s16 = "udwlze4vskflofumwyriu66fqxuhweky6csnlc4k4biknspbguva"
+use s21 = "cgb4r4npjtpxni7m25c6asjkbsj6z7kuijewrga44a4mm3ordp4a"
+use s22 = "szrzqgtormxkatcbqqrseo2u7gusih3qxizsd7aqg42y5ni25itq"
+
+def u16_le(b, i) { b[i] + b[i + 1] * 256 }
+def u32_le(b, i) { b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216 }
+
+// -----------------------------------------------------------------------------
+// 1. Slice Disjointness, Owner Lookup, and Closed Call-Graph `.rela.text` Check
+// -----------------------------------------------------------------------------
+
+def slice_disjoint23_from(bundle, tbl_off, n_fns, tsz, prev_end, fi) {
+    if fi >= n_fns then 1
+    else if u32_le(bundle, tbl_off + fi * 64 + 16) < 1
+         || u32_le(bundle, tbl_off + fi * 64 + 16) > 512
+         || u32_le(bundle, tbl_off + fi * 64 + 12) < prev_end
+         || u32_le(bundle, tbl_off + fi * 64 + 12) + u32_le(bundle, tbl_off + fi * 64 + 16) > tsz then 0
+    else slice_disjoint23_from(
+            bundle, tbl_off, n_fns, tsz,
+            u32_le(bundle, tbl_off + fi * 64 + 12) + u32_le(bundle, tbl_off + fi * 64 + 16),
+            fi + 1)
+}
+
+fn v_slice_disjoint23(
+    bundle: bn bytes, bn: number, tbl_off: number, n_fns: number, tsz: number
+) -> u64
+    requires bn <= 16777216, n_fns >= 1, n_fns <= 16, tbl_off + n_fns * 64 <= bn, tsz <= 1048576
+    returns slice_disjoint23_from(bundle, tbl_off, n_fns, tsz, 0, 0) below 2
+    trace depends on bundle, bn, tbl_off, n_fns, tsz
+{
+    var fi: u64 := 0
+    var prev_end: u64 := 0
+    while fi < n_fns
+        maintains fi <= n_fns, prev_end <= tsz
+        maintains slice_disjoint23_from(bundle, tbl_off, n_fns, tsz, prev_end, fi)
+                  == slice_disjoint23_from(bundle, tbl_off, n_fns, tsz, 0, 0)
+        decreases n_fns - fi
+    {
+        let d: u64 := tbl_off + (fi << 6)
+        let f_off: u64 := bundle.u32(d + 12)
+        let f_sz: u64 := bundle.u32(d + 16)
+        if f_sz < 1 { return 0 }
+        if f_sz > 512 { return 0 }
+        if f_off < prev_end { return 0 }
+        if f_off + f_sz > tsz { return 0 }
+        prev_end := f_off + f_sz
+        fi += 1
+    }
+    return 1
+}
+
+def slice_owner23_from(bundle, tbl_off, n_fns, r_off, fi) {
+    if fi >= n_fns then 16
+    else if r_off >= u32_le(bundle, tbl_off + fi * 64 + 12)
+         && r_off < u32_le(bundle, tbl_off + fi * 64 + 12) + u32_le(bundle, tbl_off + fi * 64 + 16) then fi
+    else slice_owner23_from(bundle, tbl_off, n_fns, r_off, fi + 1)
+}
+
+fn v_slice_owner23(
+    bundle: bn bytes, bn: number, tbl_off: number, n_fns: number, r_off: number
+) -> u64
+    requires bn <= 16777216, n_fns >= 1, n_fns <= 16, tbl_off + n_fns * 64 <= bn, r_off <= 1048576
+    returns slice_owner23_from(bundle, tbl_off, n_fns, r_off, 0) below 17
+    trace depends on bundle, bn, tbl_off, n_fns, r_off
+{
+    var fi: u64 := 0
+    while fi < n_fns
+        maintains fi <= n_fns
+        maintains slice_owner23_from(bundle, tbl_off, n_fns, r_off, fi)
+                  == slice_owner23_from(bundle, tbl_off, n_fns, r_off, 0)
+        decreases n_fns - fi
+    {
+        let d: u64 := tbl_off + (fi << 6)
+        let f_off: u64 := bundle.u32(d + 12)
+        let f_sz: u64 := bundle.u32(d + 16)
+        if r_off >= f_off {
+            if r_off < f_off + f_sz { return fi }
+        }
+        fi += 1
+    }
+    return 16
+}
+
+def slice_find_sym23_from(bundle, tbl_off, limit, r_sym, cj) {
+    if cj >= limit then 0
+    else if u32_le(bundle, tbl_off + cj * 64) == r_sym then 1
+    else slice_find_sym23_from(bundle, tbl_off, limit, r_sym, cj + 1)
+}
+
+fn v_slice_find_sym23(
+    bundle: bn bytes, bn: number, tbl_off: number, limit: number, r_sym: number
+) -> u64
+    requires bn <= 16777216, limit <= 16, tbl_off + limit * 64 <= bn, r_sym < 4294967296
+    returns slice_find_sym23_from(bundle, tbl_off, limit, r_sym, 0) below 2
+    trace depends on bundle, bn, tbl_off, limit, r_sym
+{
+    var cj: u64 := 0
+    while cj < limit
+        maintains cj <= limit
+        maintains slice_find_sym23_from(bundle, tbl_off, limit, r_sym, cj)
+                  == slice_find_sym23_from(bundle, tbl_off, limit, r_sym, 0)
+        decreases limit - cj
+    {
+        if bundle.u32(tbl_off + (cj << 6)) == r_sym { return 1 }
+        cj += 1
+    }
+    return 0
+}
+
+def slice_rtype_ok23(r_type, is_x86) {
+    if is_x86 == 1 then (if r_type == 2 || r_type == 4 then 1 else 0)
+    else if r_type == 283 then 1
+    else 0
+}
+
+def slice_rela_entry_ok23(elf, roff, pos, bundle, tbl_off, n_fns, is_x86) {
+    if u32_le(elf, roff + pos + 4) != 0 || u32_le(elf, roff + pos) > 1048576 then 1
+    else if slice_owner23_from(bundle, tbl_off, n_fns, u32_le(elf, roff + pos), 0) >= n_fns then 1
+    else if slice_rtype_ok23(u32_le(elf, roff + pos + 8), is_x86) == 0 then 0
+    else slice_find_sym23_from(
+            bundle, tbl_off,
+            slice_owner23_from(bundle, tbl_off, n_fns, u32_le(elf, roff + pos), 0),
+            u32_le(elf, roff + pos + 12), 0)
+}
+
+def slice_rela_closed23_from(elf, roff, rsz, bundle, tbl_off, n_fns, is_x86, pos) {
+    if pos + 24 > rsz then (if pos == rsz then 1 else 0)
+    else if slice_rela_entry_ok23(elf, roff, pos, bundle, tbl_off, n_fns, is_x86) == 0 then 0
+    else slice_rela_closed23_from(elf, roff, rsz, bundle, tbl_off, n_fns, is_x86, pos + 24)
+}
+
+fn v_slice_rela_closed23(
+    elf: en bytes, stack(x86_64) en: number,
+    stack(x86_64) roff: number, stack(x86_64) rsz: number,
+    bundle: bn bytes, stack(x86_64) bn: number,
+    stack(x86_64) tbl_off: number, stack(x86_64) n_fns: number,
+    stack(x86_64) is_x86: number
+) -> u64
+    requires en <= 1048576, roff + rsz <= en, bn <= 16777216
+    requires n_fns >= 1, n_fns <= 16, tbl_off + n_fns * 64 <= bn, is_x86 <= 1
+    returns slice_rela_closed23_from(elf, roff, rsz, bundle, tbl_off, n_fns, is_x86, 0) below 2
+    trace depends on elf, en, roff, rsz, bundle, bn, tbl_off, n_fns, is_x86
+{
+    var pos: u64 := 0
+    while pos + 24 <= rsz
+        maintains pos <= rsz
+        maintains slice_rela_closed23_from(elf, roff, rsz, bundle, tbl_off, n_fns, is_x86, pos)
+                  == slice_rela_closed23_from(elf, roff, rsz, bundle, tbl_off, n_fns, is_x86, 0)
+        decreases rsz - pos
+    {
+        let r_off_hi: u64 := elf.u32(roff + pos + 4)
+        let r_off: u64 := elf.u32(roff + pos)
+        if r_off_hi == 0 {
+            if r_off <= 1048576 {
+                let owner: u64 := v_slice_owner23(bundle, bn, tbl_off, n_fns, r_off)
+                if owner < n_fns {
+                    let r_type: u64 := elf.u32(roff + pos + 8)
+                    if is_x86 == 1 {
+                        if r_type != 2 {
+                            if r_type != 4 { return 0 }
+                        }
+                    } else {
+                        if r_type != 283 { return 0 }
+                    }
+                    let r_sym: u64 := elf.u32(roff + pos + 12)
+                    if v_slice_find_sym23(bundle, bn, tbl_off, owner, r_sym) == 0 { return 0 }
+                }
+            }
+        }
+        pos += 24
+    }
+    if pos != rsz { return 0 }
+    return 1
+}
+
+// -----------------------------------------------------------------------------
+// 2. Per-Function Slice Symbol Binding & Dual-ISA Verification
+// -----------------------------------------------------------------------------
+
+def slice_fn_sym23_b(elf, en, bundle, bn, fi) {
+    if en < 64 || bn < 32 || fi >= 16 || u32_le(bundle, 0) < 1 || u32_le(bundle, 0) > 16
+       || fi >= u32_le(bundle, 0) || u32_le(bundle, 16) + (fi + 1) * 64 > bn then 0
+    else if u16_le(elf, 60) > 64 || u32_le(elf, 44) != 0
+         || u32_le(elf, 40) > en || u32_le(elf, 40) + u16_le(elf, 60) * 64 > en then 0
+    else if u32_le(bundle, 4) >= u16_le(elf, 60) || u32_le(bundle, 8) >= u16_le(elf, 60) then 0
+    else if s14.verify_mod_sym_sec(
+                elf, en, bundle, bn, u32_le(elf, 40), u16_le(elf, 60),
+                u32_le(bundle, 4), u32_le(bundle, 8), 0, u32_le(bundle, 16) + fi * 64) == 1 then 1
+    else s14.verify_mod_sym_sec(
+                elf, en, bundle, bn, u32_le(elf, 40), u16_le(elf, 60),
+                u32_le(bundle, 4), u32_le(bundle, 8), 1, u32_le(bundle, 16) + fi * 64)
+}
+
+fn v_slice_fn_sym23(
+    elf: en bytes, stack(x86_64) en: number,
+    bundle: bn bytes, stack(x86_64) bn: number,
+    stack(x86_64) fi: number
+) -> u64
+    requires en <= 1048576, bn <= 16777216, fi < 16
+    returns slice_fn_sym23_b(elf, en, bundle, bn, fi) below 2
+    trace depends on elf, en, bundle, bn, fi
+{
+    if en < 64 { return 0 }
+    if bn < 32 { return 0 }
+    let n_fns: u64 := bundle.u32(0)
+    if n_fns < 1 { return 0 }
+    if n_fns > 16 { return 0 }
+    if fi >= n_fns { return 0 }
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    stack(x86_64) let shnum: u64 := elf[60] + (elf[61] << 8)
+    if shnum > 64 { return 0 }
+    if elf.u32(44) != 0 { return 0 }
+    stack(x86_64) let shoff: u64 := elf.u32(40)
+    if shoff > en { return 0 }
+    if shoff + (shnum << 6) > en { return 0 }
+    stack(x86_64) let text_sh: u64 := bundle.u32(4)
+    stack(x86_64) let sym_sh: u64 := bundle.u32(8)
+    if text_sh >= shnum { return 0 }
+    if sym_sh >= shnum { return 0 }
+    stack(x86_64) let d: u64 := tbl_off + (fi << 6)
+    if s14.v_verify_mod_sym_sec(elf, en, bundle, bn, shoff, shnum, text_sh, sym_sh, 0, d) == 1 { return 1 }
+    return s14.v_verify_mod_sym_sec(elf, en, bundle, bn, shoff, shnum, text_sh, sym_sh, 1, d)
+}
+
+def verify_slice_fn23_b(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, fi) {
+    if en < 64 || bn < 32 || fi >= 16 || is_x86 > 1 then 0
+    else if s21.fn_cs_off21(tbuf, tn, fi) > tn then 0
+    else if slice_fn_sym23_b(elf, en, bundle, bn, fi) == 0 then 0
+    else if elf[44] + elf[45] * 256 + elf[46] * 65536 + elf[47] * 16777216 != 0 then 0
+    else if u32_le(elf, 40) + u16_le(elf, 60) * 64 > en then 0
+    else if u32_le(bundle, 16) + (fi + 1) * 64 > bn then 0
+    else if u32_le(bundle, 4) >= u16_le(elf, 60) || u32_le(bundle, 12) >= u16_le(elf, 60) then 0
+    else if u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 4) * 64 + 28) != 0
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 4) * 64 + 24) > en
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 28) != 0
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 36) != 0
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 24)
+            + u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 32) > en then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 32) < 64
+         || u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 28)
+            + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 32) > bn then 0
+    else if is_x86 == 1 then (
+        if s21.verify_mod_fn_desc21_b(bundle, bn, 1, fi,
+               if s21.fn_cs_off21(tbuf, tn, fi) == 0 then 0 else 1) == 0 then 0
+        else if s21.x86_code_matches21_b(
+                elf, en,
+                u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 4) * 64 + 24),
+                u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 24),
+                u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 32),
+                bundle, bn, fi) == 0 then 0
+        else s21.verify_fn_cfg21_ct_b(
+                bundle, bn,
+                bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 28)
+                    .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 28)
+                       + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 32)],
+                u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 32),
+                certs, cn, tbuf, tn, fi, s21.fn_cs_off21(tbuf, tn, fi), 1)
+    ) else (
+        if s14.verify_mod_fn_desc_b(bundle, bn, 0, fi) == 0 then 0
+        else if s22.arm64_code_matches22_b(
+                elf, en,
+                u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 4) * 64 + 24),
+                u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 24),
+                u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 32),
+                bundle, bn, fi) == 0 then 0
+        else if s21.fn_cs_off21(tbuf, tn, fi) == 0 then
+            s21.verify_fn_cfg21_ct_b(
+                bundle, bn,
+                bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 28)
+                    .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 28)
+                       + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 32)],
+                u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 32),
+                certs, cn, tbuf, tn, fi, 0, 0)
+        else s22.verify_fn_cfg22_ct_b(
+                bundle, bn,
+                bundle[u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 28)
+                    .. u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 28)
+                       + u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 32)],
+                u32_le(bundle, u32_le(bundle, 16) + fi * 64 + 32),
+                certs, cn, tbuf, tn, fi, s21.fn_cs_off21(tbuf, tn, fi))
+    )
+}
+
+fn v_verify_slice_fn23(
+    elf: en bytes, stack(x86_64) en: number,
+    bundle: bn bytes, stack(x86_64) bn: number,
+    stack(x86_64) certs: cn bytes, stack(x86_64) cn: number,
+    stack(x86_64) tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) is_x86: number, stack(x86_64) fi: number
+) -> u64
+    requires en <= 1048576, bn >= 32, bn <= 16777216, cn <= 16777216, tn <= 4194304, is_x86 <= 1, fi < 16
+    returns verify_slice_fn23_b(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, fi) below 2
+    trace depends on elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, fi
+{
+    if en < 64 { return 0 }
+    stack let cs_off: u64 := s21.v_fn_cs_off21(tbuf, tn, fi)
+    if cs_off > tn { return 0 }
+    if v_slice_fn_sym23(elf, en, bundle, bn, fi) == 0 { return 0 }
+    if elf.u32(44) != 0 { return 0 }
+    let shoff: u64 := elf.u32(40)
+    let shnum: u64 := elf[60] + (elf[61] << 8)
+    if shoff + (shnum << 6) > en { return 0 }
+    let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + ((fi + 1) << 6) > bn { return 0 }
+    let text_sh: u64 := bundle.u32(4)
+    let rela_sh: u64 := bundle.u32(12)
+    if text_sh >= shnum { return 0 }
+    if rela_sh >= shnum { return 0 }
+    let tsh: u64 := shoff + (text_sh << 6)
+    let rsh: u64 := shoff + (rela_sh << 6)
+    if elf.u32(tsh + 28) != 0 { return 0 }
+    stack let toff: u64 := elf.u32(tsh + 24)
+    if toff > en { return 0 }
+    if elf.u32(rsh + 28) != 0 { return 0 }
+    if elf.u32(rsh + 36) != 0 { return 0 }
+    stack let roff: u64 := elf.u32(rsh + 24)
+    stack(arm64) let rsz: u64 := elf.u32(rsh + 32)
+    if roff + rsz > en { return 0 }
+    stack let d: u64 := tbl_off + (fi << 6)
+    stack(arm64) let st_off: u64 := bundle.u32(d + 28)
+    stack(arm64) let st_len: u64 := bundle.u32(d + 32)
+    if st_len < 64 { return 0 }
+    if st_off + st_len > bn { return 0 }
+    if is_x86 == 1 {
+        let has_cs: u64 := select(cs_off == 0, 0, 1)
+        if s21.v_verify_mod_fn_desc21(bundle, bn, 1, fi, has_cs) == 0 { return 0 }
+        if s21.v_x86_code_matches21(elf, en, toff, roff, rsz, bundle, bn, fi) == 0 { return 0 }
+        return s21.v_verify_fn_cfg21_ct(bundle, bn, bundle + st_off, st_len, certs, cn, tbuf, tn, fi, cs_off, 1)
+    }
+    if s14.v_verify_mod_fn_desc(bundle, bn, 0, fi) == 0 { return 0 }
+    if s22.v_arm64_code_matches22(elf, en, toff, roff, rsz, bundle, bn, fi) == 0 { return 0 }
+    if cs_off == 0 {
+        return s21.v_verify_fn_cfg21_ct(bundle, bn, bundle + st_off, st_len, certs, cn, tbuf, tn, fi, 0, 0)
+    }
+    return s22.v_verify_fn_cfg22_ct(bundle, bn, bundle + st_off, st_len, certs, cn, tbuf, tn, fi, cs_off)
+}
+
+def verify_slice_fns23_from(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, n_fns, fi) {
+    if fi >= n_fns then 1
+    else if verify_slice_fn23_b(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, fi) == 0 then 0
+    else verify_slice_fns23_from(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, n_fns, fi + 1)
+}
+
+def verify_slice23_arch(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86) {
+    if en < 64 || bn < 32 || tn < 16 || is_x86 > 1 then 0
+    else if u32_le(bundle, 0) < 1 || u32_le(bundle, 0) > 16 then 0
+    else if u32_le(bundle, 16) + u32_le(bundle, 0) * 64 > bn then 0
+    else if u32_le(tbuf, 0) != 909199444 || u32_le(tbuf, 4) != u32_le(bundle, 0) then 0
+    else if u32_le(tbuf, 8) < 16 || u32_le(tbuf, 8) + u32_le(bundle, 0) * 64 > tn then 0
+    else if u32_le(tbuf, 12) != 0
+         && (u32_le(tbuf, 12) < 16 || u32_le(tbuf, 12) + u32_le(bundle, 0) * 4 > tn) then 0
+    else if s14.elf_hdr_ok(elf, en, is_x86) == 0 then 0
+    else if s14.elf_sections_ok(elf, en, u32_le(bundle, 4), u32_le(bundle, 8), u32_le(bundle, 12)) == 0 then 0
+    else if u32_le(elf, 44) != 0 || u16_le(elf, 60) > 64
+         || u32_le(elf, 40) + u16_le(elf, 60) * 64 > en
+         || u32_le(bundle, 4) >= u16_le(elf, 60) || u32_le(bundle, 12) >= u16_le(elf, 60) then 0
+    else if u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 4) * 64 + 36) != 0
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 4) * 64 + 32) > en
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 28) != 0
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 36) != 0
+         || u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 24)
+            + u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 32) > en then 0
+    else if slice_disjoint23_from(
+            bundle, u32_le(bundle, 16), u32_le(bundle, 0),
+            u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 4) * 64 + 32), 0, 0) == 0 then 0
+    else if slice_rela_closed23_from(
+            elf,
+            u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 24),
+            u32_le(elf, u32_le(elf, 40) + u32_le(bundle, 12) * 64 + 32),
+            bundle, u32_le(bundle, 16), u32_le(bundle, 0), is_x86, 0) == 0 then 0
+    else verify_slice_fns23_from(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, u32_le(bundle, 0), 0)
+}
+
+fn v_verify_slice23_arch(
+    elf: en bytes, stack(x86_64) en: number,
+    bundle: bn bytes, stack(x86_64) bn: number,
+    stack(x86_64) certs: cn bytes, stack(x86_64) cn: number,
+    stack(x86_64) tbuf: tn bytes, stack(x86_64) tn: number,
+    stack(x86_64) is_x86: number
+) -> u64
+    requires en <= 1048576, bn <= 16777216, cn <= 16777216, tn <= 4194304, is_x86 <= 1
+    returns verify_slice23_arch(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86) below 2
+    trace depends on elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86
+{
+    if en < 64 { return 0 }
+    if bn < 32 { return 0 }
+    if tn < 16 { return 0 }
+    if is_x86 > 1 { return 0 }
+    stack let n_fns: u64 := bundle.u32(0)
+    if n_fns < 1 { return 0 }
+    if n_fns > 16 { return 0 }
+    stack(arm64) let tbl_off: u64 := bundle.u32(16)
+    if tbl_off + (n_fns << 6) > bn { return 0 }
+    if tbuf.u32(0) != 909199444 { return 0 }
+    if tbuf.u32(4) != n_fns { return 0 }
+    let t_tbl: u64 := tbuf.u32(8)
+    if t_tbl < 16 { return 0 }
+    if t_tbl + (n_fns << 6) > tn { return 0 }
+    let ctbl: u64 := tbuf.u32(12)
+    if ctbl != 0 {
+        if ctbl < 16 { return 0 }
+        if ctbl + (n_fns << 2) > tn { return 0 }
+    }
+    if s14.v_elf_hdr_ok(elf, en, is_x86) == 0 { return 0 }
+    stack(arm64) let text_sh: u64 := bundle.u32(4)
+    let sym_sh: u64 := bundle.u32(8)
+    let rela_sh: u64 := bundle.u32(12)
+    if s14.v_elf_sections_ok(elf, en, text_sh, sym_sh, rela_sh) == 0 { return 0 }
+    if elf.u32(44) != 0 { return 0 }
+    let shnum: u64 := elf[60] + (elf[61] << 8)
+    if shnum > 64 { return 0 }
+    let shoff: u64 := elf.u32(40)
+    if shoff + (shnum << 6) > en { return 0 }
+    if text_sh >= shnum { return 0 }
+    if rela_sh >= shnum { return 0 }
+    let tsh: u64 := shoff + (text_sh << 6)
+    let rsh: u64 := shoff + (rela_sh << 6)
+    if elf.u32(tsh + 36) != 0 { return 0 }
+    let tsz: u64 := elf.u32(tsh + 32)
+    if tsz > en { return 0 }
+    if elf.u32(rsh + 28) != 0 { return 0 }
+    if elf.u32(rsh + 36) != 0 { return 0 }
+    let roff: u64 := elf.u32(rsh + 24)
+    let rsz: u64 := elf.u32(rsh + 32)
+    if roff + rsz > en { return 0 }
+    if v_slice_disjoint23(bundle, bn, tbl_off, n_fns, tsz) == 0 { return 0 }
+    if v_slice_rela_closed23(elf, en, roff, rsz, bundle, bn, tbl_off, n_fns, is_x86) == 0 { return 0 }
+    stack var fi: u64 := 0
+    while fi < n_fns
+        maintains fi <= n_fns, n_fns >= 1, n_fns <= 16
+        maintains verify_slice_fns23_from(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, n_fns, fi)
+                  == verify_slice_fns23_from(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, n_fns, 0)
+        decreases n_fns - fi
+    {
+        if v_verify_slice_fn23(elf, en, bundle, bn, certs, cn, tbuf, tn, is_x86, fi) == 0 { return 0 }
+        fi += 1
+    }
+    return 1
+}
+
+// -----------------------------------------------------------------------------
+// 3. Slice-Mode ExpectedContract Binding & Top-Level Stage 23 Entry Point
+// -----------------------------------------------------------------------------
+
+def expect23_bounds_ok(expect, xn) {
+    if xn < 96 then 0
+    else if u32_le(expect, 0) != 909198149 || u32_le(expect, 4) > 1
+         || u32_le(expect, 8) < 1 || u32_le(expect, 8) > 8
+         || u32_le(expect, 12) >= 65536 || u32_le(expect, 16) >= 65536
+         || u32_le(expect, 20) > 1 || u32_le(expect, 24) > 4
+         || u32_le(expect, 28) > 1 || u32_le(expect, 32) > u32_le(expect, 36)
+         || u32_le(expect, 36) >= 268435456
+         || u32_le(expect, 40) < 1 || u32_le(expect, 40) > 64
+         || u32_le(expect, 44) + u32_le(expect, 40) > xn
+         || u32_le(expect, 52) > 64
+         || u32_le(expect, 56) + u32_le(expect, 52) * 512 > xn
+         || u32_le(expect, 60) != 1 then 0
+    else 1
+}
+
+fn v_expect23_bounds_ok(expect: xn bytes, xn: number) -> u64
+    requires xn <= 262144
+    returns expect23_bounds_ok(expect, xn) below 2
+    trace depends on expect, xn
+{
+    if xn < 96 { return 0 }
+    if expect.u32(0) != 909198149 { return 0 }
+    if expect.u32(4) > 1 { return 0 }
+    let e_na: u64 := expect.u32(8)
+    if e_na < 1 { return 0 }
+    if e_na > 8 { return 0 }
+    if expect.u32(12) >= 65536 { return 0 }
+    if expect.u32(16) >= 65536 { return 0 }
+    if expect.u32(20) > 1 { return 0 }
+    if expect.u32(24) > 4 { return 0 }
+    if expect.u32(28) > 1 { return 0 }
+    let e_wlo: u64 := expect.u32(32)
+    let e_whi: u64 := expect.u32(36)
+    if e_wlo > e_whi { return 0 }
+    if e_whi >= 268435456 { return 0 }
+    let e_nl: u64 := expect.u32(40)
+    if e_nl < 1 { return 0 }
+    if e_nl > 64 { return 0 }
+    if expect.u32(44) + e_nl > xn { return 0 }
+    let e_np: u64 := expect.u32(52)
+    if e_np > 64 { return 0 }
+    if expect.u32(56) + (e_np << 9) > xn { return 0 }
+    if expect.u32(60) != 1 { return 0 }
+    return 1
+}
+
+def expect23_cm_ok(cm, e_cm, is_x86, cs_off) {
+    if e_cm >= 65536 then 0
+    else if is_x86 == 1 && cs_off != 0 then (
+        if cm >= 32768 then 0 else s14.mask_subset16(cm % 512, e_cm)
+    ) else (
+        if cm >= 65536 then 0 else s14.mask_subset16(cm, e_cm)
+    )
+}
+
+fn v_expect23_cm_ok(cm: number, e_cm: number, is_x86: number, cs_off: number) -> u64
+    requires e_cm < 65536
+    returns expect23_cm_ok(cm, e_cm, is_x86, cs_off) below 2
+    trace depends on cm, e_cm, is_x86, cs_off
+{
+    if is_x86 == 1 {
+        if cs_off != 0 {
+            if cm >= 32768 { return 0 }
+            return s14.v_mask_subset16(cm & 511, e_cm)
+        }
+    }
+    if cm >= 65536 { return 0 }
+    return s14.v_mask_subset16(cm, e_cm)
+}
+
+def expect23_tbuf_ok(tbuf, tn, td, expect, xn) {
+    if td + 64 > tn || xn < 96 then 0
+    else if u32_le(expect, 16) >= 65536 || u32_le(expect, 24) > 4 then 0
+    else if u32_le(tbuf, td) >= 65536
+         || s14.mask_subset16(u32_le(tbuf, td), u32_le(expect, 16)) == 0
+         || u32_le(tbuf, td + 4) < u32_le(expect, 20)
+         || u32_le(tbuf, td + 8) != u32_le(expect, 24)
+         || s16.bufs_eq16_from(
+                tbuf[td + 32 .. td + 32 + u32_le(expect, 24) * 8], 0,
+                expect[64 .. 64 + u32_le(expect, 24) * 8], 0, u32_le(expect, 24) * 8, 0) == 0
+         || u32_le(tbuf, td + 16) != u32_le(expect, 28) then 0
+    else if u32_le(expect, 28) == 1
+         && (u32_le(tbuf, td + 20) < u32_le(expect, 32)
+             || u32_le(tbuf, td + 24) > u32_le(expect, 36)) then 0
+    else 1
+}
+
+fn v_expect23_tbuf_ok(
+    tbuf: tn bytes, tn: number, td: number,
+    expect: xn bytes, xn: number
+) -> u64
+    requires tn <= 4194304, td <= 4194304, xn <= 262144
+    returns expect23_tbuf_ok(tbuf, tn, td, expect, xn) below 2
+    trace depends on tbuf, tn, td, expect, xn
+{
+    if td + 64 > tn { return 0 }
+    if xn < 96 { return 0 }
+    let e_pm: u64 := expect.u32(16)
+    if e_pm >= 65536 { return 0 }
+    let e_nb: u64 := expect.u32(24)
+    if e_nb > 4 { return 0 }
+    let pm: u64 := tbuf.u32(td)
+    if pm >= 65536 { return 0 }
+    if s14.v_mask_subset16(pm, e_pm) == 0 { return 0 }
+    if tbuf.u32(td + 4) < expect.u32(20) { return 0 }
+    if tbuf.u32(td + 8) != e_nb { return 0 }
+    let nb_bytes: u64 := e_nb << 3
+    if s16.v_bufs_eq16(tbuf + (td + 32), nb_bytes, expect + 64, nb_bytes, nb_bytes) == 0 { return 0 }
+    let e_hr: u64 := expect.u32(28)
+    if tbuf.u32(td + 16) != e_hr { return 0 }
+    if e_hr == 1 {
+        if tbuf.u32(td + 20) < expect.u32(32) { return 0 }
+        if tbuf.u32(td + 24) > expect.u32(36) { return 0 }
+    }
+    return 1
+}
+
+def expect23_hdr_ok(bundle, bn, tbuf, tn, expect, xn) {
+    if bn < 32 || tn < 16 || xn < 96 then 0
+    else if u32_le(bundle, 0) < 1 || u32_le(bundle, 0) > 16 then 0
+    else if expect23_bounds_ok(expect, xn) == 0 then 0
+    else if u32_le(expect, 4) > 1 || u32_le(expect, 12) >= 65536
+         || u32_le(expect, 40) < 1 || u32_le(expect, 40) > 64
+         || u32_le(expect, 44) + u32_le(expect, 40) > xn then 0
+    else if u32_le(bundle, 16) + u32_le(bundle, 0) * 64 > bn
+         || u32_le(tbuf, 8) + u32_le(bundle, 0) * 64 > tn then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + (u32_le(bundle, 0) - 1) * 64 + 8) != u32_le(expect, 40)
+         || u32_le(bundle, u32_le(bundle, 16) + (u32_le(bundle, 0) - 1) * 64 + 4) + u32_le(expect, 40) > bn
+         || s14.bytes_eq_from(
+                bundle[u32_le(bundle, u32_le(bundle, 16) + (u32_le(bundle, 0) - 1) * 64 + 4)
+                    .. u32_le(bundle, u32_le(bundle, 16) + (u32_le(bundle, 0) - 1) * 64 + 4) + u32_le(expect, 40)], 0,
+                expect[u32_le(expect, 44) .. u32_le(expect, 44) + u32_le(expect, 40)], 0, u32_le(expect, 40), 0) == 0 then 0
+    else if u32_le(bundle, u32_le(bundle, 16) + (u32_le(bundle, 0) - 1) * 64 + 36) != u32_le(expect, 8) then 0
+    else if expect23_cm_ok(
+            u32_le(bundle, u32_le(bundle, 16) + (u32_le(bundle, 0) - 1) * 64 + 44),
+            u32_le(expect, 12), u32_le(expect, 4),
+            s21.fn_cs_off21(tbuf, tn, u32_le(bundle, 0) - 1)) == 0 then 0
+    else expect23_tbuf_ok(tbuf, tn, u32_le(tbuf, 8) + (u32_le(bundle, 0) - 1) * 64, expect, xn)
+}
+
+fn v_expect23_hdr(
+    bundle: bn bytes, stack(x86_64) bn: number,
+    tbuf: tn bytes, stack(x86_64) tn: number,
+    expect: xn bytes, stack(x86_64) xn: number
+) -> u64
+    requires bn <= 16777216, tn <= 4194304, xn <= 262144
+    returns expect23_hdr_ok(bundle, bn, tbuf, tn, expect, xn) below 2
+    trace depends on bundle, bn, tbuf, tn, expect, xn
+{
+    if bn < 32 { return 0 }
+    if tn < 16 { return 0 }
+    if xn < 96 { return 0 }
+    let n_fns: u64 := bundle.u32(0)
+    if n_fns < 1 { return 0 }
+    if n_fns > 16 { return 0 }
+    if v_expect23_bounds_ok(expect, xn) == 0 { return 0 }
+    if expect.u32(4) > 1 { return 0 }
+    if expect.u32(12) >= 65536 { return 0 }
+    if expect.u32(40) < 1 { return 0 }
+    if expect.u32(40) > 64 { return 0 }
+    if expect.u32(44) + expect.u32(40) > xn { return 0 }
+    let tbl_off: u64 := bundle.u32(16)
+    let t_tbl: u64 := tbuf.u32(8)
+    if tbl_off + (n_fns << 6) > bn { return 0 }
+    if t_tbl + (n_fns << 6) > tn { return 0 }
+    stack(x86_64) let top: u64 := n_fns - 1
+    let d: u64 := tbl_off + (top << 6)
+    stack(x86_64) let td: u64 := t_tbl + (top << 6)
+    let e_nl: u64 := expect.u32(40)
+    let e_no: u64 := expect.u32(44)
+    if bundle.u32(d + 8) != e_nl { return 0 }
+    let b_no: u64 := bundle.u32(d + 4)
+    if b_no + e_nl > bn { return 0 }
+    if s14.v_bytes_eq(bundle + b_no, e_nl, 0, expect + e_no, e_nl, 0, e_nl) == 0 { return 0 }
+    if bundle.u32(d + 36) != expect.u32(8) { return 0 }
+    let cs_off: u64 := s21.v_fn_cs_off21(tbuf, tn, top)
+    if v_expect23_cm_ok(bundle.u32(d + 44), expect.u32(12), expect.u32(4), cs_off) == 0 { return 0 }
+    return v_expect23_tbuf_ok(tbuf, tn, td, expect, xn)
+}
+
+def verify_selfhost23_elf64_b(elf, en, proof, pn, expect, xn) {
+    if pn < 24 || xn < 96 then 0
+    else if u32_le(expect, 60) == 0 then
+        s22.verify_selfhost22_elf64_b(elf, en, proof, pn, expect, xn)
+    else if u32_le(expect, 60) != 1 then 0
+    else if u32_le(proof, 0) < 24 || u32_le(proof, 4) < 32 || u32_le(proof, 4) > 16777216
+         || u32_le(proof, 0) + u32_le(proof, 4) > pn
+         || u32_le(proof, 8) < 24 || u32_le(proof, 12) < 1 || u32_le(proof, 12) > 16777216
+         || u32_le(proof, 8) + u32_le(proof, 12) > pn
+         || u32_le(proof, 16) < 24 || u32_le(proof, 20) < 16 || u32_le(proof, 20) > 4194304
+         || u32_le(proof, 16) + u32_le(proof, 20) > pn then 0
+    else if u32_le(expect, 4) > 1 then 0
+    else if verify_slice23_arch(elf, en,
+            proof[u32_le(proof, 0) .. u32_le(proof, 0) + u32_le(proof, 4)], u32_le(proof, 4),
+            proof[u32_le(proof, 8) .. u32_le(proof, 8) + u32_le(proof, 12)], u32_le(proof, 12),
+            proof[u32_le(proof, 16) .. u32_le(proof, 16) + u32_le(proof, 20)], u32_le(proof, 20),
+            u32_le(expect, 4)) == 0 then 0
+    else if expect23_hdr_ok(
+            proof[u32_le(proof, 0) .. u32_le(proof, 0) + u32_le(proof, 4)], u32_le(proof, 4),
+            proof[u32_le(proof, 16) .. u32_le(proof, 16) + u32_le(proof, 20)], u32_le(proof, 20),
+            expect, xn) == 0 then 0
+    else s16.expect16_rows_ok(
+            proof[u32_le(proof, 0) .. u32_le(proof, 0) + u32_le(proof, 4)], u32_le(proof, 4),
+            expect, xn)
+}
+
+fn v_verify_selfhost23_elf64(
+    elf: en bytes, en: number,
+    proof: pn bytes, pn: number,
+    expect: xn bytes, xn: number
+) -> u64
+    requires en <= 1048576, pn <= 16777216, xn <= 262144
+    returns verify_selfhost23_elf64_b(elf, en, proof, pn, expect, xn) below 2
+    trace depends on elf, en, proof, pn, expect, xn
+    stack 2048
+{
+    if pn < 24 { return 0 }
+    if xn < 96 { return 0 }
+    let mode: u64 := expect.u32(60)
+    if mode == 0 { return s22.v_verify_selfhost22_elf64(elf, en, proof, pn, expect, xn) }
+    if mode != 1 { return 0 }
+    stack let b_off: u64 := proof.u32(0)
+    stack let b_len: u64 := proof.u32(4)
+    let c_off: u64 := proof.u32(8)
+    let c_len: u64 := proof.u32(12)
+    stack let t_off: u64 := proof.u32(16)
+    stack let t_len: u64 := proof.u32(20)
+    if b_off < 24 { return 0 }
+    if b_len < 32 { return 0 }
+    if b_len > 16777216 { return 0 }
+    if b_off + b_len > pn { return 0 }
+    if c_off < 24 { return 0 }
+    if c_len < 1 { return 0 }
+    if c_len > 16777216 { return 0 }
+    if c_off + c_len > pn { return 0 }
+    if t_off < 24 { return 0 }
+    if t_len < 16 { return 0 }
+    if t_len > 4194304 { return 0 }
+    if t_off + t_len > pn { return 0 }
+    let is_x86: u64 := expect.u32(4)
+    if is_x86 > 1 { return 0 }
+    if v_verify_slice23_arch(elf, en, proof + b_off, b_len, proof + c_off, c_len, proof + t_off, t_len, is_x86) == 0 { return 0 }
+    if v_expect23_hdr(proof + b_off, b_len, proof + t_off, t_len, expect, xn) == 0 { return 0 }
+    return s16.v_expect16_rows(proof + b_off, b_len, expect, xn)
+}
