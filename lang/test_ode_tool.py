@@ -329,7 +329,8 @@ fn f(a: n bytes, n: number)
             target="arm64", info={"frame": None}, contract=None, row=None,
         )
         self.assertIsNotNone(h_ltge)
-        self.assertIn("while last < 1", h_ltge)
+        self.assertIn("proof-item mismatch", h_ltge)
+        self.assertNotIn("while last < 1", h_ltge)
 
         with self.assertRaises(hl_inline.HLErr) as c_in:
             hl_inline.parse_hl_inline_params("add_w", "a: u64, w", 10, "<t>")
@@ -339,6 +340,44 @@ fn f(a: n bytes, n: number)
         with self.assertRaises(ode_unified.UnifiedErr) as c_nc:
             ode_unified.parse_unified(src_no_c, src="<t>")
         self.assertIn("inferred", str(c_nc.exception))
+
+    def test_c12_step78_hl_detection_and_diagnostics(self):
+        import hl_ast, ode_tool, ode_unified
+        # Multiline `join maintains` line starting with `b == ...` must stay High-Level Ode (never raw arm64 `b`)
+        hl_lines = [
+            "buf p[16] align 16",
+            "let a := 1",
+            "let b := 2",
+            "join maintains a == 1,",
+            "               b == 2",
+            "return a",
+        ]
+        self.assertTrue(hl_ast.is_hl_body(hl_lines))
+        # `bl = bl - len` must NOT be treated as an AArch64 `bl` instruction
+        self.assertIsNone(hl_ast.instruction_word("bl = bl - len"))
+        # Bare `=` on `var` initializer or assignment gives targeted `:=` diagnostic
+        src_var = "fn f(x: u64) -> u64\n  returns x\n  trace depends on x\n{\n  var q: u64 = x\n  return q\n}\n"
+        with self.assertRaises(ode_unified.UnifiedErr) as c_var:
+            ode_unified.target_source_view(ode_unified.parse_unified(src_var, src="<v>", c_abi_fn="f"), "x86_64", "<v>")
+        self.assertIn("use `:=` to initialize `var q`", str(c_var.exception))
+        src_asg = "fn f(x: u64) -> u64\n  returns x\n  trace depends on x\n{\n  var bl: u64 := x\n  bl = bl + 1\n  return bl\n}\n"
+        with self.assertRaises(ode_unified.UnifiedErr) as c_asg:
+            ode_unified.target_source_view(ode_unified.parse_unified(src_asg, src="<a>", c_abi_fn="f"), "x86_64", "<a>")
+        self.assertIn("use `:=` to assign `bl`", str(c_asg.exception))
+        # Malformed `writes` missing `[` gives full `writes out[.. i] = f(args)` form
+        src_wr = "def z() { [0 for i in 0..4] }\nfn f(out: 4 bytes)\n  ensures out = z()\n{\n  for i in 0..4\n    writes out\n  {\n    out[i] := 0\n  }\n}\n"
+        with self.assertRaises(ode_unified.UnifiedErr) as c_wr:
+            ode_unified.target_source_view(ode_unified.parse_unified(src_wr, src="<w>", c_abi_fn="f"), "x86_64", "<w>")
+        self.assertIn("writes out[.. i] = f(args)", str(c_wr.exception))
+        # `_unwritten_list_hint` without any preceding loop must NOT prescribe moving a loop
+        h_noloop = ode_tool._unwritten_list_hint(
+            {"hl_meta": {"loops": []}},
+            {"leaves": [{"name": "out"}]},
+            {"line": 10},
+            is_hl=True,
+        )
+        self.assertIn("explicit stores", h_noloop)
+        self.assertNotIn("Let the loop that writes", h_noloop)
 
 
 if __name__ == "__main__":

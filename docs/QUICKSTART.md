@@ -89,7 +89,7 @@ After flag validation (`--glossary` requires `--show-contract`, else exit `2`), 
 |---|---|---|---|
 | **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if `budget FAIL`) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | Run `ode audit OBJ --proof PROOF --expect-contract EXPECTED_ID --verifier both`; confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`. |
 | **`refused with a proof`** | `check`, `refute` (`1`) | Concrete table-semantics execution on an admissible input disagrees with the contract. | Fix code or contract using the printed failing input. |
-| **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Prover stopped on an obligation (or `ODE_PROVE_MAX_FACTS`), or audit/verifier rejected proof, ELF, or ID. | Fix the first obligation (entry/back-edge/exit at loops; prove declared return bounds—never widen a fixed contract). |
+| **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Prover stopped on an obligation (or `ODE_PROVE_MAX_FACTS`), or audit rejected proof, ELF, or expected ID. | For `no proof found`, fix the first obligation at the reported phase (never widen a fixed contract); for `audit` `refused`, check the proof, ELF, or ID. |
 | **`budget FAIL`** / CLI or syntax error | `check`, `advise`, parser (`2`) | Syntax/type/register/CLI error, or author `budget`/`--max-*` exceeded. Never alters `ode audit`. | Fix syntax/flags or adjust `budget` (raising contract `stack` changes `.ode.ocl` ID). |
 | **`run`** / sampled check | `spec-test` (`0`), `refute` no-hit (`0`) | Concrete execution without a proof (never a verification verdict). | Verify with `ode check` and `ode pack` / `ode audit`. |
 

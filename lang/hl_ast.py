@@ -61,6 +61,10 @@ def is_hl_body(lines):
         if saw_hl and re.match(r"^place\s*\{", s):
             continue
         if _RAW_ASM_RE.match(s):
+            # Ignore HL expressions/multiline maintains lines whose identifier happens to match an
+            # assembly mnemonic (`b == spec.f(...)`, `bl = bl - len`, `add + 1`).
+            if re.match(r"^[A-Za-z][A-Za-z0-9]*\s+(?:=|==|!=|<=|>=|<|>|&&|\|\|)", s):
+                continue
             return False
     return saw_hl
 
@@ -84,7 +88,7 @@ def instruction_word(s):
     if not m or any(op in s for op in _ASSIGN_OPS):
         return None
     word, flag, rest = m.group(1), m.group(2), m.group(3)
-    if rest is not None and re.match(r"^(?:==|!=|<=|>=|<|>|&&|\|\|)", rest):
+    if rest is not None and re.match(r"^(?:=|==|!=|<=|>=|<|>|&&|\|\|)", rest):
         return None
     if flag:
         return word if (word == "b" and rest is not None) else None
@@ -571,7 +575,12 @@ class HLParser:
                 decreases = self._raw_spec_until(stop)
             elif kw == "writes":
                 buf_nm = self.take(kind="id").val
-                self.take("[")
+                if not self.maybe("["):
+                    raise HLErr(
+                        f"{self.src}: line {head.line}: malformed `writes` clause after `{buf_nm}` "
+                        f"(got `{self.cur().val}`); write `writes {buf_nm}[.. i] = f(args)` "
+                        f"or `writes {buf_nm}[lo ..] = f(args)`"
+                    )
                 if self.maybe(".."):
                     idx_s = self._raw_spec_until({"BRANCH_END", "]"})
                     self.take("]")
@@ -588,7 +597,11 @@ class HLParser:
                         )
                     self.take("]")
                     mode, where = "suffix", f"{idx_s} .."
-                self.take("=")
+                if not self.maybe("="):
+                    raise HLErr(
+                        f"{self.src}: line {head.line}: malformed `writes` clause — expected `=` after "
+                        f"`{buf_nm}[{where}]` (got `{self.cur().val}`); write `writes {buf_nm}[{where}] = f(args)`"
+                    )
                 # There is one way to write what follows `=`: the use of a definition, which names the whole list.
                 use, after = written_list(self._raw_spec_until(stop))
                 whole = f"{self.src}: line {head.line}: after `=` a `writes` clause names the whole list by the use of a definition"
@@ -685,6 +698,11 @@ class HLParser:
                         )
                     raise HLErr(f"{self.src}: line {t.line}: unknown type `{ty}` (expected u64, number, u32, u8, u32x4, u32x16)")
             if mutable:
+                if self.peek("="):
+                    raise HLErr(
+                        f"{self.src}: line {self.cur().line}: use `:=` to initialize `var {nm}` "
+                        f"(in Ode, `:=` initializes/updates mutable state and `=` is for definitions)"
+                    )
                 self.take(":=")
             else:
                 if not (self.maybe(":=") or self.maybe("=")):
@@ -852,6 +870,11 @@ class HLParser:
                         f"value expression; use it inside `if` / `while`, combine 0/1 comparisons with `&` / `|`, or write `select(...)`"
                     )
                 return AssignStmt(nm, op, val_e, t.line)
+            if nxt.val == "=":
+                raise HLErr(
+                    f"{self.src}: line {t.line}: use `:=` to assign `{t.val}` "
+                    f"(in Ode, `:=` updates a variable and `=` is for definitions)"
+                )
             # 4. Bare function/intrinsic call statement
             first = self.i
             expr = self.parse_expr()

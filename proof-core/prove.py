@@ -1186,7 +1186,10 @@ class Prover:
                 if not names: raise SystemExit("prove: the lines before the proof name no function (`for NAME`)")
                 self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=bool(self.wrap_pcs), max_facts=self.max_facts)
             ans = self.session.ask(proof)
-        if ans.startswith(("need ", "refused")) and len(proof) >= len(self.deepest_proof):
+        # Only record actionable `need ` obligations as the deepest failure point; never let a
+        # rejected speculative probe (`t split`, `t next`, `t carry`, ...) overwrite `deepest_said`
+        # with a probe-tag refusal such as `refused: lt or ge is expected` or abort Pass 2.
+        if ans.startswith("need ") and len(proof) >= len(self.deepest_proof):
             self.deepest_proof = list(proof)
             self.deepest_said = ans
         self.fact_work += ans.count("\nfs ") + ans.count("\nf ") + 1
@@ -1445,7 +1448,7 @@ class Prover:
                     # functions work without exponential blowup).
                     split_row = row_text(dict(d.c), d.k)
                     if allow_split and split_depth < self.split_depth_cap and self.split_tries < self.split_tries_cap:
-                        for cut in range(len(proof), max(-1, len(proof) - 96), -1):
+                        for cut in range(len(proof) - 1, max(-1, len(proof) - 96), -1):
                             if cut < len(proof) and proof[cut].startswith("k "):
                                 continue
                             if cut > 0 and proof[cut - 1].startswith(("r ", "s ", "p ")):

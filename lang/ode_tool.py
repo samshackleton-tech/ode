@@ -929,7 +929,10 @@ def _unwritten_list_hint(info, contract, row, is_hl):
             f"hint: {rule}. Here the loop at line {before[-1]['line']} says what it writes, and a `join` after it forgets it: "
             f"do what the `join` merges before that loop"
         )
-    return f"hint: {rule}. Let the loop that writes `{run}` be the last one before the `return`, with that clause"
+    return (
+        f"hint: at a `return` the contract's `ensures {run} = f(args)` needs proof that all bytes of `{run}` match `f(args)` "
+        f"(via explicit stores, a callee's `ensures`, or a final loop's `writes {run}[.. j] = f(args)`)"
+    )
 
 
 def _local_wrapper_def_hint(info, contract, contracts, spec_text, row):
@@ -1356,9 +1359,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "lt or ge is expected" in reason:
         return (
-            "hint: this branch/loop guard lowered to a comparison that requires `<` or `>=` in the verifier's branch rule; "
-            "rewrite an equality guard on a bounded value (e.g. `while last == 0`) as an ordered guard (e.g. `while last < 1`) "
-            "or break inside the loop body on `if last != 0 { break }`"
+            "hint: proof-item mismatch — the verifier expected an ordering decision (`lt` or `ge`) at this obligation phase; "
+            "check the reported function/site and ensure the ordered comparison or loop/return facts decide the branch"
         )
     if ("a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason
             or "a called function is given a run of bytes that is not one this function was given" in reason):
