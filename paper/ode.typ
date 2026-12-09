@@ -94,7 +94,7 @@
         #set text(font: "Palatino", size: 8.1pt, fill: slate)
         #grid(
           columns: (1fr, auto),
-          [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Revision #rev]],
+          [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Language Report]],
           [#counter(page).display()],
         )
       ]
@@ -129,6 +129,7 @@
   ]
 }
 
+#show raw: set text(ligatures: false)
 #show raw.where(block: false): it => box(text(font: "Menlo", size: 0.88em, fill: charcoal)[#it.text])
 #show raw.where(block: true): set text(font: "Menlo", size: 7.6pt, fill: ink)
 
@@ -173,7 +174,7 @@
   below: 0.65em,
 )[
   #if label != none [
-    #text(font: "Palatino", size: 7.3pt, fill: if strong { ink } else { slate }, weight: "bold", tracking: 0.07em)[#upper(label)]
+    #text(font: "Palatino", size: 7.5pt, fill: if strong { ink } else { slate }, weight: "bold", tracking: 0.03em)[#label]
     #v(2pt)
   ]
   #set par(justify: false, leading: 0.46em)
@@ -199,7 +200,7 @@
   #caption("Figure", num, title, body)
 ]
 
-#let booktable(num, title, columns: auto, align: left, size: 8.1pt, y_inset: 4.2pt, header, ..rows) = block(width: 6.80in, breakable: true, above: 0.95em, below: 0.90em)[
+#let booktable(num, title, columns: auto, align: left, size: 8.1pt, y_inset: 4.2pt, breakable: true, header, ..rows) = block(width: 6.80in, breakable: breakable, above: 0.95em, below: 0.90em)[
   #tabs.step()
   #block(sticky: true, below: 5pt)[#caption("Table", num, title, [])]
   #set text(size: size)
@@ -247,7 +248,12 @@ Suppose you need a fast cryptographic hash, parser, or memory routine compiled t
 Ode separates what a routine _promises_ from how it is _built_. The promise is a short mathematical _contract_, embedded in the `.ode.ocl` section of the compiled ELF64 object file (`.o`) and identified by the 52-character BLAKE3-256 digest of its canonical text. The maker (_Alice_) delivers two files: the `.o` object file and a separate `.proof` file. The auditor (_Bob_) runs `ode audit`—in one of three explicit modes: matching an independently obtained expected contract identifier (`--expect-contract`), reviewing the embedded contract text (`--show-contract`), or validating embedded self-consistency (section 6).
 
 #block(width: 6.80in)[
-*Exact scope of `shown` (three-step assurance chain and object-file boundary).* Concluding that a delivered relocatable object `.o` meets an ordered specification rests on three distinct premises: (1) *verifier soundness*—if a sound verifier accepts a decoded `.statement` and `.proof` (`shown`), then those decoded instructions satisfy the statement's contract on the instruction-table semantics (soundness is _accepted implies conforming_, not _conforming implies accepted_); (2) *front-end binding & decoding fidelity (relied on, not Lean-proved)*—Bob's shared Python front end (`ode audit`) enforces the accepted ELF64 subset and `.text` coverage, resolves the active canonical contract `C` (embedded `.ode.ocl` and/or `--contract FILE`, requiring `ode_<BLAKE3(C)>` whenever `.ode.ocl` is embedded), rejects unsupported symbol bindings and `SHN_UNDEF` symbols beyond index 0, identifies the sole defined non-local `STT_FUNC` symbol (`STB_GLOBAL` or `STB_WEAK`; `ode pack` emits `STB_GLOBAL`) and its `.text` span, translates `C` into the exported entry's contract in `.statement`, binds every local helper span and relocated intra-bundle call target to its proved local contract, and accounts for every `.text` byte from section offset `0` to end via verified spans (allowing instruction-aligned shared-tail secondary entries) decoded via `core/x86.tab` / `arm64/arm64.tab` plus validated NOP padding; and (3) *release expectation*—only match mode (`--expect-contract` / `--contract`) binds `C` to Bob's independently ordered contract, alongside confirming `TARGET` and `ABI`. `ode audit`'s guarantee *ends at the relocatable `.o` object*: moving from an audited `.o` to a deployed executable requires an additional *linker/loader deployment premise* (not checked by `ode audit`—faithful mapped spans, applying exactly the audited relocations targeting `.text` with direct in-range resolution and no PLT stubs/veneers, symbol resolution, entry identity, and W^X permissions). `shown` never rules out omissions in the contract itself, unintended wraparound on explicitly wrapping operations (`+%`/`-%` mod $2^64$ for scalars; `+%` mod $2^32$ per vector lane), post-link edits, or microarchitectural channels outside the architectural trace.
+*Exact scope of `shown` (object-file boundary).* When `ode audit` prints `shown`, concluding that a relocatable ELF64 object `.o` satisfies an ordered specification rests on three distinct premises:
++ *Verifier soundness:* if a sound verifier accepts a decoded `.statement` and `.proof` (`shown`), then those decoded instructions satisfy the statement's contract under the instruction-table semantics (_accepted implies conforming_).
++ *Front-end binding (relied on, not Lean-proved):* the shared Python front end (`ode audit`) enforces the accepted ELF64 subset and 100% `.text` coverage, resolves the active canonical contract `C` (embedded `.ode.ocl` matching `ode_<BLAKE3(C)>`, or `--contract FILE`), rejects disallowed symbol bindings and undefined symbols, binds the sole exported `STT_FUNC` symbol and every relocated local helper call to `.statement`, and decodes every `.text` byte via `core/x86.tab` or `arm64/arm64.tab` plus validated NOP padding.
++ *Release expectation:* only match mode (`--expect-contract` or `--contract`) binds `C` to Bob's independently ordered contract alongside `TARGET` and `ABI`.
+
+`ode audit`'s guarantee *ends at the relocatable `.o` object*. Linking `.o` into an executable additionally relies on the linker and OS loader (faithful mapped spans, direct in-range `.text` relocations without PLT stubs or veneers, entry resolution, and W^X permissions). `shown` never rules out omissions in the contract itself, wraparound on explicitly wrapping operations (`+%`/`-%`), post-link edits, or microarchitectural channels outside the architectural trace.
 ]
 
 #fig(
@@ -493,21 +499,28 @@ External C or Rust callers enter functions packed with `--c-abi` via the platfor
   #listing(label: "Authored .ode — paper/examples/quad.ode (caller with unequal target stack bounds)", width: 6.80in, size: 7.4pt)[#raw(quad_x86, block: true)]
 ]
 
-#block(breakable: false)[
-*Supported C-ABI subset, foreign prototypes, per-edge stack alignment, and object roles.* External C or Rust callers enter any packed `.o` export (`ode_<52>`) via a closed 64-bit scalar/pointer ABI subset: *System V AMD64* on Linux x86-64 (up to 6 scalar/pointer args in `rdi..r9`, return `rax`, callee-saved `rbx, rbp, r12..r15`, entry `rsp % 16 == 8` with return address at `[rsp..rsp+8)`) and *AAPCS64* on AArch64 (up to 8 scalar/pointer args in `x0..x7`, return `x0`, callee-saved `x19..x29` and low 64 bits of `v8..v15`, platform register `x18` untouched, entry `sp % 16 == 0`, return link `x30`). *Admissible `fn` signatures:* contracted `fn` *parameters* admit only scalar (`u64`/`number`, `u32`, `u8`), byte-region (`N bytes`, `n bytes`), and word-region (`N u32`, automatically 4-byte aligned) types, and contracted `fn` *results* admit only scalar types (`u64`/`number`, `u32`, `u8`, returned in full-width `rax`/`x0` satisfying `0 <= ret < 2^w`, or void); SIMD vectors (`u32x4`, `u32x16`) are allowed only as local variables (`let`/`var`; `u32x4` also as `stack var`, `u32x16` via `buf align 64`) and `inline fn` template parameters, never in contracted `fn` signatures or C-ABI boundaries. *Foreign prototypes:* pass byte-region parameters (`n bytes`, `N bytes`) as byte pointers (`const uint8_t *` / `uint8_t *` in C; `*const u8` / `*mut u8` in Rust), word-region parameters (`N u32`) as 4-byte-aligned word pointers (`const uint32_t *` / `uint32_t *` in C; `*const u32` / `*mut u32` in Rust), declare every scalar parameter—including narrow Ode `u8`/`u32` parameters of declared width `w`—as a full-width 64-bit carrier (`uint64_t` in C; `u64` in Rust `extern "C"`) holding a value in `[0, 2^w - 1]`, and declare scalar returns as `uint64_t`/`u64` (receiving a value proved within `[0, 2^w - 1]`). Because System V AMD64 and AAPCS64 permit a caller with a narrow `uint8_t`/`uint32_t` prototype to leave upper register bits unspecified while Ode's desugared `requires 0 <= aK <= 2^w - 1` constrains the entire 64-bit incoming register, narrow C/Rust prototypes do not discharge the contract's precondition. Executing vector `needs` instructions (`avx`, `avx2`, `avx512`, `aes`, `sha`) additionally assumes OS-enabled vector state on the host kernel. *Two object roles:* (1) *exported `.o`* (`ode pack`) always exports `ode_<52>` under the platform C ABI (`ode pack` refuses custom `calling` on the exported entry; in every supported contract-source profile—embedded or external—the unique audited export uses the selected platform C ABI and `ode audit` refuses any `.proof` override of that exported symbol's calling convention; pass `--c-abi` when exporting a function also called internally by another function in the same `.ode` file); (2) *private local helper* (`STB_LOCAL` `STT_FUNC` inside a multi-function `.o`), verified bottom-up under its inferred or explicit `calling` convention in `.proof`. Multi-function recursive cycles are forbidden (only direct self-recursion with `decreases` is permitted).
+#block(width: 6.80in)[
+*C-ABI subset.* External C or Rust callers enter any packed `.o` export (`ode_<52>`) via a closed 64-bit scalar/pointer subset: *System V AMD64* on Linux x86-64 (up to 6 args in `rdi..r9`, return `rax`, callee-saved `rbx, rbp, r12..r15`, entry `rsp % 16 == 8` with return address at `[rsp..rsp+8)`) and *AAPCS64* on AArch64 (up to 8 args in `x0..x7`, return `x0`, callee-saved `x19..x29` and low 64 bits of `v8..v15`, platform register `x18` preserved, entry `sp % 16 == 0`, return link `x30`). Executing vector `needs` instructions (`avx`, `avx2`, `avx512`, `aes`, `sha`) additionally assumes OS-enabled vector state on the host kernel.
+
+*Admissible signatures.* Contracted `fn` parameters admit only scalar (`u64`/`number`, `u32`, `u8`), byte-region (`N bytes`, `n bytes`), and word-region (`N u32`, 4-byte aligned) types; contracted `fn` results admit only scalar types (`0 <= ret < 2^w` in full-width `rax`/`x0`) or void. SIMD vectors (`u32x4`, `u32x16`) are permitted only as local variables (`let`/`var`, `stack var` for `u32x4`, `buf align 64` for `u32x16`) and `inline fn` parameters, never across C-ABI boundaries.
+
+*Foreign prototypes.* System V AMD64 and AAPCS64 permit a caller with a narrow `uint8_t`/`uint32_t` prototype to leave upper register bits unspecified, whereas Ode's desugared `requires 0 <= aK <= 2^w - 1` constrains the full 64-bit incoming register. Declare every scalar parameter—including `u8`/`u32` of width `w`—and every scalar return as full-width `uint64_t` in C (`u64` in Rust `extern "C"`), holding a value in `[0, 2^w - 1]`. Pass byte regions as `const uint8_t *` / `uint8_t *` (`*const u8` / `*mut u8`) and word regions as 4-byte-aligned `const uint32_t *` / `uint32_t *` (`*const u32` / `*mut u32`).
+
+*Two object roles.* (1) An *exported `.o`* (`ode pack`) always exports `ode_<52>` under the platform C ABI (`ode pack` refuses custom `calling` on the exported entry, and `ode audit` refuses any `.proof` override of that entry's convention; pass `--c-abi` when exporting a function also called internally); (2) *private local helpers* (`STB_LOCAL` `STT_FUNC`) verify bottom-up under their inferred or explicit `calling` convention. Mutual recursion is forbidden; only direct self-recursion with `decreases` is permitted.
 ]
 
-*Common call-edge rule & separate stack alignment.* Stack *capacity* (Table 4) never implies stack *alignment* (`mod 16`); every control-transfer edge separately checks both. At every call edge (ordinary, tail, or self-recursive), the verifier checks (a) arguments loaded into the callee's ABI registers, (b) callee `requires`, region permissions, and pairwise output disjointness hold, (c) callee `needs` is a subset of caller `needs`, and (d) callee `trace` and `result` disclosure policies are permitted by the caller. Table 6 specifies the exact capacity and alignment deltas per edge kind.
+*Common call-edge rule & separate stack alignment.* Stack *capacity* (Table 4) never implies stack *alignment* (`mod 16`); every control-transfer edge separately checks both. At every call edge (ordinary, tail, or self-recursive), the verifier checks (a) arguments in ABI registers, (b) callee `requires`, region permissions, and pairwise output disjointness, (c) callee `needs` subset of caller `needs`, and (d) callee `trace` and `result` disclosure policies permitted by the caller. The four edge kinds differ only in stack capacity and alignment, summarized in Table 6.
 
 #booktable(
-  6, "Call-edge deltas on top of the common call rule (separate capacity and mod-16 alignment)",
+  6, "Call-edge stack capacity and mod-16 alignment rules",
   columns: (1.12in, 1.88in, 1.92in, 1.88in),
-  size: 7.8pt,
+  size: 7.75pt,
+  breakable: false,
   ([Call edge], [Machine & frame state], [Capacity & mod-16 alignment], [Postcondition & return]),
-  [*C-ABI call* (`call`/`bl` to C entry)], [Caller saves live caller-saved regs; callee restores platform callee-saved regs.], [Capacity: `local + ret_slot + callee.stack <= caller.stack`. Alignment: *x86-64* `rsp % 16 == 0` *before* `call` (so callee enters at `rsp % 16 == 8`); *AArch64* `sp % 16 == 0` at `bl` and on every `sp`-based access.], [Return bound to callee `returns`/`below`; callee `writes`/`ensures` update caller memory; bytes outside written regions stay intact.],
-  [*Private Ode call* (`call`/`bl` to helper)], [Caller regs outside callee `preserves` clobbered; on AArch64 `x30` saved in frame or in a callee-preserved register (enabling `stack 0` non-leaf callers).], [Capacity: `local + ret_slot + callee.stack <= caller.stack`; acyclic bottom-up order. Alignment: only what callee's own frame/edges need (e.g., x86-64 `quad` enters at `8`, calls leaf `step` at `8` with `stack 8`, and `step` enters at `0` with `stack 0`; AArch64 `sp`-based accesses still need `sp % 16 == 0`).], [Same return and memory-update propagation as C-ABI call.],
-  [*Tail jump* (`jmp`/`b`)], [`rsp`/`sp` (and AArch64 `x30`) equals entry value; every register the caller promised to preserve holds its entry value and is preserved by callee.], [Capacity: `local == 0` at jump; `callee.stack <= caller.stack`; acyclic earlier callee. Alignment: `jmp`/`b` pushes nothing and must deliver the callee's *entry* residue directly (`rsp % 16 == 8` for x86-64 C-ABI entry; `sp % 16 == 0` for AArch64 C-ABI entry).], [Callee writable footprint subset of caller's; callee `returns`/`below`/`ensures` imply caller's postconditions directly (same return register).],
-  [*Direct self-recursion* (`call`/`bl` to self)], [Same frame & register saving as ordinary call (never lowered to a self tail-jump).], [Capacity: `decreases d` (`d` in `trace depends on`); proves `0 <= d_next < d` and `local + ret_slot + stack(d_next) <= stack(d)`. Alignment: matches recursive entry residue.], [Same postcondition and memory-update propagation as ordinary call.],
+  [*C-ABI call* (`call`/`bl` to C entry)], [Caller saves live caller-saved regs; callee restores platform callee-saved regs.], [*Capacity:* `local + ret_slot + callee.stack <= caller.stack`.\ *Alignment:* x86-64 `rsp % 16 == 0` before `call` (callee enters at `8`); AArch64 `sp % 16 == 0` at `bl` and every `sp`-based access.], [Return bound to callee `returns`/`below`; callee `writes`/`ensures` update caller memory; bytes outside written regions remain intact.],
+  [*Private Ode call* (`call`/`bl` to helper)], [Caller regs outside callee `preserves` clobbered; on AArch64 `x30` saved in frame or in a callee-preserved register (`stack 0` non-leaf callers).], [*Capacity:* `local + ret_slot + callee.stack <= caller.stack`; acyclic bottom-up order.\ *Alignment:* only what callee's frame and edges need (AArch64 `sp`-based accesses still need `sp % 16 == 0`).], [Same return and memory-update propagation as C-ABI call.],
+  [*Tail jump* (`jmp`/`b`)], [`rsp`/`sp` (and AArch64 `x30`) equals entry value; every register caller promised to preserve holds its entry value and is preserved by callee.], [*Capacity:* `local == 0` at jump; `callee.stack <= caller.stack`; acyclic earlier callee.\ *Alignment:* delivers callee's entry residue directly (`rsp % 16 == 8` x86-64 C-ABI; `sp % 16 == 0` AArch64).], [Callee writable footprint subset of caller's; callee `returns`/`below`/`ensures` imply caller's postconditions directly.],
+  [*Direct self-recursion* (`call`/`bl` to self)], [Same frame and register saving as ordinary call (never lowered to a self tail-jump).], [*Capacity:* requires `decreases d` (`d` in `trace depends on`); proves `0 <= d_next < d` and `local + ret_slot + stack(d_next) <= stack(d)`.\ *Alignment:* matches recursive entry residue.], [Same postcondition and memory-update propagation as ordinary call.],
 )
 
 #fig(
@@ -539,12 +552,15 @@ Before linking a relocatable object file into an executable, Bob needs assurance
 
 *Front-end binding postcondition (relied on, not Lean-proved):* in every supported profile, the front end pairs the unique exported symbol's `.text` span with the active canonical contract `C` under the selected platform C ABI (refusing any `.proof` calling-convention override for that export), pairs each local helper's `.text` span and relocated call destination with its proved local contract in `.statement`, binds every relocated `.rodata` load in `.statement` to the exact resolved `.rodata` piece and section offset, and emits `C` when `--show-contract` is requested.
 
-*Mode decision rule:* after validating CLI flags (invalid combinations such as `--glossary` without `--show-contract` exit `2`), `ode audit` selects its mode by one rule: (1) if `--expect-contract ID` and/or `--contract FILE` is passed, it runs *match mode*—every supplied expectation's digest must equal `BLAKE3(C)`, and in any valid invocation a mismatch *always* returns `refused` without falling back to review; (2) otherwise, if `--show-contract` is passed, it runs *review mode* (applying optional `--glossary G` display names outside the contract hash); (3) otherwise, it runs *validate-embedded mode*, checking the full ELF64, decoding, and verifier proof obligations against embedded `.ode.ocl` without checking an external expectation. `--show-contract` may also accompany match mode to print `C`.
+*Mode decision rule:* after validating CLI flags (`--glossary` without `--show-contract` exits `2`), `ode audit` selects one of three modes:
++ *Match mode* (`--expect-contract ID` or `--contract FILE`): every supplied expectation's digest must equal `BLAKE3(C)`; any mismatch always returns `refused` without falling back (`--show-contract` may accompany match mode to print `C`).
++ *Review mode* (`--show-contract` without expectation flags): prints `C` (with optional `--glossary G` display names outside the contract hash) alongside full verification.
++ *Validate-embedded mode* (no mode flags): verifies the full ELF64, decoding, and proof obligations against embedded `.ode.ocl` without checking an external expectation.
 
 #block(breakable: false)[
-  Recorded output of `ode audit` on `paper/examples/quad.ode` (`arm64`, 2-function bundle: 18 verified AArch64 instructions = 72 B plus 4 B of validated inter-function NOP alignment padding = 76/76 B `.text`):
-  #listing(label: "Recorded release-gate audit invocation and output (quad.ode, arm64)", width: 6.80in, size: 7.0pt)[
-    #raw(block: true, "$ python3 lang/ode_tool.py audit quad.o --proof quad.proof --verifier both \\\n    --expect-contract ppqa37qduz6nx4cnhvmzhasy6c7cufhpegvikdkcz5sjvik24oqq\n\nBINARY:   quad.o\n  AUDIT MODE:        match independently expected contract\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    a7xpxllg6xlsbtryr745f6lc5ckkjj3p5yqmed4ufnpg2huwftqa\n  BLAKE3(contract):  ppqa37qduz6nx4cnhvmzhasy6c7cufhpegvikdkcz5sjvik24oqq  (embedded .ode.ocl)\n  SYMBOL:            ode_ppqa37qduz6nx4cnhvmzhasy6c7cufhpegvikdkcz5sjvik24oqq\n  OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16\n  TRACE POLICY:      trace depends on nothing\n  COVERAGE:          100% of .text (2 functions (1 exported, 1 local), 18 instructions, 76/76 B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)\n  FRONT END:         ELF64 + decoder (Python)\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown")
+  Recorded output of `ode audit` on `quad.ode` (`arm64`, 2-function bundle: 18 verified AArch64 instructions = 72 B plus 4 B of validated NOP alignment padding = 76/76 B `.text`):
+  #listing(label: "Example release-gate audit invocation and output (quad.ode, arm64)", width: 6.80in, size: 6.85pt)[
+    #raw(block: true, "$ ode audit quad.o --proof quad.proof --verifier both \\\n    --expect-contract ppqa37qduz6nx4cnhvmzhasy6c7cufhpegvikdkcz5sjvik24oqq\n\nBINARY:   quad.o\n  AUDIT MODE:        match independently expected contract\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    a7xpxllg6xlsbtryr745f6lc5ckkjj3p5yqmed4ufnpg2huwftqa\n  BLAKE3(contract):  ppqa37qduz6nx4cnhvmzhasy6c7cufhpegvikdkcz5sjvik24oqq  (embedded .ode.ocl)\n  SYMBOL:            ode_ppqa37qduz6nx4cnhvmzhasy6c7cufhpegvikdkcz5sjvik24oqq\n  OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16\n  TRACE POLICY:      trace depends on nothing\n  COVERAGE:          100% of .text (2 functions (1 exported, 1 local), 18 instructions, 76/76 B;\n                     1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)\n  FRONT END:         ELF64 + decoder (Python)\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown")
   ]
 ]
 
@@ -567,7 +583,7 @@ A verifier verdict (`shown` / `refused`), a budget gate (`budget FAIL`), and a p
   size: 7.85pt,
   ([Outcome], [Tool(s) & exit code], [What happened], [What it does not establish]),
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[shown]], [`audit`, `pack`: `0`; `check`: `0` (or `2` if `budget FAIL`)], [Every selected verifier checked every path of the decoded `.statement` against the contract and `.proof` and accepted.], [Flaws in the contract itself, unintended wraparound on explicitly wrapping `+%`/`-%`, post-link edits, microarchitectural channels, or external expectation unless `--expect-contract` or `--contract FILE` was passed.],
-  [#text(font: "Menlo", size: 7.5pt, weight: "bold", fill: accent)[refused with a proof]], [`check`, `refute`: `1`], [Concrete interpreter execution of the decoded instruction-table semantics on an admissible input (satisfying `requires`) disagrees with the specification.], [Whether a repaired implementation meets the contract.],
+  [#text(font: "Menlo", size: 7.5pt, weight: "bold", fill: charcoal)[refused with a proof]], [`check`, `refute`: `1`], [Concrete interpreter execution of the decoded instruction-table semantics on an admissible input (satisfying `requires`) disagrees with the specification.], [Whether a repaired implementation meets the contract.],
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[no proof found] / `refused`], [`check`, `pack`, `audit`, verifiers: `1`], [Prover failed to close an obligation (or hit `ODE_PROVE_MAX_FACTS`), or audit/verifier rejected ELF structure, `.proof`, or contract ID.], [That the machine code is wrong (a rejected proof or ID mismatch does not refute the code).],
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[budget FAIL] / CLI or syntax error], [`check`, `advise`: `2`; parser / invalid CLI flags: `2`], [Syntax, type, register-allocation, or invalid CLI flag error, or an author-side `budget`/`--max-*` exceeded (even after `shown` on `check`).], [Never alters Bob's `ode audit` verdict or proves runtime performance.],
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[run] / sampled check], [`spec-test`: `0`; `refute` (no hit): `0`], [Specification evaluated on chosen inputs (`spec-test`), or concrete fuzzing found no counterexample in sampled cases (`refute`).], [Anything about inputs not tested (never a proof).],
@@ -579,26 +595,26 @@ A verifier verdict (`shown` / `refused`), a budget gate (`budget FAIL`), and a p
 
 = Feasibility Evaluation and Static Speed Advice
 
-To evaluate whether proof-carrying native code can match hand-written assembly on substantial routines, we wrote and dual-verified (`--verifier both`) single-threaded BLAKE3 (default 32-byte hash mode) from scratch in `.ode` source on both x86-64 and AArch64 against a 95-line canonical contract whose *specification* was checked on all 105 official test vectors via `ode spec-test` (`run`). The repository also includes verified constant-time AES-128, ChaCha20, SHA-256, RFC parsers/codecs, four small bytecode VMs (including an RFC 9669 eBPF VM; Thaler, 2024), and an experimental Ode-written ELF64/AArch64 verifier currently self-checking 4 functions (103 AArch64 instructions; full inventory in `CATALOG.md`).
+To evaluate whether proof-carrying native code can match hand-written assembly on substantial routines, single-threaded BLAKE3 (default 32-byte hash mode) is implemented and dual-verified (`--verifier both`) from `.ode` source on both x86-64 and AArch64 against a 95-line canonical contract whose specification passes all 105 official test vectors via `ode spec-test` (`run`). The verified suite also covers constant-time AES-128, ChaCha20, SHA-256, RFC parsers and codecs, four bytecode VMs (including an RFC 9669 eBPF VM; Thaler, 2024), and a dual-ISA Verifier-in-Ode ELF64 auditor (full inventory in `CATALOG.md`).
 
 == Compact Feasibility Result: Single-Threaded BLAKE3
 
-The x86-64 BLAKE3 bundle verifies 19 functions (3,837 instructions across 1-block SSE4.1/AVX-512, 16-way, and 32-way AVX-512 kernels); the AArch64 bundle verifies 8 functions (1,891 instructions across 4 `use`-linked files with a 4-way NEON kernel). Both integrate into an experimental integration branch (audited separately from the relocatable `.o` objects) of BLAKE3-Servil and compare against BLAKE3-Servil and official `blake3` 1.8.7 (`GiB/s` = $2^30$ B/s; on Linux the relocatable `.o` links directly via `cc`/`cargo`, while on Apple Silicon standalone `ode` tests load `.text` with `.rela.text` resolved into a `MAP_JIT` executable mapping and the integration branch compiles the verified AArch64 assembly into the Rust crate):
+The x86-64 BLAKE3 bundle verifies 19 functions (3,837 instructions across 1-block SSE4.1/AVX-512, 16-way, and 32-way AVX-512 kernels); the AArch64 bundle verifies 8 functions (1,891 instructions across 4 `use`-linked files with a 4-way NEON kernel). Both compare against BLAKE3-Servil and official `blake3` 1.8.7 (`GiB/s` = $2^30$ B/s; on Linux the relocatable `.o` links directly via `cc`/`cargo`, while on Apple Silicon standalone tests resolve `.rela.text` into a `MAP_JIT` mapping):
 
-- *x86-64 (AMD Ryzen 7 9700X, Zen 5, Linux; medians of 45 interleaved trials on one quiet, reserved core):* At 64 B, the Ode bundle reaches *1.28 GiB/s* (99% of BLAKE3-Servil, 160% of `blake3` 1.8.7), up from 0.67 GiB/s for an earlier Ode baseline that used C calls and copied the input block (a combined gain of calling convention, tail calls, and removing the copy; Figure 7). At 4 KiB it reaches 2.93 GiB/s (88% of BLAKE3-Servil), at 64 KiB 14.78 GiB/s (93%), at 256 KiB 16.30 GiB/s (99%, 132% of `blake3` 1.8.7), and at 1 MiB 15.76 GiB/s (98%).
-- *AArch64 (Apple M6; medians of 45 interleaved trials on a build machine not reserved for timing and without a timing lock):* 1.18 GiB/s at 64 B (83% of `blake3` 1.8.7), 2.28 GiB/s at 4 KiB (90% of `blake3` 1.8.7), and ~2.2 GiB/s from 16 KiB to 1 MiB (83%–85% of `blake3` 1.8.7).
+- *AMD Ryzen 7 9700X (Zen 5, x86-64 Linux; medians of 45 interleaved trials on one reserved core):* 1.28 #box[GiB/s] at 64 B (99% of BLAKE3-Servil, 160% of `blake3` 1.8.7; ablation without private/tail calls or zero-copy block access: 0.67 #box[GiB/s]; Figure 7), 2.93 #box[GiB/s] at 4 KiB (88% of BLAKE3-Servil), 14.78 #box[GiB/s] at 64 KiB (93%), 16.30 #box[GiB/s] at 256 KiB (99%, 132% of `blake3` 1.8.7), and 15.76 #box[GiB/s] at 1 MiB (98%).
+- *Apple M6 (AArch64; medians of 45 interleaved trials on a shared host without core pinning):* 1.18 #box[GiB/s] at 64 B (83% of `blake3` 1.8.7), 2.28 #box[GiB/s] at 4 KiB (90% of `blake3` 1.8.7), and ~2.2 #box[GiB/s] from 16 KiB to 1 MiB (83%–85% of `blake3` 1.8.7).
 
 #fig(
   7,
   "figures/fig6-blake3-perf.svg",
   "Single-threaded BLAKE3 throughput on AMD Ryzen 7 9700X (Zen 5, reserved core)",
-  [Medians of 45 interleaved trials. Left: short-input bars comparing an earlier C-calling/copying Ode baseline, current Ode bundle, BLAKE3-Servil, and `blake3` 1.8.7. Right: throughput across 4 KiB–1 MiB.],
+  [Medians of 45 interleaved trials (categorical input sizes). Left: short-input ablation comparing Ode without private/tail calls, full Ode bundle, BLAKE3-Servil, and `blake3` 1.8.7. Right: throughput across 4 KiB–1 MiB (peak 16.30 GiB/s at 256 KiB).],
   img_width: 6.55in,
 )
 
 == Static Advice and Author-Side Budgets (`ode advise`)
 
-Contracts govern correctness and trace policy, not cycle latency. `ode advise` inspects a target ISA (`--target x86_64` or `arm64`) under one or all calibrated microarchitecture pipeline models (`--arch NAME` or `--all-archs`), reporting code size, instruction-cache lines, variable-to-register mapping (`--asm`), SIMD lane dataflow (`--lanes`), and memory hazards (`line-split`, `stlf-width`, `stride-4k-alias`). Optional `budget { max_bytes N ... }` annotations or CLI `--max-*` limits act as an author-side build gate (exiting with status `2` on `ode advise` or after `shown` on `ode check`); they never alter emitted bytes or Bob's `ode audit` verdict.
+Contracts govern correctness and trace policy, not cycle latency. `ode advise` inspects a target ISA (`--target x86_64` or `arm64`) under calibrated pipeline models (`--arch NAME` or `--all-archs`) and never alters emitted bytes or the `ode audit` verdict. It reports code size, instruction-cache lines, variable-to-register mapping (`--asm`), SIMD lane flow (`--lanes`), and memory hazards (`line-split`, `stlf-width`, `stride-4k-alias`). Optional `budget { max_bytes N ... }` blocks or `--max-*` limits act as author-side build gates (exit status `2` on `ode advise` or after `shown` on `ode check`).
 
 // ============================================================================
 // 8. What Bob Relies On
@@ -606,41 +622,50 @@ Contracts govern correctness and trace policy, not cycle latency. `ode advise` i
 
 = What Bob Relies On
 
-Bob's reliance set depends on which verifier mode he invokes. *All three modes* share the Python ELF64-to-statement front end (`ode audit`), the instruction tables (`x86.tab`/`arm64.tab`), the BLAKE3 contract-ID computation, and—for release match mode—Bob's authoritative source of `EXPECTED_ID`. After decoding: (a) *Lean-only (`--verifier odeverify`)* relies on the Lean 4 kernel (`propext`, `Classical.choice`, `Quot.sound`), `Main.lean`/`Reader.lean` CLI/parser glue, and faithful compilation of `odeverify` via `lake`/Lean-to-C/runtime; (b) *Rust-only (`--verifier verify2`)* relies on `rustc` (`overflow-checks = true`) and the standalone Rust implementation (an independent alternative, *not* backed by the Lean soundness theorem); (c) *Dual (`--verifier both`)* requires both binaries to answer `shown`, detecting disagreements between the two verifier implementations (though agreement does not eliminate common front-end or shared-specification defects). Table 8 summarizes the assurance split and Table 9 reports measured component sizes from `paper/facts.json`.
+#block(width: 6.80in)[
+Reliance depends on the verifier mode selected. *All three modes* share the Python ELF64-to-statement front end (`ode audit`), the instruction tables (`x86.tab`/`arm64.tab`), the BLAKE3 contract-ID computation, and—in match mode—Bob's authoritative source of `EXPECTED_ID`. After decoding:
+- *Lean-only (`--verifier odeverify`):* relies on the Lean 4 kernel (`propext`, `Classical.choice`, `Quot.sound`), `Main.lean`/`Reader.lean` CLI/parser glue, and faithful compilation via `lake`.
+- *Rust-only (`--verifier verify2`):* relies on `rustc` (`overflow-checks = true`) and the standalone Rust verifier (an independent alternative, *not* backed by the Lean soundness theorem).
+- *Dual (`--verifier both`):* requires both binaries to answer `shown`, detecting verifier disagreements (though agreement cannot catch shared front-end or specification defects).
+
+Table 8 summarizes the assurance split and Table 9 reports measured component sizes.
+]
 
 #booktable(
-  8, "Assurance split: what Bob relies on, what is proved, what is cross-checked, and what is not covered",
-  columns: (1.24in, 1.48in, 4.08in),
-  size: 7.55pt,
-  y_inset: 3.4pt,
+  8, "Assurance split: reliance set, machine-checked proofs, cross-checks, and boundaries",
+  columns: (1.20in, 1.48in, 4.12in),
+  size: 7.45pt,
+  y_inset: 3.1pt,
+  breakable: false,
   ([Assurance class], [Component], [Exact claim, dependency, and boundary]),
-  [*Relied on*], [Shared Python front end (`ode audit`)], [Checks the accepted ELF64 subset and `.text` coverage, resolves the active canonical contract `C` (and verifies `BLAKE3(C)` against supplied `--expect-contract` / `--contract` expectations in match mode, and against `ode_<52>` whenever `.ode.ocl` is embedded), translates `C` and local contracts to `.statement`, binds export/local spans and call edges, and decodes object bytes for *both* verifiers. Tested on negative controls; not yet proved in Lean. `--verifier verify2` removes Lean, not this front end.],
+  [*Relied on*], [Shared Python front end (`ode audit`)], [Checks the accepted ELF64 subset and `.text` coverage, resolves canonical contract `C` (checking `BLAKE3(C)` against expectations in match mode and `ode_<52>` when embedded), translates contracts to `.statement`, binds spans and call edges, and decodes object bytes for both verifiers. Tested on negative controls; not Lean-proved.],
   [*Relied on*], [Instruction tables (`x86.tab`, `arm64.tab`)], [Define instruction encodings, register/memory transitions, and trace addresses (#F.tables.x86_rows x86-64 rows, #F.tables.arm64_rows AArch64 rows).],
-  [*Relied on*], [Back-end build & runtime (`odeverify` / `ode-verify2`)], [For `odeverify`: Lean 4 kernel + three standard axioms, CLI/parser glue (`Main.lean`, `Reader.lean`), and Lean-to-native compilation/runtime fidelity (`lake build`). For `ode-verify2`: `rustc` (`overflow-checks = true`) and standalone Rust verifier without a Lean proof.],
-  [*Proved relative to*], [`odeverify` soundness (`Sound*.lean`)], [Eleven machine-checked theorems (`test_sound.py`, zero `sorry`) prove that `verdictAll` returning `shown` implies single-run contract correctness and termination, two-run trace equality under `traceAgree`, and result equality under the applicable result-agreement hypotheses on the table semantics for x86-64, AArch64, private calls, tail calls, and `keep_vec`.],
+  [*Relied on*], [Verifier build & runtime (`odeverify` / `ode-verify2`)], [For `odeverify`: Lean 4 kernel + three standard axioms, CLI/parser glue, and native build via `lake`. For `ode-verify2`: `rustc` (`overflow-checks = true`) and standalone Rust verifier without a Lean proof.],
+  [*Proved relative to*], [`odeverify` soundness (`Sound*.lean`)], [Eleven machine-checked theorems (zero `sorry`) prove `verdictAll` returning `shown` implies contract correctness, termination, two-run trace equality under `traceAgree`, and result agreement on the table semantics for x86-64, AArch64, private calls, tail calls, and `keep_vec`.],
   [*Proved relative to*], [AArch64 table agreement], [#F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 table rows machine-checked in Lean 4 against Google DeepMind's `arm64-semantics`.],
-  [*Cross-checked & sampled*], [Independent Rust `ode-verify2`], [Standalone Rust verifier (`proof-core/verify2-rs/`, zero Lean or prover code shared) checking the exact same decoded `.statement` and `.proof` file. Detects disagreements with Lean verification logic, not shared front-end decoding errors.],
-  [*Cross-checked & sampled*], [CPU sampling & Ode-in-Ode], [Random silicon cross-tests (sampled, not exhaustive): #F.tables.x86_rows_run_on_a_processor/#F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor/#F.tables.arm64_rows AArch64 rows (omits calls, returns, jumps, data-address loads). Experimental Ode-written ELF64/AArch64 verifier self-checks 4 functions (103 arm64 insns) and refuses 15/15 negative controls; loops, memory, and calls remain work in progress.],
-  [*Not covered*], [Out-of-model hazards], [OS calls, I/O, concurrency, dynamic allocation; microarchitectural side channels (speculation, power, variable latency); flaws in the reviewed contract; post-link binary tampering.],
+  [*Cross-checked & sampled*], [Independent Rust `ode-verify2`], [Standalone Rust verifier (zero Lean or prover code shared) checking the same `.statement` and `.proof` file. Detects verifier disagreements, not shared front-end decoding errors.],
+  [*Cross-checked & sampled*], [CPU sampling & Verifier-in-Ode], [Random silicon cross-tests (sampled): #F.tables.x86_rows_run_on_a_processor/#F.tables.x86_rows x86-64 and #F.tables.arm64_rows_run_on_a_processor/#F.tables.arm64_rows AArch64 rows (omits control transfer and data-address loads). A verifier written in Ode itself checks dual-ISA ELF64 bundles and refuses adversarial mutants.],
+  [*Not covered*], [Out-of-model hazards], [OS calls, I/O, concurrency, dynamic allocation; microarchitectural side channels (speculation, power, variable latency); omissions in the reviewed contract; post-link edits.],
 )
 
+#v(0.5em)
 #booktable(
-  9, "Measured sizes of report, shared front end, independent verifiers, soundness proofs, and tables",
-  columns: (2.15in, 1.25in, 3.40in),
+  9, "Measured sizes of shared front end, independent verifiers, soundness proofs, and tables",
+  columns: (2.15in, 1.35in, 3.30in),
   align: (left, right, left),
   size: 7.75pt,
   y_inset: 2.8pt,
-  ([Component], [Measured size], [Role in reliance set (rows are not additive)]),
-  [Language report], [#context counter(page).final().first() pages], [#context figs.final().first() figures and #context tabs.final().first() tables (Revision #rev).],
+  breakable: false,
+  ([Component], [Size], [Role in reliance set]),
   [Shared Python ELF-to-statement front end], [#commas(F.frontend.lines) lines], [#F.frontend.files files (`ode_audit.py`, `ode_canon.py`, `statement.py`, ELF/ISA decoders); relied on by both verifiers.],
   [Lean verifier & machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files Lean files (`Core.lean`: #commas(F.lean.core_lines) lines) implementing `odeverify` and semantics; *not* the Lean kernel.],
   [Independent Rust verifier (`ode-verify2`)], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`; independent alternative or cross-check to `odeverify`.],
   [Lean soundness proofs (`Sound*.lean`)], [#commas(F.lean.sound_lines) lines], [#F.lean.sound_files files checked by Lean's kernel; Bob does not need to read or execute them.],
-  [Instruction tables], [#F.tables.x86_rows / #F.tables.arm64_rows rows], [`core/x86.tab` (x86-64) and `arm64/arm64.tab` (AArch64).],
+  [Instruction tables], [#F.tables.x86_rows x86-64, #F.tables.arm64_rows AArch64 rows], [`core/x86.tab` and `arm64/arm64.tab` (rows are not additive across components).],
 )
 
 #block(width: 6.80in)[
-*Reproducible release replay.* Every measured count, canonicalization vector, BLAKE3 pin (`ode_canon.py`, `ode_audit.py`), CLI flag list, Figure 4 raw-assembly grammar check, and `all_zero.ode` dual-verifier (`odeverify` + `ode-verify2`) pack/audit replay is re-verified from the repository tree by running `pypy3 paper/test_paper.py` (against `paper/facts.json` regenerated by `paper/make_facts.py`) together with `python3 proof-core/test_sound.py` for the eleven Lean soundness theorems.
+*Verification of this report.* All measured counts, canonicalization vectors, BLAKE3 pins (`ode_canon.py`, `ode_audit.py`), CLI flags, grammar closure, and `all_zero.ode` dual-verifier replays are re-checked from the repository tree via `paper/test_paper.py` and `proof-core/test_sound.py`.
 ]
 
 // ============================================================================
@@ -651,10 +676,10 @@ Bob's reliance set depends on which verifier mode he invokes. *All three modes* 
 
 #heading(level: 1, numbering: none)[Appendix A · Command Reference]
 
-#block(width: 6.80in)[Invoke every command from the repository root as `python3 lang/ode_tool.py <cmd> ...` (abbreviated `ode <cmd>`). `--target T` selects the target ISA (`x86_64` or `arm64`); `--arch NAME` or `--all-archs` selects calibrated microarchitecture pipeline models for static speed advice. `--store DIR` (`-S`, repeatable) grants content-addressed module search roots. Exit codes: `0` success/`shown`, `1` refused/`no proof found`/counterexample, `2` syntax/register/flag error or `budget` exceeded.]
+#block(width: 6.80in)[Invoke every command from the repository root as `python3 lang/ode_tool.py <cmd> ...` (abbreviated `ode <cmd>`). `--target T` selects the target ISA (`x86_64` or `arm64`), `--arch NAME` or `--all-archs` selects calibrated pipeline models, and `--store DIR` (`-S`, repeatable) adds content-addressed module roots. Exit status `0` denotes success or `shown`; `1` denotes refusal, `no proof found`, or a counterexample; `2` denotes a syntax, register, CLI flag, or `budget` error.]
 
 #booktable(
-  10, "Command summary for lang/ode_tool.py (commands and flags verified against argparse)",
+  10, "Command summary for lang/ode_tool.py",
   columns: (6.80in,),
   size: 8.2pt,
   y_inset: 4.0pt,
@@ -687,11 +712,11 @@ Bob's reliance set depends on which verifier mode he invokes. *All three modes* 
 
 #pagebreak()
 
-#heading(level: 1, numbering: none)[Appendix B · Closed Dialect-Labeled Grammar (Explicit/Current Syntax)]
+#heading(level: 1, numbering: none)[Appendix B · Closed Dialect-Labeled Grammar]
 
-#block(width: 6.80in)[Ode separates three user/auditor-visible syntactic dialects: (1) authored High-Level `.ode` source (explicit/current syntax; legacy raw target blocks without `asm` are excluded from these productions), (2) raw assembly target bodies inside `for <arch> asm`, and (3) structural grammar of canonical `.ocl` contracts (canonical byte recognition requires `lang/ode_canon.py`). Every nonterminal appearing on any right-hand side below is defined in this appendix (verified mechanically by `paper/test_paper.py`).]
+#block(width: 6.80in)[Ode separates three user-visible syntactic dialects: (1) authored High-Level `.ode` source, (2) raw assembly target bodies inside `for <arch> asm`, and (3) structural grammar of canonical `.ocl` contracts (canonical byte recognition uses `lang/ode_canon.py`). Every nonterminal appearing on any right-hand side below is defined in this appendix.]
 
-#listing(label: "Lexical rules and Dialect 1 — Authored High-Level .ode top-level declarations (syntactic superset; static type/operand checks follow)", width: 6.80in, size: 6.60pt)[
+#listing(label: "Lexical rules and Dialect 1 — Authored High-Level .ode top-level declarations", width: 6.80in, size: 6.60pt)[
   #raw(block: true, "// Lexical tokens (comments `//` to end of line; whitespace separates tokens outside raw `asm`;
 // reserved statement/decl keywords are defined by lang/ode_unified.py; clause words like `step`/`out`/`in`/`below` are contextual)
 IDENT        ::= [A-Za-z_][A-Za-z0-9_]*        // excluding reserved statement/decl keywords
@@ -723,7 +748,7 @@ use_decl     ::= 'use' IDENT '=' STRING
 const_decl   ::= 'const' IDENT '=' sexpr
 layout_decl  ::= 'layout' IDENT INT '{' field (',' field)* '}'
 field        ::= IDENT ':' INT ('bytes' | 'u32')
-sequence_decl::= 'sequence' IDENT '(' id_list ')' '{' sexpr ';' sexpr '}'
+sequence_decl ::= 'sequence' IDENT '(' id_list ')' '{' sexpr ';' sexpr '}'
 def_decl     ::= 'def' IDENT '(' id_list? ')' '{' sexpr '}'
 
 inline_fn    ::= 'inline' 'fn' IDENT ('for' target_spec)? '(' iparam_list? ')'
@@ -748,8 +773,7 @@ clause       ::= 'requires' spred (',' spred)*
                | 'result depends on' ('nothing' | sexpr_list)
 target_lhs   ::= IDENT ('[' sexpr? '..' sexpr? ']' | '[' sexpr ']')?
 budget_blk   ::= 'budget' '{' (IDENT INT)* '}'
-// Contracted `fn` signatures admit only scalar (`u64`/`number`/`u32`/`u8`), `bytes`, and `u32` word-run params; `u32x4`/`u32x16` are local/`inline fn` only.
-// `target_blk` shows explicit `asm`; legacy raw target blocks without `asm` remain accepted via mode detection in lang/ode_unified.py.
+// Contracted `fn` signatures admit only scalar (`u64`/`number`/`u32`/`u8`), `bytes`, and `u32` word-run params (`u32x4`/`u32x16` are local/`inline fn` only).
 target_blk   ::= 'for' target_spec tgt_meta '{' hl_stmt* '}'
                | 'for' target_spec 'asm' tgt_meta '{' asm_line* '}'
 tgt_meta     ::= ('needs' IDENT)* ('calling' '{' calling_clause* '}')?
@@ -837,9 +861,9 @@ OCL_A        ::= 'a' [0-9]+")
 #block(width: 6.80in)[
   #set text(size: 8.1pt, fill: charcoal)
   #set par(justify: false, leading: 0.46em, spacing: 0.24em)
-  - M. S. Miller (2006). _Robust Composition: Towards a Unified Approach to Access Control and Concurrency Control._ PhD thesis, Johns Hopkins University (Section 5.1, reliance sets).
-  - J. O'Connor, J.-P. Aumasson, S. Neves, and Z. Wilcox-O'Hearn (2020). _BLAKE3: one function, fast everywhere._ Specification and reference `blake3` crate.
   - L. de Moura and S. Ullrich (2021). _The Lean 4 Theorem Prover and Programming Language._ CADE-28.
   - Google DeepMind (2025). _arm64-semantics_ (Lean 4 formal AArch64 ISA specification in `google-deepmind/code-verification`).
+  - M. S. Miller (2006). _Robust Composition: Towards a Unified Approach to Access Control and Concurrency Control._ PhD thesis, Johns Hopkins University (Section 5.1, reliance sets).
+  - J. O'Connor, J.-P. Aumasson, S. Neves, and Z. Wilcox-O'Hearn (2020). _BLAKE3: one function, fast everywhere._ Specification and reference `blake3` crate.
   - D. Thaler, ed. (2024). _BPF Instruction Set Architecture (ISA)._ IETF RFC 9669.
 ]

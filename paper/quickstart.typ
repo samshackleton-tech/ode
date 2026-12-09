@@ -55,15 +55,15 @@
       #set text(font: "Palatino", size: 8.1pt, fill: slate)
       #grid(
         columns: (1fr, auto),
-        [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Companion to `paper/ODE.pdf` (Rev 22)]],
+        [#text(size: 7.6pt, fill: muted)[Object-code Direct Evidence · Quickstart]],
         [#counter(page).display()],
       )
     ]
   },
 )
 
-#set text(font: "Palatino", size: 8.68pt, fill: ink, lang: "en")
-#set par(justify: true, leading: 0.47em, spacing: 0.42em, first-line-indent: 0pt)
+#set text(font: "Palatino", size: 8.50pt, fill: ink, lang: "en")
+#set par(justify: true, leading: 0.45em, spacing: 0.39em, first-line-indent: 0pt)
 #set heading(numbering: "1.1")
 
 #show heading.where(level: 1): it => {
@@ -78,6 +78,7 @@
   ]
 }
 
+#show raw: set text(ligatures: false)
 #show raw.where(block: false): it => box(text(font: "Menlo", size: 0.88em, fill: charcoal)[#it.text])
 #show raw.where(block: true): set text(font: "Menlo", fill: ink)
 
@@ -106,7 +107,7 @@
   above: 0.30em,
   below: 0.34em,
 )[
-  #text(font: "Palatino", size: 7.1pt, fill: slate, weight: "bold", tracking: 0.07em)[#upper(label)]
+  #text(font: "Palatino", size: 7.3pt, fill: slate, weight: "bold", tracking: 0.03em)[#label]
   #v(2pt)
   #set par(justify: false, leading: 0.44em)
   #text(font: "Menlo", size: size, fill: ink)[#raw(content, block: true)]
@@ -129,61 +130,65 @@
 ]
 
 #block(width: 6.80in, above: 0pt, below: 0.45em)[
-  An Ode file (`.ode`) pairs a pure mathematical specification (`def`) with structured systems code (`fn`) that compiles deterministically in written order with zero hidden register spills. An independent prover searches for a `.proof` certificate (the auditor relies on the prover for nothing: a flawed certificate is simply refused), and `ode audit` checks the compiled ELF64 `.o` bytes against the canonical `.ode.ocl` contract using Lean 4 `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`.
+  Ode lets you write a function once beside a pure mathematical specification (`def`), compile it deterministically in written order to x86-64 or AArch64 with zero hidden register spills, and produce a proof certificate (`.proof`) that an independent verifier checks directly against the emitted ELF64 `.o` object bytes. The auditor relies on the prover for nothing: a flawed certificate is refused. When every selected verifier accepts every path, `ode audit` prints the verdict `shown`.
 
-  *What `shown` establishes (three premises, object-file boundary):*
-  - *Verifier soundness:* an accepted `.statement` + `.proof` implies every decoded instruction conforms to the table semantics (_accepted implies conforming_).
+  #v(5pt)
+  *What the verdict `shown` establishes (object-file boundary):*
+  - *Verifier soundness:* an accepted `.statement` and `.proof` imply every decoded instruction conforms to the table semantics (_accepted implies conforming_).
   - *Front-end binding (relied on, not Lean-proved):* the shared Python `ode audit` checks the ELF64 subset, resolves canonical contract `C` (embedded `.ode.ocl` matching `ode_<BLAKE3(C)>`, or `--contract FILE`), translates `C` and helper contracts into `.statement`, binds spans and relocations, and covers 100% of `.text` (verified spans plus validated NOP padding).
-  - *Release expectation:* only match mode (`--expect-contract` / `--contract`) binds `C` to the auditor's expected contract alongside `TARGET` and `ABI`. Linking `.o` into an executable additionally relies on the linker/loader (mapped spans, direct in-range `.text` relocations, entry resolution, W^X). Wrapping ops (`+%`/`-%`) are modeled modularly; `shown` never rules out contract omissions, post-link edits, or microarchitectural channels.
+  - *Release expectation & linking:* only match mode (`--expect-contract` or `--contract`) binds `C` to the auditor's expected contract alongside `TARGET` and `ABI`. Linking `.o` into an executable additionally relies on the linker and loader (mapped spans, direct in-range `.text` relocations, entry resolution, W^X). Wrapping ops (`+%`/`-%`) are modeled modularly; `shown` never rules out contract omissions, post-link edits, or microarchitectural channels.
 ]
 
 = A First Program: `all_zero`
 
-Consider `all_zero`, which returns `1` when every byte of an `n`-byte buffer is zero (`[0, 0]` → `1`; `[0, 7]` → `0`; `[]` → `1`). One portable file (`paper/examples/all_zero_hl.ode`) compiles and dual-verifies for both `x86_64` (13 instructions, 48 B) and `arm64` (13 instructions, 52 B):
+Consider `all_zero`, which returns `1` when every byte of an `n`-byte buffer is zero (`[0, 0]` → `1`; `[0, 7]` → `0`; `[]` → `1`). One portable file (`all_zero_hl.ode`) compiles and dual-verifies for both `x86_64` (13 instructions, 48 B) and `arm64` (13 instructions, 52 B):
 
-#codebox("Authored .ode — paper/examples/all_zero_hl.ode", az_hl)
+#codebox("Authored .ode — all_zero_hl.ode", az_hl)
 
 #with_note([
   *Read-only by default:* Because this contract names no `ensures` or `writes` output region, the machine code may read `[a, a + n)` and may write no caller memory at all.
 ])[
-  Every `def` is a pure mathematical definition over exact non-negative integers (`nat`), modular 32-bit `word`s / 64-bit `counter`s, lists, and records; `fn` binds that specification to machine code. Here `n: number` (synonym for `u64`, `[0, 2^64)`) pairs with `a: n bytes`; `returns zeros(a)` fixes the return value; `trace depends on a, n` permits early exit on any byte (§4 covers constant-time code); and `stack 0` caps stack use below the caller's return slot. Because both targets share identical canonical contracts, x86-64 and AArch64 yield the exact same 52-character contract ID:
+  A `def` states pure math over exact non-negative integers (`nat`), modular 32-bit `word`s and 64-bit `counter`s, lists, and records; `fn` binds that spec to machine code: `a: n bytes` and `n: number` (`u64`) declare the input region; `returns zeros(a)` fixes the result; `trace depends on a, n` permits early exit on any byte (§4 covers constant-time code); and `stack 0` caps stack use below the caller's return slot. Because both targets share identical canonical contracts, x86-64 and AArch64 yield the exact same 52-character contract ID:
 
-  `jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`
+  #block(inset: (left: 10pt, y: 4pt), above: 2pt, below: 3pt)[`jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika`]
 
-  Whenever two targets differ in any emitted clause, signature, or reachable definition (`stack`, `needs`, alignment), their canonical bytes and contract IDs differ (target ISA and ABI remain independent release checks).
+  Whenever two targets differ in any emitted clause, signature, or reachable definition (`stack`, `needs`, alignment), their canonical bytes and IDs differ (target ISA and ABI remain independent release checks).
 ]
 
 #pagebreak()
 = Checking, Packing, and Dual Auditing
 
-Run all commands from the repository root (`python3 lang/ode_tool.py ...`, abbreviated `ode ...`). `--target` selects the target ISA (`x86_64` or `arm64`); `--arch NAME` or `--all-archs` selects calibrated pipeline models for static speed advice.
+Run commands as `ode ...` (invoking `python3 lang/ode_tool.py ...`). `--target` selects the ISA (`x86_64` or `arm64`); `--arch NAME` or `--all-archs` selects calibrated pipeline models for static speed advice.
 
-#codebox("Development, release, and dual-verifier audit commands (run from repository root)", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o --proof /tmp/all_zero.proof\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \\\n  --expect-contract jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika", size: 7.4pt)
+#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o --proof /tmp/all_zero.proof\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \\\n  --expect-contract jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika", size: 7.4pt)
 
 #with_note([
-  *Mode decision rule:* after flag validation (`--glossary` requires `--show-contract`, else exit `2`), (1) `--expect-contract ID` or `--contract FILE` selects *match mode* (mismatch returns `refused`); (2) else `--show-contract` selects *review mode*; (3) else *validate-embedded mode*.
+  *Audit mode selection:*
+  1. `--expect-contract` or `--contract` → *match mode* (mismatch refuses).
+  2. Else `--show-contract` → *review mode* (`--glossary` requires it, else exit `2`).
+  3. Else → *validate-embedded mode*.
 ])[
-  Passing `--verifier both` requires agreement from both independent verifiers: Lean 4 `odeverify` (proved sound in Lean 4) and standalone Rust `ode-verify2` (zero Lean code shared; not backed by Lean's soundness proof). Auditors without Lean can pass `--verifier verify2` alone; both verifiers check the same `.statement` and `.proof` file (arithmetic rows `r ...` are order-independent; control tags and bottom-up callee order remain ordered).
+  Passing `--verifier both` requires agreement from both independent verifiers: Lean 4 `odeverify` (proved sound in Lean 4) and standalone Rust `ode-verify2` (zero Lean code shared; independent of Lean's soundness proof). Auditors without Lean can pass `--verifier verify2` alone; both check the same `.statement` and `.proof` file.
 ]
 
-#codebox("Recorded output of ode audit --verifier both --expect-contract ... (arm64)", "BINARY:   /tmp/all_zero.o\n  AUDIT MODE:        match independently expected contract\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    nxg2iozru6ui6jwlmahegzri5gkveo3e552ne4lyz2ijwp55yl6a\n  BLAKE3(contract):  jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika  (embedded .ode.ocl)\n  SYMBOL:            ode_jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika\n  OBLIGATIONS:       requires=0, needs=none, stack=0\n  TRACE POLICY:      trace depends on a0, a1\n  COVERAGE:          100% of .text (1 function, 13 instructions, 52/52 B; 1 export, 0 extra exec, 0 hooks, 0 undefs)\n  FRONT END:         ELF64 + decoder (Python)\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown", size: 6.8pt)
+#codebox("Recorded output of ode audit --verifier both --expect-contract ... (arm64)", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET / ABI:      arm64  ·  AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    nxg2iozru6ui6jwlmahegzri5gkveo3e552ne4lyz2ijwp55yl6a\nBLAKE3(contract):  jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika  (embedded .ode.ocl)\nSYMBOL:            ode_jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika\nOBLIGATIONS:       requires=0, needs=none, stack=0   ·   TRACE: a0, a1\nCOVERAGE:          100% of .text (1 fn, 13 insns, 52/52 B; 1 export, 0 extra exec, 0 hooks, 0 undefs)\nVERIFIERS:         odeverify (shown), verify2 (shown)   ·   FRONT END: ELF64 + decoder (Python)\nVERDICT:           shown", size: 7.1pt)
 
 #fullwidth[
-  #block(sticky: true, below: 0.30em)[The table below separates verifier verdicts, prover search outcomes, author-side budget gates, and test runs, with per-command exit statuses.]
+  #block(sticky: true, below: 0.30em)[The table below distinguishes verifier verdicts (`shown`, `refused`), prover search outcomes, author-side budget gates, and test runs, with per-command exit statuses.]
   #set text(size: 7.9pt)
   #set par(justify: false, leading: 0.43em)
   #show table.cell: set block(breakable: false)
   #table(
-    columns: (1.22in, 1.12in, 2.06in, 2.40in),
+    columns: (1.28in, 1.14in, 2.02in, 2.36in),
     inset: (x: 5.0pt, y: 3.6pt),
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
-    table.header([*Outcome*], [*Tool(s) / exit*], [*Meaning*], [*Next action*]),
-    [#text(font: "Menlo", size: 7.5pt, weight: "bold")[shown]], [`audit`, `pack` (`0`); `check` (`0`, or `2` if `budget FAIL`)], [Every selected verifier accepted every path of `.statement` under the contract and table semantics.], [Run `ode audit OBJ --proof PROOF --verifier both` with `--expect-contract EXPECTED_ID`; confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`.],
-    [#text(font: "Menlo", size: 7.5pt, weight: "bold", fill: charcoal)[refused with a proof]], [`check`, `refute` (`1`)], [Concrete interpreter execution of the table semantics on an admissible input disagrees with the contract.], [Fix code or contract using the failing input (and SIMD lane trace).],
-    [#text(font: "Menlo", size: 7.5pt, weight: "bold", fill: charcoal)[no proof found] / `refused`], [`check`, `pack`, `audit`, verifiers (`1`)], [Prover could not close an obligation (or hit `ODE_PROVE_MAX_FACTS`), or audit/verifier rejected proof, ELF, or ID.], [Strengthen `maintains`/`writes`/`join` or factor a helper; on audit refusal inspect expectation or ELF check.],
-    [#text(font: "Menlo", size: 7.5pt, weight: "bold", fill: charcoal)[budget FAIL] / syntax err], [`check`, `advise`, parser (`2`)], [Syntax/register/flag error, or author-side `budget`/`--max-*` exceeded. Never alters `ode audit`.], [Fix syntax/flags, trim hazards, or adjust `budget` (raising contract `stack` changes `.ode.ocl` ID).],
-    [#text(font: "Menlo", size: 7.5pt, weight: "bold", fill: slate)[run] / sampled], [`spec-test` (`0`), `refute` no-hit (`0`)], [Concrete execution without a proof (never a verification verdict).], [Verify with `ode check` and `ode pack` / `ode audit` before shipping.],
+    table.header([*Outcome*], [*Command & exit*], [*Meaning*], [*Next action*]),
+    [#text(font: "Menlo", size: 7.4pt)[shown]], [`audit`, `pack` (`0`); `check` (`0`, or `2` on budget FAIL)], [Every selected verifier accepted every path of `.statement` under the contract and table semantics.], [Audit with `--verifier both --expect-contract EXPECTED_ID`; confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`.],
+    [#text(font: "Menlo", size: 7.4pt)[refused with a proof]], [`check`, `refute` (`1`)], [Concrete interpreter execution of table semantics on an admissible input disagrees with the contract.], [Fix code or contract using the failing input (and SIMD lane trace).],
+    [#text(font: "Menlo", size: 7.4pt)[no proof found / refused]], [`check`, `pack`, `audit`, verifiers (`1`)], [Prover hit search/fact cap (`ODE_PROVE_MAX_FACTS`) or audit/verifier rejected proof, ELF, or contract ID.], [Strengthen `maintains`/`writes`/`join` or factor a helper; on audit refusal inspect expectation or ELF checks.],
+    [#text(font: "Menlo", size: 7.4pt)[budget FAIL / syntax err]], [`check`, `advise`, parser (`2`)], [Syntax, register, or flag error, or author-side `budget`/`--max-*` exceeded. Never alters `ode audit`.], [Fix syntax or flags, trim hazards, or adjust `budget` (raising contract `stack` changes `.ode.ocl` ID).],
+    [#text(font: "Menlo", size: 7.4pt)[run]], [`spec-test` (`0`), `refute` no-hit (`0`)], [Concrete test execution without a proof (never a verification verdict).], [Verify with `ode check` and `ode pack` / `ode audit` before shipping.],
   )
 ]
 
@@ -198,7 +203,7 @@ High-Level Ode lowers statements deterministically in written order with lexical
   #show table.cell: set block(breakable: false)
   #table(
     columns: (1.32in, 2.28in, 3.20in),
-    inset: (x: 5.0pt, y: 2.8pt),
+    inset: (x: 5.0pt, y: 2.5pt),
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     table.header([*Construct*], [*Syntax*], [*Deterministic lowering & proof semantics*]),
@@ -235,7 +240,7 @@ The *trace* of an execution is the sequence of instruction addresses executed an
 
 #block(breakable: false)[
   #codebox("File 1 — Spec module (ct_count_spec.ode)", ct_spec, size: 7.3pt)
-  #codebox("File 2 — Caller module (paper/EXPERIMENTS/tasks/ct_count_reference.ode)", ct_ref, size: 7.3pt)
+  #codebox("File 2 — Caller module (ct_count_reference.ode)", ct_ref, size: 7.3pt)
 ]
 
 The loop bound depends on `n`. For fixed entry pointers and `n`, the instruction sequence and accessed addresses are independent of the input bytes (`diff`, the increment, and the returned count may depend on those bytes). Thus byte contents need not be disclosed to the trace; both verifiers accepted this example on both targets for `trace depends on n`.
@@ -271,7 +276,7 @@ Introduce a checked helper `fn` when its postcondition (`returns ... below N`) l
 
 = Target Blocks, Raw `asm`, Typed SIMD, and `std/`
 
-Portable functions use one `{ ... }` body. For target SIMD widths, CPU gates (`needs avx`/`avx512`/`sha`, `arm64` `needs sha2`), or per-target obligations (`requires aligned(rows, 64)` on `x86_64`, `128` on `arm64`), write `for x86_64[:variant] [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] ... { ... }`. Mark hand-scheduled raw instruction blocks explicitly with *`for x86_64 asm { ... }`* or *`for arm64 asm { ... }`* (refusing HL statements cleanly; never mix both styles).
+#par(justify: false)[Portable functions use one `{ ... }` body. For target SIMD widths, CPU gates (`needs avx`/`avx512`/`sha`, `arm64` `needs sha2`), or per-target obligations (`requires aligned(rows, 64)` on `x86_64`, `128` on `arm64`), write `for x86_64[:variant] [needs ...] [stack ...] [requires ...] { ... }` and `for arm64[:variant] ... { ... }`. Mark hand-scheduled raw instruction blocks explicitly with *`for x86_64 asm { ... }`* or *`for arm64 asm { ... }`* (refusing HL statements cleanly; never mix both styles).]
 
 #codebox("Typed SIMD inline fn importing std/vec.ode", "use vec = \"7zpczpzr6tshzr6ew4fnhluakp3vs4q3xu4pndhflmztv6rdpqra\"  // std/vec.ode\n\ninline fn mix_step(var a: u32x4, var b: u32x4, c: u32x4, const r: u64) {\n    a +%= b\n    b := vec.rotr32(b ^ a, r)\n    a +%= c\n}", size: 7.5pt)
 
@@ -299,11 +304,11 @@ Standard `std/` modules have zero compiler privilege and live in the default has
 
 `ode advise SRC --asm --target T --all-archs` (no Lean required) prints every variable's register or explicit stack slot, the lowered assembly, and calibrated pipeline estimates (`cyc/iter`, `cyc/B`, critical paths, hazard hints); `--lanes` traces SIMD word flow. Optional `budget { max_bytes N ... }` blocks or CLI `--max-*` limits act as author-side build gates (exit status `2` on `advise` or after `shown` on `check`) and never change emitted bytes or the `ode audit` verdict. Once `shown`, keep hot state in caller-saved registers, avoid stack traffic on hot paths, and interleave 2–4 independent chains.
 
-#block(width: 6.80in, breakable: false, fill: ivory, stroke: (left: 1.6pt + charcoal), inset: (left: 10pt, right: 10pt, top: 7pt, bottom: 7pt), above: 0.65em, below: 0.65em)[
-  #text(font: "Palatino", size: 8.1pt, fill: charcoal, weight: "bold", tracking: 0.08em)[RELEASE AND AUDIT CHECKLIST]
-  #v(3pt)
-  #set text(size: 8.6pt)
-  #set par(justify: false, leading: 0.50em, spacing: 0.44em)
+#block(width: 6.80in, breakable: false, fill: ivory, stroke: (left: 1.6pt + charcoal), inset: (left: 10pt, right: 10pt, top: 5.5pt, bottom: 5.5pt), above: 0.50em, below: 0.50em)[
+  #text(font: "Palatino", size: 8.0pt, fill: charcoal, weight: "bold", tracking: 0.08em)[RELEASE AND AUDIT CHECKLIST]
+  #v(2pt)
+  #set text(size: 8.4pt)
+  #set par(justify: false, leading: 0.46em, spacing: 0.36em)
   + *Contract & obligations:* Confirm each reachable `def` is mathematically well-defined and terminating on admissible contract inputs, explicit `requires` state every value bound and alignment/disjointness assumption, `trace depends on` lists only allowed dependencies, and `ode spec-test` matches concrete vectors (`run`).
   + *Pack with dual verification:* Run `ode pack SRC --c-abi --target T --verifier both --out OBJ --proof PROOF` (adding `--store DIR` for custom `use` stores) and confirm `VERDICT: shown`.
   + *Release audit gate:* Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` (`EXPECTED_ID` from the independently reviewed contract or registry, never `OBJ`), and confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown`. Linking `.o` into an executable additionally relies on the linker/loader (mapped spans, direct in-range `.text` relocations, entry resolution to `ode_<52>`, and W^X). For Lean-free auditing, pass `--verifier verify2` to run standalone Rust `ode-verify2` via the shared Python front end.
@@ -314,5 +319,5 @@ Standard `std/` modules have zero compiler privilege and live in the default has
   #v(3pt)
   #set par(justify: false, leading: 0.48em)
   #set text(size: 8.2pt, fill: slate)
-  *Further reading:* `paper/ODE.pdf` (Language Report, Revision 22), `docs/QUICKSTART.md` (practitioner edition), `docs/ODE-FOR-AUDITORS.md` (auditor's guide), and `CATALOG.md` (verified library catalog).
+  *Further reading:* `paper/ODE.pdf` (Language Report), `docs/QUICKSTART.md` (practitioner edition), `docs/ODE-FOR-AUDITORS.md` (auditor's guide), and `CATALOG.md` (verified library catalog).
 ]
