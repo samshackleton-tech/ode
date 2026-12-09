@@ -303,6 +303,164 @@ fn bad_range(out: 16 bytes) -> u64
                     if label == "overwrite_range":
                         self.assertNotIn("refused with a proof", msg, "must reach verifier belowRangeK, not refuter!")
 
+    def test_06_straight_line_aligned_u64_and_u32_to_byte_ensures(self):
+        # Path A (`byteContract`): straight-line aligned `out.u64(0..24)` (symbolic 64-bit values
+        # crossing the 32-bit boundary), straight-line aligned `out.u32(0..28)`, and explicit list
+        # literal `ensures` all dual-verify on x86_64 and arm64 with zero prior byte stores or loops.
+        src_u64 = """\
+def byte_of(v, k) {
+    if k == 0 then v % 256
+    else if k == 1 then (v / 256) % 256
+    else if k == 2 then (v / 65536) % 256
+    else if k == 3 then (v / 16777216) % 256
+    else if k == 4 then (v / 4294967296) % 256
+    else if k == 5 then (v / 1099511627776) % 256
+    else if k == 6 then (v / 281474976710656) % 256
+    else (v / 72057594037927936) % 256
+}
+
+def four_words(a, b, c, d) {
+    [
+        if i / 8 == 0 then byte_of(a, i % 8)
+        else if i / 8 == 1 then byte_of(b, i % 8)
+        else if i / 8 == 2 then byte_of(c, i % 8)
+        else byte_of(d, i % 8)
+        for i in 0..32
+    ]
+}
+
+fn store4_u64(out: 32 bytes, a: u64, b: u64, c: u64, d: u64)
+    ensures out = four_words(a, b, c, d)
+    trace depends on nothing
+{
+    out.u64(0) := a
+    out.u64(8) := b
+    out.u64(16) := c
+    out.u64(24) := d
+}
+"""
+        src_u32 = """\
+def byte4(v, k) {
+    if k == 0 then v % 256
+    else if k == 1 then (v / 256) % 256
+    else if k == 2 then (v / 65536) % 256
+    else (v / 16777216) % 256
+}
+
+def eight_u32(a, b) {
+    [
+        if (i / 4) % 2 == 0 then byte4(a, i % 4)
+        else byte4(b, i % 4)
+        for i in 0..32
+    ]
+}
+
+fn store8_u32(out: 32 bytes, a: u32, b: u32)
+    ensures out = eight_u32(a, b)
+    trace depends on nothing
+{
+    unroll k in 0..4 {
+        out.u32(8 * k) := a
+        out.u32(8 * k + 4) := b
+    }
+}
+"""
+        src_lit = """\
+fn store_lit(out: 8 bytes, a: u8, b: u8, c: u8)
+    ensures out = [a, b, 0, 0, c, 0, 0, 0]
+    trace depends on nothing
+{
+    let x: u64 := a + b * 256 + c * 4294967296
+    out.u64(0) := x
+}
+"""
+        for label, src, fn, vmode in (
+            ("u64_each", src_u64, "store4_u64", None),
+            ("u32_each", src_u32, "store8_u32", None),
+            # verify2-rs does not yet implement explicit `(list ...)` ensures; check Lean odeverify.
+            ("u64_list", src_lit, "store_lit", "odeverify"),
+        ):
+            for tgt in ARCHES:
+                with self.subTest(case=label, target=tgt):
+                    res = _pack(src, fn, target=tgt, verifier=vmode)
+                    self.assertEqual(res["verdict"], "shown")
+
+    def test_07_mixed_u64_then_u8_on_byte_contract(self):
+        # Aligned `out.u64(0)` followed by `out[8]` on a byte-list output must stay in byte mode
+        # instead of locking `out` into `wroteW` and refusing the later single-byte store.
+        src = """\
+def mix9(a, b) {
+    [
+        if i == 0 then a
+        else if i == 4 then b
+        else if i == 8 then a
+        else 0
+        for i in 0..9
+    ]
+}
+
+fn store_mix(out: 9 bytes, a: u8, b: u8)
+    ensures out = mix9(a, b)
+    trace depends on nothing
+{
+    out.u64(0) := a + b * 4294967296
+    out[8] := a
+}
+"""
+        for tgt in ARCHES:
+            with self.subTest(target=tgt):
+                res = _pack(src, "store_mix", target=tgt)
+                self.assertEqual(res["verdict"], "shown")
+
+    def test_08_negative_byte_contract_refusals(self):
+        # 1. Missing third 64-bit word (`out.u64(16)` omitted) -> refused
+        src_missing = """\
+def z32() { [ 0 for i in 0..32 ] }
+fn bad_miss(out: 32 bytes)
+    ensures out = z32()
+    trace depends on nothing
+{
+    out.u64(0) := 0
+    out.u64(8) := 0
+    out.u64(24) := 0
+}
+"""
+        # 2. Wrong byte inside aligned u64 store (byte 12 is 1, spec wants 0) -> refused
+        src_wrong = """\
+def z32() { [ 0 for i in 0..32 ] }
+fn bad_byte(out: 32 bytes)
+    ensures out = z32()
+    trace depends on nothing
+{
+    out.u64(0) := 0
+    out.u64(8) := 4294967296
+    out.u64(16) := 0
+    out.u64(24) := 0
+}
+"""
+        # 3. Out-of-bounds aligned u64 store at offset 28 of 32-byte buffer -> refused
+        src_oob = """\
+def z32() { [ 0 for i in 0..32 ] }
+fn bad_oob_u64(out: 32 bytes)
+    ensures out = z32()
+    trace depends on nothing
+{
+    out.u64(0) := 0
+    out.u64(8) := 0
+    out.u64(16) := 0
+    out.u64(28) := 0
+}
+"""
+        for label, src, fn in (
+            ("missing_word", src_missing, "bad_miss"),
+            ("wrong_byte", src_wrong, "bad_byte"),
+            ("oob_u64", src_oob, "bad_oob_u64"),
+        ):
+            for tgt in ARCHES:
+                with self.subTest(case=label, target=tgt):
+                    verdict, _ = _pack_expect_refused(src, fn, target=tgt)
+                    self.assertNotEqual(verdict, "shown", f"{label} on {tgt} must be refused!")
+
 
 if __name__ == "__main__":
     unittest.main()

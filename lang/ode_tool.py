@@ -1543,10 +1543,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             has_writes_lp = any(lp.get("writes") for lp in loops)
             if has_wide and not has_byte and not has_writes_lp:
                 return (
-                    f"hint: at `ensures {rnm} = ...` return (offset {off_s}), aligned `{rnm}.u32(...)` / `{rnm}.u64(...)` "
-                    f"stores without prior byte stores or a `writes` loop record in word mode rather than byte mode — "
-                    f"store individual bytes (`{rnm}[i] := ...`), write `{rnm}` via a runtime loop with `writes {rnm}[.. j] = ...`, "
-                    f"or use a `words32` word-array contract"
+                    f"hint: at `ensures {rnm} = ...` return (offset {off_s}), verify that `{rnm}.u32(...)` / `{rnm}.u64(...)` "
+                    f"stores cover offset {off_s} on this path (and note that `in-out` runs record aligned wide stores in word mode rather than byte mode)"
                 )
             if not has_wide and not has_byte and not has_call_out:
                 return (

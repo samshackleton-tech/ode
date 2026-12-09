@@ -13,7 +13,7 @@ use crate::expr::{
     entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at,
     sym_low, sym_quot, sym_split, w_known_or,
 };
-use crate::parser::ProofStream;
+use crate::parser::{ProofStream, SExpr};
 use crate::state::{FlagRel, FnCtx, FrameRun, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
@@ -427,7 +427,76 @@ pub fn sym_store_words(
     Err("word store address does not fall in an output buffer or active stack frame".to_string())
 }
 
-fn store_byte_mode(w: usize, onm: &str, st: &SymState, off: &Row) -> bool {
+fn is_byte_ensure_value(ctx: &FnCtx<'_>, val_e: &SExpr) -> bool {
+    let Some(items) = val_e.as_list() else {
+        return false;
+    };
+    let Some(head) = items.first().and_then(|x| x.as_atom()) else {
+        return false;
+    };
+    match head {
+        "list" | "each" => true,
+        "call" => {
+            let Some(fn_nm) = items.get(1).and_then(|x| x.as_atom()) else {
+                return false;
+            };
+            if matches!(
+                fn_nm,
+                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "number.le"
+            ) {
+                return false;
+            }
+            let Some(def) = ctx.defs.get(fn_nm) else {
+                return false;
+            };
+            let Some(bitems) = def.body.as_list() else {
+                return false;
+            };
+            match bitems.first().and_then(|x| x.as_atom()) {
+                Some("list") => true,
+                Some("each") => {
+                    bitems.len() == 5
+                        && bitems[3].as_list().map_or(false, |v| {
+                            v.len() == 2
+                                && v[0].as_atom() == Some("num")
+                                && v[1].as_atom() == Some("0")
+                        })
+                        && bitems[4].as_list().map_or(false, |v| {
+                            v.len() == 2
+                                && v[0].as_atom() == Some("num")
+                                && v[1]
+                                    .as_atom()
+                                    .and_then(|s| parse_int(s).ok())
+                                    .map_or(false, |n| !n.is_negative())
+                        })
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn byte_contract(ctx: &FnCtx<'_>, w: usize) -> bool {
+    let Some((ref nm, r, _)) = ctx.outs_list.get(w) else {
+        return false;
+    };
+    if ctx.inouts_list.iter().any(|&(_, ir, _)| ir == *r) {
+        return false;
+    }
+    if ctx.fixeds_list.iter().any(|&(_, fr, _)| fr == *r) {
+        return false;
+    }
+    if ctx.fn_decl.ensuresw.iter().any(|(erun, _, _)| erun == nm) {
+        return false;
+    }
+    ctx.fn_decl
+        .ensures
+        .iter()
+        .any(|(erun, _, _, eval_e)| erun == nm && is_byte_ensure_value(ctx, eval_e))
+}
+
+fn store_byte_mode(ctx: &FnCtx<'_>, w: usize, onm: &str, st: &SymState, off: &Row) -> bool {
     if st.wrote_w.keys().any(|&(ww, _)| ww == w) {
         return false;
     }
@@ -436,6 +505,9 @@ fn store_byte_mode(w: usize, onm: &str, st: &SymState, off: &Row) -> bool {
     }
     let m4 = rem_floor_pos(&off.c, &Int::from(4));
     if !m4.is_zero() {
+        return true;
+    }
+    if byte_contract(ctx, w) {
         return true;
     }
     if st.wrote.iter().any(|(wn, _, _)| wn == onm) {
@@ -541,7 +613,7 @@ pub fn sym_store4(
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     if let Some((w, off, cnt)) = find_in_runs(addr, &ctx.outs_list) {
-        if store_byte_mode(w, &ctx.outs_list[w].0, st, &off) {
+        if store_byte_mode(ctx, w, &ctx.outs_list[w].0, st, &off) {
             return sym_store_bytes(ctx, st, w, cnt, &off, val, 4, stream);
         }
         sym_touch(ctx, st, w);
@@ -559,7 +631,7 @@ pub fn sym_store8_out(
     val: &Row,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    if store_byte_mode(w, &ctx.outs_list[w].0, st, off) {
+    if store_byte_mode(ctx, w, &ctx.outs_list[w].0, st, off) {
         return sym_store_bytes(ctx, st, w, cnt, off, val, 8, stream);
     }
     if !off.v.is_empty() {

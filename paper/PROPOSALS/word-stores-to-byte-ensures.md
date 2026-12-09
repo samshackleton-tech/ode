@@ -46,11 +46,29 @@ Keep `storeByteMode` as-is, and extend `wroteAt` / `filled` (Lean + Rust) so whe
 - **Meter 2:** `~+25` lines in `Core.lean`, `~+40` lines in `SoundList.lean`, `~+25` lines in `verify2-rs/src/verify.rs`.
 - **Advantage:** Preserves fast `symEnsureBytesW` word-level checking when the spec evaluates to words, while seamlessly proving byte-list `eachOf` contracts when `symEnsureBytesW` does not apply!
 
-## Acceptance Plan (if approved)
+## Dual-Wirth Review
 
-1. Implement Option 2 (or Option 1 if smaller Meter 2 is preferred) in both `proof-core/Core.lean` (+ `Sound*.lean`, zero open proof holes, zero heartbeat overrides, all 11 theorems preserved) and `proof-core/verify2-rs`.
-2. Add dual-ISA, dual-verifier unit tests:
-   - Positive: 4 aligned `out.u64(0..24) := ...` stores proving a 32-byte `[... for i in 0..32]` `ensures`, and 8 aligned `out.u32(...)` stores proving a 32-byte `ensures`.
-   - Negative: missing one word (`out.u64(16)` omitted -> `refused`), wrong byte value -> `refused with a proof`, misaligned/out-of-bounds store -> `refused`.
-3. Replay both saved Crucible 13 R5 candidates (`x25519__gpt-6.2-astra__arm64__exp_selfload.r5.ode` and `zstd_frame_decode__gpt-6.2-astra__arm64__exp_selfload.r5.ode`) and record whether they clear `finish` / `emit_bytes` and pass dual verification + native execution.
-4. Refresh `paper/facts.json` and verify `paper/test_paper.py` 11/11 GREEN.
+A 4-auditor zero-history Niklaus Wirth review (`$0.6179`: 2 Delta-Aware seeing `b2ebe0de..6d895a82` + live Lean/Rust code + Quickstart, and 2 Fresh Cold-Room seeing zero history + live Lean/Rust code + Quickstart + `paper/ode.typ`, across `anthropic/claude-sonnet-5.5` and `openai/gpt-6.2-sol`) audited this proposal before implementation.
+
+### Unanimous 4/4 Critiques of the Initial Draft
+1. **Naive Option 1's discriminator was wrong:** `symReturnBody` (`Core.lean:4719`) runs `symEnsureBytesW` over plain `ctx.contract.ensures` *before* `symEnsure`, so distinguishing `ensures` from `ensuresW` alone is not enough — a `callB` contract whose `ensures` evaluates via `weval` to `.wbytes ids` still needs `wroteW`, and `in-out` runs read back from `wroteW`.
+2. **Naive Option 2's scope and cost were larger than estimated:** patching only `filled` omits `symEnsureRange` (`wroteTailCount`/`wroteHeadCount` scan `s.wrote` before `filled`) and the explicit-list `written` path, while widening global `wroteAt` leaks into `keepWrote` and loop invariants. Moreover, `wroteW` stores term IDs (`Nat`), not linear `Row`s.
+3. **Delete the Quickstart gotcha:** teaching users about internal `wrote` vs `wroteW` selection violates WWWD.
+4. **Tighten the negative tests:** misaligned stores are already allowed in byte mode when in bounds (test bounds/alignment per op), and a wrong byte yields `refused` (not necessarily `refused with a proof` unless the refuter fires).
+
+### 2-vs-2 Architectural Split & Decisive Code Check
+- **Claude Sonnet 5.5 (Delta + Fresh) — Path A (Refined Option 1: `byteContract`):** Decide byte mode deterministically from the run's contract using the same syntactic predicate `symEnsure` already routes on (`isByteEnsureValue`: explicit `.list`, `.each`, or `.call f _` where `f` is a non-`own` def whose body is `.each _ _ 0 hi` (`hi >= 0`) or `.list _`), restricted strictly to write-only runs (`!inouts`, `!fixeds`, no `ensuresW`), keeping `!(s.wroteW.any ...)`. Zero new soundness lemmas, zero `Sound*.lean` changes, and fixes `.u64`-then-`.u8` mixed-width order dependence too.
+- **GPT-6.2-Sol (Delta + Fresh) — Path B (Return-Local Byte View):** Keep store dispatch contract-independent and project bytes from `wroteW` at return across `filled`, `written`, and `wroteTailCount`/`wroteHeadCount`.
+- **Decisive ground-truth check (`Core.lean:1063` & `Core.lean:2698`):** `valOfTerm` already exists, **but** `symStore8` interns the low half of a 64-bit row `x` as `Node.atom x` (`isWord32Row = false`), so `valOfTerm` allocates an opaque variable with no linear equality tying it back to `x % 2^32`. Thus Path B fails on non-constant 64-bit stores like `X25519_R5` unless `symStore8` / `wroteW` are also redesigned to carry remainder rows. Path A calls `symDivByte` directly on `x` with zero soundness growth (`Sound*.lean = +0`).
+
+### Approved Decision: Path A (`byteContract`)
+Implemented Path A (`isByteEnsureValue` + `byteContract` inside `storeByteMode`) identically in `proof-core/Core.lean` and `proof-core/verify2-rs/src/step.rs` (zero edits to `Sound*.lean`, all 11 Lean theorems preserved verbatim), deleted the Quickstart word-mode gotcha, and verified both saved Crucible 13 R5 candidates clear `finish` / `emit_bytes`.
+
+## Acceptance Plan (Completed)
+
+1. Implement Path A (`byteContract`) identically in `proof-core/Core.lean` (zero open proof holes, zero heartbeat overrides, all 11 theorems preserved with zero `Sound*.lean` edits) and `proof-core/verify2-rs/src/step.rs`.
+2. Add dual-ISA, dual-verifier unit tests (`proof-core/test_word_store_bytes.py`):
+   - Positive: 4 aligned `out.u64(0..24) := ...` storing symbolic 64-bit values into a 32-byte `eachOf` `ensures`, 8 aligned `out.u32(...)` into a 32-byte `eachOf` `ensures`, aligned `out.u64(0)` into an explicit list literal `ensures`, and mixed `out.u64(0)` followed by `out[8]` on a byte-list output.
+   - Negative: missing one word (`out.u64(16)` omitted -> `refused` by both verifiers), wrong byte value -> `refused` by both verifiers, out-of-bounds store -> `refused` by both verifiers, plus `in-out` word read-back regression check.
+3. Replay both saved Crucible 13 R5 candidates (`x25519__gpt-6.2-astra__arm64__exp_selfload.r5.ode` and `zstd_frame_decode__gpt-6.2-astra__arm64__exp_selfload.r5.ode`) and record exact outcomes.
+4. Remove the word-mode gotcha from `docs/QUICKSTART.md` and `paper/quickstart.typ`, rebuild `paper/quickstart.pdf`, refresh `paper/facts.json`, and verify `paper/test_paper.py` 11/11 GREEN.

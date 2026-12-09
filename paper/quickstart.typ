@@ -223,7 +223,7 @@ High-Level Ode lowers statements deterministically in written order with lexical
 ]
 
 #with_note([
-  *Output-buffer loops:* Straight-line byte stores prove `ensures out = f(args)` directly; `writes` carries coverage across runtime loops (`writes out[.. j]` + `<= 64` tail stores, or `<= 64` head stores + `writes out[j ..]`). Aligned `.u32`/`.u64` stores without a byte store or `writes` loop go to word mode (`words32`).
+  *Output-buffer loops:* Straight-line byte, `.u32`, and `.u64` stores prove byte-list `ensures out = f(args)` directly; `writes` carries coverage across runtime loops (`writes out[.. j]` + `<= 64` tail stores, or `<= 64` head stores + `writes out[j ..]`).
 ])[
   Write inductive bounds that scale with `i` (`maintains acc <= K * i`, `s * g <= n`) and progress relations (`maintains pred(buf, 0, n) == pred(buf, i, n)`). To reuse multiple words from one helper call, fill a local `buf tmp[N] align 8` (`8|N`) via `ensures dst = f(args)` (`[g(..., i) for i in 0..N]`, no redundant `% 256` on top bytes), load `tmp.u64`/`tmp.u32`, and bind them in `place { ... }` immediately. Use `unroll r in 0..N { ... }` for fixed round loops over stack-buffered vector `buf`s.
 ]

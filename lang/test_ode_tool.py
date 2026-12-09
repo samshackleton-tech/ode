@@ -439,7 +439,8 @@ fn f(a: n bytes, n: number)
             contract={"leaves": [{"name": "out"}]},
             row={"line": 10, "hl_src": "out.u64(0) := v"},
         )
-        self.assertIn("word mode", h_wide)
+        self.assertIn("cover offset 0", h_wide)
+        self.assertIn("in-out", h_wide)
         self.assertNotIn("off-by-one loop strides", h_wide)
         h_empty = ode_tool._diagnostic_hint(
             "refused: a place: a byte of the run is not known written (run out, offset 0, phase ensures-return)",

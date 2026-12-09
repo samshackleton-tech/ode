@@ -2738,11 +2738,37 @@ def symStoreBytes (s : Sym) (w n : Nat) (o x : Row) (k : Nat) : V Sym := do
     belowRangeK s w o k
     pushStoreBytes s w o x k
 
+/-- Whether an `ensures` value syntactically routes to byte-level checking (`symEnsureFilled`,
+`symEnsureRange`, or `slist`/`written`) rather than a word-backed `symEnsureBytesW` check. -/
+def isByteEnsureValue (ctx : Ctx) : SExpr → Bool
+  | .list _ | .each _ _ _ _ => true
+  | .call f _ =>
+    if f == "len" || own.contains f then false
+    else match findDef ctx.defs f with
+      | some d =>
+        match d.body with
+        | .each _ _ (.num 0) (.num hi) => decide (0 ≤ hi)
+        | .list _ => true
+        | _ => false
+      | none => false
+  | _ => false
+
+/-- Whether output run `w` is a write-only run whose contract gives a byte-list `ensures`
+(and no `ensuresw`), so scalar 4- and 8-byte stores record little-endian bytes in `s.wrote`. -/
+def byteContract (ctx : Ctx) (w : Nat) : Bool :=
+  match ctx.contract.outs[w]? with
+  | some (nm, r, _) =>
+    !(ctx.contract.inouts.any fun e => e.2.1 == r) &&
+    !(ctx.contract.fixeds.any fun e => e.2.1 == r) &&
+    !(ctx.contract.ensuresW.any fun e => e.run == nm) &&
+    ctx.contract.ensures.any fun e => e.run == nm && isByteEnsureValue ctx e.value
+  | none => false
+
 /-- Whether a 4- or 8-byte store to output run `w` at offset `o` records individual bytes in `s.wrote`. -/
-def storeByteMode (s : Sym) (w : Nat) (o : Row) : Bool :=
+def storeByteMode (ctx : Ctx) (s : Sym) (w : Nat) (o : Row) : Bool :=
   !(s.wroteW.any (fun e => e.1 == w)) &&
   match Lin.isConst o with
-  | some c => c % 4 != 0 || s.wrote.any (fun e => e.1 == w) ||
+  | some c => c % 4 != 0 || byteContract ctx w || s.wrote.any (fun e => e.1 == w) ||
               (match s.range with | some rg => rg.w == w | none => false)
   | none => true
 
@@ -2781,9 +2807,9 @@ def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) : V Sym :=
           pure { s with wrote := (w, o, x) :: rest, intact := s.intact.filter (· != w), spill := [] }
         | none => refuse "a write at a place not known apart from one written before: not here yet"
       else if memSize f = some 8 then
-        if storeByteMode s w o then symStoreBytes s w n o x 8 else symStore8 ctx s w n o x
+        if storeByteMode ctx s w o then symStoreBytes s w n o x 8 else symStore8 ctx s w n o x
       else if memSize f = some 4 then
-        if storeByteMode s w o then symStoreBytes s w n o x 4 else symStore4 ctx s addr x
+        if storeByteMode ctx s w o then symStoreBytes s w n o x 4 else symStore4 ctx s addr x
       else refuse "a write of two bytes to a run given to write: not here yet"
     | none => refuse "no such run of bytes"
   | none =>
