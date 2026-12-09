@@ -620,6 +620,24 @@ def derive_divmod(system, limit=4000, stats=None):
                     if t2.c:
                         rows.append(t2)
 
+    def _subst_var(rows_in, p, n, s):
+        up, down = (p, n) if dict(p.c)[s] > 0 else (n, p)
+        new = []
+        for r in rows_in:
+            if r == p or r == n:
+                continue
+            b = dict(r.c).get(s, 0)
+            if b:
+                e = down if b > 0 else up
+                made = _comb(r, 1, e, abs(b))
+                if not made.c:
+                    if made.k < 0:
+                        return None, made
+                    continue
+                r = made
+            new.append(r)
+        return list(dict.fromkeys(new)), None
+
     # Step 2: substitute exact unit-coeff equalities (single-var `q == 0` first, then defining `x = D*q + r`).
     again = True
     while again:
@@ -640,21 +658,10 @@ def derive_divmod(system, limit=4000, stats=None):
                 if score[0] == 0: break
         if cand is not None:
             _, p, n, s = cand
-            up, down = (p, n) if dict(p.c)[s] > 0 else (n, p)
-            new = []
-            for r in rows:
-                if r == p or r == n: continue
-                b = dict(r.c).get(s, 0)
-                if b:
-                    e = down if b > 0 else up
-                    made = norm(r + e.scale(abs(b)))
-                    if made not in how: how[made] = (r, 1, e, abs(b))
-                    if not made.c:
-                        if made.k < 0: return done(made)
-                        continue
-                    r = made
-                new.append(r)
-            rows, again = list(dict.fromkeys(new)), True
+            rows, contra = _subst_var(rows, p, n, s)
+            if contra is not None:
+                return done(contra)
+            again = True
 
     # Step 2.5: matching-linear-form quotient cuts (`+S - D*q1 + k1 >= 0` and `-S + D*q2 + k2 >= 0`
     # => `D*(q2 - q1) + (k1 + k2) >= 0` => `q2 >= q1` via `norm()` without expanding `S`).
@@ -692,23 +699,9 @@ def derive_divmod(system, limit=4000, stats=None):
         have_c = set(rows)
         for p in list(rows):
             if len(p.c) == 2 and (-p) in have_c and abs(p.c[0][1]) == 1 and abs(p.c[1][1]) == 1:
-                s = p.c[0][0]
-                up, down = (p, -p) if p.c[0][1] > 0 else (-p, p)
-                new = []
-                for r in rows:
-                    if r == p or r == -p:
-                        continue
-                    b = dict(r.c).get(s, 0)
-                    if b:
-                        e = down if b > 0 else up
-                        made = _comb(r, 1, e, abs(b))
-                        if not made.c:
-                            if made.k < 0:
-                                return done(made)
-                            continue
-                        r = made
-                    new.append(r)
-                rows = list(dict.fromkeys(new))
+                rows, contra = _subst_var(rows, p, -p, p.c[0][0])
+                if contra is not None:
+                    return done(contra)
                 have_c = set(rows)
 
     # Step 3: Fourier-Motzkin keeping largest-coefficient quotients last so `norm()` triggers exact cuts.
@@ -1134,18 +1127,21 @@ def _parse_spec_near_goal(lines):
 
 def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     """Structural candidate ordering for `need spec` opens:
-    1. Skip calls that already have a known `.value` (`has_val == 1`).
+    1. Exclude calls with a known `.value` (`has_val == 1`) from the main tiers (`p1`..`p3`),
+       keeping up to 2 off-goal non-recursive degree-zero wrapper calls in fallback tier `p4`
+       (when `include_interior` is True) so wrapper definitions can still be expanded if needed.
     2. Calls in the goal's connected component (`in_goal == 1`), both frontier (`deg <= 1`)
        and interior (`deg >= 2`, e.g. invariants duplicated across `place` blocks):
-       - when `prefer_chain=False` (`opened == 0`), sort by `(is_rec, deg == 0, deg, -idx)`:
-         non-recursive definitions first, then connected calls (`deg >= 1`, such as a
-         loop-head hypothesis `loop(cur)`) before isolated degree-zero calls (`deg == 0`,
-         such as a back-edge `loop(next)`), tie-breaking lower degree then newest first;
+       - when `prefer_chain=False` (`opened == 0`), sort frontier calls plus recursive interior
+         calls (`p1 + p1b_rec`) by `(is_rec, deg == 0, deg, -idx)` — non-recursive frontier
+         first, then connected recursive calls (`deg >= 1`) before isolated degree-zero calls
+         (`deg == 0`), tie-breaking lower degree then newest first — and place interior
+         non-recursive calls (`p1b_nonrec`) after them within `in_goal`;
        - when `prefer_chain=True` (`opened >= 1`), prefer frontier chain tips (`deg == 1`)
-         before degree-zero and interior calls so unrolling a recursive spec proceeds
-         linearly along one chain (`0->1->2->3->4`).
+         before degree-zero and interior calls (`p1`, then `p1b_rec`, then `p1b_nonrec`) so
+         unrolling a recursive spec proceeds linearly along one chain (`0->1->2->3->4`).
     3. Off-goal frontier calls (`deg <= 1`, `in_goal == 0`), then off-goal interior calls
-       (`deg >= 2`, `in_goal == 0`) if `include_interior` is True.
+       (`deg >= 2`, `in_goal == 0`) if `include_interior` is True, then fallback `p4`.
     Falls back to `reversed(range(count))` when call metadata is absent (`FROM_THE_START=1`)."""
     if not meta:
         return list(reversed(range(count)))
@@ -1321,10 +1317,18 @@ class Prover:
                 if not names: raise SystemExit("prove: the lines before the proof name no function (`for NAME`)")
                 self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=bool(self.wrap_pcs), max_facts=self.max_facts)
             ans = self.session.ask(proof)
-        # Only record actionable `need ` obligations as the deepest failure point; never let a
-        # rejected speculative probe (`t split`, `t next`, `t carry`, ...) overwrite `deepest_said`
-        # with a probe-tag refusal such as `refused: lt or ge is expected` or abort Pass 2.
-        if ans.startswith("need ") and len(proof) >= len(self.deepest_proof):
+        # Prefer actionable `need ` obligations as the deepest failure point; never let a
+        # rejected speculative probe (`t split`, `t next`, `t carry`, ...) overwrite a recorded
+        # `need ` with a probe-tag refusal such as `refused: lt or ge is expected` or abort
+        # Pass 2. Preserve an initial depth-0 `refused:` only if no `need ` has been seen yet.
+        if ans.startswith("need ") and (
+            self.deepest_said is None
+            or not self.deepest_said.startswith("need ")
+            or len(proof) >= len(self.deepest_proof)
+        ):
+            self.deepest_proof = list(proof)
+            self.deepest_said = ans
+        elif self.deepest_said is None and ans.startswith("refused:"):
             self.deepest_proof = list(proof)
             self.deepest_said = ans
         self.fact_work += ans.count("\nfs ") + ans.count("\nf ") + 1
@@ -1396,7 +1400,7 @@ class Prover:
                 return None
             cur_p = cur_p + proof_text(rp, [negation(sg[0])] + sf)
             cur_r = parse_reply(self.ask(cur_p))
-        if cur_r.is_refused:
+        if cur_r.is_refused and "at the " not in cur_r.raw:
             return None
         return cur_p, cur_r
 
@@ -1409,7 +1413,7 @@ class Prover:
         for k in reversed(held_ks):
             trial = prefix + [f"t held {k}"]
             rep = parse_reply(self.ask(trial))
-            if rep.is_refused:
+            if rep.is_refused and "at the " not in rep.raw:
                 continue
             res = self._drain_need_same(trial, rep, quick=True, resume_out=deferred)
             if res is not None:
@@ -1780,7 +1784,7 @@ class Prover:
                     if self.hard_refusal or self.furthest_root > start_len: return None
                     trial = proof + [f"t carry {k}"]
                     rep_c = parse_reply(self.ask(trial))
-                    if rep_c.is_refused:
+                    if rep_c.is_refused and "at the " not in rep_c.raw:
                         if rep_c.raw.startswith("refused: no such value is held"):
                             break
                         continue
@@ -1793,7 +1797,7 @@ class Prover:
                 if (opened_now - collapsed_n) >= self.spec_max_open or opened_now >= 30 or ((opened_now - collapsed_n) >= 16 and count >= 34):
                     self.spec_fuel_hit = True
                     self.spec_fuel_proof = proof
-                    self.last = f"need spec (reached {opened} specification definition opens without closing goal)" + (f"\n{meta_tail}" if meta_tail else "")
+                    self.last = f"need spec (reached {opened_now} specification definition opens without closing goal)" + (f"\n{meta_tail}" if meta_tail else "")
                     self.last_proof = proof
                     return None
                 if opened >= 1:

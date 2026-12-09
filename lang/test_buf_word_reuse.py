@@ -361,6 +361,28 @@ class BufWordReuseTest(unittest.TestCase):
         self.assertGreaterEqual(stats["seed_starts"], 1, f"expected seed_proof restart: {summary}")
         self.assertLessEqual(stats["asks"], 160, f"too many verifier asks: {summary}")
 
+    def test_deepest_said_preserves_depth0_refusal_without_probe_overwrite(self):
+        class _FakeSession:
+            def __init__(self, replies):
+                self._replies = list(replies)
+            def ask(self, _proof):
+                return self._replies.pop(0)
+            def close(self):
+                pass
+
+        p = prove.Prover("stmt", ["for f"], "/tmp/unused.proof")
+        p.session = _FakeSession([
+            "refused: depth-0 contract error\nin f\n",
+            "need entail\ngs 0 1:-1\nin f\n",
+            "refused: lt or ge is expected\nin f\n",
+        ])
+        p.ask([])
+        self.assertEqual(p.deepest_said, "refused: depth-0 contract error\nin f\n")
+        p.ask(["t live"])
+        self.assertTrue(p.deepest_said.startswith("need entail"))
+        p.ask(["t live", "t split"])
+        self.assertTrue(p.deepest_said.startswith("need entail"))
+
     def test_wrong_limb_refused(self):
         for tgt in TARGETS:
             with self.assertRaises(BaseException, msg=f"wrong limb should fail on {tgt}"):
