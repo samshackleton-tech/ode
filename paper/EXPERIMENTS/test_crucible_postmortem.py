@@ -230,15 +230,27 @@ class TestCruciblePostmortem(unittest.TestCase):
             self.assertFalse(ok1)
             self.assertTrue(any("empty `commit`" in e for e in errs1))
 
-            # Properly resolve all items -> gate PASSES and embeds disposition table!
+            # Missing proposal file and proposal lacking Dual-Wirth Review are both rejected!
+            prop_tmp = pathlib.Path(td) / "demo_prop.md"
             for idx, it in enumerate(disp["items"]):
                 if idx == 0:
                     it["status"] = "fixed"; it["commit"] = "4098ac13"; it["note"] = "fixed in prover"
                 elif idx == 1:
-                    it["status"] = "proposal"; it["proposal_path"] = "paper/PROPOSALS/x.md"; it["note"] = "proposed"
+                    it["status"] = "proposal"; it["proposal_path"] = str(prop_tmp); it["note"] = "proposed"
                 else:
                     it["status"] = "deferred"; it["note"] = "External provider latency spike; evaluate compact history_mode in next preset."
             disp_p.write_text(json.dumps(disp, indent=2), encoding="utf-8")
+            ok_miss, errs_miss, _ = pm.validate_postmortem_gate(out_dir)
+            self.assertFalse(ok_miss)
+            self.assertTrue(any("missing proposal file" in e for e in errs_miss), errs_miss)
+
+            prop_tmp.write_text("# Demo Proposal\n\n## Options\n- Option 1\n", encoding="utf-8")
+            ok_nowirth, errs_nowirth, _ = pm.validate_postmortem_gate(out_dir)
+            self.assertFalse(ok_nowirth)
+            self.assertTrue(any("Dual-Wirth Review" in e for e in errs_nowirth), errs_nowirth)
+
+            # Once Dual-Wirth Review section is present -> gate PASSES and embeds disposition table!
+            prop_tmp.write_text("# Demo Proposal\n\n## Dual-Wirth Review\nDelta + Fresh agree.\n", encoding="utf-8")
             ok2, errs2, disp2 = pm.validate_postmortem_gate(out_dir)
             self.assertTrue(ok2, f"gate errors: {errs2}")
             self.assertEqual(crucible.main(["postmortem", "--check-gate", str(out_dir)]), 0)

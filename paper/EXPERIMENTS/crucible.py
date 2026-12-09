@@ -304,14 +304,48 @@ def format_triage_markdown(summary: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _load_code_slices(code_specs: list[str] | None) -> str:
+    """Load numbered source excerpts (`RELPATH` or `RELPATH:LO-HI`) under `ROOT`."""
+    if not code_specs:
+        return ""
+    blocks: list[str] = []
+    for raw in code_specs:
+        spec = raw.strip()
+        if not spec:
+            continue
+        lo: int | None = None
+        hi: int | None = None
+        rel = spec
+        if ":" in spec:
+            head, tail = spec.rsplit(":", 1)
+            m = re.fullmatch(r"(\d+)-(\d+)", tail)
+            if m:
+                rel = head
+                lo, hi = int(m.group(1)), int(m.group(2))
+        fp = (ROOT / rel).resolve()
+        try:
+            fp.relative_to(ROOT.resolve())
+        except ValueError as exc:
+            raise ValueError(f"--code path escapes repository root: {raw}") from exc
+        if not fp.is_file():
+            raise FileNotFoundError(f"--code file not found: {rel}")
+        lines = fp.read_text(encoding="utf-8").splitlines()
+        start = max(1, lo) if lo is not None else 1
+        end = min(len(lines), hi) if hi is not None else min(len(lines), start + 199)
+        body = "\n".join(f"{i}: {lines[i - 1]}" for i in range(start, end + 1))
+        blocks.append(f"### `{rel}:{start}-{end}`\n```\n{body}\n```")
+    return "\n\n".join(blocks)
+
+
 def _build_audit_jobs(
     rev_range: str,
     paths: list[str] | None = None,
     mode: str = "all",
     proposal: pathlib.Path | None = None,
+    code_slices: list[str] | None = None,
 ) -> list[tuple[str, str, str, str]]:
-    """Build zero-history audit jobs for Step 1 (bugs) and Step 2 (2A Delta-Aware + 2B Cold-Room Wirth)."""
-    need_diff = mode in ("all", "bugs", "wirth")
+    """Build zero-history audit jobs for Step 1 (bugs), Step 2 (whole-language Wirth), or Step 9/10 (proposal Wirth)."""
+    need_diff = mode in ("all", "bugs", "wirth", "proposal")
     diff_text = ""
     if need_diff:
         cmd = ["git", "-C", str(ROOT), "diff", rev_range, "--"] + (paths or [
@@ -327,6 +361,7 @@ def _build_audit_jobs(
     qs_text = (ROOT / "docs" / "QUICKSTART.md").read_text(encoding="utf-8")
     ode_typ = (ROOT / "paper" / "ode.typ").read_text(encoding="utf-8")
     prop_text = proposal.read_text(encoding="utf-8") if proposal else ""
+    code_text = _load_code_slices(code_slices)
 
     bug_sys = (
         "You are an independent, zero-context adversarial security and compiler/formal-methods auditor. "
@@ -373,6 +408,48 @@ def _build_audit_jobs(
             ("wirth_2b_cold_sonnet55", "anthropic/claude-sonnet-5.5", wirth_2b_sys, cold_usr),
             ("wirth_2b_cold_gpt62sol", "openai/gpt-6.2-sol", wirth_2b_sys, cold_usr),
         ])
+    if mode == "proposal":
+        if not proposal or not proposal.is_file():
+            raise ValueError("--mode proposal requires an existing --proposal FILE")
+        prop_q = (
+            f"Evaluate proposal `{proposal.name}` strictly through Niklaus Wirth's principles "
+            "(simplicity, orthogonality, TOOWTDI, minimal verifier reliance set / Meter 1 & Meter 2, "
+            "no documented gotchas where the design can be fixed instead).\n"
+            "1. Compare every option in the proposal vs any cleaner Option 3.\n"
+            "2. Check soundness, completeness, Lean-vs-Rust parity, and hidden interactions in the cited code.\n"
+            "3. Give one concrete recommendation with exact Meter 1 / Meter 2 impact and acceptance tests.\n\n"
+        )
+        code_sec = f"## Live Code Excerpts\n\n{code_text[:60000]}\n\n" if code_text else ""
+        prop_delta_sys = (
+            "You are an independent, zero-context software and verifier designer applying Niklaus Wirth's "
+            "principles in plain technical English. You are the DELTA-AWARE proposal auditor: you see the "
+            "proposal, live code excerpts, recent git diff, and Quickstart. Catch redundant patches, subtle "
+            "soundness/completeness interactions, and recommend the cleanest Wirthian path."
+        )
+        prop_fresh_sys = (
+            "You are an independent, zero-context language and verifier designer seeing Ode for the first "
+            "time with NO history of recent commits. Apply Niklaus Wirth's principles directly to the "
+            "proposal, live code excerpts, Quickstart, and Language Report. Question underlying assumptions, "
+            "compare every option vs any cleaner Option 3, and give a decisive recommendation."
+        )
+        prop_delta_usr = (
+            f"{prop_q}## Proposal (`{proposal.name}`)\n\n{prop_text[:30000]}\n\n"
+            f"{code_sec}"
+            f"## Recent Git Diff (`{rev_range}`, {len(diff_text)} chars)\n\n```diff\n{diff_text[:60000]}\n```\n\n"
+            f"## Current `docs/QUICKSTART.md`\n\n{qs_text[:30000]}\n"
+        )
+        prop_fresh_usr = (
+            f"{prop_q}## Proposal (`{proposal.name}`)\n\n{prop_text[:30000]}\n\n"
+            f"{code_sec}"
+            f"## Current `docs/QUICKSTART.md`\n\n{qs_text[:30000]}\n\n"
+            f"## Current `paper/ode.typ` (excerpt)\n\n{ode_typ[:45000]}\n"
+        )
+        jobs.extend([
+            ("wirth_prop_delta_sonnet55", "anthropic/claude-sonnet-5.5", prop_delta_sys, prop_delta_usr),
+            ("wirth_prop_delta_gpt62sol", "openai/gpt-6.2-sol", prop_delta_sys, prop_delta_usr),
+            ("wirth_prop_fresh_sonnet55", "anthropic/claude-sonnet-5.5", prop_fresh_sys, prop_fresh_usr),
+            ("wirth_prop_fresh_gpt62sol", "openai/gpt-6.2-sol", prop_fresh_sys, prop_fresh_usr),
+        ])
     return jobs
 
 
@@ -382,10 +459,11 @@ def cmd_audit(
     paths: list[str] | None = None,
     mode: str = "all",
     proposal: pathlib.Path | None = None,
+    code_slices: list[str] | None = None,
     dry_run: bool = False,
 ) -> int:
-    """Steps 1-2: run parallel zero-history bug + Two-Way Wirth (2A Delta-Aware + 2B Cold-Room) audits."""
-    jobs = _build_audit_jobs(rev_range, paths=paths, mode=mode, proposal=proposal)
+    """Steps 1-2 & Step 9/10 proposal gate: run parallel zero-history bug or Two-Way Wirth audits."""
+    jobs = _build_audit_jobs(rev_range, paths=paths, mode=mode, proposal=proposal, code_slices=code_slices)
     if not jobs:
         print(f"No diff for `{rev_range}` across audited paths.")
         return 0
@@ -732,11 +810,12 @@ def main(argv=None) -> int:
     p_tri.add_argument("--baseline", default=None, help="Prior Crucible results JSON for paired cell-flip and category-delta analysis")
     p_tri.add_argument("--json", action="store_true")
 
-    p_aud = sub.add_parser("audit", help="Run zero-history Step 1 bug + Step 2 Two-Way Wirth (2A+2B) audits")
+    p_aud = sub.add_parser("audit", help="Run zero-history Step 1 bug, Step 2 whole-language Wirth, or Step 9/10 proposal Wirth audits")
     p_aud.add_argument("rev_range")
     p_aud.add_argument("--out-dir", required=True)
-    p_aud.add_argument("--mode", choices=["all", "bugs", "wirth"], default="all")
+    p_aud.add_argument("--mode", choices=["all", "bugs", "wirth", "proposal"], default="all")
     p_aud.add_argument("--proposal", default=None)
+    p_aud.add_argument("--code", action="append", default=[], help="Repeatable RELPATH or RELPATH:LO-HI code slice for --mode proposal")
     p_aud.add_argument("--dry-run", action="store_true")
     p_aud.add_argument("paths", nargs="*")
 
@@ -787,7 +866,8 @@ def main(argv=None) -> int:
         prop_p = pathlib.Path(args.proposal) if args.proposal else None
         return cmd_audit(
             args.rev_range, pathlib.Path(args.out_dir),
-            paths=args.paths or None, mode=args.mode, proposal=prop_p, dry_run=args.dry_run,
+            paths=args.paths or None, mode=args.mode, proposal=prop_p,
+            code_slices=args.code or None, dry_run=args.dry_run,
         )
     if args.cmd == "postmortem":
         if args.check_gate:

@@ -98,6 +98,50 @@ class CrucibleCliTests(unittest.TestCase):
             self.assertIn("🟩🟩", md)
             self.assertIn("3/4 (75.0%)", md)
 
+    def test_05_proposal_dual_wirth_mode_and_code_slices(self):
+        """`--mode proposal` builds 2 Delta + 2 Fresh Wirth jobs with proposal + cited code slices, keeping Fresh diff-free."""
+        prop = HERE.parent / "PROPOSALS" / "word-stores-to-byte-ensures.md"
+        jobs = crucible._build_audit_jobs(
+            "HEAD~1..HEAD",
+            mode="proposal",
+            proposal=prop,
+            code_slices=["proof-core/Core.lean:2740-2750"],
+        )
+        self.assertEqual(len(jobs), 4)
+        tags = {t for t, _, _, _ in jobs}
+        self.assertEqual(tags, {
+            "wirth_prop_delta_sonnet55", "wirth_prop_delta_gpt62sol",
+            "wirth_prop_fresh_sonnet55", "wirth_prop_fresh_gpt62sol",
+        })
+        for tag, _model, _sys_p, usr_p in jobs:
+            self.assertIn(prop.name, usr_p)
+            self.assertIn("proof-core/Core.lean:2740-2750", usr_p)
+            self.assertIn("def storeByteMode", usr_p)
+            if "delta" in tag:
+                self.assertIn("## Recent Git Diff", usr_p)
+            else:
+                self.assertNotIn("## Recent Git Diff", usr_p)
+                self.assertIn("## Current `paper/ode.typ`", usr_p)
+        # Path-escape guard on --code (real file outside ROOT must raise ValueError, not be read!)
+        with tempfile.NamedTemporaryFile("w", delete=False) as tf:
+            tf.write("outside private line\n")
+            ext_path = tf.name
+        try:
+            rel_ext = os.path.relpath(ext_path, crucible.ROOT)
+            with self.assertRaises(ValueError):
+                crucible._load_code_slices([f"{rel_ext}:1-1"])
+        finally:
+            os.unlink(ext_path)
+        # Missing proposal rejected cleanly
+        with self.assertRaises(ValueError):
+            crucible._build_audit_jobs("HEAD~1..HEAD", mode="proposal", proposal=None)
+        # Existing Step 2 whole-language --mode wirth Arm 2B remains proposal-free
+        w_jobs = crucible._build_audit_jobs("HEAD~1..HEAD", mode="wirth", proposal=prop)
+        cold_jobs = [u for t, _, _, u in w_jobs if "2b_cold" in t]
+        self.assertEqual(len(cold_jobs), 2)
+        for u in cold_jobs:
+            self.assertNotIn(prop.name, u)
+
 
 if __name__ == "__main__":
     unittest.main()

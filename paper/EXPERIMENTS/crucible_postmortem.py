@@ -1256,8 +1256,12 @@ def run_postmortem(
     return {"dossier": dossier, "agents": agents, "total_cost_usd": run_cost, "out_dir": str(out_dir)}
 
 
-def validate_postmortem_gate(postmortem_dir: pathlib.Path) -> tuple[bool, list[str], dict]:
+def validate_postmortem_gate(
+    postmortem_dir: pathlib.Path,
+    repo_root: pathlib.Path | None = None,
+) -> tuple[bool, list[str], dict]:
     """Verify all 4 sub-agent reports exist and 100% of required dispositions are resolved."""
+    root = repo_root if repo_root is not None else ROOT
     errors: list[str] = []
     if not postmortem_dir.is_dir():
         return False, [f"postmortem directory not found: {postmortem_dir}"], {}
@@ -1290,8 +1294,23 @@ def validate_postmortem_gate(postmortem_dir: pathlib.Path) -> tuple[bool, list[s
                     errors.append(f"disposition `{iid}` has status=`{st}` but empty `note`")
                 elif st == "fixed" and not str(item.get("commit") or "").strip():
                     errors.append(f"disposition `{iid}` has status=`fixed` but empty `commit`")
-                elif st == "proposal" and not str(item.get("proposal_path") or "").strip():
-                    errors.append(f"disposition `{iid}` has status=`proposal` but empty `proposal_path`")
+                elif st == "proposal":
+                    prop_rel = str(item.get("proposal_path") or "").strip()
+                    if not prop_rel:
+                        errors.append(f"disposition `{iid}` has status=`proposal` but empty `proposal_path`")
+                    else:
+                        prop_p = pathlib.Path(prop_rel)
+                        if not prop_p.is_absolute():
+                            prop_p = root / prop_p
+                        if not prop_p.is_file():
+                            errors.append(f"disposition `{iid}` cites missing proposal file `{prop_rel}`")
+                        else:
+                            ptxt = prop_p.read_text(encoding="utf-8", errors="replace")
+                            if not re.search(r"^#{2,3}\s+Dual-Wirth Review\b", ptxt, re.M | re.I):
+                                errors.append(
+                                    f"disposition `{iid}` proposal `{prop_rel}` lacks `## Dual-Wirth Review` "
+                                    "(run `crucible.py audit BASE..HEAD --mode proposal --proposal ...` first)"
+                                )
                 elif st == "deferred" and len(note) < 30:
                     errors.append(
                         f"disposition `{iid}` has status=`deferred` with terse note (<30 chars); "
