@@ -63,9 +63,10 @@ def parse_hl_inline_params(name, pstr, first_line, src="<ode>"):
                 ps,
             )
             if not pm:
+                eg = f"{ps}: u64" if re.fullmatch(r"[A-Za-z_]\w*", ps) else "x: u64` or `const k: u64"
                 raise HLErr(
                     f"{src}: line {first_line}: inline fn `{name}`: invalid parameter `{ps}` "
-                    f"(expected `[var|const] name: type`, e.g. `const k: u64`)"
+                    f"(every parameter needs a `: type`, e.g. `{eg}`)"
                 )
             mode = pm.group(1) or "val"
             pname = pm.group(2)

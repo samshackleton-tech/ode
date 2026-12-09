@@ -281,7 +281,8 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
                 loc_pfx = f"{src}: line {line}: " if src else f"line {line}: "
                 raise HLErr(
                     f"{loc_pfx}unknown variable `{nm}` in `stack` declaration "
-                    f"(must name a parameter, local `let`/`var`, or `for` counter of this function)"
+                    f"(must name a parameter, local `let`/`var`, or `for` counter of this function; "
+                    f"to declare a stack local directly, write `stack var {nm}: u64 := ...`)"
                 )
             if any(local_types[k] == "buf" for k in matches):
                 loc_pfx = f"{src}: line {line}: " if src else f"line {line}: "

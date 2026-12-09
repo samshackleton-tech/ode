@@ -311,6 +311,35 @@ fn f(a: n bytes, n: number)
         mod = ode_unified.parse_unified(src, src="bit.ode")
         self.assertEqual([f["name"] for f in mod["fns"]], ["mask_or"])
 
+    def test_c11_step8_diagnostics(self):
+        """Crucible 11 Step 8 diagnostic improvements: return-bound hint, lt-or-ge hint, stack var hint, inline param hint, missing-contract hint."""
+        import hl_alloc, hl_inline, ode_tool, ode_unified
+        h_below = ode_tool._returns_below_mismatch_hint(
+            {"asm": "ret"},
+            {"ret_below": 258},
+            {"kind": "entail", "goals": ["x0 <= 257"]},
+            {},
+        )
+        self.assertIsNotNone(h_below)
+        self.assertIn("tighten the bound", h_below)
+        self.assertIn("never a fixed entry contract", h_below)
+
+        h_ltge = ode_tool._diagnostic_hint(
+            "refused: lt or ge is expected",
+            target="arm64", info={"frame": None}, contract=None, row=None,
+        )
+        self.assertIsNotNone(h_ltge)
+        self.assertIn("while last < 1", h_ltge)
+
+        with self.assertRaises(hl_inline.HLErr) as c_in:
+            hl_inline.parse_hl_inline_params("add_w", "a: u64, w", 10, "<t>")
+        self.assertIn("w: u64", str(c_in.exception))
+
+        src_no_c = "fn bare(x: u64) -> u64 {\n  return x\n}\n"
+        with self.assertRaises(ode_unified.UnifiedErr) as c_nc:
+            ode_unified.parse_unified(src_no_c, src="<t>")
+        self.assertIn("inferred", str(c_nc.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

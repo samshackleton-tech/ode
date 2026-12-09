@@ -183,8 +183,8 @@ class HLLower:
         return sym
 
     def _carry_unmodified_writes(self):
-        """Carry a preceding loop's `writes out[.. expr] = rhs` invariant across subsequent
-        read-only loops and `join`s in the same sequence that do not write `out` and do not
+        """Carry an active loop's `writes out[.. expr] = rhs` invariant across subsequent
+        and nested read-only loops and `join`s that do not write `out` and do not
         mutate any variable referenced by that `writes` clause."""
         added = []
 
@@ -223,10 +223,15 @@ class HLLower:
                             cur.pop(wb, None)
                         else:
                             to_add.append(wclause)
-                    if to_add:
-                        st.writes.extend(to_add)
-                        added.append((st, len(to_add)))
-                    walk_seq(st.body, {})
+                    if to_add and not st.writes:
+                        st.writes.append(to_add[0])
+                        added.append((st, 1))
+                    inner_active = dict(cur)
+                    for w in st.writes:
+                        wb, _, wis, wrhs = w
+                        nvars = (_spec_idents(wis) | _spec_idents(wrhs)) - {wb}
+                        inner_active[wb] = (w, nvars, [])
+                    walk_seq(st.body, inner_active)
                     exit_facts = []
                     if isinstance(st, ForStmt) and st.step == 1 and not self._has_direct_break(st.body):
                         hi_lin = _linear_to_spec(st.hi)

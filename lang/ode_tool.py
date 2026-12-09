@@ -607,13 +607,14 @@ def _returns_below_mismatch_hint(row, contract, arith, contracts):
         cal_below = _below_int(contracts[tail_fn].get("ret_below"))
     if cal_below is not None and cal_below > my_below:
         return (
-            f"hint: this bound `<= {my_below - 1}` comes from this function's own `returns ... below {my_below}` "
-            f"while `{tail_fn}` only guarantees `below {cal_below}`; widen to `below {cal_below}` "
-            f"(or omit `below` on a private helper so Ode infers the tight provable bound)"
+            f"hint: required here: result <= {my_below - 1} (from `returns ... below {my_below}`), "
+            f"while `{tail_fn}` only guarantees `below {cal_below}`; tighten the bound established on "
+            f"this return path or in `{tail_fn}` (only widen `below` if this is an editable helper contract)"
         )
     return (
-        f"hint: this bound `<= {my_below - 1}` comes from this function's own `returns ... below {my_below}`; "
-        f"widen `below` to the provable return bound (or omit `below` on a private helper so Ode infers it)"
+        f"hint: required here: result <= {my_below - 1} (from `returns ... below {my_below}`); "
+        f"tighten the bound established on this return path or loop/callee "
+        f"(only widen `below` if this is an editable helper contract, never a fixed entry contract)"
     )
 
 
@@ -1352,6 +1353,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return (
             "hint: `maintains` and `join maintains` can only equate a `spec.def(...)` call (`v == spec.f(...)` or `spec.f(...) == K`), "
             "not compare it with `<`, `<=`, `>`, or `>=` — bind a local variable `let v := ...` and maintain `v == spec.f(...)` plus `v < bound`"
+        )
+    if "lt or ge is expected" in reason:
+        return (
+            "hint: this branch/loop guard lowered to a comparison that requires `<` or `>=` in the verifier's branch rule; "
+            "rewrite an equality guard on a bounded value (e.g. `while last == 0`) as an ordered guard (e.g. `while last < 1`) "
+            "or break inside the loop body on `if last != 0 { break }`"
         )
     if ("a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason
             or "a called function is given a run of bytes that is not one this function was given" in reason):

@@ -1952,7 +1952,7 @@ def _parse_single_unified(text, src="<ode>"):
             if fn_cerr is None and not clauses_text and all(not im["extra_clauses"] for im in impls.values()):
                 fn_cerr = (
                     f"{src}: line {line_no}: `fn {fname}` has no contract clauses; "
-                    f"every Ode `fn` must state its contract (returns/ensures/writes and stack)"
+                    f"every Ode `fn` must state its contract (`returns ...` or `ensures ...`; `stack` is inferred unless explicit)"
                 )
             if fn_cerr is not None:
                 contract_errs.append((fname, fn_cerr))

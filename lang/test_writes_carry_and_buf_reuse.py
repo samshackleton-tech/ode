@@ -431,6 +431,48 @@ fn f(x: number) -> u64
         self.assertIn("unknown type `bogus_ty`", str(ctx2.exception))
         self.assertIn("expected u64, number, u8, u32x4, u32x16", str(ctx2.exception))
 
+    def test_09_nested_readonly_inner_loop_inherits_outer_writes_dual_isa(self):
+        """A read-only inner loop nested inside a `writes out[.. expr]` outer loop MUST inherit
+        the outer loop's `writes` invariant on both ISAs, while an inner loop that corrupts a
+        certified byte MUST still be refused."""
+        src_ok = """\
+def count_lt(a, lim, k) {
+    if k == 0 then 0
+    else count_lt(a, lim, k - 1) + (if a[k - 1] < lim then 1 else 0)
+}
+
+def fill_counts(a) { [count_lt(a, i, 4) for i in 0..8] }
+
+fn count_into_out(out: 8 bytes, a: 4 bytes)
+    requires disjoint(out, a, 1)
+    ensures out = fill_counts(a)
+    trace depends on a
+{
+    for i in 0..8
+        writes out[.. i] = fill_counts(a)
+    {
+        var cnt: u64 := 0
+        for k in 0..4
+            maintains i < 8, cnt <= k, cnt == count_lt(a, i, k)
+        {
+            if a[k] < i {
+                cnt := cnt + 1
+            }
+        }
+        out[i] := cnt
+    }
+}
+"""
+        self._assert_shown("nested_readonly_writes", src_ok, "count_into_out")
+
+        src_bad = src_ok.replace(
+            "out[i] := cnt",
+            "out[0] := 99\n        out[i] := cnt",
+        )
+        for arch in ARCHES:
+            with self.assertRaises(ode_audit.PackProofError, msg=f"bad nested overwrite {arch}"):
+                self._pack("nested_bad_overwrite", src_bad, "count_into_out", arch)
+
 
 if __name__ == "__main__":
     unittest.main()
