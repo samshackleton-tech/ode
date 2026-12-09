@@ -378,6 +378,14 @@ fn f(a: n bytes, n: number)
         )
         self.assertIn("explicit stores", h_noloop)
         self.assertNotIn("Let the loop that writes", h_noloop)
+        h_loop = ode_tool._unwritten_list_hint(
+            {"hl_meta": {"loops": [{"line": 3, "end_line": 7, "writes": False}]}},
+            {"leaves": [{"name": "out"}]},
+            {"line": 10},
+            is_hl=True,
+        )
+        self.assertIn("tail byte stores", h_loop)
+        self.assertIn("writes out[j ..]", h_loop)
 
 
 if __name__ == "__main__":

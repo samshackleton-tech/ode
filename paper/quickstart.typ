@@ -223,9 +223,9 @@ High-Level Ode lowers statements deterministically in written order with lexical
 ]
 
 #with_note([
-  *Output-buffer loops:* With `ensures out = f(args)`, write `writes out[.. j] = f(args)` when counting up or `writes out[j ..] = f(args)` when counting down.
+  *Output-buffer loops:* With `ensures out = f(args)`, write `writes out[.. j] = f(args)` (counting up) or `writes out[j ..] = f(args)` (counting down); a prefix loop plus explicit tail stores (or head stores plus suffix loop) also proves `ensures out[0..N]`.
 ])[
-  Write inductive bounds that scale with `i` (`maintains acc <= K * i`, `s * g <= n`) and progress relations (`maintains pred(buf, 0, n) == pred(buf, i, n)`). Use `unroll r in 0..N { ... }` for fixed round loops over stack-buffered vector `buf`s so stack-buffer words stay known across rounds.
+  Write inductive bounds that scale with `i` (`maintains acc <= K * i`, `s * g <= n`) and progress relations (`maintains pred(buf, 0, n) == pred(buf, i, n)`). To reuse multiple words from one helper call, fill a local `buf tmp[N] align 8` (`8|N`) via `ensures dst = f(args)` (`[g(..., i) for i in 0..N]`, no redundant `% 256` on top bytes), load `tmp.u64`/`tmp.u32`, and bind them in `place { ... }` immediately. Use `unroll r in 0..N { ... }` for fixed round loops over stack-buffered vector `buf`s.
 ]
 
 = Multi-File Namespaces (`use`) and Trace Policies

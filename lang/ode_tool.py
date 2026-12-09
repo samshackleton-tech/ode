@@ -907,7 +907,8 @@ def _unwritten_list_hint(info, contract, row, is_hl):
         )
     rule = (
         f"at a `return` the contract's `ensures {run} = f(args)` is shown from what the last loop before it says it has written "
-        f"(`writes {run}[.. j] = f(args)`); a loop after that one which says nothing of `{run}` forgets it, and so does a `join`"
+        f"(`writes {run}[.. j] = f(args)` — optionally followed by explicit tail byte stores — or head stores before `writes {run}[j ..] = f(args)`); "
+        f"a loop after that one which says nothing of `{run}` forgets it, and so does a `join`"
     )
     loops = (info.get("hl_meta") or {}).get("loops") or []
     line = row.get("line") if row else None
