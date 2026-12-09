@@ -1370,7 +1370,7 @@ class TestRunSuite(unittest.TestCase):
         """Crucible 10 Steps 4-5 fixes: classifiers, strict native gate, worker preset, LPT, and compact history."""
         cf = run_suite.classify_failure
         self.assertEqual(cf("pack", "ode: function `x25519` not found in x.ode", 2), "entry_missing")
-        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  a list is expected", 1), "spec_unsupported_op")
+        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  a list is expected", 1), "spec_fact_form")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  lt or ge is expected", 1), "proof_step_mismatch")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  no rule for >>", 1), "spec_unsupported_op")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  a place says what is written, not ...", 1), "place_error")
@@ -1698,6 +1698,85 @@ class TestRunSuite(unittest.TestCase):
             run_suite._LPT_MODEL_WEIGHT["anthropic/claude-haiku-5.5"],
             run_suite._LPT_MODEL_WEIGHT["openai/gpt-6.2-astra"],
         )
+
+    def test_36_c13_step45_classifier_effort_stepdown_and_postmortem_log(self):
+        """Crucible 13 Step 4-5 fixes: call_write_contract classifier, list-form spec_fact_form, reasoning-only effort step-down, pack_queue_s telemetry, and parent run.log lookup."""
+        import threading, types
+        import crucible_postmortem as pm
+        # 1. Sole Crucible 13 `other` diagnostic (`writes a run of bytes for its caller and does more`) -> `call_write_contract`
+        c13_r3 = (
+            "refused in zstd_frame_decode (zstd_frame_decode.ode:355, pc +0x80):\n"
+            "  refused: a called function that writes a run of bytes for its caller and does more\n"
+            "  hint: make the byte-writing helper return `void`\n"
+        )
+        self.assertEqual(run_suite.classify_failure("pack", c13_r3, 1), "call_write_contract")
+        # 2. `a list is expected` classifies as `spec_fact_form` (not `spec_unsupported_op`)
+        self.assertEqual(run_suite.classify_failure("pack", "refused: a list is expected\n", 1), "spec_fact_form")
+        # 3. Reasoning-only truncation steps down `effort` (`medium -> low`) on retry and records `pack_queue_s`
+        orig_api, orig_tool = run_suite.call_openrouter, run_suite.run_tool
+        orig_v2, orig_nat = run_suite.run_verify2_on_bundle, run_suite.run_native_test
+        orig_exp, orig_adv = run_suite.expected_contract_id_for, run_suite.run_static_advise
+        seen_efforts = []
+        try:
+            task = json.loads((run_suite.TASKS_DIR / "der_valid.json").read_text(encoding="utf-8"))
+            args = types.SimpleNamespace(
+                run_id="t36", max_rounds=2, opt_rounds=0, max_truncations=2, cell_timeout=0,
+                max_tokens=4096, effort="medium", effort_by_model={}, api_timeout=30, temperature=0.2,
+                x86_exec_script="", arm64_exec_script="", no_verify2=False,
+                experience_mode="none", hedge_after=0,
+            )
+            run_suite.expected_contract_id_for = lambda t, tgt: "a" * 52
+            def fake_api(model, messages, api_key, **kw):
+                seen_efforts.append(kw.get("effort"))
+                if len(seen_efforts) == 1:
+                    return (
+                        "",
+                        {
+                            "prompt_tokens": 100, "completion_tokens": 4096,
+                            "completion_tokens_details": {"reasoning_tokens": 4096},
+                            "cost": 0.01, "finish_reason": "length",
+                        },
+                        0.05,
+                    )
+                return (
+                    "```ode\nfn der_valid(a: n bytes, n: u64) -> u64\n  returns 0\n{\n  return 0\n}\n```",
+                    {"prompt_tokens": 100, "completion_tokens": 50, "cost": 0.01, "finish_reason": "stop"},
+                    0.02,
+                )
+            run_suite.call_openrouter = fake_api
+            def fake_tool(cmd, work, extra_env=None):
+                if "pack" in cmd:
+                    return 1, "refused: a list is expected\n", 0.03
+                return 1, "err", 0.01
+            run_suite.run_tool = fake_tool
+            run_suite.run_verify2_on_bundle = lambda *a, **kw: (True, "shown", 0.01)
+            run_suite.run_native_test = lambda *a, **kw: ("skipped", "no runner")
+            run_suite.run_static_advise = lambda *a, **kw: ("", None)
+            with tempfile.TemporaryDirectory() as td:
+                c = run_suite.run_cell(
+                    task, "anthropic/claude-haiku-5.5", "x86_64", args, "k",
+                    run_suite.BudgetGuard(10.0), Path(td), threading.BoundedSemaphore(2),
+                    arm="exp_prompt",
+                )
+                self.assertEqual(seen_efforts, ["medium", "low"])
+                self.assertEqual(c["rounds"][0]["next_effort"], "low")
+                self.assertIn("pack_queue_s", c["rounds"][1])
+                self.assertIn("pack_exec_s", c["rounds"][1])
+        finally:
+            run_suite.call_openrouter, run_suite.run_tool = orig_api, orig_tool
+            run_suite.run_verify2_on_bundle, run_suite.run_native_test = orig_v2, orig_nat
+            run_suite.expected_contract_id_for, run_suite.run_static_advise = orig_exp, orig_adv
+        # 4. PostmortemToolset finds `run.log` in `run_dir.parent` while preserving path jail
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            out_sub = root / "out"
+            out_sub.mkdir()
+            (root / "run.log").write_text("[preflight] ok\n", encoding="utf-8")
+            ts = pm.PostmortemToolset(run_suite.ROOT, out_sub, allow_repro=False)
+            res_ok = ts._read_file("run_dir", "run.log", 1, 10)
+            self.assertIn("[preflight] ok", res_ok)
+            with self.assertRaises(ValueError):
+                ts._safe_path("run_dir", "../run.log")
 
 
 if __name__ == "__main__":

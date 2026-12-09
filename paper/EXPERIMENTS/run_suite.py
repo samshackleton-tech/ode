@@ -724,21 +724,22 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "place_error"
     if "a write to a run given only to read" in low:
         return "write_permission_error"
-    if "is not one run" in low or ("writes " in low and "not one run" in low):
+    if ("is not one run" in low or ("writes " in low and "not one run" in low)
+            or "writes a run of bytes for its caller and does more" in low):
         return "call_write_contract"
     if "what a called function" in low:
         return "call_contract_args"
     if ("a use of a definition can only be said to be equal to a number" in low
             or "can only say a definition equals" in low
             or "a fact that is no comparison" in low
-            or "is not a comparison" in low):
+            or "is not a comparison" in low
+            or "a list is expected" in low):
         return "spec_fact_form"
     if "stands for nothing here" in low or "no such name" in low:
         return "spec_name_scope"
     if "lt or ge is expected" in low:
         return "proof_step_mismatch"
-    if ("no rule for >>" in low or "no rule for <<" in low
-            or "a list is expected" in low):
+    if "no rule for >>" in low or "no rule for <<" in low:
         return "spec_unsupported_op"
     if ("cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low
             or "does not read yet" in low or "a product of two unknowns" in low):
@@ -1455,6 +1456,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
 
     spec_src = ROOT / task["spec_file"]
     last_ode = ""
+    effort_override: str | None = None
     with tempfile.TemporaryDirectory(prefix=f"ode_cell_{cell_id}_") as td:
         work = Path(td)
         shutil.copy2(spec_src, work / task["spec_basename"])
@@ -1479,7 +1481,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 print(f"[stop]  {cell_id}: cell wall-clock cap {args.cell_timeout}s reached before R{rnum}", flush=True)
                 break
             eff_max_tokens = _resolve_max_tokens(model, args.max_tokens, getattr(args, "max_tokens_by_model", None))
-            eff_effort = _resolve_effort_for_model(model, args.effort, getattr(args, "effort_by_model", None))
+            eff_effort = effort_override or _resolve_effort_for_model(model, args.effort, getattr(args, "effort_by_model", None))
             cell_dl = (t_cell_start + args.cell_timeout) if args.cell_timeout > 0 else None
             # Allow up to `max_exp_loads` non-consuming `LOAD <filename>` turns when self-load mode is active.
             api_failed = False
@@ -1577,8 +1579,16 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     f"(reasoning={rtok}, partial_saved={bool(cand_preview)}, compiled=False)"
                 )
                 (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(diag_t + "\n", encoding="utf-8")
+                next_eff = None
+                if not has_entry and isinstance(rtok, int) and rtok >= max(1, eff_max_tokens - 64):
+                    step_down = {"high": "medium", "medium": "low"}
+                    if str(eff_effort or "").lower() in step_down:
+                        next_eff = step_down[str(eff_effort).lower()]
+                        effort_override = next_eff
                 cell["rounds"].append({
                     "round": rnum, "api_s": round(api_s, 2), "tool_s": 0.0, "cost_usd": round(cost, 4),
+                    "effort_used": eff_effort,
+                    "next_effort": next_eff,
                     "prompt_tokens": usage.get("prompt_tokens"),
                     "completion_tokens": usage.get("completion_tokens"),
                     "reasoning_tokens": rtok,
@@ -1655,7 +1665,9 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 "--out", str(out_o), "--proof", str(out_p),
                 "--store", str(ROOT / "std"),
             ]
+            t_q0 = time.monotonic()
             with prover_sem:
+                pack_queue_s = round(time.monotonic() - t_q0, 3)
                 rc_p, out_p_txt, dt_p = run_tool(pack_cmd, work, extra_env=arm_env)
             cell["total_tool_s"] += dt_p
 
@@ -1663,6 +1675,9 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 "round": rnum,
                 "api_s": round(api_s, 2),
                 "tool_s": round(dt_p, 2),
+                "pack_queue_s": pack_queue_s,
+                "pack_exec_s": round(dt_p, 2),
+                "effort_used": eff_effort,
                 "cost_usd": round(cost, 4),
                 "prompt_tokens": usage.get("prompt_tokens"),
                 "completion_tokens": usage.get("completion_tokens"),
@@ -2569,6 +2584,7 @@ def main(argv=None) -> int:
     ap.add_argument("--max-tokens", type=int, default=None)
     ap.add_argument("--temperature", type=float, default=0.2)
     ap.add_argument("--effort", default=None)
+    ap.add_argument("--effort-by-model", dest="effort_by_model_cli", default="", help="Optional comma-separated model=effort overrides (e.g. anthropic/claude-haiku-5.5=low)")
     ap.add_argument("--provider-sort", default="throughput", help="OpenRouter provider.sort preference (throughput, latency, price, or empty)")
     ap.add_argument("--hedge-after", type=float, default=None, help="Seconds before firing a latency-only duplicate request (0 = off; default 60)")
     ap.add_argument("--no-stream", dest="stream", action="store_false", default=True, help="Disable OpenRouter SSE streaming (streaming is on by default)")
@@ -2608,6 +2624,14 @@ def main(argv=None) -> int:
     args.max_tokens = args.max_tokens if args.max_tokens is not None else int(preset.get("max_tokens", 32768))
     args.max_tokens_by_model = dict(preset.get("max_tokens_by_model") or {})
     args.effort_by_model = dict(preset.get("effort_by_model") or {})
+    for part in str(getattr(args, "effort_by_model_cli", "") or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise SystemExit(f"Invalid --effort-by-model entry {part!r} (expected model=effort)")
+        mk, mv = part.split("=", 1)
+        args.effort_by_model[mk.strip()] = mv.strip()
     args.effort = _resolve_effort(args.effort, preset)
     args.api_timeout = _resolve_api_timeout(args.api_timeout, preset)
     args.max_usd = args.max_usd if args.max_usd is not None else float(preset.get("max_usd", 60.0))

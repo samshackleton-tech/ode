@@ -650,13 +650,16 @@ def format_selfload_audit_markdown(sa: dict) -> str:
 
 def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
     """Format the deterministic full-coverage dossier as compact markdown for sub-agents."""
+    run_p = pathlib.Path(dossier["run_dir"])
+    has_run_log = (run_p / "run.log").is_file() or (run_p.parent / "run.log").is_file()
     lines = [
-        f"# Crucible Post-Mortem Dossier: `{pathlib.Path(dossier['run_dir']).name}`",
+        f"# Crucible Post-Mortem Dossier: `{run_p.name}`",
         "",
         f"- **Cells:** {dossier['n_cells']} | **Total rounds:** {dossier['n_rounds']} | "
         f"**Failing rounds:** {dossier['n_failing_rounds']} across **{dossier['n_clusters']}** clusters | "
         f"**Median cell total:** {dossier['median_cell_total_s']} s | "
-        f"**Required dispositions:** {len(dossier['required_dispositions'])}",
+        f"**Required dispositions:** {len(dossier['required_dispositions'])} | "
+        f"**`run.log`:** {'available' if has_run_log else 'absent'}",
         "",
     ]
     if dossier.get("baseline_delta"):
@@ -835,6 +838,10 @@ class PostmortemToolset:
 
     def _read_file(self, root_name: str, rel_path: str, start_line: int, max_lines: int) -> str:
         p = self._safe_path(root_name, rel_path)
+        if not p.is_file() and root_name == "run_dir" and rel_path in ("run.log", "./run.log"):
+            alt = self.roots["run_dir"].parent / "run.log"
+            if alt.is_file():
+                p = alt
         if not p.is_file():
             return f"ERROR: file not found: {rel_path}"
         start_line = max(1, start_line)
