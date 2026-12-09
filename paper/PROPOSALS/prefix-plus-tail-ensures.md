@@ -1,7 +1,7 @@
 # Proposal: Prefix Range Plus Bounded Explicit Tail in `symEnsure`
 
-**Status:** Proposal (surfaced by Crucible 11 Step 7/9 post-mortem, cluster `arith_need_entail_463fc73e`).
-**Target modules:** `proof-core/Core.lean` (`symEnsure`, `symEnsureRange`), `proof-core/verify2-rs/src/verify.rs` (`check_return_body`), `proof-core/ProveMain.lean`.
+**Status:** Implemented (surfaced by Crucible 11–12 Step 7/9 post-mortems, cluster `arith_need_entail_463fc73e`).
+**Target modules:** `proof-core/Core.lean` (`wroteTailCount`, `wroteHeadCount`, `symEnsureRange`), `proof-core/SoundList.lean` (`symEnsureRange_sound`), `proof-core/ProveMain.lean`, `proof-core/verify2-rs/src/{expr,verify}.rs`, `lang/test_prefix_plus_tail.py`.
 
 ## Motivation
 

@@ -3023,7 +3023,7 @@ pub fn each_of<'a>(ctx: &'a FnCtx<'a>, f_name: &str, nargs: usize) -> Option<(&'
     Some((&def.params, x_var, &items[1], hi))
 }
 
-fn wrote_at(wrote_list: &[(String, Row, Row)], run_nm: &str, place_row: &Row) -> Option<Row> {
+pub fn wrote_at(wrote_list: &[(String, Row, Row)], run_nm: &str, place_row: &Row) -> Option<Row> {
     for (w_nm, o_row, b_val) in wrote_list {
         if w_nm == run_nm {
             let d = r_sub(o_row, place_row);

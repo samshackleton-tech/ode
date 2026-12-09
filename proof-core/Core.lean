@@ -3703,8 +3703,29 @@ abbrev evalEnsureBounds (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e :
   entail s.facts (Lin.sub (Lin.const hi) top)
   pure (lo, s)
 
+/-- Count consecutive explicit bytes in `wrote` ending at `hi - 1` (up to `fuel`), for a prefix range plus
+bounded explicit tail (`writes out[.. i]` followed by `out[hi - k .. hi)`). -/
+def wroteTailCount (w : Nat) (wrote : List (Nat × Row × Row)) : Nat → Nat → Nat
+  | _, 0 => 0
+  | 0, _ => 0
+  | hi + 1, fuel + 1 =>
+    match wroteAt w (Lin.const (hi : Int)) wrote with
+    | some _ => 1 + wroteTailCount w wrote hi fuel
+    | none => 0
+
+/-- Count consecutive explicit bytes in `wrote` starting at `j` below `hi` (up to `fuel`), for an explicit
+prefix plus suffix range (`writes out[i ..]` with `out[0 .. k)` filled explicitly). -/
+def wroteHeadCount (w : Nat) (wrote : List (Nat × Row × Row)) (hi : Nat) : Nat → Nat → Nat
+  | _, 0 => 0
+  | j, fuel + 1 =>
+    if j < hi then
+      match wroteAt w (Lin.const (j : Int)) wrote with
+      | some _ => 1 + wroteHeadCount w wrote hi (j + 1) fuel
+      | none => 0
+    else 0
+
 /-- `ensures RUN[lo .. hi] = f(args)` by what a place has said is written of the run: the same list, from
-place 0 on, to its end. -/
+place 0 on, to its end (optionally completed by up to 64 consecutive explicit tail/head bytes in `s.wrote`). -/
 def symEnsureRange (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w : Nat) (rg : RangeF) (args : SExpr) : V Sym := do
   let (vs, s) ← seval ctx env s args
   match vs with
@@ -3712,10 +3733,17 @@ def symEnsureRange (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensu
     if vs != rg.args then refuse "an `ensures`: the list is of other things than the place said"
     else match eachOf ctx rg.f vs.length with
       | none => refuse "an `ensures`: no list made thing by thing"
-      | some (_, _, _, hi) => do
+      | some (params, x, b, hi) => do
         let (_, s) ← evalEnsureBounds ctx env s e hi
-        entail s.facts (if rg.fromStart then Lin.sub rg.lo (Lin.const hi) else Lin.scale (-1) rg.lo)
-        if w != rg.w then refuse "an `ensures`: another run than the place said" else pure s
+        let tailK :=
+          if w != rg.w then 0
+          else if rg.fromStart then wroteTailCount w s.wrote hi 64
+          else wroteHeadCount w s.wrote hi 0 64
+        entail s.facts (if rg.fromStart then Lin.sub rg.lo (Lin.const ((hi - tailK : Nat) : Int))
+                        else Lin.sub (Lin.const (tailK : Int)) rg.lo)
+        if w != rg.w then refuse "an `ensures`: another run than the place said"
+        else if tailK == 0 then pure s
+        else filled ctx (params.zip vs) x b w (Lin.const 0) (if rg.fromStart then hi - tailK else 0) tailK s
   | _ => refuse "an `ensures`: a definition used with what is no list of things"
 
 /-- The list an `ensures` speaks of is the use of the definition of which a place has said what is written:

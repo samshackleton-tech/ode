@@ -18,7 +18,7 @@ use crate::expr::{
     assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of,
     entail, entail_eq,
     eval_sexpr, eval_sexpr_assume, eval_sexpr_num, expand_eq, filled_bytes, lanes_shown, linpre_row, quot_rem, range_shown,
-    refute_dead, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg,
+    refute_dead, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg, wrote_at,
 };
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
@@ -644,14 +644,46 @@ fn check_return_body(
         }
         let lo_v = entail_range_bounds(ctx, lo_e, hi_e, hi_n, st_r, stream)?;
         if let Some(rg) = matched_range {
+            let mut tail_k: usize = 0;
+            if *run_nm == rg.run_name {
+                let cap = hi_n.min(64);
+                if rg.from_start {
+                    while tail_k < cap
+                        && wrote_at(&st_r.wrote, run_nm, &r_const_u64((hi_n - 1 - tail_k) as u64)).is_some()
+                    {
+                        tail_k += 1;
+                    }
+                } else {
+                    while tail_k < cap
+                        && wrote_at(&st_r.wrote, run_nm, &r_const_u64(tail_k as u64)).is_some()
+                    {
+                        tail_k += 1;
+                    }
+                }
+            }
             let done_goal = if rg.from_start {
-                r_sub(&rg.lo_row, &r_const_u64(hi_n as u64))
+                r_sub(&rg.lo_row, &r_const_u64((hi_n - tail_k) as u64))
             } else {
-                r_scale_i64(-1, &rg.lo_row)
+                r_sub(&r_const_u64(tail_k as u64), &rg.lo_row)
             };
             entail(&st_r.facts, &done_goal, stream)?;
             if *run_nm != rg.run_name {
                 return Err("ensures names a different out buffer than loop place".to_string());
+            }
+            if tail_k > 0 {
+                let start_off = if rg.from_start { hi_n - tail_k } else { 0 };
+                filled_bytes(
+                    ctx,
+                    run_nm,
+                    params,
+                    &vs,
+                    x_var,
+                    body,
+                    &r_const_u64(start_off as u64),
+                    tail_k,
+                    st_r,
+                    stream,
+                )?;
             }
         } else {
             filled_bytes(ctx, run_nm, params, &vs, x_var, body, &lo_v, hi_n, st_r, stream)?;

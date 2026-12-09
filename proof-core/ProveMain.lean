@@ -373,6 +373,33 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           .next { st with stack := .retEnsures env s more arm64Ret :: tail }
         else
         match findOutNamed e.run ctx.contract.outs 0, rangeFor s e.value, isEachCall ctx e.value with
+        | some (w, _), some (rg, args), _ =>
+          let preRange : V (Option (List (String × SVal) × String × SExpr × Nat × Nat × Sym) × Sym) := do
+            let (vs, s1) ← seval ctx env s args
+            match vs with
+            | .list vs =>
+              if vs != rg.args then refuse "an `ensures`: the list is of other things than the place said"
+              else match eachOf ctx rg.f vs.length with
+                | none => refuse "an `ensures`: no list made thing by thing"
+                | some (params, x, b, hi) => do
+                  let (_, s5) ← evalEnsureBounds ctx env s1 e hi
+                  let tailK :=
+                    if w != rg.w then 0
+                    else if rg.fromStart then wroteTailCount w s5.wrote hi 64
+                    else wroteHeadCount w s5.wrote hi 0 64
+                  entail s5.facts (if rg.fromStart then Lin.sub rg.lo (Lin.const ((hi - tailK : Nat) : Int))
+                                   else Lin.sub (Lin.const (tailK : Int)) rg.lo)
+                  if w != rg.w then refuse "an `ensures`: another run than the place said"
+                  else if tailK == 0 then pure (none, s5)
+                  else pure (some (params.zip vs, x, b, (if rg.fromStart then hi - tailK else 0), tailK, s5), s5)
+            | _ => refuse "an `ensures`: a definition used with what is no list of things"
+          match preRange it with
+          | .error msg => .err msg
+          | .ok ((none, s'), it') =>
+            .next { st with next := it'.next, stack := .retEnsures env s' more arm64Ret :: tail }
+          | .ok ((some (fenv, x, b, start, tailK, s5), _), it') =>
+            .next { st with next := it'.next,
+                            stack := .filledBytes fenv x b w (Lin.const 0) start tailK s5 e.run "ensures-return" (fun s' => .retEnsures env s' more arm64Ret) :: tail }
         | some (w, n), none, some (f, args) =>
           let useRangeEquiv := match s.range with
             | some rg => rg.w == w && rg.fromStart && s.wrote.isEmpty

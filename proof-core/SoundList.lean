@@ -493,6 +493,34 @@ theorem evalEnsureBounds_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setti
   rw [semEnv_agree (hb3.mono c4.mono) c5.agree] at vhi
   exact ⟨ρ5, c25, blo5, elo, vlo, vhi⟩
 
+private theorem wroteTailCount_le (w : Nat) (wrote : List (Nat × Row × Row)) :
+    ∀ hi fuel, wroteTailCount w wrote hi fuel ≤ hi
+  | _, 0 => by simp [wroteTailCount]
+  | 0, _ + 1 => by simp [wroteTailCount]
+  | hi + 1, fuel + 1 => by
+    unfold wroteTailCount
+    cases wroteAt w (Lin.const (hi : Int)) wrote with
+    | none => simp
+    | some _ =>
+      have ih := wroteTailCount_le w wrote hi fuel
+      simp only []
+      omega
+
+private theorem wroteHeadCount_le (w : Nat) (wrote : List (Nat × Row × Row)) (hi : Nat) :
+    ∀ j fuel, j ≤ hi → j + wroteHeadCount w wrote hi j fuel ≤ hi
+  | j, 0, hj => by simp [wroteHeadCount]; omega
+  | j, fuel + 1, hj => by
+    unfold wroteHeadCount
+    split
+    next hlt =>
+      cases wroteAt w (Lin.const (j : Int)) wrote with
+      | none => simp; omega
+      | some _ =>
+        have ih := wroteHeadCount_le w wrote hi (j + 1) fuel (by omega)
+        simp only []
+        omega
+    next => omega
+
 theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} {s s' : Sym}
     {e : Ensure} {items rest : Items} {ρ : Nat → Int} {st st' : State} {w : Nat} {r n : Nat} {rg : RangeF} {args : SExpr}
     (hw : ctx.contract.outs[w]? = some (e.run, r, n)) (hrf : rangeFor s e.value = some (rg, args))
@@ -503,7 +531,7 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
   obtain ⟨hrange, hvalue⟩ := rangeFor_spec hrf
   unfold symEnsureRange at h
   obtain ⟨⟨res, s1⟩, r1, e1, h⟩ := V.bind_ok h
-  obtain ⟨ρ1, c1, sem1, bd1⟩ := seval_sound E env args e1 H wf hb hv
+  obtain ⟨ρ1, c1, sem1, bd1, rv1⟩ := seval_sound_v E env args e1 H wf hb hv
   cases res with
   | val _ | tail _ _ | bit _ => exact (refuse_ok h).elim
   | list vs =>
@@ -517,32 +545,36 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
     | some q =>
       obtain ⟨params, x, b, hi⟩ := q
       simp only [heach] at h
-      obtain ⟨⟨lo, s5⟩, _, eb, h⟩ := V.bind_ok h
-      obtain ⟨_, _, g5, h⟩ := V.bind_ok h
-      split at h
-      next => exact (refuse_ok h).elim
+      obtain ⟨⟨lo, s5⟩, _, eb, h2⟩ := V.bind_ok h
+      simp only at h2
+      generalize htk_def :
+        (if (w != rg.w) = true then 0
+         else if rg.fromStart = true then wroteTailCount w s5.wrote hi 64
+         else wroteHeadCount w s5.wrote hi 0 64) = tailK at h2
+      obtain ⟨_, _, g5, h3⟩ := V.bind_ok h2
+      split at h3
+      next => exact (refuse_ok h3).elim
       next hww =>
       have hww : w = rg.w := by simpa using hww
-      have := V.pure_ok h
-      injection this with h1 _
-      subst h1
       have hb1 : EnvB s1.nvars env := hb.mono c1.mono
       have hv1 : EnvV ctx s0 ρ1 env := hv.agree hb c1.agree
       obtain ⟨ρ5, c25, _, _, vlo, vhi⟩ := evalEnsureBounds_sound E env eb c1.holds c1.wf hb1 hv1
-      have all := c1.then c25
-      rw [henv ρ1 c1.agree] at sem1
-      rw [henv ρ5 all.agree] at vlo vhi
-      have g5 : if rg.fromStart then (hi : Int) ≤ ev ρ5 rg.lo else ev ρ5 rg.lo ≤ 0 := by
-        cases hfs : rg.fromStart <;> simp only [hfs, Bool.false_eq_true, ↓reduceIte] at g5 ⊢
-        · have := entail_sound g5 ρ5 c25.holds.facts
-          simp only [ev_scale] at this
-          omega
-        · have := entail_sound g5 ρ5 c25.holds.facts
-          simp only [ev_sub, ev_const] at this
-          omega
-      -- what the place said, under the unknowns as they are now
+      have c15 := c1.then c25
+      have htailLe : tailK ≤ hi := by
+        rw [← htk_def]
+        split
+        · exact Nat.zero_le _
+        · split
+          · exact wroteTailCount_le w s5.wrote hi 64
+          · have := wroteHeadCount_le w s5.wrote hi 0 64 (Nat.zero_le _)
+            omega
+      have hg5 : if rg.fromStart then ((hi - tailK : Nat) : Int) ≤ ev ρ5 rg.lo else ev ρ5 rg.lo ≤ (tailK : Int) := by
+        have hg := holds_iff.mp (entail_sound g5 ρ5 c25.holds.facts)
+        cases hfs : rg.fromStart <;> simp only [hfs, Bool.false_eq_true, ↓reduceIte] at hg ⊢
+        · simp only [ev_sub, ev_const] at hg; omega
+        · simp only [ev_sub, ev_const] at hg; omega
       obtain ⟨name', r', n', params', x', b', hi', q1, q2, q3, q4, q5⟩ :=
-        RangeHolds.agree (wf.range _ hrange).1 (wf.range _ hrange).2 all.agree (H.range _ hrange)
+        RangeHolds.agree (wf.range _ hrange).1 (wf.range _ hrange).2 c15.agree (H.range _ hrange)
       rw [← hww, hw] at q1
       injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
       subst q1 qn
@@ -552,24 +584,81 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
       injection q2 with p1 q2; injection q2 with p2 q2; injection q2 with p3 p4
       subst p1 p2 p3 p4
       obtain ⟨hlen, hown, d, hd, hparams, hbody, hplen⟩ := eachOf_spec heach
-      have same : vs.map (semv ctx s0 ρ1) = vs.map (semv ctx s0 ρ5) :=
-        List.map_congr_left fun v hv => semv_agree (bd1 v hv) c25.agree
-      have body : Value ctx.defs (d.params.zip (vs.map (semv ctx s0 ρ1))) d.body
-          (.bytes ((List.range hi).map fun j => (st.mem (s0.reg r + j)).val)) := by
-        rw [hbody, hparams, same]
-        exact Value.each_bytes (fun j => (st.mem (s0.reg r + j)).val) hi fun j hj =>
-          q5 j (by cases hfs : rg.fromStart <;> simp only [hfs, Bool.false_eq_true, ↓reduceIte] at g5 ⊢ <;> omega) hj
-      have val : Value ctx.defs (ctx.contract.envAfter s0 st') e.value
-          (.bytes ((List.range hi).map fun j => (st.mem (s0.reg r + j)).val)) := by
-        rw [hvalue]
-        exact (Value.call hlen hown hd (by simp [hplen]) sem1 _).mpr body
-      refine ⟨ρ5, all, ?_⟩
-      unfold Ensure.holds
-      refine ⟨r, n, 0, (hi : Int), (List.range hi).map fun j => st.mem (s0.reg r + j), List.mem_of_getElem? hw,
-        vlo, vhi, val, by omega, by simp only [List.length_map, List.length_range]; omega, by omega, ?_⟩
-      intro k hk
-      rw [hmem]
-      simp
+      rw [henv ρ1 c1.agree] at sem1
+      rw [henv ρ5 c15.agree] at vlo vhi
+      split at h3
+      next htk0 =>
+        have htk : tailK = 0 := beq_iff_eq.mp htk0
+        have := V.pure_ok h3
+        injection this with hs1 _
+        subst hs1
+        have same : vs.map (semv ctx s0 ρ1) = vs.map (semv ctx s0 ρ5) :=
+          List.map_congr_left fun v hv => semv_agree (bd1 v hv) c25.agree
+        have body : Value ctx.defs (d.params.zip (vs.map (semv ctx s0 ρ1))) d.body
+            (.bytes ((List.range hi).map fun j => (st.mem (s0.reg r + j)).val)) := by
+          rw [hbody, hparams, same]
+          exact Value.each_bytes (fun j => (st.mem (s0.reg r + j)).val) hi fun j hj =>
+            q5 j (by
+              have hg5' := hg5
+              rw [htk] at hg5'
+              cases hfs : rg.fromStart <;> simp only [hfs, Nat.sub_zero, Bool.false_eq_true, ↓reduceIte] at hg5' ⊢ <;> omega) hj
+        have val : Value ctx.defs (ctx.contract.envAfter s0 st') e.value
+            (.bytes ((List.range hi).map fun j => (st.mem (s0.reg r + j)).val)) := by
+          rw [hvalue]
+          exact (Value.call hlen hown hd (by simp [hplen]) sem1 _).mpr body
+        refine ⟨ρ5, c15, ?_⟩
+        unfold Ensure.holds
+        refine ⟨r, n, 0, (hi : Int), (List.range hi).map fun j => st.mem (s0.reg r + j), List.mem_of_getElem? hw,
+          vlo, vhi, val, by omega, by simp only [List.length_map, List.length_range]; omega, by omega, ?_⟩
+        intro k hk
+        rw [hmem]
+        simp
+      next =>
+        have bvs5 : EnvB s5.nvars (params.zip vs) := (EnvB.zip params vs bd1).mono c25.mono
+        have vvs5 : EnvV ctx s0 ρ5 (params.zip vs) :=
+          (EnvV.zip params vs rv1).agree (EnvB.zip params vs bd1) c25.agree
+        obtain ⟨ρ6, c6, hfill⟩ := filled_sound E hw tailK (if rg.fromStart then hi - tailK else 0) h3
+          c25.holds c25.wf bvs5 vvs5 (bounded_const s5.nvars 0)
+        have all := c15.then c6
+        have ag16 : Agree s1.nvars ρ1 ρ6 := Agree.trans c25.mono c25.agree c6.agree
+        have same15 : vs.map (semv ctx s0 ρ1) = vs.map (semv ctx s0 ρ5) :=
+          List.map_congr_left fun v hv => semv_agree (bd1 v hv) c25.agree
+        have same16 : vs.map (semv ctx s0 ρ1) = vs.map (semv ctx s0 ρ6) :=
+          List.map_congr_left fun v hv => semv_agree (bd1 v hv) ag16
+        have body : Value ctx.defs (d.params.zip (vs.map (semv ctx s0 ρ1))) d.body
+            (.bytes ((List.range hi).map fun j => (st.mem (s0.reg r + j)).val)) := by
+          rw [hbody, hparams]
+          refine Value.each_bytes (fun j => (st.mem (s0.reg r + j)).val) hi fun j hj => ?_
+          cases hfs : rg.fromStart with
+          | true =>
+            simp only [hfs, ↓reduceIte] at hg5 hfill
+            by_cases hlt : j < hi - tailK
+            · rw [same15]
+              exact q5 j (by simp only [hfs, ↓reduceIte]; omega) hj
+            · have ht : j - (hi - tailK) < tailK := by omega
+              have hfj := hfill (j - (hi - tailK)) ht
+              have hidx : hi - tailK + (j - (hi - tailK)) = j := by omega
+              rw [semEnv_zip, ev_const, Int.zero_add, hidx, ← same16] at hfj
+              simpa using hfj
+          | false =>
+            simp only [hfs, Bool.false_eq_true, ↓reduceIte] at hg5 hfill
+            by_cases hlt : j < tailK
+            · have hfj := hfill j hlt
+              rw [semEnv_zip, ev_const, Int.zero_add, Nat.zero_add, ← same16] at hfj
+              simpa using hfj
+            · rw [same15]
+              exact q5 j (by simp only [hfs, Bool.false_eq_true, ↓reduceIte]; omega) hj
+        have val : Value ctx.defs (ctx.contract.envAfter s0 st') e.value
+            (.bytes ((List.range hi).map fun j => (st.mem (s0.reg r + j)).val)) := by
+          rw [hvalue]
+          exact (Value.call hlen hown hd (by simp [hplen]) sem1 _).mpr body
+        refine ⟨ρ6, all, ?_⟩
+        unfold Ensure.holds
+        refine ⟨r, n, 0, (hi : Int), (List.range hi).map fun j => st.mem (s0.reg r + j), List.mem_of_getElem? hw,
+          vlo, vhi, val, by omega, by simp only [List.length_map, List.length_range]; omega, by omega, ?_⟩
+        intro k hk
+        rw [hmem]
+        simp
 
 theorem isEachCall_eq {ctx : Ctx} {e : SExpr} {f : String} {args : SExpr}
     (h : isEachCall ctx e = some (f, args)) : e = .call f args := by
