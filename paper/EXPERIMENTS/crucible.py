@@ -88,7 +88,7 @@ def build_prereg_markdown(suite_path: pathlib.Path, dry_run_summary: str = "") -
         if tp.exists():
             with tp.open("r", encoding="utf-8") as f:
                 t = json.load(f)
-            for k in ("spec_file", "native_c"):
+            for k in ("spec_file", "native_harness", "native_c"):
                 if t.get(k):
                     pinned.append(t[k])
     exp_dir = suite.get("experience_dir", "")
@@ -109,6 +109,7 @@ def build_prereg_markdown(suite_path: pathlib.Path, dry_run_summary: str = "") -
         f"- **Targets:** `{', '.join(suite.get('targets', []))}`",
         f"- **Experience:** dir=`{exp_dir or '(none)'}`, mode=`{suite.get('experience_mode', 'prompt')}`",
         f"- **Parameters:** `max_rounds={suite.get('max_rounds', 5)}`, `max_tokens={suite.get('max_tokens', 32768)}`, "
+        f"`history_mode={suite.get('history_mode', 'full')}`, "
         f"`effort={suite.get('effort', 'medium')}`, `effort_by_model={json.dumps(suite.get('effort_by_model', {}))}`, "
         f"`hedge_after={suite.get('hedge_after', 0)}`, `workers={suite.get('workers', 8)}`, `max_usd={suite.get('max_usd', 10.0)}`",
     ]
@@ -212,8 +213,12 @@ def triage_run(
         for r in rounds:
             fk = r.get("category") or r.get("failure_kind") or ("pass" if r.get("strict_pass") else "unknown")
             fail_kinds[fk] += 1
-            if r.get("odeverify_ok") != r.get("verify2_ok") and r.get("odeverify_ok") is not None and r.get("verify2_ok") is not None:
-                parity_mismatches.append((cid, r.get("round"), r.get("odeverify_ok"), r.get("verify2_ok")))
+            v1_ok = r.get("odeverify_ok")
+            if v1_ok is None and r.get("audit_rc") is not None:
+                v1_ok = (r.get("audit_rc") == 0)
+            v2_ok = r.get("verify2_ok") if r.get("verify2_ok") is not None else r.get("verify2_pass")
+            if v1_ok is not None and v2_ok is not None and bool(v1_ok) != bool(v2_ok):
+                parity_mismatches.append((cid, r.get("round"), v1_ok, v2_ok))
 
     for op in sorted(run_dir.glob("*.ode")):
         if op.name.endswith(".last.ode"):

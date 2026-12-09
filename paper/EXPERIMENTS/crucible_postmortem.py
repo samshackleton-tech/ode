@@ -993,6 +993,12 @@ def run_tool_subagent(
     final_content = ""
     t_agent_start = time.monotonic()
 
+    active_tools = (
+        TOOL_SCHEMAS
+        if toolset.allow_repro
+        else [t for t in TOOL_SCHEMAS if (t.get("function") or {}).get("name") != "run_ode_repro"]
+    )
+
     for turn in range(1, max_turns + 1):
         is_last = (turn == max_turns) or (tot_cost >= max_cost_usd)
         if turn == max_turns - 1 and max_turns >= 4 and turn > 1:
@@ -1008,7 +1014,7 @@ def run_tool_subagent(
             })
         msg, usage, dt = chat(
             model, messages, api_key,
-            tools=(None if is_last else TOOL_SCHEMAS),
+            tools=(None if is_last else active_tools),
             tool_choice=("none" if is_last else "auto"),
             max_tokens=12000, effort=effort, run_title=f"crucible-pm-{tag}",
         )
@@ -1175,7 +1181,9 @@ def run_postmortem(
         return {"dossier": dossier, "agents": [], "total_cost_usd": 0.0, "out_dir": str(out_dir)}
 
     api_key = "" if chat_fn is not None else run_suite.load_openrouter_key()
-    toolset = PostmortemToolset(repo, run_dir, allow_repro=allow_repro)
+    has_odeverify = (repo / "proof-core" / ".lake" / "build" / "bin" / "odeverify").is_file()
+    eff_repro = bool(allow_repro and has_odeverify)
+    toolset = PostmortemToolset(repo, run_dir, allow_repro=eff_repro)
 
     def _exec(job):
         tag, model, sys_p, usr_p = job

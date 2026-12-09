@@ -660,11 +660,12 @@ def extract_ode_source(reply: str, entry_fn: str) -> str:
 
 def classify_failure(stage: str, out: str, rc: int) -> str:
     # Classify the primary failure only; ignore appended speculative lookahead (`with these declarations
-    # written...`) and secondary modular helper summaries (`also, other functions...`).
+    # written...`), secondary modular helper summaries, and follow-on `also, in fn` compile blocks.
     primary = out
     for sep in (
         "\n  with these declarations written,",
         "\nalso, other functions in this file also fail proof",
+        "\nalso, in fn ",
     ):
         idx = primary.find(sep)
         if idx >= 0:
@@ -717,9 +718,12 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
             or "where the written places begin is not known" in low
             or "a place says what is written" in low
             or "local buffer" in low
+            or ("a write to a run given only to read" in low and ("constant offset" in low or "buf`" in low))
             or "a read of the frame where nothing was written" in low
             or "the frame does not hold what it held on first coming there" in low):
         return "place_error"
+    if "a write to a run given only to read" in low:
+        return "write_permission_error"
     if "is not one run" in low or ("writes " in low and "not one run" in low):
         return "call_write_contract"
     if "what a called function" in low:
@@ -731,8 +735,10 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "spec_fact_form"
     if "stands for nothing here" in low or "no such name" in low:
         return "spec_name_scope"
+    if "lt or ge is expected" in low:
+        return "proof_step_mismatch"
     if ("no rule for >>" in low or "no rule for <<" in low
-            or "a list is expected" in low or "lt or ge is expected" in low):
+            or "a list is expected" in low):
         return "spec_unsupported_op"
     if ("cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low
             or "does not read yet" in low or "a product of two unknowns" in low):
@@ -1566,6 +1572,11 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 cat_t = "output_token_limit_partial" if is_partial_trunc else "output_token_limit"
                 if cand_preview:
                     (out_dir / f"{cell_id}.r{rnum}.ode").write_text(cand_preview, encoding="utf-8")
+                diag_t = (
+                    f"{cat_t}: finish_reason=length at {usage.get('completion_tokens') or eff_max_tokens} tokens "
+                    f"(reasoning={rtok}, partial_saved={bool(cand_preview)}, compiled=False)"
+                )
+                (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(diag_t + "\n", encoding="utf-8")
                 cell["rounds"].append({
                     "round": rnum, "api_s": round(api_s, 2), "tool_s": 0.0, "cost_usd": round(cost, 4),
                     "prompt_tokens": usage.get("prompt_tokens"),
@@ -1577,6 +1588,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     "source_b3": blake3_bytes_hex(cand_preview.encode("utf-8")) if cand_preview else None,
                     "stage": "truncated_partial" if is_partial_trunc else "no_candidate",
                     "category": cat_t,
+                    "diagnostic_head": diag_t,
                 })
                 print(f"[fail]  {cell_id} R{rnum} ({cat_t} #{consec_trunc}, ${cost:.2f}, suite=${total_spent:.2f})", flush=True)
                 if args.max_truncations > 0 and consec_trunc >= args.max_truncations:
@@ -2334,7 +2346,7 @@ _LPT_MODEL_WEIGHT = {
     "openai/gpt-6.2-astra-pro": 38,
     "z-ai/glm-5.3-prime": 32,
     "qwen/qwen4-max": 32,
-    "anthropic/claude-haiku-5.5": 30,
+    "anthropic/claude-haiku-5.5": 46,
     "meta/muse-wonder": 28,
     "amazon/ergo-1.0": 26,
     "meta/muse-spark-open": 26,

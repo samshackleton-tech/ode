@@ -1371,7 +1371,7 @@ class TestRunSuite(unittest.TestCase):
         cf = run_suite.classify_failure
         self.assertEqual(cf("pack", "ode: function `x25519` not found in x.ode", 2), "entry_missing")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  a list is expected", 1), "spec_unsupported_op")
-        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  lt or ge is expected", 1), "spec_unsupported_op")
+        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  lt or ge is expected", 1), "proof_step_mismatch")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  no rule for >>", 1), "spec_unsupported_op")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  a place says what is written, not ...", 1), "place_error")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  local buffer store at non-const idx", 1), "place_error")
@@ -1662,6 +1662,42 @@ class TestRunSuite(unittest.TestCase):
         finally:
             run_suite.call_openrouter, run_suite.run_tool = orig_api, orig_tool
             run_suite.expected_contract_id_for, run_suite.run_static_advise = orig_exp, orig_adv
+
+    def test_35_c12_step45_primary_classifier_lpt_and_write_perm(self):
+        """Primary `also, in fn` stripping, write-permission/local-buf split, proof_step_mismatch, and Haiku LPT weight."""
+        # Primary compile error must NOT be masked by secondary `also, in fn` reg-alloc error
+        mixed = (
+            "t.ode: line 12: scalar multiplication requires a constant factor\n"
+            "\nalso, in fn `entry`: function `entry` has no free register\n"
+        )
+        self.assertEqual(run_suite.classify_failure("pack", mixed, 1), "compile_or_parse_error")
+        # Write-permission refusal: local buf hint -> place_error; bare refusal -> write_permission_error
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "refused: a write to a run given only to read, or to no run given\nhint: local buffer stores require a constant offset",
+                1,
+            ),
+            "place_error",
+        )
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "refused: a write to a run given only to read, or to no run given",
+                1,
+            ),
+            "write_permission_error",
+        )
+        # Proof-item mismatch has its own accurate bucket (not spec_unsupported_op)
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused: lt or ge is expected", 1),
+            "proof_step_mismatch",
+        )
+        # Haiku must not be scheduled dead last behind Astra/Sol
+        self.assertGreater(
+            run_suite._LPT_MODEL_WEIGHT["anthropic/claude-haiku-5.5"],
+            run_suite._LPT_MODEL_WEIGHT["openai/gpt-6.2-astra"],
+        )
 
 
 if __name__ == "__main__":

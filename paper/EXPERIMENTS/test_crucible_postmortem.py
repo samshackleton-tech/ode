@@ -402,10 +402,12 @@ class TestCruciblePostmortem(unittest.TestCase):
             repo.mkdir(); run_dir.mkdir(); pm_dir.mkdir()
             toolset = pm.PostmortemToolset(repo, run_dir, allow_repro=False)
             seen_prompts = []
+            seen_tool_names = []
 
             def fake_chat(model, messages, api_key, **kw):
                 seen_prompts.append([m.get("content") or "" for m in messages])
                 if kw.get("tools"):
+                    seen_tool_names.append([(t.get("function") or {}).get("name") for t in kw["tools"]])
                     return (
                         {
                             "content": "",
@@ -429,6 +431,7 @@ class TestCruciblePostmortem(unittest.TestCase):
             self.assertTrue(res["hit_turn_cap"])
             self.assertEqual(res["max_turns"], 4)
             self.assertEqual(res["tool_errors"], 3)
+            self.assertTrue(seen_tool_names and all("run_ode_repro" not in names for names in seen_tool_names))
             self.assertTrue(any("final tool-call turn before synthesis" in c for c in seen_prompts[2]))
 
             # Gate rejects terse deferred note (<30 chars), accepts concrete deferred note (>=30 chars)
