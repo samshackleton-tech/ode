@@ -39,4 +39,21 @@ Piloting fixed-size local stack-buffer reuse (`buf tmp[N] align 8` passed to a b
 - Define the byte extractor as a direct 1-level `def` whose top byte omits redundant `% 256` (e.g. `v / 72057594037927936` for `u64`, `v / 16777216` for `u32`).
 - Write the words into `out[0..N]` in one helper call (`ensures out[0..N] = bytes_fn(...)`).
 - Read back `w0 := tmp.u64(0)`, `w1 := tmp.u64(8)`, ...; for 3+ words, bind each limb once via `place { w0 == f(0); w1 == f(1); ... }` so every limb uses at most 8 of the 32 per-fact spec opens.
-- Tested across `x86_64` and `arm64` and verified by both `odeverify` (Lean) and `ode-verify2` (Rust): 2-word direct sum (`0.77 s`), 4-word `u32` reuse (`0.22 s`), full 8-limb (64-byte) `u64` reuse (`3.07 s`), plus negative refusal when claiming a wrong limb index.
+- Tested across `x86_64` and `arm64` and verified by both `odeverify` (Lean) and `ode-verify2` (Rust): 2-word direct sum (`0.77 s`), 4-word `u32` reuse (`0.22 s`), full 8-limb (64-byte) `u64` reuse (`3.07 s`), multi-`place` loop reuse (`122` verifier queries), plus negative refusal when claiming a wrong limb index.
+
+### Multi-`place` Prover Speedups and RFC 7748 X25519 Native Benchmark
+
+Applying Option A across a full 255-step RFC 7748 X25519 scalar multiplication (`ladder_out_buf` writing 64 bytes once plus `fe_inv_buf` writing 32 bytes once, eliminating 8x ladder and 4x Fermat inversion recomputation) exposed four general search-order inefficiencies in `proof-core/prove.py` (`Core.lean = +0`, `verify2-rs = +0`):
+
+1. **`_spec_open_order` on `place`-duplicated loop invariants:** Keep connected recursive calls in the goal component (`in_goal == 1, deg >= 2, is_rec == 1`) ahead of isolated `deg == 0` back-edge calls and off-goal `p2`, while keeping interior non-recursive calls (`deg >= 2, is_rec == 0`) after frontier `p1`.
+2. **Off-goal pre-collapse guard (`opened == 0`):** Skip off-goal recursive invariants (`is_rec == 1`) in `hyps` (cutting multi-invariant loop queries by 3.5x–14x) and skip non-near-goal `other_wraps` when the active goal already has an openable recursive call.
+3. **Newest-first `t carry` without duplicate asks:** Try `carry_ks` newest-first and continue directly via `_solve_from(trial, rep_c, ...)` instead of issuing a second identical `ask(trial)`.
+4. **Restart prefix reuse (`seed_proof`):** Preserve `p.last_proof` across `Unkept` / `UnkeptFrame` / `UnkeptVec` restarts (falling back cleanly to an empty proof if the seeded attempt returns `None`, and clearing on `Marked*`), turning quadratic `O(P^2)` multi-`place` restarts into linear `O(P)`.
+
+The table below compares the verified baseline (`paper/EXPERIMENTS/tasks/x25519_reference.ode`) against the Option A stack-buffer implementation on both architectures for the exact same nameless contract (`ode_nmkgiu2lasplc7ef2l545emhcen6qejkku4zbm4phzh32wweto5q`); each row reports single-operation wall time, native RFC 7748 test-vector count (`x25519_native.c`), and both independent verifiers' verdicts (`odeverify` and `ode-verify2`).
+
+| Target | Baseline | Option A (`buf` + `place`) | Speedup | Native RFC 7748 | Verifiers (`odeverify` / `ode-verify2`) |
+|---|---|---|---|---|---|
+| Linux `x86_64` | `588.726 ms/op` | `18.846 ms/op` | `31.24x` | `NATIVE_PASS 26/26` | `shown` / `shown` (`1.27 s`) |
+| macOS `arm64` | `360.051 ms/op` | `11.470 ms/op` | `31.39x` | `NATIVE_PASS 26/26` | `shown` / `shown` (`0.94 s`) |
+

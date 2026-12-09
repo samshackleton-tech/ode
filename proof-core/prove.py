@@ -1135,36 +1135,54 @@ def _parse_spec_near_goal(lines):
 def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     """Structural candidate ordering for `need spec` opens:
     1. Skip calls that already have a known `.value` (`has_val == 1`).
-    2. Frontier calls (`deg <= 1`) in the goal's connected component (`in_goal == 1`):
-       - when `prefer_chain=False` (`opened == 0`), sort by `(is_rec, deg != 1, -idx)`:
-         non-recursive definitions first, then connected frontier calls (`deg == 1`, such as
-         a loop-head hypothesis `loop(cur)`) before isolated degree-zero calls (`deg == 0`,
-         such as a back-edge `loop(next)`), tie-breaking newest (`highest idx`) first;
-       - when `prefer_chain=True` (`opened >= 1`), sort by `(deg != 1, is_rec, -idx)`:
-         prefer active chain tips (`deg == 1`) over degree-zero calls (`deg == 0`) so unrolling
-         a recursive spec proceeds linearly along one chain (`0->1->2->3->4`) instead of
-         interleaving both sides, tie-breaking non-recursive first, then newest (`highest idx`).
-    3. Other frontier calls (`deg <= 1`, `in_goal == 0`), same priority.
-    4. Interior calls (`deg >= 2`, `has_val == 0`) only if `include_interior` is True.
+    2. Calls in the goal's connected component (`in_goal == 1`), both frontier (`deg <= 1`)
+       and interior (`deg >= 2`, e.g. invariants duplicated across `place` blocks):
+       - when `prefer_chain=False` (`opened == 0`), sort by `(is_rec, deg == 0, deg, -idx)`:
+         non-recursive definitions first, then connected calls (`deg >= 1`, such as a
+         loop-head hypothesis `loop(cur)`) before isolated degree-zero calls (`deg == 0`,
+         such as a back-edge `loop(next)`), tie-breaking lower degree then newest first;
+       - when `prefer_chain=True` (`opened >= 1`), prefer frontier chain tips (`deg == 1`)
+         before degree-zero and interior calls so unrolling a recursive spec proceeds
+         linearly along one chain (`0->1->2->3->4`).
+    3. Off-goal frontier calls (`deg <= 1`, `in_goal == 0`), then off-goal interior calls
+       (`deg >= 2`, `in_goal == 0`) if `include_interior` is True.
     Falls back to `reversed(range(count))` when call metadata is absent (`FROM_THE_START=1`)."""
     if not meta:
         return list(reversed(range(count)))
     live = [r for r in meta if r[3] == 0]
     p1 = [r for r in live if r[2] == 1 and r[4] <= 1]
+    p1b_rec = [r for r in live if r[2] == 1 and r[4] >= 2 and r[5] == 1] if include_interior else []
+    p1b_nonrec = [r for r in live if r[2] == 1 and r[4] >= 2 and r[5] == 0] if include_interior else []
     p2 = [r for r in live if r[2] == 0 and r[4] <= 1]
-    p3 = [r for r in live if r[4] >= 2] if include_interior else []
+    p3 = [r for r in live if r[2] == 0 and r[4] >= 2] if include_interior else []
     p4_all = [r for r in meta if r[3] == 1 and r[2] == 0 and r[4] == 0 and r[5] == 0] if include_interior else []
-    key = (
+    if prefer_chain:
+        key = lambda r: (0 if r[4] == 1 else 1, r[5], -r[0])
+        p1.sort(key=key)
+        p1b_rec.sort(key=lambda r: (r[4], -r[0]))
+        p1b_nonrec.sort(key=lambda r: (r[4], -r[0]))
+        in_goal_sorted = p1 + p1b_rec + p1b_nonrec
+    else:
+        # Non-recursive frontier first, then connected recursive calls (including `deg >= 2`
+        # loop invariants duplicated across `place` blocks) before isolated `deg == 0` recursive
+        # back-edge calls; interior non-recursive calls (`deg >= 2, is_rec == 0`) stay last
+        # within `in_goal` so already-opened non-recursive definitions are not re-opened first.
+        in_goal_front = sorted(
+            p1 + p1b_rec,
+            key=lambda r: (r[5], 0 if r[4] >= 1 else 1, r[4], -r[0]),
+        )
+        p1b_nonrec.sort(key=lambda r: (r[4], -r[0]))
+        in_goal_sorted = in_goal_front + p1b_nonrec
+    off_key = (
         (lambda r: (0 if r[4] == 1 else 1, r[5], -r[0]))
         if prefer_chain
         else (lambda r: (r[5], 0 if r[4] == 1 else 1, -r[0]))
     )
-    p1.sort(key=key)
-    p2.sort(key=key)
-    p3.sort(key=lambda r: (-r[2], r[5], -r[0]))
+    p2.sort(key=off_key)
+    p3.sort(key=lambda r: (r[5], -r[0]))
     p4_all.sort(key=lambda r: -r[0])
-    p4 = p4_all if not (p1 or p2 or p3) else p4_all[:2]
-    return [r[0] for r in (p1 + p2 + p3 + p4)]
+    p4 = p4_all if not (in_goal_sorted or p2 or p3) else p4_all[:2]
+    return [r[0] for r in (in_goal_sorted + p2 + p3 + p4)]
 
 
 def _step_depth(proof):
@@ -1423,13 +1441,21 @@ class Prover:
             said = rep.raw
             if rep.is_shown or self.finished(said): return proof
             m = re.search(r"at the (?:join )?place (\d+) register (\d+) (?:does not hold|depends on a value not in scope)", said)
-            if m: raise Unkept(int(m.group(1)), _batch_ints("all-unkept", int(m.group(2))))
+            if m:
+                self.last_proof = list(proof)
+                raise Unkept(int(m.group(1)), _batch_ints("all-unkept", int(m.group(2))))
             m = re.search(r"at the (?:join )?place (\d+) stack slot (-?\d+) (?:does not hold|depends on a value not in scope)", said)
-            if m: raise UnkeptFrame(int(m.group(1)), _batch_ints("all-unkept-frame", int(m.group(2))))
+            if m:
+                self.last_proof = list(proof)
+                raise UnkeptFrame(int(m.group(1)), _batch_ints("all-unkept-frame", int(m.group(2))))
             m = re.search(r"at the (?:join )?place (\d+) vector register (\d+) (?:does not hold|depends on a value not in scope|is not initialized)", said)
-            if m: raise UnkeptVec(int(m.group(1)), _batch_ints("all-unkept-vec", int(m.group(2))))
+            if m:
+                self.last_proof = list(proof)
+                raise UnkeptVec(int(m.group(1)), _batch_ints("all-unkept-vec", int(m.group(2))))
             m = re.search(r"at the (?:join )?place (\d+) vector word table changed across arrivals", said)
-            if m: raise UnkeptVec(int(m.group(1)), _batch_ints("all-unkept-vec", -1))
+            if m:
+                self.last_proof = list(proof)
+                raise UnkeptVec(int(m.group(1)), _batch_ints("all-unkept-vec", -1))
             m = re.search(r"for `result depends on`:.*at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
             if m: raise MarkedResult(int(m.group(1)), _batch_ints("all-marked", int(m.group(2))))
             m = re.search(r"at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
@@ -1666,17 +1692,21 @@ class Prover:
                     opened_wraps = set()
                     near_goal_idxs = _parse_spec_near_goal(lines)
                     for _pass in range(28):
-                        hyps = [(r[0], False, False) for r in sorted(spec_meta, key=lambda r: -r[0]) if r[2] == 0 and r[3] == 0]
+                        hyps = [
+                            (r[0], False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
+                            if r[2] == 0 and r[3] == 0 and r[5] == 0
+                        ]
                         near_wraps = [
                             (r[0], True, True) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
                             and r[0] in near_goal_idxs and (count - 1 - r[0]) not in opened_wraps
                         ][:24]
+                        goal_has_rec = any(r[2] == 1 and r[5] == 1 for r in spec_meta)
                         other_wraps = (
                             [(r[0], True, False) for r in sorted(spec_meta, key=lambda r: -r[0])
                              if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
                              and r[0] not in near_goal_idxs and (count - 1 - r[0]) not in opened_wraps][:4]
-                            if not rep.carry_ks else []
+                            if not rep.carry_ks and not goal_has_rec else []
                         )
                         wraps = near_wraps if near_wraps else other_wraps
                         did_one = False
@@ -1746,7 +1776,7 @@ class Prover:
                             break
                 has_y = any(l.startswith("y") for l in lines)
                 carry_ks = list(rep.carry_ks) if has_y else list(range(held))
-                for k in reversed(carry_ks):                   # a value held, carried over to the fact asked for
+                for k in carry_ks:                             # newest held value first, carried over to the fact asked for
                     if self.hard_refusal or self.furthest_root > start_len: return None
                     trial = proof + [f"t carry {k}"]
                     rep_c = parse_reply(self.ask(trial))
@@ -1754,7 +1784,7 @@ class Prover:
                         if rep_c.raw.startswith("refused: no such value is held"):
                             break
                         continue
-                    done = self.solve(trial, allow_split=allow_split, split_depth=split_depth, in_spec=True)
+                    done = self._solve_from(trial, rep_c, allow_split=allow_split, split_depth=split_depth, in_spec=True)
                     if done is not None: return done
                     if self.hard_refusal or self.furthest_root > start_len: return None
                 self.last, self.last_proof = (before, before_proof) if before else (said, proof)    # (a value that does not carry over is not why no proof is found)
@@ -2148,6 +2178,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{fin_last_v}")
             tot_fact_work = 0
             tot_solver_work = 0
+            seed_proof = []
             while True:
                 kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
                 cur_place_lines = places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec)
@@ -2165,7 +2196,24 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 p.last = ""
                 p.last_proof = []
                 try:
-                    proof = p.solve([], allow_split=False)
+                    used_seed = False
+                    if seed_proof:
+                        rep0 = parse_reply(p.ask(seed_proof))
+                        if rep0.is_shown or p.finished(rep0.raw) or rep0.is_need() or "at the " in rep0.raw:
+                            used_seed = True
+                            proof = p._solve_from(list(seed_proof), rep0, allow_split=False)
+                        else:
+                            seed_proof = []
+                            proof = p.solve([], allow_split=False)
+                    else:
+                        proof = p.solve([], allow_split=False)
+                    if proof is None and used_seed:
+                        seed_proof = []
+                        p.furthest_root = 0
+                        p.hard_refusal = False
+                        p.first_inner_arith_fail = None
+                        p.spec_fuel_hit = False
+                        proof = p.solve([], allow_split=False)
                     if proof is None and p.saw_undecided_below and not p.hard_refusal:
                         p.furthest_root = 0
                         p.first_inner_arith_fail = None
@@ -2203,6 +2251,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         p.close()
                         raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     keep[e.args[0]] = new_keep
+                    seed_proof = list(p.last_proof)
                     runs += p.runs
                     tot_fact_work += p.fact_work
                     tot_solver_work += p.solver_work
@@ -2227,6 +2276,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                             drop_frame[e.args[0]] = drop_frame.get(e.args[0], []) + [slot]
                             progressed = True
                     if not progressed: raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                    seed_proof = list(p.last_proof)
                     runs += p.runs
                     tot_fact_work += p.fact_work
                     tot_solver_work += p.solver_work
@@ -2240,6 +2290,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         p.close()
                         raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     drop_vec[e.args[0]] = cur_dv + added
+                    seed_proof = list(p.last_proof)
                     runs += p.runs
                     tot_fact_work += p.fact_work
                     tot_solver_work += p.solver_work
@@ -2250,6 +2301,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     new_rs = [r for r in _dedup_regs(e.args[1]) if r not in cur]
                     if not new_rs: raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     marked[e.args[0]] = cur + new_rs
+                    seed_proof = []
                     runs += p.runs
                     tot_fact_work += p.fact_work
                     tot_solver_work += p.solver_work
@@ -2260,6 +2312,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     new_rs = [r for r in _dedup_regs(e.args[1]) if r not in cur]
                     if not new_rs: raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     marked_result[e.args[0]] = cur + new_rs
+                    seed_proof = []
                     runs += p.runs
                     tot_fact_work += p.fact_work
                     tot_solver_work += p.solver_work
@@ -2270,6 +2323,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     new_ss = [s for s in _dedup_slots(e.args[1]) if s not in cur]
                     if not new_ss: raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     marked_frame[e.args[0]] = cur + new_ss
+                    seed_proof = []
                     runs += p.runs
                     tot_fact_work += p.fact_work
                     tot_solver_work += p.solver_work
@@ -2280,6 +2334,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     new_ss = [s for s in _dedup_slots(e.args[1]) if s not in cur]
                     if not new_ss: raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     marked_frame_result[e.args[0]] = cur + new_ss
+                    seed_proof = []
                     runs += p.runs
                     tot_fact_work += p.fact_work
                     tot_solver_work += p.solver_work
@@ -2301,6 +2356,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                             prev_place_lines = cur_place_lines
                             prev_fail = (fin_last, fin_proof, list(p.lines), p.fast_fail, p.hard_refusal, set(p.fast_limit_reasons))
                             keep, preseeded = {}, False
+                            seed_proof = []
                             runs += p.runs
                             tot_fact_work += p.fact_work
                             tot_solver_work += p.solver_work

@@ -8,7 +8,10 @@ Covers:
 2. Full 8-limb (64-byte) opaque recursive computation reused via `buf tmp[64]` + `place`,
    exercising `Advice.lean` `nearGoal` filtering across 64 byte hypotheses.
 3. 4x32-bit word reuse via `tmp.u32(0..12)` + `place`.
-4. Negative check: claiming the wrong limb index (`rec_w(a, 11)` for `tmp.u64(0)`) is refused.
+4. Multi-`place` `buf` reuse inside a multi-invariant recursive loop, asserting both
+   dual-ISA/dual-verifier soundness and low verifier query count (`_spec_open_order`,
+   recursive `hyps`/`other_wraps` filtering, newest-first `t carry`, `seed_proof` reuse).
+5. Negative check: claiming the wrong limb index (`rec_w(a, 11)` for `tmp.u64(0)`) is refused.
 """
 
 import os
@@ -20,6 +23,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "lang"), str(ROOT / "proof-core"), str(ROOT / "kcheck")]
 import ode_audit
+import prove
 
 TARGETS = ("x86_64", "arm64")
 
@@ -189,6 +193,88 @@ fn use_4x32(a: u64) -> u64
 """
 
 
+SRC_MULTI_PLACE_LOOP = """
+def step_w(a, b, k) {
+    if k == 0 then (a + b) % 18446744073709551616
+    else (b + 11) % 18446744073709551616
+}
+def step_byte(a, b, i) {
+    if i % 8 == 0 then step_w(a, b, i / 8) % 256
+    else if i % 8 == 1 then (step_w(a, b, i / 8) / 256) % 256
+    else if i % 8 == 2 then (step_w(a, b, i / 8) / 65536) % 256
+    else if i % 8 == 3 then (step_w(a, b, i / 8) / 16777216) % 256
+    else if i % 8 == 4 then (step_w(a, b, i / 8) / 4294967296) % 256
+    else if i % 8 == 5 then (step_w(a, b, i / 8) / 1099511627776) % 256
+    else if i % 8 == 6 then (step_w(a, b, i / 8) / 281474976710656) % 256
+    else step_w(a, b, i / 8) / 72057594037927936
+}
+def step_bytes(a, b) { [step_byte(a, b, i) for i in 0..16] }
+def loop_pair(a, b, st, slot) {
+    if st >= 8 then (if slot == 0 then a else b)
+    else if st % 2 == 0 then loop_pair(step_w(a, b, 0), step_w(a, b, 1), st + 1, slot)
+    else loop_pair(step_w(b, a, 0), step_w(b, a, 1), st + 1, slot)
+}
+def loop_pair_sum(a, b) { (loop_pair(a, b, 0, 0) + loop_pair(a, b, 0, 1)) % 18446744073709551616 }
+
+fn step_pair_buf(out: 16 bytes, a: u64, b: u64)
+    ensures out[0..16] = step_bytes(a, b)
+    trace depends on
+{
+    let w0: u64 := a +% b
+    let w1: u64 := b +% 11
+    unroll j in 0..8 {
+        out[j] := (w0 >> (j * 8)) & 255
+        out[8 + j] := (w1 >> (j * 8)) & 255
+    }
+    return
+}
+
+fn run_multi_place_loop(a_in: u64, b_in: u64) -> u64
+    returns loop_pair_sum(a_in, b_in)
+    trace depends on
+    stack 256
+{
+    buf tmp[16] align 8
+    stack var a: u64 := a_in
+    stack var b: u64 := b_in
+    stack var st: u64 := 0
+    while st < 8
+        maintains st <= 8
+        maintains loop_pair(a_in, b_in, 0, 0) == loop_pair(a, b, st, 0)
+        maintains loop_pair(a_in, b_in, 0, 1) == loop_pair(a, b, st, 1)
+        decreases 8 - st
+    {
+        let ph: u64 := st & 1
+        if ph == 0 {
+            step_pair_buf(tmp, a, b)
+            stack let na: u64 := tmp.u64(0)
+            stack let nb: u64 := tmp.u64(8)
+            place {
+                st < 8; st % 2 == 0
+                na == step_w(a, b, 0); nb == step_w(a, b, 1)
+                loop_pair(a_in, b_in, 0, 0) == loop_pair(a, b, st, 0)
+                loop_pair(a_in, b_in, 0, 1) == loop_pair(a, b, st, 1)
+            }
+            a := na; b := nb
+        } else {
+            step_pair_buf(tmp, b, a)
+            stack let na: u64 := tmp.u64(0)
+            stack let nb: u64 := tmp.u64(8)
+            place {
+                st < 8; st % 2 == 1
+                na == step_w(b, a, 0); nb == step_w(b, a, 1)
+                loop_pair(a_in, b_in, 0, 0) == loop_pair(a, b, st, 0)
+                loop_pair(a_in, b_in, 0, 1) == loop_pair(a, b, st, 1)
+            }
+            a := na; b := nb
+        }
+        st := st + 1
+    }
+    return a +% b
+}
+"""
+
+
 def _pack_and_dual_verify(src, fn_name, target):
     with tempfile.TemporaryDirectory() as td:
         p = pathlib.Path(td) / "case.ode"
@@ -219,6 +305,61 @@ class BufWordReuseTest(unittest.TestCase):
         for tgt in TARGETS:
             v1, v2 = _pack_and_dual_verify(SRC_U32, "use_4x32", tgt)
             self.assertEqual((v1, v2), ("shown", "shown"), f"target={tgt}")
+
+    def test_multi_place_loop_buf_reuse(self):
+        for tgt in TARGETS:
+            v1, v2 = _pack_and_dual_verify(SRC_MULTI_PLACE_LOOP, "run_multi_place_loop", tgt)
+            self.assertEqual((v1, v2), ("shown", "shown"), f"target={tgt}")
+
+    def test_prover_search_order_and_seed_reuse(self):
+        # `_spec_open_order`: keep `in_goal` recursive invariants duplicated across `place`
+        # (`deg >= 2, is_rec == 1`) ahead of isolated `deg == 0` and off-goal `p2`, while
+        # keeping interior non-recursive (`deg >= 2, is_rec == 0`) strictly after frontier `p1`.
+        meta = [
+            (0, 1, 1, 0, 2, 0),   # in_goal, interior non-recursive
+            (2, 2, 1, 0, 1, 1),   # in_goal, frontier recursive
+            (11, 2, 1, 0, 2, 1),  # in_goal, duplicated recursive invariant
+            (30, 2, 0, 0, 1, 1),  # off-goal frontier recursive
+            (31, 2, 1, 0, 0, 1),  # in_goal, isolated recursive back-edge
+        ]
+        self.assertEqual(
+            prove._spec_open_order(meta, 32, include_interior=True, prefer_chain=False),
+            [2, 11, 31, 0, 30],
+        )
+        # Verify `run_multi_place_loop` (with proof cache off) uses `seed_proof` restarts,
+        # avoids duplicate `t carry` queries, and stays well below the previous budget (`435`).
+        orig_ask = prove.Prover.ask
+        old_cache = os.environ.get("ODE_PROOF_CACHE")
+        os.environ["ODE_PROOF_CACHE"] = "0"
+        stats = {"asks": 0, "dup_carry": 0, "seed_starts": 0, "prev_key": None, "provers": set()}
+
+        def tracked_ask(prover_self, proof):
+            pid = id(prover_self)
+            if pid not in stats["provers"]:
+                stats["provers"].add(pid)
+                if proof:
+                    stats["seed_starts"] += 1
+            key = (pid, tuple(proof))
+            if proof and proof[-1].startswith("t carry ") and key == stats["prev_key"]:
+                stats["dup_carry"] += 1
+            stats["prev_key"] = key
+            stats["asks"] += 1
+            return orig_ask(prover_self, proof)
+
+        prove.Prover.ask = tracked_ask
+        try:
+            v1, v2 = _pack_and_dual_verify(SRC_MULTI_PLACE_LOOP, "run_multi_place_loop", "x86_64")
+        finally:
+            prove.Prover.ask = orig_ask
+            if old_cache is None:
+                os.environ.pop("ODE_PROOF_CACHE", None)
+            else:
+                os.environ["ODE_PROOF_CACHE"] = old_cache
+        summary = {k: stats[k] for k in ("asks", "dup_carry", "seed_starts")}
+        self.assertEqual((v1, v2), ("shown", "shown"))
+        self.assertEqual(stats["dup_carry"], 0, f"duplicate t carry asks: {summary}")
+        self.assertGreaterEqual(stats["seed_starts"], 1, f"expected seed_proof restart: {summary}")
+        self.assertLessEqual(stats["asks"], 160, f"too many verifier asks: {summary}")
 
     def test_wrong_limb_refused(self):
         for tgt in TARGETS:
