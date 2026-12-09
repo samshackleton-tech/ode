@@ -588,7 +588,36 @@ def preflight_ping(models: list[str], api_key: str, effort: str,
 
 def has_ode_declaration(src: str) -> bool:
     """Return True iff `src` contains at least one top-level Ode declaration (not pure prose)."""
-    return bool(re.search(r"^\s*(?:use|def|fn|inline\s+fn|const|layout)\b", src or "", re.M))
+    return bool(re.search(
+        r"^\s*(?:(?:inline\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*\s*\("
+        r"|def\s+[A-Za-z_][A-Za-z0-9_]*\b"
+        r"|use\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*\""
+        r"|const\s+[A-Za-z_][A-Za-z0-9_]*\s*="
+        r"|layout\s+[A-Za-z_][A-Za-z0-9_]*\b)",
+        src or "",
+        re.M,
+    ))
+
+
+def _append_repair_turn(
+    messages: list[dict],
+    base_prefix_len: int,
+    prior_round_notes: list[str],
+    history_mode: str,
+    assistant_content: str,
+    user_content: str,
+) -> list[dict]:
+    """Append one repair round, compacting earlier turns when `history_mode == 'latest'`."""
+    if history_mode == "latest":
+        messages = list(messages[:base_prefix_len])
+        if len(prior_round_notes) > 1:
+            messages.append({
+                "role": "user",
+                "content": "Prior attempt summary: " + "; ".join(prior_round_notes[:-1]),
+            })
+    messages.append({"role": "assistant", "content": assistant_content})
+    messages.append({"role": "user", "content": user_content})
+    return messages
 
 
 def extract_ode_source(reply: str, entry_fn: str) -> str:
@@ -1557,14 +1586,6 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 # Do NOT carry the bloated cut-off reply verbatim into subsequent rounds.
                 stub = f"[Round {rnum} output truncated at {usage.get('completion_tokens') or eff_max_tokens} tokens ({cat_t})]"
                 prior_round_notes.append(f"R{rnum}: {cat_t}")
-                if history_mode == "latest":
-                    messages = list(messages[:base_prefix_len])
-                    if len(prior_round_notes) > 1:
-                        messages.append({
-                            "role": "user",
-                            "content": "Prior attempt summary: " + "; ".join(prior_round_notes[:-1]),
-                        })
-                messages.append({"role": "assistant", "content": stub})
                 if is_partial_trunc:
                     trunc_msg = (
                         f"Round {rnum}: your reply hit the output limit of {eff_max_tokens} tokens mid-function "
@@ -1578,7 +1599,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         f"contained the `.ode` file, so nothing was compiled. Reason more briefly and factor "
                         f"repeated code into small contracted `fn` helpers so the complete `.ode` file fits in one ```ode ... ``` block."
                     )
-                messages.append({"role": "user", "content": trunc_msg})
+                messages = _append_repair_turn(messages, base_prefix_len, prior_round_notes, history_mode, stub, trunc_msg)
                 continue
 
             consec_trunc = 0
@@ -1600,21 +1621,11 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 })
                 print(f"[fail]  {cell_id} R{rnum} (no_candidate, ${cost:.2f}, suite=${total_spent:.2f})", flush=True)
                 prior_round_notes.append(f"R{rnum}: no_candidate")
-                if history_mode == "latest":
-                    messages = list(messages[:base_prefix_len])
-                    if len(prior_round_notes) > 1:
-                        messages.append({
-                            "role": "user",
-                            "content": "Prior attempt summary: " + "; ".join(prior_round_notes[:-1]),
-                        })
-                messages.append({"role": "assistant", "content": reply[:1500]})
-                messages.append({
-                    "role": "user",
-                    "content": (
-                        f"Round {rnum}: your reply contained no complete `.ode` file (nothing reached the compiler). "
-                        f"Reply with the complete `.ode` file defining `fn {task['entry_fn']}` inside one ```ode ... ``` block."
-                    ),
-                })
+                nc_msg = (
+                    f"Round {rnum}: your reply contained no complete `.ode` file (nothing reached the compiler). "
+                    f"Reply with the complete `.ode` file defining `fn {task['entry_fn']}` inside one ```ode ... ``` block."
+                )
+                messages = _append_repair_turn(messages, base_prefix_len, prior_round_notes, history_mode, reply[:1500], nc_msg)
                 continue
             last_ode = ode_src
             src_b3 = blake3_bytes_hex(ode_src.encode("utf-8"))
@@ -1716,7 +1727,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     metrics["native_s"] = dt_nat
                     metrics["proof_bytes"] = out_p.stat().st_size
                     dual_ok = (v2_ok is True)
-                    has_native_harness = bool(task.get("native_harness")) and (ROOT / task["native_harness"]).exists()
+                    has_native_harness = bool(task.get("native_harness"))
                     native_ok = (nat_st == "pass") or (nat_st == "skipped" and not has_native_harness)
                     full_gate_ok = dual_ok and native_ok
                     rec["stage"] = "passed" if full_gate_ok else ("native_transport_error" if nat_st == "transport_error" else "native_or_verify2_failed")
@@ -1880,25 +1891,13 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             fb_send = fb if len(fb) <= 6000 else (fb[:4200] + "\n... [truncated] ...\n" + fb[-1500:])
             prior_round_notes.append(f"R{rnum}: {cat} ({rec['stage']})")
             next_action = "Diagnose the root cause and return the complete updated `.ode` file in a single ```ode ... ``` block."
-            if history_mode == "latest":
-                # Compact sliding window on EVERY round: keep stable prefix + 1-line summary of earlier rounds + clean latest code.
-                messages = list(messages[:base_prefix_len])
-                if len(prior_round_notes) > 1:
-                    messages.append({
-                        "role": "user",
-                        "content": "Prior attempt summary: " + "; ".join(prior_round_notes[:-1]),
-                    })
-                messages.append({"role": "assistant", "content": f"```ode\n{ode_src}\n```"})
-            else:
-                messages.append({"role": "assistant", "content": reply})
-            messages.append({
-                "role": "user",
-                "content": (
-                    f"Round {rnum} failed ({rec['stage']}, exit {rc_p if rec['stage']=='pack_failed' else rec.get('audit_rc')}).\n\n"
-                    f"Tool output:\n```\n{fb_send}\n```\n\n"
-                    f"{next_action}"
-                ),
-            })
+            asst_msg = f"```ode\n{ode_src}\n```" if history_mode == "latest" else reply
+            usr_msg = (
+                f"Round {rnum} failed ({rec['stage']}, exit {rc_p if rec['stage']=='pack_failed' else rec.get('audit_rc')}).\n\n"
+                f"Tool output:\n```\n{fb_send}\n```\n\n"
+                f"{next_action}"
+            )
+            messages = _append_repair_turn(messages, base_prefix_len, prior_round_notes, history_mode, asst_msg, usr_msg)
 
         if not cell["strict_pass"] and last_ode:
             (out_dir / f"{cell_id}.last.ode").write_text(last_ode, encoding="utf-8")
@@ -2726,11 +2725,12 @@ def main(argv=None) -> int:
         if m not in exp_packs:
             return None, None, "none"
         prompt_sec, self_sec, tgt_files = build_target_experience_views(exp_packs[m], tgt)
-        mode = (
-            "self-load"
-            if (args.experience_mode == "self-load" or arm == "exp_selfload")
-            else "prompt"
-        )
+        if arm == "exp_selfload":
+            mode = "self-load"
+        elif arm == "exp_prompt":
+            mode = "prompt"
+        else:
+            mode = "self-load" if args.experience_mode == "self-load" else "prompt"
         if mode == "self-load":
             return self_sec, tgt_files, "self-load"
         return prompt_sec, None, "prompt"

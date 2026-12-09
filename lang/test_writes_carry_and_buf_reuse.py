@@ -472,9 +472,14 @@ fn count_into_out(out: 8 bytes, a: 4 bytes)
             "out[i] := cnt",
             "out[0] := 99\n        out[i] := cnt",
         )
-        for arch in ARCHES:
-            with self.assertRaises(ode_audit.PackProofError, msg=f"bad nested overwrite {arch}"):
-                self._pack("nested_bad_overwrite", src_bad, "count_into_out", arch)
+        src_bad_inner = src_ok.replace(
+            "cnt := cnt + 1",
+            "out[0] := 99\n                cnt := cnt + 1",
+        )
+        for tag, bad_txt in (("nested_bad_after", src_bad), ("nested_bad_inside", src_bad_inner)):
+            for arch in ARCHES:
+                with self.assertRaises(ode_audit.PackProofError, msg=f"{tag} {arch}"):
+                    self._pack(tag, bad_txt, "count_into_out", arch)
 
 
 if __name__ == "__main__":

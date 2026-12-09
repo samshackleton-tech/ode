@@ -89,7 +89,8 @@ def extract_pdf_telemetry(pdf_path: Path) -> dict:
             "text": txt,
         })
 
-    med_max_x = statistics.median([p["body_max_x"] for p in pages if p["words"] > 0]) if pages else 0.0
+    non_empty_x = [p["body_max_x"] for p in pages if p["words"] > 0]
+    med_max_x = statistics.median(non_empty_x) if non_empty_x else 0.0
     flags = []
     for p in pages:
         pg_num = p["page"]

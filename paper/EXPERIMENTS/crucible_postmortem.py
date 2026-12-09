@@ -268,7 +268,7 @@ def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
         if "field_notes.md" not in loaded:
             skipped_notes.append(c["cell_id"])
         if other_tgt:
-            bad = [f for f in loaded if f"__{other_tgt}." in f]
+            bad = [f for f in loaded if re.search(rf"__{re.escape(other_tgt)}(?:_\d+)?\.", f)]
             if bad:
                 wrong_target.append({"cell_id": c["cell_id"], "target": c["target"], "loaded": bad})
         sl_passes += 1 if c["strict_pass"] else 0
@@ -886,10 +886,14 @@ class PostmortemToolset:
             return f"ERROR: `.ode` file not found in run_dir: {ode_rel_path}"
         repo = self.roots["repo"]
         stores = [repo / "paper" / "EXPERIMENTS" / "tasks", repo / "std"]
-        task_prefix = ode_rel_path.split("__", 1)[0]
-        task_json = repo / "paper" / "EXPERIMENTS" / "tasks" / f"{task_prefix}.json"
+        task_prefix = pathlib.Path(ode_rel_path).name.split("__", 1)[0]
+        task_json = (
+            repo / "paper" / "EXPERIMENTS" / "tasks" / f"{task_prefix}.json"
+            if re.fullmatch(r"[A-Za-z0-9_-]+", task_prefix)
+            else None
+        )
         entry_fn = fn_name
-        if task_json.is_file():
+        if task_json is not None and task_json.is_file():
             try:
                 tj = json.loads(task_json.read_text(encoding="utf-8"))
                 if not entry_fn and tj.get("entry_fn"):
@@ -1362,13 +1366,13 @@ def validate_report_markdown(
     if re.search(r"<fill\b", txt, re.I):
         errors.append("report still contains open `<fill ...>` scaffold placeholder(s)")
     for label, pat in (
-        ("Layer 1 / Meta", r"(Layer\s*1|##\s*1\.\s*Meta)"),
-        ("Layer 2 / Toolchain", r"(Layer\s*2|##\s*2\.\s*Ode Toolchain)"),
-        ("Layer 3 / Language & RCA", r"(Layer\s*3|##\s*3\.\s*Ode Language)"),
-        ("Post-Mortem Disposition Gate", r"Post-Mortem Disposition Gate"),
+        ("Layer 1 / Meta", r"(?m)^#{1,4}\s+(?:Layer\s*1|1\.\s*Meta)"),
+        ("Layer 2 / Toolchain", r"(?m)^#{1,4}\s+(?:Layer\s*2|2\.\s*Ode Toolchain)"),
+        ("Layer 3 / Language & RCA", r"(?m)^#{1,4}\s+(?:Layer\s*3|3\.\s*Ode Language)"),
+        ("Post-Mortem Disposition Gate", r"(?m)^#{1,4}\s+Post-Mortem Disposition Gate"),
     ):
         if not re.search(pat, txt, re.I):
-            errors.append(f"report missing required section: {label}")
+            errors.append(f"report missing required section heading: {label}")
     if postmortem_dir is not None:
         ok, pm_errs, _ = validate_postmortem_gate(postmortem_dir)
         if not ok:

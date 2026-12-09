@@ -816,6 +816,9 @@ def main(argv=None) -> int:
         pm_p = pathlib.Path(args.postmortem_dir) if args.postmortem_dir else None
         run_p = pathlib.Path(args.run_dir) if args.run_dir else None
         if args.check_report:
+            if pm_p is None:
+                print("REPORT_FAIL: --check-report requires --postmortem-dir DIR", file=sys.stderr)
+                return 1
             rep_p = pathlib.Path(args.check_report)
             ok, errs = crucible_postmortem.validate_report_markdown(
                 rep_p, postmortem_dir=pm_p, results_json=res_p, baseline_json=base_p,

@@ -311,7 +311,7 @@ class TestCruciblePostmortem(unittest.TestCase):
             (run_dir / "zfd__sol__arm64__exp_selfload.json").write_text(json.dumps({
                 "cell_id": "zfd__sol__arm64__exp_selfload", "task": "zfd", "model": "openai/sol",
                 "target": "arm64", "arm": "exp_selfload", "strict_pass": False, "total_api_s": 50.0, "total_tool_s": 4.0,
-                "experience_loads": [{"round": 1, "loaded": ["field_notes.md", "examples/der_valid__x86_64.ode"]}],
+                "experience_loads": [{"round": 1, "loaded": ["field_notes.md", "examples/der_valid__x86_64_2.ode"]}],
                 "rounds": [{"round": 1, "category": "spec_depth_limit", "diagnostic_head": "refused: deep"}],
             }), encoding="utf-8")
 
@@ -380,6 +380,17 @@ class TestCruciblePostmortem(unittest.TestCase):
             )
             ok_good, errs_good = pm.validate_report_markdown(good_rep, results_json=cur_res, baseline_json=base_res)
             self.assertTrue(ok_good, errs_good)
+
+            # Reject bare inline text lacking markdown headings, and require --postmortem-dir in CLI
+            inline_rep = root / "inline.md"
+            inline_rep.write_text("Layer 1; Layer 2; Layer 3; Post-Mortem Disposition Gate\n", encoding="utf-8")
+            ok_inl, errs_inl = pm.validate_report_markdown(inline_rep)
+            self.assertFalse(ok_inl)
+            self.assertGreaterEqual(len(errs_inl), 4)
+            self.assertEqual(
+                crucible.main(["report", "run-test", "--results", str(cur_res), "--check-report", str(good_rep)]),
+                1,
+            )
 
     def test_subagent_turn_cap_tool_errors_and_terse_deferred_gate(self):
         """Sub-agent loop tracks hit_turn_cap, tool_errors, penultimate-turn nudge; gate rejects terse deferred notes."""

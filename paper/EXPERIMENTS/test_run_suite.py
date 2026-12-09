@@ -1535,6 +1535,8 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(run_suite.classify_failure("pack", "refused: the name scalar stands for nothing here", 1), "spec_name_scope")
         self.assertEqual(run_suite.classify_failure("pack", "statement: clear_bytes: writable byte output `dst: n bytes` must have a fixed literal byte count", 1), "compile_or_parse_error")
         self.assertFalse(run_suite.has_ode_declaration("I cannot submit valid code right now.\nHere is my diagnosis."))
+        self.assertFalse(run_suite.has_ode_declaration("use a helper to simplify the loop."))
+        self.assertTrue(run_suite.has_ode_declaration('use h = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'))
         self.assertTrue(run_suite.has_ode_declaration("fn der_valid(a: n bytes, n: u64) -> u64\n  returns 0\n{\n  return 0\n}\n"))
 
         orig_api, orig_tool = run_suite.call_openrouter, run_suite.run_tool
