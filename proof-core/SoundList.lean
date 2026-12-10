@@ -240,6 +240,43 @@ theorem wroteAt_spec {w : Nat} {place : Row} : ∀ {l : List (Nat × Row × Row)
       obtain ⟨o', m, e⟩ := wroteAt_spec h
       exact ⟨o', List.mem_cons_of_mem _ m, e⟩
 
+theorem wroteAtByFacts_spec {facts : List Row} {w : Nat} {place : Row} :
+    ∀ {l : List (Nat × Row × Row)} {x : Row}, wroteAtByFacts facts w place l = some x →
+      ∃ o, (w, o, x) ∈ l ∧ constOf facts (Lin.sub o place) = some 0
+  | [], _, h => by simp [wroteAtByFacts] at h
+  | (w', o, x') :: more, x, h => by
+    simp only [wroteAtByFacts] at h
+    split at h
+    next hc =>
+      injection h with h
+      subst h
+      obtain ⟨e1, e2⟩ := hc
+      subst e1
+      exact ⟨o, List.mem_cons_self .., e2⟩
+    next =>
+      obtain ⟨o', m, e⟩ := wroteAtByFacts_spec h
+      exact ⟨o', List.mem_cons_of_mem _ m, e⟩
+
+theorem wroteAtWith_spec {facts : List Row} {w : Nat} {place : Row} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) {l : List (Nat × Row × Row)} {x : Row}
+    (h : wroteAtWith facts w place l = some x) :
+    ∃ o, (w, o, x) ∈ l ∧ ev ρ o = ev ρ place := by
+  unfold wroteAtWith at h
+  cases hs : wroteAt w place l with
+  | some x' =>
+    simp only [hs, Option.some.injEq] at h
+    subst h
+    obtain ⟨o, m, e⟩ := wroteAt_spec hs
+    have e := ev_isConst (ρ := ρ) e
+    simp only [ev_sub] at e
+    exact ⟨o, m, by omega⟩
+  | none =>
+    simp only [hs] at h
+    obtain ⟨o, m, e⟩ := wroteAtByFacts_spec h
+    have e := constOf_sound e ρ hf
+    simp only [ev_sub] at e
+    exact ⟨o, m, by omega⟩
+
 /-- The things of a list, each shown to be what is known written at its place. -/
 theorem written_sound {facts : List Row} {wrote : List (Nat × Row × Row)} {w : Nat} {lo : Row} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) :
     ∀ {k : Nat} {rows : List Row} {items : Items} {r : Unit × Items}, written facts wrote w lo k rows items = .ok r →
@@ -247,7 +284,7 @@ theorem written_sound {facts : List Row} {wrote : List (Nat × Row × Row)} {w :
   | _, [], _, _, _ => fun j hj => absurd hj (by simp)
   | k, v :: more, items, r, h => by
     simp only [written] at h
-    cases hw : wroteAt w (Lin.add lo (Lin.const (k : Int))) wrote with
+    cases hw : wroteAtWith facts w (Lin.add lo (Lin.const (k : Int))) wrote with
     | none => simp only [hw] at h; exact (refuse_ok h).elim
     | some x =>
       simp only [hw] at h
@@ -256,9 +293,8 @@ theorem written_sound {facts : List Row} {wrote : List (Nat × Row × Row)} {w :
       have g1 := entail_sound g1 ρ hf
       have g2 := entail_sound g2 ρ hf
       simp only [ev_sub] at g1 g2
-      obtain ⟨o, m, e⟩ := wroteAt_spec hw
-      have e := ev_isConst (ρ := ρ) e
-      simp only [ev_sub, ev_add, ev_const] at e
+      obtain ⟨o, m, e⟩ := wroteAtWith_spec hf hw
+      simp only [ev_add, ev_const] at e
       intro j hj
       cases j with
       | zero => exact ⟨o, x, m, by simp only [Nat.add_zero]; omega, by simp only [List.getElem_cons_zero]; omega⟩
@@ -372,12 +408,12 @@ theorem filled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
     exact ⟨ρ, Carried.here H wf, fun t ht => absurd ht (by omega)⟩
   | count + 1, k, s, s', items, rest, ρ, st, h, H, wf, hb, hv, bl => by
     simp only [filled] at h
-    cases hat : wroteAt w (Lin.add lo (Lin.const (k : Int))) s.wrote with
+    cases hat : wroteAtWith s.facts w (Lin.add lo (Lin.const (k : Int))) s.wrote with
     | none => simp only [hat] at h; exact (refuse_ok h).elim
     | some byte =>
       simp only [hat] at h
       obtain ⟨⟨res, s1⟩, r1, e1, h⟩ := V.bind_ok h
-      obtain ⟨o, mo, eo⟩ := wroteAt_spec hat
+      obtain ⟨o, mo, eo⟩ := wroteAtWith_spec H.facts hat
       have bhere : bounded s.nvars (Lin.add lo (Lin.const (k : Int))) := bounded_add bl (bounded_const _ _)
       have hb' : EnvB s.nvars ((x, SVal.lin (Lin.add lo (Lin.const (k : Int)))) :: env) := by
         intro nv m
@@ -424,8 +460,7 @@ theorem filled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
         rw [hw] at q1
         injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
         subst q1 qn
-        have eo' := ev_isConst (ρ := ρ) eo
-        simp only [ev_sub, ev_add, ev_const] at eo'
+        simp only [ev_add, ev_const] at eo
         have el := ev_agree bl (c12.then c3).agree
         have eb := ev_agree (wf.wrote w o byte mo).2 c12.agree
         have hval : (st.mem (s0.reg r + (ev ρ3 lo + ((k + 0 : Nat) : Int)).toNat) : Int) = ev ρ2 v := by

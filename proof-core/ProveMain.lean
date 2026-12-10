@@ -355,7 +355,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         .next { st with stack := after s :: tail }
       else
         let here := Lin.add lo (Lin.const (k : Int))
-        match wroteAt w here s.wrote with
+        match wroteAtWith s.facts w here s.wrote with
         | none => .err s!"a place: a byte of the run is not known written (run {runName}, offset {showRowSparse here}, phase {phase})"
         | some byte =>
           let oneByte : V Sym := do

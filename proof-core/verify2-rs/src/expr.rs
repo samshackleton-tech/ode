@@ -3126,6 +3126,28 @@ pub fn wrote_at(wrote_list: &[(String, Row, Row)], run_nm: &str, place_row: &Row
     None
 }
 
+/// Prefer a syntactic offset match across `wrote_list`; fall back to `facts.const_of` equality
+/// only on a syntactic miss (matches `Core.lean:wroteAtWith`).
+pub fn wrote_at_with(
+    facts: &FactList,
+    wrote_list: &[(String, Row, Row)],
+    run_nm: &str,
+    place_row: &Row,
+) -> Option<Row> {
+    if let Some(b_val) = wrote_at(wrote_list, run_nm, place_row) {
+        return Some(b_val);
+    }
+    for (w_nm, o_row, b_val) in wrote_list {
+        if w_nm == run_nm {
+            let d = r_sub(o_row, place_row);
+            if !d.v.is_empty() && facts.const_of(&d).map_or(false, |k| k.is_zero()) {
+                return Some(b_val.clone());
+            }
+        }
+    }
+    None
+}
+
 /// Verify `count` consecutive output bytes in `run_name` starting at `start` against the body
 /// `body` of an `(each body x_var 0 hi)` list definition.
 pub fn filled_bytes(
@@ -3142,7 +3164,7 @@ pub fn filled_bytes(
 ) -> Result<(), String> {
     for k_step in 0..count {
         let here = r_add(start, &r_const_u64(k_step as u64));
-        let Some(b_val) = wrote_at(&st.wrote, run_name, &here) else {
+        let Some(b_val) = wrote_at_with(&st.facts, &st.wrote, run_name, &here) else {
             return Err(format!("filled bytes: byte at offset +{k_step} not known written"));
         };
         let mut benv: HashMap<String, SpecVal> =

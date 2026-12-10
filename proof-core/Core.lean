@@ -3675,16 +3675,30 @@ def findOutNamed (name : String) : List (String × Nat × Nat) → Nat → Optio
   | [], _ => none
   | (x, _, n) :: more, k => if x == name then some (k, n) else findOutNamed name more (k + 1)
 
-/-- The byte known written at that place of the run `w`. -/
+/-- The byte known written at that place of the run `w` (syntactic offset match). -/
 def wroteAt (w : Nat) (place : Row) : List (Nat × Row × Row) → Option Row
   | [] => none
   | (w', o, x) :: more => if w' = w ∧ Lin.isConst (Lin.sub o place) = some 0 then some x else wroteAt w place more
+
+/-- Fallback byte lookup using `constOf facts` when no syntactic offset match exists in `wrote`. -/
+def wroteAtByFacts (facts : List Row) (w : Nat) (place : Row) : List (Nat × Row × Row) → Option Row
+  | [] => none
+  | (w', o, x) :: more =>
+    if w' = w ∧ constOf facts (Lin.sub o place) = some 0 then some x
+    else wroteAtByFacts facts w place more
+
+/-- The byte known written at that place of the run `w`: prefers a syntactic match over the whole
+list, falling back to `constOf facts` offset equality only on a syntactic miss. -/
+def wroteAtWith (facts : List Row) (w : Nat) (place : Row) (wrote : List (Nat × Row × Row)) : Option Row :=
+  match wroteAt w place wrote with
+  | some x => some x
+  | none => wroteAtByFacts facts w place wrote
 
 /-- The things of a list are what is known written at the places from `lo + k` on of the run `w`. -/
 def written (facts : List Row) (wrote : List (Nat × Row × Row)) (w : Nat) (lo : Row) : Nat → List Row → V Unit
   | _, [] => pure ()
   | k, v :: more =>
-    match wroteAt w (Lin.add lo (Lin.const (k : Int))) wrote with
+    match wroteAtWith facts w (Lin.add lo (Lin.const (k : Int))) wrote with
     | some x => do
       entail facts (Lin.sub x v)
       entail facts (Lin.sub v x)
@@ -3708,7 +3722,7 @@ def filled (ctx : Ctx) (env : List (String × SVal)) (x : String) (b : SExpr) (w
   | _, 0, s => pure s
   | k, count + 1, s => do
     let here := Lin.add lo (Lin.const (k : Int))
-    match wroteAt w here s.wrote with
+    match wroteAtWith s.facts w here s.wrote with
     | none => refuse "a place: a byte of the run is not known written"
     | some byte => do
       let (v, s) ← seval ctx ((x, .lin here) :: env) s b

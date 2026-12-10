@@ -18,7 +18,7 @@ use crate::expr::{
     assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of,
     entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num, eval_slist, expand_eq,
     filled_bytes, lanes_shown, linpre_row, quot_rem, range_shown, refute_dead,
-    suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg, wrote_at,
+    suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg, wrote_at, wrote_at_with,
 };
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
@@ -568,7 +568,7 @@ fn check_return_body(
             entail(&st_r.facts, &r_sub(&r_const_u64(out_len as u64), &hi_v), stream)?;
             for (k, v) in rows.iter().enumerate() {
                 let place = r_add(&lo_v, &r_const_u64(k as u64));
-                let Some(x) = wrote_at(&st_r.wrote, run_nm, &place) else {
+                let Some(x) = wrote_at_with(&st_r.facts, &st_r.wrote, run_nm, &place) else {
                     return Err("an `ensures`: a byte of the run is not known written".to_string());
                 };
                 entail_eq(&st_r.facts, &x, v, stream)?;
@@ -2345,6 +2345,35 @@ i 8 12 .ret
             r_exp.unwrap_err().contains("ensures list longer than output buffer"),
             "expected length-bound error"
         );
+    }
+
+    #[test]
+    fn wrote_at_with_prefers_syntactic_over_fact_fallback() {
+        use crate::arith::{r_const_i64, r_sub, r_var, FactList};
+        use crate::expr::wrote_at_with;
+
+        let v5 = r_var(5);
+        let c12 = r_const_i64(12);
+        let mut facts = FactList::new();
+        // Fact: v5 == 12 (v5 - 12 >= 0 and 12 - v5 >= 0).
+        facts.push(r_sub(&v5, &c12));
+        facts.push(r_sub(&c12, &v5));
+
+        // Earlier fact-equal entry (c12 -> 11) must NOT displace later syntactic entry (v5 -> 22).
+        let wrote_both = vec![
+            ("dst".to_string(), c12.clone(), r_const_i64(11)),
+            ("dst".to_string(), v5.clone(), r_const_i64(22)),
+        ];
+        assert_eq!(wrote_at_with(&facts, &wrote_both, "dst", &v5), Some(r_const_i64(22)));
+
+        // On syntactic miss, fact-equal entry matches.
+        let wrote_const = vec![("dst".to_string(), c12.clone(), r_const_i64(11))];
+        assert_eq!(wrote_at_with(&facts, &wrote_const, "dst", &v5), Some(r_const_i64(11)));
+        // Wrong run name refuses.
+        assert_eq!(wrote_at_with(&facts, &wrote_const, "other", &v5), None);
+        // Without the equality fact, symbolic lookup refuses.
+        let empty_facts = FactList::new();
+        assert_eq!(wrote_at_with(&empty_facts, &wrote_const, "dst", &v5), None);
     }
 }
 
