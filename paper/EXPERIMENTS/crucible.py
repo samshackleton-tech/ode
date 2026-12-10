@@ -98,12 +98,35 @@ def build_prereg_markdown(suite_path: pathlib.Path, dry_run_summary: str = "") -
     for b in ("proof-core/.lake/build/bin/odeverify", "proof-core/verify2-rs/target/release/ode-verify2"):
         if (ROOT / b).exists():
             pinned.append(b)
+    base_name = suite.get("baseline") or ""
+    base_line = f"- **Baseline:** `{base_name or '(none)'}`"
+    if base_name:
+        bp = ROOT / base_name
+        if not bp.is_file():
+            bp = ROOT / "paper" / "EXPERIMENTS" / base_name
+        if bp.is_file():
+            try:
+                with bp.open("r", encoding="utf-8") as bf:
+                    bj = json.load(bf)
+                btot = len(bj.get("cells") or [])
+                bsp = bj.get("strict_passes", 0)
+                bv2 = bj.get("verify2_passes", 0)
+                bnat = bj.get("native_passes", 0)
+                bcost = float(bj.get("total_cost_usd") or 0.0)
+                bwall = float(bj.get("wall_s") or 0.0)
+                base_line = (
+                    f"- **Baseline:** `{base_name}` "
+                    f"(exact JSON counts: strict=`{bsp}/{btot}`, verify2=`{bv2}/{btot}`, "
+                    f"native=`{bnat}/{btot}`, cost=`${bcost:.2f}`, wall=`{bwall:.1f}s`)"
+                )
+            except Exception:
+                pass
     lines = [
         f"# Pre-Registration: `{run_id}`",
         "",
         f"- **Run ID:** `{run_id}`",
         f"- **Suite JSON:** `{rel_suite}`",
-        f"- **Baseline:** `{suite.get('baseline', '(none)')}`",
+        base_line,
         f"- **Tasks:** `{', '.join(suite.get('tasks', []))}`",
         f"- **Models:** `{', '.join(suite.get('models', []))}`",
         f"- **Targets:** `{', '.join(suite.get('targets', []))}`",

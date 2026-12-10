@@ -18,7 +18,7 @@ From one unified `.ode` file, tools extract:
     `proof-core/statement.py` and `proof-core/prove.py`.
   - Per-target assembly bodies compiled through `lang/odec.py` into ELF objects.
 """
-import os, re, stat, sys
+import ast, os, re, stat, sys
 
 _FILE_DIGEST_CACHE = {}  # (abs_path, st_mtime_ns, st_size) -> (blake3_b32, raw_bytes)
 
@@ -717,7 +717,78 @@ def _select_hl_inline_impl(inl_rec, arch, variant=None, needs=()):
     return None
 
 
-def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=None):
+def _eval_scalar_const_ast(node, env):
+    """Evaluate a pure scalar integer constant AST node safely; return int or None."""
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.UnaryOp):
+        v = _eval_scalar_const_ast(node.operand, env)
+        if v is None:
+            return None
+        if isinstance(node.op, ast.UAdd):
+            return v
+        if isinstance(node.op, ast.USub):
+            return -v
+        return None
+    if isinstance(node, ast.BinOp):
+        l = _eval_scalar_const_ast(node.left, env)
+        r = _eval_scalar_const_ast(node.right, env)
+        if l is None or r is None:
+            return None
+        op = node.op
+        if isinstance(op, ast.Add):
+            return l + r
+        if isinstance(op, ast.Sub):
+            return l - r
+        if isinstance(op, ast.Mult):
+            return l * r
+        if isinstance(op, (ast.FloorDiv, ast.Div)):
+            return (l // r) if (r > 0 and l >= 0) else None
+        if isinstance(op, ast.Mod):
+            return (l % r) if (r > 0 and l >= 0) else None
+        if isinstance(op, ast.LShift):
+            return (l << r) if (0 <= r <= 64 and abs(l) < (1 << 64)) else None
+        if isinstance(op, ast.RShift):
+            return (l >> r) if (0 <= r <= 64 and l >= 0) else None
+        if isinstance(op, ast.BitAnd):
+            return (l & r) if (l >= 0 and r >= 0) else None
+        if isinstance(op, ast.BitOr):
+            return (l | r) if (l >= 0 and r >= 0) else None
+        if isinstance(op, ast.BitXor):
+            return (l ^ r) if (l >= 0 and r >= 0) else None
+        if isinstance(op, ast.Pow):
+            return (l ** r) if (0 <= r <= 64 and 0 <= l <= 16) else None
+    return None
+
+
+def _extract_scalar_consts(spec_defs):
+    """Return `{name: u64_int}` for scalar integer `const NAME = EXPR` declarations in `spec_defs`."""
+    env = {}
+    out = {}
+    for raw in (spec_defs or ()):
+        s = raw.strip() if isinstance(raw, str) else ""
+        m = re.match(r"^const\s+([A-Za-z_]\w*)\s*=\s*(.+)$", s, re.S)
+        if not m:
+            continue
+        cname, rhs = m.group(1), m.group(2).strip()
+        rhs = re.sub(r"//[^\n]*", "", rhs).strip()
+        if not rhs or rhs.startswith(("[", "{")):
+            continue
+        try:
+            tree = ast.parse(rhs, mode="eval")
+        except SyntaxError:
+            continue
+        val = _eval_scalar_const_ast(tree.body, env)
+        if type(val) is int:
+            env[cname] = val
+            if 0 <= val < (1 << 64):
+                out[cname] = val
+    return out
+
+
+def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=None, file_consts=None):
     """Lower every High-Level Ode implementation block deterministically into `odec` assembly + `hl_meta`,
     giving every `fn` (including `use`-imported top-level functions) Ode's fast calling convention
     with auto-derived exact `preserves` by default; only `c_abi_fn` (when packing for C FFI) uses C ABI.
@@ -959,6 +1030,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                     stack_budget=const_stk_budget,
                     on_stack=on_stack,
                     fn_line=fn_rec["line"],
+                    file_consts=file_consts,
                 )
 
             # A function with a variable that has no register is lowered on, with one declaration after
@@ -1793,13 +1865,16 @@ def _parse_single_unified(text, src="<ode>"):
             clauses_base_line = text.count("\n", 0, pclose + 1) + 1
             fn_ret_ty = None
             fn_cerr = None
-            m_frt = re.match(r"^\s*->\s*([A-Za-z0-9_]+)\s*", clauses_span)
+            m_frt = re.match(
+                r"^\s*->\s*([^\n{]+?)(?=\s*(?:\n|$|//|\b(?:requires|returns|ensures|writes|trace|stack|decreases|needs|preserves|clobbers|calling|for)\b))",
+                clauses_span,
+            )
             if m_frt:
-                fn_ret_ty = m_frt.group(1)
+                fn_ret_ty = m_frt.group(1).strip()
                 if fn_ret_ty not in ("u64", "u32", "u8", "number", "void"):
                     fn_cerr = (
                         f"{src}: line {line_no}: `fn {fname}`: unsupported return type `{fn_ret_ty}` "
-                        f"(expected u64, u32, u8, number, or void)"
+                        f"(expected u64, u32, u8, number, or void; to return multiple words, take a caller-provided output buffer parameter with `ensures out = ...`)"
                     )
                 clauses_base_line += clauses_span[:m_frt.end()].count("\n")
                 clauses_span = clauses_span[m_frt.end():]
@@ -2626,12 +2701,14 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     if not resolve_uses or not root_parsed["uses"]:
         all_inlines = [(arch, raw, lno) for arch, _, raw, lno in root_parsed["inlines"]]
         all_hl_inlines = list(root_parsed["hl_inlines"])
+        root_spec_raw = [raw for _, _, raw, _ in root_parsed["spec_defs"]]
         _lower_all_hl(
             root_parsed["fns"], root_parsed["data"], src,
             c_abi_fn=c_abi_fn, inlines=all_inlines, hl_inlines=all_hl_inlines,
+            file_consts=_extract_scalar_consts(root_spec_raw),
         )
         return {
-            "spec_defs": [raw for _, _, raw, _ in root_parsed["spec_defs"]],
+            "spec_defs": root_spec_raw,
             "data": root_parsed["data"],
             "inlines": [(arch, raw, lno) for arch, raw, lno in all_inlines if not ode_hl.is_hl_inline(raw)],
             "hl_inlines": all_hl_inlines,
@@ -2949,6 +3026,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         merged_fns, merged_data, src,
         c_abi_fn=c_abi_fn, inlines=merged_inlines, hl_inlines=merged_hl_inlines,
         own={f["name"] for f in root_fns},
+        file_consts=_extract_scalar_consts(merged_spec_defs),
     )
     return {
         "spec_defs": merged_spec_defs,
@@ -2983,6 +3061,7 @@ def parsed_for_auditable_inline(parsed, inl_rec, src="<ode>"):
         c_abi_fn=inl_rec["name"],
         inlines=parsed.get("inlines", ()),
         hl_inlines=other_inlines,
+        file_consts=_extract_scalar_consts(parsed.get("spec_defs")),
     )
     return {
         "spec_defs": list(parsed["spec_defs"]),
@@ -3042,6 +3121,22 @@ def _contract_text_for(fn_rec, impl, include_calling=False, src="<ode>"):
     return f"contract {fn_rec['symbol']}({fn_rec['params_text']}) {{\n    {body}\n}}"
 
 
+def _validate_generated_spec(full, src="<ode>"):
+    """Validate generated combined contract text via `ode.Spec`, clarifying generated line numbers."""
+    try:
+        return ode.Spec(full)
+    except ode.Err as exc:
+        msg = str(exc)
+        m = re.match(r"^line\s+(\d+):\s*(.*)$", msg)
+        if m:
+            gln = int(m.group(1))
+            flines = full.splitlines()
+            snippet = flines[gln - 1].strip() if 1 <= gln <= len(flines) else ""
+            snip_s = f" (`{snippet[:100]}`)" if snippet else ""
+            raise ode.Err(f"{src} (generated spec line {gln}{snip_s}): {m.group(2)}") from exc
+        raise
+
+
 def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, src="<ode>", fn_names=None):
     """Extract Ode specification text from a parsed unified `.ode` file.
 
@@ -3070,7 +3165,7 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
         blocks.append(ctext)
         full = "\n\n".join(blocks) + "\n"
         # Validate via kcheck/ode.py immediately so contract errors report cleanly
-        ode.Spec(full)
+        _validate_generated_spec(full, src=src)
         return full, fn_rec["symbol"]
 
     keep_set = set(fn_names) if fn_names is not None else None
@@ -3089,7 +3184,7 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
             continue
         blocks.append(_contract_text_for(fn_rec, impl, include_calling=include_calling, src=src))
     full = "\n\n".join(blocks) + "\n"
-    ode.Spec(full)
+    _validate_generated_spec(full, src=src)
     return full, None
 
 

@@ -1778,6 +1778,25 @@ class TestRunSuite(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ts._safe_path("run_dir", "../run.log")
 
+    def test_crucible14_classifier_and_prompt_rules(self):
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "refused in foo: a read that is neither of the frame nor of a run given",
+                1,
+            ),
+            "place_error",
+        )
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "foo.ode: line 10: `fn bar`: unsupported return type `4 u64` (expected u64, u32, u8, number, or void)",
+                1,
+            ),
+            "compile_or_parse_error",
+        )
+        self.assertIn("contracted helper `fn`s", run_suite.SYSTEM_PROMPT)
+
 
 if __name__ == "__main__":
     unittest.main()

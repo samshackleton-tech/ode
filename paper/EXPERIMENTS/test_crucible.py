@@ -142,6 +142,14 @@ class CrucibleCliTests(unittest.TestCase):
         for u in cold_jobs:
             self.assertNotIn(prop.name, u)
 
+    def test_prereg_auto_embeds_exact_baseline_counts(self):
+        suite_p = HERE / "suites" / "crucible14-huff-x25519-zfd-c264.json"
+        md = crucible.build_prereg_markdown(suite_p)
+        self.assertIn("results-crucible13-huff-x25519-zfd-c256.json", md)
+        self.assertIn("strict=`1/36`", md)
+        self.assertIn("verify2=`1/36`", md)
+        self.assertIn("native=`1/36`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1695,14 +1695,18 @@ def _subst_consts_expr(e, env):
     return _fold_expr(e, env, require_u64=True)
 
 
-def _fold_const_lets(stmts, arch=None):
-    """Fold pure immutable scalar constant `let m := <const>` bindings directly into `Num(k)` so
-    constant masks/shifts (`c & m`, `x >> sh`) use immediate operands and zero physical registers."""
+def _fold_const_lets(stmts, arch=None, init_consts=None):
+    """Fold pure immutable scalar constant `let m := <const>` bindings (and eligible file-level
+    `const NAME = INT` declarations via `init_consts`) directly into `Num(k)` so constant
+    masks/shifts (`c & m`, `x >> sh`) use immediate operands and zero physical registers."""
     mutated = _mutated_vars(stmts)
     const_vals = {}
+    base_consts = dict(init_consts) if init_consts else {}
 
     def _sub_cs(s, env):
         for k, v in env.items():
+            if k in base_consts and k not in const_vals:
+                continue
             s = re.sub(rf"(?<![\w$.]){re.escape(k)}(?![\w$])", str(v), s)
         return s
 
@@ -1712,6 +1716,7 @@ def _fold_const_lets(stmts, arch=None):
         for st in body:
             if isinstance(st, LetStmt):
                 if st.expr is None:
+                    cur.pop(st.name, None)
                     out.append(st)
                     continue
                 ex = _subst_consts_expr(st.expr, cur)
@@ -1721,6 +1726,7 @@ def _fold_const_lets(stmts, arch=None):
                         cur[st.name] = kv
                         const_vals[st.name] = kv
                         continue
+                cur.pop(st.name, None)
                 out.append(LetStmt(st.name, st.ty, ex, st.mutable, st.line, on_stack=st.on_stack))
             elif isinstance(st, AssignStmt):
                 out.append(AssignStmt(st.target, st.op, _subst_consts_expr(st.expr, cur), st.line))
@@ -1736,20 +1742,25 @@ def _fold_const_lets(stmts, arch=None):
             elif isinstance(st, WhileStmt):
                 out.append(WhileStmt(_subst_consts_expr(st.cond, cur), st.maintains, st.writes, st.decreases, walk(st.body, cur), st.line))
             elif isinstance(st, ForStmt):
-                out.append(ForStmt(st.var, _subst_consts_expr(st.lo, cur), _subst_consts_expr(st.hi, cur), st.step, st.unroll, st.maintains, st.writes, st.decreases, walk(st.body, cur), st.line, on_stack=st.on_stack))
+                body_env = dict(cur)
+                body_env.pop(st.var, None)
+                out.append(ForStmt(st.var, _subst_consts_expr(st.lo, cur), _subst_consts_expr(st.hi, cur), st.step, st.unroll, st.maintains, st.writes, st.decreases, walk(st.body, body_env), st.line, on_stack=st.on_stack))
             elif isinstance(st, ReturnStmt):
                 out.append(ReturnStmt(_subst_consts_expr(st.expr, cur) if st.expr is not None else None, st.line))
             elif isinstance(st, ExprStmt):
                 out.append(ExprStmt(_subst_consts_expr(st.expr, cur), st.line))
             elif isinstance(st, (JoinStmt, CheckStmt)):
                 out.append(type(st)([_sub_cs(f, cur) for f in st.facts], st.line))
-            elif isinstance(st, (BufStmt, BreakStmt, ContinueStmt, StackDeclStmt)):
+            elif isinstance(st, BufStmt):
+                cur.pop(st.name, None)
+                out.append(st)
+            elif isinstance(st, (BreakStmt, ContinueStmt, StackDeclStmt)):
                 out.append(st)
             else:
                 raise HLErr(f"internal: unhandled statement {type(st).__name__} in _fold_const_lets")
         return out
 
-    return walk(stmts, {}), const_vals
+    return walk(stmts, base_consts), const_vals
 
 
 def _expr_brief(e):

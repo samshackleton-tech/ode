@@ -688,6 +688,14 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
             f"- `{sc['cell_id']}`: {w_s}accounted={sc['accounted_s']}s (api={sc['api_s']}s, tool={sc['tool_s']}s), "
             f"cost=${sc['cost_usd']:.3f}, rounds={sc['rounds']}, pass={sc['strict_pass']}, native={sc['native_status']}"
         )
+    if dossier["meta_profile"].get("stragglers_rounds"):
+        lines += ["", "### Slowest Rounds (top 6 by api+tool)"]
+        for sr in dossier["meta_profile"]["stragglers_rounds"][:6]:
+            lines.append(
+                f"- `{sr['cell_id']}.r{sr['round']}`: api={sr['api_s']}s, tool={sr['tool_s']}s, "
+                f"ptok={sr['prompt_tokens']}, ctok={sr['completion_tokens']}, "
+                f"finish={sr['finish_reason']}, cat=`{sr['category']}`"
+            )
     if dossier["meta_profile"]["length_truncations"]:
         lines += ["", f"### Length / Token-Limit Truncations ({len(dossier['meta_profile']['length_truncations'])})"]
         for lt in dossier["meta_profile"]["length_truncations"]:
@@ -707,8 +715,14 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
             f"proof={pa['proof_bytes']} B, pack={pa['pack_s']}s, audit={pa['audit_s']}s, "
             f"native=`{pa['native_status']}` ({pa['native_detail']})"
         )
-    lines += ["", f"## C. Ranked Failure Clusters (showing top {min(max_clusters, len(dossier['failure_clusters']))} of {len(dossier['failure_clusters'])})"]
-    for cl in dossier["failure_clusters"][:max_clusters]:
+    shown_clusters = list(dossier["failure_clusters"][:max_clusters])
+    shown_ids = {cl["cluster_id"] for cl in shown_clusters}
+    for cl in dossier["failure_clusters"][max_clusters:]:
+        if cl["category"] == "other" and cl["cluster_id"] not in shown_ids:
+            shown_clusters.append(cl)
+            shown_ids.add(cl["cluster_id"])
+    lines += ["", f"## C. Ranked Failure Clusters (showing {len(shown_clusters)} of {len(dossier['failure_clusters'])})"]
+    for cl in shown_clusters:
         exs = ", ".join(f"`{e['ode_file'] or e['cell_id']}` (R{e['round']}{'*' if e['is_final'] else ''})" for e in cl["examples"])
         lines.append(
             f"- **`{cl['cluster_id']}`** [`{cl['category']}`] count={cl['count']} (final={cl['final_round_count']}) "

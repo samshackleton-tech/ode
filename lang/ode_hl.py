@@ -47,7 +47,7 @@ from hl_alloc import (
 # ---------------------------------------------------------------------------
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True, fn_line=1):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True, fn_line=1, file_consts=None):
         self.fn_name = fn_name
         self.fn_line = int(fn_line or 1)
         self.params = params          # [(name, kind_str)]
@@ -74,7 +74,11 @@ class HLLower:
         expanded = expand_unrolls(expanded, src)
         expanded = _hoist_nested_calls(expanded, self.fn_names, src)
         self.stmts = _alpha_rename_blocks(expanded, self.param_names)
-        self.stmts, self.const_vals = _fold_const_lets(self.stmts, arch=self.arch)
+        init_consts = (
+            {k: v for k, v in file_consts.items() if k not in self.param_set}
+            if file_consts else None
+        )
+        self.stmts, self.const_vals = _fold_const_lets(self.stmts, arch=self.arch, init_consts=init_consts)
         self._check_loop_guards()
         self._auto_carried_writes = self._carry_unmodified_writes()
         self.proof_clause_vars, self.loop_mutated_pre_vars = self._collect_storage_constraints()
@@ -211,9 +215,24 @@ class HLLower:
                         return True
             return False
 
-        def walk_seq(sts, active):
+        def _advance_for_write(w, loop_var, step):
+            wb, wkind, wis, wrhs = w
+            if wkind != "prefix" or step < 1:
+                return None
+            pat = re.compile(rf"(?<![\w$.]){re.escape(loop_var)}(?![\w$])")
+            if not pat.search(str(wis)):
+                return None
+            repl = f"({loop_var} + {step})"
+            new_is = pat.sub(repl, str(wis))
+            new_rhs = pat.sub(repl, str(wrhs))
+            adv_w = (wb, wkind, new_is, new_rhs)
+            adv_nvars = (_spec_idents(new_is) | _spec_idents(new_rhs)) - {wb}
+            return (adv_w, adv_nvars, [])
+
+        def walk_seq(sts, active, pending_adv=None):
             cur = dict(active)
-            for st in sts:
+            adv_map = dict(pending_adv) if pending_adv else {}
+            for idx, st in enumerate(sts):
                 if isinstance(st, (WhileStmt, ForStmt)):
                     wvars = _written_vars(st.body) | ({st.var} if isinstance(st, ForStmt) else set())
                     own_bufs = {w[0] for w in st.writes}
@@ -227,11 +246,22 @@ class HLLower:
                         st.writes.append(to_add[0])
                         added.append((st, 1))
                     inner_active = dict(cur)
+                    inner_pending = {}
+                    body_wvars = _written_vars(st.body)
                     for w in st.writes:
                         wb, _, wis, wrhs = w
                         nvars = (_spec_idents(wis) | _spec_idents(wrhs)) - {wb}
                         inner_active[wb] = (w, nvars, [])
-                    walk_seq(st.body, inner_active)
+                        if isinstance(st, ForStmt) and st.var not in body_wvars:
+                            write_idxs = [i for i, b in enumerate(st.body) if _stmts_write_buf([b], wb)]
+                            if write_idxs:
+                                last_w = write_idxs[-1]
+                                pre_mut = _written_vars(st.body[:last_w + 1]) - {st.var}
+                                if not (nvars & pre_mut):
+                                    adv_entry = _advance_for_write(w, st.var, st.step)
+                                    if adv_entry is not None:
+                                        inner_pending[wb] = (last_w, adv_entry)
+                    walk_seq(st.body, inner_active, pending_adv=inner_pending)
                     exit_facts = []
                     if isinstance(st, ForStmt) and st.step == 1 and not self._has_direct_break(st.body):
                         hi_lin = _linear_to_spec(st.hi)
@@ -267,6 +297,10 @@ class HLLower:
                         ef_v = set().union(*(fv for _, fv in ef)) if ef else set()
                         if _stmts_write_buf([st], wb) or ((nvars | ef_v) & wvars):
                             cur.pop(wb, None)
+                for wb, (last_w, adv_entry) in list(adv_map.items()):
+                    if idx == last_w:
+                        cur[wb] = adv_entry
+                        adv_map.pop(wb, None)
             return cur
 
         walk_seq(self.stmts, {})
@@ -1103,8 +1137,15 @@ class HLLower:
                 return
             if e.op in ("<<", ">>"):
                 if not isinstance(e.right, Num):
-                    raise HLErr(f"{self.src}: line {e.line}: shift amount must be a constant")
+                    raise HLErr(
+                        f"{self.src}: line {e.line}: shift amount `{_expr_brief(e.right)}` must be a "
+                        f"compile-time constant in `0..63` (use a `const`/`let` constant, `unroll`, or a small `if` ladder over concrete shift counts)"
+                    )
                 k = e.right.val
+                if k < 0 or k > 63:
+                    raise HLErr(
+                        f"{self.src}: line {e.line}: shift amount `{k}` out of range (must be in `0..63`)"
+                    )
                 if isinstance(e.left, Var) and self.var_loc.get(e.left.name, (None,))[0] == "reg":
                     lreg = self.var_loc[e.left.name][1]
                 else:
@@ -2863,7 +2904,7 @@ def _or(fix):
             for kind, text in fix]
 
 
-def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1):
+def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1, file_consts=None):
     """Parse and deterministically lower a High-Level Ode function body to `odec` assembly lines + metadata.
     `on_stack`: declarations, each `(name, line)` or `(name, line, role)`, taken as if `stack(ARCH) ` were written before them."""
     parser = HLParser(lines, first_line, src)
@@ -2882,14 +2923,14 @@ def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", f
                 local_on_stack.add((item[0], item[1]))
         if local_on_stack:
             _declared_on_stack(stmts, local_on_stack, arch)
-    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, fn_line=fn_line)
+    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, fn_line=fn_line, file_consts=file_consts)
     try:
         res = lowerer.lower()
     except HLErr as exc:
         if arch == "x86_64" and lowerer._alloc_scratch_regs and (
             "needs a temporary register" in str(exc) or "scratch pool" in str(exc)
         ):
-            lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, allow_x86_r11=False, fn_line=fn_line)
+            lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, allow_x86_r11=False, fn_line=fn_line, file_consts=file_consts)
             res = lowerer.lower()
         else:
             raise

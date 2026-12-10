@@ -521,6 +521,123 @@ fn f(a: n bytes, n: number)
         self.assertNotIn("make room for it", al_msg)
         self.assertIn("trial:", al_msg)
 
+    def test_crucible14_step78_consts_and_diagnostics(self):
+        import ode_tool, ode_unified
+        # 1. File-level scalar `const` folds into HL code (with param & local shadowing; >=2^64 skipped)
+        src_const = (
+            "const SH = 4\n"
+            "const MASK = (1 << 4) - 1\n"
+            "const HUGE = (1 << 64) + 7\n"
+            "def f(x) { (x / 16) + (x % 16) }\n"
+            "fn use_c(x: u64) -> u64\n"
+            "  returns f(x)\n"
+            "  trace depends on x\n"
+            "{\n"
+            "  return (x >> SH) + (x & MASK)\n"
+            "}\n"
+            "fn shadow_param(SH: u64) -> u64\n"
+            "  returns SH\n"
+            "  trace depends on SH\n"
+            "{\n"
+            "  return SH\n"
+            "}\n"
+            "fn shadow_local(x: u64) -> u64\n"
+            "  returns x\n"
+            "  trace depends on x\n"
+            "{\n"
+            "  var MASK: u64 := x\n"
+            "  return MASK\n"
+            "}\n"
+        )
+        p_c = ode_unified.parse_unified(src_const, src="<const>")
+        for arch in ("x86_64", "arm64"):
+            _, _, _, fns_v = ode_unified.target_source_view(p_c, arch, "<const>")
+            self.assertEqual(len(fns_v), 3)
+        # Non-constant and out-of-range shifts report exact expression and valid `0..63` range
+        src_sh_var = (
+            "fn bad_sh(x: u64, k: u64) -> u64\n  returns x\n  trace depends on x, k\n{\n  return x >> k\n}\n"
+        )
+        with self.assertRaises(ode_unified.UnifiedErr) as c_sh1:
+            ode_unified.target_source_view(ode_unified.parse_unified(src_sh_var, src="<sh>"), "x86_64", "<sh>")
+        self.assertIn("`k`", str(c_sh1.exception))
+        self.assertIn("0..63", str(c_sh1.exception))
+        src_sh_oor = (
+            "fn bad_sh2(x: u64) -> u64\n  returns x\n  trace depends on x\n{\n  return x >> 64\n}\n"
+        )
+        with self.assertRaises(ode_unified.UnifiedErr) as c_sh2:
+            ode_unified.target_source_view(ode_unified.parse_unified(src_sh_oor, src="<sh2>"), "x86_64", "<sh2>")
+        self.assertIn("`64`", str(c_sh2.exception))
+        self.assertIn("0..63", str(c_sh2.exception))
+
+        # 2. Multi-word return type `-> 4 u64` captures full span & suggests caller output buffer
+        src_mw = (
+            "fn bad_mw(x: u64) -> 4 u64\n  returns x\n  trace depends on x\n{\n  return x\n}\n"
+        )
+        with self.assertRaises(ode_unified.UnifiedErr) as c_mw:
+            ode_unified.parse_unified(src_mw, src="<mw>")
+        self.assertIn("`4 u64`", str(c_mw.exception))
+        self.assertIn("ensures out =", str(c_mw.exception))
+
+        # 3. Generated spec parse errors clearly label generated spec line number & snippet
+        import ode as kspec_ode
+        with self.assertRaises(kspec_ode.Err) as c_gs:
+            ode_unified._validate_generated_spec("const A = 1\ndef broken(x) { @ }\n", src="foo.ode")
+        self.assertIn("generated spec line 2", str(c_gs.exception))
+        self.assertIn("def broken(x)", str(c_gs.exception))
+
+        # 4. `need compare` passes goal_vars so constant-only spec `if`s (`tag == 5`) do NOT pollute
+        spec_cmp = (
+            "def helper(tag, q) {\n"
+            "  if tag == 5 then 0\n"
+            "  else if q == 5 then 1\n"
+            "  else 2\n"
+            "}\n"
+        )
+        contract_cmp = {"args": [("tag", "u64"), ("q", "u64")], "returns": ("call", "helper", [("var", "tag"), ("var", "q")])}
+        compiled_cmp = {
+            "f": {
+                "name": "f", "line_map": [{"pc": 0, "file": "<cmp>", "line": 10, "asm": "ret", "hl_src": "return r"}],
+                "hl_meta": {"loops": []}, "regs": {}, "frame": 0, "src": "<cmp>",
+            }
+        }
+        diag_cmp, _ = ode_tool.format_source_diagnostic(
+            compiled_cmp, 0, "f",
+            "need compare\ng -5 0 0 0 0 0 0 1\n",
+            target="x86_64", contract=contract_cmp, spec_text=spec_cmp,
+        )
+        self.assertIn("cannot decide:", diag_cmp)
+        self.assertIn("q == 5", diag_cmp)
+        self.assertNotIn("tag == 5", diag_cmp)
+
+        # 5. `ensures-return` maps verifier run `a0` -> source param `out` and suppresses scalar `returns` noise
+        h_er = ode_tool._diagnostic_hint(
+            "refused: a byte of the run is not known written (run a0, offset 0, phase ensures-return)",
+            target="x86_64",
+            info={"hl_meta": {"loops": [{"line": 12, "maintains": ["i <= 4"], "writes": []}]}, "line_map": [{"hl_src": "out[i] := 0"}]},
+            contract={"args": [("out", "4 bytes"), ("src", "4 bytes")]},
+            row={"line": 20, "asm": "ret", "hl_src": "return"},
+        )
+        self.assertIn("`out`", h_er)
+        self.assertNotIn("`a0`", h_er)
+        notes_er = ode_tool._obligation_site_notes(
+            "refused: a byte of the run is not known written (run a0, offset 0, phase ensures-return)",
+            "x86_64",
+            {"hl_meta": {"loops": [{"line": 12, "end_line": 16, "maintains": ["i <= 4"], "writes": []}]}},
+            {"line": 20, "asm": "ret", "hl_src": "return"},
+            None,
+        )
+        self.assertFalse(any("missing progress relation" in n for n in notes_er), notes_er)
+
+        # 6. `join maintains` fact-form quotes the exact offending `join` clause
+        h_jm = ode_tool._diagnostic_hint(
+            "refused: a use of a definition can only be said to be equal to a number",
+            target="x86_64",
+            info={"hl_meta": {"loops": []}},
+            contract=None,
+            row={"line": 42, "hl_src": "join maintains i <= 8, spec.zhl_w_valid(a, n) > 0"},
+        )
+        self.assertIn("spec.zhl_w_valid(a, n) > 0", h_jm)
+
 
 if __name__ == "__main__":
     unittest.main()

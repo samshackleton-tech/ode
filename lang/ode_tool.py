@@ -1252,7 +1252,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         if is_hl:
             return (
                 "hint: the specification tests these two for equality (`==`/`!=`) here; "
-                "follow the specification's `if` branch order (branch explicitly on finite tag values `0/1/2/3` before combined error guards), "
+                "follow the specification's `if` branch order (branch explicitly on each case guard before combined error paths), "
                 "use `if ... { ... } else { ... }` "
                 "(branchless `select(...)` merges paths and does not split facts for a spec `if`), "
                 "merge paths with `join maintains ...`, or add the relation to `maintains`"
@@ -1373,6 +1373,29 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                             break
                 if bad_cl:
                     break
+            if not bad_cl:
+                hl_src = str(row.get("hl_src") or "").strip()
+                m_jm = re.match(r"^join\s+maintains\s+(.+)$", hl_src)
+                if m_jm:
+                    parts, cur_p, dep = [], [], 0
+                    for ch in m_jm.group(1):
+                        if ch in "([":
+                            dep += 1
+                            cur_p.append(ch)
+                        elif ch in ")]":
+                            dep = max(0, dep - 1)
+                            cur_p.append(ch)
+                        elif ch == "," and dep == 0:
+                            parts.append("".join(cur_p))
+                            cur_p = []
+                        else:
+                            cur_p.append(ch)
+                    parts.append("".join(cur_p))
+                    for part in parts:
+                        ps = part.strip()
+                        if re.search(r"(?:<=|>=|<|>)", ps) and "(" in ps:
+                            bad_cl = ps
+                            break
         cl_note = f" (offending clause: `{bad_cl}`)" if bad_cl else ""
         return (
             f"hint: `maintains` and `join maintains` can only equate a `spec.def(...)` call (`v == spec.f(...)` or `spec.f(...) == K`), "
@@ -1533,6 +1556,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "a byte of the run is not known written" in reason:
         m_run = re.search(r"\(run\s+([A-Za-z_]\w*),\s*offset\s+(\d+),\s*phase\s+([^)]+)\)", reason)
         rnm = m_run.group(1) if m_run else "out"
+        m_nth = re.fullmatch(r"a(\d+)", rnm)
+        c_args = [arg for arg in (_cget(contract, "args") or ()) if isinstance(arg, (tuple, list)) and len(arg) == 2]
+        if m_nth and rnm not in [arg[0] for arg in c_args] and int(m_nth.group(1)) < len(c_args):
+            rnm = c_args[int(m_nth.group(1))][0]
         off_s = m_run.group(2) if m_run else "0"
         phase_s = m_run.group(3).strip() if m_run else ""
         if is_hl and phase_s == "ensures-return":
@@ -1782,7 +1809,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
             notes.append(
                 f"  obligation site: function return (after loop at line {lp_lns} — only loop `maintains` facts survive after a loop)"
             )
-            if lacks_progress:
+            if lacks_progress and "a byte of the run is not known written" not in reason:
                 lp0 = lacks_progress[0]
                 notes.append(
                     f"  missing progress relation: loop at line {lp0['line']} bounds counters/accumulators without linking them to the "
@@ -1882,11 +1909,18 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             # The row is a difference A - B that the specification tests for equality: what is missing is
             # which of the three cases holds, not the inequality the row happens to print as.
             out.append(f"  need compare (the facts in context, {arith['total_facts']} inequalities, do not settle a comparison the specification makes)")
+            gvars = []
             for g in arith["goals"]:
                 m = re.match(r"^(.*?) (>=|<=) (.*)$", g)
                 a, b = (m.group(1), m.group(3)) if m else (g, "0")
                 out.append(f"  cannot decide: is {a} equal to {b}, below it, or above it? (the proof needs one of the three to follow from the facts)")
-            spec_hits = _matching_spec_comparisons(spec_text, arith.get("raw_goals"), contract)
+                gvars.extend(re.findall(r"\(([A-Za-z_]\w*)\)", g))
+                for tok in re.findall(r"\b([A-Za-z_]\w*)\b", g):
+                    if not re.fullmatch(r"(?:v\d+|r\d+[a-z]*|x\d+|w\d+|rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp)", tok):
+                        gvars.append(tok)
+            spec_hits = _matching_spec_comparisons(
+                spec_text, arith.get("raw_goals"), contract, goal_vars=gvars
+            )
             if spec_hits:
                 out.append("  matching spec comparison(s):")
                 for sh in spec_hits:

@@ -498,6 +498,41 @@ class TestCruciblePostmortem(unittest.TestCase):
             ok_good, errs_good, _ = pm.validate_postmortem_gate(pm_dir)
             self.assertTrue(ok_good, errs_good)
 
+    def test_dossier_renders_round_stragglers_and_tail_other_clusters(self):
+        fake_dossier = {
+            "run_dir": "/tmp/fake_run",
+            "n_cells": 2, "n_rounds": 4, "n_failing_rounds": 4, "n_clusters": 2,
+            "median_cell_total_s": 50.0,
+            "required_dispositions": [],
+            "meta_profile": {
+                "by_model_task": [],
+                "stragglers_cells": [],
+                "stragglers_rounds": [{
+                    "cell_id": "t__m__x86_64__exp", "round": 3, "api_s": 120.5, "tool_s": 3.2,
+                    "prompt_tokens": 5000, "completion_tokens": 2000, "finish_reason": "stop", "category": "place_error",
+                }],
+                "length_truncations": [],
+            },
+            "native_anomalies": [],
+            "passing_anomalies": [],
+            "failure_clusters": [
+                {
+                    "cluster_id": "place_error_1", "category": "place_error", "count": 5, "final_round_count": 1,
+                    "tasks": ["t"], "models": ["m"], "targets": ["x86_64"], "signature": "sig1",
+                    "examples": [{"ode_file": "a.r1.ode", "cell_id": "a", "round": 1, "is_final": True}],
+                },
+                {
+                    "cluster_id": "other_tail_9", "category": "other", "count": 1, "final_round_count": 0,
+                    "tasks": ["t"], "models": ["m"], "targets": ["arm64"], "signature": "unclassified refusal",
+                    "examples": [{"ode_file": "b.r2.ode", "cell_id": "b", "round": 2, "is_final": False}],
+                },
+            ],
+        }
+        md = pm.format_dossier_markdown(fake_dossier, max_clusters=1)
+        self.assertIn("### Slowest Rounds", md)
+        self.assertIn("`t__m__x86_64__exp.r3`: api=120.5s", md)
+        self.assertIn("other_tail_9", md)
+
 
 if __name__ == "__main__":
     unittest.main()

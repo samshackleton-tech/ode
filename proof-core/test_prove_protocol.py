@@ -357,6 +357,73 @@ fn f_vec_join(out: 4 u32, b: 4 u32, x: number) -> u64
         order_mixed_t = prove._spec_open_order(meta_mixed, 13, prefer_chain=True)
         self.assertEqual(order_mixed_t, [12, 1, 0, 11, 10])
 
+    def test_spec_depth_hit_prunes_dead_branch_and_advances(self):
+        # Regression (Crucible 14 `zstd_frame_decode`): hitting Core.lean's 8-deep nesting cap
+        # while expanding a wrong `t open k` candidate must prune that branch in O(1) and try
+        # the next candidate in `open_order`, without adding `too many deep` to SPEC_LOCAL_REFUSALS.
+        self.assertFalse(
+            any("too many deep" in s for s in prove.SPEC_LOCAL_REFUSALS),
+            "too many deep must not be in SPEC_LOCAL_REFUSALS (causes 2^k t-hold blowup)",
+        )
+
+        # Positive 1 (direct depth-1 hit, e.g. `zstd_frame_decode` opening deep `checksum64` before `valid_frame`):
+        # d 0 immediately exceeds depth cap; d 1 succeeds.
+        asks_pos1 = []
+
+        def fake_ask_pos1(proof):
+            asks_pos1.append(list(proof))
+            if not proof:
+                return "need spec\no 0\nd 0 f_deep 1 0 1 0\nd 1 f_good 1 0 0 0\n"
+            if proof == ["t open 0"]:
+                return "refused: definitions opened one inside another, too many deep\n"
+            if proof == ["t open 1"]:
+                return "shown\n"
+            return "refused: unexpected proof path\n"
+
+        p = prove.Prover("", [], "", budget=100)
+        p.ask = fake_ask_pos1
+        done = p.solve([])
+        self.assertEqual(done, ["t open 1"])
+        self.assertIn(["t open 0"], asks_pos1)
+        self.assertFalse(p.hard_refusal)
+        self.assertLessEqual(len(asks_pos1), 4)
+
+        # Positive 2 (nested depth-2 hit): d 0 opens d 2 which hits depth cap at bud=2; d 1 opens d 3 and succeeds.
+        asks_pos2 = []
+
+        def fake_ask_pos2(proof):
+            asks_pos2.append(list(proof))
+            if not proof:
+                return "need spec\no 0\nd 0 f_deep 1 0 1 0\nd 1 f_good 1 0 0 0\n"
+            if proof == ["t open 0"]:
+                return "need spec\no 1\nd 2 f_inner 1 0 1 0\n"
+            if proof == ["t open 0", "t open 2"]:
+                return "refused: definitions opened one inside another, too many deep\n"
+            if proof == ["t open 1"]:
+                return "need spec\no 1\nd 3 f_ok 1 0 1 0\n"
+            if proof == ["t open 1", "t open 3"]:
+                return "shown\n"
+            return "refused: unexpected proof path\n"
+
+        p_nest = prove.Prover("", [], "", budget=100)
+        p_nest.ask = fake_ask_pos2
+        done_nest = p_nest.solve([])
+        self.assertEqual(done_nest, ["t open 1", "t open 3"])
+        self.assertIn(["t open 0", "t open 2"], asks_pos2)
+        self.assertFalse(p_nest.hard_refusal)
+
+        # Negative: every candidate exceeds depth cap -> returns None and preserves the depth refusal.
+        def fake_ask_neg(proof):
+            if not proof:
+                return "need spec\no 0\nd 0 f_deep0 1 0 1 0\nd 1 f_deep1 1 0 0 0\n"
+            return "refused: definitions opened one inside another, too many deep\n"
+
+        p2 = prove.Prover("", [], "", budget=100)
+        p2.ask = fake_ask_neg
+        done2 = p2.solve([])
+        self.assertIsNone(done2)
+        self.assertIn("too many deep", p2.last)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -481,6 +481,75 @@ fn count_into_out(out: 8 bytes, a: 4 bytes)
                 with self.assertRaises(ode_audit.PackProofError, msg=f"{tag} {arch}"):
                     self._pack(tag, bad_txt, "count_into_out", arch)
 
+    def test_07_for_post_store_advances_carried_writes_across_trailing_loop(self):
+        # Regression (Crucible 14 `zstd_huffman_literals` `make_column` & `rank_table`):
+        # when an outer `for` loop writes `out[i]` BEFORE a trailing read-only inner loop,
+        # carry `writes out[.. (i + step)] = ...` onto that inner loop (both x86_64 and arm64).
+        src_ok = """
+def sum_prefix(a, k) {
+    if k == 0 then 0
+    else sum_prefix(a, k - 1) + a[k - 1]
+}
+
+def fill_step1(a) { [a[i] for i in 0..4] }
+
+fn write_then_scan(out: 4 bytes, a: 4 bytes) -> u64
+    requires disjoint(out, a, 1)
+    ensures out = fill_step1(a)
+    trace depends on a
+{
+    var acc: u64 := 0
+    for i in 0..4
+        maintains acc <= i * 1020
+        writes out[.. i] = fill_step1(a)
+    {
+        out[i] := a[i]
+        var s: u64 := 0
+        for k in 0..4
+            maintains i < 4, s <= k * 255, s == sum_prefix(a, k)
+        {
+            s := s + a[k]
+        }
+        acc := acc + s
+    }
+    return acc
+}
+"""
+        # Positive: verify `ensures out = fill_step1(a)` (void fn, since byte-writing fns are void)
+        src_void = src_ok.replace("-> u64\n", "").replace("    return acc\n", "")
+        self._assert_shown("post_store_step1", src_void, "write_then_scan")
+
+        # Positive with `step 2` and 2 stores before trailing read-only loop:
+        src_step2 = """
+def fill_step2(a) { [a[i] for i in 0..4] }
+
+fn write_pair_then_scan(out: 4 bytes, a: 4 bytes)
+    requires disjoint(out, a, 1)
+    ensures out = fill_step2(a)
+    trace depends on a
+{
+    for i in 0..4 step 2
+        writes out[.. i] = fill_step2(a)
+    {
+        out[i] := a[i]
+        out[i + 1] := a[i + 1]
+        var dummy: u64 := 0
+        for k in 0..4
+            maintains i < 4, dummy <= k * 255
+        {
+            dummy := dummy + a[k]
+        }
+    }
+}
+"""
+        self._assert_shown("post_store_step2", src_step2, "write_pair_then_scan")
+
+        # Negative: omitting `out[i + 1]` before trailing loop must still be refused!
+        src_missing = src_step2.replace("        out[i + 1] := a[i + 1]\n", "")
+        for arch in ARCHES:
+            with self.assertRaises(ode_audit.PackProofError, msg=f"post_store_missing {arch}"):
+                self._pack("post_store_missing", src_missing, "write_pair_then_scan", arch)
+
 
 if __name__ == "__main__":
     unittest.main()

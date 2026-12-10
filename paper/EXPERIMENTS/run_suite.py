@@ -75,9 +75,10 @@ Rules:
 - Output the complete `.ode` source file inside a single fenced code block
   (` ```ode ... ``` `).
 - Correctness first, compact code always: write a clean, verified implementation
-  first, and factor repeated rounds/blocks into `inline fn` helpers or
-  `unroll k in 0..N { ... }` loops rather than copy-pasting hundreds of lines so your
-  entire `.ode` file stays compact and never hits the output token limit.
+  first, and factor repeated rounds/blocks or multi-stage sub-specs into small
+  contracted helper `fn`s, `inline fn` templates, or `unroll k in 0..N { ... }`
+  loops rather than copy-pasting hundreds of lines so your entire `.ode` file
+  stays compact and never hits the output token limit.
 - Do NOT modify the specification file; reference its definitions through the
   `use` alias shown in the task prompt.
 - If the compiler, prover, or verifier reports an error, diagnose it and return a
@@ -720,6 +721,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
             or "local buffer" in low
             or ("a write to a run given only to read" in low and ("constant offset" in low or "buf`" in low))
             or "a read of the frame where nothing was written" in low
+            or "a read that is neither of the frame nor of a run given" in low
             or "the frame does not hold what it held on first coming there" in low):
         return "place_error"
     if "a write to a run given only to read" in low:
@@ -741,6 +743,8 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "proof_step_mismatch"
     if "no rule for >>" in low or "no rule for <<" in low:
         return "spec_unsupported_op"
+    if "unsupported return type" in low:
+        return "compile_or_parse_error"
     if ("cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low
             or "does not read yet" in low or "a product of two unknowns" in low):
         return "unsupported_spec_or_hl"
@@ -1805,6 +1809,13 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         shutil.copy2(cand, out_dir / f"{cell_id}.ode")
                         shutil.copy2(out_o, out_dir / f"{cell_id}.o")
                         shutil.copy2(out_p, out_dir / f"{cell_id}.proof")
+                    elif not cell["strict_pass"]:
+                        cell["verify2_pass"] = v2_ok
+                        cell["verify2_detail"] = v2_msg
+                        cell["verify2_s"] = round(v2_s, 3)
+                        cell["native_status"] = nat_st
+                        cell["native_detail"] = nat_det
+                        cell["native_s"] = dt_nat
 
                     cell["rounds"].append(rec)
                     perf_tag = f" hot={cpb:.2f}cyc/B({perf.get('load_bytes')}B/it)" if cpb is not None else ""
