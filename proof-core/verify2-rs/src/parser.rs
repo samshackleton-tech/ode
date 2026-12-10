@@ -161,6 +161,9 @@ pub struct Place {
 }
 
 impl Place {
+    pub fn carries_output(&self) -> bool {
+        self.wrote.is_none()
+    }
     pub fn has_frame_off(&self, o: i64) -> bool {
         self.frame_vars.iter().any(|(_, off)| *off == o)
     }

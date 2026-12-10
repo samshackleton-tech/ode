@@ -11,7 +11,7 @@ use crate::arith::{
 };
 use crate::expr::{
     entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at,
-    sym_low, sym_quot, sym_split, w_known_or, EACH_DEEP,
+    sym_low, sym_quot, sym_split, w_known_or, DEEP,
 };
 use crate::parser::{ProofStream, SExpr};
 use crate::state::{FlagRel, FnCtx, FrameRun, SymState};
@@ -496,7 +496,7 @@ fn byte_contract(ctx: &FnCtx<'_>, w: usize) -> bool {
     ctx.fn_decl
         .ensures
         .iter()
-        .any(|(erun, _, _, eval_e)| erun == nm && is_byte_ensure_value(ctx, EACH_DEEP, eval_e))
+        .any(|(erun, _, _, eval_e)| erun == nm && is_byte_ensure_value(ctx, DEEP, eval_e))
 }
 
 fn store_byte_mode(ctx: &FnCtx<'_>, w: usize, onm: &str, st: &SymState, off: &Row) -> bool {

@@ -387,7 +387,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             | .error msg => .err msg
             | .ok ((f', vs, s1), it1) =>
               let matchedRange := match s1.range with
-                | some rg => if rg.f == f' then some rg else none
+                | some rg => if rg.w == w && rg.f == f' then some rg else none
                 | none => none
               match matchedRange with
               | some rg =>

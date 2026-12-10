@@ -19,7 +19,7 @@ use crate::expr::{
     entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num, eval_slist, expand_eq,
     filled_bytes, is_each_def, lanes_shown, linpre_row, quot_rem, range_shown, refute_dead,
     resolve_each_call, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg, wrote_at,
-    wrote_at_with, EACH_DEEP,
+    wrote_at_with, DEEP,
 };
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
@@ -185,7 +185,7 @@ fn check_arrival(
             ));
         }
     }
-    if pl.wrote.is_none() {
+    if pl.carries_output() {
         for e in &first.wrote {
             if !arr_st.wrote.contains(e) {
                 return Err(format!(
@@ -331,7 +331,7 @@ fn build_join_first(
         .filter(|fr| !pl.is_dropped_frame_run(fr.off, fr.len) && frame_run_scoped(bn, fr))
         .cloned()
         .collect();
-    first_j.wrote = if pl.wrote.is_none() {
+    first_j.wrote = if pl.carries_output() {
         base_st
             .wrote
             .iter()
@@ -341,7 +341,7 @@ fn build_join_first(
     } else {
         Vec::new()
     };
-    first_j.range = if pl.wrote.is_none() && base_st.range == st.range {
+    first_j.range = if pl.carries_output() && base_st.range == st.range {
         base_st.range.clone()
     } else {
         None
@@ -368,7 +368,7 @@ fn build_join_first(
 
 fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     let mut g = src.clone();
-    if pl.wrote.is_some() {
+    if !pl.carries_output() {
         g.wrote.clear();
         g.range = None;
     }
@@ -582,7 +582,7 @@ fn check_return_body(
         let each_outer = val_e.as_list().and_then(|val_items| {
             if val_items.len() >= 2 && val_items[0].as_atom() == Some("call") {
                 let f_name = val_items[1].as_atom()?;
-                if is_each_def(ctx, EACH_DEEP, f_name) {
+                if is_each_def(ctx, DEEP, f_name) {
                     Some((f_name, &val_items[2..]))
                 } else {
                     None
@@ -617,7 +617,7 @@ fn check_return_body(
         let (f_name, vs) = resolve_each_call(
             ctx,
             "an `ensures`: no list made thing by thing",
-            EACH_DEEP,
+            DEEP,
             &ret_env,
             st_r,
             outer_f,
@@ -630,7 +630,10 @@ fn check_return_body(
         if hi_n > out_len {
             return Err("ensures list longer than output buffer".to_string());
         }
-        let matched_range = st_r.range.clone().filter(|rg| rg.f_name == f_name);
+        let matched_range = st_r
+            .range
+            .clone()
+            .filter(|rg| rg.run_name == *run_nm && rg.f_name == f_name);
         if let Some(ref rg) = matched_range {
             if vs != rg.args {
                 return Err("ensures range arguments do not match loop place".to_string());

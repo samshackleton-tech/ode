@@ -1353,8 +1353,8 @@ theorem symEnsure_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           simp only [hrg] at h
           split at h
           next hrf =>
-            have hrf : rg.f = f' := by simpa using hrf
-            rw [← hrf] at hres
+            have hrf : rg.w = w ∧ rg.f = f' := by simpa using hrf
+            rw [← hrf.2] at hres
             obtain ⟨ρ2, c2, hh⟩ := symEnsureRange_sound E hw hrg hres bd1 rv1 h c1.holds c1.wf hb1 hv1 henv1 hmem
             exact ⟨ρ2, c1.then c2, hh⟩
           next =>

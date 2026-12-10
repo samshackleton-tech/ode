@@ -25,7 +25,7 @@ def _pack(src, fn_name, target="x86_64"):
         src_p = os.path.join(td, "t.ode")
         with open(src_p, "w", encoding="utf-8") as f:
             f.write(src)
-        return ode_audit.pack_verified(
+        res = ode_audit.pack_verified(
             src_p,
             out_obj=os.path.join(td, "t.o"),
             out_proof=os.path.join(td, "t.proof"),
@@ -34,6 +34,13 @@ def _pack(src, fn_name, target="x86_64"):
             c_abi=True,
             verifier=VERIFIER,
         )
+        if res.get("verdict") != "shown":
+            raise RuntimeError(f"verdict={res.get('verdict')} verifiers={res.get('verifiers')}")
+        if VERIFIER == "both":
+            for v in ("odeverify", "verify2"):
+                if not res.get("verifiers", {}).get(v, {}).get("ok"):
+                    raise RuntimeError(f"{v} failed: {res.get('verifiers')}")
+        return res
 
 
 def _pack_refused(src, fn_name, target="x86_64"):
@@ -320,6 +327,32 @@ fn sneaky_clobber_wrote(dst: 2 bytes, x: u64)
                             verifier="odeverify",
                         )
                     self.assertIn("output byte written before", str(ctx.exception))
+
+    def test_09_second_output_explicit_bytes_not_blocked_by_first_output_same_leaf_range(self):
+        """A completed loop range on output `a` with leaf `leaf` must NOT block `ensures b = wrap()`
+        (forwarding to `leaf`) when `b` was filled via explicit byte stores."""
+        src = """
+def leaf(v) { [v for i in 0..2] }
+def wrap(v) { leaf(v) }
+
+fn two_outs(a: 2 bytes, b: 2 bytes, v: u8)
+  requires disjoint(a, b, 1)
+  ensures a = leaf(v)
+  ensures b = wrap(v)
+  trace depends on v
+{
+  for i in 0..2
+    writes a[.. i] = leaf(v)
+  {
+    a[i] := v
+  }
+  b[0] := v
+  b[1] := v
+}
+"""
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                _pack(src, "two_outs", target=arch)
 
 
 if __name__ == "__main__":

@@ -223,7 +223,7 @@ High-Level Ode lowers statements deterministically in written order with lexical
 ]
 
 #with_note([
-  *Output-buffer loops:* Header `writes out` grants write permission and `ensures out = f(args)` states the whole byte-list result (`[expr for i in 0..N]`); loop `writes out[.. j] = f(args)` records the proved prefix (whole result `def` on the right; a later runtime loop must carry `writes` too; `<= 64` tail stores after `writes out[.. j]` or head stores before `writes out[j ..]`).
+  *Output-buffer loops:* Header `writes out` grants write permission and `ensures out = f(args)` states the whole byte-list result (`[expr for i in 0..N]`, or a forwarding `def` reaching one); loop `writes out[.. j] = f(args)` records the proved prefix (`<= 64` tail stores after `writes out[.. j]` or head stores before `writes out[j ..]`). Loops that do not write `out` preserve prior `writes` ranges and explicit output bytes natively (do not repeat `writes` on a read-only loop).
 ])[
   `maintains` takes pure spec expressions (no `.u32`/`.u64` code loads), scaling bounds (`acc <= K * i`), and progress (`pred(buf, 0, n) == pred(buf, i, n)`). To reuse multiple words from one helper call, fill a local `buf tmp[N] align 8` (`8|N`) via `ensures dst = f(args)` (`[g(..., i) for i in 0..N]`), load `tmp.u64`/`tmp.u32`, and bind them in `place { ... }`. Use `unroll r in 0..N { ... }` for fixed round loops over `buf`s.
 ]

@@ -3177,12 +3177,21 @@ def argsCouldMatch : List SVal → List SVal → Bool
   | [], [] => true
   | _, _ => false
 
-/-- Deterministic score for pairing two same-name, same-arity calls: prefer compatible pairs
-(`argsCouldMatch`) over incompatible ones, then maximize syntactically equal arguments. -/
-def pairScore (a b : SCall) : Nat :=
-  (if argsCouldMatch a.args b.args then 1000000 else 0) + sameArgMatches a.args b.args
+/-- Whether a place carries prior output bytes (`s.wrote`) and range (`s.range`) across it. -/
+abbrev Place.carriesOutput (p : Place) : Bool := p.wrote.isNone
 
-/-- Pick the best same-name, same-arity pair `(a, b)` with `a ∈ r1` and `b ∈ r2` by `pairScore`
+/-- Lexicographic key for two same-name calls: compatible arguments beat non-compatible, then more
+syntactically equal arguments win. -/
+def pairKey (a b : SCall) : Bool × Nat :=
+  (argsCouldMatch a.args b.args, sameArgMatches a.args b.args)
+
+/-- Whether `(a, b)` strictly outranks `(ba, bb)` under `pairKey`. -/
+def pairBetter (a b ba bb : SCall) : Bool :=
+  let (ca, ma) := pairKey a b
+  let (cb, mb) := pairKey ba bb
+  (ca && !cb) || (ca == cb && ma > mb)
+
+/-- Pick the best same-name, same-arity pair `(a, b)` with `a ∈ r1` and `b ∈ r2` by `pairKey`
 (ties broken in favor of the earlier pair in `r1 × r2`, so direct `(c, c')` wins exact ties). -/
 def bestSamePair (r1 r2 : List SCall) : Option (SCall × SCall) :=
   r1.foldl (fun best a =>
@@ -3191,7 +3200,7 @@ def bestSamePair (r1 r2 : List SCall) : Option (SCall × SCall) :=
         match best with
         | none => some (a, b)
         | some (ba, bb) =>
-          if pairScore a b > pairScore ba bb then some (a, b) else best
+          if pairBetter a b ba bb then some (a, b) else best
       else best) best) none
 
 /-- Check whether two call equivalence classes `r1` and `r2` share a compatible same-name,
@@ -3923,7 +3932,7 @@ def symEnsure (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) :
         let (f', vs, s) ← resolveEachCall ctx "an `ensures`: no list made thing by thing" DEEP env s e.value
         match s.range with
         | some rg =>
-          if rg.f == f' then symEnsureRange ctx env s e w rg vs
+          if rg.w == w && rg.f == f' then symEnsureRange ctx env s e w rg vs
           else if rg.w == w && rg.fromStart && s.wrote.isEmpty then
             symEnsureRangeEquiv ctx env s e w n rg f' vs
           else symEnsureFilled ctx env s e w n f' vs
@@ -7229,8 +7238,8 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
     frameRuns := s.frameRuns,
     bytes := s.bytes, spec := s.spec,
     nvars := fBase + gSlots.length,
-    wrote := if p.wrote.isNone then s.wrote else [],
-    range := if p.wrote.isNone then s.range else none,
+    wrote := if p.carriesOutput then s.wrote else [],
+    range := if p.carriesOutput then s.range else none,
     tab := s.tab,   -- (kept vector registers from `first.vec` survive; other vectors are said by the place's lanes)
     vec := s.vec,
     vecIntact := s.vecIntact,
@@ -7419,8 +7428,8 @@ def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s :
   else
   if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the {kind} {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
   else if !(first.frameRuns.all fun fr => s.frameRuns.contains fr) then refuse s!"at the {kind} {p.pc} a local buffer written before the {kind} was modified"
-  else if p.wrote.isNone && !(first.wrote.all fun e => s.wrote.contains e) then refuse s!"at the {kind} {p.pc} an output byte written before the {kind} was modified"
-  else if p.wrote.isNone && !rangeMatches first.range s.range then refuse s!"at the {kind} {p.pc} an output range written before the {kind} was modified"
+  else if p.carriesOutput && !(first.wrote.all fun e => s.wrote.contains e) then refuse s!"at the {kind} {p.pc} an output byte written before the {kind} was modified"
+  else if p.carriesOutput && !rangeMatches first.range s.range then refuse s!"at the {kind} {p.pc} an output range written before the {kind} was modified"
   else if !(frameVarsPresent p.frameVars s) then refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
   else if !(first.vecIntact.all s.vecIntact.contains) then refuse vecMsg
   else if !(first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) then
@@ -7544,8 +7553,8 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
       reg := fun r => if p.keep.contains r then s.reg r else base.reg r,
       frame := fr,
       frameRuns := frRuns,
-      wrote := if p.wrote.isNone then base.wrote.filter s.wrote.contains else [],
-      range := if p.wrote.isNone && base.range == s.range then base.range else none,
+      wrote := if p.carriesOutput then base.wrote.filter s.wrote.contains else [],
+      range := if p.carriesOutput && base.range == s.range then base.range else none,
       tab := firstTab,
       vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,

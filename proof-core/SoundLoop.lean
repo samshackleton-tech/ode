@@ -1038,7 +1038,7 @@ theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (firs
           (fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩),
           (fun f m => SFact.bounded_mono le (wf.spec f m)),
           (fun w o x m => by
-            simp only [Sym.general] at m
+            simp only [Sym.general, Place.carriesOutput] at m
             cases hw : pl.wrote with
             | none =>
               simp only [hw, Option.isNone_none, ↓reduceIte] at m
@@ -1048,7 +1048,7 @@ theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (firs
            wf.words.rotrs, (fun w j i h => by simp [Sym.general] at h), fun _ _ h => nomatch h⟩,
           fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
           fun rg h => by
-            simp only [Sym.general] at h
+            simp only [Sym.general, Place.carriesOutput] at h
             cases hw : pl.wrote with
             | none =>
               simp only [hw, Option.isNone_none, ↓reduceIte] at h
@@ -1116,7 +1116,7 @@ theorem general_holds {ctx : Ctx} {s0 : State} (pl : Place) {first : Sym} (wf : 
   refine ⟨hentry, ⟨hdata, A.data.2⟩, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
     (fun fr m => FrameRun.holds_agree (wf.frameRuns fr m) ag (A.frameRuns fr m)), ?_, Hg.bytes, Hg.spec, A.mem,
     (fun w o x m => by
-      simp only [Sym.general] at m
+      simp only [Sym.general, Place.carriesOutput] at m
       cases hw : pl.wrote with
       | none =>
         simp only [hw, Option.isNone_none, ↓reduceIte] at m
@@ -1134,7 +1134,7 @@ theorem general_holds {ctx : Ctx} {s0 : State} (pl : Place) {first : Sym} (wf : 
      (fun w j i m => by simp [Sym.general] at m), fun _ _ h => nomatch h⟩,
     Hg.known,
     (fun rg h => by
-      simp only [Sym.general] at h
+      simp only [Sym.general, Place.carriesOutput] at h
       cases hw : pl.wrote with
       | none =>
         simp only [hw, Option.isNone_none, ↓reduceIte] at h
@@ -1445,11 +1445,11 @@ private theorem arriveCommon_checks {ctx : Ctx} {kind again vecMsg : String} {pl
     · exact fun o v m => List.contains_iff_mem.mp (List.all_eq_true.mp h3 (o, v) m)
     · exact fun fr m => List.contains_iff_mem.mp (List.all_eq_true.mp h4 fr m)
     · intro hwn e me
-      rw [hwn] at h4w
+      simp only [Place.carriesOutput, hwn] at h4w
       have h4w' : (first.wrote.all fun e => s.wrote.contains e) = true := by simpa using h4w
       exact List.contains_iff_mem.mp (List.all_eq_true.mp h4w' e me)
     · intro hwn rg hrg
-      rw [hwn, hrg] at h4r
+      simp only [Place.carriesOutput, hwn, hrg] at h4r
       simpa [rangeMatches] using h4r
     · exact fun r m => List.contains_iff_mem.mp (List.all_eq_true.mp h6 r m)
     · intro hne
@@ -1561,8 +1561,8 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
       reg := fun r => if pl.keep.contains r then s.reg r else base.reg r,
       frame := s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars),
       frameRuns := frRuns,
-      wrote := if pl.wrote.isNone then base.wrote.filter s.wrote.contains else [],
-      range := if pl.wrote.isNone && base.range == s.range then base.range else none,
+      wrote := if pl.carriesOutput then base.wrote.filter s.wrote.contains else [],
+      range := if pl.carriesOutput && base.range == s.range then base.range else none,
       tab := firstTab,
       vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,
@@ -1622,6 +1622,7 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
         simp only [Bool.and_eq_true] at h1
         exact h1.2)), wfb.facts, wfb.bytes, wfb.spec,
       (fun w o x m => by
+        simp only [Place.carriesOutput] at m
         cases hw : pl.wrote with
         | none =>
           simp only [hw, Option.isNone_none, ↓reduceIte] at m
@@ -1689,7 +1690,7 @@ theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : S
     (by simp only [Sym.general, hby]; exact Hg.bytes), (by simp only [Sym.general, hsp]; exact Hg.spec),
     A.mem,
     (fun w o x m => by
-      simp only [Sym.general] at m
+      simp only [Sym.general, Place.carriesOutput] at m
       cases hw : pl.wrote with
       | none =>
         simp only [hw, Option.isNone_none, ↓reduceIte] at m
@@ -1709,7 +1710,7 @@ theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : S
       simp only [Sym.general, Sym.terms, hkn] at mk ⊢
       exact Known.holds_mono (wfb.known k mk) agb wfb.words.table wfb.words.atoms htab (Hb.known k mk)),
     (fun rg h => by
-      simp only [Sym.general] at h
+      simp only [Sym.general, Place.carriesOutput] at h
       cases hw : pl.wrote with
       | none =>
         simp only [hw, Option.isNone_none, ↓reduceIte] at h

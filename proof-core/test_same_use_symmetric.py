@@ -23,7 +23,7 @@ def _pack(src, fn_name, target="x86_64"):
         src_p = os.path.join(td, "t.ode")
         with open(src_p, "w", encoding="utf-8") as f:
             f.write(src)
-        return ode_audit.pack_verified(
+        res = ode_audit.pack_verified(
             src_p,
             out_obj=os.path.join(td, "t.o"),
             out_proof=os.path.join(td, "t.proof"),
@@ -32,6 +32,13 @@ def _pack(src, fn_name, target="x86_64"):
             c_abi=True,
             verifier=VERIFIER,
         )
+        if res.get("verdict") != "shown":
+            raise RuntimeError(f"verdict={res.get('verdict')} verifiers={res.get('verifiers')}")
+        if VERIFIER == "both":
+            for v in ("odeverify", "verify2"):
+                if not res.get("verifiers", {}).get(v, {}).get("ok"):
+                    raise RuntimeError(f"{v} failed: {res.get('verifiers')}")
+        return res
 
 
 def _pack_refused(src, fn_name, target="x86_64"):

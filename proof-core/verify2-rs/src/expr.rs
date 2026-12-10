@@ -333,24 +333,27 @@ fn args_could_match(a: &[SpecVal], b: &[SpecVal]) -> bool {
                 true
             }
         }
+        // Note: booleans are represented as `SpecVal::Row(0/1)`, covered above.
         (SpecVal::Buf(b1), SpecVal::Buf(b2)) => b1 == b2,
         _ => true,
     })
 }
 
-fn pair_score(a: &[SpecVal], b: &[SpecVal]) -> usize {
-    let compat = if args_could_match(a, b) { 1_000_000 } else { 0 };
-    compat + a.iter().zip(b.iter()).filter(|(x, y)| x == y).count()
+fn pair_key(a: &[SpecVal], b: &[SpecVal]) -> (bool, usize) {
+    (
+        args_could_match(a, b),
+        a.iter().zip(b.iter()).filter(|(x, y)| x == y).count(),
+    )
 }
 
 fn best_same_pair<'a>(r1: &'a [SpecVal], r2: &'a [SpecVal]) -> Option<(&'a [SpecVal], &'a [SpecVal])> {
-    let mut best: Option<(&'a [SpecVal], &'a [SpecVal], usize)> = None;
+    let mut best: Option<(&'a [SpecVal], &'a [SpecVal], (bool, usize))> = None;
     for a in r1 {
         let SpecVal::Call(fa, aa) = a else { continue };
         for b in r2 {
             let SpecVal::Call(fb, bb) = b else { continue };
             if fa == fb && aa.len() == bb.len() {
-                let sc = pair_score(aa, bb);
+                let sc = pair_key(aa, bb);
                 if best.map_or(true, |(_, _, bs)| sc > bs) {
                     best = Some((aa.as_slice(), bb.as_slice(), sc));
                 }
@@ -3027,17 +3030,20 @@ pub fn suppose_lanes_cells(ctx: &FnCtx<'_>, pl: &Place, st_p: &mut SymState) -> 
     Ok(())
 }
 
-pub const EACH_DEEP: usize = 8;
+pub const DEEP: usize = 8;
+
+/// Built-in names (`len` + `Contract.own`) that never expand as user `each` definitions.
+fn is_builtin_each_skip(name: &str) -> bool {
+    matches!(
+        name,
+        "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "number.le"
+    )
+}
 
 /// Syntactically check whether `f_name` reaches an `(each b x 0 hi)` (`0 <= hi`) definition
 /// through at most `fuel` forwarding calls (excluding `len` and `own`). Pure `bool`.
 pub fn is_each_def(ctx: &FnCtx<'_>, fuel: usize, f_name: &str) -> bool {
-    if fuel == 0
-        || matches!(
-            f_name,
-            "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "number.le"
-        )
-    {
+    if fuel == 0 || is_builtin_each_skip(f_name) {
         return false;
     }
     let Some(def) = ctx.defs.get(f_name) else {
@@ -3080,12 +3086,7 @@ pub fn resolve_each_call<'a>(
     arg_exprs: &'a [SExpr],
     stream: &mut ProofStream<'_>,
 ) -> Result<(&'a str, Vec<SpecVal>), String> {
-    if fuel == 0
-        || matches!(
-            f_name,
-            "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "number.le"
-        )
-    {
+    if fuel == 0 || is_builtin_each_skip(f_name) {
         return Err(err_msg.to_string());
     }
     let Some(def) = ctx.defs.get(f_name) else {
@@ -3301,7 +3302,7 @@ fn eval_place_wrote_args<'a>(
     };
     let lo_val = eval_sexpr_num(ctx, &pw.lo_expr, penv, st, Some(stream))?;
     let err_msg = "a place says what is written by what is no list made thing by thing from 0 on";
-    let (f_res, vs) = resolve_each_call(ctx, err_msg, EACH_DEEP, penv, st, &pw.f_name, &pw.arg_exprs, stream)?;
+    let (f_res, vs) = resolve_each_call(ctx, err_msg, DEEP, penv, st, &pw.f_name, &pw.arg_exprs, stream)?;
     Ok((out_len, lo_val, f_res, vs))
 }
 
