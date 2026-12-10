@@ -424,6 +424,26 @@ fn f_vec_join(out: 4 u32, b: 4 u32, x: number) -> u64
         self.assertIsNone(done2)
         self.assertIn("too many deep", p2.last)
 
+        # Positive 3 (`t carry` path): depth hit inside a `t carry` trial must not escape or abort `need spec`.
+        self.assertFalse(hasattr(prove, "_SpecDepthHit"))
+
+        def fake_ask_carry(proof):
+            if not proof:
+                return "need spec\no 0\nh 1\ny 0\nd 0 f_good 1 0 0 0\n"
+            if proof == ["t carry 0"]:
+                return "need spec\no 1\nd 1 f_deep 1 0 1 0\n"
+            if proof == ["t carry 0", "t open 1"]:
+                return "refused: definitions opened one inside another, too many deep\n"
+            if proof == ["t open 0"]:
+                return "shown\n"
+            return "refused: unexpected proof path\n"
+
+        p3 = prove.Prover("", [], "", budget=100)
+        p3.ask = fake_ask_carry
+        done3 = p3.solve([])
+        self.assertEqual(done3, ["t open 0"])
+        self.assertFalse(p3.hard_refusal)
+
 
 if __name__ == "__main__":
     unittest.main()

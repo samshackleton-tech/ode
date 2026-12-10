@@ -523,11 +523,11 @@ fn f(a: n bytes, n: number)
 
     def test_crucible14_step78_consts_and_diagnostics(self):
         import ode_tool, ode_unified
-        # 1. File-level scalar `const` folds into HL code (with param & local shadowing; >=2^64 skipped)
+        # 1. File-level scalar `const` folds via kcheck/ode.py (with shadowing; >u64, bignum chain, nat underflow, Python `**` skipped)
         src_const = (
             "const SH = 4\n"
-            "const MASK = (1 << 4) - 1\n"
-            "const HUGE = (1 << 64) + 7\n"
+            "const MASK = 16 - 1\n"
+            "const HUGE = 18446744073709551616 + 7\n"
             "def f(x) { (x / 16) + (x % 16) }\n"
             "fn use_c(x: u64) -> u64\n"
             "  returns f(x)\n"
@@ -550,9 +550,21 @@ fn f(a: n bytes, n: number)
             "}\n"
         )
         p_c = ode_unified.parse_unified(src_const, src="<const>")
+        ode_unified.extract_spec(p_c, target_key="x86_64", src="<const>")
         for arch in ("x86_64", "arm64"):
             _, _, _, fns_v = ode_unified.target_source_view(p_c, arch, "<const>")
             self.assertEqual(len(fns_v), 3)
+        # Bignum chain (`C0=2, C1=C0*C0, ... C34`) and intermediate-overflow (`(2^64-1)*2/4`) stay bounded
+        bignum_defs = ["const C0 = 2"] + [f"const C{i} = C{i-1} * C{i-1}" for i in range(1, 35)]
+        bc = ode_unified._extract_scalar_consts(bignum_defs)
+        self.assertEqual(bc.get("C5"), 1 << 32)
+        self.assertNotIn("C6", bc)
+        self.assertNotIn("C34", bc)
+        ov = ode_unified._extract_scalar_consts(["const OVER = 18446744073709551615 * 2 / 4"])
+        self.assertNotIn("OVER", ov)
+        # Exact-nat underflow (`1 - 2 + 2`) and non-Ode Python syntax (`2 ** 3`) must not fold
+        bad_c = ode_unified._extract_scalar_consts(["const BAD_SUB = 1 - 2 + 2", "const BAD_POW = 2 ** 3"])
+        self.assertEqual(bad_c, {})
         # Non-constant and out-of-range shifts report exact expression and valid `0..63` range
         src_sh_var = (
             "fn bad_sh(x: u64, k: u64) -> u64\n  returns x\n  trace depends on x, k\n{\n  return x >> k\n}\n"

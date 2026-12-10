@@ -18,7 +18,7 @@ From one unified `.ode` file, tools extract:
     `proof-core/statement.py` and `proof-core/prove.py`.
   - Per-target assembly bodies compiled through `lang/odec.py` into ELF objects.
 """
-import ast, os, re, stat, sys
+import os, re, stat, sys
 
 _FILE_DIGEST_CACHE = {}  # (abs_path, st_mtime_ns, st_size) -> (blake3_b32, raw_bytes)
 
@@ -717,73 +717,47 @@ def _select_hl_inline_impl(inl_rec, arch, variant=None, needs=()):
     return None
 
 
-def _eval_scalar_const_ast(node, env):
-    """Evaluate a pure scalar integer constant AST node safely; return int or None."""
-    if isinstance(node, ast.Constant) and type(node.value) is int:
-        return node.value
-    if isinstance(node, ast.Name):
-        return env.get(node.id)
-    if isinstance(node, ast.UnaryOp):
-        v = _eval_scalar_const_ast(node.operand, env)
-        if v is None:
-            return None
-        if isinstance(node.op, ast.UAdd):
-            return v
-        if isinstance(node.op, ast.USub):
-            return -v
-        return None
-    if isinstance(node, ast.BinOp):
-        l = _eval_scalar_const_ast(node.left, env)
-        r = _eval_scalar_const_ast(node.right, env)
-        if l is None or r is None:
-            return None
-        op = node.op
-        if isinstance(op, ast.Add):
-            return l + r
-        if isinstance(op, ast.Sub):
-            return l - r
-        if isinstance(op, ast.Mult):
-            return l * r
-        if isinstance(op, (ast.FloorDiv, ast.Div)):
-            return (l // r) if (r > 0 and l >= 0) else None
-        if isinstance(op, ast.Mod):
-            return (l % r) if (r > 0 and l >= 0) else None
-        if isinstance(op, ast.LShift):
-            return (l << r) if (0 <= r <= 64 and abs(l) < (1 << 64)) else None
-        if isinstance(op, ast.RShift):
-            return (l >> r) if (0 <= r <= 64 and l >= 0) else None
-        if isinstance(op, ast.BitAnd):
-            return (l & r) if (l >= 0 and r >= 0) else None
-        if isinstance(op, ast.BitOr):
-            return (l | r) if (l >= 0 and r >= 0) else None
-        if isinstance(op, ast.BitXor):
-            return (l ^ r) if (l >= 0 and r >= 0) else None
-        if isinstance(op, ast.Pow):
-            return (l ** r) if (0 <= r <= 64 and 0 <= l <= 16) else None
-    return None
+class _BoundedNumbers(ode.Numbers):
+    """Exact `ode.Numbers` capped at `2^64 - 1` so HL `const` folding shares Ode's single spec
+    semantics while rejecting intermediate bignum blowup (`C1 = C0 * C0; ...`)."""
+    _CAP = (1 << 64) - 1
+
+    def _fit(self, n):
+        if type(n) is not int or n < 0 or n > self._CAP:
+            raise ode.Err("const outside u64 range")
+        return n
+
+    def plus(self, x, y): return self._fit(ode.Spec.number(x) + ode.Spec.number(y))
+    def minus(self, x, y): return self._fit(super().minus(x, y))
+    def mul(self, x, y): return self._fit(super().mul(x, y))
+    def div(self, x, y): return self._fit(super().div(x, y))
+    def mod(self, x, y): return self._fit(super().mod(x, y))
 
 
 def _extract_scalar_consts(spec_defs):
-    """Return `{name: u64_int}` for scalar integer `const NAME = EXPR` declarations in `spec_defs`."""
-    env = {}
+    """Return `{name: u64_int}` for scalar integer `const NAME = EXPR` declarations in `spec_defs`,
+    parsed and evaluated via `kcheck/ode.py` itself with a `u64` bound on every intermediate."""
     out = {}
+    sp = ode.Spec.__new__(ode.Spec)
+    sp.consts, sp.fns, sp.seqs = {}, {}, {}
+    sp.fuel, sp.deep, sp.turns = 256, 0, 0
+    sp.fn_cache, sp.seq_cache = {}, {}
+    nums = _BoundedNumbers()
     for raw in (spec_defs or ()):
         s = raw.strip() if isinstance(raw, str) else ""
-        m = re.match(r"^const\s+([A-Za-z_]\w*)\s*=\s*(.+)$", s, re.S)
-        if not m:
-            continue
-        cname, rhs = m.group(1), m.group(2).strip()
-        rhs = re.sub(r"//[^\n]*", "", rhs).strip()
-        if not rhs or rhs.startswith(("[", "{")):
+        if not re.match(r"^const\s+[A-Za-z_]\w*\s*=", s):
             continue
         try:
-            tree = ast.parse(rhs, mode="eval")
-        except SyntaxError:
+            raw_consts, _, _ = ode.Parser(s + "\n").file()
+        except ode.Err:
             continue
-        val = _eval_scalar_const_ast(tree.body, env)
-        if type(val) is int:
-            env[cname] = val
-            if 0 <= val < (1 << 64):
+        for cname, expr in raw_consts.items():
+            try:
+                val = sp.eval(nums, expr, {})
+            except (ode.Err, ode.Fails, ZeroDivisionError, RecursionError):
+                continue
+            if type(val) is int and 0 <= val < (1 << 64):
+                sp.consts[cname] = val
                 out[cname] = val
     return out
 

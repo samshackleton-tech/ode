@@ -927,11 +927,7 @@ class MarkedFrameResult(Exception): pass  # the same, during the `result depends
 class GaveUp(Exception): pass           # more runs of the verifier, or more time, than the prover was allowed
 
 
-class NoPlace(Exception): pass
-class _SpecDepthHit(Exception):
-    def __init__(self, proof, said):
-        self.proof = proof
-        self.said = said          # a path looped back to the same instruction repeatedly with no place
+class NoPlace(Exception): pass          # a path looped back to the same instruction repeatedly with no place
 
 
 _NO_DEST_OPS = frozenset({
@@ -1321,6 +1317,7 @@ class Prover:
         self.furthest_root = 0
         self.spec_fuel_hit = False
         self.spec_fuel_proof = []
+        self.depth_hit = None
         self.held_fallback_left = 2
         self.hold_fallback_left = 16
         self.spec_max_open = 8 if fast_fail else 14
@@ -1578,7 +1575,9 @@ class Prover:
                                         return done
                         return None
                 if in_spec and said.startswith("refused: definitions opened one inside another, too many deep"):
-                    raise _SpecDepthHit(proof, said)
+                    if self.depth_hit is None:
+                        self.depth_hit = (proof, said)
+                    return None
                 if not rep.is_spec_local:
                     self.hard_refusal = True
                     self.fail(proof, said, force=True, in_spec=False)
@@ -1742,8 +1741,8 @@ class Prover:
                     if start_len > self.furthest_root:
                         self.furthest_root = start_len
                     self.spec_fuel_hit = False
+                    self.depth_hit = None
                 before, before_proof = self.last, self.last_proof
-                depth_hit = None
                 spec_meta = list(rep.spec_meta)
                 deg_by_idx = {idx: deg for idx, _fn, _ig, _hv, deg, _ir in spec_meta}
                 # First try exact congruence (`t same (i * 256 + j)`) on same-function call pairs
@@ -1980,16 +1979,13 @@ class Prover:
                                     deferred.append(p_try)
                                     continue
                             if nxt_rep.is_refused and nxt_rep.raw.startswith("refused: definitions opened one inside another, too many deep"):
-                                depth_hit = _SpecDepthHit(p_try, nxt_rep.raw)
+                                if self.depth_hit is None:
+                                    self.depth_hit = (p_try, nxt_rep.raw)
                                 continue
                             # Spec goal closed (or moved past `spec` to next instruction)!
                             self.spec_fuel_hit = False
                             closed_spec = not (nxt_rep.is_need("spec") or nxt_rep.is_need("held") or nxt_rep.is_need("samebyte"))
-                            try:
-                                done = self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=(not closed_spec))
-                            except _SpecDepthHit as dh:
-                                depth_hit = dh
-                                continue
+                            done = self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=(not closed_spec))
                             if done is not None: return done
                             if self.spec_fuel_hit:
                                 any_cands_fuel = True
@@ -2000,11 +1996,7 @@ class Prover:
                                 pending_tries.append((first_hold_prefix, True))
                     for p_try in deferred:
                         self.spec_fuel_hit = False
-                        try:
-                            done = self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=True) # brand-new call or next path (`no == 0`)
-                        except _SpecDepthHit as dh:
-                            depth_hit = dh
-                            continue
+                        done = self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=True) # brand-new call or next path (`no == 0`)
                         if done is not None: return done
                         if self.spec_fuel_hit:
                             any_cands_fuel = True
@@ -2039,11 +2031,7 @@ class Prover:
                             self.spec_max_open = prev_max
                             return None
                         self.spec_fuel_hit = False
-                        try:
-                            done = self.solve(proof + [f"t open {k}"], allow_split=allow_split, split_depth=split_depth, in_spec=True)
-                        except _SpecDepthHit as dh:
-                            depth_hit = dh
-                            continue
+                        done = self.solve(proof + [f"t open {k}"], allow_split=allow_split, split_depth=split_depth, in_spec=True)
                         if done is not None:
                             self.spec_max_open = prev_max
                             return done
@@ -2055,10 +2043,11 @@ class Prover:
                     if not any_fuel_hit:
                         break
                 self.spec_max_open = prev_max
-                if depth_hit is not None and not self.hard_refusal and opened == 0:
-                    self.last = depth_hit.said
-                    self.last_proof = depth_hit.proof
-                    self.note(depth_hit.proof, depth_hit.said)
+                if self.depth_hit is not None and not self.hard_refusal and opened == 0:
+                    dh_proof, dh_said = self.depth_hit
+                    self.last = dh_said
+                    self.last_proof = dh_proof
+                    self.note(dh_proof, dh_said)
                 if any_fuel_hit:
                     self.spec_fuel_hit = True
                     if self.fast_fail:

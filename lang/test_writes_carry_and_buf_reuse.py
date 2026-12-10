@@ -550,6 +550,53 @@ fn write_pair_then_scan(out: 4 bytes, a: 4 bytes)
             with self.assertRaises(ode_audit.PackProofError, msg=f"post_store_missing {arch}"):
                 self._pack("post_store_missing", src_missing, "write_pair_then_scan", arch)
 
+        # Post-loop mutation & conditional-store regressions (`bugs_gpt62sol`, `wirth_2a_delta`):
+        # (a) when a variable (`x`) in `writes` RHS is mutated AFTER a trailing read-only loop,
+        #     the lowerer must NOT synthesize a premature `writes out[.. (i + 1)] = fill_x(x)` on it;
+        # (b) when the store to `out` is inside an `if`, it must NOT be treated as unconditional coverage.
+        import ode_hl
+        for tag, body_snippet in (
+            (
+                "post_loop_mut",
+                "    var x: u64 := 0\n"
+                "    for i in 0..1\n"
+                "        maintains x == i\n"
+                "        writes out[.. i] = fill_x(x)\n"
+                "    {\n"
+                "        out[i] := 1\n"
+                "        var dummy: u64 := 0\n"
+                "        for k in 0..4\n"
+                "            maintains i < 1, x == i, dummy <= k * 255\n"
+                "        {\n"
+                "            dummy := dummy + a[k]\n"
+                "        }\n"
+                "        x := 1\n"
+                "    }\n",
+            ),
+            (
+                "cond_store",
+                "    for i in 0..1\n"
+                "        writes out[.. i] = fill_x(1)\n"
+                "    {\n"
+                "        if a[0] == 0 { out[i] := 1 }\n"
+                "        var dummy: u64 := 0\n"
+                "        for k in 0..4\n"
+                "            maintains i < 1, dummy <= k * 255\n"
+                "        {\n"
+                "            dummy := dummy + a[k]\n"
+                "        }\n"
+                "    }\n",
+            ),
+        ):
+            for arch in ARCHES:
+                res = ode_hl.lower_hl_block(
+                    tag, "out: 1 bytes, a: 4 bytes", body_snippet.splitlines(), 1, arch,
+                    writable_bufs={"out"},
+                )
+                loops = res["loops"]
+                self.assertEqual(len(loops), 2, f"{tag}/{arch}")
+                self.assertEqual(loops[1]["writes"], [], f"{tag}/{arch} must not advance writes prematurely")
+
 
 if __name__ == "__main__":
     unittest.main()

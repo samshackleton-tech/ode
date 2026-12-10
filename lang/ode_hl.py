@@ -219,6 +219,8 @@ class HLLower:
             wb, wkind, wis, wrhs = w
             if wkind != "prefix" or step < 1:
                 return None
+            if re.search(rf"\bfor\s+{re.escape(loop_var)}\s+in\b", str(wrhs)):
+                return None
             pat = re.compile(rf"(?<![\w$.]){re.escape(loop_var)}(?![\w$])")
             if not pat.search(str(wis)):
                 return None
@@ -254,13 +256,14 @@ class HLLower:
                         inner_active[wb] = (w, nvars, [])
                         if isinstance(st, ForStmt) and st.var not in body_wvars:
                             write_idxs = [i for i, b in enumerate(st.body) if _stmts_write_buf([b], wb)]
-                            if write_idxs:
-                                last_w = write_idxs[-1]
-                                pre_mut = _written_vars(st.body[:last_w + 1]) - {st.var}
-                                if not (nvars & pre_mut):
-                                    adv_entry = _advance_for_write(w, st.var, st.step)
-                                    if adv_entry is not None:
-                                        inner_pending[wb] = (last_w, adv_entry)
+                            if (
+                                write_idxs
+                                and all(isinstance(st.body[i], StoreStmt) for i in write_idxs)
+                                and not (nvars & (body_wvars - {st.var}))
+                            ):
+                                adv_entry = _advance_for_write(w, st.var, st.step)
+                                if adv_entry is not None:
+                                    inner_pending[wb] = (write_idxs[-1], adv_entry)
                     walk_seq(st.body, inner_active, pending_adv=inner_pending)
                     exit_facts = []
                     if isinstance(st, ForStmt) and st.step == 1 and not self._has_direct_break(st.body):
