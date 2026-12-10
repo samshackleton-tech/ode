@@ -797,6 +797,23 @@ fn f(a: u64) -> u64
         )
         self.assertIn("from inferred `returns ... below 2`", h_inf)
 
+        # 8. Dual-target parse propagates `inferred_ret_below` to BOTH x86_64 and arm64 `hl_meta`
+        parsed_both = ode_unified.parse_unified(src_inl_mut, "<inl_both>", c_abi_fn="main_e")
+        sb_both = parsed_both["fns_by_name"]["small_bit"]
+        for arch in ("x86_64", "arm64"):
+            self.assertEqual(sb_both["impls"][arch]["hl_meta"].get("inferred_ret_below"), 2, arch)
+
+        # 9. `_matching_spec_comparisons` rejects subexpression hits (`x + nw == 0`, `nw <= 0 + k`)
+        spec_sub = (
+            "def f_sub(x, nw, k) {\n"
+            "  if x + nw == 0 then 1 else if nw <= 0 + k then 2 else 3\n"
+            "}\n"
+        )
+        self.assertEqual(
+            ode_tool._matching_spec_comparisons(spec_sub, [[0, -1]], contract=None, goal_vars=["nw"]),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

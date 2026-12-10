@@ -1826,6 +1826,10 @@ class TestRunSuite(unittest.TestCase):
             run_suite._LPT_MODEL_WEIGHT["openai/gpt-6.2-sol"],
             run_suite._LPT_MODEL_WEIGHT["openai/gpt-6.2-astra"],
         )
+        # 5. Reasoning-share step-down triggers at >=85% reasoning, never at 0 reasoning tokens
+        self.assertTrue(run_suite._is_heavy_reasoning(31589, 32768, 32768))
+        self.assertFalse(run_suite._is_heavy_reasoning(0, 1, 32768))
+        self.assertFalse(run_suite._is_heavy_reasoning(1000, 32768, 32768))
 
 
 if __name__ == "__main__":

@@ -122,7 +122,9 @@ def normalize_diag_signature(category: str, diag_text: str) -> str:
             and not re.match(r"^refused in ", ln.lower())
             and not ln.lower().startswith(("lowered:", "note:", "hint:", "what did you mean"))
         ]
-        picked = (non_hdr or lines)[:2]
+        if not non_hdr:
+            return f"{category}: <empty diagnostic>"
+        picked = non_hdr[:2]
     sig = " | ".join(picked)
     sig = re.sub(r"/tmp/[^\s:)]+", "<tmp>", sig)
     sig = re.sub(r"the contract of [A-Za-z0-9_]+", "the contract of <fn>", sig)

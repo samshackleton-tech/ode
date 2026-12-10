@@ -1395,6 +1395,15 @@ def run_static_advise(cand: Path, entry_fn: str, target: str, work: Path, input_
     return out, metrics
 
 
+def _is_heavy_reasoning(rtok, ctok_tot, eff_max_tokens):
+    """True when a truncated reply spent its completion budget almost entirely on reasoning."""
+    if not isinstance(rtok, int) or rtok <= 0:
+        return False
+    if rtok >= max(1, eff_max_tokens - 64):
+        return True
+    return isinstance(ctok_tot, int) and ctok_tot > 0 and rtok * 100 >= 85 * ctok_tot
+
+
 def run_cell(task: dict, model: str, target: str, args, api_key: str,
              budget: BudgetGuard, out_dir: Path, prover_sem: threading.BoundedSemaphore,
              arm: str | None = None, experience_text: str | None = None,
@@ -1601,13 +1610,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(diag_t + "\n", encoding="utf-8")
                 next_eff = None
                 ctok_tot = usage.get("completion_tokens") or eff_max_tokens
-                heavy_reasoning = (
-                    isinstance(rtok, int)
-                    and (
-                        rtok >= max(1, eff_max_tokens - 64)
-                        or (isinstance(ctok_tot, int) and ctok_tot > 0 and rtok >= int(0.85 * ctok_tot))
-                    )
-                )
+                heavy_reasoning = _is_heavy_reasoning(rtok, ctok_tot, eff_max_tokens)
                 if not has_entry and heavy_reasoning:
                     step_down = {"high": "medium", "medium": "low"}
                     if str(eff_effort or "").lower() in step_down:

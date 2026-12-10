@@ -46,6 +46,15 @@ from hl_alloc import (
 # Deterministic Lowering Engine (`HLLower`)
 # ---------------------------------------------------------------------------
 
+def _fmt_write_clause(w):
+    if isinstance(w, (tuple, list)) and len(w) >= 4:
+        if w[1] == "suffix":
+            return f"{w[0]}[{w[2]} ..] = {w[3]}"
+        if w[1] == "prefix":
+            return f"{w[0]}[.. {w[2]}] = {w[3]}"
+    return str(w)
+
+
 class HLLower:
     def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True, fn_line=1, file_consts=None):
         self.fn_name = fn_name
@@ -2626,11 +2635,7 @@ class HLLower:
             lp_rec = {
                 "kind": "while", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains), "decreases": st.decreases,
-                "writes": [
-                    (f"{w[0]}[{w[2]} ..] = {w[3]}" if w[1] == "suffix" else f"{w[0]}[.. {w[2]}] = {w[3]}")
-                    if isinstance(w, (tuple, list)) and len(w) >= 4 else str(w)
-                    for w in st.writes
-                ],
+                "writes": [_fmt_write_clause(w) for w in st.writes],
             }
             self.loops_meta.append(lp_rec)
             body_out_start = len(self.out_lines)
@@ -2703,11 +2708,7 @@ class HLLower:
             lp_rec = {
                 "kind": "for", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains) + list(extra), "decreases": dec,
-                "writes": [
-                    (f"{w[0]}[{w[2]} ..] = {w[3]}" if w[1] == "suffix" else f"{w[0]}[.. {w[2]}] = {w[3]}")
-                    if isinstance(w, (tuple, list)) and len(w) >= 4 else str(w)
-                    for w in st.writes
-                ],
+                "writes": [_fmt_write_clause(w) for w in st.writes],
             }
             self.loops_meta.append(lp_rec)
             body_out_start = len(self.out_lines)

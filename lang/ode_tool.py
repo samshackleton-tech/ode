@@ -269,14 +269,21 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=No
                     # Require one of `gvars` to be an actual operand of the comparison with `tok`
                     # (never match a different variable's comparison on the same line).
                     for gv in sorted(gvars):
+                        # Guard both ends against surrounding arithmetic/member operators so
+                        # `x + nw == 0` or `nw <= 0 + k` does not falsely match `nw == 0` / `nw <= 0`.
                         pat_op = (
                             rf"\b{re.escape(gv)}\b\s*(?:==|!=|<=|>=|<|>)\s*{re.escape(tok)}\b"
                             rf"|\b{re.escape(tok)}\b\s*(?:==|!=|<=|>=|<|>)\s*\b{re.escape(gv)}\b"
                         )
-                        m_cmp = re.search(pat_op, s)
-                        if m_cmp:
+                        for m_cmp in re.finditer(pat_op, s):
+                            lhs_pre = s[:m_cmp.start()].rstrip()
+                            rhs_post = s[m_cmp.end():].lstrip()
+                            if (lhs_pre and lhs_pre[-1] in "+-*/%&|^.[") or (rhs_post and rhs_post[0] in "+-*/%&|^.["):
+                                continue
                             hit_tok = tok
                             hit_m = m_cmp
+                            break
+                        if hit_tok is not None:
                             break
                     if hit_tok is not None:
                         break
@@ -1767,7 +1774,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
                 elif has_writes and not has_maint:
                     notes.append(
                         f"  obligation site: loop header (`{matching_lp['kind']}` loop at line {matching_lp['line']}; "
-                        f"phase not identified from PC alone — check loop `writes` prefix/back-edge)"
+                        f"phase not identified from PC alone — check loop `writes` clause (entry or back-edge))"
                     )
                     cl = _fmt_loop_clauses(matching_lp)
                     if cl:

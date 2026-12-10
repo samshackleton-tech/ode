@@ -546,6 +546,11 @@ class TestCruciblePostmortem(unittest.TestCase):
         self.assertIn("a byte of what is no run of bytes", sig)
         self.assertNotIn("NOTE:", sig)
         self.assertNotIn("cannot show: y <= 1", sig)
+        sig_only_note = pm.normalize_diag_signature(
+            "arith_need_entail",
+            "NOTE: prover (search budget exceeded after 500 verifier queries).\nrefused:\n",
+        )
+        self.assertEqual(sig_only_note, "arith_need_entail: <empty diagnostic>")
 
         # 2. Native timing outlier flagged cleanly in dossier markdown
         fake_d = {

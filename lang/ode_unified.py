@@ -416,7 +416,7 @@ def _infer_expr_ub(e, var_ub, callee_below, param_ub, path_ub=None, path_lb=None
     return None
 
 
-def _infer_fn_ret_below(hl_lines, first_line, raw_params, clauses_text, callee_below, inline_var_pos=None):
+def _infer_fn_ret_below(hl_lines, first_line, raw_params, clauses_text, callee_below, inline_var_pos=None, known_fns=None):
     """Return a conservative exclusive upper bound `B < 2^64` proved at every `return` of a non-recursive HL body, or None."""
     from hl_ast import (
         AssignStmt, BinOp, BlockStmt, BoolOp, Call, CheckStmt, Cmp, ExprStmt,
@@ -456,13 +456,11 @@ def _infer_fn_ret_below(hl_lines, first_line, raw_params, clauses_text, callee_b
         if isinstance(ex, Call):
             for a in ex.args:
                 scan_expr(a, in_loop)
-            if inline_var_pos is not None:
-                vpos = inline_var_pos.get(ex.name)
-                if vpos:
-                    for idx in vpos:
-                        if idx < len(ex.args) and isinstance(ex.args[idx], Var):
-                            mark_unknown_mut(ex.args[idx].name, in_loop)
-            elif standalone_call:
+            if inline_var_pos is not None and ex.name in inline_var_pos:
+                for idx in inline_var_pos[ex.name]:
+                    if idx < len(ex.args) and isinstance(ex.args[idx], Var):
+                        mark_unknown_mut(ex.args[idx].name, in_loop)
+            elif standalone_call and (known_fns is None or ex.name not in known_fns):
                 for a in ex.args:
                     if isinstance(a, Var):
                         mark_unknown_mut(a.name, in_loop)
@@ -1328,16 +1326,16 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                         }
                         inf_b = _infer_fn_ret_below(
                             im["hl_lines"], im["first_line"], raw_params, fn_rec["clauses_text"],
-                            callee_ret_below, inline_var_pos=inl_vpos,
+                            callee_ret_below, inline_var_pos=inl_vpos, known_fns=fn_names,
                         )
                         if inf_b is not None:
                             callee_ret_below[fn_rec["name"]] = inf_b
                             callee_ret_below[fn_rec["symbol"]] = inf_b
                             fn_rec["clauses_text"] = _attach_returns_below(fn_rec["clauses_text"], inf_b)
                             fn_rec["_inferred_ret_below"] = inf_b
-                            if isinstance(im.get("hl_meta"), dict):
-                                im["hl_meta"]["inferred_ret_below"] = inf_b
                     fn_rec["_ret_below_inferred"] = True
+                if fn_rec.get("_inferred_ret_below") is not None and isinstance(im.get("hl_meta"), dict):
+                    im["hl_meta"]["inferred_ret_below"] = fn_rec["_inferred_ret_below"]
                 continue
             # `res` is the function with the declarations `moved` on the stack. The functions that call it are
             # lowered against what it will be, so the same is worked out, on a copy of its record; the record
