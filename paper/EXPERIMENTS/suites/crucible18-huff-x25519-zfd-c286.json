@@ -1,0 +1,30 @@
+{
+  "name": "crucible18-huff-x25519-zfd-c286",
+  "description": "Ode Crucible Run 18: Controlled A/B rerun of Crucible 17 (exact same 36-cell matrix: zstd_huffman_literals, x25519, zstd_frame_decode x 3 models x 2 targets x 2 experience arms, experience/v3, history_mode='latest') testing Commits 280-286: C17 postmortem tooling/diagnostic fixes (Commit 280), all four proof-composition regularizations (Commit 282 wroteAtWith fact fallback, Commit 283 canonical forwarding each-list resolver, Commit 284 symmetric sameUse with Lean/Rust parity and newest-first held order, Commit 285 flag-free framed output preservation across read-only loops and joins), and Step 1-2 audit fixes (Commit 286 symEnsure output-buffer dispatch, Wirth cleanups, and doc sync).",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "experience_mode": "both",
+  "baseline": "paper/EXPERIMENTS/results-crucible17-huff-x25519-zfd-c278.json"
+}
