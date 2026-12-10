@@ -65,6 +65,14 @@ inductive StepOut where
 def itemsAt (arr : Array Item) (pos : Nat) : Items :=
   { line := fun n => if h : n < arr.size then some arr[n] else none, next := pos }
 
+/-- Human-readable phase tag for a place continuation (used by `stepFinishPlace` and `odeprove --locate`). -/
+def contPhase : PlaceCont → String
+  | .genLoop .. => "loop-entry"
+  | .arriveLoop .. => "loop-back-edge"
+  | .genJoin .. => "join-entry"
+  | .arriveJoin .. => "join-merge"
+  | .checkDone => "check"
+
 /-- Finish a place check after all `p.facts` have been established: check lanes/cells, then run
 `rangeShown` (byte-by-byte via `filledBytes` so each output byte checkpoints independently). -/
 def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place) (s : Sym) (cont : PlaceCont)
@@ -118,15 +126,9 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
         match prep (itemsAt arr st.next) with
         | .error msg => .err msg
         | .ok ((fenv, x, b, start, cnt, s3), it') =>
-          let ph := match cont with
-            | .arriveLoop _ _ => "loop-back-edge"
-            | .genLoop _ _ _ _ => "loop-entry"
-            | .arriveJoin _ => "join-merge"
-            | .genJoin _ _ _ _ _ _ => "join-entry"
-            | .checkDone => "check"
           .next { st with
             next := it'.next
-            stack := .filledBytes fenv x b w start 0 cnt s3 run ph (some p.pc) (fun s' => .afterRange p s' cont) :: tail }
+            stack := .filledBytes fenv x b w start 0 cnt s3 run (contPhase cont) (some p.pc) (fun s' => .afterRange p s' cont) :: tail }
 
 /-- Check place arrival invariants (kept registers, trace-clean registers/slots, kept frame slots,
 initialized frame vars, callee-saved vectors). Emits all failing registers or slots on a second
@@ -559,14 +561,6 @@ partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array I
         else
           go cur' cs (since + 1)
   go ckpts.back! ckpts 0
-
-/-- Human-readable phase tag for a place continuation (used only by `odeprove --locate`). -/
-def contPhase : PlaceCont → String
-  | .genLoop .. => "loop-entry"
-  | .arriveLoop .. => "loop-back-edge"
-  | .genJoin .. => "join-entry"
-  | .arriveJoin .. => "join-merge"
-  | .checkDone => "check"
 
 /-- Exact failing obligation metadata from the top `StepTask` (used only by `odeprove --locate`). -/
 def describeTask (msg : String) : StepTask → Option String

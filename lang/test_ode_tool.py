@@ -1147,6 +1147,74 @@ fn f(a: u64) -> u64
                 self.assertIn("(run `dst`, symbolic offset)", out_wr)
                 self.assertNotIn("offset 0", out_wr)
 
+                # 8d. Live `join-merge` failure where `join` is on line 8 and next instruction is on line 9
+                p_jn = os.path.join(td, "join_fail.ode")
+                with open(p_jn, "w", encoding="utf-8") as f:
+                    f.write(
+                        "fn j(x: u64) -> u64\n"
+                        "  requires x <= 10\n"
+                        "  returns 0\n"
+                        "  trace depends on x\n"
+                        "{\n"
+                        "  var y: u64 := 0\n"
+                        "  if x == 0 { y := 1 } else { y := 20 }\n"
+                        "  join maintains y <= 10\n"
+                        "  return 0\n"
+                        "}\n"
+                    )
+                r_jn = subprocess.run(
+                    [sys.executable, TOOL, "check", p_jn, "--target", "x86_64"],
+                    capture_output=True, text=True, env=env,
+                )
+                out_jn = r_jn.stdout + r_jn.stderr
+                self.assertNotEqual(r_jn.returncode, 0)
+                self.assertIn("branch merge into `join` at line 8", out_jn)
+                self.assertIn("failed on `maintains` `y <= 10`", out_jn)
+
+        # 9. `join` mapped to following instruction line (`inst_line: 76` for `join` at line 75) still names line 75 + clause
+        info_j = {
+            "line_map": [{"pc": 30, "line": 76}],
+            "hl_meta": {
+                "loops": [],
+                "joins": [{"line": 75, "inst_line": 76, "maintains": ["y <= 10"], "place_facts": [("maintains", "y <= 10")]}],
+            },
+        }
+        n_jn2 = "\n".join(ode_tool._obligation_site_notes(
+            "need entail", "x86_64", info_j, {"line": 76}, None,
+            obligation={"phase": "join-merge", "kind": "maintains", "idx": 0, "pc": 30},
+        ))
+        self.assertIn("branch merge into `join` at line 75", n_jn2)
+        self.assertIn("failed on `maintains` `y <= 10`", n_jn2)
+
+        # 10. `ensures-return` missing-writes hint must NOT blame an earlier loop before `writes out[...]`,
+        #     and MUST blame a later loop that writes only a different run (`other[...]`).
+        h_early = ode_tool._diagnostic_hint(
+            "refused: a place: a byte of the run is not known written (run out, offset 0, phase ensures-return)",
+            contract={"leaves": [{"name": "out"}]},
+            info={
+                "hl_meta": {"loops": [
+                    {"kind": "for", "line": 10, "writes": []},
+                    {"kind": "for", "line": 24, "writes": ["out[.. i] = z()"]},
+                ]},
+                "line_map": [{"hl_src": "out[i] := 0"}],
+            },
+            target="x86_64",
+        )
+        self.assertNotIn("line 10", h_early)
+        h_diff = ode_tool._diagnostic_hint(
+            "refused: a place: a byte of the run is not known written (run out, offset 0, phase ensures-return)",
+            contract={"leaves": [{"name": "out"}, {"name": "other"}]},
+            info={
+                "hl_meta": {"loops": [
+                    {"kind": "for", "line": 10, "writes": ["out[.. i] = z()"]},
+                    {"kind": "for", "line": 36, "writes": ["other[.. i] = w()"]},
+                ]},
+                "line_map": [{"hl_src": "out[i] := 0"}],
+            },
+            target="x86_64",
+        )
+        self.assertIn("inspect loop at line 36", h_diff)
+
 
 if __name__ == "__main__":
     unittest.main()

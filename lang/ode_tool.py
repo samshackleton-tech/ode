@@ -1622,13 +1622,21 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                     f"add `writes {rnm}[.. j] = ...` to the loop writing `{rnm}`, or store fixed bytes of `{rnm}` after the loop"
                 )
             if has_writes_lp:
-                lacking_after = [lp for lp in loops if not lp.get("writes")]
-                if lacking_after:
-                    ln_s = ", ".join(str(lp["line"]) for lp in lacking_after[:4])
-                    return (
-                        f"hint: at `ensures {rnm} = ...` return (offset {off_s}), inspect loop at line {ln_s} — "
-                        f"an earlier loop's `writes` fact does not carry across a later loop that omits `writes` for `{rnm}`"
-                    )
+                def _writes_for_run(w_str):
+                    return bool(re.match(rf"^\s*{re.escape(rnm)}\s*\[", str(w_str)))
+                w_for_run = [lp for lp in loops if any(_writes_for_run(w) for w in (lp.get("writes") or ()))]
+                if w_for_run:
+                    last_w_ln = max(lp["line"] for lp in w_for_run)
+                    lacking_after = [
+                        lp for lp in loops
+                        if lp["line"] > last_w_ln and not any(_writes_for_run(w) for w in (lp.get("writes") or ()))
+                    ]
+                    if lacking_after:
+                        ln_s = ", ".join(str(lp["line"]) for lp in lacking_after[:4])
+                        return (
+                            f"hint: at `ensures {rnm} = ...` return (offset {off_s}), inspect loop at line {ln_s} — "
+                            f"an earlier loop's `writes` fact does not carry across a later loop that omits `writes` for `{rnm}`"
+                        )
         return (
             f"hint: `{rnm}` offset {off_s} is not known written at this `{phase_s or 'place'}` — "
             f"every required byte must be stored before reaching the loop head or `return` "
@@ -1844,7 +1852,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                     )
             return notes
         if ph in ("join-entry", "join-merge"):
-            jn = next((x for x in joins if x.get("line") == ob_ln), None)
+            jn = next((x for x in joins if x.get("line") == ob_ln or x.get("inst_line") == ob_ln), None)
             jn_desc = f"`join` at line {jn['line']}" if jn else (f"`join` at line {ob_ln}" if ob_ln else "`join`")
             ph_txt = "first arrival at" if ph == "join-entry" else "branch merge into"
             cl_s = _fmt_place_fact(jn, obligation.get("idx")) if (jn and okind == "maintains") else None

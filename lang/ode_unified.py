@@ -3046,16 +3046,15 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
                 else:
                     rew_lines = _rewrite_asm_lines(im["lines"], im["first_line"], fn_params, pref, exps, umap, msrc)
                 new_impls[k] = dict(im, extra_clauses=rew_extra, lines=rew_lines)
-            new_fn = {
-                "name": new_name,
-                "symbol": new_sym,
-                "params_text": rew_params,
-                "raw_params_text": fn_rec.get("raw_params_text", fn_rec["params_text"]),
-                "ret_ty": fn_rec.get("ret_ty"),
-                "clauses_text": rew_clauses,
-                "line": fn_rec["line"],
-                "impls": new_impls,
-            }
+            new_fn = dict(
+                fn_rec,
+                name=new_name,
+                symbol=new_sym,
+                params_text=rew_params,
+                raw_params_text=fn_rec.get("raw_params_text", fn_rec["params_text"]),
+                clauses_text=rew_clauses,
+                impls=new_impls,
+            )
             merged_fns.append(new_fn)
             merged_fns_by_name[new_name] = new_fn
             if mkey == ROOT_KEY:

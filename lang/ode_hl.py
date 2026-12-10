@@ -171,7 +171,6 @@ class HLLower:
         self.loop_writes = []    # stack of active enclosing loop `writes` clauses (forwarded to inner `join`s)
         self.loops_meta = []     # metadata for each runtime `while`/`for` loop (used by source diagnostics)
         self.joins_meta = []     # metadata for each `join` merge point (used by source diagnostics)
-        self._last_place_facts = []  # [(origin, human_text)] emitted by the most recent `_emit_loop_place`
         self.active_facts = []   # [(fact_str, vars_used)]
         self.pure_aliases = {}   # immutable `let` var -> (spec_expr_str, vars_used)
         self.defined_vars = set(self.param_names)
@@ -2248,8 +2247,7 @@ class HLLower:
             self.out_lines.append((line, f"    {pl}"))
         self.out_lines.append((line, "}"))
         self._last_place_end = len(self.out_lines)
-        self._last_place_facts = place_facts
-        return user_parts
+        return user_parts, place_facts
 
     def _spec_fact_vars(self, s):
         known = self.defined_vars | self.param_set
@@ -2637,7 +2635,7 @@ class HLLower:
             end_lbl = self.fresh_label("endwhile")
             wvars = _written_vars(st.body)
             self.emit(st.line, f"{head_lbl}:")
-            loop_parts = self._emit_loop_place(
+            loop_parts, loop_pfs = self._emit_loop_place(
                 st.line, wvars, st.maintains, st.writes, st.decreases,
                 outer_vars=self.defined_vars,
                 clobbered_regs=self._loop_body_clobbered_regs(st.body),
@@ -2646,7 +2644,7 @@ class HLLower:
                 "kind": "while", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains), "decreases": st.decreases,
                 "writes": [_fmt_write_clause(w) for w in st.writes],
-                "place_facts": list(self._last_place_facts),
+                "place_facts": loop_pfs,
             }
             self.loops_meta.append(lp_rec)
             body_out_start = len(self.out_lines)
@@ -2711,7 +2709,7 @@ class HLLower:
             if dec is None and hi_lin is not None and not (hi_lin[1] & wvars):
                 dec = f"{hi_lin[0]} - {st.var}" if st.step == 1 else f"{hi_lin[0]} + {st.step - 1} - {st.var}"
             self.emit(st.line, f"{head_lbl}:")
-            loop_parts = self._emit_loop_place(
+            loop_parts, loop_pfs = self._emit_loop_place(
                 st.line, wvars, st.maintains, st.writes, dec,
                 extra_facts=extra, outer_vars=self.defined_vars,
                 clobbered_regs=self._loop_body_clobbered_regs(st.body),
@@ -2720,7 +2718,7 @@ class HLLower:
                 "kind": "for", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains) + list(extra), "decreases": dec,
                 "writes": [_fmt_write_clause(w) for w in st.writes],
-                "place_facts": list(self._last_place_facts),
+                "place_facts": loop_pfs,
             }
             self.loops_meta.append(lp_rec)
             body_out_start = len(self.out_lines)
@@ -2776,12 +2774,13 @@ class HLLower:
         if isinstance(st, JoinStmt):
             active_w = self.loop_writes[-1] if self.loop_writes else getattr(st, "_carried_writes", [])
             extra_f = [] if self.loop_writes else list(getattr(st, "_carried_facts", ()))
-            join_parts = self._emit_loop_place(st.line, set(), list(st.facts) + extra_f, active_w, None, outer_vars=self.defined_vars)
+            join_parts, join_pfs = self._emit_loop_place(st.line, set(), list(st.facts) + extra_f, active_w, None, outer_vars=self.defined_vars)
             self.joins_meta.append({
                 "line": st.line,
                 "maintains": list(st.facts),
                 "writes": [_fmt_write_clause(w) for w in active_w],
-                "place_facts": list(self._last_place_facts),
+                "place_facts": join_pfs,
+                "_out_idx": len(self.out_lines),
             })
             for jp in join_parts:
                 self.active_facts.append((jp, self._spec_fact_vars(jp)))
@@ -2821,6 +2820,25 @@ class HLLower:
         verify_lowered_invariants(self, lines_out)
         clobbered = _compute_clobbered_regs(lines_out, self.arch, self.callee_saved, self.callee_clobbers, self_name=self.fn_name, self_preserved=self.self_passthrough_regs)
         auto_calling = _build_auto_calling(self.params, self.arch, clobbered, arg_regs=self.fn_arg_regs)
+        joins_out = []
+        for jn in self.joins_meta:
+            idx0 = jn.get("_out_idx", 0)
+            in_blk = False
+            inst_ln = jn["line"]
+            for ln, txt in self.out_lines[idx0:]:
+                ts = txt.strip()
+                if in_blk:
+                    if ts == "}":
+                        in_blk = False
+                    continue
+                if ts in ("place {", "check {"):
+                    in_blk = True
+                    continue
+                if not ts or ts.endswith(":"):
+                    continue
+                inst_ln = ln
+                break
+            joins_out.append({k: v for k, v in jn.items() if k != "_out_idx"} | {"inst_line": inst_ln})
         return {
             "lines": lines_out,
             "line_nos": [ln for ln, _ in self.out_lines],
@@ -2837,7 +2855,7 @@ class HLLower:
             "local_stack": self.total_stack,
             "stack_breakdown": dict(getattr(self, "stack_breakdown", {})),
             "loops": list(self.loops_meta),
-            "joins": list(self.joins_meta),
+            "joins": joins_out,
         }
 
 
