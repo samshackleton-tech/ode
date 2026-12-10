@@ -1441,7 +1441,7 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         n_splits = _count_cond_splits(info)
         if n_splits >= 6:
             extra_note = (
-                f"NOTE: prover {q_str} ({n_splits} branch/select splits in `{orig_sym}`); last open obligation follows (not a counterexample). "
+                f"NOTE: prover {q_str} ({n_splits} branch/select splits in `{orig_sym}`); last open obligation above (not a counterexample). "
                 f"Many `select`s or branches one after another in one function multiply the paths the proof goes through: "
                 f"move repeated per-element checks into a small helper `fn` with its own `returns`/`ensures` contract "
                 f"(Ode's fast calling convention keeps helper calls cheap), or insert a `join maintains ...` merge point. "
@@ -1450,8 +1450,8 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
             )
         else:
             extra_note = (
-                f"NOTE: prover {q_str}; last open obligation follows (not a counterexample). "
-                f"Inspect the open obligation below — add the missing loop invariant/fact or factor a repeated step "
+                f"NOTE: prover {q_str}; last open obligation above (not a counterexample). "
+                f"Inspect the open obligation above — add the missing loop invariant/fact or factor a repeated step "
                 f"into a helper `fn` with its own `returns`/`ensures` contract."
             )
     elif prove.BOTH_SEARCHES in msg:

@@ -658,7 +658,9 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
             if mode == "var":
                 if not isinstance(a, Var):
                     raise HLErr(
-                        f"{src}: line {call_line}: inline fn `{inl.name}` parameter `var {pname}: {pty}` requires a variable argument"
+                        f"{src}: line {call_line}: inline fn `{inl.name}` parameter `var {pname}: {pty}` "
+                        f"requires a variable argument (bind the expression to a mutable local if you "
+                        f"intend to change the local rather than the original argument)"
                     )
                 mutated_targets.add(a.name)
 

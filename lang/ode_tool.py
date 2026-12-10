@@ -220,18 +220,22 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=No
     if not spec_text or not raw_goals:
         return []
     reachable = _reachable_defs_for_contract(spec_text, contract)
-    consts = set()
+    unit_consts = set()
+    multi_consts = set()
+    filter_vars = goal_vars is not None
+    gvars = {v for v in (goal_vars or ()) if v and not re.fullmatch(r"v\d+", v)}
+    if filter_vars and not gvars:
+        return []
     for row in raw_goals:
         if not row:
             continue
         nz = [a for a in row[1:] if a != 0]
         if len(nz) == 1 and abs(nz[0]) == 1:
-            consts.add(abs(row[0]))
+            unit_consts.add(abs(row[0]))
+        elif filter_vars and len(nz) >= 2 and abs(row[0]) > 0:
+            multi_consts.add(abs(row[0]))
+    consts = unit_consts | multi_consts
     if not consts:
-        return []
-    filter_vars = goal_vars is not None
-    gvars = {v for v in (goal_vars or ()) if v and not re.fullmatch(r"v\d+", v)}
-    if filter_vars and not gvars:
         return []
     # Resolve `const NAME = INT` declarations in `spec_text` so comparisons like `op == OP_EXIT`
     # match goal constant `149` even when the spec uses symbolic constants.
@@ -285,6 +289,13 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=No
                             break
                         if hit_tok is not None:
                             break
+                    if hit_tok is None and k in multi_consts and len(gvars) >= 2:
+                        m_mc = re.search(rf"(?:==|!=|<=|>=|<|>)\s*{re.escape(tok)}\b|\b{re.escape(tok)}\b\s*(?:==|!=|<=|>=|<|>)", s)
+                        if m_mc:
+                            s_toks = set(re.findall(r"\b[A-Za-z_]\w*\b", s))
+                            if len(s_toks & gvars) >= 2:
+                                hit_tok = tok
+                                hit_m = m_mc
                     if hit_tok is not None:
                         break
                 else:
@@ -967,7 +978,7 @@ def _unwritten_list_hint(info, contract, row, is_hl):
     )
 
 
-def _local_wrapper_def_hint(info, contract, contracts, spec_text, row):
+def _local_wrapper_def_hint(info, contract, contracts, spec_text, row, arith=None):
     """If the refused function calls a local helper whose `returns` names a local `def d(...)`
     not called anywhere in the caller's contract `def` graph, explain that `Core` matches held
     helper returns by exact `def` name — have the helper return a `def` called by the spec, or
@@ -1022,12 +1033,28 @@ def _local_wrapper_def_hint(info, contract, contracts, spec_text, row):
                 q.append(nxt)
     row_pc = row.get("pc") if isinstance(row, dict) else None
     called = []
+    callee_vars = {}
     for r in (info.get("line_map") or ()):
         if row_pc is not None and r.get("pc") is not None and r["pc"] > row_pc:
             continue
         c_name = _called(r.get("asm") or "", tail=True)
-        if c_name and c_name not in called:
-            called.append(c_name)
+        if c_name:
+            if c_name not in called:
+                called.append(c_name)
+            hs = str(r.get("hl_src") or "")
+            mv = re.search(rf"\b(?:let|var)\s+([A-Za-z_]\w*)(?:\s*:\s*\w+)?\s*:=\s*{re.escape(c_name)}\s*\(", hs)
+            if not mv:
+                mv = re.search(rf"\b([A-Za-z_]\w*)\s*:=\s*{re.escape(c_name)}\s*\(", hs)
+            if mv:
+                callee_vars.setdefault(c_name, set()).add(mv.group(1))
+    goal_toks = None
+    if isinstance(arith, dict):
+        goal_blob = " ".join(
+            [str((row or {}).get("hl_src") or "")]
+            + [str(g) for g in (arith.get("goals") or ())]
+            + [str(v) for v in (arith.get("var_origins") or ())]
+        )
+        goal_toks = set(re.findall(r"\b[A-Za-z_]\w*\b", goal_blob))
     for callee in called:
         cc = contracts.get(callee)
         if not cc:
@@ -1035,6 +1062,10 @@ def _local_wrapper_def_hint(info, contract, contracts, spec_text, row):
         cret = _cget(cc, "returns")
         dname = _top_call_name(cret)
         if dname and dname in defs and dname not in reach:
+            if goal_toks is not None:
+                linked = {callee, dname} | callee_vars.get(callee, set())
+                if not (goal_toks & linked):
+                    continue
             return (
                 f"hint: helper `{callee}` returns local `def {dname}`, which is not called by this contract's "
                 f"specification — the prover can unfold a constant-selector forwarding `def` (e.g. "
@@ -1236,7 +1267,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "hint: pointer address could pass buffer end or 2^64 - 1; for a W-byte load (`.u32` = 4 B, `.u64` = 8 B) "
                 "at `off + stride * k`, maintain `off + max_idx + W <= len` (e.g. `ab + 64 <= rn` for 16 `u32` lanes, not `ab + 60 <= rn`)"
             )
-        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row)
+        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row, arith=arith)
         if wh:
             return wh
         if is_hl:
@@ -1246,7 +1277,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `place { ... }` invariant"
     if "need below" in reason:
-        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row)
+        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row, arith=arith)
         if wh:
             return wh
         fact_blob = "\n".join(arith.get("facts") or ()) if isinstance(arith, dict) else ""
@@ -1323,12 +1354,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return "hint: the prover could not match symbolic register/memory values to the specification formula here; check the loop `place { ... }` invariant, guard bounds, or split multi-way dispatch into small `calling` helper functions"
     if "where the written places begin is not known by a number from where they began before" in reason:
+        m_pn = re.search(r"prev=([^,)]+),\s*now=([^)]+)", reason)
+        span_note = f" (previous cursor `{m_pn.group(1).strip()}` vs current `{m_pn.group(2).strip()}`)" if m_pn else ""
         return (
-            "hint: a loop with `writes out[.. pos] = ...` must advance `pos` by a fixed constant stride "
-            "per iteration (matching `maintains pos == ...` and the bytes written in the loop body) — "
-            "check that the loop body writes every byte from the previous `pos` to the next `pos` without gaps; "
-            "when chaining a second sequential `writes` loop right after `for j in 0..end`, start the second loop "
-            "at `end` (not a `select` input like `rem`) or state `maintains end == rem` so `start - prev_end == 0` is provable"
+            f"hint: could not relate the new `writes` start cursor to the previous one by a constant integer{span_note} — "
+            "either (a) the start cursor lost its equality across an inner loop or branch/join (keep the cursor variable "
+            "invariant in the inner loop or chain a second sequential loop from the exact prior end variable `end` / state "
+            "`maintains start == prev_end`), or (b) the loop body advances `pos` by a non-constant stride or skips bytes "
+            "between the previous `pos` and the next `pos`"
         )
     if "is not one expression" in reason and "wrote" in reason:
         return "hint: `wrote` syntax is `wrote out[.. i] = expr` (forward) or `wrote out[i ..] = expr` (countdown), naming the full output value"
@@ -1643,8 +1676,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 )
             if loops and not has_writes_lp:
                 return (
-                    f"hint: at `ensures {rnm} = ...` return (offset {off_s}), runtime loops clear earlier individual byte writes unless carried by `writes` — "
-                    f"add `writes {rnm}[.. j] = ...` to the loop writing `{rnm}`, or store fixed bytes of `{rnm}` after the loop"
+                    f"hint: at `ensures {rnm} = ...` return (offset {off_s}), if a loop writes `{rnm}`, give it "
+                    f"`writes {rnm}[.. j] = ...` so its written range carries out of the loop "
+                    f"(read-only loops preserve prior output writes natively; `join` preserves only writes from the enclosing scope)"
                 )
             if has_writes_lp:
                 def _writes_for_run(w_str):
@@ -1652,20 +1686,22 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 w_for_run = [lp for lp in loops if any(_writes_for_run(w) for w in (lp.get("writes") or ()))]
                 if w_for_run:
                     last_w_ln = max(lp["line"] for lp in w_for_run)
-                    lacking_after = [
+                    other_writes_after = [
                         lp for lp in loops
-                        if lp["line"] > last_w_ln and not any(_writes_for_run(w) for w in (lp.get("writes") or ()))
+                        if lp["line"] > last_w_ln
+                        and bool(lp.get("writes"))
+                        and not any(_writes_for_run(w) for w in (lp.get("writes") or ()))
                     ]
-                    if lacking_after:
-                        ln_s = ", ".join(str(lp["line"]) for lp in lacking_after[:4])
+                    if other_writes_after:
+                        ln_s = ", ".join(str(lp["line"]) for lp in other_writes_after[:4])
                         return (
                             f"hint: at `ensures {rnm} = ...` return (offset {off_s}), inspect loop at line {ln_s} — "
-                            f"an earlier loop's `writes` fact does not carry across a later loop that omits `writes` for `{rnm}`"
+                            f"a later loop with `writes` for another run replaces the active `{rnm}` output range"
                         )
         return (
             f"hint: `{rnm}` offset {off_s} is not known written at this `{phase_s or 'place'}` — "
             f"every required byte must be stored before reaching the loop head or `return` "
-            f"(check for off-by-one loop strides, missing trailing bytes, or a loop without `writes` clearing earlier stores)"
+            f"(check for off-by-one loop strides, missing trailing bytes, or straight-line stores written before a `join`)"
         )
     if "definitions opened one inside another, too many deep" in reason:
         return (
@@ -1679,10 +1715,16 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "or linear expression (not a nested `def` call like `g(f(...), ...)`) and all callee preconditions to match; "
             "if `g` takes nested `def` calls, wrap the composition in one top-level `def` passing simple arguments"
         )
+    if "a byte of what is no run of bytes" in reason:
+        return (
+            "hint: byte-index syntax `X[i]` expects a byte run/buffer, not a list-valued `def` call like `f(...)[i]` — "
+            "call a scalar element `def` directly in `maintains`/`returns`, or pass the whole-list `def` in `writes out[.. i] = f(...)`"
+        )
     if "no rule for >>" in reason or "no rule for <<" in reason:
         return (
-            "hint: bit shifts `>>`/`<<` are not supported in specification expressions (`def`, `requires`, `maintains`, `ensures`) "
-            "— use power-of-two `/ 2^k` and `* 2^k` (e.g. `/ 16`, `* 16`) in specs; in runtime code, `>>`/`<<` require a constant shift count in `0..63`"
+            "hint: in specification expressions (`def`, `requires`, `maintains`, `ensures`), bit shifts `>>`/`<<` apply only to "
+            "`word` values (not exact numbers — use power-of-two `/ 2^k` and `* 2^k` on numbers); "
+            "in runtime code, `>>`/`<<` require a constant shift count in `0..63`"
         )
     if "prover resource limit reached" in reason or "symbolic state grew past" in reason:
         return (
@@ -2178,11 +2220,23 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             # The row is a difference A - B that the specification tests for equality: what is missing is
             # which of the three cases holds, not the inequality the row happens to print as.
             out.append(f"  need compare (the facts in context, {arith['total_facts']} inequalities, do not settle a comparison the specification makes)")
+            rel_facts = set(arith.get("relevant_facts") or ())
             gvars = []
             for g in arith["goals"]:
                 m = re.match(r"^(.*?) (>=|<=) (.*)$", g)
                 a, b = (m.group(1), m.group(3)) if m else (g, "0")
-                out.append(f"  cannot decide: is {a} equal to {b}, below it, or above it? (the proof needs one of the three to follow from the facts)")
+                nonneg = (b == "0") and (
+                    f"{a} >= 0" in rel_facts
+                    or f"0 <= {a}" in rel_facts
+                    or any(
+                        (fm := re.match(rf"^{re.escape(a)}\s*>=\s*(\d+)$", rf)) is not None and int(fm.group(1)) >= 0
+                        for rf in rel_facts
+                    )
+                )
+                if nonneg:
+                    out.append(f"  cannot decide: is {a} equal to 0 or above it? (already >= 0; the proof needs one of the two to follow from the facts)")
+                else:
+                    out.append(f"  cannot decide: is {a} equal to {b}, below it, or above it? (the proof needs one of the three to follow from the facts)")
                 gvars.extend(re.findall(r"\(([A-Za-z_]\w*)\)", g))
                 for tok in re.findall(r"\b([A-Za-z_]\w*)\b", g):
                     if not re.fullmatch(r"(?:v\d+|r\d+[a-z]*|x\d+|w\d+|rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp)", tok):
@@ -2991,13 +3045,9 @@ def main(argv=None):
                 target=exc.target, contract=exc.contract, spec_text=exc.spec_text,
             )
             note_txt = getattr(exc, "extra_note", "") or ""
-            if note_txt and "search budget exceeded" in note_txt:
+            print(diag)
+            if note_txt:
                 print(note_txt)
-                print(diag)
-            else:
-                print(diag)
-                if note_txt:
-                    print(note_txt)
             also_txt = format_also_proof_failures(
                 getattr(exc, "also_failures", ()), target=exc.target, spec_text=exc.spec_text,
             )

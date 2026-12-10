@@ -2154,7 +2154,6 @@ class HLLower:
                 if r not in loop_written_regs
                 and self.reg_owner.get(r) in (self.defined_vars | self.param_set)
                 and self.reg_owner.get(r) not in loop_written
-                and not any(pl.startswith(f"fact {r} == ") for pl in place_lines)
             )
             if inv_keep:
                 place_lines.insert(0, "keep " + " ".join(inv_keep))

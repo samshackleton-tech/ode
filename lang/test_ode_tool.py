@@ -460,7 +460,8 @@ fn f(a: n bytes, n: number)
             contract={"leaves": [{"name": "dst"}]},
             row={"line": 8, "hl_src": "dst[2] := 0"},
         )
-        self.assertIn("runtime loops clear earlier individual byte writes", h_loop_cl)
+        self.assertIn("read-only loops preserve prior output writes", h_loop_cl)
+        self.assertNotIn("runtime loops clear earlier individual byte writes", h_loop_cl)
         # 5. `_matching_spec_comparisons(..., goal_vars=...)` suppresses other constant-only hits
         spec_txt = "def header_sz(fcs_sz) {\n  if fcs_sz == 8 then 10 else 2\n}\ndef check_sn(sn) {\n  if sn < 8 then 0 else 1\n}\n"
         hits = ode_tool._matching_spec_comparisons(spec_txt, [[-8, 1]], goal_vars=["sn"])
@@ -854,7 +855,7 @@ fn f(a: u64) -> u64
         )
         self.assertIn("preserve `maintains`/`writes`", "\n".join(notes_be))
 
-        # 3. `ensures-return` later loop without `writes` points to the offending loop line
+        # 3. `ensures-return` later loop writing a DIFFERENT run points to the offending loop line
         h_later = ode_tool._diagnostic_hint(
             "refused: a place: a byte of the run is not known written (run out, offset 0, phase ensures-return)",
             target="arm64",
@@ -862,16 +863,16 @@ fn f(a: u64) -> u64
                 "hl_meta": {
                     "loops": [
                         {"line": 10, "end_line": 16, "writes": ["out[.. i] = z()"]},
-                        {"line": 24, "end_line": 30, "writes": []},
+                        {"line": 24, "end_line": 30, "writes": ["other[.. i] = w()"]},
                     ]
                 },
                 "line_map": [{"hl_src": "out[i] := 0"}],
             },
-            contract={"leaves": [{"name": "out"}]},
+            contract={"leaves": [{"name": "out"}, {"name": "other"}]},
             row={"line": 32, "hl_src": "return"},
         )
         self.assertIn("inspect loop at line 24", h_later)
-        self.assertIn("earlier loop's `writes` fact does not carry", h_later)
+        self.assertIn("replaces the active `out` output range", h_later)
 
         # 4. Vector symbolic-offset refusal does NOT tell byte-run author to declare a byte run
         h_vec = ode_tool._diagnostic_hint(
@@ -1350,7 +1351,7 @@ fn f(a: u64) -> u64
                 None, None, {"f": "f"}, low_info, None, "x86_64",
             )
         self.assertNotIn("Many `select`s or branches", cm_low.exception.extra_note)
-        self.assertIn("last open obligation follows", cm_low.exception.extra_note)
+        self.assertIn("last open obligation above", cm_low.exception.extra_note)
         hi_lines = [{"pc": i * 4, "file": "t.ode", "line": i + 1, "typed": "cmovl rax, rbx", "asm": "cmovl rax, rbx"} for i in range(7)]
         hi_info = {"f": {"line_map": hi_lines, "regs": {}, "frame": None, "hl_meta": {"loops": []}}}
         with self.assertRaises(ode_audit.PackProofError) as cm_hi:
@@ -1359,6 +1360,132 @@ fn f(a: u64) -> u64
                 None, None, {"f": "f"}, hi_info, None, "x86_64",
             )
         self.assertIn("Many `select`s or branches", cm_hi.exception.extra_note)
+
+    def test_crucible18_c288_compiler_and_diagnostic_fixes(self):
+        """Commit 288 regressions from Crucible 18 postmortem (Steps 4–9)."""
+        import re
+        import hl_ast
+        import hl_inline
+        import ode_tool
+        import ode_unified
+
+        # 1. `ode_hl.py` loop-invariant `keep` keeps outer cursor even when `fact r == ...` is inherited
+        src_keep = (
+            "def f(s, k) { if k == 4 then 0 else f(s, k + 1) }\n"
+            "def tbl(s) { [f(s, 0) for i in 0..8] }\n"
+            "fn g(dst: 8 bytes, s: 4 bytes)\n"
+            "  requires disjoint(dst, s, 1)\n"
+            "  ensures dst = tbl(s)\n"
+            "  trace depends on s\n"
+            "{\n"
+            "  var w: u64 := 0\n"
+            "  for j in 0..8 step 2 maintains w <= 4, j == w * 2 writes dst[.. j] = tbl(s) {\n"
+            "    for k in 0..4 maintains f(s, k) == f(s, 0) { }\n"
+            "    dst[j] := 0\n"
+            "    dst[j + 1] := 0\n"
+            "    w += 1\n"
+            "  }\n"
+            "}\n"
+        )
+        for arch in ("x86_64", "arm64"):
+            pu = ode_unified.parse_unified(src_keep, "t.ode", target=arch)
+            impl = ode_unified._select_impl(pu["fns_by_name"]["g"], arch, "t.ode")
+            asm_txt = "\n".join(impl["lines"])
+            places = [m.group(0) for m in re.finditer(r"place \{[^}]+\}", asm_txt)]
+            self.assertGreaterEqual(len(places), 2, places)
+            inner_place = places[1]
+            m_fact = re.search(r"fact (\w+) == (\w+) \* 2", inner_place)
+            self.assertIsNotNone(m_fact, inner_place)
+            m_keep = re.search(r"keep ([^\n;]+)", inner_place)
+            self.assertIsNotNone(m_keep, inner_place)
+            self.assertIn(m_fact.group(1), m_keep.group(1).split(), inner_place)
+
+        # 2. `hl_ast.py` quotes offending token and suggests `if <ident>` for fused `ifx < 4 {`
+        with self.assertRaises(Exception) as cm_if:
+            pu_if = ode_unified.parse_unified(
+                "fn f(x: u64) -> u64 returns x {\n  ifx < 4 { return 0 }\n  return x\n}\n",
+                "t.ode",
+                target="x86_64",
+            )
+            ode_unified._select_impl(pu_if["fns_by_name"]["f"], "x86_64", "t.ode")
+        self.assertIn("`ifx`", str(cm_if.exception))
+        self.assertIn("`if x ...`", str(cm_if.exception))
+
+        # 3. `hl_inline.py` `var` param hint mentions binding expression to mutable local
+        with self.assertRaises(Exception) as cm_var:
+            src_v = (
+                "inline fn bump(var x: u64) { x += 1 }\n"
+                "fn f(a: u64) -> u64 returns a {\n"
+                "  bump(a + 1)\n"
+                "  return a\n"
+                "}\n"
+            )
+            pu_v = ode_unified.parse_unified(src_v, "t.ode", target="x86_64")
+            ode_unified._select_impl(pu_v["fns_by_name"]["f"], "x86_64", "t.ode")
+        self.assertIn("mutable local", str(cm_var.exception))
+
+        # 4. `_local_wrapper_def_hint` must NOT hijack an unrelated `need entail` bound (`sn >= 8`)
+        h_unrel = ode_tool._diagnostic_hint(
+            "refused: need entail",
+            target="x86_64",
+            info={"hl_meta": {"loops": []}, "line_map": [{"pc": 4, "asm": "call read_lane", "hl_src": "let lane := read_lane(a)"}]},
+            contract={"returns": ("call", "main_spec", [])},
+            contracts={"read_lane": {"returns": ("call", "local_lane", [])}},
+            spec_text="def main_spec(sn) { if sn < 8 then 0 else 1 }\ndef local_lane(a) { a[0] }\n",
+            row={"pc": 16, "hl_src": "if sn >= 8 {"},
+            arith={"kind": "entail", "goals": ["sn >= 8"], "var_origins": ["sn: param sn"], "facts": []},
+        )
+        self.assertNotIn("read_lane", h_unrel)
+        self.assertIn("how do I know this bound holds", h_unrel)
+
+        # 5. Read-only loop after `writes dst[.. i]` must NOT trigger stale clearing warning
+        h_ro = ode_tool._diagnostic_hint(
+            "refused: a place: a byte of the run is not known written (run dst, offset 0, phase ensures-return)",
+            target="x86_64",
+            contract={"leaves": [{"name": "dst"}]},
+            info={
+                "hl_meta": {"loops": [
+                    {"kind": "for", "line": 10, "writes": ["dst[.. i] = z()"]},
+                    {"kind": "for", "line": 22, "writes": []},
+                ]},
+                "line_map": [{"hl_src": "dst[i] := 0"}],
+            },
+        )
+        self.assertNotIn("inspect loop at line 22", h_ro)
+        self.assertNotIn("loop without `writes` clearing earlier stores", h_ro)
+
+        # 6. `where the written places begin` parses `prev`/`now` and mentions cursor equality
+        h_prev = ode_tool._diagnostic_hint(
+            "refused: a place: where the written places begin is not known by a number from where they began before (prev=r12, now=v7)",
+            target="x86_64",
+            info={"hl_meta": {"loops": []}},
+        )
+        self.assertIn("`r12`", h_prev)
+        self.assertIn("`v7`", h_prev)
+        self.assertIn("inner loop", h_prev)
+
+        # 7. `a byte of what is no run of bytes` explains `f(...)[i]`
+        h_norun = ode_tool._diagnostic_hint("refused: a byte of what is no run of bytes", target="arm64")
+        self.assertIn("f(...)[i]", h_norun)
+
+        # 8. `no rule for >>` notes `word` vs exact number distinction
+        h_sh = ode_tool._diagnostic_hint("refused: no rule for >>", target="x86_64")
+        self.assertIn("`word`", h_sh)
+        self.assertIn("/ 2^k", h_sh)
+
+        # 9. `need compare` against 0 when `a >= 0` already holds says "equal to 0 or above it" (not "below it")
+        diag_cmp, _ = ode_tool.format_source_diagnostic(
+            {}, 0, "f",
+            "need compare\ng 0 -1\nf 0 1\nf 3 -1\n",
+            target="x86_64",
+        )
+        self.assertIn("equal to 0 or above it", diag_cmp)
+        self.assertNotIn("below it, or above it", diag_cmp)
+
+        # 10. `_matching_spec_comparisons` matches multi-variable linear goals when `goal_vars` overlaps
+        spec_mv = "def f(sn, off) {\n  if sn - off < 8 then 0 else 1\n}\n"
+        hits_mv = ode_tool._matching_spec_comparisons(spec_mv, [[-8, 1, -1]], goal_vars=["sn", "off"])
+        self.assertTrue(any("sn - off < 8" in h for h in hits_mv), hits_mv)
 
 
 if __name__ == "__main__":

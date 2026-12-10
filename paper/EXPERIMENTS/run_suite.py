@@ -1446,7 +1446,8 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
              arm: str | None = None, experience_text: str | None = None,
              experience_files: dict[str, str] | None = None,
              experience_mode: str = "prompt", max_exp_loads: int = 3,
-             gen_sem: threading.BoundedSemaphore | None = None) -> dict:
+             gen_sem: threading.BoundedSemaphore | None = None,
+             submitted_utc: str | None = None) -> dict:
     gen_sem_box = [False]
     if gen_sem is not None:
         gen_sem.acquire()
@@ -1457,6 +1458,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
             arm=arm, experience_text=experience_text, experience_files=experience_files,
             experience_mode=experience_mode, max_exp_loads=max_exp_loads,
             gen_sem=gen_sem, gen_sem_box=gen_sem_box,
+            submitted_utc=submitted_utc,
         )
     finally:
         if gen_sem is not None and gen_sem_box[0]:
@@ -1470,7 +1472,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     experience_files: dict[str, str] | None = None,
                     experience_mode: str = "prompt", max_exp_loads: int = 3,
                     gen_sem: threading.BoundedSemaphore | None = None,
-                    gen_sem_box: list[bool] | None = None) -> dict:
+                    gen_sem_box: list[bool] | None = None,
+                    submitted_utc: str | None = None) -> dict:
     arm_tag = f"__{arm}" if arm else ""
     cell_id = f"{task['id']}__{slug(model.split('/')[-1])}__{target}{arm_tag}"
     _log(f"[start] {cell_id}")
@@ -1481,6 +1484,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": build_initial_user_prompt(task, target, experience_text=experience_text)},
     ]
+    started = utc_now()
     cell = {
         "cell_id": cell_id,
         "task": task["id"],
@@ -1490,7 +1494,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
         "experience_mode": experience_mode if (experience_text or experience_files) else "none",
         "experience_loads": [],
         "expected_contract_id": expected_contract_id_for(task, target),
-        "started_utc": utc_now(),
+        "submitted_utc": submitted_utc or started,
+        "started_utc": started,
         "dual_verified": False,
         "strict_pass": False,
         "rounds_to_pass": None,
@@ -1655,7 +1660,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 next_eff = None
                 ctok_tot = usage.get("completion_tokens") or eff_max_tokens
                 heavy_reasoning = _is_heavy_reasoning(rtok, ctok_tot, eff_max_tokens)
-                if not has_entry and heavy_reasoning:
+                if heavy_reasoning:
                     step_down = {"high": "medium", "medium": "low"}
                     if str(eff_effort or "").lower() in step_down:
                         next_eff = step_down[str(eff_effort).lower()]
@@ -2881,7 +2886,7 @@ def main(argv=None) -> int:
             futs.append(
                 ex.submit(
                     run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
-                    exp_txt, exp_files, exp_m, 3, gen_sem,
+                    exp_txt, exp_files, exp_m, 3, gen_sem, utc_now(),
                 )
             )
         for fut in concurrent.futures.as_completed(futs):

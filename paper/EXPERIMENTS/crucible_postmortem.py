@@ -259,9 +259,11 @@ def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
         target = j.get("target") or (cid.split("__")[2] if len(cid.split("__")) > 2 else "unknown")
         arm = j.get("arm") or (cid.split("__")[3] if len(cid.split("__")) > 3 else "")
         by_arm_key[(task, model, target, arm)] = {
-            "cell_id": cid, "task": task, "model": _short_model(model), "target": target, "arm": arm,
+            "cell_id": cid, "task": task, "model": _short_model(model), "model_full": model,
+            "target": target, "arm": arm,
             "strict_pass": bool(j.get("strict_pass")), "loaded": _extract_loaded_files(j),
             "total_s": round(float(j.get("total_api_s") or 0.0) + float(j.get("total_tool_s") or 0.0), 1),
+            "wall_s": round(float(j.get("wall_elapsed_s") or (float(j.get("total_api_s") or 0.0) + float(j.get("total_tool_s") or 0.0))), 1),
         }
 
     sl_cells = [v for k, v in sorted(by_arm_key.items()) if k[3] == "exp_selfload"]
@@ -269,7 +271,7 @@ def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
         return {}
     zero_load, wrong_target, skipped_notes, zero_load_prompt_passed = [], [], [], []
     faster_pairs, matched_pairs, prompt_passes, sl_passes = 0, 0, 0, 0
-    prompt_s_list, sl_s_list = [], []
+    prompt_s_list, sl_s_list, prompt_wall_list, sl_wall_list = [], [], [], []
 
     for c in sl_cells:
         loaded = c["loaded"]
@@ -283,18 +285,16 @@ def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
             if bad:
                 wrong_target.append({"cell_id": c["cell_id"], "target": c["target"], "loaded": bad})
         sl_passes += 1 if c["strict_pass"] else 0
-        # Match against exp_prompt twin
-        twin = next(
-            (v for (t, _m, tg, a), v in by_arm_key.items()
-             if a == "exp_prompt" and t == c["task"] and tg == c["target"] and v["model"] == c["model"]),
-            None,
-        )
+        # Match against exp_prompt twin by full model ID (avoid short-name collisions across providers)
+        twin = by_arm_key.get((c["task"], c["model_full"], c["target"], "exp_prompt"))
         if twin is not None:
             matched_pairs += 1
             prompt_passes += 1 if twin["strict_pass"] else 0
             prompt_s_list.append(twin["total_s"])
             sl_s_list.append(c["total_s"])
-            if c["total_s"] < twin["total_s"]:
+            prompt_wall_list.append(twin["wall_s"])
+            sl_wall_list.append(c["wall_s"])
+            if c["wall_s"] < twin["wall_s"]:
                 faster_pairs += 1
             if twin["strict_pass"] and not c["strict_pass"] and not loaded:
                 zero_load_prompt_passed.append(c["cell_id"])
@@ -307,6 +307,8 @@ def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
         "selfload_faster_pairs": faster_pairs,
         "selfload_mean_s": round(statistics.mean(sl_s_list), 1) if sl_s_list else 0.0,
         "prompt_mean_s": round(statistics.mean(prompt_s_list), 1) if prompt_s_list else 0.0,
+        "selfload_mean_wall_s": round(statistics.mean(sl_wall_list), 1) if sl_wall_list else 0.0,
+        "prompt_mean_wall_s": round(statistics.mean(prompt_wall_list), 1) if prompt_wall_list else 0.0,
         "zero_load_cells": zero_load,
         "skipped_field_notes": skipped_notes,
         "wrong_target_loads": wrong_target,

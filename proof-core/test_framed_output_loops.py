@@ -354,6 +354,46 @@ fn two_outs(a: 2 bytes, b: 2 bytes, v: u8)
             with self.subTest(arch=arch):
                 _pack(src, "two_outs", target=arch)
 
+    def test_10_inner_loop_keeps_outer_invariant_reg(self):
+        """An inner read-only loop inheriting `fact r == ...` from an enclosing loop
+        must still `keep` the read-only outer cursor `r` (fixes `ode_hl.py` loop-invariant `keep` drop)."""
+        src = """
+def sum4(src, k, acc) {
+  if k >= 4 then acc
+  else sum4(src, k + 1, (acc + src[k]) & 255)
+}
+def tbl(src) {
+  [(sum4(src, 0, 0) + i / 2) & 255 for i in 0..8]
+}
+
+fn fill_counts(dst: 8 bytes, src: 4 bytes)
+  requires disjoint(dst, src, 1)
+  ensures dst = tbl(src)
+  trace depends on src
+{
+  var w: u64 := 0
+  for j in 0..8 step 2
+    maintains w <= 4, j == w * 2
+    writes dst[.. j] = tbl(src)
+  {
+    var acc: u64 := 0
+    for k in 0..4
+      maintains acc <= 255, sum4(src, k, acc) == sum4(src, 0, 0)
+    {
+      let b: u64 := src[k]
+      acc := (acc + b) & 255
+    }
+    let v: u64 := (acc + w) & 255
+    dst[j] := v
+    dst[j + 1] := v
+    w += 1
+  }
+}
+"""
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                _pack(src, "fill_counts", target=arch)
+
 
 if __name__ == "__main__":
     unittest.main()

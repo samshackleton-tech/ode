@@ -1903,6 +1903,45 @@ class TestRunSuite(unittest.TestCase):
         src_rs = (HERE / "run_suite.py").read_text(encoding="utf-8")
         self.assertIn("if rnum == 1:\n                            base_prefix_len = len(messages)", src_rs)
 
+    def test_crucible18_partial_trunc_stepdown_submitted_utc_and_selfload_model_id(self):
+        import crucible_postmortem as pm
+        # 1. `output_token_limit_partial` with heavy reasoning steps down effort (no `not has_entry` gate)
+        src_rs = (HERE / "run_suite.py").read_text(encoding="utf-8")
+        self.assertIn("heavy_reasoning = _is_heavy_reasoning(rtok, ctok_tot, eff_max_tokens)\n                if heavy_reasoning:", src_rs)
+        self.assertNotIn("if not has_entry and heavy_reasoning:", src_rs)
+        # 2. `submitted_utc` is recorded on every cell
+        self.assertIn('"submitted_utc": submitted_utc or started', src_rs)
+        # 3. `extract_selfload_audit` matches twins by full model ID and records `wall_s` separately
+        sl = pm.extract_selfload_audit([
+            (Path("a.json"), {
+                "cell_id": "t__m__x86_64__exp_prompt", "task": "t", "model": "provA/m",
+                "target": "x86_64", "arm": "exp_prompt", "strict_pass": True,
+                "total_api_s": 100.0, "total_tool_s": 5.0, "wall_elapsed_s": 106.0,
+            }),
+            (Path("b.json"), {
+                "cell_id": "t__m__x86_64__exp_selfload", "task": "t", "model": "provB/m",
+                "target": "x86_64", "arm": "exp_selfload", "strict_pass": False,
+                "total_api_s": 50.0, "total_tool_s": 2.0, "wall_elapsed_s": 53.0,
+                "experience_loads": [{"files": ["field_notes.md"]}],
+            }),
+            (Path("c.json"), {
+                "cell_id": "t__m__arm64__exp_prompt", "task": "t", "model": "provA/m",
+                "target": "arm64", "arm": "exp_prompt", "strict_pass": False,
+                "total_api_s": 90.0, "total_tool_s": 10.0, "wall_elapsed_s": 120.0,
+            }),
+            (Path("d.json"), {
+                "cell_id": "t__m__arm64__exp_selfload", "task": "t", "model": "provA/m",
+                "target": "arm64", "arm": "exp_selfload", "strict_pass": True,
+                "total_api_s": 95.0, "total_tool_s": 10.0, "wall_elapsed_s": 106.0,
+                "experience_loads": [{"files": ["field_notes.md"]}],
+            }),
+        ])
+        # provA/m and provB/m on x86_64 must NOT cross-match; only provA/m arm64 matches!
+        self.assertEqual(sl["matched_prompt_pairs"], 1)
+        self.assertEqual(sl["selfload_faster_pairs"], 1)
+        self.assertEqual(sl["selfload_mean_wall_s"], 106.0)
+        self.assertEqual(sl["prompt_mean_wall_s"], 120.0)
+
 
 if __name__ == "__main__":
     unittest.main()

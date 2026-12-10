@@ -905,7 +905,22 @@ class HLParser:
             expr = self.parse_expr()
             if isinstance(expr, Call):
                 return ExprStmt(expr, t.line)
-            raise HLErr(self._an_instruction(t) or self._a_value_alone(first) or f"{self.src}: line {t.line}: expected assignment or call statement")
+            if (
+                t.kind == "id"
+                and t.val.startswith("if")
+                and len(t.val) > 2
+                and (t.val[2].islower() or t.val[2] == "_")
+                and self.cur().val in ("{", "==", "!=", "<", "<=", ">", ">=", "&&", "||")
+            ):
+                raise HLErr(
+                    f"{self.src}: line {t.line}: unexpected `{t.val}` at start of statement "
+                    f"(did you mean `if {t.val[2:]} ...`?)"
+                )
+            raise HLErr(
+                self._an_instruction(t)
+                or self._a_value_alone(first)
+                or f"{self.src}: line {t.line}: unexpected `{t.val}` — expected assignment or call statement"
+            )
 
         if t.val == "select":
             raise HLErr(
