@@ -960,6 +960,193 @@ fn f(a: u64) -> u64
             ode_unified.target_source_view(p_ac, "arm64", "<ac>")
         self.assertIn("code memory accessors, not specification syntax", str(c_ac.exception))
 
+    def test_exact_obligation_phase_and_clause_diagnostics(self):
+        import subprocess, tempfile, ode_tool
+        # 1. `_parse_obligation_meta` extracts phase/kind/idx/pc/run/offset and strips the metadata line
+        raw = "at +12\nneed entail\nobligation loop-back-edge maintains idx=2 pc=12\nin f\n"
+        cleaned, ob = ode_tool._parse_obligation_meta(raw)
+        self.assertNotIn("obligation ", cleaned)
+        self.assertEqual(ob, {"phase": "loop-back-edge", "kind": "maintains", "idx": 2, "pc": 12})
+
+        _, ob_sym = ode_tool._parse_obligation_meta(
+            "need entail\nobligation loop-back-edge byte run=dst offset=symbolic pc=20\n"
+        )
+        self.assertEqual(ob_sym, {"phase": "loop-back-edge", "kind": "byte", "run": "dst", "offset": "symbolic", "pc": 20})
+
+        info = {
+            "line_map": [{"pc": 12, "line": 40}, {"pc": 20, "line": 60}, {"pc": 30, "line": 75}],
+            "hl_meta": {
+                "loops": [
+                    {
+                        "kind": "for", "line": 40, "end_line": 55,
+                        "maintains": ["acc <= i * 10", "acc == f(i)"],
+                        "writes": [], "decreases": "n - i",
+                        "place_facts": [
+                            ("for_bound", "0 <= i"),
+                            ("for_bound", "i <= n"),
+                            ("maintains", "acc <= i * 10"),
+                            ("maintains", "acc == f(i)"),
+                        ],
+                    },
+                    {
+                        "kind": "for", "line": 44, "end_line": 50,
+                        "maintains": [], "writes": [], "place_facts": [],
+                    },
+                    {
+                        "kind": "for", "line": 60, "end_line": 68,
+                        "maintains": [], "writes": ["dst[.. i] = vals(src)"],
+                        "decreases": "n - i", "place_facts": [],
+                    },
+                ],
+                "joins": [
+                    {
+                        "line": 75, "maintains": ["y <= 10"],
+                        "place_facts": [("maintains", "y <= 10")],
+                    }
+                ],
+            },
+        }
+        # 2. Exact loop-entry maintains clause
+        n_ent = "\n".join(ode_tool._obligation_site_notes(
+            "need entail", "x86_64", info, {"line": 40}, None,
+            obligation={"phase": "loop-entry", "kind": "maintains", "idx": 3, "pc": 12},
+        ))
+        self.assertIn("loop entry (before iteration 0)", n_ent)
+        self.assertIn("failed on `maintains` `acc == f(i)`", n_ent)
+        self.assertNotIn("nested-loop note:", n_ent)
+
+        # 3. Exact loop-back-edge maintains clause + nested-loop note
+        n_be = "\n".join(ode_tool._obligation_site_notes(
+            "need entail", "x86_64", info, {"line": 40}, None,
+            obligation={"phase": "loop-back-edge", "kind": "maintains", "idx": 2, "pc": 12},
+        ))
+        self.assertIn("loop back-edge (after one iteration)", n_be)
+        self.assertIn("failed on `maintains` `acc <= i * 10`", n_be)
+        self.assertIn("nested-loop note:", n_be)
+
+        # 4. Symbolic-offset writes check prints `symbolic offset` (never `offset 0`)
+        n_wr = "\n".join(ode_tool._obligation_site_notes(
+            "need entail", "arm64", info, {"line": 60}, None,
+            obligation={"phase": "loop-back-edge", "kind": "byte", "run": "dst", "offset": "symbolic", "pc": 20},
+        ))
+        self.assertIn("(run `dst`, symbolic offset)", n_wr)
+        self.assertNotIn("offset 0", n_wr)
+        self.assertIn("writes dst[.. i] = vals(src)", n_wr)
+
+        # 5. `lanes` on finishPlace is never mislabeled as `writes`
+        n_ln = "\n".join(ode_tool._obligation_site_notes(
+            "vector registers are not shown", "x86_64", info, {"line": 40}, None,
+            obligation={"phase": "loop-back-edge", "kind": "lanes", "pc": 12},
+        ))
+        self.assertIn("vector-register check", n_ln)
+        self.assertNotIn("`writes` check", n_ln)
+
+        # 6. `join-merge` names exact join `maintains` clause
+        n_jn = "\n".join(ode_tool._obligation_site_notes(
+            "need entail", "x86_64", info, {"line": 75}, None,
+            obligation={"phase": "join-merge", "kind": "maintains", "idx": 0, "pc": 30},
+        ))
+        self.assertIn("branch merge into `join` at line 75", n_jn)
+        self.assertIn("failed on `maintains` `y <= 10`", n_jn)
+
+        # 7. `ensures-return` maps `a0` -> parameter name and formats constant byte offset
+        n_er = "\n".join(ode_tool._obligation_site_notes(
+            "need entail", "arm64", info, {"line": 70}, None,
+            contract={"args": [("dst", "32 bytes")]},
+            obligation={"phase": "ensures-return", "kind": "byte", "run": "a0", "offset": "4"},
+        ))
+        self.assertIn("`ensures dst = ...` at function return (run `dst`, byte offset 4)", n_er)
+
+        # 8. End-to-end live `odeprove --locate` check (runs on build hosts where `odeprove` is built)
+        odeprove_bin = os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "odeprove")
+        if os.path.isfile(odeprove_bin):
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", ODE_PROOF_CACHE="0")
+            with tempfile.TemporaryDirectory() as td:
+                # 8a. Entry failure on second `maintains` clause
+                p_ent = os.path.join(td, "entry_fail.ode")
+                with open(p_ent, "w", encoding="utf-8") as f:
+                    f.write(
+                        "fn f(n: u64) -> u64\n"
+                        "  requires n <= 10\n"
+                        "  returns n\n"
+                        "  trace depends on n\n"
+                        "{\n"
+                        "  var a: u64 := 0\n"
+                        "  var b: u64 := 5\n"
+                        "  for i in 0..n\n"
+                        "    maintains a == i\n"
+                        "    maintains b == i\n"
+                        "  {\n"
+                        "    a += 1\n"
+                        "    b += 1\n"
+                        "  }\n"
+                        "  return a\n"
+                        "}\n"
+                    )
+                r_ent = subprocess.run(
+                    [sys.executable, TOOL, "check", p_ent, "--target", "x86_64"],
+                    capture_output=True, text=True, env=env,
+                )
+                out_ent = r_ent.stdout + r_ent.stderr
+                self.assertNotEqual(r_ent.returncode, 0)
+                self.assertIn("loop entry (before iteration 0)", out_ent)
+                self.assertIn("failed on `maintains` `b == i`", out_ent)
+
+                # 8b. Back-edge failure on second `maintains` clause
+                p_be = os.path.join(td, "backedge_fail.ode")
+                with open(p_be, "w", encoding="utf-8") as f:
+                    f.write(
+                        "fn g(n: u64) -> u64\n"
+                        "  requires n <= 10\n"
+                        "  returns n\n"
+                        "  trace depends on n\n"
+                        "{\n"
+                        "  var a: u64 := 0\n"
+                        "  var b: u64 := 0\n"
+                        "  for i in 0..n\n"
+                        "    maintains a == i\n"
+                        "    maintains b == i\n"
+                        "  {\n"
+                        "    a += 1\n"
+                        "    b += 2\n"
+                        "  }\n"
+                        "  return a\n"
+                        "}\n"
+                    )
+                r_be = subprocess.run(
+                    [sys.executable, TOOL, "check", p_be, "--target", "x86_64"],
+                    capture_output=True, text=True, env=env,
+                )
+                out_be = r_be.stdout + r_be.stderr
+                self.assertNotEqual(r_be.returncode, 0)
+                self.assertIn("loop back-edge (after one iteration)", out_be)
+                self.assertIn("failed on `maintains` `b == i`", out_be)
+
+                # 8c. Back-edge `writes` failure on symbolic offset (never `offset 0`)
+                p_wr = os.path.join(td, "writes_fail.ode")
+                with open(p_wr, "w", encoding="utf-8") as f:
+                    f.write(
+                        "def fill_one() { [1 for i in 0..16] }\n"
+                        "fn h(dst: 16 bytes)\n"
+                        "  ensures dst = fill_one()\n"
+                        "{\n"
+                        "  for i in 0..16\n"
+                        "    writes dst[.. i] = fill_one()\n"
+                        "  {\n"
+                        "    dst[i] := 2\n"
+                        "  }\n"
+                        "}\n"
+                    )
+                r_wr = subprocess.run(
+                    [sys.executable, TOOL, "check", p_wr, "--target", "x86_64"],
+                    capture_output=True, text=True, env=env,
+                )
+                out_wr = r_wr.stdout + r_wr.stderr
+                self.assertNotEqual(r_wr.returncode, 0)
+                self.assertIn("loop back-edge (after one iteration) `writes` check", out_wr)
+                self.assertIn("(run `dst`, symbolic offset)", out_wr)
+                self.assertNotIn("offset 0", out_wr)
+
 
 if __name__ == "__main__":
     unittest.main()

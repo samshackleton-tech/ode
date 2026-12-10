@@ -1693,13 +1693,53 @@ def _compile_error_hint(err):
     return None
 
 
-def _obligation_site_notes(reason, target, info, row, arith, contract=None):
-    """Classify a failed proof obligation in source terms: loop entry vs loop back-edge vs
-    return-after-loop vs call-site stack/precondition, quoting the loop's source `maintains`/`decreases`."""
-    if not info or not isinstance(info.get("hl_meta"), dict) or not row:
+def _parse_obligation_meta(reason):
+    """Strip and parse an optional `obligation ...` line emitted by `odeprove --locate`."""
+    if not reason or "obligation " not in reason:
+        return reason, None
+    kept = []
+    ob = None
+    for ln in reason.splitlines():
+        m = re.match(r"^\s*obligation\s+(\S+)\s*(.*)$", ln)
+        if m:
+            phase = m.group(1)
+            rest = m.group(2).strip()
+            toks = rest.split()
+            kind = toks[0] if toks and "=" not in toks[0] else ""
+            kv = {}
+            for tok in (toks[1:] if kind else toks):
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    kv[k] = v
+            ob = {"phase": phase, "kind": kind}
+            if "idx" in kv and kv["idx"].isdigit():
+                ob["idx"] = int(kv["idx"])
+            if "pc" in kv and kv["pc"].isdigit():
+                ob["pc"] = int(kv["pc"])
+            if "run" in kv:
+                ob["run"] = kv["run"]
+            if "offset" in kv:
+                ob["offset"] = kv["offset"]
+            continue
+        kept.append(ln)
+    return "\n".join(kept), ob
+
+
+def _obligation_site_notes(reason, target, info, row, arith, contract=None, obligation=None):
+    """Identify the exact obligation site from `odeprove --locate` metadata (or PC fallback):
+    loop entry vs back-edge clause, join merge clause, `ensures`/`returns` exit, or call site."""
+    if not info or not isinstance(info.get("hl_meta"), dict):
+        if obligation and obligation.get("phase") == "ensures-return":
+            rnm = obligation.get("run") or "out"
+            off = obligation.get("offset")
+            pos = ", symbolic offset" if off == "symbolic" else (f", byte offset {off}" if off is not None else "")
+            return [f"  obligation site: ensures-return (run `{rnm}`{pos})"]
+        if obligation and obligation.get("phase") == "returns":
+            return ["  obligation site: function return (`returns` postcondition)"]
         return []
     loops = info["hl_meta"].get("loops") or []
-    asm_s = (row.get("asm") or "").strip()
+    joins = info["hl_meta"].get("joins") or []
+    asm_s = (row.get("asm") or "").strip() if row else ""
     notes = []
     base_regs = len(REG_NAMES_ARM if target == "arm64" else REG_NAMES_X86) + 1
 
@@ -1707,6 +1747,29 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
         for lp in loops:
             if lp.get("head_lbl") == lbl:
                 return lp
+        return None
+
+    def _line_for_pc(pc_val):
+        if pc_val is None:
+            return row.get("line") if row else None
+        lmap = info.get("line_map") or []
+        exact = next((r for r in lmap if r.get("pc") == pc_val), None)
+        if exact is not None:
+            return exact.get("line")
+        before = [r for r in lmap if r.get("pc", 10**9) <= pc_val]
+        return before[-1].get("line") if before else (row.get("line") if row else None)
+
+    def _fmt_place_fact(rec, idx):
+        pfs = rec.get("place_facts") or []
+        if idx is not None and 0 <= idx < len(pfs):
+            orig, txt = pfs[idx]
+            lbl = {
+                "maintains": "`maintains`",
+                "inherited": "inherited outer fact",
+                "for_bound": "`for`-loop bound",
+                "type_bound": "type range bound",
+            }.get(orig, "clause")
+            return f"{lbl} `{txt}`"
         return None
 
     def _fmt_loop_clauses(lp):
@@ -1718,6 +1781,109 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
         if lp.get("decreases"):
             bits.append(f"decreases {lp['decreases']}")
         return "; ".join(bits)
+
+    if obligation:
+        ph = obligation.get("phase")
+        okind = obligation.get("kind")
+        ob_ln = _line_for_pc(obligation.get("pc"))
+        if ph in ("loop-entry", "loop-back-edge"):
+            lp = next((x for x in loops if x.get("line") == ob_ln), None)
+            if lp is None and row is not None:
+                lp = next((x for x in loops if x.get("line") == row.get("line")), None)
+            if lp is None and asm_s:
+                m_j = re.match(r"^(?:jmp|b)\s+(@(?:while|for)_\d+)\b", asm_s)
+                if m_j:
+                    lp = _find_loop_by_label(m_j.group(1))
+            lp_desc = f"`{lp['kind']}` loop at line {lp['line']}" if lp else (f"loop at line {ob_ln}" if ob_ln else "loop")
+            ph_txt = "loop entry (before iteration 0)" if ph == "loop-entry" else "loop back-edge (after one iteration)"
+            if okind == "maintains":
+                cl_s = _fmt_place_fact(lp, obligation.get("idx")) if lp else None
+                if cl_s:
+                    notes.append(f"  obligation site: {ph_txt} of {lp_desc} — failed on {cl_s}")
+                else:
+                    notes.append(f"  obligation site: {ph_txt} of {lp_desc} (`maintains` clause)")
+            elif okind in ("writes", "byte"):
+                rnm = obligation.get("run")
+                off = obligation.get("offset")
+                if rnm and off == "symbolic":
+                    pos = f" (run `{rnm}`, symbolic offset)"
+                elif rnm and off is not None:
+                    pos = f" (run `{rnm}`, byte offset {off})"
+                else:
+                    pos = ""
+                w_txt = "; ".join(lp.get("writes") or ()) if lp else ""
+                w_suf = f" — `writes {w_txt}`" if w_txt else ""
+                notes.append(f"  obligation site: {ph_txt} `writes` check of {lp_desc}{pos}{w_suf}")
+            elif okind == "decreases":
+                dec_s = f"`decreases {lp.get('decreases')}`" if (lp and lp.get("decreases")) else "`decreases`"
+                verb = "must be >= 0 at entry" if ph == "loop-entry" else "did not strictly drop"
+                notes.append(f"  obligation site: {ph_txt} of {lp_desc} — {dec_s} {verb}")
+            elif okind == "lanes":
+                notes.append(f"  obligation site: {ph_txt} vector-register check of {lp_desc}")
+            elif okind == "cells":
+                notes.append(f"  obligation site: {ph_txt} stack-cell check of {lp_desc}")
+            elif okind == "vec-init":
+                notes.append(f"  obligation site: {ph_txt} vector initialization check of {lp_desc}")
+            elif okind == "frame-init":
+                notes.append(f"  obligation site: {ph_txt} stack-slot initialization check of {lp_desc}")
+            else:
+                notes.append(f"  obligation site: {ph_txt} of {lp_desc}")
+            if lp:
+                cl = _fmt_loop_clauses(lp)
+                if cl and okind not in ("maintains", "lanes", "cells", "vec-init", "frame-init"):
+                    notes.append(f"  loop clauses (line {lp['line']}): {cl}")
+                has_inner = any(
+                    x is not lp and lp["line"] < x["line"] <= lp.get("end_line", lp["line"])
+                    for x in loops
+                )
+                if has_inner and ph == "loop-back-edge":
+                    notes.append(
+                        f"  nested-loop note: facts established before an inner loop inside line {lp['line']} "
+                        f"do not survive across it unless carried in the inner loop's `maintains` "
+                        f"(or factored into a small contracted helper `fn`)"
+                    )
+            return notes
+        if ph in ("join-entry", "join-merge"):
+            jn = next((x for x in joins if x.get("line") == ob_ln), None)
+            jn_desc = f"`join` at line {jn['line']}" if jn else (f"`join` at line {ob_ln}" if ob_ln else "`join`")
+            ph_txt = "first arrival at" if ph == "join-entry" else "branch merge into"
+            cl_s = _fmt_place_fact(jn, obligation.get("idx")) if (jn and okind == "maintains") else None
+            if cl_s:
+                notes.append(f"  obligation site: {ph_txt} {jn_desc} — failed on {cl_s}")
+            elif okind in ("writes", "byte"):
+                rnm = obligation.get("run")
+                off = obligation.get("offset")
+                pos = f" (run `{rnm}`, symbolic offset)" if (rnm and off == "symbolic") else (f" (run `{rnm}`, byte offset {off})" if (rnm and off is not None) else "")
+                notes.append(f"  obligation site: {ph_txt} {jn_desc} (`writes` check{pos})")
+            elif okind == "lanes":
+                notes.append(f"  obligation site: {ph_txt} {jn_desc} (vector-register check)")
+            elif okind == "cells":
+                notes.append(f"  obligation site: {ph_txt} {jn_desc} (stack-cell check)")
+            elif okind == "frame-init":
+                notes.append(f"  obligation site: {ph_txt} {jn_desc} (stack-slot initialization check)")
+            else:
+                notes.append(f"  obligation site: {ph_txt} {jn_desc}")
+            return notes
+        if ph == "check":
+            loc = f" at line {ob_ln}" if ob_ln else ""
+            notes.append(f"  obligation site: `check` assertion{loc}")
+            return notes
+        if ph == "ensures-return":
+            rnm = obligation.get("run") or "out"
+            m_nth = re.fullmatch(r"a(\d+)", rnm)
+            c_args = [arg for arg in (_cget(contract, "args") or ()) if isinstance(arg, (tuple, list)) and len(arg) == 2]
+            if m_nth and rnm not in [arg[0] for arg in c_args] and int(m_nth.group(1)) < len(c_args):
+                rnm = c_args[int(m_nth.group(1))][0]
+            off = obligation.get("offset")
+            pos = ", symbolic offset" if off == "symbolic" else (f", byte offset {off}" if off is not None else "")
+            notes.append(f"  obligation site: `ensures {rnm} = ...` at function return (run `{rnm}`{pos})")
+            return notes
+        if ph == "returns":
+            notes.append("  obligation site: function return (`returns` postcondition)")
+            return notes
+
+    if not row:
+        return []
 
     def _goal_uses_post_entry_vars():
         raw_g = (arith or {}).get("raw_goals") or []
@@ -1968,8 +2134,9 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         out.append(f"refused in {fn_sym}:")
     else:
         out.append("refused:")
+    reason, obligation = _parse_obligation_meta(reason)
     arith = parse_arithmetic_need(reason, target, info, contract)
-    site_notes = _obligation_site_notes(reason, target, info, row, arith, contract=contract)
+    site_notes = _obligation_site_notes(reason, target, info, row, arith, contract=contract, obligation=obligation)
     if site_notes:
         out.extend(site_notes)
     raw_lines = reason.strip().splitlines()

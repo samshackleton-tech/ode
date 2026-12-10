@@ -41,7 +41,7 @@ inductive StepTask where
   | placeFacts (p : Place) (env : List (String × SVal)) (s : Sym) (rem : List SExpr) (cont : PlaceCont)
   | specFacts (p : Place) (env : List (String × SVal)) (s : Sym) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont)
   | specOne (fuel : Nat) (s : Sym) (goal : SFact) (p : Place) (env : List (String × SVal)) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont)
-  | filledBytes (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (k : Nat) (count : Nat) (s : Sym) (runName : String) (phase : String) (after : Sym → StepTask)
+  | filledBytes (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (k : Nat) (count : Nat) (s : Sym) (runName : String) (phase : String) (placePc : Option Nat) (after : Sym → StepTask)
   | retEnsures (env : List (String × SVal)) (s : Sym) (rem : List Ensure) (arm64Ret : Bool)
   | afterRetEnsures (s : Sym) (arm64Ret : Bool)
   | finishPlace (p : Place) (s : Sym) (cont : PlaceCont)
@@ -121,11 +121,12 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
           let ph := match cont with
             | .arriveLoop _ _ => "loop-back-edge"
             | .genLoop _ _ _ _ => "loop-entry"
-            | .arriveJoin _ | .genJoin _ _ _ _ _ _ => "join"
-            | .checkDone => "place"
+            | .arriveJoin _ => "join-merge"
+            | .genJoin _ _ _ _ _ _ => "join-entry"
+            | .checkDone => "check"
           .next { st with
             next := it'.next
-            stack := .filledBytes fenv x b w start 0 cnt s3 run ph (fun s' => .afterRange p s' cont) :: tail }
+            stack := .filledBytes fenv x b w start 0 cnt s3 run ph (some p.pc) (fun s' => .afterRange p s' cont) :: tail }
 
 /-- Check place arrival invariants (kept registers, trace-clean registers/slots, kept frame slots,
 initialized frame vars, callee-saved vectors). Emits all failing registers or slots on a second
@@ -347,7 +348,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             | _ => []
           let mline := ctx.advice.specMeta s goal calls
           .err s!"need spec\nc {calls.length}\no {31 - (fuel - 1)}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
-    | .filledBytes env x b w lo k count s runName phase after =>
+    | .filledBytes env x b w lo k count s runName phase placePc after =>
       if count == 0 then
         .next { st with stack := after s :: tail }
       else
@@ -364,7 +365,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           match oneByte it with
           | .error msg => .err msg
           | .ok (s1, it') =>
-            .next { st with next := it'.next, stack := .filledBytes env x b w lo (k + 1) (count - 1) s1 runName phase after :: tail }
+            .next { st with next := it'.next, stack := .filledBytes env x b w lo (k + 1) (count - 1) s1 runName phase placePc after :: tail }
     | .retEnsures env s rem arm64Ret =>
       match rem with
       | [] => .next { st with stack := .afterRetEnsures s arm64Ret :: tail }
@@ -399,7 +400,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             .next { st with next := it'.next, stack := .retEnsures env s' more arm64Ret :: tail }
           | .ok ((some (fenv, x, b, start, tailK, s5), _), it') =>
             .next { st with next := it'.next,
-                            stack := .filledBytes fenv x b w (Lin.const 0) start tailK s5 e.run "ensures-return" (fun s' => .retEnsures env s' more arm64Ret) :: tail }
+                            stack := .filledBytes fenv x b w (Lin.const 0) start tailK s5 e.run "ensures-return" none (fun s' => .retEnsures env s' more arm64Ret) :: tail }
         | some (w, n), none, some (f, args) =>
           let useRangeEquiv := match s.range with
             | some rg => rg.w == w && rg.fromStart && s.wrote.isEmpty
@@ -432,7 +433,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           | .error msg => .err msg
           | .ok ((fenv, x, b, lo, hi, s5), it') =>
             .next { st with next := it'.next,
-                            stack := .filledBytes fenv x b w lo 0 hi s5 e.run "ensures-return" (fun s' => .retEnsures env s' more arm64Ret) :: tail }
+                            stack := .filledBytes fenv x b w lo 0 hi s5 e.run "ensures-return" none (fun s' => .retEnsures env s' more arm64Ret) :: tail }
         | _, _, _ =>
           match symEnsure ctx env s e it with
           | .error msg => .err msg
@@ -559,6 +560,62 @@ partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array I
           go cur' cs (since + 1)
   go ckpts.back! ckpts 0
 
+/-- Human-readable phase tag for a place continuation (used only by `odeprove --locate`). -/
+def contPhase : PlaceCont → String
+  | .genLoop .. => "loop-entry"
+  | .arriveLoop .. => "loop-back-edge"
+  | .genJoin .. => "join-entry"
+  | .arriveJoin .. => "join-merge"
+  | .checkDone => "check"
+
+/-- Exact failing obligation metadata from the top `StepTask` (used only by `odeprove --locate`). -/
+def describeTask (msg : String) : StepTask → Option String
+  | .placeFacts p _ _ rem cont =>
+    some s!"{contPhase cont} maintains idx={p.facts.length - rem.length} pc={p.pc}"
+  | .specFacts p _ _ _ remExprs cont =>
+    some s!"{contPhase cont} maintains idx={p.facts.length - remExprs.length - 1} pc={p.pc}"
+  | .specOne _ _ _ p _ _ remExprs cont =>
+    some s!"{contPhase cont} maintains idx={p.facts.length - remExprs.length - 1} pc={p.pc}"
+  | .finishPlace p _ cont =>
+    let kind :=
+      if (msg.splitOn "vector registers").length > 1 then "lanes"
+      else if (msg.splitOn "cell of the frame").length > 1 then "cells"
+      else if (msg.splitOn "stack slot is not initialized").length > 1 then "frame-init"
+      else "writes"
+    some s!"{contPhase cont} {kind} pc={p.pc}"
+  | .filledBytes _ _ _ _ lo k _ _ runName phase placePc _ =>
+    let here := Lin.add lo (Lin.const (k : Int))
+    let offStr := if here.coeff.all (· == 0) then toString here.constant else "symbolic"
+    let pcSuf := match placePc with | some pc => s!" pc={pc}" | none => ""
+    some s!"{phase} byte run={runName} offset={offStr}{pcSuf}"
+  | .afterRange _ _ (.arriveLoop p' _) =>
+    some s!"loop-back-edge decreases pc={p'.pc}"
+  | .afterRange _ _ (.genLoop _ _ p' _) =>
+    let kind :=
+      if (msg.splitOn "vector register").length > 1 then "vec-init"
+      else if (msg.splitOn "stack slot is not initialized").length > 1 then "frame-init"
+      else "decreases"
+    some s!"loop-entry {kind} pc={p'.pc}"
+  | .retEnsures _ _ (e :: _) _ =>
+    some s!"ensures-return run={e.run}"
+  | .afterRetEnsures _ _ =>
+    some "returns"
+  | _ => none
+
+/-- Replay a failed proof once via `stepOnce` to capture the exact failing message and top `StepTask`
+(used only by `odeprove --locate`; never relied on by `odeverify`). -/
+partial def locateStep (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array Item) :
+    Option (String × Option String) :=
+  let s0 := entrySym ctx
+  let rec go (cur : DriverState) : Option (String × Option String) :=
+    match stepOnce ctx codeMap cur arr true with
+    | .done => none
+    | .err msg =>
+      let msg' := if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
+      some (msg', cur.stack.head?.bind (describeTask msg'))
+    | .next cur' => go cur'
+  go { next := 0, jdone := [], stack := [.instr PATH s0 [] [] s0 0, .checkFinished] }
+
 /-- After `name` passes `verify`, check optional `result depends on` and any subsequent functions. -/
 def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter : List (String × Contract))
     (onlyTarget : Bool) : String :=
@@ -626,19 +683,21 @@ def main (args : List String) : IO UInt32 := do
         let ctx : Ctx := { baseCtx with advice := { specMeta := specMetaFor baseCtx, needMeta := varOrigins baseCtx } }
         match locateRefusal ctx f.proof with
         | some why =>
+          let codeMap : Std.HashMap Nat Instr := ctx.code.foldl (fun m (pc, i) => m.insert pc i) {}
+          let stepRes := locateStep ctx codeMap f.proof.toArray
           let why' :=
             if (why.splitOn "a byte of the run is not known written").length > 1
                || (why.splitOn "where the written places begin is not known").length > 1 then
-              let codeMap : Std.HashMap Nat Instr := ctx.code.foldl (fun m (pc, i) => m.insert pc i) {}
-              let s0 := entrySym ctx
-              let initSt : DriverState := { next := 0, jdone := [], stack := [.instr PATH s0 [] [] s0 0, .checkFinished] }
-              match (advance ctx codeMap f.proof.toArray #[initSt] true 0).1 with
-              | .error w2 =>
+              match stepRes with
+              | some (w2, _) =>
                 let pcHdr := match (why.splitOn "\n") with | h :: _ => if h.startsWith "at +" then h ++ "\n" else "" | _ => ""
                 if w2.startsWith "at +" then w2 else pcHdr ++ w2
-              | .ok () => why
+              | none => why
             else why
-          IO.println s!"{why'}\nin {f.name}"; return 1
+          let obLine := match stepRes with
+            | some (_, some ob) => s!"\nobligation {ob}"
+            | _ => ""
+          IO.println s!"{why'}{obLine}\nin {f.name}"; return 1
         | none =>
           if onlyOpt.isSome then
             IO.println "shown"

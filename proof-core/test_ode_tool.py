@@ -92,14 +92,15 @@ class EndToEndToolTests(unittest.TestCase):
             self.assertIn("with no place", rc.stdout)
             self.assertIn("none found on 16 concrete probe", rc.stdout)
 
-            # D: x86-64 adler32 branch on value kept out of the trace -> line 48 (`jae @l1`)
+            # D: x86-64 adler32 branch on value kept out of the trace -> line 60 (`jae @l2`, branching on input byte sum `a`;
+            # region length `len` is already trace-clean from `input: len bytes`)
             with open(ADLER_SPEC) as f: sp = f.read()
             bad_spec = os.path.join(d, "bad.spec")
             with open(bad_spec, "w") as f: f.write(re.sub(r"    trace depends on .*\n", "", sp))
             rd = _run_tool(["check", ADLER_ODE, bad_spec])
             self.assertEqual(rd.returncode, 1)
-            self.assertIn("adler32.ode:48", rd.stdout)
-            self.assertIn("jae @l1", rd.stdout)
+            self.assertIn("adler32.ode:60", rd.stdout)
+            self.assertIn("jae @l2", rd.stdout)
             self.assertIn("values kept out of the trace", rd.stdout)
             self.assertIn("none found on 16 concrete probe", rd.stdout)
 

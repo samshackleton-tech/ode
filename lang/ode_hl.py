@@ -170,6 +170,8 @@ class HLLower:
         self.loop_stack = []     # [(head_lbl, end_lbl, step_lbl_or_None)]
         self.loop_writes = []    # stack of active enclosing loop `writes` clauses (forwarded to inner `join`s)
         self.loops_meta = []     # metadata for each runtime `while`/`for` loop (used by source diagnostics)
+        self.joins_meta = []     # metadata for each `join` merge point (used by source diagnostics)
+        self._last_place_facts = []  # [(origin, human_text)] emitted by the most recent `_emit_loop_place`
         self.active_facts = []   # [(fact_str, vars_used)]
         self.pure_aliases = {}   # immutable `let` var -> (spec_expr_str, vars_used)
         self.defined_vars = set(self.param_names)
@@ -1941,14 +1943,16 @@ class HLLower:
     def _emit_loop_place(self, line, loop_written, maintains, writes, decreases, extra_facts=(), outer_vars=(), clobbered_regs=()):
         """Emit automatic `place { ... }` inheriting all invariant outer facts + user clauses + scalar stack slots."""
         place_lines = []
+        place_facts = []
         seen = set()
         used_slots = set()
 
-        def add_fact(s):
+        def add_fact(s, origin="fact", human=None):
             s = s.strip()
             if s and s not in seen:
                 seen.add(s)
                 place_lines.append(f"fact {s}")
+                place_facts.append((origin, (human if human is not None else s).strip()))
 
         # 1. Copied parameters unmodified in the loop are preserved directly as `Lin.var entry_reg` by `keep`
         #    (do NOT emit `fact cs == param`, which would strip `cs` from `keep`!).
@@ -2005,7 +2009,7 @@ class HLLower:
                 # Skip tautologies like `(ihl * 4) == (ihl * 4)` after self-alias expansion
                 m_eq = re.fullmatch(r"\s*(.+?)\s*==\s*(.+?)\s*", cur_s)
                 if not (m_eq and m_eq.group(1).strip("()") == m_eq.group(2).strip("()")):
-                    add_fact(self._subst_spec_vars(cur_s, line=line, used_slots=used_slots))
+                    add_fact(self._subst_spec_vars(cur_s, line=line, used_slots=used_slots), origin="inherited", human=cur_s)
 
         # 3. Automatic `u8`/`u32` range bounds ONLY for loop-carried outer bounded variables (not body-local `let`s!)
         for v in sorted(loop_written):
@@ -2015,17 +2019,17 @@ class HLLower:
                 loc = self.var_loc.get(v)
                 if loc and loc[0] == "reg":
                     r = loc[1]
-                    add_fact(f"0 <= {r}")
-                    add_fact(f"{r} <= {ub - 1}")
+                    add_fact(f"0 <= {r}", origin="type_bound", human=f"0 <= {v}")
+                    add_fact(f"{r} <= {ub - 1}", origin="type_bound", human=f"{v} <= {ub - 1}")
                 elif loc and loc[0] == "spill":
                     sn = self._slot_sym(v)
                     used_slots.add(v)
-                    add_fact(f"0 <= {sn}")
-                    add_fact(f"{sn} <= {ub - 1}")
+                    add_fact(f"0 <= {sn}", origin="type_bound", human=f"0 <= {v}")
+                    add_fact(f"{sn} <= {ub - 1}", origin="type_bound", human=f"{v} <= {ub - 1}")
 
         # 4. Extra structural loop facts (e.g., `for i in lo..hi` bounds)
         for ef in extra_facts:
-            add_fact(self._subst_spec_vars(ef, line=line, used_slots=used_slots))
+            add_fact(self._subst_spec_vars(ef, line=line, used_slots=used_slots), origin="for_bound", human=ef)
 
         # 5. User `maintains` clauses (split top-level `&&` ONLY at paren depth 0 outside `if ... then`;
         # give crisp diagnostics on top-level `||` and top-level `!=`)
@@ -2149,7 +2153,7 @@ class HLLower:
                     )
                 sub_part = self._subst_spec_vars(part, line=line, used_slots=used_slots)
                 self._validate_spec_expr("maintains", part, sub_part, line)
-                add_fact(sub_part)
+                add_fact(sub_part, origin="maintains", human=part)
                 user_parts.append(part)
 
         # 6. User `writes` clauses (what follows `=` is the use of a definition, and nothing else: `HLParser.parse_loop_clauses`)
@@ -2244,6 +2248,7 @@ class HLLower:
             self.out_lines.append((line, f"    {pl}"))
         self.out_lines.append((line, "}"))
         self._last_place_end = len(self.out_lines)
+        self._last_place_facts = place_facts
         return user_parts
 
     def _spec_fact_vars(self, s):
@@ -2641,6 +2646,7 @@ class HLLower:
                 "kind": "while", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains), "decreases": st.decreases,
                 "writes": [_fmt_write_clause(w) for w in st.writes],
+                "place_facts": list(self._last_place_facts),
             }
             self.loops_meta.append(lp_rec)
             body_out_start = len(self.out_lines)
@@ -2714,6 +2720,7 @@ class HLLower:
                 "kind": "for", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains) + list(extra), "decreases": dec,
                 "writes": [_fmt_write_clause(w) for w in st.writes],
+                "place_facts": list(self._last_place_facts),
             }
             self.loops_meta.append(lp_rec)
             body_out_start = len(self.out_lines)
@@ -2770,6 +2777,12 @@ class HLLower:
             active_w = self.loop_writes[-1] if self.loop_writes else getattr(st, "_carried_writes", [])
             extra_f = [] if self.loop_writes else list(getattr(st, "_carried_facts", ()))
             join_parts = self._emit_loop_place(st.line, set(), list(st.facts) + extra_f, active_w, None, outer_vars=self.defined_vars)
+            self.joins_meta.append({
+                "line": st.line,
+                "maintains": list(st.facts),
+                "writes": [_fmt_write_clause(w) for w in active_w],
+                "place_facts": list(self._last_place_facts),
+            })
             for jp in join_parts:
                 self.active_facts.append((jp, self._spec_fact_vars(jp)))
             return
@@ -2824,6 +2837,7 @@ class HLLower:
             "local_stack": self.total_stack,
             "stack_breakdown": dict(getattr(self, "stack_breakdown", {})),
             "loops": list(self.loops_meta),
+            "joins": list(self.joins_meta),
         }
 
 
