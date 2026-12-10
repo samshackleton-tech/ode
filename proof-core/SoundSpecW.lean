@@ -852,13 +852,32 @@ private theorem wbinBitNumInt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} 
       cases hk : knownOr r (Lin.const m) s.known with
       | none =>
         simp only [hk] at h
-        cases ho : orSmall s r m with
-        | none => simp [ho] at h
-        | some r' =>
-          simp only [ho, Option.map_some, Option.some.injEq] at h; subst h
-          obtain ⟨r0, m0, e⟩ := orSmall_sound H ho
+        split at h
+        next hd =>
+          obtain ⟨m0, hn, hdisj⟩ := hd
+          injection h with h; subst h
+          have r0 := knownNonneg_sound H hn
+          have hxr : ((ev ρ r).toNat : Int) = ev ρ r := Int.toNat_of_nonneg r0
+          have hxm : (m.toNat : Int) = ev ρ (Lin.const m) := by rw [ev_const]; exact Int.toNat_of_nonneg m0
+          have hor : (ev ρ r).toNat ||| m.toNat = (ev ρ r).toNat + m.toNat := by
+            rcases Bool.or_eq_true_iff.mp hdisj with h1 | h2
+            · obtain ⟨j, hj⟩ := Option.isSome_iff_exists.mp h1
+              exact disjointOr_sound hj H.facts H.known _ _ hxr hxm
+            · obtain ⟨j, hj⟩ := Option.isSome_iff_exists.mp h2
+              rw [Nat.or_comm, Nat.add_comm]
+              exact disjointOr_sound hj H.facts H.known _ _ hxm hxr
           refine ⟨.int (((ev ρ r).toNat ||| m.toNat : Nat) : Int), by simp [binop, r0, m0], ?_⟩
-          rw [← e]; exact WDen.num r'
+          have hev : (((ev ρ r).toNat ||| m.toNat : Nat) : Int) = ev ρ (Lin.add r (Lin.const m)) := by
+            rw [hor, ev_add, ev_const]; omega
+          rw [hev]; exact WDen.num (Lin.add r (Lin.const m))
+        next =>
+          cases ho : orSmall s r m with
+          | none => simp [ho] at h
+          | some r' =>
+            simp only [ho, Option.map_some, Option.some.injEq] at h; subst h
+            obtain ⟨r0, m0, e⟩ := orSmall_sound H ho
+            refine ⟨.int (((ev ρ r).toNat ||| m.toNat : Nat) : Int), by simp [binop, r0, m0], ?_⟩
+            rw [← e]; exact WDen.num r'
       | some v =>
         simp only [hk, Option.some.injEq] at h; subst h
         have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ (Lin.const m) ∧ ρ v = (((ev ρ r).toNat ||| (ev ρ (Lin.const m)).toNat : Nat) : Int) := by

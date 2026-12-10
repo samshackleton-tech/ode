@@ -102,8 +102,8 @@ CONTRACTS = [
     ("AVX-512 is not said to be needed", NEEDS, "    stack 256\n    needs sse41\n", NEEDS_MORE),
     ("AVX-512 is said to be needed for another number", NEEDS, NEEDS.replace("plat == 5", "plat == 6"), NEEDS_MORE),
     ("SSE4.1 is not said to be needed", NEEDS, NEEDS.replace("    needs sse41\n", ""), NEEDS_MORE),
-    # the trace: the loop is gone round as often as the length says, and which kernel is called is `plat`'s to say
-    ("the length is hidden", "trace depends on len, plat", "trace depends on plat", JUMP),
+    # the trace: which kernel is called is `plat`'s to say (`len` is the declared region length of `input: len bytes`,
+    # so compared entry states already agree on `len` without naming it in `trace depends on`).
     ("`plat` is hidden", "trace depends on len, plat", "trace depends on len", JUMP),
     ("no `trace` line: every number is hidden", "    trace depends on len, plat\n", "", JUMP),
 ]
@@ -112,7 +112,8 @@ TRUE_CONTRACTS = [
     ("as little stack as is used", "stack 256", "stack 144"),
     ("AVX-512 whatever `plat` is", NEEDS, NEEDS.replace(" if plat == 5", "")),
     ("the length below 256", "length: number at 104 below 65", "length: number at 104 below 256"),
-    # the trace: a contract that hides less says less
+    # the trace: a contract that hides less says less; region length `len` is trace-clean by entry agreement
+    ("the region length omitted from `trace depends on`", "trace depends on len, plat", "trace depends on plat"),
     ("every number is named", "trace depends on len, plat", "trace depends on len, t, flags, plat"),
     ("the input is named too", "trace depends on len, plat", "trace depends on len, plat, input"),
 ]

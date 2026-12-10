@@ -1603,6 +1603,12 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
             if let Some(kv) = w_known_or(st, r, &r_const(m.clone())) {
                 return Some(WVal::Num(kv));
             }
+            if !m.is_negative() && st.facts.plain(r) {
+                let cm = r_const(m.clone());
+                if crate::step::disjoint_or(st, r, &cm) || crate::step::disjoint_or(st, &cm, r) {
+                    return Some(WVal::Num(r_add(r, &cm)));
+                }
+            }
             for jbits in [8u32, 16, 32] {
                 let powj = pow2(jbits);
                 if *m >= powj
@@ -3021,6 +3027,79 @@ pub fn each_of<'a>(ctx: &'a FnCtx<'a>, f_name: &str, nargs: usize) -> Option<(&'
     let hi = parse_int(hi_list[1].as_atom()?).ok()?.to_usize()?;
     let x_var = items[2].as_atom()?;
     Some((&def.params, x_var, &items[1], hi))
+}
+
+/// Evaluate an explicit byte-list specification expression (`list`, `++`, `ifx`, or non-`own` `def`
+/// call returning a list), matching `Core.lean:slist` + `numbers` (entailing `v >= 0` for each element).
+pub fn eval_slist(
+    ctx: &FnCtx<'_>,
+    fuel: usize,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    e: &SExpr,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<Row>, String> {
+    if fuel == 0 {
+        return Err("a list defined deeper than this verifier follows".to_string());
+    }
+    let items = e.as_list().ok_or_else(|| "a list is expected".to_string())?;
+    let head = items
+        .first()
+        .and_then(|x| x.as_atom())
+        .ok_or_else(|| "a list is expected".to_string())?;
+    match head {
+        "list" => {
+            let mut rows = Vec::with_capacity(items.len().saturating_sub(1));
+            for it in &items[1..] {
+                rows.push(eval_sexpr_num(ctx, it, env, st, Some(stream))?);
+            }
+            for r in &rows {
+                entail(&st.facts, r, stream)?;
+            }
+            Ok(rows)
+        }
+        "bin" if items.len() == 4 && items[1].as_atom() == Some("++") => {
+            let mut a = eval_slist(ctx, fuel - 1, env, st, &items[2], stream)?;
+            let b = eval_slist(ctx, fuel - 1, env, st, &items[3], stream)?;
+            a.extend(b);
+            Ok(a)
+        }
+        "ifx" if items.len() == 4 => match eval_cond_val_mode(ctx, &items[1], env, st, stream, true)? {
+            CondVal::Bool(taken) => eval_slist(
+                ctx,
+                fuel - 1,
+                env,
+                st,
+                if taken { &items[2] } else { &items[3] },
+                stream,
+            ),
+            CondVal::Bit(_) => Err("a condition that is not true or false".to_string()),
+        },
+        "call" if items.len() >= 2 => {
+            let f_name = items[1]
+                .as_atom()
+                .ok_or_else(|| "a list is expected".to_string())?;
+            let mut vs = Vec::with_capacity(items.len() - 2);
+            for ae in &items[2..] {
+                vs.push(eval_sexpr(ctx, ae, env, st, Some(stream))?);
+            }
+            if matches!(
+                f_name,
+                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "number.le"
+            ) {
+                return Err(format!("{f_name}, of the language's own: not here yet"));
+            }
+            let Some(def) = ctx.defs.get(f_name) else {
+                return Err(format!("no definition {f_name}"));
+            };
+            if def.params.len() != vs.len() {
+                return Err(format!("{f_name} takes another number of things"));
+            }
+            let sub_env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(vs).collect();
+            eval_slist(ctx, fuel - 1, &sub_env, st, &def.body, stream)
+        }
+        _ => Err(format!("a list is expected in ensures: {e:?}")),
+    }
 }
 
 pub fn wrote_at(wrote_list: &[(String, Row, Row)], run_nm: &str, place_row: &Row) -> Option<Row> {

@@ -4027,7 +4027,12 @@ def wbinBitNumInt (s : Sym) (op : String) (r : Row) (m : Int) : Option WVal :=
     if m = 0 ∧ knownNonneg s r = true then some (.num r)
     else match knownOr r (Lin.const m) s.known with
       | some v => some (.num (Lin.var v))
-      | none => (orSmall s r m).map .num
+      | none =>
+        if 0 ≤ m ∧ knownNonneg s r = true ∧
+            ((disjointOr s.facts s.known r (Lin.const m)).isSome ||
+             (disjointOr s.facts s.known (Lin.const m) r).isSome) then
+          some (.num (Lin.add r (Lin.const m)))
+        else (orSmall s r m).map .num
   else if op == "&" then
     if m = 0 ∧ knownNonneg s r = true then some (.num (Lin.const 0))
     else match knownAnd r (Lin.const m) s.known with

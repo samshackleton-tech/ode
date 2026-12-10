@@ -1711,7 +1711,7 @@ fn or_small(st: &mut SymState, x: &Row, k: &Int, jbits: u32) -> Row {
     r_add(&u, &r_const(k - rem))
 }
 
-fn disjoint_or(st: &SymState, x: &Row, y: &Row) -> bool {
+pub(crate) fn disjoint_or(st: &SymState, x: &Row, y: &Row) -> bool {
     let Some(u) = r_row_upper(&st.facts, y, &st.word32_vars) else {
         return false;
     };

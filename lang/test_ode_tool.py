@@ -5,6 +5,9 @@ import os, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+for _p in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "core"), os.path.join(ROOT, "arm64")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 TOOL = os.path.join(HERE, "ode_tool.py")
 MIX_ODE = os.path.join(ROOT, "proof-core", "examples", "arm64", "mix.ode")
 MIX_SPEC = os.path.join(ROOT, "proof-core", "examples", "arm64", "mix.spec")

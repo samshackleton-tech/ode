@@ -95,7 +95,7 @@ fn add_words4(out: 4 u32, a: 4 u32, b: 4 u32)
 {
     let va: u32x4 := a.u32x4(0)
     let vb: u32x4 := b.u32x4(0)
-    out.u32x4(0) := va + vb
+    out.u32x4(0) := va +% vb
 }
 """
 
@@ -347,7 +347,7 @@ class TestTypedMemory(unittest.TestCase):
             "inline fn add_with_k(out: 4 u32, a: 4 u32, k: 4 u32) {\n"
             "    let va: u32x4 := a.u32x4(0)\n"
             "    let vk: u32x4 := k.u32x4(0)\n"
-            "    out.u32x4(0) := va + vk\n"
+            "    out.u32x4(0) := va +% vk\n"
             "}\n\n"
             "fn sum_with_k(out: 4 u32, a: 4 u32, k: 4 u32)\n"
             "    requires disjoint(out, a, k, 1)\n"

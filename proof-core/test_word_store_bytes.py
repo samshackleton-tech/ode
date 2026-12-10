@@ -366,23 +366,36 @@ fn store8_u32(out: 32 bytes, a: u32, b: u32)
 }
 """
         src_lit = """\
-fn store_lit(out: 8 bytes, a: u8, b: u8, c: u8)
-    ensures out = [a, b, 0, 0, c, 0, 0, 0]
+fn store_lit(out: 8 bytes, a: u8, b: u8)
+    ensures out = [a, b, 0, 0, b, a, 0, 0]
     trace depends on nothing
 {
-    let x: u64 := a + b * 256 + c * 4294967296
+    let x: u64 := a + b * 256 + b * 4294967296 + a * 1099511627776
     out.u64(0) := x
 }
 """
-        for label, src, fn, vmode in (
-            ("u64_each", src_u64, "store4_u64", None),
-            ("u32_each", src_u32, "store8_u32", None),
-            # verify2-rs does not yet implement explicit `(list ...)` ensures; check Lean odeverify.
-            ("u64_list", src_lit, "store_lit", "odeverify"),
+        src_def_lit = """\
+def pair_lit(a, b) {
+    [a, b, 0, 0, b, a, 0, 0]
+}
+
+fn store_def_lit(out: 8 bytes, a: u8, b: u8)
+    ensures out = pair_lit(a, b)
+    trace depends on nothing
+{
+    let x: u64 := a + b * 256 + b * 4294967296 + a * 1099511627776
+    out.u64(0) := x
+}
+"""
+        for label, src, fn in (
+            ("u64_each", src_u64, "store4_u64"),
+            ("u32_each", src_u32, "store8_u32"),
+            ("u64_list", src_lit, "store_lit"),
+            ("u64_def_list", src_def_lit, "store_def_lit"),
         ):
             for tgt in ARCHES:
                 with self.subTest(case=label, target=tgt):
-                    res = _pack(src, fn, target=tgt, verifier=vmode)
+                    res = _pack(src, fn, target=tgt)
                     self.assertEqual(res["verdict"], "shown")
 
     def test_07_mixed_u64_then_u8_on_byte_contract(self):
@@ -460,6 +473,64 @@ fn bad_oob_u64(out: 32 bytes)
                 with self.subTest(case=label, target=tgt):
                     verdict, _ = _pack_expect_refused(src, fn, target=tgt)
                     self.assertNotEqual(verdict, "shown", f"{label} on {tgt} must be refused!")
+
+    def test_09_word_mode_guards_preserved(self):
+        # Guard 1 (`!inouts`): `in-out` word run (`h: 2 u32` read and ensured) write + read-back stays in `wroteW`.
+        src_inout = """\
+fn copy_inout_w(h: 2 u32)
+    ensures h = [h[0], h[0]]
+    trace depends on nothing
+{
+    let w0: u32 := h.u32(0)
+    h.u32(4) := w0
+    let w1: u32 := h.u32(4)
+    h.u32(0) := w1
+}
+"""
+        # Guard 2 (`!ensuresW`): write-only word run (`out: 2 u32` with `ensuresw`) stays in `wroteW`.
+        src_out_u32 = """\
+def id2(a) { [a[0], a[1]] }
+
+fn copy_out_u32(out: 2 u32, a: 2 u32)
+    requires disjoint(out, a, 1)
+    ensures out = id2(a)
+    trace depends on nothing
+{
+    out.u32(0) := a.u32(0)
+    out.u32(4) := a.u32(4)
+}
+"""
+        # Guard 3 (`callB` + `symEnsureBytesW`): passthrough wrapper calling a byte-ensuring callee
+        # into `out` leaves `.wbytes` in `wroteW` and verifies via `symEnsureBytesW`.
+        src_callb_wrap = """\
+def copy8(src) { [src[i] for i in 0..8] }
+
+fn inner8(out: 8 bytes, src: n bytes, n: number)
+    requires disjoint(out, src, 1), n >= 8, n <= 8
+    ensures out = copy8(src)
+    trace depends on n
+{
+    out.u64(0) := src.u64(0)
+}
+
+fn wrap8(out: 8 bytes, src: n bytes, n: number)
+    requires disjoint(out, src, 1), n >= 8, n <= 8
+    ensures out = copy8(src)
+    trace depends on n
+    stack 64
+{
+    inner8(out, src, n)
+}
+"""
+        for label, src, fn in (
+            ("inout_word_readback", src_inout, "copy_inout_w"),
+            ("writeonly_ensuresw_u32", src_out_u32, "copy_out_u32"),
+            ("callb_symEnsureBytesW_wrap", src_callb_wrap, "wrap8"),
+        ):
+            for tgt in ARCHES:
+                with self.subTest(case=label, target=tgt):
+                    res = _pack(src, fn, target=tgt)
+                    self.assertEqual(res["verdict"], "shown")
 
 
 if __name__ == "__main__":

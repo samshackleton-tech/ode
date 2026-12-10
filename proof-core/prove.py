@@ -527,9 +527,9 @@ def derive_divmod(system, limit=4000, stats=None):
         drop_eqs = set()
         for f in rows:
             if len(f.c) <= 1 or f in drop_eqs: continue
-            uniq_big = [u for u, a in f.c if abs(a) > 1 and u not in goal_vars and len(multi_by_var.get(u, [])) == 2]
-            uniq_one = [u for u, a in f.c if abs(a) == 1 and u not in goal_vars and len(multi_by_var.get(u, [])) == 2]
-            if uniq_big and uniq_one and any(ub_map.get(u, 1 << 100) >= 255 for u in uniq_big):
+            uniq_big = [(u, a) for u, a in f.c if abs(a) > 1 and u not in goal_vars and len(multi_by_var.get(u, [])) == 2]
+            uniq_one = [(u, a) for u, a in f.c if abs(a) == 1 and u not in goal_vars and len(multi_by_var.get(u, [])) == 2]
+            if any(ab * ao > 0 and ub_map.get(ub_u, 1 << 100) >= 256 for ub_u, ab in uniq_big for _, ao in uniq_one):
                 drop_eqs.add(f); drop_eqs.add(-f)
         if drop_eqs:
             rows = [f for f in rows if f not in drop_eqs]; changed = True
@@ -655,6 +655,73 @@ def derive_divmod(system, limit=4000, stats=None):
                 r = made
             new.append(r)
         return list(dict.fromkeys(new)), None
+
+    # Step 1.6: residue-split Euclidean quotient cuts for packed words with repeated variables
+    # (e.g., `a + 256*b + 2^32*b + 2^40*a == 256*q + r` where `c_a = 1 + 2^40` has `gcd(c_a, 256) = 1`).
+    # Combining with `lb`/`ub` on `r` and nonzero-residue variables makes every remaining coefficient
+    # divisible by `D`; when `floor(K_hi / D) + floor(K_lo / D) == 0`, `norm()` yields exact `q = ...`
+    # and substituting `q` collapses `r` and feeds the next byte in the chain.
+    split_again = True
+    split_iters = 0
+    while split_again and split_iters < 16:
+        split_again = False
+        split_iters += 1
+        have_sp = set(rows)
+        for p in list(rows):
+            n = -p
+            if n not in have_sp or len(p.c) < 3 or len(p.c) > 12:
+                continue
+            rem_cands = [v for v, a in p.c if a == -1 and v in lb and v in ub and lb[v][0] >= 0]
+            if not rem_cands:
+                continue
+            q_cands = sorted((( -a, v) for v, a in p.c if a <= -2))
+            found_eq = None
+            for d, qv in q_cands:
+                for rv in rem_cands:
+                    if ub[rv][0] >= d:
+                        continue
+                    ok = True
+                    res_terms = []
+                    for u, c in p.c:
+                        if u == qv or u == rv:
+                            continue
+                        rem = c % d
+                        if rem > d // 2 and c < 0:
+                            rem -= d
+                        if rem != 0:
+                            if u not in lb or u not in ub:
+                                ok = False
+                                break
+                            res_terms.append((u, rem))
+                    if not ok:
+                        continue
+                    t_hi = _comb(p, 1, lb[rv][1], 1)
+                    t_lo = _comb(n, 1, ub[rv][1], 1)
+                    for u, rem in res_terms:
+                        cur_d_hi = -dict(t_hi.c).get(qv, 0)
+                        if cur_d_hi > 0 and d % cur_d_hi == 0 and rem % (d // cur_d_hi) == 0:
+                            r_eff = rem // (d // cur_d_hi)
+                            t_hi = _comb(t_hi, 1, ub[u][1] if r_eff > 0 else lb[u][1], abs(r_eff))
+                        cur_d_lo = dict(t_lo.c).get(qv, 0)
+                        if cur_d_lo > 0 and d % cur_d_lo == 0 and rem % (d // cur_d_lo) == 0:
+                            r_eff = rem // (d // cur_d_lo)
+                            t_lo = _comb(t_lo, 1, lb[u][1] if r_eff > 0 else ub[u][1], abs(r_eff))
+                    if not t_hi.c and t_hi.k < 0:
+                        return done(t_hi)
+                    if not t_lo.c and t_lo.k < 0:
+                        return done(t_lo)
+                    if t_hi.c and t_hi == -t_lo and dict(t_hi.c).get(qv) in (1, -1):
+                        found_eq = (t_hi, t_lo, qv)
+                        break
+                if found_eq is not None:
+                    break
+            if found_eq is not None:
+                t_hi, t_lo, qv = found_eq
+                rows, contra = _subst_var(rows + [t_hi, t_lo], t_hi, t_lo, qv)
+                if contra is not None:
+                    return done(contra)
+                split_again = True
+                break
 
     # Step 2: substitute exact unit-coeff equalities (single-var `q == 0` first, then defining `x = D*q + r`).
     again = True
