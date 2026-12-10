@@ -18,7 +18,7 @@ From one unified `.ode` file, tools extract:
     `proof-core/statement.py` and `proof-core/prove.py`.
   - Per-target assembly bodies compiled through `lang/odec.py` into ELF objects.
 """
-import os, re, stat, sys
+import difflib, os, re, stat, sys
 
 _FILE_DIGEST_CACHE = {}  # (abs_path, st_mtime_ns, st_size) -> (blake3_b32, raw_bytes)
 
@@ -701,6 +701,36 @@ def _expand_comma_requires(clauses_text):
     return "\n".join(out)
 
 
+def _fmt_exports_hint(member, exports):
+    """Format an import-member export list cleanly (full list up to 12 names, closest 6 + count above 12)."""
+    names = sorted(exports)
+    if not names:
+        return "(none)"
+    if len(names) <= 12:
+        return ", ".join(names)
+    close = difflib.get_close_matches(member, names, n=6, cutoff=0.35)
+    shown = list(close)
+    for nm in names:
+        if len(shown) >= 6:
+            break
+        if nm not in shown:
+            shown.append(nm)
+    rest = len(names) - len(shown)
+    return ", ".join(shown) + (f", ... (+{rest} more exports)" if rest > 0 else "")
+
+
+def _extract_spec_def_names(spec_defs, pretty_names=None):
+    """Map every defined specification `def`/`sequence` name to its user-facing display name."""
+    out = {}
+    pn = pretty_names or {}
+    for raw in (spec_defs or ()):
+        m = re.match(r"^\s*(?:def|sequence)\s+([A-Za-z_]\w*)\b", str(raw))
+        if m:
+            nm = m.group(1)
+            out[nm] = pn.get(nm, nm)
+    return out
+
+
 def _rewrite_hl_lines(lines, first_line, mod_prefix, mod_exports, uses_map, src):
     """Rewrite `alias.member` references inside a High-Level Ode body (specs, calls, data)."""
     out = []
@@ -715,7 +745,7 @@ def _rewrite_hl_lines(lines, first_line, mod_prefix, mod_exports, uses_map, src)
                 return m.group(0)
             dep = uses_map[alias]
             if member not in dep["exports"]:
-                avail = ", ".join(sorted(dep["exports"])) or "(none)"
+                avail = _fmt_exports_hint(member, dep["exports"])
                 raise UnifiedErr(
                     f"{src}: line {line_no}: `{alias}.{member}` not found in `{dep['rel']}` (exports: {avail})"
                 )
@@ -820,7 +850,7 @@ def _demangle_pretty(text, pretty_names):
     return pat.sub(lambda m: pretty_names[m.group(0)], text)
 
 
-def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=None, file_consts=None, pretty_names=None):
+def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=None, file_consts=None, pretty_names=None, spec_def_names=None):
     """Lower every High-Level Ode implementation block deterministically into `odec` assembly + `hl_meta`,
     giving every `fn` (including `use`-imported top-level functions) Ode's fast calling convention
     with auto-derived exact `preserves` by default; only `c_abi_fn` (when packing for C FFI) uses C ABI.
@@ -1063,6 +1093,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                     on_stack=on_stack,
                     fn_line=fn_rec["line"],
                     file_consts=file_consts,
+                    spec_def_names=spec_def_names,
                 )
 
             # A function with a variable that has no register is lowered on, with one declaration after
@@ -2236,7 +2267,7 @@ def _rewrite_spec_text(text, mod_prefix, mod_exports, uses_map, local_binders, s
                     member = text[j + 1:k]
                     dep = uses_map[ident]
                     if member not in dep["exports"]:
-                        avail = ", ".join(sorted(dep["exports"])) or "(none)"
+                        avail = _fmt_exports_hint(member, dep["exports"])
                         raise UnifiedErr(
                             f"{src}: line {line_no}: `{ident}.{member}` not found in `{dep['rel']}` (exports: {avail})"
                         )
@@ -2342,7 +2373,7 @@ def _rewrite_asm_line(line, mod_prefix, mod_exports, uses_map, src, line_no):
             return m.group(0)
         dep = uses_map[alias]
         if member not in dep["exports"]:
-            avail = ", ".join(sorted(dep["exports"])) or "(none)"
+            avail = _fmt_exports_hint(member, dep["exports"])
             raise UnifiedErr(
                 f"{src}: line {line_no}: `{alias}.{member}` not found in `{dep['rel']}` (exports: {avail})"
             )
@@ -2754,6 +2785,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
             root_parsed["fns"], root_parsed["data"], src,
             c_abi_fn=c_abi_fn, inlines=all_inlines, hl_inlines=all_hl_inlines,
             file_consts=_extract_scalar_consts(root_spec_raw),
+            spec_def_names=_extract_spec_def_names(root_spec_raw),
         )
         return {
             "spec_defs": root_spec_raw,
@@ -3076,6 +3108,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         own={f["name"] for f in root_fns},
         file_consts=_extract_scalar_consts(merged_spec_defs),
         pretty_names=pretty_names,
+        spec_def_names=_extract_spec_def_names(merged_spec_defs, pretty_names),
     )
     return {
         "spec_defs": merged_spec_defs,
@@ -3111,6 +3144,7 @@ def parsed_for_auditable_inline(parsed, inl_rec, src="<ode>"):
         inlines=parsed.get("inlines", ()),
         hl_inlines=other_inlines,
         file_consts=_extract_scalar_consts(parsed.get("spec_defs")),
+        spec_def_names=_extract_spec_def_names(parsed.get("spec_defs"), parsed.get("pretty_names")),
     )
     return {
         "spec_defs": list(parsed["spec_defs"]),
@@ -3159,6 +3193,38 @@ def _contract_text_for(fn_rec, impl, include_calling=False, src="<ode>"):
             parts.append(cl)
         if include_calling and impl["calling_text"] is not None:
             parts.append(impl["calling_text"])
+    header_clauses = "\n".join(
+        _strip_line_comment(ln)
+        for chunk in ([fn_rec["clauses_text"]] + (list(impl["extra_clauses"]) if impl is not None else []))
+        for ln in str(chunk).splitlines()
+    )
+    m_sw = re.search(r"(?m)^\s*writes\s+([A-Za-z_]\w*)\s*\[", header_clauses)
+    if m_sw:
+        rnm = m_sw.group(1)
+        raise UnifiedErr(
+            f"{src}: line {fn_rec['line']}: function header `writes` takes a whole buffer name (`writes {rnm}`), "
+            f"not a slice — use `writes {rnm}` to grant write permission, `ensures {rnm} = f(...)` for the result, "
+            f"and `writes {rnm}[.. i] = f(...)` inside a loop header"
+        )
+    param_list = ode_hl.parse_param_list(fn_rec.get("raw_params_text", fn_rec["params_text"]))
+    pnames = {nm for nm, _ in param_list}
+    ptypes = {nm: ty for nm, ty in param_list}
+    for m_q in re.finditer(r"(?<!\.)\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\b(?!\.)", header_clauses):
+        q_lhs, q_rhs = m_q.group(1), m_q.group(2)
+        if q_lhs in pnames:
+            pty = ptypes.get(q_lhs, "")
+            if q_rhs in ("u32", "u64", "u32x4", "u32x16") and ("bytes" in pty or re.search(r"\bu32\b", pty)):
+                raise UnifiedErr(
+                    f"{src}: line {fn_rec['line']}: `{q_lhs}.{q_rhs}` is a code memory accessor, not contract specification syntax "
+                    f"(in contracts use byte indexing `{q_lhs}[i]` or a specification `def` such as `u32_le`/`u64_le`)"
+                )
+            continue
+        if q_lhs == "result":
+            continue
+        raise UnifiedErr(
+            f"{src}: line {fn_rec['line']}: unknown module alias `{q_lhs}` in `{q_lhs}.{q_rhs}` "
+            f"(add `use {q_lhs} = \"<52-char-digest>\"` at the top of the file, or remove the `{q_lhs}.` prefix for a local `def`)"
+        )
     joined_clauses = "\n".join(parts)
     _lint_requires_alignment(joined_clauses, fn_rec, src)
     if not re.search(r"(?m)^\s*(?:returns|ensures|writes)\b", joined_clauses):

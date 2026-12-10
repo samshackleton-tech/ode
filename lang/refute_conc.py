@@ -482,10 +482,52 @@ def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_s
     return res
 
 
+_CALL_RE = re.compile(r"^\s*(?:call|bl|jmp|b)\s+([A-Za-z_][A-Za-z0-9_$]*)\s*$")
+_REG_LIKE = re.compile(r"^(?:r(?:[abcd]x|[sb]p|[sd]i|[89]|1[0-5])|e(?:[abcd]x|[sb]p|[sd]i)|[xw](?:[0-9]|[12][0-9]|30)|sp|xzr|wzr)$")
+
+
+def _missing_callees(programs, symbol):
+    """Return sorted external call/tail-call target names reachable from `symbol` that are absent from `programs`."""
+    seen = set()
+    queue = [symbol]
+    missing = set()
+    while queue:
+        cur = queue.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        decoded = programs.get(cur)
+        if not decoded:
+            missing.add(cur)
+            continue
+        for item in decoded:
+            text = item[2] if len(item) >= 3 else ""
+            m = _CALL_RE.match(str(text))
+            if not m:
+                continue
+            tgt = m.group(1)
+            if _REG_LIKE.match(tgt):
+                continue
+            if tgt in programs:
+                if tgt not in seen:
+                    queue.append(tgt)
+            else:
+                missing.add(tgt)
+    return sorted(missing)
+
+
 def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes, line_maps, spec_fuel):
     spec, bconsts = _get_spec_cached(spec_text)
     if symbol not in spec.contracts:
         return {"status": "skipped", "reason": f"no contract for {symbol}", "cases_run": 0}
+    missing = _missing_callees(programs, symbol)
+    if missing:
+        shown = ", ".join(missing[:4]) + (f" (+{len(missing) - 4} more)" if len(missing) > 4 else "")
+        return {
+            "status": "skipped",
+            "reason": f"callee(s) absent from compiled function set: {shown} (use full-file `check` to probe across calls)",
+            "cases_run": 0,
+        }
     contract = spec.contracts[symbol]
     # Only handle simple unconditional returns / whole-output leaves cleanly
     leaves = contract.get("leaves", ()) or ()

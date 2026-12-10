@@ -1439,18 +1439,21 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         q_str = mq.group(0) if mq else "(search budget exceeded)"
         q_str = re.sub(r";\s*set ODE_PROVE_MAX_ASKS/ODE_PROVE_MAX_LIVES to raise", "", q_str)
         n_splits = _count_cond_splits(info)
-        split_msg = f" ({n_splits} branch/select splits in `{orig_sym}`)" if n_splits >= 6 else ""
-        bitop_tip = (
-            " For 0/1 validity flags, prefer bitwise `ok := ok & flag` or `bad := bad | err` "
-            "(1 instruction, 0 path splits) over chained `select`."
-            if n_splits >= 6 else ""
-        )
-        extra_note = (
-            f"NOTE: prover {q_str}{split_msg}; last open obligation follows (not a counterexample). "
-            f"Many `select`s or branches one after another in one function multiply the paths the proof goes through: "
-            f"move repeated per-element checks into a small helper `fn` with its own `returns`/`ensures` contract "
-            f"(Ode's fast calling convention keeps helper calls cheap), or insert a `join maintains ...` merge point.{bitop_tip}"
-        )
+        if n_splits >= 6:
+            extra_note = (
+                f"NOTE: prover {q_str} ({n_splits} branch/select splits in `{orig_sym}`); last open obligation follows (not a counterexample). "
+                f"Many `select`s or branches one after another in one function multiply the paths the proof goes through: "
+                f"move repeated per-element checks into a small helper `fn` with its own `returns`/`ensures` contract "
+                f"(Ode's fast calling convention keeps helper calls cheap), or insert a `join maintains ...` merge point. "
+                f"For 0/1 validity flags, prefer bitwise `ok := ok & flag` or `bad := bad | err` "
+                f"(1 instruction, 0 path splits) over chained `select`."
+            )
+        else:
+            extra_note = (
+                f"NOTE: prover {q_str}; last open obligation follows (not a counterexample). "
+                f"Inspect the open obligation below — add the missing loop invariant/fact or factor a repeated step "
+                f"into a helper `fn` with its own `returns`/`ensures` contract."
+            )
     elif prove.BOTH_SEARCHES in msg:
         # (what the quick search's note says of helping the proof; the offer to search longer has been taken)
         n_splits = _count_cond_splits(info)

@@ -1215,6 +1215,144 @@ fn f(a: u64) -> u64
         )
         self.assertIn("inspect loop at line 36", h_diff)
 
+    def test_crucible17_c280_diagnostics_and_refuter_fixes(self):
+        """Commit 280 regressions from Crucible 17 post-mortem (Steps 4–9)."""
+        import ode_hl
+        import ode_tool
+        import ode_unified
+        import refute_conc
+
+        # 1. Missing `:=` on `var` points at the declaration line, not the next token
+        with self.assertRaises(ode_hl.HLErr) as cm_var:
+            ode_hl.lower_hl_block(
+                "f", "a: u64",
+                ["var x: u64", "return a"],
+                first_line=10, arch="x86_64", src="t.ode",
+            )
+        self.assertIn("line 10", str(cm_var.exception))
+        self.assertIn("requires an initial value", str(cm_var.exception))
+
+        # 2. Specification `if ... then ... else ...` in executable expr gives `if`/`select` guidance
+        with self.assertRaises(ode_hl.HLErr) as cm_if:
+            ode_hl.lower_hl_block(
+                "f", "a: u64",
+                ["let x := if a < 3 then 1 else 0", "return x"],
+                first_line=20, arch="x86_64", src="t.ode",
+            )
+        self.assertIn("specification `if ... then ... else ...`", str(cm_if.exception))
+        self.assertIn("select(", str(cm_if.exception))
+
+        # 3. Calling a spec `def` with >8 args (arm64) or >6 args (x86_64) reports `specification def`
+        src_def_call = (
+            "def my_spec(a, b, c, d, e, f, g, h, i) { a + b + c + d + e + f + g + h + i }\n"
+            "fn caller(a: u64) -> u64\n"
+            "  requires a < 10\n"
+            "  returns a\n"
+            "{\n"
+            "  let r := my_spec(a, 1, 2, 3, 4, 5, 6, 7, 8)\n"
+            "  return r\n"
+            "}\n"
+        )
+        p_dc = ode_unified.parse_unified(src_def_call, src="dc.ode")
+        for arch_k in ("x86_64", "arm64"):
+            err_dc = str(p_dc["fns"][0]["impls"][arch_k].get("hl_err") or "")
+            self.assertIn("line 6", err_dc, arch_k)
+            self.assertIn("specification `def`", err_dc, arch_k)
+            self.assertNotIn("too many arguments", err_dc, arch_k)
+
+        # 4. Sliced `writes out[.. n]` in fn header & unknown `alias.member` caught at source boundary
+        src_sw = (
+            "fn bad_w(out: 8 bytes)\n"
+            "  writes out[.. 8] = zero()\n"
+            "{ out[0] := 0 }\n"
+        )
+        p_sw = ode_unified.parse_unified(src_sw, src="sw.ode", resolve_uses=False)
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_sw:
+            ode_unified.extract_spec(p_sw, target_key="x86_64", fn_name="bad_w", src="sw.ode")
+        self.assertIn("whole buffer name (`writes out`)", str(cm_sw.exception))
+
+        src_alias = (
+            "fn bad_a(x: u64) -> u64\n"
+            "  requires x < 10\n"
+            "  returns spec.missing_def(x)\n"
+            "{ return x }\n"
+        )
+        p_al = ode_unified.parse_unified(src_alias, src="al.ode", resolve_uses=False)
+        with self.assertRaises(ode_unified.UnifiedErr) as cm_al:
+            ode_unified.extract_spec(p_al, target_key="x86_64", fn_name="bad_a", src="al.ode")
+        self.assertIn("unknown module alias `spec`", str(cm_al.exception))
+
+        # 5. `_fmt_exports_hint` bounds >12 exports to 6 closest + remaining count
+        big_exports = {f"fe_op_{i}" for i in range(25)} | {"fe_add_limb"}
+        hint_exp = ode_unified._fmt_exports_hint("fe_add_lim", big_exports)
+        self.assertIn("fe_add_limb", hint_exp)
+        self.assertIn("(+20 more exports)", hint_exp)
+
+        # 6. `refute_conc` skips cleanly (NOT `FALSE`) when selected fn calls/tail-calls an omitted callee
+        progs_missing = {"payload": [(0, 4, "bl missing_helper"), (4, 8, "ret")]}
+        self.assertEqual(refute_conc._missing_callees(progs_missing, "payload"), ["missing_helper"])
+        spec_min = "contract payload(x: number) { stack 0 requires x < 10 returns x }"
+        ref_res = refute_conc.refute_function(progs_missing, "payload", spec_min, "arm64")
+        self.assertEqual(ref_res["status"], "skipped")
+        self.assertIn("missing_helper", ref_res["reason"])
+
+        # 7. `spec_fact_form` quotes exact `place_facts[idx]` (picking idx=1 over idx=0) and never falsely quotes `(nw + 1) / 2`
+        h_sff = ode_tool._diagnostic_hint(
+            "refused: a use of a definition can only be said to be equal to a number",
+            target="x86_64",
+            row={"line": 50},
+            info={"hl_meta": {"loops": [{
+                "line": 50,
+                "maintains": ["spec.first(i) < 5", "spec.bad(i) < 10"],
+                "place_facts": [("maintains", "spec.first(i) < 5"), ("maintains", "spec.bad(i) < 10")],
+            }]}},
+            obligation={"phase": "loop-entry", "kind": "fact", "idx": 1},
+        )
+        self.assertIn("spec.bad(i) < 10", h_sff)
+        self.assertNotIn("spec.first(i) < 5", h_sff)
+
+        h_sff_fb = ode_tool._diagnostic_hint(
+            "refused: a use of a definition can only be said to be equal to a number",
+            target="x86_64",
+            row={"line": 50},
+            info={"hl_meta": {"loops": [{
+                "line": 50,
+                "maintains": ["k <= (nw + 1) / 2"],
+            }]}},
+        )
+        self.assertNotIn("(nw + 1) / 2", h_sff_fb)
+
+        # 8. `a list is expected` detects forwarding/non-comprehension `def` in `ensures`
+        h_fwd = ode_tool._diagnostic_hint(
+            "refused: a list is expected",
+            target="x86_64",
+            contract={"leaves": [{"name": "out", "expr": ("call", "wrap_out", [])}]},
+            spec_text="def wrap_out(a) { inner_list(a) }\n",
+        )
+        self.assertIn("directly yield a byte-list comprehension", h_fwd)
+
+        # 9. `ode_audit` search-budget note omits branch-split boilerplate when `n_splits < 6` and keeps it at `>= 6`
+        import ode_audit
+        low_info = {
+            "f": {"line_map": [{"pc": 0, "file": "t.ode", "line": 1, "typed": "ret", "asm": "ret"}],
+                  "regs": {}, "frame": None, "hl_meta": {"loops": []}},
+        }
+        with self.assertRaises(ode_audit.PackProofError) as cm_low:
+            ode_audit._raise_pack_proof_error(
+                RuntimeError("no proof of f found (search budget exceeded after 500 asks)"),
+                None, None, {"f": "f"}, low_info, None, "x86_64",
+            )
+        self.assertNotIn("Many `select`s or branches", cm_low.exception.extra_note)
+        self.assertIn("last open obligation follows", cm_low.exception.extra_note)
+        hi_lines = [{"pc": i * 4, "file": "t.ode", "line": i + 1, "typed": "cmovl rax, rbx", "asm": "cmovl rax, rbx"} for i in range(7)]
+        hi_info = {"f": {"line_map": hi_lines, "regs": {}, "frame": None, "hl_meta": {"loops": []}}}
+        with self.assertRaises(ode_audit.PackProofError) as cm_hi:
+            ode_audit._raise_pack_proof_error(
+                RuntimeError("no proof of f found (search budget exceeded after 500 asks)"),
+                None, None, {"f": "f"}, hi_info, None, "x86_64",
+            )
+        self.assertIn("Many `select`s or branches", cm_hi.exception.extra_note)
+
 
 if __name__ == "__main__":
     unittest.main()

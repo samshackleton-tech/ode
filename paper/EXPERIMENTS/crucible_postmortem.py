@@ -634,7 +634,7 @@ def format_baseline_delta_markdown(bd: dict) -> str:
         "| --- | ---: | ---: | ---: |",
     ]
     for cd in bd["category_deltas"]:
-        if cd["delta"] != 0 or cd["current"] >= 4:
+        if cd["baseline"] > 0 or cd["current"] > 0:
             lines.append(f"| `{cd['category']}` | {cd['baseline']} | {cd['current']} | **{cd['delta']:+d}** |")
     return "\n".join(lines) + "\n"
 

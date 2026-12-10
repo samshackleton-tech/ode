@@ -708,13 +708,24 @@ class HLParser:
             if mutable:
                 if self.peek("="):
                     raise HLErr(
-                        f"{self.src}: line {self.cur().line}: use `:=` to initialize `var {nm}` "
+                        f"{self.src}: line {t.line}: use `:=` to initialize `var {nm}` "
                         f"(in Ode, `:=` initializes/updates mutable state and `=` is for definitions)"
+                    )
+                if not self.peek(":="):
+                    ty_s = f": {ty}" if ty else ": u64"
+                    got = self.cur().val or self.cur().kind
+                    raise HLErr(
+                        f"{self.src}: line {t.line}: `var {nm}` requires an initial value "
+                        f"(write `var {nm}{ty_s} := <expr>`, got {got!r})"
                     )
                 self.take(":=")
             else:
                 if not (self.maybe(":=") or self.maybe("=")):
-                    raise HLErr(f"{self.src}: line {self.cur().line}: expected `:=` or `=` after `let {nm}`")
+                    got = self.cur().val or self.cur().kind
+                    raise HLErr(
+                        f"{self.src}: line {t.line}: `let {nm}` requires an initializer "
+                        f"(expected `:=` or `=`, got {got!r})"
+                    )
             expr = self.parse_expr()
             if self.cur().val in ("&&", "||"):
                 raise HLErr(
@@ -1085,6 +1096,11 @@ class HLParser:
                 self.take(")")
                 return Call(nm, args, t.line)
             return Var(nm, t.line)
+        if t.val == "if":
+            raise HLErr(
+                f"{self.src}: line {t.line}: specification `if ... then ... else ...` cannot appear inside an executable expression — "
+                f"use an `if cond {{ ... }} else {{ ... }}` statement, or `select(a < b, t, f)` for one comparison with two eagerly evaluated arms"
+            )
         raise HLErr(f"{self.src}: line {t.line}: unexpected token {t.val or t.kind!r} in expression")
 
 

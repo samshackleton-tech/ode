@@ -1100,7 +1100,7 @@ def _local_buf_unroll_hint(info, row, *, is_vec=False):
     )
 
 
-def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None, spec_text=None):
+def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None, spec_text=None, obligation=None):
     """Produce one concrete, actionable hint tailored to the refusal reason."""
     is_hl = bool(info and info.get("hl_meta"))
     m_need = re.search(r"instruction needs `([^`]+)` of the processor", reason)
@@ -1394,16 +1394,27 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if ("a use of a definition can only be said to be equal to a number" in reason
             or "two uses of definitions can only be said to be equal" in reason):
         bad_cl = None
+        _def_call_re = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?\s*\(")
         if isinstance(info, dict) and isinstance(row, dict):
             rl = row.get("line")
-            for lp in ((info.get("hl_meta") or {}).get("loops") or ()):
-                if rl is None or lp.get("line") == rl:
-                    for mc in (lp.get("maintains") or ()):
-                        if re.search(r"(?:<=|>=|<|>)", mc) and "(" in mc:
-                            bad_cl = mc.strip()
+            hm = info.get("hl_meta") or {}
+            ob_idx = obligation.get("idx") if isinstance(obligation, dict) else None
+            if ob_idx is not None and rl is not None:
+                for rec in list(hm.get("loops") or ()) + list(hm.get("joins") or ()):
+                    if rec.get("line") == rl or rec.get("inst_line") == rl:
+                        pfs = rec.get("place_facts") or ()
+                        if 0 <= ob_idx < len(pfs):
+                            bad_cl = str(pfs[ob_idx][1]).strip()
                             break
-                if bad_cl:
-                    break
+            if not bad_cl:
+                for lp in (hm.get("loops") or ()):
+                    if rl is None or lp.get("line") == rl:
+                        for mc in (lp.get("maintains") or ()):
+                            if re.search(r"(?:<=|>=|<|>)", mc) and _def_call_re.search(mc):
+                                bad_cl = mc.strip()
+                                break
+                    if bad_cl:
+                        break
             if not bad_cl:
                 hl_src = str(row.get("hl_src") or "").strip()
                 m_jm = re.match(r"^join\s+maintains\s+(.+)$", hl_src)
@@ -1424,7 +1435,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                     parts.append("".join(cur_p))
                     for part in parts:
                         ps = part.strip()
-                        if re.search(r"(?:<=|>=|<|>)", ps) and "(" in ps:
+                        if re.search(r"(?:<=|>=|<|>)", ps) and _def_call_re.search(ps):
                             bad_cl = ps
                             break
         cl_note = f" (offending clause: `{bad_cl}`)" if bad_cl else ""
@@ -1454,14 +1465,23 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         leaves = _cget(contract, "leaves") or []
         for lv in leaves:
             ex = lv.get("expr") if isinstance(lv, dict) else None
+            rnm = lv.get("name") or "out"
             if (isinstance(ex, (tuple, list)) and len(ex) >= 1 and ex[0] in ("each", "list")) or (
                 isinstance(ex, str) and "[" in ex and "for" in ex
             ):
-                rnm = lv.get("name") or "out"
                 return (
                     f"hint: `ensures {rnm} = ...` requires a named list-producing specification `def` call (`f(args)`), "
                     f"not an inline `[ ... for ... ]` list literal — define `def f(args) {{ [ expr for i in 0..N ] }}` and write `ensures {rnm} = f(args)`"
                 )
+            if isinstance(ex, (tuple, list)) and len(ex) >= 2 and ex[0] == "call" and isinstance(ex[1], str) and spec_text:
+                fn_nm = ex[1]
+                m_def = re.search(rf"(?m)^\s*def\s+{re.escape(fn_nm)}\s*\([^)]*\)\s*\{{([^}}]*)\}}", spec_text)
+                if m_def and not re.search(r"\[[^\]]*\bfor\b", m_def.group(1)):
+                    return (
+                        f"hint: `ensures {rnm} = {fn_nm}(...)` requires `def {fn_nm}` to directly yield a byte-list comprehension "
+                        f"(`[expr for i in 0..N]`), not forward to another `def` or return a scalar — write the `[expr for i in 0..N]` "
+                        f"body directly in `def {fn_nm}` or name the underlying list `def` directly in `ensures`"
+                    )
         return _unwritten_list_hint(info, contract, row, is_hl)
     if "bytes of the frame that are not known words" in reason:
         loops = (info.get("hl_meta") or {}).get("loops") if (info and isinstance(info.get("hl_meta"), dict)) else []
@@ -2219,7 +2239,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                 out.append(f"  {line}")
     hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith,
                             contracts=_contracts_map(spec_text) if spec_text else None,
-                            spec_text=spec_text)
+                            spec_text=spec_text, obligation=obligation)
     if hint:
         out.append(f"  {hint}")
     return _demangle_module_names("\n".join(out), info), arith

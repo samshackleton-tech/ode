@@ -56,7 +56,7 @@ def _fmt_write_clause(w):
 
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True, fn_line=1, file_consts=None):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True, fn_line=1, file_consts=None, spec_def_names=None):
         self.fn_name = fn_name
         self.fn_line = int(fn_line or 1)
         self.params = params          # [(name, kind_str)]
@@ -67,6 +67,7 @@ class HLLower:
         self.src = src
         self.allow_x86_r11 = bool(allow_x86_r11)
         self.fn_names = set(fn_names) if fn_names is not None else None
+        self.spec_def_names = dict(spec_def_names) if isinstance(spec_def_names, dict) else ({n: n for n in spec_def_names} if spec_def_names else {})
         self.data_names = set(data_names) if data_names is not None else set()
         self.explicit_stack = explicit_stack
         self.stack_budget = stack_budget
@@ -1421,6 +1422,12 @@ class HLLower:
         return clob
 
     def _emit_call(self, call, dst=None, tail=False):
+        if call.name in self.spec_def_names and (self.fn_names is None or call.name not in self.fn_names):
+            shown = self.spec_def_names[call.name]
+            raise HLErr(
+                f"{self.src}: line {call.line}: `{self.fn_name}` calls `{shown}`, which is a specification `def`: "
+                f"executable code calls only `fn`s — write a `fn` that computes it with `returns {shown}(...)` and call that"
+            )
         c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
         arg_regs = self.callee_arg_regs.get(call.name, c_abi_regs)
         exp_params = self.callee_param_names.get(call.name)
@@ -2963,7 +2970,7 @@ def _or(fix):
             for kind, text in fix]
 
 
-def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1, file_consts=None):
+def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1, file_consts=None, spec_def_names=None):
     """Parse and deterministically lower a High-Level Ode function body to `odec` assembly lines + metadata.
     `on_stack`: declarations, each `(name, line)` or `(name, line, role)`, taken as if `stack(ARCH) ` were written before them."""
     parser = HLParser(lines, first_line, src)
@@ -2982,14 +2989,14 @@ def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", f
                 local_on_stack.add((item[0], item[1]))
         if local_on_stack:
             _declared_on_stack(stmts, local_on_stack, arch)
-    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, fn_line=fn_line, file_consts=file_consts)
+    lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names)
     try:
         res = lowerer.lower()
     except HLErr as exc:
         if arch == "x86_64" and lowerer._alloc_scratch_regs and (
             "needs a temporary register" in str(exc) or "scratch pool" in str(exc)
         ):
-            lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, allow_x86_r11=False, fn_line=fn_line, file_consts=file_consts)
+            lowerer = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, allow_x86_r11=False, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names)
             res = lowerer.lower()
         else:
             raise

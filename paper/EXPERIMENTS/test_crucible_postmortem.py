@@ -594,6 +594,21 @@ class TestCruciblePostmortem(unittest.TestCase):
             # Wall elapsed is 100.0s (not 120.0s = api + overlapped tool)
             self.assertAlmostEqual(dos["median_cell_total_s"], 100.0, places=2)
 
+    def test_crucible17_baseline_delta_includes_active_zero_delta_categories(self):
+        bd = {
+            "baseline_file": "base.json", "current_file": "cur.json",
+            "baseline_passes": 7, "current_passes": 7, "matched_cells": 36,
+            "baseline_cost_usd": 23.53, "current_cost_usd": 24.61,
+            "pass_to_fail": [], "fail_to_pass": [], "both_pass": [],
+            "category_deltas": [
+                {"category": "stack_budget_exceeded", "baseline": 2, "current": 2, "delta": 0},
+                {"category": "zero_both", "baseline": 0, "current": 0, "delta": 0},
+            ],
+        }
+        md = pm.format_baseline_delta_markdown(bd)
+        self.assertIn("`stack_budget_exceeded` | 2 | 2 | **+0**", md)
+        self.assertNotIn("`zero_both`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

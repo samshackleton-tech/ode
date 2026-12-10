@@ -1855,6 +1855,54 @@ class TestRunSuite(unittest.TestCase):
         # 3. SYSTEM_PROMPT explicitly preserves optional `LOAD` turns for self-load arms
         self.assertIn("except on an optional `LOAD` turn", run_suite.SYSTEM_PROMPT)
 
+    def test_crucible17_sse_telemetry_wall_s_and_late_load_guard(self):
+        import io
+        # 1. `_read_sse_response` records `ttfb_s`, `first_reasoning_s`, `first_content_s`, `provider_name`
+        sse_lines = [
+            b'data: {"provider":"DeepInfra","choices":[{"delta":{"reasoning":"think"}}]}\n',
+            b'data: {"provider":"DeepInfra","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}\n',
+            b'data: [DONE]\n',
+        ]
+        class _FakeResp:
+            def __init__(self, lines):
+                self._it = iter(lines)
+            def readline(self):
+                return next(self._it, b"")
+            def close(self):
+                pass
+        txt, usage = run_suite._read_sse_response(_FakeResp(sse_lines), max_wait_s=10.0)
+        self.assertEqual(txt, "hi")
+        self.assertEqual(usage.get("provider_name"), "DeepInfra")
+        self.assertIsNotNone(usage.get("ttfb_s"))
+        self.assertIsNotNone(usage.get("first_reasoning_s"))
+        self.assertIsNotNone(usage.get("first_content_s"))
+
+        # 2. `write_results` persists `wall_s` cleanly in summary JSON
+        with tempfile.TemporaryDirectory() as td:
+            old_dir = run_suite.EXP_DIR
+            try:
+                run_suite.EXP_DIR = Path(td)
+                jp, _mp = run_suite.write_results(
+                    "test_wall_s", "deadbeef",
+                    [{"id": "t1", "title": "T1"}], ["openai/gpt-6.2-sol"], ["x86_64"],
+                    [{
+                        "task": "t1", "model": "openai/gpt-6.2-sol", "target": "x86_64", "arm": None,
+                        "strict_pass": False, "dual_verified": False, "verify2_pass": None,
+                        "native_status": "not_run", "native_detail": "", "final_metrics": None, "contract_id": None, "rounds_to_pass": None,
+                        "total_cost_usd": 0.01, "total_api_s": 1.0, "total_tool_s": 0.5,
+                        "rounds": [{"round": 1, "category": "compile_or_parse_error"}],
+                    }],
+                    None, expected_total=1, wall_s=123.456,
+                )
+                data = json.loads(jp.read_text(encoding="utf-8"))
+                self.assertEqual(data["wall_s"], 123.46)
+            finally:
+                run_suite.EXP_DIR = old_dir
+
+        # 3. Late `LOAD` guard: `base_prefix_len = len(messages)` is gated on `if rnum == 1:`
+        src_rs = (HERE / "run_suite.py").read_text(encoding="utf-8")
+        self.assertIn("if rnum == 1:\n                            base_prefix_len = len(messages)", src_rs)
+
 
 if __name__ == "__main__":
     unittest.main()

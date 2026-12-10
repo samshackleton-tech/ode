@@ -330,6 +330,10 @@ def _read_sse_response(
     usage: dict = {}
     finish_reason: str | None = None
     saw_done = False
+    ttfb_s: float | None = None
+    first_reasoning_s: float | None = None
+    first_content_s: float | None = None
+    provider_name: str | None = None
 
     def _check_limits(now_t: float):
         if cancel_event is not None and cancel_event.is_set() or abort_reason[0] == "cancel":
@@ -397,6 +401,10 @@ def _read_sse_response(
                 if _is_transient_stream_error(err):
                     raise _TransientStreamError(msg)
                 raise RuntimeError(msg)
+            if ttfb_s is None:
+                ttfb_s = round(now - t_start, 2)
+            if provider_name is None and isinstance(chunk.get("provider"), str) and chunk["provider"].strip():
+                provider_name = chunk["provider"].strip()
             if isinstance(chunk.get("usage"), dict):
                 usage.update(chunk["usage"])
                 last_activity[0] = now
@@ -406,9 +414,13 @@ def _read_sse_response(
                 delta = ch.get("delta") or {}
                 piece = delta.get("content")
                 if piece:
+                    if first_content_s is None:
+                        first_content_s = round(now - t_start, 2)
                     content_parts.append(piece)
                     last_activity[0] = now
                 elif delta.get("reasoning") or delta.get("reasoning_content") or delta.get("reasoning_details"):
+                    if first_reasoning_s is None:
+                        first_reasoning_s = round(now - t_start, 2)
                     last_activity[0] = now
                 if ch.get("finish_reason"):
                     finish_reason = ch["finish_reason"]
@@ -425,6 +437,14 @@ def _read_sse_response(
     if not saw_done and finish_reason is None:
         raise http.client.IncompleteRead("".join(content_parts).encode("utf-8"), None)
     usage["finish_reason"] = finish_reason
+    if ttfb_s is not None:
+        usage["ttfb_s"] = ttfb_s
+    if first_reasoning_s is not None:
+        usage["first_reasoning_s"] = first_reasoning_s
+    if first_content_s is not None:
+        usage["first_content_s"] = first_content_s
+    if provider_name is not None:
+        usage["provider_name"] = provider_name
     return "".join(content_parts).strip(), usage
 
 
@@ -485,6 +505,8 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
                     content = (ch["message"].get("content") or "").strip()
                     usage = data.get("usage", {})
                     usage["finish_reason"] = ch.get("finish_reason")
+                    if isinstance(data.get("provider"), str) and data["provider"].strip():
+                        usage["provider_name"] = data["provider"].strip()
             dt = time.monotonic() - t0
             total_dt = time.monotonic() - t_call0
             usage["api_attempts"] = attempt + 1
@@ -1598,12 +1620,17 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                             "api_s": round(api_s, 2),
                             "api_attempts": int(usage.get("api_attempts") or 1),
                             "api_last_attempt_s": usage.get("api_last_attempt_s"),
+                            "ttfb_s": usage.get("ttfb_s"),
+                            "first_reasoning_s": usage.get("first_reasoning_s"),
+                            "first_content_s": usage.get("first_content_s"),
+                            "provider_name": usage.get("provider_name"),
                             "cost_usd": round(cost, 4),
                         })
                         _log(f"[load]  {cell_id} R{rnum} L{exp_load_turns}: loaded={loaded_names} ({loaded_bytes} B, {api_s:.1f}s, ${cost:.3f})")
                         messages.append({"role": "assistant", "content": reply})
                         messages.append({"role": "user", "content": "\n".join(resp_parts)})
-                        base_prefix_len = len(messages)
+                        if rnum == 1:
+                            base_prefix_len = len(messages)
                         continue
                 break
             if api_failed:
@@ -1637,6 +1664,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     "round": rnum, "api_s": round(api_s, 2),
                     "api_attempts": int(usage.get("api_attempts") or 1),
                     "api_last_attempt_s": usage.get("api_last_attempt_s"),
+                    "ttfb_s": usage.get("ttfb_s"),
+                    "first_reasoning_s": usage.get("first_reasoning_s"),
+                    "first_content_s": usage.get("first_content_s"),
+                    "provider_name": usage.get("provider_name"),
                     "tool_s": 0.0, "cost_usd": round(cost, 4),
                     "effort_used": eff_effort,
                     "next_effort": next_eff,
@@ -1685,6 +1716,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     "round": rnum, "api_s": round(api_s, 2),
                     "api_attempts": int(usage.get("api_attempts") or 1),
                     "api_last_attempt_s": usage.get("api_last_attempt_s"),
+                    "ttfb_s": usage.get("ttfb_s"),
+                    "first_reasoning_s": usage.get("first_reasoning_s"),
+                    "first_content_s": usage.get("first_content_s"),
+                    "provider_name": usage.get("provider_name"),
                     "tool_s": 0.0, "cost_usd": round(cost, 4),
                     "prompt_tokens": usage.get("prompt_tokens"),
                     "completion_tokens": usage.get("completion_tokens"),
@@ -1730,6 +1765,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 "api_s": round(api_s, 2),
                 "api_attempts": int(usage.get("api_attempts") or 1),
                 "api_last_attempt_s": usage.get("api_last_attempt_s"),
+                "ttfb_s": usage.get("ttfb_s"),
+                "first_reasoning_s": usage.get("first_reasoning_s"),
+                "first_content_s": usage.get("first_content_s"),
+                "provider_name": usage.get("provider_name"),
                 "tool_s": round(dt_p, 2),
                 "pack_queue_s": pack_queue_s,
                 "pack_exec_s": round(dt_p, 2),
@@ -2086,7 +2125,7 @@ def summarize_categories(cells: list[dict]) -> dict[str, int]:
 
 def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: list[str],
                   targets: list[str], cells: list[dict], baseline_path: Path | None,
-                  expected_total: int | None = None) -> tuple[Path, Path]:
+                  expected_total: int | None = None, wall_s: float | None = None) -> tuple[Path, Path]:
     cells_sorted = sorted(cells, key=lambda c: (c["task"], c["model"], c["target"], c.get("arm") or ""))
     has_arms = any(c.get("arm") for c in cells_sorted)
     total_expected = expected_total if expected_total is not None else len(cells_sorted)
@@ -2120,6 +2159,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         "dual_and_native_passes": dual_and_nat,
         "total_rounds": total_rounds,
         "total_cost_usd": total_cost,
+        "wall_s": round(float(wall_s), 2) if wall_s is not None else None,
         "failure_categories": cats,
         "cells": [
             {
@@ -2847,13 +2887,15 @@ def main(argv=None) -> int:
         for fut in concurrent.futures.as_completed(futs):
             cells.append(fut.result())
             # Progressive atomic summary update so finished cells are readable immediately without waiting for stragglers.
-            write_results(args.run_id, prereg_sha, tasks, models, targets, cells, baseline_p, expected_total=len(jobs))
+            write_results(args.run_id, prereg_sha, tasks, models, targets, cells, baseline_p,
+                          expected_total=len(jobs), wall_s=time.monotonic() - t_run_start)
             if len(cells) % 10 == 0 or len(cells) == len(jobs):
                 n_ok = sum(1 for c in cells if c.get("strict_pass"))
                 el_m = (time.monotonic() - t_run_start) / 60.0
                 _log(f"[progress] {len(cells)}/{len(jobs)} done in {el_m:.1f}m | {n_ok} pass | ${budget.spent:.2f}")
 
-    j_path, m_path = write_results(args.run_id, prereg_sha, tasks, models, targets, cells, baseline_p, expected_total=len(jobs))
+    j_path, m_path = write_results(args.run_id, prereg_sha, tasks, models, targets, cells, baseline_p,
+                                   expected_total=len(jobs), wall_s=time.monotonic() - t_run_start)
     print(f"[done] wrote {j_path.relative_to(ROOT)} and {m_path.relative_to(ROOT)}", flush=True)
     return 0
 
