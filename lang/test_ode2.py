@@ -363,5 +363,62 @@ extern "C" fn wrong_inc(x: u64) -> u64
                     )
 
 
+    def test_07_ode2_content_addressed_use_import_std_xxh64(self):
+        xxh_path = os.path.join(ROOT, "std", "xxh64.ode")
+        self.assertTrue(os.path.isfile(xxh_path))
+        xxh_hash = ode_unified.module_hash_file(xxh_path)
+        caller = f"""
+use xxh = "{xxh_hash}"
+
+spec fn out_byte(seed: u64, i: nat) -> u8 {{
+    u8((seed +% i) & 255)
+}}
+
+struct DecodeState {{
+    acc: u64,
+    cnt: trace u64<0..=8>,
+}}
+
+extern "C" fn decode_with_xxh(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u64)
+    ensures h == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),
+            out == [out_byte(seed, i) for i in 0..8]
+    stack(192)
+{{
+    frame(x86_64) var st: DecodeState
+    let mixed = xxh.xxh64_mix_lane(seed, lane)
+    st.acc := xxh.xxh64_avalanche(mixed)
+    st.cnt := 0
+    for i in 0..8
+        invariant out[0..i] == [out_byte(seed, j) for j in 0..i]
+    {{
+        out[i] := u8(seed +% i)
+    }}
+    return st.acc
+}}
+"""
+        ids = {}
+        for target in ARCHES:
+            with tempfile.TemporaryDirectory() as td:
+                p = os.path.join(td, "caller.ode")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(caller)
+                res = ode_audit.pack_verified(
+                    p,
+                    out_obj=os.path.join(td, "t.o"),
+                    out_proof=os.path.join(td, "t.proof"),
+                    fn_name="decode_with_xxh",
+                    target=target,
+                    verifier=VERIFIER,
+                    stores=[os.path.join(ROOT, "std")],
+                )
+                self.assertEqual(res.get("verdict"), "shown", res)
+                vmap = res.get("verifiers") or {}
+                self.assertTrue(vmap.get("odeverify", {}).get("ok"))
+                if VERIFIER == "both":
+                    self.assertTrue(vmap.get("verify2", {}).get("ok"))
+                ids[target] = res.get("symbol")
+        self.assertEqual(ids["x86_64"], ids["arm64"])
+
+
 if __name__ == "__main__":
     unittest.main()

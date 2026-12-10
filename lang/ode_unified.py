@@ -2919,7 +2919,15 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         if key in mods:
             return mods[key]
         visiting.append(key)
+        mod_ode2_meta = None
+        if raw_text is not None and ode2_parse.is_ode2_source(raw_text):
+            raw_text, mod_ode2_meta = ode2_lower.compile_ode2_to_lowered_source(raw_text, src=path)
         parsed = _parse_single_unified(raw_text, path)
+        if mod_ode2_meta:
+            pa_fns = mod_ode2_meta.get("preserves_all_fns") or set()
+            for f in parsed["fns"]:
+                if f["name"] in pa_fns:
+                    f["preserves_all"] = True
         dep_map = {}
         for alias, digest, lno in parsed["uses"]:
             resolved = _resolve_digest(digest, path, alias, lno)

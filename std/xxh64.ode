@@ -1,0 +1,44 @@
+// std/xxh64.ode — Reusable constant-time XXH64 round & avalanche primitives (Ode 2.0).
+//
+// Imported via its 52-char BLAKE3-256 digest (`ode hash std/xxh64.ode`) with `--store std`.
+// Uses 64-bit wrapping multiplication (`*%`), wrapping addition (`+%`), and Post-ABI
+// `calling { preserves_all }` so callers keep all live GPRs across calls on x86-64 and AArch64.
+
+const PRIME64_1: u64 = 11400714785074694791
+const PRIME64_2: u64 = 14029467366897019727
+const PRIME64_3: u64 = 1609587929392839161
+const PRIME64_4: u64 = 9650029242287828579
+const PRIME64_5: u64 = 2870177450012600261
+
+spec fn xxh64_step(acc: u64, lane: u64) -> u64 {
+    acc +% (lane *% PRIME64_2)
+}
+
+spec fn xxh64_av1(h: u64) -> u64 {
+    (h ^ (h >> 33)) *% PRIME64_2
+}
+
+spec fn xxh64_av2(h: u64) -> u64 {
+    (xxh64_av1(h) ^ (xxh64_av1(h) >> 29)) *% PRIME64_3
+}
+
+spec fn xxh64_avalanche_spec(h: u64) -> u64 {
+    xxh64_av2(h) ^ (xxh64_av2(h) >> 32)
+}
+
+fn xxh64_mix_lane(acc: u64, lane: u64) -> u64
+    ensures result == xxh64_step(acc, lane)
+    calling { preserves_all }
+{
+    let prod = lane *% PRIME64_2
+    return acc +% prod
+}
+
+fn xxh64_avalanche(h: u64) -> u64
+    ensures result == xxh64_avalanche_spec(h)
+    calling { preserves_all }
+{
+    let a = (h ^ (h >> 33)) *% PRIME64_2
+    let b = (a ^ (a >> 29)) *% PRIME64_3
+    return b ^ (b >> 32)
+}

@@ -101,20 +101,44 @@ High-Level Ode lowers statements deterministically in written order with lexical
 
 | Construct | Syntax | Deterministic lowering & proof semantics |
 |---|---|---|
-| Scalar locals | `let x := e`, `var i: u64 := 0`, `var w: u32 := 0`, `var b: u8 := 0`, `{ ... }` | Every `var` needs an initializer (`:=`); allocates one register (`u64` `[0, 2^64)`, `u32`, `u8` carry automatic bounds across loops/`join`). Lexical `{ ... }` blocks and dead params free registers immediately. |
-| Explicit stack slots | `stack(x86_64) a, b`, `stack var x: u64 := 0` (`u32`/`u8`/`u32x4`), `stack(x86_64) p: n bytes`, `buf tmp[64] align 64` | Zero hidden spills (`stack(arch)` stripped from `.ocl`); grouped `stack(arch) a, b` moves params/locals (typed form in params). Regs: `x86_64` 12 scalar (6 CS), 14 `u32x4`; `arm64` 22 (10), 22. `buf align A` aligns to the 16 B frame base; byte-ensuring calls fill local `buf`s (`buf[i]`/`.u32`/`.u64` reads—across `join`—& fixed-size read-only args; trace-clean `ensures` bytes may drive branches/indices). |
-| Exact & wrapping arithmetic | Exact: `+`, `-`, `a * K` (`K` a constant), `+=`, `-=`; Wrapping mod `2^64`: `+%`, `-%`, `+%=`, `-%=` | Exact ops prove no 64-bit unsigned overflow/underflow (`*` in specs also needs one constant factor). Wrapping ops wrap mod `2^64` (`wrap`), e.g., `(c -% 65) <= 25`. |
-| Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k` | Scalar `&`, `\|`, `^` work on bytes and `u64` in code and specs (`0/1` flags, byte and affine-sum bounds, `(a ^ b) ^ b == a`, constant contiguous `&` masks). Shifts use constant `k` in `0..63` (`>>`/`>>>` work on spec `word`s; use `/ 2^k` or `* 2^k` on exact `nat`). |
-| Branchless select | `select(cmp, t, f)` | Lowers to `cmp` + `cmov*`/`csel` (one comparison; **eager:** both arms evaluate—no calls or spec `if...then...else` inside code expressions; keep guarded calls in `if`, use `-%`/`+%` in dead arms). |
-| Scalar memory & modes | `a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v` | Read-only byte runs accept `n bytes` or `N bytes` (`a[i]`, `.u32(i)`, `len(a) == N`; 16-bit: `std/bytes.ode`). Writable byte outputs require literal `N bytes` and forbid reads (`in-out` allows read-back). Word runs `a: K u32` require 4-byte alignment, `a[0..K]`, and const 4-aligned loads (`unroll` folds `i`). |
-| Bounded returns | `fn f(...) -> u32`, `-> u8`, `returns E below N` | Value-returning `fn` requires `returns E` (multi-word results use a caller buffer + `ensures`). Proves `ret < 2^32`/`256`/`N` and supplies it to callers. |
-| Preconditions, prefetch, streams | `requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`prefetch_nta`, `stream_u32x4`/`u32x16`/`u64x2`/`u32x4x2` | `requires` accepts linear numeric comparisons, `aligned(x, A)` (power-of-two `A >= 2`), and `disjoint(a, b, G)` (`G > 0`, propagates across slices)—no `def` calls. Prefetches are trace-checked; `vmovntdq` requires 16/64 B alignment. |
-| Runtime loops | `for i in lo..hi [step k] [maintains ...] [writes ...]`, `while cond [maintains ...] [writes ...] decreases E` | Counted `for` requires `lo <= hi`, `(hi - lo) % k == 0` when nonempty (`k > 0`), reaches `i == hi` unless exited early, tracks `lo <= i <= hi` and `decreases hi - i`; `while` uses `decreases E`. `maintains` compares numbers (`< <= == > >=`, not `!=`) and equates `def` calls (`v == f(...)`). |
-| Compile-time replication | `unroll i in lo..hi [step k] { ... }` | Expands straight-line in **both** High-Level Ode and raw `asm`. Proof search uses `ODE_PROVE_MAX_FACTS` (default `1600`; `=0` disables cap) and reports the `.ode` line when hit so you can insert `join maintains ...` or factor a helper. |
-| Acyclic branch merge | `join maintains fact1, fact2` | Merges `k` `if`/`else` diamonds into `2k` proof segments (avoid straight-line `join`s—explicit output byte stores do not cross `join`). Preserved `keep_slot` and `keep_vec` survive across `join` and loops. |
-| Calls & tail calls | `let r := helper(a, b)`, `return helper(a, b)` | Call `fn` in code; name `def` in specs. Private calls derive `preserves` (<=12 reg args; C ABI: 6 x86-64, 8 arm64); write-only `out: N bytes` callers compose `void` `ensures out = f(...)` callees (8\|N, no scalar return). `return helper(...)` tail-jumps (`jmp`/`b`) when frame/ABI/footprint match. |
+| Scalar locals | `let x := e`, `var i: u64 := 0`, `var w: u32 := 0`, `var b: u8 := 0`, `{ ... }` | Every `var` initializes with `:=`; allocates one register (`u32`/`u8` carry bounds across loops/`join`). `{ ... }` and dead params free registers immediately. |
+| Explicit stack slots | `stack(x86_64) a, b`, `stack var x: u64 := 0`, `frame(x86_64) var st: S`, `buf tmp[64] align 64` | Zero hidden spills (`stack(arch)`/`frame(arch)` stripped from `.ocl`). Regs: `x86_64` 12 scalar (6 CS), 14 `u32x4`; `arm64` 22 (10), 22. Callees fill local `buf`s for `.u32`/`.u64`/strided reads across `join`. |
+| Exact & wrapping arithmetic | Exact: `+`, `-`, `a * K` (`K` const), `+=`, `-=`; Wrapping mod `2^64`: `+%`, `-%`, `*%`, `+%=`, `-%=` | Exact ops prove no overflow/underflow. Wrapping ops wrap mod `2^64` (`+%`/`-%` and 1-insn `imul`/`mul` `*%` in code and specs). |
+| Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k` | Scalar `&`, `\|`, `^` work in code and specs; shifts use constant `k` in `0..63` (`>>`/`>>>` on spec `word`s, `/ 2^k` on `nat`). |
+| Branchless select | `select(cmp, t, f)` | Lowers to `cmp` + `cmov*`/`csel` (**eager:** both arms evaluate; keep guarded calls in `if`). |
+| Scalar memory & modes | `a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v` | Read-only byte runs accept `n bytes`/`N bytes` (16-bit: `std/bytes.ode`); writable byte outputs take literal `N bytes` (`&out` write-only, `&mut`/`in-out` read-write); `a: K u32` aligns to 4 B. |
+| Bounded returns | `fn f(...) -> u32`, `-> u8`, `-> u64<0..N>`, `returns E below N` | Value-returning `fn` proves `ret < 2^32`/`256`/`N` and supplies that bound to callers. |
+| Preconditions, prefetch, streams | `requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`prefetch_nta`, `stream_u32x4`/`u32x16`/`u64x2`/`u32x4x2` | `requires` takes linear comparisons, `aligned(x, A)`, and `disjoint(a, b, G)` (`G > 0`); `vmovntdq` requires 16/64 B alignment. |
+| Runtime loops | `for i in lo..hi [step k]`, `while cond ... decreases E` | `for` requires `lo <= hi`, `(hi - lo) % k == 0` when nonempty; `invariant`/`maintains` equate pure specs, `writes`/`invariant out[0..i] == ...` track output prefixes. |
+| Compile-time replication | `unroll i in lo..hi [step k] { ... }` | Expands straight-line in HL and `asm`. `ODE_PROVE_MAX_FACTS` (default `1600`; `=0` disables cap) reports the `.ode` line when hit. |
+| Acyclic branch merge | `join maintains fact1, fact2` | Merges `k` `if`/`else` diamonds into `2k` segments; pre-join output bytes, completed ranges, `keep_slot`, and `keep_vec` survive `join` cleanly. |
+| Calls & tail calls | `let r := helper(a, b)`, `return helper(a, b)` | Private calls derive `preserves` (`calling { preserves_all }` preserves every non-return GPR); byte-output callees support strided `le_bytes(1\|2\|4\|8, ...)` runs and combined `&out` + scalar returns. `return helper(...)` tail-jumps when frame/ABI match. |
 
-**Loop & multi-word tips:** Header `writes out` grants write permission and `ensures out = f(args)` states the whole byte-list result (`[expr for i in 0..N]`, or a forwarding `def` reaching one). In a loop, `writes out[.. j] = f(args)` records the proved prefix (`<= 64` tail stores after `writes out[.. j]` or head stores before `writes out[j ..]`); loops that do not write `out` preserve prior `writes` ranges and explicit output bytes natively (do not repeat `writes` on a read-only loop). `maintains` takes pure spec expressions (no `.u32`/`.u64` loads), scaling bounds (`acc <= K * i`), and progress (`pred(buf, 0, n) == pred(buf, i, n)`). Reuse multi-word results via `buf tmp[N] align 8` (`8|N`) filled by `ensures dst = f(args)` and `tmp.u64`/`tmp.u32` loads; use `unroll` for fixed rounds over `buf`s.
+**Ode 2.0 typeful capability syntax (Layers 0–1):** Write `spec fn` (total pure math with `+%`/`-%`/`*%`), indexed `struct S[B: nat]`, refinements (`u64<lo..hi>`, `{ x: T | P }`), ownership capabilities (`&T`, `&out T`, `&mut T ~> U` + `old(x)`), contract-boundary `trace T` + `reveal`, `frame(x86_64) var st: S` (0 GPRs on `x86_64`, GPRs on `arm64`, stripped from `.ocl`), `calling { preserves_all }`, and compile-time `proto`/`mixin`/`fix` + contracted `inline fn` lambdas (`=` binds immutable defs, `:=` mutates, `==` tests equality):
+
+```ode
+use xxh = "xjmjl5xnhdixyb26p43th6ijkt5xphc6at4ln4nps7wrlplnlwwq"  // std/xxh64.ode
+
+struct MixState { acc: u64, }
+
+extern "C" fn xxh_pack(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u64)
+    ensures h == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),
+            out == [u8((seed +% i) & 255) for i in 0..8]
+    stack(192)
+{
+    frame(x86_64) var st: MixState
+    let m = xxh.xxh64_mix_lane(seed, lane)
+    st.acc := xxh.xxh64_avalanche(m)
+    for i in 0..8
+        invariant out[0..i] == [u8((seed +% j) & 255) for j in 0..i]
+    {
+        out[i] := u8(seed +% i)
+    }
+    return st.acc
+}
+```
+
+**Loop & multi-word tips:** Header `writes out` grants write permission and `ensures out = f(args)` states the whole byte-list result (`[expr for i in 0..N]` or `le_bytes(eb, [...])`). In a loop, `writes out[.. j] = f(args)` (or Ode 2.0 `invariant out[0..j] == ...`) records the proved prefix; read-only loops preserve prior ranges and explicit output bytes natively. Reuse multi-word results via local `buf` / `[T; N]` (or SoA `[Struct; N]`) filled by strided `le_bytes` callees.
 
 ---
 
@@ -273,6 +297,7 @@ inline fn mix_step(var a: u32x4, var b: u32x4, c: u32x4, const r: u64) {
 | `std/int.ode` | `raeybpdavam7upiziaktzghulvfgv6er54pcn6xjgiq7uuoc6kvq` | `mul_const`, `min_u64`, `max_u64`, `clamp_u64` (`def min2`, `max2`, `clamp`) |
 | `std/chacha20.ode` | `24yyo5fjzzn5ysgcjqi657ngrneqwmksb7strghbztbeharly4qa` | `chacha20_block(out: 64 bytes, kn: knn bytes, knn: number, ctr: u64)` (`knn==44, ctr<2^32`, `stack 1024`, `ensures chacha20_block_spec`), `cc_ks_byte_fn(kn, knn, ctr, pos) -> u64` (`pos<=63`, `stack 512`) |
 | `std/poly1305.ode` | `o63rx4375dfyn2t5iap6xph772nhb22woenpxwdj36r65nlxsxoa` | `poly1305_mac(tag: 16 bytes, msg: mn bytes, mn: number, key: kn bytes, kn: number)` (`mn<=256, kn==32`, `stack 1024`), plus mod `2^130-5` limb helpers |
+| `std/xxh64.ode` | `xjmjl5xnhdixyb26p43th6ijkt5xphc6at4ln4nps7wrlplnlwwq` | Ode 2.0 `xxh64_mix_lane`, `xxh64_avalanche` (`*%`, `+%`, `calling { preserves_all }`) |
 
 ---
 
