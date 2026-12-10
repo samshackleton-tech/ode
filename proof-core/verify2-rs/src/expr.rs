@@ -3007,6 +3007,99 @@ pub fn suppose_lanes_cells(ctx: &FnCtx<'_>, pl: &Place, st_p: &mut SymState) -> 
     Ok(())
 }
 
+pub const EACH_DEEP: usize = 8;
+
+/// Syntactically check whether `f_name` reaches an `(each b x 0 hi)` (`0 <= hi`) definition
+/// through at most `fuel` forwarding calls (excluding `len` and `own`). Pure `bool`.
+pub fn is_each_def(ctx: &FnCtx<'_>, fuel: usize, f_name: &str) -> bool {
+    if fuel == 0
+        || matches!(
+            f_name,
+            "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "number.le"
+        )
+    {
+        return false;
+    }
+    let Some(def) = ctx.defs.get(f_name) else {
+        return false;
+    };
+    let Some(items) = def.body.as_list() else {
+        return false;
+    };
+    match items.first().and_then(|x| x.as_atom()) {
+        Some("each") if items.len() == 5 => {
+            let lo_zero = items[3]
+                .as_list()
+                .map_or(false, |v| v.len() == 2 && v[0].as_atom() == Some("num") && v[1].as_atom() == Some("0"));
+            let hi_ok = items[4].as_list().map_or(false, |v| {
+                v.len() == 2
+                    && v[0].as_atom() == Some("num")
+                    && v[1]
+                        .as_atom()
+                        .and_then(|s| parse_int(s).ok())
+                        .map_or(false, |n| !n.is_negative())
+            });
+            lo_zero && hi_ok
+        }
+        Some("call") if items.len() >= 2 => {
+            items[1].as_atom().map_or(false, |g| is_each_def(ctx, fuel - 1, g))
+        }
+        _ => false,
+    }
+}
+
+/// Follow up to `fuel` forwarding definition calls (`def f(p) { g(args) }`) to reach an
+/// `(each b x 0 hi)` (`0 <= hi`) definition, evaluating arguments call-by-value at each hop.
+pub fn resolve_each_call<'a>(
+    ctx: &'a FnCtx<'a>,
+    err_msg: &str,
+    fuel: usize,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    f_name: &'a str,
+    arg_exprs: &'a [SExpr],
+    stream: &mut ProofStream<'_>,
+) -> Result<(&'a str, Vec<SpecVal>), String> {
+    if fuel == 0
+        || matches!(
+            f_name,
+            "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "number.le"
+        )
+    {
+        return Err(err_msg.to_string());
+    }
+    let Some(def) = ctx.defs.get(f_name) else {
+        return Err(err_msg.to_string());
+    };
+    let mut vs = Vec::with_capacity(arg_exprs.len());
+    for ae in arg_exprs {
+        vs.push(eval_sexpr(ctx, ae, env, st, Some(stream))?);
+    }
+    if def.params.len() != vs.len() {
+        return Err(err_msg.to_string());
+    }
+    let Some(items) = def.body.as_list() else {
+        return Err(err_msg.to_string());
+    };
+    match items.first().and_then(|x| x.as_atom()) {
+        Some("each") if items.len() == 5 => {
+            if each_of(ctx, f_name, vs.len()).is_some() {
+                Ok((f_name, vs))
+            } else {
+                Err(err_msg.to_string())
+            }
+        }
+        Some("call") if items.len() >= 2 => {
+            let Some(g_name) = items[1].as_atom() else {
+                return Err(err_msg.to_string());
+            };
+            let sub_env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(vs).collect();
+            resolve_each_call(ctx, err_msg, fuel - 1, &sub_env, st, g_name, &items[2..], stream)
+        }
+        _ => Err(err_msg.to_string()),
+    }
+}
+
 pub fn each_of<'a>(ctx: &'a FnCtx<'a>, f_name: &str, nargs: usize) -> Option<(&'a [String], &'a str, &'a SExpr, usize)> {
     let def = ctx.defs.get(f_name)?;
     if def.params.len() != nargs {
@@ -3176,22 +3269,20 @@ pub fn filled_bytes(
     Ok(())
 }
 
-fn eval_place_wrote_args(
-    ctx: &FnCtx<'_>,
-    pw: &crate::parser::PlaceWrote,
+fn eval_place_wrote_args<'a>(
+    ctx: &'a FnCtx<'a>,
+    pw: &'a crate::parser::PlaceWrote,
     penv: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
-) -> Result<(usize, Row, Vec<SpecVal>), String> {
+) -> Result<(usize, Row, &'a str, Vec<SpecVal>), String> {
     let Some(&out_len) = ctx.out_len.get(&pw.run_name) else {
         return Err(format!("place wrote names unknown out buffer `{}`", pw.run_name));
     };
     let lo_val = eval_sexpr_num(ctx, &pw.lo_expr, penv, st, Some(stream))?;
-    let mut vs = Vec::with_capacity(pw.arg_exprs.len());
-    for ae in &pw.arg_exprs {
-        vs.push(eval_sexpr(ctx, ae, penv, st, Some(stream))?);
-    }
-    Ok((out_len, lo_val, vs))
+    let err_msg = "a place says what is written by what is no list made thing by thing from 0 on";
+    let (f_res, vs) = resolve_each_call(ctx, err_msg, EACH_DEEP, penv, st, &pw.f_name, &pw.arg_exprs, stream)?;
+    Ok((out_len, lo_val, f_res, vs))
 }
 
 pub fn range_shown(
@@ -3202,9 +3293,9 @@ pub fn range_shown(
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     let Some(pw) = &pl.wrote else { return Ok(()) };
-    let (out_len, lo_val, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
-    let Some((params, x_var, body, hi)) = each_of(ctx, &pw.f_name, vs.len()) else {
-        return Err(format!("place wrote `{}` is not an `(each ... 0 hi)` list definition", pw.f_name));
+    let (out_len, lo_val, f_res, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
+    let Some((params, x_var, body, hi)) = each_of(ctx, f_res, vs.len()) else {
+        return Err(format!("place wrote `{f_res}` is not an `(each ... 0 hi)` list definition"));
     };
     if out_len < hi {
         return Err("place wrote exceeds output buffer length".to_string());
@@ -3213,7 +3304,7 @@ pub fn range_shown(
     let base = match &st.range {
         Some(rg)
             if rg.run_name == pw.run_name
-                && rg.f_name == pw.f_name
+                && rg.f_name == f_res
                 && rg.args == vs
                 && rg.from_start == pw.from_start =>
         {
@@ -3245,11 +3336,11 @@ pub fn suppose_range(
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     let Some(pw) = &pl.wrote else { return Ok(()) };
-    let (_, lo_val, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
+    let (_, lo_val, f_res, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
     st.range = Some(RangeState {
         run_name: pw.run_name.clone(),
         lo_row: lo_val,
-        f_name: pw.f_name.clone(),
+        f_name: f_res.to_string(),
         args: vs,
         from_start: pw.from_start,
     });

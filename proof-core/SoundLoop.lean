@@ -675,10 +675,10 @@ the definition is a list made thing by thing, of no more things than the run has
 of the run in the prefix (`0..lo`) or suffix (`lo..hi`) holds the list's thing there. -/
 def RangeSays (ctx : Ctx) (pl : Place) (s0 st : State) : Prop :=
   ∀ run lo f args fromStart, pl.wrote = some (run, lo, f, args, fromStart) →
-    ∃ w r n a vs params x b hi, findOutNamed run ctx.contract.outs 0 = some (w, n) ∧ ctx.contract.outs[w]? = some (run, r, n) ∧
+    ∃ w r n a f' vs params x b hi, findOutNamed run ctx.contract.outs 0 = some (w, n) ∧ ctx.contract.outs[w]? = some (run, r, n) ∧
       Value ctx.defs (placeVals ctx pl s0 st) lo (.int a) ∧ 0 ≤ a ∧
-      Values ctx.defs (placeVals ctx pl s0 st) args vs ∧
-      eachOf ctx f vs.length = some (params, x, b, hi) ∧ hi ≤ n ∧
+      EachResolved ctx.defs (placeVals ctx pl s0 st) (.call f args) f' vs ∧
+      eachOf ctx f' vs.length = some (params, x, b, hi) ∧ hi ≤ n ∧
       ∀ j : Nat, (if fromStart then (j : Int) < a else a ≤ j) → j < hi →
         Value ctx.defs ((x, .int (j : Int)) :: params.zip vs) b (.int (st.mem (s0.reg r + j)))
 
@@ -704,14 +704,14 @@ theorem WF.setRange (wf : WF ctx s) (rg : RangeF) (bl : bounded s.nvars rg.lo) (
    fun rg' e => by injection e with e; subst e; exact ⟨bl, ba⟩⟩
 
 theorem evalRangeHeader_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
-    {run : String} {lo args : SExpr} {w n : Nat} {L : Row} {vs : List SVal} {s3 : Sym} {items rest : Items}
-    (h : evalRangeHeader ctx pl s run lo args items = .ok ((w, n, L, vs, s3), rest))
+    {run : String} {lo : SExpr} {f : String} {args : SExpr} {w n : Nat} {L : Row} {f' : String} {vs : List SVal} {s3 : Sym} {items rest : Items}
+    (h : evalRangeHeader ctx pl s run lo f args items = .ok ((w, n, L, f', vs, s3), rest))
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
     ∃ ρ3, Carried ctx s0 ρ s ρ3 s3 st ∧
       findOutNamed run ctx.contract.outs 0 = some (w, n) ∧
       bounded s3.nvars L ∧ (∀ v ∈ vs, v.bounded s3.nvars) ∧ (∀ v ∈ vs, v.valid ctx s0 ρ3) ∧
       Value ctx.defs (placeVals ctx pl s0 st) lo (.int (ev ρ3 L)) ∧
-      Values ctx.defs (placeVals ctx pl s0 st) args (vs.map (semv ctx s0 ρ3)) := by
+      EachResolved ctx.defs (placeVals ctx pl s0 st) (.call f args) f' (vs.map (semv ctx s0 ρ3)) := by
   unfold evalRangeHeader at h
   split at h
   next => exact (refuse_ok h).elim
@@ -726,26 +726,23 @@ theorem evalRangeHeader_sound {p : Program} (E : Setting ctx p s0) (pl : Place) 
     have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr
     obtain ⟨⟨rlo, s1⟩, _, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨L0, s2⟩, _, e2, h⟩ := V.bind_ok h
-    obtain ⟨⟨res, s3'⟩, _, e3, h⟩ := V.bind_ok h
+    obtain ⟨⟨f0, vs0, s3'⟩, _, e3, h⟩ := V.bind_ok h
     obtain ⟨ρ1, c1, sem1, bd1, rv1⟩ := seval_sound_v E _ lo e1 H wf envb (placeEnv_valid pl s)
     obtain ⟨ρ2, c2, vlo, bL⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1 rv1
     have c12 := c1.then c2
-    obtain ⟨ρ3, c3, sem3, bd3, rv3⟩ := seval_sound_v E _ args e3 c2.holds c2.wf (envb.mono c12.mono) (placeEnv_valid pl s)
+    obtain ⟨ρ3, c3, bd3, rv3, hres3⟩ := resolveEachCall_sound E DEEP e3 c2.holds c2.wf (envb.mono c12.mono) (placeEnv_valid pl s)
     have c13 := c12.then c3
-    cases res with
-    | val _ | tail _ _ | bit _ => exact (refuse_ok h).elim
-    | list vs0 =>
-      simp only at h
-      have hp := V.pure_ok h
-      injection hp with hp _
-      injection hp with hw hp; injection hp with hn0 hp; injection hp with hL hp; injection hp with hvs hs3
-      subst hw hn0 hL hvs hs3
-      have eL : ev ρ2 L = ev ρ3 L := ev_agree bL c3.agree
-      have vlo' : Value ctx.defs (placeVals ctx pl s0 st) lo (.int (ev ρ3 L)) := by
-        rw [← eL, ← env0, semEnv_agree envb c1.agree]; exact vlo
-      have vargs : Values ctx.defs (placeVals ctx pl s0 st) args (vs.map (semv ctx s0 ρ3)) := by
-        rw [← env0, semEnv_agree envb c13.agree]; exact sem3
-      exact ⟨ρ3, c13, rfl, bounded_mono c3.mono bL, bd3, rv3, vlo', vargs⟩
+    have hp := V.pure_ok h
+    injection hp with hp _
+    injection hp with hw hp; injection hp with hn0 hp; injection hp with hL hp
+    injection hp with hf0 hp; injection hp with hvs hs3
+    subst hw hn0 hL hf0 hvs hs3
+    have eL : ev ρ2 L = ev ρ3 L := ev_agree bL c3.agree
+    have vlo' : Value ctx.defs (placeVals ctx pl s0 st) lo (.int (ev ρ3 L)) := by
+      rw [← eL, ← env0, semEnv_agree envb c1.agree]; exact vlo
+    have hres3' : EachResolved ctx.defs (placeVals ctx pl s0 st) (.call f args) f' (vs.map (semv ctx s0 ρ3)) := by
+      rw [← env0, semEnv_agree envb c13.agree]; exact hres3
+    exact ⟨ρ3, c13, rfl, bounded_mono c3.mono bL, bd3, rv3, vlo', hres3'⟩
 
 /-- What the verifier has gone through of what a place says a loop has written is so of the machine's state. -/
 theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
@@ -761,11 +758,11 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
   | some q =>
     obtain ⟨run, lo, f, args, fromStart⟩ := q
     simp only [hpw] at h
-    obtain ⟨⟨w, n, L, vs, s3⟩, _, eh, h⟩ := V.bind_ok h
-    obtain ⟨ρ3, c13, hfo, bL, bvs, rv3, vlo3, vargs3⟩ := evalRangeHeader_sound E pl hn eh H wf
+    obtain ⟨⟨w, n, L, fRes, vs, s3⟩, _, eh, h⟩ := V.bind_ok h
+    obtain ⟨ρ3, c13, hfo, bL, bvs, rv3, vlo3, hres3⟩ := evalRangeHeader_sound E pl hn eh H wf
     obtain ⟨r, _, hw⟩ := findOutNamed_spec hfo
     simp only [Nat.sub_zero] at hw
-    cases heach : eachOf ctx f vs.length with
+    cases heach : eachOf ctx fRes vs.length with
     | none => simp only [heach] at h; exact (refuse_ok h).elim
     | some q =>
       obtain ⟨params, x, b, hi⟩ := q
@@ -775,20 +772,20 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
       next hnhi =>
       obtain ⟨_, r4, g1, h⟩ := V.bind_ok h
       have g1 : 0 ≤ ev ρ3 L := entail_sound g1 ρ3 c13.holds.facts
-      let base := rangeBase s3 w f vs hi fromStart
+      let base := rangeBase s3 w fRes vs hi fromStart
       let diff := if fromStart = true then Lin.sub L base else Lin.sub base L
       let start := if fromStart = true then base else L
-      have bbase : bounded s3.nvars base := rangeBase_bounded c13.wf w f vs hi fromStart
+      have bbase : bounded s3.nvars base := rangeBase_bounded c13.wf w fRes vs hi fromStart
       have bstart : bounded s3.nvars start := by
         cases fromStart
         · exact bL
         · exact bbase
       cases hk : constOf s3.facts diff with
       | none =>
-        have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w f vs hi fromStart) else Lin.sub (rangeBase s3 w f vs hi fromStart) L) = none := hk
+        have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w fRes vs hi fromStart) else Lin.sub (rangeBase s3 w fRes vs hi fromStart) L) = none := hk
         simp only [hk'] at h; exact (refuse_ok h).elim
       | some k =>
-        have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w f vs hi fromStart) else Lin.sub (rangeBase s3 w f vs hi fromStart) L) = some k := hk
+        have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w fRes vs hi fromStart) else Lin.sub (rangeBase s3 w fRes vs hi fromStart) L) = some k := hk
         simp only [hk'] at h
         split at h
         next => exact (refuse_ok h).elim
@@ -807,9 +804,9 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
         have same : vs.map (semv ctx s0 ρ3) = vs.map (semv ctx s0 ρ4) :=
           List.map_congr_left fun v hv => semv_agree (bvs v hv) c4.agree
         have vlo' : Value ctx.defs (placeVals ctx pl s0 st) lo (.int (ev ρ4 L)) := by rw [← eL]; exact vlo3
-        have vargs : Values ctx.defs (placeVals ctx pl s0 st) args (vs.map (semv ctx s0 ρ4)) := by rw [← same]; exact vargs3
+        have hres4 : EachResolved ctx.defs (placeVals ctx pl s0 st) (.call f args) fRes (vs.map (semv ctx s0 ρ4)) := by rw [← same]; exact hres3
         have g1' : 0 ≤ ev ρ4 L := by rw [← eL]; exact g1
-        refine ⟨w, r, n, ev ρ4 L, vs.map (semv ctx s0 ρ4), params, x, b, hi, hfo, hw, vlo', g1', vargs,
+        refine ⟨w, r, n, ev ρ4 L, fRes, vs.map (semv ctx s0 ρ4), params, x, b, hi, hfo, hw, vlo', g1', hres4,
           by rw [List.length_map]; exact heach, by omega, ?_⟩
         intro j lej hj
         have bdiff : bounded s3.nvars diff := by
@@ -911,12 +908,12 @@ theorem supposeRange_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
   | some q =>
     obtain ⟨run, lo, f, args, fromStart⟩ := q
     simp only [hpw] at h
-    obtain ⟨⟨w, n, L, vs, g3⟩, _, eh, h⟩ := V.bind_ok h
-    obtain ⟨ρ3, c13, hfo, bL, bvs, _, vlo', vargs'⟩ := evalRangeHeader_sound E pl hn eh H wf
+    obtain ⟨⟨w, n, L, fRes, vs, g3⟩, _, eh, h⟩ := V.bind_ok h
+    obtain ⟨ρ3, c13, hfo, bL, bvs, _, vlo', hres'⟩ := evalRangeHeader_sound E pl hn eh H wf
     have := V.pure_ok h
     injection this with h1 _
     subst h1
-    obtain ⟨w', r, n', a, vsem, params, x, b, hi, hfo', hw, va, a0, vargs, heach, hin, hall⟩ := says run lo f args fromStart hpw
+    obtain ⟨w', r, n', a, fRes', vsem, params, x, b, hi, hfo', hw, va, a0, hres, heach, hin, hall⟩ := says run lo f args fromStart hpw
     rw [hfo] at hfo'
     injection hfo' with hfo'
     injection hfo' with hw' hn'
@@ -924,10 +921,10 @@ theorem supposeRange_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
     have ea : a = ev ρ3 L := by
       have := Value.unique va vlo'
       injection this
-    have evs : vsem = vs.map (semv ctx s0 ρ3) := Values.unique vargs vargs'
-    subst evs
+    obtain ⟨ef, evs⟩ := EachResolved.unique hres hres'
+    subst ef evs
     rw [List.length_map] at heach
-    refine ⟨ρ3, c13.agree, c13.mono, c13.holds.setRange ⟨w, L, f, vs, fromStart⟩ ?_, c13.wf.setRange ⟨w, L, f, vs, fromStart⟩ bL bvs⟩
+    refine ⟨ρ3, c13.agree, c13.mono, c13.holds.setRange ⟨w, L, fRes', vs, fromStart⟩ ?_, c13.wf.setRange ⟨w, L, fRes', vs, fromStart⟩ bL bvs⟩
     exact ⟨run, r, n, params, x, b, hi, hw, heach, hin, by rw [← ea]; exact a0, fun j lej hj => hall j (by rw [ea]; exact lej) hj⟩
 
 /-- What a place says of a state of the machine there, `first` being what the verifier held when a path

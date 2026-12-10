@@ -75,7 +75,7 @@ UP = HEAD + """\
 """
 UNROLL = HEAD + """\
 {
-    for i in 0..1 unroll {
+    unroll i in 0..1 {
         for g in 0..64
             writes out[.. g] = RHS
         {
@@ -132,7 +132,12 @@ MORE = [
 ]
 WHOLE = "after `=` a `writes` clause names the whole list by the use of a definition"
 NOTHING_AFTER = WHOLE + ", and nothing after it (where the bytes are is said once, before `=`): write `{line}`"
-AS_THE_CONTRACT = WHOLE + ", as the contract's `ensures out = f(args)` does: write `{line}`"
+AS_THE_CONTRACT = (
+    WHOLE
+    + ", as the contract's `ensures out = f(args)` does "
+    "(define `def f(args) {{ [ E for j in 0..N ] }}` for the whole result list, not a prefix slice or inline list): "
+    "write `{line}`"
+)
 
 
 def lowered(text):
@@ -296,7 +301,7 @@ class WritesClauseTests(unittest.TestCase):
             # the clause names another list than the contract
             ("another list", other_list.replace(clause, "writes out[.. i] = dec_bytes(src)"), "need entail"),
             # no clause: what is written is not known at the end
-            ("no clause", good.replace("        " + clause + "\n", ""), "a list is expected"),
+            ("no clause", good.replace("        " + clause + "\n", ""), "a byte of the run is not known written"),
         ]:
             self.assertNotEqual(text, good, name)
             for arch in ARCHES:
@@ -328,8 +333,17 @@ class WritesClauseTests(unittest.TestCase):
     def test_08_a_definition_that_is_no_list_from_0_on_is_refused_for_that_and_the_hint_can_be_followed(self):
         one_list = "def inc_bytes(src) {\n    [ (src[j] + 1) % 256 for j in 0..64 ]\n}\n"
         self.assertTrue(up("i", "inc_bytes(src)").startswith(one_list))
+        # A forwarding definition reaching an `(each ... 0 hi)` definition IS now shown by both verifiers.
+        fwd_defs = "def inc2(src) {\n    [ (src[j] + 1) % 256 for j in 0..64 ]\n}\ndef inc_bytes(src) { inc2(src) }\n"
+        fwd_src = up("i", "inc_bytes(src)").replace(one_list, fwd_defs)
+        for arch in ARCHES:
+            with self.subTest("forwarding def shown", arch=arch):
+                _, res = self.pack(fwd_src, arch, "fwd_list")
+                self.assertEqual(res["verdict"], "shown", f"fwd ({arch}): {res}")
+                for v in VERIFIERS:
+                    self.assertTrue(res["verifiers"][v]["ok"], f"fwd ({arch}): {v}")
         for name, defs in [
-            ("calls another one", "def inc2(src) {\n    [ (src[j] + 1) % 256 for j in 0..64 ]\n}\ndef inc_bytes(src) { inc2(src) }\n"),
+            ("calls a scalar def", "def scal(src) { src[0] + 1 }\ndef inc_bytes(src) { scal(src) }\n"),
             ("a let before the list", "def inc_bytes(src) {\n    let k = 1\n    [ (src[j] + k) % 256 for j in 0..64 ]\n}\n"),
             ("a named bound", "const N64 = 64\ndef inc_bytes(src) {\n    [ (src[j] + 1) % 256 for j in 0..N64 ]\n}\n"),
         ]:

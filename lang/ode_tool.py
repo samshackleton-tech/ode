@@ -1476,12 +1476,17 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             if isinstance(ex, (tuple, list)) and len(ex) >= 2 and ex[0] == "call" and isinstance(ex[1], str) and spec_text:
                 fn_nm = ex[1]
                 m_def = re.search(rf"(?m)^\s*def\s+{re.escape(fn_nm)}\s*\([^)]*\)\s*\{{([^}}]*)\}}", spec_text)
-                if m_def and not re.search(r"\[[^\]]*\bfor\b", m_def.group(1)):
-                    return (
-                        f"hint: `ensures {rnm} = {fn_nm}(...)` requires `def {fn_nm}` to directly yield a byte-list comprehension "
-                        f"(`[expr for i in 0..N]`), not forward to another `def` or return a scalar — write the `[expr for i in 0..N]` "
-                        f"body directly in `def {fn_nm}` or name the underlying list `def` directly in `ensures`"
+                if m_def:
+                    body_txt = m_def.group(1).strip()
+                    is_list_or_call = bool(re.search(r"\[[^\]]*\bfor\b", body_txt)) or bool(
+                        re.match(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?\s*\(", body_txt)
                     )
+                    if not is_list_or_call:
+                        return (
+                            f"hint: `ensures {rnm} = {fn_nm}(...)` expects a byte-list definition "
+                            f"(`[expr for i in 0..N]` or a forwarding `def` reaching one), not a scalar expression — "
+                            f"define `def {fn_nm}(...) {{ [expr for i in 0..N] }}`"
+                        )
         return _unwritten_list_hint(info, contract, row, is_hl)
     if "bytes of the frame that are not known words" in reason:
         loops = (info.get("hl_meta") or {}).get("loops") if (info and isinstance(info.get("hl_meta"), dict)) else []

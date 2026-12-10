@@ -2738,6 +2738,8 @@ def symStoreBytes (s : Sym) (w n : Nat) (o x : Row) (k : Nat) : V Sym := do
     belowRangeK s w o k
     pushStoreBytes s w o x k
 
+def DEEP : Nat := 8
+
 /-- Whether an `ensures` value syntactically routes to byte-level checking (`symEnsureFilled`,
 `symEnsureRange`, or `slist`/`written`) rather than a word-backed `symEnsureBytesW` check. -/
 def isByteEnsureValue (ctx : Ctx) : Nat → SExpr → Bool
@@ -2761,7 +2763,7 @@ def byteContract (ctx : Ctx) (w : Nat) : Bool :=
     !(ctx.contract.inouts.any fun e => e.2.1 == r) &&
     !(ctx.contract.fixeds.any fun e => e.2.1 == r) &&
     !(ctx.contract.ensuresW.any fun e => e.run == nm) &&
-    ctx.contract.ensures.any fun e => e.run == nm && isByteEnsureValue ctx 8 e.value
+    ctx.contract.ensures.any fun e => e.run == nm && isByteEnsureValue ctx DEEP e.value
   | none => false
 
 /-- Whether a 4- or 8-byte store to output run `w` at offset `o` records individual bytes in `s.wrote`. -/
@@ -3197,8 +3199,6 @@ def sameUse (ctx : Ctx) (s : Sym) (c c' : SCall) : V Unit :=
   else match bestReachMatch c' reachC.reverse with
     | some m => withMeta ctx s (sameArgs ctx s.facts m.args c'.args)
     | none => refuse "the value held is of another use"
-
-def DEEP : Nat := 8
 
 /-- The value of a use of a definition, where a number is needed: the one held for it; or, where the proof
 says which (`held K`), the K-th value held, shown to be of a use with the same value; or, where permitted
@@ -3764,63 +3764,71 @@ def wroteHeadCount (w : Nat) (wrote : List (Nat × Row × Row)) (hi : Nat) : Nat
       | none => 0
     else 0
 
-/-- `ensures RUN[lo .. hi] = f(args)` by what a place has said is written of the run: the same list, from
-place 0 on, to its end (optionally completed by up to 64 consecutive explicit tail/head bytes in `s.wrote`). -/
-def symEnsureRange (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w : Nat) (rg : RangeF) (args : SExpr) : V Sym := do
-  let (vs, s) ← seval ctx env s args
-  match vs with
-  | .list vs =>
-    if vs != rg.args then refuse "an `ensures`: the list is of other things than the place said"
-    else match eachOf ctx rg.f vs.length with
-      | none => refuse "an `ensures`: no list made thing by thing"
-      | some (params, x, b, hi) => do
-        let (_, s) ← evalEnsureBounds ctx env s e hi
-        let tailK :=
-          if w != rg.w then 0
-          else if rg.fromStart then wroteTailCount w s.wrote hi 64
-          else wroteHeadCount w s.wrote hi 0 64
-        entail s.facts (if rg.fromStart then Lin.sub rg.lo (Lin.const ((hi - tailK : Nat) : Int))
-                        else Lin.sub (Lin.const (tailK : Int)) rg.lo)
-        if w != rg.w then refuse "an `ensures`: another run than the place said"
-        else if tailK == 0 then pure s
-        else filled ctx (params.zip vs) x b w (Lin.const 0) (if rg.fromStart then hi - tailK else 0) tailK s
-  | _ => refuse "an `ensures`: a definition used with what is no list of things"
-
-/-- The list an `ensures` speaks of is the use of the definition of which a place has said what is written:
-what the place said, and the things the definition is used with here. -/
-def rangeFor (s : Sym) : SExpr → Option (RangeF × SExpr)
-  | .call f args =>
-    match s.range with
-    | some rg => if rg.f == f then some (rg, args) else none
-    | none => none
-  | _ => none
-
-/-- The list an `ensures` speaks of is a call to a definition whose body is `(each b x 0 hi)` (`0 ≤ hi`). -/
-def isEachCall (ctx : Ctx) : SExpr → Option (String × SExpr)
-  | .call f args =>
-    if f == "len" || own.contains f then none
+/-- Syntactically check whether `f` reaches an `(each b x 0 hi)` (`0 ≤ hi`) definition through at
+most `fuel` forwarding definition calls (excluding `len` and `own`). Pure `Bool`: consumes no proof items. -/
+def isEachDef (ctx : Ctx) : Nat → String → Bool
+  | 0, _ => false
+  | fuel + 1, f =>
+    if f == "len" || own.contains f then false
     else match findDef ctx.defs f with
       | some d =>
         match d.body with
-        | .each _ _ (.num 0) (.num hi) => if decide (0 ≤ hi) then some (f, args) else none
-        | _ => none
-      | none => none
-  | _ => none
+        | .each _ _ (.num 0) (.num hi) => decide (0 ≤ hi)
+        | .call g _ => isEachDef ctx fuel g
+        | _ => false
+      | none => false
 
-/-- `ensures RUN[lo .. hi] = f(args)` where `f` is a list made thing by thing from `0` to `hi`, checked
-directly against the bytes known written in `s.wrote` (e.g., straight-line `unroll` output stores without
-a runtime loop). -/
-def symEnsureFilled (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w n : Nat) (f : String) (args : SExpr) : V Sym := do
-  let (vs, s) ← seval ctx env s args
-  match vs with
-  | .list vs =>
-    match eachOf ctx f vs.length with
+/-- Follow up to `fuel` forwarding definition calls (`def f(p) { g(args) }`) to reach an
+`(each b x 0 hi)` (`0 ≤ hi`) definition, evaluating arguments call-by-value at each hop. -/
+def resolveEachCall (ctx : Ctx) (errMsg : String) :
+    Nat → List (String × SVal) → Sym → SExpr → V (String × List SVal × Sym)
+  | 0, _, _, _ => refuse errMsg
+  | fuel + 1, env, s, .call f args =>
+    if f == "len" || own.contains f then refuse errMsg
+    else match findDef ctx.defs f with
+      | none => refuse errMsg
+      | some d => do
+        let (vs, s) ← seval ctx env s args
+        match vs with
+        | .list vs =>
+          if d.params.length != vs.length then refuse errMsg
+          else match d.body with
+            | .each _ _ (.num 0) (.num hi) =>
+              if decide (0 ≤ hi) then pure (f, vs, s)
+              else refuse errMsg
+            | .call _ _ => resolveEachCall ctx errMsg fuel (d.params.zip vs) s d.body
+            | _ => refuse errMsg
+        | _ => refuse "a definition used with what is no list of things"
+  | _, _, _, _ => refuse errMsg
+
+/-- `ensures RUN[lo .. hi] = f(vs)` by what a place has said is written of the run: the same list, from
+place 0 on, to its end (optionally completed by up to 64 consecutive explicit tail/head bytes in `s.wrote`). -/
+def symEnsureRange (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w : Nat) (rg : RangeF) (vs : List SVal) : V Sym :=
+  if vs != rg.args then refuse "an `ensures`: the list is of other things than the place said"
+  else match eachOf ctx rg.f vs.length with
     | none => refuse "an `ensures`: no list made thing by thing"
     | some (params, x, b, hi) => do
-      let (lo, s) ← evalEnsureBounds ctx env s e hi
-      if hi > n then refuse "an `ensures`: list longer than the run"
-      else filled ctx (params.zip vs) x b w lo 0 hi s
-  | _ => refuse "an `ensures`: a definition used with what is no list of things"
+      let (_, s) ← evalEnsureBounds ctx env s e hi
+      let tailK :=
+        if w != rg.w then 0
+        else if rg.fromStart then wroteTailCount w s.wrote hi 64
+        else wroteHeadCount w s.wrote hi 0 64
+      entail s.facts (if rg.fromStart then Lin.sub rg.lo (Lin.const ((hi - tailK : Nat) : Int))
+                      else Lin.sub (Lin.const (tailK : Int)) rg.lo)
+      if w != rg.w then refuse "an `ensures`: another run than the place said"
+      else if tailK == 0 then pure s
+      else filled ctx (params.zip vs) x b w (Lin.const 0) (if rg.fromStart then hi - tailK else 0) tailK s
+
+/-- `ensures RUN[lo .. hi] = f(vs)` where `f` is a list made thing by thing from `0` to `hi`, checked
+directly against the bytes known written in `s.wrote` (e.g., straight-line `unroll` output stores without
+a runtime loop). -/
+def symEnsureFilled (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w n : Nat) (f : String) (vs : List SVal) : V Sym :=
+  match eachOf ctx f vs.length with
+  | none => refuse "an `ensures`: no list made thing by thing"
+  | some (params, x, b, hi) => do
+    let (lo, s) ← evalEnsureBounds ctx env s e hi
+    if hi > n then refuse "an `ensures`: list longer than the run"
+    else filled ctx (params.zip vs) x b w lo 0 hi s
 
 /-- Check every written-range argument is non-sequence and every linear argument is known `≥ 0`
 (directly as a 32-bit word or via `entail`). -/
@@ -3833,79 +3841,79 @@ def checkRangeArgsNonneg (s : Sym) : List SVal → V Unit
     | _ => pure ()
     checkRangeArgsNonneg s rest
 
-/-- `ensures RUN[0 .. hi] = f(args)` shown by pointwise equivalence against a completed written range `rg`
+/-- `ensures RUN[0 .. hi] = f(vs)` shown by pointwise equivalence against a completed written range `rg`
 (`rg.w == w`, `rg.fromStart`, `rg.lo ≥ hi`) under one fresh universal byte index `0 ≤ idx < hi`. -/
 def symEnsureRangeEquiv (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure)
-    (_w n : Nat) (rg : RangeF) (f : String) (args : SExpr) : V Sym := do
-  let (vs, s) ← seval ctx env s args
-  match vs with
-  | .list vs =>
-    match eachOf ctx f vs.length, eachOf ctx rg.f rg.args.length with
-    | some (paramsE, xE, bE, hiE), some (paramsR, xR, bR, hiR) =>
-      if hiE != hiR || hiE > n then refuse "an `ensures`: list length disagrees with the written range"
+    (_w n : Nat) (rg : RangeF) (f : String) (vs : List SVal) : V Sym :=
+  match eachOf ctx f vs.length, eachOf ctx rg.f rg.args.length with
+  | some (paramsE, xE, bE, hiE), some (paramsR, xR, bR, hiR) =>
+    if hiE != hiR || hiE > n then refuse "an `ensures`: list length disagrees with the written range"
+    else do
+      checkRangeArgsNonneg s rg.args
+      let (_, s) ← evalEnsureBounds ctx env s e hiE
+      entail s.facts (Lin.sub rg.lo (Lin.const (hiE : Int)))
+      if hiE == 0 then pure s
       else do
-        checkRangeArgsNonneg s rg.args
-        let (_, s) ← evalEnsureBounds ctx env s e hiE
-        entail s.facts (Lin.sub rg.lo (Lin.const (hiE : Int)))
-        if hiE == 0 then pure s
-        else do
-          let idx := Lin.var s.nvars
-          let s1 : Sym := { s with
-            nvars := s.nvars + 1,
-            facts := idx :: Lin.sub (Lin.const ((hiE : Int) - 1)) idx :: s.facts }
-          let (resR, s2) ← sevalAssume ctx ((xR, .lin idx) :: paramsR.zip rg.args) s1 bR
-          let (vR, s3) ← match resR with
-            | .val (.lin r) => pure (r, s2)
-            | .tail c _ =>
-              let bv := Lin.var s2.nvars
-              pure (bv, { s2 with
-                nvars := s2.nvars + 1,
-                facts := bv :: Lin.sub (Lin.const 255) bv :: s2.facts,
-                spec := .value c bv :: .definedNat c (some 256) :: s2.spec })
-            | _ => refuse "an `ensures`: written range element is no number"
-          let (resE, s4) ← seval ctx ((xE, .lin idx) :: paramsE.zip vs) s3 bE
-          match resE with
-          | .val (.lin vE) => do
-            entail s4.facts (Lin.sub vR vE)
-            entail s4.facts (Lin.sub vE vR)
-            pure s
-          | .tail cE _ => do
-            let _ ← specGoal ctx 32 s4 (.value cE vR)
-            pure s
-          | _ => refuse "an `ensures`: list element is no number"
-    | _, _ => refuse "an `ensures`: no list made thing by thing"
-  | _ => refuse "an `ensures`: a definition used with what is no list of things"
+        let idx := Lin.var s.nvars
+        let s1 : Sym := { s with
+          nvars := s.nvars + 1,
+          facts := idx :: Lin.sub (Lin.const ((hiE : Int) - 1)) idx :: s.facts }
+        let (resR, s2) ← sevalAssume ctx ((xR, .lin idx) :: paramsR.zip rg.args) s1 bR
+        let (vR, s3) ← match resR with
+          | .val (.lin r) => pure (r, s2)
+          | .tail c _ =>
+            let bv := Lin.var s2.nvars
+            pure (bv, { s2 with
+              nvars := s2.nvars + 1,
+              facts := bv :: Lin.sub (Lin.const 255) bv :: s2.facts,
+              spec := .value c bv :: .definedNat c (some 256) :: s2.spec })
+          | _ => refuse "an `ensures`: written range element is no number"
+        let (resE, s4) ← seval ctx ((xE, .lin idx) :: paramsE.zip vs) s3 bE
+        match resE with
+        | .val (.lin vE) => do
+          entail s4.facts (Lin.sub vR vE)
+          entail s4.facts (Lin.sub vE vR)
+          pure s
+        | .tail cE _ => do
+          let _ ← specGoal ctx 32 s4 (.value cE vR)
+          pure s
+        | _ => refuse "an `ensures`: list element is no number"
+  | _, _ => refuse "an `ensures`: no list made thing by thing"
 
-/-- One `ensures RUN[lo .. hi] = LIST`, at the return: the list thing by thing, `lo` no less than zero,
-`hi - lo` as many as the list's things, `hi` within the run, and each of the places known written with
-the list's thing. -/
+/-- Explicit list / `++` / `ifx` / non-`each` `def` path of `symEnsure`. -/
+def symEnsureList (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w n : Nat) : V Sym := do
+  let (rows, s) ← slist ctx LIST env s e.value
+  let (lo, s) ← seval ctx env s e.lo
+  let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
+  let (hi, s) ← seval ctx env s e.hi
+  let (hi, s) ← numberV ctx (opener ctx DEEP) s hi
+  entail s.facts lo
+  entail s.facts (Lin.sub (Lin.sub hi lo) (Lin.const (rows.length : Int)))
+  entail s.facts (Lin.sub (Lin.add lo (Lin.const (rows.length : Int))) hi)
+  entail s.facts (Lin.sub (Lin.const (n : Int)) hi)
+  written s.facts s.wrote w lo 0 rows
+  pure s
+
+/-- One `ensures RUN[lo .. hi] = LIST`, at the return: canonicalizes any forwarding `(each ...)` call
+once before dispatching to range match, range equivalence, or explicit-byte filling; all other list
+expressions go through `symEnsureList`. -/
 def symEnsure (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) : V Sym :=
   match findOutNamed e.run ctx.contract.outs 0 with
   | none => refuse "an `ensures` of what is no run given to write"
   | some (w, n) =>
-    match rangeFor s e.value with
-    | some (rg, args) => symEnsureRange ctx env s e w rg args
-    | none =>
-      match isEachCall ctx e.value with
-      | some (f, args) =>
+    match e.value with
+    | .call f _ =>
+      if isEachDef ctx DEEP f then do
+        let (f', vs, s) ← resolveEachCall ctx "an `ensures`: no list made thing by thing" DEEP env s e.value
         match s.range with
         | some rg =>
-          if rg.w == w && rg.fromStart && s.wrote.isEmpty then
-            symEnsureRangeEquiv ctx env s e w n rg f args
-          else symEnsureFilled ctx env s e w n f args
-        | none => symEnsureFilled ctx env s e w n f args
-      | none => do
-        let (rows, s) ← slist ctx LIST env s e.value
-        let (lo, s) ← seval ctx env s e.lo
-        let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
-        let (hi, s) ← seval ctx env s e.hi
-        let (hi, s) ← numberV ctx (opener ctx DEEP) s hi
-        entail s.facts lo
-        entail s.facts (Lin.sub (Lin.sub hi lo) (Lin.const (rows.length : Int)))
-        entail s.facts (Lin.sub (Lin.add lo (Lin.const (rows.length : Int))) hi)
-        entail s.facts (Lin.sub (Lin.const (n : Int)) hi)
-        written s.facts s.wrote w lo 0 rows
-        pure s
+          if rg.f == f' then symEnsureRange ctx env s e w rg vs
+          else if rg.w == w && rg.fromStart && s.wrote.isEmpty then
+            symEnsureRangeEquiv ctx env s e w n rg f' vs
+          else symEnsureFilled ctx env s e w n f' vs
+        | none => symEnsureFilled ctx env s e w n f' vs
+      else symEnsureList ctx env s e w n
+    | _ => symEnsureList ctx env s e w n
 
 /-! ## The specification, on words
 
@@ -7315,8 +7323,10 @@ def rangeBase (s : Sym) (w : Nat) (f : String) (vs : List SVal) (hi : Nat) (from
 /-- The most places a place's range may grow by at one coming there. -/
 def GROW : Int := 64
 
-/-- Shared header for `rangeShown` and `supposeRange`: check stack slots, locate the output run, and evaluate `lo` and `args`. -/
-abbrev evalRangeHeader (ctx : Ctx) (p : Place) (s : Sym) (run : String) (lo args : SExpr) : V (Nat × Nat × Row × List SVal × Sym) :=
+/-- Shared header for `rangeShown` and `supposeRange`: check stack slots, locate the output run,
+evaluate `lo`, and canonicalize any forwarding `(each ...)` call to its leaf definition `(f', vs)`. -/
+abbrev evalRangeHeader (ctx : Ctx) (p : Place) (s : Sym) (run : String) (lo : SExpr) (f : String) (args : SExpr) :
+    V (Nat × Nat × Row × String × List SVal × Sym) :=
   if !frameVarsPresent p.frameVars s then
     refuse s!"at the place {p.pc} a stack slot is not initialized"
   else
@@ -7326,10 +7336,8 @@ abbrev evalRangeHeader (ctx : Ctx) (p : Place) (s : Sym) (run : String) (lo args
     let env := placeEnv ctx p s
     let (lo, s) ← seval ctx env s lo
     let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
-    let (vs, s) ← seval ctx env s args
-    match vs with
-    | .list vs => pure (w, n, lo, vs, s)
-    | _ => refuse "a place: a definition used with what is no list of things"
+    let (f', vs, s) ← resolveEachCall ctx "a place says what is written by what is no list made thing by thing from 0 on" DEEP env s (.call f args)
+    pure (w, n, lo, f', vs, s)
 
 /-- What the place says a loop has written is so of this state: the places in the prefix (`0..lo`) or suffix
 (`lo..hi`) not already held written by an earlier coming (`Sym.range`) are known written, each with the
@@ -7338,14 +7346,14 @@ def rangeShown (ctx : Ctx) (p : Place) (s : Sym) : V (Option RangeF × Sym) :=
   match p.wrote with
   | none => pure (none, s)
   | some (run, lo, f, args, fromStart) => do
-    let (w, n, lo, vs, s) ← evalRangeHeader ctx p s run lo args
-    match eachOf ctx f vs.length with
+    let (w, n, lo, f', vs, s) ← evalRangeHeader ctx p s run lo f args
+    match eachOf ctx f' vs.length with
     | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
     | some (params, x, b, hi) =>
       if n < hi then refuse "a place says more is written than the run has places"
       else do
         entail s.facts lo
-        let base := rangeBase s w f vs hi fromStart
+        let base := rangeBase s w f' vs hi fromStart
         let diff := if fromStart then Lin.sub lo base else Lin.sub base lo
         let start := if fromStart then base else lo
         match constOf s.facts diff with
@@ -7353,7 +7361,7 @@ def rangeShown (ctx : Ctx) (p : Place) (s : Sym) : V (Option RangeF × Sym) :=
           if k < 0 || GROW < k then refuse "a place: what is written does not reach from where the place says"
           else do
             let s ← filled ctx (params.zip vs) x b w start 0 k.toNat s
-            pure (some ⟨w, lo, f, vs, fromStart⟩, s)
+            pure (some ⟨w, lo, f', vs, fromStart⟩, s)
         | none => refuse "a place: where the written places begin is not known by a number from where they began before"
 
 /-- In the state that stands for every coming to the place: what the place says a loop has written is taken
@@ -7362,8 +7370,8 @@ def supposeRange (ctx : Ctx) (p : Place) (g : Sym) : V Sym :=
   match p.wrote with
   | none => pure g
   | some (run, lo, f, args, fromStart) => do
-    let (w, _, lo, vs, g) ← evalRangeHeader ctx p g run lo args
-    pure { g with range := some ⟨w, lo, f, vs, fromStart⟩ }
+    let (w, _, lo, f', vs, g) ← evalRangeHeader ctx p g run lo f args
+    pure { g with range := some ⟨w, lo, f', vs, fromStart⟩ }
 
 /-- Build a generalized symbolic state from snapshot `first` at loop/join place `p`, returning `(g0, g)`. -/
 def buildGeneralPlace (ctx : Ctx) (kind : String) (p : Place) (first : Sym) : V (Sym × Sym) := do

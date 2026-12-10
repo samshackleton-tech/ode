@@ -1322,14 +1322,21 @@ fn f(a: u64) -> u64
         )
         self.assertNotIn("(nw + 1) / 2", h_sff_fb)
 
-        # 8. `a list is expected` detects forwarding/non-comprehension `def` in `ensures`
+        # 8. `a list is expected` detects scalar non-list `def` in `ensures` (and does not warn on forwarding `def`s)
+        h_scalar = ode_tool._diagnostic_hint(
+            "refused: a list is expected",
+            target="x86_64",
+            contract={"leaves": [{"name": "out", "expr": ("call", "scalar_out", [])}]},
+            spec_text="def scalar_out(a) { a + 1 }\n",
+        )
+        self.assertIn("not a scalar expression", h_scalar)
         h_fwd = ode_tool._diagnostic_hint(
             "refused: a list is expected",
             target="x86_64",
             contract={"leaves": [{"name": "out", "expr": ("call", "wrap_out", [])}]},
             spec_text="def wrap_out(a) { inner_list(a) }\n",
         )
-        self.assertIn("directly yield a byte-list comprehension", h_fwd)
+        self.assertNotIn("not a scalar expression", h_fwd)
 
         # 9. `ode_audit` search-budget note omits branch-split boilerplate when `n_splits < 6` and keeps it at `>= 6`
         import ode_audit

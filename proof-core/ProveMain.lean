@@ -105,24 +105,21 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
         let prep : V (List (String × SVal) × String × SExpr × Row × Nat × Sym) := do
           let (lo0, s1) ← seval ctx env s loExpr
           let (lo, s2) ← numberV ctx (opener ctx DEEP) s1 lo0
-          let (vs0, s3) ← seval ctx env s2 argsExpr
-          match vs0 with
-          | .list vs =>
-            match eachOf ctx f vs.length with
-            | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
-            | some (params, x, b, hi) =>
-              if n < hi then refuse "a place says more is written than the run has places"
-              else do
-                entail s3.facts lo
-                let base := rangeBase s3 w f vs hi fromStart
-                let diff := if fromStart then Lin.sub lo base else Lin.sub base lo
-                let start := if fromStart then base else lo
-                match constOf s3.facts diff with
-                | some k =>
-                  if k < 0 || GROW < k then refuse "a place: what is written does not reach from where the place says"
-                  else pure (params.zip vs, x, b, start, k.toNat, s3)
-                | none => refuse s!"a place: where the written places begin is not known by a number from where they began before (run {run}, prev={showRowSparse base}, now={showRowSparse lo})"
-          | _ => refuse "a place: a definition used with what is no list of things"
+          let (f', vs, s3) ← resolveEachCall ctx "a place says what is written by what is no list made thing by thing from 0 on" DEEP env s2 (.call f argsExpr)
+          match eachOf ctx f' vs.length with
+          | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
+          | some (params, x, b, hi) =>
+            if n < hi then refuse "a place says more is written than the run has places"
+            else do
+              entail s3.facts lo
+              let base := rangeBase s3 w f' vs hi fromStart
+              let diff := if fromStart then Lin.sub lo base else Lin.sub base lo
+              let start := if fromStart then base else lo
+              match constOf s3.facts diff with
+              | some k =>
+                if k < 0 || GROW < k then refuse "a place: what is written does not reach from where the place says"
+                else pure (params.zip vs, x, b, start, k.toNat, s3)
+              | none => refuse s!"a place: where the written places begin is not known by a number from where they began before (run {run}, prev={showRowSparse base}, now={showRowSparse lo})"
         match prep (itemsAt arr st.next) with
         | .error msg => .err msg
         | .ok ((fenv, x, b, start, cnt, s3), it') =>
@@ -375,68 +372,67 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         if symEnsureBytesW ctx s e then
           .next { st with stack := .retEnsures env s more arm64Ret :: tail }
         else
-        match findOutNamed e.run ctx.contract.outs 0, rangeFor s e.value, isEachCall ctx e.value with
-        | some (w, _), some (rg, args), _ =>
-          let preRange : V (Option (List (String × SVal) × String × SExpr × Nat × Nat × Sym) × Sym) := do
-            let (vs, s1) ← seval ctx env s args
-            match vs with
-            | .list vs =>
-              if vs != rg.args then refuse "an `ensures`: the list is of other things than the place said"
-              else match eachOf ctx rg.f vs.length with
-                | none => refuse "an `ensures`: no list made thing by thing"
-                | some (params, x, b, hi) => do
-                  let (_, s5) ← evalEnsureBounds ctx env s1 e hi
-                  let tailK :=
-                    if w != rg.w then 0
-                    else if rg.fromStart then wroteTailCount w s5.wrote hi 64
-                    else wroteHeadCount w s5.wrote hi 0 64
-                  entail s5.facts (if rg.fromStart then Lin.sub rg.lo (Lin.const ((hi - tailK : Nat) : Int))
-                                   else Lin.sub (Lin.const (tailK : Int)) rg.lo)
-                  if w != rg.w then refuse "an `ensures`: another run than the place said"
-                  else if tailK == 0 then pure (none, s5)
-                  else pure (some (params.zip vs, x, b, (if rg.fromStart then hi - tailK else 0), tailK, s5), s5)
-            | _ => refuse "an `ensures`: a definition used with what is no list of things"
-          match preRange it with
-          | .error msg => .err msg
-          | .ok ((none, s'), it') =>
-            .next { st with next := it'.next, stack := .retEnsures env s' more arm64Ret :: tail }
-          | .ok ((some (fenv, x, b, start, tailK, s5), _), it') =>
-            .next { st with next := it'.next,
-                            stack := .filledBytes fenv x b w (Lin.const 0) start tailK s5 e.run "ensures-return" none (fun s' => .retEnsures env s' more arm64Ret) :: tail }
-        | some (w, n), none, some (f, args) =>
-          let useRangeEquiv := match s.range with
-            | some rg => rg.w == w && rg.fromStart && s.wrote.isEmpty
-            | none => false
-          if useRangeEquiv then
+        match findOutNamed e.run ctx.contract.outs 0, e.value with
+        | some (w, n), .call f _ =>
+          if !isEachDef ctx DEEP f then
             match symEnsure ctx env s e it with
             | .error msg => .err msg
             | .ok (s', it') =>
               .next { st with next := it'.next, stack := .retEnsures env s' more arm64Ret :: tail }
           else
-          let pre : V (List (String × SVal) × String × SExpr × Row × Nat × Sym) := do
-            let (vs, s1) ← seval ctx env s args
-            match vs with
-            | .list vs =>
-              match eachOf ctx f vs.length with
-              | none => refuse "an `ensures`: no list made thing by thing"
-              | some (params, x, b, hi) => do
-                let (lo, s2) ← seval ctx env s1 e.lo
-                let (lo, s3) ← numberV ctx (opener ctx DEEP) s2 lo
-                let (top, s4) ← seval ctx env s3 e.hi
-                let (top, s5) ← numberV ctx (opener ctx DEEP) s4 top
-                entail s5.facts lo
-                entail s5.facts (Lin.scale (-1) lo)
-                entail s5.facts (Lin.sub top (Lin.const hi))
-                entail s5.facts (Lin.sub (Lin.const hi) top)
-                if hi > n then refuse "an `ensures`: list longer than the run"
-                else pure (params.zip vs, x, b, lo, hi, s5)
-            | _ => refuse "an `ensures`: a definition used with what is no list of things"
-          match pre it with
-          | .error msg => .err msg
-          | .ok ((fenv, x, b, lo, hi, s5), it') =>
-            .next { st with next := it'.next,
-                            stack := .filledBytes fenv x b w lo 0 hi s5 e.run "ensures-return" none (fun s' => .retEnsures env s' more arm64Ret) :: tail }
-        | _, _, _ =>
+            match resolveEachCall ctx "an `ensures`: no list made thing by thing" DEEP env s e.value it with
+            | .error msg => .err msg
+            | .ok ((f', vs, s1), it1) =>
+              let matchedRange := match s1.range with
+                | some rg => if rg.f == f' then some rg else none
+                | none => none
+              match matchedRange with
+              | some rg =>
+                let preRange : V (Option (List (String × SVal) × String × SExpr × Nat × Nat × Sym) × Sym) := do
+                  if vs != rg.args then refuse "an `ensures`: the list is of other things than the place said"
+                  else match eachOf ctx rg.f vs.length with
+                    | none => refuse "an `ensures`: no list made thing by thing"
+                    | some (params, x, b, hi) => do
+                      let (_, s5) ← evalEnsureBounds ctx env s1 e hi
+                      let tailK :=
+                        if w != rg.w then 0
+                        else if rg.fromStart then wroteTailCount w s5.wrote hi 64
+                        else wroteHeadCount w s5.wrote hi 0 64
+                      entail s5.facts (if rg.fromStart then Lin.sub rg.lo (Lin.const ((hi - tailK : Nat) : Int))
+                                       else Lin.sub (Lin.const (tailK : Int)) rg.lo)
+                      if w != rg.w then refuse "an `ensures`: another run than the place said"
+                      else if tailK == 0 then pure (none, s5)
+                      else pure (some (params.zip vs, x, b, (if rg.fromStart then hi - tailK else 0), tailK, s5), s5)
+                match preRange it1 with
+                | .error msg => .err msg
+                | .ok ((none, s'), it') =>
+                  .next { st with next := it'.next, stack := .retEnsures env s' more arm64Ret :: tail }
+                | .ok ((some (fenv, x, b, start, tailK, s5), _), it') =>
+                  .next { st with next := it'.next,
+                                  stack := .filledBytes fenv x b w (Lin.const 0) start tailK s5 e.run "ensures-return" none (fun s' => .retEnsures env s' more arm64Ret) :: tail }
+              | none =>
+                let useRangeEquiv := match s1.range with
+                  | some rg => rg.w == w && rg.fromStart && s1.wrote.isEmpty
+                  | none => false
+                if useRangeEquiv then
+                  match symEnsureRangeEquiv ctx env s1 e w n (s1.range.getD ⟨0, Lin.const 0, "", [], true⟩) f' vs it1 with
+                  | .error msg => .err msg
+                  | .ok (s', it') =>
+                    .next { st with next := it'.next, stack := .retEnsures env s' more arm64Ret :: tail }
+                else
+                  let pre : V (List (String × SVal) × String × SExpr × Row × Nat × Sym) :=
+                    match eachOf ctx f' vs.length with
+                    | none => refuse "an `ensures`: no list made thing by thing"
+                    | some (params, x, b, hi) => do
+                      let (lo, s5) ← evalEnsureBounds ctx env s1 e hi
+                      if hi > n then refuse "an `ensures`: list longer than the run"
+                      else pure (params.zip vs, x, b, lo, hi, s5)
+                  match pre it1 with
+                  | .error msg => .err msg
+                  | .ok ((fenv, x, b, lo, hi, s5), it') =>
+                    .next { st with next := it'.next,
+                                    stack := .filledBytes fenv x b w lo 0 hi s5 e.run "ensures-return" none (fun s' => .retEnsures env s' more arm64Ret) :: tail }
+        | _, _ =>
           match symEnsure ctx env s e it with
           | .error msg => .err msg
           | .ok (s', it') =>

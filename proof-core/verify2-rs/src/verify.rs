@@ -17,8 +17,9 @@ use crate::calls::{
 use crate::expr::{
     assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of,
     entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num, eval_slist, expand_eq,
-    filled_bytes, lanes_shown, linpre_row, quot_rem, range_shown, refute_dead,
-    suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg, wrote_at, wrote_at_with,
+    filled_bytes, is_each_def, lanes_shown, linpre_row, quot_rem, range_shown, refute_dead,
+    resolve_each_call, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg, wrote_at,
+    wrote_at_with, EACH_DEEP,
 };
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
@@ -543,21 +544,24 @@ fn check_return_body(
         let Some(&out_len) = ctx.out_len.get(run_nm) else {
             return Err(format!("ensures names unknown out buffer `{run_nm}`"));
         };
-        let each_call = val_e.as_list().and_then(|val_items| {
+        let each_outer = val_e.as_list().and_then(|val_items| {
             if val_items.len() >= 2 && val_items[0].as_atom() == Some("call") {
                 let f_name = val_items[1].as_atom()?;
-                let (params, x_var, body, hi_n) = each_of(ctx, f_name, val_items.len() - 2)?;
-                Some((f_name, &val_items[2..], params, x_var, body, hi_n))
+                if is_each_def(ctx, EACH_DEEP, f_name) {
+                    Some((f_name, &val_items[2..]))
+                } else {
+                    None
+                }
             } else {
                 None
             }
         });
-        let Some((f_name, arg_exprs, params, x_var, body, hi_n)) = each_call else {
-            // Explicit list / `++` / `ifx` / `def`-returning-list ensures, matching `Core.lean:symEnsure`.
-            let mut ret_env = ctx.env.clone();
-            if let Some(ref rnm) = ctx.fn_decl.result {
-                ret_env.insert(rnm.clone(), SpecVal::Row(st_r.regs[&ctx.ret_reg].clone()));
-            }
+        let mut ret_env = ctx.env.clone();
+        if let Some(ref rnm) = ctx.fn_decl.result {
+            ret_env.insert(rnm.clone(), SpecVal::Row(st_r.regs[&ctx.ret_reg].clone()));
+        }
+        let Some((outer_f, outer_args)) = each_outer else {
+            // Explicit list / `++` / `ifx` / non-`each` `def` ensures, matching `Core.lean:symEnsureList`.
             let rows = eval_slist(ctx, 100, out_len, &ret_env, st_r, val_e, stream)?;
             let lo_v = eval_sexpr_num(ctx, lo_e, &ret_env, st_r, Some(stream))?;
             let hi_v = eval_sexpr_num(ctx, hi_e, &ret_env, st_r, Some(stream))?;
@@ -575,10 +579,19 @@ fn check_return_body(
             }
             continue;
         };
-        let mut vs = Vec::with_capacity(arg_exprs.len());
-        for ae in arg_exprs {
-            vs.push(eval_sexpr(ctx, ae, &ctx.env, st_r, Some(stream))?);
-        }
+        let (f_name, vs) = resolve_each_call(
+            ctx,
+            "an `ensures`: no list made thing by thing",
+            EACH_DEEP,
+            &ret_env,
+            st_r,
+            outer_f,
+            outer_args,
+            stream,
+        )?;
+        let Some((params, x_var, body, hi_n)) = each_of(ctx, f_name, vs.len()) else {
+            return Err("an `ensures`: no list made thing by thing".to_string());
+        };
         if hi_n > out_len {
             return Err("ensures list longer than output buffer".to_string());
         }
