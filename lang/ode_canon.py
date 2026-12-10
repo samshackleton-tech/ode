@@ -47,7 +47,7 @@ def ocl_filename(contract_id):
 
 # Built-in functions and constants of OdeSpecL / Ode Contract Language (never alpha-renamed).
 BUILTINS = frozenset({
-    "len", "word", "words", "bytes_of", "counter", "lo", "hi", "bits",
+    "len", "word", "words", "bytes_of", "le_bytes", "counter", "lo", "hi", "bits",
     "failed", "value", "min", "max", "abs", "byte", "bytes",
     "true", "false",
 })

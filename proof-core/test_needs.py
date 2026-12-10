@@ -195,8 +195,8 @@ class TestTableFeaturesAndOracle(unittest.TestCase):
     def test_01_table_feature_order_and_locked_row_counts(self):
         x86_rows = table.read(X86_TAB)
         arm_rows = table.read(ARM_TAB)
-        self.assertEqual(len(x86_rows), 117)
-        self.assertEqual(len(arm_rows), 74)
+        self.assertEqual(len(x86_rows), 118)
+        self.assertEqual(len(arm_rows), 76)
 
         xf = table.features(X86_TAB)
         self.assertEqual(set(xf.keys()), {"sse41", "avx", "avx2", "avx512", "sha"})
@@ -211,22 +211,23 @@ class TestTableFeaturesAndOracle(unittest.TestCase):
         self.assertFalse(table.covers(xf, {"avx512"}, "sha"))
 
         af = table.features(ARM_TAB)
-        self.assertEqual(set(af.keys()), {"sha2"})
+        self.assertEqual(set(af.keys()), {"sha2", "sha3"})
         self.assertEqual(af["sha2"], frozenset({"sha2"}))
+        self.assertEqual(af["sha3"], frozenset({"sha3"}))
 
         xways = x86_encode.ways(x86_rows)
         counts = {}
         for w in xways:
             counts[w.need] = counts.get(w.need, 0) + 1
-        self.assertEqual(len(xways), 177)
-        self.assertEqual(counts, {None: 120, "sse41": 2, "avx": 25, "avx2": 1, "avx512": 26, "sha": 3})
+        self.assertEqual(len(xways), 182)
+        self.assertEqual(counts, {None: 125, "sse41": 2, "avx": 25, "avx2": 1, "avx512": 26, "sha": 3})
 
         aways = arm64_word.ways(arm_rows)
         acounts = {}
         for w in aways:
             acounts[w.need] = acounts.get(w.need, 0) + 1
-        self.assertEqual(len(aways), 73)
-        self.assertEqual(acounts, {None: 69, "sha2": 4})
+        self.assertEqual(len(aways), 76)
+        self.assertEqual(acounts, {None: 71, "sha2": 4, "sha3": 1})
 
     @unittest.skipUnless(shutil.which("as") and shutil.which("objdump"), "GNU as/objdump not installed")
     def test_02_x86_independent_gnu_as_oracle(self):
@@ -296,23 +297,24 @@ class TestTableFeaturesAndOracle(unittest.TestCase):
             raw = arm64_word.encode(w, _sample_arm64_bind(w))
             hex_in = " ".join(f"0x{x:02x}" for x in raw)
             p_dis = subprocess.run(
-                ["llvm-mc", "-disassemble", "-triple=aarch64", "-mattr=+sha2"],
+                ["llvm-mc", "-disassemble", "-triple=aarch64", "-mattr=+sha2,+sha3"],
                 input=hex_in + "\n", text=True, capture_output=True, check=True,
             )
             ins = [ln.strip() for ln in p_dis.stdout.splitlines() if ln.strip() and not ln.strip().startswith(".")][0]
             p_plus = subprocess.run(
-                ["llvm-mc", "-triple=aarch64", "-mattr=+sha2", "-show-encoding"],
+                ["llvm-mc", "-triple=aarch64", "-mattr=+sha2,+sha3", "-show-encoding"],
                 input=ins + "\n", text=True, capture_output=True,
             )
-            self.assertEqual(p_plus.returncode, 0, f"{w.row.name}: +sha2 refused `{ins}`: {p_plus.stderr}")
+            self.assertEqual(p_plus.returncode, 0, f"{w.row.name}: +sha2,+sha3 refused `{ins}`: {p_plus.stderr}")
+            minus_attr = f"-{w.need}" if w.need is not None else "-sha2,-sha3"
             p_minus = subprocess.run(
-                ["llvm-mc", "-triple=aarch64", "-mattr=-sha2", "-show-encoding"],
+                ["llvm-mc", "-triple=aarch64", f"-mattr={minus_attr}", "-show-encoding"],
                 input=ins + "\n", text=True, capture_output=True,
             )
             if w.need is None:
-                self.assertEqual(p_minus.returncode, 0, f"{w.row.name}: -sha2 refused `{ins}`: {p_minus.stderr}")
+                self.assertEqual(p_minus.returncode, 0, f"{w.row.name}: {minus_attr} refused `{ins}`: {p_minus.stderr}")
             else:
-                self.assertNotEqual(p_minus.returncode, 0, f"{w.row.name}: -sha2 unexpectedly accepted `{ins}`")
+                self.assertNotEqual(p_minus.returncode, 0, f"{w.row.name}: {minus_attr} unexpectedly accepted `{ins}`")
 
 
 class TestNeedsEndToEnd(unittest.TestCase):

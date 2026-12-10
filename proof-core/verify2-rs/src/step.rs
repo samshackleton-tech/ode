@@ -281,26 +281,30 @@ fn pick_frame_run<'a>(
     size: usize,
     runs: &'a [FrameRun],
 ) -> Option<&'a FrameRun> {
+    let compat = |fr: &&FrameRun| fr.elem_bytes == 1 || fr.elem_bytes == size;
     if let Some(fr) = runs.iter().find(|fr| {
-        size <= fr.len
+        compat(fr)
+            && size <= fr.byte_len()
             && facts.plain(&r_sub(off, &r_const_i64(fr.off)))
-            && facts.plain(&r_sub(&r_const_i64(fr.off + (fr.len - size) as i64), off))
+            && facts.plain(&r_sub(&r_const_i64(fr.off + (fr.byte_len() - size) as i64), off))
     }) {
         return Some(fr);
     }
     if let Some(fr) = runs
         .iter()
-        .find(|fr| facts.plain(&r_sub(off, &r_const_i64(fr.off))))
+        .find(|fr| compat(fr) && facts.plain(&r_sub(off, &r_const_i64(fr.off))))
     {
         return Some(fr);
     }
-    runs.first()
+    runs.iter().find(|fr| compat(fr))
 }
 
 fn covers_frame_run(st: &SymState, o: i64, size: usize) -> bool {
-    st.frame_runs
-        .iter()
-        .any(|fr| fr.off <= o && o + (size as i64) <= fr.off + (fr.len as i64))
+    st.frame_runs.iter().any(|fr| {
+        let compat = fr.elem_bytes == 1
+            || (fr.elem_bytes == size && (o - fr.off).rem_euclid(fr.elem_bytes as i64) == 0);
+        compat && fr.off <= o && o + (size as i64) <= fr.off + (fr.byte_len() as i64)
+    })
 }
 
 fn frq_hit(ctx: &FnCtx<'_>, st: &SymState, addr: &Row, size: usize) -> bool {
@@ -308,13 +312,32 @@ fn frq_hit(ctx: &FnCtx<'_>, st: &SymState, addr: &Row, size: usize) -> bool {
         return false;
     }
     let off = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
-    st.frame_runs_clean.iter().any(|&(o, len)| {
-        size <= len
+    st.frame_runs_clean.iter().any(|&(o, len, eb)| {
+        let blen = len * eb;
+        size <= blen
             && st.facts.plain(&r_sub(&off, &r_const_i64(o)))
             && st
                 .facts
-                .plain(&r_sub(&r_const_i64(o + (len - size) as i64), &off))
+                .plain(&r_sub(&r_const_i64(o + (blen - size) as i64), &off))
     })
+}
+
+fn row_split_mod(x: &Row, m: i64) -> (Row, Row) {
+    let mi = Int::from(m);
+    let mut q_v = Vec::new();
+    let mut r_v = Vec::new();
+    for &(i, ref c) in &x.v {
+        if let Some(q) = div_exact_pos(c, &mi) {
+            if !q.is_zero() {
+                q_v.push((i, q));
+            }
+        } else if !c.is_zero() {
+            r_v.push((i, c.clone()));
+        }
+    }
+    let q_c = div_floor_pos(&x.c, &mi);
+    let r_c = rem_floor_pos(&x.c, &mi);
+    (Row { c: q_c, v: q_v }, Row { c: r_c, v: r_v })
 }
 
 fn sym_load_frame_run(
@@ -331,27 +354,38 @@ fn sym_load_frame_run(
     let Some(fr) = pick_frame_run(&st.facts, &off, size, &st.frame_runs).cloned() else {
         return Err("a read of the frame where nothing was written".to_string());
     };
-    let idx0 = r_sub(&off, &r_const_i64(fr.off));
-    let hi = r_sub(&r_const_i64(fr.off + fr.len as i64 - size as i64), &off);
-    entail(&st.facts, &idx0, stream)?;
+    let rel = r_sub(&off, &r_const_i64(fr.off));
+    let hi = r_sub(&r_const_i64(fr.off + fr.byte_len() as i64 - size as i64), &off);
+    entail(&st.facts, &rel, stream)?;
     entail(&st.facts, &hi, stream)?;
-    let rv = if size == 1 {
-        crate::expr::hold_call_row(st, fr.call_at(&idx0), Some(Int::from(256u32)))
-    } else {
-        let mut acc = r_const_i64(0);
-        let mut mul = Int::one();
-        let mut cur_idx = idx0.clone();
-        for k in 0..size {
-            if k > 0 {
-                cur_idx = r_add(&cur_idx, &r_const_i64(1));
+    let rv = if fr.elem_bytes == 1 {
+        if size == 1 {
+            crate::expr::hold_call_row(st, fr.call_at(&rel), Some(Int::from(256u32)))
+        } else {
+            let mut acc = r_const_i64(0);
+            let mut mul = Int::one();
+            let mut cur_idx = rel.clone();
+            for k in 0..size {
+                if k > 0 {
+                    cur_idx = r_add(&cur_idx, &r_const_i64(1));
+                }
+                let b = crate::expr::hold_call_row(st, fr.call_at(&cur_idx), Some(Int::from(256u32)));
+                acc = r_add(&acc, &r_scale(&mul, &b));
+                mul *= 256u32;
             }
-            let b = crate::expr::hold_call_row(st, fr.call_at(&cur_idx), Some(Int::from(256u32)));
-            acc = r_add(&acc, &r_scale(&mul, &b));
-            mul *= 256u32;
+            acc
         }
-        acc
+    } else if fr.elem_bytes == size {
+        let (q, rem) = row_split_mod(&rel, fr.elem_bytes as i64);
+        if !rem.v.is_empty() || !rem.c.is_zero() {
+            return Err("an unaligned read of a strided frame run".to_string());
+        }
+        let bound = Int::from(1u128 << (8 * size));
+        crate::expr::hold_call_row(st, fr.call_at(&q), Some(bound))
+    } else {
+        return Err("a read of a strided frame run with a mismatched element width".to_string());
     };
-    st.facts.push(idx0);
+    st.facts.push(rel);
     st.facts.push(hi);
     let mk = !frq_hit(ctx, st, addr, size);
     Ok((TableVal::Row(rv), mk))
@@ -465,9 +499,21 @@ fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool {
             let Some(fn_nm) = items.get(1).and_then(|x| x.as_atom()) else {
                 return false;
             };
+            if fn_nm == "le_bytes" && items.len() == 4 {
+                let eb_ok = items[2].as_list().map_or(false, |v| {
+                    v.len() == 2
+                        && v[0].as_atom() == Some("num")
+                        && v[1]
+                            .as_atom()
+                            .and_then(|s| parse_int(s).ok())
+                            .and_then(|n| n.to_usize())
+                            .map_or(false, |eb| matches!(eb, 1 | 2 | 4 | 8))
+                });
+                return eb_ok && is_byte_ensure_value(ctx, fuel - 1, &items[3]);
+            }
             if matches!(
                 fn_nm,
-                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "number.le"
+                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.le"
             ) {
                 return false;
             }
@@ -570,10 +616,15 @@ pub fn sym_store_bytes(
     }
     if let Some(ref rg) = st.range {
         if rg.run_name == *onm {
-            let g = if rg.from_start {
-                r_sub(off, &rg.lo_row)
+            let b_lo = if rg.elem_bytes == 1 {
+                rg.lo_row.clone()
             } else {
-                r_sub(&r_sub(&rg.lo_row, off), &r_const_i64(k as i64))
+                r_scale(&Int::from(rg.elem_bytes as u64), &rg.lo_row)
+            };
+            let g = if rg.from_start {
+                r_sub(off, &b_lo)
+            } else {
+                r_sub(&r_sub(&b_lo, off), &r_const_i64(k as i64))
             };
             entail(&st.facts, &g, stream)?;
         }
@@ -1524,6 +1575,45 @@ pub fn sym_xor_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     v
 }
 
+fn known_mul64_eq(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+    let mut best: Option<usize> = None;
+    for (&idx, (a, b)) in &st.mul64_parts {
+        if (plain_eq(st, a, x) && plain_eq(st, b, y))
+            || (plain_eq(st, a, y) && plain_eq(st, b, x))
+        {
+            best = Some(match best {
+                Some(prev) => prev.max(idx),
+                None => idx,
+            });
+        }
+    }
+    best.map(r_var)
+}
+
+pub fn sym_mul64_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
+    match (st.facts.const_of(x), st.facts.const_of(y)) {
+        (Some(cx), Some(cy)) => {
+            if !cx.is_negative() && !cy.is_negative() {
+                let prod = (&cx * &cy) % pow2(64);
+                return r_const(prod);
+            }
+            return r_const_i64(0);
+        }
+        (Some(cx), None) if cx.is_zero() => return r_const_i64(0),
+        (None, Some(cy)) if cy.is_zero() => return r_const_i64(0),
+        (Some(cx), None) if cx.is_one() => return y.clone(),
+        (None, Some(cy)) if cy.is_one() => return x.clone(),
+        _ => {}
+    }
+    if let Some(hit) = known_mul64_eq(st, x, y) {
+        return hit;
+    }
+    let idx = st.nvars;
+    let v = st.fresh_var_u64();
+    st.mul64_parts.insert(idx, (x.clone(), y.clone()));
+    v
+}
+
 pub fn and_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     if y.v.is_empty() && y.c == Int::one() {
         return x.clone();
@@ -1825,6 +1915,12 @@ pub fn eval_table_expr(
                 entail(&st.facts, &a, stream)?;
                 entail(&st.facts, &b, stream)?;
                 Ok((TableVal::Row(sym_xor_known(st, &a, &b)), mk))
+            }
+            "mul64" => {
+                let (a, b, mk) = eval2(st, stream)?;
+                entail(&st.facts, &a, stream)?;
+                entail(&st.facts, &b, stream)?;
+                Ok((TableVal::Row(sym_mul64_known(st, &a, &b)), mk))
             }
             "shl64" => {
                 let (a, b, mk) = eval2(st, stream)?;

@@ -677,7 +677,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         if k == "bin":
             if ex[1] in ("||", "&&"):
                 return f"boolean `{ex[1]}` is not allowed in `requires` (write separate `requires` clauses)"
-            if ex[1] in ("%", "/", "&", "|", "^", "<<", ">>"):
+            if ex[1] in ("%", "/", "&", "|", "^", "<<", ">>", "*%"):
                 return f"operator `{ex[1]}` is not linear in `requires` (use `aligned(x, A)` for alignment)"
             for sub in (ex[2], ex[3]):
                 w = _req_why(sub)

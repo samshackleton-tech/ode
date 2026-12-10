@@ -1465,11 +1465,14 @@ theorem afterCallL_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
   refine ⟨H'.entry, ⟨H'.data.1, hdata.trans H.data.2⟩, ?_, hsmall, trivial, trivial, ?_, ?_, ?_,
     (fun fr mm => by
       obtain ⟨m1, m2⟩ := List.mem_filter.mp mm
-      have m2' : sp ≤ fr.off ∧ (fr.off + (fr.len : Int) ≤ c ∨ c + (n : Int) ≤ fr.off) := by simpa using m2
-      obtain ⟨hfr1, hfr2, hfr_valid, hfrv⟩ := H'.frameRuns fr m1
-      refine ⟨hfr1, hfr2, hfr_valid, fun k hk => ?_⟩
-      show CallValue ctx s0 _ _ (.int (s2.mem _))
-      rw [hmem _ (Or.inr (by omega)) (by omega)]
+      have m2' : sp ≤ fr.off ∧ (fr.off + (fr.byteLen : Int) ≤ c ∨ c + (n : Int) ≤ fr.off) := by simpa using m2
+      obtain ⟨hfr1, hfr2, heb, hfr_valid, hfrv⟩ := H'.frameRuns fr m1
+      refine ⟨hfr1, hfr2, heb, hfr_valid, fun k hk => ?_⟩
+      have hbound : k * fr.elemBytes + fr.elemBytes ≤ fr.byteLen := by
+        have := Nat.mul_le_mul_right fr.elemBytes (Nat.succ_le_of_lt hk)
+        simp only [FrameRun.byteLen]; rw [Nat.succ_mul] at this; exact this
+      show CallValue ctx s0 _ _ (.int (load s2.mem _ fr.elemBytes))
+      rw [load_congr _ _ _ _ (fun x hx1 hx2 => hmem x (Or.inr (by omega)) (by omega))]
       exact hfrv k hk),
     ?_, H'.bytes, H'.spec, ?_, ?_,
     ⟨(fun x ids h => by simp [Sym.afterCallL, Sym.afterCall] at h), ?_, ?_, fun _ _ h => nomatch h⟩, H'.known, (fun _ h => nomatch h),

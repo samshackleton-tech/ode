@@ -131,6 +131,7 @@ def prim (f : String) (args : List Nat) : Option Nat :=
   | [a, b] =>
     if f == "add64" || f == "at" then some ((a + b) % M64)
     else if f == "sub64" then some ((a + (M64 - b % M64)) % M64)
+    else if f == "mul64" then some ((a * b) % M64)
     else if f == "and64" then some ((a &&& b) % M64)
     else if f == "or64" then some ((a ||| b) % M64)
     else if f == "xor64" then some ((a ^^^ b) % M64)

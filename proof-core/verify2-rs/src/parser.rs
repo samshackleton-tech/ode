@@ -146,6 +146,7 @@ pub struct Place {
     pub frame_vars: Vec<(String, i64)>,
     pub frame_keep: HashSet<i64>,
     pub frame_drop: HashSet<i64>,
+    pub drop_wrote: bool,
     pub keep_vec: Vec<usize>,
     pub facts: Vec<SExpr>,
     pub keep: HashSet<String>,
@@ -870,6 +871,7 @@ enum ProofRecord {
     Keep(Vec<String>),
     KeepSlot(Vec<i64>),
     DropSlot(Vec<i64>),
+    DropWrote,
     KeepVec(Vec<usize>),
     Marked(Vec<String>),
     MarkedResult(Vec<String>),
@@ -925,6 +927,7 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
     let opt_i64s = s1.clone().ignore_then(i64p.clone()).repeated().collect::<Vec<_>>();
     let keep_slot_rec = kw("keep_slot").ignore_then(opt_i64s.clone()).map(ProofRecord::KeepSlot);
     let drop_slot_rec = kw("drop_slot").ignore_then(opt_i64s.clone()).map(ProofRecord::DropSlot);
+    let drop_wrote_rec = kw("drop_wrote").map(|_| ProofRecord::DropWrote);
     let keep_vec_rec = kw("keep_vec")
         .ignore_then(opt_words.clone())
         .try_map(|vr_names, span| {
@@ -1071,6 +1074,7 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         fact_rec.boxed(),
         keep_slot_rec.boxed(),
         drop_slot_rec.boxed(),
+        drop_wrote_rec.boxed(),
         keep_vec_rec.boxed(),
         keep_rec.boxed(),
         marked_frame_res_rec.boxed(),
@@ -1227,6 +1231,7 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             ProofRecord::Keep(rs) => cur_place(sec, &cur_blk, "keep", line)?.keep.extend(rs),
             ProofRecord::KeepSlot(os) => cur_place(sec, &cur_blk, "keep_slot", line)?.frame_keep.extend(os),
             ProofRecord::DropSlot(os) => cur_place(sec, &cur_blk, "drop_slot", line)?.frame_drop.extend(os),
+            ProofRecord::DropWrote => cur_place(sec, &cur_blk, "drop_wrote", line)?.drop_wrote = true,
             ProofRecord::KeepVec(vs) => cur_place(sec, &cur_blk, "keep_vec", line)?.keep_vec.extend(vs),
             ProofRecord::Marked(rs) => cur_place(sec, &cur_blk, "marked", line)?.marked.extend(rs),
             ProofRecord::MarkedResult(rs) => cur_place(sec, &cur_blk, "marked_result", line)?.marked_result.extend(rs),

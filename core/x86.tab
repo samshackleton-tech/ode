@@ -73,6 +73,8 @@ sub64_ri     | sub D64, I              | .sub 64 (.reg .D) (.imm I)    | D = sub
              = REX.W 2D sd ; D=rax imm=I
 sub64_rm     | sub D64, [B64 + N]      | .sub 64 (.reg .D) (.mem .B N) | D = sub64(D, mem64(B, N)); zf = unknown; cf = unknown
              = REX.W 2B /r ; reg=D mem=B+N
+imul64_rr    | imul D64, S64           | .imul 64 (.reg .D) (.reg .S)  | D = mul64(D, S); zf = unknown; cf = unknown
+             = REX.W 0F AF /r ; reg=D rm=S
 and64_rr     | and D64, S64            | .and 64 (.reg .D) (.reg .S)   | D = and64(D, S); zf = unknown; cf = unknown
              = REX.W 21 /r ; rm=D reg=S
 and64_ri     | and D64, I              | .and 64 (.reg .D) (.imm I)    | D = and64(D, I); zf = unknown; cf = unknown

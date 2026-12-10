@@ -358,7 +358,7 @@ The 52-character BLAKE3-256 digest (O'Connor et al., 2020) is a *canonical-text 
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `rnze5cpy223udtxjotx257fhg27d4l5arqjwykid6xw7vafaetda`
+  BLAKE3 `dmydtukfp7rmwhvwymoog5vxqa2priu47cwkd4elea3bzcwa45sq`
 ]
 That immutable reference serializer is normative for exact byte layout; Appendix B Dialect 3 gives a structural superset grammar, not a standalone canonical-byte recognizer. Canonical validation proceeds in three steps: (1) parse the `.ode.ocl` text, (2) verify well-formedness and byte-for-byte equality against `ode_canon.py`'s canonical emission (UTF-8, LF `\n`, single trailing `\n`, 4-space indentation, `\n\n` between blocks, zero comments, decimal integer literals), and (3) hash those original equal bytes verbatim (never silently re-normalizing). Parameters number `a0, a1, ...` in signature order (`contract ()` for zero parameters); narrow scalars desugar to `aK: number` plus `requires 0 <= aK` and `requires aK <= 255` (`u8`) or `4294967295` (`u32`), and `-> u8`/`-> u32` attach `below 256`/`below 4294967296` to `returns`. Reachable definitions (`C0..`, `L0..`, `S0..`, `f0..`) are numbered in first-mention traversal order and emitted in *dependency-first order* (so Figure 2 prints `f1` before `f0`). Contract clauses emit in 10 fixed slots: (1) sorted `requires aligned`/`disjoint`, (2) sorted `requires`, (3) sorted `writes`, (4) `returns [below]`, (5) sorted `ensures`, (6) `trace depends on` (omitted if `nothing`), (7) `result depends on`, (8) sorted `needs`, (9) `decreases`, (10) `stack`.
 

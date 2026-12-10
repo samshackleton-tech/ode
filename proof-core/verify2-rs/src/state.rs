@@ -126,9 +126,14 @@ pub struct FrameRun {
     pub len: usize,
     pub f: String,
     pub args: Vec<Option<SpecVal>>,
+    pub elem_bytes: usize,
 }
 
 impl FrameRun {
+    pub fn byte_len(&self) -> usize {
+        self.len * self.elem_bytes
+    }
+
     pub fn call_at(&self, idx: &Row) -> SpecVal {
         let sargs = self
             .args
@@ -146,6 +151,7 @@ pub struct RangeState {
     pub f_name: String,
     pub args: Vec<SpecVal>,
     pub from_start: bool,
+    pub elem_bytes: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -170,6 +176,7 @@ pub struct SymState {
     pub and_cache: HashMap<(Row, Row), Row>,
     pub xor_cache: HashMap<(Row, Row), Row>,
     pub xor_parts: HashMap<usize, (Row, Row)>,
+    pub mul64_parts: HashMap<usize, (Row, Row)>,
     pub stack_mem: HashMap<i64, (Row, bool)>,
     pub gen_slot_marks: HashMap<i64, bool>,
     // Word / SIMD verification state
@@ -181,7 +188,7 @@ pub struct SymState {
     pub frame_w: HashMap<i64, usize>,
     pub frame_b: HashMap<i64, Row>,
     pub frame_runs: Vec<FrameRun>,
-    pub frame_runs_clean: Vec<(i64, usize)>,
+    pub frame_runs_clean: Vec<(i64, usize, usize)>,
     pub spill: HashMap<Row, Vec<usize>>,
     pub word32_vars: HashSet<usize>,
     pub term_val_to_var: HashMap<usize, usize>,
@@ -224,7 +231,7 @@ impl SymState {
         self.frame_w.retain(|&o, _| o >= sp_c);
         self.frame_b.retain(|&o, _| o >= sp_c);
         self.frame_runs.retain(|fr| fr.off >= sp_c);
-        self.frame_runs_clean.retain(|&(o, _)| o >= sp_c);
+        self.frame_runs_clean.retain(|&(o, _, _)| o >= sp_c);
     }
 
     /// Discard all tracked frame entries overlapping `[lo, lo + len)` using exact `i128` bounds.
@@ -238,8 +245,9 @@ impl SymState {
         self.stack_mem.retain(|&o, _| disjoint(o, 8));
         self.frame_w.retain(|&o, _| disjoint(o, 4));
         self.frame_b.retain(|&o, _| disjoint(o, 1));
-        self.frame_runs.retain(|fr| disjoint(fr.off, fr.len as i128));
-        self.frame_runs_clean.retain(|&(o, fl)| disjoint(o, fl as i128));
+        self.frame_runs.retain(|fr| disjoint(fr.off, fr.byte_len() as i128));
+        self.frame_runs_clean
+            .retain(|&(o, fl, eb)| disjoint(o, (fl * eb) as i128));
     }
 
     pub fn fresh_words(&mut self, base: usize, n: usize) {

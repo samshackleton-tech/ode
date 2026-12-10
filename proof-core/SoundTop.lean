@@ -1530,7 +1530,7 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
           have hcont := K _ i.next ρ' (backFrom c.keeps st s2m) (List.mem_cons_self ..) hrip2
             ((c0'.q _).fields rfl rfl rfl rfl rfl rfl)
             (hafter cleanRet cleanOut s2m (fun hcr => callReturnsClean_givesNumber hcr)
-              (fun cw n hco => callCleanFrameOut_marks_ok E (quietAtCall_holds c0.holds c) F hco (by simp [hco])) hqm)
+              (fun cw len eb hco => callCleanFrameOut_marks_ok E (quietAtCall_holds c0.holds c) F hco (by simp [hco])) hqm)
           exact runsPlain_of_plain (fun _ _ => post_plain) hcont _ rfl)
 
 /-- What the verifier relies on along a path, of each place the path has come to, `n` being the unknowns
@@ -3918,9 +3918,9 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
         (List.mem_cons_self ..) hripa2 hripb2
         ((c0a'.q _).fields rfl rfl rfl rfl rfl rfl) ((c0b'.q _).fields rfl rfl rfl rfl rfl rfl)
         (haftera cleanRet cleanOut s2am (fun hcr => callReturnsClean_givesNumber hcr)
-          (fun cw n hco => callCleanFrameOut_marks_ok Ea (quietAtCall_holds c0a.holds c) Fa hco (by simp [hco])) hqma)
+          (fun cw len eb hco => callCleanFrameOut_marks_ok Ea (quietAtCall_holds c0a.holds c) Fa hco (by simp [hco])) hqma)
         (hafterb cleanRet cleanOut s2bm (fun hcr => callReturnsClean_givesNumber hcr)
-          (fun cw n hco => callCleanFrameOut_marks_ok Eb (quietAtCall_holds c0b.holds c) Fb hco (by simp [hco])) hqmb)
+          (fun cw len eb hco => callCleanFrameOut_marks_ok Eb (quietAtCall_holds c0b.holds c) Fb hco (by simp [hco])) hqmb)
         Aback ⟨(fun h => by cases h), (fun h => by cases h)⟩
         a' b' (hpla2 ▸ Eouta) (hplb2 ▸ Eoutb)
 
@@ -4861,7 +4861,7 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
         exact K _ i.next ρ' (backFrom c.keeps st s2m) (List.mem_cons_self ..) hrip2
           ((c0'.q _).fields rfl rfl rfl rfl rfl rfl)
           (hafter cleanRet cleanOut s2m (fun hcr => callReturnsClean_givesNumber hcr)
-            (fun cw n hco => callCleanFrameOut_marks_ok E (quietAtCall_holds c0.holds c) F hco (hco_imp (by simp [hco]))) hqm)
+            (fun cw len eb hco => callCleanFrameOut_marks_ok E (quietAtCall_holds c0.holds c) F hco (hco_imp (by simp [hco]))) hqm)
 
 def ReliedT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (seen : List Seen) (n : Nat) (ρ : Nat → Int) : Prop :=
   ∀ e ∈ seen, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ WF ctx e.first ∧ e.first.nvars ≤ n ∧ bounded n e.d ∧

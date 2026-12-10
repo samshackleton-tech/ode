@@ -296,6 +296,7 @@ private def rowVars (r : Row) : List Nat :=
 private def originOfVar (ctx : Ctx) (s : Sym) (v : Nat) : Option (String × List Nat) :=
   let fromKnown := s.known.findSome? fun
     | .xor v' x y => if v' == v then some (s!"vo {v} xor {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
+    | .mul64 v' x y => if v' == v then some (s!"vo {v} mul64 {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
     | .and v' x y => if v' == v then some (s!"vo {v} and {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
     | .or v' x y => if v' == v then some (s!"vo {v} or {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
     | .div x m q =>

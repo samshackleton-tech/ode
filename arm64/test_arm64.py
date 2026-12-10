@@ -77,8 +77,8 @@ class Words(unittest.TestCase):
         cls.ways = word.ways(cls.rows)
 
     def test_the_table_is_read(self):
-        self.assertEqual(len(self.rows), 75)
-        self.assertEqual(len(self.ways), 75)
+        self.assertEqual(len(self.rows), 76)
+        self.assertEqual(len(self.ways), 76)
 
     def test_standalone_package_has_no_ode_verifier_dependencies(self):
         """`arm64/` is an independent AArch64 ISA package: no code file here may import

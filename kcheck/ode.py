@@ -39,9 +39,9 @@ class FuelExhausted(Err):
 
 # ---------------------------------------------------------------------------------------------------------
 # Text to tree.
-TOKEN = re.compile(r"\s*(?:(//[^\n]*)|(0x[0-9A-Fa-f]+|\d+)|([A-Za-z_][A-Za-z_0-9]*)|(>>>|>>|\+\+|\.\.|==|!=|<=|>=|&&|\|\||[-+*/%^|&<>=!(){}\[\],:.]))")
+TOKEN = re.compile(r"\s*(?:(//[^\n]*)|(0x[0-9A-Fa-f]+|\d+)|([A-Za-z_][A-Za-z_0-9]*)|(>>>|>>|\+\+|\.\.|==|!=|<=|>=|&&|\|\||\*%|[-+*/%^|&<>=!(){}\[\],:.]))")
 KEYWORDS = {"const", "def", "sequence", "the", "machine", "contract", "layout", "on", "while", "for", "in", "turn", "if", "then", "else", "let", "fails", "lemma"}
-LEVELS = [["||"], ["&&"], ["==", "!=", "<", "<=", ">", ">="], ["++"], ["|"], ["^"], ["&"], ["+", "-"], ["*", "/", "%"], [">>>", ">>"]]
+LEVELS = [["||"], ["&&"], ["==", "!=", "<", "<=", ">", ">="], ["++"], ["|"], ["^"], ["&"], ["+", "-"], ["*", "*%", "/", "%"], [">>>", ">>"]]
 
 
 def lex(text):
@@ -71,7 +71,7 @@ def lex(text):
 
 
 # The names the language itself gives a meaning (LANGUAGE.md): no specification defines one of them.
-OWN = {"word", "counter", "words", "nothing", "bits", "lo", "hi", "len", "ones", "pow", "word_bytes", "bytes_of", "failed", "reason"}
+OWN = {"word", "counter", "words", "nothing", "bits", "lo", "hi", "len", "ones", "pow", "word_bytes", "bytes_of", "le_bytes", "failed", "reason"}
 
 
 def with_proof(text, inner):
@@ -757,6 +757,18 @@ class Spec:
         if name == "pow": return self.number(args[0]) ** self.number(args[1])
         if name == "word_bytes": return [(args[0].v >> (8 * i)) & 0xFF for i in range(4)]
         if name == "bytes_of": return A.bytes_of(args[0])
+        if name == "le_bytes":
+            w = self.number(args[0])
+            if w not in (1, 2, 4, 8): raise Err(f"le_bytes width must be 1, 2, 4, or 8, not {w}")
+            xs = args[1]
+            if not isinstance(xs, list): raise Err("le_bytes expects a list")
+            bound = 1 << (8 * w)
+            out = []
+            for x in xs:
+                v = self.number(x)
+                if not (0 <= v < bound): raise Err(f"le_bytes({w}, ...) element {v} out of range 0..{bound}")
+                for b in range(w): out.append((v >> (8 * b)) & 0xFF)
+            return out
         raise Err(f"no function {name}")
 
     @staticmethod
@@ -867,6 +879,11 @@ class Spec:
         if op == "+": return A.plus(x, y) if hasattr(A, "plus") else x + y
         if op == "-": return A.minus(x, y)
         if op == "*": return A.mul(x, y)
+        if op == "*%":
+            if hasattr(A, "bits_of") and not (isinstance(x, int) and isinstance(y, int)): return A.bits_of(op, x, y)
+            nx, ny = self.number(x), self.number(y)
+            if nx < 0 or ny < 0: raise Err("wrapping multiply on negative integer")
+            return (nx * ny) % (1 << 64)
         if op == "/": return A.div(x, y)
         if op == "%": return A.mod(x, y)
         if op in ("|", "&", "^") and hasattr(A, "bits_of") and not (isinstance(x, int) and isinstance(y, int)): return A.bits_of(op, x, y)   # (an opening: passed on)

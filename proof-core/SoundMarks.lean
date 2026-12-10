@@ -18,10 +18,11 @@ def CellsOk (ctx : Ctx) (s0 : State) (fq : List Int) (m : Nat → Bool) : Prop :
 
 theorem CellsOk.nil {ctx : Ctx} {s0 : State} {m : Nat → Bool} : CellsOk ctx s0 [] m := fun _ h => by cases h
 
-/-- The byte intervals of the frame the verifier has as not marked lie in the frame, and none of their bytes is marked. -/
-def FrunsOk (ctx : Ctx) (s0 : State) (frq : List (Int × Nat)) (m : Nat → Bool) : Prop :=
-  ∀ r ∈ frq, -(ctx.contract.stack : Int) ≤ r.1 ∧ r.1 + (r.2 : Int) ≤ 0 ∧
-    ∀ k, k < r.2 → m (((s0.reg RSP : Int) + r.1).toNat + k) = false
+/-- The byte intervals `(off, len, elemBytes)` of the frame the verifier has as not marked lie in the frame,
+and none of their `len * elemBytes` bytes is marked. -/
+def FrunsOk (ctx : Ctx) (s0 : State) (frq : List (Int × Nat × Nat)) (m : Nat → Bool) : Prop :=
+  ∀ r ∈ frq, -(ctx.contract.stack : Int) ≤ r.1 ∧ r.1 + ((r.2.1 * r.2.2 : Nat) : Int) ≤ 0 ∧
+    ∀ k, k < r.2.1 * r.2.2 → m (((s0.reg RSP : Int) + r.1).toNat + k) = false
 
 theorem FrunsOk.nil {ctx : Ctx} {s0 : State} {m : Nat → Bool} : FrunsOk ctx s0 [] m := fun _ h => by cases h
 
@@ -269,14 +270,14 @@ theorem publicLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       have sy := signed_ev ρ y
       have frq_sound :
           ((size == 1 || size == 2 || size == 4 || size == 8) &&
-            s.q.frq.any fun (o, n) =>
+            s.q.frq.any fun (o, len, eb) =>
               plain s1.facts (Lin.sub (Lin.sub (Lin.add (signed x) (signed y)) (Lin.var RSP)) (Lin.const o)) &&
-              plain s1.facts (Lin.sub (Lin.const (o + (n : Int) - (size : Int))) (Lin.sub (Lin.add (signed x) (signed y)) (Lin.var RSP)))) = true →
+              plain s1.facts (Lin.sub (Lin.const (o + ((len * eb : Nat) : Int) - (size : Int))) (Lin.sub (Lin.add (signed x) (signed y)) (Lin.var RSP)))) = true →
           anyMarked st.marks.mem ((va + (vb + 0)) % M64) size = false := by
         intro hfrq
         simp only [Bool.and_eq_true, List.any_eq_true] at hfrq
-        obtain ⟨_, ⟨o, n⟩, hmem, hp1, hp2⟩ := hfrq
-        obtain ⟨o1, o2, o3⟩ := M.fruns (o, n) hmem
+        obtain ⟨_, ⟨o, len, eb⟩, hmem, hp1, hp2⟩ := hfrq
+        obtain ⟨o1, o2, o3⟩ := M.fruns (o, len, eb) hmem
         have p1 := plain_sound hp1 _ C.holds.facts
         have p2 := plain_sound hp2 _ C.holds.facts
         simp only [Row.holds, ev_sub, ev_const, ev_var, C.holds.entry RSP ctx.rsp_lt] at p1 p2
@@ -285,10 +286,11 @@ theorem publicLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         rw [hA1] at p1 p2
         have hs := E.stack
         have habove := E.above
+        have ho2 : o + ((len * eb : Nat) : Int) ≤ 0 := o2
         have had : (((va + (vb + 0)) % M64 : Nat) : Int) = ev ρ (signed x) + ev ρ (signed y) := by
           unfold M64 at *; omega
         refine anyMarked_none _ _ fun z z1 z2 => ?_
-        have hk : z - ((s0.reg RSP : Int) + o).toNat < n := by omega
+        have hk : z - ((s0.reg RSP : Int) + o).toNat < len * eb := by omega
         have hz : ((s0.reg RSP : Int) + o).toNat + (z - ((s0.reg RSP : Int) + o).toNat) = z := by omega
         rw [← hz]; exact o3 _ hk
       refine ⟨(va + (vb + 0)) % M64, by simp only [addrOf, values, ea, eb, Option.map, sumList], ?_⟩
@@ -842,8 +844,8 @@ theorem frqAfterSize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       obtain ⟨ad, e1, hdisj⟩ := hst.2 ht
       have hs := E.stack
       rw [hmemEq _ e1]
-      intro ⟨o', len'⟩ ho'
-      obtain ⟨o1, o2, o3⟩ := M.fruns (o', len') ho'
+      intro ⟨o', len', eb'⟩ ho'
+      obtain ⟨o1, o2, o3⟩ := M.fruns (o', len', eb') ho'
       refine ⟨o1, o2, fun k hk => ?_⟩
       unfold markBytes
       rw [if_neg (by omega)]
@@ -852,11 +854,13 @@ theorem frqAfterSize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       obtain ⟨hc1, hc2, ad, e1, e2⟩ := hst.1 c ht
       have hs := E.stack
       rw [hmemEq _ e1]
-      intro ⟨o, len⟩ ho
+      intro ⟨o, len, eb⟩ ho
       obtain ⟨hin, hap⟩ := List.mem_filter.mp ho
       simp only [Bool.or_eq_true, decide_eq_true_eq] at hap
-      obtain ⟨o1, o2, o3⟩ := M.fruns (o, len) hin
+      obtain ⟨o1, o2, o3⟩ := M.fruns (o, len, eb) hin
+      have ho2 : o + ((len * eb : Nat) : Int) ≤ 0 := o2
       refine ⟨o1, o2, fun k hk => ?_⟩
+      dsimp only at hk
       unfold markBytes
       rw [if_neg (by omega)]
       exact o3 k hk
@@ -983,7 +987,7 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   have stable : ∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false →
       (marksAfter bind st stmt).mem a = s0.marks.mem a := fun a hf ho => by
     rw [marksAfter_stable hx a hf ho]; exact M.stable a hf ho
-  have keep : ∀ {place v : Expr} {fq : List Int} {frq : List (Int × Nat)}, stmtParts stmt = some (place, v) → NoRegSet stmt place →
+  have keep : ∀ {place v : Expr} {fq : List Int} {frq : List (Int × Nat × Nat)}, stmtParts stmt = some (place, v) → NoRegSet stmt place →
       CellsOk ctx s0 fq (marksAfter bind st stmt).mem →
       FrunsOk ctx s0 frq (marksAfter bind st stmt).mem →
       MarksOk ctx s0 { s.q with fq := fq, frq := frq } (noted bind st stmt st1) := fun hp hk hcells hfruns => by
@@ -1269,7 +1273,7 @@ theorem placeQuietFrame_all (ctx : Ctx) (pl : Place) (fq : List Int) : (placeQui
   List.all_eq_true.mpr fun o m => List.contains_iff_mem.mpr (List.mem_filter.mp m).1
 
 /-- The clean frame intervals a place's general state keeps are among those on first coming. -/
-theorem placeQuietFrq_all (pl : Place) (frq : List (Int × Nat)) : (placeQuietFrq pl frq).all frq.contains = true :=
+theorem placeQuietFrq_all (pl : Place) (frq : List (Int × Nat × Nat)) : (placeQuietFrq pl frq).all frq.contains = true :=
   List.all_eq_true.mpr fun r m => List.contains_iff_mem.mpr (List.mem_filter.mp m).1
 
 /-- Clearing the mark of register `r` preserves `MarksOk` and adds `r` to `q.regq`. -/
@@ -1289,7 +1293,7 @@ theorem MarksOk.unmarkReg {ctx : Ctx} {s0 : State} {q : SMarks} {st : State} (M 
     · exact M.low k hk
 
 /-- What is so of the marks where more registers, frame slots, and frame intervals are known not to be marked is so where fewer are. -/
-theorem MarksOk.fewer {ctx : Ctx} {s0 : State} {q : SMarks} {st : State} (M : MarksOk ctx s0 q st) {regs : List Nat} {fqs : List Int} {frqs : List (Int × Nat)}
+theorem MarksOk.fewer {ctx : Ctx} {s0 : State} {q : SMarks} {st : State} (M : MarksOk ctx s0 q st) {regs : List Nat} {fqs : List Int} {frqs : List (Int × Nat × Nat)}
     (hr : regs.all q.regq.contains = true) (hf : fqs.all q.fq.contains = true) (hfr : frqs.all q.frq.contains = true) :
     MarksOk ctx s0 { regq := regs, fq := fqs, frq := frqs } st :=
   ⟨fun r hr' => M.reg r (List.contains_iff_mem.mp (List.all_eq_true.mp hr r hr')),
@@ -1357,8 +1361,8 @@ theorem runClean_spec {ctx : Ctx} {s : Sym} {r : Nat} {l : RegionLen} (h : runCl
     ((∃ b0 l0, (b0, l0) ∈ ctx.contract.regions ∧ ctx.contract.hiddenAt b0 = false ∧
       ∀ {s0 st : State} {ρ : Nat → Int}, Holds ctx s0 ρ s st → r < ctx.nreg → (∀ lr, l = .reg lr → lr < ctx.nreg) →
         s0.reg b0 ≤ st.reg r ∧ st.reg r + l.val st ≤ s0.reg b0 + l0.val s0) ∨
-     (∃ n cw sp o len, l = .const n ∧ frameAt s r = some cw ∧ s.sp = some sp ∧ sp ≤ cw ∧
-      (o, len) ∈ s.q.frq ∧ o ≤ cw ∧ cw + (n : Int) ≤ o + (len : Int))) := by
+     (∃ n cw sp o len eb, l = .const n ∧ frameAt s r = some cw ∧ s.sp = some sp ∧ sp ≤ cw ∧
+      (o, len, eb) ∈ s.q.frq ∧ o ≤ cw ∧ cw + (n : Int) ≤ o + ((len * eb : Nat) : Int))) := by
   unfold runClean at h
   simp only [Bool.and_eq_true] at h
   obtain ⟨⟨hqr, hql⟩, hmatch⟩ := h
@@ -1426,8 +1430,8 @@ theorem runClean_spec {ctx : Ctx} {s : Sym} {r : Nat} {l : RegionLen} (h : runCl
           | none => simp [hfr, hsp] at hmatch
           | some sp =>
             simp only [hfr, hsp, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at hmatch
-            obtain ⟨hle, ⟨o, len⟩, hmem, ho1, ho2⟩ := hmatch
-            exact Or.inr ⟨n, cw, sp, o, len, rfl, rfl, rfl, hle, hmem, ho1, ho2⟩
+            obtain ⟨hle, ⟨o, len, eb⟩, hmem, ho1, ho2⟩ := hmatch
+            exact Or.inr ⟨n, cw, sp, o, len, eb, rfl, rfl, rfl, hle, hmem, ho1, ho2⟩
 
 theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
     (M : MarksOk ctx s0 s.q st) (H : Holds ctx s0 ρ s st) {c : Contract} (hq : callQuiet ctx s c = true)
@@ -1435,11 +1439,11 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     (hw : allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true)
     (hwrite : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) :
     st.marks.reg RSP = false ∧ c.quietAt (afterCall p q i st) ∧
-    ∀ cleanRet (cleanOut : Option (Int × Nat)) s2,
+    ∀ cleanRet (cleanOut : Option (Int × Nat × Nat)) s2,
       (cleanRet = true → c.givesNumber = true) →
-      (∀ cw n, cleanOut = some (cw, n) →
-        -(ctx.contract.stack : Int) ≤ cw ∧ cw + (n : Int) ≤ 0 ∧
-        ∀ k, k < n → s2.marks.mem (((s0.reg RSP : Int) + cw).toNat + k) = false) →
+      (∀ cw len eb, cleanOut = some (cw, len, eb) →
+        -(ctx.contract.stack : Int) ≤ cw ∧ cw + ((len * eb : Nat) : Int) ≤ 0 ∧
+        ∀ k, k < len * eb → s2.marks.mem (((s0.reg RSP : Int) + cw).toNat + k) = false) →
       (s2.marks.reg RSP = false ∧ (cleanRet = true → s2.marks.reg c.retReg = false) ∧
        ∀ a, c.inFrame (afterCall p q i st) a = false → c.inOut (afterCall p q i st) a = false → s2.marks.mem a = (afterCall p q i st).marks.mem a) →
       MarksOk ctx s0 (afterCallQ cleanRet c s cleanOut) (backFrom c.keeps st s2) := by
@@ -1483,7 +1487,7 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     unfold markBytes
     split
     · rfl
-    · rcases hrc with ⟨b0, l0, hmem, hnh0, hsp_reg⟩ | ⟨n, cw, sp, o, len, hl_eq, hfr, _, _, hmem, ho1, ho2⟩
+    · rcases hrc with ⟨b0, l0, hmem, hnh0, hsp_reg⟩ | ⟨n, cw, sp, o, len, eb, hl_eq, hfr, _, _, hmem, ho1, ho2⟩
       · obtain ⟨hlo, hhi⟩ := hsp_reg H r16 (fun lr hlr => (F.arg (la lr hlr)).1)
         obtain ⟨_, r2⟩ := E.regionAt hmem
         have ha : st.reg r + k = s0.reg b0 + (st.reg r - s0.reg b0 + k) := by omega
@@ -1491,7 +1495,7 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         exact E.quiet.2.2.1 b0 l0 hmem hnh0 (st.reg r - s0.reg b0 + k) (by omega)
       · subst hl_eq
         simp only [RegionLen.val] at hk
-        obtain ⟨o1, o2, o3⟩ := M.fruns (o, len) hmem
+        obtain ⟨o1, o2, o3⟩ := M.fruns (o, len, eb) hmem
         have hs := E.stack
         have vr : (st.reg r : Int) = s0.reg RSP + cw := by
           have h1 := H.reg r r16
@@ -1499,7 +1503,7 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           have h2 := ev_isConst (ρ := ρ) hfr
           rw [ev_sub, ev_var, H.entry RSP ctx.rsp_lt] at h2
           omega
-        have hk' : (cw - o).toNat + k < len := by omega
+        have hk' : (cw - o).toNat + k < len * eb := by omega
         have ha : st.reg r + k = ((s0.reg RSP : Int) + o).toNat + ((cw - o).toNat + k) := by omega
         rw [ha]; exact o3 _ hk'
   · have hx := List.all_eq_true.mp hfix (x, r, n) hm
@@ -1581,7 +1585,7 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
              (match frameAt s r with
               | some o =>
                 s.q.fq.all (fun cell => decide (cell + 8 ≤ o) || decide (o + (n : Int) ≤ cell)) &&
-                s.q.frq.all (fun (fo, flen) => decide (fo + (flen : Int) ≤ o) || decide (o + (n : Int) ≤ fo))
+                s.q.frq.all (fun (fo, flen, feb) => decide (fo + ((flen * feb : Nat) : Int) ≤ o) || decide (o + (n : Int) ≤ fo))
               | none => false))) = true := by
           cases he : s.q.fq.isEmpty with
           | true => rw [List.isEmpty_iff.mp he] at hin; cases hin
@@ -1648,7 +1652,7 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           rw [hco_eq] at hnew
           have : iv = p0 := by simpa using hnew
           rw [this]
-          exact hco p0.1 p0.2 hco_eq
+          exact hco p0.1 p0.2.1 p0.2.2 hco_eq
       · cases hsp' : s.sp with
         | none => rw [hsp'] at hold; cases hold
         | some sp =>
@@ -1671,7 +1675,7 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                (match frameAt s r with
                 | some o =>
                   s.q.fq.all (fun cell => decide (cell + 8 ≤ o) || decide (o + (n : Int) ≤ cell)) &&
-                  s.q.frq.all (fun (fo, flen) => decide (fo + (flen : Int) ≤ o) || decide (o + (n : Int) ≤ fo))
+                  s.q.frq.all (fun (fo, flen, feb) => decide (fo + ((flen * feb : Nat) : Int) ≤ o) || decide (o + (n : Int) ≤ fo))
                 | none => false))) = true := by
             cases he : s.q.frq.isEmpty with
             | true => rw [List.isEmpty_iff.mp he] at hin; cases hin
@@ -1721,6 +1725,8 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 show ¬ ((decide ((afterCall p q i st).reg r ≤ a) && decide (a < (afterCall p q i st).reg r + n)) = true)
                 rw [afterCall_reg F.link rk]
                 simp only [Bool.and_eq_true, decide_eq_true_eq]
+                rcases iv with ⟨ivo, ivl, iveb⟩
+                simp only at hapart c1 c2 hk ha
                 omega
           show s2.marks.mem a = false
           rw [qs a hf ho, hmarks]

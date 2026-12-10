@@ -11,7 +11,7 @@ use crate::arith::{
     W32_U64,
 };
 use crate::expr::{
-    check_fact, each_of, entail, eval_sexpr_assume, flat_key, flat_keys, held_values, is_word32_row,
+    check_fact, each_of_strided, entail, eval_sexpr_assume, flat_key, flat_keys, held_values, is_word32_row,
     is_wown, key_ok, linpre_row, nameval, parse_rec_body, r_same_row, rec_bound_facts,
     returns_record, run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
 };
@@ -619,7 +619,9 @@ fn find_frame_run<'a>(
     if !(sp_c <= cw && (cw as i128) + (cnt as i128) <= 0 && cnt > 0) {
         return None;
     }
-    st.frame_runs.iter().find(|fr| fr.off == cw && fr.len == cnt)
+    st.frame_runs
+        .iter()
+        .find(|fr| fr.off == cw && fr.len == cnt && fr.elem_bytes == 1)
 }
 
 fn call_frame_touch_b(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, c_arg_regs: &[String], sp_c: i64) {
@@ -1228,7 +1230,8 @@ fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVa
             .frame_runs
             .iter()
             .find(|fr| {
-                fr.len == 4 * ids.len()
+                fr.elem_bytes == 1
+                    && fr.len == 4 * ids.len()
                     && frame_run_ids(st, fr.off, fr.len / 4).as_deref() == Some(ids.as_slice())
             })
             .map(|fr| SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone())),
@@ -1270,16 +1273,17 @@ fn out_range_of(
     let run_name = ctx.outs_list.get(w_idx)?.0.clone();
     let svals: Option<Vec<SpecVal>> = keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect();
     let svals = svals?;
-    let (_, _, _, hi) = each_of(ctx, g_nm, svals.len())?;
-    if hi != n {
+    let (_, _, _, hi, eb) = each_of_strided(ctx, g_nm, svals.len())?;
+    if hi * eb != n {
         return None;
     }
     Some(RangeState {
         run_name,
-        lo_row: r_const_u64(n as u64),
+        lo_row: r_const_u64(hi as u64),
         f_name: g_nm.to_string(),
         args: svals,
         from_start: true,
+        elem_bytes: eb,
     })
 }
 
@@ -1296,8 +1300,8 @@ fn frame_run_of(
     }
     let svals: Option<Vec<SpecVal>> = keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect();
     let svals = svals?;
-    let (params, x, body, hi) = each_of(ctx, g_nm, svals.len())?;
-    if hi != n {
+    let (params, x, body, hi, eb) = each_of_strided(ctx, g_nm, svals.len())?;
+    if hi * eb != n {
         return None;
     }
     let bitems = body.as_list()?;
@@ -1324,9 +1328,10 @@ fn frame_run_of(
     }
     Some(FrameRun {
         off: cw,
-        len: n,
+        len: hi,
         f: h_nm.to_string(),
         args: fargs,
+        elem_bytes: eb,
     })
 }
 
@@ -1346,7 +1351,7 @@ fn after_call(
     g_nm: &str,
     keys: Vec<FlatKey>,
     rec_fields: Vec<RecField>,
-    clean_out: Option<(i64, usize)>,
+    clean_out: Option<(i64, usize, usize)>,
 ) {
     let old_nv = st.nvars;
     let base_v = old_nv + ctx.reg_names.len();
@@ -1487,8 +1492,8 @@ fn run_clean_bytes(
     if let ArgKind::BytesConst(cnt) = kind {
         if let (Some(cw), Some(sp_c)) = (frame_at_reg(ctx, st, rn), ctx.cur_sp_off(st)) {
             if sp_c <= cw {
-                return st.frame_runs_clean.iter().any(|&(o, len)| {
-                    o <= cw && (cw as i128) + (*cnt as i128) <= (o as i128) + (len as i128)
+                return st.frame_runs_clean.iter().any(|&(o, len, eb)| {
+                    o <= cw && (cw as i128) + (*cnt as i128) <= (o as i128) + ((len * eb) as i128)
                 });
             }
         }
@@ -1502,7 +1507,7 @@ fn call_clean_frame_out(
     c: &FnDecl,
     cruns: &CalleeRuns,
     sp_c: i64,
-) -> Option<(i64, usize)> {
+) -> Option<(i64, usize, usize)> {
     if !(cruns.vas.is_empty() && c.result.is_none() && cruns.outs.len() == 1 && c.ensures.len() == 1) {
         return None;
     }
@@ -1524,7 +1529,15 @@ fn call_clean_frame_out(
         && sp_c <= cw
         && (cw as i128) + (n_o as i128) <= 0
     {
-        Some((cw, n_o))
+        let (cnt, eb) = eval_e
+            .as_list()
+            .filter(|its| its.len() >= 2 && its[0].as_atom() == Some("call"))
+            .and_then(|its| its[1].as_atom())
+            .and_then(|g| ctx.defs.get(g).map(|d| (g, d.params.len())))
+            .and_then(|(g, np)| each_of_strided(ctx, g, np))
+            .filter(|&(_, _, _, hi, ebytes)| hi * ebytes == n_o)
+            .map_or((n_o, 1), |(_, _, _, hi, ebytes)| (hi, ebytes));
+        Some((cw, cnt, eb))
     } else {
         None
     }
@@ -1910,9 +1923,10 @@ pub fn do_sym_call(
         .iter()
         .filter_map(|(_, rn, n)| frame_at_reg(ctx, st, rn).map(|o| (o, *n)))
         .collect();
-    st.frame_runs_clean.retain(|&(o, len)| {
+    st.frame_runs_clean.retain(|&(o, len, eb)| {
+        let blen = len * eb;
         out_frame_spans.iter().all(|&(co, cn)| {
-            (o as i128) + (len as i128) <= (co as i128)
+            (o as i128) + (blen as i128) <= (co as i128)
                 || (co as i128) + (cn as i128) <= (o as i128)
         })
     });
@@ -2183,12 +2197,11 @@ pub fn do_sym_call(
         return Ok(());
     }
 
-    // Case 3: `symCallB` (byte-level ensures writing into caller inout word run)
+    // Case 3: `symCallB` (byte-level ensures writing into caller out run or stack frame, optionally also returning a scalar)
     if cruns.inouts.is_empty() && c.ensuresw.is_empty() {
         if !cruns.vas.is_empty()
             || !c.mbounds.is_empty()
             || !cruns.fixeds.is_empty()
-            || c.returns.is_some()
             || c.result.is_some()
         {
             return Err("byte-output callee with extra clauses not handled".to_string());
@@ -2295,6 +2308,33 @@ pub fn do_sym_call(
             return Err("byte-output callee ensures keys invalid".to_string());
         }
         entail_below(c, &cenv_num, st, stream)?;
+        let cenv_ret: Option<HashMap<String, SpecVal>> = if c.returns.is_some() {
+            let mut m: HashMap<String, SpecVal> = HashMap::new();
+            for (i, a) in c.args.iter().enumerate() {
+                let rn = &c_arg_regs[i];
+                match &a.kind {
+                    ArgKind::Out(_) => {}
+                    ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
+                        if bytes_len_row(&a.kind, &cruns.rmap, &st.regs).is_none() {
+                            return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
+                        }
+                        let Some(sv) = bind_bytes_arg_spec(ctx, st, &a.kind, rn, &cruns.rmap, sp_c) else {
+                            return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
+                        };
+                        m.insert(a.name.clone(), sv);
+                    }
+                    ArgKind::Number => {
+                        m.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
+                    }
+                    _ => {
+                        return Err(format!("callee `{callee_nm}` return env arg `{}` unsupported", a.name));
+                    }
+                }
+            }
+            Some(m)
+        } else {
+            None
+        };
         let out_rg = if is_run {
             out_range_of(ctx, st, w_idx, first_w, n_o, g_nm, &ks)
         } else {
@@ -2309,6 +2349,33 @@ pub fn do_sym_call(
         after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, g_nm, ks, Vec::new(), clean_out);
         if is_run {
             st.range = out_rg;
+        }
+        if let Some(ref rb) = c.ret_below {
+            let ret_r = st.regs[&c_ret_reg].clone();
+            st.facts.push(r_sub(&r_const(rb - Int::one()), &ret_r));
+        }
+        if let Some(ref ret_e) = c.returns {
+            let cenv = cenv_ret.as_ref().unwrap();
+            let ret_val = eval_sexpr_assume(ctx, ret_e, cenv, st, Some(stream))?;
+            let rv = st.regs[&c_ret_reg].clone();
+            match ret_val {
+                SpecVal::Row(r) => {
+                    st.facts.push(r_sub(&rv, &r));
+                    st.facts.push(r_sub(&r, &rv));
+                }
+                other => {
+                    for (c0, r0) in held_values(st) {
+                        if c0 == other {
+                            st.facts.push(r_sub(&rv, &r0));
+                            st.facts.push(r_sub(&r0, &rv));
+                            break;
+                        }
+                    }
+                    st.defined_nat.insert(0, (other.clone(), c.ret_below.clone()));
+                    st.eqs.insert(0, (other, SpecVal::Row(rv)));
+                }
+            }
+            st.marks.insert(c_ret_reg, !clean_ret);
         }
         return Ok(());
     }

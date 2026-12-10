@@ -174,6 +174,7 @@ def Known.wf (n t : Nat) : Known → Prop
   | .or v x y => v < n ∧ bounded n x ∧ bounded n y
   | .and v x y => v < n ∧ bounded n x ∧ bounded n y
   | .xor v x y => v < n ∧ bounded n x ∧ bounded n y
+  | .mul64 v x y => v < n ∧ bounded n x ∧ bounded n y
   | .held _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
   | .heldB _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
   | .div x _ q => bounded n x ∧ q + 1 < n
@@ -382,6 +383,7 @@ def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Kn
   | .or v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = (((ev ρ x).toNat ||| (ev ρ y).toNat : Nat) : Int)
   | .and v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = (((ev ρ x).toNat &&& (ev ρ y).toNat : Nat) : Int)
   | .xor v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = (((ev ρ x).toNat ^^^ (ev ρ y).toNat : Nat) : Int)
+  | .mul64 v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = ((((ev ρ x).toNat * (ev ρ y).toNat) % M64 : Nat) : Int)
   | .held f keys ids => ctx.contract.preVals ctx.defs s0 → ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body (.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i)))
   | .heldB f keys ids => ctx.contract.preVals ctx.defs s0 → ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
@@ -498,11 +500,150 @@ def SFact.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SFact → Prop
   | .definedNat c hi =>
     c.valid ctx s0 ρ ∧ ∃ n : Nat, (∀ b, hi = some b → n < b) ∧ CallValue ctx s0 ρ c (.int (n : Int))
 
+/-- `bytesLE w n` has length `w` and byte `b < w` is `(n / 256^b) % 256`. -/
+theorem bytesLE_len : ∀ (w n : Nat), (bytesLE w n).length = w
+  | 0, _ => rfl
+  | w + 1, n => by simp [bytesLE, bytesLE_len w]
+
+theorem bytesLE_getElem : ∀ (w n b : Nat) (h : b < (bytesLE w n).length),
+    (bytesLE w n)[b] = .int ((n / 256 ^ b) % 256 : Nat)
+  | 0, _, _, h => by simp [bytesLE] at h
+  | w + 1, n, 0, _ => by simp [bytesLE]
+  | w + 1, n, b + 1, h => by
+    simp only [bytesLE, List.getElem_cons_succ]
+    rw [bytesLE_getElem w (n / 256) b (by simpa [bytesLE] using h)]
+    rw [Nat.div_div_eq_div_mul, Nat.pow_succ']
+
+/-- Little-endian reconstruction: if `v < 256^w` and each byte `b < w` at `a + b` equals `(v / 256^b) % 256`,
+then `load mem a w = v`. -/
+theorem load_of_bytesLE : ∀ (w a v : Nat) (mem : Nat → Byte),
+    v < 256 ^ w → (∀ b, b < w → (mem (a + b)).val = (v / 256 ^ b) % 256) →
+    load mem a w = v
+  | 0, _, v, _, hlt, _ => by simp [load]; omega
+  | w + 1, a, v, mem, hlt, hb => by
+    have h0 := hb 0 (Nat.zero_lt_succ w)
+    simp only [Nat.add_zero, Nat.pow_zero, Nat.div_one] at h0
+    have hrest : load mem (a + 1) w = v / 256 := by
+      apply load_of_bytesLE w (a + 1) (v / 256) mem
+      · rw [Nat.pow_succ'] at hlt; omega
+      · intro b hbw
+        have := hb (b + 1) (Nat.succ_lt_succ hbw)
+        rw [Nat.pow_succ', ← Nat.div_div_eq_div_mul] at this
+        simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using this
+    simp only [load, h0, hrest]
+    omega
+
+/-- Byte extraction from `load mem a w`: byte `b < w` of `load mem a w` equals `(mem (a + b)).val`. -/
+theorem load_byteAt_gen : ∀ (w a b : Nat) (mem : Nat → Byte),
+    b < w → (load mem a w / 256 ^ b) % 256 = (mem (a + b)).val
+  | 0, _, _, _, h => absurd h (Nat.not_lt_zero _)
+  | w + 1, a, 0, mem, _ => by
+    have hlt : (mem a).val < 256 := (mem a).isLt
+    simp only [load, Nat.add_zero, Nat.pow_zero, Nat.div_one]
+    omega
+  | w + 1, a, b + 1, mem, h => by
+    have hlt : (mem a).val < 256 := (mem a).isLt
+    have hdiv : load mem a (w + 1) / 256 = load mem (a + 1) w := by
+      simp only [load]; omega
+    rw [Nat.pow_succ', ← Nat.div_div_eq_div_mul, hdiv]
+    have ih := load_byteAt_gen w (a + 1) b mem (Nat.lt_of_succ_lt_succ h)
+    simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using ih
+
+/-- `load mem a w < 256^w`. -/
+theorem load_lt_pow256 (mem : Nat → Byte) : ∀ (w a : Nat), load mem a w < 256 ^ w
+  | 0, _ => by simp [load]
+  | w + 1, a => by
+    have h0 := (mem a).isLt
+    have hr := load_lt_pow256 mem w (a + 1)
+    simp only [load, Nat.pow_succ']
+    omega
+
+/-- Reverse direction: constructing `ofIntsLE w` from `load mem (base + k * w) w` over `0 ≤ k < count`
+reproduces the raw memory bytes `[mem(base), ..., mem(base + count * w - 1)]`. -/
+theorem ofIntsLE_load_range (mem : Nat → Byte) (w : Nat) :
+    ∀ (count base : Nat),
+      ofIntsLE w ((List.range count).map fun k => Val.int (load mem (base + k * w) w)) =
+        some ((List.range (count * w)).map fun j => Val.int (mem (base + j)).val)
+  | 0, base => by simp [ofIntsLE]
+  | count + 1, base => by
+    have hshift : ((List.range (count + 1)).map fun k => Val.int (load mem (base + k * w) w)) =
+        Val.int (load mem base w) :: (List.range count).map fun k => Val.int (load mem ((base + w) + k * w) w) := by
+      rw [List.range_succ_eq_map, List.map_cons, List.map_map]
+      congr 1
+      · simp
+      · apply List.map_congr_left
+        intro k _
+        show Val.int (load mem (base + (k + 1) * w) w) = Val.int (load mem (base + w + k * w) w)
+        have hidx : base + (k + 1) * w = base + w + k * w := by rw [Nat.add_mul, Nat.one_mul]; omega
+        rw [hidx]
+    rw [hshift, ofIntsLE]
+    have hlt : load mem base w < 256 ^ w := load_lt_pow256 mem w base
+    have hcond : 0 ≤ (load mem base w : Int) ∧ ((load mem base w : Int)).toNat < 256 ^ w :=
+      ⟨Int.natCast_nonneg _, by simpa using hlt⟩
+    rw [if_pos hcond, ofIntsLE_load_range mem w count (base + w), Option.map_some]
+    congr 1
+    apply List.ext_getElem
+    · simp [bytesLE_len, Nat.add_mul, Nat.add_comm]
+    · intro j h1 h2
+      have hlen1 : (bytesLE w ((load mem base w : Int)).toNat).length = w := bytesLE_len w _
+      simp only [List.getElem_map, List.getElem_range]
+      by_cases hj : j < w
+      · rw [List.getElem_append_left (by omega), bytesLE_getElem w _ j (by omega)]
+        simp only [Int.toNat_natCast]
+        rw [load_byteAt_gen w base j mem hj]
+      · rw [List.getElem_append_right (by omega)]
+        simp only [hlen1, List.getElem_map, List.getElem_range]
+        have hidx : base + w + (j - w) = base + j := by omega
+        rw [hidx]
+
+/-- Forward direction: if `ofIntsLE w xs = some bs`, every element of `xs` is an unsigned integer `< 256^w`
+and the bytes of `bs` are the `w`-byte little-endian encodings of those integers. -/
+theorem ofIntsLE_spec (w : Nat) : ∀ {xs bs : List Val}, ofIntsLE w xs = some bs →
+    ∃ ns : List Nat, xs = ns.map (fun (n : Nat) => Val.int n) ∧ (∀ n ∈ ns, n < 256 ^ w) ∧
+      bs.length = ns.length * w ∧
+      ∀ k (hk : k < ns.length) b (_hb : b < w),
+        bs[k * w + b]? = some (.int ((ns[k] / 256 ^ b) % 256 : Nat))
+  | [], bs, h => by
+    simp only [ofIntsLE, Option.some.injEq] at h; subst h
+    exact ⟨[], rfl, fun _ m => by simp at m, by simp, fun _ hk => absurd hk (Nat.not_lt_zero _)⟩
+  | .int n :: rest, bs, h => by
+    simp only [ofIntsLE] at h
+    split at h
+    · next hcond =>
+      cases hr : ofIntsLE w rest with
+      | none => simp [hr] at h
+      | some bs' =>
+        simp only [hr, Option.map_some, Option.some.injEq] at h; subst h
+        obtain ⟨ns, hxs, hlt, hlen, hbytes⟩ := ofIntsLE_spec w hr
+        refine ⟨n.toNat :: ns, by simp only [List.map_cons, Int.toNat_of_nonneg hcond.1, hxs], ?_, ?_, ?_⟩
+        · intro x mx
+          rcases List.mem_cons.mp mx with rfl | mx
+          · exact hcond.2
+          · exact hlt x mx
+        · simp [bytesLE_len, hlen, Nat.add_mul, Nat.add_comm]
+        · intro k hk b hb
+          cases k with
+          | zero =>
+            have hlen0 : (bytesLE w n.toNat).length = w := bytesLE_len w n.toNat
+            simp only [Nat.zero_mul, Nat.zero_add, List.getElem_cons_zero]
+            rw [List.getElem?_append_left (by omega), List.getElem?_eq_getElem (by omega), bytesLE_getElem]
+          | succ k' =>
+            have hlen0 : (bytesLE w n.toNat).length = w := bytesLE_len w n.toNat
+            rw [List.getElem?_append_right (by rw [hlen0, Nat.succ_mul]; omega)]
+            simp only [hlen0, List.getElem_cons_succ]
+            have heq : (k' + 1) * w + b - w = k' * w + b := by rw [Nat.add_mul, Nat.one_mul]; omega
+            rw [heq]
+            exact hbytes k' (by simpa using hk) b hb
+    · cases h
+  | .bool _ :: _, _, h | .word _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h | .record _ :: _, _, h => by
+    simp [ofIntsLE] at h
+
 def FrameRun.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (fr : FrameRun) (mem : Nat → Byte) : Prop :=
-  -(ctx.contract.stackAt s0 : Int) ≤ fr.off ∧ fr.off + (fr.len : Int) ≤ 0 ∧
+  -(ctx.contract.stackAt s0 : Int) ≤ fr.off ∧ fr.off + (fr.byteLen : Int) ≤ 0 ∧
+  (fr.elemBytes = 1 ∨ fr.elemBytes = 2 ∨ fr.elemBytes = 4 ∨ fr.elemBytes = 8) ∧
   (∀ v, some v ∈ fr.args → v.valid ctx s0 ρ) ∧
   ∀ k : Nat, k < fr.len →
-    CallValue ctx s0 ρ (fr.callAt (Lin.const k)) (.int (mem ((s0.reg RSP : Int) + fr.off + k).toNat))
+    CallValue ctx s0 ρ (fr.callAt (Lin.const k)) (.int (load mem ((s0.reg RSP : Int) + fr.off + (k * fr.elemBytes : Nat)).toNat fr.elemBytes))
 
 def Flag.holds (ρ : Nat → Int) (set : Bool) : Flag → Prop
   | .unknown => True
@@ -510,13 +651,16 @@ def Flag.holds (ρ : Nat → Int) (set : Bool) : Flag → Prop
   | .below a b => set = decide (ev ρ a < ev ρ b)
 
 /-- What a place has said a loop has written is so of memory: the run is one given to write; the definition
-is a list made thing by thing, of no more things than the run has places; and each place in the prefix
-(`0..lo`) or suffix (`lo..hi`) holds the list's thing there. -/
+is a list made thing by thing (`[b for x in 0..hi]` or `le_bytes(eb, [b for x in 0..hi])`), of no more
+bytes than the run has places; and each element in the prefix (`0..lo`) or suffix (`lo..hi`) holds the
+list's value there (as `eb`-byte little-endian integer). -/
 def RangeHolds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (rg : RangeF) (mem : Nat → Byte) : Prop :=
   ∃ name r n params x b hi, ctx.contract.outs[rg.w]? = some (name, r, n) ∧
-    eachOf ctx rg.f rg.args.length = some (params, x, b, hi) ∧ hi ≤ n ∧ 0 ≤ ev ρ rg.lo ∧
+    eachOfStrided ctx rg.f rg.args.length = some (params, x, b, hi, rg.elemBytes) ∧
+    (rg.elemBytes = 1 ∨ rg.elemBytes = 2 ∨ rg.elemBytes = 4 ∨ rg.elemBytes = 8) ∧
+    hi * rg.elemBytes ≤ n ∧ 0 ≤ ev ρ rg.lo ∧
     ∀ j : Nat, (if rg.fromStart then (j : Int) < ev ρ rg.lo else ev ρ rg.lo ≤ j) → j < hi →
-      Value ctx.defs ((x, .int j) :: params.zip (rg.args.map (semv ctx s0 ρ))) b (.int (mem (s0.reg r + j)))
+      Value ctx.defs ((x, .int j) :: params.zip (rg.args.map (semv ctx s0 ρ))) b (.int (load mem (s0.reg r + j * rg.elemBytes) rg.elemBytes))
 
 /-- Where the read-only data of the function's own file lies, `s0` being the state at entry. -/
 def Ctx.own (ctx : Ctx) (s0 : State) : Nat := s0.data (ctx.piece.getD 0)
@@ -760,6 +904,11 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
     simp only [Known.holds]
     rw [← ev_agree wk.2.1 a, ← ev_agree wk.2.2 a, ← a v wk.1]
     exact ⟨h1, h2, h3⟩
+  | mul64 v x y =>
+    obtain ⟨h1, h2, h3⟩ := h
+    simp only [Known.holds]
+    rw [← ev_agree wk.2.1 a, ← ev_agree wk.2.2 a, ← a v wk.1]
+    exact ⟨h1, h2, h3⟩
   | held f keys ids =>
     intro hpv
     obtain ⟨d, h1, h2, h3⟩ := h hpv
@@ -831,6 +980,7 @@ theorem Known.wf_mono {n n' t t' : Nat} {k : Known} (hn : n ≤ n') (ht : t ≤ 
   | or v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
   | and v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
   | xor v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
+  | mul64 v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
   | held f keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | heldB f keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | div x m q => exact ⟨bounded_mono hn wk.1, Nat.lt_of_lt_of_le wk.2 hn⟩
@@ -867,19 +1017,19 @@ theorem FrameRun.callAt_bounded {n : Nat} {fr : FrameRun} {idx : Row}
 
 theorem FrameRun.holds_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {fr : FrameRun} {mem : Nat → Byte}
     (hb : fr.bounded n) (a : Agree n ρ ρ') (h : fr.holds ctx s0 ρ mem) : fr.holds ctx s0 ρ' mem :=
-  ⟨h.1, h.2.1,
-   fun v mv => (SVal.valid_agree (hb v mv) a).mp (h.2.2.1 v mv),
-   fun k hk => (CallValue_agree (FrameRun.callAt_bounded hb (bounded_const n k)) a _).mp (h.2.2.2 k hk)⟩
+  ⟨h.1, h.2.1, h.2.2.1,
+   fun v mv => (SVal.valid_agree (hb v mv) a).mp (h.2.2.2.1 v mv),
+   fun k hk => (CallValue_agree (FrameRun.callAt_bounded hb (bounded_const n k)) a _).mp (h.2.2.2.2 k hk)⟩
 
 /-- What holds, holds whatever values the unknowns not yet in use are given. -/
 theorem RangeHolds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {rg : RangeF} {mem : Nat → Byte} {n : Nat}
     (bl : bounded n rg.lo) (ba : ∀ v ∈ rg.args, v.bounded n) (a : Agree n ρ ρ') (h : RangeHolds ctx s0 ρ rg mem) :
     RangeHolds ctx s0 ρ' rg mem := by
-  obtain ⟨name, r, m, params, x, b, hi, h1, h2, h3, h4, h5⟩ := h
+  obtain ⟨name, r, m, params, x, b, hi, h1, h2, heb, h3, h4, h5⟩ := h
   have el := ev_agree bl a
   have ea : rg.args.map (semv ctx s0 ρ') = rg.args.map (semv ctx s0 ρ) :=
     List.map_congr_left fun v hv => (semv_agree (ba v hv) a).symm
-  refine ⟨name, r, m, params, x, b, hi, h1, h2, h3, by rw [← el]; exact h4, fun j lo hj => ?_⟩
+  refine ⟨name, r, m, params, x, b, hi, h1, h2, heb, h3, by rw [← el]; exact h4, fun j lo hj => ?_⟩
   rw [ea]
   exact h5 j (by rw [el]; exact lo) hj
 

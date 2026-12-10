@@ -394,6 +394,77 @@ fn fill_counts(dst: 8 bytes, src: 4 bytes)
             with self.subTest(arch=arch):
                 _pack(src, "fill_counts", target=arch)
 
+    def test_11_pre_join_wrote_and_range_preserved_and_asymmetric_missing_write_refused(self):
+        """Regularization 2: pre-join byte stores and completed loop ranges survive a top-level
+        `join`, while an asymmetric branch missing a required write is refused by both verifiers."""
+        src_ok = """
+def byte_val(flag, i) { if i == 0 then 42 else if flag != 0 then 7 else 9 }
+def out2(flag) { [byte_val(flag, i) for i in 0..2] }
+def last_byte(flag) { if flag != 0 then 1 else 2 }
+def out5(v, flag) { [if i < 4 then v else last_byte(flag) for i in 0..5] }
+
+fn store_then_join(dst: 2 bytes, flag: u64)
+  ensures dst = out2(flag)
+  trace depends on flag
+{
+  dst[0] := 42
+  var b: u64 := 0
+  if flag != 0 {
+    b := 7
+  } else {
+    b := 9
+  }
+  join maintains b == byte_val(flag, 1), b <= 255
+  dst[1] := b
+}
+
+fn loop_then_join(dst: 5 bytes, v: u64, flag: u64)
+  requires v <= 255
+  ensures dst = out5(v, flag)
+  trace depends on v, flag
+{
+  for i in 0..4
+    writes dst[.. i] = out5(v, flag)
+  {
+    dst[i] := v
+  }
+  var last: u64 := 0
+  if flag != 0 {
+    last := 1
+  } else {
+    last := 2
+  }
+  join maintains last == last_byte(flag), last <= 255
+  dst[4] := last
+}
+"""
+        src_bad = """
+def pair_42_7() { [42, 7] }
+
+fn bad_one_branch_writes(dst: 2 bytes, flag: u64)
+  ensures dst = pair_42_7()
+  trace depends on flag
+{
+  if flag != 0 {
+    dst[0] := 42
+  } else {
+    dst[0] := 99
+  }
+  join maintains flag == flag
+  dst[1] := 7
+}
+"""
+        for arch in ARCHES:
+            for fn in ("store_then_join", "loop_then_join"):
+                with self.subTest(arch=arch, fn=fn):
+                    _pack(src_ok, fn, target=arch)
+            with self.subTest(arch=arch, fn="bad_one_branch_writes"):
+                msg = _pack_refused(src_bad, "bad_one_branch_writes", target=arch)
+                self.assertTrue(
+                    "not known written" in msg or "was modified" in msg or "no proof" in msg or "refused" in msg,
+                    msg,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,7 @@ use std::path::Path;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_scale_i64, r_signed,
+    parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_scale, r_scale_i64, r_signed,
     r_sub, r_var, r_var_idx, FactList, Int, Row, M64_U64,
 };
 use crate::calls::{
@@ -15,7 +15,7 @@ use crate::calls::{
     do_sym_call, tail_frame_operands_ok, validate_calling_conv,
 };
 use crate::expr::{
-    assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of,
+    assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of_strided,
     entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num, eval_slist, expand_eq,
     filled_bytes, is_each_def, lanes_shown, linpre_row, quot_rem, range_shown, refute_dead,
     resolve_each_call, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg, wrote_at,
@@ -25,7 +25,10 @@ use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
     ProofStream, Statement,
 };
-use crate::state::{FlagRel, FnCtx, FrameRun, LoopSeen, RegionLen, SpecVal, SymState, ARM_REGS, X86_REGS};
+use crate::state::{
+    FlagRel, FnCtx, FrameRun, LoopSeen, RangeState, RegionLen, SpecVal, SymState, ARM_REGS,
+    X86_REGS,
+};
 use crate::step::{
     aligned64, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
     frame_span_goals, is_aligned, reg_name_from_bind, sym_spill_store, sym_store4, sym_store8_out,
@@ -126,8 +129,16 @@ fn snapshot_marks(
         .frame_runs_clean
         .iter()
         .copied()
-        .filter(|&(o, len)| !pl.is_dropped_frame_run(o, len))
+        .filter(|&(o, len, eb)| !pl.is_dropped_frame_run(o, len * eb))
         .collect();
+}
+
+fn plain_eq(facts: &FactList, a: &Row, b: &Row) -> bool {
+    a == b || (facts.plain(&r_sub(a, b)) && facts.plain(&r_sub(b, a)))
+}
+
+fn norm_row_const(facts: &FactList, r: &Row) -> Row {
+    facts.const_of(r).map_or_else(|| r.clone(), r_const)
 }
 
 fn check_arrival(
@@ -186,8 +197,11 @@ fn check_arrival(
         }
     }
     if pl.carries_output() {
-        for e in &first.wrote {
-            if !arr_st.wrote.contains(e) {
+        for (w1, o1, v1) in &first.wrote {
+            let ok = arr_st.wrote.iter().any(|(w2, o2, v2)| {
+                w1 == w2 && plain_eq(&arr_st.facts, o1, o2) && plain_eq(&arr_st.facts, v1, v2)
+            });
+            if !ok {
                 return Err(format!(
                     "at {kind} {} an output byte written before the {kind} was modified",
                     pl.pc
@@ -195,7 +209,18 @@ fn check_arrival(
             }
         }
         if let Some(ref rg) = first.range {
-            if arr_st.range.as_ref() != Some(rg) {
+            let ok = match arr_st.range.as_ref() {
+                Some(r2) => {
+                    rg.run_name == r2.run_name
+                        && rg.f_name == r2.f_name
+                        && rg.args == r2.args
+                        && rg.from_start == r2.from_start
+                        && rg.elem_bytes == r2.elem_bytes
+                        && plain_eq(&arr_st.facts, &rg.lo_row, &r2.lo_row)
+                }
+                None => false,
+            };
+            if !ok {
                 return Err(format!(
                     "at {kind} {} an output range written before the {kind} was modified",
                     pl.pc
@@ -265,6 +290,10 @@ fn frame_run_scoped(nvars: usize, fr: &FrameRun) -> bool {
         .all(|a| a.as_ref().map_or(true, |v| spec_val_scoped(nvars, v)))
 }
 
+fn range_scoped(nvars: usize, rg: &RangeState) -> bool {
+    rg.lo_row.max_var() <= nvars && rg.args.iter().all(|v| spec_val_scoped(nvars, v))
+}
+
 fn build_join_first(
     ctx: &FnCtx<'_>,
     base_st: &SymState,
@@ -328,21 +357,49 @@ fn build_join_first(
     first_j.frame_runs = st
         .frame_runs
         .iter()
-        .filter(|fr| !pl.is_dropped_frame_run(fr.off, fr.len) && frame_run_scoped(bn, fr))
+        .filter(|fr| !pl.is_dropped_frame_run(fr.off, fr.byte_len()) && frame_run_scoped(bn, fr))
         .cloned()
         .collect();
     first_j.wrote = if pl.carries_output() {
-        base_st
-            .wrote
-            .iter()
-            .filter(|e| st.wrote.contains(e))
-            .cloned()
-            .collect()
+        if pl.drop_wrote {
+            base_st
+                .wrote
+                .iter()
+                .filter(|e| st.wrote.contains(e))
+                .cloned()
+                .collect()
+        } else {
+            st.wrote
+                .iter()
+                .map(|(w, o, v)| {
+                    (
+                        w.clone(),
+                        norm_row_const(&st.facts, o),
+                        norm_row_const(&st.facts, v),
+                    )
+                })
+                .filter(|(_, o, v)| o.max_var() <= bn && v.max_var() <= bn)
+                .collect()
+        }
     } else {
         Vec::new()
     };
-    first_j.range = if pl.carries_output() && base_st.range == st.range {
-        base_st.range.clone()
+    first_j.range = if pl.carries_output() {
+        if pl.drop_wrote {
+            if base_st.range == st.range {
+                base_st.range.clone()
+            } else {
+                None
+            }
+        } else {
+            st.range
+                .as_ref()
+                .map(|rg| RangeState {
+                    lo_row: norm_row_const(&st.facts, &rg.lo_row),
+                    ..rg.clone()
+                })
+                .filter(|rg| range_scoped(bn, rg))
+        }
     } else {
         None
     };
@@ -350,9 +407,12 @@ fn build_join_first(
         .frame_runs_clean
         .iter()
         .copied()
-        .filter(|&(o, len)| {
-            !pl.is_dropped_frame_run(o, len)
-                && first_j.frame_runs.iter().any(|fr| fr.off == o && fr.len == len)
+        .filter(|&(o, len, eb)| {
+            !pl.is_dropped_frame_run(o, len * eb)
+                && first_j
+                    .frame_runs
+                    .iter()
+                    .any(|fr| fr.off == o && fr.len == len && fr.elem_bytes == eb)
         })
         .collect();
     first_j.tab = first_tab;
@@ -392,8 +452,8 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
         }
     }
     g.stack_mem.retain(|&o, _| !pl.is_dropped_frame(o));
-    g.frame_runs.retain(|fr| !pl.is_dropped_frame_run(fr.off, fr.len));
-    g.frame_runs_clean.retain(|&(o, len)| !pl.is_dropped_frame_run(o, len));
+    g.frame_runs.retain(|fr| !pl.is_dropped_frame_run(fr.off, fr.byte_len()));
+    g.frame_runs_clean.retain(|&(o, len, eb)| !pl.is_dropped_frame_run(o, len * eb));
     for (k, &o) in gslots.iter().enumerate() {
         let v = r_var(f_base + k);
         g.facts.push(v.clone());
@@ -624,10 +684,10 @@ fn check_return_body(
             outer_args,
             stream,
         )?;
-        let Some((params, x_var, body, hi_n)) = each_of(ctx, f_name, vs.len()) else {
+        let Some((params, x_var, body, hi_n, eb)) = each_of_strided(ctx, f_name, vs.len()) else {
             return Err("an `ensures`: no list made thing by thing".to_string());
         };
-        if hi_n > out_len {
+        if hi_n * eb > out_len {
             return Err("ensures list longer than output buffer".to_string());
         }
         let matched_range = st_r
@@ -638,6 +698,9 @@ fn check_return_body(
             if vs != rg.args {
                 return Err("ensures range arguments do not match loop place".to_string());
             }
+            if eb != rg.elem_bytes {
+                return Err("ensures element width disagrees with written range".to_string());
+            }
         }
         let equiv_range = if matched_range.is_none() && st_r.wrote.is_empty() {
             st_r.range.clone().filter(|rg| rg.run_name == *run_nm && rg.from_start)
@@ -645,11 +708,13 @@ fn check_return_body(
             None
         };
         if let Some(rg) = equiv_range {
-            let Some((params_r, x_r, body_r, hi_r)) = each_of(ctx, &rg.f_name, rg.args.len()) else {
+            let Some((params_r, x_r, body_r, hi_r, eb_r)) =
+                each_of_strided(ctx, &rg.f_name, rg.args.len())
+            else {
                 return Err("ensures written range is not an `(each ... 0 hi)` list".to_string());
             };
-            if hi_n != hi_r || hi_n > out_len {
-                return Err("ensures list length disagrees with written range".to_string());
+            if hi_n != hi_r || eb != eb_r || eb_r != rg.elem_bytes || hi_n * eb > out_len {
+                return Err("ensures list length or width disagrees with written range".to_string());
             }
             for a in &rg.args {
                 match a {
@@ -664,7 +729,7 @@ fn check_return_body(
                     _ => {}
                 }
             }
-            let _ = entail_range_bounds(ctx, lo_e, hi_e, hi_n, st_r, stream)?;
+            let _ = entail_range_bounds(ctx, lo_e, hi_e, hi_n * eb, st_r, stream)?;
             entail(&st_r.facts, &r_sub(&rg.lo_row, &r_const_u64(hi_n as u64)), stream)?;
             if hi_n > 0 {
                 let mut st_eq = st_r.clone();
@@ -679,15 +744,16 @@ fn check_return_body(
                     .collect();
                 env_r.insert(x_r.to_string(), SpecVal::Row(idx_v.clone()));
                 let res_r = eval_sexpr_assume(ctx, body_r, &env_r, &mut st_eq, Some(stream))?;
+                let bound = Int::from(1u128 << (8 * eb));
                 let v_r = match res_r {
                     SpecVal::Row(r) => r,
                     c_r @ SpecVal::Call(_, _) => {
                         let bv = r_var(st_eq.nvars);
                         st_eq.nvars += 1;
                         st_eq.facts.push(bv.clone());
-                        st_eq.facts.push(r_sub(&r_const_u64(255), &bv));
+                        st_eq.facts.push(r_sub(&r_const(&bound - Int::one()), &bv));
                         st_eq.eqs.insert(0, (c_r.clone(), SpecVal::Row(bv.clone())));
-                        st_eq.defined_nat.insert(0, (c_r, Some(Int::from(256u64))));
+                        st_eq.defined_nat.insert(0, (c_r, Some(bound.clone())));
                         bv
                     }
                     other => {
@@ -713,10 +779,10 @@ fn check_return_body(
             }
             continue;
         }
-        let lo_v = entail_range_bounds(ctx, lo_e, hi_e, hi_n, st_r, stream)?;
+        let lo_v = entail_range_bounds(ctx, lo_e, hi_e, hi_n * eb, st_r, stream)?;
         if let Some(rg) = matched_range {
             let mut tail_k: usize = 0;
-            if *run_nm == rg.run_name {
+            if eb == 1 && *run_nm == rg.run_name {
                 let cap = hi_n.min(64);
                 if rg.from_start {
                     while tail_k < cap
@@ -751,13 +817,15 @@ fn check_return_body(
                     x_var,
                     body,
                     &r_const_u64(start_off as u64),
+                    1,
                     tail_k,
                     st_r,
                     stream,
                 )?;
             }
         } else {
-            filled_bytes(ctx, run_nm, params, &vs, x_var, body, &lo_v, hi_n, st_r, stream)?;
+            let start = if eb == 1 { lo_v } else { r_const_i64(0) };
+            filled_bytes(ctx, run_nm, params, &vs, x_var, body, &start, eb, hi_n, st_r, stream)?;
         }
     }
     if let Some(ref rb) = ctx.fn_decl.ret_below {
@@ -1344,10 +1412,15 @@ fn explore(
                             }
                             if let Some(ref rg) = st.range {
                                 if rg.run_name == onm {
-                                    let g = if rg.from_start {
-                                        r_sub(&off, &rg.lo_row)
+                                    let b_lo = if rg.elem_bytes == 1 {
+                                        rg.lo_row.clone()
                                     } else {
-                                        r_sub(&r_sub(&rg.lo_row, &off), &r_const_i64(1))
+                                        r_scale(&Int::from(rg.elem_bytes as u64), &rg.lo_row)
+                                    };
+                                    let g = if rg.from_start {
+                                        r_sub(&off, &b_lo)
+                                    } else {
+                                        r_sub(&r_sub(&b_lo, &off), &r_const_i64(1))
                                     };
                                     entail(&st.facts, &g, stream)?;
                                 }
@@ -1820,6 +1893,7 @@ fn verify_fn_pass(
         and_cache: HashMap::new(),
         xor_cache: HashMap::new(),
         xor_parts: HashMap::new(),
+        mul64_parts: HashMap::new(),
         stack_mem: HashMap::new(),
         gen_slot_marks: HashMap::new(),
         tab: WordTab::new(),
@@ -2488,6 +2562,7 @@ i 8 12 .ret
             f_name: "f".to_string(),
             args: Vec::new(),
             from_start: true,
+            elem_bytes: 1,
         };
         let mut first = SymState::default();
         for &r in X86_REGS {
@@ -2515,6 +2590,7 @@ i 8 12 .ret
             lanes: Vec::new(),
             cells: Vec::new(),
             is_join: false,
+            drop_wrote: false,
         };
 
         // 1. generalize_state keeps `wrote` and `range` when `pl.wrote.is_none()`.
@@ -2537,6 +2613,14 @@ i 8 12 .ret
         let err_r = check_arrival(&ctx, &pl, &first, &mut arr_bad_range, &mut s2, "place")
             .expect_err("expected clobbered range refusal");
         assert!(err_r.contains("output range written before"), "got: {err_r}");
+
+        // 3b. check_arrival refuses swapped `range.elem_bytes` (`2` vs `1`).
+        let mut arr_bad_stride = first.clone();
+        arr_bad_stride.range = Some(RangeState { elem_bytes: 2, ..rg.clone() });
+        let mut s2b = ProofStream::new(&[]);
+        let err_stride = check_arrival(&ctx, &pl, &first, &mut arr_bad_stride, &mut s2b, "place")
+            .expect_err("expected mismatched stride refusal");
+        assert!(err_stride.contains("output range written before"), "got: {err_stride}");
 
         // 4. generalize_state clears `wrote` and `range` when `pl.wrote.is_some()`.
         pl.wrote = Some(PlaceWrote {

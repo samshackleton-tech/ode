@@ -895,6 +895,25 @@ theorem sxor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
     simp only [binop, semv, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
     rw [if_pos ⟨gx0, gy0⟩, erv]
 
+theorem smul64_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : smul64 s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (hx : bounded s.nvars x) (hy : bounded s.nvars y) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ v, res = .val v ∧ v.bounded s'.nvars ∧
+      binop "*%" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
+  unfold smul64 at h
+  obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨gx0, gx1, gy0, gy1⟩ := checkU64Pair_sound hc H.facts
+  have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by omega, by omega, hx⟩
+  have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by omega, by omega, hy⟩
+  obtain ⟨ρ', c, _, erv, brv⟩ := symMul64Known_sound H wf (ev ρ x).toNat (ev ρ y).toNat hxa hyb
+  cases hmk : symMul64Known s x y with
+  | mk rv s1 =>
+    simp only [hmk] at h c erv brv
+    have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+    refine ⟨ρ', c, _, rfl, brv, ?_⟩
+    simp only [binop, semv, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
+    rw [if_pos ⟨gx0, gy0⟩, erv]
+
 theorem sand_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : sand s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (hx : bounded s.nvars x) (hy : bounded s.nvars y) :
@@ -1319,7 +1338,12 @@ theorem binop_nonneg {op : String} {x y v : Val}
     · rw [if_pos h14] at h; by_cases hp : 0 ≤ a ∧ 0 ≤ b
       · rw [if_pos hp] at h; injection h with h; subst h; exact Int.natCast_nonneg _
       · rw [if_neg hp] at h; cases h
-    rw [if_neg h14] at h; cases h
+    rw [if_neg h14] at h
+    by_cases h15 : (op == "*%") = true
+    · rw [if_pos h15] at h; by_cases hp : 0 ≤ a ∧ 0 ≤ b
+      · rw [if_pos hp] at h; injection h with h; subst h; exact Int.natCast_nonneg _
+      · rw [if_neg hp] at h; cases h
+    rw [if_neg h15] at h; cases h
   | .word a, .word b =>
     simp only [binop] at h
     obtain ⟨w, rfl⟩ := wordop_word h; trivial
@@ -1395,12 +1419,49 @@ theorem toWords_nonneg : ∀ {l res : List Val}, toWords l = some res → Val.no
   | .int _ :: .int _ :: .int _ :: .list _ :: _, _, h | .int _ :: .int _ :: .int _ :: .record _ :: _, _, h => by
     simp [toWords] at h
 
+theorem bytesLE_nonneg : ∀ (w n : Nat), Val.nonnegList (bytesLE w n)
+  | 0, _ => trivial
+  | w + 1, n => ⟨Int.natCast_nonneg _, bytesLE_nonneg w (n / 256)⟩
+
+theorem nonnegList_append : ∀ {xs ys : List Val}, Val.nonnegList xs → Val.nonnegList ys → Val.nonnegList (xs ++ ys)
+  | [], _, _, hy => hy
+  | _ :: _, _, ⟨h1, h2⟩, hy => ⟨h1, nonnegList_append h2 hy⟩
+
+theorem ofIntsLE_nonneg (w : Nat) : ∀ {l res : List Val}, ofIntsLE w l = some res → Val.nonnegList res
+  | [], _, h => by simp only [ofIntsLE, Option.some.injEq] at h; subst h; trivial
+  | .int n :: rest, res, h => by
+    simp only [ofIntsLE] at h
+    split at h
+    · cases hr : ofIntsLE w rest with
+      | none => simp [hr] at h
+      | some bs =>
+        simp only [hr, Option.map_some, Option.some.injEq] at h; subst h
+        exact nonnegList_append (bytesLE_nonneg w n.toNat) (ofIntsLE_nonneg w hr)
+    · cases h
+  | .bool _ :: _, _, h | .word _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h | .record _ :: _, _, h => by
+    simp [ofIntsLE] at h
+
 theorem builtin_nonneg {f : String} {vs : List Val} {v : Val} (h : builtin f vs = some v) : v.nonneg := by
   cases vs with
   | nil => simp [builtin] at h
   | cons a rest =>
     cases rest with
-    | cons _ _ => simp [builtin] at h
+    | cons b rest2 =>
+      cases rest2 with
+      | cons _ _ => simp [builtin] at h
+      | nil =>
+        cases a with
+        | int w =>
+          cases b with
+          | list l =>
+            simp only [builtin] at h
+            split at h
+            · cases hr : ofIntsLE w.toNat l with
+              | none => simp [hr] at h
+              | some bs => simp only [hr, Option.map_some, Option.some.injEq] at h; subst h; exact ofIntsLE_nonneg w.toNat hr
+            · cases h
+          | _ => simp [builtin] at h
+        | _ => simp [builtin] at h
     | nil =>
       cases a <;> simp only [builtin] at h
       · repeat (first | cases h | (split at h <;> try (injection h with h; subst h; trivial)))
@@ -2484,8 +2545,8 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         next =>
           split at h
           next hop =>
-            have eop : op = "&" := by simpa using hop
-            obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sand_sound h c4.holds c4.wf bx4 by'
+            have eop : op = "*%" := by simpa using hop
+            obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := smul64_sound h c4.holds c4.wf bx4 by'
             subst hres
             refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
             show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
@@ -2494,19 +2555,29 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           next =>
             split at h
             next hop =>
-              have eop : op = "|" := by simpa using hop
-              obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sor_sound h c4.holds c4.wf bx4 by'
+              have eop : op = "&" := by simpa using hop
+              obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sand_sound h c4.holds c4.wf bx4 by'
               subst hres
               refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
               show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
               rw [← semEnv_agree hb4 c5.agree, eop]
               exact Value.bin vx4 vy4 hz
             next =>
-              obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 (withMeta_ok h) c4.holds.facts c4.holds.spec bx4 by'
-              subst hs
-              rcases hres with ⟨v, rfl, hz⟩ | ⟨r, rfl, hr0, hr1, hz⟩
-              · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres, evalBin_sval_valid hz⟩
-              · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres, trivial⟩
+              split at h
+              next hop =>
+                have eop : op = "|" := by simpa using hop
+                obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sor_sound h c4.holds c4.wf bx4 by'
+                subst hres
+                refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
+                show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
+                rw [← semEnv_agree hb4 c5.agree, eop]
+                exact Value.bin vx4 vy4 hz
+              next =>
+                obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 (withMeta_ok h) c4.holds.facts c4.holds.spec bx4 by'
+                subst hs
+                rcases hres with ⟨v, rfl, hz⟩ | ⟨r, rfl, hr0, hr1, hz⟩
+                · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres, evalBin_sval_valid hz⟩
+                · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres, trivial⟩
   | index a i iha ihi =>
     intro holdOk s s' res items rest ρ st h H wf hb hv hdef
     simp only [sevalWith] at h

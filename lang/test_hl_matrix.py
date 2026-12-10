@@ -712,8 +712,8 @@ fn mono(a: u64, b: u64, c: u64) -> u64
                     if "|" in l and not l.lstrip().startswith("#")]
         arm_rows = [l for l in Path(ROOT, "arm64/arm64.tab").read_text(encoding="utf-8").splitlines()
                     if "|" in l and not l.lstrip().startswith("#")]
-        self.assertLessEqual(len(x86_rows), 117, f"core/x86.tab grew silently ({len(x86_rows)} > 117 rows)")
-        self.assertLessEqual(len(arm_rows), 75, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 75 rows)")
+        self.assertLessEqual(len(x86_rows), 118, f"core/x86.tab grew silently ({len(x86_rows)} > 118 rows)")
+        self.assertLessEqual(len(arm_rows), 76, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 76 rows)")
 
     def test_10_hl_v2_forensic_bug_regressions(self):
         """Targeted TDD regressions for every compiler/verifier/diagnostic bug found in hl-default-v2."""

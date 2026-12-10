@@ -1110,7 +1110,7 @@ theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
           obtain ⟨la16, lak⟩ := Fa.arg hl_in
           obtain ⟨lb16, lbk⟩ := Fb.arg hl_in
           obtain ⟨hrq, hlq, hrc⟩ := runClean_spec h
-          obtain ⟨b0r, l0r, hmem, hnh0, hspan⟩ := hrc.resolve_right (fun ⟨_, _, _, _, _, hl_eq, _⟩ => by cases hl_eq)
+          obtain ⟨b0r, l0r, hmem, hnh0, hspan⟩ := hrc.resolve_right (fun ⟨_, _, _, _, _, _, hl_eq, _⟩ => by cases hl_eq)
           obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact la16)
           obtain ⟨hlob, hhib⟩ := hspan Hb rb16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact lb16)
           have hhia' : sta.reg r + sta.reg l ≤ a0.reg b0r + l0r.val a0 := hhia
@@ -1140,7 +1140,7 @@ theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
         simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true] at h
         obtain ⟨hrq, _, hrc⟩ := runClean_spec h
         have hreq : sta.reg r = stb.reg r := A.reg r (Ma.reg r (List.contains_iff_mem.mp hrq))
-        rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩
+        rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩
         · obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun _ hlr => nomatch hlr)
           obtain ⟨hlob, hhib⟩ := hspan Hb rb16 (fun _ hlr => nomatch hlr)
           have hhia' : sta.reg r + cnt ≤ a0.reg b0r + l0r.val a0 := hhia
@@ -1158,7 +1158,7 @@ theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
           rw [afterCall_region_byte Ea Ha Fa.link h8a hwa hmem hoff,
               afterCall_region_byte Eb Hb Fb.link h8b hwb hmem (hlen ▸ hoff), hbytes _ hoff]
         · injection hl_eq with hn'; subst hn'
-          obtain ⟨o1, o2, o3⟩ := Ma.fruns (o, len) hmem
+          obtain ⟨o1, o2, o3⟩ := Ma.fruns (o, len, eb) hmem
           have hhs := Ea.stack
           have vra : (sta.reg r : Int) = a0.reg RSP + cw := by
             have h1 := Ha.reg r ra16; unfold frameAt at hfr
@@ -1178,7 +1178,7 @@ theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
           have hnot : sta.reg r + k < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ sta.reg r + k := Or.inr (by omega)
           have hnotb : stb.reg r + k < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ stb.reg r + k := Or.inr (by omega)
           have hmk : sta.marks.mem (sta.reg r + k) = false := by
-            have hk2 : (cw - o).toNat + k < len := by omega
+            have hk2 : (cw - o).toNat + k < len * eb := by omega
             have ha : sta.reg r + k = ((a0.reg RSP : Int) + o).toNat + ((cw - o).toNat + k) := by omega
             rw [ha]; exact o3 _ hk2
           rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk,
@@ -1765,7 +1765,7 @@ theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
           have hl_in : l ∈ c.argRegs := regOfIn_mem len c.args c.argRegs l hl
           obtain ⟨la16, lak⟩ := Fa.arg hl_in
           obtain ⟨hrq, hlq, hrc⟩ := runClean_spec h
-          obtain ⟨b0r, l0r, hmem, hnh0, hspan⟩ := hrc.resolve_right (fun ⟨_, _, _, _, _, hl_eq, _⟩ => by cases hl_eq)
+          obtain ⟨b0r, l0r, hmem, hnh0, hspan⟩ := hrc.resolve_right (fun ⟨_, _, _, _, _, _, hl_eq, _⟩ => by cases hl_eq)
           obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact la16)
           have hhia' : sta.reg r + sta.reg l ≤ a0.reg b0r + l0r.val a0 := hhia
           have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
@@ -1807,7 +1807,7 @@ theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
         obtain ⟨hrq, _, hrc⟩ := runClean_spec h
         have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
         have hreq : sta.reg r = stb.reg r := A.reg r hrmk
-        rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩
+        rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩
         · obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun _ hlr => nomatch hlr)
           have hhia' : sta.reg r + cnt ≤ a0.reg b0r + l0r.val a0 := hhia
           simp only [hxn]
@@ -1834,7 +1834,7 @@ theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
           rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq, ha_eq,
               afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
         · injection hl_eq with hn'; subst hn'
-          obtain ⟨o1, o2, o3⟩ := Ma.fruns (o, len) hmem
+          obtain ⟨o1, o2, o3⟩ := Ma.fruns (o, len, eb) hmem
           have hhs := Ea.stack
           have vra : (sta.reg r : Int) = a0.reg RSP + cw := by
             have h1 := Ha.reg r ra16; unfold frameAt at hfr
@@ -1850,7 +1850,7 @@ theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
           have hnot : sta.reg r + k < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ sta.reg r + k := Or.inr (by omega)
           have hnotb : sta.reg r + k < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ sta.reg r + k := hrsp_eq ▸ hnot
           have hmk_mem : sta.marks.mem (sta.reg r + k) = false := by
-            have hk2 : (cw - o).toNat + k < len := by omega
+            have hk2 : (cw - o).toNat + k < len * eb := by omega
             have ha : sta.reg r + k = ((a0.reg RSP : Int) + o).toNat + ((cw - o).toNat + k) := by omega
             rw [ha]; exact o3 _ hk2
           rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq,
@@ -2100,7 +2100,7 @@ theorem callQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
       | const _ => exact ⟨rfl, rfl⟩
     refine ⟨hlen_eq.1, fun k hk => ?_⟩
     rw [hlen_eq.2] at hk
-    rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩
+    rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩
     · obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => (Fa.arg (la lr hlr)).1)
       have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
       have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
@@ -2122,7 +2122,7 @@ theorem callQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
           afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
     · subst hl_eq
       simp only [RegionLen.val] at hk
-      obtain ⟨o1, o2, o3⟩ := Ma.fruns (o, len) hmem
+      obtain ⟨o1, o2, o3⟩ := Ma.fruns (o, len, eb) hmem
       have hhs := Ea.stack
       have vra : (sta.reg r : Int) = a0.reg RSP + cw := by
         have h1 := Ha.reg r ra16; unfold frameAt at hfr
@@ -2133,7 +2133,7 @@ theorem callQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
       have hnot : sta.reg r + k < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ sta.reg r + k := Or.inr (by omega)
       have hnotb : sta.reg r + k < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ sta.reg r + k := hrsp_eq ▸ hnot
       have hmk_mem : sta.marks.mem (sta.reg r + k) = false := by
-        have hk2 : (cw - o).toNat + k < len := by omega
+        have hk2 : (cw - o).toNat + k < len * eb := by omega
         have ha : sta.reg r + k = ((a0.reg RSP : Int) + o).toNat + ((cw - o).toNat + k) := by omega
         rw [ha]; exact o3 _ hk2
       rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq,
@@ -2410,9 +2410,9 @@ theorem cleanAtEntry_of_out {c : Contract} {nm : String} {r n : Nat} (hm : (nm, 
             exact Or.inr (ih rs h)
   exact List.mem_cons_of_mem RSP (hcl c.args c.argRegs hm)
 
-theorem callCleanFrameOut_bytes_eq {ctx : Ctx} {s : Sym} {c : Contract} {cw : Int} {n : Nat}
+theorem callCleanFrameOut_bytes_eq {ctx : Ctx} {s : Sym} {c : Contract} {cw : Int} {len eb : Nat}
     {call_a call_b s2a s2b : State}
-    (hco : callCleanFrameOut ctx s c = some (cw, n))
+    (hco : callCleanFrameOut ctx s c = some (cw, len, eb))
     (hta : c.traceAgree ctx.defs call_a call_b)
     (hpa : c.post ctx.defs call_a s2a) (hpb : c.post ctx.defs call_b s2b) :
     ∀ addr, c.inOut call_a addr = true → s2a.mem addr = s2b.mem addr := by
@@ -2443,8 +2443,7 @@ theorem callCleanFrameOut_bytes_eq {ctx : Ctx} {s : Sym} {c : Contract} {cw : In
               | some cw' =>
                 simp only [hfr] at hco
                 split at hco
-                · injection hco with hpair; injection hpair with _ hn'; subst n'
-                  have hva_nil : c.valArrays = [] := List.isEmpty_iff.mp hva
+                · have hva_nil : c.valArrays = [] := List.isEmpty_iff.mp hva
                   have hres_none : c.result = none := Option.isNone_iff_eq_none.mp hres
                   have hpva : c.preVals ctx.defs call_a := fun _ _ _ _ _ hm => by simp [hva_nil] at hm
                   have hpvb : c.preVals ctx.defs call_b := fun _ _ _ _ _ hm => by simp [hva_nil] at hm
@@ -2459,10 +2458,10 @@ theorem callCleanFrameOut_bytes_eq {ctx : Ctx} {s : Sym} {c : Contract} {cw : In
                   rw [helo] at hloa hlob; rw [hehi] at hhia hhib
                   have haa : aa = 0 := by have := Value.unique hloa ⟨1, rfl⟩; injection this
                   have hab : ab = 0 := by have := Value.unique hlob ⟨1, rfl⟩; injection this
-                  have hba : ba = (n : Int) := by have := Value.unique hhia ⟨1, rfl⟩; injection this
-                  have hbb : bb = (n : Int) := by have := Value.unique hhib ⟨1, rfl⟩; injection this
-                  have hlen_la : la.length = n := by omega
-                  have hlen_lb : lb.length = n := by omega
+                  have hba : ba = (n' : Int) := by have := Value.unique hhia ⟨1, rfl⟩; injection this
+                  have hbb : bb = (n' : Int) := by have := Value.unique hhib ⟨1, rfl⟩; injection this
+                  have hlen_la : la.length = n' := by omega
+                  have hlen_lb : lb.length = n' := by omega
                   have hvala' : Value ctx.defs (c.env call_a) e.value (.bytes la) := by
                     simpa [Contract.envAfter, hres_none] using hvala
                   have hvalb' : Value ctx.defs (c.env call_b) e.value (.bytes lb) := by
@@ -2500,11 +2499,11 @@ theorem callCleanFrameOut_bytes_eq {ctx : Ctx} {s : Sym} {c : Contract} {cw : In
             · cases hco
 
 theorem callCleanFrameOut_marks_ok {ctx : Ctx} {p q : Program} {s0 st : State} {ρ : Nat → Int} {s : Sym}
-    {c : Contract} {i : Instr} {cw : Int} {n : Nat} {cleanRet cleanOut : Bool}
+    {c : Contract} {i : Instr} {cw : Int} {len eb : Nat} {cleanRet cleanOut : Bool}
     (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (F : Fits ctx st i c)
-    (hco : callCleanFrameOut ctx s c = some (cw, n)) (hbool : cleanOut = true) :
-    -(ctx.contract.stack : Int) ≤ cw ∧ cw + (n : Int) ≤ 0 ∧
-    ∀ k, k < n → (postCallMarks c cleanRet cleanOut (afterCall p q i st)).mem (((s0.reg RSP : Int) + cw).toNat + k) = false := by
+    (hco : callCleanFrameOut ctx s c = some (cw, len, eb)) (hbool : cleanOut = true) :
+    -(ctx.contract.stack : Int) ≤ cw ∧ cw + ((len * eb : Nat) : Int) ≤ 0 ∧
+    ∀ k, k < len * eb → (postCallMarks c cleanRet cleanOut (afterCall p q i st)).mem (((s0.reg RSP : Int) + cw).toNat + k) = false := by
   unfold callCleanFrameOut at hco
   cases houts : c.outs with
   | nil => simp [houts] at hco
@@ -2535,7 +2534,36 @@ theorem callCleanFrameOut_marks_ok {ctx : Ctx} {p q : Program} {s0 st : State} {
                 · next hRng =>
                   simp only [Bool.and_eq_true, decide_eq_true_eq] at hRng
                   obtain ⟨⟨hlo, hsp_le⟩, hhi⟩ := hRng
-                  injection hco with hpair; injection hpair with hcw hn'; subst cw' n'
+                  have hmul_eq : len * eb = n' ∧ cw' = cw := by
+                    cases hev : e.value with
+                    | call g args =>
+                      simp only [hev] at hco
+                      cases hfd : findDef ctx.defs g with
+                      | none =>
+                        simp only [hfd, Option.some.injEq, Prod.mk.injEq] at hco
+                        obtain ⟨hcw, hlen, heb⟩ := hco; exact ⟨by rw [← hlen, ← heb, Nat.mul_one], hcw⟩
+                      | some d =>
+                        simp only [hfd] at hco
+                        cases hes : eachOfStrided ctx g d.params.length with
+                        | none =>
+                          simp only [hes, Option.some.injEq, Prod.mk.injEq] at hco
+                          obtain ⟨hcw, hlen, heb⟩ := hco; exact ⟨by rw [← hlen, ← heb, Nat.mul_one], hcw⟩
+                        | some q =>
+                          rcases q with ⟨_, _, _, hi, ebytes⟩
+                          simp only [hes] at hco
+                          split at hco
+                          · next hmul =>
+                            simp only [Option.some.injEq, Prod.mk.injEq] at hco
+                            obtain ⟨hcw, hlen, heb⟩ := hco
+                            exact ⟨by rw [← hlen, ← heb]; exact beq_iff_eq.mp hmul, hcw⟩
+                          · simp only [Option.some.injEq, Prod.mk.injEq] at hco
+                            obtain ⟨hcw, hlen, heb⟩ := hco; exact ⟨by rw [← hlen, ← heb, Nat.mul_one], hcw⟩
+                    | _ =>
+                      simp only [hev, Option.some.injEq, Prod.mk.injEq] at hco
+                      obtain ⟨hcw, hlen, heb⟩ := hco; exact ⟨by rw [← hlen, ← heb, Nat.mul_one], hcw⟩
+                  obtain ⟨hn_eq, hcw_eq⟩ := hmul_eq
+                  subst cw'
+                  rw [hn_eq]
                   refine ⟨hlo, hhi, fun k hk => ?_⟩
                   have hhs := E.stack
                   have vr : (st.reg r : Int) = s0.reg RSP + cw := by
@@ -2545,7 +2573,7 @@ theorem callCleanFrameOut_marks_ok {ctx : Ctx} {p q : Program} {s0 st : State} {
                     have h1 := H.reg RSP ctx.rsp_lt; unfold Sym.sp at hsp
                     have h2 := ev_isConst (ρ := ρ) hsp; rw [ev_sub, ev_var, H.entry RSP ctx.rsp_lt] at h2; omega
                   have hrk : CallKeeps r :=
-                    (argRegs_spec (outsIn_mem c.args c.argRegs run r n (by change (run, r, n) ∈ c.outs; rw [houts]; exact List.mem_cons_self ..))).2
+                    (argRegs_spec (outsIn_mem c.args c.argRegs run r n' (by change (run, r, n') ∈ c.outs; rw [houts]; exact List.mem_cons_self ..))).2
                   have hr_ac : (afterCall p q i st).reg r = st.reg r := afterCall_reg F.link hrk
                   have hsp_ac : (afterCall p q i st).reg RSP = st.reg RSP - c.slot := afterCall_rsp F.link
                   have hnf : c.inFrame (afterCall p q i st) (((s0.reg RSP : Int) + cw).toNat + k) = false := by
@@ -2948,11 +2976,15 @@ theorem symLoadFrameRun_lin {s s1 : Sym} {addr : Row} {size : Nat} {val : EV} {i
       simp only [hp] at h
       obtain ⟨_, _, _, h⟩ := V.bind_ok h
       obtain ⟨_, _, _, h⟩ := V.bind_ok h
-      have := V.pure_ok h
-      injection this with h _
-      injection h with h1 h2
-      subst h1 h2
-      exact ⟨⟨_, rfl⟩, holdFrameRunBytes_flags fr size _ s⟩
+      split at h
+      · have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2
+        exact ⟨⟨_, rfl⟩, holdFrameRunBytes_flags fr size _ s⟩
+      · split at h
+        · split at h
+          · have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2
+            exact ⟨⟨_, rfl⟩, holdCallRow_flags s _ _⟩
+          · exact (refuse_ok h).elim
+        · exact (refuse_ok h).elim
 
 theorem symLoadFixed_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} {items rest : Items}
     (h : symLoadFixed ctx s addr sz items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
@@ -3199,6 +3231,27 @@ theorem symXor_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
   have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
   exact ⟨⟨_, rfl⟩, symXorKnown_flags s x y⟩
 
+theorem symMul64Known_flags (s : Sym) (x y : Row) :
+    (symMul64Known s x y).2.zf = s.zf ∧ (symMul64Known s x y).2.cf = s.cf := by
+  unfold symMul64Known
+  split
+  · exact ⟨rfl, rfl⟩
+  · split
+    · exact ⟨rfl, rfl⟩
+    · split
+      · exact ⟨rfl, rfl⟩
+      · split
+        · split <;> exact ⟨rfl, rfl⟩
+        · split <;> exact ⟨rfl, rfl⟩
+
+theorem symMul64_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
+    (h : symMul64 s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
+  unfold symMul64 at h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+  exact ⟨⟨_, rfl⟩, symMul64Known_flags s x y⟩
+
 theorem symOr_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symOr s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symOr at h
@@ -3370,7 +3423,10 @@ theorem symValue_flags {ctx : Ctx} (bind : Bind) :
               · simp only [hand, ite_false] at h
                 by_cases hxor : (f == "xor64") = true
                 · simp only [hxor, ite_true] at h; exact (symXor_lin h).2
-                · simp only [hxor, ite_false] at h; have := symPrim_flags h; exact ⟨this.1, this.2.1⟩
+                · simp only [hxor, ite_false] at h
+                  by_cases hmul : (f == "mul64") = true
+                  · simp only [hmul, ite_true] at h; exact (symMul64_lin h).2
+                  · simp only [hmul, ite_false] at h; have := symPrim_flags h; exact ⟨this.1, this.2.1⟩
         exact ⟨h3f.1.trans (ih2.1.trans ih1.1), h3f.2.trans (ih2.2.trans ih1.2)⟩
   | .call f [e1, e2, e3], s, s1, _, _, _, h => by
     simp only [symValue] at h
@@ -3518,10 +3574,13 @@ theorem symValue_flag_operands {ctx : Ctx} {p : Program} {a0 b0 sta stb : State}
                       by_cases hxor : (f == "xor64") = true
                       · simp only [hxor, ite_true] at hsv; exact (notLin (symXor_lin hsv).1).elim
                       · simp only [hxor, ite_false] at hsv
-                        obtain ⟨_, _, heq, hbl⟩ := symPrim_flags hsv
-                        rcases he with h3 | h3
-                        · obtain ⟨hf, ex, ey, es⟩ := heq x y h3; subst ex ey; exact ⟨Or.inl ⟨hf, h3⟩, rfl, rfl, es⟩
-                        · obtain ⟨hf, ex, ey, es⟩ := hbl x y h3; subst ex ey; exact ⟨Or.inr ⟨hf, h3⟩, rfl, rfl, es⟩
+                        by_cases hmul : (f == "mul64") = true
+                        · simp only [hmul, ite_true] at hsv; exact (notLin (symMul64_lin hsv).1).elim
+                        · simp only [hmul, ite_false] at hsv
+                          obtain ⟨_, _, heq, hbl⟩ := symPrim_flags hsv
+                          rcases he with h3 | h3
+                          · obtain ⟨hf, ex, ey, es⟩ := heq x y h3; subst ex ey; exact ⟨Or.inl ⟨hf, h3⟩, rfl, rfl, es⟩
+                          · obtain ⟨hf, ex, ey, es⟩ := hbl x y h3; subst ex ey; exact ⟨Or.inr ⟨hf, h3⟩, rfl, rfl, es⟩
               obtain ⟨hfeb, rfl, rfl, es1⟩ := hfb
               subst s1
               have hlo : lowOnly bind f [e1, e2] = none := by
@@ -4025,7 +4084,7 @@ theorem symStoreWords_flags {ctx : Ctx} {s s1 : Sym} {addr : Row} {l : List Nat}
              frameW := ((List.range w).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
                        s.frameW.filter fun (cell : Int × Nat) => decide (cell.1 + 4 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
              frameB := s.frameB.filter fun (cell : Int × Row) => decide (cell.1 + 1 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
-             frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.len : Int) ≤ o) || decide (o + 4 * (w : Int) ≤ fr.off) }
+             frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ o) || decide (o + 4 * (w : Int) ≤ fr.off) }
          else refuse s!"{bytes} bytes written to what is no run given to write"
        | _, _ => refuse s!"{bytes} bytes written to what is no run given to write") items = .ok (s1, rest) →
       s1.zf = s.zf ∧ s1.cf = s.cf := by

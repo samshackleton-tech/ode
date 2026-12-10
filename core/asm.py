@@ -251,6 +251,10 @@ def write(line, mn, ops):
     if mn == "test":
         if ops[0] != ops[1]: raise ValueError(f"{mn} requires equal operands in x86.tab: {line}")
         return ("fixed", pick("test64_same", {"D": G64.index(ops[0])}) if ops[0] in G64 else pick("test32_same", {"D": G32.index(ops[0])}))
+    if mn == "imul":
+        if len(ops) == 2 and ops[0] in G64 and ops[1] in G64:
+            return ("fixed", pick("imul64_rr", {"D": G64.index(ops[0]), "S": G64.index(ops[1])}))
+        raise ValueError(f"imul expects two 64-bit registers in x86.tab: {line}")
     if mn == "xor":
         if ops[0] == ops[1]:
             return ("fixed", pick("xor64_same", {"D": G64.index(ops[0])}) if ops[0] in G64 else pick("xor32_same", {"D": G32.index(ops[0])}))

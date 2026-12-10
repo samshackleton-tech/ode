@@ -13,8 +13,8 @@ use crate::arith::{
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
 use crate::state::{FlatKey, FnCtx, RangeState, RecField, RegionLen, SpecVal, SymState, WVal};
 use crate::step::{
-    and_bit_known, is_bit, known_and, known_xor, or_bit_known, sym_and_scalar, sym_or_scalar,
-    sym_xor_known,
+    and_bit_known, is_bit, known_and, known_xor, or_bit_known, sym_and_scalar, sym_mul64_known,
+    sym_or_scalar, sym_xor_known,
 };
 use crate::word::{merge_add, WordNode, WordTab};
 
@@ -659,7 +659,7 @@ fn eval_sexpr_mode(
                     let (q, rem) = quot_rem(&lv, &rv.c, st, nn);
                     SpecVal::Row(if bop == "%" { rem } else { q })
                 }
-                "^" | "&" | "|" => {
+                "^" | "&" | "|" | "*%" => {
                     let m64 = r_const_u64(M64_U64);
                     let lv_hi = r_sub(&m64, &lv);
                     let rv_hi = r_sub(&m64, &rv);
@@ -677,6 +677,7 @@ fn eval_sexpr_mode(
                     }
                     let res = match bop {
                         "^" => sym_xor_known(st, &lv, &rv),
+                        "*%" => sym_mul64_known(st, &lv, &rv),
                         "&" => sym_and_scalar(None, st, &lv, &rv, stream)?,
                         "|" => sym_or_scalar(st, &lv, &rv),
                         _ => unreachable!(),
@@ -1365,7 +1366,7 @@ pub fn sym_reveal_reg(
 // Word-level specification evaluator (`weval`, `ensuresw`, `lanes`, `cells`)
 // ---------------------------------------------------------------------------
 
-pub const WOWN: &[&str] = &["word", "counter", "lo", "hi", "words", "number.le"];
+pub const WOWN: &[&str] = &["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes", "number.le"];
 
 pub fn is_wown(name: &str) -> bool {
     WOWN.contains(&name)
@@ -1599,6 +1600,7 @@ fn w_int_bin(op: &str, a: &Int, b: &Int) -> Option<WVal> {
         "|" => if !a.is_negative() && !b.is_negative() { Some(WVal::Int(a | b)) } else { None },
         "&" => if !a.is_negative() && !b.is_negative() { Some(WVal::Int(a & b)) } else { None },
         "^" => if !a.is_negative() && !b.is_negative() { Some(WVal::Int(a ^ b)) } else { None },
+        "*%" => if !a.is_negative() && !b.is_negative() { Some(WVal::Int((a * b) % pow2(64))) } else { None },
         "<<" => {
             let sh = b.to_u32()?;
             if sh < 64 { Some(WVal::Int(a << sh)) } else { None }
@@ -3036,12 +3038,51 @@ pub const DEEP: usize = 8;
 fn is_builtin_each_skip(name: &str) -> bool {
     matches!(
         name,
-        "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "number.le"
+        "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.le"
     )
 }
 
-/// Syntactically check whether `f_name` reaches an `(each b x 0 hi)` (`0 <= hi`) definition
-/// through at most `fuel` forwarding calls (excluding `len` and `own`). Pure `bool`.
+/// Match `(each body x 0 hi)` (`0 <= hi`) -> `Some((x, body, hi))`.
+fn match_each_zero<'a>(expr: &'a SExpr) -> Option<(&'a str, &'a SExpr, usize)> {
+    let items = expr.as_list()?;
+    if items.len() != 5 || items[0].as_atom() != Some("each") {
+        return None;
+    }
+    let lo_is_zero = items[3]
+        .as_list()
+        .map_or(false, |v| v.len() == 2 && v[0].as_atom() == Some("num") && v[1].as_atom() == Some("0"));
+    if !lo_is_zero {
+        return None;
+    }
+    let hi_list = items[4].as_list()?;
+    if hi_list.len() != 2 || hi_list[0].as_atom() != Some("num") {
+        return None;
+    }
+    let hi = parse_int(hi_list[1].as_atom()?).ok()?.to_usize()?;
+    let x_var = items[2].as_atom()?;
+    Some((x_var, &items[1], hi))
+}
+
+/// Match `(call le_bytes (num eb) (each body x 0 hi))` with `eb in {1,2,4,8}`.
+fn match_le_bytes_each<'a>(expr: &'a SExpr) -> Option<(&'a str, &'a SExpr, usize, usize)> {
+    let items = expr.as_list()?;
+    if items.len() != 4 || items[0].as_atom() != Some("call") || items[1].as_atom() != Some("le_bytes") {
+        return None;
+    }
+    let eb_list = items[2].as_list()?;
+    if eb_list.len() != 2 || eb_list[0].as_atom() != Some("num") {
+        return None;
+    }
+    let eb = parse_int(eb_list[1].as_atom()?).ok()?.to_usize()?;
+    if !matches!(eb, 1 | 2 | 4 | 8) {
+        return None;
+    }
+    let (x_var, body, hi) = match_each_zero(&items[3])?;
+    Some((x_var, body, hi, eb))
+}
+
+/// Syntactically check whether `f_name` reaches an `(each b x 0 hi)` or `(call le_bytes eb (each b x 0 hi))`
+/// definition through at most `fuel` forwarding calls (excluding `len` and `own`). Pure `bool`.
 pub fn is_each_def(ctx: &FnCtx<'_>, fuel: usize, f_name: &str) -> bool {
     if fuel == 0 || is_builtin_each_skip(f_name) {
         return false;
@@ -3049,33 +3090,20 @@ pub fn is_each_def(ctx: &FnCtx<'_>, fuel: usize, f_name: &str) -> bool {
     let Some(def) = ctx.defs.get(f_name) else {
         return false;
     };
+    if match_each_zero(&def.body).is_some() || match_le_bytes_each(&def.body).is_some() {
+        return true;
+    }
     let Some(items) = def.body.as_list() else {
         return false;
     };
-    match items.first().and_then(|x| x.as_atom()) {
-        Some("each") if items.len() == 5 => {
-            let lo_zero = items[3]
-                .as_list()
-                .map_or(false, |v| v.len() == 2 && v[0].as_atom() == Some("num") && v[1].as_atom() == Some("0"));
-            let hi_ok = items[4].as_list().map_or(false, |v| {
-                v.len() == 2
-                    && v[0].as_atom() == Some("num")
-                    && v[1]
-                        .as_atom()
-                        .and_then(|s| parse_int(s).ok())
-                        .map_or(false, |n| !n.is_negative())
-            });
-            lo_zero && hi_ok
-        }
-        Some("call") if items.len() >= 2 => {
-            items[1].as_atom().map_or(false, |g| is_each_def(ctx, fuel - 1, g))
-        }
-        _ => false,
+    if items.len() >= 2 && items[0].as_atom() == Some("call") {
+        return items[1].as_atom().map_or(false, |g| is_each_def(ctx, fuel - 1, g));
     }
+    false
 }
 
 /// Follow up to `fuel` forwarding definition calls (`def f(p) { g(args) }`) to reach an
-/// `(each b x 0 hi)` (`0 <= hi`) definition, evaluating arguments call-by-value at each hop.
+/// `(each b x 0 hi)` or `(call le_bytes eb (each b x 0 hi))` (`0 <= hi`) definition.
 pub fn resolve_each_call<'a>(
     ctx: &'a FnCtx<'a>,
     err_msg: &str,
@@ -3099,50 +3127,41 @@ pub fn resolve_each_call<'a>(
     if def.params.len() != vs.len() {
         return Err(err_msg.to_string());
     }
+    if each_of_strided(ctx, f_name, vs.len()).is_some() {
+        return Ok((f_name, vs));
+    }
     let Some(items) = def.body.as_list() else {
         return Err(err_msg.to_string());
     };
-    match items.first().and_then(|x| x.as_atom()) {
-        Some("each") if items.len() == 5 => {
-            if each_of(ctx, f_name, vs.len()).is_some() {
-                Ok((f_name, vs))
-            } else {
-                Err(err_msg.to_string())
-            }
-        }
-        Some("call") if items.len() >= 2 => {
-            let Some(g_name) = items[1].as_atom() else {
-                return Err(err_msg.to_string());
-            };
-            let sub_env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(vs).collect();
-            resolve_each_call(ctx, err_msg, fuel - 1, &sub_env, st, g_name, &items[2..], stream)
-        }
-        _ => Err(err_msg.to_string()),
+    if items.len() >= 2 && items[0].as_atom() == Some("call") {
+        let Some(g_name) = items[1].as_atom() else {
+            return Err(err_msg.to_string());
+        };
+        let sub_env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(vs).collect();
+        return resolve_each_call(ctx, err_msg, fuel - 1, &sub_env, st, g_name, &items[2..], stream);
     }
+    Err(err_msg.to_string())
 }
 
-pub fn each_of<'a>(ctx: &'a FnCtx<'a>, f_name: &str, nargs: usize) -> Option<(&'a [String], &'a str, &'a SExpr, usize)> {
+pub fn each_of_strided<'a>(
+    ctx: &'a FnCtx<'a>,
+    f_name: &str,
+    nargs: usize,
+) -> Option<(&'a [String], &'a str, &'a SExpr, usize, usize)> {
+    if is_builtin_each_skip(f_name) {
+        return None;
+    }
     let def = ctx.defs.get(f_name)?;
     if def.params.len() != nargs {
         return None;
     }
-    let items = def.body.as_list()?;
-    if items.len() != 5 || items[0].as_atom() != Some("each") {
-        return None;
+    if let Some((x_var, body, hi)) = match_each_zero(&def.body) {
+        return Some((&def.params, x_var, body, hi, 1));
     }
-    let lo_is_zero = items[3]
-        .as_list()
-        .map_or(false, |v| v.len() == 2 && v[0].as_atom() == Some("num") && v[1].as_atom() == Some("0"));
-    if !lo_is_zero {
-        return None;
+    if let Some((x_var, body, hi, eb)) = match_le_bytes_each(&def.body) {
+        return Some((&def.params, x_var, body, hi, eb));
     }
-    let hi_list = items[4].as_list()?;
-    if hi_list.len() != 2 || hi_list[0].as_atom() != Some("num") {
-        return None;
-    }
-    let hi = parse_int(hi_list[1].as_atom()?).ok()?.to_usize()?;
-    let x_var = items[2].as_atom()?;
-    Some((&def.params, x_var, &items[1], hi))
+    None
 }
 
 /// Evaluate an explicit byte-list specification expression (`list`, `++`, `ifx`, or non-`own` `def`
@@ -3211,7 +3230,7 @@ pub fn eval_slist(
             }
             if matches!(
                 f_name,
-                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "number.le"
+                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.le"
             ) {
                 return Err(format!("{f_name}, of the language's own: not here yet"));
             }
@@ -3262,8 +3281,27 @@ pub fn wrote_at_with(
     None
 }
 
-/// Verify `count` consecutive output bytes in `run_name` starting at `start` against the body
-/// `body` of an `(each body x_var 0 hi)` list definition.
+pub fn wrote_elem_at(
+    facts: &FactList,
+    wrote: &[(String, Row, Row)],
+    run_name: &str,
+    byte_off: &Row,
+    elem_bytes: usize,
+) -> Option<Row> {
+    match elem_bytes {
+        0 => Some(r_const_i64(0)),
+        1 => wrote_at_with(facts, wrote, run_name, byte_off),
+        n => {
+            let b0 = wrote_at_with(facts, wrote, run_name, byte_off)?;
+            let next_off = r_add(byte_off, &r_const_i64(1));
+            let hi = wrote_elem_at(facts, wrote, run_name, &next_off, n - 1)?;
+            Some(r_add(&b0, &r_scale(&Int::from(256u32), &hi)))
+        }
+    }
+}
+
+/// Verify `count` consecutive output elements (`elem_bytes` little-endian bytes each) in `run_name`
+/// starting at element index `start` against the body `body` of an `(each body x_var 0 hi)` definition.
 pub fn filled_bytes(
     ctx: &FnCtx<'_>,
     run_name: &str,
@@ -3272,13 +3310,19 @@ pub fn filled_bytes(
     x_var: &str,
     body: &SExpr,
     start: &Row,
+    elem_bytes: usize,
     count: usize,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     for k_step in 0..count {
         let here = r_add(start, &r_const_u64(k_step as u64));
-        let Some(b_val) = wrote_at_with(&st.facts, &st.wrote, run_name, &here) else {
+        let byte_off = if elem_bytes == 1 {
+            here.clone()
+        } else {
+            r_scale(&Int::from(elem_bytes as u64), &here)
+        };
+        let Some(b_val) = wrote_elem_at(&st.facts, &st.wrote, run_name, &byte_off, elem_bytes) else {
             return Err(format!("filled bytes: byte at offset +{k_step} not known written"));
         };
         let mut benv: HashMap<String, SpecVal> =
@@ -3315,10 +3359,10 @@ pub fn range_shown(
 ) -> Result<(), String> {
     let Some(pw) = &pl.wrote else { return Ok(()) };
     let (out_len, lo_val, f_res, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
-    let Some((params, x_var, body, hi)) = each_of(ctx, f_res, vs.len()) else {
+    let Some((params, x_var, body, hi, eb)) = each_of_strided(ctx, f_res, vs.len()) else {
         return Err(format!("place wrote `{f_res}` is not an `(each ... 0 hi)` list definition"));
     };
-    if out_len < hi {
+    if out_len < hi * eb {
         return Err("place wrote exceeds output buffer length".to_string());
     }
     entail(&st.facts, &lo_val, stream)?;
@@ -3327,7 +3371,8 @@ pub fn range_shown(
             if rg.run_name == pw.run_name
                 && rg.f_name == f_res
                 && rg.args == vs
-                && rg.from_start == pw.from_start =>
+                && rg.from_start == pw.from_start
+                && rg.elem_bytes == eb =>
         {
             rg.lo_row.clone()
         }
@@ -3346,7 +3391,7 @@ pub fn range_shown(
     }
     let count = k.to_usize().unwrap();
     let start = if pw.from_start { base } else { lo_val };
-    filled_bytes(ctx, &pw.run_name, params, &vs, x_var, body, &start, count, st, stream)
+    filled_bytes(ctx, &pw.run_name, params, &vs, x_var, body, &start, eb, count, st, stream)
 }
 
 pub fn suppose_range(
@@ -3358,12 +3403,16 @@ pub fn suppose_range(
 ) -> Result<(), String> {
     let Some(pw) = &pl.wrote else { return Ok(()) };
     let (_, lo_val, f_res, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
+    let Some((_, _, _, _, eb)) = each_of_strided(ctx, f_res, vs.len()) else {
+        return Err(format!("place wrote `{f_res}` is not an `(each ... 0 hi)` list definition"));
+    };
     st.range = Some(RangeState {
         run_name: pw.run_name.clone(),
         lo_row: lo_val,
         f_name: f_res.to_string(),
         args: vs,
         from_start: pw.from_start,
+        elem_bytes: eb,
     });
     Ok(())
 }

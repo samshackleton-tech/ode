@@ -1190,7 +1190,32 @@ class HLLower:
                     emit_bitop(dst)
                 return
             if e.op == "*%":
-                raise HLErr(f"{self.src}: line {e.line}: no operator `*%`: scalar `*` is exact, and takes a constant factor")
+                lhs_e, rhs_e = e.left, e.right
+                if isinstance(lhs_e, Num) and not isinstance(rhs_e, Num):
+                    lhs_e, rhs_e = rhs_e, lhs_e
+
+                def emit_mul64(lreg):
+                    with self._protect(lreg, why=f"left side `{_expr_brief(lhs_e)}` of `*%`"):
+                        if self.arch == "x86_64":
+                            avoid_r = (dst,) if lreg != dst else ()
+                            with self._hold_expr(rhs_e, avoid=avoid_r, why=f"right side `{_expr_brief(rhs_e)}` of `*%`") as rreg:
+                                if lreg != dst:
+                                    self.emit(e.line, f"mov {dst}, {lreg}")
+                                self.emit(e.line, f"imul {dst}, {rreg}")
+                        else:
+                            with self._hold_expr(rhs_e, why=f"right side `{_expr_brief(rhs_e)}` of `*%`") as rreg:
+                                self.emit(e.line, f"mul {dst}, {lreg}, {rreg}")
+
+                if isinstance(lhs_e, Var) and self.var_loc.get(lhs_e.name, (None,))[0] == "reg":
+                    emit_mul64(self.var_loc[lhs_e.name][1])
+                elif self._expr_reads_reg(rhs_e, dst):
+                    with self._temp_reg(e.line, avoid=(dst,), why=f"left side `{_expr_brief(lhs_e)}` of `*%`") as tr:
+                        self._eval_scalar(lhs_e, tr)
+                        emit_mul64(tr)
+                else:
+                    self._eval_scalar(lhs_e, dst)
+                    emit_mul64(dst)
+                return
             raise HLErr(f"{self.src}: line {e.line}: unsupported scalar operator `{e.op}`")
         if isinstance(e, Select):
             self._eval_select(e, dst)

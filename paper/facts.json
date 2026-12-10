@@ -5,28 +5,28 @@
   },
   "frontend": {
     "files": 8,
-    "lines": 6029
+    "lines": 6046
   },
   "lean": {
-    "core_lines": 7779,
+    "core_lines": 7924,
     "model_files": 8,
-    "model_lines": 12853,
+    "model_lines": 13020,
     "sound_files": 20,
-    "sound_lines": 49673
+    "sound_lines": 50649
   },
   "quad": {
     "arm64_id": "ppqa37qduz6nx4cnhvmzhasy6c7cufhpegvikdkcz5sjvik24oqq",
     "x86_64_id": "g52mdinogoul2pksljhrk2igzmuimgmogafl6lf6mg2zdvprvm7a"
   },
   "tables": {
-    "arm64_rows": 75,
+    "arm64_rows": 76,
     "arm64_rows_proved_agree": 75,
-    "arm64_rows_run_on_a_processor": 66,
-    "x86_rows": 117,
-    "x86_rows_run_on_a_processor": 114
+    "arm64_rows_run_on_a_processor": 67,
+    "x86_rows": 118,
+    "x86_rows_run_on_a_processor": 115
   },
   "verify2": {
     "files": 10,
-    "lines": 14217
+    "lines": 14526
   }
 }

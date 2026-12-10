@@ -80,6 +80,7 @@ def binop (op : String) : Val → Val → Option Val
     else if op == "|" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (a.toNat ||| b.toNat : Nat)) else none)   -- (bit by bit, either)
     else if op == "&" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (a.toNat &&& b.toNat : Nat)) else none)   -- (bit by bit, both)
     else if op == "^" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (a.toNat ^^^ b.toNat : Nat)) else none)   -- (bit by bit, one or the other)
+    else if op == "*%" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (((a.toNat * b.toNat) % M64 : Nat) : Int)) else none)   -- (wrapping 64-bit product)
     else none
   | .word a, .word b => wordop op a b
   -- a number beside a word stands for the word of its low 32 bits; `w >>> n` turns the word right by n bits
@@ -117,13 +118,28 @@ def numberLE : List Val → Option Nat
   | .int b :: rest => if 0 ≤ b ∧ b < 256 then (numberLE rest).map fun n => b.toNat + 256 * n else none
   | _ => none
 
+/-- The `w` little-endian bytes of `n` (lowest byte first). -/
+def bytesLE : Nat → Nat → List Val
+  | 0, _ => []
+  | w + 1, n => .int (n % 256 : Nat) :: bytesLE w (n / 256)
+
+/-- Serialize a list of unsigned integers below `256^w` (`w ∈ {1, 2, 4, 8}`) as `w`-byte little-endian bytes. -/
+def ofIntsLE (w : Nat) : List Val → Option (List Val)
+  | [] => some []
+  | .int n :: rest =>
+    if 0 ≤ n ∧ n.toNat < 256 ^ w then
+      (ofIntsLE w rest).map (bytesLE w n.toNat ++ ·)
+    else none
+  | _ => none
+
 /-- The language's own names, but `len`: a specification defines none of them. (`number.le` is no name a
 specification can write: a statement uses it for a number that lies in a record in memory.) -/
-def own : List String := ["word", "counter", "lo", "hi", "words", "bytes_of", "number.le"]
+def own : List String := ["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes", "number.le"]
 
 /-- What the language's own names mean. `word(n)`, `counter(n)`: the word of a number's low 32 bits, the
 counter of its low 64; `lo(t)`, `hi(t)`: a counter's low and high word; `words(l)`, `bytes_of(l)`: every four
-bytes a word, and back; `number.le(l)`: the number that bytes are, the lowest first. -/
+bytes a word, and back; `le_bytes(w, l)`: every unsigned integer in `l` (`< 256^w`, `w ∈ {1,2,4,8}`) as `w`
+little-endian bytes; `number.le(l)`: the number that bytes are, the lowest first. -/
 def builtin (f : String) : List Val → Option Val
   | [.int n] =>
     if f == "word" then (if 0 ≤ n then some (.word (n.toNat % W32)) else none)
@@ -139,6 +155,10 @@ def builtin (f : String) : List Val → Option Val
     if f == "words" then (toWords l).map .list
     else if f == "bytes_of" then (ofWords l).map .list
     else if f == "number.le" then (numberLE l).map fun (n : Nat) => .int n
+    else none
+  | [.int w, .list l] =>
+    if f == "le_bytes" && (w == 1 || w == 2 || w == 4 || w == 8) then
+      (ofIntsLE w.toNat l).map .list
     else none
   | _ => none
 

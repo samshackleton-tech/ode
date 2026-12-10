@@ -75,7 +75,7 @@ theorem knownTermVal_mem {id : Nat} : ∀ {ks : List Known} {v : Nat}, knownTerm
         injection h with hv; subst hv he
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownTermVal_mem h)
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
       simp only [knownTermVal] at h
       exact List.mem_cons_of_mem _ (knownTermVal_mem h)
 
@@ -90,7 +90,7 @@ theorem knownVarTerm_mem {v : Nat} : ∀ {ks : List Known} {id : Nat}, knownVarT
         injection h with hi; subst hi he
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownVarTerm_mem h)
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
       simp only [knownVarTerm] at h
       exact List.mem_cons_of_mem _ (knownVarTerm_mem h)
 
@@ -233,7 +233,7 @@ theorem knownDivRem_mem {v : Nat} : ∀ {ks : List Known} {x : Row}, knownDivRem
       next =>
         obtain ⟨q', hq, m'⟩ := knownDivRem_mem h
         exact ⟨q', hq, List.mem_cons_of_mem _ m'⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | held _ _ _ | heldB _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [knownDivRem] at h
       obtain ⟨q', hq, m'⟩ := knownDivRem_mem h
       exact ⟨q', hq, List.mem_cons_of_mem _ m'⟩
@@ -947,7 +947,7 @@ theorem knownLoadOf_mem {v : Nat} : ∀ {ks : List Known} {p : Nat × Nat}, know
       split at h
       next heq => injection h with hp; subst heq hp; exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownLoadOf_mem h)
-    | or _ _ _ | and _ _ _ | xor _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [knownLoadOf] at h
       exact List.mem_cons_of_mem _ (knownLoadOf_mem h)
 
@@ -3412,12 +3412,15 @@ theorem Holds.storeRunWords {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
     (a : Nat) (ha : a = s0.reg r + c) :
     Holds ctx s0 ρ (rememberStore s w (c / 4) l) { st with mem := storeWords st.mem a lanes } where
   frameRuns fr m := by
-    obtain ⟨hfr1, hfr2, hfr_valid, hfrv⟩ := H.frameRuns fr m
+    obtain ⟨hfr1, hfr2, heb, hfr_valid, hfrv⟩ := H.frameRuns fr m
     have hs := E.stackAt
     have ho := (E.outAt (List.mem_of_getElem? hw)).2
-    refine ⟨hfr1, hfr2, hfr_valid, fun k hk => ?_⟩
-    show CallValue ctx s0 ρ _ (.int (storeWords st.mem a lanes _))
-    rw [storeWords_other _ _ _ _ (by omega)]
+    refine ⟨hfr1, hfr2, heb, hfr_valid, fun k hk => ?_⟩
+    have hbound : k * fr.elemBytes + fr.elemBytes ≤ fr.byteLen := by
+      have := Nat.mul_le_mul_right fr.elemBytes (Nat.succ_le_of_lt hk)
+      simp only [FrameRun.byteLen]; rw [Nat.succ_mul] at this; exact this
+    show CallValue ctx s0 ρ _ (.int (load (storeWords st.mem a lanes) _ fr.elemBytes))
+    rw [load_congr _ _ _ _ (fun x hx1 hx2 => storeWords_other _ _ _ _ (by omega))]
     exact hfrv k hk
   range := fun _ h => nomatch h
   vecIntact := H.vecIntact
@@ -3545,16 +3548,19 @@ theorem Holds.storeFrameWords {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
       frameW := ((List.range width).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
                 s.frameW.filter fun (c, _) => decide (c + 4 ≤ o) || decide (o + 4 * (width : Int) ≤ c),
       frameB := s.frameB.filter fun (c, _) => decide (c + 1 ≤ o) || decide (o + 4 * (width : Int) ≤ c),
-      frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.len : Int) ≤ o) || decide (o + 4 * (width : Int) ≤ fr.off) }
+      frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ o) || decide (o + 4 * (width : Int) ≤ fr.off) }
       { st with mem := storeWords st.mem a lanes } where
   frameRuns fr m := by
     obtain ⟨m, hk⟩ := List.mem_filter.mp m
     simp only [Bool.or_eq_true, decide_eq_true_eq] at hk
-    obtain ⟨hfr1, hfr2, hfr_valid, hfrv⟩ := H.frameRuns fr m
+    obtain ⟨hfr1, hfr2, heb, hfr_valid, hfrv⟩ := H.frameRuns fr m
     have hs := E.stackAt
-    refine ⟨hfr1, hfr2, hfr_valid, fun k hk2 => ?_⟩
-    show CallValue ctx s0 ρ _ (.int (storeWords st.mem a lanes _))
-    rw [storeWords_other _ _ _ _ (by omega)]
+    refine ⟨hfr1, hfr2, heb, hfr_valid, fun k hk2 => ?_⟩
+    have hbound : k * fr.elemBytes + fr.elemBytes ≤ fr.byteLen := by
+      have := Nat.mul_le_mul_right fr.elemBytes (Nat.succ_le_of_lt hk2)
+      simp only [FrameRun.byteLen]; rw [Nat.succ_mul] at this; exact this
+    show CallValue ctx s0 ρ _ (.int (load (storeWords st.mem a lanes) _ fr.elemBytes))
+    rw [load_congr _ _ _ _ (fun x hx1 hx2 => storeWords_other _ _ _ _ (by omega))]
     exact hfrv k hk2
   range := fun _ h => nomatch h
   vecIntact := H.vecIntact

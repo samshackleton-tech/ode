@@ -123,7 +123,7 @@ def _vreg_num(r):
     return -1
 
 
-def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}):
+def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_wrote=()):
     """The places as the verifier reads them; `keep`: for a place (by where it is), the registers it might keep
     (a place not in it: all it does not name); `seqs`: the specification's sequences (statement.sequences);
     `kinds`, `counted`, `name`: for a line of lanes (lane_line). A join keeps every stack slot it names but
@@ -147,6 +147,7 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
                 tight = [o for o in slots if o not in loose_frame.get(at, [])]
                 if tight: out.append("keep_slot " + " ".join(str(o) for o in tight))
                 if drop_frame.get(at): out.append("drop_slot " + " ".join(str(o) for o in drop_frame[at]))
+                if at in drop_wrote: out.append("drop_wrote")
                 kv = [r for r in kept_vec if _vreg_num(r) not in drop_vec.get(at, ())]
                 if kv: out.append("keep_vec " + " ".join(kv))
                 if marked.get(at): out.append("marked " + " ".join(marked[at]))
@@ -912,6 +913,9 @@ class UnkeptFrame(Exception): pass      # at a place/join, a branch-local or dea
 class UnkeptVec(Exception): pass        # at a place/join, a kept vector register differs or is out of scope across arrivals
 
 
+class DropWrote(Exception): pass        # at a join, branch-local output bytes/ranges differ across arrivals
+
+
 class Marked(Exception): pass           # at a place, a register may depend on a value kept out of the trace that did not on first coming there
 
 
@@ -1546,6 +1550,10 @@ class Prover:
             if m:
                 self.last_proof = list(proof)
                 raise UnkeptVec(int(m.group(1)), _batch_ints("all-unkept-vec", -1))
+            m = re.search(r"at the join place (\d+) an output (?:byte|range) written before the join place was modified", said)
+            if m:
+                self.last_proof = list(proof)
+                raise DropWrote(int(m.group(1)))
             m = re.search(r"for `result depends on`:.*at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
             if m: raise MarkedResult(int(m.group(1)), _batch_ints("all-marked", int(m.group(2))))
             m = re.search(r"at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
@@ -2204,7 +2212,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
     p, early = None, False
     for nth, fast_fail in enumerate(efforts):
         try:
-            keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, runs = {}, {}, {}, {}, {}, {}, {}, {}, 0
+            keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_wrote, runs = {}, {}, {}, {}, {}, {}, {}, {}, set(), 0
             trace_exprs, instrs, raw_ins = fn_statement_info(statement_out, symbol, reg_list)
             # Pre-seed `keep` for loop `place`s (those with `decreases`) by excluding registers written in the loop body,
             # and collect any `wrap +0xNN` directives marking explicit wrapping `+%`/`-%` instructions.
@@ -2285,7 +2293,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             seed_proof = []
             while True:
                 kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
-                cur_place_lines = places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec)
+                cur_place_lines = places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
                 rem_fact_work = max(1, max_fact_work - tot_fact_work) if max_fact_work > 0 else None
                 rem_solver_work = max(1, max_solver_work - tot_solver_work) if max_solver_work > 0 else None
                 p = Prover(statement_out, list(done_prefix) + [f"for {symbol}"] + cur_place_lines, out, later,
@@ -2361,7 +2369,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     tot_solver_work += p.solver_work
                     p.close()
                     if prev_place_lines is not None:
-                        next_place_lines = places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec)
+                        next_place_lines = places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
                         if next_place_lines == prev_place_lines:
                             # Fallback converged back to the exact preseeded places: no register was
                             # saved and restored across the loop, so re-running cannot change the result.
@@ -2394,6 +2402,18 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         p.close()
                         raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                     drop_vec[e.args[0]] = cur_dv + added
+                    seed_proof = list(p.last_proof)
+                    runs += p.runs
+                    tot_fact_work += p.fact_work
+                    tot_solver_work += p.solver_work
+                    p.close()
+                    continue
+                except DropWrote as e:
+                    pc = e.args[0]
+                    if pc in drop_wrote:
+                        p.close()
+                        raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                    drop_wrote.add(pc)
                     seed_proof = list(p.last_proof)
                     runs += p.runs
                     tot_fact_work += p.fact_work
@@ -2455,7 +2475,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         # Fallback in case a loop saved and restored a register across the loop body.
                         # If clearing `keep` already renders the exact same places (all excluded regs
                         # were already named in `place`), skip launching a duplicate Prover session.
-                        fallback_place_lines = places(clean_places_text, {}, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec)
+                        fallback_place_lines = places(clean_places_text, {}, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
                         if fallback_place_lines != cur_place_lines:
                             prev_place_lines = cur_place_lines
                             prev_fail = (fin_last, fin_proof, list(p.lines), p.fast_fail, p.hard_refusal, set(p.fast_limit_reasons))
