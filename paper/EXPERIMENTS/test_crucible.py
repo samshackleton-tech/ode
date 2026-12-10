@@ -102,10 +102,10 @@ class CrucibleCliTests(unittest.TestCase):
         """`--mode proposal` builds 2 Delta + 2 Fresh Wirth jobs with proposal + cited code slices, keeping Fresh diff-free."""
         prop = HERE.parent / "PROPOSALS" / "word-stores-to-byte-ensures.md"
         jobs = crucible._build_audit_jobs(
-            "HEAD~1..HEAD",
+            "HEAD..HEAD",
             mode="proposal",
             proposal=prop,
-            code_slices=["proof-core/Core.lean:2740-2750"],
+            code_slices=["proof-core/Core.lean:2740-2785"],
         )
         self.assertEqual(len(jobs), 4)
         tags = {t for t, _, _, _ in jobs}
@@ -115,7 +115,7 @@ class CrucibleCliTests(unittest.TestCase):
         })
         for tag, _model, _sys_p, usr_p in jobs:
             self.assertIn(prop.name, usr_p)
-            self.assertIn("proof-core/Core.lean:2740-2750", usr_p)
+            self.assertIn("proof-core/Core.lean:2740-2785", usr_p)
             self.assertIn("def storeByteMode", usr_p)
             if "delta" in tag:
                 self.assertIn("## Recent Git Diff", usr_p)
@@ -134,9 +134,9 @@ class CrucibleCliTests(unittest.TestCase):
             os.unlink(ext_path)
         # Missing proposal rejected cleanly
         with self.assertRaises(ValueError):
-            crucible._build_audit_jobs("HEAD~1..HEAD", mode="proposal", proposal=None)
+            crucible._build_audit_jobs("HEAD..HEAD", mode="proposal", proposal=None)
         # Existing Step 2 whole-language --mode wirth Arm 2B remains proposal-free
-        w_jobs = crucible._build_audit_jobs("HEAD~1..HEAD", mode="wirth", proposal=prop)
+        w_jobs = crucible._build_audit_jobs("HEAD..HEAD", mode="wirth", proposal=prop)
         cold_jobs = [u for t, _, _, u in w_jobs if "2b_cold" in t]
         self.assertEqual(len(cold_jobs), 2)
         for u in cold_jobs:

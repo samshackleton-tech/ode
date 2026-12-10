@@ -230,8 +230,13 @@ class TestCruciblePostmortem(unittest.TestCase):
             self.assertFalse(ok1)
             self.assertTrue(any("empty `commit`" in e for e in errs1))
 
-            # Missing proposal file and proposal lacking Dual-Wirth Review are both rejected!
-            prop_tmp = pathlib.Path(td) / "demo_prop.md"
+            # Proposal path jail + non-empty Dual-Wirth Review outside code fences!
+            prop_dir = pathlib.Path(td) / "paper" / "PROPOSALS"
+            prop_dir.mkdir(parents=True, exist_ok=True)
+            prop_rel = "paper/PROPOSALS/demo_prop.md"
+            prop_tmp = prop_dir / "demo_prop.md"
+
+            # (a) Absolute path outside paper/PROPOSALS/ is rejected
             for idx, it in enumerate(disp["items"]):
                 if idx == 0:
                     it["status"] = "fixed"; it["commit"] = "4098ac13"; it["note"] = "fixed in prover"
@@ -240,23 +245,54 @@ class TestCruciblePostmortem(unittest.TestCase):
                 else:
                     it["status"] = "deferred"; it["note"] = "External provider latency spike; evaluate compact history_mode in next preset."
             disp_p.write_text(json.dumps(disp, indent=2), encoding="utf-8")
-            ok_miss, errs_miss, _ = pm.validate_postmortem_gate(out_dir)
+            ok_abs, errs_abs, _ = pm.validate_postmortem_gate(out_dir, repo_root=pathlib.Path(td))
+            self.assertFalse(ok_abs)
+            self.assertTrue(any("repo-relative" in e for e in errs_abs), errs_abs)
+
+            # (b) Escape path outside paper/PROPOSALS/ is rejected
+            disp["items"][1]["proposal_path"] = "paper/PROPOSALS/../../escape.md"
+            disp_p.write_text(json.dumps(disp, indent=2), encoding="utf-8")
+            ok_esc, errs_esc, _ = pm.validate_postmortem_gate(out_dir, repo_root=pathlib.Path(td))
+            self.assertFalse(ok_esc)
+            self.assertTrue(any("escapes" in e for e in errs_esc), errs_esc)
+
+            # (c) Missing proposal file under paper/PROPOSALS/ is rejected
+            disp["items"][1]["proposal_path"] = prop_rel
+            disp_p.write_text(json.dumps(disp, indent=2), encoding="utf-8")
+            ok_miss, errs_miss, _ = pm.validate_postmortem_gate(out_dir, repo_root=pathlib.Path(td))
             self.assertFalse(ok_miss)
             self.assertTrue(any("missing proposal file" in e for e in errs_miss), errs_miss)
 
-            prop_tmp.write_text("# Demo Proposal\n\n## Options\n- Option 1\n", encoding="utf-8")
-            ok_nowirth, errs_nowirth, _ = pm.validate_postmortem_gate(out_dir)
-            self.assertFalse(ok_nowirth)
-            self.assertTrue(any("Dual-Wirth Review" in e for e in errs_nowirth), errs_nowirth)
+            # (d) Heading inside a fenced code block OR empty section is rejected
+            prop_tmp.write_text("# Demo Proposal\n\n```md\n## Dual-Wirth Review\nfake\n```\n", encoding="utf-8")
+            ok_fence, errs_fence, _ = pm.validate_postmortem_gate(out_dir, repo_root=pathlib.Path(td))
+            self.assertFalse(ok_fence)
+            self.assertTrue(any("non-empty `## Dual-Wirth Review`" in e for e in errs_fence), errs_fence)
 
-            # Once Dual-Wirth Review section is present -> gate PASSES and embeds disposition table!
+            prop_tmp.write_text("# Demo Proposal\n\n## Dual-Wirth Review\n\n## Next\nfoo\n", encoding="utf-8")
+            ok_empty, errs_empty, _ = pm.validate_postmortem_gate(out_dir, repo_root=pathlib.Path(td))
+            self.assertFalse(ok_empty)
+            self.assertTrue(any("non-empty `## Dual-Wirth Review`" in e for e in errs_empty), errs_empty)
+
+            # (e) Once non-empty Dual-Wirth Review section is present under paper/PROPOSALS/ -> gate PASSES!
             prop_tmp.write_text("# Demo Proposal\n\n## Dual-Wirth Review\nDelta + Fresh agree.\n", encoding="utf-8")
-            ok2, errs2, disp2 = pm.validate_postmortem_gate(out_dir)
+            ok2, errs2, disp2 = pm.validate_postmortem_gate(out_dir, repo_root=pathlib.Path(td))
             self.assertTrue(ok2, f"gate errors: {errs2}")
-            self.assertEqual(crucible.main(["postmortem", "--check-gate", str(out_dir)]), 0)
             rep_md = crucible.build_report_scaffold("demo", res_p, disp_data=disp2)
             self.assertIn("Post-Mortem Disposition Gate", rep_md)
             self.assertIn("4098ac13", rep_md)
+
+            # (f) Symlinked parent run.log must NOT bypass the read-tool path jail!
+            outside_marker = pathlib.Path(td) / "outside_marker.txt"
+            outside_marker.write_text("OUTSIDE_MARKER\n", encoding="utf-8")
+            sub_parent = pathlib.Path(td) / "nested_exp"
+            sub_run = sub_parent / "out"
+            sub_run.mkdir(parents=True, exist_ok=True)
+            (sub_parent / "run.log").symlink_to(outside_marker)
+            env_jail = pm.PostmortemToolset(repo_root=HERE.parent.parent, run_dir=sub_run, allow_repro=False)
+            got_sym = env_jail.dispatch("read_file", {"root": "run_dir", "rel_path": "run.log", "start_line": 1, "max_lines": 5})
+            self.assertIn("ERROR: file not found", got_sym)
+            self.assertNotIn("OUTSIDE_MARKER", got_sym)
 
             # Selective --only re-run updates only chosen sub-agent and preserves all 4 in POSTMORTEM-SUMMARY.md
             res_only = pm.run_postmortem(

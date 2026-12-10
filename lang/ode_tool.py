@@ -213,10 +213,10 @@ def _reachable_defs_for_contract(spec_text, contract):
     return reach
 
 
-def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=None, require_var_overlap=False):
-    """Find up to 3 `def` comparisons in `spec_text` testing the same integer constant as a `need compare` goal,
-    scoped to `def`s reachable from `contract` when known. When `require_var_overlap` is set (for `need below`),
-    omit other spec conditions that only share a bare integer constant."""
+def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=None):
+    """Find up to 3 `def` comparisons in `spec_text` testing the same integer constant as a `need compare` or `need below` goal,
+    scoped to `def`s reachable from `contract` when known. When `goal_vars` is passed, require variable-name overlap so
+    other spec conditions sharing only a bare constant are omitted."""
     if not spec_text or not raw_goals:
         return []
     reachable = _reachable_defs_for_contract(spec_text, contract)
@@ -229,8 +229,9 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=No
             consts.add(abs(row[0]))
     if not consts:
         return []
+    filter_vars = goal_vars is not None
     gvars = {v for v in (goal_vars or ()) if v and not re.fullmatch(r"v\d+", v)}
-    if require_var_overlap and not gvars:
+    if filter_vars and not gvars:
         return []
     # Resolve `const NAME = INT` declarations in `spec_text` so comparisons like `op == OP_EXIT`
     # match goal constant `149` even when the spec uses symbolic constants.
@@ -270,7 +271,7 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=No
                     hit_m = m_cmp
                     break
             if hit_tok is not None:
-                if require_var_overlap and not any(re.search(rf"\b{re.escape(gv)}\b", s) for gv in gvars):
+                if filter_vars and not any(re.search(rf"\b{re.escape(gv)}\b", s) for gv in gvars):
                     continue
                 note = f"  ({hit_tok} = {k})" if hit_tok != str(k) else ""
                 if len(s) <= 110:
@@ -1902,7 +1903,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                         if not re.fullmatch(r"(?:v\d+|r\d+[a-z]*|x\d+|w\d+|rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp)", tok):
                             gvars.append(tok)
                 spec_hits = _matching_spec_comparisons(
-                    spec_text, arith.get("raw_goals"), contract, goal_vars=gvars, require_var_overlap=True
+                    spec_text, arith.get("raw_goals"), contract, goal_vars=gvars
                 )
                 if spec_hits:
                     out.append("  matching spec condition(s):")

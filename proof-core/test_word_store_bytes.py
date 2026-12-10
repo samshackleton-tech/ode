@@ -387,11 +387,42 @@ fn store_def_lit(out: 8 bytes, a: u8, b: u8)
     out.u64(0) := x
 }
 """
+        src_concat = """\
+def z4() {
+    [0, 0] ++ [0, 0]
+}
+
+fn store_concat(out: 4 bytes)
+    ensures out = z4()
+    trace depends on nothing
+{
+    out.u32(0) := 0
+}
+"""
+        src_fwd_lit = """\
+def pair_lit(a, b) {
+    [a, b, 0, 0, b, a, 0, 0]
+}
+
+def fwd_lit(a, b) {
+    pair_lit(a, b)
+}
+
+fn store_fwd_lit(out: 8 bytes, a: u8, b: u8)
+    ensures out = fwd_lit(a, b)
+    trace depends on nothing
+{
+    let x: u64 := a + b * 256 + b * 4294967296 + a * 1099511627776
+    out.u64(0) := x
+}
+"""
         for label, src, fn in (
             ("u64_each", src_u64, "store4_u64"),
             ("u32_each", src_u32, "store8_u32"),
             ("u64_list", src_lit, "store_lit"),
             ("u64_def_list", src_def_lit, "store_def_lit"),
+            ("u32_concat_list", src_concat, "store_concat"),
+            ("u64_forwarded_def", src_fwd_lit, "store_fwd_lit"),
         ):
             for tgt in ARCHES:
                 with self.subTest(case=label, target=tgt):

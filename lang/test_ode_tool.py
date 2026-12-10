@@ -461,11 +461,19 @@ fn f(a: n bytes, n: number)
             row={"line": 8, "hl_src": "dst[2] := 0"},
         )
         self.assertIn("runtime loops clear earlier individual byte writes", h_loop_cl)
-        # 5. `_matching_spec_comparisons(..., require_var_overlap=True)` suppresses other constant-only hits
+        # 5. `_matching_spec_comparisons(..., goal_vars=...)` suppresses other constant-only hits
         spec_txt = "def header_sz(fcs_sz) {\n  if fcs_sz == 8 then 10 else 2\n}\ndef check_sn(sn) {\n  if sn < 8 then 0 else 1\n}\n"
-        hits = ode_tool._matching_spec_comparisons(spec_txt, [[-8, 1]], goal_vars=["sn"], require_var_overlap=True)
+        hits = ode_tool._matching_spec_comparisons(spec_txt, [[-8, 1]], goal_vars=["sn"])
         self.assertTrue(any("sn < 8" in h for h in hits), hits)
         self.assertFalse(any("fcs_sz == 8" in h for h in hits), hits)
+        # 5b. Contextual `kind` declaration stops cleanly on same-line `kind A: cv kind B: cv`
+        import sys as _sys
+        if os.path.join(ROOT, "kcheck") not in _sys.path:
+            _sys.path.insert(0, os.path.join(ROOT, "kcheck"))
+        import ode as _ode
+        sp_same = _ode.Spec("kind A: cv kind B: cv\n")
+        self.assertEqual(sp_same.kinds.get("A"), "cv")
+        self.assertEqual(sp_same.kinds.get("B"), "cv")
         # 6. Implicit epilogue `ret` without loops emits function-exit site note
         notes = ode_tool._obligation_site_notes(
             "need same", "arm64",

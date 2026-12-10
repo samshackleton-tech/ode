@@ -839,8 +839,9 @@ class PostmortemToolset:
     def _read_file(self, root_name: str, rel_path: str, start_line: int, max_lines: int) -> str:
         p = self._safe_path(root_name, rel_path)
         if not p.is_file() and root_name == "run_dir" and rel_path in ("run.log", "./run.log"):
-            alt = self.roots["run_dir"].parent / "run.log"
-            if alt.is_file():
+            parent_dir = self.roots["run_dir"].parent.resolve()
+            alt = parent_dir / "run.log"
+            if not alt.is_symlink() and alt.resolve().parent == parent_dir and alt.is_file():
                 p = alt
         if not p.is_file():
             return f"ERROR: file not found: {rel_path}"
@@ -1299,18 +1300,35 @@ def validate_postmortem_gate(
                     if not prop_rel:
                         errors.append(f"disposition `{iid}` has status=`proposal` but empty `proposal_path`")
                     else:
-                        prop_p = pathlib.Path(prop_rel)
-                        if not prop_p.is_absolute():
-                            prop_p = root / prop_p
-                        if not prop_p.is_file():
-                            errors.append(f"disposition `{iid}` cites missing proposal file `{prop_rel}`")
+                        prop_raw = pathlib.Path(prop_rel)
+                        proposals_dir = (root / "paper" / "PROPOSALS").resolve()
+                        if prop_raw.is_absolute():
+                            errors.append(
+                                f"disposition `{iid}` proposal `{prop_rel}` must be a repo-relative path under `paper/PROPOSALS/`"
+                            )
                         else:
-                            ptxt = prop_p.read_text(encoding="utf-8", errors="replace")
-                            if not re.search(r"^#{2,3}\s+Dual-Wirth Review\b", ptxt, re.M | re.I):
+                            prop_p = (root / prop_raw).resolve()
+                            if proposals_dir not in prop_p.parents:
                                 errors.append(
-                                    f"disposition `{iid}` proposal `{prop_rel}` lacks `## Dual-Wirth Review` "
-                                    "(run `crucible.py audit BASE..HEAD --mode proposal --proposal ...` first)"
+                                    f"disposition `{iid}` proposal `{prop_rel}` escapes `paper/PROPOSALS/`"
                                 )
+                            elif not prop_p.is_file():
+                                errors.append(f"disposition `{iid}` cites missing proposal file `{prop_rel}`")
+                            else:
+                                ptxt = prop_p.read_text(encoding="utf-8", errors="replace")
+                                # Strip fenced code blocks so a heading inside ```...``` cannot pass the gate.
+                                stripped = re.sub(r"(?ms)^[ \t]*```[^\n]*\n.*?^[ \t]*```[ \t]*$", "", ptxt)
+                                m_dw = re.search(
+                                    r"(?im)^(#{2,3})\s+Dual-Wirth Review\b[^\n]*\n(.*?)(?=^#{1,3}\s|\Z)",
+                                    stripped,
+                                    re.S,
+                                )
+                                body_ok = bool(m_dw and any(ln.strip() for ln in m_dw.group(2).splitlines()))
+                                if not body_ok:
+                                    errors.append(
+                                        f"disposition `{iid}` proposal `{prop_rel}` lacks a non-empty `## Dual-Wirth Review` section "
+                                        "(run `crucible.py audit BASE..HEAD --mode proposal --proposal ...` first)"
+                                    )
                 elif st == "deferred" and len(note) < 30:
                     errors.append(
                         f"disposition `{iid}` has status=`deferred` with terse note (<30 chars); "

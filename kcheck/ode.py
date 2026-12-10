@@ -227,9 +227,12 @@ class Parser:
 
     def kind(self):
         kind = []
-        start_line = self.t[self.i][2]
         while (self.peek(kind="name") or self.peek(kind="num")) and not (
-            kind and self.t[self.i][:2] == ("name", "kind") and self.t[self.i][2] > start_line
+            kind
+            and self.t[self.i][:2] == ("name", "kind")
+            and self.i + 2 < len(self.t)
+            and self.t[self.i + 1][0] == "name"
+            and self.t[self.i + 2][:2] == ("sym", ":")
         ):
             kind.append(str(self.take()))
         if not kind: raise Err(f"line {self.t[self.i][2]}: a kind expected")

@@ -2740,18 +2740,18 @@ def symStoreBytes (s : Sym) (w n : Nat) (o x : Row) (k : Nat) : V Sym := do
 
 /-- Whether an `ensures` value syntactically routes to byte-level checking (`symEnsureFilled`,
 `symEnsureRange`, or `slist`/`written`) rather than a word-backed `symEnsureBytesW` check. -/
-def isByteEnsureValue (ctx : Ctx) : SExpr → Bool
-  | .list _ | .each _ _ _ _ => true
-  | .call f _ =>
+def isByteEnsureValue (ctx : Ctx) : Nat → SExpr → Bool
+  | 0, _ => false
+  | _, .list _ => true
+  | _, .each _ _ (.num 0) (.num hi) => decide (0 ≤ hi)
+  | fuel + 1, .bin op a b => op == "++" && isByteEnsureValue ctx fuel a && isByteEnsureValue ctx fuel b
+  | fuel + 1, .ifx _ a b => isByteEnsureValue ctx fuel a && isByteEnsureValue ctx fuel b
+  | fuel + 1, .call f _ =>
     if f == "len" || own.contains f then false
     else match findDef ctx.defs f with
-      | some d =>
-        match d.body with
-        | .each _ _ (.num 0) (.num hi) => decide (0 ≤ hi)
-        | .list _ => true
-        | _ => false
+      | some d => isByteEnsureValue ctx fuel d.body
       | none => false
-  | _ => false
+  | _, _ => false
 
 /-- Whether output run `w` is a write-only run whose contract gives a byte-list `ensures`
 (and no `ensuresw`), so scalar 4- and 8-byte stores record little-endian bytes in `s.wrote`. -/
@@ -2761,7 +2761,7 @@ def byteContract (ctx : Ctx) (w : Nat) : Bool :=
     !(ctx.contract.inouts.any fun e => e.2.1 == r) &&
     !(ctx.contract.fixeds.any fun e => e.2.1 == r) &&
     !(ctx.contract.ensuresW.any fun e => e.run == nm) &&
-    ctx.contract.ensures.any fun e => e.run == nm && isByteEnsureValue ctx e.value
+    ctx.contract.ensures.any fun e => e.run == nm && isByteEnsureValue ctx 8 e.value
   | none => false
 
 /-- Whether a 4- or 8-byte store to output run `w` at offset `o` records individual bytes in `s.wrote`. -/

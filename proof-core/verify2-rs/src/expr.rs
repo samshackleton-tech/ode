@@ -1603,7 +1603,9 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
             if let Some(kv) = w_known_or(st, r, &r_const(m.clone())) {
                 return Some(WVal::Num(kv));
             }
-            if !m.is_negative() && st.facts.plain(r) {
+            let r_nonneg = st.facts.plain(r)
+                || r_var_idx(r).is_some_and(|vi| st.word32_vars.contains(&vi));
+            if !m.is_negative() && r_nonneg {
                 let cm = r_const(m.clone());
                 if crate::step::disjoint_or(st, r, &cm) || crate::step::disjoint_or(st, &cm, r) {
                     return Some(WVal::Num(r_add(r, &cm)));
@@ -3030,10 +3032,12 @@ pub fn each_of<'a>(ctx: &'a FnCtx<'a>, f_name: &str, nargs: usize) -> Option<(&'
 }
 
 /// Evaluate an explicit byte-list specification expression (`list`, `++`, `ifx`, or non-`own` `def`
-/// call returning a list), matching `Core.lean:slist` + `numbers` (entailing `v >= 0` for each element).
+/// call returning a list), matching `Core.lean:slist` + `numbers` (entailing `v >= 0` for each element),
+/// while rejecting lists exceeding `max_len` incrementally to prevent exponential `++` blowup.
 pub fn eval_slist(
     ctx: &FnCtx<'_>,
     fuel: usize,
+    max_len: usize,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
     e: &SExpr,
@@ -3049,7 +3053,11 @@ pub fn eval_slist(
         .ok_or_else(|| "a list is expected".to_string())?;
     match head {
         "list" => {
-            let mut rows = Vec::with_capacity(items.len().saturating_sub(1));
+            let n = items.len().saturating_sub(1);
+            if n > max_len {
+                return Err("ensures list longer than output buffer".to_string());
+            }
+            let mut rows = Vec::with_capacity(n);
             for it in &items[1..] {
                 rows.push(eval_sexpr_num(ctx, it, env, st, Some(stream))?);
             }
@@ -3059,8 +3067,11 @@ pub fn eval_slist(
             Ok(rows)
         }
         "bin" if items.len() == 4 && items[1].as_atom() == Some("++") => {
-            let mut a = eval_slist(ctx, fuel - 1, env, st, &items[2], stream)?;
-            let b = eval_slist(ctx, fuel - 1, env, st, &items[3], stream)?;
+            let mut a = eval_slist(ctx, fuel - 1, max_len, env, st, &items[2], stream)?;
+            if a.len() > max_len {
+                return Err("ensures list longer than output buffer".to_string());
+            }
+            let b = eval_slist(ctx, fuel - 1, max_len - a.len(), env, st, &items[3], stream)?;
             a.extend(b);
             Ok(a)
         }
@@ -3068,6 +3079,7 @@ pub fn eval_slist(
             CondVal::Bool(taken) => eval_slist(
                 ctx,
                 fuel - 1,
+                max_len,
                 env,
                 st,
                 if taken { &items[2] } else { &items[3] },
@@ -3096,7 +3108,7 @@ pub fn eval_slist(
                 return Err(format!("{f_name} takes another number of things"));
             }
             let sub_env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(vs).collect();
-            eval_slist(ctx, fuel - 1, &sub_env, st, &def.body, stream)
+            eval_slist(ctx, fuel - 1, max_len, &sub_env, st, &def.body, stream)
         }
         _ => Err(format!("a list is expected in ensures: {e:?}")),
     }

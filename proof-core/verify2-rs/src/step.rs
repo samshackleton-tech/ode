@@ -427,7 +427,10 @@ pub fn sym_store_words(
     Err("word store address does not fall in an output buffer or active stack frame".to_string())
 }
 
-fn is_byte_ensure_value(ctx: &FnCtx<'_>, val_e: &SExpr) -> bool {
+fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool {
+    if fuel == 0 {
+        return false;
+    }
     let Some(items) = val_e.as_list() else {
         return false;
     };
@@ -435,7 +438,29 @@ fn is_byte_ensure_value(ctx: &FnCtx<'_>, val_e: &SExpr) -> bool {
         return false;
     };
     match head {
-        "list" | "each" => true,
+        "list" => true,
+        "each" => {
+            items.len() == 5
+                && items[3].as_list().map_or(false, |v| {
+                    v.len() == 2 && v[0].as_atom() == Some("num") && v[1].as_atom() == Some("0")
+                })
+                && items[4].as_list().map_or(false, |v| {
+                    v.len() == 2
+                        && v[0].as_atom() == Some("num")
+                        && v[1]
+                            .as_atom()
+                            .and_then(|s| parse_int(s).ok())
+                            .map_or(false, |n| !n.is_negative())
+                })
+        }
+        "bin" if items.len() == 4 && items[1].as_atom() == Some("++") => {
+            is_byte_ensure_value(ctx, fuel - 1, &items[2])
+                && is_byte_ensure_value(ctx, fuel - 1, &items[3])
+        }
+        "ifx" if items.len() == 4 => {
+            is_byte_ensure_value(ctx, fuel - 1, &items[2])
+                && is_byte_ensure_value(ctx, fuel - 1, &items[3])
+        }
         "call" => {
             let Some(fn_nm) = items.get(1).and_then(|x| x.as_atom()) else {
                 return false;
@@ -449,29 +474,7 @@ fn is_byte_ensure_value(ctx: &FnCtx<'_>, val_e: &SExpr) -> bool {
             let Some(def) = ctx.defs.get(fn_nm) else {
                 return false;
             };
-            let Some(bitems) = def.body.as_list() else {
-                return false;
-            };
-            match bitems.first().and_then(|x| x.as_atom()) {
-                Some("list") => true,
-                Some("each") => {
-                    bitems.len() == 5
-                        && bitems[3].as_list().map_or(false, |v| {
-                            v.len() == 2
-                                && v[0].as_atom() == Some("num")
-                                && v[1].as_atom() == Some("0")
-                        })
-                        && bitems[4].as_list().map_or(false, |v| {
-                            v.len() == 2
-                                && v[0].as_atom() == Some("num")
-                                && v[1]
-                                    .as_atom()
-                                    .and_then(|s| parse_int(s).ok())
-                                    .map_or(false, |n| !n.is_negative())
-                        })
-                }
-                _ => false,
-            }
+            is_byte_ensure_value(ctx, fuel - 1, &def.body)
         }
         _ => false,
     }
@@ -493,7 +496,7 @@ fn byte_contract(ctx: &FnCtx<'_>, w: usize) -> bool {
     ctx.fn_decl
         .ensures
         .iter()
-        .any(|(erun, _, _, eval_e)| erun == nm && is_byte_ensure_value(ctx, eval_e))
+        .any(|(erun, _, _, eval_e)| erun == nm && is_byte_ensure_value(ctx, 8, eval_e))
 }
 
 fn store_byte_mode(ctx: &FnCtx<'_>, w: usize, onm: &str, st: &SymState, off: &Row) -> bool {

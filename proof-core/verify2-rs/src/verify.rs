@@ -558,7 +558,7 @@ fn check_return_body(
             if let Some(ref rnm) = ctx.fn_decl.result {
                 ret_env.insert(rnm.clone(), SpecVal::Row(st_r.regs[&ctx.ret_reg].clone()));
             }
-            let rows = eval_slist(ctx, 100, &ret_env, st_r, val_e, stream)?;
+            let rows = eval_slist(ctx, 100, out_len, &ret_env, st_r, val_e, stream)?;
             let lo_v = eval_sexpr_num(ctx, lo_e, &ret_env, st_r, Some(stream))?;
             let hi_v = eval_sexpr_num(ctx, hi_e, &ret_env, st_r, Some(stream))?;
             let rlen = r_const_u64(rows.len() as u64);
@@ -2318,6 +2318,33 @@ i 8 12 .ret
         assert!(r2.is_err(), "expected wrong arity to be refused, got {r2:?}");
         assert!(r2.unwrap_err().contains("takes another number of things"));
         assert_eq!(s2.pos, 0, "must fail before popping `t hold`");
+
+        // Exponential `++` tree (`d20 = 2^20 = 1,048,576` elements) must bail out immediately
+        // when `max_len` (1) is exceeded rather than materializing 2^20 rows.
+        let mut exp_defs: HashMap<String, DefDecl> = HashMap::new();
+        exp_defs.insert(
+            "d0".to_string(),
+            DefDecl {
+                params: Vec::new(),
+                body: parse_sexpr("(list (num 0))").expect("d0"),
+            },
+        );
+        for k in 1..=20 {
+            let prev = format!("d{}", k - 1);
+            let body = parse_sexpr(&format!("(bin ++ (call {prev}) (call {prev}))")).expect("dk");
+            exp_defs.insert(format!("d{k}"), DefDecl { params: Vec::new(), body });
+        }
+        let mut ctx_exp = ctx;
+        ctx_exp.defs = &exp_defs;
+        let mut st_exp = SymState::default();
+        let mut s_exp = ProofStream::new(&[]);
+        let e_exp = parse_sexpr("(call d20)").expect("call d20");
+        let r_exp = eval_slist(&ctx_exp, 100, 1, &env, &mut st_exp, &e_exp, &mut s_exp);
+        assert!(r_exp.is_err(), "expected exponential concat blowup to be rejected");
+        assert!(
+            r_exp.unwrap_err().contains("ensures list longer than output buffer"),
+            "expected length-bound error"
+        );
     }
 }
 
