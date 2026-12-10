@@ -170,6 +170,9 @@ def is_unified(text):
     Inspects column-0 top-level lines only so indented lines inside legacy `fn ... as "..." { ... }`
     bodies are never misclassified.
     """
+    import ode2_parse
+    if ode2_parse.is_ode2_source(text):
+        return True
     has_unified_fn = False
     has_legacy_fn = False
     has_spec_def = False
@@ -1077,6 +1080,10 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                     im["extra_clauses"] = list(im["extra_clauses"]) + extra_dj
 
             def lower(on_stack=()):
+                _im_pres_all = bool(im.get("preserves_all") or fn_rec.get("preserves_all") or (
+                    isinstance(im.get("calling_text"), str) and "preserves_all" in im["calling_text"]
+                ))
+                _has_ret = bool(re.search(r"(?m)^\s*returns\b", fn_rec["clauses_text"]))
                 return ode_hl.lower_hl_block(
                     fn_rec["name"], raw_params, im["lines"], im["first_line"], arch,
                     src=src, fn_names=fn_names, data_names=data_by_arch.get(arch, set()),
@@ -1094,6 +1101,8 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                     fn_line=fn_rec["line"],
                     file_consts=file_consts,
                     spec_def_names=spec_def_names,
+                    preserves_all=_im_pres_all,
+                    has_return=_has_ret,
                 )
 
             # A function with a variable that has no register is lowered on, with one declaration after
@@ -1322,7 +1331,7 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                 )
                 if (
                     is_priv_helper
-                    and im["calling_text"] is None
+                    and (im["calling_text"] is None or "preserves_all" in str(im["calling_text"]))
                     and auto_call
                 ):
                     im["calling_text"] = auto_call
@@ -2776,7 +2785,17 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
       - `pretty_names`: {mangled_name: "alias.name"} for human-readable glossaries
     """
     import ode_lib
+    import ode2_parse
+    import ode2_lower
+    ode2_meta = None
+    if ode2_parse.is_ode2_source(text):
+        text, ode2_meta = ode2_lower.compile_ode2_to_lowered_source(text, src=src)
     root_parsed = _parse_single_unified(text, src)
+    if ode2_meta:
+        pa_fns = ode2_meta.get("preserves_all_fns") or set()
+        for f in root_parsed["fns"]:
+            if f["name"] in pa_fns:
+                f["preserves_all"] = True
     if not resolve_uses or not root_parsed["uses"]:
         all_inlines = [(arch, raw, lno) for arch, _, raw, lno in root_parsed["inlines"]]
         all_hl_inlines = list(root_parsed["hl_inlines"])

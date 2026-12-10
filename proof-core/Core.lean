@@ -1267,18 +1267,34 @@ def symLoadWordScalar (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV ×
 def FrameRun.callAt (fr : FrameRun) (idx : Row) : SCall :=
   ⟨fr.f, fr.args.map fun a => a.getD (.lin idx)⟩
 
+/-- Split a linear combination `x` into `(q, r)` with `ev ρ x = m * ev ρ q + ev ρ r`, pulling out
+every term whose coefficient is divisible by `m` (plus `constant / m`). -/
+def Lin.splitMod (x : Row) (m : Int) : Row × Row :=
+  (⟨Lin.strip (x.coeff.map fun c => if c % m == 0 then c / m else 0), x.constant / m⟩,
+   ⟨Lin.strip (x.coeff.map fun c => if c % m == 0 then 0 else c), x.constant % m⟩)
+
 /-- Pick the `FrameRun` covering entry-relative span `[off, off + size)` with compatible element width
-(`elemBytes = 1` for byte runs, or `elemBytes = size` for strided element runs). -/
+(`elemBytes = 1` for byte runs, or `elemBytes = size` for strided element runs via `Lin.splitMod`). -/
 def pickFrameRun (facts : List Row) (off : Row) (size : Nat) (runs : List FrameRun) : Option FrameRun :=
   let compat (fr : FrameRun) : Bool := fr.elemBytes == 1 || fr.elemBytes == size
-  match runs.find? fun fr =>
-      compat fr &&
-      decide (size ≤ fr.byteLen) &&
-      plain facts (Lin.sub off (Lin.const fr.off)) &&
-      plain facts (Lin.sub (Lin.const (fr.off + (fr.byteLen : Int) - (size : Int))) off) with
+  let inLo (fr : FrameRun) : Bool :=
+    let rel := Lin.sub off (Lin.const fr.off)
+    if fr.elemBytes == 1 then plain facts rel
+    else
+      let (q, rem) := Lin.splitMod rel (fr.elemBytes : Int)
+      rem.constant == 0 && rem.coeff.all (· == 0) && plain facts q
+  let inHi (fr : FrameRun) : Bool :=
+    if fr.elemBytes == 1 then
+      plain facts (Lin.sub (Lin.const (fr.off + (fr.byteLen : Int) - (size : Int))) off)
+    else
+      let rel := Lin.sub off (Lin.const fr.off)
+      let (q, rem) := Lin.splitMod rel (fr.elemBytes : Int)
+      rem.constant == 0 && rem.coeff.all (· == 0) &&
+      plain facts (Lin.sub (Lin.const ((fr.len : Int) - 1)) q)
+  match runs.find? fun fr => compat fr && decide (size ≤ fr.byteLen) && inLo fr && inHi fr with
   | some fr => some fr
   | none =>
-    match runs.find? fun fr => compat fr && plain facts (Lin.sub off (Lin.const fr.off)) with
+    match runs.find? fun fr => compat fr && inLo fr with
     | some fr => some fr
     | none => runs.find? compat
 
@@ -1325,12 +1341,6 @@ def holdFrameRunBytes (fr : FrameRun) (idx : Row) (s : Sym) : Nat → Row × Sym
     let (rv, s1) := holdCallRow s (fr.callAt idx) (some 256)
     let (hi, s2) := holdFrameRunBytes fr (Lin.add idx (Lin.const 1)) s1 n
     (Lin.add rv (Lin.scale 256 hi), s2)
-
-/-- Split a linear combination `x` into `(q, r)` with `ev ρ x = m * ev ρ q + ev ρ r`, pulling out
-every term whose coefficient is divisible by `m` (plus `constant / m`). -/
-def Lin.splitMod (x : Row) (m : Int) : Row × Row :=
-  (⟨Lin.strip (x.coeff.map fun c => if c % m == 0 then c / m else 0), x.constant / m⟩,
-   ⟨Lin.strip (x.coeff.map fun c => if c % m == 0 then 0 else c), x.constant % m⟩)
 
 def symLoadFrameRun (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
   if !(size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8) then

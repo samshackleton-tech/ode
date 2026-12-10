@@ -1247,6 +1247,13 @@ def allocate_vars(self):
         if extra_marshal_saved:
             self.has_calls = True
 
+    # Preserve any caller-requested extra registers (`calling { preserves_all }` or explicit preserves)
+    # by saving & restoring them in prologue/epilogue through the same `callee_saved` mechanism.
+    for r in getattr(self, "extra_preserves", ()):
+        if r not in ("rsp", "sp", "x30") and r not in callee_used_set:
+            callee_used_set.add(r)
+            self.callee_saved.append(r)
+
     # 4. Exact stack frame layout & alignment
     stack_var_bytes_total = max(0, off - buf_bytes_total)
     if self.arch == "x86_64":
@@ -1301,10 +1308,10 @@ def allocate_vars(self):
 
 
 
-def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers, self_name=None, self_preserved=()):
+def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers, self_name=None, self_preserved=(), has_return=True):
     """Return exact set of GPRs modified (and not restored) by `asm_lines`."""
     ret_reg = "x0" if arch == "arm64" else "rax"
-    clob = {ret_reg}
+    clob = {ret_reg} if has_return else set()
     saved = set(callee_saved)
     self_pres = set(self_preserved)
     reg_set = (set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL + ARM_CALLEE_SAVED)

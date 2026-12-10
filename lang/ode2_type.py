@@ -1,0 +1,716 @@
+#!/usr/bin/env python3
+"""Ode 2.0 static type, refinement, capability, and contract-boundary `trace` pass (Layers 0-1).
+
+Provides 1 ms static feedback and produces a `TypedModule` with resolved struct layouts, SoA
+metadata, contract obligations, and trace-clean parameter sets for `ode2_lower.py`.
+Bob's verifier never relies on this pass: every contract obligation is lowered into `.ocl` and
+independently verified on native ELF instructions by Lean `odeverify` and Rust `ode-verify2`.
+"""
+from dataclasses import dataclass, field
+import copy
+from ode2_parse import (
+    FileAst, UseDecl, ConstDecl, TypeDecl, StructDecl, FieldDecl, SpecFnDecl, FnDecl,
+    ContractClause, Param, RetSpec,
+    TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
+    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt, UnrollStmt,
+    JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
+    IntLit, BoolLit, StrLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
+    FieldExpr, IfExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr,
+)
+from ode2_proto import eval_const_int
+
+
+class Ode2TypeErr(Exception):
+    """Static type, refinement, capability, or trace-boundary error in Ode 2.0."""
+
+
+INT_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
+INT_BYTES = {"u8": 1, "u16": 2, "u32": 4, "u64": 8}
+
+
+@dataclass
+class FieldLayout:
+    name: str
+    ty: TypeRef
+    offset: int
+    size: int
+    elem_bytes: int            # 1, 2, 4, or 8 for scalar fields
+
+
+@dataclass
+class StructLayout:
+    name: str
+    decl: StructDecl
+    idx_params: list           # [IdxParam]
+    fields: list               # [FieldLayout]
+    field_map: dict            # name -> FieldLayout
+    total_bytes: int
+    align: int
+    all_scalar: bool           # True if every field is bool or u8..u64
+
+
+@dataclass
+class TypedModule:
+    file_ast: FileAst
+    consts: dict               # name -> int
+    type_aliases: dict         # name -> TypeDecl
+    structs: dict              # name -> StructLayout
+    spec_fns: dict             # name -> SpecFnDecl
+    fns: dict                  # name -> FnDecl
+    fn_order: list             # [FnDecl]
+    spec_order: list           # [SpecFnDecl]
+    use_aliases: set           # {alias}
+    fn_trace_params: dict      # fn_name -> [param_name_or_len]
+    fn_local_types: dict       # fn_name -> {var_name: TypeRef}
+    fn_soa_arrays: dict        # fn_name -> {var_name: (StructLayout, count)}
+    fn_frame_vars: dict        # fn_name -> {var_name: (StorageSpec, TypeRef)}
+    mod_maps: dict = field(default_factory=dict)
+
+
+def _subst_idx_expr(expr, idx_env):
+    if expr is None or not idx_env:
+        return expr
+    if isinstance(expr, IdentExpr) and expr.name in idx_env:
+        return copy.deepcopy(idx_env[expr.name])
+    if isinstance(expr, BinExpr):
+        return BinExpr(op=expr.op, lhs=_subst_idx_expr(expr.lhs, idx_env), rhs=_subst_idx_expr(expr.rhs, idx_env), line=expr.line)
+    if isinstance(expr, UnaryExpr):
+        return UnaryExpr(op=expr.op, expr=_subst_idx_expr(expr.expr, idx_env), line=expr.line)
+    return expr
+
+
+def _subst_idx_type(ty, idx_env):
+    if ty is None or not idx_env:
+        return ty
+    if isinstance(ty, TypeRef):
+        return TypeRef(base=_subst_idx_type(ty.base, idx_env), trace=ty.trace, align=ty.align, line=ty.line)
+    if isinstance(ty, IntType):
+        return IntType(name=ty.name, lo=_subst_idx_expr(ty.lo, idx_env), hi=_subst_idx_expr(ty.hi, idx_env), inclusive=ty.inclusive, line=ty.line)
+    if isinstance(ty, ArrayType):
+        return ArrayType(elem=_subst_idx_type(ty.elem, idx_env), length=_subst_idx_expr(ty.length, idx_env), line=ty.line)
+    if isinstance(ty, SliceType):
+        return SliceType(elem=_subst_idx_type(ty.elem, idx_env), line=ty.line)
+    if isinstance(ty, RefType):
+        return RefType(mode=ty.mode, inner=_subst_idx_type(ty.inner, idx_env), exit_type=_subst_idx_type(ty.exit_type, idx_env), line=ty.line)
+    if isinstance(ty, NamedType):
+        return NamedType(name=ty.name, idx_args=[_subst_idx_expr(a, idx_env) for a in ty.idx_args], line=ty.line)
+    if isinstance(ty, PredType):
+        return PredType(var=ty.var, base=_subst_idx_type(ty.base, idx_env), pred=_subst_idx_expr(ty.pred, idx_env), line=ty.line)
+    return ty
+
+
+def resolve_type_alias(ty, aliases, consts, src, depth=0):
+    if depth > 16:
+        raise Ode2TypeErr(f"{src}: line {ty.line}: cyclic `type` alias expansion")
+    if isinstance(ty, TypeRef):
+        if isinstance(ty.base, NamedType) and ty.base.name in aliases:
+            td = aliases[ty.base.name]
+            if len(ty.base.idx_args) != len(td.idx_params):
+                raise Ode2TypeErr(f"{src}: line {ty.line}: type `{td.name}` expects {len(td.idx_params)} index args, got {len(ty.base.idx_args)}")
+            idx_env = {p.name: a for p, a in zip(td.idx_params, ty.base.idx_args)}
+            expanded = _subst_idx_type(td.ty, idx_env)
+            merged = TypeRef(base=expanded.base, trace=(ty.trace or expanded.trace), align=(ty.align or expanded.align), line=ty.line)
+            return resolve_type_alias(merged, aliases, consts, src, depth + 1)
+        b = ty.base
+        if isinstance(b, ArrayType):
+            return TypeRef(base=ArrayType(elem=resolve_type_alias(b.elem, aliases, consts, src, depth + 1), length=b.length, line=b.line), trace=ty.trace, align=ty.align, line=ty.line)
+        if isinstance(b, SliceType):
+            return TypeRef(base=SliceType(elem=resolve_type_alias(b.elem, aliases, consts, src, depth + 1), line=b.line), trace=ty.trace, align=ty.align, line=ty.line)
+        if isinstance(b, RefType):
+            return TypeRef(
+                base=RefType(
+                    mode=b.mode,
+                    inner=resolve_type_alias(b.inner, aliases, consts, src, depth + 1),
+                    exit_type=(resolve_type_alias(b.exit_type, aliases, consts, src, depth + 1) if b.exit_type else None),
+                    line=b.line,
+                ),
+                trace=ty.trace, align=ty.align, line=ty.line,
+            )
+    return ty
+
+
+def type_byte_size(ty, structs, consts, src):
+    """Return `(byte_size, natural_align, elem_bytes)` for any flat Data type."""
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    if isinstance(b, PrimType):
+        if b.name == "bool": return 1, 1, 1
+        if b.name == "u32x4": return 16, 16, 4
+        if b.name == "u32x16": return 64, 64, 4
+        if b.name == "nat":
+            raise Ode2TypeErr(f"{src}: line {b.line}: `nat` is a specification-only type and has no machine byte size")
+    if isinstance(b, IntType):
+        sz = INT_BYTES[b.name]
+        return sz, sz, sz
+    if isinstance(b, PredType):
+        return type_byte_size(b.base, structs, consts, src)
+    if isinstance(b, ArrayType):
+        n = eval_const_int(b.length, consts, src)
+        if n is None or n <= 0:
+            raise Ode2TypeErr(f"{src}: line {b.line}: array length must be a positive compile-time constant")
+        esz, eal, eeb = type_byte_size(b.elem, structs, consts, src)
+        return n * esz, max(eal, ty.align if isinstance(ty, TypeRef) else 0), eeb
+    if isinstance(b, NamedType):
+        if b.name not in structs:
+            raise Ode2TypeErr(f"{src}: line {b.line}: unknown type `{b.name}`")
+        sl = structs[b.name]
+        return sl.total_bytes, sl.align, sl.align
+    raise Ode2TypeErr(f"{src}: line {getattr(b, 'line', 1)}: type `{b}` does not have a fixed flat byte layout")
+
+
+def _scalar_bounds(ty, consts, src):
+    """Return `(lo, hi_excl)` integer bounds for a scalar type (`u8..u64`, `bool`, `{x: T | P}`), or None."""
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    if isinstance(b, PredType):
+        b = b.base
+    if isinstance(b, PrimType) and b.name == "bool":
+        return (0, 2)
+    if isinstance(b, IntType):
+        lo = 0
+        hi = 1 << INT_BITS[b.name]
+        if b.lo is not None:
+            v = eval_const_int(b.lo, consts, src)
+            if v is not None:
+                lo = max(lo, v)
+        if b.hi is not None:
+            v = eval_const_int(b.hi, consts, src)
+            if v is not None:
+                hi = min(hi, v + 1 if b.inclusive else v)
+        return (lo, hi)
+    return None
+
+
+def _expr_calls_name(expr, target_name):
+    if expr is None:
+        return False
+    if isinstance(expr, CallExpr):
+        if isinstance(expr.callee, IdentExpr) and expr.callee.name == target_name:
+            return True
+        return _expr_calls_name(expr.callee, target_name) or any(_expr_calls_name(a, target_name) for a in expr.args)
+    if isinstance(expr, BinExpr):
+        return _expr_calls_name(expr.lhs, target_name) or _expr_calls_name(expr.rhs, target_name)
+    if isinstance(expr, UnaryExpr):
+        return _expr_calls_name(expr.expr, target_name)
+    if isinstance(expr, IndexExpr):
+        return _expr_calls_name(expr.base, target_name) or _expr_calls_name(expr.idx, target_name)
+    if isinstance(expr, SliceExpr):
+        return _expr_calls_name(expr.base, target_name) or _expr_calls_name(expr.lo, target_name) or _expr_calls_name(expr.hi, target_name)
+    if isinstance(expr, FieldExpr):
+        return _expr_calls_name(expr.base, target_name)
+    if isinstance(expr, IfExpr):
+        return _expr_calls_name(expr.cond, target_name) or _block_calls_name(expr.then_blk, target_name) or (
+            _expr_calls_name(expr.else_blk, target_name) if isinstance(expr.else_blk, IfExpr) else _block_calls_name(expr.else_blk, target_name)
+        )
+    if isinstance(expr, CompExpr):
+        return _expr_calls_name(expr.body, target_name) or _expr_calls_name(expr.lo, target_name) or _expr_calls_name(expr.hi, target_name)
+    if isinstance(expr, ListExpr):
+        return any(_expr_calls_name(e, target_name) for e in expr.elems)
+    return False
+
+
+def _block_calls_name(blk, target_name):
+    if blk is None:
+        return False
+    for st in blk.stmts:
+        if isinstance(st, LetStmt) and _expr_calls_name(st.expr, target_name):
+            return True
+        if isinstance(st, ExprStmt) and _expr_calls_name(st.expr, target_name):
+            return True
+    return _expr_calls_name(blk.tail_expr, target_name)
+
+
+def _has_mutable_cap(ty):
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    return isinstance(b, RefType) and b.mode in ("out", "mut")
+
+
+def _is_trace_type(ty):
+    if not isinstance(ty, TypeRef):
+        return False
+    if ty.trace:
+        return True
+    b = ty.base
+    if isinstance(b, RefType):
+        return _is_trace_type(b.inner)
+    if isinstance(b, (ArrayType, SliceType)):
+        return _is_trace_type(b.elem)
+    return False
+
+
+def _base_struct_name(ty):
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    if isinstance(b, RefType):
+        return _base_struct_name(b.inner)
+    if isinstance(b, NamedType):
+        return b.name
+    return None
+
+
+def _check_old_usage(expr, mut_params, in_ensures, src):
+    if expr is None:
+        return
+    if isinstance(expr, OldExpr):
+        if not in_ensures:
+            raise Ode2TypeErr(f"{src}: line {expr.line}: `old(...)` is only allowed in `ensures` and loop `invariant` clauses")
+        root = expr.expr
+        while isinstance(root, (FieldExpr, IndexExpr, SliceExpr)):
+            root = root.base
+        if not isinstance(root, IdentExpr) or root.name not in mut_params:
+            raise Ode2TypeErr(f"{src}: line {expr.line}: `old(...)` can only refer to a `&mut` parameter")
+        return
+    if isinstance(expr, BinExpr):
+        _check_old_usage(expr.lhs, mut_params, in_ensures, src)
+        _check_old_usage(expr.rhs, mut_params, in_ensures, src)
+    elif isinstance(expr, UnaryExpr):
+        _check_old_usage(expr.expr, mut_params, in_ensures, src)
+    elif isinstance(expr, CallExpr):
+        _check_old_usage(expr.callee, mut_params, in_ensures, src)
+        for a in expr.args:
+            _check_old_usage(a, mut_params, in_ensures, src)
+    elif isinstance(expr, IndexExpr):
+        _check_old_usage(expr.base, mut_params, in_ensures, src)
+        _check_old_usage(expr.idx, mut_params, in_ensures, src)
+    elif isinstance(expr, SliceExpr):
+        _check_old_usage(expr.base, mut_params, in_ensures, src)
+        _check_old_usage(expr.lo, mut_params, in_ensures, src)
+        _check_old_usage(expr.hi, mut_params, in_ensures, src)
+    elif isinstance(expr, FieldExpr):
+        _check_old_usage(expr.base, mut_params, in_ensures, src)
+    elif isinstance(expr, CompExpr):
+        _check_old_usage(expr.body, mut_params, in_ensures, src)
+    elif isinstance(expr, ListExpr):
+        for e in expr.elems:
+            _check_old_usage(e, mut_params, in_ensures, src)
+
+
+def _expr_is_trace_clean(expr, clean_vars, structs, fn_trace_ret):
+    """Conservative local trace-cleanliness check for immediate 1 ms boundary diagnostics."""
+    if expr is None or isinstance(expr, (IntLit, BoolLit)):
+        return True
+    if isinstance(expr, IdentExpr):
+        return expr.name in clean_vars
+    if isinstance(expr, UnaryExpr):
+        return _expr_is_trace_clean(expr.expr, clean_vars, structs, fn_trace_ret)
+    if isinstance(expr, BinExpr):
+        return _expr_is_trace_clean(expr.lhs, clean_vars, structs, fn_trace_ret) and _expr_is_trace_clean(expr.rhs, clean_vars, structs, fn_trace_ret)
+    if isinstance(expr, FieldExpr):
+        if expr.field == "len":
+            return True
+        return _expr_is_trace_clean(expr.base, clean_vars, structs, fn_trace_ret)
+    if isinstance(expr, IndexExpr):
+        return _expr_is_trace_clean(expr.base, clean_vars, structs, fn_trace_ret) and _expr_is_trace_clean(expr.idx, clean_vars, structs, fn_trace_ret)
+    if isinstance(expr, CallExpr):
+        if isinstance(expr.callee, IdentExpr):
+            nm = expr.callee.name
+            if nm in ("u8", "u16", "u32", "u64", "rotl", "rotr", "select"):
+                return all(_expr_is_trace_clean(a, clean_vars, structs, fn_trace_ret) for a in expr.args)
+            if nm in fn_trace_ret and fn_trace_ret[nm]:
+                return True
+        return all(_expr_is_trace_clean(a, clean_vars, structs, fn_trace_ret) for a in expr.args)
+    return True
+
+
+def _narrow_from_cond(cond, bounds, consts, src):
+    """Extract `(then_bounds, else_bounds)` from `x < K`, `x <= K`, `x == K`."""
+    t_b = dict(bounds)
+    e_b = dict(bounds)
+    if isinstance(cond, BinExpr) and isinstance(cond.lhs, IdentExpr):
+        v = eval_const_int(cond.rhs, consts, src)
+        if v is not None:
+            nm = cond.lhs.name
+            cur_lo, cur_hi = bounds.get(nm, (0, 1 << 64))
+            if cond.op == "<":
+                t_b[nm] = (cur_lo, min(cur_hi, v))
+                e_b[nm] = (max(cur_lo, v), cur_hi)
+            elif cond.op == "<=":
+                t_b[nm] = (cur_lo, min(cur_hi, v + 1))
+                e_b[nm] = (max(cur_lo, v + 1), cur_hi)
+            elif cond.op == "==":
+                t_b[nm] = (v, v + 1)
+    return t_b, e_b
+
+
+def _expr_bounds(expr, env_types, bounds, consts, src):
+    if isinstance(expr, IntLit):
+        return (expr.value, expr.value + 1)
+    if isinstance(expr, BoolLit):
+        return (0, 2)
+    if isinstance(expr, IdentExpr):
+        if expr.name in bounds:
+            return bounds[expr.name]
+        if expr.name in consts:
+            c = consts[expr.name]
+            return (c, c + 1)
+        if expr.name in env_types:
+            return _scalar_bounds(env_types[expr.name], consts, src)
+    if isinstance(expr, CallExpr) and isinstance(expr.callee, IdentExpr):
+        nm = expr.callee.name
+        if nm in INT_BITS:
+            return (0, 1 << INT_BITS[nm])
+    if isinstance(expr, BinExpr) and expr.op == "&":
+        r = eval_const_int(expr.rhs, consts, src)
+        if r is not None and r >= 0:
+            return (0, r + 1)
+    return None
+
+
+def _check_no_silent_narrow(dst_ty, expr, env_types, bounds, consts, src, line, what):
+    b = dst_ty.base if isinstance(dst_ty, TypeRef) else dst_ty
+    if isinstance(b, PredType):
+        b = b.base
+    if not isinstance(b, IntType) or b.name == "u64":
+        return
+    dst_max = 1 << INT_BITS[b.name]
+    eb = _expr_bounds(expr, env_types, bounds, consts, src)
+    if eb is not None and eb[1] > dst_max:
+        if isinstance(expr, IdentExpr) and expr.name in env_types:
+            sb = env_types[expr.name].base
+            if isinstance(sb, IntType) and INT_BITS[sb.name] > INT_BITS[b.name]:
+                raise Ode2TypeErr(
+                    f"{src}: line {line}: cannot silently narrow `{sb.name}` to `{b.name}` in {what}; "
+                    f"write `{b.name}({expr.name})` explicitly or narrow `{expr.name}` under `if {expr.name} < {dst_max}`"
+                )
+
+
+def _check_call_aliasing(call, src):
+    """Enforce capability exclusivity: no variable may appear twice if either use is `&out` or `&mut`."""
+    seen = {}
+    for a in call.args:
+        if isinstance(a, RefExpr):
+            root = a.expr
+            while isinstance(root, (FieldExpr, IndexExpr, SliceExpr)):
+                root = root.base
+            if isinstance(root, IdentExpr):
+                nm = root.name
+                prev = seen.get(nm)
+                if prev is not None and (prev in ("out", "mut") or a.mode in ("out", "mut")):
+                    raise Ode2TypeErr(
+                        f"{src}: line {call.line}: capability aliasing violation on `{nm}` "
+                        f"(`&{prev}` and `&{a.mode}` passed to the same call)"
+                    )
+                seen[nm] = a.mode
+
+
+def _infer_expr_type(expr, env_types, tm):
+    if isinstance(expr, BoolLit):
+        return TypeRef(base=PrimType("bool", expr.line), trace=True, line=expr.line)
+    if isinstance(expr, IntLit):
+        return TypeRef(base=IntType("u64", line=expr.line), trace=True, line=expr.line)
+    if isinstance(expr, IdentExpr):
+        return env_types.get(expr.name)
+    if isinstance(expr, FieldExpr):
+        if expr.field == "len":
+            return TypeRef(base=IntType("u64", line=expr.line), trace=True, line=expr.line)
+        bt = _infer_expr_type(expr.base, env_types, tm)
+        sn = _base_struct_name(bt)
+        if sn and sn in tm.structs and expr.field in tm.structs[sn].field_map:
+            return tm.structs[sn].field_map[expr.field].ty
+    if isinstance(expr, IndexExpr):
+        bt = _infer_expr_type(expr.base, env_types, tm)
+        if bt is not None:
+            inner = bt.base.inner.base if isinstance(bt.base, RefType) else bt.base
+            if isinstance(inner, (ArrayType, SliceType)):
+                return inner.elem
+    if isinstance(expr, CallExpr) and isinstance(expr.callee, IdentExpr):
+        nm = expr.callee.name
+        if nm in INT_BITS:
+            return TypeRef(base=IntType(nm, line=expr.line), line=expr.line)
+        if nm in tm.fns and tm.fns[nm].ret is not None:
+            return tm.fns[nm].ret.ty
+    return None
+
+
+def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_caps, mut_caps, has_reveal, src):
+    local_types = dict(env_types)
+    soa_arrays = {}
+    frame_vars = {}
+
+    def _check_expr_caps(expr, ro, outs, cl, has_rev, line):
+        if expr is None:
+            return
+        if isinstance(expr, CallExpr):
+            _check_call_aliasing(expr, src)
+            for a in expr.args:
+                if isinstance(a, RefExpr):
+                    root = a.expr
+                    while isinstance(root, (FieldExpr, IndexExpr, SliceExpr)):
+                        root = root.base
+                    if isinstance(root, IdentExpr):
+                        if a.mode in ("out", "mut") and root.name in ro:
+                            raise Ode2TypeErr(f"{src}: line {a.line}: cannot pass read-only `&` `{root.name}` as `&{a.mode}`")
+                else:
+                    _check_expr_caps(a, ro, outs, cl, has_rev, line)
+        elif isinstance(expr, IndexExpr):
+            root = expr.base
+            while isinstance(root, (FieldExpr, IndexExpr)):
+                root = root.base
+            if isinstance(root, IdentExpr) and root.name in outs:
+                raise Ode2TypeErr(f"{src}: line {expr.line}: cannot read write-only `&out` parameter `{root.name}`")
+            if not has_rev and not _expr_is_trace_clean(expr.idx, cl, tm.structs, tm.fn_trace_params):
+                raise Ode2TypeErr(f"{src}: line {expr.line}: index expression may depend on oblivious values kept out of the trace")
+            _check_expr_caps(expr.base, ro, outs, cl, has_rev, line)
+            _check_expr_caps(expr.idx, ro, outs, cl, has_rev, line)
+        elif isinstance(expr, FieldExpr):
+            if isinstance(expr.base, IdentExpr) and expr.base.name in outs and expr.field != "len":
+                raise Ode2TypeErr(f"{src}: line {expr.line}: cannot read write-only `&out` parameter `{expr.base.name}`")
+            _check_expr_caps(expr.base, ro, outs, cl, has_rev, line)
+        elif isinstance(expr, BinExpr):
+            _check_expr_caps(expr.lhs, ro, outs, cl, has_rev, line)
+            _check_expr_caps(expr.rhs, ro, outs, cl, has_rev, line)
+        elif isinstance(expr, UnaryExpr):
+            _check_expr_caps(expr.expr, ro, outs, cl, has_rev, line)
+
+    def walk_block(blk, l_env, l_bounds, l_clean):
+        cur_env = dict(l_env)
+        cur_b = dict(l_bounds)
+        cur_cl = set(l_clean)
+        for st in blk.stmts:
+            if isinstance(st, LetStmt):
+                if st.ty is not None:
+                    rty = resolve_type_alias(st.ty, tm.type_aliases, tm.consts, src)
+                    st.ty = rty
+                    _check_no_silent_narrow(rty, st.expr, cur_env, cur_b, tm.consts, src, st.line, f"`let {st.name}`")
+                    cur_env[st.name] = rty
+                    local_types[st.name] = rty
+                    sb = _scalar_bounds(rty, tm.consts, src)
+                    if sb:
+                        cur_b[st.name] = sb
+                    if _is_trace_type(rty) or _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_params):
+                        cur_cl.add(st.name)
+                else:
+                    inferred = _infer_expr_type(st.expr, cur_env, tm)
+                    if inferred is not None:
+                        cur_env[st.name] = inferred
+                        local_types[st.name] = inferred
+                        sb = _scalar_bounds(inferred, tm.consts, src)
+                        if sb:
+                            cur_b[st.name] = sb
+                    if _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_params):
+                        cur_cl.add(st.name)
+                if st.storage is not None:
+                    frame_vars[st.name] = (st.storage, cur_env.get(st.name))
+                _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
+            elif isinstance(st, VarStmt):
+                rty = resolve_type_alias(st.ty, tm.type_aliases, tm.consts, src)
+                st.ty = rty
+                cur_env[st.name] = rty
+                local_types[st.name] = rty
+                sb = _scalar_bounds(rty, tm.consts, src)
+                if sb:
+                    cur_b[st.name] = sb
+                if _is_trace_type(rty) or (st.init is not None and _expr_is_trace_clean(st.init, cur_cl, tm.structs, tm.fn_trace_params)):
+                    cur_cl.add(st.name)
+                if st.init is not None:
+                    _check_no_silent_narrow(rty, st.init, cur_env, cur_b, tm.consts, src, st.line, f"`var {st.name}`")
+                    _check_expr_caps(st.init, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
+                if isinstance(rty.base, ArrayType) and isinstance(rty.base.elem.base, NamedType) and rty.base.elem.base.name in tm.structs:
+                    n = eval_const_int(rty.base.length, tm.consts, src)
+                    if n is None or n <= 0:
+                        raise Ode2TypeErr(f"{src}: line {st.line}: array `{st.name}` length must be a positive constant")
+                    sl = tm.structs[rty.base.elem.base.name]
+                    soa_arrays[st.name] = (sl, n)
+                if st.storage is not None:
+                    frame_vars[st.name] = (st.storage, rty)
+            elif isinstance(st, AssignStmt):
+                root = st.target
+                while isinstance(root, (FieldExpr, IndexExpr)):
+                    root = root.base
+                if isinstance(root, IdentExpr) and root.name in readonly_caps:
+                    raise Ode2TypeErr(f"{src}: line {st.line}: cannot mutate read-only capability `&` parameter `{root.name}`")
+                if isinstance(st.target, IdentExpr) and st.target.name in cur_env:
+                    _check_no_silent_narrow(cur_env[st.target.name], st.expr, cur_env, cur_b, tm.consts, src, st.line, f"assignment to `{st.target.name}`")
+                if isinstance(st.target, IndexExpr):
+                    if not has_reveal and not _expr_is_trace_clean(st.target.idx, cur_cl, tm.structs, tm.fn_trace_params):
+                        raise Ode2TypeErr(
+                            f"{src}: line {st.line}: index expression may depend on oblivious values kept out of the trace "
+                            f"(mark parameter `trace T` or declare `reveal`)"
+                        )
+                _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
+                if isinstance(st.target, IdentExpr) and not _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_params):
+                    cur_cl.discard(st.target.name)
+            elif isinstance(st, ExprStmt):
+                _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
+            elif isinstance(st, IfStmt):
+                if not has_reveal and not _expr_is_trace_clean(st.cond, cur_cl, tm.structs, tm.fn_trace_params):
+                    raise Ode2TypeErr(
+                        f"{src}: line {st.line}: branch condition may depend on oblivious values kept out of the trace "
+                        f"(mark parameter `trace T` or use branchless `select(...)` / `reveal`)"
+                    )
+                _check_expr_caps(st.cond, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
+                tb, eb = _narrow_from_cond(st.cond, cur_b, tm.consts, src)
+                walk_block(st.then_blk, cur_env, tb, cur_cl)
+                if isinstance(st.else_blk, IfStmt):
+                    walk_block(Block(stmts=[st.else_blk], line=st.else_blk.line), cur_env, eb, cur_cl)
+                elif isinstance(st.else_blk, Block):
+                    walk_block(st.else_blk, cur_env, eb, cur_cl)
+            elif isinstance(st, ForStmt):
+                if not has_reveal and (not _expr_is_trace_clean(st.lo, cur_cl, tm.structs, tm.fn_trace_params) or not _expr_is_trace_clean(st.hi, cur_cl, tm.structs, tm.fn_trace_params)):
+                    raise Ode2TypeErr(f"{src}: line {st.line}: `for` loop bounds must be `trace`-authorized")
+                f_env = dict(cur_env)
+                f_env[st.var] = TypeRef(base=IntType(name="u64", line=st.line), trace=True, line=st.line)
+                f_cl = set(cur_cl) | {st.var}
+                for inv in st.invariants:
+                    _check_old_usage(inv, mut_caps, True, src)
+                walk_block(st.body, f_env, cur_b, f_cl)
+            elif isinstance(st, WhileStmt):
+                if st.decreases is None:
+                    raise Ode2TypeErr(f"{src}: line {st.line}: `while` loop must declare a `decreases` measure (Layer 1 totality)")
+                if not has_reveal and not _expr_is_trace_clean(st.cond, cur_cl, tm.structs, tm.fn_trace_params):
+                    raise Ode2TypeErr(f"{src}: line {st.line}: `while` loop condition may depend on oblivious values kept out of the trace")
+                for inv in st.invariants:
+                    _check_old_usage(inv, mut_caps, True, src)
+                walk_block(st.body, cur_env, cur_b, cur_cl)
+            elif isinstance(st, UnrollStmt):
+                u_env = dict(cur_env)
+                u_env[st.var] = TypeRef(base=IntType(name="u64", line=st.line), trace=True, line=st.line)
+                walk_block(st.body, u_env, cur_b, set(cur_cl) | {st.var})
+            elif isinstance(st, ReturnStmt):
+                if st.expr is not None:
+                    _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
+            elif isinstance(st, TargetBlockStmt):
+                walk_block(st.body, cur_env, cur_b, cur_cl)
+            elif isinstance(st, Block):
+                walk_block(st, cur_env, cur_b, cur_cl)
+
+    walk_block(fn.body, env_types, bounds, clean_vars)
+    return local_types, soa_arrays, frame_vars
+
+
+def check_module(file_ast, mod_maps=None):
+    """Typecheck a staged `FileAst` (Layers 0-1) and build a `TypedModule`."""
+    src = file_ast.src
+    consts = {}
+    type_aliases = {}
+    structs = {}
+    spec_fns = {}
+    fns = {}
+    fn_order = []
+    spec_order = []
+    use_aliases = {u.alias for u in file_ast.uses}
+
+    for it in file_ast.items:
+        if isinstance(it, ConstDecl):
+            v = eval_const_int(it.expr, consts, src)
+            if v is None:
+                raise Ode2TypeErr(f"{src}: line {it.line}: `const {it.name}` value is not a compile-time integer constant")
+            consts[it.name] = v
+        elif isinstance(it, TypeDecl):
+            if it.name in type_aliases:
+                raise Ode2TypeErr(f"{src}: line {it.line}: duplicate `type {it.name}`")
+            type_aliases[it.name] = it
+
+    for it in file_ast.items:
+        if isinstance(it, StructDecl):
+            if it.name in structs:
+                raise Ode2TypeErr(f"{src}: line {it.line}: duplicate `struct {it.name}`")
+            fls = []
+            fmap = {}
+            off = 0
+            max_al = 1
+            all_sc = True
+            for fd in it.fields:
+                rty = resolve_type_alias(fd.ty, type_aliases, consts, src)
+                fd.ty = rty
+                if _has_mutable_cap(rty) or isinstance(rty.base, RefType):
+                    raise Ode2TypeErr(f"{src}: line {fd.line}: struct `{it.name}` field `{fd.name}` cannot hold a capability reference in Layer 1")
+                sz, al, eb = type_byte_size(rty, structs, consts, src)
+                if off % al != 0:
+                    off = (off + al - 1) // al * al
+                fl = FieldLayout(name=fd.name, ty=rty, offset=off, size=sz, elem_bytes=eb)
+                fls.append(fl)
+                fmap[fd.name] = fl
+                off += sz
+                max_al = max(max_al, al)
+                b = rty.base.base if isinstance(rty.base, PredType) else rty.base
+                if not (isinstance(b, IntType) or (isinstance(b, PrimType) and b.name == "bool")):
+                    all_sc = False
+            tot = ((off + max_al - 1) // max_al * max_al) if off > 0 else 0
+            structs[it.name] = StructLayout(
+                name=it.name, decl=it, idx_params=it.idx_params, fields=fls,
+                field_map=fmap, total_bytes=tot, align=max_al, all_scalar=all_sc,
+            )
+
+    for it in file_ast.items:
+        if isinstance(it, SpecFnDecl):
+            if it.name in spec_fns:
+                raise Ode2TypeErr(f"{src}: line {it.line}: duplicate `spec fn {it.name}`")
+            for p in it.params:
+                p.ty = resolve_type_alias(p.ty, type_aliases, consts, src)
+                if _has_mutable_cap(p.ty):
+                    raise Ode2TypeErr(f"{src}: line {p.line}: `spec fn {it.name}` parameter `{p.name}` cannot be `&out` or `&mut` (Layer 0 is pure)")
+            it.ret_ty = resolve_type_alias(it.ret_ty, type_aliases, consts, src)
+            if _block_calls_name(it.body, it.name) and it.decreases is None:
+                raise Ode2TypeErr(f"{src}: line {it.line}: recursive `spec fn {it.name}` must declare a `decreases` measure (Layer 0 totality)")
+            spec_fns[it.name] = it
+            spec_order.append(it)
+        elif isinstance(it, FnDecl):
+            if it.name in fns:
+                raise Ode2TypeErr(f"{src}: line {it.line}: duplicate `fn {it.name}`")
+            if not any(cl.kind == "ensures" for cl in it.contracts):
+                raise Ode2TypeErr(f"{src}: line {it.line}: callable `fn {it.name}` must declare an `ensures` contract")
+            for p in it.params:
+                p.ty = resolve_type_alias(p.ty, type_aliases, consts, src)
+                if isinstance(p.ty.base, RefType) and p.ty.base.exit_type is not None:
+                    en = _base_struct_name(p.ty.base.inner)
+                    ex = _base_struct_name(p.ty.base.exit_type)
+                    if en != ex:
+                        raise Ode2TypeErr(f"{src}: line {p.line}: strong update `&mut ... ~> ...` on `{p.name}` must preserve base type (`{en}` vs `{ex}`)")
+            if it.ret is not None:
+                it.ret.ty = resolve_type_alias(it.ret.ty, type_aliases, consts, src)
+            fns[it.name] = it
+            fn_order.append(it)
+
+    tm = TypedModule(
+        file_ast=file_ast, consts=consts, type_aliases=type_aliases, structs=structs,
+        spec_fns=spec_fns, fns=fns, fn_order=fn_order, spec_order=spec_order,
+        use_aliases=use_aliases, fn_trace_params={}, fn_local_types={},
+        fn_soa_arrays={}, fn_frame_vars={}, mod_maps=dict(mod_maps or {}),
+    )
+
+    for fn in fn_order:
+        env_types = {}
+        bounds = {}
+        clean_vars = set()
+        ro_caps = set()
+        out_caps = set()
+        mut_caps = set()
+        trace_list = []
+
+        for p in fn.params:
+            env_types[p.name] = p.ty
+            sb = _scalar_bounds(p.ty, consts, src)
+            if sb:
+                bounds[p.name] = sb
+            b = p.ty.base
+            if isinstance(b, RefType):
+                if b.mode == "ref":
+                    ro_caps.add(p.name)
+                elif b.mode == "out":
+                    out_caps.add(p.name)
+                elif b.mode == "mut":
+                    mut_caps.add(p.name)
+                if isinstance(b.inner.base, SliceType):
+                    trace_list.append(f"{p.name}_len")
+                    clean_vars.add(f"{p.name}_len")
+                if _is_trace_type(p.ty):
+                    trace_list.append(p.name)
+                    clean_vars.add(p.name)
+            elif _is_trace_type(p.ty):
+                trace_list.append(p.name)
+                clean_vars.add(p.name)
+
+        has_reveal = any(cl.kind == "reveal" for cl in fn.contracts)
+        for cl in fn.contracts:
+            if cl.kind == "requires":
+                for e in cl.items:
+                    _check_old_usage(e, mut_caps, False, src)
+            elif cl.kind == "ensures":
+                for e in cl.items:
+                    _check_old_usage(e, mut_caps, True, src)
+
+        tm.fn_trace_params[fn.name] = trace_list
+        ltypes, soas, fvars = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, src)
+        tm.fn_local_types[fn.name] = ltypes
+        tm.fn_soa_arrays[fn.name] = soas
+        tm.fn_frame_vars[fn.name] = fvars
+
+    return tm

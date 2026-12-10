@@ -282,18 +282,33 @@ fn pick_frame_run<'a>(
     runs: &'a [FrameRun],
 ) -> Option<&'a FrameRun> {
     let compat = |fr: &&FrameRun| fr.elem_bytes == 1 || fr.elem_bytes == size;
-    if let Some(fr) = runs.iter().find(|fr| {
-        compat(fr)
-            && size <= fr.byte_len()
-            && facts.plain(&r_sub(off, &r_const_i64(fr.off)))
-            && facts.plain(&r_sub(&r_const_i64(fr.off + (fr.byte_len() - size) as i64), off))
-    }) {
-        return Some(fr);
-    }
+    let in_lo = |fr: &FrameRun| -> bool {
+        let rel = r_sub(off, &r_const_i64(fr.off));
+        if fr.elem_bytes == 1 {
+            facts.plain(&rel)
+        } else {
+            let (q, rem) = row_split_mod(&rel, fr.elem_bytes as i64);
+            rem.v.is_empty() && rem.c.is_zero() && facts.plain(&q)
+        }
+    };
+    let in_hi = |fr: &FrameRun| -> bool {
+        if fr.elem_bytes == 1 {
+            facts.plain(&r_sub(&r_const_i64(fr.off + (fr.byte_len() - size) as i64), off))
+        } else {
+            let rel = r_sub(off, &r_const_i64(fr.off));
+            let (q, rem) = row_split_mod(&rel, fr.elem_bytes as i64);
+            rem.v.is_empty()
+                && rem.c.is_zero()
+                && facts.plain(&r_sub(&r_const_i64((fr.len as i64) - 1), &q))
+        }
+    };
     if let Some(fr) = runs
         .iter()
-        .find(|fr| compat(fr) && facts.plain(&r_sub(off, &r_const_i64(fr.off))))
+        .find(|fr| compat(fr) && size <= fr.byte_len() && in_lo(fr) && in_hi(fr))
     {
+        return Some(fr);
+    }
+    if let Some(fr) = runs.iter().find(|fr| compat(fr) && in_lo(fr)) {
         return Some(fr);
     }
     runs.iter().find(|fr| compat(fr))

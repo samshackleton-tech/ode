@@ -1,0 +1,1449 @@
+#!/usr/bin/env python3
+"""Ode 2.0 lexer, recursive-descent parser, and typed AST (Layers 0-1).
+
+Implements the unambiguous EBNF grammar locked in
+`paper/PROPOSALS/ode-2-typeful-capability-language.md` §6:
+  - Option 1A punctuation: `=` binds immutable definitions (`const`, `type`, `use`, `let`),
+    `:=` initializes or mutates state (`var`, assign, store), `==`/`!=` tests equality everywhere.
+  - Option 2B arithmetic: exact `+`/`-`/`*` and wrapping `+%`/`-%`/`*%` on `u8..u64` in both
+    `spec fn` and `fn`.
+  - Typed `spec fn`, indexed `struct`, refinements (`u64<lo..hi>`, `{ x: T | P }`), capabilities
+    (`&`, `&out`, `&mut`, `&mut T ~> U`, `trace T`, `reveal`), `frame`/`frame(x86_64)` storage,
+    Post-ABI `calling { preserves_all | preserves(...) | args(...) | ret(...) }`,
+    and compile-time staged `proto` / `mixin` / `fix` + contracted `inline fn` lambdas.
+"""
+from dataclasses import dataclass, field
+import re
+
+
+class Ode2ParseErr(Exception):
+    """Syntax error raised by the Ode 2.0 parser with source file and line number."""
+
+
+# --- Types ---
+
+@dataclass
+class TypeRef:
+    """Wrapper carrying optional `trace` and `align(A)` qualifiers around any BaseType."""
+    base: object
+    trace: bool = False
+    align: int = 0
+    line: int = 1
+
+
+@dataclass
+class PrimType:
+    """`bool`, `nat`, `u32x4`, `u32x16`."""
+    name: str
+    line: int = 1
+
+
+@dataclass
+class IntType:
+    """`u8`, `u16`, `u32`, `u64` with optional interval refinement `<lo..hi>` or `<lo..=hi>`."""
+    name: str
+    lo: object = None          # Expr or None
+    hi: object = None          # Expr or None
+    inclusive: bool = False
+    line: int = 1
+
+
+@dataclass
+class ArrayType:
+    """Fixed contiguous array `[T; N]`."""
+    elem: TypeRef
+    length: object             # Expr
+    line: int = 1
+
+
+@dataclass
+class SliceType:
+    """Dependent dynamic-length slice `[T]`."""
+    elem: TypeRef
+    line: int = 1
+
+
+@dataclass
+class RefType:
+    """Capability reference: `&T`, `&out T`, `&mut T`, or strong update `&mut T ~> U`."""
+    mode: str                  # "ref" | "out" | "mut"
+    inner: TypeRef
+    exit_type: object = None   # TypeRef or None (for `&mut T ~> U`)
+    line: int = 1
+
+
+@dataclass
+class NamedType:
+    """Named struct/type alias with optional index args `Fe[1 << 51]`."""
+    name: str
+    idx_args: list = field(default_factory=list)
+    line: int = 1
+
+
+@dataclass
+class PredType:
+    """General refinement `{ x: BaseType | Expr }`."""
+    var: str
+    base: object               # BaseType
+    pred: object               # Expr
+    line: int = 1
+
+
+@dataclass
+class FnType:
+    """Higher-order `inline fn(params) -> RetSpec {contracts}` parameter type."""
+    params: list               # [Param]
+    ret: object = None         # RetSpec or None
+    contracts: list = field(default_factory=list)
+    line: int = 1
+
+
+# --- Declarations & Clauses ---
+
+@dataclass
+class IdxParam:
+    name: str
+    ty: TypeRef
+    line: int = 1
+
+
+@dataclass
+class Param:
+    name: str
+    ty: TypeRef
+    comptime: bool = False
+    line: int = 1
+
+
+@dataclass
+class RetSpec:
+    name: object               # str or None (`result` default)
+    ty: TypeRef
+    line: int = 1
+
+
+@dataclass
+class ContractClause:
+    kind: str                  # "requires"|"ensures"|"decreases"|"reveal"|"stack"|"needs"
+    items: list                # [Expr] or [str]
+    line: int = 1
+
+
+@dataclass
+class CallingClause:
+    preserves_all: bool = False
+    preserves: list = field(default_factory=list)
+    args: list = field(default_factory=list)
+    ret: list = field(default_factory=list)
+    line: int = 1
+
+
+@dataclass
+class UseDecl:
+    alias: str
+    target: str
+    line: int = 1
+
+
+@dataclass
+class ConstDecl:
+    name: str
+    ty: TypeRef
+    expr: object
+    line: int = 1
+
+
+@dataclass
+class TypeDecl:
+    name: str
+    idx_params: list
+    ty: TypeRef
+    line: int = 1
+
+
+@dataclass
+class FieldDecl:
+    name: str
+    ty: TypeRef
+    line: int = 1
+
+
+@dataclass
+class StructDecl:
+    name: str
+    idx_params: list
+    fields: list               # [FieldDecl]
+    invariants: list           # [Expr]
+    methods: list              # [SpecFnDecl | InlineFnDecl | FnDecl]
+    line: int = 1
+
+
+@dataclass
+class SpecFnDecl:
+    name: str
+    idx_params: list
+    params: list               # [Param]
+    ret_ty: TypeRef
+    requires: list             # [Expr]
+    decreases: object          # Expr or None
+    body: object               # BlockExpr
+    line: int = 1
+
+
+@dataclass
+class InlineFnDecl:
+    name: str
+    gen_params: list           # [(name, kind_or_None)]
+    params: list               # [Param]
+    ret: object                # RetSpec or None
+    contracts: list            # [ContractClause]
+    body: object               # Block
+    line: int = 1
+
+
+@dataclass
+class FnDecl:
+    name: str
+    idx_params: list
+    params: list               # [Param]
+    ret: object                # RetSpec or None
+    contracts: list            # [ContractClause]
+    calling: object            # CallingClause or None
+    body: object               # Block
+    extern_abi: object = None  # "C" or None
+    is_override: bool = False
+    line: int = 1
+
+
+@dataclass
+class ProtoDecl:
+    name: str
+    needs: list                # [str]
+    items: list                # [TopItem]
+    line: int = 1
+
+
+@dataclass
+class MixinDecl:
+    name: str
+    base: str
+    needs: list                # [str]
+    items: list                # [TopItem]
+    line: int = 1
+
+
+@dataclass
+class ModuleDecl:
+    name: str
+    chain: list                # [str] (left-to-right `M1 mix M2 mix Base`)
+    line: int = 1
+
+
+@dataclass
+class FileAst:
+    uses: list
+    items: list
+    src: str = "<ode>"
+
+
+# --- Statements ---
+
+@dataclass
+class Block:
+    stmts: list
+    tail_expr: object = None   # for BlockExpr in `spec fn`
+    line: int = 1
+
+
+@dataclass
+class StorageSpec:
+    target: object = None      # None (`frame`), "x86_64", or "arm64"
+    line: int = 1
+
+
+@dataclass
+class LetStmt:
+    name: str
+    ty: object                 # TypeRef or None
+    expr: object
+    storage: object = None     # StorageSpec or None
+    line: int = 1
+
+
+@dataclass
+class VarStmt:
+    name: str
+    ty: TypeRef
+    init: object = None        # Expr or None
+    storage: object = None     # StorageSpec or None
+    line: int = 1
+
+
+@dataclass
+class AssignStmt:
+    target: object             # LVal Expr
+    expr: object
+    line: int = 1
+
+
+@dataclass
+class ExprStmt:
+    expr: object
+    line: int = 1
+
+
+@dataclass
+class IfStmt:
+    cond: object
+    then_blk: Block
+    else_blk: object = None    # IfStmt | Block | None
+    line: int = 1
+
+
+@dataclass
+class ForStmt:
+    var: str
+    lo: object
+    hi: object
+    step: int
+    invariants: list
+    decreases: object
+    body: Block
+    line: int = 1
+
+
+@dataclass
+class WhileStmt:
+    cond: object
+    invariants: list
+    decreases: object
+    body: Block
+    line: int = 1
+
+
+@dataclass
+class UnrollStmt:
+    var: str
+    lo: object
+    hi: object
+    body: Block
+    line: int = 1
+
+
+@dataclass
+class JoinStmt:
+    invariants: list
+    line: int = 1
+
+
+@dataclass
+class BreakStmt:
+    line: int = 1
+
+
+@dataclass
+class ContinueStmt:
+    line: int = 1
+
+
+@dataclass
+class ReturnStmt:
+    expr: object = None
+    line: int = 1
+
+
+@dataclass
+class DropStmt:
+    name: str
+    line: int = 1
+
+
+@dataclass
+class TargetBlockStmt:
+    arch: str                  # "x86_64" | "arm64"
+    body: Block
+    line: int = 1
+
+
+@dataclass
+class AsmBlockStmt:
+    arch: str                  # "x86_64" | "arm64"
+    raw_lines: list            # raw assembly lines inside `{ ... }`
+    first_line: int = 1
+    line: int = 1
+
+
+# --- Expressions ---
+
+@dataclass
+class IntLit:
+    value: int
+    line: int = 1
+
+
+@dataclass
+class BoolLit:
+    value: bool
+    line: int = 1
+
+
+@dataclass
+class StrLit:
+    value: str
+    line: int = 1
+
+
+@dataclass
+class IdentExpr:
+    name: str
+    line: int = 1
+
+
+@dataclass
+class UnaryExpr:
+    op: str                    # "!" | "~" | "-"
+    expr: object
+    line: int = 1
+
+
+@dataclass
+class BinExpr:
+    op: str
+    lhs: object
+    rhs: object
+    line: int = 1
+
+
+@dataclass
+class CallExpr:
+    callee: object             # Expr (IdentExpr or FieldExpr)
+    args: list
+    line: int = 1
+
+
+@dataclass
+class IndexExpr:
+    base: object
+    idx: object
+    line: int = 1
+
+
+@dataclass
+class SliceExpr:
+    base: object
+    lo: object                 # Expr or None
+    hi: object                 # Expr or None
+    line: int = 1
+
+
+@dataclass
+class FieldExpr:
+    base: object
+    field: str
+    line: int = 1
+
+
+@dataclass
+class IfExpr:
+    cond: object
+    then_blk: Block
+    else_blk: object           # IfExpr | Block
+    line: int = 1
+
+
+@dataclass
+class CompExpr:
+    body: object
+    var: str
+    lo: object
+    hi: object
+    line: int = 1
+
+
+@dataclass
+class ListExpr:
+    elems: list
+    line: int = 1
+
+
+@dataclass
+class StructLitExpr:
+    name: str
+    fields: list               # [(field_name, Expr)]
+    line: int = 1
+
+
+@dataclass
+class RefExpr:
+    mode: str                  # "ref" | "out" | "mut"
+    expr: object
+    line: int = 1
+
+
+@dataclass
+class OldExpr:
+    expr: object
+    line: int = 1
+
+
+@dataclass
+class LambdaExpr:
+    params: list               # [Param]
+    ret: object                # RetSpec or None
+    contracts: list            # [ContractClause]
+    body: Block
+    line: int = 1
+
+
+# --- Lexer ---
+
+KEYWORDS = frozenset({
+    "use", "const", "type", "struct", "spec", "fn", "inline", "extern", "override",
+    "proto", "mixin", "on", "module", "fix", "mix", "comptime",
+    "let", "var", "frame", "if", "else", "for", "in", "step", "while", "unroll",
+    "join", "break", "continue", "return", "drop", "asm",
+    "requires", "ensures", "decreases", "invariant", "reveal", "stack", "needs",
+    "calling", "preserves", "preserves_all", "args", "ret",
+    "trace", "align", "out", "mut", "old", "true", "false",
+    "bool", "nat", "u8", "u16", "u32", "u64", "u32x4", "u32x16",
+})
+
+INT_TYPES = frozenset({"u8", "u16", "u32", "u64"})
+PRIM_TYPES = frozenset({"bool", "nat", "u32x4", "u32x16"})
+
+TWO_CHAR_OPS = (
+    "..=", ":=", "==", "!=", "<=", ">=", "&&", "||", "+%", "-%", "*%",
+    "<<", ">>", "->", "~>", "..",
+)
+
+SINGLE_CHARS = frozenset("(){}[],.;:=<>+-*/%&|^!~")
+
+
+@dataclass
+class Tok:
+    kind: str    # "KW" | "IDENT" | "INT" | "STR" | "OP" | "EOF"
+    val: str
+    line: int
+    pos: int
+
+
+def tokenize(text, src="<ode>"):
+    """Tokenize Ode 2.0 source into `Tok` list (tracking exact 1-based line numbers & char offsets)."""
+    toks = []
+    n = len(text)
+    i = 0
+    line = 1
+    while i < n:
+        ch = text[i]
+        if ch in " \t\r":
+            i += 1
+            continue
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            start_ln = line
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if text[i] == "\n":
+                    line += 1
+                    i += 1
+                elif text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            if depth != 0:
+                raise Ode2ParseErr(f"{src}: line {start_ln}: unclosed block comment")
+            continue
+        if ch == '"':
+            start_ln = line
+            start_p = i
+            i += 1
+            buf = []
+            while i < n and text[i] != '"':
+                if text[i] == "\\":
+                    if i + 1 >= n:
+                        raise Ode2ParseErr(f"{src}: line {start_ln}: unterminated string escape")
+                    nxt = text[i + 1]
+                    buf.append({"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}.get(nxt, nxt))
+                    i += 2
+                elif text[i] == "\n":
+                    raise Ode2ParseErr(f"{src}: line {start_ln}: unclosed string literal")
+                else:
+                    buf.append(text[i])
+                    i += 1
+            if i >= n:
+                raise Ode2ParseErr(f"{src}: line {start_ln}: unclosed string literal")
+            i += 1
+            toks.append(Tok("STR", "".join(buf), start_ln, start_p))
+            continue
+        if ch.isdigit():
+            start_p = i
+            if ch == "0" and i + 1 < n and text[i + 1] in "xXbBoO":
+                i += 2
+                while i < n and (text[i].isalnum() or text[i] == "_"):
+                    i += 1
+            else:
+                while i < n and (text[i].isdigit() or text[i] == "_"):
+                    i += 1
+            raw = text[start_p:i]
+            toks.append(Tok("INT", raw, line, start_p))
+            continue
+        if ch.isalpha() or ch == "_":
+            start_p = i
+            while i < n and (text[i].isalnum() or text[i] == "_"):
+                i += 1
+            word = text[start_p:i]
+            toks.append(Tok("KW" if word in KEYWORDS else "IDENT", word, line, start_p))
+            continue
+        matched = False
+        for op in TWO_CHAR_OPS:
+            if text.startswith(op, i):
+                toks.append(Tok("OP", op, line, i))
+                i += len(op)
+                matched = True
+                break
+        if matched:
+            continue
+        if ch in SINGLE_CHARS:
+            toks.append(Tok("OP", ch, line, i))
+            i += 1
+            continue
+        raise Ode2ParseErr(f"{src}: line {line}: unexpected character {ch!r}")
+    toks.append(Tok("EOF", "", line, n))
+    return toks
+
+
+def is_ode2_source(text):
+    """Return True iff `text` uses Ode 2.0 syntax (Layers 0-1) rather than Ode 1.0."""
+    # Strip line and block comments before scanning for Ode 2.0 markers.
+    clean = re.sub(r"//[^\n]*", "", text)
+    clean = re.sub(r"/\*.*?\*/", "", clean, flags=re.S)
+    return bool(re.search(
+        r"(?m)(?:^\s*(?:spec\s+fn|struct\s+[A-Za-z_]|proto\s+[A-Za-z_]|mixin\s+[A-Za-z_]|module\s+[A-Za-z_]\w*\s*=\s*fix\b|extern\s+\"C\"\s+fn|type\s+[A-Za-z_]|override\s+fn)\b"
+        r"|&out\b|&mut\b|&\s*\[|\bframe\s*(?:\(\s*(?:x86_64|arm64)\s*\))?\s+(?:let|var)\b|\breveal\b)",
+        clean,
+    ))
+
+
+# --- Recursive-Descent Parser ---
+
+class Parser:
+    def __init__(self, text, src="<ode>"):
+        self.text = text
+        self.src = src
+        self.toks = tokenize(text, src)
+        self.i = 0
+
+    def cur(self):
+        return self.toks[self.i]
+
+    def peek(self, offset=0):
+        idx = self.i + offset
+        return self.toks[idx] if idx < len(self.toks) else self.toks[-1]
+
+    def at(self, val, kind=None):
+        t = self.cur()
+        if kind is not None and t.kind != kind:
+            return False
+        return t.val == val
+
+    def err(self, msg, tok=None):
+        t = tok or self.cur()
+        raise Ode2ParseErr(f"{self.src}: line {t.line}: {msg}")
+
+    def eat(self, val=None, kind=None):
+        t = self.cur()
+        if kind is not None and t.kind != kind:
+            self.err(f"expected {kind}{' ' + repr(val) if val else ''}, got {t.val!r}")
+        if val is not None and t.val != val:
+            self.err(f"expected {val!r}, got {t.val!r}")
+        self.i += 1
+        return t
+
+    def maybe(self, val, kind=None):
+        if self.at(val, kind):
+            self.i += 1
+            return True
+        return False
+
+    def eat_ident(self, allow_kw=()):
+        t = self.cur()
+        if t.kind == "IDENT" or (t.kind == "KW" and t.val in allow_kw):
+            self.i += 1
+            return t
+        self.err(f"expected identifier, got {t.val!r}")
+
+    def parse_int_val(self, raw, tok):
+        try:
+            return int(raw.replace("_", ""), 0)
+        except ValueError:
+            self.err(f"invalid integer literal {raw!r}", tok)
+
+    # --- File & Top-Level ---
+
+    def parse_file(self):
+        uses = []
+        items = []
+        while self.cur().kind != "EOF":
+            if self.at("use", "KW"):
+                uses.append(self.parse_use())
+            else:
+                items.append(self.parse_top_item())
+        return FileAst(uses=uses, items=items, src=self.src)
+
+    def parse_use(self):
+        t = self.eat("use", "KW")
+        alias = self.eat_ident(allow_kw=("spec", "out", "in")).val
+        self.eat("=", "OP")
+        target = self.eat(kind="STR").val
+        self.maybe(";", "OP")
+        return UseDecl(alias=alias, target=target, line=t.line)
+
+    def parse_top_item(self):
+        t = self.cur()
+        if t.kind == "KW" and t.val == "const":
+            return self.parse_const()
+        if t.kind == "KW" and t.val == "type":
+            return self.parse_type_decl()
+        if t.kind == "KW" and t.val == "struct":
+            return self.parse_struct()
+        if t.kind == "KW" and t.val == "spec":
+            return self.parse_spec_fn()
+        if t.kind == "KW" and t.val == "inline":
+            return self.parse_inline_fn()
+        if t.kind == "KW" and t.val in ("extern", "override", "fn"):
+            return self.parse_fn()
+        if t.kind == "KW" and t.val == "proto":
+            return self.parse_proto()
+        if t.kind == "KW" and t.val == "mixin":
+            return self.parse_mixin()
+        if t.kind == "KW" and t.val == "module":
+            return self.parse_module()
+        self.err(f"unexpected top-level token {t.val!r}")
+
+    def parse_idx_params(self):
+        if not self.maybe("[", "OP"):
+            return []
+        out = []
+        while not self.at("]", "OP"):
+            nt = self.eat_ident()
+            self.eat(":", "OP")
+            ty = self.parse_type()
+            out.append(IdxParam(name=nt.val, ty=ty, line=nt.line))
+            if not self.maybe(",", "OP"):
+                break
+        self.eat("]", "OP")
+        return out
+
+    def parse_const(self):
+        t = self.eat("const", "KW")
+        name = self.eat_ident().val
+        self.eat(":", "OP")
+        ty = self.parse_type()
+        if self.at(":=", "OP"):
+            self.err("use `=` (not `:=`) to bind immutable `const` definitions")
+        self.eat("=", "OP")
+        expr = self.parse_expr()
+        self.maybe(";", "OP")
+        return ConstDecl(name=name, ty=ty, expr=expr, line=t.line)
+
+    def parse_type_decl(self):
+        t = self.eat("type", "KW")
+        name = self.eat_ident().val
+        idx_params = self.parse_idx_params()
+        if self.at(":=", "OP"):
+            self.err("use `=` (not `:=`) to bind `type` definitions")
+        self.eat("=", "OP")
+        ty = self.parse_type()
+        self.maybe(";", "OP")
+        return TypeDecl(name=name, idx_params=idx_params, ty=ty, line=t.line)
+
+    def parse_struct(self):
+        t = self.eat("struct", "KW")
+        name = self.eat_ident().val
+        idx_params = self.parse_idx_params()
+        self.eat("{", "OP")
+        fields = []
+        invariants = []
+        methods = []
+        while not self.at("}", "OP"):
+            if self.at("invariant", "KW"):
+                self.eat("invariant", "KW")
+                invariants.extend(self.parse_expr_list())
+                self.maybe(",", "OP")
+                self.maybe(";", "OP")
+            elif self.cur().kind == "KW" and self.cur().val in ("spec", "inline", "fn", "override", "extern"):
+                if self.at("spec", "KW"):
+                    methods.append(self.parse_spec_fn())
+                elif self.at("inline", "KW"):
+                    methods.append(self.parse_inline_fn())
+                else:
+                    methods.append(self.parse_fn())
+            else:
+                ft = self.eat_ident(allow_kw=("out", "args", "ret", "in", "step", "align", "stack"))
+                self.eat(":", "OP")
+                fty = self.parse_type()
+                fields.append(FieldDecl(name=ft.val, ty=fty, line=ft.line))
+                if not self.maybe(",", "OP"):
+                    self.maybe(";", "OP")
+        self.eat("}", "OP")
+        return StructDecl(name=name, idx_params=idx_params, fields=fields, invariants=invariants, methods=methods, line=t.line)
+
+
+    # --- Types ---
+
+    def parse_type(self):
+        t = self.cur()
+        is_trace = False
+        align_val = 0
+        while True:
+            if self.at("trace", "KW"):
+                self.eat("trace", "KW")
+                is_trace = True
+            elif self.at("align", "KW"):
+                self.eat("align", "KW")
+                self.eat("(", "OP")
+                at = self.eat(kind="INT")
+                align_val = self.parse_int_val(at.val, at)
+                self.eat(")", "OP")
+            else:
+                break
+        base = self.parse_base_type()
+        return TypeRef(base=base, trace=is_trace, align=align_val, line=t.line)
+
+    def parse_base_type(self):
+        t = self.cur()
+        if t.kind == "KW" and t.val in PRIM_TYPES:
+            self.i += 1
+            return PrimType(name=t.val, line=t.line)
+        if t.kind == "KW" and t.val in INT_TYPES:
+            self.i += 1
+            lo, hi, incl = None, None, False
+            if self.maybe("<", "OP"):
+                if not self.at("..", "OP") and not self.at("..=", "OP"):
+                    lo = self.parse_expr(stop_gt=True)
+                if self.maybe("..=", "OP"):
+                    incl = True
+                else:
+                    self.eat("..", "OP")
+                if not self.at(">", "OP"):
+                    hi = self.parse_expr(stop_gt=True)
+                self.eat(">", "OP")
+            return IntType(name=t.val, lo=lo, hi=hi, inclusive=incl, line=t.line)
+        if self.maybe("[", "OP"):
+            elem = self.parse_type()
+            if self.maybe(";", "OP"):
+                length = self.parse_expr()
+                self.eat("]", "OP")
+                return ArrayType(elem=elem, length=length, line=t.line)
+            self.eat("]", "OP")
+            return SliceType(elem=elem, line=t.line)
+        if self.maybe("&", "OP"):
+            mode = "ref"
+            if self.maybe("out", "KW"):
+                mode = "out"
+            elif self.maybe("mut", "KW"):
+                mode = "mut"
+            inner = self.parse_type()
+            exit_ty = None
+            if mode == "mut" and self.maybe("~>", "OP"):
+                exit_ty = self.parse_type()
+            return RefType(mode=mode, inner=inner, exit_type=exit_ty, line=t.line)
+        if self.at("{", "OP"):
+            self.eat("{", "OP")
+            vt = self.eat_ident()
+            self.eat(":", "OP")
+            bty = self.parse_base_type()
+            self.eat("|", "OP")
+            pred = self.parse_expr()
+            self.eat("}", "OP")
+            return PredType(var=vt.val, base=bty, pred=pred, line=t.line)
+        if self.at("inline", "KW") and self.peek(1).val == "fn":
+            self.eat("inline", "KW")
+            self.eat("fn", "KW")
+            params = self.parse_params(allow_comptime=True, allow_fn_ty=True)
+            ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
+            contracts = self.parse_contract_clauses()
+            return FnType(params=params, ret=ret, contracts=contracts, line=t.line)
+        if t.kind == "IDENT":
+            self.i += 1
+            idx_args = []
+            if self.maybe("[", "OP"):
+                while not self.at("]", "OP"):
+                    idx_args.append(self.parse_expr())
+                    if not self.maybe(",", "OP"):
+                        break
+                self.eat("]", "OP")
+            return NamedType(name=t.val, idx_args=idx_args, line=t.line)
+        self.err(f"expected type, got {t.val!r}")
+
+    # --- Functions, Prototypes, Mixins, Modules ---
+
+    def parse_params(self, allow_comptime=False, allow_fn_ty=False):
+        self.eat("(", "OP")
+        params = []
+        while not self.at(")", "OP"):
+            is_ct = allow_comptime and self.maybe("comptime", "KW")
+            pt = self.eat_ident(allow_kw=("out", "args", "ret", "step", "align", "stack", "in", "on"))
+            self.eat(":", "OP")
+            ty = self.parse_type()
+            params.append(Param(name=pt.val, ty=ty, comptime=is_ct, line=pt.line))
+            if not self.maybe(",", "OP"):
+                break
+        self.eat(")", "OP")
+        return params
+
+    def parse_ret_spec(self):
+        t = self.cur()
+        if self.at("(", "OP") and self.peek(1).kind in ("IDENT", "KW") and self.peek(2).val == ":":
+            self.eat("(", "OP")
+            nt = self.eat_ident(allow_kw=("out", "ret", "in"))
+            self.eat(":", "OP")
+            ty = self.parse_type()
+            self.eat(")", "OP")
+            return RetSpec(name=nt.val, ty=ty, line=t.line)
+        ty = self.parse_type()
+        return RetSpec(name=None, ty=ty, line=t.line)
+
+    def parse_ident_list(self):
+        out = []
+        while not self.at(")", "OP") and self.cur().kind != "EOF":
+            out.append(self.eat_ident(allow_kw=("out", "ret", "args", "in")).val)
+            if not self.maybe(",", "OP"):
+                break
+        return out
+
+    def parse_contract_clauses(self):
+        clauses = []
+        while self.cur().kind == "KW" and self.cur().val in ("requires", "ensures", "decreases", "reveal", "stack", "needs"):
+            t = self.cur()
+            self.i += 1
+            if t.val in ("requires", "ensures", "reveal"):
+                clauses.append(ContractClause(kind=t.val, items=self.parse_expr_list(), line=t.line))
+            elif t.val == "decreases":
+                clauses.append(ContractClause(kind="decreases", items=[self.parse_expr()], line=t.line))
+            elif t.val == "stack":
+                self.eat("(", "OP")
+                e = self.parse_expr()
+                self.eat(")", "OP")
+                clauses.append(ContractClause(kind="stack", items=[e], line=t.line))
+            elif t.val == "needs":
+                self.eat("(", "OP")
+                nms = self.parse_ident_list()
+                self.eat(")", "OP")
+                clauses.append(ContractClause(kind="needs", items=nms, line=t.line))
+        return clauses
+
+    def parse_calling_clause(self):
+        t = self.eat("calling", "KW")
+        self.eat("{", "OP")
+        cc = CallingClause(line=t.line)
+        while not self.at("}", "OP"):
+            if self.maybe("preserves_all", "KW"):
+                cc.preserves_all = True
+            elif self.maybe("preserves", "KW"):
+                self.eat("(", "OP")
+                cc.preserves.extend(self.parse_ident_list())
+                self.eat(")", "OP")
+            elif self.maybe("args", "KW"):
+                self.eat("(", "OP")
+                cc.args.extend(self.parse_ident_list())
+                self.eat(")", "OP")
+            elif self.maybe("ret", "KW"):
+                self.eat("(", "OP")
+                cc.ret.extend(self.parse_ident_list())
+                self.eat(")", "OP")
+            else:
+                self.err(f"unexpected token {self.cur().val!r} in calling clause")
+            self.maybe(",", "OP")
+            self.maybe(";", "OP")
+        self.eat("}", "OP")
+        return cc
+
+    def parse_spec_fn(self):
+        t = self.eat("spec", "KW")
+        self.eat("fn", "KW")
+        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack")).val
+        idx_params = self.parse_idx_params()
+        params = self.parse_params()
+        self.eat("->", "OP")
+        ret_ty = self.parse_type()
+        reqs = []
+        dec = None
+        while self.cur().kind == "KW" and self.cur().val in ("requires", "decreases"):
+            if self.maybe("requires", "KW"):
+                reqs.extend(self.parse_expr_list())
+            elif self.maybe("decreases", "KW"):
+                dec = self.parse_expr()
+        body = self.parse_block(allow_tail=True)
+        return SpecFnDecl(name=name, idx_params=idx_params, params=params, ret_ty=ret_ty, requires=reqs, decreases=dec, body=body, line=t.line)
+
+    def parse_gen_params(self):
+        if not self.maybe("<", "OP"):
+            return []
+        out = []
+        while not self.at(">", "OP"):
+            if self.maybe("const", "KW"):
+                nt = self.eat_ident()
+                self.eat(":", "OP")
+                ty = self.parse_type()
+                out.append((nt.val, ty))
+            else:
+                nt = self.eat_ident()
+                out.append((nt.val, None))
+            if not self.maybe(",", "OP"):
+                break
+        self.eat(">", "OP")
+        return out
+
+    def parse_inline_fn(self):
+        t = self.eat("inline", "KW")
+        self.eat("fn", "KW")
+        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack")).val
+        gparams = self.parse_gen_params()
+        params = self.parse_params(allow_comptime=True, allow_fn_ty=True)
+        ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
+        contracts = self.parse_contract_clauses()
+        body = self.parse_block(allow_tail=True)
+        return InlineFnDecl(name=name, gen_params=gparams, params=params, ret=ret, contracts=contracts, body=body, line=t.line)
+
+    def parse_fn(self):
+        t = self.cur()
+        ext = None
+        is_ovr = False
+        if self.maybe("extern", "KW"):
+            ext = self.eat(kind="STR").val
+        if self.maybe("override", "KW"):
+            is_ovr = True
+        self.eat("fn", "KW")
+        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack")).val
+        idx_params = self.parse_idx_params()
+        params = self.parse_params()
+        ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
+        contracts = self.parse_contract_clauses()
+        calling = self.parse_calling_clause() if self.at("calling", "KW") else None
+        body = self.parse_block(allow_tail=False)
+        return FnDecl(name=name, idx_params=idx_params, params=params, ret=ret, contracts=contracts, calling=calling, body=body, extern_abi=ext, is_override=is_ovr, line=t.line)
+
+    def parse_proto(self):
+        t = self.eat("proto", "KW")
+        name = self.eat_ident().val
+        needs = []
+        if self.maybe("needs", "KW"):
+            self.eat("(", "OP")
+            needs = self.parse_ident_list()
+            self.eat(")", "OP")
+        self.eat("{", "OP")
+        items = []
+        while not self.at("}", "OP"):
+            items.append(self.parse_top_item())
+        self.eat("}", "OP")
+        return ProtoDecl(name=name, needs=needs, items=items, line=t.line)
+
+    def parse_mixin(self):
+        t = self.eat("mixin", "KW")
+        name = self.eat_ident().val
+        self.eat("on", "KW")
+        base = self.eat_ident().val
+        needs = []
+        if self.maybe("needs", "KW"):
+            self.eat("(", "OP")
+            needs = self.parse_ident_list()
+            self.eat(")", "OP")
+        self.eat("{", "OP")
+        items = []
+        while not self.at("}", "OP"):
+            items.append(self.parse_top_item())
+        self.eat("}", "OP")
+        return MixinDecl(name=name, base=base, needs=needs, items=items, line=t.line)
+
+    def parse_module(self):
+        t = self.eat("module", "KW")
+        name = self.eat_ident().val
+        self.eat("=", "OP")
+        self.eat("fix", "KW")
+        self.eat("(", "OP")
+        chain = [self.eat_ident().val]
+        while self.maybe("mix", "KW"):
+            chain.append(self.eat_ident().val)
+        self.eat(")", "OP")
+        self.maybe(";", "OP")
+        return ModuleDecl(name=name, chain=chain, line=t.line)
+
+
+    # --- Statements ---
+
+    def parse_storage(self):
+        t = self.eat("frame", "KW")
+        tgt = None
+        if self.maybe("(", "OP"):
+            at = self.eat_ident()
+            if at.val not in ("x86_64", "arm64"):
+                self.err(f"expected `x86_64` or `arm64` in `frame(...)`, got {at.val!r}", at)
+            tgt = at.val
+            self.eat(")", "OP")
+        return StorageSpec(target=tgt, line=t.line)
+
+    def parse_block(self, allow_tail=False):
+        t = self.eat("{", "OP")
+        stmts = []
+        tail = None
+        while not self.at("}", "OP"):
+            if self.cur().kind == "EOF":
+                self.err("unclosed `{` block", t)
+            st = self.parse_stmt(allow_tail=allow_tail)
+            if allow_tail and isinstance(st, ExprStmt) and self.at("}", "OP"):
+                tail = st.expr
+                break
+            stmts.append(st)
+        self.eat("}", "OP")
+        return Block(stmts=stmts, tail_expr=tail, line=t.line)
+
+    def _capture_raw_asm_block(self):
+        open_tok = self.eat("{", "OP")
+        start_pos = open_tok.pos + 1
+        depth = 1
+        while self.cur().kind != "EOF" and depth > 0:
+            if self.cur().val == "{":
+                depth += 1
+            elif self.cur().val == "}":
+                depth -= 1
+                if depth == 0:
+                    end_pos = self.cur().pos
+                    self.i += 1
+                    raw = self.text[start_pos:end_pos]
+                    lines = raw.splitlines()
+                    if lines and not lines[0].strip():
+                        lines = lines[1:]
+                        first_ln = open_tok.line + 1
+                    else:
+                        first_ln = open_tok.line
+                    return lines, first_ln
+            self.i += 1
+        self.err("unclosed `asm { ... }` block", open_tok)
+
+    def parse_loop_clauses(self):
+        invs = []
+        dec = None
+        while self.cur().kind == "KW" and self.cur().val in ("invariant", "decreases"):
+            if self.maybe("invariant", "KW"):
+                invs.extend(self.parse_expr_list())
+            elif self.maybe("decreases", "KW"):
+                dec = self.parse_expr()
+        return invs, dec
+
+    def parse_stmt(self, allow_tail=False):
+        t = self.cur()
+        if t.kind == "KW" and t.val in ("frame", "let", "var"):
+            storage = self.parse_storage() if self.at("frame", "KW") else None
+            if self.maybe("let", "KW"):
+                nt = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align"))
+                ty = self.parse_type() if self.maybe(":", "OP") else None
+                if self.at(":=", "OP"):
+                    self.err("use `=` (not `:=`) to bind immutable `let` definitions; use `var x: T := e` for mutable variables")
+                self.eat("=", "OP")
+                expr = self.parse_expr()
+                self.maybe(";", "OP")
+                return LetStmt(name=nt.val, ty=ty, expr=expr, storage=storage, line=t.line)
+            if self.maybe("var", "KW"):
+                nt = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align"))
+                self.eat(":", "OP")
+                ty = self.parse_type()
+                init = None
+                if self.at("=", "OP"):
+                    self.err("use `:=` (not `=`) to initialize mutable `var` declarations")
+                if self.maybe(":=", "OP"):
+                    init = self.parse_expr()
+                self.maybe(";", "OP")
+                return VarStmt(name=nt.val, ty=ty, init=init, storage=storage, line=t.line)
+            self.err("expected `let` or `var` after `frame`")
+        if self.at("if", "KW"):
+            if allow_tail:
+                ie = self.parse_if_expr()
+                self.maybe(";", "OP")
+                return ExprStmt(expr=ie, line=t.line)
+            return self.parse_if_stmt()
+        if self.at("for", "KW"):
+            nxt = self.peek(1)
+            if nxt.kind == "IDENT" and nxt.val in ("x86_64", "arm64") and self.peek(2).val != "in":
+                self.eat("for", "KW")
+                arch = self.eat_ident().val
+                if self.maybe("asm", "KW"):
+                    raw_lines, fln = self._capture_raw_asm_block()
+                    return AsmBlockStmt(arch=arch, raw_lines=raw_lines, first_line=fln, line=t.line)
+                blk = self.parse_block(allow_tail=False)
+                return TargetBlockStmt(arch=arch, body=blk, line=t.line)
+            self.eat("for", "KW")
+            vt = self.eat_ident()
+            self.eat("in", "KW")
+            lo = self.parse_expr()
+            self.eat("..", "OP")
+            hi = self.parse_expr()
+            step = 1
+            if self.maybe("step", "KW"):
+                st_tok = self.eat(kind="INT")
+                step = self.parse_int_val(st_tok.val, st_tok)
+            invs, dec = self.parse_loop_clauses()
+            body = self.parse_block(allow_tail=False)
+            return ForStmt(var=vt.val, lo=lo, hi=hi, step=step, invariants=invs, decreases=dec, body=body, line=t.line)
+        if self.at("while", "KW"):
+            self.eat("while", "KW")
+            cond = self.parse_expr()
+            invs, dec = self.parse_loop_clauses()
+            body = self.parse_block(allow_tail=False)
+            return WhileStmt(cond=cond, invariants=invs, decreases=dec, body=body, line=t.line)
+        if self.at("unroll", "KW"):
+            self.eat("unroll", "KW")
+            vt = self.eat_ident()
+            self.eat("in", "KW")
+            lo = self.parse_expr()
+            self.eat("..", "OP")
+            hi = self.parse_expr()
+            body = self.parse_block(allow_tail=False)
+            return UnrollStmt(var=vt.val, lo=lo, hi=hi, body=body, line=t.line)
+        if self.at("join", "KW"):
+            self.eat("join", "KW")
+            invs = []
+            while self.maybe("invariant", "KW"):
+                invs.extend(self.parse_expr_list())
+            self.maybe(";", "OP")
+            return JoinStmt(invariants=invs, line=t.line)
+        if self.maybe("break", "KW"):
+            self.maybe(";", "OP")
+            return BreakStmt(line=t.line)
+        if self.maybe("continue", "KW"):
+            self.maybe(";", "OP")
+            return ContinueStmt(line=t.line)
+        if self.maybe("return", "KW"):
+            if self.at("}", "OP") or self.maybe(";", "OP"):
+                return ReturnStmt(expr=None, line=t.line)
+            if self.cur().line > t.line and self.cur().kind == "KW" and self.cur().val in ("let", "var", "if", "for", "while", "return", "join", "drop"):
+                return ReturnStmt(expr=None, line=t.line)
+            e = self.parse_expr()
+            self.maybe(";", "OP")
+            return ReturnStmt(expr=e, line=t.line)
+        if self.maybe("drop", "KW"):
+            nt = self.eat_ident()
+            self.maybe(";", "OP")
+            return DropStmt(name=nt.val, line=t.line)
+        if self.at("{", "OP"):
+            return self.parse_block(allow_tail=allow_tail)
+        lhs = self.parse_expr()
+        if self.maybe(":=", "OP"):
+            rhs = self.parse_expr()
+            self.maybe(";", "OP")
+            return AssignStmt(target=lhs, expr=rhs, line=t.line)
+        if self.at("=", "OP"):
+            self.err("use `:=` (not `=`) to mutate a variable or buffer element")
+        self.maybe(";", "OP")
+        return ExprStmt(expr=lhs, line=t.line)
+
+    def parse_if_stmt(self):
+        t = self.eat("if", "KW")
+        cond = self.parse_expr()
+        then_b = self.parse_block(allow_tail=False)
+        else_b = None
+        if self.maybe("else", "KW"):
+            else_b = self.parse_if_stmt() if self.at("if", "KW") else self.parse_block(allow_tail=False)
+        return IfStmt(cond=cond, then_blk=then_b, else_blk=else_b, line=t.line)
+
+    def parse_if_expr(self):
+        t = self.eat("if", "KW")
+        cond = self.parse_expr()
+        then_b = self.parse_block(allow_tail=True)
+        self.eat("else", "KW")
+        else_b = self.parse_if_expr() if self.at("if", "KW") else self.parse_block(allow_tail=True)
+        return IfExpr(cond=cond, then_blk=then_b, else_blk=else_b, line=t.line)
+
+    # --- Expressions (precedence climbing) ---
+
+    def parse_expr_list(self):
+        out = [self.parse_expr()]
+        while self.maybe(",", "OP"):
+            # Stop cleanly if a trailing comma precedes `{` or another clause keyword
+            if self.at("{", "OP") or (self.cur().kind == "KW" and self.cur().val in (
+                "requires", "ensures", "decreases", "invariant", "reveal", "stack", "needs", "calling"
+            )):
+                break
+            out.append(self.parse_expr())
+        return out
+
+    def parse_expr(self, stop_gt=False):
+        return self._parse_bin(0, stop_gt=stop_gt)
+
+    PREC = [
+        ("||",),
+        ("&&",),
+        ("==", "!=", "<", "<=", ">", ">="),
+        ("|",),
+        ("^",),
+        ("&",),
+        ("<<", ">>"),
+        ("+", "-", "+%", "-%"),
+        ("*", "/", "%", "*%"),
+    ]
+
+    def _parse_bin(self, lvl, stop_gt=False):
+        if lvl >= len(self.PREC):
+            return self._parse_unary()
+        lhs = self._parse_bin(lvl + 1, stop_gt=stop_gt)
+        ops = self.PREC[lvl]
+        while self.cur().kind == "OP" and self.cur().val in ops:
+            if stop_gt and self.cur().val == ">":
+                break
+            op_tok = self.cur()
+            self.i += 1
+            rhs = self._parse_bin(lvl + 1, stop_gt=stop_gt)
+            lhs = BinExpr(op=op_tok.val, lhs=lhs, rhs=rhs, line=op_tok.line)
+        return lhs
+
+    def _parse_unary(self):
+        t = self.cur()
+        if t.kind == "OP" and t.val in ("!", "~", "-"):
+            self.i += 1
+            return UnaryExpr(op=t.val, expr=self._parse_unary(), line=t.line)
+        if t.kind == "OP" and t.val == "&":
+            self.i += 1
+            mode = "ref"
+            if self.maybe("out", "KW"):
+                mode = "out"
+            elif self.maybe("mut", "KW"):
+                mode = "mut"
+            return RefExpr(mode=mode, expr=self._parse_unary(), line=t.line)
+        return self._parse_postfix()
+
+    def _parse_postfix(self):
+        e = self._parse_primary()
+        while True:
+            t = self.cur()
+            if self.maybe("(", "OP"):
+                args = []
+                while not self.at(")", "OP"):
+                    args.append(self.parse_expr())
+                    if not self.maybe(",", "OP"):
+                        break
+                self.eat(")", "OP")
+                e = CallExpr(callee=e, args=args, line=t.line)
+            elif self.maybe("[", "OP"):
+                if self.maybe("..", "OP"):
+                    hi = None if self.at("]", "OP") else self.parse_expr()
+                    self.eat("]", "OP")
+                    e = SliceExpr(base=e, lo=None, hi=hi, line=t.line)
+                else:
+                    idx = self.parse_expr()
+                    if self.maybe("..", "OP"):
+                        hi = None if self.at("]", "OP") else self.parse_expr()
+                        self.eat("]", "OP")
+                        e = SliceExpr(base=e, lo=idx, hi=hi, line=t.line)
+                    else:
+                        self.eat("]", "OP")
+                        e = IndexExpr(base=e, idx=idx, line=t.line)
+            elif self.maybe(".", "OP"):
+                ft = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align", "stack", "len", "u8", "u16", "u32", "u64", "u32x4", "u32x16"))
+                e = FieldExpr(base=e, field=ft.val, line=t.line)
+            else:
+                break
+        return e
+
+    def _looks_like_struct_lit(self):
+        # Ident `{` followed by `}` or `ident :` (never a `{ stmt }` block!).
+        if not self.at("{", "OP"):
+            return False
+        t1 = self.peek(1)
+        t2 = self.peek(2)
+        if t1.val == "}":
+            return True
+        if t1.kind in ("IDENT", "KW") and t2.val == ":":
+            return True
+        return False
+
+    def _parse_primary(self):
+        t = self.cur()
+        if t.kind == "INT":
+            self.i += 1
+            return IntLit(value=self.parse_int_val(t.val, t), line=t.line)
+        if t.kind == "STR":
+            self.i += 1
+            return StrLit(value=t.val, line=t.line)
+        if t.kind == "KW" and t.val in ("true", "false"):
+            self.i += 1
+            return BoolLit(value=(t.val == "true"), line=t.line)
+        if t.kind == "KW" and t.val == "old":
+            self.i += 1
+            self.eat("(", "OP")
+            inner = self.parse_expr()
+            self.eat(")", "OP")
+            return OldExpr(expr=inner, line=t.line)
+        if t.kind == "KW" and t.val == "if":
+            return self.parse_if_expr()
+        if t.kind == "KW" and t.val == "inline" and self.peek(1).val == "fn":
+            self.eat("inline", "KW")
+            self.eat("fn", "KW")
+            params = self.parse_params(allow_comptime=True, allow_fn_ty=True)
+            ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
+            contracts = self.parse_contract_clauses()
+            body = self.parse_block(allow_tail=True)
+            return LambdaExpr(params=params, ret=ret, contracts=contracts, body=body, line=t.line)
+        if t.kind == "KW" and t.val in INT_TYPES:
+            # Explicit width cast: `u8(e)`, `u16(e)`, `u32(e)`, `u64(e)`
+            self.i += 1
+            return IdentExpr(name=t.val, line=t.line)
+        if t.kind == "KW" and t.val in ("out", "ret", "args", "in", "step", "align", "stack", "spec", "on", "mix"):
+            self.i += 1
+            return IdentExpr(name=t.val, line=t.line)
+        if t.kind == "IDENT":
+            self.i += 1
+            if t.val[0].isupper() and self._looks_like_struct_lit():
+                self.eat("{", "OP")
+                flds = []
+                while not self.at("}", "OP"):
+                    ft = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align", "stack"))
+                    self.eat(":", "OP")
+                    fe = self.parse_expr()
+                    flds.append((ft.val, fe))
+                    if not self.maybe(",", "OP"):
+                        break
+                self.eat("}", "OP")
+                return StructLitExpr(name=t.val, fields=flds, line=t.line)
+            return IdentExpr(name=t.val, line=t.line)
+        if self.maybe("(", "OP"):
+            e = self.parse_expr()
+            self.eat(")", "OP")
+            return e
+        if self.maybe("[", "OP"):
+            if self.maybe("]", "OP"):
+                return ListExpr(elems=[], line=t.line)
+            first = self.parse_expr()
+            if self.maybe("for", "KW"):
+                vt = self.eat_ident()
+                self.eat("in", "KW")
+                lo = self.parse_expr()
+                self.eat("..", "OP")
+                hi = self.parse_expr()
+                self.eat("]", "OP")
+                return CompExpr(body=first, var=vt.val, lo=lo, hi=hi, line=t.line)
+            elems = [first]
+            while self.maybe(",", "OP"):
+                if self.at("]", "OP"):
+                    break
+                elems.append(self.parse_expr())
+            self.eat("]", "OP")
+            return ListExpr(elems=elems, line=t.line)
+        self.err(f"expected expression, got {t.val!r}")
+
+
+def parse_ode2(text, src="<ode>"):
+    """Parse an Ode 2.0 source string into a `FileAst`."""
+    return Parser(text, src=src).parse_file()
