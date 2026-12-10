@@ -185,6 +185,24 @@ fn check_arrival(
             ));
         }
     }
+    if pl.wrote.is_none() {
+        for e in &first.wrote {
+            if !arr_st.wrote.contains(e) {
+                return Err(format!(
+                    "at {kind} {} an output byte written before the {kind} was modified",
+                    pl.pc
+                ));
+            }
+        }
+        if let Some(ref rg) = first.range {
+            if arr_st.range.as_ref() != Some(rg) {
+                return Err(format!(
+                    "at {kind} {} an output range written before the {kind} was modified",
+                    pl.pc
+                ));
+            }
+        }
+    }
     for &(_, o) in &pl.frame_vars {
         match arr_st.stack_mem.get(&o) {
             Some((_, amk)) => {
@@ -313,6 +331,21 @@ fn build_join_first(
         .filter(|fr| !pl.is_dropped_frame_run(fr.off, fr.len) && frame_run_scoped(bn, fr))
         .cloned()
         .collect();
+    first_j.wrote = if pl.wrote.is_none() {
+        base_st
+            .wrote
+            .iter()
+            .filter(|e| st.wrote.contains(e))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    first_j.range = if pl.wrote.is_none() && base_st.range == st.range {
+        base_st.range.clone()
+    } else {
+        None
+    };
     first_j.frame_runs_clean = st
         .frame_runs_clean
         .iter()
@@ -335,13 +368,15 @@ fn build_join_first(
 
 fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     let mut g = src.clone();
-    g.wrote.clear();
+    if pl.wrote.is_some() {
+        g.wrote.clear();
+        g.range = None;
+    }
     g.wrote_w.clear();
     g.intact.clear();
     g.spill.clear();
     g.frame_w.clear();
     g.frame_b.clear();
-    g.range = None;
     g.clobber_flags();
     g.low_clean.clear();
     let base_v = g.nvars;
@@ -2387,6 +2422,130 @@ i 8 12 .ret
         // Without the equality fact, symbolic lookup refuses.
         let empty_facts = FactList::new();
         assert_eq!(wrote_at_with(&empty_facts, &wrote_const, "dst", &v5), None);
+    }
+
+    #[test]
+    fn framed_output_preserved_and_clobber_refused_when_place_has_no_writes() {
+        use crate::arith::r_const_i64;
+        use crate::parser::{parse_sexpr, parse_statement_str, Place, PlaceWrote, ProofSection, ProofStream};
+        use crate::state::RangeState;
+
+        let table = x86_table();
+        let stmt = parse_statement_str(
+            "def f = (num 1)\nfn dummy\ni 0 1 .ret\narg x number\nstack 0\n",
+        )
+        .expect("parse stmt");
+        let fdecl = &stmt.fns[0];
+        let proven = HashMap::new();
+        let empty_proof = ProofSection {
+            places: HashMap::new(),
+            checks: HashMap::new(),
+            items: Vec::new(),
+        };
+        let ctx = FnCtx {
+            table: &table,
+            defs: &stmt.defs,
+            proven: &proven,
+            fn_decl: fdecl,
+            proof: &empty_proof,
+            is_arm: false,
+            reg_names: X86_REGS,
+            arg_regs: vec!["rdi".to_string()],
+            callee_saved: HashSet::new(),
+            callee_saved_vec: Vec::new(),
+            sp_reg: "rsp",
+            ret_reg: "rax".to_string(),
+            reg_to_idx: HashMap::new(),
+            entry_regs: HashMap::new(),
+            data_var_row: r_const_i64(0),
+            data_bytes: &[],
+            env: HashMap::new(),
+            buf_base: HashMap::new(),
+            buf_len: HashMap::new(),
+            buf_clean: HashMap::new(),
+            out_base: HashMap::new(),
+            out_len: HashMap::new(),
+            outs_list: Vec::new(),
+            fixeds_list: Vec::new(),
+            inouts_list: Vec::new(),
+            regions_list: Vec::new(),
+            val_arrays_list: Vec::new(),
+            word_runs: Vec::new(),
+            tables_by_j: HashMap::new(),
+            arg_reg_idx_by_name: HashMap::new(),
+            align_vars: HashMap::new(),
+            hidden: HashSet::new(),
+            result_pass: false,
+            has_select: false,
+        };
+        let w_entry = ("dst".to_string(), r_const_i64(0), r_const_i64(42));
+        let rg = RangeState {
+            run_name: "dst".to_string(),
+            lo_row: r_const_i64(4),
+            f_name: "f".to_string(),
+            args: Vec::new(),
+            from_start: true,
+        };
+        let mut first = SymState::default();
+        for &r in X86_REGS {
+            first.marks.insert(r.to_string(), false);
+        }
+        first.nvars = 17;
+        first.wrote = vec![w_entry.clone()];
+        first.range = Some(rg.clone());
+
+        let mut pl = Place {
+            pc: 16,
+            names: Vec::new(),
+            frame_vars: Vec::new(),
+            frame_keep: HashSet::new(),
+            frame_drop: HashSet::new(),
+            keep_vec: Vec::new(),
+            facts: Vec::new(),
+            keep: HashSet::new(),
+            marked: HashSet::new(),
+            marked_result: HashSet::new(),
+            marked_frame: HashSet::new(),
+            marked_frame_result: HashSet::new(),
+            decreases: None,
+            wrote: None,
+            lanes: Vec::new(),
+            cells: Vec::new(),
+            is_join: false,
+        };
+
+        // 1. generalize_state keeps `wrote` and `range` when `pl.wrote.is_none()`.
+        let gen_none = generalize_state(&ctx, &pl, &first);
+        assert_eq!(gen_none.wrote, vec![w_entry.clone()]);
+        assert_eq!(gen_none.range, Some(rg.clone()));
+
+        // 2. check_arrival refuses clobbered `wrote` when `pl.wrote.is_none()`.
+        let mut arr_bad_wrote = first.clone();
+        arr_bad_wrote.wrote = vec![("dst".to_string(), r_const_i64(0), r_const_i64(0))];
+        let mut s = ProofStream::new(&[]);
+        let err_w = check_arrival(&ctx, &pl, &first, &mut arr_bad_wrote, &mut s, "place")
+            .expect_err("expected clobbered wrote refusal");
+        assert!(err_w.contains("output byte written before"), "got: {err_w}");
+
+        // 3. check_arrival refuses clobbered `range` when `pl.wrote.is_none()`.
+        let mut arr_bad_range = first.clone();
+        arr_bad_range.range = None;
+        let mut s2 = ProofStream::new(&[]);
+        let err_r = check_arrival(&ctx, &pl, &first, &mut arr_bad_range, &mut s2, "place")
+            .expect_err("expected clobbered range refusal");
+        assert!(err_r.contains("output range written before"), "got: {err_r}");
+
+        // 4. generalize_state clears `wrote` and `range` when `pl.wrote.is_some()`.
+        pl.wrote = Some(PlaceWrote {
+            run_name: "dst".to_string(),
+            lo_expr: parse_sexpr("(num 0)").expect("0"),
+            f_name: "f".to_string(),
+            arg_exprs: Vec::new(),
+            from_start: true,
+        });
+        let gen_some = generalize_state(&ctx, &pl, &first);
+        assert!(gen_some.wrote.is_empty());
+        assert!(gen_some.range.is_none());
     }
 }
 

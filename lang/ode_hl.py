@@ -198,9 +198,10 @@ class HLLower:
         return sym
 
     def _carry_unmodified_writes(self):
-        """Carry an active loop's `writes out[.. expr] = rhs` invariant across subsequent
-        and nested read-only loops and `join`s that do not write `out` and do not
-        mutate any variable referenced by that `writes` clause."""
+        """Carry a completed loop's `writes out[.. expr] = rhs` across a subsequent
+        sibling `join` that does not write `out` and does not mutate any variable in
+        that `writes` clause. Read-only loops preserve prior `wrote`/`range` natively
+        in the verifier (`p.wrote.isNone`) without synthetic `writes` or extra regs."""
         added = []
 
         def _spec_idents(expr_s):
@@ -226,56 +227,16 @@ class HLLower:
                         return True
             return False
 
-        def _advance_for_write(w, loop_var, step):
-            wb, wkind, wis, wrhs = w
-            if wkind != "prefix" or step < 1:
-                return None
-            if re.search(rf"\bfor\s+{re.escape(loop_var)}\s+in\b", str(wrhs)):
-                return None
-            pat = re.compile(rf"(?<![\w$.]){re.escape(loop_var)}(?![\w$])")
-            if not pat.search(str(wis)):
-                return None
-            repl = f"({loop_var} + {step})"
-            new_is = pat.sub(repl, str(wis))
-            new_rhs = pat.sub(repl, str(wrhs))
-            adv_w = (wb, wkind, new_is, new_rhs)
-            adv_nvars = (_spec_idents(new_is) | _spec_idents(new_rhs)) - {wb}
-            return (adv_w, adv_nvars, [])
-
-        def walk_seq(sts, active, pending_adv=None):
+        def walk_seq(sts, active):
             cur = dict(active)
-            adv_map = dict(pending_adv) if pending_adv else {}
-            for idx, st in enumerate(sts):
+            for st in sts:
                 if isinstance(st, (WhileStmt, ForStmt)):
                     wvars = _written_vars(st.body) | ({st.var} if isinstance(st, ForStmt) else set())
                     own_bufs = {w[0] for w in st.writes}
-                    to_add = []
-                    for wb, (wclause, nvars, _) in list(cur.items()):
+                    for wb, (_, nvars, _) in list(cur.items()):
                         if wb in own_bufs or _stmts_write_buf(st.body, wb) or (nvars & wvars):
                             cur.pop(wb, None)
-                        else:
-                            to_add.append(wclause)
-                    if to_add and not st.writes:
-                        st.writes.append(to_add[0])
-                        added.append((st, 1))
-                    inner_active = dict(cur)
-                    inner_pending = {}
-                    body_wvars = _written_vars(st.body)
-                    for w in st.writes:
-                        wb, _, wis, wrhs = w
-                        nvars = (_spec_idents(wis) | _spec_idents(wrhs)) - {wb}
-                        inner_active[wb] = (w, nvars, [])
-                        if isinstance(st, ForStmt) and st.var not in body_wvars:
-                            write_idxs = [i for i, b in enumerate(st.body) if _stmts_write_buf([b], wb)]
-                            if (
-                                write_idxs
-                                and all(isinstance(st.body[i], StoreStmt) for i in write_idxs)
-                                and not (nvars & (body_wvars - {st.var}))
-                            ):
-                                adv_entry = _advance_for_write(w, st.var, st.step)
-                                if adv_entry is not None:
-                                    inner_pending[wb] = (write_idxs[-1], adv_entry)
-                    walk_seq(st.body, inner_active, pending_adv=inner_pending)
+                    walk_seq(st.body, {})
                     exit_facts = []
                     if isinstance(st, ForStmt) and st.step == 1 and not self._has_direct_break(st.body):
                         hi_lin = _linear_to_spec(st.hi)
@@ -311,10 +272,6 @@ class HLLower:
                         ef_v = set().union(*(fv for _, fv in ef)) if ef else set()
                         if _stmts_write_buf([st], wb) or ((nvars | ef_v) & wvars):
                             cur.pop(wb, None)
-                for wb, (last_w, adv_entry) in list(adv_map.items()):
-                    if idx == last_w:
-                        cur[wb] = adv_entry
-                        adv_map.pop(wb, None)
             return cur
 
         walk_seq(self.stmts, {})

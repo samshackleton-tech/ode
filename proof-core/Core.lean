@@ -577,7 +577,7 @@ structure RangeF where
   f : String
   args : List SVal
   fromStart : Bool := false
-  deriving Inhabited
+  deriving DecidableEq, Inhabited
 
 /-- A byte run stored in the caller's stack frame by a byte-ensuring call: for every `0 ≤ k < len`,
 the byte at `s0.reg RSP + off + k` equals `f(args[none := k])`. -/
@@ -7229,7 +7229,8 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
     frameRuns := s.frameRuns,
     bytes := s.bytes, spec := s.spec,
     nvars := fBase + gSlots.length,
-    wrote := [],    -- (what was written before a loop is not carried into it yet)
+    wrote := if p.wrote.isNone then s.wrote else [],
+    range := if p.wrote.isNone then s.range else none,
     tab := s.tab,   -- (kept vector registers from `first.vec` survive; other vectors are said by the place's lanes)
     vec := s.vec,
     vecIntact := s.vecIntact,
@@ -7401,6 +7402,10 @@ def buildGeneralPlace (ctx : Ctx) (kind : String) (p : Place) (first : Sym) : V 
     let g ← supposeRange ctx p g
     pure (g0, g)
 
+/-- Whether `s.range` still holds every range fact present in `first.range`. -/
+def rangeMatches (firstR curR : Option RangeF) : Bool :=
+  match firstR with | none => true | some rg => curR == some rg
+
 /-- Shared arrival checks for loop places (`kind = "place"`) and join places (`kind = "join place"`). -/
 def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s : Sym) : V Sym :=
   match p.keep.find? fun r => s.reg r != first.reg r with
@@ -7414,6 +7419,8 @@ def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s :
   else
   if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the {kind} {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
   else if !(first.frameRuns.all fun fr => s.frameRuns.contains fr) then refuse s!"at the {kind} {p.pc} a local buffer written before the {kind} was modified"
+  else if p.wrote.isNone && !(first.wrote.all fun e => s.wrote.contains e) then refuse s!"at the {kind} {p.pc} an output byte written before the {kind} was modified"
+  else if p.wrote.isNone && !rangeMatches first.range s.range then refuse s!"at the {kind} {p.pc} an output range written before the {kind} was modified"
   else if !(frameVarsPresent p.frameVars s) then refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
   else if !(first.vecIntact.all s.vecIntact.contains) then refuse vecMsg
   else if !(first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) then
@@ -7537,6 +7544,8 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
       reg := fun r => if p.keep.contains r then s.reg r else base.reg r,
       frame := fr,
       frameRuns := frRuns,
+      wrote := if p.wrote.isNone then base.wrote.filter s.wrote.contains else [],
+      range := if p.wrote.isNone && base.range == s.range then base.range else none,
       tab := firstTab,
       vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,

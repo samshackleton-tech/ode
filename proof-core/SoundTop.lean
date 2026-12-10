@@ -1550,7 +1550,7 @@ theorem Relied.carried {world : List Program} {ctx : Ctx} {p : Program} {s0 : St
   obtain ⟨hn, wff, hf, hd, run⟩ := T e m
   refine ⟨hn, wff, Nat.le_trans hf le, bounded_mono le hd, ?_⟩
   intro ρx stx A hrip Mx ⟨k, val, lt⟩
-  refine run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf a) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.frameRuns, A.frameSlots, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.vecIntact, A.keptVec⟩ hrip Mx ⟨k, val, ?_⟩
+  refine run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf a) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.frameRuns, A.prevWrote, A.prevRange, A.frameSlots, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.vecIntact, A.keptVec⟩ hrip Mx ⟨k, val, ?_⟩
   rw [ev_agree hd a]
   exact lt
 
@@ -1756,7 +1756,7 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                     refine ⟨hn, wff.q _, leg, hd, ?_⟩
                     intro ρy sty Ay hripy My ⟨k, valy, lty⟩
                     have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                      ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact, Ay.keptVec⟩
+                      ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact, Ay.keptVec⟩
                     obtain ⟨ρz, _, _, posz, valz⟩ := G ρy sty Ay1
                     have samez := Value.unique valy valz
                     injection samez with samez
@@ -3303,8 +3303,8 @@ theorem ReliedTrace.carried {world : List Program} {ctx : Ctx} {p : Program} {a0
   refine ⟨hn, wff, Nat.le_trans hf le, bounded_mono le hd, ?_⟩
   intro ρax ρbx stax stbx Aa Ab hripa hripb Ma Mb A ⟨k, val, lt⟩ a' b' Ea Eb
   refine run ρax ρbx stax stbx
-    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf aa) Aa.outer, Aa.entry, Aa.data, Aa.kept, Aa.small, Aa.frame, Aa.frameRuns, Aa.frameSlots, Aa.mem, Aa.facts, Aa.lanes, Aa.cells, Aa.wrote, Aa.vecIntact, Aa.keptVec⟩
-    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf ab) Ab.outer, Ab.entry, Ab.data, Ab.kept, Ab.small, Ab.frame, Ab.frameRuns, Ab.frameSlots, Ab.mem, Ab.facts, Ab.lanes, Ab.cells, Ab.wrote, Ab.vecIntact, Ab.keptVec⟩
+    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf aa) Aa.outer, Aa.entry, Aa.data, Aa.kept, Aa.small, Aa.frame, Aa.frameRuns, Aa.prevWrote, Aa.prevRange, Aa.frameSlots, Aa.mem, Aa.facts, Aa.lanes, Aa.cells, Aa.wrote, Aa.vecIntact, Aa.keptVec⟩
+    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf ab) Ab.outer, Ab.entry, Ab.data, Ab.kept, Ab.small, Ab.frame, Ab.frameRuns, Ab.prevWrote, Ab.prevRange, Ab.frameSlots, Ab.mem, Ab.facts, Ab.lanes, Ab.cells, Ab.wrote, Ab.vecIntact, Ab.keptVec⟩
     hripa hripb Ma Mb A ⟨k, val, ?_⟩ a' b' Ea Eb
   rw [ev_agree hd aa]; exact lt
 
@@ -4141,9 +4141,9 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                     refine ⟨hn, wff.q _, leg, hd, ?_⟩
                     intro ρay ρby stay stby Aay Aby hripay hripby May Mby Ay ⟨k, valay, ltay⟩
                     have Aay1 : AtPlace ctx pl a0 first ρa1 ρay stay :=
-                      ⟨Agree.trans (Nat.le_refl _) aa1 Aay.outer, Aay.entry, Aay.data, Aay.kept, Aay.small, Aay.frame, Aay.frameRuns, Aay.frameSlots, Aay.mem, Aay.facts, Aay.lanes, Aay.cells, Aay.wrote, Aay.vecIntact, Aay.keptVec⟩
+                      ⟨Agree.trans (Nat.le_refl _) aa1 Aay.outer, Aay.entry, Aay.data, Aay.kept, Aay.small, Aay.frame, Aay.frameRuns, Aay.prevWrote, Aay.prevRange, Aay.frameSlots, Aay.mem, Aay.facts, Aay.lanes, Aay.cells, Aay.wrote, Aay.vecIntact, Aay.keptVec⟩
                     have Aby1 : AtPlace ctx pl b0 first ρb1 ρby stby :=
-                      ⟨Agree.trans (Nat.le_refl _) ab1 Aby.outer, Aby.entry, Aby.data, Aby.kept, Aby.small, Aby.frame, Aby.frameRuns, Aby.frameSlots, Aby.mem, Aby.facts, Aby.lanes, Aby.cells, Aby.wrote, Aby.vecIntact, Aby.keptVec⟩
+                      ⟨Agree.trans (Nat.le_refl _) ab1 Aby.outer, Aby.entry, Aby.data, Aby.kept, Aby.small, Aby.frame, Aby.frameRuns, Aby.prevWrote, Aby.prevRange, Aby.frameSlots, Aby.mem, Aby.facts, Aby.lanes, Aby.cells, Aby.wrote, Aby.vecIntact, Aby.keptVec⟩
                     obtain ⟨ρaz, _, _, posz, valz⟩ := Ga ρay stay Aay1
                     have samez := Value.unique valay valz; injection samez with samez
                     have ltay : k + 1 ≤ ev ρa'' d := ltay
@@ -4876,7 +4876,7 @@ theorem ReliedT.carried {world : List Program} {ctx : Ctx} {p : Program} {s0 : S
   intro e me
   obtain ⟨hn, wff, hf, hd, run⟩ := T e me
   exact ⟨hn, wff, Nat.le_trans hf hle, bounded_mono hle hd, fun ρx stx A hrip M ⟨k, val, lt⟩ =>
-    run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf hag) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.frameRuns, A.frameSlots, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.vecIntact, A.keptVec⟩
+    run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf hag) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.frameRuns, A.prevWrote, A.prevRange, A.frameSlots, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.vecIntact, A.keptVec⟩
       hrip M ⟨k, val, by rwa [ev_agree hd hag]⟩⟩
 
 def ReliedJoinT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (jdone : List JoinEntry) (n : Nat) (ρ : Nat → Int) : Prop :=
@@ -5039,7 +5039,7 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                     refine ⟨hn, wff.q _, leg, hd, ?_⟩
                     intro ρy sty Ay hripy My ⟨k, valy, lty⟩
                     have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                      ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact, Ay.keptVec⟩
+                      ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact, Ay.keptVec⟩
                     obtain ⟨ρz, _, _, posz, valz⟩ := G ρy sty Ay1
                     have samez := Value.unique valy valz
                     injection samez with samez

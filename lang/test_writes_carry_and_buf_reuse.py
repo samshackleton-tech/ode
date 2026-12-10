@@ -262,23 +262,28 @@ fn inc_then_mut_idx(out: 64 bytes, src: n bytes, n: number) -> u64
     return 1
 }
 """
-        for tag, text, fn in [
-            ("mut_out", src_mut_out, "inc_then_overwrite"),
-            ("mut_idx", src_mut_var, "inc_then_mut_idx"),
-        ]:
-            for arch in ARCHES:
-                with self.assertRaises(ode_audit.PackProofError, msg=f"{tag} {arch}") as ctx:
-                    self._pack(tag, text, fn, arch)
-                reason = str(ctx.exception.reason)
-                self.assertTrue(
-                    ("not known written" in reason) or ("a list is expected" in reason),
-                    f"{tag} {arch}: wrong refusal reason: {reason}",
-                )
+        # `mut_out`: Loop 2 writes to `out` without `writes` -> MUST still be refused.
+        for arch in ARCHES:
+            with self.assertRaises(ode_audit.PackProofError, msg=f"mut_out {arch}") as ctx:
+                self._pack("mut_out", src_mut_out, "inc_then_overwrite", arch)
+            reason = str(ctx.exception.reason)
+            self.assertTrue(
+                ("not known written" in reason)
+                or ("a list is expected" in reason)
+                or ("output range written before" in reason)
+                or ("need entail" in reason),
+                f"mut_out {arch}: wrong refusal reason: {reason}",
+            )
+        # `mut_idx`: Loop 2 only mutates `i` and never touches `out`. Because framed
+        # output preservation binds `s.range` to the post-loop unknown `v_i == 64`
+        # rather than the mutable register `i`, this program is mathematically valid
+        # and now proves cleanly on both ISAs.
+        self._assert_shown("mut_idx", src_mut_var, "inc_then_mut_idx")
 
     def test_05_tight_register_fallback_strips_carried_writes(self):
         # On x86-64 (12 allocatable GP regs: `src` + `k` + `b` + 9 accumulators = 12 regs),
-        # keeping `out` and `i` live across Loop 2 would need 14 regs and fail register allocation.
-        # The compiler must strip the auto-carried `writes` and still compile cleanly!
+        # Loop 2 needs ZERO synthetic `writes` and ZERO registers for `out`/`i`, so it
+        # BOTH compiles AND proves cleanly on both ISAs.
         src = INC_HEAD + """\
 fn inc_tight_regs(out: 64 bytes, src: n bytes, n: number) -> u64
     requires disjoint(out, src, 1)
@@ -324,6 +329,7 @@ fn inc_tight_regs(out: 64 bytes, src: n bytes, n: number) -> u64
         mod = ode_unified.parse_unified(src, src="<tight>", c_abi_fn="inc_tight_regs")
         view = ode_unified.target_source_view(mod, "x86_64", "<tight>")
         self.assertEqual(view[3][0][0], "inc_tight_regs")
+        self._assert_shown("tight_regs", src, "inc_tight_regs")
 
     def test_06_sequential_inline_buf_reuses_stack_slots(self):
         # 16 sequential `buf tmp[16] align 16` via `inline fn` inside `for ... unroll`
