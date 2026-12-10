@@ -1,0 +1,30 @@
+{
+  "name": "crucible14-huff-x25519-zfd-c264",
+  "description": "Ode Crucible Run 14: Controlled A/B rerun of Crucible 13 (exact same 36-cell matrix: zstd_huffman_literals, x25519, zstd_frame_decode x 3 models x 2 targets x 2 experience arms, experience/v3, history_mode='latest') testing all Crucible 13 learning-closure fixes, shipped Path A byteContract word-stores-to-byte-ensures, Commit 263 parity/prover/weval fixes, and Commit 264 Step 1-2 audit fixes (Commits 257-264).",
+  "baseline": "paper/EXPERIMENTS/results-crucible13-huff-x25519-zfd-c256.json",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "experience_mode": "both",
+  "history_mode": "latest",
+  "effort": "medium",
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45
+}
