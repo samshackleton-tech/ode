@@ -365,7 +365,7 @@ def extract_postmortem_dossier(
             "rounds": len(rounds), "loads": len(loads),
             "api_s": round(total_api, 2), "tool_s": round(total_tool, 2),
             "accounted_s": acct_s, "wall_elapsed_s": wall_s,
-            "total_s": round(max(acct_s, wall_s or 0.0), 2), "cost_usd": round(total_cost, 4),
+            "total_s": round(wall_s if wall_s is not None else acct_s, 2), "cost_usd": round(total_cost, 4),
         }
         all_cells_meta.append(cmeta)
 

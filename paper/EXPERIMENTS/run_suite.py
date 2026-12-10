@@ -76,7 +76,8 @@ Rules:
   (` ```ode ... ``` `). The evaluation harness runs `ode pack`, `ode audit`,
   `ode-verify2`, and native tests automatically on your submission — always
   output your best complete `.ode` candidate (do not withhold code in prose
-  because you cannot run the tools locally).
+  because you cannot run the tools locally), except on an optional `LOAD` turn
+  when an experience library index is offered.
 - Correctness first, compact code always: write a clean, verified implementation
   first, and factor repeated rounds/blocks or multi-stage sub-specs into small
   contracted helper `fn`s, `inline fn` templates, or `unroll k in 0..N { ... }`
@@ -87,6 +88,16 @@ Rules:
 - If the compiler, prover, or verifier reports an error, diagnose it and return a
   complete updated `.ode` file in a single ` ```ode ... ``` ` block.\
 """
+
+
+_LOG_LOCK = threading.Lock()
+
+
+def _log(msg: str) -> None:
+    """Write a complete single-line log event atomically across worker threads."""
+    with _LOG_LOCK:
+        sys.stdout.write(msg + "\n")
+        sys.stdout.flush()
 
 
 def blake3_bytes_hex(data: bytes) -> str:
@@ -720,7 +731,10 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "kept_reg_refusal"
     if "contract_id_mismatch" in low or "contract hash mismatch" in low or "expected contract" in low:
         return "contract_id_mismatch"
-    if "the specification's words are not followed" in low or "bytes of the frame that are not known words" in low or "no turn of each word" in low:
+    if ("the specification's words are not followed" in low
+            or "bytes of the frame that are not known words" in low
+            or "bytes at a place of a run that is no number" in low
+            or "no turn of each word" in low):
         return "word_vector_rule"
     if "definitions opened one inside another, too many deep" in low:
         return "spec_depth_limit"
@@ -743,7 +757,8 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
     if "a write to a run given only to read" in low:
         return "write_permission_error"
     if ("is not one run" in low or ("writes " in low and "not one run" in low)
-            or "writes a run of bytes for its caller and does more" in low):
+            or "writes a run of bytes for its caller and does more" in low
+            or "a called function is given to write what is not whole words" in low):
         return "call_write_contract"
     if "what a called function" in low:
         return "call_contract_args"
@@ -1436,7 +1451,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     gen_sem_box: list[bool] | None = None) -> dict:
     arm_tag = f"__{arm}" if arm else ""
     cell_id = f"{task['id']}__{slug(model.split('/')[-1])}__{target}{arm_tag}"
-    print(f"[start] {cell_id}", flush=True)
+    _log(f"[start] {cell_id}")
     t_cell_start = time.monotonic()
     consec_trunc = 0
     exp_load_turns = 0
@@ -1503,11 +1518,11 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 opt_rounds_left -= 1
             if budget.exceeded():
                 cell["stopped_reason"] = f"budget_cap_{args.max_usd}"
-                print(f"[stop]  {cell_id}: cumulative budget cap ${args.max_usd:.2f} reached", flush=True)
+                _log(f"[stop]  {cell_id}: cumulative budget cap ${args.max_usd:.2f} reached")
                 break
             if args.cell_timeout > 0 and (time.monotonic() - t_cell_start) >= args.cell_timeout:
                 cell["stopped_reason"] = f"cell_timeout_{args.cell_timeout}s"
-                print(f"[stop]  {cell_id}: cell wall-clock cap {args.cell_timeout}s reached before R{rnum}", flush=True)
+                _log(f"[stop]  {cell_id}: cell wall-clock cap {args.cell_timeout}s reached before R{rnum}")
                 break
             eff_max_tokens = _resolve_max_tokens(model, args.max_tokens, getattr(args, "max_tokens_by_model", None))
             eff_effort = effort_override or _resolve_effort_for_model(model, args.effort, getattr(args, "effort_by_model", None))
@@ -1539,7 +1554,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 except Exception as exc:
                     cell["rounds"].append({"round": rnum, "stage": "api_error", "category": "api_error",
                                            "error": str(exc)[:400]})
-                    print(f"[err]   {cell_id} R{rnum}: API error: {exc}", flush=True)
+                    _log(f"[err]   {cell_id} R{rnum}: API error: {exc}")
                     api_failed = True
                     break
 
@@ -1581,9 +1596,11 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                             "missing": missing_names,
                             "loaded_bytes": loaded_bytes,
                             "api_s": round(api_s, 2),
+                            "api_attempts": int(usage.get("api_attempts") or 1),
+                            "api_last_attempt_s": usage.get("api_last_attempt_s"),
                             "cost_usd": round(cost, 4),
                         })
-                        print(f"[load]  {cell_id} R{rnum} L{exp_load_turns}: loaded={loaded_names} ({loaded_bytes} B, {api_s:.1f}s, ${cost:.3f})", flush=True)
+                        _log(f"[load]  {cell_id} R{rnum} L{exp_load_turns}: loaded={loaded_names} ({loaded_bytes} B, {api_s:.1f}s, ${cost:.3f})")
                         messages.append({"role": "assistant", "content": reply})
                         messages.append({"role": "user", "content": "\n".join(resp_parts)})
                         base_prefix_len = len(messages)
@@ -1617,7 +1634,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         next_eff = step_down[str(eff_effort).lower()]
                         effort_override = next_eff
                 cell["rounds"].append({
-                    "round": rnum, "api_s": round(api_s, 2), "tool_s": 0.0, "cost_usd": round(cost, 4),
+                    "round": rnum, "api_s": round(api_s, 2),
+                    "api_attempts": int(usage.get("api_attempts") or 1),
+                    "api_last_attempt_s": usage.get("api_last_attempt_s"),
+                    "tool_s": 0.0, "cost_usd": round(cost, 4),
                     "effort_used": eff_effort,
                     "next_effort": next_eff,
                     "prompt_tokens": usage.get("prompt_tokens"),
@@ -1631,10 +1651,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     "category": cat_t,
                     "diagnostic_head": diag_t,
                 })
-                print(f"[fail]  {cell_id} R{rnum} ({cat_t} #{consec_trunc}, ${cost:.2f}, suite=${total_spent:.2f})", flush=True)
+                _log(f"[fail]  {cell_id} R{rnum} ({cat_t} #{consec_trunc}, ${cost:.2f}, suite=${total_spent:.2f})")
                 if args.max_truncations > 0 and consec_trunc >= args.max_truncations:
                     cell["stopped_reason"] = f"consecutive_truncations_{consec_trunc}"
-                    print(f"[stop]  {cell_id}: {consec_trunc} consecutive truncation replies", flush=True)
+                    _log(f"[stop]  {cell_id}: {consec_trunc} consecutive truncation replies")
                     break
                 # Do NOT carry the bloated cut-off reply verbatim into subsequent rounds.
                 stub = f"[Round {rnum} output truncated at {usage.get('completion_tokens') or eff_max_tokens} tokens ({cat_t})]"
@@ -1662,7 +1682,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 diag_nc = "no `.ode` source code found in reply (prose-only response; nothing compiled)"
                 (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(diag_nc + "\n", encoding="utf-8")
                 cell["rounds"].append({
-                    "round": rnum, "api_s": round(api_s, 2), "tool_s": 0.0, "cost_usd": round(cost, 4),
+                    "round": rnum, "api_s": round(api_s, 2),
+                    "api_attempts": int(usage.get("api_attempts") or 1),
+                    "api_last_attempt_s": usage.get("api_last_attempt_s"),
+                    "tool_s": 0.0, "cost_usd": round(cost, 4),
                     "prompt_tokens": usage.get("prompt_tokens"),
                     "completion_tokens": usage.get("completion_tokens"),
                     "reasoning_tokens": rtok,
@@ -1672,7 +1695,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     "stage": "no_candidate", "category": "no_candidate",
                     "diagnostic_head": diag_nc,
                 })
-                print(f"[fail]  {cell_id} R{rnum} (no_candidate, ${cost:.2f}, suite=${total_spent:.2f})", flush=True)
+                _log(f"[fail]  {cell_id} R{rnum} (no_candidate, ${cost:.2f}, suite=${total_spent:.2f})")
                 prior_round_notes.append(f"R{rnum}: no_candidate")
                 nc_msg = (
                     f"Round {rnum}: your reply contained no complete `.ode` file (nothing reached the compiler). "
@@ -1705,6 +1728,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             rec = {
                 "round": rnum,
                 "api_s": round(api_s, 2),
+                "api_attempts": int(usage.get("api_attempts") or 1),
+                "api_last_attempt_s": usage.get("api_last_attempt_s"),
                 "tool_s": round(dt_p, 2),
                 "pack_queue_s": pack_queue_s,
                 "pack_exec_s": round(dt_p, 2),
@@ -1847,11 +1872,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     cell["rounds"].append(rec)
                     perf_tag = f" hot={cpb:.2f}cyc/B({perf.get('load_bytes')}B/it)" if cpb is not None else ""
                     tag_lbl = "[PASS]" if full_gate_ok else ("[PEND]" if nat_st == "transport_error" else "[FAIL]")
-                    print(
+                    _log(
                         f"{tag_lbl:7s} {cell_id} R{rnum} (${cell['total_cost_usd']:.2f}, suite=${total_spent:.2f}) "
                         f"{metrics.get('functions')}fns {metrics.get('instructions')}insns "
-                        f"{metrics.get('code_bytes')}B verify2={v2_ok} native={nat_st}{perf_tag}",
-                        flush=True,
+                        f"{metrics.get('code_bytes')}B verify2={v2_ok} native={nat_st}{perf_tag}"
                     )
                     if not full_gate_ok:
                         if nat_st == "transport_error":
@@ -1950,7 +1974,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(fb, encoding="utf-8")
 
             cell["rounds"].append(rec)
-            print(f"[fail]  {cell_id} R{rnum} ({cat}, {dt_p:.1f}s, ${cost:.2f}, suite=${total_spent:.2f})", flush=True)
+            _log(f"[fail]  {cell_id} R{rnum} ({cat}, {dt_p:.1f}s, ${cost:.2f}, suite=${total_spent:.2f})")
 
             # Truncate huge feedback cleanly while keeping start + end
             fb_send = fb if len(fb) <= 6000 else (fb[:4200] + "\n... [truncated] ...\n" + fb[-1500:])
@@ -2827,10 +2851,7 @@ def main(argv=None) -> int:
             if len(cells) % 10 == 0 or len(cells) == len(jobs):
                 n_ok = sum(1 for c in cells if c.get("strict_pass"))
                 el_m = (time.monotonic() - t_run_start) / 60.0
-                print(
-                    f"[progress] {len(cells)}/{len(jobs)} done in {el_m:.1f}m | {n_ok} pass | ${budget.spent:.2f}",
-                    flush=True,
-                )
+                _log(f"[progress] {len(cells)}/{len(jobs)} done in {el_m:.1f}m | {n_ok} pass | ${budget.spent:.2f}")
 
     j_path, m_path = write_results(args.run_id, prereg_sha, tasks, models, targets, cells, baseline_p, expected_total=len(jobs))
     print(f"[done] wrote {j_path.relative_to(ROOT)} and {m_path.relative_to(ROOT)}", flush=True)

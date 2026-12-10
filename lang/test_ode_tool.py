@@ -816,6 +816,150 @@ fn f(a: u64) -> u64
             [],
         )
 
+    def test_crucible16_step78_diagnostics_and_parser_fixes(self):
+        import tempfile, ode_audit, ode_hl, ode_tool, ode_unified
+        # 1. Bogus "input is always valid" loop-entry hint is REMOVED for `(i % 8) == 0` and `frame_valid(...) == 0`
+        notes_lp = ode_tool._obligation_site_notes(
+            "need below",
+            "arm64",
+            {
+                "hl_meta": {
+                    "loops": [
+                        {"kind": "while", "line": 40, "end_line": 55,
+                         "maintains": ["(i % 8) == 0", "spec.frame_valid(src, sn) == 0"], "writes": []},
+                    ]
+                }
+            },
+            {"line": 40, "asm": "cmp x0, #0", "hl_src": "while i < 8"},
+            {"kind": "below", "goals": ["x2(sn) >= 8"], "facts": []},
+        )
+        j_lp = "\n".join(notes_lp)
+        self.assertNotIn("input is always valid", j_lp)
+        self.assertIn("check entry and back-edge of every clause below on all incoming paths", j_lp)
+
+        # 2. Loop back-edge heading includes `writes` when present
+        notes_be = ode_tool._obligation_site_notes(
+            "need compare",
+            "x86_64",
+            {
+                "hl_meta": {
+                    "loops": [
+                        {"kind": "for", "line": 12, "end_line": 20, "head_lbl": "@for_1",
+                         "maintains": ["i <= 32"], "writes": ["out[.. i] = z()"]},
+                    ]
+                }
+            },
+            {"line": 20, "asm": "jmp @for_1", "hl_src": "}"},
+            {"kind": "compare", "goals": [], "facts": []},
+        )
+        self.assertIn("preserve `maintains`/`writes`", "\n".join(notes_be))
+
+        # 3. `ensures-return` later loop without `writes` points to the offending loop line
+        h_later = ode_tool._diagnostic_hint(
+            "refused: a place: a byte of the run is not known written (run out, offset 0, phase ensures-return)",
+            target="arm64",
+            info={
+                "hl_meta": {
+                    "loops": [
+                        {"line": 10, "end_line": 16, "writes": ["out[.. i] = z()"]},
+                        {"line": 24, "end_line": 30, "writes": []},
+                    ]
+                },
+                "line_map": [{"hl_src": "out[i] := 0"}],
+            },
+            contract={"leaves": [{"name": "out"}]},
+            row={"line": 32, "hl_src": "return"},
+        )
+        self.assertIn("inspect loop at line 24", h_later)
+        self.assertIn("earlier loop's `writes` fact does not carry", h_later)
+
+        # 4. Vector symbolic-offset refusal does NOT tell byte-run author to declare a byte run
+        h_vec = ode_tool._diagnostic_hint(
+            "refused: sixteen bytes at a place of a run that is no number",
+            target="arm64",
+        )
+        self.assertIn("constant byte offset", h_vec)
+        self.assertIn("scalar `.u64`", h_vec)
+        self.assertNotIn("declare a byte run", h_vec)
+
+        # 5. Callee non-multiple-of-8 extent & spec product-of-two-unknowns hints
+        h_cw = ode_tool._diagnostic_hint(
+            "refused: a called function is given to write what is not whole words of a run this function may write",
+            target="arm64",
+        )
+        self.assertIn("multiple of 8 bytes", h_cw)
+        self.assertIn("pad both", h_cw)
+        h_prod = ode_tool._diagnostic_hint(
+            "refused: a product of two unknowns: not here yet",
+            target="arm64",
+        )
+        self.assertIn("specification expression", h_prod)
+        self.assertIn("piecewise specification", h_prod)
+
+        # 6. Multi-module `use` preserves `ret_ty` so `fn foo(x: u64) -> u64` without `returns` gets scalar message
+        with tempfile.TemporaryDirectory() as td:
+            sp_p = os.path.join(td, "sp.ode")
+            with open(sp_p, "w", encoding="utf-8") as f:
+                f.write("def id(x) { x }\n")
+            import ode_canon
+            with open(sp_p, "rb") as f:
+                sp_h = ode_canon.blake3_256(f.read()).hex()
+            import base64
+            sp_b32 = base64.b32encode(bytes.fromhex(sp_h)).decode("ascii").rstrip("=").lower()
+            cand_p = os.path.join(td, "cand.ode")
+            with open(cand_p, "w", encoding="utf-8") as f:
+                f.write(
+                    f'use sp = "{sp_b32}"\n'
+                    "fn shl_var(x: u64) -> u64\n"
+                    "  requires x <= 10\n"
+                    "{\n"
+                    "  return x\n"
+                    "}\n"
+                )
+            with open(cand_p, "r", encoding="utf-8") as f:
+                cand_txt = f.read()
+            with self.assertRaises(ode_unified.UnifiedErr) as c_rt:
+                parsed_m = ode_unified.parse_unified(cand_txt, src=cand_p, stores=[td], target="arm64")
+                ode_unified.extract_spec(parsed_m, target_key="arm64", fn_name="shl_var", src=cand_p)
+            self.assertIn("declares `-> u64` without a postcondition", str(c_rt.exception))
+
+            # 7. `ode_audit.pack_verified` missing entry includes `(have: ...)`
+            ok_p = os.path.join(td, "ok.ode")
+            with open(ok_p, "w", encoding="utf-8") as f:
+                f.write("fn my_helper(x: u64) -> u64\n  returns x\n{\n  return x\n}\n")
+            with self.assertRaises(ValueError) as c_me:
+                ode_audit.pack_verified(
+                    ok_p,
+                    out_obj=os.path.join(td, "o.o"), out_proof=os.path.join(td, "o.proof"),
+                    fn_name="missing_fn", target="x86_64",
+                )
+            self.assertIn("(have: my_helper)", str(c_me.exception))
+
+        # 8. `stack var x2: 40 bytes` suggests `buf x2[40]`
+        src_buf_ty = "fn f(x: u64) -> u64\n  returns x\n{\n  stack var x2: 40 bytes\n  return x\n}\n"
+        with self.assertRaises((ode_unified.UnifiedErr, ode_hl.HLErr)) as c_bt:
+            p_bt = ode_unified.parse_unified(src_buf_ty, src="<bt>")
+            ode_unified.target_source_view(p_bt, "arm64", "<bt>")
+        self.assertIn("buf x2[40]", str(c_bt.exception))
+
+        # 9. Code memory accessor `.u64(` inside `maintains` gets targeted hint
+        src_acc = (
+            "fn g(a: 8 bytes) -> u64\n"
+            "  returns 0\n"
+            "{\n"
+            "  for i in 0..1\n"
+            "    maintains a.u64(0) == 0\n"
+            "  {\n"
+            "    let t := a[0]\n"
+            "  }\n"
+            "  return 0\n"
+            "}\n"
+        )
+        with self.assertRaises((ode_unified.UnifiedErr, ode_hl.HLErr)) as c_ac:
+            p_ac = ode_unified.parse_unified(src_acc, src="<ac>")
+            ode_unified.target_source_view(p_ac, "arm64", "<ac>")
+        self.assertIn("code memory accessors, not specification syntax", str(c_ac.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

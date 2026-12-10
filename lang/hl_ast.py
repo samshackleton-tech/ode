@@ -606,8 +606,11 @@ class HLParser:
                 use, after = written_list(self._raw_spec_until(stop))
                 whole = f"{self.src}: line {head.line}: after `=` a `writes` clause names the whole list by the use of a definition"
                 if use is None:
-                    raise HLErr(f"{whole}, as the contract's `ensures {buf_nm} = f(args)` does: "
-                                f"write `writes {buf_nm}[{where}] = f(args)`")
+                    raise HLErr(
+                        f"{whole}, as the contract's `ensures {buf_nm} = f(args)` does "
+                        f"(define `def f(args) {{ [ E for j in 0..N ] }}` for the whole result list, not a prefix slice or inline list): "
+                        f"write `writes {buf_nm}[{where}] = f(args)`"
+                    )
                 if after:
                     raise HLErr(f"{whole}, and nothing after it (where the bytes are is said once, before `=`): "
                                 f"write `writes {buf_nm}[{where}] = {use}`")
@@ -690,6 +693,11 @@ class HLParser:
                 if ty == "number":
                     ty = "u64"
                 elif ty not in LOCAL_VALUE_TYPES:
+                    if ty.isdigit() and self.cur().val == "bytes":
+                        raise HLErr(
+                            f"{self.src}: line {t.line}: local byte buffers use `buf {nm}[{ty}]` (with optional `align A`), "
+                            f"not `{t.val} {nm}: {ty} bytes`"
+                        )
                     if ty in ("i32", "i64", "u16", "i16", "i8", "usize", "bool"):
                         raise HLErr(
                             f"{self.src}: line {t.line}: unknown type `{ty}` "

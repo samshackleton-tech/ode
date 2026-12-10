@@ -1831,6 +1831,30 @@ class TestRunSuite(unittest.TestCase):
         self.assertFalse(run_suite._is_heavy_reasoning(0, 1, 32768))
         self.assertFalse(run_suite._is_heavy_reasoning(1000, 32768, 32768))
 
+    def test_crucible16_classifier_other_eliminations_and_load_prompt(self):
+        # 1. Exact C16 `other_1d00bced` -> `call_write_contract`
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "refused in make_starts (huff.ode:238, pc +0x44):\n"
+                "  refused: a called function is given to write what is not whole words of a run this function may write\n",
+                1,
+            ),
+            "call_write_contract",
+        )
+        # 2. Exact C16 `other_b26baa6e` -> `word_vector_rule`
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "refused in clear_output (zfd.ode:358, pc +0x20):\n"
+                "  refused: sixteen bytes at a place of a run that is no number\n",
+                1,
+            ),
+            "word_vector_rule",
+        )
+        # 3. SYSTEM_PROMPT explicitly preserves optional `LOAD` turns for self-load arms
+        self.assertIn("except on an optional `LOAD` turn", run_suite.SYSTEM_PROMPT)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3051,6 +3051,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
                 "symbol": new_sym,
                 "params_text": rew_params,
                 "raw_params_text": fn_rec.get("raw_params_text", fn_rec["params_text"]),
+                "ret_ty": fn_rec.get("ret_ty"),
                 "clauses_text": rew_clauses,
                 "line": fn_rec["line"],
                 "impls": new_impls,

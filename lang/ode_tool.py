@@ -1340,8 +1340,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "a called function is given to write what is not whole words of a run" in reason:
         return (
             "hint: a callee writing `bytes` (`ensures dst = f(...)`) requires `dst` to be whole 4-byte words of a caller's "
-            "writable buffer parameter or an 8-byte-aligned local stack `buf` whose length is a positive multiple of 8 bytes "
-            "(for other local `buf` layouts, declare `u32` words with `ensures dst = bytes_of(f(...))` or return scalars)"
+            "writable buffer parameter or an 8-byte-aligned local stack `buf` whose callee output contract extent is a positive multiple of 8 bytes "
+            "(pad both the callee contract `dst: N bytes` and the caller `buf` to a multiple of 8 bytes, or declare `u32` words with `ensures dst = bytes_of(f(...))`)"
         )
     if "a read of a run of a fixed count" in reason:
         return _fixed_count_hint(contract, None)
@@ -1383,8 +1383,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "a called function that writes a run of bytes for its caller and does more" in reason:
         return (
-            "hint: a helper `fn` with `ensures out = ...` cannot also return a value (`-> u64` / `returns ...`); "
-            "make the byte-writing helper return `void` (omit `->` and `returns`) and have the caller return the status value after calling it"
+            "hint: a helper `fn` with `ensures out = ...` cannot also return a value (`-> u64` / `returns ...`) or have other side effects; "
+            "separate the byte-writing helper (returning `void`, omitting `->` and `returns`) from any scalar result helper"
+        )
+    if "a product of two unknowns: not here yet" in reason:
+        return (
+            "hint: this refusal came from evaluating a specification expression (`returns` / `def`) where neither factor of `*` resolved to a constant "
+            "(not from runtime code) — write a piecewise specification with a literal factor in each case (e.g. `if k == 0 then x else if k == 1 then x * 2 ...`)"
         )
     if ("a use of a definition can only be said to be equal to a number" in reason
             or "two uses of definitions can only be said to be equal" in reason):
@@ -1520,7 +1525,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: a `stack var` declared before a `while` loop cannot be overwritten inside the loop body; "
             "declare loop-local `stack var` temporaries *inside* the `while` body (or keep loop-carried state in register `var`s)"
         )
-    if "bytes at a place of a run that is no number" in reason or re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
+    if "bytes at a place of a run that is no number" in reason:
+        return (
+            "hint: vector loads/stores (`.u32x4`, `.u32x16`) require a constant byte offset divisible by 4/16 "
+            "(not a runtime loop index); use scalar `.u64`/`.u32`/`[i]` stores in runtime-offset loops, "
+            "or `unroll i in 0..N` so fixed vector offsets fold to constants"
+        )
+    if re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
         return (
             "hint: on a word run (`out: 48 u32`, `cv`, `block`), vector loads/stores (`.u32x4`, `.u32x16`) and word loads (`.u32`, `.u64`) "
             "require a constant offset divisible by four (inside `unroll i in 0..N` an offset in `i` folds to one). "
@@ -1610,6 +1621,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                     f"hint: at `ensures {rnm} = ...` return (offset {off_s}), runtime loops clear earlier individual byte writes unless carried by `writes` — "
                     f"add `writes {rnm}[.. j] = ...` to the loop writing `{rnm}`, or store fixed bytes of `{rnm}` after the loop"
                 )
+            if has_writes_lp:
+                lacking_after = [lp for lp in loops if not lp.get("writes")]
+                if lacking_after:
+                    ln_s = ", ".join(str(lp["line"]) for lp in lacking_after[:4])
+                    return (
+                        f"hint: at `ensures {rnm} = ...` return (offset {off_s}), inspect loop at line {ln_s} — "
+                        f"an earlier loop's `writes` fact does not carry across a later loop that omits `writes` for `{rnm}`"
+                    )
         return (
             f"hint: `{rnm}` offset {off_s} is not known written at this `{phase_s or 'place'}` — "
             f"every required byte must be stored before reaching the loop head or `return` "
@@ -1708,9 +1727,17 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
         )
 
     def _emit_backedge(lp):
+        clause_names = ["`maintains`"]
+        if lp.get("writes"):
+            clause_names.append("`writes`")
+        clause_names.append("strictly drop `decreases`")
+        if len(clause_names) == 3:
+            need_s = f"preserve {clause_names[0]}/{clause_names[1]} or {clause_names[2]}"
+        else:
+            need_s = f"preserve {clause_names[0]} or {clause_names[1]}"
         notes.append(
             f"  obligation site: loop back-edge -> `{lp['kind']}` loop at line {lp['line']} "
-            f"(entry succeeded; one iteration failed to preserve `maintains` or strictly drop `decreases`)"
+            f"(entry succeeded; one iteration failed to {need_s})"
         )
         cl = _fmt_loop_clauses(lp)
         if cl:
@@ -1782,18 +1809,11 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
                 else:
                     notes.append(
                         f"  obligation site: loop header (`{matching_lp['kind']}` loop at line {matching_lp['line']}; "
-                        f"phase not identified from PC alone — check entry and back-edge of the clauses below)"
+                        f"phase not identified from PC alone — check entry and back-edge of every clause below on all incoming paths)"
                     )
                     cl = _fmt_loop_clauses(matching_lp)
                     if cl:
                         notes.append(f"  loop clauses (line {matching_lp['line']}): {cl}")
-                    for mc in (matching_lp.get("maintains") or ()):
-                        if re.search(r"\)\s*==\s*[01]\b|\b[01]\s*==\s*[A-Za-z_][\w.]*\(", mc):
-                            notes.append(
-                                f"  loop entry check: `{mc}` asserts the input is always valid before iteration 0; "
-                                f"relate entry to loop progress instead (e.g. `spec(..., 0) == spec(..., k)`)"
-                            )
-                            break
                 if has_inner_loop:
                     notes.append(
                         f"  nested-loop note: facts established before an inner loop inside line {matching_lp['line']} "

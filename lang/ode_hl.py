@@ -2307,6 +2307,11 @@ class HLLower:
                     "; bitwise shifts `<<`/`>>` are not integer-specification operators — "
                     "multiply or divide by a power of two (for example `* 2`, `/ 256`, or a recursive `def`)"
                 )
+            elif re.search(r"\.u(?:32|64|32x4|32x16)\s*\(", raw_s):
+                hint = (
+                    "; `.u32(...)`/`.u64(...)` are code memory accessors, not specification syntax — "
+                    "load the word into a scalar local in code and relate that local in `maintains`"
+                )
             elif re.search(r"(?<![=!<>])=(?!=)", raw_s):
                 hint = "; use `==` for equality inside specification expressions, not single `=`"
             raise HLErr(

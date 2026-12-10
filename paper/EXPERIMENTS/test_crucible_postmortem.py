@@ -579,6 +579,21 @@ class TestCruciblePostmortem(unittest.TestCase):
             self.assertIn("rounds=`179`", pre_md)
             self.assertNotIn("wall=`0.0s`", pre_md)
 
+    def test_crucible16_straggler_prefers_wall_elapsed(self):
+        with tempfile.TemporaryDirectory() as td:
+            rd = pathlib.Path(td)
+            cell = {
+                "task": "x25519", "model": "openai/gpt-6.2-astra", "target": "arm64", "arm": "exp_prompt",
+                "started_utc": "2026-12-10T06:00:00Z", "finished_utc": "2026-12-10T06:01:40Z",
+                "strict_pass": True, "verify2_pass": True, "native_status": "pass",
+                "total_api_s": 90.0, "total_tool_s": 30.0, "total_cost_usd": 1.0,
+                "rounds": [{"round": 1, "api_s": 90.0, "tool_s": 30.0, "stage": "passed", "category": "pass"}],
+            }
+            (rd / "x25519__gpt-6.2-astra__arm64__exp_prompt.json").write_text(json.dumps(cell), encoding="utf-8")
+            dos = pm.extract_postmortem_dossier(rd)
+            # Wall elapsed is 100.0s (not 120.0s = api + overlapped tool)
+            self.assertAlmostEqual(dos["median_cell_total_s"], 100.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

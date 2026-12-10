@@ -1705,7 +1705,8 @@ def pack_verified(
         chosen_fn = fn_name or fns[-1][0]
         fn_rec = parsed["fns_by_name"].get(chosen_fn)
         if fn_rec is None:
-            raise ValueError(f"{source_path}: function `{chosen_fn}` not found")
+            have = ", ".join(f["name"] for f in parsed["fns"])
+            raise ValueError(f"{source_path}: function `{chosen_fn}` not found (have: {have})")
         use_target = target or arch
         impl = ode_unified._select_impl(fn_rec, use_target, source_path)
         if impl is not None and impl["calling_text"] is not None:
