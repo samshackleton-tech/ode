@@ -493,11 +493,9 @@ def _infer_fn_ret_below(hl_lines, first_line, raw_params, clauses_text, callee_b
                 scan_expr(st.expr, in_loop, standalone_call=True)
             elif isinstance(st, StoreStmt):
                 scan_expr(st.idx, in_loop)
-                scan_expr(st.val, in_loop)
+                scan_expr(st.expr, in_loop)
             elif isinstance(st, ReturnStmt):
                 scan_expr(st.expr, in_loop)
-            elif isinstance(st, CheckStmt):
-                scan_expr(st.cond, in_loop)
             elif isinstance(st, IfStmt):
                 scan_expr(st.cond, in_loop)
                 find_mut(st.then_body, in_loop)

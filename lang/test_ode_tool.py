@@ -676,6 +676,8 @@ fn acc_fn(a: u64) -> u64
 fn small_bit(x: u64) -> u64
     returns x % 2
 {
+    buf tmp[16] align 8
+    tmp[0] := x & 1
     return x & 1
 }
 fn main_e(a: u64) -> u64
