@@ -1,0 +1,30 @@
+{
+  "name": "crucible17-huff-x25519-zfd-c278",
+  "description": "Ode Crucible Run 17: Controlled A/B rerun of Crucible 16 (exact same 36-cell matrix: zstd_huffman_literals, x25519, zstd_frame_decode x 3 models x 2 targets x 2 experience arms, experience/v3, history_mode='latest') testing Commit 275 (deleted bogus loop-entry validity hint, multi-module ret_ty preservation, LOAD turn SYSTEM_PROMPT exemption, diagnostic hints, 0 other classifier coverage), Commit 277 (exact failing obligation phase and clause reporting from odeprove --locate with zero verifier growth), and Commit 278 (Step 1-2 audit fixes: join inst_line lookup and run-aware writes loop ordering).",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v3",
+  "experience_mode": "both",
+  "baseline": "paper/EXPERIMENTS/results-crucible16-huff-x25519-zfd-c273.json"
+}
