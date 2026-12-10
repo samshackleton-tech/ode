@@ -60,8 +60,17 @@ fn pick_of(c: u8) -> u64
         select(c == 5, 80, 255)))))
 }
 """
-# the verifier refuses the first instruction: no search gets past that
-REFUSED = "def first2(a) { a[0] + a[1] }\n\nfn pick_of(a: 16 bytes) -> u64\n    returns first2(a) below 511\n    trace depends on a\n{\n    return a[0] + a[1]\n}\n"
+# the verifier refuses outright (trace depends on nothing, yet branches on a[0]): no search gets past that
+REFUSED = (
+    "def pick_b(a) { if a[0] == 0 then 1 else 2 }\n\n"
+    "fn pick_of(a: 16 bytes) -> u64\n"
+    "    returns pick_b(a) below 3\n"
+    "    trace depends on nothing\n"
+    "{\n"
+    "    if a[0] == 0 { return 1 }\n"
+    "    return 2\n"
+    "}\n"
+)
 # a loop whose `maintains` does not hold again: a fact is lacking, whatever the search
 LACKING = """\
 def total_from(a, i, acc) {
@@ -178,7 +187,8 @@ class ProverEffortTests(unittest.TestCase):
         for arch in ARCHES:
             out, made = self.pack(REFUSED, arch, "refused")
             self.assertIsInstance(out, ode_audit.PackProofError, arch)
-            self.assertEqual(str(out.reason), "refused: a read of a run of a fixed count that is not eight bytes within it: not here yet", arch)
+            self.assertIn("values kept out of the trace", str(out.reason), arch)
+            self.assertTrue(str(out.reason).startswith("refused: a jump on a "), arch)
             self.assertEqual(made, ["fast"], arch)
             out, made = self.pack(LACKING, arch, "lacking")
             self.assertIsInstance(out, ode_audit.PackProofError, arch)
@@ -295,9 +305,9 @@ fn pick_of(a: n bytes, n: number)
         for arch in ARCHES:
             out, _ = self.pack(REFUSED, arch, "refused_text")
             itself = str(out)
-            self.assertRegex(itself, r"\Aprove: no proof of ode_[a-z2-7]{52} found\. The verifier's last word:\nrefused: a read of a run of a fixed count")
+            self.assertRegex(itself, r"\Aprove: no proof of ode_[a-z2-7]{52} found\. The verifier's last word:\nrefused: a jump on a [^\n]+values kept out of the trace")
             self.assertEqual(prove.after_both(itself), itself, arch)
-            self.assertNotEqual(prove.after_both(itself.replace("\nrefused: a read of", "\nneed entail\nof")), itself, arch)
+            self.assertNotEqual(prove.after_both(itself.replace("\nrefused: a jump on a", "\nneed entail\nof")), itself, arch)
 
     def test_08_many_splits_note_is_consistent_across_arches(self):
         # A non-trivial branching function (>= 6 branch/select splits) stopping on an open
@@ -339,7 +349,7 @@ fn many_splits(a: n bytes, n: number) -> u64
             ode_audit._count_cond_splits({"line_map": [{"asm": "cbz x0, .L1"}, {"asm": "cbnz x1, .L2"}, {"asm": "add x0, x0, 1"}]}),
             2,
         )
-        many_refused = many_splits.replace("a: n bytes, n: number", "a: 16 bytes").replace("requires n <= 16\n", "").replace("trace depends on a, n", "trace depends on a").replace("for i in 0..n", "for i in 0..16")
+        many_refused = many_splits.replace("trace depends on a, n", "trace depends on n")
         for arch in ARCHES:
             out_r, _ = self.pack(many_refused, arch, "many_refused", entry="many_splits")
             self.assertIsInstance(out_r, ode_audit.PackProofError, arch)

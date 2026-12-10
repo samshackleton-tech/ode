@@ -1446,7 +1446,7 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
             if n_splits >= 6 else ""
         )
         extra_note = (
-            f"NOTE: prover {q_str}{split_msg}. "
+            f"NOTE: prover {q_str}{split_msg}; last open obligation follows (not a counterexample). "
             f"Many `select`s or branches one after another in one function multiply the paths the proof goes through: "
             f"move repeated per-element checks into a small helper `fn` with its own `returns`/`ensures` contract "
             f"(Ode's fast calling convention keeps helper calls cheap), or insert a `join maintains ...` merge point.{bitop_tip}"

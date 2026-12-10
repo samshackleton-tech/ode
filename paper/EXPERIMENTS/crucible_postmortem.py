@@ -83,8 +83,10 @@ def _wall_elapsed_s(cell: dict) -> float | None:
 
 
 def normalize_diag_signature(category: str, diag_text: str) -> str:
-    """Distill a failing round's diagnostic into a stable clustering signature."""
-    txt = (diag_text or "").strip()
+    """Distill a failing round's primary diagnostic into a stable clustering signature,
+    excluding appended secondary blocks (`also, ...`), `NOTE:` search summaries, and hints."""
+    primary = run_suite.extract_primary_diagnostic(diag_text or "")
+    txt = primary.strip()
     if not txt:
         return f"{category}: <empty diagnostic>"
     lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
@@ -98,11 +100,16 @@ def normalize_diag_signature(category: str, diag_text: str) -> str:
         "more stack than", "a byte of the run is not known written",
         "a write to a run given only to read", "no `fn` implementation found",
         "no rule for", "every ode function must have a contract",
-        "must include a postcondition", "invalid parameter", "branch/select splits",
+        "must include a postcondition", "invalid parameter", "unknown function",
+        "a byte of what is no run of bytes", "declares `-> ",
     )
     for ln in lines:
         low = ln.lower()
-        if low == "refused:" or re.match(r"^refused in [a-z0-9_]+ \(", low) or low.startswith("lowered:"):
+        if (
+            low == "refused:"
+            or re.match(r"^refused in [a-z0-9_]+ \(", low)
+            or low.startswith(("lowered:", "note:", "hint:", "what did you mean"))
+        ):
             continue
         if any(k.lower() in low for k in key_pats) or (low.startswith("refused:") and len(low) > 9):
             picked.append(ln)
@@ -111,7 +118,9 @@ def normalize_diag_signature(category: str, diag_text: str) -> str:
     if not picked:
         non_hdr = [
             ln for ln in lines
-            if ln.lower() != "refused:" and not re.match(r"^refused in ", ln.lower()) and not ln.lower().startswith("lowered:")
+            if ln.lower() != "refused:"
+            and not re.match(r"^refused in ", ln.lower())
+            and not ln.lower().startswith(("lowered:", "note:", "hint:", "what did you mean"))
         ]
         picked = (non_hdr or lines)[:2]
     sig = " | ".join(picked)
@@ -369,12 +378,15 @@ def extract_postmortem_dossier(
         if strict_pass or passing_rounds:
             fm = j.get("final_metrics") or {}
             best_r = j.get("best_round") or (passing_rounds[-1] if passing_rounds else len(rounds))
+            best_round_obj = next((r for r in rounds if int(r.get("round") or 0) == int(best_r)), {})
+            nat_s = fm.get("native_s") if fm.get("native_s") is not None else best_round_obj.get("native_s")
             passing_anomalies.append({
                 "cell_id": cid, "task": task, "model": _short_model(model), "target": target, "arm": arm,
                 "pass_round": best_r, "cost_usd": round(total_cost, 4),
                 "functions": fm.get("functions"), "instructions": fm.get("instructions"),
                 "code_bytes": fm.get("code_bytes"), "proof_bytes": fm.get("proof_bytes"),
                 "audit_s": fm.get("audit_s"), "pack_s": fm.get("pack_s"),
+                "native_s": round(float(nat_s), 3) if nat_s is not None else None,
                 "native_status": native_status, "native_detail": native_detail[:180],
                 "ode_file": f"{jp.stem}.r{best_r}.ode",
             })
@@ -488,6 +500,9 @@ def extract_postmortem_dossier(
             "tool_s_max_round": round(max(bk["round_tool"]), 1) if bk["round_tool"] else 0.0,
             "prompt_tokens_by_round": {
                 f"R{rn}": int(round(statistics.mean(vs))) for rn, vs in sorted(bk["prompt_by_r"].items())
+            },
+            "prompt_counts_by_round": {
+                f"R{rn}": len(vs) for rn, vs in sorted(bk["prompt_by_r"].items())
             },
             "completion_tokens_mean": int(round(statistics.mean(bk["comp_toks"]))) if bk["comp_toks"] else 0,
             "completion_tokens_max": max(bk["comp_toks"]) if bk["comp_toks"] else 0,
@@ -673,7 +688,11 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
     ]
     for mt in dossier["meta_profile"]["by_model_task"]:
         pr = mt["prompt_tokens_by_round"]
-        p_s = "->".join(str(pr[k]) for k in sorted(pr.keys(), key=lambda x: int(x[1:]))) if pr else "-"
+        pc = mt.get("prompt_counts_by_round") or {}
+        def _fmt_pr(k):
+            n_k = pc.get(k)
+            return f"{pr[k]}(n={n_k})" if (n_k is not None and n_k != mt["n_cells"]) else str(pr[k])
+        p_s = "->".join(_fmt_pr(k) for k in sorted(pr.keys(), key=lambda x: int(x[1:]))) if pr else "-"
         fr_s = ", ".join(f"{k}:{v}" for k, v in sorted(mt["finish_reasons"].items()))
         lines.append(
             f"| `{mt['model']}` | `{mt['task']}` | {mt['passes']}/{mt['n_cells']} | ${mt['cost_usd']:.2f} | "
@@ -708,11 +727,17 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
         for na in dossier["native_anomalies"]:
             lines.append(f"- `{na['cell_id']}`: verify2={na['verify2_pass']}, native={na['native_status']} ({na['native_detail']})")
     lines += ["", "## B. Passing Cells & Code Size / Efficiency (Step 9)"]
+    nat_vals = [pa["native_s"] for pa in dossier["passing_anomalies"] if pa.get("native_s") is not None]
+    nat_med = statistics.median(nat_vals) if nat_vals else None
     for pa in dossier["passing_anomalies"]:
+        ns = pa.get("native_s")
+        ns_s = f", native_s={ns}s" if ns is not None else ""
+        if ns is not None and nat_med is not None and (ns >= 45.0 or (nat_med > 0 and ns >= 3.0 * nat_med)):
+            ns_s += " [OUTLIER]"
         lines.append(
             f"- `{pa['cell_id']}` (R{pa['pass_round']}, `{pa['ode_file']}`): "
             f"{pa['functions']} fns, {pa['instructions']} insns, {pa['code_bytes']} B, "
-            f"proof={pa['proof_bytes']} B, pack={pa['pack_s']}s, audit={pa['audit_s']}s, "
+            f"proof={pa['proof_bytes']} B, pack={pa['pack_s']}s, audit={pa['audit_s']}s{ns_s}, "
             f"native=`{pa['native_status']}` ({pa['native_detail']})"
         )
     shown_clusters = list(dossier["failure_clusters"][:max_clusters])

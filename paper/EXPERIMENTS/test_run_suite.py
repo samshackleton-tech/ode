@@ -1797,6 +1797,36 @@ class TestRunSuite(unittest.TestCase):
         )
         self.assertIn("contracted helper `fn`s", run_suite.SYSTEM_PROMPT)
 
+    def test_crucible15_classifier_prompt_lpt_and_reasoning_share(self):
+        # 1. Exact C15 `other_d8a77cb4` diag -> `spec_operand_kind` (not `other`!)
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "refused in bit_of (x25519.ode:8, pc +0x10):\n"
+                "  refused: a byte of what is no run of bytes\n"
+                "also, other functions in this file also fail proof:\n"
+                "  - fn `x25519`: values kept out of the trace\n",
+                1,
+            ),
+            "spec_operand_kind",
+        )
+        # 2. Exact C15 `calling_syntax_error_5af3b2c9` diag -> `compile_or_parse_error` (not `calling_syntax_error`!)
+        self.assertEqual(
+            run_suite.classify_failure(
+                "pack",
+                "ode: cand.ode: line 104: malformed `writes` clause — expected `=` after `wt[.. k]` (got `{`)",
+                1,
+            ),
+            "compile_or_parse_error",
+        )
+        # 3. SYSTEM_PROMPT tells the model the harness runs verification tools automatically
+        self.assertIn("do not withhold code in prose", run_suite.SYSTEM_PROMPT)
+        # 4. LPT weight schedules slower `gpt-6.2-sol` ahead of `gpt-6.2-astra`
+        self.assertGreater(
+            run_suite._LPT_MODEL_WEIGHT["openai/gpt-6.2-sol"],
+            run_suite._LPT_MODEL_WEIGHT["openai/gpt-6.2-astra"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

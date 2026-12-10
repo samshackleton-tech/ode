@@ -533,6 +533,47 @@ class TestCruciblePostmortem(unittest.TestCase):
         self.assertIn("`t__m__x86_64__exp.r3`: api=120.5s", md)
         self.assertIn("other_tail_9", md)
 
+    def test_crucible15_primary_only_signature_native_outlier_and_prereg_wall(self):
+        # 1. Secondary failures & NOTE lines must NOT pollute cluster signatures
+        diag = (
+            "NOTE: prover (search budget exceeded after 500 verifier queries).\n"
+            "refused in bit_of (/tmp/x/x.ode:8, pc +0x10):\n"
+            "  refused: a byte of what is no run of bytes\n"
+            "also, other functions in this file also fail proof:\n"
+            "  - fn `foo`: need entail — cannot show: y <= 1\n"
+        )
+        sig = pm.normalize_diag_signature("spec_operand_kind", diag)
+        self.assertIn("a byte of what is no run of bytes", sig)
+        self.assertNotIn("NOTE:", sig)
+        self.assertNotIn("cannot show: y <= 1", sig)
+
+        # 2. Native timing outlier flagged cleanly in dossier markdown
+        fake_d = {
+            "run_dir": "/tmp/fake_nat",
+            "n_cells": 2, "n_rounds": 2, "n_failing_rounds": 0, "n_clusters": 0,
+            "median_cell_total_s": 50.0, "required_dispositions": [],
+            "meta_profile": {"by_model_task": [], "stragglers_cells": [], "stragglers_rounds": [], "length_truncations": []},
+            "native_anomalies": [], "failure_clusters": [],
+            "passing_anomalies": [
+                {"cell_id": "fast", "pass_round": 4, "ode_file": "f.ode", "functions": 10, "instructions": 500,
+                 "code_bytes": 2000, "proof_bytes": 10000, "pack_s": 5.0, "audit_s": 1.0, "native_s": 15.0,
+                 "native_status": "pass", "native_detail": "NATIVE_PASS"},
+                {"cell_id": "slow", "pass_round": 4, "ode_file": "s.ode", "functions": 10, "instructions": 500,
+                 "code_bytes": 2000, "proof_bytes": 10000, "pack_s": 5.0, "audit_s": 1.0, "native_s": 71.0,
+                 "native_status": "pass", "native_detail": "NATIVE_PASS"},
+            ],
+        }
+        md_nat = pm.format_dossier_markdown(fake_d)
+        self.assertIn("native_s=71.0s [OUTLIER]", md_nat)
+        self.assertNotIn("native_s=15.0s [OUTLIER]", md_nat)
+
+        # 3. `build_prereg_markdown` shows `rounds=` and does NOT emit bogus `wall=0.0s`
+        suite_p = HERE / "suites" / "crucible15-huff-x25519-zfd-c268.json"
+        if suite_p.is_file():
+            pre_md = crucible.build_prereg_markdown(suite_p)
+            self.assertIn("rounds=`179`", pre_md)
+            self.assertNotIn("wall=`0.0s`", pre_md)
+
 
 if __name__ == "__main__":
     unittest.main()

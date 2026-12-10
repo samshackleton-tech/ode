@@ -112,12 +112,19 @@ def build_prereg_markdown(suite_path: pathlib.Path, dry_run_summary: str = "") -
                 bsp = bj.get("strict_passes", 0)
                 bv2 = bj.get("verify2_passes", 0)
                 bnat = bj.get("native_passes", 0)
+                brounds = bj.get("total_rounds")
                 bcost = float(bj.get("total_cost_usd") or 0.0)
                 bwall = float(bj.get("wall_s") or 0.0)
+                extra = []
+                if brounds is not None:
+                    extra.append(f"rounds=`{brounds}`")
+                extra.append(f"cost=`${bcost:.2f}`")
+                if bwall > 0:
+                    extra.append(f"wall=`{bwall:.1f}s`")
                 base_line = (
                     f"- **Baseline:** `{base_name}` "
                     f"(exact JSON counts: strict=`{bsp}/{btot}`, verify2=`{bv2}/{btot}`, "
-                    f"native=`{bnat}/{btot}`, cost=`${bcost:.2f}`, wall=`{bwall:.1f}s`)"
+                    f"native=`{bnat}/{btot}`, {', '.join(extra)})"
                 )
             except Exception:
                 pass

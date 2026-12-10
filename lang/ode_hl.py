@@ -1421,7 +1421,17 @@ class HLLower:
                 f"({p_desc}), got {len(call.args)}"
             )
         if len(call.args) > len(arg_regs):
-            raise HLErr(f"{self.src}: line {call.line}: call `{call.name}` has too many arguments")
+            if self.fn_names is not None and call.name not in self.fn_names:
+                cands = sorted(
+                    nm for nm in self.callee_param_names
+                    if nm.endswith(call.name) or call.name.endswith(nm)
+                )
+                hint = f" (did you mean `{cands[0]}`?)" if len(cands) == 1 else ""
+                raise HLErr(f"{self.src}: line {call.line}: unknown function `{call.name}`{hint}")
+            raise HLErr(
+                f"{self.src}: line {call.line}: call `{call.name}` has too many arguments "
+                f"(max {len(arg_regs)}, got {len(call.args)})"
+            )
         pending = []  # list of [areg, expr, src_regs_set]
         for idx, ae in enumerate(call.args):
             areg = arg_regs[idx]
@@ -2616,7 +2626,11 @@ class HLLower:
             lp_rec = {
                 "kind": "while", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains), "decreases": st.decreases,
-                "writes": [w[0] if isinstance(w, (tuple, list)) else str(w) for w in st.writes],
+                "writes": [
+                    (f"{w[0]}[{w[2]} ..] = {w[3]}" if w[1] == "suffix" else f"{w[0]}[.. {w[2]}] = {w[3]}")
+                    if isinstance(w, (tuple, list)) and len(w) >= 4 else str(w)
+                    for w in st.writes
+                ],
             }
             self.loops_meta.append(lp_rec)
             body_out_start = len(self.out_lines)
@@ -2689,7 +2703,11 @@ class HLLower:
             lp_rec = {
                 "kind": "for", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains) + list(extra), "decreases": dec,
-                "writes": [w[0] if isinstance(w, (tuple, list)) else str(w) for w in st.writes],
+                "writes": [
+                    (f"{w[0]}[{w[2]} ..] = {w[3]}" if w[1] == "suffix" else f"{w[0]}[.. {w[2]}] = {w[3]}")
+                    if isinstance(w, (tuple, list)) and len(w) >= 4 else str(w)
+                    for w in st.writes
+                ],
             }
             self.loops_meta.append(lp_rec)
             body_out_start = len(self.out_lines)

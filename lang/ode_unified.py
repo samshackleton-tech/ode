@@ -416,9 +416,13 @@ def _infer_expr_ub(e, var_ub, callee_below, param_ub, path_ub=None, path_lb=None
     return None
 
 
-def _infer_fn_ret_below(hl_lines, first_line, raw_params, clauses_text, callee_below):
+def _infer_fn_ret_below(hl_lines, first_line, raw_params, clauses_text, callee_below, inline_var_pos=None):
     """Return a conservative exclusive upper bound `B < 2^64` proved at every `return` of a non-recursive HL body, or None."""
-    from hl_ast import AssignStmt, BlockStmt, ForStmt, HLParser, IfStmt, JoinStmt, LetStmt, ReturnStmt, WhileStmt, parse_param_list
+    from hl_ast import (
+        AssignStmt, BinOp, BlockStmt, BoolOp, Call, CheckStmt, Cmp, ExprStmt,
+        ForStmt, HLParser, IfStmt, IndexLoad, JoinStmt, LetStmt, NotOp,
+        ReturnStmt, Select, StoreStmt, Var, WhileStmt, parse_param_list,
+    )
     try:
         stmts = HLParser(hl_lines, first_line, "<infer>").parse_block_stmts()
     except Exception:
@@ -440,26 +444,75 @@ def _infer_fn_ret_below(hl_lines, first_line, raw_params, clauses_text, callee_b
     loop_mutated = set()
     mut_assigns = {}
 
+    def mark_unknown_mut(nm, in_loop):
+        mutated.add(nm)
+        if in_loop:
+            loop_mutated.add(nm)
+        mut_assigns.setdefault(nm, []).append(None)
+
+    def scan_expr(ex, in_loop, standalone_call=False):
+        if ex is None:
+            return
+        if isinstance(ex, Call):
+            for a in ex.args:
+                scan_expr(a, in_loop)
+            if inline_var_pos is not None:
+                vpos = inline_var_pos.get(ex.name)
+                if vpos:
+                    for idx in vpos:
+                        if idx < len(ex.args) and isinstance(ex.args[idx], Var):
+                            mark_unknown_mut(ex.args[idx].name, in_loop)
+            elif standalone_call:
+                for a in ex.args:
+                    if isinstance(a, Var):
+                        mark_unknown_mut(a.name, in_loop)
+        elif isinstance(ex, (BinOp, Cmp, BoolOp)):
+            scan_expr(ex.left, in_loop)
+            scan_expr(ex.right, in_loop)
+        elif isinstance(ex, NotOp):
+            scan_expr(ex.expr, in_loop)
+        elif isinstance(ex, IndexLoad):
+            scan_expr(ex.idx, in_loop)
+        elif isinstance(ex, Select):
+            scan_expr(ex.cond, in_loop)
+            scan_expr(ex.then_e, in_loop)
+            scan_expr(ex.else_e, in_loop)
+
     def find_mut(ss, in_loop=False):
         for st in ss:
-            if isinstance(st, LetStmt) and st.mutable:
-                mutated.add(st.name)
-                mut_assigns.setdefault(st.name, []).append(st.expr)
+            if isinstance(st, LetStmt):
+                scan_expr(st.expr, in_loop)
+                if st.mutable:
+                    mutated.add(st.name)
+                    mut_assigns.setdefault(st.name, []).append(st.expr)
             elif isinstance(st, AssignStmt):
+                scan_expr(st.expr, in_loop)
                 mutated.add(st.target)
                 if in_loop:
                     loop_mutated.add(st.target)
                 mut_assigns.setdefault(st.target, []).append(st.expr if st.op == ":=" else None)
+            elif isinstance(st, ExprStmt):
+                scan_expr(st.expr, in_loop, standalone_call=True)
+            elif isinstance(st, StoreStmt):
+                scan_expr(st.idx, in_loop)
+                scan_expr(st.val, in_loop)
+            elif isinstance(st, ReturnStmt):
+                scan_expr(st.expr, in_loop)
+            elif isinstance(st, CheckStmt):
+                scan_expr(st.cond, in_loop)
             elif isinstance(st, IfStmt):
+                scan_expr(st.cond, in_loop)
                 find_mut(st.then_body, in_loop)
                 find_mut(st.else_body, in_loop)
             elif isinstance(st, BlockStmt):
                 find_mut(st.body, in_loop)
             elif isinstance(st, (WhileStmt, ForStmt)):
                 if isinstance(st, ForStmt):
-                    mutated.add(st.var)
-                    loop_mutated.add(st.var)
-                    mut_assigns.setdefault(st.var, []).append(None)
+                    scan_expr(st.lo, in_loop)
+                    scan_expr(st.hi, in_loop)
+                    mark_unknown_mut(st.var, True)
+                else:
+                    scan_expr(st.cond, True)
                 find_mut(st.body, True)
 
     find_mut(stmts, False)
@@ -762,7 +815,16 @@ def _extract_scalar_consts(spec_defs):
     return out
 
 
-def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=None, file_consts=None):
+def _demangle_pretty(text, pretty_names):
+    """Replace internal flattened module prefixes (`m1__foo`) with source aliases (`alias.foo`)."""
+    if not text or not pretty_names or not re.search(r"\bm\d+__", text):
+        return text
+    keys = sorted(pretty_names.keys(), key=len, reverse=True)
+    pat = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in keys) + r")\b")
+    return pat.sub(lambda m: pretty_names[m.group(0)], text)
+
+
+def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=None, file_consts=None, pretty_names=None):
     """Lower every High-Level Ode implementation block deterministically into `odec` assembly + `hl_meta`,
     giving every `fn` (including `use`-imported top-level functions) Ode's fast calling convention
     with auto-derived exact `preserves` by default; only `c_abi_fn` (when packing for C FFI) uses C ABI.
@@ -1259,13 +1321,22 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
                         callee_ret_below[fn_rec["name"]] = cur_b
                         callee_ret_below[fn_rec["symbol"]] = cur_b
                     else:
+                        inls_cur = _hl_inlines_for(arch, im.get("variant"), impl_needs)
+                        inl_vpos = {
+                            nm: {i for i, (_, _, mode) in enumerate(inl.params) if mode == "var"}
+                            for nm, inl in inls_cur.items()
+                        }
                         inf_b = _infer_fn_ret_below(
-                            im["hl_lines"], im["first_line"], raw_params, fn_rec["clauses_text"], callee_ret_below
+                            im["hl_lines"], im["first_line"], raw_params, fn_rec["clauses_text"],
+                            callee_ret_below, inline_var_pos=inl_vpos,
                         )
                         if inf_b is not None:
                             callee_ret_below[fn_rec["name"]] = inf_b
                             callee_ret_below[fn_rec["symbol"]] = inf_b
                             fn_rec["clauses_text"] = _attach_returns_below(fn_rec["clauses_text"], inf_b)
+                            fn_rec["_inferred_ret_below"] = inf_b
+                            if isinstance(im.get("hl_meta"), dict):
+                                im["hl_meta"]["inferred_ret_below"] = inf_b
                     fn_rec["_ret_below_inferred"] = True
                 continue
             # `res` is the function with the declarations `moved` on the stack. The functions that call it are
@@ -1289,12 +1360,12 @@ def _lower_all_hl(fns, data, src, c_abi_fn=None, inlines=(), hl_inlines=(), own=
     for a in TARGETS:
         refused = [(f["name"], f["impls"][a]) for f in fns
                    if (own is None or f["name"] in own) and f["impls"].get(a, {}).get("hl") and f["impls"][a].get("hl_err")]
-        texts = [im["hl_err"] for _, im in refused]
+        texts = [_demangle_pretty(im["hl_err"], pretty_names) for _, im in refused]
         for k, (_, im) in enumerate(refused):
             im["hl_err"] = texts[k] + "".join(
                 f"\n\nalso, in fn `{name}`:\n{texts[j]}" for j, (name, _) in enumerate(refused) if j != k)
     if raised:
-        raise UnifiedErr(raised[0]["hl_err"])
+        raise UnifiedErr(_demangle_pretty(raised[0]["hl_err"], pretty_names))
 
 
 def _refuse_mixed_body(lines, first_line, src):
@@ -2038,6 +2109,7 @@ def _parse_single_unified(text, src="<ode>"):
                 "symbol": fsym,
                 "params_text": params_text,
                 "raw_params_text": raw_params_text,
+                "ret_ty": fn_ret_ty,
                 "clauses_text": clauses_text,
                 "line": line_no,
                 "impls": impls,
@@ -2052,6 +2124,12 @@ def _parse_single_unified(text, src="<ode>"):
             raise UnifiedErr(
                 f"{src}: line {line_no}: standalone `contract` block inside `.ode`; "
                 f"write contract clauses directly on `fn NAME(...) <clauses> {{ ... }}`"
+            )
+
+        m_use_fused = re.match(r"^use([A-Za-z_][A-Za-z0-9_]*)\s*=", rest)
+        if m_use_fused:
+            raise UnifiedErr(
+                f"{src}: line {line_no}: missing space after `use` (write `use {m_use_fused.group(1)} = \"...\"`)"
             )
 
         snippet = rest[:40].splitlines()[0]
@@ -3001,6 +3079,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         c_abi_fn=c_abi_fn, inlines=merged_inlines, hl_inlines=merged_hl_inlines,
         own={f["name"] for f in root_fns},
         file_consts=_extract_scalar_consts(merged_spec_defs),
+        pretty_names=pretty_names,
     )
     return {
         "spec_defs": merged_spec_defs,
@@ -3087,6 +3166,12 @@ def _contract_text_for(fn_rec, impl, include_calling=False, src="<ode>"):
     joined_clauses = "\n".join(parts)
     _lint_requires_alignment(joined_clauses, fn_rec, src)
     if not re.search(r"(?m)^\s*(?:returns|ensures|writes)\b", joined_clauses):
+        rt = fn_rec.get("ret_ty")
+        if rt in ("u8", "u32", "u64"):
+            raise UnifiedErr(
+                f"{src}: line {fn_rec['line']}: `fn {fn_rec['name']}` declares `-> {rt}` without a postcondition "
+                f"(add `returns <spec_expr>`)"
+            )
         raise UnifiedErr(
             f"{src}: line {fn_rec['line']}: `fn {fn_rec['name']}` contract must include a postcondition "
             f"(`returns <expr>`, `ensures <buf> = <expr>`, or `writes <buf>`)"
@@ -3143,6 +3228,7 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
         return full, fn_rec["symbol"]
 
     keep_set = set(fn_names) if fn_names is not None else None
+    spec_errs = []
     for fn_rec in parsed["fns"]:
         if keep_set is not None and fn_rec["name"] not in keep_set and fn_rec["symbol"] not in keep_set:
             continue
@@ -3151,12 +3237,22 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
             if include_calling:
                 for _, h_contract in lib["helper_contracts"]:
                     blocks.append(h_contract)
-            blocks.append(_contract_text_for(fn_rec, None, include_calling=False, src=src))
+            try:
+                blocks.append(_contract_text_for(fn_rec, None, include_calling=False, src=src))
+            except UnifiedErr as exc:
+                spec_errs.append((fn_rec["name"], str(exc)))
             continue
         impl = _select_impl(fn_rec, target_key, src)
         if target_key is not None and fn_rec["impls"] and impl is None:
             continue
-        blocks.append(_contract_text_for(fn_rec, impl, include_calling=include_calling, src=src))
+        try:
+            blocks.append(_contract_text_for(fn_rec, impl, include_calling=include_calling, src=src))
+        except UnifiedErr as exc:
+            spec_errs.append((fn_rec["name"], str(exc)))
+    if spec_errs:
+        head = spec_errs[0][1]
+        tail = "".join(f"\n\nalso, in fn `{nm}`:\n{msg}" for nm, msg in spec_errs[1:])
+        raise UnifiedErr(head + tail)
     full = "\n\n".join(blocks) + "\n"
     _validate_generated_spec(full, src=src)
     return full, None

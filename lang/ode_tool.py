@@ -265,14 +265,28 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=No
             hit_tok = None
             hit_m = None
             for tok in tokens:
-                m_cmp = re.search(rf"(?:==|!=|<=|>=|<|>)\s*{re.escape(tok)}\b|\b{re.escape(tok)}\s*(?:==|!=|<=|>=|<|>)", s)
-                if m_cmp:
-                    hit_tok = tok
-                    hit_m = m_cmp
-                    break
+                if filter_vars:
+                    # Require one of `gvars` to be an actual operand of the comparison with `tok`
+                    # (never match a different variable's comparison on the same line).
+                    for gv in sorted(gvars):
+                        pat_op = (
+                            rf"\b{re.escape(gv)}\b\s*(?:==|!=|<=|>=|<|>)\s*{re.escape(tok)}\b"
+                            rf"|\b{re.escape(tok)}\b\s*(?:==|!=|<=|>=|<|>)\s*\b{re.escape(gv)}\b"
+                        )
+                        m_cmp = re.search(pat_op, s)
+                        if m_cmp:
+                            hit_tok = tok
+                            hit_m = m_cmp
+                            break
+                    if hit_tok is not None:
+                        break
+                else:
+                    m_cmp = re.search(rf"(?:==|!=|<=|>=|<|>)\s*{re.escape(tok)}\b|\b{re.escape(tok)}\s*(?:==|!=|<=|>=|<|>)", s)
+                    if m_cmp:
+                        hit_tok = tok
+                        hit_m = m_cmp
+                        break
             if hit_tok is not None:
-                if filter_vars and not any(re.search(rf"\b{re.escape(gv)}\b", s) for gv in gvars):
-                    continue
                 note = f"  ({hit_tok} = {k})" if hit_tok != str(k) else ""
                 if len(s) <= 110:
                     disp = s
@@ -595,7 +609,7 @@ def _below_int(rb):
     return None
 
 
-def _returns_below_mismatch_hint(row, contract, arith, contracts):
+def _returns_below_mismatch_hint(row, contract, arith, contracts, info=None):
     """If `need entail` fails at `ret` or a tail-call against this function's own `returns ... below K`."""
     if not row or not isinstance(contract, dict) or not arith or arith.get("kind") != "entail":
         return None
@@ -609,17 +623,20 @@ def _returns_below_mismatch_hint(row, contract, arith, contracts):
     want = f"<= {my_below - 1}"
     if not any(g.rstrip().endswith(want) for g in (arith.get("goals") or ())):
         return None
+    hm = info.get("hl_meta") if isinstance(info, dict) else None
+    inferred = isinstance(hm, dict) and hm.get("inferred_ret_below") == my_below
+    src_tag = f"from inferred `returns ... below {my_below}`" if inferred else f"from `returns ... below {my_below}`"
     cal_below = None
     if tail_fn and contracts and isinstance(contracts.get(tail_fn), dict):
         cal_below = _below_int(contracts[tail_fn].get("ret_below"))
     if cal_below is not None and cal_below > my_below:
         return (
-            f"hint: required here: result <= {my_below - 1} (from `returns ... below {my_below}`), "
+            f"hint: required here: result <= {my_below - 1} ({src_tag}), "
             f"while `{tail_fn}` only guarantees `below {cal_below}`; tighten the bound established on "
             f"this return path or in `{tail_fn}` (only widen `below` if this is an editable helper contract)"
         )
     return (
-        f"hint: required here: result <= {my_below - 1} (from `returns ... below {my_below}`); "
+        f"hint: required here: result <= {my_below - 1} ({src_tag}); "
         f"tighten the bound established on this return path or loop/callee "
         f"(only widen `below` if this is an editable helper contract, never a fixed entry contract)"
     )
@@ -1160,7 +1177,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return "hint: prover hit branch-path explosion; insert a `place { ... }` join point or split into helper functions"
     if "need entail" in reason:
         asm_s = (row.get("asm", "") if row else "").strip()
-        bh = _returns_below_mismatch_hint(row, contract, arith, contracts)
+        bh = _returns_below_mismatch_hint(row, contract, arith, contracts, info=info)
         if bh:
             return bh
         if re.match(r"^sub\s+(?:sp|rsp)\b", asm_s):
@@ -1235,8 +1252,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         if is_hl:
             return (
-                "hint: this bound or specification condition is not entailed here; add an explicit `if` guard establishing it "
-                "or state the bound in `maintains` / `join maintains ...`"
+                "hint: this specification condition or bound was not decided from the facts here "
+                "(it need not hold on every input — do not add a blanket guard if the spec allows both cases); "
+                "mirror the spec's branch condition, carry the missing relation in `maintains` / `join maintains ...`, "
+                "or factor an inner scan into a small contracted helper `fn`"
             )
         return (
             "hint: if a specification `if` condition tests this inequality, test it with a branch or conditional select "
@@ -1668,6 +1687,8 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
         bits = []
         if lp.get("maintains"):
             bits.append("maintains " + ", ".join(lp["maintains"][:10]))
+        if lp.get("writes"):
+            bits.append("writes " + ", ".join(str(w) for w in lp["writes"][:6]))
         if lp.get("decreases"):
             bits.append(f"decreases {lp['decreases']}")
         return "; ".join(bits)
@@ -1733,13 +1754,28 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
                     f"`decreases {matching_lp.get('decreases') or '?'}` did not strictly drop)"
                 )
                 return notes
-            if "at the place" in reason or (arith and arith.get("kind") in ("entail", "compare")):
+            if "at the place" in reason or (arith and arith.get("kind") in ("entail", "compare", "below")):
+                has_inner_loop = any(
+                    lp is not matching_lp
+                    and matching_lp["line"] < lp["line"] <= matching_lp.get("end_line", matching_lp["line"])
+                    for lp in loops
+                )
+                has_maint = bool(matching_lp.get("maintains"))
+                has_writes = bool(matching_lp.get("writes"))
                 if _goal_uses_post_entry_vars():
                     _emit_backedge(matching_lp)
+                elif has_writes and not has_maint:
+                    notes.append(
+                        f"  obligation site: loop header (`{matching_lp['kind']}` loop at line {matching_lp['line']}; "
+                        f"phase not identified from PC alone — check loop `writes` prefix/back-edge)"
+                    )
+                    cl = _fmt_loop_clauses(matching_lp)
+                    if cl:
+                        notes.append(f"  loop clauses (line {matching_lp['line']}): {cl}")
                 else:
                     notes.append(
-                        f"  obligation site: loop entry (`{matching_lp['kind']}` loop at line {matching_lp['line']} — "
-                        f"a `maintains` fact is not established before the first iteration)"
+                        f"  obligation site: loop header (`{matching_lp['kind']}` loop at line {matching_lp['line']}; "
+                        f"phase not identified from PC alone — check entry and back-edge of the clauses below)"
                     )
                     cl = _fmt_loop_clauses(matching_lp)
                     if cl:
@@ -1751,6 +1787,12 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
                                 f"relate entry to loop progress instead (e.g. `spec(..., 0) == spec(..., k)`)"
                             )
                             break
+                if has_inner_loop:
+                    notes.append(
+                        f"  nested-loop note: facts established before an inner loop inside line {matching_lp['line']} "
+                        f"do not survive across it unless carried in the inner loop's `maintains` "
+                        f"(or factored into a small contracted helper `fn`)"
+                    )
                 return notes
 
     # 3. Return site: distinguish explicit early `return` inside a loop body from function return after a loop
@@ -1777,7 +1819,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None):
                 if ak in ("compare", "below"):
                     notes.append(
                         f"  early-return check: at this early `{src_txt}`, branch on the matching specification condition first "
-                        f"(or move this guard inside each branch) — the specification evaluates that condition before checking this guard"
+                        f"(or move this guard inside each branch) if the specification tests another condition before this guard"
                     )
                 else:
                     notes.append(
@@ -1922,7 +1964,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                 spec_text, arith.get("raw_goals"), contract, goal_vars=gvars
             )
             if spec_hits:
-                out.append("  matching spec comparison(s):")
+                out.append("  possible spec comparison(s) (heuristic text match):")
                 for sh in spec_hits:
                     out.append(f"    {sh}")
         else:
@@ -1940,7 +1982,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                     spec_text, arith.get("raw_goals"), contract, goal_vars=gvars
                 )
                 if spec_hits:
-                    out.append("  matching spec condition(s):")
+                    out.append("  possible spec condition(s) (heuristic text match):")
                     for sh in spec_hits:
                         out.append(f"    {sh}")
         if arith.get("var_origins"):
@@ -2721,9 +2763,14 @@ def main(argv=None):
                 by_sym, exc.pc, exc.fn_sym, exc.reason,
                 target=exc.target, contract=exc.contract, spec_text=exc.spec_text,
             )
-            print(diag)
-            if getattr(exc, "extra_note", ""):
-                print(exc.extra_note)
+            note_txt = getattr(exc, "extra_note", "") or ""
+            if note_txt and "search budget exceeded" in note_txt:
+                print(note_txt)
+                print(diag)
+            else:
+                print(diag)
+                if note_txt:
+                    print(note_txt)
             also_txt = format_also_proof_failures(
                 getattr(exc, "also_failures", ()), target=exc.target, spec_text=exc.spec_text,
             )

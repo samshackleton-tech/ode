@@ -765,6 +765,12 @@ class HLParser:
                 step = int(self.take(kind="num").val, 0)
                 if step <= 0:
                     raise HLErr(f"{self.src}: line {t.line}: `step` must be positive")
+            elif self.cur().kind == "id" and re.fullmatch(r"step\d+", self.cur().val):
+                bad_step = self.cur()
+                raise HLErr(
+                    f"{self.src}: line {bad_step.line}: missing space in `{bad_step.val}` "
+                    f"(write `step {bad_step.val[4:]}`)"
+                )
             if not is_unroll_kw and self.maybe("unroll"):
                 raise HLErr(
                     f"{self.src}: line {t.line}: use `unroll {vname} in ...` "
@@ -949,6 +955,11 @@ class HLParser:
         left = self._parse_arith()
         op_t = self.cur()
         if op_t.val not in ("==", "!=", "<", "<=", ">", ">="):
+            if isinstance(left, Var) and left.name in ("true", "false"):
+                raise HLErr(
+                    f"{self.src}: line {left.line}: Ode conditions require a numeric comparison "
+                    f"(not bare `{left.name}`; use e.g. `0 == 0` / `0 == 1`, or remove the constant branch)"
+                )
             raise HLErr(f"{self.src}: line {op_t.line}: expected comparison operator (==, !=, <, <=, >, >=), got {op_t.val!r}")
         self.i += 1
         right = self._parse_arith()

@@ -622,8 +622,12 @@ def _expand_hl_inlines(stmts, hl_inlines, src, depth=0, seq=None, const_env=None
         inl = hl_inlines[call_e.name]
         args = call_e.args
         if len(args) != len(inl.params):
+            p_desc = ", ".join(
+                (f"{mode} {pname}" if mode in ("var", "const") else pname) for pname, _pty, mode in inl.params
+            )
             raise HLErr(
-                f"{src}: line {call_line}: inline fn `{inl.name}` takes {len(inl.params)} argument(s), got {len(args)}"
+                f"{src}: line {call_line}: inline fn `{inl.name}` takes {len(inl.params)} argument(s) "
+                f"({p_desc}), got {len(args)}"
             )
         if dst_info is None and inl.ret_ty is not None:
             raise HLErr(

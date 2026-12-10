@@ -650,6 +650,153 @@ fn f(a: n bytes, n: number)
         )
         self.assertIn("spec.zhl_w_valid(a, n) > 0", h_jm)
 
+    def test_crucible15_compiler_and_diagnostic_fixes(self):
+        """Crucible 15 regressions: `_infer_fn_ret_below` inline `var` param mutation, unknown callee
+        before ABI limit, inline formal names, fused `use`/`step`/bare `false`, scalar `-> u64`
+        missing `returns`, operand-level spec comparison matching, and writes-only loop diagnostics."""
+        import ode_tool, ode_unified
+        # 1. `_infer_fn_ret_below` must NOT infer `below 2` when an `inline fn` `var` param mutates `p`
+        src_inl_mut = """
+def f_big(a) { a + 100 }
+inline fn bump(var p: u64, x: u64) {
+    p := p + x
+}
+fn acc_fn(a: u64) -> u64
+    requires a <= 1000
+    returns f_big(a)
+{
+    var p: u64 := 1
+    for i in 0..4
+        maintains p <= 1 + 1000 * i
+    {
+        bump(p, a)
+    }
+    return p
+}
+fn small_bit(x: u64) -> u64
+    returns x % 2
+{
+    return x & 1
+}
+fn main_e(a: u64) -> u64
+    requires a <= 1000
+    returns f_big(a)
+{
+    return acc_fn(a)
+}
+"""
+        parsed_mut = ode_unified.parse_unified(src_inl_mut, "<inl_mut>", target="arm64", c_abi_fn="main_e")
+        acc_rec = parsed_mut["fns_by_name"]["acc_fn"]
+        self.assertNotIn("below 2", acc_rec["clauses_text"])
+        bit_rec = parsed_mut["fns_by_name"]["small_bit"]
+        self.assertIn("below 2", bit_rec["clauses_text"])
+
+        # 2. Unknown function reports `unknown function` + suggestion BEFORE ABI arg-count limit
+        src_unk = """
+fn field_mul(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, k: u64) -> u64
+    returns a
+{ return a }
+fn caller(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, k: u64) -> u64
+    returns a
+{
+    return _mul(a, b, c, d, e, f, g, h, k)
+}
+fn entry(a: u64) -> u64
+    returns a
+{
+    return caller(a, a, a, a, a, a, a, a, a)
+}
+"""
+        parsed_unk = ode_unified.parse_unified(src_unk, "<unk>", target="arm64", c_abi_fn="entry")
+        err_unk = parsed_unk["fns_by_name"]["caller"]["impls"]["arm64"].get("hl_err", "")
+        self.assertIn("unknown function `_mul`", err_unk)
+        self.assertIn("field_mul", err_unk)
+        self.assertNotIn("too many arguments", err_unk)
+
+        # 3. Inline arity mismatch lists formal parameter names
+        src_ia = """
+inline fn quad(var x: u64, y: u64, z: u64) { x := y + z }
+fn f(a: u64) -> u64
+    returns a
+{
+    var r: u64 := a
+    quad(r, a)
+    return r
+}
+"""
+        parsed_ia = ode_unified.parse_unified(src_ia, "<ia>", target="x86_64")
+        err_ia = parsed_ia["fns_by_name"]["f"]["impls"]["x86_64"].get("hl_err", "")
+        self.assertIn("var x, y, z", err_ia)
+
+        # 4. Fused `usefoo =`, fused `step8`, bare `false`, and scalar `-> u64` missing `returns`
+        with self.assertRaises(ode_unified.UnifiedErr) as c_uf:
+            ode_unified.parse_unified('usexxh_lib = "a"\n', "<uf>")
+        self.assertIn("missing space after `use`", str(c_uf.exception))
+
+        parsed_st = ode_unified.parse_unified(
+            "fn f(n: u64) -> u64\n  returns 0\n{\n  for i in 0..16 step8 { }\n  return 0\n}\n",
+            "<st>", target="x86_64",
+        )
+        self.assertIn("step 8", parsed_st["fns_by_name"]["f"]["impls"]["x86_64"].get("hl_err", ""))
+
+        parsed_bf = ode_unified.parse_unified(
+            "fn f(n: u64) -> u64\n  returns 0\n{\n  if n > 0 && false { return 1 }\n  return 0\n}\n",
+            "<bf>", target="x86_64",
+        )
+        self.assertIn("not bare `false`", parsed_bf["fns_by_name"]["f"]["impls"]["x86_64"].get("hl_err", ""))
+
+        parsed_mr = ode_unified.parse_unified(
+            "fn a(x: u64) -> u64\n  requires x <= 10\n{ return x }\n"
+            "fn b(x: u64) -> u64\n  requires x <= 10\n{ return x }\n",
+            "<mr>", target="x86_64",
+        )
+        with self.assertRaises(ode_unified.UnifiedErr) as c_mr:
+            ode_unified.extract_spec(parsed_mr, target_key="x86_64", src="<mr>")
+        self.assertIn("declares `-> u64` without a postcondition (add `returns <spec_expr>`)", str(c_mr.exception))
+        self.assertIn("also, in fn `b`", str(c_mr.exception))
+
+        # 5. `_matching_spec_comparisons` requires operand match (`nw <= 0` must NOT match `rem_k == 0`)
+        spec_op = (
+            "def zhl_kth_sym(src, nw, rem_k, s) {\n"
+            "  if rem_k == 0 then s else zhl_kth_sym(src, nw, rem_k - 1, s + 1)\n"
+            "}\n"
+        )
+        hits_no = ode_tool._matching_spec_comparisons(spec_op, [[0, -1]], contract=None, goal_vars=["nw"])
+        self.assertEqual(hits_no, [])
+        hits_yes = ode_tool._matching_spec_comparisons(spec_op, [[0, -1]], contract=None, goal_vars=["rem_k"])
+        self.assertEqual(len(hits_yes), 1)
+        self.assertIn("rem_k == 0", hits_yes[0])
+
+        # 6. Writes-only loop with `need below` + inner loop reports `writes` clauses & nested-loop note
+        notes_wo = ode_tool._obligation_site_notes(
+            "need below\ng 0 -1\n",
+            "x86_64",
+            {
+                "hl_meta": {
+                    "loops": [
+                        {"kind": "for", "line": 30, "end_line": 50, "maintains": [], "writes": ["dst[.. i] = ord(src)"]},
+                        {"kind": "for", "line": 35, "end_line": 45, "maintains": ["s <= 256"], "writes": []},
+                    ]
+                }
+            },
+            {"line": 30, "asm": "cmp rbx, 256", "hl_src": "for i in 0..256"},
+            {"kind": "below", "goals": ["r8(nw) <= 0"], "facts": []},
+        )
+        joined_wo = "\n".join(notes_wo)
+        self.assertIn("writes dst[.. i] = ord(src)", joined_wo)
+        self.assertIn("nested-loop note:", joined_wo)
+        self.assertNotIn("a `maintains` fact is not established", joined_wo)
+
+        # 7. `_returns_below_mismatch_hint` distinguishes inferred vs explicit `below N`
+        h_inf = ode_tool._returns_below_mismatch_hint(
+            {"line": 10, "asm": "ret"},
+            {"ret_below": 2},
+            {"kind": "entail", "goals": ["v0 <= 1"]},
+            contracts=None,
+            info={"hl_meta": {"inferred_ret_below": 2}},
+        )
+        self.assertIn("from inferred `returns ... below 2`", h_inf)
+
 
 if __name__ == "__main__":
     unittest.main()

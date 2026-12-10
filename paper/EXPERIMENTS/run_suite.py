@@ -73,7 +73,10 @@ Rules:
   auto-derived `preserves` (no manual `calling { ... }` block needed). Raw assembly
   from the target table also remains valid if you want explicit register control.
 - Output the complete `.ode` source file inside a single fenced code block
-  (` ```ode ... ``` `).
+  (` ```ode ... ``` `). The evaluation harness runs `ode pack`, `ode audit`,
+  `ode-verify2`, and native tests automatically on your submission — always
+  output your best complete `.ode` candidate (do not withhold code in prose
+  because you cannot run the tools locally).
 - Correctness first, compact code always: write a clean, verified implementation
   first, and factor repeated rounds/blocks or multi-stage sub-specs into small
   contracted helper `fn`s, `inline fn` templates, or `unroll k in 0..N { ... }`
@@ -431,6 +434,7 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
     last_err = None
     max_attempts = 5
     slow_drops = 0
+    t_call0 = time.monotonic()
     for attempt in range(max_attempts):
         if cancel_event is not None and cancel_event.is_set():
             raise _HedgeCancelled("cancelled before attempt")
@@ -471,7 +475,10 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
                     usage = data.get("usage", {})
                     usage["finish_reason"] = ch.get("finish_reason")
             dt = time.monotonic() - t0
-            return content, usage, dt
+            total_dt = time.monotonic() - t_call0
+            usage["api_attempts"] = attempt + 1
+            usage["api_last_attempt_s"] = round(dt, 2)
+            return content, usage, total_dt
         except _HedgeCancelled:
             raise
         except (
@@ -659,10 +666,10 @@ def extract_ode_source(reply: str, entry_fn: str) -> str:
     return reply.strip() + "\n"
 
 
-def classify_failure(stage: str, out: str, rc: int) -> str:
-    # Classify the primary failure only; ignore appended speculative lookahead (`with these declarations
-    # written...`), secondary modular helper summaries, and follow-on `also, in fn` compile blocks.
-    primary = out
+def extract_primary_diagnostic(out: str) -> str:
+    """Return the primary failure block of a tool diagnostic, stripping appended speculative
+    lookahead, secondary modular helper summaries, and follow-on `also, in fn` compile blocks."""
+    primary = out or ""
     for sep in (
         "\n  with these declarations written,",
         "\nalso, other functions in this file also fail proof",
@@ -671,6 +678,11 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         idx = primary.find(sep)
         if idx >= 0:
             primary = primary[:idx]
+    return primary
+
+
+def classify_failure(stage: str, out: str, rc: int) -> str:
+    primary = extract_primary_diagnostic(out)
     low = primary.lower()
     if rc == 124 or "timeout after" in low:
         return "prover_timeout"
@@ -692,12 +704,16 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "prover_fast_fail"
     if "cannot decide: is " in low or "need compare" in low:
         return "arith_need_compare"
+    if "malformed `writes` clause" in low:
+        return "compile_or_parse_error"
     if ("ode does not use semicolons" in low or "calling {" in low or "calling `" in low
             or "in `calling`" in low or "expected `=`" in low or "expected '='" in low
             or "unexpected `;`" in low or "unexpected ';'" in low or "calling" in low and "unexpected" in low):
         return "calling_syntax_error"
     if "no row in" in low and ".tab matches" in low:
         return "isa_table_error"
+    if "a byte of what is no run of bytes" in low:
+        return "spec_operand_kind"
     if "return address (x30)" in low or "stack pointer (sp)" in low or "values kept out of the trace" in low:
         return "trace_refusal"
     if "a register a callee keeps" in low:
@@ -1584,7 +1600,15 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 )
                 (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(diag_t + "\n", encoding="utf-8")
                 next_eff = None
-                if not has_entry and isinstance(rtok, int) and rtok >= max(1, eff_max_tokens - 64):
+                ctok_tot = usage.get("completion_tokens") or eff_max_tokens
+                heavy_reasoning = (
+                    isinstance(rtok, int)
+                    and (
+                        rtok >= max(1, eff_max_tokens - 64)
+                        or (isinstance(ctok_tot, int) and ctok_tot > 0 and rtok >= int(0.85 * ctok_tot))
+                    )
+                )
+                if not has_entry and heavy_reasoning:
                     step_down = {"high": "medium", "medium": "low"}
                     if str(eff_effort or "").lower() in step_down:
                         next_eff = step_down[str(eff_effort).lower()]
@@ -2372,14 +2396,14 @@ _LPT_MODEL_WEIGHT = {
     "openai/gpt-6.2-astra-pro": 38,
     "z-ai/glm-5.3-prime": 32,
     "qwen/qwen4-max": 32,
-    "anthropic/claude-haiku-5.5": 46,
+    "anthropic/claude-haiku-5.5": 44,
     "meta/muse-wonder": 28,
     "amazon/ergo-1.0": 26,
     "meta/muse-spark-open": 26,
     "anthropic/claude-sonnet-5.5": 24,
     "x-ai/grok-4.7": 24,
     "google/gemini-4-hydrogen": 20,
-    "openai/gpt-6.2-sol": 44,
+    "openai/gpt-6.2-sol": 55,
     "openai/gpt-6.2-astra": 38,
 }
 
