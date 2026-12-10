@@ -342,8 +342,11 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           let ps := samePairs s.facts s.spec calls
           let pline := if ps.isEmpty then "" else s!"p {ps}\n"
           let ys := match goal with
-            | .value c _ => (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
-                if c'.f == c.f || holdsSpec s.spec (.same c c') then some (toString k) else none
+            | .value c _ =>
+              let reachC := reach s.spec (s.spec.length + 1) [c]
+              (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
+                if reachC.contains c' || sameReachMatch reachC (reach s.spec (s.spec.length + 1) [c'])
+                then some (toString k) else none
             | _ => []
           let mline := ctx.advice.specMeta s goal calls
           .err s!"need spec\nc {calls.length}\no {31 - (fuel - 1)}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"

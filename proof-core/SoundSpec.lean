@@ -1082,29 +1082,43 @@ theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat →
         simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
       next => exact (refuse_ok h).elim
 
-theorem bestReachMatch_spec {c' : SCall} : ∀ {ms : List SCall} {m : SCall},
-    bestReachMatch c' ms = some m → m ∈ ms ∧ m.f = c'.f
-  | [], _, h => by simp [bestReachMatch] at h
-  | x :: xs, m, h => by
-    simp only [bestReachMatch] at h
-    split at h
-    next hx =>
-      cases hr : bestReachMatch c' xs with
-      | none =>
-        simp only [hr] at h
-        injection h with hxm; subst hxm
-        exact ⟨List.mem_cons_self .., by simpa using (Bool.and_eq_true .. |>.mp hx).1⟩
-      | some b =>
-        simp only [hr] at h
-        have ⟨hb_mem, hb_f⟩ := bestReachMatch_spec hr
-        split at h
-        · injection h with hxm; subst hxm
-          exact ⟨List.mem_cons_self .., by simpa using (Bool.and_eq_true .. |>.mp hx).1⟩
-        · injection h with hbm; subst hbm
-          exact ⟨List.mem_cons_of_mem _ hb_mem, hb_f⟩
-    next =>
-      have ⟨hm_mem, hm_f⟩ := bestReachMatch_spec h
-      exact ⟨List.mem_cons_of_mem _ hm_mem, hm_f⟩
+private theorem foldl_option_inv {α β : Type} {P : β → Prop} {f : Option β → α → Option β}
+    {l : List α} {init : Option β}
+    (hinit : ∀ b, init = some b → P b)
+    (hstep : ∀ acc x, (∀ b, acc = some b → P b) → x ∈ l → ∀ b, f acc x = some b → P b) :
+    ∀ b, l.foldl f init = some b → P b := by
+  induction l generalizing init with
+  | nil => exact hinit
+  | cons x xs ih =>
+    simp only [List.foldl_cons]
+    refine ih (fun b hb => hstep init x hinit (List.mem_cons_self ..) b hb) ?_
+    intro acc y hacc hy
+    exact hstep acc y hacc (List.mem_cons_of_mem _ hy)
+
+theorem bestSamePair_spec {r1 r2 : List SCall} {a b : SCall}
+    (h : bestSamePair r1 r2 = some (a, b)) :
+    a ∈ r1 ∧ b ∈ r2 ∧ a.f = b.f := by
+  unfold bestSamePair at h
+  refine foldl_option_inv (β := SCall × SCall) (P := fun p => p.1 ∈ r1 ∧ p.2 ∈ r2 ∧ p.1.f = p.2.f)
+    (fun _ h0 => by cases h0) ?_ (a, b) h
+  intro acc x hacc hx
+  refine foldl_option_inv (β := SCall × SCall) (P := fun p => p.1 ∈ r1 ∧ p.2 ∈ r2 ∧ p.1.f = p.2.f) hacc ?_
+  intro acc2 y hacc2 hy p hp
+  split at hp
+  next hxy =>
+    have hf : x.f = y.f := by simpa using (Bool.and_eq_true .. |>.mp hxy).1
+    cases hacc2_eq : acc2 with
+    | none =>
+      simp only [hacc2_eq] at hp
+      injection hp with hp; subst hp
+      exact ⟨hx, hy, hf⟩
+    | some q =>
+      simp only [hacc2_eq] at hp
+      split at hp
+      · injection hp with hp; subst hp
+        exact ⟨hx, hy, hf⟩
+      · exact hacc2 p (by rw [hacc2_eq]; exact hp)
+  next => exact hacc2 p hp
 
 /-- Two uses the verifier takes to have the same value have the same value. -/
 theorem sameUse_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
@@ -1115,25 +1129,20 @@ theorem sameUse_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
     have m : c' ∈ reach s.spec (s.spec.length + 1) [c] := by simpa using hm
     exact reach_sound c s.spec H.spec _ [c] (fun x mx => by simp only [List.mem_singleton] at mx; subst mx; exact fun _ => Iff.rfl) c' m
   next =>
-    split at h
-    next hf =>
-      have ef : c'.f = c.f := by simpa using hf
-      have ea := sameArgs_sound ctx s0 H.facts H.entry c.args c'.args (withMeta_ok h)
+    cases hfind : bestSamePair (reach s.spec (s.spec.length + 1) [c]) (reach s.spec (s.spec.length + 1) [c']) with
+    | none => simp only [hfind] at h; exact (refuse_ok h).elim
+    | some ab =>
+      obtain ⟨a, b⟩ := ab
+      simp only [hfind] at h
+      obtain ⟨ha_mem, hb_mem, hab_f⟩ := bestSamePair_spec hfind
+      have hca : Eqv ctx s0 ρ c a :=
+        reach_sound c s.spec H.spec _ [c] (fun x mx => by simp only [List.mem_singleton] at mx; subst mx; exact fun _ => Iff.rfl) a ha_mem
+      have hc'b : Eqv ctx s0 ρ c' b :=
+        reach_sound c' s.spec H.spec _ [c'] (fun x mx => by simp only [List.mem_singleton] at mx; subst mx; exact fun _ => Iff.rfl) b hb_mem
+      have ea := sameArgs_sound ctx s0 H.facts H.entry a.args b.args (withMeta_ok h)
       intro x
-      simp only [CallValue, ef, ea]
-    next =>
-      cases hfind : bestReachMatch c' (reach s.spec (s.spec.length + 1) [c]).reverse with
-      | none => simp only [hfind] at h; exact (refuse_ok h).elim
-      | some m =>
-        simp only [hfind] at h
-        have ⟨hm_rev, hm_f⟩ := bestReachMatch_spec hfind
-        have hm_mem : m ∈ reach s.spec (s.spec.length + 1) [c] := List.mem_reverse.mp hm_rev
-        have hcm : Eqv ctx s0 ρ c m :=
-          reach_sound c s.spec H.spec _ [c] (fun x mx => by simp only [List.mem_singleton] at mx; subst mx; exact fun _ => Iff.rfl) m hm_mem
-        have ea := sameArgs_sound ctx s0 H.facts H.entry m.args c'.args (withMeta_ok h)
-        intro x
-        rw [hcm x]
-        simp only [CallValue, hm_f, ea]
+      rw [hca x, hc'b x]
+      simp only [CallValue, hab_f, ea]
 
 /-- What is asked of a way to open a use of a definition: what the verifier holds after it is so. -/
 def DeeperSound (ctx : Ctx) (s0 : State) (deeper : Sym → SCall → V (Sym × Option Nat)) : Prop :=

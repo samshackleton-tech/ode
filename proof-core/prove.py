@@ -1496,7 +1496,7 @@ class Prover:
         `need same` steps with `quick=False` (`derive_eq`) — adding zero extra `ask` calls on false matches."""
         deferred = []
         any_quick = False
-        for k in reversed(held_ks):
+        for k in held_ks:
             trial = prefix + [f"t held {k}"]
             rep = parse_reply(self.ask(trial))
             if rep.is_refused and "at the " not in rep.raw:

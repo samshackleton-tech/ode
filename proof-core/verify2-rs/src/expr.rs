@@ -319,6 +319,47 @@ fn same_spec_val(
     }
 }
 
+/// Fast necessary check matching `Core.lean:argsCouldMatch`:
+/// rejects call pairs whose literal-constant or buffer arguments visibly disagree.
+fn args_could_match(a: &[SpecVal], b: &[SpecVal]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).all(|pair| match pair {
+        (SpecVal::Row(r1), SpecVal::Row(r2)) => {
+            if r1.v.is_empty() && r2.v.is_empty() {
+                r1.c == r2.c
+            } else {
+                true
+            }
+        }
+        (SpecVal::Buf(b1), SpecVal::Buf(b2)) => b1 == b2,
+        _ => true,
+    })
+}
+
+fn pair_score(a: &[SpecVal], b: &[SpecVal]) -> usize {
+    let compat = if args_could_match(a, b) { 1_000_000 } else { 0 };
+    compat + a.iter().zip(b.iter()).filter(|(x, y)| x == y).count()
+}
+
+fn best_same_pair<'a>(r1: &'a [SpecVal], r2: &'a [SpecVal]) -> Option<(&'a [SpecVal], &'a [SpecVal])> {
+    let mut best: Option<(&'a [SpecVal], &'a [SpecVal], usize)> = None;
+    for a in r1 {
+        let SpecVal::Call(fa, aa) = a else { continue };
+        for b in r2 {
+            let SpecVal::Call(fb, bb) = b else { continue };
+            if fa == fb && aa.len() == bb.len() {
+                let sc = pair_score(aa, bb);
+                if best.map_or(true, |(_, _, bs)| sc > bs) {
+                    best = Some((aa.as_slice(), bb.as_slice(), sc));
+                }
+            }
+        }
+    }
+    best.map(|(aa, bb, _)| (aa, bb))
+}
+
 pub fn same_call(
     ctx: &FnCtx<'_>,
     c1: &SpecVal,
@@ -330,32 +371,11 @@ pub fn same_call(
     if c1 == c2 || eq_c1.contains(c2) {
         return Ok(());
     }
-    let (SpecVal::Call(n1, args1), SpecVal::Call(n2, args2)) = (c1, c2) else {
+    let eq_c2 = reach_calls(&st.eqs, c2);
+    let Some((aa, bb)) = best_same_pair(&eq_c1, &eq_c2) else {
         return Err(format!("mismatched call `{c1:?}` vs `{c2:?}`"));
     };
-    let cmp_args: &[SpecVal] = if n1 == n2 {
-        args1
-    } else {
-        let mut best: Option<(&[SpecVal], usize)> = None;
-        for v in &eq_c1 {
-            if let SpecVal::Call(nm, m_args) = v {
-                if nm == n2 && m_args.len() == args2.len() {
-                    let score = m_args.iter().zip(args2.iter()).filter(|(a, b)| a == b).count();
-                    if best.map_or(true, |(_, bs)| score > bs) {
-                        best = Some((m_args.as_slice(), score));
-                    }
-                }
-            }
-        }
-        match best {
-            Some((m_args, _)) => m_args,
-            None => return Err(format!("mismatched call `{n1}` vs `{n2}`")),
-        }
-    };
-    if cmp_args.len() != args2.len() {
-        return Err(format!("mismatched call arity for `{n2}`"));
-    }
-    for (a1, a2) in cmp_args.iter().zip(args2.iter()) {
+    for (a1, a2) in aa.iter().zip(bb.iter()) {
         same_spec_val(ctx, a1, a2, st, stream)?;
     }
     Ok(())
@@ -3345,4 +3365,50 @@ pub fn suppose_range(
         from_start: pw.from_start,
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn best_same_pair_is_symmetric_and_prefers_compatible_literals() {
+        // Simulates `zhl_cnt_w(..., (i+4)/4, 0, 0)` vs held `zhl_cnt_w(..., w, 256, count)`
+        // where `zhl_cnt_w(..., w, 0, 0)` is reachable from the held call.
+        let v_a = SpecVal::Row(r_var(1));
+        let v_b = SpecVal::Row(r_var(2));
+        let v_cnt = SpecVal::Row(r_var(3));
+        let c_target = SpecVal::Call(
+            "cnt".to_string(),
+            vec![v_a.clone(), SpecVal::Row(r_const_i64(0)), SpecVal::Row(r_const_i64(0))],
+        );
+        let c_held_bad = SpecVal::Call(
+            "cnt".to_string(),
+            vec![v_a.clone(), SpecVal::Row(r_const_i64(256)), v_cnt.clone()],
+        );
+        let c_held_good = SpecVal::Call(
+            "cnt".to_string(),
+            vec![v_b.clone(), SpecVal::Row(r_const_i64(0)), SpecVal::Row(r_const_i64(0))],
+        );
+        // Even though `c_held_bad` shares `v_a`, `0 != 256` makes it incompatible (`args_could_match = false`),
+        // so `best_same_pair` must pick `(c_target, c_held_good)` in both argument directions.
+        let r1 = vec![c_target.clone()];
+        let r2 = vec![c_held_bad.clone(), c_held_good.clone()];
+        let (a1, b1) = best_same_pair(&r1, &r2).expect("forward pair");
+        assert_eq!(b1[0], v_b);
+        assert_eq!(b1[1], SpecVal::Row(r_const_i64(0)));
+        assert_eq!(a1[0], v_a);
+        let (a2, b2) = best_same_pair(&r2, &r1).expect("reverse pair");
+        assert_eq!(a2[0], v_b);
+        assert_eq!(b2[0], v_a);
+
+        // On an exact tie among compatible pairs, direct `(r1[0], r2[0])` wins.
+        let c_step = SpecVal::Call(
+            "cnt".to_string(),
+            vec![v_cnt.clone(), SpecVal::Row(r_const_i64(0)), SpecVal::Row(r_const_i64(0))],
+        );
+        let r_tie = vec![c_held_good.clone(), c_step];
+        let (_, chosen) = best_same_pair(&r1, &r_tie).expect("tie pair");
+        assert_eq!(chosen[0], v_b);
+    }
 }

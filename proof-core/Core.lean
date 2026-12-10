@@ -3165,20 +3165,8 @@ def sameArgMatches : List SVal → List SVal → Nat
   | a :: as, b :: bs => (if a == b then 1 else 0) + sameArgMatches as bs
   | _, _ => 0
 
-/-- Pick the call `m` in `ms` with the same name and arity as `c'` that shares the most
-syntactically equal arguments with `c'` (breaking ties in favor of the earlier element). -/
-def bestReachMatch (c' : SCall) : List SCall → Option SCall
-  | [] => none
-  | m :: ms =>
-    let rest := bestReachMatch c' ms
-    if m.f == c'.f && m.args.length == c'.args.length then
-      match rest with
-      | none => some m
-      | some b => if sameArgMatches m.args c'.args ≥ sameArgMatches b.args c'.args then some m else some b
-    else rest
-
-/-- Fast necessary check for `need held` candidate filtering (error-message advice only):
-rejects held calls whose literal-constant, region, or boolean arguments visibly disagree. -/
+/-- Fast necessary check for `sameUse` pair scoring and `need held` candidate filtering:
+rejects call pairs whose literal-constant, region, or boolean arguments visibly disagree. -/
 def argsCouldMatch : List SVal → List SVal → Bool
   | .lin a :: as, .lin b :: bs =>
     (match Lin.isConst a, Lin.isConst b with | some ca, some cb => ca == cb | _, _ => true)
@@ -3189,15 +3177,38 @@ def argsCouldMatch : List SVal → List SVal → Bool
   | [], [] => true
   | _, _ => false
 
-/-- Two uses have the same value: the facts held say so (`c` reaches `c'`), they are of one definition
-with the same things, or some `m` reachable from `c` by `SFact.same` is of `c'`'s definition with
-arguments shown equal by `s.facts`. -/
+/-- Deterministic score for pairing two same-name, same-arity calls: prefer compatible pairs
+(`argsCouldMatch`) over incompatible ones, then maximize syntactically equal arguments. -/
+def pairScore (a b : SCall) : Nat :=
+  (if argsCouldMatch a.args b.args then 1000000 else 0) + sameArgMatches a.args b.args
+
+/-- Pick the best same-name, same-arity pair `(a, b)` with `a ∈ r1` and `b ∈ r2` by `pairScore`
+(ties broken in favor of the earlier pair in `r1 × r2`, so direct `(c, c')` wins exact ties). -/
+def bestSamePair (r1 r2 : List SCall) : Option (SCall × SCall) :=
+  r1.foldl (fun best a =>
+    r2.foldl (fun best b =>
+      if a.f == b.f && a.args.length == b.args.length then
+        match best with
+        | none => some (a, b)
+        | some (ba, bb) =>
+          if pairScore a b > pairScore ba bb then some (a, b) else best
+      else best) best) none
+
+/-- Check whether two call equivalence classes `r1` and `r2` share a compatible same-name,
+same-arity call pair (advice candidate filter). -/
+def sameReachMatch (r1 r2 : List SCall) : Bool :=
+  r1.any fun a => r2.any fun b =>
+    a.f == b.f && a.args.length == b.args.length && argsCouldMatch a.args b.args
+
+/-- Two uses have the same value: `c` reaches `c'` by `SFact.same`, or some `a` reachable from `c`
+and `b` reachable from `c'` are of the same definition with arguments shown equal by `s.facts`. -/
 def sameUse (ctx : Ctx) (s : Sym) (c c' : SCall) : V Unit :=
   let reachC := reach s.spec (s.spec.length + 1) [c]
   if reachC.contains c' then pure ()
-  else if c'.f == c.f then withMeta ctx s (sameArgs ctx s.facts c.args c'.args)
-  else match bestReachMatch c' reachC.reverse with
-    | some m => withMeta ctx s (sameArgs ctx s.facts m.args c'.args)
+  else
+    let reachC' := reach s.spec (s.spec.length + 1) [c']
+    match bestSamePair reachC reachC' with
+    | some (a, b) => withMeta ctx s (sameArgs ctx s.facts a.args b.args)
     | none => refuse "the value held is of another use"
 
 /-- The value of a use of a definition, where a number is needed: the one held for it; or, where the proof
@@ -3247,8 +3258,10 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (
       | some _ => refuse "a number is expected (or a use of a definition whose value is held)"
       | none =>
         let reachC := reach s.spec (s.spec.length + 1) [c]
+        let activeReachC := reachC.filter fun m => !seenF.contains m.f
         let ms := (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
-          if !seenF.contains c'.f && reachC.any (fun m => m.f == c'.f && argsCouldMatch m.args c'.args)
+          if !seenF.contains c'.f &&
+             (reachC.contains c' || sameReachMatch activeReachC (reach s.spec (s.spec.length + 1) [c']))
           then some (toString k) else none
         let eqs := reachC.zipIdx.filterMap fun (m, k) =>
           if k > 0 && !seenF.contains m.f then some (toString k) else none
@@ -3577,8 +3590,11 @@ def specGoal (ctx : Ctx) : Nat → Sym → SFact → V Sym
         let ps := samePairs s.facts s.spec calls
         let pline := if ps.isEmpty then "" else s!"p {ps}\n"
         let ys := match goal with
-          | .value c _ => (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
-              if c'.f == c.f || holdsSpec s.spec (.same c c') then some (toString k) else none
+          | .value c _ =>
+            let reachC := reach s.spec (s.spec.length + 1) [c]
+            (heldValues s.spec).zipIdx.filterMap fun ((c', _), k) =>
+              if reachC.contains c' || sameReachMatch reachC (reach s.spec (s.spec.length + 1) [c'])
+              then some (toString k) else none
           | _ => []
         let mline := ctx.advice.specMeta s goal calls
         fun _ => .error s!"need spec\nc {calls.length}\no {31 - fuel}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
