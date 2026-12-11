@@ -1,0 +1,343 @@
+// RFC 7748 Section 5 X25519 elliptic-curve Diffie-Hellman scalar multiplication
+// over Curve25519 (`p = 2^255 - 19`, `A = 486662`, `a24 = 121665`).
+//
+// Field elements are canonical integers in `[0, 2^255 - 19)` represented externally
+// as four little-endian 64-bit words `(p0, p1, p2, p3)` (255 active bits, matching
+// RFC 7748 wire encoding) and reduced internally using exact 5x51-bit carry-folding
+// arithmetic modulo `p = 2^255 - 19` (zero 64-bit overflow).
+//
+// Trace policy: zero `trace` qualifiers (noninterference in Ode's trace model:
+// every bit of `scalar` and every byte of `u_in` and `out` stays out of the trace).
+
+// ---------------------------------------------------------------------------
+// 1. 5x51-bit <-> 4x64-bit canonical packing and reduction modulo p = 2^255 - 19
+// ---------------------------------------------------------------------------
+
+spec fn u51_0(p0: nat, p1: nat, p2: nat, p3: nat) -> nat { p0 % 2251799813685248 }
+spec fn u51_1(p0: nat, p1: nat, p2: nat, p3: nat) -> nat { (p0 / 2251799813685248) + (p1 % 274877906944) * 8192 }
+spec fn u51_2(p0: nat, p1: nat, p2: nat, p3: nat) -> nat { (p1 / 274877906944) + (p2 % 33554432) * 67108864 }
+spec fn u51_3(p0: nat, p1: nat, p2: nat, p3: nat) -> nat { (p2 / 33554432) + (p3 % 4096) * 549755813888 }
+spec fn u51_4(p0: nat, p1: nat, p2: nat, p3: nat) -> nat { (p3 / 4096) % 2251799813685248 }
+
+spec fn pack_w(x0: nat, x1: nat, x2: nat, x3: nat, x4: nat, w: nat) -> nat { if w == 0 { x0 + (x1 % 8192) * 2251799813685248 } else if w == 1 { (x1 / 8192) + (x2 % 67108864) * 274877906944 } else if w == 2 { (x2 / 67108864) + (x3 % 549755813888) * 33554432 } else { (x3 / 549755813888) + x4 * 4096 } }
+
+spec fn c51(x: nat) -> nat { x / 2251799813685248 }
+spec fn r51(x: nat) -> nat { x % 2251799813685248 }
+
+spec fn fold1_w(s0: nat, s1: nat, s2: nat, s3: nat, s4: nat, i: nat) -> nat { if i == 0 { r51(s0) } else if i == 1 { r51(s1 + c51(s0)) } else if i == 2 { r51(s2 + c51(s1 + c51(s0))) } else if i == 3 { r51(s3 + c51(s2 + c51(s1 + c51(s0)))) } else if i == 4 { r51(s4 + c51(s3 + c51(s2 + c51(s1 + c51(s0))))) } else { c51(s4 + c51(s3 + c51(s2 + c51(s1 + c51(s0))))) } }
+
+spec fn fold2_w(x0: nat, x1: nat, x2: nat, x3: nat, x4: nat, c4: nat, i: nat) -> nat { if i == 0 { r51(x0 + 19 * c4) } else if i == 1 { r51(x1 + c51(x0 + 19 * c4)) } else if i == 2 { r51(x2 + c51(x1 + c51(x0 + 19 * c4))) } else if i == 3 { r51(x3 + c51(x2 + c51(x1 + c51(x0 + 19 * c4)))) } else if i == 4 { r51(x4 + c51(x3 + c51(x2 + c51(x1 + c51(x0 + 19 * c4))))) } else { c51(x4 + c51(x3 + c51(x2 + c51(x1 + c51(x0 + 19 * c4))))) } }
+
+spec fn red_pack(y0: nat, y1: nat, y2: nat, y3: nat, y4: nat, w: nat) -> nat
+{
+    if c51(y4 + c51(y3 + c51(y2 + c51(y1 + c51(y0 + 19))))) == 1 { pack_w(
+            r51(y0 + 19),
+            r51(y1 + c51(y0 + 19)),
+            r51(y2 + c51(y1 + c51(y0 + 19))),
+            r51(y3 + c51(y2 + c51(y1 + c51(y0 + 19)))),
+            r51(y4 + c51(y3 + c51(y2 + c51(y1 + c51(y0 + 19))))),
+            w) } else { pack_w(y0, y1, y2, y3, y4, w) }}
+
+spec fn norm_step(x0: nat, x1: nat, x2: nat, x3: nat, x4: nat, c4: nat, w: nat) -> nat
+{
+    red_pack(
+        fold2_w(fold2_w(x0,x1,x2,x3,x4,c4,0), fold2_w(x0,x1,x2,x3,x4,c4,1), fold2_w(x0,x1,x2,x3,x4,c4,2), fold2_w(x0,x1,x2,x3,x4,c4,3), fold2_w(x0,x1,x2,x3,x4,c4,4), fold2_w(x0,x1,x2,x3,x4,c4,5), 0),
+        fold2_w(fold2_w(x0,x1,x2,x3,x4,c4,0), fold2_w(x0,x1,x2,x3,x4,c4,1), fold2_w(x0,x1,x2,x3,x4,c4,2), fold2_w(x0,x1,x2,x3,x4,c4,3), fold2_w(x0,x1,x2,x3,x4,c4,4), fold2_w(x0,x1,x2,x3,x4,c4,5), 1),
+        fold2_w(fold2_w(x0,x1,x2,x3,x4,c4,0), fold2_w(x0,x1,x2,x3,x4,c4,1), fold2_w(x0,x1,x2,x3,x4,c4,2), fold2_w(x0,x1,x2,x3,x4,c4,3), fold2_w(x0,x1,x2,x3,x4,c4,4), fold2_w(x0,x1,x2,x3,x4,c4,5), 2),
+        fold2_w(fold2_w(x0,x1,x2,x3,x4,c4,0), fold2_w(x0,x1,x2,x3,x4,c4,1), fold2_w(x0,x1,x2,x3,x4,c4,2), fold2_w(x0,x1,x2,x3,x4,c4,3), fold2_w(x0,x1,x2,x3,x4,c4,4), fold2_w(x0,x1,x2,x3,x4,c4,5), 3),
+        fold2_w(fold2_w(x0,x1,x2,x3,x4,c4,0), fold2_w(x0,x1,x2,x3,x4,c4,1), fold2_w(x0,x1,x2,x3,x4,c4,2), fold2_w(x0,x1,x2,x3,x4,c4,3), fold2_w(x0,x1,x2,x3,x4,c4,4), fold2_w(x0,x1,x2,x3,x4,c4,5), 4),
+        w)
+}
+
+spec fn norm5_pack(s0: nat, s1: nat, s2: nat, s3: nat, s4: nat, w: nat) -> nat
+{
+    norm_step(
+        fold1_w(s0,s1,s2,s3,s4,0), fold1_w(s0,s1,s2,s3,s4,1), fold1_w(s0,s1,s2,s3,s4,2),
+        fold1_w(s0,s1,s2,s3,s4,3), fold1_w(s0,s1,s2,s3,s4,4), fold1_w(s0,s1,s2,s3,s4,5), w)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Prime-field operations mod p = 2^255 - 19 (4-word packed interface)
+// ---------------------------------------------------------------------------
+
+spec fn fe_add_w(a0: nat, a1: nat, a2: nat, a3: nat, b0: nat, b1: nat, b2: nat, b3: nat, w: nat) -> nat
+{
+    norm5_pack(
+        u51_0(a0,a1,a2,a3) + u51_0(b0,b1,b2,b3),
+        u51_1(a0,a1,a2,a3) + u51_1(b0,b1,b2,b3),
+        u51_2(a0,a1,a2,a3) + u51_2(b0,b1,b2,b3),
+        u51_3(a0,a1,a2,a3) + u51_3(b0,b1,b2,b3),
+        u51_4(a0,a1,a2,a3) + u51_4(b0,b1,b2,b3), w)
+}
+
+spec fn fe_sub_w(a0: nat, a1: nat, a2: nat, a3: nat, b0: nat, b1: nat, b2: nat, b3: nat, w: nat) -> nat
+{
+    norm5_pack(
+        u51_0(a0,a1,a2,a3) + 4503599627370458 - u51_0(b0,b1,b2,b3),
+        u51_1(a0,a1,a2,a3) + 4503599627370494 - u51_1(b0,b1,b2,b3),
+        u51_2(a0,a1,a2,a3) + 4503599627370494 - u51_2(b0,b1,b2,b3),
+        u51_3(a0,a1,a2,a3) + 4503599627370494 - u51_3(b0,b1,b2,b3),
+        u51_4(a0,a1,a2,a3) + 4503599627370494 - u51_4(b0,b1,b2,b3), w)
+}
+
+spec fn cswap_w(kt: nat, a: nat, b: &[u8; 32]) -> nat { if kt == 1 { b } else { a } }
+
+spec fn cbit(y: nat, bt: nat) -> nat { if bt == 1 { y } else { 0 } }
+
+spec fn f2_limb(x0: nat, x1: nat, x2: nat, x3: nat, x4: nat, c4: nat, i: nat) -> nat { if i == 0 { r51(x0 + 19 * c4) } else if i == 1 { r51(x1 + c51(x0 + 19 * c4)) } else if i == 2 { r51(x2 + c51(x1 + c51(x0 + 19 * c4))) } else if i == 3 { r51(x3 + c51(x2 + c51(x1 + c51(x0 + 19 * c4)))) } else { x4 + c51(x3 + c51(x2 + c51(x1 + c51(x0 + 19 * c4)))) } }
+
+spec fn step51_w(s0: nat, s1: nat, s2: nat, s3: nat, s4: nat, i: nat) -> nat
+{
+    f2_limb(
+        fold1_w(s0,s1,s2,s3,s4,0), fold1_w(s0,s1,s2,s3,s4,1), fold1_w(s0,s1,s2,s3,s4,2),
+        fold1_w(s0,s1,s2,s3,s4,3), fold1_w(s0,s1,s2,s3,s4,4), fold1_w(s0,s1,s2,s3,s4,5), i)
+}
+
+// Single-pass 5x51-bit constant-time binary double-and-add loop modulo `p = 2^255 - 19`.
+// Accumulates `acc + p * (b mod 2^lim)` over `step = 0..lim` (255 bits for full product,
+// 17 bits for `a24 = 121665`), then normalizes and packs output word `w` (`0..3`).
+spec fn mul51_loop(a0: nat, a1: nat, a2: nat, a3: nat, a4: nat, p0: nat, p1: nat, p2: nat, p3: nat, p4: nat, b0: nat, b1: nat, b2: nat, b3: nat, step: nat, lim: nat, w: nat) -> nat
+    decreases lim - step
+{
+    if step >= lim { norm5_pack(a0, a1, a2, a3, a4, w) } else if step < 64 { mul51_loop(
+            step51_w(a0 + cbit(p0, b0 % 2), a1 + cbit(p1, b0 % 2), a2 + cbit(p2, b0 % 2), a3 + cbit(p3, b0 % 2), a4 + cbit(p4, b0 % 2), 0),
+            step51_w(a0 + cbit(p0, b0 % 2), a1 + cbit(p1, b0 % 2), a2 + cbit(p2, b0 % 2), a3 + cbit(p3, b0 % 2), a4 + cbit(p4, b0 % 2), 1),
+            step51_w(a0 + cbit(p0, b0 % 2), a1 + cbit(p1, b0 % 2), a2 + cbit(p2, b0 % 2), a3 + cbit(p3, b0 % 2), a4 + cbit(p4, b0 % 2), 2),
+            step51_w(a0 + cbit(p0, b0 % 2), a1 + cbit(p1, b0 % 2), a2 + cbit(p2, b0 % 2), a3 + cbit(p3, b0 % 2), a4 + cbit(p4, b0 % 2), 3),
+            step51_w(a0 + cbit(p0, b0 % 2), a1 + cbit(p1, b0 % 2), a2 + cbit(p2, b0 % 2), a3 + cbit(p3, b0 % 2), a4 + cbit(p4, b0 % 2), 4),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 0),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 1),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 2),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 3),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 4),
+            b0 / 2, b1, b2, b3, step + 1, lim, w) } else if step < 128 { mul51_loop(
+            step51_w(a0 + cbit(p0, b1 % 2), a1 + cbit(p1, b1 % 2), a2 + cbit(p2, b1 % 2), a3 + cbit(p3, b1 % 2), a4 + cbit(p4, b1 % 2), 0),
+            step51_w(a0 + cbit(p0, b1 % 2), a1 + cbit(p1, b1 % 2), a2 + cbit(p2, b1 % 2), a3 + cbit(p3, b1 % 2), a4 + cbit(p4, b1 % 2), 1),
+            step51_w(a0 + cbit(p0, b1 % 2), a1 + cbit(p1, b1 % 2), a2 + cbit(p2, b1 % 2), a3 + cbit(p3, b1 % 2), a4 + cbit(p4, b1 % 2), 2),
+            step51_w(a0 + cbit(p0, b1 % 2), a1 + cbit(p1, b1 % 2), a2 + cbit(p2, b1 % 2), a3 + cbit(p3, b1 % 2), a4 + cbit(p4, b1 % 2), 3),
+            step51_w(a0 + cbit(p0, b1 % 2), a1 + cbit(p1, b1 % 2), a2 + cbit(p2, b1 % 2), a3 + cbit(p3, b1 % 2), a4 + cbit(p4, b1 % 2), 4),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 0),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 1),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 2),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 3),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 4),
+            b0, b1 / 2, b2, b3, step + 1, lim, w) } else if step < 192 { mul51_loop(
+            step51_w(a0 + cbit(p0, b2 % 2), a1 + cbit(p1, b2 % 2), a2 + cbit(p2, b2 % 2), a3 + cbit(p3, b2 % 2), a4 + cbit(p4, b2 % 2), 0),
+            step51_w(a0 + cbit(p0, b2 % 2), a1 + cbit(p1, b2 % 2), a2 + cbit(p2, b2 % 2), a3 + cbit(p3, b2 % 2), a4 + cbit(p4, b2 % 2), 1),
+            step51_w(a0 + cbit(p0, b2 % 2), a1 + cbit(p1, b2 % 2), a2 + cbit(p2, b2 % 2), a3 + cbit(p3, b2 % 2), a4 + cbit(p4, b2 % 2), 2),
+            step51_w(a0 + cbit(p0, b2 % 2), a1 + cbit(p1, b2 % 2), a2 + cbit(p2, b2 % 2), a3 + cbit(p3, b2 % 2), a4 + cbit(p4, b2 % 2), 3),
+            step51_w(a0 + cbit(p0, b2 % 2), a1 + cbit(p1, b2 % 2), a2 + cbit(p2, b2 % 2), a3 + cbit(p3, b2 % 2), a4 + cbit(p4, b2 % 2), 4),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 0),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 1),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 2),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 3),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 4),
+            b0, b1, b2 / 2, b3, step + 1, lim, w) } else { mul51_loop(
+            step51_w(a0 + cbit(p0, b3 % 2), a1 + cbit(p1, b3 % 2), a2 + cbit(p2, b3 % 2), a3 + cbit(p3, b3 % 2), a4 + cbit(p4, b3 % 2), 0),
+            step51_w(a0 + cbit(p0, b3 % 2), a1 + cbit(p1, b3 % 2), a2 + cbit(p2, b3 % 2), a3 + cbit(p3, b3 % 2), a4 + cbit(p4, b3 % 2), 1),
+            step51_w(a0 + cbit(p0, b3 % 2), a1 + cbit(p1, b3 % 2), a2 + cbit(p2, b3 % 2), a3 + cbit(p3, b3 % 2), a4 + cbit(p4, b3 % 2), 2),
+            step51_w(a0 + cbit(p0, b3 % 2), a1 + cbit(p1, b3 % 2), a2 + cbit(p2, b3 % 2), a3 + cbit(p3, b3 % 2), a4 + cbit(p4, b3 % 2), 3),
+            step51_w(a0 + cbit(p0, b3 % 2), a1 + cbit(p1, b3 % 2), a2 + cbit(p2, b3 % 2), a3 + cbit(p3, b3 % 2), a4 + cbit(p4, b3 % 2), 4),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 0),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 1),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 2),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 3),
+            step51_w(p0 + p0, p1 + p1, p2 + p2, p3 + p3, p4 + p4, 4),
+            b0, b1, b2, b3 / 2, step + 1, lim, w) }}
+
+spec fn fe_mul_w(a0: nat, a1: nat, a2: nat, a3: nat, b0: nat, b1: nat, b2: nat, b3: nat, w: nat) -> nat
+{
+    mul51_loop(
+        0, 0, 0, 0, 0,
+        u51_0(a0,a1,a2,a3), u51_1(a0,a1,a2,a3), u51_2(a0,a1,a2,a3),
+        u51_3(a0,a1,a2,a3), u51_4(a0,a1,a2,a3),
+        b0, b1, b2, b3, 0, 255, w)
+}
+
+spec fn fe_sq_w(a0: nat, a1: nat, a2: nat, a3: nat, w: nat) -> nat { fe_mul_w(a0,a1,a2,a3, a0,a1,a2,a3, w) }
+
+spec fn fe_a24_w(a0: nat, a1: nat, a2: nat, a3: nat, w: nat) -> nat
+{
+    mul51_loop(
+        0, 0, 0, 0, 0,
+        u51_0(a0,a1,a2,a3), u51_1(a0,a1,a2,a3), u51_2(a0,a1,a2,a3),
+        u51_3(a0,a1,a2,a3), u51_4(a0,a1,a2,a3),
+        121665, 0, 0, 0, 0, 17, w)
+}
+
+// Fermat inversion `z^(p - 2) mod p` (`p - 2 = 2^255 - 21`: bit i == 1 iff i != 2 && i != 4).
+spec fn fe_inv_acc(acc0: nat, acc1: nat, acc2: nat, acc3: nat, b0: nat, b1: nat, b2: nat, b3: nat, bit: nat, w: nat) -> nat { if bit != 2 && bit != 4 { fe_mul_w(acc0,acc1,acc2,acc3, b0,b1,b2,b3, w) } else { (if w == 0 { acc0 } else if w == 1 { acc1 } else if w == 2 { acc2 } else { acc3 }) } }
+
+spec fn fe_inv_loop(acc0: nat, acc1: nat, acc2: nat, acc3: nat, b0: nat, b1: nat, b2: nat, b3: nat, bit: nat, w: nat) -> nat
+    decreases 255 - bit
+{
+    if bit >= 255 { (if w == 0 { acc0 } else if w == 1 { acc1 } else if w == 2 { acc2 } else { acc3 }) } else { fe_inv_loop(
+            fe_inv_acc(acc0,acc1,acc2,acc3, b0,b1,b2,b3, bit, 0),
+            fe_inv_acc(acc0,acc1,acc2,acc3, b0,b1,b2,b3, bit, 1),
+            fe_inv_acc(acc0,acc1,acc2,acc3, b0,b1,b2,b3, bit, 2),
+            fe_inv_acc(acc0,acc1,acc2,acc3, b0,b1,b2,b3, bit, 3),
+            fe_sq_w(b0,b1,b2,b3, 0), fe_sq_w(b0,b1,b2,b3, 1),
+            fe_sq_w(b0,b1,b2,b3, 2), fe_sq_w(b0,b1,b2,b3, 3),
+            bit + 1, w) }}
+
+spec fn fe_inv_w(z0: nat, z1: nat, z2: nat, z3: nat, w: nat) -> nat { fe_inv_loop(1, 0, 0, 0, z0, z1, z2, z3, 0, w) }
+
+// ---------------------------------------------------------------------------
+// 3. RFC 7748 Section 5 wire decoding, clamping, and Montgomery ladder
+// ---------------------------------------------------------------------------
+
+spec fn clamp_byte(k: &[u8; 32], i: nat) -> nat { if i == 0 { (k[0] / 8) * 8 } else if i == 31 { (k[31] % 64) + 64 } else { k[i] } }
+
+spec fn pow2_small(e: nat) -> nat { if e == 0 { 1 } else if e == 1 { 2 } else if e == 2 { 4 } else if e == 3 { 8 } else if e == 4 { 16 } else if e == 5 { 32 } else if e == 6 { 64 } else { 128 } }
+
+spec fn k_bit(k: &[u8; 32], t: nat) -> nat { (clamp_byte(k, t / 8) / pow2_small(t % 8)) % 2 }
+
+spec fn u_byte(u: &[u8; 32], i: nat) -> nat { if i == 31 { u[31] % 128 } else { u[i] } }
+
+spec fn u_word_raw(u: &[u8; 32], w: nat) -> nat
+{
+    u_byte(u, w * 8 + 0)
+    + 256 * u_byte(u, w * 8 + 1)
+    + 65536 * u_byte(u, w * 8 + 2)
+    + 16777216 * u_byte(u, w * 8 + 3)
+    + 4294967296 * u_byte(u, w * 8 + 4)
+    + 1099511627776 * u_byte(u, w * 8 + 5)
+    + 281474976710656 * u_byte(u, w * 8 + 6)
+    + 72057594037927936 * u_byte(u, w * 8 + 7)
+}
+
+spec fn decode_u_w(u: &[u8; 32], w: nat) -> nat { fe_add_w(u_word_raw(u, 0), u_word_raw(u, 1), u_word_raw(u, 2), u_word_raw(u, 3), 0, 0, 0, 0, w) }
+
+spec fn mont_z2_rhs(aa0: nat, aa1: nat, aa2: nat, aa3: nat, e0: nat, e1: nat, e2: nat, e3: nat, w: nat) -> nat
+{
+    fe_add_w(aa0,aa1,aa2,aa3,
+        fe_a24_w(e0,e1,e2,e3, 0), fe_a24_w(e0,e1,e2,e3, 1),
+        fe_a24_w(e0,e1,e2,e3, 2), fe_a24_w(e0,e1,e2,e3, 3), w)
+}
+
+spec fn mont_z2_from_ae(aa0: nat, aa1: nat, aa2: nat, aa3: nat, e0: nat, e1: nat, e2: nat, e3: nat, w: nat) -> nat
+{
+    fe_mul_w(e0,e1,e2,e3,
+        mont_z2_rhs(aa0,aa1,aa2,aa3, e0,e1,e2,e3, 0), mont_z2_rhs(aa0,aa1,aa2,aa3, e0,e1,e2,e3, 1),
+        mont_z2_rhs(aa0,aa1,aa2,aa3, e0,e1,e2,e3, 2), mont_z2_rhs(aa0,aa1,aa2,aa3, e0,e1,e2,e3, 3), w)
+}
+
+spec fn mont_z2_from_aabb(aa0: nat, aa1: nat, aa2: nat, aa3: nat, bb0: nat, bb1: nat, bb2: nat, bb3: nat, w: nat) -> nat
+{
+    mont_z2_from_ae(aa0,aa1,aa2,aa3,
+        fe_sub_w(aa0,aa1,aa2,aa3, bb0,bb1,bb2,bb3, 0), fe_sub_w(aa0,aa1,aa2,aa3, bb0,bb1,bb2,bb3, 1),
+        fe_sub_w(aa0,aa1,aa2,aa3, bb0,bb1,bb2,bb3, 2), fe_sub_w(aa0,aa1,aa2,aa3, bb0,bb1,bb2,bb3, 3), w)
+}
+
+spec fn mont_add_sq_w(da0: nat, da1: nat, da2: nat, da3: nat, cb0: nat, cb1: nat, cb2: nat, cb3: nat, w: nat) -> nat
+{
+    fe_sq_w(
+        fe_add_w(da0,da1,da2,da3, cb0,cb1,cb2,cb3, 0), fe_add_w(da0,da1,da2,da3, cb0,cb1,cb2,cb3, 1),
+        fe_add_w(da0,da1,da2,da3, cb0,cb1,cb2,cb3, 2), fe_add_w(da0,da1,da2,da3, cb0,cb1,cb2,cb3, 3), w)
+}
+
+spec fn mont_sub_sq_w(da0: nat, da1: nat, da2: nat, da3: nat, cb0: nat, cb1: nat, cb2: nat, cb3: nat, w: nat) -> nat
+{
+    fe_sq_w(
+        fe_sub_w(da0,da1,da2,da3, cb0,cb1,cb2,cb3, 0), fe_sub_w(da0,da1,da2,da3, cb0,cb1,cb2,cb3, 1),
+        fe_sub_w(da0,da1,da2,da3, cb0,cb1,cb2,cb3, 2), fe_sub_w(da0,da1,da2,da3, cb0,cb1,cb2,cb3, 3), w)
+}
+
+// 16-slot power-of-two single-loop RFC 7748 Montgomery ladder (`st` = 0..4080 = 255 bits * 16;
+// every active phase performs <= 8 helper calls so straight-line linear facts stay well below 2000):
+//   phase 0        : `kt = k_bit(k, 254 - st / 16)`
+//   phase 1 / 10   : branchless `cswap(kt)` on `x2 <-> x3` (`s0..3 <-> s8..11`)
+//   phase 2 / 11   : branchless `cswap(kt)` on `z2 <-> z3` (`s4..7 <-> s12..15`)
+//   phase 3        : `(A, B) = (x2 + z2, x2 - z2)` in `s0..7`
+//   phase 4        : `(C, D) = (x3 + z3, x3 - z3)` in `s8..15`
+//   phase 5        : `(DA, CB) = (D * A, C * B)` in `s8..15`
+//   phase 6        : `(AA, BB) = (A^2, B^2)` in `s0..7`
+//   phase 7        : `(nx2, nz2) = (AA * BB, E * (AA + a24 * E))` in `s0..7`
+//   phase 8        : `(nx3, ds) = (mont_add_sq(DA, CB), mont_sub_sq(DA, CB))` in `s8..15`
+//   phase 9        : `nz3 = x1 * ds` in `s12..15`
+//   phase 12..15   : idle padding slots (no-op)
+spec fn ladder_loop(x1_0: nat, x1_1: nat, x1_2: nat, x1_3: nat, k: &[u8; 32], s0: nat, s1: nat, s2: nat, s3: nat, s4: nat, s5: nat, s6: nat, s7: nat, s8: nat, s9: nat, s10: nat, s11: nat, s12: nat, s13: nat, s14: nat, s15: nat, kt: nat, st: nat, out_slot: nat) -> nat
+    decreases 4080 - st
+{
+    if st >= 4080 { (if out_slot == 0 { s0 } else if out_slot == 1 { s1 } else if out_slot == 2 { s2 } else if out_slot == 3 { s3 } else if out_slot == 4 { s4 } else if out_slot == 5 { s5 } else if out_slot == 6 { s6 } else { s7 }) } else if st % 16 == 0 { ladder_loop(x1_0,x1_1,x1_2,x1_3, k, s0,s1,s2,s3, s4,s5,s6,s7, s8,s9,s10,s11, s12,s13,s14,s15,
+            k_bit(k, 254 - st / 16), st + 1, out_slot) } else if st % 16 == 1 || st % 16 == 10 { ladder_loop(x1_0,x1_1,x1_2,x1_3, k,
+            cswap_w(kt, s0, s8), cswap_w(kt, s1, s9), cswap_w(kt, s2, s10), cswap_w(kt, s3, s11),
+            s4,s5,s6,s7,
+            cswap_w(kt, s8, s0), cswap_w(kt, s9, s1), cswap_w(kt, s10, s2), cswap_w(kt, s11, s3),
+            s12,s13,s14,s15,
+            kt, st + 1, out_slot) } else if st % 16 == 2 || st % 16 == 11 { ladder_loop(x1_0,x1_1,x1_2,x1_3, k,
+            s0,s1,s2,s3,
+            cswap_w(kt, s4, s12), cswap_w(kt, s5, s13), cswap_w(kt, s6, s14), cswap_w(kt, s7, s15),
+            s8,s9,s10,s11,
+            cswap_w(kt, s12, s4), cswap_w(kt, s13, s5), cswap_w(kt, s14, s6), cswap_w(kt, s15, s7),
+            kt, st + 1, out_slot) } else if st % 16 == 3 { ladder_loop(x1_0,x1_1,x1_2,x1_3, k,
+            fe_add_w(s0,s1,s2,s3, s4,s5,s6,s7, 0), fe_add_w(s0,s1,s2,s3, s4,s5,s6,s7, 1),
+            fe_add_w(s0,s1,s2,s3, s4,s5,s6,s7, 2), fe_add_w(s0,s1,s2,s3, s4,s5,s6,s7, 3),
+            fe_sub_w(s0,s1,s2,s3, s4,s5,s6,s7, 0), fe_sub_w(s0,s1,s2,s3, s4,s5,s6,s7, 1),
+            fe_sub_w(s0,s1,s2,s3, s4,s5,s6,s7, 2), fe_sub_w(s0,s1,s2,s3, s4,s5,s6,s7, 3),
+            s8,s9,s10,s11, s12,s13,s14,s15,
+            kt, st + 1, out_slot) } else if st % 16 == 4 { ladder_loop(x1_0,x1_1,x1_2,x1_3, k,
+            s0,s1,s2,s3, s4,s5,s6,s7,
+            fe_add_w(s8,s9,s10,s11, s12,s13,s14,s15, 0), fe_add_w(s8,s9,s10,s11, s12,s13,s14,s15, 1),
+            fe_add_w(s8,s9,s10,s11, s12,s13,s14,s15, 2), fe_add_w(s8,s9,s10,s11, s12,s13,s14,s15, 3),
+            fe_sub_w(s8,s9,s10,s11, s12,s13,s14,s15, 0), fe_sub_w(s8,s9,s10,s11, s12,s13,s14,s15, 1),
+            fe_sub_w(s8,s9,s10,s11, s12,s13,s14,s15, 2), fe_sub_w(s8,s9,s10,s11, s12,s13,s14,s15, 3),
+            kt, st + 1, out_slot) } else if st % 16 == 5 { ladder_loop(x1_0,x1_1,x1_2,x1_3, k,
+            s0,s1,s2,s3, s4,s5,s6,s7,
+            fe_mul_w(s12,s13,s14,s15, s0,s1,s2,s3, 0), fe_mul_w(s12,s13,s14,s15, s0,s1,s2,s3, 1),
+            fe_mul_w(s12,s13,s14,s15, s0,s1,s2,s3, 2), fe_mul_w(s12,s13,s14,s15, s0,s1,s2,s3, 3),
+            fe_mul_w(s8,s9,s10,s11, s4,s5,s6,s7, 0), fe_mul_w(s8,s9,s10,s11, s4,s5,s6,s7, 1),
+            fe_mul_w(s8,s9,s10,s11, s4,s5,s6,s7, 2), fe_mul_w(s8,s9,s10,s11, s4,s5,s6,s7, 3),
+            kt, st + 1, out_slot) } else if st % 16 == 6 { ladder_loop(x1_0,x1_1,x1_2,x1_3, k,
+            fe_sq_w(s0,s1,s2,s3, 0), fe_sq_w(s0,s1,s2,s3, 1),
+            fe_sq_w(s0,s1,s2,s3, 2), fe_sq_w(s0,s1,s2,s3, 3),
+            fe_sq_w(s4,s5,s6,s7, 0), fe_sq_w(s4,s5,s6,s7, 1),
+            fe_sq_w(s4,s5,s6,s7, 2), fe_sq_w(s4,s5,s6,s7, 3),
+            s8,s9,s10,s11, s12,s13,s14,s15,
+            kt, st + 1, out_slot) } else if st % 16 == 7 { ladder_loop(x1_0,x1_1,x1_2,x1_3, k,
+            fe_mul_w(s0,s1,s2,s3, s4,s5,s6,s7, 0), fe_mul_w(s0,s1,s2,s3, s4,s5,s6,s7, 1),
+            fe_mul_w(s0,s1,s2,s3, s4,s5,s6,s7, 2), fe_mul_w(s0,s1,s2,s3, s4,s5,s6,s7, 3),
+            mont_z2_from_aabb(s0,s1,s2,s3, s4,s5,s6,s7, 0), mont_z2_from_aabb(s0,s1,s2,s3, s4,s5,s6,s7, 1),
+            mont_z2_from_aabb(s0,s1,s2,s3, s4,s5,s6,s7, 2), mont_z2_from_aabb(s0,s1,s2,s3, s4,s5,s6,s7, 3),
+            s8,s9,s10,s11, s12,s13,s14,s15,
+            kt, st + 1, out_slot) } else if st % 16 == 8 { ladder_loop(x1_0,x1_1,x1_2,x1_3, k,
+            s0,s1,s2,s3, s4,s5,s6,s7,
+            mont_add_sq_w(s8,s9,s10,s11, s12,s13,s14,s15, 0), mont_add_sq_w(s8,s9,s10,s11, s12,s13,s14,s15, 1),
+            mont_add_sq_w(s8,s9,s10,s11, s12,s13,s14,s15, 2), mont_add_sq_w(s8,s9,s10,s11, s12,s13,s14,s15, 3),
+            mont_sub_sq_w(s8,s9,s10,s11, s12,s13,s14,s15, 0), mont_sub_sq_w(s8,s9,s10,s11, s12,s13,s14,s15, 1),
+            mont_sub_sq_w(s8,s9,s10,s11, s12,s13,s14,s15, 2), mont_sub_sq_w(s8,s9,s10,s11, s12,s13,s14,s15, 3),
+            kt, st + 1, out_slot) } else if st % 16 == 9 { ladder_loop(x1_0,x1_1,x1_2,x1_3, k,
+            s0,s1,s2,s3, s4,s5,s6,s7, s8,s9,s10,s11,
+            fe_mul_w(x1_0, x1_1, x1_2, x1_3, s12,s13,s14,s15, 0),
+            fe_mul_w(x1_0, x1_1, x1_2, x1_3, s12,s13,s14,s15, 1),
+            fe_mul_w(x1_0, x1_1, x1_2, x1_3, s12,s13,s14,s15, 2),
+            fe_mul_w(x1_0, x1_1, x1_2, x1_3, s12,s13,s14,s15, 3),
+            kt, st + 1, out_slot) } else { ladder_loop(x1_0,x1_1,x1_2,x1_3, k, s0,s1,s2,s3, s4,s5,s6,s7, s8,s9,s10,s11, s12,s13,s14,s15, kt, st + 1, out_slot) }}
+
+spec fn ladder_out(k: &[u8; 32], u: &[u8; 32], out_slot: nat) -> nat
+{
+    ladder_loop(
+        decode_u_w(u, 0), decode_u_w(u, 1), decode_u_w(u, 2), decode_u_w(u, 3), k,
+        1, 0, 0, 0,
+        0, 0, 0, 0,
+        decode_u_w(u, 0), decode_u_w(u, 1), decode_u_w(u, 2), decode_u_w(u, 3),
+        1, 0, 0, 0,
+        0, 0, out_slot)
+}
+
+spec fn x25519_word(k: &[u8; 32], u: &[u8; 32], w: nat) -> nat
+{
+    fe_mul_w(
+        ladder_out(k, u, 0), ladder_out(k, u, 1), ladder_out(k, u, 2), ladder_out(k, u, 3),
+        fe_inv_w(ladder_out(k, u, 4), ladder_out(k, u, 5), ladder_out(k, u, 6), ladder_out(k, u, 7), 0),
+        fe_inv_w(ladder_out(k, u, 4), ladder_out(k, u, 5), ladder_out(k, u, 6), ladder_out(k, u, 7), 1),
+        fe_inv_w(ladder_out(k, u, 4), ladder_out(k, u, 5), ladder_out(k, u, 6), ladder_out(k, u, 7), 2),
+        fe_inv_w(ladder_out(k, u, 4), ladder_out(k, u, 5), ladder_out(k, u, 6), ladder_out(k, u, 7), 3),
+        w)
+}
+
+spec fn byte_of_u64(v: nat, j: nat) -> nat { if j == 0 { v % 256 } else if j == 1 { (v / 256) % 256 } else if j == 2 { (v / 65536) % 256 } else if j == 3 { (v / 16777216) % 256 } else if j == 4 { (v / 4294967296) % 256 } else if j == 5 { (v / 1099511627776) % 256 } else if j == 6 { (v / 281474976710656) % 256 } else { v / 72057594037927936 } }
+
+spec fn x25519_byte(k: &[u8; 32], u: &[u8; 32], i: nat) -> nat { byte_of_u64(x25519_word(k, u, i / 8), i % 8) }
+
+spec fn x25519_spec(k: &[u8; 32], u: &[u8; 32]) -> [u8; 32] { [x25519_byte(k, u, i) for i in 0..32] }

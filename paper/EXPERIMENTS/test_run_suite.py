@@ -291,9 +291,11 @@ class TestRunSuite(unittest.TestCase):
 
     def test_11_what_the_coder_is_told_is_true_of_the_language(self):
         told = run_suite.SYSTEM_PROMPT
-        # no operator the compiler refuses (`*` is exact and takes a constant factor: there is no `*%`)
-        self.assertNotIn("*%", told)
-        self.assertIn("exact `+`/`-`/`*` vs wrapping\n  `+%`/`-%`", told)
+        # Pure Ode 2.0 operators: exact `+`/`-`/`* K` and wrapping `+%`/`-%`/`*%`
+        self.assertIn("exact `+`/`-`/`* K` vs wrapping `+%`/`-%`/`*%`", told)
+        # Zero obsolete pre-2.0 keywords in the coder prompt
+        for pre2 in ("maintains", "stack var", "trace depends on"):
+            self.assertNotIn(pre2, told)
         # functions may be written in any order
         self.assertNotIn("callees before callers", told)
         self.assertIn("private helper `fn`s in the same file (in any order)", told)

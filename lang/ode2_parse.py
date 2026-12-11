@@ -112,6 +112,7 @@ class Param:
     name: str
     ty: TypeRef
     comptime: bool = False
+    storage: object = None
     line: int = 1
 
 
@@ -863,6 +864,12 @@ class Parser:
             else:
                 break
         base = self.parse_base_type()
+        if self.at("align", "KW"):
+            self.eat("align", "KW")
+            self.eat("(", "OP")
+            at = self.eat(kind="INT")
+            align_val = self.parse_int_val(at.val, at)
+            self.eat(")", "OP")
         return TypeRef(base=base, trace=is_trace, align=align_val, line=t.line)
 
     def parse_base_type(self):
@@ -937,11 +944,14 @@ class Parser:
         self.eat("(", "OP")
         params = []
         while not self.at(")", "OP"):
+            st_qual = None
+            if self.at("frame", "KW"):
+                st_qual = self.parse_storage()
             is_ct = allow_comptime and self.maybe("comptime", "KW")
             pt = self.eat_ident(allow_kw=("out", "args", "ret", "step", "align", "stack", "in", "on"))
             self.eat(":", "OP")
             ty = self.parse_type()
-            params.append(Param(name=pt.val, ty=ty, comptime=is_ct, line=pt.line))
+            params.append(Param(name=pt.val, ty=ty, comptime=is_ct, storage=st_qual, line=pt.line))
             if not self.maybe(",", "OP"):
                 break
         self.eat(")", "OP")

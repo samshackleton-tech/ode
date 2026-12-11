@@ -28,6 +28,7 @@ for p in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "core"), os
         sys.path.insert(0, p)
 
 import ode_audit
+import ode_canon
 import ode_unified
 import ode2_parse
 import ode2_proto
@@ -603,6 +604,96 @@ fn bump(out: &mut [u16; 2])
         self.assertIsInstance(stmts[0], hl_ast.BlockStmt)
         self.assertIsInstance(stmts[0].body[0], hl_ast.LetStmt)
         self.assertTrue(stmts[0].body[0].name.startswith("__u16v_"))
+
+    def test_10_crucible19_dogfooding_fixes(self):
+        """Causal regression tests for the 6 dogfooding fixes landed for Crucible 19."""
+        # 1-5. Suffix `align(N)`, `frame(x86_64)` param, distinct local `buf` stack slots across loops,
+        #      struct `&out` callee (`sf_groups` direct + compound arg), and 9-arg private helper on x86_64/arm64.
+        src = """
+struct Pair { a: u64, b: u64, }
+
+spec fn pair_w(x: nat, y: nat, k: nat) -> nat {
+    if k == 0 { x + y } else { x * 2 + y }
+}
+
+spec fn zero_b(k: nat) -> nat { 0 }
+spec fn z16() -> [u8; 16] { [zero_b(k) for k in 0..16] }
+
+spec fn sum9(a0: nat, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat, a7: nat, a8: nat) -> nat {
+    a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
+}
+
+fn fill_pair(out: &out Pair, frame(x86_64) x: u64, y: u64)
+    requires x < 1000, y < 1000
+    ensures out.a == pair_w(x, y, 0), out.b == pair_w(x, y, 1)
+    stack(128)
+{
+    out.a := x + y
+    out.b := x * 2 + y
+}
+
+fn add9(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64) -> u64<0..9000>
+    requires a0 < 1000, a1 < 1000, a2 < 1000, a3 < 1000, a4 < 1000, a5 < 1000, a6 < 1000, a7 < 1000, a8 < 1000
+    ensures result == sum9(a0, a1, a2, a3, a4, a5, a6, a7, a8)
+    stack(128)
+{
+    return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
+}
+
+fn fill_z16(out: &out [u8; 16])
+    ensures out == z16()
+    stack(64)
+{
+    for i in 0..16
+        invariant out[0..i] == z16()[0..i]
+    {
+        out[i] := 0
+    }
+}
+
+extern "C" fn dogfood_entry(x: u64, y: u64) -> u64
+    requires x < 500, y < 500
+    ensures result == (pair_w(x, y, 0) % 4096) + (pair_w(x, y, 1) % 4096) + sum9(x, y, 1, 2, 3, 4, 5, 6, 7) + zero_b(0) + zero_b(1)
+    stack(512)
+{
+    var p: Pair
+    fill_pair(&out p, x, y)
+    var b1: [u8; 16] align(16)
+    fill_z16(&out b1)
+    var acc: u64 := b1[1]
+    for k in 0..2
+        invariant acc <= 255
+        invariant acc == zero_b(1)
+    {
+        var b2: [u8; 16] align(16)
+        fill_z16(&out b2)
+        acc := b2[1]
+    }
+    let s: u64 = add9(x, y, 1, 2, 3, 4, 5, 6, 7)
+    let pa: u64 = p.a & 4095
+    let pb: u64 = p.b & 4095
+    return pa + pb + s + b1[0] + acc
+}
+"""
+        _pack_both(src, "dogfood_entry")
+
+        # 6. Cross-module error reporting names the imported module, not the root caller.
+        with tempfile.TemporaryDirectory() as td:
+            for lbl, dep_body in (
+                ("type_err", "fn bad_dep(x: u64) -> u64 ensures result == x stack(0) { if x == 0 { return 0 }\n return x }\n"),
+                ("lower_err", "fn h(x: u64) -> u64 ensures result == x stack(0) { return x }\nfn bad_dep(x: u64) -> u64 ensures result == x stack(0) { return h(x) & 15 }\n"),
+            ):
+                with self.subTest(cross_mod=lbl):
+                    dep_p = os.path.join(td, f"bad_dep_{lbl}.ode")
+                    with open(dep_p, "w", encoding="utf-8") as f:
+                        f.write(dep_body)
+                    h_dep = ode_canon.blake3_b32(dep_body.encode("utf-8"))
+                    root_src = f'use d = "{h_dep}"\nextern "C" fn caller(x: u64) -> u64 ensures result == x stack(0) {{ return d.bad_dep(x) }}\n'
+                    with self.assertRaises(ode_unified.UnifiedErr) as cm:
+                        parsed = ode_unified.parse_unified(root_src, src="root_caller.ode", stores=[td])
+                        ode_unified.target_source_view(parsed, "x86_64", src="root_caller.ode")
+                    self.assertIn(f"bad_dep_{lbl}.ode", str(cm.exception))
+                    self.assertNotIn("root_caller.ode", str(cm.exception))
 
 
 if __name__ == "__main__":

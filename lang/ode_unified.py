@@ -372,7 +372,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
             try:
                 res = ode_hl.lower_hl_stmts(
                     fn_rec["name"], fn_rec["hl_params"], im["stmts"], arch,
-                    src=src, fn_names=fn_names,
+                    src=fn_rec.get("src", src), fn_names=fn_names,
                     explicit_stack=fn_rec["explicit_stack"],
                     callee_clobbers=callee_clobbers[arch],
                     needs=impl_needs,
@@ -381,6 +381,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                     callee_arg_regs=callee_arg_regs[arch],
                     callee_param_names=callee_param_names,
                     stack_budget=fn_rec["stack_budget"],
+                    param_storage=fn_rec.get("param_storage"),
                     fn_line=fn_rec["line"],
                     file_consts=file_consts,
                     spec_def_names=spec_def_names,
@@ -419,7 +420,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                 extra_cl.append(f"stack({eff_stack})")
             elif fn_rec["stack_budget"] is not None and eff_stack > fn_rec["stack_budget"]:
                 im["hl_err"] = (
-                    f"{src}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes, "
+                    f"{fn_rec.get('src', src)}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes, "
                     f"exceeding declared `stack({fn_rec['stack_budget']})`"
                 )
             im["extra_clauses"] = extra_cl
@@ -497,6 +498,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         export_maps[mkey] = self_map
         for it in rec["ast"].items:
             rew = _rewrite_item_names(it, pref, alias_maps, self_map)
+            rew._src = rec["path"]
             merged_items.append(rew)
             if mkey == ROOT_KEY and isinstance(rew, P.FnDecl):
                 root_fn_names.add(rew.name)

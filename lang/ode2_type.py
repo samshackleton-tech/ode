@@ -844,7 +844,8 @@ def check_module(file_ast, mod_maps=None):
                     if is_whole_mut:
                         _check_old_usage(e.rhs, mut_caps, True, src)
 
-        ltypes, soas, fvars = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, src)
+        fn_src = getattr(fn, "_src", src)
+        ltypes, soas, fvars = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src)
         tm.fn_local_types[fn.name] = ltypes
         tm.fn_soa_arrays[fn.name] = soas
         tm.fn_frame_vars[fn.name] = fvars

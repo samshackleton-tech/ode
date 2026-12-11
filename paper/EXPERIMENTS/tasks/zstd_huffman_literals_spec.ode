@@ -1,0 +1,190 @@
+// RFC 8878 Zstandard Huffman Compressed Literals Section (§3.1.1.3.1, §4.2.1, §4.2.2)
+// Pure declarative specification for `zstd_huffman_literals(out, src, sn) -> u64`.
+//
+// Input: `src[0..sn-1]` (`sn <= 512`) is a complete RFC 8878 Compressed Literals_Section
+// (`Literals_Block_Type == 2`), supporting:
+//   - all 4 `Size_Format` encodings (`0` = 1-stream 3B hdr; `1/2/3` = 4-stream 3/4/5B hdr),
+//   - both Huffman_Tree_Description weight encodings:
+//       * Direct 4-bit weights (`header_byte >= 128`, §4.2.1.1),
+//       * FSE-compressed weights (`1 <= header_byte < 128`, §4.2.1.2, via `ls.fse_w_byte`),
+//   - canonical Huffman table construction (`max_bits in 1..11`, implied last weight),
+//   - 1-stream and 4-stream (6-byte jump table) reverse-bitstream Huffman decoding with
+//     exact trailing-bit (`bits_left == 0`) verification.
+//
+// Output:
+//   - On valid input: writes decoded `rsz` bytes (`1 <= rsz <= 512`) to `out[0..rsz-1]`
+//     and zeros to `out[rsz..511]`, returning `rsz`.
+//   - On any malformed input: writes 512 zeros to `out[0..511]` and returns `513`.
+
+use ls = "hixmvvx2kxxiy6ddbzkmzg3pws37vdcq5dx7cvpj4wvylojginuq"  // zstd_huff_lib_spec.ode
+
+// ---------------------------------------------------------------------------
+// 1. Literals_Section_Header (§3.1.1.3.1.1)
+// ---------------------------------------------------------------------------
+spec fn zhl_lbt(src: &[u8]) -> nat { src[0] % 4 }
+spec fn zhl_sf(src: &[u8]) -> nat { (src[0] / 4) % 4 }
+
+spec fn zhl_hdr_sz(src: &[u8]) -> nat { if zhl_sf(src) <= 1 { 3 } else if zhl_sf(src) == 2 { 4 } else { 5 } }
+
+spec fn zhl_nstr(src: &[u8]) -> nat { if zhl_sf(src) == 0 { 1 } else { 4 } }
+
+spec fn zhl_rsz(src: &[u8]) -> nat { if zhl_sf(src) <= 1 { (src[0] / 16) + (src[1] % 64) * 16 } else if zhl_sf(src) == 2 { (src[0] / 16) + src[1] * 16 + (src[2] % 4) * 4096 } else { (src[0] / 16) + src[1] * 16 + (src[2] % 64) * 4096 } }
+
+spec fn zhl_csz(src: &[u8]) -> nat { if zhl_sf(src) <= 1 { (src[1] / 64) + src[2] * 4 } else if zhl_sf(src) == 2 { (src[2] / 4) + src[3] * 64 } else { (src[2] / 64) + src[3] * 4 + src[4] * 1024 } }
+
+spec fn zhl_hdr_ok(src: &[u8], sn: nat) -> nat { if sn < 3 { 0 } else if zhl_lbt(src) != 2 { 0 } else if sn < zhl_hdr_sz(src) { 0 } else if zhl_hdr_sz(src) + zhl_csz(src) != sn { 0 } else if zhl_rsz(src) == 0 || zhl_rsz(src) > 512 { 0 } else if zhl_nstr(src) == 1 && zhl_csz(src) < 2 { 0 } else if zhl_nstr(src) == 4 && (zhl_rsz(src) < 6 || zhl_csz(src) < 8) { 0 } else { 1 } }
+
+// ---------------------------------------------------------------------------
+// 2. Huffman_Tree_Description Weights & Canonical Table (§4.2.1)
+// ---------------------------------------------------------------------------
+spec fn zhl_tpos(src: &[u8]) -> nat { zhl_hdr_sz(src) }
+
+spec fn zhl_tcons_at(src: &[u8], sn: nat, tpos: nat) -> nat { if tpos >= sn { 0 } else if src[tpos] >= 128 { (if tpos + 1 + (src[tpos] - 127 + 1) / 2 >= sn { 0 } else { 1 + (src[tpos] - 127 + 1) / 2 }) } else if src[tpos] == 0 || tpos + 1 + src[tpos] >= sn { 0 } else { 1 + src[tpos] } }
+
+spec fn zhl_tcons(src: &[u8], sn: nat) -> nat { zhl_tcons_at(src, sn, zhl_tpos(src)) }
+
+spec fn zhl_pw_byte_at(src: &[u8], sn: nat, tpos: nat, k: nat) -> nat { if zhl_tcons_at(src, sn, tpos) == 0 { 0 } else if src[tpos] >= 128 { (if k == 255 { src[tpos] - 127 } else if k < src[tpos] - 127 { (if k % 2 == 0 { src[tpos + 1 + k / 2] / 16 } else { src[tpos + 1 + k / 2] % 16 }) } else { 0 }) } else { ls.fse_w_byte(src, tpos, sn, k) } }
+
+spec fn zhl_pw_bytes_at(src: &[u8], sn: nat, tpos: nat) -> [u8; 256] { [zhl_pw_byte_at(src, sn, tpos, k) for k in 0..256] }
+
+spec fn zhl_w_valid(src: &[u8], sn: nat, tpos: nat, nw: nat, i: nat, ok: nat) -> nat
+    decreases nw - i
+{
+    if i >= nw { ok } else { zhl_w_valid(src, sn, tpos, nw, i + 1, if zhl_pw_byte_at(src, sn, tpos, i) > 11 { 0 } else { ok }) }}
+
+spec fn zhl_w_sum(src: &[u8], sn: nat, tpos: nat, nw: nat, i: nat, acc: nat) -> nat
+    decreases nw - i
+{
+    if i >= nw { acc } else { zhl_w_sum(
+        src, sn, tpos, nw, i + 1,
+        acc + (if zhl_pw_byte_at(src, sn, tpos, i) == 0 { 0 } else if zhl_pw_byte_at(src, sn, tpos, i) <= 11 { ls.pow2_k(zhl_pw_byte_at(src, sn, tpos, i) - 1) } else { 0 })) }}
+
+spec fn zhl_mb_of_sum(wsum: nat) -> nat
+{
+    if wsum == 0 || wsum >= 2048 { 0 } else if ls.high_bit(wsum) > 10 { 0 } else if ls.pow2_k(ls.high_bit(wsum) + 1) <= wsum { 0 } else if ls.pow2_k(ls.high_bit(ls.pow2_k(ls.high_bit(wsum) + 1) - wsum))
+         != ls.pow2_k(ls.high_bit(wsum) + 1) - wsum { 0 } else { ls.high_bit(wsum) + 1 }}
+
+spec fn zhl_max_bits(src: &[u8], sn: nat, tpos: nat) -> nat { if zhl_pw_byte_at(src, sn, tpos, 255) == 0 || zhl_pw_byte_at(src, sn, tpos, 255) > 255 { 0 } else if zhl_w_valid(src, sn, tpos, zhl_pw_byte_at(src, sn, tpos, 255), 0, 1) == 0 { 0 } else { zhl_mb_of_sum(zhl_w_sum(src, sn, tpos, zhl_pw_byte_at(src, sn, tpos, 255), 0, 0)) } }
+
+spec fn zhl_lw_of_sum(wsum: nat, mb: nat) -> nat { if mb == 0 { 0 } else { ls.high_bit(ls.pow2_k(mb) - wsum) + 1 } }
+
+spec fn zhl_last_w(src: &[u8], sn: nat, tpos: nat) -> nat { if zhl_max_bits(src, sn, tpos) == 0 { 0 } else { zhl_lw_of_sum(zhl_w_sum(src, sn, tpos, zhl_pw_byte_at(src, sn, tpos, 255), 0, 0), zhl_max_bits(src, sn, tpos)) } }
+
+spec fn zhl_full_w(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, s: nat) -> nat { if s < nw { zhl_pw_byte_at(src, sn, tpos, s) } else if s == nw { lw } else { 0 } }
+
+spec fn zhl_cnt_w(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, w: nat, s: nat, acc: nat) -> nat
+    decreases nw + 1 - s
+{
+    if s >= 256 { acc } else { zhl_cnt_w(src, sn, tpos, nw, lw, w, s + 1, acc + (if zhl_full_w(src, sn, tpos, nw, lw, s) == w { 1 } else { 0 })) }}
+
+spec fn zhl_shl_w(x: nat, k: nat) -> nat { if k == 0 { x } else if k == 1 { x * 2 } else if k == 2 { x * 4 } else if k == 3 { x * 8 } else if k == 4 { x * 16 } else if k == 5 { x * 32 } else if k == 6 { x * 64 } else if k == 7 { x * 128 } else if k == 8 { x * 256 } else if k == 9 { x * 512 } else if k == 10 { x * 1024 } else { x * 2048 } }
+
+spec fn zhl_shr_w(x: nat, k: nat) -> nat { if k == 0 { x } else if k == 1 { x / 2 } else if k == 2 { x / 4 } else if k == 3 { x / 8 } else if k == 4 { x / 16 } else if k == 5 { x / 32 } else if k == 6 { x / 64 } else if k == 7 { x / 128 } else if k == 8 { x / 256 } else if k == 9 { x / 512 } else { x / 1024 } }
+
+spec fn zhl_rank_start(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, w: nat) -> nat
+    decreases w
+{
+    if w <= 1 { 0 } else { zhl_rank_start(src, sn, tpos, nw, lw, w - 1)
+         + zhl_shl_w(zhl_cnt_w(src, sn, tpos, nw, lw, w - 1, 0, 0), w - 2) }}
+
+spec fn zhl_sym_off(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, w: nat) -> nat
+    decreases w
+{
+    if w <= 1 { 0 } else { zhl_sym_off(src, sn, tpos, nw, lw, w - 1) + zhl_cnt_w(src, sn, tpos, nw, lw, w - 1, 0, 0) }}
+
+spec fn zhl_kth_sym(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, w: nat, rem_k: nat, s: nat) -> nat
+    decreases nw + 1 - s
+{
+    if s >= 256 { 0 } else if zhl_full_w(src, sn, tpos, nw, lw, s) == w { (if rem_k == 0 { s } else { zhl_kth_sym(src, sn, tpos, nw, lw, w, rem_k - 1, s + 1) }) } else { zhl_kth_sym(src, sn, tpos, nw, lw, w, rem_k, s + 1) }}
+
+spec fn zhl_sorted_sym(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, idx: nat, w: nat) -> nat
+    decreases w
+{
+    if w > 11 { 0 } else if idx < zhl_sym_off(src, sn, tpos, nw, lw, w + 1) { zhl_kth_sym(src, sn, tpos, nw, lw, w, idx - zhl_sym_off(src, sn, tpos, nw, lw, w), 0) } else { zhl_sorted_sym(src, sn, tpos, nw, lw, idx, w + 1) }}
+
+// ---------------------------------------------------------------------------
+// 3. Reverse-Bitstream Huffman Decoding (§4.2.2)
+//    Packed stream state: `bl` (0..4095) + `ok` (bit 16) + `sym` (bits 17..24).
+// ---------------------------------------------------------------------------
+spec fn pack_hs(bl: nat, ok: nat, sym: nat) -> nat { bl + ok * 65536 + sym * 131072 }
+spec fn hs_bl(st: nat) -> nat { st % 65536 }
+spec fn hs_ok(st: nat) -> nat { (st / 65536) % 2 }
+spec fn hs_sym(st: nat) -> nat { (st / 131072) % 256 }
+
+spec fn zhl_rev_peek(src: &[u8], ss: nat, se: nat, bl: nat, mb: nat) -> nat { if bl >= mb { ls.rev_read(src, ss, se, bl, mb) } else { zhl_shl_w(ls.rev_read(src, ss, se, bl, bl), mb - bl) % 2048 } }
+
+spec fn zhl_rs_lo(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, w: nat) -> nat { if w < 13 { zhl_rank_start(src, sn, tpos, nw, lw, w) % 256 } else { 0 } }
+
+spec fn zhl_rs_hi(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, w: nat) -> nat { if w < 13 { (zhl_rank_start(src, sn, tpos, nw, lw, w) / 256) % 256 } else { 0 } }
+
+spec fn zhl_so_lo(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, w: nat) -> nat { if w < 13 { zhl_sym_off(src, sn, tpos, nw, lw, w) % 256 } else { 0 } }
+
+spec fn zhl_so_hi(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, w: nat) -> nat { if w < 13 { (zhl_sym_off(src, sn, tpos, nw, lw, w) / 256) % 256 } else { 0 } }
+
+spec fn zhl_find_w(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, v: nat, w: nat) -> nat
+    decreases w
+{
+    if w > mb { 0 } else if v < zhl_rs_lo(src, sn, tpos, nw, lw, w + 1) + zhl_rs_hi(src, sn, tpos, nw, lw, w + 1) * 256 { w } else { zhl_find_w(src, sn, tpos, nw, lw, mb, v, w + 1) }}
+
+spec fn zhl_hs_init(src: &[u8], ss: nat, se: nat) -> nat { if ss >= se { 0 } else if ls.rev_init(src, ss, se) == 0 { 0 } else if ls.rev_init(src, ss, se) - 1 > (se - ss) * 8 { 0 } else { pack_hs(ls.rev_init(src, ss, se) - 1, 1, 0) } }
+
+spec fn zhl_hs_step_w(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, bl: nat, v: nat, w: nat) -> nat
+{
+    if w == 0 || w > mb { 0 } else if bl < mb + 1 - w { 0 } else if v < zhl_rs_lo(src, sn, tpos, nw, lw, w) + zhl_rs_hi(src, sn, tpos, nw, lw, w) * 256 { 0 } else if zhl_so_lo(src, sn, tpos, nw, lw, w) + zhl_so_hi(src, sn, tpos, nw, lw, w) * 256
+            + zhl_shr_w(v - (zhl_rs_lo(src, sn, tpos, nw, lw, w) + zhl_rs_hi(src, sn, tpos, nw, lw, w) * 256), w - 1) >= 256 { 0 } else { pack_hs(
+        bl - (mb + 1 - w),
+        1,
+        zhl_sorted_sym(
+            src, sn, tpos, nw, lw,
+            zhl_so_lo(src, sn, tpos, nw, lw, w) + zhl_so_hi(src, sn, tpos, nw, lw, w) * 256
+            + zhl_shr_w(v - (zhl_rs_lo(src, sn, tpos, nw, lw, w) + zhl_rs_hi(src, sn, tpos, nw, lw, w) * 256), w - 1),
+            1)) }}
+
+spec fn zhl_hs_step_p(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, bl: nat, v: nat) -> nat { zhl_hs_step_w(src, sn, tpos, nw, lw, mb, bl, v, zhl_find_w(src, sn, tpos, nw, lw, mb, v, 1)) }
+
+spec fn zhl_hs_step(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, ss: nat, se: nat, st: nat) -> nat { if hs_ok(st) == 0 || hs_bl(st) == 0 || hs_bl(st) > (se - ss) * 8 { 0 } else { zhl_hs_step_p(src, sn, tpos, nw, lw, mb, hs_bl(st), zhl_rev_peek(src, ss, se, hs_bl(st), mb)) } }
+
+spec fn zhl_hs_at(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, ss: nat, se: nat, k: nat) -> nat
+    decreases k
+{
+    if k == 0 { zhl_hs_init(src, ss, se) } else { zhl_hs_step(src, sn, tpos, nw, lw, mb, ss, se, zhl_hs_at(src, sn, tpos, nw, lw, mb, ss, se, k - 1)) }}
+
+spec fn zhl_stream_ok(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, ss: nat, se: nat, cnt: nat) -> nat
+{
+    if hs_ok(zhl_hs_at(src, sn, tpos, nw, lw, mb, ss, se, cnt)) == 1
+       && hs_bl(zhl_hs_at(src, sn, tpos, nw, lw, mb, ss, se, cnt)) == 0 { 1 } else { 0 }}
+
+spec fn zhl_stream_byte(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, ss: nat, se: nat, cnt: nat, i: nat) -> nat { if i < cnt { hs_sym(zhl_hs_at(src, sn, tpos, nw, lw, mb, ss, se, i + 1)) } else if i == 512 { zhl_stream_ok(src, sn, tpos, nw, lw, mb, ss, se, cnt) } else { 0 } }
+
+spec fn zhl_stream_bytes(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, ss: nat, se: nat, cnt: nat) -> [u8; 520] { [zhl_stream_byte(src, sn, tpos, nw, lw, mb, ss, se, cnt, i) for i in 0..520] }
+
+// ---------------------------------------------------------------------------
+// 4. 1-Stream & 4-Stream Composition + Top-Level Output Contract
+// ---------------------------------------------------------------------------
+spec fn zhl_bs(src: &[u8], sn: nat) -> nat { zhl_tpos(src) + zhl_tcons(src, sn) }
+
+spec fn zhl_4str_hdr_ok_at(src: &[u8], sn: nat, bs: nat) -> nat
+{
+    if bs + 6 >= sn { 0 } else if src[bs] + src[bs + 1] * 256 == 0
+         || src[bs + 2] + src[bs + 3] * 256 == 0
+         || src[bs + 4] + src[bs + 5] * 256 == 0 { 0 } else if bs + 6 + (src[bs] + src[bs + 1] * 256)
+                   + (src[bs + 2] + src[bs + 3] * 256)
+                   + (src[bs + 4] + src[bs + 5] * 256) >= sn { 0 } else { 1 }}
+
+spec fn zhl_4str_ok_at(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, bs: nat, rsz: nat) -> nat { if zhl_4str_hdr_ok_at(src, sn, bs) == 0 { 0 } else if zhl_stream_byte(src, sn, tpos, nw, lw, mb, bs + 6, bs + 6 + (src[bs] + src[bs + 1] * 256), (rsz + 3) / 4, 512) == 0 { 0 } else if zhl_stream_byte(src, sn, tpos, nw, lw, mb, bs + 6 + (src[bs] + src[bs + 1] * 256), bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256), (rsz + 3) / 4, 512) == 0 { 0 } else if zhl_stream_byte(src, sn, tpos, nw, lw, mb, bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256), bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256) + (src[bs + 4] + src[bs + 5] * 256), (rsz + 3) / 4, 512) == 0 { 0 } else if zhl_stream_byte(src, sn, tpos, nw, lw, mb, bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256) + (src[bs + 4] + src[bs + 5] * 256), sn, rsz - ((rsz + 3) / 4) * 3, 512) == 0 { 0 } else { 1 } }
+
+spec fn zhl_4str_byte_at(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, bs: nat, rsz: nat, i: nat) -> nat { if zhl_4str_ok_at(src, sn, tpos, nw, lw, mb, bs, rsz) == 0 { 0 } else if i == 512 { 1 } else if i >= rsz { 0 } else if i < (rsz + 3) / 4 { zhl_stream_byte(src, sn, tpos, nw, lw, mb, bs + 6, bs + 6 + (src[bs] + src[bs + 1] * 256), (rsz + 3) / 4, i) } else if i < ((rsz + 3) / 4) * 2 { zhl_stream_byte(src, sn, tpos, nw, lw, mb, bs + 6 + (src[bs] + src[bs + 1] * 256), bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256), (rsz + 3) / 4, i - (rsz + 3) / 4) } else if i < ((rsz + 3) / 4) * 3 { zhl_stream_byte(src, sn, tpos, nw, lw, mb, bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256), bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256) + (src[bs + 4] + src[bs + 5] * 256), (rsz + 3) / 4, i - ((rsz + 3) / 4) * 2) } else { zhl_stream_byte(src, sn, tpos, nw, lw, mb, bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256) + (src[bs + 4] + src[bs + 5] * 256), sn, rsz - ((rsz + 3) / 4) * 3, i - ((rsz + 3) / 4) * 3) } }
+
+spec fn zhl_4str_bytes_at(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, bs: nat, rsz: nat) -> [u8; 520] { [zhl_4str_byte_at(src, sn, tpos, nw, lw, mb, bs, rsz, i) for i in 0..520] }
+
+spec fn zhl_ok_tree(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat) -> nat { if mb == 0 || mb > 11 { 0 } else if zhl_bs(src, sn) >= sn { 0 } else if zhl_nstr(src) == 1 { (if zhl_stream_byte(src, sn, tpos, nw, lw, mb, zhl_bs(src, sn), sn, zhl_rsz(src), 512) == 0 { 0 } else { 1 }) } else if zhl_4str_byte_at(src, sn, tpos, nw, lw, mb, zhl_bs(src, sn), zhl_rsz(src), 512) == 0 { 0 } else { 1 } }
+
+spec fn zhl_ok(src: &[u8], sn: nat) -> nat { if zhl_hdr_ok(src, sn) == 0 { 0 } else if zhl_tcons(src, sn) == 0 { 0 } else if zhl_max_bits(src, sn, zhl_tpos(src)) == 0 || zhl_max_bits(src, sn, zhl_tpos(src)) > 11 { 0 } else if zhl_bs(src, sn) >= sn { 0 } else { zhl_ok_tree(src, sn, zhl_tpos(src), zhl_pw_byte_at(src, sn, zhl_tpos(src), 255), zhl_last_w(src, sn, zhl_tpos(src)), zhl_max_bits(src, sn, zhl_tpos(src))) } }
+
+spec fn zhl_decoded_byte(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat, mb: nat, i: nat) -> nat { if zhl_nstr(src) == 1 { zhl_stream_byte(src, sn, tpos, nw, lw, mb, zhl_bs(src, sn), sn, zhl_rsz(src), i) } else { zhl_4str_byte_at(src, sn, tpos, nw, lw, mb, zhl_bs(src, sn), zhl_rsz(src), i) } }
+
+spec fn zhl_len(src: &[u8], sn: nat) -> nat { if zhl_ok(src, sn) == 1 { zhl_rsz(src) } else { 513 } }
+
+spec fn zhl_out_byte(src: &[u8], sn: nat, i: nat) -> nat { if zhl_ok(src, sn) == 1 && i < zhl_rsz(src) { zhl_decoded_byte(src, sn, zhl_tpos(src), zhl_pw_byte_at(src, sn, zhl_tpos(src), 255), zhl_last_w(src, sn, zhl_tpos(src)), zhl_max_bits(src, sn, zhl_tpos(src)), i) } else { 0 } }
+
+spec fn zhl_out(src: &[u8], sn: nat) -> [u8; 512] { [zhl_out_byte(src, sn, i) for i in 0..512] }

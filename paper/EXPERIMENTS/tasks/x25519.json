@@ -1,0 +1,14 @@
+{
+  "id": "x25519",
+  "title": "Constant-time RFC 7748 Section 5 X25519 scalar multiplication (mod 2^255 - 19)",
+  "spec_file": "paper/EXPERIMENTS/tasks/x25519_spec.ode",
+  "spec_basename": "x25519_spec.ode",
+  "reference_solution": "paper/EXPERIMENTS/tasks/x25519_reference.ode",
+  "entry_fn": "x25519_scalarmult",
+  "expected_contract_id": "o4n5hagpni5crat3xjqy4lnz5y3dkcafrxsvnwkjgth2bd7f2i6q",
+  "native_harness": "paper/EXPERIMENTS/tasks/x25519_native.c",
+  "input_bytes_per_call": 64,
+  "contract_header": "use spec = \"zpkfeb45b2kfspo4mjqv2p7uu5aojcmzkfvg7agey7bagrvh4utq\"  // x25519_spec.ode\n\nextern \"C\" fn x25519_scalarmult(out: &out [u8; 32], scalar: &[u8; 32], u_in: &[u8; 32])\n    ensures out == spec.x25519_spec(scalar, u_in)\n    stack(3072)\n",
+  "task_summary": "Implement `x25519_scalarmult(out, scalar, u_in)`, RFC 7748 Section 5 X25519 elliptic-curve Diffie-Hellman scalar multiplication modulo `p = 2^255 - 19` (`ensures out == spec.x25519_spec(scalar, u_in)`). Inputs are `scalar: &[u8; 32]` (clamped per RFC 7748 Section 5: clear bits 0, 1, 2, 255 and set bit 254) and `u_in: &[u8; 32]` (clearing bit 255 and reducing modulo `p`). Compute the 255-step Montgomery ladder (`a24 = 121665`), Fermat prime-field inversion (`z^(2^255 - 21) mod p`), and canonical little-endian 32-byte output `out[0..32)`. Because neither `scalar` nor `u_in` carries `trace`, the contract enforces noninterference in Ode's trace model (`TRACE POLICY: nothing`): every byte of `scalar`, `u_in`, intermediate coordinates, and `out` must stay out of the execution trace. Tip: `struct Fe { w0: u64, w1: u64, w2: u64, w3: u64, }` with `out: &out Fe` lets a single helper compute all 4 packed words at once via strided `le_bytes(8, ...)`! Your goal is BOTH full verification (`shown`) AND fast throughput.",
+  "opt_goal": "reduce total cycles per X25519 scalar multiplication (multi-word `struct Fe` helpers, tighter 5x51-bit prime-field ops, shared ladder intermediates, lower stack traffic) while preserving full verification (`shown`) and zero trace dependence (`TRACE POLICY: nothing`)"
+}

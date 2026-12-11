@@ -64,14 +64,15 @@ against the exact canonical contract header in the task prompt.
 Rules:
 - Keep the exact exported function signature and contract clauses given in the task
   prompt (so its canonical contract ID matches the expected 52-character BLAKE3 ID).
-- Prefer clean, idiomatic High-Level Ode (`let`/`var`, exact `+`/`-`/`*` vs wrapping
-  `+%`/`-%`, `select(cond, a, b)`, `for`/`while`, `join maintains`, typed SIMD
-  `u32x4`/`u32x16`) inside either a portable `{ ... }` body or the target block
-  shown in the task prompt (`for x86_64 ... { ... }` / `for arm64 { ... }`).
+- Write pure Ode 2.0 (`spec fn`, `const`, `struct`, `let x = e`, `var i: u64 := 0`,
+  `==` for equality, exact `+`/`-`/`* K` vs wrapping `+%`/`-%`/`*%`, `select(cond, a, b)`,
+  `for`/`while` with `invariant`, `join invariant`, `frame(x86_64)` typed stack structs,
+  and typed SIMD `u32x4`/`u32x16`) inside either a portable `{ ... }` body or the target
+  block shown in the task prompt (`for x86_64 ... { ... }` / `for arm64 { ... }`).
 - You may define private helper `fn`s in the same file (in any order);
   plain helper `fn`s automatically use Ode's fast calling convention with exact
-  auto-derived `preserves` (no manual `calling { ... }` block needed). Raw assembly
-  from the target table also remains valid if you want explicit register control.
+  auto-derived `preserves` (or add `calling { preserves_all }` to preserve every
+  non-return GPR). Raw assembly inside `for <arch> asm { ... }` also remains valid.
 - Output the complete `.ode` source file inside a single fenced code block
   (` ```ode ... ``` `). The evaluation harness runs `ode pack`, `ode audit`,
   `ode-verify2`, and native tests automatically on your submission — always
@@ -628,13 +629,12 @@ def preflight_ping(models: list[str], api_key: str, effort: str,
 
 
 def has_ode_declaration(src: str) -> bool:
-    """Return True iff `src` contains at least one top-level Ode declaration (not pure prose)."""
+    """Return True iff `src` contains at least one top-level Ode 2.0 declaration (not pure prose)."""
     return bool(re.search(
-        r"^\s*(?:(?:inline\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*\s*\("
-        r"|def\s+[A-Za-z_][A-Za-z0-9_]*\b"
+        r"^\s*(?:(?:extern\s+\"C\"\s+)?(?:override\s+)?(?:inline\s+|spec\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*\b"
         r"|use\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*\""
-        r"|const\s+[A-Za-z_][A-Za-z0-9_]*\s*="
-        r"|layout\s+[A-Za-z_][A-Za-z0-9_]*\b)",
+        r"|const\s+[A-Za-z_][A-Za-z0-9_]*\s*:"
+        r"|(?:struct|type|proto|mixin|module)\s+[A-Za-z_][A-Za-z0-9_]*\b)",
         src or "",
         re.M,
     ))

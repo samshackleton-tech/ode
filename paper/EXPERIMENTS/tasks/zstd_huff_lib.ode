@@ -1,0 +1,207 @@
+// RFC 8878 Zstandard Huffman Literals — Verified Helper Library.
+// Exports reverse-bitstream primitives and the RFC 8878 §4.2.1.2 FSE-compressed
+// Huffman weight parser (`fse_weights_fn`) for `zstd_huffman_literals`.
+
+use bits = "bacwsu6cny6hyro7nyhs54anha3uyq3wmkwxddj5xrx2yidqtbgq"  // zstd_bits.ode
+use fse  = "meihub3rildlx3sn5eujugcnm2wkfdccajymezro6c4jg4ar64na"  // zstd_fse.ode
+use ls   = "hixmvvx2kxxiy6ddbzkmzg3pws37vdcq5dx7cvpj4wvylojginuq"  // zstd_huff_lib_spec.ode
+
+fn high_bit_fn(x: trace u64) -> trace u64<0..11>
+    requires x >= 1, x < 2048
+    ensures result == ls.high_bit(x)
+    stack(0)
+{
+    if x >= 1024 { return 10 }
+    if x >= 512 { return 9 }
+    if x >= 256 { return 8 }
+    if x >= 128 { return 7 }
+    if x >= 64 { return 6 }
+    if x >= 32 { return 5 }
+    if x >= 16 { return 4 }
+    if x >= 8 { return 3 }
+    if x >= 4 { return 2 }
+    if x >= 2 { return 1 }
+    return 0
+}
+
+fn pow2_fn(k: trace u64) -> trace u64<0..2049>
+    requires k <= 11
+    ensures result == ls.pow2_k(k)
+    stack(0)
+{
+    if k == 0 { return 1 }
+    if k == 1 { return 2 }
+    if k == 2 { return 4 }
+    if k == 3 { return 8 }
+    if k == 4 { return 16 }
+    if k == 5 { return 32 }
+    if k == 6 { return 64 }
+    if k == 7 { return 128 }
+    if k == 8 { return 256 }
+    if k == 9 { return 512 }
+    if k == 10 { return 1024 }
+    return 2048
+}
+
+fn rev_init_fn(src: &[trace u8], start: trace u64, end: trace u64) -> trace u64<0..4097>
+    requires end <= src.len, src.len <= 512, start <= src.len
+    ensures result == ls.rev_init(src, start, end)
+    stack(0)
+{
+    if start >= end { return 0 }
+    let last: u64 = src[end - 1]
+    if last == 0 { return 0 }
+    var hb: u64 := 0
+    if last >= 128 { hb := 7 }
+    else {
+        if last >= 64 { hb := 6 }
+        else {
+            if last >= 32 { hb := 5 }
+            else {
+                if last >= 16 { hb := 4 }
+                else {
+                    if last >= 8 { hb := 3 }
+                    else {
+                        if last >= 4 { hb := 2 }
+                        else { if last >= 2 { hb := 1 } }
+                    }
+                }
+            }
+        }
+    }
+    return ((end - start - 1) << 3) + hb + 1
+}
+
+fn rev_read_fn(src: &[trace u8], start: trace u64, end: trace u64, bl: trace u64, nb: trace u64) -> trace u64<0..2048>
+    requires end <= src.len, src.len <= 512, start <= end, bl <= (end - start) * 8, nb <= bl, nb <= 11
+    ensures result == ls.rev_read(src, start, end, bl, nb)
+    stack(192)
+{
+    let _hr1: u64 = bits.zstd_rev_read(src, start, end, bl, nb)
+    return _hr1 & 2047
+}
+
+fn hw_init_fn(src: &[trace u8], bs: trace u64, we: trace u64, al: trace u64) -> trace u64
+    requires we <= src.len, src.len <= 512, bs <= src.len, al <= 9
+    ensures result == ls.hw_init_st(src, bs, we, al)
+{
+    if bs >= we { return 2 << 22 }
+    if we - bs > 127 { return 2 << 22 }
+    if al < 5 { return 2 << 22 }
+    if al > 6 { return 2 << 22 }
+    frame let s_sn: u64 = src.len
+    frame let s_bs: u64 = bs
+    frame let s_we: u64 = we
+    frame let s_al: u64 = al
+    let ri: u64 = bits.zstd_rev_init(src, bs, we)
+    if ri == 0 { return 2 << 22 }
+    let bl0: u64 = ri - 1
+    if bl0 < s_al * 2 { return 2 << 22 }
+    if bl0 > (s_we - s_bs) * 8 { return 2 << 22 }
+    frame let s_bl0: u64 = bl0
+    let _hl1: u64 = bits.zstd_rev_read(src, s_bs, s_we, bl0, s_al)
+    let st1: u64 = _hl1 & 63
+    frame let s_st1: u64 = st1
+    let bl1: u64 = s_bl0 - s_al
+    let _hl2: u64 = bits.zstd_rev_read(src, s_bs, s_we, bl1, s_al)
+    let st2: u64 = _hl2 & 63
+    let bl2: u64 = s_bl0 - s_al * 2
+    return s_st1 + (st2 << 6) + (bl2 << 12)
+}
+
+fn hw_step_fn(src: &[trace u8], frame bs: trace u64, frame we: trace u64, st: trace u64, sym: trace u64, b1_raw: trace u64, b2_raw: trace u64) -> trace u64
+    requires we <= src.len, src.len <= 512, bs <= we, we - bs <= 127, sym < 256, b1_raw < 256, b2_raw < 256
+    ensures result == ls.hw_step_entry(src, bs, we, st, sym, b1_raw, b2_raw)
+{
+    let st1: u64 = st & 63
+    let st2: u64 = (st >> 6) & 63
+    let bl: u64 = (st >> 12) & 1023
+    let done: u64 = (st >> 22) & 3
+    let side: u64 = (st >> 24) & 1
+    let nw: u64 = (st >> 25) & 511
+    if done == 1 { return st1 + (st2 << 6) + (bl << 12) + (1 << 22) + (side << 24) + (nw << 25) }
+    if done == 2 { return 2 << 22 }
+    if nw >= 255 { return 2 << 22 }
+    if done == 3 {
+        return st1 + (st2 << 6) + (bl << 12) + (1 << 22) + (side << 24) + ((nw + 1) << 25) + (sym << 34)
+    }
+    if bl > (we - bs) * 8 { return 2 << 22 }
+    let nb: u64 = b1_raw & 15
+    let base: u64 = b2_raw + ((b1_raw >> 4) << 8)
+    if bl < nb {
+        let nside: u64 = select(side == 0, 1, 0)
+        return st1 + (st2 << 6) + (bl << 12) + (3 << 22) + (nside << 24) + ((nw + 1) << 25) + (sym << 34)
+    }
+    if nb > 6 { return 2 << 22 }
+    frame let s_st1: u64 = st1
+    frame let s_st2: u64 = st2
+    frame let s_bl: u64 = bl
+    frame let s_side: u64 = side
+    frame let s_nw: u64 = nw
+    frame let s_sym: u64 = sym
+    frame let s_nb: u64 = nb
+    frame let s_base: u64 = base
+    let rd: u64 = bits.zstd_rev_read(src, bs, we, bl, nb)
+    let nst: u64 = s_base + rd
+    if nst >= 64 { return 2 << 22 }
+    if s_side == 0 {
+        return nst + (s_st2 << 6) + ((s_bl - s_nb) << 12) + (1 << 24) + ((s_nw + 1) << 25) + (s_sym << 34)
+    }
+    return s_st1 + (nst << 6) + ((s_bl - s_nb) << 12) + ((s_nw + 1) << 25) + (s_sym << 34)
+}
+
+fn fse_weights_fn(w_out: &out [u8; 256], src: &[trace u8], pos: trace u64, end: trace u64)
+    requires end <= src.len, src.len <= 512, pos <= src.len
+    ensures w_out == ls.fse_weights_bytes(src, pos, end)
+    stack(3840)
+{
+    if pos >= end {
+        for z in 0..256 invariant w_out[0..z] == ls.fse_weights_bytes(src, pos, end)[0..z] { w_out[z] := 0 }
+        return
+    }
+    let hb: u64 = src[pos]
+    if hb == 0 || hb >= 128 || pos + 1 + hb > end {
+        for z in 0..256 invariant w_out[0..z] == ls.fse_weights_bytes(src, pos, end)[0..z] { w_out[z] := 0 }
+        return
+    }
+    frame let s_sn: u64 = src.len
+    frame let s_ws: u64 = pos + 1
+    frame let s_we: u64 = pos + 1 + hb
+    let hdr: u64 = fse.zstd_fse_hdr_info(src, s_ws, s_we, 0)
+    if hdr == 0 {
+        for z in 0..256 invariant w_out[0..z] == ls.fse_weights_bytes(src, pos, end)[0..z] { w_out[z] := 0 }
+        return
+    }
+    let al: u64 = hdr & 255
+    let cons: u64 = hdr >> 8
+    if al < 5 || al > 6 || s_ws + cons >= s_we {
+        for z in 0..256 invariant w_out[0..z] == ls.fse_weights_bytes(src, pos, end)[0..z] { w_out[z] := 0 }
+        return
+    }
+    var ftbl: [trace u8; 1536] align(16)
+    frame let s_al: u64 = al
+    frame let s_bs: u64 = s_ws + cons
+    fse.zstd_fse_build_desc(&out ftbl, src, s_ws, s_we, 256)
+    frame var st: u64 := hw_init_fn(src, s_bs, s_we, s_al)
+    for k in 0..256
+        invariant st == ls.hw_d_st_at(src, s_ws, s_we, s_bs, s_al, k)
+        invariant w_out[0..k] == ls.fse_weights_bytes(src, pos, end)[0..k]
+    {
+        let st1: u64 = st & 63
+        let st2: u64 = (st >> 6) & 63
+        let side: u64 = (st >> 24) & 1
+        let cur: u64 = select(side == 0, st1, st2)
+        let sym: u64 = ftbl[3 * cur]
+        let b1: u64 = ftbl[3 * cur + 1]
+        let b2: u64 = ftbl[3 * cur + 2]
+        st := hw_step_fn(src, s_bs, s_we, st, sym, b1, b2)
+        if k < 255 {
+            w_out[k] := (st >> 34) & 255
+        } else {
+            let done: u64 = (st >> 22) & 3
+            let nw2: u64 = (st >> 25) & 511
+            if done != 1 { w_out[k] := 0 }
+            else { if nw2 > 255 { w_out[k] := 0 } else { w_out[k] := nw2 } }
+        }
+    }
+}

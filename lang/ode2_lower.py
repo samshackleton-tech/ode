@@ -635,6 +635,14 @@ class DirectLowerer:
         return out
 
     def _lower_fn_record(self, fn):
+        prev_src = self.src
+        self.src = getattr(fn, "_src", prev_src)
+        try:
+            return self._lower_fn_record_inner(fn)
+        finally:
+            self.src = prev_src
+
+    def _lower_fn_record_inner(self, fn):
         env_types = {p.name: p.ty for p in fn.params}
         all_env = dict(env_types)
         all_env.update(self.tm.fn_local_types.get(fn.name, {}))
@@ -757,20 +765,62 @@ class DirectLowerer:
             self._comp_seq += 1
             dname = f"__ode2_struct_{fn.name}_{snm}_{self._comp_seq}"
             free_vs = []
-            exprs_s = []
+            exprs_rw = []
             for fl in sl.fields:
                 re_e = fmap[fl.name]
                 for v in self._free_vars(re_e, set()):
                     if v in env_types and v not in free_vs:
                         free_vs.append(v)
-                exprs_s.append(format_expr(self._rw_spec_expr(re_e, env_types)))
-            chain = exprs_s[-1]
-            for k in range(len(exprs_s) - 2, -1, -1):
-                chain = f"if __i == {k} {{ {exprs_s[k]} }} else {{ {chain} }}"
+                exprs_rw.append(self._rw_spec_expr(re_e, env_types))
             fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
-            self.extra_spec_fns.append(
-                f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {len(exprs_s)}] {{\n    [{chain} for __i in 0..{len(exprs_s)}]\n}}"
-            )
+            # Check if all N field postconditions are calls `h(A..., 0..N-1)` differing only in one `0..N-1` arg:
+            # - If every arg is a plain IdentExpr/IntLit, emit `[h(A..., __i) for __i in 0..N]` directly so
+            #   Core.lean `frameRunOf` holds `h(A..., k)` with zero wrapper.
+            # - Otherwise wrap `h(A..., __i)` in `__ode2_elem(free_vs..., __i)` whose args are all plain names
+            #   so `frameRunOf` still succeeds for struct-field-derived arguments (`__ode2_rd_u64(a, 0)`).
+            direct_body = None
+            direct_all_simple = False
+            if len(exprs_rw) >= 1 and all(isinstance(e, CallExpr) for e in exprs_rw):
+                c0 = exprs_rw[0]
+                callee_s = format_expr(c0.callee)
+                if all(format_expr(e.callee) == callee_s and len(e.args) == len(c0.args) for e in exprs_rw):
+                    diff_pos = [
+                        idx for idx in range(len(c0.args))
+                        if not all(format_expr(e.args[idx]) == format_expr(c0.args[idx]) for e in exprs_rw)
+                    ]
+                    if len(diff_pos) == 1:
+                        dp = diff_pos[0]
+                        if all(isinstance(exprs_rw[k].args[dp], IntLit) and exprs_rw[k].args[dp].value == k for k in range(len(exprs_rw))):
+                            args_s = [
+                                "__i" if idx == dp else format_expr(c0.args[idx])
+                                for idx in range(len(c0.args))
+                            ]
+                            direct_body = f"{callee_s}({', '.join(args_s)})"
+                            direct_all_simple = all(
+                                idx == dp or isinstance(c0.args[idx], (IdentExpr, IntLit))
+                                for idx in range(len(c0.args))
+                            )
+            if direct_body is not None and direct_all_simple:
+                self.extra_spec_fns.append(
+                    f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {len(exprs_rw)}] {{\n    [{direct_body} for __i in 0..{len(exprs_rw)}]\n}}"
+                )
+            else:
+                ename = f"__ode2_elem_{fn.name}_{snm}_{self._comp_seq}"
+                if direct_body is not None:
+                    ebody = direct_body
+                else:
+                    exprs_s = [format_expr(e) for e in exprs_rw]
+                    ebody = exprs_s[-1]
+                    for k in range(len(exprs_s) - 2, -1, -1):
+                        ebody = f"if __i == {k} {{ {exprs_s[k]} }} else {{ {ebody} }}"
+                eparams = f"{fparams}, __i: nat" if fparams else "__i: nat"
+                eargs = f"{', '.join(free_vs)}, __i" if free_vs else "__i"
+                self.extra_spec_fns.append(
+                    f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
+                )
+                self.extra_spec_fns.append(
+                    f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {len(exprs_rw)}] {{\n    [{ename}({eargs}) for __i in 0..{len(exprs_rw)}]\n}}"
+                )
             ocl_clauses.append(f"ensures {snm} == {dname}({', '.join(free_vs)})")
 
         ocl_ret = ""
@@ -847,6 +897,10 @@ class DirectLowerer:
             "preserves_all": bool(fn.calling and fn.calling.preserves_all),
             "has_return": fn.ret is not None,
             "hl_params": hl_params,
+            "param_storage": {
+                p.name: (True if p.storage.target is None else frozenset({p.storage.target}))
+                for p in fn.params if p.storage is not None
+            },
             "params_text": ", ".join(f"{n}: {k}" for n, k in hl_params),
             "ocl_params_text": ", ".join(ocl_params),
             "ocl_ret": ocl_ret,
@@ -855,6 +909,7 @@ class DirectLowerer:
             "stack_budget": stack_budget,
             "base_needs": base_needs,
             "writable_bufs": writable_bufs,
+            "src": self.src,
             "impls": impls,
         }
 

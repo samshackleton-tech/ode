@@ -1,0 +1,1067 @@
+// Reference solution for `zstd_huffman_literals` (RFC 8878 §3.1.1.3.1, §4.2.1, §4.2.2).
+// Portable High-Level Ode — compiles and dual-verifies on both x86-64 and AArch64.
+
+use ls   = "hixmvvx2kxxiy6ddbzkmzg3pws37vdcq5dx7cvpj4wvylojginuq"  // zstd_huff_lib_spec.ode
+use lib  = "dry5t563gvejeog3anhsryd3vvch7rsjy45edrcvfcky5hx2fmxq"  // zstd_huff_lib.ode
+use spec = "eqpsk5shpjbw5h2a6s6s6zdtjtgwcfdbsg3i4u4e53tio43tezra"  // zstd_huffman_literals_spec.ode
+
+fn tcons_at_fn(src: &[trace u8], tpos: trace u64) -> trace u64<0..130>
+    requires src.len <= 512, tpos < src.len
+    ensures result == spec.zhl_tcons_at(src, src.len, tpos)
+    stack(0)
+{
+    let hb: u64 = src[tpos]
+    if hb >= 128 {
+        let nw0: u64 = hb - 127
+        let nb0: u64 = (nw0 + 1) >> 1
+        if tpos + 1 + nb0 >= src.len { return 0 }
+        return 1 + nb0
+    }
+    if hb == 0 { return 0 }
+    if tpos + 1 + hb >= src.len { return 0 }
+    return 1 + hb
+}
+
+// ---------------------------------------------------------------------------
+// 1. Raw Huffman Weights Loader (Direct 4-bit §4.2.1.1 + FSE §4.2.1.2)
+// ---------------------------------------------------------------------------
+fn load_raw_weights(wbuf: &out [u8; 256], src: &[trace u8], tpos: trace u64)
+    requires src.len <= 512, tpos <= src.len
+    ensures wbuf == spec.zhl_pw_bytes_at(src, src.len, tpos)
+{
+    if tpos >= src.len {
+        for z in 0..256 invariant wbuf[0..z] == spec.zhl_pw_bytes_at(src, src.len, tpos)[0..z] { wbuf[z] := 0 }
+        return
+    }
+    let hb: u64 = src[tpos]
+    if hb >= 128 {
+        let nw: u64 = hb - 127
+        let nbytes: u64 = (nw + 1) >> 1
+        if tpos + 1 + nbytes >= src.len {
+            for z in 0..256 invariant wbuf[0..z] == spec.zhl_pw_bytes_at(src, src.len, tpos)[0..z] { wbuf[z] := 0 }
+            return
+        }
+        for k in 0..256 invariant wbuf[0..k] == spec.zhl_pw_bytes_at(src, src.len, tpos)[0..k] {
+            if k == 255 {
+                wbuf[k] := nw
+            } else {
+                if k < nw {
+                    let b: u64 = src[tpos + 1 + (k >> 1)]
+                    if (k & 1) == 0 { wbuf[k] := b >> 4 }
+                    else { wbuf[k] := b & 15 }
+                } else {
+                    wbuf[k] := 0
+                }
+            }
+        }
+        return
+    }
+    if hb == 0 {
+        for z in 0..256 invariant wbuf[0..z] == spec.zhl_pw_bytes_at(src, src.len, tpos)[0..z] { wbuf[z] := 0 }
+        return
+    }
+    if tpos + 1 + hb >= src.len {
+        for z in 0..256 invariant wbuf[0..z] == spec.zhl_pw_bytes_at(src, src.len, tpos)[0..z] { wbuf[z] := 0 }
+        return
+    }
+    var ftmp: [trace u8; 256] align(16)
+    lib.fse_weights_fn(&out ftmp, src, tpos, src.len)
+    for k in 0..256
+        invariant tpos < src.len, hb >= 1, hb < 128, tpos + 1 + hb < src.len
+        invariant hb == src[tpos]
+        invariant ftmp[0..256] == ls.fse_weights_bytes(src, tpos, src.len)[0..256]
+        invariant wbuf[0..k] == spec.zhl_pw_bytes_at(src, src.len, tpos)[0..k]
+    {
+        wbuf[k] := ftmp[k]
+    }
+}
+
+fn shl_w_fn(x: trace u64, k: trace u64) -> trace u64<0..4194304>
+    requires x < 2048, k <= 11
+    ensures result == spec.zhl_shl_w(x, k)
+    stack(0)
+{
+    if k == 0 { return x }
+    if k == 1 { return x << 1 }
+    if k == 2 { return x << 2 }
+    if k == 3 { return x << 3 }
+    if k == 4 { return x << 4 }
+    if k == 5 { return x << 5 }
+    if k == 6 { return x << 6 }
+    if k == 7 { return x << 7 }
+    if k == 8 { return x << 8 }
+    if k == 9 { return x << 9 }
+    if k == 10 { return x << 10 }
+    return x << 11
+}
+
+// ---------------------------------------------------------------------------
+// 2. Tree Header Validators + Canonical Huffman Table Builders (§4.2.1.3)
+// ---------------------------------------------------------------------------
+fn nw_at_fn(src: &[trace u8], tpos: trace u64) -> trace u64<0..256>
+    requires src.len <= 512, tpos <= src.len
+    ensures result == spec.zhl_pw_byte_at(src, src.len, tpos, 255)
+{
+    var wbuf: [trace u8; 256] align(16)
+    load_raw_weights(&out wbuf, src, tpos)
+    return wbuf[255]
+}
+
+fn max_bits_fn(src: &[trace u8], tpos: trace u64) -> trace u64<0..12>
+    requires src.len <= 512, tpos <= src.len
+    ensures result == spec.zhl_max_bits(src, src.len, tpos)
+{
+    var wbuf: [trace u8; 256] align(16)
+    load_raw_weights(&out wbuf, src, tpos)
+    let nw: u64 = wbuf[255]
+    if nw == 0 { return 0 }
+    frame let s_nw: u64 = nw
+    var ok_w: u64 := 1
+    var i0: u64 := 0
+    while i0 < s_nw
+        invariant i0 <= s_nw, ok_w <= 1, s_nw >= 1, s_nw <= 255
+        invariant s_nw == spec.zhl_pw_byte_at(src, src.len, tpos, 255)
+        invariant spec.zhl_w_valid(src, src.len, tpos, s_nw, i0, ok_w) == spec.zhl_w_valid(src, src.len, tpos, s_nw, 0, 1)
+        decreases s_nw - i0
+    {
+        let wv0: u64 = wbuf[i0]
+        if wv0 > 11 { ok_w := 0 }
+        i0 := i0 + (1)
+    }
+    join
+        invariant ok_w <= 1, s_nw >= 1, s_nw <= 255
+        invariant s_nw == spec.zhl_pw_byte_at(src, src.len, tpos, 255)
+        invariant ok_w == spec.zhl_w_valid(src, src.len, tpos, s_nw, 0, 1)
+    if ok_w == 0 { return 0 }
+    frame var wsum: u64 := 0
+    frame var wi: u64 := 0
+    while wi < s_nw
+        invariant wi <= s_nw, s_nw >= 1, s_nw <= 255
+        invariant wsum <= wi * 2048
+        invariant s_nw == spec.zhl_pw_byte_at(src, src.len, tpos, 255)
+        invariant spec.zhl_w_valid(src, src.len, tpos, s_nw, 0, 1) == 1
+        invariant spec.zhl_w_sum(src, src.len, tpos, s_nw, wi, wsum) == spec.zhl_w_sum(src, src.len, tpos, s_nw, 0, 0)
+        decreases s_nw - wi
+    {
+        let wv: u64 = wbuf[wi]
+        if wv > 0 {
+            if wv <= 11 {
+                let p: u64 = lib.pow2_fn(wv - 1)
+                wsum := wsum + p
+            }
+        }
+        wi := wi + (1)
+    }
+    join
+        invariant wsum <= 522240, s_nw >= 1, s_nw <= 255
+        invariant s_nw == spec.zhl_pw_byte_at(src, src.len, tpos, 255)
+        invariant spec.zhl_w_valid(src, src.len, tpos, s_nw, 0, 1) == 1
+        invariant wsum == spec.zhl_w_sum(src, src.len, tpos, s_nw, 0, 0)
+    if wsum == 0 || wsum >= 2048 { return 0 }
+    frame let s_wsum: u64 = wsum
+    let mb_hb: u64 = lib.high_bit_fn(wsum)
+    if mb_hb > 10 { return 0 }
+    frame let s_mb: u64 = mb_hb + 1
+    let p_mb: u64 = lib.pow2_fn(s_mb)
+    if p_mb <= s_wsum { return 0 }
+    let rem: u64 = p_mb - s_wsum
+    frame let s_rem: u64 = rem
+    let lw_hb: u64 = lib.high_bit_fn(rem)
+    let p_lw: u64 = lib.pow2_fn(lw_hb)
+    if p_lw != s_rem { return 0 }
+    return s_mb
+}
+
+fn last_w_fn(src: &[trace u8], tpos: trace u64) -> trace u64<0..12>
+    requires src.len <= 512, tpos <= src.len
+    ensures result == spec.zhl_last_w(src, src.len, tpos)
+{
+    var wbuf: [trace u8; 256] align(16)
+    load_raw_weights(&out wbuf, src, tpos)
+    let nw: u64 = wbuf[255]
+    if nw == 0 { return 0 }
+    frame let s_nw: u64 = nw
+    var ok_w: u64 := 1
+    var i0: u64 := 0
+    while i0 < s_nw
+        invariant i0 <= s_nw, ok_w <= 1, s_nw >= 1, s_nw <= 255
+        invariant s_nw == spec.zhl_pw_byte_at(src, src.len, tpos, 255)
+        invariant spec.zhl_w_valid(src, src.len, tpos, s_nw, i0, ok_w) == spec.zhl_w_valid(src, src.len, tpos, s_nw, 0, 1)
+        decreases s_nw - i0
+    {
+        let wv0: u64 = wbuf[i0]
+        if wv0 > 11 { ok_w := 0 }
+        i0 := i0 + (1)
+    }
+    join
+        invariant ok_w <= 1, s_nw >= 1, s_nw <= 255
+        invariant s_nw == spec.zhl_pw_byte_at(src, src.len, tpos, 255)
+        invariant ok_w == spec.zhl_w_valid(src, src.len, tpos, s_nw, 0, 1)
+    if ok_w == 0 { return 0 }
+    frame var wsum: u64 := 0
+    frame var wi: u64 := 0
+    while wi < s_nw
+        invariant wi <= s_nw, s_nw >= 1, s_nw <= 255
+        invariant wsum <= wi * 2048
+        invariant s_nw == spec.zhl_pw_byte_at(src, src.len, tpos, 255)
+        invariant spec.zhl_w_valid(src, src.len, tpos, s_nw, 0, 1) == 1
+        invariant spec.zhl_w_sum(src, src.len, tpos, s_nw, wi, wsum) == spec.zhl_w_sum(src, src.len, tpos, s_nw, 0, 0)
+        decreases s_nw - wi
+    {
+        let wv: u64 = wbuf[wi]
+        if wv > 0 {
+            if wv <= 11 {
+                let p: u64 = lib.pow2_fn(wv - 1)
+                wsum := wsum + p
+            }
+        }
+        wi := wi + (1)
+    }
+    join
+        invariant wsum <= 522240, s_nw >= 1, s_nw <= 255
+        invariant s_nw == spec.zhl_pw_byte_at(src, src.len, tpos, 255)
+        invariant spec.zhl_w_valid(src, src.len, tpos, s_nw, 0, 1) == 1
+        invariant wsum == spec.zhl_w_sum(src, src.len, tpos, s_nw, 0, 0)
+    if wsum == 0 || wsum >= 2048 { return 0 }
+    frame let s_wsum: u64 = wsum
+    let mb_hb: u64 = lib.high_bit_fn(wsum)
+    if mb_hb > 10 { return 0 }
+    frame let s_mb: u64 = mb_hb + 1
+    let p_mb: u64 = lib.pow2_fn(s_mb)
+    if p_mb <= s_wsum { return 0 }
+    let rem: u64 = p_mb - s_wsum
+    frame let s_rem: u64 = rem
+    let lw_hb: u64 = lib.high_bit_fn(rem)
+    frame let s_lw: u64 = lw_hb + 1
+    let p_lw: u64 = lib.pow2_fn(lw_hb)
+    if p_lw != s_rem { return 0 }
+    return s_lw
+}
+
+spec fn ref_rs_lo(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat) -> [u8; 16] { [spec.zhl_rs_lo(src, sn, tpos, nw, lw, w) for w in 0..16] }
+
+spec fn ref_rs_hi(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat) -> [u8; 16] { [spec.zhl_rs_hi(src, sn, tpos, nw, lw, w) for w in 0..16] }
+
+spec fn ref_so_lo(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat) -> [u8; 16] { [spec.zhl_so_lo(src, sn, tpos, nw, lw, w) for w in 0..16] }
+
+spec fn ref_so_hi(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat) -> [u8; 16] { [spec.zhl_so_hi(src, sn, tpos, nw, lw, w) for w in 0..16] }
+
+spec fn ref_syms(src: &[u8], sn: nat, tpos: nat, nw: nat, lw: nat) -> [u8; 256] { [spec.zhl_sorted_sym(src, sn, tpos, nw, lw, idx, 1) for idx in 0..256] }
+
+fn build_rs_lo(rs_lo: &out [u8; 16], src: &[trace u8], tpos: trace u64, frame nw: trace u64, frame lw: trace u64)
+    requires src.len <= 512, tpos <= src.len, nw <= 255, lw <= 255
+    ensures rs_lo == ref_rs_lo(src, src.len, tpos, nw, lw)
+{
+    var wbuf: [trace u8; 256] align(16)
+    load_raw_weights(&out wbuf, src, tpos)
+    frame var rs: u64 := 0
+    frame var w1: u64 := 0
+    while w1 < 13
+        invariant w1 <= 13
+        invariant rs <= w1 * 4194304
+        invariant rs == spec.zhl_rank_start(src, src.len, tpos, nw, lw, w1)
+        invariant rs_lo[0..w1] == ref_rs_lo(src, src.len, tpos, nw, lw)[0..w1]
+        decreases 13 - w1
+    {
+        rs_lo[w1] := rs & 255
+        if w1 >= 1 {
+            var cw1: u64 := 0
+            for s1 in 0..256
+                invariant cw1 <= s1
+                invariant w1 >= 1, w1 <= 12
+                invariant rs <= w1 * 4194304
+                invariant rs == spec.zhl_rank_start(src, src.len, tpos, nw, lw, w1)
+                invariant spec.zhl_cnt_w(src, src.len, tpos, nw, lw, w1, s1, cw1) == spec.zhl_cnt_w(src, src.len, tpos, nw, lw, w1, 0, 0)
+                invariant rs_lo[0..w1 + 1] == ref_rs_lo(src, src.len, tpos, nw, lw)[0..w1 + 1]
+            {
+                var sw1: u64 := 0
+                if s1 < nw { sw1 := wbuf[s1] }
+                else { if s1 == nw { sw1 := lw } }
+                if sw1 == w1 { cw1 := cw1 + (1)}
+            }
+            let sh1: u64 = shl_w_fn(cw1, w1 - 1)
+            rs := rs + sh1
+        }
+        w1 := w1 + (1)
+    }
+    var z: u64 := 13
+    while z < 16
+        invariant z >= 13, z <= 16
+        invariant rs_lo[0..z] == ref_rs_lo(src, src.len, tpos, nw, lw)[0..z]
+        decreases 16 - z
+    {
+        rs_lo[z] := 0
+        z := z + (1)
+    }
+}
+
+fn build_rs_hi(rs_hi: &out [u8; 16], src: &[trace u8], tpos: trace u64, frame nw: trace u64, frame lw: trace u64)
+    requires src.len <= 512, tpos <= src.len, nw <= 255, lw <= 255
+    ensures rs_hi == ref_rs_hi(src, src.len, tpos, nw, lw)
+{
+    var wbuf: [trace u8; 256] align(16)
+    load_raw_weights(&out wbuf, src, tpos)
+    frame var rs: u64 := 0
+    frame var w1: u64 := 0
+    while w1 < 13
+        invariant w1 <= 13
+        invariant rs <= w1 * 4194304
+        invariant rs == spec.zhl_rank_start(src, src.len, tpos, nw, lw, w1)
+        invariant rs_hi[0..w1] == ref_rs_hi(src, src.len, tpos, nw, lw)[0..w1]
+        decreases 13 - w1
+    {
+        rs_hi[w1] := (rs >> 8) & 255
+        if w1 >= 1 {
+            var cw1: u64 := 0
+            for s1 in 0..256
+                invariant cw1 <= s1
+                invariant w1 >= 1, w1 <= 12
+                invariant rs <= w1 * 4194304
+                invariant rs == spec.zhl_rank_start(src, src.len, tpos, nw, lw, w1)
+                invariant spec.zhl_cnt_w(src, src.len, tpos, nw, lw, w1, s1, cw1) == spec.zhl_cnt_w(src, src.len, tpos, nw, lw, w1, 0, 0)
+                invariant rs_hi[0..w1 + 1] == ref_rs_hi(src, src.len, tpos, nw, lw)[0..w1 + 1]
+            {
+                var sw1: u64 := 0
+                if s1 < nw { sw1 := wbuf[s1] }
+                else { if s1 == nw { sw1 := lw } }
+                if sw1 == w1 { cw1 := cw1 + (1)}
+            }
+            let sh1: u64 = shl_w_fn(cw1, w1 - 1)
+            rs := rs + sh1
+        }
+        w1 := w1 + (1)
+    }
+    var z: u64 := 13
+    while z < 16
+        invariant z >= 13, z <= 16
+        invariant rs_hi[0..z] == ref_rs_hi(src, src.len, tpos, nw, lw)[0..z]
+        decreases 16 - z
+    {
+        rs_hi[z] := 0
+        z := z + (1)
+    }
+}
+
+fn build_so_lo(so_lo: &out [u8; 16], src: &[trace u8], tpos: trace u64, frame nw: trace u64, frame lw: trace u64)
+    requires src.len <= 512, tpos <= src.len, nw <= 255, lw <= 255
+    ensures so_lo == ref_so_lo(src, src.len, tpos, nw, lw)
+{
+    var wbuf: [trace u8; 256] align(16)
+    load_raw_weights(&out wbuf, src, tpos)
+    frame var so: u64 := 0
+    frame var w2: u64 := 0
+    while w2 < 13
+        invariant w2 <= 13
+        invariant so <= w2 * 256
+        invariant so == spec.zhl_sym_off(src, src.len, tpos, nw, lw, w2)
+        invariant so_lo[0..w2] == ref_so_lo(src, src.len, tpos, nw, lw)[0..w2]
+        decreases 13 - w2
+    {
+        so_lo[w2] := so & 255
+        if w2 >= 1 {
+            var cw2: u64 := 0
+            for s2 in 0..256
+                invariant cw2 <= s2
+                invariant w2 >= 1, w2 <= 12
+                invariant so <= w2 * 256
+                invariant so == spec.zhl_sym_off(src, src.len, tpos, nw, lw, w2)
+                invariant spec.zhl_cnt_w(src, src.len, tpos, nw, lw, w2, s2, cw2) == spec.zhl_cnt_w(src, src.len, tpos, nw, lw, w2, 0, 0)
+                invariant so_lo[0..w2 + 1] == ref_so_lo(src, src.len, tpos, nw, lw)[0..w2 + 1]
+            {
+                var sw2: u64 := 0
+                if s2 < nw { sw2 := wbuf[s2] }
+                else { if s2 == nw { sw2 := lw } }
+                if sw2 == w2 { cw2 := cw2 + (1)}
+            }
+            so := so + cw2
+        }
+        w2 := w2 + (1)
+    }
+    var z: u64 := 13
+    while z < 16
+        invariant z >= 13, z <= 16
+        invariant so_lo[0..z] == ref_so_lo(src, src.len, tpos, nw, lw)[0..z]
+        decreases 16 - z
+    {
+        so_lo[z] := 0
+        z := z + (1)
+    }
+}
+
+fn build_so_hi(so_hi: &out [u8; 16], src: &[trace u8], tpos: trace u64, frame nw: trace u64, frame lw: trace u64)
+    requires src.len <= 512, tpos <= src.len, nw <= 255, lw <= 255
+    ensures so_hi == ref_so_hi(src, src.len, tpos, nw, lw)
+{
+    var wbuf: [trace u8; 256] align(16)
+    load_raw_weights(&out wbuf, src, tpos)
+    frame var so: u64 := 0
+    frame var w2: u64 := 0
+    while w2 < 13
+        invariant w2 <= 13
+        invariant so <= w2 * 256
+        invariant so == spec.zhl_sym_off(src, src.len, tpos, nw, lw, w2)
+        invariant so_hi[0..w2] == ref_so_hi(src, src.len, tpos, nw, lw)[0..w2]
+        decreases 13 - w2
+    {
+        so_hi[w2] := (so >> 8) & 255
+        if w2 >= 1 {
+            var cw2: u64 := 0
+            for s2 in 0..256
+                invariant cw2 <= s2
+                invariant w2 >= 1, w2 <= 12
+                invariant so <= w2 * 256
+                invariant so == spec.zhl_sym_off(src, src.len, tpos, nw, lw, w2)
+                invariant spec.zhl_cnt_w(src, src.len, tpos, nw, lw, w2, s2, cw2) == spec.zhl_cnt_w(src, src.len, tpos, nw, lw, w2, 0, 0)
+                invariant so_hi[0..w2 + 1] == ref_so_hi(src, src.len, tpos, nw, lw)[0..w2 + 1]
+            {
+                var sw2: u64 := 0
+                if s2 < nw { sw2 := wbuf[s2] }
+                else { if s2 == nw { sw2 := lw } }
+                if sw2 == w2 { cw2 := cw2 + (1)}
+            }
+            so := so + cw2
+        }
+        w2 := w2 + (1)
+    }
+    var z: u64 := 13
+    while z < 16
+        invariant z >= 13, z <= 16
+        invariant so_hi[0..z] == ref_so_hi(src, src.len, tpos, nw, lw)[0..z]
+        decreases 16 - z
+    {
+        so_hi[z] := 0
+        z := z + (1)
+    }
+}
+
+fn build_syms(syms: &out [u8; 256], src: &[trace u8], tpos: trace u64, frame nw: trace u64, frame lw: trace u64)
+    requires src.len <= 512, tpos <= src.len, nw <= 255, lw <= 255
+    ensures syms == ref_syms(src, src.len, tpos, nw, lw)
+{
+    var wbuf: [trace u8; 256] align(16)
+    load_raw_weights(&out wbuf, src, tpos)
+    for idx in 0..256 invariant syms[0..idx] == ref_syms(src, src.len, tpos, nw, lw)[0..idx] {
+        var cur_so: u64 := 0
+        var res_sym: u64 := 0
+        var w3: u64 := 1
+        while w3 <= 11
+            invariant w3 >= 1, w3 <= 12
+            invariant cur_so <= idx
+            invariant res_sym == 0
+            invariant cur_so == spec.zhl_sym_off(src, src.len, tpos, nw, lw, w3)
+            invariant spec.zhl_sorted_sym(src, src.len, tpos, nw, lw, idx, w3) == spec.zhl_sorted_sym(src, src.len, tpos, nw, lw, idx, 1)
+            invariant syms[0..idx] == ref_syms(src, src.len, tpos, nw, lw)[0..idx]
+            decreases 12 - w3
+        {
+            var cw3: u64 := 0
+            for s3 in 0..256
+                invariant cw3 <= s3
+                invariant idx < 256, w3 >= 1, w3 <= 11, cur_so <= idx, res_sym == 0
+                invariant cur_so == spec.zhl_sym_off(src, src.len, tpos, nw, lw, w3)
+                invariant spec.zhl_sorted_sym(src, src.len, tpos, nw, lw, idx, w3) == spec.zhl_sorted_sym(src, src.len, tpos, nw, lw, idx, 1)
+                invariant spec.zhl_cnt_w(src, src.len, tpos, nw, lw, w3, s3, cw3) == spec.zhl_cnt_w(src, src.len, tpos, nw, lw, w3, 0, 0)
+                invariant syms[0..idx] == ref_syms(src, src.len, tpos, nw, lw)[0..idx]
+            {
+                var sw3: u64 := 0
+                if s3 < nw { sw3 := wbuf[s3] }
+                else { if s3 == nw { sw3 := lw } }
+                if sw3 == w3 { cw3 := cw3 + (1)}
+            }
+            let next_so: u64 = cur_so + cw3
+            if idx < next_so {
+                var rk: u64 := idx - cur_so
+                for s4 in 0..256
+                    invariant idx < 256, w3 >= 1, w3 <= 11, cur_so <= idx, rk <= idx
+                    invariant res_sym == 0
+                    invariant spec.zhl_kth_sym(src, src.len, tpos, nw, lw, w3, rk, s4) == spec.zhl_sorted_sym(src, src.len, tpos, nw, lw, idx, 1)
+                    invariant syms[0..idx] == ref_syms(src, src.len, tpos, nw, lw)[0..idx]
+                {
+                    var sw4: u64 := 0
+                    if s4 < nw { sw4 := wbuf[s4] }
+                    else { if s4 == nw { sw4 := lw } }
+                    if sw4 == w3 {
+                        if rk == 0 {
+                            res_sym := s4
+                            break
+                        }
+                        rk := rk - (1)
+                    }
+                }
+                break
+            }
+            cur_so := next_so
+            w3 := w3 + (1)
+        }
+        syms[idx] := res_sym
+    }
+}
+
+fn rev_peek_fn(src: &[trace u8], ss: trace u64, se: trace u64, bl: trace u64, mb: trace u64) -> trace u64<0..2048>
+    requires se <= src.len, src.len <= 512, ss <= se, bl >= 1, bl <= (se - ss) * 8, mb >= 1, mb <= 11
+    ensures result == spec.zhl_rev_peek(src, ss, se, bl, mb)
+{
+    if bl >= mb {
+        return lib.rev_read_fn(src, ss, se, bl, mb)
+    }
+    frame let s_mb: u64 = mb
+    frame let s_bl: u64 = bl
+    let raw: u64 = lib.rev_read_fn(src, ss, se, bl, bl)
+    let _hr1: u64 = shl_w_fn(raw, s_mb - s_bl)
+    return _hr1 & 2047
+}
+
+fn hs_init_fn(src: &[trace u8], ss: trace u64, se: trace u64) -> trace u64
+    requires se <= src.len, src.len <= 512, ss <= src.len
+    ensures result == spec.zhl_hs_init(src, ss, se)
+{
+    if ss >= se { return 0 }
+    frame let s_ss: u64 = ss
+    frame let s_se: u64 = se
+    let ri: u64 = lib.rev_init_fn(src, ss, se)
+    if ri == 0 { return 0 }
+    let bl: u64 = ri - 1
+    if bl > (s_se - s_ss) * 8 { return 0 }
+    return bl + (1 << 16)
+}
+
+fn shr_w_fn(x: trace u64, k: trace u64) -> trace u64<0..2048>
+    requires x < 2048, k <= 10
+    ensures result == spec.zhl_shr_w(x, k)
+    stack(0)
+{
+    if k == 0 { return x }
+    if k == 1 { return x >> 1 }
+    if k == 2 { return x >> 2 }
+    if k == 3 { return x >> 3 }
+    if k == 4 { return x >> 4 }
+    if k == 5 { return x >> 5 }
+    if k == 6 { return x >> 6 }
+    if k == 7 { return x >> 7 }
+    if k == 8 { return x >> 8 }
+    if k == 9 { return x >> 9 }
+    return x >> 10
+}
+
+fn decode_one_stream(seg: &out [u8; 520], src: &[trace u8], frame tpos: trace u64, frame nw: trace u64, frame lw: trace u64, frame mb: trace u64, frame ss: trace u64, frame se: trace u64, frame cnt: trace u64)
+    requires src.len <= 512, tpos <= src.len, nw <= 255, lw <= 255, mb >= 1, mb <= 11, se <= src.len, ss < se, cnt <= 512
+    ensures seg == spec.zhl_stream_bytes(src, src.len, tpos, nw, lw, mb, ss, se, cnt)
+{
+    var rs_lo: [trace u8; 16] align(16)
+    var rs_hi: [trace u8; 16] align(16)
+    var so_lo: [trace u8; 16] align(16)
+    var so_hi: [trace u8; 16] align(16)
+    var syms: [trace u8; 256] align(16)
+    build_rs_lo(&out rs_lo, src, tpos, nw, lw)
+    build_rs_hi(&out rs_hi, src, tpos, nw, lw)
+    build_so_lo(&out so_lo, src, tpos, nw, lw)
+    build_so_hi(&out so_hi, src, tpos, nw, lw)
+    build_syms(&out syms, src, tpos, nw, lw)
+    frame var st: u64 := hs_init_fn(src, ss, se)
+    frame var j: u64 := 0
+    frame var s_v: u64 := 0
+    while j < cnt
+        invariant j <= cnt
+        invariant st == spec.zhl_hs_at(src, src.len, tpos, nw, lw, mb, ss, se, j)
+        invariant seg[0..j] == spec.zhl_stream_bytes(src, src.len, tpos, nw, lw, mb, ss, se, cnt)[0..j]
+        decreases cnt - j
+    {
+        let ok_c: u64 = (st >> 16) & 1
+        frame let bl_c: u64 = st & 65535
+        var nst: u64 := 0
+        if ok_c == 1 && bl_c > 0 && bl_c <= (se - ss) * 8 {
+            s_v := rev_peek_fn(src, ss, se, bl_c, mb)
+            var w: u64 := 1
+            var fw: u64 := 0
+            while w <= mb
+                invariant w >= 1, w <= mb + 1, w <= 12, fw == 0, j < cnt
+                invariant st == spec.zhl_hs_at(src, src.len, tpos, nw, lw, mb, ss, se, j)
+                invariant s_v == spec.zhl_rev_peek(src, ss, se, bl_c, mb)
+                invariant spec.zhl_find_w(src, src.len, tpos, nw, lw, mb, s_v, w) == spec.zhl_find_w(src, src.len, tpos, nw, lw, mb, s_v, 1)
+                invariant seg[0..j] == spec.zhl_stream_bytes(src, src.len, tpos, nw, lw, mb, ss, se, cnt)[0..j]
+                decreases mb + 1 - w
+            {
+                let rs_n: u64 = rs_lo[w + 1] + (rs_hi[w + 1] << 8)
+                if s_v < rs_n {
+                    fw := w
+                    break
+                }
+                w := w + (1)
+            }
+            var _jw: u64 := 0
+            while _jw < 1
+                invariant _jw <= 1, fw <= mb, fw <= 11, j < cnt
+                invariant st == spec.zhl_hs_at(src, src.len, tpos, nw, lw, mb, ss, se, j)
+                invariant s_v == spec.zhl_rev_peek(src, ss, se, bl_c, mb)
+                invariant fw == spec.zhl_find_w(src, src.len, tpos, nw, lw, mb, s_v, 1)
+                invariant seg[0..j] == spec.zhl_stream_bytes(src, src.len, tpos, nw, lw, mb, ss, se, cnt)[0..j]
+                decreases 1 - _jw
+            {
+                _jw := _jw + (1)
+            }
+            if fw >= 1 {
+                frame let nb: u64 = mb + 1 - fw
+                if bl_c >= nb {
+                    let rs_w: u64 = rs_lo[fw] + (rs_hi[fw] << 8)
+                    frame let so_w: u64 = so_lo[fw] + (so_hi[fw] << 8)
+                    if s_v >= rs_w {
+                        let d: u64 = shr_w_fn(s_v - rs_w, fw - 1)
+                        let idx: u64 = so_w + d
+                        if idx < 256 {
+                            let sym: u64 = syms[idx]
+                            nst := (bl_c - nb) + (1 << 16) + (sym << 17)
+                        }
+                    }
+                }
+            }
+        }
+        st := nst
+        seg[j] := (st >> 17) & 255
+        j := j + (1)
+    }
+    let ok_f: u64 = (st >> 16) & 1
+    let bl_f: u64 = st & 65535
+    var sok: u64 := 0
+    if ok_f == 1 && bl_f == 0 { sok := 1 }
+    frame let s_ok: u64 = sok
+    var z: u64 := cnt
+    while z < 520
+        invariant z >= cnt, z <= 520
+        invariant s_ok == spec.zhl_stream_ok(src, src.len, tpos, nw, lw, mb, ss, se, cnt)
+        invariant seg[0..z] == spec.zhl_stream_bytes(src, src.len, tpos, nw, lw, mb, ss, se, cnt)[0..z]
+        decreases 520 - z
+    {
+        if z == 512 { seg[z] := s_ok } else { seg[z] := 0 }
+        z := z + (1)
+    }
+}
+
+fn decode_4str_seg(seg: &out [u8; 520], src: &[trace u8], frame tpos: trace u64, frame nw: trace u64, frame lw: trace u64, frame mb: trace u64, frame bs: trace u64, frame rsz: trace u64)
+    requires src.len <= 512, tpos <= src.len, nw <= 255, lw <= 255, mb >= 1, mb <= 11, bs <= src.len, rsz >= 6, rsz <= 512
+    ensures seg == spec.zhl_4str_bytes_at(src, src.len, tpos, nw, lw, mb, bs, rsz)
+{
+    if bs + 6 >= src.len {
+        for z in 0..520 invariant seg[0..z] == spec.zhl_4str_bytes_at(src, src.len, tpos, nw, lw, mb, bs, rsz)[0..z] { seg[z] := 0 }
+        return
+    }
+    let j1: u64 = src[bs] + (src[bs + 1] << 8)
+    let j2: u64 = src[bs + 2] + (src[bs + 3] << 8)
+    let j3: u64 = src[bs + 4] + (src[bs + 5] << 8)
+    if j1 == 0 || j2 == 0 || j3 == 0 || bs + 6 + j1 + j2 + j3 >= src.len {
+        for z in 0..520 invariant seg[0..z] == spec.zhl_4str_bytes_at(src, src.len, tpos, nw, lw, mb, bs, rsz)[0..z] { seg[z] := 0 }
+        return
+    }
+    frame let s_e0: u64 = bs + 6
+    frame let s_e1: u64 = bs + 6 + j1
+    frame let s_e2: u64 = bs + 6 + j1 + j2
+    frame let s_e3: u64 = bs + 6 + j1 + j2 + j3
+    var sp: u64 := (rsz + 3) >> 2
+    if rsz < 9 { sp := 2 }
+    join
+        invariant sp == (rsz + 3) / 4, sp <= 128, sp * 3 <= rsz
+        invariant bs + 6 < src.len, s_e0 < s_e1, s_e1 < s_e2, s_e2 < s_e3, s_e3 < src.len
+        invariant s_e0 == bs + 6
+        invariant s_e1 == bs + 6 + (src[bs] + src[bs + 1] * 256)
+        invariant s_e2 == bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256)
+        invariant s_e3 == bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256) + (src[bs + 4] + src[bs + 5] * 256)
+    frame let s_part: u64 = sp
+    var seg0: [trace u8; 520] align(16)
+    var seg1: [trace u8; 520] align(16)
+    var seg2: [trace u8; 520] align(16)
+    var seg3: [trace u8; 520] align(16)
+    decode_one_stream(&out seg0, src, tpos, nw, lw, mb, s_e0, s_e1, s_part)
+    if seg0[512] == 0 {
+        for z in 0..520
+            invariant spec.zhl_4str_ok_at(src, src.len, tpos, nw, lw, mb, bs, rsz) == 0
+            invariant seg[0..z] == spec.zhl_4str_bytes_at(src, src.len, tpos, nw, lw, mb, bs, rsz)[0..z]
+        { seg[z] := 0 }
+        return
+    }
+    decode_one_stream(&out seg1, src, tpos, nw, lw, mb, s_e1, s_e2, s_part)
+    if seg1[512] == 0 {
+        for z in 0..520
+            invariant spec.zhl_4str_ok_at(src, src.len, tpos, nw, lw, mb, bs, rsz) == 0
+            invariant seg[0..z] == spec.zhl_4str_bytes_at(src, src.len, tpos, nw, lw, mb, bs, rsz)[0..z]
+        { seg[z] := 0 }
+        return
+    }
+    decode_one_stream(&out seg2, src, tpos, nw, lw, mb, s_e2, s_e3, s_part)
+    if seg2[512] == 0 {
+        for z in 0..520
+            invariant spec.zhl_4str_ok_at(src, src.len, tpos, nw, lw, mb, bs, rsz) == 0
+            invariant seg[0..z] == spec.zhl_4str_bytes_at(src, src.len, tpos, nw, lw, mb, bs, rsz)[0..z]
+        { seg[z] := 0 }
+        return
+    }
+    decode_one_stream(&out seg3, src, tpos, nw, lw, mb, s_e3, src.len, rsz - s_part * 3)
+    if seg3[512] == 0 {
+        for z in 0..520
+            invariant spec.zhl_4str_ok_at(src, src.len, tpos, nw, lw, mb, bs, rsz) == 0
+            invariant seg[0..z] == spec.zhl_4str_bytes_at(src, src.len, tpos, nw, lw, mb, bs, rsz)[0..z]
+        { seg[z] := 0 }
+        return
+    }
+    for z in 0..520
+        invariant spec.zhl_4str_ok_at(src, src.len, tpos, nw, lw, mb, bs, rsz) == 1
+        invariant s_part == (rsz + 3) / 4, s_part <= 128, s_part * 3 <= rsz
+        invariant s_e0 == bs + 6
+        invariant s_e1 == bs + 6 + (src[bs] + src[bs + 1] * 256)
+        invariant s_e2 == bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256)
+        invariant s_e3 == bs + 6 + (src[bs] + src[bs + 1] * 256) + (src[bs + 2] + src[bs + 3] * 256) + (src[bs + 4] + src[bs + 5] * 256)
+        invariant seg[0..z] == spec.zhl_4str_bytes_at(src, src.len, tpos, nw, lw, mb, bs, rsz)[0..z]
+    {
+        if z == 512 { seg[z] := 1 }
+        else {
+            if z >= rsz { seg[z] := 0 }
+            else {
+                if z < s_part { seg[z] := seg0[z] }
+                else {
+                    if z < s_part * 2 { seg[z] := seg1[z - s_part] }
+                    else {
+                        if z < s_part * 3 { seg[z] := seg2[z - s_part * 2] }
+                        else { seg[z] := seg3[z - s_part * 3] }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn zhl_write_out(out: &out [u8; 512], src: &[trace u8])
+    requires src.len <= 512
+    ensures out == spec.zhl_out(src, src.len)
+{
+    if src.len < 3 {
+        for z in 0..512 invariant out[0..z] == spec.zhl_out(src, src.len)[0..z] { out[z] := 0 }
+        return
+    }
+    let b0: u64 = src[0]
+    if (b0 & 3) != 2 {
+        for z in 0..512 invariant out[0..z] == spec.zhl_out(src, src.len)[0..z] { out[z] := 0 }
+        return
+    }
+    let sf: u64 = (b0 >> 2) & 3
+    var tmp: [trace u8; 520] align(16)
+    if sf == 0 {
+        let rsz: u64 = (b0 >> 4) + ((src[1] & 63) << 4)
+        let csz: u64 = (src[1] >> 6) + (src[2] << 2)
+        if 3 + csz != src.len || rsz == 0 || rsz > 512 || csz < 2 {
+            for z in 0..512 invariant out[0..z] == spec.zhl_out(src, src.len)[0..z] { out[z] := 0 }
+            return
+        }
+        frame let s_rsz: u64 = rsz
+        let tc: u64 = tcons_at_fn(src, 3)
+        if tc == 0 {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        frame let s_tc: u64 = tc
+        let mb: u64 = max_bits_fn(src, 3)
+        if mb == 0 {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        frame let s_mb: u64 = mb
+        if 3 + s_tc >= src.len {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        frame let s_nw: u64 = nw_at_fn(src, 3)
+        frame let s_lw: u64 = last_w_fn(src, 3)
+        decode_one_stream(&out tmp, src, 3, s_nw, s_lw, s_mb, 3 + s_tc, src.len, s_rsz)
+        if tmp[512] == 0 {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        for z in 0..512
+            invariant spec.zhl_ok(src, src.len) == 1, spec.zhl_lbt(src) == 2, spec.zhl_sf(src) == 0
+            invariant s_rsz == spec.zhl_rsz(src), s_rsz >= 1, s_rsz <= 512
+            invariant s_tc == spec.zhl_tcons_at(src, src.len, 3), s_tc >= 1, 3 + s_tc < src.len
+            invariant s_mb == spec.zhl_max_bits(src, src.len, 3), s_mb >= 1, s_mb <= 11
+            invariant s_nw == spec.zhl_pw_byte_at(src, src.len, 3, 255)
+            invariant s_lw == spec.zhl_last_w(src, src.len, 3)
+            invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+        {
+            if z < s_rsz { out[z] := tmp[z] } else { out[z] := 0 }
+        }
+        return
+    }
+    if sf == 1 {
+        let rsz: u64 = (b0 >> 4) + ((src[1] & 63) << 4)
+        let csz: u64 = (src[1] >> 6) + (src[2] << 2)
+        if 3 + csz != src.len || rsz == 0 || rsz > 512 || rsz < 6 || csz < 8 {
+            for z in 0..512 invariant out[0..z] == spec.zhl_out(src, src.len)[0..z] { out[z] := 0 }
+            return
+        }
+        frame let s_rsz: u64 = rsz
+        let tc: u64 = tcons_at_fn(src, 3)
+        if tc == 0 {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        frame let s_tc: u64 = tc
+        let mb: u64 = max_bits_fn(src, 3)
+        if mb == 0 {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        frame let s_mb: u64 = mb
+        if 3 + s_tc >= src.len {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        frame let s_nw: u64 = nw_at_fn(src, 3)
+        frame let s_lw: u64 = last_w_fn(src, 3)
+        decode_4str_seg(&out tmp, src, 3, s_nw, s_lw, s_mb, 3 + s_tc, s_rsz)
+        if tmp[512] == 0 {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        for z in 0..512
+            invariant spec.zhl_ok(src, src.len) == 1, spec.zhl_lbt(src) == 2, spec.zhl_sf(src) == 1
+            invariant s_rsz == spec.zhl_rsz(src), s_rsz >= 6, s_rsz <= 512
+            invariant s_tc == spec.zhl_tcons_at(src, src.len, 3), s_tc >= 1, 3 + s_tc < src.len
+            invariant s_mb == spec.zhl_max_bits(src, src.len, 3), s_mb >= 1, s_mb <= 11
+            invariant s_nw == spec.zhl_pw_byte_at(src, src.len, 3, 255)
+            invariant s_lw == spec.zhl_last_w(src, src.len, 3)
+            invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+        {
+            if z < s_rsz { out[z] := tmp[z] } else { out[z] := 0 }
+        }
+        return
+    }
+
+    if sf == 2 {
+        if src.len < 4 {
+            for z in 0..512 invariant out[0..z] == spec.zhl_out(src, src.len)[0..z] { out[z] := 0 }
+            return
+        }
+        let rsz: u64 = (b0 >> 4) + (src[1] << 4) + ((src[2] & 3) << 12)
+        let csz: u64 = (src[2] >> 2) + (src[3] << 6)
+        if 4 + csz != src.len || rsz == 0 || rsz > 512 || rsz < 6 || csz < 8 {
+            for z in 0..512 invariant out[0..z] == spec.zhl_out(src, src.len)[0..z] { out[z] := 0 }
+            return
+        }
+        frame let s_rsz: u64 = rsz
+        let tc: u64 = tcons_at_fn(src, 4)
+        if tc == 0 {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        frame let s_tc: u64 = tc
+        let mb: u64 = max_bits_fn(src, 4)
+        if mb == 0 {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        frame let s_mb: u64 = mb
+        if 4 + s_tc >= src.len {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        frame let s_nw: u64 = nw_at_fn(src, 4)
+        frame let s_lw: u64 = last_w_fn(src, 4)
+        decode_4str_seg(&out tmp, src, 4, s_nw, s_lw, s_mb, 4 + s_tc, s_rsz)
+        if tmp[512] == 0 {
+            for z in 0..512
+                invariant spec.zhl_ok(src, src.len) == 0
+                invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+            { out[z] := 0 }
+            return
+        }
+        for z in 0..512
+            invariant spec.zhl_ok(src, src.len) == 1, spec.zhl_lbt(src) == 2, spec.zhl_sf(src) == 2
+            invariant s_rsz == spec.zhl_rsz(src), s_rsz >= 6, s_rsz <= 512
+            invariant s_tc == spec.zhl_tcons_at(src, src.len, 4), s_tc >= 1, 4 + s_tc < src.len
+            invariant s_mb == spec.zhl_max_bits(src, src.len, 4), s_mb >= 1, s_mb <= 11
+            invariant s_nw == spec.zhl_pw_byte_at(src, src.len, 4, 255)
+            invariant s_lw == spec.zhl_last_w(src, src.len, 4)
+            invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+        {
+            if z < s_rsz { out[z] := tmp[z] } else { out[z] := 0 }
+        }
+        return
+    }
+    if src.len < 5 {
+        for z in 0..512 invariant out[0..z] == spec.zhl_out(src, src.len)[0..z] { out[z] := 0 }
+        return
+    }
+    let rsz: u64 = (b0 >> 4) + (src[1] << 4) + ((src[2] & 63) << 12)
+    let csz: u64 = (src[2] >> 6) + (src[3] << 2) + (src[4] << 10)
+    if 5 + csz != src.len || rsz == 0 || rsz > 512 || rsz < 6 || csz < 8 {
+        for z in 0..512 invariant out[0..z] == spec.zhl_out(src, src.len)[0..z] { out[z] := 0 }
+        return
+    }
+    frame let s_rsz: u64 = rsz
+    let tc: u64 = tcons_at_fn(src, 5)
+    if tc == 0 {
+        for z in 0..512
+            invariant spec.zhl_ok(src, src.len) == 0
+            invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+        { out[z] := 0 }
+        return
+    }
+    frame let s_tc: u64 = tc
+    let mb: u64 = max_bits_fn(src, 5)
+    if mb == 0 {
+        for z in 0..512
+            invariant spec.zhl_ok(src, src.len) == 0
+            invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+        { out[z] := 0 }
+        return
+    }
+    frame let s_mb: u64 = mb
+    if 5 + s_tc >= src.len {
+        for z in 0..512
+            invariant spec.zhl_ok(src, src.len) == 0
+            invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+        { out[z] := 0 }
+        return
+    }
+    frame let s_nw: u64 = nw_at_fn(src, 5)
+    frame let s_lw: u64 = last_w_fn(src, 5)
+    decode_4str_seg(&out tmp, src, 5, s_nw, s_lw, s_mb, 5 + s_tc, s_rsz)
+    if tmp[512] == 0 {
+        for z in 0..512
+            invariant spec.zhl_ok(src, src.len) == 0
+            invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+        { out[z] := 0 }
+        return
+    }
+    for z in 0..512
+        invariant spec.zhl_ok(src, src.len) == 1, spec.zhl_lbt(src) == 2, spec.zhl_sf(src) == 3
+        invariant s_rsz == spec.zhl_rsz(src), s_rsz >= 6, s_rsz <= 512
+        invariant s_tc == spec.zhl_tcons_at(src, src.len, 5), s_tc >= 1, 5 + s_tc < src.len
+        invariant s_mb == spec.zhl_max_bits(src, src.len, 5), s_mb >= 1, s_mb <= 11
+        invariant s_nw == spec.zhl_pw_byte_at(src, src.len, 5, 255)
+        invariant s_lw == spec.zhl_last_w(src, src.len, 5)
+        invariant out[0..z] == spec.zhl_out(src, src.len)[0..z]
+    {
+        if z < s_rsz { out[z] := tmp[z] } else { out[z] := 0 }
+    }
+}
+
+fn zhl_len_fn(src: &[trace u8]) -> trace u64<0..514>
+    requires src.len <= 512
+    ensures result == spec.zhl_len(src, src.len)
+{
+    if src.len < 3 { return 513 }
+    let b0: u64 = src[0]
+    if (b0 & 3) != 2 { return 513 }
+    let sf: u64 = (b0 >> 2) & 3
+    var tmp: [trace u8; 520] align(16)
+    if sf == 0 {
+        let rsz: u64 = (b0 >> 4) + ((src[1] & 63) << 4)
+        let csz: u64 = (src[1] >> 6) + (src[2] << 2)
+        if 3 + csz != src.len || rsz == 0 || rsz > 512 || csz < 2 { return 513 }
+        frame let s_rsz: u64 = rsz
+        let tc: u64 = tcons_at_fn(src, 3)
+        if tc == 0 { return 513 }
+        frame let s_tc: u64 = tc
+        let mb: u64 = max_bits_fn(src, 3)
+        if mb == 0 { return 513 }
+        frame let s_mb: u64 = mb
+        if 3 + s_tc >= src.len { return 513 }
+        frame let s_nw: u64 = nw_at_fn(src, 3)
+        let lw: u64 = last_w_fn(src, 3)
+        decode_one_stream(&out tmp, src, 3, s_nw, lw, s_mb, 3 + s_tc, src.len, s_rsz)
+        if tmp[512] == 0 { return 513 }
+        return s_rsz
+    }
+    if sf == 1 {
+        let rsz: u64 = (b0 >> 4) + ((src[1] & 63) << 4)
+        let csz: u64 = (src[1] >> 6) + (src[2] << 2)
+        if 3 + csz != src.len || rsz == 0 || rsz > 512 || rsz < 6 || csz < 8 { return 513 }
+        frame let s_rsz: u64 = rsz
+        let tc: u64 = tcons_at_fn(src, 3)
+        if tc == 0 { return 513 }
+        frame let s_tc: u64 = tc
+        let mb: u64 = max_bits_fn(src, 3)
+        if mb == 0 { return 513 }
+        frame let s_mb: u64 = mb
+        if 3 + s_tc >= src.len { return 513 }
+        frame let s_nw: u64 = nw_at_fn(src, 3)
+        let lw: u64 = last_w_fn(src, 3)
+        decode_4str_seg(&out tmp, src, 3, s_nw, lw, s_mb, 3 + s_tc, s_rsz)
+        if tmp[512] == 0 { return 513 }
+        return s_rsz
+    }
+    if sf == 2 {
+        if src.len < 4 { return 513 }
+        let rsz: u64 = (b0 >> 4) + (src[1] << 4) + ((src[2] & 3) << 12)
+        let csz: u64 = (src[2] >> 2) + (src[3] << 6)
+        if 4 + csz != src.len || rsz == 0 || rsz > 512 || rsz < 6 || csz < 8 { return 513 }
+        frame let s_rsz: u64 = rsz
+        let tc: u64 = tcons_at_fn(src, 4)
+        if tc == 0 { return 513 }
+        frame let s_tc: u64 = tc
+        let mb: u64 = max_bits_fn(src, 4)
+        if mb == 0 { return 513 }
+        frame let s_mb: u64 = mb
+        if 4 + s_tc >= src.len { return 513 }
+        frame let s_nw: u64 = nw_at_fn(src, 4)
+        let lw: u64 = last_w_fn(src, 4)
+        decode_4str_seg(&out tmp, src, 4, s_nw, lw, s_mb, 4 + s_tc, s_rsz)
+        if tmp[512] == 0 { return 513 }
+        return s_rsz
+    }
+    if src.len < 5 { return 513 }
+    let rsz: u64 = (b0 >> 4) + (src[1] << 4) + ((src[2] & 63) << 12)
+    let csz: u64 = (src[2] >> 6) + (src[3] << 2) + (src[4] << 10)
+    if 5 + csz != src.len || rsz == 0 || rsz > 512 || rsz < 6 || csz < 8 { return 513 }
+    frame let s_rsz: u64 = rsz
+    let tc: u64 = tcons_at_fn(src, 5)
+    if tc == 0 { return 513 }
+    frame let s_tc: u64 = tc
+    let mb: u64 = max_bits_fn(src, 5)
+    if mb == 0 { return 513 }
+    frame let s_mb: u64 = mb
+    if 5 + s_tc >= src.len { return 513 }
+    frame let s_nw: u64 = nw_at_fn(src, 5)
+    let lw: u64 = last_w_fn(src, 5)
+    decode_4str_seg(&out tmp, src, 5, s_nw, lw, s_mb, 5 + s_tc, s_rsz)
+    if tmp[512] == 0 { return 513 }
+    return s_rsz
+}
+
+extern "C" fn zstd_huffman_literals(out: &out [u8; 512], src: &[trace u8]) -> trace u64<0..514>
+    requires src.len <= 512
+    ensures out == spec.zhl_out(src, src.len), result == spec.zhl_len(src, src.len)
+    stack(10240)
+{
+    frame let len: u64 = zhl_len_fn(src)
+    zhl_write_out(out, src)
+    return len
+}

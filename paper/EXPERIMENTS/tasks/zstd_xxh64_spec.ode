@@ -1,0 +1,100 @@
+// RFC 8878 Section 3.1.1.5 Zstandard Content Checksum: XXH64 (seed = 0, low 32 bits).
+
+spec fn u32_le(b: &[u8], off: nat) -> nat {
+    b[off] + b[off + 1] * 256 + b[off + 2] * 65536 + b[off + 3] * 16777216
+}
+
+spec fn u64_le(b: &[u8], off: nat) -> nat {
+    u32_le(b, off) + u32_le(b, off + 4) * 4294967296
+}
+
+spec fn rotl64_31(x: u64) -> u64 { (x / 8589934592) | ((x % 8589934592) * 2147483648) }
+spec fn rotl64_1(x: u64) -> u64  { (x / 9223372036854775808) | ((x % 9223372036854775808) * 2) }
+spec fn rotl64_7(x: u64) -> u64  { (x / 144115188075855872) | ((x % 144115188075855872) * 128) }
+spec fn rotl64_12(x: u64) -> u64 { (x / 4503599627370496) | ((x % 4503599627370496) * 4096) }
+spec fn rotl64_18(x: u64) -> u64 { (x / 70368744177664) | ((x % 70368744177664) * 262144) }
+spec fn rotl64_27(x: u64) -> u64 { (x / 137438953472) | ((x % 137438953472) * 134217728) }
+spec fn rotl64_23(x: u64) -> u64 { (x / 2199023255552) | ((x % 2199023255552) * 8388608) }
+spec fn rotl64_11(x: u64) -> u64 { (x / 9007199254740992) | ((x % 9007199254740992) * 2048) }
+
+spec fn xxh64_round(acc: u64, lane: u64) -> u64 {
+    rotl64_31(acc +% (lane *% 14029467366897019727)) *% 11400714785074694791
+}
+
+spec fn xxh64_merge(acc: u64, val: u64) -> u64 {
+    ((acc ^ xxh64_round(0, val)) *% 11400714785074694791) +% 9650029242287828579
+}
+
+spec fn xxh64_av1(h: u64) -> u64 { (h ^ (h / 8589934592)) *% 14029467366897019727 }
+spec fn xxh64_av2(h: u64) -> u64 { (h ^ (h / 536870912)) *% 1609587929392839161 }
+spec fn xxh64_av3(h: u64) -> u64 { h ^ (h / 4294967296) }
+spec fn xxh64_avalanche(h: u64) -> u64 { xxh64_av3(xxh64_av2(xxh64_av1(h))) }
+
+spec fn xxh64_tail1(buf: &[u8], n: nat, p: nat, h: u64) -> u64
+    decreases n - p
+{
+    if p >= n { xxh64_avalanche(h) }
+    else {
+        xxh64_tail1(
+            buf, n, p + 1,
+            rotl64_11(h ^ (buf[p] *% 2870177450012600261)) *% 11400714785074694791)
+    }
+}
+
+spec fn xxh64_tail4(buf: &[u8], n: nat, p: nat, h: u64) -> u64 {
+    if p + 4 > n { xxh64_tail1(buf, n, p, h) }
+    else {
+        xxh64_tail1(
+            buf, n, p + 4,
+            (rotl64_23(h ^ (u32_le(buf, p) *% 11400714785074694791)) *% 14029467366897019727) +% 1609587929392839161)
+    }
+}
+
+spec fn xxh64_tail8(buf: &[u8], n: nat, p: nat, h: u64) -> u64
+    decreases n - p
+{
+    if p + 8 > n { xxh64_tail4(buf, n, p, h) }
+    else {
+        xxh64_tail8(
+            buf, n, p + 8,
+            (rotl64_27(h ^ xxh64_round(0, u64_le(buf, p))) *% 11400714785074694791) +% 9650029242287828579)
+    }
+}
+
+spec fn add64(a: u64, b: u64) -> u64 { a +% b }
+
+spec fn xxh64_stripes(buf: &[u8], n: nat, p: nat, v1: u64, v2: u64, v3: u64, v4: u64) -> u64
+    decreases n - p
+{
+    if p + 32 > n {
+        xxh64_tail8(
+            buf, n, p,
+            add64(
+                xxh64_merge(
+                    xxh64_merge(
+                        xxh64_merge(
+                            xxh64_merge(
+                                add64(add64(add64(rotl64_1(v1), rotl64_7(v2)), rotl64_12(v3)), rotl64_18(v4)),
+                                v1),
+                            v2),
+                        v3),
+                    v4),
+                n))
+    } else {
+        xxh64_stripes(
+            buf, n, p + 32,
+            xxh64_round(v1, u64_le(buf, p)),
+            xxh64_round(v2, u64_le(buf, p + 8)),
+            xxh64_round(v3, u64_le(buf, p + 16)),
+            xxh64_round(v4, u64_le(buf, p + 24)))
+    }
+}
+
+spec fn xxh64_spec(buf: &[u8], n: nat) -> u64 {
+    if n >= 32 { xxh64_stripes(buf, n, 0, 6983438078262162902, 14029467366897019727, 0, 7046029288634856825) }
+    else { xxh64_tail8(buf, n, 0, 2870177450012600261 +% n) }
+}
+
+spec fn xxh64_low32_spec(buf: &[u8], n: nat) -> u64 {
+    xxh64_spec(buf, n) % 4294967296
+}

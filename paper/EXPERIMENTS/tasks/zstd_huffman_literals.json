@@ -1,0 +1,20 @@
+{
+  "id": "zstd_huffman_literals",
+  "title": "RFC 8878 §4.2.1 Zstandard Huffman-compressed literals decoder (FSE + direct weights, 1-stream & 4-stream)",
+  "spec_file": "paper/EXPERIMENTS/tasks/zstd_huffman_literals_spec.ode",
+  "spec_basename": "zstd_huffman_literals_spec.ode",
+  "extra_spec_files": [
+    "paper/EXPERIMENTS/tasks/zstd_huff_lib_spec.ode",
+    "paper/EXPERIMENTS/tasks/zstd_huff_lib.ode",
+    "paper/EXPERIMENTS/tasks/zstd_bits.ode",
+    "paper/EXPERIMENTS/tasks/zstd_fse.ode"
+  ],
+  "reference_solution": "paper/EXPERIMENTS/tasks/zstd_huffman_literals_reference.ode",
+  "entry_fn": "zstd_huffman_literals",
+  "expected_contract_id": "lzierzml643b5wpyq3gupphgbi2ommitfpaumew2srjkexbui2qq",
+  "native_harness": "paper/EXPERIMENTS/tasks/zstd_huffman_literals_native.c",
+  "input_bytes_per_call": 512,
+  "contract_header": "use ls   = \"hixmvvx2kxxiy6ddbzkmzg3pws37vdcq5dx7cvpj4wvylojginuq\"  // zstd_huff_lib_spec.ode\nuse lib  = \"dry5t563gvejeog3anhsryd3vvch7rsjy45edrcvfcky5hx2fmxq\"  // zstd_huff_lib.ode\nuse spec = \"eqpsk5shpjbw5h2a6s6s6zdtjtgwcfdbsg3i4u4e53tio43tezra\"  // zstd_huffman_literals_spec.ode\n\nextern \"C\" fn zstd_huffman_literals(out: &out [u8; 512], src: &[trace u8]) -> trace u64<0..514>\n    requires src.len <= 512\n    ensures out == spec.zhl_out(src, src.len), result == spec.zhl_ret(src, src.len)\n    stack(10240)\n",
+  "task_summary": "Implement `zstd_huffman_literals(out, src)` — a complete RFC 8878 §4.2.1 Zstandard Huffman-compressed literals block decoder (`Literals_Block_Type == 2`, `Size_Format` 0..3: 1-stream or 4-stream, `1 <= Regenerated_Size <= 512`). The decoder parses the 3..5-byte header, parses the Huffman tree description (both `headerByte < 128` FSE-compressed weights via `lib.fse_weights_fn(&out wbuf, src, tpos, src.len)` and `headerByte >= 128` direct 4-bit weights), validates weights (`<= 11`) and computes `max_bits` (`<= 11`) and `last_weight`, builds the canonical Huffman decoding tables, and decodes the 1-stream or 4-stream reverse bitstream into `out[0..rsz)` (zero-padding `out[rsz..512)` and returning `rsz`, or writing 512 zeros and returning `513` on any malformed input). The helper module `lib` (`zstd_huff_lib.ode`) provides verified `lib.high_bit_fn`, `lib.pow2_fn`, `lib.rev_init_fn`, `lib.rev_read_fn`, and `lib.fse_weights_fn` matching `ls` (`zstd_huff_lib_spec.ode`). Note: declare local scratch lookup tables with `var wbuf: [trace u8; 256]` when their bytes are used in branches/indices! Your goal is BOTH full verification (`shown`) AND fast throughput.",
+  "opt_goal": "reduce total cycles per Huffman literals block (faster weight loading, tighter canonical table construction, compact inner bit-decode loop, lower stack traffic) while preserving full verification (`shown`)"
+}

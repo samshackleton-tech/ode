@@ -791,29 +791,16 @@ def allocate_vars(self):
     caller_pool_avail = [r for r in caller_pool_all if r not in self_passthrough_regs]
     self._free_named_scalar_count = 0
 
-    # 2. Local `buf` stack arrays (aligned, reusing dead non-interfering slots)
+    # 2. Local `buf` stack arrays (distinct aligned spans — never silently alias two declared
+    #    buffers across loops/joins, which violates Core.lean's pre-loop FrameRun preservation).
     off = 0
-    buf_slots = []  # [(slot_off, slot_sz, [buf_names])]
     for bname, bsz, balign, _ in self.bufs:
-        forb_b = interf.get(bname, set())
-        reused = None
-        for s_off, s_sz, members in buf_slots:
-            if s_sz == bsz and (balign <= 1 or s_off % balign == 0) and all(m not in forb_b for m in members):
-                members.append(bname)
-                reused = s_off
-                break
-        if reused is not None:
-            self.var_loc[bname] = ("buf", reused)
-            self.var_ty[bname] = "buf"
-            self.var_map.append((bname, f"buf[{bsz}]", f"[sp+{reused}]", f"align {balign}"))
-        else:
-            if balign > 1:
-                off = (off + balign - 1) // balign * balign
-            buf_slots.append((off, bsz, [bname]))
-            self.var_loc[bname] = ("buf", off)
-            self.var_ty[bname] = "buf"
-            self.var_map.append((bname, f"buf[{bsz}]", f"[sp+{off}]", f"align {balign}"))
-            off += bsz
+        if balign > 1:
+            off = (off + balign - 1) // balign * balign
+        self.var_loc[bname] = ("buf", off)
+        self.var_ty[bname] = "buf"
+        self.var_map.append((bname, f"buf[{bsz}]", f"[sp+{off}]", f"align {balign}"))
+        off += bsz
     buf_bytes_total = off
 
     # 2b. Dedicated 8-byte stack slots for explicit `stack` / `stack(arch)` scalar parameters
