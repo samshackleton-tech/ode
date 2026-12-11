@@ -2633,6 +2633,45 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                          "dst[0..j] == bytes(x)[0..j]")
         self.assertIn("&[u8; N]", ode_tool._fixed_count_hint(None, None))
 
+    def test_33_pack_checks_the_supplied_proof_even_for_one_function(self):
+        src = """extern "C" fn twice(x: u64<0..8>) -> u64<0..15>
+    ensures result == x + x
+    stack(0)
+{
+    return x + x
+}
+"""
+        for arch in ARCHES:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                source = os.path.join(td, "twice.ode")
+                obj = os.path.join(td, "twice.o")
+                proof = os.path.join(td, "twice.proof")
+                with open(source, "w") as f:
+                    f.write(src)
+
+                def pack(existing=None):
+                    return ode_audit.pack_verified(source, obj, proof, target=arch, c_abi=True,
+                                                   verifier="both", existing_bundle_proof=existing)
+
+                control = pack()
+                self.assertEqual(control["verdict"], "shown", control)
+                with open(proof) as f:
+                    complete = f.read()
+                self.assertIn("\ns ", complete)
+                self.assertEqual(pack(proof)["verdict"], "shown")
+                with open(proof) as f:
+                    self.assertEqual(f.read(), complete)
+                header = "for " + control["symbol"] + "\n"
+                with open(proof, "w") as f:
+                    f.write(header)
+                result = pack(proof)
+                self.assertNotEqual(result["verdict"], "shown")
+                self.assertEqual(result["binary_b32"], control["binary_b32"])
+                for name in ("odeverify", "verify2"):
+                    self.assertEqual(result["verifiers"][name]["returncode"], 1, result)
+                with open(proof) as f:
+                    self.assertEqual(f.read(), header)
+
 
 if __name__ == "__main__":
     unittest.main()

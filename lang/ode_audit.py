@@ -1729,7 +1729,8 @@ def pack_verified(
 
     Refuses contractless functions loudly. When `c_abi=True`, forces pure C ABI on the exported
     entry function for C/Rust FFI callers while all Ode-to-Ode calls keep Ode's fast calling
-    convention.
+    convention. If `existing_bundle_proof` is given, audit that file instead
+    of generating a proof, even for a single function.
     """
     import ode_unified
     src_text = odec.read_source(source_path)
@@ -1814,7 +1815,7 @@ def pack_verified(
 
     visit(chosen_fn)
 
-    if len(topo_fns) > 1:
+    if len(topo_fns) > 1 or existing_bundle_proof is not None:
         full_spec_text, _ = ode_unified.extract_spec(
             parsed, target_key=use_target, fn_name=None, include_calling=True,
             src=source_path, fn_names=topo_fns,
