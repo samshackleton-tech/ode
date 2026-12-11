@@ -509,11 +509,11 @@ fn as_num_with(
                 let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), open_hok)?;
                 return match val {
                     SpecVal::Row(r) => {
-                        let reach_t = reach_calls(&st.eqs, &target_call);
-                        for (c0, r0) in held_values(st) {
-                            if reach_t.contains(&c0) {
-                                st.facts.push(r_sub(&r0, &r));
-                                st.facts.push(r_sub(&r, &r0));
+                        let hv = held_values(st);
+                        for c0 in reach_calls(&st.eqs, &target_call) {
+                            if let Some((_, r0)) = hv.iter().find(|(k, _)| *k == c0) {
+                                st.facts.push(r_sub(r0, &r));
+                                st.facts.push(r_sub(&r, r0));
                             }
                         }
                         st.eqs.insert(0, (target_call, SpecVal::Row(r.clone())));
@@ -1286,11 +1286,11 @@ pub fn expand_eq(
         let open_hok = open_hold_ok(st, &c, args);
         let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(stream), open_hok)?;
         if let SpecVal::Row(ref r) = val {
-            let reach_c = reach_calls(&st.eqs, &c);
-            for (c0, r0) in held_values(st) {
-                if reach_c.contains(&c0) {
-                    st.facts.push(r_sub(&r0, r));
-                    st.facts.push(r_sub(r, &r0));
+            let hv = held_values(st);
+            for c0 in reach_calls(&st.eqs, &c) {
+                if let Some((_, r0)) = hv.iter().find(|(k, _)| *k == c0) {
+                    st.facts.push(r_sub(r0, r));
+                    st.facts.push(r_sub(r, r0));
                 }
             }
         } else if matches!(val, SpecVal::Call(_, _)) {
