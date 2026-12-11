@@ -1602,6 +1602,52 @@ extern "C" fn trunk_frame_run_across_join(s: &[trace u8]) -> trace u64
             with self.subTest(entry=entry):
                 _pack_both(src, entry)
 
+    def test_16_pilot_c318_postmortem_fixes(self):
+        """Causal regression tests for pilot C318 lowering fixes (`x.u64(off)` in `spec fn`,
+        `ensures out == le_bytes(eb, [e0, e1, ...])` list literal lifting, and bare struct capability
+        argument address-taking without `&out`), verified across x86-64 and arm64 in both verifiers."""
+        src = """
+struct Hdr { a: u32, b: u32 }
+
+spec fn rd_sum(x: &[u8; 16]) -> nat {
+    (x.u64(0) % 65536) + (x.u32(8) % 65536) + x.u16(12)
+}
+
+fn fill_hdr(h: &out Hdr, x: &[u8; 16])
+    ensures h.a == x.u64(0) % 65536, h.b == (x.u32(8) % 65536) + x.u16(12)
+    stack(32)
+{
+    h.a := u32(x.u64(0) & 65535)
+    let w: u64 = u64(x.u32(8)) & 65535
+    let lo16: u64 = x[12]
+    let hi16: u64 = x[13]
+    let s: u64 = lo16 + hi16 * 256
+    h.b := u32(w + s)
+}
+
+fn fill_le_list(out: &out [u8; 16], a: u64, b: u64)
+    ensures out == le_bytes(8, [a, b])
+    stack(32)
+{
+    out.u64(0) := a
+    out.u64(8) := b
+}
+
+extern "C" fn c318_entry(out: &out [u8; 16], x: &[u8; 16]) -> u64
+    ensures out == le_bytes(8, [x.u64(0) % 65536, (x.u32(8) % 65536) + x.u16(12)]),
+            result == rd_sum(x)
+    stack(128)
+{
+    frame var hd: Hdr
+    fill_hdr(hd, x)
+    let a: u64 = u64(hd.a)
+    let b: u64 = u64(hd.b)
+    fill_le_list(out, a, b)
+    return a + b
+}
+"""
+        _pack_both(src, "c318_entry")
+
 
 if __name__ == "__main__":
     unittest.main()

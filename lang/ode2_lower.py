@@ -156,6 +156,16 @@ class DirectLowerer:
         if isinstance(expr, UnaryExpr):
             return UnaryExpr(op=expr.op, expr=self._rw_spec_expr(expr.expr, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
         if isinstance(expr, CallExpr):
+            if (
+                isinstance(expr.callee, FieldExpr)
+                and expr.callee.field in ("u16", "u32", "u64")
+                and len(expr.args) == 1
+            ):
+                eb_m = {"u16": 2, "u32": 4, "u64": 8}[expr.callee.field]
+                h = self._need_rd_helper(eb_m)
+                bs = self._rw_spec_expr(expr.callee.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
+                ix = self._rw_spec_expr(expr.args[0], env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
+                return CallExpr(callee=IdentExpr(h, expr.line), args=[bs, ix], line=expr.line)
             return CallExpr(callee=self._rw_spec_expr(expr.callee, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), args=[self._rw_spec_expr(a, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs) for a in expr.args], line=expr.line)
         if isinstance(expr, IndexExpr):
             bs = self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
@@ -365,7 +375,16 @@ class DirectLowerer:
                 walk_e(e.expr)
             elif isinstance(e, CallExpr):
                 walk_e(e.callee)
-                for a in e.args: walk_e(a)
+                fn_decl = self.tm.fns.get(e.callee.name) if isinstance(e.callee, IdentExpr) else None
+                for idx, a in enumerate(e.args):
+                    if (
+                        fn_decl is not None
+                        and idx < len(fn_decl.params)
+                        and isinstance(fn_decl.params[idx].ty.base, RefType)
+                        and isinstance(a, IdentExpr)
+                    ):
+                        taken.add(a.name)
+                    walk_e(a)
             elif isinstance(e, BinExpr): walk_e(e.lhs); walk_e(e.rhs)
             elif isinstance(e, UnaryExpr): walk_e(e.expr)
             elif isinstance(e, IndexExpr): walk_e(e.base); walk_e(e.idx)
@@ -1095,6 +1114,39 @@ class DirectLowerer:
                             )
                             self.extra_spec_fns.append(
                                 f"spec fn {dname}({fparams}) -> [u8; {n_el * eb_v}] {{\n    le_bytes({eb_v}, [{ename}({eargs}) for __i in 0..{n_el}])\n}}"
+                            )
+                            cargs = ", ".join(free_vs)
+                            ocl_clauses.append(f"ensures {lnm} == {dname}({cargs})")
+                            continue
+                        if (
+                            (lnm in out_caps or lnm in mut_caps) and not word_mode
+                            and isinstance(e.rhs, CallExpr) and isinstance(e.rhs.callee, IdentExpr)
+                            and e.rhs.callee.name == "le_bytes" and len(e.rhs.args) == 2
+                            and isinstance(e.rhs.args[1], ListExpr) and len(e.rhs.args[1].elems) > 0
+                        ):
+                            eb_v = eval_const_int(e.rhs.args[0], self.tm.consts, self.src)
+                            elems_e = e.rhs.args[1].elems
+                            if eb_v not in (1, 2, 4, 8):
+                                raise Ode2LowerErr(
+                                    f"{self.src}: line {e.line}: `ensures {lnm} == le_bytes(eb, [...])` requires `eb` in {{1,2,4,8}}"
+                                )
+                            self._comp_seq += 1
+                            ename = f"__ode2_elem_{fn.name}_{lnm}_{self._comp_seq}"
+                            dname = f"__ode2_seq_{fn.name}_{lnm}_{self._comp_seq}"
+                            free_vs = [v for v in self._free_vars(e.rhs.args[1], set()) if v in env_types]
+                            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
+                            eparams = f"{fparams}, __i: nat" if fparams else "__i: nat"
+                            eargs = f"{', '.join(free_vs)}, __i" if free_vs else "__i"
+                            rw_elems = [format_expr(self._rw_spec_expr(el, env_types)) for el in elems_e]
+                            ebody = rw_elems[-1]
+                            for k_el in range(len(rw_elems) - 2, -1, -1):
+                                ebody = f"if __i == {k_el} {{ {rw_elems[k_el]} }} else {{ {ebody} }}"
+                            elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb_v]
+                            self.extra_spec_fns.append(
+                                f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
+                            )
+                            self.extra_spec_fns.append(
+                                f"spec fn {dname}({fparams}) -> [u8; {len(rw_elems) * eb_v}] {{\n    le_bytes({eb_v}, [{ename}({eargs}) for __i in 0..{len(rw_elems)}])\n}}"
                             )
                             cargs = ", ".join(free_vs)
                             ocl_clauses.append(f"ensures {lnm} == {dname}({cargs})")

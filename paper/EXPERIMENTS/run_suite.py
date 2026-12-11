@@ -799,7 +799,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
             or "is not a comparison" in low
             or "a list is expected" in low):
         return "spec_fact_form"
-    if "stands for nothing here" in low or "no such name" in low:
+    if "stands for nothing here" in low or "no such name" in low or "no definition " in low:
         return "spec_name_scope"
     if "lt or ge is expected" in low:
         return "proof_step_mismatch"
@@ -809,7 +809,9 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "compile_or_parse_error"
     if ("cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low
             or "does not read yet" in low or "a product of two unknowns" in low
-            or "a list made thing by thing" in low or "a part of a list: not here yet" in low):
+            or "a list made thing by thing" in low or "a part of a list: not here yet" in low
+            or "a list written out where a number" in low
+            or "a called function's `ensures` that is not the list" in low):
         return "unsupported_spec_or_hl"
     if re.search(r"\bfunction\s+\S+\s+not found\b", low):
         return "entry_missing"
