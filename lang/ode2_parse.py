@@ -793,6 +793,8 @@ class Parser:
     def parse_const(self):
         t = self.eat("const", "KW")
         name = self.eat_ident().val
+        if not self.at(":", "OP"):
+            self.err(f"expected `: TYPE` in `const` declaration (write `const {name}: u64 = ...`), got {self.cur().val!r}")
         self.eat(":", "OP")
         ty = self.parse_type()
         if self.at(":=", "OP"):
@@ -947,6 +949,8 @@ class Parser:
             st_qual = None
             if self.at("frame", "KW"):
                 st_qual = self.parse_storage()
+            elif self.at("stack", "KW") and not (self.peek(1).kind == "OP" and self.peek(1).val == ":"):
+                self.err("use `frame` or `frame(x86_64)` / `frame(arm64)` (not `stack`) to place a parameter on the stack")
             is_ct = allow_comptime and self.maybe("comptime", "KW")
             pt = self.eat_ident(allow_kw=("out", "args", "ret", "step", "align", "stack", "in", "on"))
             self.eat(":", "OP")
@@ -1119,6 +1123,8 @@ class Parser:
         ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
         contracts = self.parse_contract_clauses()
         calling = self.parse_calling_clause() if self.at("calling", "KW") else None
+        if self.at("for", "KW"):
+            self.err("expected `{` to start function body (place `for x86_64 { ... }` / `for arm64 asm { ... }` inside `{ ... }`)")
         body = self.parse_block(allow_tail=False)
         return FnDecl(name=name, idx_params=idx_params, params=params, ret=ret, contracts=contracts, calling=calling, body=body, extern_abi=ext, is_override=is_ovr, line=t.line)
 
@@ -1219,6 +1225,8 @@ class Parser:
 
     def parse_stmt(self, allow_tail=False):
         t = self.cur()
+        if t.kind == "KW" and t.val == "stack":
+            self.err("use `frame` or `frame(x86_64)` / `frame(arm64)` (not `stack`) to place a local variable on the stack")
         if t.kind == "KW" and t.val in ("frame", "let", "var"):
             storage = self.parse_storage() if self.at("frame", "KW") else None
             if self.maybe("let", "KW"):

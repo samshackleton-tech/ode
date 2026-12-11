@@ -695,6 +695,198 @@ extern "C" fn dogfood_entry(x: u64, y: u64) -> u64
                     self.assertIn(f"bad_dep_{lbl}.ode", str(cm.exception))
                     self.assertNotIn("root_caller.ode", str(cm.exception))
 
+    def test_11_crucible19_postmortem_fixes(self):
+        """Causal regression tests for every Crucible 19 postmortem compiler/diagnostic fix."""
+        # 1. Named constants in `requires`, nested `select`, prefix comprehension with named-spec `ensures`,
+        #    `&out` struct trace cleanliness, `inline fn` `&`/`&out` struct args, fixed-array -> slice coercion,
+        #    and `ensures result < K` refinement folding — dual-ISA, dual-verifier `shown`.
+        src = """
+const LIM: u64 = 100
+struct Pair { a: u64, b: u64, }
+
+spec fn pair_w(x: nat, k: nat) -> nat { if k == 0 { x + 1 } else { x + 2 } }
+spec fn zbyte(i: nat) -> nat { 0 }
+spec fn zeros16() -> [u8; 16] { [zbyte(i) for i in 0..16] }
+spec fn first_byte(b: &[u8]) -> nat { b[0] }
+
+inline fn copy_pair(dst: &out Pair, src: &Pair) {
+    dst.a := src.a
+    dst.b := src.b
+}
+
+fn fill_pair(out: &out Pair, x: trace u64) -> trace u64
+    requires x <= LIM
+    ensures out.a == pair_w(x, 0), out.b == pair_w(x, 1), result == 1, result < 4
+    stack(64)
+{
+    out.a := x + 1
+    out.b := x + 2
+    return 1
+}
+
+fn read_first(buf: &[trace u8]) -> trace u64<0..256>
+    requires buf.len >= 1
+    ensures result == first_byte(buf)
+    stack(32)
+{
+    return buf[0]
+}
+
+fn nested_sel(c: u64, x: u64) -> u64
+    requires x <= 2 * LIM
+    ensures result == if c == 0 { x } else if c == 1 { x + 1 } else { x + 2 }
+    stack(0)
+{
+    return select(c == 0, x, select(c == 1, x + 1, x + 2))
+}
+
+fn fill_zeros16(out: &out [u8; 16])
+    ensures out == zeros16()
+    stack(64)
+{
+    for i in 0..16
+        invariant out[0..i] == [0 for j in 0..i]
+    {
+        out[i] := 0
+    }
+}
+
+extern "C" fn c19_all_fixes(out: &out [u8; 16], fixed_in: &[trace u8; 16], x: trace u64) -> trace u64
+    requires x <= LIM
+    ensures out == zeros16(), result == (pair_w(x, 0) % 4096) + (pair_w(x, 1) % 4096) + 1
+    stack(512)
+{
+    frame(x86_64) var p: Pair
+    let ok = fill_pair(&out p, x)
+    var q: Pair
+    copy_pair(&out q, &p)
+    var scratch: [trace u8; 16] align(16)
+    fill_zeros16(&out scratch)
+    for i in 0..16
+        invariant out[0..i] == [0 for j in 0..i]
+    {
+        out[i] := 0
+    }
+    let fb: trace u64 = read_first(fixed_in)
+    let sb: trace u64 = scratch[0]
+    let nv: u64 = nested_sel(0, x)
+    let qa: trace u64 = q.a & 4095
+    let qb: trace u64 = q.b & 4095
+    if ok == 1 && qa >= 1 && nv <= LIM && fb < 256 && sb < 256 {
+        return qa + qb + ok
+    }
+    return qa + qb + ok
+}
+"""
+        _pack_both(src, "c19_all_fixes")
+
+        # 2. Negative regressions: mismatched prefix bounds, residual `ensures` inequalities,
+        #    field/spec-call in `requires`, `stack(arch)` in Ode 2.0, `const` without type,
+        #    `for arm64` before `{`, oblivious `&out` struct taint, and real call in `select` arm.
+        neg_cases = [
+            (
+                "mismatched_prefix_bound",
+                """
+spec fn zeros16() -> [u8; 16] { [0 for i in 0..16] }
+fn f(out: &out [u8; 16]) ensures out == zeros16() stack(0) {
+    for i in 0..16 invariant out[0..i] == [0 for j in 0..16] { out[i] := 0 }
+}
+""",
+                "must match left slice bound",
+            ),
+            (
+                "residual_ensures_ineq",
+                """
+struct Pair { a: u64, b: u64, }
+fn f(out: &out Pair) ensures out.a == 1, out.b == 2, out.a < 10 stack(0) { out.a := 1\n out.b := 2 }
+""",
+                "unsupported `ensures out.a < 10`",
+            ),
+            (
+                "field_read_in_requires",
+                """
+struct Pair { a: u64, b: u64, }
+fn f(p: &Pair) -> u64 requires p.a < 10 ensures result == 0 stack(0) { return 0 }
+""",
+                "struct field read `p.a` is not allowed in `requires`",
+            ),
+            (
+                "spec_call_in_requires",
+                """
+spec fn g(x: nat) -> nat { x + 1 }
+fn f(x: u64) -> u64 requires g(x) < 10 ensures result == 0 stack(0) { return 0 }
+""",
+                "call to `g(...)` is not allowed in `requires`",
+            ),
+            (
+                "missing_ret_ensures",
+                """
+fn f(out: &out [u8; 8]) -> u64 ensures out == [0 for i in 0..8] stack(0) {
+    for i in 0..8 invariant out[0..i] == [0 for j in 0..i] { out[i] := 0 }
+    return 0
+}
+""",
+                "must declare `ensures result == EXPR`",
+            ),
+            (
+                "stack_local_rejected",
+                """
+fn f() -> u64 ensures result == 0 stack(0) { stack(arm64) var x: u64 := 0\n return x }
+""",
+                "use `frame`",
+            ),
+            (
+                "stack_param_rejected",
+                """
+fn f(stack(x86_64) x: u64) -> u64 ensures result == x stack(0) { return x }
+""",
+                "use `frame`",
+            ),
+            (
+                "const_missing_type",
+                """
+const M = 42
+fn f() -> u64 ensures result == 0 stack(0) { return 0 }
+""",
+                "const M: u64",
+            ),
+            (
+                "for_arch_before_body",
+                """
+fn f() -> u64 ensures result == 0 stack(0) for arm64 { return 0 }
+""",
+                "expected `{` to start function body",
+            ),
+            (
+                "oblivious_out_struct_stays_oblivious",
+                """
+struct Pair { a: u64, b: u64, }
+spec fn pw(x: nat, k: nat) -> nat { x }
+fn mk(out: &out Pair, k: u64) ensures out.a == pw(k, 0), out.b == pw(k, 1) stack(0) { out.a := k\n out.b := k }
+fn f(k: u64) -> u64 ensures result == 0 stack(64) {
+    var p: Pair
+    mk(&out p, k)
+    if p.a == 0 { return 0 }
+    return 0
+}
+""",
+                "non-trace value(s): p",
+            ),
+            (
+                "select_real_call_names_callee",
+                """
+fn h(x: u64) -> u64 ensures result == x stack(0) { return x }
+fn f(c: u64, x: u64) -> u64 ensures result == x stack(0) { return select(c == 0, h(x), x) }
+""",
+                "`h(...)`",
+            ),
+        ]
+        for label, bad_src, want_sub in neg_cases:
+            with self.subTest(neg=label):
+                with self.assertRaises((ode2_parse.Ode2ParseErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr, ode_unified.UnifiedErr)) as cm:
+                    ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
+                self.assertIn(want_sub, str(cm.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

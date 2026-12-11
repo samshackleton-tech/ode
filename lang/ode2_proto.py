@@ -658,7 +658,7 @@ def _expand_inline_call(inl, args, inlines, counter, src, depth, consts=None, ta
         elif isinstance(a, IdentExpr) and a.name in inlines:
             other = inlines[a.name]
             lam_env[p.name] = LambdaExpr(params=other.params, ret=other.ret, contracts=other.contracts, body=other.body, line=other.line)
-        elif isinstance(p.ty.base, RefType) and p.ty.base.mode == "mut" and isinstance(a, RefExpr) and a.mode == "mut" and isinstance(a.expr, IdentExpr):
+        elif isinstance(p.ty.base, RefType) and isinstance(a, RefExpr) and a.mode == p.ty.base.mode and isinstance(a.expr, IdentExpr):
             val_env[p.name] = a.expr
         elif p.comptime:
             cv = eval_const_int(a, consts, src)
@@ -695,7 +695,10 @@ def _expand_expr_hoist(expr, inlines, counter, src, depth, hoisted, consts=None,
             stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth, consts=consts, target=target, fn_needs=fn_needs)
             hoisted.extend(stmts)
             if ret_expr is None:
-                raise Ode2ProtoErr(f"{src}: line {expr.line}: void `inline fn {inl.name}` used as a value")
+                raise Ode2ProtoErr(
+                    f"{src}: line {expr.line}: void `inline fn {inl.name}` (declared at line {inl.line}) used as a value "
+                    f"(call it as a standalone statement instead)"
+                )
             return ret_expr
         return CallExpr(callee=_expand_expr_hoist(expr.callee, inlines, counter, src, depth, hoisted, consts, target, fn_needs), args=new_args, line=expr.line)
     if isinstance(expr, BinExpr):

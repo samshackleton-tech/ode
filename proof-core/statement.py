@@ -204,19 +204,22 @@ def kinds_of(c, name, layouts={}):
     return kinds
 
 
-def linear_expr(e, num_args):
-    """Parse a linear integer combination of number parameters: returns (const, {name: coeff}) or None."""
+def linear_expr(e, num_args, consts=None, _seen=()):
+    """Parse a linear integer combination of number parameters (resolving non-shadowed integer constants):
+    returns (const, {name: coeff}) or None."""
     if e[0] == "num": return (e[1], {})
     if e[0] == "name" and e[1] in num_args: return (0, {e[1]: 1})
+    if e[0] == "name" and consts and e[1] in consts and e[1] not in _seen:
+        return linear_expr(consts[e[1]], num_args, consts, _seen + (e[1],))
     if e[0] == "bin" and e[1] in ("+", "-"):
-        a, b = linear_expr(e[2], num_args), linear_expr(e[3], num_args)
+        a, b = linear_expr(e[2], num_args, consts, _seen), linear_expr(e[3], num_args, consts, _seen)
         if a is None or b is None: return None
         sign = 1 if e[1] == "+" else -1
         c = dict(a[1])
         for k, v in b[1].items(): c[k] = c.get(k, 0) + sign * v
         return (a[0] + sign * b[0], c)
     if e[0] == "bin" and e[1] == "*":
-        a, b = linear_expr(e[2], num_args), linear_expr(e[3], num_args)
+        a, b = linear_expr(e[2], num_args, consts, _seen), linear_expr(e[3], num_args, consts, _seen)
         if a is None or b is None: return None
         if not a[1]: return (a[0] * b[0], {k: a[0] * v for k, v in b[1].items()})
         if not b[1]: return (b[0] * a[0], {k: b[0] * v for k, v in a[1].items()})
@@ -479,7 +482,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
                 and 0 <= e[2][3][1] <= e[3][1] and (e[3][1] - e[2][3][1]) // e[2][2][2][1] < 2 ** 64 - 1):
             out.append(f"below {e[2][2][3][1]} {(e[3][1] - e[2][3][1]) // e[2][2][2][1] + 1}")
         elif e[0] == "bin" and e[1] == "==":
-            la, lb = linear_expr(e[2], num_args), linear_expr(e[3], num_args)
+            la, lb = linear_expr(e[2], num_args, consts), linear_expr(e[3], num_args, consts)
             if la is None or lb is None:
                 raise SystemExit(
                     f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet: "
@@ -492,7 +495,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
                 pairs = " ".join(f"{a} {cs[a]}" for a, _ in c["args"] if cs.get(a, 0) != 0)
                 out.append(f"linpre {k}" + (f" {pairs}" if pairs else ""))
         elif e[0] == "bin" and e[1] in ("<=", "<", ">=", ">"):
-            la, lb = linear_expr(e[2], num_args), linear_expr(e[3], num_args)
+            la, lb = linear_expr(e[2], num_args, consts), linear_expr(e[3], num_args, consts)
             if la is None or lb is None:
                 raise SystemExit(
                     f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet: "

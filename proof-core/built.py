@@ -25,7 +25,9 @@ def _up_to_date(target, targets):
         if not os.path.isfile(p): return False
         bin_mtimes.append(os.path.getmtime(p))
     stamp = _stamp(target)
-    ref_mtime = os.path.getmtime(stamp) if os.path.isfile(stamp) else min(bin_mtimes)
+    ref_mtime = min(bin_mtimes)
+    if os.path.isfile(stamp):
+        ref_mtime = min(ref_mtime, os.path.getmtime(stamp))
     for name in os.listdir(HERE):
         if name.endswith(".lean") or name in ("lakefile.toml", "lean-toolchain", "lake-manifest.json"):
             if os.path.getmtime(os.path.join(HERE, name)) > ref_mtime:
@@ -36,7 +38,7 @@ def _up_to_date(target, targets):
 def built(target):
     """`lake build TARGET`, once; AssertionError with lake's last words where it does not build."""
     if target in _DONE or os.environ.get("ODE_LEAN_BUILT"): return
-    targets = [target] + (["odeprove"] if target == "odeverify" else [])
+    targets = [target] + (["odeprove", "odespec"] if target == "odeverify" else [])
     if _up_to_date(target, targets):
         _DONE.add(target)
         return

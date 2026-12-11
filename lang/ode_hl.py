@@ -391,9 +391,9 @@ class HLLower:
                                     if not (dec_vars & tail_written):
                                         dv = sorted(dec_vars)[0]
                                         raise HLErr(
-                                            f"{self.src}: line {bst.line}: `join maintains` appears after updating loop "
+                                            f"{self.src}: line {bst.line}: `join invariant` appears after updating loop "
                                             f"`decreases` variable `{dv}`, which forgets `{dv} < {dv}_entry` at the `while` "
-                                            f"back-edge; move `{dv}`'s decrement after `join maintains`, or place `join maintains` before updating `{dv}`"
+                                            f"back-edge; move `{dv}`'s decrement after `join invariant`, or place `join invariant` before updating `{dv}`"
                                         )
                                 if _written_vars([bst]) & dec_vars:
                                     seen_dec_write = True
@@ -1443,8 +1443,8 @@ class HLLower:
         if call.name in self.spec_def_names and (self.fn_names is None or call.name not in self.fn_names):
             shown = self.spec_def_names[call.name]
             raise HLErr(
-                f"{self.src}: line {call.line}: `{self.fn_name}` calls `{shown}`, which is a specification `def`: "
-                f"executable code calls only `fn`s — write a `fn` that computes it with `returns {shown}(...)` and call that"
+                f"{self.src}: line {call.line}: `{self.fn_name}` calls `{shown}`, which is a specification `spec fn`: "
+                f"executable code calls only `fn`s — write a `fn` that computes it with `ensures result == {shown}(...)` and call that"
             )
         c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
         arg_regs = self.callee_arg_regs.get(call.name, c_abi_regs)
@@ -1959,7 +1959,7 @@ class HLLower:
                     base_tok = re.sub(r"\$\d+$", "", tok)
                     raise HLErr(
                         f"{self.src}: line {line}: vector `stack var {base_tok}: {vty}` cannot be named directly "
-                        f"in scalar `maintains`/`writes`/`decreases`/`join` clauses"
+                        f"in scalar `invariant`/`decreases`/`join invariant` clauses"
                     )
             return tok
         return re.sub(r"(?<![\w$.])[A-Za-z_]\w*(?:\$\d+)?(?![\w$])", repl, expr_str)
@@ -2153,12 +2153,12 @@ class HLLower:
             m_run = re.match(r"\s*([A-Za-z_]\w*)\s*\[[^\]]*\.\.[^\]]*\]\s*==?(?!=)", mf)
             if m_run:
                 raise HLErr(
-                    f"{self.src}: line {line}: `maintains` does not say what is written (`{mf.strip()}`): that is a loop's "
-                    f"`writes` clause, `writes {m_run.group(1)}[.. j] = f(args)`, and a `join` does not carry it"
+                    f"{self.src}: line {line}: `invariant` prefix syntax mismatch (`{mf.strip()}`): "
+                    f"write `invariant {m_run.group(1)}[0..j] == f(args)[0..j]` (a `join invariant` cannot carry a prefix write)"
                 )
             if _has_top_level_op(mf, "||"):
                 raise HLErr(
-                    f"{self.src}: line {line}: `maintains` cannot use `||` (`{mf.strip()}`); "
+                    f"{self.src}: line {line}: `invariant` cannot use `||` (`{mf.strip()}`); "
                     f"write linear bounds instead (for example `0 <= x, x <= 1` instead of `x == 0 || x == 1`)"
                 )
             for part in _split_top_level_and(mf):
@@ -2166,14 +2166,13 @@ class HLLower:
                     continue
                 if _has_top_level_op(part, "!="):
                     raise HLErr(
-                        f"{self.src}: line {line}: `maintains` cannot state `!=` (`{part}`); "
+                        f"{self.src}: line {line}: `invariant` cannot state `!=` (`{part}`); "
                         f"for 0/1 flags write `== 0` (instead of `!= 1`) or `>= 1` (instead of `!= 0`); "
-                        f"`maintains` accepts `==`, `<=`, `<`, `>=`, `>` (and `join`/loops already inherit `!=` facts automatically from earlier `if x == c {{ return ... }}` guards)"
+                        f"`invariant` accepts `==`, `<=`, `<`, `>=`, `>` (and `join`/loops already inherit `!=` facts automatically from earlier `if x == c {{ return ... }}` guards)"
                     )
                 if _has_top_level_single_eq(part):
                     raise HLErr(
-                        f"{self.src}: line {line}: `maintains` uses `==` for equality, not single `=` (`{part}`); "
-                        f"single `=` is only for `ensures` and `writes`"
+                        f"{self.src}: line {line}: `invariant` uses `==` for equality, not single `=` (`{part}`)"
                     )
                 sub_part = self._subst_spec_vars(part, line=line, used_slots=used_slots)
                 self._validate_spec_expr("maintains", part, sub_part, line)
@@ -2337,7 +2336,7 @@ class HLLower:
             elif re.search(r"\.u(?:32|64|32x4|32x16)\s*\(", raw_s):
                 hint = (
                     "; `.u32(...)`/`.u64(...)` are code memory accessors, not specification syntax — "
-                    "load the word into a scalar local in code and relate that local in `maintains`"
+                    "load the word into a scalar local in code and relate that local in `invariant`"
                 )
             elif re.search(r"(?<![=!<>])=(?!=)", raw_s):
                 hint = "; use `==` for equality inside specification expressions, not single `=`"
@@ -2935,29 +2934,23 @@ def say_without_a_register(first, moved, then=None, over_stack=None):
     n = len(moved)
     out = list(info["head"])
     listed = [
-        (f"    line {line}: `stack({arch}) {name}: {ptypes.get(name, 'u64')}`" if role == "param"
-         else f"    line {line}: `stack({arch}) {role} {name}`")
+        (f"    line {line}: `frame({arch}) {name}: ...`" if role == "param"
+         else f"    line {line}: `frame({arch}) {role} {name}`")
         for name, line, role in sorted(moved, key=lambda m: (m[1], m[0]))
     ]
-    grouped_names = []
-    for name, _line, _role in sorted(moved, key=lambda m: (m[1], m[0])):
-        if name not in grouped_names:
-            grouped_names.append(name)
-    grouped_decl = f"stack({arch}) " + ", ".join(grouped_names) if grouped_names else ""
     fix = info["fix"]
     if over_stack is not None:
         need, has = over_stack
         at = ", ".join(str(line) for line in sorted(m[1] for m in moved))
         out.append(f"  {n} variable{'s' if n != 1 else ''} of fn `{fn}` {'have' if n != 1 else 'has'} no register, and its stack has no "
                    f"room for that many: with the {n} least used on the stack (line{'s' if n != 1 else ''} {at}) it needs {need} bytes, "
-                   f"and its contract says `stack {has}`")
+                   f"and its contract says `stack({has})`")
         fix = [f for f in fix if f[0] in ("narrow", "split", "no-room")]
     elif then is None:
         out.append(f"  {n} declaration{'s' if n != 1 else ''} on the stack make{'' if n != 1 else 's'} every variable of fn `{fn}` fit "
                    f"(checked by lowering it so):")
         out += listed
-        fix = [("write", f"    - add one line at the top of fn `{fn}`: `{grouped_decl}` "
-                         f"(or write `stack({arch}) ` before each declaration above)")] + _or([f for f in fix if f[0] != "example"])
+        fix = [("write", f"    - write `frame({arch}) ` before each declaration above")] + _or([f for f in fix if f[0] != "example"])
     elif getattr(then, "no_register", None) is not None and any(c not in moved for c in then.no_register["movable"]):
         out.append(f"  with {n} declarations on the stack there are still variables of fn `{fn}` without a register: "
                    f"it has to hold fewer values at a time")
@@ -2975,8 +2968,7 @@ def say_without_a_register(first, moved, then=None, over_stack=None):
         out += listed
         out.append("  with them there, the compiler stops at:")
         out += ["    " + line for line in str(then).split("\n")]
-        fix = [("write", f"    - add `{grouped_decl}` at the top of fn `{fn}` (or write `stack({arch}) ` before each declaration above), "
-                         f"and see to what the compiler then stops at")] \
+        fix = [("write", f"    - write `frame({arch}) ` before each declaration above, and see to what the compiler then stops at")] \
             + _or([f for f in fix if f[0] != "example"])
     return "\n".join(out + ["  how to fix:"] + [text for _, text in fix])
 

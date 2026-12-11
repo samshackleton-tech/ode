@@ -647,10 +647,17 @@ def _append_repair_turn(
     history_mode: str,
     assistant_content: str,
     user_content: str,
+    retained_loads: list[str] | None = None,
 ) -> list[dict]:
-    """Append one repair round, compacting earlier turns when `history_mode == 'latest'`."""
+    """Append one repair round, compacting earlier turns when `history_mode == 'latest'`
+    while preserving any experience files loaded on later rounds."""
     if history_mode == "latest":
         messages = list(messages[:base_prefix_len])
+        if retained_loads:
+            messages.append({
+                "role": "user",
+                "content": "Retained experience files loaded during repair:\n\n" + "\n\n".join(retained_loads),
+            })
         if len(prior_round_notes) > 1:
             messages.append({
                 "role": "user",
@@ -782,7 +789,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
             or "writes a run of bytes for its caller and does more" in low
             or "a called function is given to write what is not whole words" in low):
         return "call_write_contract"
-    if "what a called function" in low:
+    if "what a called function" in low or "a called function is given a run of bytes" in low:
         return "call_contract_args"
     if ("a use of a definition can only be said to be equal to a number" in low
             or "can only say a definition equals" in low
@@ -814,6 +821,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
                 ("line " in low and ":" in low)
                 or "every ode function must have a contract" in low
                 or "which is a specification `def`" in low
+                or "which is a specification `spec fn`" in low
                 or "no `fn` implementation found for target" in low
                 or "does not fit" in low
                 or "hlerr" in low or "unifiederr" in low or "specerr" in low
@@ -1447,11 +1455,14 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
              experience_files: dict[str, str] | None = None,
              experience_mode: str = "prompt", max_exp_loads: int = 3,
              gen_sem: threading.BoundedSemaphore | None = None,
-             submitted_utc: str | None = None) -> dict:
+             submitted_utc: str | None = None,
+             submitted_mono: float | None = None) -> dict:
+    t_sub = submitted_mono if submitted_mono is not None else time.monotonic()
     gen_sem_box = [False]
     if gen_sem is not None:
         gen_sem.acquire()
         gen_sem_box[0] = True
+    queue_wait_s = round(max(0.0, time.monotonic() - t_sub), 2)
     try:
         return _run_cell_inner(
             task, model, target, args, api_key, budget, out_dir, prover_sem,
@@ -1459,6 +1470,7 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
             experience_mode=experience_mode, max_exp_loads=max_exp_loads,
             gen_sem=gen_sem, gen_sem_box=gen_sem_box,
             submitted_utc=submitted_utc,
+            queue_wait_s=queue_wait_s,
         )
     finally:
         if gen_sem is not None and gen_sem_box[0]:
@@ -1473,13 +1485,15 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     experience_mode: str = "prompt", max_exp_loads: int = 3,
                     gen_sem: threading.BoundedSemaphore | None = None,
                     gen_sem_box: list[bool] | None = None,
-                    submitted_utc: str | None = None) -> dict:
+                    submitted_utc: str | None = None,
+                    queue_wait_s: float = 0.0) -> dict:
     arm_tag = f"__{arm}" if arm else ""
     cell_id = f"{task['id']}__{slug(model.split('/')[-1])}__{target}{arm_tag}"
     _log(f"[start] {cell_id}")
     t_cell_start = time.monotonic()
     consec_trunc = 0
     exp_load_turns = 0
+    retained_loads: list[str] = []
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": build_initial_user_prompt(task, target, experience_text=experience_text)},
@@ -1496,6 +1510,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
         "expected_contract_id": expected_contract_id_for(task, target),
         "submitted_utc": submitted_utc or started,
         "started_utc": started,
+        "queue_wait_s": queue_wait_s,
         "dual_verified": False,
         "strict_pass": False,
         "rounds_to_pass": None,
@@ -1615,6 +1630,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                             resp_parts.append(f"\nYou may `LOAD` more files ({rem_loads} load turn(s) remaining) or emit your complete ```ode ... ``` implementation now.")
                         else:
                             resp_parts.append("\nNo load turns remaining; emit your complete ```ode ... ``` implementation now.")
+                        l_rtok, l_ctok = _extract_usage_details(usage)
                         cell["experience_loads"].append({
                             "before_round": rnum,
                             "load_turn": exp_load_turns,
@@ -1629,13 +1645,20 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                             "first_reasoning_s": usage.get("first_reasoning_s"),
                             "first_content_s": usage.get("first_content_s"),
                             "provider_name": usage.get("provider_name"),
+                            "prompt_tokens": usage.get("prompt_tokens"),
+                            "completion_tokens": usage.get("completion_tokens"),
+                            "reasoning_tokens": l_rtok,
+                            "cached_tokens": l_ctok,
                             "cost_usd": round(cost, 4),
                         })
                         _log(f"[load]  {cell_id} R{rnum} L{exp_load_turns}: loaded={loaded_names} ({loaded_bytes} B, {api_s:.1f}s, ${cost:.3f})")
+                        resp_text = "\n".join(resp_parts)
                         messages.append({"role": "assistant", "content": reply})
-                        messages.append({"role": "user", "content": "\n".join(resp_parts)})
+                        messages.append({"role": "user", "content": resp_text})
                         if rnum == 1:
                             base_prefix_len = len(messages)
+                        elif loaded_names:
+                            retained_loads.append(resp_text)
                         continue
                 break
             if api_failed:
@@ -1845,7 +1868,11 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 rec["audit_rc"] = rc_a
                 rec["audit_s"] = round(dt_a, 3)
                 rec["verify2_s"] = round(v2_s, 3)
+                rec["verify2_pass"] = v2_ok
+                rec["verify2_detail"] = v2_msg
                 rec["native_s"] = dt_nat
+                rec["native_status"] = nat_st
+                rec["native_detail"] = nat_det
                 rec["advise_s"] = dt_adv
                 if audit_shown:
                     metrics = parse_audit_metrics(out_a_txt)
@@ -2030,7 +2057,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 f"Tool output:\n```\n{fb_send}\n```\n\n"
                 f"{next_action}"
             )
-            messages = _append_repair_turn(messages, base_prefix_len, prior_round_notes, history_mode, asst_msg, usr_msg)
+            messages = _append_repair_turn(
+                messages, base_prefix_len, prior_round_notes, history_mode, asst_msg, usr_msg,
+                retained_loads=retained_loads,
+            )
 
         if not cell["strict_pass"] and last_ode:
             (out_dir / f"{cell_id}.last.ode").write_text(last_ode, encoding="utf-8")
@@ -2879,7 +2909,7 @@ def main(argv=None) -> int:
             futs.append(
                 ex.submit(
                     run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
-                    exp_txt, exp_files, exp_m, 3, gen_sem, utc_now(),
+                    exp_txt, exp_files, exp_m, 3, gen_sem, utc_now(), time.monotonic(),
                 )
             )
         for fut in concurrent.futures.as_completed(futs):

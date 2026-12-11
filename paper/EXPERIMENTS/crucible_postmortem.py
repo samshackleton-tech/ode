@@ -648,8 +648,8 @@ def format_selfload_audit_markdown(sa: dict) -> str:
         "### Self-Load Experience Audit (`exp_selfload` vs `exp_prompt`)",
         f"- **Matched pairs:** {sa['matched_prompt_pairs']} | "
         f"**Passes:** `exp_selfload` {sa['selfload_passes']}/{sa['n_selfload_cells']} vs `exp_prompt` {sa['prompt_passes']}/{sa['matched_prompt_pairs']} | "
-        f"**Latency:** `exp_selfload` faster on {sa['selfload_faster_pairs']}/{sa['matched_prompt_pairs']} pairs "
-        f"({sa['selfload_mean_s']}s vs {sa['prompt_mean_s']}s mean)",
+        f"**Latency:** `exp_selfload` faster on {sa['selfload_faster_pairs']}/{sa['matched_prompt_pairs']} pairs by active wall time "
+        f"(API+tool mean: {sa['selfload_mean_s']}s vs {sa['prompt_mean_s']}s)",
         f"- **Zero-file loads (`[]`):** {len(sa['zero_load_cells'])}/{sa['n_selfload_cells']}"
         + (f" ({', '.join(f'`{c}`' for c in sa['zero_load_cells'])})" if sa["zero_load_cells"] else ""),
         f"- **Skipped `field_notes.md`:** {len(sa['skipped_field_notes'])}/{sa['n_selfload_cells']}",

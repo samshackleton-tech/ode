@@ -1481,16 +1481,16 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
             extra_note = (
                 f"NOTE: prover {q_str} ({n_splits} branch/select splits in `{orig_sym}`); last open obligation above (not a counterexample). "
                 f"Many `select`s or branches one after another in one function multiply the paths the proof goes through: "
-                f"move repeated per-element checks into a small helper `fn` with its own `returns`/`ensures` contract "
-                f"(Ode's fast calling convention keeps helper calls cheap), or insert a `join maintains ...` merge point. "
+                f"move repeated per-element checks into a small helper `fn` with its own `ensures` contract "
+                f"(Ode's fast calling convention keeps helper calls cheap), or insert a `join invariant ...` merge point. "
                 f"For 0/1 validity flags, prefer bitwise `ok := ok & flag` or `bad := bad | err` "
                 f"(1 instruction, 0 path splits) over chained `select`."
             )
         else:
             extra_note = (
                 f"NOTE: prover {q_str}; last open obligation above (not a counterexample). "
-                f"Inspect the open obligation above — add the missing loop invariant/fact or factor a repeated step "
-                f"into a helper `fn` with its own `returns`/`ensures` contract."
+                f"Inspect the open obligation above — add the missing loop `invariant` or factor a repeated step "
+                f"into a helper `fn` with its own `ensures` contract."
             )
     elif prove.BOTH_SEARCHES in msg:
         # (what the quick search's note says of helping the proof; the offer to search longer has been taken)
@@ -1504,9 +1504,9 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         extra_note = (
             f"NOTE: the prover's quick search stopped early, and its long search found no proof either{split_msg}.\n"
             "What did you mean here, and how should I prove this step?\n"
-            "  If the code or loop invariant needs help: add the missing bound/equation to `maintains`, "
-            "insert a `join maintains ...` merge point, or move repeated checks into a small helper `fn` "
-            f"whose contract `returns` the specification's `def`.{bitop_tip}"
+            "  If the code or loop invariant needs help: add the missing bound/equation to `invariant`, "
+            "insert a `join invariant ...` merge point, or move repeated checks into a small helper `fn` "
+            f"whose contract has `ensures result == ...` for the specification's `spec fn`.{bitop_tip}"
         )
     elif reason.lstrip().startswith("need "):
         n_splits = _count_cond_splits(info)
@@ -1514,9 +1514,9 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
             extra_note = (
                 f"NOTE: {n_splits} branch/select splits in `{orig_sym}` multiply proof paths.\n"
                 "What did you mean here, and how should I prove this step?\n"
-                "  If the code or loop invariant needs help: add the missing bound/equation to `maintains`, "
-                "insert a `join maintains ...` merge point, or move repeated checks into a small helper `fn` "
-                "whose contract `returns` the specification's `def`."
+                "  If the code or loop invariant needs help: add the missing bound/equation to `invariant`, "
+                "insert a `join invariant ...` merge point, or move repeated checks into a small helper `fn` "
+                "whose contract has `ensures result == ...` for the specification's `spec fn`."
             )
     also_out = []
     sp_all = None
@@ -1794,13 +1794,13 @@ def pack_verified(
                 pretty = (parsed.get("pretty_names") or {}).get(csym, csym)
                 spec_defs = set()
                 for raw_def in parsed.get("spec_defs") or ():
-                    dm = re.match(r"^\s*(?:def|machine)\s+([A-Za-z_]\w*)\b", raw_def or "")
+                    dm = re.match(r"^\s*spec\s+fn\s+([A-Za-z_]\w*)\b", raw_def or "")
                     if dm:
                         spec_defs.add(dm.group(1))
                 if csym in spec_defs:
                     raise ValueError(
-                        f"{source_path}: `{name}` calls `{pretty}`, which is a specification `def`: the code calls "
-                        f"only `fn`s. Write a `fn` that computes it, with a contract that `returns {pretty}(...)`, "
+                        f"{source_path}: `{name}` calls `{pretty}`, which is a specification `spec fn`: the code calls "
+                        f"only `fn`s. Write a `fn` that computes it, with a contract that `ensures result == {pretty}(...)`, "
                         f"and call that"
                     )
                 raise ValueError(

@@ -767,8 +767,8 @@ def allocate_vars(self):
         ex_p = cold_candidates[0]
         fix = [
             ("example",
-             f"    - declare a parameter directly on the stack in the signature: "
-             f"`stack({self.arch}) {ex_p}: {param_raw_ty[ex_p]}`"),
+             f"    - declare a parameter on the stack in the signature: "
+             f"`frame({self.arch}) {ex_p}: ...`"),
             ("split", "    - or pass fewer parameters across the call / split into a smaller helper `fn`"),
         ]
         weight = _use_weights(self.stmts)
@@ -906,7 +906,7 @@ def allocate_vars(self):
             cn = call_origin[nm][0] if nm in call_origin else "f"
             lines.append(
                 f"  nested-call temporary: the return value of `{cn}(...)` is live across another call "
-                f"(e.g. `outer({cn}(...), g(...))`); bind `stack({self.arch}) let t := {cn}(...)` in a separate statement before the outer call"
+                f"(e.g. `outer({cn}(...), g(...))`); bind `frame({self.arch}) let t = {cn}(...)` in a separate statement before the outer call"
             )
         if across_call:
             callees = sorted({c.name for c in self.var_crossed_calls.get(nm, ())})
@@ -917,7 +917,7 @@ def allocate_vars(self):
             )
         is_vec = ty in ("u32x4", "u32x16")
         if is_vec and nm in proof_vars:
-            lines.append(f"  proof-clause constraint: vector `{disp}` cannot be named as a `stack var` in linear proof clauses")
+            lines.append(f"  proof-clause constraint: vector `{disp}` cannot be named as a `frame var` in linear proof clauses")
         elif is_vec and nm in loop_mut_pre:
             lines.append(f"  loop-frame constraint: vector `{disp}` is declared before a runtime loop and written inside it")
         safe_live = []
@@ -946,7 +946,7 @@ def allocate_vars(self):
                     tags.append("buffer parameter" if getattr(self, "param_types", {}).get(vnm) == "bytes" else "parameter")
                     safe_param.append(_pretty_var(vnm))
                 elif can_spill_v:
-                    tags.append("safe for stack var")
+                    tags.append("safe for frame var")
                     safe_live.append((_pretty_var(vnm), vty))
                 vdisp = _pretty_var(vnm) + (" (inlined)" if vnm.startswith("__inl_") else "")
                 t_str = f" [{'; '.join(tags)}]" if tags else ""
@@ -960,12 +960,12 @@ def allocate_vars(self):
             if rem_stk < delta_stk:
                 can_use_stack = False
                 lines.append(
-                    f"  stack budget constraint: {cur_stk} B already used of explicit `stack {stack_budget}` "
+                    f"  stack budget constraint: {cur_stk} B already used of explicit `stack({stack_budget})` "
                     f"({max(0, rem_stk)} B remaining after callee-saves/frame overhead; a `{ty}` stack slot needs +{delta_stk} B -> {next_stk} B > {stack_budget} B)"
                 )
             else:
                 lines.append(
-                    f"  stack budget: {cur_stk} B used of explicit `stack {stack_budget}` "
+                    f"  stack budget: {cur_stk} B used of explicit `stack({stack_budget})` "
                     f"({rem_stk} B remaining; a `{ty}` stack slot uses +{delta_stk} B -> {next_stk} B)"
                 )
         # What to do about it, each with what kind of advice it is: a report that gives the declarations to
@@ -978,31 +978,30 @@ def allocate_vars(self):
                           and not nm.startswith(("__inl_", "__call_")) and nm not in for_counters)
         if not can_use_stack:
             fix.append(("no-room",
-                f"    - do NOT add another `stack var` here (the fixed `stack {stack_budget}` budget has only {max(0, stack_budget - cur_stk)} B left); "
+                f"    - do NOT add another `frame` local here (the fixed `stack({stack_budget})` budget has only {max(0, stack_budget - cur_stk)} B left); "
                 f"reduce simultaneously live variables or stage computations sequentially"
             ))
         elif safe_live:
             eg_nm, eg_ty = safe_live[-1]
             fix.append(("example",
                 f"    - or move a live local variable to the stack"
-                + ("" if eg_ty in ("u32x4", "u32x16") else " (a scalar `stack var` works in loops, across `join`, and in `maintains`)")
-                + f": `stack({self.arch}) var {eg_nm}: {eg_ty} := ...`"
+                + ("" if eg_ty in ("u32x4", "u32x16") else " (a scalar `frame var` / `frame let` works in loops, across `join`, and in `invariant`)")
+                + f": `frame({self.arch}) var {eg_nm}: {eg_ty} := ...`"
             ))
         elif safe_param:
             eg_p = safe_param[0]
-            eg_pty = param_raw_ty.get(eg_p, "u64")
             fix.append(("parameter",
-                f"    - or declare a parameter directly on the stack in the signature: "
-                f"`stack({self.arch}) {eg_p}: {eg_pty}`"
+                f"    - or declare a parameter on the stack in the signature: "
+                f"`frame({self.arch}) {eg_p}: ...`"
             ))
         elif can_spill_self:
             fix.append(("example",
                 f"    - or declare `{disp}` explicitly on the stack: "
-                f"`stack({self.arch}) var {disp}: {ty} := ...` (or `stack var {disp}: {ty} := ...`)"
+                f"`frame({self.arch}) var {disp}: {ty} := ...` (or `frame var {disp}: {ty} := ...`)"
             ))
         else:
             fix.append(("none",
-                "    - note: none of the live locals above can become a `stack var`; "
+                "    - note: none of the live locals above can become a `frame var`; "
                 "factor the call or shorten live ranges across the call"
             ))
         if self.arch == "x86_64" and can_use_stack and (safe_live or safe_param or can_spill_self):
@@ -1010,7 +1009,7 @@ def allocate_vars(self):
                 f"    - note: `x86_64` has fewer registers for variables ({len(X86_CALLER_POOL) + len(X86_CALLEE_SAVED)} scalars, "
                 f"{len(X86_CALLEE_SAVED)} of them kept across any call; {len(vec4_pool_all)} `xmm`) than `arm64` "
                 f"({len(ARM_CALLER_POOL) + 1 + len(ARM_CALLEE_SAVED)} scalars, {len(ARM_CALLEE_SAVED)} kept across any call; 22 NEON); "
-                "`stack(x86_64) var` (or `stack(x86_64)` on a parameter) frees registers on x86-64 with zero cost on arm64"
+                "`frame(x86_64) var` (or `frame(x86_64)` on a parameter) frees registers on x86-64 with zero cost on arm64"
             ))
         # The declarations that `stack` can be written before to make room: this one, and those alive with it
         # in a register it could have; locals before parameters (least used first, then declaration order).
@@ -1173,7 +1172,7 @@ def allocate_vars(self):
                 raise HLErr(
                     f"{self.src}: line {line}: vector variable `{role} {nm}: u32x4` is live across call(s) "
                     f"({crossed_names}) on {self.arch}, where vector registers are caller-saved; "
-                    f"declare `stack({self.arch}) {role} {nm}: u32x4` so it is preserved across the call"
+                    f"declare `frame({self.arch}) {role} {nm}: u32x4` so it is preserved across the call"
                 )
             vreg = next((r for r in vec4_pool_all if r not in forbidden), None)
             if vreg is not None:
@@ -1194,7 +1193,7 @@ def allocate_vars(self):
                 raise HLErr(
                     f"{self.src}: line {line}: vector variable `{role} {nm}: u32x16` is live across call(s) "
                     f"({crossed_names}) on {self.arch}, where vector registers are caller-saved; "
-                    f"declare `stack({self.arch}) {role} {nm}: u32x16` so it is preserved across the call"
+                    f"declare `frame({self.arch}) {role} {nm}: u32x16` so it is preserved across the call"
                 )
             self.uses_zmm = True
             vreg = next((r for r in vec16_pool_all if r not in forbidden), None)

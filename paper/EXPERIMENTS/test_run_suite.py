@@ -1590,6 +1590,33 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(sl["selfload_mean_wall_s"], 106.0)
         self.assertEqual(sl["prompt_mean_wall_s"], 120.0)
 
+    def test_c19_classifier_and_retained_loads(self):
+        # 1. Primary refusal `a called function is given a run of bytes...` classifies as call_contract_args
+        #    even when secondary place/arithmetic diagnostics follow in `Also refused in other functions`.
+        diag = (
+            "refused in reduce_pack (x25519.ode:166, pc +0x70):\n"
+            "  a called function is given a run of bytes that is no part of a run of bytes this function was given\n"
+            "\nalso, other functions in this file also fail proof\n"
+            "  - fe_norm: need entail\n"
+            "  - ladder: at the place 100 a local buffer was modified\n"
+        )
+        self.assertEqual(run_suite.classify_failure("pack", diag, 1), "call_contract_args")
+
+        # 2. Late-round LOAD files are retained across `history_mode == 'latest'` trimming.
+        base = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        msgs = run_suite._append_repair_turn(
+            base + [{"role": "assistant", "content": "R1"}, {"role": "user", "content": "F1"}],
+            base_prefix_len=2,
+            prior_round_notes=["R1: err", "R2: err"],
+            history_mode="latest",
+            assistant_content="R2",
+            user_content="F2",
+            retained_loads=["### `examples/pair.ode`\n```ode\nfn p() {}\n```"],
+        )
+        joined = "\n".join(m["content"] for m in msgs)
+        self.assertIn("examples/pair.ode", joined)
+        self.assertIn("R2", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

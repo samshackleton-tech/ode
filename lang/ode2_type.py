@@ -282,24 +282,84 @@ def _check_old_usage(expr, mut_params, in_ensures, src):
             _check_old_usage(e, mut_params, in_ensures, src)
 
 
-def _expr_has_call(expr):
+def _first_real_call(expr):
+    """Return the callee name of the first real runtime function call inside `expr`, or None."""
     if expr is None:
-        return False
+        return None
     if isinstance(expr, CallExpr):
-        if isinstance(expr.callee, IdentExpr) and expr.callee.name in ("u8", "u16", "u32", "u64", "lo", "hi"):
-            return any(_expr_has_call(a) for a in expr.args)
+        if isinstance(expr.callee, IdentExpr) and expr.callee.name in ("select", "u8", "u16", "u32", "u64", "bool", "nat", "lo", "hi"):
+            for a in expr.args:
+                hit = _first_real_call(a)
+                if hit is not None:
+                    return hit
+            return None
         if isinstance(expr.callee, FieldExpr) and expr.callee.field in ("u32", "u64", "u32x4", "u32x16"):
-            return any(_expr_has_call(a) for a in expr.args)
-        return True
+            hit = _first_real_call(expr.callee.base)
+            if hit is not None:
+                return hit
+            for a in expr.args:
+                hit = _first_real_call(a)
+                if hit is not None:
+                    return hit
+            return None
+        if isinstance(expr.callee, IdentExpr):
+            return expr.callee.name
+        if isinstance(expr.callee, FieldExpr):
+            return expr.callee.field
+        return "<call>"
     if isinstance(expr, BinExpr):
-        return _expr_has_call(expr.lhs) or _expr_has_call(expr.rhs)
+        return _first_real_call(expr.lhs) or _first_real_call(expr.rhs)
     if isinstance(expr, UnaryExpr):
-        return _expr_has_call(expr.expr)
+        return _first_real_call(expr.expr)
     if isinstance(expr, IndexExpr):
-        return _expr_has_call(expr.base) or _expr_has_call(expr.idx)
+        return _first_real_call(expr.base) or _first_real_call(expr.idx)
     if isinstance(expr, FieldExpr):
-        return _expr_has_call(expr.base)
-    return False
+        return _first_real_call(expr.base)
+    return None
+
+
+def _expr_has_call(expr):
+    return _first_real_call(expr) is not None
+
+
+def _oblivious_names(expr, clean_vars, structs, fn_trace_ret):
+    """Collect variable names inside `expr` that are not trace-authorized (for clear diagnostics)."""
+    out = []
+    def walk(e):
+        if e is None or isinstance(e, (IntLit, BoolLit)):
+            return
+        if isinstance(e, IdentExpr):
+            if e.name not in clean_vars and e.name not in out:
+                out.append(e.name)
+            return
+        if isinstance(e, UnaryExpr):
+            walk(e.expr); return
+        if isinstance(e, RefExpr):
+            if e.mode != "out":
+                walk(e.expr)
+            return
+        if isinstance(e, BinExpr):
+            walk(e.lhs); walk(e.rhs); return
+        if isinstance(e, FieldExpr):
+            if e.field != "len":
+                walk(e.base)
+            return
+        if isinstance(e, IndexExpr):
+            walk(e.base); walk(e.idx); return
+        if isinstance(e, SliceExpr):
+            walk(e.base); walk(e.lo); walk(e.hi); return
+        if isinstance(e, CallExpr):
+            if isinstance(e.callee, FieldExpr) and e.callee.field in ("u32", "u64", "u32x4", "u32x16"):
+                walk(e.callee.base)
+            for a in e.args:
+                if isinstance(a, RefExpr) and a.mode == "out":
+                    continue
+                walk(a)
+            return
+        if isinstance(e, ListExpr):
+            for x in e.elems: walk(x)
+    walk(expr)
+    return out
 
 
 def _expr_is_trace_clean(expr, clean_vars, structs, fn_trace_ret):
@@ -311,6 +371,8 @@ def _expr_is_trace_clean(expr, clean_vars, structs, fn_trace_ret):
     if isinstance(expr, UnaryExpr):
         return _expr_is_trace_clean(expr.expr, clean_vars, structs, fn_trace_ret)
     if isinstance(expr, RefExpr):
+        if expr.mode == "out":
+            return True
         return _expr_is_trace_clean(expr.expr, clean_vars, structs, fn_trace_ret)
     if isinstance(expr, BinExpr):
         return _expr_is_trace_clean(expr.lhs, clean_vars, structs, fn_trace_ret) and _expr_is_trace_clean(expr.rhs, clean_vars, structs, fn_trace_ret)
@@ -331,7 +393,11 @@ def _expr_is_trace_clean(expr, clean_vars, structs, fn_trace_ret):
             return _expr_is_trace_clean(expr.callee.base, clean_vars, structs, fn_trace_ret) and all(
                 _expr_is_trace_clean(a, clean_vars, structs, fn_trace_ret) for a in expr.args
             )
-        return all(_expr_is_trace_clean(a, clean_vars, structs, fn_trace_ret) for a in expr.args)
+        return all(
+            _expr_is_trace_clean(a, clean_vars, structs, fn_trace_ret)
+            for a in expr.args
+            if not (isinstance(a, RefExpr) and a.mode == "out")
+        )
     if isinstance(expr, ListExpr):
         return all(_expr_is_trace_clean(e, clean_vars, structs, fn_trace_ret) for e in expr.elems)
     return False
@@ -468,10 +534,11 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 _check_expr_caps(expr.args[0], ro, outs, cl, has_rev, line)
                 return
             if isinstance(expr.callee, IdentExpr) and expr.callee.name == "select" and len(expr.args) == 3:
-                if _expr_has_call(expr.args[1]) or _expr_has_call(expr.args[2]):
+                bad_call = _first_real_call(expr.args[1]) or _first_real_call(expr.args[2])
+                if bad_call is not None:
                     raise Ode2TypeErr(
-                        f"{src}: line {expr.line}: `select(cond, t, f)` is eager and cannot contain function calls in its arms; "
-                        f"use `if`/`else` for guarded calls"
+                        f"{src}: line {expr.line}: `select(cond, t, f)` is eager and cannot contain function call `{bad_call}(...)` in its arms; "
+                        f"use `if`/`else` when the condition is `trace`-authorized, or bind safe calls with `let t = {bad_call}(...)` before `select`"
                     )
             for a in expr.args:
                 if isinstance(a, RefExpr):
@@ -535,6 +602,26 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
             _check_expr_caps(expr.lo, ro, outs, cl, has_rev, line)
             _check_expr_caps(expr.hi, ro, outs, cl, has_rev, line)
 
+    def _trace_blame(expr, cl):
+        bad = _oblivious_names(expr, cl, tm.structs, tm.fn_trace_params)
+        return f" (non-trace value(s): {', '.join(bad)})" if bad else ""
+
+    def _update_out_arg_clean(expr, cur_cl):
+        """Propagate trace-cleanliness into local buffers/structs written via `&out`/`&mut` call arguments."""
+        if not isinstance(expr, CallExpr):
+            return
+        read_clean = _expr_is_trace_clean(expr, cur_cl, tm.structs, tm.fn_trace_params)
+        for a in expr.args:
+            if isinstance(a, RefExpr) and a.mode in ("out", "mut"):
+                root = a.expr
+                while isinstance(root, (FieldExpr, IndexExpr, SliceExpr)):
+                    root = root.base
+                if isinstance(root, IdentExpr) and root.name not in out_caps and root.name not in readonly_caps:
+                    if read_clean and a.mode == "out":
+                        cur_cl.add(root.name)
+                    elif not read_clean:
+                        cur_cl.discard(root.name)
+
     def walk_block(blk, l_env, l_bounds, l_clean):
         cur_env = dict(l_env)
         cur_b = dict(l_bounds)
@@ -565,6 +652,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 if st.storage is not None:
                     frame_vars[st.name] = (st.storage, cur_env.get(st.name))
                 _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
+                _update_out_arg_clean(st.expr, cur_cl)
             elif isinstance(st, VarStmt):
                 rty = resolve_type_alias(st.ty, tm.type_aliases, tm.consts, src)
                 st.ty = rty
@@ -573,7 +661,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 sb = _scalar_bounds(rty, tm.consts, src)
                 if sb:
                     cur_b[st.name] = sb
-                if _is_trace_type(rty) or (st.init is not None and _expr_is_trace_clean(st.init, cur_cl, tm.structs, tm.fn_trace_params)):
+                if _is_trace_type(rty) or st.init is None or _expr_is_trace_clean(st.init, cur_cl, tm.structs, tm.fn_trace_params):
                     cur_cl.add(st.name)
                 if st.init is not None:
                     _check_no_silent_narrow(rty, st.init, cur_env, cur_b, tm.consts, src, st.line, f"`var {st.name}`")
@@ -613,16 +701,27 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                             f"(mark parameter `trace T` or declare `reveal`)"
                         )
                 _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
+                _update_out_arg_clean(st.expr, cur_cl)
                 if isinstance(st.target, IdentExpr):
-                    if not _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_params):
+                    if _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_params):
+                        cur_cl.add(st.target.name)
+                    else:
                         cur_cl.discard(st.target.name)
+                elif isinstance(st.target, (FieldExpr, IndexExpr)):
+                    root = st.target.base
+                    while isinstance(root, (FieldExpr, IndexExpr)):
+                        root = root.base
+                    if isinstance(root, IdentExpr) and not _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_params):
+                        cur_cl.discard(root.name)
             elif isinstance(st, ExprStmt):
                 _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
+                _update_out_arg_clean(st.expr, cur_cl)
             elif isinstance(st, IfStmt):
                 if not has_reveal and not _expr_is_trace_clean(st.cond, cur_cl, tm.structs, tm.fn_trace_params):
                     raise Ode2TypeErr(
-                        f"{src}: line {st.line}: branch condition may depend on oblivious values kept out of the trace "
-                        f"(mark parameter `trace T` or use branchless `select(...)` / `reveal`)"
+                        f"{src}: line {st.line}: branch condition may depend on oblivious values kept out of the trace"
+                        f"{_trace_blame(st.cond, cur_cl)} "
+                        f"(mark parameter/local `trace T` if allowed by the contract, or use branchless `select(...)`)"
                     )
                 _check_expr_caps(st.cond, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
                 tb, eb = _narrow_from_cond(st.cond, cur_b, tm.consts, src)
@@ -636,7 +735,10 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 cur_cl = cur_cl & then_cl & else_cl
             elif isinstance(st, ForStmt):
                 if not has_reveal and (not _expr_is_trace_clean(st.lo, cur_cl, tm.structs, tm.fn_trace_params) or not _expr_is_trace_clean(st.hi, cur_cl, tm.structs, tm.fn_trace_params)):
-                    raise Ode2TypeErr(f"{src}: line {st.line}: `for` loop bounds must be `trace`-authorized")
+                    bad_e = st.lo if not _expr_is_trace_clean(st.lo, cur_cl, tm.structs, tm.fn_trace_params) else st.hi
+                    raise Ode2TypeErr(
+                        f"{src}: line {st.line}: `for` loop bounds must be `trace`-authorized{_trace_blame(bad_e, cur_cl)}"
+                    )
                 f_env = dict(cur_env)
                 f_env[st.var] = TypeRef(base=IntType(name="u64", line=st.line), trace=True, line=st.line)
                 for inv in st.invariants:
@@ -650,7 +752,10 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 if st.decreases is None:
                     raise Ode2TypeErr(f"{src}: line {st.line}: `while` loop must declare a `decreases` measure (Layer 1 totality)")
                 if not has_reveal and not _expr_is_trace_clean(st.cond, cur_cl, tm.structs, tm.fn_trace_params):
-                    raise Ode2TypeErr(f"{src}: line {st.line}: `while` loop condition may depend on oblivious values kept out of the trace")
+                    raise Ode2TypeErr(
+                        f"{src}: line {st.line}: `while` loop condition may depend on oblivious values kept out of the trace"
+                        f"{_trace_blame(st.cond, cur_cl)}"
+                    )
                 for inv in st.invariants:
                     _check_old_usage(inv, mut_caps, True, src)
                 out_cl = walk_block(st.body, cur_env, cur_b, cur_cl)
@@ -754,7 +859,10 @@ def check_module(file_ast, mod_maps=None):
             if it.name in fns:
                 raise Ode2TypeErr(f"{src}: line {it.line}: duplicate `fn {it.name}`")
             if not any(cl.kind == "ensures" for cl in it.contracts):
-                raise Ode2TypeErr(f"{src}: line {it.line}: callable `fn {it.name}` must declare an `ensures` contract")
+                raise Ode2TypeErr(
+                    f"{src}: line {it.line}: callable `fn {it.name}` must declare an `ensures` contract "
+                    f"(e.g. `ensures result == ...` or `ensures out == ...`, or declare `inline fn {it.name}` for an inlined template)"
+                )
             for p in it.params:
                 p.ty = resolve_type_alias(p.ty, type_aliases, consts, src)
                 if isinstance(p.ty.base, RefType):
@@ -800,12 +908,13 @@ def check_module(file_ast, mod_maps=None):
     for fn in fn_order:
         env_types = {}
         bounds = {}
-        clean_vars = set()
+        clean_vars = set(consts.keys())
         ro_caps = set()
         out_caps = set()
         mut_caps = set()
 
         for p in fn.params:
+            clean_vars.discard(p.name)
             env_types[p.name] = p.ty
             sb = _scalar_bounds(p.ty, consts, src)
             if sb:
