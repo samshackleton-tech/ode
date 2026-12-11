@@ -509,11 +509,11 @@ fn as_num_with(
                 let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), open_hok)?;
                 return match val {
                     SpecVal::Row(r) => {
+                        let reach_t = reach_calls(&st.eqs, &target_call);
                         for (c0, r0) in held_values(st) {
-                            if c0 == target_call {
+                            if reach_t.contains(&c0) {
                                 st.facts.push(r_sub(&r0, &r));
                                 st.facts.push(r_sub(&r, &r0));
-                                break;
                             }
                         }
                         st.eqs.insert(0, (target_call, SpecVal::Row(r.clone())));
@@ -1286,11 +1286,11 @@ pub fn expand_eq(
         let open_hok = open_hold_ok(st, &c, args);
         let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(stream), open_hok)?;
         if let SpecVal::Row(ref r) = val {
+            let reach_c = reach_calls(&st.eqs, &c);
             for (c0, r0) in held_values(st) {
-                if c0 == c {
+                if reach_c.contains(&c0) {
                     st.facts.push(r_sub(&r0, r));
                     st.facts.push(r_sub(r, &r0));
-                    break;
                 }
             }
         } else if matches!(val, SpecVal::Call(_, _)) {

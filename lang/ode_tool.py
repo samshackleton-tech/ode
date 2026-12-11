@@ -1383,9 +1383,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if m_name and m_name.group(1) in _local_buf_names(info):
         bname = m_name.group(1)
         return (
-            f"hint: `{bname}` is a local stack array, not a contract buffer parameter, so specification clauses "
-            f"(`invariant`/`ensures`) cannot name it; for fixed-count loops over `{bname}`, add `unroll` "
-            f"(e.g. `unroll i in 0..N`) so no loop invariant is needed"
+            f"hint: `{bname}` is a local stack buffer/struct, not a contract buffer parameter, so specification clauses "
+            f"(`invariant`/`ensures`) cannot name it; if `{bname}` is written once before the loop by a contracted helper "
+            f"and only read inside the loop, its proven value survives the loop automatically — omit `{bname}` from "
+            f"`invariant` (or copy its scalar fields into local `let`s before the loop; for tiny fixed loops, use `unroll`)"
         )
     if m_name:
         nm = m_name.group(1)

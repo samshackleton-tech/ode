@@ -1300,8 +1300,54 @@ extern "C" fn chain_scalar(u: &[u8; 16]) -> u64
     load_pair(&a, u)
     return sum_pair_low(&a)
 }
+
+spec fn pair_iter(u: &[u8; 16], w0: nat, w1: nat, i: nat, slot: nat) -> nat
+    decreases 4 - i
+{
+    if i >= 4 {
+        if slot == 0 { w0 } else { w1 }
+    } else {
+        pair_iter(
+            u,
+            pair_mix(pair_raw(u, 0), pair_raw(u, 1), w0, w1, 0),
+            pair_mix(pair_raw(u, 0), pair_raw(u, 1), w0, w1, 1),
+            i + 1,
+            slot,
+        )
+    }
+}
+
+fn from_words(o: &out Pair, a: u64, b: u64)
+    ensures o.w0 == a, o.w1 == b
+    stack(32)
+{
+    o.w0 := a
+    o.w1 := b
+}
+
+// Path 4: read-only pre-loop `frame var base: Pair` surviving a runtime `for` loop automatically
+extern "C" fn chain_loop(u: &[u8; 16]) -> u64
+    ensures result == pair_iter(u, 0, 0, 0, 0)
+    stack(192)
+{
+    frame var base: Pair
+    frame var cur: Pair
+    frame var nxt: Pair
+    load_pair(&base, u)
+    frame var x0: u64 := 0
+    frame var x1: u64 := 0
+    for i in 0..4
+        invariant pair_iter(u, 0, 0, 0, 0) == pair_iter(u, x0, x1, i, 0)
+    {
+        from_words(&cur, x0, x1)
+        mix_pair(&nxt, &base, &cur)
+        x0 := nxt.w0
+        x1 := nxt.w1
+    }
+    return x0
+}
 """
-        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar"):
+        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop"):
             with self.subTest(entry=entry):
                 _pack_both(src, entry)
 

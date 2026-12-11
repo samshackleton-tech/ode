@@ -563,7 +563,7 @@ theorem filled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
           simp only at h
           split at h
           · obtain ⟨s2, r2, eg, hf⟩ := V.bind_ok h
-            obtain ⟨ρ2, c2, hcv2⟩ := specGoal_sound E 32 eg c1.holds c1.wf ⟨bd1, bounded_mono c1.mono bval⟩ rv1
+            obtain ⟨ρ2, c2, hcv2⟩ := specGoal_sound E SPEC_FUEL eg c1.holds c1.wf ⟨bd1, bounded_mono c1.mono bval⟩ rv1
             refine ⟨s2, ρ2, r2, c2, ?_, hf⟩
             have hcv1 : CallValue ctx s0 ρ1 c (.int (ev ρ val)) := by
               have hval_eq : ev ρ2 val = ev ρ val := (ev_agree bval (c1.then c2).agree).symm
@@ -1321,7 +1321,7 @@ theorem symEnsureRangeEquiv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
                       entail s5.facts (Lin.sub vE vR)
                       pure s2
                     | .tail cE _ => do
-                      let _ ← specGoal ctx 32 s5 (.value cE vR)
+                      let _ ← specGoal ctx SPEC_FUEL s5 (.value cE vR)
                       pure s2
                     | _ => refuse "an `ensures`: list element is no number") it4 = .ok (s', rest) →
                   Value ctx.defs ((xE, .int j) :: paramsE.zip (vs.map (semv ctx s0 ρ1))) bE (.int (load st.mem (s0.reg r + j * ebE) ebE)) := by
@@ -1374,7 +1374,7 @@ theorem symEnsureRangeEquiv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
                   simp only at hcont
                   obtain ⟨_, _, hsg, _⟩ := V.bind_ok hcont
                   have bvR6 : bounded s5.nvars vR := bounded_mono c6.mono bvR
-                  obtain ⟨ρ7, c7, hgc⟩ := specGoal_sound E 32 hsg c6.holds c6.wf ⟨bdE, bvR6⟩ rvE
+                  obtain ⟨ρ7, c7, hgc⟩ := specGoal_sound E SPEC_FUEL hsg c6.holds c6.wf ⟨bdE, bvR6⟩ rvE
                   simp only [SFact.holds] at hgc
                   have hev7 : ev ρ7 vR = (load st.mem (s0.reg r + j * ebE) ebE : Int) := by
                     rw [← ev_agree bvR6 c7.agree, ← ev_agree bvR c6.agree, hevVR]
@@ -1446,7 +1446,7 @@ theorem symEnsureRangeEquiv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
                   entail s5.facts (Lin.sub vE vR)
                   pure s2
                 | .tail cE _ => do
-                  let _ ← specGoal ctx 32 s5 (.value cE vR)
+                  let _ ← specGoal ctx SPEC_FUEL s5 (.value cE vR)
                   pure s2
                 | _ => refuse "an `ensures`: list element is no number") it4 = .ok (s', rest) →
               s' = s2 := by

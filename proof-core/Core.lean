@@ -3574,9 +3574,8 @@ def openCallWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) 
           | none => .same c c' :: s.spec
         pure ({ s with spec := sp }, hi)
       | .val (.lin v) =>
-        let eqs := match knownValue s.spec c with
-          | some v0 => [Lin.sub v0 v, Lin.sub v v0]
-          | none => []
+        let eqs := ((reach s.spec (s.spec.length + 1) [c]).filterMap (knownValue s.spec)).flatMap fun v0 =>
+          [Lin.sub v0 v, Lin.sub v v0]
         pure ({ s with spec := .value c v :: s.spec, facts := eqs ++ s.facts }, none)
       | _ => refuse "a definition whose value is no number: not here yet"
 
@@ -3660,6 +3659,8 @@ def samePairs (linFacts : List Row) (facts : List SFact) (calls : List SCall) : 
 
 /-- A fact of the specification, from the facts held, uses of definitions the proof says to open (`open K`),
 values held that the proof says to carry over (`carry K`), and congruent uses (`same (I * 256 + J)`). -/
+def SPEC_FUEL : Nat := 64
+
 def specGoal (ctx : Ctx) : Nat → Sym → SFact → V Sym
   | 0, _, _ => refuse "too many definitions opened for one fact"
   | fuel + 1, s, goal =>
@@ -3696,7 +3697,7 @@ def specGoal (ctx : Ctx) : Nat → Sym → SFact → V Sym
               then some (toString k) else none
           | _ => []
         let mline := ctx.advice.specMeta s goal calls
-        fun _ => .error s!"need spec\nc {calls.length}\no {31 - fuel}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
+        fun _ => .error s!"need spec\nc {calls.length}\no {SPEC_FUEL - 1 - fuel}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
 
 /-- What a line `fact …` of a place says: rows, and facts of the specification. -/
 def assertion (ctx : Ctx) (env : List (String × SVal)) (s : Sym) : SExpr → V (List Row × List SFact × Sym)
@@ -3721,7 +3722,7 @@ def assertion (ctx : Ctx) (env : List (String × SVal)) (s : Sym) : SExpr → V 
 def establish (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
   let (rows, facts, s) ← assertion ctx env s e
   each (entail s.facts) rows
-  fold (specGoal ctx 32) s facts
+  fold (specGoal ctx SPEC_FUEL) s facts
 
 /-- Take what the assertion says as known, of the state `s`. -/
 def suppose (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
@@ -3869,7 +3870,7 @@ def filled (ctx : Ctx) (env : List (String × SVal)) (x : String) (b : SExpr) (w
           entail s.facts (Lin.sub val v)
           pure s
         | .tail c hi =>
-          if useSpec then specGoal ctx 32 s (.value c val)
+          if useSpec then specGoal ctx SPEC_FUEL s (.value c val)
           else do
             let (v, s) ← numberV ctx (opener ctx DEEP) s (.tail c hi)
             entail s.facts (Lin.sub v val)
@@ -4034,7 +4035,7 @@ def symEnsureRangeEquiv (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e :
           entail s4.facts (Lin.sub vE vR)
           pure s
         | .tail cE _ => do
-          let _ ← specGoal ctx 32 s4 (.value cE vR)
+          let _ ← specGoal ctx SPEC_FUEL s4 (.value cE vR)
           pure s
         | _ => refuse "an `ensures`: list element is no number"
   | _, _ => refuse "an `ensures`: no list made thing by thing"
@@ -4940,7 +4941,7 @@ def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
       withMeta ctx s (entail s.facts (Lin.sub v (s.reg rr)))
       withMeta ctx s (entail s.facts (Lin.sub (s.reg rr) v))
     | .tail c _ => do
-      let _ ← specGoal ctx 32 s (.value c (s.reg rr))
+      let _ ← specGoal ctx SPEC_FUEL s (.value c (s.reg rr))
       pure ()
     | _ => refuse "a function returns a number"
 
@@ -7783,7 +7784,7 @@ def symRevealReg (ctx : Ctx) (s : Sym) (r : Nat) (e : SExpr) : V Sym :=
       entail s1.facts (Lin.sub (s1.reg r) v)
       pure { s with q := { s.q with regq := r :: s.q.regq } }
     | .tail c _ => do
-      let _ ← specGoal ctx 32 s1 (.value c (s1.reg r))
+      let _ ← specGoal ctx SPEC_FUEL s1 (.value c (s1.reg r))
       pure { s with q := { s.q with regq := r :: s.q.regq } }
     | _ => refuse "a trace-clear step names an expression that is not a number"
 

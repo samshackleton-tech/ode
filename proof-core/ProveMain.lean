@@ -356,7 +356,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
       | [] => .next { st with stack := .placeFacts p env s remExprs cont :: tail }
       | g :: more =>
         let initStack := match g with | .value c _ => [c.f] | _ => []
-        .next { st with stack := .specOne 32 s g p env more remExprs cont initStack :: tail }
+        .next { st with stack := .specOne SPEC_FUEL s g p env more remExprs cont initStack :: tail }
     | .specOne fuel s goal p env remFacts remExprs cont unfoldStack =>
       let unfoldNote := if unfoldStack.isEmpty then "" else s!" (while unfolding {String.intercalate " -> " unfoldStack})"
       if fuel == 0 then .err s!"too many definitions opened for one fact{unfoldNote}"
@@ -404,7 +404,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                 then some (toString k) else none
             | _ => []
           let mline := ctx.advice.specMeta s goal calls
-          .err s!"need spec\nc {calls.length}\no {31 - (fuel - 1)}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
+          .err s!"need spec\nc {calls.length}\no {SPEC_FUEL - 1 - (fuel - 1)}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
     | .filledBytes env x b w lo eb useSpec k count s runName phase placePc after =>
       if count == 0 then
         .next { st with stack := after s :: tail }
@@ -422,7 +422,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
               entail s1.facts (Lin.sub val v)
               pure s1
             | .tail c hi =>
-              if useSpec then specGoal ctx 32 s1 (.value c val)
+              if useSpec then specGoal ctx SPEC_FUEL s1 (.value c val)
               else do
                 let (v, s1) ← numberV ctx (opener ctx DEEP) s1 (.tail c hi)
                 entail s1.facts (Lin.sub v val)
@@ -520,7 +520,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             entail s1.facts (Lin.sub v (s1.reg rr))
             entail s1.facts (Lin.sub (s1.reg rr) v)
           | .tail c _ => do
-            let _ ← proveSpecGoal ctx 32 s1 (.value c (s1.reg rr)) [c.f]
+            let _ ← proveSpecGoal ctx SPEC_FUEL s1 (.value c (s1.reg rr)) [c.f]
             pure ()
           | _ => refuse "a function returns a number"
       match fin it with

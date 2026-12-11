@@ -1798,25 +1798,25 @@ class Prover:
                     #     immediately unlocks a `t carry` match for the goal or closes the goal.
                     opened_wraps = set()
                     near_goal_idxs = _parse_spec_near_goal(lines)
-                    for _pass in range(28):
+                    for _pass in range(64):
                         hyps = [
                             (r[0], False, False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 0 and r[3] == 0 and r[5] == 0
                         ]
-                        near_wraps = [
-                            (r[0], True, True, r[1].startswith("__ode2_elem_")) for r in sorted(spec_meta, key=lambda r: -r[0])
-                            if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
-                            and r[0] in near_goal_idxs and r[0] not in opened_wraps
-                        ][:24]
-                        other_wraps = [
-                            (r[0], True, False, True) for r in sorted(spec_meta, key=lambda r: -r[0])
+                        elem_wraps = [
+                            (r[0], True, r[0] in near_goal_idxs, True) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 0 and r[3] == 1
                             and r[1].startswith("__ode2_elem_")
-                            and r[0] not in near_goal_idxs and r[0] not in opened_wraps
-                        ][:16]
-                        wraps = near_wraps + other_wraps
+                            and r[0] not in opened_wraps
+                        ]
+                        near_wraps = [
+                            (r[0], True, True, False) for r in sorted(spec_meta, key=lambda r: -r[0])
+                            if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
+                            and not r[1].startswith("__ode2_elem_")
+                            and r[0] in near_goal_idxs and r[0] not in opened_wraps
+                        ][:24]
                         did_one = False
-                        for hk, is_wrap, is_near, is_elem in hyps + wraps:
+                        for hk, is_wrap, is_near, is_elem in elem_wraps + hyps + near_wraps:
                             p_try = proof + [f"t open {hk}"]
                             nxt = parse_reply(self.ask(p_try))
                             ok_h = True
@@ -1896,7 +1896,7 @@ class Prover:
                 self.last, self.last_proof = (before, before_proof) if before else (said, proof)    # (a value that does not carry over is not why no proof is found)
                 meta_tail = rep.meta_tail
                 opened_now = rep.opened
-                if (opened_now - collapsed_n) >= self.spec_max_open or opened_now >= 30 or ((opened_now - collapsed_n) >= 16 and count >= 34):
+                if (opened_now - collapsed_n) >= self.spec_max_open or opened_now >= 62 or ((opened_now - collapsed_n) >= 16 and count >= 34):
                     self.spec_fuel_hit = True
                     self.spec_fuel_proof = proof
                     self.last = f"need spec (reached {opened_now} specification definition opens without closing goal)" + (f"\n{meta_tail}" if meta_tail else "")

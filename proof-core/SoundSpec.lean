@@ -3510,55 +3510,52 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
         | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
         | lin v =>
           simp only at h
-          cases hk0 : knownValue s1.spec c with
-          | none =>
-            simp only [hk0, List.nil_append] at h
-            have := V.pure_ok h
-            injection this with h1 _
-            injection h1 with h1 h2
-            subst h1 h2
-            refine ⟨ρ1, ⟨c1.agree, c1.mono, c1.holds.withSpec _ ⟨hcv1, ?_⟩, c1.wf.withSpec _ ⟨hc1, bd⟩⟩, fun _ hf => by cases hf⟩
-            simp only [CallValue, hd]
-            exact sem
-          | some v0 =>
-            simp only [hk0, List.cons_append, List.nil_append] at h
-            have := V.pure_ok h
-            injection this with h1 _
-            injection h1 with h1 h2
-            subst h1 h2
-            have hm0 := knownValue_mem hk0
-            have hv0_cv : CallValue ctx s0 ρ1 c (.int (ev ρ1 v0)) := (c1.holds.spec _ hm0).2
+          have := V.pure_ok h
+          injection this with h1 _
+          injection h1 with h1 h2
+          subst h1 h2
+          have hreach : ∀ c0 ∈ reach s1.spec (s1.spec.length + 1) [c], Eqv ctx s0 ρ1 c c0 :=
+            reach_sound c s1.spec c1.holds.spec _ [c] (fun x hx => by
+              simp only [List.mem_singleton] at hx; subst hx; exact fun _ => Iff.rfl)
+          have heq_ok : ∀ f ∈ ((reach s1.spec (s1.spec.length + 1) [c]).filterMap (knownValue s1.spec)).flatMap
+              (fun v0 => [Lin.sub v0 v, Lin.sub v v0]), f.holds ρ1 ∧ bounded s1.nvars f := by
+            intro f mf
+            obtain ⟨v0, mv0, mf'⟩ := List.mem_flatMap.mp mf
+            obtain ⟨c0, mc0, hkv0⟩ := List.mem_filterMap.mp mv0
+            have hm0 := knownValue_mem hkv0
+            have hv0_cv : CallValue ctx s0 ρ1 c0 (.int (ev ρ1 v0)) := (c1.holds.spec _ hm0).2
             have hv0_bd : bounded s1.nvars v0 := (c1.wf.spec _ hm0).2
-            unfold CallValue at hv0_cv
-            simp only [hd] at hv0_cv
-            have heq_val := Value.unique hv0_cv sem
+            have hcv_c : CallValue ctx s0 ρ1 c (.int (ev ρ1 v0)) := (hreach c0 mc0 (.int (ev ρ1 v0))).mpr hv0_cv
+            unfold CallValue at hcv_c
+            simp only [hd] at hcv_c
+            have heq_val := Value.unique hcv_c sem
             injection heq_val with heq_int
-            have hH : Holds ctx s0 ρ1 { s1 with facts := Lin.sub v0 v :: Lin.sub v v0 :: s1.facts, spec := .value c v :: s1.spec } st :=
-              { c1.holds with
-                facts := fun f mf => by
-                  rcases List.mem_cons.mp mf with rfl | mf
-                  · rw [holds_iff, ev_sub, heq_int]; omega
-                  · rcases List.mem_cons.mp mf with rfl | mf
-                    · rw [holds_iff, ev_sub, heq_int]; omega
-                    · exact c1.holds.facts f mf,
-                spec := fun f mf => by
-                  rcases List.mem_cons.mp mf with rfl | mf
-                  · exact ⟨hcv1, by simp only [CallValue, hd]; exact sem⟩
-                  · exact c1.holds.spec f mf }
-            have hW : WF ctx { s1 with facts := Lin.sub v0 v :: Lin.sub v v0 :: s1.facts, spec := .value c v :: s1.spec } :=
-              { c1.wf with
-                facts := fun f mf => by
-                  rcases List.mem_cons.mp mf with rfl | mf
-                  · exact bounded_sub hv0_bd bd
-                  · rcases List.mem_cons.mp mf with rfl | mf
-                    · exact bounded_sub bd hv0_bd
-                    · exact c1.wf.facts f mf,
-                spec := fun f mf => by
-                  rcases List.mem_cons.mp mf with rfl | mf
-                  · exact ⟨hc1, bd⟩
-                  · exact c1.wf.spec f mf,
-                words := c1.wf.words.mono rfl rfl rfl (Nat.le_refl _) }
-            exact ⟨ρ1, ⟨c1.agree, c1.mono, hH, hW⟩, fun _ hf => by cases hf⟩
+            simp only [List.mem_cons, List.not_mem_nil, or_false] at mf'
+            rcases mf' with rfl | rfl
+            · exact ⟨by rw [holds_iff, ev_sub, heq_int]; omega, bounded_sub hv0_bd bd⟩
+            · exact ⟨by rw [holds_iff, ev_sub, heq_int]; omega, bounded_sub bd hv0_bd⟩
+          have hH : Holds ctx s0 ρ1 { s1 with
+              facts := (((reach s1.spec (s1.spec.length + 1) [c]).filterMap (knownValue s1.spec)).flatMap
+                fun v0 => [Lin.sub v0 v, Lin.sub v v0]) ++ s1.facts,
+              spec := .value c v :: s1.spec } st :=
+            { c1.holds with
+              facts := fun f mf => (List.mem_append.mp mf).elim (fun m => (heq_ok f m).1) (c1.holds.facts f),
+              spec := fun f mf => by
+                rcases List.mem_cons.mp mf with rfl | mf
+                · exact ⟨hcv1, by simp only [CallValue, hd]; exact sem⟩
+                · exact c1.holds.spec f mf }
+          have hW : WF ctx { s1 with
+              facts := (((reach s1.spec (s1.spec.length + 1) [c]).filterMap (knownValue s1.spec)).flatMap
+                fun v0 => [Lin.sub v0 v, Lin.sub v v0]) ++ s1.facts,
+              spec := .value c v :: s1.spec } :=
+            { c1.wf with
+              facts := fun f mf => (List.mem_append.mp mf).elim (fun m => (heq_ok f m).2) (c1.wf.facts f),
+              spec := fun f mf => by
+                rcases List.mem_cons.mp mf with rfl | mf
+                · exact ⟨hc1, bd⟩
+                · exact c1.wf.spec f mf,
+              words := c1.wf.words.mono rfl rfl rfl (Nat.le_refl _) }
+          exact ⟨ρ1, ⟨c1.agree, c1.mono, hH, hW⟩, fun _ hf => by cases hf⟩
 
 /-- Opening a use of a definition, to any depth: what the verifier holds after it is so. -/
 theorem opener_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) : ∀ n, DeeperSound ctx s0 (opener ctx n)
