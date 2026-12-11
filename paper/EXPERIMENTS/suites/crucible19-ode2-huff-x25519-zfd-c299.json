@@ -1,0 +1,30 @@
+{
+  "name": "crucible19-ode2-huff-x25519-zfd-c299",
+  "description": "Ode Crucible Run 19: First live 36-cell evaluation on pure Ode 2.0 (Commits 291-299: Layers 0-1 typeful capability front end, Core Verifier Regularizations 1-4 [strided le_bytes, pre-join wrote/range preservation, combined &out + scalar return, 64-bit wrapping *%], Post-ABI preserves_all, frame(x86_64) stack structs, pure Ode 2.0 pre-2.0 purge, and 19 Step 1-2 & dogfooding fixes). Same 36-cell matrix as Crucible 18 (zstd_huffman_literals, x25519, zstd_frame_decode x 3 models x 2 targets x 2 experience arms [exp_prompt, exp_selfload]) with pure Ode 2.0 zero-leakage warmup pack experience/v5-ode2.",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "both",
+  "baseline": "paper/EXPERIMENTS/results-crucible18-huff-x25519-zfd-c286.json"
+}
