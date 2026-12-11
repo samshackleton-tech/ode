@@ -2662,15 +2662,23 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 with open(proof) as f:
                     self.assertEqual(f.read(), complete)
                 header = "for " + control["symbol"] + "\n"
-                with open(proof, "w") as f:
-                    f.write(header)
-                result = pack(proof)
-                self.assertNotEqual(result["verdict"], "shown")
-                self.assertEqual(result["binary_b32"], control["binary_b32"])
-                for name in ("odeverify", "verify2"):
-                    self.assertEqual(result["verifiers"][name]["returncode"], 1, result)
-                with open(proof) as f:
-                    self.assertEqual(f.read(), header)
+                step = next(line for line in complete.splitlines() if line.startswith("s "))
+                parts = step.split()
+                parts[2] = str(int(parts[2]) + 1)
+                changed = complete.replace(step, " ".join(parts), 1)
+                for supplied in (header, changed):
+                    with open(proof, "w") as f:
+                        f.write(supplied)
+                    result = pack(proof)
+                    self.assertNotEqual(result["verdict"], "shown")
+                    self.assertEqual(result["binary_b32"], control["binary_b32"])
+                    for name in ("odeverify", "verify2"):
+                        answer = result["verifiers"][name]
+                        self.assertEqual(answer["returncode"], 1, answer)
+                        if supplied == changed:
+                            self.assertIn("arithmetic", answer["output"])
+                    with open(proof) as f:
+                        self.assertEqual(f.read(), supplied)
 
 
 if __name__ == "__main__":

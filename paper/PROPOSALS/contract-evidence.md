@@ -1,6 +1,6 @@
 # One contract vocabulary, two uses of evidence?
 
-Status: investigation, not a language change.
+Status: tested design hypothesis. No language change. See the [experiment and counterexamples](../EXPERIMENTS/results-contract-evidence.md).
 
 ## Problem
 
@@ -44,4 +44,11 @@ The accompanying Lean file proves the scalar projection, supplies countermodels,
 
 ## Dual-Wirth Review
 
-Pending independent reviews of the alternatives and experiment.
+Two reviewers (GPT-6.2 Sol and Claude Sonnet 5.5) each read the draft twice in separate contexts: once with the recent diff and once with only the draft, code and manuals. All four reviews rejected A, retained B's distinction in meaning, and favored testing C as a tool for the cOder before introducing syntax or verifier rules.
+
+- **Agreement.** A result relation does not supply code. Conversely, a machine proof implies a scalar result at a represented entry, not on an arbitrary mathematical domain. `Value.unique` connects an existing value to that result. Output guarantees conditional on `preVals` and two-run trace obligations are outside this projection. No reviewer found a reason to give a proof recipe authority to add an assumption.
+- **Difference in emphasis.** The reviews ranged from recommending a single generator of ordinary rows to recommending just one more experiment before even committing to such a tool. None supported a theorem registry now. The fresh reviews emphasized deriving the correspondence between variables and columns from the actual obligation rather than guessing it from an ABI. The delta reviews emphasized replaying proof steps in order: some goals close directly and consume no certificate item. An inspection tool must distinguish replay observations from search guesses.
+- **What was not established.** Our example needed a schedule supplied by hand. Its automatic control also succeeded. Reuse here is of a derivation, not of a theorem verified just once. Agreement on these fixtures does not prove Lean and Rust equivalent. Rust supplies extra rows on one side or the other of its fact list; both callers currently use only one side. Test both ordinary entailment and dead branches before relying on a broader generator.
+- **Acceptance test for a next experiment.** Freeze code, contract and ordinary search budgets. Compare a particular cOder decision with the automatic attempt. Derive the relevant columns from replay; try an incorrect mapping, a changed premise, repeated use and a missing proof. Compare bytes, step counts and proof discovery separately. If there is no gain, do not promote the mechanism. Both verifiers must still check the same ordinary proof after removing the author tool.
+
+This investigation adds zero grammar productions and zero lines to `Core.lean`. The verifier still checks every use. The only production fix concerned the packaging API's choice of certificate, not an inference rule. The next test asks what the cOder should say while leaving Bob's reliance set for `shown` alone.

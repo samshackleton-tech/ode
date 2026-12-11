@@ -116,9 +116,10 @@ def check(obj, proof, cid=EXPECTED, failure=None):
     a = audit.audit_binary(str(obj), str(proof), expect_contract=cid, verifier="both")
     answers = a.get("verifiers", {})
     assert set(answers) == {"odeverify", "verify2"}, a["errors"]
+    assert (a["verdict"] == "shown") == (failure is None), a
     for name, v in answers.items():
         if failure is None:
-            assert v["ok"] and a["verdict"] == "shown", a["errors"]
+            assert v["ok"] and v["returncode"] == 0, a["errors"]
         else:
             assert not v["ok"] and v["returncode"] == 1, (name, v)
             assert failure[name] in v["output"], (name, v["output"][:200])
@@ -142,6 +143,8 @@ def compare(directory, arch, name, body, forms, rows, steps):
     proof = src.with_suffix(".proof")
     save(proof, prefix + instantiate(arch, rows, steps))
     report = check(obj, proof)
+    assert report["target"] == {"x86_64": "x86-64", "arm64": "arm64"}[arch]
+    assert report["abi"].startswith({"x86_64": "SysV AMD64", "arm64": "AAPCS64"}[arch])
 
     # Eliminate x first, rather than first adding the two upper bounds.
     other = src.with_suffix(".second.proof")
