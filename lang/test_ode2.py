@@ -1199,11 +1199,20 @@ extern "C" fn c22_entry(out: &out [u8; 8], x: u64, y: u64, c: u64) -> u64
                 "fn f(s: &[u8; 4]) -> u64 ensures result == s[0] stack(0) { return s.u8(0) }",
                 "use byte indexing `s[0]`",
             ),
+            (
+                "for_nonlinear_hi",
+                "fn f(s: &[trace u8; 4]) -> u64 ensures result == 0 stack(0) { for i in 0..s[0] { } return 0 }",
+                "upper bound is not a loop-invariant linear expression",
+            ),
         ]
         for label, bad_src, want_sub in neg_cases:
             with self.subTest(neg=label):
                 with self.assertRaises((ode2_parse.Ode2ParseErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr, ode_unified.UnifiedErr)) as cm:
-                    ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
+                    doc = ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
+                    for fn_r in doc["fns"]:
+                        for im in fn_r["impls"].values():
+                            if im.get("hl_err"):
+                                raise ode_unified.UnifiedErr(im["hl_err"])
                 self.assertIn(want_sub, str(cm.exception))
 
     def test_15_strided_struct_frame_chaining(self):

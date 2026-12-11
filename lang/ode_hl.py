@@ -2758,6 +2758,12 @@ class HLLower:
             dec = st.decreases
             if dec is None and hi_lin is not None and not (hi_lin[1] & wvars):
                 dec = f"{hi_lin[0]} - {st.var}" if st.step == 1 else f"{hi_lin[0]} + {st.step - 1} - {st.var}"
+            if dec is None:
+                raise HLErr(
+                    f"{self.src}: line {st.line}: `for {st.var} in ...` upper bound is not a loop-invariant linear expression "
+                    f"(e.g. a memory load or modified variable); bind `let hi = ...` before the loop and write "
+                    f"`for {st.var} in ... .. hi` (or add an explicit `decreases ...` clause)"
+                )
             self.emit(st.line, f"{head_lbl}:")
             loop_parts, loop_pfs = self._emit_loop_place(
                 st.line, wvars, st.maintains, st.writes, dec,

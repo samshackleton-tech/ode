@@ -1486,8 +1486,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "a place says what is written of what is no run given to write" in reason:
         return (
-            "hint: `writes out[.. i] = ...` applies only to a writable contract `out` parameter, not a local stack `buf`; "
-            "fill a local `buf` via a byte-ensuring helper call (`ensures out = f(...)`) or `unroll`"
+            "hint: `invariant out[0..i] == ...` applies only to a writable contract `&out` parameter, not a local stack array; "
+            "fill a local array via a byte-ensuring helper call (`ensures out == f(...)`) or `unroll`"
         )
     if "a list is expected" in reason:
         leaves = _cget(contract, "leaves") or []
