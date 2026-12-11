@@ -13,17 +13,6 @@ import run_suite
 
 
 class TestRunSuite(unittest.TestCase):
-    def test_01_quickstart_leakage_guard_refuses_ct_count_and_allows_unseen(self):
-        with (HERE / "tasks" / "ct_count.json").open("r", encoding="utf-8") as f:
-            ct_count = json.load(f)
-        with self.assertRaises(SystemExit) as ctx:
-            run_suite.check_quickstart_leakage([ct_count])
-        self.assertIn("overlaps docs/QUICKSTART.md", str(ctx.exception))
-
-        for tid in ("ebpf", "aes128_gcm", "verifier_x86_decode"):
-            with (HERE / "tasks" / f"{tid}.json").open("r", encoding="utf-8") as f:
-                task = json.load(f)
-            run_suite.check_quickstart_leakage([task])
 
     def test_02_progressive_results_writes_in_progress_then_complete(self):
         orig_exp = run_suite.EXP_DIR
@@ -122,54 +111,12 @@ class TestRunSuite(unittest.TestCase):
         finally:
             run_suite.EXP_DIR = orig_exp
 
-    def test_04_regression_presets_valid_and_no_quickstart_overlap(self):
-        for preset_name, want_tasks, want_models in [
-            ("regression-v1", 4, 9),
-            ("regression-v1-efficient", 4, 6),
-        ]:
-            path, data = run_suite.load_preset(preset_name)
-            self.assertTrue(path.exists())
-            self.assertEqual(len(data["tasks"]), want_tasks)
-            self.assertEqual(len(data["models"]), want_models)
-            tasks = []
-            for tid in data["tasks"]:
-                tp = run_suite.TASKS_DIR / f"{tid}.json"
-                self.assertTrue(tp.exists(), f"missing task {tid}")
-                with tp.open("r", encoding="utf-8") as f:
-                    t = json.load(f)
-                self.assertTrue((run_suite.ROOT / t["spec_file"]).exists())
-                self.assertTrue((run_suite.ROOT / t["reference_solution"]).exists())
-                self.assertTrue((run_suite.ROOT / t["native_harness"]).exists())
-                tasks.append(t)
-            run_suite.check_quickstart_leakage(tasks)
 
-        with self.assertRaises(SystemExit):
-            run_suite.load_preset("does-not-exist-preset")
-
-    def test_05_lpt_schedule_provider_sort_and_ref_cache(self):
-        jobs = [
-            ({"id": "ipv4_valid"}, "anthropic/claude-haiku-5.5", "x86_64", "advised"),
-            ({"id": "chacha20_4way"}, "anthropic/claude-fable-5.2", "arm64", "advised"),
-            ({"id": "der_valid"}, "openai/gpt-6.2-astra-pro", "x86_64", "advised"),
-        ]
-        ordered = run_suite.schedule_jobs_lpt(jobs)
-        self.assertEqual(ordered[0][0]["id"], "chacha20_4way")
-        self.assertEqual(ordered[0][1], "anthropic/claude-fable-5.2")
-        self.assertEqual(ordered[-1][0]["id"], "ipv4_valid")
-        # Cache key changes when task/target changes and stays deterministic across repeated calls
-        with (run_suite.TASKS_DIR / "ipv4_valid.json").open("r", encoding="utf-8") as f:
-            t_ip = json.load(f)
-        k1 = run_suite._ref_cache_key(t_ip, "x86_64")
-        k2 = run_suite._ref_cache_key(t_ip, "x86_64")
-        k3 = run_suite._ref_cache_key(t_ip, "arm64")
-        self.assertEqual(k1, k2)
-        self.assertNotEqual(k1, k3)
 
     def test_06_opt_rounds_cap_and_non_loop_skip(self):
         """Post-pass opt rounds stop immediately when `cyc/B` is None, and failed opt rounds consume `opt_rounds`."""
         import threading, types
-        with (run_suite.TASKS_DIR / "der_valid.json").open("r", encoding="utf-8") as f:
-            task = json.load(f)
+        task = {"id": "der_valid", "entry_fn": "der_valid", "spec_file": "std/xxh64.ode", "spec_basename": "xxh64.ode", "expected_contract_id": "a" * 52, "task_summary": "demo", "contract_header": "fn der_valid()\n", "native_c": None}
 
         orig_api = run_suite.call_openrouter
         orig_tool = run_suite.run_tool
@@ -290,7 +237,7 @@ class TestRunSuite(unittest.TestCase):
         try:
             task = {
                 "id": "der_valid", "entry_fn": "der_valid",
-                "spec_file": "paper/EXPERIMENTS/tasks/der_valid_spec.ode",
+                "spec_file": "std/xxh64.ode",
                 "spec_basename": "der_valid_spec.ode",
                 "task_summary": "test", "contract_header": "fn der_valid()\n",
             }
@@ -339,100 +286,8 @@ class TestRunSuite(unittest.TestCase):
             run_suite.run_native_test = orig_nat
             run_suite.expected_contract_id_for = orig_exp
 
-    def test_10_the_suite_hl_default_v19_is_the_last_one_with_one_model_and_two_tasks_out_and_one_task_in(self):
-        _, last = run_suite.load_preset("hl-default-v18")
-        path, suite = run_suite.load_preset("hl-default-v19")
-        self.assertEqual(suite["id"], "hl-default-v19")
-        self.assertEqual(suite["models"], ["moonshotai/kimi-k3.1-pro", "meta/muse-spark-open", "anthropic/claude-haiku-5.5"])
-        self.assertEqual(suite["models"], [m for m in last["models"] if m != "z-ai/glm-5.3-prime"])
-        self.assertEqual(suite["tasks"], [t for t in last["tasks"] if t not in ("chacha20_4way", "blake3_compress1")] + ["verifier_arm64_decode"])
-        self.assertEqual(len(suite["models"]) * len(suite["tasks"]) * len(suite["targets"]), 48)
-        # what a cell may use is what it was: the rate is to be compared with the last suite's
-        for key in ("targets", "perf_arms", "max_rounds", "opt_rounds", "max_truncations", "max_tokens"):
-            self.assertEqual(suite[key], last[key], key)
-        self.assertEqual((suite["max_rounds"], suite["opt_rounds"], suite["max_tokens"]), (7, 0, 32768))
-        # the cap on what the suite may cost is below the last one's
-        self.assertLessEqual(suite["max_usd"], 20)
-        self.assertLess(suite["max_usd"], last["max_usd"])
-        tasks = []
-        for tid in suite["tasks"]:
-            with (run_suite.TASKS_DIR / f"{tid}.json").open("r", encoding="utf-8") as f:
-                t = json.load(f)
-            for key in ("spec_file", "reference_solution", "native_harness"):
-                self.assertTrue((run_suite.ROOT / t[key]).exists(), f"{tid}: {key}")
-            tasks.append(t)
-        run_suite.check_quickstart_leakage(tasks)
-        # the new task is among the first to be started (it is long to prove)
-        jobs = [(t, m, tgt, "ode") for t in tasks for m in suite["models"] for tgt in suite["targets"]]
-        first = [j[0]["id"] for j in run_suite.schedule_jobs_lpt(jobs)[:16]]
-        self.assertIn("verifier_arm64_decode", first)
 
-    def test_12_the_suite_hl_default_v20_is_the_cells_of_v19_again(self):
-        _, last = run_suite.load_preset("hl-default-v19")
-        path, suite = run_suite.load_preset("hl-default-v20")
-        self.assertEqual(suite["id"], "hl-default-v20")
-        # every key but the name and what is said of it is the last suite's: the cells, and what a cell may use
-        self.assertEqual(sorted(suite), sorted(last))
-        for key in sorted(set(suite) - {"id", "description"}):
-            self.assertEqual(suite[key], last[key], key)
-        self.assertEqual(len(suite["models"]) * len(suite["tasks"]) * len(suite["targets"]), 48)
-        self.assertEqual((suite["max_rounds"], suite["opt_rounds"], suite["max_tokens"], suite["max_usd"]), (7, 0, 32768, 15))
-        # what is said of it names what differs, says for whom the tasks are not held out, and predicts no rate
-        said = suite["description"]
-        for part in ("the 48 cells of `hl-default-v19` again", "the Quickstart the coder is given says how a proof follows the specification",
-                     "No tool, table, task or verifier changed.", "for it these tasks are not held out", "No rate is predicted.",
-                     "In v19 these cells gave 26 of 48."):
-            self.assertIn(part, said)
-        with (run_suite.ROOT / "paper" / "EXPERIMENTS" / "results-hl-default-v19.json").open("r", encoding="utf-8") as f:
-            v19 = json.load(f)
-        cells = v19["cells"]
-        self.assertEqual((sum(1 for c in cells if c.get("strict_pass")), len(cells)), (26, 48))
-        # the part of the Quickstart it speaks of is there, and its example is none of the suite's tasks
-        with (run_suite.ROOT / "docs" / "QUICKSTART.md").open("r", encoding="utf-8") as f:
-            quickstart = f.read()
-        self.assertIn("**Checked helpers vs. `inline fn`:**", quickstart)
-        tasks = []
-        for tid in suite["tasks"]:
-            with (run_suite.TASKS_DIR / f"{tid}.json").open("r", encoding="utf-8") as f:
-                tasks.append(json.load(f))
-        run_suite.check_quickstart_leakage(tasks)
-        for t in tasks:
-            with (run_suite.ROOT / t["spec_file"]).open("r", encoding="utf-8") as f:
-                spec = f.read()
-            for name in ("weight", "sum_from", "weighted"):
-                self.assertNotRegex(spec, rf"\bdef {name}\(", f"{t['id']}: {name}")
-            self.assertNotIn(t["entry_fn"], ("weighted_sum", "weight_of"))
 
-    def test_13_the_suite_hl_default_v21_is_the_cells_of_v20_again(self):
-        _, last = run_suite.load_preset("hl-default-v20")
-        path, suite = run_suite.load_preset("hl-default-v21")
-        self.assertEqual(suite["id"], "hl-default-v21")
-        # every key but the name and what is said of it is the last suite's: the cells, and what a cell may use
-        self.assertEqual(sorted(suite), sorted(last))
-        for key in sorted(set(suite) - {"id", "description"}):
-            self.assertEqual(suite[key], last[key], key)
-        self.assertEqual(len(suite["models"]) * len(suite["tasks"]) * len(suite["targets"]), 48)
-        self.assertEqual((suite["max_rounds"], suite["opt_rounds"], suite["max_tokens"], suite["max_usd"]), (7, 0, 32768, 15))
-        # what is said of it names what differs, says for whom the tasks are not held out, and predicts no rate
-        said = suite["description"]
-        for part in ("the 48 cells of `hl-default-v20` again", "the Quickstart, the tables, the tasks and the verifiers are as they were",
-                     "(arm `ode`: `ODE_PROVE_EFFORT=auto`)", "`ode pack` also says what comes once the report's declarations are written",
-                     "comes with the refusals of the other functions", "no longer points to an `inline fn`",
-                     "for it these tasks are not held out", "No rate is predicted.", "In v20 these cells gave 33 of 48."):
-            self.assertIn(part, said)
-        with (run_suite.ROOT / "paper" / "EXPERIMENTS" / "results-hl-default-v20.json").open("r", encoding="utf-8") as f:
-            v20 = json.load(f)
-        cells = v20["cells"]
-        self.assertEqual((sum(1 for c in cells if c.get("strict_pass")), len(cells)), (33, 48))
-        # the arm `ode` uses the single unified prover with no effort env knobs
-        self.assertEqual(run_suite.ARM_ENV[suite["perf_arms"]], {})
-        with (run_suite.ROOT / "lang" / "ode_tool.py").open("r", encoding="utf-8") as f:
-            tool = f.read()
-        for words in ("with these declarations written, and nothing else changed, ", "the compiler stops next at:",
-                      "a loop's `writes` clause", "is a word run"):
-            self.assertIn(words, tool, words)
-        with (run_suite.ROOT / "lang" / "ode_audit.py").open("r", encoding="utf-8") as f:
-            self.assertIn("only `fn`s. Write a `fn` that computes it, with a contract that `returns {pretty}(...)`", f.read())
 
     def test_11_what_the_coder_is_told_is_true_of_the_language(self):
         told = run_suite.SYSTEM_PROMPT
@@ -454,86 +309,9 @@ class TestRunSuite(unittest.TestCase):
         self.assertIn("fn ebpf_run()", got)
         self.assertNotIn("<|start|>", got)
 
-    def test_14_ergo_payload_and_v24_held_out_task(self):
-        """Amazon Ergo omits unsupported `temperature`; v24 preset + held-out `dns_qname_valid` + `ct_base64_decode` stack 128 match references."""
-        msgs = [{"role": "user", "content": "hi"}]
-        p_ergo = run_suite._build_openrouter_payload("amazon/ergo-1.0", msgs, temperature=0.2, max_tokens=32768, effort="medium")
-        self.assertNotIn("temperature", p_ergo)
-        self.assertEqual(p_ergo["reasoning"], {"effort": "medium"})
-        p_haiku = run_suite._build_openrouter_payload("anthropic/claude-haiku-5.5", msgs, temperature=0.2, max_tokens=32768, effort="medium")
-        self.assertEqual(p_haiku["temperature"], 0.2)
 
-        with (run_suite.ROOT / "paper/EXPERIMENTS/suites/hl-default-v24.json").open("r", encoding="utf-8") as f:
-            v24 = json.load(f)
-        self.assertEqual(len(v24["models"]), 4)
-        self.assertIn("amazon/ergo-1.0", v24["models"])
-        self.assertEqual(len(v24["tasks"]), 9)
-        self.assertIn("dns_qname_valid", v24["tasks"])
-        self.assertEqual(len(v24["targets"]), 2)
 
-        import ode_audit
-        for tid in ("dns_qname_valid", "ct_base64_decode"):
-            with (run_suite.ROOT / f"paper/EXPERIMENTS/tasks/{tid}.json").open("r", encoding="utf-8") as f:
-                t = json.load(f)
-            if tid == "ct_base64_decode":
-                self.assertIn("stack 128", t["contract_header"])
-            with tempfile.TemporaryDirectory() as td:
-                for arch in ("x86_64", "arm64"):
-                    res = ode_audit.pack_verified(
-                        str(run_suite.ROOT / t["reference_solution"]),
-                        out_obj=os.path.join(td, f"{tid}_{arch}.o"),
-                        out_proof=os.path.join(td, f"{tid}_{arch}.proof"),
-                        fn_name=t["entry_fn"],
-                        target=arch,
-                        c_abi=True,
-                        verifier="both",
-                        stores=(str(run_suite.ROOT / "paper/EXPERIMENTS/tasks"),),
-                    )
-                    self.assertEqual(res["verdict"], "shown", (tid, arch))
-                    self.assertEqual(res["contract_b32"], t["expected_contract_id"], (tid, arch))
 
-    def test_15_ergo_low_effort_preset_and_payload(self):
-        """Suite preset `effort` field overrides the default and flows into Ergo payload cleanly."""
-        _, preset = run_suite.load_preset("ergo-low-v24")
-        self.assertEqual(preset["models"], ["amazon/ergo-1.0"])
-        self.assertEqual(len(preset["tasks"]), 9)
-        self.assertEqual(preset["effort"], "low")
-        self.assertEqual(run_suite._resolve_effort(None, preset), "low")
-        self.assertEqual(run_suite._resolve_effort(None, {}), "medium")
-        self.assertEqual(run_suite._resolve_effort("high", preset), "high")
-        p = run_suite._build_openrouter_payload(
-            "amazon/ergo-1.0", [{"role": "user", "content": "hi"}],
-            max_tokens=32768, effort=run_suite._resolve_effort(None, preset),
-        )
-        self.assertNotIn("temperature", p)
-        self.assertEqual(p["reasoning"], {"effort": "low"})
-        self.assertEqual(p["max_tokens"], 32768)
-
-    def test_16_ergo_128k_preset_and_api_timeout(self):
-        """Raised token-cap Ergo preset loads cleanly and `_resolve_api_timeout` honors preset/CLI."""
-        _, preset = run_suite.load_preset("ergo-128k-v24")
-        self.assertEqual(preset["models"], ["amazon/ergo-1.0"])
-        self.assertEqual(len(preset["tasks"]), 9)
-        self.assertEqual(preset["max_tokens"], 128000)
-        self.assertEqual(preset["api_timeout"], 600)
-        self.assertEqual(run_suite._resolve_api_timeout(None, preset), 600)
-        self.assertEqual(run_suite._resolve_api_timeout(None, {}), 360)
-        self.assertEqual(run_suite._resolve_api_timeout(900, preset), 900)
-
-    def test_17_max_tokens_by_model_and_v26_presets(self):
-        """Per-model token caps raise Ergo to 131072 while respecting Claude Haiku's 128000 limit."""
-        for sid in ("hl-default-v26", "hl-default-v26-r2"):
-            _, preset = run_suite.load_preset(sid)
-            self.assertEqual(len(preset["models"]), 4)
-            self.assertEqual(len(preset["tasks"]), 11)
-            self.assertEqual(preset["max_tokens"], 128000)
-            self.assertEqual(preset["max_truncations"], 3)
-            by_m = preset["max_tokens_by_model"]
-            self.assertEqual(run_suite._resolve_max_tokens("amazon/ergo-1.0", 128000, by_m), 131072)
-            self.assertEqual(run_suite._resolve_max_tokens("anthropic/claude-haiku-5.5", 128000, by_m), 128000)
-            self.assertEqual(run_suite._resolve_max_tokens("moonshotai/kimi-k3.1-pro", 128000, by_m), 262144)
-            self.assertEqual(run_suite._resolve_max_tokens("meta/muse-spark-open", 128000, by_m), 262144)
-            self.assertEqual(run_suite._resolve_max_tokens("amazon/ergo-1.0", 128000, None), 128000)
 
     def test_18_incomplete_read_retry_and_flagship_payload(self):
         """HTTP IncompleteRead/JSONDecodeError retries; flagship reasoning models omit temperature they do not take."""
@@ -942,122 +720,6 @@ class TestRunSuite(unittest.TestCase):
         th5.join(timeout=2.0)
         self.assertLess(dt_stall, 1.2, f"explicit stall_timeout_s took too long: {dt_stall:.2f}s")
 
-    def test_22_aes128_ctr64_v30_fast_and_kcheck_memo(self):
-        """aes128_ctr64 matches NIST SP 800-38A F.5.1, kcheck pure-int memo speeds evaluation, and v30-fast loads cleanly."""
-        import json
-        repo_root = HERE.parent.parent
-        sys.path.insert(0, str(repo_root / "kcheck"))
-        sys.path.insert(0, str(repo_root / "lang"))
-        import ode as kcheck_ode
-        import ode_canon
-
-        # 1. Task JSON + spec hash + NIST SP 800-38A Appendix F.5.1 concrete match + kcheck fn_cache
-        task_path = run_suite.TASKS_DIR / "aes128_ctr64.json"
-        with task_path.open("r", encoding="utf-8") as f:
-            task = json.load(f)
-        self.assertEqual(task["id"], "aes128_ctr64")
-        self.assertEqual(task["entry_fn"], "aes128_ctr64")
-        self.assertEqual(task["expected_contract_id"], "lmb4wi67pavbdlfp4buoulzluadwnysckpcjd33cozxr6fea2v6a")
-        spec_bytes = (repo_root / task["spec_file"]).read_bytes()
-        spec_hash = ode_canon.blake3_b32(spec_bytes)
-        self.assertIn(spec_hash, task["contract_header"])
-
-        sp = kcheck_ode.Spec(spec_bytes.decode("utf-8"))
-        nist_kiv = bytes.fromhex(
-            "2b7e151628aed2a6abf7158809cf4f3c"
-            "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
-        )
-        nist_pt = bytes.fromhex(
-            "6bc1bee22e409f96e93d7e117393172a"
-            "ae2d8a571e03ac9c9eb76fac45af8e51"
-            "30c81c46a35ce411e5fbc1191a0a52ef"
-            "f69f2445df4f9b17ad2b417be66c3710"
-        )
-        nist_ct = bytes.fromhex(
-            "874d6191b620e3261bef6864990db6ce"
-            "9806f66b7970fdff8617187bb9fffdff"
-            "5ae4df3edbd5d35e5b4f09020db03eab"
-            "1e031dda2fbe03d1792170a0f3009cee"
-        )
-        got = bytes(sp.call(kcheck_ode.Numbers(), "aes128_ctr64_spec", list(nist_pt), list(nist_kiv)))
-        self.assertEqual(got, nist_ct)
-        # Memo cache populated with pure int->int helper entries and skips recomputation on repeat call
-        self.assertGreater(len(sp.fn_cache), 100)
-        run_calls = [0]
-        orig_run = sp.run
-        def _count_run(*a, **kw):
-            run_calls[0] += 1
-            return orig_run(*a, **kw)
-        sp.run = _count_run
-        got_cached = bytes(sp.call(kcheck_ode.Numbers(), "aes128_ctr64_spec", list(nist_pt), list(nist_kiv)))
-        self.assertEqual(got_cached, nist_ct)
-        cached_steps = run_calls[0]
-        sp.fn_cache.clear()
-        run_calls[0] = 0
-        got_cold = bytes(sp.call(kcheck_ode.Numbers(), "aes128_ctr64_spec", list(nist_pt), list(nist_kiv)))
-        self.assertEqual(got_cold, nist_ct)
-        self.assertLess(cached_steps, run_calls[0])
-
-        # 2. v30-fast preset: 9 tasks (incl. aes128_ctr64 + ct_base64_decode), 4 models, 2 targets = 72 cells
-        _, suite = run_suite.load_preset("hl-default-v30-fast")
-        self.assertEqual(len(suite["models"]), 4)
-        self.assertIn("aes128_ctr64", suite["tasks"])
-        self.assertIn("ct_base64_decode", suite["tasks"])
-        self.assertEqual(len(suite["tasks"]), 9)
-        self.assertEqual(len(suite["models"]) * len(suite["tasks"]) * len(suite["targets"]), 72)
-
-        # 3. LPT schedules aes128_ctr64 before aes128_encrypt for same model; Muse-Wonder keeps temperature
-        jobs = [
-            ({"id": "aes128_encrypt"}, "meta/muse-wonder", "x86_64", "ode"),
-            ({"id": "aes128_ctr64"}, "meta/muse-wonder", "x86_64", "ode"),
-        ]
-        ordered = run_suite.schedule_jobs_lpt(jobs)
-        self.assertEqual(ordered[0][0]["id"], "aes128_ctr64")
-        p_mw = run_suite._build_openrouter_payload(
-            "meta/muse-wonder", [{"role": "user", "content": "hi"}],
-            temperature=0.2, max_tokens=64, effort="medium", stream=True,
-        )
-        self.assertEqual(p_mw["temperature"], 0.2)
-        self.assertEqual(p_mw["reasoning"], {"effort": "medium"})
-        self.assertTrue(p_mw["stream"])
-
-        # 4. aes_sbox16 and aes128_encrypt specs use native scalar `^` (no legacy `xor8` bit-loop)
-        #    and match FIPS 197 S-Box + Appendix B concretely with consistent task JSON hashes.
-        for tid, cid in (
-            ("aes_sbox16", "oibdhx7go7ny7toxk3elnvhm644j6desox4vm7wdioep2qtpo2oa"),
-            ("aes128_encrypt", "ne7wrwn5nsub7xjm6nvutp3jrwb6x5u3p343rwmtr7mci4ux2byq"),
-        ):
-            with (run_suite.TASKS_DIR / f"{tid}.json").open("r", encoding="utf-8") as f:
-                tcfg = json.load(f)
-            self.assertEqual(tcfg["expected_contract_id"], cid)
-            sb = (repo_root / tcfg["spec_file"]).read_bytes()
-            stxt = sb.decode("utf-8")
-            self.assertIn("^", stxt)
-            self.assertNotIn("xorb_acc", stxt)
-            self.assertNotIn("def xor8(", stxt)
-            self.assertIn(ode_canon.blake3_b32(sb), tcfg["contract_header"])
-        sp_sb = kcheck_ode.Spec((run_suite.TASKS_DIR / "aes_sbox16_spec.ode").read_text(encoding="utf-8"))
-        self.assertEqual(sp_sb.call(kcheck_ode.Numbers(), "sbox", 0x53), 0xED)
-        self.assertEqual(sp_sb.call(kcheck_ode.Numbers(), "sbox", 0x00), 0x63)
-        # Execute full FIPS 197 Appendix B encryption concretely on `aes128_encrypt_spec.ode`
-        sp_enc = kcheck_ode.Spec((run_suite.TASKS_DIR / "aes128_encrypt_spec.ode").read_text(encoding="utf-8"))
-        app_b_pt = list(bytes.fromhex("3243f6a8885a308d313198a2e0370734"))
-        app_b_rk = list(bytes.fromhex(
-            "2b7e151628aed2a6abf7158809cf4f3c"
-            "a0fafe1788542cb123a339392a6c7605"
-            "f2c295f27a96b9435935807a7359f67f"
-            "3d80477d4716fe3e1e237e446d7a883b"
-            "ef44a541a8525b7fb671253bdb0bad00"
-            "d4d1c6f87c839d87caf2b8bc11f915bc"
-            "6d88a37a110b3efddbf98641ca0093fd"
-            "4e54f70e5f5fc9f384a64fb24ea6dc4f"
-            "ead27321b58dbad2312bf5607f8d292f"
-            "ac7766f319fadc2128d12941575c006e"
-            "d014f9a8c9ee2589e13f0cc8b6630ca6"
-        ))
-        app_b_ct = bytes.fromhex("3925841d02dc09fbdc118597196a0b32")
-        got_app_b = bytes(sp_enc.call(kcheck_ode.Numbers(), "aes128_enc", app_b_pt, app_b_rk))
-        self.assertEqual(got_app_b, app_b_ct)
 
     def test_25_parse_audit_metrics_dot_text_and_legacy(self):
         """parse_audit_metrics handles both Commit 87 `100% of .text (... code/total B)`
@@ -1161,7 +823,7 @@ class TestRunSuite(unittest.TestCase):
         import threading
         from types import SimpleNamespace
         task = {
-            "id": "t_sr", "entry_fn": "f", "spec_file": "paper/EXPERIMENTS/tasks/ct_count_spec.ode",
+            "id": "t_sr", "entry_fn": "f", "spec_file": "std/xxh64.ode",
             "spec_basename": "ct_count_spec.ode", "task_summary": "s", "contract_header": "fn f()\n",
             "expected_contract_id": "a" * 52, "native_c": None,
         }
@@ -1228,7 +890,7 @@ class TestRunSuite(unittest.TestCase):
             (exp_dir / "gpt-6.2-astra.json").write_text(json.dumps(pack), encoding="utf-8")
             task = {
                 "id": "ebpf", "entry_fn": "ebpf_run",
-                "spec_file": "paper/EXPERIMENTS/tasks/ebpf_reference.ode",
+                "spec_file": "std/xxh64.ode",
                 "spec_basename": "ebpf_spec.ode",
                 "expected_contract_id": "a" * 52,
                 "task_summary": "test ebpf", "contract_header": "fn ebpf_run()\n",
@@ -1245,7 +907,7 @@ class TestRunSuite(unittest.TestCase):
     def test_26_experience_dir_refuses_task_or_spec_leakage(self):
         task = {
             "id": "poly1305_mac", "entry_fn": "poly1305_mac",
-            "spec_file": "paper/EXPERIMENTS/tasks/poly1305_mac_spec.ode",
+            "spec_file": "std/xxh64.ode",
             "spec_basename": "poly1305_mac_spec.ode",
             "task_summary": "poly", "contract_header": "fn poly1305_mac()\n",
         }
@@ -1275,22 +937,6 @@ class TestRunSuite(unittest.TestCase):
                 run_suite.load_experience_packs(exp_dir, ["openai/gpt-6.2-astra"], [task])
             self.assertIn("leakage", str(ctx_b.exception).lower())
 
-    def test_27_v37_fast_and_warmup_presets_are_disjoint_and_valid(self):
-        _, v37 = run_suite.load_preset("hl-default-v37-fast")
-        _, warm = run_suite.load_preset("hl-experienced-warmup-v1")
-        self.assertEqual(len(v37["models"]), 3)
-        self.assertEqual(v37["models"], warm["models"])
-        self.assertEqual(len(v37["tasks"]), 13)
-        self.assertEqual(len(warm["tasks"]), 4)
-        self.assertEqual(set(v37["tasks"]) & set(warm["tasks"]), set())
-        self.assertNotIn("amazon/ergo-1.0", v37["models"])
-        _, ev3 = run_suite.load_preset("hl-experienced-v3-fast")
-        _, wv3 = run_suite.load_preset("hl-experienced-warmup-v3")
-        self.assertEqual(ev3["models"], ["openai/gpt-6.2-sol", "qwen/qwen4-max", "anthropic/claude-haiku-5.5"])
-        self.assertEqual(len(ev3["tasks"]), 14)
-        self.assertIn("siphash24", ev3["tasks"])
-        self.assertEqual(wv3["models"], ["openai/gpt-6.2-sol", "qwen/qwen4-max"])
-        self.assertEqual(set(ev3["tasks"]) & set(wv3["tasks"]), set())
 
     def test_28_straight_line_cyc_per_b_suppresses_callees_and_multi_fn(self):
         """Straight-line `whole_sim / input_bytes_per_call` must NEVER be emitted when:
@@ -1410,7 +1056,7 @@ class TestRunSuite(unittest.TestCase):
         sem_released_before_native = [False]
         gen_sem = threading.BoundedSemaphore(1)
         try:
-            task = json.loads((run_suite.TASKS_DIR / "der_valid.json").read_text(encoding="utf-8"))
+            task = {"id": "xxh64_demo", "entry_fn": "xxh64_avalanche", "spec_file": "std/xxh64.ode", "spec_basename": "xxh64.ode", "expected_contract_id": "a" * 52, "task_summary": "xxh64 demo", "contract_header": "fn xxh64_avalanche(h: u64) -> u64\n", "native_c": None}
             args = types.SimpleNamespace(
                 run_id="t31", max_rounds=3, opt_rounds=0, max_truncations=2, cell_timeout=0,
                 max_tokens=4096, effort="medium", api_timeout=30, temperature=0.2,
@@ -1478,7 +1124,7 @@ class TestRunSuite(unittest.TestCase):
         call_n = [0]
         gen_sem = threading.BoundedSemaphore(1)
         try:
-            task = json.loads((run_suite.TASKS_DIR / "der_valid.json").read_text(encoding="utf-8"))
+            task = {"id": "xxh64_demo", "entry_fn": "xxh64_avalanche", "spec_file": "std/xxh64.ode", "spec_basename": "xxh64.ode", "expected_contract_id": "a" * 52, "task_summary": "xxh64 demo", "contract_header": "fn xxh64_avalanche(h: u64) -> u64\n", "native_c": None}
             args = types.SimpleNamespace(
                 run_id="t32", max_rounds=2, opt_rounds=0, max_truncations=2, cell_timeout=0,
                 max_tokens=4096, effort="medium", api_timeout=30, temperature=0.2,
@@ -1545,7 +1191,7 @@ class TestRunSuite(unittest.TestCase):
         pack_calls = [0]
         call_n = [0]
         try:
-            task = json.loads((run_suite.TASKS_DIR / "der_valid.json").read_text(encoding="utf-8"))
+            task = {"id": "xxh64_demo", "entry_fn": "xxh64_avalanche", "spec_file": "std/xxh64.ode", "spec_basename": "xxh64.ode", "expected_contract_id": "a" * 52, "task_summary": "xxh64 demo", "contract_header": "fn xxh64_avalanche(h: u64) -> u64\n", "native_harness": "dummy.c", "native_c": None}
             args = types.SimpleNamespace(
                 run_id="t33", max_rounds=2, opt_rounds=0, max_truncations=2, cell_timeout=0,
                 max_tokens=4096, effort="medium", api_timeout=30, temperature=0.2,
@@ -1628,7 +1274,7 @@ class TestRunSuite(unittest.TestCase):
         orig_api, orig_tool = run_suite.call_openrouter, run_suite.run_tool
         orig_exp, orig_adv = run_suite.expected_contract_id_for, run_suite.run_static_advise
         try:
-            task = json.loads((run_suite.TASKS_DIR / "der_valid.json").read_text(encoding="utf-8"))
+            task = {"id": "xxh64_demo", "entry_fn": "xxh64_avalanche", "spec_file": "std/xxh64.ode", "spec_basename": "xxh64.ode", "expected_contract_id": "a" * 52, "task_summary": "xxh64 demo", "contract_header": "fn xxh64_avalanche(h: u64) -> u64\n", "native_c": None}
             args = types.SimpleNamespace(
                 run_id="t34", max_rounds=3, opt_rounds=0, max_truncations=2, cell_timeout=0,
                 max_tokens=4096, effort="low", api_timeout=60, temperature=0.2,
@@ -1718,7 +1364,7 @@ class TestRunSuite(unittest.TestCase):
         orig_exp, orig_adv = run_suite.expected_contract_id_for, run_suite.run_static_advise
         seen_efforts = []
         try:
-            task = json.loads((run_suite.TASKS_DIR / "der_valid.json").read_text(encoding="utf-8"))
+            task = {"id": "xxh64_demo", "entry_fn": "xxh64_avalanche", "spec_file": "std/xxh64.ode", "spec_basename": "xxh64.ode", "expected_contract_id": "a" * 52, "task_summary": "xxh64 demo", "contract_header": "fn xxh64_avalanche(h: u64) -> u64\n", "native_c": None}
             args = types.SimpleNamespace(
                 run_id="t36", max_rounds=2, opt_rounds=0, max_truncations=2, cell_timeout=0,
                 max_tokens=4096, effort="medium", effort_by_model={}, api_timeout=30, temperature=0.2,

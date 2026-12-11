@@ -14,15 +14,24 @@ import run_suite
 
 class SelfLoadExperienceTests(unittest.TestCase):
     def test_01_load_experience_packs_builds_files_and_index(self):
-        v3 = HERE / "experience" / "v3"
-        task = json.loads((HERE / "tasks" / "chacha20_poly1305.json").read_text(encoding="utf-8"))
-        packs = run_suite.load_experience_packs(v3, ["openai/gpt-6.2-sol", "qwen/qwen4-max"], [task])
-        for m, info in packs.items():
-            self.assertIn("field_notes.md", info["files"], m)
-            self.assertGreaterEqual(len(info["files"]), 2, f"{m}: expected field_notes + verified examples")
-            self.assertIn("LOAD field_notes.md", info["self_load_section"])
-            # Compact index should be far smaller than monolithic prompt dump
-            self.assertLess(len(info["self_load_section"]), len(info["prompt_section"]) // 3)
+        with tempfile.TemporaryDirectory() as td:
+            exp_dir = Path(td)
+            for slug, model in (("gpt-6.2-sol", "openai/gpt-6.2-sol"), ("qwen4-max", "qwen/qwen4-max")):
+                (exp_dir / f"{slug}.json").write_text(json.dumps({
+                    "model": model,
+                    "warmup_tasks": ["all_zero", "xxh64"],
+                    "field_notes": "Use Ode 2.0 `spec fn`, `invariant`, and `frame(x86_64)`.\n" * 40,
+                    "verified_examples": [
+                        {"task": "all_zero", "target": "x86_64", "code": "fn all_zero() -> u64 { return 1 }\n" * 60},
+                    ],
+                }), encoding="utf-8")
+            task = {"id": "new_task", "entry_fn": "new_fn", "spec_file": "std/xxh64.ode", "spec_basename": "xxh64.ode"}
+            packs = run_suite.load_experience_packs(exp_dir, ["openai/gpt-6.2-sol", "qwen/qwen4-max"], [task])
+            for m, info in packs.items():
+                self.assertIn("field_notes.md", info["files"], m)
+                self.assertGreaterEqual(len(info["files"]), 2, f"{m}: expected field_notes + verified examples")
+                self.assertIn("LOAD field_notes.md", info["self_load_section"])
+                self.assertLess(len(info["self_load_section"]), len(info["prompt_section"]) // 3)
 
     def test_02_parse_experience_load_requests(self):
         self.assertEqual(

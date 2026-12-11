@@ -75,13 +75,18 @@ def build_prereg_markdown(suite_path: pathlib.Path, dry_run_summary: str = "") -
     with suite_path.open("r", encoding="utf-8") as f:
         suite = json.load(f)
     run_id = suite["name"]
-    rel_suite = suite_path.resolve().relative_to(ROOT)
+    try:
+        rel_suite = str(suite_path.resolve().relative_to(ROOT))
+    except ValueError:
+        rel_suite = suite_path.name
     pinned = [
         "docs/QUICKSTART.md",
         "paper/EXPERIMENTS/run_suite.py",
-        str(rel_suite),
-        "std/chacha20.ode",
-        "std/poly1305.ode",
+        rel_suite,
+        "std/xxh64.ode",
+        "std/vec.ode",
+        "std/bytes.ode",
+        "std/int.ode",
     ]
     for tid in suite.get("tasks", []):
         tp = ROOT / "paper" / "EXPERIMENTS" / "tasks" / f"{tid}.json"
@@ -101,7 +106,7 @@ def build_prereg_markdown(suite_path: pathlib.Path, dry_run_summary: str = "") -
     base_name = suite.get("baseline") or ""
     base_line = f"- **Baseline:** `{base_name or '(none)'}`"
     if base_name:
-        bp = ROOT / base_name
+        bp = pathlib.Path(base_name) if os.path.isabs(base_name) else (ROOT / base_name)
         if not bp.is_file():
             bp = ROOT / "paper" / "EXPERIMENTS" / base_name
         if bp.is_file():

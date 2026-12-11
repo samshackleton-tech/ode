@@ -5,7 +5,7 @@ testpaths = [
     "core",
     "arm64",
     "advice",
+    "std",
     "paper",
-    "factory",
 ]
-addopts = "--import-mode=importlib -n auto --dist worksteal --ignore=arm64/agree --ignore=paper/trial"
+addopts = "--import-mode=importlib -n auto --dist worksteal --ignore=arm64/agree"

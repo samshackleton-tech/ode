@@ -108,249 +108,46 @@ def fresh(name, taken):
 
 
 def definition_lines(name, params, body, seqs, consts):
-    """A definition as `def` lines: its `let`s one inside the next, then its value. A sequence of its own,
-
-        let s[0] = E      let s[i + 1] = F
-
-    is lifted to a definition of its own, `NAME.s`, of the names given before the definition's first sequence
-    and a place k:    def NAME.s … k = if k == 0 then E else (let i = k - 1; let s = NAME.s(…, i); F'), F' being
-    F with the name s for s[i], the value at the place before. In the definition, s[e] is the use NAME.s(…, e)."""
+    """An Ode 2.0 `spec fn` as a `def` line: its `let`s one inside the next, then its value."""
     kinds = [s[0] for s in body]
     if "fails" in kinds: raise SystemExit(f"statement: the definition {name} has `fails`, which the verifier in Lean does not read yet")
     lets = [s[1] for s in body if s[0] == "set"]
     if len(set(params)) != len(params) or len(set(params + lets)) != len(params + lets):
         raise SystemExit(f"statement: the definition {name} gives a name twice")
-    local, things = {}, None                # things: what was given before the first sequence
-    given = list(params)
-    for s in body:
-        if s[0] in ("first", "next"):
-            if things is None: things = list(given)
-            if s[0] in local.setdefault(s[1], {}): raise SystemExit(f"statement: {name}: the sequence {s[1]} has an equation twice")
-            local[s[1]][s[0]] = s
-        elif s[0] == "set": given.append(s[1])
-    def names(e):
-        """Every name an expression holds (whatever gives it its meaning there)."""
-        if isinstance(e, tuple) and len(e) == 2 and e[0] == "name": return {e[1]}
-        return set().union(*[names(x) for x in e]) if isinstance(e, (tuple, list)) else set()
-    for s, eqs in local.items():
-        if set(eqs) != {"first", "next"}: raise SystemExit(f"statement: {name}: the sequence {s} without its two equations")
-        if s in params + lets: raise SystemExit(f"statement: {name}: {s} is a sequence and a name")
-        # An equation is read with the names given before the definition's first sequence. (ode.py reads it
-        # with whatever the definition has given by the time the sequence is used: a name given later is
-        # refused here, so that the two readings are one.)
-        later = (names(eqs["first"][2]) | names(eqs["next"][3])) & (set(lets) - set(things))
-        if later: raise SystemExit(f"statement: {name}: the sequence {s} uses {', '.join(sorted(later))}, given after the definition's first sequence: "
-                                   "the verifier in Lean does not read that yet")
-    lifted = {s: things for s in local}
-    out = []
-    # the definition itself
-    scope = Scope(consts, frozenset(params), lifted, name)
+    scope = Scope(consts, frozenset(params), {}, name)
     text, closing = "", 0
     for s in body:
         if s[0] == "set":
             text += f"(let {s[1]} {sexp(s[2], seqs, scope)} "; closing += 1
-            scope = Scope(consts, scope.given | {s[1]}, lifted, name)
-        elif s[0] == "expr": text += sexp(s[1], seqs, scope) + ")" * closing
-    # A sequence's value at a place that is a number, used more than once (`s[7][i] ^ s[7][i + 8]`), is had
-    # once, by a `let` around the whole (the name `s.7` is none a specification can write). So where the
-    # sequence is of the definition's own things alone: they are given before anything else. (The value is
-    # then asked for even where no use of it would have been reached: the definition has no fewer values
-    # for that in ../kcheck/ode.py than here, and where it has none here nothing is shown.)
-    for s in local:
-        if not set(things) <= set(params): continue
-        head = "(call " + " ".join([f"{name}.{s}"] + [f"(name {x})" for x in things]) + " (num "
-        for k in sorted({int(part.split(")")[0]) for part in text.split(head)[1:]}):
-            use = f"{head}{k}))"
-            if text.count(use) > 1: text = f"(let {s}.{k} {use} " + text.replace(use, f"(name {s}.{k})") + ")"
-    out.append(" ".join(["def", name] + params + ["=", text]))
-    # its sequences
-    for s, eqs in local.items():
-        var = eqs["next"][2]
-        k = fresh("place", set(things) | set(local) | {var})
-        if var in things or var in local: raise SystemExit(f"statement: {name}: the sequence {s} counts by a name given before")
-        first = sexp(eqs["first"][2], seqs, Scope(consts, frozenset(things), lifted, name))
-        nxt = sexp(eqs["next"][3], seqs, Scope(consts, frozenset(things) | {var, s}, lifted, name, (s, var)))
-        again = "(call " + " ".join([f"{name}.{s}"] + [f"(name {x})" for x in things] + [f"(name {var})"]) + ")"
-        out.append(" ".join(["def", f"{name}.{s}"] + things + [k, "="]) +
-                   f" (ifx (bin == (name {k}) (num 0)) {first} (let {var} (bin - (name {k}) (num 1)) (let {s} {again} {nxt})))")
-    return out
-
-
-def machine_lines(name, m, seqs, consts):
-    """A sequence with its count,
-
-        sequence NAME(x) { h[0] = E    h[b + 1] = F    for b in 0..n }        NAME(x) is its last, h[n]
-
-    (../kcheck/ode.py reads it with the name h for h[b] in F), as two `def` lines: NAME.h, of x and a place k,
-    as a definition's own sequence is lifted (definition_lines), and NAME(x) = NAME.h(x, n)."""
-    params, h = m["params"], m["state"]
-    if (m["loop"][0] != "for" or m["loop"][2] != ("num", 0) or h is None or m["init"] is None
-            or len(m["turn"]) != 1 or m["turn"][0][0] != "set" or m["turn"][0][1] != h):
-        raise SystemExit(f"statement: {name} is a machine, which the verifier in Lean does not read yet")
-    var, count = m["loop"][1], m["loop"][3]
-    if len(set(params)) != len(params) or var in params or h in params or var == h:
-        raise SystemExit(f"statement: the sequence {name} gives a name twice")
-    k = fresh("place", set(params) | {h, var})
-    first = sexp(m["init"], seqs, Scope(consts, frozenset(params)))
-    nxt = sexp(m["turn"][0][2], seqs, Scope(consts, frozenset(params) | {var, h}))
-    things = [f"(name {x})" for x in params]
-    again = "(call " + " ".join([f"{name}.{h}"] + things + [f"(name {var})"]) + ")"
-    return [" ".join(["def", f"{name}.{h}"] + params + [k, "="]) +
-            f" (ifx (bin == (name {k}) (num 0)) {first} (let {var} (bin - (name {k}) (num 1)) (let {h} {again} {nxt})))",
-            " ".join(["def", name] + params + ["="]) + " (call " + " ".join([f"{name}.{h}"] + things + [sexp(count, seqs, Scope(consts, frozenset(params)))]) + ")"]
+            scope = Scope(consts, scope.given | {s[1]}, {}, name)
+        elif s[0] == "expr":
+            text += sexp(s[1], seqs, scope) + ")" * closing
+    return [" ".join(["def", name] + params + ["=", text])]
 
 
 def definitions(spec_text):
-    """The specification's constants, definitions and sequences as the `def` lines Reader.lean reads."""
-    spec = ode.Spec(spec_text)
-    seqs = sequences(spec)
-    consts, fns, machines = ode.Parser(spec_text).file()          # (the constants as they are written)
+    """The Ode 2.0 `.ocl` constants and `spec fn`s as the `def` lines Reader.lean reads."""
+    consts, fns, _ = ode.Parser(spec_text).file()
     out = []
-    for name, e in consts.items(): out.append(f"def {name} = " + sexp(e, seqs, Scope(consts, frozenset())))
-    for name, (params, body) in fns.items(): out += definition_lines(name, params, body, seqs, consts)
-    for name, seq in spec.seqs.items(): out.append(sequence_def(name, seq, seqs))
-    for name, m in machines.items(): out += machine_lines(name, m, seqs, consts)
+    for name, e in consts.items():
+        out.append(f"def {name} = " + sexp(e, {}, Scope(consts, frozenset())))
+    for name, (params, body) in fns.items():
+        out += definition_lines(name, params, body, {}, consts)
     return out
 
 
-def sequence_def(name, seq, seqs):
-    """A sequence as the definition it is (LANGUAGE.md: values in order, each from the one before):
-
-        sequence NAME(x) { s[0] = E   s[i + 1] = F }      NAME(x)[k] is its value at place k
-
-    is written    def NAME x k = if k == 0 then E else F', F' being F with k - 1 for i and NAME(x, k - 1) for s[i]."""
-    params, h, var, first, nxt = seq
-    k = "place"
-    while k in params or k in (h, var): k += "_"
-    before = ("bin", "-", ("name", k), ("num", 1))
-    def put(e, inside):
-        kind = e[0]
-        if kind == "num": return e
-        if kind == "name":
-            if e[1] == h or (e[1] == var and not inside): raise SystemExit(f"statement: the sequence {name}: {e[1]} stands where the verifier in Lean does not read it yet")
-            return before if e[1] == var else e
-        if kind == "bin": return ("bin", e[1], put(e[2], inside), put(e[3], inside))
-        if kind == "ifx": return ("ifx", put(e[1], inside), put(e[2], inside), put(e[3], inside))
-        if kind == "index":
-            if e[1] == ("name", h):
-                if not inside: raise SystemExit(f"statement: the sequence {name}: its first value is said from itself")
-                return ("call", name, [("name", p) for p in params] + [put(e[2], inside)])
-            return ("index", put(e[1], inside), put(e[2], inside))
-        if kind == "call": return ("call", e[1], [put(a, inside) for a in e[2]])
-        raise SystemExit(f"statement: the sequence {name}: an expression of a kind the verifier in Lean does not read yet: {e!r}")
-    body = ("ifx", ("bin", "==", ("name", k), ("num", 0)), put(first, False), put(nxt, True))
-    return " ".join(["def", name] + params + [k, "=", sexp(body, seqs)])
-
-
 def sequences(spec):
-    """{a sequence's name: how many things it is of}."""
-    return {name: len(seq[0]) for name, seq in spec.seqs.items()}
+    return {}
 
 
-# The kinds of argument that say how a value lies in a register or in memory (LANGUAGE.md), as the account in
-# Lean has them: (the line's kind, or None for a register; the bytes; what the argument's name stands for in
-# the contract's expressions, of the name as the account has it: a number, or a run's bytes).
 WORDS = lambda x: ("call", "words", [x])
-KINDS = {"cv": (32, WORDS),                                        # eight words: 32 bytes, the lowest byte of a word first
-         "block": (64, WORDS),                                     # sixteen words
-         "counter": (None, lambda x: ("call", "counter", [x])),    # a register: 64 bits as a counter
-         "low byte": (None, lambda x: ("bin", "%", x, ("num", 256))),   # a register: its low byte, the rest being anything
-         "low word": (None, lambda x: ("bin", "%", x, ("num", 2 ** 32))),   # a register: its low 32 bits, the rest being anything
-         "word": (None, lambda x: x),                              # a register: a number the caller keeps below 2^32 (BOUNDS)
-         "byte": (None, lambda x: x)}                              # a register: a number the caller keeps below 256 (BOUNDS)
-BOUNDS = {"word": 2 ** 32, "byte": 256}                            # the kinds that ask something of the caller: the number is below this
+KINDS = {"counter": (None, lambda x: ("call", "counter", [x]))}
+BOUNDS = {}
 
 
 def no_value(arg, why="is of the kind `any`"):
-    """An argument of the kind `any` is a register of which the contract says nothing: no expression speaks of it."""
     def refuse(x): raise SystemExit(f"statement: the argument {arg} {why}: an expression cannot speak of it")
     return refuse
-
-
-def layout_kind(arg, kind, lay):
-    """An argument that is the address of a record laid out as `layout KIND BYTES { FIELD: KIND at OFFSET … }`
-    says (../kcheck/ode.py has seen that the fields lie within the record and do not overlap): how many bytes
-    the record is; the record, as an expression of the bytes at the address; and the lines that say what the
-    layout asks of the numbers in it. A field of chaining-value kind is eight words; one of so many bytes is
-    those bytes; a `number` is the eight bytes there as one number, the lowest byte first, below what
-    `below` says; a `byte` is such a number below 256."""
-    fields, lines = [], []
-    part = lambda at, n: ("slice", ("name", arg), ("num", at), ("num", at + n))
-    for field, f in lay["fields"].items():
-        m = re.fullmatch(r"(\d+) bytes", f["kind"])
-        m_u32 = re.fullmatch(r"(\d+) u32", f["kind"])
-        if f["count"] is not None: raise SystemExit(f"statement: the layout {kind} has a field that is several things ({field}): the verifier in Lean does not read that yet")
-        if f["below"] is not None and f["kind"] not in ("number", "byte"):
-            raise SystemExit(f"statement: the layout {kind} says `below` of a field that is no number ({field})")
-        if f["kind"] == "cv": x = ("call", "words", [part(f["at"], 32)])
-        elif m_u32: x = ("call", "words", [part(f["at"], 4 * int(m_u32.group(1)))])
-        elif m: x = part(f["at"], int(m.group(1)))
-        elif f["kind"] in ("number", "byte"):
-            x = ("call", "number.le", [part(f["at"], 8)])
-            below = number_bound(f)
-            if below < 2 ** 64: lines.append(f"mbelow {arg} {f['at']} {below}")
-        else: raise SystemExit(f"statement: the layout {kind} has a field of a kind the verifier in Lean does not read yet: {field}: {f['kind']}")
-        fields.append((field, x))
-    return lay["size"], (lambda x: ("record", fields)), lines
-
-
-def number_bound(f):
-    """What a field that is a number must be below: 2^64 (it is eight bytes); 256 where it is a `byte`; and
-    what the layout says with `below`. The least of them."""
-    return min([2 ** 64] + ([256] if f["kind"] == "byte" else []) + ([f["below"]] if f["below"] is not None else []))
-
-
-def record_words(kind, lay, e, name):
-    """The words of a record laid out as `layout KIND …`, of the record e as a value (an expression): its
-    fields' words, one field after another. The fields must lie one after another and fill the record. A
-    field of chaining-value kind is its eight words; one of so many bytes, a multiple of four, is the words
-    of those bytes; a `number` or a `byte` is the two words of its eight bytes, the low word first, where
-    the number is below what the layout asks (`number_bound`). Where it is not below that, the expression
-    has no value: no record of the layout holds such a number, so the `ensures` is false."""
-    at, parts = 0, []
-    for field, f in sorted(lay["fields"].items(), key=lambda item: item[1]["at"]):
-        m = re.fullmatch(r"(\d+) bytes", f["kind"])
-        m_u32 = re.fullmatch(r"(\d+) u32", f["kind"])
-        if f["count"] is not None or f["at"] != at:
-            raise SystemExit(f"statement: the contract of {name} writes a record of the layout {kind}, whose fields do not lie one after another, each one thing: not read yet")
-        if f["below"] is not None and f["kind"] not in ("number", "byte"):
-            raise SystemExit(f"statement: the layout {kind} says `below` of a field that is no number ({field})")
-        none = ("index", ("list", [("num", 0)]), ("num", 1))          # (the place 1 of a list of one thing: no value)
-        if f["kind"] == "cv":
-            x = ("field", e, field)
-            parts.append(("ifx", ("bin", "==", ("call", "len", [x]), ("num", 8)), x, none)); at += 32
-        elif m_u32:
-            nwords = int(m_u32.group(1))
-            x = ("field", e, field)
-            parts.append(("ifx", ("bin", "==", ("call", "len", [x]), ("num", nwords)), x, none)); at += 4 * nwords
-        elif m and int(m.group(1)) % 4 == 0:
-            nbytes = int(m.group(1))
-            x = ("field", e, field)
-            parts.append(("ifx", ("bin", "==", ("call", "len", [x]), ("num", nbytes)), ("call", "words", [x]), none)); at += nbytes
-        elif f["kind"] in ("number", "byte"):
-            bound = number_bound(f)
-            x = ("field", e, field)
-            words = ("list", [("call", "lo", [("call", "counter", [x])]), ("call", "hi", [("call", "counter", [x])])])
-            parts.append(("ifx", ("bin", "<", x, ("num", bound)), words, none)); at += 8
-        else: raise SystemExit(f"statement: the contract of {name} writes a record of the layout {kind} with a field of a kind the verifier in Lean does not read there yet: {field}: {f['kind']}")
-    if at != lay["size"] or not parts: raise SystemExit(f"statement: the contract of {name} writes a record of the layout {kind}, whose fields do not fill it: not read yet")
-    joined = parts[-1]
-    for x in reversed(parts[:-1]): joined = ("bin", "++", x, joined)
-    return joined
-
-
-def named_bytes(arg, names):
-    """An argument of the kind `bytes a b c d` is a number in a register; a, b, c, d name the four low bytes of
-    it, the lowest first, and of the four bytes above them nothing is said. What each name stands for, said
-    of the register's number x: x % 256; x % 2^32 / 2^8 % 256; x % 2^32 / 2^16 % 256; x % 2^32 / 2^24.
-    (Each is that byte whatever the form; these are the forms in which a function that moves the register's
-    low half and shifts it comes to the bytes, so that the verifier meets the same numbers.)"""
-    if len(names) != 4 or len(set(names + [arg])) != 5: raise SystemExit(f"statement: the argument {arg} names its bytes twice, or not four of them")
-    x = ("name", arg)
-    low = ("bin", "%", x, ("num", 2 ** 32))
-    byte = lambda e: ("bin", "%", e, ("num", 256))
-    part = lambda k: ("bin", "/", low, ("num", 2 ** (8 * k)))
-    return dict(zip(names, [byte(x), byte(part(1)), byte(part(2)), part(3)]))
 
 
 def with_number(e, var, k, name):
@@ -393,11 +190,7 @@ def by_kind(e, kinds, name):
 
 
 def kinds_of(c, name, layouts={}):
-    """The names of a contract that stand for something other than a register's number or a run's bytes:
-    for each, the function that says what it stands for, of the name as the account in Lean has it (`by_kind`).
-    An argument of a kind that says how a value lies in a register or in memory (KINDS); a record in memory
-    (a layout); the four bytes an argument of the kind `bytes a b c d` names."""
-    laid = {arg: layout_kind(arg, kind, layouts[kind]) for arg, kind in c["args"] if kind in layouts}
+    """Arguments whose names stand for word runs (`N u32`) or word-pair counters (`counter`)."""
     kinds = {arg: KINDS[kind][1] for arg, kind in c["args"] if kind in KINDS}
     for arg, kind in c["args"]:
         m_u32 = re.fullmatch(r"(\d+) u32", kind)
@@ -405,16 +198,9 @@ def kinds_of(c, name, layouts={}):
             if int(m_u32.group(1)) < 1:
                 raise SystemExit(f"statement: the contract of {name} has `{arg}: {kind}`, which holds no words")
             kinds[arg] = WORDS
-    kinds.update({arg: laid[arg][1] for arg in laid})
-    kinds.update({arg: no_value(arg) for arg, kind in c["args"] if kind == "any"})
     names = [arg for arg, _ in c["args"]]
-    if len(set(names)) != len(names): raise SystemExit(f"statement: the contract of {name} has two arguments of one name")
-    packed = {arg: kind.split()[1:] for arg, kind in c["args"] if re.fullmatch(r"bytes( \w+)+", kind)}
-    for arg, parts in packed.items():
-        for part, e in named_bytes(arg, parts).items():
-            if part in names or part in kinds: raise SystemExit(f"statement: the contract of {name} gives the name {part} twice")
-            kinds[part] = (lambda e: lambda x: e)(e)
-        kinds[arg] = no_value(arg, "is a number of which only four bytes are named")
+    if len(set(names)) != len(names):
+        raise SystemExit(f"statement: the contract of {name} has two arguments of one name")
     return kinds
 
 
@@ -564,21 +350,14 @@ def _calling_lines(cc, name, arg_names, ret_expr, result_name, is_arm64):
 def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     """A contract as the lines Reader.lean reads."""
     out = []
-    # the arguments whose names stand for something other than the register's number or the run's bytes: each
-    # with how many bytes lie at it (None: it is in a register) and what its name stands for
-    laid = {arg: layout_kind(arg, kind, layouts[kind]) for arg, kind in c["args"] if kind in layouts}
+    laid = {}
     sizes = {arg: KINDS[kind][0] for arg, kind in c["args"] if kind in KINDS}
-    sizes.update({arg: laid[arg][0] for arg in laid})
-    sizes.update({arg: None for arg, kind in c["args"] if kind == "any"})
-    kinds = kinds_of(c, name, layouts)
+    kinds = kinds_of(c, name)
     names = [arg for arg, _ in c["args"]]
-    # `N inputs`: the address of a table of N addresses, each of n blocks of 64 bytes given to read (n: the
-    # argument of that name, a number). `N cvs`: the address of N chaining values, one after another.
-    # `bytes a b c d`: a number in a register whose four low bytes those names stand for.
-    tables = {arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ inputs", kind)}
-    values = {arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ cvs", kind)}
+    tables = {}
+    values = {}
     u32_runs = {arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ u32", kind)}
-    packed = {arg: kind.split()[1:] for arg, kind in c["args"] if re.fullmatch(r"bytes( \w+)+", kind)}
+    packed = {}
     if tables and dict(c["args"]).get("n") != "number": raise SystemExit(f"statement: the contract of {name} has a table of inputs and no number n of their blocks")
     sizes.update({arg: 8 * count for arg, count in tables.items()})
     sizes.update({arg: 32 * count for arg, count in values.items()})

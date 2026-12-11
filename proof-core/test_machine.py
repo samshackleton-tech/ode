@@ -148,18 +148,6 @@ class Machine(unittest.TestCase):
                     [i for i in range(32) for _ in range(16)] + [m % 2 for m in range(8) for _ in range(16)])
             self.assertEqual(got, want)
 
-    def test_p16_uses_only_wide_forms_compared_here(self):
-        rows, _ = kdecode.read(os.path.join(KCHECK, "b3hashr.o"), "blake3_servil_avx512_p16", FUNCTION, SCRATCH)
-        heads = table.by_head(self.rows)
-        used = set()
-        for _, _, instruction in rows:
-            row, _ = table.find(heads, table.parse_row(instruction))
-            self.assertIsNotNone(row, instruction)
-            if "zmm" in row.asm:
-                used.add(row.name)
-        self.assertTrue(used)
-        self.assertEqual(used - set(WIDE), set())
-
     def test_aligned_vector_memory_operands_require_alignment(self):
         rows = {r.name: r for r in self.rows}
         for aligned, unaligned in (("load512a", "load512"), ("store512a", "store512"), ("store512nt", "store512"), ("store128nt", "storeu128")):

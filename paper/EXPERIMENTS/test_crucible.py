@@ -56,15 +56,32 @@ class CrucibleCliTests(unittest.TestCase):
             self.assertIn("MISMATCH", md)
 
     def test_03_prereg_and_report_scaffold(self):
-        suite_p = HERE / "suites" / "crucible2-chacha20-poly1305-selfload-c170.json"
-        md = crucible.build_prereg_markdown(suite_p)
-        self.assertIn("crucible2-chacha20-poly1305-selfload-c170", md)
-        self.assertIn("docs/QUICKSTART.md", md)
-        res_p = HERE / "results-crucible2-chacha20-poly1305-selfload-c170.json"
-        rep = crucible.build_report_scaffold("crucible2-chacha20-poly1305-selfload-c170", res_p)
-        self.assertIn("## 1. Meta", rep)
-        self.assertIn("## 2. Ode Toolchain Behavior", rep)
-        self.assertIn("## 3. Ode Language Learnings", rep)
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            suite_p = p / "demo-suite.json"
+            suite_p.write_text(json.dumps({
+                "name": "demo-suite",
+                "models": ["openai/gpt-6.2-sol"],
+                "tasks": ["xxh64"],
+                "targets": ["x86_64", "arm64"],
+                "max_rounds": 8,
+            }), encoding="utf-8")
+            md = crucible.build_prereg_markdown(suite_p)
+            self.assertIn("demo-suite", md)
+            self.assertIn("docs/QUICKSTART.md", md)
+            res_p = p / "results-demo-suite.json"
+            res_p.write_text(json.dumps({
+                "run_id": "demo-suite",
+                "cells": [
+                    {"task": "xxh64", "model": "openai/gpt-6.2-sol", "target": "x86_64",
+                     "strict_pass": True, "verify2_ok": True, "native_status": "pass",
+                     "rounds_used": 1, "total_cost_usd": 0.1, "total_api_s": 5.0, "total_tool_s": 1.0},
+                ],
+            }), encoding="utf-8")
+            rep = crucible.build_report_scaffold("demo-suite", res_p)
+            self.assertIn("## 1. Meta", rep)
+            self.assertIn("## 2. Ode Toolchain Behavior", rep)
+            self.assertIn("## 3. Ode Language Learnings", rep)
 
     def test_04_summary_per_task_dollars_api_tool_and_emoji(self):
         with tempfile.TemporaryDirectory() as td:
@@ -143,12 +160,29 @@ class CrucibleCliTests(unittest.TestCase):
             self.assertNotIn(prop.name, u)
 
     def test_prereg_auto_embeds_exact_baseline_counts(self):
-        suite_p = HERE / "suites" / "crucible14-huff-x25519-zfd-c264.json"
-        md = crucible.build_prereg_markdown(suite_p)
-        self.assertIn("results-crucible13-huff-x25519-zfd-c256.json", md)
-        self.assertIn("strict=`1/36`", md)
-        self.assertIn("verify2=`1/36`", md)
-        self.assertIn("native=`1/36`", md)
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            base_res = p / "results-base.json"
+            base_res.write_text(json.dumps({
+                "run_id": "base",
+                "strict_passes": 1, "verify2_passes": 1, "native_passes": 1,
+                "total_rounds": 3, "total_cost_usd": 0.25,
+                "cells": [
+                    {"task": "t1", "model": "m", "target": "x86_64", "strict_pass": True, "verify2_ok": True, "native_status": "pass"},
+                    {"task": "t2", "model": "m", "target": "x86_64", "strict_pass": False, "verify2_ok": False, "native_status": "fail"},
+                ],
+            }), encoding="utf-8")
+            suite_p = p / "next.json"
+            suite_p.write_text(json.dumps({
+                "name": "next",
+                "baseline": str(base_res),
+                "models": ["m"], "tasks": ["t1", "t2"], "targets": ["x86_64"],
+            }), encoding="utf-8")
+            md = crucible.build_prereg_markdown(suite_p)
+            self.assertIn("results-base.json", md)
+            self.assertIn("strict=`1/2`", md)
+            self.assertIn("verify2=`1/2`", md)
+            self.assertIn("native=`1/2`", md)
 
 
 if __name__ == "__main__":

@@ -2000,7 +2000,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                             fb = (
                                 fb + "\n\nYour binary passed verification, but its canonical `.ocl` contract "
                                 "clauses differed from the task's required contract (check `needs`, `stack`, "
-                                "`trace depends on`, `requires`, `ensures`/`returns`):\n"
+                                "`trace` types, `requires`, `ensures`):\n"
                                 + (diff_block if diff_block else m_ct.group(1))
                                 + (f"\nTarget header hint for `{target}`: {hint_blk}" if hint_blk else "")
                             )
@@ -2382,18 +2382,11 @@ def self_test_cli(targets: list[str]) -> None:
             "Without `odeprove`, proving falls back to subprocess-per-step and loses source-located diagnostics."
         )
     trivial = (
-        "fn id_fn(x: number)\n"
-        "    returns x\n"
-        "    trace depends on x\n"
-        "    stack 0\n"
+        'extern "C" fn id_fn(x: trace u64) -> trace u64\n'
+        "    ensures result == x\n"
+        "    stack(0)\n"
         "{\n"
-        "    for x86_64 {\n"
-        "        mov rax, rdi\n"
-        "        ret\n"
-        "    }\n"
-        "    for arm64 {\n"
-        "        ret\n"
-        "    }\n"
+        "    return x\n"
         "}\n"
     )
     with tempfile.TemporaryDirectory(prefix="ode_selftest_") as td:
