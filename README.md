@@ -8,21 +8,21 @@ Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative c
 
 ## Where to Start
 
-- **The Language Book:** [`paper/ODE.pdf`](paper/ODE.pdf) — the complete design report (contracts, nameless BLAKE3 contract identities, linked local namespaces, machine models, proof format, reliance sets, and measured results).
-- **The Quickstart:** [`paper/quickstart.pdf`](paper/quickstart.pdf) / [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — a hands-on guide to writing, checking, packing, and auditing two-target `.ode` programs.
+- **The Language Book:** [`paper/ODE.pdf`](paper/ODE.pdf) — the complete Ode 2.0 design report (contracts, nameless BLAKE3 contract identities, linked local namespaces, machine models, proof format, reliance sets, and measured results).
+- **The Quickstart:** [`paper/quickstart.pdf`](paper/quickstart.pdf) / [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — a hands-on guide to writing, checking, packing, and auditing two-target Ode 2.0 `.ode` programs.
 - **For Auditors:** [`docs/ODE-FOR-AUDITORS.md`](docs/ODE-FOR-AUDITORS.md) — how to audit a compiled binary with `ode audit` and cross-check it with the independent Rust second verifier `proof-core/verify2-rs` (`ode-verify2`).
-- **Verified Catalog:** [`CATALOG.md`](CATALOG.md) — every verified program and target across x86-64 and AArch64.
+- **Verified Catalog:** [`CATALOG.md`](CATALOG.md) — target libraries and status across x86-64 and AArch64.
 
 ---
 
 ## How Verification Works
 
-1. **One source format (`.ode`).** Specifications (`const`, `def`, `layout`) and machine-code implementations (`for x86_64`, `for arm64`) live in `.ode` files connected by content-addressed linked local namespaces (`use alias = "<52-char-blake3-256>"`).
-2. **Nameless, content-defined contracts.** Canonicalizing a contract strips all chosen names and hashes the resulting text with BLAKE3-256 to a 52-character lowercase base-32 identifier (`ode_<52>`). The same contract produces the exact same identifier on x86-64 and AArch64.
+1. **One source format (`.ode`).** Pure total specifications (`const`, `type`, `struct`, `spec fn`) and bare-metal implementations (`fn`, `for x86_64`, `for arm64`) live in Ode 2.0 `.ode` files connected by content-addressed linked local namespaces (`use alias = "<52-char-blake3-256>"`).
+2. **Nameless, content-defined contracts.** Canonicalizing a contract strips all chosen names and hashes the resulting `.ocl` text with BLAKE3-256 to a 52-character lowercase base-32 identifier (`ode_<52>`). The same contract produces the exact same identifier on x86-64 and AArch64.
 3. **Separate proof-carrying artifacts.** `ode pack` produces a standard ELF64 object file (`.o`, with the canonical contract embedded in `.ode.ocl`) and a separate `.proof` file whose arithmetic refutation steps carry explicit rows (`r ...`), independent of any verifier's internal fact order.
 4. **Two independent verifiers.**
    - **`proof-core/odeverify`** (Lean 4) — proved sound in Lean 4 against formal x86-64 and AArch64 machine semantics (`SoundTop.lean`, zero `sorry`, standard axioms only).
-   - **`proof-core/verify2-rs`** (Rust, binary `ode-verify2`) — an independent second verifier sharing zero verification code with Lean, checking the exact same `.statement` and order-independent (`r ...`) `.proof` files across scalar, SIMD, and all four full multi-function BLAKE3-Servil bundles (x86-64 AVX-512 and AArch64 NEON) via `--verifier both` or `--verifier verify2`.
+   - **`proof-core/verify2-rs`** (Rust, binary `ode-verify2`) — an independent second verifier sharing zero verification code with Lean, checking the exact same `.statement` and order-independent (`r ...`) `.proof` files via `--verifier both` or `--verifier verify2`.
 5. **Four exact verdicts:** `shown`, `refused with a proof`, `no proof found`, and `run`.
 
 ---
@@ -40,7 +40,7 @@ python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target ar
 # Audit an object file and proof bundle with both independent verifiers
 # (pass --verifier verify2 to audit with the Rust verifier alone, without Lean installed)
 python3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \
-    --expect-contract jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika
+    --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
 ```
 
 ---
@@ -49,16 +49,14 @@ python3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --ver
 
 | Directory | Purpose |
 |---|---|
-| `paper/` | The Ode Language Report (`ODE.pdf`, `ode.typ`), the Quickstart (`quickstart.pdf`, `quickstart.typ`), tested examples, and cold-room editorial tooling |
+| `paper/` | The Ode Language Report (`ODE.pdf`, `ode.typ`), the Quickstart (`quickstart.pdf`, `quickstart.typ`), tested Ode 2.0 examples, and cold-room editorial tooling |
 | `docs/` | Quickstart (`QUICKSTART.md`) and Auditor's Guide (`ODE-FOR-AUDITORS.md`) |
-| `lang/` | Unified `.ode` parser and linked local namespaces (`ode_unified.py`), canonicalizer (`ode_canon.py`), compiler (`odec.py`), packer/auditor (`ode_audit.py`), and CLI (`ode_tool.py`) |
-| `std/` | Ordinary, content-addressed helper modules (`vec.ode`, `bytes.ode`, `int.ode`) imported by BLAKE3-256 digest via `--store std` |
-| `proof-core/` | Lean 4 verifier (`Core.lean`, `Arithmetic.lean`, `Contract.lean`, `Machine.lean`, `Reader.lean`, `Trace.lean`), Lean soundness proofs (`Sound*.lean`), prover (`prove.py`), independent Rust second verifier (`verify2-rs/`), and verified examples |
-| `core/` | x86-64 instruction table (`x86.tab`), table parser (`table.py`), and table rules (`RULES.md`) |
+| `lang/` | Pure Ode 2.0 parser (`ode2_parse.py`), `.ocl` bridge (`ode2_ocl.py`), stage expander (`ode2_proto.py`), capability type pass (`ode2_type.py`), lowerer (`ode2_lower.py`), linked local namespaces (`ode_unified.py`), canonicalizer (`ode_canon.py`), compiler (`odec.py`), packer/auditor (`ode_audit.py`), and CLI (`ode_tool.py`) |
+| `std/` | Ordinary, content-addressed Ode 2.0 modules (`vec.ode`, `bytes.ode`, `int.ode`, `xxh64.ode`) imported by BLAKE3-256 digest via `--store std` |
+| `proof-core/` | Lean 4 verifier (`Core.lean`, `Arithmetic.lean`, `Contract.lean`, `Machine.lean`, `Reader.lean`, `Trace.lean`), Lean soundness proofs (`Sound*.lean`), prover (`prove.py`), and independent Rust second verifier (`verify2-rs/`) |
+| `core/` | x86-64 instruction table (`x86.tab`), table parser (`table.py`), encoder (`asm.py`), and decoder (`decoder.py`) |
 | `arm64/` | Standalone AArch64 instruction table (`arm64.tab`), encoder/decoder, hardware cross-checks, and Lean agreement proofs against Google's `arm64-semantics` (`arm64/agree/`) |
-| `lean2ode/` | Standalone translator from Lean 4 pure functional specifications to Ode `.ode` specs with differential testing (`lean2ode/agree/`) |
-| `kcheck/` | Specification parser and evaluator (`ode.py`), linear arithmetic prover (`klin.py`, `kprove.py`), and BLAKE3 reference specs |
-| `wide/` | AVX-512 wide-vector BLAKE3 kernels in `.ode` (`one.ode`, `p16.ode`, `p32.ode`, `k32.ode`) |
+| `kcheck/` | Pure Ode 2.0 contract evaluator (`ode.py`), x86-64 decoder (`kdecode.py`), and linear arithmetic prover (`klin.py`, `kprove.py`, `varith.py`) |
 | `advice/` | Microarchitectural cost advice and cache-line analysis |
 
 ---

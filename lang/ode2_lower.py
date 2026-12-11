@@ -698,9 +698,30 @@ class DirectLowerer:
         impls = {}
         if asm_blocks and len(asm_blocks) == len(fn.body.stmts):
             for ab in asm_blocks:
+                ex_cl = []
+                if ab.needs:
+                    ex_cl.append(f"needs({', '.join(ab.needs)})")
+                if ab.stack_expr is not None:
+                    ex_cl.append(f"stack({format_expr(self._rw_spec_expr(ab.stack_expr, all_env, slice_len_map))})")
+                ct = None
+                if ab.calling is not None:
+                    parts = []
+                    if ab.calling.args:
+                        a_s = ", ".join(f"{nm} = {rg}" if rg else nm for nm, rg in ab.calling.args)
+                        parts.append(f"args({a_s})")
+                    if ab.calling.ret:
+                        rs = ", ".join(ab.calling.ret) if isinstance(ab.calling.ret, (list, tuple)) else str(ab.calling.ret)
+                        parts.append(f"ret({rs})")
+                    if ab.calling.preserves_all:
+                        parts.append("preserves_all")
+                    elif ab.calling.preserves:
+                        parts.append(f"preserves({', '.join(ab.calling.preserves)})")
+                    if ab.calling.preserves_vec:
+                        parts.append(f"preserves_vec({', '.join(ab.calling.preserves_vec)})")
+                    ct = "calling { " + " ".join(parts) + " }"
                 impls[ab.arch] = {
                     "arch": ab.arch, "hl": False, "lines": list(ab.raw_lines), "first_line": ab.first_line,
-                    "extra_clauses": [], "calling_text": None, "portable": False,
+                    "extra_clauses": ex_cl, "calling_text": ct, "portable": False,
                 }
         elif tgt_blocks and len(tgt_blocks) == len(fn.body.stmts):
             for tb in tgt_blocks:

@@ -200,7 +200,8 @@ def all_zero_example():
     import ode_canon
     src = (Path(__file__).resolve().parent / "examples" / "all_zero.ode").read_text()
     lines = src.split("\n")
-    end = next(i for i, l in enumerate(lines) if l.strip() == "{")
+    fn_i = next(i for i, l in enumerate(lines) if "fn all_zero(" in l)
+    end = next(i for i in range(fn_i, len(lines)) if lines[i].strip() == "{")
     canon = ode_canon.canonicalize_ode(src, fn_name="all_zero", target="x86_64")
     other = ode_canon.canonicalize_ode(src, fn_name="all_zero", target="arm64")
     assert canon["contract_id"] == other["contract_id"] and canon["canonical"] == other["canonical"]

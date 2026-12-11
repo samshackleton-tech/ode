@@ -45,21 +45,19 @@ class PaperTests(unittest.TestCase):
 
     def test_listings_are_cut_from_places_that_exist(self):
         az = read("paper", "examples", "all_zero.ode")
-        for mark in ("\n{\n", "    for x86_64 asm {", "    for arm64 asm {"):
+        for mark in ('extern "C" fn all_zero(', "    for x86_64 asm {", "    for arm64 asm {"):
             self.assertEqual(az.count(mark), 1, mark)
+        az_fn = az[az.index('extern "C" fn all_zero('):]
+        self.assertEqual(az_fn.count("\n{\n"), 1)
         quad = read("paper", "examples", "quad.ode")
         step = quad[quad.index("fn step("):]
-        self.assertIn("    for arm64 asm calling {", step)
-        self.assertLess(step.index("    for arm64 asm calling {"), step.index("fn quad("))
-        self.assertEqual(read("proof-core", "examples", "arm64", "pad_arm64.spec").count("contract b3l_pad_arm64("), 1)
-        trace = read("proof-core", "test_trace_proposal.py")
-        first = trace[trace.index("contract t_equal_ct("):]
-        first = first[:first.index("\n}") + 2]
-        self.assertIn("returns same_ct(a, b)", first)
-        self.assertIn("trace depends on n\n", first)
-        # the caller's line that the report quotes is one that the trace tests verify
-        self.assertIn("trace depends on n, same_ct(want, tag)", trace)
-        self.assertIn("trace depends on n, same_ct(want, tag)", read("paper", "ode.typ"))
+        self.assertIn("    for arm64 calling {", step)
+        self.assertLess(step.index("    for arm64 calling {"), step.index('extern "C" fn quad('))
+        ws = read("paper", "examples", "weighted_sum.ode")
+        self.assertIn("spec fn weight(", ws)
+        self.assertIn('extern "C" fn weighted_sum(', ws)
+        xxh = read("std", "xxh64.ode")
+        self.assertIn("calling { preserves_all }", xxh)
 
     def test_commands_named_are_commands_of_the_tool(self):
         tool = read("lang", "ode_tool.py")
@@ -95,30 +93,24 @@ class PaperTests(unittest.TestCase):
         for doc_name, txt in (("docs/QUICKSTART.md", md), ("paper/quickstart.typ", qtyp), ("paper/ode.typ", typ)):
             self.assertIn("default `1600`", txt, f"stale ODE_PROVE_MAX_FACTS default in {doc_name}")
             self.assertNotIn("default `2000`", txt, f"stale ODE_PROVE_MAX_FACTS=2000 in {doc_name}")
-        # 2. Same verified ct_count_spec digest in both editions, and fenced block hashes byte-for-byte!
-        import ode_canon
-        ct_hash = ode_unified.module_hash_file(os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks", "ct_count_spec.ode"))
-        self.assertIn(ct_hash, md)
-        self.assertIn(ct_hash, qtyp)
+        # 2. Same verified std/xxh64.ode & std/vec.ode digests in both editions
+        xxh_hash = ode_unified.module_hash_file(os.path.join(ROOT, "std", "xxh64.ode"))
+        vec_hash = ode_unified.module_hash_file(os.path.join(ROOT, "std", "vec.ode"))
+        self.assertIn(xxh_hash, md)
+        self.assertIn(xxh_hash, qtyp)
+        self.assertIn(vec_hash, md)
+        self.assertIn(vec_hash, qtyp)
         # 2b. Both practitioner editions carry the full-width uint64_t / u64 foreign scalar rule
         self.assertIn("uint64_t", md)
         self.assertIn("uint64_t", qtyp)
         self.assertIn("u64", qtyp)
-        # 3. Parse every complete ```ode block in docs/QUICKSTART.md against real ode_unified!
+        # 3. Parse every complete ```ode block in docs/QUICKSTART.md against real Ode 2.0 ode_unified!
         blocks = re.findall(r"```ode\n(.*?)\n```", md, re.S)
         self.assertGreaterEqual(len(blocks), 5)
-        ct_blk = next((b for b in blocks if "def count_diff(" in b), None)
-        self.assertIsNotNone(ct_blk, "ct_count_spec block missing in docs/QUICKSTART.md")
-        self.assertEqual(ode_canon.blake3_b32((ct_blk + "\n").encode("utf-8")), ct_hash,
-                         "copying the ct_count_spec block in QUICKSTART.md must reproduce its pinned ode hash")
-        stores = [os.path.join(ROOT, "std"), os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks")]
+        stores = [os.path.join(ROOT, "std")]
         for idx, blk in enumerate(blocks):
-            if "fn " not in blk:
-                # Pure spec module (`def ...`): attach a trivial wrapper fn to test parsing.
-                test_src = blk + "\nfn _probe(a: n bytes, b: n bytes, n: number) -> u64 returns 0 trace depends on nothing { return 0 }\n"
-                ode_unified.parse_unified(test_src, src=f"quickstart_blk_{idx}.ode", stores=stores)
-            elif "inline fn " in blk and "\nfn " not in blk:
-                test_src = blk + "\nfn _probe(out: 16 bytes, a: 16 bytes) ensures out = a trace depends on nothing { return }\n"
+            if "inline fn " in blk and "\nfn " not in blk and "\nextern " not in blk:
+                test_src = blk + '\nextern "C" fn _probe(out: &out [u8; 16], a: &[u8; 16]) ensures out == a stack(0) { return }\n'
                 ode_unified.parse_unified(test_src, src=f"quickstart_blk_{idx}.ode", stores=stores)
             else:
                 ode_unified.parse_unified(blk, src=f"quickstart_blk_{idx}.ode", stores=stores)
@@ -152,13 +144,13 @@ class PaperTests(unittest.TestCase):
         undefined = sorted(rhs_tokens - lhs_set)
         self.assertEqual(undefined, [], f"undefined nonterminals in Appendix B grammar: {undefined}")
 
-        # Verify literal UTF-8 canonical fixtures printed in Table 3 of paper/ode.typ hash byte-for-byte!
+        # Verify literal UTF-8 canonical Ode 2.0 fixtures printed in Table 3 of paper/ode.typ hash byte-for-byte!
         r_u8 = ode_canon.canonicalize_ode(
-            "def id8(x) { x }\nfn id_u8(x: u8) -> u8\n  returns id8(x)\n  trace depends on nothing\n  stack 0\n{ return x }\n",
+            'spec fn id8(x: u8) -> u8 { x }\nextern "C" fn id_u8(x: u8) -> u8\n  ensures result == id8(x)\n  stack(0)\n{ return x }\n',
             fn_name="id_u8", target="x86_64",
         )
         r_zero = ode_canon.canonicalize_ode(
-            "fn magic() -> u64\n  returns 42\n  trace depends on nothing\n  stack 0\n{ return 42 }\n",
+            'extern "C" fn magic() -> u64\n  ensures result == 42\n  stack(0)\n{ return 42 }\n',
             fn_name="magic", target="x86_64",
         )
         self.assertIn(r_u8["contract_id"], typ)
@@ -270,6 +262,8 @@ class PaperTests(unittest.TestCase):
                 )
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn("VERIFIERS:         odeverify (shown), verify2 (shown)", r.stdout)
+                self.assertIn("OBLIGATIONS:       requires=0, needs=none, stack=0", r.stdout)
+                self.assertIn("TRACE POLICY:      a0, a0.len", r.stdout)
                 self.assertIn("ode_" + facts["id"], r.stdout)
                 m = re.search(
                     r"\(1 function, (\d+) instructions, (\d+)/\d+ B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs\)",
@@ -278,14 +272,11 @@ class PaperTests(unittest.TestCase):
                 self.assertIsNotNone(m, r.stdout)
                 self.assertEqual((int(m.group(1)), int(m.group(2))), want)
 
-    def test_quickstart_listings_exist(self):
-        self.assertIn("def count_from", read("paper", "EXPERIMENTS", "tasks", "ct_count_spec.ode"))
-        b3 = read("paper", "EXPERIMENTS", "tasks", "blake3_compress1_reference.ode")
-        self.assertIn("inline fn g_half", b3)
-        self.assertIn("\ninline fn perm_x86", b3)
-        cc = read("paper", "EXPERIMENTS", "tasks", "chacha20_4way_reference.ode")
-        self.assertIn("inline fn qr16", cc)
-        self.assertIn("\n// Self-inverse 4x4", cc)
+    def test_quickstart_std_modules_exist(self):
+        self.assertIn("calling { preserves_all }", read("std", "xxh64.ode"))
+        self.assertIn("inline fn rotr32(", read("std", "vec.ode"))
+        self.assertIn("inline fn load_u16_le(", read("std", "bytes.ode"))
+        self.assertIn("inline fn clamp_u64(", read("std", "int.ode"))
 
 
 if __name__ == "__main__":

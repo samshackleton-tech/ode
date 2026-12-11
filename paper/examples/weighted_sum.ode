@@ -1,34 +1,34 @@
-// A `fn` for each `def`: the sum of the weights of the bytes of a, up to the first byte of weight 255.
+// A `fn` for each `spec fn`: the sum of the weights of the bytes of a, up to the first byte of weight 255.
 
-def weight(c) { if c < 100 then c else 255 }
+spec fn weight(c: u8) -> nat { if c < 100 { c } else { 255 } }
 
-def sum_from(a, i, acc) {
-    if i >= len(a) then acc
-    else if weight(a[i]) == 255 then acc
-    else sum_from(a, i + 1, acc + weight(a[i]))
+spec fn sum_from(a: &[u8], i: nat, acc: nat) -> nat
+    requires i <= a.len
+    decreases a.len - i
+{
+    if i >= a.len { acc }
+    else if weight(a[i]) == 255 { acc }
+    else { sum_from(a, i + 1, acc + weight(a[i])) }
 }
 
-def weighted(a) { sum_from(a, 0, 0) }
+spec fn weighted(a: &[u8]) -> nat { sum_from(a, 0, 0) }
 
-fn weight_of(c: u8) -> u64
-    returns weight(c) below 256
-    trace depends on c
+fn weight_of(c: trace u8) -> trace u8
+    ensures result == weight(c)
 {
     if c < 100 { return c }
     return 255
 }
 
-fn weighted_sum(a: n bytes, n: number)
-    requires n <= 1000
-    returns weighted(a)
-    trace depends on a, n
+extern "C" fn weighted_sum(a: &[trace u8]) -> trace u64
+    requires a.len <= 1000
+    ensures result == weighted(a)
 {
     var acc: u64 := 0
-    for i in 0..n
-        maintains acc <= 255 * i
-        maintains weighted(a) == sum_from(a, i, acc)
+    for i in 0..a.len
+        invariant acc <= 255 * i, weighted(a) == sum_from(a, i, acc)
     {
-        let w := weight_of(a[i])
+        let w: trace u8 = weight_of(a[i])
         if w == 255 { return acc }
         acc := acc + w
     }

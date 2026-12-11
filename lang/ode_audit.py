@@ -595,35 +595,69 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
 # ---------------------------------------------------------------------------
 
 def _extract_ocl_obligations(canonical_ocl):
-    """Extract caller obligations (`requires`, `needs`, `stack`) and callee `trace` policy from canonical `.ocl`."""
+    """Extract caller obligations (`requires`, `needs`, `stack`) and callee `trace` policy from canonical Ode 2.0 `.ocl`."""
+    import ode2_parse as o2p
+    import ode2_ocl as o2o
+    from ode2_type import _is_trace_type
+
     reqs = []
     needs = []
     stack = None
-    trace = "nothing"
-    in_contract = False
-    for raw in (canonical_ocl or "").splitlines():
-        s = raw.strip()
-        if s.startswith("contract "):
-            in_contract = True
-            continue
-        if not in_contract:
-            continue
-        if s == "}":
-            break
-        if s.startswith("requires "):
-            reqs.append(s[len("requires "):].strip())
-        elif s.startswith("needs "):
-            needs.append(s[6:].strip())
-        elif s.startswith("stack "):
-            stack = s[6:].strip()
-        elif s.startswith("trace depends on "):
-            trace = s[len("trace depends on "):].strip()
+    trace_items = []
+    try:
+        ast = o2p.parse_ode2(canonical_ocl or "", src="<ocl>")
+    except Exception:
+        ast = None
+    if ast is not None:
+        cd = next((it for it in ast.items if isinstance(it, o2p.ContractDecl)), None)
+        if cd is not None:
+            for p in cd.params:
+                b = p.ty.base
+                if isinstance(b, o2p.PredType):
+                    reqs.append(o2o.format_expr(b.pred))
+                    b = b.base
+                if isinstance(b, o2p.IntType):
+                    if b.lo is not None and not (isinstance(b.lo, o2p.IntLit) and b.lo.value == 0):
+                        reqs.append(f"{p.name} >= {o2o.format_expr(b.lo)}")
+                    if b.hi is not None:
+                        op = "<=" if b.inclusive else "<"
+                        reqs.append(f"{p.name} {op} {o2o.format_expr(b.hi)}")
+                    if _is_trace_type(p.ty):
+                        trace_items.append(p.name)
+                elif isinstance(b, o2p.PrimType) and b.name == "bool":
+                    if _is_trace_type(p.ty):
+                        trace_items.append(p.name)
+                elif isinstance(b, o2p.RefType):
+                    ib = b.inner.base
+                    al = max(p.ty.align, b.inner.align)
+                    if al >= 2:
+                        reqs.append(f"aligned({p.name}, {al})")
+                    if isinstance(ib, o2p.SliceType):
+                        if b.mode != "out" and _is_trace_type(p.ty):
+                            trace_items.append(p.name)
+                        trace_items.append(f"{p.name}.len")
+                    elif b.mode != "out" and _is_trace_type(p.ty):
+                        trace_items.append(p.name)
+            for cl in cd.contracts:
+                if cl.kind == "requires":
+                    for e in cl.items:
+                        reqs.append(o2o.format_expr(e))
+                elif cl.kind == "needs":
+                    for feat in cl.items:
+                        if feat not in needs:
+                            needs.append(feat)
+                elif cl.kind == "stack" and cl.items:
+                    stack = o2o.format_expr(cl.items[0])
+                elif cl.kind == "reveal":
+                    for e in cl.items:
+                        trace_items.append(o2o.format_expr(e))
+    trace_dedup = list(dict.fromkeys(trace_items))
     return {
         "requires": reqs,
         "requires_count": len(reqs),
         "needs": needs,
         "stack": stack if stack is not None else "0",
-        "trace": trace,
+        "trace": ", ".join(trace_dedup) if trace_dedup else "nothing",
     }
 
 
@@ -1155,7 +1189,7 @@ def format_audit_report(res, show_contract=False, glossary=None):
             f"  OBLIGATIONS:       requires={req_s}, needs={needs_s}, stack={obs.get('stack', '0')}"
         )
         lines.append(
-            f"  TRACE POLICY:      trace depends on {obs.get('trace', 'nothing')}"
+            f"  TRACE POLICY:      {obs.get('trace', 'nothing')}"
         )
     cov = res.get("coverage") or {}
     if cov:

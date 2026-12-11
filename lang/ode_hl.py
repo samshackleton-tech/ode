@@ -3,7 +3,7 @@
 
 Organized into five small phase modules (re-exported here for backwards compatibility):
   - `hl_ast.py`    : lexer, AST, parser, unrolling, constant folding, target tables
-  - `hl_inline.py` : checked `inline fn` parsing and expansion
+  - `ode2_proto.py` : compile-time `inline fn`, `proto`/`mixin`/`fix`, and `unroll` expansion
   - `hl_place.py`  : spec-fact extraction, `place` helpers, post-lowering invariant verifier
   - `hl_alloc.py`  : liveness, interference, deterministic graph-coloring allocator, calling conv
   - `ode_hl.py`    : `HLLower` deterministic 1-to-1 x86-64/arm64 codegen and public entry points
@@ -2180,7 +2180,7 @@ class HLLower:
                 add_fact(sub_part, origin="maintains", human=part)
                 user_parts.append(part)
 
-        # 6. User `writes` clauses (what follows `=` is the use of a definition, and nothing else: `HLParser.parse_loop_clauses`)
+        # 6. Output-prefix range clauses lowered from Ode 2.0 `invariant out[0..i] == ...`
         for buf_nm, mode, idx_s, rhs_s in writes:
             idx_r = self._subst_spec_vars(idx_s, line=line, used_slots=used_slots)
             rhs_r = self._subst_spec_vars(rhs_s, line=line, used_slots=used_slots).strip()

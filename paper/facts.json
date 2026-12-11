@@ -1,11 +1,11 @@
 {
   "all_zero": {
-    "canonical_lines": 15,
-    "id": "jbqyjqpese4s4cq35qxlhaevjvzuaqznquqw6mtlaqleluc25ika"
+    "canonical_lines": 16,
+    "id": "yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra"
   },
   "frontend": {
-    "files": 8,
-    "lines": 6046
+    "files": 10,
+    "lines": 6965
   },
   "lean": {
     "core_lines": 7934,
@@ -15,8 +15,8 @@
     "sound_lines": 50649
   },
   "quad": {
-    "arm64_id": "ppqa37qduz6nx4cnhvmzhasy6c7cufhpegvikdkcz5sjvik24oqq",
-    "x86_64_id": "g52mdinogoul2pksljhrk2igzmuimgmogafl6lf6mg2zdvprvm7a"
+    "arm64_id": "zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq",
+    "x86_64_id": "txassmkzyyupjbzt2s5bd3fd7dqrsx6ph7553kjpbe7h3hkncvhq"
   },
   "tables": {
     "arm64_rows": 76,

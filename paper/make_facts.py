@@ -25,6 +25,8 @@ MODEL = ["Machine", "Contract", "Trace", "Plain", "Reader", "Table", "Arithmetic
 FRONTEND = [
     "lang/ode_audit.py",
     "lang/ode_canon.py",
+    "lang/ode2_ocl.py",
+    "lang/ode2_parse.py",
     "proof-core/statement.py",
     "kcheck/kdecode.py",
     "kcheck/ode.py",

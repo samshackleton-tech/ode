@@ -1,7 +1,7 @@
 # Ode for Security Auditors
 
 > **Documentation-Driven Design note:** This pocket guide describes the minimal auditor workflow
-> using `.ocl` (Ode Contract Language) contracts and `ode audit`. [Appendix D](#appendix-d-prototype-status-todays-commands-vs-this-guide)
+> using Ode 2.0 `.ocl` (Ode Contract Language) contracts and `ode audit`. [Appendix D](#appendix-d-prototype-status-todays-commands-vs-this-guide)
 > maps each step to the exact commands that run in this repository today and notes the pieces still
 > on our roadmap.
 
@@ -36,18 +36,18 @@ section (while the proof lives in a separate `.proof` file, or is regenerated on
    padding: letters `a–z` and digits `2–7`) of both the binary and its canonical contract:
 
 ```text
-BINARY:   utf8_decode_2byte_x86_64.o
+BINARY:   all_zero.o
   AUDIT MODE:        match independently expected contract
-  TARGET:            x86-64
-  ABI:               SysV AMD64 (x86-64 C ABI)
-  BLAKE3(binary):    wc4msdb3bowibu5e2resxtx7hahku4byjec4isfro737ikjiulda
-  BLAKE3(contract):  jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa  (embedded .ode.ocl)
-  SYMBOL:            ode_jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa
+  TARGET:            arm64
+  ABI:               AAPCS64 (arm64 C ABI)
+  BLAKE3(binary):    qaz4rdd3bcuomwrfca5t63ct55j5ijq5mwugw2363jhlt6twaejq
+  BLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.ocl)
+  SYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
   OBLIGATIONS:       requires=0, needs=none, stack=0
-  TRACE POLICY:      trace depends on a0, a1
-  COVERAGE:          100% of .text (1 function, 24 instructions, 92/92 B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)
+  TRACE POLICY:      a0, a0.len
+  COVERAGE:          100% of .text (1 function, 13 instructions, 52/52 B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)
   FRONT END:         ELF64 + decoder (Python)
-  VERIFIERS:         odeverify (shown)
+  VERIFIERS:         odeverify (shown), verify2 (shown)
   VERDICT:           shown
 ```
 
@@ -68,14 +68,14 @@ ode audit path/to/binary --proof path/to/binary.proof --verifier verify2
 
 ### Canonical-Text Contract Identifiers
 
-An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical `.ocl` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including `requires`, `needs`, `stack`, `returns`, `ensures`, `writes`, `decreases`, and `trace depends on`—enters `.ode.ocl` and its digest, while author names, comments, register `calling` clauses, and local stack-slot placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their entire canonical contracts match, and receive distinct identifiers whenever any definition, clause, or caller duty differs (such as `stack 8` vs. `stack 16`, `needs avx`, or different alignment). Every exported linker symbol is `ode_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
+An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical Ode 2.0 `.ocl` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including refinement bounds, `requires`, `needs`, `stack`, capability permissions (`&`, `&out`, `&mut`), `ensures`, `decreases`, `trace` types, and `reveal` clauses—enters `.ode.ocl` and its digest, while author names, comments, register `calling` clauses, and local `frame(arch)` placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their entire canonical contracts match, and receive distinct identifiers whenever any definition, clause, or caller duty differs (such as `stack(8)` vs. `stack(16)`, `needs(avx)`, or different alignment). Every exported linker symbol is `ode_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
 
 When you already know the expected contract hash (for example, from a prior review or registry),
 pass it to `--expect-contract` so the tool checks it:
 
 ```sh
 ode audit path/to/binary --proof path/to/binary.proof \
-    --expect-contract jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa
+    --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
 ```
 
 Standalone `.ocl` files produced by `ode canon --out-dir` are named by their 52-character hash
@@ -99,28 +99,30 @@ the prover.
 
 ## 2. Read and Test the Contract
 
-If a sound verifier answers `shown` on the decoded machine bytes, those bytes satisfy the contract for every input meeting its preconditions: no trace dependence outside `trace depends on`, no overflow of exact operations, and no violation of the stated result, memory permissions, or stack bound, on the instruction-table semantics. A sound verifier accepts conforming bytes rather than proving compilers bug-free; it does not rule out omissions in the contract itself, intentional wrapping (`+%`/`-%`), post-link modifications, or microarchitectural channels beyond the architectural trace.
+If a sound verifier answers `shown` on the decoded machine bytes, those bytes satisfy the contract for every input meeting its preconditions: no trace dependence outside `trace` types and `reveal` clauses, no overflow of exact operations, and no violation of the stated result, memory permissions, or stack bound, on the instruction-table semantics. A sound verifier accepts conforming bytes rather than proving compilers bug-free; it does not rule out omissions in the contract itself, intentional wrapping (`+%`/`-%`/`*%`), post-link modifications, or microarchitectural channels beyond the architectural trace.
 
-### A complete canonical contract example
+### A complete canonical Ode 2.0 contract example
 
-Below is the exact canonical `.ocl` contract whose 52-character base-32 BLAKE3 hash is
-`jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa`. Every helper and parameter uses a neutral
-slot (`f0`, `a0`, `a1`, `p0`); author-chosen names live in an optional glossary file.
+Below is the exact canonical Ode 2.0 `.ocl` contract whose 52-character base-32 BLAKE3 hash is
+`yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra`. Every helper and parameter uses a neutral
+slot (`f0`, `f1`, `a0`, `a1`); author-chosen names live in an optional glossary file.
 
 ```ocl
-def f0(p0) {
-    if len(p0) == 0 then 4294967295
-    else if p0[0] < 128 then p0[0]
-    else if p0[0] >= 194 && p0[0] <= 223 then
-        if len(p0) >= 2 && p0[1] >= 128 && p0[1] <= 191 then (p0[0] - 192) * 64 + (p0[1] - 128)
-        else 4294967295
-    else 4294967295
+spec fn f1(a0: &[u8], a1: nat) -> bool
+    requires a1 <= a0.len
+    decreases a0.len - a1
+{
+    if a1 == a0.len { true } else if a0[a1] != 0 { false } else { f1(a0, a1 + 1) }
 }
 
-contract (a0: a1 bytes, a1: number) {
-    returns f0(a0)
-    trace depends on a0, a1
-    stack 0
+spec fn f0(a0: &[u8]) -> bool
+{
+    f1(a0, 0)
+}
+
+contract (a0: &[trace u8]) -> trace bool {
+    ensures result == f0(a0)
+    stack(0)
 }
 ```
 
@@ -128,35 +130,35 @@ contract (a0: a1 bytes, a1: number) {
 
 Every Ode contract is a **closed world**: anything the contract does not explicitly permit, the
 binary is forbidden to do. On the example above, `shown` establishes for every valid input of every
-length `a1` that the binary reads only `a0[0 .. a1]`, writes no caller memory, returns `f0(a0)`
-(rejecting empty inputs, truncated sequences, and overlong `0xC0`/`0xC1` encodings such as
-CVE-2008-2938), uses at most `0` bytes of stack, terminates, and returns cleanly. Both our x86-64
-and AArch64 implementations share this exact same 52-character contract hash.
+length `a0.len` that the binary reads only `a0[0..a0.len]`, writes no caller memory, returns
+`f0(a0)` (`true`/`1` iff every byte is zero, else `false`/`0`), uses at most `0` bytes of stack,
+terminates, and returns cleanly. Both our x86-64 and AArch64 implementations—and both raw-assembly
+and structured implementations—share this exact same 52-character contract hash.
 
 ### Contract Clauses at a Glance
 
-The table below lists each clause that can appear inside a `contract` block, what it establishes,
-and what to check while reading it.
+The table below lists each type and clause that can appear inside an Ode 2.0 `contract` block, what
+the verifier proves, and what to check while reading it.
 
-| Clause | What the verifier proves | What you need to check |
+| Clause / Type | What the verifier proves | What you need to check |
 |---|---|---|
-| `a0: a1 bytes` / `64 bytes` / `cv` | Memory buffer passed by pointer (`cv` = 32 B, `block` = 64 B); read-only unless written by `ensures`. | Buffer size and layout match what callers pass. |
-| `a1: number` | 64-bit unsigned integer argument. | Range and sentinel values match what callers expect. |
-| `requires COND` | Assumed true at entry (for example, `disjoint(a0, a1, 1)`, `disjoint(a0, a1, 64)`, `aligned(a0, 64)`, `a1 <= 64`). | Callers actually satisfy alignment, granule disjointness, and bounds, and the preconditions are not contradictory. |
-| `returns EXPR` | Binary returns `EXPR` on every valid input. | Edge cases (empty, maximum-length, malformed inputs) match the intended behavior. |
-| `ensures a0 = EXPR` | Binary writes `EXPR` into `a0` on every valid input. | Every byte of `a0` matches the intended behavior. |
-| `stack N` (or formula) | Binary uses at most `N` bytes of stack (including callees). | Fits inside the caller's stack budget. |
+| `a0: &[T]` / `&[T; N]` / `&out [T; N]` / `&mut [T; N]` | Capability buffer passed by pointer (`&[T]` adds a trailing `uint64_t` length register); `&` is read-only, `&out` is write-only and disjoint, `&mut` is exclusive in-out. | Buffer sizes, element widths, and aliasing match what callers pass. |
+| `a1: u64<lo..hi>` / `u32` / `u8` / `bool` | Bounded unsigned integer argument (passed in a full-width 64-bit register). | Bounds and sentinel values match what callers expect. |
+| `requires COND` | Assumed true at entry (for example, `disjoint(a0, a1, 64)`, `aligned(a0, 64)`, `a0.len <= 1000`). | Callers actually satisfy alignment, granule disjointness, and bounds, and the preconditions are not contradictory. |
+| `ensures result == EXPR` | Binary returns `EXPR` on every valid input. | Edge cases (empty, maximum-length, boundary inputs) match the intended behavior. |
+| `ensures a0 == EXPR` | Binary writes `EXPR` (e.g., byte comprehension or `le_bytes(w, [...])`) into `&out`/`&mut` parameter `a0`. | Every output byte or word matches the intended behavior. |
+| `stack(N)` (or formula) | Binary uses at most `N` bytes of stack (including callees). | Fits inside the caller's stack budget. |
 | `decreases EXPR` | Recursive calls strictly decrease `EXPR` (so the function terminates). | Nothing — checked mechanically by the verifier. |
-| `needs avx` / `avx512` | Binary uses only instructions from the listed CPU features. | Callers check CPU features before calling the function. |
+| `needs(avx, avx512)` | Binary uses only instructions from the listed CPU features. | Callers check CPU features before calling the function. |
 
 ### Testing the contract on concrete vectors
 
-To evaluate any definition inside a `.ocl` contract on RFC vectors, boundary inputs, or regression
+To evaluate any `spec fn` inside a `.ocl` contract on RFC vectors, boundary inputs, or regression
 cases:
 
 ```sh
-ode spec-test utf8.ocl --call f0 --arg "[65]"          # -> 65 ('A')
-ode spec-test utf8.ocl --call f0 --arg "[192, 175]"    # -> 4294967295 (overlong rejected)
+ode spec-test yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra.ocl --call f0 --arg "[0, 0]"   # -> 1 (true)
+ode spec-test yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra.ocl --call f0 --arg "[0, 7]"   # -> 0 (false)
 ```
 
 ---
@@ -177,28 +179,27 @@ hashes from `ode audit`:
 *Read this chapter when the code handles keys, authentication tags, passwords, or other data that
 must be kept out of timing side channels.*
 
-Ode contracts support an optional `trace depends on` clause governing which inputs may affect
-**instructions executed** and **memory addresses read or written**:
+Ode 2.0 contracts govern which inputs may affect **instructions executed** and **memory addresses
+read or written** through `trace`-qualified types and optional `reveal` clauses:
 
-- **Default (no `trace depends on` line):** No argument may influence control flow or memory
-  addresses. For example, our 20-round RFC 8439 ChaCha20 block contract omits `trace depends on`:
+- **Default (no `trace` qualifier and no `reveal` clause):** No scalar parameter and no buffer byte
+  may influence control flow or memory addresses. For example, our `std/xxh64.ode` avalanche
+  contract omits `trace` everywhere:
   ```ocl
-  contract (a0: 64 bytes, a1: 64 bytes) {
-      requires disjoint(a0, a1, 1)
-      ensures a0 = bytes_of(f0(words(a1)))
-      stack 0
+  contract (a0: u64) -> u64 {
+      ensures result == f0(a0)
+      stack(32)
   }
   ```
-  A `shown` verdict proves that neither the key, the nonce, nor the block counter affects which
-  instructions run or which memory addresses are touched.
-- **Explicit `trace depends on a0, a1`:** Branches and memory addresses may depend only on the
-  listed arguments or computed values (for example, `f1(a0, a1)` for a tag comparison). Every input
-  omitted from that line is kept out of the timing trace.
-- **Optional `result depends on a0`:** For contracts that return a named result without an explicit
-  formula, restricts which inputs the returned integer may depend on.
+  A `shown` verdict proves that `a0` never affects which instructions run or which memory addresses
+  are touched.
+- **Explicit `trace` types and `reveal` clauses:** Marking `a0: &[trace u8]` or `a1: trace u64`, or
+  adding `reveal f1(a0, a1)` for a tag comparison, permits trace dependence only on the listed
+  values. Every parameter without `trace` is kept out of the timing trace (for `&[u8]`, only the
+  slice length `a0.len` may appear in the trace).
 
 **Scope of the trace theorem:** `Ode.verify_all_trace` guarantees identical instruction streams and
-memory-address sequences across runs that agree on `trace depends on`. It does not model
+memory-address sequences across runs that agree on the permitted trace inputs. It does not model
 data-dependent arithmetic latency on specific CPUs, power or electromagnetic leakage, or speculative
 execution (Spectre/Meltdown).
 
@@ -231,44 +232,40 @@ cd proof-core && lake build odeverify && cd ..
 python3 -m unittest proof-core/test_sound.py
 ```
 
-`test_sound.py` confirms that Lean 4 checks the soundness theorems (`Ode.verify_all_sound`,
-`Ode.verify_all_trace`, `Ode.verify_all_result`) with zero `sorry` and only Lean's three standard
-axioms (`propext`, `Classical.choice`, `Quot.sound`).
+`test_sound.py` confirms that Lean 4 checks the 11 top-level soundness theorems
+(`Ode.verify_all_sound`, `Ode.verify_all_trace`, `Ode.verify_all_result`, and supporting machine
+theorems) with zero `sorry`, zero `maxHeartbeats`, and only Lean's three standard axioms
+(`propext`, `Classical.choice`, `Quot.sound`).
 
 ### Your reliance set (what a `shown` verdict relies on today)
 
 The table below lists every component that a `shown` verdict relies on in the current repository, its
-size, and how it is checked.
+measured size (`paper/facts.json`), and how it is checked.
 
 | Component | Size | How it is checked today |
 |---|---|---|
-| **Shared Python ELF-to-statement front end** | 5,756 lines across 8 files (`ode_audit.py`, `ode_canon.py`, `statement.py`, ELF/ISA decoders) | Tested with positive and adversarial controls (`lang/test_ode_canon.py`, `proof-core/test_ode_audit.py`, `proof-core/test_verify2.py`, `lang/test_wirth_audit_fixes.py`); not yet formally proved in Lean. Relied on by both verifiers. |
-| **Lean 4 verifier & machine model (`proof-core/*.lean`)** | 11,872 lines across 8 files (`Core.lean`: 6,865 lines) | Formally proved sound by 11 theorems in Lean 4 (`Sound*.lean`: 43,128 lines across 20 files, zero `sorry`, standard axioms only). This is the verifier and machine model, not the Lean kernel itself. |
-| **Independent Rust verifier (`proof-core/verify2-rs`)** | 12,278 lines across 10 Rust files (`chumsky` + `num-bigint`, release `overflow-checks = true`) | Shares zero verification code with Lean or the prover; checks the exact same decoded `.statement` and `.proof` file (where arithmetic rows `r ...` are order-independent while control tags and bottom-up callee order remain ordered) via `--verifier verify2` or `--verifier both`; covered by 28 adversarial soundness tests (`proof-core/test_verify2_soundness.py`). |
-| **Self-hosting Ode-in-Ode verifier (`proof-core/examples/verifier/verifier_stage10.ode`)** | 81 verified Ode functions (`7,530` x86-64 / `7,056` AArch64 insns, 0 hooks) | Dual-verified (`both`) with identical canonical ID `n7qx73kagghvlyq4cuz2luyt27uvbhrttofirzedqze4jmtegnkq` on x86-64 and AArch64; audits raw ELF64 `.o` files and natively self-verifies 4 functions (103 AArch64 insns) from its own compiled `s10_arm64.o` (`proof-core/test_verifier_stage10.py`). Loops, memory, and calls remain work in progress. |
-| **Instruction tables (`core/x86.tab`, `arm64/arm64.tab`)** | 117 x86-64 rows (`114` sampled); 74 AArch64 rows (`65` sampled) | Sampled against real x86-64 and AArch64 CPUs (`0` diffs; omits calls, returns, jumps, data-address loads); all 74 of 74 AArch64 rows are formally proved against Google DeepMind's `arm64-semantics` (`arm64/agree/`). |
+| **Shared Python ELF-to-statement front end** | 6,965 lines across 10 files (`ode_audit.py`, `ode_canon.py`, `ode2_parse.py`, `ode2_ocl.py`, `statement.py`, ELF/ISA decoders) | Tested with positive and adversarial controls (`lang/test_ode_canon.py`, `lang/test_ode2.py`, `proof-core/test_verify2.py`, `proof-core/test_verify2_soundness.py`); not yet formally proved in Lean. Relied on by both verifiers. |
+| **Lean 4 verifier & machine model (`proof-core/*.lean`)** | 13,030 lines across 8 files (`Core.lean`: 7,934 lines) | Formally proved sound by 11 verbatim theorems in Lean 4 (`Sound*.lean`: 50,649 lines across 20 files, zero `sorry`, standard axioms only). This is the verifier and machine model, not the Lean kernel itself. |
+| **Independent Rust verifier (`proof-core/verify2-rs`)** | 14,541 lines across 10 Rust files (`chumsky` + `num-bigint`, release `overflow-checks = true`) | Shares zero verification code with Lean or the prover; checks the exact same decoded `.statement` and `.proof` file (where arithmetic rows `r ...` are order-independent while control tags and bottom-up callee order remain ordered) via `--verifier verify2` or `--verifier both`; covered by 30 Rust unit tests and adversarial soundness tests (`proof-core/test_verify2_soundness.py`). |
+| **Instruction tables (`core/x86.tab`, `arm64/arm64.tab`)** | 118 x86-64 rows (`115` sampled); 76 AArch64 rows (`67` sampled) | Sampled against real x86-64 and AArch64 CPUs (`0` diffs; omits calls, returns, jumps, data-address loads); 75 of 76 AArch64 rows are formally proved against Google DeepMind's `arm64-semantics` (`arm64/agree/`). |
 | **Lean 4 kernel / Rust compiler** | External | Standard toolchain (`odeverify` relies on Lean's kernel + 3 standard axioms; `--verifier verify2` relies on Rust instead of Lean; `--verifier both` cross-checks both). |
-
-*(Where a specification was translated from an existing Lean 4 specification using `lean2ode/`, see
-`lean2ode/agree/` for machine-checked Lean 4 theorems proving the Ode specification agrees with the
-source Lean 4 specification on all inputs.)*
 
 ---
 
 ## Appendix D: Prototype Status (Today's Commands vs. This Guide)
 
-The table below maps each step of this guide to what already runs in the repository today and what is
-still on our roadmap.
+The table below maps each step of this guide to what runs in this repository today and what remains
+on our roadmap.
 
-| Target workflow in this guide | Status today (November 2026) | Exact command that runs today |
+| Target workflow in this guide | Status today (December 2026) | Exact command that runs today |
 |---|---|---|
-| Canonical `<52-char-hash>.ocl` extraction + glossary split + hash-filename check | **Working today** (`lang/ode_canon.py`, `lang/ode_unified.py`) | `python3 lang/ode_tool.py canon program.ode --fn name --target x86_64 --out-dir /tmp` |
-| Hash-bound ELF `.o` (`ode_<52>` symbol + embedded `.ode.ocl` + separate `.proof`) | **Working today** for single-function and multi-function ELF `.o` bundles (unified `.ode` with local custom-`calling` helpers, plus full 14-fn x86-64 & 7-fn AArch64 BLAKE3 bundles) (`lang/ode_audit.py`) | `python3 lang/ode_tool.py pack program.ode --fn name --target x86_64 --out /tmp/u.o --proof /tmp/u.proof` |
-| Binary-first `ode audit` (100% `.text` & symbol coverage across exported + `STB_LOCAL` functions, rejects hooks/extra sections/external symbols/non-NOP gaps/shadowing/spoofed `<hash>.ocl`, optional `--proof` auto-proving for loop-free single-fn `.o`, runs `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`) | **Working today** for single- and multi-function ELF `.o` bundles (`lang/ode_tool.py audit`; suites in `proof-core/test_ode_audit.py`, `test_unified_ode.py`, `test_bundle_audit.py`, `test_verify2.py`) | `python3 lang/ode_tool.py audit /tmp/u.o --proof /tmp/u.proof --expect-contract jsvn5lp6d5igxjd5vq6iz4da5bmtqsfpvp5h3wle27pgrbm2peqa --verifier both --show-contract` |
-| Concrete `.ocl` vector tests (`ode spec-test`) | **Working today** (`lang/ode_tool.py spec-test`) | `python3 lang/ode_tool.py spec-test /tmp/<52-char-hash>.ocl --call f0 --arg "[192, 175]"` |
-| Multi-function `.o` bundles with local Ode callees & custom calling conventions | **Working today** — pure-Python ELF64 merger (`ode_audit.merge_elf_objects`), helper contracts & `calling` blocks inside `.proof` checked via `ode.with_proof`, verified on `quad.ode` and full x86-64 (14 fns) & AArch64 (7 fns) BLAKE3 | `python3 proof-core/test_bundle_audit.py` |
+| Canonical `<52-char-hash>.ocl` extraction + glossary split + hash-filename check | **Working today** (`lang/ode_canon.py`, `lang/ode2_ocl.py`) | `python3 lang/ode_tool.py canon program.ode --fn name --target x86_64 --out-dir /tmp` |
+| Hash-bound ELF `.o` (`ode_<52>` symbol + embedded `.ode.ocl` + separate `.proof`) | **Working today** for single-function and multi-function ELF `.o` bundles (`lang/ode_audit.py`) | `python3 lang/ode_tool.py pack program.ode --fn name --target arm64 --out /tmp/u.o --proof /tmp/u.proof` |
+| Binary-first `ode audit` (100% `.text` & symbol coverage across exported + `STB_LOCAL` functions, rejects hooks/extra sections/external symbols/non-NOP gaps/shadowing/spoofed `<hash>.ocl`, runs `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`) | **Working today** for single- and multi-function ELF `.o` bundles (`lang/ode_tool.py audit`) | `python3 lang/ode_tool.py audit /tmp/u.o --proof /tmp/u.proof --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra --verifier both --show-contract` |
+| Concrete `.ocl` vector tests (`ode spec-test`) | **Working today** (`lang/ode_tool.py spec-test`) | `python3 lang/ode_tool.py spec-test /tmp/<52-char-hash>.ocl --call f0 --arg "[0, 7]"` |
+| Multi-function `.o` bundles with local Ode callees & `calling { preserves_all }` | **Working today** — pure-Python ELF64 merger (`ode_audit.merge_elf_objects`), verified on `paper/examples/quad.ode` and `std/xxh64.ode` callers | `python3 lang/ode_tool.py pack paper/examples/quad.ode --fn quad --target arm64 --verifier both --out /tmp/q.o --proof /tmp/q.proof` |
 | Cross-platform binary decoding (Mach-O, COFF) | `ode_audit.py` and `statement.py` decode **ELF `.o`** today (x86-64 & AArch64) | On macOS Mach-O / Windows COFF builds, compare linked `.text` instruction bytes against the verified ELF `.o` |
-| Source format (`unified .ode` vs legacy `.ode` + `.spec`) | Unified `.ode` (contracts on `fn`, multi-arch `for <arch>`, `calling` on `fn`, closed per-file namespace) is live (`lang/ode_unified.py`); existing library `.spec` files remain supported during migration | Pass a unified `.ode` directly to `ode_tool.py canon`, `check`, or `pack` |
+| Pure Ode 2.0 single source format | **Live across the entire repository** — all pre-2.0 parsers, emitters, and legacy `.spec` paths have been removed | Pass any Ode 2.0 `.ode` file directly to `ode_tool.py canon`, `check`, `advise`, or `pack` |
 
 ### Where to go next
 

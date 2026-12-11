@@ -383,6 +383,9 @@ class AsmBlockStmt:
     arch: str                  # "x86_64" | "arm64"
     raw_lines: list            # raw assembly lines inside `{ ... }`
     first_line: int = 1
+    calling: object = None     # optional CallingClause
+    stack_expr: object = None  # optional per-target stack(E) expr
+    needs: list = field(default_factory=list)
     line: int = 1
 
 
@@ -1241,13 +1244,24 @@ class Parser:
                 self.eat("for", "KW")
                 arch = self.eat_ident().val
                 t_needs = []
-                if self.maybe("needs", "KW"):
-                    self.eat("(", "OP")
-                    t_needs = self.parse_ident_list()
-                    self.eat(")", "OP")
+                t_stack = None
+                t_calling = None
+                while True:
+                    if self.maybe("needs", "KW"):
+                        self.eat("(", "OP")
+                        t_needs.extend(self.parse_ident_list())
+                        self.eat(")", "OP")
+                    elif self.maybe("stack", "KW"):
+                        self.eat("(", "OP")
+                        t_stack = self.parse_expr()
+                        self.eat(")", "OP")
+                    elif self.at("calling", "KW"):
+                        t_calling = self.parse_calling_clause()
+                    else:
+                        break
                 if self.maybe("asm", "KW"):
                     raw_lines, fln = self._capture_raw_asm_block()
-                    return AsmBlockStmt(arch=arch, raw_lines=raw_lines, first_line=fln, line=t.line)
+                    return AsmBlockStmt(arch=arch, raw_lines=raw_lines, first_line=fln, calling=t_calling, stack_expr=t_stack, needs=t_needs, line=t.line)
                 blk = self.parse_block(allow_tail=False)
                 return TargetBlockStmt(arch=arch, body=blk, needs=t_needs, line=t.line)
             self.eat("for", "KW")
