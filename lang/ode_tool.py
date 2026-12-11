@@ -38,11 +38,11 @@ M64 = 1 << 64
 
 
 def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None):
-    """Compile selected (or all) functions of an Ode source file via odec.compile_info."""
+    """Compile selected (or all) functions of an Ode 2.0 `.ode` source file via odec.compile_info."""
     import ode_unified
     text = odec.read_source(src_path)
     src_lines_raw = text.splitlines()
-    if parsed is None and ode_unified.is_unified(text):
+    if parsed is None:
         parsed = ode_unified.parse_unified(text, src_path, stores=stores, target=target)
     arch, _, _, fns = odec.source(text, src_path, target=target, stores=stores, parsed=parsed)
     want = fn_names if fn_names else [name for name, _, _, _ in fns]
@@ -69,17 +69,6 @@ def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None)
                             row["hl_src"] = src_lines_raw[hl_lno - 1].rstrip()
         compiled.append(inf)
     return arch, compiled
-
-
-def load_spec_text(spec_path, includes=None):
-    """Read optional included .spec files followed by the main .spec file."""
-    parts = []
-    for p in (includes or ()):
-        with open(p) as f:
-            parts.append(f.read())
-    with open(spec_path) as f:
-        parts.append(f.read())
-    return "\n".join(parts)
 
 
 def _fmt_const(n):
@@ -663,45 +652,39 @@ def _returns_below_mismatch_hint(row, contract, arith, contracts, info=None):
 def _trace_hint(reason, info, contract, row, contracts):
     """The hint for a refusal about the trace where a function called by another is part of it, or None.
 
-    A `fn` lets none of its arguments show in the trace unless its contract says `trace depends on ...`, and
-    a caller may pass, for the arguments a callee's contract names, only what may show."""
+    A `fn` lets none of its arguments show in the trace unless their type is marked `trace`, and
+    a caller may pass, for `trace` parameters, only values that may show."""
     if not isinstance(contract, dict):
         return None
     listed = [str(x) for x in contract.get("trace") or ()]
     if "the called function's contract requires to stay out of the trace" in reason:
-        # At a call: what is passed for an argument the callee's contract names does not stay out of the trace.
+        # At a call: what is passed for a `trace` parameter of the callee does not stay out of the trace.
         name = _called((row or {}).get("asm"), tail=True)
         callee = (contracts or {}).get(name) if name else None
         named = [str(x) for x in callee.get("trace") or ()] if isinstance(callee, dict) else []
         if not named:
             return None
-        own = f"`trace depends on {', '.join(listed)}`" if listed else "no `trace depends on` clause"
+        own = f"`trace` parameters {', '.join(listed)}" if listed else "no `trace` parameters"
         quoted = ", ".join(f"`{x}`" for x in named)
         return (
-            f"hint: `{name}`'s contract says `trace depends on {', '.join(named)}`, so what is passed for "
-            f"{quoted} shows in the trace; here it depends on values this function's contract ({own}) keeps out "
+            f"hint: `{name}` marks {quoted} as `trace`, so what is passed for "
+            f"{quoted} shows in the trace; here it depends on values this function ({own}) keeps out "
             f"of it. Pass only what may show, or make `{name}` free of jumps and indexes on {quoted} "
-            f"(`select` chooses without a jump) and take the name out of its `trace depends on`"
+            f"(`select` chooses without a jump) and remove `trace` from {quoted}"
         )
     if contract.get("calling") is None or not ("a jump on a flag" in reason or "an address may depend" in reason):
         return None
-    # Inside a function that another one calls: an argument its contract does not name. Its numbers first; a
-    # `bytes` argument only once the numbers are named (a caller would have to let those bytes show).
+    # Inside a function that another one calls: a parameter not marked `trace`.
     params = [(str(nm), str(ty).strip()) for nm, ty in contract.get("args") or ()]
     missing = [nm for nm, ty in params if nm not in listed and ty in ("number", "u64", "u32", "u8", "byte", "any")]
     if not missing:
         missing = [nm for nm, _ in params if nm not in listed]
     if not missing:
         return None
-    clause = ", ".join(nm for nm, _ in params if nm in listed or nm in missing)
     quoted = ", ".join(f"`{x}`" for x in missing)
     name = (info or {}).get("name") or "this function"
-    if listed:
-        head = (f"hint: `fn {name}`'s contract says `trace depends on {', '.join(listed)}`, which does not name {quoted}; "
-                f"if what its callers pass for {quoted} may show, write `trace depends on {clause}`")
-    else:
-        head = (f"hint: `fn {name}` has no `trace depends on` clause, so no argument of it may show in the trace; "
-                f"if what its callers pass for {quoted} may show, add `trace depends on {clause}` to its contract")
+    head = (f"hint: `fn {name}` keeps {quoted} out of the trace; "
+            f"if what its callers pass for {quoted} may show, mark {quoted} with `trace` in its parameter type")
     return (head + " (every caller is then held to pass only what may show), else keep "
             + ("it" if len(missing) == 1 else "them") + " out of jumps and indexes (`select` chooses without a jump)")
 
@@ -870,8 +853,8 @@ def after_the_declarations(args, report):
         head = "  with these declarations written, and nothing else changed, "
         try:
             res = ode_audit.pack_verified(
-                src, args.spec, os.path.join(td, "ahead.o"), os.path.join(td, "ahead.proof"),
-                fn_name=args.fn, target=args.target, includes=args.include,
+                src, os.path.join(td, "ahead.o"), os.path.join(td, "ahead.proof"),
+                fn_name=args.fn, target=args.target,
                 c_abi=args.c_abi, stores=list(args.store or []) + [here], verifier=args.verifier,
             )
         except ode_audit.PackProofError as exc:
@@ -1155,7 +1138,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "with no place" in reason:
         line_note = f" (right above line {row['line']})" if row else ""
         if is_hl:
-            return f"hint: add a `while`/`for` `maintains ...` and `decreases ...` clause{line_note} stating loop bounds"
+            return f"hint: add a `while`/`for` `invariant ...` and `decreases ...` clause{line_note} stating loop bounds"
         return f"hint: add a `place {{ ... }}` loop invariant at the loop head{line_note} stating bounds on loop counters and pointers"
     if "values kept out of the trace" in reason:
         with_helper = _trace_hint(reason, info, contract, row, contracts)
@@ -1163,8 +1146,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             return with_helper
         td = _cget(contract, "trace") or []
         listed = ", ".join(str(x) for x in td) if td else "(none)"
-        return (f"hint: contract `trace depends on` lists {listed}; avoid branching/indexing on other inputs, "
-                f"use `select`/branchless instructions, or check whether a called helper's `trace depends on` omits an argument it uses")
+        return (f"hint: `trace` parameters are {listed}; avoid branching/indexing on non-`trace` inputs, "
+                f"use `select`/branchless instructions, or check whether a called helper omits `trace` on an argument it branches on")
     if "register a callee keeps" in reason:
         saved = CALLEE_SAVED_ARM if target == "arm64" else CALLEE_SAVED_X86
         touched = []
@@ -1209,7 +1192,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "need branch" in reason:
         if is_hl:
             return (
-                "hint: prover hit branch-path explosion; merge paths with `join maintains ...` "
+                "hint: prover hit branch-path explosion; merge paths with `join invariant ...` "
                 "(placed before decrementing a `while` `decreases` variable) or split dispatch cases into helper `fn`s"
             )
         return "hint: prover hit branch-path explosion; insert a `place { ... }` join point or split into helper functions"
@@ -1250,7 +1233,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             if is_hl:
                 return (
                     "hint: exact `-` requires operand >= subtrahend (no underflow); guard before subtracting, "
-                    "add the lower bound to `maintains`, or use wrapping `-%` if mod-2^64 wraparound was intended"
+                    "add the lower bound to `invariant`, or use wrapping `-%` if mod-2^64 wraparound was intended"
                 )
             return (
                 "hint: unsigned `sub` requires operand >= subtrahend (no underflow); guard before subtracting or, "
@@ -1259,20 +1242,20 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         if is_hl and re.match(r"^add\b", asm_s):
             return (
                 "hint: exact `+` requires sum <= 2^64 - 1; for modular/masked arithmetic (e.g. `(a + b) & 4294967295`) "
-                "use wrapping `+%`, annotate helper `fn`s with a bounded return (`-> u32`, `-> u8`, or `returns E below N`) "
+                "use wrapping `+%`, annotate helper `fn`s with a bounded return (`-> u32`, `-> u8`, or `-> u64<0..N>`) "
                 "so callers know their return range, or guard/bound operands explicitly"
             )
         if is_hl and re.match(r"^lea\b", asm_s):
             return (
                 "hint: pointer address could pass buffer end or 2^64 - 1; for a W-byte load (`.u32` = 4 B, `.u64` = 8 B) "
-                "at `off + stride * k`, maintain `off + max_idx + W <= len` (e.g. `ab + 64 <= rn` for 16 `u32` lanes, not `ab + 60 <= rn`)"
+                "at `off + stride * k`, keep `invariant off + max_idx + W <= len` (e.g. `ab + 64 <= rn` for 16 `u32` lanes)"
             )
         wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row, arith=arith)
         if wh:
             return wh
         if is_hl:
             return (
-                "hint: how do I know this bound holds here? Check off-by-one guards, add the bound to the loop's `maintains` clause, "
+                "hint: how do I know this bound holds here? Check off-by-one guards, add the bound to the loop's `invariant` clause, "
                 "or inline a small helper (`inline fn`) if callers need its internal bounds"
             )
         return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `place { ... }` invariant"
@@ -1285,14 +1268,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             return (
                 "hint: wrapping subtraction/addition (`-%`/`+%`) inside an inlined helper or repeated `select(...)` "
                 "left mod-2^64 wrap quotients that hide range bounds across a `join` — move the single-element decode/check "
-                "into a plain helper `fn` (with `returns <spec_expr>` and `trace depends on nothing`), "
+                "into a plain helper `fn` (with `ensures result == <spec_expr>`), "
                 "or test ranges directly (`c >= lo && c <= hi`) instead of `(c -% lo) <= (hi - lo)`"
             )
         if is_hl:
             return (
                 "hint: this specification condition or bound was not decided from the facts here "
                 "(it need not hold on every input — do not add a blanket guard if the spec allows both cases); "
-                "mirror the spec's branch condition, carry the missing relation in `maintains` / `join maintains ...`, "
+                "mirror the spec's branch condition, carry the missing relation in `invariant` / `join invariant ...`, "
                 "or factor an inner scan into a small contracted helper `fn`"
             )
         return (
@@ -1312,14 +1295,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "follow the specification's `if` branch order (branch explicitly on each case guard before combined error paths), "
                 "use `if ... { ... } else { ... }` "
                 "(branchless `select(...)` merges paths and does not split facts for a spec `if`), "
-                "merge paths with `join maintains ...`, or add the relation to `maintains`"
+                "merge paths with `join invariant ...`, or add the relation to `invariant`"
             )
         return "hint: the specification tests these two for equality (`==`/`!=`) at this point; make the code compare them and branch first (so each path knows the answer), merge branches with a `place { ... }` join point, or state the relation in `place { ... }`"
     if "reached 14 specification definition opens" in reason or (
         "need spec" in reason and re.search(r"(?m)^o\s+(1[2-9]|[2-9]\d)\b", reason)
     ):
         if is_hl:
-            # Only advise `join maintains` for replicated/unrolled code, NOT ordinary runtime `for`/`while` loops!
+            # Only advise `join invariant` for replicated/unrolled code, NOT ordinary runtime `for`/`while` loops!
             in_runtime_loop = False
             if isinstance(info, dict) and isinstance(row, dict) and row.get("line") is not None:
                 hm = info.get("hl_meta") or {}
@@ -1331,12 +1314,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             if in_runtime_loop:
                 return (
                     "hint: reached the specification unfolding depth limit inside this loop — "
-                    "factor the inner specification `def` into a checked helper `fn` whose `returns` names it, "
-                    "or state `maintains v == inner_spec(...)` on the loop so the outer `def` need not unfold here"
+                    "factor the inner `spec fn` into a checked helper `fn` whose `ensures result == ...` names it, "
+                    "or state `invariant v == inner_spec(...)` on the loop so the outer `spec fn` need not unfold here"
                 )
             return (
                 "hint: reached the unfolding depth limit for a single step — "
-                "for long replicated (`unroll`) loops, insert `join maintains ...` every 8 steps to split the unfolding"
+                "for long replicated (`unroll`) loops, insert `join invariant ...` every 8 steps to split the unfolding"
             )
         return (
             "hint: reached the verifier's unfolding depth limit for a single step — "
@@ -1349,18 +1332,18 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             return wh
         if is_hl:
             return (
-                "hint: how does this expression connect to the specification? Check that loop `maintains` links your accumulator "
-                "to the spec `def`, that helper `fn` `returns` matches the exact spec call, or insert `join maintains ...`"
+                "hint: how does this expression connect to the specification? Check that loop `invariant` links your accumulator "
+                "to the `spec fn`, that helper `fn` `ensures result == ...` matches the exact spec call, or insert `join invariant ...`"
             )
         return "hint: the prover could not match symbolic register/memory values to the specification formula here; check the loop `place { ... }` invariant, guard bounds, or split multi-way dispatch into small `calling` helper functions"
     if "where the written places begin is not known by a number from where they began before" in reason:
         m_pn = re.search(r"prev=([^,)]+),\s*now=([^)]+)", reason)
         span_note = f" (previous cursor `{m_pn.group(1).strip()}` vs current `{m_pn.group(2).strip()}`)" if m_pn else ""
         return (
-            f"hint: could not relate the new `writes` start cursor to the previous one by a constant integer{span_note} — "
+            f"hint: could not relate the new output-range start cursor to the previous one by a constant integer{span_note} — "
             "either (a) the start cursor lost its equality across an inner loop or branch/join (keep the cursor variable "
             "invariant in the inner loop or chain a second sequential loop from the exact prior end variable `end` / state "
-            "`maintains start == prev_end`), or (b) the loop body advances `pos` by a non-constant stride or skips bytes "
+            "`invariant start == prev_end`), or (b) the loop body advances `pos` by a non-constant stride or skips bytes "
             "between the previous `pos` and the next `pos`"
         )
     if "is not one expression" in reason and "wrote" in reason:
@@ -1384,16 +1367,16 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if m_name and m_name.group(1) in _local_buf_names(info):
         bname = m_name.group(1)
         return (
-            f"hint: `{bname}` is a local stack `buf`, not a contract buffer parameter, so specification clauses "
-            f"(`maintains`/`writes`/`ensures`) cannot name it; for fixed-count loops over `{bname}`, add `unroll` "
-            f"(e.g. `unroll i in 0..N`) so no `maintains` clause is needed"
+            f"hint: `{bname}` is a local stack array, not a contract buffer parameter, so specification clauses "
+            f"(`invariant`/`ensures`) cannot name it; for fixed-count loops over `{bname}`, add `unroll` "
+            f"(e.g. `unroll i in 0..N`) so no loop invariant is needed"
         )
     if m_name:
         nm = m_name.group(1)
         return (
             f"hint: `{nm}` is not in scope in this specification expression — check spelling, "
             f"qualify imported `use` definitions as `alias.{nm}`, and note that local `fn` variables or "
-            f"stack `buf`s cannot be named in contracts unless passed as contract parameters"
+            f"stack arrays cannot be named in contracts unless passed as contract parameters"
         )
     if ("neither of the frame nor of a run given" in reason
             or "a write to a run given only to read, or to no run given" in reason):
@@ -1403,7 +1386,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return (
             "hint: this memory address did not match a contract buffer parameter (`base + offset`) or a constant stack-frame offset; "
             "index buffer parameters directly (`buf[i]` / `buf.u32(off)`) rather than walking a mutated pointer without "
-            "`maintains p == buf + ...`, and add `unroll` to fixed-count `for` loops indexing a local stack `buf`"
+            "`invariant p == buf + ...`, and add `unroll` to fixed-count `for` loops indexing a local stack array"
         )
     if ("bytes that are of no run of words given to read" in reason
             or "bytes written to what is no run given to write" in reason):
@@ -1411,18 +1394,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         if bh:
             return bh
         return (
-            "hint: vector loads/stores (`.u32x4`, `.u32x16`) require a constant byte offset into a local stack `buf` "
+            "hint: vector loads/stores (`.u32x4`, `.u32x16`) require a constant byte offset into a local stack array "
             "or a fixed-count contract buffer parameter (add `unroll` to fixed-count `for` loops so `i * 16` folds to a constant)"
-        )
-    if "a called function that writes a run of bytes for its caller and does more" in reason:
-        return (
-            "hint: a helper `fn` with `ensures out = ...` cannot also return a value (`-> u64` / `returns ...`) or have other side effects; "
-            "separate the byte-writing helper (returning `void`, omitting `->` and `returns`) from any scalar result helper"
         )
     if "a product of two unknowns: not here yet" in reason:
         return (
-            "hint: this refusal came from evaluating a specification expression (`returns` / `def`) where neither factor of `*` resolved to a constant "
-            "(not from runtime code) — write a piecewise specification with a literal factor in each case (e.g. `if k == 0 then x else if k == 1 then x * 2 ...`)"
+            "hint: this refusal came from evaluating a specification expression (`ensures` / `spec fn`) where neither factor of `*` resolved to a constant "
+            "(not from runtime code) — write a piecewise `spec fn` with a literal factor in each case (e.g. `if k == 0 { x } else if k == 1 { x * 2 } ...`)"
         )
     if ("a use of a definition can only be said to be equal to a number" in reason
             or "two uses of definitions can only be said to be equal" in reason):
@@ -1473,8 +1451,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                             break
         cl_note = f" (offending clause: `{bad_cl}`)" if bad_cl else ""
         return (
-            f"hint: `maintains` and `join maintains` can only equate a `spec.def(...)` call (`v == spec.f(...)` or `spec.f(...) == K`), "
-            f"not compare it with `<`, `<=`, `>`, or `>=`{cl_note} — bind a local variable `let v := ...` and maintain `v == spec.f(...)` plus `v < bound`"
+            f"hint: `invariant` and `join invariant` can only equate a `spec fn` call (`v == f(...)` or `f(...) == K`), "
+            f"not compare it with `<`, `<=`, `>`, or `>=`{cl_note} — bind a local variable `let v = ...` and keep `invariant v == f(...)` plus `v < bound`"
         )
     if "lt or ge is expected" in reason:
         return (
@@ -1567,7 +1545,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             if is_hl:
                 return (
                     "hint: a specification call inside an `if`/`+` had no held value — "
-                    "`join maintains ...` drops earlier held helper-call results unless restated in `maintains` "
+                    "`join invariant ...` drops earlier held helper-call results unless restated in `invariant` "
                     "(straight-line `if ... { return ... }` guards with no `else` merge need no `join`)"
                 )
             return (
@@ -1576,12 +1554,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return (
             "hint: a specification call inside an `if`/`+` had no held value; "
-            "call a helper `fn` whose `returns` matches that exact spec call before using its result"
+            "call a helper `fn` whose `ensures result == ...` matches that exact spec call before using its result"
         )
     if "the frame does not hold what it held on first coming there" in reason:
         return (
-            "hint: a `stack var` declared before a `while` loop cannot be overwritten inside the loop body; "
-            "declare loop-local `stack var` temporaries *inside* the `while` body (or keep loop-carried state in register `var`s)"
+            "hint: a `frame` local declared before a `while` loop cannot be overwritten inside the loop body; "
+            "declare loop-local `frame` temporaries *inside* the `while` body (or keep loop-carried state in register `var`s)"
         )
     if "bytes at a place of a run that is no number" in reason:
         return (
@@ -1628,15 +1606,15 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if reason.lstrip().startswith("need held"):
         return (
-            "hint: the specification evaluates a nested `def` call whose value is not held in context — "
-            "factor that inner `def` into a checked helper `fn` whose `returns` names it, "
-            "or state `maintains v == spec_fn(...)` on the loop"
+            "hint: the specification evaluates a nested `spec fn` call whose value is not held in context — "
+            "factor that inner `spec fn` into a checked helper `fn` whose `ensures result == ...` names it, "
+            "or state `invariant v == spec_fn(...)` on the loop"
         )
     if "has a `requires` the verifier in Lean does not read yet" in reason:
         return (
             "hint: contract `requires` accepts linear bounds/equalities on numeric parameters (`a <= b`, `a + k <= n`), "
             "`aligned(x, A)` (use `aligned(x, 4)` instead of `x % 4 == 0`), and `disjoint(a, b, G)` — "
-            "it does not accept `spec.f(...)` calls, `||` disjunctions, `%`, or non-linear expressions (make private helpers total over inputs)"
+            "it does not accept `spec fn` calls, `||` disjunctions, `%`, or non-linear expressions (make private helpers total over inputs)"
         )
     if "an or of two vector registers that is no turn of each word" in reason:
         return (
@@ -1645,8 +1623,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "a list written out where a number or a use of a definition is expected" in reason:
         return (
-            "hint: `writes`/`ensures` expects a named specification `def` call (`f(args)`), not an inline `[ ... for ... ]` list literal — "
-            "define `def f(args) { [ expr for i in 0..N ] }` and call `f(args)`"
+            "hint: `invariant out[..i] == ...` / `ensures out == ...` expects a named `spec fn` call (`f(args)`), not an inline `[ ... for ... ]` list literal — "
+            "define `spec fn f(args) -> [u8; N] { [ expr for i in 0..N ] }` and call `f(args)`"
         )
     if "a byte of the run is not known written" in reason:
         m_run = re.search(r"\(run\s+([A-Za-z_]\w*),\s*offset\s+(\d+),\s*phase\s+([^)]+)\)", reason)
@@ -1705,32 +1683,32 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "definitions opened one inside another, too many deep" in reason:
         return (
-            "hint: nested specification `def` opening exceeded depth — factor the inner `def` into a small checked helper `fn` "
-            "whose `returns` matches it so callers use its contract directly, or state `maintains v == spec_fn(...)` "
-            "on a loop so the loop keeps pre-computed values abstract instead of opening outer `def`s"
+            "hint: nested `spec fn` opening exceeded depth — factor the inner `spec fn` into a small checked helper `fn` "
+            "whose `ensures result == ...` matches it so callers use its contract directly, or state `invariant v == spec_fn(...)` "
+            "on a loop so the loop keeps pre-computed values abstract instead of opening outer `spec fn`s"
         )
     if "what a called function's contract says of its arguments is not followed" in reason:
         return (
-            "hint: a callee's `ensures out = g(args...)` requires every argument of `g` to be a plain parameter "
-            "or linear expression (not a nested `def` call like `g(f(...), ...)`) and all callee preconditions to match; "
-            "if `g` takes nested `def` calls, wrap the composition in one top-level `def` passing simple arguments"
+            "hint: a callee's `ensures out == g(args...)` requires every argument of `g` to be a plain parameter "
+            "or linear expression (not a nested `spec fn` call like `g(f(...), ...)`) and all callee preconditions to match; "
+            "if `g` takes nested `spec fn` calls, wrap the composition in one top-level `spec fn` passing simple arguments"
         )
     if "a byte of what is no run of bytes" in reason:
         return (
-            "hint: byte-index syntax `X[i]` expects a byte run/buffer, not a list-valued `def` call like `f(...)[i]` — "
-            "call a scalar element `def` directly in `maintains`/`returns`, or pass the whole-list `def` in `writes out[.. i] = f(...)`"
+            "hint: byte-index syntax `X[i]` expects a byte slice/array, not a list-valued `spec fn` call like `f(...)[i]` — "
+            "call a scalar element `spec fn` directly in `invariant`/`ensures`, or pass the whole-list `spec fn` in `invariant out[.. i] == f(...)`"
         )
     if "no rule for >>" in reason or "no rule for <<" in reason:
         return (
-            "hint: in specification expressions (`def`, `requires`, `maintains`, `ensures`), bit shifts `>>`/`<<` apply only to "
-            "`word` values (not exact numbers — use power-of-two `/ 2^k` and `* 2^k` on numbers); "
+            "hint: in specification expressions (`spec fn`, `requires`, `invariant`, `ensures`), bit shifts `>>`/`<<` apply only to "
+            "word values (not exact `nat`/`int` — use power-of-two `/ 2^k` and `* 2^k` on `nat`); "
             "in runtime code, `>>`/`<<` require a constant shift count in `0..63`"
         )
     if "prover resource limit reached" in reason or "symbolic state grew past" in reason:
         return (
             "hint: straight-line unrolling or chained branches exceeded the linear-fact cap (`ODE_PROVE_MAX_FACTS`, default 1600) — "
-            "factor repeated steps into a checked helper `fn`, replace large `unroll` blocks with a runtime `for` loop + `maintains`, "
-            "or insert `join maintains ...` merge points (set `ODE_PROVE_MAX_FACTS=0` only when large straight-line unrolling genuinely needs more facts)"
+            "factor repeated steps into a checked helper `fn`, replace large `unroll` blocks with a runtime `for` loop + `invariant`, "
+            "or insert `join invariant ...` merge points (set `ODE_PROVE_MAX_FACTS=0` only when large straight-line unrolling genuinely needs more facts)"
         )
     return None
 
@@ -2480,29 +2458,20 @@ def _contracts_map(spec_text):
         return {}
 
 
-def run_check(src_path, spec_path=None, fn_names=None, out_dir=None, arch=None,
-              do_trace=False, align=0, arg_overrides=None, budgets=None, includes=None, target=None, stores=()):
+def run_check(src_path, fn_names=None, out_dir=None, arch=None,
+              do_trace=False, align=0, arg_overrides=None, budgets=None, target=None, stores=()):
     """Compile -> prove -> verify via `odeverify` -> optional performance & memory advice.
     Returns a structured dict with verdict (`shown`, `refused`, `no proof found`, or `FALSE`),
     timings, diagnostics mapped to source lines, decoded arithmetic goals, and advice."""
     import built, ode_unified, prove, statement
     t0 = time.time()
     src_text = odec.read_source(src_path)
-    unified = ode_unified.is_unified(src_text)
-    parsed = ode_unified.parse_unified(src_text, src_path, stores=stores, target=target) if unified else None
+    parsed = ode_unified.parse_unified(src_text, src_path, stores=stores, target=target)
     resolved_target, compiled = compile_source(src_path, fn_names, target=target, stores=stores, parsed=parsed)
     t_compile = time.time() - t0
     by_sym = {info["symbol"]: info for info in compiled}
 
-    if unified and spec_path is None:
-        spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True, src=src_path)
-    elif spec_path is None:
-        raise SystemExit(
-            f"ode_tool: {src_path}: every Ode function must have a contract "
-            f"(use unified `.ode` syntax with contract clauses on `fn`, or pass a contract file)"
-        )
-    else:
-        spec_text = load_spec_text(spec_path, includes)
+    spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True, src=src_path)
     target = resolved_target
     contracts = _contracts_map(spec_text)
 
@@ -2648,8 +2617,8 @@ def run_check(src_path, spec_path=None, fn_names=None, out_dir=None, arch=None,
             tmp_obj.cleanup()
 
 
-def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False,
-               align=0, arg_overrides=None, budgets=None, includes=None, target=None, all_archs=False, show_asm=False, show_lanes=False, stores=()):
+def run_advise(src_path, fn_name=None, arch=None, do_trace=False,
+               align=0, arg_overrides=None, budgets=None, target=None, all_archs=False, show_asm=False, show_lanes=False, stores=()):
     """Compile and run static + optional memory/SIMD-lane advice without invoking Lean."""
     import ode_hl, ode_unified
     target, compiled = compile_source(src_path, None, target=target, stores=stores)
@@ -2666,23 +2635,21 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
     top_sym = top["symbol"]
     asm_text = None
     raw_src = None
-    if show_asm or show_lanes:
+    if show_asm or show_lanes or do_trace or arg_overrides:
         with open(src_path, "r", encoding="utf-8") as f:
             raw_src = f.read()
-    if show_asm:
-        if ode_unified.is_unified(raw_src):
-            parsed = ode_unified.parse_unified(raw_src, src_path, stores=stores, target=target)
-            fn_rec = parsed["fns_by_name"].get(top["name"])
-            if fn_rec is not None:
-                im = ode_unified._select_impl(fn_rec, target, src_path)
-                if im is not None and im.get("hl_meta") is not None:
-                    asm_text = ode_hl.format_asm_report(top["name"], im["hl_meta"], top.get("line_map"))
+    parsed_u = ode_unified.parse_unified(raw_src, src_path, stores=stores, target=target) if raw_src is not None else None
+    if show_asm and parsed_u is not None:
+        fn_rec = parsed_u["fns_by_name"].get(top["name"])
+        if fn_rec is not None:
+            im = ode_unified._select_impl(fn_rec, target, src_path)
+            if im is not None and im.get("hl_meta") is not None:
+                asm_text = ode_hl.format_asm_report(top["name"], im["hl_meta"], top.get("line_map"))
         if asm_text is None:
             rows = [f"    +0x{r['pc']:03x} ({r['len']:2d}B)  {r['asm']}" for r in top.get("line_map", [])]
             asm_text = f"emitted assembly ({top['name']}, {target}):\n" + "\n".join(rows)
-    spec_text = load_spec_text(spec_path, includes) if spec_path else None
-    if spec_text is None and show_lanes and raw_src is not None and ode_unified.is_unified(raw_src):
-        parsed_u = ode_unified.parse_unified(raw_src, src_path, stores=stores, target=target)
+    spec_text = None
+    if (show_lanes or do_trace or arg_overrides) and parsed_u is not None:
         spec_text, _ = ode_unified.extract_spec(parsed_u, target_key=target, fn_name=top["name"], include_calling=True, src=src_path)
     with tempfile.TemporaryDirectory() as td:
         progs, lmaps = {}, {}
@@ -2733,10 +2700,13 @@ def run_advise(src_path, fn_name=None, spec_path=None, arch=None, do_trace=False
         }
 
 
-def run_refute(src_path, spec_path, fn_names=None, cases=16, seed=1, includes=None, stores=()):
+def run_refute(src_path, fn_names=None, cases=16, seed=1, target=None, stores=()):
     """Compile and run table-driven concrete counterexample probes (no Lean needed)."""
-    target, compiled = compile_source(src_path, fn_names, stores=stores)
-    spec_text = load_spec_text(spec_path, includes)
+    import ode_unified
+    src_text = odec.read_source(src_path)
+    parsed = ode_unified.parse_unified(src_text, src_path, stores=stores, target=target)
+    resolved_target, compiled = compile_source(src_path, fn_names, target=target, stores=stores, parsed=parsed)
+    spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True, src=src_path)
     with tempfile.TemporaryDirectory() as td:
         progs = {}
         for info in compiled:
@@ -2744,18 +2714,17 @@ def run_refute(src_path, spec_path, fn_names=None, cases=16, seed=1, includes=No
             op = os.path.join(td, f"{sym}.o")
             with open(op, "wb") as f:
                 f.write(info["elf"])
-            _, dec = estimate.decode_object(op, sym, target)
+            _, dec = estimate.decode_object(op, sym, resolved_target)
             progs[sym] = dec
         results = {}
         for info in compiled:
             sym = info["symbol"]
-            results[sym] = refute_conc.refute_function(progs, sym, spec_text, target, cases=cases, seed=seed)
-        return target, results
+            results[sym] = refute_conc.refute_function(progs, sym, spec_text, resolved_target, cases=cases, seed=seed)
+        return resolved_target, results
 
 
 def _add_common_flags(p):
     p.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
-    p.add_argument("--include", action="append", default=[], help="additional .spec file(s) prepended before spec (repeatable)")
     p.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
     p.add_argument("--arch", choices=sorted(estimate.ARCHS), default=None, help="microarchitecture profile")
     p.add_argument("--all-archs", action="store_true", help="print static pipeline estimates across all calibrated CPUs for this target")
@@ -2789,23 +2758,23 @@ def handle_request(req):
     cmd = req.get("cmd")
     try:
         if cmd == "check":
-            res = run_check(req["source"], req["spec"], fn_names=req.get("fn"), out_dir=req.get("out"),
+            res = run_check(req["source"], fn_names=req.get("fn"), out_dir=req.get("out"),
                             arch=req.get("arch"), do_trace=bool(req.get("trace", False)),
                             align=int(req.get("align", 0)), arg_overrides=req.get("args") or None,
-                            budgets=req.get("budgets") or None, includes=req.get("include") or None,
+                            budgets=req.get("budgets") or None, target=req.get("target"),
                             stores=req.get("store") or ())
             return {"ok": res["verdict"] == "shown" and not res.get("budget_errors"), "result": _json_safe(res)}
         if cmd == "advise":
-            res = run_advise(req["source"], fn_name=req.get("fn"), spec_path=req.get("spec"),
+            res = run_advise(req["source"], fn_name=req.get("fn"),
                              arch=req.get("arch"), do_trace=bool(req.get("trace", False)),
                              align=int(req.get("align", 0)), arg_overrides=req.get("args") or None,
-                             budgets=req.get("budgets") or None, includes=req.get("include") or None,
+                             budgets=req.get("budgets") or None, target=req.get("target"),
                              stores=req.get("store") or ())
             return {"ok": not res.get("budget_errors"), "result": _json_safe(res)}
         if cmd == "refute":
-            target, res = run_refute(req["source"], req["spec"], fn_names=req.get("fn"),
+            target, res = run_refute(req["source"], fn_names=req.get("fn"),
                                      cases=int(req.get("cases", 16)), seed=int(req.get("seed", 1)),
-                                     includes=req.get("include") or None, stores=req.get("store") or ())
+                                     target=req.get("target"), stores=req.get("store") or ())
             any_false = any(v["status"] == "FALSE" for v in res.values())
             return {"ok": not any_false, "target": target, "results": _json_safe(res)}
         return {"ok": False, "error": f"unknown cmd: {cmd!r}"}
@@ -2821,38 +2790,36 @@ def handle_request(req):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="ode_tool.py", description="Integrated Ode compiler, prover, verifier runner, and advisor.")
+    ap = argparse.ArgumentParser(prog="ode_tool.py", description="Integrated Ode 2.0 compiler, prover, verifier runner, and advisor.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_chk = sub.add_parser("check", help="compile, prove, verify via odeverify, and print advice")
-    p_chk.add_argument("source", help=".ode source file (unified or legacy)")
-    p_chk.add_argument("spec", nargs="?", default=None, help="optional legacy .spec contract file (omit for unified .ode)")
+    p_chk.add_argument("source", help="Ode 2.0 .ode source file")
     p_chk.add_argument("--fn", action="append", default=None, help="function name(s) in source (default: all)")
     p_chk.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
     p_chk.add_argument("--out", default=None, help="directory to write .o, .statement, and .proof")
     _add_common_flags(p_chk)
 
     p_adv = sub.add_parser("advise", help="compile and print static + optional memory advice (no Lean)")
-    p_adv.add_argument("source", help=".ode source file")
+    p_adv.add_argument("source", help="Ode 2.0 .ode source file")
     p_adv.add_argument("--fn", default=None, help="function name or symbol (default: last in source)")
-    p_adv.add_argument("--spec", default=None, help="optional .spec file for default --trace argument layout")
     p_adv.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
     p_adv.add_argument("--asm", action="store_true", help="print exact variable->register/spill map and 1-to-1 emitted assembly")
     p_adv.add_argument("--lanes", action="store_true", help="say where each 32-bit word of the arguments goes through the vector registers, and look for a counterexample")
     _add_common_flags(p_adv)
 
-    p_cmp = sub.add_parser("compare", help="compare two Ode variants side by side (with optional verification)")
+    p_cmp = sub.add_parser("compare", help="compare two Ode 2.0 variants side by side (with optional verification)")
     p_cmp.add_argument("source_a", help="first .ode variant (A)")
     p_cmp.add_argument("source_b", help="second .ode variant (B)")
     p_cmp.add_argument("--fn", default=None, help="function name or symbol to compare")
-    p_cmp.add_argument("--spec", default=None, help="optional .spec file (verifies both variants via odeverify)")
+    p_cmp.add_argument("--target", default=None, help="target architecture (x86_64, arm64)")
+    p_cmp.add_argument("--verify", action="store_true", help="verify both variants via odeverify")
     _add_common_flags(p_cmp)
 
     p_ref = sub.add_parser("refute", help="run concrete counterexample probes via core/conc.py (no Lean)")
-    p_ref.add_argument("source", help=".ode source file")
-    p_ref.add_argument("spec", help=".spec contract file")
+    p_ref.add_argument("source", help="Ode 2.0 .ode source file")
+    p_ref.add_argument("--target", default=None, help="target architecture (x86_64, arm64)")
     p_ref.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
-    p_ref.add_argument("--include", action="append", default=[], help="additional .spec file(s) prepended before spec")
     p_ref.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
     p_ref.add_argument("--fn", action="append", default=None, help="function name(s) in source (default: all)")
     p_ref.add_argument("--cases", type=int, default=16, help="number of concrete probe cases per function")
@@ -2864,7 +2831,7 @@ def main(argv=None):
     p_hsh.add_argument("files", nargs="+", help=".ode module file(s) to hash")
 
     p_can = sub.add_parser("canon", help="extract/canonicalize a contract to nameless .ocl and print its 52-char BLAKE3 ID")
-    p_can.add_argument("spec", help="unified .ode source file, or .ocl/.spec contract file")
+    p_can.add_argument("spec", help="Ode 2.0 .ode source file or .ocl contract file")
     p_can.add_argument("--contract", "--fn", dest="contract", default=None, help="function/contract name (required if file defines multiple)")
     p_can.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_can.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
@@ -2873,16 +2840,14 @@ def main(argv=None):
     p_can.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
     p_pck = sub.add_parser("pack", help="compile .ode, bind symbol to ode_<52-char-b32>, embed .ode.ocl, prove, and audit")
-    p_pck.add_argument("source", help=".ode source file (unified or legacy)")
-    p_pck.add_argument("spec", nargs="?", default=None, help="optional legacy .ocl/.spec contract file (omit for unified .ode)")
+    p_pck.add_argument("source", help="Ode 2.0 .ode source file")
     p_pck.add_argument("--out", required=True, help="output ELF .o path (carries embedded .ode.ocl)")
     p_pck.add_argument("--proof", required=True, help="output separate .proof file path")
     p_pck.add_argument("--fn", default=None, help="function name in source (default: last in source)")
     p_pck.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_pck.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
-    p_pck.add_argument("--c-abi", action="store_true", help="export the packed entry function with the C ABI for legacy C/Rust callers")
+    p_pck.add_argument("--c-abi", action="store_true", help="export the packed entry function with the C ABI for C/Rust FFI callers")
     p_pck.add_argument("--glossary-out", default=None, help="write separate author glossary JSON")
-    p_pck.add_argument("--include", action="append", default=[], help="additional .ocl/.spec file(s) prepended before spec")
     p_pck.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="odeverify", help="verifier(s) used to audit the packed binary (default: odeverify; use `both` for dual verification)")
     p_pck.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
@@ -2890,14 +2855,14 @@ def main(argv=None):
     p_aud.add_argument("binary", help="compiled ELF binary (.o) to audit")
     p_aud.add_argument("--proof", default=None, help="separate .proof file (optional for loop-free single-function .o)")
     p_aud.add_argument("--expect-contract", default=None, help="full 52-char lowercase base-32 BLAKE3 contract ID")
-    p_aud.add_argument("--contract", default=None, help="optional external .ocl/.spec file (must match embedded .ode.ocl if present)")
+    p_aud.add_argument("--contract", default=None, help="optional external .ocl file (must match embedded .ode.ocl if present)")
     p_aud.add_argument("--glossary", default=None, help="optional local glossary JSON for --show-contract rendering")
     p_aud.add_argument("--show-contract", action="store_true", help="print the verified canonical contract")
     p_aud.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="odeverify", help="proof verifier(s) to run: odeverify (Lean 4), verify2 (standalone Rust ode-verify2), or both")
     p_aud.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_st = sub.add_parser("spec-test", help="evaluate a definition in a .ocl/.spec contract on concrete JSON inputs")
-    p_st.add_argument("spec", help=".ocl or .spec contract file")
+    p_st = sub.add_parser("spec-test", help="evaluate a `spec fn` in an Ode 2.0 .ode or .ocl file on concrete JSON inputs")
+    p_st.add_argument("spec", help="Ode 2.0 .ode or .ocl file")
     p_st.add_argument("--call", required=True, help="definition name (canonical e.g. f0, or glossary name with --glossary)")
     p_st.add_argument("--arg", action="append", default=[], help="JSON-encoded argument (repeat for each parameter)")
     p_st.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
@@ -2929,9 +2894,9 @@ def main(argv=None):
         return 0
 
     if args.cmd == "check":
-        res = run_check(args.source, args.spec, fn_names=args.fn, out_dir=args.out, arch=args.arch,
+        res = run_check(args.source, fn_names=args.fn, out_dir=args.out, arch=args.arch,
                         do_trace=args.trace, align=args.align, arg_overrides=overrides,
-                        budgets=budgets, includes=args.include, target=args.target, stores=args.store)
+                        budgets=budgets, target=args.target, stores=args.store)
         if args.json:
             print(json.dumps(_json_safe(res)))
             if res["verdict"] != "shown": return 1
@@ -2950,9 +2915,9 @@ def main(argv=None):
         return 0
 
     if args.cmd == "advise":
-        res = run_advise(args.source, fn_name=args.fn, spec_path=args.spec, arch=args.arch,
+        res = run_advise(args.source, fn_name=args.fn, arch=args.arch,
                          do_trace=args.trace, align=args.align, arg_overrides=overrides,
-                         budgets=budgets, includes=args.include, target=args.target,
+                         budgets=budgets, target=args.target,
                          all_archs=args.all_archs, show_asm=args.asm, show_lanes=args.lanes, stores=args.store)
         if args.json:
             print(json.dumps(_json_safe(res)))
@@ -2965,11 +2930,11 @@ def main(argv=None):
         return 0
 
     if args.cmd == "compare":
-        if args.spec:
-            ra = run_check(args.source_a, args.spec, fn_names=[args.fn] if args.fn else None, arch=args.arch,
-                           do_trace=args.trace, align=args.align, arg_overrides=overrides, includes=args.include, stores=args.store)
-            rb = run_check(args.source_b, args.spec, fn_names=[args.fn] if args.fn else None, arch=args.arch,
-                           do_trace=args.trace, align=args.align, arg_overrides=overrides, includes=args.include, stores=args.store)
+        if args.verify:
+            ra = run_check(args.source_a, fn_names=[args.fn] if args.fn else None, arch=args.arch,
+                           do_trace=args.trace, align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
+            rb = run_check(args.source_b, fn_names=[args.fn] if args.fn else None, arch=args.arch,
+                           do_trace=args.trace, align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
             if args.json:
                 print(json.dumps(_json_safe({"a": ra, "b": rb})))
                 return 0 if (ra["verdict"] == "shown" and rb["verdict"] == "shown") else 1
@@ -2982,9 +2947,9 @@ def main(argv=None):
                                            os.path.basename(args.source_b), rb["static"], rb["memory"]))
             return 0
         ra = run_advise(args.source_a, fn_name=args.fn, arch=args.arch, do_trace=args.trace,
-                        align=args.align, arg_overrides=overrides, includes=args.include, stores=args.store)
+                        align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
         rb = run_advise(args.source_b, fn_name=args.fn, arch=args.arch, do_trace=args.trace,
-                        align=args.align, arg_overrides=overrides, includes=args.include, stores=args.store)
+                        align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
         if args.json:
             print(json.dumps(_json_safe({"a": ra, "b": rb})))
             return 0
@@ -2993,8 +2958,8 @@ def main(argv=None):
         return 0
 
     if args.cmd == "refute":
-        target, results = run_refute(args.source, args.spec, fn_names=args.fn, cases=args.cases,
-                                     seed=args.seed, includes=args.include, stores=args.store)
+        target, results = run_refute(args.source, fn_names=args.fn, cases=args.cases,
+                                     seed=args.seed, target=args.target, stores=args.store)
         any_false = any(res["status"] == "FALSE" for res in results.values())
         if args.json:
             print(json.dumps(_json_safe({"target": target, "results": results})))
@@ -3034,8 +2999,8 @@ def main(argv=None):
         import ode_audit
         try:
             res = ode_audit.pack_verified(
-                args.source, args.spec, args.out, args.proof,
-                fn_name=args.fn, target=args.target, glossary_out=args.glossary_out, includes=args.include,
+                args.source, args.out, args.proof,
+                fn_name=args.fn, target=args.target, glossary_out=args.glossary_out,
                 c_abi=args.c_abi, stores=args.store, verifier=args.verifier,
             )
         except ode_audit.PackProofError as exc:

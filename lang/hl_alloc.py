@@ -1362,8 +1362,7 @@ def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers, self
 
 
 def _build_auto_calling(params, arch, clobbered, has_return=True, arg_regs=None):
-    """Build an Ode `calling { in ... [out = ...] preserves ... }` block advertising every preserved GPR
-    (and custom `in` registers for private helpers with >6 x86_64 or >8 arm64 parameters)."""
+    """Build an Ode 2.0 `calling { args(...) [ret(...)] preserves(...) }` block advertising every preserved GPR."""
     c_abi_regs = ARM_ARGS if arch == "arm64" else X86_ARGS
     use_args = arg_regs if arg_regs is not None else c_abi_regs
     ret_reg = "x0" if arch == "arm64" else "rax"
@@ -1379,10 +1378,11 @@ def _build_auto_calling(params, arch, clobbered, has_return=True, arg_regs=None)
     in_parts = ", ".join(f"{p[0]} = {use_args[i]}" for i, p in enumerate(params))
     lines = ["calling {"]
     if in_parts:
-        lines.append(f"    in {in_parts}")
+        lines.append(f"    args({in_parts})")
     if has_return:
-        lines.append(f"    out = {ret_reg}")
-    lines.append(f"    preserves {', '.join(pres) if pres else 'none'}")
+        lines.append(f"    ret({ret_reg})")
+    if pres:
+        lines.append(f"    preserves({', '.join(pres)})")
     lines.append("}")
     return "\n".join(lines)
 

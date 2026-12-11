@@ -1215,6 +1215,8 @@ def _map_places_text(pl_text, canon_glossary, orig_sym, new_sym, is_export, extr
             continue
         if is_export or can[0] in ("C", "f", "s", "L"):
             inv_map[orig] = can
+            if is_export and can.startswith("a") and can[1:].isdigit():
+                inv_map[f"{orig}_len"] = f"{can}_len"
     if extra_top_map:
         for orig, can in extra_top_map.items():
             if "." not in orig and orig not in inv_map:
@@ -1570,10 +1572,11 @@ def pack_bundle(
     if existing_proof_path is not None:
         with open(existing_proof_path, "r", encoding="utf-8") as pf:
             orig_proof = pf.read()
-        export_param_map = {
-            orig: can for can, orig in canon["glossary"].items()
-            if can != "contract" and "." not in can and can[0] == "a"
-        }
+        export_param_map = {}
+        for can, orig in canon["glossary"].items():
+            if can != "contract" and "." not in can and can[0] == "a":
+                export_param_map[orig] = can
+                export_param_map[f"{orig}_len"] = f"{can}_len"
         raw_proof = ode_canon.remap_proof_text(
             orig_proof, rename_map, top_map, export_orig_sym, hash_sym, export_param_map,
         )
@@ -1670,13 +1673,11 @@ def pack_bundle(
 
 def pack_verified(
     source_path,
-    spec_path=None,
     out_obj=None,
     out_proof=None,
     fn_name=None,
     target=None,
     glossary_out=None,
-    includes=None,
     verify_bin=None,
     existing_bundle_proof=None,
     c_abi=False,
@@ -1685,195 +1686,165 @@ def pack_verified(
     verifier="odeverify",
     verify2_script=None,
 ):
-    """Compile `.ode`, bind symbol to `ode_<52-char-b32>`, embed `.ode.ocl`, prove, and audit.
+    """Compile Ode 2.0 `.ode`, bind symbol to `ode_<52-char-b32>`, embed `.ode.ocl`, prove, and audit.
 
-    Accepts either a unified `.ode` file (single-function or multi-function with local callees
-    and custom `calling { ... }`, `spec_path=None`) or a legacy `(source_path, spec_path)` pair.
     Refuses contractless functions loudly. When `c_abi=True`, forces pure C ABI on the exported
-    entry function for legacy C/Rust FFI callers while all Ode-to-Ode calls keep Ode's fast calling
+    entry function for C/Rust FFI callers while all Ode-to-Ode calls keep Ode's fast calling
     convention.
     """
     import ode_unified
     src_text = odec.read_source(source_path)
-    unified = (parsed_override is not None) or ode_unified.is_unified(src_text)
-
-    if unified:
-        parsed = parsed_override if parsed_override is not None else ode_unified.parse_unified(
-            src_text, source_path, c_abi_fn=(fn_name if c_abi else None),
-            stores=stores, target=target, verifier=verifier,
+    parsed = parsed_override if parsed_override is not None else ode_unified.parse_unified(
+        src_text, source_path, c_abi_fn=(fn_name if c_abi else None),
+        stores=stores, target=target, verifier=verifier,
+    )
+    arch, _, _, fns = odec.source(src_text, source_path, target=target, parsed=parsed, stores=stores)
+    if not fns:
+        raise ValueError(f"{source_path}: no `fn` found for target {target!r}")
+    chosen_fn = fn_name or fns[-1][0]
+    fn_rec = parsed["fns_by_name"].get(chosen_fn)
+    if fn_rec is None:
+        have = ", ".join(f["name"] for f in parsed["fns"])
+        raise ValueError(f"{source_path}: function `{chosen_fn}` not found (have: {have})")
+    use_target = target or arch
+    impl = ode_unified._select_impl(fn_rec, use_target, source_path)
+    if impl is not None and impl["calling_text"] is not None:
+        raise ValueError(
+            f"{source_path}: exported C-ABI function `{chosen_fn}` cannot declare custom `calling {{ ... }}`"
         )
-        arch, _, _, fns = odec.source(src_text, source_path, target=target, parsed=parsed, stores=stores)
-        if not fns:
-            raise ValueError(f"{source_path}: no `fn` found for target {target!r}")
-        chosen_fn = fn_name or fns[-1][0]
-        fn_rec = parsed["fns_by_name"].get(chosen_fn)
-        if fn_rec is None:
-            have = ", ".join(f["name"] for f in parsed["fns"])
-            raise ValueError(f"{source_path}: function `{chosen_fn}` not found (have: {have})")
-        use_target = target or arch
-        impl = ode_unified._select_impl(fn_rec, use_target, source_path)
-        if impl is not None and impl["calling_text"] is not None:
-            raise ValueError(
-                f"{source_path}: exported C-ABI function `{chosen_fn}` cannot declare custom `calling {{ ... }}`"
-            )
 
-        # Build symbol -> unified fn_name map and compile reachable local callees in topological order.
-        sym_to_fn = {f["symbol"]: f["name"] for f in parsed["fns"]}
-        compiled = {}
-        compiled_libs = {}
-        topo_fns = []
-        visiting = set()
-        visited = set()
+    # Build symbol -> fn_name map and compile reachable local callees in topological order.
+    sym_to_fn = {f["symbol"]: f["name"] for f in parsed["fns"]}
+    compiled = {}
+    compiled_libs = {}
+    topo_fns = []
+    visiting = set()
+    visited = set()
 
-        src_lines_raw = src_text.splitlines()
+    src_lines_raw = src_text.splitlines()
 
-        def visit(name):
-            if name in visited or name in visiting:
-                return
-            visiting.add(name)
-            rec_n = parsed["fns_by_name"].get(name)
-            if rec_n is not None and rec_n.get("compiled_lib") is not None:
-                compiled_libs[name] = rec_n["compiled_lib"]
-                visiting.remove(name)
-                visited.add(name)
-                topo_fns.append(name)
-                return
-            inf = odec.compile_info(source_path, name, target=use_target, parsed=parsed)
-            impl_n = ode_unified._select_impl(rec_n, use_target, source_path) if rec_n else None
-            if impl_n and impl_n.get("hl_meta"):
-                hm = impl_n["hl_meta"]
-                inf["hl_meta"] = hm
-                lnos = hm.get("line_nos") or ()
-                first_l = impl_n.get("first_line", 1)
-                for row in inf.get("line_map") or ():
-                    aidx = row["line"] - first_l
-                    if 0 <= aidx < len(lnos):
-                        hl_lno = lnos[aidx]
-                        row["line"] = hl_lno
-                        if 1 <= hl_lno <= len(src_lines_raw):
-                            row["hl_src"] = src_lines_raw[hl_lno - 1].rstrip()
-            compiled[name] = inf
-            for csym in _called_symbols(inf["elf"]):
-                if csym == inf["symbol"]:
-                    continue  # direct self-recursion
-                if csym not in sym_to_fn:
-                    pretty = (parsed.get("pretty_names") or {}).get(csym, csym)
-                    spec_defs = set()
-                    for raw_def in parsed.get("spec_defs") or ():
-                        dm = re.match(r"^\s*(?:def|machine)\s+([A-Za-z_]\w*)\b", raw_def or "")
-                        if dm:
-                            spec_defs.add(dm.group(1))
-                    if csym in spec_defs:
-                        raise ValueError(
-                            f"{source_path}: `{name}` calls `{pretty}`, which is a specification `def`: the code calls "
-                            f"only `fn`s. Write a `fn` that computes it, with a contract that `returns {pretty}(...)`, "
-                            f"and call that"
-                        )
-                    raise ValueError(
-                        f"{source_path}: `{name}` calls `{pretty}`, which is not defined in this `.ode` file"
-                    )
-                visit(sym_to_fn[csym])
+    def visit(name):
+        if name in visited or name in visiting:
+            return
+        visiting.add(name)
+        rec_n = parsed["fns_by_name"].get(name)
+        if rec_n is not None and rec_n.get("compiled_lib") is not None:
+            compiled_libs[name] = rec_n["compiled_lib"]
             visiting.remove(name)
             visited.add(name)
             topo_fns.append(name)
-
-        visit(chosen_fn)
-
-        if len(topo_fns) > 1:
-            full_spec_text, _ = ode_unified.extract_spec(
-                parsed, target_key=use_target, fn_name=None, include_calling=True,
-                src=source_path, fn_names=topo_fns,
-            )
-            unit_elfs = []
-            orig_order = []
-            places_by_sym = {}
-            compiled_by_sym = {}
-            prebuilt_proofs = {}
-            prebuilt_consts = set()
-            for n in topo_fns:
-                if n in compiled_libs:
-                    lib = compiled_libs[n]
-                    unit_elfs.append(lib["prefixed_elf"])
-                    orig_order.extend(lib["sym_order"])
-                    prebuilt_proofs.update(lib["prebuilt_proofs"])
-                    prebuilt_consts.update(lib["const_names"])
-                    for ls in lib["sym_order"]:
-                        places_by_sym[ls] = ""
-                        compiled_by_sym[ls] = {"elf": lib["prefixed_elf"], "line_map": []}
-                else:
-                    unit_elfs.append(compiled[n]["elf"])
-                    sym_n = compiled[n]["symbol"]
-                    orig_order.append(sym_n)
-                    places_by_sym[sym_n] = compiled[n].get("places", {}).get(sym_n, "")
-                    compiled_by_sym[sym_n] = compiled[n]
-            if existing_bundle_proof is not None:
-                canon = ode_canon.canonicalize(full_spec_text, contract_name=orig_order[-1])
-                cid = canon["contract_id"]
-                hash_sym = canon["symbol"]
-                rename_map = {orig: f"h{idx}" for idx, orig in enumerate(orig_order[:-1])}
-                rename_map[orig_order[-1]] = hash_sym
-                obj_bytes = merge_elf_objects(
-                    unit_elfs, parse_elf64(unit_elfs[0])["target"], rename_map, hash_sym,
-                    embedded_ocl_bytes=canon["canonical"].encode("utf-8"),
+            return
+        inf = odec.compile_info(source_path, name, target=use_target, parsed=parsed)
+        impl_n = ode_unified._select_impl(rec_n, use_target, source_path) if rec_n else None
+        if impl_n and impl_n.get("hl_meta"):
+            hm = impl_n["hl_meta"]
+            inf["hl_meta"] = hm
+            lnos = hm.get("line_nos") or ()
+            first_l = impl_n.get("first_line", 1)
+            for row in inf.get("line_map") or ():
+                aidx = row["line"] - first_l
+                if 0 <= aidx < len(lnos):
+                    hl_lno = lnos[aidx]
+                    row["line"] = hl_lno
+                    if 1 <= hl_lno <= len(src_lines_raw):
+                        row["hl_src"] = src_lines_raw[hl_lno - 1].rstrip()
+        compiled[name] = inf
+        for csym in _called_symbols(inf["elf"]):
+            if csym == inf["symbol"]:
+                continue  # direct self-recursion
+            if csym not in sym_to_fn:
+                pretty = (parsed.get("pretty_names") or {}).get(csym, csym)
+                spec_defs = set()
+                for raw_def in parsed.get("spec_defs") or ():
+                    dm = re.match(r"^\s*(?:def|machine)\s+([A-Za-z_]\w*)\b", raw_def or "")
+                    if dm:
+                        spec_defs.add(dm.group(1))
+                if csym in spec_defs:
+                    raise ValueError(
+                        f"{source_path}: `{name}` calls `{pretty}`, which is a specification `def`: the code calls "
+                        f"only `fn`s. Write a `fn` that computes it, with a contract that `returns {pretty}(...)`, "
+                        f"and call that"
+                    )
+                raise ValueError(
+                    f"{source_path}: `{name}` calls `{pretty}`, which is not defined in this `.ode` file"
                 )
-                os.makedirs(os.path.dirname(os.path.abspath(out_obj)), exist_ok=True)
-                with open(out_obj, "wb") as f:
-                    f.write(obj_bytes)
-                audit_res = audit_binary(
-                    out_obj, existing_bundle_proof, expect_contract=cid, verify_bin=verify_bin,
-                    verifier=verifier, verify2_script=verify2_script,
-                )
-                audit_res["proof"] = existing_bundle_proof
-                audit_res["proof_bytes"] = os.path.getsize(existing_bundle_proof)
-                audit_res["glossary"] = canon["glossary"]
-                return audit_res
-            return pack_bundle(
-                unit_elfs,
-                orig_order,
-                compiled[chosen_fn]["symbol"],
-                full_spec_text,
-                out_obj,
-                out_proof,
-                places_by_sym=places_by_sym,
-                glossary_out=glossary_out,
-                verify_bin=verify_bin,
-                compiled_by_sym=compiled_by_sym,
-                verifier=verifier,
-                verify2_script=verify2_script,
-                prebuilt_proofs=(prebuilt_proofs or None),
-                prebuilt_const_names=prebuilt_consts,
-            )
+            visit(sym_to_fn[csym])
+        visiting.remove(name)
+        visited.add(name)
+        topo_fns.append(name)
 
-        info = compiled[chosen_fn]
-        orig_sym = info["symbol"]
-        spec_text, cname = ode_unified.extract_spec(
-            parsed, target_key=use_target, fn_name=chosen_fn, include_calling=False, src=source_path
+    visit(chosen_fn)
+
+    if len(topo_fns) > 1:
+        full_spec_text, _ = ode_unified.extract_spec(
+            parsed, target_key=use_target, fn_name=None, include_calling=True,
+            src=source_path, fn_names=topo_fns,
         )
-    else:
-        if spec_path is None:
-            raise ValueError(
-                f"{source_path}: every Ode function must have a contract "
-                f"(use unified `.ode` syntax with contract clauses on `fn`, or supply a contract file)"
+        unit_elfs = []
+        orig_order = []
+        places_by_sym = {}
+        compiled_by_sym = {}
+        prebuilt_proofs = {}
+        prebuilt_consts = set()
+        for n in topo_fns:
+            if n in compiled_libs:
+                lib = compiled_libs[n]
+                unit_elfs.append(lib["prefixed_elf"])
+                orig_order.extend(lib["sym_order"])
+                prebuilt_proofs.update(lib["prebuilt_proofs"])
+                prebuilt_consts.update(lib["const_names"])
+                for ls in lib["sym_order"]:
+                    places_by_sym[ls] = ""
+                    compiled_by_sym[ls] = {"elf": lib["prefixed_elf"], "line_map": []}
+            else:
+                unit_elfs.append(compiled[n]["elf"])
+                sym_n = compiled[n]["symbol"]
+                orig_order.append(sym_n)
+                places_by_sym[sym_n] = compiled[n].get("places", {}).get(sym_n, "")
+                compiled_by_sym[sym_n] = compiled[n]
+        if existing_bundle_proof is not None:
+            canon = ode_canon.canonicalize(full_spec_text, contract_name=orig_order[-1])
+            cid = canon["contract_id"]
+            hash_sym = canon["symbol"]
+            rename_map = {orig: f"h{idx}" for idx, orig in enumerate(orig_order[:-1])}
+            rename_map[orig_order[-1]] = hash_sym
+            obj_bytes = merge_elf_objects(
+                unit_elfs, parse_elf64(unit_elfs[0])["target"], rename_map, hash_sym,
+                embedded_ocl_bytes=canon["canonical"].encode("utf-8"),
             )
-        parts = []
-        for inc in (includes or ()):
-            with open(inc, "r", encoding="utf-8") as f:
-                parts.append(f.read())
-        with open(spec_path, "r", encoding="utf-8") as f:
-            parts.append(f.read())
-        spec_text = "\n".join(parts)
+            os.makedirs(os.path.dirname(os.path.abspath(out_obj)), exist_ok=True)
+            with open(out_obj, "wb") as f:
+                f.write(obj_bytes)
+            audit_res = audit_binary(
+                out_obj, existing_bundle_proof, expect_contract=cid, verify_bin=verify_bin,
+                verifier=verifier, verify2_script=verify2_script,
+            )
+            audit_res["proof"] = existing_bundle_proof
+            audit_res["proof_bytes"] = os.path.getsize(existing_bundle_proof)
+            audit_res["glossary"] = canon["glossary"]
+            return audit_res
+        return pack_bundle(
+            unit_elfs,
+            orig_order,
+            compiled[chosen_fn]["symbol"],
+            full_spec_text,
+            out_obj,
+            out_proof,
+            places_by_sym=places_by_sym,
+            glossary_out=glossary_out,
+            verify_bin=verify_bin,
+            compiled_by_sym=compiled_by_sym,
+            verifier=verifier,
+            verify2_script=verify2_script,
+            prebuilt_proofs=(prebuilt_proofs or None),
+            prebuilt_const_names=prebuilt_consts,
+        )
 
-        _, _, _, fns = odec.source(src_text, source_path)
-        if not fns:
-            raise ValueError(f"{source_path}: no `fn` found")
-        chosen_fn = fn_name or fns[-1][0]
-        info = odec.compile_info(source_path, chosen_fn)
-        orig_sym = info["symbol"]
-
-        sp, is_nameless = ode_canon._parse_any(spec_text)
-        cname = None if is_nameless or len(sp.contracts) == 1 else orig_sym
-        if not includes:
-            ode_canon.check_ocl_filename(spec_path, ode_canon.canonicalize(spec_text, contract_name=cname)["contract_id"])
+    info = compiled[chosen_fn]
+    orig_sym = info["symbol"]
+    spec_text, cname = ode_unified.extract_spec(
+        parsed, target_key=use_target, fn_name=chosen_fn, include_calling=False, src=source_path
+    )
 
     return pack_bundle(
         [info["elf"]],
@@ -1893,36 +1864,7 @@ def pack_verified(
 
 
 def audit_inlines(source_path, target=None, verify_bin=None, stores=(), verifier="odeverify", verify2_script=None):
-    """Independently verify every contracted non-`const`/non-`var` `inline fn` declared in `source_path`
-    across its target arm(s), returning a list of `{name, target, verdict, contract_id}` dicts."""
-    import ode_unified
-    src_text = odec.read_source(source_path)
-    if not ode_unified.is_unified(src_text):
-        return []
-    parsed = ode_unified.parse_unified(src_text, source_path, stores=stores)
-    results = []
-    for inl_rec in parsed.get("hl_inlines", ()):
-        if not inl_rec.get("auditable"):
-            continue
-        targets = [target] if target is not None else sorted(inl_rec["impls"].keys())
-        syn = ode_unified.parsed_for_auditable_inline(parsed, inl_rec, src=source_path)
-        for tk in targets:
-            with tempfile.TemporaryDirectory(prefix="ode_audit_inl_") as td:
-                out_o = os.path.join(td, f"{inl_rec['name']}_{tk.replace(':', '_')}.o")
-                out_p = os.path.join(td, f"{inl_rec['name']}_{tk.replace(':', '_')}.proof")
-                res = pack_verified(
-                    source_path, None, out_o, out_p,
-                    fn_name=inl_rec["name"], target=tk,
-                    verify_bin=verify_bin, c_abi=True, parsed_override=syn, stores=stores,
-                    verifier=verifier, verify2_script=verify2_script,
-                )
-                results.append({
-                    "name": inl_rec["name"],
-                    "target": tk,
-                    "verdict": res["verdict"],
-                    "contract_id": res["contract_b32"],
-                })
-    return results
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -1930,19 +1872,19 @@ def audit_inlines(source_path, target=None, verify_bin=None, stores=(), verifier
 # ---------------------------------------------------------------------------
 
 def run_spec_test(ocl_path, fn_name, raw_args, glossary_path=None, stores=()):
-    """Evaluate a definition inside a `.ocl` or unified `.ode` file on concrete JSON inputs."""
+    """Evaluate a `spec fn` inside an Ode 2.0 `.ocl` or `.ode` file on concrete JSON inputs."""
     import ode_unified
     with open(ocl_path, "r", encoding="utf-8") as f:
         text = f.read()
-    if ode_unified.is_unified(text):
-        parsed = ode_unified.parse_unified(text, ocl_path, stores=stores)
-        text = "\n\n".join(parsed["spec_defs"]) + "\n"
-        sp = ode.Spec(text)
-    else:
+    if ocl_path.endswith(".ocl") or re.search(r"(?m)^contract\b", text):
         if ode_canon.HASH_OCL_RE.fullmatch(os.path.basename(ocl_path)):
             info = ode_canon.canonicalize(text)
             ode_canon.check_ocl_filename(ocl_path, info["contract_id"])
-        sp, _ = ode_canon._parse_any(text)
+        sp = ode.Spec(text)
+    else:
+        parsed = ode_unified.parse_unified(text, ocl_path, stores=stores)
+        text = "\n\n".join(parsed["spec_defs"]) + "\n"
+        sp = ode.Spec(text)
     target_fn = fn_name
     if target_fn not in sp.fns and target_fn not in sp.machines and glossary_path:
         with open(glossary_path, "r", encoding="utf-8") as f:

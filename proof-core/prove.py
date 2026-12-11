@@ -29,7 +29,11 @@ from math import gcd
 HERE = os.path.dirname(os.path.abspath(__file__))
 KCHECK = os.path.join(HERE, "..", "kcheck")
 sys.path.insert(0, KCHECK)
-import kbyte, klin, kprove, varith
+import klin, kprove, varith
+
+
+def _parse_expr(text):
+    return ode.Parser(text).expr()
 sys.path.insert(0, HERE)
 from statement import sexp, statement, ordered, sequences, kinds_of, by_kind, table_for
 import built, ode, proof_cache, session
@@ -76,7 +80,7 @@ def lane_line(var, regs, use, after, seqs, kinds, counted, name):
         a, b = int(m.group(1)), int(m.group(2) or m.group(1))
         if not a <= b < 32: raise SystemExit(f"prove: no such vector registers: {part.strip()!r}")
         rs += range(a, b + 1)
-    e, k = kbyte.expression(use), kbyte.expression(after)
+    e, k = _parse_expr(use), _parse_expr(after)
     if e[0] != "call" or e[1] not in counted: raise SystemExit(f"prove: a place's lanes are said by a sequence with a count: {use!r}")
     if var in kinds: raise SystemExit(f"prove: a place's lanes count by a name the contract gives: {var}")
     full = ("call", f"{e[1]}.{counted[e[1]]}", [by_kind(a, kinds, name) for a in e[2]] + [by_kind(k, kinds, name)])
@@ -94,7 +98,7 @@ def cell_line(off, var, word, seqs, kinds, name):
     lie N bytes above the stack pointer (a cell of the frame that a vector was stored to), word I (0 to 15) is
     the word E of the specification, in which I is the word's number."""
     if var in kinds: raise SystemExit(f"prove: a place's cell counts its words by a name the contract gives: {var}")
-    return f"cell {int(off)} {var} " + sexp(by_kind(kbyte.expression(word), kinds, name), seqs)
+    return f"cell {int(off)} {var} " + sexp(by_kind(_parse_expr(word), kinds, name), seqs)
 
 
 def join_named_slots(places_text):
@@ -183,11 +187,11 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
             out.append(f"slot {m.group(1)} {m.group(2)}")
             if not in_check: slots.append(int(m.group(2)))
             continue
-        if line.startswith("fact "): out.append("fact " + sexp(of_kinds(kbyte.expression(line[5:]), line, kinds, name), seqs)); continue
+        if line.startswith("fact "): out.append("fact " + sexp(of_kinds(_parse_expr(line[5:]), line, kinds, name), seqs)); continue
         m = re.fullmatch(r"wrote (\w+)\[(.+) \.\.\] = (.+)", line)       # from that place on, the run holds that list, place by place
-        if m: lanes.append(f"wrote {m.group(1)} (index {sexp(kbyte.expression(m.group(3)), seqs)} {sexp(kbyte.expression(m.group(2)), seqs)})"); continue
+        if m: lanes.append(f"wrote {m.group(1)} (index {sexp(_parse_expr(m.group(3)), seqs)} {sexp(_parse_expr(m.group(2)), seqs)})"); continue
         m = re.fullmatch(r"wrote (\w+)\[\.\. (.+)\] = (.+)", line)       # up to that place (0..HI), the run holds that list, place by place
-        if m: lanes.append(f"wrote_pre {m.group(1)} (index {sexp(kbyte.expression(m.group(3)), seqs)} {sexp(kbyte.expression(m.group(2)), seqs)})"); continue
+        if m: lanes.append(f"wrote_pre {m.group(1)} (index {sexp(_parse_expr(m.group(3)), seqs)} {sexp(_parse_expr(m.group(2)), seqs)})"); continue
         m = re.fullmatch(r"lane (\w+): (.+?) = (.+) after (.+)", line)
         if m: lanes.append(lane_line(*m.groups(), seqs, kinds, counted, name)); continue
         m = re.fullmatch(r"cell \[rsp \+ (\d+)\]: word (\w+) = (.+)", line)
@@ -203,7 +207,7 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
             if marked_result.get(at): out.append("marked_result " + " ".join(marked_result[at]))
             if marked_frame.get(at): out.append("marked_frame " + " ".join(str(o) for o in marked_frame[at]))
             if marked_frame_result.get(at): out.append("marked_frame_result " + " ".join(str(o) for o in marked_frame_result[at]))
-            out.append("decreases " + sexp(kbyte.expression(line[10:]), seqs))
+            out.append("decreases " + sexp(_parse_expr(line[10:]), seqs))
             out += lanes; continue
         raise SystemExit(f"prove: a line of a place the verifier in Lean does not read yet: {line}")
     return out

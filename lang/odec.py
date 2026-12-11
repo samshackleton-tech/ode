@@ -250,75 +250,12 @@ def inline_of(src, n, name, params, clauses, body, target="x86_64"):
 
 
 def source(text, src="the source", target=None, parsed=None, stores=()):
-    """A source read: (its target, its data, its inline functions, its functions), as
-    (name, [(name, [words])], {name: Inline}, [(name, symbol, lines, the number of the first of them)]).
-    Supports both unified `.ode` files (with contracts on `fn` and multi-arch `for <arch>` blocks)
-    and legacy `.ode` files (`fn name as "sym" { ... }`)."""
+    """Read an Ode 2.0 `.ode` source: `(target, data, inlines, [(name, symbol, lines, first_line)])`."""
     import ode_unified
-    if parsed is not None or ode_unified.is_unified(text):
-        if parsed is None:
-            parsed = ode_unified.parse_unified(text, src, stores=stores, target=target)
-        arch, u_data, u_inlines, u_fns = ode_unified.target_source_view(parsed, target, src)
-        inlines = {}
-        for raw_inl, lno in u_inlines:
-            ilines = raw_inl.split("\n")
-            head, h = ilines[0].split("//")[0].rstrip(), 0
-            while not head.endswith("{"):
-                h += 1
-                if h >= len(ilines):
-                    stop(src, lno, "the head of an inline fn ends with `{`")
-                head += " " + ilines[h].split("//")[0].strip()
-            m = re.match(r"^inline\s+fn\s+(\w+)\s*\((.*?)\)(.*)\{$", head)
-            if not m:
-                stop(src, lno, "the head of an inline fn is `inline fn NAME(P: CLASS, ...) distinct(P, Q) changes P, ... {`")
-            if m.group(1) in inlines:
-                stop(src, lno, f"a second inline fn {m.group(1)}")
-            body = [(lno + k, ilines[k]) for k in range(h + 1, len(ilines) - 1)]
-            inlines[m.group(1)] = inline_of(src, lno, m.group(1), m.group(2), m.group(3), body, arch)
-        for f in inlines.values():
-            for p, _ in f.params:
-                if p in inlines:
-                    stop(src, f.line, f"inline fn {f.name}: the parameter `{p}` has an inline function's name")
-        return arch, u_data, inlines, u_fns
-
-    parsed_target, data, inlines, fns, lines, i = None, [], {}, [], text.split("\n"), 0
-    def closing(i):                     # the `}` that stands alone at the start of a line, after line i
-        j = i + 1
-        while j < len(lines) and lines[j] != "}": j += 1
-        if j == len(lines): stop(src, i + 1, "the `}` that ends this, alone at the start of a line, is missing")
-        return j
-    while i < len(lines):
-        line = lines[i]
-        m = re.match(r"^target\s+(\w+)\s*$", line.split("//")[0])
-        if m:
-            if parsed_target is not None or inlines or fns: stop(src, i + 1, "`target` stands once, before the functions")
-            if m.group(1) not in TARGETS: stop(src, i + 1, f"odec.py makes code for {', '.join(TARGETS)} only, not for {m.group(1)}")
-            parsed_target = m.group(1); i += 1; continue
-        m = re.match(r"^data\s+(\w+)\s*=\s*(.*)$", line)
-        if m:
-            data.append((m.group(1), [int(w.strip().replace("_", ""), 0) for w in m.group(2).split("//")[0].split(",")])); i += 1; continue
-        if re.match(r"^inline\s+fn\b", line):
-            head, h = line.split("//")[0].rstrip(), i                # the head may go on over lines, to the one that ends with `{`
-            while not head.endswith("{"):
-                h += 1
-                if h == len(lines) or lines[h] == "}": stop(src, i + 1, "the head of an inline fn ends with `{`")
-                head += " " + lines[h].split("//")[0].strip()
-            m = re.match(r"^inline\s+fn\s+(\w+)\s*\((.*?)\)(.*)\{$", head)
-            if not m: stop(src, i + 1, "the head of an inline fn is `inline fn NAME(P: CLASS, ...) distinct(P, Q) changes P, ... {`")
-            j = closing(h)
-            if m.group(1) in inlines: stop(src, i + 1, f"a second inline fn {m.group(1)}")
-            inlines[m.group(1)] = inline_of(src, i + 1, m.group(1), m.group(2), m.group(3), [(k + 1, lines[k]) for k in range(h + 1, j)], parsed_target or TARGETS[0])
-            i = j + 1; continue
-        m = re.match(r'^fn\s+(\w+)\s+as\s+"(\w+)"\s*\{\s*$', line)
-        if m:
-            j = closing(i)
-            fns.append((m.group(1), m.group(2), lines[i + 1:j], i + 2)); i = j + 1; continue
-        if line.split("//")[0].strip(): sys.exit(f"{src}: line {i + 1} is neither data, a function nor a comment: {line.strip()}")
-        i += 1
-    for f in inlines.values():
-        for p, _ in f.params:
-            if p in inlines: stop(src, f.line, f"inline fn {f.name}: the parameter `{p}` has an inline function's name")
-    return parsed_target or TARGETS[0], data, inlines, fns
+    if parsed is None:
+        parsed = ode_unified.parse_unified(text, src, stores=stores, target=target)
+    arch, u_data, u_inlines, u_fns = ode_unified.target_source_view(parsed, target, src)
+    return arch, u_data, {}, u_fns
 
 
 def functions(text, src="the source"):
@@ -920,12 +857,10 @@ def elf(src, name, symbol, expanded, typed, notes, data, where=None, target="x86
 
 
 def _contract_params_for(src, name, parsed=None, stores=()):
-    """Return the contract parameter names for unified `fn NAME(...)`, or None for legacy sources."""
+    """Return the contract parameter names for Ode 2.0 `fn NAME(...)`."""
     import ode_unified
     if parsed is None:
         text = read_source(src)
-        if not ode_unified.is_unified(text):
-            return None
         parsed = ode_unified.parse_unified(text, src, stores=stores)
     for fn_rec in parsed["fns"]:
         if fn_rec["name"] == name:

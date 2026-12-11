@@ -133,8 +133,20 @@ class ContractClause:
 class CallingClause:
     preserves_all: bool = False
     preserves: list = field(default_factory=list)
-    args: list = field(default_factory=list)
+    preserves_vec: list = field(default_factory=list)
+    args: list = field(default_factory=list)      # [str | (param_name, reg_name)]
     ret: list = field(default_factory=list)
+    line: int = 1
+
+
+@dataclass
+class ContractDecl:
+    """Nameless (canonical `.ocl`) or symbol-bound Ode 2.0 `contract [Name] (...) [-> Ret] { ... }`."""
+    name: object               # str or None (nameless in canonical `.ocl`)
+    params: list               # [Param]
+    ret: object                # RetSpec or None
+    contracts: list            # [ContractClause]
+    calling: object = None     # CallingClause or None
     line: int = 1
 
 
@@ -498,12 +510,12 @@ class LambdaExpr:
 # --- Lexer ---
 
 KEYWORDS = frozenset({
-    "use", "const", "type", "struct", "spec", "fn", "inline", "extern", "override",
+    "use", "const", "type", "struct", "spec", "fn", "inline", "extern", "override", "contract",
     "proto", "mixin", "on", "module", "fix", "mix", "comptime",
     "let", "var", "frame", "if", "else", "for", "in", "step", "while", "unroll",
     "join", "break", "continue", "return", "drop", "asm",
     "requires", "ensures", "decreases", "invariant", "reveal", "stack", "needs",
-    "calling", "preserves", "preserves_all", "args", "ret",
+    "calling", "preserves", "preserves_all", "preserves_vec", "args", "ret",
     "trace", "align", "out", "mut", "old", "true", "false",
     "bool", "nat", "u8", "u16", "u32", "u64", "u32x4", "u32x16",
 })
@@ -625,18 +637,6 @@ def tokenize(text, src="<ode>"):
     return toks
 
 
-def is_ode2_source(text):
-    """Return True iff `text` uses Ode 2.0 syntax (Layers 0-1) rather than Ode 1.0."""
-    # Strip line and block comments before scanning for Ode 2.0 markers.
-    clean = re.sub(r"//[^\n]*", "", text)
-    clean = re.sub(r"/\*.*?\*/", "", clean, flags=re.S)
-    return bool(re.search(
-        r"(?m)(?:^\s*(?:spec\s+fn|struct\s+[A-Za-z_]|proto\s+[A-Za-z_]|mixin\s+[A-Za-z_]|module\s+[A-Za-z_]\w*\s*=\s*fix\b|extern\s+\"C\"\s+fn|type\s+[A-Za-z_]|override\s+fn)\b"
-        r"|&out\b|&mut\b|&\s*\[|\bframe\s*(?:\(\s*(?:x86_64|arm64)\s*\))?\s+(?:let|var)\b|\breveal\b)",
-        clean,
-    ))
-
-
 # --- Recursive-Descent Parser ---
 
 class Parser:
@@ -731,6 +731,8 @@ class Parser:
             return self.parse_mixin()
         if t.kind == "KW" and t.val == "module":
             return self.parse_module()
+        if t.kind == "KW" and t.val == "contract":
+            return self.parse_contract_decl()
         self.err(f"unexpected top-level token {t.val!r}")
 
     def parse_idx_params(self):
@@ -957,9 +959,21 @@ class Parser:
                 self.eat("(", "OP")
                 cc.preserves.extend(self.parse_ident_list())
                 self.eat(")", "OP")
+            elif self.maybe("preserves_vec", "KW"):
+                self.eat("(", "OP")
+                cc.preserves_vec.extend(self.parse_ident_list())
+                self.eat(")", "OP")
             elif self.maybe("args", "KW"):
                 self.eat("(", "OP")
-                cc.args.extend(self.parse_ident_list())
+                while not self.at(")", "OP") and self.cur().kind != "EOF":
+                    nm = self.eat_ident(allow_kw=("out", "ret", "args", "in")).val
+                    if self.maybe("=", "OP"):
+                        rg = self.eat_ident().val
+                        cc.args.append((nm, rg))
+                    else:
+                        cc.args.append(nm)
+                    if not self.maybe(",", "OP"):
+                        break
                 self.eat(")", "OP")
             elif self.maybe("ret", "KW"):
                 self.eat("(", "OP")
@@ -971,6 +985,27 @@ class Parser:
             self.maybe(";", "OP")
         self.eat("}", "OP")
         return cc
+
+    def parse_contract_decl(self):
+        t = self.eat("contract", "KW")
+        name = None
+        if not self.at("(", "OP"):
+            name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack")).val
+        params = self.parse_params()
+        ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
+        self.eat("{", "OP")
+        clauses = []
+        calling = None
+        while not self.at("}", "OP"):
+            if self.at("calling", "KW"):
+                calling = self.parse_calling_clause()
+            elif self.cur().kind == "KW" and self.cur().val in ("requires", "ensures", "decreases", "reveal", "stack", "needs"):
+                clauses.extend(self.parse_contract_clauses())
+            else:
+                self.err(f"unexpected token {self.cur().val!r} in `contract` body")
+            self.maybe(";", "OP")
+        self.eat("}", "OP")
+        return ContractDecl(name=name, params=params, ret=ret, contracts=clauses, calling=calling, line=t.line)
 
     def parse_spec_fn(self):
         t = self.eat("spec", "KW")
@@ -1247,6 +1282,8 @@ class Parser:
             return AssignStmt(target=lhs, expr=rhs, line=t.line)
         if self.at("=", "OP"):
             self.err("use `:=` (not `=`) to mutate a variable or buffer element")
+        if not allow_tail and not isinstance(lhs, CallExpr):
+            self.err(f"expected assignment (`:=`) or function call statement, got `{t.val}`", t)
         self.maybe(";", "OP")
         return ExprStmt(expr=lhs, line=t.line)
 
@@ -1445,5 +1482,14 @@ class Parser:
 
 
 def parse_ode2(text, src="<ode>"):
-    """Parse an Ode 2.0 source string into a `FileAst`."""
+    """Parse an Ode 2.0 `.ode` source or `.ocl` contract string into a `FileAst`."""
     return Parser(text, src=src).parse_file()
+
+
+def parse_ode2_expr(text, src="<expr>"):
+    """Parse a single Ode 2.0 expression (refusing trailing tokens)."""
+    p = Parser(text, src=src)
+    e = p.parse_expr()
+    if p.cur().kind != "EOF":
+        p.err(f"unexpected trailing token {p.cur().val!r} in expression")
+    return e

@@ -28,9 +28,8 @@ from hl_ast import (
     _alpha_rename_blocks, _fold_const_lets, _mutated_vars, _written_vars,
     _written_bufs, _first_self_call_line, _used_vars_expr, _collect_real_calls_expr,
     _expr_is_tail_call, _stmts_always_exit, _expr_brief, _clobber_sensitive_vars,
+    _calls_a_fn, _has_real_call_expr,
 )
-from hl_inline import *  # noqa: F401,F403
-from hl_inline import _expand_hl_inlines, _hoist_nested_calls
 from hl_place import *  # noqa: F401,F403
 from hl_place import (
     _negate_cond, _extract_conjuncts, _pure_to_spec, _linear_to_spec, _cmp_to_fact,
@@ -45,6 +44,43 @@ from hl_alloc import (
 # ---------------------------------------------------------------------------
 # Deterministic Lowering Engine (`HLLower`)
 # ---------------------------------------------------------------------------
+
+def _check_no_nested_calls(stmts, fn_names, src):
+    """Refuse nested function calls inside compound expressions (Ode 2.0 §4: no silent multi-call
+    hoisting — bind each call result explicitly with `let t = f(...)`)."""
+    def _chk_arg(e, ctx):
+        if _has_real_call_expr(e, fn_names):
+            raise HLErr(
+                f"{src}: line {getattr(e, 'line', 1)}: nested function call inside {ctx} is not allowed; "
+                f"bind each call result sequentially with `let t = ...` first"
+            )
+
+    def _chk_rhs(e):
+        if e is None:
+            return
+        if isinstance(e, Call) and _calls_a_fn(e.name, fn_names):
+            for a in e.args:
+                _chk_arg(a, f"argument of `{e.name}(...)`")
+            return
+        _chk_arg(e, "compound expression")
+
+    for st in stmts:
+        if isinstance(st, (LetStmt, AssignStmt, ExprStmt, ReturnStmt)):
+            _chk_rhs(st.expr)
+        elif isinstance(st, StoreStmt):
+            _chk_arg(st.idx, "store index")
+            _chk_arg(st.expr, "store value")
+        elif isinstance(st, IfStmt):
+            _chk_arg(st.cond, "`if` condition")
+            _check_no_nested_calls(st.then_body, fn_names, src)
+            _check_no_nested_calls(st.else_body, fn_names, src)
+        elif isinstance(st, (WhileStmt, ForStmt)):
+            if isinstance(st, WhileStmt):
+                _chk_arg(st.cond, "`while` condition")
+            _check_no_nested_calls(st.body, fn_names, src)
+        elif isinstance(st, BlockStmt):
+            _check_no_nested_calls(st.body, fn_names, src)
+
 
 def _fmt_write_clause(w):
     if isinstance(w, (tuple, list)) and len(w) >= 4:
@@ -82,9 +118,7 @@ class HLLower:
         self.hl_inlines = dict(hl_inlines) if hl_inlines else {}
 
         expanded = expand_unrolls(stmts, src)
-        expanded = _expand_hl_inlines(expanded, self.hl_inlines, src, arch=self.arch)
-        expanded = expand_unrolls(expanded, src)
-        expanded = _hoist_nested_calls(expanded, self.fn_names, src)
+        _check_no_nested_calls(expanded, self.fn_names, src)
         self.stmts = _alpha_rename_blocks(expanded, self.param_names)
         init_consts = (
             {k: v for k, v in file_consts.items() if k not in self.param_set}
@@ -2953,35 +2987,33 @@ def _or(fix):
             for kind, text in fix]
 
 
-def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), preserves_all=False, has_return=True):
-    """Parse and deterministically lower a High-Level Ode function body to `odec` assembly lines + metadata.
-    `on_stack`: declarations, each `(name, line)` or `(name, line, role)`, taken as if `stack(ARCH) ` were written before them."""
-    parser = HLParser(lines, first_line, src)
-    stmts = parser.parse_block_stmts(until_brace=False)
-    params = parse_param_list(params_text)
-    param_storage = parse_param_storage(params_text, src=src)
+def lower_hl_stmts(fn_name, params, stmts, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), preserves_all=False, has_return=True, source_lines=(), first_line=1, param_storage=None):
+    """Deterministically lower pre-typed Ode 2.0 `hl_ast` statements to `odec` assembly + metadata."""
+    import copy as _copy
+    stmts = _copy.deepcopy(stmts)
+    pstorage = dict(param_storage) if param_storage else {}
     if on_stack:
         local_on_stack = set()
         for item in on_stack:
             if len(item) == 3 and item[2] == "param":
                 pname = item[0]
-                cur = param_storage.get(pname, False)
+                cur = pstorage.get(pname, False)
                 if cur is not True:
-                    param_storage[pname] = frozenset(set(cur or ()) | {arch})
+                    pstorage[pname] = frozenset(set(cur or ()) | {arch})
             else:
                 local_on_stack.add((item[0], item[1]))
         if local_on_stack:
             _declared_on_stack(stmts, local_on_stack, arch)
 
     def _run_once(ep, allow_r11=True):
-        lw = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, allow_x86_r11=allow_r11, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
+        lw = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=pstorage, allow_x86_r11=allow_r11, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
         try:
             return lw, lw.lower()
         except HLErr as exc:
             if arch == "x86_64" and allow_r11 and lw._alloc_scratch_regs and (
                 "needs a temporary register" in str(exc) or "scratch pool" in str(exc)
             ):
-                lw2 = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, hl_inlines=hl_inlines, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=param_storage, allow_x86_r11=False, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
+                lw2 = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=pstorage, allow_x86_r11=False, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
                 return lw2, lw2.lower()
             raise
 
@@ -3000,8 +3032,7 @@ def lower_hl_block(fn_name, params_text, lines, first_line, arch, src="<ode>", f
                 break
             cur_ep = list(dict.fromkeys(cur_ep + need_save))
             lowerer, res = _run_once(tuple(cur_ep))
-    # Group lowered asm lines by original High-Level Ode source line for `ode advise --asm`
-    src_by_no = {first_line + i: raw.rstrip() for i, raw in enumerate(lines)}
+    src_by_no = {first_line + i: raw.rstrip() for i, raw in enumerate(source_lines)}
     groups = []
     for ln, asm_txt in zip(res["line_nos"], res["lines"]):
         if groups and groups[-1][0] == ln:

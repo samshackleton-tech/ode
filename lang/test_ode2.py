@@ -245,12 +245,13 @@ extern "C" fn frame_decode_mini(out: &out [u8; 8], seed: u64, lane: u64) -> (h: 
         call_txt = im_x86.get("calling_text") or ""
         for reg in ("rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11", "rbx", "rbp", "r12", "r13", "r14", "r15"):
             self.assertIn(reg, call_txt, f"preserves_all missed {reg} in:\n{call_txt}")
-        # 3. Verify `frame(x86_64) var st: DecodeState` uses stack slots on x86_64 and GPRs on arm64.
-        low_txt, _ = ode2_lower.compile_ode2_to_lowered_source(src, "s4.ode")
-        x86_part, arm_part = low_txt.split("for arm64 {")
-        self.assertIn("stack var st__acc: u64", x86_part)
-        self.assertNotIn("stack var st__acc: u64", arm_part)
-        self.assertIn("var st__acc: u64", arm_part)
+        # 3. Verify `frame(x86_64) var st: DecodeState` lowers directly to `hl_ast.LetStmt(on_stack=True)`
+        # on x86_64 and `on_stack=False` on arm64 (ZERO pre-2.0 text intermediate!).
+        fn_im = parsed["fns_by_name"]["frame_decode_mini"]["impls"]
+        x86_st = [s for s in fn_im["x86_64"]["stmts"] if getattr(s, "name", "") == "st__acc"]
+        arm_st = [s for s in fn_im["arm64"]["stmts"] if getattr(s, "name", "") == "st__acc"]
+        self.assertTrue(x86_st and x86_st[0].on_stack is True)
+        self.assertTrue(arm_st and arm_st[0].on_stack is False)
 
     def test_05_proto_mixin_fix_and_contracted_inline_lambda(self):
         src = """
@@ -418,6 +419,75 @@ extern "C" fn decode_with_xxh(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u6
                     self.assertTrue(vmap.get("verify2", {}).get("ok"))
                 ids[target] = res.get("symbol")
         self.assertEqual(ids["x86_64"], ids["arm64"])
+
+
+    def test_08_all_pre_2_0_syntax_refused_in_ode_and_ocl(self):
+        """Every pre-2.0 `.ode` and `.ocl` syntax form must be refused loudly (TOOWTDI)."""
+        import ode_canon
+        import ode as kcheck_ode
+        pre2_ode_samples = [
+            ("def", "def f(x) { x + 1 }"),
+            ("layout", "layout L 8 { a: number at 0 }"),
+            ("sequence", "sequence S(x) { h[0] = x  h[i + 1] = h[i]  for i in 0..4 }"),
+            ("legacy_asm_fn", 'fn foo as "foo" {\n  ret\n}\n'),
+            ("old_bytes_param", "fn f(a: n bytes, n: number) returns 0 { return 0 }"),
+            ("old_returns", "fn f(x: u64) -> u64 returns x { return x }"),
+            ("old_trace_depends", "fn f(x: u64) -> u64 ensures result == x trace depends on x { return x }"),
+            ("old_single_eq_ensures", "fn f(out: &out [u8; 4]) ensures out = [0 for i in 0..4] { out[0] := 0 }"),
+            ("old_buf", "fn f(x: u64) -> u64 ensures result == x { buf tmp[8]\n return x }"),
+            ("old_let_colon_eq", "fn f(x: u64) -> u64 ensures result == x { let y: u64 := x\n return y }"),
+            ("old_maintains", "fn f(n: trace u64) -> u64 ensures result == 0 { for i in 0..n maintains i <= n { }\n return 0 }"),
+            ("old_writes_loop", "fn f(out: &out [u8; 4]) ensures out == [0 for i in 0..4] { for i in 0..4 writes out[.. i] = g() { out[i] := 0 } }"),
+            ("old_if_then_else", "spec fn f(x: u64) -> u64 { if x == 0 then 1 else 2 }"),
+        ]
+        for label, code in pre2_ode_samples:
+            with self.subTest(pre2_ode=label):
+                with self.assertRaises((ode2_parse.Ode2ParseErr, ode_unified.UnifiedErr)):
+                    ode_unified.parse_unified(code, src=f"old_{label}.ode")
+
+        pre2_ocl_samples = [
+            ("ocl_def", "def f0(a0) { a0 }\ncontract (a0: number) { returns f0(a0)\n stack 0 }"),
+            ("ocl_number_returns", "contract (a0: number) { returns a0\n stack 0 }"),
+            ("ocl_trace_depends", "contract (a0: a1 bytes, a1: number) { returns 0\n trace depends on a0, a1\n stack 0 }"),
+            ("ocl_single_eq", "contract (a0: 4 bytes) { ensures a0 = [0 for i in 0..4]\n stack 0 }"),
+        ]
+        for label, ocl in pre2_ocl_samples:
+            with self.subTest(pre2_ocl=label):
+                with self.assertRaises(ValueError):
+                    ode_canon.canonicalize(ocl)
+                with self.assertRaises(kcheck_ode.Err):
+                    kcheck_ode.Spec(ocl)
+
+        # Verify canonical `.ocl` produced for Ode 2.0 contains ZERO pre-2.0 keywords!
+        az = """
+spec fn zeros_from(a: &[u8], i: nat) -> bool
+    requires i <= a.len
+    decreases a.len - i
+{
+    if i == a.len { true }
+    else if a[i] != 0 { false }
+    else { zeros_from(a, i + 1) }
+}
+extern "C" fn all_zero(a: &[trace u8]) -> trace bool
+    ensures result == zeros_from(a, 0)
+    stack(0)
+{
+    for i in 0..a.len
+        invariant zeros_from(a, i) == zeros_from(a, 0)
+    {
+        if a[i] != 0 { return false }
+    }
+    return true
+}
+"""
+        c = ode_canon.canonicalize_ode(az, fn_name="all_zero", target="x86_64")
+        txt = c["canonical"]
+        self.assertIn("spec fn f0(", txt)
+        self.assertIn("contract (a0: &[trace u8]) -> trace bool", txt)
+        self.assertIn("ensures result == f0(a0, 0)", txt)
+        self.assertIn("stack(0)", txt)
+        for banned in ("def ", "returns ", "trace depends on", ": number", " then "):
+            self.assertNotIn(banned, txt)
 
 
 if __name__ == "__main__":

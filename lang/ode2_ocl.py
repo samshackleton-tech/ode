@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""Pure Ode 2.0 `.ocl` contract parser, AST-to-spec-tuple bridge, and printer.
+
+Uses `ode2_parse` as the SINGLE parser for both `.ode` programs and `.ocl` contracts (TOOWTDI).
+Zero pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`, `trace depends on`,
+`returns`, single-`=` `ensures`, `if ... then ... else`) is accepted or produced here.
+"""
+from ode2_parse import (
+    parse_ode2, parse_ode2_expr, Ode2ParseErr,
+    ConstDecl, SpecFnDecl, ContractDecl, StructDecl, Param, RetSpec, ContractClause, CallingClause,
+    TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
+    Block, LetStmt, ExprStmt,
+    IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
+    FieldExpr, IfExpr, CompExpr, ListExpr, RefExpr, OldExpr,
+)
+from ode2_proto import eval_const_int
+from ode2_type import INT_BITS, INT_BYTES, _is_trace_type, _base_struct_name
+
+
+class OclErr(Exception):
+    """Error parsing or translating an Ode 2.0 `.ocl` contract."""
+
+
+def _is_word_array_type(ty):
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    if isinstance(b, RefType):
+        b = b.inner.base
+    return isinstance(b, ArrayType) and isinstance(b.elem.base, IntType) and b.elem.base.name == "u32"
+
+
+def _type_width_bits(ty):
+    if ty is None:
+        return 64
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    if isinstance(b, PredType):
+        b = b.base
+    if isinstance(b, IntType):
+        return INT_BITS[b.name]
+    return 64
+
+
+def _array_elem_bytes(ty):
+    if ty is None:
+        return 1
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    if isinstance(b, RefType):
+        b = b.inner.base
+    if isinstance(b, (ArrayType, SliceType)):
+        eb = b.elem.base
+        if isinstance(eb, PredType):
+            eb = eb.base
+        if isinstance(eb, IntType):
+            return INT_BYTES[eb.name]
+    return 1
+
+
+def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_bits=64, word_mode=False):
+    """Convert an Ode 2.0 `ode2_parse` expression AST directly into `kcheck/ode.py`'s internal tuple AST."""
+    env_types = env_types or {}
+    consts = consts or {}
+    slice_len_map = slice_len_map or {}
+    if expr is None:
+        return ("num", 0)
+    if isinstance(expr, IntLit):
+        return ("call", "word", [("num", expr.value)]) if word_mode else ("num", expr.value)
+    if isinstance(expr, BoolLit):
+        return ("num", 1 if expr.value else 0)
+    if isinstance(expr, IdentExpr):
+        return ("name", expr.name)
+    if isinstance(expr, OldExpr):
+        return expr_to_tuple(expr.expr, env_types, consts, slice_len_map, width_bits, word_mode)
+    if isinstance(expr, RefExpr):
+        return expr_to_tuple(expr.expr, env_types, consts, slice_len_map, width_bits, word_mode)
+    if isinstance(expr, UnaryExpr):
+        sub = expr_to_tuple(expr.expr, env_types, consts, slice_len_map, width_bits, word_mode)
+        if expr.op == "!":
+            return ("not", sub)
+        if expr.op == "-":
+            return ("bin", "-", ("num", 0), sub)
+        if expr.op == "~":
+            return ("bin", "^", ("num", (1 << width_bits) - 1), sub)
+        raise OclErr(f"unsupported unary op {expr.op!r} in spec expression")
+    if isinstance(expr, BinExpr):
+        op = expr.op
+        if word_mode:
+            l = expr_to_tuple(expr.lhs, env_types, consts, slice_len_map, 32, True)
+            r = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, 32, True)
+            wop = "+" if op == "+%" else ("-" if op == "-%" else op)
+            return ("bin", wop, l, r)
+        l = expr_to_tuple(expr.lhs, env_types, consts, slice_len_map, width_bits, False)
+        r = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, width_bits, False)
+        mod = 1 << width_bits
+        if op == "+%":
+            return ("bin", "%", ("bin", "+", l, r), ("num", mod))
+        if op == "-%":
+            return ("bin", "%", ("bin", "-", ("bin", "+", l, ("num", mod)), r), ("num", mod))
+        if op == "*%":
+            if width_bits == 64:
+                return ("bin", "*%", l, r)
+            return ("bin", "%", ("bin", "*", l, r), ("num", mod))
+        if op == ">>":
+            k = eval_const_int(expr.rhs, consts)
+            if k is not None and 0 <= k <= 64:
+                return ("bin", "/", l, ("num", 1 << k))
+            return ("bin", ">>", l, r)
+        if op == "<<":
+            k = eval_const_int(expr.rhs, consts)
+            if k is not None and 0 <= k <= 64:
+                return ("bin", "*", l, ("num", 1 << k))
+            return ("bin", "<<", l, r)
+        return ("bin", op, l, r)
+    if isinstance(expr, FieldExpr):
+        if expr.field == "len":
+            if isinstance(expr.base, IdentExpr) and expr.base.name in slice_len_map:
+                return ("name", slice_len_map[expr.base.name])
+            if isinstance(expr.base, IdentExpr) and expr.base.name in env_types:
+                bt = env_types[expr.base.name]
+                ib = bt.base.inner.base if isinstance(bt.base, RefType) else bt.base
+                if isinstance(ib, ArrayType):
+                    n = eval_const_int(ib.length, consts)
+                    if n is not None:
+                        return ("num", n)
+            return ("call", "len", [expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, False)])
+        return ("field", expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, word_mode), expr.field)
+    if isinstance(expr, IndexExpr):
+        b = expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, word_mode)
+        ix = expr_to_tuple(expr.idx, env_types, consts, slice_len_map, 64, False)
+        return ("index", b, ix)
+    if isinstance(expr, SliceExpr):
+        b = expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, word_mode)
+        lo = expr_to_tuple(expr.lo, env_types, consts, slice_len_map, 64, False) if expr.lo else ("num", 0)
+        hi = expr_to_tuple(expr.hi, env_types, consts, slice_len_map, 64, False) if expr.hi else ("call", "len", [b])
+        return ("slice", b, lo, hi)
+    if isinstance(expr, CallExpr):
+        if isinstance(expr.callee, IdentExpr):
+            nm = expr.callee.name
+            if nm in INT_BITS and len(expr.args) == 1:
+                w = INT_BITS[nm]
+                a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, width_bits, False)
+                return ("bin", "%", a0, ("num", 1 << w)) if w < 64 else a0
+            if nm == "select" and len(expr.args) == 3:
+                return (
+                    "ifx",
+                    expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 64, False),
+                    expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, width_bits, word_mode),
+                    expr_to_tuple(expr.args[2], env_types, consts, slice_len_map, width_bits, word_mode),
+                )
+            if word_mode and nm in ("rotr", "rotl") and len(expr.args) == 2:
+                a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 32, True)
+                a1 = expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, 64, False)
+                return ("bin", ">>>" if nm == "rotr" else "<<<", a0, a1)
+            if nm == "le_bytes" and len(expr.args) == 2:
+                w_e = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 64, False)
+                xs_e = expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, width_bits, False)
+                return ("call", "le_bytes", [w_e, xs_e])
+            args = [expr_to_tuple(a, env_types, consts, slice_len_map, width_bits, word_mode) for a in expr.args]
+            return ("call", nm, args)
+        if isinstance(expr.callee, FieldExpr) and isinstance(expr.callee.base, IdentExpr):
+            nm = f"{expr.callee.base.name}.{expr.callee.field}"
+            args = [expr_to_tuple(a, env_types, consts, slice_len_map, width_bits, word_mode) for a in expr.args]
+            return ("call", nm, args)
+        raise OclErr(f"unsupported call target `{expr.callee}` in spec expression")
+    if isinstance(expr, IfExpr):
+        c = expr_to_tuple(expr.cond, env_types, consts, slice_len_map, 64, False)
+        t = block_to_tuple(expr.then_blk, env_types, consts, slice_len_map, width_bits, word_mode)
+        e = (expr_to_tuple(expr.else_blk, env_types, consts, slice_len_map, width_bits, word_mode)
+             if isinstance(expr.else_blk, IfExpr)
+             else block_to_tuple(expr.else_blk, env_types, consts, slice_len_map, width_bits, word_mode))
+        return ("ifx", c, t, e)
+    if isinstance(expr, CompExpr):
+        sub_env = dict(env_types)
+        sub_env[expr.var] = TypeRef(base=IntType("u64", line=expr.line), line=expr.line)
+        b = expr_to_tuple(expr.body, sub_env, consts, slice_len_map, width_bits, word_mode)
+        lo = expr_to_tuple(expr.lo, env_types, consts, slice_len_map, 64, False)
+        hi = expr_to_tuple(expr.hi, env_types, consts, slice_len_map, 64, False)
+        return ("each", b, expr.var, lo, hi)
+    if isinstance(expr, ListExpr):
+        return ("list", [expr_to_tuple(x, env_types, consts, slice_len_map, width_bits, word_mode) for x in expr.elems])
+    raise OclErr(f"unsupported Ode 2.0 spec expression `{type(expr).__name__}`")
+
+
+def block_to_body_stmts(blk, env_types=None, consts=None, slice_len_map=None, width_bits=64, word_mode=False):
+    """Convert an Ode 2.0 `Block` into `kcheck/ode.py`'s `body` statement list `[('set', ...), ('expr', ...)]`."""
+    cur_env = dict(env_types or {})
+    stmts = []
+    for st in blk.stmts:
+        if isinstance(st, LetStmt):
+            ew = _type_width_bits(st.ty) if st.ty else width_bits
+            stmts.append(("set", st.name, expr_to_tuple(st.expr, cur_env, consts, slice_len_map, ew, word_mode)))
+            if st.ty:
+                cur_env[st.name] = st.ty
+        elif isinstance(st, ExprStmt) and blk.tail_expr is None:
+            stmts.append(("expr", expr_to_tuple(st.expr, cur_env, consts, slice_len_map, width_bits, word_mode)))
+    if blk.tail_expr is not None:
+        stmts.append(("expr", expr_to_tuple(blk.tail_expr, cur_env, consts, slice_len_map, width_bits, word_mode)))
+    return stmts
+
+
+def block_to_tuple(blk, env_types=None, consts=None, slice_len_map=None, width_bits=64, word_mode=False):
+    """Convert an Ode 2.0 `Block` into a single tuple expression (wrapping `let`s as `('let', ...)`)."""
+    stmts = block_to_body_stmts(blk, env_types, consts, slice_len_map, width_bits, word_mode)
+    if not stmts:
+        return ("num", 0)
+    res = stmts[-1][1]
+    for kind, nm, val in reversed([(s[0], s[1], s[2]) for s in stmts[:-1] if s[0] == "set"]):
+        res = ("let", nm, val, res)
+    return res
+
+
+def _ret_below_of(ret_spec, consts):
+    if ret_spec is None:
+        return None
+    b = ret_spec.ty.base
+    if isinstance(b, PredType):
+        b = b.base
+    if isinstance(b, PrimType) and b.name == "bool":
+        return 2
+    if isinstance(b, IntType):
+        if b.hi is not None:
+            v = eval_const_int(b.hi, consts)
+            if v is not None:
+                return v + 1 if b.inclusive else v
+        if INT_BITS[b.name] < 64:
+            return 1 << INT_BITS[b.name]
+    return None
+
+
+def _emit_scalar_req_tuples(var_name, ty, consts, asks):
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    if isinstance(b, PredType):
+        _emit_scalar_req_tuples(var_name, b.base, consts, asks)
+        p_t = expr_to_tuple(b.pred, {}, consts)
+        if b.var != var_name:
+            p_t = _rename_tuple_var(p_t, b.var, var_name)
+        asks.append(p_t)
+        return
+    if isinstance(b, PrimType) and b.name == "bool":
+        asks.append(("bin", "<", ("name", var_name), ("num", 2)))
+        return
+    if isinstance(b, IntType):
+        bits = INT_BITS[b.name]
+        if bits < 64 and b.hi is None:
+            asks.append(("bin", "<", ("name", var_name), ("num", 1 << bits)))
+        if b.lo is not None:
+            lo_t = expr_to_tuple(b.lo, {}, consts)
+            if lo_t != ("num", 0):
+                asks.append(("bin", ">=", ("name", var_name), lo_t))
+        if b.hi is not None:
+            hi_t = expr_to_tuple(b.hi, {}, consts)
+            op = "<=" if b.inclusive else "<"
+            asks.append(("bin", op, ("name", var_name), hi_t))
+
+
+def _rename_tuple_var(e, old, new):
+    if not isinstance(e, tuple):
+        return e
+    if e[0] == "name":
+        return ("name", new) if e[1] == old else e
+    if e[0] == "call":
+        return ("call", e[1], [_rename_tuple_var(a, old, new) for a in e[2]])
+    if e[0] == "each":
+        return e if e[2] == old else ("each", _rename_tuple_var(e[1], old, new), e[2], _rename_tuple_var(e[3], old, new), _rename_tuple_var(e[4], old, new))
+    if e[0] == "list":
+        return ("list", [_rename_tuple_var(x, old, new) for x in e[1]])
+    return tuple(_rename_tuple_var(x, old, new) for x in e)
+
+
+def _contract_decl_to_dict(cd, consts, word_mode_fns):
+    """Translate an Ode 2.0 `ContractDecl` into `kcheck/ode.py`'s internal contract dict."""
+    args = []
+    asks = []
+    aligns = []
+    disjoint = []
+    leaves = []
+    spoils = []
+    conditions = []
+    returns = None
+    ret_below = _ret_below_of(cd.ret, consts)
+    stack = None
+    needs = []
+    decreases = None
+    trace = []
+    trace_exprs = []
+    slice_len_map = {}
+    env_types = {p.name: p.ty for p in cd.params}
+    ref_params = []
+    out_caps = set()
+    mut_caps = set()
+
+    # Word-mode contract if any `&mut [u32; N]` param exists
+    word_mode = any(
+        isinstance(p.ty.base, RefType) and p.ty.base.mode == "mut" and _is_word_array_type(p.ty.base.inner)
+        for p in cd.params
+    )
+
+    for p in cd.params:
+        b = p.ty.base
+        if isinstance(b, RefType):
+            ib = b.inner.base
+            if isinstance(ib, SliceType):
+                ln_nm = f"{p.name}_len"
+                slice_len_map[p.name] = ln_nm
+                args.append((p.name, f"{ln_nm} bytes"))
+                args.append((ln_nm, "number"))
+                trace.append(ln_nm)
+                if _is_trace_type(p.ty):
+                    trace.append(p.name)
+                ref_params.append((p.name, b.mode))
+            elif isinstance(ib, ArrayType):
+                n = eval_const_int(ib.length, consts)
+                if n is None or n <= 0:
+                    raise OclErr(f"contract param `{p.name}` array length must be a positive constant")
+                eb = _array_elem_bytes(b.inner)
+                if word_mode and eb == 4 and isinstance(ib.elem.base, IntType) and ib.elem.base.name == "u32":
+                    args.append((p.name, f"{n} u32"))
+                else:
+                    args.append((p.name, f"{n * eb} bytes"))
+                    al = max(p.ty.align, b.inner.align)
+                    if al >= 2:
+                        aligns.append((p.name, al))
+                if _is_trace_type(p.ty):
+                    trace.append(p.name)
+                ref_params.append((p.name, b.mode))
+            else:
+                raise OclErr(f"contract param `{p.name}` has unsupported capability target `{ib}`")
+            if b.mode == "out":
+                out_caps.add(p.name)
+            elif b.mode == "mut":
+                mut_caps.add(p.name)
+        else:
+            args.append((p.name, "number"))
+            _emit_scalar_req_tuples(p.name, p.ty, consts, asks)
+            if _is_trace_type(p.ty):
+                trace.append(p.name)
+
+    # Automatic disjointness between exclusive `&out`/`&mut` capabilities and all other ref params
+    for i in range(len(ref_params)):
+        nm_i, m_i = ref_params[i]
+        for j in range(i + 1, len(ref_params)):
+            nm_j, m_j = ref_params[j]
+            if m_i in ("out", "mut") or m_j in ("out", "mut"):
+                disjoint.append(([nm_i, nm_j], 1))
+
+    ret_var = cd.ret.name if (cd.ret and cd.ret.name) else "result"
+    ret_wbits = _type_width_bits(cd.ret.ty) if cd.ret else 64
+
+    for cl in cd.contracts:
+        if cl.kind == "requires":
+            for e in cl.items:
+                if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
+                    if e.callee.name == "aligned" and len(e.args) == 2 and isinstance(e.args[0], IdentExpr):
+                        al = eval_const_int(e.args[1], consts)
+                        if al is None or al < 2 or (al & (al - 1)) != 0:
+                            raise OclErr(f"requires aligned({e.args[0].name}, ...): alignment must be a power of two >= 2")
+                        aligns.append((e.args[0].name, al))
+                        continue
+                    if e.callee.name == "disjoint" and len(e.args) >= 3:
+                        gran = eval_const_int(e.args[-1], consts)
+                        bufs = [a.name for a in e.args[:-1] if isinstance(a, IdentExpr)]
+                        if gran is None or gran < 1 or (gran & (gran - 1)) != 0 or len(bufs) != len(e.args) - 1:
+                            raise OclErr("invalid `requires disjoint(...)`")
+                        if ([bufs, gran] not in [[b, g] for b, g in disjoint]):
+                            disjoint.append((bufs, gran))
+                        continue
+                asks.append(expr_to_tuple(e, env_types, consts, slice_len_map, 64, False))
+        elif cl.kind == "ensures":
+            for e in cl.items:
+                if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr):
+                    ln = e.lhs.name
+                    if ln == ret_var and cd.ret is not None:
+                        returns = expr_to_tuple(e.rhs, env_types, consts, slice_len_map, ret_wbits, False)
+                        continue
+                    if ln in out_caps or ln in mut_caps:
+                        eb = _array_elem_bytes(env_types[ln])
+                        rhs_t = expr_to_tuple(e.rhs, env_types, consts, {}, 32 if word_mode else (eb * 8 if eb > 1 else 64), word_mode)
+                        if not word_mode and eb > 1 and isinstance(e.rhs, CompExpr):
+                            rhs_t = ("call", "le_bytes", [("num", eb), rhs_t])
+                        leaves.append(dict(name=ln, index=None, expr=rhs_t, each=None, part=None, cond=None))
+                        if word_mode and isinstance(e.rhs, CallExpr) and isinstance(e.rhs.callee, IdentExpr):
+                            word_mode_fns.add(e.rhs.callee.name)
+                        continue
+                conditions.append((expr_to_tuple(e, env_types, consts, slice_len_map, 64, False), None))
+        elif cl.kind == "reveal":
+            for e in cl.items:
+                t = expr_to_tuple(e, env_types, consts, slice_len_map, 64, False)
+                if t[0] == "name":
+                    trace.append(t[1])
+                else:
+                    trace_exprs.append(t)
+        elif cl.kind == "stack":
+            e_t = expr_to_tuple(cl.items[0], env_types, consts, slice_len_map, 64, False)
+            stack = e_t[1] if e_t[0] == "num" else ("grows", e_t)
+        elif cl.kind == "needs":
+            for feat in cl.items:
+                needs.append((feat, None))
+        elif cl.kind == "decreases":
+            decreases = expr_to_tuple(cl.items[0], env_types, consts, slice_len_map, 64, False)
+
+    # Deduplicate trace names while preserving order
+    trace = list(dict.fromkeys(trace))
+    # Deduplicate aligns / disjoint
+    aligns = list(dict.fromkeys(aligns))
+
+    calling = None
+    if cd.calling is not None:
+        in_map = None
+        if cd.calling.args:
+            in_map = {}
+            for item in cd.calling.args:
+                if isinstance(item, tuple):
+                    in_map[item[0]] = item[1]
+        out_reg = cd.calling.ret[0] if cd.calling.ret else None
+        pres = list(cd.calling.preserves) if (cd.calling.preserves or cd.calling.preserves_all) else None
+        pvec = list(cd.calling.preserves_vec) if cd.calling.preserves_vec else None
+        calling = {"in": in_map, "out": out_reg, "preserves": pres, "preserves_vec": pvec}
+
+    if stack is None:
+        raise OclErr(f"contract `{cd.name or '<nameless>'}` must declare `stack(...)`")
+    if not (leaves or spoils or conditions or returns is not None):
+        raise OclErr(f"contract `{cd.name or '<nameless>'}` must declare an `ensures` clause")
+
+    return dict(
+        args=args, asks=asks, given=[], leaves=leaves, spoils=spoils,
+        returns=returns, ret_below=ret_below, stack=stack, calls=[],
+        needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
+        trace=trace, trace_exprs=trace_exprs, result_dep=None,
+        conditions=conditions, calling=calling,
+    )
+
+
+def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
+    """Parse pure Ode 2.0 `.ocl` text strictly via `ode2_parse`, returning `(consts_raw, fns, contracts)`.
+
+    Refuses all pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`,
+    `returns`, `trace depends on`, single-`=` `ensures`)."""
+    try:
+        ast = parse_ode2(text, src=src)
+    except Ode2ParseErr as exc:
+        raise OclErr(str(exc)) from exc
+
+    consts_raw = {}
+    consts_val = {}
+    spec_decls = []
+    contract_decls = []
+
+    for it in ast.items:
+        if isinstance(it, ConstDecl):
+            consts_raw[it.name] = expr_to_tuple(it.expr, {}, consts_val)
+            v = eval_const_int(it.expr, consts_val, src)
+            if v is not None:
+                consts_val[it.name] = v
+        elif isinstance(it, SpecFnDecl):
+            spec_decls.append(it)
+        elif isinstance(it, ContractDecl):
+            contract_decls.append(it)
+        else:
+            raise OclErr(f"{src}: line {it.line}: unexpected `{type(it).__name__}` in `.ocl` contract file")
+
+    word_mode_fns = set()
+    contracts = {}
+    for cd in contract_decls:
+        cname = cd.name if cd.name is not None else default_name
+        if cname in contracts:
+            raise OclErr(f"{src}: line {cd.line}: duplicate `contract {cname}`")
+        contracts[cname] = _contract_decl_to_dict(cd, consts_val, word_mode_fns)
+
+    fns = {}
+    for sf in spec_decls:
+        env_types = {p.name: p.ty for p in sf.params}
+        wmode = sf.name in word_mode_fns
+        eb = _array_elem_bytes(sf.ret_ty)
+        wbits = (eb * 8) if (eb > 1 and isinstance(sf.ret_ty.base, ArrayType)) else _type_width_bits(sf.ret_ty)
+        body = block_to_body_stmts(sf.body, env_types, consts_val, {}, width_bits=wbits, word_mode=wmode)
+        if not wmode and eb > 1 and isinstance(sf.ret_ty.base, ArrayType) and body and body[-1][0] == "expr":
+            # Wrap `[u16|u32|u64; N]` spec fn return in `le_bytes(eb, ...)` unless already wrapped
+            last_e = body[-1][1]
+            if not (isinstance(last_e, tuple) and last_e[0] == "call" and last_e[1] == "le_bytes"):
+                body[-1] = ("expr", ("call", "le_bytes", [("num", eb), last_e]))
+        fns[sf.name] = ([p.name for p in sf.params], body)
+
+    return consts_raw, fns, contracts
+
+
+def parse_ocl_expr(text, src="<expr>"):
+    """Parse a single Ode 2.0 specification expression into `kcheck/ode.py`'s internal tuple AST."""
+    try:
+        e = parse_ode2_expr(text, src=src)
+    except Ode2ParseErr as exc:
+        raise OclErr(str(exc)) from exc
+    return expr_to_tuple(e)
+
+
+# --- Pure Ode 2.0 `.ocl` Pretty-Printer (Deterministic Canonical Formatting) ---
+
+def format_type(ty):
+    """Format an Ode 2.0 `TypeRef` or `BaseType` canonically."""
+    if isinstance(ty, TypeRef):
+        parts = []
+        if ty.trace:
+            parts.append("trace")
+        if ty.align >= 2:
+            parts.append(f"align({ty.align})")
+        parts.append(format_type(ty.base))
+        return " ".join(parts)
+    if isinstance(ty, PrimType):
+        return ty.name
+    if isinstance(ty, IntType):
+        if ty.lo is None and ty.hi is None:
+            return ty.name
+        lo_s = format_expr(ty.lo) if ty.lo is not None else ""
+        hi_s = format_expr(ty.hi) if ty.hi is not None else ""
+        dots = "..=" if ty.inclusive else ".."
+        return f"{ty.name}<{lo_s}{dots}{hi_s}>"
+    if isinstance(ty, ArrayType):
+        return f"[{format_type(ty.elem)}; {format_expr(ty.length)}]"
+    if isinstance(ty, SliceType):
+        return f"[{format_type(ty.elem)}]"
+    if isinstance(ty, RefType):
+        pfx = {"ref": "&", "out": "&out ", "mut": "&mut "}[ty.mode]
+        s = f"{pfx}{format_type(ty.inner)}"
+        if ty.exit_type is not None:
+            s += f" ~> {format_type(ty.exit_type)}"
+        return s
+    if isinstance(ty, NamedType):
+        if ty.idx_args:
+            return f"{ty.name}[{', '.join(format_expr(a) for a in ty.idx_args)}]"
+        return ty.name
+    if isinstance(ty, PredType):
+        return f"{{ {ty.var}: {format_type(ty.base)} | {format_expr(ty.pred)} }}"
+    raise OclErr(f"cannot format type `{ty}`")
+
+
+_PREC = {
+    "||": 1, "&&": 2,
+    "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3,
+    "|": 4, "^": 5, "&": 6, "<<": 7, ">>": 7,
+    "+": 8, "-": 8, "+%": 8, "-%": 8,
+    "*": 9, "/": 9, "%": 9, "*%": 9,
+}
+
+
+def format_expr(expr, parent_prec=0):
+    """Format an Ode 2.0 AST expression canonically with minimal deterministic parentheses."""
+    if isinstance(expr, IntLit):
+        return str(expr.value)
+    if isinstance(expr, BoolLit):
+        return "true" if expr.value else "false"
+    if isinstance(expr, IdentExpr):
+        return expr.name
+    if isinstance(expr, OldExpr):
+        return f"old({format_expr(expr.expr)})"
+    if isinstance(expr, RefExpr):
+        pfx = {"ref": "&", "out": "&out ", "mut": "&mut "}[expr.mode]
+        return f"{pfx}{format_expr(expr.expr, 11)}"
+    if isinstance(expr, UnaryExpr):
+        return f"{expr.op}{format_expr(expr.expr, 11)}"
+    if isinstance(expr, BinExpr):
+        p = _PREC.get(expr.op, 0)
+        l = format_expr(expr.lhs, p)
+        r = format_expr(expr.rhs, p + 1)
+        s = f"{l} {expr.op} {r}"
+        return f"({s})" if p < parent_prec else s
+    if isinstance(expr, FieldExpr):
+        return f"{format_expr(expr.base, 12)}.{expr.field}"
+    if isinstance(expr, IndexExpr):
+        return f"{format_expr(expr.base, 12)}[{format_expr(expr.idx)}]"
+    if isinstance(expr, SliceExpr):
+        lo = format_expr(expr.lo) if expr.lo is not None else ""
+        hi = format_expr(expr.hi) if expr.hi is not None else ""
+        return f"{format_expr(expr.base, 12)}[{lo}..{hi}]"
+    if isinstance(expr, CallExpr):
+        args = ", ".join(format_expr(a) for a in expr.args)
+        return f"{format_expr(expr.callee, 12)}({args})"
+    if isinstance(expr, IfExpr):
+        c = format_expr(expr.cond)
+        t = format_block_inline(expr.then_blk)
+        if isinstance(expr.else_blk, IfExpr):
+            return f"if {c} {{ {t} }} else {format_expr(expr.else_blk)}"
+        e = format_block_inline(expr.else_blk)
+        return f"if {c} {{ {t} }} else {{ {e} }}"
+    if isinstance(expr, CompExpr):
+        return f"[{format_expr(expr.body)} for {expr.var} in {format_expr(expr.lo)}..{format_expr(expr.hi)}]"
+    if isinstance(expr, ListExpr):
+        return "[" + ", ".join(format_expr(x) for x in expr.elems) + "]"
+    raise OclErr(f"cannot format expr `{expr}`")
+
+
+def format_block_inline(blk):
+    parts = []
+    for st in blk.stmts:
+        if isinstance(st, LetStmt):
+            ty_s = f": {format_type(st.ty)}" if st.ty is not None else ""
+            parts.append(f"let {st.name}{ty_s} = {format_expr(st.expr)}")
+        elif isinstance(st, ExprStmt) and blk.tail_expr is None:
+            parts.append(format_expr(st.expr))
+    if blk.tail_expr is not None:
+        parts.append(format_expr(blk.tail_expr))
+    return "; ".join(parts)
