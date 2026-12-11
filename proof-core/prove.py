@@ -1810,7 +1810,8 @@ class Prover:
                         ][:24]
                         other_wraps = [
                             (r[0], True, False) for r in sorted(spec_meta, key=lambda r: -r[0])
-                            if r[2] == 0 and r[3] == 1 and r[5] == 0
+                            if r[2] == 0 and r[3] == 1
+                            and r[1].startswith("__ode2_elem_")
                             and r[0] not in near_goal_idxs and (count - 1 - r[0]) not in opened_wraps
                         ][:16]
                         wraps = near_wraps + other_wraps

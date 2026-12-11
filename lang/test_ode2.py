@@ -1053,6 +1053,115 @@ fn f(c: trace u64) -> trace u64
                     ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
                 self.assertIn(want_sub, str(cm.exception))
 
+    def test_13_crucible21_postmortem_fixes(self):
+        """Causal regression tests for every Crucible 21 postmortem prover, compiler, and diagnostic fix."""
+        # 1. `ensures out == le_bytes(8, [...])` (return + caller FrameRun load), flattened local struct
+        #    fields in loop `invariant`, declared `const` inside loop `invariant`, `let mix = ...`,
+        #    `[u8; 8]` comprehension `spec fn` using `src.len` (auto-lifted for dynamic FrameRun reads),
+        #    and `inline fn` `&mut`/`&out` indexed store — dual-ISA, dual-verifier `shown`.
+        src = """
+const LIM: u64 = 10
+
+struct Pair { a: u64, b: u64, }
+
+spec fn part2(x: nat, y: nat, i: nat) -> nat { if i == 0 { x } else { y } }
+spec fn byte_at(s: &[u8], n: nat, j: nat) -> nat { if j < n { s[j] } else { 0 } }
+spec fn copy8_spec(s: &[u8]) -> [u8; 8] { [byte_at(s, s.len, j) for j in 0..8] }
+spec fn c21_want(s: &[u8], n: nat, idx: nat) -> nat { (byte_at(s, n, idx) + 5) +% part2(2, 3, 0) }
+
+inline fn set_first(dst: &mut [u8; 8], v: u64) {
+    dst[0] := v & 255
+}
+
+fn pack_le(out: &out [u8; 16], x: trace u64, y: trace u64)
+    requires x <= LIM, y <= LIM
+    ensures out == le_bytes(8, [part2(x, y, i) for i in 0..2])
+    stack(64)
+{
+    out.u64(0) := x
+    out.u64(8) := y
+}
+
+fn fill_copy8(out: &out [u8; 8], s: &[trace u8])
+    requires s.len <= 8
+    ensures out == copy8_spec(s)
+    stack(64)
+{
+    for j in 0..8
+        invariant out[0..j] == copy8_spec(s)[0..j]
+    {
+        if j < s.len { out[j] := s[j] } else { out[j] := 0 }
+    }
+}
+
+fn get_p0(x: trace u64, y: trace u64) -> trace u64
+    requires x <= LIM, y <= LIM
+    ensures result == part2(x, y, 0)
+    stack(128)
+{
+    var packed: [trace u8; 16] align(8)
+    pack_le(&out packed, x, y)
+    return packed.u64(0)
+}
+
+extern "C" fn c21_entry(s: &[trace u8], idx: trace u64) -> trace u64
+    requires s.len >= 1, s.len <= 8, idx < 8
+    ensures result == c21_want(s, s.len, idx)
+    stack(512)
+{
+    let mix: trace u64 = get_p0(2, 3)
+    frame(x86_64) var st: Pair
+    st.a := 5
+    st.b := 0
+    for k in 0..2
+        invariant st.a == 5, st.a <= LIM, st.b == k
+    {
+        st.b := st.b + 1
+    }
+    var tmp: [trace u8; 8] align(8)
+    fill_copy8(&out tmp, s)
+    let b: trace u64 = tmp[idx]
+    var scratch: [trace u8; 8] align(8)
+    set_first(&mut scratch, b)
+    return (b + st.a) +% mix
+}
+"""
+        _pack_both(src, "c21_entry")
+
+        # 2. Negative tests: local buffer in prefix comprehension, `-> ()`, read-only `&` passed to `&out` inline fn
+        neg_cases = [
+            (
+                "local_buf_in_prefix_comp",
+                """
+fn f(out: &out [u8; 8]) ensures out == [0 for i in 0..8] stack(64) {
+    var buf: [u8; 8]
+    for i in 0..8 invariant out[0..i] == [buf[j] for j in 0..i] { out[i] := 0 }
+}
+""",
+                "captures local buffer/struct buf",
+            ),
+            (
+                "arrow_unit_ret",
+                """
+fn f() -> () ensures result == 0 stack(0) { return }
+""",
+                "omit `-> ()`",
+            ),
+            (
+                "inline_ro_to_out",
+                """
+inline fn wr(d: &out [u8; 8]) { d[0] := 0 }
+fn f(s: &[u8; 8]) -> u64 ensures result == 0 stack(0) { wr(&s)\n return 0 }
+""",
+                "cannot pass read-only `&` argument to `&out`",
+            ),
+        ]
+        for label, bad_src, want_sub in neg_cases:
+            with self.subTest(neg=label):
+                with self.assertRaises((ode2_parse.Ode2ParseErr, ode2_proto.Ode2ProtoErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr, ode_unified.UnifiedErr)) as cm:
+                    ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
+                self.assertIn(want_sub, str(cm.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

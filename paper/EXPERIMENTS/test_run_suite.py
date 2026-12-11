@@ -1603,6 +1603,14 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(run_suite.classify_failure("pack", diag, 1), "call_contract_args")
         stk_diag = "ode: zstd_huffman_literals.ode: fn `full_weight` (x86_64): lowered stack usage is 4112 bytes, exceeding declared `stack(96)`"
         self.assertEqual(run_suite.classify_failure("pack", stk_diag, 2), "stack_budget_exceeded")
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused in emit:\n  refused: a list made thing by thing: not here yet", 1),
+            "unsupported_spec_or_hl",
+        )
+        self.assertEqual(
+            run_suite.classify_failure("pack", "refused: what a place says is written is said by the use of a definition, up to a place: wrote_pre out (index (name buf) (name r9))", 1),
+            "place_error",
+        )
 
         # 2. Late-round LOAD files are retained across `history_mode == 'latest'` trimming.
         base = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]

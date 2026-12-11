@@ -778,6 +778,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
             or "a byte of the run is not known written" in low
             or "where the written places begin is not known" in low
             or "a place says what is written" in low
+            or "what a place says is written is said by the use of a definition" in low
             or "local buffer" in low
             or ("a write to a run given only to read" in low and ("constant offset" in low or "buf`" in low))
             or "a read of the frame where nothing was written" in low
@@ -807,7 +808,8 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
     if "unsupported return type" in low:
         return "compile_or_parse_error"
     if ("cannot be named directly" in low or "unknown vector intrinsic" in low or "unsupported" in low
-            or "does not read yet" in low or "a product of two unknowns" in low):
+            or "does not read yet" in low or "a product of two unknowns" in low
+            or "a list made thing by thing" in low):
         return "unsupported_spec_or_hl"
     if re.search(r"\bfunction\s+\S+\s+not found\b", low):
         return "entry_missing"
@@ -1766,7 +1768,9 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 prior_round_notes.append(f"R{rnum}: no_candidate")
                 nc_msg = (
                     f"Round {rnum}: your reply contained no complete `.ode` file (nothing reached the compiler). "
-                    f"Reply with the complete `.ode` file defining `fn {task['entry_fn']}` inside one ```ode ... ``` block."
+                    f"Do not withhold code in prose even if unsure whether every proof obligation passes yet: "
+                    f"reply with your best complete `.ode` file defining `fn {task['entry_fn']}` inside one ```ode ... ``` block "
+                    f"so the harness can run `ode pack` and return the exact first diagnostic."
                 )
                 messages = _append_repair_turn(
                     messages, base_prefix_len, prior_round_notes, history_mode, reply[:1500], nc_msg,

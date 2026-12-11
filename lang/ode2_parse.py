@@ -963,6 +963,8 @@ class Parser:
 
     def parse_ret_spec(self):
         t = self.cur()
+        if self.at("(", "OP") and self.peek(1).kind == "OP" and self.peek(1).val == ")":
+            self.err("omit `-> ()` for a function with no return value")
         if self.at("(", "OP") and self.peek(1).kind in ("IDENT", "KW") and self.peek(2).val == ":":
             self.eat("(", "OP")
             nt = self.eat_ident(allow_kw=("out", "ret", "in"))
@@ -1230,7 +1232,7 @@ class Parser:
         if t.kind == "KW" and t.val in ("frame", "let", "var"):
             storage = self.parse_storage() if self.at("frame", "KW") else None
             if self.maybe("let", "KW"):
-                nt = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align"))
+                nt = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align", "mix"))
                 ty = self.parse_type() if self.maybe(":", "OP") else None
                 if self.at(":=", "OP"):
                     self.err("use `=` (not `:=`) to bind immutable `let` definitions; use `var x: T := e` for mutable variables")
@@ -1239,7 +1241,7 @@ class Parser:
                 self.maybe(";", "OP")
                 return LetStmt(name=nt.val, ty=ty, expr=expr, storage=storage, line=t.line)
             if self.maybe("var", "KW"):
-                nt = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align"))
+                nt = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align", "mix"))
                 self.eat(":", "OP")
                 ty = self.parse_type()
                 init = None

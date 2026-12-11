@@ -658,7 +658,17 @@ def _expand_inline_call(inl, args, inlines, counter, src, depth, consts=None, ta
         elif isinstance(a, IdentExpr) and a.name in inlines:
             other = inlines[a.name]
             lam_env[p.name] = LambdaExpr(params=other.params, ret=other.ret, contracts=other.contracts, body=other.body, line=other.line)
-        elif isinstance(p.ty.base, RefType) and isinstance(a, RefExpr) and a.mode == p.ty.base.mode and isinstance(a.expr, IdentExpr):
+        elif isinstance(p.ty.base, RefType) and isinstance(a, RefExpr):
+            want_m = p.ty.base.mode
+            got_m = a.mode
+            if want_m in ("out", "mut") and got_m == "ref":
+                raise Ode2ProtoErr(
+                    f"{src}: line {a.line}: cannot pass read-only `&` argument to `&{want_m}` parameter `{p.name}` of `inline fn {inl.name}`"
+                )
+            if want_m == "ref" and got_m == "out":
+                raise Ode2ProtoErr(
+                    f"{src}: line {a.line}: cannot pass write-only `&out` argument to read-only `&` parameter `{p.name}` of `inline fn {inl.name}`"
+                )
             val_env[p.name] = a.expr
         elif p.comptime:
             cv = eval_const_int(a, consts, src)

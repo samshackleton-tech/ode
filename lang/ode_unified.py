@@ -439,14 +439,17 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
             if minimal_inf:
                 extra_cl.append(f"needs({', '.join(minimal_inf)})")
             # Total stack = local frame + max direct callee stack
-            sub_max = max((callee_stack[arch].get(dnm, 0) for dnm in deps.get(fn_rec["name"], ())), default=0)
-            eff_stack = int(res["total_stack"]) + sub_max
+            dep_pairs = [(callee_stack[arch].get(dnm, 0), dnm) for dnm in deps.get(fn_rec["name"], ())]
+            sub_max, sub_nm = max(dep_pairs, default=(0, None))
+            local_stk = int(res["total_stack"])
+            eff_stack = local_stk + sub_max
             callee_stack[arch][fn_rec["name"]] = fn_rec["stack_budget"] if (fn_rec["explicit_stack"] and fn_rec["stack_budget"] is not None) else eff_stack
             if not fn_rec["explicit_stack"]:
                 extra_cl.append(f"stack({eff_stack})")
             elif fn_rec["stack_budget"] is not None and eff_stack > fn_rec["stack_budget"]:
+                detail = f" (local {local_stk} B + callee `{sub_nm}` {sub_max} B)" if sub_nm and sub_max > 0 else f" (local {local_stk} B)"
                 im["hl_err"] = (
-                    f"{fn_rec.get('src', src)}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes, "
+                    f"{fn_rec.get('src', src)}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes{detail}, "
                     f"exceeding declared `stack({fn_rec['stack_budget']})`"
                 )
             im["extra_clauses"] = extra_cl

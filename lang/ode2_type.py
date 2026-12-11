@@ -528,7 +528,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 while isinstance(root, (FieldExpr, IndexExpr)):
                     root = root.base
                 if isinstance(root, IdentExpr) and root.name in outs:
-                    raise Ode2TypeErr(f"{src}: line {expr.line}: cannot read write-only `&out` parameter `{root.name}`")
+                    raise Ode2TypeErr(f"{src}: line {expr.line}: cannot read write-only `&out` parameter `{root.name}` (keep values you need to reread in local working storage, then write to `{root.name}`)")
                 if not has_rev and not _expr_is_trace_clean(expr.args[0], cl, tm.structs, tm.fn_trace_params):
                     raise Ode2TypeErr(f"{src}: line {expr.line}: offset expression in `.{expr.callee.field}(...)` may depend on oblivious values kept out of the trace")
                 _check_expr_caps(expr.args[0], ro, outs, cl, has_rev, line)
@@ -571,7 +571,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
             while isinstance(root, (FieldExpr, IndexExpr)):
                 root = root.base
             if isinstance(root, IdentExpr) and root.name in outs:
-                raise Ode2TypeErr(f"{src}: line {expr.line}: cannot read write-only `&out` parameter `{root.name}`")
+                raise Ode2TypeErr(f"{src}: line {expr.line}: cannot read write-only `&out` parameter `{root.name}` (keep values you need to reread in local working storage, then write to `{root.name}`)")
             if not has_rev and not _expr_is_trace_clean(expr.idx, cl, tm.structs, tm.fn_trace_params):
                 raise Ode2TypeErr(f"{src}: line {expr.line}: index expression may depend on oblivious values kept out of the trace")
             _check_expr_caps(expr.base, ro, outs, cl, has_rev, line)
@@ -762,7 +762,10 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 if (cur_cl - out_cl):
                     cur_cl = cur_cl & out_cl
                     if not has_reveal and not _expr_is_trace_clean(st.cond, cur_cl, tm.structs, tm.fn_trace_params):
-                        raise Ode2TypeErr(f"{src}: line {st.line}: `while` loop condition may depend on oblivious values kept out of the trace")
+                        raise Ode2TypeErr(
+                            f"{src}: line {st.line}: `while` loop condition may depend on oblivious values kept out of the trace"
+                            f"{_trace_blame(st.cond, cur_cl)}"
+                        )
                     out_cl = walk_block(st.body, cur_env, cur_b, cur_cl)
                     cur_cl = cur_cl & out_cl
             elif isinstance(st, UnrollStmt):

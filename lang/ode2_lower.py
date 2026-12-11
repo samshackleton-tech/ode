@@ -119,10 +119,11 @@ class DirectLowerer:
             return IntType(name=ty.name, lo=lo_e, hi=hi_e, inclusive=ty.inclusive, line=ty.line)
         return ty
 
-    def _rw_spec_expr(self, expr, env_types, slice_len_map=None, fold_consts=False):
-        """Rewrite struct field projections (`s.l0` -> `__ode2_rd_u64(s, 0)`), `.len` (in place facts),
-        and (when `fold_consts=True`) non-shadowed declared integer constants (`const M: u64 = ...`)."""
+    def _rw_spec_expr(self, expr, env_types, slice_len_map=None, fold_consts=False, flat_structs=None):
+        """Rewrite struct field projections (`s.l0` -> `s__l0` for flattened local structs, else `__ode2_rd_u64(s, 0)`),
+        `.len` (in place facts), and (when `fold_consts=True`) non-shadowed declared integer constants."""
         slice_len_map = slice_len_map or {}
+        flat_structs = flat_structs or ()
         if expr is None:
             return None
         if isinstance(expr, IdentExpr):
@@ -130,33 +131,35 @@ class DirectLowerer:
                 return IntLit(self.tm.consts[expr.name], expr.line)
             return expr
         if isinstance(expr, OldExpr):
-            return OldExpr(expr=self._rw_spec_expr(expr.expr, env_types, slice_len_map, fold_consts=fold_consts), line=expr.line)
+            return OldExpr(expr=self._rw_spec_expr(expr.expr, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
         if isinstance(expr, RefExpr):
-            return self._rw_spec_expr(expr.expr, env_types, slice_len_map, fold_consts=fold_consts)
+            return self._rw_spec_expr(expr.expr, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
         if isinstance(expr, FieldExpr):
             if expr.field == "len":
                 if isinstance(expr.base, IdentExpr) and expr.base.name in slice_len_map:
                     return IdentExpr(name=slice_len_map[expr.base.name], line=expr.line)
-                return FieldExpr(base=self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts), field="len", line=expr.line)
+                return FieldExpr(base=self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), field="len", line=expr.line)
             base_inner = expr.base.expr if isinstance(expr.base, OldExpr) else expr.base
             if isinstance(base_inner, IdentExpr) and base_inner.name in env_types:
                 sn = _base_struct_name(env_types[base_inner.name])
                 if sn and sn in self.tm.structs and expr.field in self.tm.structs[sn].field_map:
+                    if base_inner.name in flat_structs:
+                        return IdentExpr(name=f"{base_inner.name}__{expr.field}", line=expr.line)
                     fl = self.tm.structs[sn].field_map[expr.field]
                     if fl.elem_bytes == 1:
                         return IndexExpr(base=IdentExpr(base_inner.name, expr.line), idx=IntLit(fl.offset, expr.line), line=expr.line)
                     h = self._need_rd_helper(fl.elem_bytes)
                     return CallExpr(callee=IdentExpr(h, expr.line), args=[IdentExpr(base_inner.name, expr.line), IntLit(fl.offset, expr.line)], line=expr.line)
-            return FieldExpr(base=self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts), field=expr.field, line=expr.line)
+            return FieldExpr(base=self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), field=expr.field, line=expr.line)
         if isinstance(expr, BinExpr):
-            return BinExpr(op=expr.op, lhs=self._rw_spec_expr(expr.lhs, env_types, slice_len_map, fold_consts=fold_consts), rhs=self._rw_spec_expr(expr.rhs, env_types, slice_len_map, fold_consts=fold_consts), line=expr.line)
+            return BinExpr(op=expr.op, lhs=self._rw_spec_expr(expr.lhs, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), rhs=self._rw_spec_expr(expr.rhs, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
         if isinstance(expr, UnaryExpr):
-            return UnaryExpr(op=expr.op, expr=self._rw_spec_expr(expr.expr, env_types, slice_len_map, fold_consts=fold_consts), line=expr.line)
+            return UnaryExpr(op=expr.op, expr=self._rw_spec_expr(expr.expr, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
         if isinstance(expr, CallExpr):
-            return CallExpr(callee=self._rw_spec_expr(expr.callee, env_types, slice_len_map, fold_consts=fold_consts), args=[self._rw_spec_expr(a, env_types, slice_len_map, fold_consts=fold_consts) for a in expr.args], line=expr.line)
+            return CallExpr(callee=self._rw_spec_expr(expr.callee, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), args=[self._rw_spec_expr(a, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs) for a in expr.args], line=expr.line)
         if isinstance(expr, IndexExpr):
-            bs = self._rw_spec_expr(expr.base, env_types, slice_len_map)
-            ix = self._rw_spec_expr(expr.idx, env_types, slice_len_map)
+            bs = self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
+            ix = self._rw_spec_expr(expr.idx, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
             if isinstance(expr.base, IdentExpr) and expr.base.name in env_types:
                 eb = self._array_elem_bytes(env_types[expr.base.name])
                 if eb > 1 and not (isinstance(env_types[expr.base.name].base, RefType) and env_types[expr.base.name].base.mode == "mut" and eb == 4):
@@ -164,15 +167,15 @@ class DirectLowerer:
                     pass
             return IndexExpr(base=bs, idx=ix, line=expr.line)
         if isinstance(expr, SliceExpr):
-            return SliceExpr(base=self._rw_spec_expr(expr.base, env_types, slice_len_map), lo=self._rw_spec_expr(expr.lo, env_types, slice_len_map), hi=self._rw_spec_expr(expr.hi, env_types, slice_len_map), line=expr.line)
+            return SliceExpr(base=self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), lo=self._rw_spec_expr(expr.lo, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), hi=self._rw_spec_expr(expr.hi, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
         if isinstance(expr, IfExpr):
-            eb = self._rw_spec_expr(expr.else_blk, env_types, slice_len_map) if isinstance(expr.else_blk, IfExpr) else self._rw_spec_block(expr.else_blk, env_types, slice_len_map)
-            return IfExpr(cond=self._rw_spec_expr(expr.cond, env_types, slice_len_map), then_blk=self._rw_spec_block(expr.then_blk, env_types, slice_len_map), else_blk=eb, line=expr.line)
+            eb = self._rw_spec_expr(expr.else_blk, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs) if isinstance(expr.else_blk, IfExpr) else self._rw_spec_block(expr.else_blk, env_types, slice_len_map)
+            return IfExpr(cond=self._rw_spec_expr(expr.cond, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), then_blk=self._rw_spec_block(expr.then_blk, env_types, slice_len_map), else_blk=eb, line=expr.line)
         if isinstance(expr, CompExpr):
             sub = dict(env_types); sub[expr.var] = TypeRef(base=IntType("u64", line=expr.line), line=expr.line)
-            return CompExpr(body=self._rw_spec_expr(expr.body, sub, slice_len_map), var=expr.var, lo=self._rw_spec_expr(expr.lo, env_types, slice_len_map), hi=self._rw_spec_expr(expr.hi, env_types, slice_len_map), line=expr.line)
+            return CompExpr(body=self._rw_spec_expr(expr.body, sub, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), var=expr.var, lo=self._rw_spec_expr(expr.lo, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), hi=self._rw_spec_expr(expr.hi, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
         if isinstance(expr, ListExpr):
-            return ListExpr(elems=[self._rw_spec_expr(x, env_types, slice_len_map) for x in expr.elems], line=expr.line)
+            return ListExpr(elems=[self._rw_spec_expr(x, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs) for x in expr.elems], line=expr.line)
         return expr
 
     def _rw_spec_block(self, blk, env_types, slice_len_map=None):
@@ -228,6 +231,34 @@ class DirectLowerer:
         if sf.decreases is not None:
             lines.append(f"    decreases {format_expr(self._rw_spec_expr(sf.decreases, env_types))}")
         blk = self._rw_spec_block(sf.body, env_types)
+        # If a `[u8; N]` comprehension `spec fn` calls a helper with non-bare args (e.g. `src.len`),
+        # lift the element expression into `__ode2_elem_<sf>(params..., var)` so `Core.lean:frameRunOf`
+        # recognizes it as a strided `FrameRun` automatically (M2 = 0).
+        if (
+            not blk.stmts
+            and isinstance(blk.tail_expr, CompExpr)
+            and isinstance(sf.ret_ty.base, ArrayType)
+            and self._array_elem_bytes(sf.ret_ty) == 1
+        ):
+            comp = blk.tail_expr
+            needs_wrap = (
+                isinstance(comp.body, CallExpr)
+                and any(not isinstance(a, (IdentExpr, IntLit)) for a in comp.body.args)
+            )
+            if needs_wrap:
+                ename = f"__ode2_elem_{sf.name}"
+                pnames = [p.name for p in sf.params]
+                eparams = f"{ps}, {comp.var}: nat" if ps else f"{comp.var}: nat"
+                eargs = f"{', '.join(pnames)}, {comp.var}" if pnames else comp.var
+                self.extra_spec_fns.append(
+                    f"spec fn {ename}({eparams}) -> nat {{\n    {format_expr(comp.body)}\n}}"
+                )
+                lo_s = format_expr(comp.lo)
+                hi_s = format_expr(comp.hi)
+                lines.append("{")
+                lines.append(f"    [{ename}({eargs}) for {comp.var} in {lo_s}..{hi_s}]")
+                lines.append("}")
+                return "\n".join(lines)
         lines.append("{")
         for st in blk.stmts:
             if isinstance(st, LetStmt):
@@ -593,14 +624,15 @@ class DirectLowerer:
                         if not clo_zero:
                             raise Ode2LowerErr(f"{self.src}: line {inv.line}: prefix invariant comprehension must start at `0`")
                     if rhs_comp is not None:
-                        # 1. Identity comprehension `[seq[k] for k in 0..hi]` -> canonicalize directly to `seq`
+                        # 1. Identity comprehension `[f(args)[k] for k in 0..hi]` -> canonicalize directly to `f(args)`
                         if (
                             isinstance(rhs_comp.body, IndexExpr)
+                            and isinstance(rhs_comp.body.base, CallExpr)
                             and isinstance(rhs_comp.body.idx, IdentExpr)
                             and rhs_comp.body.idx.name == rhs_comp.var
                             and rhs_comp.var not in self._free_vars(rhs_comp.body.base, set())
                         ):
-                            rhs_s = format_expr(self._rw_spec_expr(rhs_comp.body.base, env_types, {}))
+                            rhs_s = format_expr(self._rw_spec_expr(rhs_comp.body.base, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
                             writes.append((buf_nm, "prefix", hi_s, rhs_s))
                             continue
                         norm_b = self._norm_comp_body(rhs_comp, env_types)
@@ -669,10 +701,10 @@ class DirectLowerer:
                         rhs = inv.rhs.base
                     else:
                         rhs = inv.rhs
-                    rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}))
+                    rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
                     writes.append((buf_nm, "prefix", hi_s, rhs_s))
                     continue
-            maintains.append(format_expr(self._rw_spec_expr(inv, env_types, sl_map)))
+            maintains.append(format_expr(self._rw_spec_expr(inv, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"])))
         return maintains, writes
 
     def _lower_block_ir(self, blk, ctx, arch):
@@ -758,11 +790,11 @@ class DirectLowerer:
                 out.append(H.IfStmt(self._lower_cond_ir(st.cond, ctx), self._lower_block_ir(st.then_blk, ctx, arch), eb, ln))
             elif isinstance(st, ForStmt):
                 m_l, w_l = self._lower_loop_clauses_ir(st.invariants, ctx)
-                dec_s = format_expr(self._rw_spec_expr(st.decreases, ctx["env_types"], ctx["slice_len_map"])) if st.decreases is not None else None
+                dec_s = format_expr(self._rw_spec_expr(st.decreases, ctx["env_types"], ctx["slice_len_map"], fold_consts=True, flat_structs=ctx["flat_structs"])) if st.decreases is not None else None
                 out.append(H.ForStmt(st.var, self._lower_expr_ir(st.lo, ctx), self._lower_expr_ir(st.hi, ctx), st.step, False, m_l, w_l, dec_s, self._lower_block_ir(st.body, ctx, arch), ln))
             elif isinstance(st, WhileStmt):
                 m_l, w_l = self._lower_loop_clauses_ir(st.invariants, ctx)
-                dec_s = format_expr(self._rw_spec_expr(st.decreases, ctx["env_types"], ctx["slice_len_map"])) if st.decreases is not None else None
+                dec_s = format_expr(self._rw_spec_expr(st.decreases, ctx["env_types"], ctx["slice_len_map"], fold_consts=True, flat_structs=ctx["flat_structs"])) if st.decreases is not None else None
                 out.append(H.WhileStmt(self._lower_cond_ir(st.cond, ctx), m_l, w_l, dec_s, self._lower_block_ir(st.body, ctx, arch), ln))
             elif isinstance(st, UnrollStmt):
                 out.append(H.ForStmt(st.var, self._lower_expr_ir(st.lo, ctx), self._lower_expr_ir(st.hi, ctx), 1, True, [], [], None, self._lower_block_ir(st.body, ctx, arch), ln))
@@ -960,6 +992,38 @@ class DirectLowerer:
                                 ocl_clauses.append(f"ensures {ret_var} == {bname}({bargs})")
                                 continue
                             ocl_clauses.append(f"ensures {ret_var} == {format_expr(rhs_e)}")
+                            continue
+                        if (
+                            (lnm in out_caps or lnm in mut_caps) and not word_mode
+                            and isinstance(e.rhs, CallExpr) and isinstance(e.rhs.callee, IdentExpr)
+                            and e.rhs.callee.name == "le_bytes" and len(e.rhs.args) == 2
+                            and isinstance(e.rhs.args[1], CompExpr)
+                        ):
+                            eb_v = eval_const_int(e.rhs.args[0], self.tm.consts, self.src)
+                            comp_e = e.rhs.args[1]
+                            lo_el = eval_const_int(comp_e.lo, self.tm.consts, self.src)
+                            n_el = eval_const_int(comp_e.hi, self.tm.consts, self.src)
+                            if eb_v not in (1, 2, 4, 8) or lo_el != 0 or n_el is None or n_el <= 0:
+                                raise Ode2LowerErr(
+                                    f"{self.src}: line {e.line}: `ensures {lnm} == le_bytes(eb, [...])` requires `eb` in {{1,2,4,8}} and comprehension `0..N`"
+                                )
+                            self._comp_seq += 1
+                            ename = f"__ode2_elem_{fn.name}_{lnm}_{self._comp_seq}"
+                            dname = f"__ode2_seq_{fn.name}_{lnm}_{self._comp_seq}"
+                            free_vs = [v for v in self._free_vars(comp_e, {comp_e.var}) if v in env_types]
+                            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
+                            eparams = f"{fparams}, {comp_e.var}: nat" if fparams else f"{comp_e.var}: nat"
+                            eargs = f"{', '.join(free_vs)}, __i" if free_vs else "__i"
+                            ebody = format_expr(self._rw_spec_expr(comp_e.body, env_types))
+                            elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb_v]
+                            self.extra_spec_fns.append(
+                                f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
+                            )
+                            self.extra_spec_fns.append(
+                                f"spec fn {dname}({fparams}) -> [u8; {n_el * eb_v}] {{\n    le_bytes({eb_v}, [{ename}({eargs}) for __i in 0..{n_el}])\n}}"
+                            )
+                            cargs = ", ".join(free_vs)
+                            ocl_clauses.append(f"ensures {lnm} == {dname}({cargs})")
                             continue
                         if (lnm in out_caps or lnm in mut_caps) and not word_mode and isinstance(e.rhs, CompExpr):
                             eb = self._array_elem_bytes(env_types[lnm])
