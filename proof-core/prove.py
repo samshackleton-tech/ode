@@ -1808,14 +1808,12 @@ class Prover:
                             if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
                             and r[0] in near_goal_idxs and (count - 1 - r[0]) not in opened_wraps
                         ][:24]
-                        goal_has_rec = any(r[2] == 1 and r[5] == 1 for r in spec_meta)
-                        other_wraps = (
-                            [(r[0], True, False) for r in sorted(spec_meta, key=lambda r: -r[0])
-                             if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
-                             and r[0] not in near_goal_idxs and (count - 1 - r[0]) not in opened_wraps][:4]
-                            if not rep.carry_ks and not goal_has_rec else []
-                        )
-                        wraps = near_wraps if near_wraps else other_wraps
+                        other_wraps = [
+                            (r[0], True, False) for r in sorted(spec_meta, key=lambda r: -r[0])
+                            if r[2] == 0 and r[3] == 1 and r[5] == 0
+                            and r[0] not in near_goal_idxs and (count - 1 - r[0]) not in opened_wraps
+                        ][:16]
+                        wraps = near_wraps + other_wraps
                         did_one = False
                         for hk, is_wrap, is_near in hyps + wraps:
                             p_try = proof + [f"t open {hk}"]
@@ -1862,8 +1860,8 @@ class Prover:
                                 return p_try
                             keep_collapse = (
                                 ok_h and nxt.is_need("spec") and (
-                                    (bool(nxt.carry_ks) or nxt.held > held) if is_near
-                                    else (bool(nxt.carry_ks) if is_wrap else (nxt.count == count and nxt.held > held))
+                                    (bool(nxt.carry_ks) or nxt.count > count) if is_wrap
+                                    else (nxt.count == count and nxt.held > held)
                                 )
                             )
                             if keep_collapse:

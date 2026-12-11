@@ -1290,9 +1290,16 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         if wh:
             return wh
         if is_hl:
+            has_trace = bool(isinstance(contract, dict) and (contract.get("trace") or contract.get("trace_exprs")))
+            if not has_trace:
+                return (
+                    "hint: the specification tests these two for equality (`==`/`!=`) here, and this contract's trace policy "
+                    "forbids branching on inputs kept out of the trace (`TRACE POLICY: nothing`): carry the missing equality/bound "
+                    "in `invariant` or factor the sub-step into a branchless helper `fn` with a tight return refinement (`-> u64<0..B>`)"
+                )
             return (
                 "hint: the specification tests these two for equality (`==`/`!=`) here; "
-                "follow the specification's `if` branch order (branch explicitly on each case guard before combined error paths), "
+                "follow the specification's `if` branch order (branch explicitly on each case guard before combined error paths when trace-authorized), "
                 "use `if ... { ... } else { ... }` "
                 "(branchless `select(...)` merges paths and does not split facts for a spec `if`), "
                 "merge paths with `join invariant ...`, or add the relation to `invariant`"
@@ -2095,13 +2102,13 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 and not lp.get("writes")
             ]
             notes.append(
-                f"  obligation site: function return (after loop at line {lp_lns} — only loop `maintains` facts survive after a loop)"
+                f"  obligation site: function return (after loop at line {lp_lns} — only loop `invariant` facts survive after a loop)"
             )
             if lacks_progress and "a byte of the run is not known written" not in reason:
                 lp0 = lacks_progress[0]
                 notes.append(
                     f"  missing progress relation: loop at line {lp0['line']} bounds counters/accumulators without linking them to the "
-                    f"contract's `returns` spec (add e.g. `maintains spec(start) == spec(cur)` so the return value follows at loop exit)"
+                    f"contract's `ensures` spec (add e.g. `invariant spec(start) == spec(cur)` so the return value follows at loop exit)"
                 )
             return notes
 

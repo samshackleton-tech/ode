@@ -887,6 +887,172 @@ fn f(c: u64, x: u64) -> u64 ensures result == x stack(0) { return select(c == 0,
                     ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
                 self.assertIn(want_sub, str(cm.exception))
 
+    def test_12_crucible20_postmortem_fixes(self):
+        """Causal regression tests for every Crucible 20 postmortem prover, compiler, and diagnostic fix."""
+        # 1. Held arithmetic leaf (`u24_le`) + `(w >> 1) & 3` branch, heterogeneous struct-field unwrapping
+        #    (`__ode2_elem_*` inside recursive-spec caller), `callee_ret_specs` + `pure_aliases` across
+        #    `if n == 0 { for ... }`, boolean comparison in `ensures result == (A == B)` + `return a[0] == 0`,
+        #    and stable scalar local capture in loop prefix comprehension — dual-ISA, dual-verifier `shown`.
+        src = """
+struct Hdr { ok: u64, off: u64, }
+
+spec fn u24_le(a: &[u8], p: nat) -> nat {
+    a[p] + a[p + 1] * 256 + a[p + 2] * 65536
+}
+
+spec fn hdr_ok(a: &[u8], n: nat) -> nat { if n >= 3 { 1 } else { 0 } }
+spec fn hdr_off(a: &[u8], n: nat) -> nat { if n >= 3 { 3 } else { 0 } }
+spec fn is_zero0(a: &[u8]) -> nat { if a[0] == 0 { 1 } else { 0 } }
+
+spec fn walk_spec(a: &[u8], n: nat, p: nat) -> nat
+    decreases n - p
+{
+    if p + 3 > n { 0 }
+    else if (u24_le(a, p) / 2) % 4 == 0 {
+        if u24_le(a, p) % 2 == 1 { 1 + u24_le(a, p) / 8 }
+        else { walk_spec(a, n, p + 3) }
+    } else { 0 }
+}
+
+spec fn top_want(a: &[u8], n: nat) -> nat {
+    if hdr_ok(a, n) == 0 { 999 }
+    else { walk_spec(a, n, hdr_off(a, n)) }
+}
+
+fn read24(a: &[trace u8], p: trace u64) -> trace u64<0..16777216>
+    requires a.len <= 64, p + 3 <= a.len
+    ensures result == u24_le(a, p)
+    stack(64)
+{
+    return a[p] + a[p + 1] * 256 + a[p + 2] * 65536
+}
+
+fn parse_hdr(h: &out Hdr, a: &[trace u8])
+    requires a.len <= 64
+    ensures h.ok == hdr_ok(a, a.len), h.off == hdr_off(a, a.len)
+    stack(64)
+{
+    if a.len >= 3 {
+        h.ok := 1
+        h.off := 3
+        return
+    }
+    h.ok := 0
+    h.off := 0
+}
+
+fn first_is_zero(a: &[trace u8]) -> trace bool
+    requires a.len >= 1, a.len <= 64
+    ensures result == (is_zero0(a) == 1)
+    stack(64)
+{
+    return a[0] == 0
+}
+
+fn walk_fn(a: &[trace u8], start: trace u64) -> trace u64<0..2097153>
+    requires a.len <= 64
+    ensures result == walk_spec(a, a.len, start)
+    stack(256)
+{
+    if start > a.len { return 0 }
+    var p: u64 := start
+    while p + 3 <= a.len
+        invariant p <= a.len, walk_spec(a, a.len, start) == walk_spec(a, a.len, p)
+        decreases a.len - p
+    {
+        let w = read24(a, p)
+        let kind = (w >> 1) & 3
+        let count = w >> 3
+        if kind == 0 {
+            if (w & 1) == 1 { return 1 + count }
+            p := p + 3
+        } else {
+            return 0
+        }
+    }
+    return 0
+}
+
+fn fill_const(out: &out [u8; 8], a: &[trace u8]) -> trace u64
+    requires a.len >= 1, a.len <= 64
+    ensures out == [3 for j in 0..8], result == top_want(a, a.len)
+    stack(512)
+{
+    var h: Hdr
+    parse_hdr(&out h, a)
+    let k: trace u64 = 3
+    for i in 0..8
+        invariant out[0..i] == [k for j in 0..i]
+    {
+        out[i] := k
+    }
+    if h.ok == 0 { return 999 }
+    let z: trace bool = first_is_zero(a)
+    let _z: u64 = select(z == true, 1, 0)
+    let ans: trace u64 = walk_fn(a, h.off)
+    return ans
+}
+
+extern "C" fn c20_entry(out: &out [u8; 8], a: &[trace u8]) -> trace u64
+    requires a.len >= 1, a.len <= 64
+    ensures out == [3 for j in 0..8], result == top_want(a, a.len)
+    stack(1024)
+{
+    return fill_const(out, a)
+}
+"""
+        _pack_both(src, "c20_entry")
+
+        # 2. Inline `if` statement without `else` parses cleanly inside `inline fn`
+        inl_src = """
+inline fn early_zero(x: trace u64) -> trace u64 {
+    if x == 0 { return 0 }
+    return x
+}
+fn use_inl(x: trace u64) -> trace u64 ensures result == x stack(0) {
+    if x == 0 { return 0 }
+    return x
+}
+"""
+        ode2_parse.parse_ode2(inl_src, src="inl_if.ode")
+
+        # 3. Negative diagnostics: duplicate `ensures result == ...`, malformed BLAKE3 digest, runtime IfExpr.
+        neg_cases = [
+            (
+                "dup_result_ensures",
+                """
+fn f(x: u64) -> u64
+    ensures result == x, result == x + 0
+    stack(0)
+{ return x }
+""",
+                "duplicate `ensures result == ...`",
+            ),
+            (
+                "digest_typo_len50",
+                'use spec = "eqpsk5shpjbw5h2a6s6zdtjtgwcfdbsg3i4u4e53tio43tezra"\nfn f() -> u64 ensures result == 0 stack(0) { return 0 }\n',
+                "invalid BLAKE3 digest length 50",
+            ),
+            (
+                "runtime_if_expr_msg",
+                """
+fn f(c: trace u64) -> trace u64
+    ensures result == if c == 0 { 1 } else { 2 }
+    stack(0)
+{
+    let y: u64 = if c == 0 { 1 } else { 2 }
+    return y
+}
+""",
+                "cannot be used as a runtime value expression",
+            ),
+        ]
+        for label, bad_src, want_sub in neg_cases:
+            with self.subTest(neg=label):
+                with self.assertRaises((ode2_parse.Ode2ParseErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr, ode_unified.UnifiedErr)) as cm:
+                    ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
+                self.assertIn(want_sub, str(cm.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

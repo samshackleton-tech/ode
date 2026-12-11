@@ -285,7 +285,13 @@ def _resolve_use_target(target_s, cur_path, alias, lno, store_dirs, dir_cache):
         if os.path.isfile(cand):
             with open(cand, "r", encoding="utf-8") as f:
                 return cand, f.read()
-    raise UnifiedErr(f'{cur_path}: line {lno}: `use {alias} = "{target_s}"`: module file not found')
+    dirs_s = ", ".join(search_dirs) if search_dirs else "(none)"
+    if re.fullmatch(r"[a-z2-7]{36,64}", target_s) and len(target_s) != 52:
+        raise UnifiedErr(
+            f'{cur_path}: line {lno}: `use {alias} = "{target_s}"`: invalid BLAKE3 digest length '
+            f'{len(target_s)} (expected exactly 52 lowercase base-32 chars `[a-z2-7]`; copy the exact pinned digest)'
+        )
+    raise UnifiedErr(f'{cur_path}: line {lno}: `use {alias} = "{target_s}"`: module file not found in [{dirs_s}]')
 
 
 def _calls_in_stmts(stmts, fn_names):
@@ -355,6 +361,25 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
     callee_clobbers = {a: {} for a in TARGETS}
     callee_arg_regs = {a: {} for a in TARGETS}
     callee_param_names = {f["name"]: [p[0] for p in f["hl_params"]] for f in fns}
+    callee_ret_specs = {}
+    for f in fns:
+        cparams = [p[0] for p in f["hl_params"]]
+        ret_e = None
+        ret_b = None
+        m_rb = re.search(r"<\s*\d+\s*\.\.\s*(\d+)\s*>", f.get("ocl_ret") or "")
+        if m_rb:
+            ret_b = int(m_rb.group(1))
+        for cl in f.get("ocl_clauses") or ():
+            m_re = re.match(r"^ensures\s+result\s*==\s*(.+)$", cl.strip())
+            if m_re:
+                e_s = m_re.group(1).strip()
+                for pn, pk in f["hl_params"]:
+                    if pk.endswith(" bytes") and pk[:-6].isidentifier():
+                        e_s = re.sub(rf"\b{re.escape(pn)}\.len\b", pk[:-6], e_s)
+                ret_e = e_s
+                break
+        if ret_e is not None or ret_b is not None:
+            callee_ret_specs[f["name"]] = (cparams, ret_e, ret_b)
     callee_needs = {a: {} for a in TARGETS}
     callee_stack = {a: {} for a in TARGETS}
 
@@ -380,6 +405,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                     allow_private_args=is_priv,
                     callee_arg_regs=callee_arg_regs[arch],
                     callee_param_names=callee_param_names,
+                    callee_ret_specs=callee_ret_specs,
                     stack_budget=fn_rec["stack_budget"],
                     param_storage=fn_rec.get("param_storage"),
                     fn_line=fn_rec["line"],

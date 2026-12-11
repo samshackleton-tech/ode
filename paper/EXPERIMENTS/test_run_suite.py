@@ -1601,6 +1601,8 @@ class TestRunSuite(unittest.TestCase):
             "  - ladder: at the place 100 a local buffer was modified\n"
         )
         self.assertEqual(run_suite.classify_failure("pack", diag, 1), "call_contract_args")
+        stk_diag = "ode: zstd_huffman_literals.ode: fn `full_weight` (x86_64): lowered stack usage is 4112 bytes, exceeding declared `stack(96)`"
+        self.assertEqual(run_suite.classify_failure("pack", stk_diag, 2), "stack_budget_exceeded")
 
         # 2. Late-round LOAD files are retained across `history_mode == 'latest'` trimming.
         base = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]

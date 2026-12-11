@@ -727,6 +727,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
     if rc == 124 or "timeout after" in low:
         return "prover_timeout"
     if ("exceeding explicit `stack" in low
+            or "exceeding declared `stack" in low
             or "more stack than this function's contract allows" in low
             or "call/bl stack budget exhausted" in low
             or "exceeds the contract's `stack` budget" in low):
@@ -1731,7 +1732,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         f"contained the `.ode` file, so nothing was compiled. Reason more briefly and factor "
                         f"repeated code into small contracted `fn` helpers so the complete `.ode` file fits in one ```ode ... ``` block."
                     )
-                messages = _append_repair_turn(messages, base_prefix_len, prior_round_notes, history_mode, stub, trunc_msg)
+                messages = _append_repair_turn(
+                    messages, base_prefix_len, prior_round_notes, history_mode, stub, trunc_msg,
+                    retained_loads=retained_loads,
+                )
                 continue
 
             consec_trunc = 0
@@ -1764,7 +1768,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     f"Round {rnum}: your reply contained no complete `.ode` file (nothing reached the compiler). "
                     f"Reply with the complete `.ode` file defining `fn {task['entry_fn']}` inside one ```ode ... ``` block."
                 )
-                messages = _append_repair_turn(messages, base_prefix_len, prior_round_notes, history_mode, reply[:1500], nc_msg)
+                messages = _append_repair_turn(
+                    messages, base_prefix_len, prior_round_notes, history_mode, reply[:1500], nc_msg,
+                    retained_loads=retained_loads,
+                )
                 continue
             last_ode = ode_src
             src_b3 = blake3_bytes_hex(ode_src.encode("utf-8"))

@@ -1253,6 +1253,9 @@ class HLLower:
                     emit_mul64(dst)
                 return
             raise HLErr(f"{self.src}: line {e.line}: unsupported scalar operator `{e.op}`")
+        if isinstance(e, Cmp):
+            self._eval_select(Select(e, Num(1, e.line), Num(0, e.line), e.line), dst)
+            return
         if isinstance(e, Select):
             self._eval_select(e, dst)
             return
@@ -2399,6 +2402,11 @@ class HLLower:
                             self.pure_aliases[st.name] = pure
                 for cf in self._call_ret_facts(st.name, st.expr):
                     self.active_facts.append(cf)
+                    if not st.mutable and cf[0].startswith(f"{st.name} == "):
+                        rhs_s = cf[0][len(st.name) + 4:]
+                        rhs_vs = set(cf[1]) - {st.name}
+                        if st.name not in rhs_vs and st.name not in self.pure_aliases:
+                            self.pure_aliases[st.name] = (rhs_s, rhs_vs)
             self.defined_vars.add(st.name)
             if kind == "reg":
                 self.reg_owner[loc] = st.name

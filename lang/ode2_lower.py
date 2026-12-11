@@ -470,6 +470,11 @@ class DirectLowerer:
                 f"{self.src}: line {ln}: struct literal `{expr.name} {{ ... }}` is not supported as a runtime value; "
                 f"declare `var s: {expr.name}` and assign fields `s.field := ...` explicitly"
             )
+        if isinstance(expr, IfExpr):
+            raise Ode2LowerErr(
+                f"{self.src}: line {ln}: conditional `if ... {{ ... }} else {{ ... }}` cannot be used as a runtime value expression; "
+                f"use a statement `if`/`else` (when the condition is `trace`-authorized) or branchless `select(cond, a, b)` (when both arms are safe to evaluate)"
+            )
         raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported runtime expression `{type(expr).__name__}`")
 
     def _lower_call_args(self, args, ctx, callee_name=None):
@@ -612,23 +617,38 @@ class DirectLowerer:
                             raise Ode2LowerErr(
                                 f"{self.src}: line {inv.line}: prefix comprehension invariant on `{buf_nm}` requires fixed-size array buffer"
                             )
-                        free_vs = [v for v in self._free_vars(rhs_comp.body, {rhs_comp.var}) if v in param_types]
-                        non_param = [v for v in self._free_vars(rhs_comp.body, {rhs_comp.var}) if v in env_types and v not in param_types]
-                        if non_param:
+                        # Capture function parameters AND stable scalar locals (not local arrays/structs/loop-mutated vars).
+                        cap_vars = []
+                        bad_caps = []
+                        for v in self._free_vars(rhs_comp.body, {rhs_comp.var}):
+                            if v in param_types:
+                                cap_vars.append((v, param_types[v]))
+                            elif v in env_types:
+                                vt = env_types[v]
+                                vb = vt.base.base if isinstance(vt.base, PredType) else vt.base
+                                if isinstance(vb, IntType) or (isinstance(vb, PrimType) and vb.name == "bool"):
+                                    cap_vars.append((v, vt))
+                                else:
+                                    bad_caps.append(v)
+                        if bad_caps:
                             raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: prefix comprehension invariant on `{buf_nm}` captures local variable(s) "
-                                f"{', '.join(non_param)}; express it in terms of function parameters or a named `spec fn` (`{buf_nm}[0..{hi_s}] == f(...)[0..{hi_s}]`)"
+                                f"{self.src}: line {inv.line}: prefix comprehension invariant on `{buf_nm}` captures local buffer/struct "
+                                f"{', '.join(bad_caps)}; express it using parameters or a named `spec fn` (`{buf_nm}[0..{hi_s}] == f(...)[0..{hi_s}]`)"
                             )
+                        free_vs = [v for v, _ in cap_vars]
+                        cap_env = dict(param_types)
+                        for v, vt in cap_vars:
+                            cap_env[v] = vt
                         ckey = (fn_name, buf_nm, norm_b, tuple(free_vs))
                         if ckey in self._inv_comp_cache:
                             dname, cargs = self._inv_comp_cache[ckey]
                         else:
                             self._comp_seq += 1
                             dname = f"__ode2_inv_{fn_name}_{buf_nm}_{self._comp_seq}"
-                            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(param_types[v]))}" for v in free_vs)
+                            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(cap_env[v]))}" for v in free_vs)
                             elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb]
                             full_comp = CompExpr(body=rhs_comp.body, var=rhs_comp.var, lo=IntLit(0, inv.line), hi=IntLit(n_el, inv.line), line=inv.line)
-                            comp_rw = format_expr(self._rw_spec_expr(full_comp, param_types))
+                            comp_rw = format_expr(self._rw_spec_expr(full_comp, cap_env))
                             self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {n_el}] {{\n    {comp_rw}\n}}")
                             cargs = ", ".join(free_vs)
                             self._inv_comp_cache[ckey] = (dname, cargs)
@@ -829,7 +849,7 @@ class DirectLowerer:
         sf_groups = {}
         sf_lines = {}
         ret_var = (fn.ret.name if (fn.ret is not None and fn.ret.name) else "result")
-        has_ret_eq = False
+        ret_eq_line = None
         ret_below_from_ensures = None
 
         def _is_scalar_param_or_len(ex):
@@ -916,8 +936,30 @@ class DirectLowerer:
                     if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr):
                         lnm = e.lhs.name
                         if fn.ret is not None and lnm == ret_var:
-                            has_ret_eq = True
-                            ocl_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
+                            if ret_eq_line is not None:
+                                raise Ode2LowerErr(
+                                    f"{self.src}: line {e.line}: duplicate `ensures {ret_var} == ...` in `fn {fn.name}` "
+                                    f"(first specified at line {ret_eq_line}; declare one canonical `{ret_var} == EXPR` postcondition)"
+                                )
+                            ret_eq_line = e.line
+                            rhs_e = self._rw_spec_expr(e.rhs, env_types)
+                            # Lower boolean comparison `ensures result == (A op B)` via a named `spec fn`
+                            # so callers hold `v == __ode2_bool_...` without forcing a branch at the call site.
+                            if (isinstance(rhs_e, BinExpr) and rhs_e.op in ("==", "!=", "<", "<=", ">", ">=", "&&", "||")) or (
+                                isinstance(rhs_e, UnaryExpr) and rhs_e.op == "!"
+                            ):
+                                self._comp_seq += 1
+                                bname = f"__ode2_bool_{fn.name}_{self._comp_seq}"
+                                free_vs = [v for v in self._free_vars(e.rhs, set()) if v in env_types]
+                                bparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
+                                bargs = ", ".join(free_vs)
+                                cond_s = format_expr(rhs_e)
+                                self.extra_spec_fns.append(
+                                    f"spec fn {bname}({bparams}) -> nat {{\n    if {cond_s} {{ 1 }} else {{ 0 }}\n}}"
+                                )
+                                ocl_clauses.append(f"ensures {ret_var} == {bname}({bargs})")
+                                continue
+                            ocl_clauses.append(f"ensures {ret_var} == {format_expr(rhs_e)}")
                             continue
                         if (lnm in out_caps or lnm in mut_caps) and not word_mode and isinstance(e.rhs, CompExpr):
                             eb = self._array_elem_bytes(env_types[lnm])
@@ -961,7 +1003,7 @@ class DirectLowerer:
                         f"express scalar return bounds with a refinement return type (`-> u64<0..B>`)"
                     )
 
-        if fn.ret is not None and not has_ret_eq:
+        if fn.ret is not None and ret_eq_line is None:
             raise Ode2LowerErr(
                 f"{self.src}: line {fn.line}: non-void `fn {fn.name}` must declare `ensures {ret_var} == EXPR` in its contract"
             )

@@ -915,6 +915,13 @@ def allocate_vars(self):
                 f"  call-live constraint: `{disp}` is live across call(s){c_txt}, "
                 f"so only call-preserved registers ({', '.join(eligible_pool)}) are eligible"
             )
+            if self.arch == "x86_64" and len(eligible_pool) < len(X86_CALLEE_SAVED):
+                big = [cn for cn in callees if len(self.callee_arg_regs.get(cn, ())) > 6]
+                if big:
+                    lines.append(
+                        f"  x86_64 argument-register pressure: helper(s) {', '.join(big)} take >6 arguments, consuming "
+                        f"call-preserved registers (rbx/rbp/r12..) at the call site; pass structs via `&S` (1 reg) or keep helpers <= 6 args"
+                    )
         is_vec = ty in ("u32x4", "u32x16")
         if is_vec and nm in proof_vars:
             lines.append(f"  proof-clause constraint: vector `{disp}` cannot be named as a `frame var` in linear proof clauses")

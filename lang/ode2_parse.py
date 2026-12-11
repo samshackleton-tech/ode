@@ -1252,9 +1252,18 @@ class Parser:
             self.err("expected `let` or `var` after `frame`")
         if self.at("if", "KW"):
             if allow_tail:
-                ie = self.parse_if_expr()
-                self.maybe(";", "OP")
-                return ExprStmt(expr=ie, line=t.line)
+                cond = self.parse_expr() if self.eat("if", "KW") else None
+                then_b = self.parse_block(allow_tail=True)
+                if self.maybe("else", "KW"):
+                    if then_b.tail_expr is not None:
+                        else_b = self.parse_if_expr() if self.at("if", "KW") else self.parse_block(allow_tail=True)
+                        self.maybe(";", "OP")
+                        return ExprStmt(expr=IfExpr(cond=cond, then_blk=then_b, else_blk=else_b, line=t.line), line=t.line)
+                    else_b = self.parse_if_stmt() if self.at("if", "KW") else self.parse_block(allow_tail=False)
+                    return IfStmt(cond=cond, then_blk=then_b, else_blk=else_b, line=t.line)
+                if then_b.tail_expr is not None:
+                    self.err("expected `else` after value-producing `if` expression")
+                return IfStmt(cond=cond, then_blk=then_b, else_blk=None, line=t.line)
             return self.parse_if_stmt()
         if self.at("for", "KW"):
             nxt = self.peek(1)
