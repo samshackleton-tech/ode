@@ -14,7 +14,7 @@ use crate::arith::{
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
 use crate::state::{FlatKey, FnCtx, RangeState, RecField, RegionLen, SpecVal, SymState, WVal};
 use crate::step::{
-    and_bit_known, is_bit, known_and, known_xor, or_bit_known, sym_and_scalar, sym_mul64_known,
+    and_bit_known, is_bit, known_and, known_xor, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
     sym_or_scalar, sym_xor_known,
 };
 use crate::word::{merge_add, WordNode, WordTab};
@@ -573,6 +573,41 @@ pub fn eval_sexpr_num(
     as_num_with(ctx, v, is_byte, env, st, stream, 8, false)
 }
 
+// Check every lane of the little-endian sum, including the two distinct formals.
+fn le_reader(params: &[String], mut e: &SExpr, width: usize) -> bool {
+    fn bin<'a>(e: &'a SExpr, op: &str) -> Option<(&'a SExpr, &'a SExpr)> {
+        let [tag, name, l, r] = e.as_list()? else { return None };
+        (tag.as_atom()? == "bin" && name.as_atom()? == op).then_some((l, r))
+    }
+    fn num(e: &SExpr) -> Option<u64> {
+        let [tag, val] = e.as_list()? else { return None };
+        if tag.as_atom()? != "num" { return None; }
+        parse_int(val.as_atom()?).ok()?.to_u64()
+    }
+    fn name(e: &SExpr) -> Option<&str> {
+        let [tag, val] = e.as_list()? else { return None };
+        if tag.as_atom()? != "name" { return None; }
+        val.as_atom()
+    }
+    let [b, o] = params else { return false };
+    if b == o || !matches!(width, 2 | 4 | 8) { return false; }
+    for k in (0..width).rev() {
+        let index = if k == 0 { e } else {
+            let Some((prev, term)) = bin(e, "+") else { return false };
+            let Some((c, read)) = bin(term, "*") else { return false };
+            if num(c) != Some(1 << (8 * k)) { return false; }
+            e = prev;
+            read
+        };
+        let Some([tag, buf, off]) = index.as_list() else { return false };
+        if tag.as_atom() != Some("index") || name(buf) != Some(b) { return false; }
+        if k == 0 { return name(off) == Some(o); }
+        let Some((base, j)) = bin(off, "+") else { return false };
+        if name(base) != Some(o) || num(j) != Some(k as u64) { return false; }
+    }
+    false
+}
+
 fn eval_sexpr_mode(
     ctx: &FnCtx<'_>,
     e: &SExpr,
@@ -766,6 +801,20 @@ fn eval_sexpr_mode(
                     }
                 }
             }
+            if let [SpecVal::Seq(len, g, seq_args, eb), SpecVal::Row(off)] = args.as_slice() {
+                if le_reader(&def.params, &def.body, *eb) {
+                    let (q, rem) = row_split_mod(off, *eb as i64);
+                    if rem.v.is_empty() && rem.c.is_zero() {
+                        let strm = stream.ok_or("sequence read needs a proof stream")?;
+                        entail(&st.facts, &q, strm)?;
+                        entail(&st.facts, &r_sub(&r_const(Int::from(*len) - 1), &q), strm)?;
+                        let actual = seq_args.iter()
+                            .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(q.clone())))
+                            .collect();
+                        return Ok((SpecVal::Call(g.clone(), actual), Some(pow2((8 * *eb) as u32))));
+                    }
+                }
+            }
             Ok((SpecVal::Call(fn_nm.to_string(), args), None))
         }
         "index" => {
@@ -789,20 +838,7 @@ fn eval_sexpr_mode(
                         .collect();
                     return Ok((SpecVal::Call(f_nm.clone(), args), Some(Int::from(256u32))));
                 } else if matches!(*eb, 2 | 4 | 8) {
-                    let mi = Int::from(*eb as i64);
-                    let mut q_v = Vec::new();
-                    let mut r_v = Vec::new();
-                    for &(vi, ref c) in &idx.v {
-                        if let Some(qv) = div_exact_pos(c, &mi) {
-                            if !qv.is_zero() {
-                                q_v.push((vi, qv));
-                            }
-                        } else if !c.is_zero() {
-                            r_v.push((vi, c.clone()));
-                        }
-                    }
-                    let q_row = Row { c: div_floor_pos(&idx.c, &mi), v: q_v };
-                    let rem_row = Row { c: rem_floor_pos(&idx.c, &mi), v: r_v };
+                    let (q_row, rem_row) = row_split_mod(&idx, *eb as i64);
                     let lane_opt = if rem_row.v.is_empty() {
                         rem_row.c.to_i64()
                     } else {
@@ -3506,6 +3542,20 @@ pub fn suppose_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reader_requires_the_exact_little_endian_expression() {
+        let formals = [String::from("p"), String::from("i")];
+        let read = "(bin + (index (name p) (name i)) (bin * (num 256) (index (name p) (bin + (name i) (num 1)))))";
+        let matches = |s: &str, n| le_reader(&formals, &crate::parser::parse_sexpr(s).unwrap(), n);
+        assert!(matches(read, 2));
+        assert!(!matches(read, 4));
+        for (old, new) in [("256", "257"), ("num 1", "num 0"), ("name p", "name i"), ("bin +", "bin -")] {
+            assert!(!matches(&read.replacen(old, new, 1), 2));
+        }
+        let shadow = crate::parser::parse_sexpr(&read.replace("name i", "name p")).unwrap();
+        assert!(!le_reader(&["p".into(), "p".into()], &shadow, 2));
+    }
 
     #[test]
     fn best_same_pair_is_symmetric_and_prefers_compatible_literals() {

@@ -337,7 +337,7 @@ fn frq_hit(ctx: &FnCtx<'_>, st: &SymState, addr: &Row, size: usize) -> bool {
     })
 }
 
-fn row_split_mod(x: &Row, m: i64) -> (Row, Row) {
+pub(crate) fn row_split_mod(x: &Row, m: i64) -> (Row, Row) {
     let mi = Int::from(m);
     let mut q_v = Vec::new();
     let mut r_v = Vec::new();

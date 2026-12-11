@@ -3430,6 +3430,18 @@ def constDefNum (d : Def) (vs : List SVal) : Option Int :=
   | [], [], .num n => if 0 ≤ n then some n else none
   | _, _, _ => none
 
+/-- An aligned read of an entire sequence element gives back the defining call.
+    Match the expression itself, never the name of its definition. -/
+def leReadExpr (b o : String) : Nat → SExpr
+  | 0 => .index (.name b) (.name o)
+  | k + 1 => .bin "+" (leReadExpr b o k) (.bin "*" (.num ((256 ^ (k+1) : Nat) : Int))
+      (.index (.name b) (.bin "+" (.name o) (.num ((k+1 : Nat) : Int)))))
+
+def isLeReadDef (d : Def) (eb : Nat) : Bool :=
+  match d.params with
+  | [b, o] => b != o && (eb == 2 || eb == 4 || eb == 8) && decide (d.body = leReadExpr b o (eb - 1))
+  | _ => false
+
 def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) :=
   if f == "len" then
     match vs with
@@ -3450,7 +3462,18 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
     | some d =>
       match constDefNum d vs with
       | some n => pure (.val (.lin (Lin.const n)), s)
-      | none => if d.params.length == vs.length then pure (.tail ⟨f, vs⟩ none, s) else refuse s!"{f} takes another number of things"
+      | none =>
+        let ordinary := if d.params.length == vs.length then pure (SRes.tail ⟨f, vs⟩ none, s)
+                        else refuse s!"{f} takes another number of things"
+        match vs with
+        | [.seq len g gargs eb, .lin off] =>
+          let (q, rem) := Lin.splitMod off (eb : Int)
+          if isLeReadDef d eb && Lin.isConst rem == some 0 then do
+            entail s.facts q
+            entail s.facts (Lin.sub (Lin.const ((len : Int) - 1)) q)
+            pure (.tail ⟨g, gargs.map fun a => a.getD (.lin q)⟩ (some (2 ^ (8 * eb))), s)
+          else ordinary
+        | _ => ordinary
     | none => refuse s!"no definition {f}"
 
 /-- Little-endian byte `lane` of nonnegative row `v` via memoized `/ 256` steps. -/
@@ -6464,7 +6487,7 @@ def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBP
                 else none
               | none => none
           match target with
-          | none => .error "a called function is given to write what is not whole words of a run this function may write"
+          | none => .error s!"the {n}-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame"
           | some tgt =>
             let outFrame : Option (Int × Nat) := match tgt with | .inl _ => none | .inr cw => some (cw, n)
             match calleeB ctx c s outFrame c.args c.argRegs with

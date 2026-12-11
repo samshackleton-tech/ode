@@ -2136,7 +2136,7 @@ extern "C" fn carry_step(out: &out Five, s0: u64, s1: u64, s2: u64, s3: u64, s4:
     def test_22_goal_elem_fwd_and_x86_call_diag_no_double_slot(self):
         # 1. `goal_elem_fwd` in `prove.py` collapses compiler-generated goal `__ode2_elem_*` / `f1`
         #    1-call wrappers so composed `le_bytes(8, [...])` struct helpers (`stage1(&out mid);
-        #    stage2(o, &mid)`) close in <= 44 queries instead of opening interior spec definitions.
+        #    stage2(o, &mid)`) close in <= 42 queries. Skip forward probes for scalar bodies.
         # 2. `ode_tool.py` must not double-count the x86-64 8-byte `call` return-address slot
         #    on `hl_meta["local_stack"]` (which `hl_alloc.total_stack` already includes) when
         #    diagnosing a callee `requires` failure on an auto-stack caller.
@@ -2202,7 +2202,7 @@ extern "C" fn compose_pairs(o: &out Pair, a: &Pair, b: &Pair)
 }
 """
         old_asks = os.environ.get("ODE_PROVE_MAX_ASKS")
-        os.environ["ODE_PROVE_MAX_ASKS"] = "50"
+        os.environ["ODE_PROVE_MAX_ASKS"] = "42"
         try:
             _pack_both(src, "compose_pairs", check_same_id=False)
         finally:
@@ -2393,6 +2393,68 @@ extern "C" fn red0_from_struct(f: &Fold) -> u64
 }
 """
         _pack_both(src, "red0_from_struct")
+
+    def test_26_aligned_reads_of_nested_frame_results(self):
+        # Both a nonzero offset and offset zero must recover the defining
+        # call. A byte-by-byte reconstruction asks for a different proof.
+        src = """
+struct Quad { a: u16, b: u16, c: u16, d: u16, }
+spec fn piece(x: nat, i: nat) -> nat { if i == 0 { x % 256 } else { (x / 256) % 256 } }
+spec fn chain(x: nat) -> nat { piece(piece(piece(x, 1), 0), 0) }
+fn make(o: &out Quad, x: u64)
+    ensures o.a == piece(x, 0), o.b == piece(x, 1), o.c == 0, o.d == 0
+{
+    o.a := x & 255
+    o.b := (x >> 8) & 255
+    o.c := 0
+    o.d := 0
+}
+fn next(o: &out Quad, p: &Quad)
+    ensures o.a == piece(p.b, 0), o.b == piece(p.b, 1), o.c == 0, o.d == 0
+{
+    o.a := p.b & 255
+    o.b := (p.b >> 8) & 255
+    o.c := 0
+    o.d := 0
+}
+fn last(p: &Quad) -> u64 ensures result == piece(p.a, 0) { return p.a & 255 }
+extern "C" fn read_chain(x: u64) -> u64 ensures result == chain(x) {
+    frame var p: Quad
+    frame var q: Quad
+    make(&out p, x)
+    next(&out q, &p)
+    let v = last(&q)
+    return v
+}
+"""
+        for bits in (16, 32, 64):
+            with self.subTest(bits=bits):
+                _pack_both(src.replace("u16", f"u{bits}"), "read_chain")
+
+        partial = """
+struct Pair { a: u16, b: u16, }
+fn make(o: &out Pair) ensures o.a == 0, o.b == 1 {
+    o.a := 0
+    o.b := 1
+}
+extern "C" fn partial_cell() -> u64 ensures result == 1 {
+    frame var p: Pair
+    make(&out p)
+    return p.b
+}
+"""
+        with self.assertRaisesRegex(ode_audit.PackProofError, "4-byte call output.*whole 8-byte cells"):
+            _pack_both(partial, "partial_cell")
+
+    def test_27_full_cancellation_leaves_no_variable(self):
+        import prove
+        # The bounds on x + 256*y + 65536*z cancel completely. Keep only
+        # a negative constant as the last step of a refutation.
+        lower = prove.parse_row("-7 1 256 65536")
+        for hi in (6, 7, 8):
+            upper = prove.parse_row(f"{hi} -1 -256 -65536")
+            proof = prove.derive_divmod([upper, lower])
+            self.assertEqual(proof is not None, hi < 7)
 
 
 if __name__ == "__main__":

@@ -223,6 +223,13 @@ def exprCallsFn (fnName : String) : SExpr → Bool
   | .theNumber _ _ a b cond => exprCallsFn fnName a || exprCallsFn fnName b || exprCallsFn fnName cond
   | .thePower _ _ cond => exprCallsFn fnName cond
 
+/-- Only a tail call can add a call equality without adding a scalar value. -/
+def canForward : SExpr → Bool
+  | .call .. | .index .. => true
+  | .ifx _ a b => canForward a || canForward b
+  | .letx _ _ rest => canForward rest
+  | _ => false
+
 /-- Structural call-graph metadata emitted by `odeprove` on `need spec` so `prove.py` can prioritize
 frontier calls in the goal's connected component and report exact specification names on refusal.
 Never called by `odeverify` (Bob's reliance set is unchanged). -/
@@ -256,13 +263,13 @@ def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : Stri
     let deg := s.spec.foldl (fun acc f => match f with
       | .same a b => acc + (if a == c || b == c then 1 else 0)
       | _ => acc) 0
-    let isRec := match findDef ctx.defs c.f with
-      | some d => if exprCallsFn c.f d.body then 1 else 0
-      | none => 0
+    let (isRec, forward) := match findDef ctx.defs c.f with
+      | some d => (if exprCallsFn c.f d.body then 1 else 0, if canForward d.body then 1 else 0)
+      | none => (0, 0)
     let nearGoal := if goalVars.isEmpty then 0 else
       if s.spec.any (fun | .value c' v => c' == c && (rVars v).any goalVars.contains | _ => false)
       then 1 else 0
-    s!"d {idx} {c.f} {inGoal} {hasVal} {deg} {isRec} {nearGoal}\n"
+    s!"d {idx} {c.f} {inGoal} {hasVal} {deg} {isRec} {nearGoal} {forward}\n"
   goalLine ++ String.join callLines
 
 /-- The advice `odeprove` gives the verifier's rules to print. -/

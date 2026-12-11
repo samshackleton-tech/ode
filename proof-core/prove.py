@@ -570,8 +570,10 @@ def derive_divmod(system, limit=4000, stats=None):
                     comb = norm(f + u.scale(m_val))
                     if comb not in how:
                         how[comb] = (f, 1, u, m_val)
-                    if not comb.c and comb.k < 0:
-                        return done(comb)
+                    if not comb.c:
+                        if comb.k < 0:
+                            return done(comb)
+                        continue  # A true constant has no variable left to eliminate.
                     added_05.append(comb)
         if added_05:
             rows = list(dict.fromkeys(rows + added_05))
@@ -1241,18 +1243,19 @@ def _parse_spec_meta(lines):
     return meta
 
 
-def _parse_spec_near_goal(lines):
-    """Return call indices marked `nearGoal == 1` (7th column of `d ...`) in `odeprove` `need spec` output."""
-    near = set()
-    for l in lines:
-        if l.startswith("d "):
-            parts = l.split()
-            if len(parts) >= 8 and parts[7] == "1":
-                try:
-                    near.add(int(parts[1]))
-                except ValueError:
-                    pass
-    return near
+def _spec_open_hints(lines):
+    """Separate nearby values from definitions that cannot forward a call."""
+    near, scalar = set(), set()
+    for line in lines:
+        if line.startswith("d "):
+            parts = line.split()
+            if len(parts) >= 9 and parts[1].isdecimal():
+                idx = int(parts[1])
+                if parts[7] == "1":
+                    near.add(idx)
+                if parts[8] == "0":
+                    scalar.add(idx)
+    return near, scalar
 
 
 def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
@@ -1881,8 +1884,8 @@ class Prover:
                     #     e.g. `if mode == 0 then spec.f else spec.g`) when `carry_ks` is empty and opening
                     #     immediately unlocks a `t carry` match for the goal or closes the goal.
                     opened_wraps = set()
-                    near_goal_idxs = _parse_spec_near_goal(lines)
                     for _pass in range(64):
+                        near_goal_idxs, scalar_idxs = _spec_open_hints(lines)
                         hyps = [
                             (r[0], False, False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 0 and r[3] == 0 and r[5] == 0
@@ -1902,14 +1905,14 @@ class Prover:
                         goal_elem_fwd = [
                             (r[0], True, False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 1 and r[3] == 0 and r[4] == 0 and r[5] == 0
-                            and (r[1].startswith("__ode2_elem_") or r[1] == "f1")
+                            and r[0] not in scalar_idxs and (r[1].startswith("__ode2_elem_") or r[1] == "f1")
                             and r[0] not in opened_wraps
                         ][:4]
                         fwd_wraps = goal_elem_fwd + [
                             (r[0], True, False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
                             and not r[1].startswith("__ode2_elem_")
-                            and r[0] not in near_goal_idxs and r[0] not in opened_wraps
+                            and r[0] not in scalar_idxs and r[0] not in near_goal_idxs and r[0] not in opened_wraps
                         ][:16]
                         did_one = False
                         for hk, is_wrap, is_near, is_elem in elem_wraps + hyps + near_wraps + fwd_wraps:
@@ -1927,7 +1930,6 @@ class Prover:
                                     count = rep.count
                                     held = rep.held
                                     spec_meta = _parse_spec_meta(lines)
-                                    near_goal_idxs = _parse_spec_near_goal(lines)
                                     collapsed_n += 1
                                     did_one = True
                                     break
@@ -1987,7 +1989,6 @@ class Prover:
                                 count = rep.count
                                 held = rep.held
                                 spec_meta = _parse_spec_meta(lines)
-                                near_goal_idxs = _parse_spec_near_goal(lines)
                                 collapsed_n += 1
                                 did_one = True
                                 break

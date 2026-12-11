@@ -2384,7 +2384,7 @@ pub fn do_sym_call(
             None
         };
         let Some((is_run, w_idx, first_w, cw)) = call_b_tgt else {
-            return Err("byte-output callee out run not whole words of caller writable output".to_string());
+            return Err(format!("the {n_o}-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame"));
         };
         let mut wenv_b: HashMap<String, WVal> = HashMap::new();
         for (i, a) in c.args.iter().enumerate() {

@@ -539,6 +539,75 @@ theorem constDefNum_spec {d : Def} {vs : List SVal} {n : Int} (h : constDefNum d
         | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
           simp at h
 
+theorem leReadExpr_sound {defs : List Def} {b o : String} (hne : b ≠ o) {bs : List Nat} {off w : Nat}
+    (k : Nat) (hbs : ∀ j ≤ k, bs[off + j]? = some ((w / 256 ^ j) % 256)) :
+    Value defs [(b, .bytes bs), (o, .int off)] (leReadExpr b o k) (.int (w % 256 ^ (k + 1) : Nat)) := by
+  have hb : Value defs [(b, .bytes bs), (o, .int off)] (.name b) (.bytes bs) :=
+    Value.name (by simp [List.lookup])
+  have ho : Value defs [(b, .bytes bs), (o, .int off)] (.name o) (.int off) :=
+    Value.name (by simp [List.lookup, beq_false_of_ne hne.symm])
+  induction k with
+  | zero =>
+    exact Value.index hb ho (Int.natCast_nonneg _) (by simpa only [Int.toNat_natCast, Nat.add_zero,
+      Nat.pow_zero, Nat.div_one, Nat.pow_one] using hbs 0 (Nat.le_refl _))
+  | succ k ih =>
+    have hi : Value defs [(b, .bytes bs), (o, .int off)] (.bin "+" (.name o) (.num (k+1 : Nat)))
+        (.int (off + (k+1) : Nat)) := Value.bin ho (Value.num (Int.natCast_nonneg _)) (by simp [binop])
+    have hj := Value.index hb hi (Int.natCast_nonneg _) (b := w / 256 ^ (k+1) % 256)
+      (by rw [Int.toNat_natCast]; exact hbs _ (Nat.le_refl _))
+    rw [leReadExpr, Nat.pow_succ 256 (k+1), Nat.mod_mul]
+    refine Value.bin (ih (fun j hj => hbs j (Nat.le_succ_of_le hj)))
+      (Value.bin (Value.num (Int.natCast_nonneg _)) hj (z := .int (256 ^ (k+1) * (w / 256 ^ (k+1) % 256) : Nat))
+        (by simp only [binop, Int.natCast_mul]; rfl)) (by simp only [binop, Int.natCast_add]; rfl)
+
+theorem seqRead_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {len eb : Nat} {g : String}
+    {as : List (Option SVal)} {q : Row} {b o : String} (hne : b ≠ o)
+    (hv : (SVal.seq len g as eb).valid ctx s0 ρ) (h0 : 0 ≤ ev ρ q) (hlt : (ev ρ q).toNat < len) :
+    ∃ w : Nat, w < 2 ^ (8 * eb) ∧
+      CallValue ctx s0 ρ ⟨g, as.map (·.getD (.lin q))⟩ (.int w) ∧
+      Value ctx.defs [(b, semv ctx s0 ρ (.seq len g as eb)), (o, .int (eb * ev ρ q))]
+        (leReadExpr b o (eb - 1)) (.int w) := by
+  obtain ⟨heb, _, hvals⟩ := hv
+  have hp : eb > 0 := by omega
+  let n := (ev ρ q).toNat
+  obtain ⟨w, hw, hwv⟩ := hvals n hlt
+  cases hd : findDef ctx.defs g with
+  | none => rw [hd] at hwv; cases hwv
+  | some d =>
+    simp only [hd] at hwv
+    have he : as.map (fun a => match a with | some v => semv ctx s0 ρ v | none => .int n) =
+        (semvArgs ctx s0 ρ as).map (·.getD (.int n)) := by
+      rw [semvArgs_eq, List.map_map]
+      exact List.map_congr_left fun a _ => by cases a <;> rfl
+    have hv' : Value ctx.defs (d.params.zip ((semvArgs ctx s0 ρ as).map (·.getD (.int n))))
+        d.body (.int w) := by rw [← he]; exact hwv
+    refine ⟨w, hw, ?_, ?_⟩
+    · simp only [CallValue, hd, List.map_map, semvArgs_eq] at hv' ⊢
+      have he' : (semv ctx s0 ρ ∘ fun a : Option SVal => a.getD (.lin q)) =
+          ((fun a : Option Val => a.getD (.int n)) ∘ Option.map (semv ctx s0 ρ)) := by
+        funext a; cases a <;> simp [semv, n, Int.toNat_of_nonneg h0]
+      rw [he']; exact hv'
+    · have hex : ∃ z : Nat, Value ctx.defs (d.params.zip ((semvArgs ctx s0 ρ as).map (·.getD (.int n))))
+          d.body (.int z) := ⟨w, hv'⟩
+      have hs : seqByteVal ctx.defs g (semvArgs ctx s0 ρ as) n = w := by
+        have hu := Value.unique hex.choose_spec hv'
+        injection hu with hu
+        unfold seqByteVal; simp only [hd, hex, ↓reduceDIte]; omega
+      rw [show (eb : Int) * ev ρ q = ((eb * n : Nat) : Int) by
+        simp only [n, Int.natCast_mul, Int.toNat_of_nonneg h0]]
+      simp only [semv]
+      have hpow : 256 ^ (eb - 1 + 1) = (2 : Nat) ^ (8 * eb) := by
+        rw [show eb - 1 + 1 = eb by omega, show (256 : Nat) = 2 ^ 8 by decide, Nat.pow_mul]
+      rw [← show w % 256 ^ (eb - 1 + 1) = w by rw [hpow, Nat.mod_eq_of_lt hw]]
+      apply leReadExpr_sound hne (w := w)
+      intro j hj
+      have hlt' : eb * n + j < len * eb := by
+        have hl := Nat.mul_le_mul_left eb (show n + 1 ≤ len from hlt)
+        rw [Nat.mul_succ, Nat.mul_comm eb len] at hl; omega
+      rw [List.getElem?_map, List.getElem?_eq_getElem (by simpa using hlt'), List.getElem_range,
+        Option.map_some, Nat.mul_add_div hp, Nat.div_eq_of_lt (show j < eb by omega), Nat.add_zero,
+        Nat.mul_add_mod, Nat.mod_eq_of_lt (show j < eb by omega), hs]
+
 theorem scall_sound {ctx : Ctx} {s0 : State} {f : String} {vs : List SVal} {s s' : Sym} {res : SRes} {items rest : Items}
     {ρ : Nat → Int} {st : State} (h : scall ctx f vs s items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (hb : ∀ v ∈ vs, v.bounded s.nvars) (hv : ∀ v ∈ vs, v.valid ctx s0 ρ) (env : List (String × Val)) (args : SExpr)
@@ -632,17 +701,65 @@ theorem scall_sound {ctx : Ctx} {s0 : State} {f : String} {vs : List SVal} {s s'
             (by rw [hdb]; exact Value.num hn)
         | none =>
           simp only [hc] at h
+          have hplain : ∀ (h0 : (if d.params.length == vs.length then pure (.tail ⟨f, vs⟩ none, s)
+              else refuse s!"{f} takes another number of things") items = .ok ((res, s'), rest)),
+              s' = s ∧ res.sem ctx s0 ρ env (.call f args) ∧ res.bounded s.nvars ∧ res.valid ctx s0 ρ := by
+            intro h0
+            split at h0
+            next hp =>
+              have := V.pure_ok h0
+              injection this with hp' _
+              injection hp' with e1 e2
+              subst e1 e2
+              refine ⟨rfl, ?_, hb, hv⟩
+              refine ⟨fun x => ?_, fun _ h => by cases h⟩
+              simp only [CallValue, hd]
+              exact Value.call (by simpa using hlen) (by simpa using ho) hd (by simpa using hp) ha x
+            next => exact (refuse_ok h0).elim
           split at h
-          next hp =>
-            have := V.pure_ok h
-            injection this with hp' _
-            injection hp' with e1 e2
-            subst e1 e2
-            refine ⟨rfl, ?_, hb, hv⟩
-            refine ⟨fun x => ?_, fun _ h => by cases h⟩
-            simp only [CallValue, hd]
-            exact Value.call (by simpa using hlen) (by simpa using ho) hd (by simpa using hp) ha x
-          next => exact (refuse_ok h).elim
+          next len g as eb off =>
+            split at h
+            next hcond =>
+              simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+              obtain ⟨hr, hrem⟩ := hcond
+              unfold isLeReadDef at hr
+              split at hr
+              next b o hdparams =>
+                simp only [Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq] at hr
+                obtain ⟨⟨hne, _⟩, hbody⟩ := hr
+                obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+                obtain ⟨_, _, e2, h⟩ := V.bind_ok h
+                have hp := V.pure_ok h; injection hp with hp _; injection hp with e3 e4; subst e3 e4
+                let q := (Lin.splitMod off (eb : Int)).1
+                have hq : 0 ≤ ev ρ q := entail_sound e1 ρ H.facts
+                have hl : 0 ≤ ev ρ (Lin.sub (Lin.const ((len : Int) - 1)) q) := entail_sound e2 ρ H.facts
+                simp only [ev_sub, ev_const] at hl
+                have hoff : ev ρ off = (eb : Int) * ev ρ q := by
+                  rw [ev_splitMod ρ off (eb : Int), ev_isConst hrem, Int.add_zero]
+                have hseq := hv (.seq len g as eb) (by simp)
+                obtain ⟨w, hw, hc, he⟩ := seqRead_sound hne hseq hq (by omega)
+                have hdv : Value ctx.defs env (.call f args) (.int w) := by
+                  refine (Value.call (by simpa using hlen) (by simpa using ho) hd (by simp [hdparams]) ha _).mpr ?_
+                  simp only [hdparams, hbody, List.map, List.zip, List.zipWith, semv, hoff]
+                  exact he
+                refine ⟨rfl, ⟨fun x => ⟨fun hx => Value.unique hx hdv ▸ hc, fun hx => CallValue.unique hx hc ▸ hdv⟩,
+                  fun _ hx => by cases hx; exact ⟨w, hw, hc⟩⟩, ?_, ?_⟩
+                · intro v hm
+                  obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hm
+                  cases a with
+                  | some v => exact SVal.boundedArgs_iff.mp (hb (.seq len g as eb) (by simp)) v ha
+                  | none =>
+                    change bounded s'.nvars q
+                    simp only [q, Lin.splitMod, bounded]
+                    exact Nat.le_trans (strip_length _) (by rw [List.length_map]; exact hb (.lin off) (by simp))
+                · intro v hm
+                  obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hm
+                  cases a with
+                  | some v => exact SVal.validArgs_iff.mp hseq.2.1 v ha
+                  | none => trivial
+              next => cases hr
+            next => exact hplain h
+          next => exact hplain h
 
 theorem ifx_finish {r res : SRes} {s2 s' : Sym} {r2 rest : Items}
     (h : (match r with
