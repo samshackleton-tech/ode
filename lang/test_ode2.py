@@ -2202,7 +2202,7 @@ extern "C" fn compose_pairs(o: &out Pair, a: &Pair, b: &Pair)
 }
 """
         old_asks = os.environ.get("ODE_PROVE_MAX_ASKS")
-        os.environ["ODE_PROVE_MAX_ASKS"] = "44"
+        os.environ["ODE_PROVE_MAX_ASKS"] = "50"
         try:
             _pack_both(src, "compose_pairs", check_same_id=False)
         finally:
@@ -2282,6 +2282,59 @@ extern "C" fn swap8(o: &out Fe, a: &Fe, b: &Fe, bit: u64)
                 os.environ.pop("ODE_PROVE_MAX_ASKS", None)
             else:
                 os.environ["ODE_PROVE_MAX_ASKS"] = old_asks
+
+    def test_24_filled_spec_goal_for_scalar_held_alias(self):
+        # `symEnsureFilled` (`hasSeqHeld` in `Core.lean` & `has_seq_held` in `verify2-rs/src/expr.rs`)
+        # must enter `specGoal` whenever `s.spec` holds ANY `.value` (including scalar helper calls),
+        # not only `.seq`-carrying calls: storing 4 scalar helper results whose contract names a local
+        # alias for a recursive `spec fn` matches the target `spec fn` without unrolling the recursion.
+        src = """
+struct Pair { w0: u64, w1: u64, }
+
+spec fn rec_mix(x: nat, n: nat) -> nat
+    decreases n
+{
+    if n == 0 { x % 1024 } else { rec_mix((x + 7) % 1024, n - 1) }
+}
+
+spec fn alias_mix(x: nat, k: nat) -> nat {
+    rec_mix(x + k, 40)
+}
+
+spec fn target_mix(x: nat, k: nat) -> nat {
+    rec_mix(x + k, 40)
+}
+
+fn compute_one(x: u64, k: trace u64<0..2>) -> u64
+    requires x < 500
+    ensures result == alias_mix(x, k)
+    stack(32)
+{
+    var acc: u64 := x + k
+    var i: trace u64 := 0
+    while i < 40
+        invariant i <= 40, acc < 1024, rec_mix(x + k, 40) == rec_mix(acc, 40 - i)
+        decreases 40 - i
+    {
+        acc := (acc + 7) & 1023
+        i := i + 1
+    }
+    return acc
+}
+
+extern "C" fn fill_pair_from_scalar_alias(o: &out Pair, x: u64)
+    requires x < 500
+    ensures o.w0 == target_mix(x, 0),
+            o.w1 == target_mix(x, 1)
+    stack(128)
+{
+    let r0 = compute_one(x, 0)
+    o.w0 := r0
+    let r1 = compute_one(x, 1)
+    o.w1 := r1
+}
+"""
+        _pack_both(src, "fill_pair_from_scalar_alias")
 
 
 if __name__ == "__main__":

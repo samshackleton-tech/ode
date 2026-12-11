@@ -3352,11 +3352,9 @@ pub fn wrote_elem_at(
     }
 }
 
-/// Verify `count` consecutive output elements (`elem_bytes` little-endian bytes each) in `run_name`
+/// Does `st` hold any specification call value (scalar or sequence) that `filled_bytes` can match via `expand_eq`?
 pub fn has_seq_held(st: &SymState) -> bool {
-    held_values(st).iter().any(|(c, _)| {
-        matches!(c, SpecVal::Call(_, args) if args.iter().any(|a| matches!(a, SpecVal::Seq(..))))
-    })
+    !held_values(st).is_empty()
 }
 
 /// Verify `count` consecutive elements (each `elem_bytes` little-endian bytes) of `run_name`

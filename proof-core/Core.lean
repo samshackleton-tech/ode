@@ -4025,9 +4025,9 @@ def symEnsureRange (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensu
         else if tailK == 0 then pure s
         else filled ctx (params.zip vs) x b w (Lin.const 0) 1 false (if rg.fromStart then hi - tailK else 0) tailK s
 
-/-- Does any held specification call in `s.spec` carry a local-buffer sequence (`.seq`) argument? -/
+/-- Does `s.spec` hold any specification call value (scalar or sequence) that `filled` can match via `specGoal`? -/
 def hasSeqHeld (sp : List SFact) : Bool :=
-  (heldValues sp).any fun p => p.1.args.any fun | .seq _ _ _ _ => true | _ => false
+  !(heldValues sp).isEmpty
 
 /-- `ensures RUN[lo .. hi] = f(vs)` where `f` is a list made thing by thing from `0` to `hi`, checked
 directly against the bytes known written in `s.wrote` (e.g., straight-line `unroll` output stores without

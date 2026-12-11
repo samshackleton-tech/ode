@@ -2061,8 +2061,8 @@ class Prover:
                                 continue
                             if nxt_rep.is_need("spec"):
                                 if nxt_rep.opened > 0:
-                                    if nxt_rep.count <= count and nxt_rep.held <= held:
-                                        continue                   # already-opened call with no new held value; skip without branching
+                                    if nxt_rep.count <= count and nxt_rep.held <= held and not nxt_rep.carry_ks:
+                                        continue                   # already-opened call with no new held value or carry match; skip without branching
                                     deferred.append(p_try)
                                     continue
                             if nxt_rep.is_refused and nxt_rep.raw.startswith("refused: definitions opened one inside another, too many deep"):
