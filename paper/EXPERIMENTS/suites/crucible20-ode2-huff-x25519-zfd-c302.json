@@ -1,0 +1,33 @@
+{
+  "name": "crucible20-ode2-huff-x25519-zfd-c302",
+  "description": "Ode Crucible Run 20: Controlled paired rerun of Crucible 19 on pure Ode 2.0 after landing all 10 Step 4-9 postmortem fixes in Commit 301 (nested select, write-only &out + const trace cleanliness, generalized prefix comprehensions, named consts in requires, inline fn &/&out unwrapping, fixed-array -> slice coercion, ensures result < K refinement folding, early source diagnostics, zero stale pre-2.0 hints, sharpened Quickstart + experience/v5-ode2 notes, and Haiku effort=low from R1).",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "effort_by_model": {
+    "anthropic/claude-haiku-5.5": "low"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "both",
+  "baseline": "paper/EXPERIMENTS/results-crucible19-ode2-huff-x25519-zfd-c299.json"
+}
