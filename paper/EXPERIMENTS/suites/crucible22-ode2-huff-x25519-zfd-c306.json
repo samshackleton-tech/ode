@@ -1,0 +1,33 @@
+{
+  "name": "crucible22-ode2-huff-x25519-zfd-c306",
+  "description": "Ode Crucible Run 22: Controlled paired rerun of Crucible 21 on pure Ode 2.0 after landing all 9 Commit 305 lowering, prover, diagnostic, and harness fixes (le_bytes(eb, [...]) wrapper into __ode2_elem_* + __ode2_seq_*, [u8; N] spec fn non-bare arg FrameRun lift, flattened local struct fields and consts in loop invariants/decreases, other_wraps restricted strictly to __ode2_elem_* wrappers, capability-checked inline fn ref unwrapping, local-buf prefix comprehension source check, and all 5 other-cluster classifier fixes).",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "effort_by_model": {
+    "anthropic/claude-haiku-5.5": "low"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "both",
+  "baseline": "paper/EXPERIMENTS/results-crucible21-ode2-huff-x25519-zfd-c304.json"
+}
