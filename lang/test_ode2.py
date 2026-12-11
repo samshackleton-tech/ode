@@ -2133,6 +2133,120 @@ extern "C" fn carry_step(out: &out Five, s0: u64, s1: u64, s2: u64, s3: u64, s4:
 """
         _pack_both(src, "carry_step")
 
+    def test_22_goal_elem_fwd_and_x86_call_diag_no_double_slot(self):
+        # 1. `goal_elem_fwd` in `prove.py` collapses compiler-generated goal `__ode2_elem_*` / `f1`
+        #    1-call wrappers so composed `le_bytes(8, [...])` struct helpers (`stage1(&out mid);
+        #    stage2(o, &mid)`) close in <= 44 queries instead of opening interior spec definitions.
+        # 2. `ode_tool.py` must not double-count the x86-64 8-byte `call` return-address slot
+        #    on `hl_meta["local_stack"]` (which `hl_alloc.total_stack` already includes) when
+        #    diagnosing a callee `requires` failure on an auto-stack caller.
+        src = """
+struct Pair { w0: u64, w1: u64, }
+
+spec fn mix_a(x: nat, y: nat) -> nat { (x % 1024) + (y % 1024) + ((x / 1024) % 512) }
+spec fn mix_b(x: nat, y: nat) -> nat { ((x + y) % 2048) + ((y / 2048) % 256) }
+
+spec fn s1_w(a0: nat, a1: nat, b0: nat, b1: nat, k: nat) -> nat {
+    if k == 0 { mix_a(a0, b0) + mix_b(a1, b1) }
+    else { mix_b(a0, b1) + mix_a(a1, b0) }
+}
+
+spec fn s2_w(x0: nat, x1: nat, y0: nat, y1: nat, k: nat) -> nat {
+    if k == 0 { (x0 % 4096) + (y0 % 4096) + (x1 % 256) + (y1 % 256) }
+    else { (x1 % 4096) + (y1 % 4096) + (x0 % 256) + (y0 % 256) }
+}
+
+spec fn comp_w(a0: nat, a1: nat, b0: nat, b1: nat, k: nat) -> nat {
+    s2_w(b0, b1, s1_w(a0, a1, b0, b1, 0), s1_w(a0, a1, b0, b1, 1), k)
+}
+
+fn leaf_a(x: u64, y: u64) -> u64<0..4096>
+    ensures result == mix_a(x, y)
+{
+    frame(x86_64) var t0: u64 := x & 1023
+    frame(x86_64) var t1: u64 := y & 1023
+    return t0 + t1 + ((x >> 10) & 511)
+}
+
+fn leaf_b(x: u64, y: u64) -> u64<0..4096>
+    ensures result == mix_b(x, y)
+{
+    frame(x86_64) var t: u64 := (x & 2047) + (y & 2047)
+    return (t & 2047) + ((y >> 11) & 255)
+}
+
+fn stage1(o: &out Pair, a: &Pair, b: &Pair)
+    ensures o == le_bytes(8, [s1_w(a.w0, a.w1, b.w0, b.w1, i) for i in 0..2])
+{
+    let p0 = leaf_a(a.w0, b.w0)
+    let q0 = leaf_b(a.w1, b.w1)
+    let p1 = leaf_b(a.w0, b.w1)
+    let q1 = leaf_a(a.w1, b.w0)
+    o.w0 := p0 + q0
+    o.w1 := p1 + q1
+}
+
+fn stage2(o: &out Pair, x: &Pair, y: &Pair)
+    ensures o == le_bytes(8, [s2_w(x.w0, x.w1, y.w0, y.w1, i) for i in 0..2])
+{
+    o.w0 := (x.w0 & 4095) + (y.w0 & 4095) + (x.w1 & 255) + (y.w1 & 255)
+    o.w1 := (x.w1 & 4095) + (y.w1 & 4095) + (x.w0 & 255) + (y.w0 & 255)
+}
+
+extern "C" fn compose_pairs(o: &out Pair, a: &Pair, b: &Pair)
+    ensures o == le_bytes(8, [comp_w(a.w0, a.w1, b.w0, b.w1, i) for i in 0..2])
+{
+    frame var mid: Pair
+    stage1(&out mid, a, b)
+    stage2(o, b, &mid)
+}
+"""
+        old_asks = os.environ.get("ODE_PROVE_MAX_ASKS")
+        os.environ["ODE_PROVE_MAX_ASKS"] = "44"
+        try:
+            _pack_both(src, "compose_pairs", check_same_id=False)
+        finally:
+            if old_asks is None:
+                os.environ.pop("ODE_PROVE_MAX_ASKS", None)
+            else:
+                os.environ["ODE_PROVE_MAX_ASKS"] = old_asks
+
+        # Diagnostic regression: auto-stack x86_64 caller violating callee `requires` must NOT emit
+        # false `call/bl stack budget exhausted` due to double-counting the 8-byte return-address slot.
+        import subprocess
+        src_bad_req = """
+fn callee_req(x: u64) -> u64
+    requires x < 10
+    ensures result == x
+{
+    frame(x86_64) var t: u64 := x
+    return t
+}
+
+extern "C" fn caller_bad_req(x: u64) -> u64
+    requires x < 20
+    ensures result == x
+{
+    frame(x86_64) var s: u64 := 0
+    let r = callee_req(x)
+    return r + s
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "bad_req.ode")
+            with open(p, "w") as f:
+                f.write(src_bad_req)
+            r = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "lang", "ode_tool.py"), "pack", p,
+                 "--c-abi", "--fn", "caller_bad_req", "--target", "x86_64",
+                 "--out", os.path.join(td, "b.o"), "--proof", os.path.join(td, "b.proof")],
+                capture_output=True, text=True,
+            )
+            out_txt = r.stdout + r.stderr
+            self.assertNotEqual(r.returncode, 0, out_txt)
+            self.assertNotIn("stack budget exhausted", out_txt, out_txt)
+            self.assertIn("callee `requires`", out_txt, out_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

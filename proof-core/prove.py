@@ -1862,7 +1862,13 @@ class Prover:
                             and not r[1].startswith("__ode2_elem_")
                             and r[0] in near_goal_idxs and r[0] not in opened_wraps
                         ][:24]
-                        fwd_wraps = [
+                        goal_elem_fwd = [
+                            (r[0], True, False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
+                            if r[2] == 1 and r[3] == 0 and r[4] == 0 and r[5] == 0
+                            and (r[1].startswith("__ode2_elem_") or r[1] == "f1")
+                            and r[0] not in opened_wraps
+                        ][:4]
+                        fwd_wraps = goal_elem_fwd + [
                             (r[0], True, False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
                             and not r[1].startswith("__ode2_elem_")

@@ -438,7 +438,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
             ]
             if minimal_inf:
                 extra_cl.append(f"needs({', '.join(minimal_inf)})")
-            # Total stack = local frame + max direct callee stack
+            # Total stack = local frame + max direct callee stack (hl_alloc already includes the x86-64 8 B call slot)
             dep_pairs = [(callee_stack[arch].get(dnm, 0), dnm) for dnm in deps.get(fn_rec["name"], ())]
             sub_max, sub_nm = max(dep_pairs, default=(0, None))
             local_stk = int(res["total_stack"])

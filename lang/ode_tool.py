@@ -1208,8 +1208,11 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         if re.match(r"^(?:call|bl)\s+", asm_s):
             fsz = _local_frame_bytes(info)
-            slot_b = 8 if target != "arm64" else 0
-            slot_note = "8 B return address + " if target != "arm64" else ""
+            # High-Level `hl_meta["local_stack"]` (`hl_alloc.total_stack`) already includes the
+            # x86-64 8-byte `call` return-address slot; only raw assembly frames omit it.
+            hl_has_slot = isinstance((info or {}).get("hl_meta"), dict) and bool(info["hl_meta"].get("local_stack"))
+            slot_b = 8 if (target != "arm64" and not hl_has_slot) else 0
+            slot_note = "8 B return address + " if slot_b else ""
             raw_g = (arith or {}).get("raw_goals") or []
             neg_const = any(g and len(g) >= 1 and g[0] < 0 and all(a == 0 for a in g[1:]) for g in raw_g)
             called = _called(asm_s)
