@@ -216,6 +216,7 @@ fn check_arrival(
                         && rg.args == r2.args
                         && rg.from_start == r2.from_start
                         && rg.elem_bytes == r2.elem_bytes
+                        && rg.bounds == r2.bounds
                         && plain_eq(&arr_st.facts, &rg.lo_row, &r2.lo_row)
                 }
                 None => false,
@@ -850,6 +851,48 @@ fn check_return_body(
     if let Some(ref rb) = ctx.fn_decl.ret_below {
         let ret_r = st_r.regs[&ctx.ret_reg].clone();
         entail(&st_r.facts, &r_sub(&r_const(rb - Int::one()), &ret_r), stream)?;
+    }
+    for (ob_run, ob_off, ob_sz, ob_bd) in &ctx.fn_decl.out_bounds {
+        for (o_nm, _o_reg, o_n) in &ctx.outs_list {
+            if o_nm != ob_run || ob_off + ob_sz > *o_n {
+                continue;
+            }
+            if !matches!(ob_sz, 1 | 2 | 4 | 8) {
+                return Err("outbelow width must be 1, 2, 4, or 8".to_string());
+            }
+            let mut sum_ok = Some(r_const_i64(0));
+            let mut mul = Int::one();
+            for k in 0..*ob_sz {
+                if let Some(b_row) = wrote_at_with(&st_r.facts, &st_r.wrote, o_nm, &r_const_u64((ob_off + k) as u64)) {
+                    let prev = sum_ok.take().unwrap();
+                    sum_ok = Some(r_add(&prev, &r_scale(&mul, &b_row)));
+                    mul *= 256u32;
+                } else {
+                    sum_ok = None;
+                    break;
+                }
+            }
+            if let Some(rv) = sum_ok {
+                entail(&st_r.facts, &r_sub(&r_const(ob_bd - Int::one()), &rv), stream)?;
+            } else {
+                let rg_ok = match &st_r.range {
+                    Some(rg) => {
+                        rg.run_name == *o_nm
+                            && rg.from_start
+                            && rg.elem_bytes == *ob_sz
+                            && rg.bounds.iter().any(|(o2, bd2)| o2 == ob_off && bd2 <= ob_bd)
+                            && st_r.facts.plain(&r_sub(
+                                &r_scale_i64(*ob_sz as i64, &rg.lo_row),
+                                &r_const_u64((ob_off + ob_sz) as u64),
+                            ))
+                    }
+                    None => false,
+                };
+                if !rg_ok {
+                    return Err("an output field bound (`outbelow`) was not shown at return".to_string());
+                }
+            }
+        }
     }
     if let Some(ref ret_e) = ctx.fn_decl.returns {
         let want = eval_sexpr(ctx, ret_e, &ctx.env, st_r, Some(stream))?;
@@ -2591,6 +2634,7 @@ i 8 12 .ret
             args: Vec::new(),
             from_start: true,
             elem_bytes: 1,
+            bounds: Vec::new(),
         };
         let mut first = SymState::default();
         for &r in X86_REGS {

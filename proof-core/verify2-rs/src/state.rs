@@ -127,6 +127,7 @@ pub struct FrameRun {
     pub f: String,
     pub args: Vec<Option<SpecVal>>,
     pub elem_bytes: usize,
+    pub bounds: Vec<(usize, Int)>,
 }
 
 impl FrameRun {
@@ -152,6 +153,7 @@ pub struct RangeState {
     pub args: Vec<SpecVal>,
     pub from_start: bool,
     pub elem_bytes: usize,
+    pub bounds: Vec<(usize, Int)>,
 }
 
 #[derive(Clone, Debug, Default)]

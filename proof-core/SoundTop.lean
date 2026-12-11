@@ -446,6 +446,83 @@ private theorem symEnsuresOrW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
       · exact he
       · exact hrest hpv e' m
 
+private theorem wroteLeSum_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {w : Nat} {x0 : String} {r n : Nat}
+    (H : Holds ctx s0 ρ s st) (hw : ctx.contract.outs[w]? = some (x0, r, n)) :
+    ∀ (k : Nat) (off : Nat) {rv : Row},
+      wroteLeSum s.facts s.wrote w (off : Int) k = some rv →
+      ev ρ rv = (load st.mem (s0.reg r + off) k : Int)
+  | 0, _, _, h => by
+    simp only [wroteLeSum, Option.some.injEq] at h; subst h; simp [ev_const, load]
+  | k + 1, off, rv, h => by
+    simp only [wroteLeSum] at h
+    cases hb : wroteAtWith s.facts w (Lin.const (off : Int)) s.wrote with
+    | none => simp only [hb] at h; cases h
+    | some bv =>
+      cases hr : wroteLeSum s.facts s.wrote w ((off : Int) + 1) k with
+      | none => simp only [hb, hr] at h; cases h
+      | some rest =>
+        simp only [hb, hr, Option.some.injEq] at h; subst h
+        obtain ⟨o, hm, heo⟩ := wroteAtWith_spec H.facts hb
+        obtain ⟨x', r', n', hw', _, _, hmem_b⟩ := H.wrote w o bv hm
+        rw [hw] at hw'; injection hw' with hw'; injection hw' with _ hw'; injection hw' with hr' _; subst r'
+        simp only [ev_const] at heo
+        have hev_b : ev ρ bv = ((st.mem (s0.reg r + off)).val : Int) := by
+          rw [heo, Int.toNat_natCast] at hmem_b; exact hmem_b.symm
+        have hr' : wroteLeSum s.facts s.wrote w ((off + 1 : Nat) : Int) k = some rest := by
+          simpa only [Int.natCast_add, Int.natCast_one] using hr
+        have hev_r := wroteLeSum_sound H hw k (off + 1) hr'
+        simp only [ev_add, ev_scale, hev_b, hev_r, load, Int.natCast_add, Int.natCast_mul]
+        have haddr : s0.reg r + off + 1 = s0.reg r + (off + 1) := by omega
+        rw [haddr]; omega
+
+private theorem symOutBounds_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {items rest : Items}
+    (h : symOutBounds ctx s items = .ok ((), rest)) (H : Holds ctx s0 ρ s st) :
+    ∀ x off sz bd, (x, off, sz, bd) ∈ ctx.contract.outBounds →
+      ∀ r n, (x, r, n) ∈ ctx.contract.outs → off + sz ≤ n → load st.mem (s0.reg r + off) sz < bd := by
+  intro x off sz bd hob r n hout hle
+  obtain ⟨r1, r2, h1⟩ := each_mem h (x, off, sz, bd) hob
+  obtain ⟨w, hw_lt, hw_eq⟩ := List.mem_iff_getElem.mp hout
+  have hzip_mem : ((x, r, n), w) ∈ ctx.contract.outs.zipIdx := by
+    rw [List.mem_iff_getElem]
+    exact ⟨w, by simp [hw_lt], by simp [List.getElem_zipIdx, hw_eq]⟩
+  obtain ⟨r3, r4, h2⟩ := each_mem h1 ((x, r, n), w) hzip_mem
+  have hne_f : (x != x) = false := by simp
+  have hle_t : decide (off + sz ≤ n) = true := decide_eq_true hle
+  simp only [hne_f, hle_t, Bool.false_eq_true, Bool.not_true, ↓reduceIte] at h2
+  split at h2
+  · exact (refuse_ok h2).elim
+  · next hsz =>
+    have hw_some : ctx.contract.outs[w]? = some (x, r, n) := by rw [List.getElem?_eq_getElem hw_lt, hw_eq]
+    cases hwl : wroteLeSum s.facts s.wrote w (off : Int) sz with
+    | some rv =>
+      simp only [hwl] at h2
+      have hg := entail_sound h2 ρ H.facts
+      have hev := wroteLeSum_sound H hw_some sz off hwl
+      simp only [ev_sub, ev_const, hev] at hg
+      omega
+    | none =>
+      simp only [hwl] at h2
+      cases hrg : s.range with
+      | none => simp only [hrg] at h2; exact (refuse_ok h2).elim
+      | some rg =>
+        simp only [hrg] at h2
+        split at h2
+        · next hcond =>
+          simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+          obtain ⟨⟨⟨⟨hrgw, hfs⟩, hebs⟩, hany⟩, hpl⟩ := hcond
+          obtain ⟨⟨o', bd'⟩, hbm, hpred⟩ := List.any_eq_true.mp hany
+          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hpred
+          obtain ⟨rfl, hbd_le⟩ := hpred
+          have hpl_h := plain_sound hpl ρ H.facts
+          simp only [holds_iff, ev_sub, ev_scale, ev_const] at hpl_h
+          obtain ⟨name', r', n', _, _, _, _, hw', _, _, _, _, _, _, hbounds⟩ := H.range rg hrg
+          rw [hrgw, hw_some] at hw'
+          injection hw' with hw'; injection hw' with _ hw'; injection hw' with hr' hn'; subst r' n'
+          have hlt := hbounds o' bd' hbm (by rw [hebs]; exact hle) hfs (by rw [hebs]; omega)
+          rw [hebs] at hlt
+          omega
+        · exact (refuse_ok h2).elim
+
 private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {items : Items}
     {r : Unit × Items} {ρ : Nat → Int} {st : State}
     (hsp' : s.sp = some 0) (hcs' : ∀ r ∈ ctx.contract.keeps, s.reg r = Lin.var r)
@@ -504,8 +581,9 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
     · exact symEnv_valid ctx s0 ρ ctx.contract
   obtain ⟨ρE, cE, hens⟩ := symEnsuresOrW_sound E en H wf henvB henvV henv hmem
   obtain ⟨_, rB, hrb, h⟩ := V.bind_ok h
+  obtain ⟨_, rO, hob, h⟩ := V.bind_ok h
   have habove := E.above
-  refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, ?_, ?_, (fun hpv => ⟨hens hpv, hensW hpv⟩), fun r hr => by rw [hvec]; exact H.vecIntact r (hkv' r hr), ?_⟩
+  refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, ?_, ?_, (fun hpv => ⟨hens hpv, hensW hpv⟩), fun r hr => by rw [hvec]; exact H.vecIntact r (hkv' r hr), ?_, ?_⟩
   · intro r hr
     obtain ⟨lt, ne, _⟩ := keeps_spec hr
     rw [hreg r ne]
@@ -556,6 +634,9 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
     simp only [ev_sub, ev_const] at hgb
     rw [hrax']
     omega
+  · intro x off sz bd hm r n hout hle
+    rw [hmem]
+    exact symOutBounds_sound hob cE.holds x off sz bd hm r n hout hle
 
 private theorem symReturnSplit_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (fuel : Nat)
     {s : Sym} {items : Items} {r : Unit × Items} {ρ : Nat → Int} {st : State}

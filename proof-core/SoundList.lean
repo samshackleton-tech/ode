@@ -945,7 +945,7 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
         cases hfs : rg.fromStart <;> simp only [hfs, Bool.false_eq_true, ↓reduceIte] at hg ⊢
         · simp only [ev_sub, ev_const] at hg; omega
         · simp only [ev_sub, ev_const] at hg; omega
-      obtain ⟨name', r', n', params', x', b', hi', q1, q2, heb', q3, q4, _, q5⟩ :=
+      obtain ⟨name', r', n', params', x', b', hi', q1, q2, heb', q3, q4, _, q5, _⟩ :=
         RangeHolds.agree (wf.range _ hrange).1 (wf.range _ hrange).2 c15.agree (H.range _ hrange)
       rw [← hww, hw] at q1
       injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
@@ -1430,7 +1430,7 @@ theorem symEnsureRangeEquiv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
           simp only [ev_sub, ev_const] at this; omega
         have hrg_b := wf.range rg hrange
         have hrg2 := RangeHolds.agree hrg_b.1 hrg_b.2 c12.agree (H.range rg hrange)
-        obtain ⟨name', r', n', paramsR', xR', bR', hiR', q1, q2, heb', q3, q4, qvalid, q5⟩ := hrg2
+        obtain ⟨name', r', n', paramsR', xR', bR', hiR', q1, q2, heb', q3, q4, qvalid, q5, _⟩ := hrg2
         rw [hrgw, hw] at q1
         injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
         subst q1 qn

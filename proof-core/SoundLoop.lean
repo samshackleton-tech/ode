@@ -850,7 +850,7 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
               next hsame =>
                 simp only [Bool.and_eq_true, beq_iff_eq] at hsame
                 obtain ⟨⟨⟨⟨hw', hf'⟩, hargs⟩, hfs'⟩, heb'⟩ := hsame
-                obtain ⟨name', r', n', params', x', b', hi', q1, q2, _, q3, q4, _, q5⟩ :=
+                obtain ⟨name', r', n', params', x', b', hi', q1, q2, _, q3, q4, _, q5, _⟩ :=
                   RangeHolds.agree (c13.wf.range rg hr).1 (c13.wf.range rg hr).2 c4.agree (c13.holds.range rg hr)
                 rw [hw', hw] at q1
                 injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
@@ -873,7 +873,7 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
             | some rg =>
               dsimp only
               split
-              · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, q4, _, _⟩ :=
+              · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, q4, _, _, _⟩ :=
                   RangeHolds.agree (c13.wf.range rg hr).1 (c13.wf.range rg hr).2 c4.agree (c13.holds.range rg hr)
                 exact q4
               · simp only [↓reduceIte, ev_const]; omega
@@ -892,7 +892,7 @@ theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
               next hsame =>
                 simp only [Bool.and_eq_true, beq_iff_eq] at hsame
                 obtain ⟨⟨⟨⟨hw', hf'⟩, hargs⟩, hfs'⟩, heb'⟩ := hsame
-                obtain ⟨name', r', n', params', x', b', hi', q1, q2, _, q3, q4, _, q5⟩ :=
+                obtain ⟨name', r', n', params', x', b', hi', q1, q2, _, q3, q4, _, q5, _⟩ :=
                   RangeHolds.agree (c13.wf.range rg hr).1 (c13.wf.range rg hr).2 c4.agree (c13.holds.range rg hr)
                 rw [hw', hw] at q1
                 injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
@@ -947,8 +947,9 @@ theorem supposeRange_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
       injection heach with heach
       injection heach with hp1 heach; injection heach with hp2 heach; injection heach with hp3 heach; injection heach with hp4 hp5
       subst hp1 hp2 hp3 hp4 hp5
-      refine ⟨ρ3, c13.agree, c13.mono, c13.holds.setRange ⟨w, L, fRes', vs, fromStart, ebg⟩ ?_, c13.wf.setRange ⟨w, L, fRes', vs, fromStart, ebg⟩ bL bvs⟩
-      exact ⟨run, r, n, pg, xg, bg, hig, hw, heach_g, heb_or, hin, by rw [← ea]; exact a0, rv3, fun j lej hj => hall j (by rw [ea]; exact lej) hj⟩
+      refine ⟨ρ3, c13.agree, c13.mono, c13.holds.setRange ⟨w, L, fRes', vs, fromStart, ebg, []⟩ ?_, c13.wf.setRange ⟨w, L, fRes', vs, fromStart, ebg, []⟩ bL bvs⟩
+      exact ⟨run, r, n, pg, xg, bg, hig, hw, heach_g, heb_or, hin, by rw [← ea]; exact a0, rv3,
+        (fun j lej hj => hall j (by rw [ea]; exact lej) hj), (fun _ _ m => by cases m)⟩
 
 /-- What a place says of a state of the machine there, `first` being what the verifier held when a path
 first came there and `ρs` what its unknowns then were: those unknowns are still what they were, the
@@ -1415,14 +1416,15 @@ private theorem rangeMatches_holds {ctx : Ctx} {s0 st : State} {ρ : Nat → Int
   | none => simp [rangeMatches, hsr] at hm
   | some r2 =>
     simp only [rangeMatches, hsr, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hm
-    obtain ⟨⟨⟨⟨⟨hw, hf⟩, hargs⟩, hfs⟩, heb⟩, hlo⟩ := hm
+    obtain ⟨⟨⟨⟨⟨⟨hw, hf⟩, hargs⟩, hfs⟩, heb⟩, hbounds⟩, hlo⟩ := hm
     have helo : ev ρ rg.lo = ev ρ r2.lo := by
       rcases hlo with heq | hp
       · rw [heq]
       · exact plainEq_sound hp ρ H.facts
-    obtain ⟨name, r, n, params, x, b, hi, h1, h2, heb2, h3, h4, hvalid, h5⟩ := H.range r2 hsr
+    obtain ⟨name, r, n, params, x, b, hi, h1, h2, heb2, h3, h4, hvalid, h5, h6⟩ := H.range r2 hsr
     exact ⟨name, r, n, params, x, b, hi, hw ▸ h1, hf ▸ hargs ▸ heb ▸ h2, heb ▸ heb2, heb ▸ h3, helo ▸ h4,
-      hargs ▸ hvalid, fun j hj1 hj2 => hargs ▸ heb ▸ h5 j (hfs ▸ helo ▸ hj1) hj2⟩
+      hargs ▸ hvalid, (fun j hj1 hj2 => hargs ▸ heb ▸ h5 j (hfs ▸ helo ▸ hj1) hj2),
+      (fun o bd hm hon hfs' hle => heb ▸ h6 o bd (hbounds ▸ hm) (heb ▸ hon) (hfs ▸ hfs') (heb ▸ helo ▸ hle))⟩
 
 private theorem arriveCommon_checks {ctx : Ctx} {kind again vecMsg : String} {pl : Place} {first s s1b : Sym} {items rb : Items}
     (hc : arriveCommon ctx kind again vecMsg pl first s items = .ok (s1b, rb)) :

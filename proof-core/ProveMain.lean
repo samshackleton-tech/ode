@@ -491,7 +491,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                   | some rg => rg.w == w && rg.fromStart && s1.wrote.isEmpty
                   | none => false
                 if useRangeEquiv then
-                  match symEnsureRangeEquiv ctx env s1 e w n (s1.range.getD ⟨0, Lin.const 0, "", [], true, 1⟩) f' vs it1 with
+                  match symEnsureRangeEquiv ctx env s1 e w n (s1.range.getD ⟨0, Lin.const 0, "", [], true, 1, []⟩) f' vs it1 with
                   | .error msg => .err msg
                   | .ok (s', it') =>
                     .next { st with next := it'.next, stack := .retEnsures env s' more arm64Ret :: tail }
@@ -516,6 +516,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
     | .afterRetEnsures s arm64Ret =>
       let fin : V Unit := do
         symRetBelow ctx s
+        symOutBounds ctx s
         match ctx.contract.returns with
         | none => pure ()
         | some e => do

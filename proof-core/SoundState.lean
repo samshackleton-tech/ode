@@ -653,8 +653,10 @@ def FrameRun.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (fr : FrameRun) (
   -(ctx.contract.stackAt s0 : Int) ≤ fr.off ∧ fr.off + (fr.byteLen : Int) ≤ 0 ∧
   (fr.elemBytes = 1 ∨ fr.elemBytes = 2 ∨ fr.elemBytes = 4 ∨ fr.elemBytes = 8) ∧
   (∀ v, some v ∈ fr.args → v.valid ctx s0 ρ) ∧
-  ∀ k : Nat, k < fr.len →
-    CallValue ctx s0 ρ (fr.callAt (Lin.const k)) (.int (load mem ((s0.reg RSP : Int) + fr.off + (k * fr.elemBytes : Nat)).toNat fr.elemBytes))
+  (∀ k : Nat, k < fr.len →
+    CallValue ctx s0 ρ (fr.callAt (Lin.const k)) (.int (load mem ((s0.reg RSP : Int) + fr.off + (k * fr.elemBytes : Nat)).toNat fr.elemBytes))) ∧
+  (∀ o bd, (o, bd) ∈ fr.bounds → o + fr.elemBytes ≤ fr.byteLen →
+    load mem ((s0.reg RSP : Int) + fr.off + (o : Int)).toNat fr.elemBytes < bd)
 
 def Flag.holds (ρ : Nat → Int) (set : Bool) : Flag → Prop
   | .unknown => True
@@ -670,8 +672,10 @@ def RangeHolds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (rg : RangeF) (mem : 
     eachOfStrided ctx rg.f rg.args.length = some (params, x, b, hi, rg.elemBytes) ∧
     (rg.elemBytes = 1 ∨ rg.elemBytes = 2 ∨ rg.elemBytes = 4 ∨ rg.elemBytes = 8) ∧
     hi * rg.elemBytes ≤ n ∧ 0 ≤ ev ρ rg.lo ∧ (∀ v ∈ rg.args, v.valid ctx s0 ρ) ∧
-    ∀ j : Nat, (if rg.fromStart then (j : Int) < ev ρ rg.lo else ev ρ rg.lo ≤ j) → j < hi →
-      Value ctx.defs ((x, .int j) :: params.zip (rg.args.map (semv ctx s0 ρ))) b (.int (load mem (s0.reg r + j * rg.elemBytes) rg.elemBytes))
+    (∀ j : Nat, (if rg.fromStart then (j : Int) < ev ρ rg.lo else ev ρ rg.lo ≤ j) → j < hi →
+      Value ctx.defs ((x, .int j) :: params.zip (rg.args.map (semv ctx s0 ρ))) b (.int (load mem (s0.reg r + j * rg.elemBytes) rg.elemBytes))) ∧
+    (∀ o bd, (o, bd) ∈ rg.bounds → o + rg.elemBytes ≤ n → rg.fromStart = true → ((o + rg.elemBytes : Nat) : Int) ≤ (rg.elemBytes : Int) * ev ρ rg.lo →
+      load mem (s0.reg r + o) rg.elemBytes < bd)
 
 /-- Where the read-only data of the function's own file lies, `s0` being the state at entry. -/
 def Ctx.own (ctx : Ctx) (s0 : State) : Nat := s0.data (ctx.piece.getD 0)
@@ -1030,18 +1034,20 @@ theorem FrameRun.holds_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat �
     (hb : fr.bounded n) (a : Agree n ρ ρ') (h : fr.holds ctx s0 ρ mem) : fr.holds ctx s0 ρ' mem :=
   ⟨h.1, h.2.1, h.2.2.1,
    fun v mv => (SVal.valid_agree (hb v mv) a).mp (h.2.2.2.1 v mv),
-   fun k hk => (CallValue_agree (FrameRun.callAt_bounded hb (bounded_const n k)) a _).mp (h.2.2.2.2 k hk)⟩
+   fun k hk => (CallValue_agree (FrameRun.callAt_bounded hb (bounded_const n k)) a _).mp (h.2.2.2.2.1 k hk),
+   h.2.2.2.2.2⟩
 
 /-- What holds, holds whatever values the unknowns not yet in use are given. -/
 theorem RangeHolds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {rg : RangeF} {mem : Nat → Byte} {n : Nat}
     (bl : bounded n rg.lo) (ba : ∀ v ∈ rg.args, v.bounded n) (a : Agree n ρ ρ') (h : RangeHolds ctx s0 ρ rg mem) :
     RangeHolds ctx s0 ρ' rg mem := by
-  obtain ⟨name, r, m, params, x, b, hi, h1, h2, heb, h3, h4, hvalid, h5⟩ := h
+  obtain ⟨name, r, m, params, x, b, hi, h1, h2, heb, h3, h4, hvalid, h5, h6⟩ := h
   have el := ev_agree bl a
   have ea : rg.args.map (semv ctx s0 ρ') = rg.args.map (semv ctx s0 ρ) :=
     List.map_congr_left fun v hv => (semv_agree (ba v hv) a).symm
   refine ⟨name, r, m, params, x, b, hi, h1, h2, heb, h3, by rw [← el]; exact h4,
-    fun v hv => (SVal.valid_agree (ba v hv) a).mp (hvalid v hv), fun j lo hj => ?_⟩
+    fun v hv => (SVal.valid_agree (ba v hv) a).mp (hvalid v hv), ?_, fun o bd hm hon hfs hle => h6 o bd hm hon hfs (by rw [el]; exact hle)⟩
+  intro j lo hj
   rw [ea]
   exact h5 j (by rw [el]; exact lo) hj
 

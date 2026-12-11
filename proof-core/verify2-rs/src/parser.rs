@@ -65,6 +65,7 @@ pub struct FnDecl {
     pub requires: Vec<SExpr>,
     pub below: Vec<(String, Int)>,
     pub mbounds: Vec<(String, i64, Int)>,
+    pub reg_bounds: Vec<(String, usize, usize, Int)>,
     pub lanes: Vec<(String, String)>,
     pub atleast: Vec<(String, Int)>,
     pub aligns: Vec<(String, Int)>,
@@ -72,6 +73,7 @@ pub struct FnDecl {
     pub linpre: Vec<(Int, Vec<(String, Int)>)>,
     pub returns: Option<SExpr>,
     pub ret_below: Option<Int>,
+    pub out_bounds: Vec<(String, usize, usize, Int)>,
     pub result: Option<String>,
     pub ensures: Vec<(String, SExpr, SExpr, SExpr)>,
     pub ensuresw: Vec<(String, Option<(usize, usize)>, SExpr)>,
@@ -397,6 +399,8 @@ enum StmtRecord {
     Requires(SExpr),
     Below(String, Int),
     RetBelow(Int),
+    OutBelow(String, usize, usize, Int),
+    RBelow(String, usize, usize, Int),
     MBelow(String, i64, Int),
     Lanes(String, String),
     AtLeast(String, Int),
@@ -591,6 +595,40 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
             Ok(StmtRecord::RetBelow(rb))
         });
 
+    let outbelow_rec = kw("outbelow")
+        .ignore_then(s1.clone())
+        .ignore_then(w.clone())
+        .then_ignore(s1.clone())
+        .then(u64p.clone())
+        .then_ignore(s1.clone())
+        .then(u64p.clone())
+        .then_ignore(s1.clone())
+        .then(bi.clone())
+        .try_map(|(((nm, off), sz), bnd), span| {
+            let sz_u = sz as usize;
+            if !matches!(sz_u, 1 | 2 | 4 | 8) || !bnd.is_positive() {
+                return Err(Rich::custom(span, "invalid outbelow width or bound"));
+            }
+            Ok(StmtRecord::OutBelow(nm, off as usize, sz_u, bnd))
+        });
+
+    let rbelow_rec = kw("rbelow")
+        .ignore_then(s1.clone())
+        .ignore_then(w.clone())
+        .then_ignore(s1.clone())
+        .then(u64p.clone())
+        .then_ignore(s1.clone())
+        .then(u64p.clone())
+        .then_ignore(s1.clone())
+        .then(bi.clone())
+        .try_map(|(((nm, off), sz), bnd), span| {
+            let sz_u = sz as usize;
+            if !matches!(sz_u, 1 | 2 | 4 | 8) || !bnd.is_positive() {
+                return Err(Rich::custom(span, "invalid rbelow width or bound"));
+            }
+            Ok(StmtRecord::RBelow(nm, off as usize, sz_u, bnd))
+        });
+
     let mbelow_rec = kw("mbelow")
         .ignore_then(s1.clone())
         .ignore_then(w.clone())
@@ -728,6 +766,8 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         requires_rec.boxed(),
         below_rec.boxed(),
         retbelow_rec.boxed(),
+        outbelow_rec.boxed(),
+        rbelow_rec.boxed(),
         mbelow_rec.boxed(),
         lanes_rec.boxed(),
         atleast_rec.boxed(),
@@ -820,6 +860,8 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     StmtRecord::Requires(e) => cur.requires.push(e),
                     StmtRecord::Below(a, b) => cur.below.push((a, b)),
                     StmtRecord::RetBelow(rb) => cur.ret_below = Some(rb),
+                    StmtRecord::OutBelow(nm, off, sz, bnd) => cur.out_bounds.push((nm, off, sz, bnd)),
+                    StmtRecord::RBelow(nm, off, sz, bnd) => cur.reg_bounds.push((nm, off, sz, bnd)),
                     StmtRecord::MBelow(nm, off, bnd) => cur.mbounds.push((nm, off, bnd)),
                     StmtRecord::Lanes(a, b) => cur.lanes.push((a, b)),
                     StmtRecord::AtLeast(a, b) => cur.atleast.push((a, b)),

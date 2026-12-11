@@ -3092,13 +3092,13 @@ theorem symLoad_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} 
       · simp only [hsz, ite_true] at h
         obtain ⟨⟨v, s'⟩, _, hr, hp⟩ := V.bind_ok h
         have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2
-        exact ⟨⟨_, rfl⟩, readByte_flags hr⟩
+        simpa using (⟨⟨_, rfl⟩, readByte_flags hr⟩ : (∃ r, EV.lin v = .lin r) ∧ _)
       · rw [if_neg hsz] at h
         by_cases hszm : sz = 2 ∨ sz = 4 ∨ sz = 8
         · simp only [hszm, ite_true] at h
           obtain ⟨⟨v, s'⟩, _, hr, hp⟩ := V.bind_ok h
           have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2
-          exact ⟨⟨_, rfl⟩, readBytes_flags sz hr⟩
+          simpa using (⟨⟨_, rfl⟩, readBytes_flags sz hr⟩ : (∃ r, EV.lin v = .lin r) ∧ _)
         · rw [if_neg hszm] at h; exact (refuse_ok h).elim
     | out _ _ =>
       dsimp only at h

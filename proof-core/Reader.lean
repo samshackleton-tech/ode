@@ -103,7 +103,7 @@ def vecOrFail (name : String) : Except String Nat :=
   | some r => if r < 32 then pure r else throw s!"no vector register {name}"
   | none => throw s!"no vector register {name}"
 
-def statementKinds : List String := ["fn", "machine", "i", "arg", "returns", "retbelow", "result", "ensures", "ensuresw", "needs", "needsif", "below", "mbelow", "lanes", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "data", "piece", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "valspec", "def"]
+def statementKinds : List String := ["fn", "machine", "i", "arg", "returns", "retbelow", "outbelow", "rbelow", "result", "ensures", "ensuresw", "needs", "needsif", "below", "mbelow", "lanes", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "data", "piece", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "valspec", "def"]
 
 /-- An instruction of a function that takes addresses in its file's read-only data says which file's
 (`pieceOf` reads it). (It stands after what the row's placeholders are, which are looked up far more often.) -/
@@ -241,6 +241,18 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     | some n => if n > 0 then onLast fun g => { g with contract := { g.contract with retBelow := some n } }
                 else throw s!"cannot read {line}"
     | none => throw s!"cannot read {line}"
+  | ["outbelow", name, off, sz, n] => match off.toNat?, sz.toNat?, n.toNat? with
+    | some off, some sz, some n =>
+      if (sz == 1 || sz == 2 || sz == 4 || sz == 8) && n > 0 then
+        onLast fun g => { g with contract := { g.contract with outBounds := g.contract.outBounds ++ [(name, off, sz, n)] } }
+      else throw s!"cannot read {line}"
+    | _, _, _ => throw s!"cannot read {line}"
+  | ["rbelow", name, off, sz, n] => match off.toNat?, sz.toNat?, n.toNat? with
+    | some off, some sz, some n =>
+      if (sz == 1 || sz == 2 || sz == 4 || sz == 8) && n > 0 then
+        onLast fun g => { g with contract := { g.contract with regBounds := g.contract.regBounds ++ [(name, off, sz, n)] } }
+      else throw s!"cannot read {line}"
+    | _, _, _ => throw s!"cannot read {line}"
   | ["mbelow", name, off, n] => match off.toNat?, n.toNat? with
     | some off, some n => onLast fun g => { g with contract := { g.contract with mbounds := g.contract.mbounds ++ [(name, off, n)] } }
     | _, _ => throw s!"cannot read {line}"

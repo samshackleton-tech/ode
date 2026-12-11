@@ -355,6 +355,7 @@ structure Contract where
   args : List (String × Kind)
   returns : Option SExpr
   retBelow : Option Nat := none           -- optional strict upper bound `s'.reg c.retReg < n` on returned value (`-> u32`/`-> u8`/`returns E below N`)
+  outBounds : List (String × Nat × Nat × Nat) := []  -- (run, off, sz, n): at return, load s'.mem (s.reg r + off) sz < n
   stack : Nat
   stackBits : Option StackBits := none    -- optional logarithmic stack budget term `step * bits((arg - sub) / div)`
   decreases : Option String := none       -- argument that strictly decreases on every direct recursive self-call
@@ -368,6 +369,7 @@ structure Contract where
   bounds : List (String × Nat) := []  -- (an argument that is a number, n): the caller sees to it that the number is below n
   mbounds : List (String × Nat × Nat) := []   -- (a run of a fixed count given to read, a place in it, n): the eight bytes there,
                                       -- as one number (the lowest byte first), are below n; the caller sees to it
+  regBounds : List (String × Nat × Nat × Nat) := []  -- (run, off, sz, n): on entry, load s.mem (s.reg r + off) sz < n for `.bytesConst` run
   needsIf : List (String × String × Nat) := []   -- (what, an argument that is a number, n): the processor must have `what`
                                       -- if that argument is n. (As `needs`, it says nothing of the machine here.)
   lanes : List (String × String) := []    -- (a run of a fixed count given to read, an argument that is a number): each eight
@@ -526,6 +528,14 @@ def Contract.outs (c : Contract) : List (String × Nat × Nat) := outsIn c.args 
 
 /-- The runs of a fixed number of bytes the function may only read. -/
 def Contract.fixeds (c : Contract) : List (String × Nat × Nat) := fixedsIn c.args c.argRegs
+
+def bytesConstsIn : List (String × Kind) → List Nat → List (String × Nat × Nat)
+  | (x, .bytesConst n) :: args, r :: regs => (x, r, n) :: bytesConstsIn args regs
+  | _ :: args, _ :: regs => bytesConstsIn args regs
+  | _, _ => []
+
+/-- The byte-modeled runs of a fixed count the function may only read. -/
+def Contract.bytesConsts (c : Contract) : List (String × Nat × Nat) := bytesConstsIn c.args c.argRegs
 
 /-- The runs the function may read and may write. -/
 def Contract.inouts (c : Contract) : List (String × Nat × Nat) := inoutsIn c.args c.argRegs
@@ -717,7 +727,8 @@ def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
   (∀ x al, (x, al) ∈ c.aligns → 0 < al → ∀ r, c.regOf x = some r → s.reg r % al = 0) ∧
   (∀ x y L, (x, y, L) ∈ c.disjoint → 0 < L →
     ∀ bx lx by_ ly, c.bufSpan s x = some (bx, lx) → c.bufSpan s y = some (by_, ly) →
-      ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L)
+      ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L) ∧
+  (∀ x off sz b, (x, off, sz, b) ∈ c.regBounds → ∀ r n, (x, r, n) ∈ c.bytesConsts → off + sz ≤ n → load s.mem (s.reg r + off) sz < b)
 
 /-- Entry-value promises for every read-only `valArray` argument: for each `i < len / chunk`,
 the `elem` bytes at `r + elem * i` are the `elem / 4` words of `expr` with `idx := i`.
@@ -783,7 +794,9 @@ def Contract.post (c : Contract) (defs : List Def) (s s' : State) : Prop :=
   (∀ r, s'.reg r < M64) ∧
   (c.preVals defs s → (∀ e ∈ c.ensures, e.holds c defs s s') ∧ ∀ e ∈ c.ensuresW, e.holds c defs s s') ∧
   (∀ r ∈ c.keepsVec, s'.vec r = s.vec r) ∧
-  (∀ n, c.retBelow = some n → s'.reg c.retReg < n)
+  (∀ n, c.retBelow = some n → s'.reg c.retReg < n) ∧
+  (∀ x off sz b, (x, off, sz, b) ∈ c.outBounds →
+    ∀ r n, (x, r, n) ∈ c.outs → off + sz ≤ n → load s'.mem (s.reg r + off) sz < b)
 
 /-- Does scalar parameter `x` name the length of a declared region (`a: x bytes` or `valArray`)? -/
 def Contract.isRegionLen (c : Contract) (x : String) : Bool :=

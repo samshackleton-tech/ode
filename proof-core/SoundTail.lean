@@ -144,6 +144,7 @@ structure TailExtra (ctx : Ctx) (s0 st : State) (c : Contract) : Prop where
   disjoint : ∀ x y L, (x, y, L) ∈ c.disjoint → 0 < L →
     ∀ bx lx by_ ly, c.bufSpan st x = some (bx, lx) → c.bufSpan st y = some (by_, ly) →
       ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L
+  regBounds : ∀ x off sz b, (x, off, sz, b) ∈ c.regBounds → ∀ r n, (x, r, n) ∈ c.bytesConsts → off + sz ≤ n → load st.mem (st.reg r + off) sz < b
 
 theorem tailMbounds_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → Int} {s : Sym} {name : String}
     {c : Contract} (E : Setting ctx p s0) (T : TailOk ctx s name c) (H : Holds ctx s0 ρ s st) :
@@ -228,6 +229,74 @@ theorem tailMbounds_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat �
           exact Nat.lt_of_lt_of_le (E.mbound hmb' hfx0) hbdle
         next => exact (refuse_ok h2).elim
 
+theorem tailRegBounds_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → Int} {s : Sym} {name : String}
+    {c : Contract} (E : Setting ctx p s0) (T : TailOk ctx s name c) (H : Holds ctx s0 ρ s st)
+    {items rest : Items} (h : callRegBoundsOk ctx s 0 c items = .ok ((), rest)) :
+    ∀ x o sz bd, (x, o, sz, bd) ∈ c.regBounds → ∀ r n, (x, r, n) ∈ c.bytesConsts → o + sz ≤ n →
+      load st.mem (st.reg r + o) sz < bd := by
+  intro x o sz bd hrb r n hbc hon
+  obtain ⟨_, _, h1⟩ := each_mem h (x, o, sz, bd) hrb
+  obtain ⟨_, _, h2⟩ := each_mem h1 (x, r, n) hbc
+  simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hon, decide_true, Bool.not_true] at h2
+  have hrarg : r ∈ c.argRegs := bytesConstsIn_argRegs c.args c.argRegs x r n hbc
+  have hreg := H.reg r (T.arg_lt hrarg)
+  cases hbp : bytesConstPart ctx s r n with
+  | some p0 =>
+    obtain ⟨x0, r0, c0⟩ := p0
+    simp only [hbp] at h2
+    split at h2
+    next hany =>
+      clear h2
+      obtain ⟨⟨x', o', sz', bd'⟩, hrb0, hcond⟩ := List.any_eq_true.mp hany
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+      obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, hbd⟩ := hcond
+      obtain ⟨n0, c1, hbc0, hc, hc0, hcn0, hc1⟩ := bytesConstPart_spec hbp
+      subst hc1
+      have hrm0 : (r0, .const n0) ∈ ctx.contract.regions :=
+        bytesConstsIn_mem_regions ctx.contract ctx.contract.args ctx.contract.argRegs x' r0 n0 hbc0
+      have hr0lt : r0 < ctx.nreg := (regions_lt hrm0).1
+      obtain ⟨hfit, hapart⟩ := E.regionAt hrm0
+      have eoff := ev_isConst (ρ := ρ) hc
+      rw [ev_sub, ev_var, H.entry r0 hr0lt] at eoff
+      have hst_r : st.reg r = s0.reg r0 + c1.toNat := by omega
+      have hrb_lt : load s0.mem (s0.reg r0 + (c1.toNat + o)) sz' < bd' :=
+        E.regBound hrb0 hbc0 (by omega)
+      have hmem_eq : load st.mem (st.reg r + o) sz' = load s0.mem (s0.reg r0 + (c1.toNat + o)) sz' := by
+        rw [hst_r, Nat.add_assoc]
+        refine load_congr _ _ _ _ fun a ha1 ha2 => ?_
+        refine H.mem a ?_ ?_
+        · simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not, RegionLen.val] at hapart ⊢; omega
+        · exact E.region_notOut hrm0 (by omega) (by simp only [RegionLen.val]; omega)
+      rw [hmem_eq]; omega
+    next => exact (refuse_ok h2).elim
+  | none =>
+    simp only [hbp] at h2
+    cases hfa : frameAt s r with
+    | none => simp only [hfa] at h2; exact (refuse_ok h2).elim
+    | some cf =>
+      simp only [hfa] at h2
+      split at h2
+      next hfr =>
+        split at h2
+        next hany =>
+          obtain ⟨fr, hfrm, hfrcond⟩ := List.any_eq_true.mp hany
+          simp only [Bool.and_eq_true, beq_iff_eq] at hfrcond
+          have hfrh := H.frameRuns fr hfrm
+          have hpos : 0 < sz := by rcases hfrh.2.2.1 with h1 | h2 | h4 | h8 <;> omega
+          omega
+        next =>
+          split at h2
+          next hsz8 =>
+            have : sz = 8 := by simpa using hsz8
+            omega
+          next =>
+            split at h2
+            next hsz1 =>
+              have : sz = 1 := by simpa using hsz1
+              omega
+            next => exact (refuse_ok h2).elim
+      next => exact (refuse_ok h2).elim
+
 theorem tailPreOk_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → Int} {s : Sym} {name : String}
     {c : Contract} (E : Setting ctx p s0) (T : TailOk ctx s name c) (H : Holds ctx s0 ρ s st) {items rest items_dj rest_dj : Items}
     (h : tailPreOk ctx s c items = .ok ((), rest))
@@ -235,14 +304,16 @@ theorem tailPreOk_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → 
   unfold tailPreOk callScalarPreOk at h
   obtain ⟨_, r0, e0, h⟩ := V.bind_ok h
   obtain ⟨_, rm, em, h⟩ := V.bind_ok h
+  obtain ⟨_, rrb, erb, h⟩ := V.bind_ok h
   obtain ⟨_, r1, e1, h⟩ := V.bind_ok h
   obtain ⟨_, r2, e2, e3⟩ := V.bind_ok h
   have hg := stackFitsMAt_sound T.machine H e0
   have hmb := tailMbounds_sound E T H c.mbounds em
+  have hrb := tailRegBounds_sound E T H erb
   have hreg : ∀ r ∈ c.argRegs, (st.reg r : Int) = ev ρ (s.reg r) := fun r hr => H.reg r (T.arg_lt hr)
   have hspBound : ∀ sp', s.sp = some sp' → -(ctx.contract.stackAt s0 : Int) ≤ sp' := by
     intro sp' h'; rw [T.sp0] at h'; cases h'; omega
-  refine ⟨by omega, hmb, ?_, ?_, callAlignsOk_sound_of E H hreg c.aligns e3, callDisjointOk_sound_of E H hspBound hreg c.disjoint hdj⟩
+  refine ⟨by omega, hmb, ?_, ?_, callAlignsOk_sound_of E H hreg c.aligns e3, callDisjointOk_sound_of E H hspBound hreg c.disjoint hdj, hrb⟩
   · intro x k m r hr
     obtain ⟨_, _, he⟩ := each_mem e1 (x, k) m
     simp only [hr] at he
@@ -493,7 +564,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           fun _ _ _ m => (by rw [hfix] at m; cases m), fun x bd m r hr => ?_,
           fun _ _ _ _ _ _ m => (by rw [hfix] at m; cases m),
           fun _ _ _ _ _ ht => (by rw [tableAt_none hl] at ht; cases ht),
-          EX.atLeast, harm_align, EX.preLines, (fun _ _ _ _ _ m => (by rw [hva] at m; cases m)), EX.aligns, EX.disjoint⟩
+          EX.atLeast, harm_align, EX.preLines, (fun _ _ _ _ _ m => (by rw [hva] at m; cases m)), EX.aligns, EX.disjoint, EX.regBounds⟩
         · obtain ⟨b0, l0, hm, hlo, hhi⟩ := hregion r l m
           obtain ⟨fit, apart⟩ := E.regionAt hm
           have hlv : l.val (afterTail q st) = l.val st := by cases l <;> rfl
@@ -540,7 +611,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       obtain ⟨psmall, hkeep, hvec2⟩ := mkPre s2 post
       have pmem := post.2.2.2.1
       have pret := post.2.2.2.2.1
-      have pretb := post.2.2.2.2.2.2.2.2
+      have pretb := post.2.2.2.2.2.2.2.2.1
       have hmem2 : ∀ a, a + c.stackAt st < st.reg RSP ∨ st.reg RSP ≤ a → s2p.mem a = st.mem a := fun a ha =>
         pmem a (by rw [inFrame_afterTail]; simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega) (hno _ a)
       have Hafter := afterCall_holds c (c.stackAt st) hregs H wf hrsp (by omega) (by omega) hstack hkeep psmall hmem2 (fun x r n m => (E.outAt m).2) hdata2 hvec2
@@ -672,7 +743,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             fun _ _ _ m => (by rw [hfx] at m; cases m), fun x' bd m r' hr' => ?_,
             fun _ _ _ _ _ _ m => (by rw [hfx] at m; cases m),
             fun _ _ _ _ _ ht => (by rw [tableAt_none hl] at ht; cases ht),
-            EX.atLeast, harm_align, EX.preLines, (fun _ _ _ _ _ m => (by rw [hva] at m; cases m)), EX.aligns, EX.disjoint⟩
+            EX.atLeast, harm_align, EX.preLines, (fun _ _ _ _ _ m => (by rw [hva] at m; cases m)), EX.aligns, EX.disjoint, EX.regBounds⟩
           · obtain ⟨b', off, nn, lb, _, _, _, g1, g3, g4, g5⟩ := hregpart r' l' m
             obtain ⟨fit, apart⟩ := E.regionAt g1
             have hlv : l'.val (afterTail q st) = l'.val st := by cases l' <;> rfl
@@ -730,7 +801,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         refine ⟨hpre, hread, hwrite, fun s2 post hdata2 => ?_⟩
         let s2p := setReg s2 RSP (s0.reg RSP)
         obtain ⟨psmall, hkeep, hvec2⟩ := mkPre s2 post
-        obtain ⟨_, _, _, pmem, pret, _, hpost_ens, _, pretb⟩ := post
+        obtain ⟨_, _, _, pmem, pret, _, hpost_ens, _, pretb, poutb⟩ := post
         have hmem2 : ∀ a, a + c.stackAt st < st.reg RSP ∨ st.reg RSP ≤ a →
             a < s0.reg b + 4 * plan.first ∨ s0.reg b + 4 * (plan.first + n / 4) ≤ a → s2p.mem a = st.mem a := fun a ha hb =>
           pmem a (by rw [inFrame_afterTail]; simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega)
@@ -786,7 +857,9 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           rw [hrg_eq] at hr0
           refine outRangeOf_sound H0 wf0 how (by omega)
             (fun b0 l0 m0 => by cases l0 with | reg lr => exact (regions_lt m0).2 lr rfl | const _ => trivial)
-            hkeys hr0 (by have := E.stackAt; omega) (fun hpv => ?_)
+            hkeys hr0 (by have := E.stackAt; omega) (fun hpv => ?_) (fun o sz bd hbm hole => by
+              have := poutb run o sz bd hbm r n (by rw [houts]; exact List.mem_cons_self ..) hole
+              simp only [afterTail, hrb] at this; exact this)
           obtain ⟨d', hd', hdl', hval'⟩ := hheld hpv
           refine ⟨d', hd', hdl', ?_⟩
           rw [if_pos rfl, ← hlb] at hval'
@@ -1014,7 +1087,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             fun r' l' m => ?_, fun x' r' n' m => ?_, (by rw [houts]; exact List.Pairwise.cons (fun _ m => nomatch m) List.Pairwise.nil),
             fun x' r' n' m => ?_, fun x' bd m r' hr' => ?_, EX.mbounds,
             fun _ _ _ _ _ ht => (by rw [tableAt_none hl] at ht; cases ht),
-            EX.atLeast, harm_align, EX.preLines, (fun _ _ _ _ _ m => (by rw [hva] at m; cases m)), EX.aligns, EX.disjoint⟩
+            EX.atLeast, harm_align, EX.preLines, (fun _ _ _ _ _ m => (by rw [hva] at m; cases m)), EX.aligns, EX.disjoint, EX.regBounds⟩
           · obtain ⟨b', off, nn, lb, _, _, _, g1, g3, g4, g5⟩ := hregpart r' l' m
             obtain ⟨fit, apart⟩ := E.regionAt g1
             have hlv : l'.val (afterTail q st) = l'.val st := by cases l' <;> rfl

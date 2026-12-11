@@ -989,6 +989,11 @@ class DirectLowerer:
         base_needs = set()
         sf_groups = {}
         sf_lines = {}
+        ro_fixed_caps = {
+            p.name for p in fn.params
+            if isinstance(p.ty.base, RefType) and p.ty.base.mode == "ref"
+            and not isinstance(p.ty.base.inner.base, SliceType)
+        }
         ret_var = (fn.ret.name if (fn.ret is not None and fn.ret.name) else "result")
         ret_eq_line = None
         ret_below_from_ensures = None
@@ -1048,6 +1053,52 @@ class DirectLowerer:
         for cl in fn.contracts:
             if cl.kind == "requires":
                 for e in cl.items:
+                    if isinstance(e, BinExpr) and e.op in ("<", "<="):
+                        bd_v = eval_const_int(e.rhs, self.tm.consts, self.src)
+                        if bd_v is not None:
+                            eff_bd = bd_v + 1 if e.op == "<=" else bd_v
+                            if eff_bd > 0:
+                                # Explicit `requires p.f < B` / `<= B` on `&Struct`
+                                if isinstance(e.lhs, FieldExpr) and isinstance(e.lhs.base, IdentExpr) and e.lhs.base.name in ro_fixed_caps:
+                                    snm = e.lhs.base.name
+                                    sn = _base_struct_name(env_types[snm])
+                                    if sn and sn in self.tm.structs and e.lhs.field in self.tm.structs[sn].field_map:
+                                        fl = self.tm.structs[sn].field_map[e.lhs.field]
+                                        if fl.elem_bytes in (1, 2, 4, 8):
+                                            cl_s = (
+                                                f"requires {snm}[{fl.offset}] < {eff_bd}"
+                                                if fl.elem_bytes == 1
+                                                else f"requires {snm}.u{fl.elem_bytes * 8}({fl.offset}) < {eff_bd}"
+                                            )
+                                            if cl_s not in ocl_clauses:
+                                                ocl_clauses.append(cl_s)
+                                            continue
+                                # Explicit `requires p.u64(off) < B` / `p[off] < B` on fixed-size `&[T; N]`
+                                if (
+                                    isinstance(e.lhs, CallExpr)
+                                    and isinstance(e.lhs.callee, FieldExpr)
+                                    and isinstance(e.lhs.callee.base, IdentExpr)
+                                    and e.lhs.callee.base.name in ro_fixed_caps
+                                    and e.lhs.callee.field in ("u16", "u32", "u64")
+                                    and len(e.lhs.args) == 1
+                                ):
+                                    off_v = eval_const_int(e.lhs.args[0], self.tm.consts, self.src)
+                                    if off_v is not None and off_v >= 0:
+                                        cl_s = f"requires {e.lhs.callee.base.name}.{e.lhs.callee.field}({off_v}) < {eff_bd}"
+                                        if cl_s not in ocl_clauses:
+                                            ocl_clauses.append(cl_s)
+                                        continue
+                                if (
+                                    isinstance(e.lhs, IndexExpr)
+                                    and isinstance(e.lhs.base, IdentExpr)
+                                    and e.lhs.base.name in ro_fixed_caps
+                                ):
+                                    off_v = eval_const_int(e.lhs.idx, self.tm.consts, self.src)
+                                    if off_v is not None and off_v >= 0:
+                                        cl_s = f"requires {e.lhs.base.name}[{off_v}] < {eff_bd}"
+                                        if cl_s not in ocl_clauses:
+                                            ocl_clauses.append(cl_s)
+                                        continue
                     _check_requires_admissible(e)
                     ocl_clauses.append(f"requires {format_expr(self._rw_spec_expr(e, env_types, fold_consts=True))}")
             elif cl.kind == "reveal":
@@ -1195,6 +1246,45 @@ class DirectLowerer:
                         if lnm in out_caps or lnm in mut_caps:
                             ocl_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
                             continue
+                    if isinstance(e, BinExpr) and e.op in ("<", "<="):
+                        bd_v = eval_const_int(e.rhs, self.tm.consts, self.src)
+                        if bd_v is not None:
+                            eff_bd = bd_v + 1 if e.op == "<=" else bd_v
+                            if eff_bd > 0:
+                                # Explicit `ensures o.f < B` / `<= B` on `&out Struct`
+                                if isinstance(e.lhs, FieldExpr) and isinstance(e.lhs.base, IdentExpr) and e.lhs.base.name in out_caps:
+                                    snm = e.lhs.base.name
+                                    sn = _base_struct_name(env_types[snm])
+                                    if sn and sn in self.tm.structs and e.lhs.field in self.tm.structs[sn].field_map:
+                                        fl = self.tm.structs[sn].field_map[e.lhs.field]
+                                        if fl.elem_bytes in (1, 2, 4, 8):
+                                            if fl.elem_bytes == 1:
+                                                ocl_clauses.append(f"ensures {snm}[{fl.offset}] < {eff_bd}")
+                                            else:
+                                                ocl_clauses.append(f"ensures {snm}.u{fl.elem_bytes * 8}({fl.offset}) < {eff_bd}")
+                                            continue
+                                # Explicit `ensures o.u64(off) < B` / `o[off] < B` on `&out [T; N]`
+                                if (
+                                    isinstance(e.lhs, CallExpr)
+                                    and isinstance(e.lhs.callee, FieldExpr)
+                                    and isinstance(e.lhs.callee.base, IdentExpr)
+                                    and e.lhs.callee.base.name in out_caps
+                                    and e.lhs.callee.field in ("u16", "u32", "u64")
+                                    and len(e.lhs.args) == 1
+                                ):
+                                    off_v = eval_const_int(e.lhs.args[0], self.tm.consts, self.src)
+                                    if off_v is not None and off_v >= 0:
+                                        ocl_clauses.append(f"ensures {e.lhs.callee.base.name}.{e.lhs.callee.field}({off_v}) < {eff_bd}")
+                                        continue
+                                if (
+                                    isinstance(e.lhs, IndexExpr)
+                                    and isinstance(e.lhs.base, IdentExpr)
+                                    and e.lhs.base.name in out_caps
+                                ):
+                                    off_v = eval_const_int(e.lhs.idx, self.tm.consts, self.src)
+                                    if off_v is not None and off_v >= 0:
+                                        ocl_clauses.append(f"ensures {e.lhs.base.name}[{off_v}] < {eff_bd}")
+                                        continue
                     if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, FieldExpr) and isinstance(e.lhs.base, IdentExpr):
                         snm = e.lhs.base.name
                         if snm in out_caps or snm in mut_caps:
@@ -1210,9 +1300,44 @@ class DirectLowerer:
                             continue
                     raise Ode2LowerErr(
                         f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: "
-                        f"`ensures` requires exact equalities (`{ret_var} == EXPR`, `out == EXPR`, or field-by-field `out.field == EXPR`); "
+                        f"`ensures` requires exact equalities (`{ret_var} == EXPR`, `out == EXPR`, or field-by-field `out.field == EXPR`) "
+                        f"or output field upper bounds (`out.field < B` / `out.u64(off) < B`); "
                         f"express scalar return bounds with a refinement return type (`-> u64<0..B>`)"
                     )
+
+        # Emit automatic field upper bounds declared via refinements on `&out Struct` (`ensures`)
+        # and `&Struct` (`requires`) parameters (e.g. `struct Header { chk: u64<0..2>, ... }` or
+        # indexed `struct Fe[B: nat] { l0: u64<0..B>, ... }`).
+        for p in fn.params:
+            if (p.name in out_caps or p.name in ro_fixed_caps) and isinstance(p.ty.base, RefType) and isinstance(p.ty.base.inner.base, NamedType):
+                nt = p.ty.base.inner.base
+                if nt.name in self.tm.structs:
+                    sl = self.tm.structs[nt.name]
+                    kw = "ensures" if p.name in out_caps else "requires"
+                    env_c = dict(self.tm.consts)
+                    for ip, ia in zip(sl.idx_params, nt.idx_args):
+                        iv = eval_const_int(ia, self.tm.consts, self.src)
+                        if iv is not None:
+                            env_c[ip.name] = iv
+                    for fl in sl.fields:
+                        if fl.elem_bytes not in (1, 2, 4, 8):
+                            continue
+                        fb = fl.ty.base.base if isinstance(fl.ty.base, PredType) else fl.ty.base
+                        eff_bd = None
+                        if isinstance(fb, PrimType) and fb.name == "bool":
+                            eff_bd = 2
+                        elif isinstance(fb, IntType) and fb.hi is not None:
+                            hv = eval_const_int(fb.hi, env_c, self.src)
+                            if hv is not None:
+                                eff_bd = hv + 1 if fb.inclusive else hv
+                        if eff_bd is not None and 0 < eff_bd < (1 << (fl.elem_bytes * 8)):
+                            cl_s = (
+                                f"{kw} {p.name}[{fl.offset}] < {eff_bd}"
+                                if fl.elem_bytes == 1
+                                else f"{kw} {p.name}.u{fl.elem_bytes * 8}({fl.offset}) < {eff_bd}"
+                            )
+                            if cl_s not in ocl_clauses:
+                                ocl_clauses.append(cl_s)
 
         if fn.ret is not None and ret_eq_line is None:
             raise Ode2LowerErr(

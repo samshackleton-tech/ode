@@ -370,6 +370,13 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
                     if ln > 0: bs[-1] ^= 1
                 else:
                     bs = [rng.randint(0, 255) for _ in range(ln)]
+                for rb_nm, rb_off, rb_sz, rb_bd in (contract.get("reg_bounds") or ()):
+                    if rb_nm == name and rb_bd > 0 and rb_off + rb_sz <= ln:
+                        cur_v = sum(bs[rb_off + j] << (8 * j) for j in range(rb_sz))
+                        if cur_v >= rb_bd:
+                            clamped = (rb_bd - 1) if pat == "all_ff" else (cur_v % rb_bd)
+                            for j in range(rb_sz):
+                                bs[rb_off + j] = (clamped >> (8 * j)) & 0xFF
                 env[name] = bs
                 if name not in out_names and prev_bytes is None:
                     prev_bytes = bs
@@ -730,6 +737,19 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
                     "reason": f"output `{oname}[{diff_i}]` disagrees with contract",
                     "expected": fmt(want_list[diff_i]), "actual": fmt(got_list[diff_i]),
                 }
+
+        for ob_nm, ob_off, ob_sz, ob_bd in (contract.get("out_bounds") or ()):
+            if ob_nm not in buf_info:
+                continue
+            addr, blen, _ = buf_info[ob_nm]
+            if ob_off + ob_sz <= blen:
+                got_v = sum(fmem.get(addr + ob_off + j, 0) << (8 * j) for j in range(ob_sz))
+                if got_v >= ob_bd:
+                    return {
+                        "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
+                        "reason": f"output `{ob_nm}` field at +{ob_off} ({ob_sz} B) violates contract bound `< {ob_bd}`",
+                        "expected": f"< {ob_bd}", "actual": str(got_v),
+                    }
 
         # 5. Check no read-only input buffer was overwritten
         for name, (addr, blen, _) in buf_info.items():

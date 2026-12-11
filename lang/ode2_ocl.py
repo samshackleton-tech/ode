@@ -320,6 +320,9 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
     ref_params = []
     out_caps = set()
     mut_caps = set()
+    ro_bytes_caps = set()
+    out_bounds = []
+    reg_bounds = []
 
     # Word-mode contract if any `&mut [u32; N]` param exists, OR an `&out [u32; N]` ensures a `[u32; N]` word-mode spec fn (not `le_bytes`).
     has_word_out = any(
@@ -367,6 +370,8 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
                     args.append((p.name, f"{n} u32"))
                 else:
                     args.append((p.name, f"{n * eb} bytes"))
+                    if b.mode == "ref":
+                        ro_bytes_caps.add(p.name)
                     al = max(p.ty.align, b.inner.align)
                     if al >= 2:
                         aligns.append((p.name, al))
@@ -417,9 +422,63 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
                         if ([bufs, gran] not in [[b, g] for b, g in disjoint]):
                             disjoint.append((bufs, gran))
                         continue
+                if isinstance(e, BinExpr) and e.op in ("<", "<="):
+                    bd_v = eval_const_int(e.rhs, consts)
+                    if bd_v is not None:
+                        eff_bd = bd_v + 1 if e.op == "<=" else bd_v
+                        if eff_bd > 0:
+                            if (
+                                isinstance(e.lhs, CallExpr)
+                                and isinstance(e.lhs.callee, FieldExpr)
+                                and isinstance(e.lhs.callee.base, IdentExpr)
+                                and e.lhs.callee.base.name in ro_bytes_caps
+                                and e.lhs.callee.field in ("u16", "u32", "u64")
+                                and len(e.lhs.args) == 1
+                            ):
+                                off_v = eval_const_int(e.lhs.args[0], consts)
+                                if off_v is not None and off_v >= 0:
+                                    sz_v = {"u16": 2, "u32": 4, "u64": 8}[e.lhs.callee.field]
+                                    reg_bounds.append((e.lhs.callee.base.name, off_v, sz_v, eff_bd))
+                                    continue
+                            if (
+                                isinstance(e.lhs, IndexExpr)
+                                and isinstance(e.lhs.base, IdentExpr)
+                                and e.lhs.base.name in ro_bytes_caps
+                            ):
+                                off_v = eval_const_int(e.lhs.idx, consts)
+                                if off_v is not None and off_v >= 0:
+                                    reg_bounds.append((e.lhs.base.name, off_v, 1, eff_bd))
+                                    continue
                 asks.append(expr_to_tuple(e, env_types, consts, slice_len_map, 64, False))
         elif cl.kind == "ensures":
             for e in cl.items:
+                if isinstance(e, BinExpr) and e.op in ("<", "<="):
+                    bd_v = eval_const_int(e.rhs, consts)
+                    if bd_v is not None:
+                        eff_bd = bd_v + 1 if e.op == "<=" else bd_v
+                        if eff_bd > 0:
+                            if (
+                                isinstance(e.lhs, CallExpr)
+                                and isinstance(e.lhs.callee, FieldExpr)
+                                and isinstance(e.lhs.callee.base, IdentExpr)
+                                and e.lhs.callee.base.name in out_caps
+                                and e.lhs.callee.field in ("u16", "u32", "u64")
+                                and len(e.lhs.args) == 1
+                            ):
+                                off_v = eval_const_int(e.lhs.args[0], consts)
+                                if off_v is not None and off_v >= 0:
+                                    sz_v = {"u16": 2, "u32": 4, "u64": 8}[e.lhs.callee.field]
+                                    out_bounds.append((e.lhs.callee.base.name, off_v, sz_v, eff_bd))
+                                    continue
+                            if (
+                                isinstance(e.lhs, IndexExpr)
+                                and isinstance(e.lhs.base, IdentExpr)
+                                and e.lhs.base.name in out_caps
+                            ):
+                                off_v = eval_const_int(e.lhs.idx, consts)
+                                if off_v is not None and off_v >= 0:
+                                    out_bounds.append((e.lhs.base.name, off_v, 1, eff_bd))
+                                    continue
                 if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr):
                     ln = e.lhs.name
                     if ln == ret_var and cd.ret is not None and returns is None:
@@ -480,7 +539,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
 
     return dict(
         args=args, asks=asks, given=[], leaves=leaves, spoils=spoils,
-        returns=returns, ret_below=ret_below, stack=stack, calls=[],
+        returns=returns, ret_below=ret_below, out_bounds=out_bounds, reg_bounds=reg_bounds, stack=stack, calls=[],
         needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
         trace=trace, trace_exprs=trace_exprs, result_dep=None,
         conditions=conditions, calling=calling,

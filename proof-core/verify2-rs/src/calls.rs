@@ -919,6 +919,100 @@ fn call_mbounds_ok(
     Ok(())
 }
 
+fn bytes_const_part(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    rn: &str,
+    n: usize,
+) -> Option<(String, usize)> {
+    let reg_row = st.regs.get(rn)?;
+    for (i, a) in ctx.fn_decl.args.iter().enumerate() {
+        if let ArgKind::BytesConst(n0) = a.kind {
+            if let Some(r0_nm) = ctx.arg_regs.get(i) {
+                if let Some(r0_row) = ctx.entry_regs.get(r0_nm) {
+                    let diff = r_sub(reg_row, r0_row);
+                    if diff.v.is_empty() && !diff.c.is_negative() {
+                        if let Some(c0) = diff.c.to_usize() {
+                            if c0 + n <= n0 {
+                                return Some((a.name.clone(), c0));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn call_reg_bounds_ok(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    sp_c: i64,
+    st: &SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    for (x, o, sz, bd) in &c.reg_bounds {
+        for (i, a) in c.args.iter().enumerate() {
+            if a.name != *x {
+                continue;
+            }
+            let ArgKind::BytesConst(n) = a.kind else {
+                continue;
+            };
+            if *o + *sz > n {
+                continue;
+            }
+            let Some(rn) = c_arg_regs.get(i) else {
+                continue;
+            };
+            if let Some((x0, c0)) = bytes_const_part(ctx, st, rn, n) {
+                if ctx.fn_decl.reg_bounds.iter().any(|(x1, o1, sz1, bd1)| {
+                    x1 == &x0 && *o1 == c0 + *o && *sz1 == *sz && bd1 <= bd
+                }) {
+                    continue;
+                }
+                return Err(
+                    "a called function bounds a field in a read-only buffer not bounded in caller"
+                        .to_string(),
+                );
+            }
+            if let Some(cf) = frame_at_reg(ctx, st, rn) {
+                let off_i = cf + (*o as i64);
+                if sp_c <= off_i && off_i + (*sz as i64) <= 0 {
+                    if st.frame_runs.iter().any(|fr| {
+                        fr.elem_bytes == *sz
+                            && fr.bounds.iter().any(|(bo, bd1)| {
+                                fr.off + (*bo as i64) == off_i
+                                    && *bo + fr.elem_bytes <= fr.byte_len()
+                                    && bd1 <= bd
+                            })
+                    }) {
+                        continue;
+                    }
+                    if *sz == 8 {
+                        if let Some((slot_r, _)) = st.stack_mem.get(&off_i) {
+                            entail(&st.facts, &r_sub(&r_const(bd - Int::one()), slot_r), stream)?;
+                            continue;
+                        }
+                    } else if *sz == 1 {
+                        if let Some(slot_r) = st.frame_b.get(&off_i) {
+                            entail(&st.facts, &r_sub(&r_const(bd - Int::one()), slot_r), stream)?;
+                            continue;
+                        }
+                    }
+                }
+            }
+            return Err(
+                "a called function bounds a field in memory not known to lie below that bound"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn val_expr_match(
     ctx: &FnCtx<'_>,
     st_m: &SymState,
@@ -1280,6 +1374,19 @@ fn frame_arg_of(
     }
 }
 
+fn out_bounds_for(out_bounds: &[(String, usize, usize, Int)], run: &str, eb: usize, n: usize) -> Vec<(usize, Int)> {
+    out_bounds
+        .iter()
+        .filter_map(|(x, o, sz, bd)| {
+            if x == run && *sz == eb && o + eb <= n {
+                Some((*o, bd.clone()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn out_range_of(
     ctx: &FnCtx<'_>,
     st: &SymState,
@@ -1288,6 +1395,8 @@ fn out_range_of(
     n: usize,
     g_nm: &str,
     keys: &[FlatKey],
+    out_bounds: &[(String, usize, usize, Int)],
+    run_o: &str,
 ) -> Option<RangeState> {
     if first_w != 0 || !ctx.val_arrays_list.is_empty() {
         return None;
@@ -1306,6 +1415,7 @@ fn out_range_of(
         args: svals,
         from_start: true,
         elem_bytes: eb,
+        bounds: out_bounds_for(out_bounds, run_o, eb, n),
     })
 }
 
@@ -1316,6 +1426,8 @@ fn frame_run_of(
     n: usize,
     g_nm: &str,
     keys: &[FlatKey],
+    out_bounds: &[(String, usize, usize, Int)],
+    run_o: &str,
 ) -> Option<FrameRun> {
     if !ctx.val_arrays_list.is_empty() {
         return None;
@@ -1354,6 +1466,7 @@ fn frame_run_of(
         f: h_nm.to_string(),
         args: fargs,
         elem_bytes: eb,
+        bounds: out_bounds_for(out_bounds, run_o, eb, n),
     })
 }
 
@@ -1918,6 +2031,7 @@ pub fn do_sym_call(
     }
     check_call_stack(ctx, c, sp_c, extra, &cenv_num, &st.facts, stream)?;
     call_mbounds_ok(ctx, c, &cruns.fixeds, sp_c, st, stream)?;
+    call_reg_bounds_ok(ctx, c, &c_arg_regs, sp_c, st, stream)?;
     for (anm, bnd) in &c.atleast {
         if let Some(v) = cenv_num.get(anm) {
             entail(&st.facts, &r_sub(v, &r_const(bnd.clone())), stream)?;
@@ -2358,14 +2472,14 @@ pub fn do_sym_call(
             None
         };
         let out_rg = if is_run {
-            out_range_of(ctx, st, w_idx, first_w, n_o, g_nm, &ks)
+            out_range_of(ctx, st, w_idx, first_w, n_o, g_nm, &ks, &c.out_bounds, run_o)
         } else {
             None
         };
         let out_tgt = if is_run {
             OutTarget::Run { w_idx, first_w, is_bytes: true }
         } else {
-            let fr = frame_run_of(ctx, st, cw, n_o, g_nm, &ks);
+            let fr = frame_run_of(ctx, st, cw, n_o, g_nm, &ks, &c.out_bounds, run_o);
             OutTarget::Frame { cw, is_bytes: true, frame_run: fr }
         };
         after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, g_nm, ks, Vec::new(), clean_out);

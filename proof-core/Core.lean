@@ -579,6 +579,7 @@ structure RangeF where
   args : List SVal
   fromStart : Bool := false
   elemBytes : Nat := 1
+  bounds : List (Nat × Nat) := []
   deriving DecidableEq, Inhabited
 
 /-- A uniform strided run stored in the caller's stack frame by a byte-ensuring call: `len` elements of
@@ -590,6 +591,7 @@ structure FrameRun where
   f : String
   args : List (Option SVal)
   elemBytes : Nat := 1
+  bounds : List (Nat × Nat) := []
   deriving DecidableEq, Inhabited
 
 abbrev FrameRun.byteLen (fr : FrameRun) : Nat := fr.len * fr.elemBytes
@@ -1357,12 +1359,23 @@ def symLoadFrameRun (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
       entail s.facts hi
       if fr.elemBytes == 1 then
         let (rv, s') := holdFrameRunBytes fr rel s size
-        pure (.lin rv, { s' with facts := rel :: hi :: s'.facts })
+        let bfacts :=
+          if size == 1 then
+            match Lin.isConst rel with
+            | some oc => fr.bounds.filterMap fun (bo, bd) =>
+                if (bo : Int) == oc then some (Lin.sub (Lin.const ((bd : Int) - 1)) rv) else none
+            | none => []
+          else []
+        pure (.lin rv, { s' with facts := bfacts ++ rel :: hi :: s'.facts })
       else if fr.elemBytes == size then
         let (q, rem) := Lin.splitMod rel (fr.elemBytes : Int)
         if Lin.isConst rem == some 0 then
           let (rv, s') := holdCallRow s (fr.callAt q) (some (256 ^ size))
-          pure (.lin rv, { s' with facts := rel :: hi :: s'.facts })
+          let bfacts := match Lin.isConst rel with
+            | some oc => fr.bounds.filterMap fun (bo, bd) =>
+                if (bo : Int) == oc then some (Lin.sub (Lin.const ((bd : Int) - 1)) rv) else none
+            | none => []
+          pure (.lin rv, { s' with facts := bfacts ++ rel :: hi :: s'.facts })
         else refuse "an unaligned read of a strided frame run"
       else refuse "a read of a strided frame run with a mismatched element width"
 
@@ -1393,6 +1406,22 @@ def symLoadFixed (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym)
     else if (size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8) ∧ !s.frameRuns.isEmpty then symLoadFrameRun s addr size
     else refuse "a read that is neither of the frame nor of a run given"
 
+/-- Entry upper-bound facts declared via `rbelow` on a fixed-size read-only byte region (`bytesConst`)
+when loaded at a constant offset with matching width. -/
+def regBoundFacts (ctx : Ctx) (r : Nat) (o v : Row) (size : Nat) : List Row :=
+  match Lin.isConst o, ctx.contract.regions[r]? with
+  | some oc, some (baseReg, .const cnt) =>
+    if 0 ≤ oc ∧ oc + (size : Int) ≤ (cnt : Int) then
+      match ctx.contract.bytesConsts.find? (fun p => p.2.1 == baseReg && p.2.2 == cnt) with
+      | some (name, _, _) =>
+        ctx.contract.regBounds.filterMap fun (x, bo, sz, bd) =>
+          if x == name && bo == oc.toNat && sz == size then
+            some (Lin.sub (Lin.const ((bd : Int) - 1)) v)
+          else none
+      | none => []
+    else []
+  | _, _ => []
+
 def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
   match locate ctx addr with
   | some (.frame c) =>
@@ -1421,10 +1450,12 @@ def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
   | some (.region r o) =>
     if size = 1 then do
       let (v, s) ← readByte ctx s r o
-      pure (.lin v, s)
+      let bf := regBoundFacts ctx r o v 1
+      pure (.lin v, { s with facts := bf ++ s.facts })
     else if size = 2 ∨ size = 4 ∨ size = 8 then do
       let (v, s) ← readBytes ctx s r o size
-      pure (.lin v, s)
+      let bf := regBoundFacts ctx r o v size
+      pure (.lin v, { s with facts := bf ++ s.facts })
     else refuse "a read of a run of bytes that is not one, two, four or eight bytes: not here yet"
   | some (.out _ _) =>
     if size = 4 ∨ size = 8 then symLoadWordScalar ctx s addr size
@@ -4973,11 +5004,42 @@ def symRetBelow (ctx : Ctx) (s : Sym) : V Unit :=
   | none => pure ()
   | some n => entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) (s.reg ctx.contract.retReg))
 
+/-- Reconstruct a `k`-byte little-endian linear value from known written bytes `s.wrote` at `(w, off)`. -/
+def wroteLeSum (facts : List Row) (wrote : List (Nat × Row × Row)) (w : Nat) (off : Int) : Nat → Option Row
+  | 0 => some (Lin.const 0)
+  | k + 1 =>
+    match wroteAtWith facts w (Lin.const off) wrote, wroteLeSum facts wrote w (off + 1) k with
+    | some b, some rest => some (Lin.add b (Lin.scale 256 rest))
+    | _, _ => none
+
+/-- Check every declared output-run field upper bound (`outbelow x off sz bd`) at return. -/
+def symOutBounds (ctx : Ctx) (s : Sym) : V Unit :=
+  each (fun (x, off, sz, bd) =>
+    each (fun (xrnw : (String × Nat × Nat) × Nat) =>
+      let ((x', _, n), w) := xrnw
+      if x' != x then pure ()
+      else if !(off + sz ≤ n) then pure ()
+      else if !(sz = 1 ∨ sz = 2 ∨ sz = 4 ∨ sz = 8) then
+        refuse "outbelow width must be 1, 2, 4, or 8"
+      else
+        match wroteLeSum s.facts s.wrote w (off : Int) sz with
+        | some rv => entail s.facts (Lin.sub (Lin.const ((bd : Int) - 1)) rv)
+        | none =>
+          match s.range with
+          | some rg =>
+            if rg.w == w && rg.fromStart && rg.elemBytes == sz &&
+               (rg.bounds.any fun (o', bd') => o' == off && bd' ≤ bd) &&
+               plain s.facts (Lin.sub (Lin.scale (sz : Int) rg.lo) (Lin.const ((off + sz : Nat) : Int))) then
+              pure ()
+            else refuse "an output field bound (`outbelow`) was not shown at return"
+          | none => refuse "an output field bound (`outbelow`) was not shown at return") ctx.contract.outs.zipIdx) ctx.contract.outBounds
+
 def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
   each (symEnsureKnown ctx s) ctx.contract.ensuresW
   let env := symEnvAfter ctx.contract s
   let s ← fold (fun s e => if symEnsureBytesW ctx s e then pure s else symEnsure ctx env s e) s ctx.contract.ensures
   symRetBelow ctx s
+  symOutBounds ctx s
   match ctx.contract.returns with
   | none => pure ()
   | some e => do
@@ -6324,10 +6386,16 @@ def listMapOption {α β : Type} (f : α → Option β) : List α → Option (Li
     | some b, some bs => some (b :: bs)
     | _, _ => none
 
+/-- Per-element output bounds from `outBounds` matching output run `run`, element width `eb`, and length `n`. -/
+def outBoundsFor (outBounds : List (String × Nat × Nat × Nat)) (run : String) (eb n : Nat) : List (Nat × Nat) :=
+  outBounds.filterMap fun (x, o, sz, bd) =>
+    if x == run && sz == eb && o + eb ≤ n then some (o, bd) else none
+
 /-- When `g(keys)` is an indexed comprehension `[h(hargs) for x in 0..hi]` or
 `le_bytes(eb, [h(hargs) for x in 0..hi])` with `hi * eb == n`, build a strided `FrameRun`
 so subsequent constant or dynamic `eb`-byte loads from `[cw, cw + n)` resolve directly to `SFact.value`. -/
-def frameRunOf (ctx : Ctx) (s : Sym) (cw : Int) (n : Nat) (g : String) (keys : List Key) : Option FrameRun :=
+def frameRunOf (ctx : Ctx) (s : Sym) (cw : Int) (n : Nat) (g : String) (keys : List Key)
+    (outBounds : List (String × Nat × Nat × Nat) := []) (run : String := "") : Option FrameRun :=
   if !ctx.contract.valArrays.isEmpty then none
   else
     match listMapOption (keyToSVal ctx s) keys with
@@ -6338,21 +6406,25 @@ def frameRunOf (ctx : Ctx) (s : Sym) (cw : Int) (n : Nat) (g : String) (keys : L
         if hi * eb == n && !own.contains h && h != "len" then
           match findDef ctx.defs h, frameArgsOf ctx x (params.zip svals) hargs with
           | some dh, some fargs =>
-            if dh.params.length == fargs.length then some ⟨cw, hi, h, fargs, eb⟩ else none
+            if dh.params.length == fargs.length then
+              some ⟨cw, hi, h, fargs, eb, outBoundsFor outBounds run eb n⟩
+            else none
           | _, _ => none
         else none
       | _ => none
 
 /-- Build a `RangeF` for a full-run byte-output call writing `n` bytes of caller output run `w` from offset 0
 when `g` is an `(each ... 0 hi)` or `(call le_bytes eb (each ... 0 hi))` comprehension with `hi * eb == n`. -/
-def outRangeOf (ctx : Ctx) (s : Sym) (w first n : Nat) (g : String) (keys : List Key) : Option RangeF :=
+def outRangeOf (ctx : Ctx) (s : Sym) (w first n : Nat) (g : String) (keys : List Key)
+    (outBounds : List (String × Nat × Nat × Nat) := []) (run : String := "") : Option RangeF :=
   if first != 0 || !ctx.contract.valArrays.isEmpty then none
   else
     match listMapOption (keyToSVal ctx s) keys with
     | none => none
     | some svals =>
       match eachOfStrided ctx g svals.length with
-      | some (_, _, _, hi, eb) => if hi * eb == n then some ⟨w, Lin.const (hi : Int), g, svals, true, eb⟩ else none
+      | some (_, _, _, hi, eb) =>
+        if hi * eb == n then some ⟨w, Lin.const (hi : Int), g, svals, true, eb, outBoundsFor outBounds run eb n⟩ else none
       | none => none
 
 /-- Plan for a byte-output call: either writing whole words of a caller output run (`out`), or writing
@@ -6400,8 +6472,8 @@ def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBP
                       if !(keys.all (Key.ok s.nvars s.tab.size)) then .error "what a called function's contract says of its arguments is not followed"
                       else if d.params.length == keys.length then
                         match tgt with
-                        | .inl (w, o) => .ok (.out ⟨w, o, n / 4, g, keys, {}, [], []⟩ (outRangeOf ctx s w o n g keys))
-                        | .inr cw => .ok (.frame cw (n / 4) g keys (frameRunOf ctx s cw n g keys))
+                        | .inl (w, o) => .ok (.out ⟨w, o, n / 4, g, keys, {}, [], []⟩ (outRangeOf ctx s w o n g keys c.outBounds run))
+                        | .inr cw => .ok (.frame cw (n / 4) g keys (frameRunOf ctx s cw n g keys c.outBounds run))
                       else .error "a called function's contract uses a definition with another number of things"
                     | none => .error "what a called function's contract says of its arguments is not followed"
                   | _, _ => .error "what a called function's contract says of its arguments is not followed"
@@ -6781,6 +6853,52 @@ def callMboundsOk (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : V Unit :=
               else refuse "a called function bounds a number outside the frame"
             | none => refuse "a called function bounds a number in memory that is not known to lie below that bound") c.fixeds) c.mbounds
 
+/-- Find a caller `.bytesConst` region containing the `n`-byte slice at `s.reg r`, returning
+`(callerName, callerBaseReg, byteOffset)`. -/
+def bytesConstPart (ctx : Ctx) (s : Sym) (r n : Nat) : Option (String × Nat × Nat) :=
+  ctx.contract.bytesConsts.findSome? fun (x0, r0, n0) =>
+    match Lin.isConst (Lin.sub (s.reg r) (Lin.var r0)) with
+    | some c => if 0 ≤ c && c + (n : Int) ≤ (n0 : Int) then some (x0, r0, c.toNat) else none
+    | none => none
+
+/-- Check callee `regBounds` (`rbelow x o sz bd`): either `x` is a sub-slice of a caller `.bytesConst`
+run carrying `rbelow x0 (c0 + o) sz bd0` with `bd0 ≤ bd`, or `x` lies in the caller's stack frame and is
+bounded via a tracked `FrameRun.bounds` entry or a known 8-byte (`s.frame`) / 1-byte (`s.frameB`) cell. -/
+def callRegBoundsOk (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : V Unit :=
+  each (fun (xob : String × Nat × Nat × Nat) =>
+    let (x, o, sz, bd) := xob
+    each (fun (xrn : String × Nat × Nat) =>
+      if xrn.1 != x then pure ()
+      else
+        let (_, r, n) := xrn
+        if !(o + sz ≤ n) then pure ()
+        else
+          match bytesConstPart ctx s r n with
+          | some (x0, _, c0) =>
+            if ctx.contract.regBounds.any fun (x', o', sz', bd') =>
+                x' == x0 && o' == c0 + o && sz' == sz && bd' ≤ bd then pure ()
+            else refuse "a called function bounds a field in a read-only buffer that is not bounded in this function's contract"
+          | none =>
+            match frameAt s r with
+            | some cf =>
+              if sp ≤ cf + (o : Int) ∧ cf + (o : Int) + (sz : Int) ≤ 0 then
+                if s.frameRuns.any (fun fr =>
+                    fr.elemBytes == sz &&
+                    fr.bounds.any fun (bo, bd') =>
+                      fr.off + (bo : Int) == cf + (o : Int) && bo + fr.elemBytes ≤ fr.byteLen && bd' ≤ bd) then
+                  pure ()
+                else if sz == 8 then
+                  match s.frame.find? (fun cell => cell.1 == cf + (o : Int)) with
+                  | some (_, row) => entail s.facts (Lin.sub (Lin.const ((bd : Int) - 1)) row)
+                  | none => refuse "a called function bounds a field in the frame that is not a known cell or bounded frame run"
+                else if sz == 1 then
+                  match s.frameB.find? (fun cell => cell.1 == cf + (o : Int)) with
+                  | some (_, row) => entail s.facts (Lin.sub (Lin.const ((bd : Int) - 1)) row)
+                  | none => refuse "a called function bounds a byte in the frame that is not a known cell or bounded frame run"
+                else refuse "a called function bounds a field in the frame that is not in a bounded frame run"
+              else refuse "a called function bounds a field outside the frame"
+            | none => refuse "a called function bounds a field in memory that is not known to lie below that bound") c.bytesConsts) c.regBounds
+
 /-- Symbolic `(baseRow, lenRow)` extent of a named buffer parameter of `c` using register map `reg`. -/
 def spanRowIn (c : Contract) (reg : Nat → Row) (name : String) : List (String × Kind) → List Nat → Option (Row × Row)
   | (n, k) :: args, r :: regs =>
@@ -6930,6 +7048,7 @@ def callPreOk (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := d
   | some sp =>
     stackFitsM ctx s sp c
     callMboundsOk ctx s sp c
+    callRegBoundsOk ctx s sp c
   callScalarPreOk ctx s c
   if ctx.selfName == some name then
     match c.decreases with
@@ -7264,6 +7383,7 @@ plus callee `mbounds`, `atLeast`, `preLines`, `aligns`, and `disjoint`. -/
 def tailPreOk (ctx : Ctx) (s : Sym) (c : Contract) : V Unit := do
   stackFitsMAt ctx s 0 0 c
   callMboundsOk ctx s 0 c
+  callRegBoundsOk ctx s 0 c
   callScalarPreOk ctx s c
 
 /-- A tail call: checks `tailFits`, `needsOf`, `symKnow`, `tailPreOk`, `symCall'`, `callDisjointOk`,
@@ -7598,7 +7718,7 @@ def rangeShown (ctx : Ctx) (p : Place) (s : Sym) : V (Option RangeF × Sym) :=
           if k < 0 || GROW < k then refuse "a place: what is written does not reach from where the place says"
           else do
             let s ← filled ctx (params.zip vs) x b w start eb false 0 k.toNat s
-            pure (some ⟨w, lo, f', vs, fromStart, eb⟩, s)
+            pure (some ⟨w, lo, f', vs, fromStart, eb, []⟩, s)
         | none => refuse "a place: where the written places begin is not known by a number from where they began before"
 
 /-- In the state that stands for every coming to the place: what the place says a loop has written is taken
@@ -7610,7 +7730,7 @@ def supposeRange (ctx : Ctx) (p : Place) (g : Sym) : V Sym :=
     let (w, _, lo, f', vs, g) ← evalRangeHeader ctx p g run lo f args
     match eachOfStrided ctx f' vs.length with
     | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
-    | some (_, _, _, _, eb) => pure { g with range := some ⟨w, lo, f', vs, fromStart, eb⟩ }
+    | some (_, _, _, _, eb) => pure { g with range := some ⟨w, lo, f', vs, fromStart, eb, []⟩ }
 
 /-- Build a generalized symbolic state from snapshot `first` at loop/join place `p`, returning `(g0, g)`. -/
 def buildGeneralPlace (ctx : Ctx) (kind : String) (p : Place) (first : Sym) : V (Sym × Sym) := do
@@ -7637,7 +7757,7 @@ def rangeMatches (facts : List Row) (firstR curR : Option RangeF) : Bool :=
   | some _, none => false
   | some r1, some r2 =>
     r1.w == r2.w && r1.f == r2.f && r1.args == r2.args && r1.fromStart == r2.fromStart &&
-    r1.elemBytes == r2.elemBytes &&
+    r1.elemBytes == r2.elemBytes && r1.bounds == r2.bounds &&
     (r1.lo == r2.lo || plainEq facts r1.lo r2.lo)
 
 /-- Shared arrival checks for loop places (`kind = "place"`) and join places (`kind = "join place"`). -/

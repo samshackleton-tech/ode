@@ -13,7 +13,7 @@ use crate::expr::{
     entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at,
     sym_low, sym_quot, sym_split, w_known_or, DEEP,
 };
-use crate::parser::{ProofStream, SExpr};
+use crate::parser::{ArgKind, ProofStream, SExpr};
 use crate::state::{FlagRel, FnCtx, FrameRun, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
@@ -400,6 +400,13 @@ fn sym_load_frame_run(
     } else {
         return Err("a read of a strided frame run with a mismatched element width".to_string());
     };
+    if fr.elem_bytes == size && rel.v.is_empty() {
+        for (bo, bd) in &fr.bounds {
+            if Int::from(*bo) == rel.c {
+                st.facts.push(r_sub(&r_const(bd - Int::one()), &rv));
+            }
+        }
+    }
     st.facts.push(rel);
     st.facts.push(hi);
     let mk = !frq_hit(ctx, st, addr, size);
@@ -2175,6 +2182,29 @@ pub fn eval_table_expr(
                         let bk_row = get_byte(bnm, &idx_k, st, Some(stream))?;
                         acc = r_add(&acc, &r_scale(&mul, &bk_row));
                         mul *= 256u32;
+                    }
+                    if idx0.v.is_empty() && !idx0.c.is_negative() {
+                        if let Some(oc) = idx0.c.to_usize() {
+                            if let Some(cnt) = ctx.fn_decl.args.iter().find_map(|a| {
+                                if a.name == *bnm {
+                                    if let ArgKind::BytesConst(n) = a.kind {
+                                        Some(n)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            }) {
+                                if oc + msz <= cnt {
+                                    for (rx, ro, rsz, rbd) in &ctx.fn_decl.reg_bounds {
+                                        if rx == bnm && *ro == oc && *rsz == msz {
+                                            st.facts.push(r_sub(&r_const(rbd - Int::one()), &acc));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     return Ok((TableVal::Row(acc), !ctx.buf_clean[bnm]));
                 }

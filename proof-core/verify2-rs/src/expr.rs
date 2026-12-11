@@ -3500,6 +3500,7 @@ pub fn suppose_range(
         args: vs,
         from_start: pw.from_start,
         elem_bytes: eb,
+        bounds: Vec::new(),
     });
     Ok(())
 }

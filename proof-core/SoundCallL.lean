@@ -1466,14 +1466,16 @@ theorem afterCallL_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     (fun fr mm => by
       obtain ⟨m1, m2⟩ := List.mem_filter.mp mm
       have m2' : sp ≤ fr.off ∧ (fr.off + (fr.byteLen : Int) ≤ c ∨ c + (n : Int) ≤ fr.off) := by simpa using m2
-      obtain ⟨hfr1, hfr2, heb, hfr_valid, hfrv⟩ := H'.frameRuns fr m1
-      refine ⟨hfr1, hfr2, heb, hfr_valid, fun k hk => ?_⟩
-      have hbound : k * fr.elemBytes + fr.elemBytes ≤ fr.byteLen := by
-        have := Nat.mul_le_mul_right fr.elemBytes (Nat.succ_le_of_lt hk)
-        simp only [FrameRun.byteLen]; rw [Nat.succ_mul] at this; exact this
-      show CallValue ctx s0 _ _ (.int (load s2.mem _ fr.elemBytes))
-      rw [load_congr _ _ _ _ (fun x hx1 hx2 => hmem x (Or.inr (by omega)) (by omega))]
-      exact hfrv k hk),
+      obtain ⟨hfr1, hfr2, heb, hfr_valid, hfrv, hfrb⟩ := H'.frameRuns fr m1
+      refine ⟨hfr1, hfr2, heb, hfr_valid, (fun k hk => ?_), (fun o bd hbm hole => ?_)⟩
+      · have hbound : k * fr.elemBytes + fr.elemBytes ≤ fr.byteLen := by
+          have := Nat.mul_le_mul_right fr.elemBytes (Nat.succ_le_of_lt hk)
+          simp only [FrameRun.byteLen]; rw [Nat.succ_mul] at this; exact this
+        show CallValue ctx s0 _ _ (.int (load s2.mem _ fr.elemBytes))
+        rw [load_congr _ _ _ _ (fun x hx1 hx2 => hmem x (Or.inr (by omega)) (by omega))]
+        exact hfrv k hk
+      · rw [load_congr _ _ _ _ (fun x hx1 hx2 => hmem x (Or.inr (by omega)) (by omega))]
+        exact hfrb o bd hbm hole),
     ?_, H'.bytes, H'.spec, ?_, ?_,
     ⟨(fun x ids h => by simp [Sym.afterCallL, Sym.afterCall] at h), ?_, ?_, fun _ _ h => nomatch h⟩, H'.known, (fun _ h => nomatch h),
     fun r hr => by
@@ -2176,7 +2178,7 @@ theorem symCallL_pre {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
   have hslot := F.slot
   have h8 : c.slot ≤ st.reg RSP := by omega
   refine ⟨afterCall_rip p q i st, ?_, ?_, ?_, hq, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, afterCall_aligned F p q, hex.preLines,
-    (fun _ _ _ _ _ m => by rw [hva] at m; cases m), hex.aligns, hex.disjoint⟩
+    (fun _ _ _ _ _ m => by rw [hva] at m; cases m), hex.aligns, hex.disjoint, hex.regBounds⟩
   · exact afterCall_small F.link H.small
   · rw [s1rsp]; omega
   · rw [s1rsp]; omega

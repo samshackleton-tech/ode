@@ -798,15 +798,15 @@ fn f(out: &out [u8; 16]) ensures out == zeros16() stack(0) {
                 "residual_ensures_ineq",
                 """
 struct Pair { a: u64, b: u64, }
-fn f(out: &out Pair) ensures out.a == 1, out.b == 2, out.a < 10 stack(0) { out.a := 1\n out.b := 2 }
+fn f(out: &out Pair) ensures out.a == 1, out.b == 2, out.a > 10 stack(0) { out.a := 1\n out.b := 2 }
 """,
-                "unsupported `ensures out.a < 10`",
+                "unsupported `ensures out.a > 10`",
             ),
             (
                 "field_read_in_requires",
                 """
 struct Pair { a: u64, b: u64, }
-fn f(p: &Pair) -> u64 requires p.a < 10 ensures result == 0 stack(0) { return 0 }
+fn f(p: &Pair, q: &Pair) -> u64 requires p.a < q.a ensures result == 0 stack(0) { return 0 }
 """,
                 "struct field read `p.a` is not allowed in `requires`",
             ),
@@ -1867,6 +1867,169 @@ extern "C" fn count_and_add(a: &out [u8; 4], s: &[trace u8], n: trace u64, col: 
             err = str(ctx.exception)
             self.assertIn("need entail", err, f"expected downstream need entail, got:\n{err[:400]}")
             self.assertIn("gs 18446744073709551615 ", err, f"expected downstream 2^64-1 overflow diag, got:\n{err[:400]}")
+
+    def test_20_out_struct_refinement_bounds(self):
+        # Symmetric `&out Struct` (`outbelow`) and `&Struct` (`rbelow`) field refinements
+        # (`u64<0..B>`, indexed `PairB[B]`, explicit `requires p.f < B` / `ensures o.f < B`)
+        # across Lean (`Core.lean`/`Sound*.lean`) and Rust (`verify2-rs`), including:
+        # 1. `&out Struct` -> sub-call propagation (`RangeF.bounds`) -> caller `FrameRun.bounds`
+        # 2. `&out PairB[16]` -> `&PairB[16]` call boundary (`callRegBoundsOk` via `FrameRun.bounds`)
+        # 3. `&PairB[16]` -> `&PairB[16]` forwarding (`bytesConstPart`)
+        # 4. manual `frame var` initialization -> `&PairB[16]` (`callRegBoundsOk` via `s.frame`)
+        src_ok = """
+struct Hdr {
+    ok: u64<0..2>,
+    chk: u64<0..2>,
+    sz: u64<0..9>,
+    val: u64,
+}
+
+struct PairB[B: nat] {
+    x: u64<0..B>,
+    y: u64<0..B>,
+}
+
+spec fn h_ok(x: nat) -> nat { if x >= 10 { 1 } else { 0 } }
+spec fn h_chk(x: nat) -> nat { if x >= 10 { (x / 4) % 2 } else { 0 } }
+spec fn h_sz(x: nat) -> nat { if x >= 10 { x % 8 } else { 0 } }
+spec fn h_val(x: nat) -> nat { if x >= 10 { x } else { 0 } }
+spec fn combo(x: nat) -> nat { h_chk(x) * 4 + h_sz(x) + (x % 16) + 1 }
+
+fn empty_hdr(o: &out Hdr)
+    ensures o.ok == 0, o.chk == 0, o.sz == 0, o.val == 0
+    stack(32)
+{
+    o.ok := 0
+    o.chk := 0
+    o.sz := 0
+    o.val := 0
+}
+
+fn parse_hdr(o: &out Hdr, x: trace u64<0..256>)
+    ensures o.ok == h_ok(x), o.chk == h_chk(x), o.sz == h_sz(x), o.val == h_val(x)
+    stack(128)
+{
+    if x < 10 {
+        empty_hdr(o)
+        return
+    }
+    o.ok := 1
+    o.chk := (x >> 2) & 1
+    o.sz := x & 7
+    o.val := x
+}
+
+fn fill_pair(p: &out PairB[16], x: trace u64<0..256>)
+    ensures p.x == x % 16, p.y == 1
+    stack(32)
+{
+    p.x := x & 15
+    p.y := 1
+}
+
+fn sum_pair_inner(p: &PairB[16]) -> u64<0..32>
+    ensures result == p.x + p.y
+    stack(32)
+{
+    return p.x + p.y
+}
+
+fn sum_pair(p: &PairB[16]) -> u64<0..32>
+    ensures result == p.x + p.y
+    stack(64)
+{
+    return sum_pair_inner(p)
+}
+
+fn use_bounds(chk: trace u64<0..2>, sz: trace u64<0..9>, ps: u64<0..32>) -> u64<0..60>
+    ensures result == chk * 4 + sz + ps
+    stack(32)
+{
+    return chk * 4 + sz + ps
+}
+
+extern "C" fn test_out_bounds(x: trace u64<0..256>) -> u64<0..60>
+    ensures result == combo(x)
+    stack(256)
+{
+    frame var hd: Hdr
+    frame var pr: PairB[16]
+    parse_hdr(&out hd, x)
+    fill_pair(&out pr, x)
+    let ps = sum_pair(&pr)
+    return use_bounds(hd.chk, hd.sz, ps)
+}
+"""
+        _pack_both(src_ok, "test_out_bounds")
+
+        # Explicit `requires p.a < 10, p.b < 10` on plain `&Struct` (forwarding via `bytesConstPart`)
+        # plus `&out Raw` (`ensures o.a < 10`) -> `&Raw` (`requires p.a < 10`) chaining!
+        src_manual = """
+struct Raw { a: u64, b: u64 }
+fn init_raw(o: &out Raw, x: trace u64<0..8>)
+    ensures o.a == x, o.b == 3, o.a < 10, o.b < 10
+    stack(32)
+{
+    o.a := x
+    o.b := 3
+}
+fn read_raw(p: &Raw) -> u64<0..20>
+    requires p.a < 10, p.b < 10
+    ensures result == p.a + p.b
+    stack(32)
+{
+    return p.a + p.b
+}
+extern "C" fn test_manual_rbelow(x: trace u64<0..8>) -> u64<0..20>
+    ensures result == x + 3
+    stack(128)
+{
+    frame var r: Raw
+    init_raw(&out r, x)
+    return read_raw(&r)
+}
+"""
+        _pack_both(src_manual, "test_manual_rbelow")
+
+        # Negative 1: violating an `&out Struct` field refinement bound (`chk := 5` with `u64<0..2>`) must be refused.
+        src_bad_out = """
+struct Tiny { chk: u64<0..2>, v: u64 }
+extern "C" fn bad_bound(o: &out Tiny)
+    ensures o.chk == 5, o.v == 0
+    stack(32)
+{
+    o.chk := 5
+    o.v := 0
+}
+"""
+        # Negative 2: passing `&Raw` with weaker bound (`p.a < 20`) to a callee requiring `p.a < 10` must be refused.
+        src_bad_in = """
+struct Raw { a: u64, b: u64 }
+fn read_raw(p: &Raw) -> u64<0..20>
+    requires p.a < 10, p.b < 10
+    ensures result == p.a + p.b
+    stack(32)
+{
+    return p.a + p.b
+}
+extern "C" fn bad_caller(r: &Raw) -> u64<0..30>
+    requires r.a < 20, r.b < 10
+    ensures result == r.a + r.b
+    stack(128)
+{
+    return read_raw(r)
+}
+"""
+        for bad_src, fnm in [(src_bad_out, "bad_bound"), (src_bad_in, "bad_caller")]:
+            with tempfile.TemporaryDirectory() as td:
+                p = os.path.join(td, "bad.ode")
+                with open(p, "w") as f:
+                    f.write(bad_src)
+                with self.assertRaises(ode_audit.PackProofError):
+                    ode_audit.pack_verified(
+                        p, out_obj=os.path.join(td, "b.o"), out_proof=os.path.join(td, "b.proof"),
+                        fn_name=fnm, target="x86_64", verifier=VERIFIER,
+                    )
 
 
 if __name__ == "__main__":
