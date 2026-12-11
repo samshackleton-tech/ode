@@ -569,7 +569,7 @@ def derive_divmod(system, limit=4000, stats=None):
             cc = check_contra(f.c[0][0])
             if cc is not None: return done(cc)
     changed, iters = True, 0
-    while changed and iters < 16:
+    while changed and iters < 32:
         changed = False; iters += 1
         for f in list(rows):
             if len(f.c) < 2: continue
@@ -742,7 +742,7 @@ def derive_divmod(system, limit=4000, stats=None):
             if not once: continue
             has_mult = any(abs(a) > 1 for _, a in p.c)
             score = (0 if len(p.c) == 1 else (1 if has_mult else 2), len(p.c))
-            s = max(once, key=lambda u: (other_mult.get(u, 0), u))
+            s = min(once, key=lambda u: (other_mult.get(u, 0), u))
             if cand is None or score < cand[0]:
                 cand = (score, p, n, s)
                 if score[0] == 0: break

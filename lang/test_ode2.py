@@ -2031,6 +2031,68 @@ extern "C" fn bad_caller(r: &Raw) -> u64<0..30>
                         fn_name=fnm, target="x86_64", verifier=VERIFIER,
                     )
 
+    def test_21_derive_divmod_carry_chain_outbelow(self):
+        # Regression for `prove.py:derive_divmod` Step 1 (`iters < 32`) + Step 2 (`min` unit-coeff
+        # substitution order): a 5-limb 51-bit carry propagation chain storing all 5 words into an
+        # `&out Five` with `w4: u64<0..=B>` requires telescoping the 8-byte store of `r4` alongside
+        # a 9-step carry chain without exploding quotient coefficients (`2^51^5`).
+        src = """
+const B: u64 = 2251799813685248
+const M: u64 = 2251799813685247
+const L: u64 = 6755399441055744
+
+struct Five {
+    w0: u64<0..B>,
+    w1: u64<0..B>,
+    w2: u64<0..B>,
+    w3: u64<0..B>,
+    w4: u64<0..=B>,
+}
+
+spec fn step51_w(s0: nat, s1: nat, s2: nat, s3: nat, s4: nat, k: nat) -> nat {
+    let t1 = s1 + (s0 / B);
+    let t2 = s2 + (t1 / B);
+    let t3 = s3 + (t2 / B);
+    let t4 = s4 + (t3 / B);
+    let r0 = (s0 % B) + 19 * (t4 / B);
+    let r1 = (t1 % B) + (r0 / B);
+    let r2 = (t2 % B) + (r1 / B);
+    let r3 = (t3 % B) + (r2 / B);
+    let r4 = (t4 % B) + (r3 / B);
+    if k == 0 { r0 % B }
+    else if k == 1 { r1 % B }
+    else if k == 2 { r2 % B }
+    else if k == 3 { r3 % B }
+    else { r4 }
+}
+
+extern "C" fn carry_step(out: &out Five, s0: u64, s1: u64, s2: u64, s3: u64, s4: u64)
+    requires s0 < L, s1 < L, s2 < L, s3 < L, s4 < L
+    ensures out.w0 == step51_w(s0, s1, s2, s3, s4, 0),
+            out.w1 == step51_w(s0, s1, s2, s3, s4, 1),
+            out.w2 == step51_w(s0, s1, s2, s3, s4, 2),
+            out.w3 == step51_w(s0, s1, s2, s3, s4, 3),
+            out.w4 == step51_w(s0, s1, s2, s3, s4, 4)
+    stack(128)
+{
+    let t1 = s1 + (s0 >> 51)
+    let t2 = s2 + (t1 >> 51)
+    let t3 = s3 + (t2 >> 51)
+    let t4 = s4 + (t3 >> 51)
+    let r0 = (s0 & M) + 19 * (t4 >> 51)
+    let r1 = (t1 & M) + (r0 >> 51)
+    let r2 = (t2 & M) + (r1 >> 51)
+    let r3 = (t3 & M) + (r2 >> 51)
+    let r4 = (t4 & M) + (r3 >> 51)
+    out.w0 := r0 & M
+    out.w1 := r1 & M
+    out.w2 := r2 & M
+    out.w3 := r3 & M
+    out.w4 := r4
+}
+"""
+        _pack_both(src, "carry_step")
+
 
 if __name__ == "__main__":
     unittest.main()
