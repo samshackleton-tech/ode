@@ -988,6 +988,7 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
 #[allow(clippy::too_many_arguments)]
 fn onward(
     ctx: &FnCtx<'_>,
+    trunk: bool,
     base_st: &SymState,
     seen: &[LoopSeen],
     jstack: &HashSet<u64>,
@@ -1016,7 +1017,7 @@ fn onward(
             suppose_range(ctx, pl, &penv2, &mut gj, stream)?;
             let mut next_jstack = jstack.clone();
             next_jstack.insert(pc);
-            explore(ctx, base_st, seen, &next_jstack, jdone, gj, pc, stream, fuel)?;
+            explore(ctx, false, base_st, seen, &next_jstack, jdone, gj, pc, stream, fuel)?;
             jdone.insert(pc, first_j);
             return Ok(());
         }
@@ -1080,15 +1081,16 @@ fn onward(
         let inner_base = pst.clone();
         let empty_jstack = HashSet::new();
         let mut inner_jdone = HashMap::new();
-        return explore(ctx, &inner_base, &next_seen, &empty_jstack, &mut inner_jdone, pst, pc, stream, fuel);
+        return explore(ctx, true, &inner_base, &next_seen, &empty_jstack, &mut inner_jdone, pst, pc, stream, fuel);
     }
 
-    explore(ctx, base_st, seen, jstack, jdone, st, pc, stream, fuel)
+    explore(ctx, trunk, base_st, seen, jstack, jdone, st, pc, stream, fuel)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn explore(
     ctx: &FnCtx<'_>,
+    trunk: bool,
     base_st: &SymState,
     seen: &[LoopSeen],
     jstack: &HashSet<u64>,
@@ -1098,6 +1100,7 @@ fn explore(
     stream: &mut ProofStream<'_>,
     mut fuel: usize,
 ) -> Result<(), String> {
+    let mut cur_base = base_st.clone();
     'step: loop {
         if fuel == 0 {
             return Err("a path longer than the verifier goes".to_string());
@@ -1130,6 +1133,9 @@ fn explore(
                     check_fact(ctx, fct, &cenv, &mut chk_st, stream)?;
                 }
             }
+        }
+        if trunk && jdone.is_empty() {
+            cur_base = st.clone();
         }
 
         let ins_toks = parse_row(row_text)?;
@@ -1208,7 +1214,7 @@ fn explore(
                                             st_w.low_clean.remove(&dst);
                                         }
                                         settle_stack_at(ctx, &mut st_w, stream)?;
-                                        onward(ctx, base_st, seen, jstack, jdone, st_w, nxt, stream, fuel)?;
+                                        onward(ctx, false, &cur_base, seen, jstack, jdone, st_w, nxt, stream, fuel)?;
                                     }
                                     let last_val = pick(last_t);
                                     st.facts.extend_rows(last_wf);
@@ -1222,7 +1228,8 @@ fn explore(
                                     }
                                     settle_stack_at(ctx, &mut st, stream)?;
                                     if ctx.proof.places.contains_key(&nxt) {
-                                        return onward(ctx, base_st, seen, jstack, jdone, st, nxt, stream, fuel);
+                                        let nxt_base = if trunk && jdone.is_empty() { st.clone() } else { cur_base.clone() };
+                                        return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, nxt, stream, fuel);
                                     }
                                     pc = nxt;
                                     continue 'step;
@@ -1528,7 +1535,7 @@ fn explore(
                             st_w.neq.push(d);
                         }
                         settle_stack_at(ctx, &mut st_w, stream)?;
-                        onward(ctx, base_st, seen, jstack, jdone, st_w, dest, stream, fuel)?;
+                        onward(ctx, false, &cur_base, seen, jstack, jdone, st_w, dest, stream, fuel)?;
                     }
                     let last_dest = if last_t == want { target } else { nxt };
                     st.facts.extend_rows(last_wf);
@@ -1537,7 +1544,8 @@ fn explore(
                     }
                     settle_stack_at(ctx, &mut st, stream)?;
                     if ctx.proof.places.contains_key(&last_dest) {
-                        return onward(ctx, base_st, seen, jstack, jdone, st, last_dest, stream, fuel);
+                        let nxt_base = if trunk && jdone.is_empty() { st.clone() } else { cur_base.clone() };
+                        return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, last_dest, stream, fuel);
                     }
                     pc = last_dest;
                     continue 'step;
@@ -1600,7 +1608,8 @@ fn explore(
 
         // If `next_pc` is a place/join, dispatch through `onward`; otherwise continue the loop flat!
         if ctx.proof.places.contains_key(&next_pc) {
-            return onward(ctx, base_st, seen, jstack, jdone, st, next_pc, stream, fuel);
+            let nxt_base = if trunk && jdone.is_empty() { st.clone() } else { cur_base.clone() };
+            return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, next_pc, stream, fuel);
         }
         pc = next_pc;
     }
@@ -1998,7 +2007,7 @@ fn verify_fn_pass(
     let base_st = state.clone();
     let empty_jstack = HashSet::new();
     let mut jdone = HashMap::new();
-    explore(&ctx, &base_st, &[], &empty_jstack, &mut jdone, state, 0, &mut stream, MAX_STEPS)?;
+    explore(&ctx, true, &base_st, &[], &empty_jstack, &mut jdone, state, 0, &mut stream, MAX_STEPS)?;
     if !stream.finished() {
         return Err("the proof says more than is asked of it".to_string());
     }

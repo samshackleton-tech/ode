@@ -35,9 +35,9 @@ inductive PlaceCont where
 
 /-- One pure continuation frame of the incremental verifier driver. -/
 inductive StepTask where
-  | instr (fuel : Nat) (base : Sym) (seen : List Seen) (jstack : List Nat) (s : Sym) (pc : Nat)
-  | afterClears (fuel : Nat) (base : Sym) (seen : List Seen) (jstack : List Nat) (s : Sym) (pc : Nat) (i : Instr)
-  | onward (fuel : Nat) (base : Sym) (seen : List Seen) (jstack : List Nat) (next : Sym × Next)
+  | instr (fuel : Nat) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat) (s : Sym) (pc : Nat)
+  | afterClears (fuel : Nat) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat) (s : Sym) (pc : Nat) (i : Instr)
+  | onward (fuel : Nat) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat) (next : Sym × Next) (isLast : Bool)
   | placeFacts (p : Place) (env : List (String × SVal)) (s : Sym) (rem : List SExpr) (cont : PlaceCont)
   | specFacts (p : Place) (env : List (String × SVal)) (s : Sym) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont)
   | specOne (fuel : Nat) (s : Sym) (goal : SFact) (p : Place) (env : List (String × SVal)) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont) (unfoldStack : List String := [])
@@ -234,7 +234,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
       .next { st with jdone := ⟨p, first⟩ :: st.jdone, stack := tail }
     | .restoreJdone saved =>
       .next { st with jdone := saved, stack := tail }
-    | .instr fuel base seen jstack s pc =>
+    | .instr fuel trunk base seen jstack s pc =>
       if fuel == 0 then .err "a path longer than the verifier goes"
       else match codeMap.get? pc with
       | none => .err s!"no instruction at {pc}"
@@ -249,8 +249,8 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             let checkTasks := checks.map fun c =>
               StepTask.placeFacts { pc := c.pc, names := c.names, keep := [], facts := c.facts, decreases := .num 0, frameVars := c.frameVars }
                 (checkEnv ctx c s') s' c.facts .checkDone
-            .next { st with next := it'.next, stack := checkTasks ++ (.afterClears (fuel - 1) base seen jstack s' pc i :: tail) }
-    | .afterClears fuel base seen jstack s pc i =>
+            .next { st with next := it'.next, stack := checkTasks ++ (.afterClears (fuel - 1) trunk base seen jstack s' pc i :: tail) }
+    | .afterClears fuel trunk base seen jstack s pc i =>
       let isSplitNext := match it.line it.next with | some (.tag "split" _) => true | _ => false
       let canChunkRet :=
         !isSplitNext && (!ctx.contract.ensures.isEmpty || ctx.contract.returns.isSome) &&
@@ -270,17 +270,23 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           | .ok ((), it') =>
             .next { st with next := it'.next, stack := .retEnsures (symEnvAfter ctx.contract s) s ctx.contract.ensures arm64Ret :: tail }
       else
+      let base' := if trunk && st.jdone.isEmpty then s else base
       match symNext ctx s i it with
       | .error msg => .err (if withPc && msg.startsWith "need entail\n" then s!"{msg}at {pc}\n" else msg)
       | .ok (nexts, it') =>
-        let tasks := nexts.map fun nx => StepTask.onward fuel base seen jstack nx
-        .next { st with next := it'.next, stack := tasks ++ tail }
-    | .onward fuel base seen jstack next =>
+        let rec mkTasks : List (Sym × Next) → List StepTask
+          | [] => []
+          | [nx] => [StepTask.onward fuel trunk base' seen jstack nx true]
+          | nx :: more => StepTask.onward fuel false base' seen jstack nx false :: mkTasks more
+        .next { st with next := it'.next, stack := mkTasks nexts ++ tail }
+    | .onward fuel trunk base seen jstack next isLast =>
+      let trunk' := if isLast && trunk && st.jdone.isEmpty then true else trunk
+      let base' := if isLast && trunk && st.jdone.isEmpty then next.1 else base
       match next.2 with
       | .returned => .next { st with stack := tail }
       | .at pc' =>
         match ctx.places.find? (fun p => p.pc == pc') with
-        | none => .next { st with stack := .instr fuel base seen jstack next.1 pc' :: tail }
+        | none => .next { st with stack := .instr fuel trunk' base' seen jstack next.1 pc' :: tail }
         | some p =>
           if p.isJoin then
             if jstack.contains pc' then
@@ -293,9 +299,9 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
               | none =>
                 .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s e.place.facts (.arriveJoin e.place) :: tail }
             | none =>
-              match joinFirst ctx base next.1 p with
+              match joinFirst ctx base' next.1 p with
               | none =>
-                let badScope := p.keep.filter fun r => !(decide (r < ctx.nreg) && decide ((next.1.reg r).coeff.length ≤ base.nvars))
+                let badScope := p.keep.filter fun r => !(decide (r < ctx.nreg) && decide ((next.1.reg r).coeff.length ≤ base'.nvars))
                 .err (match badScope with
                   | r :: _ =>
                     let rs := String.intercalate " " (badScope.map toString)
@@ -303,14 +309,14 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                   | [] =>
                     if !frameVarsPresent p.frameVars next.1 then s!"at the join place {pc'} a stack slot is not initialized"
                     else
-                      let badFScope := p.frameKeep.filter fun o => !(next.1.frame.any fun c => c.1 == o && !p.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars))
+                      let badFScope := p.frameKeep.filter fun o => !(next.1.frame.any fun c => c.1 == o && !p.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base'.nvars))
                       match badFScope with
                       | o :: _ =>
                         let os := String.intercalate " " (badFScope.map toString)
                         s!"at the join place {pc'} stack slot {o} depends on a value not in scope\nall-unkept-frame {os}"
                       | [] =>
-                        let firstTab := if p.keepVec.isEmpty then base.tab else tabPrefixBounded base.nvars next.1.tab
-                        let tabOk := p.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)
+                        let firstTab := if p.keepVec.isEmpty then base'.tab else tabPrefixBounded base'.nvars next.1.tab
+                        let tabOk := p.keepVec.isEmpty || (tabExtCheck base'.tab firstTab && tabAllOk base'.nvars firstTab)
                         let keptVec := if p.keepVec.isEmpty then [] else keptVecOf p.keepVec firstTab.arr.size next.1.vec
                         let badVScope := if !tabOk then p.keepVec else p.keepVec.filter fun r => !(keptVec.any fun kv => kv.1 == r)
                         match badVScope with
@@ -323,7 +329,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                 match checkPlaceArrival "join place" p first s "at the join place a callee-saved vector register was modified" with
                 | some msg => .err msg
                 | none =>
-                  .next { st with stack := .placeFacts p (placeEnv ctx p s) s p.facts (.genJoin fuel base seen jstack p first) :: tail }
+                  .next { st with stack := .placeFacts p (placeEnv ctx p s) s p.facts (.genJoin fuel base' seen jstack p first) :: tail }
           else
             match seen.find? (fun e => e.place.pc == pc') with
             | some e =>
@@ -543,7 +549,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         | .ok (g, it') =>
           .next { st with
             next := it'.next
-            stack := .instr fuel base seen (p'.pc :: jstack) { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } p'.pc
+            stack := .instr fuel false base seen (p'.pc :: jstack) { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } p'.pc
                      :: .pushJoin p' first :: tail }
       | .arriveLoop p' d =>
         let fin : V Unit := do
@@ -584,23 +590,23 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           let g0' := { g with q := q0 }
           let savedJdone := st.jdone
           .next { next := it'.next, jdone := [],
-                  stack := .instr fuel g0' (⟨p', d, { first with q := q0 }⟩ :: seen) [] g0' p'.pc
+                  stack := .instr fuel true g0' (⟨p', d, { first with q := q0 }⟩ :: seen) [] g0' p'.pc
                            :: .restoreJdone savedJdone :: tail }
 
 /-- Nearest enclosing instruction PC on the driver stack (used for exact source-line reporting). -/
 def nearestPc : List StepTask → Option Nat
   | [] => none
-  | .instr _ _ _ _ _ pc :: _ => some pc
-  | .afterClears _ _ _ _ _ pc _ :: _ => some pc
+  | .instr _ _ _ _ _ _ pc :: _ => some pc
+  | .afterClears _ _ _ _ _ _ pc _ :: _ => some pc
   | _ :: more => nearestPc more
 
 /-- Number of linear facts (and nearest PC) in the active symbolic state of `st`. -/
 def curFactsPc (st : DriverState) : Nat × Option Nat :=
   match st.stack with
-  | .instr _ _ _ _ s pc :: _ => (s.facts.length, some pc)
-  | .afterClears _ _ _ _ s pc _ :: _ => (s.facts.length, some pc)
-  | .onward _ _ _ _ (s, .at pc) :: _ => (s.facts.length, some pc)
-  | .onward _ _ _ _ (s, .returned) :: more => (s.facts.length, nearestPc more)
+  | .instr _ _ _ _ _ s pc :: _ => (s.facts.length, some pc)
+  | .afterClears _ _ _ _ _ s pc _ :: _ => (s.facts.length, some pc)
+  | .onward _ _ _ _ _ (s, .at pc) _ :: _ => (s.facts.length, some pc)
+  | .onward _ _ _ _ _ (s, .returned) _ :: more => (s.facts.length, nearestPc more)
   | _ => (0, none)
 
 /-- Advance from the latest checkpoint as far as `.next` steps succeed, committing a checkpoint whenever
@@ -675,7 +681,7 @@ partial def locateStep (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Arra
       let msg' := if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
       some (msg', cur.stack.head?.bind (describeTask msg'))
     | .next cur' => go cur'
-  go { next := 0, jdone := [], stack := [.instr PATH s0 [] [] s0 0, .checkFinished] }
+  go { next := 0, jdone := [], stack := [.instr PATH true s0 [] [] s0 0, .checkFinished] }
 
 /-- After `name` passes `verify`, check optional `result depends on` and any subsequent functions. -/
 def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter : List (String × Contract))
@@ -840,7 +846,7 @@ def main (args : List String) : IO UInt32 := do
     let doneAfter := (tf.name, tf.contract) :: done
 
     let s0 := entrySym ctx
-    let initState : DriverState := { next := 0, jdone := [], stack := [.instr PATH s0 [] [] s0 0, .checkFinished] }
+    let initState : DriverState := { next := 0, jdone := [], stack := [.instr PATH true s0 [] [] s0 0, .checkFinished] }
     let mut items : Array Item := tf.proof.toArray
     let mut ckpts : Array DriverState := #[initState]
     let mut batches : Array (Nat × Nat) := #[]

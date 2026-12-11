@@ -1582,25 +1582,69 @@ theorem eachState_prop {α β : Type} {P : β → Prop} {f : β → α → V β}
     | head => exact ⟨acc, mid, items, r1, hp, h1⟩
     | tail _ m => exact hmem y m
 
+theorem exploreNexts_prop {ctx : Ctx}
+    {go : Bool → Sym → List Seen → List Nat → List JoinEntry → Sym → Nat → V (List JoinEntry)}
+    {trunk : Bool} {base : Sym} {seen : List Seen} {jstack : List Nat}
+    {P : List JoinEntry → Prop} :
+    ∀ {xs : List (Sym × Next)} {jd jd' : List JoinEntry} {items rest : Items},
+    exploreNexts ctx go trunk base seen jstack jd xs items = .ok (jd', rest) →
+    P jd →
+    (∀ nx ∈ xs, ∀ acc acc' it it', P acc →
+      onward ctx false base seen jstack go acc nx it = .ok (acc', it') → P acc') →
+    (trunk = false → P jd') ∧
+    (∀ nx ∈ xs,
+      (∃ acc acc' it it', P acc ∧ onward ctx false base seen jstack go acc nx it = .ok (acc', it')) ∨
+      (trunk = true ∧ ∃ acc' it it', onward ctx true nx.1 seen jstack go [] nx it = .ok (acc', it')) ∨
+      (trunk = true ∧ ∃ acc acc' it it', P acc ∧ onward ctx true base seen jstack go acc nx it = .ok (acc', it')))
+  | [], jd, jd', items, rest, h, hp, _ => by
+    simp only [exploreNexts] at h
+    have := V.pure_ok h; injection this with h1 _; subst h1
+    exact ⟨fun _ => hp, fun _ m => nomatch m⟩
+  | [x], jd, jd', items, rest, h, hp, hstep => by
+    simp only [exploreNexts] at h
+    cases ht : trunk with
+    | false =>
+      simp only [ht, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at h
+      exact ⟨fun _ => hstep x (List.mem_cons_self ..) jd jd' items rest hp h,
+             fun y my => by
+               cases List.mem_singleton.mp my
+               exact Or.inl ⟨jd, jd', items, rest, hp, h⟩⟩
+    | true =>
+      simp only [ht, Bool.true_and] at h
+      refine ⟨(fun hc => nomatch hc), fun y my => ?_⟩
+      cases List.mem_singleton.mp my
+      split at h
+      · exact Or.inr (Or.inl ⟨rfl, jd', items, rest, h⟩)
+      · exact Or.inr (Or.inr ⟨rfl, jd, jd', items, rest, hp, h⟩)
+  | x :: y :: more, jd, jd', items, rest, h, hp, hstep => by
+    simp only [exploreNexts] at h
+    obtain ⟨mid, r1, h1, h2⟩ := V.bind_ok h
+    have hpm : P mid := hstep x (List.mem_cons_self ..) jd mid items r1 hp h1
+    obtain ⟨hpa, hmem⟩ := exploreNexts_prop h2 hpm (fun z mz => hstep z (List.mem_cons_of_mem _ mz))
+    refine ⟨hpa, fun z mz => ?_⟩
+    cases mz with
+    | head => exact Or.inl ⟨jd, mid, items, r1, hp, h1⟩
+    | tail _ m => exact hmem z m
+
 /-- The paths from a state of which what the verifier holds is so: the machine runs to the function's
 return and leaves what the contract promises, and every join place added to `jdone'` in the scope `base`
-is sound for every concrete state arriving there. -/
+is sound for every concrete state arriving there (when `trunk = false`). -/
 theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (W : CalleesMeetAt world ctx s0)
     (Kc : ctx.contract.clear world ctx.pieces s0) :
-    ∀ (fuel : Nat) {base : Sym} {seen : List Seen} {jstack : List Nat} {jdone jdone' : List JoinEntry}
+    ∀ (fuel : Nat) {trunk : Bool} {base : Sym} {seen : List Seen} {jstack : List Nat} {jdone jdone' : List JoinEntry}
       {s : Sym} {pc : Nat} {items rest : Items} {ρb : Nat → Int} {stb : State},
-    explore ctx fuel base seen jstack jdone s pc items = .ok (jdone', rest) →
+    explore ctx fuel trunk base seen jstack jdone s pc items = .ok (jdone', rest) →
     Holds ctx s0 ρb base stb → WF ctx base →
     Relied world ctx p s0 seen base.nvars ρb →
     ReliedJoin world ctx p s0 jdone base.nvars ρb →
-    ReliedJoin world ctx p s0 jdone' base.nvars ρb ∧
+    (trunk = false → ReliedJoin world ctx p s0 jdone' base.nvars ρb) ∧
     (∀ ρ st, base.nvars ≤ s.nvars → Agree base.nvars ρb ρ →
       Holds ctx s0 ρ s st → WF ctx s → st.rip = p.base + pc → MarksOk ctx s0 s.q st →
       RunsPlain world (ctx.contract.perm ctx.pieces s0) p (ctx.contract.post ctx.defs s0) st)
-  | 0, _, _, _, _, _, _, _, _, _, _, _, h, _, _, _, _ => by
+  | 0, _, _, _, _, _, _, _, _, _, _, _, _, h, _, _, _, _ => by
     simp only [explore] at h
     exact (refuse_ok h).elim
-  | fuel + 1, base, seen, jstack, jdone, jdone', s, pc, items, rest, ρb, stb, h, Hb, wfb, Tb, Jb => by
+  | fuel + 1, trunk, base, seen, jstack, jdone, jdone', s, pc, items, rest, ρb, stb, h, Hb, wfb, Tb, Jb => by
     cases hl : ctx.code.lookup pc with
     | none => simp only [explore, hl] at h; exact (refuse_ok h).elim
     | some i =>
@@ -1608,11 +1652,13 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
       obtain ⟨sc, r0, hc, h⟩ := V.bind_ok h
       obtain ⟨_, r_ck, _, h⟩ := V.bind_ok h
       obtain ⟨nexts, r1, e1, h⟩ := V.bind_ok h
-      have honward_J : ∀ nx ∈ nexts, ∀ jd jd' it it',
-          ReliedJoin world ctx p s0 jd base.nvars ρb →
-          onward ctx base seen jstack (explore ctx fuel) jd nx it = .ok (jd', it') →
-          ReliedJoin world ctx p s0 jd' base.nvars ρb := by
-        intro nx _ jd jd' it it' Jcur hbody
+      have honward_J : ∀ (bs : Sym) (ρ_bs : Nat → Int) (st_bs : State),
+          Holds ctx s0 ρ_bs bs st_bs → WF ctx bs → Relied world ctx p s0 seen bs.nvars ρ_bs →
+          ∀ nx ∈ nexts, ∀ jd jd' it it',
+          ReliedJoin world ctx p s0 jd bs.nvars ρ_bs →
+          onward ctx false bs seen jstack (explore ctx fuel) jd nx it = .ok (jd', it') →
+          ReliedJoin world ctx p s0 jd' bs.nvars ρ_bs := by
+        intro bs ρ_bs st_bs Hbs wfbs Tbs nx _ jd jd' it it' Jcur hbody
         rcases nx with ⟨snx, nxt⟩
         cases nxt with
         | returned =>
@@ -1623,7 +1669,7 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
           cases hp : ctx.places.find? (fun p => p.pc == pc') with
           | none =>
             simp only [hp] at hbody
-            exact (explore_sound E W Kc fuel hbody Hb wfb Tb Jcur).1
+            exact (explore_sound E W Kc fuel hbody Hbs wfbs Tbs Jcur).1 rfl
           | some pl =>
             simp only [hp] at hbody
             have epc : pl.pc = pc' := by simpa using List.find?_some hp
@@ -1651,7 +1697,7 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                   have := V.pure_ok hpur; injection this with h1 _; subst h1; exact Jcur
                 | none =>
                   simp only [hjd] at hbody
-                  cases hfirst : joinFirst ctx base snx pl with
+                  cases hfirst : joinFirst ctx bs snx pl with
                   | none => simp only [hfirst] at hbody; exact (refuse_ok hbody).elim
                   | some first =>
                     simp only [hfirst] at hbody
@@ -1659,117 +1705,150 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                     obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
                     obtain ⟨jmid, _, hgo, hpur⟩ := V.bind_ok h3
                     have := V.pure_ok hpur; injection this with h1 _; subst h1
-                    obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hb wfb
-                    obtain ⟨Jmid, runG⟩ := explore_sound E W Kc fuel hgo Hb wfb Tb Jcur
+                    obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
+                    obtain ⟨Jmid_fn, runG⟩ := explore_sound E W Kc fuel hgo Hbs wfbs Tbs Jcur
+                    have Jmid := Jmid_fn rfl
                     intro je mje
                     cases mje with
                     | head =>
                       refine ⟨hnames, hnv, wff, ?_⟩
                       intro ρx stx Ax hripx Mx
                       obtain ⟨ρ'', Hg, wg, leg, agx⟩ := G ρx stx Ax
-                      have agb : Agree base.nvars ρb ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ Ax.outer) agx
+                      have agb : Agree bs.nvars ρ_bs ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ Ax.outer) agx
                       exact runG ρ'' stx leg agb (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
                     | tail _ mt => exact Jmid je mt
-      obtain ⟨Jout, hmem⟩ := eachState_prop (P := fun jd => ReliedJoin world ctx p s0 jd base.nvars ρb) h Jb honward_J
-      refine ⟨Jout, ?_⟩
-      intro ρ st hle hag H wf hrip M
-      obtain ⟨stc, hplc, Hc, wfc, Mc, hnv, _, _, _, _⟩ := symClears_sound E CLEARS hc H wf M
-      have hripc : stc.rip = p.base + pc := (congrArg State.rip hplc).trans hrip
-      have hlec : base.nvars ≤ sc.nvars := hnv ▸ hle
-      refine runsPlain_of_plain (fun _ _ => post_plain) ?_ _ hplc
-      apply step_runs E W Kc hl e1 Hc wfc hripc Mc
-      intro s' pc' ρ' st' m hrip' c' M'
-      obtain ⟨jd, jd', items', r', Jcur, hbody⟩ := hmem (s', Next.at pc') m
-      have hle' : base.nvars ≤ s'.nvars := Nat.le_trans hlec c'.mono
-      have hag' : Agree base.nvars ρb ρ' := Agree.trans hlec hag c'.agree
-      have T' : Relied world ctx p s0 seen s'.nvars ρ' := Tb.carried hle' hag'
-      simp only [onward] at hbody
-      cases hp : ctx.places.find? (fun p => p.pc == pc') with
-      | none =>
-        simp only [hp] at hbody
-        exact (explore_sound E W Kc fuel hbody Hb wfb Tb Jcur).2 ρ' st' hle' hag' c'.holds c'.wf hrip' M'
-      | some pl =>
-        simp only [hp] at hbody
-        have epc : pl.pc = pc' := by simpa using List.find?_some hp
-        cases hj : pl.isJoin with
-        | true =>
-          simp only [hj, ↓reduceIte] at hbody
-          split at hbody
-          · exact (refuse_ok hbody).elim
-          · cases hjd : jd.find? (fun e => e.place.pc == pc') with
+      have honward_run : ∀ (tr : Bool) (bs : Sym) (ρ_bs : Nat → Int) (st_bs : State)
+          (jd jd' : List JoinEntry) (it it' : Items) (s' : Sym) (pc' : Nat) (ρ' : Nat → Int) (st' : State),
+          Holds ctx s0 ρ_bs bs st_bs → WF ctx bs →
+          Relied world ctx p s0 seen bs.nvars ρ_bs →
+          ReliedJoin world ctx p s0 jd bs.nvars ρ_bs →
+          bs.nvars ≤ s'.nvars → Agree bs.nvars ρ_bs ρ' →
+          Holds ctx s0 ρ' s' st' → WF ctx s' → st'.rip = p.base + pc' → MarksOk ctx s0 s'.q st' →
+          onward ctx tr bs seen jstack (explore ctx fuel) jd (s', Next.at pc') it = .ok (jd', it') →
+          RunsPlain world (ctx.contract.perm ctx.pieces s0) p (ctx.contract.post ctx.defs s0) st' := by
+        intro tr bs ρ_bs st_bs jd jd' it it' s' pc' ρ' st' Hbs wfbs Tbs Jcur hle' hag' Hs' wfs' hrip' M' hbody
+        have T' : Relied world ctx p s0 seen s'.nvars ρ' := Tbs.carried hle' hag'
+        simp only [onward] at hbody
+        cases hp : ctx.places.find? (fun p => p.pc == pc') with
+        | none =>
+          simp only [hp] at hbody
+          exact (explore_sound E W Kc fuel hbody Hbs wfbs Tbs Jcur).2 ρ' st' hle' hag' Hs' wfs' hrip' M'
+        | some pl =>
+          simp only [hp] at hbody
+          have epc : pl.pc = pc' := by simpa using List.find?_some hp
+          cases hj : pl.isJoin with
+          | true =>
+            simp only [hj, ↓reduceIte] at hbody
+            split at hbody
+            · exact (refuse_ok hbody).elim
+            · cases hjd : jd.find? (fun e => e.place.pc == pc') with
+              | some e =>
+                simp only [hjd] at hbody
+                have em : e ∈ jd := List.mem_of_find?_eq_some hjd
+                have eq : e.place.pc = pc' := by simpa using List.find?_some hjd
+                obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
+                obtain ⟨hn, hnv, wff, run⟩ := Jcur e em
+                have A := arriveJoin_sound E e.place hn harr Hs' wfs' wff (hnv.symm ▸ hag')
+                exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
+              | none =>
+                simp only [hjd] at hbody
+                cases hfirst : joinFirst ctx bs s' pl with
+                | none => simp only [hfirst] at hbody; exact (refuse_ok hbody).elim
+                | some first =>
+                  simp only [hfirst] at hbody
+                  obtain ⟨_, _, harr, h2⟩ := V.bind_ok hbody
+                  obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
+                  obtain ⟨_, _, hgo, _⟩ := V.bind_ok h3
+                  obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
+                  have runG := (explore_sound E W Kc fuel hgo Hbs wfbs Tbs Jcur).2
+                  have A := arriveJoin_sound E pl hnames harr Hs' wfs' wff (hnv.symm ▸ hag')
+                  obtain ⟨ρ'', Hg, wg, leg, agx⟩ := G ρ' st' A
+                  have agb : Agree bs.nvars ρ_bs ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ A.outer) agx
+                  exact runG ρ'' st' leg agb (Hg.q _) (wg.q _) hrip' (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
+          | false =>
+            simp only [hj, Bool.false_eq_true, ↓reduceIte] at hbody
+            cases hs : seen.find? (fun e => e.place.pc == pc') with
             | some e =>
-              simp only [hjd] at hbody
-              have em : e ∈ jd := List.mem_of_find?_eq_some hjd
-              have eq : e.place.pc = pc' := by simpa using List.find?_some hjd
+              simp only [hs] at hbody
+              have em : e ∈ seen := List.mem_of_find?_eq_some hs
+              have eq : e.place.pc = pc' := by simpa using List.find?_some hs
               obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
-              obtain ⟨hn, hnv, wff, run⟩ := Jcur e em
-              have A := arriveJoin_sound E e.place hn harr c'.holds c'.wf wff (hnv.symm ▸ hag')
-              exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
+              obtain ⟨hn, wff, hf, hd, run⟩ := T' e em
+              obtain ⟨A, k, val, lt⟩ := arrive_sound E e.place hn harr Hs' wfs' wff hd
+              exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) ⟨k, val, lt⟩
             | none =>
-              simp only [hjd] at hbody
-              cases hfirst : joinFirst ctx base s' pl with
-              | none => simp only [hfirst] at hbody; exact (refuse_ok hbody).elim
-              | some first =>
-                simp only [hfirst] at hbody
-                obtain ⟨_, _, harr, h2⟩ := V.bind_ok hbody
-                obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
-                obtain ⟨_, _, hgo, _⟩ := V.bind_ok h3
-                obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hb wfb
-                have runG := (explore_sound E W Kc fuel hgo Hb wfb Tb Jcur).2
-                have A := arriveJoin_sound E pl hnames harr c'.holds c'.wf wff (hnv.symm ▸ hag')
-                obtain ⟨ρ'', Hg, wg, leg, agx⟩ := G ρ' st' A
-                have agb : Agree base.nvars ρb ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ A.outer) agx
-                exact runG ρ'' st' leg agb (Hg.q _) (wg.q _) hrip' (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
-        | false =>
-          simp only [hj, Bool.false_eq_true, ↓reduceIte] at hbody
-          cases hs : seen.find? (fun e => e.place.pc == pc') with
-          | some e =>
-            simp only [hs] at hbody
-            have em : e ∈ seen := List.mem_of_find?_eq_some hs
-            have eq : e.place.pc = pc' := by simpa using List.find?_some hs
-            obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
-            obtain ⟨hn, wff, hf, hd, run⟩ := T' e em
-            obtain ⟨A, k, val, lt⟩ := arrive_sound E e.place hn harr c'.holds c'.wf wff hd
-            exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) ⟨k, val, lt⟩
-          | none =>
-            simp only [hs] at hbody
-            obtain ⟨⟨g, d, first⟩, r2, e2, h2⟩ := V.bind_ok hbody
-            obtain ⟨_, _, hgo, _⟩ := V.bind_ok h2
-            obtain ⟨hn, wff, ρ1, ag1, le1, A1, wg, leg, hd, G⟩ := generalize_sound E pl e2 c'.holds c'.wf
-            have T1 : Relied world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
-            have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
-                MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stx →
-                Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
-                RunsPlain world (ctx.contract.perm ctx.pieces s0) p (ctx.contract.post ctx.defs s0) stx := by
-              intro n
-              induction n using Nat.strongRecOn with
-              | ind n ih =>
-                intro ρx stx A hripx Mx val
-                obtain ⟨ρ'', Hg, agx, pos, val'⟩ := G ρx stx A
-                have same := Value.unique val val'
-                injection same with same
-                have a1 : Agree first.nvars ρ1 ρ'' := Agree.trans (Nat.le_refl _) A.outer agx
-                have Tinner : Relied world ctx p s0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } }⟩ :: seen) g.nvars ρ'' := by
-                  intro e me
-                  cases me with
-                  | head =>
-                    refine ⟨hn, wff.q _, leg, hd, ?_⟩
-                    intro ρy sty Ay hripy My ⟨k, valy, lty⟩
-                    have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                      ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact, Ay.keptVec⟩
-                    obtain ⟨ρz, _, _, posz, valz⟩ := G ρy sty Ay1
-                    have samez := Value.unique valy valz
-                    injection samez with samez
-                    have lty : k + 1 ≤ ev ρ'' d := lty
-                    have small : k.toNat < n := by omega
-                    exact ih k.toNat small ρy sty Ay1 hripy My (by rw [Int.toNat_of_nonneg (by omega)]; exact valy)
-                  | tail _ me => exact (T1.carried leg a1) e me
-                exact (explore_sound E W Kc fuel hgo (Hg.q _) (wg.q _) Tinner (fun _ m => nomatch m)).2
-                  ρ'' stx (Nat.le_refl _) (Agree.refl _ _) (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
-            obtain ⟨ρ'', _, _, pos, val⟩ := G ρ1 st' A1
-            exact all (ev ρ'' d).toNat ρ1 st' A1 (by rw [epc]; exact hrip')
-              (M'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
-              (by rw [Int.toNat_of_nonneg pos]; exact val)
+              simp only [hs] at hbody
+              obtain ⟨⟨g, d, first⟩, r2, e2, h2⟩ := V.bind_ok hbody
+              obtain ⟨_, _, hgo, _⟩ := V.bind_ok h2
+              obtain ⟨hn, wff, ρ1, ag1, le1, A1, wg, leg, hd, G⟩ := generalize_sound E pl e2 Hs' wfs'
+              have T1 : Relied world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
+              have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
+                  MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stx →
+                  Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
+                  RunsPlain world (ctx.contract.perm ctx.pieces s0) p (ctx.contract.post ctx.defs s0) stx := by
+                intro n
+                induction n using Nat.strongRecOn with
+                | ind n ih =>
+                  intro ρx stx A hripx Mx val
+                  obtain ⟨ρ'', Hg, agx, pos, val'⟩ := G ρx stx A
+                  have same := Value.unique val val'
+                  injection same with same
+                  have a1 : Agree first.nvars ρ1 ρ'' := Agree.trans (Nat.le_refl _) A.outer agx
+                  have Tinner : Relied world ctx p s0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } }⟩ :: seen) g.nvars ρ'' := by
+                    intro e me
+                    cases me with
+                    | head =>
+                      refine ⟨hn, wff.q _, leg, hd, ?_⟩
+                      intro ρy sty Ay hripy My ⟨k, valy, lty⟩
+                      have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
+                        ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact, Ay.keptVec⟩
+                      obtain ⟨ρz, _, _, posz, valz⟩ := G ρy sty Ay1
+                      have samez := Value.unique valy valz
+                      injection samez with samez
+                      have lty : k + 1 ≤ ev ρ'' d := lty
+                      have small : k.toNat < n := by omega
+                      exact ih k.toNat small ρy sty Ay1 hripy My (by rw [Int.toNat_of_nonneg (by omega)]; exact valy)
+                    | tail _ me => exact (T1.carried leg a1) e me
+                  exact (explore_sound E W Kc fuel hgo (Hg.q _) (wg.q _) Tinner (fun _ m => nomatch m)).2
+                    ρ'' stx (Nat.le_refl _) (Agree.refl _ _) (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
+              obtain ⟨ρ'', _, _, pos, val⟩ := G ρ1 st' A1
+              exact all (ev ρ'' d).toNat ρ1 st' A1 (by rw [epc]; exact hrip')
+                (M'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
+                (by rw [Int.toNat_of_nonneg pos]; exact val)
+      refine ⟨?_, ?_⟩
+      · intro htr
+        subst htr
+        simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte] at h
+        exact (exploreNexts_prop (P := fun jd => ReliedJoin world ctx p s0 jd base.nvars ρb) h Jb (honward_J base ρb stb Hb wfb Tb)).1 rfl
+      · intro ρ st hle hag H wf hrip M
+        obtain ⟨stc, hplc, Hc, wfc, Mc, hnv, _, _, _, _⟩ := symClears_sound E CLEARS hc H wf M
+        have hripc : stc.rip = p.base + pc := (congrArg State.rip hplc).trans hrip
+        have hlec : base.nvars ≤ sc.nvars := hnv ▸ hle
+        refine runsPlain_of_plain (fun _ _ => post_plain) ?_ _ hplc
+        apply step_runs E W Kc hl e1 Hc wfc hripc Mc
+        intro s' pc' ρ' st' m hrip' c' M'
+        have hle' : base.nvars ≤ s'.nvars := Nat.le_trans hlec c'.mono
+        have hag' : Agree base.nvars ρb ρ' := Agree.trans hlec hag c'.agree
+        have T' : Relied world ctx p s0 seen s'.nvars ρ' := Tb.carried hle' hag'
+        by_cases hadv : trunk = true ∧ jdone.isEmpty = true
+        · obtain ⟨htr, hje⟩ := hadv
+          have hje' : jdone = [] := by cases jdone <;> simp at hje ⊢
+          subst htr hje'
+          simp only [List.isEmpty_nil, Bool.and_self, ↓reduceIte] at h
+          have Tc : Relied world ctx p s0 seen sc.nvars ρ := Tb.carried hlec hag
+          have hmem := (exploreNexts_prop (P := fun jd => ReliedJoin world ctx p s0 jd sc.nvars ρ) h (fun _ hm => nomatch hm) (honward_J sc ρ stc Hc wfc Tc)).2 (s', Next.at pc') m
+          rcases hmem with ⟨jd, jd', it', r', Jcur, hbody⟩ | ⟨_, jd', it', r', hbody⟩ | ⟨_, jd, jd', it', r', Jcur, hbody⟩
+          · exact honward_run false sc ρ stc jd jd' it' r' s' pc' ρ' st' Hc wfc Tc Jcur c'.mono c'.agree c'.holds c'.wf hrip' M' hbody
+          · exact honward_run true s' ρ' st' [] jd' it' r' s' pc' ρ' st' c'.holds c'.wf T' (fun _ hm => nomatch hm) (Nat.le_refl _) (Agree.refl _ _) c'.holds c'.wf hrip' M' hbody
+          · exact honward_run true sc ρ stc jd jd' it' r' s' pc' ρ' st' Hc wfc Tc Jcur c'.mono c'.agree c'.holds c'.wf hrip' M' hbody
+        · have hcond : (trunk && jdone.isEmpty) = false := by
+            cases trunk <;> cases jdone <;> simp_all
+          simp only [hcond, Bool.false_eq_true, ↓reduceIte] at h
+          have hmem := (exploreNexts_prop (P := fun jd => ReliedJoin world ctx p s0 jd base.nvars ρb) h Jb (honward_J base ρb stb Hb wfb Tb)).2 (s', Next.at pc') m
+          rcases hmem with ⟨jd, jd', it', r', Jcur, hbody⟩ | ⟨_, jd', it', r', hbody⟩ | ⟨_, jd, jd', it', r', Jcur, hbody⟩
+          · exact honward_run false base ρb stb jd jd' it' r' s' pc' ρ' st' Hb wfb Tb Jcur hle' hag' c'.holds c'.wf hrip' M' hbody
+          · exact honward_run true s' ρ' st' [] jd' it' r' s' pc' ρ' st' c'.holds c'.wf T' (fun _ hm => nomatch hm) (Nat.le_refl _) (Agree.refl _ _) c'.holds c'.wf hrip' M' hbody
+          · exact honward_run true base ρb stb jd jd' it' r' s' pc' ρ' st' Hb wfb Tb Jcur hle' hag' c'.holds c'.wf hrip' M' hbody
 
 /-! ## The entry, and the theorem -/
 
@@ -3940,13 +4019,13 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
     (hdok : ctx.contract.decreasesOk = true) (hno : hasSelect ctx.code = false)
     (Ka : ctx.contract.clear world ctx.pieces a0) (Kb : ctx.contract.clear world ctx.pieces b0)
     (ta : ctx.contract.traceAgree ctx.defs a0 b0) :
-    ∀ (fuel : Nat) {base : Sym} {seen : List Seen} {jstack : List Nat} {jdone jdone' : List JoinEntry}
+    ∀ (fuel : Nat) {trunk : Bool} {base : Sym} {seen : List Seen} {jstack : List Nat} {jdone jdone' : List JoinEntry}
       {s : Sym} {pc : Nat} {items rest : Items} {ρab ρbb : Nat → Int} {stab stbb : State},
-    explore ctx fuel base seen jstack jdone s pc items = .ok (jdone', rest) →
+    explore ctx fuel trunk base seen jstack jdone s pc items = .ok (jdone', rest) →
     Holds ctx a0 ρab base stab → Holds ctx b0 ρbb base stbb → WF ctx base →
     ReliedTrace world ctx p a0 b0 seen base.nvars ρab ρbb →
     ReliedJoinTrace world ctx p a0 b0 jdone base.nvars ρab ρbb →
-    ReliedJoinTrace world ctx p a0 b0 jdone' base.nvars ρab ρbb ∧
+    (trunk = false → ReliedJoinTrace world ctx p a0 b0 jdone' base.nvars ρab ρbb) ∧
     (∀ ρa ρb sta stb, base.nvars ≤ s.nvars → Agree base.nvars ρab ρa → Agree base.nvars ρbb ρb →
       Holds ctx a0 ρa s sta → Holds ctx b0 ρb s stb → WF ctx s →
       sta.rip = p.base + pc → stb.rip = p.base + pc →
@@ -3954,9 +4033,9 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
       Alike sta stb → FlagEq ρa ρb s →
       ∀ a' b', EndsP world p sta.plain a' → EndsP world p stb.plain b' →
         a'.trace = b'.trace ∧ (ctx.contract.resultFollowsTrace = true → a'.reg 0 = b'.reg 0))
-  | 0, _, _, _, _, _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ => by
+  | 0, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ => by
     simp only [explore] at h; exact (refuse_ok h).elim
-  | fuel + 1, base, seen, jstack, jdone, jdone', s, pc, items, rest, ρab, ρbb, stab, stbb, h, Hab, Hbb, wfb, Tb, Jb => by
+  | fuel + 1, trunk, base, seen, jstack, jdone, jdone', s, pc, items, rest, ρab, ρbb, stab, stbb, h, Hab, Hbb, wfb, Tb, Jb => by
     cases hl : ctx.code.lookup pc with
     | none => simp only [explore, hl] at h; exact (refuse_ok h).elim
     | some i =>
@@ -3964,11 +4043,14 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
       obtain ⟨sc, r0, hc, h⟩ := V.bind_ok h
       obtain ⟨_, r_ck, _, h⟩ := V.bind_ok h
       obtain ⟨nexts, r1, e1, h⟩ := V.bind_ok h
-      have honward_J : ∀ nx ∈ nexts, ∀ jd jd' it it',
-          ReliedJoinTrace world ctx p a0 b0 jd base.nvars ρab ρbb →
-          onward ctx base seen jstack (explore ctx fuel) jd nx it = .ok (jd', it') →
-          ReliedJoinTrace world ctx p a0 b0 jd' base.nvars ρab ρbb := by
-        intro nx _ jd jd' it it' Jcur hbody
+      have honward_J : ∀ (bs : Sym) (ρa_bs ρb_bs : Nat → Int) (sta_bs stb_bs : State),
+          Holds ctx a0 ρa_bs bs sta_bs → Holds ctx b0 ρb_bs bs stb_bs → WF ctx bs →
+          ReliedTrace world ctx p a0 b0 seen bs.nvars ρa_bs ρb_bs →
+          ∀ nx ∈ nexts, ∀ jd jd' it it',
+          ReliedJoinTrace world ctx p a0 b0 jd bs.nvars ρa_bs ρb_bs →
+          onward ctx false bs seen jstack (explore ctx fuel) jd nx it = .ok (jd', it') →
+          ReliedJoinTrace world ctx p a0 b0 jd' bs.nvars ρa_bs ρb_bs := by
+        intro bs ρa_bs ρb_bs sta_bs stb_bs Habs Hbbs wfbs Tbs nx _ jd jd' it it' Jcur hbody
         rcases nx with ⟨snx, nxt⟩
         cases nxt with
         | returned =>
@@ -3979,7 +4061,7 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
           cases hp : ctx.places.find? (fun p => p.pc == pc') with
           | none =>
             simp only [hp] at hbody
-            exact (explore_trace Ea Eb W hdok hno Ka Kb ta fuel hbody Hab Hbb wfb Tb Jcur).1
+            exact (explore_trace Ea Eb W hdok hno Ka Kb ta fuel hbody Habs Hbbs wfbs Tbs Jcur).1 rfl
           | some pl =>
             simp only [hp] at hbody
             have epc : pl.pc = pc' := by simpa using List.find?_some hp
@@ -4007,7 +4089,7 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                   have := V.pure_ok hpur; injection this with h1 _; subst h1; exact Jcur
                 | none =>
                   simp only [hjd] at hbody
-                  cases hfirst : joinFirst ctx base snx pl with
+                  cases hfirst : joinFirst ctx bs snx pl with
                   | none => simp only [hfirst] at hbody; exact (refuse_ok hbody).elim
                   | some first =>
                     simp only [hfirst] at hbody
@@ -4015,9 +4097,10 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                     obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
                     obtain ⟨jmid, _, hgo, hpur⟩ := V.bind_ok h3
                     have := V.pure_ok hpur; injection this with h1 _; subst h1
-                    obtain ⟨hnames, hnv, wff, Ga⟩ := generalizeJoin_sound Ea pl hfirst eg Hab wfb
-                    obtain ⟨_, _, _, Gb⟩ := generalizeJoin_sound Eb pl hfirst eg Hbb wfb
-                    obtain ⟨Jmid, runG⟩ := explore_trace Ea Eb W hdok hno Ka Kb ta fuel hgo Hab Hbb wfb Tb Jcur
+                    obtain ⟨hnames, hnv, wff, Ga⟩ := generalizeJoin_sound Ea pl hfirst eg Habs wfbs
+                    obtain ⟨_, _, _, Gb⟩ := generalizeJoin_sound Eb pl hfirst eg Hbbs wfbs
+                    obtain ⟨Jmid_fn, runG⟩ := explore_trace Ea Eb W hdok hno Ka Kb ta fuel hgo Habs Hbbs wfbs Tbs Jcur
+                    have Jmid := Jmid_fn rfl
                     intro je mje
                     cases mje with
                     | head =>
@@ -4025,142 +4108,179 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                       intro ρax ρbx stax stbx Aax Abx hripax hripbx Max Mbx Ax
                       obtain ⟨ρa'', Hga, wg, leg, agax⟩ := Ga ρax stax Aax
                       obtain ⟨ρb'', Hgb, _, _, agbx⟩ := Gb ρbx stbx Abx
-                      have agab : Agree base.nvars ρab ρa'' := Agree.trans (Nat.le_refl _) (hnv ▸ Aax.outer) agax
-                      have agbb : Agree base.nvars ρbb ρb'' := Agree.trans (Nat.le_refl _) (hnv ▸ Abx.outer) agbx
+                      have agab : Agree bs.nvars ρa_bs ρa'' := Agree.trans (Nat.le_refl _) (hnv ▸ Aax.outer) agax
+                      have agbb : Agree bs.nvars ρb_bs ρb'' := Agree.trans (Nat.le_refl _) (hnv ▸ Abx.outer) agbx
                       exact runG ρa'' ρb'' stax stbx leg agab agbb (Hga.q _) (Hgb.q _) (wg.q _)
                         (by rw [← epc]; exact hripax) (by rw [← epc]; exact hripbx) Max Mbx Ax
                         ⟨(fun h => by cases h), (fun h => by cases h)⟩
                     | tail _ mt => exact Jmid je mt
-      obtain ⟨Jout, hmem⟩ := eachState_prop (P := fun jd => ReliedJoinTrace world ctx p a0 b0 jd base.nvars ρab ρbb) h Jb honward_J
-      refine ⟨Jout, ?_⟩
-      intro ρa ρb sta stb hle haga hagb Ha Hb wf hripa hripb Ma Mb A FE a' b' Epa Epb
-      obtain ⟨stca, stcb, hpla, hplb, Hca, Hcb, wfc, Mca, Mcb, Ac, FEc, hnv⟩ :=
-        symClears_two Ea Eb ta CLEARS hc Ha Hb wf Ma Mb A FE
-      have hripca : stca.rip = p.base + pc := (congrArg State.rip hpla).trans hripa
-      have hripcb : stcb.rip = p.base + pc := (congrArg State.rip hplb).trans hripb
-      have hlec : base.nvars ≤ sc.nvars := hnv ▸ hle
-      refine step_trace Ea Eb W hdok hno Ka Kb ta hl e1 Hca Hcb wfc hripca hripcb Mca Mcb Ac FEc ?_ a' b' (hpla.symm ▸ Epa) (hplb.symm ▸ Epb)
-      intro s' pc' ρa' ρb' sta' stb' m hripa' hripb' ca' cb' Ma' Mb' A' FE'
-      obtain ⟨jd, jd', items', r', Jcur, hbody⟩ := hmem (s', Next.at pc') m
-      have hle' : base.nvars ≤ s'.nvars := Nat.le_trans hlec ca'.mono
-      have haga' : Agree base.nvars ρab ρa' := Agree.trans hlec haga ca'.agree
-      have hagb' : Agree base.nvars ρbb ρb' := Agree.trans hlec hagb cb'.agree
-      have T' : ReliedTrace world ctx p a0 b0 seen s'.nvars ρa' ρb' := Tb.carried hle' haga' hagb'
-      simp only [onward] at hbody
-      cases hp : ctx.places.find? (fun p => p.pc == pc') with
-      | none =>
-        simp only [hp] at hbody
-        exact (explore_trace Ea Eb W hdok hno Ka Kb ta fuel hbody Hab Hbb wfb Tb Jcur).2
-          ρa' ρb' sta' stb' hle' haga' hagb' ca'.holds cb'.holds ca'.wf hripa' hripb' Ma' Mb' A' FE'
-      | some pl =>
-        simp only [hp] at hbody
-        have epc : pl.pc = pc' := by simpa using List.find?_some hp
-        cases hj : pl.isJoin with
-        | true =>
-          simp only [hj, ↓reduceIte] at hbody
-          split at hbody
-          · exact (refuse_ok hbody).elim
-          · cases hjd : jd.find? (fun e => e.place.pc == pc') with
-            | some e =>
-              simp only [hjd] at hbody
-              have em : e ∈ jd := List.mem_of_find?_eq_some hjd
-              have eq : e.place.pc = pc' := by simpa using List.find?_some hjd
-              obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
-              obtain ⟨hn, hnv, wff, run⟩ := Jcur e em
-              have Aa := arriveJoin_sound Ea e.place hn harr ca'.holds ca'.wf wff (hnv.symm ▸ haga')
-              have Ab := arriveJoin_sound Eb e.place hn harr cb'.holds cb'.wf wff (hnv.symm ▸ hagb')
-              exact run ρa' ρb' sta' stb' Aa Ab (by rw [eq]; exact hripa') (by rw [eq]; exact hripb')
-                (Ma'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
-                (Mb'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2) A'
-            | none =>
-              simp only [hjd] at hbody
-              cases hfirst : joinFirst ctx base s' pl with
-              | none => simp only [hfirst] at hbody; exact (refuse_ok hbody).elim
-              | some first =>
-                simp only [hfirst] at hbody
-                obtain ⟨_, _, harr, h2⟩ := V.bind_ok hbody
-                obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
-                obtain ⟨_, _, hgo, _⟩ := V.bind_ok h3
-                obtain ⟨hnames, hnv, wff, Ga⟩ := generalizeJoin_sound Ea pl hfirst eg Hab wfb
-                obtain ⟨_, _, _, Gb⟩ := generalizeJoin_sound Eb pl hfirst eg Hbb wfb
-                have runG := (explore_trace Ea Eb W hdok hno Ka Kb ta fuel hgo Hab Hbb wfb Tb Jcur).2
-                have Aa := arriveJoin_sound Ea pl hnames harr ca'.holds ca'.wf wff (hnv.symm ▸ haga')
-                have Ab := arriveJoin_sound Eb pl hnames harr cb'.holds cb'.wf wff (hnv.symm ▸ hagb')
-                obtain ⟨ρa'', Hga, wg, leg, agax⟩ := Ga ρa' sta' Aa
-                obtain ⟨ρb'', Hgb, _, _, agbx⟩ := Gb ρb' stb' Ab
-                have agab : Agree base.nvars ρab ρa'' := Agree.trans (Nat.le_refl _) (hnv ▸ Aa.outer) agax
-                have agbb : Agree base.nvars ρbb ρb'' := Agree.trans (Nat.le_refl _) (hnv ▸ Ab.outer) agbx
-                exact runG ρa'' ρb'' sta' stb' leg agab agbb (Hga.q _) (Hgb.q _) (wg.q _)
-                  hripa' hripb'
+      have honward_run : ∀ (tr : Bool) (bs : Sym) (ρa_bs ρb_bs : Nat → Int) (sta_bs stb_bs : State)
+          (jd jd' : List JoinEntry) (it it' : Items) (s' : Sym) (pc' : Nat) (ρa' ρb' : Nat → Int) (sta' stb' : State),
+          Holds ctx a0 ρa_bs bs sta_bs → Holds ctx b0 ρb_bs bs stb_bs → WF ctx bs →
+          ReliedTrace world ctx p a0 b0 seen bs.nvars ρa_bs ρb_bs →
+          ReliedJoinTrace world ctx p a0 b0 jd bs.nvars ρa_bs ρb_bs →
+          bs.nvars ≤ s'.nvars → Agree bs.nvars ρa_bs ρa' → Agree bs.nvars ρb_bs ρb' →
+          Holds ctx a0 ρa' s' sta' → Holds ctx b0 ρb' s' stb' → WF ctx s' →
+          sta'.rip = p.base + pc' → stb'.rip = p.base + pc' →
+          MarksOk ctx a0 s'.q sta' → MarksOk ctx b0 s'.q stb' →
+          Alike sta' stb' → FlagEq ρa' ρb' s' →
+          onward ctx tr bs seen jstack (explore ctx fuel) jd (s', Next.at pc') it = .ok (jd', it') →
+          ∀ a' b', EndsP world p sta'.plain a' → EndsP world p stb'.plain b' →
+            a'.trace = b'.trace ∧ (ctx.contract.resultFollowsTrace = true → a'.reg 0 = b'.reg 0) := by
+        intro tr bs ρa_bs ρb_bs sta_bs stb_bs jd jd' it it' s' pc' ρa' ρb' sta' stb'
+          Habs Hbbs wfbs Tbs Jcur hle' haga' hagb' Ha' Hb' wfs' hripa' hripb' Ma' Mb' A' FE' hbody
+        have T' : ReliedTrace world ctx p a0 b0 seen s'.nvars ρa' ρb' := Tbs.carried hle' haga' hagb'
+        simp only [onward] at hbody
+        cases hp : ctx.places.find? (fun p => p.pc == pc') with
+        | none =>
+          simp only [hp] at hbody
+          exact (explore_trace Ea Eb W hdok hno Ka Kb ta fuel hbody Habs Hbbs wfbs Tbs Jcur).2
+            ρa' ρb' sta' stb' hle' haga' hagb' Ha' Hb' wfs' hripa' hripb' Ma' Mb' A' FE'
+        | some pl =>
+          simp only [hp] at hbody
+          have epc : pl.pc = pc' := by simpa using List.find?_some hp
+          cases hj : pl.isJoin with
+          | true =>
+            simp only [hj, ↓reduceIte] at hbody
+            split at hbody
+            · exact (refuse_ok hbody).elim
+            · cases hjd : jd.find? (fun e => e.place.pc == pc') with
+              | some e =>
+                simp only [hjd] at hbody
+                have em : e ∈ jd := List.mem_of_find?_eq_some hjd
+                have eq : e.place.pc = pc' := by simpa using List.find?_some hjd
+                obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
+                obtain ⟨hn, hnv, wff, run⟩ := Jcur e em
+                have Aa := arriveJoin_sound Ea e.place hn harr Ha' wfs' wff (hnv.symm ▸ haga')
+                have Ab := arriveJoin_sound Eb e.place hn harr Hb' wfs' wff (hnv.symm ▸ hagb')
+                exact run ρa' ρb' sta' stb' Aa Ab (by rw [eq]; exact hripa') (by rw [eq]; exact hripb')
                   (Ma'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
                   (Mb'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2) A'
-                  ⟨(fun h => by cases h), (fun h => by cases h)⟩
-        | false =>
-          simp only [hj, Bool.false_eq_true, ↓reduceIte] at hbody
-          cases hs : seen.find? (fun e => e.place.pc == pc') with
-          | some e =>
-            simp only [hs] at hbody
-            have em : e ∈ seen := List.mem_of_find?_eq_some hs
-            have eq : e.place.pc = pc' := by simpa using List.find?_some hs
-            obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
-            obtain ⟨hn, wff, hf, hd, run⟩ := T' e em
-            obtain ⟨Aa, k, vala, lta⟩ := arrive_sound Ea e.place hn harr ca'.holds ca'.wf wff hd
-            obtain ⟨Ab, _, _, _⟩ := arrive_sound Eb e.place hn harr cb'.holds cb'.wf wff hd
-            exact run ρa' ρb' sta' stb' Aa Ab (by rw [eq]; exact hripa') (by rw [eq]; exact hripb')
-              (Ma'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2)
-              (Mb'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) A' ⟨k, vala, lta⟩
-          | none =>
-            simp only [hs] at hbody
-            obtain ⟨⟨g, d, first⟩, r2, e2, h2⟩ := V.bind_ok hbody
-            obtain ⟨_, _, hgo, _⟩ := V.bind_ok h2
-            obtain ⟨hn, wff, ρa1, aga1, lea1, Aa1, wg, leg, hd, Ga⟩ := generalize_sound Ea pl e2 ca'.holds ca'.wf
-            obtain ⟨_, _, ρb1, agb1, _, Ab1, _, _, _, Gb⟩ := generalize_sound Eb pl e2 cb'.holds cb'.wf
-            have T1 : ReliedTrace world ctx p a0 b0 seen first.nvars ρa1 ρb1 := T'.carried lea1 aga1 agb1
-            have all : ∀ (n : Nat) (ρax ρbx : Nat → Int) (stax stbx : State),
-                AtPlace ctx pl a0 first ρa1 ρax stax → AtPlace ctx pl b0 first ρb1 ρbx stbx →
-                stax.rip = p.base + pl.pc → stbx.rip = p.base + pl.pc →
-                MarksOk ctx a0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stax →
-                MarksOk ctx b0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stbx →
-                Alike stax stbx →
-                Value ctx.defs (placeVals ctx pl a0 stax) pl.decreases (.int (n : Int)) →
-                ∀ a' b', EndsP world p stax.plain a' → EndsP world p stbx.plain b' →
-                  a'.trace = b'.trace ∧ (ctx.contract.resultFollowsTrace = true → a'.reg 0 = b'.reg 0) := by
-              intro n
-              induction n using Nat.strongRecOn with
-              | ind n ih =>
-                intro ρax ρbx stax stbx Aax Abx hripax hripbx Max Mbx Ax vala
-                obtain ⟨ρa'', Hga, agax, posa, vala'⟩ := Ga ρax stax Aax
-                obtain ⟨ρb'', Hgb, agbx, _, _⟩ := Gb ρbx stbx Abx
-                have same := Value.unique vala vala'; injection same with same
-                have aa1 : Agree first.nvars ρa1 ρa'' := Agree.trans (Nat.le_refl _) Aax.outer agax
-                have ab1 : Agree first.nvars ρb1 ρb'' := Agree.trans (Nat.le_refl _) Abx.outer agbx
-                have Tinner : ReliedTrace world ctx p a0 b0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } }⟩ :: seen) g.nvars ρa'' ρb'' := by
-                  intro e me
-                  cases me with
-                  | head =>
-                    refine ⟨hn, wff.q _, leg, hd, ?_⟩
-                    intro ρay ρby stay stby Aay Aby hripay hripby May Mby Ay ⟨k, valay, ltay⟩
-                    have Aay1 : AtPlace ctx pl a0 first ρa1 ρay stay :=
-                      ⟨Agree.trans (Nat.le_refl _) aa1 Aay.outer, Aay.entry, Aay.data, Aay.kept, Aay.small, Aay.frame, Aay.frameRuns, Aay.prevWrote, Aay.prevRange, Aay.frameSlots, Aay.mem, Aay.facts, Aay.lanes, Aay.cells, Aay.wrote, Aay.vecIntact, Aay.keptVec⟩
-                    have Aby1 : AtPlace ctx pl b0 first ρb1 ρby stby :=
-                      ⟨Agree.trans (Nat.le_refl _) ab1 Aby.outer, Aby.entry, Aby.data, Aby.kept, Aby.small, Aby.frame, Aby.frameRuns, Aby.prevWrote, Aby.prevRange, Aby.frameSlots, Aby.mem, Aby.facts, Aby.lanes, Aby.cells, Aby.wrote, Aby.vecIntact, Aby.keptVec⟩
-                    obtain ⟨ρaz, _, _, posz, valz⟩ := Ga ρay stay Aay1
-                    have samez := Value.unique valay valz; injection samez with samez
-                    have ltay : k + 1 ≤ ev ρa'' d := ltay
-                    have small : k.toNat < n := by omega
-                    exact ih k.toNat small ρay ρby stay stby Aay1 Aby1 hripay hripby May Mby Ay
-                      (by rw [Int.toNat_of_nonneg (by omega)]; exact valay)
-                  | tail _ me => exact (T1.carried leg aa1 ab1) e me
-                exact (explore_trace Ea Eb W hdok hno Ka Kb ta fuel hgo (Hga.q _) (Hgb.q _) (wg.q _) Tinner (fun _ m => nomatch m)).2
-                  ρa'' ρb'' stax stbx (Nat.le_refl _) (Agree.refl _ _) (Agree.refl _ _) (Hga.q _) (Hgb.q _) (wg.q _)
-                  (by rw [← epc]; exact hripax) (by rw [← epc]; exact hripbx) Max Mbx Ax
-                  ⟨(fun h => by cases h), (fun h => by cases h)⟩
-            obtain ⟨ρa'', _, _, posa, vala⟩ := Ga ρa1 sta' Aa1
-            exact all (ev ρa'' d).toNat ρa1 ρb1 sta' stb' Aa1 Ab1
-              (by rw [epc]; exact hripa') (by rw [epc]; exact hripb')
-              (Ma'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
-              (Mb'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
-              A' (by rw [Int.toNat_of_nonneg posa]; exact vala)
+              | none =>
+                simp only [hjd] at hbody
+                cases hfirst : joinFirst ctx bs s' pl with
+                | none => simp only [hfirst] at hbody; exact (refuse_ok hbody).elim
+                | some first =>
+                  simp only [hfirst] at hbody
+                  obtain ⟨_, _, harr, h2⟩ := V.bind_ok hbody
+                  obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
+                  obtain ⟨_, _, hgo, _⟩ := V.bind_ok h3
+                  obtain ⟨hnames, hnv, wff, Ga⟩ := generalizeJoin_sound Ea pl hfirst eg Habs wfbs
+                  obtain ⟨_, _, _, Gb⟩ := generalizeJoin_sound Eb pl hfirst eg Hbbs wfbs
+                  have runG := (explore_trace Ea Eb W hdok hno Ka Kb ta fuel hgo Habs Hbbs wfbs Tbs Jcur).2
+                  have Aa := arriveJoin_sound Ea pl hnames harr Ha' wfs' wff (hnv.symm ▸ haga')
+                  have Ab := arriveJoin_sound Eb pl hnames harr Hb' wfs' wff (hnv.symm ▸ hagb')
+                  obtain ⟨ρa'', Hga, wg, leg, agax⟩ := Ga ρa' sta' Aa
+                  obtain ⟨ρb'', Hgb, _, _, agbx⟩ := Gb ρb' stb' Ab
+                  have agab : Agree bs.nvars ρa_bs ρa'' := Agree.trans (Nat.le_refl _) (hnv ▸ Aa.outer) agax
+                  have agbb : Agree bs.nvars ρb_bs ρb'' := Agree.trans (Nat.le_refl _) (hnv ▸ Ab.outer) agbx
+                  exact runG ρa'' ρb'' sta' stb' leg agab agbb (Hga.q _) (Hgb.q _) (wg.q _)
+                    hripa' hripb'
+                    (Ma'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
+                    (Mb'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2) A'
+                    ⟨(fun h => by cases h), (fun h => by cases h)⟩
+          | false =>
+            simp only [hj, Bool.false_eq_true, ↓reduceIte] at hbody
+            cases hs : seen.find? (fun e => e.place.pc == pc') with
+            | some e =>
+              simp only [hs] at hbody
+              have em : e ∈ seen := List.mem_of_find?_eq_some hs
+              have eq : e.place.pc = pc' := by simpa using List.find?_some hs
+              obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
+              obtain ⟨hn, wff, hf, hd, run⟩ := T' e em
+              obtain ⟨Aa, k, vala, lta⟩ := arrive_sound Ea e.place hn harr Ha' wfs' wff hd
+              obtain ⟨Ab, _, _, _⟩ := arrive_sound Eb e.place hn harr Hb' wfs' wff hd
+              exact run ρa' ρb' sta' stb' Aa Ab (by rw [eq]; exact hripa') (by rw [eq]; exact hripb')
+                (Ma'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2)
+                (Mb'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) A' ⟨k, vala, lta⟩
+            | none =>
+              simp only [hs] at hbody
+              obtain ⟨⟨g, d, first⟩, r2, e2, h2⟩ := V.bind_ok hbody
+              obtain ⟨_, _, hgo, _⟩ := V.bind_ok h2
+              obtain ⟨hn, wff, ρa1, aga1, lea1, Aa1, wg, leg, hd, Ga⟩ := generalize_sound Ea pl e2 Ha' wfs'
+              obtain ⟨_, _, ρb1, agb1, _, Ab1, _, _, _, Gb⟩ := generalize_sound Eb pl e2 Hb' wfs'
+              have T1 : ReliedTrace world ctx p a0 b0 seen first.nvars ρa1 ρb1 := T'.carried lea1 aga1 agb1
+              have all : ∀ (n : Nat) (ρax ρbx : Nat → Int) (stax stbx : State),
+                  AtPlace ctx pl a0 first ρa1 ρax stax → AtPlace ctx pl b0 first ρb1 ρbx stbx →
+                  stax.rip = p.base + pl.pc → stbx.rip = p.base + pl.pc →
+                  MarksOk ctx a0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stax →
+                  MarksOk ctx b0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stbx →
+                  Alike stax stbx →
+                  Value ctx.defs (placeVals ctx pl a0 stax) pl.decreases (.int (n : Int)) →
+                  ∀ a' b', EndsP world p stax.plain a' → EndsP world p stbx.plain b' →
+                    a'.trace = b'.trace ∧ (ctx.contract.resultFollowsTrace = true → a'.reg 0 = b'.reg 0) := by
+                intro n
+                induction n using Nat.strongRecOn with
+                | ind n ih =>
+                  intro ρax ρbx stax stbx Aax Abx hripax hripbx Max Mbx Ax vala
+                  obtain ⟨ρa'', Hga, agax, posa, vala'⟩ := Ga ρax stax Aax
+                  obtain ⟨ρb'', Hgb, agbx, _, _⟩ := Gb ρbx stbx Abx
+                  have same := Value.unique vala vala'; injection same with same
+                  have aa1 : Agree first.nvars ρa1 ρa'' := Agree.trans (Nat.le_refl _) Aax.outer agax
+                  have ab1 : Agree first.nvars ρb1 ρb'' := Agree.trans (Nat.le_refl _) Abx.outer agbx
+                  have Tinner : ReliedTrace world ctx p a0 b0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } }⟩ :: seen) g.nvars ρa'' ρb'' := by
+                    intro e me
+                    cases me with
+                    | head =>
+                      refine ⟨hn, wff.q _, leg, hd, ?_⟩
+                      intro ρay ρby stay stby Aay Aby hripay hripby May Mby Ay ⟨k, valay, ltay⟩
+                      have Aay1 : AtPlace ctx pl a0 first ρa1 ρay stay :=
+                        ⟨Agree.trans (Nat.le_refl _) aa1 Aay.outer, Aay.entry, Aay.data, Aay.kept, Aay.small, Aay.frame, Aay.frameRuns, Aay.prevWrote, Aay.prevRange, Aay.frameSlots, Aay.mem, Aay.facts, Aay.lanes, Aay.cells, Aay.wrote, Aay.vecIntact, Aay.keptVec⟩
+                      have Aby1 : AtPlace ctx pl b0 first ρb1 ρby stby :=
+                        ⟨Agree.trans (Nat.le_refl _) ab1 Aby.outer, Aby.entry, Aby.data, Aby.kept, Aby.small, Aby.frame, Aby.frameRuns, Aby.prevWrote, Aby.prevRange, Aby.frameSlots, Aby.mem, Aby.facts, Aby.lanes, Aby.cells, Aby.wrote, Aby.vecIntact, Aby.keptVec⟩
+                      obtain ⟨ρaz, _, _, posz, valz⟩ := Ga ρay stay Aay1
+                      have samez := Value.unique valay valz; injection samez with samez
+                      have ltay : k + 1 ≤ ev ρa'' d := ltay
+                      have small : k.toNat < n := by omega
+                      exact ih k.toNat small ρay ρby stay stby Aay1 Aby1 hripay hripby May Mby Ay
+                        (by rw [Int.toNat_of_nonneg (by omega)]; exact valay)
+                    | tail _ me => exact (T1.carried leg aa1 ab1) e me
+                  exact (explore_trace Ea Eb W hdok hno Ka Kb ta fuel hgo (Hga.q _) (Hgb.q _) (wg.q _) Tinner (fun _ m => nomatch m)).2
+                    ρa'' ρb'' stax stbx (Nat.le_refl _) (Agree.refl _ _) (Agree.refl _ _) (Hga.q _) (Hgb.q _) (wg.q _)
+                    (by rw [← epc]; exact hripax) (by rw [← epc]; exact hripbx) Max Mbx Ax
+                    ⟨(fun h => by cases h), (fun h => by cases h)⟩
+              obtain ⟨ρa'', _, _, posa, vala⟩ := Ga ρa1 sta' Aa1
+              exact all (ev ρa'' d).toNat ρa1 ρb1 sta' stb' Aa1 Ab1
+                (by rw [epc]; exact hripa') (by rw [epc]; exact hripb')
+                (Ma'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
+                (Mb'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
+                A' (by rw [Int.toNat_of_nonneg posa]; exact vala)
+      refine ⟨?_, ?_⟩
+      · intro htr
+        subst htr
+        simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte] at h
+        exact (exploreNexts_prop (P := fun jd => ReliedJoinTrace world ctx p a0 b0 jd base.nvars ρab ρbb) h Jb (honward_J base ρab ρbb stab stbb Hab Hbb wfb Tb)).1 rfl
+      · intro ρa ρb sta stb hle haga hagb Ha Hb wf hripa hripb Ma Mb A FE a' b' Epa Epb
+        obtain ⟨stca, stcb, hpla, hplb, Hca, Hcb, wfc, Mca, Mcb, Ac, FEc, hnv⟩ :=
+          symClears_two Ea Eb ta CLEARS hc Ha Hb wf Ma Mb A FE
+        have hripca : stca.rip = p.base + pc := (congrArg State.rip hpla).trans hripa
+        have hripcb : stcb.rip = p.base + pc := (congrArg State.rip hplb).trans hripb
+        have hlec : base.nvars ≤ sc.nvars := hnv ▸ hle
+        refine step_trace Ea Eb W hdok hno Ka Kb ta hl e1 Hca Hcb wfc hripca hripcb Mca Mcb Ac FEc ?_ a' b' (hpla.symm ▸ Epa) (hplb.symm ▸ Epb)
+        intro s' pc' ρa' ρb' sta' stb' m hripa' hripb' ca' cb' Ma' Mb' A' FE'
+        have hle' : base.nvars ≤ s'.nvars := Nat.le_trans hlec ca'.mono
+        have haga' : Agree base.nvars ρab ρa' := Agree.trans hlec haga ca'.agree
+        have hagb' : Agree base.nvars ρbb ρb' := Agree.trans hlec hagb cb'.agree
+        have T' : ReliedTrace world ctx p a0 b0 seen s'.nvars ρa' ρb' := Tb.carried hle' haga' hagb'
+        by_cases hadv : trunk = true ∧ jdone.isEmpty = true
+        · obtain ⟨htr, hje⟩ := hadv
+          have hje' : jdone = [] := by cases jdone <;> simp at hje ⊢
+          subst htr hje'
+          simp only [List.isEmpty_nil, Bool.and_self, ↓reduceIte] at h
+          have Tc : ReliedTrace world ctx p a0 b0 seen sc.nvars ρa ρb := Tb.carried hlec haga hagb
+          have hmem := (exploreNexts_prop (P := fun jd => ReliedJoinTrace world ctx p a0 b0 jd sc.nvars ρa ρb) h (fun _ hm => nomatch hm) (honward_J sc ρa ρb stca stcb Hca Hcb wfc Tc)).2 (s', Next.at pc') m
+          rcases hmem with ⟨jd, jd', it', r', Jcur, hbody⟩ | ⟨_, jd', it', r', hbody⟩ | ⟨_, jd, jd', it', r', Jcur, hbody⟩
+          · exact honward_run false sc ρa ρb stca stcb jd jd' it' r' s' pc' ρa' ρb' sta' stb' Hca Hcb wfc Tc Jcur ca'.mono ca'.agree cb'.agree ca'.holds cb'.holds ca'.wf hripa' hripb' Ma' Mb' A' FE' hbody
+          · exact honward_run true s' ρa' ρb' sta' stb' [] jd' it' r' s' pc' ρa' ρb' sta' stb' ca'.holds cb'.holds ca'.wf T' (fun _ hm => nomatch hm) (Nat.le_refl _) (Agree.refl _ _) (Agree.refl _ _) ca'.holds cb'.holds ca'.wf hripa' hripb' Ma' Mb' A' FE' hbody
+          · exact honward_run true sc ρa ρb stca stcb jd jd' it' r' s' pc' ρa' ρb' sta' stb' Hca Hcb wfc Tc Jcur ca'.mono ca'.agree cb'.agree ca'.holds cb'.holds ca'.wf hripa' hripb' Ma' Mb' A' FE' hbody
+        · have hcond : (trunk && jdone.isEmpty) = false := by
+            cases trunk <;> cases jdone <;> simp_all
+          simp only [hcond, Bool.false_eq_true, ↓reduceIte] at h
+          have hmem := (exploreNexts_prop (P := fun jd => ReliedJoinTrace world ctx p a0 b0 jd base.nvars ρab ρbb) h Jb (honward_J base ρab ρbb stab stbb Hab Hbb wfb Tb)).2 (s', Next.at pc') m
+          rcases hmem with ⟨jd, jd', it', r', Jcur, hbody⟩ | ⟨_, jd', it', r', hbody⟩ | ⟨_, jd, jd', it', r', Jcur, hbody⟩
+          · exact honward_run false base ρab ρbb stab stbb jd jd' it' r' s' pc' ρa' ρb' sta' stb' Hab Hbb wfb Tb Jcur hle' haga' hagb' ca'.holds cb'.holds ca'.wf hripa' hripb' Ma' Mb' A' FE' hbody
+          · exact honward_run true s' ρa' ρb' sta' stb' [] jd' it' r' s' pc' ρa' ρb' sta' stb' ca'.holds cb'.holds ca'.wf T' (fun _ hm => nomatch hm) (Nat.le_refl _) (Agree.refl _ _) (Agree.refl _ _) ca'.holds cb'.holds ca'.wf hripa' hripb' Ma' Mb' A' FE' hbody
+          · exact honward_run true base ρab ρbb stab stbb jd jd' it' r' s' pc' ρa' ρb' sta' stb' Hab Hbb wfb Tb Jcur hle' haga' hagb' ca'.holds cb'.holds ca'.wf hripa' hripb' Ma' Mb' A' FE' hbody
 
 theorem verifyOne_trace_sound_at (world : List Program) (ctx : Ctx) (p : Program) (proof : List Item) (hcode : p.code = ctx.code)
     (hno : hasSelect ctx.code = false) (h : verdictOne ctx proof = none) (a0 b0 : State) (W : CalleesTrace world ctx a0)
@@ -4888,18 +5008,18 @@ def ReliedJoinT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (j
 theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
     (W : CalleesTrace world ctx s0) (Kc : ctx.contract.clear world ctx.pieces s0)
     (he : ctx.contract.traceExprs.isEmpty = true) (hsel : hasSelect ctx.code = true) :
-    ∀ fuel {base : Sym} {seen : List Seen} {jstack : List Nat} {jdone jdone' : List JoinEntry} {s : Sym} {pc : Nat}
+    ∀ fuel {trunk : Bool} {base : Sym} {seen : List Seen} {jstack : List Nat} {jdone jdone' : List JoinEntry} {s : Sym} {pc : Nat}
       {items rest : Items} {ρb : Nat → Int} {stb : State},
-    explore ctx fuel base seen jstack jdone s pc items = .ok (jdone', rest) →
+    explore ctx fuel trunk base seen jstack jdone s pc items = .ok (jdone', rest) →
     Holds ctx s0 ρb base stb → WF ctx base →
     ReliedT world ctx p s0 seen base.nvars ρb →
     ReliedJoinT world ctx p s0 jdone base.nvars ρb →
-    ReliedJoinT world ctx p s0 jdone' base.nvars ρb ∧
+    (trunk = false → ReliedJoinT world ctx p s0 jdone' base.nvars ρb) ∧
     ∀ ρ st, base.nvars ≤ s.nvars → Agree base.nvars ρb ρ →
       Holds ctx s0 ρ s st → WF ctx s → st.rip = p.base + pc → MarksOk ctx s0 s.q st →
       RunsT world ctx p s0 st
-  | 0, _, _, _, _, _, _, _, _, _, _, _, h, _, _, _, _ => by simp [explore] at h; exact (refuse_ok h).elim
-  | fuel + 1, base, seen, jstack, jdone, jdone', s, pc, items, rest, ρb, stb, h, Hb, wfb, Tb, Jb => by
+  | 0, _, _, _, _, _, _, _, _, _, _, _, _, h, _, _, _, _ => by simp [explore] at h; exact (refuse_ok h).elim
+  | fuel + 1, trunk, base, seen, jstack, jdone, jdone', s, pc, items, rest, ρb, stb, h, Hb, wfb, Tb, Jb => by
     simp only [explore] at h
     cases hl : ctx.code.lookup pc with
     | none => simp only [hl] at h; exact (refuse_ok h).elim
@@ -4909,18 +5029,20 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
       have hsc := symClears_empty he CLEARS hc; rw [hsc] at h
       obtain ⟨_, r_ck, _, h⟩ := V.bind_ok h
       obtain ⟨nexts, r1, e1, h⟩ := V.bind_ok h
-      have honward_J : ∀ nx ∈ nexts, ∀ jd jd' it it',
-          ReliedJoinT world ctx p s0 jd base.nvars ρb →
-          onward ctx base seen jstack (explore ctx fuel) jd nx it = .ok (jd', it') →
-          ReliedJoinT world ctx p s0 jd' base.nvars ρb := by
-        intro nx _ jd jd' it it' Jcur hbody
+      have honward_J : ∀ (bs : Sym) (ρ_bs : Nat → Int) (st_bs : State),
+          Holds ctx s0 ρ_bs bs st_bs → WF ctx bs → ReliedT world ctx p s0 seen bs.nvars ρ_bs →
+          ∀ nx ∈ nexts, ∀ jd jd' it it',
+          ReliedJoinT world ctx p s0 jd bs.nvars ρ_bs →
+          onward ctx false bs seen jstack (explore ctx fuel) jd nx it = .ok (jd', it') →
+          ReliedJoinT world ctx p s0 jd' bs.nvars ρ_bs := by
+        intro bs ρ_bs st_bs Hbs wfbs Tbs nx _ jd jd' it it' Jcur hbody
         rcases nx with ⟨snx, nxt⟩
         cases nxt with
         | returned => simp only [onward] at hbody; have := V.pure_ok hbody; injection this with h1 _; subst h1; exact Jcur
         | «at» pc' =>
           simp only [onward] at hbody
           cases hp : ctx.places.find? (fun p => p.pc == pc') with
-          | none => simp only [hp] at hbody; exact (explore_runsT E W Kc he hsel fuel hbody Hb wfb Tb Jcur).1
+          | none => simp only [hp] at hbody; exact (explore_runsT E W Kc he hsel fuel hbody Hbs wfbs Tbs Jcur).1 rfl
           | some pl =>
             simp only [hp] at hbody
             have epc : pl.pc = pc' := by simpa using List.find?_some hp
@@ -4938,7 +5060,7 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                 | some e => simp only [hjd] at hbody; obtain ⟨_, _, _, hpur⟩ := V.bind_ok hbody; have := V.pure_ok hpur; injection this with h1 _; subst h1; exact Jcur
                 | none =>
                   simp only [hjd] at hbody
-                  cases hfirst : joinFirst ctx base snx pl with
+                  cases hfirst : joinFirst ctx bs snx pl with
                   | none => simp only [hfirst] at hbody; exact (refuse_ok hbody).elim
                   | some first =>
                     simp only [hfirst] at hbody
@@ -4946,113 +5068,146 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                     obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
                     obtain ⟨jmid, _, hgo, hpur⟩ := V.bind_ok h3
                     have := V.pure_ok hpur; injection this with h1 _; subst h1
-                    obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hb wfb
-                    obtain ⟨Jmid, runG⟩ := explore_runsT E W Kc he hsel fuel hgo Hb wfb Tb Jcur
+                    obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
+                    obtain ⟨Jmid_fn, runG⟩ := explore_runsT E W Kc he hsel fuel hgo Hbs wfbs Tbs Jcur
+                    have Jmid := Jmid_fn rfl
                     intro je mje
                     cases mje with
                     | head =>
                       refine ⟨hnames, hnv, wff, ?_⟩
                       intro ρx stx Ax hripx Mx
                       obtain ⟨ρ'', Hg, wg, leg, agx⟩ := G ρx stx Ax
-                      have agb : Agree base.nvars ρb ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ Ax.outer) agx
+                      have agb : Agree bs.nvars ρ_bs ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ Ax.outer) agx
                       exact runG ρ'' stx leg agb (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
                     | tail _ mt => exact Jmid je mt
-      obtain ⟨Jout, hmem⟩ := eachState_prop (P := fun jd => ReliedJoinT world ctx p s0 jd base.nvars ρb) h Jb honward_J
-      refine ⟨Jout, ?_⟩
-      intro ρ st hle hag H wf hrip M
-      apply step_runsT E W Kc hsel hl e1 H wf hrip M
-      intro s' pc' ρ' st' m hrip' c' M'
-      obtain ⟨jd, jd', items', r', Jcur, hbody⟩ := hmem (s', Next.at pc') m
-      have hle' : base.nvars ≤ s'.nvars := Nat.le_trans hle c'.mono
-      have hag' : Agree base.nvars ρb ρ' := Agree.trans hle hag c'.agree
-      have T' : ReliedT world ctx p s0 seen s'.nvars ρ' := Tb.carried hle' hag'
-      simp only [onward] at hbody
-      cases hp : ctx.places.find? (fun p => p.pc == pc') with
-      | none =>
-        simp only [hp] at hbody
-        exact (explore_runsT E W Kc he hsel fuel hbody Hb wfb Tb Jcur).2 ρ' st' hle' hag' c'.holds c'.wf hrip' M'
-      | some pl =>
-        simp only [hp] at hbody
-        have epc : pl.pc = pc' := by simpa using List.find?_some hp
-        cases hj : pl.isJoin with
-        | true =>
-          simp only [hj, ↓reduceIte] at hbody
-          split at hbody
-          · exact (refuse_ok hbody).elim
-          · cases hjd : jd.find? (fun e => e.place.pc == pc') with
+      have honward_run : ∀ (tr : Bool) (bs : Sym) (ρ_bs : Nat → Int) (st_bs : State)
+          (jd jd' : List JoinEntry) (it it' : Items) (s' : Sym) (pc' : Nat) (ρ' : Nat → Int) (st' : State),
+          Holds ctx s0 ρ_bs bs st_bs → WF ctx bs →
+          ReliedT world ctx p s0 seen bs.nvars ρ_bs →
+          ReliedJoinT world ctx p s0 jd bs.nvars ρ_bs →
+          bs.nvars ≤ s'.nvars → Agree bs.nvars ρ_bs ρ' →
+          Holds ctx s0 ρ' s' st' → WF ctx s' → st'.rip = p.base + pc' → MarksOk ctx s0 s'.q st' →
+          onward ctx tr bs seen jstack (explore ctx fuel) jd (s', Next.at pc') it = .ok (jd', it') →
+          RunsT world ctx p s0 st' := by
+        intro tr bs ρ_bs st_bs jd jd' it it' s' pc' ρ' st' Hbs wfbs Tbs Jcur hle' hag' Hs' wfs' hrip' M' hbody
+        have T' : ReliedT world ctx p s0 seen s'.nvars ρ' := Tbs.carried hle' hag'
+        simp only [onward] at hbody
+        cases hp : ctx.places.find? (fun p => p.pc == pc') with
+        | none =>
+          simp only [hp] at hbody
+          exact (explore_runsT E W Kc he hsel fuel hbody Hbs wfbs Tbs Jcur).2 ρ' st' hle' hag' Hs' wfs' hrip' M'
+        | some pl =>
+          simp only [hp] at hbody
+          have epc : pl.pc = pc' := by simpa using List.find?_some hp
+          cases hj : pl.isJoin with
+          | true =>
+            simp only [hj, ↓reduceIte] at hbody
+            split at hbody
+            · exact (refuse_ok hbody).elim
+            · cases hjd : jd.find? (fun e => e.place.pc == pc') with
+              | some e =>
+                simp only [hjd] at hbody
+                have em : e ∈ jd := List.mem_of_find?_eq_some hjd
+                have eq : e.place.pc = pc' := by simpa using List.find?_some hjd
+                obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
+                obtain ⟨hn, hnv, wff, run⟩ := Jcur e em
+                have A := arriveJoin_sound E e.place hn harr Hs' wfs' wff (hnv.symm ▸ hag')
+                exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
+              | none =>
+                simp only [hjd] at hbody
+                cases hfirst : joinFirst ctx bs s' pl with
+                | none => simp only [hfirst] at hbody; exact (refuse_ok hbody).elim
+                | some first =>
+                  simp only [hfirst] at hbody
+                  obtain ⟨_, _, harr, h2⟩ := V.bind_ok hbody
+                  obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
+                  obtain ⟨_, _, hgo, _⟩ := V.bind_ok h3
+                  obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
+                  have runG := (explore_runsT E W Kc he hsel fuel hgo Hbs wfbs Tbs Jcur).2
+                  have A := arriveJoin_sound E pl hnames harr Hs' wfs' wff (hnv.symm ▸ hag')
+                  obtain ⟨ρ'', Hg, wg, leg, agx⟩ := G ρ' st' A
+                  have agb : Agree bs.nvars ρ_bs ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ A.outer) agx
+                  exact runG ρ'' st' leg agb (Hg.q _) (wg.q _) hrip' (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
+          | false =>
+            simp only [hj, Bool.false_eq_true, ↓reduceIte] at hbody
+            cases hs : seen.find? (fun e => e.place.pc == pc') with
             | some e =>
-              simp only [hjd] at hbody
-              have em : e ∈ jd := List.mem_of_find?_eq_some hjd
-              have eq : e.place.pc = pc' := by simpa using List.find?_some hjd
+              simp only [hs] at hbody
+              have em : e ∈ seen := List.mem_of_find?_eq_some hs
+              have eq : e.place.pc = pc' := by simpa using List.find?_some hs
               obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
-              obtain ⟨hn, hnv, wff, run⟩ := Jcur e em
-              have A := arriveJoin_sound E e.place hn harr c'.holds c'.wf wff (hnv.symm ▸ hag')
-              exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
+              obtain ⟨hn, wff, hf, hd, run⟩ := T' e em
+              obtain ⟨A, k, val, lt⟩ := arrive_sound E e.place hn harr Hs' wfs' wff hd
+              exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) ⟨k, val, lt⟩
             | none =>
-              simp only [hjd] at hbody
-              cases hfirst : joinFirst ctx base s' pl with
-              | none => simp only [hfirst] at hbody; exact (refuse_ok hbody).elim
-              | some first =>
-                simp only [hfirst] at hbody
-                obtain ⟨_, _, harr, h2⟩ := V.bind_ok hbody
-                obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
-                obtain ⟨_, _, hgo, _⟩ := V.bind_ok h3
-                obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hb wfb
-                have runG := (explore_runsT E W Kc he hsel fuel hgo Hb wfb Tb Jcur).2
-                have A := arriveJoin_sound E pl hnames harr c'.holds c'.wf wff (hnv.symm ▸ hag')
-                obtain ⟨ρ'', Hg, wg, leg, agx⟩ := G ρ' st' A
-                have agb : Agree base.nvars ρb ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ A.outer) agx
-                exact runG ρ'' st' leg agb (Hg.q _) (wg.q _) hrip' (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
-        | false =>
-          simp only [hj, Bool.false_eq_true, ↓reduceIte] at hbody
-          cases hs : seen.find? (fun e => e.place.pc == pc') with
-          | some e =>
-            simp only [hs] at hbody
-            have em : e ∈ seen := List.mem_of_find?_eq_some hs
-            have eq : e.place.pc = pc' := by simpa using List.find?_some hs
-            obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
-            obtain ⟨hn, wff, hf, hd, run⟩ := T' e em
-            obtain ⟨A, k, val, lt⟩ := arrive_sound E e.place hn harr c'.holds c'.wf wff hd
-            exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) ⟨k, val, lt⟩
-          | none =>
-            simp only [hs] at hbody
-            obtain ⟨⟨g, d, first⟩, r2, e2, h2⟩ := V.bind_ok hbody
-            obtain ⟨_, _, hgo, _⟩ := V.bind_ok h2
-            obtain ⟨hn, wff, ρ1, ag1, le1, A1, wg, leg, hd, G⟩ := generalize_sound E pl e2 c'.holds c'.wf
-            have T1 : ReliedT world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
-            have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
-                MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stx →
-                Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
-                RunsT world ctx p s0 stx := by
-              intro n
-              induction n using Nat.strongRecOn with
-              | ind n ih =>
-                intro ρx stx A hripx Mx val
-                obtain ⟨ρ'', Hg, agx, pos, val'⟩ := G ρx stx A
-                have same := Value.unique val val'
-                injection same with same
-                have a1 : Agree first.nvars ρ1 ρ'' := Agree.trans (Nat.le_refl _) A.outer agx
-                have Tinner : ReliedT world ctx p s0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } }⟩ :: seen) g.nvars ρ'' := by
-                  intro e me
-                  cases me with
-                  | head =>
-                    refine ⟨hn, wff.q _, leg, hd, ?_⟩
-                    intro ρy sty Ay hripy My ⟨k, valy, lty⟩
-                    have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                      ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact, Ay.keptVec⟩
-                    obtain ⟨ρz, _, _, posz, valz⟩ := G ρy sty Ay1
-                    have samez := Value.unique valy valz
-                    injection samez with samez
-                    have lty : k + 1 ≤ ev ρ'' d := lty
-                    have small : k.toNat < n := by omega
-                    exact ih k.toNat small ρy sty Ay1 hripy My (by rw [Int.toNat_of_nonneg (by omega)]; exact valy)
-                  | tail _ me => exact (T1.carried leg a1) e me
-                exact (explore_runsT E W Kc he hsel fuel hgo (Hg.q _) (wg.q _) Tinner (fun _ m => nomatch m)).2
-                  ρ'' stx (Nat.le_refl _) (Agree.refl _ _) (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
-            obtain ⟨ρ'', _, _, pos, val⟩ := G ρ1 st' A1
-            exact all (ev ρ'' d).toNat ρ1 st' A1 (by rw [epc]; exact hrip')
-              (M'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
-              (by rw [Int.toNat_of_nonneg pos]; exact val)
+              simp only [hs] at hbody
+              obtain ⟨⟨g, d, first⟩, r2, e2, h2⟩ := V.bind_ok hbody
+              obtain ⟨_, _, hgo, _⟩ := V.bind_ok h2
+              obtain ⟨hn, wff, ρ1, ag1, le1, A1, wg, leg, hd, G⟩ := generalize_sound E pl e2 Hs' wfs'
+              have T1 : ReliedT world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
+              have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
+                  MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stx →
+                  Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
+                  RunsT world ctx p s0 stx := by
+                intro n
+                induction n using Nat.strongRecOn with
+                | ind n ih =>
+                  intro ρx stx A hripx Mx val
+                  obtain ⟨ρ'', Hg, agx, pos, val'⟩ := G ρx stx A
+                  have same := Value.unique val val'
+                  injection same with same
+                  have a1 : Agree first.nvars ρ1 ρ'' := Agree.trans (Nat.le_refl _) A.outer agx
+                  have Tinner : ReliedT world ctx p s0 (⟨pl, d, { first with q := { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } }⟩ :: seen) g.nvars ρ'' := by
+                    intro e me
+                    cases me with
+                    | head =>
+                      refine ⟨hn, wff.q _, leg, hd, ?_⟩
+                      intro ρy sty Ay hripy My ⟨k, valy, lty⟩
+                      have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
+                        ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact, Ay.keptVec⟩
+                      obtain ⟨ρz, _, _, posz, valz⟩ := G ρy sty Ay1
+                      have samez := Value.unique valy valz
+                      injection samez with samez
+                      have lty : k + 1 ≤ ev ρ'' d := lty
+                      have small : k.toNat < n := by omega
+                      exact ih k.toNat small ρy sty Ay1 hripy My (by rw [Int.toNat_of_nonneg (by omega)]; exact valy)
+                    | tail _ me => exact (T1.carried leg a1) e me
+                  exact (explore_runsT E W Kc he hsel fuel hgo (Hg.q _) (wg.q _) Tinner (fun _ m => nomatch m)).2
+                    ρ'' stx (Nat.le_refl _) (Agree.refl _ _) (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
+              obtain ⟨ρ'', _, _, pos, val⟩ := G ρ1 st' A1
+              exact all (ev ρ'' d).toNat ρ1 st' A1 (by rw [epc]; exact hrip')
+                (M'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
+                (by rw [Int.toNat_of_nonneg pos]; exact val)
+      refine ⟨?_, ?_⟩
+      · intro htr
+        subst htr
+        simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte] at h
+        exact (exploreNexts_prop (P := fun jd => ReliedJoinT world ctx p s0 jd base.nvars ρb) h Jb (honward_J base ρb stb Hb wfb Tb)).1 rfl
+      · intro ρ st hle hag H wf hrip M
+        apply step_runsT E W Kc hsel hl e1 H wf hrip M
+        intro s' pc' ρ' st' m hrip' c' M'
+        have hle' : base.nvars ≤ s'.nvars := Nat.le_trans hle c'.mono
+        have hag' : Agree base.nvars ρb ρ' := Agree.trans hle hag c'.agree
+        have T' : ReliedT world ctx p s0 seen s'.nvars ρ' := Tb.carried hle' hag'
+        by_cases hadv : trunk = true ∧ jdone.isEmpty = true
+        · obtain ⟨htr, hje⟩ := hadv
+          have hje' : jdone = [] := by cases jdone <;> simp at hje ⊢
+          subst htr hje'
+          simp only [List.isEmpty_nil, Bool.and_self, ↓reduceIte] at h
+          have Tc : ReliedT world ctx p s0 seen s.nvars ρ := Tb.carried hle hag
+          have hmem := (exploreNexts_prop (P := fun jd => ReliedJoinT world ctx p s0 jd s.nvars ρ) h (fun _ hm => nomatch hm) (honward_J s ρ st H wf Tc)).2 (s', Next.at pc') m
+          rcases hmem with ⟨jd, jd', it', r', Jcur, hbody⟩ | ⟨_, jd', it', r', hbody⟩ | ⟨_, jd, jd', it', r', Jcur, hbody⟩
+          · exact honward_run false s ρ st jd jd' it' r' s' pc' ρ' st' H wf Tc Jcur c'.mono c'.agree c'.holds c'.wf hrip' M' hbody
+          · exact honward_run true s' ρ' st' [] jd' it' r' s' pc' ρ' st' c'.holds c'.wf T' (fun _ hm => nomatch hm) (Nat.le_refl _) (Agree.refl _ _) c'.holds c'.wf hrip' M' hbody
+          · exact honward_run true s ρ st jd jd' it' r' s' pc' ρ' st' H wf Tc Jcur c'.mono c'.agree c'.holds c'.wf hrip' M' hbody
+        · have hcond : (trunk && jdone.isEmpty) = false := by
+            cases trunk <;> cases jdone <;> simp_all
+          simp only [hcond, Bool.false_eq_true, ↓reduceIte] at h
+          have hmem := (exploreNexts_prop (P := fun jd => ReliedJoinT world ctx p s0 jd base.nvars ρb) h Jb (honward_J base ρb stb Hb wfb Tb)).2 (s', Next.at pc') m
+          rcases hmem with ⟨jd, jd', it', r', Jcur, hbody⟩ | ⟨_, jd', it', r', hbody⟩ | ⟨_, jd, jd', it', r', Jcur, hbody⟩
+          · exact honward_run false base ρb stb jd jd' it' r' s' pc' ρ' st' Hb wfb Tb Jcur hle' hag' c'.holds c'.wf hrip' M' hbody
+          · exact honward_run true s' ρ' st' [] jd' it' r' s' pc' ρ' st' c'.holds c'.wf T' (fun _ hm => nomatch hm) (Nat.le_refl _) (Agree.refl _ _) c'.holds c'.wf hrip' M' hbody
+          · exact honward_run true base ρb stb jd jd' it' r' s' pc' ρ' st' Hb wfb Tb Jcur hle' hag' c'.holds c'.wf hrip' M' hbody
 
 theorem verifyOne_runsT_at (world : List Program) (ctx : Ctx) (p : Program) (proof : List Item) (hcode : p.code = ctx.code)
     (he : ctx.contract.traceExprs.isEmpty = true) (hsel : hasSelect ctx.code = true)

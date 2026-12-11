@@ -1204,7 +1204,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         if re.match(r"^sub\s+(?:sp|rsp)\b", asm_s):
             return (
                 f"hint: function prologue `{asm_s}` exceeds the contract's `stack` budget; "
-                f"raise `stack` (including base constant of symbolic `stack A + B * depth`) or reduce live registers/`stack var`s"
+                f"raise `stack(N)` (including base constant of symbolic `stack(A + B * depth)`) or reduce live registers/`frame var`s"
             )
         if re.match(r"^(?:call|bl)\s+", asm_s):
             fsz = _local_frame_bytes(info)
@@ -1527,8 +1527,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         if is_hl and _fn_has_join(info):
             return (
-                "hint: a vector `stack var` (or stack `buf` words) written before a `join` is forgotten at the `join` — "
-                "scalar `u64`/`u8` `stack var`s survive `join`, a vector does not (in a stack slot or in a register): "
+                "hint: a vector `frame var` (or stack `buf` words) written before a `join` is forgotten at the `join` — "
+                "scalar `u64`/`u8` `frame var`s survive `join`, a vector does not (in a stack slot or in a register): "
                 "load or compute the vector after the `join`, or move the `join` after the last use of it"
             )
         return (
@@ -1536,10 +1536,15 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "scalar `buf.u64(off) := x` on a plain `u64` parameter and vector `buf.u32x4(off)` are tracked separately "
             "(use `vec.pack_u64x2(lo, hi)` from `std/vec.ode` to build a `u32x4` from scalars, or write `buf.u32x4(off)` directly)"
         )
+    if "a part of a list: not here yet" in reason:
+        return (
+            "hint: non-prefix list slices `f(...)[lo..hi]` with `lo != 0` are not supported in `invariant`; "
+            "use a prefix slice `out[0..i] == f(...)[0..i]` (or `out[0..i] == [expr for j in 0..i]`) or rewrite the tail as a recursive `spec fn(..., i)`"
+        )
     if "have initialized stack slots" in reason or "a stack slot is not initialized" in reason:
         if is_hl:
             return (
-                "hint: a clause of this loop or `join` names a `stack var` that is not written on every path before it "
+                "hint: a clause of this loop or `join` names a `frame var` that is not written on every path before it "
                 "(one declared inside the loop's body, or in one branch of an `if`) — declare it, with a first value, before the loop or the `if`"
             )
         return "hint: a place may name only stack slots that every path to it has written"
@@ -1547,7 +1552,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         if _fn_has_join(info):
             if is_hl:
                 return (
-                    "hint: a `stack var` read after a `join` must be written on every path that reaches the `join` "
+                    "hint: a `frame var` read after a `join` must be written on every path that reaches the `join` "
                     "(a slot written in only one branch is dropped there) — write it before the `if`, or move `join` after reading it"
                 )
             return (

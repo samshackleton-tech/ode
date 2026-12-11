@@ -1533,8 +1533,72 @@ extern "C" fn fwd_alias_wrapper(s: &[trace u8]) -> trace u64
     }
     return 22
 }
+// Path 9: trunk-allocated `FrameRun` (whose args include post-entry local `start` after an early return)
+// surviving across a downstream `join invariant` diamond (Lean `Core.lean:exploreNexts` + Rust `verify.rs`).
+spec fn pick_off(s: &[u8], n: nat) -> nat {
+    if n >= 8 && s[0] == 1 { 2 } else { 0 }
+}
+
+spec fn buf_elem(s: &[u8], n: nat, off: nat, i: nat) -> nat {
+    if off + i < n { s[off + i] } else { 0 }
+}
+
+spec fn buf_seq(s: &[u8], n: nat, off: nat) -> [u8; 8] {
+    [buf_elem(s, n, off, i) for i in 0..8]
+}
+
+spec fn join_base(s: &[u8]) -> nat {
+    if s[1] == 5 { 10 } else { 20 }
+}
+
+spec fn join_buf_ans(s: &[u8], n: nat) -> nat {
+    if n < 8 { 0 }
+    else {
+        join_base(s) + buf_elem(s, n, pick_off(s, n), 0)
+    }
+}
+
+fn get_off(s: &[trace u8]) -> trace u64<0..4>
+    ensures result == pick_off(s, s.len)
+    stack(32)
+{
+    if s.len >= 8 {
+        if s[0] == 1 { return 2 }
+    }
+    return 0
+}
+
+fn fill_buf4(out: &out [trace u8; 8], s: &[trace u8], off: trace u64)
+    requires off <= 4
+    ensures out == buf_seq(s, s.len, off)
+    stack(64)
+{
+    for i in 0..8
+        invariant out[0..i] == buf_seq(s, s.len, off)[0..i]
+    {
+        var b: trace u8 := 0
+        if off + i < s.len { b := s[off + i] }
+        out[i] := b
+    }
+}
+
+extern "C" fn trunk_frame_run_across_join(s: &[trace u8]) -> trace u64
+    requires s.len <= 256
+    ensures result == join_buf_ans(s, s.len)
+    stack(256)
+{
+    if s.len < 8 { return 0 }
+    let off = get_off(s)
+    var buf: [trace u8; 8]
+    fill_buf4(&out buf, s, off)
+    var base: trace u64 := 20
+    if s[1] == 5 { base := 10 }
+    join invariant base <= 20, base == join_base(s)
+    let v: trace u64 = buf[0]
+    return base + v
+}
 """
-        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop", "chain_status_len", "range_equiv_per_field_loop", "range_equiv_hetero_struct", "fwd_alias_wrapper"):
+        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop", "chain_status_len", "range_equiv_per_field_loop", "range_equiv_hetero_struct", "fwd_alias_wrapper", "trunk_frame_run_across_join"):
             with self.subTest(entry=entry):
                 _pack_both(src, entry)
 

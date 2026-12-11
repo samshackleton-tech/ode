@@ -3838,11 +3838,6 @@ def eachOfStrided (ctx : Ctx) (f : String) (n : Nat) : Option (List String × St
         | _ => none
     | none => none
 
-def eachOf (ctx : Ctx) (f : String) (n : Nat) : Option (List String × String × SExpr × Nat) :=
-  match eachOfStrided ctx f n with
-  | some (ps, x, b, hi, 1) => some (ps, x, b, hi)
-  | _ => none
-
 /-- Reconstruct an `eb`-byte little-endian value from `eb` consecutive written bytes in `wrote`
 starting at byte offset `byteOff`. For `eb = 1`, returns the single byte directly. -/
 def wroteElemAt (facts : List Row) (w : Nat) (byteOff : Row) (wrote : List (Nat × Row × Row)) : Nat → Option Row
@@ -7838,14 +7833,14 @@ def symClears (ctx : Ctx) (pc : Nat) : Nat → Sym → V Sym
 first arrival verifies the shared tail once from the scope-bounded generalized state and records the join in
 `jdone`; every subsequent sibling path only checks `arriveJoin` and stops. At a loop place, first arrival
 inducts on `decreases` with a fresh inner join scope, and a back-edge checks `arrive`. -/
-def onward (ctx : Ctx) (base : Sym) (seen : List Seen) (jstack : List Nat)
-    (go : Sym → List Seen → List Nat → List JoinEntry → Sym → Nat → V (List JoinEntry))
+def onward (ctx : Ctx) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat)
+    (go : Bool → Sym → List Seen → List Nat → List JoinEntry → Sym → Nat → V (List JoinEntry))
     (jdone : List JoinEntry) (next : Sym × Next) : V (List JoinEntry) :=
   match next.2 with
   | .returned => pure jdone
   | .at pc' =>
     match ctx.places.find? (fun p => p.pc == pc') with
-    | none => go base seen jstack jdone next.1 pc'
+    | none => go trunk base seen jstack jdone next.1 pc'
     | some p =>
       if p.isJoin then
         if jstack.contains pc' then
@@ -7864,7 +7859,7 @@ def onward (ctx : Ctx) (base : Sym) (seen : List Seen) (jstack : List Nat)
             | some first => do
               arriveJoin ctx p first next.1
               let g ← generalizeJoin ctx p first
-              let jdone' ← go base seen (pc' :: jstack) jdone { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } pc'
+              let jdone' ← go false base seen (pc' :: jstack) jdone { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } pc'
               pure (⟨p, first⟩ :: jdone')
       else
         match seen.find? (fun e => e.place.pc == pc') with
@@ -7877,8 +7872,23 @@ def onward (ctx : Ctx) (base : Sym) (seen : List Seen) (jstack : List Nat)
           -- that are not on this first coming, minus those the place says may be on a later one)
           let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq, frq := placeQuietFrq p next.1.q.frq }
           let g0 := { g with q := q0 }
-          let _ ← go g0 (⟨p, d, { first with q := q0 }⟩ :: seen) [] [] g0 pc'
+          let _ ← go true g0 (⟨p, d, { first with q := q0 }⟩ :: seen) [] [] g0 pc'
           pure jdone
+
+/-- Explore successor states sequentially; while on the straight-line trunk (`trunk = true` and no
+enclosing join entry in `jdone`), advance the join scope `base` to the sole surviving successor so
+pre-branch local buffers (`frameRuns`) and values survive downstream `join invariant` places. -/
+def exploreNexts (ctx : Ctx)
+    (go : Bool → Sym → List Seen → List Nat → List JoinEntry → Sym → Nat → V (List JoinEntry))
+    (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat) :
+    List JoinEntry → List (Sym × Next) → V (List JoinEntry)
+  | jdone, [] => pure jdone
+  | jdone, [nx] =>
+    if trunk && jdone.isEmpty then onward ctx true nx.1 seen jstack go [] nx
+    else onward ctx trunk base seen jstack go jdone nx
+  | jdone, nx :: more => do
+    let jdone1 ← onward ctx false base seen jstack go jdone nx
+    exploreNexts ctx go trunk base seen jstack jdone1 more
 
 def checkEnv (ctx : Ctx) (c : Check) (s : Sym) : List (String × SVal) :=
   localEnv ctx c.names c.frameVars s
@@ -7897,23 +7907,24 @@ def runChecks (ctx : Ctx) (pc : Nat) (s : Sym) : V Unit :=
 
 /-- Every path from `pc`: each to the function's return, a previously verified join place, or an enclosing
 loop place. Returns the updated list of join places verified in the current scope `base`. -/
-def explore (ctx : Ctx) : Nat → Sym → List Seen → List Nat → List JoinEntry → Sym → Nat → V (List JoinEntry)
-  | 0, _, _, _, _, _, _ => refuse "a path longer than the verifier goes"
-  | fuel + 1, base, seen, jstack, jdone, s, pc =>
+def explore (ctx : Ctx) : Nat → Bool → Sym → List Seen → List Nat → List JoinEntry → Sym → Nat → V (List JoinEntry)
+  | 0, _, _, _, _, _, _, _ => refuse "a path longer than the verifier goes"
+  | fuel + 1, trunk, base, seen, jstack, jdone, s, pc =>
     match ctx.code.lookup pc with
     | none => refuse s!"no instruction at {pc}"
     | some i => do
       let s ← symClears ctx pc CLEARS s
       runChecks ctx pc s
+      let base' := if trunk && jdone.isEmpty then s else base
       let nexts ← symNext ctx s i
-      fold (onward ctx base seen jstack (explore ctx fuel)) jdone nexts
+      exploreNexts ctx (explore ctx fuel) trunk base' seen jstack jdone nexts
 
 def PATH : Nat := 100000
 
 /-- The verifier. -/
 def verify (ctx : Ctx) : V Unit := do
   let s0 := entrySym ctx
-  let _ ← explore ctx PATH s0 [] [] [] s0 0
+  let _ ← explore ctx PATH true s0 [] [] [] s0 0
   if ← finished then pure () else refuse "the proof says more than is asked of it"
 
 /-- Does the contract's `stackBits` (if any) have a positive divisor and an argument listed in `trace depends on`? -/
