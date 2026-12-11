@@ -1567,6 +1567,69 @@ class Prover:
             return None
         return cur_p, cur_r
 
+    def _try_alias_chain(self, proof, rep, idx):
+        """Connect a composition to the calls the implementation already made.
+
+        Follow the goal while each open introduces one call and no new
+        values. Resolve its arguments with held calls. When intermediate
+        helpers use a different definition for the same operation, expose
+        the body of each held wrapper once. Never split a branch here.
+        """
+        path, nxt = proof, rep
+        exposed = False
+        for _ in range(self.spec_max_open):
+            if idx >= len(nxt.spec_meta) or nxt.spec_meta[idx][5]:
+                break
+            before, state = path, nxt
+            path = before + [f"t open {idx}"]
+            nxt = parse_reply(self.ask(path))
+            if nxt.is_need("held") and not nxt.held_matches and not exposed:
+                exposed = True
+                expanded, state = self._expose_aliases(before, state)
+                if expanded is not before:
+                    path = expanded + [f"t open {idx}"]
+                    nxt = parse_reply(self.ask(path))
+            opens = 0
+            for _ in range(64):
+                if not nxt.is_need("held"):
+                    break
+                match = next(self._iter_held_matches(path, nxt.held_matches), None)
+                if match is not None:
+                    path, nxt = match
+                    opens = 0
+                elif exposed and not nxt.can_hold and opens < 2:
+                    path = path + ["t open"]
+                    nxt = parse_reply(self.ask(path))
+                    opens += 1
+                else:
+                    return None
+            if not nxt.is_need("spec"):
+                break
+            if nxt.carry_ks:
+                return path, nxt
+            if nxt.count != state.count + 1 or nxt.held != state.held:
+                break
+            idx = state.count
+        return None
+
+    def _expose_aliases(self, path, rep):
+        """Try each held wrapper once, keeping only new call equalities."""
+        _, scalar = _spec_open_hints(rep.lines)
+        fringe = [i for i, _, goal, hv, deg, rec in reversed(rep.spec_meta)
+                  if hv and not (goal or deg or rec) and i not in scalar]
+        for i in fringe[:16]:
+            trial = path + [f"t open {i}"]
+            r = parse_reply(self.ask(trial))
+            for _ in range(16):
+                if not r.is_need("held") or r.held_matches:
+                    break
+                trial = trial + ["t open"]
+                r = parse_reply(self.ask(trial))
+            if (r.is_need("spec") and r.count > rep.count and i < len(r.spec_meta)
+                    and r.spec_meta[i][4]):
+                path, rep = trial, r
+        return path, rep
+
     def _iter_held_matches(self, prefix, held_ks):
         """Yield `(matched_proof, next_reply)` for each non-refused `t held k` candidate.
         Try cheap `quick=True` refutation first; only if no quick match succeeded, resume paused
@@ -1884,6 +1947,7 @@ class Prover:
                     #     e.g. `if mode == 0 then spec.f else spec.g`) when `carry_ks` is empty and opening
                     #     immediately unlocks a `t carry` match for the goal or closes the goal.
                     opened_wraps = set()
+                    tried_chain = False
                     for _pass in range(64):
                         near_goal_idxs, scalar_idxs = _spec_open_hints(lines)
                         hyps = [
@@ -1892,7 +1956,7 @@ class Prover:
                         ]
                         elem_wraps = [
                             (r[0], True, r[0] in near_goal_idxs, True) for r in sorted(spec_meta, key=lambda r: -r[0])
-                            if r[2] == 0 and r[3] == 1
+                            if r[2] == 0 and r[3] == 1 and r[4] == 0
                             and r[1].startswith("__ode2_elem_")
                             and r[0] not in opened_wraps
                         ]
@@ -1914,6 +1978,20 @@ class Prover:
                             and not r[1].startswith("__ode2_elem_")
                             and r[0] not in scalar_idxs and r[0] not in near_goal_idxs and r[0] not in opened_wraps
                         ][:16]
+                        # Try this chain once. Repeating it after each scalar hypothesis
+                        # probes the same comparisons with a growing arithmetic context.
+                        if not tried_chain and not elem_wraps and not rep.carry_ks and any(r[3] and r[4] for r in spec_meta):
+                            tip = next((i for i, _, goal, value, deg, rec in spec_meta
+                                        if goal and not (value or deg or rec) and i not in scalar_idxs), None)
+                            if tip is not None:
+                                tried_chain = True
+                                hit = self._try_alias_chain(proof, rep, tip)
+                                if hit is not None:
+                                    collapsed_n += hit[1].opened - rep.opened
+                                    proof, rep = hit
+                                    lines, held, count = rep.lines, rep.held, rep.count
+                                    spec_meta = rep.spec_meta
+                                    break
                         did_one = False
                         for hk, is_wrap, is_near, is_elem in elem_wraps + hyps + near_wraps + fwd_wraps:
                             is_fwd = is_wrap and not is_near and not is_elem

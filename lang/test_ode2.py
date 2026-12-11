@@ -20,6 +20,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -2455,6 +2456,122 @@ extern "C" fn partial_cell() -> u64 ensures result == 1 {
             upper = prove.parse_row(f"{hi} -1 -256 -65536")
             proof = prove.derive_divmod([upper, lower])
             self.assertEqual(proof is not None, hi < 7)
+
+    def test_28_use_held_arguments_before_expanding_limb_arithmetic(self):
+        # Opening each limb instead of using the three intermediate results
+        # forces a comparison that the caller has no reason to decide.
+        src = """
+struct Vec { a0: u64, a1: u64, a2: u64, }
+struct Final { v: u64, }
+spec fn limb(x: nat) -> nat { x % 256 }
+spec fn part(a0: nat, a1: nat, a2: nat, i: nat) -> nat {
+    if i == 0 { limb(a0) } else if i == 1 { limb(a1) } else { limb(a2) }
+}
+spec fn finish(a0: nat, a1: nat, a2: nat) -> nat { if limb(a0) == 1 { a1 } else { a0 } }
+spec fn middle(a0: nat, a1: nat, a2: nat) -> nat {
+    finish(part(part(a0,a1,a2,0), part(a0,a1,a2,1), part(a0,a1,a2,2), 0),
+           part(part(a0,a1,a2,0), part(a0,a1,a2,1), part(a0,a1,a2,2), 1),
+           part(part(a0,a1,a2,0), part(a0,a1,a2,1), part(a0,a1,a2,2), 2))
+}
+spec fn composed(a0: nat, a1: nat, a2: nat) -> nat {
+    middle(part(a0,a1,a2,0), part(a0,a1,a2,1), part(a0,a1,a2,2))
+}
+fn first(o: &out Vec, a0: u64, a1: u64, a2: u64)
+    ensures o.a0 == part(a0,a1,a2,0), o.a1 == part(a0,a1,a2,1), o.a2 == part(a0,a1,a2,2)
+{
+    o.a0 := a0 & 255
+    o.a1 := a1 & 255
+    o.a2 := a2 & 255
+}
+fn again(o: &out Vec, p: &Vec)
+    ensures o.a0 == part(p.a0,p.a1,p.a2,0), o.a1 == part(p.a0,p.a1,p.a2,1), o.a2 == part(p.a0,p.a1,p.a2,2)
+{
+    o.a0 := p.a0 & 255
+    o.a1 := p.a1 & 255
+    o.a2 := p.a2 & 255
+}
+fn last(o: &out Final, p: &Vec) ensures o.v == finish(p.a0,p.a1,p.a2) {
+    o.v := select((p.a0 & 255) == 1, p.a1, p.a0)
+}
+extern "C" fn pipeline(o: &out Final, a0: u64, a1: u64, a2: u64)
+    ensures o.v == composed(a0,a1,a2) stack(512)
+{
+    frame var f: Vec
+    frame var g: Vec
+    frame var h: Vec
+    frame var r: Final
+    first(&out f, a0, a1, a2)
+    again(&out g, &f)
+    again(&out h, &g)
+    last(&out r, &h)
+    o.v := r.v
+}
+"""
+        with patch.dict(os.environ, ODE_PROVE_MAX_ASKS="80"):
+            _pack_both(src, "pipeline")
+
+    def test_29_match_a_frame_wrapper_to_its_scalar_definition(self):
+        # The producer promises from_pair(p); the caller asks for inner(a,b).
+        # Both forward to calc. The caller need not decide its conditional.
+        src = """
+struct Pair { a: u64, b: u64, }
+struct Word { v: u64, }
+spec fn part(x: nat, i: nat) -> nat { if i == 0 { x % 256 } else { (x / 256) % 256 } }
+spec fn calc(a: nat, b: nat) -> nat { if a == 1 { b } else { a } }
+spec fn from_pair(p: &Pair) -> nat { calc(p.a,p.b) }
+spec fn inner(a: nat, b: nat) -> nat { calc(a,b) }
+spec fn final(x: nat, a: nat, b: nat) -> nat { (x % 2) + (a % 2) + (b % 2) }
+spec fn mixpair(a: nat, b: nat) -> nat { final(inner(a,b),a,b) }
+spec fn direct(x: nat) -> nat { mixpair(part(x,0),part(x,1)) }
+fn start(o: &out Pair, x: u64) ensures o.a == part(x,0), o.b == part(x,1) {
+    o.a := x & 255
+    o.b := (x >> 8) & 255
+}
+fn aux(o: &out Word, p: &Pair) ensures o.v == from_pair(p) {
+    o.v := select(p.a == 1,p.b,p.a)
+}
+fn finish(o: &out Word, p: &Word, f: &Pair) ensures o.v == final(p.v,f.a,f.b) {
+    o.v := (p.v & 1) + (f.a & 1) + (f.b & 1)
+}
+extern "C" fn pipeline(o: &out Word, x: u64) ensures o.v == direct(x) stack(256) {
+    frame var p: Pair
+    frame var q: Word
+    frame var r: Word
+    start(&out p, x)
+    aux(&out q, &p)
+    finish(&out r, &q, &p)
+    o.v := r.v
+}
+"""
+        with patch.dict(os.environ, ODE_PROVE_MAX_ASKS="18"):
+            _pack_both(src, "pipeline")
+
+    def test_30_probe_a_forwarding_goal_only_once(self):
+        # After the conditional blocks the shortcut, try the ordinary
+        # proof instead of retrying the chain after every scalar step.
+        src = """
+struct Pair { a: u64, b: u64, }
+spec fn part(x: nat, w: nat) -> nat { if w == 0 { x % 256 } else { x / 256 } }
+spec fn choose(x: nat, y: nat, k: nat, w: nat) -> nat {
+    if k == 1 { part(x,w) } else { part(y,w) }
+}
+fn split(o: &out Pair, x: u64) ensures o == le_bytes(8, [part(x,i) for i in 0..2]) {
+    o.a := x & 255
+    o.b := x >> 8
+}
+extern "C" fn pipeline(o: &out Pair, x: u64, y: u64, k: u64<0..2>)
+    ensures o == le_bytes(8, [choose(x,y,k,i) for i in 0..2]) stack(128)
+{
+    frame var a: Pair
+    frame var b: Pair
+    split(&out a, x)
+    split(&out b, y)
+    o.a := select(k == 1,a.a,b.a)
+    o.b := select(k == 1,a.b,b.b)
+}
+"""
+        with patch.dict(os.environ, ODE_PROVE_MAX_ASKS="80"):
+            _pack_both(src, "pipeline")
 
 
 if __name__ == "__main__":
