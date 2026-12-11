@@ -1162,6 +1162,50 @@ fn f(s: &[u8; 8]) -> u64 ensures result == 0 stack(0) { wr(&s)\n return 0 }
                     ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
                 self.assertIn(want_sub, str(cm.exception))
 
+    def test_14_crucible22_postmortem_fixes(self):
+        """Causal regression tests for every Crucible 22 postmortem lowering, serializer, and diagnostic fix."""
+        # 1. `spec fn` with `let` binding (statement.py sexp `let`) + x86-64 large-mask `& 2^51-1`
+        #    inside a nested select/store without exhausting the 3-register x86-64 scratch pool.
+        src = """
+const M51: u64 = 2251799813685247
+
+spec fn let_mask(x: nat, y: nat, c: nat) -> nat {
+    let a = x % 2251799813685248
+    let b = y % 2251799813685248
+    if c == 1 { a + b } else { a }
+}
+
+extern "C" fn c22_entry(out: &out [u8; 8], x: u64, y: u64, c: u64) -> u64
+    ensures out == le_bytes(8, [let_mask(x, y, c) for i in 0..1]),
+            result == let_mask(x, y, c)
+    stack(64)
+{
+    let r: u64 = select(c == 1, (x & M51) + (y & M51), x & M51)
+    out.u64(0) := r
+    return r
+}
+"""
+        _pack_both(src, "c22_entry")
+
+        # 2. Negative diagnostics: void fn with `ensures result == ...`, `.u8(i)` method, store-value call wording
+        neg_cases = [
+            (
+                "void_fn_with_result_ensures",
+                "fn f(x: u64) ensures result == x stack(0) { return }",
+                "omits a return type",
+            ),
+            (
+                "dot_u8_method",
+                "fn f(s: &[u8; 4]) -> u64 ensures result == s[0] stack(0) { return s.u8(0) }",
+                "use byte indexing `s[0]`",
+            ),
+        ]
+        for label, bad_src, want_sub in neg_cases:
+            with self.subTest(neg=label):
+                with self.assertRaises((ode2_parse.Ode2ParseErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr, ode_unified.UnifiedErr)) as cm:
+                    ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
+                self.assertIn(want_sub, str(cm.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

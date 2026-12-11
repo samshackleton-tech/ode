@@ -1651,19 +1651,19 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             has_writes_lp = any(lp.get("writes") for lp in loops)
             if has_wide and not has_byte and not has_writes_lp:
                 return (
-                    f"hint: at `ensures {rnm} = ...` return (offset {off_s}), verify that `{rnm}.u32(...)` / `{rnm}.u64(...)` "
-                    f"stores cover offset {off_s} on this path (and note that `in-out` runs record aligned wide stores in word mode rather than byte mode)"
+                    f"hint: at `ensures {rnm} == ...` return (offset {off_s}), verify that `{rnm}.u32(...)` / `{rnm}.u64(...)` "
+                    f"stores cover offset {off_s} on this path (and note that `&mut` runs record aligned wide stores in word mode rather than byte mode)"
                 )
             if not has_wide and not has_byte and not has_call_out:
                 return (
-                    f"hint: at `ensures {rnm} = ...` return (offset {off_s}), no store or byte-ensuring call writes `{rnm}` on this path — "
+                    f"hint: at `ensures {rnm} == ...` return (offset {off_s}), no store or byte-ensuring call writes `{rnm}` on this path — "
                     f"store every required byte of `{rnm}` before returning"
                 )
             if loops and not has_writes_lp:
                 return (
-                    f"hint: at `ensures {rnm} = ...` return (offset {off_s}), if a loop writes `{rnm}`, give it "
-                    f"`writes {rnm}[.. j] = ...` so its written range carries out of the loop "
-                    f"(read-only loops preserve prior output writes natively; `join` preserves only writes from the enclosing scope)"
+                    f"hint: at `ensures {rnm} == ...` return (offset {off_s}), if a loop writes `{rnm}`, give it "
+                    f"`invariant {rnm}[0..j] == f(...)[0..j]` so its written range carries out of the loop "
+                    f"(read-only loops preserve prior output writes natively; `join invariant` preserves writes from the enclosing scope)"
                 )
             if has_writes_lp:
                 def _writes_for_run(w_str):
@@ -1680,8 +1680,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                     if other_writes_after:
                         ln_s = ", ".join(str(lp["line"]) for lp in other_writes_after[:4])
                         return (
-                            f"hint: at `ensures {rnm} = ...` return (offset {off_s}), inspect loop at line {ln_s} — "
-                            f"a later loop with `writes` for another run replaces the active `{rnm}` output range"
+                            f"hint: at `ensures {rnm} == ...` return (offset {off_s}), inspect loop at line {ln_s} — "
+                            f"a later loop with an output-prefix invariant for another run replaces the active `{rnm}` output range"
                         )
         return (
             f"hint: `{rnm}` offset {off_s} is not known written at this `{phase_s or 'place'}` — "
@@ -2210,11 +2210,12 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             for g in arith["goals"]:
                 m = re.match(r"^(.*?) (>=|<=) (.*)$", g)
                 a, b = (m.group(1), m.group(3)) if m else (g, "0")
+                a_raw = re.sub(r"\s*\([^)]*\)$", "", a.strip())
                 nonneg = (b == "0") and (
-                    f"{a} >= 0" in rel_facts
-                    or f"0 <= {a}" in rel_facts
+                    f"{a_raw} >= 0" in rel_facts
+                    or f"0 <= {a_raw}" in rel_facts
                     or any(
-                        (fm := re.match(rf"^{re.escape(a)}\s*>=\s*(\d+)$", rf)) is not None and int(fm.group(1)) >= 0
+                        (fm := re.match(rf"^{re.escape(a_raw)}\s*>=\s*(\d+)$", rf)) is not None and int(fm.group(1)) >= 0
                         for rf in rel_facts
                     )
                 )

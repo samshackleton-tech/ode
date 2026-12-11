@@ -221,6 +221,68 @@ class DirectLowerer:
         walk(expr, set(bound))
         return out
 
+    def _subst_spec_var(self, expr, name, repl):
+        """Capture-avoiding substitution of pure Layer-0 `let` binding `name -> repl` inside a `spec fn` expression."""
+        if expr is None:
+            return None
+        if isinstance(expr, IdentExpr):
+            return repl if expr.name == name else expr
+        if isinstance(expr, BinExpr):
+            return BinExpr(expr.op, self._subst_spec_var(expr.lhs, name, repl), self._subst_spec_var(expr.rhs, name, repl), expr.line)
+        if isinstance(expr, UnaryExpr):
+            return UnaryExpr(expr.op, self._subst_spec_var(expr.expr, name, repl), expr.line)
+        if isinstance(expr, CallExpr):
+            return CallExpr(expr.callee, [self._subst_spec_var(a, name, repl) for a in expr.args], expr.line)
+        if isinstance(expr, IndexExpr):
+            return IndexExpr(self._subst_spec_var(expr.base, name, repl), self._subst_spec_var(expr.idx, name, repl), expr.line)
+        if isinstance(expr, SliceExpr):
+            return SliceExpr(self._subst_spec_var(expr.base, name, repl), self._subst_spec_var(expr.lo, name, repl), self._subst_spec_var(expr.hi, name, repl), expr.line)
+        if isinstance(expr, FieldExpr):
+            return FieldExpr(self._subst_spec_var(expr.base, name, repl), expr.field, expr.line)
+        if isinstance(expr, CompExpr):
+            lo2 = self._subst_spec_var(expr.lo, name, repl)
+            hi2 = self._subst_spec_var(expr.hi, name, repl)
+            b2 = expr.body if expr.var == name else self._subst_spec_var(expr.body, name, repl)
+            return CompExpr(b2, expr.var, lo2, hi2, expr.line)
+        if isinstance(expr, ListExpr):
+            return ListExpr([self._subst_spec_var(x, name, repl) for x in expr.elems], expr.line)
+        if isinstance(expr, IfExpr):
+            c2 = self._subst_spec_var(expr.cond, name, repl)
+            tb2 = self._subst_spec_blk(expr.then_blk, name, repl)
+            eb2 = self._subst_spec_var(expr.else_blk, name, repl) if isinstance(expr.else_blk, IfExpr) else self._subst_spec_blk(expr.else_blk, name, repl)
+            return IfExpr(c2, tb2, eb2, expr.line)
+        return expr
+
+    def _subst_spec_blk(self, blk, name, repl):
+        out_st = []
+        shadowed = False
+        for st in blk.stmts:
+            if shadowed:
+                out_st.append(st)
+                continue
+            if isinstance(st, LetStmt):
+                out_st.append(LetStmt(st.name, st.ty, self._subst_spec_var(st.expr, name, repl), st.storage, st.line))
+                if st.name == name:
+                    shadowed = True
+            elif isinstance(st, ExprStmt):
+                out_st.append(ExprStmt(self._subst_spec_var(st.expr, name, repl), st.line))
+            else:
+                out_st.append(st)
+        tail = blk.tail_expr if shadowed else self._subst_spec_var(blk.tail_expr, name, repl)
+        return Block(out_st, tail, blk.line)
+
+    def _inline_scalar_spec_lets(self, blk):
+        """Inline pure Layer-0 `let` bindings inside scalar/byte `spec fn` blocks (`Core.lean:seval` does not eval `.letx`)."""
+        expr = blk.tail_expr
+        for st in reversed(blk.stmts):
+            if isinstance(st, LetStmt):
+                expr = self._subst_spec_var(expr, st.name, st.expr)
+        if isinstance(expr, IfExpr):
+            tb = self._inline_scalar_spec_lets(expr.then_blk)
+            eb = self._inline_scalar_spec_lets(Block([], expr.else_blk, expr.else_blk.line)).tail_expr if isinstance(expr.else_blk, IfExpr) else self._inline_scalar_spec_lets(expr.else_blk)
+            expr = IfExpr(expr.cond, tb, eb, expr.line)
+        return Block([], expr, blk.line)
+
     def _format_spec_fn(self, sf):
         env_types = {p.name: p.ty for p in sf.params}
         ps = ", ".join(f"{p.name}: {format_type(self._rw_spec_type(p.ty))}" for p in sf.params)
@@ -231,6 +293,9 @@ class DirectLowerer:
         if sf.decreases is not None:
             lines.append(f"    decreases {format_expr(self._rw_spec_expr(sf.decreases, env_types))}")
         blk = self._rw_spec_block(sf.body, env_types)
+        is_word_ret = isinstance(sf.ret_ty.base, ArrayType) and self._array_elem_bytes(sf.ret_ty) == 4
+        if not is_word_ret and any(isinstance(st, LetStmt) for st in blk.stmts):
+            blk = self._inline_scalar_spec_lets(blk)
         # If a `[u8; N]` comprehension `spec fn` calls a helper with non-bare args (e.g. `src.len`),
         # lift the element expression into `__ode2_elem_<sf>(params..., var)` so `Core.lean:frameRunOf`
         # recognizes it as a strided `FrameRun` automatically (M2 = 0).
@@ -473,6 +538,10 @@ class DirectLowerer:
             if isinstance(expr.callee, FieldExpr) and isinstance(expr.callee.base, IdentExpr):
                 bnm = expr.callee.base.name
                 fld = expr.callee.field
+                if fld == "u8" and len(expr.args) == 1:
+                    raise Ode2LowerErr(
+                        f"{self.src}: line {ln}: use byte indexing `{bnm}[{format_expr(expr.args[0])}]` instead of `{bnm}.u8(...)`"
+                    )
                 if fld in ("u32", "u64", "u32x4", "u32x16") and len(expr.args) == 1:
                     return H.IndexLoad(bnm, self._lower_expr_ir(expr.args[0], ctx), fld, ln)
                 if bnm in self.tm.use_aliases:
@@ -495,7 +564,7 @@ class DirectLowerer:
                         ln,
                     )
                 return H.Call(nm, self._lower_call_args(expr.args, ctx, nm), ln)
-            raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported call target `{expr.callee}`")
+            raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported call target `{format_expr(expr.callee)}`")
         if isinstance(expr, StructLitExpr):
             raise Ode2LowerErr(
                 f"{self.src}: line {ln}: struct literal `{expr.name} {{ ... }}` is not supported as a runtime value; "
@@ -967,6 +1036,11 @@ class DirectLowerer:
                                 continue
                     if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr):
                         lnm = e.lhs.name
+                        if fn.ret is None and lnm == "result":
+                            raise Ode2LowerErr(
+                                f"{self.src}: line {e.line}: `fn {fn.name}` (declared at line {fn.line}) has `ensures result == ...` "
+                                f"but omits a return type (`-> u64` / `-> trace u64` / `-> bool`) in its signature"
+                            )
                         if fn.ret is not None and lnm == ret_var:
                             if ret_eq_line is not None:
                                 raise Ode2LowerErr(

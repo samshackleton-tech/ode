@@ -2632,21 +2632,23 @@ def check_references(tasks: list[dict], targets: list[str], x86_exec_script: str
             if rc_a != 0 or "VERDICT:           shown" not in txt_a:
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode audit` ({tgt}): {txt_a[-800:]}")
             if task.get("skip_verify2"):
-                v2_ok, v2_msg = None, "n/a (word-vector)"
+                v2_ok, v2_msg = True, "n/a (word-vector)"
             else:
                 v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, out_p, tgt)
+                if not v2_ok:
+                    raise SystemExit(f"reference of task `{task['id']}` fails `ode-verify2` ({tgt}): {v2_msg}")
             nat_st, nat_det = run_native_test(out_o, task, tgt, x86_exec_script, arm64_exec_script)
-            if nat_st == "fail":
-                raise SystemExit(f"reference of task `{task['id']}` fails the native harness ({tgt}): {nat_det}")
+            if nat_st in ("fail", "transport_error"):
+                raise SystemExit(f"reference of task `{task['id']}` fails the native harness ({tgt}, {nat_st}): {nat_det}")
             summary = f"pack+audit shown; verify2: {v2_msg}; native: {nat_st} ({nat_det})"
             print(f"[reference] {task['id']} {tgt}: {summary}", flush=True)
-            return ckey, summary, nat_st
+            return ckey, summary, nat_st, bool(v2_ok)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(todo), max(1, max_workers))) as ex:
         futs = [ex.submit(_run_one, it) for it in todo]
         for fut in concurrent.futures.as_completed(futs):
-            ckey, summary, nat_st = fut.result()
-            if use_cache and nat_st == "pass":
+            ckey, summary, nat_st, v2_ok = fut.result()
+            if use_cache and nat_st == "pass" and v2_ok:
                 cache[ckey] = summary
 
     if use_cache:

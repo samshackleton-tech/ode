@@ -85,6 +85,10 @@ def sexp(e, seqs={}, scope=None):
         if e[1] in seqs and len(e[2]) != seqs[e[1]] + 1:
             raise SystemExit(f"statement: the sequence {e[1]} is used other than at one place of it: the verifier in Lean does not read that yet")
         return "(call " + " ".join([e[1]] + [go(a) for a in e[2]]) + ")"
+    if kind == "let":
+        _, var, val_e, body_e = e
+        inner = scope.with_name(var)
+        return f"(let {var} {go(val_e)} {sexp(body_e, seqs, inner)})"
     if kind == "each":
         inner = scope.with_name(e[2])
         return f"(each {sexp(e[1], seqs, inner)} {e[2]} {go(e[3])} {go(e[4])})"

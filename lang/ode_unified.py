@@ -449,7 +449,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
             elif fn_rec["stack_budget"] is not None and eff_stack > fn_rec["stack_budget"]:
                 detail = f" (local {local_stk} B + callee `{sub_nm}` {sub_max} B)" if sub_nm and sub_max > 0 else f" (local {local_stk} B)"
                 im["hl_err"] = (
-                    f"{fn_rec.get('src', src)}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes{detail}, "
+                    f"{fn_rec.get('src', src)}: line {fn_rec['line']}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes{detail}, "
                     f"exceeding declared `stack({fn_rec['stack_budget']})`"
                 )
             im["extra_clauses"] = extra_cl

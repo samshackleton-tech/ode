@@ -50,8 +50,9 @@ def _check_no_nested_calls(stmts, fn_names, src):
     hoisting — bind each call result explicitly with `let t = f(...)`)."""
     def _chk_arg(e, ctx):
         if _has_real_call_expr(e, fn_names):
+            lbl = "function call" if isinstance(e, Call) and _calls_a_fn(e.name, fn_names) else "nested function call"
             raise HLErr(
-                f"{src}: line {getattr(e, 'line', 1)}: nested function call inside {ctx} is not allowed; "
+                f"{src}: line {getattr(e, 'line', 1)}: {lbl} inside {ctx} is not allowed; "
                 f"bind each call result sequentially with `let t = ...` first"
             )
 
@@ -449,7 +450,10 @@ class HLLower:
                 lines.append(f"  reserved for output/operand: {', '.join(avoid)}")
             lines.append(f"  needed for: {why}")
             lines.append(f"  unused named scalar registers in fn `{self.fn_name}`: {self._free_named_scalar_count}")
-            lines.append(f"  fix: bind one subexpression with `let tmp := ...` before line {line}.")
+            if self._free_named_scalar_count > 0:
+                lines.append(f"  fix: bind one subexpression with `let tmp = ...` before line {line}.")
+            else:
+                lines.append(f"  fix: bind one subexpression with `frame({self.arch}) let tmp = ...` or shorten an earlier live range before line {line}.")
             raise HLErr("\n".join(lines))
         self._live_temps[r] = why
         try:
@@ -1184,15 +1188,19 @@ class HLLower:
                                     # 1-instruction 32-bit zero-extending move (`D = low32(S)` in core/x86.tab),
                                     # proved directly by Core.lean & ode-verify2 with zero temp register!
                                     self.emit(e.line, f"mov {X86_REG32[dst]}, {X86_REG32[lreg]}")
-                                else:
+                                elif -(1 << 31) <= k < (1 << 31):
                                     if lreg != dst:
                                         self.emit(e.line, f"mov {dst}, {lreg}")
-                                    if -(1 << 31) <= k < (1 << 31):
-                                        self.emit(e.line, f"{mn} {dst}, {k}")
-                                    else:
-                                        with self._temp_reg(e.line, avoid=(dst,), why=f"immediate `{k}` for `{e.op}`") as tr2:
-                                            self._emit_imm(e.line, tr2, k)
-                                            self.emit(e.line, f"{mn} {dst}, {tr2}")
+                                    self.emit(e.line, f"{mn} {dst}, {k}")
+                                elif lreg != dst:
+                                    # Materialize 64-bit mask directly into `dst`, then `and/or/xor dst, lreg`
+                                    # (saves both a `mov` and a scratch register when `lreg != dst`).
+                                    self._emit_imm(e.line, dst, k)
+                                    self.emit(e.line, f"{mn} {dst}, {lreg}")
+                                else:
+                                    with self._temp_reg(e.line, avoid=(dst,), why=f"immediate `{k}` for `{e.op}`") as tr2:
+                                        self._emit_imm(e.line, tr2, k)
+                                        self.emit(e.line, f"{mn} {dst}, {tr2}")
                             else:
                                 avoid_r = (dst,) if lreg != dst else ()
                                 with self._hold_expr(rhs_e, avoid=avoid_r, why=f"right side `{_expr_brief(rhs_e)}` of `{e.op}`") as rreg:
