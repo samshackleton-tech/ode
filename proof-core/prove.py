@@ -1353,11 +1353,16 @@ class Prover:
                 ans = self.ask(cand)
                 if ans == "shown" or ans.startswith("need "):
                     self.tried_each_cuts.add(cut)
-                    with self.speculative() as ok:
-                        done = self.solve(cand, allow_split=allow_split, split_depth=split_depth, in_spec=False)
-                        if done is not None:
-                            ok[0] = True
-                            return done
+                    saved_budgets = self.spec_budgets
+                    self.spec_budgets = (1, 2, 4)
+                    try:
+                        with self.speculative() as ok:
+                            done = self.solve(cand, allow_split=allow_split, split_depth=split_depth, in_spec=False)
+                            if done is not None:
+                                ok[0] = True
+                                return done
+                    finally:
+                        self.spec_budgets = saved_budgets
                     return None
             if cut > 0 and proof[cut - 1] in ("t live", "t dead", "t neq 0", "t split", "t each"):
                 break
@@ -1856,8 +1861,25 @@ class Prover:
                         ][:16]
                         did_one = False
                         for hk, is_wrap, is_near, is_elem in elem_wraps + hyps + near_wraps + fwd_wraps:
+                            is_fwd = is_wrap and not is_near and not is_elem
                             p_try = proof + [f"t open {hk}"]
                             nxt = parse_reply(self.ask(p_try))
+                            if is_fwd:
+                                if nxt.is_shown:
+                                    return p_try
+                                if nxt.is_need("spec") and nxt.count == count + 1 and nxt.held == held:
+                                    opened_wraps.add(hk)
+                                    proof = p_try
+                                    rep = nxt
+                                    lines = rep.lines
+                                    count = rep.count
+                                    held = rep.held
+                                    spec_meta = _parse_spec_meta(lines)
+                                    near_goal_idxs = _parse_spec_near_goal(lines)
+                                    collapsed_n += 1
+                                    did_one = True
+                                    break
+                                continue
                             ok_h = True
                             for _ in range(40):
                                 if not nxt.is_need(): break
@@ -2091,7 +2113,7 @@ class Prover:
                             return None
                         if self.spec_fuel_hit:
                             any_fuel_hit = True
-                    if opened == 0 and not tried_each_here:
+                    if opened == 0 and not tried_each_here and (not any_fuel_hit or bud_i == 1):
                         tried_each_here = True
                         self.spec_max_open = prev_max
                         done_each = self._try_range_each(proof[:start_len], said, allow_split, split_depth)
