@@ -49,6 +49,60 @@ def _run(*args, stdin_text=None):
 
 
 class TestOdeToolCLI(unittest.TestCase):
+    def test_loop_assumption_is_not_the_measure(self):
+        src = """extern "C" fn head_case(n: trace u64) -> trace u64
+    requires n <= 8
+    ensures result == (if n == 0 { 0 } else { 1 })
+    stack(0)
+{
+    var i: trace u64 := 0
+    var j: trace u64 := 0
+    while i < n
+        invariant i <= n, j == (if i == 0 { 0 } else { 1 })
+        decreases n - i
+    {
+        j := 1
+        i := i + 1
+    }
+    return j
+}
+"""
+        joined = """extern "C" fn head_case(n: trace u64) -> trace u64
+    ensures result == (if n == 0 { 0 } else { 1 })
+    stack(0)
+{
+    var j: trace u64 := 0
+    if n != 0 { j := 1 }
+    join invariant j <= 1, j == (if n == 0 { 0 } else { 1 })
+    return j
+}"""
+        fact = "j == (if i == 0 { 0 } else { 1 })"
+        missing_bound = src.replace("i <= n, " + fact, "j <= 1")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "head_case.ode"
+            for arch in ("x86_64", "arm64"):
+                for text in (src, joined, missing_bound):
+                    with path.open("w", encoding="utf-8") as f:
+                        f.write(text)
+                    r = _run("pack", str(path), "--c-abi", "--fn", "head_case", "--target", arch,
+                             "--verifier", "both", "--out", str(path.with_suffix(".o")),
+                             "--proof", str(path.with_suffix(".proof")))
+                    msg = r.stdout + r.stderr
+                    self.assertEqual(r.returncode, 1, msg)
+                    self.assertNotIn("maintains", msg)
+                    if text == src:
+                        self.assertIn("while assuming `invariant` `" + fact + "`", msg)
+                        self.assertIn("guard has not run", msg)
+                        self.assertNotIn("must be >= 0", msg)
+                    elif text == joined:
+                        self.assertIn("head_case.ode:7, pc", msg)
+                        self.assertNotIn("| return j", msg)
+                        self.assertIn("`join` at line 7", msg)
+                        self.assertIn("while assuming `invariant` `j == (if n == 0 { 0 } else { 1 })`", msg)
+                    else:
+                        self.assertIn("`decreases n - i` must be >= 0", msg)
+                        self.assertNotIn("while assuming", msg)
+
     def test_01_hash_canon_advise_check_pack_audit_spec_test_refute(self):
         with tempfile.TemporaryDirectory(prefix="odetool2_") as td:
             src_p = Path(td) / "all_zero.ode"

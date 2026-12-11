@@ -86,9 +86,9 @@ def _check_no_nested_calls(stmts, fn_names, src):
 def _fmt_write_clause(w):
     if isinstance(w, (tuple, list)) and len(w) >= 4:
         if w[1] == "suffix":
-            return f"{w[0]}[{w[2]} ..] = {w[3]}"
+            return f"{w[0]}[{w[2]}..] == {w[3]}[{w[2]}..]"
         if w[1] == "prefix":
-            return f"{w[0]}[.. {w[2]}] = {w[3]}"
+            return f"{w[0]}[0..{w[2]}] == {w[3]}[0..{w[2]}]"
     return str(w)
 
 

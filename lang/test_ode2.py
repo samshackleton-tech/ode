@@ -2608,6 +2608,31 @@ extern "C" fn pipeline(o: &out Pair, a: &Pair)
         with patch.dict(os.environ, ODE_PROVE_MAX_ASKS="32"):
             _pack_both(src, "pipeline")
 
+    def test_32_diagnostics_use_spec_functions_and_prefix_invariants(self):
+        import ode_tool
+        import ode_hl
+        spec = """
+const K: u64 = 7
+spec fn other(i: nat) -> nat { if i == K { 0 } else { 2 } }
+spec fn outer(i: nat) -> nat { guard(i) }
+spec fn guard(i: nat) -> nat {
+    if i == K { 1 } else { 0 }
+}
+fn outside(i: trace u64) -> trace u64 ensures result == 0 {
+    if i == K { return 0 }
+    return 0
+}
+"""
+        contract = {"leaves": [{"name": "dst", "expr": "outer(i)"}]}
+        hits = ode_tool._matching_spec_comparisons(spec, [[-7, 1]], contract, {"i"})
+        self.assertEqual(hits, ["spec fn guard: if i == K { 1 } else { 0 }  (K = 7)"])
+        hint = ode_tool._diagnostic_hint("a list is expected", "arm64", contract=contract)
+        self.assertIn("ensures dst == f(args)", hint)
+        self.assertIn("invariant dst[0..i] == f(args)[0..i]", hint)
+        self.assertEqual(ode_hl._fmt_write_clause(("dst", "prefix", "j", "bytes(x)")),
+                         "dst[0..j] == bytes(x)[0..j]")
+        self.assertIn("&[u8; N]", ode_tool._fixed_count_hint(None, None))
+
 
 if __name__ == "__main__":
     unittest.main()

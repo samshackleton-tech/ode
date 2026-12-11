@@ -154,22 +154,32 @@ def _infer_anon_var_bounds(facts, base_len):
     return tags
 
 
+def _spec_body_lines(spec_text):
+    """Keep comparisons inside their own spec function, including nested branches."""
+    name = None
+    depth = 0
+    for line in spec_text.splitlines():
+        s = line.split("//", 1)[0].strip()
+        if not s:
+            continue
+        if name is None:
+            decl = re.match(r"spec\s+fn\s+(\w+)\s*\(", s)
+            if not decl:
+                continue
+            name = decl[1]
+        yield name, s
+        depth += s.count("{") - s.count("}")
+        if depth == 0 and "}" in s:
+            name = None
+
+
 def _reachable_defs_for_contract(spec_text, contract):
-    """Return the set of `def` names reachable from `contract`'s returns/ensures/requires (or None if unknown)."""
+    """Find spec functions that the contract uses, directly or through other calls."""
     if not spec_text or contract is None:
         return None
     def_bodies = {}
-    cur = None
-    for raw_line in spec_text.splitlines():
-        s = raw_line.split("//")[0].strip()
-        if not s:
-            continue
-        dm = re.match(r"def\s+(\w+)\s*\(", s)
-        if dm:
-            cur = dm.group(1)
-            def_bodies.setdefault(cur, [])
-        if cur is not None:
-            def_bodies[cur].append(s)
+    for name, s in _spec_body_lines(spec_text):
+        def_bodies.setdefault(name, []).append(s)
     if not def_bodies:
         return None
     seeds = set()
@@ -186,7 +196,7 @@ def _reachable_defs_for_contract(spec_text, contract):
         elif isinstance(expr, dict):
             for x in expr.values():
                 _collect_names(x)
-    for k in ("returns", "ensures", "requires"):
+    for k in ("returns", "ensures", "requires", "leaves"):
         _collect_names(_cget(contract, k))
     if not seeds:
         return None
@@ -203,8 +213,8 @@ def _reachable_defs_for_contract(spec_text, contract):
 
 
 def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=None):
-    """Find up to 3 `def` comparisons in `spec_text` testing the same integer constant as a `need compare` or `need below` goal,
-    scoped to `def`s reachable from `contract` when known. When `goal_vars` is passed, require variable-name overlap so
+    """Find up to 3 comparisons against the goal constant in reachable spec functions.
+    When `goal_vars` is passed, require variable-name overlap so
     other spec conditions sharing only a bare constant are omitted."""
     if not spec_text or not raw_goals:
         return []
@@ -226,12 +236,12 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=No
     consts = unit_consts | multi_consts
     if not consts:
         return []
-    # Resolve `const NAME = INT` declarations in `spec_text` so comparisons like `op == OP_EXIT`
+    # Resolve `const NAME: u64 = INT` declarations so comparisons like `op == OP_EXIT`
     # match goal constant `149` even when the spec uses symbolic constants.
     val_to_consts = {}
     for raw_line in spec_text.splitlines():
         s = raw_line.split("//")[0].strip()
-        cm = re.match(r"^const\s+([A-Za-z_]\w*)\s*=\s*(0x[0-9A-Fa-f]+|\d+)\b", s)
+        cm = re.match(r"^const\s+([A-Za-z_]\w*)\s*:\s*\w+\s*=\s*(0x[0-9A-Fa-f]+|\d+)\b", s)
         if cm:
             try:
                 val_to_consts.setdefault(int(cm.group(2), 0), []).append(cm.group(1))
@@ -239,18 +249,7 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=No
                 pass
     normal_matches = []
     table_matches = []
-    cur_def = None
-    for raw_line in spec_text.splitlines():
-        s = raw_line.split("//")[0].strip()
-        if not s:
-            continue
-        dm = re.match(r"def\s+(\w+)\s*\(", s)
-        if dm:
-            cur_def = dm.group(1)
-        elif re.match(r"(?:fn|inline\s+fn|layout|data)\b", s):
-            cur_def = None
-        if cur_def is None:
-            continue
+    for cur_def, s in _spec_body_lines(spec_text):
         if reachable is not None and cur_def not in reachable:
             continue
         for k in sorted(consts):
@@ -303,7 +302,7 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=No
                     win_lo = max(0, hit_m.start() - 50)
                     win_hi = min(len(s), win_lo + 104)
                     disp = ("..." if win_lo > 0 else "") + s[win_lo:win_hi] + ("..." if win_hi < len(s) else "")
-                entry = f"def {cur_def}: {disp}{note}"
+                entry = f"spec fn {cur_def}: {disp}{note}"
                 # Demote dense single-line lookup-table decision trees (>= 6 `if ` on one line)
                 # behind normal control-flow branches so real spec guards are not drowned out.
                 bucket = table_matches if len(re.findall(r"\bif\s+", s)) >= 6 else normal_matches
@@ -908,155 +907,29 @@ def _fixed_count_args(contract, name=None):
 
 
 def _fixed_count_hint(contract, name):
-    """A fixed word run (`K u32`, `cv`, `block`) is read as aligned 32-bit words; arbitrary byte reads use `N bytes` or `n bytes`."""
+    """A fixed word run is read as aligned 32-bit words."""
     found = _fixed_count_args(contract, name)
-    nm, kind = found[0] if len(found) == 1 else ("buf", "K u32")
+    nm = found[0][0] if len(found) == 1 else "buf"
     return (
-        f"hint: `{nm}: {kind}` is a word run (4-byte aligned 32-bit words): it is read with `.u32`/`.u64`/vector loads at "
-        f"constant offsets divisible by four, and a specification speaks of its words (`{nm}[0..K]`). To read individual bytes "
-        f"or unaligned offsets (`{nm}[i]`, `{nm}.u32(off)`), declare a byte run: `{nm}: N bytes` (fixed) or `{nm}: n bytes, n: number`"
+        f"hint: read the words of `{nm}` at constant byte offsets divisible by four. "
+        f"For individual bytes or offsets not divisible by four, use `{nm}: &[u8; N]` or `{nm}: &[u8]`."
     )
 
 
-def _unwritten_list_hint(info, contract, row, is_hl):
-    """`a list is expected` comes at a `return`: the contract's `ensures RUN = f(args)` names a list made thing by
-    thing, and nothing says what the code has written of the run. The verifier knows that from the last place
-    come through before the `return`: a loop's `writes` clause. A loop after it that says nothing forgets it."""
+def _unwritten_list_hint(info, contract, row):
+    """A byte-list postcondition needs evidence for all output bytes."""
     leaves = _cget(contract, "leaves") or []
     runs = [lv.get("name") for lv in leaves if isinstance(lv, dict) and lv.get("name")]
-    run = runs[0] if len(runs) == 1 else "RUN"
-    if not is_hl:
-        return (
-            f"hint: at a `return` the contract's `ensures {run} = f(args)` is shown from what the last place come through before it "
-            f"says is written (`wrote {run}[.. R] = f(args)`); a place after it without that line forgets it"
-        )
-    rule = (
-        f"at a `return` the contract's `ensures {run} = f(args)` is shown from what the last loop before it says it has written "
-        f"(`writes {run}[.. j] = f(args)` — optionally followed by explicit tail byte stores — or head stores before `writes {run}[j ..] = f(args)`); "
-        f"a loop after that one which says nothing of `{run}` forgets it, and so does a `join`"
-    )
-    loops = (info.get("hl_meta") or {}).get("loops") or []
+    run = runs[0] if len(runs) == 1 else "out"
+    loops = ((info or {}).get("hl_meta") or {}).get("loops") or []
     line = row.get("line") if row else None
-    before = sorted((lp for lp in loops if line is None or lp.get("end_line", lp["line"]) < line), key=lambda lp: lp["line"])
-    said = [lp for lp in before if lp.get("writes")]
-    if before and said and not before[-1].get("writes"):
-        w, last = said[-1], before[-1]
-        return (
-            f"hint: {rule}. Here the loop at line {w['line']} says what it writes and the loop at line {last['line']}, after it, "
-            f"does not: do the work of the loop at line {last['line']} before the loop at line {w['line']}, or in it"
-        )
-    if before and not said:
-        return (
-            f"hint: {rule}. Here no loop has a `writes` clause: give one to the loop that writes `{run}`, "
-            f"and let that loop be the last one before the `return`"
-        )
-    if before and before[-1].get("writes"):
-        return (
-            f"hint: {rule}. Here the loop at line {before[-1]['line']} says what it writes, and a `join` after it forgets it: "
-            f"do what the `join` merges before that loop"
-        )
+    sites = [str(lp["line"]) for lp in loops if line is None or lp.get("end_line", lp["line"]) < line]
+    where = f" (preceding loop lines: {', '.join(sites)})" if sites else ""
     return (
-        f"hint: at a `return` the contract's `ensures {run} = f(args)` needs proof that all bytes of `{run}` match `f(args)` "
-        f"(via explicit stores, a callee's `ensures`, or a final loop's `writes {run}[.. j] = f(args)`)"
+        f"hint: `ensures {run} == f(args)` needs a proof for every output byte. "
+        f"For a loop that writes a prefix, state `invariant {run}[0..i] == f(args)[0..i]`{where}. "
+        "Check that the final prefix and any later stores cover the whole output."
     )
-
-
-def _local_wrapper_def_hint(info, contract, contracts, spec_text, row, arith=None):
-    """If the refused function calls a local helper whose `returns` names a local `def d(...)`
-    not called anywhere in the caller's contract `def` graph, explain that `Core` matches held
-    helper returns by exact `def` name — have the helper return a `def` called by the spec, or
-    make it an `inline fn`."""
-    if not info or not contract or not contracts or not spec_text:
-        return None
-    defs = {}
-    for m in re.finditer(r"(?m)^\s*def\s+([A-Za-z_]\w*)\s*\([^)]*\)\s*\{([^}]*)\}", spec_text):
-        defs[m.group(1)] = m.group(2)
-    if not defs:
-        return None
-
-    def _called_names(expr):
-        out = set()
-        if expr is None:
-            return out
-        if isinstance(expr, str):
-            out.update(re.findall(r"\b([A-Za-z_]\w*)\s*\(", expr))
-            return out
-        if isinstance(expr, (tuple, list)):
-            if len(expr) >= 2 and expr[0] == "call" and isinstance(expr[1], str):
-                out.add(expr[1])
-            for x in expr:
-                out.update(_called_names(x))
-        return out
-
-    def _top_call_name(expr):
-        if isinstance(expr, str):
-            md = re.match(r"^\s*([A-Za-z_]\w*)\s*\(", expr)
-            return md.group(1) if md else None
-        if isinstance(expr, (tuple, list)) and len(expr) >= 2 and expr[0] == "call" and isinstance(expr[1], str):
-            return expr[1]
-        return None
-
-    roots = set()
-    roots.update(_called_names(_cget(contract, "returns")))
-    for e in (_cget(contract, "ensures") or ()):
-        roots.update(_called_names(e))
-    for lv in (_cget(contract, "leaves") or ()):
-        if isinstance(lv, dict):
-            roots.update(_called_names(lv.get("expr")))
-    roots &= set(defs.keys())
-    if not roots:
-        return None
-    reach = set(roots)
-    q = list(roots)
-    while q:
-        d = q.pop()
-        for nxt in re.findall(r"\b([A-Za-z_]\w*)\s*\(", defs.get(d, "")):
-            if nxt in defs and nxt not in reach:
-                reach.add(nxt)
-                q.append(nxt)
-    row_pc = row.get("pc") if isinstance(row, dict) else None
-    called = []
-    callee_vars = {}
-    for r in (info.get("line_map") or ()):
-        if row_pc is not None and r.get("pc") is not None and r["pc"] > row_pc:
-            continue
-        c_name = _called(r.get("asm") or "", tail=True)
-        if c_name:
-            if c_name not in called:
-                called.append(c_name)
-            hs = str(r.get("hl_src") or "")
-            mv = re.search(rf"\b(?:let|var)\s+([A-Za-z_]\w*)(?:\s*:\s*\w+)?\s*:=\s*{re.escape(c_name)}\s*\(", hs)
-            if not mv:
-                mv = re.search(rf"\b([A-Za-z_]\w*)\s*:=\s*{re.escape(c_name)}\s*\(", hs)
-            if mv:
-                callee_vars.setdefault(c_name, set()).add(mv.group(1))
-    goal_toks = None
-    if isinstance(arith, dict):
-        goal_blob = " ".join(
-            [str((row or {}).get("hl_src") or "")]
-            + [str(g) for g in (arith.get("goals") or ())]
-            + [str(v) for v in (arith.get("var_origins") or ())]
-        )
-        goal_toks = set(re.findall(r"\b[A-Za-z_]\w*\b", goal_blob))
-    for callee in called:
-        cc = contracts.get(callee)
-        if not cc:
-            continue
-        cret = _cget(cc, "returns")
-        dname = _top_call_name(cret)
-        if dname and dname in defs and dname not in reach:
-            if goal_toks is not None:
-                linked = {callee, dname} | callee_vars.get(callee, set())
-                if not (goal_toks & linked):
-                    continue
-            return (
-                f"hint: helper `{callee}` returns local `def {dname}`, which is not called by this contract's "
-                f"specification — the prover can unfold a constant-selector forwarding `def` (e.g. "
-                f"`if mode == 0 then spec.f(...) else spec.g(...)`), but cannot invert arbitrary local formulas "
-                f"back into the specification; have `{callee}` return a `def` the specification actually calls, "
-                f"or make `{callee}` an `inline fn`"
-            )
-    return None
 
 
 def _local_buf_names(info):
@@ -1114,7 +987,7 @@ def _local_buf_unroll_hint(info, row, *, is_vec=False):
     )
 
 
-def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None, spec_text=None, obligation=None):
+def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None, obligation=None):
     """Produce one concrete, actionable hint tailored to the refusal reason."""
     is_hl = bool(info and info.get("hl_meta"))
     m_need = re.search(r"instruction needs `([^`]+)` of the processor", reason)
@@ -1139,7 +1012,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         line_note = f" (right above line {row['line']})" if row else ""
         if is_hl:
             return f"hint: add a `while`/`for` `invariant ...` and `decreases ...` clause{line_note} stating loop bounds"
-        return f"hint: add a `place {{ ... }}` loop invariant at the loop head{line_note} stating bounds on loop counters and pointers"
+        return f"hint: add a loop `invariant` at the loop head{line_note} stating bounds on loop counters and pointers"
     if "values kept out of the trace" in reason:
         with_helper = _trace_hint(reason, info, contract, row, contracts)
         if with_helper is not None:
@@ -1177,12 +1050,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 )
             return (
                 f"hint: local frame is {fsz} B; a `call`/`bl` also needs the call slot ({slot_note}callee stack) — "
-                f"for recursive helpers, `stack` must cover full recursion depth (e.g. `stack 64 + 64 * depth`), "
+                f"for recursive helpers, `stack` must cover full recursion depth (e.g. `stack(64 + 64 * depth)`), "
                 f"or omit `stack` on private helpers to auto-compute"
             )
         return (
             f"hint: local frame is {fsz} B; a `call`/`bl` also needs the call slot ({slot_note}callee stack) — "
-            f"raise `stack N` in the contract or tail-call a `stack 0` helper with `jmp`/`b`"
+            f"raise the caller’s `stack(N)` or reduce the size of its frame"
         )
     if "no rule for &" in reason or "no rule for |" in reason or "no rule for ^" in reason:
         return (
@@ -1195,7 +1068,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "hint: prover hit branch-path explosion; merge paths with `join invariant ...` "
                 "(placed before decrementing a `while` `decreases` variable) or split dispatch cases into helper `fn`s"
             )
-        return "hint: prover hit branch-path explosion; insert a `place { ... }` join point or split into helper functions"
+        return "hint: prover hit branch-path explosion; insert a `join invariant` or split into helper functions"
     if "need entail" in reason:
         asm_s = (row.get("asm", "") if row else "").strip()
         bh = _returns_below_mismatch_hint(row, contract, arith, contracts, info=info)
@@ -1262,19 +1135,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "hint: pointer address could pass buffer end or 2^64 - 1; for a W-byte load (`.u32` = 4 B, `.u64` = 8 B) "
                 "at `off + stride * k`, keep `invariant off + max_idx + W <= len` (e.g. `ab + 64 <= rn` for 16 `u32` lanes)"
             )
-        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row, arith=arith)
-        if wh:
-            return wh
         if is_hl:
             return (
                 "hint: how do I know this bound holds here? Check off-by-one guards, add the bound to the loop's `invariant` clause, "
                 "or inline a small helper (`inline fn`) if callers need its internal bounds"
             )
-        return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `place { ... }` invariant"
+        return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `invariant`"
     if "need below" in reason:
-        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row, arith=arith)
-        if wh:
-            return wh
         fact_blob = "\n".join(arith.get("facts") or ()) if isinstance(arith, dict) else ""
         if is_hl and ("18446744073709551616*" in fact_blob or "18446744073709551616*" in reason):
             return (
@@ -1292,15 +1159,11 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return (
             "hint: if a specification `if` condition tests this inequality, test it with a branch or conditional select "
-            "(`cmov*`/`csel`), using a join-point `place { ... }` (without `decreases`) to merge sequential paths, "
-            "or strengthen the loop `place { ... }` invariant"
+            "(`cmov*`/`csel`). Use `join invariant ...` at a merge or strengthen the loop invariant."
         )
     if "need know" in reason:
         return "hint: split on the missing comparison or add an explicit branch/invariant establishing the condition"
     if "need compare" in reason:
-        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row)
-        if wh:
-            return wh
         if is_hl:
             has_trace = bool(isinstance(contract, dict) and (contract.get("trace") or contract.get("trace_exprs")))
             if not has_trace:
@@ -1316,7 +1179,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "(branchless `select(...)` merges paths and does not split facts for a spec `if`), "
                 "merge paths with `join invariant ...`, or add the relation to `invariant`"
             )
-        return "hint: the specification tests these two for equality (`==`/`!=`) at this point; make the code compare them and branch first (so each path knows the answer), merge branches with a `place { ... }` join point, or state the relation in `place { ... }`"
+        return "hint: the specification tests these two for equality (`==`/`!=`) at this point; make the code compare them and branch first (so each path knows the answer), merge branches with a `join invariant`, or state the relation in the loop invariant"
     if "reached 14 specification definition opens" in reason or (
         "need spec" in reason and re.search(r"(?m)^o\s+(1[2-9]|[2-9]\d)\b", reason)
     ):
@@ -1342,19 +1205,16 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return (
             "hint: reached the verifier's unfolding depth limit for a single step — "
-            "for >12x replicated loops, insert a zero-instruction mid-loop join point `place { ... }` "
+            "for >12x replicated loops, insert a zero-instruction mid-loop `join invariant` "
             "(without `decreases`) every 8 steps to split the unfolding into 8 + 8"
         )
     if "need spec" in reason:
-        wh = _local_wrapper_def_hint(info, contract, contracts, spec_text, row=row)
-        if wh:
-            return wh
         if is_hl:
             return (
                 "hint: how does this expression connect to the specification? Check that loop `invariant` links your accumulator "
                 "to the `spec fn`, that helper `fn` `ensures result == ...` matches the exact spec call, or insert `join invariant ...`"
             )
-        return "hint: the prover could not match symbolic register/memory values to the specification formula here; check the loop `place { ... }` invariant, guard bounds, or split multi-way dispatch into small `calling` helper functions"
+        return "hint: the prover could not match symbolic register/memory values to the specification formula here; check the loop `invariant`, guard bounds, or split multi-way dispatch into small `calling` helper functions"
     if "where the written places begin is not known by a number from where they began before" in reason:
         m_pn = re.search(r"prev=([^,)]+),\s*now=([^)]+)", reason)
         span_note = f" (previous cursor `{m_pn.group(1).strip()}` vs current `{m_pn.group(2).strip()}`)" if m_pn else ""
@@ -1366,18 +1226,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "between the previous `pos` and the next `pos`"
         )
     if "is not one expression" in reason and "wrote" in reason:
-        return "hint: `wrote` syntax is `wrote out[.. i] = expr` (forward) or `wrote out[i ..] = expr` (countdown), naming the full output value"
+        return "hint: state the output prefix with `invariant out[0..i] == f(args)[0..i]`"
     if "a read of a run given only to write" in reason or "bytes of a run given only to write" in reason:
         return (
             "hint: a pure write-only output buffer (`out`) cannot be read (preserving exclusive streaming / no-RFO safety); "
             "keep intermediate values in registers or stack `buf`s, or mark the buffer in-out if the contract specifies reading it"
         )
     if "a called function is given to write what is not whole words of a run" in reason:
-        return (
-            "hint: a callee writing `bytes` (`ensures dst = f(...)`) requires `dst` to be whole 4-byte words of a caller's "
-            "writable buffer parameter or an 8-byte-aligned local stack `buf` whose callee output contract extent is a positive multiple of 8 bytes "
-            "(pad both the callee contract `dst: N bytes` and the caller `buf` to a multiple of 8 bytes, or declare `u32` words with `ensures dst = bytes_of(f(...))`)"
-        )
+        return "hint: the callee needs whole 4-byte words of a writable run or whole 8-byte cells in the caller’s frame"
     if "a read of a run of a fixed count" in reason:
         return _fixed_count_hint(contract, None)
     m_name = re.search(r"the name (\w+) stands for nothing here", reason)
@@ -1448,7 +1304,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                         break
             if not bad_cl:
                 hl_src = str(row.get("hl_src") or "").strip()
-                m_jm = re.match(r"^join\s+maintains\s+(.+)$", hl_src)
+                m_jm = re.match(r"^join\s+invariant\s+(.+)$", hl_src)
                 if m_jm:
                     parts, cur_p, dep = [], [], 0
                     for ch in m_jm.group(1):
@@ -1482,10 +1338,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if ("a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason
             or "a called function is given a run of bytes that is not one this function was given" in reason):
         return (
-            "hint: a read-only `bytes` input argument must be a slice of an entry input buffer, or a local stack `buf` "
-            "filled by a byte-ensuring call and passed to a fixed-size `N bytes` parameter of the same length "
-            "(disjoint from any local `buf` output); for variable-length `n bytes` or manually filled `buf`s, "
-            "read `buf[i]` directly or use an `inline fn`"
+            "hint: a read-only input must come from an entry buffer or a local array filled by a helper call. "
+            "For a local array the callee needs a fixed-size parameter `&[u8; N]` of the same length, "
+            "disjoint from its output."
         )
     if "a place says what is written of what is no run given to write" in reason:
         return (
@@ -1493,32 +1348,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "fill a local array via a byte-ensuring helper call (`ensures out == f(...)`) or `unroll`"
         )
     if "a list is expected" in reason:
-        leaves = _cget(contract, "leaves") or []
-        for lv in leaves:
-            ex = lv.get("expr") if isinstance(lv, dict) else None
-            rnm = lv.get("name") or "out"
-            if (isinstance(ex, (tuple, list)) and len(ex) >= 1 and ex[0] in ("each", "list")) or (
-                isinstance(ex, str) and "[" in ex and "for" in ex
-            ):
-                return (
-                    f"hint: `ensures {rnm} = ...` requires a named list-producing specification `def` call (`f(args)`), "
-                    f"not an inline `[ ... for ... ]` list literal — define `def f(args) {{ [ expr for i in 0..N ] }}` and write `ensures {rnm} = f(args)`"
-                )
-            if isinstance(ex, (tuple, list)) and len(ex) >= 2 and ex[0] == "call" and isinstance(ex[1], str) and spec_text:
-                fn_nm = ex[1]
-                m_def = re.search(rf"(?m)^\s*def\s+{re.escape(fn_nm)}\s*\([^)]*\)\s*\{{([^}}]*)\}}", spec_text)
-                if m_def:
-                    body_txt = m_def.group(1).strip()
-                    is_list_or_call = bool(re.search(r"\[[^\]]*\bfor\b", body_txt)) or bool(
-                        re.match(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?\s*\(", body_txt)
-                    )
-                    if not is_list_or_call:
-                        return (
-                            f"hint: `ensures {rnm} = {fn_nm}(...)` expects a byte-list definition "
-                            f"(`[expr for i in 0..N]` or a forwarding `def` reaching one), not a scalar expression — "
-                            f"define `def {fn_nm}(...) {{ [expr for i in 0..N] }}`"
-                        )
-        return _unwritten_list_hint(info, contract, row, is_hl)
+        return _unwritten_list_hint(info, contract, row)
     if "bytes of the frame that are not known words" in reason:
         loops = (info.get("hl_meta") or {}).get("loops") if (info and isinstance(info.get("hl_meta"), dict)) else []
         if loops:
@@ -1593,29 +1423,17 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "or `unroll i in 0..N` so fixed vector offsets fold to constants"
         )
     if re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
-        return (
-            "hint: on a word run (`out: 48 u32`, `cv`, `block`), vector loads/stores (`.u32x4`, `.u32x16`) and word loads (`.u32`, `.u64`) "
-            "require a constant offset divisible by four (inside `unroll i in 0..N` an offset in `i` folds to one). "
-            "For arbitrary byte or unaligned access, declare a byte run (`a: N bytes` or `a: n bytes, n: number`)"
-        )
+        return _fixed_count_hint(contract, None)
     if "no proof rule for this AND mask" in reason:
         return (
             "hint: constant scalar `&` masks must be a contiguous bitmask (such as `0xFF`, `0xFFFF`, `0xFF00`, or `0`); "
             "for non-contiguous masks on symbolic inputs, pass a parameter or use `u32x4` vector operations"
         )
-    # (Of a place written by hand: of a `writes` clause the compiler takes nothing but the use of a definition.)
-    if "what a place says is written is said by the use of a definition" in reason and not is_hl:
+    if ("what a place says is written is said by the use of a definition" in reason
+            or "a place says what is written by what is no list made thing by thing from 0 on" in reason):
         return (
-            "hint: after `=`, a place's `wrote` line names the list by the use of a definition, as the contract's "
-            "`ensures out = f(args)` does: write `wrote out[.. R] = f(args)` (counting up) or "
-            "`wrote out[R ..] = f(args)` (counting down), with nothing after the closing parenthesis and no "
-            "list written out in its place"
-        )
-    if "a place says what is written by what is no list made thing by thing from 0 on" in reason:
-        return (
-            "hint: the definition a `writes` clause names is one list made thing by thing from 0 on, written "
-            "`def f(args) { [ E for j in 0..N ] }` with a number for N; a definition that calls another one, "
-            "has a `let` before the list, or has a named bound is not taken"
+            "hint: for `invariant out[0..i] == f(args)[0..i]`, use a `spec fn` whose body "
+            "is a list `[expr for j in 0..N]` with a constant length."
         )
     if "the specification's words are not followed on the terms the function made" in reason:
         sx = _find_shift_xor_rotate_line(info, row)
@@ -1741,13 +1559,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
 def _compile_error_hint(err):
     """Produce a concise, table-driven fix hint for Ode compile / place-syntax errors (zero drift)."""
     if "no `fn` definitions" in err:
-        return "hint: return a complete `.ode` file containing `fn NAME(...) ... { for x86_64 { ... } }` or `{ for arm64 { ... } }`"
+        return "hint: give the function a contract and a body, for example `fn id(x: u64) -> u64 ensures result == x { return x }`"
     if "not a number: &" in err:
         return "hint: use `REG := &field` (or `frame.<field>` for the byte offset) to reference a stack-frame field"
     if "a contract says `stack` once" in err:
-        return "hint: declare `stack N` in only one place — either on the `fn` contract header or on the `for <target>` header, not both"
+        return "hint: declare `stack(N)` only once on the function contract"
     if "is not one expression" in err:
-        return "hint: in `place { ... }`, write `wrote out[.. i] = spec_expr` or `wrote out[i ..] = spec_expr` (e.g. `wrote out[.. i] = pad16(src)`)"
+        return "hint: give one expression on each side of `==`, for example `invariant out[0..i] == pad16(src)[0..i]`"
     # Live table lookup directly from x86.tab / arm64.tab whenever an instruction fails to match.
     if "no way in x86.tab writes" in err:
         mi = re.search(r"'I':\s*(-?\d+)", err)
@@ -1805,7 +1623,7 @@ def _parse_obligation_meta(reason):
 
 def _obligation_site_notes(reason, target, info, row, arith, contract=None, obligation=None):
     """Identify the exact obligation site from `odeprove --locate` metadata (or PC fallback):
-    loop entry vs back-edge clause, join merge clause, `ensures`/`returns` exit, or call site."""
+    loop entry vs back-edge clause, join merge clause, `ensures` exit, or call site."""
     if not info or not isinstance(info.get("hl_meta"), dict):
         if obligation and obligation.get("phase") == "ensures-return":
             rnm = obligation.get("run") or "out"
@@ -1813,7 +1631,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
             pos = ", symbolic offset" if off == "symbolic" else (f", byte offset {off}" if off is not None else "")
             return [f"  obligation site: ensures-return (run `{rnm}`{pos})"]
         if obligation and obligation.get("phase") == "returns":
-            return ["  obligation site: function return (`returns` postcondition)"]
+            return ["  obligation site: function return (`ensures result == ...`)"]
         return []
     loops = info["hl_meta"].get("loops") or []
     joins = info["hl_meta"].get("joins") or []
@@ -1842,7 +1660,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
         if idx is not None and 0 <= idx < len(pfs):
             orig, txt = pfs[idx]
             lbl = {
-                "maintains": "`maintains`",
+                "maintains": "`invariant`",
                 "inherited": "inherited outer fact",
                 "for_bound": "`for`-loop bound",
                 "type_bound": "type range bound",
@@ -1853,9 +1671,9 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
     def _fmt_loop_clauses(lp):
         bits = []
         if lp.get("maintains"):
-            bits.append("maintains " + ", ".join(lp["maintains"][:10]))
+            bits.append("invariant " + ", ".join(lp["maintains"][:10]))
         if lp.get("writes"):
-            bits.append("writes " + ", ".join(str(w) for w in lp["writes"][:6]))
+            bits.append("invariant " + ", ".join(str(w) for w in lp["writes"][:6]))
         if lp.get("decreases"):
             bits.append(f"decreases {lp['decreases']}")
         return "; ".join(bits)
@@ -1874,12 +1692,16 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                     lp = _find_loop_by_label(m_j.group(1))
             lp_desc = f"`{lp['kind']}` loop at line {lp['line']}" if lp else (f"loop at line {ob_ln}" if ob_ln else "loop")
             ph_txt = "loop entry (before iteration 0)" if ph == "loop-entry" else "loop back-edge (after one iteration)"
-            if okind == "maintains":
+            if okind == "assume":
+                clause = (_fmt_place_fact(lp, obligation.get("idx")) if lp else None) or "the invariant"
+                notes.append(f"  obligation site: loop head of {lp_desc} — while assuming {clause}")
+                notes.append("  The loop guard has not run yet. Each invariant clause can use only the facts already in scope.")
+            elif okind == "maintains":
                 cl_s = _fmt_place_fact(lp, obligation.get("idx")) if lp else None
                 if cl_s:
                     notes.append(f"  obligation site: {ph_txt} of {lp_desc} — failed on {cl_s}")
                 else:
-                    notes.append(f"  obligation site: {ph_txt} of {lp_desc} (`maintains` clause)")
+                    notes.append(f"  obligation site: {ph_txt} of {lp_desc} (`invariant` clause)")
             elif okind in ("writes", "byte"):
                 rnm = obligation.get("run")
                 off = obligation.get("offset")
@@ -1890,8 +1712,8 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 else:
                     pos = ""
                 w_txt = "; ".join(lp.get("writes") or ()) if lp else ""
-                w_suf = f" — `writes {w_txt}`" if w_txt else ""
-                notes.append(f"  obligation site: {ph_txt} `writes` check of {lp_desc}{pos}{w_suf}")
+                w_suf = f" — `invariant {w_txt}`" if w_txt else ""
+                notes.append(f"  obligation site: {ph_txt} output check of {lp_desc}{pos}{w_suf}")
             elif okind == "decreases":
                 dec_s = f"`decreases {lp.get('decreases')}`" if (lp and lp.get("decreases")) else "`decreases`"
                 verb = "must be >= 0 at entry" if ph == "loop-entry" else "did not strictly drop"
@@ -1908,7 +1730,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 notes.append(f"  obligation site: {ph_txt} of {lp_desc}")
             if lp:
                 cl = _fmt_loop_clauses(lp)
-                if cl and okind not in ("maintains", "lanes", "cells", "vec-init", "frame-init"):
+                if cl and okind not in ("assume", "maintains", "lanes", "cells", "vec-init", "frame-init"):
                     notes.append(f"  loop clauses (line {lp['line']}): {cl}")
                 has_inner = any(
                     x is not lp and lp["line"] < x["line"] <= lp.get("end_line", lp["line"])
@@ -1917,7 +1739,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 if has_inner and ph == "loop-back-edge":
                     notes.append(
                         f"  nested-loop note: facts established before an inner loop inside line {lp['line']} "
-                        f"do not survive across it unless carried in the inner loop's `maintains` "
+                        f"do not survive across it unless carried in the inner loop's `invariant` "
                         f"(or factored into a small contracted helper `fn`)"
                     )
             return notes
@@ -1925,14 +1747,17 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
             jn = next((x for x in joins if x.get("line") == ob_ln or x.get("inst_line") == ob_ln), None)
             jn_desc = f"`join` at line {jn['line']}" if jn else (f"`join` at line {ob_ln}" if ob_ln else "`join`")
             ph_txt = "first arrival at" if ph == "join-entry" else "branch merge into"
-            cl_s = _fmt_place_fact(jn, obligation.get("idx")) if (jn and okind == "maintains") else None
-            if cl_s:
+            cl_s = _fmt_place_fact(jn, obligation.get("idx")) if jn and okind in ("maintains", "assume") else None
+            if okind == "assume":
+                clause = cl_s or "the invariant"
+                notes.append(f"  obligation site: {jn_desc} — while assuming {clause} after merging paths")
+            elif cl_s:
                 notes.append(f"  obligation site: {ph_txt} {jn_desc} — failed on {cl_s}")
             elif okind in ("writes", "byte"):
                 rnm = obligation.get("run")
                 off = obligation.get("offset")
                 pos = f" (run `{rnm}`, symbolic offset)" if (rnm and off == "symbolic") else (f" (run `{rnm}`, byte offset {off})" if (rnm and off is not None) else "")
-                notes.append(f"  obligation site: {ph_txt} {jn_desc} (`writes` check{pos})")
+                notes.append(f"  obligation site: {ph_txt} {jn_desc} (output check{pos})")
             elif okind == "lanes":
                 notes.append(f"  obligation site: {ph_txt} {jn_desc} (vector-register check)")
             elif okind == "cells":
@@ -1954,10 +1779,10 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 rnm = c_args[int(m_nth.group(1))][0]
             off = obligation.get("offset")
             pos = ", symbolic offset" if off == "symbolic" else (f", byte offset {off}" if off is not None else "")
-            notes.append(f"  obligation site: `ensures {rnm} = ...` at function return (run `{rnm}`{pos})")
+            notes.append(f"  obligation site: `ensures {rnm} == ...` at function return (run `{rnm}`{pos})")
             return notes
         if ph == "returns":
-            notes.append("  obligation site: function return (`returns` postcondition)")
+            notes.append("  obligation site: function return (`ensures result == ...`)")
             return notes
 
     if not row:
@@ -1971,9 +1796,9 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
         )
 
     def _emit_backedge(lp):
-        clause_names = ["`maintains`"]
+        clause_names = ["`invariant`"]
         if lp.get("writes"):
-            clause_names.append("`writes`")
+            clause_names.append("the output prefix")
         clause_names.append("strictly drop `decreases`")
         if len(clause_names) == 3:
             need_s = f"preserve {clause_names[0]}/{clause_names[1]} or {clause_names[2]}"
@@ -2006,11 +1831,11 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
             if matched_mc:
                 shown = ", ".join(f"`{mc}`" for mc in matched_mc[:6])
                 notes.append(
-                    f"  matching maintains clause(s): {shown} "
+                    f"  matching invariant clause(s): {shown} "
                     f"(check whether the loop body increments past this bound by 1)"
                 )
             notes.append(
-                "  loop check: if `maintains` states a fixed global cap (e.g. `acc <= MAX`), replace it with an inductive bound "
+                "  loop check: if `invariant` states a fixed global cap (e.g. `acc <= MAX`), replace it with an inductive bound "
                 "scaling with the loop index (`acc <= K * i`), or fix an off-by-one exit bound (e.g. `4*g <= n`, not `4*g + 4 <= n`)"
             )
 
@@ -2045,7 +1870,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 elif has_writes and not has_maint:
                     notes.append(
                         f"  obligation site: loop header (`{matching_lp['kind']}` loop at line {matching_lp['line']}; "
-                        f"phase not identified from PC alone — check loop `writes` clause (entry or back-edge))"
+                        f"phase not identified from PC alone — check output invariant (entry or back-edge))"
                     )
                     cl = _fmt_loop_clauses(matching_lp)
                     if cl:
@@ -2061,7 +1886,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 if has_inner_loop:
                     notes.append(
                         f"  nested-loop note: facts established before an inner loop inside line {matching_lp['line']} "
-                        f"do not survive across it unless carried in the inner loop's `maintains` "
+                        f"do not survive across it unless carried in the inner loop's `invariant` "
                         f"(or factored into a small contracted helper `fn`)"
                     )
                 return notes
@@ -2080,7 +1905,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
             lp_in = max(enclosing, key=lambda lp: lp["line"])
             notes.append(
                 f"  obligation site: early return inside `{lp_in['kind']}` loop (lines {lp_in['line']}..{lp_in.get('end_line', lp_in['line'])}) — "
-                f"check branch guards and loop `maintains`"
+                f"check branch guards and loop `invariant`"
             )
             cl = _fmt_loop_clauses(lp_in)
             if cl:
@@ -2104,8 +1929,8 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 if "(" in ret_txt and not any("(" in m for m in (lp_in.get("maintains") or ())):
                     notes.append(
                         f"  missing progress relation: loop at line {lp_in['line']} has no specification equation "
-                        f"in `maintains` linking loop state to the contract's `returns` specification "
-                        f"(add e.g. `maintains spec(start) == spec(cur)` so early and final returns follow)"
+                        f"in `invariant` linking loop state to the contract's `ensures result == ...` "
+                        f"(add e.g. `invariant spec(start) == spec(cur)` so early and final returns follow)"
                     )
             return notes
         prior = [
@@ -2135,7 +1960,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
         src_txt = (row.get("hl_src") or "").strip()
         if src_txt and not re.search(r"\breturn\b", src_txt):
             notes.append(
-                "  obligation site: function exit (checking contract `ensures`/`returns`; implicit `ret` is attached to the final statement above)"
+                "  obligation site: function exit (checking contract `ensures`; implicit `ret` is attached to the final statement above)"
             )
             return notes
 
@@ -2174,6 +1999,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     """Translate a verifier refusal `(fn_sym, pc, reason)` into source file, line, reg names, frame fields,
     decoded arithmetic inequalities, and an actionable hint."""
     out = []
+    reason, obligation = _parse_obligation_meta(reason)
     info = compiled_by_sym.get(fn_sym) if fn_sym else None
     row = None
     if info is not None and pc is not None:
@@ -2183,11 +2009,18 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             row = before[-1] if before else None
         if row is not None:
             rel = os.path.relpath(row["file"], ROOT) if row["file"].startswith(ROOT) else row["file"]
-            out.append(f"refused in {fn_sym} ({rel}:{row['line']}, pc +0x{pc:x}):")
-            if row.get("hl_src"):
+            # A join emits no instruction. Its PC names the instruction after
+            # it, not the statement whose invariant is being read.
+            join = None
+            if obligation and obligation["phase"] in ("join-entry", "join-merge"):
+                joins = (info.get("hl_meta") or {}).get("joins") or ()
+                join = next((j for j in joins if j.get("inst_line") == row["line"]), None)
+            line = join["line"] if join else row["line"]
+            out.append(f"refused in {fn_sym} ({rel}:{line}, pc +0x{pc:x}):")
+            if join is None and row.get("hl_src"):
                 out.append(f"  {row['line']:4d} | {row['hl_src']}")
                 out.append(f"       | lowered: {row['asm']}")
-            else:
+            elif join is None:
                 out.append(f"  {row['line']:4d} | {row['typed']}")
                 if row["asm"] != row["typed"]:
                     out.append(f"       | expanded: {row['asm']}")
@@ -2212,7 +2045,6 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         out.append(f"refused in {fn_sym}:")
     else:
         out.append("refused:")
-    reason, obligation = _parse_obligation_meta(reason)
     arith = parse_arithmetic_need(reason, target, info, contract)
     site_notes = _obligation_site_notes(reason, target, info, row, arith, contract=contract, obligation=obligation)
     if site_notes:
@@ -2302,7 +2134,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                 out.append(f"  {line}")
     hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith,
                             contracts=_contracts_map(spec_text) if spec_text else None,
-                            spec_text=spec_text, obligation=obligation)
+                            obligation=obligation)
     if hint:
         out.append(f"  {hint}")
     return _demangle_module_names("\n".join(out), info), arith
@@ -2360,7 +2192,7 @@ def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, m
                 first_ln = (reason.strip().splitlines() or ["refused"])[0].strip()
                 short_why = first_ln
                 group_key = first_ln if first_ln.startswith("refused:") else None
-        hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith, contracts=contracts_map, spec_text=spec_text) or ""
+        hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith, contracts=contracts_map) or ""
         entries.append({
             "fn_sym": _demangle_module_names(fn_sym, info), "loc": loc, "src": src_line,
             "why": _demangle_module_names(short_why, info), "hint": _demangle_module_names(hint, info),

@@ -60,7 +60,7 @@ instance : Inhabited DriverState := ⟨{ next := 0, jdone := [], stack := [] }�
 inductive StepOut where
   | next (st : DriverState)
   | done
-  | err (msg : String)
+  | err (msg : String) (site : Option String := none)
 
 def itemsAt (arr : Array Item) (pos : Nat) : Items :=
   { line := fun n => if h : n < arr.size then some arr[n] else none, next := pos }
@@ -217,6 +217,20 @@ private def proveSpecGoal (ctx : Ctx) : Nat → Sym → SFact → List String �
         match specGoal ctx (fuel + 1) s goal it with
         | .error msg => .error (tagErr msg)
         | .ok r => .ok r
+
+/-- The steps of `buildGeneralPlace`, recording the clause being read on failure.
+    The loop guard and measure come after this, as does code following a join. -/
+def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (g0 : Sym) (it : Items) :
+    Except (String × String) (Sym × Items) := do
+  if !frameVarsPresent p.frameVars g0 then
+    throw (s!"refused: at the {kind} {p.pc} a stack slot is not initialized", "frame-init")
+  let env := placeEnv ctx p g0
+  let mut acc := (g0, it)
+  for (e, i) in p.facts.zipIdx do
+    acc ← (suppose ctx env acc.1 e acc.2).mapError fun msg => (msg, s!"assume idx={i}")
+  acc ← (fold (supposeLanes ctx p) acc.1 p.lanes acc.2).mapError fun msg => (msg, "lanes")
+  acc ← (fold (supposeCell ctx p) acc.1 p.cells acc.2).mapError fun msg => (msg, "cells")
+  (supposeRange ctx p acc.1 acc.2).mapError fun msg => (msg, "writes")
 
 /-- Execute one pure step of the verifier driver, calling `Core` functions directly. -/
 def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (arr : Array Item) (withPc : Bool := false) : StepOut :=
@@ -545,8 +559,8 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
       | .arriveJoin _ => .next { st with stack := tail }
       | .checkDone => .next { st with stack := tail }
       | .genJoin fuel base seen jstack p' first =>
-        match generalizeJoin ctx p' first it with
-        | .error msg => .err msg
+        match assumeAtHead ctx "join place" p' (first.general ctx.nreg p') it with
+        | .error (msg, kind) => .err msg (some s!"join-entry {kind} pc={p'.pc}")
         | .ok (g, it') =>
           .next { st with
             next := it'.next
@@ -570,29 +584,25 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         else
         let first : Sym := { s with frame := s.frame.filter fun c => !p'.isDroppedFrame c.1, vec := keptVec }
         let g0 := first.general ctx.nreg p'
-        let fin : V (Sym × Row) :=
-          if !frameVarsPresent p'.frameVars g0 then
-            refuse s!"at the place {p'.pc} a stack slot is not initialized"
-          else do
-            let g ← fold (suppose ctx (placeEnv ctx p' g0)) g0 p'.facts
-            let g ← fold (supposeLanes ctx p') g p'.lanes
-            let g ← fold (supposeCell ctx p') g p'.cells
-            let g ← supposeRange ctx p' g
+        match assumeAtHead ctx "place" p' g0 it with
+        | .error (msg, kind) => .err msg (some s!"loop-entry {kind} pc={p'.pc}")
+        | .ok (g, rest) =>
+          let fin : V (Sym × Row) := do
             let (d, g) ← seval ctx (placeEnv ctx p' g0) g p'.decreases
             match d with
             | .val (.lin d) => do
               entail g.facts d
               pure (g, d)
             | _ => refuse "a place's number that decreases is no number"
-        match fin it with
-        | .error msg => .err msg
-        | .ok ((g, d), it') =>
-          let q0 : SMarks := { regq := placeQuiet ctx p' origNext.q.regq, fq := placeQuietFrame ctx p' origNext.q.fq, frq := placeQuietFrq p' origNext.q.frq }
-          let g0' := { g with q := q0 }
-          let savedJdone := st.jdone
-          .next { next := it'.next, jdone := [],
-                  stack := .instr fuel true g0' (⟨p', d, { first with q := q0 }⟩ :: seen) [] g0' p'.pc
-                           :: .restoreJdone savedJdone :: tail }
+          match fin rest with
+          | .error msg => .err msg
+          | .ok ((g, d), it') =>
+            let q0 : SMarks := { regq := placeQuiet ctx p' origNext.q.regq, fq := placeQuietFrame ctx p' origNext.q.fq, frq := placeQuietFrq p' origNext.q.frq }
+            let g0' := { g with q := q0 }
+            let savedJdone := st.jdone
+            .next { next := it'.next, jdone := [],
+                    stack := .instr fuel true g0' (⟨p', d, { first with q := q0 }⟩ :: seen) [] g0' p'.pc
+                             :: .restoreJdone savedJdone :: tail }
 
 /-- Nearest enclosing instruction PC on the driver stack (used for exact source-line reporting). -/
 def nearestPc : List StepTask → Option Nat
@@ -621,11 +631,11 @@ partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array I
     let (nf, mpc) := curFactsPc cur
     if maxFacts > 0 && nf > maxFacts then
       let pcPref := match mpc with | some pc => s!"at +{pc}\n" | none => ""
-      (.error s!"{pcPref}refused: prover resource limit reached ({nf} > {maxFacts} linear facts at one straight-line point; set ODE_PROVE_MAX_FACTS=0 for no cap, or replace a large unroll containing calls or bit-ops with a `for ... maintains ...` loop / `join maintains ...`)", cs)
+      (.error s!"{pcPref}refused: prover resource limit reached ({nf} > {maxFacts} linear facts at one straight-line point; set ODE_PROVE_MAX_FACTS=0 for no cap, or replace a large unroll containing calls or bit-ops with a `for` loop with an `invariant` or a `join invariant`)", cs)
     else
       match stepOnce ctx codeMap cur arr withPc with
       | .done => (.ok (), cs)
-      | .err msg =>
+      | .err msg _ =>
         let msg' := if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
         (.error msg', cs)
       | .next cur' =>
@@ -661,7 +671,6 @@ def describeTask (msg : String) : StepTask → Option String
   | .afterRange _ _ (.genLoop _ _ p' _) =>
     let kind :=
       if (msg.splitOn "vector register").length > 1 then "vec-init"
-      else if (msg.splitOn "stack slot is not initialized").length > 1 then "frame-init"
       else "decreases"
     some s!"loop-entry {kind} pc={p'.pc}"
   | .retEnsures _ _ (e :: _) _ =>
@@ -678,9 +687,9 @@ partial def locateStep (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Arra
   let rec go (cur : DriverState) : Option (String × Option String) :=
     match stepOnce ctx codeMap cur arr true with
     | .done => none
-    | .err msg =>
+    | .err msg site =>
       let msg' := if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
-      some (msg', cur.stack.head?.bind (describeTask msg'))
+      some (msg', site.orElse fun _ => cur.stack.head?.bind (describeTask msg'))
     | .next cur' => go cur'
   go { next := 0, jdone := [], stack := [.instr PATH true s0 [] [] s0 0, .checkFinished] }
 
