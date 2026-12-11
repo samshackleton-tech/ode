@@ -17,6 +17,32 @@ import tempfile
 _IDENT_RE = re.compile(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_.]*(?![A-Za-z0-9_.])")
 _PLACE_EXPR_PREFIXES = ("fact ", "decreases ", "wrote_pre ", "wrote ", "lane ", "cell ")
 _MAX_CACHE_ENTRY_BYTES = 2 * 1024 * 1024
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_VERIFY_BIN = os.path.join(_HERE, ".lake", "build", "bin", "odeverify")
+_VERIFIER_FP_CACHE = {}
+
+
+def _verifier_fingerprint():
+    """Return a content fingerprint of the active `odeverify` binary so rebuilding the
+    verifier automatically invalidates stale cached proof fragments."""
+    try:
+        st = os.stat(_VERIFY_BIN)
+        sig = (st.st_mtime_ns, st.st_size)
+        cached = _VERIFIER_FP_CACHE.get(_VERIFY_BIN)
+        if cached and cached[0] == sig:
+            return cached[1]
+        h = hashlib.sha256()
+        with open(_VERIFY_BIN, "rb") as f:
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk:
+                    break
+                h.update(chunk)
+        dig = h.hexdigest()[:32]
+        _VERIFIER_FP_CACHE[_VERIFY_BIN] = (sig, dig)
+        return dig
+    except OSError:
+        return "no-bin"
 
 
 def cache_dir():
@@ -119,7 +145,7 @@ def build_fn_key(stmt_lines, symbol, places_text, table_path):
     self_contract_map = dict(canon_map)
     self_contract_map.update(param_map)
 
-    parts = [f"v1", f"table:{os.path.basename(table_path)}"]
+    parts = ["v2", f"verifier:{_verifier_fingerprint()}", f"table:{os.path.basename(table_path)}"]
     if any(ln.startswith("data ") for ln in blk["instr"]):
         parts.extend(pieces)
     parts.append("SELF_INSTR:")

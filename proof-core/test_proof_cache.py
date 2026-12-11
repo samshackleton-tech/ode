@@ -252,6 +252,28 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
                 f.write(b"a" * (proof_cache._MAX_CACHE_ENTRY_BYTES + 16))
             self.assertIsNone(proof_cache.lookup_verified(cdir, "k_big", {}, fake_bin, "/no/tab", "/no/stmt", "f"))
 
+    def test_05_verifier_binary_fingerprint_invalidates_key(self):
+        with tempfile.TemporaryDirectory(prefix="t_pcache_vfp_") as td:
+            v1 = os.path.join(td, "odeverify_v1")
+            v2 = os.path.join(td, "odeverify_v2")
+            with open(v1, "wb") as f:
+                f.write(b"verifier-build-1")
+            with open(v2, "wb") as f:
+                f.write(b"verifier-build-2")
+            stmt = ["fn f", "machine x86_64", "i 0 1 ret", "returns (num 0)"]
+            orig_bin = proof_cache._VERIFY_BIN
+            try:
+                proof_cache._VERIFIER_FP_CACHE.clear()
+                proof_cache._VERIFY_BIN = v1
+                k1, _, _ = proof_cache.build_fn_key(stmt, "f", "", "x86.tab")
+                proof_cache._VERIFIER_FP_CACHE.clear()
+                proof_cache._VERIFY_BIN = v2
+                k2, _, _ = proof_cache.build_fn_key(stmt, "f", "", "x86.tab")
+                self.assertNotEqual(k1, k2)
+            finally:
+                proof_cache._VERIFY_BIN = orig_bin
+                proof_cache._VERIFIER_FP_CACHE.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

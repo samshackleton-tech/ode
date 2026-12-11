@@ -1437,8 +1437,9 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         m_fail = re.search(r"no proof of (\S+) found", msg)
         only_sym = m_fail.group(1) if m_fail else None
         pc, can_sym, loc_msg = prove.locate(stmt_path, proof_path, only_fn=only_sym)
-        if only_sym and (can_sym is None or (loc_msg or "").strip().startswith("shown")):
-            pc, can_sym, loc_msg = None, only_sym, msg
+        if (loc_msg or "").strip().startswith("shown") or (only_sym and can_sym is None):
+            m_in = re.search(r"(?m)^in (\S+)\b", msg)
+            pc, can_sym, loc_msg = None, (only_sym or (m_in.group(1) if m_in else None)), msg
     else:
         pc, can_sym, loc_msg = None, None, msg
     orig_sym = inv_rename.get(can_sym, can_sym)
