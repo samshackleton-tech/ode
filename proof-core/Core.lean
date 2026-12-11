@@ -5321,6 +5321,9 @@ def jumpTarget (bind : Bind) : Expr → Option Nat
 avoiding exponential `<` / `>` splitting on chained equality dispatches; otherwise falls back to the
 classic `<` / `>` split. -/
 def assumeNeq (s : Sym) (a b : Row) (want : Bool) (target next : Nat) : V (List (Sym × Next)) :=
+  if plain s.facts (Lin.sub a b) && plain s.facts (Lin.sub b a) then pure []
+  else if hasNeq s.spec a b then pure [(s, Next.at (if want == false then target else next))]
+  else
   let d := primNeqRow (Lin.sub a b)
   let d' := primNeqRow (Lin.sub b a)
   match Lin.isConst d with
@@ -5338,6 +5341,8 @@ def assumeNeq (s : Sym) (a b : Row) (want : Bool) (target next : Nat) : V (List 
 
 def assumeEq (s : Sym) (a b : Row) (want : Bool) (target next : Nat) : V (List (Sym × Next)) :=
   if hasNeq s.spec a b then pure []
+  else if plain s.facts (Lin.sub a b) && plain s.facts (Lin.sub b a) then
+    pure [(s, Next.at (if want then target else next))]
   else do
     match ← assume s [Lin.sub a b, Lin.sub b a] with
     | some s' => pure [(s', Next.at (if want then target else next))]

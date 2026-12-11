@@ -304,6 +304,11 @@ theorem jumpWays_sound {ctx : Ctx} {s0 : State} {s : Sym} {want : Bool} {target 
         | false => rfl
         | true => exact (hasNeq_sound hn H.spec he).elim
       simp only [hnotneq, Bool.false_eq_true, ↓reduceIte] at e1
+      by_cases hpeq : (plain s.facts (Lin.sub x y) && plain s.facts (Lin.sub y x)) = true
+      · simp only [hpeq, ↓reduceIte] at e1
+        have hpy := V.pure_ok e1; injection hpy with hy _; subst hy
+        exact ⟨s, List.mem_append_left _ (by simp), Carried.here H wf, rfl⟩
+      simp only [hpeq, Bool.false_eq_true, ↓reduceIte] at e1
       obtain ⟨now, r1', ea, e1⟩ := V.bind_ok e1
       have ha := assume_sound ea ρ H.facts
       have hrows : ∀ r ∈ [Lin.sub x y, Lin.sub y x], r.holds ρ := by
@@ -331,6 +336,20 @@ theorem jumpWays_sound {ctx : Ctx} {s0 : State} {s : Sym} {want : Bool} {target 
     · have hbfalse : b = false := by simp [hf, he]
       subst hbfalse
       unfold assumeNeq at e2
+      have hnotpeq : (plain s.facts (Lin.sub x y) && plain s.facts (Lin.sub y x)) = false := by
+        cases hpeq : (plain s.facts (Lin.sub x y) && plain s.facts (Lin.sub y x)) with
+        | false => rfl
+        | true =>
+          simp only [Bool.and_eq_true] at hpeq
+          have h1 := plain_sound hpeq.1 ρ H.facts
+          have h2 := plain_sound hpeq.2 ρ H.facts
+          rw [ev_sub] at h1 h2; omega
+      simp only [hnotpeq, Bool.false_eq_true, ↓reduceIte] at e2
+      by_cases hneq : hasNeq s.spec x y = true
+      · simp only [hneq, ↓reduceIte] at e2
+        have hp2 := V.pure_ok e2; injection hp2 with hno _; subst hno
+        exact ⟨s, List.mem_append_right _ (by simp), Carried.here H wf, rfl⟩
+      simp only [hneq, Bool.false_eq_true, ↓reduceIte] at e2
       have hne_d : ev ρ (primNeqRow (Lin.sub x y)) ≠ 0 := fun h0 => by
         have := (primNeqRow_ev_eq_zero_iff (Lin.sub x y) ρ).mp h0; rw [ev_sub] at this; omega
       cases hc : Lin.isConst (primNeqRow (Lin.sub x y)) with
@@ -3129,6 +3148,11 @@ theorem jumpWays_two_sound {ctx : Ctx} {a0 b0 : State} {s : Sym} {want : Bool} {
         | false => rfl
         | true => exact (hasNeq_sound hn Ha.spec he).elim
       simp only [hnotneq, Bool.false_eq_true, ↓reduceIte] at e1
+      by_cases hpeq : (plain s.facts (Lin.sub x y) && plain s.facts (Lin.sub y x)) = true
+      · simp only [hpeq, ↓reduceIte] at e1
+        have hpy := V.pure_ok e1; injection hpy with hy' _; subst hy'
+        exact ⟨s, List.mem_append_left _ (by simp), Carried.here Ha wf, Carried.here Hb wf, rfl, rfl, rfl⟩
+      simp only [hpeq, Bool.false_eq_true, ↓reduceIte] at e1
       obtain ⟨now, r1', ea, e1⟩ := V.bind_ok e1
       have ha := assume_sound ea ρa Ha.facts
       have hrowsa : ∀ r ∈ [Lin.sub x y, Lin.sub y x], r.holds ρa := by
@@ -3163,6 +3187,20 @@ theorem jumpWays_two_sound {ctx : Ctx} {a0 b0 : State} {s : Sym} {want : Bool} {
     · have hbfalse : b = false := by simp [hfa, he]
       subst hbfalse
       unfold assumeNeq at e2
+      have hnotpeq : (plain s.facts (Lin.sub x y) && plain s.facts (Lin.sub y x)) = false := by
+        cases hpeq : (plain s.facts (Lin.sub x y) && plain s.facts (Lin.sub y x)) with
+        | false => rfl
+        | true =>
+          simp only [Bool.and_eq_true] at hpeq
+          have h1 := plain_sound hpeq.1 ρa Ha.facts
+          have h2 := plain_sound hpeq.2 ρa Ha.facts
+          rw [ev_sub] at h1 h2; omega
+      simp only [hnotpeq, Bool.false_eq_true, ↓reduceIte] at e2
+      by_cases hneq : hasNeq s.spec x y = true
+      · simp only [hneq, ↓reduceIte] at e2
+        have hp2 := V.pure_ok e2; injection hp2 with hno _; subst hno
+        exact ⟨s, List.mem_append_right _ (by simp), Carried.here Ha wf, Carried.here Hb wf, rfl, rfl, rfl⟩
+      simp only [hneq, Bool.false_eq_true, ↓reduceIte] at e2
       have hnea_d : ev ρa (primNeqRow (Lin.sub x y)) ≠ 0 := fun h0 => by
         have := (primNeqRow_ev_eq_zero_iff (Lin.sub x y) ρa).mp h0; rw [ev_sub] at this; omega
       have hneb_d : ev ρb (primNeqRow (Lin.sub x y)) ≠ 0 := fun h0 => by

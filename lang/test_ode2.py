@@ -2247,6 +2247,42 @@ extern "C" fn caller_bad_req(x: u64) -> u64
             self.assertNotIn("stack budget exhausted", out_txt, out_txt)
             self.assertIn("callee `requires`", out_txt, out_txt)
 
+    def test_23_assume_eq_neq_short_circuit_repeated_select(self):
+        # Short-circuiting `assumeEq` / `assumeNeq` in `Core.lean` and `verify2-rs/src/verify.rs`
+        # when `a == b` is already plain in `facts` or `a != b` is already recorded in `spec.neq`:
+        # 8 consecutive `select(bit == 1, ...)` on an arbitrary `u64` split only once (2 paths,
+        # 0 proof items on selects #2..#8) and verify in <= 80 queries on both ISAs and verifiers.
+        src = """
+struct Fe { w0: u64, w1: u64, w2: u64, w3: u64, }
+inline fn choose(o: &out Fe, a: &Fe, b: &Fe, bit: u64) {
+    o.w0 := select(bit == 1, b.w0, a.w0)
+    o.w1 := select(bit == 1, b.w1, a.w1)
+    o.w2 := select(bit == 1, b.w2, a.w2)
+    o.w3 := select(bit == 1, b.w3, a.w3)
+}
+spec fn csel_w(a: nat, b: nat, bit: nat) -> nat { if bit == 1 { b } else { a } }
+extern "C" fn swap8(o: &out Fe, a: &Fe, b: &Fe, bit: u64)
+    ensures o.w0 == csel_w(a.w0, b.w0, bit),
+            o.w1 == csel_w(a.w1, b.w1, bit),
+            o.w2 == csel_w(a.w2, b.w2, bit),
+            o.w3 == csel_w(a.w3, b.w3, bit)
+    stack(128)
+{
+    frame var t: Fe
+    choose(&out t, a, b, bit)
+    choose(o, a, &t, bit)
+}
+"""
+        old_asks = os.environ.get("ODE_PROVE_MAX_ASKS")
+        os.environ["ODE_PROVE_MAX_ASKS"] = "80"
+        try:
+            _pack_both(src, "swap8")
+        finally:
+            if old_asks is None:
+                os.environ.pop("ODE_PROVE_MAX_ASKS", None)
+            else:
+                os.environ["ODE_PROVE_MAX_ASKS"] = old_asks
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -529,12 +529,23 @@ fn split_on_flag(
     };
     match frel {
         FlagRel::Eq(a, b) => {
-            let diff_ab = r_prim_neq(&r_sub(&a, &b));
-            let diff_ba = r_prim_neq(&r_sub(&b, &a));
-            if !st.neq.contains(&diff_ab) && !st.neq.contains(&diff_ba) {
-                assume_way(true, vec![r_sub(&a, &b), r_sub(&b, &a)], stream)?;
+            let sub_ab = r_sub(&a, &b);
+            let sub_ba = r_sub(&b, &a);
+            let diff_ab = r_prim_neq(&sub_ab);
+            let diff_ba = r_prim_neq(&sub_ba);
+            let already_neq = st.neq.contains(&diff_ab) || st.neq.contains(&diff_ba);
+            let already_eq = st.facts.plain(&sub_ab) && st.facts.plain(&sub_ba);
+            if already_eq && !already_neq {
+                return Ok(vec![(true, Vec::new(), None)]);
             }
-            if diff_ab.v.is_empty() {
+            if !already_neq {
+                assume_way(true, vec![sub_ab, sub_ba], stream)?;
+            }
+            if already_eq {
+                // `a == b` is already plain in `st.facts`: the `!=` branch is immediately empty.
+            } else if already_neq {
+                ways.push((false, Vec::new(), None));
+            } else if diff_ab.v.is_empty() {
                 if !diff_ab.c.is_zero() {
                     ways.push((false, Vec::new(), None));
                 }
