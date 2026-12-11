@@ -20,7 +20,7 @@
   },
   "tables": {
     "arm64_rows": 76,
-    "arm64_rows_proved_agree": 75,
+    "arm64_rows_proved_agree": 76,
     "arm64_rows_run_on_a_processor": 67,
     "x86_rows": 118,
     "x86_rows_run_on_a_processor": 115

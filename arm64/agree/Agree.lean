@@ -8942,4 +8942,151 @@ theorem agree_xar_2d (x y z : Fin 32) (imm : Fin 64) (immStr : String) (bind : O
     simp only [h96, he, lanes, Ode.xar64, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
     rw [hp1.2, hy2, hy3, hz2, hz3]
 
+/-! ## Row 76: `mul_rrr` (`mul D64, S64, P64 | .mul64 .D .S .P | D = mul64(S, P)`) -/
+
+/-- Exact 32-bit encoding from `arm64/arm64.tab`:
+`1 00 11011 000 PPPPP 0 11111 SSSSS DDDDD`. -/
+def encodeMulRrr (d s p : Fin 31) : BitVec 32 :=
+  0x9b007c00#32 ||| (BitVec.ofNat 32 p.val <<< 16) ||| (BitVec.ofNat 32 s.val <<< 5) ||| BitVec.ofNat 32 d.val
+
+def effectMulRrr : List Ode.Stmt :=
+  [.set (.name "D") (.call "mul64" [.name "S", .name "P"])]
+
+def bindMulRrr (d s p : Fin 31) : Ode.Bind :=
+  [("P", armRegName p.val), ("S", armRegName s.val), ("D", armRegName d.val)]
+
+theorem encodeMulRrr_fixed (d s p : Fin 31) :
+    encodeMulRrr d s p &&& 0xffe0fc00#32 = 0x9b007c00#32 &&& 0xffe0fc00#32 := by
+  have hd : d.val < 2 ^ 5 := by omega
+  have hs : s.val < 2 ^ 5 := by omega
+  have hp : p.val < 2 ^ 5 := by omega
+  have h1 : (BitVec.ofNat 32 p.val <<< 16) &&& 0xffe0fc00#32 = 0#32 := field_and_eq_zero hp (by decide)
+  have h2 : (BitVec.ofNat 32 s.val <<< 5) &&& 0xffe0fc00#32 = 0#32 := field_and_eq_zero hs (by decide)
+  have h3 : (BitVec.ofNat 32 d.val <<< 0) &&& 0xffe0fc00#32 = 0#32 := field_and_eq_zero hd (by decide)
+  simp only [BitVec.shiftLeft_zero] at h3
+  unfold encodeMulRrr
+  simp only [BitVec.and_or_distrib_right, h1, h2, h3, BitVec.or_zero]
+
+theorem decode_mul_rrr (d s p : Fin 31) :
+    Arm64.decode (encodeMulRrr d s p) =
+      some (.dataProc3 .W64 .MADD (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .xzr) := by
+  have hf := encodeMulRrr_fixed d s p
+  have hd : d.val < 2 ^ 5 := by omega
+  have hs : s.val < 2 ^ 5 := by omega
+  have hp : p.val < 2 ^ 5 := by omega
+  have ex_d : (encodeMulRrr d s p).extractLsb' 0 5 = BitVec.ofNat 5 d.val := by
+    unfold encodeMulRrr; simp only [extract_or]
+    have h0 : (0x9b007c00#32).extractLsb' 0 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 p.val <<< 16).extractLsb' 0 5 = 0#5 := extract_field_miss hp (by omega)
+    have h2 : (BitVec.ofNat 32 s.val <<< 5).extractLsb' 0 5 = 0#5 := extract_field_miss hs (by omega)
+    have h3 : (BitVec.ofNat 32 d.val <<< 0).extractLsb' 0 5 = BitVec.ofNat 5 d.val := extract_field_hit (by omega)
+    simp only [BitVec.shiftLeft_zero] at h3; rw [h0, h1, h2, h3]; simp
+  have ex_s : (encodeMulRrr d s p).extractLsb' 5 5 = BitVec.ofNat 5 s.val := by
+    unfold encodeMulRrr; simp only [extract_or]
+    have h0 : (0x9b007c00#32).extractLsb' 5 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 p.val <<< 16).extractLsb' 5 5 = 0#5 := extract_field_miss hp (by omega)
+    have h2 : (BitVec.ofNat 32 s.val <<< 5).extractLsb' 5 5 = BitVec.ofNat 5 s.val := extract_field_hit (by omega)
+    have h3 : (BitVec.ofNat 32 d.val <<< 0).extractLsb' 5 5 = 0#5 := extract_field_miss hd (by omega)
+    simp only [BitVec.shiftLeft_zero] at h3; rw [h0, h1, h2, h3]; simp
+  have ex_p : (encodeMulRrr d s p).extractLsb' 16 5 = BitVec.ofNat 5 p.val := by
+    unfold encodeMulRrr; simp only [extract_or]
+    have h0 : (0x9b007c00#32).extractLsb' 16 5 = 0#5 := by decide
+    have h1 : (BitVec.ofNat 32 p.val <<< 16).extractLsb' 16 5 = BitVec.ofNat 5 p.val := extract_field_hit (by omega)
+    have h2 : (BitVec.ofNat 32 s.val <<< 5).extractLsb' 16 5 = 0#5 := extract_field_miss hs (by omega)
+    have h3 : (BitVec.ofNat 32 d.val <<< 0).extractLsb' 16 5 = 0#5 := extract_field_miss hd (by omega)
+    simp only [BitVec.shiftLeft_zero] at h3; rw [h0, h1, h2, h3]; simp
+  have ex_op31 : (encodeMulRrr d s p).extractLsb' 21 3 = 0#3 := by rw [extract_of_fixed hf (by decide)]; decide
+  have ex_ra : (encodeMulRrr d s p).extractLsb' 10 5 = 31#5 := by rw [extract_of_fixed hf (by decide)]; decide
+  have b31 : (encodeMulRrr d s p).getLsbD 31 = true := by rw [getLsbD_of_fixed hf (by decide)]; decide
+  have b15 : (encodeMulRrr d s p).getLsbD 15 = false := by rw [getLsbD_of_fixed hf (by decide)]; decide
+  unfold Arm64.decode
+  simp only [word_ne_of_fixed hf (c := 0xd503201f#32) (by decide),
+             b31, b15, ex_d, ex_s, ex_p, ex_op31, ex_ra, fromZRBits_fin31,
+             mask_ne_of_fixed hf (m := 0xffe0001f#32) (c := 0xd4000001#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xffe0001f#32) (c := 0xd4200000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xfffff01f#32) (c := 0xd503201f#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xffff0000#32) (c := 0x00000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xffffffe0#32) (c := 0xd50b7420#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f000000#32) (c := 0x10000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f800000#32) (c := 0x11000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f800000#32) (c := 0x12000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f800000#32) (c := 0x12800000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f800000#32) (c := 0x13000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7f800000#32) (c := 0x13800000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7c000000#32) (c := 0x14000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7e000000#32) (c := 0x34000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7e000000#32) (c := 0x36000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xff000010#32) (c := 0x54000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0xff9ffc1f#32) (c := 0xd61f0000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f000000#32) (c := 0x0a000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1f200000#32) (c := 0x0b000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1fe00000#32) (c := 0x0b200000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x1fe0fc00#32) (c := 0x1a000000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x3fe00410#32) (c := 0x3a400000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x3fe00800#32) (c := 0x1a800000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7fff0000#32) (c := 0x5ac00000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7fe0e000#32) (c := 0x1ac04000#32) (by decide),
+             mask_ne_of_fixed hf (m := 0x7fe00000#32) (c := 0x1ac00000#32) (by decide),
+             mask_of_fixed hf (m := 0x7f000000#32) (by decide),
+             Bool.false_eq_true, ↓reduceIte]
+  simp [Arm64.RegWidth.ofBool, Arm64.Reg.fromZRBits]
+
+theorem agree_mul_rrr (d s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
+    (st : Ode.State) (gs : Arm64.State) (next : Nat)
+    (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
+    ∃ ginst st',
+      Arm64.decode (encodeMulRrr d s p) = some ginst ∧
+      Ode.exec Ode.Perm.all prog ⟨effectMulRrr, bindMulRrr d s p, next, none⟩ u st = some (.next st') ∧
+      AgreeState st' (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs) ∧
+      (Arm64.execInstWithSvc Arm64.noSyscalls ginst gs).pstate = gs.pstate := by
+  let st0 : Ode.State := { st with rip := prog.base + next, trace := st.trace ++ [(st.rip, 0)] }
+  let st1 : Ode.State := Ode.setReg st0 (armSlot d.val) ((st.reg (armSlot s.val) * st.reg (armSlot p.val)) % Ode.M64)
+  let st' : Ode.State := Ode.noted (bindMulRrr d s p) st0 (.set (.name "D") (.call "mul64" [.name "S", .name "P"])) st1
+  have hexec : Ode.exec Ode.Perm.all prog ⟨effectMulRrr, bindMulRrr d s p, next, none⟩ u st = some (.next st') := by
+    simp [Ode.exec, Ode.execAll, effectMulRrr, Ode.execStmt, Ode.isUnknown,
+          Ode.value, Ode.values, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
+          bindMulRrr, List.lookup, regIndex_armRegName, Ode.prim, st', st1, st0]
+  refine ⟨.dataProc3 .W64 .MADD (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .xzr,
+          st', decode_mul_rrr d s p, hexec, ?_, ?_⟩
+  · have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
+        (.dataProc3 .W64 .MADD (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .xzr) gs =
+        (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val))
+          (gs.readReg64 (.gpr (BitVec.ofNat 5 s.val)) * gs.readReg64 (.gpr (BitVec.ofNat 5 p.val)))).advancePC := by
+      simp [Arm64.execInstWithSvc, Arm64.execDataProc3, Arm64.State.readReg64, Arm64.State.writeReg, BitVec.zero_add]
+    rw [hgs]
+    refine ⟨hA.running, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro k
+      simp only [st', st1, st0, Arm64.State.advancePC, Arm64.State.readReg64, Arm64.State.writeReg64,
+                 Arm64.RegFile.read, Arm64.RegFile.write, toNat_ofNat5_ne31, Bool.false_eq_true, ↓reduceIte,
+                 Ode.setReg, Ode.noted]
+      by_cases hkd : k = d
+      · subst hkd
+        simp only [↓reduceIte]
+        have hs := hA.gpr s; have hp := hA.gpr p
+        simp only [Arm64.State.readReg64, Arm64.RegFile.read, toNat_ofNat5_ne31, Bool.false_eq_true, ↓reduceIte] at hs hp
+        rw [BitVec.toNat_mul, hs, hp]
+        change (st.reg (armSlot s.val) * st.reg (armSlot p.val)) % Ode.M64 = _
+        rw [Nat.mod_eq_of_lt (Nat.mod_lt _ (by decide))]
+      · have hne5 : BitVec.ofNat 5 k.val ≠ BitVec.ofNat 5 d.val := fun e => hkd (ofNat5_inj e)
+        have hnes : armSlot k.val ≠ armSlot d.val := fun e => hkd (armSlot_inj k d e)
+        simp only [hne5, hnes, ↓reduceIte]
+        have hk := hA.gpr k
+        simpa [Arm64.State.readReg64, Arm64.RegFile.read, toNat_ofNat5_ne31] using hk
+    · simpa [st', st1, st0, Arm64.State.advancePC, Arm64.State.writeReg64, Ode.setReg, Ode.noted,
+             (armSlot_ne_rsp d).symm] using hA.sp
+    · intro v j
+      simpa [st', st1, st0, Arm64.State.advancePC, Arm64.State.writeReg64, Arm64.State.readVReg128,
+             Ode.setReg, Ode.noted] using hA.vec v j
+    · intro a ha
+      simpa [st', st1, st0, Arm64.State.advancePC, Arm64.State.writeReg64, Ode.setReg, Ode.noted] using hA.mem a ha
+    · simp only [st', st1, st0, Arm64.State.advancePC, Arm64.State.writeReg64, Ode.setReg, Ode.noted,
+                 BitVec.toNat_add, BitVec.toNat_ofNat, hA.pc, hnext]
+      have : 4 % 2 ^ 64 = 4 := by decide
+      unfold Ode.M64 at hpc
+      rw [this, Nat.mod_eq_of_lt hpc]
+    · simpa [st', st1, st0, Arm64.State.advancePC, Arm64.State.writeReg64, Ode.setReg, Ode.noted] using hA.zf
+    · simpa [st', st1, st0, Arm64.State.advancePC, Arm64.State.writeReg64, Ode.setReg, Ode.noted] using hA.cf
+  · simp [Arm64.execInstWithSvc, Arm64.execDataProc3,
+          Arm64.State.writeReg, Arm64.State.writeReg64, Arm64.State.advancePC]
+
 end ArmAgree

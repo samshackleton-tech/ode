@@ -45,10 +45,11 @@ def main (args : List String) : IO Unit := do
     | .ok t => pure t.rows
     | .error e => throw (IO.userError s!"readTable failed: {e}")
 
-  -- 1. Check that ALL 75 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
-  if table.size != 75 then
-    throw (IO.userError s!"expected 75 rows in arm64.tab, found {table.size}")
+  -- 1. Check that ALL 76 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
+  if table.size != 76 then
+    throw (IO.userError s!"expected 76 rows in arm64.tab, found {table.size}")
   checkRow table "xar_2d" ArmAgree.effectXar2d
+  checkRow table "mul_rrr" ArmAgree.effectMulRrr
   checkRow table "add_rrr" ArmAgree.effectAddRrr
   checkRow table "ldr64_sp" ArmAgree.effectLdr64Sp
   checkRow table "eor_v" ArmAgree.effectEorV
@@ -711,5 +712,19 @@ def main (args : List String) : IO Unit := do
               if wordsOnly then
                 IO.println s!"xar_2d {hex32 (ArmAgree.encodeXar2d ⟨x, hx⟩ ⟨y, hy⟩ ⟨z, hz⟩ ⟨imm, hi⟩)} {ins}"
 
+  for i in List.range 31 do
+    let s := (i + 7) % 31
+    let p := (i + 19) % 31
+    let ins := s!"(.mul64 .x{i} .x{s} .x{p})"
+    checkInstance table "mul_rrr" ins (fun b =>
+      Ode.regOf b "D" == some (ArmAgree.armSlot i) &&
+      Ode.regOf b "S" == some (ArmAgree.armSlot s) &&
+      Ode.regOf b "P" == some (ArmAgree.armSlot p))
+    if hi : i < 31 then
+      if hs : s < 31 then
+        if hp : p < 31 then
+          if wordsOnly then
+            IO.println s!"mul_rrr {hex32 (ArmAgree.encodeMulRrr ⟨i, hi⟩ ⟨s, hs⟩ ⟨p, hp⟩)} {ins}"
+
   if !wordsOnly then
-    IO.println "agree-check: all 75 rows match arm64.tab"
+    IO.println "agree-check: all 76 rows match arm64.tab"
