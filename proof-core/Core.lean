@@ -6247,17 +6247,23 @@ def keyToSVal (ctx : Ctx) (s : Sym) : Key → Option SVal
     | none => none
   | _ => none
 
-def frameArgOf (x : String) (env : List (String × SVal)) : SExpr → Option (Option SVal)
+def frameArgOf (ctx : Ctx) (x : String) (env : List (String × SVal)) : SExpr → Option (Option SVal)
   | .name y =>
     if y == x then some none
     else (env.lookup y).map some
   | .num k => some (some (.lin (Lin.const k)))
+  | .call "len" (.cons (.name y) .nil) =>
+    if y == x then none
+    else match env.lookup y with
+      | some (.region j) => (ctx.contract.regions[j]?).map fun p => some (.lin p.2.row)
+      | some (.seq len _ _ eb) => some (some (.lin (Lin.const (len * eb))))
+      | _ => none
   | _ => none
 
-def frameArgsOf (x : String) (env : List (String × SVal)) : SExpr → Option (List (Option SVal))
+def frameArgsOf (ctx : Ctx) (x : String) (env : List (String × SVal)) : SExpr → Option (List (Option SVal))
   | .nil => some []
   | .cons a rest =>
-    match frameArgOf x env a, frameArgsOf x env rest with
+    match frameArgOf ctx x env a, frameArgsOf ctx x env rest with
     | some fa, some fas => some (fa :: fas)
     | _, _ => none
   | _ => none
@@ -6281,7 +6287,7 @@ def frameRunOf (ctx : Ctx) (s : Sym) (cw : Int) (n : Nat) (g : String) (keys : L
       match eachOfStrided ctx g svals.length with
       | some (params, x, .call h hargs, hi, eb) =>
         if hi * eb == n && !own.contains h && h != "len" then
-          match findDef ctx.defs h, frameArgsOf x (params.zip svals) hargs with
+          match findDef ctx.defs h, frameArgsOf ctx x (params.zip svals) hargs with
           | some dh, some fargs =>
             if dh.params.length == fargs.length then some ⟨cw, hi, h, fargs, eb⟩ else none
           | _, _ => none

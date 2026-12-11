@@ -1355,8 +1355,58 @@ extern "C" fn chain_loop(u: &[u8; 16]) -> u64
     }
     return x0
 }
+// Path 5: 1-field `struct Status` with `ensures out.ok == status_fn(src, src.len)` (`frameArgOf` `len(y)` + zero wrapper!)
+struct Status { ok: trace u64 }
+
+spec fn status_ok(s: &[u8], n: nat) -> nat {
+    if n >= 4 && s[0] == 7 { 1 } else { 0 }
+}
+
+spec fn status_byte(s: &[u8], n: nat, i: nat) -> nat {
+    if status_ok(s, n) == 1 { 7 } else { 0 }
+}
+
+spec fn status_out(s: &[u8], n: nat) -> [u8; 8] {
+    [status_byte(s, n, i) for i in 0..8]
+}
+
+fn check_status(st: &out Status, s: &[trace u8]) -> trace u64
+    ensures st.ok == status_ok(s, s.len), result == status_ok(s, s.len)
+    stack(32)
+{
+    if s.len >= 4 {
+        if s[0] == 7 {
+            st.ok := 1
+            return 1
+        }
+    }
+    st.ok := 0
+    return 0
+}
+
+extern "C" fn chain_status_len(out: &out [u8; 8], s: &[trace u8]) -> trace u64
+    ensures out == status_out(s, s.len), result == status_ok(s, s.len)
+    stack(128)
+{
+    frame var st: Status
+    let r = check_status(&out st, s)
+    if st.ok == 1 {
+        for i in 0..8
+            invariant out[0..i] == status_out(s, s.len)[0..i]
+        {
+            out[i] := 7
+        }
+        return r
+    }
+    for i in 0..8
+        invariant out[0..i] == status_out(s, s.len)[0..i]
+    {
+        out[i] := 0
+    }
+    return r
+}
 """
-        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop"):
+        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop", "chain_status_len"):
             with self.subTest(entry=entry):
                 _pack_both(src, entry)
 

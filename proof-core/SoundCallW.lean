@@ -4881,8 +4881,11 @@ private theorem listMapOption_keyToSVal {ctx : Ctx} {s0 : State} {ρ : Nat → I
 
 private theorem frameArgOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n : Nat}
     {x : String} {params : List String} {svals : List SVal} {k : Nat} {f : Nat}
+    (hregs : ctx.nreg ≤ n)
+    (hentry : ∀ r, r < ctx.nreg → (s0.reg r : Int) = ρ r)
+    (hreglt : ∀ b l, (b, l) ∈ ctx.contract.regions → match l with | .reg r => r < ctx.nreg | .const _ => True)
     (hb : ∀ sv ∈ svals, sv.bounded n) (hv : ∀ sv ∈ svals, sv.valid ctx s0 ρ) {a : SExpr} {fa : Option SVal} {v : Val}
-    (hfa : frameArgOf x (params.zip svals) a = some fa)
+    (hfa : frameArgOf ctx x (params.zip svals) a = some fa)
     (hev : evalSpec ctx.defs f ((x, .int (k : Int)) :: params.zip (svals.map (semv ctx s0 ρ))) a = some v) :
     (∀ sv, fa = some sv → sv.bounded n ∧ sv.valid ctx s0 ρ) ∧ v = semv ctx s0 ρ (fa.getD (SVal.lin (Lin.const k))) := by
   cases f with
@@ -4911,13 +4914,73 @@ private theorem frameArgOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n 
       · injection hev with hv'; subst hv'
         exact ⟨fun sv' h => by injection h with h; subst h; exact ⟨bounded_const n m, trivial⟩, by simp [Option.getD, semv, ev_const]⟩
       · cases hev
+    | call fn args =>
+      cases hfn : fn == "len" with
+      | false =>
+        have hne : fn ≠ "len" := by simpa using hfn
+        cases args <;> simp [frameArgOf, hne] at hfa
+      | true =>
+        have heq_fn : fn = "len" := beq_iff_eq.mp hfn
+        subst heq_fn
+        cases args with
+        | cons a1 a2 =>
+          cases a1 with
+          | name y =>
+            cases a2 with
+            | nil =>
+              simp only [frameArgOf] at hfa
+              cases hy : (y == x)
+              · simp only [hy, Bool.false_eq_true, ↓reduceIte] at hfa
+                cases hlk : (params.zip svals).lookup y with
+                | none => simp only [hlk] at hfa; cases hfa
+                | some sv =>
+                  simp only [hlk] at hfa
+                  have hlook : ((x, Val.int (k : Int)) :: params.zip (svals.map (semv ctx s0 ρ))).lookup y = some (semv ctx s0 ρ sv) := by
+                    simp only [List.lookup_cons, hy]
+                    exact lookup_zip_map (semv ctx s0 ρ) params svals y sv hlk
+                  cases f' with
+                  | zero => simp [evalSpec, evalList] at hev
+                  | succ f'' =>
+                    simp only [evalSpec, evalList, hlook, beq_self_eq_true, ↓reduceIte] at hev
+                    cases sv with
+                    | region j =>
+                      simp only [Option.map_eq_some_iff] at hfa
+                      obtain ⟨p, hp, rfl⟩ := hfa
+                      have hpm := List.mem_of_getElem? hp
+                      have hlt := hreglt p.1 p.2 hpm
+                      have hbd_r : bounded n p.2.row := by
+                        cases hr : p.2 with
+                        | reg r => rw [hr] at hlt; exact bounded_var (Nat.lt_of_lt_of_le hlt hregs)
+                        | const c => exact bounded_const n c
+                      simp only [semv, hp, Val.bytes, runBytes, List.length_map, List.length_range, Option.some.injEq] at hev
+                      subst hev
+                      refine ⟨fun sv' h => by injection h with h; subst h; exact ⟨hbd_r, trivial⟩, ?_⟩
+                      simp only [Option.getD, semv]
+                      congr 1
+                      cases hr : p.2 with
+                      | reg r => rw [hr] at hlt; simp [RegionLen.val, RegionLen.row, ev_var, hentry r hlt]
+                      | const c => simp [RegionLen.val, RegionLen.row, ev_const]
+                    | seq len f_s args_s eb =>
+                      simp only [Option.some.injEq] at hfa; subst hfa
+                      simp only [semv, Val.bytes, List.length_map, List.length_range, Option.some.injEq] at hev
+                      subst hev
+                      exact ⟨fun sv' h => by injection h with h; subst h; exact ⟨bounded_const n _, trivial⟩,
+                             by simp [Option.getD, semv, ev_const]⟩
+                    | lin _ | slice _ _ _ | bool _ => simp at hfa
+              · simp only [hy, ↓reduceIte] at hfa; cases hfa
+            | _ => simp [frameArgOf] at hfa
+          | _ => simp [frameArgOf] at hfa
+        | _ => simp [frameArgOf] at hfa
     | _ => simp [frameArgOf] at hfa
 
 private theorem frameArgsOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n : Nat}
     {x : String} {params : List String} {svals : List SVal} {k : Nat} {f : Nat}
+    (hregs : ctx.nreg ≤ n)
+    (hentry : ∀ r, r < ctx.nreg → (s0.reg r : Int) = ρ r)
+    (hreglt : ∀ b l, (b, l) ∈ ctx.contract.regions → match l with | .reg r => r < ctx.nreg | .const _ => True)
     (hb : ∀ sv ∈ svals, sv.bounded n) (hv : ∀ sv ∈ svals, sv.valid ctx s0 ρ) :
     ∀ {hargs : SExpr} {fargs : List (Option SVal)} {vs : List Val},
-      frameArgsOf x (params.zip svals) hargs = some fargs →
+      frameArgsOf ctx x (params.zip svals) hargs = some fargs →
       evalList (evalSpec ctx.defs f ((x, .int (k : Int)) :: params.zip (svals.map (semv ctx s0 ρ)))) hargs = some vs →
       (∀ v, some v ∈ fargs → v.bounded n) ∧ (∀ v, some v ∈ fargs → v.valid ctx s0 ρ) ∧
         vs = (fargs.map (fun a => a.getD (SVal.lin (Lin.const k)))).map (semv ctx s0 ρ) := by
@@ -4932,11 +4995,11 @@ private theorem frameArgsOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n
     intro fargs vs hfa hev
     simp only [frameArgsOf] at hfa
     simp only [evalList] at hev
-    cases ha : frameArgOf x (params.zip svals) a with
+    cases ha : frameArgOf ctx x (params.zip svals) a with
     | none => simp only [ha] at hfa; cases hfa
     | some fa =>
       simp only [ha] at hfa
-      cases hr : frameArgsOf x (params.zip svals) rest with
+      cases hr : frameArgsOf ctx x (params.zip svals) rest with
       | none => simp only [hr] at hfa; cases hfa
       | some fas =>
         simp only [hr, Option.some.injEq] at hfa; subst hfa
@@ -4948,7 +5011,7 @@ private theorem frameArgsOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n
           | none => simp only [hvr] at hev; cases hev
           | some vrest =>
             simp only [hvr, Option.some.injEq] at hev; subst hev
-            obtain ⟨hbv1, he1⟩ := frameArgOf_sound hb hv ha hva
+            obtain ⟨hbv1, he1⟩ := frameArgOf_sound hregs hentry hreglt hb hv ha hva
             obtain ⟨hb2, hv2, he2⟩ := ihr hr hvr
             refine ⟨fun v' m => ?_, fun v' m => ?_, by simp [he1, he2]⟩
             · rcases List.mem_cons.mp m with h | m
@@ -4961,9 +5024,11 @@ private theorem frameArgsOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n
 
 private theorem frameArgsOf_bv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n : Nat}
     {x : String} {params : List String} {svals : List SVal}
+    (hregs : ctx.nreg ≤ n)
+    (hreglt : ∀ b l, (b, l) ∈ ctx.contract.regions → match l with | .reg r => r < ctx.nreg | .const _ => True)
     (hb : ∀ sv ∈ svals, sv.bounded n) (hv : ∀ sv ∈ svals, sv.valid ctx s0 ρ) :
     ∀ {e : SExpr} {fas : List (Option SVal)},
-      frameArgsOf x (params.zip svals) e = some fas →
+      frameArgsOf ctx x (params.zip svals) e = some fas →
       (∀ v, some v ∈ fas → v.bounded n) ∧ (∀ v, some v ∈ fas → v.valid ctx s0 ρ) := by
   intro e
   induction e with
@@ -4971,10 +5036,10 @@ private theorem frameArgsOf_bv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n : 
   | cons a rest _ ihr =>
     intro fas h0
     simp only [frameArgsOf] at h0
-    cases ha : frameArgOf x (params.zip svals) a with
+    cases ha : frameArgOf ctx x (params.zip svals) a with
     | none => simp [ha] at h0
     | some fa =>
-      cases hr : frameArgsOf x (params.zip svals) rest with
+      cases hr : frameArgsOf ctx x (params.zip svals) rest with
       | none => simp [ha, hr] at h0
       | some frs =>
         simp only [ha, hr, Option.some.injEq] at h0; subst h0
@@ -4995,6 +5060,46 @@ private theorem frameArgsOf_bv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n : 
             simp only [frameArgOf, Option.some.injEq] at ha; subst ha
             injection hv' with hv'; subst hv'
             exact ⟨bounded_const n mv, trivial⟩
+          | call fn args =>
+            cases hfn : fn == "len" with
+            | false =>
+              have hne : fn ≠ "len" := by simpa using hfn
+              cases args <;> simp [frameArgOf, hne] at ha
+            | true =>
+              have heq_fn : fn = "len" := beq_iff_eq.mp hfn
+              subst heq_fn
+              cases args with
+              | cons a1 a2 =>
+                cases a1 with
+                | name y =>
+                  cases a2 with
+                  | nil =>
+                    simp only [frameArgOf] at ha
+                    cases hy : (y == x)
+                    · simp only [hy, Bool.false_eq_true, ↓reduceIte] at ha
+                      cases hlk : (params.zip svals).lookup y with
+                      | none => simp only [hlk] at ha; cases ha
+                      | some sv =>
+                        simp only [hlk] at ha
+                        cases sv with
+                        | region j =>
+                          simp only [Option.map_eq_some_iff] at ha
+                          obtain ⟨p, hp, hfa⟩ := ha
+                          rw [← hfa] at hv'; injection hv' with hv'; subst hv'
+                          have hlt := hreglt p.1 p.2 (List.mem_of_getElem? hp)
+                          refine ⟨?_, trivial⟩
+                          cases hr : p.2 with
+                          | reg r => rw [hr] at hlt; exact bounded_var (Nat.lt_of_lt_of_le hlt hregs)
+                          | const c => exact bounded_const n c
+                        | seq len _ _ eb =>
+                          simp only [Option.some.injEq] at ha; subst ha
+                          injection hv' with hv'; subst hv'
+                          exact ⟨bounded_const n _, trivial⟩
+                        | lin _ | slice _ _ _ | bool _ => simp at ha
+                    · simp only [hy, ↓reduceIte] at ha; cases ha
+                  | _ => simp [frameArgOf] at ha
+                | _ => simp [frameArgOf] at ha
+              | _ => simp [frameArgOf] at ha
           | _ => simp [frameArgOf] at ha
         refine ⟨fun v' m => ?_, fun v' m => ?_⟩
         · rcases List.mem_cons.mp m with h | m
@@ -5148,7 +5253,7 @@ private theorem frameRunOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s 
             cases hdh : findDef ctx.defs h with
             | none => simp only [hdh] at hfr; cases hfr
             | some dh =>
-              cases hfas : frameArgsOf x (params.zip svals) hargs with
+              cases hfas : frameArgsOf ctx x (params.zip svals) hargs with
               | none => simp only [hdh, hfas] at hfr; cases hfr
               | some fargs =>
                 simp only [hdh, hfas] at hfr
@@ -5160,12 +5265,12 @@ private theorem frameRunOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s 
                   rw [hd] at hd'; injection hd' with hd'; subst hd'
                   rw [hparams, ← hsem, ← hn_eq] at hv_d
                   have hpt := eachOfStrided_eval_inv mem ((s0.reg RSP : Int) + cw).toNat heb_or hbody hv_d
-                  obtain ⟨hfab, hfav⟩ := frameArgsOf_bv hsb hsv hfas
+                  obtain ⟨hfab, hfav⟩ := frameArgsOf_bv wf.regs hreglt hsb hsv hfas
                   refine ⟨hfab, hlow, by simp only [FrameRun.byteLen, hn_eq]; exact hhi, heb_or, hfav, fun k hk => ?_⟩
                   dsimp only at hk
                   obtain ⟨f2, vs, dh', hva', hdh', hplen', hev'⟩ := call_def hown hlen (hpt k hk)
                   rw [hdh] at hdh'; injection hdh' with hdh'; subst hdh'
-                  obtain ⟨_, _, hvs⟩ := frameArgsOf_sound hsb hsv hfas hva'
+                  obtain ⟨_, _, hvs⟩ := frameArgsOf_sound wf.regs (fun r hr => (H.entry r hr).symm) hreglt hsb hsv hfas hva'
                   unfold CallValue
                   rw [show ((FrameRun.mk cw hi h fargs eb).callAt (Lin.const k)).f = h from rfl, hdh]
                   have hmap_eq : ((FrameRun.mk cw hi h fargs eb).callAt (Lin.const k)).args.map (semv ctx s0 ρ) = vs := by

@@ -1180,9 +1180,17 @@ class DirectLowerer:
             #   Core.lean `frameRunOf` holds `h(A..., k)` with zero wrapper.
             # - Otherwise wrap `h(A..., __i)` in `__ode2_elem(free_vs..., __i)` whose args are all plain names
             #   so `frameRunOf` still succeeds for struct-field-derived arguments (`__ode2_rd_u64(a, 0)`).
+            def _is_simple_frame_arg(a):
+                return isinstance(a, (IdentExpr, IntLit)) or (
+                    isinstance(a, FieldExpr) and isinstance(a.base, IdentExpr) and a.field == "len"
+                )
             direct_body = None
             direct_all_simple = False
-            if len(exprs_rw) >= 1 and all(isinstance(e, CallExpr) for e in exprs_rw):
+            if len(exprs_rw) == 1 and isinstance(exprs_rw[0], CallExpr):
+                c0 = exprs_rw[0]
+                direct_body = format_expr(c0)
+                direct_all_simple = all(_is_simple_frame_arg(a) for a in c0.args)
+            elif len(exprs_rw) > 1 and all(isinstance(e, CallExpr) for e in exprs_rw):
                 c0 = exprs_rw[0]
                 callee_s = format_expr(c0.callee)
                 if all(format_expr(e.callee) == callee_s and len(e.args) == len(c0.args) for e in exprs_rw):
@@ -1199,7 +1207,7 @@ class DirectLowerer:
                             ]
                             direct_body = f"{callee_s}({', '.join(args_s)})"
                             direct_all_simple = all(
-                                idx == dp or isinstance(c0.args[idx], (IdentExpr, IntLit))
+                                idx == dp or _is_simple_frame_arg(c0.args[idx])
                                 for idx in range(len(c0.args))
                             )
             if direct_body is not None and direct_all_simple:

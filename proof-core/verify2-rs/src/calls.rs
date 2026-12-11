@@ -1238,7 +1238,12 @@ fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVa
     }
 }
 
-fn frame_arg_of(x: &str, env: &HashMap<String, SpecVal>, e: &SExpr) -> Option<Option<SpecVal>> {
+fn frame_arg_of(
+    ctx: &FnCtx<'_>,
+    x: &str,
+    env: &HashMap<String, SpecVal>,
+    e: &SExpr,
+) -> Option<Option<SpecVal>> {
     let items = e.as_list()?;
     match items.first().and_then(|t| t.as_atom())? {
         "name" if items.len() == 2 => {
@@ -1252,6 +1257,24 @@ fn frame_arg_of(x: &str, env: &HashMap<String, SpecVal>, e: &SExpr) -> Option<Op
         "num" if items.len() == 2 => {
             let k = parse_int(items[1].as_atom()?).ok()?;
             Some(Some(SpecVal::Row(r_const(k))))
+        }
+        "call" if items.len() == 3 && items[1].as_atom() == Some("len") => {
+            let a_items = items[2].as_list()?;
+            if a_items.len() != 2 || a_items[0].as_atom() != Some("name") {
+                return None;
+            }
+            let y = a_items[1].as_atom()?;
+            if y == x {
+                return None;
+            }
+            match env.get(y)? {
+                SpecVal::Buf(bnm) => {
+                    let bl = ctx.buf_len.get(bnm)?;
+                    Some(Some(SpecVal::Row(bl.clone())))
+                }
+                SpecVal::Seq(len, _, _, eb) => Some(Some(SpecVal::Row(r_const_u64((*len * *eb) as u64)))),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -1319,7 +1342,7 @@ fn frame_run_of(
         .collect();
     let fargs: Option<Vec<Option<SpecVal>>> = bitems[2..]
         .iter()
-        .map(|a| frame_arg_of(x, &env, a))
+        .map(|a| frame_arg_of(ctx, x, &env, a))
         .collect();
     let fargs = fargs?;
     if dh.params.len() != fargs.len() {
