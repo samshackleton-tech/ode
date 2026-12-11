@@ -2336,6 +2336,64 @@ extern "C" fn fill_pair_from_scalar_alias(o: &out Pair, x: u64)
 """
         _pack_both(src, "fill_pair_from_scalar_alias")
 
+    def test_25_rbelow_byte_sum_carry_chain_red_pack(self):
+        # Regression for `prove.py:derive_divmod` Step 0.5 (multi-variable upper-bound cancellation):
+        # reading 5 limbs `< 2^51` from an `&Fold` struct (`rbelow`) yields 8-byte sum bounds
+        # `2^51 - 1 - (b0 + 256*b1 + ... + 2^56*b7) >= 0`; cancelling those 8-byte sums into the
+        # 5-limb carry chain lets Step 1 prove exact `c == 1 => t1..t4 == 2^51` equalities directly.
+        src = """
+const M: u64 = 2251799813685247
+const B: u64 = 2251799813685248
+
+struct Fold {
+    x0: u64<0..B>, x1: u64<0..B>, x2: u64<0..B>, x3: u64<0..B>, x4: u64<0..B>,
+    c: u64<0..8>,
+}
+
+spec fn c51(x: nat) -> nat { x / B }
+spec fn r51(x: nat) -> nat { x % B }
+spec fn pack0(x0: nat, x1: nat, x2: nat, x3: nat, x4: nat) -> nat {
+    x0 + (x1 % 8192) * B
+}
+spec fn red_pack0(y0: nat, y1: nat, y2: nat, y3: nat, y4: nat) -> nat {
+    if c51(y4 + c51(y3 + c51(y2 + c51(y1 + c51(y0 + 19))))) == 1 {
+        pack0(
+            r51(y0 + 19),
+            r51(y1 + c51(y0 + 19)),
+            r51(y2 + c51(y1 + c51(y0 + 19))),
+            r51(y3 + c51(y2 + c51(y1 + c51(y0 + 19)))),
+            r51(y4 + c51(y3 + c51(y2 + c51(y1 + c51(y0 + 19))))),
+        )
+    } else {
+        pack0(y0, y1, y2, y3, y4)
+    }
+}
+
+fn packword0(a: u64<0..B>, b: u64<0..B>, c: u64<0..B>, d: u64<0..B>, e: u64<0..B>) -> u64
+    ensures result == pack0(a, b, c, d, e)
+    stack(32)
+{
+    return a + ((b & 8191) << 51)
+}
+
+extern "C" fn red0_from_struct(f: &Fold) -> u64
+    ensures result == red_pack0(f.x0, f.x1, f.x2, f.x3, f.x4)
+    stack(128)
+{
+    let p = packword0(f.x0, f.x1, f.x2, f.x3, f.x4)
+    frame var keep: u64 := p
+    let t0 = f.x0 + 19
+    let t1 = f.x1 + (t0 >> 51)
+    let t2 = f.x2 + (t1 >> 51)
+    let t3 = f.x3 + (t2 >> 51)
+    let t4 = f.x4 + (t3 >> 51)
+    frame var c: u64 := t4 >> 51
+    let q = packword0(t0 & M, t1 & M, t2 & M, t3 & M, t4 & M)
+    return select(c == 1, q, keep)
+}
+"""
+        _pack_both(src, "red0_from_struct")
+
 
 if __name__ == "__main__":
     unittest.main()

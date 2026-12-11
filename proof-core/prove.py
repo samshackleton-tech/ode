@@ -539,6 +539,43 @@ def derive_divmod(system, limit=4000, stats=None):
         if drop_eqs:
             rows = [f for f in rows if f not in drop_eqs]; changed = True
 
+    # Step 0.5: multi-variable upper-bound cancellation (e.g. `rbelow` 8-byte word bounds
+    # `K - (b0 + 256*b1 + ... + 2^56*b7) >= 0` added to `b0 + ... + carry - D*q - r >= 0`
+    # cancels all 8 byte variables in one step so Step 1 derives exact carry bounds immediately).
+    multi_ubs = [r for r in rows if 2 <= len(r.c) <= 10 and all(a < 0 for _, a in r.c)]
+    if multi_ubs:
+        ub_maps = [(u, dict(u.c)) for u in multi_ubs]
+        added_05 = []
+        for f in rows:
+            if len(f.c) < 3:
+                continue
+            f_map = dict(f.c)
+            for u, um in ub_maps:
+                if len(um) > len(f_map):
+                    continue
+                m_val = None
+                ok_sub = True
+                for v, ua in um.items():
+                    fa = f_map.get(v, 0)
+                    if fa <= 0 or fa % (-ua) != 0:
+                        ok_sub = False
+                        break
+                    q = fa // (-ua)
+                    if m_val is None:
+                        m_val = q
+                    elif m_val != q:
+                        ok_sub = False
+                        break
+                if ok_sub and m_val is not None:
+                    comb = norm(f + u.scale(m_val))
+                    if comb not in how:
+                        how[comb] = (f, 1, u, m_val)
+                    if not comb.c and comb.k < 0:
+                        return done(comb)
+                    added_05.append(comb)
+        if added_05:
+            rows = list(dict.fromkeys(rows + added_05))
+
     # Step 1: iterative single-variable bound propagation + integer `gcd` floor cuts
     # (derives e.g. `w <= 16777215 => q1 <= 255 => q2 == 0` before Fourier-Motzkin drops `q2`).
     lb, ub = {}, {}
@@ -890,7 +927,7 @@ def refutation(system, seed=-1, quick=False):
                 multiplied = frozenset(n for f in rows for n, c in f.c if abs(c) > 1)
                 if multiplied:
                     found = kprove.derive(rows, 3000, last=multiplied, stats=st)
-            if not found and not quick and len(rows) <= 450:
+            if not found and not quick and len(rows) <= 900:
                 have_r = set(rows)
                 div_eqs = sum(1 for f in rows if len(f.c) >= 3 and (-f) in have_r and any(abs(c) >= 4 for _, c in f.c))
                 if div_eqs >= 4:
