@@ -84,7 +84,8 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
         op = expr.op
         if word_mode:
             l = expr_to_tuple(expr.lhs, env_types, consts, slice_len_map, 32, True)
-            r = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, 32, True)
+            rhs_wm = op not in (">>>", "<<<", "<<", ">>")
+            r = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, 32 if rhs_wm else 64, rhs_wm)
             wop = "+" if op == "+%" else ("-" if op == "-%" else op)
             return ("bin", wop, l, r)
         l = expr_to_tuple(expr.lhs, env_types, consts, slice_len_map, width_bits, False)
@@ -98,6 +99,9 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
             if width_bits == 64:
                 return ("bin", "*%", l, r)
             return ("bin", "%", ("bin", "*", l, r), ("num", mod))
+        if op == ">>>":
+            r_cnt = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, 64, False)
+            return ("bin", ">>>", l, r_cnt)
         if op == ">>":
             k = eval_const_int(expr.rhs, consts)
             if k is not None and 0 <= k <= 64:
@@ -137,6 +141,8 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
             if nm in INT_BITS and len(expr.args) == 1:
                 w = INT_BITS[nm]
                 a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, width_bits, False)
+                if word_mode and nm == "u32":
+                    return ("call", "word", [a0])
                 return ("bin", "%", a0, ("num", 1 << w)) if w < 64 else a0
             if nm == "select" and len(expr.args) == 3:
                 return (
@@ -145,6 +151,9 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
                     expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, width_bits, word_mode),
                     expr_to_tuple(expr.args[2], env_types, consts, slice_len_map, width_bits, word_mode),
                 )
+            if nm in ("lo", "hi") and len(expr.args) == 1:
+                a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 64, False)
+                return ("call", nm, [a0])
             if word_mode and nm in ("rotr", "rotl") and len(expr.args) == 2:
                 a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 32, True)
                 a1 = expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, 64, False)
@@ -287,8 +296,20 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
     out_caps = set()
     mut_caps = set()
 
-    # Word-mode contract if any `&mut [u32; N]` param exists
-    word_mode = any(
+    # Word-mode contract if any `&mut [u32; N]` param exists, OR an `&out [u32; N]` ensures a `[u32; N]` word-mode spec fn (not `le_bytes`).
+    has_word_out = any(
+        isinstance(p.ty.base, RefType) and p.ty.base.mode == "out" and _is_word_array_type(p.ty.base.inner)
+        for p in cd.params
+    )
+    ensures_word_fn = False
+    if has_word_out:
+        for cl in cd.contracts:
+            if cl.kind == "ensures":
+                for it in cl.items:
+                    if isinstance(it, BinExpr) and it.op == "==" and isinstance(it.rhs, CallExpr) and isinstance(it.rhs.callee, IdentExpr):
+                        if it.rhs.callee.name in word_mode_fns:
+                            ensures_word_fn = True
+    word_mode = ensures_word_fn or any(
         isinstance(p.ty.base, RefType) and p.ty.base.mode == "mut" and _is_word_array_type(p.ty.base.inner)
         for p in cd.params
     )
@@ -303,7 +324,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
                 args.append((p.name, f"{ln_nm} bytes"))
                 args.append((ln_nm, "number"))
                 trace.append(ln_nm)
-                if _is_trace_type(p.ty):
+                if b.mode != "out" and _is_trace_type(p.ty):
                     trace.append(p.name)
                 ref_params.append((p.name, b.mode))
             elif isinstance(ib, ArrayType):
@@ -318,7 +339,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
                     al = max(p.ty.align, b.inner.align)
                     if al >= 2:
                         aligns.append((p.name, al))
-                if _is_trace_type(p.ty):
+                if b.mode != "out" and _is_trace_type(p.ty):
                     trace.append(p.name)
                 ref_params.append((p.name, b.mode))
             else:
@@ -328,8 +349,11 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
             elif b.mode == "mut":
                 mut_caps.add(p.name)
         else:
-            args.append((p.name, "number"))
-            _emit_scalar_req_tuples(p.name, p.ty, consts, asks)
+            if word_mode and isinstance(b, IntType) and b.name == "u64":
+                args.append((p.name, "counter"))
+            else:
+                args.append((p.name, "number"))
+                _emit_scalar_req_tuples(p.name, p.ty, consts, asks)
             if _is_trace_type(p.ty):
                 trace.append(p.name)
 
@@ -457,6 +481,18 @@ def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
             raise OclErr(f"{src}: line {it.line}: unexpected `{type(it).__name__}` in `.ocl` contract file")
 
     word_mode_fns = set()
+    for sf in spec_decls:
+        if _is_word_array_type(sf.ret_ty) and any(
+            isinstance(p.ty.base, RefType) and _is_word_array_type(p.ty.base.inner)
+            for p in sf.params
+        ):
+            word_mode_fns.add(sf.name)
+        elif isinstance(sf.ret_ty.base, IntType) and sf.ret_ty.base.name == "u32" and any(
+            isinstance(p.ty.base, IntType) and p.ty.base.name == "u32" for p in sf.params
+        ):
+            # Scalar `u32 -> u32` word helper (e.g. SHA-256 `sm_s0`) using 32-bit word rotate/shift
+            if ">>>" in format_block_inline(sf.body):
+                word_mode_fns.add(sf.name)
     contracts = {}
     for cd in contract_decls:
         cname = cd.name if cd.name is not None else default_name
@@ -533,7 +569,7 @@ def format_type(ty):
 _PREC = {
     "||": 1, "&&": 2,
     "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3,
-    "|": 4, "^": 5, "&": 6, "<<": 7, ">>": 7,
+    "|": 4, "^": 5, "&": 6, "<<": 7, ">>": 7, ">>>": 7,
     "+": 8, "-": 8, "+%": 8, "-%": 8,
     "*": 9, "/": 9, "%": 9, "*%": 9,
 }

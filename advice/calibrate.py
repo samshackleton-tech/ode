@@ -21,171 +21,328 @@ for d in (HERE, os.path.join(ROOT, "lang"), os.path.join(ROOT, "arm64"), os.path
 import estimate, odec
 
 
-# --- Small Ode calibration kernels (assembled by lang/odec.py) ---
+# --- Small Ode 2.0 calibration kernels (assembled by lang/odec.py) ---
 
-X86_ALIAS_ODE = """target x86_64
-fn st_ld_loop as "cal_x86_st_ld" {
-  // rdi = dst (64*8 B), rsi = src (64*8 B), rdx = val; 64 store-then-load pairs
-  xor ecx, ecx
-@lp:
-  mov qword ptr [rdi], rdx
-  mov rax, qword ptr [rsi]
-  add rdx, rax
-  add rdi, 8
-  add rsi, 8
-  add rcx, 1
-  cmp rcx, 64
-  jb @lp
-  mov rax, rdx
-  ret
+X86_P16_ALIGN_ODE = """extern "C" fn cal_x86_p16() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+    // rdi = src (16 * 64 B), rsi = dst (64 B); wide independent 512-bit vector throughput loop
+    vmovdqu32 zmm0, zmmword ptr [rdi]
+    vmovdqu32 zmm2, zmmword ptr [rdi]
+    vmovdqu32 zmm3, zmmword ptr [rdi]
+    vmovdqu32 zmm4, zmmword ptr [rdi]
+    vmovdqu32 zmm5, zmmword ptr [rdi]
+    vmovdqu32 zmm6, zmmword ptr [rdi]
+    vmovdqu32 zmm7, zmmword ptr [rdi]
+    vmovdqu32 zmm8, zmmword ptr [rdi]
+    xor ecx, ecx
+  @lp:
+    vmovdqu32 zmm1, zmmword ptr [rdi]
+    vpaddd zmm0, zmm0, zmm1
+    vpxord zmm2, zmm2, zmm1
+    vpaddd zmm3, zmm3, zmm1
+    vpxord zmm4, zmm4, zmm1
+    vpaddd zmm5, zmm5, zmm1
+    vpxord zmm6, zmm6, zmm1
+    vpaddd zmm7, zmm7, zmm1
+    vpxord zmm8, zmm8, zmm1
+    vpaddd zmm0, zmm0, zmm1
+    vpxord zmm2, zmm2, zmm1
+    vpaddd zmm3, zmm3, zmm1
+    vpxord zmm4, zmm4, zmm1
+    vpaddd zmm5, zmm5, zmm1
+    vpxord zmm6, zmm6, zmm1
+    vpaddd zmm7, zmm7, zmm1
+    vpxord zmm8, zmm8, zmm1
+    vpaddd zmm0, zmm0, zmm1
+    vpxord zmm2, zmm2, zmm1
+    vpaddd zmm3, zmm3, zmm1
+    vpxord zmm4, zmm4, zmm1
+    vpaddd zmm5, zmm5, zmm1
+    vpxord zmm6, zmm6, zmm1
+    vpaddd zmm7, zmm7, zmm1
+    vpxord zmm8, zmm8, zmm1
+    vpaddd zmm0, zmm0, zmm1
+    vpxord zmm2, zmm2, zmm1
+    vpaddd zmm3, zmm3, zmm1
+    vpxord zmm4, zmm4, zmm1
+    vpaddd zmm5, zmm5, zmm1
+    vpxord zmm6, zmm6, zmm1
+    vpaddd zmm7, zmm7, zmm1
+    vpxord zmm8, zmm8, zmm1
+    vpaddd zmm0, zmm0, zmm1
+    vpxord zmm2, zmm2, zmm1
+    vpaddd zmm3, zmm3, zmm1
+    vpxord zmm4, zmm4, zmm1
+    vpaddd zmm5, zmm5, zmm1
+    vpxord zmm6, zmm6, zmm1
+    vpaddd zmm7, zmm7, zmm1
+    vpxord zmm8, zmm8, zmm1
+    add rdi, 64
+    add rcx, 1
+    cmp rcx, 16
+    jb @lp
+    vpxord zmm0, zmm0, zmm2
+    vmovdqu32 zmmword ptr [rsi], zmm0
+    vzeroupper
+    ret
+  }
 }
 """
 
-X86_STLF_CLEAN_ODE = """target x86_64
-fn stlf_clean as "cal_x86_stlf_clean" {
-  // rdi = input ptr (16 B), rsi = count (64); 16 B store -> 16 B load (clean STLF)
-  sub rsp, 32
-  vmovdqu xmm0, xmmword ptr [rdi]
-  xor ecx, ecx
-@lp:
-  vmovdqu xmmword ptr [rsp], xmm0
-  vmovdqu xmm1, xmmword ptr [rsp]
-  vpaddd xmm0, xmm0, xmm1
-  add rcx, 1
-  cmp rcx, rsi
-  jb @lp
-  vmovdqu xmmword ptr [rdi], xmm0
-  add rsp, 32
-  ret
+X86_ALIAS_ODE = """extern "C" fn cal_x86_st_ld() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+    // rdi = dst (64*8 B), rsi = src (64*8 B), rdx = val; 64 store-then-load pairs
+    xor ecx, ecx
+  @lp:
+    mov qword ptr [rdi], rdx
+    mov rax, qword ptr [rsi]
+    add rdx, rax
+    add rdi, 8
+    add rsi, 8
+    add rcx, 1
+    cmp rcx, 64
+    jb @lp
+    mov rax, rdx
+    ret
+  }
 }
 """
 
-X86_STLF_PARTIAL_ODE = """target x86_64
-fn stlf_partial as "cal_x86_stlf_partial" {
-  // rdi = input ptr (16 B), rsi = count (64); two 8 B stores -> 16 B load (partial STLF!)
-  sub rsp, 32
-  mov rax, qword ptr [rdi]
-  mov rdx, qword ptr [rdi + 8]
-  xor ecx, ecx
-@lp:
-  mov qword ptr [rsp], rax
-  mov qword ptr [rsp + 8], rdx
-  vmovdqu xmm1, xmmword ptr [rsp]
-  add rax, 1
-  add rcx, 1
-  cmp rcx, rsi
-  jb @lp
-  vmovdqu xmmword ptr [rdi], xmm1
-  add rsp, 32
-  ret
+X86_STLF_CLEAN_ODE = """extern "C" fn cal_x86_stlf_clean() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+    // rdi = input ptr (16 B), rsi = count (64); 16 B store -> 16 B load (clean STLF)
+    sub rsp, 32
+    vmovdqu xmm0, xmmword ptr [rdi]
+    xor ecx, ecx
+  @lp:
+    vmovdqu xmmword ptr [rsp], xmm0
+    vmovdqu xmm1, xmmword ptr [rsp]
+    vpaddd xmm0, xmm0, xmm1
+    add rcx, 1
+    cmp rcx, rsi
+    jb @lp
+    vmovdqu xmmword ptr [rdi], xmm0
+    add rsp, 32
+    ret
+  }
 }
 """
 
-X86_L1D_SET_ODE = """target x86_64
-fn l1d_stride as "cal_x86_l1d_stride" {
-  // rdi = base (4096 B aligned), rsi = mask ((n_lines - 1) * 4096); 64 loads all in L1D set 0
-  xor eax, eax
-  xor ecx, ecx
-  xor r8d, r8d
-@lp:
-  mov r9, rdi
-  add r9, r8
-  mov rdx, qword ptr [r9]
-  add rax, rdx
-  add r8, 4096
-  and r8, rsi
-  add rcx, 1
-  cmp rcx, 64
-  jb @lp
-  ret
+X86_STLF_PARTIAL_ODE = """extern "C" fn cal_x86_stlf_partial() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+    // rdi = input ptr (16 B), rsi = count (64); two 8 B stores -> 16 B load (partial STLF!)
+    sub rsp, 32
+    mov rax, qword ptr [rdi]
+    mov rdx, qword ptr [rdi + 8]
+    xor ecx, ecx
+  @lp:
+    mov qword ptr [rsp], rax
+    mov qword ptr [rsp + 8], rdx
+    vmovdqu xmm1, xmmword ptr [rsp]
+    add rax, 1
+    add rcx, 1
+    cmp rcx, rsi
+    jb @lp
+    vmovdqu xmmword ptr [rdi], xmm1
+    add rsp, 32
+    ret
+  }
 }
 """
 
-ARM_STLF_CLEAN_ODE = """target arm64
-fn stlf_clean as "cal_arm_stlf_clean" {
-  // x0 = in/out ptr (16 B); 16 rounds of 16 B st1 -> 16 B ld1 (clean STLF)
-  sub sp, sp, 32
-  add x2, sp, 0
-  ld1 {v0.4s}, [x0]
-  for i in 0..16 {
+X86_L1D_SET_ODE = """extern "C" fn cal_x86_l1d_stride() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+    // rdi = base (4096 B aligned), rsi = mask ((n_lines - 1) * 4096); 64 loads all in L1D set 0
+    xor eax, eax
+    xor ecx, ecx
+    xor r8d, r8d
+  @lp:
+    mov r9, rdi
+    add r9, r8
+    mov rdx, qword ptr [r9]
+    add rax, rdx
+    add r8, 4096
+    and r8, rsi
+    add rcx, 1
+    cmp rcx, 64
+    jb @lp
+    ret
+  }
+}
+"""
+
+ARM_MIX_ALIGN_ODE = """extern "C" fn arm_mix16_3() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+    ld1 {v0.4s}, [x0]
+    add x3, x0, 48
+    ld1 {v2.4s}, [x3]
+    ld1 {v1.4s}, [x1]
+    add v0.4s, v0.4s, v1.4s
+    eor v0.16b, v0.16b, v2.16b
     st1 {v0.4s}, [x2]
-    ld1 {v1.4s}, [x2]
+    ret
+  }
+}
+extern "C" fn arm_mix16_again() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+    ld1 {v0.4s}, [x0]
+    add x3, x1, 48
+    ld1 {v1.4s}, [x3]
     add v0.4s, v0.4s, v1.4s
+    st1 {v0.4s}, [x2]
+    ret
   }
-  st1 {v0.4s}, [x0]
-  add sp, sp, 32
-  ret
 }
-"""
-
-ARM_STLF_PARTIAL_ODE = """target arm64
-fn stlf_partial as "cal_arm_stlf_partial" {
-  // x0 = in/out ptr (16 B); 16 rounds of two 8 B str -> 16 B ld1 (partial STLF!)
-  sub sp, sp, 32
-  add x2, sp, 0
-  ldr x3, [x0, 0]
-  ldr x4, [x0, 8]
-  ld1 {v0.4s}, [x0]
-  for i in 0..16 {
-    str x3, [sp, 0]
-    str x4, [sp, 8]
-    ld1 {v1.4s}, [x2]
+extern "C" fn arm_mix16_6() -> u64 ensures result == 0 stack(96) {
+  for arm64 asm {
+    frame {
+      spill: 96
+    }
+    sub sp, sp, 96
+    str x30, [sp, 0]
+    str x0, [sp, 8]
+    str x1, [sp, 16]
+    str x2, [sp, 24]
+    bl arm_mix16_3
+    ldr x0, [sp, 8]
+    ldr x1, [sp, 16]
+    ldr x2, [sp, 24]
+    bl arm_mix16_again
+    ldr x0, [sp, 8]
+    ldr x1, [sp, 16]
+    ldr x2, [sp, 24]
+    add x3, x0, 48
+    ld1 {v0.4s}, [x3]
+    add x4, x1, 48
+    ld1 {v1.4s}, [x4]
     add v0.4s, v0.4s, v1.4s
-    add x3, x3, 1
+    eor v0.16b, v0.16b, v1.16b
+    add v0.4s, v0.4s, v1.4s
+    st1 {v0.4s}, [x2]
+    ldr x30, [sp, 0]
+    add sp, sp, 96
+    ret
   }
-  st1 {v0.4s}, [x0]
-  add sp, sp, 32
-  ret
 }
 """
 
-ARM_L1D_4_ODE = """target arm64
-fn l1d_4 as "cal_arm_l1d_4" {
-  // x0 = base (16384 B aligned), x1 = stride (16384); 32 loads across 4 lines in L1D set 0 (fits 4-way L1D)
-  add x9, x0, 0
-  add x3, x3, 0
-  for pass in 0..8 {
-    add x5, x9, 0
-    for j in 0..4 {
-      ldr x2, [x5, 0]
-      add x3, x3, x2
-      add x5, x5, x1
+ARM_STLF_CLEAN_ODE = """extern "C" fn cal_arm_stlf_clean() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+    sub sp, sp, 32
+    add x2, sp, 0
+    ld1 {v0.4s}, [x0]
+    for i in 0..16 {
+      st1 {v0.4s}, [x2]
+      ld1 {v1.4s}, [x2]
+      add v0.4s, v0.4s, v1.4s
     }
+    st1 {v0.4s}, [x0]
+    add sp, sp, 32
+    ret
   }
-  add x0, x3, 0
-  ret
 }
 """
 
-ARM_L1D_8_ODE = """target arm64
-fn l1d_8 as "cal_arm_l1d_8" {
-  // x0 = base (16384 B aligned), x1 = stride (16384); 32 loads across 8 lines in L1D set 0 (overflows 4-way L1D!)
-  add x9, x0, 0
-  add x3, x3, 0
-  for pass in 0..4 {
-    add x5, x9, 0
-    for j in 0..8 {
-      ldr x2, [x5, 0]
-      add x3, x3, x2
-      add x5, x5, x1
+ARM_STLF_PARTIAL_ODE = """extern "C" fn cal_arm_stlf_partial() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+    sub sp, sp, 32
+    add x2, sp, 0
+    ldr x3, [x0, 0]
+    ldr x4, [x0, 8]
+    ld1 {v0.4s}, [x0]
+    for i in 0..16 {
+      str x3, [sp, 0]
+      str x4, [sp, 8]
+      ld1 {v1.4s}, [x2]
+      add v0.4s, v0.4s, v1.4s
+      add x3, x3, 1
     }
+    st1 {v0.4s}, [x0]
+    add sp, sp, 32
+    ret
   }
-  add x0, x3, 0
-  ret
 }
 """
 
+ARM_L1D_4_ODE = """extern "C" fn cal_arm_l1d_4() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+    add x9, x0, 0
+    add x3, x3, 0
+    for pass in 0..8 {
+      add x5, x9, 0
+      for j in 0..4 {
+        ldr x2, [x5, 0]
+        add x3, x3, x2
+        add x5, x5, x1
+      }
+    }
+    add x0, x3, 0
+    ret
+  }
+}
+"""
 
-def _make_adler_aligned_source():
-    """Insert 1-byte `nop` instructions right before `@l0:` in adler32.ode so `@l0` starts at +0x40."""
-    src_path = os.path.join(ROOT, "kcheck", "programs", "adler32", "adler32.ode")
-    with open(src_path) as f:
-        text = f.read()
-    # Original @l0 is at +0x2c (44 bytes); 20 nops move @l0 to +0x40 (64 bytes, 2 i-cache lines instead of 3!)
-    nops = "".join("  nop\n" for _ in range(20))
-    mod = text.replace("fn adler32 as \"ode_adler32\"", "fn adler32 as \"ode_adler32_aligned\"")
-    assert "@l0:\n" in mod
-    return mod.replace("@l0:\n", nops + "@l0:\n", 1)
+ARM_L1D_8_ODE = """extern "C" fn cal_arm_l1d_8() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+    add x9, x0, 0
+    add x3, x3, 0
+    for pass in 0..4 {
+      add x5, x9, 0
+      for j in 0..8 {
+        ldr x2, [x5, 0]
+        add x3, x3, x2
+        add x5, x5, x1
+      }
+    }
+    add x0, x3, 0
+    ret
+  }
+}
+"""
+
+def _make_adler_ode(fn_name, pad_nops=0):
+    nops = "".join("    nop\n" for _ in range(pad_nops))
+    return f"""extern "C" fn {fn_name}() -> u64 ensures result == 0 stack(0) {{
+  for x86_64 asm {{
+    mov eax, 1
+    xor edx, edx
+    xor ecx, ecx
+    cmp rcx, rsi
+    jae @done
+{nops}  @l0:
+    mov r8, rdi
+    add r8, rcx
+    movzx r9d, byte ptr [r8]
+    add rax, r9
+    cmp rax, 65521
+    jb @ok1
+    sub rax, 65521
+  @ok1:
+    add rdx, rax
+    cmp rdx, 65521
+    jb @ok2
+    sub rdx, 65521
+  @ok2:
+    add rax, r9
+    cmp rax, 65521
+    jb @ok3
+    sub rax, 65521
+  @ok3:
+    add rdx, rax
+    cmp rdx, 65521
+    jb @ok4
+    sub rdx, 65521
+  @ok4:
+    add rcx, 1
+    cmp rcx, rsi
+    jb @l0
+  @done:
+    shl rdx, 16
+    or rax, rdx
+    ret
+  }}
+}}
+"""
 
 
 def compile_temp(d, fname, src_text, fn_names):
@@ -213,41 +370,27 @@ def predict_x86(arch, workdir):
     objs = []
     pairs = []
 
-    # 1. p16_align (real wide/p16.ode: aligned vs +7 B misaligned)
-    p16_src_path = os.path.join(ROOT, "wide", "p16.ode")
-    info_p16 = odec.compile_info(p16_src_path, "p16")
-    p16_sym = info_p16["symbol"]
-    p16_obj = os.path.join(workdir, f"{p16_sym}.o")
-    with open(p16_obj, "wb") as f: f.write(info_p16["elf"])
-    objs.append(p16_obj)
-    _, dec_p16 = estimate.decode_object(p16_obj, p16_sym, "x86_64")
-    st_p16 = estimate.static_analyze(dec_p16, "x86_64", arch, info_p16["line_map"], info_p16["frame"])
+    # 1. p16_align (AVX-512 64B loads: aligned vs +7 B misaligned)
+    _, infos_p16, progs_p16, lmaps_p16, op_p16 = compile_temp(workdir, "p16.ode", X86_P16_ALIGN_ODE, ["cal_x86_p16"])
+    objs.extend(op_p16)
+    p16_sym = "cal_x86_p16"
 
     def trace_p16(align_off):
-        tbl = 0x100000
-        key = 0x110400
-        out = 0x120800
-        mem = {}
-        for i in range(16):
-            ptr = 0x200000 + i * 0x10400 + align_off
-            for b in range(8):
-                mem[tbl + i * 8 + b] = (ptr >> (8 * b)) & 0xFF
-        packed = 0 | (1 << 8) | (2 << 16) | (64 << 24)
-        tr = estimate.trace_memory({p16_sym: dec_p16}, p16_sym, "x86_64",
-                                   init_regs={"rdi": tbl, "rsi": 4, "rdx": key, "rcx": 0, "r8": packed, "r9": out},
-                                   init_mem=mem, line_maps={p16_sym: info_p16["line_map"]})
-        return estimate.analyze_memory(tr, "x86_64", arch, info_p16["frame"])
+        tr = estimate.trace_memory(progs_p16, p16_sym, "x86_64",
+                                   init_regs={"rdi": 0x200000 + align_off, "rsi": 0x120800},
+                                   line_maps=lmaps_p16)
+        return estimate.analyze_memory(tr, "x86_64", arch, infos_p16[p16_sym]["frame"])
 
     m_p16_a, m_p16_b = trace_p16(0), trace_p16(7)
     pairs.append({
-        "name": "p16_align", "desc": "wide/p16.ode (aligned vs +7 B misaligned inputs)",
+        "name": "p16_align", "desc": "AVX-512 64B loop (aligned vs +7 B misaligned inputs)",
         "a_label": "aligned", "b_label": "+7B_misalign",
         "pred_a_warm": m_p16_a["est_warm_cycles"], "pred_b_warm": m_p16_b["est_warm_cycles"],
         "hazards_a": f"splits={m_p16_a['line_splits']}", "hazards_b": f"splits={m_p16_b['line_splits']}",
     })
 
     # 2. alias_4k
-    _, infos_al, progs_al, lmaps_al, op_al = compile_temp(workdir, "alias.ode", X86_ALIAS_ODE, ["st_ld_loop"])
+    _, infos_al, progs_al, lmaps_al, op_al = compile_temp(workdir, "alias.ode", X86_ALIAS_ODE, ["cal_x86_st_ld"])
     objs.extend(op_al)
     sym_al = "cal_x86_st_ld"
     tr_al_a = estimate.trace_memory(progs_al, sym_al, "x86_64",
@@ -264,8 +407,8 @@ def predict_x86(arch, workdir):
     })
 
     # 3. stlf_width
-    _, _, progs_sc, lmaps_sc, op_sc = compile_temp(workdir, "stlf_c.ode", X86_STLF_CLEAN_ODE, ["stlf_clean"])
-    _, _, progs_sp, lmaps_sp, op_sp = compile_temp(workdir, "stlf_p.ode", X86_STLF_PARTIAL_ODE, ["stlf_partial"])
+    _, _, progs_sc, lmaps_sc, op_sc = compile_temp(workdir, "stlf_c.ode", X86_STLF_CLEAN_ODE, ["cal_x86_stlf_clean"])
+    _, _, progs_sp, lmaps_sp, op_sp = compile_temp(workdir, "stlf_p.ode", X86_STLF_PARTIAL_ODE, ["cal_x86_stlf_partial"])
     objs.extend(op_sc + op_sp)
     m_sc = estimate.analyze_memory(
         estimate.trace_memory(progs_sc, "cal_x86_stlf_clean", "x86_64",
@@ -281,36 +424,29 @@ def predict_x86(arch, workdir):
         "hazards_b": f"stlf_partial={m_sp['stlf_partial']},clean={m_sp['stlf_clean']}",
     })
 
-    # 4. adler_loop_align (real adler32.ode: 3 i-cache lines vs 2 i-cache lines aligned)
-    adler_path = os.path.join(ROOT, "kcheck", "programs", "adler32", "adler32.ode")
-    info_ad_a = odec.compile_info(adler_path, "adler32")
-    op_ad_a = os.path.join(workdir, "ode_adler32.o")
-    with open(op_ad_a, "wb") as f: f.write(info_ad_a["elf"])
-    objs.append(op_ad_a)
-    _, dec_ad_a = estimate.decode_object(op_ad_a, "ode_adler32", "x86_64")
-    st_ad_a = estimate.static_analyze(dec_ad_a, "x86_64", arch, info_ad_a["line_map"])
-
-    _, infos_ad_b, progs_ad_b, lmaps_ad_b, op_ad_b = compile_temp(
-        workdir, "adler_al.ode", _make_adler_aligned_source(), ["adler32"])
-    objs.extend(op_ad_b)
+    # 4. adler_loop_align (unaligned loop vs 64B-aligned loop)
+    _, _, progs_ad_a, lmaps_ad_a, op_ad_a = compile_temp(workdir, "adler.ode", _make_adler_ode("ode_adler32", 28), ["ode_adler32"])
+    _, _, progs_ad_b, lmaps_ad_b, op_ad_b = compile_temp(workdir, "adler_al.ode", _make_adler_ode("ode_adler32_aligned", 50), ["ode_adler32_aligned"])
+    objs.extend(op_ad_a + op_ad_b)
+    st_ad_a = estimate.static_analyze(progs_ad_a["ode_adler32"], "x86_64", arch, lmaps_ad_a["ode_adler32"])
     st_ad_b = estimate.static_analyze(progs_ad_b["ode_adler32_aligned"], "x86_64", arch, lmaps_ad_b["ode_adler32_aligned"])
     m_ad_a = estimate.analyze_memory(
-        estimate.trace_memory({"ode_adler32": dec_ad_a}, "ode_adler32", "x86_64",
+        estimate.trace_memory(progs_ad_a, "ode_adler32", "x86_64",
                               init_regs={"rdi": 0x100000, "rsi": 256}), "x86_64", arch)
     m_ad_b = estimate.analyze_memory(
         estimate.trace_memory(progs_ad_b, "ode_adler32_aligned", "x86_64",
                               init_regs={"rdi": 0x100000, "rsi": 256}), "x86_64", arch)
     pairs.append({
-        "name": "adler_loop_align", "desc": "adler32.ode loop (aligned 2 i-cache lines vs default 3 lines)",
-        "a_label": "loop_2lines", "b_label": "loop_3lines",
+        "name": "adler_loop_align", "desc": "adler32 loop (aligned vs misaligned i-cache lines)",
+        "a_label": "loop_aligned", "b_label": "loop_misaligned",
         "pred_a_warm": m_ad_b["est_warm_cycles"], "pred_b_warm": m_ad_a["est_warm_cycles"],
         "hazards_a": f"loop_lines={st_ad_b['loops'][0]['icache_lines']}",
         "hazards_b": f"loop_lines={st_ad_a['loops'][0]['icache_lines']}",
-        "advisory_only": True,   # static loop-line hint; same warm compute cycles
+        "advisory_only": True,
     })
 
     # 5. l1d_set_conflict (8 lines vs 16 lines in set 0 on 12-way L1D)
-    _, _, progs_l1, lmaps_l1, op_l1 = compile_temp(workdir, "l1d.ode", X86_L1D_SET_ODE, ["l1d_stride"])
+    _, _, progs_l1, lmaps_l1, op_l1 = compile_temp(workdir, "l1d.ode", X86_L1D_SET_ODE, ["cal_x86_l1d_stride"])
     objs.extend(op_l1)
     sym_l1 = "cal_x86_l1d_stride"
     m_l1_a = estimate.analyze_memory(
@@ -334,37 +470,27 @@ def predict_arm64(arch, workdir):
     objs = []
     pairs = []
 
-    # 1. arm_mix_align (verified mix.ode: aligned vs +7 B misaligned)
-    mix_path = os.path.join(ROOT, "proof-core", "examples", "arm64", "mix.ode")
-    progs_m, lmaps_m, frames_m = {}, {}, {}
-    for name in ("mix16_3", "mix16_again", "mix16_6"):
-        info = odec.compile_info(mix_path, name)
-        sym = info["symbol"]
-        op = os.path.join(workdir, f"{sym}.o")
-        with open(op, "wb") as f: f.write(info["elf"])
-        objs.append(op)
-        _, dec = estimate.decode_object(op, sym, "arm64")
-        progs_m[sym] = dec
-        lmaps_m[sym] = info["line_map"]
-        frames_m[sym] = info["frame"]
+    # 1. arm_mix_align (arm64 NEON mix: aligned vs +7 B misaligned)
+    _, infos_m, progs_m, lmaps_m, op_m = compile_temp(workdir, "arm_mix.ode", ARM_MIX_ALIGN_ODE, ["arm_mix16_3", "arm_mix16_again", "arm_mix16_6"])
+    objs.extend(op_m)
     m_mix_a = estimate.analyze_memory(
         estimate.trace_memory(progs_m, "arm_mix16_6", "arm64",
                               init_regs={"x0": 0x100000, "x1": 0x110400, "x2": 0x120800}, line_maps=lmaps_m),
-        "arm64", arch, frames_m["arm_mix16_6"])
+        "arm64", arch, infos_m["arm_mix16_6"]["frame"])
     m_mix_b = estimate.analyze_memory(
         estimate.trace_memory(progs_m, "arm_mix16_6", "arm64",
                               init_regs={"x0": 0x100007, "x1": 0x110407, "x2": 0x120807}, line_maps=lmaps_m),
-        "arm64", arch, frames_m["arm_mix16_6"])
+        "arm64", arch, infos_m["arm_mix16_6"]["frame"])
     pairs.append({
-        "name": "arm_mix_align", "desc": "arm64/mix.ode arm_mix16_6 (64B aligned vs +7B misaligned)",
+        "name": "arm_mix_align", "desc": "arm64 mix16_6 (64B aligned vs +7B misaligned)",
         "a_label": "aligned", "b_label": "+7B_misalign",
         "pred_a_warm": m_mix_a["est_warm_cycles"], "pred_b_warm": m_mix_b["est_warm_cycles"],
         "hazards_a": f"splits={m_mix_a['line_splits']}", "hazards_b": f"splits={m_mix_b['line_splits']}",
     })
 
     # 2. arm_stlf_width
-    _, _, p_sc, lm_sc, op_sc = compile_temp(workdir, "arm_stlf_c.ode", ARM_STLF_CLEAN_ODE, ["stlf_clean"])
-    _, _, p_sp, lm_sp, op_sp = compile_temp(workdir, "arm_stlf_p.ode", ARM_STLF_PARTIAL_ODE, ["stlf_partial"])
+    _, _, p_sc, lm_sc, op_sc = compile_temp(workdir, "arm_stlf_c.ode", ARM_STLF_CLEAN_ODE, ["cal_arm_stlf_clean"])
+    _, _, p_sp, lm_sp, op_sp = compile_temp(workdir, "arm_stlf_p.ode", ARM_STLF_PARTIAL_ODE, ["cal_arm_stlf_partial"])
     objs.extend(op_sc + op_sp)
     m_sc = estimate.analyze_memory(
         estimate.trace_memory(p_sc, "cal_arm_stlf_clean", "arm64", init_regs={"x0": 0x100000}, line_maps=lm_sc), "arm64", arch)
@@ -378,8 +504,8 @@ def predict_arm64(arch, workdir):
     })
 
     # 3. arm_l1d_conflict (4 lines vs 8 lines spaced by 16 KiB in set 0 of Ampere-1a 4-way L1D)
-    _, _, p_l4, lm_l4, op_l4 = compile_temp(workdir, "arm_l4.ode", ARM_L1D_4_ODE, ["l1d_4"])
-    _, _, p_l8, lm_l8, op_l8 = compile_temp(workdir, "arm_l8.ode", ARM_L1D_8_ODE, ["l1d_8"])
+    _, _, p_l4, lm_l4, op_l4 = compile_temp(workdir, "arm_l4.ode", ARM_L1D_4_ODE, ["cal_arm_l1d_4"])
+    _, _, p_l8, lm_l8, op_l8 = compile_temp(workdir, "arm_l8.ode", ARM_L1D_8_ODE, ["cal_arm_l1d_8"])
     objs.extend(op_l4 + op_l8)
     m_l4 = estimate.analyze_memory(
         estimate.trace_memory(p_l4, "cal_arm_l1d_4", "arm64", init_regs={"x0": 0x100000, "x1": 16384}, line_maps=lm_l4), "arm64", arch)

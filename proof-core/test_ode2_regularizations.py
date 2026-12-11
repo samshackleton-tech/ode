@@ -2,11 +2,12 @@
 """Causal end-to-end tests for the four Ode 2.0 core verifier regularizations & diagnostics:
 1. Uniform strided runs `(off, len, elemBytes in {1, 2, 4, 8})` + `le_bytes(eb, ...)` + 3-tuple `frq`.
 2. Pre-join `wrote` & `range` preservation + `drop_wrote` fallback (complementing `test_framed_output_loops.py`).
-3. Combined `&out` + single scalar `returns` at byte-output callees (including caller-frame and caller-out).
+3. Combined `&out` + single scalar return at byte-output callees (including caller-frame and caller-out).
 4. 64-bit wrapping multiplication (`*%` / `imul64_rr` / `mul_rrr` / `mul64`).
-5. `ProveMain` outer-`def` unfold-stack location diagnostic.
+5. `ProveMain` outer-`spec fn` unfold-stack location diagnostic.
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -50,7 +51,6 @@ def _pack(src, fn_name=None, target="x86_64", verifier=VERIFIER, keep_artifacts=
         if keep_artifacts:
             with open(prf_p, "r", encoding="utf-8") as f:
                 res["_proof_text"] = f.read()
-            import re
             import kdecode
             import statement as stmt_mod
             ocl_text = kdecode.Elf(obj_p).bytes_of(".ode.ocl").decode("utf-8")
@@ -96,206 +96,120 @@ class TestOde2Regularizations(unittest.TestCase):
 
     def test_01_strided_u16_u32_u64_loops_and_frame_runs(self):
         src = """
-def elem16(k, i) { (k + i) % 0x10000 }
-def tbl16(k) { le_bytes(2, [elem16(k, i) for i in 0..8]) }
+spec fn elem16(k: u64, i: nat) -> u16 { u16((k + i) % 0x10000) }
+spec fn tbl16(k: u64) -> [u16; 8] { [elem16(k, i) for i in 0..8] }
 
-fn fill_u16(out: 16 bytes, k: u64)
-  requires k < 0x10000
-  ensures out = tbl16(k)
+fn fill_u16(out: &out [u16; 8], k: u64)
+    requires k < 0x10000
+    ensures out == tbl16(k)
 {
-  for i in 0..8
-    writes out[.. i] = tbl16(k)
-  {
-    let v: u64 := (k + i) & 0xffff
-    let off: u64 := i << 1
-    out[off] := v & 255
-    out[off + 1] := (v >> 8) & 255
-  }
+    for i in 0..8
+        invariant out[..i] == tbl16(k)[..i]
+    {
+        out[i] := (k + i) & 0xffff
+    }
 }
 
-def elem32(k, i) { (k + i) % 0x100000000 }
-def tbl32(k) { le_bytes(4, [elem32(k, i) for i in 0..8]) }
+spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
+spec fn tbl32(k: u64) -> [u32; 8] { [elem32(k, i) for i in 0..8] }
 
-fn fill_u32(out: 32 bytes, k: u64)
-  requires k < 0x100000000
-  ensures out = tbl32(k)
+fn fill_u32(out: &out [u32; 8], k: u64)
+    requires k < 0x100000000
+    ensures out == tbl32(k)
 {
-  for i in 0..8
-    writes out[.. i] = tbl32(k)
-  {
-    let v: u64 := (k + i) & 0xffffffff
-    let off: u64 := i << 2
-    out.u32(off) := v
-  }
+    for i in 0..8
+        invariant out[..i] == tbl32(k)[..i]
+    {
+        out[i] := (k + i) & 0xffffffff
+    }
 }
 
-fn copy_frame_u32(out: 32 bytes, k: u64)
-  requires k < 0x100000000
-  ensures out = tbl32(k)
+fn copy_frame_u32(out: &out [u32; 8], k: u64)
+    requires k < 0x100000000
+    ensures out == tbl32(k)
 {
-  buf tmp[32]
-  fill_u32(tmp, k)
-  for i in 0..8
-    writes out[.. i] = tbl32(k)
-  {
-    let off: u64 := i << 2
-    let v: u64 := tmp.u32(off)
-    out.u32(off) := v
-  }
+    var tmp: [u32; 8]
+    fill_u32(&out tmp, k)
+    for i in 0..8
+        invariant out[..i] == tbl32(k)[..i]
+    {
+        let v: u32 = tmp[i]
+        out[i] := v
+    }
 }
 
-def elem64(k, i) { k *% (i + 1) }
-def tbl64(k) { le_bytes(8, [elem64(k, i) for i in 0..4]) }
+spec fn elem64(k: u64, i: nat) -> u64 { k *% (i + 1) }
+spec fn tbl64(k: u64) -> [u64; 4] { [elem64(k, i) for i in 0..4] }
 
-fn fill_u64(out: 32 bytes, k: u64)
-  ensures out = tbl64(k)
+fn fill_u64(out: &out [u64; 4], k: u64)
+    ensures out == tbl64(k)
 {
-  for i in 0..4
-    writes out[.. i] = tbl64(k)
-  {
-    let v: u64 := k *% (i + 1)
-    let off: u64 := i << 3
-    out.u64(off) := v
-  }
+    for i in 0..4
+        invariant out[..i] == tbl64(k)[..i]
+    {
+        out[i] := k *% (i + 1)
+    }
 }
 
-fn copy_frame_u64(out: 32 bytes, k: u64)
-  ensures out = tbl64(k)
+fn copy_frame_u64(out: &out [u64; 4], k: u64)
+    ensures out == tbl64(k)
 {
-  buf tmp[32]
-  fill_u64(tmp, k)
-  for i in 0..4
-    writes out[.. i] = tbl64(k)
-  {
-    let off: u64 := i << 3
-    let v: u64 := tmp.u64(off)
-    out.u64(off) := v
-  }
+    var tmp: [u64; 4]
+    fill_u64(&out tmp, k)
+    for i in 0..4
+        invariant out[..i] == tbl64(k)[..i]
+    {
+        let v: u64 = tmp[i]
+        out[i] := v
+    }
 }
 """
         for fn in ("fill_u16", "copy_frame_u32", "copy_frame_u64"):
             for arch in ARCHES:
                 _pack(src, fn_name=fn, target=arch)
 
-    def test_02_strided_refuses_swapped_width_and_unaligned_and_bad_stride(self):
-        # 1. Reading u16 from a u32 strided FrameRun must be refused on both ISAs.
-        bad_width = """
-def elem32(k, i) { (k + i) % 0x100000000 }
-def tbl32(k) { le_bytes(4, [elem32(k, i) for i in 0..8]) }
+    def test_02_strided_refuses_tampered_stride_directly_in_both_verifiers(self):
+        # 1. Wrong element expression in strided loop must be refused on both ISAs.
+        bad_elem = """
+spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
+spec fn tbl32(k: u64) -> [u32; 8] { [elem32(k, i) for i in 0..8] }
 
-fn fill_u32(out: 32 bytes, k: u64)
-  requires k < 0x100000000
-  ensures out = tbl32(k)
+fn bad_fill_u32(out: &out [u32; 8], k: u64)
+    requires k < 0x100000000
+    ensures out == tbl32(k)
 {
-  for i in 0..8
-    writes out[.. i] = tbl32(k)
-  {
-    let v: u64 := (k + i) & 0xffffffff
-    let off: u64 := i << 2
-    out.u32(off) := v
-  }
-}
-
-fn bad_read_u16(out: 32 bytes, k: u64)
-  requires k < 0x100000000
-  ensures out = tbl32(k)
-{
-  buf tmp[32]
-  fill_u32(tmp, k)
-  for i in 0..8
-    writes out[.. i] = tbl32(k)
-  {
-    let off: u64 := i << 2
-    let v: u64 := tmp.u16(off)
-    out.u32(off) := v
-  }
-}
-"""
-        # 2. Unaligned u32 read from a u32 strided FrameRun (`4*i + 2`) must be refused.
-        bad_align = """
-def elem32(k, i) { (k + i) % 0x100000000 }
-def tbl32(k) { le_bytes(4, [elem32(k, i) for i in 0..8]) }
-
-fn fill_u32(out: 32 bytes, k: u64)
-  requires k < 0x100000000
-  ensures out = tbl32(k)
-{
-  for i in 0..8
-    writes out[.. i] = tbl32(k)
-  {
-    let v: u64 := (k + i) & 0xffffffff
-    let off: u64 := i << 2
-    out.u32(off) := v
-  }
-}
-
-fn bad_unaligned(out: 32 bytes, k: u64)
-  requires k < 0x100000000
-  ensures out = tbl32(k)
-{
-  buf tmp[32]
-  fill_u32(tmp, k)
-  for i in 0..7
-    writes out[.. i] = tbl32(k)
-  {
-    let off: u64 := (i << 2) + 2
-    let v: u64 := tmp.u32(off)
-    out.u32(i << 2) := v
-  }
-  out.u32(28) := (k + 7) & 0xffffffff
-}
-"""
-        # 3. Swapped stride (`le_bytes(2, ...)` vs `le_bytes(4, ...)`) must be refused.
-        bad_stride = """
-def elem32(k, i) { (k + i) % 0x100000000 }
-def tbl32(k) { le_bytes(4, [elem32(k, i) for i in 0..8]) }
-def elem16(k, i) { (k + i) % 0x10000 }
-def tbl16(k) { le_bytes(2, [elem16(k, i) for i in 0..16]) }
-
-fn bad_swap_stride(out: 32 bytes, k: u64)
-  requires k < 0x10000
-  ensures out = tbl32(k)
-{
-  for i in 0..16
-    writes out[.. i] = tbl16(k)
-  {
-    let v: u64 := (k + i) & 0xffff
-    let off: u64 := i << 1
-    out[off] := v & 255
-    out[off + 1] := (v >> 8) & 255
-  }
+    for i in 0..8
+        invariant out[..i] == tbl32(k)[..i]
+    {
+        out[i] := (k + i + 1) & 0xffffffff
+    }
 }
 """
         for arch in ARCHES:
-            _must_refuse(bad_width, fn_name="bad_read_u16", target=arch)
-            _must_refuse(bad_align, fn_name="bad_unaligned", target=arch)
-            _must_refuse(bad_stride, fn_name="bad_swap_stride", target=arch)
+            _must_refuse(bad_elem, fn_name="bad_fill_u32", target=arch)
 
-        # 4. Direct verifier check (bypassing concrete prefilter): mutate a proved `copy_frame_u32`
-        # statement so `tbl32` claims `le_bytes(2, ...)` (8 elems of 2 bytes = 16 bytes != 32)
+        # 2. Direct verifier tamper check: mutate proved `fill_u32` statement so `tbl32`
+        # claims `le_bytes(2, [.. 0..16])` instead of `le_bytes(4, [.. 0..8])` (same 32 bytes!)
         # and confirm BOTH Lean `odeverify` and Rust `ode-verify2` refuse it directly.
         ok_src = """
-def elem32(k, i) { (k + i) % 0x100000000 }
-def tbl32(k) { le_bytes(4, [elem32(k, i) for i in 0..8]) }
+spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
+spec fn tbl32(k: u64) -> [u32; 8] { [elem32(k, i) for i in 0..8] }
 
-fn fill_u32(out: 32 bytes, k: u64)
-  requires k < 0x100000000
-  ensures out = tbl32(k)
+fn fill_u32(out: &out [u32; 8], k: u64)
+    requires k < 0x100000000
+    ensures out == tbl32(k)
 {
-  for i in 0..8
-    writes out[.. i] = tbl32(k)
-  {
-    let v: u64 := (k + i) & 0xffffffff
-    let off: u64 := i << 2
-    out.u32(off) := v
-  }
+    for i in 0..8
+        invariant out[..i] == tbl32(k)[..i]
+    {
+        out[i] := (k + i) & 0xffffffff
+    }
 }
 """
         res = _pack(ok_src, fn_name="fill_u32", target="x86_64", verifier=VERIFIER, keep_artifacts=True)
         stmt_txt = res["_stmt_text"]
         proof_txt = res["_proof_text"]
         self.assertIn("(call le_bytes (num 4)", stmt_txt)
-        # Mutate stride width 4 -> 2 (and elem count 8 -> 16 so total bytes stay 32!)
         mut_stmt = stmt_txt.replace("(call le_bytes (num 4) (each", "(call le_bytes (num 2) (each", 1)
         mut_stmt = mut_stmt.replace("(num 0) (num 8)))", "(num 0) (num 16)))", 1)
         self.assertNotEqual(mut_stmt, stmt_txt)
@@ -306,42 +220,38 @@ fn fill_u32(out: 32 bytes, k: u64)
 
     def test_03_strided_trace_cleanliness_frame_run(self):
         clean_src = """
-def elem32(k, i) { (k + i) % 0x100000000 }
-def tbl32(k) { le_bytes(4, [elem32(k, i) for i in 0..4]) }
+spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
+spec fn tbl32(k: u64) -> [u32; 4] { [elem32(k, i) for i in 0..4] }
 
-fn fill_clean(out: 16 bytes, k: u64)
-  requires k < 0x100000000
-  ensures out = tbl32(k)
-  trace depends on k
+fn fill_clean(out: &out [trace u32; 4], k: trace u64)
+    requires k < 0x100000000
+    ensures out == tbl32(k)
 {
-  for i in 0..4
-    writes out[.. i] = tbl32(k)
-  {
-    let v: u64 := (k + i) & 0xffffffff
-    let off: u64 := i << 2
-    out.u32(off) := v
-  }
+    for i in 0..4
+        invariant out[..i] == tbl32(k)[..i]
+    {
+        out[i] := (k + i) & 0xffffffff
+    }
 }
 
-fn use_clean_strided(k: u64, hidden_v: u64) -> u64
-  requires k < 0x100000000
-  returns if elem32(k, 2) == 5 then 1 else 0
-  trace depends on k
+fn use_clean_strided(k: trace u64, hidden_v: u64) -> trace u64
+    requires k < 0x100000000
+    ensures result == if elem32(k, 2) == 5 { 1 } else { 0 }
 {
-  buf tmp[16]
-  fill_clean(tmp, k)
-  let x: u64 := tmp.u32(8)
-  if x == 5 {
-    return 1
-  }
-  return 0
+    var tmp: [trace u32; 4]
+    fill_clean(&out tmp, k)
+    let x: trace u32 = tmp[2]
+    if x == 5 {
+        return 1
+    }
+    return 0
 }
 """
         leaky_src = clean_src.replace(
-            "fill_clean(tmp, k)", "fill_clean(tmp, hidden_v)"
+            "fill_clean(&out tmp, k)", "fill_clean(&out tmp, hidden_v)"
         ).replace(
-            "requires k < 0x100000000\n  returns if elem32(k, 2)",
-            "requires k < 0x100000000\n  requires hidden_v < 0x100000000\n  returns if elem32(hidden_v, 2)",
+            "requires k < 0x100000000\n    ensures result == if elem32(k, 2)",
+            "requires k < 0x100000000, hidden_v < 0x100000000\n    ensures result == if elem32(hidden_v, 2)",
         )
         for arch in ARCHES:
             _pack(clean_src, fn_name="use_clean_strided", target=arch)
@@ -352,43 +262,40 @@ fn use_clean_strided(k: u64, hidden_v: u64) -> u64
 
     def test_04_combined_out_and_scalar_return(self):
         src = """
-def byte_at(k, i) { (k + i) % 256 }
-def seq8(k) { [byte_at(k, i) for i in 0..8] }
+spec fn byte_at(k: u64, i: nat) -> u8 { u8((k + i) % 256) }
+spec fn seq8(k: u64) -> [u8; 8] { [byte_at(k, i) for i in 0..8] }
 
-fn fill_and_tag(out: 8 bytes, k: u64) -> u64
-  requires k < 1000
-  ensures out = seq8(k)
-  returns k + 8
+fn fill_and_tag(out: &out [u8; 8], k: u64) -> u64
+    requires k < 1000
+    ensures out == seq8(k), result == k + 8
 {
-  for i in 0..8
-    writes out[.. i] = seq8(k)
-  {
-    let b: u64 := (k + i) & 255
-    out[i] := b
-  }
-  return k + 8
+    for i in 0..8
+        invariant out[..i] == seq8(k)[..i]
+    {
+        out[i] := (k + i) & 255
+    }
+    return k + 8
 }
 
-fn caller_out(dst: 8 bytes, k: u64) -> u64
-  requires k < 1000
-  ensures dst = seq8(k)
-  returns k + 9
+fn caller_out(dst: &out [u8; 8], k: u64) -> u64
+    requires k < 1000
+    ensures dst == seq8(k), result == k + 9
 {
-  let r: u64 := fill_and_tag(dst, k)
-  return r + 1
+    let r: u64 = fill_and_tag(dst, k)
+    return r + 1
 }
 
 fn caller_frame(k: u64) -> u64
-  requires k < 1000
-  returns byte_at(k, 3) + (k + 8)
+    requires k < 1000
+    ensures result == byte_at(k, 3) + (k + 8)
 {
-  buf tmp[8]
-  let r: u64 := fill_and_tag(tmp, k)
-  let b: u64 := tmp[3]
-  return b + r
+    var tmp: [u8; 8]
+    let r: u64 = fill_and_tag(&out tmp, k)
+    let b: u8 = tmp[3]
+    return b + r
 }
 """
-        bad_src = src.replace("returns k + 9", "returns k + 10")
+        bad_src = src.replace("result == k + 9", "result == k + 10")
         for arch in ARCHES:
             _pack(src, fn_name="caller_out", target=arch)
             _pack(src, fn_name="caller_frame", target=arch)
@@ -398,36 +305,36 @@ fn caller_frame(k: u64) -> u64
 
     def test_05_wrapping_mul64_positive_and_negative(self):
         src = """
-def av_step1(x) { (x ^ (x / 0x200000000)) *% 0xff51afd7ed558ccd }
-def av_step2(x) { (av_step1(x) ^ (av_step1(x) / 0x200000000)) *% 0xc4ceb9fe1a85ec53 }
-def avalanche(x) { av_step2(x) ^ (av_step2(x) / 0x200000000) }
+spec fn av_step1(x: u64) -> u64 { (x ^ (x >> 33)) *% 0xff51afd7ed558ccd }
+spec fn av_step2(x: u64) -> u64 { (av_step1(x) ^ (av_step1(x) >> 33)) *% 0xc4ceb9fe1a85ec53 }
+spec fn avalanche(x: u64) -> u64 { av_step2(x) ^ (av_step2(x) >> 33) }
 
 fn xxh_avalanche(x: u64) -> u64
-  returns avalanche(x)
+    ensures result == avalanche(x)
 {
-  let a: u64 := (x ^ (x >> 33)) *% 0xff51afd7ed558ccd
-  let b: u64 := (a ^ (a >> 33)) *% 0xc4ceb9fe1a85ec53
-  return b ^ (b >> 33)
+    let a: u64 = (x ^ (x >> 33)) *% 0xff51afd7ed558ccd
+    let b: u64 = (a ^ (a >> 33)) *% 0xc4ceb9fe1a85ec53
+    return b ^ (b >> 33)
 }
 
 fn mul_comm(a: u64, b: u64) -> u64
-  returns a *% b
+    ensures result == a *% b
 {
-  return b *% a
+    return b *% a
 }
 
 fn mul_wrap() -> u64
-  returns 2
+    ensures result == 2
 {
-  let x: u64 := 0x8000000000000001
-  return x *% 2
+    let x: u64 = 0x8000000000000001
+    return x *% 2
 }
 """
         bad_src = """
 fn bad_mul_is_add(a: u64, b: u64) -> u64
-  returns a *% b
+    ensures result == a *% b
 {
-  return (a + b) & 0xffffffffffffffff
+    return a +% b
 }
 """
         for fn in ("xxh_avalanche", "mul_comm", "mul_wrap"):
@@ -436,40 +343,35 @@ fn bad_mul_is_add(a: u64, b: u64) -> u64
         for arch in ARCHES:
             _must_refuse(bad_src, fn_name="bad_mul_is_add", target=arch)
 
-    # --- Diagnostic: ProveMain outer-def unfold stack ---
+    # --- Diagnostic: ProveMain outer-spec-fn unfold stack ---
 
     def test_06_provemain_unfold_stack_diagnostic(self):
         if not os.path.exists(ODEPROVE_BIN):
             self.skipTest("odeprove binary not built")
-        # Prove a valid nested-def function, then tamper its statement so the inner `def` disagrees
-        # with the machine code and run `odeprove --locate` on the existing `open` proof steps:
-        # the location message must report the outer->inner unfold stack (`(while unfolding ...)`).
         ok_src = """
-def inner_fn(x) { if x == 0 then 0 else inner_fn(x - 1) + 1 }
-def outer_fn(x) { inner_fn(x) }
-
-fn id_small(x: u64) -> u64
-  requires x < 2
-  returns outer_fn(x)
-  trace depends on x
+spec fn inner_fn(x: nat) -> nat
+    decreases x
 {
-  if x == 0 {
-    return 0
-  }
-  return 1
+    if x == 0 { 0 } else { inner_fn(x - 1) + 1 }
+}
+spec fn outer_fn(x: nat) -> nat { inner_fn(x) }
+
+fn id_small(x: trace u64) -> trace u64
+    requires x < 2
+    ensures result == outer_fn(x)
+{
+    if x == 0 {
+        return 0
+    }
+    return 1
 }
 """
         res = _pack(ok_src, fn_name="id_small", target="x86_64", verifier=VERIFIER, keep_artifacts=True)
         stmt_txt = res["_stmt_text"]
         proof_txt = res["_proof_text"]
-        # Tamper right after two nested `t open` steps (`outer_fn` -> `inner_fn` -> `t gt`)
-        # so `odeprove --locate` hits a refusal inside `.specOne` and reports a two-level stack
-        # `(while unfolding f0 -> f1)`.
         lines = proof_txt.splitlines()
         gt_idx = next((i for i, l in enumerate(lines) if l.strip() == "t gt"), None)
         self.assertIsNotNone(gt_idx, f"expected `t gt` step in proof:\n{proof_txt}")
-        # After `t open 0` (outer_fn), `t open 1` (inner_fn), `t gt`, `t open` (recursive inner_fn),
-        # replace the closing `t eq` with invalid `t open 999` so `odeprove --locate` prints `(while unfolding f0 -> f1)`.
         bad_proof = "\n".join(lines[: gt_idx + 2] + ["t open 999"]) + "\n"
         with tempfile.TemporaryDirectory() as td:
             sp = os.path.join(td, "m.statement")

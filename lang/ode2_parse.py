@@ -374,6 +374,7 @@ class DropStmt:
 class TargetBlockStmt:
     arch: str                  # "x86_64" | "arm64"
     body: Block
+    needs: list = field(default_factory=list)
     line: int = 1
 
 
@@ -524,7 +525,7 @@ INT_TYPES = frozenset({"u8", "u16", "u32", "u64"})
 PRIM_TYPES = frozenset({"bool", "nat", "u32x4", "u32x16"})
 
 TWO_CHAR_OPS = (
-    "..=", ":=", "==", "!=", "<=", ">=", "&&", "||", "+%", "-%", "*%",
+    "..=", ">>>", ":=", "==", "!=", "<=", ">=", "&&", "||", "+%", "-%", "*%",
     "<<", ">>", "->", "~>", "..",
 )
 
@@ -618,6 +619,42 @@ def tokenize(text, src="<ode>"):
                 i += 1
             word = text[start_p:i]
             toks.append(Tok("KW" if word in KEYWORDS else "IDENT", word, line, start_p))
+            if word == "asm":
+                # Capture the balanced `{ ... }` raw assembly body verbatim (allows `@labels:`, `#imm`, `{v0.4s}`, etc.)
+                j = i
+                ln_j = line
+                while j < n and text[j] in " \t\r\n":
+                    if text[j] == "\n":
+                        ln_j += 1
+                    j += 1
+                if j < n and text[j] == "{":
+                    open_ln = ln_j
+                    j += 1
+                    body_start = j
+                    depth = 1
+                    while j < n and depth > 0:
+                        c = text[j]
+                        if c == "\n":
+                            ln_j += 1; j += 1
+                        elif c == "/" and j + 1 < n and text[j + 1] == "/":
+                            while j < n and text[j] != "\n":
+                                j += 1
+                        elif c == "{":
+                            depth += 1; j += 1
+                        elif c == "}":
+                            depth -= 1
+                            if depth == 0:
+                                body_end = j
+                                j += 1
+                                break
+                            j += 1
+                        else:
+                            j += 1
+                    if depth != 0:
+                        raise Ode2ParseErr(f"{src}: line {open_ln}: unclosed `asm {{ ... }}` block")
+                    toks.append(Tok("ASM_BLOCK", text[body_start:body_end], open_ln, body_start))
+                    i = j
+                    line = ln_j
             continue
         matched = False
         for op in TWO_CHAR_OPS:
@@ -1147,27 +1184,15 @@ class Parser:
         return Block(stmts=stmts, tail_expr=tail, line=t.line)
 
     def _capture_raw_asm_block(self):
-        open_tok = self.eat("{", "OP")
-        start_pos = open_tok.pos + 1
-        depth = 1
-        while self.cur().kind != "EOF" and depth > 0:
-            if self.cur().val == "{":
-                depth += 1
-            elif self.cur().val == "}":
-                depth -= 1
-                if depth == 0:
-                    end_pos = self.cur().pos
-                    self.i += 1
-                    raw = self.text[start_pos:end_pos]
-                    lines = raw.splitlines()
-                    if lines and not lines[0].strip():
-                        lines = lines[1:]
-                        first_ln = open_tok.line + 1
-                    else:
-                        first_ln = open_tok.line
-                    return lines, first_ln
-            self.i += 1
-        self.err("unclosed `asm { ... }` block", open_tok)
+        t = self.eat(kind="ASM_BLOCK")
+        raw = t.val
+        lines = raw.splitlines()
+        if lines and not lines[0].strip():
+            lines = lines[1:]
+            first_ln = t.line + 1
+        else:
+            first_ln = t.line
+        return lines, first_ln
 
     def parse_loop_clauses(self):
         invs = []
@@ -1215,11 +1240,16 @@ class Parser:
             if nxt.kind == "IDENT" and nxt.val in ("x86_64", "arm64") and self.peek(2).val != "in":
                 self.eat("for", "KW")
                 arch = self.eat_ident().val
+                t_needs = []
+                if self.maybe("needs", "KW"):
+                    self.eat("(", "OP")
+                    t_needs = self.parse_ident_list()
+                    self.eat(")", "OP")
                 if self.maybe("asm", "KW"):
                     raw_lines, fln = self._capture_raw_asm_block()
                     return AsmBlockStmt(arch=arch, raw_lines=raw_lines, first_line=fln, line=t.line)
                 blk = self.parse_block(allow_tail=False)
-                return TargetBlockStmt(arch=arch, body=blk, line=t.line)
+                return TargetBlockStmt(arch=arch, body=blk, needs=t_needs, line=t.line)
             self.eat("for", "KW")
             vt = self.eat_ident()
             self.eat("in", "KW")
@@ -1327,7 +1357,7 @@ class Parser:
         ("|",),
         ("^",),
         ("&",),
-        ("<<", ">>"),
+        ("<<", ">>", ">>>"),
         ("+", "-", "+%", "-%"),
         ("*", "/", "%", "*%"),
     ]
@@ -1365,7 +1395,8 @@ class Parser:
         e = self._parse_primary()
         while True:
             t = self.cur()
-            if self.maybe("(", "OP"):
+            prev_ln = self.toks[self.i - 1].line if self.i > 0 else t.line
+            if t.line == prev_ln and self.maybe("(", "OP"):
                 args = []
                 while not self.at(")", "OP"):
                     args.append(self.parse_expr())
@@ -1373,7 +1404,7 @@ class Parser:
                         break
                 self.eat(")", "OP")
                 e = CallExpr(callee=e, args=args, line=t.line)
-            elif self.maybe("[", "OP"):
+            elif t.line == prev_ln and self.maybe("[", "OP"):
                 if self.maybe("..", "OP"):
                     hi = None if self.at("]", "OP") else self.parse_expr()
                     self.eat("]", "OP")

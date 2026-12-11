@@ -1,10 +1,10 @@
-// std/vec.ode — Ordinary, auditable vector helpers written in High-Level Ode.
+// std/vec.ode — Ordinary, auditable vector helpers in Ode 2.0.
 //
 // Imported via its 52-char BLAKE3-256 digest (`ode hash std/vec.ode`) with `--store std`.
 // Every operation expands strictly 1-to-1 into explicit target instructions.
 
-inline fn rotr32(v: u32x4, const k: u64) -> u32x4
-    for x86_64:avx512 {
+inline fn rotr32(v: u32x4, comptime k: u64) -> u32x4 {
+    for x86_64 needs(avx512) {
         return vprord(v, k)
     }
     for x86_64 {
@@ -16,33 +16,36 @@ inline fn rotr32(v: u32x4, const k: u64) -> u32x4
         }
         return (v >> k) | (v << (32 - k))
     }
+}
 
-inline fn rotl32(v: u32x4, const k: u64) -> u32x4 {
+inline fn rotl32(v: u32x4, comptime k: u64) -> u32x4 {
     return rotr32(v, 32 - k)
 }
 
-inline fn rotr32_x16(v: u32x16, const k: u64) -> u32x16
+inline fn rotr32_x16(v: u32x16, comptime k: u64) -> u32x16 {
     for x86_64 {
         return vprord(v, k)
     }
+}
 
-inline fn rotl32_x16(v: u32x16, const k: u64) -> u32x16
+inline fn rotl32_x16(v: u32x16, comptime k: u64) -> u32x16 {
     for x86_64 {
         return vprord(v, 32 - k)
     }
+}
 
 inline fn pack_u64x2(lo: u64, hi: u64) -> u32x4 {
     return unpacklo64(u64_to_vec(lo), u64_to_vec(hi))
 }
 
-inline fn const_u32x4(const a: u64, const b: u64, const c: u64, const d: u64) -> u32x4 {
+inline fn const_u32x4(comptime a: u64, comptime b: u64, comptime c: u64, comptime d: u64) -> u32x4 {
     return pack_u64x2(
         (a & 4294967295) | ((b & 4294967295) << 32),
         (c & 4294967295) | ((d & 4294967295) << 32),
     )
 }
 
-inline fn rot_lanes(v: u32x4, const k: u64) -> u32x4
+inline fn rot_lanes(v: u32x4, comptime k: u64) -> u32x4 {
     for x86_64 {
         if k == 1 { return shuf32(v, 0x39) }
         if k == 2 { return shuf32(v, 0x4E) }
@@ -53,12 +56,13 @@ inline fn rot_lanes(v: u32x4, const k: u64) -> u32x4
         if k == 2 { return ext8(v, v) }
         return ext12(v, v)
     }
+}
 
-inline fn transpose_4x4(var r0: u32x4, var r1: u32x4, var r2: u32x4, var r3: u32x4) {
-    let t0: u32x4 := unpacklo32(r0, r1)
+inline fn transpose_4x4(r0: &mut u32x4, r1: &mut u32x4, r2: &mut u32x4, r3: &mut u32x4) {
+    let t0: u32x4 = unpacklo32(r0, r1)
     r1 := unpackhi32(r0, r1)
     r0 := unpacklo32(r2, r3)
-    let t3: u32x4 := unpackhi32(r2, r3)
+    let t3: u32x4 = unpackhi32(r2, r3)
     r2 := unpacklo64(r1, t3)
     r3 := unpackhi64(r1, t3)
     r1 := unpackhi64(t0, r0)

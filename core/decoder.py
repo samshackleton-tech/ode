@@ -13,7 +13,7 @@ Exit 1 if an instance is read as anything else."""
 import os, random, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "kcheck")); sys.path.insert(0, HERE)
-import kdecode, kterms
+import kdecode
 import cross, table
 
 M64, M32 = table.M64, table.M32
@@ -37,9 +37,9 @@ def main():
         for _ in range(cases):
             bind, ins, _ = cross.instance(row, rng)
             k = len(todo)
-            if jump: ins = ins.replace(str(bind["I"]), f"c_{k}")                 # a jump to itself: where it goes is not compared
+            if jump: ins = ins.replace(str(bind["I"]), f".Lc_{k}")               # a jump to local label: resolves without relocation
             todo.append((row, bind, ins, jump))
-            text += [f".globl c_{k}", f"c_{k}:", f"    {ins}", "    ret"]
+            text += [f".globl c_{k}", f"c_{k}:", f".Lc_{k}:", f"    {ins}", "    ret"]
     work = tempfile.mkdtemp()
     with open(os.path.join(work, "all.S"), "w") as f: f.write("\n".join(text) + "\n.section .note.GNU-stack,\"\",%progbits\n")
     subprocess.run(["clang", "--target=x86_64-unknown-linux-gnu", "-c", "-o", os.path.join(work, "all.o"), os.path.join(work, "all.S")], check=True)
@@ -60,7 +60,7 @@ def main():
                 if h in table.NUMBERS:
                     if jump and h == "I": continue
                     mask = M32 if h == "I" and "D32, I" in row.asm else M64
-                    if g is None or kterms.num(g) & mask != v & mask: wrong = f"{h} is {g}, not {v}"
+                    if g is None or int(g, 0) & mask != v & mask: wrong = f"{h} is {g}, not {v}"
                 elif g != v: wrong = f"{h} is {g}, not {v}"
         if wrong and got is not None and swappable(row) and {**got, "Y": got["Z"], "Z": got["Y"]} == {h: (v if h not in table.NUMBERS else got[h]) for h, v in bind.items()}:
             wrong = None                                                         # the assembler has exchanged the two sources of a sum, an xor or an or: the same thing

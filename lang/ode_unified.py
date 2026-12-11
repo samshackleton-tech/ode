@@ -166,7 +166,7 @@ def _rewrite_qual_block(blk, alias_maps, self_map, bound):
         elif isinstance(st, P.ReturnStmt):
             out.append(P.ReturnStmt(expr=_rewrite_qual_refs(st.expr, alias_maps, self_map, cur), line=st.line))
         elif isinstance(st, P.TargetBlockStmt):
-            out.append(P.TargetBlockStmt(arch=st.arch, body=_rewrite_qual_block(st.body, alias_maps, self_map, cur), line=st.line))
+            out.append(P.TargetBlockStmt(arch=st.arch, body=_rewrite_qual_block(st.body, alias_maps, self_map, cur), needs=list(st.needs), line=st.line))
         elif isinstance(st, P.Block):
             out.append(_rewrite_qual_block(st, alias_maps, self_map, cur))
         else:
@@ -399,8 +399,18 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
             inferred_needs = ins_needs | set(res.get("needs") or ()) | impl_needs
             callee_needs[arch][fn_rec["name"]] = inferred_needs
             extra_cl = []
-            for nf in sorted(inferred_needs - set(fn_rec.get("base_needs") or ())):
-                extra_cl.append(f"needs({nf})")
+            import table as _isa_tab
+            tab_p = os.path.join(ROOT, "arm64", "arm64.tab") if arch == "arm64" else os.path.join(ROOT, "core", "x86.tab")
+            feat_map = _isa_tab.features(tab_p)
+            base_set = set(fn_rec.get("base_needs") or ())
+            # Keep only maximal features not already covered by declared `base_needs` or a stronger inferred feature.
+            minimal_inf = [
+                nf for nf in sorted(inferred_needs)
+                if not _isa_tab.covers(feat_map, base_set, nf)
+                and not any(other != nf and _isa_tab.covers(feat_map, {other}, nf) for other in inferred_needs)
+            ]
+            if minimal_inf:
+                extra_cl.append(f"needs({', '.join(minimal_inf)})")
             # Total stack = local frame + max direct callee stack
             sub_max = max((callee_stack[arch].get(dnm, 0) for dnm in deps.get(fn_rec["name"], ())), default=0)
             eff_stack = int(res["total_stack"]) + sub_max
@@ -498,7 +508,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
 
     merged_ast = P.FileAst(uses=[], items=merged_items, src=src)
     try:
-        staged_all, mod_maps = ode2_proto.stage_file(merged_ast)
+        staged_all, mod_maps = ode2_proto.stage_file(merged_ast, target=target)
         tm = ode2_type.check_module(staged_all, mod_maps=mod_maps)
         bundle = ode2_lower.DirectLowerer(tm).lower()
     except (ode2_proto.Ode2ProtoErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr) as exc:
@@ -550,7 +560,14 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
 
 def target_source_view(parsed, target_key, src="<ode>"):
     """Return `(arch, data, inlines, [(name, symbol, lines, first_line)])` for `odec.py` assembly emission."""
-    arch = target_key.split(":", 1)[0] if target_key else ("arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64")
+    if target_key:
+        arch = target_key.split(":", 1)[0]
+    else:
+        host = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+        if parsed["fns"] and host not in parsed["fns"][0]["impls"]:
+            arch = next(iter(parsed["fns"][0]["impls"].keys()))
+        else:
+            arch = host
     fns_out = []
     for fn_rec in parsed["fns"]:
         im = _select_impl(fn_rec, target_key or arch, src)

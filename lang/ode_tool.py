@@ -1122,13 +1122,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         need_w = m_need.group(1)
         c_needs = _cget(contract, "needs") or []
         if c_needs:
-            cur = "`" + " ".join(f"needs {w}" if cond is None else f"needs {w} if {cond[0]} == {cond[1]}" for w, cond in c_needs) + "`"
+            cur = "`" + ", ".join(f"needs({w})" if cond is None else f"needs({w} if {cond[0]} == {cond[1]})" for w, cond in c_needs) + "`"
         else:
             cur = "nothing"
         if row is not None:
             insn = (row.get("hl_src") or row.get("typed") or row.get("asm") or "").strip()
-            return f"line {row['line']}: `{insn}` needs `{need_w}` of the processor, and the contract says {cur}: write `needs {need_w}`"
-        return f"instruction needs `{need_w}` of the processor, and the contract says {cur}: write `needs {need_w}`"
+            return f"line {row['line']}: `{insn}` needs `{need_w}` of the processor, and the contract says {cur}: write `needs({need_w})`"
+        return f"instruction needs `{need_w}` of the processor, and the contract says {cur}: write `needs({need_w})`"
     m_unk = re.search(r"unknown processor feature `([^`]+)`", reason)
     if m_unk:
         import table as _isa_table

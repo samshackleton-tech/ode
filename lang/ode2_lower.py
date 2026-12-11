@@ -362,6 +362,9 @@ class DirectLowerer:
                 return H.Cmp(expr.op, self._lower_expr_ir(expr.lhs, ctx), self._lower_expr_ir(expr.rhs, ctx), ln)
             if expr.op in ("&&", "||"):
                 return H.BoolOp(expr.op, self._lower_cond_ir(expr.lhs, ctx), self._lower_cond_ir(expr.rhs, ctx), ln)
+            cv = eval_const_int(expr, self.tm.consts, self.src)
+            if cv is not None and 0 <= cv < (1 << 64):
+                return H.Num(cv, ln)
             return H.BinOp(expr.op, self._lower_expr_ir(expr.lhs, ctx), self._lower_expr_ir(expr.rhs, ctx), ln)
         if isinstance(expr, FieldExpr):
             if expr.field == "len":
@@ -546,8 +549,8 @@ class DirectLowerer:
             elif isinstance(st, UnrollStmt):
                 out.append(H.ForStmt(st.var, self._lower_expr_ir(st.lo, ctx), self._lower_expr_ir(st.hi, ctx), 1, True, [], [], None, self._lower_block_ir(st.body, ctx, arch), ln))
             elif isinstance(st, JoinStmt):
-                m_l, w_l = self._lower_loop_clauses_ir(st.invariants, ctx)
-                out.append(H.JoinStmt(m_l, ln, writes=w_l))
+                m_l, _ = self._lower_loop_clauses_ir(st.invariants, ctx)
+                out.append(H.JoinStmt(m_l, ln))
             elif isinstance(st, BreakStmt):
                 out.append(H.BreakStmt(ln))
             elif isinstance(st, ContinueStmt):
@@ -691,12 +694,26 @@ class DirectLowerer:
 
         addr_taken = self._collect_addr_taken(fn.body)
         asm_blocks = [st for st in fn.body.stmts if isinstance(st, AsmBlockStmt)]
+        tgt_blocks = [st for st in fn.body.stmts if isinstance(st, TargetBlockStmt)]
         impls = {}
         if asm_blocks and len(asm_blocks) == len(fn.body.stmts):
             for ab in asm_blocks:
                 impls[ab.arch] = {
                     "arch": ab.arch, "hl": False, "lines": list(ab.raw_lines), "first_line": ab.first_line,
                     "extra_clauses": [], "calling_text": None, "portable": False,
+                }
+        elif tgt_blocks and len(tgt_blocks) == len(fn.body.stmts):
+            for tb in tgt_blocks:
+                ctx = {
+                    "fn_name": fn.name, "env_types": all_env, "slice_len_map": slice_len_map,
+                    "soa_arrays": self.tm.fn_soa_arrays.get(fn.name, {}),
+                    "addr_taken": addr_taken, "flat_structs": set(),
+                }
+                stmts_ir = self._lower_block_ir(tb.body, ctx, tb.arch)
+                ex_cl = [f"needs({', '.join(tb.needs)})"] if tb.needs else []
+                impls[tb.arch] = {
+                    "arch": tb.arch, "hl": True, "stmts": stmts_ir, "lines": [], "first_line": tb.line,
+                    "extra_clauses": ex_cl, "calling_text": None, "portable": False,
                 }
         else:
             for arch in ("x86_64", "arm64"):

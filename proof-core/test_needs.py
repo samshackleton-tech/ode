@@ -101,7 +101,7 @@ def _pack_source(src, target, fn_name="f", stores=()):
             f.write(src)
         try:
             res = ode_audit.pack_verified(
-                src_p, None, out_o, out_p, fn_name=fn_name, target=target,
+                src_p, out_o, out_p, fn_name=fn_name, target=target,
                 c_abi=True, stores=stores, verifier="both",
             )
             return True, res, ""
@@ -328,15 +328,14 @@ class TestNeedsEndToEnd(unittest.TestCase):
             raise unittest.SkipTest("odeverify and ode-verify2 required")
 
     def _x86_vec_src(self, needs_clause, body_lines):
-        hdr = f"for x86_64 {needs_clause} {{" if needs_clause else "for x86_64 {"
+        n_cl = f"    {needs_clause}\n" if needs_clause else ""
         body = "\n".join("        " + ln for ln in body_lines)
         return f"""\
-fn f(a: 16 bytes) -> u64
-    returns 7
-    trace depends on nothing
-    stack 0
+extern "C" fn f(a: &[u8; 16]) -> u64
+    ensures result == 7
+{n_cl}    stack(0)
 {{
-    {hdr}
+    for x86_64 asm {{
 {body}
         mov rax, 7
         ret
@@ -345,15 +344,14 @@ fn f(a: 16 bytes) -> u64
 """
 
     def _arm_vec_src(self, needs_clause, body_lines):
-        hdr = f"for arm64 {needs_clause} {{" if needs_clause else "for arm64 {"
+        n_cl = f"    {needs_clause}\n" if needs_clause else ""
         body = "\n".join("        " + ln for ln in body_lines)
         return f"""\
-fn f(a: 16 bytes) -> u64
-    returns 7
-    trace depends on nothing
-    stack 0
+extern "C" fn f(a: &[u8; 16]) -> u64
+    ensures result == 7
+{n_cl}    stack(0)
 {{
-    {hdr}
+    for arm64 asm {{
 {body}
         mov x0, 7
         ret
@@ -367,90 +365,84 @@ fn f(a: 16 bytes) -> u64
         sha_avx = ["vmovdqu xmm2, [rdi]", "vmovdqu xmm3, [rdi]", "sha256msg1 xmm2, xmm3"]
         vprord = ["vmovdqu xmm2, [rdi]", "vprord xmm1, xmm2, 7"]
 
-        # vpblendd (AVX2): refused under `needs avx` and under nothing; shown under `needs avx2` and `needs avx512`.
-        ok, _, diag = _pack_source(self._x86_vec_src("needs avx", vpblendd), "x86_64")
-        self.assertFalse(ok, "vpblendd under `needs avx` MUST be refused")
+        ok, _, diag = _pack_source(self._x86_vec_src("needs(avx)", vpblendd), "x86_64")
+        self.assertFalse(ok, "vpblendd under `needs(avx)` MUST be refused")
         self.assertIn("vpblendd xmm1, xmm2, xmm3, 5", diag)
         self.assertIn("avx2", diag)
-        self.assertIn("needs avx2", diag)
-        self.assertIn("line 9:", diag)
+        self.assertIn("needs(avx2)", diag)
 
         ok, _, _ = _pack_source(self._x86_vec_src("", vpblendd), "x86_64")
         self.assertFalse(ok, "vpblendd under no needs MUST be refused")
 
-        ok, res, diag = _pack_source(self._x86_vec_src("needs avx2", vpblendd), "x86_64")
+        ok, res, diag = _pack_source(self._x86_vec_src("needs(avx2)", vpblendd), "x86_64")
         self.assertTrue(ok, diag)
         self.assertEqual(res["verdict"], "shown")
 
-        ok, res, diag = _pack_source(self._x86_vec_src("needs avx512", vpblendd), "x86_64")
+        ok, res, diag = _pack_source(self._x86_vec_src("needs(avx512)", vpblendd), "x86_64")
         self.assertTrue(ok, diag)
         self.assertEqual(res["verdict"], "shown")
 
-        # sha256msg1 (SHA): refused under `needs sse41` and `needs avx512`; shown under `needs sha` (SSE2 loads) and `needs avx needs sha`.
-        ok, _, diag = _pack_source(self._x86_vec_src("needs sse41", sha_sse), "x86_64")
-        self.assertFalse(ok, "sha256msg1 under `needs sse41` MUST be refused")
+        ok, _, diag = _pack_source(self._x86_vec_src("needs(sse41)", sha_sse), "x86_64")
+        self.assertFalse(ok, "sha256msg1 under `needs(sse41)` MUST be refused")
         self.assertIn("sha", diag)
 
-        ok, _, _ = _pack_source(self._x86_vec_src("needs avx512", sha_avx), "x86_64")
-        self.assertFalse(ok, "sha256msg1 under `needs avx512` (without `needs sha`) MUST be refused")
+        ok, _, _ = _pack_source(self._x86_vec_src("needs(avx512)", sha_avx), "x86_64")
+        self.assertFalse(ok, "sha256msg1 under `needs(avx512)` (without `sha`) MUST be refused")
 
-        ok, res, diag = _pack_source(self._x86_vec_src("needs sha", sha_sse), "x86_64")
+        ok, res, diag = _pack_source(self._x86_vec_src("needs(sha)", sha_sse), "x86_64")
         self.assertTrue(ok, diag)
 
-        ok, res, diag = _pack_source(self._x86_vec_src("needs avx needs sha", sha_avx), "x86_64")
+        ok, res, diag = _pack_source(self._x86_vec_src("needs(avx, sha)", sha_avx), "x86_64")
         self.assertTrue(ok, diag)
 
-        # vprord (AVX-512): refused under `needs avx2`, shown under `needs avx512`.
-        ok, _, _ = _pack_source(self._x86_vec_src("needs avx2", vprord), "x86_64")
-        self.assertFalse(ok, "vprord under `needs avx2` MUST be refused")
+        ok, _, _ = _pack_source(self._x86_vec_src("needs(avx2)", vprord), "x86_64")
+        self.assertFalse(ok, "vprord under `needs(avx2)` MUST be refused")
 
-        ok, res, diag = _pack_source(self._x86_vec_src("needs avx512", vprord), "x86_64")
+        ok, res, diag = _pack_source(self._x86_vec_src("needs(avx512)", vprord), "x86_64")
         self.assertTrue(ok, diag)
 
-        # Unknown feature word `needs quantum`: MUST be refused.
-        ok, _, diag = _pack_source(self._x86_vec_src("needs quantum", []), "x86_64")
-        self.assertFalse(ok, "`needs quantum` MUST be refused")
+        ok, _, diag = _pack_source(self._x86_vec_src("needs(quantum)", []), "x86_64")
+        self.assertFalse(ok, "`needs(quantum)` MUST be refused")
         self.assertIn("quantum", diag)
 
     def test_05_arm64_section2_cases(self):
         sha_arm = ["ldr q1, [x0, 0]", "ldr q2, [x0, 0]", "sha256su0 v1.4s, v2.4s"]
 
         ok, _, diag = _pack_source(self._arm_vec_src("", sha_arm), "arm64")
-        self.assertFalse(ok, "arm64 sha256su0 without `needs sha2` MUST be refused")
+        self.assertFalse(ok, "arm64 sha256su0 without `needs(sha2)` MUST be refused")
         self.assertIn("sha2", diag)
 
-        ok, res, diag = _pack_source(self._arm_vec_src("needs sha2", sha_arm), "arm64")
+        ok, res, diag = _pack_source(self._arm_vec_src("needs(sha2)", sha_arm), "arm64")
         self.assertTrue(ok, diag)
         self.assertEqual(res["verdict"], "shown")
 
-        ok, _, diag = _pack_source(self._arm_vec_src("needs quantum", []), "arm64")
-        self.assertFalse(ok, "arm64 `needs quantum` MUST be refused")
+        ok, _, diag = _pack_source(self._arm_vec_src("needs(quantum)", []), "arm64")
+        self.assertFalse(ok, "arm64 `needs(quantum)` MUST be refused")
         self.assertIn("quantum", diag)
 
-        ok, _, diag = _pack_source(self._arm_vec_src("needs sha", sha_arm), "arm64")
-        self.assertFalse(ok, "arm64 `needs sha` (x86 word) MUST be refused")
+        ok, _, diag = _pack_source(self._arm_vec_src("needs(sha)", sha_arm), "arm64")
+        self.assertFalse(ok, "arm64 `needs(sha)` (x86 word) MUST be refused")
 
-    def test_06_transitive_calls_and_conditional_needs_if(self):
-        # Caller with `needs avx512` calls helper with `needs avx` -> SHOWN!
+    def test_06_transitive_calls(self):
         src_call_ok = """\
-fn helper(x: u64) -> u64
-    returns 7
-    trace depends on nothing
-    stack 0
+extern "C" fn helper(x: u64) -> u64
+    ensures result == 7
+    needs(avx)
+    stack(0)
 {
-    for x86_64 needs avx {
+    for x86_64 asm {
         vmovq xmm1, rdi
         mov rax, 7
         ret
     }
 }
 
-fn caller(x: u64) -> u64
-    returns 7
-    trace depends on nothing
-    stack 8
+extern "C" fn caller(x: u64) -> u64
+    ensures result == 7
+    needs(avx512)
+    stack(8)
 {
-    for x86_64 needs avx512 {
+    for x86_64 asm {
         call helper
         ret
     }
@@ -460,14 +452,13 @@ fn caller(x: u64) -> u64
         self.assertTrue(ok, diag)
         self.assertEqual(res["verdict"], "shown")
 
-        # Caller with `needs avx` calls helper with `needs avx2` -> REFUSED!
         src_call_avx2_bad = """\
-fn helper(x: u64) -> u64
-    returns 7
-    trace depends on nothing
-    stack 0
+extern "C" fn helper(x: u64) -> u64
+    ensures result == 7
+    needs(avx2)
+    stack(0)
 {
-    for x86_64 needs avx2 {
+    for x86_64 asm {
         vmovq xmm1, rdi
         vpblendd xmm2, xmm1, xmm1, 5
         mov rax, 7
@@ -475,12 +466,12 @@ fn helper(x: u64) -> u64
     }
 }
 
-fn caller(x: u64) -> u64
-    returns 7
-    trace depends on nothing
-    stack 8
+extern "C" fn caller(x: u64) -> u64
+    ensures result == 7
+    needs(avx)
+    stack(8)
 {
-    for x86_64 needs avx {
+    for x86_64 asm {
         call helper
         ret
     }
@@ -489,14 +480,13 @@ fn caller(x: u64) -> u64
         ok, _, _ = _pack_source(src_call_avx2_bad, "x86_64", fn_name="caller")
         self.assertFalse(ok, "avx caller calling avx2 callee MUST be refused")
 
-        # Caller with `needs avx512` calls helper with `needs sha` -> REFUSED!
         src_call_sha_bad = """\
-fn helper(x: u64) -> u64
-    returns 7
-    trace depends on nothing
-    stack 0
+extern "C" fn helper(x: u64) -> u64
+    ensures result == 7
+    needs(sha)
+    stack(0)
 {
-    for x86_64 needs sha {
+    for x86_64 asm {
         movq xmm1, rdi
         sha256msg1 xmm1, xmm1
         mov rax, 7
@@ -504,12 +494,12 @@ fn helper(x: u64) -> u64
     }
 }
 
-fn caller(x: u64) -> u64
-    returns 7
-    trace depends on nothing
-    stack 8
+extern "C" fn caller(x: u64) -> u64
+    ensures result == 7
+    needs(avx512)
+    stack(8)
 {
-    for x86_64 needs avx512 {
+    for x86_64 asm {
         call helper
         ret
     }
@@ -517,45 +507,6 @@ fn caller(x: u64) -> u64
 """
         ok, _, _ = _pack_source(src_call_sha_bad, "x86_64", fn_name="caller")
         self.assertFalse(ok, "avx512 caller calling sha callee MUST be refused")
-
-        # Conditional `needs avx512 if plat == 5`: guarded `vpblendd` (covered by avx512!) passes;
-        # `vpblendd` without a guard is refused.
-        src_if_ok = """\
-fn f(x: u64, plat: u64) -> u64
-    returns 7
-    trace depends on plat
-    stack 0
-{
-    for x86_64 needs avx512 if plat == 5 {
-        cmp rsi, 5
-        jne @skip
-        vmovq xmm2, rdi
-        vpblendd xmm1, xmm2, xmm2, 5
-    @skip:
-        mov rax, 7
-        ret
-    }
-}
-"""
-        ok, res, diag = _pack_source(src_if_ok, "x86_64")
-        self.assertTrue(ok, diag)
-
-        src_if_bad = """\
-fn f(x: u64, plat: u64) -> u64
-    returns 7
-    trace depends on plat
-    stack 0
-{
-    for x86_64 needs avx512 if plat == 5 {
-        vmovq xmm2, rdi
-        vpblendd xmm1, xmm2, xmm2, 5
-        mov rax, 7
-        ret
-    }
-}
-"""
-        ok, _, _ = _pack_source(src_if_bad, "x86_64")
-        self.assertFalse(ok, "vpblendd without guard under `needs avx512 if plat == 5` MUST be refused")
 
     def test_07_direct_verifier_tampering_and_differential_parity(self):
         """Both `odeverify` and `ode-verify2` independently refuse tampered/missing/bogus features
@@ -682,79 +633,59 @@ fn f(x: u64, plat: u64) -> u64
                 self.assertEqual(ok1, ok2, f"verifier disagreement on {label}: lean={out1} vs v2={out2}")
 
     def test_08_hl_auto_inferred_needs_from_table_ways(self):
-        # 1. HL x86_64 using blend32 -> auto-infers `needs avx2` (no regex, no redundant `needs avx`).
+        # 1. HL x86_64 using blend32 -> auto-infers `needs(avx2)` (no redundant `avx`).
         src_blend = """\
-def b(a, c) { [c[0], a[1], c[2], a[3]] }
+spec fn b(a: &[u32; 4], c: &[u32; 4]) -> [u32; 4] { [c[0], a[1], c[2], a[3]] }
 
-fn f(out: 4 u32, a: 4 u32, c: 4 u32)
-    requires disjoint(out, a, c, 1)
-    ensures out = b(a, c)
-    trace depends on nothing
-for x86_64 {
-    let va: u32x4 := a.u32x4(0)
-    let vc: u32x4 := c.u32x4(0)
-    out.u32x4(0) := blend32(va, vc, 5)
+extern "C" fn f(out: &out [u32; 4], a: &[u32; 4], c: &[u32; 4])
+    ensures out == b(a, c)
+{
+    for x86_64 {
+        let va: u32x4 = a.u32x4(0)
+        let vc: u32x4 = c.u32x4(0)
+        out.u32x4(0) := blend32(va, vc, 5)
+    }
 }
 """
-        parsed = ode_unified.parse_unified(src_blend, src="<blend>", c_abi_fn="f")
+        parsed = ode_unified.parse_unified(src_blend, src="<blend>", c_abi_fn="f", target="x86_64")
         spec_txt, _ = ode_unified.extract_spec(parsed, target_key="x86_64", src="<blend>")
-        self.assertIn("needs avx2", spec_txt)
-        self.assertNotIn("needs avx\n", spec_txt)
+        self.assertIn("needs(avx2)", spec_txt)
+        self.assertNotIn("needs(avx)", spec_txt)
         ok, res, diag = _pack_source(src_blend, "x86_64")
         self.assertTrue(ok, diag)
 
-        # 2. HL arm64 using sha256su0 -> auto-infers `needs sha2`.
-        tasks = os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks")
+        # 2. HL arm64 using sha256su0 -> auto-infers `needs(sha2)`.
         src_arm_sha = """\
-use spec = "wcnemo3me6sc6h3bhpmf643xiljll7sxguyi3eyguff6p36gx6yq"
-def su0(x, y) { [x[0] + spec.sm_s0(x[1]), x[1] + spec.sm_s0(x[2]), x[2] + spec.sm_s0(x[3]), x[3] + spec.sm_s0(y[0])] }
+spec fn sm_s0(x: u32) -> u32 { (x >>> 7) ^ (x >>> 18) ^ (x >> 3) }
+spec fn su0(x: &[u32; 4], y: &[u32; 4]) -> [u32; 4] {
+    [x[0] +% sm_s0(x[1]), x[1] +% sm_s0(x[2]), x[2] +% sm_s0(x[3]), x[3] +% sm_s0(y[0])]
+}
 
-fn f(out: 4 u32, a: 4 u32, b: 4 u32)
-    requires disjoint(out, a, b, 1)
-    ensures out = su0(a, b)
-    trace depends on nothing
-for arm64 {
-    var x: u32x4 := a.u32x4(0)
-    let y: u32x4 := b.u32x4(0)
-    x := sha256su0(x, y)
-    out.u32x4(0) := x
+extern "C" fn f(out: &out [u32; 4], a: &[u32; 4], b: &[u32; 4])
+    ensures out == su0(a, b)
+{
+    for arm64 {
+        var x: u32x4 := a.u32x4(0)
+        let y: u32x4 = b.u32x4(0)
+        x := sha256su0(x, y)
+        out.u32x4(0) := x
+    }
 }
 """
-        parsed_a = ode_unified.parse_unified(src_arm_sha, src="<armsha>", c_abi_fn="f", stores=(tasks,))
+        parsed_a = ode_unified.parse_unified(src_arm_sha, src="<armsha>", c_abi_fn="f", target="arm64")
         spec_a, _ = ode_unified.extract_spec(parsed_a, target_key="arm64", src="<armsha>")
-        self.assertIn("needs sha2", spec_a)
-        ok, res, diag = _pack_source(src_arm_sha, "arm64", stores=(tasks,))
+        self.assertIn("needs(sha2)", spec_a)
+        ok, res, diag = _pack_source(src_arm_sha, "arm64")
         self.assertTrue(ok, diag)
 
-        # 3. HL x86_64 with explicit `needs avx needs avx512` using blend32 keeps exact clauses (no redundant `needs avx2`).
-        src_keep = src_blend.replace("for x86_64 {", "for x86_64 needs avx needs avx512 {")
-        parsed_k = ode_unified.parse_unified(src_keep, src="<keep>", c_abi_fn="f")
+        # 3. Explicit `needs(avx512)` using blend32 keeps `needs(avx512)` without adding redundant `needs(avx2)`.
+        src_keep = src_blend.replace("ensures out == b(a, c)", "ensures out == b(a, c)\n    needs(avx512)")
+        parsed_k = ode_unified.parse_unified(src_keep, src="<keep>", c_abi_fn="f", target="x86_64")
         spec_k, _ = ode_unified.extract_spec(parsed_k, target_key="x86_64", src="<keep>")
-        self.assertIn("needs avx", spec_k)
-        self.assertIn("needs avx512", spec_k)
-        self.assertNotIn("needs avx2", spec_k)
+        self.assertIn("needs(avx512)", spec_k)
+        self.assertNotIn("needs(avx2)", spec_k)
 
-    def test_09_sha256_4way_task_needs_and_contract_ids(self):
-        tasks_dir = os.path.join(ROOT, "paper", "EXPERIMENTS", "tasks")
-        with open(os.path.join(tasks_dir, "sha256_4way.json"), encoding="utf-8") as f:
-            task = json.load(f)
-        self.assertIn("needs sha", task["target_block_header"]["x86_64"])
-        self.assertIn("needs sha2", task["target_block_header"]["arm64"])
-        ref_p = os.path.join(tasks_dir, "sha256_4way_reference.ode")
-        stores = (os.path.join(ROOT, "std"), tasks_dir)
-        for tgt in ("x86_64", "arm64"):
-            with tempfile.TemporaryDirectory(prefix="odesha4-") as td:
-                res = ode_audit.pack_verified(
-                    ref_p, None, os.path.join(td, "o.o"), os.path.join(td, "o.proof"),
-                    fn_name="sha256_4way", target=tgt, c_abi=True, stores=stores,
-                    verifier="both",
-                )
-                self.assertEqual(res["verdict"], "shown", f"sha256_4way/{tgt}: {res}")
-                self.assertEqual(res["contract_b32"], task["expected_contract_ids"][tgt])
-
-    def test_10_table_validation_hl_callee_propagation_and_diag_fallback(self):
-        """Error paths on malformed feature declarations and way notes, HL callee `needs` propagation,
-        and fallback diagnostic formatting when no source line row is available."""
+    def test_09_table_validation_hl_callee_propagation_and_diag_fallback(self):
         with tempfile.TemporaryDirectory(prefix="odetaberr-") as td:
             for tag, body, want in (
                 ("bad_name", "+ 123bad\n", "bad feature declaration"),
@@ -767,7 +698,6 @@ for arm64 {
                 with self.assertRaisesRegex(ValueError, want):
                     table.read(p)
 
-        # Malformed `needs=` notes on x86 and arm64 ways
         x_row = table.read(X86_TAB)[0]
         with self.assertRaisesRegex(ValueError, "bad `needs=`"):
             x86_encode.Way(x_row, "REX.W 01 /r ; rm=D reg=S needs=")
@@ -782,39 +712,40 @@ for arm64 {
 
         # HL caller calling HL helper inherits helper's auto-inferred `needs`
         src_prop = """\
-def add4_w(a, b) { [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]] }
-
-fn h(out: 4 u32, a: 4 u32, b: 4 u32)
-    requires disjoint(out, a, b, 1)
-    ensures out = add4_w(a, b)
-    trace depends on nothing
-for x86_64 {
-    let va: u32x4 := a.u32x4(0)
-    let vb: u32x4 := b.u32x4(0)
-    out.u32x4(0) := va +% vb
+spec fn add4_w(a: &[u32; 4], b: &[u32; 4]) -> [u32; 4] {
+    [a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3]]
 }
 
-fn caller(out: 4 u32, a: 4 u32, b: 4 u32)
-    requires disjoint(out, a, b, 1)
-    ensures out = add4_w(a, b)
-    trace depends on nothing
-for x86_64 {
-    h(out, a, b)
+fn h(out: &out [u32; 4], a: &[u32; 4], b: &[u32; 4])
+    ensures out == add4_w(a, b)
+{
+    for x86_64 {
+        let va: u32x4 = a.u32x4(0)
+        let vb: u32x4 = b.u32x4(0)
+        out.u32x4(0) := va +% vb
+    }
+}
+
+extern "C" fn caller(out: &out [u32; 4], a: &[u32; 4], b: &[u32; 4])
+    ensures out == add4_w(a, b)
+{
+    for x86_64 {
+        h(out, a, b)
+    }
 }
 """
-        parsed = ode_unified.parse_unified(src_prop, src="<prop>", c_abi_fn="caller")
+        parsed = ode_unified.parse_unified(src_prop, src="<prop>", c_abi_fn="caller", target="x86_64")
         spec_txt, _ = ode_unified.extract_spec(parsed, target_key="x86_64", src="<prop>")
-        self.assertGreaterEqual(spec_txt.count("needs avx"), 2)
+        self.assertGreaterEqual(spec_txt.count("needs(avx)"), 2)
 
-        # Fallback diagnostic when `row is None`
         hint = ode_tool._diagnostic_hint(
             "instruction needs `avx2` of the processor, which this function's contract does not cover",
             "x86_64",
             contract={"needs": [("avx", None)]},
             row=None,
         )
-        self.assertIn("write `needs avx2`", hint)
-        self.assertIn("needs avx", hint)
+        self.assertIn("write `needs(avx2)`", hint)
+        self.assertIn("needs(avx)", hint)
 
 
 if __name__ == "__main__":

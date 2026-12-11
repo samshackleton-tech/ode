@@ -27,650 +27,671 @@ import estimate, obj as arm_obj, odec, table, uica_sim
 # Strictly caller-saved registers only: GPRs x2..x15, NEON v0..v7 and v16..v23 (never callee-saved v8..v15!).
 
 LATENCY_PROBES = [
-    ("lat_add_gpr", 16.0, """target arm64
-fn lat_add_gpr as "k_lat_add_gpr" {
-  mov x3, 1
-  mov x4, 3
-  mov x2, 0
-@lp:
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x3, x3, x4
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  mov x0, x3
-  ret
+    ("lat_add_gpr", 16.0, """extern "C" fn lat_add_gpr() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      mov x3, 1
+      mov x4, 3
+      mov x2, 0
+    @lp:
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x3, x3, x4
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      mov x0, x3
+      ret
+  }
 }
 """),
-    ("lat_orr_gpr", 16.0, """target arm64
-fn lat_orr_gpr as "k_lat_orr_gpr" {
-  mov x3, 1
-  mov x4, 3
-  mov x2, 0
-@lp:
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  orr x3, x3, x4
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  mov x0, x3
-  ret
+    ("lat_orr_gpr", 16.0, """extern "C" fn lat_orr_gpr() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      mov x3, 1
+      mov x4, 3
+      mov x2, 0
+    @lp:
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      orr x3, x3, x4
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      mov x0, x3
+      ret
+  }
 }
 """),
-    ("lat_vec_add4s", 16.0, """target arm64
-fn lat_vec_add4s as "k_lat_vec_add4s" {
-  ldr q0, [x1, 0]
-  ldr q1, [x1, 16]
-  mov x2, 0
-@lp:
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v1.4s
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("lat_vec_add4s", 16.0, """extern "C" fn lat_vec_add4s() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      ldr q1, [x1, 16]
+      mov x2, 0
+    @lp:
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v1.4s
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
-    ("lat_vec_eor", 16.0, """target arm64
-fn lat_vec_eor as "k_lat_vec_eor" {
-  ldr q0, [x1, 0]
-  ldr q1, [x1, 16]
-  mov x2, 0
-@lp:
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  eor v0.16b, v0.16b, v1.16b
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("lat_vec_eor", 16.0, """extern "C" fn lat_vec_eor() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      ldr q1, [x1, 16]
+      mov x2, 0
+    @lp:
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      eor v0.16b, v0.16b, v1.16b
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
-    ("lat_vec_ushr", 16.0, """target arm64
-fn lat_vec_ushr as "k_lat_vec_ushr" {
-  ldr q0, [x1, 0]
-  mov x2, 0
-@lp:
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  ushr v0.4s, v0.4s, 7
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("lat_vec_ushr", 16.0, """extern "C" fn lat_vec_ushr() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      mov x2, 0
+    @lp:
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      ushr v0.4s, v0.4s, 7
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
-    ("lat_vec_rev32", 16.0, """target arm64
-fn lat_vec_rev32 as "k_lat_vec_rev32" {
-  ldr q0, [x1, 0]
-  mov x2, 0
-@lp:
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  rev32 v0.8h, v0.8h
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("lat_vec_rev32", 16.0, """extern "C" fn lat_vec_rev32() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      mov x2, 0
+    @lp:
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      rev32 v0.8h, v0.8h
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
-    ("lat_vec_ext", 16.0, """target arm64
-fn lat_vec_ext as "k_lat_vec_ext" {
-  ldr q0, [x1, 0]
-  mov x2, 0
-@lp:
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 4
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("lat_vec_ext", 16.0, """extern "C" fn lat_vec_ext() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      mov x2, 0
+    @lp:
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 4
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
 ]
 
 TARGETED_KERNELS = [
-    ("probe_cmp_fusion", "probe", """target arm64
-fn probe_cmp_fusion as "k_probe_cmp_fusion" {
-  mov x3, 0
-  mov x2, 0
-@lp:
-  add x3, x3, 1
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  mov x0, x3
-  ret
+    ("probe_cmp_fusion", "probe", """extern "C" fn probe_cmp_fusion() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      mov x3, 0
+      mov x2, 0
+    @lp:
+      add x3, x3, 1
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      mov x0, x3
+      ret
+  }
 }
 """),
-    ("probe_nofusion_sep", "probe", """target arm64
-fn probe_nofusion_sep as "k_probe_nofusion_sep" {
-  mov x3, 0
-  mov x2, 0
-@lp:
-  add x2, x2, 1
-  cmp x2, x0
-  add x3, x3, 1
-  b.lo @lp
-  mov x0, x3
-  ret
+    ("probe_nofusion_sep", "probe", """extern "C" fn probe_nofusion_sep() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      mov x3, 0
+      mov x2, 0
+    @lp:
+      add x2, x2, 1
+      cmp x2, x0
+      add x3, x3, 1
+      b.lo @lp
+      mov x0, x3
+      ret
+  }
 }
 """),
-    ("probe_mov_elim", "probe", """target arm64
-fn probe_mov_elim as "k_probe_mov_elim" {
-  mov x4, 1
-  mov x5, 2
-  mov x6, 3
-  mov x7, 4
-  mov x2, 0
-@lp:
-  mov x8, x4
-  mov x9, x5
-  mov x4, x6
-  mov x5, x7
-  mov x6, x8
-  mov x7, x9
-  mov x8, x4
-  mov x9, x5
-  mov x4, x6
-  mov x5, x7
-  mov x6, x8
-  mov x7, x9
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  mov x0, x4
-  ret
+    ("probe_mov_elim", "probe", """extern "C" fn probe_mov_elim() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      mov x4, 1
+      mov x5, 2
+      mov x6, 3
+      mov x7, 4
+      mov x2, 0
+    @lp:
+      mov x8, x4
+      mov x9, x5
+      mov x4, x6
+      mov x5, x7
+      mov x6, x8
+      mov x7, x9
+      mov x8, x4
+      mov x9, x5
+      mov x4, x6
+      mov x5, x7
+      mov x6, x8
+      mov x7, x9
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      mov x0, x4
+      ret
+  }
 }
 """),
-    ("probe_alu_wide", "probe", """target arm64
-fn probe_alu_wide as "k_probe_alu_wide" {
-  mov x3, 1
-  mov x4, 2
-  mov x5, 3
-  mov x6, 4
-  mov x7, 5
-  mov x8, 6
-  mov x2, 0
-@lp:
-  add x3, x3, 1
-  add x4, x4, 2
-  add x5, x5, 3
-  add x6, x6, 4
-  add x7, x7, 5
-  add x8, x8, 6
-  add x3, x3, 7
-  add x4, x4, 8
-  add x5, x5, 9
-  add x6, x6, 10
-  add x7, x7, 11
-  add x8, x8, 12
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  add x0, x3, x4
-  add x0, x0, x5
-  add x0, x0, x6
-  add x0, x0, x7
-  add x0, x0, x8
-  ret
+    ("probe_alu_wide", "probe", """extern "C" fn probe_alu_wide() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      mov x3, 1
+      mov x4, 2
+      mov x5, 3
+      mov x6, 4
+      mov x7, 5
+      mov x8, 6
+      mov x2, 0
+    @lp:
+      add x3, x3, 1
+      add x4, x4, 2
+      add x5, x5, 3
+      add x6, x6, 4
+      add x7, x7, 5
+      add x8, x8, 6
+      add x3, x3, 7
+      add x4, x4, 8
+      add x5, x5, 9
+      add x6, x6, 10
+      add x7, x7, 11
+      add x8, x8, 12
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      add x0, x3, x4
+      add x0, x0, x5
+      add x0, x0, x6
+      add x0, x0, x7
+      add x0, x0, x8
+      ret
+  }
 }
 """),
-    ("probe_dep_chain", "probe", """target arm64
-fn probe_dep_chain as "k_probe_dep_chain" {
-  mov x3, 1
-  mov x2, 0
-@lp:
-  add x3, x3, 1
-  add x3, x3, 3
-  add x3, x3, 5
-  add x3, x3, 7
-  add x3, x3, 9
-  add x3, x3, 11
-  add x3, x3, 13
-  add x3, x3, 15
-  add x3, x3, 17
-  add x3, x3, 19
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  mov x0, x3
-  ret
+    ("probe_dep_chain", "probe", """extern "C" fn probe_dep_chain() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      mov x3, 1
+      mov x2, 0
+    @lp:
+      add x3, x3, 1
+      add x3, x3, 3
+      add x3, x3, 5
+      add x3, x3, 7
+      add x3, x3, 9
+      add x3, x3, 11
+      add x3, x3, 13
+      add x3, x3, 15
+      add x3, x3, 17
+      add x3, x3, 19
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      mov x0, x3
+      ret
+  }
 }
 """),
-    ("probe_load_mix", "probe", """target arm64
-fn probe_load_mix as "k_probe_load_mix" {
-  mov x3, 0
-  mov x4, 0
-  mov x5, 0
-  mov x6, 0
-  mov x2, 0
-@lp:
-  ldr x7, [x1, 0]
-  ldr x8, [x1, 8]
-  ldr x9, [x1, 16]
-  ldr x10, [x1, 24]
-  add x3, x3, x7
-  add x4, x4, x8
-  add x5, x5, x9
-  add x6, x6, x10
-  ldr x7, [x1, 32]
-  ldr x8, [x1, 40]
-  ldr x9, [x1, 48]
-  ldr x10, [x1, 56]
-  add x3, x3, x7
-  add x4, x4, x8
-  add x5, x5, x9
-  add x6, x6, x10
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  add x0, x3, x4
-  add x0, x0, x5
-  add x0, x0, x6
-  ret
+    ("probe_load_mix", "probe", """extern "C" fn probe_load_mix() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      mov x3, 0
+      mov x4, 0
+      mov x5, 0
+      mov x6, 0
+      mov x2, 0
+    @lp:
+      ldr x7, [x1, 0]
+      ldr x8, [x1, 8]
+      ldr x9, [x1, 16]
+      ldr x10, [x1, 24]
+      add x3, x3, x7
+      add x4, x4, x8
+      add x5, x5, x9
+      add x6, x6, x10
+      ldr x7, [x1, 32]
+      ldr x8, [x1, 40]
+      ldr x9, [x1, 48]
+      ldr x10, [x1, 56]
+      add x3, x3, x7
+      add x4, x4, x8
+      add x5, x5, x9
+      add x6, x6, x10
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      add x0, x3, x4
+      add x0, x0, x5
+      add x0, x0, x6
+      ret
+  }
 }
 """),
-    ("probe_vec_add_wide", "probe", """target arm64
-fn probe_vec_add_wide as "k_probe_vec_add_wide" {
-  ldr q0, [x1, 0]
-  ldr q1, [x1, 16]
-  ldr q2, [x1, 32]
-  ldr q3, [x1, 48]
-  ldr q4, [x1, 64]
-  ldr q5, [x1, 80]
-  ldr q6, [x1, 96]
-  ldr q7, [x1, 112]
-  ldr q16, [x1, 128]
-  mov x2, 0
-@lp:
-  add v0.4s, v0.4s, v16.4s
-  add v1.4s, v1.4s, v16.4s
-  add v2.4s, v2.4s, v16.4s
-  add v3.4s, v3.4s, v16.4s
-  add v4.4s, v4.4s, v16.4s
-  add v5.4s, v5.4s, v16.4s
-  add v6.4s, v6.4s, v16.4s
-  add v7.4s, v7.4s, v16.4s
-  add v0.4s, v0.4s, v16.4s
-  add v1.4s, v1.4s, v16.4s
-  add v2.4s, v2.4s, v16.4s
-  add v3.4s, v3.4s, v16.4s
-  add v4.4s, v4.4s, v16.4s
-  add v5.4s, v5.4s, v16.4s
-  add v6.4s, v6.4s, v16.4s
-  add v7.4s, v7.4s, v16.4s
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("probe_vec_add_wide", "probe", """extern "C" fn probe_vec_add_wide() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      ldr q1, [x1, 16]
+      ldr q2, [x1, 32]
+      ldr q3, [x1, 48]
+      ldr q4, [x1, 64]
+      ldr q5, [x1, 80]
+      ldr q6, [x1, 96]
+      ldr q7, [x1, 112]
+      ldr q16, [x1, 128]
+      mov x2, 0
+    @lp:
+      add v0.4s, v0.4s, v16.4s
+      add v1.4s, v1.4s, v16.4s
+      add v2.4s, v2.4s, v16.4s
+      add v3.4s, v3.4s, v16.4s
+      add v4.4s, v4.4s, v16.4s
+      add v5.4s, v5.4s, v16.4s
+      add v6.4s, v6.4s, v16.4s
+      add v7.4s, v7.4s, v16.4s
+      add v0.4s, v0.4s, v16.4s
+      add v1.4s, v1.4s, v16.4s
+      add v2.4s, v2.4s, v16.4s
+      add v3.4s, v3.4s, v16.4s
+      add v4.4s, v4.4s, v16.4s
+      add v5.4s, v5.4s, v16.4s
+      add v6.4s, v6.4s, v16.4s
+      add v7.4s, v7.4s, v16.4s
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
-    ("probe_vec_shf_wide", "probe", """target arm64
-fn probe_vec_shf_wide as "k_probe_vec_shf_wide" {
-  ldr q0, [x1, 0]
-  ldr q1, [x1, 16]
-  ldr q2, [x1, 32]
-  ldr q3, [x1, 48]
-  ldr q4, [x1, 64]
-  ldr q5, [x1, 80]
-  ldr q6, [x1, 96]
-  ldr q7, [x1, 112]
-  mov x2, 0
-@lp:
-  ushr v0.4s, v0.4s, 7
-  ushr v1.4s, v1.4s, 7
-  ushr v2.4s, v2.4s, 7
-  ushr v3.4s, v3.4s, 7
-  ushr v4.4s, v4.4s, 7
-  ushr v5.4s, v5.4s, 7
-  ushr v6.4s, v6.4s, 7
-  ushr v7.4s, v7.4s, 7
-  shl v0.4s, v0.4s, 3
-  shl v1.4s, v1.4s, 3
-  shl v2.4s, v2.4s, 3
-  shl v3.4s, v3.4s, 3
-  shl v4.4s, v4.4s, 3
-  shl v5.4s, v5.4s, 3
-  shl v6.4s, v6.4s, 3
-  shl v7.4s, v7.4s, 3
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("probe_vec_shf_wide", "probe", """extern "C" fn probe_vec_shf_wide() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      ldr q1, [x1, 16]
+      ldr q2, [x1, 32]
+      ldr q3, [x1, 48]
+      ldr q4, [x1, 64]
+      ldr q5, [x1, 80]
+      ldr q6, [x1, 96]
+      ldr q7, [x1, 112]
+      mov x2, 0
+    @lp:
+      ushr v0.4s, v0.4s, 7
+      ushr v1.4s, v1.4s, 7
+      ushr v2.4s, v2.4s, 7
+      ushr v3.4s, v3.4s, 7
+      ushr v4.4s, v4.4s, 7
+      ushr v5.4s, v5.4s, 7
+      ushr v6.4s, v6.4s, 7
+      ushr v7.4s, v7.4s, 7
+      shl v0.4s, v0.4s, 3
+      shl v1.4s, v1.4s, 3
+      shl v2.4s, v2.4s, 3
+      shl v3.4s, v3.4s, 3
+      shl v4.4s, v4.4s, 3
+      shl v5.4s, v5.4s, 3
+      shl v6.4s, v6.4s, 3
+      shl v7.4s, v7.4s, 3
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
-    ("probe_vec_ext_wide", "probe", """target arm64
-fn probe_vec_ext_wide as "k_probe_vec_ext_wide" {
-  ldr q0, [x1, 0]
-  ldr q1, [x1, 16]
-  ldr q2, [x1, 32]
-  ldr q3, [x1, 48]
-  ldr q4, [x1, 64]
-  ldr q5, [x1, 80]
-  ldr q6, [x1, 96]
-  ldr q7, [x1, 112]
-  mov x2, 0
-@lp:
-  ext v0.16b, v0.16b, v0.16b, 4
-  ext v1.16b, v1.16b, v1.16b, 4
-  ext v2.16b, v2.16b, v2.16b, 4
-  ext v3.16b, v3.16b, v3.16b, 4
-  ext v4.16b, v4.16b, v4.16b, 4
-  ext v5.16b, v5.16b, v5.16b, 4
-  ext v6.16b, v6.16b, v6.16b, 4
-  ext v7.16b, v7.16b, v7.16b, 4
-  ext v0.16b, v0.16b, v0.16b, 8
-  ext v1.16b, v1.16b, v1.16b, 8
-  ext v2.16b, v2.16b, v2.16b, 8
-  ext v3.16b, v3.16b, v3.16b, 8
-  ext v4.16b, v4.16b, v4.16b, 8
-  ext v5.16b, v5.16b, v5.16b, 8
-  ext v6.16b, v6.16b, v6.16b, 8
-  ext v7.16b, v7.16b, v7.16b, 8
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("probe_vec_ext_wide", "probe", """extern "C" fn probe_vec_ext_wide() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      ldr q1, [x1, 16]
+      ldr q2, [x1, 32]
+      ldr q3, [x1, 48]
+      ldr q4, [x1, 64]
+      ldr q5, [x1, 80]
+      ldr q6, [x1, 96]
+      ldr q7, [x1, 112]
+      mov x2, 0
+    @lp:
+      ext v0.16b, v0.16b, v0.16b, 4
+      ext v1.16b, v1.16b, v1.16b, 4
+      ext v2.16b, v2.16b, v2.16b, 4
+      ext v3.16b, v3.16b, v3.16b, 4
+      ext v4.16b, v4.16b, v4.16b, 4
+      ext v5.16b, v5.16b, v5.16b, 4
+      ext v6.16b, v6.16b, v6.16b, 4
+      ext v7.16b, v7.16b, v7.16b, 4
+      ext v0.16b, v0.16b, v0.16b, 8
+      ext v1.16b, v1.16b, v1.16b, 8
+      ext v2.16b, v2.16b, v2.16b, 8
+      ext v3.16b, v3.16b, v3.16b, 8
+      ext v4.16b, v4.16b, v4.16b, 8
+      ext v5.16b, v5.16b, v5.16b, 8
+      ext v6.16b, v6.16b, v6.16b, 8
+      ext v7.16b, v7.16b, v7.16b, 8
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
-    ("probe_vec_add_16reg", "probe", """target arm64
-fn probe_vec_add_16reg as "k_probe_vec_add_16reg" {
-  ldr q0, [x1, 0]
-  ldr q1, [x1, 16]
-  ldr q2, [x1, 32]
-  ldr q3, [x1, 48]
-  ldr q4, [x1, 64]
-  ldr q5, [x1, 80]
-  ldr q6, [x1, 96]
-  ldr q7, [x1, 112]
-  ldr q16, [x1, 0]
-  ldr q17, [x1, 16]
-  ldr q18, [x1, 32]
-  ldr q19, [x1, 48]
-  ldr q20, [x1, 64]
-  ldr q21, [x1, 80]
-  ldr q22, [x1, 96]
-  ldr q23, [x1, 112]
-  ldr q24, [x1, 128]
-  mov x2, 0
-@lp:
-  add v0.4s, v0.4s, v24.4s
-  add v1.4s, v1.4s, v24.4s
-  add v2.4s, v2.4s, v24.4s
-  add v3.4s, v3.4s, v24.4s
-  add v4.4s, v4.4s, v24.4s
-  add v5.4s, v5.4s, v24.4s
-  add v6.4s, v6.4s, v24.4s
-  add v7.4s, v7.4s, v24.4s
-  add v16.4s, v16.4s, v24.4s
-  add v17.4s, v17.4s, v24.4s
-  add v18.4s, v18.4s, v24.4s
-  add v19.4s, v19.4s, v24.4s
-  add v20.4s, v20.4s, v24.4s
-  add v21.4s, v21.4s, v24.4s
-  add v22.4s, v22.4s, v24.4s
-  add v23.4s, v23.4s, v24.4s
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("probe_vec_add_16reg", "probe", """extern "C" fn probe_vec_add_16reg() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      ldr q1, [x1, 16]
+      ldr q2, [x1, 32]
+      ldr q3, [x1, 48]
+      ldr q4, [x1, 64]
+      ldr q5, [x1, 80]
+      ldr q6, [x1, 96]
+      ldr q7, [x1, 112]
+      ldr q16, [x1, 0]
+      ldr q17, [x1, 16]
+      ldr q18, [x1, 32]
+      ldr q19, [x1, 48]
+      ldr q20, [x1, 64]
+      ldr q21, [x1, 80]
+      ldr q22, [x1, 96]
+      ldr q23, [x1, 112]
+      ldr q24, [x1, 128]
+      mov x2, 0
+    @lp:
+      add v0.4s, v0.4s, v24.4s
+      add v1.4s, v1.4s, v24.4s
+      add v2.4s, v2.4s, v24.4s
+      add v3.4s, v3.4s, v24.4s
+      add v4.4s, v4.4s, v24.4s
+      add v5.4s, v5.4s, v24.4s
+      add v6.4s, v6.4s, v24.4s
+      add v7.4s, v7.4s, v24.4s
+      add v16.4s, v16.4s, v24.4s
+      add v17.4s, v17.4s, v24.4s
+      add v18.4s, v18.4s, v24.4s
+      add v19.4s, v19.4s, v24.4s
+      add v20.4s, v20.4s, v24.4s
+      add v21.4s, v21.4s, v24.4s
+      add v22.4s, v22.4s, v24.4s
+      add v23.4s, v23.4s, v24.4s
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
-    ("real_adler32_body", "real", """target arm64
-fn real_adler32_body as "k_real_adler32_body" {
-  mov x3, 1
-  mov x4, 0
-  mov x10, 255
-  mov x2, 0
-@lp:
-  and x5, x2, x10
-  add x6, x1, x5
-  ldrb w7, [x6, 0]
-  add x3, x3, x7
-  add x4, x4, x3
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  add x0, x3, x4
-  ret
+    ("real_adler32_body", "real", """extern "C" fn real_adler32_body() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      mov x3, 1
+      mov x4, 0
+      mov x10, 255
+      mov x2, 0
+    @lp:
+      and x5, x2, x10
+      add x6, x1, x5
+      ldrb w7, [x6, 0]
+      add x3, x3, x7
+      add x4, x4, x3
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      add x0, x3, x4
+      ret
+  }
 }
 """),
-    ("real_ct_lt_body", "real", """target arm64
-fn real_ct_lt_body as "k_real_ct_lt_body" {
-  mov x3, 0
-  mov x2, 0
-  mov x10, 255
-@lp:
-  and x4, x2, x10
-  add x5, x1, x4
-  ldrb w6, [x5, 0]
-  ldrb w7, [x5, 256]
-  add x8, x7, x3
-  sub x9, x6, x8
-  lsr x3, x9, 63
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  mov x0, x3
-  ret
+    ("real_ct_lt_body", "real", """extern "C" fn real_ct_lt_body() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      mov x3, 0
+      mov x2, 0
+      mov x10, 255
+    @lp:
+      and x4, x2, x10
+      add x5, x1, x4
+      ldrb w6, [x5, 0]
+      ldrb w7, [x5, 256]
+      add x8, x7, x3
+      sub x9, x6, x8
+      lsr x3, x9, 63
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      mov x0, x3
+      ret
+  }
 }
 """),
-    ("real_neon_b3_g1", "real", """target arm64
-fn real_neon_b3_g1 as "k_real_neon_b3_g1" {
-  ldr q0, [x1, 0]
-  ldr q1, [x1, 16]
-  ldr q2, [x1, 32]
-  ldr q3, [x1, 48]
-  ldr q4, [x1, 64]
-  ldr q5, [x1, 80]
-  mov x2, 0
-@lp:
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v4.4s
-  eor v3.16b, v3.16b, v0.16b
-  rev32 v3.8h, v3.8h
-  add v2.4s, v2.4s, v3.4s
-  eor v1.16b, v1.16b, v2.16b
-  ushr v6.4s, v1.4s, 12
-  shl v1.4s, v1.4s, 20
-  orr v1.16b, v1.16b, v6.16b
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v5.4s
-  eor v3.16b, v3.16b, v0.16b
-  ushr v6.4s, v3.4s, 8
-  shl v3.4s, v3.4s, 24
-  orr v3.16b, v3.16b, v6.16b
-  add v2.4s, v2.4s, v3.4s
-  eor v1.16b, v1.16b, v2.16b
-  ushr v6.4s, v1.4s, 7
-  shl v1.4s, v1.4s, 25
-  orr v1.16b, v1.16b, v6.16b
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("real_neon_b3_g1", "real", """extern "C" fn real_neon_b3_g1() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      ldr q1, [x1, 16]
+      ldr q2, [x1, 32]
+      ldr q3, [x1, 48]
+      ldr q4, [x1, 64]
+      ldr q5, [x1, 80]
+      mov x2, 0
+    @lp:
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v4.4s
+      eor v3.16b, v3.16b, v0.16b
+      rev32 v3.8h, v3.8h
+      add v2.4s, v2.4s, v3.4s
+      eor v1.16b, v1.16b, v2.16b
+      ushr v6.4s, v1.4s, 12
+      shl v1.4s, v1.4s, 20
+      orr v1.16b, v1.16b, v6.16b
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v5.4s
+      eor v3.16b, v3.16b, v0.16b
+      ushr v6.4s, v3.4s, 8
+      shl v3.4s, v3.4s, 24
+      orr v3.16b, v3.16b, v6.16b
+      add v2.4s, v2.4s, v3.4s
+      eor v1.16b, v1.16b, v2.16b
+      ushr v6.4s, v1.4s, 7
+      shl v1.4s, v1.4s, 25
+      orr v1.16b, v1.16b, v6.16b
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
-    ("real_neon_b3_round", "real", """target arm64
-fn real_neon_b3_round as "k_real_neon_b3_round" {
-  ldr q0, [x1, 0]
-  ldr q1, [x1, 16]
-  ldr q2, [x1, 32]
-  ldr q3, [x1, 48]
-  ldr q4, [x1, 64]
-  ldr q5, [x1, 80]
-  ldr q16, [x1, 96]
-  ldr q17, [x1, 112]
-  mov x2, 0
-@lp:
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v4.4s
-  eor v3.16b, v3.16b, v0.16b
-  rev32 v3.8h, v3.8h
-  add v2.4s, v2.4s, v3.4s
-  eor v1.16b, v1.16b, v2.16b
-  ushr v6.4s, v1.4s, 12
-  shl v1.4s, v1.4s, 20
-  orr v1.16b, v1.16b, v6.16b
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v5.4s
-  eor v3.16b, v3.16b, v0.16b
-  ushr v6.4s, v3.4s, 8
-  shl v3.4s, v3.4s, 24
-  orr v3.16b, v3.16b, v6.16b
-  add v2.4s, v2.4s, v3.4s
-  eor v1.16b, v1.16b, v2.16b
-  ushr v6.4s, v1.4s, 7
-  shl v1.4s, v1.4s, 25
-  orr v1.16b, v1.16b, v6.16b
-  ext v1.16b, v1.16b, v1.16b, 4
-  ext v2.16b, v2.16b, v2.16b, 8
-  ext v3.16b, v3.16b, v3.16b, 12
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v16.4s
-  eor v3.16b, v3.16b, v0.16b
-  rev32 v3.8h, v3.8h
-  add v2.4s, v2.4s, v3.4s
-  eor v1.16b, v1.16b, v2.16b
-  ushr v6.4s, v1.4s, 12
-  shl v1.4s, v1.4s, 20
-  orr v1.16b, v1.16b, v6.16b
-  add v0.4s, v0.4s, v1.4s
-  add v0.4s, v0.4s, v17.4s
-  eor v3.16b, v3.16b, v0.16b
-  ushr v6.4s, v3.4s, 8
-  shl v3.4s, v3.4s, 24
-  orr v3.16b, v3.16b, v6.16b
-  add v2.4s, v2.4s, v3.4s
-  eor v1.16b, v1.16b, v2.16b
-  ushr v6.4s, v1.4s, 7
-  shl v1.4s, v1.4s, 25
-  orr v1.16b, v1.16b, v6.16b
-  ext v1.16b, v1.16b, v1.16b, 12
-  ext v2.16b, v2.16b, v2.16b, 8
-  ext v3.16b, v3.16b, v3.16b, 4
-  add x2, x2, 1
-  cmp x2, x0
-  b.lo @lp
-  str q0, [x1, 1024]
-  mov x0, x2
-  ret
+    ("real_neon_b3_round", "real", """extern "C" fn real_neon_b3_round() -> u64 ensures result == 0 stack(0) {
+  for arm64 asm {
+      ldr q0, [x1, 0]
+      ldr q1, [x1, 16]
+      ldr q2, [x1, 32]
+      ldr q3, [x1, 48]
+      ldr q4, [x1, 64]
+      ldr q5, [x1, 80]
+      ldr q16, [x1, 96]
+      ldr q17, [x1, 112]
+      mov x2, 0
+    @lp:
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v4.4s
+      eor v3.16b, v3.16b, v0.16b
+      rev32 v3.8h, v3.8h
+      add v2.4s, v2.4s, v3.4s
+      eor v1.16b, v1.16b, v2.16b
+      ushr v6.4s, v1.4s, 12
+      shl v1.4s, v1.4s, 20
+      orr v1.16b, v1.16b, v6.16b
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v5.4s
+      eor v3.16b, v3.16b, v0.16b
+      ushr v6.4s, v3.4s, 8
+      shl v3.4s, v3.4s, 24
+      orr v3.16b, v3.16b, v6.16b
+      add v2.4s, v2.4s, v3.4s
+      eor v1.16b, v1.16b, v2.16b
+      ushr v6.4s, v1.4s, 7
+      shl v1.4s, v1.4s, 25
+      orr v1.16b, v1.16b, v6.16b
+      ext v1.16b, v1.16b, v1.16b, 4
+      ext v2.16b, v2.16b, v2.16b, 8
+      ext v3.16b, v3.16b, v3.16b, 12
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v16.4s
+      eor v3.16b, v3.16b, v0.16b
+      rev32 v3.8h, v3.8h
+      add v2.4s, v2.4s, v3.4s
+      eor v1.16b, v1.16b, v2.16b
+      ushr v6.4s, v1.4s, 12
+      shl v1.4s, v1.4s, 20
+      orr v1.16b, v1.16b, v6.16b
+      add v0.4s, v0.4s, v1.4s
+      add v0.4s, v0.4s, v17.4s
+      eor v3.16b, v3.16b, v0.16b
+      ushr v6.4s, v3.4s, 8
+      shl v3.4s, v3.4s, 24
+      orr v3.16b, v3.16b, v6.16b
+      add v2.4s, v2.4s, v3.4s
+      eor v1.16b, v1.16b, v2.16b
+      ushr v6.4s, v1.4s, 7
+      shl v1.4s, v1.4s, 25
+      orr v1.16b, v1.16b, v6.16b
+      ext v1.16b, v1.16b, v1.16b, 12
+      ext v2.16b, v2.16b, v2.16b, 8
+      ext v3.16b, v3.16b, v3.16b, 4
+      add x2, x2, 1
+      cmp x2, x0
+      b.lo @lp
+      str q0, [x1, 1024]
+      mov x0, x2
+      ret
+  }
 }
 """),
 ]
@@ -747,7 +768,7 @@ def generate_random_kernels(seed=20261126):
         if prof in ("neon", "mixed", "neon_mem"):
             tail.insert(-1, "  str q0, [x1, 1024]")
         tail.append("  ret")
-        src = f'target arm64\nfn {name} as "k_{name}" {{\n' + "\n".join(init) + "\n@lp:\n" + "\n".join(body) + "\n" + "\n".join(tail) + "\n}\n"
+        src = f'extern "C" fn {name}() -> u64 ensures result == 0 stack(0) {{\n  for arm64 asm {{\n' + "\n".join(init) + "\n@lp:\n" + "\n".join(body) + "\n" + "\n".join(tail) + "\n  }\n}\n"
         out.append((name, "random", src))
     return out
 

@@ -64,6 +64,12 @@ def eval_const_int(expr, consts, src="<ode>"):
         if op == "&": return a & b
         if op == "|": return a | b
         if op == "^": return a ^ b
+        if op == "==": return 1 if a == b else 0
+        if op == "!=": return 1 if a != b else 0
+        if op == "<": return 1 if a < b else 0
+        if op == "<=": return 1 if a <= b else 0
+        if op == ">": return 1 if a > b else 0
+        if op == ">=": return 1 if a >= b else 0
     return None
 
 
@@ -569,7 +575,7 @@ def _subst_stmt(st, env, lam_env, counter, src, out_rename=None):
     if isinstance(st, ReturnStmt):
         return ReturnStmt(expr=_subst_expr(st.expr, env, lam_env, counter, src), line=st.line)
     if isinstance(st, TargetBlockStmt):
-        return TargetBlockStmt(arch=st.arch, body=_subst_block(st.body, env, lam_env, counter, src), line=st.line)
+        return TargetBlockStmt(arch=st.arch, body=_subst_block(st.body, env, lam_env, counter, src), needs=list(st.needs), line=st.line)
     if isinstance(st, Block):
         return _subst_block(st, env, lam_env, counter, src)
     return st
@@ -588,11 +594,61 @@ def _subst_block(blk, env, lam_env, counter, src, hygienic=False):
     return Block(stmts=out_stmts, tail_expr=tail2, line=blk.line)
 
 
-def _expand_inline_call(inl, args, inlines, counter, src, depth):
+def _fold_const_stmts(stmts, consts):
+    """Fold compile-time constant `if` and `unroll` statements (e.g. inside `inline fn`)."""
+    out = []
+    for st in stmts:
+        if isinstance(st, IfStmt):
+            cv = eval_const_int(st.cond, consts)
+            if cv is not None:
+                if cv:
+                    out.extend(_fold_const_stmts(st.then_blk.stmts, consts))
+                elif isinstance(st.else_blk, IfStmt):
+                    out.extend(_fold_const_stmts([st.else_blk], consts))
+                elif isinstance(st.else_blk, Block):
+                    out.extend(_fold_const_stmts(st.else_blk.stmts, consts))
+                continue
+        elif isinstance(st, UnrollStmt):
+            lo = eval_const_int(st.lo, consts)
+            hi = eval_const_int(st.hi, consts)
+            if lo is not None and hi is not None and 0 <= hi - lo <= 256:
+                for iv in range(lo, hi):
+                    env = {st.var: IntLit(value=iv, line=st.line)}
+                    sub_blk = _subst_block(st.body, env, {}, [0], "<unroll>", hygienic=False)
+                    out.extend(_fold_const_stmts(sub_blk.stmts, consts))
+                continue
+        out.append(st)
+    return out
+
+
+def _select_inline_target_block(stmts, target, fn_needs):
+    """If an `inline fn` body consists of `for <arch> [needs(...)] { ... }` blocks, select the matching one."""
+    if not stmts or not all(isinstance(s, TargetBlockStmt) for s in stmts):
+        return stmts
+    if target is None:
+        return stmts
+    best = None
+    best_score = -1
+    for s in stmts:
+        if s.arch != target:
+            continue
+        if s.needs and not set(s.needs).issubset(fn_needs):
+            continue
+        score = len(s.needs)
+        if score > best_score:
+            best_score = score
+            best = s
+    if best is not None:
+        return list(best.body.stmts)
+    return stmts
+
+
+def _expand_inline_call(inl, args, inlines, counter, src, depth, consts=None, target=None, fn_needs=()):
     if depth > 32:
         raise Ode2ProtoErr(f"{src}: line {inl.line}: `inline fn {inl.name}` expansion exceeded depth 32 (possible recursion)")
     if len(args) != len(inl.params):
         raise Ode2ProtoErr(f"{src}: line {inl.line}: `inline fn {inl.name}` expects {len(inl.params)} args, got {len(args)}")
+    consts = consts or {}
     val_env = {}
     lam_env = {}
     preamble = []
@@ -600,136 +656,168 @@ def _expand_inline_call(inl, args, inlines, counter, src, depth):
         if isinstance(a, LambdaExpr):
             lam_env[p.name] = a
         elif isinstance(a, IdentExpr) and a.name in inlines:
-            # Allow passing another named `inline fn` as a higher-order argument!
             other = inlines[a.name]
             lam_env[p.name] = LambdaExpr(params=other.params, ret=other.ret, contracts=other.contracts, body=other.body, line=other.line)
-        elif p.comptime or isinstance(a, (IntLit, BoolLit, IdentExpr, RefExpr)):
+        elif isinstance(p.ty.base, RefType) and p.ty.base.mode == "mut" and isinstance(a, RefExpr) and a.mode == "mut" and isinstance(a.expr, IdentExpr):
+            val_env[p.name] = a.expr
+        elif p.comptime:
+            cv = eval_const_int(a, consts, src)
+            val_env[p.name] = IntLit(value=cv, line=a.line) if cv is not None else a
+        elif isinstance(a, (IntLit, BoolLit, IdentExpr, RefExpr)):
             val_env[p.name] = a
         else:
             counter[0] += 1
             tmp = f"__inl_arg_{counter[0]}_{p.name}"
-            preamble.append(LetStmt(name=tmp, ty=None, expr=a, line=a.line))
+            preamble.append(LetStmt(name=tmp, ty=p.ty, expr=a, line=a.line))
             val_env[p.name] = IdentExpr(name=tmp, line=a.line)
-    blk = _subst_block(inl.body, val_env, lam_env, counter, src, hygienic=True)
-    # Recursively expand any nested `inline fn` calls inside the instantiated body.
-    blk2 = _expand_block(blk, inlines, counter, src, depth + 1)
+    sel_stmts = _select_inline_target_block(inl.body.stmts, target, set(fn_needs))
+    blk = _subst_block(Block(stmts=sel_stmts, tail_expr=inl.body.tail_expr, line=inl.body.line), val_env, lam_env, counter, src, hygienic=True)
+    blk = Block(stmts=_fold_const_stmts(blk.stmts, consts), tail_expr=blk.tail_expr, line=blk.line)
+    blk2 = _expand_block(blk, inlines, counter, src, depth + 1, consts=consts, target=target, fn_needs=fn_needs)
     stmts = preamble + list(blk2.stmts)
     ret_expr = blk2.tail_expr
-    if ret_expr is None and stmts and isinstance(stmts[-1], ReturnStmt):
-        ret_expr = stmts.pop().expr
+    if ret_expr is None:
+        for idx, s in enumerate(stmts):
+            if isinstance(s, ReturnStmt):
+                ret_expr = s.expr
+                stmts = stmts[:idx]
+                break
     return stmts, ret_expr
 
 
-def _expand_expr_hoist(expr, inlines, counter, src, depth, hoisted):
+def _expand_expr_hoist(expr, inlines, counter, src, depth, hoisted, consts=None, target=None, fn_needs=()):
     if expr is None:
         return None
     if isinstance(expr, CallExpr):
-        new_args = [_expand_expr_hoist(a, inlines, counter, src, depth, hoisted) for a in expr.args]
+        new_args = [_expand_expr_hoist(a, inlines, counter, src, depth, hoisted, consts, target, fn_needs) for a in expr.args]
         if isinstance(expr.callee, IdentExpr) and expr.callee.name in inlines:
             inl = inlines[expr.callee.name]
-            stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth)
+            stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth, consts=consts, target=target, fn_needs=fn_needs)
             hoisted.extend(stmts)
             if ret_expr is None:
                 raise Ode2ProtoErr(f"{src}: line {expr.line}: void `inline fn {inl.name}` used as a value")
             return ret_expr
-        return CallExpr(callee=_expand_expr_hoist(expr.callee, inlines, counter, src, depth, hoisted), args=new_args, line=expr.line)
+        return CallExpr(callee=_expand_expr_hoist(expr.callee, inlines, counter, src, depth, hoisted, consts, target, fn_needs), args=new_args, line=expr.line)
     if isinstance(expr, BinExpr):
-        return BinExpr(op=expr.op, lhs=_expand_expr_hoist(expr.lhs, inlines, counter, src, depth, hoisted), rhs=_expand_expr_hoist(expr.rhs, inlines, counter, src, depth, hoisted), line=expr.line)
+        return BinExpr(op=expr.op, lhs=_expand_expr_hoist(expr.lhs, inlines, counter, src, depth, hoisted, consts, target, fn_needs), rhs=_expand_expr_hoist(expr.rhs, inlines, counter, src, depth, hoisted, consts, target, fn_needs), line=expr.line)
     if isinstance(expr, UnaryExpr):
-        return UnaryExpr(op=expr.op, expr=_expand_expr_hoist(expr.expr, inlines, counter, src, depth, hoisted), line=expr.line)
+        return UnaryExpr(op=expr.op, expr=_expand_expr_hoist(expr.expr, inlines, counter, src, depth, hoisted, consts, target, fn_needs), line=expr.line)
     if isinstance(expr, IndexExpr):
-        return IndexExpr(base=_expand_expr_hoist(expr.base, inlines, counter, src, depth, hoisted), idx=_expand_expr_hoist(expr.idx, inlines, counter, src, depth, hoisted), line=expr.line)
+        return IndexExpr(base=_expand_expr_hoist(expr.base, inlines, counter, src, depth, hoisted, consts, target, fn_needs), idx=_expand_expr_hoist(expr.idx, inlines, counter, src, depth, hoisted, consts, target, fn_needs), line=expr.line)
     if isinstance(expr, FieldExpr):
-        return FieldExpr(base=_expand_expr_hoist(expr.base, inlines, counter, src, depth, hoisted), field=expr.field, line=expr.line)
+        return FieldExpr(base=_expand_expr_hoist(expr.base, inlines, counter, src, depth, hoisted, consts, target, fn_needs), field=expr.field, line=expr.line)
     if isinstance(expr, RefExpr):
-        return RefExpr(mode=expr.mode, expr=_expand_expr_hoist(expr.expr, inlines, counter, src, depth, hoisted), line=expr.line)
+        return RefExpr(mode=expr.mode, expr=_expand_expr_hoist(expr.expr, inlines, counter, src, depth, hoisted, consts, target, fn_needs), line=expr.line)
     return expr
 
 
-def _expand_block(blk, inlines, counter, src, depth=0):
+def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None, fn_needs=()):
     out = []
     for st in blk.stmts:
         hoisted = []
         if isinstance(st, ExprStmt) and isinstance(st.expr, CallExpr) and isinstance(st.expr.callee, IdentExpr) and st.expr.callee.name in inlines:
             inl = inlines[st.expr.callee.name]
-            new_args = [_expand_expr_hoist(a, inlines, counter, src, depth, hoisted) for a in st.expr.args]
-            stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth)
+            new_args = [_expand_expr_hoist(a, inlines, counter, src, depth, hoisted, consts, target, fn_needs) for a in st.expr.args]
+            stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth, consts=consts, target=target, fn_needs=fn_needs)
             out.extend(hoisted)
             out.extend(stmts)
             if ret_expr is not None:
                 out.append(ExprStmt(expr=ret_expr, line=st.line))
             continue
         if isinstance(st, LetStmt):
-            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted)
+            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
             out.extend(hoisted)
             out.append(LetStmt(name=st.name, ty=st.ty, expr=e2, storage=st.storage, line=st.line))
         elif isinstance(st, VarStmt):
-            i2 = _expand_expr_hoist(st.init, inlines, counter, src, depth, hoisted)
+            i2 = _expand_expr_hoist(st.init, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
             out.extend(hoisted)
             out.append(VarStmt(name=st.name, ty=st.ty, init=i2, storage=st.storage, line=st.line))
         elif isinstance(st, AssignStmt):
-            t2 = _expand_expr_hoist(st.target, inlines, counter, src, depth, hoisted)
-            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted)
+            t2 = _expand_expr_hoist(st.target, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
+            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
             out.extend(hoisted)
             out.append(AssignStmt(target=t2, expr=e2, line=st.line))
         elif isinstance(st, ExprStmt):
-            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted)
+            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
             out.extend(hoisted)
             out.append(ExprStmt(expr=e2, line=st.line))
         elif isinstance(st, ReturnStmt):
-            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted)
+            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
             out.extend(hoisted)
             out.append(ReturnStmt(expr=e2, line=st.line))
         elif isinstance(st, IfStmt):
-            c2 = _expand_expr_hoist(st.cond, inlines, counter, src, depth, hoisted)
+            c2 = _expand_expr_hoist(st.cond, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
             out.extend(hoisted)
-            eb = _expand_block(Block(stmts=[st.else_blk], line=st.else_blk.line), inlines, counter, src, depth).stmts[0] if isinstance(st.else_blk, IfStmt) else (_expand_block(st.else_blk, inlines, counter, src, depth) if isinstance(st.else_blk, Block) else None)
-            out.append(IfStmt(cond=c2, then_blk=_expand_block(st.then_blk, inlines, counter, src, depth), else_blk=eb, line=st.line))
+            eb = _expand_block(Block(stmts=[st.else_blk], line=st.else_blk.line), inlines, counter, src, depth, consts, target, fn_needs).stmts[0] if isinstance(st.else_blk, IfStmt) else (_expand_block(st.else_blk, inlines, counter, src, depth, consts, target, fn_needs) if isinstance(st.else_blk, Block) else None)
+            out.append(IfStmt(cond=c2, then_blk=_expand_block(st.then_blk, inlines, counter, src, depth, consts, target, fn_needs), else_blk=eb, line=st.line))
         elif isinstance(st, ForStmt):
-            out.append(ForStmt(var=st.var, lo=st.lo, hi=st.hi, step=st.step, invariants=st.invariants, decreases=st.decreases, body=_expand_block(st.body, inlines, counter, src, depth), line=st.line))
+            out.append(ForStmt(var=st.var, lo=st.lo, hi=st.hi, step=st.step, invariants=st.invariants, decreases=st.decreases, body=_expand_block(st.body, inlines, counter, src, depth, consts, target, fn_needs), line=st.line))
         elif isinstance(st, WhileStmt):
-            out.append(WhileStmt(cond=st.cond, invariants=st.invariants, decreases=st.decreases, body=_expand_block(st.body, inlines, counter, src, depth), line=st.line))
+            out.append(WhileStmt(cond=st.cond, invariants=st.invariants, decreases=st.decreases, body=_expand_block(st.body, inlines, counter, src, depth, consts, target, fn_needs), line=st.line))
         elif isinstance(st, UnrollStmt):
-            out.append(UnrollStmt(var=st.var, lo=st.lo, hi=st.hi, body=_expand_block(st.body, inlines, counter, src, depth), line=st.line))
+            out.append(UnrollStmt(var=st.var, lo=st.lo, hi=st.hi, body=_expand_block(st.body, inlines, counter, src, depth, consts, target, fn_needs), line=st.line))
         elif isinstance(st, TargetBlockStmt):
-            out.append(TargetBlockStmt(arch=st.arch, body=_expand_block(st.body, inlines, counter, src, depth), line=st.line))
+            sub_needs = set(fn_needs) | set(st.needs)
+            out.append(TargetBlockStmt(arch=st.arch, body=_expand_block(st.body, inlines, counter, src, depth, consts, st.arch, sub_needs), needs=list(st.needs), line=st.line))
         elif isinstance(st, Block):
-            out.append(_expand_block(st, inlines, counter, src, depth))
+            out.append(_expand_block(st, inlines, counter, src, depth, consts, target, fn_needs))
         else:
             out.append(st)
     hoisted_tail = []
-    tail2 = _expand_expr_hoist(blk.tail_expr, inlines, counter, src, depth, hoisted_tail)
+    tail2 = _expand_expr_hoist(blk.tail_expr, inlines, counter, src, depth, hoisted_tail, consts, target, fn_needs)
     out.extend(hoisted_tail)
     return Block(stmts=out, tail_expr=tail2, line=blk.line)
 
 
-def stage_file(file_ast):
+def _inline_has_target_blocks(inlines):
+    for inl in inlines.values():
+        if any(isinstance(s, TargetBlockStmt) for s in inl.body.stmts):
+            return True
+    return False
+
+
+def stage_file(file_ast, target=None):
     """Run all definite compile-time staging passes:
       1. `proto` / `mixin` / `fix` composition (contravariant `needs`, open `self`/`super`).
       2. Expand struct member functions to static functions (`Struct__method` + dot-call map).
-      3. Check and expand all `inline fn` calls (including higher-order lambdas).
+      3. Check and expand all `inline fn` calls (including higher-order lambdas, `comptime`, and target blocks).
     Returns a flat `FileAst` ready for typechecking (`ode2_type.py`)."""
     flat_ast, mod_maps = resolve_prototypes(file_ast)
     src = flat_ast.src
 
-    # Collect inline fns and verify no `return` inside runtime loops.
+    consts = {}
     inlines = {}
     items_no_inlines = []
     for it in flat_ast.items:
-        if isinstance(it, InlineFnDecl):
+        if isinstance(it, ConstDecl):
+            cv = eval_const_int(it.expr, consts, src)
+            if cv is not None:
+                consts[it.name] = cv
+            items_no_inlines.append(it)
+        elif isinstance(it, InlineFnDecl):
             _check_no_return_in_loop(it.body, False, it.name, src)
             inlines[it.name] = it
         else:
             items_no_inlines.append(it)
 
     counter = [0]
+    has_tgt_inlines = _inline_has_target_blocks(inlines)
     if inlines:
         for it in items_no_inlines:
             if isinstance(it, FnDecl):
-                it.body = _expand_block(it.body, inlines, counter, src, 0)
+                fn_needs = _fn_needs(it)
+                has_explicit_tb = any(isinstance(s, (TargetBlockStmt, AsmBlockStmt)) for s in it.body.stmts)
+                if has_tgt_inlines and not has_explicit_tb and target is None:
+                    arms = []
+                    for arch in ("x86_64", "arm64"):
+                        b_arch = _expand_block(copy.deepcopy(it.body), inlines, counter, src, 0, consts=consts, target=arch, fn_needs=fn_needs)
+                        arms.append(TargetBlockStmt(arch=arch, body=b_arch, line=it.line))
+                    it.body = Block(stmts=arms, line=it.line)
+                else:
+                    it.body = _expand_block(it.body, inlines, counter, src, 0, consts=consts, target=target, fn_needs=fn_needs)
             elif isinstance(it, StructDecl):
                 for m in it.methods:
                     if isinstance(m, FnDecl):
-                        m.body = _expand_block(m.body, inlines, counter, src, 0)
+                        m.body = _expand_block(m.body, inlines, counter, src, 0, consts=consts, target=target, fn_needs=_fn_needs(m))
 
     return FileAst(uses=flat_ast.uses, items=items_no_inlines, src=src), mod_maps

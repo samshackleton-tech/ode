@@ -28,6 +28,7 @@ spec fn xxh64_avalanche_spec(h: u64) -> u64 {
 
 fn xxh64_mix_lane(acc: u64, lane: u64) -> u64
     ensures result == xxh64_step(acc, lane)
+    stack(32)
     calling { preserves_all }
 {
     let prod = lane *% PRIME64_2
@@ -36,6 +37,7 @@ fn xxh64_mix_lane(acc: u64, lane: u64) -> u64
 
 fn xxh64_avalanche(h: u64) -> u64
     ensures result == xxh64_avalanche_spec(h)
+    stack(32)
     calling { preserves_all }
 {
     let a = (h ^ (h >> 33)) *% PRIME64_2

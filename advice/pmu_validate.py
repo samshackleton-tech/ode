@@ -22,429 +22,442 @@ import estimate, odec, table, uica_sim
 # All kernels follow C ABI: `uint64_t fn(uint64_t iters, uint8_t *buf)` where `rdi = iters`, `rsi = buf` (4096 B, 64B aligned).
 
 TARGETED_KERNELS = [
-    ("probe_fusion_cmp", "probe", """target x86_64
-fn probe_fusion_cmp as "k_probe_fusion_cmp" {
-  xor eax, eax
-  xor ecx, ecx
-@lp:
-  add rax, 1
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  ret
+    ("probe_fusion_cmp", "probe", """extern "C" fn probe_fusion_cmp() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      xor eax, eax
+      xor ecx, ecx
+    @lp:
+      add rax, 1
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      ret
+  }
 }
 """),
-    ("probe_nofusion_sep", "probe", """target x86_64
-fn probe_nofusion_sep as "k_probe_nofusion_sep" {
-  xor eax, eax
-  xor ecx, ecx
-@lp:
-  add rcx, 1
-  cmp rcx, rdi
-  lea rax, [rax + 1]
-  jb @lp
-  ret
+    ("probe_nofusion_sep", "probe", """extern "C" fn probe_nofusion_sep() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      xor eax, eax
+      xor ecx, ecx
+    @lp:
+      add rcx, 1
+      cmp rcx, rdi
+      lea rax, [rax + 1]
+      jb @lp
+      ret
+  }
 }
 """),
-    ("probe_mov_elim", "probe", """target x86_64
-fn probe_mov_elim as "k_probe_mov_elim" {
-  mov r8, 1
-  mov r9, 2
-  mov r10, 3
-  mov r11, 4
-  xor ecx, ecx
-@lp:
-  mov rax, r8
-  mov rdx, r9
-  mov r8, r10
-  mov r9, r11
-  mov r10, rax
-  mov r11, rdx
-  mov rax, r8
-  mov rdx, r9
-  mov r8, r10
-  mov r9, r11
-  mov r10, rax
-  mov r11, rdx
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  mov rax, r8
-  ret
+    ("probe_mov_elim", "probe", """extern "C" fn probe_mov_elim() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      mov r8, 1
+      mov r9, 2
+      mov r10, 3
+      mov r11, 4
+      xor ecx, ecx
+    @lp:
+      mov rax, r8
+      mov rdx, r9
+      mov r8, r10
+      mov r9, r11
+      mov r10, rax
+      mov r11, rdx
+      mov rax, r8
+      mov rdx, r9
+      mov r8, r10
+      mov r9, r11
+      mov r10, rax
+      mov r11, rdx
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      mov rax, r8
+      ret
+  }
 }
 """),
-    ("probe_alu_wide", "probe", """target x86_64
-fn probe_alu_wide as "k_probe_alu_wide" {
-  xor eax, eax
-  xor edx, edx
-  xor r8d, r8d
-  xor r9d, r9d
-  xor r10d, r10d
-  xor r11d, r11d
-  xor ecx, ecx
-@lp:
-  add rax, 1
-  add rdx, 2
-  add r8, 3
-  add r9, 4
-  add r10, 5
-  add r11, 6
-  add rax, 7
-  add rdx, 8
-  add r8, 9
-  add r9, 10
-  add r10, 11
-  add r11, 12
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  add rax, rdx
-  add rax, r8
-  add rax, r9
-  add rax, r10
-  add rax, r11
-  ret
+    ("probe_alu_wide", "probe", """extern "C" fn probe_alu_wide() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      xor eax, eax
+      xor edx, edx
+      xor r8d, r8d
+      xor r9d, r9d
+      xor r10d, r10d
+      xor r11d, r11d
+      xor ecx, ecx
+    @lp:
+      add rax, 1
+      add rdx, 2
+      add r8, 3
+      add r9, 4
+      add r10, 5
+      add r11, 6
+      add rax, 7
+      add rdx, 8
+      add r8, 9
+      add r9, 10
+      add r10, 11
+      add r11, 12
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      add rax, rdx
+      add rax, r8
+      add rax, r9
+      add rax, r10
+      add rax, r11
+      ret
+  }
 }
 """),
-    ("probe_dep_chain", "probe", """target x86_64
-fn probe_dep_chain as "k_probe_dep_chain" {
-  mov rax, 1
-  xor ecx, ecx
-@lp:
-  add rax, 1
-  add rax, 3
-  add rax, 5
-  add rax, 7
-  add rax, 9
-  add rax, 11
-  add rax, 13
-  add rax, 15
-  add rax, 17
-  add rax, 19
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  ret
+    ("probe_dep_chain", "probe", """extern "C" fn probe_dep_chain() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      mov rax, 1
+      xor ecx, ecx
+    @lp:
+      add rax, 1
+      add rax, 3
+      add rax, 5
+      add rax, 7
+      add rax, 9
+      add rax, 11
+      add rax, 13
+      add rax, 15
+      add rax, 17
+      add rax, 19
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      ret
+  }
 }
 """),
-    ("probe_load_mix", "probe", """target x86_64
-fn probe_load_mix as "k_probe_load_mix" {
-  xor eax, eax
-  xor edx, edx
-  xor r8d, r8d
-  xor r9d, r9d
-  xor ecx, ecx
-@lp:
-  add rax, qword ptr [rsi]
-  add rdx, qword ptr [rsi + 8]
-  add r8, qword ptr [rsi + 16]
-  add r9, qword ptr [rsi + 24]
-  add rax, qword ptr [rsi + 32]
-  add rdx, qword ptr [rsi + 40]
-  add r8, qword ptr [rsi + 48]
-  add r9, qword ptr [rsi + 56]
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  add rax, rdx
-  add rax, r8
-  add rax, r9
-  ret
+    ("probe_load_mix", "probe", """extern "C" fn probe_load_mix() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      xor eax, eax
+      xor edx, edx
+      xor r8d, r8d
+      xor r9d, r9d
+      xor ecx, ecx
+    @lp:
+      add rax, qword ptr [rsi]
+      add rdx, qword ptr [rsi + 8]
+      add r8, qword ptr [rsi + 16]
+      add r9, qword ptr [rsi + 24]
+      add rax, qword ptr [rsi + 32]
+      add rdx, qword ptr [rsi + 40]
+      add r8, qword ptr [rsi + 48]
+      add r9, qword ptr [rsi + 56]
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      add rax, rdx
+      add rax, r8
+      add rax, r9
+      ret
+  }
 }
 """),
-    ("real_adler32_body", "real", """target x86_64
-fn real_adler32_body as "k_real_adler32_body" {
-  mov rax, 1
-  xor edx, edx
-  xor ecx, ecx
-@lp:
-  mov r8, rcx
-  and r8, 255
-  mov r9, rsi
-  add r9, r8
-  movzx r10d, byte ptr [r9]
-  add rax, r10
-  add rdx, rax
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  add rax, rdx
-  ret
+    ("real_adler32_body", "real", """extern "C" fn real_adler32_body() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      mov rax, 1
+      xor edx, edx
+      xor ecx, ecx
+    @lp:
+      mov r8, rcx
+      and r8, 255
+      mov r9, rsi
+      add r9, r8
+      movzx r10d, byte ptr [r9]
+      add rax, r10
+      add rdx, rax
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      add rax, rdx
+      ret
+  }
 }
 """),
-    ("real_ct_lt_body", "real", """target x86_64
-fn real_ct_lt_body as "k_real_ct_lt_body" {
-  xor eax, eax
-  mov rcx, rdi
-@lp:
-  cmp rcx, 0
-  je @dn
-  sub rcx, 1
-  mov r8, rcx
-  and r8, 255
-  mov r9, rsi
-  add r9, r8
-  movzx r10d, byte ptr [r9]
-  movzx r11d, byte ptr [r9 + 256]
-  add r11, r11
-  add r11, rax
-  add r11, 511
-  sub r11, r10
-  sub r11, r10
-  shr r11, 9
-  mov rax, r11
-  jmp @lp
-@dn:
-  ret
+    ("real_ct_lt_body", "real", """extern "C" fn real_ct_lt_body() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      xor eax, eax
+      mov rcx, rdi
+    @lp:
+      cmp rcx, 0
+      je @dn
+      sub rcx, 1
+      mov r8, rcx
+      and r8, 255
+      mov r9, rsi
+      add r9, r8
+      movzx r10d, byte ptr [r9]
+      movzx r11d, byte ptr [r9 + 256]
+      add r11, r11
+      add r11, rax
+      add r11, 511
+      sub r11, r10
+      sub r11, r10
+      shr r11, 9
+      mov rax, r11
+      jmp @lp
+    @dn:
+      ret
+  }
 }
 """),
-    ("real_sse2_g_round", "real", """target x86_64
-fn real_sse2_g_round as "k_real_sse2_g_round" {
-  vmovdqu xmm0, xmmword ptr [rsi]
-  vmovdqu xmm1, xmmword ptr [rsi + 16]
-  vmovdqu xmm2, xmmword ptr [rsi + 32]
-  vmovdqu xmm3, xmmword ptr [rsi + 48]
-  vmovdqu xmm4, xmmword ptr [rsi + 64]
-  vmovdqu xmm5, xmmword ptr [rsi + 80]
-  xor ecx, ecx
-@lp:
-  vpaddd xmm0, xmm0, xmm4
-  vpaddd xmm0, xmm0, xmm1
-  vpxor xmm3, xmm3, xmm0
-  vmovdqa xmm6, xmm3
-  vpslld xmm3, xmm3, 16
-  vpsrld xmm6, xmm6, 16
-  vpor xmm3, xmm3, xmm6
-  vpaddd xmm2, xmm2, xmm3
-  vpxor xmm1, xmm1, xmm2
-  vmovdqa xmm6, xmm1
-  vpslld xmm1, xmm1, 20
-  vpsrld xmm6, xmm6, 12
-  vpor xmm1, xmm1, xmm6
-  vpaddd xmm0, xmm0, xmm5
-  vpaddd xmm0, xmm0, xmm1
-  vpxor xmm3, xmm3, xmm0
-  vmovdqa xmm6, xmm3
-  vpslld xmm3, xmm3, 24
-  vpsrld xmm6, xmm6, 8
-  vpor xmm3, xmm3, xmm6
-  vpaddd xmm2, xmm2, xmm3
-  vpxor xmm1, xmm1, xmm2
-  vmovdqa xmm6, xmm1
-  vpslld xmm1, xmm1, 25
-  vpsrld xmm6, xmm6, 7
-  vpor xmm1, xmm1, xmm6
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  vmovdqu xmmword ptr [rsi + 128], xmm0
-  vzeroupper
-  xor eax, eax
-  ret
+    ("real_sse2_g_round", "real", """extern "C" fn real_sse2_g_round() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      vmovdqu xmm0, xmmword ptr [rsi]
+      vmovdqu xmm1, xmmword ptr [rsi + 16]
+      vmovdqu xmm2, xmmword ptr [rsi + 32]
+      vmovdqu xmm3, xmmword ptr [rsi + 48]
+      vmovdqu xmm4, xmmword ptr [rsi + 64]
+      vmovdqu xmm5, xmmword ptr [rsi + 80]
+      xor ecx, ecx
+    @lp:
+      vpaddd xmm0, xmm0, xmm4
+      vpaddd xmm0, xmm0, xmm1
+      vpxor xmm3, xmm3, xmm0
+      vmovdqa xmm6, xmm3
+      vpslld xmm3, xmm3, 16
+      vpsrld xmm6, xmm6, 16
+      vpor xmm3, xmm3, xmm6
+      vpaddd xmm2, xmm2, xmm3
+      vpxor xmm1, xmm1, xmm2
+      vmovdqa xmm6, xmm1
+      vpslld xmm1, xmm1, 20
+      vpsrld xmm6, xmm6, 12
+      vpor xmm1, xmm1, xmm6
+      vpaddd xmm0, xmm0, xmm5
+      vpaddd xmm0, xmm0, xmm1
+      vpxor xmm3, xmm3, xmm0
+      vmovdqa xmm6, xmm3
+      vpslld xmm3, xmm3, 24
+      vpsrld xmm6, xmm6, 8
+      vpor xmm3, xmm3, xmm6
+      vpaddd xmm2, xmm2, xmm3
+      vpxor xmm1, xmm1, xmm2
+      vmovdqa xmm6, xmm1
+      vpslld xmm1, xmm1, 25
+      vpsrld xmm6, xmm6, 7
+      vpor xmm1, xmm1, xmm6
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      vmovdqu xmmword ptr [rsi + 128], xmm0
+      vzeroupper
+      xor eax, eax
+      ret
+  }
 }
 """),
 ]
 
 AVX512_KERNELS = [
-    ("probe_zmm_vpaddd", "probe512", """target x86_64
-fn probe_zmm_vpaddd as "k_probe_zmm_vpaddd" {
-  vmovdqa32 zmm0, zmmword ptr [rsi]
-  vmovdqa32 zmm1, zmmword ptr [rsi + 64]
-  vmovdqa32 zmm2, zmmword ptr [rsi + 128]
-  vmovdqa32 zmm3, zmmword ptr [rsi + 192]
-  vmovdqa32 zmm4, zmmword ptr [rsi + 256]
-  vmovdqa32 zmm5, zmmword ptr [rsi + 320]
-  vmovdqa32 zmm6, zmmword ptr [rsi + 384]
-  vmovdqa32 zmm7, zmmword ptr [rsi + 448]
-  vmovdqa32 zmm8, zmmword ptr [rsi]
-  xor ecx, ecx
-@lp:
-  vpaddd zmm0, zmm0, zmm8
-  vpaddd zmm1, zmm1, zmm8
-  vpaddd zmm2, zmm2, zmm8
-  vpaddd zmm3, zmm3, zmm8
-  vpaddd zmm4, zmm4, zmm8
-  vpaddd zmm5, zmm5, zmm8
-  vpaddd zmm6, zmm6, zmm8
-  vpaddd zmm7, zmm7, zmm8
-  vpaddd zmm0, zmm0, zmm8
-  vpaddd zmm1, zmm1, zmm8
-  vpaddd zmm2, zmm2, zmm8
-  vpaddd zmm3, zmm3, zmm8
-  vpaddd zmm4, zmm4, zmm8
-  vpaddd zmm5, zmm5, zmm8
-  vpaddd zmm6, zmm6, zmm8
-  vpaddd zmm7, zmm7, zmm8
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  vmovdqa32 zmmword ptr [rsi + 512], zmm0
-  vzeroupper
-  xor eax, eax
-  ret
+    ("probe_zmm_vpaddd", "probe512", """extern "C" fn probe_zmm_vpaddd() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      vmovdqa32 zmm0, zmmword ptr [rsi]
+      vmovdqa32 zmm1, zmmword ptr [rsi + 64]
+      vmovdqa32 zmm2, zmmword ptr [rsi + 128]
+      vmovdqa32 zmm3, zmmword ptr [rsi + 192]
+      vmovdqa32 zmm4, zmmword ptr [rsi + 256]
+      vmovdqa32 zmm5, zmmword ptr [rsi + 320]
+      vmovdqa32 zmm6, zmmword ptr [rsi + 384]
+      vmovdqa32 zmm7, zmmword ptr [rsi + 448]
+      vmovdqa32 zmm8, zmmword ptr [rsi]
+      xor ecx, ecx
+    @lp:
+      vpaddd zmm0, zmm0, zmm8
+      vpaddd zmm1, zmm1, zmm8
+      vpaddd zmm2, zmm2, zmm8
+      vpaddd zmm3, zmm3, zmm8
+      vpaddd zmm4, zmm4, zmm8
+      vpaddd zmm5, zmm5, zmm8
+      vpaddd zmm6, zmm6, zmm8
+      vpaddd zmm7, zmm7, zmm8
+      vpaddd zmm0, zmm0, zmm8
+      vpaddd zmm1, zmm1, zmm8
+      vpaddd zmm2, zmm2, zmm8
+      vpaddd zmm3, zmm3, zmm8
+      vpaddd zmm4, zmm4, zmm8
+      vpaddd zmm5, zmm5, zmm8
+      vpaddd zmm6, zmm6, zmm8
+      vpaddd zmm7, zmm7, zmm8
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      vmovdqa32 zmmword ptr [rsi + 512], zmm0
+      vzeroupper
+      xor eax, eax
+      ret
+  }
 }
 """),
-    ("probe_zmm_vpxord", "probe512", """target x86_64
-fn probe_zmm_vpxord as "k_probe_zmm_vpxord" {
-  vmovdqa32 zmm0, zmmword ptr [rsi]
-  vmovdqa32 zmm1, zmmword ptr [rsi + 64]
-  vmovdqa32 zmm2, zmmword ptr [rsi + 128]
-  vmovdqa32 zmm3, zmmword ptr [rsi + 192]
-  vmovdqa32 zmm4, zmmword ptr [rsi + 256]
-  vmovdqa32 zmm5, zmmword ptr [rsi + 320]
-  vmovdqa32 zmm6, zmmword ptr [rsi + 384]
-  vmovdqa32 zmm7, zmmword ptr [rsi + 448]
-  vmovdqa32 zmm8, zmmword ptr [rsi]
-  xor ecx, ecx
-@lp:
-  vpxord zmm0, zmm0, zmm8
-  vpxord zmm1, zmm1, zmm8
-  vpxord zmm2, zmm2, zmm8
-  vpxord zmm3, zmm3, zmm8
-  vpxord zmm4, zmm4, zmm8
-  vpxord zmm5, zmm5, zmm8
-  vpxord zmm6, zmm6, zmm8
-  vpxord zmm7, zmm7, zmm8
-  vpxord zmm0, zmm0, zmm8
-  vpxord zmm1, zmm1, zmm8
-  vpxord zmm2, zmm2, zmm8
-  vpxord zmm3, zmm3, zmm8
-  vpxord zmm4, zmm4, zmm8
-  vpxord zmm5, zmm5, zmm8
-  vpxord zmm6, zmm6, zmm8
-  vpxord zmm7, zmm7, zmm8
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  vmovdqa32 zmmword ptr [rsi + 512], zmm0
-  vzeroupper
-  xor eax, eax
-  ret
+    ("probe_zmm_vpxord", "probe512", """extern "C" fn probe_zmm_vpxord() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      vmovdqa32 zmm0, zmmword ptr [rsi]
+      vmovdqa32 zmm1, zmmword ptr [rsi + 64]
+      vmovdqa32 zmm2, zmmword ptr [rsi + 128]
+      vmovdqa32 zmm3, zmmword ptr [rsi + 192]
+      vmovdqa32 zmm4, zmmword ptr [rsi + 256]
+      vmovdqa32 zmm5, zmmword ptr [rsi + 320]
+      vmovdqa32 zmm6, zmmword ptr [rsi + 384]
+      vmovdqa32 zmm7, zmmword ptr [rsi + 448]
+      vmovdqa32 zmm8, zmmword ptr [rsi]
+      xor ecx, ecx
+    @lp:
+      vpxord zmm0, zmm0, zmm8
+      vpxord zmm1, zmm1, zmm8
+      vpxord zmm2, zmm2, zmm8
+      vpxord zmm3, zmm3, zmm8
+      vpxord zmm4, zmm4, zmm8
+      vpxord zmm5, zmm5, zmm8
+      vpxord zmm6, zmm6, zmm8
+      vpxord zmm7, zmm7, zmm8
+      vpxord zmm0, zmm0, zmm8
+      vpxord zmm1, zmm1, zmm8
+      vpxord zmm2, zmm2, zmm8
+      vpxord zmm3, zmm3, zmm8
+      vpxord zmm4, zmm4, zmm8
+      vpxord zmm5, zmm5, zmm8
+      vpxord zmm6, zmm6, zmm8
+      vpxord zmm7, zmm7, zmm8
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      vmovdqa32 zmmword ptr [rsi + 512], zmm0
+      vzeroupper
+      xor eax, eax
+      ret
+  }
 }
 """),
-    ("probe_zmm_vprord", "probe512", """target x86_64
-fn probe_zmm_vprord as "k_probe_zmm_vprord" {
-  vmovdqa32 zmm0, zmmword ptr [rsi]
-  vmovdqa32 zmm1, zmmword ptr [rsi + 64]
-  vmovdqa32 zmm2, zmmword ptr [rsi + 128]
-  vmovdqa32 zmm3, zmmword ptr [rsi + 192]
-  vmovdqa32 zmm4, zmmword ptr [rsi + 256]
-  vmovdqa32 zmm5, zmmword ptr [rsi + 320]
-  vmovdqa32 zmm6, zmmword ptr [rsi + 384]
-  vmovdqa32 zmm7, zmmword ptr [rsi + 448]
-  xor ecx, ecx
-@lp:
-  vprord zmm0, zmm0, 16
-  vprord zmm1, zmm1, 16
-  vprord zmm2, zmm2, 16
-  vprord zmm3, zmm3, 16
-  vprord zmm4, zmm4, 16
-  vprord zmm5, zmm5, 16
-  vprord zmm6, zmm6, 16
-  vprord zmm7, zmm7, 16
-  vprord zmm0, zmm0, 12
-  vprord zmm1, zmm1, 12
-  vprord zmm2, zmm2, 12
-  vprord zmm3, zmm3, 12
-  vprord zmm4, zmm4, 12
-  vprord zmm5, zmm5, 12
-  vprord zmm6, zmm6, 12
-  vprord zmm7, zmm7, 12
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  vmovdqa32 zmmword ptr [rsi + 512], zmm0
-  vzeroupper
-  xor eax, eax
-  ret
+    ("probe_zmm_vprord", "probe512", """extern "C" fn probe_zmm_vprord() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      vmovdqa32 zmm0, zmmword ptr [rsi]
+      vmovdqa32 zmm1, zmmword ptr [rsi + 64]
+      vmovdqa32 zmm2, zmmword ptr [rsi + 128]
+      vmovdqa32 zmm3, zmmword ptr [rsi + 192]
+      vmovdqa32 zmm4, zmmword ptr [rsi + 256]
+      vmovdqa32 zmm5, zmmword ptr [rsi + 320]
+      vmovdqa32 zmm6, zmmword ptr [rsi + 384]
+      vmovdqa32 zmm7, zmmword ptr [rsi + 448]
+      xor ecx, ecx
+    @lp:
+      vprord zmm0, zmm0, 16
+      vprord zmm1, zmm1, 16
+      vprord zmm2, zmm2, 16
+      vprord zmm3, zmm3, 16
+      vprord zmm4, zmm4, 16
+      vprord zmm5, zmm5, 16
+      vprord zmm6, zmm6, 16
+      vprord zmm7, zmm7, 16
+      vprord zmm0, zmm0, 12
+      vprord zmm1, zmm1, 12
+      vprord zmm2, zmm2, 12
+      vprord zmm3, zmm3, 12
+      vprord zmm4, zmm4, 12
+      vprord zmm5, zmm5, 12
+      vprord zmm6, zmm6, 12
+      vprord zmm7, zmm7, 12
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      vmovdqa32 zmmword ptr [rsi + 512], zmm0
+      vzeroupper
+      xor eax, eax
+      ret
+  }
 }
 """),
-    ("probe_zmm_b3_g4", "real512", """target x86_64
-fn probe_zmm_b3_g4 as "k_probe_zmm_b3_g4" {
-  // 4 independent AVX-512 BLAKE3 G columns (exact instruction mix of p16, small loop footprint!)
-  vmovdqa32 zmm0, zmmword ptr [rsi]
-  vmovdqa32 zmm1, zmmword ptr [rsi + 64]
-  vmovdqa32 zmm2, zmmword ptr [rsi + 128]
-  vmovdqa32 zmm3, zmmword ptr [rsi + 192]
-  vmovdqa32 zmm4, zmmword ptr [rsi + 256]
-  vmovdqa32 zmm5, zmmword ptr [rsi + 320]
-  vmovdqa32 zmm6, zmmword ptr [rsi + 384]
-  vmovdqa32 zmm7, zmmword ptr [rsi + 448]
-  vmovdqa32 zmm8, zmmword ptr [rsi + 512]
-  vmovdqa32 zmm9, zmmword ptr [rsi + 576]
-  vmovdqa32 zmm10, zmmword ptr [rsi + 640]
-  vmovdqa32 zmm11, zmmword ptr [rsi + 704]
-  vmovdqa32 zmm12, zmmword ptr [rsi + 768]
-  vmovdqa32 zmm13, zmmword ptr [rsi + 832]
-  vmovdqa32 zmm14, zmmword ptr [rsi + 896]
-  vmovdqa32 zmm15, zmmword ptr [rsi + 960]
-  vmovdqa32 zmm16, zmmword ptr [rsi]
-  vmovdqa32 zmm17, zmmword ptr [rsi + 64]
-  xor ecx, ecx
-@lp:
-  vpaddd zmm0, zmm0, zmm4
-  vpaddd zmm1, zmm1, zmm5
-  vpaddd zmm2, zmm2, zmm6
-  vpaddd zmm3, zmm3, zmm7
-  vpaddd zmm0, zmm0, zmm16
-  vpaddd zmm1, zmm1, zmm16
-  vpaddd zmm2, zmm2, zmm16
-  vpaddd zmm3, zmm3, zmm16
-  vpxord zmm12, zmm12, zmm0
-  vpxord zmm13, zmm13, zmm1
-  vpxord zmm14, zmm14, zmm2
-  vpxord zmm15, zmm15, zmm3
-  vprord zmm12, zmm12, 16
-  vprord zmm13, zmm13, 16
-  vprord zmm14, zmm14, 16
-  vprord zmm15, zmm15, 16
-  vpaddd zmm8, zmm8, zmm12
-  vpaddd zmm9, zmm9, zmm13
-  vpaddd zmm10, zmm10, zmm14
-  vpaddd zmm11, zmm11, zmm15
-  vpxord zmm4, zmm4, zmm8
-  vpxord zmm5, zmm5, zmm9
-  vpxord zmm6, zmm6, zmm10
-  vpxord zmm7, zmm7, zmm11
-  vprord zmm4, zmm4, 12
-  vprord zmm5, zmm5, 12
-  vprord zmm6, zmm6, 12
-  vprord zmm7, zmm7, 12
-  vpaddd zmm0, zmm0, zmm4
-  vpaddd zmm1, zmm1, zmm5
-  vpaddd zmm2, zmm2, zmm6
-  vpaddd zmm3, zmm3, zmm7
-  vpaddd zmm0, zmm0, zmm17
-  vpaddd zmm1, zmm1, zmm17
-  vpaddd zmm2, zmm2, zmm17
-  vpaddd zmm3, zmm3, zmm17
-  vpxord zmm12, zmm12, zmm0
-  vpxord zmm13, zmm13, zmm1
-  vpxord zmm14, zmm14, zmm2
-  vpxord zmm15, zmm15, zmm3
-  vprord zmm12, zmm12, 8
-  vprord zmm13, zmm13, 8
-  vprord zmm14, zmm14, 8
-  vprord zmm15, zmm15, 8
-  vpaddd zmm8, zmm8, zmm12
-  vpaddd zmm9, zmm9, zmm13
-  vpaddd zmm10, zmm10, zmm14
-  vpaddd zmm11, zmm11, zmm15
-  vpxord zmm4, zmm4, zmm8
-  vpxord zmm5, zmm5, zmm9
-  vpxord zmm6, zmm6, zmm10
-  vpxord zmm7, zmm7, zmm11
-  vprord zmm4, zmm4, 7
-  vprord zmm5, zmm5, 7
-  vprord zmm6, zmm6, 7
-  vprord zmm7, zmm7, 7
-  add rcx, 1
-  cmp rcx, rdi
-  jb @lp
-  vmovdqa32 zmmword ptr [rsi + 1024], zmm0
-  vzeroupper
-  xor eax, eax
-  ret
+    ("probe_zmm_b3_g4", "real512", """extern "C" fn probe_zmm_b3_g4() -> u64 ensures result == 0 stack(0) {
+  for x86_64 asm {
+      // 4 independent AVX-512 BLAKE3 G columns (exact instruction mix of p16, small loop footprint!)
+      vmovdqa32 zmm0, zmmword ptr [rsi]
+      vmovdqa32 zmm1, zmmword ptr [rsi + 64]
+      vmovdqa32 zmm2, zmmword ptr [rsi + 128]
+      vmovdqa32 zmm3, zmmword ptr [rsi + 192]
+      vmovdqa32 zmm4, zmmword ptr [rsi + 256]
+      vmovdqa32 zmm5, zmmword ptr [rsi + 320]
+      vmovdqa32 zmm6, zmmword ptr [rsi + 384]
+      vmovdqa32 zmm7, zmmword ptr [rsi + 448]
+      vmovdqa32 zmm8, zmmword ptr [rsi + 512]
+      vmovdqa32 zmm9, zmmword ptr [rsi + 576]
+      vmovdqa32 zmm10, zmmword ptr [rsi + 640]
+      vmovdqa32 zmm11, zmmword ptr [rsi + 704]
+      vmovdqa32 zmm12, zmmword ptr [rsi + 768]
+      vmovdqa32 zmm13, zmmword ptr [rsi + 832]
+      vmovdqa32 zmm14, zmmword ptr [rsi + 896]
+      vmovdqa32 zmm15, zmmword ptr [rsi + 960]
+      vmovdqa32 zmm16, zmmword ptr [rsi]
+      vmovdqa32 zmm17, zmmword ptr [rsi + 64]
+      xor ecx, ecx
+    @lp:
+      vpaddd zmm0, zmm0, zmm4
+      vpaddd zmm1, zmm1, zmm5
+      vpaddd zmm2, zmm2, zmm6
+      vpaddd zmm3, zmm3, zmm7
+      vpaddd zmm0, zmm0, zmm16
+      vpaddd zmm1, zmm1, zmm16
+      vpaddd zmm2, zmm2, zmm16
+      vpaddd zmm3, zmm3, zmm16
+      vpxord zmm12, zmm12, zmm0
+      vpxord zmm13, zmm13, zmm1
+      vpxord zmm14, zmm14, zmm2
+      vpxord zmm15, zmm15, zmm3
+      vprord zmm12, zmm12, 16
+      vprord zmm13, zmm13, 16
+      vprord zmm14, zmm14, 16
+      vprord zmm15, zmm15, 16
+      vpaddd zmm8, zmm8, zmm12
+      vpaddd zmm9, zmm9, zmm13
+      vpaddd zmm10, zmm10, zmm14
+      vpaddd zmm11, zmm11, zmm15
+      vpxord zmm4, zmm4, zmm8
+      vpxord zmm5, zmm5, zmm9
+      vpxord zmm6, zmm6, zmm10
+      vpxord zmm7, zmm7, zmm11
+      vprord zmm4, zmm4, 12
+      vprord zmm5, zmm5, 12
+      vprord zmm6, zmm6, 12
+      vprord zmm7, zmm7, 12
+      vpaddd zmm0, zmm0, zmm4
+      vpaddd zmm1, zmm1, zmm5
+      vpaddd zmm2, zmm2, zmm6
+      vpaddd zmm3, zmm3, zmm7
+      vpaddd zmm0, zmm0, zmm17
+      vpaddd zmm1, zmm1, zmm17
+      vpaddd zmm2, zmm2, zmm17
+      vpaddd zmm3, zmm3, zmm17
+      vpxord zmm12, zmm12, zmm0
+      vpxord zmm13, zmm13, zmm1
+      vpxord zmm14, zmm14, zmm2
+      vpxord zmm15, zmm15, zmm3
+      vprord zmm12, zmm12, 8
+      vprord zmm13, zmm13, 8
+      vprord zmm14, zmm14, 8
+      vprord zmm15, zmm15, 8
+      vpaddd zmm8, zmm8, zmm12
+      vpaddd zmm9, zmm9, zmm13
+      vpaddd zmm10, zmm10, zmm14
+      vpaddd zmm11, zmm11, zmm15
+      vpxord zmm4, zmm4, zmm8
+      vpxord zmm5, zmm5, zmm9
+      vpxord zmm6, zmm6, zmm10
+      vpxord zmm7, zmm7, zmm11
+      vprord zmm4, zmm4, 7
+      vprord zmm5, zmm5, 7
+      vprord zmm6, zmm6, 7
+      vprord zmm7, zmm7, 7
+      add rcx, 1
+      cmp rcx, rdi
+      jb @lp
+      vmovdqa32 zmmword ptr [rsi + 1024], zmm0
+      vzeroupper
+      xor eax, eax
+      ret
+  }
 }
 """),
 ]
@@ -526,11 +539,11 @@ def generate_random_kernels(has_avx512=True, count=12, seed=20261125):
             epilogue.append("  vzeroupper")
         name = f"rand_{idx:02d}_{prof}"
         src = (
-            f"target x86_64\nfn {name} as \"k_{name}\" {{\n"
+            f"extern \"C\" fn {name}() -> u64 ensures result == 0 stack(0) {{\n  for x86_64 asm {{\n"
             + "\n".join(setup) + "\n@lp:\n"
             + "\n".join(body) + "\n"
             + "  add rcx, 1\n  cmp rcx, rdi\n  jb @lp\n"
-            + "\n".join(epilogue) + "\n  ret\n}\n"
+            + "\n".join(epilogue) + "\n  ret\n  }\n}\n"
         )
         out.append((name, f"rand:{prof}", src))
     return out

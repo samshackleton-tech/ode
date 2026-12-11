@@ -64,45 +64,42 @@ ARM_TAB = os.path.join(ROOT, "arm64", "arm64.tab")
 @unittest.skipUnless(HAVE_LEAN, "requires built proof-core odeverify binary")
 class Verify2SoundnessTests(unittest.TestCase):
     def test_01_tailcall_with_caller_ensures_dual_verified(self):
-        """Caller with stride-5 `ensures out = ...` and `returns ...` ending in a tail call."""
+        """Caller with stride-5 `ensures out == ...` and scalar return ending in a tail call."""
         src = """\
-def dbl(buf) {
-    [buf[j] % 128 for j in 0..20]
+spec fn dbl(buf: &[u8]) -> [u8; 20] {
+    [u8(buf[j] % 128) for j in 0..20]
 }
 
-def sum20_from(buf, i, acc) {
-    if i >= 20 then acc else sum20_from(buf, i + 1, acc + (buf[i] % 128))
+spec fn sum20_from(buf: &[u8], i: nat, acc: nat) -> nat
+    decreases 20 - i
+{
+    if i >= 20 { acc } else { sum20_from(buf, i + 1, acc + (buf[i] % 128)) }
 }
 
-def sum20(buf) {
+spec fn sum20(buf: &[u8]) -> nat {
     sum20_from(buf, 0, 0)
 }
 
-fn calc_sum(src: n bytes, n: number) -> u64
-    requires n == 20
-    returns sum20(src)
-    trace depends on n
+fn calc_sum(src: &[u8]) -> u64
+    requires src.len == 20
+    ensures result == sum20(src)
 {
     var acc: u64 := 0
     for i in 0..20
-        maintains sum20(src) == sum20_from(src, i, acc)
-        maintains acc <= 127 * i
+        invariant sum20(src) == sum20_from(src, i, acc), acc <= 127 * i
     {
         acc := acc + (src[i] & 127)
     }
     return acc
 }
 
-fn fill_and_sum(out: 20 bytes, src: n bytes, n: number) -> u64
-    requires disjoint(out, src, 1)
-    requires n == 20
-    ensures out = dbl(src)
-    returns sum20(src)
-    trace depends on n
-    stack 128
+extern "C" fn fill_and_sum(out: &out [u8; 20], src: &[u8]) -> u64
+    requires src.len == 20
+    ensures out == dbl(src), result == sum20(src)
+    stack(128)
 {
     for g in 0..4
-        writes out[.. 5 * g] = dbl(src)
+        invariant out[..5 * g] == dbl(src)[..5 * g]
     {
         out[5 * g] := src[5 * g] & 127
         out[5 * g + 1] := src[5 * g + 1] & 127
@@ -110,7 +107,7 @@ fn fill_and_sum(out: 20 bytes, src: n bytes, n: number) -> u64
         out[5 * g + 3] := src[5 * g + 3] & 127
         out[5 * g + 4] := src[5 * g + 4] & 127
     }
-    return calc_sum(src, n)
+    return calc_sum(src)
 }
 """
         for arch in ("x86_64", "arm64"):
@@ -121,7 +118,7 @@ fn fill_and_sum(out: 20 bytes, src: n bytes, n: number) -> u64
                 with open(ode_p, "w", encoding="utf-8") as f:
                     f.write(src)
                 res = ode_audit.pack_verified(
-                    ode_p, None, out_o, out_p, fn_name="fill_and_sum", target=arch, verifier="both"
+                    ode_p, out_o, out_p, fn_name="fill_and_sum", target=arch, verifier="both"
                 )
                 self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
                 self.assertTrue(res["verifiers"]["odeverify"]["ok"], f"{arch}: {res}")
@@ -282,31 +279,31 @@ stack 0
     def test_07_differential_mutation_sweep_lean_vs_verify2(self):
         """Every deterministic proof/statement mutation must yield identical verdicts in `odeverify` and `ode-verify2`."""
         src = """\
-def sum_u8_from(buf, i, n, acc) {
-    if i >= n then acc else sum_u8_from(buf, i + 1, n, acc + buf[i])
+spec fn sum_u8_from(buf: &[u8], i: nat, acc: nat) -> nat
+    requires i <= buf.len
+    decreases buf.len - i
+{
+    if i >= buf.len { acc } else { sum_u8_from(buf, i + 1, acc + buf[i]) }
 }
 
-fn helper_sum(buf: n bytes, n: u64) -> u64
-    requires n <= 16
-    returns sum_u8_from(buf, 0, n, 0)
-    trace depends on n
+fn helper_sum(buf: &[u8]) -> u64
+    requires buf.len <= 16
+    ensures result == sum_u8_from(buf, 0, 0)
 {
     var acc: u64 := 0
-    for i in 0..n
-        maintains sum_u8_from(buf, 0, n, 0) == sum_u8_from(buf, i, n, acc)
-        maintains acc <= 255 * i
+    for i in 0..buf.len
+        invariant sum_u8_from(buf, 0, 0) == sum_u8_from(buf, i, acc), acc <= 255 * i
     {
         acc := acc + buf[i]
     }
     return acc
 }
 
-fn top_sum(buf: n bytes, n: u64) -> u64
-    requires n <= 16
-    returns sum_u8_from(buf, 0, n, 0)
-    trace depends on n
+extern "C" fn top_sum(buf: &[u8]) -> u64
+    requires buf.len <= 16
+    ensures result == sum_u8_from(buf, 0, 0)
 {
-    return helper_sum(buf, n)
+    return helper_sum(buf)
 }
 """
         for arch, tab in (("x86_64", X86_TAB), ("arm64", ARM_TAB)):
@@ -317,7 +314,7 @@ fn top_sum(buf: n bytes, n: u64) -> u64
                 with open(ode_p, "w", encoding="utf-8") as f:
                     f.write(src)
                 res = ode_audit.pack_verified(
-                    ode_p, None, out_o, proof_p, fn_name="top_sum", target=arch, verifier="both"
+                    ode_p, out_o, proof_p, fn_name="top_sum", target=arch, verifier="both"
                 )
                 self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
                 # Re-extract exact statement + stripped proof via audit monkeypatch
