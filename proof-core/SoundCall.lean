@@ -1799,6 +1799,9 @@ theorem callRegBoundsOk_sound {ctx : Ctx} {p q : Program} {s0 st : State} {ρ : 
       load (afterCall p q i st).mem ((afterCall p q i st).reg r + o) sz < bd := by
   intro x o sz bd hrb r n hbc hon
   obtain ⟨_, _, h1⟩ := each_mem h (x, o, sz, bd) hrb
+  have hany_t : (c.bytesConsts.any fun p => p.1 == x) = true :=
+    List.any_eq_true.mpr ⟨(x, r, n), hbc, by simp⟩
+  simp only [hany_t, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h1
   obtain ⟨_, _, h2⟩ := each_mem h1 (x, r, n) hbc
   simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hon, decide_true, Bool.not_true] at h2
   have hrarg : r ∈ c.argRegs := bytesConstsIn_argRegs c.args c.argRegs x r n hbc

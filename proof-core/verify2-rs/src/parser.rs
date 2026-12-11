@@ -605,11 +605,12 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .then_ignore(s1.clone())
         .then(bi.clone())
         .try_map(|(((nm, off), sz), bnd), span| {
-            let sz_u = sz as usize;
-            if !matches!(sz_u, 1 | 2 | 4 | 8) || !bnd.is_positive() {
-                return Err(Rich::custom(span, "invalid outbelow width or bound"));
+            let off_u = usize::try_from(off).map_err(|_| Rich::custom(span, "outbelow offset overflow"))?;
+            let sz_u = usize::try_from(sz).map_err(|_| Rich::custom(span, "outbelow width overflow"))?;
+            if !matches!(sz_u, 1 | 2 | 4 | 8) || !bnd.is_positive() || off_u.checked_add(sz_u).is_none() {
+                return Err(Rich::custom(span, "invalid outbelow width, offset, or bound"));
             }
-            Ok(StmtRecord::OutBelow(nm, off as usize, sz_u, bnd))
+            Ok(StmtRecord::OutBelow(nm, off_u, sz_u, bnd))
         });
 
     let rbelow_rec = kw("rbelow")
@@ -622,11 +623,12 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .then_ignore(s1.clone())
         .then(bi.clone())
         .try_map(|(((nm, off), sz), bnd), span| {
-            let sz_u = sz as usize;
-            if !matches!(sz_u, 1 | 2 | 4 | 8) || !bnd.is_positive() {
-                return Err(Rich::custom(span, "invalid rbelow width or bound"));
+            let off_u = usize::try_from(off).map_err(|_| Rich::custom(span, "rbelow offset overflow"))?;
+            let sz_u = usize::try_from(sz).map_err(|_| Rich::custom(span, "rbelow width overflow"))?;
+            if !matches!(sz_u, 1 | 2 | 4 | 8) || !bnd.is_positive() || off_u.checked_add(sz_u).is_none() {
+                return Err(Rich::custom(span, "invalid rbelow width, offset, or bound"));
             }
-            Ok(StmtRecord::RBelow(nm, off as usize, sz_u, bnd))
+            Ok(StmtRecord::RBelow(nm, off_u, sz_u, bnd))
         });
 
     let mbelow_rec = kw("mbelow")

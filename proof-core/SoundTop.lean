@@ -481,6 +481,9 @@ private theorem symOutBounds_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int
       ∀ r n, (x, r, n) ∈ ctx.contract.outs → off + sz ≤ n → load st.mem (s0.reg r + off) sz < bd := by
   intro x off sz bd hob r n hout hle
   obtain ⟨r1, r2, h1⟩ := each_mem h (x, off, sz, bd) hob
+  have hany_t : (ctx.contract.outs.any fun p => p.1 == x) = true :=
+    List.any_eq_true.mpr ⟨(x, r, n), hout, by simp⟩
+  simp only [hany_t, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h1
   obtain ⟨w, hw_lt, hw_eq⟩ := List.mem_iff_getElem.mp hout
   have hzip_mem : ((x, r, n), w) ∈ ctx.contract.outs.zipIdx := by
     rw [List.mem_iff_getElem]

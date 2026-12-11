@@ -2031,6 +2031,46 @@ extern "C" fn bad_caller(r: &Raw) -> u64<0..30>
                         fn_name=fnm, target="x86_64", verifier=VERIFIER,
                     )
 
+        # Typed array indexing (`p[1] < 16` on `&[u64; 2]` -> byte offset +8, width 8, NOT byte +1 width 1)
+        src_arr = """
+extern "C" fn read_u64_idx1(p: &[u64; 2]) -> u64<0..16>
+    requires p[1] < 16
+    ensures result == p.u64(8)
+    stack(32)
+{
+    return p.u64(8)
+}
+"""
+        _pack_both(src_arr, "read_u64_idx1")
+
+        # Out-of-range offset and non-positive upper bound rejected at lowering time (never silently skipped)
+        for bad_clause, want_err in [
+            ("extern \"C\" fn f(p: &[u64; 2]) -> u64 requires p.u64(16) < 10 ensures result == 0 stack(0) { return 0 }", "outside `p`"),
+            ("extern \"C\" fn f(p: &[u64; 2]) -> u64 requires p[0] < 0 ensures result == 0 stack(0) { return 0 }", "positive exclusive upper bound"),
+        ]:
+            with self.assertRaises(ode2_lower.Ode2LowerErr) as cm:
+                ode2_lower.lower_ode2_source(bad_clause, "bad.ode")
+            self.assertIn(want_err, str(cm.exception))
+
+        # Direct Lean `odeverify` refuses unknown run and out-of-range offset on `outbelow` (parity with verify2-rs)
+        import subprocess
+        odeverify_bin = os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "odeverify")
+        for stmt_extra, want_msg in [
+            ("outbelow otu 0 1 2", "unknown output run"),
+            ("outbelow out 8 1 2", "extends past its output run"),
+        ]:
+            with tempfile.TemporaryDirectory() as td:
+                sp_p = os.path.join(td, "s.stmt")
+                pf_p = os.path.join(td, "s.pf")
+                with open(sp_p, "w") as f:
+                    f.write(f"fn f\nmachine x86-64\narg out out 8\n{stmt_extra}\nstack 0\ni 0 1 .ret\n")
+                with open(pf_p, "w") as f:
+                    f.write("for f\n")
+                r = subprocess.run([odeverify_bin, os.path.join(ROOT, "core", "x86.tab"), sp_p, pf_p],
+                                   capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(want_msg, r.stdout + r.stderr)
+
     def test_21_derive_divmod_carry_chain_outbelow(self):
         # Regression for `prove.py:derive_divmod` Step 1 (`iters < 32`) + Step 2 (`min` unit-coeff
         # substitution order): a 5-limb 51-bit carry propagation chain storing all 5 words into an

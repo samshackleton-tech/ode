@@ -2196,7 +2196,7 @@ pub fn eval_table_expr(
                                     None
                                 }
                             }) {
-                                if oc + msz <= cnt {
+                                if oc.checked_add(msz).is_some_and(|end| end <= cnt) {
                                     for (rx, ro, rsz, rbd) in &ctx.fn_decl.reg_bounds {
                                         if rx == bnm && *ro == oc && *rsz == msz {
                                             st.facts.push(r_sub(&r_const(rbd - Int::one()), &acc));

@@ -321,6 +321,9 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
     out_caps = set()
     mut_caps = set()
     ro_bytes_caps = set()
+    out_bytes_caps = set()
+    cap_byte_lens = {}
+    cap_elem_bytes = {}
     out_bounds = []
     reg_bounds = []
 
@@ -370,8 +373,12 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
                     args.append((p.name, f"{n} u32"))
                 else:
                     args.append((p.name, f"{n * eb} bytes"))
+                    cap_byte_lens[p.name] = n * eb
+                    cap_elem_bytes[p.name] = eb
                     if b.mode == "ref":
                         ro_bytes_caps.add(p.name)
+                    elif b.mode == "out":
+                        out_bytes_caps.add(p.name)
                     al = max(p.ty.align, b.inner.align)
                     if al >= 2:
                         aligns.append((p.name, al))
@@ -404,6 +411,44 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
     ret_var = cd.ret.name if (cd.ret and cd.ret.name) else "result"
     ret_wbits = _type_width_bits(cd.ret.ty) if cd.ret else 64
 
+    def _extract_ocl_buf_bound(e, caps, kw):
+        if not (isinstance(e, BinExpr) and e.op in ("<", "<=")):
+            return None
+        lhs = e.lhs
+        nm = None
+        off_v = None
+        sz_v = None
+        if (
+            isinstance(lhs, CallExpr)
+            and isinstance(lhs.callee, FieldExpr)
+            and isinstance(lhs.callee.base, IdentExpr)
+            and lhs.callee.base.name in caps
+            and lhs.callee.field in ("u16", "u32", "u64")
+            and len(lhs.args) == 1
+        ):
+            nm = lhs.callee.base.name
+            off_v = eval_const_int(lhs.args[0], consts)
+            sz_v = {"u16": 2, "u32": 4, "u64": 8}[lhs.callee.field]
+        elif isinstance(lhs, IndexExpr) and isinstance(lhs.base, IdentExpr) and lhs.base.name in caps:
+            nm = lhs.base.name
+            idx_v = eval_const_int(lhs.idx, consts)
+            eb_v = cap_elem_bytes.get(nm, 1)
+            if idx_v is not None:
+                off_v = idx_v * eb_v
+                sz_v = eb_v
+        if nm is None:
+            return None
+        bd_v = eval_const_int(e.rhs, consts)
+        if bd_v is None or off_v is None or sz_v not in (1, 2, 4, 8):
+            raise OclErr(f"`{kw}` buffer bound on `{nm}` requires constant offset and bound")
+        eff_bd = bd_v + 1 if e.op == "<=" else bd_v
+        if eff_bd <= 0:
+            raise OclErr(f"`{kw}` buffer bound on `{nm}` must have a positive exclusive upper bound")
+        total_b = cap_byte_lens.get(nm, 0)
+        if off_v < 0 or off_v + sz_v > total_b:
+            raise OclErr(f"`{kw}` buffer bound `{nm}` at byte +{off_v} ({sz_v} B) exceeds buffer size {total_b} B")
+        return (nm, off_v, sz_v, eff_bd)
+
     for cl in cd.contracts:
         if cl.kind == "requires":
             for e in cl.items:
@@ -422,63 +467,19 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
                         if ([bufs, gran] not in [[b, g] for b, g in disjoint]):
                             disjoint.append((bufs, gran))
                         continue
-                if isinstance(e, BinExpr) and e.op in ("<", "<="):
-                    bd_v = eval_const_int(e.rhs, consts)
-                    if bd_v is not None:
-                        eff_bd = bd_v + 1 if e.op == "<=" else bd_v
-                        if eff_bd > 0:
-                            if (
-                                isinstance(e.lhs, CallExpr)
-                                and isinstance(e.lhs.callee, FieldExpr)
-                                and isinstance(e.lhs.callee.base, IdentExpr)
-                                and e.lhs.callee.base.name in ro_bytes_caps
-                                and e.lhs.callee.field in ("u16", "u32", "u64")
-                                and len(e.lhs.args) == 1
-                            ):
-                                off_v = eval_const_int(e.lhs.args[0], consts)
-                                if off_v is not None and off_v >= 0:
-                                    sz_v = {"u16": 2, "u32": 4, "u64": 8}[e.lhs.callee.field]
-                                    reg_bounds.append((e.lhs.callee.base.name, off_v, sz_v, eff_bd))
-                                    continue
-                            if (
-                                isinstance(e.lhs, IndexExpr)
-                                and isinstance(e.lhs.base, IdentExpr)
-                                and e.lhs.base.name in ro_bytes_caps
-                            ):
-                                off_v = eval_const_int(e.lhs.idx, consts)
-                                if off_v is not None and off_v >= 0:
-                                    reg_bounds.append((e.lhs.base.name, off_v, 1, eff_bd))
-                                    continue
+                rb = _extract_ocl_buf_bound(e, ro_bytes_caps, "requires")
+                if rb is not None:
+                    if rb not in reg_bounds:
+                        reg_bounds.append(rb)
+                    continue
                 asks.append(expr_to_tuple(e, env_types, consts, slice_len_map, 64, False))
         elif cl.kind == "ensures":
             for e in cl.items:
-                if isinstance(e, BinExpr) and e.op in ("<", "<="):
-                    bd_v = eval_const_int(e.rhs, consts)
-                    if bd_v is not None:
-                        eff_bd = bd_v + 1 if e.op == "<=" else bd_v
-                        if eff_bd > 0:
-                            if (
-                                isinstance(e.lhs, CallExpr)
-                                and isinstance(e.lhs.callee, FieldExpr)
-                                and isinstance(e.lhs.callee.base, IdentExpr)
-                                and e.lhs.callee.base.name in out_caps
-                                and e.lhs.callee.field in ("u16", "u32", "u64")
-                                and len(e.lhs.args) == 1
-                            ):
-                                off_v = eval_const_int(e.lhs.args[0], consts)
-                                if off_v is not None and off_v >= 0:
-                                    sz_v = {"u16": 2, "u32": 4, "u64": 8}[e.lhs.callee.field]
-                                    out_bounds.append((e.lhs.callee.base.name, off_v, sz_v, eff_bd))
-                                    continue
-                            if (
-                                isinstance(e.lhs, IndexExpr)
-                                and isinstance(e.lhs.base, IdentExpr)
-                                and e.lhs.base.name in out_caps
-                            ):
-                                off_v = eval_const_int(e.lhs.idx, consts)
-                                if off_v is not None and off_v >= 0:
-                                    out_bounds.append((e.lhs.base.name, off_v, 1, eff_bd))
-                                    continue
+                ob = _extract_ocl_buf_bound(e, out_bytes_caps, "ensures")
+                if ob is not None:
+                    if ob not in out_bounds:
+                        out_bounds.append(ob)
+                    continue
                 if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr):
                     ln = e.lhs.name
                     if ln == ret_var and cd.ret is not None and returns is None:

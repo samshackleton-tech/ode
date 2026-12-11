@@ -5015,10 +5015,14 @@ def wroteLeSum (facts : List Row) (wrote : List (Nat × Row × Row)) (w : Nat) (
 /-- Check every declared output-run field upper bound (`outbelow x off sz bd`) at return. -/
 def symOutBounds (ctx : Ctx) (s : Sym) : V Unit :=
   each (fun (x, off, sz, bd) =>
+    if !(ctx.contract.outs.any fun p => p.1 == x) then
+      refuse "outbelow names an unknown output run"
+    else
     each (fun (xrnw : (String × Nat × Nat) × Nat) =>
       let ((x', _, n), w) := xrnw
       if x' != x then pure ()
-      else if !(off + sz ≤ n) then pure ()
+      else if !(off + sz ≤ n) then
+        refuse "outbelow extends past its output run"
       else if !(sz = 1 ∨ sz = 2 ∨ sz = 4 ∨ sz = 8) then
         refuse "outbelow width must be 1, 2, 4, or 8"
       else
@@ -6867,11 +6871,15 @@ bounded via a tracked `FrameRun.bounds` entry or a known 8-byte (`s.frame`) / 1-
 def callRegBoundsOk (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : V Unit :=
   each (fun (xob : String × Nat × Nat × Nat) =>
     let (x, o, sz, bd) := xob
+    if !(c.bytesConsts.any fun p => p.1 == x) then
+      refuse "rbelow names an unknown read-only fixed buffer"
+    else
     each (fun (xrn : String × Nat × Nat) =>
       if xrn.1 != x then pure ()
       else
         let (_, r, n) := xrn
-        if !(o + sz ≤ n) then pure ()
+        if !(o + sz ≤ n) then
+          refuse "rbelow extends past its read-only fixed buffer"
         else
           match bytesConstPart ctx s r n with
           | some (x0, _, c0) =>

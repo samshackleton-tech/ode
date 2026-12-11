@@ -853,9 +853,14 @@ fn check_return_body(
         entail(&st_r.facts, &r_sub(&r_const(rb - Int::one()), &ret_r), stream)?;
     }
     for (ob_run, ob_off, ob_sz, ob_bd) in &ctx.fn_decl.out_bounds {
+        let mut matched = false;
         for (o_nm, _o_reg, o_n) in &ctx.outs_list {
-            if o_nm != ob_run || ob_off + ob_sz > *o_n {
+            if o_nm != ob_run {
                 continue;
+            }
+            matched = true;
+            if !ob_off.checked_add(*ob_sz).is_some_and(|end| end <= *o_n) {
+                return Err("outbelow extends past its output run".to_string());
             }
             if !matches!(ob_sz, 1 | 2 | 4 | 8) {
                 return Err("outbelow width must be 1, 2, 4, or 8".to_string());
@@ -892,6 +897,9 @@ fn check_return_body(
                     return Err("an output field bound (`outbelow`) was not shown at return".to_string());
                 }
             }
+        }
+        if !matched {
+            return Err("outbelow names an unknown output run".to_string());
         }
     }
     if let Some(ref ret_e) = ctx.fn_decl.returns {
@@ -2705,6 +2713,32 @@ i 8 12 .ret
         let gen_some = generalize_state(&ctx, &pl, &first);
         assert!(gen_some.wrote.is_empty());
         assert!(gen_some.range.is_none());
+    }
+
+    #[test]
+    fn refuses_malformed_outbelow_and_rbelow_clauses() {
+        // 1. Parser rejects u64::MAX offset overflow on outbelow / rbelow instead of panicking or wrapping.
+        let overflow_out = "fn f\nmachine x86-64\narg out out 8\noutbelow out 18446744073709551615 1 2\nstack 0\ni 0 1 .ret\n";
+        assert!(parse_statement_str(overflow_out).is_err());
+        let overflow_reg = "fn f\nmachine x86-64\narg p bytes_const 8\nrbelow p 18446744073709551615 1 2\nstack 0\ni 0 1 .ret\n";
+        assert!(parse_statement_str(overflow_reg).is_err());
+
+        // 2. Return check refuses misspelled run name and out-of-range offset (never silently skips).
+        let base_stmt = |extra: &str| {
+            format!(
+                "fn f\nmachine x86-64\narg out out 8\n{extra}\nstack 0\ni 0 1 .ret\n"
+            )
+        };
+        let tab = x86_table();
+        let pf = parse_proof_str("for f\n").expect("pf");
+        for (label, extra, want) in [
+            ("unknown_run", "outbelow otu 0 1 2", "unknown output run"),
+            ("past_end", "outbelow out 8 1 2", "extends past its output run"),
+        ] {
+            let st = parse_statement_str(&base_stmt(extra)).expect(label);
+            let err = verify_statement(&tab, &st, &pf).expect_err(label);
+            assert!(err.contains(want), "{label}: expected `{want}`, got: {err}");
+        }
     }
 }
 
