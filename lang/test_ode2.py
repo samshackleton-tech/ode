@@ -1465,8 +1465,76 @@ extern "C" fn range_equiv_hetero_struct(out: &out Pair2, x: u64)
     let b = x + 7
     write_pair(out, a, b)
 }
+// Path 8: 2-hop user-defined forwarding `spec fn` aliases pre-collapsed by `fwd_wraps`
+spec fn real_a(s: &[u8], n: nat) -> nat { if n >= 8 && s[0] == 9 { 1 } else { 0 } }
+spec fn real_b(s: &[u8], n: nat) -> nat { if n >= 8 && s[1] == 8 { 1 } else { 0 } }
+spec fn real_c(s: &[u8], n: nat) -> nat { if n >= 8 && s[2] == 7 { 1 } else { 0 } }
+spec fn real_d(s: &[u8], n: nat) -> nat { if n >= 8 && s[3] == 6 { 1 } else { 0 } }
+
+spec fn alias_a(s: &[u8]) -> nat { real_a(s, s.len) }
+spec fn alias_b(s: &[u8]) -> nat { real_b(s, s.len) }
+spec fn alias_c(s: &[u8]) -> nat { real_c(s, s.len) }
+spec fn alias_d(s: &[u8]) -> nat { real_d(s, s.len) }
+
+spec fn deep_check(s: &[u8], n: nat) -> nat {
+    if real_a(s, n) == 1 && real_b(s, n) == 1 && real_c(s, n) == 1 && real_d(s, n) == 1 { 11 } else { 22 }
+}
+
+spec fn outer_check(s: &[u8], n: nat) -> nat {
+    deep_check(s, n)
+}
+
+fn find_a(s: &[trace u8]) -> trace u64<0..2>
+    ensures result == alias_a(s)
+    stack(32)
+{
+    if s.len >= 8 { if s[0] == 9 { return 1 } }
+    return 0
+}
+
+fn find_b(s: &[trace u8]) -> trace u64<0..2>
+    ensures result == alias_b(s)
+    stack(32)
+{
+    if s.len >= 8 { if s[1] == 8 { return 1 } }
+    return 0
+}
+
+fn find_c(s: &[trace u8]) -> trace u64<0..2>
+    ensures result == alias_c(s)
+    stack(32)
+{
+    if s.len >= 8 { if s[2] == 7 { return 1 } }
+    return 0
+}
+
+fn find_d(s: &[trace u8]) -> trace u64<0..2>
+    ensures result == alias_d(s)
+    stack(32)
+{
+    if s.len >= 8 { if s[3] == 6 { return 1 } }
+    return 0
+}
+
+extern "C" fn fwd_alias_wrapper(s: &[trace u8]) -> trace u64
+    ensures result == outer_check(s, s.len)
+    stack(128)
+{
+    let a = find_a(s)
+    let b = find_b(s)
+    let c = find_c(s)
+    let d = find_d(s)
+    if a == 1 {
+        if b == 1 {
+            if c == 1 {
+                if d == 1 { return 11 }
+            }
+        }
+    }
+    return 22
+}
 """
-        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop", "chain_status_len", "range_equiv_per_field_loop", "range_equiv_hetero_struct"):
+        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop", "chain_status_len", "range_equiv_per_field_loop", "range_equiv_hetero_struct", "fwd_alias_wrapper"):
             with self.subTest(entry=entry):
                 _pack_both(src, entry)
 

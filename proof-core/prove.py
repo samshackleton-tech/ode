@@ -1848,8 +1848,14 @@ class Prover:
                             and not r[1].startswith("__ode2_elem_")
                             and r[0] in near_goal_idxs and r[0] not in opened_wraps
                         ][:24]
+                        fwd_wraps = [
+                            (r[0], True, False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
+                            if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
+                            and not r[1].startswith("__ode2_elem_")
+                            and r[0] not in near_goal_idxs and r[0] not in opened_wraps
+                        ][:16]
                         did_one = False
-                        for hk, is_wrap, is_near, is_elem in elem_wraps + hyps + near_wraps:
+                        for hk, is_wrap, is_near, is_elem in elem_wraps + hyps + near_wraps + fwd_wraps:
                             p_try = proof + [f"t open {hk}"]
                             nxt = parse_reply(self.ask(p_try))
                             ok_h = True
@@ -1894,7 +1900,7 @@ class Prover:
                                 return p_try
                             keep_collapse = (
                                 ok_h and nxt.is_need("spec") and (
-                                    (is_elem or bool(nxt.carry_ks) or nxt.count > count) if is_wrap
+                                    (is_elem or bool(nxt.carry_ks) or (nxt.count > count and (is_near or nxt.held == held))) if is_wrap
                                     else (nxt.count == count and nxt.held > held)
                                 )
                             )
