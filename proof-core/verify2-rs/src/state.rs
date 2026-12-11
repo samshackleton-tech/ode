@@ -32,7 +32,7 @@ pub enum SpecVal {
     Buf(String),
     Out(String),
     Slice(String, Row, Row),
-    Seq(usize, String, Vec<Option<SpecVal>>),
+    Seq(usize, String, Vec<Option<SpecVal>>, usize),
     Call(String, Vec<SpecVal>),
 }
 

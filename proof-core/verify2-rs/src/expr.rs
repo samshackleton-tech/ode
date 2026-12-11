@@ -730,8 +730,8 @@ fn eval_sexpr_mode(
                             }
                             return Ok((SpecVal::Row(slen.clone()), None));
                         }
-                        SpecVal::Seq(len, _, _) => {
-                            return Ok((SpecVal::Row(r_const_u64(*len as u64)), None));
+                        SpecVal::Seq(len, _, _, eb) => {
+                            return Ok((SpecVal::Row(r_const_u64((*len * *eb) as u64)), None));
                         }
                         _ => {}
                     }
@@ -775,16 +775,67 @@ fn eval_sexpr_mode(
             let (idx_raw, idx_byte) =
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
             let idx = as_num_with(ctx, idx_raw, idx_byte, env, st, stream.as_deref_mut(), 8, hold_ok)?;
-            if let SpecVal::Seq(len, f_nm, sargs) = &bv {
+            if let SpecVal::Seq(len, f_nm, sargs, eb) = &bv {
+                let total = *len * *eb;
                 if let Some(ref mut strm) = stream {
                     entail(&st.facts, &idx, strm)?;
-                    entail(&st.facts, &r_sub(&r_const_i64(*len as i64 - 1), &idx), strm)?;
+                    entail(&st.facts, &r_sub(&r_const_i64(total as i64 - 1), &idx), strm)?;
                 }
-                let args: Vec<SpecVal> = sargs
-                    .iter()
-                    .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(idx.clone())))
-                    .collect();
-                return Ok((SpecVal::Call(f_nm.clone(), args), Some(Int::from(256u32))));
+                if *eb == 1 {
+                    let args: Vec<SpecVal> = sargs
+                        .iter()
+                        .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(idx.clone())))
+                        .collect();
+                    return Ok((SpecVal::Call(f_nm.clone(), args), Some(Int::from(256u32))));
+                } else if matches!(*eb, 2 | 4 | 8) {
+                    let mi = Int::from(*eb as i64);
+                    let mut q_v = Vec::new();
+                    let mut r_v = Vec::new();
+                    for &(vi, ref c) in &idx.v {
+                        if let Some(qv) = div_exact_pos(c, &mi) {
+                            if !qv.is_zero() {
+                                q_v.push((vi, qv));
+                            }
+                        } else if !c.is_zero() {
+                            r_v.push((vi, c.clone()));
+                        }
+                    }
+                    let q_row = Row { c: div_floor_pos(&idx.c, &mi), v: q_v };
+                    let rem_row = Row { c: rem_floor_pos(&idx.c, &mi), v: r_v };
+                    let lane_opt = if rem_row.v.is_empty() {
+                        rem_row.c.to_i64()
+                    } else {
+                        None
+                    };
+                    let Some(lane) = lane_opt.filter(|&l| 0 <= l && l < (*eb as i64)) else {
+                        return Err("a byte of a strided local buffer requires a constant byte lane".to_string());
+                    };
+                    let args: Vec<SpecVal> = sargs
+                        .iter()
+                        .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(q_row.clone())))
+                        .collect();
+                    let bound = pow2((8 * *eb) as u32);
+                    let v_row = as_num_with(
+                        ctx,
+                        SpecVal::Call(f_nm.clone(), args),
+                        Some(bound),
+                        env,
+                        st,
+                        stream.as_deref_mut(),
+                        8,
+                        true,
+                    )?;
+                    let m256 = Int::from(256u32);
+                    let mut cur = v_row;
+                    let mut byte_r = r_const_i64(0);
+                    for _ in 0..=(lane as usize) {
+                        let (q, r) = quot_rem(&cur, &m256, st, true);
+                        cur = q;
+                        byte_r = r;
+                    }
+                    return Ok((SpecVal::Row(byte_r), None));
+                }
+                return Err("a byte of what is no run of bytes".to_string());
             }
             if let SpecVal::Slice(buf, off, slen) = &bv {
                 if let Some(bl) = ctx.buf_len.get(buf) {
@@ -3301,6 +3352,13 @@ pub fn wrote_elem_at(
 }
 
 /// Verify `count` consecutive output elements (`elem_bytes` little-endian bytes each) in `run_name`
+pub fn has_seq_held(st: &SymState) -> bool {
+    held_values(st).iter().any(|(c, _)| {
+        matches!(c, SpecVal::Call(_, args) if args.iter().any(|a| matches!(a, SpecVal::Seq(..))))
+    })
+}
+
+/// Verify `count` consecutive elements (each `elem_bytes` little-endian bytes) of `run_name`
 /// starting at element index `start` against the body `body` of an `(each body x_var 0 hi)` definition.
 pub fn filled_bytes(
     ctx: &FnCtx<'_>,
@@ -3311,6 +3369,7 @@ pub fn filled_bytes(
     body: &SExpr,
     start: &Row,
     elem_bytes: usize,
+    use_spec: bool,
     count: usize,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
@@ -3328,8 +3387,32 @@ pub fn filled_bytes(
         let mut benv: HashMap<String, SpecVal> =
             params.iter().cloned().zip(vs.iter().cloned()).collect();
         benv.insert(x_var.to_string(), SpecVal::Row(here));
-        let ev_row = eval_sexpr_num(ctx, body, &benv, st, Some(stream))?;
-        entail_eq(&st.facts, &ev_row, &b_val, stream)?;
+        let (raw_v, raw_hi) = eval_sexpr_mode(ctx, body, &benv, st, Some(stream), false)?;
+        match raw_v {
+            SpecVal::Row(ev_row) => {
+                entail_eq(&st.facts, &ev_row, &b_val, stream)?;
+            }
+            SpecVal::Call(f_nm, cargs) => {
+                if use_spec {
+                    expand_eq(ctx, &SpecVal::Call(f_nm, cargs), &SpecVal::Row(b_val), st, stream)?;
+                } else {
+                    let ev_row = as_num_with(
+                        ctx,
+                        SpecVal::Call(f_nm, cargs),
+                        raw_hi,
+                        &benv,
+                        st,
+                        Some(stream),
+                        8,
+                        false,
+                    )?;
+                    entail_eq(&st.facts, &ev_row, &b_val, stream)?;
+                }
+            }
+            _ => {
+                return Err("a number is expected (or a use of a definition whose value is held)".to_string());
+            }
+        }
     }
     Ok(())
 }
@@ -3394,7 +3477,7 @@ pub fn range_shown(
     }
     let count = k.to_usize().unwrap();
     let start = if pw.from_start { base } else { lo_val };
-    filled_bytes(ctx, &pw.run_name, params, &vs, x_var, body, &start, eb, count, st, stream)
+    filled_bytes(ctx, &pw.run_name, params, &vs, x_var, body, &start, eb, false, count, st, stream)
 }
 
 pub fn suppose_range(

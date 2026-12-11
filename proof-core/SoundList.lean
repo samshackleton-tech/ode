@@ -498,9 +498,9 @@ theorem wroteElemAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
         rfl
 
 theorem filled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} {x : String}
-    {b : SExpr} {w : Nat} {lo : Row} {eb : Nat} {name : String} {r n : Nat} (hw : ctx.contract.outs[w]? = some (name, r, n)) :
+    {b : SExpr} {w : Nat} {lo : Row} {eb : Nat} {useSpec : Bool} {name : String} {r n : Nat} (hw : ctx.contract.outs[w]? = some (name, r, n)) :
     ∀ (count k : Nat) {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State},
-    filled ctx env x b w lo eb k count s items = .ok (s', rest) → Holds ctx s0 ρ s st → WF ctx s →
+    filled ctx env x b w lo eb useSpec k count s items = .ok (s', rest) → Holds ctx s0 ρ s st → WF ctx s →
     EnvB s.nvars env → EnvV ctx s0 ρ env → bounded s.nvars lo → (eb > 0) → (0 ≤ ev ρ lo) →
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧
       ∀ t, t < count → Value ctx.defs ((x, .int (ev ρ' lo + ((k + t : Nat) : Int))) :: semEnv ctx s0 ρ' env) b
@@ -534,13 +534,63 @@ theorem filled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
         · trivial
         · exact hv nv m
       obtain ⟨ρ1, c1, sem1, bd1, rv1⟩ := seval_sound_v E _ b e1 H wf hb' hv'
-      obtain ⟨⟨v, s2⟩, r2, e2, h⟩ := V.bind_ok h
-      obtain ⟨ρ2, c2, sem2, _⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf e2 sem1 bd1 rv1
-      obtain ⟨_, r3, g1, h⟩ := V.bind_ok h
-      obtain ⟨_, r4, g2, h⟩ := V.bind_ok h
-      have g1 := entail_sound g1 ρ2 c2.holds.facts
-      have g2 := entail_sound g2 ρ2 c2.holds.facts
-      simp only [ev_sub] at g1 g2
+      dsimp only at h
+      have hstep : ∃ s2 ρ2 r2, Carried ctx s0 ρ1 s1 ρ2 s2 st ∧
+          Value ctx.defs (semEnv ctx s0 ρ1 ((x, SVal.lin here) :: env)) b (.int (ev ρ val)) ∧
+          filled ctx env x b w lo eb useSpec (k + 1) count s2 r2 = .ok (s', rest) := by
+        cases res with
+        | val v0 =>
+          cases v0 with
+          | lin v =>
+            simp only at h
+            obtain ⟨_, _, g1, h1⟩ := V.bind_ok h
+            obtain ⟨_, _, g2, h2⟩ := V.bind_ok h1
+            obtain ⟨s2, r2, ep, hf⟩ := V.bind_ok h2
+            have hp := V.pure_ok ep
+            injection hp with hs2 _; subst hs2
+            have g1 := entail_sound g1 ρ1 c1.holds.facts
+            have g2 := entail_sound g2 ρ1 c1.holds.facts
+            simp only [ev_sub] at g1 g2
+            have eval_eq : ev ρ1 val = ev ρ val := (ev_agree bval c1.agree).symm
+            have hv_eq : ev ρ1 v = ev ρ val := by omega
+            refine ⟨s2, ρ1, r2, Carried.here c1.holds c1.wf, ?_, hf⟩
+            simpa only [SRes.sem, semv, hv_eq] using sem1
+          | region _ | slice _ _ _ | bool _ | seq _ _ _ _ =>
+            simp only at h
+            obtain ⟨_, _, er, _⟩ := V.bind_ok h
+            exact (refuse_ok er).elim
+        | tail c hi =>
+          simp only at h
+          split at h
+          · obtain ⟨s2, r2, eg, hf⟩ := V.bind_ok h
+            obtain ⟨ρ2, c2, hcv2⟩ := specGoal_sound E 32 eg c1.holds c1.wf ⟨bd1, bounded_mono c1.mono bval⟩ rv1
+            refine ⟨s2, ρ2, r2, c2, ?_, hf⟩
+            have hcv1 : CallValue ctx s0 ρ1 c (.int (ev ρ val)) := by
+              have hval_eq : ev ρ2 val = ev ρ val := (ev_agree bval (c1.then c2).agree).symm
+              simp only [SFact.holds] at hcv2
+              rw [hval_eq] at hcv2
+              exact (CallValue_agree bd1 c2.agree _).mpr hcv2.2
+            exact (sem1.1 (.int (ev ρ val))).mpr hcv1
+          · obtain ⟨⟨v, s2'⟩, _, en, h1⟩ := V.bind_ok h
+            obtain ⟨ρ2, c2, sem2, _⟩ := numberV_sound (opener_sound E DEEP) c1.holds c1.wf en sem1 bd1 rv1
+            obtain ⟨_, _, g1, h2⟩ := V.bind_ok h1
+            obtain ⟨_, _, g2, h3⟩ := V.bind_ok h2
+            obtain ⟨s2, r2, ep, hf⟩ := V.bind_ok h3
+            have hp := V.pure_ok ep
+            injection hp with hs2 _; subst hs2
+            have g1 := entail_sound g1 ρ2 c2.holds.facts
+            have g2 := entail_sound g2 ρ2 c2.holds.facts
+            simp only [ev_sub] at g1 g2
+            have eval_eq : ev ρ2 val = ev ρ val := (ev_agree bval (c1.then c2).agree).symm
+            have hv_eq : ev ρ2 v = ev ρ val := by omega
+            refine ⟨s2, ρ2, r2, c2, ?_, hf⟩
+            rw [hv_eq] at sem2
+            exact sem2
+        | list _ | bit _ =>
+          simp only at h
+          obtain ⟨_, _, er, _⟩ := V.bind_ok h
+          exact (refuse_ok er).elim
+      obtain ⟨s2, ρ2, r2, c2, sem, h⟩ := hstep
       have c12 := c1.then c2
       have hlo2 : 0 ≤ ev ρ2 lo := by rw [← ev_agree bl c12.agree]; exact hlo0
       obtain ⟨ρ3, c3, rest3⟩ := filled_sound E hw count (k + 1) h c2.holds c2.wf (hb.mono c12.mono) (hv.agree hb c12.agree) (bounded_mono c12.mono bl) heb0 hlo2
@@ -553,7 +603,6 @@ theorem filled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
         rw [e] at this
         exact this
       | zero =>
-        have sem : Value ctx.defs (semEnv ctx s0 ρ1 ((x, SVal.lin here) :: env)) b (.int (ev ρ2 v)) := sem2
         have c23 := c2.then c3
         have envE : semEnv ctx s0 ρ1 ((x, SVal.lin here) :: env) =
             (x, Val.int (ev ρ3 lo + ((k + 0 : Nat) : Int))) :: semEnv ctx s0 ρ3 env := by
@@ -565,8 +614,6 @@ theorem filled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
           rfl
         rw [envE] at sem
         have el := ev_agree bl (c12.then c3).agree
-        have eval_eq : ev ρ2 val = ev ρ val := (ev_agree bval c12.agree).symm
-        have hv_eq : ev ρ2 v = ev ρ val := by omega
         have hbo : (ev ρ byteOff).toNat = (ev ρ3 lo + ((k + 0 : Nat) : Int)).toNat * eb := by
           have hhere_eq : ev ρ here = ev ρ3 lo + ((k + 0 : Nat) : Int) := by
             simp only [here, ev_add, ev_const, Nat.add_zero, el]
@@ -580,7 +627,7 @@ theorem filled_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
             have : (eb : Int) * (ev ρ3 lo + ((k + 0 : Nat) : Int)) = (((ev ρ3 lo + ((k + 0 : Nat) : Int)).toNat * eb : Nat) : Int) := by
               rw [Nat.mul_comm, Int.natCast_mul, Int.toNat_of_nonneg hnn]
             rw [this, Int.toNat_natCast]
-        rw [hv_eq, hev_val, hbo] at sem
+        rw [hev_val, hbo] at sem
         exact sem
 
 /-- Semantic relation: `e` in `env` resolves through `0..` forwarding definition calls to `(f', vs')`
@@ -898,7 +945,7 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
         cases hfs : rg.fromStart <;> simp only [hfs, Bool.false_eq_true, ↓reduceIte] at hg ⊢
         · simp only [ev_sub, ev_const] at hg; omega
         · simp only [ev_sub, ev_const] at hg; omega
-      obtain ⟨name', r', n', params', x', b', hi', q1, q2, heb', q3, q4, q5⟩ :=
+      obtain ⟨name', r', n', params', x', b', hi', q1, q2, heb', q3, q4, _, q5⟩ :=
         RangeHolds.agree (wf.range _ hrange).1 (wf.range _ hrange).2 c15.agree (H.range _ hrange)
       rw [← hww, hw] at q1
       injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
@@ -1110,7 +1157,7 @@ private theorem bumpFresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
 private theorem checkRangeArgsNonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
     (H : Holds ctx s0 ρ s st) :
     ∀ {args : List SVal} {it rest : Items}, checkRangeArgsNonneg s args it = .ok ((), rest) →
-      ∀ a ∈ args, match a with | .lin r => 0 ≤ ev ρ r | .seq _ _ _ => False | _ => True
+      ∀ a ∈ args, match a with | .lin r => 0 ≤ ev ρ r | _ => True
   | [], _, _, _, _, hm => nomatch hm
   | a :: restArgs, it, rest, h, x, hx => by
     unfold checkRangeArgsNonneg at h
@@ -1128,11 +1175,7 @@ private theorem checkRangeArgsNonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat �
         · have h32 : isWord32 s r = true := by revert hw32; cases isWord32 s r <;> simp
           exact (isWord32_sound H h32).1
         · exact checkRangeArgsNonneg_sound H h x hx
-    | seq _ _ _ =>
-      simp only at h
-      obtain ⟨_, _, h1, _⟩ := V.bind_ok h
-      exact (refuse_ok h1).elim
-    | region _ | slice _ _ _ | bool _ =>
+    | region _ | slice _ _ _ | bool _ | seq _ _ _ _ =>
       simp only at h
       rcases List.mem_cons.mp hx with rfl | hx
       · trivial
@@ -1188,7 +1231,7 @@ theorem symEnsureRangeEquiv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
           simp only [ev_sub, ev_const] at this; omega
         have hrg_b := wf.range rg hrange
         have hrg2 := RangeHolds.agree hrg_b.1 hrg_b.2 c12.agree (H.range rg hrange)
-        obtain ⟨name', r', n', paramsR', xR', bR', hiR', q1, q2, heb', q3, q4, q5⟩ := hrg2
+        obtain ⟨name', r', n', paramsR', xR', bR', hiR', q1, q2, heb', q3, q4, qvalid, q5⟩ := hrg2
         rw [hrgw, hw] at q1
         injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
         subst q1 qn
@@ -1227,10 +1270,8 @@ theorem symEnsureRangeEquiv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
                 intro kv hkv
                 rcases List.mem_cons.mp hkv with rfl | hkv
                 · trivial
-                · have ha := hnnAll kv.2 (mem_zip_right hkv)
-                  cases hkv2 : kv.2 with
-                  | seq _ _ _ => simp [hkv2] at ha
-                  | _ => simp [SVal.valid]
+                · have hvm := mem_zip_right hkv
+                  exact (SVal.valid_agree (SVal.bounded_mono c12.mono (hrg_b.2 kv.2 hvm)) ag1).mp (qvalid kv.2 hvm)
               have hnnR : EnvNonneg (semEnv ctx s0 ρ3 ((xR, .lin (Lin.var s2.nvars)) :: paramsR.zip rg.args)) := by
                 intro kv hkv
                 simp only [semEnv, List.map, List.mem_cons] at hkv
@@ -1248,7 +1289,7 @@ theorem symEnsureRangeEquiv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
                   | region _ => simp only [semv]; split <;> exact Val.nonneg_bytes _
                   | slice _ _ _ => simp only [semv]; split <;> exact Val.nonneg_bytes _
                   | bool _ => trivial
-                  | seq _ _ _ => exact hnn.elim
+                  | seq _ _ _ _ => exact Val.nonneg_bytes _
               have hsemR_eq : semEnv ctx s0 ρ3 ((xR, .lin (Lin.var s2.nvars)) :: paramsR.zip rg.args) =
                   (xR, .int j) :: paramsR.zip (rg.args.map (semv ctx s0 ρ2)) := by
                 simp only [semEnv, List.map, semv, ev_var, ρ3, ↓reduceIte]

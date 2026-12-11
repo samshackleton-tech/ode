@@ -4843,8 +4843,8 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     rw [load_store_other _ _ _ _ _ _ (by omega)]
     exact hfrv k hk
   range rg hrg := by
-    obtain ⟨name, r, n, params, bx, bb, hi, g1, g2, heb, g3, g4, g5⟩ := H.range rg hrg
-    refine ⟨name, r, n, params, bx, bb, hi, g1, g2, heb, g3, g4, fun j hj1 hj2 => ?_⟩
+    obtain ⟨name, r, n, params, bx, bb, hi, g1, g2, heb, g3, g4, gv, g5⟩ := H.range rg hrg
+    refine ⟨name, r, n, params, bx, bb, hi, g1, g2, heb, g3, g4, gv, fun j hj1 hj2 => ?_⟩
     have hs := E.stack
     have ho := (E.out (List.mem_of_getElem? g1)).2
     have hbound : j * rg.elemBytes + rg.elemBytes ≤ hi * rg.elemBytes := by
@@ -4977,8 +4977,8 @@ theorem Holds.writeB {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
     rw [load_store_other _ _ _ _ _ _ (by omega)]
     exact hfrv k hk
   range rg hrg := by
-    obtain ⟨name, r, n, params, bx, bb, hi, g1, g2, heb, g3, g4, g5⟩ := H.range rg hrg
-    refine ⟨name, r, n, params, bx, bb, hi, g1, g2, heb, g3, g4, fun j hj1 hj2 => ?_⟩
+    obtain ⟨name, r, n, params, bx, bb, hi, g1, g2, heb, g3, g4, gv, g5⟩ := H.range rg hrg
+    refine ⟨name, r, n, params, bx, bb, hi, g1, g2, heb, g3, g4, gv, fun j hj1 hj2 => ?_⟩
     have hs := E.stack
     have ho := (E.out (List.mem_of_getElem? g1)).2
     have hbound : j * rg.elemBytes + rg.elemBytes ≤ hi * rg.elemBytes := by
@@ -5133,8 +5133,8 @@ theorem Holds.writeOut {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     exact hfrv k hk
   vecIntact := H.vecIntact
   range rg hr := by
-    obtain ⟨name', r', n', params, y, b, hi, g1, g2, heb, g3, g4, g5⟩ := H.range rg hr
-    refine ⟨name', r', n', params, y, b, hi, g1, g2, heb, g3, g4, fun j lo hj => ?_⟩
+    obtain ⟨name', r', n', params, y, b, hi, g1, g2, heb, g3, g4, gv, g5⟩ := H.range rg hr
+    refine ⟨name', r', n', params, y, b, hi, g1, g2, heb, g3, g4, gv, fun j lo hj => ?_⟩
     show Value ctx.defs _ b (.int (load (store st.mem a x 1) (s0.reg r' + j * rg.elemBytes) rg.elemBytes))
     have hbound : j * rg.elemBytes + rg.elemBytes ≤ hi * rg.elemBytes := by
       have := Nat.mul_le_mul_right rg.elemBytes (Nat.succ_le_of_lt hj); rw [Nat.succ_mul] at this; exact this

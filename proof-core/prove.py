@@ -1800,31 +1800,31 @@ class Prover:
                     near_goal_idxs = _parse_spec_near_goal(lines)
                     for _pass in range(28):
                         hyps = [
-                            (r[0], False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
+                            (r[0], False, False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 0 and r[3] == 0 and r[5] == 0
                         ]
                         near_wraps = [
-                            (r[0], True, True) for r in sorted(spec_meta, key=lambda r: -r[0])
+                            (r[0], True, True, r[1].startswith("__ode2_elem_")) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 0 and r[3] == 1 and r[4] == 0 and r[5] == 0
-                            and r[0] in near_goal_idxs and (count - 1 - r[0]) not in opened_wraps
+                            and r[0] in near_goal_idxs and r[0] not in opened_wraps
                         ][:24]
                         other_wraps = [
-                            (r[0], True, False) for r in sorted(spec_meta, key=lambda r: -r[0])
+                            (r[0], True, False, True) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 0 and r[3] == 1
                             and r[1].startswith("__ode2_elem_")
-                            and r[0] not in near_goal_idxs and (count - 1 - r[0]) not in opened_wraps
+                            and r[0] not in near_goal_idxs and r[0] not in opened_wraps
                         ][:16]
                         wraps = near_wraps + other_wraps
                         did_one = False
-                        for hk, is_wrap, is_near in hyps + wraps:
+                        for hk, is_wrap, is_near, is_elem in hyps + wraps:
                             p_try = proof + [f"t open {hk}"]
                             nxt = parse_reply(self.ask(p_try))
                             ok_h = True
-                            for _ in range(20):
+                            for _ in range(40):
                                 if not nxt.is_need(): break
                                 nw = nxt.need_kind
                                 if nw == "spec": break
-                                if nw == "held" and is_near:
+                                if nw == "held" and (is_near or is_elem):
                                     has_m = any(l.startswith("m") for l in nxt.lines)
                                     hks = list(nxt.held_matches) if has_m else list(range(nxt.count))
                                     fm = next(self._iter_held_matches(p_try, hks), None)
@@ -1861,13 +1861,13 @@ class Prover:
                                 return p_try
                             keep_collapse = (
                                 ok_h and nxt.is_need("spec") and (
-                                    (bool(nxt.carry_ks) or nxt.count > count) if is_wrap
+                                    (is_elem or bool(nxt.carry_ks) or nxt.count > count) if is_wrap
                                     else (nxt.count == count and nxt.held > held)
                                 )
                             )
                             if keep_collapse:
                                 if is_wrap:
-                                    opened_wraps.add(count - 1 - hk)
+                                    opened_wraps.add(hk)
                                 proof = p_try
                                 rep = nxt
                                 lines = rep.lines

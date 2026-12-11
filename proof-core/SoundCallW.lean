@@ -4786,19 +4786,23 @@ private theorem keyToSVal_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s :
           rfl
   | wbytes ids =>
     simp only [keyToSVal] at h
-    cases hfrf : s.frameRuns.find? (fun fr => fr.elemBytes == 1 && fr.len == 4 * ids.length && frameRunIds s fr.off (fr.len / 4) 0 == some ids) with
+    cases hfrf : s.frameRuns.find? (fun fr => fr.byteLen == 4 * ids.length && frameRunIds s fr.off (fr.byteLen / 4) 0 == some ids) with
     | none => simp only [hfrf] at h; cases h
     | some fr =>
       simp only [hfrf, Option.some.injEq] at h; subst h
       have hmem := List.mem_of_find?_eq_some hfrf
       have hpred := List.find?_some hfrf
       simp only [Bool.and_eq_true, beq_iff_eq] at hpred
-      obtain ⟨⟨heb1, hlen⟩, hfri⟩ := hpred
-      obtain ⟨hfr1, hfr2, _, hfr_valid, hfr_val⟩ := H.frameRuns fr hmem
-      have hvalid : SVal.valid ctx s0 ρ (.seq fr.len fr.f fr.args) := by
-        refine ⟨SVal.validArgs_iff.mpr hfr_valid, fun k hk => ⟨(st.mem ((s0.reg RSP : Int) + fr.off + k).toNat).val, (st.mem _).isLt, ?_⟩⟩
+      obtain ⟨hblen, hfri⟩ := hpred
+      obtain ⟨hfr1, hfr2, heb_or, hfr_valid, hfr_val⟩ := H.frameRuns fr hmem
+      have heb_pos : 0 < fr.elemBytes := by rcases heb_or with h1 | h1 | h1 | h1 <;> omega
+      have hpow : 256 ^ fr.elemBytes = 2 ^ (8 * fr.elemBytes) := by
+        rw [show (256 : Nat) = 2 ^ 8 by decide, ← Nat.pow_mul]
+      have hvalid : SVal.valid ctx s0 ρ (.seq fr.len fr.f fr.args fr.elemBytes) := by
+        refine ⟨heb_or, SVal.validArgs_iff.mpr hfr_valid, fun k hk =>
+          ⟨load st.mem ((s0.reg RSP : Int) + fr.off + (k * fr.elemBytes : Nat)).toNat fr.elemBytes,
+           hpow ▸ load_lt_pow256 st.mem _ _, ?_⟩⟩
         have hv := hfr_val k hk
-        simp only [heb1, Nat.mul_one, load, Nat.mul_zero, Nat.add_zero] at hv
         unfold CallValue FrameRun.callAt at hv
         cases hfd : findDef ctx.defs fr.f with
         | none => rw [hfd] at hv; exact hv
@@ -4809,7 +4813,7 @@ private theorem keyToSVal_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s :
           rw [List.map_map]
           exact List.map_congr_left fun oa _ => by cases oa <;> simp [semv]
       refine ⟨SVal.boundedArgs_iff.mpr (wf.frameRuns fr hmem), hvalid, ?_⟩
-      obtain ⟨hids_len, hwords⟩ := frameRunIds_sound H wf hst fr.off (fr.len / 4) 0 hfri
+      obtain ⟨hids_len, hwords⟩ := frameRunIds_sound H wf hst fr.off (fr.byteLen / 4) 0 hfri
       have hwb := wordBytes_range st.mem (ids.map (den (inpOf ctx s0) ρ s.terms)) ((s0.reg RSP : Int) + fr.off).toNat
         (fun j hj bb hbb => by
           have hj' : j < ids.length := by simpa using hj
@@ -4819,18 +4823,26 @@ private theorem keyToSVal_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s :
           rw [haddr] at hld
           rw [getD_of_lt _ _ hj, List.getElem_map, ← getD_of_lt _ _ hj', ← hld]
           exact (load4_byteAt st.mem _ bb hbb (fun _ _ => Fin.isLt _)).symm)
-      rw [List.length_map, ← hlen] at hwb
+      have hlen_eq : fr.len * fr.elemBytes = 4 * ids.length := hblen
+      rw [List.length_map, ← hlen_eq] at hwb
       simp only [semv, Val.bytes, Key.val, List.map_map, ← hwb]
       congr 1
       apply List.map_congr_left
       intro k hk
       have hk' := List.mem_range.mp hk
-      have hv := hfr_val k hk'
-      simp only [heb1, Nat.mul_one, load, Nat.mul_zero, Nat.add_zero] at hv
+      have hq_lt : k / fr.elemBytes < fr.len :=
+        Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hk')
+      have hv := hfr_val (k / fr.elemBytes) hq_lt
       simp only [Function.comp]
       rw [seqByteVal_eq (by simpa [FrameRun.callAt] using hv)]
-      have haddr : ((s0.reg RSP : Int) + fr.off + k).toNat = ((s0.reg RSP : Int) + fr.off).toNat + k := by omega
-      rw [haddr]
+      rw [load_byteAt_gen fr.elemBytes _ (k % fr.elemBytes) st.mem (Nat.mod_lt k heb_pos)]
+      have hdm : (k / fr.elemBytes) * fr.elemBytes + k % fr.elemBytes = k := by
+        have := Nat.div_add_mod k fr.elemBytes
+        rw [Nat.mul_comm] at this
+        exact this
+      have haddr : ((s0.reg RSP : Int) + fr.off + ((k / fr.elemBytes * fr.elemBytes : Nat) : Int)).toNat + k % fr.elemBytes =
+          ((s0.reg RSP : Int) + fr.off).toNat + k := by omega
+      rw [← Int.natCast_ediv, ← Int.natCast_mul, haddr]
   | counter _ => simp [keyToSVal] at h
   | words _ => simp [keyToSVal] at h
   | lane _ _ _ => simp [keyToSVal] at h
@@ -5190,7 +5202,7 @@ theorem outRangeOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
     | some svals =>
       simp only [hlm] at hrg
       have hst : ctx.contract.stackAt s0 ≤ s0.reg RSP := by omega
-      obtain ⟨_, hsb, _, hsem⟩ := listMapOption_keyToSVal H wf hst hreglt keys svals hkeys hlm
+      obtain ⟨_, hsb, hsv, hsem⟩ := listMapOption_keyToSVal H wf hst hreglt keys svals hkeys hlm
       cases heach : eachOfStrided ctx g svals.length with
       | none => simp only [heach] at hrg; cases hrg
       | some body =>
@@ -5209,7 +5221,7 @@ theorem outRangeOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
             simpa only [Nat.mul_zero, Nat.add_zero] using hv_d
           have hpt := eachOfStrided_eval_inv mem (s0.reg b) heb_or hbody hv_d'
           exact ⟨by simp [bounded, Lin.const], hsb, x0, b, n0, params, x, eb_expr, hi, hw, heach, heb_or,
-            hhi'.symm ▸ hn, by simp [ev_const], fun j _ hj => hpt j hj⟩
+            hhi'.symm ▸ hn, by simp [ev_const], hsv, fun j _ hj => hpt j hj⟩
         next => cases hrg
 
 /-- **A call, by contract, of a function that writes a run of bytes for its caller.** If the verifier has

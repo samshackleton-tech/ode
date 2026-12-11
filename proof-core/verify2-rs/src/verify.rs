@@ -17,9 +17,9 @@ use crate::calls::{
 use crate::expr::{
     assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of_strided,
     entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num, eval_slist, expand_eq,
-    filled_bytes, is_each_def, lanes_shown, linpre_row, quot_rem, range_shown, refute_dead,
-    resolve_each_call, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg, wrote_at,
-    wrote_at_with, DEEP,
+    filled_bytes, has_seq_held, is_each_def, lanes_shown, linpre_row, quot_rem, range_shown,
+    refute_dead, resolve_each_call, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg,
+    wrote_at, wrote_at_with, DEEP,
 };
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
@@ -277,7 +277,7 @@ fn spec_val_scoped(nvars: usize, sv: &SpecVal) -> bool {
         SpecVal::Row(r) => r.max_var() <= nvars,
         SpecVal::Buf(_) | SpecVal::Out(_) => true,
         SpecVal::Slice(_, o, l) => o.max_var() <= nvars && l.max_var() <= nvars,
-        SpecVal::Seq(_, _, args) => args
+        SpecVal::Seq(_, _, args, _) => args
             .iter()
             .all(|a| a.as_ref().map_or(true, |v| spec_val_scoped(nvars, v))),
         SpecVal::Call(_, args) => args.iter().all(|v| spec_val_scoped(nvars, v)),
@@ -720,16 +720,10 @@ fn check_return_body(
                 return Err("ensures list length or width disagrees with written range".to_string());
             }
             for a in &rg.args {
-                match a {
-                    SpecVal::Row(r) => {
-                        if !r_var_idx(r).is_some_and(|vi| st_r.word32_vars.contains(&vi)) {
-                            entail(&st_r.facts, r, stream)?;
-                        }
+                if let SpecVal::Row(r) = a {
+                    if !r_var_idx(r).is_some_and(|vi| st_r.word32_vars.contains(&vi)) {
+                        entail(&st_r.facts, r, stream)?;
                     }
-                    SpecVal::Seq(..) => {
-                        return Err("ensures written range sequence argument not supported".to_string());
-                    }
-                    _ => {}
                 }
             }
             let _ = entail_range_bounds(ctx, lo_e, hi_e, byte_len, st_r, stream)?;
@@ -821,6 +815,7 @@ fn check_return_body(
                     body,
                     &r_const_u64(start_off as u64),
                     1,
+                    false,
                     tail_k,
                     st_r,
                     stream,
@@ -828,7 +823,8 @@ fn check_return_body(
             }
         } else {
             let start = if eb == 1 { lo_v } else { r_const_i64(0) };
-            filled_bytes(ctx, run_nm, params, &vs, x_var, body, &start, eb, hi_n, st_r, stream)?;
+            let use_spec = has_seq_held(st_r);
+            filled_bytes(ctx, run_nm, params, &vs, x_var, body, &start, eb, use_spec, hi_n, st_r, stream)?;
         }
     }
     if let Some(ref rb) = ctx.fn_decl.ret_below {

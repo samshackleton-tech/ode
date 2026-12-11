@@ -384,7 +384,7 @@ theorem calleeEnv_regions {ctx : Ctx} {c : Contract} {s : Sym} : ∀ (args : Lis
       ∀ ρ, (∀ g ∈ s.facts, g.holds ρ) →
         ρ b0 ≤ ev ρ (s.reg r) ∧ ev ρ (s.reg r) + ev ρ (match l with | .reg lr => s.reg lr | .const n => Lin.const n) ≤ ρ b0 + ev ρ l0.row) ∨
     (∃ (cnt : Nat) (cw sp : Int) (fr : FrameRun), l = .const cnt ∧ s.sp = some sp ∧
-      sp ≤ cw ∧ cw + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ fr ∈ s.frameRuns ∧ fr.off = cw ∧ fr.len = cnt ∧
+      sp ≤ cw ∧ cw + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ fr ∈ s.frameRuns ∧ fr.off = cw ∧ fr.byteLen = cnt ∧
       Lin.isConst (Lin.sub (s.reg r) (Lin.var RSP)) = some cw)
   | [], _, _, _, r, l, m => by simp [regionsIn] at m
   | _ :: _, [], _, _, r, l, m => by simp [regionsIn] at m
@@ -434,13 +434,13 @@ theorem calleeEnv_regions {ctx : Ctx} {c : Contract} {s : Sym} : ∀ (args : Lis
                 simp only [hcw, hsp] at h
                 split at h
                 next hbd =>
-                  cases hfr : s.frameRuns.find? (fun fr => fr.off == cw && fr.len == cnt && fr.elemBytes == 1) with
+                  cases hfr : s.frameRuns.find? (fun fr => fr.off == cw && fr.byteLen == cnt) with
                   | none => simp [hfr] at h
                   | some fr =>
                     have hmem := List.mem_of_find?_eq_some hfr
                     have hpred := List.find?_some hfr
                     simp only [Bool.and_eq_true, beq_iff_eq] at hpred
-                    exact Or.inr ⟨cnt, cw, sp, fr, rfl, rfl, hbd.1, hbd.2.1, hbd.2.2, hmem, hpred.1.1, hpred.1.2, rfl⟩
+                    exact Or.inr ⟨cnt, cw, sp, fr, rfl, rfl, hbd.1, hbd.2.1, hbd.2.2, hmem, hpred.1, hpred.2, rfl⟩
                 next => simp at h
       · exact calleeEnv_regions args regs hrec r l m
   | (n, .bytes len) :: args, x :: regs, env, h, r, l, m => by
@@ -543,7 +543,7 @@ theorem calleeEnv_bounded {ctx : Ctx} {c : Contract} {s : Sym} (wf : WF ctx s)
               simp only [hcw, hsp] at h
               split at h
               next =>
-                cases hfr : s.frameRuns.find? (fun fr => fr.off == cw && fr.len == cnt && fr.elemBytes == 1) with
+                cases hfr : s.frameRuns.find? (fun fr => fr.off == cw && fr.byteLen == cnt) with
                 | none => simp [hfr] at h
                 | some fr =>
                   simp only [hfr] at h
@@ -668,21 +668,21 @@ theorem calleeEnv_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {c
               simp only [hcw, hsp] at h
               split at h
               next =>
-                cases hfr : s.frameRuns.find? (fun fr => fr.off == cw && fr.len == cnt && fr.elemBytes == 1) with
+                cases hfr : s.frameRuns.find? (fun fr => fr.off == cw && fr.byteLen == cnt) with
                 | none => simp [hfr] at h
                 | some fr =>
                   simp only [hfr] at h; injection h with h; subst h
                   have hmem := List.mem_of_find?_eq_some hfr
-                  have hfr_p := List.find?_some hfr
-                  simp only [Bool.and_eq_true, beq_iff_eq] at hfr_p
-                  have heb1 : fr.elemBytes = 1 := hfr_p.2
-                  obtain ⟨_, _, _, hfr_valid, hfr_val⟩ := H.frameRuns fr hmem
+                  obtain ⟨_, _, heb_or, hfr_valid, hfr_val⟩ := H.frameRuns fr hmem
                   intro nv m
                   cases m with
                   | head =>
-                    refine ⟨SVal.validArgs_iff.mpr hfr_valid, fun k hk => ⟨(st.mem ((s0.reg RSP : Int) + fr.off + k).toNat).val, (st.mem _).isLt, ?_⟩⟩
+                    have hpow : 256 ^ fr.elemBytes = 2 ^ (8 * fr.elemBytes) := by
+                      rw [show (256 : Nat) = 2 ^ 8 by decide, ← Nat.pow_mul]
+                    refine ⟨heb_or, SVal.validArgs_iff.mpr hfr_valid, fun k hk =>
+                      ⟨load st.mem ((s0.reg RSP : Int) + fr.off + (k * fr.elemBytes : Nat)).toNat fr.elemBytes,
+                       hpow ▸ load_lt_pow256 st.mem _ _, ?_⟩⟩
                     have hv := hfr_val k hk
-                    simp only [heb1, Nat.mul_one, load, Nat.mul_zero, Nat.add_zero] at hv
                     unfold CallValue FrameRun.callAt at hv
                     cases hfd : findDef ctx.defs fr.f with
                     | none => rw [hfd] at hv; exact hv
@@ -822,7 +822,7 @@ theorem semEnv_calleeEnv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
               simp only [hcw, hsp] at h
               split at h
               next hbd =>
-                cases hfrf : s.frameRuns.find? (fun fr => fr.off == cw && fr.len == cnt && fr.elemBytes == 1) with
+                cases hfrf : s.frameRuns.find? (fun fr => fr.off == cw && fr.byteLen == cnt) with
                 | none => simp [hfrf] at h
                 | some fr =>
                   simp only [hfrf] at h
@@ -831,24 +831,37 @@ theorem semEnv_calleeEnv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {
                   have hmemfr := List.mem_of_find?_eq_some hfrf
                   have hpred := List.find?_some hfrf
                   simp only [Bool.and_eq_true, beq_iff_eq] at hpred
-                  obtain ⟨⟨hoff, hlen⟩, heb1⟩ := hpred
-                  obtain ⟨hfr1, _, _, _, hfr_val⟩ := hfr fr hmemfr
+                  obtain ⟨hoff, hblen⟩ := hpred
+                  obtain ⟨hfr1, _, heb_or, _, hfr_val⟩ := hfr fr hmemfr
+                  have heb_pos : 0 < fr.elemBytes := by rcases heb_or with h1 | h1 | h1 | h1 <;> omega
                   have hx := hreg x (hr x (List.mem_cons_self ..))
                   have ecw := ev_isConst (ρ := ρ) hcw
                   simp only [ev_sub, ev_var] at ecw
                   have hrsp := hentry RSP ctx.rsp_lt
-                  have hbytes : (List.range fr.len).map (fun k => seqByteVal ctx.defs fr.f (semvArgs ctx s0 ρ fr.args) k) =
+                  have hbytes : (List.range (fr.len * fr.elemBytes)).map
+                      (fun k => (seqByteVal ctx.defs fr.f (semvArgs ctx s0 ρ fr.args) (k / fr.elemBytes) / 256 ^ (k % fr.elemBytes)) % 256) =
                       (List.range cnt).map (fun k => (s1.mem (s1.reg x + k)).val) := by
-                    rw [hlen]
+                    have hlen' : fr.len * fr.elemBytes = cnt := hblen
+                    rw [hlen']
                     apply List.map_congr_left
                     intro k hk
                     have hk' := List.mem_range.mp hk
-                    have hvalk := hfr_val k (hlen ▸ hk')
-                    simp only [heb1, Nat.mul_one, load, Nat.mul_zero, Nat.add_zero] at hvalk
+                    have hq_lt : k / fr.elemBytes < fr.len :=
+                      Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hlen'.symm ▸ hk')
+                    have hvalk := hfr_val (k / fr.elemBytes) hq_lt
                     rw [seqByteVal_eq hvalk, hoff]
+                    rw [load_byteAt_gen fr.elemBytes _ (k % fr.elemBytes) st.mem (Nat.mod_lt k heb_pos)]
                     have hm' := hmemF sp cw cnt hsp hbd.1 hbd.2.1 hbd.2.2 k hk'
-                    have haddr : s1.reg x + k = ((s0.reg RSP : Int) + cw + k).toNat := by omega
-                    rw [haddr, hm']
+                    have hdm : (k / fr.elemBytes) * fr.elemBytes + k % fr.elemBytes = k := by
+                      have := Nat.div_add_mod k fr.elemBytes
+                      rw [Nat.mul_comm] at this
+                      exact this
+                    have haddr : ((s0.reg RSP : Int) + cw + ((k / fr.elemBytes * fr.elemBytes : Nat) : Int)).toNat + k % fr.elemBytes =
+                        ((s0.reg RSP : Int) + cw + (k : Int)).toNat := by
+                      have h1 : 0 ≤ (s0.reg RSP : Int) + cw := by omega
+                      omega
+                    have haddr2 : s1.reg x + k = ((s0.reg RSP : Int) + cw + (k : Int)).toNat := by omega
+                    rw [haddr, haddr2, hm']
                   simp only [semEnv, List.map_cons, envIn, semv] at ih ⊢
                   rw [ih, hbytes]
               next => simp at h
@@ -2431,8 +2444,8 @@ theorem afterCall_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
      (fun w j i m => by simp [Sym.afterCall] at m), fun _ _ h => nomatch h⟩,
     H'.known,
     (fun rg hrg => by
-      obtain ⟨name, r, n, params, x, b, hi, g1, g2, heb, g3, g4, g5⟩ := H'.range rg hrg
-      refine ⟨name, r, n, params, x, b, hi, g1, g2, heb, g3, g4, fun j hj1 hj2 => ?_⟩
+      obtain ⟨name, r, n, params, x, b, hi, g1, g2, heb, g3, g4, gv, g5⟩ := H'.range rg hrg
+      refine ⟨name, r, n, params, x, b, hi, g1, g2, heb, g3, g4, gv, fun j hj1 hj2 => ?_⟩
       have ho := hout name r n (List.mem_of_getElem? g1)
       have hbound : j * rg.elemBytes + rg.elemBytes ≤ hi * rg.elemBytes := by
         have := Nat.mul_le_mul_right rg.elemBytes (Nat.succ_le_of_lt hj2); rw [Nat.succ_mul] at this; exact this

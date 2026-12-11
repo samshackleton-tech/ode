@@ -1206,6 +1206,105 @@ extern "C" fn c22_entry(out: &out [u8; 8], x: u64, y: u64, c: u64) -> u64
                     ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
                 self.assertIn(want_sub, str(cm.exception))
 
+    def test_15_strided_struct_frame_chaining(self):
+        """Causal regression tests for strided `FrameRun` (`elemBytes in {1,2,4,8}`) passed as `&Struct`
+        across local-frame -> local-frame (`frameRunOf`), local-frame -> caller-out (`outRangeOf` +
+        `symEnsureRangeEquiv`), and local-frame -> scalar callee (`calleeEnv`), verified in BOTH
+        Lean (`odeverify`) and Rust (`ode-verify2`) on x86-64 and arm64."""
+        src = """
+struct Pair { w0: u64, w1: u64 }
+
+spec fn pair_raw(u: &[u8; 16], i: nat) -> nat {
+    if i == 0 {
+        u[0] + 256 * u[1] + 65536 * u[2] + 16777216 * u[3]
+        + 4294967296 * u[4] + 1099511627776 * u[5] + 281474976710656 * u[6] + 72057594037927936 * u[7]
+    } else {
+        u[8] + 256 * u[9] + 65536 * u[10] + 16777216 * u[11]
+        + 4294967296 * u[12] + 1099511627776 * u[13] + 281474976710656 * u[14] + 72057594037927936 * u[15]
+    }
+}
+
+spec fn pair_mix(a0: nat, a1: nat, b0: nat, b1: nat, i: nat) -> nat {
+    if i == 0 { (a0 % 65536) + (b0 % 65536) } else { (a1 % 65536) + (b1 % 65536) }
+}
+
+spec fn pair_decode(u: &[u8; 16], i: nat) -> nat {
+    pair_mix(pair_raw(u, 0), pair_raw(u, 1), 0, 0, i)
+}
+
+fn load_pair(o: &out Pair, u: &[u8; 16])
+    ensures o.w0 == pair_raw(u, 0), o.w1 == pair_raw(u, 1)
+    stack(32)
+{
+    o.w0 := u.u64(0)
+    o.w1 := u.u64(8)
+}
+
+fn zero_pair(o: &out Pair)
+    ensures o.w0 == 0, o.w1 == 0
+    stack(32)
+{
+    o.w0 := 0
+    o.w1 := 0
+}
+
+fn mix_pair(o: &out Pair, a: &Pair, b: &Pair)
+    ensures o.w0 == pair_mix(a.w0, a.w1, b.w0, b.w1, 0),
+            o.w1 == pair_mix(a.w0, a.w1, b.w0, b.w1, 1)
+    stack(32)
+{
+    o.w0 := (a.w0 & 65535) + (b.w0 & 65535)
+    o.w1 := (a.w1 & 65535) + (b.w1 & 65535)
+}
+
+fn sum_pair_low(a: &Pair) -> u64
+    ensures result == (a.w0 % 65536) + (a.w1 % 65536)
+    stack(32)
+{
+    return (a.w0 & 65535) + (a.w1 & 65535)
+}
+
+// Path 1: local frame -> local frame -> copy out (`frameRunOf` + `filled` `hasSeqHeld` + `specGoal`)
+extern "C" fn chain_via_local(o: &out Pair, u: &[u8; 16])
+    ensures o.w0 == pair_decode(u, 0), o.w1 == pair_decode(u, 1)
+    stack(128)
+{
+    frame var a: Pair
+    frame var z: Pair
+    frame var t: Pair
+    load_pair(&a, u)
+    zero_pair(&z)
+    mix_pair(&t, &a, &z)
+    o.w0 := t.w0
+    o.w1 := t.w1
+}
+
+// Path 2: local frame -> caller output directly (`outRangeOf` + `symEnsureRangeEquiv` with `.seq`)
+extern "C" fn chain_direct_out(o: &out Pair, u: &[u8; 16])
+    ensures o.w0 == pair_decode(u, 0), o.w1 == pair_decode(u, 1)
+    stack(128)
+{
+    frame var a: Pair
+    frame var z: Pair
+    load_pair(&a, u)
+    zero_pair(&z)
+    mix_pair(o, &a, &z)
+}
+
+// Path 3: local frame -> scalar callee (`calleeEnv` with strided `.seq`)
+extern "C" fn chain_scalar(u: &[u8; 16]) -> u64
+    ensures result == (pair_raw(u, 0) % 65536) + (pair_raw(u, 1) % 65536)
+    stack(128)
+{
+    frame var a: Pair
+    load_pair(&a, u)
+    return sum_pair_low(&a)
+}
+"""
+        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar"):
+            with self.subTest(entry=entry):
+                _pack_both(src, entry)
+
 
 if __name__ == "__main__":
     unittest.main()

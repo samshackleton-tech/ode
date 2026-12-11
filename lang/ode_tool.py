@@ -1240,6 +1240,15 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "in branchless `cmov*`/`csel` code, shift intermediate values up by a positive constant +K and subtract K at the end"
             )
         if is_hl and re.match(r"^add\b", asm_s):
+            hl_line = str((row or {}).get("hl_src") or "")
+            if re.search(r"\[\s*[^\]]+\s*\]|\.u(?:16|32|64)\s*\(", hl_line) and any(
+                "2^64 - 1" in str(g) for g in (arith.get("goals") or ())
+            ):
+                return (
+                    "hint: buffer address `base + index` must stay strictly below `base + len` (<= 2^64 - 1); "
+                    "guard `index < buf.len` (strict `<`, not `<=`) or `index + W <= buf.len` for W-byte loads/stores, "
+                    "and carry that bound in `invariant`"
+                )
             return (
                 "hint: exact `+` requires sum <= 2^64 - 1; for modular/masked arithmetic (e.g. `(a + b) & 4294967295`) "
                 "use wrapping `+%`, annotate helper `fn`s with a bounded return (`-> u32`, `-> u8`, or `-> u64<0..N>`) "

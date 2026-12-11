@@ -8,11 +8,11 @@
     "lines": 7040
   },
   "lean": {
-    "core_lines": 7934,
+    "core_lines": 7966,
     "model_files": 8,
-    "model_lines": 13030,
+    "model_lines": 13062,
     "sound_files": 20,
-    "sound_lines": 50649
+    "sound_lines": 50861
   },
   "quad": {
     "arm64_id": "zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq",
@@ -27,6 +27,6 @@
   },
   "verify2": {
     "files": 10,
-    "lines": 14562
+    "lines": 14640
   }
 }

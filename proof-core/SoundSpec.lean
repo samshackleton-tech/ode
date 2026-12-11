@@ -554,7 +554,7 @@ theorem scall_sound {ctx : Ctx} {s0 : State} {f : String} {vs : List SVal} {s s'
         cases v with
         | lin _ => exact (refuse_ok h).elim
         | bool _ => exact (refuse_ok h).elim
-        | seq len _ _ =>
+        | seq len _ _ eb =>
           simp only at h
           have := V.pure_ok h
           injection this with hp _
@@ -1092,11 +1092,11 @@ theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat →
         rw [← htb]
         simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
       next => exact (refuse_ok h).elim
-    | seq len f args =>
+    | seq len f args eb =>
       simp only [sameArgs] at h
       split at h
       next hc =>
-        have hsb : SVal.seq len f args = b := by simpa using hc
+        have hsb : SVal.seq len f args eb = b := by simpa using hc
         rw [← hsb]
         simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
       next => exact (refuse_ok h).elim
@@ -2289,6 +2289,28 @@ theorem evalBin_sval_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {op : Str
   | _ => trivial
 
 /-- An expression of the specification worked out on symbols: what comes out is what the expression means. -/
+private theorem symByteLane_sound {ctx : Ctx} {s0 : State} :
+    ∀ (lane : Nat) {s : Sym} {v : Row} {ρ : Nat → Int} {st : State},
+    Holds ctx s0 ρ s st → WF ctx s → bounded s.nvars v → 0 ≤ ev ρ v →
+    ∃ ρ', Carried ctx s0 ρ s ρ' (symByteLane s v lane).2 st ∧
+      ev ρ' (symByteLane s v lane).1 = (((ev ρ v).toNat / 256 ^ lane) % 256 : Nat) ∧
+      bounded (symByteLane s v lane).2.nvars (symByteLane s v lane).1
+  | 0, s, v, ρ, st, H, wf, hv, hv0 => by
+    obtain ⟨ρ', c, _, hr, _, br⟩ := symDivide_sound H wf hv (by omega : (0 : Int) < 256) hv0
+    simp only [symByteLane, Nat.pow_zero, Nat.div_one]
+    refine ⟨ρ', c, ?_, br⟩
+    rw [hr]
+    omega
+  | lane + 1, s, v, ρ, st, H, wf, hv, hv0 => by
+    obtain ⟨ρ1, c1, hq, _, bq, _⟩ := symDivide_sound H wf hv (by omega : (0 : Int) < 256) hv0
+    have hq0 : 0 ≤ ev ρ1 (symDivide s v 256).1 := by rw [hq]; omega
+    obtain ⟨ρ2, c2, hlane, br⟩ := symByteLane_sound lane c1.holds c1.wf bq hq0
+    simp only [symByteLane]
+    refine ⟨ρ2, c1.then c2, ?_, br⟩
+    rw [hlane]
+    have hq_nat : (ev ρ1 (symDivide s v 256).1).toNat = (ev ρ v).toNat / 256 := by rw [hq]; omega
+    rw [hq_nat, Nat.div_div_eq_div_mul, ← Nat.pow_succ']
+
 theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Sym → SCall → V (Sym × Option Nat)}
     (D : DeeperSound ctx s0 deeper) (env : List (String × SVal)) :
     ∀ (e : SExpr) {holdOk : Bool} {s s' : Sym} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State},
@@ -2611,79 +2633,201 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     | val x =>
       cases x with
       | lin _ | bool _ => exact (refuse_ok h).elim
-      | seq len f args =>
-        simp only at h
-        obtain ⟨_, _, g_o0, h⟩ := V.bind_ok h
-        obtain ⟨_, _, g_olt, h⟩ := V.bind_ok h
-        have hp := V.pure_ok h
-        injection hp with hp _
-        injection hp with e1 e2
-        subst e1 e2
+      | seq len f args eb =>
+        dsimp only at h
+        obtain ⟨_, _, g_o0, h1⟩ := V.bind_ok h
+        obtain ⟨_, _, g_olt, h2⟩ := V.bind_ok h1
         have p_o0 := entail_sound g_o0 ρ2b c2b.holds.facts
         have p_olt := entail_sound g_olt ρ2b c2b.holds.facts
         simp only [ev_sub, ev_const] at p_olt
-        have hk_lt : (ev ρ2b o).toNat < len := by omega
+        have hk_lt_tot : (ev ρ2b o).toNat < len * eb := by omega
         have hk_eq : ((ev ρ2b o).toNat : Int) = ev ρ2b o := Int.toNat_of_nonneg p_o0
-        obtain ⟨hva_args, hva_k⟩ := va2b
+        obtain ⟨heb_valid, hva_args, hva_k⟩ := va2b
         have hbd_args := SVal.boundedArgs_iff.mp ba2b
         have hva_args' := SVal.validArgs_iff.mp hva_args
-        have hbc : SCall.bounded s'.nvars ⟨f, args.map (·.getD (.lin o))⟩ := by
-          intro w hw
-          obtain ⟨oa, moa, rfl⟩ := List.mem_map.mp hw
-          cases oa with
-          | some sv => exact hbd_args sv moa
-          | none => exact bo
-        have hvc : SCall.valid ctx s0 ρ2b ⟨f, args.map (·.getD (.lin o))⟩ := by
-          intro w hw
-          obtain ⟨oa, moa, rfl⟩ := List.mem_map.mp hw
-          cases oa with
-          | some sv => exact hva_args' sv moa
-          | none => trivial
-        refine ⟨ρ2b, (c1.then c2).then c2b, ?_, hbc, hvc⟩
         have vo2b : Value ctx.defs (semEnv ctx s0 ρ2b env) i (.int (ev ρ2b o)) := by
           rw [← semEnv_agree hb2 c2b.agree]; exact v_o
         simp only [SRes.sem, semv] at sa2b
-        have hseq_get : ((List.range len).map fun k => seqByteVal ctx.defs f (semvArgs ctx s0 ρ2b args) k)[(ev ρ2b o).toNat]? =
-            some (seqByteVal ctx.defs f (semvArgs ctx s0 ρ2b args) (ev ρ2b o).toNat) := by
-          simp [hk_lt]
+        have hseq_get : ((List.range (len * eb)).map fun k =>
+            (seqByteVal ctx.defs f (semvArgs ctx s0 ρ2b args) (k / eb) / (256 ^ (k % eb))) % 256)[(ev ρ2b o).toNat]? =
+            some ((seqByteVal ctx.defs f (semvArgs ctx s0 ρ2b args) ((ev ρ2b o).toNat / eb) / (256 ^ ((ev ρ2b o).toNat % eb))) % 256) := by
+          simp [hk_lt_tot]
         have hval_idx := Value.index sa2b vo2b p_o0 hseq_get
-        have hevaled : (args.map (·.getD (.lin o))).map (semv ctx s0 ρ2b) =
-            (semvArgs ctx s0 ρ2b args).map (·.getD (.int (ev ρ2b o).toNat)) := by
-          rw [semvArgs_eq, List.map_map, List.map_map]
-          refine List.map_congr_left fun oa _ => ?_
-          cases oa with
-          | some sv => rfl
-          | none => simp only [Function.comp, Option.getD, Option.map, semv, hk_eq]
-        have hmap_k : args.map (fun x => match x with | some v => semv ctx s0 ρ2b v | none => .int (ev ρ2b o).toNat) =
-            (semvArgs ctx s0 ρ2b args).map (·.getD (.int (ev ρ2b o).toNat)) := by
-          rw [semvArgs_eq, List.map_map]
-          refine List.map_congr_left fun oa _ => ?_
-          cases oa <;> rfl
-        obtain ⟨b_ex, hb_lt, hb_ex⟩ := hva_k (ev ρ2b o).toNat hk_lt
-        cases hfd : findDef ctx.defs f with
-        | none => rw [hfd] at hb_ex; cases hb_ex
-        | some d =>
-          simp only [hfd] at hb_ex
-          have hex : ∃ b : Nat, Value ctx.defs (d.params.zip ((semvArgs ctx s0 ρ2b args).map (·.getD (.int (ev ρ2b o).toNat)))) d.body (.int b) :=
-            ⟨b_ex, by rw [← hmap_k]; exact hb_ex⟩
-          have hseq_eq : seqByteVal ctx.defs f (semvArgs ctx s0 ρ2b args) (ev ρ2b o).toNat = hex.choose := by
-            unfold seqByteVal; simp only [hfd, hex, ↓reduceDIte]
-          have hcall_choose : CallValue ctx s0 ρ2b ⟨f, args.map (·.getD (.lin o))⟩ (.int hex.choose) := by
-            unfold CallValue; simp only [hfd, hevaled]; exact hex.choose_spec
-          have hcall_bex : CallValue ctx s0 ρ2b ⟨f, args.map (·.getD (.lin o))⟩ (.int b_ex) := by
-            unfold CallValue; simp only [hfd, hevaled, ← hmap_k]; exact hb_ex
-          refine ⟨fun x_val => ?_, fun b hb => by injection hb with hb; subst hb; exact ⟨b_ex, hb_lt, hcall_bex⟩⟩
-          constructor
-          · intro hv_idx
-            have heq := Value.unique hv_idx hval_idx
-            rw [heq, hseq_eq]
-            exact hcall_choose
-          · intro hcv_x
-            unfold CallValue at hcv_x hcall_choose
-            simp only [hfd] at hcv_x hcall_choose
-            have heq := Value.unique hcv_x hcall_choose
-            rw [heq, ← hseq_eq]
-            exact hval_idx
+        split at h2
+        next heb1 =>
+          have heb1' : eb = 1 := beq_iff_eq.mp heb1
+          subst heb1'
+          have hp := V.pure_ok h2
+          injection hp with hp _
+          injection hp with e1 e2
+          subst e1 e2
+          have hk_lt : (ev ρ2b o).toNat < len := by omega
+          have hbc : SCall.bounded s'.nvars ⟨f, args.map (·.getD (.lin o))⟩ := by
+            intro w hw
+            obtain ⟨oa, moa, rfl⟩ := List.mem_map.mp hw
+            cases oa with
+            | some sv => exact hbd_args sv moa
+            | none => exact bo
+          have hvc : SCall.valid ctx s0 ρ2b ⟨f, args.map (·.getD (.lin o))⟩ := by
+            intro w hw
+            obtain ⟨oa, moa, rfl⟩ := List.mem_map.mp hw
+            cases oa with
+            | some sv => exact hva_args' sv moa
+            | none => trivial
+          refine ⟨ρ2b, (c1.then c2).then c2b, ?_, hbc, hvc⟩
+          have hevaled : (args.map (·.getD (.lin o))).map (semv ctx s0 ρ2b) =
+              (semvArgs ctx s0 ρ2b args).map (·.getD (.int (ev ρ2b o).toNat)) := by
+            rw [semvArgs_eq, List.map_map, List.map_map]
+            refine List.map_congr_left fun oa _ => ?_
+            cases oa with
+            | some sv => rfl
+            | none => simp only [Function.comp, Option.getD, Option.map, semv, hk_eq]
+          have hmap_k : args.map (fun x => match x with | some v => semv ctx s0 ρ2b v | none => .int (ev ρ2b o).toNat) =
+              (semvArgs ctx s0 ρ2b args).map (·.getD (.int (ev ρ2b o).toNat)) := by
+            rw [semvArgs_eq, List.map_map]
+            refine List.map_congr_left fun oa _ => ?_
+            cases oa <;> rfl
+          obtain ⟨b_ex, hb_lt, hb_ex⟩ := hva_k (ev ρ2b o).toNat hk_lt
+          have hb_lt256 : b_ex < 256 := by simpa using hb_lt
+          cases hfd : findDef ctx.defs f with
+          | none => rw [hfd] at hb_ex; cases hb_ex
+          | some d =>
+            simp only [hfd] at hb_ex
+            have hex : ∃ b : Nat, Value ctx.defs (d.params.zip ((semvArgs ctx s0 ρ2b args).map (·.getD (.int (ev ρ2b o).toNat)))) d.body (.int b) :=
+              ⟨b_ex, by rw [← hmap_k]; exact hb_ex⟩
+            have hseq_eq : seqByteVal ctx.defs f (semvArgs ctx s0 ρ2b args) (ev ρ2b o).toNat = hex.choose := by
+              unfold seqByteVal; simp only [hfd, hex, ↓reduceDIte]
+            have hcall_choose : CallValue ctx s0 ρ2b ⟨f, args.map (·.getD (.lin o))⟩ (.int hex.choose) := by
+              unfold CallValue; simp only [hfd, hevaled]; exact hex.choose_spec
+            have hcall_bex : CallValue ctx s0 ρ2b ⟨f, args.map (·.getD (.lin o))⟩ (.int b_ex) := by
+              unfold CallValue; simp only [hfd, hevaled, ← hmap_k]; exact hb_ex
+            have hch_eq : hex.choose = b_ex := by
+              have hu := Value.unique hex.choose_spec (by rw [← hmap_k]; exact hb_ex)
+              injection hu with hu; omega
+            have hval_idx' : Value ctx.defs (semEnv ctx s0 ρ2b env) (.index a i) (.int hex.choose) := by
+              have hmod : (seqByteVal ctx.defs f (semvArgs ctx s0 ρ2b args) ((ev ρ2b o).toNat / 1) / (256 ^ ((ev ρ2b o).toNat % 1))) % 256 = hex.choose := by
+                simp only [Nat.div_one, Nat.mod_one, Nat.pow_zero, hseq_eq, hch_eq]
+                exact Nat.mod_eq_of_lt hb_lt256
+              simpa only [hmod] using hval_idx
+            refine ⟨fun x_val => ?_, fun b hb => by injection hb with hb; subst hb; exact ⟨b_ex, hb_lt256, hcall_bex⟩⟩
+            constructor
+            · intro hv_idx
+              have heq := Value.unique hv_idx hval_idx'
+              rw [heq]
+              exact hcall_choose
+            · intro hcv_x
+              unfold CallValue at hcv_x hcall_choose
+              simp only [hfd] at hcv_x hcall_choose
+              have heq := Value.unique hcv_x hcall_choose
+              rw [heq]
+              exact hval_idx'
+        next hne1 =>
+          split at h2
+          next heb248 =>
+            have heb_pos : 0 < eb := by
+              simp only [Bool.or_eq_true, beq_iff_eq] at heb248
+              omega
+            cases hrem : Lin.isConst (Lin.splitMod o (eb : Int)).2 with
+            | none => simp only [hrem] at h2; exact (refuse_ok h2).elim
+            | some lane =>
+              simp only [hrem] at h2
+              split at h2
+              next hlane_rng =>
+                have hlane_b : 0 ≤ lane ∧ lane < (eb : Int) := by simpa using hlane_rng
+                let q := (Lin.splitMod o (eb : Int)).1
+                let call : SCall := ⟨f, args.map (·.getD (.lin q))⟩
+                obtain ⟨⟨v, s3⟩, r3, eh, h3⟩ := V.bind_ok h2
+                have hp := V.pure_ok h3
+                injection hp with hp _
+                injection hp with e1 e2
+                subst e1 e2
+                have hsm := ev_splitMod ρ2b o (eb : Int)
+                have hrem_ev : ev ρ2b (Lin.splitMod o (eb : Int)).2 = lane := ev_isConst hrem
+                have hq0 : 0 ≤ ev ρ2b q := by
+                  change 0 ≤ ev ρ2b (Lin.splitMod o (eb : Int)).1
+                  rcases heb_valid with rfl | rfl | rfl | rfl <;> omega
+                have hq_nat : (ev ρ2b q).toNat = (ev ρ2b o).toNat / eb := by
+                  change (ev ρ2b (Lin.splitMod o (eb : Int)).1).toNat = (ev ρ2b o).toNat / eb
+                  rcases heb_valid with rfl | rfl | rfl | rfl <;> omega
+                have hl_nat : lane.toNat = (ev ρ2b o).toNat % eb := by
+                  rcases heb_valid with rfl | rfl | rfl | rfl <;> omega
+                have hq_lt : (ev ρ2b q).toNat < len := by
+                  rw [hq_nat]; exact Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hk_lt_tot)
+                have hq_eq : ((ev ρ2b q).toNat : Int) = ev ρ2b q := Int.toNat_of_nonneg hq0
+                have hbq : bounded s2b.nvars q := by
+                  change bounded s2b.nvars (Lin.splitMod o (eb : Int)).1
+                  simp only [Lin.splitMod, bounded]
+                  exact Nat.le_trans (strip_length _) (by rw [List.length_map]; exact bo)
+                have hbc : SCall.bounded s2b.nvars call := by
+                  intro w hw
+                  obtain ⟨oa, moa, rfl⟩ := List.mem_map.mp hw
+                  cases oa with
+                  | some sv => exact hbd_args sv moa
+                  | none => exact hbq
+                have hvc : SCall.valid ctx s0 ρ2b call := by
+                  intro w hw
+                  obtain ⟨oa, moa, rfl⟩ := List.mem_map.mp hw
+                  cases oa with
+                  | some sv => exact hva_args' sv moa
+                  | none => trivial
+                have hevaled : call.args.map (semv ctx s0 ρ2b) =
+                    (semvArgs ctx s0 ρ2b args).map (·.getD (.int (ev ρ2b q).toNat)) := by
+                  simp only [call]
+                  rw [semvArgs_eq, List.map_map, List.map_map]
+                  refine List.map_congr_left fun oa _ => ?_
+                  cases oa with
+                  | some sv => rfl
+                  | none => simp only [Function.comp, Option.getD, Option.map, semv, hq_eq]
+                have hmap_k : args.map (fun x => match x with | some v => semv ctx s0 ρ2b v | none => .int (ev ρ2b q).toNat) =
+                    (semvArgs ctx s0 ρ2b args).map (·.getD (.int (ev ρ2b q).toNat)) := by
+                  rw [semvArgs_eq, List.map_map]
+                  refine List.map_congr_left fun oa _ => ?_
+                  cases oa <;> rfl
+                obtain ⟨b_ex, hb_lt, hb_ex⟩ := hva_k (ev ρ2b q).toNat hq_lt
+                have hcall_bex : CallValue ctx s0 ρ2b call (.int b_ex) := by
+                  unfold CallValue
+                  cases hfd : findDef ctx.defs f with
+                  | none => rw [hfd] at hb_ex; cases hb_ex
+                  | some d =>
+                    simp only [hfd] at hb_ex ⊢
+                    rw [hevaled, ← hmap_k]; exact hb_ex
+                obtain ⟨ρ3, c3, hcv3, bv3⟩ := heldFor_sound D c2b.holds c2b.wf hbc hvc
+                  ⟨fun _ => ⟨b_ex, hcall_bex⟩, fun b' hb' => by injection hb' with hb'; subst hb'; exact ⟨b_ex, hb_lt, hcall_bex⟩⟩ eh
+                have hcall_bex3 : CallValue ctx s0 ρ3 call (.int b_ex) := (CallValue_agree hbc c3.agree _).mp hcall_bex
+                have hv_eq_bex : ev ρ3 v = (b_ex : Int) := by
+                  unfold CallValue at hcv3 hcall_bex3
+                  cases hfd : findDef ctx.defs f with
+                  | none => simp only [call, hfd] at hcv3
+                  | some d =>
+                    simp only [call, hfd] at hcv3 hcall_bex3
+                    have hu := Value.unique hcv3 hcall_bex3
+                    injection hu
+                have hv30 : 0 ≤ ev ρ3 v := by omega
+                obtain ⟨ρ4, c4, hlane_ev, bb4⟩ := symByteLane_sound lane.toNat c3.holds c3.wf bv3 hv30
+                refine ⟨ρ4, (((c1.then c2).then c2b).then c3).then c4, ?_, bb4, trivial⟩
+                have hseq_bex : seqByteVal ctx.defs f (semvArgs ctx s0 ρ2b args) ((ev ρ2b o).toNat / eb) = b_ex := by
+                  rw [← hq_nat]
+                  cases hfd : findDef ctx.defs f with
+                  | none => rw [hfd] at hb_ex; cases hb_ex
+                  | some d =>
+                    simp only [hfd] at hb_ex
+                    have hex : ∃ b : Nat, Value ctx.defs (d.params.zip ((semvArgs ctx s0 ρ2b args).map (·.getD (.int (ev ρ2b q).toNat)))) d.body (.int b) :=
+                      ⟨b_ex, by rw [← hmap_k]; exact hb_ex⟩
+                    have hseq : seqByteVal ctx.defs f (semvArgs ctx s0 ρ2b args) (ev ρ2b q).toNat = hex.choose := by
+                      unfold seqByteVal; simp only [hfd, hex, ↓reduceDIte]
+                    have hu := Value.unique hex.choose_spec (by rw [← hmap_k]; exact hb_ex)
+                    injection hu with hu; omega
+                have hval_idx4 : Value ctx.defs (semEnv ctx s0 ρ4 env) (.index a i)
+                    (.int (((b_ex / 256 ^ lane.toNat) % 256 : Nat) : Int)) := by
+                  rw [← semEnv_agree hb2b (c3.then c4).agree]
+                  simpa only [hseq_bex, hl_nat] using hval_idx
+                simp only [SRes.sem, semv]
+                have hev_b : ev ρ4 (symByteLane s3 v lane.toNat).1 = (((b_ex / 256 ^ lane.toNat) % 256 : Nat) : Int) := by
+                  rw [hlane_ev, hv_eq_bex, Int.toNat_natCast]
+                rw [hev_b]
+                exact hval_idx4
+              next => exact (refuse_ok h2).elim
+          next => exact (refuse_ok h2).elim
       | region r =>
         simp only at h
         obtain ⟨⟨v, s3⟩, r3, e3, h⟩ := V.bind_ok h
@@ -3277,7 +3421,7 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           | slice k off len =>
             simp only [semv]; split <;> exact Val.nonneg_bytes _
           | bool b => trivial
-          | seq len f args => exact Val.nonneg_bytes _
+          | seq len f args eb => exact Val.nonneg_bytes _
         · rw [semEnv_zip]
           rcases hdef with hdn | hkv
           · cases hkd : knownDefinedNat s.spec c with

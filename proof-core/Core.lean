@@ -275,7 +275,7 @@ inductive SVal where
   | region (k : Nat)
   | slice (k : Nat) (off len : Row)
   | bool (b : Bool)
-  | seq (len : Nat) (f : String) (args : List (Option SVal))
+  | seq (len : Nat) (f : String) (args : List (Option SVal)) (eb : Nat)
   deriving Inhabited
 
 mutual
@@ -288,18 +288,19 @@ mutual
         else isFalse (by intro e; cases e; exact h2 rfl)
         else isFalse (by intro e; cases e; exact h1 rfl)
     | .bool b1, .bool b2 => if h : b1 = b2 then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
-    | .seq n1 f1 a1, .seq n2 f2 a2 =>
-      if h1 : n1 = n2 then if h2 : f1 = f2 then
+    | .seq n1 f1 a1 e1, .seq n2 f2 a2 e2 =>
+      if h1 : n1 = n2 then if h2 : f1 = f2 then if h4 : e1 = e2 then
         match SVal.decEqArgs a1 a2 with
-        | isTrue h3 => isTrue (by subst h1 h2 h3; rfl)
+        | isTrue h3 => isTrue (by subst h1 h2 h3 h4; rfl)
         | isFalse h3 => isFalse (by intro e; cases e; exact h3 rfl)
+        else isFalse (by intro e; cases e; exact h4 rfl)
         else isFalse (by intro e; cases e; exact h2 rfl)
         else isFalse (by intro e; cases e; exact h1 rfl)
-    | .lin _, .region _ | .lin _, .slice _ _ _ | .lin _, .bool _ | .lin _, .seq _ _ _
-    | .region _, .lin _ | .region _, .slice _ _ _ | .region _, .bool _ | .region _, .seq _ _ _
-    | .slice _ _ _, .lin _ | .slice _ _ _, .region _ | .slice _ _ _, .bool _ | .slice _ _ _, .seq _ _ _
-    | .bool _, .lin _ | .bool _, .region _ | .bool _, .slice _ _ _ | .bool _, .seq _ _ _
-    | .seq _ _ _, .lin _ | .seq _ _ _, .region _ | .seq _ _ _, .slice _ _ _ | .seq _ _ _, .bool _ =>
+    | .lin _, .region _ | .lin _, .slice _ _ _ | .lin _, .bool _ | .lin _, .seq _ _ _ _
+    | .region _, .lin _ | .region _, .slice _ _ _ | .region _, .bool _ | .region _, .seq _ _ _ _
+    | .slice _ _ _, .lin _ | .slice _ _ _, .region _ | .slice _ _ _, .bool _ | .slice _ _ _, .seq _ _ _ _
+    | .bool _, .lin _ | .bool _, .region _ | .bool _, .slice _ _ _ | .bool _, .seq _ _ _ _
+    | .seq _ _ _ _, .lin _ | .seq _ _ _ _, .region _ | .seq _ _ _ _, .slice _ _ _ | .seq _ _ _ _, .bool _ =>
       isFalse (by intro e; cases e)
 
   def SVal.decEqOpt : (a b : Option SVal) → Decidable (a = b)
@@ -3387,7 +3388,7 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
         entail s.facts slen
         pure (.val (.lin slen), s)
       | none => refuse "no such run of bytes"
-    | [.seq len _ _] => pure (.val (.lin (Lin.const len)), s)
+    | [.seq len _ _ eb] => pure (.val (.lin (Lin.const (len * eb))), s)
     | _ => refuse "the length of what is no run of bytes"
   else if own.contains f then refuse s!"{f}, of the language's own: not here yet"
   else match findDef ctx.defs f with
@@ -3396,6 +3397,11 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
       | some n => pure (.val (.lin (Lin.const n)), s)
       | none => if d.params.length == vs.length then pure (.tail ⟨f, vs⟩ none, s) else refuse s!"{f} takes another number of things"
     | none => refuse s!"no definition {f}"
+
+/-- Little-endian byte `lane` of nonnegative row `v` via memoized `/ 256` steps. -/
+def symByteLane (s : Sym) (v : Row) : Nat → Row × Sym
+  | 0 => let (_, r, s') := symDivide s v 256; (r, s')
+  | lane + 1 => let (q, _, s1) := symDivide s v 256; symByteLane s1 q lane
 
 /-- An expression of the specification, on symbols. `deeper`: how a use of a definition whose value is
 needed and not held is opened. `holdOk`: true only on the unconditionally evaluated scalar spine of a
@@ -3482,10 +3488,24 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (ho
       entail s.facts (Lin.sub (Lin.sub slen (Lin.const 1)) o)
       let (v, s) ← readByte ctx s r (Lin.add off o)
       pure (.val (.lin v), s)
-    | .val (.seq len f args) => do
+    | .val (.seq len f args eb) => do
+      let total : Nat := len * eb
       entail s.facts o
-      entail s.facts (Lin.sub (Lin.const ((len : Int) - 1)) o)
-      pure (.tail ⟨f, args.map fun a => a.getD (.lin o)⟩ (some 256), s)
+      entail s.facts (Lin.sub (Lin.const ((total : Int) - 1)) o)
+      if eb == 1 then
+        pure (.tail ⟨f, args.map fun a => a.getD (.lin o)⟩ (some 256), s)
+      else if eb == 2 || eb == 4 || eb == 8 then
+        let (q, rem) := Lin.splitMod o (eb : Int)
+        match Lin.isConst rem with
+        | some lane =>
+          if 0 ≤ lane && lane < (eb : Int) then
+            let call : SCall := ⟨f, args.map fun a => a.getD (.lin q)⟩
+            let (v, s) ← heldFor ctx deeper true (some (2 ^ (8 * eb))) s call
+            let (b, s) := symByteLane s v lane.toNat
+            pure (.val (.lin b), s)
+          else refuse "a byte of a strided local buffer requires a constant byte lane"
+        | none => refuse "a byte of a strided local buffer requires a constant byte lane"
+      else refuse "a byte of what is no run of bytes"
     | _ => refuse "a byte of what is no run of bytes"
   | s, .call f args => do
     let (vs, s) ← sevalWith ctx deeper false env s args
@@ -3616,7 +3636,7 @@ def svalCouldMatch (linFacts : List Row) : SVal → SVal → Bool
   | .region k1, .slice k2 _ _ => k1 == k2
   | .slice k1 _ _, .region k2 => k1 == k2
   | .bool b1, .bool b2 => b1 == b2
-  | .seq n1 f1 a1, .seq n2 f2 a2 => n1 == n2 && f1 == f2 && a1 == a2
+  | .seq n1 f1 a1 e1, .seq n2 f2 a2 e2 => n1 == n2 && e1 == e2 && f1 == f2 && a1 == a2
   | _, _ => false
 
 def callArgsCouldMatch (linFacts : List Row) : List SVal → List SVal → Bool
@@ -3834,7 +3854,7 @@ def wroteElemAt (facts : List Row) (w : Nat) (byteOff : Row) (wrote : List (Nat 
 
 /-- The elements `lo + k`, `lo + k + 1`, … (`count` of them, each `eb ∈ {1, 2, 4, 8}` little-endian bytes)
 of run `w` are known written, each with the list's value `b` where `x` stands for the element index. -/
-def filled (ctx : Ctx) (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (eb : Nat := 1) : Nat → Nat → Sym → V Sym
+def filled (ctx : Ctx) (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (eb : Nat := 1) (useSpec : Bool := false) : Nat → Nat → Sym → V Sym
   | _, 0, s => pure s
   | k, count + 1, s => do
     let here := Lin.add lo (Lin.const (k : Int))
@@ -3842,11 +3862,21 @@ def filled (ctx : Ctx) (env : List (String × SVal)) (x : String) (b : SExpr) (w
     match wroteElemAt s.facts w byteOff s.wrote eb with
     | none => refuse "a place: a byte of the run is not known written"
     | some val => do
-      let (v, s) ← seval ctx ((x, .lin here) :: env) s b
-      let (v, s) ← numberV ctx (opener ctx DEEP) s v
-      entail s.facts (Lin.sub v val)
-      entail s.facts (Lin.sub val v)
-      filled ctx env x b w lo eb (k + 1) count s
+      let (res, s) ← seval ctx ((x, .lin here) :: env) s b
+      let s ← match res with
+        | .val (.lin v) => do
+          entail s.facts (Lin.sub v val)
+          entail s.facts (Lin.sub val v)
+          pure s
+        | .tail c hi =>
+          if useSpec then specGoal ctx 32 s (.value c val)
+          else do
+            let (v, s) ← numberV ctx (opener ctx DEEP) s (.tail c hi)
+            entail s.facts (Lin.sub v val)
+            entail s.facts (Lin.sub val v)
+            pure s
+        | _ => refuse "a number is expected (or a use of a definition whose value is held)"
+      filled ctx env x b w lo eb useSpec (k + 1) count s
 
 /-- Evaluate `e.lo` and `e.hi` and show `lo == 0` and `top == hi`. -/
 abbrev evalEnsureBounds (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (hi : Int) : V (Row × Sym) := do
@@ -3942,7 +3972,11 @@ def symEnsureRange (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensu
                         else Lin.sub (Lin.const (tailK : Int)) rg.lo)
         if w != rg.w then refuse "an `ensures`: another run than the place said"
         else if tailK == 0 then pure s
-        else filled ctx (params.zip vs) x b w (Lin.const 0) 1 (if rg.fromStart then hi - tailK else 0) tailK s
+        else filled ctx (params.zip vs) x b w (Lin.const 0) 1 false (if rg.fromStart then hi - tailK else 0) tailK s
+
+/-- Does any held specification call in `s.spec` carry a local-buffer sequence (`.seq`) argument? -/
+def hasSeqHeld (sp : List SFact) : Bool :=
+  (heldValues sp).any fun p => p.1.args.any fun | .seq _ _ _ _ => true | _ => false
 
 /-- `ensures RUN[lo .. hi] = f(vs)` where `f` is a list made thing by thing from `0` to `hi`, checked
 directly against the bytes known written in `s.wrote` (e.g., straight-line `unroll` output stores without
@@ -3953,16 +3987,14 @@ def symEnsureFilled (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ens
   | some (params, x, b, hi, eb) => do
     let (lo, s) ← evalEnsureBounds ctx env s e (hi * eb)
     if hi * eb > n then refuse "an `ensures`: list longer than the run"
-    else filled ctx (params.zip vs) x b w (if eb == 1 then lo else Lin.const 0) eb 0 hi s
+    else filled ctx (params.zip vs) x b w (if eb == 1 then lo else Lin.const 0) eb (hasSeqHeld s.spec) 0 hi s
 
-/-- Check every written-range argument is non-sequence and every linear argument is known `≥ 0`
-(directly as a 32-bit word or via `entail`). -/
+/-- Check every linear written-range argument is known `≥ 0` (directly as a 32-bit word or via `entail`). -/
 def checkRangeArgsNonneg (s : Sym) : List SVal → V Unit
   | [] => pure ()
   | a :: rest => do
     match a with
     | .lin r => if !isWord32 s r then entail s.facts r
-    | .seq _ _ _ => refuse "an `ensures`: written range sequence argument not supported"
     | _ => pure ()
     checkRangeArgsNonneg s rest
 
@@ -5369,8 +5401,8 @@ def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → L
         match Lin.isConst (Lin.sub (s.reg r) (Lin.var RSP)), s.sp with
         | some cw, some sp =>
           if sp ≤ cw ∧ cw + (cnt : Int) ≤ 0 ∧ 0 < cnt then
-            match s.frameRuns.find? (fun fr => fr.off == cw && fr.len == cnt && fr.elemBytes == 1) with
-            | some fr => some ((n, SVal.seq fr.len fr.f fr.args) :: env)
+            match s.frameRuns.find? (fun fr => fr.off == cw && fr.byteLen == cnt) with
+            | some fr => some ((n, SVal.seq fr.len fr.f fr.args fr.elemBytes) :: env)
             | none => none
           else none
         | _, _ => none
@@ -6209,8 +6241,8 @@ def keyToSVal (ctx : Ctx) (s : Sym) : Key → Option SVal
       | none => none
     | none => none
   | .wbytes ids =>
-    match s.frameRuns.find? (fun fr => fr.elemBytes == 1 && fr.len == 4 * ids.length && frameRunIds s fr.off (fr.len / 4) 0 == some ids) with
-    | some fr => some (.seq fr.len fr.f fr.args)
+    match s.frameRuns.find? (fun fr => fr.byteLen == 4 * ids.length && frameRunIds s fr.off (fr.byteLen / 4) 0 == some ids) with
+    | some fr => some (.seq fr.len fr.f fr.args fr.elemBytes)
     | none => none
   | _ => none
 
@@ -7509,7 +7541,7 @@ def rangeShown (ctx : Ctx) (p : Place) (s : Sym) : V (Option RangeF × Sym) :=
         | some k =>
           if k < 0 || GROW < k then refuse "a place: what is written does not reach from where the place says"
           else do
-            let s ← filled ctx (params.zip vs) x b w start eb 0 k.toNat s
+            let s ← filled ctx (params.zip vs) x b w start eb false 0 k.toNat s
             pure (some ⟨w, lo, f', vs, fromStart, eb⟩, s)
         | none => refuse "a place: where the written places begin is not known by a number from where they began before"
 
@@ -7655,7 +7687,7 @@ def svalScoped (nvars : Nat) : SVal → Bool
   | .region _ => true
   | .slice _ o l => decide (o.coeff.length ≤ nvars) && decide (l.coeff.length ≤ nvars)
   | .bool _ => true
-  | .seq _ _ args => svalArgsScoped nvars args
+  | .seq _ _ args _ => svalArgsScoped nvars args
 
 def svalArgsScoped (nvars : Nat) : List (Option SVal) → Bool
   | [] => true

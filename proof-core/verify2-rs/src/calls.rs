@@ -621,7 +621,7 @@ fn find_frame_run<'a>(
     }
     st.frame_runs
         .iter()
-        .find(|fr| fr.off == cw && fr.len == cnt && fr.elem_bytes == 1)
+        .find(|fr| fr.off == cw && fr.byte_len() == cnt)
 }
 
 fn call_frame_touch_b(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, c_arg_regs: &[String], sp_c: i64) {
@@ -1230,11 +1230,10 @@ fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVa
             .frame_runs
             .iter()
             .find(|fr| {
-                fr.elem_bytes == 1
-                    && fr.len == 4 * ids.len()
-                    && frame_run_ids(st, fr.off, fr.len / 4).as_deref() == Some(ids.as_slice())
+                fr.byte_len() == 4 * ids.len()
+                    && frame_run_ids(st, fr.off, fr.byte_len() / 4).as_deref() == Some(ids.as_slice())
             })
-            .map(|fr| SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone())),
+            .map(|fr| SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone(), fr.elem_bytes)),
         _ => None,
     }
 }
@@ -1807,7 +1806,7 @@ fn bind_bytes_arg_spec(
     }
     if let ArgKind::BytesConst(cnt) = kind {
         let fr = find_frame_run(ctx, st, rn, *cnt, sp_c)?;
-        return Some(SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone()));
+        return Some(SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone(), fr.elem_bytes));
     }
     None
 }

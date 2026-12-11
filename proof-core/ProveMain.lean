@@ -41,7 +41,7 @@ inductive StepTask where
   | placeFacts (p : Place) (env : List (String × SVal)) (s : Sym) (rem : List SExpr) (cont : PlaceCont)
   | specFacts (p : Place) (env : List (String × SVal)) (s : Sym) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont)
   | specOne (fuel : Nat) (s : Sym) (goal : SFact) (p : Place) (env : List (String × SVal)) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont) (unfoldStack : List String := [])
-  | filledBytes (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (eb : Nat) (k : Nat) (count : Nat) (s : Sym) (runName : String) (phase : String) (placePc : Option Nat) (after : Sym → StepTask)
+  | filledBytes (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (eb : Nat) (useSpec : Bool) (k : Nat) (count : Nat) (s : Sym) (runName : String) (phase : String) (placePc : Option Nat) (after : Sym → StepTask)
   | retEnsures (env : List (String × SVal)) (s : Sym) (rem : List Ensure) (arm64Ret : Bool)
   | afterRetEnsures (s : Sym) (arm64Ret : Bool)
   | finishPlace (p : Place) (s : Sym) (cont : PlaceCont)
@@ -125,7 +125,7 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
         | .ok ((fenv, x, b, start, eb, cnt, s3), it') =>
           .next { st with
             next := it'.next
-            stack := .filledBytes fenv x b w start eb 0 cnt s3 run (contPhase cont) (some p.pc) (fun s' => .afterRange p s' cont) :: tail }
+            stack := .filledBytes fenv x b w start eb false 0 cnt s3 run (contPhase cont) (some p.pc) (fun s' => .afterRange p s' cont) :: tail }
 
 /-- Check place arrival invariants (kept registers, trace-clean registers/slots, kept frame slots,
 initialized frame vars, callee-saved vectors). Emits all failing registers or slots on a second
@@ -405,7 +405,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             | _ => []
           let mline := ctx.advice.specMeta s goal calls
           .err s!"need spec\nc {calls.length}\no {31 - (fuel - 1)}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
-    | .filledBytes env x b w lo eb k count s runName phase placePc after =>
+    | .filledBytes env x b w lo eb useSpec k count s runName phase placePc after =>
       if count == 0 then
         .next { st with stack := after s :: tail }
       else
@@ -415,15 +415,24 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         | none => .err s!"a place: a byte of the run is not known written (run {runName}, offset {showRowSparse byteOff}, phase {phase})"
         | some val =>
           let oneElem : V Sym := do
-            let (v, s1) ← seval ctx ((x, .lin here) :: env) s b
-            let (v, s1) ← numberV ctx (opener ctx DEEP) s1 v
-            entail s1.facts (Lin.sub v val)
-            entail s1.facts (Lin.sub val v)
-            pure s1
+            let (res, s1) ← seval ctx ((x, .lin here) :: env) s b
+            match res with
+            | .val (.lin v) => do
+              entail s1.facts (Lin.sub v val)
+              entail s1.facts (Lin.sub val v)
+              pure s1
+            | .tail c hi =>
+              if useSpec then specGoal ctx 32 s1 (.value c val)
+              else do
+                let (v, s1) ← numberV ctx (opener ctx DEEP) s1 (.tail c hi)
+                entail s1.facts (Lin.sub v val)
+                entail s1.facts (Lin.sub val v)
+                pure s1
+            | _ => refuse "a number is expected (or a use of a definition whose value is held)"
           match oneElem it with
           | .error msg => .err msg
           | .ok (s1, it') =>
-            .next { st with next := it'.next, stack := .filledBytes env x b w lo eb (k + 1) (count - 1) s1 runName phase placePc after :: tail }
+            .next { st with next := it'.next, stack := .filledBytes env x b w lo eb useSpec (k + 1) (count - 1) s1 runName phase placePc after :: tail }
     | .retEnsures env s rem arm64Ret =>
       match rem with
       | [] => .next { st with stack := .afterRetEnsures s arm64Ret :: tail }
@@ -470,7 +479,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                   .next { st with next := it'.next, stack := .retEnsures env s' more arm64Ret :: tail }
                 | .ok ((some (fenv, x, b, start, tailK, s5), _), it') =>
                   .next { st with next := it'.next,
-                                  stack := .filledBytes fenv x b w (Lin.const 0) 1 start tailK s5 e.run "ensures-return" none (fun s' => .retEnsures env s' more arm64Ret) :: tail }
+                                  stack := .filledBytes fenv x b w (Lin.const 0) 1 false start tailK s5 e.run "ensures-return" none (fun s' => .retEnsures env s' more arm64Ret) :: tail }
               | none =>
                 let useRangeEquiv := match s1.range with
                   | some rg => rg.w == w && rg.fromStart && s1.wrote.isEmpty
@@ -492,7 +501,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                   | .error msg => .err msg
                   | .ok ((fenv, x, b, lo, eb, hi, s5), it') =>
                     .next { st with next := it'.next,
-                                    stack := .filledBytes fenv x b w lo eb 0 hi s5 e.run "ensures-return" none (fun s' => .retEnsures env s' more arm64Ret) :: tail }
+                                    stack := .filledBytes fenv x b w lo eb (hasSeqHeld s5.spec) 0 hi s5 e.run "ensures-return" none (fun s' => .retEnsures env s' more arm64Ret) :: tail }
         | _, _ =>
           match symEnsure ctx env s e it with
           | .error msg => .err msg
@@ -635,7 +644,7 @@ def describeTask (msg : String) : StepTask → Option String
       else if (msg.splitOn "stack slot is not initialized").length > 1 then "frame-init"
       else "writes"
     some s!"{contPhase cont} {kind} pc={p.pc}"
-  | .filledBytes _ _ _ _ lo eb k _ _ runName phase placePc _ =>
+  | .filledBytes _ _ _ _ lo eb _ k _ _ runName phase placePc _ =>
     let here := Lin.add lo (Lin.const (k : Int))
     let offStr := if here.coeff.all (· == 0) then toString (here.constant * (eb : Int)) else "symbolic"
     let pcSuf := match placePc with | some pc => s!" pc={pc}" | none => ""
