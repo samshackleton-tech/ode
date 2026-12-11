@@ -1337,7 +1337,31 @@ class Prover:
         self.tried_clears = set()
         self.saw_undecided_below = False
         self.split_tries = 0
+        self.tried_each_cuts = set()
         self.fast_limit_reasons = set()
+
+    def _try_range_each(self, proof, said, allow_split, split_depth):
+        """When universal-index `symEnsureRangeEquiv` stalls (e.g. per-field loop invariants or
+        heterogeneous struct postconditions), try switching to `t each` pointwise verification."""
+        for cut in range(len(proof), max(-1, len(proof) - 24), -1):
+            if cut in self.tried_each_cuts:
+                continue
+            if cut < len(proof) and proof[cut] == "t each":
+                break
+            if not (cut > 0 and proof[cut - 1].startswith(("r ", "s ", "p "))):
+                cand = proof[:cut] + ["t each"]
+                ans = self.ask(cand)
+                if ans == "shown" or ans.startswith("need "):
+                    self.tried_each_cuts.add(cut)
+                    with self.speculative() as ok:
+                        done = self.solve(cand, allow_split=allow_split, split_depth=split_depth, in_spec=False)
+                        if done is not None:
+                            ok[0] = True
+                            return done
+                    return None
+            if cut > 0 and proof[cut - 1] in ("t live", "t dead", "t neq 0", "t split", "t each"):
+                break
+        return None
 
     def _note_inner_arith_fail(self, nxt_rep, p_try, first_hold_prefix):
         if first_hold_prefix is None and (
@@ -1714,6 +1738,10 @@ class Prover:
                                 break
                     elif allow_split and self.fast_fail:
                         self.fast_limit_reasons.add(f"case-split limit (depth {self.split_depth_cap}, tries {self.split_tries_cap})")
+                    if not in_spec:
+                        done_each = self._try_range_each(proof, said, allow_split, split_depth)
+                        if done_each is not None:
+                            return done_each
                     self.fail(proof, said, in_spec=in_spec)
                     return None
             elif what == "know":                               # rows of which one may be worth giving here: the first that has a proof
@@ -1744,7 +1772,12 @@ class Prover:
                 if refutation(facts + [negation(d)]) and refutation(facts + [negation(-d)]): proof = proof + ["t eq"]
                 elif refutation(facts + [d]): proof = proof + ["t lt"]
                 elif refutation(facts + [-d]): proof = proof + ["t gt"]
-                else: self.fail(proof, said, in_spec=in_spec); return None
+                else:
+                    if not in_spec:
+                        done_each = self._try_range_each(proof, said, allow_split, split_depth)
+                        if done_each is not None:
+                            return done_each
+                    self.fail(proof, said, in_spec=in_spec); return None
             elif what == "spec":
                 count, opened, held = rep.count, rep.opened, rep.held
                 start_len = len(proof)
@@ -2034,7 +2067,8 @@ class Prover:
                 if not open_order:
                     open_order = list(reversed(range(count)))
                 budgets = tuple(b + collapsed_n for b in self.spec_budgets) if opened == 0 else (prev_max,)
-                for bud in budgets:
+                tried_each_here = False
+                for bud_i, bud in enumerate(budgets):
                     self.spec_max_open = bud
                     any_fuel_hit = False
                     for k in open_order:
@@ -2051,6 +2085,12 @@ class Prover:
                             return None
                         if self.spec_fuel_hit:
                             any_fuel_hit = True
+                    if opened == 0 and not tried_each_here:
+                        tried_each_here = True
+                        self.spec_max_open = prev_max
+                        done_each = self._try_range_each(proof[:start_len], said, allow_split, split_depth)
+                        if done_each is not None:
+                            return done_each
                     if not any_fuel_hit:
                         break
                 self.spec_max_open = prev_max

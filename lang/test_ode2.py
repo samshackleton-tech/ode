@@ -1405,8 +1405,68 @@ extern "C" fn chain_status_len(out: &out [u8; 8], s: &[trace u8]) -> trace u64
     }
     return r
 }
+// Path 6: `symEnsureRangeEquiv` (`t each`) — loop with concrete per-field invariants ending in helper call (`norm(out, ...)`)
+struct Pair2 { lo: u64, hi: u64 }
+
+spec fn pair_step(a: nat, b: nat, i: nat, n: nat, w: nat) -> nat
+    decreases n - i
+{
+    if i >= n {
+        if w == 0 { a } else { b }
+    } else {
+        pair_step(a + 1, b + 2, i + 1, n, w)
+    }
+}
+
+spec fn pair_total(a: nat, b: nat, n: nat, w: nat) -> nat {
+    pair_step(a, b, 0, n, w)
+}
+
+spec fn pair_word(a: nat, b: nat, w: nat) -> nat {
+    if w == 0 { a } else { b }
+}
+
+fn write_pair(out: &out Pair2, a: u64, b: u64)
+    ensures out.lo == pair_word(a, b, 0), out.hi == pair_word(a, b, 1)
+    stack(32)
+{
+    out.lo := a
+    out.hi := b
+}
+
+extern "C" fn range_equiv_per_field_loop(out: &out Pair2, a: u64, b: u64, n: trace u64)
+    requires a <= 1000, b <= 1000, n <= 16
+    ensures out.lo == pair_total(a, b, n, 0), out.hi == pair_total(a, b, n, 1)
+    stack(128)
+{
+    var x: u64 := a
+    var y: u64 := b
+    for i in 0..n
+        invariant x <= 1000 + i, y <= 1000 + 2 * i,
+                  pair_total(a, b, n, 0) == pair_step(x, y, i, n, 0),
+                  pair_total(a, b, n, 1) == pair_step(x, y, i, n, 1)
+    {
+        x := x + 1
+        y := y + 2
+    }
+    write_pair(out, x, y)
+}
+
+// Path 7: `symEnsureRangeEquiv` (`t each`) — heterogeneous per-field `ensures` (`__ode2_elem_*`) filled by helper call
+spec fn hetero_lo(x: nat) -> nat { x + 3 }
+spec fn hetero_hi(x: nat) -> nat { x + 7 }
+
+extern "C" fn range_equiv_hetero_struct(out: &out Pair2, x: u64)
+    requires x <= 1000
+    ensures out.lo == hetero_lo(x), out.hi == hetero_hi(x)
+    stack(128)
+{
+    let a = x + 3
+    let b = x + 7
+    write_pair(out, a, b)
+}
 """
-        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop", "chain_status_len"):
+        for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop", "chain_status_len", "range_equiv_per_field_loop", "range_equiv_hetero_struct"):
             with self.subTest(entry=entry):
                 _pack_both(src, entry)
 

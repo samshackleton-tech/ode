@@ -729,49 +729,68 @@ fn check_return_body(
             let _ = entail_range_bounds(ctx, lo_e, hi_e, byte_len, st_r, stream)?;
             entail(&st_r.facts, &r_sub(&rg.lo_row, &r_const_u64(hi_n as u64)), stream)?;
             if hi_n > 0 {
-                let mut st_eq = st_r.clone();
-                let idx_v = r_var(st_eq.nvars);
-                st_eq.nvars += 1;
-                st_eq.facts.push(idx_v.clone());
-                st_eq.facts.push(r_sub(&r_const_u64((hi_n - 1) as u64), &idx_v));
-                let mut env_r: HashMap<String, SpecVal> = params_r
-                    .iter()
-                    .cloned()
-                    .zip(rg.args.iter().cloned())
-                    .collect();
-                env_r.insert(x_r.to_string(), SpecVal::Row(idx_v.clone()));
-                let res_r = eval_sexpr_assume(ctx, body_r, &env_r, &mut st_eq, Some(stream))?;
                 let bound = Int::from(1u128 << (8 * eb));
-                let v_r = match res_r {
-                    SpecVal::Row(r) => r,
-                    c_r @ SpecVal::Call(_, _) => {
-                        let bv = r_var(st_eq.nvars);
-                        st_eq.nvars += 1;
-                        st_eq.facts.push(bv.clone());
-                        st_eq.facts.push(r_sub(&r_const(&bound - Int::one()), &bv));
-                        st_eq.eqs.insert(0, (c_r.clone(), SpecVal::Row(bv.clone())));
-                        st_eq.defined_nat.insert(0, (c_r, Some(bound.clone())));
-                        bv
+                let check_one = |idx_v: Row,
+                                 mut st_eq: SymState,
+                                 stream: &mut ProofStream<'_>|
+                 -> Result<(), String> {
+                    let mut env_r: HashMap<String, SpecVal> = params_r
+                        .iter()
+                        .cloned()
+                        .zip(rg.args.iter().cloned())
+                        .collect();
+                    env_r.insert(x_r.to_string(), SpecVal::Row(idx_v.clone()));
+                    let res_r = eval_sexpr_assume(ctx, body_r, &env_r, &mut st_eq, Some(stream))?;
+                    let v_r = match res_r {
+                        SpecVal::Row(r) => r,
+                        c_r @ SpecVal::Call(_, _) => {
+                            let bv = r_var(st_eq.nvars);
+                            st_eq.nvars += 1;
+                            st_eq.facts.push(bv.clone());
+                            st_eq.facts.push(r_sub(&r_const(&bound - Int::one()), &bv));
+                            st_eq.eqs.insert(0, (c_r.clone(), SpecVal::Row(bv.clone())));
+                            st_eq.defined_nat.insert(0, (c_r, Some(bound.clone())));
+                            bv
+                        }
+                        other => {
+                            return Err(format!(
+                                "ensures written range element is no number ({other:?})"
+                            ));
+                        }
+                    };
+                    let mut env_e: HashMap<String, SpecVal> = params
+                        .iter()
+                        .cloned()
+                        .zip(vs.iter().cloned())
+                        .collect();
+                    env_e.insert(x_var.to_string(), SpecVal::Row(idx_v));
+                    let res_e = eval_sexpr(ctx, body, &env_e, &mut st_eq, Some(stream))?;
+                    match res_e {
+                        SpecVal::Row(v_e) => entail_eq(&st_eq.facts, &v_r, &v_e, stream)?,
+                        c_e @ SpecVal::Call(_, _) => {
+                            expand_eq(ctx, &c_e, &SpecVal::Row(v_r), &mut st_eq, stream)?;
+                        }
+                        other => {
+                            return Err(format!("ensures list element is no number ({other:?})"));
+                        }
                     }
-                    other => {
-                        return Err(format!("ensures written range element is no number ({other:?})"));
-                    }
+                    Ok(())
                 };
-                let mut env_e: HashMap<String, SpecVal> = params
-                    .iter()
-                    .cloned()
-                    .zip(vs.iter().cloned())
-                    .collect();
-                env_e.insert(x_var.to_string(), SpecVal::Row(idx_v));
-                let res_e = eval_sexpr(ctx, body, &env_e, &mut st_eq, Some(stream))?;
-                match res_e {
-                    SpecVal::Row(v_e) => entail_eq(&st_eq.facts, &v_r, &v_e, stream)?,
-                    c_e @ SpecVal::Call(_, _) => {
-                        expand_eq(ctx, &c_e, &SpecVal::Row(v_r), &mut st_eq, stream)?;
+                if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "each") {
+                    if hi_n > 32 {
+                        return Err("each is only for ranges of at most 32 elements".to_string());
                     }
-                    other => {
-                        return Err(format!("ensures list element is no number ({other:?})"));
+                    stream.pos += 1;
+                    for k in 0..hi_n {
+                        check_one(r_const_u64(k as u64), st_r.clone(), stream)?;
                     }
+                } else {
+                    let mut st_eq = st_r.clone();
+                    let idx_v = r_var(st_eq.nvars);
+                    st_eq.nvars += 1;
+                    st_eq.facts.push(idx_v.clone());
+                    st_eq.facts.push(r_sub(&r_const_u64((hi_n - 1) as u64), &idx_v));
+                    check_one(idx_v, st_eq, stream)?;
                 }
             }
             continue;

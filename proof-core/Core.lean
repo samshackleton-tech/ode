@@ -3999,8 +3999,45 @@ def checkRangeArgsNonneg (s : Sym) : List SVal → V Unit
     | _ => pure ()
     checkRangeArgsNonneg s rest
 
+/-- Check one element `idx` (universal symbolic `Lin.var` or concrete `Lin.const k`) of
+`symEnsureRangeEquiv` (`bR[xR := idx] = bE[xE := idx]`). -/
+def symEnsureRangePoint (ctx : Ctx) (paramsR : List String) (xR : String) (bR : SExpr)
+    (rgArgs : List SVal) (paramsE : List String) (xE : String) (bE : SExpr)
+    (vs : List SVal) (eb : Nat) (idx : Row) (s : Sym) : V Unit := do
+  let (resR, s2) ← sevalAssume ctx ((xR, .lin idx) :: paramsR.zip rgArgs) s bR
+  let bound : Nat := 256 ^ eb
+  let (vR, s3) ← match resR with
+    | .val (.lin r) => pure (r, s2)
+    | .tail c _ =>
+      let bv := Lin.var s2.nvars
+      pure (bv, { s2 with
+        nvars := s2.nvars + 1,
+        facts := bv :: Lin.sub (Lin.const ((bound : Int) - 1)) bv :: s2.facts,
+        spec := .value c bv :: .definedNat c (some bound) :: s2.spec })
+    | _ => refuse "an `ensures`: written range element is no number"
+  let (resE, s4) ← seval ctx ((xE, .lin idx) :: paramsE.zip vs) s3 bE
+  match resE with
+  | .val (.lin vE) => do
+    entail s4.facts (Lin.sub vR vE)
+    entail s4.facts (Lin.sub vE vR)
+  | .tail cE _ => do
+    let _ ← specGoal ctx SPEC_FUEL s4 (.value cE vR)
+    pure ()
+  | _ => refuse "an `ensures`: list element is no number"
+
+/-- Check `n` consecutive concrete elements `k, k + 1, ..., k + n - 1` of `symEnsureRangeEquiv`
+(selected by proof tag `t each` for small fixed-size ranges of at most 32 elements). -/
+def symEnsureRangePoints (ctx : Ctx) (paramsR : List String) (xR : String) (bR : SExpr)
+    (rgArgs : List SVal) (paramsE : List String) (xE : String) (bE : SExpr)
+    (vs : List SVal) (eb : Nat) (s : Sym) : Nat → Nat → V Unit
+  | _, 0 => pure ()
+  | k, n + 1 => do
+    symEnsureRangePoint ctx paramsR xR bR rgArgs paramsE xE bE vs eb (Lin.const (k : Int)) s
+    symEnsureRangePoints ctx paramsR xR bR rgArgs paramsE xE bE vs eb s (k + 1) n
+
 /-- `ensures RUN[0 .. hi*eb] = f(vs)` shown by pointwise equivalence against a completed written range `rg`
-(`rg.w == w`, `rg.fromStart`, `rg.elemBytes == eb`, `rg.lo ≥ hi`) under one fresh universal index `0 ≤ idx < hi`. -/
+(`rg.w == w`, `rg.fromStart`, `rg.elemBytes == eb`, `rg.lo ≥ hi`), either under one fresh universal index
+`0 ≤ idx < hi` or (when the proof gives `t each` and `hi ≤ 32`) element by element for `k = 0 .. hi - 1`. -/
 def symEnsureRangeEquiv (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure)
     (_w n : Nat) (rg : RangeF) (f : String) (vs : List SVal) : V Sym :=
   match eachOfStrided ctx f vs.length, eachOfStrided ctx rg.f rg.args.length with
@@ -4012,32 +4049,23 @@ def symEnsureRangeEquiv (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e :
       let (_, s) ← evalEnsureBounds ctx env s e (hiE * ebE)
       entail s.facts (Lin.sub rg.lo (Lin.const (hiE : Int)))
       if hiE == 0 then pure s
-      else do
-        let idx := Lin.var s.nvars
-        let s1 : Sym := { s with
-          nvars := s.nvars + 1,
-          facts := idx :: Lin.sub (Lin.const ((hiE : Int) - 1)) idx :: s.facts }
-        let (resR, s2) ← sevalAssume ctx ((xR, .lin idx) :: paramsR.zip rg.args) s1 bR
-        let bound : Nat := 256 ^ ebE
-        let (vR, s3) ← match resR with
-          | .val (.lin r) => pure (r, s2)
-          | .tail c _ =>
-            let bv := Lin.var s2.nvars
-            pure (bv, { s2 with
-              nvars := s2.nvars + 1,
-              facts := bv :: Lin.sub (Lin.const ((bound : Int) - 1)) bv :: s2.facts,
-              spec := .value c bv :: .definedNat c (some bound) :: s2.spec })
-          | _ => refuse "an `ensures`: written range element is no number"
-        let (resE, s4) ← seval ctx ((xE, .lin idx) :: paramsE.zip vs) s3 bE
-        match resE with
-        | .val (.lin vE) => do
-          entail s4.facts (Lin.sub vR vE)
-          entail s4.facts (Lin.sub vE vR)
-          pure s
-        | .tail cE _ => do
-          let _ ← specGoal ctx SPEC_FUEL s4 (.value cE vR)
-          pure s
-        | _ => refuse "an `ensures`: list element is no number"
+      else fun items =>
+        match items.line items.next with
+        | some (.tag "each" _) =>
+          if hiE ≤ 32 then
+            let items1 := { items with next := items.next + 1 }
+            match symEnsureRangePoints ctx paramsR xR bR rg.args paramsE xE bE vs ebE s 0 hiE items1 with
+            | .ok (_, items2) => .ok (s, items2)
+            | .error err => .error err
+          else .error "each is only for ranges of at most 32 elements"
+        | _ =>
+          let idx := Lin.var s.nvars
+          let s1 : Sym := { s with
+            nvars := s.nvars + 1,
+            facts := idx :: Lin.sub (Lin.const ((hiE : Int) - 1)) idx :: s.facts }
+          match symEnsureRangePoint ctx paramsR xR bR rg.args paramsE xE bE vs ebE idx s1 items with
+          | .ok (_, items2) => .ok (s, items2)
+          | .error err => .error err
   | _, _ => refuse "an `ensures`: no list made thing by thing"
 
 /-- Explicit list / `++` / `ifx` / non-`each` `def` path of `symEnsure`. -/
