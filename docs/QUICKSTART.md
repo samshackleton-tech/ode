@@ -92,7 +92,7 @@ After flag validation (`--glossary` requires `--show-contract`, else exit `2`), 
 |---|---|---|---|
 | **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | Run `ode audit OBJ --proof PROOF --expect-contract EXPECTED_ID --verifier both`; confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`. |
 | **`refused with a proof`** | `check`, `refute` (`1`) | Concrete table-semantics execution on an admissible input disagrees with the contract. | Fix code or contract using the printed failing input. |
-| **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Search stop (not a counterexample) or `audit` rejected proof/ELF/ID. | Read named clause and phase (return -> `ensures`, loop -> `invariant`; never narrow entry contract). |
+| **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Search stop (not a counterexample) or `audit` rejected proof/ELF/ID. | Start with the named clause (a spec comparison may need a case decision, not a universal bound; never narrow entry contract). |
 | **Budget / CLI or syntax error** | `check`, `advise`, parser (`2`) | Syntax/type/register/CLI error, or author `--max-*` exceeded. Never alters `ode audit`. | Fix syntax/flags or adjust limits (raising contract `stack` changes `.ode.ocl` ID). |
 | **`run`** / sampled check | `spec-test` (`0`), `refute` no-hit (`0`) | Concrete execution without a proof (never a verification verdict). | Verify with `ode check` and `ode pack` / `ode audit`. |
 
@@ -111,7 +111,7 @@ Ode 2.0 separates total pure mathematics (`spec fn`) from bare-metal code (`fn`)
 | Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k` | Scalar `&`, `\|`, `^` and constant shifts `k` in `0..63` work in code and specs (`>>>` rotates 32-bit `u32` words). |
 | Branchless select | `select(cmp, t, f)` | Lowers to `cmp` + `cmov*`/`csel` (**eager:** nested `select` allowed; user calls refused in arms—bind safe calls first with `let`, or use `if`/`else` when `trace`-authorized). |
 | Scalar & strided memory | `a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v`, `[Struct; N]` | Read-only `&[u8]` accepts dynamic length `a.len` (fixed `&[u8; N]` coerces to `&[u8]` at calls); `&out`/`&mut` take fixed `N`. `[Struct; N]` lowers to SoA strided `le_bytes`. |
-| Contracts, prefetch, streams | `requires ...`, `ensures ...`, `aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_*`, `stream_*` | `requires`: linear comparisons over scalar params, `.len`, and `const`s. `ensures`: one exact `result == E` per non-void `fn` and `out == E` (or every `out.f == E`). Keep `<= 6` args on hot `x86_64` helpers to retain all 6 CS GPRs. |
+| Contracts, prefetch, streams | `requires ...`, `ensures ...`, `aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_*`, `stream_*` | `requires`: linear comparisons over scalar params, `.len`, and `const`s. Non-void `fn` declares `-> T` and one exact `result == E` (a refinement adds a bound, never replaces it); outputs use `out == E` or every `out.f == E`. Keep `<= 6` args on hot `x86_64` helpers. |
 | Runtime loops | `for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E` | `for` proves `lo <= hi` and auto-tracks `lo <= i <= hi` and `decreases hi - i`. Prefix writes use `invariant out[0..i] == f(...)[0..i]` or `invariant out[0..i] == [expr for j in 0..i]`. |
 | Compile-time replication | `unroll i in lo..hi { ... }`, `proto` / `mixin` / `fix`, `inline fn` | Expands straight-line before lowering (`proto`/`mixin`/`fix` resolve `self`/`super`/`override` with contravariant `needs(...)`). `ODE_PROVE_MAX_FACTS` (default `1600`; `=0` disables cap) reports the `.ode` line when hit. |
 | Acyclic branch merge | `join invariant fact1, fact2` | Merges `k` `if`/`else` diamonds into `2k` segments; pre-join output writes, completed ranges, and vector/slot bindings survive `join` cleanly. |
@@ -256,7 +256,7 @@ extern "C" fn rec_all_zero(a: &[trace u8], d: trace u64) -> trace bool
 
 ## 6. Target Blocks, Raw `asm`, Typed SIMD, and `std/`
 
-Portable functions use one `{ ... }` body. For target SIMD widths or CPU feature gates (`needs(sse41)`/`needs(avx)`/`needs(avx2)`/`needs(avx512)`/`needs(sha)`; `arm64` `needs(sha2)`/`needs(sha3)`), write `for x86_64 [needs(...)] { ... }` and `for arm64 [needs(...)] { ... }`. Mark hand-scheduled assembly explicitly as **`for x86_64 [stack(N)] [calling { ... }] asm { ... }`** or **`for arm64 ... asm { ... }`** (refusing HL statements).
+Portable functions use one `{ ... }` body. For target SIMD widths or CPU feature gates (`needs(sse41)`/`needs(avx)`/`needs(avx2)`/`needs(avx512)`/`needs(sha)`; `arm64` `needs(sha2)`/`needs(sha3)`), nest target blocks inside the function body: `fn ... { for x86_64 [needs(...)] { ... } for arm64 [needs(...)] { ... } }`. Mark hand-scheduled assembly explicitly as **`for x86_64 [stack(N)] [calling { ... }] asm { ... }`** or **`for arm64 ... asm { ... }`** (refusing HL statements).
 
 | SIMD Operation | Syntax (`u32x4` both arches; `u32x16` `x86_64 needs(avx, avx512)`) | Representative lowering (`x86_64` / `arm64`) |
 |---|---|---|
