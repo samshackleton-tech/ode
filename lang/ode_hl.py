@@ -2033,9 +2033,20 @@ class HLLower:
             else:
                 ok = False
             if ok and not (cur_v & loop_written):
-                # Skip tautologies like `(ihl * 4) == (ihl * 4)` after self-alias expansion
+                # Skip tautologies like `(ihl * 4) == (ihl * 4)` after self-alias expansion, and never emit
+                # inherited inequalities/arithmetic wrapping a `spec fn` call (Core.lean permits calls only as bare sides of `==`).
                 m_eq = re.fullmatch(r"\s*(.+?)\s*==\s*(.+?)\s*", cur_s)
-                if not (m_eq and m_eq.group(1).strip("()") == m_eq.group(2).strip("()")):
+                has_call = bool(re.search(r"\b[A-Za-z_]\w*\s*\(", cur_s))
+                call_ok = True
+                if has_call:
+                    if not m_eq:
+                        call_ok = False
+                    else:
+                        for side in (m_eq.group(1).strip(), m_eq.group(2).strip()):
+                            s_un = side[1:-1].strip() if (side.startswith("(") and side.endswith(")")) else side
+                            if re.search(r"\b[A-Za-z_]\w*\s*\(", s_un) and not re.fullmatch(r"[A-Za-z_][\w.]*\([^()]*\)", s_un):
+                                call_ok = False
+                if call_ok and not (m_eq and m_eq.group(1).strip("()") == m_eq.group(2).strip("()")):
                     add_fact(self._subst_spec_vars(cur_s, line=line, used_slots=used_slots), origin="inherited", human=cur_s)
 
         # 3. Automatic `u8`/`u32` range bounds ONLY for loop-carried outer bounded variables (not body-local `let`s!)
