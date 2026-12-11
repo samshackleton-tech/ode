@@ -92,6 +92,16 @@ theorem bounded_sub {n : Nat} {a b : Row} (ha : bounded n a) (hb : bounded n b) 
   · exact Nat.le_trans (strip_length _) (diffCoeff_length _ _ n ha hb)
 theorem bounded_mono {n m : Nat} {a : Row} (h : n ≤ m) (ha : bounded n a) : bounded m a := Nat.le_trans ha h
 
+theorem bounded_tightenRow {n : Nat} {r : Row} (ha : bounded n r) : bounded n (tightenRow r) := by
+  unfold tightenRow; dsimp only; split
+  · simp [bounded, List.length_map]; exact ha
+  · exact ha
+
+theorem bounded_primNeqRow {n : Nat} {r : Row} (ha : bounded n r) : bounded n (primNeqRow r) := by
+  unfold primNeqRow; dsimp only; split
+  · simp [bounded, List.length_map]; exact ha
+  · exact ha
+
 theorem bounded_signed {n : Nat} {a : Row} (ha : bounded n a) : bounded n (signed a) := by
   unfold signed
   split

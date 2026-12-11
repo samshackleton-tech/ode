@@ -240,8 +240,12 @@ theorem hasNeq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List S
     have hne : ev ρ r ≠ 0 := hf _ mf
     simp only [Bool.or_eq_true] at hf'
     rcases hf' with h1 | h2
-    · rw [Lin.same_iff.mp h1, ev_sub] at hne; omega
-    · rw [Lin.same_iff.mp h2, ev_sub] at hne; omega
+    · rw [Lin.same_iff.mp h1] at hne
+      have hne' : ev ρ (Lin.sub a b) ≠ 0 := fun h0 => hne ((primNeqRow_ev_eq_zero_iff _ ρ).mpr h0)
+      rw [ev_sub] at hne'; omega
+    · rw [Lin.same_iff.mp h2] at hne
+      have hne' : ev ρ (Lin.sub b a) ≠ 0 := fun h0 => hne ((primNeqRow_ev_eq_zero_iff _ ρ).mpr h0)
+      rw [ev_sub] at hne'; omega
 
 theorem isBit_sound {facts : List Row} {x : Row} {ρ : Nat → Int}
     (h : isBit facts x = true) (hf : ∀ g ∈ facts, g.holds ρ) : 0 ≤ ev ρ x ∧ ev ρ x ≤ 1 := by

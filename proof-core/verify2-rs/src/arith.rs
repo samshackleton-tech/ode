@@ -206,6 +206,41 @@ pub fn r_neg(g: &Row) -> Row {
     Row { c: Int::from(-1i32) - &g.c, v }
 }
 
+/// Positive GCD of all non-zero variable coefficients (`0` if `r` is constant).
+fn coeff_gcd(r: &Row) -> Int {
+    let mut g = Int::zero();
+    for (_, coeff) in &r.v {
+        g = g.gcd(&coeff.abs());
+        if g.is_one() {
+            return g;
+        }
+    }
+    g
+}
+
+/// Mirror `Core.lean:tightenRow`: divide every coefficient by `g = coeff_gcd(r)` and floor-divide
+/// the constant by `g` when `g > 1` (`g * S + k >= 0 <-> S + floor(k / g) >= 0` over Z).
+pub fn r_tighten(r: &Row) -> Row {
+    let g = coeff_gcd(r);
+    if g > Int::one() {
+        let v: Vec<(usize, Int)> = r.v.iter().map(|(i, x)| (*i, x / &g)).collect();
+        Row { c: div_floor_pos(&r.c, &g), v }
+    } else {
+        r.clone()
+    }
+}
+
+/// Mirror `Core.lean:primNeqRow`: divide all coefficients and constant by their positive GCD when `> 1`.
+pub fn r_prim_neq(r: &Row) -> Row {
+    let g = coeff_gcd(r).gcd(&r.c.abs());
+    if g > Int::one() {
+        let v: Vec<(usize, Int)> = r.v.iter().map(|(i, x)| (*i, x / &g)).collect();
+        Row { c: &r.c / &g, v }
+    } else {
+        r.clone()
+    }
+}
+
 /// Match `Core.lean:signed`: signed displacement constants (`>= 3 * 2^62`) wrap below 0.
 pub fn r_signed(r: &Row) -> Row {
     if r.v.is_empty() {
@@ -589,5 +624,28 @@ mod tests {
         assert_eq!(r_signed(&at_thresh), r_const(-(Int::one() << 62u32)));
         let non_const = r_new(Int::from(3u64) << 62u32, vec![Int::one()]);
         assert_eq!(r_signed(&non_const), non_const);
+    }
+
+    #[test]
+    fn tighten_and_prim_neq_checks() {
+        // 8*x - 1 >= 0  <->  x - 1 >= 0  (floor(-1/8) = -1)
+        let r1 = r_new(Int::from(-1), vec![Int::from(8)]);
+        assert_eq!(r_tighten(&r1), r_new(Int::from(-1), vec![Int::from(1)]));
+        // 8*x - 9 >= 0  <->  x - 2 >= 0  (floor(-9/8) = -2)
+        let r2 = r_new(Int::from(-9), vec![Int::from(8)]);
+        assert_eq!(r_tighten(&r2), r_new(Int::from(-2), vec![Int::from(1)]));
+        // -8*x + 7 >= 0  <->  -x + 0 >= 0 (floor(7/8) = 0)
+        let r3 = r_new(Int::from(7), vec![Int::from(-8)]);
+        assert_eq!(r_tighten(&r3), r_new(Int::from(0), vec![Int::from(-1)]));
+        // 6*x + 4*y - 1 >= 0  <->  3*x + 2*y - 1 >= 0
+        let r4 = r_new(Int::from(-1), vec![Int::from(6), Int::from(4)]);
+        assert_eq!(r_tighten(&r4), r_new(Int::from(-1), vec![Int::from(3), Int::from(2)]));
+        // prim_neq divides constant too only when divisible
+        let n1 = r_new(Int::from(0), vec![Int::from(8)]);
+        assert_eq!(r_prim_neq(&n1), r_new(Int::from(0), vec![Int::from(1)]));
+        let n2 = r_new(Int::from(16), vec![Int::from(8)]);
+        assert_eq!(r_prim_neq(&n2), r_new(Int::from(2), vec![Int::from(1)]));
+        let n3 = r_new(Int::from(1), vec![Int::from(8)]);
+        assert_eq!(r_prim_neq(&n3), n3);
     }
 }

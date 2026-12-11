@@ -7,8 +7,8 @@ use std::path::Path;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_scale, r_scale_i64, r_signed,
-    r_sub, r_var, r_var_idx, FactList, Int, Row, M64_U64,
+    parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_prim_neq, r_scale, r_scale_i64,
+    r_signed, r_sub, r_tighten, r_var, r_var_idx, FactList, Int, Row, M64_U64,
 };
 use crate::calls::{
     callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
@@ -507,6 +507,7 @@ fn split_on_flag(
 ) -> Result<Vec<(bool, Vec<Row>, Option<Row>)>, String> {
     let mut ways: Vec<(bool, Vec<Row>, Option<Row>)> = Vec::new();
     let mut assume_way = |f_is_true: bool, w_facts: Vec<Row>, stream: &mut ProofStream<'_>| -> Result<(), String> {
+        let w_facts: Vec<Row> = w_facts.iter().map(r_tighten).collect();
         if w_facts.iter().any(|r| r.v.is_empty() && r.c.is_negative()) {
             return Ok(());
         }
@@ -527,10 +528,10 @@ fn split_on_flag(
     };
     match frel {
         FlagRel::Eq(a, b) => {
-            let diff_ab = r_sub(&a, &b);
-            let diff_ba = r_sub(&b, &a);
+            let diff_ab = r_prim_neq(&r_sub(&a, &b));
+            let diff_ba = r_prim_neq(&r_sub(&b, &a));
             if !st.neq.contains(&diff_ab) && !st.neq.contains(&diff_ba) {
-                assume_way(true, vec![diff_ab.clone(), diff_ba.clone()], stream)?;
+                assume_way(true, vec![r_sub(&a, &b), r_sub(&b, &a)], stream)?;
             }
             if diff_ab.v.is_empty() {
                 if !diff_ab.c.is_zero() {

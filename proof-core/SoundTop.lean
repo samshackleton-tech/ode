@@ -190,7 +190,13 @@ theorem ways_sound {ctx : Ctx} {s0 : State} {s : Sym} {want : Bool} {target next
         refine ⟨s1, by rw [← hset]; exact List.mem_cons_self .., ?_⟩
         rcases a1 with rfl | rfl
         · exact ⟨Carried.here H wf, rfl⟩
-        · exact ⟨⟨Agree.refl _ _, Nat.le_refl _, H.more rows hrows, wf.more rows (hb (set, rows) (List.mem_cons_self ..))⟩, rfl⟩
+        · have hrows' : ∀ r ∈ rows.map tightenRow, r.holds ρ := by
+            intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
+            exact (tightenRow_holds_iff r0 ρ).mpr (hrows r0 hr0)
+          have hbd' : ∀ r ∈ rows.map tightenRow, bounded s.nvars r := by
+            intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
+            exact bounded_tightenRow (hb (set, rows) (List.mem_cons_self ..) r0 hr0)
+          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, H.more _ hrows', wf.more _ hbd'⟩, rfl⟩
     | tail _ m =>
       obtain ⟨s', m', hs', hq'⟩ := ways_sound H wf b more e2 (fun sr m => hb sr (List.mem_cons_of_mem _ m)) ⟨sr, m, hset, hrows⟩
       cases now with
@@ -315,35 +321,47 @@ theorem jumpWays_sound {ctx : Ctx} {s0 : State} {s : Sym} {want : Bool} {target 
         refine ⟨s1, List.mem_append_left _ (by simp), ?_⟩
         rcases ha with rfl | rfl
         · exact ⟨Carried.here H wf, rfl⟩
-        · exact ⟨⟨Agree.refl _ _, Nat.le_refl _, H.more _ hrows, wf.more _ hbd⟩, rfl⟩
+        · have hrows' : ∀ r ∈ [Lin.sub x y, Lin.sub y x].map tightenRow, r.holds ρ := by
+            intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
+            exact (tightenRow_holds_iff r0 ρ).mpr (hrows r0 hr0)
+          have hbd' : ∀ r ∈ [Lin.sub x y, Lin.sub y x].map tightenRow, bounded s.nvars r := by
+            intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
+            exact bounded_tightenRow (hbd r0 hr0)
+          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, H.more _ hrows', wf.more _ hbd'⟩, rfl⟩
     · have hbfalse : b = false := by simp [hf, he]
       subst hbfalse
       unfold assumeNeq at e2
-      cases hc : Lin.isConst (Lin.sub x y) with
+      have hne_d : ev ρ (primNeqRow (Lin.sub x y)) ≠ 0 := fun h0 => by
+        have := (primNeqRow_ev_eq_zero_iff (Lin.sub x y) ρ).mp h0; rw [ev_sub] at this; omega
+      cases hc : Lin.isConst (primNeqRow (Lin.sub x y)) with
       | some k =>
         by_cases hk : k = 0
         · subst hk
           have ev0 := ev_isConst hc (ρ := ρ)
-          rw [ev_sub] at ev0; omega
+          exact (hne_d ev0).elim
         · have hk' : (k == 0) = false := beq_false_of_ne hk
           simp only [hc, hk', Bool.false_eq_true, ↓reduceIte] at e2
           have hp2 := V.pure_ok e2; injection hp2 with hno _; subst hno
           exact ⟨s, List.mem_append_right _ (by simp), Carried.here H wf, rfl⟩
       | none =>
       simp only [hc] at e2
-      have hbd : ∀ sr ∈ [(false, [Lin.sub (Lin.sub x y) (Lin.const 1)]), (false, [Lin.sub (Lin.sub y x) (Lin.const 1)])], ∀ r ∈ sr.2, bounded s.nvars r := by
+      have hbd : ∀ sr ∈ [(false, [Lin.sub (primNeqRow (Lin.sub x y)) (Lin.const 1)]), (false, [Lin.sub (primNeqRow (Lin.sub y x)) (Lin.const 1)])], ∀ r ∈ sr.2, bounded s.nvars r := by
         intro sr m r hr; simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
         rcases m with rfl | rfl <;> (simp only [List.mem_cons, List.mem_nil_iff, or_false] at hr; subst hr)
-        · exact bounded_sub (bounded_sub hb.1 hb.2) (bounded_const _ _)
-        · exact bounded_sub (bounded_sub hb.2 hb.1) (bounded_const _ _)
-      have hex : ∃ sr ∈ [(false, [Lin.sub (Lin.sub x y) (Lin.const 1)]), (false, [Lin.sub (Lin.sub y x) (Lin.const 1)])], sr.1 = false ∧ ∀ r ∈ sr.2, r.holds ρ := by
+        · exact bounded_sub (bounded_primNeqRow (bounded_sub hb.1 hb.2)) (bounded_const _ _)
+        · exact bounded_sub (bounded_primNeqRow (bounded_sub hb.2 hb.1)) (bounded_const _ _)
+      have hex : ∃ sr ∈ [(false, [Lin.sub (primNeqRow (Lin.sub x y)) (Lin.const 1)]), (false, [Lin.sub (primNeqRow (Lin.sub y x)) (Lin.const 1)])], sr.1 = false ∧ ∀ r ∈ sr.2, r.holds ρ := by
         by_cases l : ev ρ y < ev ρ x
         · refine ⟨_, List.mem_cons_self .., rfl, ?_⟩
           intro r hr; simp only [List.mem_cons, List.mem_nil_iff, or_false] at hr; subst hr
-          rw [holds_iff]; simp only [ev_sub, ev_const]; omega
+          rw [holds_iff]; simp only [ev_sub, ev_const]
+          have hpos := primNeqRow_pos_of_pos (r := Lin.sub x y) (ρ := ρ) (by rw [ev_sub]; omega)
+          omega
         · refine ⟨_, List.mem_cons_of_mem _ (List.mem_cons_self ..), rfl, ?_⟩
           intro r hr; simp only [List.mem_cons, List.mem_nil_iff, or_false] at hr; subst hr
-          rw [holds_iff]; simp only [ev_sub, ev_const]; omega
+          rw [holds_iff]; simp only [ev_sub, ev_const]
+          have hpos := primNeqRow_pos_of_pos (r := Lin.sub y x) (ρ := ρ) (by rw [ev_sub]; omega)
+          omega
       cases hl : r1.line r1.next with
       | none => simp only [hl] at e2; exact (need_ok e2).elim
       | some it =>
@@ -355,11 +373,10 @@ theorem jumpWays_sound {ctx : Ctx} {s0 : State} {s : Sym} {want : Bool} {target 
           · injection e2 with hno
             injection hno with hno _
             subst hno
-            have hne : SFact.holds ctx s0 ρ (.neq (Lin.sub x y)) := by
-              simp only [SFact.holds, ev_sub]; omega
-            refine ⟨{ s with spec := .neq (Lin.sub x y) :: s.spec },
+            have hne : SFact.holds ctx s0 ρ (.neq (primNeqRow (Lin.sub x y))) := hne_d
+            refine ⟨{ s with spec := .neq (primNeqRow (Lin.sub x y)) :: s.spec },
               List.mem_append_right _ (by simp),
-              ⟨Agree.refl _ _, Nat.le_refl _, H.withSpec _ hne, wf.withSpec _ (bounded_sub hb.1 hb.2)⟩, rfl⟩
+              ⟨Agree.refl _ _, Nat.le_refl _, H.withSpec _ hne, wf.withSpec _ (bounded_primNeqRow (bounded_sub hb.1 hb.2))⟩, rfl⟩
           · obtain ⟨s', m', c', q'⟩ := ways_sound H wf false _ e2 hbd hex
             exact ⟨s', List.mem_append_right _ m', c', q'⟩
         | _ =>
@@ -2939,8 +2956,17 @@ theorem ways_two_sound {ctx : Ctx} {a0 b0 : State} {s : Sym} {want : Bool} {targ
         refine ⟨s1, by rw [← hset]; exact List.mem_cons_self .., ?_⟩
         rcases aa with rfl | rfl
         · exact ⟨Carried.here Ha wf, Carried.here Hb wf, rfl, rfl, rfl⟩
-        · exact ⟨⟨Agree.refl _ _, Nat.le_refl _, Ha.more rows hrowsa, wf.more rows (hb (set, rows) (List.mem_cons_self ..))⟩,
-                 ⟨Agree.refl _ _, Nat.le_refl _, Hb.more rows hrowsb, wf.more rows (hb (set, rows) (List.mem_cons_self ..))⟩,
+        · have hrowsa' : ∀ r ∈ rows.map tightenRow, r.holds ρa := by
+            intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
+            exact (tightenRow_holds_iff r0 ρa).mpr (hrowsa r0 hr0)
+          have hrowsb' : ∀ r ∈ rows.map tightenRow, r.holds ρb := by
+            intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
+            exact (tightenRow_holds_iff r0 ρb).mpr (hrowsb r0 hr0)
+          have hbd' : ∀ r ∈ rows.map tightenRow, bounded s.nvars r := by
+            intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
+            exact bounded_tightenRow (hb (set, rows) (List.mem_cons_self ..) r0 hr0)
+          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, Ha.more _ hrowsa', wf.more _ hbd'⟩,
+                 ⟨Agree.refl _ _, Nat.le_refl _, Hb.more _ hrowsb', wf.more _ hbd'⟩,
                  rfl, rfl, rfl⟩
     | tail _ m =>
       obtain ⟨s', m', ca', cb', hq', hzf', hcf'⟩ :=
@@ -3039,37 +3065,62 @@ theorem jumpWays_two_sound {ctx : Ctx} {a0 b0 : State} {s : Sym} {want : Bool} {
         refine ⟨s1, List.mem_append_left _ (by simp), ?_⟩
         rcases ha with rfl | rfl
         · exact ⟨Carried.here Ha wf, Carried.here Hb wf, rfl, rfl, rfl⟩
-        · exact ⟨⟨Agree.refl _ _, Nat.le_refl _, Ha.more _ hrowsa, wf.more _ hbd⟩,
-                 ⟨Agree.refl _ _, Nat.le_refl _, Hb.more _ hrowsb, wf.more _ hbd⟩, rfl, rfl, rfl⟩
+        · have hrowsa' : ∀ r ∈ [Lin.sub x y, Lin.sub y x].map tightenRow, r.holds ρa := by
+            intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
+            exact (tightenRow_holds_iff r0 ρa).mpr (hrowsa r0 hr0)
+          have hrowsb' : ∀ r ∈ [Lin.sub x y, Lin.sub y x].map tightenRow, r.holds ρb := by
+            intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
+            exact (tightenRow_holds_iff r0 ρb).mpr (hrowsb r0 hr0)
+          have hbd' : ∀ r ∈ [Lin.sub x y, Lin.sub y x].map tightenRow, bounded s.nvars r := by
+            intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
+            exact bounded_tightenRow (hbd r0 hr0)
+          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, Ha.more _ hrowsa', wf.more _ hbd'⟩,
+                 ⟨Agree.refl _ _, Nat.le_refl _, Hb.more _ hrowsb', wf.more _ hbd'⟩, rfl, rfl, rfl⟩
     · have hbfalse : b = false := by simp [hfa, he]
       subst hbfalse
       unfold assumeNeq at e2
-      cases hc : Lin.isConst (Lin.sub x y) with
+      have hnea_d : ev ρa (primNeqRow (Lin.sub x y)) ≠ 0 := fun h0 => by
+        have := (primNeqRow_ev_eq_zero_iff (Lin.sub x y) ρa).mp h0; rw [ev_sub] at this; omega
+      have hneb_d : ev ρb (primNeqRow (Lin.sub x y)) ≠ 0 := fun h0 => by
+        have := (primNeqRow_ev_eq_zero_iff (Lin.sub x y) ρb).mp h0; rw [ev_sub] at this; omega
+      cases hc : Lin.isConst (primNeqRow (Lin.sub x y)) with
       | some k =>
         by_cases hk : k = 0
         · subst hk
           have ev0 := ev_isConst hc (ρ := ρa)
-          rw [ev_sub] at ev0; omega
+          exact (hnea_d ev0).elim
         · have hk' : (k == 0) = false := beq_false_of_ne hk
           simp only [hc, hk', Bool.false_eq_true, ↓reduceIte] at e2
           have hp2 := V.pure_ok e2; injection hp2 with hno _; subst hno
           exact ⟨s, List.mem_append_right _ (by simp), Carried.here Ha wf, Carried.here Hb wf, rfl, rfl, rfl⟩
       | none =>
       simp only [hc] at e2
-      have hbd : ∀ sr ∈ [(false, [Lin.sub (Lin.sub x y) (Lin.const 1)]), (false, [Lin.sub (Lin.sub y x) (Lin.const 1)])], ∀ r ∈ sr.2, bounded s.nvars r := by
+      have hbd : ∀ sr ∈ [(false, [Lin.sub (primNeqRow (Lin.sub x y)) (Lin.const 1)]), (false, [Lin.sub (primNeqRow (Lin.sub y x)) (Lin.const 1)])], ∀ r ∈ sr.2, bounded s.nvars r := by
         intro sr m r hr; simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
         rcases m with rfl | rfl <;> (simp only [List.mem_cons, List.mem_nil_iff, or_false] at hr; subst hr)
-        · exact bounded_sub (bounded_sub hb.1 hb.2) (bounded_const _ _)
-        · exact bounded_sub (bounded_sub hb.2 hb.1) (bounded_const _ _)
-      have hex : ∃ sr ∈ [(false, [Lin.sub (Lin.sub x y) (Lin.const 1)]), (false, [Lin.sub (Lin.sub y x) (Lin.const 1)])],
+        · exact bounded_sub (bounded_primNeqRow (bounded_sub hb.1 hb.2)) (bounded_const _ _)
+        · exact bounded_sub (bounded_primNeqRow (bounded_sub hb.2 hb.1)) (bounded_const _ _)
+      have hex : ∃ sr ∈ [(false, [Lin.sub (primNeqRow (Lin.sub x y)) (Lin.const 1)]), (false, [Lin.sub (primNeqRow (Lin.sub y x)) (Lin.const 1)])],
           sr.1 = false ∧ (∀ r ∈ sr.2, r.holds ρa) ∧ (∀ r ∈ sr.2, r.holds ρb) := by
         by_cases l : ev ρa y < ev ρa x
-        · refine ⟨_, List.mem_cons_self .., rfl, ?_, ?_⟩ <;>
-            (intro r hr; simp only [List.mem_cons, List.mem_nil_iff, or_false] at hr; subst hr
-             rw [holds_iff]; simp only [ev_sub, ev_const]; omega)
-        · refine ⟨_, List.mem_cons_of_mem _ (List.mem_cons_self ..), rfl, ?_, ?_⟩ <;>
-            (intro r hr; simp only [List.mem_cons, List.mem_nil_iff, or_false] at hr; subst hr
-             rw [holds_iff]; simp only [ev_sub, ev_const]; omega)
+        · refine ⟨_, List.mem_cons_self .., rfl, ?_, ?_⟩
+          · intro r hr; simp only [List.mem_cons, List.mem_nil_iff, or_false] at hr; subst hr
+            rw [holds_iff]; simp only [ev_sub, ev_const]
+            have hpos := primNeqRow_pos_of_pos (r := Lin.sub x y) (ρ := ρa) (by rw [ev_sub]; omega)
+            omega
+          · intro r hr; simp only [List.mem_cons, List.mem_nil_iff, or_false] at hr; subst hr
+            rw [holds_iff]; simp only [ev_sub, ev_const]
+            have hpos := primNeqRow_pos_of_pos (r := Lin.sub x y) (ρ := ρb) (by rw [ev_sub]; omega)
+            omega
+        · refine ⟨_, List.mem_cons_of_mem _ (List.mem_cons_self ..), rfl, ?_, ?_⟩
+          · intro r hr; simp only [List.mem_cons, List.mem_nil_iff, or_false] at hr; subst hr
+            rw [holds_iff]; simp only [ev_sub, ev_const]
+            have hpos := primNeqRow_pos_of_pos (r := Lin.sub y x) (ρ := ρa) (by rw [ev_sub]; omega)
+            omega
+          · intro r hr; simp only [List.mem_cons, List.mem_nil_iff, or_false] at hr; subst hr
+            rw [holds_iff]; simp only [ev_sub, ev_const]
+            have hpos := primNeqRow_pos_of_pos (r := Lin.sub y x) (ρ := ρb) (by rw [ev_sub]; omega)
+            omega
       cases hl : r1.line r1.next with
       | none => simp only [hl] at e2; exact (need_ok e2).elim
       | some it =>
@@ -3081,12 +3132,12 @@ theorem jumpWays_two_sound {ctx : Ctx} {a0 b0 : State} {s : Sym} {want : Bool} {
           · injection e2 with hno
             injection hno with hno _
             subst hno
-            have hnea : SFact.holds ctx a0 ρa (.neq (Lin.sub x y)) := by simp only [SFact.holds, ev_sub]; omega
-            have hneb : SFact.holds ctx b0 ρb (.neq (Lin.sub x y)) := by simp only [SFact.holds, ev_sub]; omega
-            refine ⟨{ s with spec := .neq (Lin.sub x y) :: s.spec },
+            have hnea : SFact.holds ctx a0 ρa (.neq (primNeqRow (Lin.sub x y))) := hnea_d
+            have hneb : SFact.holds ctx b0 ρb (.neq (primNeqRow (Lin.sub x y))) := hneb_d
+            refine ⟨{ s with spec := .neq (primNeqRow (Lin.sub x y)) :: s.spec },
               List.mem_append_right _ (by simp),
-              ⟨Agree.refl _ _, Nat.le_refl _, Ha.withSpec _ hnea, wf.withSpec _ (bounded_sub hb.1 hb.2)⟩,
-              ⟨Agree.refl _ _, Nat.le_refl _, Hb.withSpec _ hneb, wf.withSpec _ (bounded_sub hb.1 hb.2)⟩,
+              ⟨Agree.refl _ _, Nat.le_refl _, Ha.withSpec _ hnea, wf.withSpec _ (bounded_primNeqRow (bounded_sub hb.1 hb.2))⟩,
+              ⟨Agree.refl _ _, Nat.le_refl _, Hb.withSpec _ hneb, wf.withSpec _ (bounded_primNeqRow (bounded_sub hb.1 hb.2))⟩,
               rfl, rfl, rfl⟩
           · obtain ⟨s', m', ca', cb', q', zf', cf'⟩ := ways_two_sound Ha Hb wf false _ e2 hbd hex
             exact ⟨s', List.mem_append_right _ m', ca', cb', q', zf', cf'⟩

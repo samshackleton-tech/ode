@@ -1693,13 +1693,22 @@ class Prover:
                 else:
                     proof = proof + ["t dead"] + proof_text(p, facts)
             elif what == "branch_neq":
-                # False branch of `equal a b`: `goals[0]` is `a - b`.
+                # False branch of `equal a b`: `goals[0]` is `primNeqRow (a - b)`.
                 # If `a > b` or `a < b` is already impossible (e.g. `i <= n` or `x >= 0`), take the
                 # stronger inequality branch (`a < b` or `a > b`); otherwise emit `t neq 0` to keep
                 # ONE symbolic state recording `a != b` instead of splitting into 2^N paths!
+                def _tighten_lin(row):
+                    g = 0
+                    for _, a in row.c:
+                        g = gcd(g, abs(a))
+                        if g == 1:
+                            return row
+                    if g > 1:
+                        return klin.Lin([(n, a // g) for n, a in row.c], row.k // g)
+                    return row
                 d_row = goals[0]
-                gt_lin = klin.Lin(d_row.c, d_row.k - 1)
-                lt_lin = klin.Lin([(n, -a) for n, a in d_row.c], -d_row.k - 1)
+                gt_lin = _tighten_lin(klin.Lin(d_row.c, d_row.k - 1))
+                lt_lin = _tighten_lin(klin.Lin([(n, -a) for n, a in d_row.c], -d_row.k - 1))
                 p_gt = refutation([gt_lin] + facts, 0) if gt_lin.c else None
                 if p_gt is not None:
                     proof = proof + ["t dead"] + proof_text(p_gt, [gt_lin] + facts)

@@ -1737,6 +1737,48 @@ extern "C" fn bad_inv(v: u64<0..100>) -> u64
         self.assertIn("cannot be named in `invariant`", str(ctx2.exception))
         self.assertIn("survives automatically", str(ctx2.exception))
 
+    def test_18_tighten_row_bitmask_branch(self):
+        # Integer GCD tightening (`tightenRow` / `primNeqRow`) turns `8 * bit >= 1` and
+        # `-8 * bit >= 0` from `if (x & 8) != 0` directly into `bit >= 1` and `-bit >= 0`,
+        # matching `(x / 8) % 2` with ZERO `t carry` overhead in both Lean and Rust.
+        src = """
+spec fn check_flags(x: nat) -> nat {
+    if (x / 8) % 2 != 0 { 0 }
+    else if (x / 4) % 2 == 0 { 1 }
+    else if x / 16 >= 2 { 2 }
+    else { 3 }
+}
+
+extern "C" fn bitmask_branch(x: trace u64<0..256>) -> trace u64<0..4>
+    ensures result == check_flags(x)
+    stack(0)
+{
+    if (x & 8) != 0 { return 0 }
+    if (x & 4) == 0 { return 1 }
+    if (x & 240) >= 32 { return 2 }
+    return 3
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory() as td:
+                ode_p = os.path.join(td, "bitmask.ode")
+                obj_p = os.path.join(td, f"{arch}.o")
+                prf_p = os.path.join(td, f"{arch}.proof")
+                with open(ode_p, "w") as f:
+                    f.write(src)
+                res = ode_audit.pack_verified(
+                    ode_p, out_obj=obj_p, out_proof=prf_p,
+                    fn_name="bitmask_branch", target=arch, verifier=VERIFIER,
+                )
+                self.assertEqual(res.get("verdict"), "shown", f"{arch}: {res}")
+                vmap = res.get("verifiers") or {}
+                self.assertTrue(vmap.get("odeverify", {}).get("ok"), f"odeverify failed: {vmap}")
+                if VERIFIER == "both":
+                    self.assertTrue(vmap.get("verify2", {}).get("ok"), f"verify2 failed: {vmap}")
+                with open(prf_p) as f:
+                    prf_txt = f.read()
+                self.assertNotIn("t carry", prf_txt, f"{arch} proof should not need t carry:\n{prf_txt}")
+
 
 if __name__ == "__main__":
     unittest.main()

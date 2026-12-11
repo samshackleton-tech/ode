@@ -7,8 +7,9 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
     div_exact_pos, div_floor_pos, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
-    r_const_u64, r_has_high, r_high, r_neg, r_refutes, r_refutes_rows_in, r_scale, r_scale_i64,
-    r_sub, r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
+    r_const_u64, r_has_high, r_high, r_neg, r_prim_neq, r_refutes, r_refutes_rows_in, r_scale,
+    r_scale_i64, r_sub, r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64,
+    W32_U64,
 };
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
 use crate::state::{FlatKey, FnCtx, RangeState, RecField, RegionLen, SpecVal, SymState, WVal};
@@ -1071,7 +1072,7 @@ fn eval_cond_val_mode(
     let rv = as_num_with(ctx, raw_r, r_byte, env, st, Some(stream), 8, hold_ok)?;
     let diff = r_sub(&lv, &rv);
     let rdiff = r_sub(&rv, &lv);
-    if (cop == "==" || cop == "!=") && (st.neq.contains(&diff) || st.neq.contains(&rdiff)) {
+    if (cop == "==" || cop == "!=") && (st.neq.contains(&r_prim_neq(&diff)) || st.neq.contains(&r_prim_neq(&rdiff))) {
         return Ok(CondVal::Bool(cop == "!="));
     }
     if let Some(br) = bit_cmp(st, cop, &lv, &rv) {

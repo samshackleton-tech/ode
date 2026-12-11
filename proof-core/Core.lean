@@ -3024,6 +3024,29 @@ def settle (ctx : Ctx) (s : Sym) : V Sym :=
     each (entail s.facts) missing
     pure { s with facts := missing ++ s.facts, frameW := [], frameB := [], frameRuns := [], stackAt := some (s.reg RSP, s.frame, s.spill) }
 
+/-- Positive GCD of all coefficients of a list (`0` if all zero). -/
+def coeffGcd : List Int → Nat
+  | [] => 0
+  | c :: cs => Nat.gcd c.natAbs (coeffGcd cs)
+
+/-- Integer-tighten a linear inequality `∑ cᵢ xᵢ + k ≥ 0`: when every coefficient is divisible
+by `g = coeffGcd cs > 1`, divide every coefficient by `g` and floor-divide the constant by `g`
+(`g * S + k ≥ 0 ↔ S + floor(k / g) ≥ 0` over ℤ). -/
+def tightenRow (r : Row) : Row :=
+  let g := coeffGcd r.coeff
+  if g > 1 then
+    let gi : Int := (g : Int)
+    ⟨r.coeff.map (fun c => c / gi), r.constant / gi⟩
+  else r
+
+/-- Reduce `r ≠ 0` by a positive common divisor `g` of all coefficients and constant (`g * S ≠ 0 ↔ S ≠ 0`). -/
+def primNeqRow (r : Row) : Row :=
+  let g := Nat.gcd (coeffGcd r.coeff) r.constant.natAbs
+  if g > 1 then
+    let gi : Int := (g : Int)
+    ⟨r.coeff.map (fun c => c / gi), r.constant / gi⟩
+  else r
+
 def constBelowZero (r : Row) : Bool :=
   match Lin.isConst r with
   | some k => decide (k < 0)
@@ -3031,6 +3054,7 @@ def constBelowZero (r : Row) : Bool :=
 
 /-- A way a jump can go: the rows assumed on it. No input takes a way the proof shows impossible. -/
 def assume (s : Sym) (rows : List Row) : V (Option Sym) :=
+  let rows := rows.map tightenRow
   if rows.any constBelowZero then pure none
   else if rows.all fun r => (Lin.isConst r).isSome then pure (some s)
   else do
@@ -3076,8 +3100,8 @@ def bitCmp (facts : List Row) (op : String) (x y : Row) : Option Row :=
 
 /-- True when the specification facts already record `a ≠ b` (i.e. `a - b ≠ 0` or `b - a ≠ 0`). -/
 def hasNeq (facts : List SFact) (a b : Row) : Bool :=
-  let d := Lin.sub a b
-  let d' := Lin.sub b a
+  let d := primNeqRow (Lin.sub a b)
+  let d' := primNeqRow (Lin.sub b a)
   facts.any fun
     | .neq r => Lin.same r d || Lin.same r d'
     | .definedNat _ _ => false
@@ -5231,15 +5255,17 @@ def jumpTarget (bind : Bind) : Expr → Option Nat
 avoiding exponential `<` / `>` splitting on chained equality dispatches; otherwise falls back to the
 classic `<` / `>` split. -/
 def assumeNeq (s : Sym) (a b : Row) (want : Bool) (target next : Nat) : V (List (Sym × Next)) :=
-  match Lin.isConst (Lin.sub a b) with
+  let d := primNeqRow (Lin.sub a b)
+  let d' := primNeqRow (Lin.sub b a)
+  match Lin.isConst d with
   | some k => if k == 0 then pure [] else pure [(s, Next.at (if want == false then target else next))]
   | none => fun items =>
-    let splitWays := [(false, [Lin.sub (Lin.sub a b) (Lin.const 1)]), (false, [Lin.sub (Lin.sub b a) (Lin.const 1)])]
+    let splitWays := [(false, [Lin.sub d (Lin.const 1)]), (false, [Lin.sub d' (Lin.const 1)])]
     match items.line items.next with
-    | none => need "branch_neq" s.facts [Lin.sub a b] items
+    | none => need "branch_neq" s.facts [d] items
     | some (.tag nm _) =>
       if nm == "neq" then
-        .ok ([({ s with spec := .neq (Lin.sub a b) :: s.spec }, Next.at (if want == false then target else next))],
+        .ok ([({ s with spec := .neq d :: s.spec }, Next.at (if want == false then target else next))],
           { items with next := items.next + 1 })
       else ways s want target next splitWays items
     | some _ => ways s want target next splitWays items

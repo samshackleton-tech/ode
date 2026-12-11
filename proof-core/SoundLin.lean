@@ -483,12 +483,99 @@ theorem constBelowZero_fails {r : Row} (h : constBelowZero r = true) (ρ : Nat �
     omega
   next => contradiction
 
-/-- A way assumed: either no input goes it, or the rows are added to the facts (or were plain numbers). -/
+theorem dvd_coeffGcd_mem {cs : List Int} {c : Int} (h : c ∈ cs) : (coeffGcd cs : Int) ∣ c := by
+  induction cs with
+  | nil => cases h
+  | cons a rest ih =>
+    simp only [coeffGcd]
+    cases h with
+    | head =>
+      exact Int.ofNat_dvd_left.mpr (Nat.gcd_dvd_left _ _)
+    | tail _ hm =>
+      have hd1 : (Nat.gcd a.natAbs (coeffGcd rest) : Int) ∣ (coeffGcd rest : Int) :=
+        Int.ofNat_dvd.mpr (Nat.gcd_dvd_right _ _)
+      exact Int.dvd_trans hd1 (ih hm)
+
+theorem dot_map_ediv_mul {cs : List Int} {g : Int} (hg : ∀ c ∈ cs, g ∣ c) (ρ : Nat → Int) :
+    g * Arithmetic.dot (cs.map (fun c => c / g)) ρ = Arithmetic.dot cs ρ := by
+  induction cs generalizing ρ with
+  | nil => simp [Arithmetic.dot]
+  | cons c rest ih =>
+    have hc : g ∣ c := hg c (List.mem_cons_self ..)
+    have hmul : g * (c / g) = c := Int.mul_ediv_cancel' hc
+    have hrest := ih (fun x hx => hg x (List.mem_cons_of_mem _ hx)) (fun n => ρ (n + 1))
+    simp only [List.map_cons, Arithmetic.dot, Int.mul_add, ← Int.mul_assoc, hmul, hrest]
+
+theorem tightenRow_holds_iff (r : Row) (ρ : Nat → Int) :
+    (tightenRow r).holds ρ ↔ r.holds ρ := by
+  unfold tightenRow
+  dsimp only
+  split
+  next hg =>
+    let gi : Int := (coeffGcd r.coeff : Int)
+    have hpos : 0 < gi := by omega
+    have hdot : gi * Arithmetic.dot (r.coeff.map (fun c => c / gi)) ρ = Arithmetic.dot r.coeff ρ :=
+      dot_map_ediv_mul (fun c hc => dvd_coeffGcd_mem hc) ρ
+    have hdiv : gi * (r.constant / gi) + r.constant % gi = r.constant := Int.mul_ediv_add_emod r.constant gi
+    have hmod0 : 0 ≤ r.constant % gi := Int.emod_nonneg r.constant (by omega)
+    simp only [Row.holds]
+    constructor
+    · intro h
+      have hmul : 0 ≤ gi * (Arithmetic.dot (r.coeff.map (fun c => c / gi)) ρ + r.constant / gi) :=
+        Int.mul_nonneg (by omega) h
+      rw [Int.mul_add, hdot] at hmul
+      omega
+    · intro h
+      have hle : -Arithmetic.dot (r.coeff.map (fun c => c / gi)) ρ * gi ≤ r.constant := by
+        rw [Int.neg_mul, Int.mul_comm]; omega
+      have hed := Int.le_ediv_of_mul_le hpos hle
+      show 0 ≤ Arithmetic.dot (r.coeff.map (fun c => c / gi)) ρ + r.constant / gi
+      omega
+  next => exact Iff.rfl
+
+theorem primNeqRow_ev_mul (r : Row) (ρ : Nat → Int) :
+    ∃ g : Int, 0 < g ∧ g * ev ρ (primNeqRow r) = ev ρ r := by
+  unfold primNeqRow
+  dsimp only
+  by_cases hg : Nat.gcd (coeffGcd r.coeff) r.constant.natAbs > 1
+  · simp only [hg, ↓reduceIte]
+    let g := Nat.gcd (coeffGcd r.coeff) r.constant.natAbs
+    let gi : Int := (g : Int)
+    have hd_c : ∀ c ∈ r.coeff, gi ∣ c := fun c hc =>
+      Int.dvd_trans (Int.ofNat_dvd.mpr (Nat.gcd_dvd_left _ _)) (dvd_coeffGcd_mem hc)
+    have hd_k : gi ∣ r.constant := Int.ofNat_dvd_left.mpr (Nat.gcd_dvd_right _ _)
+    refine ⟨gi, by omega, ?_⟩
+    show gi * (Arithmetic.dot (r.coeff.map (fun c => c / gi)) ρ + r.constant / gi) = Arithmetic.dot r.coeff ρ + r.constant
+    rw [Int.mul_add, dot_map_ediv_mul hd_c ρ, Int.mul_ediv_cancel' hd_k]
+  · simp only [hg, ↓reduceIte]
+    exact ⟨1, by omega, by omega⟩
+
+theorem primNeqRow_pos_of_pos {r : Row} {ρ : Nat → Int} (h : 0 < ev ρ r) :
+    0 < ev ρ (primNeqRow r) := by
+  obtain ⟨g, hg, hmul⟩ := primNeqRow_ev_mul r ρ
+  by_cases hp : 0 < ev ρ (primNeqRow r)
+  · exact hp
+  · have hle : ev ρ (primNeqRow r) ≤ 0 := by omega
+    have hm : g * ev ρ (primNeqRow r) ≤ 0 := Int.mul_nonpos_of_nonneg_of_nonpos (by omega) hle
+    omega
+
+theorem primNeqRow_ev_eq_zero_iff (r : Row) (ρ : Nat → Int) :
+    ev ρ (primNeqRow r) = 0 ↔ ev ρ r = 0 := by
+  obtain ⟨g, hg, hmul⟩ := primNeqRow_ev_mul r ρ
+  constructor
+  · intro h0; rw [h0, Int.mul_zero] at hmul; exact hmul.symm
+  · intro h0
+    rw [h0] at hmul
+    rcases Int.mul_eq_zero.mp hmul with hg0 | hr0
+    · omega
+    · exact hr0
+
+/-- A way assumed: either no input goes it, or the tightened rows are added to the facts (or were plain numbers). -/
 theorem assume_sound {s : Sym} {rows : List Row} {items : Items} {res : Option Sym} {rest : Items}
     (h : assume s rows items = .ok (res, rest)) (ρ : Nat → Int) (hf : ∀ f ∈ s.facts, f.holds ρ) :
     match res with
     | none => ¬ ∀ r ∈ rows, r.holds ρ
-    | some s' => s' = s ∨ s' = { s with facts := rows ++ s.facts } := by
+    | some s' => s' = s ∨ s' = { s with facts := rows.map tightenRow ++ s.facts } := by
   unfold assume at h
   split at h
   next hany =>
@@ -496,7 +583,8 @@ theorem assume_sound {s : Sym} {rows : List Row} {items : Items} {res : Option S
     injection this with hc _
     subst hc
     obtain ⟨r, rin, hr⟩ := List.any_eq_true.mp hany
-    exact fun all => constBelowZero_fails hr ρ (all r rin)
+    obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp rin
+    exact fun all => constBelowZero_fails hr ρ ((tightenRow_holds_iff r0 ρ).mpr (all r0 hr0))
   next =>
     split at h
     next =>
@@ -529,7 +617,9 @@ theorem assume_sound {s : Sym} {rows : List Row} {items : Items} {res : Option S
                 apply refutes_sound _ _ _ hr ρ
                 intro row hrow
                 cases List.mem_append.mp hrow with
-                | inl m => exact all row m
+                | inl m =>
+                  obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp m
+                  exact (tightenRow_holds_iff r0 ρ).mpr (all r0 hr0)
                 | inr m => exact hf row m
               next => exact (refuse_ok h3).elim
             next starts steps =>
@@ -542,7 +632,9 @@ theorem assume_sound {s : Sym} {rows : List Row} {items : Items} {res : Option S
                 apply refutes_sound _ _ _ hr ρ
                 intro row hrow
                 cases List.mem_append.mp hrow with
-                | inl m => exact all row m
+                | inl m =>
+                  obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp m
+                  exact (tightenRow_holds_iff r0 ρ).mpr (all r0 hr0)
                 | inr m => exact hf row m
               next => exact (refuse_ok h3).elim
             next => exact (refuse_ok h3).elim
