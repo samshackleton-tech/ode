@@ -2573,6 +2573,41 @@ extern "C" fn pipeline(o: &out Pair, x: u64, y: u64, k: u64<0..2>)
         with patch.dict(os.environ, ODE_PROVE_MAX_ASKS="80"):
             _pack_both(src, "pipeline")
 
+    def test_31_open_the_other_end_of_a_held_element_alias(self):
+        # Expanding with_pair first reads both fields of the frame argument.
+        # This moves the goal index. The final open closes the proof directly.
+        src = """
+struct Pair { x: u64, y: u64, }
+spec fn combine(a: nat, b: nat, c: nat, d: nat, i: nat) -> nat {
+    if i == 0 { (a % 256) + (c % 256) } else { (b % 256) + (d % 256) }
+}
+spec fn with_pair(a: &Pair, b: &Pair, i: nat) -> nat {
+    combine(a.x, a.y, b.x, b.y, i)
+}
+spec fn with_constants(x: nat, y: nat, i: nat) -> nat {
+    combine(x, y, 7, 3, i)
+}
+fn init(o: &out Pair, x: u64, y: u64) ensures o.x == x, o.y == y {
+    o.x := x
+    o.y := y
+}
+fn add(o: &out Pair, a: &Pair, b: &Pair)
+    ensures o == le_bytes(8, [with_pair(a,b,i) for i in 0..2])
+{
+    o.x := (a.x & 255) + (b.x & 255)
+    o.y := (a.y & 255) + (b.y & 255)
+}
+extern "C" fn pipeline(o: &out Pair, a: &Pair)
+    ensures o == le_bytes(8, [with_constants(a.x,a.y,i) for i in 0..2]) stack(128)
+{
+    frame var b: Pair
+    init(&out b, 7, 3)
+    add(o, a, &b)
+}
+"""
+        with patch.dict(os.environ, ODE_PROVE_MAX_ASKS="32"):
+            _pack_both(src, "pipeline")
+
 
 if __name__ == "__main__":
     unittest.main()

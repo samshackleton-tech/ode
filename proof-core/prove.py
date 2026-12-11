@@ -1587,6 +1587,12 @@ class Prover:
                 exposed = True
                 expanded, state = self._expose_aliases(before, state)
                 if expanded is not before:
+                    # Calls in facts come before calls seen only in the goal.
+                    # Adding facts can move the latter to a new index.
+                    if not state.spec_meta[idx][2]:
+                        idx = next((i for i, _, goal, _, deg, _ in state.spec_meta if goal and not deg), None)
+                        if idx is None:
+                            return None
                     path = expanded + [f"t open {idx}"]
                     nxt = parse_reply(self.ask(path))
             opens = 0
@@ -1603,6 +1609,8 @@ class Prover:
                     opens += 1
                 else:
                     return None
+            if self.finished(nxt.raw):
+                return path, nxt
             if not nxt.is_need("spec"):
                 break
             if nxt.carry_ks:
@@ -1617,6 +1625,11 @@ class Prover:
         _, scalar = _spec_open_hints(rep.lines)
         fringe = [i for i, _, goal, hv, deg, rec in reversed(rep.spec_meta)
                   if hv and not (goal or deg or rec) and i not in scalar]
+        if not fringe:
+            # A held element may already point to a wrapper. In that case
+            # open the far end of the equality, not the same element again.
+            fringe = [i for i, _, goal, hv, deg, rec in reversed(rep.spec_meta)
+                      if not (goal or hv or rec) and deg == 1 and i not in scalar]
         for i in fringe[:16]:
             trial = path + [f"t open {i}"]
             r = parse_reply(self.ask(trial))
@@ -1626,7 +1639,7 @@ class Prover:
                 trial = trial + ["t open"]
                 r = parse_reply(self.ask(trial))
             if (r.is_need("spec") and r.count > rep.count and i < len(r.spec_meta)
-                    and r.spec_meta[i][4]):
+                    and r.spec_meta[i][4] > rep.spec_meta[i][4]):
                 path, rep = trial, r
         return path, rep
 
@@ -1987,6 +2000,8 @@ class Prover:
                                 tried_chain = True
                                 hit = self._try_alias_chain(proof, rep, tip)
                                 if hit is not None:
+                                    if self.finished(hit[1].raw):
+                                        return hit[0]
                                     collapsed_n += hit[1].opened - rep.opened
                                     proof, rep = hit
                                     lines, held, count = rep.lines, rep.held, rep.count
