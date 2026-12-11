@@ -124,7 +124,7 @@ class DirectLowerer:
         if expr is None:
             return None
         if isinstance(expr, OldExpr):
-            return self._rw_spec_expr(expr.expr, env_types, slice_len_map)
+            return OldExpr(expr=self._rw_spec_expr(expr.expr, env_types, slice_len_map), line=expr.line)
         if isinstance(expr, RefExpr):
             return self._rw_spec_expr(expr.expr, env_types, slice_len_map)
         if isinstance(expr, FieldExpr):
@@ -176,6 +176,8 @@ class DirectLowerer:
                 stmts.append(LetStmt(name=st.name, ty=self._rw_spec_type(st.ty), expr=self._rw_spec_expr(st.expr, env_types, slice_len_map), line=st.line))
             elif isinstance(st, ExprStmt):
                 stmts.append(ExprStmt(expr=self._rw_spec_expr(st.expr, env_types, slice_len_map), line=st.line))
+            else:
+                raise Ode2LowerErr(f"{self.src}: line {st.line}: unsupported statement `{type(st).__name__}` inside `spec fn` body")
         return Block(stmts=stmts, tail_expr=self._rw_spec_expr(blk.tail_expr, env_types, slice_len_map), line=blk.line)
 
     def _free_vars(self, expr, bound):
@@ -258,10 +260,21 @@ class DirectLowerer:
                 r = e.expr
                 while isinstance(r, (FieldExpr, IndexExpr, SliceExpr)): r = r.base
                 if isinstance(r, IdentExpr): taken.add(r.name)
+                walk_e(e.expr)
             elif isinstance(e, CallExpr):
+                walk_e(e.callee)
                 for a in e.args: walk_e(a)
             elif isinstance(e, BinExpr): walk_e(e.lhs); walk_e(e.rhs)
             elif isinstance(e, UnaryExpr): walk_e(e.expr)
+            elif isinstance(e, IndexExpr): walk_e(e.base); walk_e(e.idx)
+            elif isinstance(e, SliceExpr): walk_e(e.base); walk_e(e.lo); walk_e(e.hi)
+            elif isinstance(e, FieldExpr): walk_e(e.base)
+            elif isinstance(e, ListExpr):
+                for x in e.elems: walk_e(x)
+            elif isinstance(e, IfExpr):
+                walk_e(e.cond); walk_b(e.then_blk)
+                if isinstance(e.else_blk, IfExpr): walk_e(e.else_blk)
+                elif isinstance(e.else_blk, Block): walk_b(e.else_blk)
         def walk_b(b):
             for st in b.stmts:
                 if isinstance(st, LetStmt): walk_e(st.expr)
@@ -273,7 +286,9 @@ class DirectLowerer:
                     walk_e(st.cond); walk_b(st.then_blk)
                     if isinstance(st.else_blk, IfStmt): walk_b(Block([st.else_blk]))
                     elif isinstance(st.else_blk, Block): walk_b(st.else_blk)
-                elif isinstance(st, (ForStmt, WhileStmt, UnrollStmt, TargetBlockStmt)): walk_b(st.body)
+                elif isinstance(st, ForStmt): walk_e(st.lo); walk_e(st.hi); walk_b(st.body)
+                elif isinstance(st, WhileStmt): walk_e(st.cond); walk_b(st.body)
+                elif isinstance(st, (UnrollStmt, TargetBlockStmt)): walk_b(st.body)
                 elif isinstance(st, Block): walk_b(st)
         walk_b(blk)
         return taken
@@ -303,8 +318,20 @@ class DirectLowerer:
         if eb == 1:
             out.append(H.StoreStmt(buf_nm, off_e, "u8", val_e, ln))
         elif eb == 2:
-            out.append(H.StoreStmt(buf_nm, off_e, "u8", H.BinOp("&", val_e, H.Num(255, ln), ln), ln))
-            out.append(H.StoreStmt(buf_nm, H.BinOp("+", off_e, H.Num(1, ln), ln), "u8", H.BinOp("&", H.BinOp(">>", val_e, H.Num(8, ln), ln), H.Num(255, ln), ln), ln))
+            # Evaluate val_e once into a block-scoped temp so `a[i] := a[i] + 1` never re-reads the low byte.
+            self._comp_seq += 1
+            tv = f"__u16v_{self._comp_seq}"
+            blk_stmts = [H.LetStmt(tv, "u64", val_e, False, ln)]
+            vref = H.Var(tv, ln)
+            if isinstance(off_e, (H.Num, H.Var)):
+                oref = off_e
+            else:
+                to = f"__u16o_{self._comp_seq}"
+                blk_stmts.append(H.LetStmt(to, "u64", off_e, False, ln))
+                oref = H.Var(to, ln)
+            blk_stmts.append(H.StoreStmt(buf_nm, oref, "u8", H.BinOp("&", vref, H.Num(255, ln), ln), ln))
+            blk_stmts.append(H.StoreStmt(buf_nm, H.BinOp("+", oref, H.Num(1, ln), ln), "u8", H.BinOp("&", H.BinOp(">>", vref, H.Num(8, ln), ln), H.Num(255, ln), ln), ln))
+            out.append(H.BlockStmt(blk_stmts, ln))
         elif eb == 4:
             out.append(H.StoreStmt(buf_nm, off_e, "u32", val_e, ln))
         elif eb == 8:
@@ -316,9 +343,7 @@ class DirectLowerer:
         if eb == 1:
             out.append(H.StoreStmt(buf_nm, idx_e, "u8", val_e, ln))
         elif eb == 2:
-            sh = H.BinOp("<<", idx_e, H.Num(1, ln), ln)
-            out.append(H.StoreStmt(buf_nm, sh, "u8", H.BinOp("&", val_e, H.Num(255, ln), ln), ln))
-            out.append(H.StoreStmt(buf_nm, H.BinOp("+", sh, H.Num(1, ln), ln), "u8", H.BinOp("&", H.BinOp(">>", val_e, H.Num(8, ln), ln), H.Num(255, ln), ln), ln))
+            self._ir_off_store(buf_nm, H.BinOp("<<", idx_e, H.Num(1, ln), ln), val_e, 2, ln, out)
         elif eb == 4:
             out.append(H.StoreStmt(buf_nm, H.BinOp("<<", idx_e, H.Num(2, ln), ln), "u32", val_e, ln))
         elif eb == 8:
@@ -354,7 +379,15 @@ class DirectLowerer:
         if isinstance(expr, UnaryExpr):
             sub = self._lower_expr_ir(expr.expr, ctx)
             if expr.op == "!": return H.NotOp(self._lower_cond_ir(expr.expr, ctx), ln)
-            if expr.op == "~": return H.BinOp("^", sub, H.Num(0xFFFFFFFFFFFFFFFF, ln), ln)
+            if expr.op == "~":
+                from ode2_type import _infer_expr_type
+                ity = _infer_expr_type(expr.expr, ctx["env_types"], self.tm)
+                wb = 64
+                if ity is not None:
+                    ib = ity.base.base if isinstance(ity.base, PredType) else ity.base
+                    if isinstance(ib, IntType):
+                        wb = INT_BITS[ib.name]
+                return H.BinOp("^", sub, H.Num((1 << wb) - 1, ln), ln)
             if expr.op == "-": return H.BinOp("-", H.Num(0, ln), sub, ln)
             raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported unary op `{expr.op}`")
         if isinstance(expr, BinExpr):
@@ -453,14 +486,34 @@ class DirectLowerer:
         for inv in invs:
             if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, SliceExpr):
                 sl_e = inv.lhs
-                if isinstance(sl_e.base, IdentExpr) and (sl_e.lo is None or (isinstance(sl_e.lo, IntLit) and sl_e.lo.value == 0)) and sl_e.hi is not None:
+                if isinstance(sl_e.base, IdentExpr):
+                    lo_is_zero = sl_e.lo is None or (isinstance(sl_e.lo, IntLit) and sl_e.lo.value == 0)
+                    if not lo_is_zero or sl_e.hi is None:
+                        raise Ode2LowerErr(
+                            f"{self.src}: line {inv.line}: loop prefix invariant `{format_expr(inv)}` must start at `0` (`out[0..i] == ...`)"
+                        )
                     buf_nm = sl_e.base.name
                     hi_s = format_expr(self._rw_spec_expr(sl_e.hi, env_types, sl_map))
-                    if (fn_name, buf_nm) in self._fn_out_comp:
+                    if isinstance(inv.rhs, CompExpr):
+                        rlo_zero = inv.rhs.lo is None or (isinstance(inv.rhs.lo, IntLit) and inv.rhs.lo.value == 0)
+                        if not rlo_zero:
+                            raise Ode2LowerErr(f"{self.src}: line {inv.line}: prefix invariant comprehension must start at `0`")
+                        if (fn_name, buf_nm) not in self._fn_out_comp:
+                            raise Ode2LowerErr(
+                                f"{self.src}: line {inv.line}: prefix comprehension invariant on `{buf_nm}` requires a matching `ensures {buf_nm} == [...]` clause"
+                            )
                         dname, call_args = self._fn_out_comp[(fn_name, buf_nm)]
                         writes.append((buf_nm, "prefix", hi_s, f"{dname}({call_args})"))
                         continue
-                    rhs = inv.rhs.base if isinstance(inv.rhs, SliceExpr) else inv.rhs
+                    if isinstance(inv.rhs, SliceExpr):
+                        rlo_zero = inv.rhs.lo is None or (isinstance(inv.rhs.lo, IntLit) and inv.rhs.lo.value == 0)
+                        if not rlo_zero:
+                            raise Ode2LowerErr(
+                                f"{self.src}: line {inv.line}: right-hand slice in `{format_expr(inv)}` must start at `0` (`rhs[0..i]`)"
+                            )
+                        rhs = inv.rhs.base
+                    else:
+                        rhs = inv.rhs
                     rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}))
                     writes.append((buf_nm, "prefix", hi_s, rhs_s))
                     continue
@@ -480,6 +533,11 @@ class DirectLowerer:
                 rty = st.ty
                 b = rty.base
                 if isinstance(b, ArrayType):
+                    if st.init is not None:
+                        raise Ode2LowerErr(
+                            f"{self.src}: line {ln}: local array `var {st.name}` cannot take an aggregate initializer; "
+                            f"declare `var {st.name}: ...` and store elements explicitly"
+                        )
                     if st.name in ctx["soa_arrays"]:
                         sl, n = ctx["soa_arrays"][st.name]
                         for fl in sl.fields:
@@ -490,6 +548,11 @@ class DirectLowerer:
                 elif isinstance(b, NamedType) and b.name in self.tm.structs:
                     sl = self.tm.structs[b.name]
                     if st.name in ctx["addr_taken"] or not sl.all_scalar:
+                        if st.init is not None:
+                            raise Ode2LowerErr(
+                                f"{self.src}: line {ln}: address-taken struct `var {st.name}` cannot take an aggregate initializer; "
+                                f"assign fields explicitly after declaration"
+                            )
                         out.append(H.BufStmt(st.name, sl.total_bytes, max(sl.align, rty.align, 1), ln))
                     else:
                         ctx["flat_structs"].add(st.name)
@@ -564,6 +627,11 @@ class DirectLowerer:
                     out.extend(self._lower_block_ir(st.body, ctx, arch))
             elif isinstance(st, Block):
                 out.append(H.BlockStmt(self._lower_block_ir(st, ctx, arch), ln))
+            else:
+                raise Ode2LowerErr(
+                    f"{self.src}: line {ln}: `{type(st).__name__}` is not permitted mixed with structured statements "
+                    f"(use separate top-level `for <arch> asm {{ ... }}` arms)"
+                )
         return out
 
     def _lower_fn_record(self, fn):
@@ -641,11 +709,16 @@ class DirectLowerer:
                         lnm = e.lhs.name
                         if (lnm in out_caps or lnm in mut_caps) and not word_mode and isinstance(e.rhs, CompExpr):
                             eb = self._array_elem_bytes(env_types[lnm])
+                            if eb not in (1, 2, 4, 8):
+                                raise Ode2LowerErr(f"{self.src}: line {e.line}: unsupported comprehension element width {eb} on `{lnm}`")
+                            lo_el = eval_const_int(e.rhs.lo, self.tm.consts, self.src)
+                            n_el = eval_const_int(e.rhs.hi, self.tm.consts, self.src)
+                            if lo_el != 0 or n_el is None or n_el <= 0:
+                                raise Ode2LowerErr(f"{self.src}: line {e.line}: `ensures {lnm} == [...]` comprehension must range `0..N` with positive constant `N`")
                             self._comp_seq += 1
                             dname = f"__ode2_seq_{fn.name}_{lnm}_{self._comp_seq}"
                             free_vs = [v for v in self._free_vars(e.rhs, {e.rhs.var}) if v in env_types]
                             fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
-                            n_el = eval_const_int(e.rhs.hi, self.tm.consts, self.src)
                             elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb]
                             comp_rw = format_expr(self._rw_spec_expr(e.rhs, env_types))
                             self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {n_el}] {{\n    {comp_rw}\n}}")
@@ -656,36 +729,49 @@ class DirectLowerer:
                     if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, FieldExpr) and isinstance(e.lhs.base, IdentExpr):
                         snm = e.lhs.base.name
                         if snm in out_caps or snm in mut_caps:
-                            sf_groups.setdefault(snm, {})[e.lhs.field] = e.rhs
+                            grp = sf_groups.setdefault(snm, {})
+                            if e.lhs.field in grp:
+                                raise Ode2LowerErr(f"{self.src}: line {e.line}: duplicate `ensures` clause for struct field `{snm}.{e.lhs.field}`")
+                            grp[e.lhs.field] = e.rhs
                             continue
                     ocl_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
 
         for snm, fmap in sf_groups.items():
             sn = _base_struct_name(env_types[snm])
-            if sn and sn in self.tm.structs:
-                sl = self.tm.structs[sn]
-                widths = {fl.elem_bytes for fl in sl.fields}
-                if len(widths) == 1 and all(fl.name in fmap for fl in sl.fields):
-                    eb = next(iter(widths))
-                    elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb]
-                    self._comp_seq += 1
-                    dname = f"__ode2_struct_{fn.name}_{snm}_{self._comp_seq}"
-                    free_vs = []
-                    exprs_s = []
-                    for fl in sl.fields:
-                        re_e = fmap[fl.name]
-                        for v in self._free_vars(re_e, set()):
-                            if v in env_types and v not in free_vs:
-                                free_vs.append(v)
-                        exprs_s.append(format_expr(self._rw_spec_expr(re_e, env_types)))
-                    chain = exprs_s[-1]
-                    for k in range(len(exprs_s) - 2, -1, -1):
-                        chain = f"if __i == {k} {{ {exprs_s[k]} }} else {{ {chain} }}"
-                    fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
-                    self.extra_spec_fns.append(
-                        f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {len(exprs_s)}] {{\n    [{chain} for __i in 0..{len(exprs_s)}]\n}}"
-                    )
-                    ocl_clauses.append(f"ensures {snm} == {dname}({', '.join(free_vs)})")
+            if not (sn and sn in self.tm.structs):
+                raise Ode2LowerErr(f"{self.src}: line {fn.line}: field postcondition on `{snm}` requires a known `struct` type")
+            sl = self.tm.structs[sn]
+            missing = [fl.name for fl in sl.fields if fl.name not in fmap]
+            if missing:
+                raise Ode2LowerErr(
+                    f"{self.src}: line {fn.line}: struct postcondition on `{snm}` (`{sn}`) omits field(s) {', '.join(missing)}; "
+                    f"specify every field of `{sn}` in `ensures`"
+                )
+            widths = {fl.elem_bytes for fl in sl.fields}
+            if len(widths) != 1 or next(iter(widths)) not in (1, 2, 4, 8):
+                raise Ode2LowerErr(
+                    f"{self.src}: line {fn.line}: field-by-field `ensures` on `{snm}` (`{sn}`) requires uniform scalar field width (1, 2, 4, or 8 bytes)"
+                )
+            eb = next(iter(widths))
+            elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb]
+            self._comp_seq += 1
+            dname = f"__ode2_struct_{fn.name}_{snm}_{self._comp_seq}"
+            free_vs = []
+            exprs_s = []
+            for fl in sl.fields:
+                re_e = fmap[fl.name]
+                for v in self._free_vars(re_e, set()):
+                    if v in env_types and v not in free_vs:
+                        free_vs.append(v)
+                exprs_s.append(format_expr(self._rw_spec_expr(re_e, env_types)))
+            chain = exprs_s[-1]
+            for k in range(len(exprs_s) - 2, -1, -1):
+                chain = f"if __i == {k} {{ {exprs_s[k]} }} else {{ {chain} }}"
+            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
+            self.extra_spec_fns.append(
+                f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {len(exprs_s)}] {{\n    [{chain} for __i in 0..{len(exprs_s)}]\n}}"
+            )
+            ocl_clauses.append(f"ensures {snm} == {dname}({', '.join(free_vs)})")
 
         ocl_ret = ""
         if fn.ret is not None:
@@ -698,6 +784,8 @@ class DirectLowerer:
         impls = {}
         if asm_blocks and len(asm_blocks) == len(fn.body.stmts):
             for ab in asm_blocks:
+                if ab.arch in impls:
+                    raise Ode2LowerErr(f"{self.src}: line {ab.line}: duplicate `for {ab.arch} asm` block in `fn {fn.name}`")
                 ex_cl = []
                 if ab.needs:
                     ex_cl.append(f"needs({', '.join(ab.needs)})")
@@ -725,6 +813,8 @@ class DirectLowerer:
                 }
         elif tgt_blocks and len(tgt_blocks) == len(fn.body.stmts):
             for tb in tgt_blocks:
+                if tb.arch in impls:
+                    raise Ode2LowerErr(f"{self.src}: line {tb.line}: duplicate `for {tb.arch}` block in `fn {fn.name}`")
                 ctx = {
                     "fn_name": fn.name, "env_types": all_env, "slice_len_map": slice_len_map,
                     "soa_arrays": self.tm.fn_soa_arrays.get(fn.name, {}),

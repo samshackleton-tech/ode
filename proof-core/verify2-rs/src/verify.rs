@@ -687,7 +687,10 @@ fn check_return_body(
         let Some((params, x_var, body, hi_n, eb)) = each_of_strided(ctx, f_name, vs.len()) else {
             return Err("an `ensures`: no list made thing by thing".to_string());
         };
-        if hi_n * eb > out_len {
+        let Some(byte_len) = hi_n.checked_mul(eb) else {
+            return Err("ensures list longer than output buffer".to_string());
+        };
+        if byte_len > out_len {
             return Err("ensures list longer than output buffer".to_string());
         }
         let matched_range = st_r
@@ -713,7 +716,7 @@ fn check_return_body(
             else {
                 return Err("ensures written range is not an `(each ... 0 hi)` list".to_string());
             };
-            if hi_n != hi_r || eb != eb_r || eb_r != rg.elem_bytes || hi_n * eb > out_len {
+            if hi_n != hi_r || eb != eb_r || eb_r != rg.elem_bytes || byte_len > out_len {
                 return Err("ensures list length or width disagrees with written range".to_string());
             }
             for a in &rg.args {
@@ -729,7 +732,7 @@ fn check_return_body(
                     _ => {}
                 }
             }
-            let _ = entail_range_bounds(ctx, lo_e, hi_e, hi_n * eb, st_r, stream)?;
+            let _ = entail_range_bounds(ctx, lo_e, hi_e, byte_len, st_r, stream)?;
             entail(&st_r.facts, &r_sub(&rg.lo_row, &r_const_u64(hi_n as u64)), stream)?;
             if hi_n > 0 {
                 let mut st_eq = st_r.clone();
@@ -779,7 +782,7 @@ fn check_return_body(
             }
             continue;
         }
-        let lo_v = entail_range_bounds(ctx, lo_e, hi_e, hi_n * eb, st_r, stream)?;
+        let lo_v = entail_range_bounds(ctx, lo_e, hi_e, byte_len, st_r, stream)?;
         if let Some(rg) = matched_range {
             let mut tail_k: usize = 0;
             if eb == 1 && *run_nm == rg.run_name {

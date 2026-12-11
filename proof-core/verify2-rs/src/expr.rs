@@ -3362,7 +3362,10 @@ pub fn range_shown(
     let Some((params, x_var, body, hi, eb)) = each_of_strided(ctx, f_res, vs.len()) else {
         return Err(format!("place wrote `{f_res}` is not an `(each ... 0 hi)` list definition"));
     };
-    if out_len < hi * eb {
+    let Some(byte_len) = hi.checked_mul(eb) else {
+        return Err("place wrote exceeds output buffer length".to_string());
+    };
+    if out_len < byte_len {
         return Err("place wrote exceeds output buffer length".to_string());
     }
     entail(&st.facts, &lo_val, stream)?;

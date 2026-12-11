@@ -489,6 +489,121 @@ extern "C" fn all_zero(a: &[trace u8]) -> trace bool
         for banned in ("def ", "returns ", "trace depends on", ": number", " then "):
             self.assertNotIn(banned, txt)
 
+    def test_09_step1_2_security_and_soundness_fixes(self):
+        """Regression lock for Step 1-2 zero-history bug & Wirth audit findings."""
+        import hl_ast
+        import ode2_ocl
+        import ode2_type
+        import ode2_lower
+        import ode_audit
+
+        # 1. _extract_ocl_obligations fails closed on malformed `.ocl`
+        with self.assertRaises(ValueError):
+            ode_audit._extract_ocl_obligations("contract (a0: number) { returns a0 }")
+
+        # 2. _map_places_text must not clobber a real parameter named `x_len`
+        gl = {"a0": "x_len", "a1": "x"}
+        pl = ode_audit._map_places_text("fact x_len == 5\n", gl, "foo", "ode_foo", is_export=True)
+        self.assertIn("a0 == 5", pl)
+        self.assertNotIn("a1_len", pl)
+
+        # 3. Duplicate `spec fn` in `.ocl` rejected
+        with self.assertRaises(ode2_ocl.OclErr):
+            ode2_ocl.parse_ocl_file(
+                "spec fn f0(x: u64) -> u64 { x }\n"
+                "spec fn f0(x: u64) -> u64 { 0 }\n"
+                "contract (a0: u64) -> u64 { ensures result == f0(a0) stack(0) }\n"
+            )
+
+        # 4. Capture-avoiding _rename_tuple_var on `let` and `each` bounds
+        t_let = ("let", "p", ("num", 0), ("name", "x"))
+        r_let = ode2_ocl._rename_tuple_var(t_let, "x", "p")
+        self.assertNotEqual(r_let[1], "p")
+        self.assertEqual(r_let[3], ("name", "p"))
+        t_each = ("each", ("name", "i"), "i", ("num", 0), ("name", "i"))
+        r_each = ode2_ocl._rename_tuple_var(t_each, "i", "n")
+        self.assertEqual(r_each[4], ("name", "n"))
+
+        # 5. All illegal / silent-drop Ode 2.0 programs refused loudly
+        bad_cases = [
+            ("partial_struct_ensures", """
+struct Pair { x: u64, y: u64, }
+fn f(out: &out Pair) ensures out.x == 1 stack(0) { out.x := 1\n out.y := 2 }
+"""),
+            ("mixed_width_struct_ensures", """
+struct Mix { a: u8, b: u64, }
+fn f(out: &out Mix) ensures out.a == 1, out.b == 2 stack(0) { out.a := 1\n out.b := 2 }
+"""),
+            ("dup_struct_field_ensures", """
+struct Pair { x: u64, y: u64, }
+fn f(out: &out Pair) ensures out.x == 1, out.x == 2, out.y == 3 stack(0) { out.x := 1\n out.y := 3 }
+"""),
+            ("old_in_scalar_condition", """
+fn f(b: &mut [u8; 4]) ensures b[0] == old(b[0]) stack(0) { return }
+"""),
+            ("nonzero_rhs_slice_inv", """
+fn f(out: &out [u8; 4], src: &[u8; 8]) ensures out == [src[i] for i in 0..4] stack(0) {
+    for i in 0..4 invariant out[0..i] == src[1..i + 1] { out[i] := src[i] }
+}
+"""),
+            ("multibyte_dynamic_slice", """
+fn f(a: &[u16]) -> u64 ensures result == 0 stack(0) { return 0 }
+"""),
+            ("reserved_ode2_prefix", """
+spec fn __ode2_rd_u16(a: &[u8], o: nat) -> u64 { 0 }
+fn f(x: u64) -> u64 ensures result == x stack(0) { return x }
+"""),
+            ("u32_read_on_writeonly_out", """
+fn f(out: &out [u8; 4]) -> u64 ensures result == 0 stack(0) { let v = out.u32(0)\n return v }
+"""),
+            ("u32_store_on_readonly_ref", """
+fn f(inp: &[u8; 4]) -> u64 ensures result == 0 stack(0) { inp.u32(0) := 1\n return 0 }
+"""),
+            ("branch_local_trace_taint", """
+fn f(c: trace u64, k: u64) -> u64 ensures result == 0 stack(0) {
+    var i: u64 := 0
+    if c == 1 { i := k }
+    if i == 0 { return 0 }
+    return 0
+}
+"""),
+            ("non_struct_strong_update", """
+fn f(p: &mut [u8; 4] ~> [u8; 8]) ensures p == old(p) stack(0) { return }
+"""),
+            ("select_call_arm", """
+fn g(x: u64) -> u64 ensures result == x stack(0) { return x }
+fn f(c: u64, x: u64) -> u64 ensures result == x stack(0) { return select(c == 0, g(x), x) }
+"""),
+            ("array_local_aggregate_init", """
+fn f() -> u64 ensures result == 0 stack(0) { var a: [u8; 2] := [17, 23]\n return a[0] }
+"""),
+            ("non_pow2_disjoint", """
+fn f(a: &[u8; 4], b: &out [u8; 4]) requires disjoint(a, b, 3) ensures b == a stack(0) {
+    for i in 0..4 invariant b[0..i] == a[0..i] { b[i] := a[i] }
+}
+"""),
+        ]
+        for label, src in bad_cases:
+            with self.subTest(bad=label):
+                with self.assertRaises((ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr, ode2_ocl.OclErr, ode_unified.UnifiedErr)):
+                    ode_unified.parse_unified(src, src=f"bad_{label}.ode")
+
+        # 6. u16 self-update evaluates RHS once into a temporary before low/high byte stores
+        u16_src = """
+fn bump(out: &mut [u16; 2])
+    ensures out == [u16(0) for i in 0..2]
+    stack(0)
+{
+    out[0] := out[0] +% 1
+}
+"""
+        low = ode2_lower.lower_ode2_source(u16_src, src="u16_bump.ode")
+        stmts = low["fns"][0]["impls"]["x86_64"]["stmts"]
+        self.assertEqual(len(stmts), 1)
+        self.assertIsInstance(stmts[0], hl_ast.BlockStmt)
+        self.assertIsInstance(stmts[0].body[0], hl_ast.LetStmt)
+        self.assertTrue(stmts[0].body[0].name.startswith("__u16v_"))
+
 
 if __name__ == "__main__":
     unittest.main()

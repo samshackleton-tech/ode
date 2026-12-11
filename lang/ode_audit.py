@@ -606,51 +606,51 @@ def _extract_ocl_obligations(canonical_ocl):
     trace_items = []
     try:
         ast = o2p.parse_ode2(canonical_ocl or "", src="<ocl>")
-    except Exception:
-        ast = None
-    if ast is not None:
-        cd = next((it for it in ast.items if isinstance(it, o2p.ContractDecl)), None)
-        if cd is not None:
-            for p in cd.params:
-                b = p.ty.base
-                if isinstance(b, o2p.PredType):
-                    reqs.append(o2o.format_expr(b.pred))
-                    b = b.base
-                if isinstance(b, o2p.IntType):
-                    if b.lo is not None and not (isinstance(b.lo, o2p.IntLit) and b.lo.value == 0):
-                        reqs.append(f"{p.name} >= {o2o.format_expr(b.lo)}")
-                    if b.hi is not None:
-                        op = "<=" if b.inclusive else "<"
-                        reqs.append(f"{p.name} {op} {o2o.format_expr(b.hi)}")
-                    if _is_trace_type(p.ty):
-                        trace_items.append(p.name)
-                elif isinstance(b, o2p.PrimType) and b.name == "bool":
-                    if _is_trace_type(p.ty):
-                        trace_items.append(p.name)
-                elif isinstance(b, o2p.RefType):
-                    ib = b.inner.base
-                    al = max(p.ty.align, b.inner.align)
-                    if al >= 2:
-                        reqs.append(f"aligned({p.name}, {al})")
-                    if isinstance(ib, o2p.SliceType):
-                        if b.mode != "out" and _is_trace_type(p.ty):
-                            trace_items.append(p.name)
-                        trace_items.append(f"{p.name}.len")
-                    elif b.mode != "out" and _is_trace_type(p.ty):
-                        trace_items.append(p.name)
-            for cl in cd.contracts:
-                if cl.kind == "requires":
-                    for e in cl.items:
-                        reqs.append(o2o.format_expr(e))
-                elif cl.kind == "needs":
-                    for feat in cl.items:
-                        if feat not in needs:
-                            needs.append(feat)
-                elif cl.kind == "stack" and cl.items:
-                    stack = o2o.format_expr(cl.items[0])
-                elif cl.kind == "reveal":
-                    for e in cl.items:
-                        trace_items.append(o2o.format_expr(e))
+    except Exception as exc:
+        raise ValueError(f"cannot extract obligations from malformed canonical `.ocl`: {exc}") from exc
+    cd = next((it for it in ast.items if isinstance(it, o2p.ContractDecl)), None)
+    if cd is None:
+        raise ValueError("cannot extract obligations: canonical `.ocl` contains no `contract` block")
+    for p in cd.params:
+        b = p.ty.base
+        if isinstance(b, o2p.PredType):
+            reqs.append(o2o.format_expr(b.pred))
+            b = b.base
+        if isinstance(b, o2p.IntType):
+            if b.lo is not None and not (isinstance(b.lo, o2p.IntLit) and b.lo.value == 0):
+                reqs.append(f"{p.name} >= {o2o.format_expr(b.lo)}")
+            if b.hi is not None:
+                op = "<=" if b.inclusive else "<"
+                reqs.append(f"{p.name} {op} {o2o.format_expr(b.hi)}")
+            if _is_trace_type(p.ty):
+                trace_items.append(p.name)
+        elif isinstance(b, o2p.PrimType) and b.name == "bool":
+            if _is_trace_type(p.ty):
+                trace_items.append(p.name)
+        elif isinstance(b, o2p.RefType):
+            ib = b.inner.base
+            al = max(p.ty.align, b.inner.align)
+            if al >= 2:
+                reqs.append(f"aligned({p.name}, {al})")
+            if isinstance(ib, o2p.SliceType):
+                if b.mode != "out" and _is_trace_type(p.ty):
+                    trace_items.append(p.name)
+                trace_items.append(f"{p.name}.len")
+            elif b.mode != "out" and _is_trace_type(p.ty):
+                trace_items.append(p.name)
+    for cl in cd.contracts:
+        if cl.kind == "requires":
+            for e in cl.items:
+                reqs.append(o2o.format_expr(e))
+        elif cl.kind == "needs":
+            for feat in cl.items:
+                if feat not in needs:
+                    needs.append(feat)
+        elif cl.kind == "stack" and cl.items:
+            stack = o2o.format_expr(cl.items[0])
+        elif cl.kind == "reveal":
+            for e in cl.items:
+                trace_items.append(o2o.format_expr(e))
     trace_dedup = list(dict.fromkeys(trace_items))
     return {
         "requires": reqs,
@@ -1249,8 +1249,10 @@ def _map_places_text(pl_text, canon_glossary, orig_sym, new_sym, is_export, extr
             continue
         if is_export or can[0] in ("C", "f", "s", "L"):
             inv_map[orig] = can
-            if is_export and can.startswith("a") and can[1:].isdigit():
-                inv_map[f"{orig}_len"] = f"{can}_len"
+    if is_export:
+        for can, orig in canon_glossary.items():
+            if can != "contract" and "." not in can and can.startswith("a") and can[1:].isdigit():
+                inv_map.setdefault(f"{orig}_len", f"{can}_len")
     if extra_top_map:
         for orig, can in extra_top_map.items():
             if "." not in orig and orig not in inv_map:
@@ -1610,7 +1612,9 @@ def pack_bundle(
         for can, orig in canon["glossary"].items():
             if can != "contract" and "." not in can and can[0] == "a":
                 export_param_map[orig] = can
-                export_param_map[f"{orig}_len"] = f"{can}_len"
+        for can, orig in canon["glossary"].items():
+            if can != "contract" and "." not in can and can[0] == "a":
+                export_param_map.setdefault(f"{orig}_len", f"{can}_len")
         raw_proof = ode_canon.remap_proof_text(
             orig_proof, rename_map, top_map, export_orig_sym, hash_sym, export_param_map,
         )
@@ -1895,10 +1899,6 @@ def pack_verified(
         verify2_script=verify2_script,
         contract_name=cname,
     )
-
-
-def audit_inlines(source_path, target=None, verify_bin=None, stores=(), verifier="odeverify", verify2_script=None):
-    return []
 
 
 # ---------------------------------------------------------------------------

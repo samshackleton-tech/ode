@@ -524,7 +524,22 @@ fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool {
                             .and_then(|n| n.to_usize())
                             .map_or(false, |eb| matches!(eb, 1 | 2 | 4 | 8))
                 });
-                return eb_ok && is_byte_ensure_value(ctx, fuel - 1, &items[3]);
+                let each_ok = items[3].as_list().map_or(false, |e| {
+                    e.len() == 5
+                        && e[0].as_atom() == Some("each")
+                        && e[3].as_list().map_or(false, |v| {
+                            v.len() == 2 && v[0].as_atom() == Some("num") && v[1].as_atom() == Some("0")
+                        })
+                        && e[4].as_list().map_or(false, |v| {
+                            v.len() == 2
+                                && v[0].as_atom() == Some("num")
+                                && v[1]
+                                    .as_atom()
+                                    .and_then(|s| parse_int(s).ok())
+                                    .map_or(false, |n| !n.is_negative())
+                        })
+                });
+                return eb_ok && each_ok;
             }
             if matches!(
                 fn_nm,
