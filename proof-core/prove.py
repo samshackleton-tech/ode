@@ -2149,6 +2149,7 @@ class Prover:
                     and self.first_inner_arith_fail is not None
                     and self.first_inner_arith_fail[0] == start_len
                     and not self.hard_refusal
+                    and (self.best_last is None or self.best_last_in_spec)
                 ):
                     self.fail(self.first_inner_arith_fail[2], self.first_inner_arith_fail[1], force=True, in_spec=True)
                 return None

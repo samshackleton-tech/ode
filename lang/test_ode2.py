@@ -1779,6 +1779,95 @@ extern "C" fn bitmask_branch(x: trace u64<0..256>) -> trace u64<0..4>
                     prf_txt = f.read()
                 self.assertNotIn("t carry", prf_txt, f"{arch} proof should not need t carry:\n{prf_txt}")
 
+    def test_19_prove_best_last_preserves_downstream_failure(self):
+        # When `t neq 0` on a loop body succeeds and hits a real downstream `in_spec=False`
+        # arithmetic failure (`r + inc <= 2^64 - 1`), backtracking into a shallower `need spec`
+        # retry must NOT overwrite `best_last` with the shallower inner spec failure.
+        src = """
+spec fn item_val(s: &[u8], n: nat, i: nat) -> nat {
+    if i < n { s[i] } else { 0 }
+}
+
+spec fn cnt_eq(s: &[u8], n: nat, w: nat, i: nat, acc: nat) -> nat
+    decreases 8 - i
+{
+    if i >= 8 { acc }
+    else { cnt_eq(s, n, w, i + 1, acc + (if item_val(s, n, i) == w { 1 } else { 0 })) }
+}
+
+spec fn dbl(x: nat) -> nat { x * 2 }
+
+spec fn acc_loop(s: &[u8], n: nat, w: nat) -> nat
+    decreases w
+{
+    if w <= 1 { 0 } else { acc_loop(s, n, w - 1) + dbl(cnt_eq(s, n, w - 1, 0, 0)) }
+}
+
+spec fn out_byte(s: &[u8], n: nat, col: nat, w: nat) -> nat {
+    if w == 0 || w >= 3 { 0 }
+    else if col == 0 { acc_loop(s, n, w) % 256 }
+    else { 0 }
+}
+
+fn fill_items(buf: &out [u8; 8], s: &[trace u8], n: trace u64)
+    requires s.len <= 8, n <= s.len
+    ensures buf == [item_val(s, n, i) for i in 0..8]
+    stack(32)
+{
+    for i in 0..8
+        invariant buf[0..i] == [item_val(s, n, j) for j in 0..i]
+    {
+        if i < n { buf[i] := s[i] } else { buf[i] := 0 }
+    }
+}
+
+fn unbounded_dbl(x: trace u64) -> trace u64
+    requires x <= 8
+    ensures result == dbl(x)
+    stack(32)
+{
+    return x * 2
+}
+
+extern "C" fn count_and_add(a: &out [u8; 4], s: &[trace u8], n: trace u64, col: trace u64)
+    requires s.len <= 8, n <= s.len
+    ensures a == [out_byte(s, n, col, j) for j in 0..4]
+    stack(256)
+{
+    var buf: [trace u8; 8]
+    fill_items(&out buf, s, n)
+    a[0] := 0
+    var r: trace u64 := 0
+    for w in 1..3
+        invariant r <= w * 100, r == acc_loop(s, n, w),
+                  a[0..w] == [out_byte(s, n, col, j) for j in 0..w]
+    {
+        if col == 0 { a[w] := u8(r) } else { a[w] := 0 }
+        var c: trace u64 := 0
+        for i in 0..8
+            invariant c <= i, cnt_eq(s, n, w, 0, 0) == cnt_eq(s, n, w, i, c)
+        {
+            if buf[i] == w { c := c + 1 }
+        }
+        let inc = unbounded_dbl(c)
+        r := r + inc
+    }
+    a[3] := 0
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ode_p = os.path.join(td, "diag.ode")
+            with open(ode_p, "w") as f:
+                f.write(src)
+            with self.assertRaises(ode_audit.PackProofError) as ctx:
+                ode_audit.pack_verified(
+                    ode_p, out_obj=os.path.join(td, "d.o"), out_proof=os.path.join(td, "d.proof"),
+                    fn_name="count_and_add", target="arm64", verifier="odeverify",
+                )
+            err = str(ctx.exception)
+            self.assertIn("need entail", err, f"expected downstream need entail, got:\n{err[:400]}")
+            self.assertIn("gs 18446744073709551615 ", err, f"expected downstream 2^64-1 overflow diag, got:\n{err[:400]}")
+
 
 if __name__ == "__main__":
     unittest.main()
