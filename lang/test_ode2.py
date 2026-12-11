@@ -1648,6 +1648,95 @@ extern "C" fn c318_entry(out: &out [u8; 16], x: &[u8; 16]) -> u64
 """
         _pack_both(src, "c318_entry")
 
+    def test_17_c322_scratch_and_early_diags(self):
+        from ode2_lower import Ode2LowerErr, lower_ode2_source
+        # 1. Commutative `+` with stack-slot `frame(x86_64)` struct leaf on LHS and shift-mul BinOp on RHS
+        #    (`v.a := h.a + (h.e >> 51) * 19`) with all callee-saved GPRs live on x86-64 fits inside
+        #    the fixed 3-register scratch pool (`r10, r11, rax`) with zero spills.
+        src_ok = """
+const M: u64 = 2251799813685247
+struct Five { a: u64, b: u64, c: u64, d: u64, e: u64 }
+
+spec fn carry_top(a: nat, b: nat, c: nat, d: nat, e: nat, f: nat) -> nat {
+    (a % 2251799813685248) + (e / 2251799813685248) * 19 + b + c + d + f
+}
+
+extern "C" fn frame_carry(
+    a: u64<0..9007199254740992>,
+    b: u64<0..100>,
+    c: u64<0..100>,
+    d: u64<0..100>,
+    e: u64<0..9007199254740992>,
+    f: u64<0..100>,
+) -> u64
+    ensures result == carry_top(a, b, c, d, e, f)
+    stack(128)
+{
+    frame(x86_64) var h: Five
+    h.a := a & M
+    h.b := b
+    h.c := c
+    h.d := d
+    h.e := e
+    frame(x86_64) var v: Five
+    v.a := h.a + (h.e >> 51) * 19
+    v.b := 0
+    v.c := 0
+    v.d := 0
+    v.e := 0
+    return v.a + b + c + d + f
+}
+"""
+        _pack_both(src_ok, "frame_carry")
+
+        # 2. Callable `fn` with >1 `&out` parameter is diagnosed at compile time with actionable guidance.
+        src_two_out = """
+struct Fe { w0: u64, w1: u64 }
+fn bad_pair(a: &out Fe, b: &out Fe, v: u64)
+    ensures a.w0 == v, a.w1 == v, b.w0 == v, b.w1 == v
+    stack(32)
+{
+    a.w0 := v
+    a.w1 := v
+    b.w0 := v
+    b.w1 := v
+}
+"""
+        with self.assertRaises(Ode2LowerErr) as ctx1:
+            lower_ode2_source(src_two_out, src="two_out.ode")
+        self.assertIn("at most one `&out`", str(ctx1.exception))
+        self.assertIn("struct Pair", str(ctx1.exception))
+
+        # 3. Non-scalarized local struct (passed via `&out`) named in `invariant` is diagnosed at compile time.
+        src_bad_inv = """
+struct Fe { w0: u64, w1: u64 }
+fn init_fe(o: &out Fe, v: u64)
+    ensures o.w0 == v, o.w1 == v
+    stack(32)
+{
+    o.w0 := v
+    o.w1 := v
+}
+extern "C" fn bad_inv(v: u64<0..100>) -> u64
+    ensures result == v
+    stack(128)
+{
+    frame var g: Fe
+    init_fe(&out g, v)
+    var acc: u64 := 0
+    for i in 0..4
+        invariant g.w0 == v, acc == 0
+    {
+        acc := acc
+    }
+    return g.w0
+}
+"""
+        with self.assertRaises(Ode2LowerErr) as ctx2:
+            lower_ode2_source(src_bad_inv, src="bad_inv.ode")
+        self.assertIn("cannot be named in `invariant`", str(ctx2.exception))
+        self.assertIn("survives automatically", str(ctx2.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

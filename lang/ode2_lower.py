@@ -792,6 +792,19 @@ class DirectLowerer:
                     rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
                     writes.append((buf_nm, "prefix", hi_s, rhs_s))
                     continue
+            bad_locals = [
+                v for v in self._free_vars(inv, set())
+                if v in env_types and v not in param_types and v not in ctx["flat_structs"]
+                and isinstance(env_types[v].base, (ArrayType, NamedType))
+            ]
+            if bad_locals:
+                nm = bad_locals[0]
+                raise Ode2LowerErr(
+                    f"{self.src}: line {inv.line}: local buffer/struct `{nm}` cannot be named in `invariant` "
+                    f"(only scalar locals and contract buffer parameters are visible there); if `{nm}` is written once "
+                    f"before the loop by a contracted helper and only read inside the loop, its proven value survives "
+                    f"automatically — omit `{nm}` from `invariant` (or copy its scalar fields into `let`s before the loop)"
+                )
             maintains.append(format_expr(self._rw_spec_expr(inv, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"])))
         return maintains, writes
 
@@ -961,6 +974,14 @@ class DirectLowerer:
                     hl_params.append((p.name, b.name))
                 else:
                     hl_params.append((p.name, "u64"))
+
+        if fn.extern_abi is None and len(out_caps) > 1:
+            names = ", ".join(p.name for p in fn.params if p.name in out_caps)
+            raise Ode2LowerErr(
+                f"{self.src}: line {fn.line}: callable `fn {fn.name}` has {len(out_caps)} `&out` parameters ({names}), "
+                f"but a callable `fn` may write at most one `&out` buffer/struct; pack multiple outputs into one `struct` "
+                f"(e.g. `struct Pair {{ ... }}`), split into one helper per output, or use `inline fn`"
+            )
 
         ocl_clauses = []
         explicit_stack = False
@@ -1212,7 +1233,8 @@ class DirectLowerer:
             widths = {fl.elem_bytes for fl in sl.fields}
             if len(widths) != 1 or next(iter(widths)) not in (1, 2, 4, 8):
                 raise Ode2LowerErr(
-                    f"{self.src}: line {fn.line}: field-by-field `ensures` on `{snm}` (`{sn}`) requires uniform scalar field width (1, 2, 4, or 8 bytes)"
+                    f"{self.src}: line {fn.line}: field-by-field `ensures` on `{snm}` (`{sn}`) requires uniform scalar field width "
+                    f"(all `u64`, `u32`, `u16`, or `u8`); for small bounded flags/counts, return them from a scalar helper `-> u64<0..N>` so callers keep the tight bound"
                 )
             eb = next(iter(widths))
             elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb]

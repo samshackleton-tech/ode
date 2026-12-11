@@ -1105,6 +1105,12 @@ class HLLower:
             if e.op in ("+", "-", "+%", "-%"):
                 wrap = e.op in ("+%", "-%")
                 lhs_e, rhs_e = e.left, e.right
+                if (
+                    e.op in ("+", "+%")
+                    and (isinstance(lhs_e, Num) or (isinstance(lhs_e, Var) and self.var_loc.get(lhs_e.name, (None,))[0] != "reg"))
+                    and isinstance(rhs_e, BinOp)
+                ):
+                    lhs_e, rhs_e = rhs_e, lhs_e
                 if isinstance(lhs_e, Var) and self.var_loc.get(lhs_e.name, (None,))[0] == "reg":
                     lreg = self.var_loc[lhs_e.name][1]
                     self._emit_add_sub(e.line, e.op, dst, lreg, rhs_e, wrap=wrap)
@@ -1177,6 +1183,12 @@ class HLLower:
                 lhs_e, rhs_e = e.left, e.right
                 if isinstance(lhs_e, Num) and not isinstance(rhs_e, Num):
                     lhs_e, rhs_e = rhs_e, lhs_e
+                elif (
+                    isinstance(lhs_e, Var)
+                    and self.var_loc.get(lhs_e.name, (None,))[0] != "reg"
+                    and isinstance(rhs_e, BinOp)
+                ):
+                    lhs_e, rhs_e = rhs_e, lhs_e
 
                 def emit_bitop(lreg):
                     with self._protect(lreg, why=f"left side `{_expr_brief(lhs_e)}` of `{e.op}`"):
@@ -1236,6 +1248,12 @@ class HLLower:
             if e.op == "*%":
                 lhs_e, rhs_e = e.left, e.right
                 if isinstance(lhs_e, Num) and not isinstance(rhs_e, Num):
+                    lhs_e, rhs_e = rhs_e, lhs_e
+                elif (
+                    isinstance(lhs_e, Var)
+                    and self.var_loc.get(lhs_e.name, (None,))[0] != "reg"
+                    and isinstance(rhs_e, BinOp)
+                ):
                     lhs_e, rhs_e = rhs_e, lhs_e
 
                 def emit_mul64(lreg):
