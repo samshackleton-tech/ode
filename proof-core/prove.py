@@ -542,6 +542,7 @@ def derive_divmod(system, limit=4000, stats=None):
     # Step 0.5: multi-variable upper-bound cancellation (e.g. `rbelow` 8-byte word bounds
     # `K - (b0 + 256*b1 + ... + 2^56*b7) >= 0` added to `b0 + ... + carry - D*q - r >= 0`
     # cancels all 8 byte variables in one step so Step 1 derives exact carry bounds immediately).
+    work = 0  # Cancellation and final elimination share the pair budget.
     multi_ubs = [r for r in rows if 2 <= len(r.c) <= 10 and all(a < 0 for _, a in r.c)]
     if multi_ubs:
         ub_maps = [(u, dict(u.c)) for u in multi_ubs]
@@ -567,6 +568,12 @@ def derive_divmod(system, limit=4000, stats=None):
                         ok_sub = False
                         break
                 if ok_sub and m_val is not None:
+                    if work >= limit:
+                        if stats is not None:
+                            stats[0] += real_work
+                        return None
+                    work += 1
+                    real_work += 1
                     comb = norm(f + u.scale(m_val))
                     if comb not in how:
                         how[comb] = (f, 1, u, m_val)
@@ -834,7 +841,7 @@ def derive_divmod(system, limit=4000, stats=None):
                 have_c = set(rows)
 
     # Step 3: Fourier-Motzkin keeping largest-coefficient quotients last so `norm()` triggers exact cuts.
-    rows = dict.fromkeys(rows); work = 0
+    rows = dict.fromkeys(rows)
     while rows:
         fixed = None
         for f in rows:
@@ -1243,6 +1250,14 @@ def _parse_spec_meta(lines):
     return meta
 
 
+def _goal_operands(reply):
+    """Call indices in operand order, not the larger connected component."""
+    for line in reply.lines:
+        if line.startswith("m goal "):
+            return tuple(map(int, line.split()[4::2]))
+    return ()
+
+
 def _spec_open_hints(lines):
     """Separate nearby values from definitions that cannot forward a call."""
     near, scalar = set(), set()
@@ -1585,14 +1600,17 @@ class Prover:
             nxt = parse_reply(self.ask(path))
             if nxt.is_need("held") and not nxt.held_matches and not exposed:
                 exposed = True
+                old = _goal_operands(state)
                 expanded, state = self._expose_aliases(before, state)
                 if expanded is not before:
-                    # Calls in facts come before calls seen only in the goal.
-                    # Adding facts can move the latter to a new index.
-                    if not state.spec_meta[idx][2]:
-                        idx = next((i for i, _, goal, _, deg, _ in state.spec_meta if goal and not deg), None)
-                        if idx is None:
+                    # callsOf visits facts in insertion order, then the goal.
+                    # Only the latter can move. Follow the same operand, even
+                    # when the old index now denotes the other side of `same`.
+                    if idx in old:
+                        new = _goal_operands(state)
+                        if len(new) != len(old):
                             return None
+                        idx = new[old.index(idx)]
                     path = expanded + [f"t open {idx}"]
                     nxt = parse_reply(self.ask(path))
             opens = 0

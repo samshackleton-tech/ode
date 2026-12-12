@@ -2457,6 +2457,20 @@ extern "C" fn partial_cell() -> u64 ensures result == 1 {
             proof = prove.derive_divmod([upper, lower])
             self.assertEqual(proof is not None, hi < 7)
 
+    def test_cancellation_charges_each_pair_before_adding_rows(self):
+        import prove
+        # Multiple cancellations compete for one slot. Separately check
+        # that a contradiction in the last permitted pair still counts.
+        rows = [prove.parse_row(s) for s in (
+            "1 -1 -1", "1 -1 0 -1", "-2 1 1 1", "-2 1 0 1 1", "-2 1 1 0 1")]
+        stats = [0]
+        self.assertIsNone(prove.derive_divmod(rows, limit=1, stats=stats))
+        self.assertEqual(stats, [len(rows) + 1])
+        upper = prove.parse_row("1 -1 -1 -1")
+        lower = prove.parse_row("-2 1 1 1")
+        self.assertIsNone(prove.derive_divmod([upper, lower], limit=0))
+        self.assertIsNotNone(prove.derive_divmod([upper, lower], limit=1))
+
     def test_28_use_held_arguments_before_expanding_limb_arithmetic(self):
         # Opening each limb instead of using the three intermediate results
         # forces a comparison that the caller has no reason to decide.
@@ -2608,6 +2622,29 @@ extern "C" fn pipeline(o: &out Pair, a: &Pair)
         with patch.dict(os.environ, ODE_PROVE_MAX_ASKS="32"):
             _pack_both(src, "pipeline")
 
+    def test_alias_retry_follows_the_same_goal_operand(self):
+        import prove
+        # Adding a fact shifts both goal calls. The old index still has
+        # the goal flag, but now names the recursive left operand.
+        def reply(n):
+            return prove.parse_reply(
+                f"need spec\nc {n+2}\nm goal same left {n} right {n+1}\n"
+                "d 0 held 0 1 1 0\n" + ("d 1 alias 0 0 1 0\n" if n == 2 else "") +
+                f"d {n} left 1 0 0 1\nd {n+1} right 1 0 0 0")
+
+        class Session:
+            spec_max_open = 1
+            finished = prove.Prover.finished
+
+            def ask(self, path):
+                return "need held" if len(path) == 1 else "shown"
+
+            def _expose_aliases(self, path, state):
+                return path + ["t open 0"], reply(2)
+
+        path, _ = prove.Prover._try_alias_chain(Session(), [], reply(1), 2)
+        self.assertEqual(path, ["t open 0", "t open 3"])
+
     def test_32_diagnostics_use_spec_functions_and_prefix_invariants(self):
         import ode_tool
         import ode_hl
@@ -2632,6 +2669,10 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
         self.assertEqual(ode_hl._fmt_write_clause(("dst", "prefix", "j", "bytes(x)")),
                          "dst[0..j] == bytes(x)[0..j]")
         self.assertIn("&[u8; N]", ode_tool._fixed_count_hint(None, None))
+        reason = ("refused: the 3-byte call output must cover whole 4-byte words "
+                  "of a writable run or whole 8-byte cells of the caller's frame")
+        for target in ("arm64", "x86_64"):
+            self.assertIn("return the scalar", ode_tool._diagnostic_hint(reason, target) or "")
 
     def test_33_pack_checks_the_supplied_proof_even_for_one_function(self):
         src = """extern "C" fn twice(x: u64<0..8>) -> u64<0..15>

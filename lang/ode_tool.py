@@ -1232,6 +1232,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: a pure write-only output buffer (`out`) cannot be read (preserving exclusive streaming / no-RFO safety); "
             "keep intermediate values in registers or stack `buf`s, or mark the buffer in-out if the contract specifies reading it"
         )
+    if "-byte call output must cover whole 4-byte words" in reason:
+        return ("hint: for a partial frame cell, return the scalar and store it in the caller, "
+                "or pass storage for whole 8-byte cells; writable runs use whole 4-byte words")
     if "a called function is given to write what is not whole words of a run" in reason:
         return "hint: the callee needs whole 4-byte words of a writable run or whole 8-byte cells in the caller’s frame"
     if "a read of a run of a fixed count" in reason:
