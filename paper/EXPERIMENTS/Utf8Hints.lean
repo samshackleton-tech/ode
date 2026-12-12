@@ -256,13 +256,13 @@ private theorem last_byte (q : Phase) (b : Octet) : ∃ d, mark b = group d (ste
       exact ⟨.ordinary, by rw [mark, next]; rfl⟩
     · exact ⟨mark b, rfl⟩
 
-theorem recent_works (ok : Agreement f) : Guides f recent := by
-  apply guides ok
-  intro xs
+theorem recent_group (xs : History) : ∃ d, recent xs = saved d xs := by
   rcases List.eq_nil_or_concat xs with rfl | ⟨ys, b, rfl⟩
   · exact ⟨.ordinary, rfl⟩
   · simp only [List.concat_eq_append, saved, append_phase, recent, List.foldl_append]
     exact last_byte _ _
+
+theorem recent_works (ok : Agreement f) : Guides f recent := guides ok _ recent_group
 
 theorem recent_extra (ok : Agreement f) : ¬ Clean f recent := by
   intro clean
@@ -283,7 +283,7 @@ private theorem absorbing (xs : History) : xs.foldl step .failed = .failed := by
 
 /-- An ASCII input after a complete prefix returns to the start phase;
 after any other prefix it causes permanent failure. -/
-private theorem contrast (ok : Agreement f) (online : Sufficient hint hint) :
+theorem contrast (ok : Agreement f) (online : Sufficient hint hint) :
     Sufficient f hint ∨ ∃ x y, hint x = hint y ∧ phase x = .ready ∧ phase y = .failed := by
   let pair := ∃ x y, hint x = hint y ∧ phase x = .ready ∧ phase y = .failed
   have separate {x y : History} (eq : hint x = hint y) (yes : f x = true) (no : f y = false) : pair := by
