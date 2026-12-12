@@ -10,6 +10,7 @@ Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative c
 
 ## Where to Start
 
+- **[Accord: Design Principles](paper/ACCORD.pdf).** What can a caller prove before the supplier writes the code? Two pages on contracts and substitution, with [experiments and scope](paper/PROPOSALS/accord-principles.md). This is a design study, not a change to the file formats.
 - **The Language Book:** [`paper/ODE.pdf`](paper/ODE.pdf) — the complete Ode 2.0 design report (contracts, nameless BLAKE3 contract identities, linked local namespaces, machine models, proof format, reliance sets, and measured results).
 - **The Quickstart:** [`paper/quickstart.pdf`](paper/quickstart.pdf) / [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — a hands-on guide to writing, checking, packing, and auditing two-target Ode 2.0 `.ode` programs.
 - **For Auditors:** [`docs/ODE-FOR-AUDITORS.md`](docs/ODE-FOR-AUDITORS.md) — how to audit a compiled binary with `ode audit` and cross-check it with the independent Rust second verifier `proof-core/verify2-rs` (`ode-verify2`).
