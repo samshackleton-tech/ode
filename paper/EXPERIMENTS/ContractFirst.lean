@@ -147,7 +147,7 @@ private def trial (table : String) (arm : Bool) (dir dep name : String) : IO Uni
   if accepts job (!arm) dep name || accepts job arm name dep then throw (IO.userError "binding")
   IO.println "controls contracts and binding"
 
-def main (args : List String) : IO Unit := do
+def ContractFirst.replay (args : List String) : IO Unit := do
   let [dep, name, x, a] := args | throw (IO.userError "expected DEP NAME X86_DIR ARM_DIR")
   trial "../core/x86.tab" false x dep name
   trial "../arm64/arm64.tab" true a dep name

@@ -19,8 +19,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from contract_evidence import (CORE, HERE, ROOT, audit, check, compile_object, ode_canon,
-                               read, require_assertions, save, statement)
+from contract_evidence import (HERE, ROOT, audit, check, compile_object, lean_replay,
+                               ode_canon, read, require_assertions, save, statement)
 import contract_first as first
 from contract_first import DEMAND, DEP, OFFER, NAME
 
@@ -233,8 +233,7 @@ def build(root, out):
             assemble(d, original[0], original[2], arch)
             ledger(d, original, arch)
     pin(out)
-    cmd = ['lake', 'env', 'lean', '--run', str(HERE/'Substitution.lean'), DEP, NAME, str(root), str(out)]
-    p = subprocess.run(cmd, cwd=CORE, stdout=subprocess.PIPE, text=True)
+    p = lean_replay('Substitution', DEP, NAME, root, out)
     save(out/'substitution.log', p.stdout)
     p.check_returncode()
     expected = [f"'Substitution.{n}' depends on axioms: [propext, Classical.choice, Quot.sound]"

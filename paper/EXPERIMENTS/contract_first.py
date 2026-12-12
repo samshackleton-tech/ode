@@ -15,7 +15,7 @@ import struct
 import subprocess
 import sys
 
-from contract_evidence import (CORE, HERE, audit, ode_canon, odec, ode_unified,
+from contract_evidence import (HERE, audit, lean_replay, ode_canon, odec, ode_unified,
                                prove, read, require_assertions, save, statement)
 import ode2_lower
 import ode2_parse
@@ -208,8 +208,7 @@ def run(out):
         for tag in ('absent', 'other-name', 'stack', 'wide', 'premise', 'row', 'short'):
             expected.append('control ' + tag)
         expected.append('controls contracts and binding')
-    run = subprocess.run(['lake', 'env', 'lean', '--run', str(HERE/'ContractFirst.lean'), DEP, NAME,
-                          str(out/'x86_64'), str(out/'arm64')], cwd=CORE, stdout=subprocess.PIPE, text=True)
+    run = lean_replay('ContractFirst', DEP, NAME, out/'x86_64', out/'arm64')
     save(out/'conditional.log', run.stdout)
     run.check_returncode()
     assert run.stdout.splitlines() == expected, run.stdout

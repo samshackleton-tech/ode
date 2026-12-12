@@ -8,11 +8,10 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from contract_evidence import B, CORE, HERE, audit, check, check_records, ode_canon, read, require_assertions, save
+from contract_evidence import B, audit, check, check_records, lean_replay, ode_canon, read, require_assertions, save
 from ladder_argument import lines
 from reduction_component import CID, OBJECTS, PROOFS, SYMBOL
 from reuse_arithmetic import SWAPPED
@@ -123,9 +122,7 @@ def apply_theorem(st, pf, symbol, controls=(), *, width=48, mismatch=None, slots
     require_assertions()
     assert not slots or (not controls and mismatch is None)
     args = ['--place', *(str(x) for row in slots for x in row)] if slots else controls
-    cmd = ['lake', 'env', 'lean', '--run', str(HERE/'ReductionMeaning.lean'),
-           statement.table_for(str(st)), str(st), str(pf), symbol, str(width), *args]
-    run = subprocess.run(cmd, cwd=CORE, capture_output=True, text=True)
+    run = lean_replay('ReductionMeaning', statement.table_for(st), st, pf, symbol, width, *args)
     if run.returncode != int(mismatch is not None):
         raise RuntimeError((run.stdout + run.stderr)[-2000:])
     answers = run.stdout.splitlines()

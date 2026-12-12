@@ -49,6 +49,17 @@ def read(path):
         return f.read()
 
 
+def lean_replay(module, *args):
+    """Keep the entry point out of imported lab proofs. Only the local module
+    supplies Lean source. All file names and other inputs travel as arguments."""
+    if not module.isidentifier():
+        raise ValueError('expected a single Lean module name')
+    source = read(HERE/(module+'.lean')).decode('utf-8')
+    return subprocess.run(['lake', 'env', 'lean', '--stdin', '--run', '-', *map(str, args)],
+                          input=source+f'\ndef main := {module}.replay\n', cwd=CORE,
+                          capture_output=True, text=True)
+
+
 def pure_piece():
     # Use the very rows and steps of the Lean theorem. No object file yet.
     text = subprocess.check_output(["lake", "env", "lean", "--run", str(HERE / "ContractEvidence.lean")],

@@ -1,4 +1,4 @@
-"""Assemble the two scalar pairs from the contract-first experiment.
+"""Bind the scalar experiment's caller to one supplier, including its local helpers.
 
 Run this file in the audit installation, with the two object/proof pairs
 in the current directory. The names on the command line are independent
@@ -28,18 +28,25 @@ def pair(base, target, cid):
         raise ValueError('target or commission differs: ' + base)
     if not ode_canon.is_canonical(canonical.decode()):
         raise ValueError('contract is not canonical')
-    if not proof.startswith(f'for ode_{cid}\n'.encode()) or not proof.endswith(b'\n'):
-        raise ValueError('expected one complete producer section: ' + base)
+    if not proof.endswith(b'\n'):
+        raise ValueError('expected an LF at the end of the producer sections: ' + base)
     return obj, canonical, proof
 
 
 def compose(target, need, offer):
-    leaf, required, left = pair('x', target, need)
+    supplier, required, certificate = pair('x', target, need)
     client, promised, right = pair('caller', target, offer)
     dep, name = map(ode_canon.ode_symbol, (need, offer))
-    obj = audit.merge_elf_objects([client, leaf], target, {dep: dep, name: name}, name, promised)
-    helper = ode_canon.bind_symbol(required.decode(), dep)
-    proof = audit.format_proof_bundle([dep, name], helper, (left+right).decode()).encode()
+    order, local, left = audit.split_proof_bundle(certificate)
+    order = order or [dep]
+    if order[-1] != dep or name in order or len(set(order)) != len(order):
+        raise ValueError('supplier names do not fit this caller')
+    if not left.startswith(f'for {order[0]}\n'.encode()) or not right.startswith(f'for {name}\n'.encode()):
+        raise ValueError('expected producer sections in verification order')
+    names = order + [name]
+    obj = audit.merge_elf_objects([client, supplier], target, {n: n for n in names}, name, promised)
+    helper = local + ('\n' if local else '') + ode_canon.bind_symbol(required.decode(), dep)
+    proof = audit.format_proof_bundle(names, helper, (left+right).decode()).encode()
     if not proof.endswith(left+right):
         raise ValueError('caller or supplier proof changed')
     with open('quad.o', 'xb') as f:

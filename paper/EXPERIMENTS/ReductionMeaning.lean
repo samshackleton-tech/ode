@@ -892,13 +892,22 @@ def sample (w : List Program) (u : Nat → Nat) (p : Program) (s : State) (fuel 
           return ⟨b.state, b.left, Nat.le_trans b.bound (Nat.le_of_lt less),
             .call p s i name q a.state b.state hf hc hw a.proof b.proof⟩
       | none =>
-        match he : execP Perm.all p i u s with
-        | none => none
-        | some (.returned t) => some ⟨t, n, Nat.le_succ n, .ret p s i u t hf he⟩
-        | some (.next t) => do
-          let a ← sample w u p t n
-          return ⟨a.state, a.left, Nat.le_trans a.bound (Nat.le_succ n),
-            .step p s i u t a.state hf he a.proof⟩
+        match ht : tailTarget i with
+        | some name =>
+          match hw : findProgram w name with
+          | none => none
+          | some q => do
+            let a ← sample w u q (afterTail q s) n
+            return ⟨a.state, a.left, Nat.le_trans a.bound (Nat.le_succ n),
+              .tail p s i name q a.state hf ht hw a.proof⟩
+        | none =>
+          match he : execP Perm.all p i u s with
+          | none => none
+          | some (.returned t) => some ⟨t, n, Nat.le_succ n, .ret p s i u t hf he⟩
+          | some (.next t) => do
+            let a ← sample w u p t n
+            return ⟨a.state, a.left, Nat.le_trans a.bound (Nat.le_succ n),
+              .step p s i u t a.state hf he a.proof⟩
 termination_by fuel
 
 /-- Hold the addresses and initial trace fixed, not the data in the
@@ -1541,7 +1550,7 @@ private def placements (job : Job) (name : String) (args : List String) : IO Uni
   let altered := { c with code := (pc, { i with bind := tail }) :: rest }
   assess "different" { job with fns := [a, b, altered, d] } pair
 
-def main (argv : List String) : IO UInt32 := do
+def ReductionMeaning.replay (argv : List String) : IO UInt32 := do
   let table :: statement :: proof :: name :: size :: controls := argv
     | throw (IO.userError "expected TABLE STATEMENT PROOF SYMBOL WIDTH [CONTROL_STATEMENT ...]")
   let some width := size.toNat? | throw (IO.userError "expected input extent in bytes")

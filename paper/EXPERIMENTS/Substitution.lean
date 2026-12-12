@@ -174,7 +174,7 @@ private def trial (table arch dep name root directory : String) (off : Nat) : IO
       bindOne tab (directory ++ "/" ++ tag) tag off a b ok
   else throw (IO.userError "conditional proof failed")
 
-def main (args : List String) : IO Unit := do
+def Substitution.replay (args : List String) : IO Unit := do
   let [dep, name, root, directory] := args | throw (IO.userError "expected DEP NAME CALLERS PAIRS")
   trial "../core/x86.tab" "x86_64" dep name root directory 32
   trial "../arm64/arm64.tab" "arm64" dep name root directory 48
