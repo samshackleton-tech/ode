@@ -483,12 +483,15 @@ theorem stored (hw : Wrappers ds) (h : Layout c) (hp : c.pre program s) (post : 
 
 end
 
-/-- Test the contract of this entry in this job, not merely the presence
-of the seven definitions. This condition is separate from acceptance. -/
-def covers (job : Job) (name : String) : Bool :=
+/-- All tests below select the contract by name in the job being checked. -/
+def atName (job : Job) (name : String) (test : Contract → Bool) : Bool :=
   match job.fns.find? (fun f => f.name == name) with
   | none => false
-  | some f => decide (Wrappers job.defs ∧ Layout f.contract)
+  | some f => test f.contract
+
+/-- Applicability of the byte argument is separate from machine acceptance. -/
+def covers (job : Job) (name : String) : Bool :=
+  atName job name fun c => decide (Wrappers job.defs ∧ Layout c)
 
 /-- A direct corollary of the existing verifier theorem. Keep all machine
 obligations, permissions and postconditions. Add the number in memory. -/
@@ -500,13 +503,13 @@ theorem from_verdict (job : Job) (name : String) (world : List Program)
         RunsPlain world (f.contract.perm job.pieces s) program
           (fun t => f.contract.post job.defs s t ∧ remainder f.contract s t) s := by
   cases found : job.fns.find? (fun f => f.name == name) with
-  | none => simp [covers, found] at here
+  | none => simp [covers, atName, found] at here
   | some f =>
     have member := List.mem_of_find?_eq_some found
     have matched := List.find?_some found
     have same : f.name = name := beq_iff_eq.mp matched
     have useAt : Wrappers job.defs ∧ Layout f.contract := by
-      simpa only [covers, found, decide_eq_true_eq] using here
+      simpa only [covers, atName, found, decide_eq_true_eq] using here
     obtain ⟨program, bound, meets⟩ := verify_all_sound world _ _ _ linked ok f member
     rw [same] at bound
     refine ⟨f, member, same, program, bound, ?_⟩
@@ -639,9 +642,20 @@ def limit (wide : Bool) : Nat := if wide then W else 8
 for constructing the entry in the same job. -/
 def admits (job : Job) (name : String) (wide : Bool) : Bool :=
   covers job name && job.pieces.isEmpty && decide (Spaced (world job)) &&
-    match job.fns.find? (fun f => f.name == name) with
-    | none => false
-    | some f => decide (Caller f.contract wide)
+    atName job name (fun c => decide (Caller c wide))
+
+theorem selected {job : Job} {name : String} {wide : Bool} (test : admits job name wide = true) :
+    covers job name = true ∧ job.pieces = [] ∧ Spaced (world job) ∧
+    ∀ f ∈ job.fns, f.name = name → job.fns.find? (fun g => g.name == name) = some f ∧
+      Layout f.contract ∧ Caller f.contract wide := by
+  simp only [admits, Bool.and_eq_true, List.isEmpty_iff, decide_eq_true_eq] at test
+  obtain ⟨⟨⟨here, empty⟩, space⟩, more⟩ := test
+  refine ⟨here, empty, space, ?_⟩
+  intro f mem same
+  have pick := found (job := job) space.1 mem
+  rw [same] at pick
+  simp only [covers, atName, pick, decide_eq_true_eq] at here more
+  exact ⟨pick, here.2, more⟩
 
 section
 variable {wide : Bool} {c : Contract} {program : Program} {s : State}
@@ -697,6 +711,14 @@ theorem apart (h : Layout c) (space : Spaced w) (reg : s.reg = registers c) :
   simp [Contract.inFrame, Contract.inOut, (regions h s).1, out, sp]
   omega
 
+theorem addressing (h : Layout c) (s : State) :
+    c.regions = [(src c, .const 48)] ∧ c.fixeds = [] ∧ c.cleanAtEntry = [RSP, dst c, src c] ∧
+    c.regOf "a0" = some (dst c) ∧ c.regOf "a1" = some (src c) ∧
+    c.bufSpan s "a0" = some (s.reg (dst c), 32) ∧ c.bufSpan s "a1" = some (s.reg (src c), 48) := by
+  simp only [Contract.regions, Contract.fixeds, Contract.cleanAtEntry, Contract.regOf,
+    Contract.bufSpan, h.1, Contract.argRegs, h.2.1, src, dst]
+  cases c.arm64 <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 theorem call_ready (h : Layout c) (caller : Caller c wide) (fits : program.fits)
     (pc : s.rip = program.base) (reg : s.reg = registers c)
     (tight : (input s.mem (s.reg (src c))).tight)
@@ -705,13 +727,7 @@ theorem call_ready (h : Layout c) (caller : Caller c wide) (fits : program.fits)
   have bounds := bounds_for h caller tight last
   obtain ⟨_, _, numbers, lower, lines, aligns, disjoint, _⟩ := caller
   obtain ⟨outs, _, values, _⟩ := regions h s
-  have layout : c.regions = [(src c, .const 48)] ∧ c.fixeds = [] ∧
-      c.regOf "a0" = some (dst c) ∧ c.regOf "a1" = some (src c) ∧
-      c.bufSpan s "a0" = some (s.reg (dst c), 32) ∧ c.bufSpan s "a1" = some (s.reg (src c), 48) := by
-    simp only [Contract.regions, Contract.fixeds, Contract.regOf, Contract.bufSpan,
-      h.1, Contract.argRegs, h.2.1, src, dst]
-    cases c.arm64 <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-  obtain ⟨read, fixed, dstReg, srcReg, dstSpan, srcSpan⟩ := layout
+  obtain ⟨read, fixed, _, dstReg, srcReg, dstSpan, srcSpan⟩ := addressing h s
   have sp : s.reg RSP = 2048 - c.slot := by rw [reg]; rfl
   have out : s.reg (dst c) = 1024 := by rw [reg, (pointers c).1]
   have arg : s.reg (src c) = 512 := by rw [reg, (pointers c).2]
@@ -761,16 +777,10 @@ theorem exact_domain (job : Job) (name : String) (wide : Bool)
       ∀ s, Represents job f.contract program n z s →
         RunsPlain (world job) (f.contract.perm job.pieces s) program
           (fun t => f.contract.post job.defs s t ∧ load t.mem (s.reg (dst f.contract)) 32 = n % (2^255-19)) s := by
-  simp only [admits, Bool.and_eq_true, List.isEmpty_iff, decide_eq_true_eq] at test
-  obtain ⟨⟨⟨here, empty⟩, space⟩, more⟩ := test
+  obtain ⟨here, empty, space, pick⟩ := selected test
   have link := linked space
   obtain ⟨f, mem, same, program, bound, run⟩ := from_verdict job name _ link ok here
-  have selected := found (job := job) space.1 mem
-  rw [same] at selected
-  have caller : Caller f.contract wide := by simpa only [selected, decide_eq_true_eq] using more
-  have layout : Layout f.contract := by
-    simp only [covers, selected, decide_eq_true_eq] at here
-    exact here.2
+  obtain ⟨_, layout, caller⟩ := pick f mem same
   obtain ⟨q, lookup, code, fits⟩ := link f mem
   rw [same, bound] at lookup
   cases lookup
@@ -791,24 +801,224 @@ theorem exact_domain (job : Job) (name : String) (wide : Bool)
 
 /-- A positive test for one impossible condition, not the negation of admits. -/
 def blocked (job : Job) (name : String) : Bool :=
-  match job.fns.find? (fun f => f.name == name) with
-  | none => false
-  | some f => decide ((-1, []) ∈ f.contract.preLines)
+  atName job name fun c => decide ((-1, []) ∈ c.preLines)
 
 theorem no_entry (job : Job) (name : String) (bad : blocked job name = true) :
     ∃ f, job.fns.find? (fun g => g.name == name) = some f ∧ ∀ program s, ¬f.contract.pre program s := by
   cases pick : job.fns.find? (fun f => f.name == name) with
-  | none => simp [blocked, pick] at bad
+  | none => simp [blocked, atName, pick] at bad
   | some f =>
-    simp only [blocked, pick, decide_eq_true_eq] at bad
+    simp only [blocked, atName, pick, decide_eq_true_eq] at bad
     refine ⟨f, rfl, ?_⟩
     intro program s pre
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, lines, _⟩ := pre
     have impossible := lines _ _ bad
     simp [preLineVal] at impossible
 
+/-! ## One observable trace at fixed addresses -/
+
+/-- Choose one plain execution. The inductive derivation, not a bound on
+how long to try, supplies a return from every call. -/
+theorem returns {w perm prog Q s} (h : RunsPlain w perm prog Q s) :
+    ∃ t, Q t ∧ EndsP w prog s.plain t.plain := by
+  induction h with
+  | step perm p Q s i hf safe _ ret ih =>
+    let u := fun _ : Nat => 0
+    cases he : exec perm p i u s with
+    | none => exact (safe u he).elim
+    | some o =>
+      have pass : execP Perm.all p i u s.plain = some o.plain := by
+        rw [exec_plain, exec_all he]; rfl
+      cases o with
+      | returned t => exact ⟨t, ret u t he, .ret p _ i u _ hf pass⟩
+      | next a =>
+        obtain ⟨t, ok, rest⟩ := ih u a he
+        exact ⟨t, ok, .step p _ i u a.plain _ hf pass rest⟩
+  | call _ p Q s i name q _ _ _ hf hc hw _ _ _ _ _ _ inner cont =>
+    obtain ⟨a, ok, done⟩ := inner
+    obtain ⟨t, post, rest⟩ := cont a ok
+    rw [← afterCallP_plain] at done
+    exact ⟨t, post, .call p _ i name q a.plain _ hf hc hw done rest⟩
+  | tail _ p Q s i name q _ hf ht hw _ _ _ inner =>
+    obtain ⟨t, ok, done⟩ := inner
+    exact ⟨t, ok, .tail p _ i name q _ hf ht hw done⟩
+
+/-- A successful attempt carries a derivation of an execution, as well
+as the remaining allowance of instruction fetches. -/
+structure Run (w : List Program) (p : Program) (s : State) (fuel : Nat) where
+  state : State
+  left : Nat
+  bound : left ≤ fuel
+  proof : EndsP w p s state
+
+/-- Choose a value for free machine choices. A call consumes a fetch, then
+passes only the allowance left by the callee to the continuation. -/
+def sample (w : List Program) (u : Nat → Nat) (p : Program) (s : State) (fuel : Nat) :
+    Option (Run w p s fuel) :=
+  match fuel with
+  | 0 => none
+  | n+1 =>
+    match hf : p.fetch s.rip with
+    | none => none
+    | some i =>
+      match hc : callTarget i with
+      | some name =>
+        match hw : findProgram w name with
+        | none => none
+        | some q => do
+          let a ← sample w u q (afterCallP p q i s) n
+          have less : a.left < n+1 := Nat.lt_succ_of_le a.bound
+          let b ← sample w u p a.state a.left
+          return ⟨b.state, b.left, Nat.le_trans b.bound (Nat.le_of_lt less),
+            .call p s i name q a.state b.state hf hc hw a.proof b.proof⟩
+      | none =>
+        match he : execP Perm.all p i u s with
+        | none => none
+        | some (.returned t) => some ⟨t, n, Nat.le_succ n, .ret p s i u t hf he⟩
+        | some (.next t) => do
+          let a ← sample w u p t n
+          return ⟨a.state, a.left, Nat.le_trans a.bound (Nat.le_succ n),
+            .step p s i u t a.state hf he a.proof⟩
+termination_by fuel
+
+/-- Hold the addresses and initial trace fixed, not the data in the
+buffers, the scratch registers or the flags. The entry PC follows from pre. -/
+def Site (c : Contract) (s : State) : Prop :=
+  s.reg (src c) = 512 ∧ s.reg (dst c) = 1024 ∧ s.reg RSP = 2048 - c.slot ∧
+  c.backTo s = 3072 ∧ s.data = (fun _ => 0) ∧ s.trace = []
+
+/-- For this signature, the trace may depend on the addresses, but not
+on the input bytes or a further expression. -/
+def policy (job : Job) (name : String) : Bool :=
+  atName job name fun c => c.hiddenAt (src c) && c.traceExprs.isEmpty
+
+section
+variable {c : Contract} {defs : List Def} {prog : Program} {a b : State}
+
+theorem agree (h : Layout c) (keep : c.hiddenAt (src c) = true) (none : c.traceExprs = [])
+    (pa : c.pre prog a) (pb : c.pre prog b) (sa : Site c a) (sb : Site c b) :
+    c.traceAgree defs a b := by
+  obtain ⟨read, fixed, clean, _⟩ := addressing h a
+  obtain ⟨ia, oa, sp, back, data, past⟩ := sa
+  obtain ⟨ib, ob, sp', back', data', past'⟩ := sb
+  refine ⟨pa.1.trans pb.1.symm, data.trans data'.symm, past.trans past'.symm,
+    sp.trans sp'.symm, back.trans back'.symm, ?_, ?_, ?_, ?_⟩
+  · simp [clean, sp, sp', ia, ib, oa, ob]
+  · intro r l mem
+    rw [read, List.mem_singleton] at mem
+    cases mem
+    simp [keep]
+  · simp [fixed]
+  · simp [none]
+
+/-- Contrast: if the input may show in the trace, agreement requires equal
+input values. This does not imply the instructions give different traces. -/
+theorem agreement_requires_input (h : Layout c) (showInput : c.hiddenAt (src c) = false)
+    (same : c.traceAgree defs a b) : input a.mem (a.reg (src c)) = input b.mem (b.reg (src c)) := by
+  obtain ⟨read, _, clean, _⟩ := addressing h a
+  obtain ⟨_, _, _, _, _, regs, region, _⟩ := same
+  have addr := regs (src c) (by simp [clean])
+  have bytes := (region (src c) (.const 48) (by rw [read]; exact .head _) showInput).2
+  have word (i : Nat) (hi : i+8 ≤ 48) :
+      load a.mem (a.reg (src c)+i) 8 = load b.mem (b.reg (src c)+i) 8 := by
+    rw [← addr]
+    apply load_same
+    intro j lo high
+    have eq := bytes (j - a.reg (src c)) (by change _ < 48; omega)
+    rw [← addr, Nat.add_sub_of_le (by omega)] at eq
+    exact eq
+  unfold input
+  rw [word 0 (by decide), word 8 (by decide), word 16 (by decide),
+    word 24 (by decide), word 32 (by decide)]
+
+end
+
+/-- One event list for the whole domain. Existence of a state and of a
+run are both explicit. All runs from such a state must give the answer. -/
+def Common (job : Job) (c : Contract) (prog : Program) (wide : Bool)
+    (events : List (Nat × Nat)) : Prop :=
+  ∀ n z : Nat, n < 2^255 → z < limit wide →
+    (∃ s, Represents job c prog n z s ∧ Site c s) ∧
+    ∀ s, Represents job c prog n z s → Site c s →
+      (∃ t, EndsP (world job) prog s.plain t) ∧
+      ∀ t, EndsP (world job) prog s.plain t →
+        t.trace = events ∧ c.post job.defs s t ∧ load t.mem 1024 32 = n % (2^255-19)
+
+/-- Any completed execution on zero supplies the common trace. Such
+an execution exists without any assumption about a search budget. -/
+theorem uniform (job : Job) (name : String) (wide : Bool)
+    (ok : verdictAll job.pieces job.defs job.fns = none)
+    (test : admits job name wide = true) (quiet : policy job name = true) :
+    ∃ f, job.fns.find? (fun g => g.name == name) = some f ∧
+      ∃ prog, findProgram (world job) name = some prog ∧ prog.code = f.code ∧
+        let zero := (start f.contract prog (digits 0) 0).plain
+        (∃ t, EndsP (world job) prog zero t) ∧
+        ∀ t, EndsP (world job) prog zero t → Common job f.contract prog wide t.trace := by
+  obtain ⟨space, link, f, mem, same, prog, atName', code, result⟩ := exact_domain job name wide ok test
+  obtain ⟨_, empty, _, select⟩ := selected test
+  obtain ⟨pick, layout, caller⟩ := select f mem same
+  simp only [policy, atName, pick, Bool.and_eq_true, List.isEmpty_iff] at quiet
+  obtain ⟨q, lookup, _, fits⟩ := link f mem
+  rw [same, atName'] at lookup
+  cases lookup
+  obtain ⟨q, whereAt, equal⟩ := verify_all_trace _ _ _ _ link ok f mem
+  rw [same, atName'] at whereAt
+  cases whereAt
+  have prepare (n z : Nat) (hn : n < 2^255) (hz : z < limit wide) :
+      let s := start f.contract prog (digits n) z
+      Represents job f.contract prog n z s ∧ Site f.contract s := by
+    obtain ⟨ready, back⟩ := supply empty space fits layout caller hn hz
+    exact ⟨ready, (pointers _).2, (pointers _).1, rfl, back, rfl, rfl⟩
+  obtain ⟨zero, site₀⟩ := prepare 0 0 (by decide) (by unfold limit; split <;> decide)
+  refine ⟨f, pick, prog, atName', code, ?_, ?_⟩
+  · obtain ⟨t, _, run⟩ := returns ((result 0 0).2 _ zero)
+    exact ⟨t.plain, run⟩
+  · intro u first n z hn hz
+    refine ⟨⟨_, prepare n z hn hz⟩, ?_⟩
+    intro s valid site
+    have all := (result n z).2 s valid
+    obtain ⟨t, _, run⟩ := returns all
+    refine ⟨⟨t.plain, run⟩, ?_⟩
+    intro last ended
+    have eq := equal _ _ valid.1 valid.2.1 valid.2.2.1 zero.1 zero.2.1 zero.2.2.1
+      (agree layout quiet.1 quiet.2 valid.2.2.1 zero.2.2.1 site site₀) last u ended first
+    obtain ⟨state, ⟨post, value⟩, rfl⟩ := runsPlain_endsP all ended
+    refine ⟨eq, post_plain rfl post, ?_⟩
+    rw [← site.2.1]
+    exact value
+
+/-- Ask for one execution of the named function, using the chosen budget
+and machine choice. No verifier verdict follows from this computation. -/
+def observe (job : Job) (name : String) (n z choice fuel : Nat) : Option (State × Nat) :=
+  match job.fns.find? (fun f => f.name == name), findProgram (world job) name with
+  | some f, some prog =>
+    let s := start f.contract prog (digits n) z
+    (sample (world job) (fun _ => choice) prog s.plain fuel).map fun r => (r.state, r.left)
+  | _, _ => none
+
+/-- If the computation on zero succeeds, its particular trace serves for
+all inputs. This is where a concrete witness meets the universal claim. -/
+theorem witness {job : Job} {name : String} {wide : Bool} {choice fuel left : Nat} {t : State}
+    (ok : verdictAll job.pieces job.defs job.fns = none)
+    (test : admits job name wide = true) (quiet : policy job name = true)
+    (run : observe job name 0 0 choice fuel = some (t, left)) :
+    ∃ f, job.fns.find? (fun g => g.name == name) = some f ∧
+      ∃ prog, findProgram (world job) name = some prog ∧ prog.code = f.code ∧
+        Common job f.contract prog wide t.trace := by
+  obtain ⟨f, pick, prog, addr, code, _, claim⟩ := uniform job name wide ok test quiet
+  simp only [observe, pick, addr] at run
+  obtain ⟨r, _, eq⟩ := Option.map_eq_some_iff.mp run
+  cases eq
+  exact ⟨f, pick, prog, addr, code, claim _ r.proof⟩
+
 end Reduction
 
+#print axioms Reduction.agreement_requires_input
+#print axioms Reduction.uniform
+#print axioms Reduction.witness
+#print axioms Reduction.returns
+#print axioms Reduction.Run.proof
+#print axioms Reduction.sample
 #print axioms Reduction.supply
 #print axioms Reduction.exact_domain
 #print axioms Reduction.no_entry
@@ -842,6 +1052,23 @@ private def report (job : Job) (name : String) : IO Unit := do
   IO.println s!"scalar {applies ds} bytes {covers job name} low(p) {probe ds atModulus} low(B) {probe ds atB}"
   IO.println s!"entry original {admits job name false} wide {admits job name true} blocked {blocked job name}"
 
+private def traces (job : Job) (name : String) (wide : Bool) : IO Unit := do
+  let showInput := atName job name fun c => !c.hiddenAt (src c)
+  IO.println s!"policy {policy job name} permits-input {showInput}"
+  let top := W - 1
+  for (n, z, u) in [(0, 0, 0), (1, 0, 0), (0, 0, top), (p, 0, top), (2^255-1, limit wide - 1, top)] do
+    let some (t, left) := observe job name n z u 512
+      | throw (IO.userError "no sample within 512 fetches")
+    let count := (t.trace.filter fun e => e.2 == 0).length
+    if count + left != 512 || count == 0 then throw (IO.userError "fetch count")
+    if n == 0 && z == 0 && u == 0 then
+      let some (again, 0) := observe job name n z u count
+        | throw (IO.userError "no sample at exact count")
+      if again.trace != t.trace || (observe job name n z u (count - 1)).isSome then
+        throw (IO.userError "wrong boundary or different trace")
+    let events := String.intercalate " " (t.trace.map fun e => s!"{e.1}:{e.2}")
+    IO.println s!"sample {n} {z} {u} {load t.mem 1024 32} {count} {events}"
+
 def main (argv : List String) : IO UInt32 := do
   let table :: statement :: proof :: name :: controls := argv
     | throw (IO.userError "expected TABLE STATEMENT PROOF SYMBOL [CONTROL_STATEMENT ...]")
@@ -854,6 +1081,8 @@ def main (argv : List String) : IO UInt32 := do
     throw (IO.userError why)
   report job name
   if !covers job name then return 1
+  let wide := admits job name true
+  if wide || admits job name false then traces job name wide
   for path in controls do
     -- Only test applicability here. No machine claim about a changed statement.
     let changed ← readLines tab false {} path

@@ -8,6 +8,7 @@ The inputs are the builds of reduction_component.py and reuse_arithmetic.py.
 """
 import argparse
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import shutil
@@ -96,7 +97,7 @@ def fifth_shift(st, pf, records, symbol):
     return pc
 
 
-def matrix(base, arch, mode, domain, root, pins, expected):
+def matrix(base, arch, mode, domain, root, pins, expected, traces):
     folder = root/arch
     folder.mkdir()
     wide = domain == 'wide'
@@ -151,12 +152,27 @@ def matrix(base, arch, mode, domain, root, pins, expected):
                 # The two broad certificates differ only in their export name.
                 rebound = blob.replace(symbol, 'ode_' + WIDE)
                 assert sha256(rebound.encode()).hexdigest() == WIDE_PROOFS[arch]
-            check_entry(st, raw, records, symbol, wide)
+            events = check_entry(st, raw, records, symbol, wide)
+            key = arch + '-' + mode
+            prior = traces.setdefault(key, events)
+            assert prior == events
+            count = sum(size == 0 for _, size in events)
+            assert count == {'x86_64': 141, 'arm64': 153}[arch]
+            print('  trace', key, count, 'fetches', len(events) - count, 'memory events')
+
+
+def compare_orders(arch, traces):
+    a, b = (traces[arch + '-' + mode] for mode in ('original', 'swapped'))
+    changed = [(i, x, y) for i, (x, y) in enumerate(zip(a, b, strict=True), 1) if x != y]
+    assert changed, 'expected swapping the packs to change the ordered trace'
+    print(arch, len(changed), 'differences; first event', changed[0])
+    print('  first different memory access', next(row for row in changed if row[1][1] or row[2][1]))
 
 
 def build(component, trials, out):
     require_assertions()
     expected = prepare(component, trials, out)
+    traces = {}
     with patch.object(prove, 'prove', no_search), patch.object(prove, 'refutation', no_search):
         for mode, old in [('original', OBJECTS), ('swapped', SWAPPED)]:
             for arch in OBJECTS:
@@ -164,7 +180,10 @@ def build(component, trials, out):
                 base.mkdir()
                 replay(trials/(arch + '-' + mode), base, arch, old)
                 for domain, pins in [('old', old), ('wide', WIDE_OBJECTS[mode])]:
-                    matrix(base, arch, mode, domain, out/(mode + '-' + domain), pins, expected)
+                    matrix(base, arch, mode, domain, out/(mode + '-' + domain), pins, expected, traces)
+    for arch in OBJECTS:
+        compare_orders(arch, traces)
+    save(out/'events.json', json.dumps(traces) + '\n')
 
 
 if __name__ == '__main__':

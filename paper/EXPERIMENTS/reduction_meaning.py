@@ -1,4 +1,4 @@
-"""Apply the scalar and final-memory results to the four jobs of reuse_arithmetic.py.
+"""Check the numerical result, entry domain and model traces for the reduction component.
 
     python3 paper/EXPERIMENTS/reduction_meaning.py REUSE_DIRECTORY
 
@@ -124,45 +124,78 @@ def apply_theorem(st, pf, symbol, controls=(), *, wrong=False):
         raise RuntimeError((run.stdout + run.stderr)[-2000:])
     answers = run.stdout.splitlines()
     for thm in ('red_value', 'meaning', 'wider', 'serialized', 'stored', 'from_verdict', 'fifth',
-                'supply', 'exact_domain', 'no_entry'):
+                'supply', 'exact_domain', 'no_entry', 'returns', 'Run.proof', 'sample', 'uniform', 'witness'):
         assert f"'Reduction.{thm}' depends on axioms: [propext, Classical.choice, Quot.sound]" in answers
     assert "'Reduction.domain_matters' does not depend on any axioms" in answers
+    assert "'Reduction.agreement_requires_input' depends on axioms: [propext, Quot.sound]" in answers
     reports = [s for s in answers if s.startswith('scalar ')]
     entries = [s for s in answers if s.startswith('entry ')]
     assert len(reports) == len(entries) == len(controls) + 1
     assert reports[0] == f'scalar true bytes {str(not wrong).lower()} low(p) 0 low(B) {B}'
+    observations = [s for s in answers if s.startswith(('policy ', 'sample '))]
     if wrong:
         assert entries[0] == 'entry original false wide false blocked false'
-    return reports, entries[0]
+        assert not observations
+    return reports, entries[0], observations
+
+
+def trace(observations, wide, *, permits_input=False):
+    """Compare five model samples. Only the original policy supports the trace argument."""
+    require_assertions()
+    policy, *samples = observations
+    assert policy == ('policy false permits-input true' if permits_input else 'policy true permits-input false')
+    top = W - 1
+    cases = [(0, 0, 0), (1, 0, 0), (0, 0, top), (P, 0, top), (2**255-1, top if wide else 7, top)]
+    previous = None
+    for line, (x, z, choice) in zip(samples, cases, strict=True):
+        _, n, last, u, answer, count, *events = line.split()
+        assert (int(n), int(last), int(u), int(answer)) == (x, z, choice, x % P)
+        current = [tuple(map(int, e.split(':'))) for e in events]
+        assert sum(size == 0 for _, size in current) == int(count) > 0
+        assert all(0 <= a < W and 0 <= size <= W-a for a, size in current)
+        assert previous is None or previous == current
+        previous = current
+    return previous
 
 
 def check_entry(st, pf, records, symbol, wide):
     """Use the complete evidence in each job, even for the impossible precondition."""
     want = f'entry original {str(not wide).lower()} wide {str(wide).lower()} blocked false'
-    _, actual = apply_theorem(st, pf, symbol)
+    _, actual, samples = apply_theorem(st, pf, symbol)
     assert actual == want, actual
+    events = trace(samples, wide)
     for name in ('h0', 'missing'):
         apply_theorem(st, pf, name, wrong=True)
 
-    # Statement controls only. All three keep the same numerical result
+    # Statement controls only. All keep the same numerical result
     # conditional on entry. One makes that condition impossible to meet.
     positions = [i for i, s in enumerate(records) if s.startswith('rbelow a1 ')]
     assert len(positions) == (5 if wide else 6) and positions[0] > records.index('fn ' + symbol)
     reverse = records.copy()
     for i, j in zip(positions, reversed(positions)):
         reverse[i] = records[j]
+    depends = records.copy()
+    assert depends.count('hidden a1') == 1 and depends.index('hidden a1') > records.index('fn ' + symbol)
+    depends.remove('hidden a1')
     with TemporaryDirectory() as td:
         for label, altered, expected in [
                 ('reverse', reverse, want), ('true', records + ['linpre 0'], want),
-                ('false', records + ['linpre -1'], 'entry original false wide false blocked true')]:
+                ('false', records + ['linpre -1'], 'entry original false wide false blocked true'),
+                ('depends', depends, want)]:
             assert altered != records
             path = Path(td)/(label + '.statement')
             save(path, lines(altered))
             check_records(path, pf, symbol, 'shown', None)
-            _, result = apply_theorem(path, pf, symbol)
+            _, result, samples = apply_theorem(path, pf, symbol)
             assert result == expected, (label, result)
+            if label == 'false':
+                assert not samples
+            else:
+                observed = trace(samples, wide, permits_input=label == 'depends')
+                assert observed == events
             print('  statement', label, 'both shown;', result)
     print('  actual', actual, '; helper and missing name rejected')
+    return events
 
 
 def exercise(source, folder, arch, objects):
@@ -175,7 +208,8 @@ def exercise(source, folder, arch, objects):
         save(path, lines(altered))
         controls.append(str(path))
         expected.append((label, *result))
-    reports, _ = apply_theorem(st, pf, SYMBOL, controls)
+    reports, _, samples = apply_theorem(st, pf, SYMBOL, controls)
+    trace(samples, False)
     for (label, scalar, covers, low_p, low_b), result in zip(expected, reports, strict=True):
         want = f'scalar {str(scalar).lower()} bytes {str(covers).lower()} low(p) {low_p} low(B) {low_b}'
         assert result == want, (label, result, want)
