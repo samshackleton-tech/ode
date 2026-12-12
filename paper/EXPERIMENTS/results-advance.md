@@ -72,4 +72,6 @@ It is tempting to use the very same mathematical definition for the helper and t
 
 ## Limits
 
+A review brought out an important distinction: an equality relating a wrapper to a recursive call is not necessarily the result of expanding that wrapper. For example, `wrap(4) == iter(2)` might be a true equation, but if `wrap(i)` is defined as `iter(i)`, the occurrence we want is `iter(4)`. The corrected selector evaluates the wrapper itself to recover the actual call with its arguments. The producer records which role it requested rather than inferring that history from the equality graph. A separate regression uses a return with only arithmetic records; the producer stops before consuming the existing return argument. The full proofs for that variant passed both verifiers on both targets too.
+
 The recipe applies to an equality of calls, a visible increment by one, a single direct forwarding wrapper and a recursive step yielding a related call. It does not infer the invariant, discover a different state representation, or prove equivalence between separately defined functions. The [preregistered test](prereg-advance.md) establishes a useful distinction between naming a mathematical role and recording a transient position. It does not settle whether the language should have a new construct for that role.

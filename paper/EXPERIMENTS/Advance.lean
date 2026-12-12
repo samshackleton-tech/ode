@@ -30,19 +30,17 @@ def suggest (ctx : Ctx) (formal : String) (s : Sym) (goal : SFact) (calls : List
   let .call name _ := d.body | return "stop expected a direct wrapper"
   let some inner := findDef ctx.defs name | return "stop missing inner definition"
   if !exprCallsFn name inner.body then return "stop expected recursion"
-  let choose (role : String) (c : SCall) :=
-    match calls.zipIdx.find? (fun (other, _) => c == other) with
-    | some (_, k) => s!"{role} {k}"
-    | none => "stop call is absent"
-  let targets (c : SCall) := calls.filter fun t => t.f == name && s.spec.contains (.same c t)
-  match targets old with
-  | [] => return choose "current" old
-  | [step] =>
-    match targets step with
-    | [] => return choose "step" step
-    | [_] => return choose "successor" rhs
-    | _ => return "stop several steps"
-  | _ => return "stop several recursive calls"
+  -- An equal call is not necessarily the expansion. Evaluate the wrapper
+  -- itself to recover its exact arguments. Do not add that fact to s.
+  let slot (c : SCall) := match calls.zipIdx.filter (fun (other, _) => c == other) with
+    | [(_, k)] => toString k
+    | _ => "-"
+  let step := match openCall ctx s old (Items.ofList []) with
+    | .ok (expanded, _) => match expanded.spec with
+      | .same a b :: _ => if a == old && b.f == name then slot b else "-"
+      | _ => "-"
+    | _ => "-"
+  return s!"plan {slot old} {step} {slot rhs}"
 
 /-- A specification question gets advice. This neither assumes a row nor
 answers the question in either verifier. -/
@@ -64,6 +62,25 @@ def testAmbiguity : Bool :=
     (predecessors [.same l b] l r 0) == [b] && (predecessors facts l r 1).isEmpty
 
 #guard testAmbiguity
+
+-- wrap(4) == iter(2) is a fact here. Its definition still says iter(4).
+def testExpansion : Bool :=
+  let l : SCall := ⟨"initial", []⟩
+  let app (f : String) (k : Int) : SCall := ⟨f, [.lin (Lin.const k)]⟩
+  let old := app "wrap" 4
+  let rhs := app "wrap" 5
+  let other := app "iter" 2
+  let actual := app "iter" 4
+  let wrapper : Def := ⟨"wrap", ["i"], .call "iter" (.cons (.name "i") .nil)⟩
+  let step : Def := ⟨"iter", ["i"], .ifx (.bin ">=" (.name "i") (.num 5)) (.num 0)
+    (.call "iter" (.cons (.bin "+" (.name "i") (.num 1)) .nil))⟩
+  let ctx := { (default : Ctx) with defs := [wrapper, step] }
+  let s := { (default : Sym) with spec := [.same l old, .same old other] }
+  let cs := [l, old, other, rhs]
+  suggest ctx "i" s (.same l rhs) cs == "plan 1 - 3" &&
+    suggest ctx "i" { s with spec := .same actual old :: s.spec } (.same l rhs) (cs ++ [actual]) == "plan 1 4 3"
+
+#guard testExpansion
 
 end Advance
 
@@ -93,7 +110,7 @@ def main (args : List String) : IO Unit := do
     let line ← input.getLine
     if line.isEmpty then break
     if line != "\n" then
-      let record := (line.dropEnd 1).toString
+      let record := if line.endsWith "\n" then (line.dropEnd 1).toString else line
       if !["t", "r", "s", "q"].contains ((words record).headD "") then
         throw (IO.userError "expected a proof decision or arithmetic record")
       state ← IO.ofExcept (Job.line table true state record)
@@ -103,3 +120,4 @@ def main (args : List String) : IO Unit := do
       let msg := (locateRefusal ctx target.proof.reverse).getD "complete"
       output.putStr (msg ++ "\n.end\n")
       output.flush
+  IO.ofExcept state.checkEnd

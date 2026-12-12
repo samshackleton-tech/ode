@@ -68,26 +68,40 @@ def advance(st, header, name, formal):
     cmd = ['lake', 'env', 'lean', '--run', str(HERE/'Advance.lean'),
            statement.table_for(str(st)), str(st), str(header), name, formal]
     body, actions = [], []
+    roles = ('current', 'step', 'successor')
+    site = None
     send = []
     with subprocess.Popen(cmd, cwd=CORE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
         for asks in range(1, 257):
             p.stdin.write(''.join(item+'\n' for item in send) + '\n')
             p.stdin.flush()
-            buf = []
+            buf, pc = [], None
             while True:
                 line = p.stdout.readline()
                 if not line:
                     raise ValueError('advice ended: ' + ''.join(buf)[:240])
                 if line.strip() == '.end':
                     break
-                if not line.startswith('at +'):
+                if line.startswith('at +'):
+                    pc = int(line[4:])
+                else:
                     buf.append(line)
             reply = prove.parse_reply(''.join(buf))
             choice = next((l[7:].strip() for l in buf if l.startswith('choice ')), '')
-            if choice and not choice.startswith('stop '):
-                role, k = choice.split()
-                send = ['t open ' + k]
-                actions.append(role)
+            if asks == 1:
+                site = pc
+            if pc is None or pc != site:
+                break
+            if choice.startswith('plan '):
+                # The producer knows which step it requested. Never infer
+                # that history from an equality of two application values.
+                slots = choice.split()[1:]
+                stage = len(actions) % len(roles)
+                if len(slots) != len(roles) or not slots[stage].isdecimal():
+                    choice = 'stop missing exact occurrence for ' + roles[stage]
+                    break
+                send = ['t open ' + slots[stage]]
+                actions.append(roles[stage])
             else:
                 send = local_decision(reply)
             if not send:
@@ -105,7 +119,11 @@ def loop_part(st, proof, sym, folder):
     start = None
     pf = folder/'locate.prefix'
     for i, line in enumerate(proof):
-        if not line.startswith('t '):
+        # Replay before every complete item, including the first row of
+        # a refutation. A return can need arithmetic and no decision tag.
+        if not line.startswith(('t ', 'k ', 'clear ', 'r ')):
+            continue
+        if i and line.startswith('r ') and proof[i-1].startswith('r '):
             continue
         save(pf, lines(proof[:i]))
         _, fn, msg = prove.locate(str(st), str(pf), only_fn=sym)
@@ -118,30 +136,39 @@ def loop_part(st, proof, sym, folder):
     raise ValueError('expected a loop and a return')
 
 
-def small(folder, arch):
+def small(folder, arch, arithmetic=False):
     folder.mkdir()
     src, obj, pf, st = (folder/('twice.' + ext) for ext in ('ode', 'o', 'proof', 'statement'))
-    save(src, SMALL)
+    source = SMALL
+    if arithmetic:
+        source = SMALL.replace('result == whole(n)', 'result == 2*n').replace('x <= 2*i', 'x == 2*i')
+    save(src, source)
     r = audit.pack_verified(str(src), str(obj), str(pf), c_abi=True, target=arch, verifier='both')
-    assert r['verdict'] == 'shown' and r['contract_b32'] == SMALL_ID
+    cid = 'k35lus6gz3xzropdw7gqm5sk3d57qhno65ffwurbspd6rffgrwwq' if arithmetic else SMALL_ID
+    assert r['verdict'] == 'shown' and r['contract_b32'] == cid
     before = read(obj)
-    original = read(pf).decode().splitlines()
+    order, helpers, raw = audit.split_proof_bundle(read(pf).decode())
+    original = raw.splitlines()
     sym = r['symbol']
-    spec = ode_canon.bind_symbol(r['canonical_ocl'], sym)
+    spec = ode_canon.bind_symbol(r['canonical_ocl'], sym) + '\n' + helpers
     save(st, lines(statement.statement(spec, [(str(obj), sym)])))
     lo, hi = loop_part(st, original, sym, folder)
     header = folder/'head'
     save(header, lines(original[:lo]))
     # The object carries canonical names. Resolve the author's formal
     # using the same glossary as the mathematical definition.
-    glossary = r['glossary']
-    fn, = [key for key, value in glossary.items() if value == 'remaining']
-    formal, = [k.split('.')[1] for k, value in glossary.items()
-               if k.startswith(fn + '.') and value == 'cursor']
+    if arithmetic:
+        assert original[hi].startswith('r ')
+        formal = 'cursor'  # remaining is local to the proof in this variant.
+    else:
+        glossary = r['glossary']
+        fn, = [key for key, value in glossary.items() if value == 'remaining']
+        formal, = [k.split('.')[1] for k, value in glossary.items()
+                   if k.startswith(fn + '.') and value == 'cursor']
     new, _ = advance(st, header, sym, formal)
     alt = folder/'directed.proof'
-    save(alt, lines(original[:lo] + new + original[hi:]))
-    check(obj, alt, SMALL_ID)
+    save(alt, audit.format_proof_bundle(order or [sym], helpers, lines(original[:lo] + new + original[hi:])))
+    check(obj, alt, cid)
     assert read(obj) == before
     print(arch, 'old', original[lo:hi], 'new', new, 'both shown')
 
@@ -244,5 +271,6 @@ if __name__ == '__main__':
     root.mkdir()
     for target in ('x86_64', 'arm64'):
         small(root/target, target)
+        small(root/(target+'-arithmetic'), target, arithmetic=True)
     if len(sys.argv) > 2:
         ladder(root, *(Path(x).resolve() for x in sys.argv[2:]))
