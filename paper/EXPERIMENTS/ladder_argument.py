@@ -48,8 +48,10 @@ def verify_prefix(st, stop, proof, out, expected, rust_reason='proof ended early
     """Take whole functions up to, but not including, stop. Keep all definitions."""
     code = read(st).decode().splitlines()
     i = code.index('fn ' + stop)
-    last = next(s[3:] for s in reversed(code[:i]) if s.startswith('fn '))
-    assert next(s[4:] for s in reversed(proof) if s.startswith('for ')) == last
+    expected_order = [s[3:] for s in code[:i] if s.startswith('fn ')]
+    if not expected_order or [s[4:] for s in proof if s.startswith('for ')] != expected_order:
+        raise ValueError('expected proof headers for a nonempty prefix in statement order')
+    last = expected_order[-1]
     shortened = code[:i] + [s for s in code[i:] if s.startswith('def ')]
     partial = out.with_suffix('.statement')
     save(partial, lines(shortened))
@@ -65,7 +67,7 @@ def verify_prefix(st, stop, proof, out, expected, rust_reason='proof ended early
             reason = expected if lean else rust_reason
             assert run.returncode == 1 and reason in msg, msg[:160]
             tail = msg.splitlines()[-1]
-            assert (tail == 'in ' + last if lean else f'in `{last}`' in tail), tail
+            assert (tail == 'in ' + last if lean else tail.endswith(f'(in `{last}`)')), tail
         print(out.name, msg.splitlines()[0])
 
 

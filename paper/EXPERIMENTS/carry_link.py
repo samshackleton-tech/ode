@@ -11,13 +11,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from advance import local_decision
 from contract_evidence import ROOT, audit, ode_canon, read, save
 from ladder_argument import lines, verify_prefix
 from ladder_continuation import Script
-from swap_carrier import ENTRY, OLD_ID
+from swap_carrier import ENTRY, OLD_ID, OLD_MODULE
 import prove
 import session
 
@@ -30,9 +31,27 @@ FROZEN = {
 }
 
 
+def saved_pair(path):
+    body, module = read(path), read(path.with_name('x25519_spec.ode'))
+    if sha256(body).hexdigest() != '7861c9bbd9801003baef8351b485d938193f092e6bfb1a7d7743c40b497097b7':
+        raise ValueError('source differs from the registered submission')
+    if ode_canon.blake3_b32(module) != OLD_MODULE:
+        raise ValueError('the imported module differs from the registered input')
+    return body, module
+
+
+@contextmanager
+def snapshot(path):
+    body, module = saved_pair(path)
+    with TemporaryDirectory() as td:
+        for name, data in [('x.ode', body), ('x25519_spec.ode', module)]:
+            with (Path(td)/name).open('wb') as f:
+                f.write(data)
+        yield Path(td)/'x.ode'
+
+
 def capture(src, out):
     """Record the first actual comparison. Pass every request and reply through."""
-    assert sha256(read(src)).hexdigest() == '7861c9bbd9801003baef8351b485d938193f092e6bfb1a7d7743c40b497097b7'
     assert ode_canon.canonicalize_file(str(src), ENTRY, 'x86_64')['contract_id'] == OLD_ID
     observed = 0
     ask = session.Session.ask
@@ -160,6 +179,8 @@ def evidence(st, head, out):
                     s.arithmetic()
                     # The five reads of y precede the five held limb values.
                     # Match the latter right to left in this frozen proof.
+                    if word == 0:
+                        first_match = len(s.body)
                     s.link(*range(9, 4, -1))
                 # Each of the first nine call slots originally held one
                 # value. Transfer the one from the actual selected pack.
@@ -181,7 +202,7 @@ def evidence(st, head, out):
         site, fn, msg = prove.locate(str(st), str(prefix), only_fn='h5')
         assert (site, fn) == (pc, 'h5') and msg.startswith('need ' + request + '\n')
         assert {'gs -1 133:1', 'vo 133 call f10'} <= set(msg.splitlines())
-    return s.body
+    return s.body, first_match
 
 
 def run(folder, out):
@@ -190,7 +211,7 @@ def run(folder, out):
         earlier = s.query(*read(folder/'prefix').decode().splitlines())
         assert earlier.is_need('compare') and earlier.raw_goals == ('-1 223:1',)
     verify_prefix(st, 'h5', head[:-1], out/'prior.proof', 'shown')
-    body = evidence(st, head, out)
+    body, i = evidence(st, head, out)
 
     # The two arithmetic contexts differ by exactly the carry equality.
     without, short = guard_control(st, head, out, 'omit')
@@ -206,8 +227,8 @@ def run(folder, out):
 
     # Substitute the adjacent limb at the first remainder match. A
     # different argument now needs a proof of equality that is not here.
+    assert body[i:i+5] == [f't held {k}' for k in range(9, 4, -1)]
     wrong = body.copy()
-    i = wrong.index('t held 9')
     wrong[i] = 't held 8'
     with attempt(st, head, 'rival') as s:
         assert s.query(*wrong[:i+1]).is_need('same')
@@ -220,10 +241,11 @@ def transfer(src, out):
     # compilation failure before claiming a transfer was possible.
     for entry in (ENTRY, 'red'):
         obj = out/(entry + '.o')
-        cmd = [sys.executable, str(ROOT/'lang/ode_tool.py'), 'pack', str(src),
-               '--fn', entry, '--target', 'arm64', '--c-abi', '--verifier', 'both',
-               '--out', str(obj), '--proof', str(obj.with_suffix('.proof'))]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        with snapshot(src) as frozen:
+            cmd = [sys.executable, str(ROOT/'lang/ode_tool.py'), 'pack', str(frozen),
+                   '--fn', entry, '--target', 'arm64', '--c-abi', '--verifier', 'both',
+                   '--out', str(obj), '--proof', str(obj.with_suffix('.proof'))]
+            r = subprocess.run(cmd, capture_output=True, text=True)
         msg = r.stdout + r.stderr
         assert r.returncode == 2 and not obj.exists(), msg[:230]
         assert 'line 230' in msg and '`var q0: u64` has no free register in fn `multiply`' in msg
@@ -236,6 +258,7 @@ if __name__ == '__main__':
     os.environ['ODE_PROOF_CACHE'] = '0'
     source, dest = [Path(x).resolve() for x in sys.argv[1:]]
     dest.mkdir()
-    capture(source, dest)
+    with snapshot(source) as frozen:
+        capture(frozen, dest)
     run(dest, dest)
     transfer(source, dest)
