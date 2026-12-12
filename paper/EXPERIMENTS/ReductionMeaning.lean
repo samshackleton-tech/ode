@@ -316,34 +316,34 @@ def input (m : Nat → Byte) (a : Nat) : Limbs :=
   ⟨load m (a+0) 8, load m (a+8) 8, load m (a+16) 8, load m (a+24) 8, load m (a+32) 8⟩
 
 section
-variable {ds : List Def} {m : Nat → Byte} {a : Nat}
+variable {ds : List Def} {m : Nat → Byte} {a width : Nat}
 
 theorem read_value (h : Wrappers ds) {env : List (String × Val)}
-    (buf : Value ds env (.name "a0") (.bytes (buffer m a 48))) (off : Nat) (fits : off + 8 ≤ 48) :
+    (buf : Value ds env (.name "a0") (.bytes (buffer m a width))) (off : Nat) (fits : off + 8 ≤ width) :
     Gives ds env (readAt off) (load m (a+off) 8) := by
   have argsOk := Values.cons buf (Values.cons (literal off) Values.nil)
   apply (Value.call (by decide) (by decide) h.2.1 (by rfl) argsOk _).mpr
   let n := load m (a+off) 8
-  have bits (j : Nat) (hj : j ≤ 7) : (buffer m a 48)[off+j]? = some (n / 256^j % 256) := by
+  have bits (j : Nat) (hj : j ≤ 7) : (buffer m a width)[off+j]? = some (n / 256^j % 256) := by
     rw [show n / 256^j % 256 = _ from load_byteAt_gen 8 (a+off) j m (by omega)]
-    simp [buffer, show off+j < 48 by omega, Nat.add_assoc]
+    simp [buffer, show off+j < width by omega, Nat.add_assoc]
   have read := leReadExpr_sound (defs := ds) (b := "a0") (o := "a1") (by decide) 7 bits
   rw [Nat.mod_eq_of_lt (load_lt_pow256 m 8 (a+off))] at read
   exact read
 
-theorem select_value (h : Wrappers ds) (i : Nat) :
-    Gives ds [("v0", .int i), ("a0", .bytes (buffer m a 48))] element ((pack (reduce (input m a))).get i) := by
-  let env := [("v0", Val.int i), ("a0", Val.bytes (buffer m a 48))]
-  have bs : Value ds env (.name "a0") (.bytes (buffer m a 48)) := Value.name (by rfl)
+theorem select_value (h : Wrappers ds) (room : 40 ≤ width) (i : Nat) :
+    Gives ds [("v0", .int i), ("a0", .bytes (buffer m a width))] element ((pack (reduce (input m a))).get i) := by
+  let env := [("v0", Val.int i), ("a0", Val.bytes (buffer m a width))]
+  have bs : Value ds env (.name "a0") (.bytes (buffer m a width)) := Value.name (by rfl)
   have v : Gives ds env (.name "v0") i := Value.name (by rfl)
   have vs := Values.cons bs (Values.cons v Values.nil)
   apply (Value.call (by decide) (by decide) h.2.2.1 (by rfl) vs _).mpr
-  let ctx := [("a0", Val.bytes (buffer m a 48)), ("a1", Val.int i)]
-  have b : Value ds ctx (.name "a0") (.bytes (buffer m a 48)) := Value.name (by rfl)
+  let ctx := [("a0", Val.bytes (buffer m a width)), ("a1", Val.int i)]
+  have b : Value ds ctx (.name "a0") (.bytes (buffer m a width)) := Value.name (by rfl)
   apply red_value h.1 (input m a) i
-  exact six_values _ _ (read_value h b 0 (by decide)) (read_value h b 8 (by decide))
-    (read_value h b 16 (by decide)) (read_value h b 24 (by decide))
-    (read_value h b 32 (by decide)) (Value.name (by rfl))
+  exact six_values _ _ (read_value h b 0 (by omega)) (read_value h b 8 (by omega))
+    (read_value h b 16 (by omega)) (read_value h b 24 (by omega))
+    (read_value h b 32 room) (Value.name (by rfl))
 
 /-- The byte at offset k of a sequence of words in little-endian order. -/
 def image (word : Nat → Nat) (k : Nat) : Byte :=
@@ -366,11 +366,11 @@ theorem Words.tight.get_lt {w : Words} (hw : w.tight) (i : Nat) : w.get i < W :=
   · exact hw.2.2.1
   · exact hw.2.2.2
 
-theorem serialized (h : Wrappers ds) (hx : (input m a).tight) :
-    Value ds [("a1", .bytes (buffer m a 48))] (.call "f0" (.cons (.name "a1") .nil))
+theorem serialized (h : Wrappers ds) (room : 40 ≤ width) (hx : (input m a).tight) :
+    Value ds [("a1", .bytes (buffer m a width))] (.call "f0" (.cons (.name "a1") .nil))
       (.bytes (buffer (image (pack (reduce (input m a))).get) 0 32)) := by
   have hw := pack_tight _ (reduce_tight (input m a) hx)
-  have arg : Value ds [("a1", .bytes (buffer m a 48))] (.name "a1") (.bytes (buffer m a 48)) :=
+  have arg : Value ds [("a1", .bytes (buffer m a width))] (.name "a1") (.bytes (buffer m a width)) :=
     Value.name (by rfl)
   apply (Value.call (by decide) (by decide) h.2.2.2 (by rfl) (Values.cons arg Values.nil) _).mpr
   let w := pack (reduce (input m a))
@@ -378,7 +378,7 @@ theorem serialized (h : Wrappers ds) (hx : (input m a).tight) :
     (image w.get) 0 (by decide) (Or.inr rfl) ?_
   intro j _
   rw [word_read (word := w.get) j (hw.get_lt j) (by intros; simp [w])]
-  exact select_value h j
+  exact select_value h room j
 
 /-- Two adjoining little-endian loads form one number. -/
 theorem load_parts (m : Nat → Byte) (a i j : Nat) :
@@ -415,33 +415,34 @@ def promise : Ensure :=
 
 def offsets : List Nat := [0, 8, 16, 24, 32]
 
-abbrev Layout (c : Contract) : Prop :=
-  c.args = [("a0", .out 32), ("a1", .bytesConst 48)] ∧ c.customArgs = none ∧
+abbrev Layout (c : Contract) (width : Nat) : Prop :=
+  c.args = [("a0", .out 32), ("a1", .bytesConst width)] ∧ c.customArgs = none ∧
   c.result = none ∧ promise ∈ c.ensures ∧
-  offsets.all (fun i => decide (("a1", i, 8, B) ∈ c.regBounds)) = true
+  40 ≤ width ∧ offsets.all (fun i => decide (("a1", i, 8, B) ∈ c.regBounds)) = true
 
 def dst (c : Contract) : Nat := if c.arm64 then 0 else 7
 def src (c : Contract) : Nat := if c.arm64 then 1 else 6
 
 section
-variable {c : Contract} {program : Program} {s t : State} {ds : List Def}
+variable {c : Contract} {program : Program} {s t : State} {ds : List Def} {width : Nat}
 
-theorem regions (h : Layout c) (s : State) :
-    c.outs = [("a0", dst c, 32)] ∧ c.bytesConsts = [("a1", src c, 48)] ∧
-    c.valArrays = [] ∧ c.env s = [("a1", .bytes (buffer s.mem (s.reg (src c)) 48))] := by
+theorem regions (h : Layout c width) (s : State) :
+    c.outs = [("a0", dst c, 32)] ∧ c.bytesConsts = [("a1", src c, width)] ∧
+    c.valArrays = [] ∧ c.env s = [("a1", .bytes (buffer s.mem (s.reg (src c)) width))] := by
   simp only [Contract.outs, Contract.bytesConsts, Contract.valArrays, Contract.env,
     h.1, Contract.argRegs, h.2.1, src, dst]
   cases c.arm64 <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
-theorem field (h : Layout c) (hp : c.pre program s) {i b : Nat}
-    (mem : ("a1", i, 8, b) ∈ c.regBounds) (fits : i+8 ≤ 48) :
+theorem field (h : Layout c width) (hp : c.pre program s) {i b : Nat}
+    (mem : ("a1", i, 8, b) ∈ c.regBounds) (fits : i+8 ≤ width) :
     load s.mem (s.reg (src c)+i) 8 < b := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, bounds⟩ := hp
   exact bounds _ _ _ _ mem _ _ (by rw [(regions h s).2.1]; exact .head _) fits
 
-theorem entry (h : Layout c) (hp : c.pre program s) : (input s.mem (s.reg (src c))).tight := by
-  have atOff (i : Nat) (hi : i ∈ offsets) (fits : i+8 ≤ 48) : load s.mem (s.reg (src c)+i) 8 < B :=
-    field h hp (of_decide_eq_true (List.all_eq_true.mp h.2.2.2.2 i hi)) fits
+theorem entry (h : Layout c width) (hp : c.pre program s) : (input s.mem (s.reg (src c))).tight := by
+  obtain ⟨room, bounds⟩ := h.2.2.2.2
+  have atOff (i : Nat) (hi : i ∈ offsets) (fits : i+8 ≤ 40) : load s.mem (s.reg (src c)+i) 8 < B :=
+    field h hp (of_decide_eq_true (List.all_eq_true.mp bounds i hi)) (Nat.le_trans fits room)
   exact ⟨atOff 0 (by decide) (by decide), atOff 8 (by decide) (by decide),
     atOff 16 (by decide) (by decide), atOff 24 (by decide) (by decide), atOff 32 (by decide) (by decide)⟩
 
@@ -455,8 +456,9 @@ has used the argument registers for something else before returning. -/
 def remainder (c : Contract) (s t : State) : Prop :=
   load t.mem (s.reg (dst c)) 32 = (input s.mem (s.reg (src c))).number % p
 
-theorem stored (hw : Wrappers ds) (h : Layout c) (hp : c.pre program s) (post : c.post ds s t) :
+theorem stored (hw : Wrappers ds) (h : Layout c width) (hp : c.pre program s) (post : c.post ds s t) :
     remainder c s t := by
+  have room := h.2.2.2.2.1
   obtain ⟨outputs, _, noArrays, env⟩ := regions h s
   have preVals : c.preVals ds s := by
     intro x r l ch el member
@@ -472,7 +474,7 @@ theorem stored (hw : Wrappers ds) (h : Layout c) (hp : c.pre program s) (post : 
   rw [Contract.envAfter, h.2.2.1] at value
   simp only [env] at value
   have tight := entry h hp
-  have eq := same_bytes (Value.unique value (serialized hw tight))
+  have eq := same_bytes (Value.unique value (serialized hw room tight))
   subst data
   unfold remainder
   rw [← reduce_number _ tight, ← pack_number]
@@ -489,15 +491,16 @@ def atName (job : Job) (name : String) (test : Contract → Bool) : Bool :=
   | none => false
   | some f => test f.contract
 
-/-- Applicability of the byte argument is separate from machine acceptance. -/
-def covers (job : Job) (name : String) : Bool :=
-  atName job name fun c => decide (Wrappers job.defs ∧ Layout c)
+/-- Applicability of the byte argument is separate from machine acceptance.
+The requested input extent must match exactly. -/
+def covers (job : Job) (name : String) (width : Nat) : Bool :=
+  atName job name fun c => decide (Wrappers job.defs ∧ Layout c width)
 
 /-- A direct corollary of the existing verifier theorem. Keep all machine
 obligations, permissions and postconditions. Add the number in memory. -/
-theorem from_verdict (job : Job) (name : String) (world : List Program)
+theorem from_verdict (job : Job) (name : String) (world : List Program) {width : Nat}
     (linked : Linked world job.fns) (ok : verdictAll job.pieces job.defs job.fns = none)
-    (here : covers job name = true) :
+    (here : covers job name width = true) :
     ∃ f ∈ job.fns, f.name = name ∧ ∃ program, findProgram world name = some program ∧
       ∀ s, Loaded job.pieces s → f.contract.clear world job.pieces s → f.contract.pre program s →
         RunsPlain world (f.contract.perm job.pieces s) program
@@ -508,7 +511,7 @@ theorem from_verdict (job : Job) (name : String) (world : List Program)
     have member := List.mem_of_find?_eq_some found
     have matched := List.find?_some found
     have same : f.name = name := beq_iff_eq.mp matched
-    have useAt : Wrappers job.defs ∧ Layout f.contract := by
+    have useAt : Wrappers job.defs ∧ Layout f.contract width := by
       simpa only [covers, atName, found, decide_eq_true_eq] using here
     obtain ⟨program, bound, meets⟩ := verify_all_sound world _ _ _ linked ok f member
     rw [same] at bound
@@ -641,13 +644,13 @@ def limit (wide : Bool) : Nat := if wide then W else 8
 /-- The byte theorem is conditional on entry. This additional test is
 for constructing the entry in the same job. -/
 def admits (job : Job) (name : String) (wide : Bool) : Bool :=
-  covers job name && job.pieces.isEmpty && decide (Spaced (world job)) &&
+  covers job name 48 && job.pieces.isEmpty && decide (Spaced (world job)) &&
     atName job name (fun c => decide (Caller c wide))
 
 theorem selected {job : Job} {name : String} {wide : Bool} (test : admits job name wide = true) :
-    covers job name = true ∧ job.pieces = [] ∧ Spaced (world job) ∧
+    covers job name 48 = true ∧ job.pieces = [] ∧ Spaced (world job) ∧
     ∀ f ∈ job.fns, f.name = name → job.fns.find? (fun g => g.name == name) = some f ∧
-      Layout f.contract ∧ Caller f.contract wide := by
+      Layout f.contract 48 ∧ Caller f.contract wide := by
   simp only [admits, Bool.and_eq_true, List.isEmpty_iff, decide_eq_true_eq] at test
   obtain ⟨⟨⟨here, empty⟩, space⟩, more⟩ := test
   refine ⟨here, empty, space, ?_⟩
@@ -660,14 +663,14 @@ theorem selected {job : Job} {name : String} {wide : Bool} (test : admits job na
 section
 variable {wide : Bool} {c : Contract} {program : Program} {s : State}
 
-theorem sixth (h : Layout c) (caller : Caller c wide) (hp : c.pre program s) :
+theorem sixth (h : Layout c 48) (caller : Caller c wide) (hp : c.pre program s) :
     load s.mem (s.reg (src c)+40) 8 < limit wide := by
   obtain ⟨_, _, _, _, _, _, _, _, last⟩ := caller
   cases wide
   · exact field h hp (last rfl) (by decide)
   · exact load_lt_pow256 _ _ _
 
-theorem bounds_for (h : Layout c) (caller : Caller c wide)
+theorem bounds_for (h : Layout c 48) (caller : Caller c wide)
     (tight : (input s.mem (s.reg (src c))).tight)
     (last : load s.mem (s.reg (src c)+40) 8 < limit wide) :
     ∀ x off sz b, (x, off, sz, b) ∈ c.regBounds → ∀ r n, (x, r, n) ∈ c.bytesConsts →
@@ -696,7 +699,7 @@ theorem bounds_for (h : Layout c) (caller : Caller c wide)
 theorem stack (caller : Caller c wide) (s : State) : c.stackAt s = 256 := by
   simp [Contract.stackAt, caller.1, Option.isNone_iff_eq_none.mp caller.2.1]
 
-theorem apart (h : Layout c) (space : Spaced w) (reg : s.reg = registers c) :
+theorem apart (h : Layout c 48) (space : Spaced w) (reg : s.reg = registers c) :
     c.clear w [] s := by
   intro a fixed
   have high : 4096 ≤ a := by
@@ -711,7 +714,7 @@ theorem apart (h : Layout c) (space : Spaced w) (reg : s.reg = registers c) :
   simp [Contract.inFrame, Contract.inOut, (regions h s).1, out, sp]
   omega
 
-theorem addressing (h : Layout c) (s : State) :
+theorem addressing (h : Layout c 48) (s : State) :
     c.regions = [(src c, .const 48)] ∧ c.fixeds = [] ∧ c.cleanAtEntry = [RSP, dst c, src c] ∧
     c.regOf "a0" = some (dst c) ∧ c.regOf "a1" = some (src c) ∧
     c.bufSpan s "a0" = some (s.reg (dst c), 32) ∧ c.bufSpan s "a1" = some (s.reg (src c), 48) := by
@@ -719,7 +722,7 @@ theorem addressing (h : Layout c) (s : State) :
     Contract.bufSpan, h.1, Contract.argRegs, h.2.1, src, dst]
   cases c.arm64 <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-theorem call_ready (h : Layout c) (caller : Caller c wide) (fits : program.fits)
+theorem call_ready (h : Layout c 48) (caller : Caller c wide) (fits : program.fits)
     (pc : s.rip = program.base) (reg : s.reg = registers c)
     (tight : (input s.mem (s.reg (src c))).tight)
     (last : load s.mem (s.reg (src c)+40) 8 < limit wide) : c.pre program s := by
@@ -752,7 +755,7 @@ def Represents (job : Job) (c : Contract) (program : Program) (n z : Nat) (s : S
 
 theorem supply {job : Job} {wide : Bool} {c : Contract} {program : Program}
     (empty : job.pieces = []) (space : Spaced (world job)) (fits : program.fits)
-    (h : Layout c) (caller : Caller c wide) {n z : Nat} (hn : n < 2^255) (hz : z < limit wide) :
+    (h : Layout c 48) (caller : Caller c wide) {n z : Nat} (hn : n < 2^255) (hz : z < limit wide) :
     let s := start c program (digits n) z
     Represents job c program n z s ∧ c.backTo s = 3072 := by
   obtain ⟨tight, value⟩ := digits_exact n hn
@@ -895,7 +898,7 @@ def policy (job : Job) (name : String) : Bool :=
 section
 variable {c : Contract} {defs : List Def} {prog : Program} {a b : State}
 
-theorem agree (h : Layout c) (keep : c.hiddenAt (src c) = true) (none : c.traceExprs = [])
+theorem agree (h : Layout c 48) (keep : c.hiddenAt (src c) = true) (none : c.traceExprs = [])
     (pa : c.pre prog a) (pb : c.pre prog b) (sa : Site c a) (sb : Site c b) :
     c.traceAgree defs a b := by
   obtain ⟨read, fixed, clean, _⟩ := addressing h a
@@ -913,7 +916,7 @@ theorem agree (h : Layout c) (keep : c.hiddenAt (src c) = true) (none : c.traceE
 
 /-- Contrast: if the input may show in the trace, agreement requires equal
 input values. This does not imply the instructions give different traces. -/
-theorem agreement_requires_input (h : Layout c) (showInput : c.hiddenAt (src c) = false)
+theorem agreement_requires_input (h : Layout c 48) (showInput : c.hiddenAt (src c) = false)
     (same : c.traceAgree defs a b) : input a.mem (a.reg (src c)) = input b.mem (b.reg (src c)) := by
   obtain ⟨read, _, clean, _⟩ := addressing h a
   obtain ⟨_, _, _, _, _, regs, region, _⟩ := same
@@ -1046,10 +1049,10 @@ private def probe (ds : List Def) (x : Limbs) : String :=
   | some (.int n) => toString n
   | _ => "none"
 
-private def report (job : Job) (name : String) : IO Unit := do
+private def report (job : Job) (name : String) (width : Nat) : IO Unit := do
   let ds := job.defs
   let atB : Limbs := ⟨0, 1, 0, 0, 0⟩
-  IO.println s!"scalar {applies ds} bytes {covers job name} low(p) {probe ds atModulus} low(B) {probe ds atB}"
+  IO.println s!"scalar {applies ds} bytes {covers job name width} low(p) {probe ds atModulus} low(B) {probe ds atB}"
   IO.println s!"entry original {admits job name false} wide {admits job name true} blocked {blocked job name}"
 
 private def traces (job : Job) (name : String) (wide : Bool) : IO Unit := do
@@ -1070,8 +1073,9 @@ private def traces (job : Job) (name : String) (wide : Bool) : IO Unit := do
     IO.println s!"sample {n} {z} {u} {load t.mem 1024 32} {count} {events}"
 
 def main (argv : List String) : IO UInt32 := do
-  let table :: statement :: proof :: name :: controls := argv
-    | throw (IO.userError "expected TABLE STATEMENT PROOF SYMBOL [CONTROL_STATEMENT ...]")
+  let table :: statement :: proof :: name :: size :: controls := argv
+    | throw (IO.userError "expected TABLE STATEMENT PROOF SYMBOL WIDTH [CONTROL_STATEMENT ...]")
+  let some width := size.toNat? | throw (IO.userError "expected input extent in bytes")
   let tab ← IO.ofExcept (readTable (← IO.FS.readFile table))
   let decls ← readLines tab false {} statement
   let whole ← readLines tab true decls proof
@@ -1079,12 +1083,12 @@ def main (argv : List String) : IO UInt32 := do
   if job.fns.isEmpty then throw (IO.userError "empty job")
   if let some why := verdictAll job.pieces job.defs job.fns then
     throw (IO.userError why)
-  report job name
-  if !covers job name then return 1
+  report job name width
+  if !covers job name width then return 1
   let wide := admits job name true
   if wide || admits job name false then traces job name wide
   for path in controls do
     -- Only test applicability here. No machine claim about a changed statement.
     let changed ← readLines tab false {} path
-    report (← IO.ofExcept changed.finishChecked) name
+    report (← IO.ofExcept changed.finishChecked) name width
   return 0

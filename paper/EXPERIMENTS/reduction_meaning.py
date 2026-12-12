@@ -21,6 +21,7 @@ import statement
 
 W = 2**64
 P = B**5 - 19
+NO_MATCH = 'entry original false wide false blocked false'
 
 
 def replay(source, folder, arch, objects):
@@ -57,7 +58,7 @@ def decode(obj, proof, report, *, local=('h0', 'h1')):
     return st, pf, records
 
 
-def variants(records):
+def variants(records, symbol, width):
     """Alter the application premises, not the objects or proofs."""
     def definition(fn):
         line, = [s for s in records if s.startswith(f'def {fn} ')]
@@ -85,10 +86,10 @@ def variants(records):
     def export(before, *after):
         assert records.count(before) == 1
         i = records.index(before)
-        assert i > records.index('fn ' + SYMBOL)
+        assert i > records.index('fn ' + symbol)
         return records[:i] + list(after) + records[i+1:]
 
-    args = 'arg a1 bytes 48'
+    args = f'arg a1 bytes {width}'
     reversed_args = 'argregs x1 x0' if 'machine arm64' in records else 'argregs rsi rdi'
     for label, modified in [
             ('byte-weight', alter('f6', '(num 256)', '(num 255)')),
@@ -96,13 +97,14 @@ def variants(records):
             ('selector', alter('f0', '(name v0)', '(num 0)')),
             ('count', alter('f0', '(num 4)', '(num 3)')),
             ('width', alter('f0', '(num 8)', '(num 4)')),
-            ('input-size', export(args, 'arg a1 bytes 56')),
+            ('input-size', export(args, f'arg a1 bytes {width+8}')),
             ('input-bound', export(f'rbelow a1 32 8 {B}', f'rbelow a1 32 8 {2*B}')),
             ('registers', export(args, args, reversed_args)),
             ('shadow', export(args, args, 'result a1')),
             ('output', export('ensures a0 (num 0) (num 32) (call f0 (name a1))'))]:
         yield label, modified, True, False, 0, B
-    yield 'sixth', export('rbelow a1 40 8 8'), True, True, 0, B
+    if width == 48:
+        yield 'sixth', export('rbelow a1 40 8 8'), True, True, 0, B
 
 
 def check_call(changed, proof, records, symbol, swapped):
@@ -116,12 +118,13 @@ def check_call(changed, proof, records, symbol, swapped):
     print('  sixth: both rejected machine proof at call +' + str(pc))
 
 
-def apply_theorem(st, pf, symbol, controls=(), *, wrong=False):
+def apply_theorem(st, pf, symbol, controls=(), *, width=48, mismatch=None):
+    """On a predicted width or name mismatch, also require the specified entry-test result."""
     require_assertions()
     cmd = ['lake', 'env', 'lean', '--run', str(HERE/'ReductionMeaning.lean'),
-           statement.table_for(str(st)), str(st), str(pf), symbol, *controls]
+           statement.table_for(str(st)), str(st), str(pf), symbol, str(width), *controls]
     run = subprocess.run(cmd, cwd=CORE, capture_output=True, text=True)
-    if run.returncode != int(wrong):
+    if run.returncode != int(mismatch is not None):
         raise RuntimeError((run.stdout + run.stderr)[-2000:])
     answers = run.stdout.splitlines()
     for thm in ('red_value', 'meaning', 'wider', 'serialized', 'stored', 'from_verdict', 'fifth',
@@ -132,10 +135,10 @@ def apply_theorem(st, pf, symbol, controls=(), *, wrong=False):
     reports = [s for s in answers if s.startswith('scalar ')]
     entries = [s for s in answers if s.startswith('entry ')]
     assert len(reports) == len(entries) == len(controls) + 1
-    assert reports[0] == f'scalar true bytes {str(not wrong).lower()} low(p) 0 low(B) {B}'
+    assert reports[0] == f'scalar true bytes {str(mismatch is None).lower()} low(p) 0 low(B) {B}'
     observations = [s for s in answers if s.startswith(('policy ', 'sample '))]
-    if wrong:
-        assert entries[0] == 'entry original false wide false blocked false'
+    if mismatch is not None:
+        assert entries[0] == mismatch
         assert not observations
     return reports, entries[0], observations
 
@@ -166,7 +169,7 @@ def check_entry(st, pf, records, symbol, wide):
     assert actual == want, actual
     events = trace(samples, wide)
     for name in ('h0', 'missing'):
-        apply_theorem(st, pf, name, wrong=True)
+        apply_theorem(st, pf, name, mismatch=NO_MATCH)
 
     # Statement controls only. All keep the same numerical result
     # conditional on entry. One makes that condition impossible to meet.
@@ -199,25 +202,33 @@ def check_entry(st, pf, records, symbol, wide):
     return events
 
 
-def exercise(source, folder, arch, objects):
-    st, pf, records = replay(source, folder, arch, objects)
+def applications(st, pf, records, symbol, width):
+    require_assertions()
     controls = []
     expected = [('actual', True, True, 0, B)]
-    for label, altered, *result in variants(records):
+    for label, altered, *result in variants(records, symbol, width):
         assert altered != records
-        path = folder/(label + '.statement')
+        path = st.parent/(label + '.statement')
         save(path, lines(altered))
         controls.append(str(path))
         expected.append((label, *result))
-    reports, _, samples = apply_theorem(st, pf, SYMBOL, controls)
-    trace(samples, False)
+    reports, entry, samples = apply_theorem(st, pf, symbol, controls, width=width)
     for (label, scalar, covers, low_p, low_b), result in zip(expected, reports, strict=True):
         want = f'scalar {str(scalar).lower()} bytes {str(covers).lower()} low(p) {low_p} low(B) {low_b}'
         assert result == want, (label, result, want)
         print(' ', label, result)
     for name in ('h0', 'missing'):
-        apply_theorem(st, pf, name, wrong=True)
+        apply_theorem(st, pf, name, width=width, mismatch=NO_MATCH)
         print('  wrong name', name, 'rejected')
+    return entry, samples
+
+
+def exercise(source, folder, arch, objects):
+    st, pf, records = replay(source, folder, arch, objects)
+    entry, samples = applications(st, pf, records, SYMBOL, 48)
+    assert entry == 'entry original true wide false blocked false'
+    trace(samples, False)
+    apply_theorem(st, pf, SYMBOL, width=40, mismatch=entry)
     check_call(folder/'sixth.statement', pf, records, SYMBOL, objects == SWAPPED)
 
 

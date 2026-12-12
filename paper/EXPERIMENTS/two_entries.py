@@ -151,10 +151,12 @@ def calls(records, names):
     return sites[names.index('pack_five')][0]
 
 
-def compare(folder, arch, expected, count):
+def compare(folder, arch, label):
+    count = {'separate': {'x86_64': 141, 'arm64': 153},
+             'shared': {'x86_64': 113, 'arm64': 120}}[label][arch]
     obj, pf = folder/'x.o', folder/'red.proof'
     info = check(obj, pf, span.SHORT)
-    assert info['canonical_ocl'].encode() == expected and info['symbol'] == EXPORT
+    assert info['symbol'] == EXPORT and info['contract_b32'] == span.SHORT
     assert info['target'] == arch.replace('_', '-')
     assert info['abi'].startswith('AAPCS64' if arch == 'arm64' else 'SysV AMD64')
     assert info['obligations']['stack'] == '256' and info['obligations']['trace'] == 'nothing'
@@ -186,7 +188,7 @@ def build_pair(out, spans, mode, arch, expected):
     raw = out/mode/(arch+'.raw')
     save(raw, source)
 
-    def pack(label, blobs, count):
+    def pack(label, blobs):
         d = out/(mode+'-'+label)/arch
         d.mkdir(parents=True)
         obj, pf = d/'x.o', d/'red.proof'
@@ -194,14 +196,14 @@ def build_pair(out, spans, mode, arch, expected):
         result = audit.pack_bundle(blobs, names, 'red', spec, str(obj), str(pf),
                                    existing_proof_path=str(raw), verifier='both', search=history)
         assert not history and read(raw) == source.encode()
-        report = compare(d, arch, expected, count)
+        report = compare(d, arch, label)
+        assert report['canonical_ocl'].encode() == expected
         assert result['verdict'] == 'shown' and result['verifiers'] == report['verifiers']
         _, p, records = decode(obj, pf, report, local=LOCAL)
         assert read(p) == wanted.encode()
         return d, records, read(obj), read(pf)
 
-    n, m = {'x86_64': (141, 113), 'arm64': (153, 120)}[arch]
-    d, records, binary, proof = pack('separate', elfs, n)
+    d, records, binary, proof = pack('separate', elfs)
     pc = calls(records, names)
     generated, again, hist = d/'generated.proof', d/'again.o', {}
     result = audit.pack_verified(src, str(again), str(generated), existing_bundle_proof=str(d/'red.proof'),
@@ -212,7 +214,7 @@ def build_pair(out, spans, mode, arch, expected):
     assert distinct[1][3] + distinct[1][4] <= distinct[2][3]
 
     both = together(elfs[1], elfs[2], names[1:3], records)
-    shared, second, one, same = pack('shared', [elfs[0], both, elfs[3]], m)
+    shared, second, one, same = pack('shared', [elfs[0], both, elfs[3]])
     assert second == records and same == proof
     assert layout(one, ORDER) == layout(before, ['h0', 'h1', EXPORT])
     print('  one packer range, same instructions and relocation destinations')

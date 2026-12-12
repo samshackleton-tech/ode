@@ -53,7 +53,7 @@ def extract(path, out):
     return path
 
 
-def audited(obj, proof, arch, *, cid=CID, objects=OBJECTS):
+def audited(obj, proof, arch, *, cid=CID, objects=OBJECTS, functions=3, width=48):
     # The object digest comes from the audit. Compute the proof digest
     # from the very bytes supplied, not a later file of the same name.
     evidence = read(proof)
@@ -67,7 +67,9 @@ def audited(obj, proof, arch, *, cid=CID, objects=OBJECTS):
     assert report['abi'].startswith({'x86_64': 'SysV AMD64', 'arm64': 'AAPCS64'}[arch])
     assert report['obligations']['stack'] == '256' and report['obligations']['trace'] == 'nothing'
     c = report['coverage']
-    assert c['functions'] == 3 and c['code_bytes'] == c['text_bytes']
+    assert c['functions'] == functions and c['code_bytes'] == c['text_bytes']
+    signature = f'contract (a0: &out align(8) [u8; 32], a1: &align(8) [u8; {width}])'
+    assert signature in report['canonical_ocl'], 'different input extent for native trial'
     print(arch, 'both shown', c['instructions'], 'instructions', c['code_bytes'], 'bytes',
           len(evidence), 'proof bytes', ode_canon.blake3_b32(evidence), flush=True)
     return sha256(evidence).hexdigest()
@@ -166,12 +168,19 @@ def vectors():
 def harness(cid=CID, sixth=range(8)):
     # Use the same loader as the registered native X25519 tests, with the
     # C type of this two-argument export. The runner supplies the entry.
-    assert len(sixth) == len(set(sixth)) == 8 and all(0 <= x < 2**64 for x in sixth)
+    if sixth is None:
+        cases = list(vectors())
+        words, total = 5, 128
+    else:
+        assert len(sixth) == len(set(sixth)) == 8 and all(0 <= x < 2**64 for x in sixth)
+        cases = [(a + [c], b) for a, b in vectors() for c in sixth]
+        words, total = 6, 1024
+    assert len(cases) == total and all(len(a) == words and len(b) == 4 for a, b in cases)
     src = read(HERE/'tasks/x25519_native.c').decode()
     loader = part(src, '#ifdef NATIVE_JIT_BIN\n#include <errno.h>', '\n#else\nextern void ode_')
     def array(xs):
         return '{' + ','.join(f'UINT64_C({n})' for n in xs) + '}'
-    data = ',\n'.join('{' + array(a) + ',' + array(b) + '}' for a, b in vectors())
+    data = ',\n'.join('{' + array(a) + ',' + array(b) + '}' for a, b in cases)
     template = r'''#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -181,8 +190,8 @@ LOADER
 #else
 extern void SYMBOL(uint64_t *, const uint64_t *);
 #endif
-static const uint64_t last[8] = SIXTH;
-static const struct { uint64_t input[5], answer[4]; } cases[] = {
+enum { WORDS = INPUT_WORDS, TOTAL = CASE_COUNT };
+static const struct { uint64_t input[WORDS], answer[4]; } cases[] = {
 VECTORS
 };
 int main(int argc, char **argv) {
@@ -194,46 +203,45 @@ int main(int argc, char **argv) {
 #endif
     size_t count = 0;
     for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
-        for (uint64_t c = 0; c < 8; ++c) {
-            uint64_t in[6], before[6], out[6];
-            memcpy(in, cases[i].input, sizeof(cases[i].input));
-            in[5] = last[c];
-            memcpy(before, in, sizeof(in));
-            out[0] = UINT64_C(0x8181818181818181);
-            out[5] = ~out[0];
-            for (int j = 0; j < 4; ++j) out[1+j] = ~cases[i].answer[j];
-            f(out+1, in);
-            if (memcmp(in, before, sizeof(in)) || out[0] != UINT64_C(0x8181818181818181) ||
-                out[5] != ~out[0] || memcmp(out+1, cases[i].answer, sizeof(cases[i].answer))) {
-                fprintf(stderr, "reduction mismatch at case %zu\n", count);
-                return 1;
-            }
-            ++count;
+        uint64_t in[WORDS], out[6];
+        memcpy(in, cases[i].input, sizeof(in));
+        out[0] = UINT64_C(0x8181818181818181);
+        out[5] = ~out[0];
+        for (int j = 0; j < 4; ++j) out[1+j] = ~cases[i].answer[j];
+        f(out+1, in);
+        if (memcmp(in, cases[i].input, sizeof(in)) || out[0] != UINT64_C(0x8181818181818181) ||
+            out[5] != ~out[0] || memcmp(out+1, cases[i].answer, sizeof(cases[i].answer))) {
+            fprintf(stderr, "reduction mismatch at case %zu\n", count);
+            return 1;
         }
+        ++count;
     }
-    printf("NATIVE_PASS %zu/1024\n", count);
-    return count == 1024 ? 0 : 1;
+    printf("NATIVE_PASS %zu/%d\n", count, TOTAL);
+    return count == TOTAL ? 0 : 1;
 }
 '''
     return (template.replace('SYMBOL', 'ode_' + cid).replace('VECTORS', data)
-            .replace('SIXTH', array(sixth)).replace('LOADER', loader.replace('x25519_fn', 'red_fn')))
+            .replace('INPUT_WORDS', str(words)).replace('CASE_COUNT', str(total))
+            .replace('LOADER', loader.replace('x25519_fn', 'red_fn')))
 
 
-def native(directory, arch, *, cid=CID, objects=OBJECTS, proofs=PROOFS, sixth=range(8)):
+def native(directory, arch, *, cid=CID, objects=OBJECTS, proofs=PROOFS, sixth=range(8), functions=3):
     from run_suite import run_native_test
     # Audit the same private bytes that the runner will receive.
     with TemporaryDirectory() as td:
         temp = Path(td)
         obj = temp/'x.o'
         shutil.copyfile(directory/arch/'x.o', obj)
-        digest = audited(obj, directory/arch/'red.proof', arch, cid=cid, objects=objects)
+        digest = audited(obj, directory/arch/'red.proof', arch, cid=cid, objects=objects,
+                         functions=functions, width=40 if sixth is None else 48)
         assert digest == proofs[arch], 'different certificate for native trial'
         print('object SHA-256', sha256(read(obj)).hexdigest(), 'proof SHA-256', digest, flush=True)
         test = temp/'reduce.c'
         save(test, harness(cid, sixth))
         task = dict(native_harness=str(test), expected_contract_id=cid)
         status, note = run_native_test(obj, task, arch, None)
-        assert status == 'pass' and note == 'NATIVE_PASS 1024/1024', (status, note)
+        total = 128 if sixth is None else 1024
+        assert status == 'pass' and note == f'NATIVE_PASS {total}/{total}', (status, note)
         print(note)
 
 
