@@ -66,7 +66,8 @@ def producer(mode):
     return text
 
 
-def isolate(folder, mode):
+def copy_tools(folder):
+    """Stage the Python tools, tables and ordinary binaries for a local experiment."""
     folder.mkdir(parents=True)
     for package in ('core', 'arm64', 'kcheck', 'advice', 'lang', 'proof-core', 'std'):
         (folder/package).mkdir()
@@ -80,6 +81,10 @@ def isolate(folder, mode):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(CORE/executable, dest)
         assert read(CORE/executable) == read(dest)
+
+
+def isolate(folder, mode):
+    copy_tools(folder)
     source = producer(mode)
     save(folder/'proof-core/prove.py', source)
     print(mode, 'producer SHA-256', sha256(source.encode()).hexdigest())
