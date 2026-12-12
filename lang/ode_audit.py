@@ -932,6 +932,8 @@ def audit_binary(
             return res
         with open(proof_path, "r", encoding="utf-8") as pf:
             proof_text = pf.read()
+            # After reading to EOF, count bytes before newline conversion.
+            res["proof_bytes"] = pf.buffer.tell()
         try:
             p_order, helper_spec, raw_proof_text = split_proof_bundle(proof_text)
         except ValueError as exc:
@@ -990,116 +992,122 @@ def audit_binary(
             else:
                 combined_spec = bound_spec
 
-    # 8. Decode EVERY function in `order` and enforce 100% `.text` executable-byte coverage.
-    sym_by_name = dict(local_funcs)
-    sym_by_name[exp_sym] = exp
-    spans = []
-    for fn_sym in order:
-        try:
-            if target == "arm64":
-                rows = arm64_obj.read(bin_path, fn_sym)
-            else:
-                rows, _ = kdecode.read(bin_path, fn_sym, 0, 0)
-        except BaseException as exc:
-            errors.append(f"instruction decode failed for `{fn_sym}`: {exc}")
-            return res
-        if not rows:
-            errors.append(f"no instructions decoded for `{fn_sym}`")
-            return res
-        if rows[0][0] != 0:
-            errors.append(f"first decoded instruction of `{fn_sym}` starts at offset {rows[0][0]} != 0")
-            return res
-        for idx in range(len(rows) - 1):
-            if rows[idx][1] != rows[idx + 1][0]:
+    with tempfile.TemporaryDirectory(prefix="ode_audit_") as tmp:
+        # All decoders take paths. Give them the same bytes that supplied
+        # the digest, section table, symbols and embedded contract.
+        snapshot = os.path.join(tmp, "audit.o")
+        with open(snapshot, "wb") as f:
+            f.write(bin_bytes)
+
+        # 8. Decode EVERY function in `order` and enforce 100% `.text` executable-byte coverage.
+        sym_by_name = dict(local_funcs)
+        sym_by_name[exp_sym] = exp
+        spans = []
+        for fn_sym in order:
+            try:
+                if target == "arm64":
+                    rows = arm64_obj.read(snapshot, fn_sym)
+                else:
+                    rows, _ = kdecode.read(snapshot, fn_sym, 0, 0)
+            except BaseException as exc:
+                errors.append(f"instruction decode failed for `{fn_sym}`: {exc}")
+                return res
+            if not rows:
+                errors.append(f"no instructions decoded for `{fn_sym}`")
+                return res
+            if rows[0][0] != 0:
+                errors.append(f"first decoded instruction of `{fn_sym}` starts at offset {rows[0][0]} != 0")
+                return res
+            for idx in range(len(rows) - 1):
+                if rows[idx][1] != rows[idx + 1][0]:
+                    errors.append(
+                        f"gap in decoded `.text` of `{fn_sym}` between bytes {rows[idx][1]} and {rows[idx + 1][0]}"
+                    )
+                    return res
+            start = sym_by_name[fn_sym]["value"]
+            span_len = rows[-1][1]
+            end = start + span_len
+            if end > len(text_bytes):
+                errors.append(f"decoded span of `{fn_sym}` ({start}..{end}) extends past `.text` ({len(text_bytes)})")
+                return res
+            if sym_by_name[fn_sym]["size"] and sym_by_name[fn_sym]["size"] < span_len:
                 errors.append(
-                    f"gap in decoded `.text` of `{fn_sym}` between bytes {rows[idx][1]} and {rows[idx + 1][0]}"
+                    f"symbol `{fn_sym}` size {sym_by_name[fn_sym]['size']} is smaller than decoded span {span_len}"
                 )
                 return res
-        start = sym_by_name[fn_sym]["value"]
-        span_len = rows[-1][1]
-        end = start + span_len
-        if end > len(text_bytes):
-            errors.append(f"decoded span of `{fn_sym}` ({start}..{end}) extends past `.text` ({len(text_bytes)})")
+            spans.append((start, end, fn_sym, rows))
+
+        spans.sort(key=lambda item: (item[0], -item[1]))
+        if spans[0][0] != 0:
+            errors.append(f"first function `{spans[0][2]}` starts at `.text` offset {spans[0][0]} != 0 (extra leading bytes)")
             return res
-        if sym_by_name[fn_sym]["size"] and sym_by_name[fn_sym]["size"] < span_len:
+
+        covered_end = 0
+        covered_insn_starts = set()
+        for start, end, fn_sym, rows in spans:
+            if start >= covered_end:
+                gap = text_bytes[covered_end:start]
+                if not _is_pure_nop_pad(gap, target):
+                    errors.append(
+                        f"extra non-NOP bytes in `.text` between offset {covered_end} and `{fn_sym}` ({start}): "
+                        f"{len(gap)} bytes ({gap[:16].hex()})"
+                    )
+                    return res
+                for a, _, _ in rows:
+                    covered_insn_starts.add(start + a)
+                covered_end = end
+            else:
+                # Shared-tail secondary entry point (e.g. `p32` inside `k32`): must begin at a decoded
+                # instruction boundary inside the enclosing span and end at the exact same address.
+                if start not in covered_insn_starts or end != covered_end:
+                    errors.append(
+                        f"overlapping `.text` span for `{fn_sym}` ({start}..{end}) does not share an instruction-aligned tail (covered_end={covered_end})"
+                    )
+                    return res
+
+        tail = text_bytes[covered_end:]
+        if not _is_pure_nop_pad(tail, target):
             errors.append(
-                f"symbol `{fn_sym}` size {sym_by_name[fn_sym]['size']} is smaller than decoded span {span_len}"
+                f"extra trailing executable bytes in `.text` after offset {covered_end}: "
+                f"{len(tail)} bytes ({tail[:16].hex()})"
             )
             return res
-        spans.append((start, end, fn_sym, rows))
 
-    spans.sort(key=lambda item: (item[0], -item[1]))
-    if spans[0][0] != 0:
-        errors.append(f"first function `{spans[0][2]}` starts at `.text` offset {spans[0][0]} != 0 (extra leading bytes)")
-        return res
+        res["coverage"] = {
+            "functions": len(order),
+            "local_helpers": len(order) - 1,
+            "instructions": len(covered_insn_starts),
+            "code_bytes": covered_end,
+            "text_bytes": len(text_bytes),
+            "exported_symbols": 1,
+            "extra_exec_sections": 0,
+            "hooks": 0,
+            "undef_symbols": 0,
+        }
 
-    covered_end = 0
-    covered_insn_starts = set()
-    for start, end, fn_sym, rows in spans:
-        if start >= covered_end:
-            gap = text_bytes[covered_end:start]
-            if not _is_pure_nop_pad(gap, target):
-                errors.append(
-                    f"extra non-NOP bytes in `.text` between offset {covered_end} and `{fn_sym}` ({start}): "
-                    f"{len(gap)} bytes ({gap[:16].hex()})"
-                )
+        # 9. Invoke the selected verifier(s) on ALL functions in topological order!
+        run_lean = verifier in ("odeverify", "both")
+        run_v2 = verifier in ("verify2", "both")
+        lean_bin = None
+        v2_cmd = None
+        if run_lean:
+            try:
+                lean_bin = _find_odeverify(verify_bin)
+            except FileNotFoundError as exc:
+                errors.append(str(exc))
                 return res
-            for a, _, _ in rows:
-                covered_insn_starts.add(start + a)
-            covered_end = end
-        else:
-            # Shared-tail secondary entry point (e.g. `p32` inside `k32`): must begin at a decoded
-            # instruction boundary inside the enclosing span and end at the exact same address.
-            if start not in covered_insn_starts or end != covered_end:
-                errors.append(
-                    f"overlapping `.text` span for `{fn_sym}` ({start}..{end}) does not share an instruction-aligned tail (covered_end={covered_end})"
-                )
+        if run_v2:
+            try:
+                v2_cmd = _find_verify2(verify2_script)
+            except FileNotFoundError as exc:
+                errors.append(str(exc))
                 return res
 
-    tail = text_bytes[covered_end:]
-    if not _is_pure_nop_pad(tail, target):
-        errors.append(
-            f"extra trailing executable bytes in `.text` after offset {covered_end}: "
-            f"{len(tail)} bytes ({tail[:16].hex()})"
-        )
-        return res
-
-    res["coverage"] = {
-        "functions": len(order),
-        "local_helpers": len(order) - 1,
-        "instructions": len(covered_insn_starts),
-        "code_bytes": covered_end,
-        "text_bytes": len(text_bytes),
-        "exported_symbols": 1,
-        "extra_exec_sections": 0,
-        "hooks": 0,
-        "undef_symbols": 0,
-    }
-
-    # 9. Invoke the selected verifier(s) on ALL functions in topological order!
-    run_lean = verifier in ("odeverify", "both")
-    run_v2 = verifier in ("verify2", "both")
-    lean_bin = None
-    v2_cmd = None
-    if run_lean:
-        try:
-            lean_bin = _find_odeverify(verify_bin)
-        except FileNotFoundError as exc:
-            errors.append(str(exc))
-            return res
-    if run_v2:
-        try:
-            v2_cmd = _find_verify2(verify2_script)
-        except FileNotFoundError as exc:
-            errors.append(str(exc))
-            return res
-
-    with tempfile.TemporaryDirectory(prefix="ode_audit_") as tmp:
         stmt_path = os.path.join(tmp, "audit.statement")
         if auto_proved:
             auto_proof_path = os.path.join(tmp, "auto.proof")
             try:
-                prove.prove(combined_spec, [(bin_path, exp_sym, "")], stmt_path, auto_proof_path)
+                prove.prove(combined_spec, [(snapshot, exp_sym, "")], stmt_path, auto_proof_path)
             except BaseException as exc:
                 errors.append(f"auto-proving failed (pass `--proof FILE` for functions with loops or hints): {exc}")
                 return res
@@ -1108,7 +1116,7 @@ def audit_binary(
                 stmt_lines = sf.read().splitlines()
         else:
             try:
-                stmt_lines = statement.statement(combined_spec, [(bin_path, s) for s in order])
+                stmt_lines = statement.statement(combined_spec, [(snapshot, s) for s in order])
             except BaseException as exc:
                 errors.append(f"statement build failed: {exc}")
                 return res
@@ -1711,7 +1719,6 @@ def pack_bundle(
         verifier=verifier, verify2_script=verify2_script,
     )
     audit_res["proof"] = out_proof
-    audit_res["proof_bytes"] = os.path.getsize(out_proof)
     audit_res["glossary"] = canon["glossary"]
     if helper_rename or len(orig_order) > 1:
         audit_res["helper_map"] = helper_rename
@@ -1872,7 +1879,6 @@ def pack_verified(
                 verifier=verifier, verify2_script=verify2_script,
             )
             audit_res["proof"] = existing_bundle_proof
-            audit_res["proof_bytes"] = os.path.getsize(existing_bundle_proof)
             audit_res["glossary"] = canon["glossary"]
             return audit_res
         return pack_bundle(

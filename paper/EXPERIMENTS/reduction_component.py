@@ -12,6 +12,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 
@@ -51,15 +52,22 @@ def extract(path, out):
 
 
 def audited(obj, proof, arch):
-    assert ode_canon.blake3_b32(read(obj)) == OBJECTS[arch]
-    report = check(obj, proof, CID)
+    # The object digest comes from the audit. Compute the proof digest
+    # from the very bytes supplied, not a later file of the same name.
+    evidence = read(proof)
+    with TemporaryDirectory() as td:
+        copy = Path(td)/'red.proof'
+        with copy.open('wb') as f:
+            f.write(evidence)
+        report = check(obj, copy, CID)
+    assert report['binary_b32'] == OBJECTS[arch] and report['proof_bytes'] == len(evidence)
     assert report['target'] == {'x86_64': 'x86-64', 'arm64': 'arm64'}[arch]
     assert report['abi'].startswith({'x86_64': 'SysV AMD64', 'arm64': 'AAPCS64'}[arch])
     assert report['obligations']['stack'] == '256' and report['obligations']['trace'] == 'nothing'
     c = report['coverage']
     assert c['functions'] == 3 and c['code_bytes'] == c['text_bytes']
     print(arch, 'both shown', c['instructions'], 'instructions', c['code_bytes'], 'bytes',
-          len(read(proof)), 'proof bytes', ode_canon.blake3_b32(read(proof)), flush=True)
+          len(evidence), 'proof bytes', ode_canon.blake3_b32(evidence), flush=True)
 
 
 def controls(folder, canon, obj, order, helpers, head, body, first):
@@ -211,11 +219,9 @@ def native(directory, arch):
     # Audit the same private bytes that the runner will receive.
     with TemporaryDirectory() as td:
         temp = Path(td)
-        for name in ('x.o', 'red.proof'):
-            with (temp/name).open('wb') as f:
-                f.write(read(directory/arch/name))
         obj = temp/'x.o'
-        audited(obj, temp/'red.proof', arch)
+        shutil.copyfile(directory/arch/'x.o', obj)
+        audited(obj, directory/arch/'red.proof', arch)
         print('object SHA-256', sha256(read(obj)).hexdigest(), flush=True)
         test = temp/'reduce.c'
         save(test, harness())
@@ -241,10 +247,12 @@ if __name__ == '__main__':
     if args.command == 'native':
         native(args.out.resolve(), args.arch)
     else:
-        args.out.mkdir()
-        src = extract(args.source, args.out)
-        expected = {arch: ode_canon.canonicalize_file(str(src), 'red', arch) for arch in OBJECTS}
-        assert all(c['contract_id'] == CID for c in expected.values())
-        print('expected', CID, flush=True)
-        bodies = [build(src, args.out, arch, expected[arch]) for arch in OBJECTS]
-        correspondence(*bodies)
+        with TemporaryDirectory() as td:
+            # Publish copies for inspection. Compile the pinned pair.
+            src = extract(args.source, Path(td))
+            shutil.copytree(td, args.out)
+            expected = {a: ode_canon.canonicalize_file(str(src), 'red', a) for a in OBJECTS}
+            assert all(c['contract_id'] == CID for c in expected.values())
+            print('expected', CID, flush=True)
+            bodies = [build(src, args.out, a, expected[a]) for a in OBJECTS]
+            correspondence(*bodies)

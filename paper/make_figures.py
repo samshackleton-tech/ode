@@ -153,14 +153,14 @@ def make_fig1():
         # Stage 2A: Lean 4 odeverify
         rect(468, 52, 106, 44, fill=WHITE, stroke=CHARCOAL, sw=0.9),
         text(521, 68, "odeverify (Lean 4)", size=8.1, fill=INK, anchor="middle", weight="bold"),
-        text(521, 82, "11 soundness thms", size=7.4, fill=SLATE, anchor="middle"),
-        text(521, 92, "standard axioms", size=7.0, fill=MUTED, anchor="middle"),
+        text(521, 82, "soundness proof", size=8.5, fill=SLATE, anchor="middle"),
+        text(521, 92, "standard axioms", size=8.0, fill=SLATE, anchor="middle"),
 
         # Stage 2B: Rust ode-verify2
         rect(468, 104, 106, 44, fill=WHITE, stroke=CHARCOAL, sw=0.9),
         text(521, 120, "ode-verify2 (Rust)", size=8.1, fill=INK, anchor="middle", weight="bold"),
-        text(521, 134, "independent check", size=7.4, fill=SLATE, anchor="middle"),
-        text(521, 144, "no Lean required", font=MONO, size=7.0, fill=MUTED, anchor="middle"),
+        text(521, 134, "independent replay", size=8.5, fill=SLATE, anchor="middle"),
+        text(521, 144, "no Lean required", size=8.0, fill=SLATE, anchor="middle"),
 
         # Verdict box
         line(574, 74, 594, 92, stroke=ACCENT, sw=0.95, marker="arr-accent"),
@@ -173,9 +173,9 @@ def make_fig1():
         # Shared ISA Tables below verifiers (relied on by decoder & both verifiers)
         rect(454, 162, 210, 62, fill=WHITE, stroke=SLATE, sw=0.8),
         text(559, 178, "Instruction Tables (relied on)", size=8.0, fill=INK, anchor="middle", weight="bold"),
-        text(559, 193, f"x86.tab ({x86_n}) · arm64.tab ({arm_n})", font=MONO, size=7.4, fill=INK, anchor="middle"),
-        text(559, 207, f"AArch64 {agreement}/{arm_n} vs arm64-semantics", size=7.2, fill=SLATE, anchor="middle", style="italic"),
-        text(559, 218, "both tables sampled on real CPUs", size=7.1, fill=SLATE, anchor="middle", style="italic"),
+        text(559, 193, f"x86.tab ({x86_n}) · arm64.tab ({arm_n})", font=MONO, size=8.2, fill=INK, anchor="middle"),
+        text(559, 207, f"Proof: {agreement}/{arm_n} vs arm64-semantics", size=8.5, fill=SLATE, anchor="middle"),
+        text(559, 218, "Hardware samples: see Table 9", size=8.5, fill=SLATE, anchor="middle"),
         line(454, 180, 442, 138, stroke=INK, sw=0.75, marker="arr-ink"),
         line(521, 162, 521, 150, stroke=INK, sw=0.8, marker="arr-ink"),
     ]

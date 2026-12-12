@@ -2828,5 +2828,62 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 self.assertNotIn("shown", reply.stdout)
 
 
+    def test_35_audit_follows_one_snapshot_per_input(self):
+        # A build may move its outputs while an audit is running. Once
+        # read, the bytes that determined the digest must also determine
+        # coverage, the decoded instructions and the reported sizes.
+        src = 'extern "C" fn keep(x: u64) -> u64 ensures result == x stack(0) { return x }\n'
+        for arch in ARCHES:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                source, obj, proof = [os.path.join(td, 'keep.' + ext) for ext in ('ode', 'o', 'proof')]
+                with open(source, 'w') as f:
+                    f.write(src)
+
+                def pack(supplied=None):
+                    return ode_audit.pack_verified(source, obj, proof, target=arch, c_abi=True,
+                                                   verifier='both', existing_bundle_proof=supplied)
+
+                control = pack()
+                self.assertEqual(control['verdict'], 'shown', control)
+                parse = ode_audit.parse_elf64
+
+                def collect(data):
+                    if os.path.exists(obj):
+                        os.rename(obj, obj + '.saved')
+                    return parse(data)
+
+                for pf in (proof, None):
+                    with self.subTest(supplied=bool(pf)), patch.object(ode_audit, 'parse_elf64', collect):
+                        r = ode_audit.audit_binary(obj, pf, expect_contract=control['contract_b32'], verifier='both')
+                        self.assertFalse(os.path.exists(obj))
+                        os.rename(obj + '.saved', obj)
+                        self.assertEqual(r['verdict'], 'shown', r['errors'])
+                        self.assertEqual(r['binary_b32'], control['binary_b32'])
+                        self.assertEqual(r['coverage'], control['coverage'])
+                        self.assertEqual(set(r['verifiers']), {'odeverify', 'verify2'})
+                        self.assertTrue(all(v['ok'] for v in r['verifiers'].values()))
+
+                with open(proof, 'rb') as f:
+                    original = f.read()
+                # Same evidence, different number of bytes. Keep the size
+                # of the supplied file even after the next build lands.
+                supplied = proof + '.supplied'
+                crlf = original.replace(b'\n', b'\r\n')
+                self.assertNotEqual(len(crlf), len(original))
+                with open(supplied, 'wb') as f:
+                    f.write(crlf)
+                split = ode_audit.split_proof_bundle
+
+                def replace(text):
+                    os.replace(proof, supplied)
+                    return split(text)
+
+                with patch.object(ode_audit, 'split_proof_bundle', replace):
+                    result = pack(supplied)
+                self.assertEqual(result['verdict'], 'shown', result)
+                self.assertEqual(os.path.getsize(supplied), len(original))
+                self.assertEqual(result['proof_bytes'], len(crlf))
+
+
 if __name__ == "__main__":
     unittest.main()

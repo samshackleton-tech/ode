@@ -56,12 +56,12 @@
   <line x1="442" y1="114" x2="466" y2="124" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
   <rect x="468" y="52" width="106" height="44" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
   <text x="521" y="68" text-anchor="middle" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21">odeverify (Lean 4)</text>
-  <text x="521" y="82" text-anchor="middle" font-family="Palatino" font-size="7.4" font-weight="normal" font-style="normal" fill="#5B6470">11 soundness thms</text>
-  <text x="521" y="92" text-anchor="middle" font-family="Palatino" font-size="7.0" font-weight="normal" font-style="normal" fill="#7D8590">standard axioms</text>
+  <text x="521" y="82" text-anchor="middle" font-family="Palatino" font-size="8.5" font-weight="normal" font-style="normal" fill="#5B6470">soundness proof</text>
+  <text x="521" y="92" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">standard axioms</text>
   <rect x="468" y="104" width="106" height="44" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
   <text x="521" y="120" text-anchor="middle" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21">ode-verify2 (Rust)</text>
-  <text x="521" y="134" text-anchor="middle" font-family="Palatino" font-size="7.4" font-weight="normal" font-style="normal" fill="#5B6470">independent check</text>
-  <text x="521" y="144" text-anchor="middle" font-family="Menlo" font-size="7.0" font-weight="normal" font-style="normal" fill="#7D8590">no Lean required</text>
+  <text x="521" y="134" text-anchor="middle" font-family="Palatino" font-size="8.5" font-weight="normal" font-style="normal" fill="#5B6470">independent replay</text>
+  <text x="521" y="144" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">no Lean required</text>
   <line x1="574" y1="74" x2="594" y2="92" stroke="#9E2A2B" stroke-width="0.95" marker-end="url(#arr-accent)"/>
   <line x1="574" y1="126" x2="594" y2="108" stroke="#9E2A2B" stroke-width="0.95" marker-end="url(#arr-accent)"/>
   <rect x="596" y="68" width="68" height="64" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.95"/>
@@ -70,9 +70,9 @@
   <text x="630" y="117" text-anchor="middle" font-family="Menlo" font-size="7.1" font-weight="normal" font-style="normal" fill="#1C1E21">ode_&lt;52&gt;</text>
   <rect x="454" y="162" width="210" height="62" rx="1.5" fill="#FFFFFF" stroke="#5B6470" stroke-width="0.8"/>
   <text x="559" y="178" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">Instruction Tables (relied on)</text>
-  <text x="559" y="193" text-anchor="middle" font-family="Menlo" font-size="7.4" font-weight="normal" font-style="normal" fill="#1C1E21">x86.tab (118) · arm64.tab (76)</text>
-  <text x="559" y="207" text-anchor="middle" font-family="Palatino" font-size="7.2" font-weight="normal" font-style="italic" fill="#5B6470">AArch64 76/76 vs arm64-semantics</text>
-  <text x="559" y="218" text-anchor="middle" font-family="Palatino" font-size="7.1" font-weight="normal" font-style="italic" fill="#5B6470">both tables sampled on real CPUs</text>
+  <text x="559" y="193" text-anchor="middle" font-family="Menlo" font-size="8.2" font-weight="normal" font-style="normal" fill="#1C1E21">x86.tab (118) · arm64.tab (76)</text>
+  <text x="559" y="207" text-anchor="middle" font-family="Palatino" font-size="8.5" font-weight="normal" font-style="normal" fill="#5B6470">Proof: 76/76 vs arm64-semantics</text>
+  <text x="559" y="218" text-anchor="middle" font-family="Palatino" font-size="8.5" font-weight="normal" font-style="normal" fill="#5B6470">Hardware samples: see Table 9</text>
   <line x1="454" y1="180" x2="442" y2="138" stroke="#1C1E21" stroke-width="0.75" marker-end="url(#arr-ink)"/>
   <line x1="521" y1="162" x2="521" y2="150" stroke="#1C1E21" stroke-width="0.8" marker-end="url(#arr-ink)"/>
 </svg>
