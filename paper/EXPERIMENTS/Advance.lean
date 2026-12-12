@@ -109,8 +109,9 @@ def main (args : List String) : IO Unit := do
   repeat
     let line ← input.getLine
     if line.isEmpty then break
-    if line != "\n" then
-      let record := if line.endsWith "\n" then (line.dropEnd 1).toString else line
+    let record := if line.endsWith "\r\n" then (line.dropEnd 2).toString
+      else if line.endsWith "\n" then (line.dropEnd 1).toString else line
+    if !record.isEmpty then
       if !["t", "r", "s", "q"].contains ((words record).headD "") then
         throw (IO.userError "expected a proof decision or arithmetic record")
       state ← IO.ofExcept (Job.line table true state record)

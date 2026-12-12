@@ -57,8 +57,11 @@ def small(folder, target):
         assert 'a2: ' + ty in spec['canonical']
         stm = lines(statement.statement(ode_canon.bind_symbol(spec['canonical'], sym), [(str(obj), sym)]))
         save(src.with_suffix('.statement'), stm)
+        proof = read(pf).decode()
+        assert stm.count(sym) == proof.count(sym) == 1
+        assert 'fn ' + sym in stm.splitlines() and 'for ' + sym in proof.splitlines()
         rows.append((spec['contract_id'], obj, pf, stm.replace(sym, 'ENTRY'),
-                     read(pf).decode().replace(sym, 'ENTRY')))
+                     proof.replace(sym, 'ENTRY')))
         print(target, label, spec['contract_id'], len(text(obj)), 'bytes, both shown')
     a, b = rows
     assert a[0] != b[0] and text(a[1]) == text(b[1])
@@ -176,7 +179,8 @@ def ladder(folder, source, frozen, st, head_path):
     assert ode_canon.blake3_b32(read(source)) == 'dmguq6ruta5ai44javessd4m533n5l3uvyb275ynziofp6tv7fpq'
     local = corrected(folder, read(source).decode())
     shared = local[:local.index('spec fn chosen(')] + local[local.index('fn choose('):]
-    shared = shared.replace('chosen(', 'spec.cswap_w(')
+    assert shared.count('chosen(') == shared.count('== chosen(') == 4
+    shared = shared.replace('== chosen(', '== spec.cswap_w(')
     st_a, obj_a = capture_statement(folder, 'local', local)
     st_b, obj_b = capture_statement(folder, 'shared', shared)
     assert read(obj_a) == read(obj_b)

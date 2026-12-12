@@ -63,10 +63,14 @@ def local_decision(reply):
     return []
 
 
+def advice_command(st, header, name, formal):
+    return ['lake', 'env', 'lean', '--run', str(HERE/'Advance.lean'),
+            statement.table_for(str(st)), str(st), str(header), name, formal]
+
+
 def advance(st, header, name, formal):
     """Propose one step per equality; do not try alternate call numbers."""
-    cmd = ['lake', 'env', 'lean', '--run', str(HERE/'Advance.lean'),
-           statement.table_for(str(st)), str(st), str(header), name, formal]
+    cmd = advice_command(st, header, name, formal)
     body, actions = [], []
     roles = ('current', 'step', 'successor')
     site = None
@@ -141,6 +145,7 @@ def small(folder, arch, arithmetic=False):
     src, obj, pf, st = (folder/('twice.' + ext) for ext in ('ode', 'o', 'proof', 'statement'))
     source = SMALL
     if arithmetic:
+        assert SMALL.count('result == whole(n)') == SMALL.count('x <= 2*i') == 1
         source = SMALL.replace('result == whole(n)', 'result == 2*n').replace('x <= 2*i', 'x == 2*i')
     save(src, source)
     r = audit.pack_verified(str(src), str(obj), str(pf), c_abi=True, target=arch, verifier='both')
@@ -166,6 +171,16 @@ def small(folder, arch, arithmetic=False):
         formal, = [k.split('.')[1] for k, value in glossary.items()
                    if k.startswith(fn + '.') and value == 'cursor']
     new, _ = advance(st, header, sym, formal)
+    if arch == 'arm64' and not arithmetic:
+        # The end of a complete item is legal even midway through a proof.
+        # Stopping midway through an arithmetic item is not.
+        cmd = advice_command(st, header, sym, formal)
+        step = new[0].encode()
+        lf, crlf, short = [subprocess.run(cmd, cwd=CORE, input=step + suffix, capture_output=True)
+                           for suffix in (b'\n\n', b'\r\n\r\n', b'\nr -1')]
+        assert lf.returncode == crlf.returncode == 0 and lf.stdout == crlf.stdout
+        assert b'choice plan ' in lf.stdout
+        assert short.returncode != 0 and b'arithmetic proof group left open' in short.stderr
     alt = folder/'directed.proof'
     save(alt, audit.format_proof_bundle(order or [sym], helpers, lines(original[:lo] + new + original[hi:])))
     check(obj, alt, cid)
