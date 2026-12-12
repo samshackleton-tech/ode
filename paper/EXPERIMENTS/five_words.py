@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from contract_evidence import audit, ode_canon, read, require_assertions
+from contract_evidence import audit, check_records, ode_canon, read, require_assertions, save
 from frame_prefix import trial_build
 from ladder_argument import lines
 import prove
@@ -64,6 +64,29 @@ def checked(build, out):
     return ready
 
 
+def boundary(line, out, arch):
+    """Check one model observation. A trace event does not identify a read or a write."""
+    require_assertions()
+    kind, *fields = line.split()
+    same = out == 552
+    assert kind == 'boundary' and out in (1024, 552)
+    address, x, before, result, first, last, reads, writes, left = map(int, fields[:9])
+    assert (address, x, before, result) == (out, 1, 0, 1)
+    assert (first, last, reads, writes) == (0, int(same), 0, 8 if same else 0)
+    events = [tuple(map(int, e.split(':'))) for e in fields[9:]]
+    sp, count = {'x86_64': (2040, 141), 'arm64': (2048, 153)}[arch]
+    assert sum(n == 0 for _, n in events) == count == 512-left
+    spans = [(512, 552), (out, out+32), (sp-256, 2048)]
+    for a, n in events:
+        if n:
+            assert n == 8 and any(lo <= a and a+n <= hi for lo, hi in spans)
+    hits = [(a, n) for a, n in events if n and a < 560 and a+n > 552]
+    assert hits == ([(552, 8)] if same else [])
+    print('boundary', out, 'byte', first, 'to', last, 'readable bytes', reads,
+          'writable bytes', writes, 'events there', len(hits))
+    return events
+
+
 def placement(d, st, raw, records):
     """Supply the exact symbol positions, then distinguish placement from lookup."""
     require_assertions()
@@ -102,9 +125,25 @@ def placement(d, st, raw, records):
             ('different', True, True, False, True, False)]:
         flags = ' '.join(str(x).lower() for x in (bounds, link, same, pair, ok))
         expected.append(f'position {label} {flags}')
-    assert output == expected, output
+    shape = [s for s in output if not s.startswith(('five ', 'boundary '))]
+    assert shape == expected, shape
+    admitted, far, near = [s for s in output if s.startswith(('five ', 'boundary '))]
+    assert admitted == 'five true blocked false'
     print(d.parent.name, d.name, 'original input at +' + str(pc))
-    print(*output, sep='\n')
+    print(*shape, sep='\n')
+    traces = [boundary(far, 1024, d.name), boundary(near, 552, d.name)]
+
+    # A statement control only, with the original proof records. The same
+    # numerical implication and placement, but no admitted state or sample.
+    impossible = d/'impossible.statement'
+    save(impossible, lines(records + ['linpre -1']))
+    check_records(impossible, raw, EXPORT, 'shown', None)
+    _, entry, output = apply_theorem(impossible, raw, EXPORT, width=40, slots=slots)
+    assert entry == 'entry original false wide false blocked true'
+    at = len(slots) + 1  # after the programs and the actual placement
+    assert output == [*expected[:at], 'five false blocked true', *expected[at:]]
+    print('impossible statement: both shown, no entry')
+    return traces
 
 
 def run(build, operation, machine=None):
