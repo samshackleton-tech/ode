@@ -2,6 +2,7 @@
 experiment driver, not the program being tested (the proof view)."""
 import contextlib
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -38,11 +39,14 @@ class TestCaseScope(unittest.TestCase):
         for arch in ('arm64', 'x86_64'):
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
                 obj, pf, cid = example(td, 'adjust', arch)
-                for options in ([], ['-O'], ['-OO']):
+                # Contrast an inherited setting with explicit interpreter
+                # options. Only -E alone makes this child run assertions.
+                env = dict(os.environ, PYTHONOPTIMIZE='1')
+                for options in ([], ['-E'], ['-E', '-O'], ['-E', '-OO']):
                     with self.subTest(options=options):
                         run = subprocess.run([sys.executable, *options, '-c', program, str(obj), str(pf), cid],
-                                             cwd=Path(__file__).parent, capture_output=True, text=True)
-                        if options:
+                                             cwd=Path(__file__).parent, env=env, capture_output=True, text=True)
+                        if options != ['-E']:
                             self.assertEqual(run.returncode, 1)
                             self.assertIn('requires Python assertions', run.stderr)
                             self.assertNotIn('accepted', run.stdout)
