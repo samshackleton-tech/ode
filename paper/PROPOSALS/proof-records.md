@@ -1,6 +1,6 @@
 # What separates two proof records?
 
-Status: draft for independent review. No acceptance change. This question concerns the raw `.statement` and `.proof` records consumed by the standalone tools, not the expression grammar of `.ode` or the presentation of a contract.
+Status: reviewed proposal. No acceptance change. This question concerns the raw `.statement` and `.proof` records consumed by the standalone tools, not the expression grammar of `.ode` or the presentation of a contract.
 
 ## The result that needs a decision
 
@@ -42,3 +42,19 @@ In all options a writer emits LF and ASCII spaces. Decide separately what a read
 ## Questions for review
 
 Which policy gives Bob the clearest, smallest guarantee? What can be deleted? Which behavior actually has to be common across file and streaming interfaces? Where must we look for an implicit conversion, a different tokenization inside an expression, or a change in what a previously accepted file would mean? Scope the decision to the demonstrated problem. Distinguish reader agreement from the much stronger claim of a proof about reading.
+
+## Dual-Wirth Review
+
+At `0367c09`, GPT-6.2 Sol and Claude Sonnet 5.5 each reviewed this proposal twice in separate contexts: with the recent advice diff and with only the proposal, code excerpts and manuals. All four rejected B and C. A carriage return should never paste two parts of a token together or create a record on its own. No writer needs a second field separator.
+
+**The disagreement is about CRLF.** Both Sonnet reviews and the fresh Sol review preferred a fourth option, **D: LF only**. The raw reader then has just two separators to recognize, space and LF. Reject any CR, including CRLF. The delta Sol review preferred A. It preserves CRLF in both standalone file readers at the cost of recognizing the pair at each record boundary. In either case ordinary spaces may repeat and an empty line in a file contributes no item. Neither option requires spelling every decimal number canonically.
+
+**What the extra tests found.** We changed only the first directed `t open 3` after the doubling loop's entry header, on each architecture. The direct Lean reader accepted `t open 0<CR>3` as `t open 03`; Rust refused it. With a leading nonbreaking space (U+00A0) or a trailing line separator (U+2028), Rust accepted the file and Lean refused it. The incremental Lean driver accepted a CRLF decision as part of its head file but refused the same bytes as a counted record on its input stream. These are actual differences, not evidence that two successful readings established different propositions.
+
+We also inspected the raw proof portions of the fourteen [frozen pairs](arithmetic-premises.md) and the [complete ladder](../EXPERIMENTS/results-ladder-continuation.md). In 11,224,209 bytes the only byte outside the printable ASCII range was LF. This is evidence about the writers, not a restriction on the letters in names. The viewer has a positive CRLF regression with long decimal spellings, and the experimental advice stream has a separate CRLF test. D would change working inputs. It would require an explicit decision and separate positive tests for all the properties those tests exercise today.
+
+**Recommended decision: A.** Preserve the working LF and CRLF file cases and make one record rule apply to counted payloads too. Consume CR only immediately before LF, never before EOF. Reject tabs, other control characters and non-ASCII whitespace in raw records, using the same explicit set in both implementations. Preserve non-ASCII letters. D is smaller and is the alternative if retaining CRLF is not worth this one distinction. Neither choice changes instruction semantics or the eleven theorem statements. Count the reader changes separately from the kernel. Agreement on this test set would not prove reader equivalence.
+
+**What the implementation must remove.** Delete the repeated CR deletion in Lean, the differing whitespace predicates and broad trimming in Rust, and the Python front end's rewriting of the raw suffix. Keep one implementation per independent reader. Extract the bundle header separately, retaining its existing treatment of helper source, and pass both verifiers the exact suffix. Check this byte for byte on accepted *and* rejected files. The viewer should use the same boundary for physical lines and retain the digest of the original bundle. A cached or supplied proof ending with a lone CR must not become valid by having LF appended during copying.
+
+**Framing is not a proof rule.** A batch of `N` records needs all `N`; early EOF is not an empty record. The experimental adviser's empty line asks a question. A line of spaces is not that request. The existing end-of-batch check refused a partial arithmetic group at both LF and CRLF requests. Keep the positive case of a complete item midway through a proof and the negative cases at EOF. Mutate file, stream and bundle handling independently, including the interpretation of a CR before a digit.
