@@ -47,6 +47,8 @@ python3 lang/ode_tool.py advise /tmp/all_zero.o --proof /tmp/all_zero.proof
 python3 lang/ode_tool.py advise /tmp/all_zero.o --proof /tmp/all_zero.proof --line 12
 ```
 
+To see how the prover **found** the argument, add `--show-search` to `pack` above. The [search view](paper/EXPERIMENTS/results-search-view.md) reports attempts, work and retries, including when there is no proof. Add `--json` for individual requests. A cache hit reports reuse, not a new search.
+
 The [proof view](paper/EXPERIMENTS/results-proof-view.md) checks the supplied certificate with both verifiers. It reports certificate structure, not the prover's search history. Pass `--expect-contract ID` to compare with a contract you chose independently. Use the line numbers from your own listing if you build a different proof.
 
 ---

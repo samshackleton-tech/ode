@@ -970,9 +970,7 @@ class MarkedFrame(Exception): pass      # at a place, a stack slot may depend on
 class MarkedFrameResult(Exception): pass  # the same, during the `result depends on` pass
 
 
-class GaveUp(Exception): pass           # more runs of the verifier, or more time, than the prover was allowed
-
-
+class GaveUp(Exception): pass           # a search limit was reached
 class NoPlace(Exception): pass          # a path looped back to the same instruction repeatedly with no place
 
 
@@ -1340,10 +1338,59 @@ def _answer_samebyte(facts, goals):
     return "t newbyte 0"
 
 
+class SearchAttempt:
+    """Observe one search session. Never issue a query or keep a candidate proof.
+
+    Arithmetic work is charged between replies. A caller may backtrack before
+    the next request, so the interval need not belong to a single obligation.
+    """
+    def __init__(self, history):
+        self.history = history
+        self.events = []
+        self.work = 0
+        self.trim_from = None
+        self.limit = None
+        self.trim_limit = None
+
+    def charge(self, work):
+        if self.events:
+            self.events[-1]['units_after'] = work - self.work
+        self.work = work
+
+    def answer(self, proof, depth, reply, work):
+        self.charge(work)
+        last = proof[-1] if proof else 'start'
+        if last == 'q':
+            last = 'arithmetic'
+        elif last.startswith('k '):
+            last = 't split' if len(proof) > 1 and proof[-2] == 't split' else 'k'
+        elif last.startswith('clear '):
+            last = 'clear'
+        first = reply.partition('\n')[0]
+        kind = first if first.startswith('need ') or first == 'shown' else 'probe stopped'
+        event = dict(items=depth, end=last, reply=kind)
+        if kind == 'probe stopped':
+            event['reason'] = first.removeprefix('refused: ')
+        # Keep one goal, never the potentially large list of context rows.
+        goal = re.search(r'(?m)^(?:gs |g |m goal ).+', reply)
+        if goal:
+            event['goal'] = goal[0]
+        self.events.append(event)
+
+    def finish(self, p):
+        self.charge(p.solver_work)
+        trim = 0 if self.trim_from is None else len(self.events) - self.trim_from
+        self.history.append(dict(effort='quick' if p.fast_fail else 'full',
+                                 queries=len(self.events), trim_queries=trim,
+                                 fact_units=p.fact_work, solver_units=self.work,
+                                 limit=self.limit, trim_limit=self.trim_limit, events=self.events))
+
+
 class Prover:
     """Finds the proof of one function. `head`: the proof's lines before what is to be found (the parts of the
     functions shown before, `for NAME`, the places); `later`: the names of the statement's functions after it."""
-    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, max_churn=None, max_fact_work=None, max_solver_work=None, max_facts=None):
+    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, max_churn=None, max_fact_work=None, max_solver_work=None, max_facts=None, history=None):
+        self.observer = SearchAttempt(history) if history is not None else None
         self.statement, self.lines, self.out, self.runs, self.later, self.budget = statement_path, head, out, 0, set(later), budget
         self.until = until                  # the time (time.time()) after which the search gives up
         self.max_lives = max_lives          # deterministic branch-split fuel per function (`t live` count)
@@ -1423,6 +1470,9 @@ class Prover:
             self.first_inner_arith_fail = (self.furthest_root, nxt_rep.raw, list(p_try))
 
     def close(self):
+        if self.observer is not None:
+            self.observer.finish(self)
+            self.observer = None
         if self.session is not None: self.session.close(); self.session = None
 
     def __del__(self): self.close()
@@ -1458,12 +1508,21 @@ class Prover:
     def solver_work(self):
         return get_solver_work() - self._solver_work_start
 
+    def give_up(self, reason):
+        if self.observer is not None:
+            label = reason if isinstance(reason, str) else 'query budget'
+            if self.observer.trim_from is None:
+                self.observer.limit = label
+            else:
+                self.observer.trim_limit = label
+        raise GaveUp(reason)
+
     def ask(self, proof):
-        if self.budget is not None and self.runs >= self.budget: raise GaveUp(self.runs)
-        if self.until is not None and time.time() > self.until: raise GaveUp(self.runs)
+        if self.budget is not None and self.runs >= self.budget: self.give_up(self.runs)
+        if self.until is not None and time.time() > self.until: self.give_up('caller deadline')
         if self.max_solver_work is not None and self.solver_work >= self.max_solver_work:
             prefix = "fast-fail: " if self.fast_fail else ""
-            raise GaveUp(f"{prefix}{self.solver_work} arithmetic solver steps")
+            self.give_up(f"{prefix}{self.solver_work} arithmetic solver steps")
         step_depth = _step_depth(proof)
         if step_depth > self.max_step_depth:
             self.max_step_depth = step_depth
@@ -1474,7 +1533,7 @@ class Prover:
                 self.max_seen_churn = self.goal_churn
             if self.max_churn is not None and self.goal_churn >= self.max_churn:
                 prefix = "fast-fail: " if self.fast_fail else ""
-                raise GaveUp(f"{prefix}{self.goal_churn} search steps at one goal without advancing")
+                self.give_up(f"{prefix}{self.goal_churn} search steps at one goal without advancing")
         self.runs += 1
         if FROM_THE_START or not os.path.exists(session.EXE):
             # the verifier itself, from the proof's first line each time
@@ -1502,9 +1561,11 @@ class Prover:
             self.deepest_proof = list(proof)
             self.deepest_said = ans
         self.fact_work += ans.count("\nfs ") + ans.count("\nf ") + 1
+        if self.observer is not None:
+            self.observer.answer(proof, step_depth, ans, self.solver_work)
         if self.max_fact_work is not None and self.fact_work >= self.max_fact_work:
             prefix = "fast-fail: " if self.fast_fail else ""
-            raise GaveUp(f"{prefix}{self.fact_work} fact-inspection work steps")
+            self.give_up(f"{prefix}{self.fact_work} fact-inspection work steps")
         return ans
 
     def note(self, proof, said):
@@ -1814,7 +1875,7 @@ class Prover:
                     if self.max_lives is not None and lives >= self.max_lives:
                         self.fail(proof, said)
                         prefix = "fast-fail: " if self.fast_fail else ""
-                        raise GaveUp(f"{prefix}{lives} live branch splits")
+                        self.give_up(f"{prefix}{lives} live branch splits")
                     proof = proof + ["t live"]
                 else:
                     proof = proof + ["t dead"] + proof_text(p)
@@ -2435,9 +2496,10 @@ class ProofFailure(SystemExit):
 
 
 def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, later, efforts, spec, seqs, counted, reg_list, *,
-                        max_asks_cap=None, max_work_cap=None, max_solver_cap=None, max_facts_cap=None):
-    """Find the proof of one function `symbol`; return `(done_lines, runs, n_items)` or raise `SystemExit`."""
+                        max_asks_cap=None, max_work_cap=None, max_solver_cap=None, max_facts_cap=None, history=None):
+    """Find the proof of one function `symbol`; return `(done_lines, queries, n_lines)` or raise `SystemExit`."""
     p, early = None, False
+    previous_queries = 0
     for nth, fast_fail in enumerate(efforts):
         try:
             keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_wrote, runs = {}, {}, {}, {}, {}, {}, {}, {}, set(), 0
@@ -2522,10 +2584,28 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             while True:
                 kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
                 cur_place_lines = places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
-                rem_fact_work = max(1, max_fact_work - tot_fact_work) if max_fact_work > 0 else None
-                rem_solver_work = max(1, max_solver_work - tot_solver_work) if max_solver_work > 0 else None
-                p = Prover(statement_out, list(done_prefix) + [f"for {symbol}"] + cur_place_lines, out, later,
-                           budget=max(1, max_asks - runs) if max_asks > 0 else None, until=fn_deadline,
+                head = list(done_prefix) + [f"for {symbol}"] + cur_place_lines
+                # Revising a loop or join does not buy one more query. Keep
+                # the proposed places for diagnostic replay, not the refusal
+                # of the previous places, which the prover just corrected.
+                if max_asks > 0 and runs >= max_asks:
+                    if history:
+                        history[-1]['limit'] = 'query budget'
+                    if nth + 1 < len(efforts):
+                        early = True
+                        break
+                    with open(out, 'w') as f:
+                        f.write('\n'.join(head + seed_proof) + '\n')
+                    raise SystemExit(f'prove: no proof of {symbol} found (search budget exceeded after '
+                                     f'{runs} verifier queries; no query left for a retry).')
+                rem_fact_work = max_fact_work - tot_fact_work if max_fact_work > 0 else None
+                rem_solver_work = max_solver_work - tot_solver_work if max_solver_work > 0 else None
+                # Budget counters restart for the full pass; the count we
+                # report must still include the quick pass and every retry.
+                if p is not None:
+                    previous_queries += p.runs
+                p = Prover(statement_out, head, out, later, history=history,
+                           budget=max_asks - runs if max_asks > 0 else None, until=fn_deadline,
                            trace_exprs=trace_exprs, instrs=instrs, reg_list=reg_list, wrap_pcs=wrap_pcs,
                            max_lives=max_lives if max_lives > 0 else None,
                            fast_fail=fast_fail,
@@ -2717,9 +2797,11 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     # Preserve partial proof at the deepest failure so callers can run `locate()` on the exact point.
                     tot_runs = runs + p.runs
                     _emit_fail(fin_last, fin_proof, p.lines, tot_runs, p.fast_fail, p.hard_refusal, p.fast_limit_reasons)
+                if p.observer is not None:
+                    p.observer.trim_from = p.runs
                 proof = _minimize_proof(p, proof)
                 res_done = p.lines + proof
-                res_runs = runs + p.runs
+                res_runs = previous_queries + p.runs
                 res_len = len(proof)
                 p.close()
                 return res_done, res_runs, res_len
@@ -2734,9 +2816,9 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             raise
 
 
-def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lines=None, prebuilt_proofs=None):
+def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lines=None, prebuilt_proofs=None, search=None):
     """targets: [(object, symbol, the text of its places)]. Writes the statement and the proof; gives
-    {symbol: (runs of the verifier, lines found)}. When `collect_all=True` and an earlier helper fails,
+    {symbol: (search queries, lines found)}. When `collect_all=True` and an earlier helper fails,
     also checks remaining functions modularly against callees' contracts and attaches their refusals.
     When `prebuilt_proofs` supplies verified proof lines for a symbol, those lines are spliced directly
     without re-running the prover (full bundle audit still checks the final object and proof)."""
@@ -2756,10 +2838,23 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
         if (Prover.__init__ is _ORIG_PROVER_INIT and Prover.ask is _ORIG_PROVER_ASK and os.path.exists(session.EXE))
         else None
     )
+    # Allocate in program order. Secondary diagnostics run concurrently,
+    # each writing to its own function's record.
+    if search is not None:
+        search.clear()
+        for _, symbol in functions:
+            search[symbol] = dict(role='primary', source='not started', attempts=[])
+
+    def record(symbol, source):
+        if search is not None:
+            search[symbol]['source'] = source
+            return search[symbol]['attempts']
+
     done, numbers = [], {}
     for at, (obj, symbol) in enumerate(functions):
         later = [s for _, s in functions[at + 1:]]
         if prebuilt_proofs and symbol in prebuilt_proofs:
+            record(symbol, 'supplied')
             pb_lines = list(prebuilt_proofs[symbol])
             done = list(done) + [f"for {symbol}"] + pb_lines
             numbers[symbol] = (0, len(pb_lines))
@@ -2773,6 +2868,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
                 cdir, ckey, norm_to_cur, session.EXE, table_path, statement_out, symbol,
             )
             if cached_lines is not None:
+                record(symbol, 'cache')
                 CACHE_STATS["hits"] += 1
                 done = list(done) + [f"for {symbol}"] + cached_lines
                 numbers[symbol] = (0, len(cached_lines))
@@ -2782,6 +2878,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
         try:
             done, fn_runs, fn_len = _prove_one_function(
                 symbol, places_of[symbol], statement_out, out, done, later, efforts, spec, seqs, counted, reg_list,
+                history=record(symbol, 'search'),
             )
             numbers[symbol] = (fn_runs, fn_len)
             if cdir and ckey and len(done) > prev_done_len and done[prev_done_len] == f"for {symbol}":
@@ -2796,13 +2893,17 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             extra_facts = int(os.environ.get("ODE_PROVE_EXTRA_MAX_FACTS", "600"))
             def _check_extra(item):
                 idx_k, sym_k = item
+                if search is not None:
+                    search[sym_k]['role'] = 'diagnostic'
                 if prebuilt_proofs and sym_k in prebuilt_proofs:
+                    record(sym_k, 'supplied')
                     return None
                 if cdir:
                     ck_k, _c2n_k, n2c_k = proof_cache.build_fn_key(stmt_lines, sym_k, places_of[sym_k], table_path)
                     if ck_k and proof_cache.lookup_verified(
                         cdir, ck_k, n2c_k, session.EXE, table_path, statement_out, sym_k,
                     ) is not None:
+                        record(sym_k, 'cache')
                         return None
                 tmp_pf = f"{out}.extra.{idx_k}"
                 try:
@@ -2812,6 +2913,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
                         max_work_cap=extra_work,
                         max_solver_cap=extra_solver,
                         max_facts_cap=extra_facts,
+                        history=record(sym_k, 'search'),
                     )
                     return None
                 except SystemExit as ex_stop:
@@ -2864,5 +2966,5 @@ if __name__ == "__main__":
         targets.append((parts[0], parts[1], text))
     with open(spec) as f: spec_text = f.read()
     numbers = prove(spec_text, targets, statement_out, out)
-    for symbol, (runs, items) in numbers.items(): print(f"{symbol}: its part of the proof has {items} lines, found in {runs} runs of the verifier")
+    for symbol, (runs, items) in numbers.items(): print(f"{symbol}: its part of the proof has {items} lines, found in {runs} search queries")
     print(f"shown: {', '.join(numbers)}; the proof: {os.path.getsize(out)} bytes in {out}")

@@ -1,0 +1,186 @@
+"""Compare the discovery report with requests counted at the session boundary."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from proof_choice import ROOT, audit, prove, read, save, session, sources
+from ode_tool import format_search, format_source_diagnostic
+
+
+def pack(folder, fn, arch, search=None, src=None):
+    src = src or folder / 'p.ode'
+    if not src.exists():
+        save(src, sources()[fn])
+    return audit.pack_verified(str(src), str(folder/'p.o'), str(folder/'p.proof'),
+                               fn_name=fn, c_abi=True, target=arch, verifier='both', search=search)
+
+
+def cli(folder, body, arch, expected_status):
+    save(folder/'p.ode', body)
+    res = subprocess.run([sys.executable, str(ROOT/'lang/ode_tool.py'), 'pack', str(folder/'p.ode'),
+                          '--target', arch, '--c-abi', '--verifier', 'both', '--out', str(folder/'p.o'),
+                          '--proof', str(folder/'p.proof'), '--show-search', '--json'],
+                         capture_output=True, text=True)
+    if res.returncode != expected_status:
+        raise AssertionError((res.returncode, res.stdout[:200], res.stderr[:200]))
+    return json.loads(res.stdout)
+
+
+class TestSearchView(unittest.TestCase):
+    def test_observation_preserves_attempts_and_artifacts(self):
+        ask = session.Session.ask
+        calls = []
+
+        def observe(q, lines):
+            answer = ask(q, lines)
+            calls.append((tuple(lines), answer, prove.get_solver_work()))
+            return answer
+
+        for arch in ('arm64', 'x86_64'):
+            for fn in ('adjust', 'either', 'changed'):
+                with self.subTest(arch=arch, fn=fn), tempfile.TemporaryDirectory() as td, \
+                     patch.dict(os.environ, ODE_PROOF_CACHE='0'), patch.object(session.Session, 'ask', observe):
+                    folder = Path(td)
+                    search = {}
+                    for report in (None, search):
+                        calls.clear()
+                        before = prove.get_solver_work()
+                        try:
+                            result = pack(folder, fn, arch, report)
+                            self.assertEqual(result['verdict'], 'shown')
+                            artifact = read(folder/'p.proof')
+                        except audit.PackProofError as exc:
+                            self.assertEqual(fn, 'changed')
+                            self.assertTrue(exc.reason.startswith('need compare'))
+                            artifact = exc.reason
+                        sequence = [(ls, ans, w-before) for ls, ans, w in calls]
+                        output = (read(folder/'p.o'), artifact, sequence)
+                        if report is None:
+                            baseline = output
+                        else:
+                            self.assertEqual(output, baseline)
+                    part, = search.values()
+                    self.assertEqual(part['function'], fn)
+                    events = [e for t in part['attempts'] for e in t['events']]
+                    self.assertEqual(len(events), len(calls))
+                    marks = [w for _, _, w in calls] + [prove.get_solver_work()]
+                    self.assertEqual([e['units_after'] for e in events], [b-a for a, b in zip(marks, marks[1:])])
+                    self.assertEqual(sum(t['solver_units'] for t in part['attempts']), marks[-1]-before)
+                    if fn == 'changed':
+                        self.assertEqual([t['effort'] for t in part['attempts']], ['quick', 'full'])
+                        self.assertFalse(any(e['end'] == 't split' for e in events))
+                        view = format_search(search)
+                        self.assertIn('need compare:', view)
+                        self.assertIn('versus 0', view)
+                        self.assertNotIn('Prefixes ending at a proof split', view)
+                    else:
+                        self.assertTrue(any(e['end'] == 't split' for e in events))
+                        last = part['attempts'][-1]
+                        self.assertGreater(last['trim_queries'], 0)
+                        self.assertIn('Prefixes ending at a proof split', format_search(search))
+                        self.assertEqual(last['events'][-last['trim_queries']-1]['reply'], 'shown')
+
+    def test_definition_path_is_not_lost_from_selected_goal(self):
+        reason = ('need spec\nm goal same start 4 ladder 34\n'
+                  'obligation loop-back-edge maintains idx=2 pc=176 unfold=ladder->phase')
+        text, _ = format_source_diagnostic({}, 176, 'runladder', reason, target='arm64')
+        self.assertIn('Definition path: ladder -> phase', text)
+        self.assertIn('start(...) == ladder(...)', text)
+
+    def test_quick_pass_counts_even_when_only_full_succeeds(self):
+        # Give only the first pass one query. Compare the existing return
+        # value, not just the new display, with the calls actually made.
+        solve, original = prove.Prover.solve, prove.prove
+        totals = {}
+        def first_pass(p, *args, **kw):
+            if p.fast_fail:
+                p.budget = 1
+            return solve(p, *args, **kw)
+        def measured(*args, **kw):
+            value = original(*args, **kw)
+            totals.update(value)
+            return value
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, ODE_PROOF_CACHE='0'), \
+             patch.object(prove.Prover, 'solve', first_pass), patch.object(prove, 'prove', measured):
+            log = {}
+            res = pack(Path(td), 'adjust', 'arm64', log)
+            self.assertEqual(res['verdict'], 'shown')
+            quick, full = log[res['symbol']]['attempts']
+            self.assertEqual((quick['queries'], quick['limit'], full['effort']), (1, 'query budget', 'full'))
+            self.assertEqual(totals[res['symbol']][0], 1 + full['queries'])
+
+    def test_revising_a_join_does_not_extend_the_budget(self):
+        for arch in ('x86_64', 'arm64'):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td, \
+                 patch.dict(os.environ, ODE_PROOF_CACHE='0', ODE_PROVE_MAX_ASKS='9'):
+                log = {}
+                with self.assertRaisesRegex(audit.PackProofError, 'after 9 verifier queries'):
+                    pack(Path(td), 'zstd_pow2', arch, log, HERE/'tasks/zstd_bits.ode')
+                part, = log.values()
+                self.assertEqual([(t['effort'], t['queries']) for t in part['attempts']],
+                                 [('quick', 9), ('full', 9)])
+                self.assertTrue(all(t['limit'] == 'query budget' for t in part['attempts']))
+
+    def test_ending_before_trimming_keeps_the_complete_proof(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, ODE_PROOF_CACHE='0'):
+            path = Path(td)
+            result = cli(path, sources()['adjust'], 'arm64', 0)
+            search = result['search'][result['symbol']]['attempts'][0]
+            queries = search['queries'] - search['trim_queries']
+            self.assertGreater(search['trim_queries'], 0)
+            with patch.dict(os.environ, ODE_PROVE_MAX_ASKS=str(queries)):
+                kept = cli(path, sources()['adjust'], 'arm64', 0)
+                attempt, = kept['search'][kept['symbol']]['attempts']
+                self.assertEqual(kept['verdict'], 'shown')
+                self.assertIsNone(attempt['limit'])
+                self.assertEqual(attempt['trim_limit'], 'query budget')
+                self.assertEqual(attempt['trim_queries'], 0)
+            # Even work spent after the final answer must be charged.
+            with patch.dict(os.environ, ODE_PROVE_MAX_ASKS='1'):
+                failed = cli(path, sources()['adjust'], 'arm64', 1)
+                for attempt in failed['search'][result['symbol']]['attempts']:
+                    self.assertEqual(attempt['queries'], 1)
+                    self.assertGreater(attempt['solver_units'], 0)
+                    self.assertEqual(attempt['events'][0]['units_after'], attempt['solver_units'])
+
+    def test_cache_and_secondary_probes_are_not_primary_search(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, ODE_PROOF_CACHE=td+'/cache'):
+            path = Path(td)
+            for source in ('search', 'cache'):
+                result = cli(path, sources()['adjust'], 'arm64', 0)
+                self.assertEqual(result['verdict'], 'shown')
+                part, = result['search'].values()
+                self.assertEqual(part['source'], source)
+                self.assertEqual(bool(part['attempts']), source == 'search')
+            # The caller can satisfy its obligations under the helper's
+            # contract, but that does not supply the missing helper proof.
+            helper = sources()['changed'].replace('extern "C" fn changed', 'fn changed')
+            body = helper + '''extern "C" fn via(a: u64<0..2>, b: u64<0..2>) -> u64
+    ensures result == different(a, b) stack(16)
+{
+    return changed(a, b)
+}
+'''
+            res = cli(path, body, 'arm64', 1)
+            self.assertEqual(res['verdict'], 'no proof found')
+            parts = {f['function']: f for f in res['search'].values()}
+            self.assertEqual(parts['changed']['role'], 'primary')
+            self.assertEqual(parts['via']['role'], 'diagnostic')
+            self.assertEqual(res['selected']['function'], 'changed')
+            self.assertEqual(res['selected']['request'], 'need compare')
+            self.assertEqual(res['selected']['site']['phase'], 'returns')
+            self.assertIn('versus 0', res['selected']['arithmetic']['goals'][0])
+            self.assertIn('the prover did not settle', res['diagnostic'])
+            events = parts['changed']['attempts'][-1]['events']
+            self.assertNotEqual(events[-1]['reply'], res['selected']['request'])
+            false = sources()['changed'].replace('return (a + b) & 1', 'return 0')
+            refused = cli(path, false, 'arm64', 1)
+            self.assertEqual(refused['verdict'], 'refused with a proof')
+            self.assertEqual(refused['search'], {})

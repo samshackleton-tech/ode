@@ -550,6 +550,89 @@ def parse_spec_need(reason):
     return {"header": raw_lines[0], "goal": goal_desc, "calls_by_fn": calls_by_fn}
 
 
+def _search_reply(event):
+    reply = event['reply']
+    if 'reason' in event:
+        return f"{reply}: {event['reason']}"
+    goal = event.get('goal', '')
+    if goal.startswith('m goal '):
+        spec = parse_spec_need('need spec\n' + goal)
+        if spec and spec['goal']:
+            return f"{reply}: {spec['goal']}"
+    if goal.startswith(('g ', 'gs ')):
+        terms = goal.split()[1:]
+        row = _parse_sparse_row_tokens(terms) if goal.startswith('gs ') else list(map(int, terms))
+        if row and reply in ('need compare', 'need below'):
+            return f"{reply}: {_fmt_lin_expr(row, [])} versus 0"
+        if row and reply in ('need entail', 'need same'):
+            return f"{reply}: {format_inequality(row, [])}"
+    return reply
+
+
+def format_search(search, selected=None):
+    """Summarize all attempts. Detail the selected function and the busiest
+    sessions by query count and by arithmetic charge, which need not agree."""
+    from collections import Counter
+    lines = ['Proof search, not verification. Units are arithmetic charges, including memoized costs.',
+             '  search    trim       units   quick/full sessions   function']
+    if not search:
+        return 'No proof search recorded.'
+    attempts = []
+    for sym, part in search.items():
+        name = part.get('function', sym)
+        label = name if name == sym or sym.startswith('ode_') else f'{name} ({sym})'
+        if part['role'] == 'diagnostic':
+            label += ' [secondary diagnostic only]'
+        if part['source'] != 'search':
+            lines.append(f"       0       0           0           -             {label}: {part['source']}")
+            continue
+        sessions = part['attempts']
+        queries = sum(t['queries'] for t in sessions)
+        trim = sum(t['trim_queries'] for t in sessions)
+        units = sum(t['solver_units'] for t in sessions)
+        quick = sum(t['effort'] == 'quick' for t in sessions)
+        lines.append(f'{queries-trim:8} {trim:7} {units:11} {quick:9}/{len(sessions)-quick:<12} {label}')
+        for n, attempt in enumerate(sessions, 1):
+            attempts.append((label, n, attempt, name == selected or len(search) == 1))
+    if attempts:
+        peaks = {max(range(len(attempts)), key=lambda i: attempts[i][2][key])
+                 for key in ('queries', 'solver_units')}
+        lines.append('Selected and peak sessions. Each query names the last item of its proposed prefix.')
+    for index, (label, n, attempt, explicit) in enumerate(attempts):
+        if not explicit and index not in peaks:
+            continue
+        events = attempt['events']
+        count = len(events) - attempt['trim_queries']
+        lines.append(f"  {label} #{n} {attempt['effort']}: {count} search + {attempt['trim_queries']} trim queries; "
+                     f"{attempt['solver_units']} arithmetic units")
+        if attempt['limit']:
+            lines.append(f"    Stopped at {attempt['limit']}")
+        if attempt['trim_limit']:
+            lines.append(f"    Trimming stopped at {attempt['trim_limit']}; kept the candidate")
+        if not count:
+            continue
+        kinds = Counter(e['reply'] for e in events[:count])
+        lines.append('    Replies before trimming: ' + ', '.join(f'{k} × {c}' for k, c in kinds.most_common()))
+        shapes = Counter(_search_reply(e) for e in events[:count]
+                         if e.get('goal', '').startswith('m goal '))
+        if shapes:
+            shape, repeats = shapes.most_common(1)[0]
+            if repeats > 1:
+                lines.append(f'    Repeated pattern: {shape} × {repeats} (arguments may differ)')
+        cuts = [i+1 for i, e in enumerate(events[:count]) if e['end'] == 't split']
+        if cuts:
+            lines.append('    Prefixes ending at a proof split: ' + ', '.join(map(str, cuts)))
+        # JSON retains all queries. The interval after a reply may include backtracking.
+        peak = max(range(count), key=lambda i: events[i]['units_after'])
+        show = range(count) if count <= 8 else sorted({peak, count - 1})
+        for i in show:
+            e = events[i]
+            units = f"; {e['units_after']} units after" if e['units_after'] else ''
+            noun = 'item' if e['items'] == 1 else 'items'
+            lines.append(f"    #{i+1}  {e['items']} {noun}, {e['end']} -> {_search_reply(e)}{units}")
+    return '\n'.join(lines)
+
+
 def _local_frame_bytes(info):
     """Return lowered local stack usage in bytes (High-Level `local_stack` or assembly `frame.size`)."""
     if not info:
@@ -1168,9 +1251,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             has_trace = bool(isinstance(contract, dict) and (contract.get("trace") or contract.get("trace_exprs")))
             if not has_trace:
                 return (
-                    "hint: the specification tests these two for equality (`==`/`!=`) here, and this contract's trace policy "
-                    "forbids branching on inputs kept out of the trace (`TRACE POLICY: nothing`): carry the missing equality/bound "
-                    "in `invariant` or factor the sub-step into a branchless helper `fn` with a tight return refinement (`-> u64<0..B>`)"
+                    "hint: should the comparison have the same answer on every input here? "
+                    "If so, look for the missing bound or equality. If not, the proof may need cases. "
+                    "A case in a return proof does not permit a machine branch on data kept out of the trace."
                 )
             return (
                 "hint: the specification tests these two for equality (`==`/`!=`) here; "
@@ -1619,6 +1702,8 @@ def _parse_obligation_meta(reason):
                 ob["run"] = kv["run"]
             if "offset" in kv:
                 ob["offset"] = kv["offset"]
+            if kv.get('unfold'):
+                ob['definitions'] = kv['unfold'].split('->')
             continue
         kept.append(ln)
     return "\n".join(kept), ob
@@ -2052,12 +2137,14 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     site_notes = _obligation_site_notes(reason, target, info, row, arith, contract=contract, obligation=obligation)
     if site_notes:
         out.extend(site_notes)
+    if obligation and obligation.get('definitions'):
+        out.append('  Definition path: ' + ' -> '.join(obligation['definitions']))
     raw_lines = reason.strip().splitlines()
     if arith is not None:
         if arith["kind"] == "compare":
             # The row is a difference A - B that the specification tests for equality: what is missing is
             # which of the three cases holds, not the inequality the row happens to print as.
-            out.append(f"  need compare (the facts in context, {arith['total_facts']} inequalities, do not settle a comparison the specification makes)")
+            out.append(f"  need compare (the prover did not settle the comparison from {arith['total_facts']} inequalities in context)")
             rel_facts = set(arith.get("relevant_facts") or ())
             gvars = []
             for g in arith["goals"]:
@@ -2118,7 +2205,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         if spec_need is not None:
             out.append(f"  {spec_need['header']}")
             if spec_need["goal"]:
-                out.append(f"  unproved specification goal: {spec_need['goal']}")
+                out.append(f"  specification goal to show: {spec_need['goal']}")
             if spec_need["calls_by_fn"]:
                 parts = []
                 for fn_nm, (n_open, n_res) in spec_need["calls_by_fn"].items():
@@ -2713,6 +2800,7 @@ def main(argv=None):
     p_pck.add_argument("--c-abi", action="store_true", help="export the packed entry function with the C ABI for C/Rust FFI callers")
     p_pck.add_argument("--glossary-out", default=None, help="write separate author glossary JSON")
     p_pck.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="odeverify", help="verifier(s) used to audit the packed binary (default: odeverify; use `both` for dual verification)")
+    p_pck.add_argument("--show-search", action="store_true", help="report proof discovery and trimming; with --json include every query")
     p_pck.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
     p_aud = sub.add_parser("audit", help="binary-first auditor: check coverage, .ode.ocl, BLAKE3 hashes, and proof verifier(s)")
@@ -2872,27 +2960,41 @@ def main(argv=None):
 
     if args.cmd == "pack":
         import ode_audit
+        search = {} if args.show_search else None
         try:
             res = ode_audit.pack_verified(
                 args.source, args.out, args.proof,
                 fn_name=args.fn, target=args.target, glossary_out=args.glossary_out,
-                c_abi=args.c_abi, stores=args.store, verifier=args.verifier,
+                c_abi=args.c_abi, stores=args.store, verifier=args.verifier, search=search,
             )
         except ode_audit.PackProofError as exc:
             by_sym = {exc.fn_sym: exc.info} if (exc.fn_sym and exc.info) else {}
-            diag, _ = format_source_diagnostic(
+            diag, arith = format_source_diagnostic(
                 by_sym, exc.pc, exc.fn_sym, exc.reason,
                 target=exc.target, contract=exc.contract, spec_text=exc.spec_text,
             )
-            note_txt = getattr(exc, "extra_note", "") or ""
-            print(diag)
-            if note_txt:
-                print(note_txt)
             also_txt = format_also_proof_failures(
-                getattr(exc, "also_failures", ()), target=exc.target, spec_text=exc.spec_text,
+                exc.also_failures, target=exc.target, spec_text=exc.spec_text,
             )
-            if also_txt:
-                print(also_txt)
+            report = '\n'.join(s for s in (diag, exc.extra_note, also_txt) if s)
+            if search is not None:
+                counterexample = exc.reason.startswith('refused with a proof:')
+                if args.json:
+                    reason, site = _parse_obligation_meta(exc.reason)
+                    if arith and arith['kind'] in ('compare', 'below'):
+                        # A comparison is a question, not a demand for one particular inequality.
+                        labels = _var_labels(exc.target, exc.info, exc.contract)
+                        arith['goals'] = [_fmt_lin_expr(row, labels) + ' versus 0' for row in arith['raw_goals']]
+                    selected = dict(function=exc.fn_sym, pc=exc.pc, site=site,
+                                    request=reason.partition('\n')[0], arithmetic=arith,
+                                    spec=parse_spec_need(reason))
+                    print(json.dumps(dict(search=search, diagnostic=report, selected=selected,
+                                          verdict='refused with a proof' if counterexample else 'no proof found')))
+                    return 1
+                print(format_search(search, exc.fn_sym))
+                if not counterexample:
+                    print('Selected diagnostic (not necessarily the final probe):')
+            print(report)
             return 1
         except Exception as exc:
             # variables without a register, and declarations that give every one of them one: what comes after them
@@ -2910,6 +3012,10 @@ def main(argv=None):
                 print(diag)
                 return 1
             raise
+        if search is not None:
+            res['search'] = search
+            if not args.json:
+                print(format_search(search))
         if args.json:
             print(json.dumps(_json_safe(res), indent=2, sort_keys=True))
             return 0 if res["verdict"] == "shown" else 1

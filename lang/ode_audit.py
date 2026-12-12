@@ -1562,6 +1562,7 @@ def pack_bundle(
     contract_name=_UNSET,
     prebuilt_proofs=None,
     prebuilt_const_names=(),
+    search=None,
 ):
     """Pack a pre-compiled single- or multi-function set of relocatable ELF64 `.o` blobs into one
     hash-bound `.o` + self-contained `.proof`, and run Bob's full `audit_binary`.
@@ -1672,6 +1673,7 @@ def pack_bundle(
                     collect_all=(len(orig_order) > 1),
                     stmt_lines=stmt_lines,
                     prebuilt_proofs=mapped_prebuilt,
+                    search=search,
                 )
             except SystemExit as exc:
                 _raise_pack_proof_error(
@@ -1682,6 +1684,10 @@ def pack_bundle(
                 if type(exc).__name__ == "Stop":
                     raise SystemExit(f"ode: decode error in `{export_orig_sym}`: {exc} (missing `ret` or empty body?)") from exc
                 raise
+            finally:
+                if search is not None:
+                    for symbol, entry in search.items():
+                        entry['function'] = inv_rename.get(symbol, symbol)
             with open(raw_path, "r", encoding="utf-8") as rf:
                 raw_proof = rf.read()
 
@@ -1724,6 +1730,7 @@ def pack_verified(
     stores=(),
     verifier="odeverify",
     verify2_script=None,
+    search=None,
 ):
     """Compile Ode 2.0 `.ode`, bind symbol to `ode_<52-char-b32>`, embed `.ode.ocl`, prove, and audit.
 
@@ -1878,6 +1885,7 @@ def pack_verified(
             verify2_script=verify2_script,
             prebuilt_proofs=(prebuilt_proofs or None),
             prebuilt_const_names=prebuilt_consts,
+            search=search,
         )
 
     info = compiled[chosen_fn]
@@ -1900,6 +1908,7 @@ def pack_verified(
         verifier=verifier,
         verify2_script=verify2_script,
         contract_name=cname,
+        search=search,
     )
 
 
