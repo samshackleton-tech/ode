@@ -119,7 +119,8 @@ def advance(st, header, name, formal):
 
 
 def loop_part(st, proof, sym, folder):
-    """Use replay to identify the region to replace, not its contents."""
+    """Yield the entry boundary, then the return. A producer that proves
+    the return as well can stop at entry without reading the continuation."""
     start = None
     pf = folder/'locate.prefix'
     for i, line in enumerate(proof):
@@ -135,8 +136,10 @@ def loop_part(st, proof, sym, folder):
         if 'obligation loop-back-edge maintains ' in msg and msg.startswith('need spec'):
             if start is None:
                 start = i
+                yield i
         if start is not None and 'obligation returns' in msg:
-            return start, i
+            yield i
+            return
     raise ValueError('expected a loop and a return')
 
 

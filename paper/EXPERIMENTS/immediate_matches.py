@@ -46,6 +46,8 @@ def make(directory, *, advice=None):
     else:
         save(directory/'Advice.lean', advice)
     save(directory/'Core.lean', original.decode().replace(BEFORE, AFTER))
+    for name in ('Core.lean', 'Advice.lean'):
+        print('adviser', name, 'SHA-256', sha256(read(directory/name)).hexdigest(), flush=True)
     subprocess.run(['lake', 'build', 'odeprove'], cwd=directory, check=True)
     assert not (directory/'.lake/build/bin/odeverify').exists()
 

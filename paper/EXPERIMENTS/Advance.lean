@@ -24,7 +24,8 @@ def slot (calls : List SCall) (c : SCall) : String :=
   | _ => "-"
 
 /-- The forwarding call and the actual application in its definition. -/
-def pair (ctx : Ctx) (s : Sym) (d : Def) (old : SCall) (calls : List SCall) : String := Id.run do
+def pair (ctx : Ctx) (s : Sym) (d : Def) (old : SCall) (calls : List SCall)
+    (successor : Option SCall) : String := Id.run do
   let .call name _ := d.body | return "stop expected a direct wrapper"
   let some inner := findDef ctx.defs name | return "stop missing inner definition"
   if !exprCallsFn name inner.body then return "stop expected recursion"
@@ -35,7 +36,7 @@ def pair (ctx : Ctx) (s : Sym) (d : Def) (old : SCall) (calls : List SCall) : St
       | .same a b :: _ => if a == old && b.f == name then slot calls b else "-"
       | _ => "-"
     | _ => "-"
-  return s!"plan {slot calls old} {step}"
+  return String.intercalate " " (["plan", slot calls old, step] ++ successor.toList.map (slot calls))
 
 /-- This prototype handles a direct wrapper over one recursive definition.
 The wrapper's formal names and the actual equalities come from replay. -/
@@ -46,9 +47,7 @@ def suggest (ctx : Ctx) (formal : String) (s : Sym) (goal : SFact) (calls : List
     | return "stop expected one matching formal"
   let choices := predecessors s.spec lhs rhs j
   let [old] := choices | return s!"stop {choices.length} predecessors"
-  let plan := pair ctx s d old calls
-  if !plan.startsWith "plan " then return plan
-  return s!"{plan} {slot calls rhs}"
+  return pair ctx s d old calls (some rhs)
 
 /-- A specification question gets advice. This neither assumes a row nor
 answers the question in either verifier. -/
@@ -118,8 +117,9 @@ def motions (ctx : Ctx) (s : Sym) (g : SFact) (cs : List SCall) : List String :=
       | none => []
       | some d => d.params.zipIdx.filterMap fun (arg, j) =>
         match latest s peers j with
-        | [old] => some s!"finish {f} {arg} {pair ctx s d old cs}"
-        | _ => none
+        | [old] => some s!"finish {f} {arg} {pair ctx s d old cs none}"
+        | [] => none
+        | _ => some s!"finish {f} {arg} stop tied final applications"
   | _ => return []
 
 def annotate (ctx : Ctx) (s : Sym) (g : SFact) (cs : List SCall) : String :=
@@ -144,6 +144,19 @@ def testTwoArguments : Bool :=
     (latest s [old, rhs] 0) == [rhs] && (latest s [rhs, old] 0) == [rhs]
 
 #guard testTwoArguments
+
+-- Equal positions need not denote the same application. A tie must not
+-- look like an output wrapper whose definition we have yet to expose.
+def testFinalTie : Bool :=
+  let a := atIndex 4 7
+  let b := atIndex 4 9
+  let s := { (default : Sym) with spec := [SFact.same a b] }
+  let ctx := { (default : Ctx) with defs := [⟨"walk", ["i", "x"], .num 0⟩] }
+  let tied (c : SCall) := (motions ctx s (.value c (Lin.const 0)) [a, b]).contains
+    "finish walk i stop tied final applications"
+  (latest s [a] 0).isEmpty && tied a && tied b && latest s [a, b] 1 == [b]
+
+#guard testFinalTie
 
 end Advance
 

@@ -8,6 +8,7 @@ DIR holds a disposable adviser. The ordinary verifiers never import it.
 """
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
@@ -26,6 +27,7 @@ def compile_roles(directory):
     # Compile just the selector and its tests into the experimental advice
     # module. The session loop is the existing incremental driver.
     selector = read(HERE/'Advance.lean').decode()
+    assert selector.count('namespace Advance\n') == selector.count('end Advance\n') == 1
     start = selector.index('namespace Advance\n')
     end = selector.index('end Advance\n', start) + len('end Advance\n')
     advice = read(CORE/'Advice.lean').decode()
@@ -35,97 +37,142 @@ def compile_roles(directory):
     make(directory, advice=advice.replace('specMeta := specMetaFor ctx', 'specMeta := Advance.annotate ctx'))
 
 
-def choices(reply, kind, formal, function=None):
-    result = []
+STAGES = {'motion': ('current', 'step', 'successor'), 'finish': ('current', 'step')}
+
+
+def choices(reply, kind):
+    """All proposals, keyed by definition and formal. Keep refusals too."""
+    result = {}
     for line in reply.lines:
-        if line.startswith(kind + ' '):
-            _, fn, arg, *selection = line.split()
-            if (formal is None or arg == formal) and (function is None or fn == function):
-                result.append(((fn, arg), selection))
+        if not line.startswith(kind + ' '):
+            continue
+        fields = line.split()
+        if len(fields) < 4:
+            raise Stop(f'incomplete {kind} row')
+        _, fn, arg, *plan = fields
+        if (fn, arg) in result:
+            raise Stop(f'duplicate {kind} row')
+        if plan[0] != 'stop' and (plan[0] != 'plan' or len(plan) != 1 + len(STAGES[kind])):
+            raise Stop(f'malformed {kind} plan')
+        result[fn, arg] = tuple(plan)
     return result
 
 
-def unique(options, stage):
-    if len(options) != 1:
-        raise Stop(f'{len(options)} choices for {stage}')
-    role, selection = options[0]
-    if selection[0] != 'plan':
-        raise Stop(' '.join(selection))
-    slot = selection[{'current': 1, 'step': 2, 'successor': 3}[stage]]
+def advancing(reply, formal, single):
+    roles = frozenset((fn, arg) for fn, arg in choices(reply, 'motion')
+                      if formal is None or formal == arg)
+    if not roles or (single and len(roles) != 1):
+        raise Stop(f'{len(roles)} choices for current')
+    return roles
+
+
+def agreed(reply, kind, roles, stage):
+    options = choices(reply, kind)
+    if not roles or not roles.issubset(options):
+        raise Stop(f'missing role at {kind} {stage}')
+    plans = {options[key] for key in roles}
+    if len(plans) != 1:
+        raise Stop(f'different plans at {kind} {stage}')
+    plan, = plans
+    if plan[0] == 'stop':
+        raise Stop(' '.join(plan))
+    slot = plan[1 + STAGES[kind].index(stage)]
     if not slot.isdecimal():
         raise Stop(f'missing {stage} occurrence')
-    return role, int(slot)
+    return int(slot)
 
 
-def step(s, policy, formal):
-    """The three openings for one equality. Only the middle one actually
-    advances the recursion. The wrappers are bookkeeping."""
-    role, current = unique(choices(s.r, 'motion', formal), 'current')
-    fn, arg = role
-    s.expand(current)
-    _, target = unique(choices(s.r, 'motion', arg, fn), 'step')
-    s.expand(target)
-    s.arithmetic()
-    policy.match(s)
-    _, successor = unique(choices(s.r, 'motion', arg, fn), 'successor')
-    s.expand(successor)
-    return role, (current, target, successor)
+def pending(reply):
+    # specGoal counts openings for this goal only. Even at the same PC,
+    # zero after an opening means a fresh question, not another stage.
+    return reply.is_need('spec') and reply.opened > 0
 
 
-def exit_values(s, role):
+def openings(s, kind, roles, policy=None):
+    schedule = []
+    for stage in STAGES[kind]:
+        slot = agreed(s.r, kind, roles, stage)
+        schedule.append(slot)
+        s.expand(slot)
+        s.arithmetic()
+        if policy is not None and stage == 'step':
+            policy.match(s)
+        if not pending(s.r):
+            break
+    return tuple(schedule)
+
+
+def step(s, policy, formal, *, single=True):
+    """One equality. Each role must prescribe the same openings throughout."""
+    roles = advancing(s.r, formal, single)
+    schedule = openings(s, 'motion', roles, policy)
+    if pending(s.r):
+        raise Stop('the same equality remains after the successor')
+    return roles, schedule
+
+
+def exit_values(s, roles):
     """The argument now has a greatest value instead of a successor."""
-    fn, arg = role
     outputs = 0
     while s.r.is_need('spec'):
-        result, = prove._goal_operands(s.r)
-        if not choices(s.r, 'finish', arg, fn):
-            s.expand(result)
-        _, current = unique(choices(s.r, 'finish', arg, fn), 'current')
-        s.expand(current)
-        _, target = unique(choices(s.r, 'finish', arg, fn), 'step')
-        s.expand(target)
-        s.arithmetic()
-        # The result can already be the exact row the goal asked for.
-        # Only a question still open on this value needs a carry item.
-        if s.r.is_need('spec') and s.r.opened:
+        operands = prove._goal_operands(s.r)
+        if len(operands) != 1:
+            raise Stop('expected a return value')
+        outputs += 1
+        if roles.isdisjoint(choices(s.r, 'finish')):
+            s.expand(operands[0])
+            s.arithmetic()
+            if not pending(s.r):
+                continue
+        openings(s, 'finish', roles)
+        if pending(s.r):
             if len(s.r.carry_ks) != 1:
                 raise Stop('expected one value to carry at the return')
             s.give(f't carry {s.r.carry_ks[0]}')
             s.arithmetic()
-        outputs += 1
     if not s.r.is_shown:
         raise Stop(s.r.raw[:90])
     return outputs
 
 
-def generate(directory, st, head, start, formal):
+@contextmanager
+def adviser(directory, st, head, start, budget, meter=Meter):
+    """Use the lab tool for discovery in this single process only."""
     name = next(l[4:] for l in reversed(head) if l.startswith('for '))
-    policy = Direct(None, False, False)
-    roles, schedules = Counter(), []
     ordinary = session.EXE
+    alternate = (directory/'.lake/build/bin/odeprove').resolve(strict=True)
+    assert not alternate.samefile(ordinary)
     try:
-        session.EXE = str((directory/'.lake/build/bin/odeprove').resolve(strict=True))
-        s = Meter(st, name, head, start, LIMIT)
+        session.EXE = str(alternate)
+        s = meter(st, name, head, start, budget)
         try:
             s.ask()
+            yield s
+        finally:
+            s.q.close()
+    finally:
+        session.EXE = ordinary
+
+
+def generate(directory, st, head, start, formal):
+    policy = Direct(None, False, False)
+    roles, schedules = Counter(), []
+    with adviser(directory, st, head, start, LIMIT) as s:
+        try:
             while True:
                 s.branches()
                 if not s.r.is_need('spec') or len(prove._goal_operands(s.r)) != 2:
                     break
                 policy.prepare(s)
-                role, slots = step(s, policy, formal)
-                roles[role] += 1
+                keys, slots = step(s, policy, formal)
+                roles[keys] += 1
                 schedules.append(slots)
             if len(roles) != 1:
                 raise Stop('expected one common role through the loop')
             print('return after', s.asks, 'requests:', s.r.raw.splitlines()[0], flush=True)
-            n = exit_values(s, next(iter(roles)))
-            print('return values', n)
+            print('return values', exit_values(s, next(iter(roles))))
         finally:
-            s.q.close()
             print('roles', dict(roles), 'first openings', schedules[:1], 'requests', s.asks)
-    finally:
-        session.EXE = ordinary
     return s.body, schedules
 
 
@@ -168,18 +215,18 @@ def twice(args):
 
 
 def ambiguity():
-    # Advance.testTwoArguments exercises real applications on the Lean side.
-    # Check that the Python consumer also requires uniqueness in both orders.
+    # Even identical actions must stop the original, one-formal policy.
     rows = ['motion walk i plan 1 - 2', 'motion walk x plan 1 - 2']
     for order in (rows, rows[::-1]):
         r = prove.parse_reply(lines(['need spec'] + order))
         try:
-            unique(choices(r, 'motion', None), 'current')
+            advancing(r, None, True)
         except Stop as e:
             assert '2 choices' in str(e)
         else:
             raise AssertionError('accepted two advancing formals')
-        assert unique(choices(r, 'motion', 'x'), 'current') == (('walk', 'x'), 1)
+        only = advancing(r, 'x', True)
+        assert only == {('walk', 'x')} and agreed(r, 'motion', only, 'current') == 1
 
 
 if __name__ == '__main__':
