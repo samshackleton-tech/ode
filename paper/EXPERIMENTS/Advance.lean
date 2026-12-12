@@ -18,6 +18,25 @@ def predecessors (facts : List SFact) (lhs rhs : SCall) (j : Nat) : List SCall :
         | _ => false
   | _ => []
 
+def slot (calls : List SCall) (c : SCall) : String :=
+  match calls.zipIdx.filter (fun (other, _) => c == other) with
+  | [(_, k)] => toString k
+  | _ => "-"
+
+/-- The forwarding call and the actual application in its definition. -/
+def pair (ctx : Ctx) (s : Sym) (d : Def) (old : SCall) (calls : List SCall) : String := Id.run do
+  let .call name _ := d.body | return "stop expected a direct wrapper"
+  let some inner := findDef ctx.defs name | return "stop missing inner definition"
+  if !exprCallsFn name inner.body then return "stop expected recursion"
+  -- An equal call is not necessarily the expansion. Evaluate the wrapper
+  -- itself to recover its exact arguments. Do not add that fact to s.
+  let step := match openCall ctx s old (Items.ofList []) with
+    | .ok (expanded, _) => match expanded.spec with
+      | .same a b :: _ => if a == old && b.f == name then slot calls b else "-"
+      | _ => "-"
+    | _ => "-"
+  return s!"plan {slot calls old} {step}"
+
 /-- This prototype handles a direct wrapper over one recursive definition.
 The wrapper's formal names and the actual equalities come from replay. -/
 def suggest (ctx : Ctx) (formal : String) (s : Sym) (goal : SFact) (calls : List SCall) : String := Id.run do
@@ -27,20 +46,9 @@ def suggest (ctx : Ctx) (formal : String) (s : Sym) (goal : SFact) (calls : List
     | return "stop expected one matching formal"
   let choices := predecessors s.spec lhs rhs j
   let [old] := choices | return s!"stop {choices.length} predecessors"
-  let .call name _ := d.body | return "stop expected a direct wrapper"
-  let some inner := findDef ctx.defs name | return "stop missing inner definition"
-  if !exprCallsFn name inner.body then return "stop expected recursion"
-  -- An equal call is not necessarily the expansion. Evaluate the wrapper
-  -- itself to recover its exact arguments. Do not add that fact to s.
-  let slot (c : SCall) := match calls.zipIdx.filter (fun (other, _) => c == other) with
-    | [(_, k)] => toString k
-    | _ => "-"
-  let step := match openCall ctx s old (Items.ofList []) with
-    | .ok (expanded, _) => match expanded.spec with
-      | .same a b :: _ => if a == old && b.f == name then slot b else "-"
-      | _ => "-"
-    | _ => "-"
-  return s!"plan {slot old} {step} {slot rhs}"
+  let plan := pair ctx s d old calls
+  if !plan.startsWith "plan " then return plan
+  return s!"{plan} {slot calls rhs}"
 
 /-- A specification question gets advice. This neither assumes a row nor
 answers the question in either verifier. -/
@@ -81,6 +89,61 @@ def testExpansion : Bool :=
     suggest ctx "i" { s with spec := .same actual old :: s.spec } (.same l rhs) (cs ++ [actual]) == "plan 1 4 3"
 
 #guard testExpansion
+
+/-- At a value goal there is no successor. Among related applications of
+one wrapper, find those whose argument dominates every other occurrence. -/
+def latest (s : Sym) (peers : List SCall) (j : Nat) : List SCall :=
+  if peers.length < 2 then [] else peers.filter fun a =>
+    match a.args[j]? with
+    | some (.lin v) => peers.all fun b =>
+      match b.args[j]? with
+      | some (.lin w) => plain s.facts (Lin.sub v w)
+      | _ => false
+    | _ => false
+
+/-- Give all choices, including ambiguities. The producer must not
+silently pick the first name in a declaration or the first call. -/
+def motions (ctx : Ctx) (s : Sym) (g : SFact) (cs : List SCall) : List String := Id.run do
+  match g with
+  | .same lhs rhs =>
+    let some d := findDef ctx.defs rhs.f | return []
+    return d.params.zipIdx.filterMap fun (arg, j) =>
+      if (predecessors s.spec lhs rhs j).isEmpty then none
+      else some s!"motion {rhs.f} {arg} {suggest ctx arg s g cs}"
+  | .value c _ =>
+    let related := reach s.spec (s.spec.length + 1) [c]
+    return (related.map (·.f)).eraseDups.flatMap fun f =>
+      let peers := related.filter (·.f == f)
+      match findDef ctx.defs f with
+      | none => []
+      | some d => d.params.zipIdx.filterMap fun (arg, j) =>
+        match latest s peers j with
+        | [old] => some s!"finish {f} {arg} {pair ctx s d old cs}"
+        | _ => none
+  | _ => return []
+
+def annotate (ctx : Ctx) (s : Sym) (g : SFact) (cs : List SCall) : String :=
+  specMetaFor ctx s g cs ++ String.join ((motions ctx s g cs).map (· ++ "\n"))
+
+-- Two different formals advance. Neither declaration order nor occurrence
+-- order can turn that into a single choice.
+def testTwoArguments : Bool :=
+  let l : SCall := ⟨"initial", []⟩
+  let old := atIndex 4 7
+  let rhs := atIndex 5 8
+  let s := { (default : Sym) with spec := [.same l old] }
+  let wrapper : Def := ⟨"walk", ["i", "x"], .call "iter" (.cons (.name "i") .nil)⟩
+  let inner : Def := ⟨"iter", ["i"], .ifx (.bin "==" (.name "i") (.num 0)) (.num 0)
+    (.call "iter" (.cons (.bin "-" (.name "i") (.num 1)) .nil))⟩
+  let options (d : Def) (cs : List SCall) :=
+    motions { (default : Ctx) with defs := [d, inner] } s (.same l rhs) cs
+  let both (xs : List String) := xs.length == 2 &&
+    xs.any (·.startsWith "motion walk i plan ") && xs.any (·.startsWith "motion walk x plan ")
+  both (options wrapper [l, old, rhs]) &&
+    both (options { wrapper with params := wrapper.params.reverse } [rhs, old, l]) &&
+    (latest s [old, rhs] 0) == [rhs] && (latest s [rhs, old] 0) == [rhs]
+
+#guard testTwoArguments
 
 end Advance
 

@@ -33,14 +33,18 @@ AFTER = r'''        let immediate := (heldValues s.spec).zipIdx.filterMap fun ((
         let holdLine := immediateLine ++ (if canHold then "h 1\n" else "")'''
 
 
-def make(directory):
+def make(directory, *, advice=None):
     directory.mkdir()
     original = read(CORE/'Core.lean')
     assert sha256(original).hexdigest() == '4c5b40511d5221422660f851b9d46d3be70a7bb366a674be2f95e2c533bdabcd'
     assert original.decode().count(BEFORE) == 1
     for name in ('lakefile.toml', 'lean-toolchain', 'lake-manifest.json', 'Arithmetic.lean',
-                 'Table.lean', 'Machine.lean', 'Contract.lean', 'Advice.lean', 'Reader.lean', 'ProveMain.lean'):
+                 'Table.lean', 'Machine.lean', 'Contract.lean', 'Reader.lean', 'ProveMain.lean'):
         shutil.copyfile(CORE/name, directory/name)
+    if advice is None:
+        shutil.copyfile(CORE/'Advice.lean', directory/'Advice.lean')
+    else:
+        save(directory/'Advice.lean', advice)
     save(directory/'Core.lean', original.decode().replace(BEFORE, AFTER))
     subprocess.run(['lake', 'build', 'odeprove'], cwd=directory, check=True)
     assert not (directory/'.lake/build/bin/odeverify').exists()
