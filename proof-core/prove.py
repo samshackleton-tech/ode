@@ -539,10 +539,17 @@ def derive_divmod(system, limit=4000, stats=None):
         ub_maps = [(u, dict(u.c)) for u in multi_ubs]
         added_05 = []
         for f in rows:
-            if len(f.c) < 3:
+            if len(f.c) < 3 or not any(a > 0 for _, a in f.c):
                 continue
             f_map = dict(f.c)
             for u, um in ub_maps:
+                # A failed match costs a probe too. Charge before inspection.
+                if work >= limit:
+                    if stats is not None:
+                        stats[0] += real_work
+                    return None
+                work += 1
+                real_work += 1
                 if len(um) > len(f_map):
                     continue
                 m_val = None
@@ -559,12 +566,6 @@ def derive_divmod(system, limit=4000, stats=None):
                         ok_sub = False
                         break
                 if ok_sub and m_val is not None:
-                    if work >= limit:
-                        if stats is not None:
-                            stats[0] += real_work
-                        return None
-                    work += 1
-                    real_work += 1
                     comb = norm(f + u.scale(m_val))
                     if comb not in how:
                         how[comb] = (f, 1, u, m_val)

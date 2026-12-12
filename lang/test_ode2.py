@@ -2470,6 +2470,13 @@ extern "C" fn partial_cell() -> u64 ensures result == 1 {
         lower = prove.parse_row("-2 1 1 1")
         self.assertIsNone(prove.derive_divmod([upper, lower], limit=0))
         self.assertIsNotNone(prove.derive_divmod([upper, lower], limit=1))
+        # The first candidate shares every column but has the wrong scale.
+        # Looking at it must spend the only probe even though no row results.
+        miss = prove.parse_row("1 -1 -2 -1")
+        stats = [0]
+        self.assertIsNone(prove.derive_divmod([miss, upper, lower], limit=1, stats=stats))
+        self.assertEqual(stats, [4])
+        self.assertIsNotNone(prove.derive_divmod([miss, upper, lower], limit=2))
 
     def test_28_use_held_arguments_before_expanding_limb_arithmetic(self):
         # Opening each limb instead of using the three intermediate results
