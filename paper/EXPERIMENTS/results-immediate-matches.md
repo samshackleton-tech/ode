@@ -47,6 +47,9 @@ The [driver](immediate_matches.py) builds only the experimental adviser. It pins
 python3 paper/EXPERIMENTS/immediate_matches.py build lab
 python3 paper/EXPERIMENTS/immediate_matches.py try lab prep out/full.proof cross --compare
 python3 paper/EXPERIMENTS/immediate_matches.py try lab prep out/full.proof direct
+python3 paper/EXPERIMENTS/immediate_matches.py try lab prep out/full.proof wrong --poison
 ```
+
+The last command tests the producer, not the certificate. It prints `CONTROL_OK` and exits 0 only when the deliberate replacement actually raises the missing equality. No proof is produced. Run it in a different directory with only `spec.fe_mul_w` before `--poison`: this omits the swap, so the producer stops before making any substitution. That is a control setup error (exit 2), not a successful test. The original run recorded both the substitution and its resulting question. A subsequent review found that its exit status alone did not distinguish these two outcomes.
 
 The case order, induction step and return are still supplied by a fixture. The diagnostic adds six lines to the disposable copy of `Core.lean`, zero to the shipped one. If it earns a permanent home, the candidate search belongs on the adviser's side. A single loop does not establish that doing extra local comparisons is worthwhile for every proof.

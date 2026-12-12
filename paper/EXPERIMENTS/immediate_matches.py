@@ -93,13 +93,16 @@ class Direct(Boundary):
         if not slots:
             return []
         chosen, = slots
+        other = None
         if self.poison:
             other = next((k for k in s.r.held_matches if k != chosen), None)
             if other is not None:
                 print('deliberately replaced', chosen, 'by', other)
                 chosen = other
-                self.poison = False
         answer = s.query(f't held {chosen}')
+        if other is not None:
+            assert answer.is_need('same'), ('expected a missing argument equality', answer.raw[:120])
+            self.poison = False
         if not (answer.is_need('spec') or answer.is_need('held')):
             raise Stop('local choice did not suffice: ' + answer.raw.splitlines()[0])
         return [(chosen, answer)]
@@ -119,13 +122,17 @@ def attempt(args):
         s = Meter(st, 'h16', head, start, LIMIT)
         try:
             body = build(s, strategy, args.shift)
+        except Stop as exc:
+            if not args.poison or strategy.poison:
+                raise
+            print('CONTROL_OK: altered advice rejected, no proof found:', exc)
+            return
         finally:
             print('adviser', dict(s.local))
     finally:
         session.EXE = ordinary
-    assert not strategy.poison, 'the control did not encounter a rival'
+    assert not args.poison, 'the control did not stop at a rival'
     replay(args.prep, args.certificate, args.out, st, head, start, body, args.shift)
-    assert not args.poison, 'an altered choice passed the full audit'
 
 
 if __name__ == '__main__':
@@ -150,4 +157,6 @@ if __name__ == '__main__':
         try:
             attempt(args)
         except Stop as e:
+            if args.poison:
+                parser.error(f'control stopped before testing the substitution: {e}')
             sys.exit(f'no proof found: {e}')

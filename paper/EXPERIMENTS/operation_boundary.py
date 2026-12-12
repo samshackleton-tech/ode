@@ -163,8 +163,8 @@ def build(s, boundary, shift):
     except Stop as e:
         raise Stop(f'phase {phase}: {e}') from e
     finally:
-        print(s.asks, 'requests', dict(boundary.stats), 'exposed', dict(boundary.selected))
         s.q.close()
+        print(s.asks, 'requests', dict(boundary.stats), 'exposed', dict(boundary.selected))
     return s.body
 
 
