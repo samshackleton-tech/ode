@@ -878,6 +878,51 @@ stack 0
                             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                             self.assertIn('items 0' if '--outline' in flags else 'shown', r.stdout)
 
+    def test_32_direct_call_uses_its_own_contract_only_with_a_measure(self):
+        import re
+        with open(os.path.join(ROOT, 'docs', 'QUICKSTART.md')) as f:
+            source, = (s for s in re.findall(r'```ode\n(.*?)```', f.read(), re.S) if 'fn rec_all_zero(' in s)
+        for target, table, op in [('arm64', ARM_TAB, '.bl'), ('x86_64', X86_TAB, '.call')]:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as td:
+                src, obj, pf = (os.path.join(td, 'rec.'+ext) for ext in ('ode', 'o', 'proof'))
+                with open(src, 'w') as f:
+                    f.write(source)
+                report = ode_audit.pack_verified(src, obj, pf, fn_name='rec_all_zero',
+                                                 target=target, c_abi=True, verifier='both')
+                self.assertEqual(report['verdict'], 'shown', report['errors'])
+                name = report['symbol']
+                spec = ode_audit.ode_canon.bind_symbol(report['canonical_ocl'], name)
+                rows = ode_audit.statement.statement(spec, [(obj, name)])
+                self.assertTrue(any(r.endswith(' '+op+' '+name) for r in rows))
+                measure, = (r for r in rows if r.startswith('fndecreases '))
+                with open(pf) as f:
+                    proof = f.read()
+                for rc, msg in _run_both(table, '\n'.join(rows)+'\n', proof):
+                    self.assertEqual(rc, 0, msg)
+                rows.remove(measure)
+                for (rc, msg), reason in zip(_run_both(table, '\n'.join(rows)+'\n', proof),
+                                              ('not a function shown before', 'has not been verified')):
+                    self.assertEqual(rc, 1, msg)
+                    self.assertIn(reason, msg)
+                    self.assertIn(name, msg)
+
+    def test_33_named_result_second_pass_on_both_targets(self):
+        for table, move, src, other in (
+            (X86_TAB, 'i 0 3 .mov 64 (.reg .rax) (.reg .rsi)\ni 3 4 .ret', '.rsi', '.rdi'),
+            (ARM_TAB, 'machine arm64\ni 0 4 .mov .x0 .x1\ni 4 8 .ret', '.x1', '.x0'),
+        ):
+            st = f'fn f\n{move}\narg a0 number\narg a1 number\nstack 0\nhidden a0\nresult r\nresultdep a0\n'
+            for variant, reason in [(st, None), (st.replace(src, other), 'returned value may depend'),
+                                    (st.replace('resultdep a0', 'resultdep a1'), 'must be a subset'),
+                                    (st + st, 'two functions are named')]:
+                with self.subTest(table=table, reason=reason):
+                    for rc, msg in _run_both(table, variant, 'for f\n'):
+                        if reason is None:
+                            self.assertEqual(rc, 0, msg)
+                        else:
+                            self.assertNotEqual(rc, 0, msg)
+                            self.assertIn(reason, msg)
+
 
 if __name__ == "__main__":
     unittest.main()

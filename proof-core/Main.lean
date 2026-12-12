@@ -30,10 +30,11 @@ TABLE is `../core/x86.tab`. STATEMENT says what is to be shown, and is made by t
     ensuresw NAME EXPRESSION  at the return the whole run NAME is the bytes the expression gives
     ensuresw NAME FIRST COUNT EXPRESSION      or: COUNT bytes of the run NAME, from byte FIRST on, are those bytes
     stack N
+    fndecreases NAME          a numeric argument that must strictly decrease on a direct self-call
     def NAME PARAMETER… = EXPRESSION      a definition of the specification (for every function)
 
-The functions are shown in the statement's order. A call is taken by the contract of the function called,
-which must stand earlier in the statement: it is shown before its caller, and no function calls itself.
+Each function called must stand earlier in the statement, except for a direct self-call with a proved
+decrease. The verifier uses the contract of the function called, not its instructions, at a call.
 
 PROOF is the maker's, and may be anything: no line of it adds to what is to be shown, and a line of the
 statement's kinds in it is refused.

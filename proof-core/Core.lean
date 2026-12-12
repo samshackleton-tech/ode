@@ -8162,9 +8162,9 @@ structure Fn where
   checks : List Check := []
   proof : List Item := []
 
-/-- The functions one after another, `done` being those already shown, each with its contract. A call is
-taken by the contract of a function already shown, and by nothing else: so no function calls itself, or
-one that calls it, or one that is not in the statement. -/
+/-- Check functions in order, using only the named contracts in `done` for calls to other functions.
+A direct self-call may use its own contract when the function declares `decreases` and the call proves
+a strict decrease. A complete statement starts with no premises. -/
 def verdictFrom (pieces : List Piece) (defs : List Def) : List (String × Contract) → List Fn → Option String
   | _, [] => none
   | done, f :: more =>
