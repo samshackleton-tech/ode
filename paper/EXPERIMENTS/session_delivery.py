@@ -195,13 +195,13 @@ def build(out):
         print(log, end='')
 
 
-def image(arch, codes, roles):
+def image(arch, codes, roles, stride):
     nop = bytes.fromhex('1f2003d5') if arch == 'arm64' else b'\x90'
     result = bytearray()
     for i, role in enumerate(roles):
-        gap = STRIDE*i - len(result)
+        gap = stride*i - len(result)
         code = codes[arch, role]
-        assert gap >= 0 and gap % len(nop) == len(code) % len(nop) == 0
+        assert 0 < len(code) <= stride and stride % len(nop) == len(code) % len(nop) == 0
         result.extend(nop * (gap // len(nop)))
         result.extend(code)
     return bytes(result)
@@ -224,7 +224,7 @@ def native(out, arch, driver, expected):
             if not match:
                 continue
             path = snapshot/'-'.join(roles)
-            put(path, image(arch, codes, roles))
+            put(path, image(arch, codes, roles, STRIDE))
             block = read(path)
             for offset, role in zip((0, 256, 512), roles, strict=True):
                 code = codes[arch, role]

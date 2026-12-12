@@ -416,7 +416,7 @@ the receipt are compared with the client's frozen commitments. -/
 namespace Session
 open Ode
 
-private def leaf (table : MachineTable) (root arch role : String) : IO Fn := do
+def leaf (table : MachineTable) (root arch role : String) : IO Fn := do
   let path := s!"{root}/{role}/{arch}/x."
   let read (job : Job) (proof : Bool) (ext : String) : IO Job := do
     let lines := (← IO.FS.readFile (path ++ ext)).splitOn "\n"
