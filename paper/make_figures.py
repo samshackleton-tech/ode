@@ -1,5 +1,5 @@
 #!/usr/bin/env pypy3
-"""Generate the six co-designed vector figures for the Ode Language Report.
+"""Generate the vector figures for the Ode Language Report and auditor guide.
 
 Visual vocabulary (shared with paper/ode.typ):
   - Serif: Palatino (prose, headings, figure labels)
@@ -81,20 +81,13 @@ def path(d_str, stroke=INK, sw=0.75, fill="none", dash=None, marker=None):
     return f'  <path d="{d_str}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}" stroke-linecap="round" stroke-linejoin="round"{d}{m}/>'
 
 
-def _table_row_counts():
-    import json
-    fp = Path(__file__).resolve().parent / "facts.json"
-    if fp.exists():
-        d = json.loads(fp.read_text(encoding="utf-8"))
-        t = d.get("tables", {})
-        if "x86_rows" in t and "arm64_rows" in t:
-            return int(t["x86_rows"]), int(t["arm64_rows"])
-    return 96, 56
-
-
 def make_fig1():
-    """Figure 1: The Boundary Between Maker and Auditor (Reliance Sets, split AFTER decoding)."""
-    x86_n, arm_n = _table_row_counts()
+    """Figure 1: the maker and auditor, with one front end and two verifiers."""
+    import json
+    with (OUT.parent / 'facts.json').open(encoding='utf-8') as f:
+        counts = json.load(f)['tables']
+    x86_n, arm_n = counts['x86_rows'], counts['arm64_rows']
+    agreement = counts['arm64_rows_proved_agree']
     w, h = 680, 248
     parts = [
         # Left zone: Alice's workshop
@@ -123,16 +116,16 @@ def make_fig1():
         text(260, 67, "Object (.o)", font=MONO, size=8.2, fill=INK, anchor="middle", weight="bold"),
         text(260, 82, "bytes + .ode.ocl", size=7.6, fill=SLATE, anchor="middle"),
         line(182, 68, 212, 70, stroke=INK, sw=0.85, marker="arr-ink"),
-        line(306, 70, 332, 74, stroke=INK, sw=0.9, marker="arr-ink"),
 
         rect(214, 114, 92, 46, fill=WHITE, stroke=CHARCOAL, sw=0.85),
         text(260, 133, "Proof (.proof)", font=MONO, size=8.0, fill=INK, anchor="middle", weight="bold"),
         text(260, 148, "separate file", size=7.6, fill=SLATE, anchor="middle"),
         line(182, 84, 212, 134, stroke=INK, sw=0.85, marker="arr-ink"),
-        line(306, 134, 332, 110, stroke=INK, sw=0.9, marker="arr-ink"),
 
         # Right zone: Bob's Audit — Reliance Set (split AFTER decoding!)
         rect(322, 12, 352, 224, fill=SAND, stroke=CHARCOAL, sw=1.0),
+        line(306, 70, 332, 74, stroke=INK, sw=0.9, marker="arr-ink"),
+        line(306, 134, 332, 110, stroke=INK, sw=0.9, marker="arr-ink"),
         text(334, 30, "BOB'S AUDIT  —  RELIANCE SET  (SPLIT AFTER DECODING)", size=7.9, fill=INK, weight="bold", spacing="0.5"),
         text(334, 43, "Shared Python front end decodes; independent verifiers check the statement", size=7.7, fill=SLATE, style="italic"),
 
@@ -146,8 +139,8 @@ def make_fig1():
         text(388, 137, "-> .statement", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),
 
         # Bob-side independent Expected ID (match mode only — NOT delivered by Alice!)
-        rect(334, 162, 108, 62, fill=IVORY, stroke=ACCENT, sw=0.9),
-        text(388, 178, "Bob's Expected ID", size=8.0, fill=ACCENT, anchor="middle", weight="bold"),
+        rect(334, 162, 108, 62, fill=IVORY, stroke=CHARCOAL, sw=0.9),
+        text(388, 178, "Bob's Expected ID", size=8.0, fill=INK, anchor="middle", weight="bold"),
         text(388, 192, "--expect-contract", font=MONO, size=6.9, fill=INK, anchor="middle"),
         text(388, 205, "from Bob's own spec", size=7.3, fill=SLATE, anchor="middle", style="italic"),
         text(388, 217, "(match mode only)", size=7.2, fill=SLATE, anchor="middle"),
@@ -161,7 +154,7 @@ def make_fig1():
         rect(468, 52, 106, 44, fill=WHITE, stroke=CHARCOAL, sw=0.9),
         text(521, 68, "odeverify (Lean 4)", size=8.1, fill=INK, anchor="middle", weight="bold"),
         text(521, 82, "11 soundness thms", size=7.4, fill=SLATE, anchor="middle"),
-        text(521, 92, "zero sorry", font=MONO, size=7.0, fill=MUTED, anchor="middle"),
+        text(521, 92, "standard axioms", size=7.0, fill=MUTED, anchor="middle"),
 
         # Stage 2B: Rust ode-verify2
         rect(468, 104, 106, 44, fill=WHITE, stroke=CHARCOAL, sw=0.9),
@@ -181,7 +174,7 @@ def make_fig1():
         rect(454, 162, 210, 62, fill=WHITE, stroke=SLATE, sw=0.8),
         text(559, 178, "Instruction Tables (relied on)", size=8.0, fill=INK, anchor="middle", weight="bold"),
         text(559, 193, f"x86.tab ({x86_n}) · arm64.tab ({arm_n})", font=MONO, size=7.4, fill=INK, anchor="middle"),
-        text(559, 207, "AArch64 74/74 vs arm64-semantics", size=7.2, fill=SLATE, anchor="middle", style="italic"),
+        text(559, 207, f"AArch64 {agreement}/{arm_n} vs arm64-semantics", size=7.2, fill=SLATE, anchor="middle", style="italic"),
         text(559, 218, "both tables sampled on real CPUs", size=7.1, fill=SLATE, anchor="middle", style="italic"),
         line(454, 180, 442, 138, stroke=INK, sw=0.75, marker="arr-ink"),
         line(521, 162, 521, 150, stroke=INK, sw=0.8, marker="arr-ink"),
@@ -214,50 +207,53 @@ def make_fig2():
     cid = canon["contract_id"]
     assert len(cid) == 52
     w, h = 680, 232
-    pitch = 10.8
-    parts = [
-        rect(6, 12, 204, 208, fill=IVORY, stroke=RULE, sw=0.75),
-        text(16, 30, "AS THE AUTHOR WROTE IT  (.ode)", size=8.0, fill=SLATE, weight="bold", spacing="0.7"),
-    ]
-    for i, l in enumerate(authored):
-        if l.strip():
-            indent = (len(l) - len(l.lstrip(" "))) * 0.602 * 7.5
-            parts.append(text(16 + indent, 48 + i * pitch, l.strip(), font=MONO, size=7.5, fill=MUTED if l.lstrip().startswith("//") else INK))
+    parts = []
 
+    def listing(x, width, title, rows, fill, stroke):
+        parts.append(rect(x, 12, width, 208, fill=fill, stroke=stroke))
+        parts.append(text(x+10, 29, title, size=8.2, fill=SLATE, weight="bold", spacing="0.7"))
+        advance = 0.602 * 7.8  # Menlo
+        y = 45
+        for row in rows:
+            if not row.strip():
+                y += 5
+                continue
+            # Wrap for display only. Break at a clause or a result type;
+            # the hash is always of the original canonical text.
+            if advance * len(row) > width - 20:
+                for mark in (' (', ' else ', ' { ', ' -> '):
+                    if mark in row:
+                        row = row.replace(mark, '\n    ' + mark.lstrip())
+                        break
+            for segment in row.splitlines():
+                indent = len(segment) - len(segment.lstrip())
+                parts.append(text(round(x + 10 + indent * advance, 2), y, segment.strip(), font=MONO, size=7.8,
+                                  fill=SLATE if row.startswith('//') else INK))
+                y += 10
+
+    listing(6, 238, "AUTHORED SOURCE  (.ode)", authored, IVORY, RULE)
     parts += [
-        line(210, 110, 268, 110, stroke=ACCENT, sw=1.0, marker="arr-accent"),
-        text(239, 100, "ode canon", font=MONO, size=8.4, fill=ACCENT, anchor="middle", weight="bold"),
-        text(239, 126, "leaves out", size=8.0, fill=SLATE, anchor="middle", style="italic"),
-        text(239, 137, "comments;", size=8.0, fill=SLATE, anchor="middle", style="italic"),
-        text(239, 152, "numbers", size=8.0, fill=SLATE, anchor="middle", style="italic"),
-        text(239, 163, "every name", size=8.0, fill=SLATE, anchor="middle", style="italic"),
-
-        rect(270, 12, 214, 208, fill=SAND, stroke=CHARCOAL, sw=0.95),
-        text(280, 30, "THE CANONICAL CONTRACT  (.ocl)", size=8.0, fill=INK, weight="bold", spacing="0.7"),
+        line(244, 110, 290, 110, stroke=ACCENT, sw=1.0, marker="arr-accent"),
+        text(267, 100, "ode canon", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),
     ]
-    for i, l in enumerate(canon["canonical"].rstrip("\n").split("\n")):
-        if l.strip():
-            indent = (len(l) - len(l.lstrip(" "))) * 0.602 * 7.5
-            parts.append(text(280 + indent, 48 + i * pitch, l.strip(), font=MONO, size=7.5, fill=INK))
-
+    listing(292, 220, "CANONICAL CONTRACT  (.ocl)", canon['canonical'].splitlines(), SAND, CHARCOAL)
     parts += [
-        line(484, 62, 502, 62, stroke=ACCENT, sw=1.0, marker="arr-accent"),
-        rect(504, 12, 170, 114, fill=WHITE, stroke=CHARCOAL, sw=0.95),
-        text(589, 30, "BLAKE3 OF THAT TEXT", size=8.0, fill=INK, anchor="middle", weight="bold", spacing="0.7"),
-        text(589, 43, "256 bits as 52 characters", size=8.0, fill=SLATE, anchor="middle", style="italic"),
-        text(589, 61, cid[:18], font=MONO, size=7.7, fill=INK, anchor="middle", weight="bold"),
-        text(589, 73, cid[18:36], font=MONO, size=7.7, fill=INK, anchor="middle", weight="bold"),
-        text(589, 85, cid[36:], font=MONO, size=7.7, fill=INK, anchor="middle", weight="bold"),
-        line(516, 94, 662, 94, stroke=RULE, sw=0.6),
-        text(589, 107, "symbol  ode_<these 52>", font=MONO, size=7.4, fill=INK, anchor="middle"),
-        text(589, 119, "file    <these 52>.ocl", font=MONO, size=7.4, fill=INK, anchor="middle"),
-
-        rect(504, 136, 170, 84, fill=WHITE, stroke=SLATE, sw=0.75, dash="3,2.5"),
-        text(516, 152, "OPTIONAL DISPLAY GLOSSARY", size=7.5, fill=SLATE, weight="bold", spacing="0.4"),
+        line(512, 62, 528, 62, stroke=ACCENT, sw=1.0, marker="arr-accent"),
+        rect(530, 12, 144, 114, fill=WHITE, stroke=CHARCOAL, sw=0.95),
+        text(602, 30, "BLAKE3 OF THE .ocl", size=8.0, anchor="middle", weight="bold", spacing="0.7"),
+        text(602, 43, "256 bits as 52 characters", size=8.0, fill=SLATE, anchor="middle", style="italic"),
+        text(602, 61, cid[:18], font=MONO, size=8.0, anchor="middle", weight="bold"),
+        text(602, 73, cid[18:36], font=MONO, size=8.0, anchor="middle", weight="bold"),
+        text(602, 85, cid[36:], font=MONO, size=8.0, anchor="middle", weight="bold"),
+        line(540, 94, 664, 94, stroke=RULE, sw=0.6),
+        text(602, 107, "symbol  ode_<ID>", font=MONO, size=7.7, anchor="middle"),
+        text(602, 119, "file    <ID>.ocl", font=MONO, size=7.7, anchor="middle"),
+        rect(530, 136, 144, 84, fill=WHITE, stroke=SLATE, sw=0.75, dash="3,2.5"),
+        text(540, 150, "DISPLAY GLOSSARY", size=7.7, fill=SLATE, weight="bold", spacing="0.4"),
     ]
     entries = [(k, v) for k, v in canon["glossary"].items() if k != "contract"]
     for i, (k, v) in enumerate(entries):
-        parts.append(text(516, 168 + i * 11.5, f"{k}  =  {v}", font=MONO, size=7.5, fill=SLATE))
+        parts.append(text(540, 163 + i * 10, f"{k}  =  {v}", font=MONO, size=7.8, fill=SLATE))
     (OUT / "fig2-canon.svg").write_text(svg_wrap(w, h, "\n".join(parts)))
 
 
@@ -406,14 +402,14 @@ def make_fig5():
         text(26, 124, "bundle.proof", font=MONO, size=8.0, fill=INK, weight="bold"),
         text(26, 138, "bottom-up callee order", size=7.7, fill=SLATE),
         text(26, 150, "local contracts + proof tags", size=7.7, fill=SLATE),
-        text(26, 161, "r ... arithmetic rows (unordered)", size=7.5, fill=SLATE, style="italic"),
+        text(26, 161, "explicit arithmetic premises", size=7.5, fill=SLATE, style="italic"),
 
         line(194, 94, 218, 94, stroke=INK, sw=0.95, marker="arr-ink"),
 
         # Column 2: Shared Python Front End
         rect(220, 12, 212, 164, fill=SAND, stroke=CHARCOAL, sw=0.95),
         text(232, 30, "2. SHARED FRONT END (PYTHON)", size=8.1, fill=INK, weight="bold", spacing="0.6"),
-        text(232, 43, "Relied on by both verifiers below", size=7.8, fill=ACCENT, style="italic"),
+        text(232, 43, "Bob relies on it for both paths", size=7.8, fill=ACCENT, style="italic"),
 
         rect(232, 52, 188, 34, fill=WHITE, stroke=RULE, sw=0.8),
         text(242, 66, "ELF64 subset & .text coverage", size=8.0, fill=INK, weight="bold"),
@@ -439,11 +435,11 @@ def make_fig5():
         rect(472, 52, 190, 48, fill=WHITE, stroke=CHARCOAL, sw=0.9),
         text(482, 68, "odeverify  (Lean 4)", font=MONO, size=8.0, fill=INK, weight="bold"),
         text(482, 81, "proved sound by 11 Lean theorems", size=7.6, fill=SLATE),
-        text(482, 93, "standard axioms only · zero sorry", size=7.5, fill=MUTED, style="italic"),
+        text(482, 93, "standard axioms only", size=7.5, fill=MUTED, style="italic"),
 
         rect(472, 108, 190, 48, fill=WHITE, stroke=CHARCOAL, sw=0.9),
         text(482, 124, "ode-verify2  (Rust)", font=MONO, size=8.0, fill=INK, weight="bold"),
-        text(482, 137, "zero code shared with Lean/prover", size=7.6, fill=SLATE),
+        text(482, 137, "independent verification code", size=7.6, fill=SLATE),
         text(482, 149, "usable alone via --verifier verify2", size=7.5, fill=MUTED, style="italic"),
 
         text(567, 170, "--verifier both requires both -> shown", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),

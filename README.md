@@ -2,7 +2,7 @@
 
 *Object-code Direct Evidence* — native machine code whose actual bytes carry a machine-checked proof against a readable contract.
 
-Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative contract, runs a standalone verifier on the compiled object file and its proof, and gets a verdict on the exact instructions the processor will execute — without reading the implementation, without running the compiler, and without relying on the prover.
+Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative contract and checks a compiled object and its proof against that contract. He need not read the implementation, run the compiler or rely on the prover. The audit covers the instructions in the object; it stops before linking.
 
 ---
 
@@ -17,13 +17,15 @@ Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative c
 
 ## How Verification Works
 
-1. **One source format (`.ode`).** Pure total specifications (`const`, `type`, `struct`, `spec fn`) and bare-metal implementations (`fn`, `for x86_64`, `for arm64`) live in Ode 2.0 `.ode` files connected by content-addressed linked local namespaces (`use alias = "<52-char-blake3-256>"`).
+1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by digest without merging the two namespaces.
 2. **Nameless, content-defined contracts.** Canonicalizing a contract strips all chosen names and hashes the resulting `.ocl` text with BLAKE3-256 to a 52-character lowercase base-32 identifier (`ode_<52>`). The same contract produces the exact same identifier on x86-64 and AArch64.
 3. **Separate proof-carrying artifacts.** `ode pack` produces a standard ELF64 object file (`.o`, with the canonical contract embedded in `.ode.ocl`) and a separate `.proof` file whose arithmetic refutation steps carry explicit rows (`r ...`), independent of any verifier's internal fact order.
 4. **Two independent verifiers.**
    - **`proof-core/odeverify`** (Lean 4) — proved sound in Lean 4 against formal x86-64 and AArch64 machine semantics (`SoundTop.lean`, zero `sorry`, standard axioms only).
    - **`proof-core/verify2-rs`** (Rust, binary `ode-verify2`) — an independent second verifier sharing zero verification code with Lean, checking the exact same `.statement` and order-independent (`r ...`) `.proof` files via `--verifier both` or `--verifier verify2`.
 5. **Four exact verdicts:** `shown`, `refused with a proof`, `no proof found`, and `run`.
+
+The verifiers share a Python front end that decodes the object and translates the contract. The decoded statement omits the argument and result types of `spec fn` definitions. Bob must review those interfaces and the definitions' domains and termination separately. A machine proof does not settle those questions.
 
 ---
 

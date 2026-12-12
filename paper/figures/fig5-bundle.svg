@@ -21,11 +21,11 @@
   <text x="26" y="124" text-anchor="start" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">bundle.proof</text>
   <text x="26" y="138" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="normal" fill="#5B6470">bottom-up callee order</text>
   <text x="26" y="150" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="normal" fill="#5B6470">local contracts + proof tags</text>
-  <text x="26" y="161" text-anchor="start" font-family="Palatino" font-size="7.5" font-weight="normal" font-style="italic" fill="#5B6470">r ... arithmetic rows (unordered)</text>
+  <text x="26" y="161" text-anchor="start" font-family="Palatino" font-size="7.5" font-weight="normal" font-style="italic" fill="#5B6470">explicit arithmetic premises</text>
   <line x1="194" y1="94" x2="218" y2="94" stroke="#1C1E21" stroke-width="0.95" marker-end="url(#arr-ink)"/>
   <rect x="220" y="12" width="212" height="164" rx="1.5" fill="#EEEBE2" stroke="#2E343D" stroke-width="0.95"/>
   <text x="232" y="30" text-anchor="start" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21" letter-spacing="0.6">2. SHARED FRONT END (PYTHON)</text>
-  <text x="232" y="43" text-anchor="start" font-family="Palatino" font-size="7.8" font-weight="normal" font-style="italic" fill="#9E2A2B">Relied on by both verifiers below</text>
+  <text x="232" y="43" text-anchor="start" font-family="Palatino" font-size="7.8" font-weight="normal" font-style="italic" fill="#9E2A2B">Bob relies on it for both paths</text>
   <rect x="232" y="52" width="188" height="34" rx="1.5" fill="#FFFFFF" stroke="#CFC9BC" stroke-width="0.8"/>
   <text x="242" y="66" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">ELF64 subset &amp; .text coverage</text>
   <text x="242" y="79" text-anchor="start" font-family="Palatino" font-size="7.5" font-weight="normal" font-style="normal" fill="#5B6470">100% .text · 0 extra exec · 0 hooks</text>
@@ -43,10 +43,10 @@
   <rect x="472" y="52" width="190" height="48" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
   <text x="482" y="68" text-anchor="start" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">odeverify  (Lean 4)</text>
   <text x="482" y="81" text-anchor="start" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">proved sound by 11 Lean theorems</text>
-  <text x="482" y="93" text-anchor="start" font-family="Palatino" font-size="7.5" font-weight="normal" font-style="italic" fill="#7D8590">standard axioms only · zero sorry</text>
+  <text x="482" y="93" text-anchor="start" font-family="Palatino" font-size="7.5" font-weight="normal" font-style="italic" fill="#7D8590">standard axioms only</text>
   <rect x="472" y="108" width="190" height="48" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
   <text x="482" y="124" text-anchor="start" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">ode-verify2  (Rust)</text>
-  <text x="482" y="137" text-anchor="start" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">zero code shared with Lean/prover</text>
+  <text x="482" y="137" text-anchor="start" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">independent verification code</text>
   <text x="482" y="149" text-anchor="start" font-family="Palatino" font-size="7.5" font-weight="normal" font-style="italic" fill="#7D8590">usable alone via --verifier verify2</text>
   <text x="567" y="170" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="bold" font-style="normal" fill="#9E2A2B">--verifier both requires both -&gt; shown</text>
 </svg>

@@ -89,9 +89,19 @@ class TestColdEdit(unittest.TestCase):
         prose_job, vis_job = res_ode["jobs"]
         self.assertEqual(prose_job["n_images"], 0)
         self.assertIn("Source File (`ode.typ`, line-numbered)", prose_job["content"])
-        # 21 pages -> ceil(21/4) = 6 2x2 contact sheets (plus any flagged zoom pages)
-        self.assertGreaterEqual(vis_job["n_images"], 6)
-        self.assertLessEqual(vis_job["n_images"], 10)
+        # Cover each actual page once in the 2x2 sheets, including the last
+        # partial sheet, followed by exactly the requested zoom pages.
+        tel = res_ode['telemetry']
+        self.assertLessEqual(tel['n_pages'], 21)
+        pages = list(range(1, tel['n_pages'] + 1))
+        groups = [pages[i:i+4] for i in range(0, len(pages), 4)]
+        zoom = tel['flagged_pages'][:4]
+        labels = [f'--- Contact Sheet (Pages {g[0]}..{g[-1]}: {g}) ---' for g in groups]
+        labels += [f'--- Full-Resolution Zoom: Flagged Page {pg} ---' for pg in zoom]
+        self.assertEqual(vis_job['zoom_pages'], zoom)
+        self.assertEqual(vis_job['n_images'], len(labels))
+        self.assertEqual([item['text'] for item in vis_job['content'][1::2]], labels)
+        self.assertEqual([item['type'] for item in vis_job['content'][2::2]], ['image_url'] * len(labels))
         self.assertIn("## Role: `prose`", res_ode["markdown"])
         self.assertIn("## Role: `visual`", res_ode["markdown"])
 

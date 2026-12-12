@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from xml.etree import ElementTree
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,11 +38,54 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(json.loads(read("paper", "facts.json")), make_facts.facts(),
                          "paper/facts.json is stale: run pypy3 paper/render-paper.py")
 
+    def test_reported_digests_and_literal_canonical_examples(self):
+        import ode_canon
+        report = read('paper', 'ode.typ')
+        for file in ('ode_canon.py', 'ode_audit.py'):
+            with open(os.path.join(ROOT, 'lang', file), 'rb') as f:
+                self.assertIn(ode_canon.blake3_b32(f.read()), report, file)
+        examples = [line for line in report.splitlines() if ' B incl. LF)' in line]
+        self.assertEqual(len(examples), 2)
+        for line in examples:
+            literal = re.search(r'#raw\(block: true, ("[^"]*")\)', line)
+            self.assertIsNotNone(literal, line)
+            contract = json.loads(literal.group(1)) + '\n'
+            self.assertTrue(ode_canon.is_canonical(contract), contract)
+            data = contract.encode('utf-8')
+            self.assertIn(f'({len(data)} B incl. LF)', line)
+            self.assertIn(ode_canon.blake3_b32(data), line)
+
+    def test_figure_1_uses_the_measured_agreement_count(self):
+        tables = json.loads(read('paper', 'facts.json'))['tables']
+        count = f"{tables['arm64_rows_proved_agree']}/{tables['arm64_rows']}"
+        self.assertIn(count, read('paper', 'figures', 'fig1-boundary.svg'))
+
     def test_figure_2_shows_the_identifier_of_facts(self):
         cid = json.loads(read("paper", "facts.json"))["all_zero"]["id"]
         svg = read("paper", "figures", "fig2-canon.svg")
         for part in (cid[:18], cid[18:36], cid[36:]):
             self.assertIn(part, svg)
+
+    def test_figure_2_text_fits_its_panels(self):
+        import make_figures
+        root = ElementTree.fromstring(read('paper', 'figures', 'fig2-canon.svg'))
+        boxes = [[float(b.get(k)) for k in ('x', 'y', 'width', 'height')]
+                 for b in root.findall('{*}rect')]
+        tokens = [[] for _ in boxes]
+        for t in root.findall('{*}text'):
+            if t.get('font-family') != 'Menlo' or t.get('text-anchor') != 'start':
+                continue
+            x, y, size = (float(t.get(k)) for k in ('x', 'y', 'font-size'))
+            # Menlo advances by about 0.602 em per glyph. Check the right
+            # edge, not only the point at which the line starts.
+            end = x + len(t.text) * 0.603 * size
+            inside = [i for i, (l, top, w, h) in enumerate(boxes)
+                      if l < x and end < l+w-4 and top+size < y < top+h-4]
+            self.assertEqual(len(inside), 1, t.text)
+            tokens[inside[0]].extend(t.text.split())
+        source, canon = make_figures.all_zero_example()
+        self.assertEqual(tokens[0], ' '.join(source).split())
+        self.assertEqual(tokens[1], canon['canonical'].split())
 
     def test_listings_are_cut_from_places_that_exist(self):
         az = read("paper", "examples", "all_zero.ode")
@@ -271,6 +315,17 @@ class PaperTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(m, r.stdout)
                 self.assertEqual((int(m.group(1)), int(m.group(2))), want)
+                if target == 'arm64':
+                    view = subprocess.run([sys.executable, tool, 'advise', obj, '--proof', proof,
+                                           '--line', '12'], capture_output=True, text=True)
+                    self.assertEqual(view.returncode, 0, view.stdout + view.stderr)
+                    book = read('paper', 'quickstart.typ')
+                    example = re.search(r'#codebox\("Reading the group [^"]+", "([^"]+)"', book)
+                    self.assertIsNotNone(example)
+                    actual = iter(' '.join(line.split()) for line in view.stdout.splitlines())
+                    for line in example.group(1).split(r'\n'):
+                        self.assertIn(' '.join(line.split()), actual, view.stdout)
+                    self.assertIn('proof lines 12..17', view.stdout)
 
     def test_quickstart_std_modules_exist(self):
         self.assertIn("calling { preserves_all }", read("std", "xxh64.ode"))

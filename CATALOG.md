@@ -1,11 +1,26 @@
-# Ode Implementation Catalog (Living Document)
+# Ode implementation catalog
 
-This catalog tracks the data processors, cryptographic primitives, and self-hosting verifier modules
-targeted for proof-carrying native machine code in Ode (x86-64 and AArch64), filtered first by
-components that already have complete declarative specifications in this repository or in open-source
-Lean 4 projects.
+## Evidence for Ode 2.0
 
-Every table below uses the same status words:
+Start with the [worked examples](paper/examples/) and the [Quickstart](docs/QUICKSTART.md).
+The [release audit](docs/ODE-FOR-AUDITORS.md) concerns one object, proof, contract ID,
+target and calling convention. A result for a different set of artifacts does not transfer.
+
+- The [reference tasks](paper/EXPERIMENTS/tasks/) include Zstandard frame decoding,
+  Huffman literals and X25519. For X25519, distinguish the [original task and the corrected
+  experimental contract](paper/EXPERIMENTS/results-swap-carrier.md). The [complete ladder
+  proof](paper/EXPERIMENTS/results-ladder-continuation.md) uses the latter.
+- The earlier BLAKE3 measurements are not a release audit of BLAKE3-Servil with Ode 2.0.
+  That requires building the current sources and checking each resulting object and proof
+  against the intended contract. The standalone verifiers in this tree are Lean and Rust.
+
+## Target inventory and earlier results
+
+The waves and factory scoreboard below are a snapshot at `81da4de`. Their paths, statuses,
+measurements and build instructions belong to that revision. In particular, the self-hosting
+experiments and earlier BLAKE3 examples are not part of the Ode 2.0 build.
+
+These tables use the following status words:
 - **`shown`**: verified from the compiled object bytes (by the Lean 4 verifier `odeverify`, and where noted cross-checked by the standalone Rust verifier `ode-verify2` via `--verifier both`).
 - **`legacy-kcheck`**: verified by the older Python verifier in `kcheck/programs/`, not yet migrated to `odeverify`.
 - **`spec-ready`**: complete declarative specification exists; implementation pending in the Spec-First AI Factory.
@@ -13,7 +28,7 @@ Every table below uses the same status words:
 
 ---
 
-## Wave 1 — Complete Existing Specs (Start Here)
+## Wave 1 — Existing specifications at `81da4de`
 
 Each row below lists one data processor or primitive that already has a complete declarative
 specification (either inside this repository, in an open-source Lean 4 repository, or both). Columns
@@ -173,7 +188,7 @@ Each row below lists a pure-computation interpreter or virtual machine: a functi
 
 ---
 
-## Factory Scoreboard (Updated as Verified Artifacts Land)
+## Factory scoreboard at `81da4de`
 
 Each row records a verified artifact produced by the Spec-First AI Factory (or by hand), listing the
 target architecture, producing model (and winning turn) or author, winning-run API spend, instruction

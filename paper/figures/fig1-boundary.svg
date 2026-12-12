@@ -30,13 +30,13 @@
   <text x="260" y="67" text-anchor="middle" font-family="Menlo" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">Object (.o)</text>
   <text x="260" y="82" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">bytes + .ode.ocl</text>
   <line x1="182" y1="68" x2="212" y2="70" stroke="#1C1E21" stroke-width="0.85" marker-end="url(#arr-ink)"/>
-  <line x1="306" y1="70" x2="332" y2="74" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
   <rect x="214" y="114" width="92" height="46" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.85"/>
   <text x="260" y="133" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">Proof (.proof)</text>
   <text x="260" y="148" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">separate file</text>
   <line x1="182" y1="84" x2="212" y2="134" stroke="#1C1E21" stroke-width="0.85" marker-end="url(#arr-ink)"/>
-  <line x1="306" y1="134" x2="332" y2="110" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
   <rect x="322" y="12" width="352" height="224" rx="1.5" fill="#EEEBE2" stroke="#2E343D" stroke-width="1.0"/>
+  <line x1="306" y1="70" x2="332" y2="74" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
+  <line x1="306" y1="134" x2="332" y2="110" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
   <text x="334" y="30" text-anchor="start" font-family="Palatino" font-size="7.9" font-weight="bold" font-style="normal" fill="#1C1E21" letter-spacing="0.5">BOB'S AUDIT  —  RELIANCE SET  (SPLIT AFTER DECODING)</text>
   <text x="334" y="43" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="italic" fill="#5B6470">Shared Python front end decodes; independent verifiers check the statement</text>
   <rect x="334" y="54" width="108" height="90" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
@@ -46,8 +46,8 @@
   <text x="388" y="111" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• .ode.ocl BLAKE3</text>
   <text x="388" y="124" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• ISA byte decode</text>
   <text x="388" y="137" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="bold" font-style="normal" fill="#9E2A2B">-&gt; .statement</text>
-  <rect x="334" y="162" width="108" height="62" rx="1.5" fill="#F7F5F0" stroke="#9E2A2B" stroke-width="0.9"/>
-  <text x="388" y="178" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#9E2A2B">Bob's Expected ID</text>
+  <rect x="334" y="162" width="108" height="62" rx="1.5" fill="#F7F5F0" stroke="#2E343D" stroke-width="0.9"/>
+  <text x="388" y="178" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">Bob's Expected ID</text>
   <text x="388" y="192" text-anchor="middle" font-family="Menlo" font-size="6.9" font-weight="normal" font-style="normal" fill="#1C1E21">--expect-contract</text>
   <text x="388" y="205" text-anchor="middle" font-family="Palatino" font-size="7.3" font-weight="normal" font-style="italic" fill="#5B6470">from Bob's own spec</text>
   <text x="388" y="217" text-anchor="middle" font-family="Palatino" font-size="7.2" font-weight="normal" font-style="normal" fill="#5B6470">(match mode only)</text>
@@ -57,7 +57,7 @@
   <rect x="468" y="52" width="106" height="44" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
   <text x="521" y="68" text-anchor="middle" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21">odeverify (Lean 4)</text>
   <text x="521" y="82" text-anchor="middle" font-family="Palatino" font-size="7.4" font-weight="normal" font-style="normal" fill="#5B6470">11 soundness thms</text>
-  <text x="521" y="92" text-anchor="middle" font-family="Menlo" font-size="7.0" font-weight="normal" font-style="normal" fill="#7D8590">zero sorry</text>
+  <text x="521" y="92" text-anchor="middle" font-family="Palatino" font-size="7.0" font-weight="normal" font-style="normal" fill="#7D8590">standard axioms</text>
   <rect x="468" y="104" width="106" height="44" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
   <text x="521" y="120" text-anchor="middle" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21">ode-verify2 (Rust)</text>
   <text x="521" y="134" text-anchor="middle" font-family="Palatino" font-size="7.4" font-weight="normal" font-style="normal" fill="#5B6470">independent check</text>
@@ -71,7 +71,7 @@
   <rect x="454" y="162" width="210" height="62" rx="1.5" fill="#FFFFFF" stroke="#5B6470" stroke-width="0.8"/>
   <text x="559" y="178" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">Instruction Tables (relied on)</text>
   <text x="559" y="193" text-anchor="middle" font-family="Menlo" font-size="7.4" font-weight="normal" font-style="normal" fill="#1C1E21">x86.tab (118) · arm64.tab (76)</text>
-  <text x="559" y="207" text-anchor="middle" font-family="Palatino" font-size="7.2" font-weight="normal" font-style="italic" fill="#5B6470">AArch64 74/74 vs arm64-semantics</text>
+  <text x="559" y="207" text-anchor="middle" font-family="Palatino" font-size="7.2" font-weight="normal" font-style="italic" fill="#5B6470">AArch64 76/76 vs arm64-semantics</text>
   <text x="559" y="218" text-anchor="middle" font-family="Palatino" font-size="7.1" font-weight="normal" font-style="italic" fill="#5B6470">both tables sampled on real CPUs</text>
   <line x1="454" y1="180" x2="442" y2="138" stroke="#1C1E21" stroke-width="0.75" marker-end="url(#arr-ink)"/>
   <line x1="521" y1="162" x2="521" y2="150" stroke="#1C1E21" stroke-width="0.8" marker-end="url(#arr-ink)"/>

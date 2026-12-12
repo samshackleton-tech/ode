@@ -2,7 +2,7 @@
 
 *Language Report: [`paper/ODE.pdf`](../paper/ODE.pdf); printable edition: [`paper/quickstart.pdf`](../paper/quickstart.pdf); auditor guide: [`docs/ODE-FOR-AUDITORS.md`](ODE-FOR-AUDITORS.md).*
 
-An Ode 2.0 file (`.ode`) pairs pure total specifications (`spec fn`) with bare-metal code (`fn`) lowered deterministically in written order with zero hidden spills. A prover (relied on for nothing) finds `.proof`, and `ode audit` checks ELF64 `.o` bytes against canonical contract `C` (embedded `.ode.ocl` or `--contract FILE`) via Lean 4 `odeverify`, standalone Rust `ode-verify2`, or `--verifier both`. Concluding that `.o` meets an ordered contract rests on three premises: (1) *verifier soundness*—accepted `.statement` + `.proof` implies conforming decoded instructions on table semantics; (2) *front-end binding & decoding (relied on, not Lean-proved)*—Python `ode audit` checks the ELF64 subset, resolves `C` (checking `ode_<BLAKE3(C)>` when `.ode.ocl` is embedded), translates `C` and local helper contracts into `.statement`, binds spans and relocated calls, and accounts for `.text` from offset `0` via verified spans plus validated NOP padding; and (3) *release expectation*—only match mode (`--expect-contract` / `--contract`) binds `C` to Bob's ordered contract alongside `TARGET` and `ABI`. `ode audit` stops at `.o`; linking relies on the linker/loader (mapped spans, direct in-range `.text` relocations, entry resolution, W^X). `shown` models wrapping ops modularly (`+%`/`-%`/`*%` mod `2^w`; vector `+%` mod `2^32`) and never rules out contract omissions, post-link edits, or microarchitectural channels. Foreign C/Rust prototypes pass `&[T]`/`&[T; N]`/`&out`/`&mut` capabilities as pointers (`const uint8_t *`/`uint8_t *`; `*const u8`/`*mut u8`, with slice `&[T]` adding a trailing `uint64_t` length register), declare every scalar param—including `u8`/`u16`/`u32` of width `w`—as full-width `uint64_t`/`u64` in `[0, 2^w - 1]`, and declare scalar returns as `uint64_t`/`u64` (`void`/`()` for void exports).
+Start with three questions. What is the mathematical answer? How will the machine compute it? Why do those instructions give that answer? In one Ode file (`.ode`), write a pure specification (`spec fn`) beside the implementation (`fn`). A loop invariant records the key step of the argument. The prover fills in details; the auditor need not rely on it.
 
 ---
 
@@ -35,9 +35,10 @@ extern "C" fn all_zero(a: &[trace u8]) -> trace bool
 }
 ```
 
-How to read it:
+**Why the loop works.** Initially the invariant is the definition of `zeros`. A nonzero byte settles the answer: `false`. A zero byte makes `zero_from(a, i)` equal to `zero_from(a, i + 1)`, preserving the invariant. At `i == a.len` no bytes remain, so the answer is `true`.
 
-- Every `spec fn` is pure, total mathematics over exact `nat`, fixed-width `u8`/`u16`/`u32`/`u64`, `bool`, slices, fixed arrays, and structs; `fn` binds that specification to machine code.
+Check each `spec fn` against its argument and result types and show that it terminates on its domain. Here `a.len - at` decreases at every recursive call. The verdict `shown` concerns the decoded statement, which omits the types of specification formals and results.
+
 - `=` binds immutable definitions (`const`, `type`, `let`, `use`), `:=` mutates (`var`, assignment, stores), and `==` tests equality everywhere including `ensures` and `invariant`.
 - `a: &[trace u8]` passes a read-only byte slice (`a` pointer + `a.len` unsigned 64-bit length) and marks its bytes `trace`-visible to allow early exit (§4 covers trace-equal code). Without `&out` or `&mut`, any write to caller memory is refused.
 - `ensures result == zeros(a)` fixes the return value; `stack(0)` caps stack use below the caller's return slot (inferred automatically when omitted on non-recursive `fn`).
@@ -84,9 +85,25 @@ BINARY:   /tmp/all_zero.o
   VERDICT:           shown
 ```
 
-After flag validation (`--glossary` requires `--show-contract`, else exit `2`), `ode audit` selects its mode: (1) `--expect-contract ID` or `--contract FILE` selects **match independently expected contract** (mismatch returns `refused`); (2) else `--show-contract` selects **review embedded contract** (`--glossary G` adds display names outside the hash); (3) else **validate embedded contract**. `--verifier verify2` runs standalone Rust `ode-verify2` without Lean (not backed by Lean's soundness proof); both verifiers check the same `.statement` and `.proof` (`r ...` rows are order-independent; control tags and bottom-up callee order remain ordered).
+`--expect-contract ID` or `--contract FILE` selects match mode. Without an expectation, `--show-contract` selects review; otherwise the audit checks internal consistency. `--glossary` supplies display names and requires `--show-contract`. Rust alone (`--verifier verify2`) needs no Lean installation and does not inherit Lean's soundness proof.
+
+**Inspect a deduction.** Run `ode advise /tmp/all_zero.o --proof /tmp/all_zero.proof`. Add `--line 12` to see why adding the address and index gives a nonnegative sum. In this build lines 12–17 contradict the negated goal; use your listing's line numbers. For discovery attempts instead, add `--show-search` to `pack`.
+
+### What the verdict covers
+
+To conclude that the ELF64 object meets the contract you ordered, check three things:
+
+1. **Verification.** If a sound verifier accepts the `.statement` and `.proof`, the decoded instructions meet that statement's contract under the instruction-table semantics.
+2. **Binding.** With either verifier you rely on the same Python front end for the link to the object. It checks the ELF64 subset, resolves the contract, translates export and helper contracts, binds calls and accounts for all of `.text`, including padding. Lean's proof does not cover that translation.
+3. **Expectation.** Match the contract against an independent choice (`--expect-contract` or `--contract`). Also check `TARGET` and `ABI`.
+
+The audit stops at `.o`. Linking relies on the linker and loader for placement, direct in-range relocations, entry resolution and W^X. The proof does not cover contract omissions, post-link changes or microarchitectural channels.
+
+For C/Rust callers, pass capabilities as pointers (`const uint8_t *`/`uint8_t *`, `*const u8`/`*mut u8`); `&[T]` adds a trailing `uint64_t` length. Declare scalar arguments and returns as `uint64_t`/`u64`, even for narrow types. Supply values in `[0, 2^w - 1]` for width `w`. Use `void`/`()` for no result.
 
 ### Verifier Verdicts, Tool Outcomes, and Exit Statuses
+
+Use the outcome and exit status to decide what to check next.
 
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|
@@ -100,7 +117,7 @@ After flag validation (`--glossary` requires `--show-contract`, else exit `2`), 
 
 ## 3. Structured Language, Types, and Memory Model
 
-Ode 2.0 separates total pure mathematics (`spec fn`) from bare-metal code (`fn`) while sharing one expression grammar, one punctuation discipline (`=` binds immutable defs, `:=` mutates, `==` tests equality), and 1-to-1 lowering in written order with zero hidden register spills (`ode advise SRC --asm` prints every variable's register or explicit stack slot):
+Specifications and machine code share one expression grammar. The table relates each construct to its effect. The compiler lowers instructions in written order without adding spills. `ode advise SRC --asm` shows each register or stack slot.
 
 | Construct | Syntax | Deterministic lowering & proof semantics |
 |---|---|---|
@@ -117,7 +134,7 @@ Ode 2.0 separates total pure mathematics (`spec fn`) from bare-metal code (`fn`)
 | Acyclic branch merge | `join invariant fact1, fact2` | Merges `k` `if`/`else` diamonds into `2k` segments; pre-join output writes, completed ranges, and vector/slot bindings survive `join` cleanly. |
 | Calls & tail calls | `let r = helper(a, b)`, `return helper(a, b)`, `calling { preserves_all }` | Private calls derive exact `preserves` (`calling { preserves_all }` preserves every non-return GPR). Byte-output callees support strided `le_bytes(1\|2\|4\|8, ...)` runs and combined `&out` + scalar returns; `return helper(...)` tail-jumps when frame/ABI match. |
 
-**Loop & multi-word tips:** Declare `out: &out [u8; N]` (or `&out [u32; N]` / `&out [u64; N]`) and state the full result with `ensures out == [expr for i in 0..N]` (or `le_bytes(eb, [...])`). In a loop, `invariant out[0..i] == [expr for j in 0..i]` records the proved prefix; read-only loops preserve prior output writes and completed ranges natively. To reuse multi-word outputs across helpers, pass a local stack array (`var tmp: [u64; 4] align(8)`) to a callee returning strided `le_bytes`.
+**Output loops:** Specify the whole result with `ensures out == [expr for i in 0..N]` or `le_bytes(eb, [...])`. The invariant describes the prefix already written. Pass several words between helpers in a stack array such as `var tmp: [u64; 4] align(8)`.
 
 ---
 
@@ -187,7 +204,7 @@ extern "C" fn ct_count_diff(a: &[u8], b: &[u8]) -> u64
 
 ## 5. Helper Functions, Calling Conventions, and Direct Recursion
 
-**Checked helpers vs. `inline fn`:** Introduce a checked helper `fn` when its postcondition and return type (`-> trace u8`) let callers avoid repeatedly unfolding a branching `spec fn` (`paper/examples/weighted_sum.ode`, dual-verified on both targets):
+`weighted_sum` stops at the first weight of 255. Give the caller a helper contract so it need not inspect the branches in `weight` (`paper/examples/weighted_sum.ode`):
 
 ```ode
 spec fn weight(c: u8) -> nat { if c < 100 { c } else { 255 } }
@@ -226,7 +243,7 @@ extern "C" fn weighted_sum(a: &[trace u8]) -> trace u64
 }
 ```
 
-Of `w`, the caller sees only `weight_of`'s contract (`w == weight(a[i])` and `w < 256` from `-> trace u8`), supplying the inductive step for `acc <= 255 * i` without unfolding `weight`. A helper's branch conditions must depend only on `trace`-typed values (if `c` must stay out of the trace, use `select` rather than `if`).
+Expand `sum_from` **once at the current state**. By the helper contract, `w == weight(a[i])`. If `w == 255`, the result is `acc`. Otherwise finish from `i + 1, acc + w`: precisely the next loop state. Since `w <= 255`, the sum is at most `255 * (i + 1)`. The bound and the result equality do different jobs.
 
 **Calls and direct self-recursion:** Between private Ode helpers (in any source order, same file or `use`-imported), the compiler derives exact `preserves` sets automatically (`calling { preserves_all }` preserves all non-return GPRs) and verifies bottom-up; `extern "C" fn` (or `--c-abi`) exports System V AMD64 / AAPCS64. A directly self-recursive `fn` declares `decreases d` (`d` must be `trace`-typed) and a linear (`C + D * d`) or logarithmic (`C + D * bits(d / K)`) stack bound; `return rec_all_zero(...)` lowers to recursive `call`/`bl` + `ret` (never a tail jump):
 
@@ -300,6 +317,6 @@ inline fn mix_step(a: u32x4, b: u32x4, c: u32x4, comptime r: u64) -> u32x4 {
 
 ## 8. Release Checklist
 
-1. **Contract:** Confirm each reachable `spec fn` is well-defined and terminating on admissible inputs, explicit `requires` and refinement bounds cover all caller duties, `trace` types and `reveal` clauses admit only intended trace dependencies, and `ode spec-test` matches concrete vectors (`run`).
+1. **Contract:** Check types, definedness and termination for each reachable `spec fn`. Confirm `requires` and refinements cover caller duties, `trace` types and `reveal` clauses admit only intended trace dependencies, and `ode spec-test` matches concrete vectors (`run`).
 2. **Dual pack:** Run `ode pack SRC --c-abi --target T --verifier both --out OBJ --proof PROOF` (`--store DIR` for `use`); confirm `VERDICT: shown`.
-3. **Release audit:** Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown` (linking relies on the linker/loader per preamble; `--verifier verify2` runs Lean-free via the shared Python front end).
+3. **Release audit:** Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown` (linking relies on the linker/loader per §2; `--verifier verify2` runs Lean-free via the shared Python front end).
