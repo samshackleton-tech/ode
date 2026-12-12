@@ -1,0 +1,28 @@
+spec fn together(a: nat, b: nat) -> nat { a + b }
+
+fn plus(a: u64<0..9223372036854775808>, b: u64<0..9223372036854775808>) -> u64
+    ensures result == together(a, b)
+    stack(0)
+{
+    return a + b
+}
+
+extern "C" fn double(x: u64<0..9223372036854775808>) -> u64
+    ensures result == x + x
+    stack(0)
+{
+    for x86_64 asm {
+        mov rsi, rdi
+        place {
+            fact together(x, x) == x + x
+        }
+        jmp plus
+    }
+    for arm64 asm {
+        mov x1, x0
+        place {
+            fact together(x, x) == x + x
+        }
+        b plus
+    }
+}
