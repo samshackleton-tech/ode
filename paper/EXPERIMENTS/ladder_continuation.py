@@ -33,21 +33,27 @@ class Script:
         self.asks = 0
         self.counts = Counter()
 
-    def ask(self):
+    def query(self, *records):
         if self.asks >= self.budget:
             raise ValueError('directed request limit')
         self.asks += 1
-        self.r = prove.parse_reply(self.q.ask(self.body))
-        assert self.r.is_need() or self.r.is_shown, self.r.raw[:200]
+        return prove.parse_reply(self.q.ask(self.body + list(records)))
+
+    def take(self, records, answer):
+        assert answer.is_need() or answer.is_shown, answer.raw[:200]
+        self.body.extend(records)
+        for line in records:
+            if line.startswith('t '):
+                self.counts[line.split()[1]] += 1
+        self.counts['refutation'] += records.count('q')
+        self.r = answer
+
+    def ask(self):
+        self.take((), self.query())
 
     def give(self, *records):
         assert records and not self.r.is_shown
-        self.body.extend(records)
-        op = records[0].split()
-        if op[0] == 't':
-            self.counts[op[1]] += 1
-        self.counts['refutation'] += records.count('q')
-        self.ask()
+        self.take(records, self.query(*records))
 
     def arithmetic(self):
         while self.r.need_kind in ('below', 'compare', 'same', 'entail'):
@@ -136,7 +142,23 @@ def direct_interval(r, column):
     assert r.is_need('below')
     facts = [prove.parse_row(x, r.sparse_rows) for x in r.raw_facts]
     bounds = [(v.c[0][1], v.k) for v in facts if len(v.c) == 1 and v.c[0][0] == f'v{column:05d}']
+    assert {1, -1} <= {a for a, _ in bounds}, ('missing interval bound', column, bounds)
     return max(-c for a, c in bounds if a == 1), min(c for a, c in bounds if a == -1)
+
+
+def current_step(s, phase, word):
+    left, right = prove._goal_operands(s.r)
+    assert left == 4 + 2 * word and s.r.spec_meta[right][1] == 'ladder'
+    current = 20 + word
+    assert s.r.spec_meta[current][1:3] == ('ladder', 1)
+    s.expand(current)
+    assert s.r.spec_meta[right][1] == 'f23'
+    s.expand(right)
+    assert s.r.raw_goals == ('-4080 87:1',)
+    interval = direct_interval(s.r, 115)
+    assert interval == (phase, 15 if phase == 12 else phase), interval
+    s.arithmetic()
+    return interval
 
 
 def back_edge(s, phase):
@@ -144,17 +166,7 @@ def back_edge(s, phase):
     s.branches()
     prepare(s, phase)
     for word in range(8):
-        left, right = prove._goal_operands(s.r)
-        assert left == 4 + 2 * word and s.r.spec_meta[right][1] == 'ladder'
-        current = 20 + word
-        assert s.r.spec_meta[current][1:3] == ('ladder', 1)
-        s.expand(current)
-        assert s.r.spec_meta[right][1] == 'f23'
-        s.expand(right)
-        assert s.r.raw_goals == ('-4080 87:1',)
-        interval = direct_interval(s.r, 115)
-        assert interval == (phase, 15 if phase == 12 else phase), interval
-        s.arithmetic()
+        interval = current_step(s, phase, word)
         match_results(s, phase, word)
         # Now the next iteration is the same call on both sides.
         assert s.r.is_need('spec')
@@ -340,7 +352,8 @@ def rest(folder, out, asks):
     print(result['verdict'], result['coverage'], len(read(pf)), 'proof bytes', ode_canon.blake3_b32(read(pf)))
     crossed(obj, pf, OLD_ID)
     # Same object and ID, but choose a different product in phase 5.
-    raw[raw.index('t held 16', raw.index('for h16'))] = 't held 8'
+    choice = raw.index('t held 16', raw.index('for h16'), raw.index('for h17'))
+    raw[choice] = 't held 8'
     bad = out/'other-product.proof'
     save(bad, audit.format_proof_bundle(order, helpers, lines(raw)))
     check(obj, bad, CORRECTED_ID, {'odeverify': 'the value held is of another use',
