@@ -20,6 +20,8 @@ from proof_choice import ARITH, prepare, sources
 import ode_proof_view
 
 MODES = ('original', 'previous', 'cursor')
+SHOWN = {'original': {'adjust', 'either'}, 'previous': set(IDS),
+         'cursor': set(IDS) | {'keep_left', 'inline_change'}}
 EXPECTED = dict(IDS,
     keep_left='5h6k4wzoqttpegqmdf3swx3a3q4klupccegfot7cooqziold4ova',
     inline_change='cofw2iv5xlpp2udtxpot4owwftdnaaeftq37ake4ssyqeq4bztxa',
@@ -105,6 +107,8 @@ def pack(tools, src, fn, arch, folder):
            '--proof', str(proof.resolve()), '--show-search', '--json']
     p = subprocess.run(cmd, cwd=tools, capture_output=True, text=True)
     save(folder/'pack.json', p.stdout)
+    if p.stderr:
+        save(folder/'stderr.log', p.stderr)
     assert p.returncode in (0, 1), (p.returncode, p.stderr[:300])
     result = json.loads(p.stdout)
     assert result['verdict'] == ('shown' if p.returncode == 0 else 'no proof found')
@@ -140,12 +144,14 @@ def examine(obj, proof, cid, negative):
 
 
 def compare(folder):
+    totals = {mode: 0 for mode in MODES}
     for fn in programs():
         for arch in ('x86_64', 'arm64'):
             src = folder/'inputs'/fn/arch/(fn+'.ode')
             for mode in MODES:
                 obj, pf, result = pack(folder/'tools'/mode, src, fn, arch, folder/mode/fn/arch)
                 assert read(obj) == read(src.with_suffix('.o'))
+                assert (result['verdict'] == 'shown') == (fn in SHOWN[mode]), (fn, arch, mode, result['verdict'])
                 if mode == 'original':
                     original = result
                 if original['verdict'] == 'shown':
@@ -157,7 +163,12 @@ def compare(folder):
                     cut = result['selected']
                     assert cut == original['selected']
                     detail = cut['pc'], cut['request']
-                print(fn, arch, mode, result['verdict'], summary(result), detail, flush=True)
+                stats = summary(result)
+                totals[mode] += stats['units']
+                print(fn, arch, mode, result['verdict'], stats, detail, flush=True)
+    count = sum(len(list((folder/m).glob('*/*/missing.json'))) for m in MODES)
+    assert count == 16, count
+    print('missing-division controls', count, 'arithmetic units', totals)
 
 
 if __name__ == '__main__':
