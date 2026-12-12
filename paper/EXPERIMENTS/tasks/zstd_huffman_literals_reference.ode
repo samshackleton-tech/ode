@@ -64,16 +64,8 @@ fn load_raw_weights(wbuf: &out [u8; 256], src: &[trace u8], tpos: trace u64)
         for z in 0..256 invariant wbuf[0..z] == spec.zhl_pw_bytes_at(src, src.len, tpos)[0..z] { wbuf[z] := 0 }
         return
     }
-    var ftmp: [trace u8; 256] align(16)
-    lib.fse_weights_fn(&out ftmp, src, tpos, src.len)
-    for k in 0..256
-        invariant tpos < src.len, hb >= 1, hb < 128, tpos + 1 + hb < src.len
-        invariant hb == src[tpos]
-        invariant ftmp[0..256] == ls.fse_weights_bytes(src, tpos, src.len)[0..256]
-        invariant wbuf[0..k] == spec.zhl_pw_bytes_at(src, src.len, tpos)[0..k]
-    {
-        wbuf[k] := ftmp[k]
-    }
+    // Here every requested weight is the corresponding FSE weight.
+    lib.fse_weights_fn(&out wbuf, src, tpos, src.len)
 }
 
 fn shl_w_fn(x: trace u64, k: trace u64) -> trace u64<0..4194304>

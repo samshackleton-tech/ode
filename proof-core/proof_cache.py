@@ -178,6 +178,13 @@ def build_fn_key(stmt_lines, symbol, places_text, table_path):
     return key, cur_to_norm, norm_to_cur
 
 
+def annotations(lines):
+    """The claims a producer must retain. Choices about which registers,
+    frame slots and marks to carry forward belong to the derivation."""
+    fields = ("place ", "join ", "check ", "name ", "slot ") + _PLACE_EXPR_PREFIXES
+    return [line for line in lines if line.lstrip(' ').startswith(fields)]
+
+
 def _remap_proof_lines(lines, mapping):
     if not mapping:
         return list(lines)

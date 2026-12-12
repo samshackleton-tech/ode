@@ -671,7 +671,7 @@ class DirectLowerer:
         writes = []
         fn_name = ctx["fn_name"]
         env_types = ctx["env_types"]
-        param_types = ctx.get("param_types") or env_types
+        param_types = ctx.get("param_types", env_types)
         sl_map = ctx["slice_len_map"]
         for inv in invs:
             if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, SliceExpr):
@@ -683,6 +683,14 @@ class DirectLowerer:
                             f"{self.src}: line {inv.line}: loop prefix invariant `{format_expr(inv)}` must start at `0` (`out[0..i] == ...`)"
                         )
                     buf_nm = sl_e.base.name
+                    param = param_types.get(buf_nm)
+                    if param is None or not isinstance(param.base, RefType) or param.base.mode not in ("out", "mut"):
+                        raise Ode2LowerErr(
+                            f"{self.src}: line {inv.line}: a prefix invariant describes an output parameter; "
+                            f"`{buf_nm}` is not an output of `{fn_name}`"
+                        )
+                    if writes:
+                        raise Ode2LowerErr(f"{self.src}: line {inv.line}: a loop or join can state one output range")
                     hi_s = format_expr(self._rw_spec_expr(sl_e.hi, env_types, sl_map))
                     rhs_comp = None
                     if isinstance(inv.rhs, CompExpr):
@@ -900,8 +908,8 @@ class DirectLowerer:
             elif isinstance(st, UnrollStmt):
                 out.append(H.ForStmt(st.var, self._lower_expr_ir(st.lo, ctx), self._lower_expr_ir(st.hi, ctx), 1, True, [], [], None, self._lower_block_ir(st.body, ctx, arch), ln))
             elif isinstance(st, JoinStmt):
-                m_l, _ = self._lower_loop_clauses_ir(st.invariants, ctx)
-                out.append(H.JoinStmt(m_l, ln))
+                m_l, w_l = self._lower_loop_clauses_ir(st.invariants, ctx)
+                out.append(H.JoinStmt(m_l, w_l, ln))
             elif isinstance(st, BreakStmt):
                 out.append(H.BreakStmt(ln))
             elif isinstance(st, ContinueStmt):

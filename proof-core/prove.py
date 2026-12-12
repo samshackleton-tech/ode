@@ -101,22 +101,32 @@ def cell_line(off, var, word, seqs, kinds, name):
     return f"cell {int(off)} {var} " + sexp(by_kind(_parse_expr(word), kinds, name), seqs)
 
 
-def join_named_slots(places_text):
-    """For each join (a place with no `decreases`), by where it is: the offsets of the stack slots it names."""
-    found, at, slots, saw_dec, in_check = {}, None, [], False, False
-    for raw in places_text.split("\n"):
-        line = raw.split("//")[0].strip()
-        if re.fullmatch(r"check \+0x[0-9a-fA-F]+ \{", line): in_check = True; continue
-        m = re.fullmatch(r"place \+(0x[0-9a-fA-F]+) \{", line)
-        if m: at, slots, saw_dec, in_check = int(m.group(1), 16), [], False, False; continue
-        if line == "}":
-            if in_check: in_check = False; continue
-            if at is not None and not saw_dec: found[at] = slots
-            at = None; continue
-        if line.startswith("decreases "): saw_dec = True; continue
-        m = re.fullmatch(r"slot \w+ = (-?\d+)", line)
-        if m and at is not None and not in_check: slots.append(int(m.group(1)))
-    return found
+def _sites(text):
+    """Read whole annotations. A place is a join unless it has a measure."""
+    lines = (s for raw in text.splitlines() if (s := raw.split("//")[0].strip()))
+    for line in lines:
+        m = re.fullmatch(r"wrap \+(0x[0-9a-fA-F]+)", line)
+        if m:
+            yield "wrap", int(m[1], 16), []
+            continue
+        m = re.fullmatch(r"(place|check) \+(0x[0-9a-fA-F]+) \{", line)
+        if not m:
+            raise SystemExit(f"prove: expected a place, check or wrap, not {line!r}")
+        kind, pc = m[1], int(m[2], 16)
+        body = []
+        for field in lines:
+            if field == "}":
+                break
+            if kind == "check" and not field.startswith(("name ", "slot ", "fact ")):
+                raise SystemExit(f"prove: a check takes names, slots and facts, not {field!r}")
+            if field.startswith("decreases "):
+                if kind == "loop":
+                    raise SystemExit(f"prove: a place at {pc} has one measure; decreases occurs twice")
+                kind = "loop"
+            body.append(field)
+        else:
+            raise SystemExit(f"prove: missing '}}' for {line}")
+        yield ("join" if kind == "place" else kind), pc, body
 
 
 def _vreg_num(r):
@@ -133,83 +143,83 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
     `kinds`, `counted`, `name`: for a line of lanes (lane_line). A join keeps every stack slot it names but
     those in `loose_frame` (by where the join is), as it keeps every register but those `keep` leaves out."""
     reg_list = REGISTERS if regs is None else regs
-    out, named, also, lanes, at, hdr_idx, saw_dec, in_check = [], [], [], [], None, None, False, False
-    slots, kept, kept_vec = [], [], []
-    for raw in places_text.split("\n"):
-        line = raw.split("//")[0].strip()
-        if not line: continue
-        if line == "}":
-            if in_check:
-                in_check = False
+    out = []
+    for kind, at, body in _sites(places_text):
+        if kind == "wrap":  # Used during search, not a proof declaration.
+            continue
+        clauses, named, also, lanes, slots, kept, kept_vec = [], [], [], [], [], [], []
+        measure = None
+        for line in body:
+            m = re.fullmatch(r"keep ((?:\w+ ?)+)", line)
+            if m: also += m[1].split(); continue
+            m = re.fullmatch(r"keep_slot ((?:-?\d+ ?)+)", line)
+            if m: kept += m[1].split(); continue
+            m = re.fullmatch(r"keep_vec ((?:\w+ ?)+)", line)
+            if m: kept_vec += m[1].split(); continue
+            m = re.fullmatch(r"name (\w+) = (\w+)", line)
+            if m:
+                clauses.append(f"name {m[1]} {m[2]}")
+                named.append(m[2])
                 continue
-            if at is not None and not saw_dec:
-                # A `place { ... }` without `decreases` is an acyclic mid-function join point.
-                # Unlike loop places, named registers unchanged since the enclosing scope (e.g. a loop counter
-                # referenced in `fact`) can stay kept; `Unkept` automatically removes any that changed across branches.
-                out[hdr_idx] = f"join {at}"
-                out.append("keep " + " ".join(r for r in reg_list if r in keep.get(at, reg_list)))
-                tight = [o for o in slots if o not in loose_frame.get(at, [])]
-                if tight: out.append("keep_slot " + " ".join(str(o) for o in tight))
-                if drop_frame.get(at): out.append("drop_slot " + " ".join(str(o) for o in drop_frame[at]))
-                if at in drop_wrote: out.append("drop_wrote")
-                kv = [r for r in kept_vec if _vreg_num(r) not in drop_vec.get(at, ())]
-                if kv: out.append("keep_vec " + " ".join(kv))
-                if marked.get(at): out.append("marked " + " ".join(marked[at]))
-                if marked_result.get(at): out.append("marked_result " + " ".join(marked_result[at]))
-                if marked_frame.get(at): out.append("marked_frame " + " ".join(str(o) for o in marked_frame[at]))
-                if marked_frame_result.get(at): out.append("marked_frame_result " + " ".join(str(o) for o in marked_frame_result[at]))
-                out += lanes
-            at, hdr_idx, saw_dec = None, None, False
+            m = re.fullmatch(r"slot (\w+) = (-?\d+)", line)
+            if m:
+                clauses.append(f"slot {m[1]} {m[2]}")
+                slots.append(int(m[2]))
+                continue
+            if line.startswith("fact "):
+                clauses.append("fact " + sexp(of_kinds(_parse_expr(line[5:]), line, kinds, name), seqs))
+                continue
+            if line.startswith("decreases "):
+                measure = sexp(_parse_expr(line[10:]), seqs)
+                continue
+            m = re.fullmatch(r"wrote (\w+)\[(.+) \.\.\] = (.+)", line)
+            word = "wrote"
+            if not m:
+                m = re.fullmatch(r"wrote (\w+)\[\.\. (.+)\] = (.+)", line)
+                word = "wrote_pre"
+            if m:
+                if any(l.startswith(("wrote ", "wrote_pre ")) for l in lanes):
+                    raise SystemExit(f"prove: a place at {at} can state one output range")
+                value, bound = sexp(_parse_expr(m[3]), seqs), sexp(_parse_expr(m[2]), seqs)
+                lanes.append(f"{word} {m[1]} (index {value} {bound})")
+                continue
+            m = re.fullmatch(r"lane (\w+): (.+?) = (.+) after (.+)", line)
+            if m: lanes.append(lane_line(*m.groups(), seqs, kinds, counted, name)); continue
+            m = re.fullmatch(r"cell \[rsp \+ (\d+)\]: word (\w+) = (.+)", line)
+            if m: lanes.append(cell_line(*m.groups(), seqs, kinds, name)); continue
+            raise SystemExit(f"prove: cannot read a field of the {kind} at {at}: {line}")
+
+        if kind == "check":
+            out.extend([f"check {at}", *clauses])
             continue
-        cm = re.fullmatch(r"check \+(0x[0-9a-fA-F]+) \{", line)
-        if cm:
-            out.append(f"check {int(cm.group(1), 16)}")
-            in_check = True
-            continue
-        m = re.fullmatch(r"place \+(0x[0-9a-fA-F]+) \{", line)
-        if m:
-            at = int(m.group(1), 16)
-            hdr_idx = len(out)
-            out.append(f"place {at}")
-            named, also, lanes, saw_dec, in_check = [], [], [], False, False
-            slots, kept, kept_vec = [], [], []
-            continue
-        m = re.fullmatch(r"keep ((?:\w+ ?)+)", line)              # registers a place names and keeps all the same
-        if m: also += m.group(1).split(); continue
-        m = re.fullmatch(r"keep_slot ((?:-?\d+ ?)+)", line)       # named stack slots kept equal to first arrival
-        if m: kept += m.group(1).split(); continue
-        m = re.fullmatch(r"keep_vec ((?:\w+ ?)+)", line)          # vector registers kept equal to first arrival
-        if m: kept_vec += m.group(1).split(); continue
-        m = re.fullmatch(r"name (\w+) = (\w+)", line)
-        if m: out.append(f"name {m.group(1)} {m.group(2)}"); named.append(m.group(2)); continue
-        m = re.fullmatch(r"slot (\w+) = (-?\d+)", line)           # named 8-byte stack slot (entry-relative offset)
-        if m:
-            out.append(f"slot {m.group(1)} {m.group(2)}")
-            if not in_check: slots.append(int(m.group(2)))
-            continue
-        if line.startswith("fact "): out.append("fact " + sexp(of_kinds(_parse_expr(line[5:]), line, kinds, name), seqs)); continue
-        m = re.fullmatch(r"wrote (\w+)\[(.+) \.\.\] = (.+)", line)       # from that place on, the run holds that list, place by place
-        if m: lanes.append(f"wrote {m.group(1)} (index {sexp(_parse_expr(m.group(3)), seqs)} {sexp(_parse_expr(m.group(2)), seqs)})"); continue
-        m = re.fullmatch(r"wrote (\w+)\[\.\. (.+)\] = (.+)", line)       # up to that place (0..HI), the run holds that list, place by place
-        if m: lanes.append(f"wrote_pre {m.group(1)} (index {sexp(_parse_expr(m.group(3)), seqs)} {sexp(_parse_expr(m.group(2)), seqs)})"); continue
-        m = re.fullmatch(r"lane (\w+): (.+?) = (.+) after (.+)", line)
-        if m: lanes.append(lane_line(*m.groups(), seqs, kinds, counted, name)); continue
-        m = re.fullmatch(r"cell \[rsp \+ (\d+)\]: word (\w+) = (.+)", line)
-        if m: lanes.append(cell_line(*m.groups(), seqs, kinds, name)); continue
-        if line.startswith("decreases "):
-            saw_dec = True
-            out.append("keep " + " ".join(r for r in reg_list if (r not in named or r in also) and r in keep.get(at, reg_list)))
-            if kept: out.append("keep_slot " + " ".join(kept))
-            if drop_frame.get(at): out.append("drop_slot " + " ".join(str(o) for o in drop_frame[at]))
-            kv = [r for r in kept_vec if _vreg_num(r) not in drop_vec.get(at, ())]
-            if kv: out.append("keep_vec " + " ".join(kv))
-            if marked.get(at): out.append("marked " + " ".join(marked[at]))      # registers that may depend on values kept out of the trace on a later coming there
-            if marked_result.get(at): out.append("marked_result " + " ".join(marked_result[at]))
-            if marked_frame.get(at): out.append("marked_frame " + " ".join(str(o) for o in marked_frame[at]))
-            if marked_frame_result.get(at): out.append("marked_frame_result " + " ".join(str(o) for o in marked_frame_result[at]))
-            out.append("decreases " + sexp(_parse_expr(line[10:]), seqs))
-            out += lanes; continue
-        raise SystemExit(f"prove: a line of a place the verifier in Lean does not read yet: {line}")
+        # A place applies on arrival from an instruction. Entry into the
+        # function is not such an edge. Check the initial facts separately;
+        # the place still governs any subsequent jump to this address.
+        if at == 0:
+            if lanes:
+                raise SystemExit("prove: a place at entry cannot assert a written range, lanes or frame cells")
+            if measure is not None or any(c.startswith("fact ") for c in clauses):
+                out.extend(["check 0", *clauses])
+                if measure is not None:
+                    out.append(f"fact (bin >= {measure} (num 0))")
+
+        # Emit after the last field. A measure does not end the block.
+        join = kind == "join"
+        out.extend([f"{'join' if join else 'place'} {at}", *clauses])
+        out.append("keep " + " ".join(r for r in reg_list if (join or r not in named or r in also)
+                                       and r in keep.get(at, reg_list)))
+        saved = [o for o in slots if o not in loose_frame.get(at, [])] if join else kept
+        if saved: out.append("keep_slot " + " ".join(map(str, saved)))
+        if drop_frame.get(at): out.append("drop_slot " + " ".join(map(str, drop_frame[at])))
+        if join and at in drop_wrote: out.append("drop_wrote")
+        kv = [r for r in kept_vec if _vreg_num(r) not in drop_vec.get(at, ())]
+        if kv: out.append("keep_vec " + " ".join(kv))
+        if marked.get(at): out.append("marked " + " ".join(marked[at]))
+        if marked_result.get(at): out.append("marked_result " + " ".join(marked_result[at]))
+        if marked_frame.get(at): out.append("marked_frame " + " ".join(map(str, marked_frame[at])))
+        if marked_frame_result.get(at): out.append("marked_frame_result " + " ".join(map(str, marked_frame_result[at])))
+        if measure is not None: out.append("decreases " + measure)
+        out.extend(lanes)
     return out
 
 
@@ -2514,39 +2524,21 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
         try:
             keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_wrote, runs = {}, {}, {}, {}, {}, {}, {}, {}, set(), 0
             trace_exprs, instrs, raw_ins, has_range_ensures = fn_statement_info(statement_out, symbol, reg_list)
-            # Pre-seed `keep` for loop `place`s (those with `decreases`) by excluding registers written in the loop body,
-            # and collect any `wrap +0xNN` directives marking explicit wrapping `+%`/`-%` instructions.
+            # The decoder, rather than the producer's label map, says where
+            # the instructions begin. Check supplied annotations here too.
+            starts = {pc for pc, *_ in raw_ins}
             preseeded = False
-            place_pcs = set()
-            place_specs = []
-            wrap_pcs = set()
-            filtered_place_lines = []
-            cur_pat, cur_has_dec = None, False
-            for pline in places_text.splitlines():
-                sline = pline.split("//")[0].strip()
-                wm = re.fullmatch(r"wrap \+(0x[0-9a-fA-F]+)", sline)
-                if wm:
-                    wrap_pcs.add(int(wm.group(1), 16))
-                    continue
-                filtered_place_lines.append(pline)
-                pm = re.fullmatch(r"place \+(0x[0-9a-fA-F]+) \{", sline)
-                if pm:
-                    cur_pat, cur_has_dec = int(pm.group(1), 16), False
-                elif sline.startswith("decreases "):
-                    cur_has_dec = True
-                elif sline == "}" and cur_pat is not None:
-                    place_pcs.add(cur_pat)
-                    place_specs.append((cur_pat, cur_has_dec))
-                    cur_pat, cur_has_dec = None, False
-            clean_places_text = "\n".join(filtered_place_lines)
-            join_slots = join_named_slots(clean_places_text)
-            for cur_pat, cur_has_dec in place_specs:
-                if cur_has_dec:
-                    keep[cur_pat] = loop_written_regs(raw_ins, cur_pat, reg_list)
+            wrap_pcs, join_slots = set(), {}
+            for kind, pc, body in _sites(places_text):
+                if pc not in starts:
+                    raise SystemExit(f"prove: {symbol} has no instruction at {pc} for the {kind}")
+                if kind == "wrap":
+                    wrap_pcs.add(pc)
+                elif kind == "loop":
+                    keep[pc] = loop_written_regs(raw_ins, pc, reg_list)
                     preseeded = True
-                # Acyclic `join` points intentionally leave `keep` un-preseeded so
-                # prologue-saved parameter registers stay kept and `odeprove`'s 1-shot
-                # `all-unkept` batch drops only registers that genuinely differ across branches.
+                elif kind == "join":
+                    join_slots[pc] = [int(m[1]) for line in body if (m := re.fullmatch(r"slot \w+ = (-?\d+)", line))]
             max_asks = int(os.environ.get("ODE_PROVE_MAX_ASKS", "4000" if fast_fail else "6000"))
             max_lives = int(os.environ.get("ODE_PROVE_MAX_LIVES", "320" if fast_fail else "500"))
             max_churn = int(os.environ.get("ODE_PROVE_MAX_CHURN", "120" if fast_fail else "2500"))
@@ -2593,7 +2585,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             seed_proof = []
             while True:
                 kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
-                cur_place_lines = places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
+                cur_place_lines = places(places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
                 head = list(done_prefix) + [f"for {symbol}"] + cur_place_lines
                 # Revising a loop or join does not buy one more query. Keep
                 # the proposed places for diagnostic replay, not the refusal
@@ -2686,7 +2678,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     tot_solver_work += p.solver_work
                     p.close()
                     if prev_place_lines is not None:
-                        next_place_lines = places(clean_places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
+                        next_place_lines = places(places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
                         if next_place_lines == prev_place_lines:
                             # Fallback converged back to the exact preseeded places: no register was
                             # saved and restored across the loop, so re-running cannot change the result.
@@ -2792,7 +2784,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         # Fallback in case a loop saved and restored a register across the loop body.
                         # If clearing `keep` already renders the exact same places (all excluded regs
                         # were already named in `place`), skip launching a duplicate Prover session.
-                        fallback_place_lines = places(clean_places_text, {}, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
+                        fallback_place_lines = places(places_text, {}, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
                         if fallback_place_lines != cur_place_lines:
                             prev_place_lines = cur_place_lines
                             prev_fail = (fin_last, fin_proof, list(p.lines), p.fast_fail, p.hard_refusal, set(p.fast_limit_reasons))
@@ -2859,6 +2851,18 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             search[symbol]['source'] = source
             return search[symbol]['attempts']
 
+    def cached(symbol, key, mapping):
+        lines = proof_cache.lookup_verified(cdir, key, mapping, session.EXE, table_path, statement_out, symbol)
+        if lines is None:
+            return None
+        # A proof of the contract can omit a fact the author asked to show.
+        # Compare the declarations as well as verifying the derivation.
+        kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
+        required = places(places_of[symbol], seqs=seqs, kinds=kinds, counted=counted, name=symbol, regs=reg_list)
+        if proof_cache.annotations(lines) != proof_cache.annotations(required):
+            return None
+        return lines
+
     done, numbers = [], {}
     for at, (obj, symbol) in enumerate(functions):
         later = [s for _, s in functions[at + 1:]]
@@ -2873,9 +2877,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             if cdir else (None, {}, {})
         )
         if cdir and ckey:
-            cached_lines = proof_cache.lookup_verified(
-                cdir, ckey, norm_to_cur, session.EXE, table_path, statement_out, symbol,
-            )
+            cached_lines = cached(symbol, ckey, norm_to_cur)
             if cached_lines is not None:
                 record(symbol, 'cache')
                 CACHE_STATS["hits"] += 1
@@ -2907,15 +2909,13 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
                 if prebuilt_proofs and sym_k in prebuilt_proofs:
                     record(sym_k, 'supplied')
                     return None
-                if cdir:
-                    ck_k, _c2n_k, n2c_k = proof_cache.build_fn_key(stmt_lines, sym_k, places_of[sym_k], table_path)
-                    if ck_k and proof_cache.lookup_verified(
-                        cdir, ck_k, n2c_k, session.EXE, table_path, statement_out, sym_k,
-                    ) is not None:
-                        record(sym_k, 'cache')
-                        return None
                 tmp_pf = f"{out}.extra.{idx_k}"
                 try:
+                    if cdir:
+                        ck_k, _, n2c_k = proof_cache.build_fn_key(stmt_lines, sym_k, places_of[sym_k], table_path)
+                        if ck_k and cached(sym_k, ck_k, n2c_k) is not None:
+                            record(sym_k, 'cache')
+                            return None
                     _prove_one_function(
                         sym_k, places_of[sym_k], statement_out, tmp_pf, [], (), [True], spec, seqs, counted, reg_list,
                         max_asks_cap=extra_asks,

@@ -203,7 +203,7 @@ class HLLower:
                 raise
 
         self.out_lines = []      # [(src_line, text)]
-        self._last_place_end = None   # out_lines index right after previous `place { ... }` at current PC
+        self._place_line = None  # one place per instruction offset
         self.lbl_seq = 0
         self.loop_stack = []     # [(head_lbl, end_lbl, step_lbl_or_None)]
         self.loop_writes = []    # stack of active enclosing loop `writes` clauses (forwarded to inner `join`s)
@@ -284,7 +284,8 @@ class HLLower:
                         nvars = (_spec_idents(wis) | _spec_idents(wrhs)) - {wb}
                         cur[wb] = (w, nvars, exit_facts)
                 elif isinstance(st, JoinStmt):
-                    if cur:
+                    # A place has one range. An explicit assertion always wins.
+                    if not st.writes and len(cur) == 1:
                         st._carried_writes = [wclause for wclause, _, _ in cur.values()]
                         cf = []
                         for _, _, ef in cur.values():
@@ -332,7 +333,7 @@ class HLLower:
                 elif isinstance(st, JoinStmt):
                     for f in st.facts:
                         add_spec(f)
-                    for w in getattr(st, "_carried_writes", ()):
+                    for w in st.writes or getattr(st, "_carried_writes", ()):
                         for x in w:
                             add_spec(x)
                 elif isinstance(st, CheckStmt):
@@ -409,8 +410,8 @@ class HLLower:
 
     def emit(self, line, text):
         s = text.strip()
-        if s and not s.startswith("@") and not s.startswith("place ") and not s.startswith("fact ") and not s.startswith("wrote ") and not s.startswith("decreases ") and s not in ("{", "}", "wrap"):
-            self._last_place_end = None
+        if s and not s.startswith("@") and s != "wrap":
+            self._place_line = None
         self.out_lines.append((line, text))
 
     def fresh_label(self, prefix):
@@ -2194,7 +2195,7 @@ class HLLower:
             if m_run:
                 raise HLErr(
                     f"{self.src}: line {line}: `invariant` prefix syntax mismatch (`{mf.strip()}`): "
-                    f"write `invariant {m_run.group(1)}[0..j] == f(args)[0..j]` (a `join invariant` cannot carry a prefix write)"
+                    f"write `invariant {m_run.group(1)}[0..j] == f(args)[0..j]`"
                 )
             if _has_top_level_op(mf, "||"):
                 raise HLErr(
@@ -2299,17 +2300,17 @@ class HLLower:
         if slot_header:
             place_lines = slot_header + place_lines
 
-        # Avoid emitting two `place { ... }` blocks at the exact same PC (e.g. `join` right before `while`):
-        # insert a `nop` immediately after the previous `place` (before any intervening loop header label)
-        # so the two places occupy distinct PCs and the loop back-edge jumps only to the loop's own place.
-        if self._last_place_end is not None:
-            self.out_lines.insert(self._last_place_end, (line, "nop"))
+        if self._place_line is not None:
+            raise HLErr(
+                f"{self.src}: line {line}: two proof places at the same instruction "
+                f"(first on line {self._place_line}); put their facts in one invariant"
+            )
 
         self.out_lines.append((line, "place {"))
         for pl in place_lines:
             self.out_lines.append((line, f"    {pl}"))
         self.out_lines.append((line, "}"))
-        self._last_place_end = len(self.out_lines)
+        self._place_line = line
         return user_parts, place_facts
 
     def _spec_fact_vars(self, s):
@@ -2385,7 +2386,9 @@ class HLLower:
             ) from None
 
     def lower_stmts(self, stmts):
-        for st in stmts:
+        for idx, st in enumerate(stmts):
+            if isinstance(st, JoinStmt) and idx and _stmts_always_exit([stmts[idx-1]]):
+                raise HLErr(f"{self.src}: line {st.line}: no path to this join after a statement that always exits")
             self._lower_stmt(st)
             assert not self._live_temps, f"scratch-register leak after statement on line {getattr(st, 'line', 0)}: {self._live_temps}"
 
@@ -2846,7 +2849,7 @@ class HLLower:
             return
 
         if isinstance(st, JoinStmt):
-            active_w = self.loop_writes[-1] if self.loop_writes else getattr(st, "_carried_writes", [])
+            active_w = st.writes or (self.loop_writes[-1] if self.loop_writes else getattr(st, "_carried_writes", []))
             extra_f = [] if self.loop_writes else list(getattr(st, "_carried_facts", ()))
             join_parts, join_pfs = self._emit_loop_place(st.line, set(), list(st.facts) + extra_f, active_w, None, outer_vars=self.defined_vars)
             self.joins_meta.append({

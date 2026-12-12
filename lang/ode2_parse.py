@@ -1216,12 +1216,12 @@ class Parser:
         return lines, first_ln
 
     def parse_loop_clauses(self):
-        invs = []
-        dec = None
+        invs, dec = [], None
         while self.cur().kind == "KW" and self.cur().val in ("invariant", "decreases"):
             if self.maybe("invariant", "KW"):
                 invs.extend(self.parse_expr_list())
             elif self.maybe("decreases", "KW"):
+                if dec is not None: self.err("a loop has one `decreases` measure", self.peek(-1))
                 dec = self.parse_expr()
         return invs, dec
 

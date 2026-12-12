@@ -359,6 +359,7 @@ class ContinueStmt:
 @dataclass
 class JoinStmt:
     facts: list
+    writes: list
     line: int
 
 @dataclass
@@ -586,7 +587,8 @@ def _subst_stmts(stmts, vname, kval):
         elif isinstance(st, ReturnStmt):
             out.append(ReturnStmt(_subst_expr(st.expr, vname, kval) if st.expr is not None else None, st.line))
         elif isinstance(st, JoinStmt):
-            out.append(JoinStmt([_subst_spec_var(f, vname, kval) for f in st.facts], st.line))
+            out.append(JoinStmt([_subst_spec_var(f, vname, kval) for f in st.facts],
+                                _subst_writes_var(st.writes, vname, kval), st.line))
         elif isinstance(st, CheckStmt):
             out.append(CheckStmt([_subst_spec_var(f, vname, kval) for f in st.facts], st.line))
         elif isinstance(st, ExprStmt):
@@ -675,7 +677,9 @@ def _alpha_rename_blocks(stmts, param_names):
             elif isinstance(st, ReturnStmt):
                 out.append(ReturnStmt(ren_expr(st.expr, env) if st.expr is not None else None, st.line))
             elif isinstance(st, JoinStmt):
-                out.append(JoinStmt([ren_spec(f, env) for f in st.facts], st.line))
+                out.append(JoinStmt([ren_spec(f, env) for f in st.facts],
+                                    [(env.get(b, b), md, ren_spec(ix, env), ren_spec(rh, env))
+                                     for b, md, ix, rh in st.writes], st.line))
             elif isinstance(st, CheckStmt):
                 out.append(CheckStmt([ren_spec(f, env) for f in st.facts], st.line))
             elif isinstance(st, ExprStmt):
@@ -1057,8 +1061,12 @@ def _fold_const_lets(stmts, arch=None, init_consts=None):
                 out.append(ReturnStmt(_subst_consts_expr(st.expr, cur) if st.expr is not None else None, st.line))
             elif isinstance(st, ExprStmt):
                 out.append(ExprStmt(_subst_consts_expr(st.expr, cur), st.line))
-            elif isinstance(st, (JoinStmt, CheckStmt)):
-                out.append(type(st)([_sub_cs(f, cur) for f in st.facts], st.line))
+            elif isinstance(st, JoinStmt):
+                out.append(JoinStmt([_sub_cs(f, cur) for f in st.facts],
+                                    [(b, md, _sub_cs(ix, cur), _sub_cs(rh, cur))
+                                     for b, md, ix, rh in st.writes], st.line))
+            elif isinstance(st, CheckStmt):
+                out.append(CheckStmt([_sub_cs(f, cur) for f in st.facts], st.line))
             elif isinstance(st, BufStmt):
                 cur.pop(st.name, None)
                 out.append(st)
