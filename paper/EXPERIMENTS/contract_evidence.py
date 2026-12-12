@@ -113,6 +113,10 @@ def compile_object(path, arch, cid, entry="limb"):
 
 
 def check(obj, proof, cid=EXPECTED, failure=None):
+    # The importing experiment may assert additional conditions on this
+    # report, including the object identity before a hardware run.
+    if sys.flags.optimize:
+        raise RuntimeError('Checking experimental evidence requires Python assertions')
     a = audit.audit_binary(str(obj), str(proof), expect_contract=cid, verifier="both")
     answers = a.get("verifiers", {})
     assert set(answers) == {"odeverify", "verify2"}, a["errors"]

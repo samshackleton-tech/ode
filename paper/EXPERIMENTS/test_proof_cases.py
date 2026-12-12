@@ -31,6 +31,25 @@ def example(folder, fn, arch):
 
 
 class TestCaseScope(unittest.TestCase):
+    def test_imported_evidence_requires_assertions(self):
+        # A caller importing the lab API does not run its command-line guard.
+        program = ('from contract_evidence import check; import sys; '
+                   'check(*sys.argv[1:]); print("accepted")')
+        for arch in ('arm64', 'x86_64'):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                obj, pf, cid = example(td, 'adjust', arch)
+                for options in ([], ['-O'], ['-OO']):
+                    with self.subTest(options=options):
+                        run = subprocess.run([sys.executable, *options, '-c', program, str(obj), str(pf), cid],
+                                             cwd=Path(__file__).parent, capture_output=True, text=True)
+                        if options:
+                            self.assertEqual(run.returncode, 1)
+                            self.assertIn('requires Python assertions', run.stderr)
+                            self.assertNotIn('accepted', run.stdout)
+                        else:
+                            self.assertEqual(run.returncode, 0, run.stderr)
+                            self.assertEqual(run.stdout.strip(), 'accepted')
+
     def test_four_leaf_paths_and_the_mask_instruction(self):
         for arch, mask in [('arm64', 8), ('x86_64', 6)]:
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
