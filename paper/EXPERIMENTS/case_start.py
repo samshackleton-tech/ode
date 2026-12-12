@@ -91,7 +91,7 @@ def adviser():
 
 CUT = '''def _case_line(head, proof, reply, row):
     notes = [line.split()[1:] for line in reply.lines if line.startswith('case-start ')]
-    if not notes:
+    if not notes or notes == [['mismatch']]:
         return None
     note, = notes
     first, columns, depth, _ = map(int, note)
@@ -169,6 +169,10 @@ def intact(out):
 
 def notes(log):
     for line in log.splitlines():
+        # The producer keeps the original question and offers no cut. The
+        # experiment must still make disagreement visible to the observer.
+        if line == 'case-start mismatch':
+            raise AssertionError('case walk and ordinary replay disagree')
         tag, *fields = line.split()
         assert tag == 'case-start' and len(fields) == 4, line
         yield tuple(map(int, fields))
@@ -228,6 +232,19 @@ def replay(baseline, out, fn, arch, prefix, batches=''):
 
 
 def controls(baseline, out):
+    # Test the actual generated reader, including a supplied prefix and a
+    # boundary between split and row that is not a legal insertion point.
+    subprocess.run([sys.executable, '-c', r'''
+import prove
+head = ['for g', 't lt', 'for f', 't live']
+body = ['r -1', 'q', 't split', 'k 0', 't open 1']
+def cut(note):
+    r = prove.parse_reply('need compare\ngs 0 0:1\ncase-start ' + note + '\n')
+    return prove._case_line(head, body, r, prove.parse_row('0 0:1', True))
+assert cut('mismatch') is None
+assert cut('1 1 0 1') is None and cut('1 0 8 0') is None
+assert [cut(f'{k} 1 8 0') for k in range(7)] == [None, 0, 2, None, 4, 5, None]
+'''], cwd=out/'tools/proof-core', check=True)
     # Withhold the note by using the ordinary adviser and the same new
     # Python producer. Do not change either verifier.
     absent = out/'absent'
