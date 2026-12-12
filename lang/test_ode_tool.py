@@ -230,6 +230,30 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 self.assertEqual(detail['instruction'], '.ret')
                 self.assertEqual(detail['request'], 'prefix replay needed no more items')
                 self.assertIsNone(detail['prefix_pc'])
+                # At depth eight a leaf consumes no items. The next tag
+                # starts its parent's sibling arm, not a ninth level.
+                with pf.open() as f:
+                    header = f.readline()
+                for count in (9, 255, 256):
+                    with pf.open('w') as f:
+                        f.write(header + 't split\nk 0\n' * count)
+                    run = _run('advise', str(obj), '--proof', str(pf), '--line', '18', '--json')
+                    if count == 256:
+                        self.assertEqual(run.returncode, 1, run.stdout[:120] + run.stderr)
+                        self.assertIn('more than is asked', run.stdout)
+                        self.assertNotIn('detail', json.loads(run.stdout))
+                        continue
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    report = json.loads(run.stdout)
+                    level = report['functions'][0]['cases']
+                    widths = []
+                    while level:
+                        widths.append(len(level))
+                        level = [a['split'] for node in level for a in node['arms'] if 'split' in a]
+                    self.assertEqual(widths, [1] * 7 + [2] if count == 9 else [2**i for i in range(8)])
+                    path = report['detail']['case_path']
+                    self.assertEqual([c['line'] for c in path], list(range(2, 16, 2)))
+                    self.assertEqual([c['side'] for c in path], [1] * 6 + [2])
 
     def test_01_hash_canon_advise_check_pack_audit_spec_test_refute(self):
         with tempfile.TemporaryDirectory(prefix="odetool2_") as td:

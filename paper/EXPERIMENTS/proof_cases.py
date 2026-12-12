@@ -17,7 +17,7 @@ import statement
 
 def leaves(node, path, lines):
     """Use the actual k record, not its rendering in the outline."""
-    assert lines[node['line']-1] == 't split'
+    assert lines[node['line']-1].split()[:2] == ['t', 'split']
     tag, *tokens = lines[node['row_line']-1].split()
     assert tag == 'k'
     r = prove.parse_row(' '.join(tokens))
@@ -73,7 +73,7 @@ def check(obj, proof, cid):
                             seen += 1
                     if not seen:
                         gaps.append((fn['function'], first, last))
-    assert total == sum(line == 't split' for line in lines[start:])
+    assert total == sum(line.split()[:2] == ['t', 'split'] for line in lines[start:])
     print(f'{total} splits, {arms} leaves, {probes} prefix requests, {with_facts} with facts')
     print('Leaves without a fact-bearing request:', gaps)
 

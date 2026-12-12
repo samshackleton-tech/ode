@@ -1,6 +1,9 @@
 """Replay the small registered programs. The proof choices come from the
 experiment driver, not the program being tested (the proof view)."""
+import contextlib
+import io
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -8,6 +11,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from proof_choice import EXPECTED, certificate, compile_object, direct, ode_canon, save, sources, statement
 import ode_proof_view as view
+from proof_cases import check
 
 
 def example(folder, fn, arch):
@@ -53,6 +57,24 @@ class TestCaseScope(unittest.TestCase):
                         self.assertEqual([r['reason'] for r in detail['derivation'][:3]],
                                          [f'split at line {source[n]}, case 2',
                                           'also an entry fact', 'negated goal'])
+
+    def test_outline_indices_and_split_record_spacing(self):
+        with tempfile.TemporaryDirectory() as td:
+            obj, pf, cid = example(td, 'adjust', 'arm64')
+            st = pf.with_suffix('.statement')
+            for focus, error in [('bad', 'expects an item number'), ('9999', 'not an arithmetic item')]:
+                run = subprocess.run([view.session.EXE, '--outline', 'ode_'+cid, focus,
+                                      statement.table_for(str(st)), str(st), str(pf)],
+                                     text=True, capture_output=True)
+                self.assertIn(run.returncode, (1, 2))
+                self.assertIn(error, run.stdout)
+            with pf.open() as f:
+                text = f.read()
+            save(pf, text.replace('t split\n', 't   split  \n'))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                check(obj, pf, cid)
+            self.assertIn('1 splits, 2 leaves', out.getvalue())
 
     def test_case_ends_at_its_own_return(self):
         for arch in ('arm64', 'x86_64'):

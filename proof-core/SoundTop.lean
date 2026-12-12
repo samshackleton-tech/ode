@@ -744,7 +744,7 @@ theorem symReturn_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         intro r hr
         have all : (ctx.contract.keepsVec.all fun r => s.vecIntact.contains r) = true := by simpa using hkv
         exact List.contains_iff_mem.mp (List.all_eq_true.mp all r hr)
-      exact symReturnSplit_sound E 8 hsp' hcs' hkv' h H wf
+      exact symReturnSplit_sound E RETURN_DEPTH hsp' hcs' hkv' h H wf
 
 /-- A return the verifier has passed, on x86-64, in the machine's words: the eight bytes of the address to
 return to may be read, and the state the machine's return leaves is one the contract promises. -/

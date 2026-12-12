@@ -730,29 +730,27 @@ def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter 
             | none => checkTail more ((f.name, f.contract) :: done)
       checkTail afterFns doneAfter
 
-/-- After a direct return consumes [first, stop), run the same return rule
-on each side to find the boundary. An arm may consume no items. This is
-advice for a proof already accepted, never a substitute for verification. -/
-private partial def caseSpans (ctx : Ctx) (arr : Array Item) (pc : Nat) (s : Sym)
-    (first stop : Nat) : Except String (Array String) := do
-  if first ≥ stop then return #[]
-  let some (.tag "split" _) := arr[first]? | return #[]
-  let some (.know r) := arr[first+1]? | throw "missing split row"
-  let left := { s with facts := r :: s.facts }
-  let right := { s with facts := negation r :: s.facts }
-  let (_, mid) ← symReturn ctx left (itemsAt arr (first+2))
-  let (_, finish) ← symReturn ctx right mid
-  if mid.next < first+2 || mid.next > stop || finish.next != stop then
-    throw "return case boundaries disagree with instruction replay"
-  let x := Lin.scale (-1) r
-  let bit := x.constant == 0 && (varIdx x.coeff 0).isSome && plain s.facts x &&
-    plain s.facts (Lin.sub (Lin.const 1) x)
-  let pos := plain s.facts r
-  let neg := plain s.facts (negation r)
-  let here := s!"case {pc} {first} {mid.next} {stop} {bit} {pos} {neg} {showRowSparse r}"
-  let a ← caseSpans ctx arr pc left (first+2) mid.next
-  let b ← caseSpans ctx arr pc right mid.next stop
-  return #[here] ++ a ++ b
+/-- Locate both arms of a direct return in one walk. At depth zero the
+next split belongs to a sibling, even if this leaf consumes no items.
+This is advice only; stepOnce separately checks the whole return. -/
+private def caseSpans (ctx : Ctx) (pc fuel : Nat) (s : Sym) (it : Items) :
+    Except String (Array String × Items) :=
+  match fuel, it.line it.next with
+  | n + 1, some (.tag "split" _) => do
+    let first := it.next
+    let some (.know r) := it.line (first+1) | throw "missing split row"
+    let (a, mid) ← caseSpans ctx pc n { s with facts := r :: s.facts } { it with next := first+2 }
+    let (b, stop) ← caseSpans ctx pc n { s with facts := negation r :: s.facts } mid
+    let x := Lin.scale (-1) r
+    let bit := x.constant == 0 && (varIdx x.coeff 0).isSome && plain s.facts x &&
+      plain s.facts (Lin.sub (Lin.const 1) x)
+    let pos := plain s.facts r
+    let neg := plain s.facts (negation r)
+    let here := s!"case {pc} {first} {mid.next} {stop.next} {bit} {pos} {neg} {showRowSparse r}"
+    return (#[here] ++ a ++ b, stop)
+  | _, _ => do
+    let (_, rest) ← symReturnBody ctx s it
+    return (#[], rest)
 
 /-- Observe only a straight-line segment. Credit a row to an instruction
 only when the instruction allocates a variable in it and produces that row.
@@ -768,7 +766,7 @@ private def rowSites (rows : List (Row × Nat)) (sites : List String)
     | .plain =>
       rows.foldl (fun acc (r, k) =>
         if s.nvars < r.coeff.length && r.coeff.length ≤ t.nvars && among t.facts r then
-          s!"made {k} {pc}" :: acc
+          s!"made {k} {pc} {showRowSparse r}" :: acc
         else acc) sites
     | _ => []
   | _, _ => []
@@ -778,10 +776,13 @@ Report entry matches and machine origins for just the selected refutation. -/
 private partial def proofOutline (ctx : Ctx) (arr : Array Item) (focus : Option Nat) :
     Except String (Array String) := do
   let s0 := entrySym ctx
-  let rows := match focus.bind (fun k => arr[k]?) with
-    | some (.proof rs _) => rs.zipIdx
-    | _ => []
-  let initial := rows.filterMap fun (r, k) => if among s0.facts r then some s!"entry {k}" else none
+  let rows ← match focus with
+    | none => pure []
+    | some k => match arr[k]? with
+      | some (.proof rs _) => pure rs.zipIdx
+      | _ => throw "focus is not an arithmetic item"
+  let initial := rows.filterMap fun (r, k) =>
+    if among s0.facts r then some s!"entry {k} {showRowSparse r}" else none
   let codeMap := ctx.code.foldl (fun m (pc, i) => m.insert pc i) ({} : Std.HashMap Nat Instr)
   let rec go (cur : DriverState) (sites : List String) (out : Array String) : Except String (Array String) := do
     match stepOnce ctx codeMap cur arr with
@@ -792,7 +793,11 @@ private partial def proofOutline (ctx : Ctx) (arr : Array Item) (focus : Option 
       if let .afterClears _ _ _ _ _ s pc i :: _ := cur.stack then
         if cur.next < nxt.next then
           match shape i.effect with
-          | .ret | .retLink _ => lines := lines ++ (← caseSpans ctx arr pc s cur.next nxt.next)
+          | .ret | .retLink _ =>
+            if let some (.tag "split" _) := arr[cur.next]? then
+              let (cases, stop) ← caseSpans ctx pc RETURN_DEPTH s (itemsAt arr cur.next)
+              if stop.next != nxt.next then throw "case boundaries disagree with instruction replay"
+              lines := lines ++ cases
           | _ => pure ()
       let mut track := []
       if let some k := focus then
@@ -832,6 +837,8 @@ def main (args : List String) : IO UInt32 := do
                                selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
         let ctx : Ctx := { baseCtx with advice := { specMeta := specMetaFor baseCtx, needMeta := varOrigins baseCtx } }
         if let ["--outline", _, focus, _, _, _] := args then
+          if focus != "-" && focus.toNat?.isNone then
+            IO.println "outline expects an item number or -"; return 2
           match proofOutline ctx f.proof.toArray focus.toNat? with
           | .ok records => IO.println (String.intercalate "\n" records.toList); return 0
           | .error msg => IO.println s!"outline replay: {msg}"; return 1

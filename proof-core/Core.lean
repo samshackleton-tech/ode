@@ -5071,9 +5071,9 @@ def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
       pure ()
     | _ => refuse "a function returns a number"
 
-/-- Optional proof-directed case split at return (`t split` followed by `k ROW`): checks the return postcondition
-separately under `ROW ≥ 0` and `-1 - ROW ≥ 0` (`ROW < 0`), supporting branchless single-compare range checks such as
-`(c -% lo) <= hi - lo`. -/
+def RETURN_DEPTH : Nat := 8
+
+/-- At `t split` then `k ROW`, prove the return separately with `ROW ≥ 0` and `-1 - ROW ≥ 0`. -/
 def symReturnSplit : Nat → Ctx → Sym → V Unit
   | 0, ctx, s => symReturnBody ctx s
   | fuel + 1, ctx, s => fun items =>
@@ -5095,7 +5095,7 @@ def symReturn (ctx : Ctx) (s : Sym) : V Unit :=
   if s.sp != some 0 then refuse "at the return the stack pointer is not where it was at entry"
   else if !(ctx.contract.keeps.all fun r => s.reg r == Lin.var r) then refuse (keptRegRefusal ctx.contract s)
   else if !(ctx.contract.keepsVec.all fun r => s.vecIntact.contains r) then refuse "at the return a callee-saved vector register was modified"
-  else symReturnSplit 8 ctx s
+  else symReturnSplit RETURN_DEPTH ctx s
 
 /-! ## Marks: what may depend on values kept out of the trace
 
@@ -7505,7 +7505,7 @@ address lie in memory; so does each run of bytes given, to read or to write; a n
 below its bound, and one it asks to be no less than another is so; the blocks a table's addresses point to
 lie in memory, and end at least 64 bytes below 2^64 (they lie apart from the frame and from the bytes of the
 address to return to: so they do where there is such a byte, as there always is on x86-64).
-(What is newer comes later: the facts before keep their numbers, by which proofs name them.) -/
+An arithmetic proof cites the rows themselves, not their positions in this list. -/
 def entryFacts (ctx : Ctx) : List Row :=
   ((List.range ctx.nreg).map ranged).flatten ++
   [Lin.sub (Lin.var RSP) (Lin.const ctx.contract.stack), Lin.sub (Lin.const (2 ^ 64 - 1 - (ctx.contract.slot : Int))) (Lin.var RSP)] ++
@@ -7519,7 +7519,7 @@ def entryFacts (ctx : Ctx) : List Row :=
   (ctx.contract.preLines.map fun (k, ts) => preLineRow ctx.contract Lin.var k ts)
 
 /-- Where the function's file has data: the data's address is a number from 0 up, and the data ends below
-2^64. (After the other facts: they keep their numbers.) -/
+2^64. These rows use the symbolic column reserved for the data address. -/
 def dataFacts (ctx : Ctx) : List Row :=
   if ctx.data.isEmpty then []
   else [Lin.var (dataVar ctx), Lin.sub (Lin.const (2 ^ 64 - 1 - (ctx.data.length : Int))) (Lin.var (dataVar ctx))]

@@ -145,7 +145,10 @@ def _groups(items):
     stream = iter(items)
     for item in stream:
         if item[0][1][:2] in (['t', 'dead'], ['t', 'split']):
-            item = item + next(stream)
+            following = next(stream, None)
+            if not following:
+                raise ValueError('missing proof item after a case decision')
+            item = item + following
         yield item
 
 
@@ -181,17 +184,29 @@ def _outline(st, pf, name, items, group, code):
     mapped = set()
     # A nested split must start exactly at its parent's arm cursor.
     children = {}
+    last_return_end = 0
     for line in lines[1:]:
         kind, *fields = line.split()
-        if kind == 'entry':
-            sources.setdefault(int(fields[0]), []).append('also an entry fact')
+        if kind in ('entry', 'made'):
+            if focus is None or len(fields) < (3 if kind == 'made' else 2):
+                raise ValueError('missing premise in outline')
+            index = int(fields[0])
+            if not 0 <= index < len(items[focus]):
+                raise ValueError('premise index outside selected item')
+            n, tokens = items[focus][index]
+            given = _parse_sparse_row_tokens(fields[2 if kind == 'made' else 1:])
+            if tokens[0] != 'r' or _numbers(tokens[1:]) != given:
+                raise ValueError(f'premise replay differs at line {n}')
+            source = 'also an entry fact'
+            if kind == 'made':
+                pc = int(fields[1])
+                if pc not in code:
+                    raise ValueError('premise origin outside decoded instructions')
+                source = f'after +{pc}  {code[pc]}'
+            sources.setdefault(index, []).append(source)
             continue
-        if kind == 'made':
-            index, pc = map(int, fields)
-            sources.setdefault(index, []).append(f'after +{pc}  {code[pc]}')
-            continue
-        if kind != 'case':
-            raise ValueError(f'unknown outline record: {kind}')
+        if kind != 'case' or len(fields) < 8 or any(x not in ('true', 'false') for x in fields[4:7]):
+            raise ValueError(f'invalid outline record: {kind}')
         pc, start, middle, end = map(int, fields[:4])
         if start < 0 or not start+2 <= middle <= end <= len(items) or pc not in code:
             raise ValueError('invalid case span')
@@ -207,11 +222,14 @@ def _outline(st, pf, name, items, group, code):
             site = pc
         node = dict(line=split, row_line=kline, pc=pc, arms=[])
         if start in children:
-            parent, stop = children.pop(start)
-            if stop != end:
-                raise ValueError('nested split exceeds or falls short of its arm')
+            parent, stop, parent_pc = children.pop(start)
+            if stop != end or pc != parent_pc:
+                raise ValueError('nested split disagrees with its enclosing arm')
             parent['split'] = node
         else:
+            if start < last_return_end:
+                raise ValueError('overlapping return case ranges')
+            last_return_end = end
             roots.append(node)
         for side, (lo, hi, premise) in enumerate(((start+2, middle, row), (middle, end, _negated(row)))):
             arm = dict(condition=format_inequality(premise, []), first=None, last=None,
@@ -223,7 +241,7 @@ def _outline(st, pf, name, items, group, code):
                 continue
             arm.update(first=items[lo][0][0], last=items[hi-1][-1][0])
             if items[lo][0][1][:2] == ['t', 'split']:
-                children[lo] = (arm, hi)
+                children[lo] = (arm, hi, pc)
             if group and arm['first'] <= group[0][0] <= arm['last']:
                 path.append(dict(line=split, side=side+1, condition=arm['condition'], value=arm.get('value'),
                                  follows_before_split=arm['follows_before_split']))
