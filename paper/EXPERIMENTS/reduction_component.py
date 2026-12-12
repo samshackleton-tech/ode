@@ -28,6 +28,8 @@ MATH = 'ksbbulf42ifnm3aji2pgx5woxjgknn4ioeox3on6yaubn7itlauq'
 SOURCE = 'tzpcdr54mt6vhyof2kt3fbkgsbzblbqskfy6krd2yuynx57aq5qa'
 OBJECTS = {'x86_64': 'hs6qhhka5dxtiyxhzlx6iwqtfuvfvxqmjppnij3ax6iionv2pyha',
            'arm64': 'p4f6qeqt3gwvuwe4hnyl57njdkwqvvdanohhde5f7ws7epi6qb3q'}
+PROOFS = {'x86_64': '88db359d36b7efb9502abd38f9d5893bdf3986b60c5baf7ff4bb07e4aecee8e1',
+          'arm64': '14e215d2b35acebe8628266e119de4a01fabd85b07b9464da0c17d4883e0f0d8'}
 
 
 def part(src, start, end):
@@ -51,7 +53,7 @@ def extract(path, out):
     return path
 
 
-def audited(obj, proof, arch):
+def audited(obj, proof, arch, *, cid=CID, objects=OBJECTS):
     # The object digest comes from the audit. Compute the proof digest
     # from the very bytes supplied, not a later file of the same name.
     evidence = read(proof)
@@ -59,8 +61,8 @@ def audited(obj, proof, arch):
         copy = Path(td)/'red.proof'
         with copy.open('wb') as f:
             f.write(evidence)
-        report = check(obj, copy, CID)
-    assert report['binary_b32'] == OBJECTS[arch] and report['proof_bytes'] == len(evidence)
+        report = check(obj, copy, cid)
+    assert report['binary_b32'] == objects[arch] and report['proof_bytes'] == len(evidence)
     assert report['target'] == {'x86_64': 'x86-64', 'arm64': 'arm64'}[arch]
     assert report['abi'].startswith({'x86_64': 'SysV AMD64', 'arm64': 'AAPCS64'}[arch])
     assert report['obligations']['stack'] == '256' and report['obligations']['trace'] == 'nothing'
@@ -68,6 +70,7 @@ def audited(obj, proof, arch):
     assert c['functions'] == 3 and c['code_bytes'] == c['text_bytes']
     print(arch, 'both shown', c['instructions'], 'instructions', c['code_bytes'], 'bytes',
           len(evidence), 'proof bytes', ode_canon.blake3_b32(evidence), flush=True)
+    return sha256(evidence).hexdigest()
 
 
 def controls(folder, canon, obj, order, helpers, head, body, first):
@@ -160,9 +163,10 @@ def vectors():
         yield limbs, words
 
 
-def harness():
+def harness(cid=CID, sixth=range(8)):
     # Use the same loader as the registered native X25519 tests, with the
     # C type of this two-argument export. The runner supplies the entry.
+    assert len(sixth) == len(set(sixth)) == 8 and all(0 <= x < 2**64 for x in sixth)
     src = read(HERE/'tasks/x25519_native.c').decode()
     loader = part(src, '#ifdef NATIVE_JIT_BIN\n#include <errno.h>', '\n#else\nextern void ode_')
     def array(xs):
@@ -177,6 +181,7 @@ LOADER
 #else
 extern void SYMBOL(uint64_t *, const uint64_t *);
 #endif
+static const uint64_t last[8] = SIXTH;
 static const struct { uint64_t input[5], answer[4]; } cases[] = {
 VECTORS
 };
@@ -192,7 +197,7 @@ int main(int argc, char **argv) {
         for (uint64_t c = 0; c < 8; ++c) {
             uint64_t in[6], before[6], out[6];
             memcpy(in, cases[i].input, sizeof(cases[i].input));
-            in[5] = c;
+            in[5] = last[c];
             memcpy(before, in, sizeof(in));
             out[0] = UINT64_C(0x8181818181818181);
             out[5] = ~out[0];
@@ -210,22 +215,23 @@ int main(int argc, char **argv) {
     return count == 1024 ? 0 : 1;
 }
 '''
-    return template.replace('SYMBOL', SYMBOL).replace('VECTORS', data).replace(
-        'LOADER', loader.replace('x25519_fn', 'red_fn'))
+    return (template.replace('SYMBOL', 'ode_' + cid).replace('VECTORS', data)
+            .replace('SIXTH', array(sixth)).replace('LOADER', loader.replace('x25519_fn', 'red_fn')))
 
 
-def native(directory, arch):
+def native(directory, arch, *, cid=CID, objects=OBJECTS, proofs=PROOFS, sixth=range(8)):
     from run_suite import run_native_test
     # Audit the same private bytes that the runner will receive.
     with TemporaryDirectory() as td:
         temp = Path(td)
         obj = temp/'x.o'
         shutil.copyfile(directory/arch/'x.o', obj)
-        audited(obj, directory/arch/'red.proof', arch)
-        print('object SHA-256', sha256(read(obj)).hexdigest(), flush=True)
+        digest = audited(obj, directory/arch/'red.proof', arch, cid=cid, objects=objects)
+        assert digest == proofs[arch], 'different certificate for native trial'
+        print('object SHA-256', sha256(read(obj)).hexdigest(), 'proof SHA-256', digest, flush=True)
         test = temp/'reduce.c'
-        save(test, harness())
-        task = dict(native_harness=str(test), expected_contract_id=CID)
+        save(test, harness(cid, sixth))
+        task = dict(native_harness=str(test), expected_contract_id=cid)
         status, note = run_native_test(obj, task, arch, None)
         assert status == 'pass' and note == 'NATIVE_PASS 1024/1024', (status, note)
         print(note)

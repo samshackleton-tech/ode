@@ -23,10 +23,8 @@ from ladder_argument import lines, verify_prefix
 from ladder_continuation import Script
 import ode_proof_view as view
 import prove
-from reduction_component import CID, MATH, OBJECTS, SOURCE, SYMBOL, audited
+from reduction_component import CID, MATH, OBJECTS, PROOFS, SOURCE, SYMBOL, audited
 
-DONORS = {'x86_64': '88db359d36b7efb9502abd38f9d5893bdf3986b60c5baf7ff4bb07e4aecee8e1',
-          'arm64': '14e215d2b35acebe8628266e119de4a01fabd85b07b9464da0c17d4883e0f0d8'}
 # Reproduction pins for the new build. The expected contract is the
 # original CID, checked on the source before either search.
 SWAPPED = {'x86_64': '7i2qlku72ddmfbo6iquhov7i3ftl6t7tqu6hhxwdslvifmpbruqa',
@@ -162,8 +160,8 @@ def learn(source, folder, arch):
     obj, st, head, helpers = inputs(source, folder, arch, OBJECTS)
     proof = folder/'donor.proof'
     shutil.copyfile(source/'red.proof', proof)
-    assert sha256(read(proof)).hexdigest() == DONORS[arch]
-    audited(obj, proof, arch)
+    digest = audited(obj, proof, arch)
+    assert digest == PROOFS[arch]
     order, definitions, raw = audit.split_proof_bundle(read(proof).decode())
     assert order == ORDER and definitions == helpers
     items = view._items(view._index(order, raw, 0)[SYMBOL])
@@ -391,7 +389,7 @@ def run(source, out):
         delta = sum(x != y for x, y in zip(before, after, strict=True))
         assert delta
         for folder in (original, swapped):
-            assert sha256(read(folder/'red.proof')).hexdigest() == DONORS[arch]
+            assert sha256(read(folder/'red.proof')).hexdigest() == PROOFS[arch]
         print(arch, delta, 'different text bytes, both proofs match the earlier certificate')
 
 

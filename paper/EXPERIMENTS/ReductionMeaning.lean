@@ -224,6 +224,24 @@ theorem pack_value (h : Matches ds) (x : Limbs) (i : Nat) (hv : Values ds env es
     (branch j 2 (add (quot c 67108864 (by decide)) (mul (rem d 549755813888 (by decide)) 33554432))
       (add (quot d 549755813888 (by decide)) (mul e 4096))))
 
+/-- The helper packs five limbs without reducing them. If the fifth
+limb can reach 2^52, its high output no longer fits in one word. -/
+def tooHigh : SExpr :=
+  .call "f3" (six (lit 0) (lit 0) (lit 0) (lit 0) (lit (2^52)) (lit 3))
+
+theorem fifth (hc : applies ds = true) :
+    Gives ds [] tooHigh W ∧ ∀ v < W, ¬ Gives ds [] tooHigh v := by
+  let x : Limbs := ⟨0, 0, 0, 0, 2^52⟩
+  have size : (pack x).get 3 = W := by decide +revert
+  have big : Gives ds [] tooHigh W := by
+    rw [← size]
+    apply pack_value (of_decide_eq_true hc) x 3
+    exact six_values x 3 (literal _) (literal _) (literal _) (literal _) (literal _) (literal _)
+  refine ⟨big, ?_⟩
+  intro v small hv
+  have eq : v = W := Int.ofNat_inj.mp (Val.int.inj (Value.unique hv big))
+  exact Nat.ne_of_lt small eq
+
 theorem choose (x : Limbs) (i : Nat) : (pack (reduce x)).get i =
     if (split x).1 == 1 then (pack (split x).2).get i else (pack x).get i := by
   unfold reduce
@@ -493,6 +511,7 @@ theorem from_verdict (job : Job) (name : String) (world : List Program)
 
 end Reduction
 
+#print axioms Reduction.fifth
 #print axioms Reduction.serialized
 #print axioms Reduction.stored
 #print axioms Reduction.from_verdict
