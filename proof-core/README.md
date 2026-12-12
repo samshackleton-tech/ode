@@ -1576,7 +1576,8 @@ specification. (The code and file names call this file the "statement".)
     …
     def common a b = (call alike (name a) (name b) (num 0))        definitions from the specification
 
-**The proof** is also a text file, one item per line, in the order in which the verifier needs them:
+**The proof** is also a text file. Each line is a record. The verifier consumes the proof items
+in order; one arithmetic item can span several records. Here are examples:
 
     for ode_common                the following lines are for this function
     place 52                      a loop invariant, at the instruction at offset 52
@@ -1590,10 +1591,12 @@ specification. (The code and file names call this file the "statement".)
                                   stack pointer is the word that this expression gives
     wrote block (index (call f …) (name i))            from position `i` on, the output buffer `block` holds
                                   the list that the definition `f` gives, position by position
-    marked rax                    registers that may depend on a secret on a later arrival
+    marked rax                    registers that may later depend on data kept out of the trace
     t open 1                      unfold this occurrence of a definition
     t held 0 / t carry 0          reuse a value already computed for an equal call of a definition
-    t live / t dead               a branch is feasible / infeasible (followed by an arithmetic proof)
+    t live / t dead               follow a branch / prove by arithmetic that no input takes it
+    t split                       prove the return obligations in two cases
+    k 0 -1                        here the cases are -x ≥ 0 and x - 1 ≥ 0
     t lt / t eq / t gt            how two values compare (followed by an arithmetic proof)
     t exact / t wrap              at a shift to the left: the number is small enough (an arithmetic
                                   proof follows) / only its low part is kept
@@ -1608,8 +1611,12 @@ A row gives the constant followed by coefficients in symbolic column order. Omit
 zero coefficients; a constant has no coefficients. Each premise must occur among the
 facts for this obligation, including the negated goal or the branch assumptions. Steps
 number rows locally from zero, in the order written. The last row must be a negative
-constant. A positional certificate from an earlier producer needs a new proof against
-the intended object and contract; auditing never generates a replacement.
+constant. Auditing checks the supplied evidence; it never repairs it.
+
+To find the premises of a particular deduction, run `ode advise FILE.o --proof FILE.proof`
+and choose a group with `--line N`. The [case view](../paper/EXPERIMENTS/results-proof-cases.md)
+shows why two occurrences of the same question can supply facts to different parts of a proof.
+Following a case is not evidence that some input takes it.
 
 ## The prover
 
