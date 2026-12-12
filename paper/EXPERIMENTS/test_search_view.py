@@ -22,11 +22,12 @@ def pack(folder, fn, arch, search=None, src=None):
                                fn_name=fn, c_abi=True, target=arch, verifier='both', search=search)
 
 
-def cli(folder, body, arch, expected_status):
+def cli(folder, body, arch, expected_status, *, search=True):
     save(folder/'p.ode', body)
+    flags = ['--show-search'] if search else []
     res = subprocess.run([sys.executable, str(ROOT/'lang/ode_tool.py'), 'pack', str(folder/'p.ode'),
                           '--target', arch, '--c-abi', '--verifier', 'both', '--out', str(folder/'p.o'),
-                          '--proof', str(folder/'p.proof'), '--show-search', '--json'],
+                          '--proof', str(folder/'p.proof'), *flags, '--json'],
                          capture_output=True, text=True)
     if res.returncode != expected_status:
         raise AssertionError((res.returncode, res.stdout[:200], res.stderr[:200]))
@@ -87,6 +88,102 @@ class TestSearchView(unittest.TestCase):
                         self.assertGreater(last['trim_queries'], 0)
                         self.assertIn('Prefixes ending at a proof split', format_search(search))
                         self.assertEqual(last['events'][-last['trim_queries']-1]['reply'], 'shown')
+
+    def test_split_fits_at_the_query_limit(self):
+        for arch in ('x86_64', 'arm64'):
+            for fn, limit in [('adjust', 27), ('either', 60)]:
+                with self.subTest(arch=arch, fn=fn), tempfile.TemporaryDirectory() as td, \
+                     patch.dict(os.environ, ODE_PROOF_CACHE='0'):
+                    path = Path(td)
+                    self.assertEqual(pack(path, fn, arch)['verdict'], 'shown')
+                    proof = read(path/'p.proof')
+                    self.assertIn(b't split\n', proof)
+                    (path/'p.proof').unlink()
+                    with patch.dict(os.environ, ODE_PROVE_MAX_ASKS=str(limit)):
+                        self.assertEqual(pack(path, fn, arch)['verdict'], 'shown')
+                        self.assertEqual(read(path/'p.proof'), proof)
+
+    def test_continue_from_the_accepted_probe(self):
+        # On these paths the first request after a probe must differ
+        # from it. Check the whole prefix, separately for each session.
+        probes = {
+            'match_mid': ('t same', '''spec fn identity(t: nat) -> nat { t }
+fn copy(t: u64) -> u64 ensures result == identity(t) stack(0) { return t }
+extern "C" fn match_mid(x: u64, y: u64, z: u64) -> u64
+    requires x == z, z == y
+    ensures result == identity(y) stack(32)
+{ return copy(x) }
+'''),
+            'nested': ('t open 1', '''spec fn identity(t: nat) -> nat { t }
+spec fn outer(t: nat) -> nat { if t < 20 { identity(t) } else { 20 } }
+extern "C" fn nested(x: u64<0..20>) -> u64
+    ensures result == outer(x) stack(0)
+{ return x }
+'''),
+            # The pointwise probe itself closes the proof, with no
+            # further question. The session returns the line “shown”.
+            'order': ('t each', '''fn fill(out: &out [u8; 4])
+    ensures out == [i for i in 0..4] stack(0)
+{
+    out[0] := 0
+    out[1] := 1
+    out[2] := 2
+    out[3] := 3
+}
+extern "C" fn order(out: &out [u8; 4])
+    ensures out == [if i == 0 { 0 } else { i } for i in 0..4] stack(32)
+{
+    fill(out)
+}
+'''),
+            'bound': ('k ', '''spec fn pick(x: &[u32; 4], a: nat, b: nat) -> [u32; 4] {
+    if a + b < 10 { [x[0], x[1], x[2], x[3]] } else { [0, 0, 0, 0] }
+}
+extern "C" fn bound(x: &mut [u32; 4] ~> [u32; 4], a: u32, b: u32)
+    requires a < 5, b < 6
+    ensures x == pick(old(x), a, b) stack(0)
+{
+    let v: u32x4 = x.u32x4(0)
+    x.u32x4(0) := v
+}
+'''),
+        }
+        # Subtraction needs the wrap immediately. Addition first proves
+        # a lower bound and must go back before that proof to use it.
+        for fn, op in [('minus', '-%'), ('plus', '+%')]:
+            probes[fn] = ('t wrap', f'''extern "C" fn {fn}(x: u64, y: u64) -> u64
+    ensures result == x {op} y stack(0)
+{{ return x {op} y }}
+''')
+        ask = session.Session.ask
+
+        def once(q, lines):
+            body = tuple(lines)
+            self.assertNotEqual(previous.get(q), body, fn)
+            previous[q] = body
+            return ask(q, lines)
+
+        for arch in ('x86_64', 'arm64'):
+            for fn, (marker, source) in probes.items():
+                with self.subTest(arch=arch, fn=fn), tempfile.TemporaryDirectory() as td, \
+                     patch.dict(os.environ, ODE_PROOF_CACHE='0'), patch.object(session.Session, 'ask', once):
+                    previous = {}
+                    path = Path(td)
+                    save(path/'p.ode', source)
+                    self.assertEqual(pack(path, fn, arch)['verdict'], 'shown')
+                    self.assertTrue(previous)
+                    self.assertTrue(any(line.startswith(marker) for line in read(path/'p.proof').decode().splitlines()))
+
+    def test_failure_json_without_search(self):
+        changed = sources()['changed']
+        for arch in ('x86_64', 'arm64'):
+            for body in (changed, changed.replace('return (a + b) & 1', 'return 0')):
+                with self.subTest(arch=arch, original=body == changed), tempfile.TemporaryDirectory() as td, \
+                     patch.dict(os.environ, ODE_PROOF_CACHE='0'):
+                    path = Path(td)
+                    report = cli(path, body, arch, 1)
+                    del report['search']
+                    self.assertEqual(cli(path, body, arch, 1, search=False), report)
 
     def test_quick_spec_limit_is_a_question_for_the_full_pass(self):
         from two_roles import TIED

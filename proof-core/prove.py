@@ -1458,14 +1458,15 @@ class Prover:
                 break
             if not (cut > 0 and proof[cut - 1].startswith(("r ", "s "))):
                 cand = proof[:cut] + ["t each"]
-                ans = self.ask(cand)
-                if ans == "shown" or ans.startswith("need "):
+                ans = parse_reply(self.ask(cand))
+                if ans.is_shown or ans.is_need():
                     self.tried_each_cuts.add(cut)
                     saved_budgets = self.spec_budgets
                     self.spec_budgets = (1, 2, 4)
                     try:
                         with self.speculative() as ok:
-                            done = self.solve(cand, allow_split=allow_split, split_depth=split_depth, in_spec=False)
+                            done = self._solve_from(cand, ans, allow_split=allow_split,
+                                                    split_depth=split_depth)
                             if done is not None:
                                 ok[0] = True
                                 return done
@@ -1848,23 +1849,21 @@ class Prover:
                             with open(self.out, "w") as f: f.write("\n".join(self.lines + proof) + "\n")
                             fail_pc, _, _ = locate(self.statement, self.out)
                         if fail_pc is not None and fail_pc in self.wrap_pcs:
-                            _bad_wrap = ("is expected", "proof ended", "not read")
-                            nxt_r = parse_reply(self.ask(proof + ["t wrap"]))
-                            if nxt_r.raw != said and not (nxt_r.is_refused and any(b in nxt_r.raw for b in _bad_wrap)):
-                                proof = proof + ["t wrap"]
-                                last_entail_pc = None
-                                last_entail_pos = None
-                                continue
-                            # If Goal 1 (`r >= 0`) of `inRange` was non-plain and appended an `r..q`
-                            # block at this same `fail_pc`, unwind it so `takeWrapIf` sees `t wrap`!
+                            # If we proved the lower bound here before finding that the
+                            # upper bound fails, also try the wrap before that proof.
+                            prefixes = [proof]
                             if last_entail_pc == fail_pc and last_entail_pos is not None:
-                                base = proof[:last_entail_pos]
-                                nxt_r2 = parse_reply(self.ask(base + ["t wrap"]))
-                                if nxt_r2.raw != said and not (nxt_r2.is_refused and any(b in nxt_r2.raw for b in _bad_wrap)):
-                                    proof = base + ["t wrap"]
-                                    last_entail_pc = None
-                                    last_entail_pos = None
-                                    continue
+                                prefixes.append(proof[:last_entail_pos])
+                            bad_wrap = ("is expected", "proof ended", "not read")
+                            for prefix in prefixes:
+                                trial = prefix + ["t wrap"]
+                                answer = parse_reply(self.ask(trial))
+                                if answer.raw != said and not (answer.is_refused and any(b in answer.raw for b in bad_wrap)):
+                                    proof, next_rep = trial, answer
+                                    last_entail_pc = last_entail_pos = None
+                                    break
+                            if next_rep is not None:
+                                continue
                     self.fail(proof, said, in_spec=in_spec); return None
                 if what == "entail" and fail_pc is not None and fail_pc in self.wrap_pcs:
                     last_entail_pc = fail_pc
@@ -1942,11 +1941,12 @@ class Prover:
                             if cut > 0 and proof[cut - 1].startswith(("r ", "s ")):
                                 continue
                             cand = proof[:cut] + ["t split", "k " + split_row]
-                            ans = self.ask(cand)
-                            if ans != said and (ans == "shown" or ans.startswith("need ")):
+                            ans = parse_reply(self.ask(cand))
+                            if ans.raw != said and (ans.is_shown or ans.is_need()):
                                 self.split_tries += 1
                                 with self.speculative() as ok:
-                                    done = self.solve(cand, allow_split=allow_split, split_depth=split_depth + 1, in_spec=in_spec)
+                                    done = self._solve_from(cand, ans, allow_split=allow_split,
+                                                            split_depth=split_depth + 1, in_spec=in_spec)
                                     if done is not None:
                                         ok[0] = True
                                         return done
@@ -1960,7 +1960,6 @@ class Prover:
                     self.fail(proof, said, in_spec=in_spec)
                     return None
             elif what == "know":                               # rows of which one may be worth giving here: the first that has a proof
-                found = None
                 for g, raw_g in zip(goals, raw_goals):
                     if not g.c or any(f.c == g.c and f.k <= g.k for f in facts): continue        # (a fact says it at once)
                     if refutation(facts + [negation(g)]) is None: continue
@@ -1973,11 +1972,10 @@ class Prover:
                         trial = proof + ["t next"] * passed + ["k " + dense_row]
                         ans_rep = parse_reply(self.ask(trial))
                         if ans_rep.is_need("entail") and raw_g in ans_rep.raw_goals and ans_rep.raw_facts == rep.raw_facts:
-                            found = trial
+                            proof, next_rep = trial, ans_rep
                             break
                     break
-                if found is None: self.fail(proof, said); return None
-                proof = found
+                if next_rep is None: self.fail(proof, said); return None
             elif what == "samebyte":                           # pairs (v_k, o - o'_k): unify readByte with an already-read byte at equal offset
                 proof = proof + [_answer_samebyte(facts, goals)]
             elif what == "shift":                              # a shift to the left: is the number shown to lose no bit, or is only its low part kept
@@ -2024,15 +2022,13 @@ class Prover:
                             hot.add(count - 1)
                         pairs = [(a, b) for a, b in pairs if a in hot or b in hot]
                         pairs.sort(key=lambda ab: (ab[0] + ab[1], ab[1]), reverse=True)
-                    p_same = None
                     for ci_k, cj_k in pairs:
                         p_try_s = proof + [f"t same {ci_k * 256 + cj_k}"]
                         same_res = self._drain_need_same(p_try_s, parse_reply(self.ask(p_try_s)), quick=False)
                         if same_res is not None:
-                            p_same = same_res[0]
-                            proof = p_same
+                            proof, next_rep = same_res
                             break
-                    if p_same is not None and proof is p_same:
+                    if next_rep is not None:
                         if opened == 0 and self.spec_max_open < self.spec_budgets[-1]:
                             self.spec_max_open = self.spec_budgets[-1]
                         continue
@@ -2288,7 +2284,8 @@ class Prover:
                             # Spec goal closed (or moved past `spec` to next instruction)!
                             self.spec_fuel_hit = False
                             closed_spec = not (nxt_rep.is_need("spec") or nxt_rep.is_need("held") or nxt_rep.is_need("samebyte"))
-                            done = self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=(not closed_spec))
+                            done = self._solve_from(p_try, nxt_rep, allow_split=allow_split,
+                                                    split_depth=split_depth, in_spec=not closed_spec)
                             if done is not None: return done
                             if self.spec_fuel_hit:
                                 any_cands_fuel = True

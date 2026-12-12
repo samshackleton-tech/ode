@@ -49,6 +49,7 @@ def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
             p = os.path.join(td, f"{fn_name}.ode")
             with open(p, "w", encoding="utf-8") as f:
                 f.write(src)
+            search = {} if require_each else None
             res = ode_audit.pack_verified(
                 p,
                 out_obj=os.path.join(td, "t.o"),
@@ -56,6 +57,7 @@ def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
                 fn_name=fn_name,
                 target=target,
                 verifier=VERIFIER,
+                search=search,
             )
             assert res.get("verdict") == "shown", f"{fn_name} ({target}): {res}"
             vmap = res.get("verifiers") or {}
@@ -67,6 +69,9 @@ def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
             if require_each:
                 with open(os.path.join(td, 't.proof')) as proof:
                     assert 't each' in proof.read().splitlines(), (fn_name, target)
+                probes = [e for t in search[sym]['attempts'] for e in t['events']
+                          if e['end'] == 't each' and e['reply'] != 'probe stopped']
+                assert len(probes) == 1, (fn_name, target, probes)
             ids[target] = sym
             results[target] = res
     if check_same_id:
@@ -1603,7 +1608,7 @@ extern "C" fn trunk_frame_run_across_join(s: &[trace u8]) -> trace u64
 }
 """
         for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop", "chain_status_len", "range_equiv_per_field_loop", "range_equiv_hetero_struct", "fwd_alias_wrapper", "trunk_frame_run_across_join"):
-            with self.subTest(entry=entry):
+            with self.subTest(entry=entry), patch.dict(os.environ, ODE_PROOF_CACHE='0'):
                 _pack_both(src, entry, require_each=entry in ('range_equiv_per_field_loop', 'range_equiv_hetero_struct'))
 
     def test_16_pilot_c318_postmortem_fixes(self):

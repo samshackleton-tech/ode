@@ -2977,20 +2977,22 @@ def main(argv=None):
                 exc.also_failures, target=exc.target, spec_text=exc.spec_text,
             )
             report = '\n'.join(s for s in (diag, exc.extra_note, also_txt) if s)
+            counterexample = exc.reason.startswith('refused with a proof:')
+            if args.json:
+                reason, site = _parse_obligation_meta(exc.reason)
+                if arith and arith['kind'] in ('compare', 'below'):
+                    # A comparison is a question, not a demand for one particular inequality.
+                    labels = _var_labels(exc.target, exc.info, exc.contract)
+                    arith['goals'] = [_fmt_lin_expr(row, labels) + ' versus 0' for row in arith['raw_goals']]
+                selected = dict(function=exc.fn_sym, pc=exc.pc, site=site,
+                                request=reason.partition('\n')[0], arithmetic=arith,
+                                spec=parse_spec_need(reason))
+                result = {} if search is None else dict(search=search)
+                result.update(diagnostic=report, selected=selected,
+                              verdict='refused with a proof' if counterexample else 'no proof found')
+                print(json.dumps(result))
+                return 1
             if search is not None:
-                counterexample = exc.reason.startswith('refused with a proof:')
-                if args.json:
-                    reason, site = _parse_obligation_meta(exc.reason)
-                    if arith and arith['kind'] in ('compare', 'below'):
-                        # A comparison is a question, not a demand for one particular inequality.
-                        labels = _var_labels(exc.target, exc.info, exc.contract)
-                        arith['goals'] = [_fmt_lin_expr(row, labels) + ' versus 0' for row in arith['raw_goals']]
-                    selected = dict(function=exc.fn_sym, pc=exc.pc, site=site,
-                                    request=reason.partition('\n')[0], arithmetic=arith,
-                                    spec=parse_spec_need(reason))
-                    print(json.dumps(dict(search=search, diagnostic=report, selected=selected,
-                                          verdict='refused with a proof' if counterexample else 'no proof found')))
-                    return 1
                 print(format_search(search, exc.fn_sym))
                 if not counterexample:
                     print('Selected diagnostic (not necessarily the final probe):')
