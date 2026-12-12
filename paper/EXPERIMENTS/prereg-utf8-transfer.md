@@ -1,0 +1,17 @@
+# Is the current answer the state?
+
+Base `f1c0723`. A [live checksum](results-machine-relay.md) can be transferred by asking for the answer, starting a new service and entering that byte. Try a service where the answer deliberately leaves something out. This is a mathematical study in Lean. It does not reuse an earlier validator implementation or propose a language feature.
+
+## Agreement
+
+Start with the empty string. Feed one arbitrary byte at a time. Ask: **does the entire sequence so far form a complete, well-formed UTF-8 string?** An empty string passes. A partial character fails at this instant, but later bytes may complete it. A malformed sequence cannot be repaired by appending bytes. A query does not change the state. It returns only yes or no. Use [Unicode 17.0, D92 and Table 3-7](https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/#G27506), also given as a grammar in [RFC 3629 §4](https://www.rfc-editor.org/rfc/rfc3629.txt). No normalization, decoding to scalar values, error recovery or special handling of a byte order mark.
+
+The session is exclusive, sequential, deterministic and total. The client may choose later operations from earlier replies. A transfer must preserve the answer on every possible continuation. A receiver has no source of information about the prefix other than the message. Distinguish the minimum content of a message from the sender’s ability to obtain it.
+
+## Commitments
+
+1. Before constructing a validator, freeze the byte grammar and a general argument for a service with inputs and a query result. Two prefixes are equivalent when every suffix gives the same result on both. This is the right congruence used in the Myhill–Nerode theorem. Check that it covers adaptive callers as well as fixed suffixes. Characterize messages that suffice, messages with no surplus distinctions and the special case of sending just the current answer. Distinguish existence of a mathematical decoder from an algorithm for computing one.
+2. Predict **nine** equivalence classes for UTF-8: complete, permanently malformed, needing one, two or three ordinary continuation bytes, and the special second-byte cases after `E0`, `ED`, `F0`, `F4`. Derive these from the grammar; prove sufficiency for all lengths and necessity by distinguishing suffixes. Send one of nine values and give a representative prefix to restart a fresh implementation, without assuming a common memory layout. Compare all single-byte transitions and boundary cases with an independent implementation. Show that any smaller message alphabet is insufficient.
+3. A late sender gets the live service but no retained prefix, other record or storage access. It may query and feed test bytes adaptively, even destroying the original session. Can it recover the message? Predict **no** for one such session: compare `E0`, `ED` and a permanently malformed prefix. Predict **yes** given two independent sessions at the same prefix. Try feeding `80 80 80` to one and `A0 80 80` to the other, asking at selected lengths. Do not assume a right to copy storage, reset to the old prefix or create a second session in the one-session test.
+
+Inspect axiom reports, deliberately change promises and proofs and record the first failure of each claim that misses. No proof-budget changes, workarounds, live model trials, changes to machine semantics or new contract identities. The scope here is the information needed for the agreement, not memory permissions, hardware or a wire format.
