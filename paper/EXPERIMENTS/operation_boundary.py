@@ -17,6 +17,7 @@ from ladder_argument import lines, observe, verify_prefix
 from ladder_continuation import LIMIT, Script, current_step, finish, inputs
 from swap_carrier import CORRECTED_ID, ENTRY
 import prove
+import session
 
 
 class Stop(Exception):
@@ -64,7 +65,6 @@ class Boundary:
         self.names = names
         self.selected = Counter()
         self.stats = Counter()
-        self.rival = None
 
     def prepare(self, s):
         """Keep the arguments symbolically to see which calls produced
@@ -103,38 +103,44 @@ class Boundary:
             self.selected[op] += 1
             s.take(plan, preview)
 
+    def candidates(self, s):
+        accepted = []
+        for k in s.r.held_matches:
+            self.stats['trials'] += 1
+            answer = s.query(f't held {k}')
+            if answer.is_need('same') or answer.is_held_mismatch:
+                self.stats['set aside'] += 1
+            elif answer.is_need('spec') or answer.is_need('held'):
+                accepted.append((k, answer))
+            else:
+                raise Stop('new question after a candidate: ' + answer.raw[:80])
+        return accepted
+
     def match(self, s):
         """Use only a unique immediate match. A mere candidate that asks
         for equality of two more numbers is not an immediate match."""
         while s.r.is_need('held'):
-            accepted, rejected = [], []
-            for k in s.r.held_matches:
-                self.stats['trials'] += 1
-                answer = s.query(f't held {k}')
-                if answer.is_need('same') or answer.is_held_mismatch:
-                    rejected.append(k)
-                elif answer.is_need('spec') or answer.is_need('held'):
-                    accepted.append((k, answer))
-                else:
-                    raise Stop('new question after a candidate: ' + answer.raw[:80])
-            self.stats['set aside'] += len(rejected)
+            accepted = self.candidates(s)
             if len(accepted) > 1:
                 raise Stop('several immediate matches')
             if accepted:
                 k, answer = accepted[0]
-                if rejected and self.rival is None:
-                    self.rival = (len(s.body), rejected[0])
                 s.take([f't held {k}'], answer)
             else:
                 answer = s.query('t open')
                 if not (answer.is_need('spec') or answer.is_need('held')):
                     raise Stop('after opening: ' + answer.raw.splitlines()[0] + ' ' + str(answer.raw_goals[:1]))
+                # Preparation introduces values. Matching may expose an
+                # equality but must not start another scalar calculation.
+                values = answer.count if answer.is_need('held') else answer.held
+                if values > s.r.count:
+                    raise Stop(f'matching introduced a value ({s.r.count} to {values})')
                 self.stats['openings'] += 1
                 s.take(['t open'], answer)
 
 
-def build(st, head, start, boundary, shift):
-    s = Script(st, 'h16', head, start, LIMIT)
+def build(s, boundary, shift):
+    phase = 'entry'
     try:
         s.ask()
         for phase in (10, 11, 12, 2, 3, 4, 5, 6, 7, 8, 9):
@@ -157,9 +163,22 @@ def build(st, head, start, boundary, shift):
     except Stop as e:
         raise Stop(f'phase {phase}: {e}') from e
     finally:
-        s.q.close()
         print(s.asks, 'requests', dict(boundary.stats), 'exposed', dict(boundary.selected))
+        s.q.close()
     return s.body
+
+
+def rival(q, body, start):
+    """Find a real missing equality after discovery, not just any refusal."""
+    for i in range(start, len(body)):
+        if body[i].startswith('t held '):
+            r = prove.parse_reply(q.ask(body[:i]))
+            assert r.is_need('held')
+            for k in r.held_matches:
+                tag = f't held {k}'
+                if tag != body[i] and prove.parse_reply(q.ask(body[:i] + [tag])).is_need('same'):
+                    return i, tag
+    raise AssertionError('control needs a candidate requiring an argument equality')
 
 
 def run(prep, certificate, out, names, shift):
@@ -167,7 +186,11 @@ def run(prep, certificate, out, names, shift):
     assert canon['contract_id'] == CORRECTED_ID
     boundary = Boundary(resolve(canon, names))
     st, head, start = inputs(prep)
-    body = build(st, head, start, boundary, shift)
+    body = build(Script(st, 'h16', head, start, LIMIT), boundary, shift)
+    replay(prep, certificate, out, st, head, start, body, shift)
+
+
+def replay(prep, certificate, out, st, head, start, body, shift):
     verify_prefix(st, 'h17', head + body, out/'through16.proof', 'shown')
 
     # Only now read the hand certificate. Require the same entry declarations
@@ -189,11 +212,14 @@ def run(prep, certificate, out, names, shift):
           'BLAKE3', ode_canon.blake3_b32(read(proof)), flush=True)
 
     # Deliberately use a rival that the advice named as a possible match.
-    i, rival = boundary.rival
+    q = session.Session(str(st), head, 'h16', only=True)
+    try:
+        i, tag = rival(q, body, len(start))
+    finally:
+        q.close()
     bad = out/'rival.proof'
     wrong = body.copy()
-    assert wrong[i].startswith('t held ') and wrong[i] != f't held {rival}'
-    wrong[i] = f't held {rival}'
+    wrong[i] = tag
     emit(bad, wrong)
     failure = check(obj, bad, CORRECTED_ID, {'odeverify': 'a proof of arithmetic is expected',
                                              'verify2': 'expected arithmetic proof for negated goal'})
