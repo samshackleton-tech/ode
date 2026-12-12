@@ -8,6 +8,7 @@ does (cross.py), and a table with one row changed is found out.
     python3 test_arm64.py"""
 from pathlib import Path
 import importlib.util, os, platform, random, re, shutil, subprocess, sys, tempfile, unittest
+import json
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "core")]
@@ -24,9 +25,14 @@ def _load_local(mod_name, path):
 cross = _load_local("_arm64_cross", HERE / "cross.py")
 
 ARM = platform.machine() in ("arm64", "aarch64")
+ROWS = 76
+BRANCHES = {"b": "b", "b_eq": "b.eq", "b_ne": "b.ne", "b_hs": "b.hs", "b_lo": "b.lo", "b_hi": "b.hi", "b_ls": "b.ls"}
+CONTROL_FLOW = [*BRANCHES, "bl", "ret"]
+
 # A row changed, and whether the processor then differs from it ("differs") or only the assembler's word ("word").
 CHANGED = [("add is sub", "| D = add64(S, P)", "| D = sub64(S, P)", "differs"),
            ("the immediate is added twice", "| D = add64(S, I)", "| D = add64(add64(S, I), I)", "differs"),
+           ("mul is add", "| D = mul64(S, P)", "| D = add64(S, P)", "differs"),
            ("ldr64 reads four bytes", "| D = mem64(B, N)", "| D = mem32(B, N)", "differs"),
            ("str32 stores eight bytes", "| mem32(B, N) = low32(S)", "| mem64(B, N) = S", "differs"),
            ("the displacement of ldr32 counts in eights", "nnnnnnnnnnnn BBBBB DDDDD ; N=n*4", "nnnnnnnnnnnn BBBBB DDDDD ; N=n*8", "differs"),
@@ -77,8 +83,9 @@ class Words(unittest.TestCase):
         cls.ways = word.ways(cls.rows)
 
     def test_the_table_is_read(self):
-        self.assertEqual(len(self.rows), 76)
-        self.assertEqual(len(self.ways), 76)
+        self.assertEqual(len(self.rows), ROWS)
+        self.assertEqual(len(self.ways), ROWS)
+        self.assertEqual([row.name for row in self.rows if row.asm == "-"], CONTROL_FLOW)
 
     def test_standalone_package_has_no_ode_verifier_dependencies(self):
         """`arm64/` is an independent AArch64 ISA package: no code file here may import
@@ -165,16 +172,15 @@ class Words(unittest.TestCase):
         """On any machine: clang assembles for AArch64 whatever it runs on."""
         rng = random.Random(3)
         lines, want = [], []
-        br_op = {"b": "b", "b_eq": "b.eq", "b_ne": "b.ne", "b_hs": "b.hs", "b_lo": "b.lo", "b_hi": "b.hi", "b_ls": "b.ls"}
         for row in self.rows:
             way = next(w for w in self.ways if w.row is row)
             for k_i in range(50):
                 if row.asm == "-":
-                    if row.name in br_op:
+                    if row.name in BRANCHES:
                         # Alternate backward (-4 * (k_i % 5)) and forward (+4 * (1 + k_i % 5)) relative offsets
                         delta = (-4 * (k_i % 5)) if (k_i % 2 == 0) else (4 * (1 + k_i % 5))
                         sign = "+" if delta >= 0 else ""
-                        text, bind = f"{br_op[row.name]} .{sign}{delta}", {"I": delta}
+                        text, bind = f"{BRANCHES[row.name]} .{sign}{delta}", {"I": delta}
                     else:
                         text, bind = {"bl": "bl there", "ret": "ret"}[row.name], ({"I": 0} if row.name == "bl" else {})
                 else: bind, text = cross.instance(row, rng)
@@ -207,28 +213,38 @@ class Processor(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "changed.tab"
             path.write_text(text)
-            r = subprocess.run([sys.executable, str(HERE / "cross.py"), "--cases", str(cases), "--table", str(path), "--work", d], capture_output=True, text=True)
-        return r.returncode, r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-300:]
+            report = Path(d) / "summary.json"
+            r = subprocess.run([sys.executable, str(HERE / "cross.py"), "--cases", str(cases),
+                                "--table", str(path), "--work", d, "--out", str(report)],
+                               capture_output=True, text=True)
+            # A failed build or a partial run is not evidence against a changed row.
+            self.assertTrue(report.is_file(), r.stderr[-300:])
+            summary = json.loads(report.read_text())
+        rows = ROWS - len(CONTROL_FLOW)
+        self.assertEqual(summary["rows not run"], CONTROL_FLOW)
+        self.assertEqual(summary["rows run"], rows)
+        self.assertEqual(summary["instances"], 2 * cases * rows)
+        return r.returncode, summary
 
     def test_every_row_is_what_the_processor_does(self):
-        code, last = self.cross(Path(word.TABLE).read_text(), 100)
-        self.assertEqual(code, 0, last)
-        self.assertIn("66 rows, each as the assembler writes it and as the table writes it, 13200 instances: 0 differ from this processor", last)
-        self.assertIn("0 of the assembler's words are not the table's; 9 rows are not run: b, b_eq, b_ne, b_hs, b_lo, b_hi, b_ls, bl, ret", last)
-        faults = int(re.search(r"; (\d+) are faults, as the row says", last).group(1))
-        self.assertGreater(faults, 50)            # (the two rows whose base is the stack pointer, where it is no multiple of 16)
+        code, summary = self.cross(Path(word.TABLE).read_text(), 100)
+        self.assertEqual(code, 0, summary)
+        self.assertEqual(summary["differ from the processor"], 0)
+        self.assertEqual(summary["another word than the table writes"], 0)
+        self.assertGreater(summary["faults, as the row says"], 50)
 
     def test_a_changed_row_is_found_out(self):
         base = Path(word.TABLE).read_text()
         for what, old, new, how in CHANGED:
             with self.subTest(what=what):
-                self.assertEqual(base.count(old), 1 if "nnnn" not in old else 1, old)
-                code, last = self.cross(base.replace(old, new), 20)
-                self.assertEqual(code, 1, last)
-                if how == "differs": self.assertNotIn(": 0 differ from this processor", last)
+                self.assertEqual(base.count(old), 1, old)
+                code, summary = self.cross(base.replace(old, new), 20)
+                self.assertEqual(code, 1, summary)
+                if how == "differs":
+                    self.assertGreater(summary["differ from the processor"], 0)
                 else:
-                    self.assertIn(": 0 differ from this processor", last)
-                    self.assertNotIn("; 0 of the assembler's words are not the table's", last)
+                    self.assertEqual(summary["differ from the processor"], 0)
+                    self.assertGreater(summary["another word than the table writes"], 0)
 
 
 if __name__ == "__main__": unittest.main()
