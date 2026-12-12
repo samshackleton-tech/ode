@@ -1,0 +1,172 @@
+"""Test two insertion searches in local copies of the ordinary producer.
+
+    python3 paper/EXPERIMENTS/comparison_placement.py NEW_DIRECTORY
+
+Build the normal tools at the revision of the results first. Each variant
+has its own tool directory; both final verifiers are the ordinary binaries.
+"""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+from comparison_cases import IDS, MISSING
+from contract_evidence import CORE, HERE, ROOT, check, read, save
+from proof_choice import ARITH, prepare, sources
+import ode_proof_view
+
+MODES = ('original', 'previous', 'cursor')
+EXPECTED = dict(IDS,
+    keep_left='5h6k4wzoqttpegqmdf3swx3a3q4klupccegfot7cooqziold4ova',
+    inline_change='cofw2iv5xlpp2udtxpot4owwftdnaaeftq37ake4ssyqeq4bztxa',
+    parity='36spvpuagmurbpyejd55rxubyyuhbvjhcch77ktmyuqb5avwecka',
+    before_return='owfnd25qj3s4zh3lbugr4o7n2phdpar5dxgxleb6lposgkhmvfsq')
+
+# Keep each question's existing order of tests. In a three-way comparison
+# we already asked whether d >= 0 before we tried to prove equality.
+BOTH = '''            elif what in ("below", "compare"):
+                d = goals[0]
+                three = what == "compare"
+                nonneg = three and refutation(facts + [negation(d)])
+                if nonneg and refutation(facts + [negation(-d)]): proof = proof + ["t eq"]
+                elif refutation(facts + [d]): proof = proof + ["t lt"]
+                elif not three and refutation(facts + [negation(d)]): proof = proof + ["t ge"]
+                elif three and refutation(facts + [-d]): proof = proof + ["t gt"]
+                else:
+                    self.saw_undecided_order = True
+                    if nonneg:
+                        d = -d
+'''
+
+
+def producer(mode):
+    raw = read(CORE/'prove.py')
+    assert sha256(raw).hexdigest() == '1e9f69c01394bcc5b34a68a52105d8b43b70935ebf2eb25b4cc4b26c4c566196'
+    text = raw.decode()
+    assert mode in MODES
+    if mode == 'original':
+        return text
+    start = text.index('            elif what == "below":')
+    common = text.index('                    split_row = row_text', start)
+    other = text.index('            elif what == "compare":', common)
+    stop = text.index('            elif what == "spec":', other)
+    text = text[:start] + BOTH + text[common:other] + text[stop:]
+    text = text.replace('saw_undecided_below', 'saw_undecided_order')
+    assert text.count('saw_undecided_order') == 3
+    if mode == 'cursor':
+        before = 'for cut in range(len(proof) - 1, max(-1, len(proof) - 96), -1):'
+        assert text.count(before) == 1
+        text = text.replace(before, 'for cut in range(len(proof), max(-1, len(proof) - 95), -1):')
+    return text
+
+
+def isolate(folder, mode):
+    folder.mkdir(parents=True)
+    for package in ('core', 'arm64', 'kcheck', 'advice', 'lang', 'proof-core', 'std'):
+        (folder/package).mkdir()
+        for path in (ROOT/package).iterdir():
+            if path.is_file() and (path.suffix in ('.py', '.tab', '.json', '.ode', '.lean')
+                                   or path.name in ('lean-toolchain', 'lakefile.toml')):
+                shutil.copy2(path, folder/package/path.name)
+    for executable in ['.lake/build/bin/' + n for n in ('odeverify', 'odeprove', 'odespec')] + [
+            'verify2-rs/target/release/ode-verify2']:
+        dest = folder/'proof-core'/executable
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(CORE/executable, dest)
+        assert read(CORE/executable) == read(dest)
+    source = producer(mode)
+    save(folder/'proof-core/prove.py', source)
+    print(mode, 'producer SHA-256', sha256(source.encode()).hexdigest())
+
+
+def programs():
+    old = read(HERE/'prereg-comparison-cases.md').decode()
+    new = read(HERE/'prereg-comparison-placement.md').decode()
+    pieces = re.findall(r'```ode\n(.*?)```', old + '\n' + new, re.S)
+    return dict(sources(), **dict(zip(('low', 'distance', 'keep_left', 'inline_change',
+                                       'parity', 'before_return'), pieces, strict=True)))
+
+
+def freeze(folder):
+    for fn, source in programs().items():
+        for arch in ('x86_64', 'arm64'):
+            prepare(folder/fn/arch, fn, source, arch, EXPECTED[fn])
+
+
+def pack(tools, src, fn, arch, folder):
+    folder.mkdir(parents=True)
+    obj, proof = folder/'x.o', folder/'x.proof'
+    cmd = [sys.executable, 'lang/ode_tool.py', 'pack', str(src.resolve()), '--target', arch,
+           '--fn', fn, '--c-abi', '--verifier', 'both', '--out', str(obj.resolve()),
+           '--proof', str(proof.resolve()), '--show-search', '--json']
+    p = subprocess.run(cmd, cwd=tools, capture_output=True, text=True)
+    save(folder/'pack.json', p.stdout)
+    assert p.returncode in (0, 1), (p.returncode, p.stderr[:300])
+    result = json.loads(p.stdout)
+    assert result['verdict'] == ('shown' if p.returncode == 0 else 'no proof found')
+    return obj, proof, result
+
+
+def summary(result):
+    trials = [a for record in result['search'].values() for a in record['attempts']]
+    assert all(len(a['events']) == a['queries'] for a in trials)
+    probes = [e for a in trials for e in a['events'] if e['end'] == 't split']
+    queries, trim, units = [sum(a[k] for a in trials) for k in ('queries', 'trim_queries', 'solver_units')]
+    return dict(discovery=queries-trim, trim=trim, units=units, splits=len(probes),
+                stopped=sum(e['reply'] == 'probe stopped' for e in probes))
+
+
+def examine(obj, proof, cid, negative):
+    report = check(obj, proof, cid)
+    view = ode_proof_view.inspect(obj, proof, expect=cid)
+    part, = view['functions']
+    assert not part['other_splits'] and report['verdict'] == view['verdict'] == 'shown'
+    pcs = [tree['pc'] for tree in part['cases']]
+    if negative:
+        # Delete only the first division. Preserve all other decisions.
+        rows = read(proof).decode().splitlines()
+        i = part['split_lines'][0] - 1
+        assert rows[i] == 't split' and rows[i+1].startswith('k ')
+        damaged = proof.with_name('missing.proof')
+        save(damaged, '\n'.join(rows[:i] + rows[i+2:]) + '\n')
+        reason = ARITH if cid == EXPECTED['inline_change'] else MISSING
+        rejected = check(obj, damaged, cid, reason)
+        save(damaged.with_suffix('.json'), json.dumps(rejected['verifiers']))
+    return len(read(proof)), pcs, part['split_lines']
+
+
+def compare(folder):
+    for fn in programs():
+        for arch in ('x86_64', 'arm64'):
+            src = folder/'inputs'/fn/arch/(fn+'.ode')
+            for mode in MODES:
+                obj, pf, result = pack(folder/'tools'/mode, src, fn, arch, folder/mode/fn/arch)
+                assert read(obj) == read(src.with_suffix('.o'))
+                if mode == 'original':
+                    original = result
+                if original['verdict'] == 'shown':
+                    assert result['verdict'] == 'shown'
+                    assert read(pf) == read(folder/'original'/fn/arch/'x.proof')
+                if result['verdict'] == 'shown':
+                    detail = examine(obj, pf, EXPECTED[fn], original['verdict'] != 'shown')
+                else:
+                    cut = result['selected']
+                    assert cut == original['selected']
+                    detail = cut['pc'], cut['request']
+                print(fn, arch, mode, result['verdict'], summary(result), detail, flush=True)
+
+
+if __name__ == '__main__':
+    if sys.flags.optimize or any(k.startswith('ODE_PROVE_') for k in os.environ):
+        raise SystemExit('Use standard budgets and Python assertions')
+    os.environ['ODE_PROOF_CACHE'] = '0'
+    out = Path(sys.argv[1]).resolve()
+    out.mkdir()
+    freeze(out/'inputs')
+    for key in MODES:
+        isolate(out/'tools'/key, key)
+    compare(out)
