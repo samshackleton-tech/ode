@@ -132,7 +132,8 @@ def apply_theorem(st, pf, symbol, controls=(), *, width=48, mismatch=None, slots
     for thm in ('red_value', 'meaning', 'wider', 'serialized', 'stored', 'from_verdict', 'fifth',
                 'supply', 'exact_domain', 'no_entry', 'returns', 'Run.proof', 'sample', 'uniform', 'witness',
                 'run_as', 'meets_at', 'placed_link', 'one_program', 'permissions', 'after_input',
-                'above', 'can_enter', 'five_domain', 'changed'):
+                'above', 'can_enter', 'five_domain', 'changed', 'completes', 'uniform_at',
+                'witness_at', 'same_number'):
         assert f"'Reduction.{thm}' depends on axioms: [propext, Classical.choice, Quot.sound]" in answers
     assert "'Reduction.domain_matters' does not depend on any axioms" in answers
     assert "'Reduction.numbered' depends on axioms: [propext]" in answers
@@ -150,11 +151,15 @@ def apply_theorem(st, pf, symbol, controls=(), *, width=48, mismatch=None, slots
     return reports, entries[0], observations
 
 
+def policy_line(permits_input):
+    return 'policy false permits-input true' if permits_input else 'policy true permits-input false'
+
+
 def trace(observations, wide, *, permits_input=False):
     """Compare five model samples. Only the original policy supports the trace argument."""
     require_assertions()
     policy, *samples = observations
-    assert policy == ('policy false permits-input true' if permits_input else 'policy true permits-input false')
+    assert policy == policy_line(permits_input)
     top = W - 1
     cases = [(0, 0, 0), (1, 0, 0), (0, 0, top), (P, 0, top), (2**255-1, top if wide else 7, top)]
     previous = None
@@ -167,6 +172,13 @@ def trace(observations, wide, *, permits_input=False):
         assert previous is None or previous == current
         previous = current
     return previous
+
+
+def allow_input(records, symbol):
+    depends = records.copy()
+    assert depends.count('hidden a1') == 1 and depends.index('hidden a1') > records.index('fn ' + symbol)
+    depends.remove('hidden a1')
+    return depends
 
 
 def check_entry(st, pf, records, symbol, wide):
@@ -185,9 +197,7 @@ def check_entry(st, pf, records, symbol, wide):
     reverse = records.copy()
     for i, j in zip(positions, reversed(positions)):
         reverse[i] = records[j]
-    depends = records.copy()
-    assert depends.count('hidden a1') == 1 and depends.index('hidden a1') > records.index('fn ' + symbol)
-    depends.remove('hidden a1')
+    depends = allow_input(records, symbol)
     with TemporaryDirectory() as td:
         for label, altered, expected in [
                 ('reverse', reverse, want), ('true', records + ['linpre 0'], want),

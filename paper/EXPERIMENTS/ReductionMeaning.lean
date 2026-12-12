@@ -903,8 +903,8 @@ termination_by fuel
 
 /-- Hold the addresses and initial trace fixed, not the data in the
 buffers, the scratch registers or the flags. The entry PC follows from pre. -/
-def Site (c : Contract) (s : State) : Prop :=
-  s.reg (src c) = 512 ∧ s.reg (dst c) = 1024 ∧ s.reg RSP = 2048 - c.slot ∧
+def Site (c : Contract) (out : Nat) (s : State) : Prop :=
+  s.reg (src c) = 512 ∧ s.reg (dst c) = out ∧ s.reg RSP = 2048 - c.slot ∧
   c.backTo s = 3072 ∧ s.data = (fun _ => 0) ∧ s.trace = []
 
 /-- For this signature, the trace may depend on the addresses, but not
@@ -913,10 +913,10 @@ def policy (job : Job) (name : String) : Bool :=
   atName job name fun c => c.hiddenAt (src c) && c.traceExprs.isEmpty
 
 section
-variable {c : Contract} {defs : List Def} {prog : Program} {a b : State}
+variable {c : Contract} {defs : List Def} {prog : Program} {a b : State} {width out : Nat}
 
-theorem agree (h : Layout c 48) (keep : c.hiddenAt (src c) = true) (none : c.traceExprs = [])
-    (pa : c.pre prog a) (pb : c.pre prog b) (sa : Site c a) (sb : Site c b) :
+theorem agree (h : Layout c width) (keep : c.hiddenAt (src c) = true) (none : c.traceExprs = [])
+    (pa : c.pre prog a) (pb : c.pre prog b) (sa : Site c out a) (sb : Site c out b) :
     c.traceAgree defs a b := by
   obtain ⟨read, fixed, clean, _⟩ := addressing h a
   obtain ⟨ia, oa, sp, back, data, past⟩ := sa
@@ -933,18 +933,19 @@ theorem agree (h : Layout c 48) (keep : c.hiddenAt (src c) = true) (none : c.tra
 
 /-- Contrast: if the input may show in the trace, agreement requires equal
 input values. This does not imply the instructions give different traces. -/
-theorem agreement_requires_input (h : Layout c 48) (showInput : c.hiddenAt (src c) = false)
+theorem agreement_requires_input (h : Layout c width) (showInput : c.hiddenAt (src c) = false)
     (same : c.traceAgree defs a b) : input a.mem (a.reg (src c)) = input b.mem (b.reg (src c)) := by
+  have room := h.2.2.2.2.1
   obtain ⟨read, _, clean, _⟩ := addressing h a
   obtain ⟨_, _, _, _, _, regs, region, _⟩ := same
   have addr := regs (src c) (by simp [clean])
-  have bytes := (region (src c) (.const 48) (by rw [read]; exact .head _) showInput).2
-  have word (i : Nat) (hi : i+8 ≤ 48) :
+  have bytes := (region (src c) (.const width) (by rw [read]; exact .head _) showInput).2
+  have word (i : Nat) (hi : i+8 ≤ 40) :
       load a.mem (a.reg (src c)+i) 8 = load b.mem (b.reg (src c)+i) 8 := by
     rw [← addr]
     apply load_same
     intro j lo high
-    have eq := bytes (j - a.reg (src c)) (by change _ < 48; omega)
+    have eq := bytes (j - a.reg (src c)) (by change _ < width; omega)
     rw [← addr, Nat.add_sub_of_le (by omega)] at eq
     exact eq
   unfold input
@@ -953,16 +954,34 @@ theorem agreement_requires_input (h : Layout c 48) (showInput : c.hiddenAt (src 
 
 end
 
+/-- One execution exists and every returning execution has the stated
+trace and result. The data address comes from the call, not its last state. -/
+def Completes (w : List Program) (defs : List Def) (c : Contract) (prog : Program)
+    (s : State) (out n : Nat) (events : List (Nat × Nat)) : Prop :=
+  (∃ t, EndsP w prog s.plain t) ∧ ∀ t, EndsP w prog s.plain t →
+    t.trace = events ∧ c.post defs s t ∧ load t.mem out 32 = n % (2^255-19)
+
+theorem completes {w defs c prog s out n events perm} (site : Site c out s)
+    (run : RunsPlain w perm prog (fun t => c.post defs s t ∧
+      load t.mem (s.reg (dst c)) 32 = n % (2^255-19)) s)
+    (agree : ∀ t, EndsP w prog s.plain t → t.trace = events) :
+    Completes w defs c prog s out n events := by
+  obtain ⟨t, _, done⟩ := returns run
+  refine ⟨⟨t.plain, done⟩, ?_⟩
+  intro last ended
+  obtain ⟨state, ⟨post, value⟩, rfl⟩ := runsPlain_endsP run ended
+  refine ⟨agree _ ended, post_plain rfl post, ?_⟩
+  rw [← site.2.1]
+  exact value
+
 /-- One event list for the whole domain. Existence of a state and of a
 run are both explicit. All runs from such a state must give the answer. -/
 def Common (job : Job) (c : Contract) (prog : Program) (wide : Bool)
     (events : List (Nat × Nat)) : Prop :=
   ∀ n z : Nat, n < 2^255 → z < limit wide →
-    (∃ s, Represents job c prog n z s ∧ Site c s) ∧
-    ∀ s, Represents job c prog n z s → Site c s →
-      (∃ t, EndsP (world job) prog s.plain t) ∧
-      ∀ t, EndsP (world job) prog s.plain t →
-        t.trace = events ∧ c.post job.defs s t ∧ load t.mem 1024 32 = n % (2^255-19)
+    (∃ s, Represents job c prog n z s ∧ Site c 1024 s) ∧
+    ∀ s, Represents job c prog n z s → Site c 1024 s →
+      Completes (world job) job.defs c prog s 1024 n events
 
 /-- Any completed execution on zero supplies the common trace. Such
 an execution exists without any assumption about a search budget. -/
@@ -986,7 +1005,7 @@ theorem uniform (job : Job) (name : String) (wide : Bool)
   cases whereAt
   have prepare (n z : Nat) (hn : n < 2^255) (hz : z < limit wide) :
       let s := start f.contract prog 1024 (digits n) z
-      Represents job f.contract prog n z s ∧ Site f.contract s := by
+      Represents job f.contract prog n z s ∧ Site f.contract 1024 s := by
     obtain ⟨ready, back⟩ := supply empty space fits layout caller hn hz
     exact ⟨ready, (pointers _ _).2, (pointers _ _).1, rfl, back, rfl, rfl⟩
   obtain ⟨zero, site₀⟩ := prepare 0 0 (by decide) (by unfold limit; split <;> decide)
@@ -996,24 +1015,19 @@ theorem uniform (job : Job) (name : String) (wide : Bool)
   · intro u first n z hn hz
     refine ⟨⟨_, prepare n z hn hz⟩, ?_⟩
     intro s valid site
-    have all := (result n z).2 s valid
-    obtain ⟨t, _, run⟩ := returns all
-    refine ⟨⟨t.plain, run⟩, ?_⟩
+    apply completes site ((result n z).2 s valid)
     intro last ended
-    have eq := equal _ _ valid.1 valid.2.1 valid.2.2.1 zero.1 zero.2.1 zero.2.2.1
+    exact equal _ _ valid.1 valid.2.1 valid.2.2.1 zero.1 zero.2.1 zero.2.2.1
       (agree layout quiet.1 quiet.2 valid.2.2.1 zero.2.2.1 site site₀) last u ended first
-    obtain ⟨state, ⟨post, value⟩, rfl⟩ := runsPlain_endsP all ended
-    refine ⟨eq, post_plain rfl post, ?_⟩
-    rw [← site.2.1]
-    exact value
 
 /-- Ask for one execution of the named function, using the chosen budget
 and machine choice. No verifier verdict follows from this computation. -/
-def observe (job : Job) (name : String) (n z choice fuel : Nat) : Option (State × Nat) :=
-  match job.fns.find? (fun f => f.name == name), findProgram (world job) name with
+def observe (job : Job) (w : List Program) (name : String) (out n z choice fuel : Nat) :
+    Option (State × Nat) :=
+  match job.fns.find? (fun f => f.name == name), findProgram w name with
   | some f, some prog =>
-    let s := start f.contract prog 1024 (digits n) z
-    (sample (world job) (fun _ => choice) prog s.plain fuel).map fun r => (r.state, r.left)
+    let s := start f.contract prog out (digits n) z
+    (sample w (fun _ => choice) prog s.plain fuel).map fun r => (r.state, r.left)
   | _, _ => none
 
 /-- If the computation on zero succeeds, its particular trace serves for
@@ -1021,7 +1035,7 @@ all inputs. This is where a concrete witness meets the universal claim. -/
 theorem witness {job : Job} {name : String} {wide : Bool} {choice fuel left : Nat} {t : State}
     (ok : verdictAll job.pieces job.defs job.fns = none)
     (test : admits job name wide = true) (quiet : policy job name = true)
-    (run : observe job name 0 0 choice fuel = some (t, left)) :
+    (run : observe job (world job) name 1024 0 0 choice fuel = some (t, left)) :
     ∃ f, job.fns.find? (fun g => g.name == name) = some f ∧
       ∃ prog, findProgram (world job) name = some prog ∧ prog.code = f.code ∧
         Common job f.contract prog wide t.trace := by
@@ -1248,7 +1262,8 @@ theorem five_domain (job : Job) (slots : List Slot) (name : String)
     (ok : verdictAll job.pieces job.defs job.fns = none)
     (test : admitsFive job slots name = true) :
     let w := imageAt job slots
-    Linked w job.fns ∧ ∃ f ∈ job.fns, f.name = name ∧ ∃ prog, findProgram w name = some prog ∧
+    Linked w job.fns ∧ ∃ f ∈ job.fns, f.name = name ∧
+      job.fns.find? (fun g => g.name == name) = some f ∧ ∃ prog, findProgram w name = some prog ∧
       prog.code = f.code ∧ (∀ s, Footprint job.pieces f.contract 40 s) ∧ ∀ n : Nat,
       ((∃ s, Entered job slots f.contract prog n s) ↔ n < 2^255) ∧
       (∀ out, Room 40 out → n < 2^255 →
@@ -1268,7 +1283,7 @@ theorem five_domain (job : Job) (slots : List Slot) (name : String)
   simp only [atName, pick, decide_eq_true_eq] at more
   simp only [covers, atName, pick, decide_eq_true_eq] at here
   have perms := permissions here.2 more empty
-  refine ⟨link, f, mem, same, prog, found, code, perms, ?_⟩
+  refine ⟨link, f, mem, same, pick, prog, found, code, perms, ?_⟩
   intro n
   have provide (out : Nat) (room : Room 40 out) (hn : n < 2^255) :
       let s := start f.contract prog out (digits n) 0
@@ -1307,7 +1322,7 @@ theorem changed (job : Job) (slots : List Slot) (name : String)
       ∃ s, Entered job slots f.contract prog 1 s ∧ s.reg (src f.contract) = 512 ∧
         s.reg (dst f.contract) = 552 ∧ load s.mem 552 32 = 0 ∧ (s.mem 552).val = 0 ∧
         (∃ t, EndsP w prog s.plain t) ∧ ∀ t, EndsP w prog s.plain t → (t.mem 552).val = 1 := by
-  obtain ⟨_, f, mem, same, prog, found, _, _, domain⟩ := five_domain job slots name ok test
+  obtain ⟨_, f, mem, same, _, prog, found, _, _, domain⟩ := five_domain job slots name ok test
   obtain ⟨_, supply, run⟩ := domain 1
   let s := start f.contract prog 552 (digits 1) 0
   obtain ⟨ready, _, _⟩ := supply 552 (by decide) (by decide)
@@ -1323,8 +1338,79 @@ theorem changed (job : Job) (slots : List Slot) (name : String)
   rw [dest, show 1 % (2^255-19) = 1 by decide] at value
   exact first_byte value (by decide)
 
+/-! ## A common trace at the recorded positions -/
+
+def CommonAt (job : Job) (slots : List Slot) (c : Contract) (prog : Program)
+    (out : Nat) (events : List (Nat × Nat)) : Prop :=
+  ∀ n, n < 2^255 →
+    (∃ s, Entered job slots c prog n s ∧ Site c out s) ∧
+    ∀ s, Entered job slots c prog n s → Site c out s →
+      Completes (imageAt job slots) job.defs c prog s out n events
+
+/-- Pick any representable number as the reference. A returning execution
+exists without a bound on instruction fetches. Its trace works for all
+permitted inputs, at this output address in this world. -/
+theorem uniform_at {job : Job} {slots : List Slot} {name : String} {out ref : Nat}
+    (ok : verdictAll job.pieces job.defs job.fns = none)
+    (test : admitsFive job slots name = true) (quiet : policy job name = true)
+    (room : Room 40 out) (href : ref < 2^255) :
+    let w := imageAt job slots
+    ∃ f, job.fns.find? (fun g => g.name == name) = some f ∧
+      ∃ prog, findProgram w name = some prog ∧ prog.code = f.code ∧
+        let origin := (start f.contract prog out (digits ref) 0).plain
+        (∃ t, EndsP w prog origin t) ∧
+        ∀ t, EndsP w prog origin t → CommonAt job slots f.contract prog out t.trace := by
+  obtain ⟨link, f, mem, same, pick, prog, found, code, _, domain⟩ := five_domain job slots name ok test
+  simp only [admitsFive, Bool.and_eq_true, covers, atName, pick, decide_eq_true_eq] at test
+  obtain ⟨⟨⟨_, _, layout⟩, _⟩, _⟩ := test
+  simp only [policy, atName, pick, Bool.and_eq_true, List.isEmpty_iff] at quiet
+  obtain ⟨q, lookup, equal⟩ := verify_all_trace _ _ _ _ link ok f mem
+  rw [same, found] at lookup
+  cases lookup
+  have prepare (n : Nat) (hn : n < 2^255) :
+      let s := start f.contract prog out (digits n) 0
+      Entered job slots f.contract prog n s ∧ Site f.contract out s := by
+    obtain ⟨ready, back, _⟩ := (domain n).2.1 out room hn
+    exact ⟨ready, (pointers _ _).2, (pointers _ _).1, rfl, back, rfl, rfl⟩
+  obtain ⟨entry₀, site₀⟩ := prepare ref href
+  refine ⟨f, pick, prog, found, code, ?_, ?_⟩
+  · obtain ⟨_, t, _, done⟩ := (domain ref).2.2 _ entry₀
+    exact ⟨t.plain, done⟩
+  · intro u first n hn
+    refine ⟨⟨_, prepare n hn⟩, ?_⟩
+    intro s valid site
+    apply completes site ((domain n).2.2 s valid).1
+    intro last ended
+    exact equal _ _ valid.1 valid.2.1 valid.2.2.1 entry₀.1 entry₀.2.1 entry₀.2.2.1
+      (agree layout quiet.1 quiet.2 valid.2.2.1 entry₀.2.2.1 site site₀) last u ended first
+
+/-- The observer supplies a particular event list, not a new verdict. -/
+theorem witness_at {job : Job} {slots : List Slot} {name : String} {out ref choice fuel left : Nat} {t : State}
+    (ok : verdictAll job.pieces job.defs job.fns = none)
+    (test : admitsFive job slots name = true) (quiet : policy job name = true)
+    (room : Room 40 out) (href : ref < 2^255)
+    (seen : observe job (imageAt job slots) name out ref 0 choice fuel = some (t, left)) :
+    ∃ f, job.fns.find? (fun g => g.name == name) = some f ∧
+      ∃ prog, findProgram (imageAt job slots) name = some prog ∧ prog.code = f.code ∧
+        CommonAt job slots f.contract prog out t.trace := by
+  obtain ⟨f, pick, prog, found, code, _, claim⟩ := uniform_at ok test quiet room href
+  simp only [observe, pick, found] at seen
+  obtain ⟨r, _, eq⟩ := Option.map_eq_some_iff.mp seen
+  cases eq
+  exact ⟨f, pick, prog, found, code, claim _ r.proof⟩
+
+theorem same_number {job : Job} {slots : List Slot} {c : Contract} {prog : Program} {n m : Nat} {s t : State}
+    (layout : Layout c 40) (showInput : c.hiddenAt (src c) = false)
+    (first : Entered job slots c prog n s) (second : Entered job slots c prog m t)
+    (same : c.traceAgree job.defs s t) : n = m := by
+  rw [← first.2.2.2, ← second.2.2.2, agreement_requires_input layout showInput same]
+
 end Reduction
 
+#print axioms Reduction.completes
+#print axioms Reduction.uniform_at
+#print axioms Reduction.witness_at
+#print axioms Reduction.same_number
 #print axioms Reduction.permissions
 #print axioms Reduction.after_input
 #print axioms Reduction.longer
@@ -1380,6 +1466,10 @@ private def report (job : Job) (name : String) (width : Nat) : IO Unit := do
 private def eventList (s : State) : String :=
   String.intercalate " " (s.trace.map fun e => s!"{e.1}:{e.2}")
 
+private def reportPolicy (job : Job) (name : String) : IO Unit := do
+  let showInput := atName job name fun c => !c.hiddenAt (src c)
+  IO.println s!"policy {policy job name} permits-input {showInput}"
+
 private def boundary (job : Job) (slots : List Slot) (name : String) : IO Unit := do
   let can := admitsFive job slots name
   IO.println s!"five {can} blocked {blocked job name}"
@@ -1387,30 +1477,32 @@ private def boundary (job : Job) (slots : List Slot) (name : String) : IO Unit :
   let w := imageAt job slots
   let some f := job.fns.find? (fun f => f.name == name) | throw (IO.userError "entry")
   let some prog := findProgram w name | throw (IO.userError "position")
+  reportPolicy job name
+  let top := W - 1
   for out in [1024, 552] do
-    let s := start f.contract prog out (digits 1) 0
-    let perm := f.contract.perm job.pieces s
-    let allowed (p : Nat → Bool) := ((List.range 8).filter (fun k => p (552+k))).length
-    let some r := sample w (fun _ => 0) prog s.plain 512 | throw (IO.userError "no boundary sample")
-    let t := r.state
-    let n := (input s.mem (s.reg (src f.contract))).number
-    IO.println (s!"boundary {out} {n} {load s.mem out 32} {load t.mem out 32} " ++
-      s!"{(s.mem 552).val} {(t.mem 552).val} {allowed perm.read} {allowed perm.write} " ++
-      s!"{r.left} {eventList t}")
+    for (n, u) in [(1, 0), (1, top), (0, 0), (p, top), (2^255-1, top)] do
+      let s := start f.contract prog out (digits n) 0
+      let perm := f.contract.perm job.pieces s
+      let allowed (p : Nat → Bool) := ((List.range 8).filter (fun k => p (552+k))).length
+      let some (t, left) := observe job w name out n 0 u 512
+        | throw (IO.userError "no boundary sample")
+      let actual := (input s.mem (s.reg (src f.contract))).number
+      IO.println (s!"boundary {out} {actual} {u} {load s.mem out 32} {load t.mem out 32} " ++
+        s!"{(s.mem 552).val} {(t.mem 552).val} {allowed perm.read} {allowed perm.write} " ++
+        s!"{left} {eventList t}")
 
 private def traces (job : Job) (name : String) (wide : Bool) : IO Unit := do
-  let showInput := atName job name fun c => !c.hiddenAt (src c)
-  IO.println s!"policy {policy job name} permits-input {showInput}"
+  reportPolicy job name
   let top := W - 1
   for (n, z, u) in [(0, 0, 0), (1, 0, 0), (0, 0, top), (p, 0, top), (2^255-1, limit wide - 1, top)] do
-    let some (t, left) := observe job name n z u 512
+    let some (t, left) := observe job (world job) name 1024 n z u 512
       | throw (IO.userError "no sample within 512 fetches")
     let count := (t.trace.filter fun e => e.2 == 0).length
     if count + left != 512 || count == 0 then throw (IO.userError "fetch count")
     if n == 0 && z == 0 && u == 0 then
-      let some (again, 0) := observe job name n z u count
+      let some (again, 0) := observe job (world job) name 1024 n z u count
         | throw (IO.userError "no sample at exact count")
-      if again.trace != t.trace || (observe job name n z u (count - 1)).isSome then
+      if again.trace != t.trace || (observe job (world job) name 1024 n z u (count - 1)).isSome then
         throw (IO.userError "wrong boundary or different trace")
     IO.println s!"sample {n} {z} {u} {load t.mem 1024 32} {count} {eventList t}"
 

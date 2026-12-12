@@ -9,8 +9,10 @@ Run the numerical comparison first. The hardware commands repeat the object
 checks and test only the jobs for the selected machine.
 """
 import argparse
+from collections import Counter
 from hashlib import sha256
 from itertools import product
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,12 +23,13 @@ from frame_prefix import trial_build
 from ladder_argument import lines
 import prove
 from reduction_component import OBJECTS, native
-from reduction_meaning import NO_MATCH, applications, apply_theorem, decode
+from reduction_meaning import NO_MATCH, P, W, allow_input, applications, apply_theorem, decode, policy_line
 from reduction_span import SHORT
 from reuse_arithmetic import no_search
 from two_entries import EXPORT, LOCAL, ORDER, calls, compare, layout, roles
 
 MATRIX = 'ef12fd3b2a71426a1b824a500b6c9571b9953f05411c212790a328d3589c6683'
+OBSERVATIONS = 'c57b29b181517fe69d86b0db229ccb677563266a367df1678cc7faab7b0992a6'
 
 
 def snapshot(build, out):
@@ -64,26 +67,27 @@ def checked(build, out):
     return ready
 
 
-def boundary(line, out, arch):
+def boundary(line, out, arch, n, choice):
     """Check one model observation. A trace event does not identify a read or a write."""
     require_assertions()
     kind, *fields = line.split()
     same = out == 552
     assert kind == 'boundary' and out in (1024, 552)
-    address, x, before, result, first, last, reads, writes, left = map(int, fields[:9])
-    assert (address, x, before, result) == (out, 1, 0, 1)
-    assert (first, last, reads, writes) == (0, int(same), 0, 8 if same else 0)
-    events = [tuple(map(int, e.split(':'))) for e in fields[9:]]
+    address, x, u, before, result, first, last, reads, writes, left = map(int, fields[:10])
+    assert (address, x, u, before, result) == (out, n, choice, 0, n % P)
+    assert (first, last, reads, writes) == (0, result % 256 if same else 0, 0, 8 if same else 0)
+    events = [tuple(map(int, e.split(':'))) for e in fields[10:]]
     sp, count = {'x86_64': (2040, 141), 'arm64': (2048, 153)}[arch]
-    assert sum(n == 0 for _, n in events) == count == 512-left
+    assert sum(size == 0 for _, size in events) == count == 512-left
     spans = [(512, 552), (out, out+32), (sp-256, 2048)]
-    for a, n in events:
-        if n:
-            assert n == 8 and any(lo <= a and a+n <= hi for lo, hi in spans)
-    hits = [(a, n) for a, n in events if n and a < 560 and a+n > 552]
+    for a, size in events:
+        if size:
+            assert size == 8 and any(lo <= a and a+size <= hi for lo, hi in spans)
+    hits = [(a, size) for a, size in events if size and a < 560 and a+size > 552]
     assert hits == ([(552, 8)] if same else [])
-    print('boundary', out, 'byte', first, 'to', last, 'readable bytes', reads,
-          'writable bytes', writes, 'events there', len(hits))
+    if (n, choice) == (1, 0):
+        print('boundary', out, 'byte', first, 'to', last, 'readable bytes', reads,
+              'writable bytes', writes, 'events there', len(hits))
     return events
 
 
@@ -110,7 +114,7 @@ def placement(d, st, raw, records):
         assert code and code[0][0] == 0 and code[-1][1] == size
         assert all(a[1] == b[0] for a, b in zip(code, code[1:]))
         expected.append(f'program {name} {4096+offset} {len(code)}')
-    _, entry, output = apply_theorem(st, raw, EXPORT, width=40, slots=slots)
+    _, entry, actual = apply_theorem(st, raw, EXPORT, width=40, slots=slots)
     assert entry == NO_MATCH
     # Geometry, Linked, equal code at equal bases, same packing base, full test.
     for label, bounds, link, same, pair, ok in [
@@ -125,13 +129,17 @@ def placement(d, st, raw, records):
             ('different', True, True, False, True, False)]:
         flags = ' '.join(str(x).lower() for x in (bounds, link, same, pair, ok))
         expected.append(f'position {label} {flags}')
-    shape = [s for s in output if not s.startswith(('five ', 'boundary '))]
-    assert shape == expected, shape
-    admitted, far, near = [s for s in output if s.startswith(('five ', 'boundary '))]
-    assert admitted == 'five true blocked false'
+    at = len(slots) + 1  # after the programs and the actual placement
+    samples = [s for s in actual if s.startswith('boundary ')]
+    assert actual == [*expected[:at], 'five true blocked false', policy_line(False), *samples, *expected[at:]]
     print(d.parent.name, d.name, 'original input at +' + str(pc))
-    print(*shape, sep='\n')
-    traces = [boundary(far, 1024, d.name), boundary(near, 552, d.name)]
+    print(*expected, sep='\n')
+    trials = [(1, 0), (1, W-1), (0, 0), (P, W-1), (2**255-1, W-1)]
+    traces = {}
+    for line, (out, (n, choice)) in zip(samples, product((1024, 552), trials), strict=True):
+        events = boundary(line, out, d.name, n, choice)
+        reference = traces.setdefault(out, events)
+        assert events == reference
 
     # A statement control only, with the original proof records. The same
     # numerical implication and placement, but no admitted state or sample.
@@ -140,10 +148,59 @@ def placement(d, st, raw, records):
     check_records(impossible, raw, EXPORT, 'shown', None)
     _, entry, output = apply_theorem(impossible, raw, EXPORT, width=40, slots=slots)
     assert entry == 'entry original false wide false blocked true'
-    at = len(slots) + 1  # after the programs and the actual placement
     assert output == [*expected[:at], 'five false blocked true', *expected[at:]]
     print('impossible statement: both shown, no entry')
-    return traces
+
+    # The observations still agree. The policy now requires equality of
+    # the input limbs before the trace theorem gives that conclusion.
+    depends = d/'depends.statement'
+    save(depends, lines(allow_input(records, EXPORT)))
+    check_records(depends, raw, EXPORT, 'shown', None)
+    _, entry, output = apply_theorem(depends, raw, EXPORT, width=40, slots=slots)
+    assert entry == NO_MATCH
+    assert output == [policy_line(True) if s == policy_line(False) else s for s in actual]
+    print('input may show: both shown, same samples, no common-trace argument')
+    return [traces[1024], traces[552]]
+
+
+def matches(left, right, ranges, count):
+    """Translate only instruction addresses, preserving every event's position."""
+    projected = []
+    moved = 0
+    for addr, size in left:
+        if size == 0:
+            delta, = [d for lo, hi, d in ranges if lo <= addr < hi]
+            addr -= delta
+            moved += delta != 0
+        projected.append((addr, size))
+    return moved == count and projected == right
+
+
+def compare_layouts(root, profiles):
+    """The first program in each pair has two distinct packing bodies."""
+    require_assertions()
+    assert sha256((json.dumps(profiles)+'\n').encode()).hexdigest() == OBSERVATIONS
+    for mode, arch in product(('original', 'swapped'), OBJECTS):
+        first, second = (mode+'-'+kind+'/'+arch for kind in ('separate', 'shared'))
+        for filename in ('red.statement', 'red.proof', 'red.raw'):
+            assert read(root/first/filename) == read(root/second/filename)
+        separate, shared = [audit.parse_elf64(read(root/key/'x.o'))['symbols'][1:] for key in (first, second)]
+        count, shift = {'x86_64': (78, 128), 'arm64': (79, 144)}[arch]
+        ranges = []
+        for name, a, b in zip(ORDER, separate, shared, strict=True):
+            assert a['name'] == b['name'] == name and a['size'] == b['size']
+            delta = a['value'] - b['value']
+            assert delta == (shift if name in ('h2', EXPORT) else 0)
+            start = 4096 + a['value']
+            ranges.append((start, start+a['size'], delta))
+        for out, left, right in zip((1024, 552), profiles[first], profiles[second], strict=True):
+            assert matches(left, right, ranges, count)
+            # A histogram alone cannot distinguish this exchange.
+            i, j = [i for i, (_, size) in enumerate(right) if size][:2]
+            changed = right.copy()
+            changed[i], changed[j] = changed[j], changed[i]
+            assert Counter(changed) == Counter(right) and not matches(left, changed, ranges, count)
+            print(mode, arch, out, count, 'fetches moved by', shift, 'all other events match')
 
 
 def run(build, operation, machine=None):
@@ -152,9 +209,11 @@ def run(build, operation, machine=None):
     assert machine in OBJECTS if operation == 'native' else machine is None
     with (TemporaryDirectory() as td, patch.object(prove, 'prove', no_search),
           patch.object(prove, 'refutation', no_search)):
-        for d, arch, binary, evidence, st, raw, records in checked(build, Path(td)):
+        root = Path(td)
+        profiles = {}
+        for d, arch, binary, evidence, st, raw, records in checked(build, root):
             if operation == 'place':
-                placement(d, st, raw, records)
+                profiles[str(d.relative_to(root))] = placement(d, st, raw, records)
             elif operation == 'math':
                 print(d.parent.name, arch, 'numerical proof')
                 entry, samples = applications(st, raw, records, EXPORT, 40)
@@ -166,6 +225,8 @@ def run(build, operation, machine=None):
                 print(d.parent.name, arch, 'hardware test')
                 native(d.parent, arch, cid=SHORT, objects={arch: binary}, proofs={arch: evidence},
                        sixth=None, functions=4)
+        if operation == 'place':
+            compare_layouts(root, profiles)
 
 
 if __name__ == '__main__':
