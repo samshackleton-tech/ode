@@ -97,8 +97,8 @@ def reference(folder, target, frozen):
 
 
 def capture_statement(folder, label, body):
-    """Stop after compilation, before discovery. This supplies no proof.
-    The partial replays below invoke the two actual verifiers separately."""
+    """Keep the statement, object, combined contracts and places before
+    discovery. This supplies no proof; the experiments verify separately."""
     from unittest.mock import patch
     src = folder/(label+'.ode')
     save(src, body)
@@ -112,14 +112,15 @@ def capture_statement(folder, label, body):
 
     def stop(spec, items, statement_path, proof_path, **options):
         save(st, lines(options['stmt_lines']))
-        raise Compiled
+        raise Compiled(spec, items)
 
     try:
         with patch.object(prove, 'prove', stop):
             audit.pack_verified(str(src), str(obj), str(src.with_suffix('.proof')),
                                 fn_name=ENTRY, target='arm64', c_abi=True, verifier='both')
-    except Compiled:
-        return st, obj
+    except Compiled as result:
+        spec, items = result.args
+        return st, obj, spec, items
     raise AssertionError('expected to stop at the beginning of discovery')
 
 
@@ -181,8 +182,8 @@ def ladder(folder, source, frozen, st, head_path):
     shared = local[:local.index('spec fn chosen(')] + local[local.index('fn choose('):]
     assert shared.count('chosen(') == shared.count('== chosen(') == 4
     shared = shared.replace('== chosen(', '== spec.cswap_w(')
-    st_a, obj_a = capture_statement(folder, 'local', local)
-    st_b, obj_b = capture_statement(folder, 'shared', shared)
+    st_a, obj_a, _, _ = capture_statement(folder, 'local', local)
+    st_b, obj_b, _, _ = capture_statement(folder, 'shared', shared)
     assert read(obj_a) == read(obj_b)
     assert text(frozen) == text(obj_a)
     expected = read(st).decode().replace(OLD_ID, CORRECTED_ID)
