@@ -17,8 +17,18 @@ from ode_tool import format_inequality, _fmt_lin_expr, _format_var_origins, _par
 
 # Keep the column numbers printed by the verifier. In particular a symbolic
 # column is not the current contents of a physical register after a write.
+def _number(token):
+    # A long run of leading decimal zeros can exceed Python's digit limit
+    # even when both verifiers read a small index. Keep the limit in force.
+    magnitude = token.removeprefix('-')
+    if magnitude.startswith('0x'):
+        return int(token, 16)
+    value = int(magnitude.lstrip('0') or '0')
+    return -value if token.startswith('-') else value
+
+
 def _numbers(tokens):
-    return [int(t, 16 if t.lstrip('-').startswith('0x') else 10) for t in tokens]
+    return [_number(t) for t in tokens]
 
 
 def _negated(row):

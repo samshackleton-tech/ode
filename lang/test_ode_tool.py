@@ -153,6 +153,14 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 self.assertEqual((hit['first'], hit['last']), (5, 8))
                 self.assertEqual(hit['derivation'][1]['reason'], 'negated goal')
                 self.assertEqual(hit['derivation'][-1]['fact'], '-1 >= 0')
+                # Leading decimal zeros do not change the row or its local
+                # index. Header offsets must still count CRLF as one line.
+                zeros = '0' * 4301
+                padded = bundle.replace('s 0 18 ', 's ' + zeros + ' 18 ', 1)
+                padded = padded.replace('r -1 ', 'r -' + zeros + '1 ', 1)
+                with pf.open('wb') as f:
+                    f.write(padded.replace('\n', '\r\n').encode())
+                self.assertEqual(view('--line', '7')['detail'], hit)
                 wrong = view('--expect-contract', 'a' * 52, rc=1)
                 self.assertNotIn('functions', wrong)
                 self.assertIn('contract hash mismatch', str(wrong['errors']))
