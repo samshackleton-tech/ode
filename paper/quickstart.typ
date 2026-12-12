@@ -147,7 +147,7 @@ The first nonzero byte settles the question. The trace records the instructions 
   *What to review.* Check calls and results against the declared types. Check termination on the intended domain: here `a.len - at` decreases with each call. The verifier reads a _statement_ that pairs decoded instructions with a translation of the contract. It omits parameter and result types on mathematical definitions.
 
   #v(4pt)
-  *Contract ID (both targets).* The BLAKE3 digest of the canonical contract text, in 52 characters, is:
+  *Contract ID (both targets).* In §2, give the auditor this BLAKE3 digest of the canonical contract:
   #block(inset: (left: 5pt, y: 5pt), above: 2pt, below: 4pt)[#text(font: "Menlo", size: 9.0pt)[yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra]]
 
   A different stack bound, feature requirement or reachable definition changes the ID. Check target and calling convention separately.
@@ -157,7 +157,7 @@ The first nonzero byte settles the question. The trace records the instructions 
   #v(6pt)
   #set enum(spacing: 4pt)
   *What does `shown` cover?* To conclude that the object meets the contract you ordered, check three things:
-  + *Verification.* The auditor need not rely on the prover that found the proof. If a sound verifier accepts the `.statement` and `.proof`, the decoded instructions meet their contract under the instruction-table semantics.
+  + *Verification.* A statement pairs decoded instructions with their contract. If a sound verifier accepts the supplied proof for this statement, the instructions meet that contract under the instruction-table semantics.
   + *Binding.* Both verifiers share a Python front end. It checks the ELF64 subset, resolves the contract, translates it and the helper contracts, binds calls and accounts for all of `.text`, including padding. Lean's proof does not cover that translation.
   + *Expectation.* Match the contract against an independent choice (`--expect-contract` or `--contract`). Also check `TARGET` and `ABI`.
 
@@ -194,30 +194,30 @@ Build the object and its separate proof. Then check both against the ID from §1
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     table.header([*Outcome*], [*Command & exit*], [*Meaning*], [*Next action*]),
-    [`shown`], [`pack`, `audit`: 0; `check`: see below], [All selected verifiers accepted the proof.], [Check the expected ID, target, ABI and full code coverage.],
+    [#text(font: "Menlo", size: 7.4pt)[shown]], [`pack`, `audit`: 0\ `check`: 0 or 2], [All selected verifiers accepted the proof.], [Check the expected ID, target, ABI and full code coverage.],
     [#text(font: "Menlo", size: 7.4pt)[refused with a proof]], [`check`, `refute`: 1], [A concrete execution contradicts the contract.], [Inspect the input and the violated clause.],
     [#text(font: "Menlo", size: 7.4pt)[no proof found]], [`check`, `pack`: 1], [Search stopped. The program may be correct.], [Identify the missing step in the argument.],
-    [`run`], [`spec-test`: 0], [A test on selected inputs.], [Ask for a proof before release.],
+    [#text(font: "Menlo", size: 7.4pt)[run]], [`spec-test`: 0], [A test on selected inputs.], [Ask for a proof before release.],
   )
 ]
 
 #with_note([
   *Which line?* Count physical lines from 1, including the helper header. The first command below lists groups with the most steps. The second selects one in this example.
 ])[
-  *Exit status.* With `shown`, `check` exits 0 unless a separate budget failed, in which case it exits 2. A rejected file or ID ends `audit` with status 1. Invalid command options give status 2.
+  *Exit status.* With `shown`, `check` exits 0, or 2 if a separate limit such as code size failed. A rejected file or ID ends `audit` with status 1. Invalid command options give status 2.
 
   #v(5pt)
-  *Read one deduction.* The machine adds the address of `a` and the loop index. The proof must show, among other things, that the sum is nonnegative. Ask `ode advise` to check the supplied proof and display the argument. Lines 12–16 give the rows. Line 17 (`q`) ends the group.
+  *Read one deduction.* To rule out address wrap, the verifier needs bounds on the sum of the address of `a` and the loop index. Here is the lower bound. Ask `ode advise` to check the certificate and display the argument.
 ]
 
 #codebox("Inspect the AArch64 object and its certificate", "ode advise /tmp/all_zero.o --proof /tmp/all_zero.proof\node advise /tmp/all_zero.o --proof /tmp/all_zero.proof --line 12", size: 8pt)
 
-#codebox("Reading the group that starts at line 12 — excerpt", "   +12  .add .x13 .x0 .x8\n   To show: v0 + v41 >= 0\n   12  [0] v41 >= 0           in prefix context\n   13  [1] v0 >= 0            also an entry fact\n   14  [2] v0 + v41 <= -1     negated goal\n   15  [3] v41 <= -1          1 * [1] + 1 * [2]\n   16  [4] -1 >= 0            1 * [0] + 1 * [3]", size: 8pt)
+#codebox("Reading the group that starts at line 12 — excerpt", "   +12  .add .x13 .x0 .x8\n   To show: v0 + v41 >= 0\n   12  [0] v41 >= 0           in prefix context\n   13  [1] v0 >= 0            also an entry fact\n   14  [2] v0 + v41 <= -1     negated goal\n   15  [3] v41 <= -1          1 * [1] + 1 * [2]\n   16  [4] -1 >= 0            1 * [0] + 1 * [3]\n   Last row: contradiction.", size: 8pt)
 
 #with_note([
   *How was it found?* Add `--show-search` to `pack` for discovery attempts, arithmetic work and trimming. The certificate records just the proof, not the search.
 ])[
-  `+12` is the instruction offset in bytes. The left column counts file lines. Brackets number rows in this group. Here `v0` is the address and `v41` the index. Row `[2]` supposes the sum is negative. Add `[1]` and `[2]` to get `[3]`: the index would be negative. Rows `[0]` and `[3]` then give the contradiction in `[4]`.
+  `+12` is the byte offset. The left column counts file lines; brackets number rows. Line 17 in the file is `q`, the end marker. Row `[2]` supposes the sum is negative: `-v0 - v41 >= 1`. Adding `[1]` cancels the address `v0`, leaving `-v41 >= 1`. But `[0]` says the index `v41` is nonnegative. Both cannot hold.
 ]
 
 #pagebreak()
@@ -258,7 +258,7 @@ Build the object and its separate proof. Then check both against the ID from §1
 #with_note([
   *The trace* records instruction addresses and memory addresses, including prefetches. It does not model speculation, power or variable latency. Add `trace` or `reveal` only for intended dependencies.
 ])[
-  A file digest pins the module contents, not its location (`ode hash file.ode`). The example imports `std/xxh64.ode` as `xxh` and calls its `xxh64_mix_lane` and `xxh64_avalanche` functions. In this example neither `seed` nor `lane` may affect the trace. For the same entry addresses, lengths and other permitted inputs, changing either number must leave the sequence of instruction and memory addresses the same.
+  A file digest pins the module contents, not its location (`ode hash file.ode`). The example imports `std/xxh64.ode` as `xxh` and calls its `xxh64_mix_lane` and `xxh64_avalanche` functions. With no `trace` or `reveal`, neither `seed` nor `lane` may affect the trace. For the same entry addresses, lengths and other permitted inputs, changing either number must leave the sequence of instruction and memory addresses the same.
 ]
 
 #codebox("Caller importing std/xxh64.ode (a local frame, an output and a scalar result)", "use xxh = \"cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya\"\n\nstruct MixState { acc: u64, }\n\nextern \"C\" fn xxh_pack(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u64)\n    ensures h == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),\n            out == [u8((seed +% i) & 255) for i in 0..8]\n    stack(192)\n{\n    frame(x86_64) var st: MixState\n    let m = xxh.xxh64_mix_lane(seed, lane)\n    st.acc := xxh.xxh64_avalanche(m)\n    for i in 0..8\n        invariant out[0..i] == [u8((seed +% j) & 255) for j in 0..i]\n    {\n        out[i] := u8(seed +% i)\n    }\n    return st.acc\n}", size: 8.3pt)
@@ -329,7 +329,7 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
 
 Modules in `std/` are ordinary Ode source. The default store includes `vec.ode`, `bytes.ode`, `int.ode` and `xxh64.ode`. See `docs/QUICKSTART.md` for their full digests.
 
-A `use` digest can also identify a compiled library by the digest of its embedded contract. The caller invokes `alias(...)` and refers to the postcondition as `alias.spec(...)`. The packer reuses the library proof and verifies the complete bundle.
+Distribute source or send both files from `ode pack`. Keep the object and its matching proof together: a recipient needs both to run `ode audit`.
 
 = Static Performance Analysis (`ode advise`) and Release Checklist
 

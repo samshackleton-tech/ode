@@ -4,13 +4,13 @@
     "id": "yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra"
   },
   "frontend": {
-    "files": 10,
-    "lines": 7126
+    "files": 15,
+    "lines": 12294
   },
   "lean": {
     "core_lines": 8184,
     "model_files": 8,
-    "model_lines": 13310,
+    "model_lines": 13321,
     "sound_files": 20,
     "sound_lines": 51959
   },
@@ -27,6 +27,6 @@
   },
   "verify2": {
     "files": 10,
-    "lines": 15059
+    "lines": 15074
   }
 }

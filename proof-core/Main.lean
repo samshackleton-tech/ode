@@ -38,7 +38,7 @@ which must stand earlier in the statement: it is shown before its caller, and no
 PROOF is the maker's, and may be anything: no line of it adds to what is to be shown, and a line of the
 statement's kinds in it is refused.
 
-    for NAME                  what follows is for that function of the statement
+    for NAME                  once per function of the statement, even if no proof items follow
     place PC                  a place, then what holds there
     name NAME REGISTER
     keep REGISTER…
@@ -81,7 +81,7 @@ def main (args : List String) : IO UInt32 := do
         match job.finishChecked with
         | .error e => IO.println e; return 2
         | .ok job =>
-          if job.fns.isEmpty then IO.println "refused: the statement has no function"; return 2
+          if let .error e := job.checkSections none then IO.println e; return 1
           match verdictAll job.pieces job.defs job.fns with
           | none => IO.println "shown"; return 0
           | some why => IO.println why; return 1

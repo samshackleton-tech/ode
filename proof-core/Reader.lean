@@ -44,6 +44,7 @@ structure Job where
   fns : List Fn := []               -- the statement's functions, in its order
   pieces : List Piece := []         -- the read-only data of the object files, in the statement's order (numbered from 0)
   defs : List Def := []
+  sections : Std.HashSet String := {}  -- `for` headers, including those with no proof items
   cur : Option String := none       -- in the proof: the function the lines are for
   inCheck : Bool := false           -- true when reading `name`/`fact` lines of a `check` block
   startRows : List Row := []
@@ -333,8 +334,10 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       let params := more.takeWhile (· ≠ "=")
       pure { t with defs := t.defs ++ [⟨name, params, ← readSExpr (rest line (3 + params.length))⟩] }
   | ["for", name] =>
-    if t.fns.any (fun g => g.name == name) then pure { t with cur := some name, inCheck := false }
-    else throw s!"refused: the proof speaks of {name}, which is no function of the statement"
+    if t.sections.contains name then throw s!"refused: duplicate `for {name}`"
+    if !t.fns.any (fun g => g.name == name) then
+      throw s!"refused: the proof speaks of {name}, which is no function of the statement"
+    pure { t with cur := some name, sections := t.sections.insert name, inCheck := false }
   | ["place", pc] => do
     let t' ← onCur fun g => match pc.toNat? with
       | some pc =>
@@ -469,3 +472,11 @@ def Job.checkEnd (t : Job) : Except String Unit := do
 def Job.finishChecked (t : Job) : Except String Job := do
   t.checkEnd
   pure t.finish
+
+/-- A delivery needs a section for each function. During proof discovery
+`--only` can ask about just one, given the other contracts. -/
+def Job.checkSections (t : Job) (only : Option String) : Except String Unit := do
+  if t.fns.isEmpty then throw "refused: the statement has no function"
+  for f in t.fns do
+    if (only.isNone || only == some f.name) && !t.sections.contains f.name then
+      throw s!"refused: no proof section `for {f.name}`"

@@ -4,6 +4,8 @@
 
 Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative contract and checks a compiled object and its proof against that contract. He need not read the implementation, run the compiler or rely on the prover. The audit covers the instructions in the object; it stops before linking.
 
+**Distribute source or proof-carrying code.** For a binary release, send the `.o` and its matching `.proof` together. A bare object may run, but it is not a supported delivery. `ode audit` requires the proof and never calls the prover.
+
 ---
 
 ## Where to Start

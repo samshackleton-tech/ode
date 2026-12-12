@@ -49,6 +49,19 @@ def _run(*args, stdin_text=None):
 
 
 class TestOdeToolCLI(unittest.TestCase):
+    def test_audit_requires_a_certificate_argument(self):
+        r = _run('audit', 'example.o', '--verifier', 'both')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('--proof', r.stderr)
+        self.assertIn('required', r.stderr)
+
+    def test_arch_selection_still_checks_the_profile(self):
+        r = _run('advise', 'example.ode', '--arch', 'not-a-processor')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('--arch', r.stderr)
+        self.assertIn('not-a-processor', r.stderr)
+        self.assertIn('choose from', r.stderr)
+
     def test_loop_assumption_is_not_the_measure(self):
         src = """extern "C" fn head_case(n: trace u64) -> trace u64
     requires n <= 8

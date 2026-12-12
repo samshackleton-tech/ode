@@ -12,7 +12,9 @@
 """
 import json
 import os
+from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -272,8 +274,16 @@ class PaperTests(unittest.TestCase):
         facts = json.loads(read("paper", "facts.json"))["all_zero"]
         measured = json.loads(read("paper", "measured.json"))["all_zero"]
         tool = os.path.join(ROOT, "lang", "ode_tool.py")
+        files = make_facts.AUDIT_FILES
+        excluded = {'odec.py', 'ode_unified.py', 'ode2_lower.py', 'prove.py', 'odeprove',
+                    'session.py', 'proof_cache.py', 'estimate.py', 'refute_conc.py'}
+        self.assertFalse(excluded & {Path(f).name for f in files})
         src = os.path.join(HERE, "examples", "all_zero.ode")
         with tempfile.TemporaryDirectory() as d:
+            for name in files:
+                dest = Path(d)/name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(Path(ROOT)/name, dest)
             for target in ("x86_64", "arm64"):
                 obj, proof = os.path.join(d, target + ".o"), os.path.join(d, target + ".proof")
                 r = subprocess.run([sys.executable, tool, "pack", src, "--fn", "all_zero", "--target", target,
@@ -291,6 +301,16 @@ class PaperTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(m, r.stdout)
                 self.assertEqual({"instructions": int(m.group(1)), "bytes": int(m.group(2))}, measured[target])
+
+                # Audit the same pair using only the documented installation.
+                received = subprocess.run([sys.executable, '-I', 'lang/ode_tool.py', 'audit', obj,
+                                           '--proof', proof, '--expect-contract', facts['id'],
+                                           '--verifier', 'both', '--json'], cwd=d, text=True, capture_output=True)
+                self.assertEqual(received.returncode, 0, received.stdout + received.stderr)
+                result = json.loads(received.stdout)
+                self.assertEqual(result['verdict'], 'shown')
+                self.assertEqual({k: v['ok'] for k, v in result['verifiers'].items()},
+                                 {'odeverify': True, 'verify2': True})
 
     @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core odeverify) is not built here")
     def test_quickstart_hl_example_is_dual_verified(self):
@@ -327,6 +347,8 @@ class PaperTests(unittest.TestCase):
                     for line in example.group(1).split(r'\n'):
                         self.assertIn(' '.join(line.split()), actual, view.stdout)
                     self.assertIn('proof lines 12..17', view.stdout)
+                    with open(proof, 'rb') as f:
+                        self.assertEqual(f.read().splitlines()[16], b'q')
 
     def test_advice_guide_examples(self):
         guide = read('advice', 'README.md')

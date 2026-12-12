@@ -23,7 +23,6 @@ for d in (HERE, os.path.join(ROOT, "advice"), os.path.join(ROOT, "proof-core"),
           os.path.join(ROOT, "kcheck"), os.path.join(ROOT, "arm64"), os.path.join(ROOT, "core")):
     if d not in sys.path:
         sys.path.insert(0, d)
-import estimate, odec, refute_conc
 
 ARG_REGS_X86 = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 ARG_REGS_ARM = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
@@ -39,7 +38,7 @@ M64 = 1 << 64
 
 def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None):
     """Compile selected (or all) functions of an Ode 2.0 `.ode` source file via odec.compile_info."""
-    import ode_unified
+    import odec, ode_unified
     text = odec.read_source(src_path)
     src_lines_raw = text.splitlines()
     if parsed is None:
@@ -1665,6 +1664,7 @@ def _compile_error_hint(err):
         m = re.search(r"`([A-Za-z][A-Za-z0-9.]*)\b[^`]*`:", err)
         if m:
             mn = m.group(1)
+            import odec
             asm_mod = odec._asm_mod(target)
             forms = asm_mod.forms_for(mn)
             tab_name = "arm64.tab" if target == "arm64" else "x86.tab"
@@ -2411,7 +2411,7 @@ def run_check(src_path, fn_names=None, out_dir=None, arch=None,
     """Compile -> prove -> verify via `odeverify` -> optional performance & memory advice.
     Returns a structured dict with verdict (`shown`, `refused`, `no proof found`, or `FALSE`),
     timings, diagnostics mapped to source lines, decoded arithmetic goals, and advice."""
-    import built, ode_unified, prove, statement
+    import built, estimate, odec, ode_unified, prove, refute_conc, statement
     t0 = time.time()
     src_text = odec.read_source(src_path)
     parsed = ode_unified.parse_unified(src_text, src_path, stores=stores, target=target)
@@ -2568,7 +2568,7 @@ def run_check(src_path, fn_names=None, out_dir=None, arch=None,
 def run_advise(src_path, fn_name=None, arch=None, do_trace=False,
                align=0, arg_overrides=None, budgets=None, target=None, all_archs=False, show_asm=False, show_lanes=False, stores=()):
     """Compile and run static + optional memory/SIMD-lane advice without invoking Lean."""
-    import ode_hl, ode_unified
+    import estimate, ode_hl, ode_unified, refute_conc
     target, compiled = compile_source(src_path, None, target=target, stores=stores)
     by_name = {info["name"]: info for info in compiled}
     by_sym = {info["symbol"]: info for info in compiled}
@@ -2650,7 +2650,7 @@ def run_advise(src_path, fn_name=None, arch=None, do_trace=False,
 
 def run_refute(src_path, fn_names=None, cases=16, seed=1, target=None, stores=()):
     """Compile and run table-driven concrete counterexample probes (no Lean needed)."""
-    import ode_unified
+    import estimate, odec, ode_unified, refute_conc
     src_text = odec.read_source(src_path)
     parsed = ode_unified.parse_unified(src_text, src_path, stores=stores, target=target)
     resolved_target, compiled = compile_source(src_path, fn_names, target=target, stores=stores, parsed=parsed)
@@ -2671,10 +2671,18 @@ def run_refute(src_path, fn_names=None, cases=16, seed=1, target=None, stores=()
         return resolved_target, results
 
 
+def _profile(name):
+    # Only commands that use advice need the processor profiles installed.
+    import estimate
+    if name not in estimate.ARCHS:
+        raise argparse.ArgumentTypeError(f"invalid choice: {name!r} (choose from {', '.join(sorted(estimate.ARCHS))})")
+    return name
+
+
 def _add_common_flags(p):
     p.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
     p.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
-    p.add_argument("--arch", choices=sorted(estimate.ARCHS), default=None, help="microarchitecture profile")
+    p.add_argument("--arch", type=_profile, default=None, help="microarchitecture profile")
     p.add_argument("--all-archs", action="store_true", help="print static pipeline estimates across all calibrated CPUs for this target")
     p.add_argument("--trace", action="store_true", help="run concrete memory-access trace via core/conc.py")
     p.add_argument("--align", type=int, default=0, help="byte misalignment added to default buffer addresses")
@@ -2805,7 +2813,7 @@ def main(argv=None):
 
     p_aud = sub.add_parser("audit", help="binary-first auditor: check coverage, .ode.ocl, BLAKE3 hashes, and proof verifier(s)")
     p_aud.add_argument("binary", help="compiled ELF binary (.o) to audit")
-    p_aud.add_argument("--proof", default=None, help="separate .proof file (optional for loop-free single-function .o)")
+    p_aud.add_argument("--proof", required=True, help="matching .proof file supplied with the object")
     p_aud.add_argument("--expect-contract", default=None, help="full 52-char lowercase base-32 BLAKE3 contract ID")
     p_aud.add_argument("--contract", default=None, help="optional external .ocl file (must match embedded .ode.ocl if present)")
     p_aud.add_argument("--glossary", default=None, help="optional local glossary JSON for --show-contract rendering")
@@ -2893,6 +2901,7 @@ def main(argv=None):
         return 0
 
     if args.cmd == "compare":
+        import estimate
         if args.verify:
             ra = run_check(args.source_a, fn_names=[args.fn] if args.fn else None, arch=args.arch,
                            do_trace=args.trace, align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
@@ -2921,6 +2930,7 @@ def main(argv=None):
         return 0
 
     if args.cmd == "refute":
+        import refute_conc
         target, results = run_refute(args.source, fn_names=args.fn, cases=args.cases,
                                      seed=args.seed, target=args.target, stores=args.store)
         any_false = any(res["status"] == "FALSE" for res in results.values())

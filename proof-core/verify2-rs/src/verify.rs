@@ -2082,6 +2082,9 @@ pub fn verify_statement(
     stmt: &Statement,
     proofs: &HashMap<String, ProofSection>,
 ) -> Result<usize, String> {
+    if stmt.fns.is_empty() {
+        return Err("the statement has no function".to_owned());
+    }
     let stmt_fn_names: HashSet<&str> = stmt.fns.iter().map(|f| f.name.as_str()).collect();
     for pname in proofs.keys() {
         if !stmt_fn_names.contains(pname.as_str()) {
@@ -2170,6 +2173,18 @@ mod tests {
 
     fn arm_table() -> Table {
         Table::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../arm64/arm64.tab")).unwrap()
+    }
+
+    #[test]
+    fn a_delivery_requires_a_function_and_its_section() {
+        let table = x86_table();
+        let empty = parse_proof_str("").unwrap();
+        let none = parse_statement_str("").unwrap();
+        assert_eq!(verify_statement(&table, &none, &empty).unwrap_err(), "the statement has no function");
+        let leaf = parse_statement_str("fn f\ni 0 1 .ret\nstack 0\n").unwrap();
+        assert_eq!(verify_statement(&table, &leaf, &empty).unwrap_err(), "no proof section `for f`");
+        let header = parse_proof_str("for f\n").unwrap();
+        assert_eq!(verify_statement(&table, &leaf, &header).unwrap(), 1);
     }
 
     #[test]

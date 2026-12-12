@@ -2831,6 +2831,15 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 reply = subprocess.run(cmd, input=batch, text=True, capture_output=True, check=True)
                 self.assertIn("left open", reply.stdout)
                 self.assertNotIn("shown", reply.stdout)
+                # In --only mode the other function needs no header, but
+                # a batch for this function cannot add a section for it.
+                with open(stmt, 'a') as f:
+                    f.write('fn g\n' + ('machine arm64\ni 0 4 .ret\n' if arch == 'arm64' else 'i 0 1 .ret\n'))
+                    f.write('stack 0\n')
+                batch = f'lines {len(body)+1}\n' + '\n'.join(body + ['for g']) + '\n'
+                reply = subprocess.run(cmd, input=batch, text=True, capture_output=True, check=True)
+                self.assertIn('a batch cannot start another function', reply.stdout)
+                self.assertNotIn('shown', reply.stdout)
 
 
     def test_35_audit_follows_one_snapshot_per_input(self):
@@ -2857,8 +2866,20 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                         os.rename(obj, obj + '.saved')
                     return parse(data)
 
-                for pf in (proof, None):
-                    with self.subTest(supplied=bool(pf)), patch.object(ode_audit, 'parse_elf64', collect):
+                # Without a proof the audit must stop before even parsing
+                # the object. Exercise snapshot rotation on both supported
+                # certificate forms: a raw leaf and a single-entry bundle.
+                with patch.object(ode_audit, 'parse_elf64', collect):
+                    r = ode_audit.audit_binary(obj, None, expect_contract=control['contract_b32'], verifier='both')
+                    self.assertEqual(r['verdict'], 'refused')
+                    self.assertIn('--proof FILE', r['errors'][0])
+                    self.assertTrue(os.path.exists(obj))
+                bundle = proof + '.bundle'
+                with open(proof) as f, open(bundle, 'w') as dest:
+                    dest.write(f"=== ode-helpers ===\norder: {control['symbol']}\n=== ode-proof ===\n")
+                    dest.write(f.read())
+                for pf in (proof, bundle):
+                    with self.subTest(bundle=(pf == bundle)), patch.object(ode_audit, 'parse_elf64', collect):
                         r = ode_audit.audit_binary(obj, pf, expect_contract=control['contract_b32'], verifier='both')
                         self.assertFalse(os.path.exists(obj))
                         os.rename(obj + '.saved', obj)
@@ -2888,6 +2909,41 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 self.assertEqual(result['verdict'], 'shown', result)
                 self.assertEqual(os.path.getsize(supplied), len(original))
                 self.assertEqual(result['proof_bytes'], len(crlf))
+
+    def test_36_audit_demands_the_supplied_proof_even_for_one_leaf(self):
+        import prove
+        text = 'extern "C" fn keep(x: u64) -> u64 ensures result == x stack(0) { return x }\n'
+        for arch in ARCHES:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                src, obj, proof = (os.path.join(td, 'keep.' + ext) for ext in ('ode', 'o', 'proof'))
+                with open(src, 'w') as f:
+                    f.write(text)
+                r = ode_audit.pack_verified(src, obj, proof, target=arch, c_abi=True, verifier='both')
+                cid = r['contract_b32']
+                with open(proof, 'rb') as f:
+                    header = f.read()
+                self.assertEqual(header, f'for ode_{cid}\n'.encode())
+                with patch.object(prove, 'prove', side_effect=AssertionError('proof search in audit')) as search:
+                    good = ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier='both')
+                    self.assertEqual(good['verdict'], 'shown', good)
+                    missing = ode_audit.audit_binary(obj, expect_contract=cid, verifier='both')
+                    search.assert_not_called()
+                    self.assertNotEqual(missing['verdict'], 'shown')
+                    self.assertIn('--proof FILE', missing['errors'][0])
+                    self.assertFalse(missing.get('verifiers'))
+                    with open(proof, 'wb') as f:
+                        f.write(b'')
+                    blank = ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier='both')
+                    for label in ('odeverify', 'verify2'):
+                        answer = blank['verifiers'][label]
+                        self.assertFalse(answer['ok'], answer)
+                        self.assertIn('no proof section', answer['output'])
+                    with open(proof, 'wb') as f:
+                        f.write(header + b'\xff')
+                    broken = ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier='both')
+                    self.assertIn('malformed proof file', broken['errors'][0])
+                    self.assertFalse(broken.get('verifiers'))
+                    search.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -834,6 +834,50 @@ stack 0
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted marked pointer arg to callee: {out_v}")
         self.assertIn("pointer arg", out_v)
 
+    def test_30_one_section_per_function_even_without_steps(self):
+        for table, body in ((X86_TAB, 'i 0 1 .ret\n'), (ARM_TAB, 'machine arm64\ni 0 4 .ret\n')):
+            st = ''.join('fn ' + name + '\n' + body + 'stack 0\n' for name in ('f', 'g'))
+            with self.subTest(table=table, proof='both'):
+                for rc, msg in _run_both(table, st, 'for g\nfor f\n'):
+                    self.assertEqual(rc, 0, msg)
+                    self.assertTrue(msg.startswith('shown'), msg)
+            for statement, proof, why in (
+                ('', '', 'statement has no function'),
+                (st, '', 'no proof section `for f`'),
+                (st, 'for f\n', 'no proof section `for g`'),
+                (st, 'for g\n', 'no proof section `for f`'),
+                (st, 'for f\nfor g\nfor f\n', 'duplicate `for f`'),
+            ):
+                with self.subTest(table=table, proof=proof, why=why):
+                    for rc, msg in _run_both(table, statement, proof):
+                        self.assertNotEqual(rc, 0, msg)
+                        self.assertIn(why, msg)
+
+    def test_31_producer_requires_sections_for_exactly_the_requested_scope(self):
+        driver = os.path.join(HERE, '.lake', 'build', 'bin', 'odeprove')
+        with tempfile.TemporaryDirectory() as td:
+            st, pf = (os.path.join(td, name) for name in ('case.statement', 'case.proof'))
+            with open(st, 'w') as f:
+                f.write('fn f\ni 0 1 .ret\nstack 0\nfn g\ni 0 1 .ret\nstack 0\n')
+            for head, target, missing in [('for g\n', True, None), ('for g\n', False, 'f'),
+                                          ('for f\n', True, 'g'), ('for f\nfor g\n', False, None)]:
+                with open(pf, 'w') as f:
+                    f.write(head)
+                only = ['--only'] if target else []
+                modes = [(['--locate'] + (only + ['g'] if target else []), []), (only, ['g'])]
+                if target:
+                    modes.append((['--outline', 'g', '-'], []))
+                for flags, args in modes:
+                    with self.subTest(head=head, flags=flags):
+                        r = subprocess.run([driver, *flags, X86_TAB, st, pf, *args], input='',
+                                           capture_output=True, text=True)
+                        if missing:
+                            self.assertNotEqual(r.returncode, 0, r.stdout)
+                            self.assertIn(f'no proof section `for {missing}`', r.stdout)
+                        else:
+                            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                            self.assertIn('items 0' if '--outline' in flags else 'shown', r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

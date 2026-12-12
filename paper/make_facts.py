@@ -21,18 +21,29 @@ for d in ("core", "arm64", "paper", "lang"):
 # The Lean files that say what the machine does, what a contract means, and what the verifier accepts.
 MODEL = ["Machine", "Contract", "Trace", "Plain", "Reader", "Table", "Arithmetic", "Core"]
 
-# The shared Python front-end modules on Bob's `ode audit` ELF-to-statement path.
+# Count the complete Python files needed for a stand-alone `ode audit`.
+# The report test runs this inventory with just the tables and verifier binaries.
 FRONTEND = [
+    "lang/ode_tool.py",
     "lang/ode_audit.py",
     "lang/ode_canon.py",
     "lang/ode2_ocl.py",
     "lang/ode2_parse.py",
+    "lang/ode2_proto.py",
+    "lang/ode2_type.py",
     "proof-core/statement.py",
     "kcheck/kdecode.py",
     "kcheck/ode.py",
     "arm64/obj.py",
     "arm64/word.py",
+    "core/decode.py",
+    "core/encode.py",
     "core/table.py",
+]
+AUDIT_FILES = FRONTEND + [
+    "core/x86.tab", "arm64/arm64.tab",
+    "proof-core/.lake/build/bin/odeverify",
+    "proof-core/verify2-rs/target/release/ode-verify2",
 ]
 
 

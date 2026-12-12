@@ -826,6 +826,7 @@ def main (args : List String) : IO UInt32 := do
     let job ← match ((← lines proofPath).foldlM (Job.line table true) job).bind Job.finishChecked with
       | .error e => IO.println e; return 2
       | .ok job => pure job
+    if let .error e := job.checkSections onlyOpt then IO.println e; return 1
     let mut done : List (String × Contract) := []
     for f in job.fns do
       if done.any (fun d => d.1 == f.name) then
@@ -890,11 +891,15 @@ def main (args : List String) : IO UInt32 := do
       | .ok job => pure job
     if !job.fns.any (fun f => f.name == name) then say s!"refused: {name} is no function of the statement\n.end\n"; return 2
 
+    if let .error e := job.checkSections (if onlyTarget then some name else none) then
+      say s!"{e}\n.end\n"; return 1
+
     -- Parse any incoming batch of proof lines for `name` using a clean base `Job`.
     let baseJob : Job := { job with cur := some name,
                                     fns := job.fns.map fun f => if f.name == name then { f with proof := [] } else f }
     let parseBatch (ls : List String) : Except String (List Item) := do
       let j ← ls.foldlM (Job.line table true) baseJob
+      if j.cur != some name then throw "refused: a batch cannot start another function"
       j.checkEnd
       match j.fns.find? (fun f => f.name == name) with
       | some f => pure f.proof.reverse

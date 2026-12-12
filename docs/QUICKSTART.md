@@ -85,7 +85,13 @@ BINARY:   /tmp/all_zero.o
   VERDICT:           shown
 ```
 
-`--expect-contract ID` or `--contract FILE` selects match mode. Without an expectation, `--show-contract` selects review; otherwise the audit checks internal consistency. `--glossary` supplies display names and requires `--show-contract`. Rust alone (`--verifier verify2`) needs no Lean installation and does not inherit Lean's soundness proof.
+Distribute source or send both files from `ode pack`. `ode audit` requires the matching `--proof FILE`. Choose a mode according to the question you want to answer:
+
+- **Match:** `--expect-contract ID` or `--contract FILE` checks against your choice.
+- **Review:** `--show-contract` alone prints the embedded contract. Add `--glossary` for local display names.
+- **Validate:** With neither, the audit checks internal consistency, not whether the contract is the one you wanted.
+
+Rust alone (`--verifier verify2`) needs no Lean installation. The Lean soundness proof covers the Lean verifier, not Rust.
 
 **Inspect a deduction.** Run `ode advise /tmp/all_zero.o --proof /tmp/all_zero.proof`. Add `--line 12` to see why adding the address and index gives a nonnegative sum. In this build lines 12–17 contradict the negated goal; use your listing's line numbers. For discovery attempts instead, add `--show-search` to `pack`.
 
@@ -145,7 +151,7 @@ The **trace** is the sequence of executed instruction addresses and accessed mem
 - **Default is trace-equal:** Omitting `trace` keeps every scalar parameter and buffer byte out of the trace (only fixed entry pointers and declared slice lengths `a.len` may appear in the trace).
 - **Explicit disclosures:** Mark an argument `trace` (e.g., `a: &[trace u8]`, `c: trace u8`) or add `reveal pred(want, tag)` on the contract to permit trace dependence on exactly that value.
 
-Every `.ode` file is a closed local namespace; `use alias = "DIGEST"` pins an exact 52-char BLAKE3-256 digest (`std/` is in the default hash-matched store; add `--store DIR` for other stores). The digest resolves either a `.ode` source module (`ode hash file.ode`, qualified `alias.name`) or a compiled, audited contracted library (`.o` + `.proof` whose embedded `.ode.ocl` hashes to `DIGEST` for the active target): callers call `alias(...)` and name its postcondition `alias.spec(...)` with zero library source and zero prover re-runs on the library, while `ode pack` bundles the audited `.o` bytes and re-audits end-to-end.
+Every `.ode` file is a closed local namespace. Use `ode hash file.ode` to obtain the 52-character BLAKE3 digest of the source. Write `use alias = "DIGEST"` and refer to a definition as `alias.name`. The default store includes `std/`; add other stores with `--store DIR`. A module digest identifies source, not a contract or an object.
 
 Below is a dual-verified, constant-time example importing `std/xxh64.ode` (`cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya`). Neither `seed` nor `lane` is marked `trace`, so `shown` proves the instruction stream and memory addresses are independent of both inputs:
 

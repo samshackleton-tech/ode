@@ -7,9 +7,13 @@ each call.
 
 ## 1. Start From the Binary
 
-Start with the relocatable object that will go to the linker. Obtain the expected contract ID
-independently. The example below uses the contract in section 2. From the repository root,
-write `python3 lang/ode_tool.py` for `ode`.
+Start with the relocatable object that will go to the linker and its matching `.proof` file.
+If the proof is missing, ask for it. The audit never runs a prover. A function may need
+no proof steps, but it still needs its own `for NAME` header in the certificate.
+
+Take the expected ID from a contract you reviewed, not from the delivered object. The
+example below checks `all_zero`: is every byte in a slice zero? Section 2 gives its
+contract. Here `ode` stands for `python3 lang/ode_tool.py` from the repository root.
 
 ```sh
 ode audit all_zero.o --proof all_zero.proof --verifier both \

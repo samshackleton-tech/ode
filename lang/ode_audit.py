@@ -7,8 +7,8 @@ Implements the auditor workflow documented in `docs/ODE-FOR-AUDITORS.md`:
   - Canonical `.ocl` bytes are embedded in a non-allocated (`sh_flags = 0`) ELF section
     named `.ode.ocl` inside the binary; `.proof` files remain separate.
   - `audit_binary` checks 100% executable/symbol coverage, rejects startup hooks and extra
-    executable sections, validates `.ode.ocl` canonicality and `--expect-contract`, runs
-    the Lean 4 verifier `odeverify` directly on the binary's machine-code bytes, and
+    executable sections, validates .ode.ocl canonicality and the expected contract ID, gives
+    the decoded statement and supplied proof to the selected verifiers, and
     reports BOTH 52-character base-32 digests: `BLAKE3(binary)` and `BLAKE3(contract)`.
 """
 
@@ -30,8 +30,6 @@ for d in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kcheck"),
 
 import ode
 import ode_canon
-import odec
-import prove
 import statement
 import kdecode
 import obj as arm64_obj
@@ -674,9 +672,8 @@ def audit_binary(
     """Audit a compiled ELF64 binary directly against its canonical `.ocl` contract and separate `.proof`.
 
     Supports both single-function `.o` files and multi-function `.o` bundles containing `STB_LOCAL`
-    callees whose contracts and custom `calling` conventions travel inside `.proof`. When
-    `proof_path` is omitted on a single-function binary, tries auto-proving loop-free code and
-    verifies the result.
+    callees whose contracts and custom calling conventions travel inside `.proof`.
+    Audit requires the supplied evidence; only a producer may search for a proof.
 
     `verifier` chooses which proof verifier(s) check the binary:
       - `"odeverify"` (default): Lean 4 verifier (`proof-core/.lake/build/bin/odeverify`).
@@ -690,6 +687,8 @@ def audit_binary(
             "verdict": "refused",
             "errors": [f"unknown verifier {verifier!r}; expected one of {', '.join(VALID_VERIFIERS)}"],
         }
+    if proof_path is None:
+        return {"verdict": "refused", "errors": ["audit requires the matching proof; pass `--proof FILE` with the object"]}
     if not os.path.isfile(bin_path):
         return {"verdict": "refused", "errors": [f"binary not found: {bin_path}"]}
     with open(bin_path, "rb") as f:
@@ -912,85 +911,72 @@ def audit_binary(
     if errors:
         return res
 
-    # 7. Parse `.proof` (or auto-prove loop-free single-function binary when `--proof` is omitted).
+    # 7. Read the supplied proof and match its functions to the object.
     bound_spec = ode_canon.bind_symbol(canonical_ocl, exp_sym)
-    auto_proved = False
-    raw_proof_text = None
-    if proof_path is None:
-        if local_funcs:
-            errors.append(
-                f"multi-function binary has {len(local_funcs)} local helper function(s) "
-                f"({sorted(local_funcs)}); pass `--proof FILE`"
-            )
-            return res
-        order = [exp_sym]
-        combined_spec = bound_spec
-        auto_proved = True
-    else:
-        if not os.path.isfile(proof_path):
-            errors.append(f"proof file not found: {proof_path}")
-            return res
+    if not os.path.isfile(proof_path):
+        errors.append(f"proof file not found: {proof_path}")
+        return res
+    try:
         with open(proof_path, "r", encoding="utf-8") as pf:
             proof_text = pf.read()
             # After reading to EOF, count bytes before newline conversion.
             res["proof_bytes"] = pf.buffer.tell()
-        try:
-            p_order, helper_spec, raw_proof_text = split_proof_bundle(proof_text)
-        except ValueError as exc:
-            errors.append(f"malformed proof file: {exc}")
+        p_order, helper_spec, raw_proof_text = split_proof_bundle(proof_text)
+    except ValueError as exc:
+        errors.append(f"malformed proof file: {exc}")
+        return res
+    if local_funcs:
+        if p_order is None:
+            errors.append(
+                f"extra local function symbol(s) in `.text` with no helper proof block: {sorted(local_funcs)}"
+            )
             return res
-        if local_funcs:
-            if p_order is None:
-                errors.append(
-                    f"extra local function symbol(s) in `.text` with no helper proof block: {sorted(local_funcs)}"
-                )
+        if len(p_order) != len(set(p_order)):
+            errors.append(f"duplicate symbol in proof `order:` line: {p_order}")
+            return res
+        if p_order[-1] != exp_sym:
+            errors.append(
+                f"proof `order:` must end with exported symbol `{exp_sym}`, got `{p_order[-1]}`"
+            )
+            return res
+        if set(p_order[:-1]) != set(local_funcs.keys()):
+            missing = sorted(set(local_funcs.keys()) - set(p_order[:-1]))
+            extra = sorted(set(p_order[:-1]) - set(local_funcs.keys()))
+            errors.append(
+                f"local function set mismatch between `.text` and `.proof` "
+                f"(missing from proof={missing}, absent from `.text`={extra})"
+            )
+            return res
+        try:
+            checked_sp = ode.with_proof(bound_spec, helper_spec)
+        except BaseException as exc:
+            errors.append(f"helper specification in `.proof` refused: {exc}")
+            return res
+        for hsym in p_order[:-1]:
+            if hsym not in checked_sp.contracts:
+                errors.append(f"helper specification in `.proof` lacks a contract for `{hsym}`")
                 return res
-            if len(p_order) != len(set(p_order)):
-                errors.append(f"duplicate symbol in proof `order:` line: {p_order}")
+        order = p_order
+        combined_spec = bound_spec + "\n" + helper_spec
+    else:
+        if p_order is not None:
+            if p_order != [exp_sym]:
+                errors.append(f"single-function binary cannot carry extra helper proof entries: {p_order}")
                 return res
-            if p_order[-1] != exp_sym:
-                errors.append(
-                    f"proof `order:` must end with exported symbol `{exp_sym}`, got `{p_order[-1]}`"
-                )
-                return res
-            if set(p_order[:-1]) != set(local_funcs.keys()):
-                missing = sorted(set(local_funcs.keys()) - set(p_order[:-1]))
-                extra = sorted(set(p_order[:-1]) - set(local_funcs.keys()))
-                errors.append(
-                    f"local function set mismatch between `.text` and `.proof` "
-                    f"(missing from proof={missing}, absent from `.text`={extra})"
-                )
-                return res
+        order = [exp_sym]
+        if helper_spec.strip():
             try:
                 checked_sp = ode.with_proof(bound_spec, helper_spec)
             except BaseException as exc:
                 errors.append(f"helper specification in `.proof` refused: {exc}")
                 return res
-            for hsym in p_order[:-1]:
-                if hsym not in checked_sp.contracts:
-                    errors.append(f"helper specification in `.proof` lacks a contract for `{hsym}`")
-                    return res
-            order = p_order
+            extra_contracts = set(checked_sp.contracts.keys()) - {exp_sym}
+            if extra_contracts:
+                errors.append(f"single-function binary cannot carry helper contracts: {sorted(extra_contracts)}")
+                return res
             combined_spec = bound_spec + "\n" + helper_spec
         else:
-            if p_order is not None:
-                if p_order != [exp_sym]:
-                    errors.append(f"single-function binary cannot carry extra helper proof entries: {p_order}")
-                    return res
-            order = [exp_sym]
-            if helper_spec.strip():
-                try:
-                    checked_sp = ode.with_proof(bound_spec, helper_spec)
-                except BaseException as exc:
-                    errors.append(f"helper specification in `.proof` refused: {exc}")
-                    return res
-                extra_contracts = set(checked_sp.contracts.keys()) - {exp_sym}
-                if extra_contracts:
-                    errors.append(f"single-function binary cannot carry helper contracts: {sorted(extra_contracts)}")
-                    return res
-                combined_spec = bound_spec + "\n" + helper_spec
-            else:
-                combined_spec = bound_spec
+            combined_spec = bound_spec
 
     with tempfile.TemporaryDirectory(prefix="ode_audit_") as tmp:
         # All decoders take paths. Give them the same bytes that supplied
@@ -1104,27 +1090,16 @@ def audit_binary(
                 return res
 
         stmt_path = os.path.join(tmp, "audit.statement")
-        if auto_proved:
-            auto_proof_path = os.path.join(tmp, "auto.proof")
-            try:
-                prove.prove(combined_spec, [(snapshot, exp_sym, "")], stmt_path, auto_proof_path)
-            except BaseException as exc:
-                errors.append(f"auto-proving failed (pass `--proof FILE` for functions with loops or hints): {exc}")
-                return res
-            verify_proof_path = auto_proof_path
-            with open(stmt_path, "r", encoding="utf-8") as sf:
-                stmt_lines = sf.read().splitlines()
-        else:
-            try:
-                stmt_lines = statement.statement(combined_spec, [(snapshot, s) for s in order])
-            except BaseException as exc:
-                errors.append(f"statement build failed: {exc}")
-                return res
-            with open(stmt_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(stmt_lines) + "\n")
-            verify_proof_path = os.path.join(tmp, "audit.proof")
-            with open(verify_proof_path, "w", encoding="utf-8") as pf:
-                pf.write(raw_proof_text)
+        try:
+            stmt_lines = statement.statement(combined_spec, [(snapshot, s) for s in order])
+        except BaseException as exc:
+            errors.append(f"statement build failed: {exc}")
+            return res
+        with open(stmt_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(stmt_lines) + "\n")
+        verify_proof_path = os.path.join(tmp, "audit.proof")
+        with open(verify_proof_path, "w", encoding="utf-8") as pf:
+            pf.write(raw_proof_text)
         table_path = statement.table_of(stmt_lines)
         cmds = []
         if run_lean:
@@ -1150,8 +1125,6 @@ def audit_binary(
             return res
 
     res["verdict"] = "shown"
-    if auto_proved:
-        res["auto_proved"] = True
     return res
 
 
@@ -1434,6 +1407,7 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, ori
 
 def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_sym, full_spec_text, target, def_rename=None):
     """Locate the exact failing function & PC while `stmt_path` is still on disk and raise `PackProofError`."""
+    import prove
     msg = str(exc)
     if "prover resource limit reached" in msg or "symbolic state grew past" in msg:
         m_pc = re.search(r"(?m)^at \+(\d+)\b", msg)
@@ -1651,8 +1625,8 @@ def pack_bundle(
         # Validate every function's contract and ELF statement upfront BEFORE concrete simulation
         # or proving helper #1 so invalid `requires`/`ensures`/`disjoint` fail immediately.
         try:
-            ordered_fns = prove.ordered([(obj, sym) for obj, sym, _ in prove_items])
-            stmt_lines = prove.statement(combined_spec, ordered_fns)
+            ordered_fns = statement.ordered([(obj, sym) for obj, sym, _ in prove_items])
+            stmt_lines = statement.statement(combined_spec, ordered_fns)
         except SystemExit as exc:
             _raise_pack_proof_error(
                 exc, "", "", inv_rename, compiled_by_sym, full_spec_text, target, def_rename=def_rename,
@@ -1674,6 +1648,7 @@ def pack_bundle(
                     mapped_prebuilt[rename_map[orig_s]] = ode_lib.remap_proof_lines_for_top(
                         pb_lines, top_map, const_names=prebuilt_const_names,
                     )
+        import prove
         with tempfile.TemporaryDirectory(prefix="ode_bundle_") as tmp:
             stmt_path = os.path.join(tmp, "bundle.statement")
             raw_path = os.path.join(tmp, "bundle.raw.proof")
@@ -1751,7 +1726,7 @@ def pack_verified(
     """
     if search is not None:
         search.clear()
-    import ode_unified
+    import odec, ode_unified
     src_text = odec.read_source(source_path)
     parsed = parsed_override if parsed_override is not None else ode_unified.parse_unified(
         src_text, source_path, c_abi_fn=(fn_name if c_abi else None),
