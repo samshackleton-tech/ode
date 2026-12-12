@@ -1,0 +1,15 @@
+# Does sharing the same mathematical definition help at the next step?
+
+Base `4e26831`. Offline follow-up to [the induction recipe](results-advance.md). Keep all task files, IDs, prior results, ordinary prover and both verifiers fixed in the repository. All proposed edits below are confined to disposable copies with independently computed IDs. No cOder calls. The commit registers two fresh bug reviews of the earlier experiments.
+
+## Separate two questions
+
+1. What does the toolchain establish about the declared types of a definition? Try a scalar conditional with two declarations for the third formal: a number and a reference to 32 bytes. The body returns that formal as a number in one arm, and the machine postcondition supplies a number. Require the reference version to be diagnosed for the claim of static typing to stand. If accepted, compare the actual statements, the `.text` bytes, and the contract IDs. Test mismatched expected IDs separately. A theorem about a decoded statement is not a theorem about the translation from the typed source.
+2. Does using one definition rather than two copies of the same conditional bridge a proof gap in the saved AArch64 `runladder`? First fix **only** the third formal of `cswap_w` in a copy of `x25519_spec.ode`, updating its content-addressed import. Compute the new contract independently from each caller. Then compare two helper contracts under this new ID: the original `chosen` and a direct use of `spec.cswap_w` in its place. The computation must not change. The helper relationship carried with the proof may change; report the exact differences. Never substitute an edited contract under an earlier digest.
+
+## Controls
+
+- Build the corrected reference copy on x86-64 and AArch64 with the normal budgets, proof cache off and both verifiers. Compare machine code with the original reference on each target. A library correction that requires a new import digest or contract ID is a migration, even if the code matches.
+- On the saved submission, compare the frozen, corrected-only and shared-definition variants. Check the actual object, statement and helper dependencies, including the proof of the helper that acquired the new postcondition. Do not present compilation alone as a completed proof. Use the same frame marks for the two phase-one probes. Reuse the phase-zero argument only if replay accepts it.
+- Predict that the local duplicate will still stop on the swap but the shared definition will permit a link to the held value. Test at least the first equality; record any additional unfolding or case decisions required. Check an incorrect value selection as a control. Distinguish progress through one clause from a complete back-edge and a complete function. No claim about the full program without both verifiers on the matching object, certificate and expected ID.
+- The static typing discrepancy and any change to the reference identity must be resolved explicitly before a new live trial. This experiment does not authorize that change.
