@@ -44,10 +44,12 @@ def observe(st, head, body, out):
     return pc, msg
 
 
-def verify_prefix(st, stop, proof, out, expected):
+def verify_prefix(st, stop, proof, out, expected, rust_reason='proof ended early'):
     """Take whole functions up to, but not including, stop. Keep all definitions."""
     code = read(st).decode().splitlines()
     i = code.index('fn ' + stop)
+    last = next(s[3:] for s in reversed(code[:i]) if s.startswith('fn '))
+    assert next(s[4:] for s in reversed(proof) if s.startswith('for ')) == last
     shortened = code[:i] + [s for s in code[i:] if s.startswith('def ')]
     partial = out.with_suffix('.statement')
     save(partial, lines(shortened))
@@ -59,8 +61,11 @@ def verify_prefix(st, stop, proof, out, expected):
         if expected == 'shown':
             assert run.returncode == 0 and msg.startswith('shown'), msg[:160]
         else:
-            reason = expected if cmd[0] == prove.EXE else 'proof ended early'
-            assert run.returncode == 1 and reason in msg and 'h16' in msg, msg[:160]
+            lean = cmd[0] == prove.EXE
+            reason = expected if lean else rust_reason
+            assert run.returncode == 1 and reason in msg, msg[:160]
+            tail = msg.splitlines()[-1]
+            assert (tail == 'in ' + last if lean else f'in `{last}`' in tail), tail
         print(out.name, msg.splitlines()[0])
 
 

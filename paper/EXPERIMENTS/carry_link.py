@@ -1,0 +1,241 @@
+"""Direct the saved x86-64 reduction proof without changing its statement.
+
+    python3 paper/EXPERIMENTS/carry_link.py ORIGINAL_SOURCE NEW_DIRECTORY
+
+The source identified in prereg-carry-link.md needs its original import
+beside it. Only the statement through h5 is claimed, not the whole object.
+"""
+from contextlib import contextmanager
+from hashlib import sha256
+import os
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import patch
+
+from advance import local_decision
+from contract_evidence import ROOT, audit, ode_canon, read, save
+from ladder_argument import lines, verify_prefix
+from ladder_continuation import Script
+from swap_carrier import ENTRY, OLD_ID
+import prove
+import session
+
+
+FROZEN = {
+    'x.o': '16918167dffd29d359c30bdac801204b9df957549747424a132e570074e30d80',
+    'red.statement': 'c8d92831732343ddea0369cb09244eb28051fa8bf5f4b4fe681d7c577df268b5',
+    'header': 'e19f47385ee2a8b8c19b60c3b61ebedf5f07b6a60375534d88b0cb88ad268a9a',
+    'prefix': '03341c75d8420ff113269ae57af7f78a5b012dc734b1db501f359c9f34568501',
+}
+
+
+def capture(src, out):
+    """Record the first actual comparison. Pass every request and reply through."""
+    assert sha256(read(src)).hexdigest() == '7861c9bbd9801003baef8351b485d938193f092e6bfb1a7d7743c40b497097b7'
+    assert ode_canon.canonicalize_file(str(src), ENTRY, 'x86_64')['contract_id'] == OLD_ID
+    observed = 0
+    ask = session.Session.ask
+    def record(q, body):
+        nonlocal observed
+        answer = ask(q, body)
+        if q.name == 'h5':
+            observed += 1
+            if answer.startswith('need compare\n') and not (out/'prefix').exists():
+                save(out/'red.statement', read(Path(q.statement)).decode())
+                save(out/'header', lines(q.head))
+                save(out/'prefix', lines(body))
+        return answer
+    history = {}
+    with patch.object(session.Session, 'ask', record):
+        try:
+            audit.pack_verified(str(src), str(out/'x.o'), str(out/'automatic.proof'), fn_name=ENTRY,
+                                target='x86_64', c_abi=True, verifier='both', search=history)
+        except audit.PackProofError as e:
+            assert 'no proof of h5' in str(e) and e.reason.startswith('need compare')
+        else:
+            raise AssertionError('the automatic outcome changed')
+    attempts = history['h5']['attempts']
+    assert observed == sum(a['queries'] for a in attempts)
+    print('automatic red', [(a['effort'], a['queries'], a['solver_units']) for a in attempts])
+
+
+def inputs(folder):
+    for key, digest in FROZEN.items():
+        assert sha256(read(folder/key)).hexdigest() == digest, key
+    section, = audit.parse_elf64(read(folder/'x.o'))['by_name']['.ode.ocl']
+    assert ode_canon.blake3_b32(section['body']) == OLD_ID
+    head = read(folder/'header').decode().splitlines()
+    assert head[-1] == 'for h5'
+    return folder/'red.statement', head
+
+
+@contextmanager
+def attempt(st, head, label):
+    script = Script(st, 'h5', head, [], 2048)
+    try:
+        yield script
+    finally:
+        script.q.close()
+        print(label, script.asks, 'requests,', len(script.body), 'lines retained')
+
+
+def begin(s):
+    s.ask()
+    s.arithmetic()
+    assert s.r.is_need('branch')
+    s.give('t live')
+    assert s.r.is_need('branch_neq') and s.r.raw_goals == ('-1 133:1',)
+    s.give('t neq 0')
+
+
+def expose(s, slot):
+    s.expand(slot)
+    while s.r.is_need('held'):
+        s.give('t open')
+    assert s.r.is_need('spec')
+
+
+def carry(s):
+    # In this call table the oldest of the nine values is the carry
+    # loaded from the frame. Expose its four inner quotients, not the last.
+    assert (s.r.held, s.r.spec_meta[0][1:5]) == (9, ('f10', 0, 1, 0))
+    expose(s, 0)
+    assert s.r.held == 13 and s.r.spec_meta[13][1:5] == ('f8', 0, 0, 1)
+
+
+def reduction(s):
+    target, = prove._goal_operands(s.r)
+    expose(s, target)
+    operation, = [i for i, f, goal, *_ in s.r.spec_meta if goal and f == 'f14']
+    s.expand(operation)
+    assert s.r.is_need('held')
+
+
+def guard_control(st, head, out, mode):
+    """Same first guard, before exposing either packed result."""
+    with attempt(st, head, mode) as s:
+        begin(s)
+        if mode != 'omit':
+            carry(s)
+        reduction(s)
+        if mode == 'reuse':
+            s.link(s.r.count - 1)
+        else:
+            while s.r.is_need('held'):
+                s.give('t open')
+        assert s.r.is_need('compare')
+        save(out/(mode + '.reply'), s.r.raw)
+        return s.r, s.body
+
+
+def evidence(st, head, out):
+    with attempt(st, head, 'directed') as s:
+        begin(s)
+        # The first path selects the freshly folded words. The other
+        # selects the original ones. The recipe is specific to this input.
+        for folded in (True, False):
+            carry(s)
+            for word in range(4):
+                near, _ = prove._spec_open_hints(s.r.lines)
+                pack, = near
+                assert s.r.spec_meta[pack][1] == '__ode2_elem_pack_limbs_out_4'
+                if folded and word == 0:
+                    # Keep the five limbs as values of fold1_w. Expose
+                    # the corresponding remainder once for every limb.
+                    s.expand(pack)
+                    for _ in range(5):
+                        assert s.r.is_need('held') and s.r.can_hold
+                        s.give('t hold')
+                    limbs = [i for i, f, _, held, deg, _ in s.r.spec_meta if f == 'f10' and held and not deg]
+                    assert len(limbs) == 5
+                    for i in limbs:
+                        s.expand(i)
+                else:
+                    expose(s, pack)
+                reduction(s)
+                s.link(s.r.count - 1)  # the carry, in newest-first value order
+                if folded:
+                    assert s.r.is_need('compare') and s.r.raw_goals == ('-1 133:1',)
+                    s.arithmetic()
+                    # The five reads of y precede the five held limb values.
+                    # Match the latter right to left in this frozen proof.
+                    s.link(*range(9, 4, -1))
+                # Each of the first nine call slots originally held one
+                # value. Transfer the one from the actual selected pack.
+                assert s.r.is_need('spec') and s.r.spec_meta[pack][2] == 1
+                value = s.r.held - 1 - pack
+                assert value in s.r.carry_ks
+                s.give(f't carry {value}')
+                s.arithmetic()
+            print('folded' if folded else 'original', 'through four words at request', s.asks)
+        assert s.r.is_shown and s.counts['carry'] == 8 and not s.counts['split']
+        print('items', prove._step_depth(s.body), dict(s.counts))
+    save(out/'red.body', lines(s.body))
+    verify_prefix(st, 'h6', head + s.body, out/'through-red.proof', 'shown')
+    # Confirm the shared symbolic column independently of the advice
+    # used during construction. These two replays are not discovery.
+    for tag, pc, request in [('t neq 0', 111, 'branch_neq'), ('t eq', 198, 'compare')]:
+        prefix = out/(request + '.prefix')
+        save(prefix, lines(head + s.body[:s.body.index(tag)]))
+        site, fn, msg = prove.locate(str(st), str(prefix), only_fn='h5')
+        assert (site, fn) == (pc, 'h5') and msg.startswith('need ' + request + '\n')
+        assert {'gs -1 133:1', 'vo 133 call f10'} <= set(msg.splitlines())
+    return s.body
+
+
+def run(folder, out):
+    st, head = inputs(folder)
+    with attempt(st, head, 'original stop') as s:
+        earlier = s.query(*read(folder/'prefix').decode().splitlines())
+        assert earlier.is_need('compare') and earlier.raw_goals == ('-1 223:1',)
+    verify_prefix(st, 'h5', head[:-1], out/'prior.proof', 'shown')
+    body = evidence(st, head, out)
+
+    # The two arithmetic contexts differ by exactly the carry equality.
+    without, short = guard_control(st, head, out, 'omit')
+    opened, _ = guard_control(st, head, out, 'compute')
+    reused, _ = guard_control(st, head, out, 'reuse')
+    assert without.raw_goals == opened.raw_goals == ('-1 206:1',)
+    assert opened.raw_facts[:2] == ('0 133:1 206:-1', '0 133:-1 206:1')
+    assert opened.raw_facts[2:] == without.raw_facts
+    assert reused.raw_goals == ('-1 133:1',) and reused.raw_facts == without.raw_facts[4:]
+    assert not local_decision(without)
+    assert local_decision(opened) == local_decision(reused) == ['t eq']
+    verify_prefix(st, 'h6', head + short, out/'no-link.proof', 'need compare')
+
+    # Substitute the adjacent limb at the first remainder match. A
+    # different argument now needs a proof of equality that is not here.
+    wrong = body.copy()
+    i = wrong.index('t held 9')
+    wrong[i] = 't held 8'
+    with attempt(st, head, 'rival') as s:
+        assert s.query(*wrong[:i+1]).is_need('same')
+    verify_prefix(st, 'h6', head + wrong, out/'wrong-limb.proof',
+                  'a proof of arithmetic is expected', 'expected arithmetic proof for negated goal')
+
+
+def transfer(src, out):
+    # Only after the prefix passed both verifiers. Check the exact
+    # compilation failure before claiming a transfer was possible.
+    for entry in (ENTRY, 'red'):
+        obj = out/(entry + '.o')
+        cmd = [sys.executable, str(ROOT/'lang/ode_tool.py'), 'pack', str(src),
+               '--fn', entry, '--target', 'arm64', '--c-abi', '--verifier', 'both',
+               '--out', str(obj), '--proof', str(obj.with_suffix('.proof'))]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        msg = r.stdout + r.stderr
+        assert r.returncode == 2 and not obj.exists(), msg[:230]
+        assert 'line 230' in msg and '`var q0: u64` has no free register in fn `multiply`' in msg
+        print(entry, 'AArch64 compilation stopped at multiply, line 230')
+
+
+if __name__ == '__main__':
+    if sys.flags.optimize or any(k.startswith('ODE_PROVE_') for k in os.environ):
+        raise SystemExit('Use standard budgets and Python assertions')
+    os.environ['ODE_PROOF_CACHE'] = '0'
+    source, dest = [Path(x).resolve() for x in sys.argv[1:]]
+    dest.mkdir()
+    capture(source, dest)
+    run(dest, dest)
+    transfer(source, dest)
