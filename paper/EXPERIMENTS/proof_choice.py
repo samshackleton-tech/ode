@@ -2,7 +2,7 @@
 
     python3 paper/EXPERIMENTS/proof_choice.py NEW_OUTPUT_DIRECTORY
 
-This driver deals only with the three fixtures in the protocol. It is not
+The driver is for the return shapes in these offline experiments, not
 an extension of either verifier. In particular a split is a case distinction
 in the proof, not a permission to branch in the program.
 """
@@ -31,17 +31,23 @@ def sources():
     return {"adjust": a, "either": a[:a.index("extern")] + b, "changed": c}
 
 
-def divide(column):
-    # Arguments are natural numbers: -v >= 0 versus -v < 0 is v=0 versus v>0.
-    return ["t split", "k " + prove.row_text({column: -1}, 0)]
+def divide(row):
+    return ["t split", "k " + prove.row_text(dict(row.c), row.k)]
+
+
+def zero_column(row):
+    # For a natural number v, -v >= 0 versus -v < 0 is v=0 versus v>0.
+    assert row.k == 0 and len(row.c) == 1 and row.c[0][1] == -1
+    return row.c[0][0]
 
 
 def direct(st, name, arity):
     """Original experiment: partition by all the operands of the question."""
-    def operands(goal, facts):
+    def operands(kind, goal, facts):
         cols = [v for v, coeff in goal.c if abs(coeff) == 1]
         assert goal.k == 0 and len(cols) == len(goal.c) == arity
-        return [v for v in cols if not any(dict(f.c) == {v: 1} and f.k == -1 for f in facts)]
+        return [-prove.klin.sym(v) for v in cols
+                if not any(dict(f.c) == {v: 1} and f.k == -1 for f in facts)]
 
     items, decisions, asks, reply = construct(st, name, operands)
     assert reply.is_shown, reply.raw[:180]
@@ -49,8 +55,8 @@ def direct(st, name, arity):
 
 
 def construct(st, name, choose):
-    """For these three programs only: the policy chooses divisions; all
-    other decisions use local deductions. Keep the actual stopping reply."""
+    """The policy chooses rows to divide on. All other decisions use
+    local deductions. Keep the actual stopping reply."""
     q = session.Session(str(st), ["for " + name], name, only=True, with_pc=True)
     items, decisions = [], []
     head = None
@@ -65,8 +71,8 @@ def construct(st, name, choose):
                 answer = local_decision(r)
                 assert answer, r.raw_goals
                 items.extend(answer)
-                # In the three fixtures an arithmetic request follows
-                # each chosen case. It also separates code from return.
+                # An arithmetic request separates code from the return
+                # or finishes a case in these examples.
                 head = None
                 continue
             if r.is_need("branch"):
@@ -92,14 +98,14 @@ def construct(st, name, choose):
 
             goal = prove.parse_row(r.raw_goals[0], r.sparse_rows)
             facts = [prove.parse_row(f, r.sparse_rows) for f in r.raw_facts]
-            pending = choose(goal, facts)
+            pending = choose(r.need_kind, goal, facts)
             if not pending:
                 return items, decisions, asks, r
             # Back up to the start of this case before opening its definition.
             decisions.append((head, r.need_kind, r.raw_goals[0], pending))
             items = items[:head]
-            for col in pending:
-                items.extend(divide(col))
+            for row in pending:
+                items.extend(divide(row))
             head = None
         raise AssertionError("100 requests exhausted")
     finally:
@@ -123,14 +129,15 @@ def blocks(items):
         i = j
 
 
-def inspect(st, name, lines, items, output=None):
-    """Independent of the search trace: ask odeprove --locate about each
-    truncated prefix. Do not infer an obligation from an instruction name."""
+def inspect(st, name, lines, items, decisions, output=None):
+    """Locate each prefix by replay. Check the actual split rows and their
+    positions against the proposed decisions, not just the count."""
     code = {int(s.split()[1]): s.split(maxsplit=3)[3] for s in lines if s.startswith("i ")}
     partial = st.with_suffix(".prefix.proof")
     view = ["Decoded instructions (byte offsets)"]
     view.extend(f"{pc:3}  {ins}" for pc, ins in code.items())
     view.append("\nPrefix replay: PC, next request, certificate lines (header is line 1)")
+    expected = [(head + 2*j, row) for head, _, _, rows in decisions for j, row in enumerate(rows)]
     probes, splits = 0, []
     for i, j in blocks(items):
         if i and items[i-1] == "t dead":
@@ -144,13 +151,18 @@ def inspect(st, name, lines, items, output=None):
         excerpt = [s for s in msg.splitlines() if s.startswith(("need ", "gs ", "m goal "))]
         if items[i] == "t split":
             assert code[pc] == ".ret"
-            row = list(map(int, items[i+1].split()[1:]))
-            assert row == [0] * (len(row)-1) + [-1]
-            v = len(row)-2
-            splits.append((pc, v))
-            excerpt.append(f"proof cases: v{v} == 0 or v{v} > 0")
+            row = prove.parse_row(items[i+1].removeprefix('k '))
+            assert expected[len(splits)] == (i, row)
+            assert items[i:i+2] == divide(row)
+            splits.append((pc, row))
+            if row.k == 0 and len(row.c) == 1 and row.c[0][1] == -1:
+                v = int(zero_column(row)[1:])
+                excerpt.append(f"proof cases: v{v} == 0 or v{v} > 0")
+            else:
+                excerpt.append(f"proof cases: {row} >= 0 or {row} < 0")
         view.append(f"{pc:3}  {'; '.join(excerpt) or msg.splitlines()[0]}  [{i+2}..{j+1}]")
         view.extend("     " + s for s in items[i:j])
+    assert len(splits) == len(expected)
     partial.unlink()
     save(output or st.with_suffix(".txt"), "\n".join(view) + "\n")
     return probes, splits
@@ -202,13 +214,13 @@ def metrics(items, path):
             sum(s.startswith("s ") for s in items), path.stat().st_size)
 
 
-def prepare(directory, fn, source, arch):
+def prepare(directory, fn, source, arch, expected):
     directory.mkdir(parents=True)
     src = directory / (fn + ".ode")
     save(src, source)
     canon = ode_canon.canonicalize_ode(source, fn, target=arch)
     name, cid = canon["symbol"], canon["contract_id"]
-    assert cid == EXPECTED[fn]
+    assert cid == expected
     obj = compile_object(src, arch, cid, fn)
     spec = ode_canon.bind_symbol(canon["canonical"], name)
     lines = statement.statement(spec, [(str(obj), name)])
@@ -218,7 +230,7 @@ def prepare(directory, fn, source, arch):
 
 
 def compare(directory, fn, source, arch):
-    src, obj, st, canon = prepare(directory, fn, source, arch)
+    src, obj, st, canon = prepare(directory, fn, source, arch, EXPECTED[fn])
     name, cid = canon["symbol"], canon["contract_id"]
     frozen = read(obj)
     lines = read(st).decode().splitlines()
@@ -228,8 +240,9 @@ def compare(directory, fn, source, arch):
     result = check(obj, proof, cid)
     assert result["coverage"]["code_bytes"] == result["coverage"]["text_bytes"]
     print(arch, fn, "directed shown", asks, "requests; items/steps/bytes", metrics(items, proof))
-    print("  choices (prefix length, request, goal, columns)", choices)
-    inspect(st, name, lines, items)
+    print("  choices (prefix length, request, goal, columns)",
+          [(i, kind, goal, list(map(zero_column, rows))) for i, kind, goal, rows in choices])
+    inspect(st, name, lines, items, choices)
     controls(fn, arch, obj, src, cid, name, items)
 
     assert frozen == read(obj)

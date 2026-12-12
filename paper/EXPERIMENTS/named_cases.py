@@ -15,8 +15,8 @@ import subprocess
 import sys
 
 from contract_evidence import CORE, HERE, check, read, save
-from proof_choice import (automatic, certificate, construct, controls, inspect,
-                          metrics, prepare, prove, sources, statement)
+from proof_choice import (EXPECTED, automatic, certificate, construct, controls, inspect,
+                          metrics, prepare, prove, sources, statement, zero_column)
 
 
 class SelectionError(ValueError):
@@ -31,7 +31,9 @@ def bindings(st, canon):
     result, seen = {}, set()
     for record in entries.splitlines():
         key, bit, data = record.split(maxsplit=2)
-        name = canon['glossary'][key]
+        name = canon['glossary'].get(key)
+        if name is None:
+            raise SelectionError(f'no source name for entry argument {key}')
         row = prove.parse_row(data, sparse=True)
         assert row.k == 0 and len(row.c) == 1 and row.c[0][1] == 1
         assert bit in ('true', 'false')
@@ -61,10 +63,10 @@ def candidate(bit, goal, facts):
 
 
 def policy(allowed):
-    def choose(goal, facts):
+    def choose(kind, goal, facts):
         for bit in allowed:
             if candidate(bit, goal, facts):
-                return [bit.c[0][0]]
+                return [-bit]
         return []
     return choose
 
@@ -92,11 +94,11 @@ def attempt(obj, st, canon, env, names, label):
 
     report = check(obj, proof, cid)
     assert report['coverage']['code_bytes'] == report['coverage']['text_bytes']
-    probes, divisions = inspect(st, name, read(st).decode().splitlines(), items, proof.with_suffix('.txt'))
-    # Compare actual certificate rows and replayed return sites to the moves.
+    probes, divisions = inspect(st, name, read(st).decode().splitlines(), items, moves,
+                                proof.with_suffix('.txt'))
     lookup = {v.c[0][0]: k for k, v in env.items() if v is not None}
-    assert [cols for _, _, _, cols in moves] == [[f'v{index:05d}'] for _, index in divisions]
-    sites = [(pc, lookup[f'v{index:05d}']) for pc, index in divisions]
+    assert all(len(rows) == 1 for _, _, _, rows in moves)
+    sites = [(pc, lookup[zero_column(row)]) for pc, row in divisions]
     print(title, 'shown', asks, 'requests,', probes, 'inspection prefixes,',
           'items/steps/bytes', metrics(items, proof))
     print('  Splits in proof order (zero or positive):', ', '.join(f'{x} at return +{pc}' for pc, x in sites))
@@ -125,7 +127,7 @@ def respell(source, first, second):
 
 def compare(out, fn, arch, source, names):
     print(fn, arch)
-    src, obj, st, canon = prepare(out, fn, source, arch)
+    src, obj, st, canon = prepare(out, fn, source, arch, EXPECTED[fn])
     frozen = read(obj), read(st)
     env = bindings(st, canon)
     inferred = [k for k, v in env.items() if v is not None]
@@ -146,7 +148,7 @@ def compare(out, fn, arch, source, names):
         bad_names(env, ['a', 'a'], 'repeated')
         bad_names(env, ['absent'], 'not an entry')
         for variant, spelling in [('rename', ['left', 'right']), ('exchange', ['b', 'a'])]:
-            _, o, s, c = prepare(out/variant, fn, respell(source, *spelling), arch)
+            _, o, s, c = prepare(out/variant, fn, respell(source, *spelling), arch, EXPECTED[fn])
             assert (read(o), read(s)) == frozen
             here = bindings(s, c)
             if variant == 'rename':
@@ -186,7 +188,7 @@ if __name__ == '__main__':
             for target in ('x86_64', 'arm64'):
                 compare(args.out/fn/target, fn, target, examples[fn], names)
     else:
-        _, obj, st, canon = prepare(args.out, args.fn, examples[args.fn], args.arch)
+        _, obj, st, canon = prepare(args.out, args.fn, examples[args.fn], args.arch, EXPECTED[args.fn])
         try:
             result = attempt(obj, st, canon, bindings(st, canon), args.names, '')
         except SelectionError as e:
