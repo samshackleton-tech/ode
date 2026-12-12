@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 
+from advance import local_decision
 from contract_evidence import HERE, ROOT, audit, check, compile_object, ode_canon, read, save, text
 import prove
 import session
@@ -36,8 +37,20 @@ def divide(column):
 
 
 def direct(st, name, arity):
-    """When a return comparison needs a decision, partition by each operand. The
-    goal supplies the columns. All other decisions use local deductions."""
+    """Original experiment: partition by all the operands of the question."""
+    def operands(goal, facts):
+        cols = [v for v, coeff in goal.c if abs(coeff) == 1]
+        assert goal.k == 0 and len(cols) == len(goal.c) == arity
+        return [v for v in cols if not any(dict(f.c) == {v: 1} and f.k == -1 for f in facts)]
+
+    items, decisions, asks, reply = construct(st, name, operands)
+    assert reply.is_shown, reply.raw[:180]
+    return items, decisions, asks
+
+
+def construct(st, name, choose):
+    """For these three programs only: the policy chooses divisions; all
+    other decisions use local deductions. Keep the actual stopping reply."""
     q = session.Session(str(st), ["for " + name], name, only=True, with_pc=True)
     items, decisions = [], []
     head = None
@@ -45,21 +58,19 @@ def direct(st, name, arity):
         for asks in range(1, 101):
             r = prove.parse_reply(q.ask(items))
             if r.is_shown:
-                return items, decisions, asks
+                return items, decisions, asks, r
             if not r.is_need():
                 raise ValueError(r.raw[:220])
-            facts = [prove.parse_row(f, r.sparse_rows) for f in r.raw_facts]
-            goal = prove.parse_row(r.raw_goals[0], r.sparse_rows) if r.raw_goals else None
             if r.is_need("entail"):
-                neg = prove.negation(goal)
-                pf = prove.refutation(facts + [neg])
-                assert pf is not None, goal
-                items.extend(prove.proof_text(pf))
-                # An arithmetic request follows each chosen case. It also
-                # separates machine instructions from the return proof.
+                answer = local_decision(r)
+                assert answer, r.raw_goals
+                items.extend(answer)
+                # In the three fixtures an arithmetic request follows
+                # each chosen case. It also separates code from return.
                 head = None
                 continue
             if r.is_need("branch"):
+                facts = [prove.parse_row(f, r.sparse_rows) for f in r.raw_facts]
                 pf = prove.refutation(facts, 0)
                 items.extend(["t dead"] + prove.proof_text(pf) if pf else ["t live"])
                 continue
@@ -69,36 +80,22 @@ def direct(st, name, arity):
             if head is None:
                 head = len(items)
             if r.is_need("spec"):
-                assert r.count == 1
+                assert r.count == 1 and len(r.carry_ks) <= 1
                 items.append(f"t carry {r.carry_ks[0]}" if r.carry_ks else "t open 0")
                 continue
-            if r.is_need("compare"):
-                if (prove.refutation(facts + [prove.negation(goal)]) and
-                        prove.refutation(facts + [prove.negation(-goal)])):
-                    items.append("t eq")
-                    continue
-                if prove.refutation(facts + [goal]):
-                    items.append("t lt")
-                    continue
-                if prove.refutation(facts + [-goal]):
-                    items.append("t gt")
-                    continue
-            elif r.is_need("below"):
-                if prove.refutation(facts + [goal]):
-                    items.append("t lt")
-                    continue
-                if prove.refutation(facts + [prove.negation(goal)]):
-                    items.append("t ge")
-                    continue
-            else:
+            if r.need_kind not in ("compare", "below"):
                 raise ValueError(r.need_kind)
+            answer = local_decision(r)
+            if answer:
+                items.extend(answer)
+                continue
 
-            # The one strategic choice in this producer. Back up to the
-            # beginning of this return case, before opening its definition.
-            cols = [v for v, coeff in goal.c if abs(coeff) == 1]
-            assert goal.k == 0 and len(cols) == len(goal.c) == arity
-            pending = [v for v in cols if not any(dict(f.c) == {v: 1} and f.k == -1 for f in facts)]
-            assert pending, goal
+            goal = prove.parse_row(r.raw_goals[0], r.sparse_rows)
+            facts = [prove.parse_row(f, r.sparse_rows) for f in r.raw_facts]
+            pending = choose(goal, facts)
+            if not pending:
+                return items, decisions, asks, r
+            # Back up to the start of this case before opening its definition.
             decisions.append((head, r.need_kind, r.raw_goals[0], pending))
             items = items[:head]
             for col in pending:
@@ -126,7 +123,7 @@ def blocks(items):
         i = j
 
 
-def inspect(st, name, lines, items):
+def inspect(st, name, lines, items, output=None):
     """Independent of the search trace: ask odeprove --locate about each
     truncated prefix. Do not infer an obligation from an instruction name."""
     code = {int(s.split()[1]): s.split(maxsplit=3)[3] for s in lines if s.startswith("i ")}
@@ -134,6 +131,7 @@ def inspect(st, name, lines, items):
     view = ["Decoded instructions (byte offsets)"]
     view.extend(f"{pc:3}  {ins}" for pc, ins in code.items())
     view.append("\nPrefix replay: PC, next request, certificate lines (header is line 1)")
+    probes, splits = 0, []
     for i, j in blocks(items):
         if i and items[i-1] == "t dead":
             continue  # The branch tag and its refutation form one decision.
@@ -141,6 +139,7 @@ def inspect(st, name, lines, items):
             j = items.index("q", j) + 1
         save(partial, certificate(name, items[:i]))
         pc, fn, msg = prove.locate(str(st), str(partial), only_fn=name)
+        probes += 1
         assert fn == name and pc in code, (fn, pc, msg[:130])
         excerpt = [s for s in msg.splitlines() if s.startswith(("need ", "gs ", "m goal "))]
         if items[i] == "t split":
@@ -148,11 +147,13 @@ def inspect(st, name, lines, items):
             row = list(map(int, items[i+1].split()[1:]))
             assert row == [0] * (len(row)-1) + [-1]
             v = len(row)-2
+            splits.append((pc, v))
             excerpt.append(f"proof cases: v{v} == 0 or v{v} > 0")
         view.append(f"{pc:3}  {'; '.join(excerpt) or msg.splitlines()[0]}  [{i+2}..{j+1}]")
         view.extend("     " + s for s in items[i:j])
     partial.unlink()
-    save(st.with_suffix(".txt"), "\n".join(view) + "\n")
+    save(output or st.with_suffix(".txt"), "\n".join(view) + "\n")
+    return probes, splits
 
 
 ARITH = {"odeverify": "a proof of arithmetic does not show", "verify2": "does not refute negated goal"}
@@ -201,7 +202,7 @@ def metrics(items, path):
             sum(s.startswith("s ") for s in items), path.stat().st_size)
 
 
-def compare(directory, fn, source, arch):
+def prepare(directory, fn, source, arch):
     directory.mkdir(parents=True)
     src = directory / (fn + ".ode")
     save(src, source)
@@ -209,11 +210,18 @@ def compare(directory, fn, source, arch):
     name, cid = canon["symbol"], canon["contract_id"]
     assert cid == EXPECTED[fn]
     obj = compile_object(src, arch, cid, fn)
-    frozen = read(obj)
     spec = ode_canon.bind_symbol(canon["canonical"], name)
     lines = statement.statement(spec, [(str(obj), name)])
     st = src.with_suffix(".statement")
     save(st, "\n".join(lines) + "\n")
+    return src, obj, st, canon
+
+
+def compare(directory, fn, source, arch):
+    src, obj, st, canon = prepare(directory, fn, source, arch)
+    name, cid = canon["symbol"], canon["contract_id"]
+    frozen = read(obj)
+    lines = read(st).decode().splitlines()
     items, choices, asks = direct(st, name, 2 if fn == "changed" else 1)
     proof = src.with_suffix(".proof")
     save(proof, certificate(name, items))
@@ -224,6 +232,15 @@ def compare(directory, fn, source, arch):
     inspect(st, name, lines, items)
     controls(fn, arch, obj, src, cid, name, items)
 
+    assert frozen == read(obj)
+    automatic(fn, arch, src, obj, st, canon)
+
+
+def automatic(fn, arch, src, obj, st, canon):
+    cid, name = canon["contract_id"], canon["symbol"]
+    spec = ode_canon.bind_symbol(canon["canonical"], name)
+    frozen = read(obj)
+    lines = read(st).decode().splitlines()
     # A fresh process for the automatic control so the two producers do not
     # share solver caches or a partial proof. The CLI calls pack_verified.
     auto_obj = src.with_suffix(".auto.o")
@@ -237,10 +254,12 @@ def compare(directory, fn, source, arch):
     if r.returncode == 0:
         check(auto_obj, auto_proof, cid)
         print("  auto shown", metrics(read(auto_proof).decode().splitlines()[1:], auto_proof),
-              "same certificate", read(proof) == read(auto_proof))
+              "same certificate", read(src.with_suffix(".proof")) == read(auto_proof))
+        return True
     else:
         assert r.returncode == 1 and "need compare" in r.stdout + r.stderr, r.stdout + r.stderr
         print("  auto no proof found: need compare")
+        return False
 
 
 if __name__ == "__main__":
