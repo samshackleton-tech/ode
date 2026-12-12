@@ -238,12 +238,12 @@ def cases(work, d, arch, variant, original, expected):
                         (DEP, 'a proof of arithmetic is expected', 'expected arithmetic proof'))
 
 
-def receive(callers, out, snap):
-    """Reconstruct the Lean inputs only from the frozen caller and the new pairs."""
+def stage(out, snap, choices, expected):
+    """Pin a separate copy of the object and proof pairs for one study."""
     require_assertions()
     sums = {}
-    for variant in VARIANTS:
-        for arch in TARGET:
+    for arch, variants in choices.items():
+        for variant in variants:
             folder = Path(variant)/arch
             (snap/folder).mkdir(parents=True)
             for f in FILES:
@@ -251,7 +251,13 @@ def receive(callers, out, snap):
                 put(snap/folder/f, blob)
                 sums[(folder/f).as_posix()] = sha256(blob).hexdigest()
     digest = sha256(json.dumps(sums, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    assert digest == PAIRS, digest
+    assert digest == expected, digest
+    return sums
+
+
+def receive(callers, out, snap):
+    """Reconstruct the Lean inputs only from the frozen caller and the new pairs."""
+    sums = stage(out, snap, {arch: VARIANTS for arch in TARGET}, PAIRS)
     expected = []
     client = snap/'client'
     with TemporaryDirectory() as tmp:
@@ -287,7 +293,7 @@ def receive(callers, out, snap):
     return p.stdout
 
 
-def native(snap, arch):
+def native(snap, arch, variants):
     from run_suite import run_native_test
     require_assertions()
     assert (platform.system(), platform.machine()) == {
@@ -296,7 +302,7 @@ def native(snap, arch):
     test = snap/'quad.c'
     save(test, code)
     task = dict(native_harness=str(test), expected_contract_id=OFFER)
-    for label in VARIANTS:
+    for label in variants:
         obj = snap/label/arch/'quad.o'
         status, reply = run_native_test(obj, task, arch, None)
         assert status == 'pass' and reply == f'NATIVE_PASS {n}/{n}', (status, reply)
@@ -322,6 +328,6 @@ if __name__ == '__main__':
             snap = Path(tmp)
             report = receive(callers, Path(a).resolve(), snap)
             assert report == read(Path(a)/'binding.log').decode()
-            native(snap, b)
+            native(snap, b, VARIANTS)
     else:
         raise SystemExit(__doc__)
