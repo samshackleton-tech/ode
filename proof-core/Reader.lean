@@ -46,7 +46,6 @@ structure Job where
   defs : List Def := []
   cur : Option String := none       -- in the proof: the function the lines are for
   inCheck : Bool := false           -- true when reading `name`/`fact` lines of a `check` block
-  starts : List Nat := []
   startRows : List Row := []
   steps : List Step := []
   codePcs : Std.HashSet Nat := {}
@@ -158,8 +157,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | some kind =>
     if inProof && statementKinds.contains kind then throw s!"refused: a line of the statement in the proof: {line}"
     if !inProof && !statementKinds.contains kind then throw s!"refused: a line of a proof in the statement: {line}"
-    if inProof && (!t.starts.isEmpty || !t.startRows.isEmpty || !t.steps.isEmpty) &&
-       kind != "p" && kind != "r" && kind != "s" && kind != "q" then
+    if inProof && !t.startRows.isEmpty && kind != "r" && kind != "s" && kind != "q" then
       throw s!"refused: unclosed arithmetic proof group before `{kind}`"
   | none => pure ()
   match words line with
@@ -434,13 +432,16 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | "k" :: constant :: coefficients => match readInt constant, coefficients.mapM readInt with
     | some c, some cs => onCur fun g => pure { g with proof := .know ⟨cs, c⟩ :: g.proof }
     | _, _ => throw s!"cannot read {line}"
-  | "p" :: numbers => match numbers.mapM String.toNat? with
-    | some ns => pure { t with starts := t.starts ++ ns }
-    | none => throw s!"cannot read {line}"
-  | "r" :: constant :: coefficients => match readInt constant, coefficients.mapM readInt with
-    | some c, some cs => pure { t with startRows := ⟨cs, c⟩ :: t.startRows }
+  | "r" :: constant :: coefficients => do
+    if !t.steps.isEmpty then throw "refused: premise after arithmetic step"
+    match readInt constant, coefficients.mapM readInt with
+    | some c, some cs =>
+      if cs.getLast? == some 0 then throw "refused: trailing zero coefficient in arithmetic premise"
+      else pure { t with startRows := ⟨cs, c⟩ :: t.startRows }
     | _, _ => throw s!"cannot read {line}"
-  | "s" :: numbers => match numbers.mapM String.toNat? with
+  | "s" :: numbers => do
+    if t.startRows.isEmpty then throw "refused: arithmetic step without a premise"
+    match numbers.mapM String.toNat? with
     | some [i, a, j, b, d] => pure { t with steps := ⟨i, a, j, b, d⟩ :: t.steps }
     | _ => throw s!"cannot read {line}"
   | "clear" :: pcStr :: reg :: _ => do
@@ -450,17 +451,21 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       let r ← regOn g.contract.arm64 reg
       pure { g with proof := .clear pc r e :: g.proof }
   | ["q"] => do
-    let item : Item := if t.startRows.isEmpty then .proof t.starts t.steps.reverse else .proofRows t.startRows.reverse t.steps.reverse
+    if t.startRows.isEmpty then throw "refused: arithmetic conclusion without a premise"
+    let item := Item.proof t.startRows.reverse t.steps.reverse
     let t' ← onCur fun g => pure { g with proof := item :: g.proof }
-    pure { t' with starts := [], startRows := [], steps := [] }
+    pure { t' with startRows := [], steps := [] }
   | _ => throw s!"cannot read {line}"
 
 /-- Reverse lists accumulated in O(1) prepend order (`code` and `proof`) once parsing finishes. -/
 def Job.finish (t : Job) : Job :=
   { t with fns := t.fns.map fun g => { g with code := g.code.reverse, proof := g.proof.reverse } }
 
-/-- Checked finalization: refuse an arithmetic proof group left open at EOF without `q`. -/
-def Job.finishChecked (t : Job) : Except String Job :=
-  if !t.starts.isEmpty || !t.startRows.isEmpty || !t.steps.isEmpty then
+/-- Both a file and a batch must end between complete proof items. -/
+def Job.checkEnd (t : Job) : Except String Unit := do
+  if !t.startRows.isEmpty then
     throw "refused: arithmetic proof group left open at end of proof file without `q`"
-  else pure t.finish
+
+def Job.finishChecked (t : Job) : Except String Job := do
+  t.checkEnd
+  pure t.finish

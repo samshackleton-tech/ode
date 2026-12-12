@@ -52,9 +52,9 @@ statement's kinds in it is refused.
                               facts it holds (by the proof of arithmetic that follows it, where one is
                               needed), and then holds the row as a fact too. `t next` ends the rows of
                               such a point, so that a row after it is read at a later point.
-    p … / s … / q             a proof of arithmetic: the rows it starts from, by their numbers among the
-                              rows the verifier holds (0: the first); its steps (as ArithMain.lean reads
-                              them); the end
+    r … / s … / q             one or more premise rows (constant first, omit trailing zero coefficients),
+                              zero or more steps, then the end. Each premise must occur in the context.
+                              Steps number the rows of this derivation from zero in the order written.
 
 An EXPRESSION is written with brackets: (num 1) (name x) (bin + A B) (ifx C A B) (index A I) (call f A…)
 (list A…).

@@ -7,7 +7,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
     div_exact_pos, div_floor_pos, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
-    r_const_u64, r_has_high, r_high, r_neg, r_prim_neq, r_refutes, r_refutes_rows_in, r_scale,
+    r_const_u64, r_has_high, r_high, r_neg, r_prim_neq, r_refutes_rows_in, r_scale,
     r_scale_i64, r_sub, r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64,
     W32_U64,
 };
@@ -21,30 +21,18 @@ use crate::word::{merge_add, WordNode, WordTab};
 
 fn refute(
     facts: &FactList,
-    prefix: &[Row],
-    suffix: &[Row],
+    extra: &[Row],
     stream: &mut ProofStream<'_>,
     what: &str,
 ) -> Result<(), String> {
     match stream.pop()? {
-        ProofItem::RefuteIdx(starts, steps) => {
-            let mut given = Vec::with_capacity(prefix.len() + facts.items.len() + suffix.len());
-            given.extend_from_slice(prefix);
-            given.extend_from_slice(&facts.items);
-            given.extend_from_slice(suffix);
-            if !r_refutes(&given, starts, steps) {
-                return Err(format!("arithmetic proof does not refute {what}"));
-            }
-            Ok(())
-        }
         ProofItem::RefuteRows(start_rows, steps) => {
-            let extra = if !prefix.is_empty() { prefix } else { suffix };
             if !r_refutes_rows_in(facts, extra, start_rows, steps) {
                 return Err(format!("explicit-row arithmetic proof does not refute {what}"));
             }
             Ok(())
         }
-        other => Err(format!("expected arithmetic proof `p`/`r` for {what}, got {other:?}")),
+        other => Err(format!("expected arithmetic proof for {what}, got {other:?}")),
     }
 }
 
@@ -52,11 +40,11 @@ pub fn entail(facts: &FactList, g: &Row, stream: &mut ProofStream<'_>) -> Result
     if facts.plain(g) {
         return Ok(());
     }
-    refute(facts, &[r_neg(g)], &[], stream, "negated goal")
+    refute(facts, &[r_neg(g)], stream, "negated goal")
 }
 
 pub fn refute_dead(facts: &FactList, extra: &[Row], stream: &mut ProofStream<'_>) -> Result<(), String> {
-    refute(facts, &[], extra, stream, "dead branch")
+    refute(facts, extra, stream, "dead branch")
 }
 
 pub fn entail_eq(facts: &FactList, a: &Row, b: &Row, stream: &mut ProofStream<'_>) -> Result<(), String> {

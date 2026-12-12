@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use chumsky::prelude::*;
-use num_traits::Signed;
+use num_traits::{Signed, Zero};
 
 use crate::arith::{parse_int, r_new, Int, RefuteStep, Row};
 use crate::table::vec_reg_index;
@@ -202,7 +202,6 @@ pub enum ProofItem {
     Tag(String, usize),
     Know(Row),
     Clear(u64, String, SExpr),
-    RefuteIdx(Vec<usize>, Vec<RefuteStep>),
     RefuteRows(Vec<Row>, Vec<RefuteStep>),
 }
 
@@ -928,8 +927,7 @@ enum ProofRecord {
     Tag(String, usize),
     Know(Row),
     Clear(u64, String, SExpr),
-    RefuteP(Vec<usize>),
-    RefuteR(Row),
+    RefuteR(Int, Vec<Int>),
     Step(RefuteStep),
     EndRefute,
 }
@@ -1083,15 +1081,11 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         .then(s1.clone().ignore_then(bi.clone()).repeated().collect::<Vec<_>>())
         .map(|(c, v)| ProofRecord::Know(r_new(c, v)));
 
-    let refute_p_rec = kw("p")
-        .ignore_then(s1.clone().ignore_then(usp.clone()).repeated().at_least(1).collect::<Vec<_>>())
-        .map(ProofRecord::RefuteP);
-
     let refute_r_rec = kw("r")
         .ignore_then(s1.clone())
         .ignore_then(bi.clone())
         .then(s1.clone().ignore_then(bi.clone()).repeated().collect::<Vec<_>>())
-        .map(|(c, v)| ProofRecord::RefuteR(r_new(c, v)));
+        .map(|(c, v)| ProofRecord::RefuteR(c, v));
 
     let step_rec = kw("s")
         .ignore_then(s1.clone())
@@ -1132,7 +1126,6 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         clear_rec.boxed(),
         tag_rec.boxed(),
         know_rec.boxed(),
-        refute_p_rec.boxed(),
         refute_r_rec.boxed(),
         step_rec.boxed(),
         end_refute_rec.boxed(),
@@ -1145,11 +1138,6 @@ enum CurProofBlock {
     None,
     Place(u64),
     Check(u64, usize),
-}
-
-enum PendingRefute {
-    Idx(Vec<usize>, Vec<RefuteStep>),
-    Rows(Vec<Row>, Vec<RefuteStep>),
 }
 
 fn cur_place<'s>(
@@ -1188,7 +1176,8 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
     let mut proofs: HashMap<String, ProofSection> = HashMap::new();
     let mut cur_fn: Option<String> = None;
     let mut cur_blk = CurProofBlock::None;
-    let mut cur_p: Option<PendingRefute> = None;
+    let mut rows = Vec::new();
+    let mut steps = Vec::new();
 
     for (line_no, raw) in text.lines().enumerate() {
         let line = raw.trim();
@@ -1200,8 +1189,8 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             .into_result()
             .map_err(|errs| format_errs(&format!("proof line {}", line_no + 1), line, errs))?;
 
-        let is_arith_cont = matches!(rec, ProofRecord::RefuteR(_) | ProofRecord::Step(_) | ProofRecord::EndRefute);
-        if cur_p.is_some() && !is_arith_cont {
+        let is_arith_cont = matches!(rec, ProofRecord::RefuteR(..) | ProofRecord::Step(_) | ProofRecord::EndRefute);
+        if !rows.is_empty() && !is_arith_cont {
             return Err(format!(
                 "proof line {}: unclosed arithmetic proof before `{line}`",
                 line_no + 1
@@ -1297,38 +1286,32 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                 cur_blk = CurProofBlock::None;
                 sec.items.push(ProofItem::Clear(pc, reg, ex));
             }
-            ProofRecord::RefuteP(idxs) => {
+            ProofRecord::RefuteR(c, v) => {
                 cur_blk = CurProofBlock::None;
-                cur_p = Some(PendingRefute::Idx(idxs, Vec::new()));
-            }
-            ProofRecord::RefuteR(row) => {
-                cur_blk = CurProofBlock::None;
-                match &mut cur_p {
-                    None => cur_p = Some(PendingRefute::Rows(vec![row], Vec::new())),
-                    Some(PendingRefute::Rows(rs, steps)) => {
-                        if !steps.is_empty() {
-                            return Err(format!("`r` row after `s` step in arithmetic proof: {line}"));
-                        }
-                        rs.push(row);
-                    }
-                    Some(PendingRefute::Idx(_, _)) => {
-                        return Err(format!("mixed `p` and `r` in one arithmetic proof: {line}"));
-                    }
+                if !steps.is_empty() {
+                    return Err(format!("premise after arithmetic step: {line}"));
                 }
+                if v.last().is_some_and(Zero::is_zero) {
+                    return Err(format!("trailing zero coefficient in arithmetic premise: {line}"));
+                }
+                rows.push(r_new(c, v));
             }
-            ProofRecord::Step(step) => match &mut cur_p {
-                Some(PendingRefute::Idx(_, steps)) | Some(PendingRefute::Rows(_, steps)) => steps.push(step),
-                None => return Err(format!("`s` without `p`/`r`: {line}")),
-            },
-            ProofRecord::EndRefute => match cur_p.take() {
-                Some(PendingRefute::Idx(idxs, steps)) => sec.items.push(ProofItem::RefuteIdx(idxs, steps)),
-                Some(PendingRefute::Rows(rows, steps)) => sec.items.push(ProofItem::RefuteRows(rows, steps)),
-                None => return Err(format!("proof line {}: unexpected `q` without `p`/`r`", line_no + 1)),
-            },
+            ProofRecord::Step(step) => {
+                if rows.is_empty() {
+                    return Err(format!("arithmetic step without a premise: {line}"));
+                }
+                steps.push(step);
+            }
+            ProofRecord::EndRefute => {
+                if rows.is_empty() {
+                    return Err("arithmetic conclusion without a premise".to_string());
+                }
+                sec.items.push(ProofItem::RefuteRows(std::mem::take(&mut rows), std::mem::take(&mut steps)));
+            }
         }
     }
 
-    if cur_p.is_some() {
+    if !rows.is_empty() {
         return Err("unclosed arithmetic proof at end of proof file".to_string());
     }
 
@@ -1511,7 +1494,7 @@ t ret
     }
 
     #[test]
-    fn proof_parses_explicit_and_indexed_refutations() {
+    fn proof_parses_adjacent_refutations() {
         let pf = "\
 for f
 place 4
@@ -1527,8 +1510,7 @@ s 0 1 0 1 4
 s 1 1 1 1 4
 s 2 1 3 1 1
 q
-p 0 1
-s 0 1 1 1 1
+r -1
 q
 ";
         let map = parse_proof_str(pf).unwrap();
@@ -1537,7 +1519,16 @@ q
         assert_eq!(sec.items.len(), 4);
         assert_eq!(sec.items[0], ProofItem::Tag("step".to_string(), 2));
         assert!(matches!(sec.items[2], ProofItem::RefuteRows(ref rs, ref ss) if rs.len() == 2 && ss.len() == 3));
-        assert!(matches!(sec.items[3], ProofItem::RefuteIdx(ref is, ref ss) if is == &[0, 1] && ss.len() == 1));
+        assert!(matches!(sec.items[3], ProofItem::RefuteRows(ref rs, ref ss) if rs.len() == 1 && ss.is_empty()));
+    }
+
+    #[test]
+    fn proof_requires_premises_then_steps_then_conclusion() {
+        for bad in ["p", "p 0 1\nq", "p 1\nr -1\nq", "r 1 0\nq", "r 1 2 -0\nq",
+                    "s 0 1 1 1 1\nq", "q", "r 1\ns 0 1 0 1 1\nr -1\nq",
+                    "r 1\nt dead\nq", "r 1\nfor g\nq", "r 1"] {
+            assert!(parse_proof_str(&format!("for f\n{bad}\n")).is_err(), "{bad}");
+        }
     }
 
     #[test]

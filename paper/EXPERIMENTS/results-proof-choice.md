@@ -94,7 +94,7 @@ For example, the first dead branch uses `p 17 0` on x86-64 and `p 63 0` on AArch
 
 ## Reproduce
 
-With the project tools built, run the following from the repository root. Choose a new directory for the first command. The second command reports agreement for each positional substitution separately.
+With the project tools built, run the first command from the repository root with a new directory. To reproduce the historical positional comparison, build the tools at `bb14724` and run both commands there. Later tools accept only explicit premises.
 
 ```sh
 python3 paper/EXPERIMENTS/proof_choice.py results

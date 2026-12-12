@@ -1597,8 +1597,19 @@ specification. (The code and file names call this file the "statement".)
     t lt / t eq / t gt            how two values compare (followed by an arithmetic proof)
     t exact / t wrap              at a shift to the left: the number is small enough (an arithmetic
                                   proof follows) / only its low part is kept
-    p 0 3 17  /  s 0 1 2 1 1  /  q       an arithmetic proof: which known inequalities it starts from
-                                  (by index), steps that each add two inequalities, and the end
+    r 0 1                         premise 0: x ≥ 0
+    r -1 -1                       premise 1: -1 - x ≥ 0
+    s 0 1 1 1 1                  add premises 0 and 1, giving -1 ≥ 0
+    q                             end of the refutation
+
+An arithmetic proof names the inequalities themselves so that two verifiers can keep
+facts in different orders. Write one or more `r` rows, zero or more `s` steps, then `q`.
+A row gives the constant followed by coefficients in symbolic column order. Omit trailing
+zero coefficients; a constant has no coefficients. Each premise must occur among the
+facts for this obligation, including the negated goal or the branch assumptions. Steps
+number rows locally from zero, in the order written. The last row must be a negative
+constant. A positional certificate from an earlier producer needs a new proof against
+the intended object and contract; auditing never generates a replacement.
 
 ## The prover
 

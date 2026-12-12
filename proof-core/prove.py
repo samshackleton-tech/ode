@@ -252,14 +252,14 @@ def row_text(c, k):
     return " ".join([str(k)] + [str(c.get(f"v{i:05d}", 0)) for i in range(top + 1)])
 
 
-def proof_text(proof, given, raw_given=None):
+def proof_text(proof):
     """A proof of arithmetic as the verifier reads it: the starting rows (emitted explicitly as `r ...`
     lines so the proof does not depend on any verifier's internal fact-list order), then the steps.
     Prunes any starting rows or intermediate steps not reachable from the final contradiction step."""
     starts, steps = proof
     n_starts = len(starts)
     if steps:
-        # Backward reachability from the final step so every emitted `r`/`p`/`s` line is load-bearing.
+        # Backward reachability from the final step so every emitted `r`/`s` line is load-bearing.
         need = {n_starts + len(steps) - 1}
         for si in range(len(steps) - 1, -1, -1):
             idx = n_starts + si
@@ -275,16 +275,7 @@ def proof_text(proof, given, raw_given=None):
             remap[n_starts + old_s] = len(used_starts) + new_s
         starts = [starts[k] for k in used_starts]
         steps = [(remap[steps[si][0]], steps[si][1], remap[steps[si][2]], steps[si][3]) for si in used_steps]
-    if os.environ.get("ODE_INDEX_PROOF") == "1":
-        at = {}
-        for number, f in enumerate(given): at.setdefault((frozenset(dict(f.c).items()), f.k), number)
-        out = ["p " + " ".join(str(at[(frozenset((n, v) for n, v in c.items() if v), k)]) for c, k in starts)]
-    elif raw_given is not None:
-        at = {}
-        for number, f in enumerate(given): at.setdefault((frozenset(dict(f.c).items()), f.k), number)
-        out = ["r " + raw_given[at[(frozenset((n, v) for n, v in c.items() if v), k)]] for c, k in starts]
-    else:
-        out = ["r " + row_text(c, k) for c, k in starts]
+    out = ["r " + row_text(c, k) for c, k in starts]
     rows = [(dict(c), k) for c, k in starts]
     for i, a, j, b in steps:
         g = 0
@@ -1403,7 +1394,7 @@ class Prover:
                 continue
             if cut < len(proof) and proof[cut] == "t each":
                 break
-            if not (cut > 0 and proof[cut - 1].startswith(("r ", "s ", "p "))):
+            if not (cut > 0 and proof[cut - 1].startswith(("r ", "s "))):
                 cand = proof[:cut] + ["t each"]
                 ans = self.ask(cand)
                 if ans == "shown" or ans.startswith("need "):
@@ -1576,7 +1567,7 @@ class Prover:
                 if resume_out is not None:
                     resume_out.append((cur_p, cur_r))
                 return None
-            cur_p = cur_p + proof_text(rp, [negation(sg[0])] + sf)
+            cur_p = cur_p + proof_text(rp)
             cur_r = parse_reply(self.ask(cur_p))
         if cur_r.is_refused and "at the " not in cur_r.raw:
             return None
@@ -1805,7 +1796,7 @@ class Prover:
                 else:
                     last_entail_pc = None
                     last_entail_pos = None
-                proof = proof + proof_text(p, [negation(goals[0])] + facts)
+                proof = proof + proof_text(p)
                 if not in_spec:
                     split_depth = 0
             elif what == "branch":
@@ -1825,7 +1816,7 @@ class Prover:
                         raise GaveUp(f"{prefix}{lives} live branch splits")
                     proof = proof + ["t live"]
                 else:
-                    proof = proof + ["t dead"] + proof_text(p, facts)
+                    proof = proof + ["t dead"] + proof_text(p)
             elif what == "branch_neq":
                 # False branch of `equal a b`: `goals[0]` is `primNeqRow (a - b)`.
                 # If `a > b` or `a < b` is already impossible (e.g. `i <= n` or `x >= 0`), take the
@@ -1845,7 +1836,7 @@ class Prover:
                 lt_lin = _tighten_lin(klin.Lin([(n, -a) for n, a in d_row.c], -d_row.k - 1))
                 p_gt = refutation([gt_lin] + facts, 0) if gt_lin.c else None
                 if p_gt is not None:
-                    proof = proof + ["t dead"] + proof_text(p_gt, [gt_lin] + facts)
+                    proof = proof + ["t dead"] + proof_text(p_gt)
                 elif lt_lin.c and refutation([lt_lin] + facts, 0) is not None:
                     proof = proof + ["t live"]
                 elif not gt_lin.c or not lt_lin.c:
@@ -1872,7 +1863,7 @@ class Prover:
                         for cut in range(len(proof) - 1, max(-1, len(proof) - 96), -1):
                             if cut < len(proof) and proof[cut].startswith("k "):
                                 continue
-                            if cut > 0 and proof[cut - 1].startswith(("r ", "s ", "p ")):
+                            if cut > 0 and proof[cut - 1].startswith(("r ", "s ")):
                                 continue
                             cand = proof[:cut] + ["t split", "k " + split_row]
                             ans = self.ask(cand)
@@ -2072,7 +2063,7 @@ class Prover:
                                 if nw in ("entail", "same"):
                                     rp = refutation(nf + [negation(ng[0])], quick=True)
                                     if rp is None: ok_h = False; break
-                                    p_try = p_try + proof_text(rp, [negation(ng[0])] + nf)
+                                    p_try = p_try + proof_text(rp)
                                 elif nw == "below":
                                     if refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
                                     elif refutation(nf + [negation(ng[0])]): p_try = p_try + ["t ge"]
@@ -2189,7 +2180,7 @@ class Prover:
                                         if nw == "entail":
                                             break
                                         ok_step = False; break
-                                    p_try = p_try + proof_text(rp, [negation(ng[0])] + nf)
+                                    p_try = p_try + proof_text(rp)
                                 elif nw == "below":
                                     if refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
                                     elif refutation(nf + [negation(ng[0])]): p_try = p_try + ["t ge"]
@@ -2352,7 +2343,7 @@ class Prover:
                             break
                         elif tok in ("t lt", "t ge"):
                             tail_branches += 1
-                        elif tok.startswith(("t eq", "t gt", "r ", "s ", "p ", "q")):
+                        elif tok.startswith(("t eq", "t gt", "r ", "s ", "q")):
                             continue
                         else:
                             break

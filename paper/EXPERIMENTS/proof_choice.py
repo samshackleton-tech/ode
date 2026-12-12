@@ -54,14 +54,14 @@ def direct(st, name, arity):
                 neg = prove.negation(goal)
                 pf = prove.refutation(facts + [neg])
                 assert pf is not None, goal
-                items.extend(prove.proof_text(pf, [neg] + facts))
+                items.extend(prove.proof_text(pf))
                 # An arithmetic request follows each chosen case. It also
                 # separates machine instructions from the return proof.
                 head = None
                 continue
             if r.is_need("branch"):
                 pf = prove.refutation(facts, 0)
-                items.extend(["t dead"] + prove.proof_text(pf, facts) if pf else ["t live"])
+                items.extend(["t dead"] + prove.proof_text(pf) if pf else ["t live"])
                 continue
             if r.is_need("branch_neq"):
                 items.append("t live")
@@ -118,7 +118,7 @@ def blocks(items):
     i = 0
     while i < len(items):
         j = i + 1
-        if items[i].startswith(("r ", "p ")):
+        if items[i].startswith("r "):
             j = items.index("q", i) + 1
         elif items[i] == "t split":
             j += 1
@@ -243,47 +243,11 @@ def compare(directory, fn, source, arch):
         print("  auto no proof found: need compare")
 
 
-def positional(root):
-    """Separate diagnostic: replace one arithmetic block at a time, never
-    feeding the result back into proof discovery or the registered study."""
-    from unittest.mock import patch
-    from tempfile import TemporaryDirectory
-
-    cid = EXPECTED["either"]
-    name = "ode_" + cid
-    for arch in ("x86_64", "arm64"):
-        folder = root / "either" / arch
-        obj = folder / "either.o"
-        proof = folder / "either.proof"
-        check(obj, proof, cid)
-        base = read(proof).decode().splitlines()[1:]
-        with patch.dict(os.environ, ODE_INDEX_PROOF="1"):
-            idx, _, _ = direct(folder / "either.statement", name, 1)
-        with TemporaryDirectory() as d:
-            path = Path(d) / "mixed.proof"
-            for (i, j), (x, y) in zip(blocks(base), blocks(idx), strict=True):
-                if not idx[x].startswith("p "):
-                    assert base[i:j] == idx[x:y]
-                    continue
-                assert base[i].startswith("r ")
-                assert [s for s in base[i:j] if not s.startswith("r ")] == idx[x+1:y]
-                save(path, certificate(name, base[:i] + idx[x:y] + base[j:]))
-                a = audit.audit_binary(str(obj), str(path), expect_contract=cid, verifier="both")
-                lean, rust = (a["verifiers"][k] for k in ("odeverify", "verify2"))
-                assert lean["ok"] and (a["verdict"] == "shown") == rust["ok"], a
-                if not rust["ok"]:
-                    assert rust["returncode"] == 1 and "does not refute" in rust["output"], rust
-                print(arch, i+2, idx[x], "agree" if rust["ok"] else "disagree")
-
-
 if __name__ == "__main__":
-    if sys.flags.optimize or any(k.startswith("ODE_PROVE_") or k == "ODE_INDEX_PROOF" for k in os.environ):
+    if sys.flags.optimize or any(k.startswith("ODE_PROVE_") for k in os.environ):
         raise SystemExit("Use standard search limits, proof encoding and Python assertions")
     os.environ["ODE_PROOF_CACHE"] = "0"
     assert all(((a+b) & 1) == int(a != b) for a in range(2) for b in range(2))
-    if sys.argv[1] == "--positional":
-        positional(Path(sys.argv[2]))
-        sys.exit(0)
     out = Path(sys.argv[1])
     out.mkdir()
     for key, body in sources().items():

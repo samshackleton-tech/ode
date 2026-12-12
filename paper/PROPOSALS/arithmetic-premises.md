@@ -1,6 +1,6 @@
 # How should an arithmetic proof name its premises?
 
-Status: reviewed, awaiting a format decision. Base `bb14724`. No change to a production tool.
+Status: accepted, choice 2 with the row spelling rule below. Experimental base `bb14724`.
 
 ## Problem
 
@@ -65,4 +65,4 @@ At `6ad30bf`, GPT-6.2 Sol and Claude Sonnet 5.5 each reviewed the proposal twice
 
 **Recommended refinement.** Require no trailing zero coefficient on an `r` record; a constant row has no coefficients. Test this before conversion to sparse form. Keep internal and leading zeros, repeated premises, and zero-step contradictions. Confirm the verifiers actually supply the same rows, including after branch tightening. Inventory the separate `k` and `clear` paths before making any broader claim. Do not silently revise other record types. In Rust replace prefix and suffix with one slice of extra facts and exercise the production membership test directly. In Lean use a single arithmetic item; keep the eleven theorem statements verbatim. Test the spec advice `p` round trip, partial input, stale cached proofs, the last row of a zero-step contradiction and the first step of each adjacent refutation. Preserve the ordinary proof bytes, not just the verdicts.
 
-**Decision boundary.** This would end acceptance of positional certificates and tighten reader syntax. The review authorizes no implementation. Historical reproduction of the positional experiment uses `bb14724`. No verification speed comparison was made: the smaller positional files in the table do not pass both verifiers.
+**Decision.** Use explicit premises only. Reject positional certificates and trailing zero coefficients on `r` records. Require a complete refutation in each interactive batch as well as at file boundaries. Historical reproduction of the positional experiment uses `bb14724`. No verification speed comparison was made: the smaller positional files in the table do not pass both verifiers.

@@ -2722,5 +2722,91 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                         self.assertEqual(f.read(), supplied)
 
 
+    def test_34_arithmetic_records_at_every_proof_boundary(self):
+        import proof_cache
+        import prove
+        import session
+        import statement
+        import subprocess
+        # The specification advice channel still reports candidate pairs.
+        self.assertEqual(prove.parse_reply("need spec\np 1 3 2 4").same_pairs, ((1, 3), (2, 4)))
+        src = '''extern "C" fn twice(x: u64<0..8>) -> u64<0..15>
+    ensures result == x + x
+    stack(0)
+{
+    return x + x
+}
+'''
+        for arch in ARCHES:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                source, obj, proof, stmt = [os.path.join(td, "twice." + ext)
+                                            for ext in ("ode", "o", "proof", "statement")]
+                with open(source, "w") as f:
+                    f.write(src)
+                canon = ode_canon.canonicalize_ode(src, "twice", target=arch)
+                cid, name = canon["contract_id"], canon["symbol"]
+                control = ode_audit.pack_verified(source, obj, proof, target=arch, c_abi=True, verifier="both")
+                self.assertEqual(control["verdict"], "shown")
+                self.assertEqual(control["contract_b32"], cid)
+                with open(proof) as f:
+                    header, *body = f.read().splitlines()
+                self.assertEqual(header, "for " + name)
+                self.assertEqual([l.split()[0] for l in body[:5]], ["r", "r", "s", "q", "r"])
+                a, b, step, end, *rest = body
+                spec = ode_canon.bind_symbol(canon["canonical"], name)
+                with open(stmt, "w") as f:
+                    f.write("\n".join(statement.statement(spec, [(obj, name)])) + "\n")
+                table = statement.table_for(stmt)
+
+                def audit(lines):
+                    with open(proof, "w") as f:
+                        f.write("\n".join([header] + lines) + "\n")
+                    return ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier="both")
+
+                # Membership is not consumption. A duplicate row does not
+                # change either of the two local references in this step.
+                dup = audit([a, b, a, step, end] + rest)
+                self.assertEqual(dup["verdict"], "shown", dup)
+                self.assertTrue(all(v["ok"] for v in dup["verifiers"].values()))
+                for lines, reason in [
+                    (["p 999999"] + body, "p 999999"),
+                    (body + ["p"], "p"),
+                    ([a + " 0"] + body[1:], "trailing zero coefficient"),
+                    ([a, step, b, end] + rest, "premise after arithmetic step"),
+                    ([step] + body, "step without a premise"),
+                    ([end] + body, "conclusion without a premise"),
+                    ([a, "for g", end] + rest, "arithmetic proof"),
+                    (body + [a], "arithmetic proof"),
+                ]:
+                    with self.subTest(reason=reason):
+                        result = audit(lines)
+                        self.assertNotEqual(result["verdict"], "shown")
+                        for label, rc in (("odeverify", 2), ("verify2", 1)):
+                            v = result["verifiers"][label]
+                            self.assertFalse(v["ok"], v)
+                            self.assertEqual(v["returncode"], rc, v)
+                            self.assertIn(reason, v["output"])
+
+                def lookup(lines):
+                    proof_cache.store(td, "candidate", {}, lines)
+                    return proof_cache.lookup_verified(td, "candidate", {}, session.EXE, table, stmt, name)
+
+                self.assertEqual(lookup(body), body)
+                self.assertIsNone(lookup(["p 0"] + body))
+                self.assertIsNone(lookup(body + [a]))
+                # A complete proof with a partial extra item must not close
+                # the session, whether in its initial file or a later batch.
+                cmd = [session.EXE, "--only", table, stmt, proof, name]
+                initial = subprocess.run(cmd, text=True, capture_output=True)
+                self.assertEqual(initial.returncode, 2, initial.stdout)
+                self.assertIn("left open", initial.stdout)
+                with open(proof, "w") as f:
+                    f.write(header + "\n")
+                batch = "lines " + str(len(body)+1) + "\n" + "\n".join(body + [a]) + "\n"
+                reply = subprocess.run(cmd, input=batch, text=True, capture_output=True, check=True)
+                self.assertIn("left open", reply.stdout)
+                self.assertNotIn("shown", reply.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

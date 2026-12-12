@@ -418,18 +418,6 @@ impl FactList {
     }
 }
 
-/// Independent verifier of indexed Farkas/Gomory refutations (`p ...`).
-pub fn r_refutes(given: &[Row], starts: &[usize], steps: &[RefuteStep]) -> bool {
-    let mut rows = Vec::with_capacity(starts.len() + steps.len());
-    for &idx in starts {
-        match given.get(idx) {
-            Some(r) => rows.push(r.clone()),
-            None => return false,
-        }
-    }
-    run_refute_steps(&mut rows, steps)
-}
-
 /// Independent verifier of explicit-row Farkas/Gomory refutations (`r ...`),
 /// checking start rows in `O(1)` against a `FactList` plus any extra premise rows.
 pub fn r_refutes_rows_in(
@@ -448,22 +436,7 @@ pub fn r_refutes_rows_in(
     run_refute_steps(&mut rows, steps)
 }
 
-/// Independent verifier of explicit-row Farkas/Gomory refutations (`r ...`),
-/// independent of internal fact ordering.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn r_refutes_rows(given: &[Row], start_rows: &[Row], steps: &[RefuteStep]) -> bool {
-    let given_set: HashSet<&Row> = given.iter().collect();
-    let mut rows = Vec::with_capacity(start_rows.len() + steps.len());
-    for r in start_rows {
-        if !given_set.contains(r) {
-            return false;
-        }
-        rows.push(r.clone());
-    }
-    run_refute_steps(&mut rows, steps)
-}
-
-pub fn run_refute_steps(rows: &mut Vec<Row>, steps: &[RefuteStep]) -> bool {
+fn run_refute_steps(rows: &mut Vec<Row>, steps: &[RefuteStep]) -> bool {
     for st in steps {
         if !st.a.is_positive() || !st.b.is_positive() || !st.d.is_positive() {
             return false;
@@ -496,6 +469,22 @@ pub fn run_refute_steps(rows: &mut Vec<Row>, steps: &[RefuteStep]) -> bool {
 mod tests {
     use super::*;
 
+    fn check_rows(given: &[Row], starts: &[Row], steps: &[RefuteStep]) -> bool {
+        let mut facts = FactList::new();
+        facts.extend_rows(given.iter().cloned());
+        r_refutes_rows_in(&facts, &[], starts, steps)
+    }
+
+    #[test]
+    fn premise_membership_and_last_row() {
+        let zero = r_const_i64(0);
+        let bad = r_const_i64(-1);
+        let facts = FactList::new();
+        assert!(r_refutes_rows_in(&facts, &[bad.clone()], &[bad.clone(), bad.clone()], &[]));
+        assert!(!check_rows(&[bad.clone(), zero.clone()], &[bad.clone(), zero], &[]));
+        assert!(!check_rows(&[], &[bad], &[]));
+    }
+
     #[test]
     fn farkas_gomory_refutation() {
         // 2*x <= 1  => 1 - 2*x >= 0
@@ -508,8 +497,7 @@ mod tests {
             RefuteStep { i: 1, a: Int::one(), j: 1, b: Int::one(), d: Int::from(4) },
             RefuteStep { i: 2, a: Int::one(), j: 3, b: Int::one(), d: Int::one() },
         ];
-        assert!(r_refutes(&given, &[0, 1], &steps));
-        assert!(r_refutes_rows(&given, &[r0, r1], &steps));
+        assert!(check_rows(&given, &given, &steps));
     }
 
     #[test]
@@ -525,7 +513,7 @@ mod tests {
             RefuteStep { i: 1, a: Int::one(), j: 1, b: Int::one(), d: Int::from(4) }, // 0 - x >= 0
             RefuteStep { i: 2, a: Int::one(), j: 3, b: Int::one(), d: Int::one() },   // -1 >= 0
         ];
-        assert!(r_refutes(&given, &[0, 1], &steps));
+        assert!(check_rows(&given, &given, &steps));
     }
 
     #[test]
@@ -539,8 +527,8 @@ mod tests {
         let steps = vec![
             RefuteStep { i: 0, a: Int::one(), j: 1, b: Int::one(), d: Int::one() },
         ];
-        assert!(r_refutes(&given, &[0, 1], &steps));
-        assert!(r_refutes_rows(&given, &[r1, r0], &steps));
+        assert!(check_rows(&given, &given, &steps));
+        assert!(check_rows(&given, &[r1, r0], &steps));
 
         // Gomory cut with >128-bit divisor:
         // -(2^150 - 1) + 2^150 * x >= 0 => floor(-(2^150-1) / 2^150) + x = -1 + x >= 0
@@ -552,7 +540,7 @@ mod tests {
             RefuteStep { i: 0, a: Int::one(), j: 0, b: Int::one(), d: &big * 2 },
             RefuteStep { i: 2, a: Int::one(), j: 1, b: Int::one(), d: Int::one() },
         ];
-        assert!(r_refutes(&given2, &[0, 1], &steps2));
+        assert!(check_rows(&given2, &given2, &steps2));
     }
 
     #[test]
@@ -564,23 +552,23 @@ mod tests {
         let bad_div = vec![
             RefuteStep { i: 0, a: Int::one(), j: 0, b: Int::one(), d: Int::from(4) },
         ];
-        assert!(!r_refutes(&given, &[0, 1], &bad_div));
+        assert!(!check_rows(&given, &given, &bad_div));
         // Non-positive multiplier / divisor.
         let bad_a = vec![
             RefuteStep { i: 0, a: Int::zero(), j: 1, b: Int::one(), d: Int::one() },
         ];
-        assert!(!r_refutes(&given, &[0, 1], &bad_a));
+        assert!(!check_rows(&given, &given, &bad_a));
         let bad_d = vec![
             RefuteStep { i: 0, a: Int::one(), j: 1, b: Int::one(), d: Int::from(-1) },
         ];
-        assert!(!r_refutes(&given, &[0, 1], &bad_d));
-        // Out-of-bounds start index or ungiven explicit row.
-        let ok_step = vec![
-            RefuteStep { i: 0, a: Int::one(), j: 1, b: Int::one(), d: Int::one() },
+        assert!(!check_rows(&given, &given, &bad_d));
+        // An invalid local index or a premise missing from the context.
+        let bad_index = vec![
+            RefuteStep { i: 0, a: Int::one(), j: 99, b: Int::one(), d: Int::one() },
         ];
-        assert!(!r_refutes(&given, &[0, 99], &ok_step));
+        assert!(!check_rows(&given, &given, &bad_index));
         let forged = r_new(Int::from(-1), vec![]);
-        assert!(!r_refutes_rows(&given, &[forged], &[]));
+        assert!(!check_rows(&given, &[forged], &[]));
     }
 
     #[test]

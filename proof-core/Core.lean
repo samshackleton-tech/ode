@@ -108,8 +108,7 @@ def among (facts : List Row) (g : Row) : Bool := facts.any fun f => Lin.same f g
 
 inductive Item where
   | tag (name : String) (n : Nat)
-  | proof (starts : List Nat) (steps : List Step)   -- of arithmetic: the rows it starts from, by their numbers among those the verifier holds
-  | proofRows (starts : List Row) (steps : List Step) -- of arithmetic: the rows it starts from, given explicitly (independent of fact order)
+  | proof (starts : List Row) (steps : List Step) -- of arithmetic: the rows it starts from, given explicitly (independent of fact order)
   | know (g : Row)                                  -- a row for the verifier to show from the facts, and then to keep among them
   | clear (pc : Nat) (reg : Nat) (e : SExpr)        -- at `pc`, prove register `reg` equals `e` (allowed by `traceClean`) and clear its mark
   deriving Inhabited
@@ -193,18 +192,12 @@ def constOf (facts : List Row) (r : Row) : Option Int :=
         if plain facts (Lin.sub (Lin.const k) r) then some k else none
       else none
 
-/-- The rows a proof of arithmetic starts from: those of the rows given that it names by their numbers. -/
-def pick (given : List Row) (numbers : List Nat) : List Row := numbers.filterMap fun k => given[k]?
-
 /-- `g ≥ 0` follows from the facts. `what`: the word by which a proof that has no step for it is asked for
 one. -/
 def entailAs (what : String) (facts : List Row) (g : Row) : V Unit :=
   if plain facts g then pure () else do
     match ← pop with
     | some (.proof starts steps) =>
-      if Arithmetic.refutes (negation g :: facts) (pick (negation g :: facts) starts) steps then pure ()
-      else refuse "a proof of arithmetic does not show what is to be shown"
-    | some (.proofRows starts steps) =>
       if Arithmetic.refutes (negation g :: facts) starts steps then pure ()
       else refuse "a proof of arithmetic does not show what is to be shown"
     | some _ => refuse "a proof of arithmetic is expected"
@@ -3095,9 +3088,6 @@ def assume (s : Sym) (rows : List Row) : V (Option Sym) :=
       else if name == "dead" then do
         match ← pop with
         | some (.proof starts steps) =>
-          if Arithmetic.refutes (rows ++ s.facts) (pick (rows ++ s.facts) starts) steps then pure none
-          else refuse "a proof of arithmetic does not show that no input goes this way"
-        | some (.proofRows starts steps) =>
           if Arithmetic.refutes (rows ++ s.facts) starts steps then pure none
           else refuse "a proof of arithmetic does not show that no input goes this way"
         | _ => refuse "a proof of arithmetic is expected"
