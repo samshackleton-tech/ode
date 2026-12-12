@@ -1,6 +1,6 @@
 # How should an arithmetic proof name its premises?
 
-Status: review draft. Base `bb14724`. No change to a production tool.
+Status: reviewed, awaiting a format decision. Base `bb14724`. No change to a production tool.
 
 ## Problem
 
@@ -54,3 +54,15 @@ For choice 2, enforce the same grammar at both file readers and the interactive 
 - Preserve all six ordinary certificates byte for byte, both X25519 replays and both targets' reference controls. Exercise ordinary entailment and dead branches, one-row contradictions, duplicate premises, a missing premise, a false arithmetic step, split cases, adjacent refutations and section boundaries. Check malformed inputs at the reader as well as in the full audit. Never count a crash as rejection.
 - Require causal mutations for both readers, including the row-after-step gap. Preserve the eleven soundness statements and standard axioms. Record verifier size and verification work on fixed certificates; separate parsing and verification costs from discovery. No timing claim without the benchmark protocol.
 - Is there a way to preserve the useful compactness without coupling independent implementations? Does deleting positions lose a valid derivation rather than an encoding? Identify any other protocol, artifact, test or proof dependency at risk. Is the grammar change sufficiently narrow? Which obligations should remain outside Bob's verifier?
+
+## Dual-Wirth Review
+
+At `6ad30bf`, GPT-6.2 Sol and Claude Sonnet 5.5 each reviewed the proposal twice, once with the recent experiment diff and once from the proposal, code excerpts and manuals alone. All four recommended choice 2, with no second tool. Ordering the whole context would couple independent implementations. A converter would need the original context at each use, not just a file full of indices. Compression for transport belongs outside verification.
+
+**What survives deletion?** For any successful positional derivation in its original context, take the rows actually selected there, in order and including duplicates. Emit those `r` rows and the same `s` steps. Premise membership holds by construction and the local derivation is identical. This is a mathematical argument about the rule, not a promise that an old file can be converted without replay. In particular, Lean's `pick` can omit indices. Bob must still check every explicit premise and step, including the final contradiction.
+
+**What the reviews caught.** Fact membership must mean the same thing on both sides. Appending a zero coefficient to the first `r` of `changed` on each ISA reproduced the opposite direction of disagreement: Lean rejected the altered proof and Rust accepted it. Lean compares coefficient lists; Rust omits zero terms. Both rejected a fabricated `r -1` and an incomplete final `r 0` group. Neither a ban on `p` nor ordering the records fixes coefficient spelling by itself.
+
+**Recommended refinement.** Require no trailing zero coefficient on an `r` record; a constant row has no coefficients. Test this before conversion to sparse form. Keep internal and leading zeros, repeated premises, and zero-step contradictions. Confirm the verifiers actually supply the same rows, including after branch tightening. Inventory the separate `k` and `clear` paths before making any broader claim. Do not silently revise other record types. In Rust replace prefix and suffix with one slice of extra facts and exercise the production membership test directly. In Lean use a single arithmetic item; keep the eleven theorem statements verbatim. Test the spec advice `p` round trip, partial input, stale cached proofs, the last row of a zero-step contradiction and the first step of each adjacent refutation. Preserve the ordinary proof bytes, not just the verdicts.
+
+**Decision boundary.** This would end acceptance of positional certificates and tighten reader syntax. The review authorizes no implementation. Historical reproduction of the positional experiment uses `bb14724`. No verification speed comparison was made: the smaller positional files in the table do not pass both verifiers.
