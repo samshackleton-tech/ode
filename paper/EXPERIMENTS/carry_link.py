@@ -50,33 +50,43 @@ def snapshot(path):
         yield Path(td)/'x.ode'
 
 
-def capture(src, out):
-    """Record the first actual comparison. Pass every request and reply through."""
-    assert ode_canon.canonicalize_file(str(src), ENTRY, 'x86_64')['contract_id'] == OLD_ID
+def capture(src, out, *, entry=ENTRY, arch='x86_64', symbol='h5', expected=OLD_ID):
+    """Observe the bundle and the first actual comparison. Both observers
+    pass every argument, proof request and reply through as received."""
+    assert ode_canon.canonicalize_file(str(src), entry, arch)['contract_id'] == expected
     observed = 0
     ask = session.Session.ask
+    generate = prove.prove
+
+    def record_inputs(spec, items, *args, **kwargs):
+        assert items[-1][1] == 'ode_' + expected and not (out/'combined').exists()
+        save(out/'combined', spec)
+        return generate(spec, items, *args, **kwargs)
+
     def record(q, body):
         nonlocal observed
         answer = ask(q, body)
-        if q.name == 'h5':
+        if q.name == symbol:
             observed += 1
             if answer.startswith('need compare\n') and not (out/'prefix').exists():
                 save(out/'red.statement', read(Path(q.statement)).decode())
                 save(out/'header', lines(q.head))
                 save(out/'prefix', lines(body))
         return answer
+
     history = {}
-    with patch.object(session.Session, 'ask', record):
+    with patch.object(session.Session, 'ask', record), patch.object(prove, 'prove', record_inputs):
         try:
-            audit.pack_verified(str(src), str(out/'x.o'), str(out/'automatic.proof'), fn_name=ENTRY,
-                                target='x86_64', c_abi=True, verifier='both', search=history)
+            audit.pack_verified(str(src), str(out/'x.o'), str(out/'automatic.proof'), fn_name=entry,
+                                target=arch, c_abi=True, verifier='both', search=history)
         except audit.PackProofError as e:
-            assert 'no proof of h5' in str(e) and e.reason.startswith('need compare')
+            assert f'no proof of {symbol} found' in str(e) and e.reason.startswith('need compare')
         else:
             raise AssertionError('the automatic outcome changed')
-    attempts = history['h5']['attempts']
+    attempts = history[symbol]['attempts']
     assert observed == sum(a['queries'] for a in attempts)
     print('automatic red', [(a['effort'], a['queries'], a['solver_units']) for a in attempts])
+    return history
 
 
 def inputs(folder):
@@ -91,7 +101,8 @@ def inputs(folder):
 
 @contextmanager
 def attempt(st, head, label):
-    script = Script(st, 'h5', head, [], 2048)
+    assert head[-1].startswith('for ')
+    script = Script(st, head[-1][4:], head, [], 2048)
     try:
         yield script
     finally:
@@ -104,8 +115,10 @@ def begin(s):
     s.arithmetic()
     assert s.r.is_need('branch')
     s.give('t live')
-    assert s.r.is_need('branch_neq') and s.r.raw_goals == ('-1 133:1',)
+    assert s.r.is_need('branch_neq') and len(s.r.raw_goals) == 1
+    guard = s.r.raw_goals
     s.give('t neq 0')
+    return guard
 
 
 def expose(s, slot):
@@ -116,17 +129,28 @@ def expose(s, slot):
 
 
 def carry(s):
-    # In this call table the oldest of the nine values is the carry
-    # loaded from the frame. Expose its four inner quotients, not the last.
-    assert (s.r.held, s.r.spec_meta[0][1:5]) == (9, ('f10', 0, 1, 0))
-    expose(s, 0)
-    assert s.r.held == 13 and s.r.spec_meta[13][1:5] == ('f8', 0, 0, 1)
+    # The two packs account for eight of the nine values at return. The
+    # sole other definition supplies the carry. Keep the creation order;
+    # a held-value index counts from the newest end of a growing list.
+    near, _ = prove._spec_open_hints(s.r.lines)
+    pack, = near
+    packing = s.r.spec_meta[pack][1]
+    values = [(i, f) for i, f, _, held, deg, _ in s.r.spec_meta if held and not deg]
+    assert len(values) == s.r.held == 9
+    rank = {i: j for j, (i, _) in enumerate(values)}
+    (index, folding), = [(i, f) for i, f in values if f != packing]
+    expose(s, index)
+    # Four inner quotients; keep the final division as an application.
+    assert s.r.held == len(values) + 4 and s.r.spec_meta[index][4] == 1
+    return rank, rank[index], folding, packing
 
 
 def reduction(s):
     target, = prove._goal_operands(s.r)
     expose(s, target)
-    operation, = [i for i, f, goal, *_ in s.r.spec_meta if goal and f == 'f14']
+    # The goal slot can move when its arguments become known.
+    result, = prove._goal_operands(s.r)
+    operation, = [i for i, _, goal, *_ in s.r.spec_meta if goal and i != result]
     s.expand(operation)
     assert s.r.is_need('held')
 
@@ -136,10 +160,10 @@ def guard_control(st, head, out, mode):
     with attempt(st, head, mode) as s:
         begin(s)
         if mode != 'omit':
-            carry(s)
+            _, position, _, _ = carry(s)
         reduction(s)
         if mode == 'reuse':
-            s.link(s.r.count - 1)
+            s.link(s.r.count - 1 - position)
         else:
             while s.r.is_need('held'):
                 s.give('t open')
@@ -148,50 +172,58 @@ def guard_control(st, head, out, mode):
         return s.r, s.body
 
 
+def link_words(s):
+    """One recipe for a four-word reduction from five limbs. No target,
+    generated names, column numbers or call positions supplied by the user."""
+    test = begin(s)
+    print('machine guard', test)
+    for folded in (True, False):
+        rank, final, folding, packing = carry(s)
+        for word in range(4):
+            near, _ = prove._spec_open_hints(s.r.lines)
+            pack, = near
+            assert s.r.spec_meta[pack][1] == packing
+            if folded and word == 0:
+                # Hold one word per limb, in order of evaluation. The two
+                # calls of the packing operation need the same order.
+                s.expand(pack)
+                ranks = []
+                while s.r.is_need('held'):
+                    assert s.r.can_hold
+                    ranks.append(s.r.count)
+                    s.give('t hold')
+                limbs = [i for i, f, _, held, deg, _ in s.r.spec_meta if f == folding and held and not deg]
+                assert len(limbs) == len(ranks) == 5
+                for i in limbs:
+                    s.expand(i)
+            else:
+                expose(s, pack)
+            reduction(s)
+            s.link(s.r.count - 1 - final)
+            if folded:
+                assert s.r.is_need('compare') and s.r.raw_goals == test
+                s.arithmetic()
+                if word == 0:
+                    first_match = len(s.body)
+                for j in ranks:
+                    s.link(s.r.count - 1 - j)
+            # Transfer the selected word, proving its equality to the
+            # actual bytes in the output. A match hint alone is not enough.
+            assert s.r.is_need('spec') and s.r.spec_meta[pack][2] == 1
+            value = s.r.held - 1 - rank[pack]
+            assert value in s.r.carry_ks
+            s.give(f't carry {value}')
+            s.arithmetic()
+        print('folded' if folded else 'original', 'through four words at request', s.asks)
+    assert s.r.is_shown and s.counts['carry'] == 8 and not s.counts['split']
+    print('items', prove._step_depth(s.body), dict(s.counts))
+    return first_match
+
+
 def evidence(st, head, out):
     with attempt(st, head, 'directed') as s:
-        begin(s)
-        # The first path selects the freshly folded words. The other
-        # selects the original ones. The recipe is specific to this input.
-        for folded in (True, False):
-            carry(s)
-            for word in range(4):
-                near, _ = prove._spec_open_hints(s.r.lines)
-                pack, = near
-                assert s.r.spec_meta[pack][1] == '__ode2_elem_pack_limbs_out_4'
-                if folded and word == 0:
-                    # Keep the five limbs as values of fold1_w. Expose
-                    # the corresponding remainder once for every limb.
-                    s.expand(pack)
-                    for _ in range(5):
-                        assert s.r.is_need('held') and s.r.can_hold
-                        s.give('t hold')
-                    limbs = [i for i, f, _, held, deg, _ in s.r.spec_meta if f == 'f10' and held and not deg]
-                    assert len(limbs) == 5
-                    for i in limbs:
-                        s.expand(i)
-                else:
-                    expose(s, pack)
-                reduction(s)
-                s.link(s.r.count - 1)  # the carry, in newest-first value order
-                if folded:
-                    assert s.r.is_need('compare') and s.r.raw_goals == ('-1 133:1',)
-                    s.arithmetic()
-                    # The five reads of y precede the five held limb values.
-                    # Match the latter right to left in this frozen proof.
-                    if word == 0:
-                        first_match = len(s.body)
-                    s.link(*range(9, 4, -1))
-                # Each of the first nine call slots originally held one
-                # value. Transfer the one from the actual selected pack.
-                assert s.r.is_need('spec') and s.r.spec_meta[pack][2] == 1
-                value = s.r.held - 1 - pack
-                assert value in s.r.carry_ks
-                s.give(f't carry {value}')
-                s.arithmetic()
-            print('folded' if folded else 'original', 'through four words at request', s.asks)
-        assert s.r.is_shown and s.counts['carry'] == 8 and not s.counts['split']
-        print('items', prove._step_depth(s.body), dict(s.counts))
+        first_match = link_words(s)
+    assert sha256(lines(s.body).encode()).hexdigest() == 'bad85b072b1fa17d5d1a9253698aec2703ff491cbe37fbe93fb015cf4d62eae4'
     save(out/'red.body', lines(s.body))
     verify_prefix(st, 'h6', head + s.body, out/'through-red.proof', 'shown')
     # Confirm the shared symbolic column independently of the advice
