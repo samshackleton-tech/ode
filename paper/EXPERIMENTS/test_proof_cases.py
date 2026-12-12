@@ -34,25 +34,30 @@ def example(folder, fn, arch):
 class TestCaseScope(unittest.TestCase):
     def test_imported_evidence_requires_assertions(self):
         # A caller importing the lab API does not run its command-line guard.
-        program = ('from contract_evidence import check; import sys; '
-                   'check(*sys.argv[1:]); print("accepted")')
+        programs = {
+            'object': 'check(obj, pf, cid)',
+            'statement': 'check_records(st, pf, "ode_"+cid, "shown", None)',
+        }
         for arch in ('arm64', 'x86_64'):
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
                 obj, pf, cid = example(td, 'adjust', arch)
-                # Contrast an inherited setting with explicit interpreter
-                # options. Only -E alone makes this child run assertions.
-                env = dict(os.environ, PYTHONOPTIMIZE='1')
-                for options in ([], ['-E'], ['-E', '-O'], ['-E', '-OO']):
-                    with self.subTest(options=options):
-                        run = subprocess.run([sys.executable, *options, '-c', program, str(obj), str(pf), cid],
-                                             cwd=Path(__file__).parent, env=env, capture_output=True, text=True)
-                        if options != ['-E']:
-                            self.assertEqual(run.returncode, 1)
-                            self.assertIn('requires Python assertions', run.stderr)
-                            self.assertNotIn('accepted', run.stdout)
-                        else:
-                            self.assertEqual(run.returncode, 0, run.stderr)
-                            self.assertEqual(run.stdout.strip(), 'accepted')
+                files = [str(obj), str(pf), cid, str(pf.with_suffix('.statement'))]
+                for kind, call in programs.items():
+                    program = ('from contract_evidence import check, check_records; import sys; '
+                               f'obj, pf, cid, st = sys.argv[1:]; {call}; print("accepted")')
+                    # Only -E alone enables assertions in this environment.
+                    env = dict(os.environ, PYTHONOPTIMIZE='1')
+                    for options in ([], ['-E'], ['-E', '-O'], ['-E', '-OO']):
+                        with self.subTest(kind=kind, options=options):
+                            run = subprocess.run([sys.executable, *options, '-c', program, *files],
+                                                 cwd=Path(__file__).parent, env=env, capture_output=True, text=True)
+                            if options != ['-E']:
+                                self.assertEqual(run.returncode, 1)
+                                self.assertIn('requires Python assertions', run.stderr)
+                                self.assertNotIn('accepted', run.stdout)
+                            else:
+                                self.assertEqual(run.returncode, 0, run.stderr)
+                                self.assertEqual(run.stdout.strip(), 'accepted')
 
     def test_four_leaf_paths_and_the_mask_instruction(self):
         for arch, mask in [('arm64', 8), ('x86_64', 6)]:

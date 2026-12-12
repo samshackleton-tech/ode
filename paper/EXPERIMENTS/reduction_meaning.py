@@ -12,7 +12,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from contract_evidence import B, CORE, HERE, audit, check, ode_canon, read, save
+from contract_evidence import B, CORE, HERE, audit, check, check_records, ode_canon, read, save
 from ladder_argument import lines
 from reuse_arithmetic import CID, DONORS, OBJECTS, ORDER, SWAPPED, SYMBOL
 import prove
@@ -100,12 +100,8 @@ def variants(records):
 def sixth(folder, proof, records, swapped):
     """Check the old evidence on a different statement, not a different ELF."""
     changed = folder/'sixth.statement'
-    table = statement.table_for(str(changed))
     reason = 'a called function bounds a field in a read-only buffer'
-    for cmd, end in [([prove.EXE], 'in ' + SYMBOL), (audit._find_verify2(), f'(in `{SYMBOL}`)')]:
-        run = subprocess.run(cmd + [table, str(changed), str(proof)], capture_output=True, text=True)
-        reply = (run.stdout + run.stderr).strip()
-        assert run.returncode == 1 and reason in reply and reply.endswith(end), reply[:230]
+    check_records(changed, proof, SYMBOL, reason, reason)
     pc, fn, msg = prove.locate(str(changed), str(proof), only_fn=SYMBOL)
     start = records.index('fn ' + SYMBOL)
     first, second = [int(l.split()[1]) for l in records[start:] if l.startswith('i ')

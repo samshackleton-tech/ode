@@ -18,6 +18,8 @@ import ode_audit as audit
 import ode_canon
 import ode_unified
 import odec
+import prove
+import statement
 
 B = 2**51
 LIMIT = B + 133
@@ -112,11 +114,34 @@ def compile_object(path, arch, cid, entry="limb"):
     return result
 
 
-def check(obj, proof, cid=EXPECTED, failure=None):
-    # The importing experiment may assert additional conditions on this
-    # report, including the object identity before a hardware run.
+def require_assertions():
+    # Importing experiments also check the site or the object identity.
     if sys.flags.optimize:
         raise RuntimeError('Checking experimental evidence requires Python assertions')
+
+
+def check_records(st, proof, site, expected, rust_reason):
+    """Exercise both raw readers on a statement, not an object audit."""
+    require_assertions()
+    inputs = [statement.table_for(str(st)), str(st), str(proof)]
+    answers = []
+    for cmd in ([prove.EXE], audit._find_verify2()):
+        run = subprocess.run(cmd + inputs, capture_output=True, text=True)
+        msg = (run.stdout + run.stderr).strip()
+        if expected == 'shown':
+            assert run.returncode == 0 and msg.startswith('shown'), msg[:160]
+        else:
+            lean = cmd[0] == prove.EXE
+            reason = expected if lean else rust_reason
+            assert run.returncode == 1 and reason in msg, msg[:160]
+            tail = msg.splitlines()[-1]
+            assert (tail == 'in ' + site if lean else tail.endswith(f'(in `{site}`)')), tail
+        answers.append(msg.splitlines()[0])
+    return answers
+
+
+def check(obj, proof, cid=EXPECTED, failure=None):
+    require_assertions()
     a = audit.audit_binary(str(obj), str(proof), expect_contract=cid, verifier="both")
     answers = a.get("verifiers", {})
     assert set(answers) == {"odeverify", "verify2"}, a["errors"]

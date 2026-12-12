@@ -8,13 +8,11 @@ statement and the proof head include all earlier functions in the bundle.
 from collections import Counter
 from hashlib import sha256
 from pathlib import Path
-import subprocess
 import sys
 
-from contract_evidence import audit, read, save
+from contract_evidence import check_records, read, save
 import prove
 import session
-import statement
 
 STMT = '0b1099a47ffd643d11a3801f73c37c67efc52315ad1cac7b31aaaca0b9fd4679'
 HEAD = 'c0babd7e16ecb0d900e63b27923beb7ac58db33c897da07aacf6dda1339927e4'
@@ -56,19 +54,8 @@ def verify_prefix(st, stop, proof, out, expected, rust_reason='proof ended early
     partial = out.with_suffix('.statement')
     save(partial, lines(shortened))
     save(out, lines(proof))
-    for cmd in ([prove.EXE], audit._find_verify2()):
-        run = subprocess.run(cmd + [statement.table_for(str(st)), str(partial), str(out)],
-                             capture_output=True, text=True)
-        msg = (run.stdout + run.stderr).strip()
-        if expected == 'shown':
-            assert run.returncode == 0 and msg.startswith('shown'), msg[:160]
-        else:
-            lean = cmd[0] == prove.EXE
-            reason = expected if lean else rust_reason
-            assert run.returncode == 1 and reason in msg, msg[:160]
-            tail = msg.splitlines()[-1]
-            assert (tail == 'in ' + last if lean else tail.endswith(f'(in `{last}`)')), tail
-        print(out.name, msg.splitlines()[0])
+    for answer in check_records(partial, out, last, expected, rust_reason):
+        print(out.name, answer)
 
 
 def automatic(st, head, prefix, folder):
