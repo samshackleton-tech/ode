@@ -75,13 +75,13 @@ def advance(st, header, name, formal):
     roles = ('current', 'step', 'successor')
     site = None
     send = []
-    with subprocess.Popen(cmd, cwd=CORE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+    with subprocess.Popen(cmd, cwd=CORE, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
         for asks in range(1, 257):
-            p.stdin.write(''.join(item+'\n' for item in send) + '\n')
+            p.stdin.write((statement.record_text(send) + '\n').encode('utf-8'))
             p.stdin.flush()
             buf, pc = [], None
             while True:
-                line = p.stdout.readline()
+                line = p.stdout.readline().decode('utf-8')
                 if not line:
                     raise ValueError('advice ended: ' + ''.join(buf)[:240])
                 if line.strip() == '.end':
@@ -155,8 +155,8 @@ def small(folder, arch, arithmetic=False):
     cid = 'k35lus6gz3xzropdw7gqm5sk3d57qhno65ffwurbspd6rffgrwwq' if arithmetic else SMALL_ID
     assert r['verdict'] == 'shown' and r['contract_b32'] == cid
     before = read(obj)
-    order, helpers, raw = audit.split_proof_bundle(read(pf).decode())
-    original = raw.splitlines()
+    order, helpers, raw = audit.split_proof_bundle(read(pf))
+    original = statement.records(raw)
     sym = r['symbol']
     spec = ode_canon.bind_symbol(r['canonical_ocl'], sym) + '\n' + helpers
     save(st, lines(statement.statement(spec, [(str(obj), sym)])))
@@ -174,16 +174,31 @@ def small(folder, arch, arithmetic=False):
         formal, = [k.split('.')[1] for k, value in glossary.items()
                    if k.startswith(fn + '.') and value == 'cursor']
     new, _ = advance(st, header, sym, formal)
-    if arch == 'arm64' and not arithmetic:
-        # The end of a complete item is legal even midway through a proof.
-        # Stopping midway through an arithmetic item is not.
+    if not arithmetic:
         cmd = advice_command(st, header, sym, formal)
         step = new[0].encode()
-        lf, crlf, short = [subprocess.run(cmd, cwd=CORE, input=step + suffix, capture_output=True)
-                           for suffix in (b'\n\n', b'\r\n\r\n', b'\nr -1')]
-        assert lf.returncode == crlf.returncode == 0 and lf.stdout == crlf.stdout
-        assert b'choice plan ' in lf.stdout
-        assert short.returncode != 0 and b'arithmetic proof group left open' in short.stderr
+
+        def ask(data):
+            return subprocess.run(cmd, cwd=CORE, input=data, capture_output=True)
+
+        lf = ask(step+b'\n\n')
+        assert lf.returncode == 0 and b'choice plan ' in lf.stdout
+        for end in (b'\n', b'\r\n'):
+            cr = ask(step+end+end)
+            assert cr.returncode == 0 and cr.stdout == lf.stdout
+            blank = ask(step+end+b'   '+end)
+            assert blank.returncode == 0 and not blank.stdout
+        # No request, including EOF, may cut an arithmetic item in two.
+        for suffix in (b'', b'\n\n', b'\r\n\r\n'):
+            short = ask(step+b'\nr -1'+suffix)
+            assert short.returncode != 0 and b'arithmetic proof group left open' in short.stderr
+        for bad in (step+b'\r', step+b'\r\r\n\n', step+b'\xff\n\n'):
+            stopped = ask(bad)
+            assert stopped.returncode != 0 and not stopped.stdout
+        damaged = folder/'damaged.head'
+        save(damaged, read(header).decode().replace('for ', 'f\ror ', 1))
+        result = subprocess.run(advice_command(st, damaged, sym, formal), cwd=CORE, input=b'\n', capture_output=True)
+        assert result.returncode != 0 and b'ASCII space' in result.stderr
     alt = folder/'directed.proof'
     save(alt, audit.format_proof_bundle(order or [sym], helpers, lines(original[:lo] + new + original[hi:])))
     check(obj, alt, cid)

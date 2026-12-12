@@ -67,11 +67,10 @@ def runCase (defs : List Def) (line : String) : String :=
 def main (args : List String) : IO UInt32 := do
   match args with
   | [defsPath, casesPath] =>
-    let lines (path : String) : IO (List String) := do
-      pure ((((← IO.FS.readFile path).splitOn "\n").map fun l => (l.replace "\r" "")).filter (· ≠ ""))
-    match (← lines defsPath).foldlM (Job.line {} false) {} with
+    match ← Job.readFile {} false {} defsPath with
     | .error e => IO.println e; return 2
     | .ok job =>
-      for l in ← lines casesPath do IO.println (runCase job.defs l)
+      for l in (← IO.FS.readFile casesPath).lines do
+        unless l.isEmpty do IO.println (runCase job.defs l.toString)
       return 0
   | _ => IO.println "odespec DEFINITIONS CASES"; return 2

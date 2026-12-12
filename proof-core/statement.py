@@ -28,15 +28,54 @@ def arm64(path):
 TABLES = {"x86-64": os.path.join(HERE, "..", "core", "x86.tab"), "arm64": os.path.join(HERE, "..", "arm64", "arm64.tab")}
 
 
+# The writer and tools that take proofs apart must not turn an invalid
+# separator into a good one. The independent verifiers check this again.
+_BAD = re.compile(r'[\x00-\x1f\x7f-\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
+_ARM = re.compile(r' *machine +arm64 *')
+ITEM_TAGS = frozenset(('t', 'clear', 'k', 'r', 's', 'q'))
+
+
+def record(line):
+    """One raw record, excluding its terminator."""
+    if _BAD.search(line):
+        raise ValueError('use ASCII spaces in a record and LF or CRLF between records')
+    return line
+
+
+def records(data):
+    """Read original bytes. A bare CR remains in the record and fails validation."""
+    if not data:
+        return []
+    text = data.decode('utf-8').replace('\r\n', '\n').removesuffix('\n')
+    return [record(line) for line in text.split('\n')]
+
+
+def proof_body(lines):
+    """One function's declarations and items, without a section header."""
+    if any(line.lstrip(' ').startswith('for ') for line in lines):
+        raise ValueError('a proof fragment for one function cannot start another section')
+    return lines
+
+
+def record_text(lines):
+    return ''.join(record(line)+'\n' for line in lines)
+
+
+def write_records(path, lines):
+    text = record_text(lines)
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+
+
 def table_of(lines):
     """The table the verifier is given with a statement: AArch64's where its functions say `machine arm64`,
     else x86-64's. (A statement's functions are all for one machine: `statement` refuses any other.)"""
-    return TABLES["arm64" if "machine arm64" in lines else "x86-64"]
+    return TABLES["arm64" if any(map(_ARM.fullmatch, lines)) else "x86-64"]
 
 
 def table_for(path):
     """The same, of a statement in a file."""
-    with open(path) as f: return table_of(f.read().split("\n"))
+    with open(path, 'rb') as f: return table_of(records(f.read()))
 
 
 class Scope:
@@ -805,4 +844,4 @@ if __name__ == "__main__":
     if len(sys.argv) < 4: raise SystemExit(__doc__)
     spec, out = sys.argv[1:3]
     with open(spec) as f: lines = statement(f.read(), functions_of(sys.argv[3:]))
-    with open(out, "w") as f: f.write("\n".join(lines) + "\n")
+    write_records(out, lines)

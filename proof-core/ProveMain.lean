@@ -8,8 +8,8 @@ without going through the proof from its first line each time a line is added. A
 to `odeverify`, which alone says `shown` to a reader.
 
 HEAD holds the proof's lines before those to be found: the parts of the functions before NAME, then
-`for NAME`, its places, and as many lines of its part as the prover likes to begin from. The further lines
-of NAME's part come on standard input, as the prover finds them.
+`for NAME`, its places and checks, and as many items as the prover likes to begin with. On standard
+input a `lines N` command gives exactly N more records of proof items, not new declarations.
 
 Instead of POSIX `fork()` (which copies process page tables on every query), this driver runs `Core`'s
 exact pure functions step-by-step on an explicit continuation stack and keeps an in-memory array of pure
@@ -818,12 +818,7 @@ def main (args : List String) : IO UInt32 := do
     let table ← match readTable (← IO.FS.readFile tablePath) with
       | .ok t => pure t
       | .error e => IO.println e; return 2
-    let lines (path : String) : IO (List String) := do
-      pure (((← IO.FS.readFile path).splitOn "\n").map fun l => (l.replace "\r" ""))
-    let job ← match (← lines statementPath).foldlM (Job.line table false) {} with
-      | .error e => IO.println e; return 2
-      | .ok job => pure job
-    let job ← match ((← lines proofPath).foldlM (Job.line table true) job).bind Job.finishChecked with
+    let job ← match ← Job.readPair table statementPath proofPath with
       | .error e => IO.println e; return 2
       | .ok job => pure job
     if let .error e := job.checkSections onlyOpt then IO.println e; return 1
@@ -881,12 +876,7 @@ def main (args : List String) : IO UInt32 := do
     let table ← match readTable (← IO.FS.readFile tablePath) with
       | .ok t => pure t
       | .error e => say s!"{e}\n.end\n"; return 2
-    let lines (path : String) : IO (List String) := do
-      pure (((← IO.FS.readFile path).splitOn "\n").map fun l => (l.replace "\r" ""))
-    let job ← match (← lines statementPath).foldlM (Job.line table false) {} with
-      | .error e => say s!"{e}\n.end\n"; return 2
-      | .ok job => pure job
-    let job ← match ((← lines headPath).foldlM (Job.line table true) job).bind Job.finishChecked with
+    let job ← match ← Job.readPair table statementPath headPath with
       | .error e => say s!"{e}\n.end\n"; return 2
       | .ok job => pure job
     if !job.fns.any (fun f => f.name == name) then say s!"refused: {name} is no function of the statement\n.end\n"; return 2
@@ -894,16 +884,20 @@ def main (args : List String) : IO UInt32 := do
     if let .error e := job.checkSections (if onlyTarget then some name else none) then
       say s!"{e}\n.end\n"; return 1
 
-    -- Parse any incoming batch of proof lines for `name` using a clean base `Job`.
-    let baseJob : Job := { job with cur := some name,
-                                    fns := job.fns.map fun f => if f.name == name then { f with proof := [] } else f }
-    let parseBatch (ls : List String) : Except String (List Item) := do
-      let j ← ls.foldlM (Job.line table true) baseJob
+    -- Checkpoints refer to the declarations in the head. A batch adds
+    -- items only; never accept new declarations and then discard them.
+    let baseJob : Job := { job with
+      cur := some name
+      block := .outside
+      fns := job.fns.map fun f =>
+        if f.name == name then { f with proof := [], places := [], checks := [] } else f }
+    let batchItems (j : Job) : Except String (List Item) := do
       if j.cur != some name then throw "refused: a batch cannot start another function"
       j.checkEnd
-      match j.fns.find? (fun f => f.name == name) with
-      | some f => pure f.proof.reverse
-      | none => pure []
+      let some f := j.fns.find? (fun f => f.name == name) | throw "refused: missing batch target"
+      unless f.places.isEmpty && f.checks.isEmpty do
+        throw "refused: put places, joins and checks in the proof head, not in a batch"
+      return f.proof.reverse
 
     -- Verify any functions before `name` (unless `--only`), and capture `name`'s context + trailing functions.
     let mut done : List (String × Contract) := []
@@ -972,38 +966,41 @@ def main (args : List String) : IO UInt32 := do
     if !firstMore then return 0
 
     let stdin ← IO.getStdin
-    while true do
-      let line ← stdin.getLine
-      if line.isEmpty then break
-      let command := line.replace "\n" ""
-      match (command.splitOn " ").filter (· ≠ "") with
-      | ["lines", count] =>
-        let mut ls : List String := []
-        for _ in [0:count.toNat!] do
-          ls := ls ++ [(← stdin.getLine).replace "\n" ""]
-        match parseBatch ls with
-        | .error why => say s!"{why}\n.end\n"
-        | .ok [] => say "refused: no line of a proof among those given\n.end\n"
-        | .ok newItems =>
-          let prevItemsLen := items.size
-          let prevCkptsLen := ckpts.size
-          let items' := items ++ newItems.toArray
-          let (msg, more, ckpts') := evalCurrent items' ckpts
-          if more then
-            batches := batches.push (prevItemsLen, prevCkptsLen)
-            items := items'
-            ckpts := ckpts'
-            say (msg ++ "\n.more\n")
-          else
-            -- Do not retain this batch when `.end` is reported (`session.py` does not push it).
-            say (msg ++ "\n.end\n")
-      | ["back"] =>
-        if h : 0 < batches.size then
-          let (prevItemsLen, prevCkptsLen) := batches[batches.size - 1]
-          batches := batches.pop
-          items := items.shrink prevItemsLen
-          ckpts := ckpts.shrink prevCkptsLen
-        say ".back\n"
-      | _ => break
-    return 0
+    try
+      while true do
+        let some command ← nextRecord stdin | break
+        match words command with
+        | ["lines", count] =>
+          let some n := count.toNat? | say "refused: expected a decimal record count\n.end\n"; return 2
+          let mut batch := Except.ok (ε := String) baseJob
+          for _ in [:n] do
+            let some line ← nextRecord stdin | say "refused: EOF inside counted batch\n.end\n"; return 2
+            batch := batch.bind fun j => Job.line table true j line
+          match batch.bind batchItems with
+          | .error why => say s!"{why}\n.end\n"
+          | .ok [] => say "refused: no line of a proof among those given\n.end\n"
+          | .ok newItems =>
+            let prevItemsLen := items.size
+            let prevCkptsLen := ckpts.size
+            let items' := items ++ newItems.toArray
+            let (msg, more, ckpts') := evalCurrent items' ckpts
+            if more then
+              batches := batches.push (prevItemsLen, prevCkptsLen)
+              items := items'
+              ckpts := ckpts'
+              say (msg ++ "\n.more\n")
+            else
+              -- Do not retain this batch when `.end` is reported (`session.py` does not push it).
+              say (msg ++ "\n.end\n")
+        | ["back"] =>
+          if h : 0 < batches.size then
+            let (prevItemsLen, prevCkptsLen) := batches[batches.size - 1]
+            batches := batches.pop
+            items := items.shrink prevItemsLen
+            ckpts := ckpts.shrink prevCkptsLen
+          say ".back\n"
+        | _ => say "refused: expected lines N or back\n.end\n"; return 2
+      return 0
+    catch e =>
+      say s!"{e}\n.end\n"; return 2
   | _ => say "odeprove TABLE STATEMENT HEAD NAME | odeprove --locate TABLE STATEMENT PROOF | odeprove --outline NAME ITEM|- TABLE STATEMENT PROOF\n.end\n"; return 2

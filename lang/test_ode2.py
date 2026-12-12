@@ -2940,9 +2940,23 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                         self.assertIn('no proof section', answer['output'])
                     with open(proof, 'wb') as f:
                         f.write(header + b'\xff')
+                    # The raw certificate belongs to the two readers, including
+                    # any malformed bytes. Only the helper header is source.
                     broken = ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier='both')
-                    self.assertIn('malformed proof file', broken['errors'][0])
-                    self.assertFalse(broken.get('verifiers'))
+                    self.assertNotEqual(broken['verdict'], 'shown')
+                    self.assertEqual(broken['proof_bytes'], len(header) + 1)
+                    for label, rc in (('odeverify', 2), ('verify2', 1)):
+                        answer = broken['verifiers'][label]
+                        self.assertFalse(answer['ok'], answer)
+                        self.assertEqual(answer['returncode'], rc)
+                        self.assertIn('UTF-8', answer['output'])
+                    with open(proof, 'wb') as f:
+                        f.write(f"=== ode-helpers ===\norder: {r['symbol']}\n".encode())
+                        f.write(b'\xff\n=== ode-proof ===\n' + header)
+                    bad_source = ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier='both')
+                    self.assertNotEqual(bad_source['verdict'], 'shown')
+                    self.assertIn('malformed proof file', bad_source['errors'][0])
+                    self.assertFalse(bad_source.get('verifiers'))
                     search.assert_not_called()
 
 

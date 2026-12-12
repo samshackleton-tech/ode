@@ -31,7 +31,7 @@ def verify(spec_text, functions, proof_path):
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "statement")
         lines = statement.statement(spec_text, functions)
-        with open(path, "w") as f: f.write("\n".join(lines) + "\n")
+        statement.write_records(path, lines)
         r = subprocess.run([EXE, statement.table_of(lines), path, proof_path], capture_output=True, text=True)
     return r.returncode == 0 and r.stdout == "shown\n", r.stdout.strip()
 

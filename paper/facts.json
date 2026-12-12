@@ -5,12 +5,12 @@
   },
   "frontend": {
     "files": 15,
-    "lines": 12294
+    "lines": 12324
   },
   "lean": {
     "core_lines": 8184,
     "model_files": 8,
-    "model_lines": 13321,
+    "model_lines": 13364,
     "sound_files": 20,
     "sound_lines": 51959
   },
@@ -27,6 +27,6 @@
   },
   "verify2": {
     "files": 10,
-    "lines": 15074
+    "lines": 15100
   }
 }

@@ -356,21 +356,22 @@ def format_proof_bundle(order, helper_spec_text, raw_proof_text):
     if helper_spec_text.strip():
         lines.append(helper_spec_text.rstrip("\n"))
     lines.append(PROOF_BEGIN)
-    lines.append(raw_proof_text.rstrip("\n"))
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" + raw_proof_text
 
 
-def split_proof_bundle(proof_text):
-    """Split a `.proof` file into `(order_or_None, helper_spec_text, raw_proof_text)`."""
-    if not proof_text.startswith(HELPERS_BEGIN + "\n"):
-        return None, "", proof_text
-    marker = "\n" + PROOF_BEGIN + "\n"
-    idx = proof_text.find(marker)
-    if idx < 0:
+def split_proof_bundle(proof):
+    """Read the helper source only. Return the raw suffix as supplied (bytes or text)."""
+    data = proof.encode('utf-8') if isinstance(proof, str) else proof
+    begin = HELPERS_BEGIN.encode()
+    if not data.startswith((begin + b'\n', begin + b'\r\n')):
+        return None, "", proof
+    marker = re.search(rb'(?<=[\r\n])' + re.escape(PROOF_BEGIN.encode()) + rb'\r?\n', data)
+    if not marker:
         raise ValueError(f"proof file begins with `{HELPERS_BEGIN}` but lacks `{PROOF_BEGIN}`")
-    head = proof_text[len(HELPERS_BEGIN) + 1 : idx]
-    raw_proof = proof_text[idx + len(marker) :]
-    hlines = head.splitlines()
+    hlines = data[:marker.start()].decode('utf-8').splitlines()[1:]
+    raw_proof = data[marker.end():]
+    if isinstance(proof, str):
+        raw_proof = raw_proof.decode('utf-8')
     if not hlines or not hlines[0].startswith("order:"):
         raise ValueError(f"`{HELPERS_BEGIN}` block must start with `order: sym1 sym2 ...`")
     order = hlines[0][len("order:"):].split()
@@ -917,11 +918,10 @@ def audit_binary(
         errors.append(f"proof file not found: {proof_path}")
         return res
     try:
-        with open(proof_path, "r", encoding="utf-8") as pf:
-            proof_text = pf.read()
-            # After reading to EOF, count bytes before newline conversion.
-            res["proof_bytes"] = pf.buffer.tell()
-        p_order, helper_spec, raw_proof_text = split_proof_bundle(proof_text)
+        with open(proof_path, "rb") as pf:
+            evidence = pf.read()
+        res["proof_bytes"] = len(evidence)
+        p_order, helper_spec, raw_proof = split_proof_bundle(evidence)
     except ValueError as exc:
         errors.append(f"malformed proof file: {exc}")
         return res
@@ -1092,14 +1092,13 @@ def audit_binary(
         stmt_path = os.path.join(tmp, "audit.statement")
         try:
             stmt_lines = statement.statement(combined_spec, [(snapshot, s) for s in order])
+            statement.write_records(stmt_path, stmt_lines)
         except BaseException as exc:
             errors.append(f"statement build failed: {exc}")
             return res
-        with open(stmt_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(stmt_lines) + "\n")
         verify_proof_path = os.path.join(tmp, "audit.proof")
-        with open(verify_proof_path, "w", encoding="utf-8") as pf:
-            pf.write(raw_proof_text)
+        with open(verify_proof_path, "wb") as pf:
+            pf.write(raw_proof)
         table_path = statement.table_of(stmt_lines)
         cmds = []
         if run_lean:
@@ -1592,8 +1591,8 @@ def pack_bundle(
 
     os.makedirs(os.path.dirname(os.path.abspath(out_proof)), exist_ok=True)
     if existing_proof_path is not None:
-        with open(existing_proof_path, "r", encoding="utf-8") as pf:
-            orig_proof = pf.read()
+        with open(existing_proof_path, "rb") as pf:
+            orig_lines = statement.records(pf.read())
         export_param_map = {}
         for can, orig in canon["glossary"].items():
             if can != "contract" and "." not in can and can[0] == "a":
@@ -1601,9 +1600,9 @@ def pack_bundle(
         for can, orig in canon["glossary"].items():
             if can != "contract" and "." not in can and can[0] == "a":
                 export_param_map.setdefault(f"{orig}_len", f"{can}_len")
-        raw_proof = ode_canon.remap_proof_text(
-            orig_proof, rename_map, top_map, export_orig_sym, hash_sym, export_param_map,
-        )
+        raw_proof = statement.record_text(ode_canon.remap_proof_lines(
+            orig_lines, rename_map, top_map, export_orig_sym, export_param_map,
+        ))
     else:
         places_by_sym = places_by_sym or {}
         prove_items = []
@@ -1673,14 +1672,11 @@ def pack_bundle(
                 if search is not None:
                     for symbol, entry in search.items():
                         entry['function'] = inv_rename.get(symbol, symbol)
-            with open(raw_path, "r", encoding="utf-8") as rf:
+            with open(raw_path, "r", encoding="utf-8", newline="") as rf:
                 raw_proof = rf.read()
 
-    if len(orig_order) == 1 and not helper_spec.strip() and existing_proof_path is None:
-        proof_out_text = raw_proof
-    else:
-        proof_out_text = format_proof_bundle(new_order, helper_spec, raw_proof)
-    with open(out_proof, "w", encoding="utf-8") as pf:
+    proof_out_text = format_proof_bundle(new_order, helper_spec, raw_proof)
+    with open(out_proof, "w", encoding="utf-8", newline="\n") as pf:
         pf.write(proof_out_text)
 
     if glossary_out:

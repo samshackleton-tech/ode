@@ -133,11 +133,7 @@ open Substitution
 local instance (p : Program) : Decidable p.fits := by unfold Program.fits; infer_instance
 
 private def loadJob (tab : MachineTable) (st pf : String) (only : Option String) : IO Job := do
-  let read (job : Job) (proof : Bool) (path : String) : IO Job := do
-    let lines := (← IO.FS.readFile path).splitOn "\n"
-    IO.ofExcept (lines.foldlM (Job.line tab proof) job)
-  let first ← read {} false st
-  let job ← IO.ofExcept (← read first true pf).finishChecked
+  let job ← IO.ofExcept (← Job.readPair tab st pf)
   IO.ofExcept (job.checkSections only)
   unless job.pieces.isEmpty && job.defs.isEmpty do throw (IO.userError "expected scalar example")
   return job

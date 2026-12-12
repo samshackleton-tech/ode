@@ -1,13 +1,13 @@
 """The prover's talk with `odeprove` (ProveMain.lean): what the verifier says of a proof that grows and shrinks.
 
     s = Session(statement_path, head_lines, name)
-    s.ask(lines)        what `odeverify` would say of head_lines + lines; lines are those of NAME's part
+    s.ask(lines)        replay head_lines + more items for NAME, the head's final section
     s.close()
 
 `odeprove` keeps a process waiting at the end of every batch of lines it was given, so asking about a
 proof that begins as the last one did costs only the lines that are new. The session keeps the batches
 given; for a new question it goes back to the last batch the new lines still begin with and sends the rest.
-A machine allows only so many processes: after DEPTH batches the session begins again, from the lines so far.
+After DEPTH batches the session frees the checkpoints by starting again from the lines so far.
 Nobody relies on this: the finished proof is given to `odeverify`."""
 import os, subprocess, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,27 +19,39 @@ DEPTH = 100000
 
 def whole(lines):
     """Do these lines end where a line of the proof ends? (An arithmetic proof is one or more `r` lines, its `s` lines, then `q`.)"""
-    return not lines or lines[-1].split()[:1] not in (["r"], ["s"])
+    last = next((l for l in reversed(lines) if l.strip(' ')), '')
+    return last.split()[:1] not in (["r"], ["s"])
 
 
 class Session:
     def __init__(self, statement_path, head, name, only=False, with_pc=False, max_facts=None):
         self.statement, self.head, self.name, self.only, self.with_pc, self.max_facts, self.sent, self.begun, self.p, self.file = statement_path, list(head), name, only, with_pc, max_facts, 0, 0, None, None
+        last = next((l.split() for l in reversed(self.head) if l.lstrip(' ').startswith('for ')), [])
+        if last != ['for', name]:
+            raise ValueError('the proof head must end in the requested function')
         self.begin([])
 
     def begin(self, base):
         """A new `odeprove`, the lines `base` of NAME's part being in what it starts from."""
+        text = statement.record_text(self.head + base)
+        # Replaying an extension from a file must not move it into a new
+        # section (which --only could skip) or alter the fixed declarations.
+        for line in base:
+            tag = line.lstrip(' ').partition(' ')[0]
+            if tag and tag not in statement.ITEM_TAGS:
+                raise ValueError('only proof items may follow the proof head')
+        table = statement.table_for(self.statement)
         self.close()
-        f = tempfile.NamedTemporaryFile("w", suffix=".head", delete=False)
-        with f: f.write("".join(l + "\n" for l in self.head + base))
+        f = tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", suffix=".head", delete=False)
+        with f: f.write(text)
         self.file, self.base, self.batches, self.said = f.name, list(base), [], []      # said[k]: what was said after batch k
         self.begun += 1
-        cmd = [EXE] + (["--only"] if self.only else []) + (["--with-pc"] if self.with_pc else []) + [statement.table_for(self.statement), self.statement, self.file, self.name]
+        cmd = [EXE] + (["--only"] if self.only else []) + (["--with-pc"] if self.with_pc else []) + [table, self.statement, self.file, self.name]
         env = None
         if self.max_facts is not None:
             env = dict(os.environ)
             env["ODE_PROVE_MAX_FACTS"] = str(self.max_facts)
-        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
         self.first, more = self.read()
         if not more: self.end()                      # nothing waits: what it starts from is refused, or shows everything
 
@@ -47,7 +59,7 @@ class Session:
         """What was said, and whether a process now waits at the end of the lines given."""
         said = []
         while True:
-            l = self.p.stdout.readline()
+            l = self.p.stdout.readline().decode('utf-8')
             if l == "": raise RuntimeError("odeprove ended: " + "".join(said)[-300:])
             if l in (".more\n", ".end\n"): return "".join(said), l == ".more\n"
             said.append(l)
@@ -56,20 +68,21 @@ class Session:
         if not whole(lines): raise ValueError("the lines end inside an arithmetic proof")
         if lines[:len(self.base)] != self.base: self.begin([])
         if self.p is None:
-            if lines == self.base: return self.first
-            self.begin([])                           # (what it started from ended the talk: from the head again)
-            if self.p is None: return self.first
+            # A complete head says nothing about any further records.
+            if lines != self.base: self.begin(lines)
+            return self.first
         keep, at = 0, len(self.base)                 # the batches the new lines begin with
         for b in self.batches:
             if lines[at:at + len(b)] != b: break
             keep, at = keep + 1, at + len(b)
         for _ in self.batches[keep:]:
-            self.p.stdin.write("back\n"); self.p.stdin.flush()
-            if self.p.stdout.readline() != ".back\n": raise RuntimeError("odeprove did not go back")
+            self.p.stdin.write(b"back\n"); self.p.stdin.flush()
+            if self.p.stdout.readline() != b".back\n": raise RuntimeError("odeprove did not go back")
         del self.batches[keep:], self.said[keep:]
         new = lines[at:]
         if not new: return self.said[-1] if self.said else self.first
-        self.p.stdin.write(f"lines {len(new)}\n" + "".join(l + "\n" for l in new)); self.p.stdin.flush()
+        request = f"lines {len(new)}\n" + statement.record_text(new)
+        self.p.stdin.write(request.encode('utf-8')); self.p.stdin.flush()
         self.sent += len(new)
         said, more = self.read()
         if more:

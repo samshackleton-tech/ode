@@ -7,8 +7,7 @@ open Ode
 def main (args : List String) : IO Unit := do
   let [tab, path, name] := args | throw (IO.userError "TABLE STATEMENT FUNCTION")
   let table ← IO.ofExcept (readTable (← IO.FS.readFile tab))
-  let rows := (← IO.FS.readFile path).splitOn "\n"
-  let job ← IO.ofExcept ((rows.foldlM (Job.line table false) {}).bind Job.finishChecked)
+  let job ← IO.ofExcept ((← Job.readFile table false {} path).bind Job.finishChecked)
   let [f] := job.fns | throw (IO.userError "expected one machine function")
   unless f.name == name && f.contract.callingOk do
     throw (IO.userError "expected the named function with a valid calling convention")

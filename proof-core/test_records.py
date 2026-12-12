@@ -1,0 +1,411 @@
+"""The received statement and certificate must be the files actually replayed."""
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase, main, mock
+
+CORE = Path(__file__).resolve().parent
+ROOT = CORE.parent
+sys.path.insert(0, str(ROOT/'lang'))
+import ode_audit as audit
+import ode_canon
+import ode_lib
+import ode_proof_view
+import proof_cache
+import session
+import statement
+
+SOURCE = '''extern "C" fn twice(x: u64<0..8>) -> u64<0..15>
+    ensures result == x + x
+    stack(0)
+{
+    return x + x
+}
+'''
+ENGINES = ('odeverify', 'verify2')
+
+
+def read(path):
+    with path.open('rb') as f:
+        return f.read()
+
+
+def put(path, data):
+    with path.open('wb') as f:
+        f.write(data)
+    return str(path)
+
+
+def run(cmd, data=b''):
+    reply = subprocess.run(cmd, input=data, capture_output=True)
+    if b'PANIC' in reply.stderr:
+        raise AssertionError(reply.stderr[:200])
+    return reply.returncode, reply.stdout + reply.stderr
+
+
+def sample(arch, d):
+    src = put(d/'twice.ode', SOURCE.encode())
+    obj, pf = d/'twice.o', d/'twice.proof'
+    r = audit.pack_verified(src, str(obj), str(pf), target=arch, c_abi=True, verifier='both')
+    if r['verdict'] != 'shown':
+        raise AssertionError(r['errors'])
+    cid = '2d3pfqhx4re56l5rg3w2u4pcgbg36pxi57thfjyflp26vmp3vh6q'
+    name = 'ode_'+cid
+    if r['symbol'] != name:
+        raise AssertionError(r['symbol'])
+    spec = ode_canon.bind_symbol(r['canonical_ocl'], name)
+    st = ('\n'.join(statement.statement(spec, [(str(obj), name)]))+'\n').encode()
+    proof = read(pf)
+    head, body = proof.split(b'\n', 1)
+    if not (head == ('for '+name).encode() and body.startswith(b'r ') and body.endswith(b'q\n')):
+        raise AssertionError(proof)
+    return SimpleNamespace(st=st, proof=proof, head=head+b'\n', body=body, obj=obj, name=name,
+                           cid=cid, canonical=r['canonical_ocl'], arch=arch,
+                           table=statement.TABLES[r['target']])
+
+
+def files(x, folder, st, pf):
+    args = [x.table, put(folder/'job.statement', st), put(folder/'job.proof', pf)]
+    return [run(cmd+args) for cmd in ([audit._find_odeverify(None)], audit._find_verify2(),
+               [session.EXE, '--locate'], [session.EXE, '--locate', '--only', x.name],
+               [session.EXE, '--outline', x.name, '-'])]
+
+
+class Records:
+    @classmethod
+    def setUpClass(cls):
+        folder = TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.x = sample(cls.arch, Path(folder.name))
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.d = Path(folder.name)
+
+    def test_complete_files(self):
+        x = self.x
+        control = files(x, self.d, x.st, x.proof)
+        self.assertTrue(all(rc == 0 and out.startswith((b'shown', b'items ')) for rc, out in control), control)
+        for end in (b'\n', b'\r\n'):
+            def pad(data):
+                return end + b'  ' + data[:-1].replace(b' ', b'   ').replace(b'\n', b'  '+end+end+b' ')+b'  '
+            for final in (b'', end):
+                self.assertEqual(files(x, self.d, pad(x.st)+final, pad(x.proof)+final), control)
+                self.assertEqual(statement.table_for(self.d/'job.statement'), x.table)
+        # The argument and both references to it use letters beyond ASCII.
+        for name in ('δ数'.encode(), b'a\xef\xbf\xbd'):
+            self.assertEqual(files(x, self.d, x.st.replace(b'a0', name), x.proof), control)
+        for rc, out in files(x, self.d, x.st.replace(b'a0', b'a\xff'), x.proof):
+            self.assertNotEqual(rc, 0, out)
+        bad = files(x, self.d, x.st, x.proof.replace(b'r 7 ', b'r 6 ', 1))
+        self.assertTrue(all(rc == 1 and b'arithmetic' in out for rc, out in bad), bad)
+
+    def test_record_characters(self):
+        x = self.x
+
+        def stop(st, proof):
+            for rc, out in files(x, self.d, st, proof):
+                self.assertTrue(rc and b'ASCII space' in out, (rc, out[:120]))
+        for c in (b'\r', b'\t', b'\v', b'\f', b'\x00', b'\x7f', b'\xc2\x85', b'\xc2\xa0',
+                  b'\xe2\x80\xa8', b'\xe2\x80\xa9', b'\xe3\x80\x80'):
+            stop(x.st, c+x.proof)
+            stop(x.st, x.proof[:-1]+c)
+            stop(x.st, x.proof.replace(b's 0 ', b's'+c+b'0 ', 1))
+            stop(x.st.replace(b'(name ', b'(name'+c, 1), x.proof)
+        stop(x.st.replace(b'fn ', b'f\rn ', 1), x.proof)
+        stop(x.st, x.proof.replace(b' 7 ', b' 0\r7 ', 1))
+        stop(x.st, x.proof.replace(b'\n', b'\r\r\n', 1))
+
+    def test_controls_cannot_form_names(self):
+        # A matching spelling on both sides must not make a control part
+        # of a name. This differs from a well-formed Unicode name.
+        x = self.x
+        for middle in (b'\r', b'\t', b'\0', b'\xe2\x80\xa8'):
+            bad = b'a'+middle+b'b'
+            st, pf = (raw.replace(x.name.encode(), bad) for raw in (x.st, x.proof))
+            for rc, out in files(x, self.d, st, pf):
+                self.assertTrue(rc and b'ASCII space' in out, (rc, out[:120]))
+
+    def test_separator_set(self):
+        x = self.x
+        bad = [*range(32), *range(127, 161), 0x1680, *range(0x2000, 0x200b),
+               0x2028, 0x2029, 0x202f, 0x205f, 0x3000]
+        for n in bad:
+            with self.assertRaisesRegex(ValueError, 'ASCII space'):
+                statement.record_text(['q'+chr(n)])
+            if n == 10:  # In a file this would start a new record.
+                continue
+            args = [x.table, put(self.d/'in.statement', x.st),
+                    put(self.d/'in.proof', x.proof[:-1]+chr(n).encode())]
+            for engine in ([audit._find_odeverify(None)], audit._find_verify2()):
+                rc, out = run(engine+args)
+                self.assertTrue(rc and b'ASCII space' in out, (n, rc, out[:120]))
+
+    def test_step_closes_declaration(self):
+        x = self.x
+        # A complete step closes its declaration block. A later field must
+        # not reach back across the step to the preceding place or check.
+        for decl, late in ((b'place 1\n', b'keep\n'), (b'check 1\n', b'fact (num 0)\n')):
+            raw = x.head+decl+x.body
+            self.assertTrue(all(rc == 0 for rc, _ in files(x, self.d, x.st, raw)))
+            for rc, out in files(x, self.d, x.st, raw+late):
+                self.assertTrue(rc and b'outside' in out, (rc, out[:120]))
+
+    def test_counted_input(self):
+        x = self.x
+        head = self.d/'initial.proof'
+        cmd = [session.EXE, '--only', x.table, put(self.d/'in.statement', x.st),
+               put(head, x.head), x.name]
+        n = x.body.count(b'\n')
+
+        def packet(body, count=n, end=b'\n'):
+            return b'lines '+str(count).encode()+end+body
+
+        def reply(data):
+            rc, out = run(cmd, data)
+            _, marker, last = out.partition(b'.more\n')
+            self.assertTrue(marker, out)
+            return rc, last
+
+        yes = (0, b'shown\n.end\n')
+        for end in (b'\n', b'\r\n'):
+            body = x.body.replace(b'\n', end)
+            put(head, x.head.replace(b'\n', end))
+            self.assertEqual(reply(packet(body, end=end)), yes)
+            self.assertEqual(reply(packet(body+end, n+1)), yes)
+            self.assertEqual(reply(packet(body[:-len(end)])), yes)
+            first = body[:body.index(b'q'+end)+1+len(end)]
+            one = packet(first, first.count(b'\n'), end)
+            rc, parts = reply(one+b'back'+end+packet(body))
+            self.assertTrue(rc == 0 and parts.endswith(b'.more\n.back\n'+yes[1]), parts)
+            rc, parts = reply(packet(first.split(end)[0]+end, 1, end))
+            self.assertTrue(rc == 0 and b'arithmetic proof group left open' in parts)
+        for raw in (packet(x.body, n+1), packet(x.body[:-1], n+2), packet(b'', 1)):
+            rc, parts = reply(raw)
+            self.assertTrue(rc == 2 and b'EOF' in parts and b'shown' not in parts, (rc, parts))
+        for malformed, reason in [(b'lines 2x\n', b'count'), (b'back\r', b'lines N or back'),
+                                  (b'lines\t1\n', b'lines N or back')]:
+            rc, parts = reply(malformed)
+            self.assertTrue(rc == 2 and reason in parts and parts.endswith(b'.end\n'), (rc, parts))
+        for empty in (packet(b'', 0), packet(b'  \r\n', 1)):
+            rc, parts = reply(empty)
+            self.assertTrue(rc == 0 and b'no line of a proof' in parts, (rc, parts))
+        for body in (x.body[:-1]+b'\r', x.body.replace(b' 7 ', b' 0\r7 ', 1),
+                     x.body.replace(b'\n', b'\r\r\n', 1), x.body.replace(b' ', b'\t', 1)):
+            _, parts = reply(packet(body))
+            self.assertTrue(b'ASCII space' in parts and b'shown' not in parts, parts)
+        for extra in (b'check 0\nfact (bin == (num 1) (num 0))\n', b'place 1\n', b'join 1\n'):
+            _, parts = reply(packet(x.body+extra, n+extra.count(b'\n')))
+            self.assertTrue(b'head' in parts and b'shown' not in parts, parts)
+        # getLine alone can replace an invalid byte by U+FFFD. Reject it at
+        # decoding, before trying to interpret any instruction or proof tag.
+        for invalid in (b'\xff\n', packet(b't \xff\n', 1)):
+            rc, parts = reply(invalid)
+            self.assertEqual(rc, 2)
+            self.assertEqual(parts, b'refused: expected UTF-8 in record\n.end\n')
+        cmd.insert(1, '--with-pc')
+        self.assertEqual(reply(packet(x.body)), yes)
+        put(head, x.head[:-1]+b'\r')
+        rc, out = run(cmd)
+        self.assertTrue(rc == 2 and b'ASCII space' in out)
+
+    def test_replay_bytes(self):
+        x = self.x
+        quad = ROOT/'paper/examples/quad.ode'
+        packed, proof = self.d/'quad.o', self.d/'quad.proof'
+        r = audit.pack_verified(str(quad), str(packed), str(proof), target=x.arch, c_abi=True, verifier='both')
+        self.assertTrue(r['verdict'] == 'shown' and r['coverage']['functions'] == 2)
+        marker = audit.PROOF_BEGIN.encode()+b'\n'
+        front, suffix = read(proof).split(marker)
+        self.assertNotIn(b'\r', front+suffix)
+        # Tabs and a CR line ending in helper source are not raw records.
+        front = front.replace(b'    ensures ', b'\tensures ', 1).replace(b'\n    stack', b'\r    stack', 1)
+        self.assertIn(b'\tensures', front)
+        self.assertIn(b'\r    stack', front)
+        header = (front+marker).replace(b'\n', b'\r\n')
+        src = put(self.d/'keep.ode', b'extern "C" fn keep(x: u64) -> u64 ensures result == x stack(0) { return x }\n')
+        leaf, zero = self.d/'leaf.o', self.d/'leaf.proof'
+        keep = audit.pack_verified(src, str(leaf), str(zero), target=x.arch, c_abi=True, verifier='both')
+        self.assertEqual(keep['verdict'], 'shown')
+        self.assertEqual(read(zero), ('for '+keep['symbol']+'\n').encode())
+        launched = []
+        invoke = subprocess.run
+
+        def observe(cmd, *args, **kwargs):
+            if Path(cmd[0]).name in ('odeverify', 'ode-verify2') or '--outline' in cmd:
+                launched.append((Path(cmd[0]).name, read(Path(cmd[-1]))))
+            return invoke(cmd, *args, **kwargs)
+
+        monitor = mock.patch.object(subprocess, 'run', observe)
+        self.addCleanup(monitor.stop)
+        monitor.start()
+        for obj, cid, prefix, original in ((x.obj, x.cid, b'', x.proof),
+                                            (leaf, keep['contract_b32'], b'', read(zero)),
+                                            (packed, r['contract_b32'], header, suffix)):
+            for raw, good in [(original, True), (original[:-1], True), (b'', False),
+                              (original.replace(b'for ', b'  for   ', 1), True),
+                              (original.replace(b'\n', b'\r\n'), True),
+                              (original[:-1]+b'\r', False), (original.replace(b'\n', b'\r'), False),
+                              (original.replace(b'for ', b'for\t', 1), False),
+                              (b'\xc2\xa0'+original, False), (b'\xff'+original, False)]:
+                launched.clear()
+                pf = put(self.d/'received.proof', prefix+raw)
+                result = audit.audit_binary(str(obj), pf, expect_contract=cid, verifier='both')
+                self.assertEqual(launched, [('odeverify', raw), ('ode-verify2', raw)], result['errors'])
+                self.assertEqual(result['proof_bytes'], len(prefix+raw))
+                self.assertEqual((result['verdict'] == 'shown'), good)
+                for engine in ENGINES:
+                    self.assertEqual(result['verifiers'][engine]['ok'], good)
+
+        received = header+suffix.replace(b'\n', b'\r\n')
+        line = next(n for n, row in enumerate(received.splitlines(), 1) if row.startswith(b'r '))
+        launched.clear()
+        view = ode_proof_view.inspect(str(packed), put(self.d/'mixed.proof', received), line=line)
+        self.assertTrue(view['verdict'] == 'shown' and view['detail']['first'] == line)
+        self.assertEqual(view['proof_b32'], ode_canon.blake3_b32(received))
+        self.assertIn(('odeprove', received[len(header):]), launched)
+
+    def test_wrapper_preserves_the_end(self):
+        order = ['inner', self.x.name]
+        for end in ('', '\r', '\r\n', '\n\n'):
+            raw = self.x.proof.decode()[:-1]+end
+            wrapped = audit.format_proof_bundle(order, '', raw)
+            self.assertEqual(audit.split_proof_bundle(wrapped), (order, '', raw))
+            self.assertEqual(audit.split_proof_bundle(wrapped.encode()), (order, '', raw.encode()))
+
+    def test_cache_lookup(self):
+        x = self.x
+        st = put(self.d/'job.statement', x.st)
+        cache = self.d/'items.proof'
+        body = x.body.decode().splitlines()
+
+        def lookup(raw):
+            put(cache, raw)
+            return proof_cache.lookup_verified(self.d, 'items', {}, session.EXE, x.table, st, x.name)
+
+        for raw in (x.body, x.body[:-1], x.body.replace(b'\n', b'\r\n')):
+            self.assertEqual(lookup(raw), body)
+        for raw in (x.body[:-1]+b'\r', x.body.replace(b'\n', b'\r'), x.body.replace(b' 7 ', b' 0\r7 ')):
+            self.assertIsNone(lookup(raw))
+
+    def test_one_function_only(self):
+        # --only may ignore another function's proof in a complete file.
+        # A cached fragment or batch has no such second section.
+        x = self.x
+        ret = b'machine arm64\ni 0 4 .ret\n' if x.arch == 'arm64' else b'i 0 1 .ret\n'
+        st = put(self.d/'job.statement', x.st+b'fn g\n'+ret+b'stack 0\n')
+        extra = ['  for   g ', 't extra']
+        body = x.body.decode().splitlines()
+        put(self.d/'entry.proof', x.body + b'  for   g \r\nt extra\n')
+        self.assertIsNone(proof_cache.lookup_verified(self.d, 'entry', {}, session.EXE, x.table, st, x.name))
+        with self.assertRaisesRegex(ValueError, 'another section'):
+            proof_cache.store(self.d, 'another', {}, body+extra)
+        head = x.proof.decode().splitlines()
+        with self.assertRaisesRegex(ValueError, 'requested function'):
+            session.Session(st, head+extra[:1], x.name, only=True).close()
+        query = session.Session(st, head, x.name, only=True)
+        self.addCleanup(query.close)
+        self.assertEqual(query.ask([]), 'shown\n')
+        self.assertIn('proof says more', query.ask(['t extra']))
+        self.assertEqual(query.ask([]), 'shown\n')
+        for change in (extra, ['check 0'], ['place 1']):
+            with self.assertRaisesRegex(ValueError, 'only proof items'):
+                query.ask(change)
+        with self.assertRaisesRegex(ValueError, 'ASCII space'):
+            query.ask(['q\r'])
+        self.assertEqual(query.ask([]), 'shown\n')
+        self.assertFalse(session.whole(['r -1', '   ']))
+
+    def test_session_and_cache_writers(self):
+        x = self.x
+        st = put(self.d/'job.statement', x.st)
+        body = x.body.decode().splitlines()
+        # A list element is one record without a terminator. Adding LF must
+        # not turn an invalid trailing CR into a valid CRLF record.
+        query = session.Session(st, ['for '+x.name], x.name, only=True)
+        try:
+            for final in ('q\r', 'q\n', 'q\u2028'):
+                bad = body[:-1] + [final]
+                with self.assertRaises(ValueError):
+                    query.ask(bad)
+                with self.assertRaises(ValueError):
+                    proof_cache.store(self.d, 'bad', {}, bad)
+            self.assertEqual(query.ask(body), 'shown\n')
+        finally:
+            query.close()
+        self.assertFalse((self.d/'bad.proof').exists())
+
+    def test_pack_remaps_only_valid_records(self):
+        x = self.x
+        obj = audit.rename_elf_symbol(read(x.obj), x.name, 'twice')
+        contract = ode_canon.bind_symbol(x.canonical, 'twice')
+        pf = self.d/'out.proof'
+
+        def pack(raw):
+            original = put(self.d/'given.proof', raw)
+            return audit.pack_bundle([obj], ['twice'], 'twice', contract, str(self.d/'out.o'), str(pf),
+                                     existing_proof_path=original, verifier='both')
+
+        for end in (b'\n', b'\r\n'):
+            r = pack((b'  for   twice  \n'+x.body).replace(b'\n', end))
+            self.assertTrue(r['verdict'] == 'shown', r['errors'])
+            self.assertEqual(read(pf), x.proof)
+        for raw in (b'for twice\r'+x.body, b'for twice\n'+x.body[:-1]+b'\r',
+                    b'\tfor twice\n'+x.body, b'for twice\n'+x.body.replace(b'\n', b'\xc2\x85')):
+            with self.assertRaisesRegex(ValueError, 'ASCII space'):
+                pack(raw)
+        self.assertEqual(read(pf), x.proof)
+
+        def prebuilt(lines):
+            return audit.pack_bundle([obj], ['twice'], 'twice', contract, str(self.d/'out.o'), str(pf),
+                                     prebuilt_proofs={'twice': lines}, verifier='both')
+
+        body = x.body.decode().splitlines()
+        self.assertEqual(prebuilt(body)['verdict'], 'shown')
+        with self.assertRaisesRegex(ValueError, 'ASCII space'):
+            prebuilt(body[:-1]+['q\r'])
+        with self.assertRaisesRegex(ValueError, 'another section'):
+            prebuilt(body+['  for  g'])
+        self.assertEqual(read(pf), x.proof)
+
+    def test_library_snapshot(self):
+        x = self.x
+        put(self.d/'test.o', read(x.obj))
+        verify = audit.audit_binary
+
+        def capture(obj, pf, **kwargs):
+            self.assertEqual(read(Path(pf)), bad)
+            return verify(obj, pf, **kwargs)
+
+        for bad in (x.proof.replace(b'\n', b'\r'), x.proof[:-1]+b'\r', b'\xff'+x.proof):
+            put(self.d/'test.proof', bad)
+            with mock.patch.object(audit, 'audit_binary', capture):
+                with self.assertRaisesRegex(ValueError, 'refused by audit'):
+                    ode_lib.load_compiled_lib(x.cid, [self.d], x.arch, 'helper_', verifier='both')
+
+
+class RecordNames(TestCase):
+    def test_remap_whole_atoms(self):
+        before = ['  for   h ', 'fact (call   F  (name p))', 'for  fn', 'fact (call Foo (name   p2))',
+                  ' wrote_pre   p  (index ( call  F.part ( name  p )) (num 1))']
+        after = ['for h1', 'fact (call   f0  (name p))', 'for new', 'fact (call Foo (name   p2))',
+                 ' wrote_pre   a0  (index ( call  f0.part ( name  a0 )) (num 1))']
+        renamed = ode_canon.remap_proof_lines(before, {'h': 'h1', 'fn': 'new'}, {'F': 'f0'}, 'fn', {'p': 'a0'})
+        self.assertEqual(list(renamed), after)
+        local = ode_lib.remap_proof_lines_for_top(before[1:2], {'F': 'f0', 'p': 'c'}, ['p'])
+        self.assertEqual(local, ['fact (call   f0  (name c))'])
+
+
+class X86Records(Records, TestCase):
+    arch = 'x86_64'
+
+
+class ArmRecords(Records, TestCase):
+    arch = 'arm64'
+
+
+if __name__ == '__main__':
+    main()

@@ -16,6 +16,7 @@ import stat
 import tempfile
 
 import ode_audit
+import statement
 import ode_canon
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -226,8 +227,8 @@ def _split_proof_by_sym(raw_proof):
     """Parse `for <sym>` blocks into `{sym: [lines_excluding_for_header]}`."""
     blocks = {}
     cur = None
-    for ln in raw_proof.splitlines():
-        m = re.fullmatch(r"for (\S+)", ln.strip())
+    for ln in statement.records(raw_proof):
+        m = re.fullmatch(r' *for +([^ ]+) *', ln)
         if m:
             cur = m.group(1)
             blocks[cur] = []
@@ -238,34 +239,8 @@ def _split_proof_by_sym(raw_proof):
 
 def remap_proof_lines_for_top(lines, top_map, const_names=()):
     """Remap `(call NAME ...)` and top-level `(name CONST)` in one function's proof lines."""
-    if not top_map:
-        return list(lines)
-    const_set = set(const_names)
-
-    def repl_call(m):
-        nm = m.group(1)
-        if nm in top_map:
-            return "(call " + top_map[nm]
-        if "." in nm:
-            head, tail = nm.split(".", 1)
-            if head in top_map:
-                return "(call " + top_map[head] + "." + tail
-        return m.group(0)
-
-    def repl_const(m):
-        nm = m.group(1)
-        if nm in const_set and nm in top_map:
-            return "(name " + top_map[nm] + ")"
-        return m.group(0)
-
-    out = []
-    for ln in lines:
-        if "(" in ln:
-            ln = re.sub(r"\(call ([A-Za-z_][A-Za-z0-9_.]*)", repl_call, ln)
-            if const_set:
-                ln = re.sub(r"\(name ([A-Za-z_][A-Za-z0-9_]*)\)", repl_const, ln)
-        out.append(ln)
-    return out
+    names = {nm: top_map[nm] for nm in const_names if nm in top_map}
+    return [ode_canon.remap_proof_expr(line, top_map, names) for line in lines]
 
 
 def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify"):
@@ -279,8 +254,8 @@ def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify")
     obj_path, proof_path = found
     with open(obj_path, "rb") as f:
         obj_bytes = f.read()
-    with open(proof_path, "r", encoding="utf-8") as f:
-        proof_text = f.read()
+    with open(proof_path, "rb") as f:
+        proof_bytes = f.read()
 
     # Fail closed on the EXACT captured byte snapshot (no TOCTOU re-read from store).
     want_arch = norm_target(target)
@@ -299,7 +274,7 @@ def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify")
 
     audit_key = (
         ode_canon.blake3_b32(obj_bytes),
-        ode_canon.blake3_b32(proof_text.encode("utf-8")),
+        ode_canon.blake3_b32(proof_bytes),
         want_arch,
         digest,
         verifier,
@@ -310,8 +285,8 @@ def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify")
             snap_proof = os.path.join(snap_dir, "lib.proof")
             with open(snap_obj, "wb") as f:
                 f.write(obj_bytes)
-            with open(snap_proof, "w", encoding="utf-8") as f:
-                f.write(proof_text)
+            with open(snap_proof, "wb") as f:
+                f.write(proof_bytes)
             res = ode_audit.audit_binary(
                 snap_obj, snap_proof, expect_contract=digest, verifier=verifier,
             )
@@ -322,7 +297,7 @@ def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify")
             )
         _AUDIT_OK_CACHE[audit_key] = True
 
-    order, helper_spec, raw_proof = ode_audit.split_proof_bundle(proof_text)
+    order, helper_spec, raw_proof = ode_audit.split_proof_bundle(proof_bytes)
     export_sym = f"ode_{digest}"
     orig_order = list(order) if order else [export_sym]
     if orig_order[-1] != export_sym:

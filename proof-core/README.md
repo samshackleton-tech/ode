@@ -27,11 +27,31 @@ s 2 1 3 1 1
 q
 ```
 
-Each `r` gives the constant and coefficients of a quantity at least zero. Row 0, `r 0 1`, means `x ≥ 0`: the final zero for `y` is omitted. Rows 0 and 1 must be facts available here. Row 2 is the negated goal: `-1 - x - y ≥ 0`.
+These six lines form one proof item. Number the rows from zero within each item.
 
-Read `s 0 1 1 1 1` as “take row 0 once and row 1 once, add and divide by 1.” That makes row 3. Adding rows 2 and 3 gives `-1 ≥ 0`. The `q` ends the refutation. Row numbers start afresh for each item.
+* Each `r` gives a constant followed here by the coefficients of `x` and `y`. The sum must be at least zero. Omit trailing zero coefficients. Rows 0 and 1 cite the two given facts. Row 2 denies the goal: `-1 - x - y ≥ 0`.
+* The five numbers after `s` are a row number and multiplier, another row number and multiplier, and a divisor. The first `s` adds rows 0 and 1 with both multipliers and divisor equal to 1. Row 3 is therefore `x + y ≥ 0`.
+* The second `s` adds rows 2 and 3. Row 4 is `-1 ≥ 0`, a contradiction. The `q` ends the refutation.
 
-Inspect a real deduction with `python3 lang/ode_tool.py advise FILE.o --proof FILE.proof --line N`. The [case view](../paper/EXPERIMENTS/results-proof-cases.md) distinguishes following a case from proving that some input takes it.
+To inspect the item containing line `N` in a certificate, count physical lines from one, including helper source and blank lines. The [case view](../paper/EXPERIMENTS/results-proof-cases.md) shows the path to the item when a proof splits into cases.
+
+```sh
+python3 lang/ode_tool.py advise FILE.o --proof FILE.proof --line N
+```
+
+## Proof records
+
+The certificate (`.proof`) may begin with a helper block, from `=== ode-helpers ===` through `=== ode-proof ===`. The audit reads that block as source and passes the remaining bytes to the verifiers. Each line is a record. Each function has one `for NAME` record, even when it needs no items. The fields of a `place`, `join` or `check` follow that declaration before the next declaration or proof item.
+
+Statements and raw proof records use UTF-8. Writers end lines with LF. Readers also accept CRLF and a final line ending at EOF. Separate words with ASCII spaces, which may repeat or pad a line. Blank lines contribute no items.
+
+The following Unicode code points (in hex) are excluded within a record, even in expressions and names:
+
+```
+0000–001F  007F–00A0  1680  2000–200A  2028  2029  202F  205F  3000
+```
+
+During proof discovery, the prover can ask about successive batches of items. `odeprove` takes declarations in its initial file. Each `lines N` command must supply exactly `N` more records. A batch may end between items, but not between an `r` and its `q`. EOF does not supply a missing record.
 
 ## Check why acceptance suffices
 

@@ -1,4 +1,4 @@
-import Arithmetic
+import Reader
 /-!
 The arithmetic rule as a program: proofs on standard input, a letter a proof on standard output.
 
@@ -18,7 +18,8 @@ structure Reading where
   said : String := ""
 
 def Reading.line (r : Reading) (text : String) : Reading :=
-  match (text.splitOn " ").filter (· ≠ "") with
+  if text.any invalidRecordChar then { r with bad := true } else
+  match words text with
   | [] => r
   | "r" :: numbers => match numbers.mapM String.toInt? with
     | some (k :: cs) => { r with starts := r.starts.push ⟨cs, k⟩ }
@@ -31,10 +32,7 @@ def Reading.line (r : Reading) (text : String) : Reading :=
     { said := r.said ++ (if yes then "y\n" else "n\n") }
   | _ => { r with bad := true }
 
-partial def read (input : IO.FS.Stream) (r : Reading) : IO Reading := do
-  let text ← input.getLine
-  if text.isEmpty then return r else read input (r.line ((text.replace "\n" "").replace "\r" ""))
-
 def main : IO Unit := do
-  let r ← read (← IO.getStdin) {}
+  let text ← (← IO.getStdin).readToEnd
+  let r := text.lines.fold (fun r line => Reading.line r line.toString) {}
   IO.print r.said

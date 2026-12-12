@@ -40,18 +40,42 @@ def readSExpr (text : String) : Except String SExpr :=
     | none => throw s!"cannot read the expression {text}"
   | _ => throw s!"cannot read the expression {text}"
 
+inductive ProofBlock where
+  | outside | place | check
+  deriving BEq
+
 structure Job where
   fns : List Fn := []               -- the statement's functions, in its order
   pieces : List Piece := []         -- the read-only data of the object files, in the statement's order (numbered from 0)
   defs : List Def := []
   sections : Std.HashSet String := {}  -- `for` headers, including those with no proof items
   cur : Option String := none       -- in the proof: the function the lines are for
-  inCheck : Bool := false           -- true when reading `name`/`fact` lines of a `check` block
+  block : ProofBlock := .outside    -- fields belong only to the current declaration
   startRows : List Row := []
   steps : List Step := []
   codePcs : Std.HashSet Nat := {}
 
+/-- After `String.lines` has consumed LF or CRLF, no control or space
+other than ASCII space may occur, even within a name or expression. -/
+def invalidRecordChar (c : Char) : Bool :=
+  let n := c.toNat
+  n < 32 || (127 ≤ n && n ≤ 160) || n == 0x1680 || (0x2000 ≤ n && n ≤ 0x200A) ||
+    n == 0x2028 || n == 0x2029 || n == 0x202F || n == 0x205F || n == 0x3000
+
 def words (line : String) : List String := (line.splitOn " ").filter (· ≠ "")
+
+/-- In a request/reply stream, reading past LF can wait for the next
+request. Read through the first LF only. Decode strictly: `getLine`
+can substitute a replacement character for an invalid byte. -/
+def nextRecord (input : IO.FS.Stream) : IO (Option String) := do
+  let mut bytes := ByteArray.empty
+  repeat
+    let b ← input.read 1
+    if b.isEmpty then break
+    bytes := bytes.push b[0]!
+    if b[0]! == 10 then break
+  let some text := String.fromUTF8? bytes | throw (IO.userError "refused: expected UTF-8 in record")
+  return text.lines.first?.map (·.toString)
 
 def rest (line : String) (n : Nat) : String := " ".intercalate ((words line).drop n)
 
@@ -122,6 +146,12 @@ def readBytes : List Char → Option (List Nat)
     | _, _, _ => none
 
 def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) : Except String Job := do
+  if line.any invalidRecordChar then
+    throw "refused: use ASCII spaces in a record and LF or CRLF between records"
+  let fields := words line
+  let t := match fields with
+    | "t" :: _ | "clear" :: _ | "k" :: _ | "r" :: _ => { t with block := .outside }
+    | _ => t
   -- a line of the statement is of the function last named there; a line of the proof, of the one its `for` names
   let onLastE (f : Fn → Except String Fn) : Except String Job :=
     match t.fns.reverse with
@@ -138,7 +168,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       pure { t with fns := fns }
   -- (a line of a place may be refused for what the place says already, or for the function's machine)
   let inPlaceE (f : Fn → Place → Except String Place) : Except String Job :=
-    if t.inCheck then throw s!"outside a place: {line}"
+    if t.block != .place then throw s!"outside a place: {line}"
     else onCur fun g =>
       -- a line of a place is of the place last begun
       match g.places.reverse with
@@ -154,14 +184,14 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       pure { g with checks := before.reverse ++ [c'] }
     | [] => throw s!"outside a check: {line}"
   let inCheckFn (f : Check → Check) : Except String Job := inCheckE fun _ c => pure (f c)
-  match (words line).head? with
+  match fields.head? with
   | some kind =>
     if inProof && statementKinds.contains kind then throw s!"refused: a line of the statement in the proof: {line}"
     if !inProof && !statementKinds.contains kind then throw s!"refused: a line of a proof in the statement: {line}"
     if inProof && !t.startRows.isEmpty && kind != "r" && kind != "s" && kind != "q" then
       throw s!"refused: unclosed arithmetic proof group before `{kind}`"
   | none => pure ()
-  match words line with
+  match fields with
   | [] => pure t
   | ["fn", name] =>
     if t.fns.any (fun g => g.name == name) then throw s!"refused: two functions are named {name}"
@@ -337,29 +367,29 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     if t.sections.contains name then throw s!"refused: duplicate `for {name}`"
     if !t.fns.any (fun g => g.name == name) then
       throw s!"refused: the proof speaks of {name}, which is no function of the statement"
-    pure { t with cur := some name, sections := t.sections.insert name, inCheck := false }
+    pure { t with cur := some name, sections := t.sections.insert name, block := .outside }
   | ["place", pc] => do
     let t' ← onCur fun g => match pc.toNat? with
       | some pc =>
         if g.places.any (fun p => p.pc == pc) then throw s!"refused: two places at {pc}"
         else pure { g with places := g.places ++ [{ pc := pc, names := [], keep := [], facts := [], decreases := .num 0 }] }
       | none => throw s!"cannot read {line}"
-    pure { t' with inCheck := false }
+    pure { t' with block := .place }
   | ["join", pc] => do
     let t' ← onCur fun g => match pc.toNat? with
       | some pc =>
         if g.places.any (fun p => p.pc == pc) then throw s!"refused: two places at {pc}"
         else pure { g with places := g.places ++ [{ pc := pc, names := [], keep := [], facts := [], decreases := .num 0, isJoin := true }] }
       | none => throw s!"cannot read {line}"
-    pure { t' with inCheck := false }
+    pure { t' with block := .place }
   | ["check", pc] => do
     let t' ← onCur fun g => match pc.toNat? with
       | some pc =>
         pure { g with checks := g.checks ++ [{ pc := pc, names := [], facts := [] }] }
       | none => throw s!"cannot read {line}"
-    pure { t' with inCheck := true }
+    pure { t' with block := .check }
   | ["name", name, reg] =>
-    if t.inCheck then inCheckE fun g c => do
+    if t.block == .check then inCheckE fun g c => do
       let r ← regOn g.contract.arm64 reg
       let names ← nameOnce "check" line name reg r c.names c.frameVars
       pure { c with names := names }
@@ -369,7 +399,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       pure { p with names := names }
   | ["slot", name, off] => match readInt off with
     | some o =>
-      if t.inCheck then inCheckE fun _ c => do
+      if t.block == .check then inCheckE fun _ c => do
         let slots ← slotOnce "check" line name o c.names c.frameVars
         pure { c with frameVars := slots }
       else inPlaceE fun _ p => do
@@ -403,7 +433,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     | none => throw s!"cannot read {line}"
   | "fact" :: _ => do
     let e ← readSExpr (rest line 1)
-    if t.inCheck then inCheckFn fun c => { c with facts := c.facts ++ [e] }
+    if t.block == .check then inCheckFn fun c => { c with facts := c.facts ++ [e] }
     else inPlace fun p => { p with facts := p.facts ++ [e] }
   | "decreases" :: _ => do let e ← readSExpr (rest line 1); inPlace fun p => { p with decreases := e }
   | "lane" :: x :: more => do
@@ -472,6 +502,19 @@ def Job.checkEnd (t : Job) : Except String Unit := do
 def Job.finishChecked (t : Job) : Except String Job := do
   t.checkEnd
   pure t.finish
+
+/-- Files and counted records use the same physical line convention.
+A lone CR, including one at EOF, remains for `Job.line` to refuse. -/
+def Job.readFile (table : MachineTable) (proof : Bool) (job : Job) (path : System.FilePath) :
+    IO (Except String Job) := do
+  let some text := String.fromUTF8? (← IO.FS.readBinFile path)
+    | return .error "refused: expected UTF-8 in record file"
+  return text.lines.foldM (fun j s => Job.line table proof j s.toString) job
+
+def Job.readPair (table : MachineTable) (statement proof : System.FilePath) : IO (Except String Job) := do
+  match ← Job.readFile table false {} statement with
+  | .error e => return .error e
+  | .ok job => return (← Job.readFile table true job proof).bind Job.finishChecked
 
 /-- A delivery needs a section for each function. During proof discovery
 `--only` can ask about just one, given the other contracts. -/

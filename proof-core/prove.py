@@ -35,7 +35,7 @@ import klin, kprove, varith
 def _parse_expr(text):
     return ode.Parser(text).expr()
 sys.path.insert(0, HERE)
-from statement import sexp, statement, ordered, sequences, kinds_of, by_kind, table_for
+from statement import sexp, statement, ordered, sequences, kinds_of, by_kind, table_for, proof_body, records, write_records
 import built, ode, proof_cache, session
 
 CACHE_STATS = {"hits": 0, "misses": 0}
@@ -998,9 +998,9 @@ def fn_statement_info(statement_path, symbol, reg_list):
     default_keeps = ({"x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "sp"}
                      if is_arm else {"rbx", "rbp", "r12", "r13", "r14", "r15", "rsp"})
     fn_keeps = {}
-    with open(statement_path) as f:
-        for raw in f:
-            line = raw.strip()
+    with open(statement_path, 'rb') as f:
+        for raw in records(f.read()):
+            line = raw.strip(' ')
             if not line: continue
             parts = line.split()
             if parts[0] == "fn" and len(parts) >= 2:
@@ -1552,7 +1552,7 @@ class Prover:
         self.runs += 1
         if FROM_THE_START or not os.path.exists(session.EXE):
             # the verifier itself, from the proof's first line each time
-            with open(self.out, "w") as f: f.write("\n".join(self.lines + proof) + "\n")
+            write_records(self.out, self.lines + proof)
             ans = subprocess.run([EXE, table_for(self.statement), self.statement, self.out], capture_output=True, text=True).stdout
         else:
             # `odeprove` says what the verifier would say, and goes only through the lines that are new (session.py)
@@ -1802,7 +1802,7 @@ class Prover:
                 raise NoPlace(self.last)
             if not rep.is_need():
                 if "kept out of the trace" in said and self.trace_exprs and "trace-clear" not in said:
-                    with open(self.out, "w") as f: f.write("\n".join(self.lines + proof) + "\n")
+                    write_records(self.out, self.lines + proof)
                     fail_pc, _, _ = locate(self.statement, self.out)
                     if fail_pc is not None:
                         with self.speculative(restore_diag=True, fallback_last=said, fallback_proof=proof) as ok:
@@ -1846,7 +1846,7 @@ class Prover:
                 if p is None:
                     if what == "entail" and self.wrap_pcs:
                         if fail_pc is None:
-                            with open(self.out, "w") as f: f.write("\n".join(self.lines + proof) + "\n")
+                            write_records(self.out, self.lines + proof)
                             fail_pc, _, _ = locate(self.statement, self.out)
                         if fail_pc is not None and fail_pc in self.wrap_pcs:
                             # If we proved the lower bound here before finding that the
@@ -1880,7 +1880,7 @@ class Prover:
                     # Guard against a loop with no place spinning `t live` forever (REVIEW item 4):
                     lives = proof.count("t live")
                     if lives >= 80 and lives % 40 == 0:
-                        with open(self.out, "w") as f: f.write("\n".join(self.lines + proof) + "\n")
+                        write_records(self.out, self.lines + proof)
                         pc, _, msg = locate(self.statement, self.out)
                         if pc is not None and "with no place" in msg:
                             self.last = f"at +{pc}\n{msg}"; self.last_proof = proof
@@ -2579,7 +2579,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             def _dedup_slots(arg):
                 return list(dict.fromkeys(arg if isinstance(arg, (list, tuple)) else [arg]))
             def _emit_fail(fin_last_v, fin_proof_v, lines_v, tot_runs_v, is_fast, is_hard, limit_reasons):
-                with open(out, "w") as f: f.write("\n".join(lines_v + fin_proof_v) + "\n")
+                write_records(out, lines_v + fin_proof_v)
                 if is_fast and not is_hard and limit_reasons:
                     why_s = ", ".join(sorted(limit_reasons))
                     raise SystemExit(
@@ -2604,8 +2604,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     if nth + 1 < len(efforts):
                         early = True
                         break
-                    with open(out, 'w') as f:
-                        f.write('\n'.join(head + seed_proof) + '\n')
+                    write_records(out, head + seed_proof)
                     raise SystemExit(f'prove: no proof of {symbol} found (search budget exceeded after '
                                      f'{runs} verifier queries; no query left for a retry).')
                 rem_fact_work = max_fact_work - tot_fact_work if max_fact_work > 0 else None
@@ -2670,7 +2669,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                             fin_proof = p.deepest_proof
                     tot_runs = runs + p.runs
                     p.close()
-                    with open(out, "w") as f: f.write("\n".join(p.lines + fin_proof) + "\n")
+                    write_records(out, p.lines + fin_proof)
                     why = f", {ge.args[0]}" if ge.args and isinstance(ge.args[0], str) else ""
                     raise SystemExit(stopped_text(symbol, fin_last, tot_runs, why))
                 except Unkept as e:
@@ -2784,7 +2783,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     continue
                 except NoPlace:
                     p.close()
-                    with open(out, "w") as f: f.write("\n".join(p.lines + p.last_proof) + "\n")
+                    write_records(out, p.lines + p.last_proof)
                     raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                 if proof is None:
                     fin_last = p.best_last or p.last
@@ -2840,7 +2839,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
     counted = {name: m["state"] for name, m in ode.Parser(spec_text).file()[2].items()}
     if stmt_lines is None:
         stmt_lines = statement(spec_text, functions)
-    with open(statement_out, "w") as f: f.write("\n".join(stmt_lines) + "\n")
+    write_records(statement_out, stmt_lines)
     table_path = table_for(statement_out)
     reg_list = REGISTERS_ARM if table_path.endswith("arm64.tab") else REGISTERS
     cdir = (
@@ -2865,7 +2864,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
         later = [s for _, s in functions[at + 1:]]
         if prebuilt_proofs and symbol in prebuilt_proofs:
             record(symbol, 'supplied')
-            pb_lines = list(prebuilt_proofs[symbol])
+            pb_lines = proof_body(list(prebuilt_proofs[symbol]))
             done = list(done) + [f"for {symbol}"] + pb_lines
             numbers[symbol] = (0, len(pb_lines))
             continue
@@ -2956,7 +2955,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             if not extras:
                 raise
             raise ProofFailure(str(primary_stop), also=extras) from primary_stop
-    with open(out, "w") as f: f.write("\n".join(done) + "\n")
+    write_records(out, done)
     # the prover's helper is not the verifier: what was found is a proof only if `odeverify` says so
     said = subprocess.run([EXE, table_for(statement_out), statement_out, out], capture_output=True, text=True).stdout
     if not said.startswith("shown"): raise SystemExit(f"prove: the verifier does not take the proof that was found:\n{said[:400]}")

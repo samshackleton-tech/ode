@@ -418,11 +418,7 @@ open Ode
 
 def leaf (table : MachineTable) (root arch role : String) : IO Fn := do
   let path := s!"{root}/{role}/{arch}/x."
-  let read (job : Job) (proof : Bool) (ext : String) : IO Job := do
-    let lines := (← IO.FS.readFile (path ++ ext)).splitOn "\n"
-    IO.ofExcept (lines.foldlM (Job.line table proof) job)
-  let first ← read {} false "statement"
-  let job ← IO.ofExcept (← read first true "proof").finishChecked
+  let job ← IO.ofExcept (← Job.readPair table (path ++ "statement") (path ++ "proof"))
   IO.ofExcept (job.checkSections none)
   let [fn] := job.fns | throw (IO.userError "expected one operation")
   unless job.pieces.isEmpty && job.defs.isEmpty do throw (IO.userError "extra data or definitions")

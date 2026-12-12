@@ -14,6 +14,8 @@ import stat
 import subprocess
 import tempfile
 
+from statement import proof_body, records, record_text
+
 _IDENT_RE = re.compile(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_.]*(?![A-Za-z0-9_.])")
 _PLACE_EXPR_PREFIXES = ("fact ", "decreases ", "wrote_pre ", "wrote ", "lane ", "cell ")
 _MAX_CACHE_ENTRY_BYTES = 2 * 1024 * 1024
@@ -181,7 +183,7 @@ def _remap_proof_lines(lines, mapping):
         return list(lines)
     out = []
     for ln in lines:
-        if ln.startswith(_PLACE_EXPR_PREFIXES):
+        if ln.lstrip(' ').startswith(_PLACE_EXPR_PREFIXES):
             out.append(_subst_idents(ln, mapping))
         else:
             out.append(ln)
@@ -200,10 +202,11 @@ def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > _MAX_CACHE_ENTRY_BYTES:
             return None
-        with os.fdopen(fd, "r", encoding="utf-8") as f:
+        with os.fdopen(fd, "rb") as f:
             fd = None
-            norm_lines = [ln.rstrip("\r\n") for ln in f]
-    except (OSError, UnicodeDecodeError):
+            # --only checks one named section, not any sections after it.
+            norm_lines = proof_body(records(f.read()))
+    except (OSError, ValueError):
         return None
     finally:
         if fd is not None:
@@ -216,11 +219,9 @@ def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_
     fn_lines = _remap_proof_lines(norm_lines, norm_to_cur)
     tmp_path = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".proof", delete=False) as tf:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", suffix=".proof", delete=False) as tf:
             tmp_path = tf.name
-            tf.write(f"for {symbol}\n")
-            for ln in fn_lines:
-                tf.write(ln + "\n")
+            tf.write(record_text([f"for {symbol}", *fn_lines]))
         res = subprocess.run(
             [odeprove_bin, "--locate", "--only", symbol, table_path, statement_out, tmp_path],
             capture_output=True, text=True, errors="replace",
@@ -245,14 +246,13 @@ def store(cdir, key, cur_to_norm, fn_lines):
     tmp_path = None
     try:
         os.makedirs(cdir, mode=0o700, exist_ok=True)
-        norm_lines = _remap_proof_lines(fn_lines, cur_to_norm)
+        text = record_text(proof_body(_remap_proof_lines(fn_lines, cur_to_norm)))
         dst_path = os.path.join(cdir, f"{key}.proof")
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=cdir, prefix=f".{key}.", suffix=".tmp", delete=False
+            mode="w", encoding="utf-8", newline="\n", dir=cdir, prefix=f".{key}.", suffix=".tmp", delete=False
         ) as tf:
             tmp_path = tf.name
-            for ln in norm_lines:
-                tf.write(ln + "\n")
+            tf.write(text)
         os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, dst_path)
         tmp_path = None

@@ -160,15 +160,13 @@ def testFinalTie : Bool :=
 
 end Advance
 
-/-- Read the frozen declaration prefix once. A blank line asks for the
-next ordinary obligation. The client only appends; it cannot remove premises. -/
+/-- Read the frozen declaration prefix once. An empty line asks for the
+next obligation. Spaces alone make a blank record, not a request. -/
 def main (args : List String) : IO Unit := do
   let [tab, st, header, sym, formal] := args | throw (IO.userError "TABLE STATEMENT HEAD FUNCTION FORMAL")
   let table ← IO.ofExcept (readTable (← IO.FS.readFile tab))
-  let readLines (path : String) : IO (List String) := do
-    return ((← IO.FS.readFile path).replace "\r" "").splitOn "\n"
-  let program ← IO.ofExcept ((← readLines st).foldlM (Job.line table false) {})
-  let initial ← IO.ofExcept ((← readLines header).foldlM (Job.line table true) program)
+  let program ← IO.ofExcept (← Job.readFile table false {} st)
+  let initial ← IO.ofExcept (← Job.readFile table true program header)
   if initial.cur != some sym then throw (IO.userError "head ends in another function")
   let job ← IO.ofExcept initial.finishChecked
   let some f := job.fns.find? (·.name == sym) | throw (IO.userError "missing function")
@@ -183,13 +181,11 @@ def main (args : List String) : IO Unit := do
   let input ← IO.getStdin
   let output ← IO.getStdout
   repeat
-    let line ← input.getLine
-    if line.isEmpty then break
-    let record := if line.endsWith "\r\n" then (line.dropEnd 2).toString
-      else if line.endsWith "\n" then (line.dropEnd 1).toString else line
+    let some record ← nextRecord input | break
     if !record.isEmpty then
-      if !["t", "r", "s", "q"].contains ((words record).headD "") then
-        throw (IO.userError "expected a proof decision or arithmetic record")
+      if let some tag := (words record).head? then
+        unless ["t", "r", "s", "q"].contains tag do
+          throw (IO.userError "expected a proof decision or arithmetic record")
       state ← IO.ofExcept (Job.line table true state record)
     else
       IO.ofExcept state.checkEnd

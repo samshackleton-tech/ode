@@ -52,16 +52,15 @@ BINARY:   all_zero.o
 2. **`review embedded contract`** (`--show-contract`, without an expectation): prints the embedded canonical `.ode.ocl` text (optionally rendered with local `--glossary G` display names outside the hash; `--glossary` requires `--show-contract`).
 3. **`validate embedded contract`** (neither flag): checks internal consistency of `.text`, `.ode.ocl`, and `.proof`, without checking against any external expectation.
 
-To cross-check the decoded `.statement` and `.proof` file with **both** independent verifiers (Lean 4 `odeverify` and standalone Rust `proof-core/verify2-rs` / `ode-verify2`), or to verify without installing Lean, pass `--verifier`:
+The example selects both independent verifiers: Lean’s `odeverify` and Rust’s `ode-verify2`.
+Use `--verifier verify2` to run the Rust verifier without Lean. Both receive the same decoded
+statement from the Python front end. Compare `TARGET` with the processor you will run on
+and `ABI` with the calling convention your caller uses. The contract ID alone selects neither.
 
-```sh
-ode audit path/to/binary --proof path/to/binary.proof --verifier both
-ode audit path/to/binary --proof path/to/binary.proof --verifier verify2
-```
-
-The Rust verifier can run without Lean. Both verifiers receive the same decoded statement from
-the shared Python front end. Confirm the reported target and ABI; matching a contract ID alone
-does not select either.
+Audit the `.proof` file exactly as received. The front end reads any helper source at the
+start and gives each verifier the exact bytes that follow. Without a helper block, that
+means the entire file. Both verifiers accept LF and CRLF. Converting line endings could
+conceal a lone carriage return that both would reject. See [proof records](../proof-core/README.md#proof-records).
 
 ![The object and proof go to a shared reader before the two verifiers check the decoded statement.](../paper/figures/fig5-bundle.svg)
 

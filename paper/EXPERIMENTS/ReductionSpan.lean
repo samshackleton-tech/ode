@@ -58,9 +58,4 @@ private def inspect (job : Job) : IO Unit := do
 def main (args : List String) : IO Unit := do
   let [table, st, pf] := args | throw (IO.userError "expected TABLE STATEMENT RAW_PROOF")
   let tab ← IO.ofExcept (readTable (← IO.FS.readFile table))
-  let read (job : Job) (path : String) (proof : Bool) : IO Job := do
-    let lines := ((← IO.FS.readFile path).splitOn "\n").map fun s => s.replace "\r" ""
-    IO.ofExcept (lines.foldlM (Job.line tab proof) job)
-  let decls ← read {} st false
-  let job ← read decls pf true
-  inspect (← IO.ofExcept job.finishChecked)
+  inspect (← IO.ofExcept (← Job.readPair tab st pf))

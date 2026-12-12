@@ -113,7 +113,7 @@ def _index(order, raw, offset):
     """Index already accepted records. Preserve declarations on prefix replay."""
     by_fn = {name: [] for name in order}
     name = None
-    for n, line in enumerate(raw.split('\n'), offset+1):
+    for n, line in enumerate(statement.records(raw), offset+1):
         tokens = line.split()
         if not tokens:
             continue
@@ -124,15 +124,12 @@ def _index(order, raw, offset):
     return by_fn
 
 
-_ITEMS = {'t', 'k', 'clear', 'r', 's', 'q'}
-
-
 def _items(entries):
     """One complete arithmetic refutation is one item in the replay cursor."""
     pending = []
     for record in entries:
         tag = record[1][0]
-        if tag in _ITEMS:
+        if tag in statement.ITEM_TAGS:
             pending.append(record)
             if tag not in ('r', 's'):
                 yield pending
@@ -257,11 +254,9 @@ def _outline(st, pf, name, items, group, code):
 def _replay(st, name, entries, group, sources, site):
     first, last = group[0][0], group[-1][0]
     pf = st.with_suffix('.prefix.proof')
-    with pf.open('w') as f:
-        f.write('for ' + name + '\n')
-        for n, tokens in entries:
-            if n < first or tokens[0] not in _ITEMS:
-                f.write(' '.join(tokens) + '\n')
+    prefix = ['for ' + name]
+    prefix.extend(' '.join(tokens) for n, tokens in entries if n < first or tokens[0] not in statement.ITEM_TAGS)
+    statement.write_records(pf, prefix)
     pc, fn, msg = prove.locate(str(st), str(pf), only_fn=name)
     # A split is optional. Omitting it can finish the function or lead to
     # a request at a later instruction. Use the full replay for its site.
@@ -291,10 +286,10 @@ def inspect(binary, proof, *, line=None, fn=None, target=None, expect=None, asm=
             raise ValueError(f"expected {target}, object is {audit['target']}")
         with pf.open('rb') as f:
             evidence = f.read()
-        bundle = evidence.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
-        order, helper, raw = ode_audit.split_proof_bundle(bundle)
+        order, helper, raw = ode_audit.split_proof_bundle(evidence)
         order = order or [audit['symbol']]
-        sections = _index(order, raw, bundle.count('\n') - raw.count('\n'))
+        header = evidence[:len(evidence) - len(raw)]
+        sections = _index(order, raw, len(header.splitlines()))
         if fn and fn not in sections:
             raise ValueError(f'no function {fn} in the proof; use its binary symbol')
         names = [fn] if fn else order
@@ -313,9 +308,8 @@ def inspect(binary, proof, *, line=None, fn=None, target=None, expect=None, asm=
             spec += '\n' + helper
         instructions = statement.statement(spec, [(str(obj), sym) for sym in order])
         st, full = tmp/'view.statement', tmp/'full.proof'
-        with st.open('w') as f:
-            f.write('\n'.join(instructions) + '\n')
-        with full.open('w') as f:
+        statement.write_records(st, instructions)
+        with full.open('wb') as f:
             f.write(raw)
         code = {}
         for record in instructions:

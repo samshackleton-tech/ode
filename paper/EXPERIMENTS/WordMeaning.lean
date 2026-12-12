@@ -408,14 +408,6 @@ end WordMeaning
 The file handling and finite examples are tests, outside the theorems. -/
 open Ode WordMeaning
 
-private def readJob (table : MachineTable) (st pf : String) : IO Job := do
-  let read (job : Job) (proof : Bool) (path : String) : IO Job := do
-    let lines := (← IO.FS.readFile path).splitOn "\n"
-    IO.ofExcept (lines.foldlM (Job.line table proof) job)
-  let job ← read {} false st
-  let whole ← read job true pf
-  IO.ofExcept whole.finishChecked
-
 private def observe (r : Reading) (f : Fn) (n : Nat) : Option (Nat × Nat × Nat) := do
   let s := start r.arm n
   let perm := f.contract.perm [] s
@@ -446,7 +438,7 @@ private def runBatch (x86 arm : MachineTable) : List String → IO Unit
       | "mixed-asks" | "mixed-range" => pure WordMeaning.Task.mixed
       | _ => throw (IO.userError label)
     let r : Reading := ⟨isa, view, task⟩
-    let job ← readJob tab st pf
+    let job ← IO.ofExcept (← Job.readPair tab st pf)
     let test := covers job name r
     let passed := (verdictAll job.pieces job.defs job.fns).isNone
     IO.println s!"job {key} {test} {passed}"

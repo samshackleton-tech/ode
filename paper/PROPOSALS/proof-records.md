@@ -1,6 +1,6 @@
 # What separates two proof records?
 
-Status: reviewed proposal. No acceptance change. This question concerns the raw `.statement` and `.proof` records consumed by the standalone tools, not the expression grammar of `.ode` or the presentation of a contract.
+Status: accepted, option A. See the [record rule](../../proof-core/README.md#proof-records) and [delivery tests](../EXPERIMENTS/results-record-delivery.md). This decision concerns raw `.statement` and `.proof` records, not the expression grammar of `.ode` or the presentation of a contract.
 
 ## The result that needs a decision
 

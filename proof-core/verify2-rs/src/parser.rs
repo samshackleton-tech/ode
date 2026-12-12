@@ -255,25 +255,29 @@ pub(crate) fn format_errs(context: &str, text: &str, errs: Vec<Rich<'_, char>>) 
     format!("{context} `{text}`: {msg}")
 }
 
+// str::lines consumes LF or CRLF, not a CR at EOF. Check the entire
+// record before trimming, including identifiers and nested expressions.
+fn record<'a>(raw: &'a str, kind: &str, n: usize) -> Result<&'a str, String> {
+    if raw.chars().any(|c| matches!(c as u32,
+        0..=31 | 127..=160 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000
+    )) {
+        return Err(format!("{kind} line {n}: use ASCII spaces in a record and LF or CRLF between records"));
+    }
+    Ok(raw.trim_matches(' '))
+}
+
 fn ws1<'src>() -> impl Parser<'src, &'src str, (), ParseErr<'src>> + Clone {
-    any()
-        .filter(|c: &char| c.is_ascii_whitespace())
-        .repeated()
-        .at_least(1)
-        .ignored()
+    just(' ').repeated().at_least(1).ignored()
 }
 
 fn ws0<'src>() -> impl Parser<'src, &'src str, (), ParseErr<'src>> + Clone {
-    any()
-        .filter(|c: &char| c.is_ascii_whitespace())
-        .repeated()
-        .ignored()
+    just(' ').repeated().ignored()
 }
 
 /// A non-whitespace token (for statement/proof keywords, register names, identifiers).
 fn word<'src>() -> impl Parser<'src, &'src str, String, ParseErr<'src>> + Clone {
     any()
-        .filter(|c: &char| !c.is_ascii_whitespace())
+        .filter(|c: &char| *c != ' ')
         .repeated()
         .at_least(1)
         .to_slice()
@@ -283,7 +287,7 @@ fn word<'src>() -> impl Parser<'src, &'src str, String, ParseErr<'src>> + Clone 
 /// An S-expression atom (no whitespace, no `(` or `)`).
 fn sexpr_atom<'src>() -> impl Parser<'src, &'src str, String, ParseErr<'src>> + Clone {
     any()
-        .filter(|c: &char| !c.is_whitespace() && *c != '(' && *c != ')')
+        .filter(|c: &char| *c != ' ' && *c != '(' && *c != ')')
         .repeated()
         .at_least(1)
         .to_slice()
@@ -347,7 +351,7 @@ fn hex_bytes_tok<'src>() -> impl Parser<'src, &'src str, Vec<u8>, ParseErr<'src>
 
 fn kw<'src>(lit: &'static str) -> impl Parser<'src, &'src str, (), ParseErr<'src>> + Clone {
     just(lit)
-        .then(any().filter(|c: &char| !c.is_ascii_whitespace()).not().rewind())
+        .then(any().filter(|c: &char| *c != ' ').not().rewind())
         .ignored()
 }
 
@@ -800,7 +804,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
     let mut pieces: Vec<(u64, Vec<u8>)> = Vec::new();
 
     for (line_no, raw) in text.lines().enumerate() {
-        let line = raw.trim();
+        let line = record(raw, "statement", line_no + 1)?;
         if line.is_empty() {
             continue;
         }
@@ -1180,7 +1184,7 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
     let mut steps = Vec::new();
 
     for (line_no, raw) in text.lines().enumerate() {
-        let line = raw.trim();
+        let line = record(raw, "proof", line_no + 1)?;
         if line.is_empty() {
             continue;
         }
@@ -1326,6 +1330,28 @@ pub fn parse_proof(path: &Path) -> Result<HashMap<String, ProofSection>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_record_boundaries() {
+        for end in ["", "\n", "\r\n"] {
+            let st = parse_statement_str(&format!("\r\n  fn   δ  \nreturns  (name   café) {end}")).unwrap();
+            assert_eq!(st.fns[0].name, "δ");
+            let pf = parse_proof_str(&format!(" for   δ\r\n\n t   open  03 {end}")).unwrap();
+            assert_eq!(pf["δ"].items, vec![ProofItem::Tag("open".into(), 3)]);
+        }
+        for n in (0..=31).chain(127..=160).chain(0x2000..=0x200a)
+            .chain([0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000])
+        {
+            let c = char::from_u32(n).unwrap();
+            assert!(record(&format!("a{c}b"), "proof", 1).is_err());
+        }
+        for c in ["\t", "\r", "\u{a0}", "\u{2028}", "\0"] {
+            assert!(parse_proof_str(&format!("for a\nt open 0{c}3")).is_err());
+            assert!(parse_statement_str(&format!("fn a\nreturns (name {c}x)")).is_err());
+            assert!(parse_proof_str(&format!("for a{c}")).is_err());
+        }
+        assert!(parse_proof_str("for a\r\r\n").is_err());
+    }
 
     #[test]
     fn sexpr_valid_and_invalid() {

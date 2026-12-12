@@ -752,37 +752,32 @@ def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, 
     return "\n\n".join(blocks) + ("\n" if blocks else ""), dict(top_map)
 
 
-def remap_proof_text(proof_text, fn_rename_map, top_map, export_orig_sym, export_new_sym, export_param_map):
-    """Remap an existing `odeverify` proof file after canonicalizing the exported `.ocl` contract."""
-    def remap_sexp_words(line, is_export):
-        def repl_call(m):
-            nm = m.group(1)
-            if nm in top_map:
-                return "(call " + top_map[nm]
-            return m.group(0)
-        line = re.sub(r"\(call ([A-Za-z_][A-Za-z0-9_.]*)", repl_call, line)
-        if is_export and export_param_map:
-            def repl_name(m):
-                nm = m.group(1)
-                return "(name " + export_param_map.get(nm, nm) + ")"
-            line = re.sub(r"\(name ([A-Za-z_][A-Za-z0-9_]*)\)", repl_name, line)
-            m_w = re.match(r"^(\s*wrote\s+)([A-Za-z_][A-Za-z0-9_]*)(\s+.*)$", line)
-            if m_w and m_w.group(2) in export_param_map:
-                line = m_w.group(1) + export_param_map[m_w.group(2)] + m_w.group(3)
+def remap_proof_expr(line, top_map, names):
+    """Rename whole atoms, independent of the spacing in the expression."""
+    if "(" not in line:
         return line
 
-    out = []
-    cur_orig = None
-    for raw_line in proof_text.splitlines():
-        m_for = re.fullmatch(r"for (\S+)", raw_line.strip())
-        if m_for:
-            cur_orig = m_for.group(1)
-            new_nm = export_new_sym if cur_orig == export_orig_sym else fn_rename_map.get(cur_orig, cur_orig)
-            out.append(f"for {new_nm}")
-            continue
-        is_exp = (cur_orig == export_orig_sym)
-        if "(" in raw_line or raw_line.lstrip().startswith("wrote "):
-            out.append(remap_sexp_words(raw_line, is_exp))
+    def replace(m):
+        prefix, kind, word = m.groups()
+        if kind == 'name':
+            return prefix + names.get(word, word)
+        head, dot, tail = word.partition('.')
+        return prefix + top_map.get(word, top_map.get(head, head) + dot + tail)
+
+    return re.sub(r'(\( *(call|name) +)([^ ()]+)', replace, line)
+
+
+def remap_proof_lines(lines, fn_rename_map, top_map, export, params):
+    """Rename symbols in validated records after canonicalizing the contract."""
+    names = {}
+    for line in lines:
+        header = re.fullmatch(r' *for +([^ ]+) *', line)
+        if header:
+            symbol = header.group(1)
+            names = params if symbol == export else {}
+            yield 'for ' + fn_rename_map.get(symbol, symbol)
         else:
-            out.append(raw_line)
-    return "\n".join(out) + ("\n" if proof_text.endswith("\n") else "")
+            if names and line.lstrip(' ').startswith('wrote'):
+                line = re.sub(r'^( *wrote(?:_pre)? +)([^ ]+)',
+                              lambda m: m[1] + names.get(m[2], m[2]), line)
+            yield remap_proof_expr(line, top_map, names)

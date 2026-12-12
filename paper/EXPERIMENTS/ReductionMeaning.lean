@@ -1446,10 +1446,6 @@ end Reduction
 uses Ode's reader. Like `odeverify`, this I/O is outside the theorem. -/
 open Ode Reduction
 
-private def readLines (tab : MachineTable) (proof : Bool) (job : Job) (path : String) : IO Job := do
-  let ls := ((← IO.FS.readFile path).splitOn "\n").map fun l => l.replace "\r" ""
-  IO.ofExcept (ls.foldlM (Job.line tab proof) job)
-
 /-- A bounded probe for the controls only. `meaning` proves existence
 without a fuel assumption. -/
 private def probe (ds : List Def) (x : Limbs) : String :=
@@ -1550,9 +1546,7 @@ def main (argv : List String) : IO UInt32 := do
     | throw (IO.userError "expected TABLE STATEMENT PROOF SYMBOL WIDTH [CONTROL_STATEMENT ...]")
   let some width := size.toNat? | throw (IO.userError "expected input extent in bytes")
   let tab ← IO.ofExcept (readTable (← IO.FS.readFile table))
-  let decls ← readLines tab false {} statement
-  let whole ← readLines tab true decls proof
-  let job ← IO.ofExcept whole.finishChecked
+  let job ← IO.ofExcept (← Job.readPair tab statement proof)
   if job.fns.isEmpty then throw (IO.userError "empty job")
   if let some why := verdictAll job.pieces job.defs job.fns then
     throw (IO.userError why)
@@ -1565,6 +1559,6 @@ def main (argv : List String) : IO UInt32 := do
   if wide || admits job name false then traces job name wide
   for path in controls do
     -- Only test applicability here. No machine claim about a changed statement.
-    let changed ← readLines tab false {} path
-    report (← IO.ofExcept changed.finishChecked) name width
+    let changed ← Job.readFile tab false {} path
+    report (← IO.ofExcept (changed.bind Job.finishChecked)) name width
   return 0

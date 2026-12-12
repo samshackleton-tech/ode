@@ -519,7 +519,7 @@ def make_fig6():
 
     parts += [
         text(rx0, 20, "LARGE INPUTS  (4 KiB – 1 MiB, selected sizes)", size=8.2, fill=INK, weight="bold", spacing="0.7"),
-        text(rx0, 33, "From 256 KiB on, Ode runs at 98 to 99% of BLAKE3-Servil's speed", size=7.9, fill=SLATE, style="italic"),
+        text(rx0, 33, "Ode: 99% of BLAKE3-Servil at 256 KiB and 98% at 1 MiB", size=7.9, fill=SLATE, style="italic"),
     ]
     for tick in (0, 4, 8, 12, 16):
         y = ry(tick)

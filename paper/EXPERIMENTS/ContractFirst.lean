@@ -116,17 +116,9 @@ end ContractFirst
 readers, are outside the soundness theorem. -/
 open Ode ContractFirst
 
-private def readJob (table : MachineTable) (dir : String) : IO Job := do
-  let read (job : Job) (proof : Bool) (ext : String) : IO Job := do
-    let lines := (← IO.FS.readFile (dir ++ "/caller." ++ ext)).splitOn "\n"
-    IO.ofExcept (lines.foldlM (Job.line table proof) job)
-  let job ← read {} false "statement"
-  let whole ← read job true "proof"
-  IO.ofExcept whole.finishChecked
-
 private def trial (table : String) (arm : Bool) (dir dep name : String) : IO Unit := do
   let tab ← IO.ofExcept (readTable (← IO.FS.readFile table))
-  let job ← readJob tab dir
+  let job ← IO.ofExcept (← Job.readPair tab (dir ++ "/caller.statement") (dir ++ "/caller.proof"))
   let [a,b] := job.fns | throw (IO.userError "expected a contract and a caller")
   unless accepts job arm dep name do throw (IO.userError "conditional proof failed")
   IO.println s!"conditional {name} on {dep} {b.code.length} {b.proof.length}"

@@ -36,6 +36,7 @@ TABLE is `../core/x86.tab`. STATEMENT says what is to be shown, and is made by t
 Each function called must stand earlier in the statement, except for a direct self-call with a proved
 decrease. The verifier uses the contract of the function called, not its instructions, at a call.
 
+STATEMENT and PROOF use UTF-8, ASCII spaces and LF or CRLF. EOF can end the last record.
 PROOF is the maker's, and may be anything: no line of it adds to what is to be shown, and a line of the
 statement's kinds in it is refused.
 
@@ -71,19 +72,11 @@ def main (args : List String) : IO UInt32 := do
     let table ← match readTable (← IO.FS.readFile tablePath) with
       | .ok t => pure t
       | .error e => IO.println e; return 2
-    let lines (path : String) : IO (List String) := do
-      pure (((← IO.FS.readFile path).splitOn "\n").map fun l => (l.replace "\r" ""))
-    match (← lines statementPath).foldlM (Job.line table false) {} with
+    match ← Job.readPair table statementPath proofPath with
     | .error e => IO.println e; return 2
     | .ok job =>
-      match (← lines proofPath).foldlM (Job.line table true) job with
-      | .error e => IO.println e; return 2
-      | .ok job =>
-        match job.finishChecked with
-        | .error e => IO.println e; return 2
-        | .ok job =>
-          if let .error e := job.checkSections none then IO.println e; return 1
-          match verdictAll job.pieces job.defs job.fns with
-          | none => IO.println "shown"; return 0
-          | some why => IO.println why; return 1
+      if let .error e := job.checkSections none then IO.println e; return 1
+      match verdictAll job.pieces job.defs job.fns with
+      | none => IO.println "shown"; return 0
+      | some why => IO.println why; return 1
   | _ => IO.println "odeverify TABLE STATEMENT PROOF"; return 2
