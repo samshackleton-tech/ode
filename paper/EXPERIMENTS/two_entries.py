@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from contract_evidence import (B, SHORT as INCOMPLETE, audit, check, ode_canon, ode_unified,
                                odec, read, require_assertions, save)
-from frame_prefix import old_pairs, trial_build
+from frame_prefix import BASE, old_pairs, rule_sources
 import prove
 from reduction_component import MATH, OBJECTS, part
 from reduction_meaning import decode
@@ -29,6 +29,16 @@ from swap_carrier import crossed
 EXPORT = 'ode_' + span.SHORT
 LOCAL = ('h0', 'h1', 'h2')
 ORDER = [*LOCAL, EXPORT]
+
+# Both snapshots require a complete frame run. Only the doc comment on
+# verdictFrom differs in these three files. Pin each exact combination.
+FULL_RUN = ('e0e42cb165f89c1333fcec441f70033f7180a0d802f11b5904a3a9fb894caff0', *BASE[1:])
+
+
+def require_full_run():
+    found = rule_sources()
+    if found not in (BASE, FULL_RUN):
+        raise ValueError(f'expected the full-run rule in both verifiers and the soundness proof: {found}')
 
 
 def sources(build, out, expected):
@@ -271,7 +281,7 @@ def controls(folder, other, original_call):
 
 def build(builds, spans, out):
     require_assertions()
-    assert not trial_build(), 'use the original verifiers'
+    require_full_run()
     expected = read(spans/(span.SHORT+'.ocl'))
     sources(builds, out, expected)
     with patch.object(prove, 'prove', no_search), patch.object(prove, 'refutation', no_search):

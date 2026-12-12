@@ -19,14 +19,13 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from contract_evidence import audit, check_records, ode_canon, read, require_assertions, save
-from frame_prefix import trial_build
 from ladder_argument import lines
 import prove
 from reduction_component import OBJECTS, native
 from reduction_meaning import NO_MATCH, P, W, allow_input, applications, apply_theorem, decode, policy_line
 from reduction_span import SHORT
 from reuse_arithmetic import no_search
-from two_entries import EXPORT, LOCAL, ORDER, calls, compare, layout, roles
+from two_entries import EXPORT, LOCAL, ORDER, calls, compare, layout, require_full_run, roles
 
 MATRIX = 'ef12fd3b2a71426a1b824a500b6c9571b9953f05411c212790a328d3589c6683'
 OBSERVATIONS = 'c57b29b181517fe69d86b0db229ccb677563266a367df1678cc7faab7b0992a6'
@@ -55,7 +54,7 @@ def snapshot(build, out):
 
 def checked(build, out):
     require_assertions()
-    assert not trial_build(), 'use the original verifiers'
+    require_full_run()
     jobs = snapshot(build, out)
     ready = []
     for d, layout, arch, binary, evidence, statement, records in jobs:

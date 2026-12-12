@@ -68,11 +68,15 @@ extern "C" fn overwrite(o: &out Cell, x: u64)
 '''
 
 
-def trial_build():
+def rule_sources():
     require_assertions()
-    found = tuple(sha256(read(CORE/name)).hexdigest() for name in
-                  ('Core.lean', 'SoundCallW.lean', 'verify2-rs/src/calls.rs'))
-    assert found in (BASE, TRIAL), found
+    return tuple(sha256(read(CORE/name)).hexdigest() for name in
+                 ('Core.lean', 'SoundCallW.lean', 'verify2-rs/src/calls.rs'))
+
+
+def trial_build():
+    found = rule_sources()
+    assert found in (BASE, TRIAL), ('expected one of the two frame-prefix study builds', found)
     return found == TRIAL
 
 
