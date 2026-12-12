@@ -1014,8 +1014,140 @@ theorem witness {job : Job} {name : String} {wide : Bool} {choice fuel left : Na
   cases eq
   exact ⟨f, pick, prog, addr, code, claim _ r.proof⟩
 
+/-! ## Two contracts at one address -/
+
+/-- Only the name on this program changes. In particular, calls keep the
+same named targets in the same world and the same return obligations. -/
+theorem run_as {w perm p Q s} (name : String) (h : RunsPlain w perm p Q s) :
+    RunsPlain w perm { p with name := name } Q s := by
+  induction h with
+  | step _ _ _ _ i fetch next _ ret ih => exact .step _ _ _ _ i fetch next ih ret
+  | call _ _ _ _ i n q inner R kept fetch toName found slot rd wr call keep _ _ ih =>
+    exact .call _ _ _ _ i n q inner R kept fetch toName found slot rd wr call keep ih
+  | tail _ _ _ _ i n q inner fetch toName found rd wr call _ =>
+    exact .tail _ _ _ _ i n q inner fetch toName found rd wr call
+
+theorem meets_at {w pieces c defs p} (h : Meets w pieces c defs p) (q : Program)
+    (addr : p.base = q.base) (same : p.code = q.code) : Meets w pieces c defs q := by
+  have eq : { p with name := q.name } = q := by
+    cases p; cases q; simp_all only
+  rw [← eq]
+  exact fun s loaded clear pre => run_as q.name (h s loaded clear pre)
+
+/- Deciding equality of complete instructions includes the nested lists of
+operands in an expression. Decide the two cases by structural recursion. -/
+mutual
+  private def decideExpr : ∀ a b : Expr, Decidable (a = b)
+    | .number a, .number b | .name a, .name b => decidable_of_iff (a = b) (by simp)
+    | .lane a i, .lane b j => decidable_of_iff (a = b ∧ i = j) (by simp)
+    | .call a xs, .call b ys =>
+      letI := decideArgs xs ys
+      decidable_of_iff (a = b ∧ xs = ys) (by simp)
+    | .number _, .name _ | .number _, .lane .. | .number _, .call ..
+    | .name _, .number _ | .name _, .lane .. | .name _, .call ..
+    | .lane .., .number _ | .lane .., .name _ | .lane .., .call ..
+    | .call .., .number _ | .call .., .name _ | .call .., .lane .. =>
+      .isFalse (by intro h; cases h)
+  private def decideArgs : ∀ xs ys : List Expr, Decidable (xs = ys)
+    | [], [] => .isTrue rfl
+    | x :: xs, y :: ys =>
+      letI := decideExpr x y
+      letI := decideArgs xs ys
+      decidable_of_iff (x = y ∧ xs = ys) (by simp)
+    | [], _ :: _ | _ :: _, [] => .isFalse (by intro h; cases h)
+end
+local instance : DecidableEq Expr := decideExpr
+deriving instance DecidableEq for Ode.Stmt
+deriving instance DecidableEq for Ode.Instr
+
+/-- Symbol offset relative to the section, and size in bytes. -/
+structure Slot where
+  name : String
+  offset : Nat
+  size : Nat
+
+def imageAt (job : Job) (slots : List Slot) : List Program :=
+  job.fns.zipWith (fun f t => ⟨t.name, 4096 + t.offset, f.code⟩) slots
+
+/-- Check the exact hypothesis of the verifier theorem first, before asking
+whether two names at one address describe the same instructions. -/
+def binds (w : List Program) (fs : List Fn) : Bool :=
+  fs.all fun f => match findProgram w f.name with
+    | none => false
+    | some p => decide (p.code = f.code) && p.code.all (fun i => decide (p.base + i.2.next < M64))
+
+theorem binds_iff (w : List Program) (fs : List Fn) : binds w fs = true ↔ Linked w fs := by
+  unfold binds Linked
+  rw [List.all_eq_true]
+  refine forall_congr' fun f => forall_congr' fun _ => ?_
+  cases findProgram w f.name <;> simp [List.all_eq_true, Program.fits]
+
+def insideSlot (f : Fn) (t : Slot) : Bool :=
+  let rec walk (pc : Nat) : List (Nat × Instr) → Bool
+    | [] => pc == t.size
+    | (here, i) :: rest => here == pc && pc < i.next && walk i.next rest
+  0 < t.size && walk 0 f.code
+
+/-- The positions follow the order of these jobs. Coincident ranges are
+allowed, partial overlaps are not. -/
+def geometry (job : Job) (slots : List Slot) : Bool :=
+  decide ((slots.map Slot.name).Nodup ∧ job.fns.map Fn.name = slots.map Slot.name ∧
+    slots.Pairwise (fun a b => a.offset + a.size ≤ b.offset ∨ (a.offset = b.offset ∧ a.size = b.size))) &&
+  (job.fns.zipWith insideSlot slots).all id
+
+def consistent (w : List Program) : Bool :=
+  w.all fun p => w.all fun q => p.base != q.base || decide (p.code = q.code)
+
+def placedOK (job : Job) (slots : List Slot) : Bool :=
+  let w := imageAt job slots
+  geometry job slots && binds w job.fns && consistent w
+
+def together (w : List Program) (a b : String) : Bool :=
+  match findProgram w a, findProgram w b with
+  | some p, some q => p.base == q.base
+  | _, _ => false
+
+theorem placed_link {job : Job} {slots : List Slot} (test : placedOK job slots = true) :
+    Linked (imageAt job slots) job.fns := by
+  simp only [placedOK, Bool.and_eq_true, binds_iff] at test
+  exact test.1.2
+
+/-- Both contracts apply to p. The caller must still establish the entry
+conditions of the particular contract used at each call. -/
+theorem one_program {job : Job} {slots : List Slot}
+    (ok : verdictAll job.pieces job.defs job.fns = none) (test : placedOK job slots = true)
+    (a b : Fn) (ha : a ∈ job.fns) (hb : b ∈ job.fns)
+    (share : together (imageAt job slots) a.name b.name = true) :
+    let w := imageAt job slots
+    ∃ p, findProgram w a.name = some p ∧ p.code = a.code ∧ p.code = b.code ∧
+      Meets w job.pieces a.contract job.defs p ∧ Meets w job.pieces b.contract job.defs p := by
+  let w := imageAt job slots
+  have link := placed_link test
+  have checked (f : Fn) (mem : f ∈ job.fns) : ∃ p, findProgram w f.name = some p ∧
+      p.code = f.code ∧ Meets w job.pieces f.contract job.defs p := by
+    obtain ⟨p, found, code, _⟩ := link f mem
+    obtain ⟨q, other, holds⟩ := verify_all_sound _ _ _ _ link ok f mem
+    rw [found] at other
+    cases other
+    exact ⟨p, found, code, holds⟩
+  obtain ⟨p, first, left, hp⟩ := checked a ha
+  obtain ⟨q, second, right, hq⟩ := checked b hb
+  change together w a.name b.name = true at share
+  have addr : p.base = q.base := by simpa [together, first, second] using share
+  simp only [placedOK, Bool.and_eq_true] at test
+  have atBase : consistent w = true := test.2
+  have same := List.all_eq_true.mp (List.all_eq_true.mp atBase p (List.mem_of_find?_eq_some first))
+    q (List.mem_of_find?_eq_some second)
+  have body : p.code = q.code := by simpa [addr] using same
+  exact ⟨p, first, left, body.trans right, hp, meets_at hq p addr.symm body.symm⟩
+
 end Reduction
 
+#print axioms Reduction.run_as
+#print axioms Reduction.meets_at
+#print axioms Reduction.binds_iff
+#print axioms Reduction.placed_link
+#print axioms Reduction.one_program
 #print axioms Reduction.agreement_requires_input
 #print axioms Reduction.uniform
 #print axioms Reduction.witness
@@ -1072,6 +1204,44 @@ private def traces (job : Job) (name : String) (wide : Bool) : IO Unit := do
     let events := String.intercalate " " (t.trace.map fun e => s!"{e.1}:{e.2}")
     IO.println s!"sample {n} {z} {u} {load t.mem 1024 32} {count} {events}"
 
+private def positions : List String → Except String (List Slot)
+  | [] => pure []
+  | name :: a :: b :: rest => do
+      let some off := a.toNat? | throw "expected offset"
+      let some size := b.toNat? | throw "expected extent"
+      return ⟨name, off, size⟩ :: (← positions rest)
+  | _ => throw "expected name, offset and extent"
+
+private def assess (label : String) (job : Job) (slots : List Slot) : IO Unit := do
+  let w := imageAt job slots
+  let both := together w "h1" "h2"
+  IO.println s!"position {label} {geometry job slots} {binds w job.fns} {consistent w} {both} {placedOK job slots}"
+
+private def placements (job : Job) (name : String) (args : List String) : IO Unit := do
+  let slots ← IO.ofExcept (positions args)
+  let [fold, left, right, output] := slots | throw (IO.userError "expected four positions")
+  let [a, b, c, d] := job.fns | throw (IO.userError "expected four functions")
+  unless [a.name, b.name, c.name, d.name] == ["h0", "h1", "h2", name] && placedOK job slots do
+    throw (IO.userError "placement does not match the job")
+  let w := imageAt job slots
+  for p in w do IO.println s!"program {p.name} {p.base} {p.code.length}"
+  assess "object" job slots
+  -- Alter the description only. None of these other placements is an object verdict.
+  assess "omit" job [fold, left, output]
+  assess "repeat" job [fold, left, { right with name := left.name }, output]
+  assess "short" job [fold, { left with size := left.size - 1 }, right, output]
+  assess "gap" { job with fns := [{ a with code := a.code.tail }, b, c, d] } slots
+  assess "overlap" job [fold, left, { right with offset := left.offset + 4 }, output]
+  assess "moved" job (slots.map fun t => { t with offset := t.offset + 16 })
+  let pair := [fold, left, { right with offset := left.offset }, output]
+  assess "coincide" job pair
+  -- The two local entries still have equal extents. Change one decoded
+  -- operand binding in a separate model job, without asking for a verdict.
+  let (pc, i) :: rest := c.code | throw (IO.userError "empty packer")
+  let _ :: tail := i.bind | throw (IO.userError "missing operand")
+  let altered := { c with code := (pc, { i with bind := tail }) :: rest }
+  assess "different" { job with fns := [a, b, altered, d] } pair
+
 def main (argv : List String) : IO UInt32 := do
   let table :: statement :: proof :: name :: size :: controls := argv
     | throw (IO.userError "expected TABLE STATEMENT PROOF SYMBOL WIDTH [CONTROL_STATEMENT ...]")
@@ -1085,6 +1255,9 @@ def main (argv : List String) : IO UInt32 := do
     throw (IO.userError why)
   report job name width
   if !covers job name width then return 1
+  if let "--place" :: args := controls then
+    placements job name args
+    return 0
   let wide := admits job name true
   if wide || admits job name false then traces job name wide
   for path in controls do

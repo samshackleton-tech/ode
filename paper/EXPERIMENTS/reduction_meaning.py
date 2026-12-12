@@ -118,25 +118,29 @@ def check_call(changed, proof, records, symbol, swapped):
     print('  sixth: both rejected machine proof at call +' + str(pc))
 
 
-def apply_theorem(st, pf, symbol, controls=(), *, width=48, mismatch=None):
+def apply_theorem(st, pf, symbol, controls=(), *, width=48, mismatch=None, slots=()):
     """On a predicted width or name mismatch, also require the specified entry-test result."""
     require_assertions()
+    assert not slots or (not controls and mismatch is None)
+    args = ['--place', *(str(x) for row in slots for x in row)] if slots else controls
     cmd = ['lake', 'env', 'lean', '--run', str(HERE/'ReductionMeaning.lean'),
-           statement.table_for(str(st)), str(st), str(pf), symbol, str(width), *controls]
+           statement.table_for(str(st)), str(st), str(pf), symbol, str(width), *args]
     run = subprocess.run(cmd, cwd=CORE, capture_output=True, text=True)
     if run.returncode != int(mismatch is not None):
         raise RuntimeError((run.stdout + run.stderr)[-2000:])
     answers = run.stdout.splitlines()
     for thm in ('red_value', 'meaning', 'wider', 'serialized', 'stored', 'from_verdict', 'fifth',
-                'supply', 'exact_domain', 'no_entry', 'returns', 'Run.proof', 'sample', 'uniform', 'witness'):
+                'supply', 'exact_domain', 'no_entry', 'returns', 'Run.proof', 'sample', 'uniform', 'witness',
+                'run_as', 'meets_at', 'placed_link', 'one_program'):
         assert f"'Reduction.{thm}' depends on axioms: [propext, Classical.choice, Quot.sound]" in answers
     assert "'Reduction.domain_matters' does not depend on any axioms" in answers
-    assert "'Reduction.agreement_requires_input' depends on axioms: [propext, Quot.sound]" in answers
+    for thm in ('agreement_requires_input', 'binds_iff'):
+        assert f"'Reduction.{thm}' depends on axioms: [propext, Quot.sound]" in answers
     reports = [s for s in answers if s.startswith('scalar ')]
     entries = [s for s in answers if s.startswith('entry ')]
     assert len(reports) == len(entries) == len(controls) + 1
     assert reports[0] == f'scalar true bytes {str(mismatch is None).lower()} low(p) 0 low(B) {B}'
-    observations = [s for s in answers if s.startswith(('policy ', 'sample '))]
+    observations = [s for s in answers if s.startswith(('policy ', 'sample ', 'program ', 'position '))]
     if mismatch is not None:
         assert entries[0] == mismatch
         assert not observations

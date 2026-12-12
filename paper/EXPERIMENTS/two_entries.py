@@ -170,11 +170,15 @@ def compare(folder, arch, label):
     return info
 
 
+def roles(mode):
+    packs = {'original': ('pack_limbs', 'pack_five'), 'swapped': ('pack_five', 'pack_limbs')}
+    return ['fold', *packs[mode], 'red']
+
+
 def build_pair(out, spans, mode, arch, expected):
     src = str(out/mode/'red.ode')
     parsed = ode_unified.parse_unified(odec.read_source(src), src, c_abi_fn='red', target=arch, verifier='both')
-    packs = ['pack_limbs', 'pack_five']
-    names = ['fold', *(packs if mode == 'original' else packs[::-1]), 'red']
+    names = roles(mode)
     units = [odec.compile_info(src, fn, target=arch, parsed=parsed) for fn in names]
     assert [u['symbol'] for u in units] == names
     elfs = [u['elf'] for u in units]

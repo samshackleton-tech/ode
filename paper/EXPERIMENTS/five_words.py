@@ -1,6 +1,7 @@
 """Apply the numerical proof to the eight jobs from two_entries.py.
 
     python3 paper/EXPERIMENTS/five_words.py math TWO_ENTRIES_BUILD
+    python3 paper/EXPERIMENTS/five_words.py place TWO_ENTRIES_BUILD
     python3 paper/EXPERIMENTS/five_words.py native TWO_ENTRIES_BUILD x86_64
     python3 paper/EXPERIMENTS/five_words.py native TWO_ENTRIES_BUILD arm64
 
@@ -15,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from contract_evidence import ode_canon, read, require_assertions
+from contract_evidence import audit, ode_canon, read, require_assertions
 from frame_prefix import trial_build
 from ladder_argument import lines
 import prove
@@ -23,7 +24,7 @@ from reduction_component import OBJECTS, native
 from reduction_meaning import NO_MATCH, applications, apply_theorem, decode
 from reduction_span import SHORT
 from reuse_arithmetic import no_search
-from two_entries import EXPORT, LOCAL, compare
+from two_entries import EXPORT, LOCAL, ORDER, calls, compare, layout, roles
 
 MATRIX = 'ef12fd3b2a71426a1b824a500b6c9571b9953f05411c212790a328d3589c6683'
 
@@ -63,13 +64,59 @@ def checked(build, out):
     return ready
 
 
-def run(build, machine):
+def placement(d, st, raw, records):
+    """Supply the exact symbol positions, then distinguish placement from lookup."""
     require_assertions()
-    assert machine is None or machine in OBJECTS
+    mode, kind = d.parent.name.split('-')
+    data = read(d/'x.o')
+    text, targets = layout(data, ORDER)
+    slots = [(s['name'], s['value'], s['size']) for s in audit.parse_elf64(data)['symbols'][1:]]
+    assert [s for s, _, _ in slots] == ORDER
+    assert slots[0][1] == 0 and slots[-1][1] + slots[-1][2] == len(text)
+    shared = kind == 'shared'
+    assert (slots[1][1:] == slots[2][1:]) == shared
+    names = roles(mode)
+    pc = calls(records, names)
+    y = names.index('pack_five')
+    assert targets[y][0] == slots[-1][1] + pc + (1 if d.name == 'x86_64' else 0)
+
+    expected = []
+    registers = prove.REGISTERS_ARM if d.name == 'arm64' else prove.REGISTERS
+    for name, offset, size in slots:
+        _, code, _, _ = prove.fn_statement_info(st, name, registers)
+        assert code and code[0][0] == 0 and code[-1][1] == size
+        assert all(a[1] == b[0] for a, b in zip(code, code[1:]))
+        expected.append(f'program {name} {4096+offset} {len(code)}')
+    _, entry, output = apply_theorem(st, raw, EXPORT, width=40, slots=slots)
+    assert entry == NO_MATCH
+    # Geometry, Linked, equal code at equal bases, same packing base, full test.
+    for label, bounds, link, same, pair, ok in [
+            ('object', True, True, True, shared, True),
+            ('omit', False, False, True, False, False),
+            ('repeat', False, False, True, False, False),
+            ('short', False, True, True, shared, False),
+            ('gap', False, True, True, shared, False),
+            ('overlap', False, True, True, False, False),
+            ('moved', True, True, True, shared, True),
+            ('coincide', True, True, True, True, True),
+            ('different', True, True, False, True, False)]:
+        flags = ' '.join(str(x).lower() for x in (bounds, link, same, pair, ok))
+        expected.append(f'position {label} {flags}')
+    assert output == expected, output
+    print(d.parent.name, d.name, 'original input at +' + str(pc))
+    print(*output, sep='\n')
+
+
+def run(build, operation, machine=None):
+    require_assertions()
+    assert operation in ('math', 'place', 'native')
+    assert machine in OBJECTS if operation == 'native' else machine is None
     with (TemporaryDirectory() as td, patch.object(prove, 'prove', no_search),
           patch.object(prove, 'refutation', no_search)):
         for d, arch, binary, evidence, st, raw, records in checked(build, Path(td)):
-            if machine is None:
+            if operation == 'place':
+                placement(d, st, raw, records)
+            elif operation == 'math':
                 print(d.parent.name, arch, 'numerical proof')
                 entry, samples = applications(st, raw, records, EXPORT, 40)
                 # The older six-word entry and trace theorems do not apply here.
@@ -86,9 +133,10 @@ if __name__ == '__main__':
     os.environ['ODE_PROOF_CACHE'] = '0'
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest='command', required=True)
-    sub.add_parser('math').add_argument('build', type=Path)
+    for name in ('math', 'place'):
+        sub.add_parser(name).add_argument('build', type=Path)
     test = sub.add_parser('native')
     test.add_argument('build', type=Path)
     test.add_argument('arch', choices=OBJECTS)
     opt = cli.parse_args()
-    run(opt.build.resolve(), opt.arch if opt.command == 'native' else None)
+    run(opt.build.resolve(), opt.command, opt.arch if opt.command == 'native' else None)
